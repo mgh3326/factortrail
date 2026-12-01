@@ -111,6 +111,11 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return 1
 	}
 	servers := []*http.Server{newServer(handler)}
+	if cfg.Profile == config.BoardProfile {
+		// Closing the serve context ends active streams before Shutdown waits
+		// for their handlers, allowing EventSource to reconnect to the new slot.
+		servers[0].BaseContext = func(net.Listener) context.Context { return ctx }
+	}
 	lns := []net.Listener{ln}
 	var metricsBound string
 	if cfg.MetricsAddr != "" {
