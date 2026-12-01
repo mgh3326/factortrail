@@ -34,7 +34,7 @@ type lockedContract struct {
 	Examples           []lockedFile `json:"examples"`
 }
 
-func loadLock(t *testing.T) lockedContract {
+func loadLock(t *testing.T) []lockedContract {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(repoRoot, "contracts.lock.json"))
 	if err != nil {
@@ -47,10 +47,23 @@ func loadLock(t *testing.T) lockedContract {
 	if err := json.Unmarshal(raw, &lock); err != nil {
 		t.Fatal(err)
 	}
-	if lock.Version != 1 || len(lock.Contracts) != 1 {
-		t.Fatalf("contracts.lock.json: version %d with %d contracts, want version 1 with one", lock.Version, len(lock.Contracts))
+	if lock.Version != 1 || len(lock.Contracts) == 0 {
+		t.Fatalf("contracts.lock.json: version %d with %d contracts, want version 1 with at least one", lock.Version, len(lock.Contracts))
 	}
-	return lock.Contracts[0]
+	return lock.Contracts
+}
+
+// retroContract returns the locked retro/v1 contract, the only one with a
+// generated client and operation-shape assertions.
+func retroContract(t *testing.T) lockedContract {
+	t.Helper()
+	for _, c := range loadLock(t) {
+		if c.Name == "autotrader-retro-v1" {
+			return c
+		}
+	}
+	t.Fatal("contracts.lock.json: no autotrader-retro-v1 contract")
+	return lockedContract{}
 }
 
 func fileSHA(t *testing.T, rel string) string {
@@ -68,7 +81,15 @@ const updateHint = "; to update the pin, follow \"Updating the pinned contract\"
 // The pinned spec and examples must be byte-identical to what the lock
 // records. Editing one byte of either fails here.
 func TestPinnedContractMatchesLock(t *testing.T) {
-	c := loadLock(t)
+	for _, c := range loadLock(t) {
+		t.Run(c.Name, func(t *testing.T) {
+			checkPinnedContract(t, c)
+		})
+	}
+}
+
+func checkPinnedContract(t *testing.T, c lockedContract) {
+	t.Helper()
 	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(c.SourceCommit) {
 		t.Errorf("source_commit %q is not a full commit SHA", c.SourceCommit)
 	}
@@ -106,7 +127,7 @@ func TestPinnedContractMatchesLock(t *testing.T) {
 // The pinned spec defines the sixteen operations, GET only, authenticated by
 // the one header the provider sends.
 func TestPinnedContractShape(t *testing.T) {
-	c := loadLock(t)
+	c := retroContract(t)
 	raw, err := os.ReadFile(filepath.Join(repoRoot, c.Path))
 	if err != nil {
 		t.Fatal(err)

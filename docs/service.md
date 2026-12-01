@@ -360,39 +360,46 @@ the hand-written layer around it:
   body is read only to choose among the codes the contract allows for that
   status and is never copied into an error, a log line or a tool result.
 
-### Pinned contract
+### Pinned contracts
 
-auto_trader owns the HTTP contract (`contracts/retro/v1/openapi.yaml` there).
-This repository keeps a pinned copy in `contracts/autotrader/retro/v1/`, with
-its synthetic examples, and `contracts.lock.json` records the source
-repository, source commit, source paths and the sha256 of each file.
+auto_trader owns the HTTP contracts (`contracts/retro/v1/openapi.yaml` and
+`contracts/candidate-scoring/v1/openapi.yaml` there). This repository keeps a
+pinned copy of each under `contracts/autotrader/`, with its synthetic
+examples, and `contracts.lock.json` records the source repository, source
+commit, source paths and the sha256 of every file.
 `TestPinnedContractMatchesLock` fails when any pinned file differs from the
-lock, or a file is added to or removed from the examples directory.
+lock, or a file is added to or removed from an examples directory.
 
-The generated client `internal/providers/autotrader/client.gen.go` is
-committed. The `verify` job regenerates it and fails when the result differs
-from the committed file. The generator is `oapi-codegen` v2.8.0, pinned as a
-Go `tool` dependency in `go.mod` and run by the `go:generate` line in
-`internal/providers/autotrader/generate.go`. The generated response models
-do not carry the envelope fields of the spec's `allOf` responses; the provider
-does not use them and returns the raw JSON instead.
+The generated client `internal/providers/autotrader/client.gen.go` covers the
+retro/v1 contract only and is committed. The `verify` job regenerates it and
+fails when the result differs from the committed file. The generator is
+`oapi-codegen` v2.8.0, pinned as a Go `tool` dependency in `go.mod` and run by
+the `go:generate` line in `internal/providers/autotrader/generate.go`. The
+generated response models do not carry the envelope fields of the spec's
+`allOf` responses; the provider does not use them and returns the raw JSON
+instead. The candidate-scoring v1 board reads use the hand-written types in
+`scoring_types.go`, extended from the pinned candidate-scoring spec; the
+decoder ignores unknown fields so a compatible upstream extension still
+decodes.
 
-### Updating the pinned contract
+### Updating a pinned contract
 
 Do this for every new auto_trader commit this service should follow. It never
-happens by following auto_trader's main branch.
+happens by following auto_trader's main branch. Repeat per contract entry
+(`retro-v1`, `candidate-scoring-v1`).
 
 1. In an auto_trader checkout at the new commit `<sha>`, copy
-   `contracts/retro/v1/openapi.yaml` over
-   `contracts/autotrader/retro/v1/openapi.yaml`, and
-   `contracts/retro/v1/examples/*.yaml` into
-   `contracts/autotrader/retro/v1/examples/` (remove files that no longer
+   `contracts/<area>/v1/openapi.yaml` over
+   `contracts/autotrader/<area>/v1/openapi.yaml`, and
+   `contracts/<area>/v1/examples/*.yaml` into
+   `contracts/autotrader/<area>/v1/examples/` (remove files that no longer
    exist there).
-2. Edit `contracts.lock.json`: set `source_commit` to `<sha>` and refresh the
-   `sha256` of the spec and of every example (`sha256sum <file>`), adding or
-   removing example entries to match.
-3. Run `go generate ./internal/providers/autotrader` and commit the changed
-   `client.gen.go`.
+2. Edit `contracts.lock.json`: set that entry's `source_commit` to `<sha>` and
+   refresh the `sha256` of the spec and of every example (`sha256sum <file>`),
+   adding or removing example entries to match.
+3. For `retro-v1`, run `go generate ./internal/providers/autotrader` and
+   commit the changed `client.gen.go`. For `candidate-scoring-v1`, extend the
+   hand-written types in `scoring_types.go` to the new schema fields instead.
 4. Run `go test ./internal/providers/... ./internal/mcp/... ./cmd/factortrail/...`.
    A new, renamed or removed operation or parameter fails the profile and
    input-schema tests until the tools follow the contract.
