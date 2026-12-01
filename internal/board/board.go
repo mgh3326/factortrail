@@ -12,16 +12,18 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
 const pageSize = 20
 
-//go:embed *.html assets/app.css assets/htmx.min.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js
 var files embed.FS
 
 type Source interface {
+	LatestRun(context.Context, string) ([]autotrader.ScoringRunSummary, error)
 	Runs(context.Context, string) ([]autotrader.ScoringRunSummary, error)
 	Run(context.Context, string, string) (autotrader.ScoringRun, error)
 	Symbol(context.Context, string, string, string) (autotrader.ScoringRun, error)
@@ -33,6 +35,10 @@ type server struct {
 }
 
 func New(source Source) (http.Handler, error) {
+	return newHandler(source, 30*time.Second, 20*time.Second)
+}
+
+func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "age": age,
 		"score": score, "percent": percent, "unknown": unknown, "rowReason": rowReason,
@@ -46,9 +52,13 @@ func New(source Source) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
+	mux.HandleFunc("GET /run-notice", s.runNotice)
+	stream := &runStreams{source: source, interval: pollInterval, heartbeat: heartbeat, active: make(map[string]*marketStream)}
+	mux.HandleFunc("GET /events", stream.serve)
 	for path, contentType := range map[string]string{
-		"/assets/app.css":     "text/css; charset=utf-8",
-		"/assets/htmx.min.js": "text/javascript; charset=utf-8",
+		"/assets/app.css":       "text/css; charset=utf-8",
+		"/assets/run-notice.js": "text/javascript; charset=utf-8",
+		"/assets/htmx.min.js":   "text/javascript; charset=utf-8",
 	} {
 		content, err := files.ReadFile(strings.TrimPrefix(path, "/"))
 		if err != nil {

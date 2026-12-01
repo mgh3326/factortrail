@@ -2,6 +2,13 @@
 {{template "start" "후보 점수표"}}
 {{with .Run}}{{template "headline" .}}{{end}}
 <h1>후보 점수표</h1>
+{{if not .RunID}}
+<div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}">
+  <p id="new-run" role="status" hidden><strong>새 회차</strong> · <a href="">최신 회차 보기</a></p>
+  <p id="run-disconnected" role="status" class="muted" hidden>실시간 연결이 끊겼습니다.</p>
+</div>
+<script defer src="/assets/run-notice.js"></script>
+{{end}}
 <nav class="switch markets" aria-label="시장">
   {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
 </nav>
@@ -85,3 +92,5 @@
   </a>
 </li>
 {{end}}
+
+{{define "run-id"}}<span data-latest-run="{{.}}"></span>{{end}}

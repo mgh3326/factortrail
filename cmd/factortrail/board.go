@@ -20,6 +20,17 @@ func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost strin
 			http.Error(w, "Forbidden: unexpected Host", http.StatusForbidden)
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/events" {
+			identity, ok := auth.IdentityFrom(r.Context())
+			if !ok || !time.Now().Before(identity.ExpiresAt) {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			ctx, cancel := context.WithDeadline(r.Context(), identity.ExpiresAt)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		handler.ServeHTTP(w, r)
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
