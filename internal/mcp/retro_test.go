@@ -132,7 +132,15 @@ func TestRetroProfileIsExactlyTheElevenContractTools(t *testing.T) {
 	for _, tl := range p {
 		rows = append(rows, tl.name)
 	}
-	want := append([]string(nil), fake.Operations...)
+	// The profile intentionally exposes the original eleven tools; the pinned
+	// contract has since grown (mock_round_trips, manual_paper_orders,
+	// session_observation, retro_symbol_events, us_mover_causes) for board
+	// consumers, with no new MCP tools in this change.
+	want := []string{
+		"retro_day", "retro_symbol", "retro_funnel", "retro_scoreboard",
+		"retro_positions", "mock_experiments", "get_bars", "data_gaps",
+		"retro_trades", "retro_decisions", "retro_timeline",
+	}
 	sort.Strings(want)
 	sort.Strings(rows)
 	if !reflect.DeepEqual(rows, want) {
@@ -324,11 +332,21 @@ func TestToolInputsEqualTheContractQueryParameters(t *testing.T) {
 	}
 }
 
-// Every tool returns its synthetic example as structured content, unchanged,
-// after exactly one upstream request to its own path with the file's token.
+// Every profile tool returns its synthetic example as structured content,
+// unchanged, after exactly one upstream request to its own path with the
+// file's token. The five newer contract operations have provider coverage in
+// internal/providers/autotrader and no MCP tool here.
 func TestEachToolRoundTripsItsExample(t *testing.T) {
 	examples := fake.Load(t)
-	for _, op := range fake.Operations {
+	p, err := lookupProfile("retro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ops []string
+	for _, tl := range p {
+		ops = append(ops, tl.name)
+	}
+	for _, op := range ops {
 		t.Run(op, func(t *testing.T) {
 			s := newRetroServer(t)
 			ex := examples[op]

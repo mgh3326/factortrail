@@ -414,6 +414,144 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/mock_round_trips:
+    get:
+      operationId: mock_round_trips
+      description: 'Count and rows share one read-only snapshot. Mock (paper/demo)
+        strategy round trips only; never live.'
+      parameters:
+      - name: strategy_id
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: venue
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - alpaca_paper
+          - alpaca_paper_crypto
+          - binance_spot_demo
+          - binance_futures_demo
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        required: false
+        schema: *id001
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MockRoundTripsResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/manual_paper_orders:
+    get:
+      operationId: manual_paper_orders
+      description: 'Count and rows share one read-only snapshot. Manual Alpaca paper
+        ledger orders and foreground ORB paper ledger orders in the dedicated per-session
+        namespace, one row per order. A sell is paired only
+        through an explicit link recorded on the sell. A booked crypto fee is
+        reported; this operation never books one.'
+      parameters:
+      - name: venue
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - alpaca_paper
+          - alpaca_paper_crypto
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9_.:\-]{1,128}$'
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManualPaperOrdersResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /trading/api/retro/v1/get_bars:
     get:
       operationId: get_bars
@@ -749,7 +887,11 @@ paths:
         (first capture, trading_date; KR only), the screener pick log
         (recorded_at), recorded decisions and deferred_no_action forecasts
         (decided_at, created_at), and the chain's proposals, orders and fills —
-        all on the KST calendar day of the request. Minute bars are counts and
+        all on the KST calendar day of the request. The daily plan contributes a
+        plan source: one published event per row in force (published_executable
+        or published_watch) and its expiry, bound to the plan head, seq and row
+        key, plus the closed plan_reason for a candidate that produced no buy.
+        Minute bars are counts and
         first/last bar start only; KR by the KST day, US by the stored ET
         trading day equal to the requested date. A source read that failed or
         was cut off makes the rows it could have changed null with reason
@@ -802,6 +944,372 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RetroTimelineResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/session_observation:
+    get:
+      operationId: session_observation
+      description: >-
+        What can be seen, per market, venue and session, for one session date
+        (KR the KST day, US the ET trading day, futures the trading date). It
+        reports only what is stored: no broker or exchange is called. Without
+        symbols the population is the fixed list (005930, 000660, 278470, SPY,
+        QQQ, SMH) plus up to movers symbols per market ranked in the date's
+        mover observation log, and the index futures contracts stored in the
+        last 7 days. Bars are the research one-minute tables, first receipts
+        only (backfill and promotion batches are not read); a volume-0 bar is
+        stored but is never a trade. The reference close is the previous
+        session's close: KRX official when present, else the stored daily
+        candle. state is decided by the first rule that applies, in this order:
+        source_unavailable (a read failed, state null); with stored bars,
+        receive_lag_over_threshold (first receipt of the newest bar minus its
+        close exceeds max_lag_seconds, delayed), latest_bar_older_than_threshold
+        (the newest bar ended more than max_lag_seconds before the earlier of
+        as_of and the session end, delayed; not applied when the session hours
+        are unknown), only_zero_volume_bars (no_trades), trade_bars_received
+        (observed); without stored bars, not_trading_day (closed),
+        calendar_unknown (null), symbol_not_nxt_eligible (closed),
+        window_unknown (null, no first possible start), session_not_started
+        (closed), source_unavailable or eligibility_unknown (null),
+        collection_unsupported (not_collected, no feed exists), window_unknown
+        (null, US day market hours are not stored), awaiting_first_receipt
+        (null, the first bar is not yet late), symbol_not_in_universe or
+        no_stored_bars (not_collected). Observation only: nothing here opens or
+        permits an order.
+      parameters:
+      - name: date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: market
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - kr
+          - us
+          - futures
+      - name: symbols
+        in: query
+        required: false
+        description: >-
+          Comma-separated symbols replacing the default population, at most 50.
+          Not combinable with movers.
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:/\-]{1,32}(,[A-Za-z0-9_.:/\-]{1,32}){0,49}$
+      - name: movers
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 50
+          default: 10
+      - name: max_lag_seconds
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 60
+          maximum: 3600
+          default: 600
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+          description: Code or opaque reference only; no raw exception or broker message.
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionObservationResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/retro_symbol_events:
+    get:
+      operationId: retro_symbol_events
+      description: >-
+        One timeline of stored daily bars and stored official events for one
+        symbol, cut off at known_cutoff. as_of stays the response generation
+        time; known_cutoff is the separate knowledge cutoff and is echoed back.
+        from and to select the market's own session date of a bar and the
+        source's event date of an event (inclusive, at most 366 days). Rows are
+        ordered by date, then instant (bar end, event first receipt).
+
+        Events: official sources only - dart and naver_disclosure (kr), sec and
+        benzinga (us), upbit_notice and bithumb_notice (crypto) - linked to the
+        symbol itself; market-wide events are not included. An event is shown
+        only when first_received_at <= known_cutoff. Its representation is the
+        last stored revision observed at or before the cutoff;
+        superseded_later only says that a later revision exists, and no value of
+        a later version is returned. The symbol link is read from the current
+        row, so an event a later revision moved to another symbol is not listed.
+
+        Bars: a daily bar is shown only when bar_end_at <= stored_at <=
+        known_cutoff, stored_at being the last stored write at or before the
+        cutoff. That is the current row when it was last written by the cutoff.
+        A bar first received by the cutoff and rewritten later is rebuilt from
+        its revision log: the latest revision observed by the cutoff, else the
+        first value. A revision may confirm an unchanged value that arrived
+        again after the bar settled; that write then proves it. The bar is
+        withheld when the log does not account for every write up to the current
+        row. Bars stored before first receipts were kept have none, so an old
+        cutoff withholds them once they were rewritten.
+
+        excluded_after_cutoff counts rows received, stored or closed after the
+        cutoff. It is a retrospective count only and is never evidence that the
+        information was available then. excluded_unproven counts rows whose
+        receipt, version, symbol link or bar finality cannot be proven. A null
+        count has a count_unavailable unknown. collection is the ingestion
+        partition state at generation time (not at the cutoff); this operation
+        never starts or waits for a collector. Count and rows share one
+        read-only snapshot.
+      parameters:
+      - name: symbol
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:/\-]{1,32}$
+      - name: market
+        in: query
+        required: false
+        description: Explicit market selection; when omitted, inferred from symbol.
+        schema:
+          type: string
+          enum: [kr, us, crypto]
+      - name: known_cutoff
+        in: query
+        required: true
+        description: >-
+          Knowledge cutoff, an RFC 3339 UTC instant ending in Z. Only what was
+          received or stored at or before it is returned.
+        schema:
+          type: string
+          format: date-time
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+          description: Code or opaque reference only; no raw exception or broker message.
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetroSymbolEventsResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/us_mover_causes:
+    get:
+      operationId: us_mover_causes
+      description: >-
+        Why a US mover moved, as known by as_of, for one ET session date. One row
+        per symbol x session x side that the mover observation log first captured
+        by as_of (only rows whose first receipt is at or before as_of). Causes are
+        the stored events of the same symbol: Benzinga WIIM (wiim), Benzinga Pro
+        breaking news (breaking_news) and SEC disclosures (disclosure). Benzinga
+        option activity of the session date is listed as options. A cause is in the
+        window of its mover's session or the preceding window: the provider publish
+        instant lies in [session start minus 12 hours, session end) in ET, the
+        session hours being the US calendar's. A date-only publish time is placed
+        by its ET date. A cause received after as_of is excluded and counted in
+        late_causes when its provider lower bound precedes as_of. A cause written
+        after as_of is rebuilt from the revision current at as_of when its link is
+        proven; otherwise it is unproven and makes its row unknown (a receipt-selected
+        read finds causes moved to another symbol or date by a later revision). cause_state is closed:
+        attributed (a cause received by as_of and before the capture),
+        received_after_capture (only causes received after the capture), unknown (a
+        read failed, or a cause in the window cannot be placed or received-timed),
+        none_received. No headline, payload or broker text is returned.
+      parameters:
+      - name: date
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: as_of
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$
+          description: Knowledge cutoff, UTC RFC 3339, not later than the generation time. Default is the generation time. The response as_of is the generation time; the cutoff is echoed in rule_parameters.as_of_cutoff.
+      - name: symbol
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:/\-]{1,32}$
+      - name: session
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - us_pre
+          - us_regular
+          - us_post
+      - name: side
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - up
+          - down
+          - active
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+          description: Opaque; carries the cutoff of its listing, so a cursor with another as_of is invalid.
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsMoverCausesResponse'
         '401':
           description: auth_missing or auth_invalid
           content:
@@ -926,6 +1434,9 @@ components:
       - source_mixed
       - incomplete_evidence
       - redacted
+      - no_partition
+      - not_recorded
+      - scoped_collection
     Unknown:
       type: object
       additionalProperties: false
@@ -1431,6 +1942,14 @@ components:
           description: Present only when first_received_at is absent on a kr/us 1m
             bar.
           $ref: '#/components/schemas/UnknownReason'
+        revised_at:
+          description: Receipt time of the selected KIS KRX auction revision, if present.
+          type: string
+          format: date-time
+        krx_official_close:
+          description: Exact KRW close from the revised KIS KRX 15:30 auction bar, if present.
+          type: string
+          pattern: ^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$
     GapRow:
       type: object
       additionalProperties: false
@@ -1536,6 +2055,335 @@ components:
               $ref: '#/components/schemas/ExperimentRow'
       description: total counts matching experiment rows before pagination, or null
         with count_unavailable. Page length is never total.
+      unevaluatedProperties: false
+    RoundTripLeg:
+      type: object
+      additionalProperties: false
+      required:
+      - leg_ref
+      - role
+      - side
+      - broker_side
+      - status
+      - broker_order_bound
+      properties:
+        leg_ref: *id001
+        role:
+          type: string
+          enum:
+          - entry
+          - exit
+        side:
+          type: string
+          enum:
+          - buy
+          - sell
+          - short
+          - cover
+        broker_side:
+          type: string
+          enum:
+          - buy
+          - sell
+        status:
+          type: string
+          enum:
+          - planned
+          - sending
+          - uncertain
+          - accepted
+          - partially_filled
+          - filled
+          - canceled
+          - rejected
+          - closed
+        broker_order_bound:
+          description: true when the journal holds a broker order binding; the number itself is never exposed.
+          type: boolean
+        quantity:
+          $ref: '#/components/schemas/DecimalValue'
+        notional:
+          $ref: '#/components/schemas/DecimalValue'
+    RoundTripRow:
+      description: One paper/demo episode (entry leg plus exit legs). Nulls are explained by reason, or by an unknown with the dotted data path.
+      type: object
+      additionalProperties: false
+      required:
+      - strategy_id
+      - round_trip_ref
+      - environment
+      - mode
+      - side
+      - state
+      - reason
+      - opened_at
+      - closed_at
+      - fill_time
+      - fill_time_basis
+      - entry_price
+      - exit_price
+      - realized_pnl_amount
+      - currency
+      - unit
+      - basis
+      - legs
+      properties:
+        strategy_id: *id001
+        round_trip_ref: *id001
+        environment: *id001
+        mode:
+          type: string
+          const: mock
+        side:
+          type:
+          - string
+          - 'null'
+          enum:
+          - buy
+          - short
+          - null
+        state:
+          type: string
+          enum:
+          - closed
+          - open
+          - unresolved
+          - not_filled
+        reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - awaiting_fill
+          - awaiting_close_evidence
+          - uncertain_leg
+          - not_sent
+          - rejected
+          - canceled
+          - pnl_unrecorded
+          - incomplete_evidence
+          - null
+        opened_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        closed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        fill_time:
+          description: Broker fill time when known; closed_at remains the journal evidence time.
+          type:
+          - string
+          - 'null'
+          format: date-time
+        fill_time_basis:
+          type:
+          - string
+          - 'null'
+          enum:
+          - broker_filled_at
+          - broker_activity_time
+          - observed_snapshot
+          - null
+        entry_price:
+          $ref: '#/components/schemas/DecimalValue'
+        exit_price:
+          $ref: '#/components/schemas/DecimalValue'
+        realized_pnl_amount:
+          $ref: '#/components/schemas/DecimalValue'
+        currency: *id001
+        unit:
+          type: string
+          const: currency
+        basis:
+          description: The journal is not broker evidence of a fill, so the basis is always inference.
+          type: string
+          const: inference
+        legs:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoundTripLeg'
+    MockRoundTripsResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        required:
+        - data
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/RoundTripRow'
+      description: total counts mock round trips before pagination, or null with count_unavailable. Page length is never total.
+      unevaluatedProperties: false
+    ManualPaperOrderRow:
+      description: One manual Alpaca paper ledger order. A null is explained by an
+        unknown with its dotted data path. fee is given with fee_reason fee_booked
+        and fee_currency only for a crypto order whose booked fee matches its
+        stored fill; otherwise it is null with fee_unverified.
+      type: object
+      additionalProperties: false
+      required:
+      - order_ref
+      - venue
+      - symbol
+      - side
+      - mode
+      - basis
+      - lifecycle_state
+      - currency
+      - unit
+      - broker_order_bound
+      - requested_quantity
+      - requested_notional
+      - filled_quantity
+      - average_fill_price
+      - submitted_at
+      - broker_fill_time
+      - broker_fill_time_basis
+      - fee
+      - fee_reason
+      - net_pnl
+      - net_pnl_reason
+      - pair_state
+      - pair_reason
+      - paired_order_ref
+      - gross_price_pnl
+      properties:
+        order_ref:
+          type: string
+          pattern: '^[A-Za-z0-9_.:\-]+$'
+          maxLength: 64
+        venue:
+          type: string
+          enum:
+          - alpaca_paper
+          - alpaca_paper_crypto
+        symbol:
+          type: string
+          pattern: '^[A-Za-z0-9_.:/\-]{1,32}$'
+        side:
+          type: string
+          enum:
+          - buy
+          - sell
+        mode:
+          type: string
+          const: mock
+        basis:
+          type: string
+          const: recorded
+        lifecycle_state:
+          type: string
+          enum:
+          - planned
+          - previewed
+          - validated
+          - submitted
+          - filled
+          - position_reconciled
+          - sell_validated
+          - closed
+          - final_reconciled
+          - anomaly
+          - stale_preview_cleanup_required
+          - canceled
+        currency:
+          type: string
+          enum:
+          - USD
+          - KRW
+        unit:
+          type: string
+          const: currency
+        broker_order_bound:
+          description: true when the ledger holds a broker order binding; the number itself is never exposed.
+          type: boolean
+        requested_quantity:
+          $ref: '#/components/schemas/DecimalValue'
+        requested_notional:
+          $ref: '#/components/schemas/DecimalValue'
+        filled_quantity:
+          $ref: '#/components/schemas/DecimalValue'
+        average_fill_price:
+          $ref: '#/components/schemas/DecimalValue'
+        submitted_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        broker_fill_time:
+          description: The ledger keeps no broker fill timestamp for manual orders, so this is null until it does.
+          type:
+          - string
+          - 'null'
+          format: date-time
+        broker_fill_time_basis:
+          type:
+          - string
+          - 'null'
+          enum:
+          - broker_filled_at
+          - null
+        fee:
+          description: Booked fee quantity in fee_currency (the base asset for a buy, USD for a sell).
+          $ref: '#/components/schemas/DecimalValue'
+        fee_reason:
+          type: string
+          enum:
+          - fee_unverified
+          - fee_booked
+        fee_currency:
+          description: Present only with fee_reason fee_booked. No USD value is derived from a base-asset fee.
+          type: string
+          pattern: '^[A-Z0-9]{2,10}$'
+        net_pnl:
+          description: USD cash result of an explicitly paired sell when both fees are booked and the sell closes exactly the quantity the buy received.
+          $ref: '#/components/schemas/DecimalValue'
+        net_pnl_reason:
+          type: string
+          enum:
+          - fee_unverified
+          - not_paired_sell
+          - round_trip_incomplete
+          - net_computed
+        pair_state:
+          type: string
+          enum:
+          - paired
+          - unpaired
+        pair_reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - unpaired_manual_order
+          - ambiguous_manual_link
+          - null
+        paired_order_ref:
+          type:
+          - string
+          - 'null'
+          pattern: '^[A-Za-z0-9_.:\-]+$'
+          maxLength: 64
+        gross_price_pnl:
+          description: Price P&L (sell average minus buy average, times the matched quantity). Given only for an explicitly paired sell.
+          $ref: '#/components/schemas/DecimalValue'
+    ManualPaperOrdersResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        required:
+        - data
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/ManualPaperOrderRow'
+      description: total counts manual paper orders before pagination, or null with count_unavailable. Page length is never total.
       unevaluatedProperties: false
     GetBarsResponse:
       allOf:
@@ -2102,8 +2950,11 @@ components:
         One piece of evidence. kind and reason are closed codes copied from the
         source vocabularies (pick log admission and reason, decision kind, the
         chain's proposal/order/fill status and reason, the ranking surface of
-        an observation); never raw text. ref is the opaque ref the same record
-        has in retro_day or retro_decisions; the observation log has none.
+        an observation, the daily plan row's execution state and action);
+        never raw text. ref is the opaque ref the same record has in retro_day
+        or retro_decisions; the observation log has none. A plan event is bound
+        to the plan head, published seq and row key, and its kind is
+        published_executable, published_watch or expired.
       type: object
       additionalProperties: false
       required:
@@ -2123,6 +2974,7 @@ components:
           - proposal
           - order
           - fill
+          - plan
         kind: *id001
         reason: *id002
         ref: *id002
@@ -2157,7 +3009,9 @@ components:
         dropped_preselection, reason is the recorded admission reason),
         observed_only (observation log first capture only, or pick rows whose
         admission was never recorded), not_observed (a requested symbol in no
-        source). minute_bars is null with minute_bars_reason when unread.
+        source). plan_reason is the closed no-buy reason of the daily plan row
+        in force and does not change state. minute_bars is null with
+        minute_bars_reason when unread.
       type: object
       additionalProperties: false
       required:
@@ -2205,6 +3059,27 @@ components:
           type: string
           enum:
           - unsupported_market
+          - source_unavailable
+        plan_reason:
+          description: >-
+            The closed no-buy reason of the daily plan row in force for the
+            symbol (design 6939 section 6), derived only from stored evidence:
+            the version's input bundle candidate set, the 6790 score snapshot,
+            the E1 child journal and the in-effect ledger. candidate_not_captured
+            (absent from the bundle candidate set), condition_not_reached (an
+            executable row expired with no child), data_delayed_or_missing (an
+            unavailable input in the score snapshot), budget_or_guard_block (an
+            E1 cap/kill/arming/staleness refusal or a reserved_waiting or
+            skipped_waiting allocation), unfilled (an accepted child with no
+            in-effect fill at expiry). Anything the evidence does not decide is
+            source_unavailable and is never collapsed into one of the five.
+          type: string
+          enum:
+          - candidate_not_captured
+          - condition_not_reached
+          - data_delayed_or_missing
+          - budget_or_guard_block
+          - unfilled
           - source_unavailable
     TimelineCoverage:
       description: >-
@@ -2300,6 +3175,853 @@ components:
         pagination, or null with count_unavailable when a source read failed or
         was cut off. Page length is never total.
       unevaluatedProperties: false
+    SessionObservationRow:
+      description: >-
+        One symbol in one session of one venue. reason is the rule that decided
+        state and also explains the row's nulls. state is closed (not a trading
+        day, not started, or not traded on that venue), no_trades (bars are
+        stored, none with volume), not_collected (no bar is stored for a session
+        that should have one, or no feed exists), delayed (a stored bar arrived
+        late, or the newest one is old), observed (trade bars arrived in time),
+        or null when it cannot be decided. Counts and sources are null when the
+        bar read failed, never 0. venue is null when a US symbol has no known
+        exchange. session_start and session_end are null for the US day market
+        (its hours are not stored) and outside trading days.
+      type: object
+      additionalProperties: false
+      required:
+      - market
+      - symbol
+      - origin
+      - venue
+      - session
+      - session_start
+      - session_end
+      - phase
+      - state
+      - reason
+      - source
+      - sources
+      - stored_bar_count
+      - trade_bar_count
+      - last_bar_at
+      - last_trade_bar_at
+      - last_received_at
+      - receive_lag_seconds
+      - reference_close_price
+      - reference_close_date
+      - reference_close_basis
+      - reference_close_source
+      - reference_close_reason
+      - currency
+      properties:
+        market:
+          type: string
+          enum:
+          - kr
+          - us
+          - futures
+        symbol:
+          type: string
+          pattern: ^[A-Za-z0-9_.:/\-]{1,32}$
+        origin:
+          description: Why the symbol is listed.
+          type: string
+          enum:
+          - fixed
+          - mover
+          - requested
+          - stored_contract
+        venue: *id002
+        session:
+          type: string
+          enum:
+          - KRX_REGULAR
+          - KRX_AFTER
+          - NXT_PRE
+          - NXT_OVERLAP
+          - NXT_POST
+          - US_DAY
+          - US_PRE
+          - US_REGULAR
+          - US_POST
+          - FUT_DAY
+          - FUT_NIGHT
+        session_start: *id003
+        session_end: *id003
+        phase:
+          description: Where as_of stands against the session.
+          type: string
+          enum:
+          - before_open
+          - open
+          - ended
+          - not_trading_day
+          - unknown
+        state:
+          type:
+          - string
+          - 'null'
+          enum:
+          - closed
+          - no_trades
+          - not_collected
+          - delayed
+          - observed
+          - null
+        reason:
+          type: string
+          enum:
+          - trade_bars_received
+          - only_zero_volume_bars
+          - receive_lag_over_threshold
+          - latest_bar_older_than_threshold
+          - no_stored_bars
+          - symbol_not_in_universe
+          - collection_unsupported
+          - not_trading_day
+          - session_not_started
+          - symbol_not_nxt_eligible
+          - awaiting_first_receipt
+          - eligibility_unknown
+          - window_unknown
+          - calendar_unknown
+          - source_unavailable
+        source:
+          description: Stored provider of the last trade bar, else of the newest bar.
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+        sources:
+          description: Every stored provider of the session's bars.
+          type:
+          - array
+          - 'null'
+          items: *id001
+        stored_bar_count:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        trade_bar_count:
+          description: Stored bars with volume above 0.
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        last_bar_at:
+          description: Start of the newest stored bar, volume 0 included.
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_trade_bar_at:
+          description: Start of the newest stored bar with volume above 0.
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_received_at:
+          description: Latest first receipt among the session's bars.
+          type:
+          - string
+          - 'null'
+          format: date-time
+        receive_lag_seconds:
+          description: Seconds from the close of the newest bar to its first receipt,
+            rounded up.
+          type:
+          - integer
+          - 'null'
+        reference_close_price:
+          $ref: '#/components/schemas/DecimalValue'
+        reference_close_date:
+          description: Session date the reference close was looked up for (the previous
+            session).
+          type:
+          - string
+          - 'null'
+          format: date
+        reference_close_basis:
+          type:
+          - string
+          - 'null'
+          enum:
+          - krx_official
+          - stored_daily
+          - null
+        reference_close_source: *id002
+        reference_close_reason:
+          description: Why reference_close_price is null.
+          type:
+          - string
+          - 'null'
+          enum:
+          - no_stored_close
+          - source_mixed
+          - source_unavailable
+          - calendar_unknown
+          - unsupported
+          - null
+        currency:
+          type:
+          - string
+          - 'null'
+          enum:
+          - KRW
+          - USD
+          - null
+    SessionObservationRules:
+      description: The inputs of the state rules used for this response.
+      type: object
+      additionalProperties: false
+      required:
+      - session_date
+      - max_lag_seconds
+      - movers_per_market
+      properties:
+        session_date:
+          type: string
+          format: date
+        max_lag_seconds:
+          type: integer
+          minimum: 60
+          maximum: 3600
+        movers_per_market:
+          type: integer
+          minimum: 0
+          maximum: 50
+    SessionObservationResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        required:
+        - data
+        - rule_parameters
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/SessionObservationRow'
+          rule_parameters:
+            $ref: '#/components/schemas/SessionObservationRules'
+      description: total counts every symbol x venue x session row before
+        pagination, or null with count_unavailable when a source read failed or
+        was cut off. Page length is never total.
+      unevaluatedProperties: false
+    SymbolBarRow:
+      description: >-
+        One stored daily bar that was held at the cutoff. date is the market's
+        own session date (KR the KST day, US the ET trading day, crypto the UTC
+        day). bar_end_at is when the day's bar can no longer move (20:00 KST for
+        KR, the regular session close for US, the next UTC midnight for
+        crypto). stored_at is the last stored write of the row at or before the
+        cutoff, and the values are the ones that write stored. Values are stored
+        provider data.
+      type: object
+      additionalProperties: false
+      required:
+      - row_type
+      - date
+      - symbol
+      - market
+      - open_price
+      - high_price
+      - low_price
+      - close_price
+      - quantity
+      - currency
+      - unit
+      - source
+      - venue
+      - adjusted
+      - missing_reason
+      - basis
+      - bar_end_at
+      - stored_at
+      - availability_basis
+      properties:
+        row_type:
+          type: string
+          const: bar
+        date:
+          type: string
+          format: date
+        symbol: *id001
+        market:
+          type: string
+          enum: [kr, us, crypto]
+        open_price:
+          $ref: '#/components/schemas/DecimalValue'
+        high_price:
+          $ref: '#/components/schemas/DecimalValue'
+        low_price:
+          $ref: '#/components/schemas/DecimalValue'
+        close_price:
+          $ref: '#/components/schemas/DecimalValue'
+        quantity:
+          $ref: '#/components/schemas/DecimalValue'
+        currency: *id001
+        unit: *id001
+        source: *id002
+        venue: *id002
+        adjusted: *id005
+        missing_reason: *id006
+        basis: *id007
+        bar_end_at: *id004
+        stored_at: *id004
+        availability_basis:
+          type: string
+          const: last_stored_write
+    SymbolEventSource:
+      description: >-
+        One original provider record behind an event, first received at or
+        before the cutoff. source_event_id and source_url are present only when
+        they are a public document id and a link on the source's own host.
+      type: object
+      additionalProperties: false
+      required:
+      - source
+      - first_received_at
+      properties:
+        source:
+          type: string
+          enum:
+          - dart
+          - naver_disclosure
+          - sec
+          - benzinga
+          - upbit_notice
+          - bithumb_notice
+        first_received_at: *id004
+        source_event_id:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+        source_url:
+          type: string
+          format: uri
+          pattern: ^https://
+          maxLength: 512
+    SymbolEventRow:
+      description: >-
+        One official event as known at the cutoff. version_state says how the
+        version was determined: as_of_revision (the revision log;
+        version_seq is the last revision observed at or before the cutoff),
+        unchanged_since_cutoff (no revision log and the row was not written
+        later, or the source never rewrites rows), rewritten_after_cutoff (no
+        revision log and the row was written later: every value that could have
+        changed is null and superseded_later is null because a later change
+        cannot be told apart). reason reconstructed_from_revision marks a
+        superseded version rebuilt from its stored revision: only the values
+        that revision proves are present. published_at is a UTC instant and
+        published_offset the source's own offset; a date-precision publication
+        has published_date only. A row whose publication precision was never
+        recorded has all four null with not_recorded unknowns (a dart receipt
+        time the collector stored is reported with minute precision). symbol is the requested symbol; symbols are the
+        version's linked symbols. effective_at is when the event takes effect,
+        only where a source recorded it.
+      type: object
+      additionalProperties: false
+      required:
+      - row_type
+      - date
+      - symbol
+      - market
+      - event_ref
+      - event_type
+      - source
+      - status
+      - published_at
+      - published_date
+      - published_offset
+      - published_precision
+      - first_received_at
+      - revised_at
+      - effective_at
+      - relevance
+      - relevance_state
+      - relevance_basis
+      - symbols
+      - version_seq
+      - version_state
+      - superseded_later
+      - sources
+      - reason
+      properties:
+        row_type:
+          type: string
+          const: event
+        date:
+          type: string
+          format: date
+        symbol: *id001
+        market:
+          type: string
+          enum: [kr, us, crypto]
+        event_ref:
+          type: string
+          pattern: ^evt-[0-9a-f]{20}$
+        event_type: *id001
+        source:
+          type: string
+          enum:
+          - dart
+          - naver_disclosure
+          - sec
+          - benzinga
+          - upbit_notice
+          - bithumb_notice
+        status:
+          type:
+          - string
+          - 'null'
+          enum:
+          - scheduled
+          - released
+          - revised
+          - cancelled
+          - tentative
+          - null
+        published_at: *id003
+        published_date:
+          type:
+          - string
+          - 'null'
+          format: date
+        published_offset:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_+\-:/]{1,64}$
+        published_precision:
+          type:
+          - string
+          - 'null'
+          enum: [date, datetime, minute, second, null]
+        first_received_at: *id004
+        revised_at: *id003
+        effective_at: *id003
+        relevance:
+          type:
+          - string
+          - 'null'
+          enum: [direct, sector, market, null]
+        relevance_state:
+          type:
+          - string
+          - 'null'
+          enum: [known, unknown, null]
+        relevance_basis:
+          type:
+          - string
+          - 'null'
+          enum: [recorded, inferred, null]
+        symbols:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9_.:/\-]{1,32}$
+        version_seq:
+          type:
+          - integer
+          - 'null'
+          minimum: 1
+        version_state:
+          type: string
+          enum:
+          - as_of_revision
+          - unchanged_since_cutoff
+          - rewritten_after_cutoff
+        superseded_later:
+          type:
+          - boolean
+          - 'null'
+        sources:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SymbolEventSource'
+        reason:
+          type:
+          - string
+          - 'null'
+          enum:
+          - rewritten_after_cutoff
+          - reconstructed_from_revision
+          - null
+    SymbolRowCounts:
+      description: >-
+        Row counts only; nothing about the counted rows is returned. null means
+        the count could not be made and is never 0.
+      type: object
+      additionalProperties: false
+      required:
+      - events
+      - bars
+      properties:
+        events:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        bars:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+    SymbolCollectionGap:
+      description: >-
+        One day of the window whose collection is not complete. date is the
+        partition date (for sec the collector run date).
+      type: object
+      additionalProperties: false
+      required:
+      - source
+      - category
+      - date
+      - reason
+      properties:
+        source: *id001
+        category: *id001
+        date:
+          type: string
+          format: date
+        reason:
+          type: string
+          enum:
+          - not_yet_run
+          - calendar_unknown
+          - pending
+          - running
+          - partial
+          - unproven_zero
+          - failed
+          - http_4xx
+          - http_5xx
+          - timeout
+          - transport
+          - bad_response
+          - unparseable
+          - quota
+    SymbolLatestCollected:
+      description: >-
+        Per official source of the market, the newest partition date that
+        succeeded with at least one stored event (a zero that is not proven
+        complete does not advance it). null means no such partition is recorded,
+        never that nothing happened; the collection.latest_collected.<source>
+        unknown says why (no_partition when the source writes none,
+        scoped_collection when its runs cover only requested symbols).
+      type: object
+      additionalProperties: false
+      properties:
+        dart: &id_collected
+          type:
+          - string
+          - 'null'
+          format: date
+        naver_disclosure: *id_collected
+        sec: *id_collected
+        benzinga: *id_collected
+        upbit_notice: *id_collected
+        bithumb_notice: *id_collected
+    SymbolCollection:
+      description: >-
+        Ingestion state at generation time, projected from the ingestion
+        partitions. gaps lists, per partition date in the window: not_yet_run
+        (an expected dart session with no partition), calendar_unknown,
+        pending, running, partial, unproven_zero (succeeded with zero events
+        and no completeness proof), failed or the writer's closed failure code.
+        dart days are listed only on XKRX sessions; for the other sources a
+        missing partition is not listed. A pending sec partition is not listed:
+        its runs are symbol-scoped and stay pending. gaps is null when the
+        partition read failed; when more than 200 gaps exist the newest 200 are
+        returned and gaps_truncated is true.
+      type: object
+      additionalProperties: false
+      required:
+      - basis
+      - latest_collected
+      - gaps
+      - gaps_truncated
+      properties:
+        basis:
+          type: string
+          const: current_partitions
+        latest_collected:
+          $ref: '#/components/schemas/SymbolLatestCollected'
+        gaps:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/SymbolCollectionGap'
+        gaps_truncated:
+          type: boolean
+    RetroSymbolEventsResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        required:
+        - data
+        - symbol
+        - market
+        - known_cutoff
+        - excluded_after_cutoff
+        - excluded_unproven
+        - collection
+        properties:
+          data:
+            type: array
+            items:
+              oneOf:
+              - $ref: '#/components/schemas/SymbolBarRow'
+              - $ref: '#/components/schemas/SymbolEventRow'
+          symbol: *id001
+          market:
+            type: string
+            enum: [kr, us, crypto]
+          known_cutoff: *id004
+          excluded_after_cutoff:
+            $ref: '#/components/schemas/SymbolRowCounts'
+          excluded_unproven:
+            $ref: '#/components/schemas/SymbolRowCounts'
+          collection:
+            $ref: '#/components/schemas/SymbolCollection'
+      description: total counts the shown rows of the window before pagination,
+        or null with count_unavailable when an event or bar read failed or was
+        cut off. Page length is never total.
+      unevaluatedProperties: false
+    UsMoverCauseState:
+      description: >-
+        attributed - a cause in the window was received by as_of and before the
+        capture. unknown - a read failed, or a cause in the window cannot be placed
+        in time or received-timed, and none attributed. received_after_capture -
+        only causes received after the capture. none_received - no cause in the
+        window was received by as_of.
+      type: string
+      enum:
+      - attributed
+      - received_after_capture
+      - none_received
+      - unknown
+    UsMoverCause:
+      type: object
+      additionalProperties: false
+      required:
+      - source
+      - category
+      - event_ref
+      - first_received_at
+      - received_before_capture
+      - published_precision
+      properties:
+        source:
+          type: string
+          enum:
+          - benzinga
+          - benzinga_pro
+          - sec
+        category:
+          type: string
+          enum:
+          - wiim
+          - breaking_news
+          - disclosure
+        event_ref:
+          type: string
+          pattern: ^evt-[0-9a-f]{20}$
+        published_at:
+          type: string
+          format: date-time
+          description: Provider publish instant when the precision is second or minute.
+        published_date:
+          type: string
+          format: date
+          description: Provider publish date when only the date is stored.
+        published_precision:
+          type: string
+          enum:
+          - second
+          - minute
+          - date
+        first_received_at:
+          type: string
+          format: date-time
+        received_before_capture:
+          type: boolean
+    UsMoverOption:
+      type: object
+      additionalProperties: false
+      required:
+      - category
+      - event_ref
+      - event_date
+      - first_received_at
+      properties:
+        category:
+          type: string
+          enum:
+          - option_activity
+        event_ref:
+          type: string
+          pattern: ^evt-[0-9a-f]{20}$
+        event_date:
+          type: string
+          format: date
+        published_at:
+          type: string
+          format: date-time
+        published_date:
+          type: string
+          format: date
+        published_precision:
+          type: string
+          enum:
+          - second
+          - minute
+          - date
+        first_received_at:
+          type: string
+          format: date-time
+    UsMoverRow:
+      type: object
+      additionalProperties: false
+      required:
+      - market
+      - symbol
+      - session
+      - side
+      - mover_ref
+      - first_captured_at
+      - sources
+      - best_rank
+      - change_rate
+      - dollar_volume
+      - asset_type
+      - cause_window_start
+      - cause_window_end
+      - cause_state
+      - late_causes
+      - causes
+      - options
+      properties:
+        market:
+          type: string
+          const: us
+        symbol:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]{1,32}$
+        session:
+          type: string
+          enum:
+          - us_pre
+          - us_regular
+          - us_post
+        side:
+          type: string
+          enum:
+          - up
+          - down
+          - active
+        mover_ref:
+          type: string
+          pattern: ^mover-[0-9a-f]{20}$
+        first_captured_at:
+          type: string
+          format: date-time
+          description: First receipt of the mover row (the capture).
+        sources:
+          type: array
+          items:
+            type: string
+            pattern: ^[a-z_]{1,40}$
+        best_rank:
+          type: integer
+          minimum: 1
+          description: Best rank among the rows received by as_of.
+        change_rate:
+          $ref: '#/components/schemas/DecimalValue'
+          description: Stored change rate of the first capture.
+        dollar_volume:
+          $ref: '#/components/schemas/DecimalValue'
+          description: Stored dollar volume of the first capture.
+        asset_type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - common_stock
+          - etf
+          - leveraged_etf
+          - right_or_warrant
+          - unknown
+          - null
+        cause_window_start:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Session start minus the 12 hour lookback; null when the session hours are unknown.
+        cause_window_end:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Session end; null when the session hours are unknown.
+        cause_state:
+          $ref: '#/components/schemas/UsMoverCauseState'
+        late_causes:
+          type: integer
+          minimum: 0
+          description: Retro-only count of causes received after as_of whose provider time precedes it. It never changes cause_state or causes[] and is not a scoring input.
+        causes:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsMoverCause'
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsMoverOption'
+    UsMoverCausesRule:
+      description: The inputs of the cause window used for this response.
+      type: object
+      additionalProperties: false
+      required:
+      - session_date
+      - as_of_cutoff
+      - cause_lookback_hours
+      properties:
+        session_date:
+          type: string
+          format: date
+        as_of_cutoff:
+          type: string
+          format: date-time
+          description: The knowledge cutoff that the rows were judged at.
+        cause_lookback_hours:
+          type: integer
+          const: 12
+    UsMoverCausesResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        required:
+        - data
+        - rule_parameters
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/UsMoverRow'
+          rule_parameters:
+            $ref: '#/components/schemas/UsMoverCausesRule'
+      description: total counts every mover row before pagination, or null with
+        count_unavailable when a source read failed or was cut off.
   securitySchemes:
     RetroReadToken:
       type: apiKey

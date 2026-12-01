@@ -87,6 +87,63 @@ func opCalls(t *testing.T) map[string]func(*Provider, map[string]string) (Result
 		"mock_experiments": func(p *Provider, q map[string]string) (Result, error) {
 			return p.MockExperiments(ctx, &MockExperimentsParams{StrategyId: opt(q, "strategy_id")})
 		},
+		"mock_round_trips": func(p *Provider, q map[string]string) (Result, error) {
+			var venue *MockRoundTripsParamsVenue
+			if v, ok := q["venue"]; ok {
+				vv := MockRoundTripsParamsVenue(v)
+				venue = &vv
+			}
+			return p.MockRoundTrips(ctx, &MockRoundTripsParams{StrategyId: opt(q, "strategy_id"), Venue: venue})
+		},
+		"manual_paper_orders": func(p *Provider, q map[string]string) (Result, error) {
+			var venue *ManualPaperOrdersParamsVenue
+			if v, ok := q["venue"]; ok {
+				vv := ManualPaperOrdersParamsVenue(v)
+				venue = &vv
+			}
+			return p.ManualPaperOrders(ctx, &ManualPaperOrdersParams{Venue: venue})
+		},
+		"session_observation": func(p *Provider, q map[string]string) (Result, error) {
+			var market *SessionObservationParamsMarket
+			if v, ok := q["market"]; ok {
+				mv := SessionObservationParamsMarket(v)
+				market = &mv
+			}
+			return p.SessionObservation(ctx, &SessionObservationParams{Date: d(q, "date"), Market: market, Symbols: opt(q, "symbols")})
+		},
+		"retro_symbol_events": func(p *Provider, q map[string]string) (Result, error) {
+			kc, err := time.Parse(time.RFC3339, q["known_cutoff"])
+			if err != nil {
+				return nil, err
+			}
+			var market *RetroSymbolEventsParamsMarket
+			if v, ok := q["market"]; ok {
+				mv := RetroSymbolEventsParamsMarket(v)
+				market = &mv
+			}
+			return p.RetroSymbolEvents(ctx, &RetroSymbolEventsParams{Symbol: q["symbol"], Market: market, KnownCutoff: kc, From: d(q, "from"), To: d(q, "to")})
+		},
+		"us_mover_causes": func(p *Provider, q map[string]string) (Result, error) {
+			var asOf *time.Time
+			if v, ok := q["as_of"]; ok {
+				tm, err := time.Parse(time.RFC3339, v)
+				if err != nil {
+					return nil, err
+				}
+				asOf = &tm
+			}
+			var session *UsMoverCausesParamsSession
+			if v, ok := q["session"]; ok {
+				sv := UsMoverCausesParamsSession(v)
+				session = &sv
+			}
+			var side *UsMoverCausesParamsSide
+			if v, ok := q["side"]; ok {
+				sv := UsMoverCausesParamsSide(v)
+				side = &sv
+			}
+			return p.UsMoverCauses(ctx, &UsMoverCausesParams{Date: d(q, "date"), AsOf: asOf, Symbol: opt(q, "symbol"), Session: session, Side: side})
+		},
 		"get_bars": func(p *Provider, q map[string]string) (Result, error) {
 			market := GetBarsParamsMarket(q["market"])
 			var marketPtr *GetBarsParamsMarket

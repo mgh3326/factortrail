@@ -7,7 +7,7 @@
 //
 // What the layer guarantees:
 //
-//   - The base URL comes from Config only. A call chooses one of nine fixed
+//   - The base URL comes from Config only. A call chooses one of sixteen fixed
 //     operations through a typed method; no argument is a URL, path or
 //     operation name.
 //   - The read token is read once from a file and sent only as the
@@ -303,7 +303,7 @@ func decodeObject(body []byte) (Result, error) {
 	return res, nil
 }
 
-// The nine operations. Each calls its one fixed generated method exactly
+// The sixteen operations. Each calls its one fixed generated method exactly
 // once.
 
 func (p *Provider) RetroDay(ctx context.Context, q *RetroDayParams) (Result, error) {
@@ -348,4 +348,24 @@ func (p *Provider) RetroDecisions(ctx context.Context, q *RetroDecisionsParams) 
 
 func (p *Provider) RetroTimeline(ctx context.Context, q *RetroTimelineParams) (Result, error) {
 	return p.call(ctx, func(ctx context.Context) (*http.Response, error) { return p.client.RetroTimeline(ctx, q) })
+}
+
+func (p *Provider) MockRoundTrips(ctx context.Context, q *MockRoundTripsParams) (Result, error) {
+	return p.call(ctx, func(ctx context.Context) (*http.Response, error) { return p.client.MockRoundTrips(ctx, q) })
+}
+
+func (p *Provider) ManualPaperOrders(ctx context.Context, q *ManualPaperOrdersParams) (Result, error) {
+	return p.call(ctx, func(ctx context.Context) (*http.Response, error) { return p.client.ManualPaperOrders(ctx, q) })
+}
+
+func (p *Provider) SessionObservation(ctx context.Context, q *SessionObservationParams) (Result, error) {
+	return p.call(ctx, func(ctx context.Context) (*http.Response, error) { return p.client.SessionObservation(ctx, q) })
+}
+
+func (p *Provider) RetroSymbolEvents(ctx context.Context, q *RetroSymbolEventsParams) (Result, error) {
+	return p.call(ctx, func(ctx context.Context) (*http.Response, error) { return p.client.RetroSymbolEvents(ctx, q) })
+}
+
+func (p *Provider) UsMoverCauses(ctx context.Context, q *UsMoverCausesParams) (Result, error) {
+	return p.call(ctx, func(ctx context.Context) (*http.Response, error) { return p.client.UsMoverCauses(ctx, q) })
 }

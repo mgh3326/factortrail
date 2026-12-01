@@ -62,9 +62,10 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_SENTRY_ENVIRONMENT` | env only | optional Sentry environment name |
 | `--dev` | flag only | local testing mode, see below |
 
-The two retro upstream settings go together: both set, or both unset. With neither,
-the process starts, the eleven retro tools stay listed, and each call answers
-that the upstream is not configured.
+The two retro upstream settings go together for both profiles: both set, or
+both unset. With neither, the process starts, the eleven retro tools stay
+listed, and each call answers that the upstream is not configured; the board
+profile runs without retro.
 
 The upstream read token (`RETRO_API_READ_TOKEN` on the auto_trader side) is
 read from the file named by `FACTORTRAIL_RETRO_TOKEN_FILE`, once, when the

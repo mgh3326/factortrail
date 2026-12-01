@@ -40,40 +40,40 @@ func (e BarRowMarket) Valid() bool {
 
 // Defines values for BarRowSessionSegment.
 const (
-	KRXAFTER   BarRowSessionSegment = "KRX_AFTER"
-	KRXREGULAR BarRowSessionSegment = "KRX_REGULAR"
-	NXTOVERLAP BarRowSessionSegment = "NXT_OVERLAP"
-	NXTPOST    BarRowSessionSegment = "NXT_POST"
-	NXTPRE     BarRowSessionSegment = "NXT_PRE"
-	UNKNOWN    BarRowSessionSegment = "UNKNOWN"
-	USDAY      BarRowSessionSegment = "US_DAY"
-	USPOST     BarRowSessionSegment = "US_POST"
-	USPRE      BarRowSessionSegment = "US_PRE"
-	USREGULAR  BarRowSessionSegment = "US_REGULAR"
+	BarRowSessionSegmentKRXAFTER   BarRowSessionSegment = "KRX_AFTER"
+	BarRowSessionSegmentKRXREGULAR BarRowSessionSegment = "KRX_REGULAR"
+	BarRowSessionSegmentNXTOVERLAP BarRowSessionSegment = "NXT_OVERLAP"
+	BarRowSessionSegmentNXTPOST    BarRowSessionSegment = "NXT_POST"
+	BarRowSessionSegmentNXTPRE     BarRowSessionSegment = "NXT_PRE"
+	BarRowSessionSegmentUNKNOWN    BarRowSessionSegment = "UNKNOWN"
+	BarRowSessionSegmentUSDAY      BarRowSessionSegment = "US_DAY"
+	BarRowSessionSegmentUSPOST     BarRowSessionSegment = "US_POST"
+	BarRowSessionSegmentUSPRE      BarRowSessionSegment = "US_PRE"
+	BarRowSessionSegmentUSREGULAR  BarRowSessionSegment = "US_REGULAR"
 )
 
 // Valid indicates whether the value is a known member of the BarRowSessionSegment enum.
 func (e BarRowSessionSegment) Valid() bool {
 	switch e {
-	case KRXAFTER:
+	case BarRowSessionSegmentKRXAFTER:
 		return true
-	case KRXREGULAR:
+	case BarRowSessionSegmentKRXREGULAR:
 		return true
-	case NXTOVERLAP:
+	case BarRowSessionSegmentNXTOVERLAP:
 		return true
-	case NXTPOST:
+	case BarRowSessionSegmentNXTPOST:
 		return true
-	case NXTPRE:
+	case BarRowSessionSegmentNXTPRE:
 		return true
-	case UNKNOWN:
+	case BarRowSessionSegmentUNKNOWN:
 		return true
-	case USDAY:
+	case BarRowSessionSegmentUSDAY:
 		return true
-	case USPOST:
+	case BarRowSessionSegmentUSPOST:
 		return true
-	case USPRE:
+	case BarRowSessionSegmentUSPRE:
 		return true
-	case USREGULAR:
+	case BarRowSessionSegmentUSREGULAR:
 		return true
 	default:
 		return false
@@ -82,49 +82,49 @@ func (e BarRowSessionSegment) Valid() bool {
 
 // Defines values for BlockReason.
 const (
-	AutoApproveDemoted    BlockReason = "auto_approve_demoted"
-	AwaitingHumanApproval BlockReason = "awaiting_human_approval"
-	CalendarUnknown       BlockReason = "calendar_unknown"
-	DeferredSessionClosed BlockReason = "deferred_session_closed"
-	DeniedByOperator      BlockReason = "denied_by_operator"
-	DuplicateIntent       BlockReason = "duplicate_intent"
-	ExpiredValidUntil     BlockReason = "expired_valid_until"
-	InvalidValidUntil     BlockReason = "invalid_valid_until"
-	NoExecutableWindow    BlockReason = "no_executable_window"
-	RejectedBroker        BlockReason = "rejected_broker"
-	RejectedPolicyGuard   BlockReason = "rejected_policy_guard"
-	Superseded            BlockReason = "superseded"
-	Voided                BlockReason = "voided"
+	BlockReasonAutoApproveDemoted    BlockReason = "auto_approve_demoted"
+	BlockReasonAwaitingHumanApproval BlockReason = "awaiting_human_approval"
+	BlockReasonCalendarUnknown       BlockReason = "calendar_unknown"
+	BlockReasonDeferredSessionClosed BlockReason = "deferred_session_closed"
+	BlockReasonDeniedByOperator      BlockReason = "denied_by_operator"
+	BlockReasonDuplicateIntent       BlockReason = "duplicate_intent"
+	BlockReasonExpiredValidUntil     BlockReason = "expired_valid_until"
+	BlockReasonInvalidValidUntil     BlockReason = "invalid_valid_until"
+	BlockReasonNoExecutableWindow    BlockReason = "no_executable_window"
+	BlockReasonRejectedBroker        BlockReason = "rejected_broker"
+	BlockReasonRejectedPolicyGuard   BlockReason = "rejected_policy_guard"
+	BlockReasonSuperseded            BlockReason = "superseded"
+	BlockReasonVoided                BlockReason = "voided"
 )
 
 // Valid indicates whether the value is a known member of the BlockReason enum.
 func (e BlockReason) Valid() bool {
 	switch e {
-	case AutoApproveDemoted:
+	case BlockReasonAutoApproveDemoted:
 		return true
-	case AwaitingHumanApproval:
+	case BlockReasonAwaitingHumanApproval:
 		return true
-	case CalendarUnknown:
+	case BlockReasonCalendarUnknown:
 		return true
-	case DeferredSessionClosed:
+	case BlockReasonDeferredSessionClosed:
 		return true
-	case DeniedByOperator:
+	case BlockReasonDeniedByOperator:
 		return true
-	case DuplicateIntent:
+	case BlockReasonDuplicateIntent:
 		return true
-	case ExpiredValidUntil:
+	case BlockReasonExpiredValidUntil:
 		return true
-	case InvalidValidUntil:
+	case BlockReasonInvalidValidUntil:
 		return true
-	case NoExecutableWindow:
+	case BlockReasonNoExecutableWindow:
 		return true
-	case RejectedBroker:
+	case BlockReasonRejectedBroker:
 		return true
-	case RejectedPolicyGuard:
+	case BlockReasonRejectedPolicyGuard:
 		return true
-	case Superseded:
+	case BlockReasonSuperseded:
 		return true
-	case Voided:
+	case BlockReasonVoided:
 		return true
 	default:
 		return false
@@ -397,31 +397,31 @@ func (e DecisionRowMarket) Valid() bool {
 
 // Defines values for DecisionRowOrderStates.
 const (
-	Cancelled       DecisionRowOrderStates = "cancelled"
-	Expired         DecisionRowOrderStates = "expired"
-	Filled          DecisionRowOrderStates = "filled"
-	PartiallyFilled DecisionRowOrderStates = "partially_filled"
-	Rejected        DecisionRowOrderStates = "rejected"
-	Unresolved      DecisionRowOrderStates = "unresolved"
-	Working         DecisionRowOrderStates = "working"
+	DecisionRowOrderStatesCancelled       DecisionRowOrderStates = "cancelled"
+	DecisionRowOrderStatesExpired         DecisionRowOrderStates = "expired"
+	DecisionRowOrderStatesFilled          DecisionRowOrderStates = "filled"
+	DecisionRowOrderStatesPartiallyFilled DecisionRowOrderStates = "partially_filled"
+	DecisionRowOrderStatesRejected        DecisionRowOrderStates = "rejected"
+	DecisionRowOrderStatesUnresolved      DecisionRowOrderStates = "unresolved"
+	DecisionRowOrderStatesWorking         DecisionRowOrderStates = "working"
 )
 
 // Valid indicates whether the value is a known member of the DecisionRowOrderStates enum.
 func (e DecisionRowOrderStates) Valid() bool {
 	switch e {
-	case Cancelled:
+	case DecisionRowOrderStatesCancelled:
 		return true
-	case Expired:
+	case DecisionRowOrderStatesExpired:
 		return true
-	case Filled:
+	case DecisionRowOrderStatesFilled:
 		return true
-	case PartiallyFilled:
+	case DecisionRowOrderStatesPartiallyFilled:
 		return true
-	case Rejected:
+	case DecisionRowOrderStatesRejected:
 		return true
-	case Unresolved:
+	case DecisionRowOrderStatesUnresolved:
 		return true
-	case Working:
+	case DecisionRowOrderStatesWorking:
 		return true
 	default:
 		return false
@@ -737,6 +737,252 @@ func (e LinkReason) Valid() bool {
 	}
 }
 
+// Defines values for ManualPaperOrderRowBasis.
+const (
+	ManualPaperOrderRowBasisRecorded ManualPaperOrderRowBasis = "recorded"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowBasis enum.
+func (e ManualPaperOrderRowBasis) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowBasisRecorded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowBrokerFillTimeBasis.
+const (
+	ManualPaperOrderRowBrokerFillTimeBasisBrokerFilledAt ManualPaperOrderRowBrokerFillTimeBasis = "broker_filled_at"
+	ManualPaperOrderRowBrokerFillTimeBasisLessThannil    ManualPaperOrderRowBrokerFillTimeBasis = "<nil>"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowBrokerFillTimeBasis enum.
+func (e ManualPaperOrderRowBrokerFillTimeBasis) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowBrokerFillTimeBasisBrokerFilledAt:
+		return true
+	case ManualPaperOrderRowBrokerFillTimeBasisLessThannil:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowCurrency.
+const (
+	ManualPaperOrderRowCurrencyKRW ManualPaperOrderRowCurrency = "KRW"
+	ManualPaperOrderRowCurrencyUSD ManualPaperOrderRowCurrency = "USD"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowCurrency enum.
+func (e ManualPaperOrderRowCurrency) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowCurrencyKRW:
+		return true
+	case ManualPaperOrderRowCurrencyUSD:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowFeeReason.
+const (
+	ManualPaperOrderRowFeeReasonFeeBooked     ManualPaperOrderRowFeeReason = "fee_booked"
+	ManualPaperOrderRowFeeReasonFeeUnverified ManualPaperOrderRowFeeReason = "fee_unverified"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowFeeReason enum.
+func (e ManualPaperOrderRowFeeReason) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowFeeReasonFeeBooked:
+		return true
+	case ManualPaperOrderRowFeeReasonFeeUnverified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowLifecycleState.
+const (
+	ManualPaperOrderRowLifecycleStateAnomaly                     ManualPaperOrderRowLifecycleState = "anomaly"
+	ManualPaperOrderRowLifecycleStateCanceled                    ManualPaperOrderRowLifecycleState = "canceled"
+	ManualPaperOrderRowLifecycleStateClosed                      ManualPaperOrderRowLifecycleState = "closed"
+	ManualPaperOrderRowLifecycleStateFilled                      ManualPaperOrderRowLifecycleState = "filled"
+	ManualPaperOrderRowLifecycleStateFinalReconciled             ManualPaperOrderRowLifecycleState = "final_reconciled"
+	ManualPaperOrderRowLifecycleStatePlanned                     ManualPaperOrderRowLifecycleState = "planned"
+	ManualPaperOrderRowLifecycleStatePositionReconciled          ManualPaperOrderRowLifecycleState = "position_reconciled"
+	ManualPaperOrderRowLifecycleStatePreviewed                   ManualPaperOrderRowLifecycleState = "previewed"
+	ManualPaperOrderRowLifecycleStateSellValidated               ManualPaperOrderRowLifecycleState = "sell_validated"
+	ManualPaperOrderRowLifecycleStateStalePreviewCleanupRequired ManualPaperOrderRowLifecycleState = "stale_preview_cleanup_required"
+	ManualPaperOrderRowLifecycleStateSubmitted                   ManualPaperOrderRowLifecycleState = "submitted"
+	ManualPaperOrderRowLifecycleStateValidated                   ManualPaperOrderRowLifecycleState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowLifecycleState enum.
+func (e ManualPaperOrderRowLifecycleState) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowLifecycleStateAnomaly:
+		return true
+	case ManualPaperOrderRowLifecycleStateCanceled:
+		return true
+	case ManualPaperOrderRowLifecycleStateClosed:
+		return true
+	case ManualPaperOrderRowLifecycleStateFilled:
+		return true
+	case ManualPaperOrderRowLifecycleStateFinalReconciled:
+		return true
+	case ManualPaperOrderRowLifecycleStatePlanned:
+		return true
+	case ManualPaperOrderRowLifecycleStatePositionReconciled:
+		return true
+	case ManualPaperOrderRowLifecycleStatePreviewed:
+		return true
+	case ManualPaperOrderRowLifecycleStateSellValidated:
+		return true
+	case ManualPaperOrderRowLifecycleStateStalePreviewCleanupRequired:
+		return true
+	case ManualPaperOrderRowLifecycleStateSubmitted:
+		return true
+	case ManualPaperOrderRowLifecycleStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowMode.
+const (
+	ManualPaperOrderRowModeMock ManualPaperOrderRowMode = "mock"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowMode enum.
+func (e ManualPaperOrderRowMode) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowModeMock:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowNetPnlReason.
+const (
+	ManualPaperOrderRowNetPnlReasonFeeUnverified       ManualPaperOrderRowNetPnlReason = "fee_unverified"
+	ManualPaperOrderRowNetPnlReasonNetComputed         ManualPaperOrderRowNetPnlReason = "net_computed"
+	ManualPaperOrderRowNetPnlReasonNotPairedSell       ManualPaperOrderRowNetPnlReason = "not_paired_sell"
+	ManualPaperOrderRowNetPnlReasonRoundTripIncomplete ManualPaperOrderRowNetPnlReason = "round_trip_incomplete"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowNetPnlReason enum.
+func (e ManualPaperOrderRowNetPnlReason) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowNetPnlReasonFeeUnverified:
+		return true
+	case ManualPaperOrderRowNetPnlReasonNetComputed:
+		return true
+	case ManualPaperOrderRowNetPnlReasonNotPairedSell:
+		return true
+	case ManualPaperOrderRowNetPnlReasonRoundTripIncomplete:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowPairReason.
+const (
+	ManualPaperOrderRowPairReasonAmbiguousManualLink ManualPaperOrderRowPairReason = "ambiguous_manual_link"
+	ManualPaperOrderRowPairReasonLessThannil         ManualPaperOrderRowPairReason = "<nil>"
+	ManualPaperOrderRowPairReasonUnpairedManualOrder ManualPaperOrderRowPairReason = "unpaired_manual_order"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowPairReason enum.
+func (e ManualPaperOrderRowPairReason) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowPairReasonAmbiguousManualLink:
+		return true
+	case ManualPaperOrderRowPairReasonLessThannil:
+		return true
+	case ManualPaperOrderRowPairReasonUnpairedManualOrder:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowPairState.
+const (
+	Paired   ManualPaperOrderRowPairState = "paired"
+	Unpaired ManualPaperOrderRowPairState = "unpaired"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowPairState enum.
+func (e ManualPaperOrderRowPairState) Valid() bool {
+	switch e {
+	case Paired:
+		return true
+	case Unpaired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowSide.
+const (
+	ManualPaperOrderRowSideBuy  ManualPaperOrderRowSide = "buy"
+	ManualPaperOrderRowSideSell ManualPaperOrderRowSide = "sell"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowSide enum.
+func (e ManualPaperOrderRowSide) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowSideBuy:
+		return true
+	case ManualPaperOrderRowSideSell:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowUnit.
+const (
+	ManualPaperOrderRowUnitCurrency ManualPaperOrderRowUnit = "currency"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowUnit enum.
+func (e ManualPaperOrderRowUnit) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowUnitCurrency:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ManualPaperOrderRowVenue.
+const (
+	ManualPaperOrderRowVenueAlpacaPaper       ManualPaperOrderRowVenue = "alpaca_paper"
+	ManualPaperOrderRowVenueAlpacaPaperCrypto ManualPaperOrderRowVenue = "alpaca_paper_crypto"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowVenue enum.
+func (e ManualPaperOrderRowVenue) Valid() bool {
+	switch e {
+	case ManualPaperOrderRowVenueAlpacaPaper:
+		return true
+	case ManualPaperOrderRowVenueAlpacaPaperCrypto:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PositionRowLotState.
 const (
 	PositionRowLotStateKnown   PositionRowLotState = "known"
@@ -770,6 +1016,27 @@ func (e PositionRowMarket) Valid() bool {
 	case PositionRowMarketKr:
 		return true
 	case PositionRowMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RetroSymbolEventsResponseMarket.
+const (
+	RetroSymbolEventsResponseMarketCrypto RetroSymbolEventsResponseMarket = "crypto"
+	RetroSymbolEventsResponseMarketKr     RetroSymbolEventsResponseMarket = "kr"
+	RetroSymbolEventsResponseMarketUs     RetroSymbolEventsResponseMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the RetroSymbolEventsResponseMarket enum.
+func (e RetroSymbolEventsResponseMarket) Valid() bool {
+	switch e {
+	case RetroSymbolEventsResponseMarketCrypto:
+		return true
+	case RetroSymbolEventsResponseMarketKr:
+		return true
+	case RetroSymbolEventsResponseMarketUs:
 		return true
 	default:
 		return false
@@ -815,6 +1082,36 @@ func (e RetroTimelineRowMinuteBarsReason) Valid() bool {
 	}
 }
 
+// Defines values for RetroTimelineRowPlanReason.
+const (
+	RetroTimelineRowPlanReasonBudgetOrGuardBlock   RetroTimelineRowPlanReason = "budget_or_guard_block"
+	RetroTimelineRowPlanReasonCandidateNotCaptured RetroTimelineRowPlanReason = "candidate_not_captured"
+	RetroTimelineRowPlanReasonConditionNotReached  RetroTimelineRowPlanReason = "condition_not_reached"
+	RetroTimelineRowPlanReasonDataDelayedOrMissing RetroTimelineRowPlanReason = "data_delayed_or_missing"
+	RetroTimelineRowPlanReasonSourceUnavailable    RetroTimelineRowPlanReason = "source_unavailable"
+	RetroTimelineRowPlanReasonUnfilled             RetroTimelineRowPlanReason = "unfilled"
+)
+
+// Valid indicates whether the value is a known member of the RetroTimelineRowPlanReason enum.
+func (e RetroTimelineRowPlanReason) Valid() bool {
+	switch e {
+	case RetroTimelineRowPlanReasonBudgetOrGuardBlock:
+		return true
+	case RetroTimelineRowPlanReasonCandidateNotCaptured:
+		return true
+	case RetroTimelineRowPlanReasonConditionNotReached:
+		return true
+	case RetroTimelineRowPlanReasonDataDelayedOrMissing:
+		return true
+	case RetroTimelineRowPlanReasonSourceUnavailable:
+		return true
+	case RetroTimelineRowPlanReasonUnfilled:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RetroTimelineRowState.
 const (
 	RetroTimelineRowStateAdmittedHeld         RetroTimelineRowState = "admitted_held"
@@ -851,6 +1148,258 @@ func (e RetroTimelineRowState) Valid() bool {
 	}
 }
 
+// Defines values for RoundTripLegBrokerSide.
+const (
+	RoundTripLegBrokerSideBuy  RoundTripLegBrokerSide = "buy"
+	RoundTripLegBrokerSideSell RoundTripLegBrokerSide = "sell"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripLegBrokerSide enum.
+func (e RoundTripLegBrokerSide) Valid() bool {
+	switch e {
+	case RoundTripLegBrokerSideBuy:
+		return true
+	case RoundTripLegBrokerSideSell:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripLegRole.
+const (
+	Entry RoundTripLegRole = "entry"
+	Exit  RoundTripLegRole = "exit"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripLegRole enum.
+func (e RoundTripLegRole) Valid() bool {
+	switch e {
+	case Entry:
+		return true
+	case Exit:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripLegSide.
+const (
+	RoundTripLegSideBuy   RoundTripLegSide = "buy"
+	RoundTripLegSideCover RoundTripLegSide = "cover"
+	RoundTripLegSideSell  RoundTripLegSide = "sell"
+	RoundTripLegSideShort RoundTripLegSide = "short"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripLegSide enum.
+func (e RoundTripLegSide) Valid() bool {
+	switch e {
+	case RoundTripLegSideBuy:
+		return true
+	case RoundTripLegSideCover:
+		return true
+	case RoundTripLegSideSell:
+		return true
+	case RoundTripLegSideShort:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripLegStatus.
+const (
+	RoundTripLegStatusAccepted        RoundTripLegStatus = "accepted"
+	RoundTripLegStatusCanceled        RoundTripLegStatus = "canceled"
+	RoundTripLegStatusClosed          RoundTripLegStatus = "closed"
+	RoundTripLegStatusFilled          RoundTripLegStatus = "filled"
+	RoundTripLegStatusPartiallyFilled RoundTripLegStatus = "partially_filled"
+	RoundTripLegStatusPlanned         RoundTripLegStatus = "planned"
+	RoundTripLegStatusRejected        RoundTripLegStatus = "rejected"
+	RoundTripLegStatusSending         RoundTripLegStatus = "sending"
+	RoundTripLegStatusUncertain       RoundTripLegStatus = "uncertain"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripLegStatus enum.
+func (e RoundTripLegStatus) Valid() bool {
+	switch e {
+	case RoundTripLegStatusAccepted:
+		return true
+	case RoundTripLegStatusCanceled:
+		return true
+	case RoundTripLegStatusClosed:
+		return true
+	case RoundTripLegStatusFilled:
+		return true
+	case RoundTripLegStatusPartiallyFilled:
+		return true
+	case RoundTripLegStatusPlanned:
+		return true
+	case RoundTripLegStatusRejected:
+		return true
+	case RoundTripLegStatusSending:
+		return true
+	case RoundTripLegStatusUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripRowBasis.
+const (
+	RoundTripRowBasisInference RoundTripRowBasis = "inference"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripRowBasis enum.
+func (e RoundTripRowBasis) Valid() bool {
+	switch e {
+	case RoundTripRowBasisInference:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripRowFillTimeBasis.
+const (
+	RoundTripRowFillTimeBasisBrokerActivityTime RoundTripRowFillTimeBasis = "broker_activity_time"
+	RoundTripRowFillTimeBasisBrokerFilledAt     RoundTripRowFillTimeBasis = "broker_filled_at"
+	RoundTripRowFillTimeBasisLessThannil        RoundTripRowFillTimeBasis = "<nil>"
+	RoundTripRowFillTimeBasisObservedSnapshot   RoundTripRowFillTimeBasis = "observed_snapshot"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripRowFillTimeBasis enum.
+func (e RoundTripRowFillTimeBasis) Valid() bool {
+	switch e {
+	case RoundTripRowFillTimeBasisBrokerActivityTime:
+		return true
+	case RoundTripRowFillTimeBasisBrokerFilledAt:
+		return true
+	case RoundTripRowFillTimeBasisLessThannil:
+		return true
+	case RoundTripRowFillTimeBasisObservedSnapshot:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripRowMode.
+const (
+	RoundTripRowModeMock RoundTripRowMode = "mock"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripRowMode enum.
+func (e RoundTripRowMode) Valid() bool {
+	switch e {
+	case RoundTripRowModeMock:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripRowReason.
+const (
+	RoundTripRowReasonAwaitingCloseEvidence RoundTripRowReason = "awaiting_close_evidence"
+	RoundTripRowReasonAwaitingFill          RoundTripRowReason = "awaiting_fill"
+	RoundTripRowReasonCanceled              RoundTripRowReason = "canceled"
+	RoundTripRowReasonIncompleteEvidence    RoundTripRowReason = "incomplete_evidence"
+	RoundTripRowReasonLessThannil           RoundTripRowReason = "<nil>"
+	RoundTripRowReasonNotSent               RoundTripRowReason = "not_sent"
+	RoundTripRowReasonPnlUnrecorded         RoundTripRowReason = "pnl_unrecorded"
+	RoundTripRowReasonRejected              RoundTripRowReason = "rejected"
+	RoundTripRowReasonUncertainLeg          RoundTripRowReason = "uncertain_leg"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripRowReason enum.
+func (e RoundTripRowReason) Valid() bool {
+	switch e {
+	case RoundTripRowReasonAwaitingCloseEvidence:
+		return true
+	case RoundTripRowReasonAwaitingFill:
+		return true
+	case RoundTripRowReasonCanceled:
+		return true
+	case RoundTripRowReasonIncompleteEvidence:
+		return true
+	case RoundTripRowReasonLessThannil:
+		return true
+	case RoundTripRowReasonNotSent:
+		return true
+	case RoundTripRowReasonPnlUnrecorded:
+		return true
+	case RoundTripRowReasonRejected:
+		return true
+	case RoundTripRowReasonUncertainLeg:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripRowSide.
+const (
+	RoundTripRowSideBuy         RoundTripRowSide = "buy"
+	RoundTripRowSideLessThannil RoundTripRowSide = "<nil>"
+	RoundTripRowSideShort       RoundTripRowSide = "short"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripRowSide enum.
+func (e RoundTripRowSide) Valid() bool {
+	switch e {
+	case RoundTripRowSideBuy:
+		return true
+	case RoundTripRowSideLessThannil:
+		return true
+	case RoundTripRowSideShort:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripRowState.
+const (
+	RoundTripRowStateClosed     RoundTripRowState = "closed"
+	RoundTripRowStateNotFilled  RoundTripRowState = "not_filled"
+	RoundTripRowStateOpen       RoundTripRowState = "open"
+	RoundTripRowStateUnresolved RoundTripRowState = "unresolved"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripRowState enum.
+func (e RoundTripRowState) Valid() bool {
+	switch e {
+	case RoundTripRowStateClosed:
+		return true
+	case RoundTripRowStateNotFilled:
+		return true
+	case RoundTripRowStateOpen:
+		return true
+	case RoundTripRowStateUnresolved:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoundTripRowUnit.
+const (
+	RoundTripRowUnitCurrency RoundTripRowUnit = "currency"
+)
+
+// Valid indicates whether the value is a known member of the RoundTripRowUnit enum.
+func (e RoundTripRowUnit) Valid() bool {
+	switch e {
+	case RoundTripRowUnitCurrency:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ScoreRowBasis.
 const (
 	HoldingsOnly  ScoreRowBasis = "holdings_only"
@@ -874,19 +1423,676 @@ func (e ScoreRowBasis) Valid() bool {
 
 // Defines values for ScoreRowScope.
 const (
-	Account ScoreRowScope = "account"
-	Market  ScoreRowScope = "market"
-	Sleeve  ScoreRowScope = "sleeve"
+	ScoreRowScopeAccount ScoreRowScope = "account"
+	ScoreRowScopeMarket  ScoreRowScope = "market"
+	ScoreRowScopeSleeve  ScoreRowScope = "sleeve"
 )
 
 // Valid indicates whether the value is a known member of the ScoreRowScope enum.
 func (e ScoreRowScope) Valid() bool {
 	switch e {
-	case Account:
+	case ScoreRowScopeAccount:
 		return true
-	case Market:
+	case ScoreRowScopeMarket:
 		return true
-	case Sleeve:
+	case ScoreRowScopeSleeve:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowCurrency.
+const (
+	SessionObservationRowCurrencyKRW         SessionObservationRowCurrency = "KRW"
+	SessionObservationRowCurrencyLessThannil SessionObservationRowCurrency = "<nil>"
+	SessionObservationRowCurrencyUSD         SessionObservationRowCurrency = "USD"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowCurrency enum.
+func (e SessionObservationRowCurrency) Valid() bool {
+	switch e {
+	case SessionObservationRowCurrencyKRW:
+		return true
+	case SessionObservationRowCurrencyLessThannil:
+		return true
+	case SessionObservationRowCurrencyUSD:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowMarket.
+const (
+	SessionObservationRowMarketFutures SessionObservationRowMarket = "futures"
+	SessionObservationRowMarketKr      SessionObservationRowMarket = "kr"
+	SessionObservationRowMarketUs      SessionObservationRowMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowMarket enum.
+func (e SessionObservationRowMarket) Valid() bool {
+	switch e {
+	case SessionObservationRowMarketFutures:
+		return true
+	case SessionObservationRowMarketKr:
+		return true
+	case SessionObservationRowMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowOrigin.
+const (
+	Fixed          SessionObservationRowOrigin = "fixed"
+	Mover          SessionObservationRowOrigin = "mover"
+	Requested      SessionObservationRowOrigin = "requested"
+	StoredContract SessionObservationRowOrigin = "stored_contract"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowOrigin enum.
+func (e SessionObservationRowOrigin) Valid() bool {
+	switch e {
+	case Fixed:
+		return true
+	case Mover:
+		return true
+	case Requested:
+		return true
+	case StoredContract:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowPhase.
+const (
+	SessionObservationRowPhaseBeforeOpen    SessionObservationRowPhase = "before_open"
+	SessionObservationRowPhaseEnded         SessionObservationRowPhase = "ended"
+	SessionObservationRowPhaseNotTradingDay SessionObservationRowPhase = "not_trading_day"
+	SessionObservationRowPhaseOpen          SessionObservationRowPhase = "open"
+	SessionObservationRowPhaseUnknown       SessionObservationRowPhase = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowPhase enum.
+func (e SessionObservationRowPhase) Valid() bool {
+	switch e {
+	case SessionObservationRowPhaseBeforeOpen:
+		return true
+	case SessionObservationRowPhaseEnded:
+		return true
+	case SessionObservationRowPhaseNotTradingDay:
+		return true
+	case SessionObservationRowPhaseOpen:
+		return true
+	case SessionObservationRowPhaseUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowReason.
+const (
+	SessionObservationRowReasonAwaitingFirstReceipt        SessionObservationRowReason = "awaiting_first_receipt"
+	SessionObservationRowReasonCalendarUnknown             SessionObservationRowReason = "calendar_unknown"
+	SessionObservationRowReasonCollectionUnsupported       SessionObservationRowReason = "collection_unsupported"
+	SessionObservationRowReasonEligibilityUnknown          SessionObservationRowReason = "eligibility_unknown"
+	SessionObservationRowReasonLatestBarOlderThanThreshold SessionObservationRowReason = "latest_bar_older_than_threshold"
+	SessionObservationRowReasonNoStoredBars                SessionObservationRowReason = "no_stored_bars"
+	SessionObservationRowReasonNotTradingDay               SessionObservationRowReason = "not_trading_day"
+	SessionObservationRowReasonOnlyZeroVolumeBars          SessionObservationRowReason = "only_zero_volume_bars"
+	SessionObservationRowReasonReceiveLagOverThreshold     SessionObservationRowReason = "receive_lag_over_threshold"
+	SessionObservationRowReasonSessionNotStarted           SessionObservationRowReason = "session_not_started"
+	SessionObservationRowReasonSourceUnavailable           SessionObservationRowReason = "source_unavailable"
+	SessionObservationRowReasonSymbolNotInUniverse         SessionObservationRowReason = "symbol_not_in_universe"
+	SessionObservationRowReasonSymbolNotNxtEligible        SessionObservationRowReason = "symbol_not_nxt_eligible"
+	SessionObservationRowReasonTradeBarsReceived           SessionObservationRowReason = "trade_bars_received"
+	SessionObservationRowReasonWindowUnknown               SessionObservationRowReason = "window_unknown"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowReason enum.
+func (e SessionObservationRowReason) Valid() bool {
+	switch e {
+	case SessionObservationRowReasonAwaitingFirstReceipt:
+		return true
+	case SessionObservationRowReasonCalendarUnknown:
+		return true
+	case SessionObservationRowReasonCollectionUnsupported:
+		return true
+	case SessionObservationRowReasonEligibilityUnknown:
+		return true
+	case SessionObservationRowReasonLatestBarOlderThanThreshold:
+		return true
+	case SessionObservationRowReasonNoStoredBars:
+		return true
+	case SessionObservationRowReasonNotTradingDay:
+		return true
+	case SessionObservationRowReasonOnlyZeroVolumeBars:
+		return true
+	case SessionObservationRowReasonReceiveLagOverThreshold:
+		return true
+	case SessionObservationRowReasonSessionNotStarted:
+		return true
+	case SessionObservationRowReasonSourceUnavailable:
+		return true
+	case SessionObservationRowReasonSymbolNotInUniverse:
+		return true
+	case SessionObservationRowReasonSymbolNotNxtEligible:
+		return true
+	case SessionObservationRowReasonTradeBarsReceived:
+		return true
+	case SessionObservationRowReasonWindowUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowReferenceCloseBasis.
+const (
+	SessionObservationRowReferenceCloseBasisKrxOfficial SessionObservationRowReferenceCloseBasis = "krx_official"
+	SessionObservationRowReferenceCloseBasisLessThannil SessionObservationRowReferenceCloseBasis = "<nil>"
+	SessionObservationRowReferenceCloseBasisStoredDaily SessionObservationRowReferenceCloseBasis = "stored_daily"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowReferenceCloseBasis enum.
+func (e SessionObservationRowReferenceCloseBasis) Valid() bool {
+	switch e {
+	case SessionObservationRowReferenceCloseBasisKrxOfficial:
+		return true
+	case SessionObservationRowReferenceCloseBasisLessThannil:
+		return true
+	case SessionObservationRowReferenceCloseBasisStoredDaily:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowReferenceCloseReason.
+const (
+	SessionObservationRowReferenceCloseReasonCalendarUnknown   SessionObservationRowReferenceCloseReason = "calendar_unknown"
+	SessionObservationRowReferenceCloseReasonLessThannil       SessionObservationRowReferenceCloseReason = "<nil>"
+	SessionObservationRowReferenceCloseReasonNoStoredClose     SessionObservationRowReferenceCloseReason = "no_stored_close"
+	SessionObservationRowReferenceCloseReasonSourceMixed       SessionObservationRowReferenceCloseReason = "source_mixed"
+	SessionObservationRowReferenceCloseReasonSourceUnavailable SessionObservationRowReferenceCloseReason = "source_unavailable"
+	SessionObservationRowReferenceCloseReasonUnsupported       SessionObservationRowReferenceCloseReason = "unsupported"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowReferenceCloseReason enum.
+func (e SessionObservationRowReferenceCloseReason) Valid() bool {
+	switch e {
+	case SessionObservationRowReferenceCloseReasonCalendarUnknown:
+		return true
+	case SessionObservationRowReferenceCloseReasonLessThannil:
+		return true
+	case SessionObservationRowReferenceCloseReasonNoStoredClose:
+		return true
+	case SessionObservationRowReferenceCloseReasonSourceMixed:
+		return true
+	case SessionObservationRowReferenceCloseReasonSourceUnavailable:
+		return true
+	case SessionObservationRowReferenceCloseReasonUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowSession.
+const (
+	SessionObservationRowSessionFUTDAY     SessionObservationRowSession = "FUT_DAY"
+	SessionObservationRowSessionFUTNIGHT   SessionObservationRowSession = "FUT_NIGHT"
+	SessionObservationRowSessionKRXAFTER   SessionObservationRowSession = "KRX_AFTER"
+	SessionObservationRowSessionKRXREGULAR SessionObservationRowSession = "KRX_REGULAR"
+	SessionObservationRowSessionNXTOVERLAP SessionObservationRowSession = "NXT_OVERLAP"
+	SessionObservationRowSessionNXTPOST    SessionObservationRowSession = "NXT_POST"
+	SessionObservationRowSessionNXTPRE     SessionObservationRowSession = "NXT_PRE"
+	SessionObservationRowSessionUSDAY      SessionObservationRowSession = "US_DAY"
+	SessionObservationRowSessionUSPOST     SessionObservationRowSession = "US_POST"
+	SessionObservationRowSessionUSPRE      SessionObservationRowSession = "US_PRE"
+	SessionObservationRowSessionUSREGULAR  SessionObservationRowSession = "US_REGULAR"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowSession enum.
+func (e SessionObservationRowSession) Valid() bool {
+	switch e {
+	case SessionObservationRowSessionFUTDAY:
+		return true
+	case SessionObservationRowSessionFUTNIGHT:
+		return true
+	case SessionObservationRowSessionKRXAFTER:
+		return true
+	case SessionObservationRowSessionKRXREGULAR:
+		return true
+	case SessionObservationRowSessionNXTOVERLAP:
+		return true
+	case SessionObservationRowSessionNXTPOST:
+		return true
+	case SessionObservationRowSessionNXTPRE:
+		return true
+	case SessionObservationRowSessionUSDAY:
+		return true
+	case SessionObservationRowSessionUSPOST:
+		return true
+	case SessionObservationRowSessionUSPRE:
+		return true
+	case SessionObservationRowSessionUSREGULAR:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionObservationRowState.
+const (
+	SessionObservationRowStateClosed       SessionObservationRowState = "closed"
+	SessionObservationRowStateDelayed      SessionObservationRowState = "delayed"
+	SessionObservationRowStateLessThannil  SessionObservationRowState = "<nil>"
+	SessionObservationRowStateNoTrades     SessionObservationRowState = "no_trades"
+	SessionObservationRowStateNotCollected SessionObservationRowState = "not_collected"
+	SessionObservationRowStateObserved     SessionObservationRowState = "observed"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationRowState enum.
+func (e SessionObservationRowState) Valid() bool {
+	switch e {
+	case SessionObservationRowStateClosed:
+		return true
+	case SessionObservationRowStateDelayed:
+		return true
+	case SessionObservationRowStateLessThannil:
+		return true
+	case SessionObservationRowStateNoTrades:
+		return true
+	case SessionObservationRowStateNotCollected:
+		return true
+	case SessionObservationRowStateObserved:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolBarRowAvailabilityBasis.
+const (
+	LastStoredWrite SymbolBarRowAvailabilityBasis = "last_stored_write"
+)
+
+// Valid indicates whether the value is a known member of the SymbolBarRowAvailabilityBasis enum.
+func (e SymbolBarRowAvailabilityBasis) Valid() bool {
+	switch e {
+	case LastStoredWrite:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolBarRowMarket.
+const (
+	SymbolBarRowMarketCrypto SymbolBarRowMarket = "crypto"
+	SymbolBarRowMarketKr     SymbolBarRowMarket = "kr"
+	SymbolBarRowMarketUs     SymbolBarRowMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the SymbolBarRowMarket enum.
+func (e SymbolBarRowMarket) Valid() bool {
+	switch e {
+	case SymbolBarRowMarketCrypto:
+		return true
+	case SymbolBarRowMarketKr:
+		return true
+	case SymbolBarRowMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolBarRowRowType.
+const (
+	Bar SymbolBarRowRowType = "bar"
+)
+
+// Valid indicates whether the value is a known member of the SymbolBarRowRowType enum.
+func (e SymbolBarRowRowType) Valid() bool {
+	switch e {
+	case Bar:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolCollectionBasis.
+const (
+	CurrentPartitions SymbolCollectionBasis = "current_partitions"
+)
+
+// Valid indicates whether the value is a known member of the SymbolCollectionBasis enum.
+func (e SymbolCollectionBasis) Valid() bool {
+	switch e {
+	case CurrentPartitions:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolCollectionGapReason.
+const (
+	SymbolCollectionGapReasonBadResponse     SymbolCollectionGapReason = "bad_response"
+	SymbolCollectionGapReasonCalendarUnknown SymbolCollectionGapReason = "calendar_unknown"
+	SymbolCollectionGapReasonFailed          SymbolCollectionGapReason = "failed"
+	SymbolCollectionGapReasonHttp4xx         SymbolCollectionGapReason = "http_4xx"
+	SymbolCollectionGapReasonHttp5xx         SymbolCollectionGapReason = "http_5xx"
+	SymbolCollectionGapReasonNotYetRun       SymbolCollectionGapReason = "not_yet_run"
+	SymbolCollectionGapReasonPartial         SymbolCollectionGapReason = "partial"
+	SymbolCollectionGapReasonPending         SymbolCollectionGapReason = "pending"
+	SymbolCollectionGapReasonQuota           SymbolCollectionGapReason = "quota"
+	SymbolCollectionGapReasonRunning         SymbolCollectionGapReason = "running"
+	SymbolCollectionGapReasonTimeout         SymbolCollectionGapReason = "timeout"
+	SymbolCollectionGapReasonTransport       SymbolCollectionGapReason = "transport"
+	SymbolCollectionGapReasonUnparseable     SymbolCollectionGapReason = "unparseable"
+	SymbolCollectionGapReasonUnprovenZero    SymbolCollectionGapReason = "unproven_zero"
+)
+
+// Valid indicates whether the value is a known member of the SymbolCollectionGapReason enum.
+func (e SymbolCollectionGapReason) Valid() bool {
+	switch e {
+	case SymbolCollectionGapReasonBadResponse:
+		return true
+	case SymbolCollectionGapReasonCalendarUnknown:
+		return true
+	case SymbolCollectionGapReasonFailed:
+		return true
+	case SymbolCollectionGapReasonHttp4xx:
+		return true
+	case SymbolCollectionGapReasonHttp5xx:
+		return true
+	case SymbolCollectionGapReasonNotYetRun:
+		return true
+	case SymbolCollectionGapReasonPartial:
+		return true
+	case SymbolCollectionGapReasonPending:
+		return true
+	case SymbolCollectionGapReasonQuota:
+		return true
+	case SymbolCollectionGapReasonRunning:
+		return true
+	case SymbolCollectionGapReasonTimeout:
+		return true
+	case SymbolCollectionGapReasonTransport:
+		return true
+	case SymbolCollectionGapReasonUnparseable:
+		return true
+	case SymbolCollectionGapReasonUnprovenZero:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowMarket.
+const (
+	SymbolEventRowMarketCrypto SymbolEventRowMarket = "crypto"
+	SymbolEventRowMarketKr     SymbolEventRowMarket = "kr"
+	SymbolEventRowMarketUs     SymbolEventRowMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowMarket enum.
+func (e SymbolEventRowMarket) Valid() bool {
+	switch e {
+	case SymbolEventRowMarketCrypto:
+		return true
+	case SymbolEventRowMarketKr:
+		return true
+	case SymbolEventRowMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowPublishedPrecision.
+const (
+	SymbolEventRowPublishedPrecisionDate        SymbolEventRowPublishedPrecision = "date"
+	SymbolEventRowPublishedPrecisionDatetime    SymbolEventRowPublishedPrecision = "datetime"
+	SymbolEventRowPublishedPrecisionLessThannil SymbolEventRowPublishedPrecision = "<nil>"
+	SymbolEventRowPublishedPrecisionMinute      SymbolEventRowPublishedPrecision = "minute"
+	SymbolEventRowPublishedPrecisionSecond      SymbolEventRowPublishedPrecision = "second"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowPublishedPrecision enum.
+func (e SymbolEventRowPublishedPrecision) Valid() bool {
+	switch e {
+	case SymbolEventRowPublishedPrecisionDate:
+		return true
+	case SymbolEventRowPublishedPrecisionDatetime:
+		return true
+	case SymbolEventRowPublishedPrecisionLessThannil:
+		return true
+	case SymbolEventRowPublishedPrecisionMinute:
+		return true
+	case SymbolEventRowPublishedPrecisionSecond:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowReason.
+const (
+	SymbolEventRowReasonLessThannil               SymbolEventRowReason = "<nil>"
+	SymbolEventRowReasonReconstructedFromRevision SymbolEventRowReason = "reconstructed_from_revision"
+	SymbolEventRowReasonRewrittenAfterCutoff      SymbolEventRowReason = "rewritten_after_cutoff"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowReason enum.
+func (e SymbolEventRowReason) Valid() bool {
+	switch e {
+	case SymbolEventRowReasonLessThannil:
+		return true
+	case SymbolEventRowReasonReconstructedFromRevision:
+		return true
+	case SymbolEventRowReasonRewrittenAfterCutoff:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowRelevance.
+const (
+	SymbolEventRowRelevanceDirect      SymbolEventRowRelevance = "direct"
+	SymbolEventRowRelevanceLessThannil SymbolEventRowRelevance = "<nil>"
+	SymbolEventRowRelevanceMarket      SymbolEventRowRelevance = "market"
+	SymbolEventRowRelevanceSector      SymbolEventRowRelevance = "sector"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowRelevance enum.
+func (e SymbolEventRowRelevance) Valid() bool {
+	switch e {
+	case SymbolEventRowRelevanceDirect:
+		return true
+	case SymbolEventRowRelevanceLessThannil:
+		return true
+	case SymbolEventRowRelevanceMarket:
+		return true
+	case SymbolEventRowRelevanceSector:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowRelevanceBasis.
+const (
+	SymbolEventRowRelevanceBasisInferred    SymbolEventRowRelevanceBasis = "inferred"
+	SymbolEventRowRelevanceBasisLessThannil SymbolEventRowRelevanceBasis = "<nil>"
+	SymbolEventRowRelevanceBasisRecorded    SymbolEventRowRelevanceBasis = "recorded"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowRelevanceBasis enum.
+func (e SymbolEventRowRelevanceBasis) Valid() bool {
+	switch e {
+	case SymbolEventRowRelevanceBasisInferred:
+		return true
+	case SymbolEventRowRelevanceBasisLessThannil:
+		return true
+	case SymbolEventRowRelevanceBasisRecorded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowRelevanceState.
+const (
+	SymbolEventRowRelevanceStateKnown       SymbolEventRowRelevanceState = "known"
+	SymbolEventRowRelevanceStateLessThannil SymbolEventRowRelevanceState = "<nil>"
+	SymbolEventRowRelevanceStateUnknown     SymbolEventRowRelevanceState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowRelevanceState enum.
+func (e SymbolEventRowRelevanceState) Valid() bool {
+	switch e {
+	case SymbolEventRowRelevanceStateKnown:
+		return true
+	case SymbolEventRowRelevanceStateLessThannil:
+		return true
+	case SymbolEventRowRelevanceStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowRowType.
+const (
+	Event SymbolEventRowRowType = "event"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowRowType enum.
+func (e SymbolEventRowRowType) Valid() bool {
+	switch e {
+	case Event:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowSource.
+const (
+	SymbolEventRowSourceBenzinga        SymbolEventRowSource = "benzinga"
+	SymbolEventRowSourceBithumbNotice   SymbolEventRowSource = "bithumb_notice"
+	SymbolEventRowSourceDart            SymbolEventRowSource = "dart"
+	SymbolEventRowSourceNaverDisclosure SymbolEventRowSource = "naver_disclosure"
+	SymbolEventRowSourceSec             SymbolEventRowSource = "sec"
+	SymbolEventRowSourceUpbitNotice     SymbolEventRowSource = "upbit_notice"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowSource enum.
+func (e SymbolEventRowSource) Valid() bool {
+	switch e {
+	case SymbolEventRowSourceBenzinga:
+		return true
+	case SymbolEventRowSourceBithumbNotice:
+		return true
+	case SymbolEventRowSourceDart:
+		return true
+	case SymbolEventRowSourceNaverDisclosure:
+		return true
+	case SymbolEventRowSourceSec:
+		return true
+	case SymbolEventRowSourceUpbitNotice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowStatus.
+const (
+	SymbolEventRowStatusCancelled   SymbolEventRowStatus = "cancelled"
+	SymbolEventRowStatusLessThannil SymbolEventRowStatus = "<nil>"
+	SymbolEventRowStatusReleased    SymbolEventRowStatus = "released"
+	SymbolEventRowStatusRevised     SymbolEventRowStatus = "revised"
+	SymbolEventRowStatusScheduled   SymbolEventRowStatus = "scheduled"
+	SymbolEventRowStatusTentative   SymbolEventRowStatus = "tentative"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowStatus enum.
+func (e SymbolEventRowStatus) Valid() bool {
+	switch e {
+	case SymbolEventRowStatusCancelled:
+		return true
+	case SymbolEventRowStatusLessThannil:
+		return true
+	case SymbolEventRowStatusReleased:
+		return true
+	case SymbolEventRowStatusRevised:
+		return true
+	case SymbolEventRowStatusScheduled:
+		return true
+	case SymbolEventRowStatusTentative:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventRowVersionState.
+const (
+	SymbolEventRowVersionStateAsOfRevision         SymbolEventRowVersionState = "as_of_revision"
+	SymbolEventRowVersionStateRewrittenAfterCutoff SymbolEventRowVersionState = "rewritten_after_cutoff"
+	SymbolEventRowVersionStateUnchangedSinceCutoff SymbolEventRowVersionState = "unchanged_since_cutoff"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventRowVersionState enum.
+func (e SymbolEventRowVersionState) Valid() bool {
+	switch e {
+	case SymbolEventRowVersionStateAsOfRevision:
+		return true
+	case SymbolEventRowVersionStateRewrittenAfterCutoff:
+		return true
+	case SymbolEventRowVersionStateUnchangedSinceCutoff:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SymbolEventSourceSource.
+const (
+	SymbolEventSourceSourceBenzinga        SymbolEventSourceSource = "benzinga"
+	SymbolEventSourceSourceBithumbNotice   SymbolEventSourceSource = "bithumb_notice"
+	SymbolEventSourceSourceDart            SymbolEventSourceSource = "dart"
+	SymbolEventSourceSourceNaverDisclosure SymbolEventSourceSource = "naver_disclosure"
+	SymbolEventSourceSourceSec             SymbolEventSourceSource = "sec"
+	SymbolEventSourceSourceUpbitNotice     SymbolEventSourceSource = "upbit_notice"
+)
+
+// Valid indicates whether the value is a known member of the SymbolEventSourceSource enum.
+func (e SymbolEventSourceSource) Valid() bool {
+	switch e {
+	case SymbolEventSourceSourceBenzinga:
+		return true
+	case SymbolEventSourceSourceBithumbNotice:
+		return true
+	case SymbolEventSourceSourceDart:
+		return true
+	case SymbolEventSourceSourceNaverDisclosure:
+		return true
+	case SymbolEventSourceSourceSec:
+		return true
+	case SymbolEventSourceSourceUpbitNotice:
 		return true
 	default:
 		return false
@@ -966,6 +2172,7 @@ const (
 	TimelineEventSourceObservationLog TimelineEventSource = "observation_log"
 	TimelineEventSourceOrder          TimelineEventSource = "order"
 	TimelineEventSourcePickLog        TimelineEventSource = "pick_log"
+	TimelineEventSourcePlan           TimelineEventSource = "plan"
 	TimelineEventSourceProposal       TimelineEventSource = "proposal"
 )
 
@@ -981,6 +2188,8 @@ func (e TimelineEventSource) Valid() bool {
 	case TimelineEventSourceOrder:
 		return true
 	case TimelineEventSourcePickLog:
+		return true
+	case TimelineEventSourcePlan:
 		return true
 	case TimelineEventSourceProposal:
 		return true
@@ -1124,9 +2333,12 @@ const (
 	UnknownReasonFlowsNotConfirmed  UnknownReason = "flows_not_confirmed"
 	UnknownReasonIncompleteEvidence UnknownReason = "incomplete_evidence"
 	UnknownReasonMissingData        UnknownReason = "missing_data"
+	UnknownReasonNoPartition        UnknownReason = "no_partition"
 	UnknownReasonNotApplicable      UnknownReason = "not_applicable"
 	UnknownReasonNotRead            UnknownReason = "not_read"
+	UnknownReasonNotRecorded        UnknownReason = "not_recorded"
 	UnknownReasonRedacted           UnknownReason = "redacted"
+	UnknownReasonScopedCollection   UnknownReason = "scoped_collection"
 	UnknownReasonSourceMixed        UnknownReason = "source_mixed"
 	UnknownReasonStale              UnknownReason = "stale"
 	UnknownReasonUnavailable        UnknownReason = "unavailable"
@@ -1145,11 +2357,17 @@ func (e UnknownReason) Valid() bool {
 		return true
 	case UnknownReasonMissingData:
 		return true
+	case UnknownReasonNoPartition:
+		return true
 	case UnknownReasonNotApplicable:
 		return true
 	case UnknownReasonNotRead:
 		return true
+	case UnknownReasonNotRecorded:
+		return true
 	case UnknownReasonRedacted:
+		return true
+	case UnknownReasonScopedCollection:
 		return true
 	case UnknownReasonSourceMixed:
 		return true
@@ -1160,6 +2378,231 @@ func (e UnknownReason) Valid() bool {
 	case UnknownReasonUnsupported:
 		return true
 	case UnknownReasonUpstreamError:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverCauseCategory.
+const (
+	BreakingNews UsMoverCauseCategory = "breaking_news"
+	Disclosure   UsMoverCauseCategory = "disclosure"
+	Wiim         UsMoverCauseCategory = "wiim"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverCauseCategory enum.
+func (e UsMoverCauseCategory) Valid() bool {
+	switch e {
+	case BreakingNews:
+		return true
+	case Disclosure:
+		return true
+	case Wiim:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverCausePublishedPrecision.
+const (
+	UsMoverCausePublishedPrecisionDate   UsMoverCausePublishedPrecision = "date"
+	UsMoverCausePublishedPrecisionMinute UsMoverCausePublishedPrecision = "minute"
+	UsMoverCausePublishedPrecisionSecond UsMoverCausePublishedPrecision = "second"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverCausePublishedPrecision enum.
+func (e UsMoverCausePublishedPrecision) Valid() bool {
+	switch e {
+	case UsMoverCausePublishedPrecisionDate:
+		return true
+	case UsMoverCausePublishedPrecisionMinute:
+		return true
+	case UsMoverCausePublishedPrecisionSecond:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverCauseSource.
+const (
+	UsMoverCauseSourceBenzinga    UsMoverCauseSource = "benzinga"
+	UsMoverCauseSourceBenzingaPro UsMoverCauseSource = "benzinga_pro"
+	UsMoverCauseSourceSec         UsMoverCauseSource = "sec"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverCauseSource enum.
+func (e UsMoverCauseSource) Valid() bool {
+	switch e {
+	case UsMoverCauseSourceBenzinga:
+		return true
+	case UsMoverCauseSourceBenzingaPro:
+		return true
+	case UsMoverCauseSourceSec:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverCauseState.
+const (
+	UsMoverCauseStateAttributed           UsMoverCauseState = "attributed"
+	UsMoverCauseStateNoneReceived         UsMoverCauseState = "none_received"
+	UsMoverCauseStateReceivedAfterCapture UsMoverCauseState = "received_after_capture"
+	UsMoverCauseStateUnknown              UsMoverCauseState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverCauseState enum.
+func (e UsMoverCauseState) Valid() bool {
+	switch e {
+	case UsMoverCauseStateAttributed:
+		return true
+	case UsMoverCauseStateNoneReceived:
+		return true
+	case UsMoverCauseStateReceivedAfterCapture:
+		return true
+	case UsMoverCauseStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverCausesRuleCauseLookbackHours.
+const (
+	N12 UsMoverCausesRuleCauseLookbackHours = 12
+)
+
+// Valid indicates whether the value is a known member of the UsMoverCausesRuleCauseLookbackHours enum.
+func (e UsMoverCausesRuleCauseLookbackHours) Valid() bool {
+	switch e {
+	case N12:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverOptionCategory.
+const (
+	OptionActivity UsMoverOptionCategory = "option_activity"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverOptionCategory enum.
+func (e UsMoverOptionCategory) Valid() bool {
+	switch e {
+	case OptionActivity:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverOptionPublishedPrecision.
+const (
+	UsMoverOptionPublishedPrecisionDate   UsMoverOptionPublishedPrecision = "date"
+	UsMoverOptionPublishedPrecisionMinute UsMoverOptionPublishedPrecision = "minute"
+	UsMoverOptionPublishedPrecisionSecond UsMoverOptionPublishedPrecision = "second"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverOptionPublishedPrecision enum.
+func (e UsMoverOptionPublishedPrecision) Valid() bool {
+	switch e {
+	case UsMoverOptionPublishedPrecisionDate:
+		return true
+	case UsMoverOptionPublishedPrecisionMinute:
+		return true
+	case UsMoverOptionPublishedPrecisionSecond:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverRowAssetType.
+const (
+	UsMoverRowAssetTypeCommonStock    UsMoverRowAssetType = "common_stock"
+	UsMoverRowAssetTypeEtf            UsMoverRowAssetType = "etf"
+	UsMoverRowAssetTypeLessThannil    UsMoverRowAssetType = "<nil>"
+	UsMoverRowAssetTypeLeveragedEtf   UsMoverRowAssetType = "leveraged_etf"
+	UsMoverRowAssetTypeRightOrWarrant UsMoverRowAssetType = "right_or_warrant"
+	UsMoverRowAssetTypeUnknown        UsMoverRowAssetType = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverRowAssetType enum.
+func (e UsMoverRowAssetType) Valid() bool {
+	switch e {
+	case UsMoverRowAssetTypeCommonStock:
+		return true
+	case UsMoverRowAssetTypeEtf:
+		return true
+	case UsMoverRowAssetTypeLessThannil:
+		return true
+	case UsMoverRowAssetTypeLeveragedEtf:
+		return true
+	case UsMoverRowAssetTypeRightOrWarrant:
+		return true
+	case UsMoverRowAssetTypeUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverRowMarket.
+const (
+	UsMoverRowMarketUs UsMoverRowMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverRowMarket enum.
+func (e UsMoverRowMarket) Valid() bool {
+	switch e {
+	case UsMoverRowMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverRowSession.
+const (
+	UsMoverRowSessionUsPost    UsMoverRowSession = "us_post"
+	UsMoverRowSessionUsPre     UsMoverRowSession = "us_pre"
+	UsMoverRowSessionUsRegular UsMoverRowSession = "us_regular"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverRowSession enum.
+func (e UsMoverRowSession) Valid() bool {
+	switch e {
+	case UsMoverRowSessionUsPost:
+		return true
+	case UsMoverRowSessionUsPre:
+		return true
+	case UsMoverRowSessionUsRegular:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverRowSide.
+const (
+	UsMoverRowSideActive UsMoverRowSide = "active"
+	UsMoverRowSideDown   UsMoverRowSide = "down"
+	UsMoverRowSideUp     UsMoverRowSide = "up"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverRowSide enum.
+func (e UsMoverRowSide) Valid() bool {
+	switch e {
+	case UsMoverRowSideActive:
+		return true
+	case UsMoverRowSideDown:
+		return true
+	case UsMoverRowSideUp:
 		return true
 	default:
 		return false
@@ -1211,6 +2654,48 @@ func (e GetBarsParamsTf) Valid() bool {
 	}
 }
 
+// Defines values for ManualPaperOrdersParamsVenue.
+const (
+	ManualPaperOrdersParamsVenueAlpacaPaper       ManualPaperOrdersParamsVenue = "alpaca_paper"
+	ManualPaperOrdersParamsVenueAlpacaPaperCrypto ManualPaperOrdersParamsVenue = "alpaca_paper_crypto"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrdersParamsVenue enum.
+func (e ManualPaperOrdersParamsVenue) Valid() bool {
+	switch e {
+	case ManualPaperOrdersParamsVenueAlpacaPaper:
+		return true
+	case ManualPaperOrdersParamsVenueAlpacaPaperCrypto:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MockRoundTripsParamsVenue.
+const (
+	MockRoundTripsParamsVenueAlpacaPaper        MockRoundTripsParamsVenue = "alpaca_paper"
+	MockRoundTripsParamsVenueAlpacaPaperCrypto  MockRoundTripsParamsVenue = "alpaca_paper_crypto"
+	MockRoundTripsParamsVenueBinanceFuturesDemo MockRoundTripsParamsVenue = "binance_futures_demo"
+	MockRoundTripsParamsVenueBinanceSpotDemo    MockRoundTripsParamsVenue = "binance_spot_demo"
+)
+
+// Valid indicates whether the value is a known member of the MockRoundTripsParamsVenue enum.
+func (e MockRoundTripsParamsVenue) Valid() bool {
+	switch e {
+	case MockRoundTripsParamsVenueAlpacaPaper:
+		return true
+	case MockRoundTripsParamsVenueAlpacaPaperCrypto:
+		return true
+	case MockRoundTripsParamsVenueBinanceFuturesDemo:
+		return true
+	case MockRoundTripsParamsVenueBinanceSpotDemo:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RetroDecisionsParamsMarket.
 const (
 	RetroDecisionsParamsMarketCrypto RetroDecisionsParamsMarket = "crypto"
@@ -1247,6 +2732,27 @@ func (e RetroSymbolParamsMarket) Valid() bool {
 	case RetroSymbolParamsMarketKr:
 		return true
 	case RetroSymbolParamsMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RetroSymbolEventsParamsMarket.
+const (
+	RetroSymbolEventsParamsMarketCrypto RetroSymbolEventsParamsMarket = "crypto"
+	RetroSymbolEventsParamsMarketKr     RetroSymbolEventsParamsMarket = "kr"
+	RetroSymbolEventsParamsMarketUs     RetroSymbolEventsParamsMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the RetroSymbolEventsParamsMarket enum.
+func (e RetroSymbolEventsParamsMarket) Valid() bool {
+	switch e {
+	case RetroSymbolEventsParamsMarketCrypto:
+		return true
+	case RetroSymbolEventsParamsMarketKr:
+		return true
+	case RetroSymbolEventsParamsMarketUs:
 		return true
 	default:
 		return false
@@ -1295,6 +2801,69 @@ func (e RetroTradesParamsMarket) Valid() bool {
 	}
 }
 
+// Defines values for SessionObservationParamsMarket.
+const (
+	SessionObservationParamsMarketFutures SessionObservationParamsMarket = "futures"
+	SessionObservationParamsMarketKr      SessionObservationParamsMarket = "kr"
+	SessionObservationParamsMarketUs      SessionObservationParamsMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the SessionObservationParamsMarket enum.
+func (e SessionObservationParamsMarket) Valid() bool {
+	switch e {
+	case SessionObservationParamsMarketFutures:
+		return true
+	case SessionObservationParamsMarketKr:
+		return true
+	case SessionObservationParamsMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverCausesParamsSession.
+const (
+	UsMoverCausesParamsSessionUsPost    UsMoverCausesParamsSession = "us_post"
+	UsMoverCausesParamsSessionUsPre     UsMoverCausesParamsSession = "us_pre"
+	UsMoverCausesParamsSessionUsRegular UsMoverCausesParamsSession = "us_regular"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverCausesParamsSession enum.
+func (e UsMoverCausesParamsSession) Valid() bool {
+	switch e {
+	case UsMoverCausesParamsSessionUsPost:
+		return true
+	case UsMoverCausesParamsSessionUsPre:
+		return true
+	case UsMoverCausesParamsSessionUsRegular:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for UsMoverCausesParamsSide.
+const (
+	UsMoverCausesParamsSideActive UsMoverCausesParamsSide = "active"
+	UsMoverCausesParamsSideDown   UsMoverCausesParamsSide = "down"
+	UsMoverCausesParamsSideUp     UsMoverCausesParamsSide = "up"
+)
+
+// Valid indicates whether the value is a known member of the UsMoverCausesParamsSide enum.
+func (e UsMoverCausesParamsSide) Valid() bool {
+	switch e {
+	case UsMoverCausesParamsSideActive:
+		return true
+	case UsMoverCausesParamsSideDown:
+		return true
+	case UsMoverCausesParamsSideUp:
+		return true
+	default:
+		return false
+	}
+}
+
 // BarRow defines model for BarRow.
 type BarRow struct {
 	Adjusted *bool         `json:"adjusted"`
@@ -1315,6 +2884,9 @@ type BarRow struct {
 	// HighPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
 	HighPrice *DecimalValue `json:"high_price"`
 
+	// KrxOfficialClose Exact KRW close from the revised KIS KRX 15:30 auction bar, if present.
+	KrxOfficialClose *string `json:"krx_official_close,omitempty"`
+
 	// LowPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
 	LowPrice *DecimalValue `json:"low_price"`
 
@@ -1327,6 +2899,9 @@ type BarRow struct {
 
 	// Quantity Exact decimal string; no float conversion. Unit and currency are given by the containing row.
 	Quantity *DecimalValue `json:"quantity"`
+
+	// RevisedAt Receipt time of the selected KIS KRX auction revision, if present.
+	RevisedAt *time.Time `json:"revised_at,omitempty"`
 
 	// SessionSegment Session label of a kr/us 1m bar (research table). Absent for other bars.
 	SessionSegment *BarRowSessionSegment `json:"session_segment,omitempty"`
@@ -1762,9 +3337,104 @@ type LinkBasis string
 // LinkReason Closed code for a missing or weakened link. ambiguous_attempts - the live send attempts of one order key belong to several decisions. attempt_unconfirmed - one decision, but no sent outcome was recorded. no_candidate_ref, candidate_outside_trading_day, candidate_ref_unresolved - why a proposal has no candidate link. ambiguous_decision, no_decision_link - why a trade has no decision link. attempts_unavailable - the send-attempt read failed or was cut off, so no link was concluded.
 type LinkReason string
 
+// ManualPaperOrderRow One manual Alpaca paper ledger order. A null is explained by an unknown with its dotted data path. fee is given with fee_reason fee_booked and fee_currency only for a crypto order whose booked fee matches its stored fill; otherwise it is null with fee_unverified.
+type ManualPaperOrderRow struct {
+	// AverageFillPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	AverageFillPrice *DecimalValue            `json:"average_fill_price"`
+	Basis            ManualPaperOrderRowBasis `json:"basis"`
+
+	// BrokerFillTime The ledger keeps no broker fill timestamp for manual orders, so this is null until it does.
+	BrokerFillTime      *time.Time                              `json:"broker_fill_time"`
+	BrokerFillTimeBasis *ManualPaperOrderRowBrokerFillTimeBasis `json:"broker_fill_time_basis"`
+
+	// BrokerOrderBound true when the ledger holds a broker order binding; the number itself is never exposed.
+	BrokerOrderBound bool                        `json:"broker_order_bound"`
+	Currency         ManualPaperOrderRowCurrency `json:"currency"`
+
+	// Fee Booked fee quantity in fee_currency (the base asset for a buy, USD for a sell).
+	Fee *DecimalValue `json:"fee"`
+
+	// FeeCurrency Present only with fee_reason fee_booked. No USD value is derived from a base-asset fee.
+	FeeCurrency *string                      `json:"fee_currency,omitempty"`
+	FeeReason   ManualPaperOrderRowFeeReason `json:"fee_reason"`
+
+	// FilledQuantity Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	FilledQuantity *DecimalValue `json:"filled_quantity"`
+
+	// GrossPricePnl Price P&L (sell average minus buy average, times the matched quantity). Given only for an explicitly paired sell.
+	GrossPricePnl  *DecimalValue                     `json:"gross_price_pnl"`
+	LifecycleState ManualPaperOrderRowLifecycleState `json:"lifecycle_state"`
+	Mode           ManualPaperOrderRowMode           `json:"mode"`
+
+	// NetPnl USD cash result of an explicitly paired sell when both fees are booked and the sell closes exactly the quantity the buy received.
+	NetPnl         *DecimalValue                   `json:"net_pnl"`
+	NetPnlReason   ManualPaperOrderRowNetPnlReason `json:"net_pnl_reason"`
+	OrderRef       string                          `json:"order_ref"`
+	PairReason     *ManualPaperOrderRowPairReason  `json:"pair_reason"`
+	PairState      ManualPaperOrderRowPairState    `json:"pair_state"`
+	PairedOrderRef *string                         `json:"paired_order_ref"`
+
+	// RequestedNotional Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	RequestedNotional *DecimalValue `json:"requested_notional"`
+
+	// RequestedQuantity Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	RequestedQuantity *DecimalValue            `json:"requested_quantity"`
+	Side              ManualPaperOrderRowSide  `json:"side"`
+	SubmittedAt       *time.Time               `json:"submitted_at"`
+	Symbol            string                   `json:"symbol"`
+	Unit              ManualPaperOrderRowUnit  `json:"unit"`
+	Venue             ManualPaperOrderRowVenue `json:"venue"`
+}
+
+// ManualPaperOrderRowBasis defines model for ManualPaperOrderRow.Basis.
+type ManualPaperOrderRowBasis string
+
+// ManualPaperOrderRowBrokerFillTimeBasis defines model for ManualPaperOrderRow.BrokerFillTimeBasis.
+type ManualPaperOrderRowBrokerFillTimeBasis string
+
+// ManualPaperOrderRowCurrency defines model for ManualPaperOrderRow.Currency.
+type ManualPaperOrderRowCurrency string
+
+// ManualPaperOrderRowFeeReason defines model for ManualPaperOrderRow.FeeReason.
+type ManualPaperOrderRowFeeReason string
+
+// ManualPaperOrderRowLifecycleState defines model for ManualPaperOrderRow.LifecycleState.
+type ManualPaperOrderRowLifecycleState string
+
+// ManualPaperOrderRowMode defines model for ManualPaperOrderRow.Mode.
+type ManualPaperOrderRowMode string
+
+// ManualPaperOrderRowNetPnlReason defines model for ManualPaperOrderRow.NetPnlReason.
+type ManualPaperOrderRowNetPnlReason string
+
+// ManualPaperOrderRowPairReason defines model for ManualPaperOrderRow.PairReason.
+type ManualPaperOrderRowPairReason string
+
+// ManualPaperOrderRowPairState defines model for ManualPaperOrderRow.PairState.
+type ManualPaperOrderRowPairState string
+
+// ManualPaperOrderRowSide defines model for ManualPaperOrderRow.Side.
+type ManualPaperOrderRowSide string
+
+// ManualPaperOrderRowUnit defines model for ManualPaperOrderRow.Unit.
+type ManualPaperOrderRowUnit string
+
+// ManualPaperOrderRowVenue defines model for ManualPaperOrderRow.Venue.
+type ManualPaperOrderRowVenue string
+
+// ManualPaperOrdersResponse total counts manual paper orders before pagination, or null with count_unavailable. Page length is never total.
+type ManualPaperOrdersResponse struct {
+	Data []ManualPaperOrderRow `json:"data"`
+}
+
 // MockExperimentsResponse total counts matching experiment rows before pagination, or null with count_unavailable. Page length is never total.
 type MockExperimentsResponse struct {
 	Data []ExperimentRow `json:"data"`
+}
+
+// MockRoundTripsResponse total counts mock round trips before pagination, or null with count_unavailable. Page length is never total.
+type MockRoundTripsResponse struct {
+	Data []RoundTripRow `json:"data"`
 }
 
 // PositionRow defines model for PositionRow.
@@ -1831,6 +3501,32 @@ type RetroScoreboardResponse struct {
 	Data []ScoreRow `json:"data"`
 }
 
+// RetroSymbolEventsResponse total counts the shown rows of the window before pagination, or null with count_unavailable when an event or bar read failed or was cut off. Page length is never total.
+type RetroSymbolEventsResponse struct {
+	// Collection Ingestion state at generation time, projected from the ingestion partitions. gaps lists, per partition date in the window: not_yet_run (an expected dart session with no partition), calendar_unknown, pending, running, partial, unproven_zero (succeeded with zero events and no completeness proof), failed or the writer's closed failure code. dart days are listed only on XKRX sessions; for the other sources a missing partition is not listed. A pending sec partition is not listed: its runs are symbol-scoped and stay pending. gaps is null when the partition read failed; when more than 200 gaps exist the newest 200 are returned and gaps_truncated is true.
+	Collection SymbolCollection                      `json:"collection"`
+	Data       []RetroSymbolEventsResponse_Data_Item `json:"data"`
+
+	// ExcludedAfterCutoff Row counts only; nothing about the counted rows is returned. null means the count could not be made and is never 0.
+	ExcludedAfterCutoff SymbolRowCounts `json:"excluded_after_cutoff"`
+
+	// ExcludedUnproven Row counts only; nothing about the counted rows is returned. null means the count could not be made and is never 0.
+	ExcludedUnproven SymbolRowCounts                 `json:"excluded_unproven"`
+	KnownCutoff      time.Time                       `json:"known_cutoff"`
+	Market           RetroSymbolEventsResponseMarket `json:"market"`
+
+	// Symbol Code or opaque reference only; no raw exception or broker message.
+	Symbol string `json:"symbol"`
+}
+
+// RetroSymbolEventsResponse_Data_Item defines model for RetroSymbolEventsResponse.data.Item.
+type RetroSymbolEventsResponse_Data_Item struct {
+	union json.RawMessage
+}
+
+// RetroSymbolEventsResponseMarket defines model for RetroSymbolEventsResponse.Market.
+type RetroSymbolEventsResponseMarket string
+
 // RetroSymbolResponse total counts matching chain and lot events for the symbol and range before pagination, or null with count_unavailable. Page length is never total.
 type RetroSymbolResponse struct {
 	Data []ChainRow `json:"data"`
@@ -1843,12 +3539,15 @@ type RetroTimelineResponse struct {
 	Data     []RetroTimelineRow `json:"data"`
 }
 
-// RetroTimelineRow state is null only with reason source_unavailable. Precedence: proposed_filled/proposed_unfilled (a proposal, order, fill or proposal/direct-order decision exists; filled by the chain's fills), admitted_held (an admitted pick and a declined decision or deferred_no_action forecast; a declined record with no pick row at all reports reason declined_without_pick_record), admitted_no_record (an admitted pick and no decision record of any kind - never a hold), candidate_not_admitted (pick rows only not_admitted or dropped_preselection, reason is the recorded admission reason), observed_only (observation log first capture only, or pick rows whose admission was never recorded), not_observed (a requested symbol in no source). minute_bars is null with minute_bars_reason when unread.
+// RetroTimelineRow state is null only with reason source_unavailable. Precedence: proposed_filled/proposed_unfilled (a proposal, order, fill or proposal/direct-order decision exists; filled by the chain's fills), admitted_held (an admitted pick and a declined decision or deferred_no_action forecast; a declined record with no pick row at all reports reason declined_without_pick_record), admitted_no_record (an admitted pick and no decision record of any kind - never a hold), candidate_not_admitted (pick rows only not_admitted or dropped_preselection, reason is the recorded admission reason), observed_only (observation log first capture only, or pick rows whose admission was never recorded), not_observed (a requested symbol in no source). plan_reason is the closed no-buy reason of the daily plan row in force and does not change state. minute_bars is null with minute_bars_reason when unread.
 type RetroTimelineRow struct {
 	Events           []TimelineEvent                   `json:"events"`
 	Market           RetroTimelineRowMarket            `json:"market"`
 	MinuteBars       *[]TimelineMinuteBars             `json:"minute_bars"`
 	MinuteBarsReason *RetroTimelineRowMinuteBarsReason `json:"minute_bars_reason,omitempty"`
+
+	// PlanReason The closed no-buy reason of the daily plan row in force for the symbol (design 6939 section 6), derived only from stored evidence: the version's input bundle candidate set, the 6790 score snapshot, the E1 child journal and the in-effect ledger. candidate_not_captured (absent from the bundle candidate set), condition_not_reached (an executable row expired with no child), data_delayed_or_missing (an unavailable input in the score snapshot), budget_or_guard_block (an E1 cap/kill/arming/staleness refusal or a reserved_waiting or skipped_waiting allocation), unfilled (an accepted child with no in-effect fill at expiry). Anything the evidence does not decide is source_unavailable and is never collapsed into one of the five.
+	PlanReason *RetroTimelineRowPlanReason `json:"plan_reason,omitempty"`
 
 	// Reason Code or opaque reference only; no raw exception or broker message.
 	Reason string                 `json:"reason"`
@@ -1862,6 +3561,9 @@ type RetroTimelineRowMarket string
 // RetroTimelineRowMinuteBarsReason defines model for RetroTimelineRow.MinuteBarsReason.
 type RetroTimelineRowMinuteBarsReason string
 
+// RetroTimelineRowPlanReason The closed no-buy reason of the daily plan row in force for the symbol (design 6939 section 6), derived only from stored evidence: the version's input bundle candidate set, the 6790 score snapshot, the E1 child journal and the in-effect ledger. candidate_not_captured (absent from the bundle candidate set), condition_not_reached (an executable row expired with no child), data_delayed_or_missing (an unavailable input in the score snapshot), budget_or_guard_block (an E1 cap/kill/arming/staleness refusal or a reserved_waiting or skipped_waiting allocation), unfilled (an accepted child with no in-effect fill at expiry). Anything the evidence does not decide is source_unavailable and is never collapsed into one of the five.
+type RetroTimelineRowPlanReason string
+
 // RetroTimelineRowState defines model for RetroTimelineRow.State.
 type RetroTimelineRowState string
 
@@ -1870,6 +3572,97 @@ type RetroTradesResponse struct {
 	Data    []TradeRow   `json:"data"`
 	Summary TradeSummary `json:"summary"`
 }
+
+// RoundTripLeg defines model for RoundTripLeg.
+type RoundTripLeg struct {
+	// BrokerOrderBound true when the journal holds a broker order binding; the number itself is never exposed.
+	BrokerOrderBound bool                   `json:"broker_order_bound"`
+	BrokerSide       RoundTripLegBrokerSide `json:"broker_side"`
+
+	// LegRef Code or opaque reference only; no raw exception or broker message.
+	LegRef string `json:"leg_ref"`
+
+	// Notional Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	Notional *DecimalValue `json:"notional,omitempty"`
+
+	// Quantity Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	Quantity *DecimalValue      `json:"quantity,omitempty"`
+	Role     RoundTripLegRole   `json:"role"`
+	Side     RoundTripLegSide   `json:"side"`
+	Status   RoundTripLegStatus `json:"status"`
+}
+
+// RoundTripLegBrokerSide defines model for RoundTripLeg.BrokerSide.
+type RoundTripLegBrokerSide string
+
+// RoundTripLegRole defines model for RoundTripLeg.Role.
+type RoundTripLegRole string
+
+// RoundTripLegSide defines model for RoundTripLeg.Side.
+type RoundTripLegSide string
+
+// RoundTripLegStatus defines model for RoundTripLeg.Status.
+type RoundTripLegStatus string
+
+// RoundTripRow One paper/demo episode (entry leg plus exit legs). Nulls are explained by reason, or by an unknown with the dotted data path.
+type RoundTripRow struct {
+	// Basis The journal is not broker evidence of a fill, so the basis is always inference.
+	Basis    RoundTripRowBasis `json:"basis"`
+	ClosedAt *time.Time        `json:"closed_at"`
+
+	// Currency Code or opaque reference only; no raw exception or broker message.
+	Currency string `json:"currency"`
+
+	// EntryPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	EntryPrice *DecimalValue `json:"entry_price"`
+
+	// Environment Code or opaque reference only; no raw exception or broker message.
+	Environment string `json:"environment"`
+
+	// ExitPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	ExitPrice *DecimalValue `json:"exit_price"`
+
+	// FillTime Broker fill time when known; closed_at remains the journal evidence time.
+	FillTime      *time.Time                 `json:"fill_time"`
+	FillTimeBasis *RoundTripRowFillTimeBasis `json:"fill_time_basis"`
+	Legs          []RoundTripLeg             `json:"legs"`
+	Mode          RoundTripRowMode           `json:"mode"`
+	OpenedAt      *time.Time                 `json:"opened_at"`
+
+	// RealizedPnlAmount Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	RealizedPnlAmount *DecimalValue       `json:"realized_pnl_amount"`
+	Reason            *RoundTripRowReason `json:"reason"`
+
+	// RoundTripRef Code or opaque reference only; no raw exception or broker message.
+	RoundTripRef string            `json:"round_trip_ref"`
+	Side         *RoundTripRowSide `json:"side"`
+	State        RoundTripRowState `json:"state"`
+
+	// StrategyId Code or opaque reference only; no raw exception or broker message.
+	StrategyId string           `json:"strategy_id"`
+	Unit       RoundTripRowUnit `json:"unit"`
+}
+
+// RoundTripRowBasis The journal is not broker evidence of a fill, so the basis is always inference.
+type RoundTripRowBasis string
+
+// RoundTripRowFillTimeBasis defines model for RoundTripRow.FillTimeBasis.
+type RoundTripRowFillTimeBasis string
+
+// RoundTripRowMode defines model for RoundTripRow.Mode.
+type RoundTripRowMode string
+
+// RoundTripRowReason defines model for RoundTripRow.Reason.
+type RoundTripRowReason string
+
+// RoundTripRowSide defines model for RoundTripRow.Side.
+type RoundTripRowSide string
+
+// RoundTripRowState defines model for RoundTripRow.State.
+type RoundTripRowState string
+
+// RoundTripRowUnit defines model for RoundTripRow.Unit.
+type RoundTripRowUnit string
 
 // ScoreRow defines model for ScoreRow.
 type ScoreRow struct {
@@ -1915,6 +3708,272 @@ type ScoreRowBasis string
 // ScoreRowScope defines model for ScoreRow.Scope.
 type ScoreRowScope string
 
+// SessionObservationResponse total counts every symbol x venue x session row before pagination, or null with count_unavailable when a source read failed or was cut off. Page length is never total.
+type SessionObservationResponse struct {
+	Data []SessionObservationRow `json:"data"`
+
+	// RuleParameters The inputs of the state rules used for this response.
+	RuleParameters SessionObservationRules `json:"rule_parameters"`
+}
+
+// SessionObservationRow One symbol in one session of one venue. reason is the rule that decided state and also explains the row's nulls. state is closed (not a trading day, not started, or not traded on that venue), no_trades (bars are stored, none with volume), not_collected (no bar is stored for a session that should have one, or no feed exists), delayed (a stored bar arrived late, or the newest one is old), observed (trade bars arrived in time), or null when it cannot be decided. Counts and sources are null when the bar read failed, never 0. venue is null when a US symbol has no known exchange. session_start and session_end are null for the US day market (its hours are not stored) and outside trading days.
+type SessionObservationRow struct {
+	Currency *SessionObservationRowCurrency `json:"currency"`
+
+	// LastBarAt Start of the newest stored bar, volume 0 included.
+	LastBarAt *time.Time `json:"last_bar_at"`
+
+	// LastReceivedAt Latest first receipt among the session's bars.
+	LastReceivedAt *time.Time `json:"last_received_at"`
+
+	// LastTradeBarAt Start of the newest stored bar with volume above 0.
+	LastTradeBarAt *time.Time                  `json:"last_trade_bar_at"`
+	Market         SessionObservationRowMarket `json:"market"`
+
+	// Origin Why the symbol is listed.
+	Origin SessionObservationRowOrigin `json:"origin"`
+
+	// Phase Where as_of stands against the session.
+	Phase  SessionObservationRowPhase  `json:"phase"`
+	Reason SessionObservationRowReason `json:"reason"`
+
+	// ReceiveLagSeconds Seconds from the close of the newest bar to its first receipt, rounded up.
+	ReceiveLagSeconds   *int                                      `json:"receive_lag_seconds"`
+	ReferenceCloseBasis *SessionObservationRowReferenceCloseBasis `json:"reference_close_basis"`
+
+	// ReferenceCloseDate Session date the reference close was looked up for (the previous session).
+	ReferenceCloseDate *openapi_types.Date `json:"reference_close_date"`
+
+	// ReferenceClosePrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	ReferenceClosePrice *DecimalValue `json:"reference_close_price"`
+
+	// ReferenceCloseReason Why reference_close_price is null.
+	ReferenceCloseReason *SessionObservationRowReferenceCloseReason `json:"reference_close_reason"`
+
+	// ReferenceCloseSource Code or opaque reference only; no raw exception or broker message.
+	ReferenceCloseSource *string                      `json:"reference_close_source"`
+	Session              SessionObservationRowSession `json:"session"`
+	SessionEnd           *time.Time                   `json:"session_end"`
+	SessionStart         *time.Time                   `json:"session_start"`
+
+	// Source Stored provider of the last trade bar, else of the newest bar.
+	Source *string `json:"source"`
+
+	// Sources Every stored provider of the session's bars.
+	Sources        *[]string                   `json:"sources"`
+	State          *SessionObservationRowState `json:"state"`
+	StoredBarCount *int                        `json:"stored_bar_count"`
+	Symbol         string                      `json:"symbol"`
+
+	// TradeBarCount Stored bars with volume above 0.
+	TradeBarCount *int `json:"trade_bar_count"`
+
+	// Venue Code or opaque reference only; no raw exception or broker message.
+	Venue *string `json:"venue"`
+}
+
+// SessionObservationRowCurrency defines model for SessionObservationRow.Currency.
+type SessionObservationRowCurrency string
+
+// SessionObservationRowMarket defines model for SessionObservationRow.Market.
+type SessionObservationRowMarket string
+
+// SessionObservationRowOrigin Why the symbol is listed.
+type SessionObservationRowOrigin string
+
+// SessionObservationRowPhase Where as_of stands against the session.
+type SessionObservationRowPhase string
+
+// SessionObservationRowReason defines model for SessionObservationRow.Reason.
+type SessionObservationRowReason string
+
+// SessionObservationRowReferenceCloseBasis defines model for SessionObservationRow.ReferenceCloseBasis.
+type SessionObservationRowReferenceCloseBasis string
+
+// SessionObservationRowReferenceCloseReason Why reference_close_price is null.
+type SessionObservationRowReferenceCloseReason string
+
+// SessionObservationRowSession defines model for SessionObservationRow.Session.
+type SessionObservationRowSession string
+
+// SessionObservationRowState defines model for SessionObservationRow.State.
+type SessionObservationRowState string
+
+// SessionObservationRules The inputs of the state rules used for this response.
+type SessionObservationRules struct {
+	MaxLagSeconds   int                `json:"max_lag_seconds"`
+	MoversPerMarket int                `json:"movers_per_market"`
+	SessionDate     openapi_types.Date `json:"session_date"`
+}
+
+// SymbolBarRow One stored daily bar that was held at the cutoff. date is the market's own session date (KR the KST day, US the ET trading day, crypto the UTC day). bar_end_at is when the day's bar can no longer move (20:00 KST for KR, the regular session close for US, the next UTC midnight for crypto). stored_at is the last stored write of the row at or before the cutoff, and the values are the ones that write stored. Values are stored provider data.
+type SymbolBarRow struct {
+	Adjusted          *bool                         `json:"adjusted"`
+	AvailabilityBasis SymbolBarRowAvailabilityBasis `json:"availability_basis"`
+	BarEndAt          time.Time                     `json:"bar_end_at"`
+	Basis             EvidenceBasis                 `json:"basis"`
+
+	// ClosePrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	ClosePrice *DecimalValue `json:"close_price"`
+
+	// Currency Code or opaque reference only; no raw exception or broker message.
+	Currency string             `json:"currency"`
+	Date     openapi_types.Date `json:"date"`
+
+	// HighPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	HighPrice *DecimalValue `json:"high_price"`
+
+	// LowPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	LowPrice      *DecimalValue      `json:"low_price"`
+	Market        SymbolBarRowMarket `json:"market"`
+	MissingReason *UnknownReason     `json:"missing_reason"`
+
+	// OpenPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	OpenPrice *DecimalValue `json:"open_price"`
+
+	// Quantity Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	Quantity *DecimalValue       `json:"quantity"`
+	RowType  SymbolBarRowRowType `json:"row_type"`
+
+	// Source Code or opaque reference only; no raw exception or broker message.
+	Source   *string   `json:"source"`
+	StoredAt time.Time `json:"stored_at"`
+
+	// Symbol Code or opaque reference only; no raw exception or broker message.
+	Symbol string `json:"symbol"`
+
+	// Unit Code or opaque reference only; no raw exception or broker message.
+	Unit string `json:"unit"`
+
+	// Venue Code or opaque reference only; no raw exception or broker message.
+	Venue *string `json:"venue"`
+}
+
+// SymbolBarRowAvailabilityBasis defines model for SymbolBarRow.AvailabilityBasis.
+type SymbolBarRowAvailabilityBasis string
+
+// SymbolBarRowMarket defines model for SymbolBarRow.Market.
+type SymbolBarRowMarket string
+
+// SymbolBarRowRowType defines model for SymbolBarRow.RowType.
+type SymbolBarRowRowType string
+
+// SymbolCollection Ingestion state at generation time, projected from the ingestion partitions. gaps lists, per partition date in the window: not_yet_run (an expected dart session with no partition), calendar_unknown, pending, running, partial, unproven_zero (succeeded with zero events and no completeness proof), failed or the writer's closed failure code. dart days are listed only on XKRX sessions; for the other sources a missing partition is not listed. A pending sec partition is not listed: its runs are symbol-scoped and stay pending. gaps is null when the partition read failed; when more than 200 gaps exist the newest 200 are returned and gaps_truncated is true.
+type SymbolCollection struct {
+	Basis         SymbolCollectionBasis  `json:"basis"`
+	Gaps          *[]SymbolCollectionGap `json:"gaps"`
+	GapsTruncated bool                   `json:"gaps_truncated"`
+
+	// LatestCollected Per official source of the market, the newest partition date that succeeded with at least one stored event (a zero that is not proven complete does not advance it). null means no such partition is recorded, never that nothing happened; the collection.latest_collected.<source> unknown says why (no_partition when the source writes none, scoped_collection when its runs cover only requested symbols).
+	LatestCollected SymbolLatestCollected `json:"latest_collected"`
+}
+
+// SymbolCollectionBasis defines model for SymbolCollection.Basis.
+type SymbolCollectionBasis string
+
+// SymbolCollectionGap One day of the window whose collection is not complete. date is the partition date (for sec the collector run date).
+type SymbolCollectionGap struct {
+	// Category Code or opaque reference only; no raw exception or broker message.
+	Category string                    `json:"category"`
+	Date     openapi_types.Date        `json:"date"`
+	Reason   SymbolCollectionGapReason `json:"reason"`
+
+	// Source Code or opaque reference only; no raw exception or broker message.
+	Source string `json:"source"`
+}
+
+// SymbolCollectionGapReason defines model for SymbolCollectionGap.Reason.
+type SymbolCollectionGapReason string
+
+// SymbolEventRow One official event as known at the cutoff. version_state says how the version was determined: as_of_revision (the revision log; version_seq is the last revision observed at or before the cutoff), unchanged_since_cutoff (no revision log and the row was not written later, or the source never rewrites rows), rewritten_after_cutoff (no revision log and the row was written later: every value that could have changed is null and superseded_later is null because a later change cannot be told apart). reason reconstructed_from_revision marks a superseded version rebuilt from its stored revision: only the values that revision proves are present. published_at is a UTC instant and published_offset the source's own offset; a date-precision publication has published_date only. A row whose publication precision was never recorded has all four null with not_recorded unknowns (a dart receipt time the collector stored is reported with minute precision). symbol is the requested symbol; symbols are the version's linked symbols. effective_at is when the event takes effect, only where a source recorded it.
+type SymbolEventRow struct {
+	Date        openapi_types.Date `json:"date"`
+	EffectiveAt *time.Time         `json:"effective_at"`
+	EventRef    string             `json:"event_ref"`
+
+	// EventType Code or opaque reference only; no raw exception or broker message.
+	EventType          string                            `json:"event_type"`
+	FirstReceivedAt    time.Time                         `json:"first_received_at"`
+	Market             SymbolEventRowMarket              `json:"market"`
+	PublishedAt        *time.Time                        `json:"published_at"`
+	PublishedDate      *openapi_types.Date               `json:"published_date"`
+	PublishedOffset    *string                           `json:"published_offset"`
+	PublishedPrecision *SymbolEventRowPublishedPrecision `json:"published_precision"`
+	Reason             *SymbolEventRowReason             `json:"reason"`
+	Relevance          *SymbolEventRowRelevance          `json:"relevance"`
+	RelevanceBasis     *SymbolEventRowRelevanceBasis     `json:"relevance_basis"`
+	RelevanceState     *SymbolEventRowRelevanceState     `json:"relevance_state"`
+	RevisedAt          *time.Time                        `json:"revised_at"`
+	RowType            SymbolEventRowRowType             `json:"row_type"`
+	Source             SymbolEventRowSource              `json:"source"`
+	Sources            []SymbolEventSource               `json:"sources"`
+	Status             *SymbolEventRowStatus             `json:"status"`
+	SupersededLater    *bool                             `json:"superseded_later"`
+
+	// Symbol Code or opaque reference only; no raw exception or broker message.
+	Symbol       string                     `json:"symbol"`
+	Symbols      *[]string                  `json:"symbols"`
+	VersionSeq   *int                       `json:"version_seq"`
+	VersionState SymbolEventRowVersionState `json:"version_state"`
+}
+
+// SymbolEventRowMarket defines model for SymbolEventRow.Market.
+type SymbolEventRowMarket string
+
+// SymbolEventRowPublishedPrecision defines model for SymbolEventRow.PublishedPrecision.
+type SymbolEventRowPublishedPrecision string
+
+// SymbolEventRowReason defines model for SymbolEventRow.Reason.
+type SymbolEventRowReason string
+
+// SymbolEventRowRelevance defines model for SymbolEventRow.Relevance.
+type SymbolEventRowRelevance string
+
+// SymbolEventRowRelevanceBasis defines model for SymbolEventRow.RelevanceBasis.
+type SymbolEventRowRelevanceBasis string
+
+// SymbolEventRowRelevanceState defines model for SymbolEventRow.RelevanceState.
+type SymbolEventRowRelevanceState string
+
+// SymbolEventRowRowType defines model for SymbolEventRow.RowType.
+type SymbolEventRowRowType string
+
+// SymbolEventRowSource defines model for SymbolEventRow.Source.
+type SymbolEventRowSource string
+
+// SymbolEventRowStatus defines model for SymbolEventRow.Status.
+type SymbolEventRowStatus string
+
+// SymbolEventRowVersionState defines model for SymbolEventRow.VersionState.
+type SymbolEventRowVersionState string
+
+// SymbolEventSource One original provider record behind an event, first received at or before the cutoff. source_event_id and source_url are present only when they are a public document id and a link on the source's own host.
+type SymbolEventSource struct {
+	FirstReceivedAt time.Time               `json:"first_received_at"`
+	Source          SymbolEventSourceSource `json:"source"`
+	SourceEventId   *string                 `json:"source_event_id,omitempty"`
+	SourceUrl       *string                 `json:"source_url,omitempty"`
+}
+
+// SymbolEventSourceSource defines model for SymbolEventSource.Source.
+type SymbolEventSourceSource string
+
+// SymbolLatestCollected Per official source of the market, the newest partition date that succeeded with at least one stored event (a zero that is not proven complete does not advance it). null means no such partition is recorded, never that nothing happened; the collection.latest_collected.<source> unknown says why (no_partition when the source writes none, scoped_collection when its runs cover only requested symbols).
+type SymbolLatestCollected struct {
+	Benzinga        *openapi_types.Date `json:"benzinga,omitempty"`
+	BithumbNotice   *openapi_types.Date `json:"bithumb_notice,omitempty"`
+	Dart            *openapi_types.Date `json:"dart,omitempty"`
+	NaverDisclosure *openapi_types.Date `json:"naver_disclosure,omitempty"`
+	Sec             *openapi_types.Date `json:"sec,omitempty"`
+	UpbitNotice     *openapi_types.Date `json:"upbit_notice,omitempty"`
+}
+
+// SymbolRowCounts Row counts only; nothing about the counted rows is returned. null means the count could not be made and is never 0.
+type SymbolRowCounts struct {
+	Bars   *int `json:"bars"`
+	Events *int `json:"events"`
+}
+
 // TimelineCoverage What was recording on the date. observation_log_not_running means no run status row exists for the KST date (runs counts those rows by status); it is not proof that no snapshot exists. pick_log.calls is the number of distinct screener calls recorded that day for the market.
 type TimelineCoverage struct {
 	MinuteBars struct {
@@ -1943,7 +4002,7 @@ type TimelineCoverageObservationLogStatus string
 // TimelineCoveragePickLogStatus defines model for TimelineCoverage.PickLog.Status.
 type TimelineCoveragePickLogStatus string
 
-// TimelineEvent One piece of evidence. kind and reason are closed codes copied from the source vocabularies (pick log admission and reason, decision kind, the chain's proposal/order/fill status and reason, the ranking surface of an observation); never raw text. ref is the opaque ref the same record has in retro_day or retro_decisions; the observation log has none.
+// TimelineEvent One piece of evidence. kind and reason are closed codes copied from the source vocabularies (pick log admission and reason, decision kind, the chain's proposal/order/fill status and reason, the ranking surface of an observation, the daily plan row's execution state and action); never raw text. ref is the opaque ref the same record has in retro_day or retro_decisions; the observation log has none. A plan event is bound to the plan head, published seq and row key, and its kind is published_executable, published_watch or expired.
 type TimelineEvent struct {
 	At time.Time `json:"at"`
 
@@ -2098,6 +4157,119 @@ type Unknown struct {
 // UnknownReason defines model for UnknownReason.
 type UnknownReason string
 
+// UsMoverCause defines model for UsMoverCause.
+type UsMoverCause struct {
+	Category        UsMoverCauseCategory `json:"category"`
+	EventRef        string               `json:"event_ref"`
+	FirstReceivedAt time.Time            `json:"first_received_at"`
+
+	// PublishedAt Provider publish instant when the precision is second or minute.
+	PublishedAt *time.Time `json:"published_at,omitempty"`
+
+	// PublishedDate Provider publish date when only the date is stored.
+	PublishedDate         *openapi_types.Date            `json:"published_date,omitempty"`
+	PublishedPrecision    UsMoverCausePublishedPrecision `json:"published_precision"`
+	ReceivedBeforeCapture bool                           `json:"received_before_capture"`
+	Source                UsMoverCauseSource             `json:"source"`
+}
+
+// UsMoverCauseCategory defines model for UsMoverCause.Category.
+type UsMoverCauseCategory string
+
+// UsMoverCausePublishedPrecision defines model for UsMoverCause.PublishedPrecision.
+type UsMoverCausePublishedPrecision string
+
+// UsMoverCauseSource defines model for UsMoverCause.Source.
+type UsMoverCauseSource string
+
+// UsMoverCauseState attributed - a cause in the window was received by as_of and before the capture. unknown - a read failed, or a cause in the window cannot be placed in time or received-timed, and none attributed. received_after_capture - only causes received after the capture. none_received - no cause in the window was received by as_of.
+type UsMoverCauseState string
+
+// UsMoverCausesResponse total counts every mover row before pagination, or null with count_unavailable when a source read failed or was cut off.
+type UsMoverCausesResponse struct {
+	Data []UsMoverRow `json:"data"`
+
+	// RuleParameters The inputs of the cause window used for this response.
+	RuleParameters UsMoverCausesRule `json:"rule_parameters"`
+}
+
+// UsMoverCausesRule The inputs of the cause window used for this response.
+type UsMoverCausesRule struct {
+	// AsOfCutoff The knowledge cutoff that the rows were judged at.
+	AsOfCutoff         time.Time                           `json:"as_of_cutoff"`
+	CauseLookbackHours UsMoverCausesRuleCauseLookbackHours `json:"cause_lookback_hours"`
+	SessionDate        openapi_types.Date                  `json:"session_date"`
+}
+
+// UsMoverCausesRuleCauseLookbackHours defines model for UsMoverCausesRule.CauseLookbackHours.
+type UsMoverCausesRuleCauseLookbackHours int
+
+// UsMoverOption defines model for UsMoverOption.
+type UsMoverOption struct {
+	Category           UsMoverOptionCategory            `json:"category"`
+	EventDate          openapi_types.Date               `json:"event_date"`
+	EventRef           string                           `json:"event_ref"`
+	FirstReceivedAt    time.Time                        `json:"first_received_at"`
+	PublishedAt        *time.Time                       `json:"published_at,omitempty"`
+	PublishedDate      *openapi_types.Date              `json:"published_date,omitempty"`
+	PublishedPrecision *UsMoverOptionPublishedPrecision `json:"published_precision,omitempty"`
+}
+
+// UsMoverOptionCategory defines model for UsMoverOption.Category.
+type UsMoverOptionCategory string
+
+// UsMoverOptionPublishedPrecision defines model for UsMoverOption.PublishedPrecision.
+type UsMoverOptionPublishedPrecision string
+
+// UsMoverRow defines model for UsMoverRow.
+type UsMoverRow struct {
+	AssetType *UsMoverRowAssetType `json:"asset_type"`
+
+	// BestRank Best rank among the rows received by as_of.
+	BestRank int `json:"best_rank"`
+
+	// CauseState attributed - a cause in the window was received by as_of and before the capture. unknown - a read failed, or a cause in the window cannot be placed in time or received-timed, and none attributed. received_after_capture - only causes received after the capture. none_received - no cause in the window was received by as_of.
+	CauseState UsMoverCauseState `json:"cause_state"`
+
+	// CauseWindowEnd Session end; null when the session hours are unknown.
+	CauseWindowEnd *time.Time `json:"cause_window_end"`
+
+	// CauseWindowStart Session start minus the 12 hour lookback; null when the session hours are unknown.
+	CauseWindowStart *time.Time     `json:"cause_window_start"`
+	Causes           []UsMoverCause `json:"causes"`
+
+	// ChangeRate Stored change rate of the first capture.
+	ChangeRate *DecimalValue `json:"change_rate"`
+
+	// DollarVolume Stored dollar volume of the first capture.
+	DollarVolume *DecimalValue `json:"dollar_volume"`
+
+	// FirstCapturedAt First receipt of the mover row (the capture).
+	FirstCapturedAt time.Time `json:"first_captured_at"`
+
+	// LateCauses Retro-only count of causes received after as_of whose provider time precedes it. It never changes cause_state or causes[] and is not a scoring input.
+	LateCauses int               `json:"late_causes"`
+	Market     UsMoverRowMarket  `json:"market"`
+	MoverRef   string            `json:"mover_ref"`
+	Options    []UsMoverOption   `json:"options"`
+	Session    UsMoverRowSession `json:"session"`
+	Side       UsMoverRowSide    `json:"side"`
+	Sources    []string          `json:"sources"`
+	Symbol     string            `json:"symbol"`
+}
+
+// UsMoverRowAssetType defines model for UsMoverRow.AssetType.
+type UsMoverRowAssetType string
+
+// UsMoverRowMarket defines model for UsMoverRow.Market.
+type UsMoverRowMarket string
+
+// UsMoverRowSession defines model for UsMoverRow.Session.
+type UsMoverRowSession string
+
+// UsMoverRowSide defines model for UsMoverRow.Side.
+type UsMoverRowSide string
+
 // DataGapsParams defines parameters for DataGaps.
 type DataGapsParams struct {
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
@@ -2123,12 +4295,33 @@ type GetBarsParamsMarket string
 // GetBarsParamsTf defines parameters for GetBars.
 type GetBarsParamsTf string
 
+// ManualPaperOrdersParams defines parameters for ManualPaperOrders.
+type ManualPaperOrdersParams struct {
+	Venue  *ManualPaperOrdersParamsVenue `form:"venue,omitempty" json:"venue,omitempty"`
+	Limit  *int                          `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor *string                       `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ManualPaperOrdersParamsVenue defines parameters for ManualPaperOrders.
+type ManualPaperOrdersParamsVenue string
+
 // MockExperimentsParams defines parameters for MockExperiments.
 type MockExperimentsParams struct {
 	StrategyId *string `form:"strategy_id,omitempty" json:"strategy_id,omitempty"`
 	Limit      *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Cursor     *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
+
+// MockRoundTripsParams defines parameters for MockRoundTrips.
+type MockRoundTripsParams struct {
+	StrategyId *string                    `form:"strategy_id,omitempty" json:"strategy_id,omitempty"`
+	Venue      *MockRoundTripsParamsVenue `form:"venue,omitempty" json:"venue,omitempty"`
+	Limit      *int                       `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor     *string                    `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// MockRoundTripsParamsVenue defines parameters for MockRoundTrips.
+type MockRoundTripsParamsVenue string
 
 // RetroDayParams defines parameters for RetroDay.
 type RetroDayParams struct {
@@ -2190,6 +4383,24 @@ type RetroSymbolParams struct {
 // RetroSymbolParamsMarket defines parameters for RetroSymbol.
 type RetroSymbolParamsMarket string
 
+// RetroSymbolEventsParams defines parameters for RetroSymbolEvents.
+type RetroSymbolEventsParams struct {
+	Symbol string `form:"symbol" json:"symbol"`
+
+	// Market Explicit market selection; when omitted, inferred from symbol.
+	Market *RetroSymbolEventsParamsMarket `form:"market,omitempty" json:"market,omitempty"`
+
+	// KnownCutoff Knowledge cutoff, an RFC 3339 UTC instant ending in Z. Only what was received or stored at or before it is returned.
+	KnownCutoff time.Time          `form:"known_cutoff" json:"known_cutoff"`
+	From        openapi_types.Date `form:"from" json:"from"`
+	To          openapi_types.Date `form:"to" json:"to"`
+	Limit       *int               `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor      *string            `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// RetroSymbolEventsParamsMarket defines parameters for RetroSymbolEvents.
+type RetroSymbolEventsParamsMarket string
+
 // RetroTimelineParams defines parameters for RetroTimeline.
 type RetroTimelineParams struct {
 	Market RetroTimelineParamsMarket `form:"market" json:"market"`
@@ -2214,6 +4425,101 @@ type RetroTradesParams struct {
 
 // RetroTradesParamsMarket defines parameters for RetroTrades.
 type RetroTradesParamsMarket string
+
+// SessionObservationParams defines parameters for SessionObservation.
+type SessionObservationParams struct {
+	Date   openapi_types.Date              `form:"date" json:"date"`
+	Market *SessionObservationParamsMarket `form:"market,omitempty" json:"market,omitempty"`
+
+	// Symbols Comma-separated symbols replacing the default population, at most 50. Not combinable with movers.
+	Symbols       *string `form:"symbols,omitempty" json:"symbols,omitempty"`
+	Movers        *int    `form:"movers,omitempty" json:"movers,omitempty"`
+	MaxLagSeconds *int    `form:"max_lag_seconds,omitempty" json:"max_lag_seconds,omitempty"`
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// SessionObservationParamsMarket defines parameters for SessionObservation.
+type SessionObservationParamsMarket string
+
+// UsMoverCausesParams defines parameters for UsMoverCauses.
+type UsMoverCausesParams struct {
+	Date    openapi_types.Date          `form:"date" json:"date"`
+	AsOf    *time.Time                  `form:"as_of,omitempty" json:"as_of,omitempty"`
+	Symbol  *string                     `form:"symbol,omitempty" json:"symbol,omitempty"`
+	Session *UsMoverCausesParamsSession `form:"session,omitempty" json:"session,omitempty"`
+	Side    *UsMoverCausesParamsSide    `form:"side,omitempty" json:"side,omitempty"`
+	Limit   *int                        `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor  *string                     `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// UsMoverCausesParamsSession defines parameters for UsMoverCauses.
+type UsMoverCausesParamsSession string
+
+// UsMoverCausesParamsSide defines parameters for UsMoverCauses.
+type UsMoverCausesParamsSide string
+
+// AsSymbolBarRow returns the union data inside the RetroSymbolEventsResponse_Data_Item as a SymbolBarRow
+func (t RetroSymbolEventsResponse_Data_Item) AsSymbolBarRow() (SymbolBarRow, error) {
+	var body SymbolBarRow
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSymbolBarRow overwrites any union data inside the RetroSymbolEventsResponse_Data_Item as the provided SymbolBarRow
+func (t *RetroSymbolEventsResponse_Data_Item) FromSymbolBarRow(v SymbolBarRow) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeSymbolBarRow performs a merge with any union data inside the RetroSymbolEventsResponse_Data_Item, using the provided SymbolBarRow
+func (t *RetroSymbolEventsResponse_Data_Item) MergeSymbolBarRow(v SymbolBarRow) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsSymbolEventRow returns the union data inside the RetroSymbolEventsResponse_Data_Item as a SymbolEventRow
+func (t RetroSymbolEventsResponse_Data_Item) AsSymbolEventRow() (SymbolEventRow, error) {
+	var body SymbolEventRow
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSymbolEventRow overwrites any union data inside the RetroSymbolEventsResponse_Data_Item as the provided SymbolEventRow
+func (t *RetroSymbolEventsResponse_Data_Item) FromSymbolEventRow(v SymbolEventRow) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeSymbolEventRow performs a merge with any union data inside the RetroSymbolEventsResponse_Data_Item, using the provided SymbolEventRow
+func (t *RetroSymbolEventsResponse_Data_Item) MergeSymbolEventRow(v SymbolEventRow) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t RetroSymbolEventsResponse_Data_Item) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *RetroSymbolEventsResponse_Data_Item) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -2299,10 +4605,20 @@ type ClientInterface interface {
 	// Maximum date span: 366 days inclusive. Count and rows share one read-only snapshot.
 	GetBars(ctx context.Context, params *GetBarsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ManualPaperOrders performs a GET /trading/api/retro/v1/manual_paper_orders (the `ManualPaperOrders` operationId) request.
+	//
+	// Count and rows share one read-only snapshot. Manual Alpaca paper ledger orders and foreground ORB paper ledger orders in the dedicated per-session namespace, one row per order. A sell is paired only through an explicit link recorded on the sell. A booked crypto fee is reported; this operation never books one.
+	ManualPaperOrders(ctx context.Context, params *ManualPaperOrdersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// MockExperiments performs a GET /trading/api/retro/v1/mock_experiments (the `MockExperiments` operationId) request.
 	//
 	// Count and rows share one read-only snapshot.
 	MockExperiments(ctx context.Context, params *MockExperimentsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// MockRoundTrips performs a GET /trading/api/retro/v1/mock_round_trips (the `MockRoundTrips` operationId) request.
+	//
+	// Count and rows share one read-only snapshot. Mock (paper/demo) strategy round trips only; never live.
+	MockRoundTrips(ctx context.Context, params *MockRoundTripsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RetroDay performs a GET /trading/api/retro/v1/retro_day (the `RetroDay` operationId) request.
 	//
@@ -2334,15 +4650,33 @@ type ClientInterface interface {
 	// Maximum date span: 366 days inclusive. Count and rows share one read-only snapshot.
 	RetroSymbol(ctx context.Context, params *RetroSymbolParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// RetroSymbolEvents performs a GET /trading/api/retro/v1/retro_symbol_events (the `RetroSymbolEvents` operationId) request.
+	//
+	// One timeline of stored daily bars and stored official events for one symbol, cut off at known_cutoff. as_of stays the response generation time; known_cutoff is the separate knowledge cutoff and is echoed back. from and to select the market's own session date of a bar and the source's event date of an event (inclusive, at most 366 days). Rows are ordered by date, then instant (bar end, event first receipt).
+	// Events: official sources only - dart and naver_disclosure (kr), sec and benzinga (us), upbit_notice and bithumb_notice (crypto) - linked to the symbol itself; market-wide events are not included. An event is shown only when first_received_at <= known_cutoff. Its representation is the last stored revision observed at or before the cutoff; superseded_later only says that a later revision exists, and no value of a later version is returned. The symbol link is read from the current row, so an event a later revision moved to another symbol is not listed.
+	// Bars: a daily bar is shown only when bar_end_at <= stored_at <= known_cutoff, stored_at being the last stored write at or before the cutoff. That is the current row when it was last written by the cutoff. A bar first received by the cutoff and rewritten later is rebuilt from its revision log: the latest revision observed by the cutoff, else the first value. A revision may confirm an unchanged value that arrived again after the bar settled; that write then proves it. The bar is withheld when the log does not account for every write up to the current row. Bars stored before first receipts were kept have none, so an old cutoff withholds them once they were rewritten.
+	// excluded_after_cutoff counts rows received, stored or closed after the cutoff. It is a retrospective count only and is never evidence that the information was available then. excluded_unproven counts rows whose receipt, version, symbol link or bar finality cannot be proven. A null count has a count_unavailable unknown. collection is the ingestion partition state at generation time (not at the cutoff); this operation never starts or waits for a collector. Count and rows share one read-only snapshot.
+	RetroSymbolEvents(ctx context.Context, params *RetroSymbolEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// RetroTimeline performs a GET /trading/api/retro/v1/retro_timeline (the `RetroTimeline` operationId) request.
 	//
-	// One row per symbol that appears in any evidence source for one KST date and market (or the requested symbol), with a closed state and the ordered events behind it. Sources and date basis: the observation log (first capture, trading_date; KR only), the screener pick log (recorded_at), recorded decisions and deferred_no_action forecasts (decided_at, created_at), and the chain's proposals, orders and fills — all on the KST calendar day of the request. Minute bars are counts and first/last bar start only; KR by the KST day, US by the stored ET trading day equal to the requested date. A source read that failed or was cut off makes the rows it could have changed null with reason source_unavailable — never a weaker state. coverage says what was recording that day, so not_observed is distinguishable from nothing was recording. Refs are opaque; no raw text, account numbers or broker order numbers.
+	// One row per symbol that appears in any evidence source for one KST date and market (or the requested symbol), with a closed state and the ordered events behind it. Sources and date basis: the observation log (first capture, trading_date; KR only), the screener pick log (recorded_at), recorded decisions and deferred_no_action forecasts (decided_at, created_at), and the chain's proposals, orders and fills — all on the KST calendar day of the request. The daily plan contributes a plan source: one published event per row in force (published_executable or published_watch) and its expiry, bound to the plan head, seq and row key, plus the closed plan_reason for a candidate that produced no buy. Minute bars are counts and first/last bar start only; KR by the KST day, US by the stored ET trading day equal to the requested date. A source read that failed or was cut off makes the rows it could have changed null with reason source_unavailable — never a weaker state. coverage says what was recording that day, so not_observed is distinguishable from nothing was recording. Refs are opaque; no raw text, account numbers or broker order numbers.
 	RetroTimeline(ctx context.Context, params *RetroTimelineParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RetroTrades performs a GET /trading/api/retro/v1/retro_trades (the `RetroTrades` operationId) request.
 	//
 	// Closed live journals (account_type=live) and linked live reviews (account_mode=kis_live, toss_live, upbit_live). Dates are KST, inclusive, at most 366 days. return_rate is pnl_pct in percent. entry_at is journal creation time. Journal realized P&L prefers total_pnl_krw, then security_pnl_usd, then security_pnl_krw. Values are session-recorded inference.
 	RetroTrades(ctx context.Context, params *RetroTradesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SessionObservation performs a GET /trading/api/retro/v1/session_observation (the `SessionObservation` operationId) request.
+	//
+	// What can be seen, per market, venue and session, for one session date (KR the KST day, US the ET trading day, futures the trading date). It reports only what is stored: no broker or exchange is called. Without symbols the population is the fixed list (005930, 000660, 278470, SPY, QQQ, SMH) plus up to movers symbols per market ranked in the date's mover observation log, and the index futures contracts stored in the last 7 days. Bars are the research one-minute tables, first receipts only (backfill and promotion batches are not read); a volume-0 bar is stored but is never a trade. The reference close is the previous session's close: KRX official when present, else the stored daily candle. state is decided by the first rule that applies, in this order: source_unavailable (a read failed, state null); with stored bars, receive_lag_over_threshold (first receipt of the newest bar minus its close exceeds max_lag_seconds, delayed), latest_bar_older_than_threshold (the newest bar ended more than max_lag_seconds before the earlier of as_of and the session end, delayed; not applied when the session hours are unknown), only_zero_volume_bars (no_trades), trade_bars_received (observed); without stored bars, not_trading_day (closed), calendar_unknown (null), symbol_not_nxt_eligible (closed), window_unknown (null, no first possible start), session_not_started (closed), source_unavailable or eligibility_unknown (null), collection_unsupported (not_collected, no feed exists), window_unknown (null, US day market hours are not stored), awaiting_first_receipt (null, the first bar is not yet late), symbol_not_in_universe or no_stored_bars (not_collected). Observation only: nothing here opens or permits an order.
+	SessionObservation(ctx context.Context, params *SessionObservationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UsMoverCauses performs a GET /trading/api/retro/v1/us_mover_causes (the `UsMoverCauses` operationId) request.
+	//
+	// Why a US mover moved, as known by as_of, for one ET session date. One row per symbol x session x side that the mover observation log first captured by as_of (only rows whose first receipt is at or before as_of). Causes are the stored events of the same symbol: Benzinga WIIM (wiim), Benzinga Pro breaking news (breaking_news) and SEC disclosures (disclosure). Benzinga option activity of the session date is listed as options. A cause is in the window of its mover's session or the preceding window: the provider publish instant lies in [session start minus 12 hours, session end) in ET, the session hours being the US calendar's. A date-only publish time is placed by its ET date. A cause received after as_of is excluded and counted in late_causes when its provider lower bound precedes as_of. A cause written after as_of is rebuilt from the revision current at as_of when its link is proven; otherwise it is unproven and makes its row unknown (a receipt-selected read finds causes moved to another symbol or date by a later revision). cause_state is closed: attributed (a cause received by as_of and before the capture), received_after_capture (only causes received after the capture), unknown (a read failed, or a cause in the window cannot be placed or received-timed), none_received. No headline, payload or broker text is returned.
+	UsMoverCauses(ctx context.Context, params *UsMoverCausesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // DataGaps performs a GET /trading/api/retro/v1/data_gaps (the `DataGaps` operationId) request.
@@ -2375,11 +4709,41 @@ func (c *Client) GetBars(ctx context.Context, params *GetBarsParams, reqEditors 
 	return c.Client.Do(req)
 }
 
+// ManualPaperOrders performs a GET /trading/api/retro/v1/manual_paper_orders (the `ManualPaperOrders` operationId) request.
+//
+// Count and rows share one read-only snapshot. Manual Alpaca paper ledger orders and foreground ORB paper ledger orders in the dedicated per-session namespace, one row per order. A sell is paired only through an explicit link recorded on the sell. A booked crypto fee is reported; this operation never books one.
+func (c *Client) ManualPaperOrders(ctx context.Context, params *ManualPaperOrdersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewManualPaperOrdersRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // MockExperiments performs a GET /trading/api/retro/v1/mock_experiments (the `MockExperiments` operationId) request.
 //
 // Count and rows share one read-only snapshot.
 func (c *Client) MockExperiments(ctx context.Context, params *MockExperimentsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewMockExperimentsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// MockRoundTrips performs a GET /trading/api/retro/v1/mock_round_trips (the `MockRoundTrips` operationId) request.
+//
+// Count and rows share one read-only snapshot. Mock (paper/demo) strategy round trips only; never live.
+func (c *Client) MockRoundTrips(ctx context.Context, params *MockRoundTripsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMockRoundTripsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2480,9 +4844,27 @@ func (c *Client) RetroSymbol(ctx context.Context, params *RetroSymbolParams, req
 	return c.Client.Do(req)
 }
 
+// RetroSymbolEvents performs a GET /trading/api/retro/v1/retro_symbol_events (the `RetroSymbolEvents` operationId) request.
+//
+// One timeline of stored daily bars and stored official events for one symbol, cut off at known_cutoff. as_of stays the response generation time; known_cutoff is the separate knowledge cutoff and is echoed back. from and to select the market's own session date of a bar and the source's event date of an event (inclusive, at most 366 days). Rows are ordered by date, then instant (bar end, event first receipt).
+// Events: official sources only - dart and naver_disclosure (kr), sec and benzinga (us), upbit_notice and bithumb_notice (crypto) - linked to the symbol itself; market-wide events are not included. An event is shown only when first_received_at <= known_cutoff. Its representation is the last stored revision observed at or before the cutoff; superseded_later only says that a later revision exists, and no value of a later version is returned. The symbol link is read from the current row, so an event a later revision moved to another symbol is not listed.
+// Bars: a daily bar is shown only when bar_end_at <= stored_at <= known_cutoff, stored_at being the last stored write at or before the cutoff. That is the current row when it was last written by the cutoff. A bar first received by the cutoff and rewritten later is rebuilt from its revision log: the latest revision observed by the cutoff, else the first value. A revision may confirm an unchanged value that arrived again after the bar settled; that write then proves it. The bar is withheld when the log does not account for every write up to the current row. Bars stored before first receipts were kept have none, so an old cutoff withholds them once they were rewritten.
+// excluded_after_cutoff counts rows received, stored or closed after the cutoff. It is a retrospective count only and is never evidence that the information was available then. excluded_unproven counts rows whose receipt, version, symbol link or bar finality cannot be proven. A null count has a count_unavailable unknown. collection is the ingestion partition state at generation time (not at the cutoff); this operation never starts or waits for a collector. Count and rows share one read-only snapshot.
+func (c *Client) RetroSymbolEvents(ctx context.Context, params *RetroSymbolEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRetroSymbolEventsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // RetroTimeline performs a GET /trading/api/retro/v1/retro_timeline (the `RetroTimeline` operationId) request.
 //
-// One row per symbol that appears in any evidence source for one KST date and market (or the requested symbol), with a closed state and the ordered events behind it. Sources and date basis: the observation log (first capture, trading_date; KR only), the screener pick log (recorded_at), recorded decisions and deferred_no_action forecasts (decided_at, created_at), and the chain's proposals, orders and fills — all on the KST calendar day of the request. Minute bars are counts and first/last bar start only; KR by the KST day, US by the stored ET trading day equal to the requested date. A source read that failed or was cut off makes the rows it could have changed null with reason source_unavailable — never a weaker state. coverage says what was recording that day, so not_observed is distinguishable from nothing was recording. Refs are opaque; no raw text, account numbers or broker order numbers.
+// One row per symbol that appears in any evidence source for one KST date and market (or the requested symbol), with a closed state and the ordered events behind it. Sources and date basis: the observation log (first capture, trading_date; KR only), the screener pick log (recorded_at), recorded decisions and deferred_no_action forecasts (decided_at, created_at), and the chain's proposals, orders and fills — all on the KST calendar day of the request. The daily plan contributes a plan source: one published event per row in force (published_executable or published_watch) and its expiry, bound to the plan head, seq and row key, plus the closed plan_reason for a candidate that produced no buy. Minute bars are counts and first/last bar start only; KR by the KST day, US by the stored ET trading day equal to the requested date. A source read that failed or was cut off makes the rows it could have changed null with reason source_unavailable — never a weaker state. coverage says what was recording that day, so not_observed is distinguishable from nothing was recording. Refs are opaque; no raw text, account numbers or broker order numbers.
 func (c *Client) RetroTimeline(ctx context.Context, params *RetroTimelineParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRetroTimelineRequest(c.Server, params)
 	if err != nil {
@@ -2500,6 +4882,36 @@ func (c *Client) RetroTimeline(ctx context.Context, params *RetroTimelineParams,
 // Closed live journals (account_type=live) and linked live reviews (account_mode=kis_live, toss_live, upbit_live). Dates are KST, inclusive, at most 366 days. return_rate is pnl_pct in percent. entry_at is journal creation time. Journal realized P&L prefers total_pnl_krw, then security_pnl_usd, then security_pnl_krw. Values are session-recorded inference.
 func (c *Client) RetroTrades(ctx context.Context, params *RetroTradesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRetroTradesRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SessionObservation performs a GET /trading/api/retro/v1/session_observation (the `SessionObservation` operationId) request.
+//
+// What can be seen, per market, venue and session, for one session date (KR the KST day, US the ET trading day, futures the trading date). It reports only what is stored: no broker or exchange is called. Without symbols the population is the fixed list (005930, 000660, 278470, SPY, QQQ, SMH) plus up to movers symbols per market ranked in the date's mover observation log, and the index futures contracts stored in the last 7 days. Bars are the research one-minute tables, first receipts only (backfill and promotion batches are not read); a volume-0 bar is stored but is never a trade. The reference close is the previous session's close: KRX official when present, else the stored daily candle. state is decided by the first rule that applies, in this order: source_unavailable (a read failed, state null); with stored bars, receive_lag_over_threshold (first receipt of the newest bar minus its close exceeds max_lag_seconds, delayed), latest_bar_older_than_threshold (the newest bar ended more than max_lag_seconds before the earlier of as_of and the session end, delayed; not applied when the session hours are unknown), only_zero_volume_bars (no_trades), trade_bars_received (observed); without stored bars, not_trading_day (closed), calendar_unknown (null), symbol_not_nxt_eligible (closed), window_unknown (null, no first possible start), session_not_started (closed), source_unavailable or eligibility_unknown (null), collection_unsupported (not_collected, no feed exists), window_unknown (null, US day market hours are not stored), awaiting_first_receipt (null, the first bar is not yet late), symbol_not_in_universe or no_stored_bars (not_collected). Observation only: nothing here opens or permits an order.
+func (c *Client) SessionObservation(ctx context.Context, params *SessionObservationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSessionObservationRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UsMoverCauses performs a GET /trading/api/retro/v1/us_mover_causes (the `UsMoverCauses` operationId) request.
+//
+// Why a US mover moved, as known by as_of, for one ET session date. One row per symbol x session x side that the mover observation log first captured by as_of (only rows whose first receipt is at or before as_of). Causes are the stored events of the same symbol: Benzinga WIIM (wiim), Benzinga Pro breaking news (breaking_news) and SEC disclosures (disclosure). Benzinga option activity of the session date is listed as options. A cause is in the window of its mover's session or the preceding window: the provider publish instant lies in [session start minus 12 hours, session end) in ET, the session hours being the US calendar's. A date-only publish time is placed by its ET date. A cause received after as_of is excluded and counted in late_causes when its provider lower bound precedes as_of. A cause written after as_of is rebuilt from the revision current at as_of when its link is proven; otherwise it is unproven and makes its row unknown (a receipt-selected read finds causes moved to another symbol or date by a later revision). cause_state is closed: attributed (a cause received by as_of and before the capture), received_after_capture (only causes received after the capture), unknown (a read failed, or a cause in the window cannot be placed or received-timed), none_received. No headline, payload or broker text is returned.
+func (c *Client) UsMoverCauses(ctx context.Context, params *UsMoverCausesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUsMoverCausesRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2686,6 +5098,84 @@ func NewGetBarsRequest(server string, params *GetBarsParams) (*http.Request, err
 	return req, nil
 }
 
+// NewManualPaperOrdersRequest constructs an http.Request for the ManualPaperOrders method
+func NewManualPaperOrdersRequest(server string, params *ManualPaperOrdersParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/trading/api/retro/v1/manual_paper_orders")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Venue != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "venue", *params.Venue, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewMockExperimentsRequest constructs an http.Request for the MockExperiments method
 func NewMockExperimentsRequest(server string, params *MockExperimentsParams) (*http.Request, error) {
 	var err error
@@ -2717,6 +5207,96 @@ func NewMockExperimentsRequest(server string, params *MockExperimentsParams) (*h
 		if params.StrategyId != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "strategy_id", *params.StrategyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewMockRoundTripsRequest constructs an http.Request for the MockRoundTrips method
+func NewMockRoundTripsRequest(server string, params *MockRoundTripsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/trading/api/retro/v1/mock_round_trips")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.StrategyId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "strategy_id", *params.StrategyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Venue != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "venue", *params.Venue, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -3300,6 +5880,116 @@ func NewRetroSymbolRequest(server string, params *RetroSymbolParams) (*http.Requ
 	return req, nil
 }
 
+// NewRetroSymbolEventsRequest constructs an http.Request for the RetroSymbolEvents method
+func NewRetroSymbolEventsRequest(server string, params *RetroSymbolEventsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/trading/api/retro/v1/retro_symbol_events")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "symbol", params.Symbol, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.Market != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "market", *params.Market, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "known_cutoff", params.KnownCutoff, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "from", params.From, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "to", params.To, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewRetroTimelineRequest constructs an http.Request for the RetroTimeline method
 func NewRetroTimelineRequest(server string, params *RetroTimelineParams) (*http.Request, error) {
 	var err error
@@ -3500,6 +6190,250 @@ func NewRetroTradesRequest(server string, params *RetroTradesParams) (*http.Requ
 	return req, nil
 }
 
+// NewSessionObservationRequest constructs an http.Request for the SessionObservation method
+func NewSessionObservationRequest(server string, params *SessionObservationParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/trading/api/retro/v1/session_observation")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "date", params.Date, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.Market != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "market", *params.Market, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Symbols != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "symbols", *params.Symbols, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Movers != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "movers", *params.Movers, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.MaxLagSeconds != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "max_lag_seconds", *params.MaxLagSeconds, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUsMoverCausesRequest constructs an http.Request for the UsMoverCauses method
+func NewUsMoverCausesRequest(server string, params *UsMoverCausesParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/trading/api/retro/v1/us_mover_causes")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "date", params.Date, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.AsOf != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "as_of", *params.AsOf, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Symbol != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "symbol", *params.Symbol, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Session != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "session", *params.Session, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Side != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "side", *params.Side, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 func (c *Client) applyEditors(ctx context.Context, req *http.Request, additionalEditors []RequestEditorFn) error {
 	for _, r := range c.RequestEditors {
 		if err := r(ctx, req); err != nil {
@@ -3558,12 +6492,26 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	GetBarsWithResponse(ctx context.Context, params *GetBarsParams, reqEditors ...RequestEditorFn) (*GetBarsResult, error)
 
+	// ManualPaperOrdersWithResponse performs a GET /trading/api/retro/v1/manual_paper_orders (the `ManualPaperOrders` operationId) request.
+	//
+	// Count and rows share one read-only snapshot. Manual Alpaca paper ledger orders and foreground ORB paper ledger orders in the dedicated per-session namespace, one row per order. A sell is paired only through an explicit link recorded on the sell. A booked crypto fee is reported; this operation never books one.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	ManualPaperOrdersWithResponse(ctx context.Context, params *ManualPaperOrdersParams, reqEditors ...RequestEditorFn) (*ManualPaperOrdersResult, error)
+
 	// MockExperimentsWithResponse performs a GET /trading/api/retro/v1/mock_experiments (the `MockExperiments` operationId) request.
 	//
 	// Count and rows share one read-only snapshot.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	MockExperimentsWithResponse(ctx context.Context, params *MockExperimentsParams, reqEditors ...RequestEditorFn) (*MockExperimentsResult, error)
+
+	// MockRoundTripsWithResponse performs a GET /trading/api/retro/v1/mock_round_trips (the `MockRoundTrips` operationId) request.
+	//
+	// Count and rows share one read-only snapshot. Mock (paper/demo) strategy round trips only; never live.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	MockRoundTripsWithResponse(ctx context.Context, params *MockRoundTripsParams, reqEditors ...RequestEditorFn) (*MockRoundTripsResult, error)
 
 	// RetroDayWithResponse performs a GET /trading/api/retro/v1/retro_day (the `RetroDay` operationId) request.
 	//
@@ -3607,9 +6555,19 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	RetroSymbolWithResponse(ctx context.Context, params *RetroSymbolParams, reqEditors ...RequestEditorFn) (*RetroSymbolResult, error)
 
+	// RetroSymbolEventsWithResponse performs a GET /trading/api/retro/v1/retro_symbol_events (the `RetroSymbolEvents` operationId) request.
+	//
+	// One timeline of stored daily bars and stored official events for one symbol, cut off at known_cutoff. as_of stays the response generation time; known_cutoff is the separate knowledge cutoff and is echoed back. from and to select the market's own session date of a bar and the source's event date of an event (inclusive, at most 366 days). Rows are ordered by date, then instant (bar end, event first receipt).
+	// Events: official sources only - dart and naver_disclosure (kr), sec and benzinga (us), upbit_notice and bithumb_notice (crypto) - linked to the symbol itself; market-wide events are not included. An event is shown only when first_received_at <= known_cutoff. Its representation is the last stored revision observed at or before the cutoff; superseded_later only says that a later revision exists, and no value of a later version is returned. The symbol link is read from the current row, so an event a later revision moved to another symbol is not listed.
+	// Bars: a daily bar is shown only when bar_end_at <= stored_at <= known_cutoff, stored_at being the last stored write at or before the cutoff. That is the current row when it was last written by the cutoff. A bar first received by the cutoff and rewritten later is rebuilt from its revision log: the latest revision observed by the cutoff, else the first value. A revision may confirm an unchanged value that arrived again after the bar settled; that write then proves it. The bar is withheld when the log does not account for every write up to the current row. Bars stored before first receipts were kept have none, so an old cutoff withholds them once they were rewritten.
+	// excluded_after_cutoff counts rows received, stored or closed after the cutoff. It is a retrospective count only and is never evidence that the information was available then. excluded_unproven counts rows whose receipt, version, symbol link or bar finality cannot be proven. A null count has a count_unavailable unknown. collection is the ingestion partition state at generation time (not at the cutoff); this operation never starts or waits for a collector. Count and rows share one read-only snapshot.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	RetroSymbolEventsWithResponse(ctx context.Context, params *RetroSymbolEventsParams, reqEditors ...RequestEditorFn) (*RetroSymbolEventsResult, error)
+
 	// RetroTimelineWithResponse performs a GET /trading/api/retro/v1/retro_timeline (the `RetroTimeline` operationId) request.
 	//
-	// One row per symbol that appears in any evidence source for one KST date and market (or the requested symbol), with a closed state and the ordered events behind it. Sources and date basis: the observation log (first capture, trading_date; KR only), the screener pick log (recorded_at), recorded decisions and deferred_no_action forecasts (decided_at, created_at), and the chain's proposals, orders and fills — all on the KST calendar day of the request. Minute bars are counts and first/last bar start only; KR by the KST day, US by the stored ET trading day equal to the requested date. A source read that failed or was cut off makes the rows it could have changed null with reason source_unavailable — never a weaker state. coverage says what was recording that day, so not_observed is distinguishable from nothing was recording. Refs are opaque; no raw text, account numbers or broker order numbers.
+	// One row per symbol that appears in any evidence source for one KST date and market (or the requested symbol), with a closed state and the ordered events behind it. Sources and date basis: the observation log (first capture, trading_date; KR only), the screener pick log (recorded_at), recorded decisions and deferred_no_action forecasts (decided_at, created_at), and the chain's proposals, orders and fills — all on the KST calendar day of the request. The daily plan contributes a plan source: one published event per row in force (published_executable or published_watch) and its expiry, bound to the plan head, seq and row key, plus the closed plan_reason for a candidate that produced no buy. Minute bars are counts and first/last bar start only; KR by the KST day, US by the stored ET trading day equal to the requested date. A source read that failed or was cut off makes the rows it could have changed null with reason source_unavailable — never a weaker state. coverage says what was recording that day, so not_observed is distinguishable from nothing was recording. Refs are opaque; no raw text, account numbers or broker order numbers.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	RetroTimelineWithResponse(ctx context.Context, params *RetroTimelineParams, reqEditors ...RequestEditorFn) (*RetroTimelineResult, error)
@@ -3620,6 +6578,20 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	RetroTradesWithResponse(ctx context.Context, params *RetroTradesParams, reqEditors ...RequestEditorFn) (*RetroTradesResult, error)
+
+	// SessionObservationWithResponse performs a GET /trading/api/retro/v1/session_observation (the `SessionObservation` operationId) request.
+	//
+	// What can be seen, per market, venue and session, for one session date (KR the KST day, US the ET trading day, futures the trading date). It reports only what is stored: no broker or exchange is called. Without symbols the population is the fixed list (005930, 000660, 278470, SPY, QQQ, SMH) plus up to movers symbols per market ranked in the date's mover observation log, and the index futures contracts stored in the last 7 days. Bars are the research one-minute tables, first receipts only (backfill and promotion batches are not read); a volume-0 bar is stored but is never a trade. The reference close is the previous session's close: KRX official when present, else the stored daily candle. state is decided by the first rule that applies, in this order: source_unavailable (a read failed, state null); with stored bars, receive_lag_over_threshold (first receipt of the newest bar minus its close exceeds max_lag_seconds, delayed), latest_bar_older_than_threshold (the newest bar ended more than max_lag_seconds before the earlier of as_of and the session end, delayed; not applied when the session hours are unknown), only_zero_volume_bars (no_trades), trade_bars_received (observed); without stored bars, not_trading_day (closed), calendar_unknown (null), symbol_not_nxt_eligible (closed), window_unknown (null, no first possible start), session_not_started (closed), source_unavailable or eligibility_unknown (null), collection_unsupported (not_collected, no feed exists), window_unknown (null, US day market hours are not stored), awaiting_first_receipt (null, the first bar is not yet late), symbol_not_in_universe or no_stored_bars (not_collected). Observation only: nothing here opens or permits an order.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	SessionObservationWithResponse(ctx context.Context, params *SessionObservationParams, reqEditors ...RequestEditorFn) (*SessionObservationResult, error)
+
+	// UsMoverCausesWithResponse performs a GET /trading/api/retro/v1/us_mover_causes (the `UsMoverCauses` operationId) request.
+	//
+	// Why a US mover moved, as known by as_of, for one ET session date. One row per symbol x session x side that the mover observation log first captured by as_of (only rows whose first receipt is at or before as_of). Causes are the stored events of the same symbol: Benzinga WIIM (wiim), Benzinga Pro breaking news (breaking_news) and SEC disclosures (disclosure). Benzinga option activity of the session date is listed as options. A cause is in the window of its mover's session or the preceding window: the provider publish instant lies in [session start minus 12 hours, session end) in ET, the session hours being the US calendar's. A date-only publish time is placed by its ET date. A cause received after as_of is excluded and counted in late_causes when its provider lower bound precedes as_of. A cause written after as_of is rebuilt from the revision current at as_of when its link is proven; otherwise it is unproven and makes its row unknown (a receipt-selected read finds causes moved to another symbol or date by a later revision). cause_state is closed: attributed (a cause received by as_of and before the capture), received_after_capture (only causes received after the capture), unknown (a read failed, or a cause in the window cannot be placed or received-timed), none_received. No headline, payload or broker text is returned.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	UsMoverCausesWithResponse(ctx context.Context, params *UsMoverCausesParams, reqEditors ...RequestEditorFn) (*UsMoverCausesResult, error)
 }
 
 type DataGapsResult struct {
@@ -3774,6 +6746,82 @@ func (r GetBarsResult) ContentType() string {
 	return ""
 }
 
+type ManualPaperOrdersResult struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ManualPaperOrdersResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ManualPaperOrdersResult) GetJSON200() *ManualPaperOrdersResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ManualPaperOrdersResult) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r ManualPaperOrdersResult) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ManualPaperOrdersResult) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r ManualPaperOrdersResult) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r ManualPaperOrdersResult) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ManualPaperOrdersResult) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ManualPaperOrdersResult) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ManualPaperOrdersResult) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ManualPaperOrdersResult) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type MockExperimentsResult struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -3844,6 +6892,82 @@ func (r MockExperimentsResult) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r MockExperimentsResult) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type MockRoundTripsResult struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MockRoundTripsResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r MockRoundTripsResult) GetJSON200() *MockRoundTripsResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r MockRoundTripsResult) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r MockRoundTripsResult) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r MockRoundTripsResult) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r MockRoundTripsResult) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r MockRoundTripsResult) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r MockRoundTripsResult) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r MockRoundTripsResult) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MockRoundTripsResult) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r MockRoundTripsResult) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -4306,6 +7430,82 @@ func (r RetroSymbolResult) ContentType() string {
 	return ""
 }
 
+type RetroSymbolEventsResult struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RetroSymbolEventsResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RetroSymbolEventsResult) GetJSON200() *RetroSymbolEventsResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RetroSymbolEventsResult) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r RetroSymbolEventsResult) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RetroSymbolEventsResult) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r RetroSymbolEventsResult) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r RetroSymbolEventsResult) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r RetroSymbolEventsResult) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RetroSymbolEventsResult) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RetroSymbolEventsResult) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RetroSymbolEventsResult) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type RetroTimelineResult struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4458,6 +7658,158 @@ func (r RetroTradesResult) ContentType() string {
 	return ""
 }
 
+type SessionObservationResult struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SessionObservationResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SessionObservationResult) GetJSON200() *SessionObservationResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r SessionObservationResult) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r SessionObservationResult) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SessionObservationResult) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r SessionObservationResult) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r SessionObservationResult) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r SessionObservationResult) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SessionObservationResult) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SessionObservationResult) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SessionObservationResult) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UsMoverCausesResult struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *UsMoverCausesResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UsMoverCausesResult) GetJSON200() *UsMoverCausesResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r UsMoverCausesResult) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r UsMoverCausesResult) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r UsMoverCausesResult) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r UsMoverCausesResult) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r UsMoverCausesResult) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r UsMoverCausesResult) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UsMoverCausesResult) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UsMoverCausesResult) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UsMoverCausesResult) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // DataGapsWithResponse performs a GET /trading/api/retro/v1/data_gaps (the `DataGaps` operationId) request.
 //
 // Count and rows share one read-only snapshot.
@@ -4484,6 +7836,19 @@ func (c *ClientWithResponses) GetBarsWithResponse(ctx context.Context, params *G
 	return ParseGetBarsResult(rsp)
 }
 
+// ManualPaperOrdersWithResponse performs a GET /trading/api/retro/v1/manual_paper_orders (the `ManualPaperOrders` operationId) request.
+//
+// Count and rows share one read-only snapshot. Manual Alpaca paper ledger orders and foreground ORB paper ledger orders in the dedicated per-session namespace, one row per order. A sell is paired only through an explicit link recorded on the sell. A booked crypto fee is reported; this operation never books one.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) ManualPaperOrdersWithResponse(ctx context.Context, params *ManualPaperOrdersParams, reqEditors ...RequestEditorFn) (*ManualPaperOrdersResult, error) {
+	rsp, err := c.ManualPaperOrders(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseManualPaperOrdersResult(rsp)
+}
+
 // MockExperimentsWithResponse performs a GET /trading/api/retro/v1/mock_experiments (the `MockExperiments` operationId) request.
 //
 // Count and rows share one read-only snapshot.
@@ -4495,6 +7860,19 @@ func (c *ClientWithResponses) MockExperimentsWithResponse(ctx context.Context, p
 		return nil, err
 	}
 	return ParseMockExperimentsResult(rsp)
+}
+
+// MockRoundTripsWithResponse performs a GET /trading/api/retro/v1/mock_round_trips (the `MockRoundTrips` operationId) request.
+//
+// Count and rows share one read-only snapshot. Mock (paper/demo) strategy round trips only; never live.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) MockRoundTripsWithResponse(ctx context.Context, params *MockRoundTripsParams, reqEditors ...RequestEditorFn) (*MockRoundTripsResult, error) {
+	rsp, err := c.MockRoundTrips(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMockRoundTripsResult(rsp)
 }
 
 // RetroDayWithResponse performs a GET /trading/api/retro/v1/retro_day (the `RetroDay` operationId) request.
@@ -4575,9 +7953,25 @@ func (c *ClientWithResponses) RetroSymbolWithResponse(ctx context.Context, param
 	return ParseRetroSymbolResult(rsp)
 }
 
+// RetroSymbolEventsWithResponse performs a GET /trading/api/retro/v1/retro_symbol_events (the `RetroSymbolEvents` operationId) request.
+//
+// One timeline of stored daily bars and stored official events for one symbol, cut off at known_cutoff. as_of stays the response generation time; known_cutoff is the separate knowledge cutoff and is echoed back. from and to select the market's own session date of a bar and the source's event date of an event (inclusive, at most 366 days). Rows are ordered by date, then instant (bar end, event first receipt).
+// Events: official sources only - dart and naver_disclosure (kr), sec and benzinga (us), upbit_notice and bithumb_notice (crypto) - linked to the symbol itself; market-wide events are not included. An event is shown only when first_received_at <= known_cutoff. Its representation is the last stored revision observed at or before the cutoff; superseded_later only says that a later revision exists, and no value of a later version is returned. The symbol link is read from the current row, so an event a later revision moved to another symbol is not listed.
+// Bars: a daily bar is shown only when bar_end_at <= stored_at <= known_cutoff, stored_at being the last stored write at or before the cutoff. That is the current row when it was last written by the cutoff. A bar first received by the cutoff and rewritten later is rebuilt from its revision log: the latest revision observed by the cutoff, else the first value. A revision may confirm an unchanged value that arrived again after the bar settled; that write then proves it. The bar is withheld when the log does not account for every write up to the current row. Bars stored before first receipts were kept have none, so an old cutoff withholds them once they were rewritten.
+// excluded_after_cutoff counts rows received, stored or closed after the cutoff. It is a retrospective count only and is never evidence that the information was available then. excluded_unproven counts rows whose receipt, version, symbol link or bar finality cannot be proven. A null count has a count_unavailable unknown. collection is the ingestion partition state at generation time (not at the cutoff); this operation never starts or waits for a collector. Count and rows share one read-only snapshot.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) RetroSymbolEventsWithResponse(ctx context.Context, params *RetroSymbolEventsParams, reqEditors ...RequestEditorFn) (*RetroSymbolEventsResult, error) {
+	rsp, err := c.RetroSymbolEvents(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRetroSymbolEventsResult(rsp)
+}
+
 // RetroTimelineWithResponse performs a GET /trading/api/retro/v1/retro_timeline (the `RetroTimeline` operationId) request.
 //
-// One row per symbol that appears in any evidence source for one KST date and market (or the requested symbol), with a closed state and the ordered events behind it. Sources and date basis: the observation log (first capture, trading_date; KR only), the screener pick log (recorded_at), recorded decisions and deferred_no_action forecasts (decided_at, created_at), and the chain's proposals, orders and fills — all on the KST calendar day of the request. Minute bars are counts and first/last bar start only; KR by the KST day, US by the stored ET trading day equal to the requested date. A source read that failed or was cut off makes the rows it could have changed null with reason source_unavailable — never a weaker state. coverage says what was recording that day, so not_observed is distinguishable from nothing was recording. Refs are opaque; no raw text, account numbers or broker order numbers.
+// One row per symbol that appears in any evidence source for one KST date and market (or the requested symbol), with a closed state and the ordered events behind it. Sources and date basis: the observation log (first capture, trading_date; KR only), the screener pick log (recorded_at), recorded decisions and deferred_no_action forecasts (decided_at, created_at), and the chain's proposals, orders and fills — all on the KST calendar day of the request. The daily plan contributes a plan source: one published event per row in force (published_executable or published_watch) and its expiry, bound to the plan head, seq and row key, plus the closed plan_reason for a candidate that produced no buy. Minute bars are counts and first/last bar start only; KR by the KST day, US by the stored ET trading day equal to the requested date. A source read that failed or was cut off makes the rows it could have changed null with reason source_unavailable — never a weaker state. coverage says what was recording that day, so not_observed is distinguishable from nothing was recording. Refs are opaque; no raw text, account numbers or broker order numbers.
 //
 // Returns a wrapper object for the known response body format(s).
 func (c *ClientWithResponses) RetroTimelineWithResponse(ctx context.Context, params *RetroTimelineParams, reqEditors ...RequestEditorFn) (*RetroTimelineResult, error) {
@@ -4599,6 +7993,32 @@ func (c *ClientWithResponses) RetroTradesWithResponse(ctx context.Context, param
 		return nil, err
 	}
 	return ParseRetroTradesResult(rsp)
+}
+
+// SessionObservationWithResponse performs a GET /trading/api/retro/v1/session_observation (the `SessionObservation` operationId) request.
+//
+// What can be seen, per market, venue and session, for one session date (KR the KST day, US the ET trading day, futures the trading date). It reports only what is stored: no broker or exchange is called. Without symbols the population is the fixed list (005930, 000660, 278470, SPY, QQQ, SMH) plus up to movers symbols per market ranked in the date's mover observation log, and the index futures contracts stored in the last 7 days. Bars are the research one-minute tables, first receipts only (backfill and promotion batches are not read); a volume-0 bar is stored but is never a trade. The reference close is the previous session's close: KRX official when present, else the stored daily candle. state is decided by the first rule that applies, in this order: source_unavailable (a read failed, state null); with stored bars, receive_lag_over_threshold (first receipt of the newest bar minus its close exceeds max_lag_seconds, delayed), latest_bar_older_than_threshold (the newest bar ended more than max_lag_seconds before the earlier of as_of and the session end, delayed; not applied when the session hours are unknown), only_zero_volume_bars (no_trades), trade_bars_received (observed); without stored bars, not_trading_day (closed), calendar_unknown (null), symbol_not_nxt_eligible (closed), window_unknown (null, no first possible start), session_not_started (closed), source_unavailable or eligibility_unknown (null), collection_unsupported (not_collected, no feed exists), window_unknown (null, US day market hours are not stored), awaiting_first_receipt (null, the first bar is not yet late), symbol_not_in_universe or no_stored_bars (not_collected). Observation only: nothing here opens or permits an order.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) SessionObservationWithResponse(ctx context.Context, params *SessionObservationParams, reqEditors ...RequestEditorFn) (*SessionObservationResult, error) {
+	rsp, err := c.SessionObservation(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSessionObservationResult(rsp)
+}
+
+// UsMoverCausesWithResponse performs a GET /trading/api/retro/v1/us_mover_causes (the `UsMoverCauses` operationId) request.
+//
+// Why a US mover moved, as known by as_of, for one ET session date. One row per symbol x session x side that the mover observation log first captured by as_of (only rows whose first receipt is at or before as_of). Causes are the stored events of the same symbol: Benzinga WIIM (wiim), Benzinga Pro breaking news (breaking_news) and SEC disclosures (disclosure). Benzinga option activity of the session date is listed as options. A cause is in the window of its mover's session or the preceding window: the provider publish instant lies in [session start minus 12 hours, session end) in ET, the session hours being the US calendar's. A date-only publish time is placed by its ET date. A cause received after as_of is excluded and counted in late_causes when its provider lower bound precedes as_of. A cause written after as_of is rebuilt from the revision current at as_of when its link is proven; otherwise it is unproven and makes its row unknown (a receipt-selected read finds causes moved to another symbol or date by a later revision). cause_state is closed: attributed (a cause received by as_of and before the capture), received_after_capture (only causes received after the capture), unknown (a read failed, or a cause in the window cannot be placed or received-timed), none_received. No headline, payload or broker text is returned.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) UsMoverCausesWithResponse(ctx context.Context, params *UsMoverCausesParams, reqEditors ...RequestEditorFn) (*UsMoverCausesResult, error) {
+	rsp, err := c.UsMoverCauses(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUsMoverCausesResult(rsp)
 }
 
 // ParseDataGapsResult parses an HTTP response from a DataGapsWithResponse call
@@ -4723,6 +8143,67 @@ func ParseGetBarsResult(rsp *http.Response) (*GetBarsResult, error) {
 	return response, nil
 }
 
+// ParseManualPaperOrdersResult parses an HTTP response from a ManualPaperOrdersWithResponse call
+func ParseManualPaperOrdersResult(rsp *http.Response) (*ManualPaperOrdersResult, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ManualPaperOrdersResult{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ManualPaperOrdersResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseMockExperimentsResult parses an HTTP response from a MockExperimentsWithResponse call
 func ParseMockExperimentsResult(rsp *http.Response) (*MockExperimentsResult, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -4739,6 +8220,67 @@ func ParseMockExperimentsResult(rsp *http.Response) (*MockExperimentsResult, err
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest MockExperimentsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseMockRoundTripsResult parses an HTTP response from a MockRoundTripsWithResponse call
+func ParseMockRoundTripsResult(rsp *http.Response) (*MockRoundTripsResult, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MockRoundTripsResult{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MockRoundTripsResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -5150,6 +8692,67 @@ func ParseRetroSymbolResult(rsp *http.Response) (*RetroSymbolResult, error) {
 	return response, nil
 }
 
+// ParseRetroSymbolEventsResult parses an HTTP response from a RetroSymbolEventsWithResponse call
+func ParseRetroSymbolEventsResult(rsp *http.Response) (*RetroSymbolEventsResult, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RetroSymbolEventsResult{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RetroSymbolEventsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseRetroTimelineResult parses an HTTP response from a RetroTimelineWithResponse call
 func ParseRetroTimelineResult(rsp *http.Response) (*RetroTimelineResult, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -5227,6 +8830,128 @@ func ParseRetroTradesResult(rsp *http.Response) (*RetroTradesResult, error) {
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest RetroTradesResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSessionObservationResult parses an HTTP response from a SessionObservationWithResponse call
+func ParseSessionObservationResult(rsp *http.Response) (*SessionObservationResult, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SessionObservationResult{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SessionObservationResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUsMoverCausesResult parses an HTTP response from a UsMoverCausesWithResponse call
+func ParseUsMoverCausesResult(rsp *http.Response) (*UsMoverCausesResult, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UsMoverCausesResult{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UsMoverCausesResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
