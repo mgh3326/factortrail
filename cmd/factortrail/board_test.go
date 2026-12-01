@@ -3,7 +3,10 @@ package main
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,6 +79,11 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 		{"GET", "/", "board.example.test", "", 401, ""},
 		{"GET", "/?run=11111111-1111-4111-8111-111111111111", "board.example.test", "", 401, ""},
 		{"GET", "/symbol", "board.example.test", "", 401, ""},
+		{"GET", "/events?market=kr", "board.example.test", "", 401, ""},
+		{"GET", "/events?market=kr", "other.example.test", assertion, 403, ""},
+		{"GET", "/run-notice?market=kr", "board.example.test", "", 401, ""},
+		{"GET", "/assets/run-notice.js", "board.example.test", "", 401, ""},
+		{"GET", "/assets/run-notice.js", "board.example.test", assertion, 200, "new EventSource"},
 		{"GET", "/assets/app.css", "board.example.test", "", 401, ""},
 		{"GET", "/assets/htmx.min.js", "board.example.test", "", 401, ""},
 		{"GET", "//assets/htmx.min.js", "board.example.test", "", 401, ""},
@@ -105,4 +113,58 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 	if calls := upstreamCalls.Load(); calls != 1 {
 		t.Errorf("upstream received %d calls, want one authorized board load", calls)
 	}
+	t.Run("stream expires with the signed assertion", func(t *testing.T) {
+		sign := func(exp time.Time) string {
+			t.Helper()
+			token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+				"iss": "https://" + testTeam, "aud": testAUD,
+				"email": testMail, "exp": exp.Unix(),
+			})
+			token.Header["kid"] = "k1"
+			value, err := token.SignedString(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value
+		}
+		server := httptest.NewServer(handler)
+		defer server.Close()
+		client := &http.Client{Timeout: 4 * time.Second}
+		get := func(assertion string) *http.Response {
+			t.Helper()
+			req, err := http.NewRequest(http.MethodGet, server.URL+"/events?market=kr", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = "board.example.test"
+			req.Header.Set("Cf-Access-Jwt-Assertion", assertion)
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { res.Body.Close() })
+			return res
+		}
+
+		expires := time.Now().Truncate(time.Second).Add(2 * time.Second)
+		assertion := sign(expires)
+		res := get(assertion)
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("stream status with valid assertion = %d", res.StatusCode)
+		}
+		body, err := io.ReadAll(res.Body)
+		var netErr net.Error
+		if string(body) != ": connected\n\n" || (errors.As(err, &netErr) && netErr.Timeout()) ||
+			time.Now().Before(expires.Add(-100*time.Millisecond)) {
+			t.Fatalf("stream did not end at assertion expiry: body %q, error %v, expiry delta %s",
+				body, err, time.Since(expires))
+		}
+		expired := get(assertion)
+		defer expired.Body.Close()
+		if expired.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("reopened with expired assertion inside verifier leeway: %d", expired.StatusCode)
+		}
+	})
+
 }

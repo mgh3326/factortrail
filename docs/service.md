@@ -172,6 +172,9 @@ All three Access settings are required, including with `--dev`.
 | --- | --- |
 | `/` | Full market/run board or an htmx candidate fragment |
 | `/symbol` | Selected run, board and symbol evidence |
+| `/events?market=…` | Latest stored run notices over SSE (GET streams) |
+| `/run-notice?market=…` | Latest run ID as an HTML fragment |
+| `/assets/run-notice.js` | Native EventSource client |
 | `/assets/app.css` | Embedded stylesheet |
 | `/assets/htmx.min.js` | Embedded htmx |
 | `/healthz` | Empty health response |
@@ -182,7 +185,7 @@ Templates use `html/template` contextual escaping. The stylesheet is byte
 for byte from rowskim `src/app.css` at
 `dd3b8a81429ce642caa688487c4ae88aa85b40b9`.
 
-The only JavaScript asset is [htmx v2.0.10](https://github.com/bigskysoftware/htmx/tree/v2.0.10),
+The vendored JavaScript library is [htmx v2.0.10](https://github.com/bigskysoftware/htmx/tree/v2.0.10),
 vendored at `internal/board/assets/htmx.min.js`. Its SHA-256 is
 `71ea67185bfa8c98c39d31717c6fce5d852370fcdfd129db4543774d3145c0de`.
 The adjacent license is included.
@@ -208,6 +211,75 @@ the projected response. The route allowlist has an HTTP test. The existing
 provider boundary and database driver guards apply to both profiles.
 The picker shows the latest 100 stored runs for the selected market. Row
 filtering and pagination operate on the selected run, pinned by ID.
+
+### New-run notices
+
+Each market with connected SSE clients gets one shared latest-run poll, with
+an immediate read followed by a read every 30 seconds. The poll stops when
+that market's last client disconnects. It uses the existing runs list with
+`limit=1`, which exposes completed stored runs ordered by cutoff first and
+storage time second. The notice follows that same order as the latest page.
+The `new_run` event contains
+`market`, `session`, `run_id`, and `stored_at`. The SSE ID is `run_id`.
+The stream flushes each event and sends a comment heartbeat every 20 seconds.
+The verified Access assertion's expiration ends the stream. Reconnecting
+goes through Access again.
+
+The local `run-notice.js` uses native `EventSource`. Latest-mode pages fetch
+the notice fragment when the stream opens, including on reconnect. A new ID
+reveals the **새 회차** banner. Its **최신 회차 보기** link reloads the current
+latest-mode URL. Pinned pages and symbol details do not open a stream. The
+page shows a disconnected message during retries and polls only the notice
+fragment every 60 seconds after repeated failures or when EventSource is
+unavailable. When supported, EventSource retries continue during fallback,
+with up to 60 seconds between connection attempts. A successful connection
+stops fallback polling.
+
+### Verify through the Cloudflare tunnel after deploy
+
+1. Open `https://<configured-board-host>/?market=kr` using the deployment's
+   `FACTORTRAIL_PUBLIC_HOST` and sign in through Cloudflare Access. Open browser
+   DevTools → Network, enable **Preserve log**, and reload with the run picker
+   on the latest run. Inspect the `events?market=kr` request. Confirm it stays
+   open with HTTP 200 and `Content-Type: text/event-stream`.
+2. Confirm that heartbeat comments reach the browser about every 20 seconds,
+   including through at least 110 seconds of inactivity. The EventStream tab
+   can omit comments. In that case, run this in the console of the signed-in
+   tab, wait for the timestamps, then run `probe.abort()` to close the probe.
+
+   ```js
+   const probe = new AbortController();
+   const response = await fetch("/events?market=kr", {signal: probe.signal});
+   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+   (async () => {
+     while (true) {
+       const {value, done} = await reader.read();
+       if (done) break;
+       console.log(new Date().toISOString(), JSON.stringify(value));
+     }
+   })().catch(error => { if (error.name !== "AbortError") console.error(error); });
+   ```
+
+3. Open the displayed run by ID in a second tab and a symbol detail from that
+   run in a third. Switch the first tab to **Offline** in DevTools and wait
+   for the disconnected message. Arrange for two completed AT runs with the
+   same market, session, and cutoff to be stored, recording their distinct
+   `run_id` values and `stored_at` timestamps from the runs list.
+4. Restore **No throttling** before the third failed reconnect. Keep the
+   original page open so the reconnect check starts from the original run.
+   If the browser enters fallback before both runs are stored, verify the
+   banner via the fragment poll, then repeat the automatic reconnect check
+   with a shorter disconnect. Confirm a fresh `events` request and a `run-notice`
+   fragment fetch. The latest ID should be the second stored ID. Check that
+   the banner appears once, the displayed rows stay in place until the link
+   is clicked, and clicking it opens the newest run. Confirm the pinned and
+   symbol tabs still display their original run, with no notice requests.
+5. To verify fallback while keeping other requests online, use DevTools
+   request blocking for `*<configured-board-host>/events?*` and reload. Confirm
+   the disconnect indicator and successive `run-notice` fragment requests
+   about 60 seconds apart. Clear the block and reload. During the next
+   shiftgate slot rotation, confirm the original stream closes and the
+   replacement connects without a page reload.
 
 ## Retro tools
 
