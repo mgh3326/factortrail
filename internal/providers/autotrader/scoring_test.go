@@ -2,6 +2,7 @@ package autotrader
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,11 +11,27 @@ import (
 	"path"
 	"strings"
 	"testing"
+	"time"
 )
 
 const syntheticRunID = "11111111-1111-4111-8111-111111111111"
 const syntheticMeta = `"run_id":"` + syntheticRunID + `","market":"kr","session":"regular","cutoff_at":"2026-11-30T05:10:00Z","stored_at":"2026-11-30T05:11:00Z"`
 const syntheticBoards = `"boards":{"buy":[],"sell":[]}`
+
+func TestScoringDetailDecodesPlanMockFlagAndHoldingsObservation(t *testing.T) {
+	var run ScoringRun
+	err := json.Unmarshal([]byte(`{"level_plan":{"state":"active","mock_only":true},"boards":{"sell":[{"symbol":"SYN","factors":{},"holdings_oldest_observed_at":"2026-11-23T05:10:00Z"}]}}`), &run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.LevelPlan == nil || !run.LevelPlan.MockOnly {
+		t.Fatalf("mock_only did not survive decode: %#v", run.LevelPlan)
+	}
+	observed := run.Boards["sell"][0].HoldingsOldestObservedAt
+	if observed == nil || observed.UTC().Format(time.RFC3339) != "2026-11-23T05:10:00Z" {
+		t.Fatalf("holdings_oldest_observed_at did not survive decode: %v", observed)
+	}
+}
 
 func TestScoringReadPathAllowlist(t *testing.T) {
 	const prefix = "/trading/api/candidate-scoring/runs"

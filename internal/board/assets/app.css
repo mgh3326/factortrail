@@ -103,7 +103,7 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 }
 .candidate-head { padding: .45rem 0 .3rem; color: var(--muted); font-size: .75rem; }
 .candidate-head > :nth-child(n+3), .candidate-score, .candidate-readiness { text-align: right; }
-.candidate-score { white-space: nowrap; }
+.candidate-score { min-width: 0; overflow-wrap: anywhere; }
 .candidate {
   min-height: 54px; padding: .45rem 0; color: var(--ink); text-decoration: none;
   border-top: 1px solid var(--border);
@@ -159,6 +159,9 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .plan { padding: .65rem; }
 .plan dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem .75rem; }
 .plan p { margin: .4rem 0 0; }
+.plan .plan-state { margin-top: 0; font-weight: 700; }
+.plan .plan-mock-only { width: fit-content; padding: .3rem .45rem; color: var(--required); background: var(--required-bg); border: 1px solid currentColor; font-weight: 750; }
+.plan .plan-expiry { grid-column: 1 / -1; }
 
 .tabs {
   position: fixed; inset: auto 0 0; display: flex; justify-content: center;

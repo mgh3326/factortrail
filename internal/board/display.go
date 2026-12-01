@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,8 +30,26 @@ var (
 		"consensus_revision": "컨센서스 변화", "disclosure_direction": "공시 방향",
 		"news_direction": "뉴스 방향", "earnings_distance": "실적 발표까지 남은 기간",
 		"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "데이터 누락",
-		"active": "유효", "watch": "관찰",
-		"no_positions": "보유 없음", "position_snapshot_unavailable": "포지션 스냅숏 미수신",
+		"swing_support": "스윙 저점 지지", "atr_support_fallback": "ATR 기반 지지 대체",
+		"swing_resistance": "스윙 고점 저항", "atr_target_fallback": "ATR 기반 목표 대체",
+		"atr_stop": "ATR 손절 기준", "support_invalidation": "지지 무효화 가격",
+		"recent_range_target": "최근 가격 범위 목표", "budget_default": "기본 예산",
+		"budget_watchlist": "관심 종목 예산", "watchlist_bounds_applied": "관심 종목 범위 적용",
+		"watchlist_max_buy_clamped": "관심 종목 매수 상한 조정", "watchlist_min_sell_raised": "관심 종목 매도 하한 조정",
+		"daily_plan_bounds_applied": "일일 계획 범위 적용", "daily_plan_max_buy_clamped": "일일 계획 매수 상한 조정",
+		"fx_converted_budget": "환율 변환 예산", "flow_supportive": "수급 긍정", "flow_against": "수급 반대",
+		"disclosure_recent_unclassified": "최근 미분류 공시", "consensus_upside": "컨센서스 상승 여력",
+		"mock_unlisted_candidate": "미등록 종목 모의 계획", "mock_venue": "모의 거래소",
+		"insufficient_history": "과거 데이터 부족", "bars_unavailable": "가격 봉 불러오기 불가",
+		"stale_bars": "오래된 가격 봉", "price_missing": "가격 정보 없음", "zone_empty": "가격 구간 없음",
+		"risk_too_wide": "위험 범위 과다", "target_too_close": "목표가 근접",
+		"budget_below_one_share": "예산이 1주 매수에 부족", "budget_below_min_notional": "최소 주문 금액 미달",
+		"calendar_unknown": "거래 일정 미확인", "watchlist_side_sell_only": "관심 종목 매도만 허용",
+		"watchlist_max_buy_below_zone":  "관심 종목 매수 상한이 구간 미달",
+		"daily_plan_row_not_actionable": "일일 계획 행 실행 불가", "fx_unavailable": "환율 정보 사용 불가",
+		"halted_suspect": "거래 정지 의심", "symbol_not_nxt_eligible": "NXT 대상 종목 아님",
+		"expiry_passed": "계획 만료됨",
+		"no_positions":  "보유 없음", "position_snapshot_unavailable": "포지션 스냅숏 미수신",
 		"no_ranked_candidates":          "순위가 매겨진 후보 없음",
 		"no_candidate_source_rows":      "후보 원천 데이터 없음",
 		"no_stored_usdm_daily_bars":     "저장된 USD-M 일봉 없음",
@@ -98,6 +117,95 @@ func sessionHeading(session string) string {
 	}
 }
 
+func historicalPlanState(state string) string {
+	switch state {
+	case "active":
+		return "기록 당시 상태 · 활성"
+	case "watch":
+		return "기록 당시 상태 · 관찰"
+	default:
+		return "기록 당시 상태 · 미확인"
+	}
+}
+
+func planExpiry(validUntil *string, cutoff time.Time) string {
+	if validUntil == nil || *validUntil == "" {
+		return "시각 미제공"
+	}
+	expiry, err := time.Parse(time.RFC3339Nano, *validUntil)
+	if err != nil {
+		return *validUntil + " · 시각 형식 확인 불가"
+	}
+	status := "기준 컷오프 뒤"
+	if !expiry.After(cutoff) {
+		status = "기준 컷오프까지 만료됨"
+	}
+	return date(expiry) + " · " + status
+}
+
+func planRationale(code string) string {
+	if text, ok := labels[code]; ok {
+		return text
+	}
+	return "기타 계획 근거"
+}
+
+func chartURL(market, board, symbol string) string {
+	if !autotrader.ValidSymbol(symbol) {
+		return ""
+	}
+	var instrument string
+	switch market {
+	case "kr":
+		if len(symbol) == 6 && uppercaseAlnum(symbol) {
+			instrument = "KRX:" + symbol
+		}
+	case "upbit":
+		quote, base, ok := strings.Cut(symbol, "-")
+		if ok && uppercaseAlnum(base) && oneOf(quote, "KRW", "BTC", "USDT", "USDC", "ETH") {
+			instrument = "UPBIT:" + base + quote
+		}
+	case "binance":
+		if uppercaseAlnum(symbol) && hasQuoteSuffix(symbol, "USDT", "USDC", "FDUSD", "BUSD", "TUSD", "BTC", "ETH", "BNB", "EUR", "TRY") {
+			instrument = "BINANCE:" + symbol
+			if board == "futures_close" || board == "futures_short" {
+				instrument += ".P"
+			}
+		}
+	}
+	if instrument == "" {
+		return ""
+	}
+	return "https://www.tradingview.com/chart/?" + url.Values{"symbol": {instrument}}.Encode()
+}
+
+func uppercaseAlnum(value string) bool {
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return value != ""
+}
+
+func oneOf(value string, values ...string) bool {
+	for _, candidate := range values {
+		if value == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func hasQuoteSuffix(symbol string, quotes ...string) bool {
+	for _, quote := range quotes {
+		if base, ok := strings.CutSuffix(symbol, quote); ok && base != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func date(t time.Time) string {
 	return t.In(kst).Format("2006-01-02 15:04 KST")
 }
@@ -113,7 +221,14 @@ func priceBasis(run *autotrader.ScoringRun) string {
 }
 
 func age(t time.Time) string {
-	elapsed := time.Since(t)
+	return ageAt(t, time.Now())
+}
+
+func ageAt(observed, reference time.Time) string {
+	elapsed := reference.Sub(observed)
+	if elapsed < 0 {
+		return "기준 시각 이후"
+	}
 	switch {
 	case elapsed < time.Minute:
 		return "1분 미만 전"
