@@ -239,3 +239,39 @@ func TestPartialUpstreamIsRefusedNamingSettingsOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardDataSettingsAreAllOrNoneAndBoardOnly(t *testing.T) {
+	settings := []string{
+		EnvBoardPostgresDSN, "postgres://reader:synthetic@db.example.test/board",
+		EnvBoardRedisDSN, "redis://cache.example.test",
+		EnvBoardStreamPrefix, "streams:",
+		EnvBoardKeyPrefix, "keys:",
+	}
+	board := []string{"--profile", BoardProfile}
+	for i := 0; i < len(settings); i += 2 {
+		input := with(fullAccess, settings...)
+		delete(input, settings[i])
+		if _, err := Load(board, env(input)); err == nil || !strings.Contains(err.Error(), settings[i]) ||
+			strings.Contains(err.Error(), "synthetic") {
+			t.Fatalf("partial settings missing %s were not refused safely", settings[i])
+		}
+	}
+	input := with(fullAccess, settings...)
+	if cfg, err := Load(board, env(input)); err != nil || !cfg.BoardData.Configured() {
+		t.Fatal("board did not load complete direct reader settings")
+	}
+	if cfg, err := Load(board, env(fullAccess)); err != nil || cfg.BoardData.Configured() {
+		t.Fatal("direct readers must be optional")
+	}
+	retroOnly := func(name string) string {
+		for i := 0; i < len(settings); i += 2 {
+			if name == settings[i] {
+				t.Errorf("retro looked up board setting %s", name)
+			}
+		}
+		return input[name]
+	}
+	if cfg, err := Load([]string{"--profile", "retro"}, retroOnly); err != nil || cfg.BoardData.Configured() {
+		t.Fatal("retro enabled direct board readers")
+	}
+}

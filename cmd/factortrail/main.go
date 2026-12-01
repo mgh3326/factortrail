@@ -96,7 +96,12 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 	defer errs.Flush(2 * time.Second)
 	metrics := observe.NewMetrics()
-	handler, err := newHandler(cfg, log, metrics, errs)
+	boardHealth, closeReaders, err := openBoardReaders(ctx, cfg)
+	if err != nil {
+		return refuse(err)
+	}
+	defer closeReaders()
+	handler, err := newHandler(cfg, log, metrics, errs, boardHealth)
 	if err != nil {
 		return refuse(err)
 	}
@@ -179,6 +184,8 @@ func redactions(cfg config.Config) []string {
 		cfg.Upstream.BaseURL,
 		cfg.ScoringBaseURL,
 		cfg.ScoringReadToken,
+		cfg.BoardData.PostgresDSN,
+		cfg.BoardData.RedisDSN,
 		cfg.PublicHost,
 		cfg.Access.TeamDomain,
 		cfg.Access.AUD,
@@ -189,9 +196,9 @@ func redactions(cfg config.Config) []string {
 // newHandler builds the MCP handler and, unless dev mode runs without Access
 // settings, the verifier that guards it. Tool calls and upstream calls are
 // counted in m; provider failures are reported to e (nil reports nothing).
-func newHandler(cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors) (http.Handler, error) {
+func newHandler(cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc) (http.Handler, error) {
 	if cfg.Profile == config.BoardProfile {
-		return newBoardHandler(cfg, log)
+		return newBoardHandler(cfg, log, boardHealth)
 	}
 	opts := mcp.Options{
 		Profile:    cfg.Profile,
@@ -235,7 +242,7 @@ func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error)
 	})
 }
 
-func newBoardHandler(cfg config.Config, log *slog.Logger) (http.Handler, error) {
+func newBoardHandler(cfg config.Config, log *slog.Logger, boardHealth http.HandlerFunc) (http.Handler, error) {
 	if cfg.PublicHost != "" && !boardPublicHost.MatchString(cfg.PublicHost) {
 		return nil, errors.New("FACTORTRAIL_PUBLIC_HOST must be a bare host name with an optional port")
 	}
@@ -251,7 +258,7 @@ func newBoardHandler(cfg config.Config, log *slog.Logger) (http.Handler, error) 
 	if err != nil {
 		return nil, err
 	}
-	return boardRoutes(handler, verifier, cfg.PublicHost), nil
+	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil
 }
 
 // assemble wires the routes. /mcp sits behind the verifier, which runs before

@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/config"
+	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
 var boardPublicHost = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`)
 
-func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost string) http.Handler {
+func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost string, boardHealth http.HandlerFunc) http.Handler {
 	gated := verifier.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if publicHost != "" && (!boardPublicHost.MatchString(r.Host) || !strings.EqualFold(publicHost, r.Host)) {
 			http.Error(w, "Forbidden: unexpected Host", http.StatusForbidden)
@@ -20,7 +24,7 @@ func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost strin
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-			health(w, r)
+			boardHealth(w, r)
 			return
 		}
 		gated.ServeHTTP(w, r)
@@ -30,4 +34,34 @@ func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost strin
 func health(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+}
+
+// openBoardReaders gives the board process ownership of its optional readers.
+func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, func(), error) {
+	if cfg.Profile != config.BoardProfile || !cfg.BoardData.Configured() {
+		return health, func() {}, nil
+	}
+	d := cfg.BoardData
+	cache, err := boarddata.NewRedis(d.RedisDSN, d.StreamPrefix, d.KeyPrefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	db, err := boarddata.OpenPostgres(ctx, d.PostgresDSN)
+	if err != nil {
+		return nil, nil, err
+	}
+	return boardDataHealth(db.Check, cache.Check), db.Close, nil
+}
+
+func boardDataHealth(postgres, redis func(context.Context) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if postgres(ctx) != nil || redis(ctx) != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
 }

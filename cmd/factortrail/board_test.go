@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -66,7 +68,7 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := boardRoutes(view, verifier, "board.example.test")
+	handler := boardRoutes(view, verifier, "board.example.test", health)
 	for _, tc := range []struct {
 		method, path, host, assertion string
 		status                        int
@@ -104,5 +106,67 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 	}
 	if calls := upstreamCalls.Load(); calls != 1 {
 		t.Errorf("upstream received %d calls, want one authorized board load", calls)
+	}
+}
+
+func TestBoardDataHealth(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dbFailed    bool
+		cacheFailed bool
+		want        int
+	}{
+		{"both reachable", false, false, http.StatusOK},
+		{"postgres unavailable", true, false, http.StatusServiceUnavailable},
+		{"redis unavailable", false, true, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(failed bool) func(context.Context) error {
+				return func(ctx context.Context) error {
+					if _, ok := ctx.Deadline(); !ok {
+						t.Fatal("health check has no deadline")
+					}
+					if failed {
+						return errors.New("postgres://reader:synthetic@db.example.test/board")
+					}
+					return nil
+				}
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+			boardDataHealth(check(tc.dbFailed), check(tc.cacheFailed)).ServeHTTP(rec, req)
+			if rec.Code != tc.want || rec.Body.Len() != 0 || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("health: status %d, body length %d, cache %q", rec.Code, rec.Body.Len(), rec.Header().Get("Cache-Control"))
+			}
+		})
+	}
+}
+
+func TestBoardStartupRefusesInvalidReaderDSNsWithoutLeaking(t *testing.T) {
+	settings := map[string]string{
+		config.EnvAccessTeamDomain:    testTeam,
+		config.EnvAccessAUD:           testAUD,
+		config.EnvAccessAllowedEmails: testMail,
+		config.EnvScoringBaseURL:      "http://scoring.example.test",
+		config.EnvScoringReadToken:    "synthetic-scoring",
+		config.EnvBoardPostgresDSN:    "postgres://reader:synthetic@db.example.test/board",
+		config.EnvBoardRedisDSN:       "redis://reader:synthetic@cache.example.test",
+		config.EnvBoardStreamPrefix:   "streams:",
+		config.EnvBoardKeyPrefix:      "keys:",
+	}
+	for _, setting := range []string{config.EnvBoardPostgresDSN, config.EnvBoardRedisDSN} {
+		t.Run(setting, func(t *testing.T) {
+			valid := settings[setting]
+			settings[setting] = "invalid://reader:synthetic@db.example.test"
+			defer func() { settings[setting] = valid }()
+			var env []string
+			for key, value := range settings {
+				env = append(env, key+"="+value)
+			}
+			code, stderr := runProcess(t, env, "serve", "--profile", "board")
+			if code != 2 || !strings.Contains(stderr, setting) || strings.Contains(stderr, "synthetic") {
+				t.Fatal("startup must refuse an invalid DSN and only name the setting")
+			}
+		})
 	}
 }
