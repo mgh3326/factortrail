@@ -20,7 +20,7 @@ func TestScoringReadPathAllowlist(t *testing.T) {
 	const prefix = "/trading/api/candidate-scoring/runs"
 	const token = "synthetic-scoring-read-token"
 	const symbol = "SYN%2F"
-	seen := make(chan string, 3)
+	seen := make(chan string, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.Header.Get("X-Candidate-Scoring-Read-Token") != token ||
 			r.Header.Get("X-Retro-Read-Token") != "" || r.Header.Get("Authorization") != "" ||
@@ -52,6 +52,12 @@ func TestScoringReadPathAllowlist(t *testing.T) {
 	if got := <-seen; got != prefix+"?limit=100&market=kr" {
 		t.Fatalf("list URI = %q", got)
 	}
+	if runs, err := client.LatestRun(ctx, "kr"); err != nil || len(runs) != 1 || runs[0].ID != syntheticRunID {
+		t.Fatalf("latest = %v, %v", runs, err)
+	}
+	if got := <-seen; got != prefix+"?limit=1&market=kr" {
+		t.Fatalf("latest URI = %q", got)
+	}
 	if _, err := client.Run(ctx, "kr", syntheticRunID); err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +73,7 @@ func TestScoringReadPathAllowlist(t *testing.T) {
 	for _, err := range []error{
 		client.get(ctx, path.Join(prefix, "orders"), "", "", nil, nil),
 		func() error { _, err := client.Runs(ctx, "other"); return err }(),
+		func() error { _, err := client.LatestRun(ctx, "other"); return err }(),
 		func() error { _, err := client.Run(ctx, "kr", "../../orders"); return err }(),
 		func() error { _, err := client.Symbol(ctx, "kr", syntheticRunID, "../orders"); return err }(),
 	} {

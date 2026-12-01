@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -66,17 +67,26 @@ func NewScoring(base, token string) (*Scoring, error) {
 }
 
 func (s *Scoring) Runs(ctx context.Context, market string) ([]ScoringRunSummary, error) {
+	return s.runs(ctx, market, 100)
+}
+
+// LatestRun returns up to one stored run from the existing runs list.
+func (s *Scoring) LatestRun(ctx context.Context, market string) ([]ScoringRunSummary, error) {
+	return s.runs(ctx, market, 1)
+}
+
+func (s *Scoring) runs(ctx context.Context, market string, limit int) ([]ScoringRunSummary, error) {
 	if !ValidMarket(market) {
 		return nil, &CallError{Code: ErrorCodeValidationError}
 	}
 	var page struct {
 		Runs []ScoringRunSummary `json:"runs"`
 	}
-	err := s.get(ctx, scoringRunsPath, "", "", url.Values{"market": {market}, "limit": {"100"}}, &page)
+	err := s.get(ctx, scoringRunsPath, "", "", url.Values{"market": {market}, "limit": {strconv.Itoa(limit)}}, &page)
 	if err != nil {
 		return nil, err
 	}
-	if page.Runs == nil || len(page.Runs) > 100 {
+	if page.Runs == nil || len(page.Runs) > limit {
 		return nil, scoringSchemaError()
 	}
 	for _, run := range page.Runs {

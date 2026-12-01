@@ -83,7 +83,8 @@ type Config struct {
 
 // Identity is the verified principal of a request.
 type Identity struct {
-	Email string
+	Email     string
+	ExpiresAt time.Time
 }
 
 type identityKey struct{}
@@ -210,7 +211,11 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, erro
 	if _, ok := v.allowed[asciiLower(email)]; !ok {
 		return Identity{}, fmt.Errorf("%w: email is not on the allowlist", ErrForbidden)
 	}
-	return Identity{Email: email}, nil
+	expiration, err := claims.GetExpirationTime()
+	if err != nil || expiration == nil {
+		return Identity{}, fmt.Errorf("%w: assertion has no valid expiration", ErrUnauthorized)
+	}
+	return Identity{Email: email, ExpiresAt: expiration.Time}, nil
 }
 
 // Require wraps next so that only requests with a valid assertion reach it.

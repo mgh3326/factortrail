@@ -22,6 +22,13 @@ type fixture struct {
 	listCalls int
 }
 
+func (f *fixture) LatestRun(context.Context, string) ([]at.ScoringRunSummary, error) {
+	if len(f.runs) == 0 {
+		return []at.ScoringRunSummary{}, f.err
+	}
+	return f.runs[:1], f.err
+}
+
 func (f *fixture) Runs(context.Context, string) ([]at.ScoringRunSummary, error) {
 	f.listCalls++
 	return f.runs, f.err
@@ -127,6 +134,7 @@ func TestBoardPageAndFragments(t *testing.T) {
 	requireText(t, body, `name="q" value="SYN"`, `name="limit" value="40"`)
 	body = request(t, h, "GET", base+"&limit=40", false, 200)
 	requireText(t, body, "<html", "SYN25", " selected")
+	rejectText(t, body, `id="run-notice"`, "/assets/run-notice.js", "새 회차")
 }
 
 func TestFilterLengthMatchesBrowserUTF16Units(t *testing.T) {
@@ -223,7 +231,7 @@ func TestSymbolPage(t *testing.T) {
 	if !(positive >= 0 && positive < negative && negative < stale && stale < missing) {
 		t.Fatalf("factor groups are not ordered used positive, used negative, stale, missing: %d %d %d %d", positive, negative, stale, missing)
 	}
-	rejectText(t, body, "<b>가상기업</b>", "<synthetic>")
+	rejectText(t, body, "<b>가상기업</b>", "<synthetic>", `id="run-notice"`, "/assets/run-notice.js")
 	request(t, h, "GET", target+"&board=sell", false, 404)
 	run.Boards["buy"][0].Factors = nil
 	body = request(t, h, "GET", target, false, 200)
