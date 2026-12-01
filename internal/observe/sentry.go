@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -24,6 +25,9 @@ type SentryOptions struct {
 	// Redact lists literal values that must not appear in any event text, such
 	// as the token file path, the upstream base URL and the Access settings.
 	Redact []string
+	// TracesSampleRate is the fraction of requests sent as transactions with
+	// their stages as child spans. Zero turns tracing off.
+	TracesSampleRate float64
 	// Transport carries the events. Nil means the SDK's HTTP transport. Tests
 	// inject a fake here.
 	Transport sentry.Transport
@@ -34,29 +38,35 @@ type SentryOptions struct {
 type Errors struct {
 	client *sentry.Client
 	redact []string
+	traces bool
 }
 
 // NewErrors returns nil and no error when opts.DSN is empty. Otherwise it
 // returns a reporter whose events are scrubbed before they leave the process:
 // no request headers that carry credentials, no cookies, no query strings, no
-// user identity, no breadcrumbs, no tracing, and no token, JWT, email or
-// configured literal in any text.
+// user identity, no breadcrumbs, and no token, JWT, email or configured
+// literal in any text. Transactions get the same scrub, and their span names
+// are fixed stage names, route templates and integer counts.
 func NewErrors(opts SentryOptions) (*Errors, error) {
 	if opts.DSN == "" {
 		return nil, nil
 	}
 	redact := nonEmpty(opts.Redact)
+	rate := opts.TracesSampleRate
 	client, err := sentry.NewClient(sentry.ClientOptions{
 		Dsn:              opts.DSN,
 		Environment:      opts.Environment,
 		Release:          opts.Release,
 		AttachStacktrace: true,
 		SendDefaultPII:   false,
-		EnableTracing:    false,
-		TracesSampleRate: 0,
+		EnableTracing:    rate > 0,
+		TracesSampleRate: rate,
 		Transport:        opts.Transport,
 		BeforeSend: func(ev *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 			return scrubEvent(ev, redact)
+		},
+		BeforeSendTransaction: func(ev *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+			return scrubTransaction(ev, redact)
 		},
 		BeforeBreadcrumb: func(*sentry.Breadcrumb, *sentry.BreadcrumbHint) *sentry.Breadcrumb {
 			return nil
@@ -65,7 +75,23 @@ func NewErrors(opts SentryOptions) (*Errors, error) {
 	if err != nil {
 		return nil, ErrInvalidDSN
 	}
-	return &Errors{client: client, redact: redact}, nil
+	return &Errors{client: client, redact: redact, traces: rate > 0}, nil
+}
+
+// tracing reports whether requests are sent as transactions. A nil *Errors
+// reports nothing, so it is false.
+func (e *Errors) tracing() bool { return e != nil && e.traces }
+
+// startTransaction opens the transaction of one request on a hub of its own,
+// so it never touches the process-wide hub. The returned context carries the
+// transaction for the request's stages.
+func (e *Errors) startTransaction(ctx context.Context, name string) (context.Context, *sentry.Span) {
+	hub := sentry.NewHub(e.client, sentry.NewScope())
+	ctx = sentry.SetHubOnContext(ctx, hub)
+	tx := sentry.StartTransaction(ctx, name,
+		sentry.WithOpName("http.server"),
+		sentry.WithTransactionSource(sentry.SourceRoute))
+	return tx.Context(), tx
 }
 
 // CaptureError reports err with fixed tags. r, when non-nil, adds the request
@@ -160,6 +186,46 @@ func scrubEvent(ev *sentry.Event, literals []string) *sentry.Event {
 		req.Data = ""
 	}
 	return ev
+}
+
+// scrubTransaction applies scrubEvent to a transaction and to each of its
+// spans' names, tags and string data, which carry the same text rules.
+func scrubTransaction(ev *sentry.Event, literals []string) *sentry.Event {
+	extra := ev.Extra
+	ev.Transaction = scrubText(ev.Transaction, literals)
+	for _, span := range ev.Spans {
+		span.Description = scrubText(span.Description, literals)
+		for k, v := range span.Tags {
+			span.Tags[k] = scrubText(v, literals)
+		}
+		for k, v := range span.Data {
+			if s, ok := v.(string); ok {
+				span.Data[k] = scrubText(s, literals)
+			}
+		}
+	}
+	ev = scrubEvent(ev, literals)
+	ev.Extra = requestCounts(extra)
+	return ev
+}
+
+// requestCountKeys are the transaction's own data keys: integers the request
+// wrote, so they cannot carry a credential.
+var requestCountKeys = map[string]bool{
+	"http.response.status_code": true,
+	"http.response.body.size":   true,
+}
+
+// requestCounts keeps the transaction's integer counts and drops every other
+// key.
+func requestCounts(extra map[string]any) map[string]any {
+	out := make(map[string]any, len(requestCountKeys))
+	for k, v := range extra {
+		if _, ok := v.(int); ok && requestCountKeys[k] {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // scrubText replaces each configured literal, every JWT and every email

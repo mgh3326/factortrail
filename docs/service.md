@@ -425,6 +425,16 @@ Event names and existing fields are kept from the text form: `serve.start`,
 `metrics_addr` (the bound loopback address, empty when the metrics listener is
 off) and `sentry` (whether reporting is on).
 
+### Response headers
+
+Every response on the main listener carries `X-Request-Id`. A client may send
+its own id; it is kept when it is 8 to 64 letters, digits or hyphens, and
+replaced by a generated one otherwise. A response whose request ran board
+stages also carries `Server-Timing`, with one `dur` in milliseconds per ended
+stage (`auth`, `scoring.runs`, `scoring.run`, `scoring.symbol`, `render`). The
+id is the `request_id` tag of the Sentry transaction. `board-measure` reads
+both (see [Board observability](board-observability.md)).
+
 ### Metrics
 
 With `FACTORTRAIL_METRICS_ADDR=<loopback IP>:<port>` a second listener serves
@@ -437,13 +447,17 @@ listener has no authentication, so the address must be a loopback IP literal:
 | --- | --- | --- |
 | `factortrail_http_requests_total` | `route`, `class` | requests on the main listener |
 | `factortrail_http_request_duration_seconds` | `route` | time to serve a request |
+| `factortrail_http_response_size_bytes` | `route` | response body size |
+| `factortrail_request_stage_duration_seconds` | `stage` | time of one child operation of a request: `auth`, `scoring.runs`, `scoring.run`, `scoring.symbol`, `render` (board) |
 | `factortrail_mcp_tool_calls_total` | `tool`, `result` | calls of the profile's tools; `result` is `ok` or `error` |
 | `factortrail_mcp_tool_duration_seconds` | `tool` | time of a tool call |
 | `factortrail_upstream_requests_total` | `operation`, `outcome` | calls to auto_trader; `outcome` is `ok` or the contract error code |
 | `factortrail_upstream_request_duration_seconds` | `operation` | time of an upstream call |
 
-Label values come from fixed sets: `route` is `/mcp`, `/healthz` or `other`;
-`class` is the status class (`2xx`, `4xx`, ...); `tool` and `operation` are the
+Label values come from fixed sets: on the MCP profile `route` is `/mcp`,
+`/healthz` or `other`; on the board profile it is `/`, `/symbol`, `/run-notice`,
+`/events`, `/healthz`, `/assets` (all static files) or `other`. `stage` is one
+of the five board stages above, or `other`. `class` is the status class (`2xx`, `4xx`, ...); `tool` and `operation` are the
 eleven retro tools or `other`; `outcome` is `ok`, one of the eight contract
 error codes or `other`. No path, token, email or user input is a label. The
 standard Go and process collectors are not registered.
@@ -453,8 +467,10 @@ standard Go and process collectors are not registered.
 Reporting is on only when `FACTORTRAIL_SENTRY_DSN` is set. When it is unset,
 no Sentry client is created and nothing is sent, even if the environment
 carries `SENTRY_DSN`. The release is the build revision (the same value
-`factortrail version` prints). Traces are off (sample rate `0`), and the SDK
-does not send default personal data.
+`factortrail version` prints). The MCP profile sends no traces (sample rate
+`0`). The board profile sends one transaction per request, see
+[Board observability](board-observability.md). The SDK does not send default
+personal data.
 
 Reported events:
 
@@ -463,9 +479,14 @@ Reported events:
 - a `5xx` response on the main listener, tagged with its fixed route;
 - an upstream failure, tagged with the operation and the contract code, except
   `validation_error` and `feature_off`, which are counted in the metrics but
-  not reported.
+  not reported;
+- on the board profile, one transaction per request (not `/healthz`), named
+  by method and route template, with `auth`, the scoring reads and `render` as
+  child spans. Each span carries integer `queries` and `rows`, and the
+  transaction carries the status and the body size.
 
-Before an event leaves the process, `BeforeSend` removes:
+Before an event leaves the process, `BeforeSend` (and `BeforeSendTransaction`
+for a transaction, which also scrubs span names, tags and string data) removes:
 
 - every request header except three diagnostic ones: `Content-Type`, only
   from a fixed set (`application/json`, `text/event-stream`); `Content-Length`,

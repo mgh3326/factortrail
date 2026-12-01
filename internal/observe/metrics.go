@@ -57,6 +57,8 @@ type Metrics struct {
 	reg          *prometheus.Registry
 	httpRequests *prometheus.CounterVec
 	httpDuration *prometheus.HistogramVec
+	httpBytes    *prometheus.HistogramVec
+	stageDur     *prometheus.HistogramVec
 	toolCalls    *prometheus.CounterVec
 	toolDuration *prometheus.HistogramVec
 	upstreamReqs *prometheus.CounterVec
@@ -75,6 +77,15 @@ func NewMetrics() *Metrics {
 			Name: "factortrail_http_request_duration_seconds",
 			Help: "Time to serve a request on the main listener, by route.",
 		}, []string{"route"}),
+		httpBytes: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "factortrail_http_response_size_bytes",
+			Help:    "Response body size on the main listener, by route.",
+			Buckets: prometheus.ExponentialBuckets(256, 4, 8),
+		}, []string{"route"}),
+		stageDur: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "factortrail_request_stage_duration_seconds",
+			Help: "Time of one child operation of a request on the main listener (auth, a data read, the render), by stage.",
+		}, []string{"stage"}),
 		toolCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "factortrail_mcp_tool_calls_total",
 			Help: "MCP tool calls of the active profile, by tool and result.",
@@ -93,7 +104,7 @@ func NewMetrics() *Metrics {
 		}, []string{"operation"}),
 	}
 	m.reg.MustRegister(
-		m.httpRequests, m.httpDuration,
+		m.httpRequests, m.httpDuration, m.httpBytes, m.stageDur,
 		m.toolCalls, m.toolDuration,
 		m.upstreamReqs, m.upstreamDur,
 	)
@@ -105,9 +116,19 @@ func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{Registry: m.reg})
 }
 
-func (m *Metrics) observeHTTP(route string, status int, d time.Duration) {
+func (m *Metrics) observeHTTP(route string, status int, d time.Duration, bytes int) {
 	m.httpRequests.WithLabelValues(route, statusClass(status)).Inc()
 	m.httpDuration.WithLabelValues(route).Observe(d.Seconds())
+	m.httpBytes.WithLabelValues(route).Observe(float64(bytes))
+}
+
+// observeStage records one ended stage. name is already one of the fixed
+// stage names.
+func (m *Metrics) observeStage(name string, d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.stageDur.WithLabelValues(name).Observe(d.Seconds())
 }
 
 // ObserveTool records one MCP tool call. It is the mcp.Options.OnToolCall hook.

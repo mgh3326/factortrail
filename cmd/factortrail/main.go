@@ -86,10 +86,11 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	// email or JWT: see the call sites and the tests in this package.
 	log := slog.New(slog.NewJSONHandler(stdout, nil))
 	errs, err := observe.NewErrors(observe.SentryOptions{
-		DSN:         cfg.Sentry.DSN,
-		Environment: cfg.Sentry.Environment,
-		Release:     buildRevision(),
-		Redact:      redactions(cfg),
+		DSN:              cfg.Sentry.DSN,
+		Environment:      cfg.Sentry.Environment,
+		Release:          buildRevision(),
+		Redact:           redactions(cfg),
+		TracesSampleRate: tracesSampleRate(cfg.Profile),
 	})
 	if err != nil {
 		return refuse(err)
@@ -105,7 +106,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	if err != nil {
 		return refuse(err)
 	}
-	handler = observe.Instrument(handler, metrics, errs)
+	handler = observe.Instrument(handler, metrics, errs, routeFunc(cfg.Profile))
 
 	if listen == nil {
 		listen = func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
@@ -179,6 +180,24 @@ func metricsRoutes(m *observe.Metrics) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", m.Handler())
 	return mux
+}
+
+// tracesSampleRate is the share of requests sent to Sentry as transactions.
+// The board is an operator's page at low volume, so every request is traced;
+// the MCP profile stays untraced, as before.
+func tracesSampleRate(profile string) float64 {
+	if profile == config.BoardProfile {
+		return 1.0
+	}
+	return 0
+}
+
+// routeFunc is the profile's route labelling for the main listener.
+func routeFunc(profile string) observe.RouteFunc {
+	if profile == config.BoardProfile {
+		return observe.BoardRoute
+	}
+	return observe.MCPRoute
 }
 
 // redactions lists the configured literals that must not appear in any
@@ -263,7 +282,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	if err != nil {
 		return nil, err
 	}
-	handler, err := board.New(source)
+	handler, err := board.New(observedScoring{next: source})
 	if err != nil {
 		return nil, err
 	}

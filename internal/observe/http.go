@@ -1,56 +1,36 @@
 package observe
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
+
+	"github.com/getsentry/sentry-go"
 )
 
-// Instrument wraps the main listener's handler. It counts and times each
-// request by fixed route, recovers a panic into a 500 response, and reports a
-// panic or a 5xx to Sentry with the request shape, which Sentry scrubs.
-//
-// It does not change what the handler answers, except that a panic becomes a
-// 500 with no detail.
-func Instrument(next http.Handler, m *Metrics, e *Errors) http.Handler {
-	return &instrumented{next: next, metrics: m, errs: e}
+// requestIDHeader carries the request id both ways. A client id of a plain
+// token shape is kept; any other value is replaced by a generated one.
+const requestIDHeader = "X-Request-Id"
+
+var requestIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+
+var httpMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true,
+	http.MethodPatch: true, http.MethodDelete: true, http.MethodOptions: true,
 }
 
-type instrumented struct {
-	next    http.Handler
-	metrics *Metrics
-	errs    *Errors
-}
+// RouteFunc maps a request path to its fixed route label. MCPRoute and
+// BoardRoute are the two profiles' maps.
+type RouteFunc func(path string) string
 
-func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	route := routeLabel(r.URL.Path)
-	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-	start := time.Now()
-	defer func() {
-		rec := recover()
-		switch {
-		case rec == http.ErrAbortHandler:
-			h.metrics.observeHTTP(route, sw.status, time.Since(start))
-			panic(rec)
-		case rec != nil:
-			if !sw.wrote {
-				sw.status = http.StatusInternalServerError
-				http.Error(sw, "internal error", http.StatusInternalServerError)
-			}
-			// The recovered value is not interpolated: it can carry anything the
-			// handler was formatting, and no scrubber recognizes every credential
-			// shape. The type is enough to triage.
-			h.errs.CaptureError(r, fmt.Errorf("panic serving %s: %T", route, rec), map[string]string{"route": route})
-		case sw.status >= 500:
-			h.errs.CaptureError(r, fmt.Errorf("HTTP %d serving %s", sw.status, route), map[string]string{"route": route, "class": statusClass(sw.status)})
-		}
-		h.metrics.observeHTTP(route, sw.status, time.Since(start))
-	}()
-	h.next.ServeHTTP(sw, r)
-}
-
-// routeLabel maps a path to its fixed label.
-func routeLabel(path string) string {
+// MCPRoute labels the MCP profile's main listener: /mcp and /healthz, and
+// "other" for every other path.
+func MCPRoute(path string) string {
 	switch path {
 	case routeMCP, routeHealthz:
 		return path
@@ -59,28 +39,142 @@ func routeLabel(path string) string {
 	}
 }
 
-// statusWriter records the status the handler wrote. Unwrap and Flush keep
-// http.ResponseController and streaming responses working.
+// BoardRoute labels the board profile's main listener by its route template.
+// Every static asset shares the "/assets" label.
+func BoardRoute(path string) string {
+	switch {
+	case path == "/", path == "/symbol", path == "/run-notice", path == "/events", path == routeHealthz:
+		return path
+	case strings.HasPrefix(path, "/assets/"):
+		return "/assets"
+	default:
+		return labelOther
+	}
+}
+
+// Instrument wraps the main listener's handler. For each request it counts and
+// times the request by its fixed route, records the response size, and
+// recovers a panic into a 500 response. It reports a panic or a 5xx to Sentry
+// with the request shape, which Sentry scrubs. When tracing is on, each
+// request is also a Sentry transaction named by its route, except /healthz,
+// and each Stage opened in the handler is a child span.
+//
+// Every response carries an X-Request-Id, and one with stages carries a
+// Server-Timing header with their durations.
+//
+// It does not change what the handler answers, except that a panic becomes a
+// 500 with no detail.
+func Instrument(next http.Handler, m *Metrics, e *Errors, route RouteFunc) http.Handler {
+	return &instrumented{next: next, metrics: m, errs: e, route: route}
+}
+
+type instrumented struct {
+	next    http.Handler
+	metrics *Metrics
+	errs    *Errors
+	route   RouteFunc
+}
+
+func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	label := h.route(r.URL.Path)
+	tr := &requestTrace{id: requestID(r.Header.Get(requestIDHeader)), metrics: h.metrics}
+	w.Header().Set(requestIDHeader, tr.id)
+	ctx := context.WithValue(r.Context(), traceKey{}, tr)
+	if h.errs.tracing() && label != routeHealthz {
+		ctx, tr.tx = h.errs.startTransaction(ctx, transactionName(r.Method, label))
+	}
+	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK, trace: tr}
+	start := time.Now()
+	defer func() {
+		rec := recover()
+		switch {
+		case rec == http.ErrAbortHandler:
+			h.done(label, sw, tr, start)
+			panic(rec)
+		case rec != nil:
+			if !sw.wrote {
+				sw.commit(http.StatusInternalServerError)
+				http.Error(sw, "internal error", http.StatusInternalServerError)
+			}
+			// The recovered value is not interpolated: it can carry anything the
+			// handler was formatting, and no scrubber recognizes every credential
+			// shape. The type is enough to triage.
+			h.errs.CaptureError(r, fmt.Errorf("panic serving %s: %T", label, rec), map[string]string{"route": label})
+		case sw.status >= 500:
+			h.errs.CaptureError(r, fmt.Errorf("HTTP %d serving %s", sw.status, label), map[string]string{"route": label, "class": statusClass(sw.status)})
+		}
+		h.done(label, sw, tr, start)
+	}()
+	h.next.ServeHTTP(sw, r.WithContext(ctx))
+}
+
+// done finishes the request's transaction and counts the request.
+func (h *instrumented) done(label string, sw *statusWriter, tr *requestTrace, start time.Time) {
+	if tr.tx != nil {
+		tr.tx.SetTag("route", label)
+		tr.tx.SetTag("request_id", tr.id)
+		tr.tx.SetData("http.response.status_code", sw.status)
+		tr.tx.SetData("http.response.body.size", sw.bytes)
+		tr.tx.Status = sentry.HTTPtoSpanStatus(sw.status)
+		tr.tx.Finish()
+	}
+	h.metrics.observeHTTP(label, sw.status, time.Since(start), sw.bytes)
+}
+
+// requestID returns the client's id when it has a plain token shape, and a
+// fresh random id otherwise.
+func requestID(in string) string {
+	if requestIDRE.MatchString(in) {
+		return in
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// transactionName is the method and the route label. The raw path is never
+// part of it.
+func transactionName(method, route string) string {
+	return fixedOr(method, httpMethods) + " " + route
+}
+
+// statusWriter records the status the handler wrote and the bytes it sent.
+// Unwrap and Flush keep http.ResponseController and streaming responses
+// working.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
 	wrote  bool
+	bytes  int
+	trace  *requestTrace
+}
+
+// commit records the status once, and sets Server-Timing from the stages
+// that have ended. The handler writes only after its stages end, so the
+// header lists them all.
+func (w *statusWriter) commit(code int) {
+	if w.wrote {
+		return
+	}
+	w.wrote = true
+	w.status = code
+	if st := w.trace.serverTiming(); st != "" {
+		w.Header().Set("Server-Timing", st)
+	}
 }
 
 func (w *statusWriter) WriteHeader(code int) {
-	if !w.wrote {
-		w.status = code
-		w.wrote = true
-	}
+	w.commit(code)
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {
-	if !w.wrote {
-		w.status = http.StatusOK
-		w.wrote = true
-	}
-	return w.ResponseWriter.Write(b)
+	w.commit(http.StatusOK)
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += n
+	return n, err
 }
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -91,9 +185,6 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *statusWriter) Flush() { _ = w.FlushError() }
 
 func (w *statusWriter) FlushError() error {
-	if !w.wrote {
-		w.status = http.StatusOK
-		w.wrote = true
-	}
+	w.commit(http.StatusOK)
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }

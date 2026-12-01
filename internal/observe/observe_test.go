@@ -174,7 +174,7 @@ func TestPanicIsAnswered500AndReportedWithoutSecrets(t *testing.T) {
 	m := observe.NewMetrics()
 	h := observe.Instrument(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("upstream refused " + synthJWT + " token " + synthToken + " at " + synthPath)
-	}), m, e)
+	}), m, e, observe.MCPRoute)
 
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/mcp?x="+synthQueryRE, nil))
@@ -200,7 +200,7 @@ func TestServerErrorIsReportedOnceWithItsFixedRoute(t *testing.T) {
 	e := newReporter(t, rec)
 	h := observe.Instrument(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
-	}), observe.NewMetrics(), e)
+	}), observe.NewMetrics(), e, observe.MCPRoute)
 
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/some/"+synthToken, nil))
 	e.Flush(time.Second)
@@ -216,7 +216,7 @@ func TestServerErrorIsReportedOnceWithItsFixedRoute(t *testing.T) {
 
 func TestMetricLabelsStayFixed(t *testing.T) {
 	m := observe.NewMetrics()
-	h := observe.Instrument(http.NotFoundHandler(), m, nil)
+	h := observe.Instrument(http.NotFoundHandler(), m, nil, observe.MCPRoute)
 	for _, path := range []string{"/mcp", "/healthz", "/tok-" + synthToken + "/" + synthEmail, "/" + synthPath} {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 	}
@@ -333,7 +333,7 @@ func TestFlushedResponseIsCountedAsItsCommittedStatus(t *testing.T) {
 		_, _ = w.Write([]byte("partial"))
 		_ = http.NewResponseController(w).Flush()
 		panic("after the response was committed")
-	}), m, e)
+	}), m, e, observe.MCPRoute)
 
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/mcp", nil))
