@@ -21,12 +21,11 @@ review_gate:
 fast_lane:
   max_changed_lines: 50
 
+# decision/2026-12-01/factortrail-deploy-approval-narrowed
 deploy_approval:
   - paths: ['internal/auth/**']
     reason: Authentication changes alter who can call the service in production.
-  - paths: ['internal/mcp/**', 'internal/providers/**', 'internal/retro/**']
-    reason: Profile, tool and upstream changes alter what an authenticated caller can read.
-  - paths: ['cmd/**', 'internal/config/**']
+  - paths: ['internal/config/**', 'cmd/factortrail/main.go']
     reason: Environment, secret and listener configuration changes alter how production starts.
-  - paths: ['deploy/**', 'Dockerfile', '.github/workflows/publish.yml']
-    reason: Service enablement, image and publishing changes reach production directly.
+  - paths: ['deploy/**', 'Dockerfile', '.github/workflows/publish.yml', '.github/workflows/promote-deploy.yml']
+    reason: Service enablement, image, publishing and promotion changes reach production directly.

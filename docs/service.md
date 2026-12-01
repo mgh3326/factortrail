@@ -346,9 +346,34 @@ the event JSON and the log output.
   carries the `org.opencontainers.image.revision` label.
 - Review and approval: `.mergewake/policy.yaml` marks the auth, MCP profile
   and tool surface, upstream, entrypoint, config, deploy, image, workflow,
-  policy and dependency paths as blocking, and requires deploy approval for
-  auth, profile and tool surface, configuration and deploy paths.
-- Deployment is not part of this repository yet.
+  policy and dependency paths as blocking. Deploy approval covers auth,
+  configuration, the service entrypoint, deployment files, the Dockerfile,
+  and the publish and promotion workflows.
+- Promotion: after a successful main image publish, `promote-deploy.yml`
+  waits for successful push CI on the same full SHA, verifies the OCI revision
+  on each runnable platform, and moves `deploy` to the published digest.
+  The workflow compares the current `deploy` image revision with the candidate
+  using the deployed commit's approval policy.
+- A hold leaves `deploy` in place and lists the paths or bootstrap reason in
+  the Actions summary. For the first promotion and subsequent holds, record
+  the approval decision and dispatch **Promote deploy tag** from `main` with
+  the same `promote_sha` and the decision's `approval_ref`. Only operators
+  with workflow dispatch access can submit approvals. The same CI, revision,
+  and ancestry checks apply. Once a newer revision is deployed, an older
+  candidate cannot move the tag back.
+
+### Shiftgate container contract
+
+| Setting | Contract |
+| --- | --- |
+| Image | `ghcr.io/mgh3326/factortrail:deploy` (Linux amd64 and arm64) |
+| Command | Image default, `factortrail serve`, as a non-root user |
+| Container port | TCP 8820. Set `FACTORTRAIL_ADDR=0.0.0.0:8820` for a probe outside the container. The service default binds to loopback. |
+| Required environment | `FACTORTRAIL_PROFILE=retro` and all three `FACTORTRAIL_ACCESS_*` settings from [Configuration](#configuration). Set `FACTORTRAIL_PUBLIC_HOST` when the proxy forwards a public Host. |
+| Upstream | Set both `FACTORTRAIL_RETRO_BASE_URL` and `FACTORTRAIL_RETRO_TOKEN_FILE` to serve live data. Mount the token read-only with permissions that let the container user read it. |
+| Health probe | HTTP `GET /healthz` on port 8820 returns an empty `200` without credentials or upstream calls. |
+
+The host follows the tag with `shiftgate follow factortrail --tag deploy`.
 
 ## Provenance
 

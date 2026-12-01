@@ -1,0 +1,55 @@
+name: Promote deploy tag
+
+on:
+  workflow_run:
+    workflows: [Publish image]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      promote_sha:
+        description: Full SHA of the published main commit
+        required: true
+        type: string
+      approval_ref:
+        description: Decision reference approving the held range
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  promote:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    concurrency:
+      group: factortrail-deploy-tag
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - name: Check out main with history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the policy parser
+        run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+      - name: Check CI and promote the published digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROMOTE_SHA: ${{ github.event.workflow_run.head_sha || inputs.promote_sha }}
+          APPROVAL_REF: ${{ inputs.approval_ref }}
+        run: /usr/bin/python3 scripts/ci/promote_deploy.py
