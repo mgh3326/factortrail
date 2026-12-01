@@ -166,7 +166,7 @@ func (s server) runNotice(w http.ResponseWriter, r *http.Request) {
 	}
 	runs, err := s.source.LatestRun(r.Context(), market)
 	if err != nil {
-		s.upstreamError(w, err, "최신 회차를 확인할 수 없습니다.")
+		s.upstreamError(w, r, err, "최신 회차를 확인할 수 없습니다.")
 		return
 	}
 	var id string
