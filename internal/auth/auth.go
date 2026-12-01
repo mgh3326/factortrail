@@ -4,8 +4,10 @@
 // The verifier is stricter than the code it grew from, on purpose:
 //   - an assertion that is present must verify; there is no second credential
 //     to fall back to (inbound bearer tokens do not exist in P0);
-//   - the JWKS cache has no stale-key fallback: when the key set cannot be
-//     refreshed, the request is refused;
+//   - the JWKS cache serves a stale set only inside a bounded grace after a
+//     failed refresh, and only when the failure was transient (transport,
+//     timeout or 5xx): a malformed body never extends trust, and past the
+//     grace the request is refused;
 //   - only RS256 is accepted, and the identity is the verified email claim,
 //     never a plain header.
 //
@@ -14,9 +16,10 @@
 // (internal/cfaccess/cfaccess.go), MIT License, Copyright (c) 2026 Kwanghyun Moon.
 // Permission is granted under the MIT License terms reproduced in that
 // repository's LICENSE file, which this repository's LICENSE matches. The
-// changes are: no service-name identities, no stale-key window, no background
-// refresh, a bounded response body, a minimum RSA key size and an explicit
-// minimum interval between refresh attempts.
+// changes are: no service-name identities, a bounded stale-key grace for
+// transient refresh failures, a startup prefetch with background refresh, a
+// bounded response body, a minimum RSA key size and an explicit minimum
+// interval between refresh attempts.
 package auth
 
 import (
@@ -29,6 +32,7 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"math/rand/v2"
 	"mime"
 	"net/http"
 	"regexp"
@@ -42,7 +46,7 @@ import (
 const assertionHeader = "Cf-Access-Jwt-Assertion"
 
 const (
-	// DefaultCacheTTL bounds how long a fetched key set is trusted.
+	// DefaultCacheTTL bounds how long a freshly fetched key set is trusted.
 	DefaultCacheTTL = 10 * time.Minute
 	// minRefreshInterval is the shortest gap between two JWKS fetch attempts,
 	// successful or not. It stops unknown key IDs and outages from turning
@@ -51,10 +55,26 @@ const (
 	// leeway is the clock skew tolerated on exp, nbf and iat.
 	leeway = 30 * time.Second
 
-	fetchTimeout = 3 * time.Second
+	// fetchTimeout bounds one JWKS fetch.
+	fetchTimeout = 10 * time.Second
 	maxJWKSBytes = 1 << 20
 	maxJWKSKeys  = 32
 	minRSABits   = 2048
+)
+
+const (
+	// staleGrace bounds how long past its TTL a successfully fetched set
+	// stays usable after a transient refresh failure (transport, timeout
+	// or 5xx). A malformed body never extends trust, and past the grace
+	// expired keys are refused as before.
+	staleGrace = 30 * time.Minute
+	// retryBase and retryMax bound the background refresher's backoff
+	// between failed attempts. refreshJitterMax spreads the scheduled
+	// pre-TTL refresh and the retries so a recovering endpoint is not hit
+	// by every replica at once.
+	retryBase        = 5 * time.Second
+	retryMax         = time.Minute
+	refreshJitterMax = 30 * time.Second
 )
 
 // Verification failures. Callers map them to 401 and 403 and never expose
@@ -106,10 +126,18 @@ type Verifier struct {
 	log     *slog.Logger
 	parser  *jwt.Parser
 
-	mu          sync.Mutex // held across a fetch: concurrent refreshes collapse into one
+	mu          sync.Mutex // guards the fields below; never held across network I/O
 	keys        map[string]*rsa.PublicKey
 	fetchedAt   time.Time
 	lastAttempt time.Time
+	// lastTransient reports that the latest fetch attempt failed
+	// transiently. Only then may the cached set serve past its TTL inside
+	// the grace window.
+	lastTransient bool
+	// failCount sizes the background retry backoff; any success resets it.
+	failCount int
+	// bgStarted guards Start's refresher against a second launch.
+	bgStarted bool
 }
 
 var teamDomainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -253,68 +281,241 @@ func (v *Verifier) reject(w http.ResponseWriter, r *http.Request, err error) {
 	_, _ = io.WriteString(w, body)
 }
 
-// keyFor returns the public key for kid from a key set no older than the
-// cache TTL. It fetches a new set when the cached one is stale or does not
-// contain kid, at most once per minRefreshInterval. When a needed fetch is
-// not possible the answer is an error: keys past their TTL are never served.
+// keyFor returns the public key for kid. A set inside its TTL serves known
+// kids without any fetch, so request handling never waits on a fetch while
+// a valid set exists. Otherwise it fetches a new set, at most once per
+// minRefreshInterval. When the fetch fails with a transient error
+// (transport, timeout or 5xx) the last successfully fetched set stays usable
+// for staleGrace past its TTL; any other failure, or age past the grace,
+// refuses the request. An unknown kid with a fresh set still triggers one
+// fetch and then reports "unknown signing key".
 func (v *Verifier) keyFor(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
 	now := v.now()
+	v.mu.Lock()
 	if v.keys != nil && now.Sub(v.fetchedAt) < DefaultCacheTTL {
 		if key, ok := v.keys[kid]; ok {
+			v.mu.Unlock()
 			return key, nil
 		}
 	}
 	if !v.lastAttempt.IsZero() && now.Sub(v.lastAttempt) < minRefreshInterval {
+		if key, ok := v.servedStaleLocked(kid, now); ok {
+			v.mu.Unlock()
+			return key, nil
+		}
+		v.mu.Unlock()
 		return nil, errors.New("signing key not available")
 	}
 	v.lastAttempt = now
+	v.mu.Unlock()
+
+	// The fetch runs without the state lock: requests with a usable set
+	// never wait on it. Concurrent refreshes do not collapse into one;
+	// minRefreshInterval keeps them from turning into a storm.
 	// The key set is shared by every request, so its refresh must not depend
 	// on the one request that triggered it: a client that disconnects must
 	// not make the refresh fail for everyone. fetch applies its own timeout.
-	keys, err := v.fetch(context.WithoutCancel(ctx))
-	if err != nil {
-		// Keys still inside their TTL stay usable: a failed refresh for an
-		// unknown key id refuses that key only. Keys past their TTL are not
-		// served either way, because the freshness check above rejects them.
-		return nil, fmt.Errorf("refresh signing keys: %w", err)
+	keys, ferr := v.fetch(context.WithoutCancel(ctx))
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	now = v.now()
+	if ferr != nil {
+		v.lastTransient = ferr.transient
+		v.failCount++
+		v.logRefreshFailed(ferr)
+		if ferr.transient {
+			if key, ok := v.servedStaleLocked(kid, now); ok {
+				// One line per refresh attempt that falls back to stale
+				// keys; rate-limited requests that reuse them stay quiet.
+				v.log.Warn("auth.keys_stale", "age", now.Sub(v.fetchedAt).Round(time.Second).String())
+				return key, nil
+			}
+		}
+		return nil, fmt.Errorf("refresh signing keys: %w", ferr.err)
 	}
 	v.keys, v.fetchedAt = keys, now
-	key, ok := keys[kid]
-	if !ok {
-		return nil, errors.New("unknown signing key")
+	v.failCount = 0
+	v.lastTransient = false
+	v.log.Info("auth.keys_refreshed", "keys", len(keys))
+	if key, ok := keys[kid]; ok {
+		return key, nil
 	}
-	return key, nil
+	return nil, errors.New("unknown signing key")
 }
 
-func (v *Verifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey, error) {
+// servedStaleLocked reports the cached key for kid when the set is inside
+// the grace window after a transient refresh failure. The caller holds mu.
+func (v *Verifier) servedStaleLocked(kid string, now time.Time) (*rsa.PublicKey, bool) {
+	if !v.lastTransient || v.keys == nil {
+		return nil, false
+	}
+	if now.Sub(v.fetchedAt) >= DefaultCacheTTL+staleGrace {
+		return nil, false
+	}
+	key, ok := v.keys[kid]
+	return key, ok
+}
+
+// Start fetches the key set now and starts the background refresher on ctx.
+// A failed startup fetch is logged and retried in the background, never
+// fatal: requests are refused until the first successful fetch populates
+// the cache. Call once per process.
+func (v *Verifier) Start(ctx context.Context) {
+	v.refreshOnce()
+	v.mu.Lock()
+	if v.bgStarted {
+		v.mu.Unlock()
+		return
+	}
+	v.bgStarted = true
+	v.mu.Unlock()
+	go v.loop(ctx)
+}
+
+// refreshOnce attempts one fetch unless another attempt just ran, and
+// records the outcome. It reports whether it fetched.
+func (v *Verifier) refreshOnce() bool {
+	v.mu.Lock()
+	now := v.now()
+	if v.keys != nil && !v.lastAttempt.IsZero() && now.Sub(v.lastAttempt) < minRefreshInterval {
+		v.mu.Unlock()
+		return false
+	}
+	v.lastAttempt = now
+	v.mu.Unlock()
+
+	keys, ferr := v.fetch(context.Background())
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	now = v.now()
+	if ferr != nil {
+		v.lastTransient = ferr.transient
+		v.failCount++
+		v.logRefreshFailed(ferr)
+		return true
+	}
+	v.keys, v.fetchedAt = keys, now
+	v.failCount = 0
+	v.lastTransient = false
+	v.log.Info("auth.keys_refreshed", "keys", len(keys))
+	return true
+}
+
+// loop renews the set at 70% of the TTL and retries failures with jittered
+// backoff until ctx ends.
+func (v *Verifier) loop(ctx context.Context) {
+	for {
+		delay := v.nextDelay()
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if v.refreshOnce() {
+			continue
+		}
+		// Another attempt just ran (usually a request-triggered one);
+		// recheck after the interval instead of sleeping to the next mark.
+		retry := time.NewTimer(minRefreshInterval)
+		select {
+		case <-ctx.Done():
+			retry.Stop()
+			return
+		case <-retry.C:
+		}
+	}
+}
+
+// nextDelay returns how long loop sleeps before the next attempt.
+func (v *Verifier) nextDelay() time.Duration {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.keys == nil {
+		return v.backoffLocked()
+	}
+	age := v.now().Sub(v.fetchedAt)
+	if age >= DefaultCacheTTL {
+		// Past the TTL the request path also refreshes; back off either way.
+		return v.backoffLocked()
+	}
+	// Renew before the TTL so a slow fetch never lands on a request.
+	delay := DefaultCacheTTL*7/10 - age
+	return delay + jitterDelay(refreshJitterMax)
+}
+
+// backoffLocked grows the retry delay per consecutive failure, capped and
+// jittered. The caller holds mu.
+func (v *Verifier) backoffLocked() time.Duration {
+	shift := v.failCount
+	if shift > 6 {
+		shift = 6
+	}
+	d := retryBase << shift
+	if d > retryMax || d <= 0 {
+		d = retryMax
+	}
+	return d + jitterDelay(d/2+1)
+}
+
+// jitterDelay returns a random duration in [0, max). It spreads the retries
+// of every replica so a recovering endpoint is not hit all at once.
+func jitterDelay(max time.Duration) time.Duration {
+	if max <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Float64() * float64(max))
+}
+
+// fetchError is a JWKS fetch failure with its retry class. Transient covers
+// transport errors, timeouts and 5xx statuses: the previous key set may stay
+// in use inside the grace window. Anything else (another status, a non-JSON
+// body, unusable keys) is permanent: it never extends trust in the old set.
+type fetchError struct {
+	err       error
+	transient bool
+	reason    string
+	// status is the HTTP status for reason bad_status, else 0.
+	status int
+}
+
+func (e *fetchError) Error() string { return e.err.Error() }
+func (e *fetchError) Unwrap() error { return e.err }
+
+func (v *Verifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey, *fetchError) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.certs, nil)
 	if err != nil {
-		return nil, err
+		return nil, &fetchError{err: err, reason: "transport"}
 	}
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, &fetchError{err: err, transient: true, reason: timeoutReason(err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("JWKS request returned status %d", resp.StatusCode)
+		return nil, &fetchError{
+			err:       fmt.Errorf("JWKS request returned status %d", resp.StatusCode),
+			transient: resp.StatusCode >= 500 && resp.StatusCode <= 599,
+			reason:    "bad_status",
+			status:    resp.StatusCode,
+		}
 	}
 	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		return nil, errors.New("JWKS response was not JSON")
+		return nil, &fetchError{err: errors.New("JWKS response was not JSON"), reason: "invalid_body"}
 	}
 	var doc struct {
 		Keys []jwk `json:"keys"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJWKSBytes)).Decode(&doc); err != nil {
-		return nil, fmt.Errorf("decode JWKS: %w", err)
+		return nil, &fetchError{err: fmt.Errorf("decode JWKS: %w", err), reason: "invalid_body"}
 	}
 	if len(doc.Keys) > maxJWKSKeys {
-		return nil, errors.New("JWKS holds too many keys")
+		return nil, &fetchError{err: errors.New("JWKS holds too many keys"), reason: "invalid_body"}
 	}
 	keys := make(map[string]*rsa.PublicKey, len(doc.Keys))
 	for _, raw := range doc.Keys {
@@ -323,9 +524,30 @@ func (v *Verifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey, error)
 		}
 	}
 	if len(keys) == 0 {
-		return nil, errors.New("JWKS contains no usable RSA keys")
+		return nil, &fetchError{err: errors.New("JWKS contains no usable RSA keys"), reason: "invalid_body"}
 	}
 	return keys, nil
+}
+
+// timeoutReason classifies a client.Do failure for the refresh log. The raw
+// error is kept for wrapping but never logged: it can carry the JWKS URL,
+// which counts as configuration.
+func timeoutReason(err error) string {
+	var t interface{ Timeout() bool }
+	if errors.As(err, &t) && t.Timeout() {
+		return "timeout"
+	}
+	return "transport"
+}
+
+// logRefreshFailed records one line per failed refresh. The raw error is
+// never logged: it can carry the JWKS URL, which counts as configuration.
+func (v *Verifier) logRefreshFailed(ferr *fetchError) {
+	if ferr.reason == "bad_status" {
+		v.log.Warn("auth.keys_refresh_failed", "transient", ferr.transient, "reason", ferr.reason, "status", ferr.status)
+		return
+	}
+	v.log.Warn("auth.keys_refresh_failed", "transient", ferr.transient, "reason", ferr.reason)
 }
 
 type jwk struct {

@@ -117,6 +117,17 @@
     <span class="candidate-readiness"{{with readinessTitle .ScoringRow}} title="{{.}}"{{end}}>사용 요인 {{coverage .ScoringRow .Board .Required}} · 준비율 {{readiness .ScoringRow}}</span>
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
+    {{with .DerivedLevelPlan}}
+    {{if eq .State "watch"}}
+    <small class="candidate-plan">계획 · 주문 아님{{if .MockOnly}} · 모의 전용{{end}} · {{derivedPlanState .State}}{{with .ReasonCode}} · {{derivedWatchReason .}}{{end}}{{with .ValidUntil}} · 만기 {{planValidDate .}}{{end}}</small>
+    {{else if eq $.Board "buy"}}
+    <small class="candidate-plan">계획 · 주문 아님{{if .MockOnly}} · 모의 전용{{end}} · {{derivedPlanState .State}} · 매수 {{present .BuyLimitPrice}} – {{present .BuyMaxPrice}} · 수량 {{present .Quantity}} · 금액 {{present .Notional}}{{with .QuoteCurrency}} {{.}}{{end}} · 목표가 {{present .SellTargetPrice}} · 손절가 {{present .StopPrice}} · 만기 {{planValidDate .ValidUntil}}</small>
+    {{else}}
+    <small class="candidate-plan">계획 · 주문 아님{{if .MockOnly}} · 모의 전용{{end}} · {{derivedPlanState .State}} · 목표 매도가 {{present .SellTargetPrice}} · 손절가 {{present .StopPrice}} · 무효화 {{present .InvalidationPrice}}</small>
+    {{end}}
+    {{else}}
+    <small class="candidate-plan">계획 없음({{derivedPlanReason $.DerivedLevelPlanReason}})</small>
+    {{end}}
   </a>
 </li>
 {{end}}

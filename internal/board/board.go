@@ -57,6 +57,8 @@ func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Du
 		"shortID": shortID, "coverage": coverage, "factorGroups": factorGroups,
 		"stateLabel": stateLabel, "sessionHeading": sessionHeading, "scoreTone": scoreTone,
 		"planReason": planReason, "present": present, "chartURL": chartURL,
+		"derivedPlanState": derivedPlanState, "derivedPlanReason": derivedPlanReason,
+		"derivedWatchReason": derivedWatchReason, "planValidDate": planValidDate,
 		"historicalPlanState": historicalPlanState, "planExpiry": planExpiry, "planRationale": planRationale,
 		"observationText": observationText, "observationTitle": observationTitle,
 		"currentSession": currentSession, "storedSession": storedSession, "storedLabel": storedLabel,
