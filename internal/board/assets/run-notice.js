@@ -13,6 +13,9 @@
   const initialRetry = 15000;
   const maxRetry = 60000;
   let displayed = (notice.dataset.displayedRun || "").toLowerCase();
+  // Cutoff of the displayed run. A replayed older run has an earlier cutoff
+  // and must not replace the board; NaN (no run shown) accepts any run.
+  let displayedCutoff = Date.parse(notice.dataset.displayedCutoff || "");
   let failures = 0;
   let retryDelay = initialRetry;
   let stream;
@@ -63,6 +66,8 @@
       const current = document.getElementById(id);
       if (!current) continue;
       current.replaceWith(next);
+      // htmx does not observe the DOM, so swapped-in forms need binding.
+      if (window.htmx) window.htmx.process(next);
       swapped = true;
     }
     return swapped;
@@ -71,17 +76,23 @@
   async function applyRun(event) {
     const runId = (event.run_id || "").toLowerCase();
     if (!runId || runId === displayed || updating) return;
+    const cutoff = Date.parse(event.cutoff_at);
+    // Only a strictly older cutoff is a replay: two runs can share a cutoff.
+    if (Number.isNaN(cutoff) || (!Number.isNaN(displayedCutoff) && cutoff < displayedCutoff)) return;
     updating = true;
     try {
-      const pageParams = new URL(window.location.href).searchParams;
+      // 검색 and 더 보기 swap in place and never touch window.location, so the
+      // filter and page size come from the live page.
+      const search = document.getElementById("q");
+      const rows = document.getElementById("board-rows");
       const params = new URLSearchParams({
         market,
-        board: pageParams.get("board") || "buy",
+        board: new URL(window.location.href).searchParams.get("board") || "buy",
         run: event.run_id,
       });
-      const filter = pageParams.get("q");
+      const filter = search ? search.value : "";
       if (filter) params.set("q", filter);
-      const limit = pageParams.get("limit");
+      const limit = rows && rows.dataset ? rows.dataset.limit : "";
       if (limit) params.set("limit", limit);
       if (displayed) params.set("prev_run", displayed);
       // A full-page render (no HX-Request) carries the heading, headline,
@@ -92,7 +103,9 @@
       if (!doc.getElementById("board-rows")) throw new Error("run refresh missing");
       swapTargets(doc);
       displayed = runId;
+      displayedCutoff = cutoff;
       notice.dataset.displayedRun = event.run_id;
+      notice.dataset.displayedCutoff = event.cutoff_at;
       if (liveText) {
         liveText.textContent = `${triggerLabel(event.trigger_kind)} ${formatCutoffKST(event.cutoff_at)}`;
       }

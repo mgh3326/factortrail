@@ -13,7 +13,16 @@ function makeNode() {
 }
 
 function browser(options = {}) {
-  const {market = "kr", displayed = "oldid", rows = true, fragmentLatest = "oldid"} = options;
+  const {
+    market = "kr",
+    displayed = "oldid",
+    rows = true,
+    fragmentLatest = "oldid",
+    search,
+    limit = "20",
+    htmx,
+    cutoff = "2026-11-30T09:00:00+09:00",
+  } = options;
   const streams = [];
   const timeouts = new Map();
   const link = {href: ""};
@@ -22,11 +31,13 @@ function browser(options = {}) {
   const liveText = {textContent: ""};
   const disconnected = {hidden: true};
   const offline = {hidden: true};
-  const notice = {dataset: {market, displayedRun: displayed}};
+  const notice = {dataset: {market, displayedRun: displayed, displayedCutoff: cutoff}};
   const currentNodes = {};
   for (const id of SWAP_IDS) currentNodes[id] = rows ? makeNode() : null;
+  if (rows) currentNodes["board-rows"].dataset = {limit};
   const nodes = {
     "run-notice": notice,
+    q: search === undefined ? null : {value: search},
     "new-run": banner,
     "live-update": liveUpdate,
     "live-text": liveText,
@@ -63,6 +74,7 @@ function browser(options = {}) {
     window: {
       location: {href: "https://board.example.test/?market=kr"},
       EventSource,
+      htmx,
       setTimeout(fn, delay) {
         timeouts.set(fn, delay);
         return fn;
@@ -245,4 +257,37 @@ test("label and cutoff helpers translate the event fields", () => {
   assert.equal(hooks.triggerLabel("change"), "변경");
   assert.equal(hooks.triggerLabel("schedule"), "정기");
   assert.equal(hooks.formatCutoffKST("2026-12-01T09:00:00+09:00"), "2026-12-01 09:00 KST");
+});
+
+test("the refresh carries the live search filter and the current page size", async () => {
+  const b = browser({search: "삼성", limit: "60"});
+  b.streams[0].onRun({data: runPayload()});
+  await flush();
+  const url = new URL(b.fetched()[0].url, "https://board.example.test");
+  assert.equal(url.searchParams.get("q"), "삼성");
+  assert.equal(url.searchParams.get("limit"), "60");
+});
+
+test("an empty search box refreshes the unfiltered board", async () => {
+  const b = browser({search: ""});
+  b.streams[0].onRun({data: runPayload()});
+  await flush();
+  assert.equal(new URL(b.fetched()[0].url, "https://board.example.test").searchParams.has("q"), false);
+});
+
+test("every swapped-in fragment is bound to htmx", async () => {
+  const processed = [];
+  const b = browser({htmx: {process: (node) => processed.push(node)}});
+  b.streams[0].onRun({data: runPayload()});
+  await flush();
+  assert.equal(processed.length, SWAP_IDS.length);
+  for (const id of SWAP_IDS) assert.ok(processed.includes(b.freshNodes[id]), id);
+});
+
+test("a replayed run older than the one shown does not replace the board", async () => {
+  const b = browser();
+  b.streams[0].onRun({data: runPayload({run_id: "oldrun", cutoff_at: "2026-11-29T09:00:00+09:00"})});
+  await flush();
+  assert.equal(b.fetched().length, 0);
+  assert.equal(b.notice.dataset.displayedRun, "oldid");
 });

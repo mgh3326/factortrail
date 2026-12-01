@@ -24,6 +24,12 @@ type RunEvent struct {
 	TriggerKind string `json:"trigger_kind"`
 }
 
+// runStreamKey is the logical name of one market's stored-run stream.
+// boarddata.Redis prepends the configured stream prefix to it.
+func runStreamKey(market string) string {
+	return "scoring:runs:" + market
+}
+
 // RunStreamSource tails one board Redis stream. boarddata.Redis implements it.
 // XRevRange pins the tail cursor once at startup so entries published during
 // a BLOCK gap or an error backoff are read by the next XREAD instead of lost.
@@ -219,13 +225,13 @@ func (f *runFeed) tail(ctx context.Context, market string, stream *runMarketStre
 		// returned by the next call instead of skipped. A failed pin retries
 		// on the next round; a pinned cursor survives errors.
 		if after == "$" {
-			if reply, err := f.source.XRevRange(ctx, market, "+", "-", 1); err == nil {
+			if reply, err := f.source.XRevRange(ctx, runStreamKey(market), "+", "-", 1); err == nil {
 				if id := rangeLastID(reply); id != "" {
 					after = id
 				}
 			}
 		}
-		reply, err := f.source.XReadBlock(ctx, market, after, 100, f.block)
+		reply, err := f.source.XReadBlock(ctx, runStreamKey(market), after, 100, f.block)
 		if ctx.Err() != nil {
 			return
 		}

@@ -14,6 +14,9 @@ import (
 	"github.com/gomodule/redigo/redis"
 )
 
+// maxBlock bounds one XREAD BLOCK wait.
+const maxBlock = time.Minute
+
 var redisName = regexp.MustCompile(`^[A-Za-z0-9_:.\-]+$`)
 
 // Redis exposes the three board read commands. Each call owns its connection.
@@ -41,7 +44,10 @@ func NewRedis(dsn, streamPrefix, keyPrefix string) (*Redis, error) {
 	}
 	address := net.JoinHostPort(u.Hostname(), port)
 	options := []redis.DialOption{
-		redis.DialReadTimeout(operationTimeout),
+		// The read timeout must outlast the longest BLOCK wait. Redigo's
+		// DoContext takes the shorter of this and the context deadline, so
+		// ordinary reads still stop at operationTimeout.
+		redis.DialReadTimeout(maxBlock + operationTimeout),
 		redis.DialWriteTimeout(operationTimeout),
 	}
 	if u.Scheme == "rediss" {
@@ -81,7 +87,7 @@ func (r *Redis) XRead(ctx context.Context, stream, after string, count int) ([]a
 // after the call starts. A nil reply means the wait ended with no entries.
 func (r *Redis) XReadBlock(ctx context.Context, stream, after string, count int, block time.Duration) ([]any, error) {
 	if !redisName.MatchString(stream) || (after != "$" && !streamID(after)) || count < 1 || count > 1000 ||
-		block <= 0 || block > time.Minute {
+		block <= 0 || block > maxBlock {
 		return nil, errors.New("invalid board Redis stream read")
 	}
 	reply, err := r.readBlock(ctx, block, "XREAD", "BLOCK", int64(block/time.Millisecond), "COUNT", count, "STREAMS", r.streamPrefix+stream, after)

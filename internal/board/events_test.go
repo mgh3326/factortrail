@@ -53,15 +53,20 @@ func (f *fakeRunStream) XRevRange(ctx context.Context, stream, start, end string
 type pinCursorStream struct {
 	revReply []any
 	mu       sync.Mutex
+	streams  []string
 	afters   []string
 }
 
 func (f *pinCursorStream) XRevRange(ctx context.Context, stream, start, end string, count int) ([]any, error) {
+	f.mu.Lock()
+	f.streams = append(f.streams, stream)
+	f.mu.Unlock()
 	return f.revReply, nil
 }
 
 func (f *pinCursorStream) XReadBlock(ctx context.Context, stream, after string, count int, block time.Duration) ([]any, error) {
 	f.mu.Lock()
+	f.streams = append(f.streams, stream)
 	f.afters = append(f.afters, after)
 	f.mu.Unlock()
 	<-ctx.Done()
@@ -79,10 +84,16 @@ func TestTailPinsCursorFromRevRange(t *testing.T) {
 	for {
 		streams.mu.Lock()
 		got := append([]string(nil), streams.afters...)
+		names := append([]string(nil), streams.streams...)
 		streams.mu.Unlock()
 		if len(got) > 0 {
 			if got[0] != "1700000000005-0" {
 				t.Fatalf("first XREAD after = %q, want the pinned id", got[0])
+			}
+			for _, name := range names {
+				if name != "scoring:runs:kr" {
+					t.Fatalf("stream read %q, want the documented scoring:runs:kr", name)
+				}
 			}
 			return
 		}
