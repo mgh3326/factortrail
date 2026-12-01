@@ -3,6 +3,7 @@ package kistape
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,7 +91,9 @@ func TestReaderStaleness(t *testing.T) {
 	}{
 		{"recent live frame", "live", 30 * time.Second, FreshnessFresh},
 		{"quiet live frame", "live", 61 * time.Second, FreshnessStale},
-		{"quiet mock frame", "mock", 2 * time.Minute, FreshnessStale},
+		{"recent mock frame", "mock", 30 * time.Second, FreshnessFresh},
+		{"quiet mock frame", "mock", 61 * time.Second, FreshnessStale},
+		{"very quiet mock frame", "mock", 2 * time.Minute, FreshnessStale},
 		{"unknown session", "nightly", time.Second, FreshnessUnknown},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -209,13 +212,33 @@ func TestReaderCountsSkippedEntries(t *testing.T) {
 	}
 }
 
-func TestReaderMergesBookAndTrade(t *testing.T) {
+func tradeLineAt(t *testing.T, now time.Time, symbol string) []byte {
+	t.Helper()
+	var record lineRecord
+	if err := json.Unmarshal([]byte(mirrorLines(t)[7]), &record); err != nil {
+		t.Fatal(err)
+	}
+	record.Symbol = symbol
+	record.Raw = strings.ReplaceAll(record.Raw, "000660", symbol)
+	record.ReceivedAt = now
+	line, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
+}
+
+func bookLineAt(t *testing.T, now time.Time) []byte {
+	t.Helper()
+	return lineAt(t, "book", "live", now, krxBookRaw(t))
+}
+
+func TestReaderMergesBookAndTradeForOneSymbol(t *testing.T) {
 	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
-	lines := mirrorLines(t)
 	source := &fakeSource{
 		ranged: map[string][]any{
-			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: []byte(lines[0])}),
-			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: []byte(lines[7])}),
+			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-10*time.Second))}),
+			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: tradeLineAt(t, now.Add(-5*time.Second), "005930")}),
 		},
 		read: map[string][]any{},
 	}
@@ -225,14 +248,130 @@ func TestReaderMergesBookAndTrade(t *testing.T) {
 	}
 	quote, ok := reader.Quote("005930")
 	if !ok {
-		t.Fatal("missing book symbol")
+		t.Fatal("missing symbol")
 	}
-	if quote.BestAsk == nil || quote.Price != 195000 {
-		t.Fatalf("book quote lost: %+v", quote)
+	if quote.BestAsk == nil || *quote.BestAsk != (Level{Price: 195000, Qty: 1184}) {
+		t.Errorf("book levels lost: %+v", quote.BestAsk)
 	}
-	trade, ok := reader.Quote("000660")
-	if !ok || trade.TradeVolume != 30 || trade.Price != 1274000 || trade.BestAsk != nil {
-		t.Fatalf("trade quote = %+v", trade)
+	if quote.Price != 1274000 || quote.TradePrice != 1274000 || quote.TradeVolume != 30 {
+		t.Errorf("merged price/trade = %d/%d/%d", quote.Price, quote.TradePrice, quote.TradeVolume)
+	}
+	// A returned level is a copy, not the reader's storage.
+	quote.BestAsk.Price = 1
+	again, _ := reader.Quote("005930")
+	if again.BestAsk == nil || again.BestAsk.Price != 195000 {
+		t.Fatalf("caller mutated stored level: %+v", again.BestAsk)
+	}
+}
+
+func TestReaderOlderTradeKeepsNewerBookPrice(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-5*time.Second))}),
+			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: tradeLineAt(t, now.Add(-10*time.Second), "005930")}),
+		},
+		read: map[string][]any{},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	quote, _ := reader.Quote("005930")
+	if quote.Price != 195000 {
+		t.Errorf("older trade replaced newer book price: %d", quote.Price)
+	}
+	if quote.TradeVolume != 30 || quote.TradePrice != 1274000 {
+		t.Errorf("trade fields not applied: %+v", quote)
+	}
+}
+
+func TestReaderResyncIgnoresOlderFrames(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	resync := lineAt(t, "resync", "live", now.Add(-10*time.Second), "")
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: resync}),
+			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: tradeLineAt(t, now.Add(-20*time.Second), "005930")}),
+		},
+		read: map[string][]any{},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	quote, ok := reader.Quote("005930")
+	if !ok {
+		t.Fatal("missing symbol")
+	}
+	if quote.Freshness != FreshnessStale {
+		t.Errorf("pre-resync trade cleared the resync: %q", quote.Freshness)
+	}
+	if quote.TradeVolume != 0 {
+		t.Errorf("pre-resync trade applied: %+v", quote)
+	}
+}
+
+func TestReaderResyncOlderThanAppliedFrameStaysFresh(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-5*time.Second))}),
+			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: lineAt(t, "resync", "live", now.Add(-10*time.Second), "")}),
+		},
+		read: map[string][]any{},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	quote, _ := reader.Quote("005930")
+	if quote.Freshness != FreshnessFresh {
+		t.Errorf("older resync marked a newer frame stale: %q", quote.Freshness)
+	}
+}
+
+func TestReaderSkipsMalformedEntryAndAdvances(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr": streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-20*time.Second))}),
+		},
+		read: map[string][]any{
+			"kis-book:kr": []any{[]any{
+				[]byte("kis-book:kr"),
+				[]any{
+					// A malformed entry: fields without a record.
+					[]any{[]byte("2-0"), []any{[]byte("other"), []byte("x")}},
+					[]any{[]byte("2-1"), []any{[]byte("record"), tradeLineAt(t, now.Add(-5*time.Second), "005930")}},
+				},
+			}},
+		},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// The malformed entry has no record field; it must not abort the read.
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatalf("malformed entry aborted the read: %v", err)
+	}
+	if got := source.after["kis-book:kr"]; got != "1-0" {
+		t.Errorf("first incremental cursor = %q, want 1-0", got)
+	}
+	if reader.Skipped() != 1 {
+		t.Errorf("skipped = %d, want 1", reader.Skipped())
+	}
+	if quote, ok := reader.Quote("005930"); !ok || quote.TradeVolume != 30 {
+		t.Errorf("entries after the malformed one were not applied: %+v", quote)
+	}
+	// The cursor advanced past the malformed entry, so the next read starts
+	// after the entry that followed it.
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.after["kis-book:kr"]; got != "2-1" {
+		t.Errorf("next cursor = %q, want 2-1", got)
 	}
 }
 

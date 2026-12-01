@@ -142,15 +142,27 @@ func TestDecodeMultiRecordTrade(t *testing.T) {
 
 func TestDecodeResyncMarksStale(t *testing.T) {
 	lines := mirrorLines(t)
-	quote := decodeOne(t, lines[4])[0]
-	if quote.Kind != KindResync || quote.Symbol != "000660" || quote.Venue != VenueKRX {
-		t.Fatalf("resync quote = %+v", quote)
-	}
-	if !quote.Stale || quote.Freshness != FreshnessStale {
-		t.Errorf("resync freshness = %q stale=%v", quote.Freshness, quote.Stale)
-	}
-	if quote.SessionLabel != "모의" {
-		t.Errorf("resync session label = %q", quote.SessionLabel)
+	for _, test := range []struct {
+		index  int
+		symbol string
+		venue  string
+	}{
+		{4, "000660", VenueKRX},
+		{5, "035420", VenueKRX},
+		{8, "105560", VenueNXT},
+	} {
+		t.Run(test.symbol+"-"+test.venue, func(t *testing.T) {
+			quote := decodeOne(t, lines[test.index])[0]
+			if quote.Kind != KindResync || quote.Symbol != test.symbol || quote.Venue != test.venue {
+				t.Fatalf("resync quote = %+v", quote)
+			}
+			if !quote.Stale || quote.Freshness != FreshnessStale {
+				t.Errorf("resync freshness = %q stale=%v", quote.Freshness, quote.Stale)
+			}
+			if quote.SessionLabel != "모의" {
+				t.Errorf("resync session label = %q", quote.SessionLabel)
+			}
+		})
 	}
 }
 

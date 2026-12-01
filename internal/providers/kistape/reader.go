@@ -59,9 +59,11 @@ type Reader struct {
 
 type symbolState struct {
 	quote         Quote
-	lastFrame     time.Time
+	bookAt        time.Time
+	tradeAt       time.Time
+	priceAt       time.Time
+	resyncAt      time.Time
 	firstReceived time.Time
-	resynced      bool
 }
 
 // NewReader validates the configuration and returns an idle reader.
@@ -163,7 +165,7 @@ func (r *Reader) fetch(ctx context.Context, stream string) ([]Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		entries, err := rangeEntries(reply)
+		entries, newest, skipped, err := rangeEntries(reply)
 		if err != nil {
 			return nil, err
 		}
@@ -171,12 +173,12 @@ func (r *Reader) fetch(ctx context.Context, stream string) ([]Entry, error) {
 		for left, right := 0, len(entries)-1; left < right; left, right = left+1, right-1 {
 			entries[left], entries[right] = entries[right], entries[left]
 		}
-		last := "0-0"
-		if len(entries) > 0 {
-			last = entries[len(entries)-1].ID
+		if newest == "" {
+			newest = "0-0"
 		}
 		r.mu.Lock()
-		r.last[stream] = last
+		r.last[stream] = newest
+		r.skipped += skipped
 		r.mu.Unlock()
 		return entries, nil
 	}
@@ -184,15 +186,16 @@ func (r *Reader) fetch(ctx context.Context, stream string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, err := streamEntries(reply)
+	entries, last, skipped, err := streamEntries(reply)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) > 0 {
-		r.mu.Lock()
-		r.last[stream] = entries[len(entries)-1].ID
-		r.mu.Unlock()
+	r.mu.Lock()
+	if last != "" {
+		r.last[stream] = last
 	}
+	r.skipped += skipped
+	r.mu.Unlock()
 	return entries, nil
 }
 
@@ -219,6 +222,61 @@ func (r *Reader) applyQuote(quote Quote) {
 		state = &symbolState{}
 		r.symbols[quote.Symbol] = state
 	}
+	if quote.Kind == KindResync {
+		if quote.FirstReceivedAt.After(state.resyncAt) {
+			state.resyncAt = quote.FirstReceivedAt
+			state.firstReceived = time.Time{}
+		}
+		state.quote.Symbol = quote.Symbol
+		state.quote.Market = quote.Market
+		state.quote.Venue = quote.Venue
+		state.quote.Session = quote.Session
+		state.quote.SessionLabel = quote.SessionLabel
+		state.quote.Source = quote.Source
+		state.quote.Kind = quote.Kind
+		return
+	}
+	// A frame received before the newest resync belongs to the stream epoch
+	// the resync reset; applying it would revive pre-reset state.
+	if !state.resyncAt.IsZero() && !quote.FirstReceivedAt.After(state.resyncAt) {
+		return
+	}
+	switch quote.Kind {
+	case KindBook:
+		if quote.FirstReceivedAt.Before(state.bookAt) {
+			return
+		}
+		state.bookAt = quote.FirstReceivedAt
+		state.quote.BestAsk = quote.BestAsk
+		state.quote.BestBid = quote.BestBid
+		// An older book still refreshes the levels but must not replace a
+		// price a newer trade already established.
+		if quote.Price > 0 && !quote.FirstReceivedAt.Before(state.priceAt) {
+			state.priceAt = quote.FirstReceivedAt
+			state.quote.Price = quote.Price
+			state.quote.Change = quote.Change
+			state.quote.ChangeSign = quote.ChangeSign
+			state.quote.ChangePercent = quote.ChangePercent
+		}
+	case KindTrade:
+		if quote.FirstReceivedAt.Before(state.tradeAt) {
+			return
+		}
+		state.tradeAt = quote.FirstReceivedAt
+		state.quote.TradePrice = quote.TradePrice
+		state.quote.TradeVolume = quote.TradeVolume
+		// The print keeps its own fields even when a newer book already set
+		// the shared price.
+		if !quote.FirstReceivedAt.Before(state.priceAt) {
+			state.priceAt = quote.FirstReceivedAt
+			state.quote.Price = quote.Price
+			state.quote.Change = quote.Change
+			state.quote.ChangeSign = quote.ChangeSign
+			state.quote.ChangePercent = quote.ChangePercent
+		}
+	default:
+		return
+	}
 	state.quote.Symbol = quote.Symbol
 	state.quote.Kind = quote.Kind
 	state.quote.Market = quote.Market
@@ -226,37 +284,19 @@ func (r *Reader) applyQuote(quote Quote) {
 	state.quote.Session = quote.Session
 	state.quote.SessionLabel = quote.SessionLabel
 	state.quote.Source = quote.Source
-	if quote.Kind == KindResync {
-		state.resynced = true
-		state.firstReceived = time.Time{}
-		return
-	}
-	state.resynced = false
 	state.quote.ProviderTime = quote.ProviderTime
-	switch quote.Kind {
-	case KindBook:
-		state.quote.BestAsk = quote.BestAsk
-		state.quote.BestBid = quote.BestBid
-		if quote.Price > 0 {
-			state.quote.Price = quote.Price
-			state.quote.Change = quote.Change
-			state.quote.ChangeSign = quote.ChangeSign
-			state.quote.ChangePercent = quote.ChangePercent
-		}
-	case KindTrade:
-		state.quote.Price = quote.Price
-		state.quote.Change = quote.Change
-		state.quote.ChangeSign = quote.ChangeSign
-		state.quote.ChangePercent = quote.ChangePercent
-		state.quote.TradePrice = quote.TradePrice
-		state.quote.TradeVolume = quote.TradeVolume
-	}
 	if state.firstReceived.IsZero() {
 		state.firstReceived = quote.FirstReceivedAt
 	}
-	if quote.FirstReceivedAt.After(state.lastFrame) {
-		state.lastFrame = quote.FirstReceivedAt
+}
+
+// lastData is the receive time of the newest book or trade frame applied
+// since the last resync.
+func (s *symbolState) lastData() time.Time {
+	if s.bookAt.After(s.tradeAt) {
+		return s.bookAt
 	}
+	return s.tradeAt
 }
 
 // Snapshot returns the last quote per symbol, sorted by symbol, with its
@@ -270,6 +310,8 @@ func (r *Reader) Snapshot() []Quote {
 		quote := state.quote
 		quote.Symbol = symbol
 		quote.FirstReceivedAt = state.firstReceived
+		quote.BestAsk = cloneLevel(quote.BestAsk)
+		quote.BestBid = cloneLevel(quote.BestBid)
 		quote.Freshness = r.freshness(state, now)
 		quote.Stale = quote.Freshness == FreshnessStale
 		if quote.Freshness == FreshnessUnknown {
@@ -293,6 +335,8 @@ func (r *Reader) Quote(symbol string) (Quote, bool) {
 	quote := state.quote
 	quote.Symbol = symbol
 	quote.FirstReceivedAt = state.firstReceived
+	quote.BestAsk = cloneLevel(quote.BestAsk)
+	quote.BestBid = cloneLevel(quote.BestBid)
 	quote.Freshness = r.freshness(state, now)
 	quote.Stale = quote.Freshness == FreshnessStale
 	if quote.Freshness == FreshnessUnknown {
@@ -331,49 +375,88 @@ func (r *Reader) freshness(state *symbolState, now time.Time) Freshness {
 	if !ExpectedFrames(state.quote.Session) {
 		return FreshnessUnknown
 	}
-	if state.resynced {
+	last := state.lastData()
+	// A resync newer than every frame applied since marks the quote stale
+	// until a frame received after it arrives.
+	if !state.resyncAt.IsZero() && state.resyncAt.After(last) {
 		return FreshnessStale
 	}
-	if now.Sub(state.lastFrame) > r.staleAfter {
+	if now.Sub(last) > r.staleAfter {
 		return FreshnessStale
 	}
 	return FreshnessFresh
 }
 
-// rangeEntries reads the XRANGE/XREVRANGE reply shape.
-func rangeEntries(reply []any) ([]Entry, error) {
-	entries := make([]Entry, 0, len(reply))
+// rangeEntries reads the XRANGE/XREVRANGE reply shape. A malformed entry is
+// counted and skipped; the cursor still moves to the newest id seen.
+func rangeEntries(reply []any) (entries []Entry, newest string, skipped uint64, err error) {
+	entries = make([]Entry, 0, len(reply))
 	for _, item := range reply {
-		entry, err := streamEntry(item)
-		if err != nil {
-			return nil, err
+		id, ok := entryID(item)
+		if !ok {
+			return nil, "", skipped, errors.New("kistape: invalid stream entry")
+		}
+		if newest == "" {
+			newest = id
+		}
+		entry, entryErr := streamEntry(item)
+		if entryErr != nil {
+			skipped++
+			continue
 		}
 		entries = append(entries, entry)
 	}
-	return entries, nil
+	return entries, newest, skipped, nil
 }
 
-// streamEntries reads the XREAD reply shape and flattens its streams.
-func streamEntries(reply []any) ([]Entry, error) {
-	var entries []Entry
+// streamEntries reads the XREAD reply shape and flattens its streams. A
+// malformed entry is counted and skipped, and the returned id still advances
+// the stream's cursor past it.
+func streamEntries(reply []any) (entries []Entry, last string, skipped uint64, err error) {
 	for _, stream := range reply {
 		pair, ok := stream.([]any)
 		if !ok || len(pair) != 2 {
-			return nil, errors.New("kistape: invalid stream read reply")
+			return nil, "", skipped, errors.New("kistape: invalid stream read reply")
 		}
 		items, ok := pair[1].([]any)
 		if !ok {
-			return nil, errors.New("kistape: invalid stream read reply")
+			return nil, "", skipped, errors.New("kistape: invalid stream read reply")
 		}
 		for _, item := range items {
-			entry, err := streamEntry(item)
-			if err != nil {
-				return nil, err
+			id, ok := entryID(item)
+			if !ok {
+				return nil, "", skipped, errors.New("kistape: invalid stream entry")
+			}
+			last = id
+			entry, entryErr := streamEntry(item)
+			if entryErr != nil {
+				skipped++
+				continue
 			}
 			entries = append(entries, entry)
 		}
 	}
-	return entries, nil
+	return entries, last, skipped, nil
+}
+
+// entryID reads the id of one stream entry, which is present even when the
+// entry's fields do not parse.
+func entryID(item any) (string, bool) {
+	pair, ok := item.([]any)
+	if !ok || len(pair) != 2 {
+		return "", false
+	}
+	return streamText(pair[0])
+}
+
+// cloneLevel copies one best level so a caller cannot mutate the reader's
+// stored quote through the returned pointer.
+func cloneLevel(level *Level) *Level {
+	if level == nil {
+		return nil
+	}
+	copy := *level
+	return &copy
 }
 
 func streamEntry(item any) (Entry, error) {

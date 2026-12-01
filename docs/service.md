@@ -230,9 +230,10 @@ them at four, and sets `default_transaction_read_only=on`,
 Table queries added here use schema-qualified names.
 
 Limit the Redis account to the configured key and stream prefixes with
-`GET`, `XREAD` and `XRANGE` permissions. Each call uses a fresh connection
-and a two-second deadline. Stream reads request at most 1,000 entries per call,
-and XREAD runs without BLOCK.
+`GET`, `XREAD`, `XRANGE` and `XREVRANGE` permissions. Each call uses a fresh
+connection and a two-second deadline. Stream reads request at most 1,000
+entries per call, and XREAD runs without BLOCK. The kistape quote reader seeds
+each stream with XREVRANGE before it follows it with XREAD.
 
 When the readers are configured, `/healthz` checks PostgreSQL with
 `SELECT 1` and Redis with a GET on the key prefix followed by `__health__`.
