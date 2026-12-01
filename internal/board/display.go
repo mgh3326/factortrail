@@ -25,6 +25,7 @@ var (
 		"kr": "국내", "us": "미국", "upbit": "업비트", "binance": "바이낸스",
 		"regular": "정규장", "pre_regular": "정규장 전", "post_regular": "정규장 후",
 		"continuous": "상시 거래", "closed": "장 종료",
+		"momentum": "모멘텀", "flow": "수급", "investor_flow": "투자자 수급", "news": "뉴스",
 		"distance_to_support": "지지선 거리", "rsi": "RSI", "rsi_5m": "RSI (5분)", "rsi_5min": "RSI (5분)", "rsi5m": "RSI (5분)", "volatility": "변동성", "turnover": "거래대금",
 		"consensus_revision": "컨센서스 변화", "disclosure_direction": "공시 방향",
 		"news_direction": "뉴스 방향", "earnings_distance": "실적 발표까지 남은 기간",

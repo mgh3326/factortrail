@@ -243,3 +243,26 @@ func TestFiveMinuteRSIIsScoreExcluded(t *testing.T) {
 		t.Fatalf("symbol page should label 5-minute RSI wherever shown, got %q", body)
 	}
 }
+
+func TestFactorLabelsKeepMomentumFlowNews(t *testing.T) {
+	for key, want := range map[string]string{
+		"momentum": "모멘텀", "flow": "수급", "investor_flow": "투자자 수급", "news": "뉴스",
+	} {
+		if got := label(key); got != want {
+			t.Fatalf("label(%q) = %q, want %q", key, got, want)
+		}
+	}
+	run := testRun("kr")
+	run.Symbol = "005930"
+	run.Boards["buy"] = []at.ScoringRow{{
+		Symbol: run.Symbol,
+		Factors: map[string]at.ScoringFactor{
+			"momentum": {Usage: "used", Percentile: "1/3"},
+			"flow":     {Usage: "missing", Reason: "missing_data"},
+			"news":     {Usage: "missing", Reason: "missing_data"},
+		},
+	}}
+	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=kr&run="+runID+"&symbol=005930", false, 200)
+	requireText(t, body, "모멘텀", "수급", "뉴스")
+	rejectText(t, body, "필수 요인 누락 · momentum")
+}
