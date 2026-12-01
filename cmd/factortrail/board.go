@@ -9,6 +9,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/config"
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
@@ -16,6 +17,9 @@ var boardPublicHost = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9]
 
 func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost string, boardHealth http.HandlerFunc) http.Handler {
 	gated := verifier.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The assertion has passed: the auth stage opened by the caller ends here,
+		// before the board runs, so its time excludes the render.
+		observe.StageFrom(r.Context()).End()
 		if publicHost != "" && (!boardPublicHost.MatchString(r.Host) || !strings.EqualFold(publicHost, r.Host)) {
 			http.Error(w, "Forbidden: unexpected Host", http.StatusForbidden)
 			return
@@ -38,7 +42,11 @@ func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost strin
 			boardHealth(w, r)
 			return
 		}
-		gated.ServeHTTP(w, r)
+		// Auth runs outside the board, in Require. Its stage ends when Require
+		// hands the request on, or here when Require rejects it.
+		ctx, auth := observe.Start(r.Context(), observe.StageAuth)
+		defer auth.End()
+		gated.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

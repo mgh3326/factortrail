@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -201,7 +202,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if id == "" {
-		s.render(w, "board", page, http.StatusOK)
+		s.render(w, r, "board", page, http.StatusOK)
 		return
 	}
 	run, err := s.source.Run(r.Context(), selected.Market, id)
@@ -227,7 +228,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	if partial {
 		view = "rows"
 	}
-	s.render(w, view, page, http.StatusOK)
+	s.render(w, r, view, page, http.StatusOK)
 }
 
 func (p *boardPage) fillRows(run autotrader.ScoringRun) {
@@ -370,7 +371,7 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				if entryBoard(selected.Board) {
 					required = requiredFor(run.Market, run.PolicyVersion)
 				}
-				s.render(w, "symbol", struct {
+				s.render(w, r, "symbol", struct {
 					selection
 					Run        *autotrader.ScoringRun
 					Row        autotrader.ScoringRow
@@ -397,15 +398,21 @@ func (s server) upstreamError(w http.ResponseWriter, r *http.Request, err error,
 		}
 	}
 	if r.Header.Get("HX-Request") == "true" {
-		s.render(w, "rows-error", message, status)
+		s.render(w, r, "rows-error", message, status)
 		return
 	}
-	s.render(w, "error", message, status)
+	s.render(w, r, "error", message, status)
 }
 
-func (s server) render(w http.ResponseWriter, name string, data any, status int) {
+// render executes the named template into a buffer, then writes it. The
+// template run is the request's render stage, which ends before any byte is
+// written so Server-Timing can list it.
+func (s server) render(w http.ResponseWriter, r *http.Request, name string, data any, status int) {
 	var body bytes.Buffer
-	if err := s.views.ExecuteTemplate(&body, name, data); err != nil {
+	_, stage := observe.Start(r.Context(), observe.StageRender)
+	err := s.views.ExecuteTemplate(&body, name, data)
+	stage.End()
+	if err != nil {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}

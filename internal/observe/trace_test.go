@@ -1,0 +1,229 @@
+package observe_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/getsentry/sentry-go"
+
+	"github.com/mgh3326/factortrail/internal/observe"
+)
+
+// newTracingReporter is newReporter with tracing on at the given rate.
+func newTracingReporter(t *testing.T, rec *recorder, rate float64) *observe.Errors {
+	t.Helper()
+	e, err := observe.NewErrors(observe.SentryOptions{
+		DSN:              synthDSN,
+		Release:          "test-revision",
+		Redact:           []string{synthPath, synthBase, synthEmail},
+		TracesSampleRate: rate,
+		Transport:        rec,
+	})
+	if err != nil || e == nil {
+		t.Fatalf("NewErrors = %v, %v; want a reporter", e, err)
+	}
+	return e
+}
+
+// transactions returns the transaction events the recorder kept.
+func transactions(rec *recorder) []*sentry.Event {
+	var out []*sentry.Event
+	for _, ev := range rec.sent() {
+		if ev.Type == "transaction" {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func spanNamed(ev *sentry.Event, op string) *sentry.Span {
+	for _, s := range ev.Spans {
+		if s.Op == op {
+			return s
+		}
+	}
+	return nil
+}
+
+// boardHandler stands in for the board: an auth stage, one scoring read that
+// returns three rows, and a render stage, then the response.
+func boardHandler(scoringFails bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, auth := observe.Start(r.Context(), observe.StageAuth)
+		auth.End()
+		_, read := observe.Start(r.Context(), observe.StageScoringRun)
+		if scoringFails {
+			read.Query(0)
+		} else {
+			read.Query(3)
+		}
+		read.End()
+		_, render := observe.Start(r.Context(), observe.StageRender)
+		render.End()
+		_, _ = w.Write([]byte("<html>ok</html>"))
+	})
+}
+
+func TestBoardRequestIsATransactionWithStageSpansAndCounts(t *testing.T) {
+	rec := &recorder{}
+	e := newTracingReporter(t, rec, 1)
+	m := observe.NewMetrics()
+	h := observe.Instrument(boardHandler(false), m, e, observe.BoardRoute)
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/symbol?market=kr&symbol="+synthQueryRE, nil)
+	req.Header.Set("X-Request-Id", "req-abc-12345678")
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d", rr.Code)
+	}
+	if got := rr.Header().Get("X-Request-Id"); got != "req-abc-12345678" {
+		t.Fatalf("X-Request-Id = %q, want the client's id echoed", got)
+	}
+	timing := rr.Header().Get("Server-Timing")
+	for _, want := range []string{"auth;dur=", "scoring.run;dur=", "render;dur="} {
+		if !strings.Contains(timing, want) {
+			t.Fatalf("Server-Timing %q lacks %q", timing, want)
+		}
+	}
+
+	e.Flush(time.Second)
+	txs := transactions(rec)
+	if len(txs) != 1 {
+		t.Fatalf("sent %d transactions, want 1", len(txs))
+	}
+	tx := txs[0]
+	assertClean(t, "board transaction", tx)
+	if tx.Transaction != "GET /symbol" {
+		t.Fatalf("transaction name = %q, want the route template", tx.Transaction)
+	}
+	if tx.Tags["route"] != "/symbol" || tx.Tags["request_id"] != "req-abc-12345678" {
+		t.Fatalf("tags = %v", tx.Tags)
+	}
+	for _, op := range []string{observe.StageAuth, observe.StageScoringRun, observe.StageRender} {
+		if spanNamed(tx, op) == nil {
+			t.Fatalf("transaction has no %q span: %d spans", op, len(tx.Spans))
+		}
+	}
+	read := spanNamed(tx, observe.StageScoringRun)
+	if got := fmt.Sprint(read.Data["queries"]) + "/" + fmt.Sprint(read.Data["rows"]); got != "1/3" {
+		t.Fatalf("scoring span queries/rows = %s, want 1/3", got)
+	}
+	if got := fmt.Sprint(tx.Extra["http.response.status_code"]) + "/" + fmt.Sprint(tx.Extra["http.response.body.size"]); got != "200/15" {
+		t.Fatalf("status/body size = %s, want 200/15", got)
+	}
+
+	body := scrape(t, m)
+	for _, want := range []string{
+		`factortrail_http_requests_total{class="2xx",route="/symbol"} 1`,
+		`factortrail_request_stage_duration_seconds_count{stage="scoring.run"} 1`,
+		`factortrail_request_stage_duration_seconds_count{stage="render"} 1`,
+		`factortrail_http_response_size_bytes_count{route="/symbol"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics lack %q", want)
+		}
+	}
+	assertClean(t, "metrics output", body)
+}
+
+func TestFailedReadCountsAsAQueryWithNoRows(t *testing.T) {
+	rec := &recorder{}
+	e := newTracingReporter(t, rec, 1)
+	h := observe.Instrument(boardHandler(true), observe.NewMetrics(), e, observe.BoardRoute)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	e.Flush(time.Second)
+	read := spanNamed(transactions(rec)[0], observe.StageScoringRun)
+	if got := fmt.Sprint(read.Data["queries"]) + "/" + fmt.Sprint(read.Data["rows"]); got != "1/0" {
+		t.Fatalf("queries/rows = %s, want 1/0", got)
+	}
+}
+
+func TestUnknownStageIsLabelledOther(t *testing.T) {
+	m := observe.NewMetrics()
+	h := observe.Instrument(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, st := observe.Start(r.Context(), "scoring.tok-"+synthToken)
+		st.End()
+	}), m, nil, observe.BoardRoute)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	body := scrape(t, m)
+	if !strings.Contains(body, `factortrail_request_stage_duration_seconds_count{stage="other"} 1`) {
+		t.Fatalf("unknown stage not labelled other:\n%s", body)
+	}
+	assertClean(t, "metrics output", body)
+}
+
+func TestHealthzIsCountedButNotTraced(t *testing.T) {
+	rec := &recorder{}
+	e := newTracingReporter(t, rec, 1)
+	m := observe.NewMetrics()
+	h := observe.Instrument(boardHandler(false), m, e, observe.BoardRoute)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	e.Flush(time.Second)
+	if n := len(transactions(rec)); n != 0 {
+		t.Fatalf("healthz sent %d transactions, want none", n)
+	}
+	if !strings.Contains(scrape(t, m), `factortrail_http_requests_total{class="2xx",route="/healthz"} 1`) {
+		t.Fatal("healthz is not counted")
+	}
+}
+
+func TestClientRequestIDIsReplacedWhenItIsNotATokenAndScrubbed(t *testing.T) {
+	rec := &recorder{}
+	e := newTracingReporter(t, rec, 1)
+	h := observe.Instrument(boardHandler(false), observe.NewMetrics(), e, observe.BoardRoute)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Request-Id", "not a token "+synthToken)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	got := rr.Header().Get("X-Request-Id")
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(got) {
+		t.Fatalf("X-Request-Id = %q, want a generated 32-hex id", got)
+	}
+	e.Flush(time.Second)
+	assertClean(t, "transaction", transactions(rec)[0])
+}
+
+func TestTracingOffKeepsServerTimingAndSendsNoTransactions(t *testing.T) {
+	rec := &recorder{}
+	e := newTracingReporter(t, rec, 0)
+	h := observe.Instrument(boardHandler(false), observe.NewMetrics(), e, observe.BoardRoute)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(rr.Header().Get("Server-Timing"), "render;dur=") {
+		t.Fatal("Server-Timing is missing with tracing off")
+	}
+	e.Flush(time.Second)
+	if n := len(transactions(rec)); n != 0 {
+		t.Fatalf("sent %d transactions with tracing off", n)
+	}
+}
+
+func TestStageIsNilOutsideARequest(t *testing.T) {
+	ctx, st := observe.Start(context.Background(), observe.StageRender)
+	if st != nil || observe.StageFrom(ctx) != nil {
+		t.Fatal("a stage opened outside a request is not nil")
+	}
+	st.Query(5)
+	st.End()
+}
+
+func TestNoServerTimingWithoutStages(t *testing.T) {
+	h := observe.Instrument(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("plain"))
+	}), observe.NewMetrics(), nil, observe.MCPRoute)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	if v := rr.Header().Get("Server-Timing"); v != "" {
+		t.Fatalf("Server-Timing = %q with no stages", v)
+	}
+	if rr.Header().Get("X-Request-Id") == "" {
+		t.Fatal("no X-Request-Id on a response without stages")
+	}
+}

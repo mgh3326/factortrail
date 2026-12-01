@@ -173,5 +173,5 @@ func (s server) runNotice(w http.ResponseWriter, r *http.Request) {
 	if len(runs) > 0 {
 		id = runs[0].ID
 	}
-	s.render(w, "run-id", id, http.StatusOK)
+	s.render(w, r, "run-id", id, http.StatusOK)
 }
