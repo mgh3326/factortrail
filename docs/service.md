@@ -26,9 +26,8 @@ Every other path is `404`. The process binds `127.0.0.1:8820` unless told
 otherwise. It makes no outbound call except the Access key-set (JWKS) fetch,
 the calls of the auto_trader provider (see [Retro tools](#retro-tools)) and,
 only when a Sentry DSN is set, error reports to that DSN's host (see
-[Observability](#observability)). It links no database driver, SQL package or
-broker client. Both rules are enforced by tests in
-`cmd/factortrail/policy_test.go`.
+[Observability](#observability)). Direct PostgreSQL and Redis connections are
+opened only by the board profile.
 
 ## Profiles
 
@@ -177,7 +176,7 @@ All three Access settings are required, including with `--dev`.
 | `/assets/run-notice.js` | Native EventSource client |
 | `/assets/app.css` | Embedded stylesheet |
 | `/assets/htmx.min.js` | Embedded htmx |
-| `/healthz` | Empty health response |
+| `/healthz` | Empty health response, including direct reader availability when configured |
 
 Every listed route except `/healthz` requires an Access assertion. HTML and
 assets use `Cache-Control: no-store`. htmx history caching is disabled.
@@ -207,10 +206,39 @@ upstream GET routes in `internal/providers/autotrader/scoring.go`.
 
 The provider validates market, run ID and symbol before a request, bounds
 responses to 4 MiB and requests to 12 seconds, refuses redirects and validates
-the projected response. The route allowlist has an HTTP test. The existing
-provider boundary and database driver guards apply to both profiles.
+the projected response. The route allowlist has an HTTP test.
 The picker shows the latest 100 stored runs for the selected market. Row
 filtering and pagination operate on the selected run, pinned by ID.
+
+### Direct board readers
+
+The board can initialize direct readers with the four environment variables below.
+Supply all four or omit all four. The retro profile ignores them.
+
+| Setting | Meaning |
+| --- | --- |
+| `FACTORTRAIL_BOARD_POSTGRES_DSN` | `postgresql://` or `postgres://` URL with explicit user, host and database. Supported query settings are `sslmode`, `sslrootcert`, `sslcert` and `sslkey`. |
+| `FACTORTRAIL_BOARD_REDIS_DSN` | `redis://` or `rediss://` URL for database 0. If authentication is used, supply `user:password` or `:password` in URL user info. |
+| `FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX` | Literal prefix of approved stream names, including any separator. |
+| `FACTORTRAIL_BOARD_REDIS_KEY_PREFIX` | Literal prefix of approved keys, including any separator. |
+
+Provision a dedicated PostgreSQL read-only role with SELECT grants on the
+specific board tables. Use `sslmode=verify-full` and `rediss://` when connecting
+over a network that requires TLS. The pool opens connections on demand, caps
+them at four, and sets `default_transaction_read_only=on`,
+`statement_timeout=1500` ms and `search_path=pg_catalog` on every session.
+Table queries added here use schema-qualified names.
+
+Limit the Redis account to the configured key and stream prefixes with
+`GET`, `XREAD` and `XRANGE` permissions. Each call uses a fresh connection
+and a two-second deadline. Stream reads request at most 1,000 entries per call,
+and XREAD runs without BLOCK.
+
+When the readers are configured, `/healthz` checks PostgreSQL with
+`SELECT 1` and Redis with a GET on the key prefix followed by `__health__`.
+The Redis key may be absent. The probe has a three-second total deadline and
+returns an empty 200 or 503. Startup and health errors omit connection details.
+The existing board views still use the HTTP scoring source.
 
 ### New-run notices
 
