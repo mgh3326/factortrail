@@ -1,0 +1,108 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/board"
+	"github.com/mgh3326/factortrail/internal/config"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+func TestBoardProfileRequiresAccessEvenInDev(t *testing.T) {
+	code, stderr := runProcess(t, nil, "serve", "--profile", "board", "--dev")
+	if code != 2 || !strings.Contains(stderr, "board requires all Cloudflare Access settings") {
+		t.Fatalf("status = %d, stderr = %q", code, stderr)
+	}
+	code, stderr = runProcess(t, accessEnv, "serve", "--profile", "board")
+	if code != 2 || !strings.Contains(stderr, config.EnvScoringBaseURL) {
+		t.Fatalf("status = %d, stderr = %q", code, stderr)
+	}
+}
+
+// Exercise the Access boundary with a signed assertion, real routes, and the
+// real scoring provider backed by a synthetic HTTP response.
+func TestBoardRoutesThroughAuth(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		fmt.Fprint(w, `{"runs":[],"next_offset":null}`)
+	}))
+	defer upstream.Close()
+	source, err := autotrader.NewScoring(upstream.URL, "synthetic-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := board.New(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.NewVerifier(auth.Config{
+		TeamDomain: testTeam, AUD: testAUD, AllowedEmails: []string{testMail},
+		HTTPClient: &http.Client{Transport: stubJWKS{&key.PublicKey}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"iss": "https://" + testTeam, "aud": testAUD, "email": testMail, "exp": time.Now().Add(time.Hour).Unix(),
+	})
+	token.Header["kid"] = "k1"
+	assertion, err := token.SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := boardRoutes(view, verifier, "board.example.test")
+	for _, tc := range []struct {
+		method, path, host, assertion string
+		status                        int
+		text                          string
+	}{
+		{"GET", "/healthz", "probe.example.test", "", 200, ""},
+		{"GET", "/", "board.example.test", "", 401, ""},
+		{"GET", "/?run=11111111-1111-4111-8111-111111111111", "board.example.test", "", 401, ""},
+		{"GET", "/symbol", "board.example.test", "", 401, ""},
+		{"GET", "/assets/app.css", "board.example.test", "", 401, ""},
+		{"GET", "/assets/htmx.min.js", "board.example.test", "", 401, ""},
+		{"GET", "//assets/htmx.min.js", "board.example.test", "", 401, ""},
+		{"GET", "/", "board.example.test", assertion + "x", 401, ""},
+		{"GET", "/", "other.example.test", assertion, 403, ""},
+		{"GET", "/", "board.example.test", assertion, 200, "저장된 최신 회차 없음"},
+		{"GET", "/assets/app.css", "board.example.test", assertion, 200, "color-scheme: light"},
+		{"GET", "/assets/htmx.min.js", "board.example.test", assertion, 200, "2.0.10"},
+		{"GET", "/mcp", "board.example.test", assertion, 404, ""},
+		{"POST", "/", "board.example.test", assertion, 405, ""},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		r.Host = tc.host
+		r.Header.Set("Authorization", "Bearer synthetic")
+		if tc.assertion != "" {
+			r.Header.Set("Cf-Access-Jwt-Assertion", tc.assertion)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.text) {
+			t.Errorf("%s %s: got %d, want %d and %q", tc.method, tc.path, w.Code, tc.status, tc.text)
+		}
+		if tc.status == 200 && w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s did not set no-store", tc.path)
+		}
+	}
+	if calls := upstreamCalls.Load(); calls != 1 {
+		t.Errorf("upstream received %d calls, want one authorized board load", calls)
+	}
+}

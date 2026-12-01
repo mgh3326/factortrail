@@ -1,0 +1,87 @@
+{{define "board"}}
+{{template "start" "후보 점수표"}}
+{{with .Run}}{{template "headline" .}}{{end}}
+<h1>후보 점수표</h1>
+<nav class="switch markets" aria-label="시장">
+  {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+<form class="run-picker" action="/" method="get">
+  <input type="hidden" name="market" value="{{.Market}}">
+  <input type="hidden" name="board" value="{{.Board}}">
+  <label class="sr-only" for="run">회차</label>
+  <select id="run" name="run">
+    <option value="">저장된 최신 회차{{if .Runs}}{{with index .Runs 0}} · {{label .Session}} · {{date .CutoffAt}}{{end}}{{else}} 없음{{end}}</option>
+    {{range .Runs}}
+    <option value="{{.ID}}"{{if eq .ID $.RunID}} selected{{end}}>{{label .Session}} · {{date .CutoffAt}}</option>
+    {{end}}
+  </select>
+  <button>회차 선택</button>
+</form>
+{{if .Run}}
+<nav class="switch boards" aria-label="후보 보드">
+  {{range .Boards}}<a href="{{.URL}}"{{if .Sell}} class="sell-switch"{{end}}{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+{{if .HasRows}}
+<form class="board-tools" action="/" method="get"
+      hx-get="/" hx-trigger="submit, input changed delay:300ms from:#q"
+      hx-target="#board-rows" hx-swap="outerHTML" hx-sync="this:replace">
+  <input type="hidden" name="market" value="{{.Market}}">
+  <input type="hidden" name="run" value="{{.Run.ID}}">
+  <input type="hidden" name="board" value="{{.Board}}">
+  <label class="sr-only" for="q">종목명 또는 코드 검색</label>
+  <input type="search" id="q" name="q" placeholder="종목명 또는 코드 검색" value="{{.Filter}}" maxlength="256">
+  <button type="submit">검색</button>
+</form>
+{{end}}
+{{template "rows" .}}
+{{else}}
+<div class="empty" role="status">선택한 시장에 저장된 점수 회차가 없습니다.</div>
+{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "rows"}}
+<section class="board-section" id="board-rows" aria-label="{{label .Board}}" aria-live="polite">
+  {{if and .HasRows .Reason}}<p class="muted" role="status">{{.Reason}}</p>{{end}}
+  {{if .Ranked}}
+  <div class="panel candidate-panel">
+    <div class="candidate-head" aria-hidden="true"><span>순위</span><span>종목</span><span>점수</span><span>준비율</span></div>
+    <ul>{{range .Ranked}}{{template "candidate" (candidateView . $.Board)}}{{end}}</ul>
+  </div>
+  {{end}}
+  {{if .Excluded}}
+  <h2>순위 제외</h2>
+  <div class="panel candidate-panel">
+    <ul>{{range .Excluded}}{{template "candidate" (candidateView . $.Board)}}{{end}}</ul>
+  </div>
+  {{end}}
+  {{if .More}}
+  <form method="get" action="/" hx-get="/" hx-target="#board-rows" hx-swap="outerHTML" hx-sync=".board-tools:drop">
+    <input type="hidden" name="market" value="{{.Market}}">
+    <input type="hidden" name="run" value="{{.Run.ID}}">
+    <input type="hidden" name="board" value="{{.Board}}">
+    <input type="hidden" name="q" value="{{.Filter}}">
+    <input type="hidden" name="limit" value="{{nextLimit .Limit}}">
+    <button class="load-more">더 보기</button>
+  </form>
+  {{end}}
+  {{if not .HasRows}}
+  <div class="empty" role="status"><strong>{{if eq .State "unavailable"}}데이터를 사용할 수 없습니다{{else}}후보 데이터 없음{{end}}</strong><p>{{.Reason}}</p></div>
+  {{else if and (not .Ranked) (not .Excluded)}}
+  <div class="empty" role="status"><strong>검색 결과 없음</strong><p>검색어와 일치하는 종목명 또는 코드가 없습니다.</p></div>
+  {{end}}
+</section>
+{{end}}
+
+{{define "candidate"}}
+<li>
+  <a class="candidate" href="{{.URL}}">
+    <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>
+    <span class="candidate-symbol">{{if .Name}}<strong>{{.Name}}</strong><small>{{.Symbol}}</small>{{else}}<strong>{{.Symbol}}</strong>{{end}}</span>
+    <span class="candidate-score">{{score .ScoringRow .Board}}</span>
+    <span class="candidate-readiness">{{percent .Readiness}}</span>
+    {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
+    {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
+  </a>
+</li>
+{{end}}

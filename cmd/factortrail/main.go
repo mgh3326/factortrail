@@ -1,6 +1,6 @@
 // Command factortrail is the Factortrail service.
 //
-//	factortrail serve    run the MCP server
+//	factortrail serve    run the MCP or board server
 //	factortrail version  print the build revision
 package main
 
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/board"
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/observe"
@@ -34,7 +35,7 @@ var revision string
 const usage = `usage: factortrail <command>
 
 commands:
-  serve     run the MCP server (factortrail serve -h for flags)
+  serve     run the MCP or board server (factortrail serve -h for flags)
   version   print the build revision
 `
 
@@ -126,7 +127,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		metricsBound = mln.Addr().String()
 	}
 	log.Info("serve.start", "addr", ln.Addr().String(), "profile", cfg.Profile, "dev", cfg.Dev,
-		"access", cfg.Access.Configured(), "upstream", cfg.Upstream.Configured(), "public_host_set", cfg.PublicHost != "",
+		"access", cfg.Access.Configured(), "upstream", cfg.Upstream.Configured() || cfg.Profile == config.BoardProfile, "public_host_set", cfg.PublicHost != "",
 		"metrics_addr", metricsBound, "sentry", cfg.Sentry.DSN != "", "revision", buildRevision())
 
 	errc := make(chan error, len(servers))
@@ -176,6 +177,8 @@ func redactions(cfg config.Config) []string {
 	out := []string{
 		cfg.Upstream.TokenFile,
 		cfg.Upstream.BaseURL,
+		cfg.ScoringBaseURL,
+		cfg.ScoringReadToken,
 		cfg.PublicHost,
 		cfg.Access.TeamDomain,
 		cfg.Access.AUD,
@@ -187,6 +190,9 @@ func redactions(cfg config.Config) []string {
 // settings, the verifier that guards it. Tool calls and upstream calls are
 // counted in m; provider failures are reported to e (nil reports nothing).
 func newHandler(cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors) (http.Handler, error) {
+	if cfg.Profile == config.BoardProfile {
+		return newBoardHandler(cfg, log)
+	}
 	opts := mcp.Options{
 		Profile:    cfg.Profile,
 		Version:    buildRevision(),
@@ -213,16 +219,39 @@ func newHandler(cfg config.Config, log *slog.Logger, m *observe.Metrics, e *obse
 		log.Warn("dev mode: Cloudflare Access is not configured; /mcp is unauthenticated and bound to loopback")
 		return assemble(mcpHandler, nil), nil
 	}
-	verifier, err := auth.NewVerifier(auth.Config{
+	verifier, err := accessVerifier(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	return assemble(mcpHandler, verifier), nil
+}
+
+func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error) {
+	return auth.NewVerifier(auth.Config{
 		TeamDomain:    cfg.Access.TeamDomain,
 		AUD:           cfg.Access.AUD,
 		AllowedEmails: cfg.Access.AllowedEmails,
 		Logger:        log,
 	})
+}
+
+func newBoardHandler(cfg config.Config, log *slog.Logger) (http.Handler, error) {
+	if cfg.PublicHost != "" && !boardPublicHost.MatchString(cfg.PublicHost) {
+		return nil, errors.New("FACTORTRAIL_PUBLIC_HOST must be a bare host name with an optional port")
+	}
+	verifier, err := accessVerifier(cfg, log)
 	if err != nil {
 		return nil, err
 	}
-	return assemble(mcpHandler, verifier), nil
+	source, err := autotrader.NewScoring(cfg.ScoringBaseURL, cfg.ScoringReadToken)
+	if err != nil {
+		return nil, err
+	}
+	handler, err := board.New(source)
+	if err != nil {
+		return nil, err
+	}
+	return boardRoutes(handler, verifier, cfg.PublicHost), nil
 }
 
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
@@ -233,10 +262,7 @@ func assemble(mcpHandler http.Handler, v *auth.Verifier) http.Handler {
 		mcpHandler = v.Require(mcpHandler)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-	})
+	mux.HandleFunc("GET /healthz", health)
 	mux.Handle("/mcp", mcpHandler)
 	return mux
 }

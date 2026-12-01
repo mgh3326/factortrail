@@ -1,0 +1,45 @@
+{{define "symbol"}}
+{{template "start" .Row.Symbol}}
+{{template "headline" .Run}}
+<a class="back" href="{{.Back}}">‹ 점수표</a>
+<h1>{{if .Name}}{{.Name}}{{else}}{{.Row.Symbol}}{{end}}</h1>
+{{if .Name}}<p class="symbol-code">{{.Row.Symbol}}</p>{{end}}
+<section class="panel summary" aria-label="후보 요약">
+  <div>
+    <span class="flag {{if eq .Board "sell"}}sell{{else}}buy{{end}}">{{label .Board}} · 순위 {{if .Row.Rank}}{{.Row.Rank}}{{else}}미확인{{end}}</span>
+    <p class="muted">준비율 {{percent .Row.Readiness}}{{with .Row.ReadinessReason}} · {{label .}}{{end}}</p>
+  </div>
+  <div class="summary-score"><small>저장 점수</small>{{score .Row .Board}}</div>
+  {{with .Row.ExclusionReason}}<p class="summary-reason">순위 제외 · {{label .}}</p>{{end}}
+  {{with rowReason .Row}}<p class="summary-reason">{{label .}}</p>{{end}}
+</section>
+<section>
+  <h2>왜 이 점수인가</h2>
+  {{if .Row.Factors}}
+  <ul class="panel factors">
+    {{range $name, $factor := .Row.Factors}}
+    <li>
+      <div class="factor-top">
+        <h3>{{label $name}}</h3>
+        {{with $factor.Observation}}<strong>{{.Value}}</strong>{{end}}
+      </div>
+      <p class="factor-usage">요인 상태 · {{if $factor.Usage}}{{label $factor.Usage}}{{else}}미확인{{end}}</p>
+      <dl class="factor-meta">
+        <div><dt>백분위</dt><dd>{{unknown $factor.Percentile}}</dd></div>
+        {{with $factor.Observation}}
+        <div><dt>자료 시각</dt><dd>{{date .EventAt}}</dd></div>
+        <div><dt>최초 수신</dt><dd>{{date .FirstObservedAt}}</dd></div>
+        <div><dt>출처</dt><dd>{{.Source}}</dd></div>
+        {{end}}
+      </dl>
+      {{with $factor.Reason}}<p class="muted">요인 사유 · {{label .}}</p>{{end}}
+      {{with $factor.UsageReason}}<p class="muted">상태 사유 · {{label .}}</p>{{end}}
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <div class="empty" role="status">선택한 후보에 저장된 요인이 없습니다.</div>
+  {{end}}
+</section>
+{{template "end"}}
+{{end}}

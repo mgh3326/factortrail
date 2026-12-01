@@ -1,0 +1,220 @@
+package board
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+const runID = "11111111-1111-4111-8111-111111111111"
+
+type fixture struct {
+	run       at.ScoringRun
+	runs      []at.ScoringRunSummary
+	err       error
+	listCalls int
+}
+
+func (f *fixture) Runs(context.Context, string) ([]at.ScoringRunSummary, error) {
+	f.listCalls++
+	return f.runs, f.err
+}
+
+func (f *fixture) Run(context.Context, string, string) (at.ScoringRun, error) {
+	return f.run, f.err
+}
+
+func (f *fixture) Symbol(context.Context, string, string, string) (at.ScoringRun, error) {
+	return f.run, f.err
+}
+
+func testRun(market string) at.ScoringRun {
+	cutoff := time.Date(2026, 11, 30, 5, 10, 0, 0, time.UTC)
+	basis := cutoff.Add(-time.Minute)
+	return at.ScoringRun{
+		ScoringRunSummary: at.ScoringRunSummary{
+			ID: runID, Market: market, Session: "regular", CutoffAt: cutoff, StoredAt: cutoff,
+			PriceBasisAt: &basis,
+		},
+		Boards: map[string][]at.ScoringRow{"buy": {}, "sell": {}},
+	}
+}
+
+func request(t *testing.T, handler http.Handler, method, url string, fragment bool, status int) string {
+	t.Helper()
+	r := httptest.NewRequest(method, url, nil)
+	if fragment {
+		r.Header.Set("HX-Request", "true")
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("%s %s = %d, want %d. Body: %s", method, url, w.Code, status, w.Body.String())
+	}
+	return w.Body.String()
+}
+
+func requireText(t *testing.T, body string, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		if !strings.Contains(body, text) {
+			t.Errorf("response missing %q", text)
+		}
+	}
+}
+
+func rejectText(t *testing.T, body string, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		if strings.Contains(body, text) {
+			t.Errorf("response contains %q", text)
+		}
+	}
+}
+
+func handlerFor(t *testing.T, source *fixture) http.Handler {
+	t.Helper()
+	h, err := New(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestBoardPageAndFragments(t *testing.T) {
+	run := testRun("kr")
+	for rank := 25; rank > 0; rank-- {
+		run.Boards["buy"] = append(run.Boards["buy"], at.ScoringRow{
+			Name: fmt.Sprintf("가상기업 %02d", rank), Symbol: fmt.Sprintf("SYN%02d", rank), Rank: &rank,
+			BuyStrength: "377/500", Readiness: "7e-1",
+		})
+	}
+	run.Boards["buy"] = append(run.Boards["buy"], at.ScoringRow{
+		Symbol: "SYNX", Name: "<script>synthetic</script>", ExclusionReason: "market_risk",
+	})
+	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+	h := handlerFor(t, f)
+	body := request(t, h, "GET", "/", false, 200)
+	requireText(t, body, "저장된 최신 회차", "후보 컷오프", "국내 · 정규장", "가격 기준 2026-11-30 14:09 KST",
+		"2026-11-30 14:10 KST", " 전", "75.4점", "70%", "SYN20", "더 보기", "미국", "업비트", "바이낸스",
+		`hx-target="#board-rows"`, `src="/assets/htmx.min.js"`)
+	rejectText(t, body, "SYN21", "현금 확보", "선물 숏 후보")
+	if strings.Count(body, `class="candidate"`) != 20 {
+		t.Error("initial page should render 20 candidates")
+	}
+	base := "/?market=kr&run=" + runID
+	body = request(t, h, "GET", base+"&limit=40", true, 200)
+	requireText(t, body, `id="board-rows"`, "SYN25", "순위 제외", "시장 위험", "&lt;script&gt;synthetic&lt;/script&gt;")
+	rejectText(t, body, "<html", "더 보기", "<script>synthetic")
+	if f.listCalls != 1 {
+		t.Fatal("fragment fetched the run list")
+	}
+	for _, q := range []string{"syn25", "가상기업 25"} {
+		body = request(t, h, "GET", base+"&q="+url.QueryEscape(q), true, 200)
+		requireText(t, body, "SYN25")
+		rejectText(t, body, "SYN24", "더 보기")
+	}
+	body = request(t, h, "GET", base+"&q=absent", true, 200)
+	requireText(t, body, "검색 결과 없음")
+	body = request(t, h, "GET", base+"&limit=40", false, 200)
+	requireText(t, body, "<html", "SYN25", " selected")
+}
+
+func TestBoardStates(t *testing.T) {
+	for _, tc := range []struct {
+		name, board, state, reason, text string
+	}{
+		{"sell empty", "sell", "empty", "no_positions", "보유 없음"},
+		{"close empty", "futures_close", "empty", "no_positions", "보유 없음"},
+		{"close unavailable", "futures_close", "unavailable", "position_snapshot_unavailable", "포지션 스냅숏 미수신"},
+		{"funding empty", "cash_raising", "empty", "no_ranked_buy_candidates", "no ranked buy candidates"},
+		{"short unavailable", "futures_short", "unavailable", "snapshot_unavailable", "스냅숏을 불러올 수 없음"},
+		{"hidden despite rows", "futures_close", "not_applicable", "", "매수 후보"},
+		{"historical", "buy", "", "", "후보 데이터 없음"},
+		{"all excluded", "buy", "empty", "no_ranked_candidates", "순위가 매겨진 후보 없음"},
+		{"held", "sell", "held", "holdings_snapshot_stale", "오래된 보유 스냅숏"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := testRun("binance")
+			run.PriceBasisAt = nil
+			run.PriceBasisReason = "not_recorded"
+			if tc.state != "" {
+				run.Boards[tc.board] = []at.ScoringRow{}
+				run.States = map[string]at.ScoringBoardState{tc.board: {State: tc.state, Reason: tc.reason}}
+			}
+			if tc.name == "all excluded" || tc.state == "held" {
+				run.Boards[tc.board] = []at.ScoringRow{{Symbol: "SYN-EXCLUDED", ExclusionReason: "market_risk"}}
+			}
+			if tc.state == "not_applicable" {
+				run.Boards[tc.board] = []at.ScoringRow{{Symbol: "SYN-HIDDEN"}}
+			}
+			h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
+			body := request(t, h, "GET", "/?market=binance&board="+tc.board, false, 200)
+			requireText(t, body, tc.text, "가격 기준 미제공 (기록 없음)")
+			if tc.state == "not_applicable" {
+				rejectText(t, body, "선물 포지션 청산", "SYN-HIDDEN")
+			}
+			if tc.name == "all excluded" || tc.state == "held" {
+				requireText(t, body, "순위 제외", "SYN-EXCLUDED")
+			}
+			if tc.state == "unavailable" {
+				requireText(t, body, "데이터를 사용할 수 없습니다")
+				rejectText(t, body, "보유 없음")
+			}
+		})
+	}
+}
+
+func TestSymbolPage(t *testing.T) {
+	run := testRun("us")
+	run.Name = "<b>가상기업</b>"
+	run.Symbol = "SYN.X"
+	run.Boards["buy"] = []at.ScoringRow{{
+		Symbol: run.Symbol, BuyStrength: "0.754", ExclusionReason: "market_risk",
+		Factors: map[string]at.ScoringFactor{
+			"momentum": {Usage: "used", Percentile: "1/3", Observation: &at.ScoringObservation{
+				Value: "0.1", Source: "<synthetic>", EventAt: run.CutoffAt, FirstObservedAt: run.StoredAt,
+			}},
+			"flow": {Usage: "present_but_stale", Reason: "stale"},
+			"news": {Usage: "missing", Reason: "missing_data"},
+			"rsi":  {UsageReason: "not_recorded"},
+		},
+	}}
+	h := handlerFor(t, &fixture{run: run})
+	target := "/symbol?market=us&run=" + runID + "&symbol=SYN.X"
+	body := request(t, h, "GET", target, false, 200)
+	requireText(t, body, "&lt;b&gt;가상기업&lt;/b&gt;", "SYN.X", "75.4점", "미확인", "시장 위험", "사용됨", "오래된 값 있음",
+		"오래된 데이터", "데이터 누락", "기록 없음", "백분위", "1/3", "&lt;synthetic&gt;", "최초 수신", "‹ 점수표")
+	rejectText(t, body, "<b>가상기업</b>", "<synthetic>")
+	request(t, h, "GET", target+"&board=sell", false, 404)
+	run.Boards["buy"][0].Factors = nil
+	body = request(t, h, "GET", target, false, 200)
+	requireText(t, body, "저장된 요인이 없습니다")
+}
+
+func TestEmptyAndUnavailablePages(t *testing.T) {
+	h := handlerFor(t, &fixture{})
+	body := request(t, h, "GET", "/?market=upbit", false, 200)
+	requireText(t, body, "저장된 최신 회차 없음", "저장된 점수 회차가 없습니다")
+	request(t, h, "GET", "/?market=invalid", false, 404)
+	request(t, h, "GET", "/?run=../", false, 404)
+	request(t, h, "GET", "/?limit=-20", false, 404)
+	request(t, h, "GET", "/symbol", false, 404)
+	request(t, h, "GET", "/assets/HTMX-LICENSE", false, 404)
+	request(t, h, "POST", "/", false, 405)
+
+	f := &fixture{err: &at.CallError{Code: at.ErrorCodeTimeout}}
+	h = handlerFor(t, f)
+	body = request(t, h, "GET", "/", false, 504)
+	requireText(t, body, "응답 시간이 초과되었습니다")
+	f.err = &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}
+	body = request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=SYN", false, 502)
+	requireText(t, body, "종목 상세를 불러올 수 없습니다")
+}

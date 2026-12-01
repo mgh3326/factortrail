@@ -20,6 +20,9 @@ const (
 	EnvAccessTeamDomain    = "FACTORTRAIL_ACCESS_TEAM_DOMAIN"
 	EnvAccessAUD           = "FACTORTRAIL_ACCESS_AUD"
 	EnvAccessAllowedEmails = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
+	EnvScoringBaseURL      = "FACTORTRAIL_SCORING_BASE_URL"
+	EnvScoringReadToken    = "FACTORTRAIL_SCORING_READ_TOKEN"
+	BoardProfile           = "board"
 	EnvRetroBaseURL        = "FACTORTRAIL_RETRO_BASE_URL"
 	EnvRetroTokenFile      = "FACTORTRAIL_RETRO_TOKEN_FILE"
 	EnvMetricsAddr         = "FACTORTRAIL_METRICS_ADDR"
@@ -27,15 +30,19 @@ const (
 	EnvSentryEnvironment   = "FACTORTRAIL_SENTRY_ENVIRONMENT"
 )
 
-// DefaultAddr is the listen address when none is given: loopback only.
-const DefaultAddr = "127.0.0.1:8820"
+// The default profile listeners bind to different loopback ports.
+const (
+	DefaultAddr      = "127.0.0.1:8820"
+	DefaultBoardAddr = "127.0.0.1:8821"
+)
 
 // Usage documents the serve flags and environment names.
 const Usage = `usage: factortrail serve [flags]
 
 flags (a flag overrides its environment variable):
-  --profile NAME       tool profile to serve (required; env ` + EnvProfile + `)
-  --addr HOST:PORT     listen address (default ` + DefaultAddr + `; env ` + EnvAddr + `)
+  --profile NAME       retro or board (required; env ` + EnvProfile + `)
+  --addr HOST:PORT     listen address (env ` + EnvAddr + `)
+                       defaults: retro ` + DefaultAddr + `, board ` + DefaultBoardAddr + `
   --public-host HOST   the one trusted public Host header value behind a
                        reverse proxy (env ` + EnvPublicHost + `)
   --dev                local testing only: loopback bind only, Access optional
@@ -45,8 +52,11 @@ environment only:
   ` + EnvAccessAUD + `           Access application audience tag
   ` + EnvAccessAllowedEmails + `  comma-separated operator email allowlist
 
-All three Access settings are required unless --dev is given; a partial set
-is always refused.
+All three Access settings are required for board. For retro, all are required
+unless --dev is given; a partial set is always refused.
+
+  ` + EnvScoringBaseURL + `     auto_trader candidate-scoring API origin (board only)
+  ` + EnvScoringReadToken + `   candidate-scoring read token (board only)
 
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token
@@ -55,7 +65,7 @@ is always refused.
   ` + EnvSentryDSN + `          Sentry DSN; error reporting is off when unset
   ` + EnvSentryEnvironment + `  optional Sentry environment name
 
-The two upstream settings go together: both set, or both unset (the retro
+The two retro upstream settings go together: both set, or both unset (the retro
 tools then answer that the upstream is not configured). One without the other
 is refused. The token is read from the file once at start and never from
 argv or the environment.
@@ -101,10 +111,12 @@ type Config struct {
 	Dev bool
 	// MetricsAddr is the loopback address of the /metrics listener. Empty
 	// means no metrics listener is started.
-	MetricsAddr string
-	Access      Access
-	Upstream    Upstream
-	Sentry      Sentry
+	MetricsAddr      string
+	ScoringBaseURL   string
+	ScoringReadToken string
+	Access           Access
+	Upstream         Upstream
+	Sentry           Sentry
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -152,6 +164,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 	if cfg.Addr == "" {
 		cfg.Addr = DefaultAddr
+		if cfg.Profile == BoardProfile {
+			cfg.Addr = DefaultBoardAddr
+		}
 	}
 
 	if _, err := splitHostPort(cfg.Addr); err != nil {
@@ -169,7 +184,11 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		}
 	}
 
-	if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {
+	if cfg.Profile == BoardProfile {
+		cfg.Upstream = Upstream{}
+		cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
+		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
+	} else if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {
 		return Config{}, fmt.Errorf("incomplete upstream configuration: set both %s and %s or neither",
 			EnvRetroBaseURL, EnvRetroTokenFile)
 	}
@@ -186,6 +205,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 	switch {
 	case len(missing) == 0:
+	case cfg.Profile == BoardProfile:
+		return Config{}, fmt.Errorf("board requires all Cloudflare Access settings: missing %s", strings.Join(missing, ", "))
 	case len(missing) < 3:
 		return Config{}, fmt.Errorf("incomplete Access configuration: %s not set; set all of %s, %s and %s or none (none only with --dev)",
 			strings.Join(missing, ", "), EnvAccessTeamDomain, EnvAccessAUD, EnvAccessAllowedEmails)
