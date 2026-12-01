@@ -217,9 +217,13 @@ filtering and pagination operate on the selected run, pinned by ID.
 Each market with connected SSE clients gets one shared latest-run poll, with
 an immediate read followed by a read every 30 seconds. The poll stops when
 that market's last client disconnects. It uses the existing runs list with
-`limit=1`, which exposes completed stored runs. The `new_run` event contains
+`limit=1`, which exposes completed stored runs ordered by cutoff first and
+storage time second. The notice follows that same order as the latest page.
+The `new_run` event contains
 `market`, `session`, `run_id`, and `stored_at`. The SSE ID is `run_id`.
 The stream flushes each event and sends a comment heartbeat every 20 seconds.
+The verified Access assertion's expiration ends the stream. Reconnecting
+goes through Access again.
 
 The local `run-notice.js` uses native `EventSource`. Latest-mode pages fetch
 the notice fragment when the stream opens, including on reconnect. A new ID
@@ -227,12 +231,14 @@ reveals the **새 회차** banner. Its **최신 회차 보기** link reloads the
 latest-mode URL. Pinned pages and symbol details do not open a stream. The
 page shows a disconnected message during retries and polls only the notice
 fragment every 60 seconds after repeated failures or when EventSource is
-unavailable.
+unavailable. When supported, EventSource retries continue during fallback,
+with up to 60 seconds between connection attempts. A successful connection
+stops fallback polling.
 
 ### Verify through the Cloudflare tunnel after deploy
 
-1. Sign in through Cloudflare Access at
-   [board.robinco.dev](https://board.robinco.dev/?market=kr). Open browser
+1. Open `https://<configured-board-host>/?market=kr` using the deployment's
+   `FACTORTRAIL_PUBLIC_HOST` and sign in through Cloudflare Access. Open browser
    DevTools → Network, enable **Preserve log**, and reload with the run picker
    on the latest run. Inspect the `events?market=kr` request. Confirm it stays
    open with HTTP 200 and `Content-Type: text/event-stream`.
@@ -269,7 +275,7 @@ unavailable.
    is clicked, and clicking it opens the newest run. Confirm the pinned and
    symbol tabs still display their original run, with no notice requests.
 5. To verify fallback while keeping other requests online, use DevTools
-   request blocking for `*board.robinco.dev/events?*` and reload. Confirm
+   request blocking for `*<configured-board-host>/events?*` and reload. Confirm
    the disconnect indicator and successive `run-notice` fragment requests
    about 60 seconds apart. Clear the block and reload. During the next
    shiftgate slot rotation, confirm the original stream closes and the

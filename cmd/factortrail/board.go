@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
 )
@@ -15,6 +17,17 @@ func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost strin
 		if publicHost != "" && (!boardPublicHost.MatchString(r.Host) || !strings.EqualFold(publicHost, r.Host)) {
 			http.Error(w, "Forbidden: unexpected Host", http.StatusForbidden)
 			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/events" {
+			identity, ok := auth.IdentityFrom(r.Context())
+			if !ok || !time.Now().Before(identity.ExpiresAt) {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			ctx, cancel := context.WithDeadline(r.Context(), identity.ExpiresAt)
+			defer cancel()
+			r = r.WithContext(ctx)
 		}
 		handler.ServeHTTP(w, r)
 	}))

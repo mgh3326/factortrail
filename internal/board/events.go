@@ -32,6 +32,7 @@ type runStreams struct {
 type marketStream struct {
 	cancel      context.CancelFunc
 	subscribers map[chan runNotice]struct{}
+	latest      runNotice
 }
 
 func (s *runStreams) subscribe(market string) (<-chan runNotice, func()) {
@@ -46,6 +47,9 @@ func (s *runStreams) subscribe(market string) (<-chan runNotice, func()) {
 	}
 	out := make(chan runNotice, 1)
 	stream.subscribers[out] = struct{}{}
+	if stream.latest.ID != "" {
+		out <- stream.latest
+	}
 	return out, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -71,6 +75,7 @@ func (s *runStreams) poll(ctx context.Context, market string, stream *marketStre
 			lastID = run.ID
 			notice := runNotice{run.Market, run.Session, run.ID, run.StoredAt}
 			s.mu.Lock()
+			stream.latest = notice
 			for out := range stream.subscribers {
 				select {
 				case <-out:
@@ -102,10 +107,21 @@ func (s *runStreams) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := http.NewResponseController(w)
+	ctx := r.Context()
 	send := func(frame string) bool {
 		// Bound writes to a stalled socket without imposing a lifetime on
 		// healthy streams. Unwrap lets this reach the underlying connection.
-		_ = response.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if ctx.Err() != nil {
+			return false
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		if expires, ok := ctx.Deadline(); ok && expires.Before(deadline) {
+			if !time.Now().Before(expires) {
+				return false
+			}
+			deadline = expires
+		}
+		_ = response.SetWriteDeadline(deadline)
 		_, err := fmt.Fprint(w, frame)
 		return err == nil && response.Flush() == nil
 	}
@@ -120,7 +136,7 @@ func (s *runStreams) serve(w http.ResponseWriter, r *http.Request) {
 	lastID := r.Header.Get("Last-Event-ID")
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-tick.C:
 			if !send(": heartbeat\n\n") {

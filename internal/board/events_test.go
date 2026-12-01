@@ -210,3 +210,33 @@ func TestEventStreamSharesPollUntilLastSubscriberLeaves(t *testing.T) {
 		t.Fatal("the other market's poll did not stop")
 	}
 }
+
+func TestEventStreamReplaysLatestToSubscriberJoiningActiveMarket(t *testing.T) {
+	run := testRun("kr").ScoringRunSummary
+	source := &eventSourceFixture{}
+	source.latest.Store(&run)
+	streams := &runStreams{
+		source: source, interval: time.Minute, active: make(map[string]*marketStream),
+	}
+	waitFor := func(notices <-chan runNotice) {
+		t.Helper()
+		select {
+		case got := <-notices:
+			if got.ID != run.ID {
+				t.Fatalf("notice ID = %q, want %q", got.ID, run.ID)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("subscriber did not receive the latest notice")
+		}
+	}
+	first, firstLeaves := streams.subscribe("kr")
+	defer firstLeaves()
+	waitFor(first)
+
+	rejoined, rejoinedLeaves := streams.subscribe("kr")
+	defer rejoinedLeaves()
+	waitFor(rejoined)
+	if calls := source.calls.Load(); calls != 1 {
+		t.Fatalf("latest polled %d times, want 1", calls)
+	}
+}
