@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -368,7 +370,8 @@ func TestRequireClockSkew(t *testing.T) {
 }
 
 // JWKS behavior. A request whose key cannot be established from a fresh
-// fetch is refused; there is no stale-key fallback.
+// fetch is refused, except that a transient failure inside the grace window
+// keeps verifying with the last good set.
 
 func TestUnknownKidWithRefreshFailureIsRefused(t *testing.T) {
 	h := newHarness(t)
@@ -402,23 +405,209 @@ func TestUnknownKidAfterWarmCacheWithRefreshFailureIsRefused(t *testing.T) {
 	}
 }
 
-func TestStaleCacheWithRefreshFailureIsRefusedEvenForKnownKid(t *testing.T) {
+// Past the grace window the previous behavior holds: expired keys are
+// refused when the refresh fails.
+func TestStaleCachePastGraceWithRefreshFailureIsRefused(t *testing.T) {
 	h := newHarness(t)
 	if w := h.do(map[string]string{assertionHeader: assertion(t, claims())}); w.Code != http.StatusNoContent {
 		t.Fatalf("warm-up status = %d, want 204", w.Code)
 	}
 	h.jwks.set(nil, true)
-	*h.clock = h.clock.Add(DefaultCacheTTL + time.Second)
+	*h.clock = h.clock.Add(DefaultCacheTTL + staleGrace + time.Second)
 	c := claims()
 	c["exp"] = h.clock.Add(time.Hour).Unix()
 	c["iat"] = h.clock.Add(-time.Minute).Unix()
 	c["nbf"] = h.clock.Add(-time.Minute).Unix()
 	before := h.reachedCount()
 	if w := h.do(map[string]string{assertionHeader: assertion(t, c)}); w.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401 (stale keys must not be used)", w.Code)
+		t.Fatalf("status = %d, want 401 (past the grace stale keys must not be used)", w.Code)
 	}
 	if h.reachedCount() != before {
 		t.Fatal("handler reached with stale keys")
+	}
+}
+
+// Inside the grace window a transient (transport) refresh failure keeps
+// verifying with the last good set.
+func TestStaleCacheInsideGraceWithTransientFailureKeepsVerifying(t *testing.T) {
+	h := newHarness(t)
+	if w := h.do(map[string]string{assertionHeader: assertion(t, claims())}); w.Code != http.StatusNoContent {
+		t.Fatalf("warm-up status = %d, want 204", w.Code)
+	}
+	h.jwks.set(nil, true)
+	*h.clock = h.clock.Add(DefaultCacheTTL + time.Minute)
+	c := claims()
+	c["exp"] = h.clock.Add(time.Hour).Unix()
+	c["iat"] = h.clock.Add(-time.Minute).Unix()
+	c["nbf"] = h.clock.Add(-time.Minute).Unix()
+	if w := h.do(map[string]string{assertionHeader: assertion(t, c)}); w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (inside the grace the old set stays usable)", w.Code)
+	}
+	if n := h.jwks.count(); n != 2 {
+		t.Fatalf("JWKS fetches = %d, want 2 (one refresh attempt that fell back to stale keys)", n)
+	}
+}
+
+// A timeout is transient too: inside the grace it keeps verifying. The
+// blocking transport models an endpoint slower than the client timeout
+// without waiting out the real 10 s fetchTimeout.
+func TestStaleCacheInsideGraceSurvivesTimeout(t *testing.T) {
+	h := newHarness(t)
+	if w := h.do(map[string]string{assertionHeader: assertion(t, claims())}); w.Code != http.StatusNoContent {
+		t.Fatalf("warm-up status = %d, want 204", w.Code)
+	}
+	h.v.client = &http.Client{Transport: timeoutTransport{}, Timeout: 50 * time.Millisecond}
+	*h.clock = h.clock.Add(DefaultCacheTTL + time.Minute)
+	c := claims()
+	c["exp"] = h.clock.Add(time.Hour).Unix()
+	c["iat"] = h.clock.Add(-time.Minute).Unix()
+	c["nbf"] = h.clock.Add(-time.Minute).Unix()
+	if w := h.do(map[string]string{assertionHeader: assertion(t, c)}); w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (a timeout inside the grace must not 401 the board)", w.Code)
+	}
+}
+
+type timeoutTransport struct{}
+
+func (timeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// A 2xx with a malformed body is permanent: it never extends the grace.
+func TestMalformedBodyDoesNotExtendGrace(t *testing.T) {
+	h := newHarness(t)
+	if w := h.do(map[string]string{assertionHeader: assertion(t, claims())}); w.Code != http.StatusNoContent {
+		t.Fatalf("warm-up status = %d, want 204", w.Code)
+	}
+	before := h.v.fetchedAt
+	h.v.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"keys":[`)),
+			Request:    r,
+		}, nil
+	})}
+	*h.clock = h.clock.Add(DefaultCacheTTL + time.Minute)
+	c := claims()
+	c["exp"] = h.clock.Add(time.Hour).Unix()
+	c["iat"] = h.clock.Add(-time.Minute).Unix()
+	c["nbf"] = h.clock.Add(-time.Minute).Unix()
+	if w := h.do(map[string]string{assertionHeader: assertion(t, c)}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 (a malformed body must not extend the grace)", w.Code)
+	}
+	if !h.v.fetchedAt.Equal(before) {
+		t.Fatal("a malformed body moved the fetch clock: it would extend the grace")
+	}
+}
+
+// Startup prefetch populates the keys before the first request, and a
+// request never triggers a fetch while a valid set exists.
+func TestStartupPrefetchPopulatesKeys(t *testing.T) {
+	h := newHarness(t)
+	if n := h.jwks.count(); n != 0 {
+		t.Fatalf("JWKS fetches = %d before Start, want 0", n)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.v.Start(ctx)
+	if n := h.jwks.count(); n != 1 {
+		t.Fatalf("JWKS fetches = %d after Start, want 1 (the prefetch)", n)
+	}
+	if w := h.do(map[string]string{assertionHeader: assertion(t, claims())}); w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", w.Code)
+	}
+	if n := h.jwks.count(); n != 1 {
+		t.Fatalf("JWKS fetches = %d after a request with a valid set, want 1 (no request-triggered fetch)", n)
+	}
+}
+
+// An unknown kid with a fresh set still triggers exactly one fetch and then
+// reports "unknown signing key".
+func TestUnknownKidWithFreshSetFetchesOnce(t *testing.T) {
+	h := newHarness(t)
+	if w := h.do(map[string]string{assertionHeader: assertion(t, claims())}); w.Code != http.StatusNoContent {
+		t.Fatalf("warm-up status = %d, want 204", w.Code)
+	}
+	*h.clock = h.clock.Add(time.Minute) // fresh set, past the refresh interval
+	_, b, _ := testKeys(t)
+	tok := sign(t, jwt.SigningMethodRS256, "kid-never-seen", claims(), b)
+	err := expectVerify(t, h, tok)
+	if !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "unknown signing key") {
+		t.Fatalf("err = %v, want ErrUnauthorized with %q", err, "unknown signing key")
+	}
+	if n := h.jwks.count(); n != 2 {
+		t.Fatalf("JWKS fetches = %d, want 2 (one fetch for the unknown kid)", n)
+	}
+	if err := expectVerify(t, h, tok); !strings.Contains(err.Error(), "signing key not available") {
+		t.Fatalf("second err = %v, want rate-limited %q", err, "signing key not available")
+	}
+	if n := h.jwks.count(); n != 2 {
+		t.Fatalf("JWKS fetches = %d, want 2 (unknown kids stay rate limited)", n)
+	}
+}
+
+func expectVerify(t *testing.T, h *harness, tok string) error {
+	t.Helper()
+	_, err := h.v.Verify(context.Background(), tok)
+	if err == nil {
+		t.Fatal("Verify succeeded for an unknown kid")
+	}
+	return err
+}
+
+// The stale fallback logs auth.keys_stale once per refresh attempt: a second
+// request that reuses the stale set without fetching stays quiet.
+func TestStaleFallbackLogsOncePerAttempt(t *testing.T) {
+	a, _, _ := testKeys(t)
+	jt := &jwksTransport{t: t}
+	jt.set(map[string]*rsa.PublicKey{"kid-a": &a.PublicKey}, false)
+	var logs bytes.Buffer
+	now := testNow
+	v, err := NewVerifier(Config{
+		TeamDomain:    testTeam,
+		AUD:           testAUD,
+		AllowedEmails: []string{testEmail},
+		HTTPClient:    &http.Client{Transport: jt},
+		Now:           func() time.Time { return now },
+		Logger:        slog.New(slog.NewJSONHandler(&logs, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reached := 0
+	srv := v.Require(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { reached++; w.WriteHeader(http.StatusNoContent) }))
+	post := func(c jwt.MapClaims) int {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r.Header.Set(assertionHeader, sign(t, jwt.SigningMethodRS256, "kid-a", c, a))
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		return w.Code
+	}
+	fresh := func() jwt.MapClaims {
+		c := claims()
+		c["exp"] = now.Add(time.Hour).Unix()
+		c["iat"] = now.Add(-time.Minute).Unix()
+		c["nbf"] = now.Add(-time.Minute).Unix()
+		return c
+	}
+	if code := post(claims()); code != http.StatusNoContent {
+		t.Fatalf("warm-up status = %d, want 204", code)
+	}
+	jt.set(nil, true)
+	now = now.Add(DefaultCacheTTL + time.Minute)
+	if code := post(fresh()); code != http.StatusNoContent {
+		t.Fatalf("stale status = %d, want 204", code)
+	}
+	if code := post(fresh()); code != http.StatusNoContent {
+		t.Fatalf("second stale status = %d, want 204", code)
+	}
+	if reached != 3 {
+		t.Fatalf("handler reached %d times, want 3", reached)
+	}
+	if n := strings.Count(logs.String(), `"auth.keys_stale"`); n != 1 {
+		t.Fatalf("auth.keys_stale lines = %d, want 1:\n%s", n, logs.String())
 	}
 }
 

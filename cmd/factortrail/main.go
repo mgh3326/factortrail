@@ -101,7 +101,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return refuse(err)
 	}
 	defer closeReaders()
-	handler, err := newHandler(cfg, log, metrics, errs, boardHealth)
+	handler, err := newHandler(ctx, cfg, log, metrics, errs, boardHealth)
 	if err != nil {
 		return refuse(err)
 	}
@@ -201,9 +201,9 @@ func redactions(cfg config.Config) []string {
 // newHandler builds the MCP handler and, unless dev mode runs without Access
 // settings, the verifier that guards it. Tool calls and upstream calls are
 // counted in m; provider failures are reported to e (nil reports nothing).
-func newHandler(cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc) (http.Handler, error) {
+func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc) (http.Handler, error) {
 	if cfg.Profile == config.BoardProfile {
-		return newBoardHandler(cfg, log, boardHealth)
+		return newBoardHandler(ctx, cfg, log, boardHealth)
 	}
 	opts := mcp.Options{
 		Profile:    cfg.Profile,
@@ -235,6 +235,9 @@ func newHandler(cfg config.Config, log *slog.Logger, m *observe.Metrics, e *obse
 	if err != nil {
 		return nil, err
 	}
+	// Prefetch the signing keys before serving: a slow first fetch must not
+	// become a 401 storm. A failed prefetch is retried in the background.
+	verifier.Start(ctx)
 	return assemble(mcpHandler, verifier), nil
 }
 
@@ -247,7 +250,7 @@ func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error)
 	})
 }
 
-func newBoardHandler(cfg config.Config, log *slog.Logger, boardHealth http.HandlerFunc) (http.Handler, error) {
+func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, boardHealth http.HandlerFunc) (http.Handler, error) {
 	if cfg.PublicHost != "" && !boardPublicHost.MatchString(cfg.PublicHost) {
 		return nil, errors.New("FACTORTRAIL_PUBLIC_HOST must be a bare host name with an optional port")
 	}
@@ -255,6 +258,7 @@ func newBoardHandler(cfg config.Config, log *slog.Logger, boardHealth http.Handl
 	if err != nil {
 		return nil, err
 	}
+	verifier.Start(ctx)
 	source, err := autotrader.NewScoring(cfg.ScoringBaseURL, cfg.ScoringReadToken)
 	if err != nil {
 		return nil, err

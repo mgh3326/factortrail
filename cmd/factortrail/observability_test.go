@@ -202,9 +202,10 @@ func TestLogsAreJSONAndCarryNoCredentials(t *testing.T) {
 	stop, logs, _ := startServe(t, getenv, "--profile", "retro", "--addr", "127.0.0.1:0")
 	mainAddr := servedAddr(t, logs, "addr")
 
-	// A malformed assertion is refused before any key fetch, so the test
-	// makes no network call. The token and email ride in headers that must not
-	// reach the log.
+	// A malformed assertion is refused before any per-request key fetch. The
+	// startup prefetch already ran once (and failed fast for the synthetic
+	// team domain); the token and email ride in headers that must not reach
+	// the log.
 	req, _ := http.NewRequest(http.MethodPost, "http://"+mainAddr+"/mcp", strings.NewReader("{}"))
 	req.Header.Set("Cf-Access-Jwt-Assertion", jwt)
 	req.Header.Set("X-Retro-Read-Token", token)
