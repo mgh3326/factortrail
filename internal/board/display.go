@@ -282,17 +282,104 @@ func shortID(id string) string {
 	return id
 }
 
-func coverage(row autotrader.ScoringRow) string {
+// entryBoard reports whether the board ranks on the required-factor set.
+func entryBoard(board string) bool {
+	return board == "buy" || board == "futures_short"
+}
+
+// requiredBuyFactors mirrors the entry-board required set from the scoring
+// policy. The v1 read API never projects required_buy_factors (it exists
+// only in the stored run payload), so the board keeps this mirror and
+// extends it only for policy versions verified against the upstream config.
+var requiredBuyFactors = []string{"rsi", "momentum", "turnover", "volatility", "distance_to_support"}
+
+// requiredPolicyVersions are the policy versions whose required set is the
+// mirror above (introduced in v3, unchanged in v4). Any other version —
+// older, empty, or a future revision — leaves the denominator unknown.
+var requiredPolicyVersions = map[string]bool{"v3": true, "v4": true}
+
+// requiredFor returns the authoritative required set for an entry-board row,
+// or nil when history cannot establish it.
+func requiredFor(market, policyVersion string) []string {
+	if !requiredPolicyVersions[policyVersion] {
+		return nil
+	}
+	switch market {
+	case "kr", "us", "upbit", "binance":
+		return requiredBuyFactors
+	default:
+		return nil
+	}
+}
+
+// recordedUsage reports whether the factor carries a recorded usage state.
+// Pre-7673 runs leave usage null with usage_reason not_recorded.
+func recordedUsage(factor autotrader.ScoringFactor) bool {
+	return factor.Usage != "" && factor.UsageReason != "not_recorded"
+}
+
+// usageLabel renders a factor usage state. Unlike label(), which is shared
+// with the reason line, a recorded-missing state reads 미사용 (not used)
+// while the data-missing reason keeps 데이터 누락.
+func usageLabel(usage string) string {
+	if usage == "missing" {
+		return "미사용"
+	}
+	return label(usage)
+}
+
+// coverage renders the used-factor count against the authoritative required
+// set on entry boards, or against the stored factors elsewhere. It is a
+// different measure from the weighted readiness: on an entry board the
+// denominator is the required set, so a run that does not establish it
+// renders unknown (미기록), never 0 and never a stored-factor count.
+func coverage(row autotrader.ScoringRow, board string, required []string) string {
+	if entryBoard(board) {
+		if len(required) == 0 {
+			return "미기록"
+		}
+		used := 0
+		for _, name := range required {
+			factor, ok := row.Factors[name]
+			if !ok || !recordedUsage(factor) {
+				return "미기록"
+			}
+			if factor.Usage == "used" {
+				used++
+			}
+		}
+		return fmt.Sprintf("%d/%d", used, len(required))
+	}
 	if len(row.Factors) == 0 {
 		return "미확인"
 	}
 	used := 0
 	for _, factor := range row.Factors {
+		if !recordedUsage(factor) {
+			return "미기록"
+		}
 		if factor.Usage == "used" {
 			used++
 		}
 	}
 	return fmt.Sprintf("%d/%d", used, len(row.Factors))
+}
+
+// readiness renders the weighted readiness separately from the used-factor
+// count. An unrecorded readiness (pre-7673 runs) is 미기록, never 0.
+func readiness(row autotrader.ScoringRow) string {
+	if row.Readiness == "" || row.ReadinessReason == "not_recorded" {
+		return "미기록"
+	}
+	return percent(row.Readiness)
+}
+
+// readinessTitle keeps the raw readiness string for the tooltip.
+func readinessTitle(row autotrader.ScoringRow) string {
+	if row.Readiness == "" || row.ReadinessReason == "not_recorded" {
+		return ""
+	}
+	return row.Readiness
 }
 
 type factorView struct {
@@ -306,12 +393,14 @@ type factorGroup struct {
 	Factors []factorView
 }
 
-func factorGroups(factors map[string]autotrader.ScoringFactor) []factorGroup {
+func factorGroups(factors map[string]autotrader.ScoringFactor, required []string) []factorGroup {
 	groups := []factorGroup{
 		{Title: "긍정 기여 · 사용 요인"},
 		{Title: "부정 기여 · 사용 요인"},
+		{Title: "중립 기여 · 사용 요인"},
 		{Title: "기여도 미확인 · 사용 요인"},
 		{Title: "오래된 값 있음"},
+		{Title: "미사용 요인"},
 		{Title: "데이터 누락"},
 		{Title: "사용 상태 미확인"},
 	}
@@ -339,15 +428,27 @@ func factorGroups(factors map[string]autotrader.ScoringFactor) []factorGroup {
 				}
 			} else {
 				view.Contribution = "미확인"
-				groups[2].Factors = append(groups[2].Factors, view)
+				groups[3].Factors = append(groups[3].Factors, view)
 			}
 		case "present_but_stale":
-			groups[3].Factors = append(groups[3].Factors, view)
-		case "missing":
 			groups[4].Factors = append(groups[4].Factors, view)
-		default:
+		case "missing":
 			groups[5].Factors = append(groups[5].Factors, view)
+		default:
+			groups[7].Factors = append(groups[7].Factors, view)
 		}
+	}
+	// Required but absent from the stored factors: history cannot establish
+	// the state, so it stays missing rather than joining the unused group.
+	if len(required) != 0 {
+		for _, name := range required {
+			if _, ok := factors[name]; !ok {
+				groups[6].Factors = append(groups[6].Factors, factorView{Name: name})
+			}
+		}
+		sort.Slice(groups[6].Factors, func(i, j int) bool {
+			return groups[6].Factors[i].Name < groups[6].Factors[j].Name
+		})
 	}
 	var populated []factorGroup
 	for _, group := range groups {
@@ -426,6 +527,117 @@ func scoreTone(row autotrader.ScoringRow, board string) string {
 	}
 	if number.Sign() < 0 {
 		return "down"
+	}
+	return ""
+}
+
+// rawScore returns the exact stored score string for the board.
+func rawScore(row autotrader.ScoringRow, board string) string {
+	switch board {
+	case "sell", "futures_close":
+		return row.ReduceBasis
+	case "cash_raising":
+		return row.FundingPriority
+	case "futures_short":
+		return row.ShortStrength
+	default:
+		return row.BuyStrength
+	}
+}
+
+// scoreTitle keeps the raw score string for the tooltip wherever the board
+// formats the exact stored value into a readable one.
+func scoreTitle(row autotrader.ScoringRow, board string) string {
+	switch board {
+	case "sell", "futures_close", "cash_raising":
+		return ""
+	default:
+		if raw := rawScore(row, board); raw != "" && score(row, board) != raw {
+			return raw
+		}
+		return ""
+	}
+}
+
+func observationFloat(value string) (float64, bool) {
+	if strings.Contains(value, "/") || len(value) > 128 {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0, false
+	}
+	return n, true
+}
+
+// tradedValue formats a turnover value in market currency units: 억/만 for
+// KRW markets, K/M for USD markets. Values below the unit thresholds and
+// unparseable values stay raw.
+func tradedValue(value, market string) string {
+	n, ok := observationFloat(value)
+	if !ok {
+		return value
+	}
+	abs := math.Abs(n)
+	switch market {
+	case "kr", "upbit":
+		switch {
+		case abs >= 1e8:
+			return fmt.Sprintf("%.2f억", n/1e8)
+		case abs >= 1e4:
+			return fmt.Sprintf("%.2f만", n/1e4)
+		default:
+			return value
+		}
+	default:
+		switch {
+		case abs >= 1e6:
+			return fmt.Sprintf("%.2fM", n/1e6)
+		case abs >= 1e3:
+			return fmt.Sprintf("%.2fK", n/1e3)
+		default:
+			return value
+		}
+	}
+}
+
+// observationText formats a stored observation value into a readable one only
+// where the v1 contract scale is known: RSI to 1 decimal, ratio changes to a
+// signed 2-decimal percent, volatility to a 2-decimal percent, and turnover
+// to market currency units. Everything else stays raw. Sort order is
+// unaffected: this only changes display text.
+func observationText(name string, observation *autotrader.ScoringObservation, market string) string {
+	if observation == nil {
+		return "미제공"
+	}
+	value := observation.Value
+	switch name {
+	case "rsi":
+		if n, ok := observationFloat(value); ok {
+			return fmt.Sprintf("%.1f", n)
+		}
+	case "momentum", "distance_to_support", "consensus_revision":
+		if n, ok := observationFloat(value); ok {
+			return fmt.Sprintf("%+.2f%%", n*100)
+		}
+	case "volatility":
+		if n, ok := observationFloat(value); ok {
+			return fmt.Sprintf("%.2f%%", n*100)
+		}
+	case "turnover":
+		return tradedValue(value, market)
+	}
+	return value
+}
+
+// observationTitle keeps the raw observation string for the tooltip wherever
+// the display formats it into a readable value.
+func observationTitle(name string, observation *autotrader.ScoringObservation, market string) string {
+	if observation == nil {
+		return ""
+	}
+	if formatted := observationText(name, observation, market); formatted != observation.Value {
+		return observation.Value
 	}
 	return ""
 }

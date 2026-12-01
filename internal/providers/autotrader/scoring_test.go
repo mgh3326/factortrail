@@ -18,6 +18,16 @@ const syntheticRunID = "11111111-1111-4111-8111-111111111111"
 const syntheticMeta = `"run_id":"` + syntheticRunID + `","market":"kr","session":"regular","cutoff_at":"2026-11-30T05:10:00Z","stored_at":"2026-11-30T05:11:00Z"`
 const syntheticBoards = `"boards":{"buy":[],"sell":[]}`
 
+func TestScoringDetailDecodesPolicyVersion(t *testing.T) {
+	var run ScoringRun
+	err := json.Unmarshal([]byte(`{"policy_version":"v4","boards":{"buy":[]}}`), &run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.PolicyVersion != "v4" {
+		t.Fatalf("policy_version did not survive decode: %#v", run.PolicyVersion)
+	}
+}
 func TestScoringDetailDecodesPlanMockFlagAndHoldingsObservation(t *testing.T) {
 	var run ScoringRun
 	err := json.Unmarshal([]byte(`{"level_plan":{"state":"active","mock_only":true},"boards":{"sell":[{"symbol":"SYN","factors":{},"holdings_oldest_observed_at":"2026-11-23T05:10:00Z"}]}}`), &run)

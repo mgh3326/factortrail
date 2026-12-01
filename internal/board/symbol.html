@@ -8,9 +8,9 @@
 <section class="panel summary" aria-label="후보 요약">
   <div>
     <span class="flag {{if eq .Board "sell"}}sell{{else}}buy{{end}}">{{label .Board}} · 순위 {{if .Row.Rank}}{{.Row.Rank}}{{else}}미확인{{end}}</span>
-    <p class="muted">입력 충족도 {{coverage .Row}} (사용 요인 / 필수 요인) · {{percent .Row.Readiness}}{{with .Row.ReadinessReason}} · {{label .}}{{end}}</p>
+    <p class="muted">사용 요인 {{coverage .Row .Board .Required}} · 준비율 {{readiness .Row}}</p>
   </div>
-  <div class="summary-score {{scoreTone .Row .Board}}"><small>저장 점수(회차 기준)</small>{{score .Row .Board}}</div>
+  <div class="summary-score {{scoreTone .Row .Board}}"{{with scoreTitle .Row .Board}} title="{{.}}"{{end}}><small>저장 점수(회차 기준)</small>{{score .Row .Board}}</div>
   {{with .Row.ExclusionReason}}<p class="summary-reason">순위 제외 · {{label .}}</p>{{end}}
   {{with rowReason .Row}}<p class="summary-reason">{{label .}}</p>{{end}}
 </section>
@@ -41,12 +41,13 @@
     <h3>{{.Title}}</h3>
     <ul class="panel factors">
     {{range .Factors}}
+    {{$name := .Name}}
     <li>
       <div class="factor-top">
-        <h4>{{label .Name}}</h4>
-        {{with .Observation}}<strong>{{.Value}}</strong>{{end}}
+        <h4>{{label $name}}</h4>
+        {{with .Observation}}<strong{{with observationTitle $name . $.Market}} title="{{.}}"{{end}}>{{observationText $name . $.Market}}</strong>{{end}}
       </div>
-      <p class="factor-usage">요인 상태 · {{if .Usage}}{{label .Usage}}{{else}}미확인{{end}}{{if .Contribution}} · 기여 방향 {{.Contribution}} (저장 백분위 부호){{end}}</p>
+      <p class="factor-usage">요인 상태 · {{if .Usage}}{{usageLabel .Usage}}{{else}}미확인{{end}}{{if .Contribution}} · 기여 방향 {{.Contribution}} (저장 백분위 부호){{end}}</p>
       <dl class="factor-meta">
         <div><dt>저장 백분위</dt><dd>{{unknown .Percentile}}</dd></div>
         {{with .Observation}}

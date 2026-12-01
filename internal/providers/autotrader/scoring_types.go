@@ -24,12 +24,16 @@ func (r ScoringRunSummary) valid() bool {
 
 type ScoringRun struct {
 	ScoringRunSummary
-	Boards          map[string][]ScoringRow      `json:"boards"`
-	States          map[string]ScoringBoardState `json:"board_states"`
-	Symbol          string                       `json:"symbol"`
-	Name            string                       `json:"name"`
-	LevelPlan       *ScoringLevelPlan            `json:"level_plan"`
-	LevelPlanReason string                       `json:"level_plan_reason"`
+	Boards map[string][]ScoringRow      `json:"boards"`
+	States map[string]ScoringBoardState `json:"board_states"`
+	Symbol string                       `json:"symbol"`
+	Name   string                       `json:"name"`
+	// PolicyVersion is the scoring policy that stored the run. The v1 read
+	// API does not project required_buy_factors, so entry-board required
+	// sets are mirrored locally per known policy version instead.
+	PolicyVersion   string            `json:"policy_version"`
+	LevelPlan       *ScoringLevelPlan `json:"level_plan"`
+	LevelPlanReason string            `json:"level_plan_reason"`
 }
 
 // ScoringLevelPlan is the read-only plan recorded with a symbol detail.

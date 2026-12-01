@@ -43,11 +43,13 @@ func New(source Source) (http.Handler, error) {
 func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "age": age,
-		"score": score, "percent": percent, "unknown": unknown, "rowReason": rowReason,
+		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
+		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
 		"shortID": shortID, "coverage": coverage, "factorGroups": factorGroups,
 		"stateLabel": stateLabel, "sessionHeading": sessionHeading, "scoreTone": scoreTone,
 		"planReason": planReason, "present": present, "chartURL": chartURL,
 		"historicalPlanState": historicalPlanState, "planExpiry": planExpiry, "planRationale": planRationale,
+		"observationText": observationText, "observationTitle": observationTitle,
 		"candidateView": func(row candidate, board string) candidateView { return candidateView{row, board} },
 		"nextLimit":     func(limit int) int { return limit + pageSize },
 	}).ParseFS(files, "*.html")
@@ -143,6 +145,9 @@ type link struct {
 type candidate struct {
 	autotrader.ScoringRow
 	URL string
+	// Required is the run's authoritative required-factor set for entry
+	// boards, nil elsewhere. It backs the used-factor count.
+	Required []string
 }
 
 type candidateView struct {
@@ -297,7 +302,10 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 		visible = visible[:p.Limit]
 	}
 	for _, row := range visible {
-		entry := candidate{row, pinned.url("/symbol", row.Symbol)}
+		entry := candidate{ScoringRow: row, URL: pinned.url("/symbol", row.Symbol)}
+		if entryBoard(p.Board) {
+			entry.Required = requiredFor(run.Market, run.PolicyVersion)
+		}
 		if excluded(row) {
 			p.Excluded = append(p.Excluded, entry)
 		} else {
@@ -356,13 +364,18 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				if name == "" {
 					name = row.Name
 				}
+				var required []string
+				if entryBoard(selected.Board) {
+					required = requiredFor(run.Market, run.PolicyVersion)
+				}
 				s.render(w, "symbol", struct {
 					selection
 					Run        *autotrader.ScoringRun
 					Row        autotrader.ScoringRow
+					Required   []string
 					Factors    []factorGroup
 					Name, Back string
-				}{selected, &run, row, factorGroups(row.Factors), name, selected.url("/", "")}, http.StatusOK)
+				}{selected, &run, row, required, factorGroups(row.Factors, required), name, selected.url("/", "")}, http.StatusOK)
 				return
 			}
 		}
