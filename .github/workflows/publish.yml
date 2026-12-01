@@ -35,12 +35,18 @@ jobs:
       - name: Build and push the immutable image
         env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/factortrail:sha-${{ github.sha }}
-        run: docker buildx build --push --platform linux/amd64,linux/arm64 --build-arg REVISION="${GITHUB_SHA}" --tag "$IMAGE" .
-      - name: Surface the pushed digest
-        env:
-          IMAGE: ghcr.io/${{ github.repository_owner }}/factortrail:sha-${{ github.sha }}
         run: |
-          set -eu
-          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
-          test -n "$digest"
-          printf '%s\n' '### GHCR image' "- image: \`$IMAGE\`" "- digest: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --build-arg REVISION="${GITHUB_SHA}" --tag "$IMAGE" \
+            --metadata-file "${RUNNER_TEMP}/image-metadata.json" .
+          digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "${RUNNER_TEMP}/image-metadata.json")"
+          printf '%s\n' "$digest" > "${RUNNER_TEMP}/digest.txt"
+          printf '%s\n' '### GHCR image' "- image: $IMAGE" "- digest: $digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the digest pushed by this attempt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: published-digest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/digest.txt
+          if-no-files-found: error
+          retention-days: 90

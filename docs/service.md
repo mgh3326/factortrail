@@ -396,9 +396,51 @@ the event JSON and the log output.
   carries the `org.opencontainers.image.revision` label.
 - Review and approval: `.mergewake/policy.yaml` marks the auth, MCP profile
   and tool surface, upstream, entrypoint, config, deploy, image, workflow,
-  policy and dependency paths as blocking, and requires deploy approval for
-  auth, profile and tool surface, configuration and deploy paths.
-- Deployment is not part of this repository yet.
+  policy and dependency paths as blocking. Deploy approval covers auth,
+  configuration, the service entrypoint, deployment files, the Dockerfile,
+  and the publish and promotion workflows.
+- Promotion: successful main push CI and successful main image publication
+  each trigger `promote-deploy.yml`. Once both have succeeded for the same full
+  SHA, the workflow reads the digest recorded by the successful publish
+  attempt and verifies the OCI revision on the Linux amd64 and arm64 images.
+  It compares the current `deploy` revision with the candidate using the
+  deployed commit's approval policy.
+- A hold leaves `deploy` in place. The Actions summary identifies the candidate
+  SHA, both manifest digests and the reason for the hold. For bootstrap and
+  later holds, record the decision and dispatch **Promote deploy tag** from
+  `main` with those values and its `approval_ref`. An operator reviews the
+  exact digest pair in the `factortrail-deploy-approval` GitHub environment.
+  Promotion rechecks CI, image identity, main ancestry and the digest pair.
+  If `deploy` has moved in the meantime, review the new range before dispatching
+  again.
+
+### One-time GitHub setup
+
+A repository administrator sets the repository variable
+`FACTORTRAIL_PROMOTION_CODE_SHA` to the full SHA of the operator-approved
+main commit containing `deploy/promote_deploy.py`. Update the pin only when
+approving a replacement helper. The candidate checkout supplies Git history
+for range checks.
+
+Configure the `factortrail-deploy-approval` environment for `main` with operator
+reviewers, prevention of self-review and administrator bypass disabled. Then
+set its environment secret `FACTORTRAIL_DEPLOY_APPROVAL_ENABLED` to `true`.
+Without that secret, the manual approval job fails even if GitHub created an
+environment with no protection rules. After setup, dispatch the first
+published release with `deployed_digest=none` if the tag is still absent.
+
+### Shiftgate container contract
+
+| Setting | Contract |
+| --- | --- |
+| Image | `ghcr.io/mgh3326/factortrail:deploy` (Linux amd64 and arm64) |
+| Command | Image default, `factortrail serve`, as a non-root user |
+| Container port | TCP 8820. Set `FACTORTRAIL_ADDR=0.0.0.0:8820` for a probe outside the container. The service default binds to loopback. |
+| Required environment | `FACTORTRAIL_PROFILE=retro` and all three `FACTORTRAIL_ACCESS_*` settings from [Configuration](#configuration). Set `FACTORTRAIL_PUBLIC_HOST` when the proxy forwards a public Host. |
+| Upstream | Set both `FACTORTRAIL_RETRO_BASE_URL` and `FACTORTRAIL_RETRO_TOKEN_FILE` to serve live data. Mount the token read-only with permissions that let the container user read it. |
+| Health probe | HTTP `GET /healthz` on port 8820 returns an empty `200` without credentials or upstream calls. |
+
+The host follows the tag with `shiftgate follow factortrail --tag deploy`.
 
 ## Provenance
 

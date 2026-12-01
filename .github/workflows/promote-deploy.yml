@@ -1,0 +1,88 @@
+name: Promote deploy tag
+
+on:
+  workflow_run:
+    workflows: [Publish image, CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      promote_sha:
+        description: Full SHA of the published main commit
+        required: true
+        type: string
+      approval_ref:
+        description: Decision reference approving the held range
+        required: true
+        type: string
+      deployed_digest:
+        description: Current deploy manifest digest, or none for bootstrap
+        required: true
+        type: string
+      candidate_digest:
+        description: Candidate digest from the successful publish attempt
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  approve:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    name: Approve ${{ inputs.deployed_digest }} to ${{ inputs.candidate_digest }}
+    runs-on: ubuntu-24.04
+    environment: factortrail-deploy-approval
+    steps:
+      - name: Require the configured approval environment
+        env:
+          APPROVAL_ENABLED: ${{ secrets.FACTORTRAIL_DEPLOY_APPROVAL_ENABLED }}
+        run: test "$APPROVAL_ENABLED" = true
+
+  promote:
+    needs: [approve]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && needs.approve.result == 'success') ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: factortrail-deploy-tag
+      queue: max
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - name: Check out main history for ancestry and range comparisons
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load the operator-approved promotion helper
+        env:
+          TOOL_SHA: ${{ vars.FACTORTRAIL_PROMOTION_CODE_SHA }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TOOL_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$TOOL_SHA" HEAD; then
+            echo "::error::Set FACTORTRAIL_PROMOTION_CODE_SHA to an operator-approved main commit"
+            exit 1
+          fi
+          git show "$TOOL_SHA:deploy/promote_deploy.py" > "${RUNNER_TEMP}/promote_deploy.py"
+      - name: Install the policy parser
+        run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+      - name: Check CI and promote the recorded digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROMOTE_SHA: ${{ github.event.workflow_run.head_sha || inputs.promote_sha }}
+          APPROVAL_REF: ${{ inputs.approval_ref }}
+          APPROVED_DEPLOYED_DIGEST: ${{ inputs.deployed_digest }}
+          APPROVED_CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
+        run: /usr/bin/python3 "${RUNNER_TEMP}/promote_deploy.py"
