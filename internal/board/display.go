@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -102,6 +103,89 @@ func rowReason(row autotrader.ScoringRow) string {
 		return row.ScoreReason
 	}
 	return row.ReduceReason
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func coverage(row autotrader.ScoringRow) string {
+	if len(row.Factors) == 0 {
+		return "미확인"
+	}
+	used := 0
+	for _, factor := range row.Factors {
+		if factor.Usage == "used" {
+			used++
+		}
+	}
+	return fmt.Sprintf("%d/%d", used, len(row.Factors))
+}
+
+type factorView struct {
+	Name string
+	autotrader.ScoringFactor
+	Contribution string
+}
+
+type factorGroup struct {
+	Title   string
+	Factors []factorView
+}
+
+func factorGroups(factors map[string]autotrader.ScoringFactor) []factorGroup {
+	groups := []factorGroup{
+		{Title: "긍정 기여 · 사용 요인"},
+		{Title: "부정 기여 · 사용 요인"},
+		{Title: "기여도 미확인 · 사용 요인"},
+		{Title: "오래된 값 있음"},
+		{Title: "데이터 누락"},
+		{Title: "사용 상태 미확인"},
+	}
+	keys := make([]string, 0, len(factors))
+	for name := range factors {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	for _, name := range keys {
+		factor := factors[name]
+		view := factorView{Name: name, ScoringFactor: factor}
+		switch factor.Usage {
+		case "used":
+			if score, ok := new(big.Rat).SetString(factor.Percentile); ok {
+				switch score.Sign() {
+				case 1:
+					view.Contribution = "긍정"
+					groups[0].Factors = append(groups[0].Factors, view)
+				case -1:
+					view.Contribution = "부정"
+					groups[1].Factors = append(groups[1].Factors, view)
+				default:
+					view.Contribution = "중립"
+					groups[2].Factors = append(groups[2].Factors, view)
+				}
+			} else {
+				view.Contribution = "미확인"
+				groups[2].Factors = append(groups[2].Factors, view)
+			}
+		case "present_but_stale":
+			groups[3].Factors = append(groups[3].Factors, view)
+		case "missing":
+			groups[4].Factors = append(groups[4].Factors, view)
+		default:
+			groups[5].Factors = append(groups[5].Factors, view)
+		}
+	}
+	var populated []factorGroup
+	for _, group := range groups {
+		if len(group.Factors) != 0 {
+			populated = append(populated, group)
+		}
+	}
+	return populated
 }
 
 func scaled(value string, places int, suffix string) string {

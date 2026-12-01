@@ -13,11 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
 const pageSize = 20
+const maxFilterLength = 256
 
 //go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js
 var files embed.FS
@@ -42,6 +44,7 @@ func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Hand
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "age": age,
 		"score": score, "percent": percent, "unknown": unknown, "rowReason": rowReason,
+		"shortID": shortID, "coverage": coverage, "factorGroups": factorGroups,
 		"candidateView": func(row candidate, board string) candidateView { return candidateView{row, board} },
 		"nextLimit":     func(limit int) int { return limit + pageSize },
 	}).ParseFS(files, "*.html")
@@ -101,7 +104,15 @@ func parseSelection(q url.Values) (selection, bool) {
 		s.Limit = limit
 	}
 	return s, autotrader.ValidMarket(s.Market) && (s.RunID == "" || autotrader.ValidRunID(s.RunID)) &&
-		boardLabels[s.Board] != "" && len(s.Filter) <= 256
+		boardLabels[s.Board] != "" && filterLength(s.Filter) <= maxFilterLength
+}
+
+func filterLength(value string) int {
+	length := 0
+	for _, r := range value {
+		length += utf16.RuneLen(r)
+	}
+	return length
 }
 
 func (s selection) url(path string, symbol string) string {
@@ -167,7 +178,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 		}
 		page.Runs, err = s.source.Runs(r.Context(), selected.Market)
 		if err != nil {
-			s.upstreamError(w, err, "점수 회차를 불러올 수 없습니다.")
+			s.upstreamError(w, r, err, "점수 회차를 불러올 수 없습니다.")
 			return
 		}
 		if id == "" && len(page.Runs) != 0 {
@@ -180,7 +191,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.source.Run(r.Context(), selected.Market, id)
 	if err != nil {
-		s.upstreamError(w, err, "점수 회차를 불러올 수 없습니다.")
+		s.upstreamError(w, r, err, "점수 회차를 불러올 수 없습니다.")
 		return
 	}
 	page.Run = &run
@@ -224,6 +235,9 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 	}
 	state := run.States[p.Board]
 	p.State, p.Reason = state.State, label(state.Reason)
+	if p.Reason == "" && (p.State == "held" || p.State == "unavailable") {
+		p.Reason = "사유 미확인"
+	}
 	rows := run.Boards[p.Board]
 	p.HasRows = len(rows) > 0 && state.State != "unavailable"
 	if !p.HasRows {
@@ -282,7 +296,7 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
 	if err != nil {
-		s.upstreamError(w, err, "종목 상세를 불러올 수 없습니다.")
+		s.upstreamError(w, r, err, "종목 상세를 불러올 수 없습니다.")
 		return
 	}
 	if applies(run, selected.Board) {
@@ -296,8 +310,9 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 					selection
 					Run        *autotrader.ScoringRun
 					Row        autotrader.ScoringRow
+					Factors    []factorGroup
 					Name, Back string
-				}{selected, &run, row, name, selected.url("/", "")}, http.StatusOK)
+				}{selected, &run, row, factorGroups(row.Factors), name, selected.url("/", "")}, http.StatusOK)
 				return
 			}
 		}
@@ -305,7 +320,7 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-func (s server) upstreamError(w http.ResponseWriter, err error, message string) {
+func (s server) upstreamError(w http.ResponseWriter, r *http.Request, err error, message string) {
 	status := http.StatusBadGateway
 	var call *autotrader.CallError
 	if errors.As(err, &call) {
@@ -315,6 +330,10 @@ func (s server) upstreamError(w http.ResponseWriter, err error, message string) 
 		case call.Code == autotrader.ErrorCodeTimeout:
 			status, message = http.StatusGatewayTimeout, "점수 데이터 응답 시간이 초과되었습니다."
 		}
+	}
+	if r.Header.Get("HX-Request") == "true" {
+		s.render(w, "rows-error", message, status)
+		return
 	}
 	s.render(w, "error", message, status)
 }

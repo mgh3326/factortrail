@@ -110,7 +110,7 @@ func TestBoardPageAndFragments(t *testing.T) {
 	h := handlerFor(t, f)
 	body := request(t, h, "GET", "/", false, 200)
 	requireText(t, body, "저장된 최신 회차", "후보 컷오프", "국내 · 정규장", "가격 기준 2026-11-30 14:09 KST",
-		"2026-11-30 14:10 KST", " 전", "75.4점", "70%", "SYN20", "더 보기", "미국", "업비트", "바이낸스",
+		"2026-11-30 14:10 KST", "회차 11111111", "저장 점수(회차 기준)", "실시간 시세는 표시하지 않습니다", " 전", "75.4점", "70%", "SYN20", "더 보기", "미국", "업비트", "바이낸스",
 		`hx-target="#board-rows"`, `src="/assets/htmx.min.js"`)
 	rejectText(t, body, "SYN21", "현금 확보", "선물 숏 후보")
 	if strings.Count(body, `class="candidate"`) != 20 {
@@ -130,9 +130,31 @@ func TestBoardPageAndFragments(t *testing.T) {
 	}
 	body = request(t, h, "GET", base+"&q=absent", true, 200)
 	requireText(t, body, "검색 결과 없음")
+	body = request(t, h, "GET", base+"&q=SYN&limit=20", true, 200)
+	requireText(t, body, `name="q" value="SYN"`, `name="limit" value="40"`)
 	body = request(t, h, "GET", base+"&limit=40", false, 200)
 	requireText(t, body, "<html", "SYN25", " selected")
 	rejectText(t, body, `id="run-notice"`, "/assets/run-notice.js", "새 회차")
+}
+
+func TestFilterLengthMatchesBrowserUTF16Units(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		valid bool
+	}{
+		{"256 Korean characters", strings.Repeat("한", 256), true},
+		{"257 Korean characters", strings.Repeat("한", 257), false},
+		{"128 emoji", strings.Repeat("😀", 128), true},
+		{"129 emoji", strings.Repeat("😀", 129), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, valid := parseSelection(url.Values{"q": {tc.value}})
+			if valid != tc.valid {
+				t.Fatalf("filter validity = %v, want %v (UTF-16 length %d)", valid, tc.valid, filterLength(tc.value))
+			}
+		})
+	}
 }
 
 func TestBoardStates(t *testing.T) {
@@ -148,6 +170,7 @@ func TestBoardStates(t *testing.T) {
 		{"historical", "buy", "", "", "후보 데이터 없음"},
 		{"all excluded", "buy", "empty", "no_ranked_candidates", "순위가 매겨진 후보 없음"},
 		{"held", "sell", "held", "holdings_snapshot_stale", "오래된 보유 스냅숏"},
+		{"unavailable reason", "sell", "unavailable", "holdings_snapshot_unavailable", "보유 스냅숏 미수신"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := testRun("binance")
@@ -190,16 +213,25 @@ func TestSymbolPage(t *testing.T) {
 			"momentum": {Usage: "used", Percentile: "1/3", Observation: &at.ScoringObservation{
 				Value: "0.1", Source: "<synthetic>", EventAt: run.CutoffAt, FirstObservedAt: run.StoredAt,
 			}},
-			"flow": {Usage: "present_but_stale", Reason: "stale"},
-			"news": {Usage: "missing", Reason: "missing_data"},
-			"rsi":  {UsageReason: "not_recorded"},
+			"flow":     {Usage: "present_but_stale", Reason: "stale"},
+			"news":     {Usage: "missing", Reason: "missing_data"},
+			"rsi":      {UsageReason: "not_recorded"},
+			"turnover": {Usage: "used", Percentile: "-1/4"},
 		},
 	}}
 	h := handlerFor(t, &fixture{run: run})
 	target := "/symbol?market=us&run=" + runID + "&symbol=SYN.X"
 	body := request(t, h, "GET", target, false, 200)
 	requireText(t, body, "&lt;b&gt;가상기업&lt;/b&gt;", "SYN.X", "75.4점", "미확인", "시장 위험", "사용됨", "오래된 값 있음",
-		"오래된 데이터", "데이터 누락", "기록 없음", "백분위", "1/3", "&lt;synthetic&gt;", "최초 수신", "‹ 점수표")
+		"오래된 데이터", "데이터 누락", "기록 없음", "백분위", "1/3", "입력 충족도 2/5", "긍정 기여 · 사용 요인",
+		"부정 기여 · 사용 요인", "오래된 값 있음", "데이터 누락", "사용 상태 미확인", "오래된 데이터", "데이터 누락", "기록 없음", "저장 백분위", "1/3", "-1/4", "기여 방향 긍정", "기여 방향 부정", "&lt;synthetic&gt;", "최초 수신", "‹ 점수표")
+	positive := strings.Index(body, "긍정 기여 · 사용 요인")
+	negative := strings.Index(body, "부정 기여 · 사용 요인")
+	stale := strings.Index(body, "오래된 값 있음")
+	missing := strings.Index(body, "데이터 누락")
+	if !(positive >= 0 && positive < negative && negative < stale && stale < missing) {
+		t.Fatalf("factor groups are not ordered used positive, used negative, stale, missing: %d %d %d %d", positive, negative, stale, missing)
+	}
 	rejectText(t, body, "<b>가상기업</b>", "<synthetic>", `id="run-notice"`, "/assets/run-notice.js")
 	request(t, h, "GET", target+"&board=sell", false, 404)
 	run.Boards["buy"][0].Factors = nil
@@ -225,4 +257,23 @@ func TestEmptyAndUnavailablePages(t *testing.T) {
 	f.err = &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}
 	body = request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=SYN", false, 502)
 	requireText(t, body, "종목 상세를 불러올 수 없습니다")
+
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		text   string
+	}{
+		{"not found", &at.CallError{Status: http.StatusNotFound}, http.StatusNotFound, "저장된 데이터를 찾을 수 없습니다"},
+		{"unavailable", &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}, http.StatusBadGateway, "점수 회차를 불러올 수 없습니다"},
+		{"timeout", &at.CallError{Code: at.ErrorCodeTimeout}, http.StatusGatewayTimeout, "응답 시간이 초과되었습니다"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fixture{run: testRun("kr"), err: tc.err}
+			h := handlerFor(t, f)
+			body := request(t, h, "GET", "/?market=kr&run="+runID+"&q=SYN", true, tc.status)
+			requireText(t, body, `id="board-rows"`, tc.text)
+			rejectText(t, body, "<html", "<head>")
+		})
+	}
 }
