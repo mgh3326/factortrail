@@ -43,6 +43,10 @@ func (blockingRunStream) XReadBlock(ctx context.Context, _ string, _ string, _ i
 	return nil, ctx.Err()
 }
 
+func (blockingRunStream) XRevRange(ctx context.Context, _ string, _ string, _ string, _ int) ([]any, error) {
+	return nil, nil
+}
+
 // Exercise the Access boundary with a signed assertion, real routes, and the
 // real scoring provider backed by a synthetic HTTP response.
 func TestBoardRoutesThroughAuth(t *testing.T) {

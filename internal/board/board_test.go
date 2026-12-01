@@ -789,8 +789,8 @@ func TestBoardPrevRunDeltas(t *testing.T) {
 
 	fragment := request(t, handler, "GET", "/?market=kr&board=buy&run="+curID+"&prev_run="+runID, true, 200)
 	requireText(t, fragment, "▲1", "▼1", "유지", "신규")
-	if got := strings.Count(fragment, "rank-delta"); got != 5 {
-		t.Fatalf("delta spans = %d, want 5 (GGG left the ranking)", got)
+	if got := strings.Count(fragment, "rank-delta"); got != 4 {
+		t.Fatalf("delta spans = %d, want 4 (DDD and GGG carry none)", got)
 	}
 	plain := request(t, handler, "GET", "/?market=kr&board=buy&run="+curID, true, 200)
 	rejectText(t, plain, "rank-delta")

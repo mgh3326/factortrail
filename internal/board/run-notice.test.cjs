@@ -6,11 +6,16 @@ const {runInNewContext} = require("node:vm");
 
 const script = readFileSync(join(__dirname, "assets/run-notice.js"), "utf8");
 
+const SWAP_IDS = ["board-rows", "session-heading", "run-headline", "run-picker", "board-tabs", "board-tools"];
+
+function makeNode() {
+  return {replaced: null, replaceWith(next) { this.replaced = next; }};
+}
+
 function browser(options = {}) {
-  const {market = "kr", displayed = "oldid", rows = true} = options;
+  const {market = "kr", displayed = "oldid", rows = true, fragmentLatest = "oldid"} = options;
   const streams = [];
   const timeouts = new Map();
-  const listeners = {};
   const link = {href: ""};
   const banner = {hidden: true, querySelector: (selector) => (selector === "a" ? link : null)};
   const liveUpdate = {hidden: true};
@@ -18,9 +23,8 @@ function browser(options = {}) {
   const disconnected = {hidden: true};
   const offline = {hidden: true};
   const notice = {dataset: {market, displayedRun: displayed}};
-  const boardRows = rows
-    ? {replaced: null, replaceWith(node) { boardRows.replaced = node; }}
-    : null;
+  const currentNodes = {};
+  for (const id of SWAP_IDS) currentNodes[id] = rows ? makeNode() : null;
   const nodes = {
     "run-notice": notice,
     "new-run": banner,
@@ -28,11 +32,13 @@ function browser(options = {}) {
     "live-text": liveText,
     "run-disconnected": disconnected,
     "run-offline": offline,
-    "board-rows": boardRows,
+    ...currentNodes,
   };
+  const freshNodes = {};
+  for (const id of SWAP_IDS) freshNodes[id] = makeNode();
   let fetched = [];
   let fetchOK = true;
-  let parsedRows = {id: "board-rows"};
+  let fetchGate = null;
   class EventSource {
     static CLOSED = 2;
     constructor(url) {
@@ -64,28 +70,36 @@ function browser(options = {}) {
       clearTimeout(fn) {
         timeouts.delete(fn);
       },
-      addEventListener(type, handler) {
-        listeners[type] = handler;
-      },
+      addEventListener() {},
       __runNoticeTest: (captured) => {
         hooks = captured;
       },
     },
-    async fetch(url, init) {
-      fetched.push({url, init});
-      if (!fetchOK) return {ok: false, async text() { return ""; }};
-      return {ok: true, async text() { return "<section></section>"; }};
+    fetch(url, init) {
+      const call = {url, init};
+      fetched.push(call);
+      const respond = () => {
+        if (url.startsWith("/run-notice?")) {
+          return {ok: fetchOK, async text() { return "fragment"; }};
+        }
+        if (!fetchOK) return {ok: false, async text() { return ""; }};
+        return {ok: true, async text() { return "<html></html>"; }};
+      };
+      if (fetchGate) return fetchGate.then(respond);
+      return Promise.resolve(respond());
     },
     DOMParser: class {
-      parseFromString() {
-        return {getElementById: (id) => (id === "board-rows" ? parsedRows : null)};
+      parseFromString(text) {
+        if (text === "fragment") {
+          return {querySelector: () => ({dataset: {latestRun: fragmentLatest}})};
+        }
+        return {getElementById: (id) => freshNodes[id] || null};
       }
     },
   });
   return {
     streams,
     timeouts,
-    listeners,
     banner,
     link,
     liveUpdate,
@@ -93,20 +107,27 @@ function browser(options = {}) {
     disconnected,
     offline,
     notice,
-    boardRows,
+    currentNodes,
+    freshNodes,
     hooks: () => hooks,
     fetched: () => fetched,
+    gateFetch() {
+      let release;
+      fetchGate = new Promise((resolve) => { release = resolve; });
+      return () => { fetchGate = null; release(); };
+    },
     failFetch() {
       fetchOK = false;
     },
     dropParsedRows() {
-      parsedRows = null;
+      freshNodes["board-rows"] = null;
     },
     EventSource,
   };
 }
 
 const settle = () => new Promise(setImmediate);
+const flush = async () => { for (let i = 0; i < 5; i += 1) await settle(); };
 
 const runPayload = (overrides = {}) =>
   JSON.stringify({
@@ -117,21 +138,41 @@ const runPayload = (overrides = {}) =>
     ...overrides,
   });
 
-test("a run event refetches with prev_run and shows the update line", async () => {
+test("a run event swaps rows, heading, picker and tabs, then shows the update line", async () => {
   const b = browser();
   b.streams[0].onRun({data: runPayload()});
-  await settle();
+  await flush();
   assert.equal(b.fetched().length, 1);
   const {url, init} = b.fetched()[0];
   assert.match(url, /market=kr/);
   assert.match(url, /run=newid/);
   assert.match(url, /prev_run=oldid/);
-  assert.equal(init.headers["HX-Request"], "true");
-  assert.equal(b.boardRows.replaced?.id, "board-rows");
+  assert.equal(init.headers, undefined);
+  assert.equal(b.currentNodes["board-rows"].replaced, b.freshNodes["board-rows"]);
+  assert.equal(b.currentNodes["session-heading"].replaced, b.freshNodes["session-heading"]);
+  assert.equal(b.currentNodes["run-headline"].replaced, b.freshNodes["run-headline"]);
+  assert.equal(b.currentNodes["run-picker"].replaced, b.freshNodes["run-picker"]);
   assert.equal(b.notice.dataset.displayedRun, "newid");
   assert.equal(b.liveText.textContent, "변경 2026-12-01 09:00 KST");
   assert.equal(b.liveUpdate.hidden, false);
   assert.equal(b.banner.hidden, true);
+});
+
+test("a run event arriving mid-refresh is applied after the first finishes", async () => {
+  const b = browser();
+  const release = b.gateFetch();
+  b.streams[0].onRun({data: runPayload({run_id: "aaa"})});
+  await flush();
+  assert.equal(b.fetched().length, 1);
+  b.streams[0].onRun({data: runPayload({run_id: "bbb"})});
+  await flush();
+  assert.equal(b.fetched().length, 1);
+  release();
+  await flush();
+  assert.equal(b.fetched().length, 2);
+  assert.match(b.fetched()[1].url, /run=bbb/);
+  assert.match(b.fetched()[1].url, /prev_run=aaa/);
+  assert.equal(b.notice.dataset.displayedRun, "bbb");
 });
 
 test("run events for other markets and repeated ids are ignored", async () => {
@@ -139,7 +180,7 @@ test("run events for other markets and repeated ids are ignored", async () => {
   b.streams[0].onRun({data: runPayload({market: "us"})});
   b.streams[0].onRun({data: runPayload({run_id: "oldid"})});
   b.streams[0].onRun({data: "not json"});
-  await settle();
+  await flush();
   assert.equal(b.fetched().length, 0);
   assert.equal(b.liveUpdate.hidden, true);
 });
@@ -148,10 +189,27 @@ test("a failed refresh falls back to the banner link", async () => {
   const b = browser();
   b.failFetch();
   b.streams[0].onRun({data: runPayload()});
-  await settle();
+  await flush();
   assert.equal(b.banner.hidden, false);
   assert.match(b.link.href, /run=newid/);
   assert.equal(b.liveUpdate.hidden, true);
+});
+
+test("opening the stream banners a run stored while it was down", async () => {
+  const b = browser({fragmentLatest: "newid"});
+  b.streams[0].onopen();
+  await flush();
+  assert.equal(b.banner.hidden, false);
+  assert.match(b.link.href, /run=newid/);
+  assert.equal(b.fetched().length, 1);
+  assert.match(b.fetched()[0].url, /^\/run-notice\?/);
+});
+
+test("opening the stream stays quiet when nothing new was stored", async () => {
+  const b = browser({fragmentLatest: "oldid"});
+  b.streams[0].onopen();
+  await flush();
+  assert.equal(b.banner.hidden, true);
 });
 
 test("repeated errors show the offline note and reconnect with backoff", () => {

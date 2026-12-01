@@ -25,8 +25,11 @@ type RunEvent struct {
 }
 
 // RunStreamSource tails one board Redis stream. boarddata.Redis implements it.
+// XRevRange pins the tail cursor once at startup so entries published during
+// a BLOCK gap or an error backoff are read by the next XREAD instead of lost.
 type RunStreamSource interface {
 	XReadBlock(ctx context.Context, stream, after string, count int, block time.Duration) ([]any, error)
+	XRevRange(ctx context.Context, stream, start, end string, count int) ([]any, error)
 }
 
 // parseRunEntries reads one XREAD reply for a single run stream. A nil reply
@@ -97,6 +100,23 @@ func streamText(value any) (string, bool) {
 	return "", false
 }
 
+// rangeLastID reads the newest entry id from an XRANGE/XREVRANGE reply. The id
+// is present even when the entry's fields do not parse, which is exactly what
+// a startup cursor pin needs.
+func rangeLastID(reply []any) string {
+	var last string
+	for _, item := range reply {
+		entry, ok := item.([]any)
+		if !ok || len(entry) != 2 {
+			continue
+		}
+		if id, ok := streamText(entry[0]); ok {
+			last = id
+		}
+	}
+	return last
+}
+
 // triggerLabel renders a stored-run trigger kind in Korean. Unknown kinds pass
 // through so a future follower trigger stays visible instead of blank.
 func triggerLabel(kind string) string {
@@ -111,14 +131,16 @@ func triggerLabel(kind string) string {
 }
 
 // rankDelta reports a symbol's rank movement between the previously shown run
-// and the current one. A nil prev means the symbol was absent or unranked in
-// the previous run; a nil cur means it left the ranking and carries no span.
+// and the current one. A nil cur means the row left the ranking (or was never
+// ranked) and carries no span. A nil prev with a ranked cur means the symbol
+// entered the ranking: it reads 신규 whether the symbol is new or was
+// previously unranked, because prevRanks stores both cases as a nil lookup.
 func rankDelta(prev, cur *int) string {
-	if prev == nil {
-		return "신규"
-	}
 	if cur == nil {
 		return ""
+	}
+	if prev == nil {
+		return "신규"
 	}
 	switch {
 	case *cur < *prev:
@@ -192,6 +214,17 @@ func (f *runFeed) tail(ctx context.Context, market string, stream *runMarketStre
 	after := "$"
 	backoff := f.initialBackoff
 	for ctx.Err() == nil {
+		// Pin "$" to a concrete id once: every later XREAD passes the pinned
+		// id, so entries published during a BLOCK gap or an error backoff are
+		// returned by the next call instead of skipped. A failed pin retries
+		// on the next round; a pinned cursor survives errors.
+		if after == "$" {
+			if reply, err := f.source.XRevRange(ctx, market, "+", "-", 1); err == nil {
+				if id := rangeLastID(reply); id != "" {
+					after = id
+				}
+			}
+		}
 		reply, err := f.source.XReadBlock(ctx, market, after, 100, f.block)
 		if ctx.Err() != nil {
 			return

@@ -40,39 +40,57 @@
     const get = (type) => ((parts.find((part) => part.type === type) || {}).value || "");
     return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")} KST`;
   }
+  // The newest run event seen while a refresh is in flight. applyRun picks it
+  // up in `finally`, so a burst of stored runs ends on the newest one.
+  let pending = null;
+
+  function showBanner(runId) {
+    if (bannerLink) {
+      bannerLink.href = "/?market=" + encodeURIComponent(market) +
+        "&run=" + encodeURIComponent(runId);
+    }
+    if (banner) banner.hidden = false;
+  }
+
+  // swapTargets refreshes every run-pinned fragment on the page: rows, the
+  // session heading and headline, the run picker, the board tabs, and the
+  // board tools form (whose hidden run input names the displayed run).
+  function swapTargets(doc) {
+    let swapped = false;
+    for (const id of ["board-rows", "session-heading", "run-headline", "run-picker", "board-tabs", "board-tools"]) {
+      const next = doc.getElementById(id);
+      if (!next) continue;
+      const current = document.getElementById(id);
+      if (!current) continue;
+      current.replaceWith(next);
+      swapped = true;
+    }
+    return swapped;
+  }
+
   async function applyRun(event) {
     const runId = (event.run_id || "").toLowerCase();
     if (!runId || runId === displayed || updating) return;
-    const current = document.getElementById("board-rows");
-    if (!current) {
-      if (bannerLink) {
-        bannerLink.href = "/?market=" + encodeURIComponent(market) +
-          "&run=" + encodeURIComponent(event.run_id);
-      }
-      if (banner) banner.hidden = false;
-      return;
-    }
     updating = true;
     try {
+      const pageParams = new URL(window.location.href).searchParams;
       const params = new URLSearchParams({
         market,
-        board: new URL(window.location.href).searchParams.get("board") || "buy",
+        board: pageParams.get("board") || "buy",
         run: event.run_id,
       });
-      const filter = new URL(window.location.href).searchParams.get("q");
+      const filter = pageParams.get("q");
       if (filter) params.set("q", filter);
+      const limit = pageParams.get("limit");
+      if (limit) params.set("limit", limit);
       if (displayed) params.set("prev_run", displayed);
-      const response = await fetch("/?" + params, {
-        headers: {"HX-Request": "true"},
-        redirect: "error",
-      });
+      // A full-page render (no HX-Request) carries the heading, headline,
+      // picker and tabs for the new run alongside its rows.
+      const response = await fetch("/?" + params, {redirect: "error"});
       if (!response.ok) throw new Error("run refresh unavailable");
-      const html = new DOMParser().parseFromString(await response.text(), "text/html");
-      const rows = html.getElementById
-        ? html.getElementById("board-rows")
-        : html.querySelector("#board-rows");
-      if (!rows) throw new Error("run refresh missing");
-      current.replaceWith(rows);
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      if (!doc.getElementById("board-rows")) throw new Error("run refresh missing");
+      swapTargets(doc);
       displayed = runId;
       notice.dataset.displayedRun = event.run_id;
       if (liveText) {
@@ -81,14 +99,44 @@
       if (liveUpdate) liveUpdate.hidden = false;
       if (banner) banner.hidden = true;
     } catch {
-      // The rows stay on the displayed run; the banner links to the new one.
-      if (bannerLink) {
-        bannerLink.href = "/?market=" + encodeURIComponent(market) +
-          "&run=" + encodeURIComponent(event.run_id);
-      }
-      if (banner) banner.hidden = false;
+      // The page stays on the displayed run; the banner links to the new one.
+      showBanner(event.run_id);
     } finally {
       updating = false;
+      if (pending) {
+        const next = pending;
+        pending = null;
+        if ((next.run_id || "").toLowerCase() !== displayed) void applyRun(next);
+      }
+    }
+  }
+
+  function queueRun(data) {
+    if (!data || data.market !== market) return;
+    const runId = (data.run_id || "").toLowerCase();
+    if (!runId || runId === displayed) return;
+    if (updating) {
+      pending = data;
+      return;
+    }
+    void applyRun(data);
+  }
+
+  // catchUp recovers runs stored while the stream was down: on every open it
+  // compares the latest stored run with the displayed one and banners the
+  // newer id. The fragment carries no trigger or cutoff, so a missed run is
+  // offered as a link rather than silently applied.
+  async function catchUp() {
+    try {
+      const response = await fetch("/run-notice?" + new URLSearchParams({market}), {redirect: "error"});
+      if (!response.ok) return;
+      const html = new DOMParser().parseFromString(await response.text(), "text/html");
+      const node = html.querySelector("[data-latest-run]");
+      const latest = node && node.dataset ? node.dataset.latestRun || "" : "";
+      if (!latest || latest.toLowerCase() === displayed) return;
+      showBanner(latest);
+    } catch {
+      // The next open retries.
     }
   }
 
@@ -112,6 +160,7 @@
       retryDelay = initialRetry;
       if (disconnected) disconnected.hidden = true;
       if (offline) offline.hidden = true;
+      void catchUp();
     };
     current.onerror = () => {
       if (stream !== current) return;
@@ -132,8 +181,7 @@
       } catch {
         return;
       }
-      if (!data || data.market !== market) return;
-      void applyRun(data);
+      queueRun(data);
     });
   }
 

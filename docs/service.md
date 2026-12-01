@@ -247,10 +247,12 @@ The existing board views still use the HTTP scoring source.
 
 Each market with connected SSE clients gets one shared tail of the
 `scoring:runs:<market>` stream, read with `XREAD BLOCK` (up to 30 seconds a
-call) through the same stream prefix. The tail starts from `$` on boot, keeps
-the last id in memory, and stops when that market's last client disconnects.
-A failed round backs off from 1 to 30 seconds and retries; the database
-behind the board stays authoritative and the board never writes to Redis.
+call) through the same stream prefix. The tail pins `$` to the stream's last
+id once at startup via `XREVRANGE`, then keeps that concrete cursor in
+memory across `BLOCK` gaps and error backoffs, and stops when that market's
+last client disconnects. A failed round backs off from 1 to 30 seconds and
+retries; the database behind the board stays authoritative and the board
+never writes to Redis.
 The `run` event contains `market`, `run_id`, `cutoff_at`, and `trigger_kind`
 (`change` or `schedule`). The SSE ID is `run_id`. The stream flushes each
 event and sends a comment heartbeat every 20 seconds. The verified Access
@@ -260,14 +262,19 @@ again. Without a configured Redis stream source the board still serves, and
 
 The local `run-notice.js` uses native `EventSource`. On a `run` event for the
 visible market it refetches that run through the board route with `prev_run`
-set to the displayed run and swaps the rows fragment, then shows
-**갱신: \<변경·정기\> \<cutoff KST\>**. Each row carries its rank movement
-against the previous run (▲n / ▼n / 신규 / 유지) rendered by the server.
-Pinned pages and symbol details do not open a stream. The page shows a
-disconnected message during retries, a **실시간 갱신 꺼짐** note while the
-feed is disabled, and reconnects with backoff up to 60 seconds. A failed
-refresh falls back to the **새 회차** banner, which links to the new run.
-There is no polling: the fragment endpoint below only serves direct fetches.
+set to the displayed run and swaps the rows, the session heading and
+headline, the run picker, the board tabs, and the board tools, then shows
+**갱신: \<변경·정기\> \<cutoff KST\>**. Each ranked row carries its rank
+movement against the previous run (▲n / ▼n / 신규 / 유지) rendered by the
+server; unranked rows carry no span. An event that arrives mid-refresh is
+queued and applied next, so a burst ends on the newest run. Every stream open
+also compares the latest stored run with the displayed one and banners a
+newer id, recovering runs stored while the stream was down. Pinned pages and
+symbol details do not open a stream. The page shows a disconnected message
+during retries, a **실시간 갱신 꺼짐** note while the feed is disabled, and
+reconnects with backoff up to 60 seconds. A failed refresh falls back to the
+**새 회차** banner, which links to the new run. There is no polling: the
+fragment endpoint below only serves direct fetches.
 
 ### Verify through the Cloudflare tunnel after deploy
 
@@ -297,9 +304,9 @@ There is no polling: the fragment endpoint below only serves direct fetches.
 3. Open the displayed run by ID in a second tab and a symbol detail from that
    run in a third. Arrange for a new AT run to be stored and published to the
    `scoring:runs:<market>` stream. Confirm the first tab swaps to the new run
-   without a reload, shows **갱신: …**, and marks changed rows with rank
-   deltas. Confirm the pinned and symbol tabs still display their original
-   run.
+   without a reload — rows, heading, headline, picker and tabs — shows
+   **갱신: …**, and marks changed rows with rank deltas. Confirm the pinned and
+   symbol tabs still display their original run.
 4. Switch the first tab to **Offline** in DevTools and wait for the
    disconnected message. Restore **No throttling** and confirm the stream
    reconnects without a page reload.

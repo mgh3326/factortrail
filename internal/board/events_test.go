@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,6 +41,55 @@ func (f *fakeRunStream) XReadBlock(ctx context.Context, stream, after string, co
 	default:
 		<-ctx.Done()
 		return nil, ctx.Err()
+	}
+}
+
+func (f *fakeRunStream) XRevRange(ctx context.Context, stream, start, end string, count int) ([]any, error) {
+	return nil, nil
+}
+
+// pinCursorStream answers the startup cursor pin and records every XREAD
+// cursor, then blocks until the tail stops.
+type pinCursorStream struct {
+	revReply []any
+	mu       sync.Mutex
+	afters   []string
+}
+
+func (f *pinCursorStream) XRevRange(ctx context.Context, stream, start, end string, count int) ([]any, error) {
+	return f.revReply, nil
+}
+
+func (f *pinCursorStream) XReadBlock(ctx context.Context, stream, after string, count int, block time.Duration) ([]any, error) {
+	f.mu.Lock()
+	f.afters = append(f.afters, after)
+	f.mu.Unlock()
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestTailPinsCursorFromRevRange(t *testing.T) {
+	streams := &pinCursorStream{revReply: []any{
+		[]any{"1700000000005-0", []any{"run_id", runID}},
+	}}
+	feed := newRunFeed(streams, time.Second, time.Minute)
+	_, leave := feed.subscribe("kr")
+	defer leave()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		streams.mu.Lock()
+		got := append([]string(nil), streams.afters...)
+		streams.mu.Unlock()
+		if len(got) > 0 {
+			if got[0] != "1700000000005-0" {
+				t.Fatalf("first XREAD after = %q, want the pinned id", got[0])
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("tail did not issue its first XREAD")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -183,8 +233,8 @@ func TestRankDelta(t *testing.T) {
 		{"up", rank(5), rank(2), "▲3"},
 		{"down", rank(2), rank(5), "▼3"},
 		{"unchanged", rank(3), rank(3), "유지"},
-		{"new", nil, rank(1), "신규"},
-		{"newly ranked", nil, nil, "신규"},
+		{"entered ranking", nil, rank(1), "신규"},
+		{"unranked both sides", nil, nil, ""},
 		{"left ranking", rank(1), nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -13,7 +13,7 @@
 </div>
 <script defer src="/assets/run-notice.js"></script>
 {{end}}
-<form class="run-picker" action="/" method="get">
+<form class="run-picker" id="run-picker" action="/" method="get">
   <input type="hidden" name="market" value="{{.Market}}">
   <input type="hidden" name="board" value="{{.Board}}">
   <label class="sr-only" for="run">회차</label>
@@ -26,18 +26,18 @@
   <button>회차 선택</button>
 </form>
 {{if .Run}}
-<section class="session-heading" aria-label="시장 상태">
+<section class="session-heading" id="session-heading" aria-label="시장 상태">
   <h2>현재 장: {{currentSession .Market}}</h2>
   <p>저장 점수: {{storedSession .Run}} {{cutoffHM .Run.CutoffAt}} · <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time></p>
   <p>점수에 쓴 가격 기준: {{priceBasisValue .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>
 </section>
-<p class="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
+<p class="run-headline" id="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
 <p class="muted">점수는 저장된 회차 기준이며 현재 실시간 시세는 표시하지 않습니다.</p>
-<nav class="switch boards" aria-label="후보 보드">
+<nav class="switch boards" id="board-tabs" aria-label="후보 보드">
   {{range .Boards}}<a href="{{.URL}}"{{if .Sell}} class="sell-switch"{{end}}{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
 </nav>
 {{if .HasRows}}
-<form class="board-tools" action="/" method="get"
+<form class="board-tools" id="board-tools" action="/" method="get"
       hx-get="/" hx-trigger="submit, input changed delay:300ms from:#q"
       hx-target="#board-rows" hx-swap="outerHTML" hx-sync="this:replace">
   <input type="hidden" name="market" value="{{.Market}}">
