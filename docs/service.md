@@ -126,15 +126,20 @@ Failures answer `401` or `403` with a body that carries no detail
 ### Key set
 
 The signing keys come from `https://<team domain>/cdn-cgi/access/certs`,
-fetched with a 3 second timeout, no redirects and a 1 MiB limit, and cached
-for 10 minutes. A fetch happens when the cache is stale or a key id is
-unknown, at most once every 30 seconds, whether or not the last attempt
-succeeded. The refresh runs on its own timeout, not on the request that
-triggered it, so a client that disconnects cannot break it for others. A
-failed refresh refuses the request that needed it (an unknown key id) and
-leaves keys that are still inside their TTL in use. Keys past their TTL are
-never used: if they cannot be refreshed, requests are refused. RSA keys below
-2048 bits are ignored.
+fetched with a 10 second timeout, no redirects and a 1 MiB limit, and cached
+for 10 minutes. The set is prefetched at startup (a failure is logged and
+retried in the background, never fatal) and renewed in the background at 70%
+of the TTL, with jittered backoff on failure. A fetch also happens on a
+request when the cached set is stale or a key id is unknown, at most once
+every 30 seconds, whether or not the last attempt succeeded. The refresh
+runs on its own timeout, not on the request that triggered it, so a client
+that disconnects cannot break it for others. A request with a usable set
+never waits on a fetch. When a refresh fails with a transport error, a
+timeout or a 5xx status, the last successfully fetched set stays usable for
+30 minutes past its TTL (logged as `auth.keys_stale`); a 2xx body that does
+not parse, or an unknown key id with a fresh set, behaves as before, and past
+the grace expired keys are refused. Every refresh logs success or failure.
+RSA keys below 2048 bits are ignored.
 
 ## Host and Origin
 
