@@ -5,13 +5,15 @@
   {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
 </nav>
 {{if not .RunID}}
-<div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}">
+<div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}" data-displayed-cutoff="{{with .Run}}{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}{{end}}">
   <p id="new-run" role="status" hidden><strong>새 회차</strong> · <a href="">최신 회차 보기</a></p>
+  <p id="live-update" role="status" hidden>갱신: <span id="live-text"></span></p>
   <p id="run-disconnected" role="status" class="muted" hidden>실시간 연결이 끊겼습니다.</p>
+  <p id="run-offline" role="status" class="muted" hidden>실시간 갱신 꺼짐</p>
 </div>
 <script defer src="/assets/run-notice.js"></script>
 {{end}}
-<form class="run-picker" action="/" method="get">
+<form class="run-picker" id="run-picker" action="/" method="get">
   <input type="hidden" name="market" value="{{.Market}}">
   <input type="hidden" name="board" value="{{.Board}}">
   <label class="sr-only" for="run">회차</label>
@@ -24,18 +26,18 @@
   <button>회차 선택</button>
 </form>
 {{if .Run}}
-<section class="session-heading" aria-label="시장 상태">
+<section class="session-heading" id="session-heading" aria-label="시장 상태">
   <h2>현재 장: {{currentSession .Market}}</h2>
   <p>저장 점수: {{storedSession .Run}} {{cutoffHM .Run.CutoffAt}} · <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time></p>
   <p>점수에 쓴 가격 기준: {{priceBasisValue .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>
 </section>
-<p class="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
+<p class="run-headline" id="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
 <p class="muted">점수는 저장된 회차 기준이며 현재 실시간 시세는 표시하지 않습니다.</p>
-<nav class="switch boards" aria-label="후보 보드">
+<nav class="switch boards" id="board-tabs" aria-label="후보 보드">
   {{range .Boards}}<a href="{{.URL}}"{{if .Sell}} class="sell-switch"{{end}}{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
 </nav>
 {{if .HasRows}}
-<form class="board-tools" action="/" method="get"
+<form class="board-tools" id="board-tools" action="/" method="get"
       hx-get="/" hx-trigger="submit, input changed delay:300ms from:#q"
       hx-target="#board-rows" hx-swap="outerHTML" hx-sync="this:replace">
   <input type="hidden" name="market" value="{{.Market}}">
@@ -74,7 +76,7 @@
 {{end}}
 
 {{define "rows"}}
-<section class="board-section" id="board-rows" aria-label="{{label .Board}}" aria-live="polite">
+<section class="board-section" id="board-rows" data-limit="{{.Limit}}" aria-label="{{label .Board}}" aria-live="polite">
   {{if and .HasRows .Reason}}<p class="muted" role="status">{{.Reason}}</p>{{end}}
   {{if .Ranked}}
   <div class="panel candidate-panel">
@@ -109,7 +111,7 @@
 {{define "candidate"}}
 <li>
   <a class="candidate" href="{{.URL}}">
-    <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>
+    <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>{{with .Delta}}<span class="rank-delta">{{.}}</span>{{end}}
     <span class="candidate-symbol">{{if .Name}}<strong>{{.Name}}</strong><small>{{.Symbol}}</small>{{else}}<strong>{{.Symbol}}</strong>{{end}}</span>
     <span class="candidate-score {{scoreTone .ScoringRow .Board}}"{{with scoreTitle .ScoringRow .Board}} title="{{.}}"{{end}}>{{score .ScoringRow .Board}}</span>
     <span class="candidate-readiness"{{with readinessTitle .ScoringRow}} title="{{.}}"{{end}}>사용 요인 {{coverage .ScoringRow .Board .Required}} · 준비율 {{readiness .ScoringRow}}</span>

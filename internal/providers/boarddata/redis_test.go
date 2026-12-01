@@ -3,6 +3,7 @@ package boarddata
 import (
 	"context"
 	"errors"
+	"net"
 	"reflect"
 	"testing"
 	"time"
@@ -73,6 +74,45 @@ func TestRedisReadOperations(t *testing.T) {
 	}
 }
 
+func TestRedisXReadBlock(t *testing.T) {
+	fake := &fakeRedisConnection{reply: []any{"stream"}}
+	reader, err := NewRedis("rediss://reader:synthetic@cache.example.test/0", "streams:", "keys:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.dial = func(ctx context.Context) (redis.Conn, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) < 1500*time.Millisecond || time.Until(deadline) > 1500*time.Millisecond+operationTimeout {
+			t.Fatal("blocking Redis operation has no bounded deadline past the wait")
+		}
+		return fake, nil
+	}
+	got, err := reader.XReadBlock(context.Background(), "price", "$", 12, 1500*time.Millisecond)
+	if err != nil || !reflect.DeepEqual(got, []any{"stream"}) {
+		t.Fatalf("blocking read returned %v, %v", got, err)
+	}
+	want := []any{"BLOCK", int64(1500), "COUNT", 12, "STREAMS", "streams:price", "$"}
+	if fake.command != "XREAD" || !reflect.DeepEqual(fake.args, want) || !fake.closed {
+		t.Fatalf("sent %s %v, closed=%v", fake.command, fake.args, fake.closed)
+	}
+	invalid := func() {
+		t.Helper()
+		if _, err := reader.XReadBlock(context.Background(), "price*", "$", 12, time.Second); err == nil {
+			t.Error("accepted invalid stream")
+		}
+		if _, err := reader.XReadBlock(context.Background(), "price", "bad", 12, time.Second); err == nil {
+			t.Error("accepted invalid cursor")
+		}
+		if _, err := reader.XReadBlock(context.Background(), "price", "$", 12, 0); err == nil {
+			t.Error("accepted non-positive block")
+		}
+		if _, err := reader.XReadBlock(context.Background(), "price", "$", 12, time.Minute+time.Second); err == nil {
+			t.Error("accepted excessive block")
+		}
+	}
+	invalid()
+}
+
 func TestRedisRefusesInvalidRequestsBeforeDialing(t *testing.T) {
 	reader := &Redis{dial: func(context.Context) (redis.Conn, error) {
 		t.Fatal("invalid request dialed Redis")
@@ -101,5 +141,38 @@ func TestRedisHealthAcceptsMissingKeyAndSanitizesErrors(t *testing.T) {
 	fake.err = errors.New("redis://reader:synthetic@cache.example.test")
 	if err := reader.Check(context.Background()); err == nil || err.Error() != "board Redis unavailable" {
 		t.Fatal("health failure must use a fixed error")
+	}
+}
+
+// A quiet BLOCK must return its nil reply after the server waits past the
+// ordinary operation timeout; the read deadline may not cut the wait short.
+func TestRedisXReadBlockOutlastsOperationTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 512)
+		_, _ = conn.Read(buf)
+		time.Sleep(operationTimeout + time.Second)
+		_, _ = conn.Write([]byte("*-1\r\n"))
+	}()
+	reader, err := NewRedis("redis://"+listener.Addr().String()+"/0", "mirror:", "keys:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	got, err := reader.XReadBlock(context.Background(), "scoring:runs:kr", "1700000000000-0", 10, operationTimeout+3*time.Second)
+	if err != nil || got != nil {
+		t.Fatalf("quiet BLOCK returned %v, %v; want nil, nil", got, err)
+	}
+	if waited := time.Since(started); waited < operationTimeout+time.Second {
+		t.Fatalf("BLOCK returned after %v, before the server replied", waited)
 	}
 }

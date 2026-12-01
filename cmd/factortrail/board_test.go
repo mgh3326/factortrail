@@ -34,6 +34,19 @@ func TestBoardProfileRequiresAccessEvenInDev(t *testing.T) {
 	}
 }
 
+// blockingRunStream holds the SSE tail in XREAD BLOCK until the stream ends,
+// so the expiry subtest observes a live connection without any stored runs.
+type blockingRunStream struct{}
+
+func (blockingRunStream) XReadBlock(ctx context.Context, _ string, _ string, _ int, _ time.Duration) ([]any, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (blockingRunStream) XRevRange(ctx context.Context, _ string, _ string, _ string, _ int) ([]any, error) {
+	return nil, nil
+}
+
 // Exercise the Access boundary with a signed assertion, real routes, and the
 // real scoring provider backed by a synthetic HTTP response.
 func TestBoardRoutesThroughAuth(t *testing.T) {
@@ -47,7 +60,7 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, err := board.New(source)
+	view, err := board.NewWithRunStream(source, blockingRunStream{})
 	if err != nil {
 		t.Fatal(err)
 	}

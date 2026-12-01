@@ -35,13 +35,22 @@ type Source interface {
 type server struct {
 	source Source
 	views  *template.Template
+	runs   *runFeed
 }
 
+// New renders the board with live updates disabled: the board still serves
+// and /events reports the feed as unavailable.
 func New(source Source) (http.Handler, error) {
-	return newHandler(source, 30*time.Second, 20*time.Second)
+	return newHandler(source, nil, 30*time.Second, 20*time.Second)
 }
 
-func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Handler, error) {
+// NewWithRunStream renders the board with stored-run SSE fed by the
+// scoring:runs:<market> Redis streams.
+func NewWithRunStream(source Source, streams RunStreamSource) (http.Handler, error) {
+	return newHandler(source, streams, 30*time.Second, 20*time.Second)
+}
+
+func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Duration) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
@@ -61,13 +70,12 @@ func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Hand
 	if err != nil {
 		return nil, err
 	}
-	s := server{source: source, views: views}
+	s := server{source: source, views: views, runs: newRunFeed(streams, block, heartbeat)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
 	mux.HandleFunc("GET /run-notice", s.runNotice)
-	stream := &runStreams{source: source, interval: pollInterval, heartbeat: heartbeat, active: make(map[string]*marketStream)}
-	mux.HandleFunc("GET /events", stream.serve)
+	mux.HandleFunc("GET /events", s.runs.serve)
 	for path, contentType := range map[string]string{
 		"/assets/app.css":       "text/css; charset=utf-8",
 		"/assets/run-notice.js": "text/javascript; charset=utf-8",
@@ -153,6 +161,10 @@ type candidate struct {
 	// Required is the run's authoritative required-factor set for entry
 	// boards, nil elsewhere. It backs the used-factor count.
 	Required []string
+	// Delta is the rank movement against the prev_run comparison run:
+	// ▲n, ▼n, 신규 or 유지. Empty when there is no comparison run or the
+	// row left the ranking.
+	Delta string
 }
 
 type candidateView struct {
@@ -226,11 +238,58 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	page.fillRows(run)
+	s.annotateDeltas(r.Context(), &page, run, query.Get("prev_run"))
 	view := "board"
 	if partial {
 		view = "rows"
 	}
 	s.render(w, r, view, page, http.StatusOK)
+}
+
+// annotateDeltas marks each visible row with its rank movement against the
+// prev_run comparison run. A missing, identical or failed comparison run
+// leaves every row without a span; the board still renders.
+func (s server) annotateDeltas(ctx context.Context, page *boardPage, run autotrader.ScoringRun, prevID string) {
+	prev, ok := s.prevRanks(ctx, page.Market, page.Board, run.ID, prevID)
+	if !ok {
+		return
+	}
+	for i := range page.Ranked {
+		page.Ranked[i].Delta = rankDelta(prev[page.Ranked[i].Symbol], page.Ranked[i].Rank)
+	}
+	for i := range page.Excluded {
+		page.Excluded[i].Delta = rankDelta(prev[page.Excluded[i].Symbol], page.Excluded[i].Rank)
+	}
+}
+
+// prevRanks maps each symbol of the comparison run's board to its rank. A nil
+// rank means the symbol was present but unranked; an absent symbol reads as a
+// nil lookup. The second result is false when there is no usable comparison.
+func (s server) prevRanks(ctx context.Context, market, board, curID, prevID string) (map[string]*int, bool) {
+	if prevID == "" || strings.EqualFold(prevID, curID) || !autotrader.ValidRunID(prevID) {
+		return nil, false
+	}
+	prev, err := s.source.Run(ctx, market, prevID)
+	if err != nil {
+		return nil, false
+	}
+	rows, ok := prev.Boards[board]
+	if !ok {
+		return nil, false
+	}
+	ranks := make(map[string]*int, len(rows))
+	for _, row := range rows {
+		if _, dup := ranks[row.Symbol]; dup {
+			continue
+		}
+		if row.Rank == nil {
+			ranks[row.Symbol] = nil
+			continue
+		}
+		rank := *row.Rank
+		ranks[row.Symbol] = &rank
+	}
+	return ranks, true
 }
 
 func (p *boardPage) fillRows(run autotrader.ScoringRun) {

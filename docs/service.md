@@ -177,7 +177,7 @@ All three Access settings are required, including with `--dev`.
 | --- | --- |
 | `/` | Full market/run board or an htmx candidate fragment |
 | `/symbol` | Selected run, board and symbol evidence |
-| `/events?market=…` | Latest stored run notices over SSE (GET streams) |
+| `/events?market=…` | Stored-run events over SSE (GET streams; 503 while live updates are disabled) |
 | `/run-notice?market=…` | Latest run ID as an HTML fragment |
 | `/assets/run-notice.js` | Native EventSource client |
 | `/assets/app.css` | Embedded stylesheet |
@@ -237,9 +237,10 @@ Table queries added here use schema-qualified names.
 
 Limit the Redis account to the configured key and stream prefixes with
 `GET`, `XREAD`, `XRANGE` and `XREVRANGE` permissions. Each call uses a fresh
-connection and a two-second deadline. Stream reads request at most 1,000
-entries per call, and XREAD runs without BLOCK. The kistape quote reader seeds
-each stream with XREVRANGE before it follows it with XREAD.
+connection and a two-second deadline, except the run tail below, whose
+deadline extends past its `XREAD BLOCK` wait. Stream reads request at most
+1,000 entries per call. The kistape quote reader seeds each stream with
+XREVRANGE before it follows it with non-blocking XREAD.
 
 When the readers are configured, `/healthz` checks PostgreSQL with
 `SELECT 1` and Redis with a GET on the key prefix followed by `__health__`.
@@ -247,28 +248,38 @@ The Redis key may be absent. The probe has a three-second total deadline and
 returns an empty 200 or 503. Startup and health errors omit connection details.
 The existing board views still use the HTTP scoring source.
 
-### New-run notices
+### Run-stored events
 
-Each market with connected SSE clients gets one shared latest-run poll, with
-an immediate read followed by a read every 30 seconds. The poll stops when
-that market's last client disconnects. It uses the existing runs list with
-`limit=1`, which exposes completed stored runs ordered by cutoff first and
-storage time second. The notice follows that same order as the latest page.
-The `new_run` event contains
-`market`, `session`, `run_id`, and `stored_at`. The SSE ID is `run_id`.
-The stream flushes each event and sends a comment heartbeat every 20 seconds.
-The verified Access assertion's expiration ends the stream. Reconnecting
-goes through Access again.
+Each market with connected SSE clients gets one shared tail of the
+`scoring:runs:<market>` stream, read with `XREAD BLOCK` (up to 30 seconds a
+call) through the same stream prefix. The tail pins `$` to the stream's last
+id once at startup via `XREVRANGE`, then keeps that concrete cursor in
+memory across `BLOCK` gaps and error backoffs, and stops when that market's
+last client disconnects. A failed round backs off from 1 to 30 seconds and
+retries; the database behind the board stays authoritative and the board
+never writes to Redis.
+The `run` event contains `market`, `run_id`, `cutoff_at`, and `trigger_kind`
+(`change` or `schedule`). The SSE ID is `run_id`. The stream flushes each
+event and sends a comment heartbeat every 20 seconds. The verified Access
+assertion's expiration ends the stream. Reconnecting goes through Access
+again. Without a configured Redis stream source the board still serves, and
+`/events` answers 503 so the page reports live updates as disabled.
 
-The local `run-notice.js` uses native `EventSource`. Latest-mode pages fetch
-the notice fragment when the stream opens, including on reconnect. A new ID
-reveals the **새 회차** banner. Its **최신 회차 보기** link reloads the current
-latest-mode URL. Pinned pages and symbol details do not open a stream. The
-page shows a disconnected message during retries and polls only the notice
-fragment every 60 seconds after repeated failures or when EventSource is
-unavailable. When supported, EventSource retries continue during fallback,
-with up to 60 seconds between connection attempts. A successful connection
-stops fallback polling.
+The local `run-notice.js` uses native `EventSource`. On a `run` event for the
+visible market it refetches that run through the board route with `prev_run`
+set to the displayed run and swaps the rows, the session heading and
+headline, the run picker, the board tabs, and the board tools, then shows
+**갱신: \<변경·정기\> \<cutoff KST\>**. Each ranked row carries its rank
+movement against the previous run (▲n / ▼n / 신규 / 유지) rendered by the
+server; unranked rows carry no span. An event that arrives mid-refresh is
+queued and applied next, so a burst ends on the newest run. Every stream open
+also compares the latest stored run with the displayed one and banners a
+newer id, recovering runs stored while the stream was down. Pinned pages and
+symbol details do not open a stream. The page shows a disconnected message
+during retries, a **실시간 갱신 꺼짐** note while the feed is disabled, and
+reconnects with backoff up to 60 seconds. A failed refresh falls back to the
+**새 회차** banner, which links to the new run. There is no polling: the
+fragment endpoint below only serves direct fetches.
 
 ### Verify through the Cloudflare tunnel after deploy
 
@@ -296,25 +307,19 @@ stops fallback polling.
    ```
 
 3. Open the displayed run by ID in a second tab and a symbol detail from that
-   run in a third. Switch the first tab to **Offline** in DevTools and wait
-   for the disconnected message. Arrange for two completed AT runs with the
-   same market, session, and cutoff to be stored, recording their distinct
-   `run_id` values and `stored_at` timestamps from the runs list.
-4. Restore **No throttling** before the third failed reconnect. Keep the
-   original page open so the reconnect check starts from the original run.
-   If the browser enters fallback before both runs are stored, verify the
-   banner via the fragment poll, then repeat the automatic reconnect check
-   with a shorter disconnect. Confirm a fresh `events` request and a `run-notice`
-   fragment fetch. The latest ID should be the second stored ID. Check that
-   the banner appears once, the displayed rows stay in place until the link
-   is clicked, and clicking it opens the newest run. Confirm the pinned and
-   symbol tabs still display their original run, with no notice requests.
-5. To verify fallback while keeping other requests online, use DevTools
-   request blocking for `*<configured-board-host>/events?*` and reload. Confirm
-   the disconnect indicator and successive `run-notice` fragment requests
-   about 60 seconds apart. Clear the block and reload. During the next
-   shiftgate slot rotation, confirm the original stream closes and the
-   replacement connects without a page reload.
+   run in a third. Arrange for a new AT run to be stored and published to the
+   `scoring:runs:<market>` stream. Confirm the first tab swaps to the new run
+   without a reload — rows, heading, headline, picker and tabs — shows
+   **갱신: …**, and marks changed rows with rank deltas. Confirm the pinned and
+   symbol tabs still display their original run.
+4. Switch the first tab to **Offline** in DevTools and wait for the
+   disconnected message. Restore **No throttling** and confirm the stream
+   reconnects without a page reload.
+5. To verify the disabled feed, point the board at a Redis without the stream
+   prefix and reload. Confirm the **실시간 갱신 꺼짐** note, an `events`
+   response of 503, and a normally rendered board. Restore the stream prefix
+   and reload. During the next shiftgate slot rotation, confirm the original
+   stream closes and the replacement connects without a page reload.
 
 ## Retro tools
 
