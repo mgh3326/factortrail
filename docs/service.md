@@ -349,18 +349,35 @@ the event JSON and the log output.
   policy and dependency paths as blocking. Deploy approval covers auth,
   configuration, the service entrypoint, deployment files, the Dockerfile,
   and the publish and promotion workflows.
-- Promotion: after a successful main image publish, `promote-deploy.yml`
-  waits for successful push CI on the same full SHA, verifies the OCI revision
-  on each runnable platform, and moves `deploy` to the published digest.
-  The workflow compares the current `deploy` image revision with the candidate
-  using the deployed commit's approval policy.
-- A hold leaves `deploy` in place and lists the paths or bootstrap reason in
-  the Actions summary. For the first promotion and subsequent holds, record
-  the approval decision and dispatch **Promote deploy tag** from `main` with
-  the same `promote_sha` and the decision's `approval_ref`. Only operators
-  with workflow dispatch access can submit approvals. The same CI, revision,
-  and ancestry checks apply. Once a newer revision is deployed, an older
-  candidate cannot move the tag back.
+- Promotion: successful main push CI and successful main image publication
+  each trigger `promote-deploy.yml`. Once both have succeeded for the same full
+  SHA, the workflow reads the digest recorded by the successful publish
+  attempt and verifies the OCI revision on the Linux amd64 and arm64 images.
+  It compares the current `deploy` revision with the candidate using the
+  deployed commit's approval policy.
+- A hold leaves `deploy` in place. The Actions summary identifies the candidate
+  SHA, both manifest digests and the reason for the hold. For bootstrap and
+  later holds, record the decision and dispatch **Promote deploy tag** from
+  `main` with those values and its `approval_ref`. An operator reviews the
+  exact digest pair in the `factortrail-deploy-approval` GitHub environment.
+  Promotion rechecks CI, image identity, main ancestry and the digest pair.
+  If `deploy` has moved in the meantime, review the new range before dispatching
+  again.
+
+### One-time GitHub setup
+
+A repository administrator sets the repository variable
+`FACTORTRAIL_PROMOTION_CODE_SHA` to the full SHA of the operator-approved
+main commit containing `deploy/promote_deploy.py`. Update the pin only when
+approving a replacement helper. The candidate checkout supplies Git history
+for range checks.
+
+Configure the `factortrail-deploy-approval` environment for `main` with operator
+reviewers, prevention of self-review and administrator bypass disabled. Then
+set its environment secret `FACTORTRAIL_DEPLOY_APPROVAL_ENABLED` to `true`.
+Without that secret, the manual approval job fails even if GitHub created an
+environment with no protection rules. After setup, dispatch the first
+published release with `deployed_digest=none` if the tag is still absent.
 
 ### Shiftgate container contract
 

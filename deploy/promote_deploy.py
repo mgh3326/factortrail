@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import time
+from tempfile import TemporaryDirectory
 
 import yaml
 
@@ -29,18 +29,40 @@ def ancestor(older, newer):
     return result.returncode == 0
 
 
-def wait_for_ci(repo, sha):
-    endpoint = f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&branch=main&event=push&per_page=1"
-    deadline = time.monotonic() + 15 * 60
-    while time.monotonic() < deadline:
-        runs = json.loads(run("gh", "api", endpoint))["workflow_runs"]
-        if runs and runs[0]["status"] == "completed":
-            ci = runs[0]
-            if ci["head_sha"] == sha and ci["conclusion"] == "success":
-                return
-            raise SystemExit(f"Main CI did not pass for {sha}: {ci['conclusion']}")
-        time.sleep(15)
-    raise SystemExit(f"Main CI did not finish within 15 minutes for {sha}")
+def successful_run(repo, workflow, sha, *, push_only=False):
+    filters = f"head_sha={sha}&branch=main&status=success&per_page=1"
+    if push_only:
+        filters += "&event=push"
+    endpoint = f"repos/{repo}/actions/workflows/{workflow}/runs?{filters}"
+    runs = json.loads(run("gh", "api", endpoint))["workflow_runs"]
+    if runs and runs[0]["head_sha"] == sha and runs[0]["conclusion"] == "success":
+        return runs[0]
+    return None
+
+
+def publish_attempt(repo, sha):
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_run":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        source = event["workflow_run"]
+        if source["path"] == ".github/workflows/publish.yml":
+            endpoint = f"repos/{repo}/actions/runs/{source['id']}/attempts/{source['run_attempt']}"
+            attempt = json.loads(run("gh", "api", endpoint))
+            if attempt["head_sha"] != sha or attempt["conclusion"] != "success":
+                raise SystemExit("The triggering publish attempt did not succeed for this SHA")
+            return attempt
+    return successful_run(repo, "publish.yml", sha)
+
+
+def published_digest(repo, attempt):
+    # Attempt-specific artifact names prevent reruns from replacing the evidence.
+    name = f"published-digest-{attempt['run_attempt']}"
+    with TemporaryDirectory() as directory:
+        run("gh", "run", "download", str(attempt["id"]), "--repo", repo,
+            "--name", name, "--dir", directory)
+        digest = (Path(directory) / "digest.txt").read_text().strip()
+    if not DIGEST.fullmatch(digest):
+        raise SystemExit("The publish attempt did not record a valid digest")
+    return digest
 
 
 def inspect(ref, field):
@@ -69,6 +91,21 @@ def image_revision(image, manifest):
     if len(revisions) != 1 or not SHA.fullmatch(next(iter(revisions))):
         raise SystemExit("Runnable images must agree on one full OCI revision")
     return revisions.pop()
+
+
+def require_platforms(manifest):
+    platforms = {
+        (child.get("platform", {}).get("os"), child.get("platform", {}).get("architecture"))
+        for child in manifest.get("manifests", [])
+        if child.get("annotations", {}).get("vnd.docker.reference.type") != "attestation-manifest"
+    }
+    if not {("linux", "amd64"), ("linux", "arm64")} <= platforms:
+        raise SystemExit("The published image must support linux/amd64 and linux/arm64")
+
+
+def check_approved_digests(expected_deployed, expected_candidate, deployed, candidate):
+    if (expected_deployed, expected_candidate) != (deployed, candidate):
+        raise SystemExit("Approval digests differ from the current deploy and published candidate")
 
 
 def deploy_manifest(tag):
@@ -147,13 +184,27 @@ def main():
     elif approval:
         raise SystemExit("Approval is accepted only on manual dispatch")
 
-    wait_for_ci(repo, sha)
-    candidate = inspect(f"{image}:sha-{sha}", "Manifest")
-    pinned = pin(image, candidate)
+    if not successful_run(repo, "ci.yml", sha, push_only=True):
+        summary(f"Waiting for successful main push CI for {sha}.")
+        return
+    attempt = publish_attempt(repo, sha)
+    if not attempt:
+        summary(f"Waiting for a successful image publish for {sha}.")
+        return
+    digest = published_digest(repo, attempt)
+    pinned = f"{image}@{digest}"
+    candidate = inspect(pinned, "Manifest")
+    if pin(image, candidate) != pinned:
+        raise SystemExit("Registry manifest does not match the recorded digest")
+    require_platforms(candidate)
     if image_revision(image, candidate) != sha:
         raise SystemExit("Published image OCI revision does not match the candidate")
 
     deployed = deploy_manifest(tag)
+    deployed_digest = deployed["digest"] if deployed else "none"
+    if approval:
+        check_approved_digests(os.environ["APPROVED_DEPLOYED_DIGEST"],
+                               os.environ["APPROVED_CANDIDATE_DIGEST"], deployed_digest, digest)
     previous = image_revision(image, deployed) if deployed else None
     if previous and ancestor(sha, previous):
         summary(f"Deploy already carries {previous}. Candidate {sha} requires no promotion.")
@@ -165,7 +216,8 @@ def main():
         if not approval:
             summary(
                 f"Promotion held for `{sha}`. Dispatch `promote-deploy.yml` from main "
-                f"with `promote_sha={sha}` and the recorded `approval_ref`."
+                f"with `promote_sha={sha}`, `deployed_digest={deployed_digest}`, "
+                f"`candidate_digest={digest}`, and the recorded `approval_ref`."
             )
             return
 
