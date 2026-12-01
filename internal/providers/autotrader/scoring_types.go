@@ -24,10 +24,26 @@ func (r ScoringRunSummary) valid() bool {
 
 type ScoringRun struct {
 	ScoringRunSummary
-	Boards map[string][]ScoringRow      `json:"boards"`
-	States map[string]ScoringBoardState `json:"board_states"`
-	Symbol string                       `json:"symbol"`
-	Name   string                       `json:"name"`
+	Boards          map[string][]ScoringRow      `json:"boards"`
+	States          map[string]ScoringBoardState `json:"board_states"`
+	Symbol          string                       `json:"symbol"`
+	Name            string                       `json:"name"`
+	LevelPlan       *ScoringLevelPlan            `json:"level_plan"`
+	LevelPlanReason string                       `json:"level_plan_reason"`
+}
+
+// ScoringLevelPlan is the read-only plan recorded with a symbol detail.
+type ScoringLevelPlan struct {
+	State           string   `json:"state"`
+	MockOnly        bool     `json:"mock_only"`
+	ReasonCode      string   `json:"reason_code"`
+	RationaleCodes  []string `json:"rationale_codes"`
+	QuoteCurrency   string   `json:"quote_currency"`
+	BuyLimitPrice   *string  `json:"buy_limit_price"`
+	BuyMaxPrice     *string  `json:"buy_max_price"`
+	SellTargetPrice *string  `json:"sell_target_price"`
+	StopPrice       *string  `json:"stop_price"`
+	ValidUntil      *string  `json:"valid_until"`
 }
 
 type ScoringBoardState struct {
@@ -36,19 +52,20 @@ type ScoringBoardState struct {
 }
 
 type ScoringRow struct {
-	Symbol          string                   `json:"symbol"`
-	Name            string                   `json:"name"`
-	Rank            *int                     `json:"rank"`
-	BuyStrength     string                   `json:"buy_strength"`
-	ReduceBasis     string                   `json:"reduce_basis"`
-	FundingPriority string                   `json:"funding_priority"`
-	ShortStrength   string                   `json:"short_strength"`
-	Readiness       string                   `json:"data_readiness"`
-	ReadinessReason string                   `json:"data_readiness_unknown_reason"`
-	ExclusionReason string                   `json:"exclusion_reason"`
-	ScoreReason     string                   `json:"score_unavailable_reason"`
-	ReduceReason    string                   `json:"reduce_basis_unknown_reason"`
-	Factors         map[string]ScoringFactor `json:"factors"`
+	Symbol                   string                   `json:"symbol"`
+	Name                     string                   `json:"name"`
+	Rank                     *int                     `json:"rank"`
+	BuyStrength              string                   `json:"buy_strength"`
+	ReduceBasis              string                   `json:"reduce_basis"`
+	FundingPriority          string                   `json:"funding_priority"`
+	ShortStrength            string                   `json:"short_strength"`
+	Readiness                string                   `json:"data_readiness"`
+	ReadinessReason          string                   `json:"data_readiness_unknown_reason"`
+	ExclusionReason          string                   `json:"exclusion_reason"`
+	ScoreReason              string                   `json:"score_unavailable_reason"`
+	ReduceReason             string                   `json:"reduce_basis_unknown_reason"`
+	HoldingsOldestObservedAt *time.Time               `json:"holdings_oldest_observed_at"`
+	Factors                  map[string]ScoringFactor `json:"factors"`
 }
 
 type ScoringFactor struct {

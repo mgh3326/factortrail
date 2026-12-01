@@ -45,6 +45,9 @@ func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Hand
 		"label": label, "date": date, "priceBasis": priceBasis, "age": age,
 		"score": score, "percent": percent, "unknown": unknown, "rowReason": rowReason,
 		"shortID": shortID, "coverage": coverage, "factorGroups": factorGroups,
+		"stateLabel": stateLabel, "sessionHeading": sessionHeading, "scoreTone": scoreTone,
+		"planReason": planReason, "present": present, "chartURL": chartURL,
+		"historicalPlanState": historicalPlanState, "planExpiry": planExpiry, "planRationale": planRationale,
 		"candidateView": func(row candidate, board string) candidateView { return candidateView{row, board} },
 		"nextLimit":     func(limit int) int { return limit + pageSize },
 	}).ParseFS(files, "*.html")
@@ -150,12 +153,17 @@ type candidateView struct {
 type boardPage struct {
 	selection
 	Markets, Boards  []link
+	Summary          []boardSummary
 	Runs             []autotrader.ScoringRunSummary
 	Run              *autotrader.ScoringRun
 	Ranked, Excluded []candidate
 	State, Reason    string
 	More             bool
 	HasRows          bool
+}
+
+type boardSummary struct {
+	Name, State, Reason, Observed string
 }
 
 func (s server) board(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +224,28 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *boardPage) fillRows(run autotrader.ScoringRun) {
+	summaryBoards := []string{"sell", "cash_raising"}
+	if run.Market == "binance" {
+		summaryBoards = append(summaryBoards, "futures_close", "futures_short")
+	}
+	for _, name := range summaryBoards {
+		if run.Boards[name] == nil {
+			continue
+		}
+		state := run.States[name]
+		if state.State == "not_applicable" {
+			continue
+		}
+		reason := ""
+		if state.Reason != "" {
+			reason = label(state.Reason)
+		}
+		item := boardSummary{Name: label(name), State: stateLabel(state.State), Reason: reason}
+		if state.State == "held" && state.Reason == "holdings_snapshot_stale" {
+			item.Observed = holdingsObservation(run.Boards[name], run.CutoffAt)
+		}
+		p.Summary = append(p.Summary, item)
+	}
 	var available []string
 	for _, name := range boards {
 		if applies(run, name) {
@@ -274,6 +304,26 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 			p.Ranked = append(p.Ranked, entry)
 		}
 	}
+}
+
+func holdingsObservation(rows []autotrader.ScoringRow, cutoff time.Time) string {
+	var oldest *time.Time
+	if len(rows) == 0 {
+		return "보유 관찰 시각 미확인"
+	}
+	for _, row := range rows {
+		observed := row.HoldingsOldestObservedAt
+		if observed == nil || observed.IsZero() {
+			return "보유 관찰 시각 미확인"
+		}
+		if oldest == nil || observed.Before(*oldest) {
+			oldest = observed
+		}
+	}
+	if oldest == nil {
+		return "보유 관찰 시각 미확인"
+	}
+	return "보유 관찰 시각 " + date(*oldest) + " · 컷오프 기준 " + ageAt(*oldest, cutoff)
 }
 
 func applies(run autotrader.ScoringRun, board string) bool {

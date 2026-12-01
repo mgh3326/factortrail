@@ -1,7 +1,9 @@
 {{define "board"}}
 {{template "start" "후보 점수표"}}
-{{with .Run}}{{template "headline" .}}{{end}}
 <h1>후보 점수표</h1>
+<nav class="switch markets" aria-label="시장">
+  {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
 {{if not .RunID}}
 <div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}">
   <p id="new-run" role="status" hidden><strong>새 회차</strong> · <a href="">최신 회차 보기</a></p>
@@ -9,9 +11,6 @@
 </div>
 <script defer src="/assets/run-notice.js"></script>
 {{end}}
-<nav class="switch markets" aria-label="시장">
-  {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
-</nav>
 <form class="run-picker" action="/" method="get">
   <input type="hidden" name="market" value="{{.Market}}">
   <input type="hidden" name="board" value="{{.Board}}">
@@ -25,6 +24,12 @@
   <button>회차 선택</button>
 </form>
 {{if .Run}}
+<section class="session-heading" aria-label="시장 상태">
+  <h2>{{sessionHeading .Run.Session}}</h2>
+  <p><span>가격 시각</span> · {{priceBasis .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>
+</section>
+<p class="run-headline">{{label .Run.Market}} · {{label .Run.Session}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
+<p class="muted">점수는 저장된 회차 기준이며 현재 실시간 시세는 표시하지 않습니다.</p>
 <nav class="switch boards" aria-label="후보 보드">
   {{range .Boards}}<a href="{{.URL}}"{{if .Sell}} class="sell-switch"{{end}}{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
 </nav>
@@ -40,7 +45,27 @@
   <button type="submit">검색</button>
 </form>
 {{end}}
+{{if eq .Board "buy"}}
+<div class="board-workspace">
+  {{template "rows" .}}
+  <aside class="reduce-summary panel" aria-labelledby="reduce-title">
+    <h2 id="reduce-title">감축 · 현금 확보</h2>
+    <ul>
+      {{range .Summary}}
+      <li><strong>{{.Name}}</strong><span class="state-pill">{{.State}}</span>
+        {{with .Reason}}<small>{{.}}</small>{{end}}
+        {{with .Observed}}<small>{{.}}</small>{{end}}
+      </li>
+      {{end}}
+    </ul>
+  </aside>
+  <section class="market-flow panel" aria-label="시장 흐름">
+    <h2>시장 흐름</h2><p>준비 중</p>
+  </section>
+</div>
+{{else}}
 {{template "rows" .}}
+{{end}}
 {{else}}
 <div class="empty" role="status">선택한 시장에 저장된 점수 회차가 없습니다.</div>
 {{end}}
@@ -85,7 +110,7 @@
   <a class="candidate" href="{{.URL}}">
     <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>
     <span class="candidate-symbol">{{if .Name}}<strong>{{.Name}}</strong><small>{{.Symbol}}</small>{{else}}<strong>{{.Symbol}}</strong>{{end}}</span>
-    <span class="candidate-score">{{score .ScoringRow .Board}}</span>
+    <span class="candidate-score {{scoreTone .ScoringRow .Board}}">{{score .ScoringRow .Board}}</span>
     <span class="candidate-readiness">{{coverage .ScoringRow}} · {{percent .Readiness}}</span>
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
