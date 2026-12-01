@@ -271,6 +271,83 @@ func planReason(reason string) string {
 	}
 }
 
+// derivedPlanState renders a run-derived plan state. Derived plans are built
+// after the cutoff, so unlike historicalPlanState this never says 기록 당시.
+func derivedPlanState(state string) string {
+	switch state {
+	case "active":
+		return "활성"
+	case "watch":
+		return "관찰"
+	default:
+		return "상태 미확인"
+	}
+}
+
+// derivedPlanReason renders why no derived plan is attached. The upstream
+// enum is closed to the three codes below; anything else (including empty,
+// which means the provider sent no reason) still renders text, never blank.
+func derivedPlanReason(reason string) string {
+	switch reason {
+	case "no_plan_for_run":
+		return "해당 회차의 계획 없음"
+	case "plan_product_unsupported":
+		return "상품 미지원"
+	case "source_unavailable":
+		return "계획 정보를 불러올 수 없음"
+	case "":
+		return "사유 미확인"
+	default:
+		return reason
+	}
+}
+
+// derivedWatchReasons is the closed Korean vocabulary for a watch plan's
+// reason_code (hk 7906 refusal reasons). Unknown codes render as-is so a new
+// upstream reason stays visible instead of collapsing to a generic line.
+var derivedWatchReasons = map[string]string{
+	"symbol_not_nxt_eligible":       "NXT 대상 종목 아님",
+	"halted_suspect":                "거래 정지 의심",
+	"calendar_unknown":              "거래 일정 미확인",
+	"expiry_passed":                 "계획 만료됨",
+	"insufficient_history":          "과거 데이터 부족",
+	"stale_bars":                    "오래된 가격 봉",
+	"price_missing":                 "가격 정보 없음",
+	"zone_empty":                    "가격 구간 없음",
+	"risk_too_wide":                 "위험 범위 과다",
+	"target_too_close":              "목표가 근접",
+	"budget_below_one_share":        "예산이 1주 매수에 부족",
+	"budget_below_min_notional":     "최소 주문 금액 미달",
+	"fx_unavailable":                "환율 정보 사용 불가",
+	"daily_plan_row_not_actionable": "일일 계획 행 실행 불가",
+	"watchlist_max_buy_below_zone":  "관심 종목 매수 상한이 구간 미달",
+	"watchlist_side_sell_only":      "관심 종목 매도만 허용",
+	"missing_bars":                  "가격 봉 누락",
+	"bars_unavailable":              "가격 봉 불러오기 불가",
+	"mock_unlisted_candidate":       "미등록 종목 모의 계획",
+	"mock_venue":                    "모의 거래소",
+}
+
+func derivedWatchReason(code string) string {
+	if text, ok := derivedWatchReasons[code]; ok {
+		return text
+	}
+	return code
+}
+
+// planValidDate renders a derived plan expiry in KST. The board row shows the
+// date only; the cutoff-relative status stays on the symbol page.
+func planValidDate(value *string) string {
+	if value == nil || *value == "" {
+		return "미제공"
+	}
+	expiry, err := time.Parse(time.RFC3339Nano, *value)
+	if err != nil {
+		return *value + " · 시각 형식 확인 불가"
+	}
+	return date(expiry)
+}
+
 func rowReason(row autotrader.ScoringRow) string {
 	if row.ScoreReason != "" {
 		return row.ScoreReason
