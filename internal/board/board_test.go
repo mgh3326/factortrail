@@ -18,6 +18,7 @@ const runID = "11111111-1111-4111-8111-111111111111"
 type fixture struct {
 	run       at.ScoringRun
 	runs      []at.ScoringRunSummary
+	byID      map[string]at.ScoringRun
 	err       error
 	listCalls int
 }
@@ -34,7 +35,10 @@ func (f *fixture) Runs(context.Context, string) ([]at.ScoringRunSummary, error) 
 	return f.runs, f.err
 }
 
-func (f *fixture) Run(context.Context, string, string) (at.ScoringRun, error) {
+func (f *fixture) Run(_ context.Context, _ string, id string) (at.ScoringRun, error) {
+	if run, ok := f.byID[id]; ok {
+		return run, f.err
+	}
 	return f.run, f.err
 }
 
@@ -758,4 +762,40 @@ func TestStaleFactorKeepsDataMissingReason(t *testing.T) {
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=us&run="+runID+"&symbol=SYN.X", false, 200)
 	requireText(t, body, "요인 상태 · 오래된 값 있음", "요인 사유 · 데이터 누락")
 	rejectText(t, body, "요인 사유 · 미사용")
+}
+
+func TestBoardPrevRunDeltas(t *testing.T) {
+	const curID = "22222222-2222-4222-8222-222222222222"
+	rank := func(value int) *int { return &value }
+	row := func(symbol string, current *int) at.ScoringRow {
+		return at.ScoringRow{Symbol: symbol, Name: "종목 " + symbol, Rank: current, BuyStrength: "1/1", Readiness: "1"}
+	}
+	prev := testRun("kr")
+	prev.Boards["buy"] = []at.ScoringRow{
+		row("AAA", rank(1)), row("BBB", rank(2)), row("CCC", rank(3)), row("DDD", nil), row("GGG", rank(1)),
+	}
+	cur := testRun("kr")
+	cur.ID = curID
+	cur.Boards["buy"] = []at.ScoringRow{
+		row("AAA", rank(2)), row("BBB", rank(1)), row("CCC", rank(3)),
+		row("EEE", rank(4)), row("DDD", nil), row("GGG", nil),
+	}
+	source := &fixture{
+		run:  cur,
+		runs: []at.ScoringRunSummary{cur.ScoringRunSummary},
+		byID: map[string]at.ScoringRun{runID: prev, curID: cur},
+	}
+	handler := handlerFor(t, source)
+
+	fragment := request(t, handler, "GET", "/?market=kr&board=buy&run="+curID+"&prev_run="+runID, true, 200)
+	requireText(t, fragment, "▲1", "▼1", "유지", "신규")
+	if got := strings.Count(fragment, "rank-delta"); got != 5 {
+		t.Fatalf("delta spans = %d, want 5 (GGG left the ranking)", got)
+	}
+	plain := request(t, handler, "GET", "/?market=kr&board=buy&run="+curID, true, 200)
+	rejectText(t, plain, "rank-delta")
+	same := request(t, handler, "GET", "/?market=kr&board=buy&run="+curID+"&prev_run="+curID, true, 200)
+	rejectText(t, same, "rank-delta")
+	bogus := request(t, handler, "GET", "/?market=kr&board=buy&run="+curID+"&prev_run=zzz", true, 200)
+	rejectText(t, bogus, "rank-delta")
 }

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"time"
 
 	"github.com/gomodule/redigo/redis"
 )
@@ -73,6 +74,18 @@ func (r *Redis) XRead(ctx context.Context, stream, after string, count int) ([]a
 		return nil, errors.New("invalid board Redis stream read")
 	}
 	return streamResult(r.read(ctx, "XREAD", "COUNT", count, "STREAMS", r.streamPrefix+stream, after))
+}
+
+// XReadBlock reads the Redis stream after the supplied cursor, waiting up to
+// block for entries. after may be "$" to follow only entries that arrive
+// after the call starts. A nil reply means the wait ended with no entries.
+func (r *Redis) XReadBlock(ctx context.Context, stream, after string, count int, block time.Duration) ([]any, error) {
+	if !redisName.MatchString(stream) || (after != "$" && !streamID(after)) || count < 1 || count > 1000 ||
+		block <= 0 || block > time.Minute {
+		return nil, errors.New("invalid board Redis stream read")
+	}
+	reply, err := r.readBlock(ctx, block, "XREAD", "BLOCK", int64(block/time.Millisecond), "COUNT", count, "STREAMS", r.streamPrefix+stream, after)
+	return streamResult(reply, err)
 }
 
 // XRange returns the Redis entry reply for the given inclusive range.
@@ -141,6 +154,23 @@ func streamID(s string) bool {
 
 func (r *Redis) read(ctx context.Context, command string, args ...any) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	conn, err := r.dial(ctx)
+	if err != nil {
+		return nil, errors.New("board Redis unavailable")
+	}
+	defer conn.Close()
+	reply, err := redis.DoContext(conn, ctx, command, args...)
+	if err != nil {
+		return nil, errors.New("board Redis unavailable")
+	}
+	return reply, nil
+}
+
+// readBlock runs one command with a deadline past the server-side BLOCK wait,
+// so a healthy wait is never cut short and a stalled socket still ends.
+func (r *Redis) readBlock(ctx context.Context, block time.Duration, command string, args ...any) (any, error) {
+	ctx, cancel := context.WithTimeout(ctx, block+operationTimeout)
 	defer cancel()
 	conn, err := r.dial(ctx)
 	if err != nil {

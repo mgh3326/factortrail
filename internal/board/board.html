@@ -7,7 +7,9 @@
 {{if not .RunID}}
 <div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}">
   <p id="new-run" role="status" hidden><strong>새 회차</strong> · <a href="">최신 회차 보기</a></p>
+  <p id="live-update" role="status" hidden>갱신: <span id="live-text"></span></p>
   <p id="run-disconnected" role="status" class="muted" hidden>실시간 연결이 끊겼습니다.</p>
+  <p id="run-offline" role="status" class="muted" hidden>실시간 갱신 꺼짐</p>
 </div>
 <script defer src="/assets/run-notice.js"></script>
 {{end}}
@@ -109,7 +111,7 @@
 {{define "candidate"}}
 <li>
   <a class="candidate" href="{{.URL}}">
-    <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>
+    <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>{{with .Delta}}<span class="rank-delta">{{.}}</span>{{end}}
     <span class="candidate-symbol">{{if .Name}}<strong>{{.Name}}</strong><small>{{.Symbol}}</small>{{else}}<strong>{{.Symbol}}</strong>{{end}}</span>
     <span class="candidate-score {{scoreTone .ScoringRow .Board}}"{{with scoreTitle .ScoringRow .Board}} title="{{.}}"{{end}}>{{score .ScoringRow .Board}}</span>
     <span class="candidate-readiness"{{with readinessTitle .ScoringRow}} title="{{.}}"{{end}}>사용 요인 {{coverage .ScoringRow .Board .Required}} · 준비율 {{readiness .ScoringRow}}</span>

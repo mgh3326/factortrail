@@ -25,6 +25,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
 // revision is the source revision, set at build time with
@@ -262,6 +263,16 @@ func newBoardHandler(cfg config.Config, log *slog.Logger, boardHealth http.Handl
 	handler, err := board.New(source)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.BoardData.Configured() {
+		streams, err := boarddata.NewRedis(cfg.BoardData.RedisDSN, cfg.BoardData.StreamPrefix, cfg.BoardData.KeyPrefix)
+		if err != nil {
+			return nil, err
+		}
+		handler, err = board.NewWithRunStream(source, streams)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil
 }
