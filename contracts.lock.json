@@ -103,6 +103,29 @@
           "sha256": "c66d8682a26b7706d368194edd9483efc7ca0ef042f0472f2da51e39b6f73ea8"
         }
       ]
+    },
+    {
+      "name": "autotrader-candidate-scoring-v1",
+      "source_repo": "https://github.com/mgh3326/auto_trader",
+      "source_commit": "b23008a0010ebe2a5672b90fb15ca16ea5086339",
+      "source_path": "contracts/candidate-scoring/v1/openapi.yaml",
+      "path": "contracts/autotrader/candidate-scoring/v1/openapi.yaml",
+      "sha256": "26ddbf7c70739281bd86da2c556e85d2312f45832b20a11d9a398943ff1dd6b0",
+      "examples_source_path": "contracts/candidate-scoring/v1/examples",
+      "examples": [
+        {
+          "path": "contracts/autotrader/candidate-scoring/v1/examples/run.yaml",
+          "sha256": "58c10abe2ea0b02836a7e6beb3e9a09dd551b0e799e8b03ec8b8c3c5a53f18a4"
+        },
+        {
+          "path": "contracts/autotrader/candidate-scoring/v1/examples/run_page.yaml",
+          "sha256": "12f2a042e9e9a8a48ae772cc1d544db926808b2ac723bcabebcdcc837d040266"
+        },
+        {
+          "path": "contracts/autotrader/candidate-scoring/v1/examples/symbol.yaml",
+          "sha256": "f6356b9e7cb02f4ffc2ccdec6f4ccb21e52141a5b3bd40143a45266fa8936685"
+        }
+      ]
     }
   ]
 }

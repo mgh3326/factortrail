@@ -43,6 +43,67 @@ func TestScoringDetailDecodesPlanMockFlagAndHoldingsObservation(t *testing.T) {
 	}
 }
 
+func TestScoringRowDecodesDerivedLevelPlan(t *testing.T) {
+	var run ScoringRun
+	err := json.Unmarshal([]byte(`{"boards":{"buy":[{"symbol":"SYN","factors":{},"derived_level_plan":{`+
+		`"symbol":"SYN","plan_version":2,"state":"active","reason_code":null,"rationale_codes":["swing_support"],`+
+		`"quote_currency":"KRW","buy_limit_price":"100.10","buy_max_price":"105","quantity":"10","notional":"1001.00",`+
+		`"sell_target_price":"120","stop_price":"95","invalidation_price":"90","valid_until":"2026-12-01T00:00:00Z",`+
+		`"budget":"10000","budget_source":"default","data_cutoff":"2026-11-30T05:00:00+00:00","mock_only":false,`+
+		`"observed_at":"2026-11-30T05:00:00Z","scoring_run_id":"`+syntheticRunID+`","derived_after_cutoff":true,`+
+		`"input_sha256":"abc","market":"kr","rules_version":"r1"},"derived_level_plan_reason":null}],`+
+		`"sell":[{"symbol":"SYN","factors":{},"derived_level_plan":null,"derived_level_plan_reason":"no_plan_for_run"}]}}`), &run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := run.Boards["buy"][0].DerivedLevelPlan
+	if plan == nil || plan.State != "active" || plan.MockOnly {
+		t.Fatalf("derived plan did not survive decode: %#v", plan)
+	}
+	if got := stringPtr(plan.BuyLimitPrice); got != "100.10" {
+		t.Fatalf("buy_limit_price = %q, want exact decimal string", got)
+	}
+	if got := stringPtr(plan.Notional); got != "1001.00" {
+		t.Fatalf("notional = %q, want exact decimal string", got)
+	}
+	if plan.ReasonCode != nil {
+		t.Fatalf("reason_code = %q, want null for an active plan", *plan.ReasonCode)
+	}
+	if reason := run.Boards["sell"][0].DerivedLevelPlanReason; reason != "no_plan_for_run" {
+		t.Fatalf("derived_level_plan_reason = %q, want no_plan_for_run", reason)
+	}
+	if run.Boards["sell"][0].DerivedLevelPlan != nil {
+		t.Fatal("sell row without a plan must decode a nil plan")
+	}
+}
+
+func TestScoringRowDerivedPlanIgnoresUnknownFields(t *testing.T) {
+	var run ScoringRun
+	err := json.Unmarshal([]byte(`{"boards":{"buy":[{"symbol":"SYN","factors":{},"future_field":"kept",`+
+		`"derived_level_plan":{"symbol":"SYN","plan_version":2,"state":"watch","reason_code":"missing_bars",`+
+		`"rationale_codes":[],"quote_currency":"KRW","budget":"10000","budget_source":"default",`+
+		`"data_cutoff":"2026-11-30T05:00:00+00:00","mock_only":true,"observed_at":"2026-11-30T05:00:00Z",`+
+		`"scoring_run_id":"`+syntheticRunID+`","derived_after_cutoff":true,"input_sha256":"abc","market":"kr",`+
+		`"rules_version":"r1","next_schema_field":{"nested":true}},"derived_level_plan_reason":null}]}}`), &run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := run.Boards["buy"][0].DerivedLevelPlan
+	if plan == nil || plan.State != "watch" || !plan.MockOnly {
+		t.Fatalf("compatible extension did not survive decode: %#v", plan)
+	}
+	if plan.ReasonCode == nil || *plan.ReasonCode != "missing_bars" {
+		t.Fatalf("reason_code did not survive decode: %#v", plan)
+	}
+}
+
+func stringPtr(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
 func TestScoringReadPathAllowlist(t *testing.T) {
 	const prefix = "/trading/api/candidate-scoring/runs"
 	const token = "synthetic-scoring-read-token"

@@ -50,6 +50,44 @@ type ScoringLevelPlan struct {
 	ValidUntil      *string  `json:"valid_until"`
 }
 
+// DerivedLevelPlan is the run-derived plan attached to a board row (hk 7906).
+// It is derived evidence built from a stored scoring run, not point-in-time
+// evidence: every field keeps the provider's exact decimal string (no float).
+// Unknown JSON fields are ignored so a compatible upstream extension still
+// decodes. Field names follow candidate-scoring v1 DerivedLevelPlan at the
+// pinned commit.
+type DerivedLevelPlan struct {
+	Symbol             string   `json:"symbol"`
+	PlanVersion        int      `json:"plan_version"`
+	State              string   `json:"state"`
+	ReasonCode         *string  `json:"reason_code"`
+	RationaleCodes     []string `json:"rationale_codes"`
+	QuoteCurrency      string   `json:"quote_currency"`
+	BuyLimitPrice      *string  `json:"buy_limit_price"`
+	BuyMaxPrice        *string  `json:"buy_max_price"`
+	Quantity           *string  `json:"quantity"`
+	Notional           *string  `json:"notional"`
+	SellTargetPrice    *string  `json:"sell_target_price"`
+	StopPrice          *string  `json:"stop_price"`
+	InvalidationPrice  *string  `json:"invalidation_price"`
+	ValidUntil         *string  `json:"valid_until"`
+	Budget             string   `json:"budget"`
+	BudgetSource       string   `json:"budget_source"`
+	DataCutoff         string   `json:"data_cutoff"`
+	LastBarAt          *string  `json:"last_bar_at"`
+	MockOnly           bool     `json:"mock_only"`
+	Atr                *string  `json:"atr"`
+	SupportPrice       *string  `json:"support_price"`
+	ResistancePrice    *string  `json:"resistance_price"`
+	ReasonDetail       *string  `json:"reason_detail"`
+	InputSHA256        string   `json:"input_sha256"`
+	Market             string   `json:"market"`
+	RulesVersion       string   `json:"rules_version"`
+	ObservedAt         string   `json:"observed_at"`
+	ScoringRunID       string   `json:"scoring_run_id"`
+	DerivedAfterCutoff bool     `json:"derived_after_cutoff"`
+}
+
 type ScoringBoardState struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
@@ -70,6 +108,11 @@ type ScoringRow struct {
 	ReduceReason             string                   `json:"reduce_basis_unknown_reason"`
 	HoldingsOldestObservedAt *time.Time               `json:"holdings_oldest_observed_at"`
 	Factors                  map[string]ScoringFactor `json:"factors"`
+	// DerivedLevelPlan is the newest plan built from this run, nil when no
+	// build has used the run yet. DerivedLevelPlanReason says why (closed:
+	// no_plan_for_run, plan_product_unsupported, source_unavailable).
+	DerivedLevelPlan       *DerivedLevelPlan `json:"derived_level_plan"`
+	DerivedLevelPlanReason string            `json:"derived_level_plan_reason"`
 }
 
 type ScoringFactor struct {

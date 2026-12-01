@@ -117,7 +117,7 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .candidate-score.up, .summary-score.up { color: var(--up); }
 .candidate-score.down, .summary-score.down { color: var(--down); }
 .candidate-rank, .candidate-readiness { font-size: .8125rem; }
-.candidate-reason { grid-column: 2 / -1; }
+.candidate-reason, .candidate-plan { grid-column: 2 / -1; }
 .candidate-flags { grid-column: 2 / -1; }
 .candidate-flags:empty { display: none; }
 .flag {
