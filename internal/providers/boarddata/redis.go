@@ -84,6 +84,16 @@ func (r *Redis) XRange(ctx context.Context, stream, start, end string, count int
 	return streamResult(r.read(ctx, "XRANGE", r.streamPrefix+stream, start, end, "COUNT", count))
 }
 
+// XRevRange returns the Redis entry reply for the given inclusive range,
+// newest first.
+func (r *Redis) XRevRange(ctx context.Context, stream, start, end string, count int) ([]any, error) {
+	if !redisName.MatchString(stream) || (start != "+" && !streamID(start)) ||
+		(end != "-" && !streamID(end)) || count < 1 || count > 1000 {
+		return nil, errors.New("invalid board Redis stream range")
+	}
+	return streamResult(r.read(ctx, "XREVRANGE", r.streamPrefix+stream, start, end, "COUNT", count))
+}
+
 // Get returns the prefixed key's value. A nil value means the key is absent.
 func (r *Redis) Get(ctx context.Context, key string) ([]byte, error) {
 	if !redisName.MatchString(key) {

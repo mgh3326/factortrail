@@ -42,6 +42,9 @@ func TestRedisReadOperations(t *testing.T) {
 		{"XRANGE", []any{"streams:price", "-", "+", "COUNT", 12}, []any{"entry"}, func(r *Redis) (any, error) {
 			return r.XRange(context.Background(), "price", "-", "+", 12)
 		}},
+		{"XREVRANGE", []any{"streams:price", "+", "-", "COUNT", 12}, []any{"entry"}, func(r *Redis) (any, error) {
+			return r.XRevRange(context.Background(), "price", "+", "-", 12)
+		}},
 		{"GET", []any{"keys:price"}, []byte("12.00"), func(r *Redis) (any, error) {
 			return r.Get(context.Background(), "price")
 		}},
