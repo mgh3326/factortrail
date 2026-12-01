@@ -47,7 +47,7 @@
         <h4>{{label $name}}</h4>
         {{with .Observation}}<strong{{with observationTitle $name . $.Market}} title="{{.}}"{{end}}>{{observationText $name . $.Market}}</strong>{{end}}
       </div>
-      <p class="factor-usage">요인 상태 · {{if .Usage}}{{label .Usage}}{{else}}미확인{{end}}{{if .Contribution}} · 기여 방향 {{.Contribution}} (저장 백분위 부호){{end}}</p>
+      <p class="factor-usage">요인 상태 · {{if .Usage}}{{usageLabel .Usage}}{{else}}미확인{{end}}{{if .Contribution}} · 기여 방향 {{.Contribution}} (저장 백분위 부호){{end}}</p>
       <dl class="factor-meta">
         <div><dt>저장 백분위</dt><dd>{{unknown .Percentile}}</dd></div>
         {{with .Observation}}

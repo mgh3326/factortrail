@@ -28,12 +28,12 @@ type ScoringRun struct {
 	States map[string]ScoringBoardState `json:"board_states"`
 	Symbol string                       `json:"symbol"`
 	Name   string                       `json:"name"`
-	// RequiredBuyFactors is the authoritative required-factor set recorded
-	// with the run for the entry boards. Runs stored before the policy
-	// recorded it leave this empty, and the denominator is then unknown.
-	RequiredBuyFactors []string          `json:"required_buy_factors"`
-	LevelPlan          *ScoringLevelPlan `json:"level_plan"`
-	LevelPlanReason    string            `json:"level_plan_reason"`
+	// PolicyVersion is the scoring policy that stored the run. The v1 read
+	// API does not project required_buy_factors, so entry-board required
+	// sets are mirrored locally per known policy version instead.
+	PolicyVersion   string            `json:"policy_version"`
+	LevelPlan       *ScoringLevelPlan `json:"level_plan"`
+	LevelPlanReason string            `json:"level_plan_reason"`
 }
 
 // ScoringLevelPlan is the read-only plan recorded with a symbol detail.

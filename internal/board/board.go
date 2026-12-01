@@ -44,7 +44,7 @@ func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Hand
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
-		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason,
+		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
 		"shortID": shortID, "coverage": coverage, "factorGroups": factorGroups,
 		"stateLabel": stateLabel, "sessionHeading": sessionHeading, "scoreTone": scoreTone,
 		"planReason": planReason, "present": present, "chartURL": chartURL,
@@ -304,7 +304,7 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 	for _, row := range visible {
 		entry := candidate{ScoringRow: row, URL: pinned.url("/symbol", row.Symbol)}
 		if entryBoard(p.Board) {
-			entry.Required = run.RequiredBuyFactors
+			entry.Required = requiredFor(run.Market, run.PolicyVersion)
 		}
 		if excluded(row) {
 			p.Excluded = append(p.Excluded, entry)
@@ -366,7 +366,7 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				}
 				var required []string
 				if entryBoard(selected.Board) {
-					required = run.RequiredBuyFactors
+					required = requiredFor(run.Market, run.PolicyVersion)
 				}
 				s.render(w, "symbol", struct {
 					selection

@@ -29,7 +29,7 @@ var (
 		"distance_to_support": "지지선 거리", "rsi": "RSI", "volatility": "변동성", "turnover": "거래대금",
 		"consensus_revision": "컨센서스 변화", "disclosure_direction": "공시 방향",
 		"news_direction": "뉴스 방향", "earnings_distance": "실적 발표까지 남은 기간",
-		"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "미사용",
+		"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "데이터 누락",
 		"swing_support": "스윙 저점 지지", "atr_support_fallback": "ATR 기반 지지 대체",
 		"swing_resistance": "스윙 고점 저항", "atr_target_fallback": "ATR 기반 목표 대체",
 		"atr_stop": "ATR 손절 기준", "support_invalidation": "지지 무효화 가격",
@@ -282,9 +282,34 @@ func shortID(id string) string {
 	return id
 }
 
-// entryBoard reports whether the board ranks on the run's required-factor set.
+// entryBoard reports whether the board ranks on the required-factor set.
 func entryBoard(board string) bool {
 	return board == "buy" || board == "futures_short"
+}
+
+// requiredBuyFactors mirrors the entry-board required set from the scoring
+// policy. The v1 read API never projects required_buy_factors (it exists
+// only in the stored run payload), so the board keeps this mirror and
+// extends it only for policy versions verified against the upstream config.
+var requiredBuyFactors = []string{"rsi", "momentum", "turnover", "volatility", "distance_to_support"}
+
+// requiredPolicyVersions are the policy versions whose required set is the
+// mirror above (introduced in v3, unchanged in v4). Any other version —
+// older, empty, or a future revision — leaves the denominator unknown.
+var requiredPolicyVersions = map[string]bool{"v3": true, "v4": true}
+
+// requiredFor returns the authoritative required set for an entry-board row,
+// or nil when history cannot establish it.
+func requiredFor(market, policyVersion string) []string {
+	if !requiredPolicyVersions[policyVersion] {
+		return nil
+	}
+	switch market {
+	case "kr", "us", "upbit", "binance":
+		return requiredBuyFactors
+	default:
+		return nil
+	}
 }
 
 // recordedUsage reports whether the factor carries a recorded usage state.
@@ -293,12 +318,26 @@ func recordedUsage(factor autotrader.ScoringFactor) bool {
 	return factor.Usage != "" && factor.UsageReason != "not_recorded"
 }
 
+// usageLabel renders a factor usage state. Unlike label(), which is shared
+// with the reason line, a recorded-missing state reads 미사용 (not used)
+// while the data-missing reason keeps 데이터 누락.
+func usageLabel(usage string) string {
+	if usage == "missing" {
+		return "미사용"
+	}
+	return label(usage)
+}
+
 // coverage renders the used-factor count against the authoritative required
 // set on entry boards, or against the stored factors elsewhere. It is a
-// different measure from the weighted readiness: when the run does not record
-// the required set or a usage state, the count is unknown (미기록), never 0.
+// different measure from the weighted readiness: on an entry board the
+// denominator is the required set, so a run that does not establish it
+// renders unknown (미기록), never 0 and never a stored-factor count.
 func coverage(row autotrader.ScoringRow, board string, required []string) string {
-	if entryBoard(board) && len(required) != 0 {
+	if entryBoard(board) {
+		if len(required) == 0 {
+			return "미기록"
+		}
 		used := 0
 		for _, name := range required {
 			factor, ok := row.Factors[name]

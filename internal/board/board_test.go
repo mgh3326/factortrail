@@ -390,7 +390,7 @@ func TestScoreSignsAndFactorUsageLabels(t *testing.T) {
 	if got := scoreTone(at.ScoringRow{BuyStrength: "-0.25"}, "buy"); got != "down" {
 		t.Fatalf("negative score tone = %q, want down", got)
 	}
-	for key, want := range map[string]string{"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "미사용"} {
+	for key, want := range map[string]string{"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "데이터 누락"} {
 		if got := label(key); got != want {
 			t.Errorf("label(%q) = %q, want %q", key, got, want)
 		}
@@ -636,12 +636,14 @@ func TestObservationFormattingKeepsRawInTitle(t *testing.T) {
 
 func TestBoardSeparatesUsedFactorsAndReadiness(t *testing.T) {
 	run := testRun("kr")
-	run.RequiredBuyFactors = []string{"rsi", "momentum", "turnover"}
+	run.PolicyVersion = "v4"
 	used := func() map[string]at.ScoringFactor {
 		return map[string]at.ScoringFactor{
-			"rsi":      {Usage: "used", Percentile: "1/3", Observation: &at.ScoringObservation{Value: "63.4", Source: "synthetic", EventAt: run.CutoffAt, FirstObservedAt: run.StoredAt}},
-			"momentum": {Usage: "used", Percentile: "1/4"},
-			"turnover": {Usage: "used", Percentile: "-1/4", Observation: &at.ScoringObservation{Value: "123456789", Source: "synthetic", EventAt: run.CutoffAt, FirstObservedAt: run.StoredAt}},
+			"rsi":                 {Usage: "used", Percentile: "1/3", Observation: &at.ScoringObservation{Value: "63.4", Source: "synthetic", EventAt: run.CutoffAt, FirstObservedAt: run.StoredAt}},
+			"momentum":            {Usage: "used", Percentile: "1/4"},
+			"turnover":            {Usage: "used", Percentile: "-1/4", Observation: &at.ScoringObservation{Value: "123456789", Source: "synthetic", EventAt: run.CutoffAt, FirstObservedAt: run.StoredAt}},
+			"volatility":          {Usage: "used", Percentile: "1/5"},
+			"distance_to_support": {Usage: "used", Percentile: "1/6"},
 		}
 	}
 	rank := 1
@@ -652,8 +654,8 @@ func TestBoardSeparatesUsedFactorsAndReadiness(t *testing.T) {
 		}},
 	}
 	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
-	requireText(t, body, "사용 요인 3/3 · 준비율 55%", "사용 요인 미기록 · 준비율 미기록", `title="377/500"`, `title="0.55"`)
-	rejectText(t, body, "0/3", "0/10")
+	requireText(t, body, "사용 요인 5/5 · 준비율 55%", "사용 요인 미기록 · 준비율 미기록", `title="377/500"`, `title="0.55"`)
+	rejectText(t, body, "0/5", "0/10")
 }
 
 func TestHtmxKeepsAccessTargetIntact(t *testing.T) {
@@ -678,4 +680,82 @@ func TestSymbolNeutralFactorRendersExplicitHeading(t *testing.T) {
 	}}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=us&run="+runID+"&symbol=SYN.X", false, 200)
 	requireText(t, body, "중립 기여 · 사용 요인", "기여도 미확인 · 사용 요인", "기여 방향 중립")
+}
+
+func TestUsageLabelKeepsReasonTextIntact(t *testing.T) {
+	if got := usageLabel("missing"); got != "미사용" {
+		t.Fatalf("usageLabel(missing) = %q, want 미사용", got)
+	}
+	if got := usageLabel("used"); got != "사용됨" {
+		t.Fatalf("usageLabel(used) = %q, want 사용됨", got)
+	}
+	if got := label("missing"); got != "데이터 누락" {
+		t.Fatalf("label(missing) = %q, want 데이터 누락 for the reason line", got)
+	}
+}
+
+func TestRequiredForMirrorsKnownPolicyVersions(t *testing.T) {
+	want := []string{"rsi", "momentum", "turnover", "volatility", "distance_to_support"}
+	for _, market := range []string{"kr", "us", "upbit", "binance"} {
+		for _, version := range []string{"v3", "v4"} {
+			got := requiredFor(market, version)
+			if len(got) != len(want) {
+				t.Fatalf("requiredFor(%q, %q) = %v, want %v", market, version, got, want)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("requiredFor(%q, %q) = %v, want %v", market, version, got, want)
+				}
+			}
+		}
+	}
+	for _, tc := range []struct{ market, version string }{
+		{"kr", ""}, {"kr", "v1"}, {"kr", "v2"}, {"kr", "v5"},
+		{"other", "v4"}, {"", "v4"},
+	} {
+		if got := requiredFor(tc.market, tc.version); got != nil {
+			t.Errorf("requiredFor(%q, %q) = %v, want nil (unknown denominator)", tc.market, tc.version, got)
+		}
+	}
+}
+
+func TestEntryBoardWithoutRequiredSetIsUnknown(t *testing.T) {
+	recorded := map[string]at.ScoringFactor{
+		"rsi": {Usage: "used", Percentile: "1/3"}, "momentum": {Usage: "used", Percentile: "1/4"},
+	}
+	for _, board := range []string{"buy", "futures_short"} {
+		if got := coverage(at.ScoringRow{Factors: recorded}, board, nil); got != "미기록" {
+			t.Errorf("coverage(%s, nil required) = %q, want 미기록", board, got)
+		}
+	}
+}
+
+func TestAuthoritativeCountIgnoresStoredExtras(t *testing.T) {
+	run := testRun("kr")
+	run.PolicyVersion = "v4"
+	stored := map[string]at.ScoringFactor{
+		"rsi": {Usage: "used", Percentile: "1/3"}, "momentum": {Usage: "used", Percentile: "1/4"},
+		"turnover": {Usage: "used", Percentile: "1/5"}, "volatility": {Usage: "used", Percentile: "1/6"},
+		"distance_to_support": {Usage: "used", Percentile: "1/7"},
+		"news_direction":      {Usage: "missing", Reason: "missing_data"},
+		"investor_flow":       {Usage: "missing", Reason: "missing_data"},
+	}
+	rank := 1
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "SYN", Rank: &rank, BuyStrength: "1/2", Readiness: "0.55", Factors: stored}}
+	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
+	requireText(t, body, "사용 요인 5/5 · 준비율 55%")
+	rejectText(t, body, "5/7")
+}
+
+func TestStaleFactorKeepsDataMissingReason(t *testing.T) {
+	run := testRun("us")
+	run.Boards["buy"] = []at.ScoringRow{{
+		Symbol: "SYN.X",
+		Factors: map[string]at.ScoringFactor{
+			"flow": {Usage: "present_but_stale", Reason: "missing"},
+		},
+	}}
+	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=us&run="+runID+"&symbol=SYN.X", false, 200)
+	requireText(t, body, "요인 상태 · 오래된 값 있음", "요인 사유 · 데이터 누락")
+	rejectText(t, body, "요인 사유 · 미사용")
 }
