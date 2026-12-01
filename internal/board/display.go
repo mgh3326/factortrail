@@ -26,7 +26,7 @@ var (
 		"regular": "정규장", "pre_regular": "정규장 전", "post_regular": "정규장 후",
 		"continuous": "상시 거래", "closed": "장 종료",
 		"momentum": "모멘텀", "flow": "수급", "investor_flow": "투자자 수급", "news": "뉴스",
-		"distance_to_support": "지지선 거리", "rsi": "RSI", "volatility": "변동성", "turnover": "거래대금",
+		"distance_to_support": "지지선 거리", "rsi": "RSI", "rsi_5m": "RSI (5분)", "rsi_5min": "RSI (5분)", "rsi5m": "RSI (5분)", "volatility": "변동성", "turnover": "거래대금",
 		"consensus_revision": "컨센서스 변화", "disclosure_direction": "공시 방향",
 		"news_direction": "뉴스 방향", "earnings_distance": "실적 발표까지 남은 기간",
 		"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "데이터 누락",
@@ -214,6 +214,9 @@ func priceBasis(run *autotrader.ScoringRun) string {
 	if run.PriceBasisAt != nil {
 		return "가격 기준 " + date(*run.PriceBasisAt)
 	}
+	if run.PriceBasisReason == "not_recorded" {
+		return "가격 기준 미기록"
+	}
 	if run.PriceBasisReason != "" {
 		return "가격 기준 미제공 (" + label(run.PriceBasisReason) + ")"
 	}
@@ -395,6 +398,7 @@ type factorGroup struct {
 
 func factorGroups(factors map[string]autotrader.ScoringFactor, required []string) []factorGroup {
 	groups := []factorGroup{
+		{Title: "점수 미반영"},
 		{Title: "긍정 기여 · 사용 요인"},
 		{Title: "부정 기여 · 사용 요인"},
 		{Title: "중립 기여 · 사용 요인"},
@@ -412,30 +416,34 @@ func factorGroups(factors map[string]autotrader.ScoringFactor, required []string
 	for _, name := range keys {
 		factor := factors[name]
 		view := factorView{Name: name, ScoringFactor: factor}
+		if scoreExcluded(name) {
+			groups[0].Factors = append(groups[0].Factors, view)
+			continue
+		}
 		switch factor.Usage {
 		case "used":
 			if score, ok := new(big.Rat).SetString(factor.Percentile); ok {
 				switch score.Sign() {
 				case 1:
 					view.Contribution = "긍정"
-					groups[0].Factors = append(groups[0].Factors, view)
+					groups[1].Factors = append(groups[1].Factors, view)
 				case -1:
 					view.Contribution = "부정"
-					groups[1].Factors = append(groups[1].Factors, view)
+					groups[2].Factors = append(groups[2].Factors, view)
 				default:
 					view.Contribution = "중립"
-					groups[2].Factors = append(groups[2].Factors, view)
+					groups[3].Factors = append(groups[3].Factors, view)
 				}
 			} else {
 				view.Contribution = "미확인"
-				groups[3].Factors = append(groups[3].Factors, view)
+				groups[4].Factors = append(groups[4].Factors, view)
 			}
 		case "present_but_stale":
-			groups[4].Factors = append(groups[4].Factors, view)
-		case "missing":
 			groups[5].Factors = append(groups[5].Factors, view)
+		case "missing":
+			groups[6].Factors = append(groups[6].Factors, view)
 		default:
-			groups[7].Factors = append(groups[7].Factors, view)
+			groups[8].Factors = append(groups[8].Factors, view)
 		}
 	}
 	// Required but absent from the stored factors: history cannot establish
@@ -443,11 +451,11 @@ func factorGroups(factors map[string]autotrader.ScoringFactor, required []string
 	if len(required) != 0 {
 		for _, name := range required {
 			if _, ok := factors[name]; !ok {
-				groups[6].Factors = append(groups[6].Factors, factorView{Name: name})
+				groups[7].Factors = append(groups[7].Factors, factorView{Name: name})
 			}
 		}
-		sort.Slice(groups[6].Factors, func(i, j int) bool {
-			return groups[6].Factors[i].Name < groups[6].Factors[j].Name
+		sort.Slice(groups[7].Factors, func(i, j int) bool {
+			return groups[7].Factors[i].Name < groups[7].Factors[j].Name
 		})
 	}
 	var populated []factorGroup
@@ -612,7 +620,7 @@ func observationText(name string, observation *autotrader.ScoringObservation, ma
 	}
 	value := observation.Value
 	switch name {
-	case "rsi":
+	case "rsi", "rsi_5m", "rsi_5min", "rsi5m":
 		if n, ok := observationFloat(value); ok {
 			return fmt.Sprintf("%.1f", n)
 		}

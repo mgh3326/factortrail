@@ -42,7 +42,7 @@ func New(source Source) (http.Handler, error) {
 
 func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
-		"label": label, "date": date, "priceBasis": priceBasis, "age": age,
+		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
 		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
 		"shortID": shortID, "coverage": coverage, "factorGroups": factorGroups,
@@ -50,6 +50,8 @@ func newHandler(source Source, pollInterval, heartbeat time.Duration) (http.Hand
 		"planReason": planReason, "present": present, "chartURL": chartURL,
 		"historicalPlanState": historicalPlanState, "planExpiry": planExpiry, "planRationale": planRationale,
 		"observationText": observationText, "observationTitle": observationTitle,
+		"currentSession": currentSession, "storedSession": storedSession, "storedLabel": storedLabel,
+		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded,
 		"candidateView": func(row candidate, board string) candidateView { return candidateView{row, board} },
 		"nextLimit":     func(limit int) int { return limit + pageSize },
 	}).ParseFS(files, "*.html")
