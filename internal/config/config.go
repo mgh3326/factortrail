@@ -20,6 +20,10 @@ const (
 	EnvAccessTeamDomain    = "FACTORTRAIL_ACCESS_TEAM_DOMAIN"
 	EnvAccessAUD           = "FACTORTRAIL_ACCESS_AUD"
 	EnvAccessAllowedEmails = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
+	EnvBoardPostgresDSN    = "FACTORTRAIL_BOARD_POSTGRES_DSN"
+	EnvBoardRedisDSN       = "FACTORTRAIL_BOARD_REDIS_DSN"
+	EnvBoardStreamPrefix   = "FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX"
+	EnvBoardKeyPrefix      = "FACTORTRAIL_BOARD_REDIS_KEY_PREFIX"
 	EnvScoringBaseURL      = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken    = "FACTORTRAIL_SCORING_READ_TOKEN"
 	BoardProfile           = "board"
@@ -57,6 +61,12 @@ unless --dev is given; a partial set is always refused.
 
   ` + EnvScoringBaseURL + `     auto_trader candidate-scoring API origin (board only)
   ` + EnvScoringReadToken + `   candidate-scoring read token (board only)
+
+Optional direct board readers require all four settings:
+  ` + EnvBoardPostgresDSN + `
+  ` + EnvBoardRedisDSN + `
+  ` + EnvBoardStreamPrefix + `
+  ` + EnvBoardKeyPrefix + `
 
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token
@@ -100,6 +110,18 @@ type Sentry struct {
 	Environment string
 }
 
+// BoardData names the optional direct data sources for the board process.
+type BoardData struct {
+	PostgresDSN  string
+	RedisDSN     string
+	StreamPrefix string
+	KeyPrefix    string
+}
+
+func (d BoardData) Configured() bool {
+	return d.PostgresDSN != "" && d.RedisDSN != "" && d.StreamPrefix != "" && d.KeyPrefix != ""
+}
+
 // Config is the validated serve configuration.
 type Config struct {
 	// Profile is the requested tool profile name, trimmed. The profile table
@@ -117,6 +139,7 @@ type Config struct {
 	Access           Access
 	Upstream         Upstream
 	Sentry           Sentry
+	BoardData        BoardData
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -188,6 +211,16 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		cfg.Upstream = Upstream{}
 		cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
+		cfg.BoardData = BoardData{
+			PostgresDSN:  getenv(EnvBoardPostgresDSN),
+			RedisDSN:     getenv(EnvBoardRedisDSN),
+			StreamPrefix: getenv(EnvBoardStreamPrefix),
+			KeyPrefix:    getenv(EnvBoardKeyPrefix),
+		}
+		if cfg.BoardData != (BoardData{}) && !cfg.BoardData.Configured() {
+			return Config{}, fmt.Errorf("incomplete board data configuration: set all of %s, %s, %s and %s or none",
+				EnvBoardPostgresDSN, EnvBoardRedisDSN, EnvBoardStreamPrefix, EnvBoardKeyPrefix)
+		}
 	} else if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {
 		return Config{}, fmt.Errorf("incomplete upstream configuration: set both %s and %s or neither",
 			EnvRetroBaseURL, EnvRetroTokenFile)
