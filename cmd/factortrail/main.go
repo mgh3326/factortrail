@@ -137,7 +137,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		metricsBound = mln.Addr().String()
 	}
 	log.Info("serve.start", "addr", ln.Addr().String(), "profile", cfg.Profile, "dev", cfg.Dev,
-		"access", cfg.Access.Configured(), "upstream", cfg.Upstream.Configured() || cfg.Profile == config.BoardProfile, "public_host_set", cfg.PublicHost != "",
+		"access", cfg.Access.Configured(), "upstream", cfg.Upstream.Configured(), "public_host_set", cfg.PublicHost != "",
 		"metrics_addr", metricsBound, "sentry", cfg.Sentry.DSN != "", "revision", buildRevision())
 
 	errc := make(chan error, len(servers))

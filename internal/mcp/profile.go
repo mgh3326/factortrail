@@ -21,8 +21,9 @@ type tool struct {
 // profiles is the static profile table. A server starts with exactly one of
 // these; there is no dynamic filtering and no default profile.
 //
-// The retro profile holds exactly the eleven operations of the pinned
-// auto_trader retro/v1 contract; a tool's name is its operationId.
+// The retro profile holds eleven tools, each one operation of the pinned
+// auto_trader retro/v1 contract; a tool's name is its operationId. Newer
+// contract operations for board consumers have no tool here.
 var profiles = map[string][]tool{
 	"retro": retroTools,
 }

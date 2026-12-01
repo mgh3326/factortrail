@@ -75,8 +75,9 @@ Optional direct board readers require all four settings:
   ` + EnvSentryDSN + `          Sentry DSN; error reporting is off when unset
   ` + EnvSentryEnvironment + `  optional Sentry environment name
 
-The two retro upstream settings go together: both set, or both unset (the retro
-tools then answer that the upstream is not configured). One without the other
+The two retro upstream settings go together for both profiles: both set, or
+both unset. With neither, the retro tools answer that the upstream is not
+configured and the board runs without retro. One without the other
 is refused. The token is read from the file once at start and never from
 argv or the environment.
 `
@@ -208,7 +209,6 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 
 	if cfg.Profile == BoardProfile {
-		cfg.Upstream = Upstream{}
 		cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
 		cfg.BoardData = BoardData{
@@ -221,7 +221,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("incomplete board data configuration: set all of %s, %s, %s and %s or none",
 				EnvBoardPostgresDSN, EnvBoardRedisDSN, EnvBoardStreamPrefix, EnvBoardKeyPrefix)
 		}
-	} else if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {
+	}
+	if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {
 		return Config{}, fmt.Errorf("incomplete upstream configuration: set both %s and %s or neither",
 			EnvRetroBaseURL, EnvRetroTokenFile)
 	}

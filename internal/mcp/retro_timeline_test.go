@@ -56,8 +56,8 @@ func TestRetroTimelineArgumentsReachTheUpstreamAndBodyIsUnchanged(t *testing.T) 
 	if out.Coverage.ObservationLog.Status != "runs_recorded" {
 		t.Errorf("coverage.observation_log.status = %q, want runs_recorded", out.Coverage.ObservationLog.Status)
 	}
-	if len(out.Data) != 2 || len(out.Data[0].Events) != 2 || len(out.Data[1].Events) != 3 {
-		t.Errorf("rows and event counts = %+v, want 2 rows with 2 and 3 events", out.Data)
+	if len(out.Data) != 3 || len(out.Data[0].Events) != 2 || len(out.Data[1].Events) != 2 || len(out.Data[2].Events) != 3 {
+		t.Errorf("rows and event counts = %+v, want 3 rows with 2, 2 and 3 events", out.Data)
 	}
 }
 

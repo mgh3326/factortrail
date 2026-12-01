@@ -215,6 +215,42 @@ func TestUpstreamSettingsGoTogether(t *testing.T) {
 	}
 }
 
+func TestBoardUpstreamSettingsGoTogether(t *testing.T) {
+	both := with(fullAccess, EnvRetroBaseURL, "http://127.0.0.1:8000", EnvRetroTokenFile, "/run/secrets/retro-token")
+	cfg, err := Load([]string{"--profile", BoardProfile}, env(both))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Upstream.Configured() || cfg.Upstream.BaseURL != "http://127.0.0.1:8000" || cfg.Upstream.TokenFile != "/run/secrets/retro-token" {
+		t.Fatalf("board upstream = %+v", cfg.Upstream)
+	}
+
+	cfg, err = Load([]string{"--profile", BoardProfile}, env(fullAccess))
+	if err != nil {
+		t.Fatalf("board neither upstream setting must be accepted: %v", err)
+	}
+	if cfg.Upstream.Configured() {
+		t.Fatalf("board upstream = %+v, want unconfigured", cfg.Upstream)
+	}
+
+	for name, m := range map[string]map[string]string{
+		"base URL without token file": with(fullAccess, EnvRetroBaseURL, "http://127.0.0.1:8000"),
+		"token file without base URL": with(fullAccess, EnvRetroTokenFile, "/run/secrets/retro-token"),
+		"blank token file":            with(fullAccess, EnvRetroBaseURL, "http://127.0.0.1:8000", EnvRetroTokenFile, "  "),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load([]string{"--profile", BoardProfile}, env(m))
+			if err == nil {
+				t.Fatalf("board partial upstream configuration was accepted")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, EnvRetroBaseURL) || !strings.Contains(msg, EnvRetroTokenFile) {
+				t.Fatalf("error %q does not name both settings", msg)
+			}
+		})
+	}
+}
+
 func TestPartialUpstreamIsRefusedNamingSettingsOnly(t *testing.T) {
 	const baseSecret, fileSecret = "http://secret-host.example:8000", "/secret/path/token"
 	for name, m := range map[string]map[string]string{
