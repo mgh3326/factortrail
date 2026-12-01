@@ -16,19 +16,20 @@
   <input type="hidden" name="board" value="{{.Board}}">
   <label class="sr-only" for="run">회차</label>
   <select id="run" name="run">
-    <option value="">저장된 최신 회차{{if .Runs}}{{with index .Runs 0}} · {{label .Session}} · {{date .CutoffAt}}{{end}}{{else}} 없음{{end}}</option>
+    <option value="">저장된 최신 회차{{if .Runs}}{{with index .Runs 0}} · {{storedLabel .Market .Session}} · {{date .CutoffAt}}{{end}}{{else}} 없음{{end}}</option>
     {{range .Runs}}
-    <option value="{{.ID}}"{{if eq .ID $.RunID}} selected{{end}}>{{label .Session}} · {{date .CutoffAt}}</option>
+    <option value="{{.ID}}"{{if eq .ID $.RunID}} selected{{end}}>{{storedLabel .Market .Session}} · {{date .CutoffAt}}</option>
     {{end}}
   </select>
   <button>회차 선택</button>
 </form>
 {{if .Run}}
 <section class="session-heading" aria-label="시장 상태">
-  <h2>{{sessionHeading .Run.Session}}</h2>
-  <p><span>가격 시각</span> · {{priceBasis .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>
+  <h2>현재 장: {{currentSession .Market}}</h2>
+  <p>저장 점수: {{storedSession .Run}} {{cutoffHM .Run.CutoffAt}} · <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time></p>
+  <p>점수에 쓴 가격 기준: {{priceBasisValue .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>
 </section>
-<p class="run-headline">{{label .Run.Market}} · {{label .Run.Session}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
+<p class="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
 <p class="muted">점수는 저장된 회차 기준이며 현재 실시간 시세는 표시하지 않습니다.</p>
 <nav class="switch boards" aria-label="후보 보드">
   {{range .Boards}}<a href="{{.URL}}"{{if .Sell}} class="sell-switch"{{end}}{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}

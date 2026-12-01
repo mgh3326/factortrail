@@ -18,8 +18,9 @@
 {{end}}
 
 {{define "headline"}}
-<p class="run-headline">{{label .Market}} · {{label .Session}} · 후보 컷오프 <time datetime="{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .CutoffAt}}</time> · 저장 <time datetime="{{.StoredAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .StoredAt}}</time> · 회차 {{shortID .ID}} · {{priceBasis .}} · {{age .CutoffAt}}</p>
-<p class="muted">점수는 저장된 회차 기준이며 현재 실시간 시세는 표시하지 않습니다.</p>
+<p class="session-heading">현재 장: {{currentSession .Market}}</p>
+<p class="run-headline">{{label .Market}} · {{storedSession .}} · 후보 컷오프 <time datetime="{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .CutoffAt}}</time> · 저장 <time datetime="{{.StoredAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .StoredAt}}</time> · 회차 {{shortID .ID}} · {{priceBasis .}} · {{age .CutoffAt}}</p>
+<p class="muted">저장 점수: {{storedSession .}} {{cutoffHM .CutoffAt}} · 점수에 쓴 가격 기준: {{priceBasisValue .}} · 점수는 저장된 회차 기준이며 현재 실시간 시세는 표시하지 않습니다.</p>
 {{end}}
 
 {{define "error"}}
