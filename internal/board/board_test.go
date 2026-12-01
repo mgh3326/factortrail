@@ -277,14 +277,14 @@ func TestSymbolPage(t *testing.T) {
 	target := "/symbol?market=us&run=" + runID + "&symbol=SYN.X"
 	body := request(t, h, "GET", target, false, 200)
 	requireText(t, body, "&lt;b&gt;가상기업&lt;/b&gt;", "SYN.X", "75.4점", "미확인", "시장 위험", "사용됨", "오래된 값 있음",
-		"오래된 데이터", "데이터 누락", "기록 없음", "백분위", "1/3", "입력 충족도 2/5", "긍정 기여 · 사용 요인",
-		"부정 기여 · 사용 요인", "오래된 값 있음", "데이터 누락", "사용 상태 미확인", "오래된 데이터", "데이터 누락", "기록 없음", "저장 백분위", "1/3", "-1/4", "기여 방향 긍정", "기여 방향 부정", "&lt;synthetic&gt;", "최초 수신", "‹ 점수표", "레벨 계획", "기준 시점에 확인된 계획 없음")
+		"오래된 데이터", "미사용", "기록 없음", "백분위", "1/3", "사용 요인 미기록 · 준비율 미기록", "긍정 기여 · 사용 요인",
+		"부정 기여 · 사용 요인", "오래된 값 있음", "미사용 요인", "사용 상태 미확인", "오래된 데이터", "데이터 누락", "기록 없음", "저장 백분위", "1/3", "-1/4", "기여 방향 긍정", "기여 방향 부정", "&lt;synthetic&gt;", "최초 수신", "‹ 점수표", "레벨 계획", "기준 시점에 확인된 계획 없음")
 	positive := strings.Index(body, "긍정 기여 · 사용 요인")
 	negative := strings.Index(body, "부정 기여 · 사용 요인")
 	stale := strings.Index(body, "오래된 값 있음")
-	missing := strings.Index(body, "데이터 누락")
-	if !(positive >= 0 && positive < negative && negative < stale && stale < missing) {
-		t.Fatalf("factor groups are not ordered used positive, used negative, stale, missing: %d %d %d %d", positive, negative, stale, missing)
+	unused := strings.Index(body, "미사용 요인")
+	if !(positive >= 0 && positive < negative && negative < stale && stale < unused) {
+		t.Fatalf("factor groups are not ordered used positive, used negative, stale, unused: %d %d %d %d", positive, negative, stale, unused)
 	}
 	rejectText(t, body, "<b>가상기업</b>", "<synthetic>", `id="run-notice"`, "/assets/run-notice.js")
 	request(t, h, "GET", target+"&board=sell", false, 404)
@@ -390,7 +390,7 @@ func TestScoreSignsAndFactorUsageLabels(t *testing.T) {
 	if got := scoreTone(at.ScoringRow{BuyStrength: "-0.25"}, "buy"); got != "down" {
 		t.Fatalf("negative score tone = %q, want down", got)
 	}
-	for key, want := range map[string]string{"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "데이터 누락"} {
+	for key, want := range map[string]string{"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "미사용"} {
 		if got := label(key); got != want {
 			t.Errorf("label(%q) = %q, want %q", key, got, want)
 		}
@@ -439,4 +439,243 @@ func TestEmptyAndUnavailablePages(t *testing.T) {
 			rejectText(t, body, "<html", "<head>")
 		})
 	}
+}
+
+func TestCoverageUsesRequiredFactorsAndUnknownWhenUnrecorded(t *testing.T) {
+	required := []string{"rsi", "momentum", "turnover"}
+	factor := func(usage, reason string) at.ScoringFactor {
+		return at.ScoringFactor{Usage: usage, UsageReason: reason, Percentile: "1/3"}
+	}
+	full := map[string]at.ScoringFactor{
+		"rsi":      factor("used", ""),
+		"momentum": factor("used", ""),
+		"turnover": factor("missing", "missing_data"),
+	}
+	if got := coverage(at.ScoringRow{Factors: full}, "buy", required); got != "2/3" {
+		t.Fatalf("coverage with required set = %q, want 2/3", got)
+	}
+	if got := coverage(at.ScoringRow{Factors: full}, "futures_short", required); got != "2/3" {
+		t.Fatalf("futures_short coverage with required set = %q, want 2/3", got)
+	}
+	// Entry boards ignore stored extras outside the required set.
+	withExtra := map[string]at.ScoringFactor{"news_direction": factor("used", "")}
+	for name, item := range full {
+		withExtra[name] = item
+	}
+	if got := coverage(at.ScoringRow{Factors: withExtra}, "buy", required); got != "2/3" {
+		t.Fatalf("coverage counts only the required set, got %q", got)
+	}
+	for name, tc := range map[string]struct {
+		factors map[string]at.ScoringFactor
+		board   string
+	}{
+		"null usage": {map[string]at.ScoringFactor{
+			"rsi": factor("", ""), "momentum": factor("used", ""), "turnover": factor("used", ""),
+		}, "buy"},
+		"not recorded": {map[string]at.ScoringFactor{
+			"rsi": factor("", "not_recorded"), "momentum": factor("used", ""), "turnover": factor("used", ""),
+		}, "buy"},
+		"required key absent": {map[string]at.ScoringFactor{
+			"rsi": factor("used", ""), "momentum": factor("used", ""),
+		}, "buy"},
+		"unrecorded fallback": {map[string]at.ScoringFactor{
+			"rsi": factor("", "not_recorded"), "momentum": factor("used", ""),
+		}, "sell"},
+	} {
+		required := required
+		if tc.board != "buy" && tc.board != "futures_short" {
+			required = nil
+		}
+		if got := coverage(at.ScoringRow{Factors: tc.factors}, tc.board, required); got != "미기록" {
+			t.Errorf("%s coverage = %q, want 미기록", name, got)
+		}
+	}
+	// Non-entry boards without a required set fall back to recorded usage.
+	if got := coverage(at.ScoringRow{Factors: full}, "sell", nil); got != "2/3" {
+		t.Fatalf("sell coverage = %q, want 2/3", got)
+	}
+	if got := coverage(at.ScoringRow{}, "buy", required); got != "미기록" {
+		t.Fatalf("empty buy factors = %q, want 미기록", got)
+	}
+	if got := coverage(at.ScoringRow{}, "sell", nil); got != "미확인" {
+		t.Fatalf("empty sell factors = %q, want 미확인", got)
+	}
+}
+
+func TestReadinessIsSeparateFromUsedFactors(t *testing.T) {
+	if got := readiness(at.ScoringRow{Readiness: "0.55"}); got != "55%" {
+		t.Fatalf("readiness 0.55 = %q, want 55%%", got)
+	}
+	for _, row := range []at.ScoringRow{
+		{},
+		{Readiness: "", ReadinessReason: "not_recorded"},
+		{Readiness: "0", ReadinessReason: "not_recorded"},
+	} {
+		if got := readiness(row); got != "미기록" {
+			t.Errorf("unrecorded readiness = %q, want 미기록", got)
+		}
+		if got := readinessTitle(row); got != "" {
+			t.Errorf("unrecorded readiness title = %q, want empty", got)
+		}
+	}
+	if got := readinessTitle(at.ScoringRow{Readiness: "7e-1"}); got != "7e-1" {
+		t.Fatalf("readiness title = %q, want raw 7e-1", got)
+	}
+}
+
+func groupMembers(groups []factorGroup) map[string][]string {
+	members := map[string][]string{}
+	for _, group := range groups {
+		for _, item := range group.Factors {
+			members[group.Title] = append(members[group.Title], item.Name)
+		}
+	}
+	return members
+}
+
+func TestNeutralAndUnknownContributionStayDistinct(t *testing.T) {
+	members := groupMembers(factorGroups(map[string]at.ScoringFactor{
+		"zero":    {Usage: "used", Percentile: "0"},
+		"zeroRat": {Usage: "used", Percentile: "0/5"},
+		"pos":     {Usage: "used", Percentile: "1/3"},
+		"neg":     {Usage: "used", Percentile: "-1/4"},
+		"empty":   {Usage: "used", Percentile: ""},
+		"broken":  {Usage: "used", Percentile: "abc"},
+	}, nil))
+	contains := func(title, name string) bool {
+		for _, got := range members[title] {
+			if got == name {
+				return true
+			}
+		}
+		return false
+	}
+	for _, name := range []string{"zero", "zeroRat"} {
+		if !contains("중립 기여 · 사용 요인", name) {
+			t.Errorf("known zero percentile %q is not under the neutral heading: %v", name, members)
+		}
+	}
+	for _, name := range []string{"empty", "broken"} {
+		if !contains("기여도 미확인 · 사용 요인", name) {
+			t.Errorf("unknown percentile %q is not under the unknown heading: %v", name, members)
+		}
+	}
+	if contains("기여도 미확인 · 사용 요인", "zero") || contains("중립 기여 · 사용 요인", "empty") {
+		t.Errorf("neutral and unknown percentiles share a heading: %v", members)
+	}
+}
+
+func TestUnusedStaleMissingStayDistinct(t *testing.T) {
+	members := groupMembers(factorGroups(map[string]at.ScoringFactor{
+		"flow": {Usage: "present_but_stale", Reason: "missing"},
+		"news": {Usage: "missing", Reason: "missing_data"},
+		"rsi":  {UsageReason: "not_recorded"},
+	}, []string{"flow", "news", "rsi", "momentum"}))
+	contains := func(title, name string) bool {
+		for _, got := range members[title] {
+			if got == name {
+				return true
+			}
+		}
+		return false
+	}
+	if !contains("오래된 값 있음", "flow") {
+		t.Errorf("stale factor is not stale: %v", members)
+	}
+	if !contains("미사용 요인", "news") {
+		t.Errorf("recorded-missing factor is not unused: %v", members)
+	}
+	if !contains("사용 상태 미확인", "rsi") {
+		t.Errorf("unrecorded factor does not stay unknown: %v", members)
+	}
+	if !contains("데이터 누락", "momentum") {
+		t.Errorf("required-but-absent factor is not missing: %v", members)
+	}
+}
+
+func TestObservationFormattingKeepsRawInTitle(t *testing.T) {
+	observed := func(value string) *at.ScoringObservation {
+		return &at.ScoringObservation{Value: value, Source: "synthetic", EventAt: time.Now(), FirstObservedAt: time.Now()}
+	}
+	for _, tc := range []struct {
+		name, factor, value, market, text, title string
+	}{
+		{"rsi", "rsi", "63.45", "kr", "63.5", "63.45"},
+		{"momentum", "momentum", "0.01234", "us", "+1.23%", "0.01234"},
+		{"distance", "distance_to_support", "-0.005", "kr", "-0.50%", "-0.005"},
+		{"consensus", "consensus_revision", "0", "kr", "+0.00%", "0"},
+		{"volatility", "volatility", "0.008765", "us", "0.88%", "0.008765"},
+		{"turnover kr large", "turnover", "123456789", "kr", "1.23억", "123456789"},
+		{"turnover kr small", "turnover", "54321", "upbit", "5.43만", "54321"},
+		{"turnover us large", "turnover", "2500000", "us", "2.50M", "2500000"},
+		{"turnover us small", "turnover", "1500", "binance", "1.50K", "1500"},
+		{"turnover below unit", "turnover", "999", "us", "999", ""},
+		{"direction raw", "news_direction", "1", "us", "1", ""},
+		{"unparseable raw", "rsi", "abc", "kr", "abc", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := observed(tc.value)
+			if got := observationText(tc.factor, obs, tc.market); got != tc.text {
+				t.Fatalf("observationText = %q, want %q", got, tc.text)
+			}
+			if got := observationTitle(tc.factor, obs, tc.market); got != tc.title {
+				t.Fatalf("observationTitle = %q, want %q", got, tc.title)
+			}
+		})
+	}
+	if got := observationText("rsi", nil, "kr"); got != "미제공" {
+		t.Fatalf("nil observation = %q, want 미제공", got)
+	}
+	if got := scoreTitle(at.ScoringRow{BuyStrength: "377/500"}, "buy"); got != "377/500" {
+		t.Fatalf("buy score title = %q, want raw fraction", got)
+	}
+	if got := scoreTitle(at.ScoringRow{ReduceBasis: "4313/6293"}, "sell"); got != "" {
+		t.Fatalf("sell score title = %q, want empty for raw display", got)
+	}
+}
+
+func TestBoardSeparatesUsedFactorsAndReadiness(t *testing.T) {
+	run := testRun("kr")
+	run.RequiredBuyFactors = []string{"rsi", "momentum", "turnover"}
+	used := func() map[string]at.ScoringFactor {
+		return map[string]at.ScoringFactor{
+			"rsi":      {Usage: "used", Percentile: "1/3", Observation: &at.ScoringObservation{Value: "63.4", Source: "synthetic", EventAt: run.CutoffAt, FirstObservedAt: run.StoredAt}},
+			"momentum": {Usage: "used", Percentile: "1/4"},
+			"turnover": {Usage: "used", Percentile: "-1/4", Observation: &at.ScoringObservation{Value: "123456789", Source: "synthetic", EventAt: run.CutoffAt, FirstObservedAt: run.StoredAt}},
+		}
+	}
+	rank := 1
+	run.Boards["buy"] = []at.ScoringRow{
+		{Symbol: "SYN-NEW", Rank: &rank, BuyStrength: "377/500", Readiness: "0.55", Factors: used()},
+		{Symbol: "SYN-OLD", ReadinessReason: "not_recorded", Factors: map[string]at.ScoringFactor{
+			"rsi": {UsageReason: "not_recorded"}, "momentum": {UsageReason: "not_recorded"}, "turnover": {UsageReason: "not_recorded"},
+		}},
+	}
+	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
+	requireText(t, body, "사용 요인 3/3 · 준비율 55%", "사용 요인 미기록 · 준비율 미기록", `title="377/500"`, `title="0.55"`)
+	rejectText(t, body, "0/3", "0/10")
+}
+
+func TestHtmxKeepsAccessTargetIntact(t *testing.T) {
+	body := request(t, handlerFor(t, &fixture{}), "GET", "/?market=upbit", false, 200)
+	requireText(t, body, `"code":"401","swap":false`, `"code":"403","swap":false`, `"code":"[45]..","swap":true,"error":true`)
+	i401 := strings.Index(body, `"code":"401","swap":false`)
+	i403 := strings.Index(body, `"code":"403","swap":false`)
+	i45 := strings.Index(body, `"code":"[45].."`)
+	if !(i401 >= 0 && i403 >= 0 && i45 >= 0 && i401 < i45 && i403 < i45) {
+		t.Fatalf("401/403 must disable swaps before the 4xx/5xx rule: %d %d %d", i401, i403, i45)
+	}
+}
+
+func TestSymbolNeutralFactorRendersExplicitHeading(t *testing.T) {
+	run := testRun("us")
+	run.Boards["buy"] = []at.ScoringRow{{
+		Symbol: "SYN.X", BuyStrength: "0",
+		Factors: map[string]at.ScoringFactor{
+			"momentum": {Usage: "used", Percentile: "0"},
+			"flow":     {Usage: "used", Percentile: ""},
+		},
+	}}
+	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=us&run="+runID+"&symbol=SYN.X", false, 200)
+	requireText(t, body, "중립 기여 · 사용 요인", "기여도 미확인 · 사용 요인", "기여 방향 중립")
 }

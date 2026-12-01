@@ -24,12 +24,16 @@ func (r ScoringRunSummary) valid() bool {
 
 type ScoringRun struct {
 	ScoringRunSummary
-	Boards          map[string][]ScoringRow      `json:"boards"`
-	States          map[string]ScoringBoardState `json:"board_states"`
-	Symbol          string                       `json:"symbol"`
-	Name            string                       `json:"name"`
-	LevelPlan       *ScoringLevelPlan            `json:"level_plan"`
-	LevelPlanReason string                       `json:"level_plan_reason"`
+	Boards map[string][]ScoringRow      `json:"boards"`
+	States map[string]ScoringBoardState `json:"board_states"`
+	Symbol string                       `json:"symbol"`
+	Name   string                       `json:"name"`
+	// RequiredBuyFactors is the authoritative required-factor set recorded
+	// with the run for the entry boards. Runs stored before the policy
+	// recorded it leave this empty, and the denominator is then unknown.
+	RequiredBuyFactors []string          `json:"required_buy_factors"`
+	LevelPlan          *ScoringLevelPlan `json:"level_plan"`
+	LevelPlanReason    string            `json:"level_plan_reason"`
 }
 
 // ScoringLevelPlan is the read-only plan recorded with a symbol detail.
