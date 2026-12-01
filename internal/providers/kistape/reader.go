@@ -59,6 +59,7 @@ type Reader struct {
 
 type symbolState struct {
 	quote         Quote
+	quoteAt       time.Time
 	bookAt        time.Time
 	tradeAt       time.Time
 	priceAt       time.Time
@@ -223,17 +224,19 @@ func (r *Reader) applyQuote(quote Quote) {
 		r.symbols[quote.Symbol] = state
 	}
 	if quote.Kind == KindResync {
-		if quote.FirstReceivedAt.After(state.resyncAt) {
+		// A resync older than a frame already applied did not reset that
+		// frame's state, so it must not replace the newer identity either.
+		if quote.FirstReceivedAt.After(state.resyncAt) && !quote.FirstReceivedAt.Before(state.quoteAt) {
 			state.resyncAt = quote.FirstReceivedAt
 			state.firstReceived = time.Time{}
+			state.quote.Symbol = quote.Symbol
+			state.quote.Market = quote.Market
+			state.quote.Venue = quote.Venue
+			state.quote.Session = quote.Session
+			state.quote.SessionLabel = quote.SessionLabel
+			state.quote.Source = quote.Source
+			state.quote.Kind = quote.Kind
 		}
-		state.quote.Symbol = quote.Symbol
-		state.quote.Market = quote.Market
-		state.quote.Venue = quote.Venue
-		state.quote.Session = quote.Session
-		state.quote.SessionLabel = quote.SessionLabel
-		state.quote.Source = quote.Source
-		state.quote.Kind = quote.Kind
 		return
 	}
 	// A frame received before the newest resync belongs to the stream epoch
@@ -241,6 +244,7 @@ func (r *Reader) applyQuote(quote Quote) {
 	if !state.resyncAt.IsZero() && !quote.FirstReceivedAt.After(state.resyncAt) {
 		return
 	}
+	newest := !quote.FirstReceivedAt.Before(state.quoteAt)
 	switch quote.Kind {
 	case KindBook:
 		if quote.FirstReceivedAt.Before(state.bookAt) {
@@ -277,6 +281,12 @@ func (r *Reader) applyQuote(quote Quote) {
 	default:
 		return
 	}
+	if !newest {
+		// This frame only refreshed its own independent fields; the newest
+		// frame's identity, session and receive time stay authoritative.
+		return
+	}
+	state.quoteAt = quote.FirstReceivedAt
 	state.quote.Symbol = quote.Symbol
 	state.quote.Kind = quote.Kind
 	state.quote.Market = quote.Market
@@ -288,15 +298,6 @@ func (r *Reader) applyQuote(quote Quote) {
 	if state.firstReceived.IsZero() {
 		state.firstReceived = quote.FirstReceivedAt
 	}
-}
-
-// lastData is the receive time of the newest book or trade frame applied
-// since the last resync.
-func (s *symbolState) lastData() time.Time {
-	if s.bookAt.After(s.tradeAt) {
-		return s.bookAt
-	}
-	return s.tradeAt
 }
 
 // Snapshot returns the last quote per symbol, sorted by symbol, with its
@@ -375,13 +376,12 @@ func (r *Reader) freshness(state *symbolState, now time.Time) Freshness {
 	if !ExpectedFrames(state.quote.Session) {
 		return FreshnessUnknown
 	}
-	last := state.lastData()
 	// A resync newer than every frame applied since marks the quote stale
 	// until a frame received after it arrives.
-	if !state.resyncAt.IsZero() && state.resyncAt.After(last) {
+	if !state.resyncAt.IsZero() && state.resyncAt.After(state.quoteAt) {
 		return FreshnessStale
 	}
-	if now.Sub(last) > r.staleAfter {
+	if now.Sub(state.quoteAt) > r.staleAfter {
 		return FreshnessStale
 	}
 	return FreshnessFresh

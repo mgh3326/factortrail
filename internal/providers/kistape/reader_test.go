@@ -214,6 +214,11 @@ func TestReaderCountsSkippedEntries(t *testing.T) {
 
 func tradeLineAt(t *testing.T, now time.Time, symbol string) []byte {
 	t.Helper()
+	return tradeLineWithSessionAt(t, now, symbol, "")
+}
+
+func tradeLineWithSessionAt(t *testing.T, now time.Time, symbol, session string) []byte {
+	t.Helper()
 	var record lineRecord
 	if err := json.Unmarshal([]byte(mirrorLines(t)[7]), &record); err != nil {
 		t.Fatal(err)
@@ -221,6 +226,9 @@ func tradeLineAt(t *testing.T, now time.Time, symbol string) []byte {
 	record.Symbol = symbol
 	record.Raw = strings.ReplaceAll(record.Raw, "000660", symbol)
 	record.ReceivedAt = now
+	if session != "" {
+		record.Session = session
+	}
 	line, err := json.Marshal(record)
 	if err != nil {
 		t.Fatal(err)
@@ -283,6 +291,59 @@ func TestReaderOlderTradeKeepsNewerBookPrice(t *testing.T) {
 	}
 	if quote.TradeVolume != 30 || quote.TradePrice != 1274000 {
 		t.Errorf("trade fields not applied: %+v", quote)
+	}
+}
+
+func TestReaderOlderCrossStreamFrameKeepsNewestIdentity(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-5*time.Second))}),
+			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: tradeLineWithSessionAt(t, now.Add(-10*time.Second), "005930", "nightly")}),
+		},
+		read: map[string][]any{},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	quote, _ := reader.Quote("005930")
+	if quote.Session != "live" || quote.SessionLabel != "실전" {
+		t.Errorf("older trade replaced the newest session: %q/%q", quote.Session, quote.SessionLabel)
+	}
+	if quote.Freshness != FreshnessFresh {
+		t.Errorf("older trade changed freshness: %q", quote.Freshness)
+	}
+	if quote.ProviderTime.Raw != "085959" {
+		t.Errorf("older trade replaced the newest provider time: %q", quote.ProviderTime.Raw)
+	}
+	if quote.TradeVolume != 30 {
+		t.Errorf("older trade's independent volume was lost: %d", quote.TradeVolume)
+	}
+}
+
+func TestReaderOlderResyncKeepsNewestIdentity(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-5*time.Second))}),
+			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: lineAt(t, "resync", "nightly", now.Add(-10*time.Second), "")}),
+		},
+		read: map[string][]any{},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	quote, _ := reader.Quote("005930")
+	if quote.Session != "live" || quote.SessionLabel != "실전" {
+		t.Errorf("older resync replaced the newest session: %q/%q", quote.Session, quote.SessionLabel)
+	}
+	if quote.Freshness != FreshnessFresh {
+		t.Errorf("older resync changed freshness: %q", quote.Freshness)
+	}
+	if !quote.FirstReceivedAt.Equal(now.Add(-5 * time.Second)) {
+		t.Errorf("older resync reset first received: %v", quote.FirstReceivedAt)
 	}
 }
 
