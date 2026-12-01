@@ -7,7 +7,7 @@ accounts or secrets.
 ## Commands
 
 ```text
-factortrail serve    run the MCP server
+factortrail serve    run the selected MCP or board profile
 factortrail version  print the build revision
 ```
 
@@ -15,7 +15,7 @@ factortrail version  print the build revision
 passed to the image as the `REVISION` build arg). Without it, the VCS revision
 that `go build` records is used, and `unknown` when neither exists.
 
-## What `serve` exposes
+## What the `retro` profile exposes
 
 | Route | Authentication | Purpose |
 | --- | --- | --- |
@@ -33,9 +33,9 @@ broker client. Both rules are enforced by tests in
 ## Profiles
 
 The server starts with exactly one explicit profile (`--profile` or
-`FACTORTRAIL_PROFILE`). The only profile is `retro`. An empty or unknown name
-refuses to start. A profile is a static table in `internal/mcp/profile.go`;
-there is no default and no dynamic filtering.
+`FACTORTRAIL_PROFILE`), either `retro` or `board`. An empty or unknown name
+refuses to start. The MCP profile uses a static table in `internal/mcp/profile.go`.
+The web route table is defined in `internal/board`.
 
 `tools/call` and `tools/list` are checked against the active profile on every
 request, so a handler that exists on the server but is not in the profile is
@@ -50,8 +50,8 @@ A flag overrides its environment variable. Values never live in Git.
 
 | Name | Kind | Meaning |
 | --- | --- | --- |
-| `--profile` / `FACTORTRAIL_PROFILE` | required | tool profile to serve |
-| `--addr` / `FACTORTRAIL_ADDR` | optional | listen address, default `127.0.0.1:8820` |
+| `--profile` / `FACTORTRAIL_PROFILE` | required | `retro` or `board` |
+| `--addr` / `FACTORTRAIL_ADDR` | optional | listen address, with separate loopback default ports for each profile |
 | `--public-host` / `FACTORTRAIL_PUBLIC_HOST` | optional | the one trusted public `Host` value behind a reverse proxy |
 | `FACTORTRAIL_ACCESS_TEAM_DOMAIN` | env only | Access team domain (bare host name) |
 | `FACTORTRAIL_ACCESS_AUD` | env only | Access application audience tag |
@@ -63,7 +63,7 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_SENTRY_ENVIRONMENT` | env only | optional Sentry environment name |
 | `--dev` | flag only | local testing mode, see below |
 
-The two upstream settings go together: both set, or both unset. With neither,
+The two retro upstream settings go together: both set, or both unset. With neither,
 the process starts, the eleven retro tools stay listed, and each call answers
 that the upstream is not configured.
 
@@ -158,6 +158,56 @@ It refuses any listen address that is not `localhost` or a loopback IP
 literal. Access settings are optional in dev mode: with none set, `/mcp` is
 unauthenticated and the process logs a warning; with all three set they are
 enforced as in production; a partial set is still refused.
+
+## Candidate scoring board
+
+Run `factortrail serve --profile board` as a separate process with its own
+listener and service lifecycle. Independent processes let the operator restart
+or stop the board without interrupting MCP. It uses the same binary and
+Cloudflare Access verifier. The loopback default is port `8821`.
+Set `FACTORTRAIL_PUBLIC_HOST` for the board's public host behind a reverse proxy.
+All three Access settings are required, including with `--dev`.
+
+| Route (GET or HEAD) | Purpose |
+| --- | --- |
+| `/` | Full market/run board or an htmx candidate fragment |
+| `/symbol` | Selected run, board and symbol evidence |
+| `/assets/app.css` | Embedded stylesheet |
+| `/assets/htmx.min.js` | Embedded htmx |
+| `/healthz` | Empty health response |
+
+Every listed route except `/healthz` requires an Access assertion. HTML and
+assets use `Cache-Control: no-store`. htmx history caching is disabled.
+Templates use `html/template` contextual escaping. The stylesheet is byte
+for byte from rowskim `src/app.css` at
+`dd3b8a81429ce642caa688487c4ae88aa85b40b9`.
+
+The only JavaScript asset is [htmx v2.0.10](https://github.com/bigskysoftware/htmx/tree/v2.0.10),
+vendored at `internal/board/assets/htmx.min.js`. Its SHA-256 is
+`71ea67185bfa8c98c39d31717c6fce5d852370fcdfd129db4543774d3145c0de`.
+The adjacent license is included.
+
+The board needs two environment settings at startup.
+
+| Setting | Meaning |
+| --- | --- |
+| `FACTORTRAIL_SCORING_BASE_URL` | auto_trader API origin, HTTP or HTTPS. Use HTTPS outside a trusted local network. |
+| `FACTORTRAIL_SCORING_READ_TOKEN` | Server-held candidate-scoring API read token. |
+
+The provider sends the token only as `X-Candidate-Scoring-Read-Token` to the
+configured origin. The candidate-scoring v1 allowlist adds exactly these
+upstream GET routes in `internal/providers/autotrader/scoring.go`.
+
+- `/trading/api/candidate-scoring/runs`
+- `/trading/api/candidate-scoring/runs/{run_id}`
+- `/trading/api/candidate-scoring/runs/{run_id}/symbols/{symbol}`
+
+The provider validates market, run ID and symbol before a request, bounds
+responses to 4 MiB and requests to 12 seconds, refuses redirects and validates
+the projected response. The route allowlist has an HTTP test. The existing
+provider boundary and database driver guards apply to both profiles.
+The picker shows the latest 100 stored runs for the selected market. Row
+filtering and pagination operate on the selected run, pinned by ID.
 
 ## Retro tools
 

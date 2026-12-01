@@ -119,18 +119,8 @@ func New(cfg Config) (*Provider, error) {
 	if p.maxBody <= 0 {
 		p.maxBody = DefaultMaxResponseBytes
 	}
-	rt := cfg.Transport
-	if rt == nil {
-		rt = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second}
-	}
-	httpClient := &http.Client{
-		Transport: rt,
-		// A redirect is returned to the caller as a 3xx response, which the
-		// provider treats as a failure. The token is never sent elsewhere.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	p.client, err = NewClient(base,
-		WithHTTPClient(httpClient),
+		WithHTTPClient(readHTTPClient(cfg.Transport)),
 		WithRequestEditorFn(func(_ context.Context, req *http.Request) error {
 			req.Header.Set(TokenHeader, token)
 			req.Header.Set("Accept", "application/json")
@@ -141,6 +131,19 @@ func New(cfg Config) (*Provider, error) {
 		return nil, fmt.Errorf("upstream client: %w", err)
 	}
 	return p, nil
+}
+
+func readHTTPClient(transport http.RoundTripper) *http.Client {
+	rt := transport
+	if rt == nil {
+		rt = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second}
+	}
+	return &http.Client{
+		Transport: rt,
+		// A redirect is returned to the caller as a 3xx response, which the
+		// provider treats as a failure. The token is never sent elsewhere.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 func parseBaseURL(raw string) (string, error) {
@@ -195,26 +198,34 @@ type Result = map[string]any
 // a *CallError. do is one of the generated Client methods, already bound to its
 // parameters.
 func (p *Provider) call(ctx context.Context, do func(context.Context) (*http.Response, error)) (Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	body, err := readResponse(ctx, p.timeout, p.maxBody, do)
+	if err != nil {
+		return nil, err
+	}
+	res, err := decodeObject(body)
+	if err != nil {
+		return nil, &CallError{Code: ErrorCodeSchemaMismatch, Status: http.StatusOK}
+	}
+	return res, nil
+}
+
+func readResponse(ctx context.Context, timeout time.Duration, maxBody int64, do func(context.Context) (*http.Response, error)) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := do(ctx)
 	if err != nil {
 		return nil, transportError(ctx, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, p.maxBody+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return nil, transportError(ctx, err)
 	}
-	if int64(len(body)) > p.maxBody {
+	if int64(len(body)) > maxBody {
 		return nil, &CallError{Code: ErrorCodeUpstreamUnavailable, Status: resp.StatusCode}
 	}
 	if resp.StatusCode == http.StatusOK {
-		res, err := decodeObject(body)
-		if err != nil {
-			return nil, &CallError{Code: ErrorCodeSchemaMismatch, Status: resp.StatusCode}
-		}
-		return res, nil
+		return body, nil
 	}
 	return nil, statusError(resp.StatusCode, body)
 }

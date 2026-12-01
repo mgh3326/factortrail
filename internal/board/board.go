@@ -1,0 +1,321 @@
+// Package board renders the read-only candidate scoring pages.
+package board
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"errors"
+	"html/template"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+const pageSize = 20
+
+//go:embed *.html assets/app.css assets/htmx.min.js
+var files embed.FS
+
+type Source interface {
+	Runs(context.Context, string) ([]autotrader.ScoringRunSummary, error)
+	Run(context.Context, string, string) (autotrader.ScoringRun, error)
+	Symbol(context.Context, string, string, string) (autotrader.ScoringRun, error)
+}
+
+type server struct {
+	source Source
+	views  *template.Template
+}
+
+func New(source Source) (http.Handler, error) {
+	views, err := template.New("").Funcs(template.FuncMap{
+		"label": label, "date": date, "priceBasis": priceBasis, "age": age,
+		"score": score, "percent": percent, "unknown": unknown, "rowReason": rowReason,
+		"candidateView": func(row candidate, board string) candidateView { return candidateView{row, board} },
+		"nextLimit":     func(limit int) int { return limit + pageSize },
+	}).ParseFS(files, "*.html")
+	if err != nil {
+		return nil, err
+	}
+	s := server{source: source, views: views}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.board)
+	mux.HandleFunc("GET /symbol", s.symbol)
+	for path, contentType := range map[string]string{
+		"/assets/app.css":     "text/css; charset=utf-8",
+		"/assets/htmx.min.js": "text/javascript; charset=utf-8",
+	} {
+		content, err := files.ReadFile(strings.TrimPrefix(path, "/"))
+		if err != nil {
+			return nil, err
+		}
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(content)
+			}
+		})
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		mux.ServeHTTP(w, r)
+	}), nil
+}
+
+type selection struct {
+	Market, RunID, Board, Filter string
+	Limit                        int
+}
+
+func parseSelection(q url.Values) (selection, bool) {
+	s := selection{Market: q.Get("market"), RunID: q.Get("run"), Board: q.Get("board"), Filter: q.Get("q"), Limit: pageSize}
+	if s.Market == "" {
+		s.Market = "kr"
+	}
+	if s.Board == "" {
+		s.Board = "buy"
+	}
+	if raw := q.Get("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < pageSize || limit%pageSize != 0 {
+			return s, false
+		}
+		s.Limit = limit
+	}
+	return s, autotrader.ValidMarket(s.Market) && (s.RunID == "" || autotrader.ValidRunID(s.RunID)) &&
+		boardLabels[s.Board] != "" && len(s.Filter) <= 256
+}
+
+func (s selection) url(path string, symbol string) string {
+	q := url.Values{"market": {s.Market}, "board": {s.Board}}
+	if s.RunID != "" {
+		q.Set("run", s.RunID)
+	}
+	if s.Filter != "" {
+		q.Set("q", s.Filter)
+	}
+	if s.Limit > pageSize {
+		q.Set("limit", strconv.Itoa(s.Limit))
+	}
+	if symbol != "" {
+		q.Set("symbol", symbol)
+	}
+	return path + "?" + q.Encode()
+}
+
+type link struct {
+	Name, URL     string
+	Current, Sell bool
+}
+
+type candidate struct {
+	autotrader.ScoringRow
+	URL string
+}
+
+type candidateView struct {
+	candidate
+	Board string
+}
+
+type boardPage struct {
+	selection
+	Markets, Boards  []link
+	Runs             []autotrader.ScoringRunSummary
+	Run              *autotrader.ScoringRun
+	Ranked, Excluded []candidate
+	State, Reason    string
+	More             bool
+	HasRows          bool
+}
+
+func (s server) board(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Vary", "HX-Request")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	selected, ok := parseSelection(query)
+	if err != nil || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	partial := r.Header.Get("HX-Request") == "true" && selected.RunID != ""
+	page := boardPage{selection: selected}
+	id := selected.RunID
+	if !partial {
+		for _, market := range markets {
+			page.Markets = append(page.Markets, link{
+				Name: label(market), URL: (selection{Market: market, Board: "buy"}).url("/", ""),
+				Current: market == selected.Market,
+			})
+		}
+		page.Runs, err = s.source.Runs(r.Context(), selected.Market)
+		if err != nil {
+			s.upstreamError(w, err, "점수 회차를 불러올 수 없습니다.")
+			return
+		}
+		if id == "" && len(page.Runs) != 0 {
+			id = page.Runs[0].ID
+		}
+	}
+	if id == "" {
+		s.render(w, "board", page, http.StatusOK)
+		return
+	}
+	run, err := s.source.Run(r.Context(), selected.Market, id)
+	if err != nil {
+		s.upstreamError(w, err, "점수 회차를 불러올 수 없습니다.")
+		return
+	}
+	page.Run = &run
+	if !partial {
+		found := false
+		for _, summary := range page.Runs {
+			found = found || strings.EqualFold(summary.ID, run.ID)
+		}
+		if selected.RunID != "" {
+			page.RunID = run.ID
+		}
+		if !found {
+			page.Runs = append(page.Runs, run.ScoringRunSummary)
+		}
+	}
+	page.fillRows(run)
+	view := "board"
+	if partial {
+		view = "rows"
+	}
+	s.render(w, view, page, http.StatusOK)
+}
+
+func (p *boardPage) fillRows(run autotrader.ScoringRun) {
+	var available []string
+	for _, name := range boards {
+		if applies(run, name) {
+			available = append(available, name)
+		}
+	}
+	if len(available) == 0 {
+		p.Reason = "이 회차에 적용되는 후보 보드가 없습니다."
+		return
+	}
+	if !applies(run, p.Board) {
+		p.Board = available[0]
+	}
+	for _, name := range available {
+		tab := selection{Market: p.Market, RunID: p.RunID, Board: name}
+		p.Boards = append(p.Boards, link{label(name), tab.url("/", ""), name == p.Board, name == "sell"})
+	}
+	state := run.States[p.Board]
+	p.State, p.Reason = state.State, label(state.Reason)
+	rows := run.Boards[p.Board]
+	p.HasRows = len(rows) > 0 && state.State != "unavailable"
+	if !p.HasRows {
+		if p.Reason == "" {
+			p.Reason = "선택한 회차에 이 보드의 후보 데이터가 저장되지 않았습니다."
+		}
+		return
+	}
+	filter := strings.ToLower(strings.TrimSpace(p.Filter))
+	var visible []autotrader.ScoringRow
+	for _, row := range rows {
+		if strings.Contains(strings.ToLower(row.Name+" "+row.Symbol), filter) {
+			visible = append(visible, row)
+		}
+	}
+	sort.SliceStable(visible, func(i, j int) bool {
+		a, b := visible[i], visible[j]
+		if excluded(a) != excluded(b) {
+			return !excluded(a)
+		}
+		return a.Rank != nil && (b.Rank == nil || *a.Rank < *b.Rank)
+	})
+	pinned := p.selection
+	pinned.RunID = run.ID
+	if len(visible) > p.Limit {
+		p.More = true
+		visible = visible[:p.Limit]
+	}
+	for _, row := range visible {
+		entry := candidate{row, pinned.url("/symbol", row.Symbol)}
+		if excluded(row) {
+			p.Excluded = append(p.Excluded, entry)
+		} else {
+			p.Ranked = append(p.Ranked, entry)
+		}
+	}
+}
+
+func applies(run autotrader.ScoringRun, board string) bool {
+	return run.Boards[board] != nil && run.States[board].State != "not_applicable"
+}
+
+func excluded(row autotrader.ScoringRow) bool {
+	reason := rowReason(row)
+	return row.ExclusionReason != "" || strings.HasPrefix(reason, "required_factor_missing:") ||
+		(row.Rank == nil && reason != "" && reason != "not_recorded" && reason != "readiness_unknown")
+}
+
+func (s server) symbol(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	selected, ok := parseSelection(query)
+	symbol := query.Get("symbol")
+	if err != nil || !ok || query.Get("market") == "" || selected.RunID == "" || !autotrader.ValidSymbol(symbol) {
+		http.NotFound(w, r)
+		return
+	}
+	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
+	if err != nil {
+		s.upstreamError(w, err, "종목 상세를 불러올 수 없습니다.")
+		return
+	}
+	if applies(run, selected.Board) {
+		for _, row := range run.Boards[selected.Board] {
+			if row.Symbol == symbol {
+				name := run.Name
+				if name == "" {
+					name = row.Name
+				}
+				s.render(w, "symbol", struct {
+					selection
+					Run        *autotrader.ScoringRun
+					Row        autotrader.ScoringRow
+					Name, Back string
+				}{selected, &run, row, name, selected.url("/", "")}, http.StatusOK)
+				return
+			}
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func (s server) upstreamError(w http.ResponseWriter, err error, message string) {
+	status := http.StatusBadGateway
+	var call *autotrader.CallError
+	if errors.As(err, &call) {
+		switch {
+		case call.Status == http.StatusNotFound:
+			status, message = http.StatusNotFound, "저장된 데이터를 찾을 수 없습니다."
+		case call.Code == autotrader.ErrorCodeTimeout:
+			status, message = http.StatusGatewayTimeout, "점수 데이터 응답 시간이 초과되었습니다."
+		}
+	}
+	s.render(w, "error", message, status)
+}
+
+func (s server) render(w http.ResponseWriter, name string, data any, status int) {
+	var body bytes.Buffer
+	if err := s.views.ExecuteTemplate(&body, name, data); err != nil {
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(body.Bytes())
+}

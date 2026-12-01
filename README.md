@@ -10,6 +10,11 @@ P0 provides eleven read-only MCP tools backed by the `retro/v1` HTTP API of [aut
 
 This build serves the `retro` profile with the eleven tools, behind Cloudflare Access authentication, through a client generated from a pinned copy of the auto_trader contract. See [docs/service.md](docs/service.md).
 
+The `board` profile shows stored candidate-scoring runs, boards and symbol
+evidence from auto_trader. It uses Go templates and vendored htmx and runs as
+a separate Factortrail process behind Cloudflare Access. See the
+[board service settings](docs/service.md#candidate-scoring-board).
+
 Later capabilities may own data quality, datasets, and analysis when their value, source of truth, validation, migration, and rollback are established.
 
 ## Observability
