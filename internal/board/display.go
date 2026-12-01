@@ -29,6 +29,7 @@ var (
 		"consensus_revision": "컨센서스 변화", "disclosure_direction": "공시 방향",
 		"news_direction": "뉴스 방향", "earnings_distance": "실적 발표까지 남은 기간",
 		"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "데이터 누락",
+		"active": "유효", "watch": "관찰",
 		"no_positions": "보유 없음", "position_snapshot_unavailable": "포지션 스냅숏 미수신",
 		"no_ranked_candidates":          "순위가 매겨진 후보 없음",
 		"no_candidate_source_rows":      "후보 원천 데이터 없음",
@@ -61,6 +62,40 @@ func label(key string) string {
 		return text
 	}
 	return strings.ReplaceAll(key, "_", " ")
+}
+
+func stateLabel(state string) string {
+	switch state {
+	case "ranked":
+		return "후보 있음"
+	case "held":
+		return "보류"
+	case "empty":
+		return "후보 없음"
+	case "unavailable":
+		return "사용 불가"
+	case "not_applicable":
+		return "해당 없음"
+	default:
+		return "상태 미확인"
+	}
+}
+
+func sessionHeading(session string) string {
+	switch session {
+	case "pre_regular":
+		return "장 시작 전"
+	case "regular":
+		return "정규장"
+	case "post_regular":
+		return "장 마감 후"
+	case "continuous":
+		return "상시 거래"
+	case "closed":
+		return "장 종료"
+	default:
+		return label(session)
+	}
 }
 
 func date(t time.Time) string {
@@ -96,6 +131,26 @@ func unknown(value string) string {
 		return "미확인"
 	}
 	return value
+}
+
+func present(value *string) string {
+	if value == nil || *value == "" {
+		return "미제공"
+	}
+	return *value
+}
+
+func planReason(reason string) string {
+	switch reason {
+	case "no_plan_proven_at_cutoff":
+		return "기준 시점에 확인된 계획 없음"
+	case "plan_product_unsupported":
+		return "이 상품은 계획을 지원하지 않음"
+	case "source_unavailable":
+		return "계획 정보를 불러올 수 없음"
+	default:
+		return label(reason)
+	}
 }
 
 func rowReason(row autotrader.ScoringRow) string {
@@ -209,14 +264,53 @@ func scaled(value string, places int, suffix string) string {
 func percent(value string) string { return scaled(value, 0, "%") }
 
 func score(row autotrader.ScoringRow, board string) string {
+	var value string
 	switch board {
 	case "sell", "futures_close":
 		return unknown(row.ReduceBasis)
 	case "cash_raising":
 		return unknown(row.FundingPriority)
 	case "futures_short":
-		return scaled(row.ShortStrength, 1, "점")
+		value = row.ShortStrength
 	default:
-		return scaled(row.BuyStrength, 1, "점")
+		value = row.BuyStrength
 	}
+	formatted := scaled(value, 1, "점")
+	if number, ok := decimal(value); ok && number.Sign() > 0 {
+		return "+" + formatted
+	}
+	return formatted
+}
+
+func decimal(value string) (*big.Rat, bool) {
+	if !strings.Contains(value, "/") {
+		n, ok := new(big.Rat).SetString(value)
+		return n, ok
+	}
+	if len(value) > 128 {
+		return nil, false
+	}
+	n, ok := new(big.Rat).SetString(value)
+	return n, ok
+}
+
+func scoreTone(row autotrader.ScoringRow, board string) string {
+	value := row.BuyStrength
+	switch board {
+	case "futures_short":
+		value = row.ShortStrength
+	case "sell", "futures_close", "cash_raising":
+		return ""
+	}
+	number, ok := decimal(value)
+	if !ok {
+		return ""
+	}
+	if number.Sign() > 0 {
+		return "up"
+	}
+	if number.Sign() < 0 {
+		return "down"
+	}
+	return ""
 }

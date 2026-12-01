@@ -24,10 +24,25 @@ func (r ScoringRunSummary) valid() bool {
 
 type ScoringRun struct {
 	ScoringRunSummary
-	Boards map[string][]ScoringRow      `json:"boards"`
-	States map[string]ScoringBoardState `json:"board_states"`
-	Symbol string                       `json:"symbol"`
-	Name   string                       `json:"name"`
+	Boards          map[string][]ScoringRow      `json:"boards"`
+	States          map[string]ScoringBoardState `json:"board_states"`
+	Symbol          string                       `json:"symbol"`
+	Name            string                       `json:"name"`
+	LevelPlan       *ScoringLevelPlan            `json:"level_plan"`
+	LevelPlanReason string                       `json:"level_plan_reason"`
+}
+
+// ScoringLevelPlan is the read-only plan recorded with a symbol detail.
+type ScoringLevelPlan struct {
+	State           string   `json:"state"`
+	ReasonCode      string   `json:"reason_code"`
+	RationaleCodes  []string `json:"rationale_codes"`
+	QuoteCurrency   string   `json:"quote_currency"`
+	BuyLimitPrice   *string  `json:"buy_limit_price"`
+	BuyMaxPrice     *string  `json:"buy_max_price"`
+	SellTargetPrice *string  `json:"sell_target_price"`
+	StopPrice       *string  `json:"stop_price"`
+	ValidUntil      *string  `json:"valid_until"`
 }
 
 type ScoringBoardState struct {

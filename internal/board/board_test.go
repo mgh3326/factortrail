@@ -112,7 +112,12 @@ func TestBoardPageAndFragments(t *testing.T) {
 	requireText(t, body, "저장된 최신 회차", "후보 컷오프", "국내 · 정규장", "가격 기준 2026-11-30 14:09 KST",
 		"2026-11-30 14:10 KST", "회차 11111111", "저장 점수(회차 기준)", "실시간 시세는 표시하지 않습니다", " 전", "75.4점", "70%", "SYN20", "더 보기", "미국", "업비트", "바이낸스",
 		`hx-target="#board-rows"`, `src="/assets/htmx.min.js"`)
-	rejectText(t, body, "SYN21", "현금 확보", "선물 숏 후보")
+	rejectText(t, body, "SYN21", "선물 숏 후보")
+	if strings.Index(body, `aria-label="시장"`) > strings.Index(body, "run-picker") {
+		t.Error("market switch should appear before run selection")
+	}
+	requireText(t, body, "점수 시각", "시장 흐름", "준비 중", "감축 · 현금 확보", "매도 검토")
+	rejectText(t, body, `href="/?board=buy&amp;market=us&amp;run=`)
 	if strings.Count(body, `class="candidate"`) != 20 {
 		t.Error("initial page should render 20 candidates")
 	}
@@ -135,6 +140,31 @@ func TestBoardPageAndFragments(t *testing.T) {
 	body = request(t, h, "GET", base+"&limit=40", false, 200)
 	requireText(t, body, "<html", "SYN25", " selected")
 	rejectText(t, body, `id="run-notice"`, "/assets/run-notice.js", "새 회차")
+}
+
+func TestHeldAndCashSummaryStateText(t *testing.T) {
+	run := testRun("kr")
+	run.States = map[string]at.ScoringBoardState{
+		"sell":         {State: "held", Reason: "holdings_snapshot_stale"},
+		"cash_raising": {State: "empty", Reason: "no_cash_raising_candidates"},
+	}
+	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
+	requireText(t, body, "보류", "오래된 보유 스냅숏", "회차 관찰 시각 2026-11-30 14:10 KST", "후보 없음")
+	body = request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr&run="+runID, false, 200)
+	requireText(t, body, `href="/?board=sell&amp;market=kr&amp;run=`+runID+`"`)
+	rejectText(t, body, `href="/?board=buy&amp;market=us&amp;run=`)
+}
+
+func TestBinanceShowsFuturesBoardsAndSummary(t *testing.T) {
+	run := testRun("binance")
+	run.Boards["futures_close"] = []at.ScoringRow{}
+	run.Boards["futures_short"] = []at.ScoringRow{}
+	run.States = map[string]at.ScoringBoardState{
+		"futures_close": {State: "empty", Reason: "no_futures_close_candidates"},
+		"futures_short": {State: "ranked"},
+	}
+	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=binance", false, 200)
+	requireText(t, body, "선물 포지션 청산", "선물 숏 후보", "후보 없음", "후보 있음")
 }
 
 func TestFilterLengthMatchesBrowserUTF16Units(t *testing.T) {
@@ -207,6 +237,7 @@ func TestSymbolPage(t *testing.T) {
 	run := testRun("us")
 	run.Name = "<b>가상기업</b>"
 	run.Symbol = "SYN.X"
+	run.LevelPlanReason = "no_plan_proven_at_cutoff"
 	run.Boards["buy"] = []at.ScoringRow{{
 		Symbol: run.Symbol, BuyStrength: "0.754", ExclusionReason: "market_risk",
 		Factors: map[string]at.ScoringFactor{
@@ -219,12 +250,13 @@ func TestSymbolPage(t *testing.T) {
 			"turnover": {Usage: "used", Percentile: "-1/4"},
 		},
 	}}
-	h := handlerFor(t, &fixture{run: run})
+	f := &fixture{run: run}
+	h := handlerFor(t, f)
 	target := "/symbol?market=us&run=" + runID + "&symbol=SYN.X"
 	body := request(t, h, "GET", target, false, 200)
 	requireText(t, body, "&lt;b&gt;가상기업&lt;/b&gt;", "SYN.X", "75.4점", "미확인", "시장 위험", "사용됨", "오래된 값 있음",
 		"오래된 데이터", "데이터 누락", "기록 없음", "백분위", "1/3", "입력 충족도 2/5", "긍정 기여 · 사용 요인",
-		"부정 기여 · 사용 요인", "오래된 값 있음", "데이터 누락", "사용 상태 미확인", "오래된 데이터", "데이터 누락", "기록 없음", "저장 백분위", "1/3", "-1/4", "기여 방향 긍정", "기여 방향 부정", "&lt;synthetic&gt;", "최초 수신", "‹ 점수표")
+		"부정 기여 · 사용 요인", "오래된 값 있음", "데이터 누락", "사용 상태 미확인", "오래된 데이터", "데이터 누락", "기록 없음", "저장 백분위", "1/3", "-1/4", "기여 방향 긍정", "기여 방향 부정", "&lt;synthetic&gt;", "최초 수신", "‹ 점수표", "레벨 계획", "기준 시점에 확인된 계획 없음", "차트 열기")
 	positive := strings.Index(body, "긍정 기여 · 사용 요인")
 	negative := strings.Index(body, "부정 기여 · 사용 요인")
 	stale := strings.Index(body, "오래된 값 있음")
@@ -234,9 +266,33 @@ func TestSymbolPage(t *testing.T) {
 	}
 	rejectText(t, body, "<b>가상기업</b>", "<synthetic>", `id="run-notice"`, "/assets/run-notice.js")
 	request(t, h, "GET", target+"&board=sell", false, 404)
+	f.run.LevelPlan = &at.ScoringLevelPlan{State: "active", QuoteCurrency: "USD", BuyLimitPrice: stringPtr("100"), BuyMaxPrice: stringPtr("105"), SellTargetPrice: stringPtr("120"), StopPrice: stringPtr("95"), ValidUntil: stringPtr("2026-12-01T00:00:00Z")}
+	body = request(t, h, "GET", target, false, 200)
+	requireText(t, body, "매수 구간", "100 – 105", "목표가", "120", "손절가", "95", "만료", "2026-12-01T00:00:00Z")
 	run.Boards["buy"][0].Factors = nil
 	body = request(t, h, "GET", target, false, 200)
 	requireText(t, body, "저장된 요인이 없습니다")
+}
+
+func stringPtr(value string) *string { return &value }
+
+func TestScoreSignsAndFactorUsageLabels(t *testing.T) {
+	if got := score(at.ScoringRow{BuyStrength: "3/4"}, "buy"); got != "+75.0점" {
+		t.Fatalf("positive score = %q, want explicit plus", got)
+	}
+	if got := scoreTone(at.ScoringRow{BuyStrength: "-0.25"}, "buy"); got != "down" {
+		t.Fatalf("negative score tone = %q, want down", got)
+	}
+	for key, want := range map[string]string{"used": "사용됨", "present_but_stale": "오래된 값 있음", "missing": "데이터 누락"} {
+		if got := label(key); got != want {
+			t.Errorf("label(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestThemeStylesAreAvailable(t *testing.T) {
+	body := request(t, handlerFor(t, &fixture{}), "GET", "/assets/app.css", false, 200)
+	requireText(t, body, "color-scheme: dark", "@media (prefers-color-scheme: light)", "--up:", "--down:", "grid-template-columns: minmax(0, 1.6fr")
 }
 
 func TestEmptyAndUnavailablePages(t *testing.T) {
