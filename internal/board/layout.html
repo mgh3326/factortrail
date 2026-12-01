@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true},{"code":"...","swap":true}]}'>
   <title>{{.}} · Factortrail</title>
   <link rel="stylesheet" href="/assets/app.css">
   <script defer src="/assets/htmx.min.js"></script>
@@ -18,11 +18,16 @@
 {{end}}
 
 {{define "headline"}}
-<p class="run-headline">{{label .Market}} · {{label .Session}} · 후보 컷오프 <time datetime="{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .CutoffAt}}</time> · {{priceBasis .}} · {{age .CutoffAt}}</p>
+<p class="run-headline">{{label .Market}} · {{label .Session}} · 후보 컷오프 <time datetime="{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .CutoffAt}}</time> · 저장 <time datetime="{{.StoredAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .StoredAt}}</time> · 회차 {{shortID .ID}} · {{priceBasis .}} · {{age .CutoffAt}}</p>
+<p class="muted">점수는 저장된 회차 기준이며 현재 실시간 시세는 표시하지 않습니다.</p>
 {{end}}
 
 {{define "error"}}
 {{template "start" "점수 데이터"}}
 <div class="empty" role="alert">{{.}}</div>
 {{template "end"}}
+{{end}}
+
+{{define "rows-error"}}
+<section class="board-section empty" id="board-rows" role="alert">{{.}}</section>
 {{end}}

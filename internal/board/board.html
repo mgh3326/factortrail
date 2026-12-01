@@ -45,7 +45,7 @@
   {{if and .HasRows .Reason}}<p class="muted" role="status">{{.Reason}}</p>{{end}}
   {{if .Ranked}}
   <div class="panel candidate-panel">
-    <div class="candidate-head" aria-hidden="true"><span>순위</span><span>종목</span><span>점수</span><span>준비율</span></div>
+    <div class="candidate-head" aria-hidden="true"><span>순위</span><span>종목</span><span>저장 점수(회차 기준)</span><span>입력 충족도</span></div>
     <ul>{{range .Ranked}}{{template "candidate" (candidateView . $.Board)}}{{end}}</ul>
   </div>
   {{end}}
@@ -79,7 +79,7 @@
     <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>
     <span class="candidate-symbol">{{if .Name}}<strong>{{.Name}}</strong><small>{{.Symbol}}</small>{{else}}<strong>{{.Symbol}}</strong>{{end}}</span>
     <span class="candidate-score">{{score .ScoringRow .Board}}</span>
-    <span class="candidate-readiness">{{percent .Readiness}}</span>
+    <span class="candidate-readiness">{{coverage .ScoringRow}} · {{percent .Readiness}}</span>
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
   </a>
