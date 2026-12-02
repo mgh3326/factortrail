@@ -73,7 +73,7 @@ func newHandlerWithRSI(source Source, streams RunStreamSource, rsi MinuteBarSour
 		"historicalPlanState": historicalPlanState, "planExpiry": planExpiry, "planRationale": planRationale,
 		"observationText": observationText, "observationTitle": observationTitle,
 		"currentSession": currentSession, "storedSession": storedSession, "storedLabel": storedLabel,
-		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded, "formatRSI": formatRSI,
+		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded, "formatRSI": formatRSI, "formatRSITime": formatRSITime,
 		"candidateView": func(row candidate, board string) candidateView { return candidateView{row, board} },
 		"nextLimit":     func(limit int) int { return limit + pageSize },
 	}).ParseFS(files, "*.html")

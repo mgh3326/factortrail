@@ -4,6 +4,7 @@
     const market = liveRSI.dataset.market;
     const symbol = liveRSI.dataset.symbol;
     let stream;
+    let timer;
     let refreshing = false;
     const refresh = async () => {
       if (refreshing) return;
@@ -22,8 +23,8 @@
         refreshing = false;
       }
     };
-    const timer = window.setInterval(refresh, 60000);
-    if (window.EventSource) {
+    const connect = () => {
+      if (!window.EventSource || stream) return;
       stream = new EventSource("/events?" + new URLSearchParams({market}));
       stream.addEventListener("run", (event) => {
         try {
@@ -32,11 +33,25 @@
           // Ignore malformed events and keep the periodic refresh.
         }
       });
-    }
-    window.addEventListener("pagehide", () => {
+    };
+    const start = (catchUp) => {
+      if (!timer) timer = window.setInterval(refresh, 60000);
+      connect();
+      if (catchUp) void refresh();
+    };
+    const stop = () => {
       if (stream) stream.close();
-      window.clearInterval(timer);
+      stream = undefined;
+      if (timer) window.clearInterval(timer);
+      timer = undefined;
+    };
+    window.addEventListener("pagehide", () => {
+      stop();
     });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) start(true);
+    });
+    start(false);
     return;
   }
   const notice = document.getElementById("run-notice");

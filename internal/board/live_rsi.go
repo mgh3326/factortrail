@@ -17,9 +17,10 @@ type rsiBucket struct {
 
 // MinuteBar is a stored one-minute close, identified by its listing venue.
 type MinuteBar struct {
-	At    time.Time
-	Venue string
-	Close float64
+	At         time.Time
+	ReceivedAt time.Time
+	Venue      string
+	Close      float64
 }
 
 // MinuteBarSource reads only persisted one-minute candles for a session.
@@ -30,7 +31,7 @@ type MinuteBarSource interface {
 type liveRSIValue struct {
 	Venue        string
 	Value        *float64
-	BucketClose  time.Time
+	BucketClose  *time.Time
 	LastReceived time.Time
 	Buckets      int
 	Minutes      int
@@ -51,8 +52,8 @@ func calculateLiveRSI(market string, bars []MinuteBar, now time.Time) []liveRSIV
 			byVenue[bar.Venue] = map[int64]rsiBucket{}
 		}
 		minutes[bar.Venue][minute] = struct{}{}
-		if bar.At.After(lastReceived[bar.Venue]) {
-			lastReceived[bar.Venue] = bar.At
+		if bar.ReceivedAt.After(lastReceived[bar.Venue]) {
+			lastReceived[bar.Venue] = bar.ReceivedAt
 		}
 		bucketStart := bar.At.Truncate(5 * time.Minute)
 		bucketEnd := bucketStart.Add(5 * time.Minute)
@@ -85,7 +86,8 @@ func calculateLiveRSI(market string, bars []MinuteBar, now time.Time) []liveRSIV
 			continue
 		}
 		if len(series) > 0 {
-			item.BucketClose = series[len(series)-1].closeAt.Truncate(5 * time.Minute).Add(5 * time.Minute)
+			bucketClose := series[len(series)-1].closeAt.Truncate(5 * time.Minute).Add(5 * time.Minute)
+			item.BucketClose = &bucketClose
 		}
 		if item.Minutes == 0 {
 			item.Reason = "오늘 분봉 없음"
@@ -113,7 +115,7 @@ func supportedRSIVenue(market, venue string) bool {
 }
 
 // wilderRSI matches ewm(alpha=1/period, min_periods=period, adjust=False)
-// over close differences. The first average is the first observed difference.
+// after the leading missing close difference is converted to a zero gain/loss.
 func wilderRSI(series []rsiBucket, period int) (float64, bool) {
 	if period < 1 || len(series) < period+1 {
 		return 0, false
@@ -128,12 +130,8 @@ func wilderRSI(series []rsiBucket, period int) (float64, bool) {
 		} else if delta < 0 {
 			l = -delta
 		}
-		if i == 1 {
-			gain, loss = g, l
-		} else {
-			gain = (1-alpha)*gain + alpha*g
-			loss = (1-alpha)*loss + alpha*l
-		}
+		gain = (1-alpha)*gain + alpha*g
+		loss = (1-alpha)*loss + alpha*l
 	}
 	if loss == 0 {
 		return 0, false
@@ -147,4 +145,11 @@ func formatRSI(value *float64) string {
 		return ""
 	}
 	return fmt.Sprintf("%.2f", *value)
+}
+
+func formatRSITime(value *time.Time) string {
+	if value == nil {
+		return "-"
+	}
+	return date(*value)
 }

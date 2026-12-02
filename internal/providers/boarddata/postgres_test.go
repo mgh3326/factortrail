@@ -1,7 +1,9 @@
 package boarddata
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -25,6 +27,36 @@ func TestPostgresPoolSettings(t *testing.T) {
 	} {
 		if conn.RuntimeParams[key] != want {
 			t.Errorf("unexpected PostgreSQL startup parameter %s", key)
+		}
+	}
+}
+
+func TestLiveRSIQueriesMatchResearchCandleSchemas(t *testing.T) {
+	for name, query := range map[string]string{"KR": krSessionMinutesQuery, "US": usSessionMinutesQuery} {
+		if !strings.Contains(query, "venue, close::double precision, retrieved_at") || !strings.Contains(query, "ORDER BY venue, time_utc") {
+			t.Errorf("%s query missing venue or receipt timestamp: %s", name, query)
+		}
+		if strings.Contains(query, "exchange") {
+			t.Errorf("%s query references a non-schema exchange column: %s", name, query)
+		}
+	}
+	if !strings.Contains(usSessionMinutesQuery, "session_date = $2") {
+		t.Fatalf("US query must use indexed session_date: %s", usSessionMinutesQuery)
+	}
+}
+
+func TestUSSessionDateRollsAtEightPMEastern(t *testing.T) {
+	et := time.FixedZone("ET", -5*60*60)
+	cases := []struct {
+		at   time.Time
+		want string
+	}{
+		{time.Date(2026, 11, 30, 19, 59, 0, 0, et), "2026-11-30"},
+		{time.Date(2026, 11, 30, 20, 0, 0, 0, et), "2026-12-01"},
+	}
+	for _, tc := range cases {
+		if got := usSessionDate(tc.at); got != tc.want {
+			t.Errorf("usSessionDate(%s) = %s, want %s", tc.at, got, tc.want)
 		}
 	}
 }

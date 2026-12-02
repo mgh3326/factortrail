@@ -21,7 +21,7 @@ func TestCalculateLiveRSIMatchesWilderFixture(t *testing.T) {
 	if len(got) != 1 || got[0].Value == nil {
 		t.Fatalf("result = %#v, want one RSI value", got)
 	}
-	const want = 92.85714285714286
+	const want = 88.9372033875828
 	if math.Abs(*got[0].Value-want) > 1e-9 {
 		t.Fatalf("RSI = %.15f, want %.15f", *got[0].Value, want)
 	}
@@ -50,7 +50,11 @@ func TestCalculateLiveRSIKeepsKRVenuesSeparate(t *testing.T) {
 			ntx = 18
 		}
 		at := base.Add(time.Duration(i)*5*time.Minute + 4*time.Minute)
-		bars = append(bars, MinuteBar{At: at, Venue: "KRX", Close: krx}, MinuteBar{At: at, Venue: "NTX", Close: ntx})
+		received := at.Add(3 * time.Minute)
+		bars = append(bars,
+			MinuteBar{At: at, ReceivedAt: received, Venue: "KRX", Close: krx},
+			MinuteBar{At: at, ReceivedAt: received, Venue: "NTX", Close: ntx},
+		)
 	}
 	got := calculateLiveRSI("kr", bars, base.Add(15*5*time.Minute))
 	if len(got) != 2 || got[0].Venue != "KRX" || got[1].Venue != "NTX" {
@@ -62,7 +66,7 @@ func TestCalculateLiveRSIKeepsKRVenuesSeparate(t *testing.T) {
 	if got[0].Buckets != 15 || got[1].Buckets != 15 || got[0].Minutes != 15 || got[1].Minutes != 15 {
 		t.Fatalf("venue counts = %#v", got)
 	}
-	wantLast := base.Add(14*5*time.Minute + 4*time.Minute)
+	wantLast := base.Add(14*5*time.Minute + 7*time.Minute)
 	if !got[0].LastReceived.Equal(wantLast) || !got[1].LastReceived.Equal(wantLast) {
 		t.Fatalf("last received times = %v, %v, want %v", got[0].LastReceived, got[1].LastReceived, wantLast)
 	}
@@ -77,12 +81,18 @@ func TestCalculateLiveRSINoBarsHasReasonAndNoNumber(t *testing.T) {
 
 func TestCalculateLiveRSIUnsupportedVenueHasNoValue(t *testing.T) {
 	at := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
-	got := calculateLiveRSI("kr", []MinuteBar{{At: at, Venue: "OTHER", Close: 1}}, at.Add(time.Minute))
-	if len(got) != 1 || got[0].Reason != "미지원" || got[0].Value != nil || !got[0].LastReceived.Equal(at) {
+	got := calculateLiveRSI("kr", []MinuteBar{{At: at, ReceivedAt: at.Add(time.Second), Venue: "OTHER", Close: 1}}, at.Add(time.Minute))
+	if len(got) != 1 || got[0].Reason != "미지원" || got[0].Value != nil || !got[0].LastReceived.Equal(at.Add(time.Second)) {
 		t.Fatalf("unsupported venue result = %#v", got)
 	}
 	if supportedRSIVenue("binance", "BINANCE") {
 		t.Fatal("crypto market should be unsupported for live RSI")
+	}
+}
+
+func TestFormatRSITimeUsesPlaceholderUntilBucketCloses(t *testing.T) {
+	if got := formatRSITime(nil); got != "-" {
+		t.Fatalf("formatRSITime(nil) = %q, want placeholder", got)
 	}
 }
 

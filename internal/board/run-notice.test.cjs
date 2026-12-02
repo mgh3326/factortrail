@@ -147,12 +147,14 @@ test("symbol live RSI refreshes on stored-run events and every 60 seconds", asyn
   const fresh = makeNode();
   let timer;
   let pagehide;
+  let pageshow;
   let onRun;
   const fetched = [];
+  const streams = [];
   class SymbolEventSource {
-    constructor(url) { this.url = url; }
+    constructor(url) { this.url = url; this.closed = false; streams.push(this); }
     addEventListener(type, handler) { assert.equal(type, "run"); onRun = handler; }
-    close() {}
+    close() { this.closed = true; }
   }
   runInNewContext(script, {
     URL,
@@ -163,8 +165,11 @@ test("symbol live RSI refreshes on stored-run events and every 60 seconds", asyn
       location: {href: "https://board.example.test/symbol?market=kr"},
       EventSource: SymbolEventSource,
       setInterval(fn, delay) { timer = {fn, delay}; return timer; },
-      clearInterval() {},
-      addEventListener(type, handler) { if (type === "pagehide") pagehide = handler; },
+      clearInterval(id) { if (id === timer) timer = undefined; },
+      addEventListener(type, handler) {
+        if (type === "pagehide") pagehide = handler;
+        if (type === "pageshow") pageshow = handler;
+      },
     },
     fetch(url, init) {
       fetched.push({url, init});
@@ -186,6 +191,13 @@ test("symbol live RSI refreshes on stored-run events and every 60 seconds", asyn
   await flush();
   assert.equal(fetched.length, 2);
   pagehide();
+  assert.equal(streams[0].closed, true);
+  assert.equal(timer, undefined);
+  pageshow({persisted: true});
+  await flush();
+  assert.equal(streams.length, 2);
+  assert.equal(timer.delay, 60000);
+  assert.equal(fetched.length, 3, "persisted pageshow refreshes immediately");
 });
 
 const runPayload = (overrides = {}) =>
