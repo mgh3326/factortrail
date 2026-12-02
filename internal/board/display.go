@@ -64,9 +64,6 @@ var (
 		"snapshot_unavailable":          "스냅숏을 불러올 수 없음",
 		"not_recorded":                  "기록 없음", "no_used_price_factors": "사용된 가격 요인 없음",
 		"market_risk": "시장 위험", "missing_data": "데이터 누락",
-		"sector_strength": "섹터 강도", "event_direction": "이벤트 방향",
-		"intraday_investor_flow": "장중 투자자 수급", "time_unproven": "시각 미증명",
-		"not_collected": "수집되지 않음", "not_applicable": "해당 없음",
 		"insufficient_coverage": "비교 표본 부족", "below_minimum_readiness": "최소 준비율 미달",
 		"no_comparable_factors": "비교 가능한 요인 없음", "readiness_unknown": "준비율 미확인",
 		"excluded": "순위 제외", "stale": "오래된 데이터", "missing_bars": "가격 봉 누락",
@@ -365,6 +362,36 @@ func shortID(id string) string {
 	return id
 }
 
+// entryBoard reports whether the board ranks on the required-factor set.
+func entryBoard(board string) bool {
+	return board == "buy" || board == "futures_short"
+}
+
+// requiredBuyFactors mirrors the entry-board required set from the scoring
+// policy. The v1 read API never projects required_buy_factors (it exists
+// only in the stored run payload), so the board keeps this mirror and
+// extends it only for policy versions verified against the upstream config.
+var requiredBuyFactors = []string{"rsi", "momentum", "turnover", "volatility", "distance_to_support"}
+
+// requiredPolicyVersions are the policy versions whose required set is the
+// mirror above (introduced in v3, unchanged in v4). Any other version —
+// older, empty, or a future revision — leaves the denominator unknown.
+var requiredPolicyVersions = map[string]bool{"v3": true, "v4": true}
+
+// requiredFor returns the authoritative required set for an entry-board row,
+// or nil when history cannot establish it.
+func requiredFor(market, policyVersion string) []string {
+	if !requiredPolicyVersions[policyVersion] {
+		return nil
+	}
+	switch market {
+	case "kr", "us", "upbit", "binance":
+		return requiredBuyFactors
+	default:
+		return nil
+	}
+}
+
 // recordedUsage reports whether the factor carries a recorded usage state.
 // Pre-7673 runs leave usage null with usage_reason not_recorded.
 func recordedUsage(factor autotrader.ScoringFactor) bool {
@@ -381,19 +408,33 @@ func usageLabel(usage string) string {
 	return label(usage)
 }
 
-// coverage counts the scored factors shown in the detail list. Score-excluded
-// observations have their own detail group and do not affect this summary.
-func coverage(row autotrader.ScoringRow) string {
+// coverage renders the used-factor count against the authoritative required
+// set on entry boards, or against the stored factors elsewhere. It is a
+// different measure from the weighted readiness: on an entry board the
+// denominator is the required set, so a run that does not establish it
+// renders unknown (미기록), never 0 and never a stored-factor count.
+func coverage(row autotrader.ScoringRow, board string, required []string) string {
+	if entryBoard(board) {
+		if len(required) == 0 {
+			return "미기록"
+		}
+		used := 0
+		for _, name := range required {
+			factor, ok := row.Factors[name]
+			if !ok || !recordedUsage(factor) {
+				return "미기록"
+			}
+			if factor.Usage == "used" {
+				used++
+			}
+		}
+		return fmt.Sprintf("%d/%d", used, len(required))
+	}
 	if len(row.Factors) == 0 {
 		return "미확인"
 	}
 	used := 0
-	counted := 0
-	for name, factor := range row.Factors {
-		if scoreExcluded(name) {
-			continue
-		}
-		counted++
+	for _, factor := range row.Factors {
 		if !recordedUsage(factor) {
 			return "미기록"
 		}
@@ -401,10 +442,7 @@ func coverage(row autotrader.ScoringRow) string {
 			used++
 		}
 	}
-	if counted == 0 {
-		return "미확인"
-	}
-	return fmt.Sprintf("%d/%d", used, counted)
+	return fmt.Sprintf("%d/%d", used, len(row.Factors))
 }
 
 // readiness renders the weighted readiness separately from the used-factor
@@ -435,7 +473,7 @@ type factorGroup struct {
 	Factors []factorView
 }
 
-func factorGroups(factors map[string]autotrader.ScoringFactor) []factorGroup {
+func factorGroups(factors map[string]autotrader.ScoringFactor, required []string) []factorGroup {
 	groups := []factorGroup{
 		{Title: "점수 미반영"},
 		{Title: "긍정 기여 · 사용 요인"},
@@ -457,10 +495,6 @@ func factorGroups(factors map[string]autotrader.ScoringFactor) []factorGroup {
 		view := factorView{Name: name, ScoringFactor: factor}
 		if scoreExcluded(name) {
 			groups[0].Factors = append(groups[0].Factors, view)
-			continue
-		}
-		if !recordedUsage(factor) {
-			groups[8].Factors = append(groups[8].Factors, view)
 			continue
 		}
 		switch factor.Usage {
@@ -488,6 +522,18 @@ func factorGroups(factors map[string]autotrader.ScoringFactor) []factorGroup {
 		default:
 			groups[8].Factors = append(groups[8].Factors, view)
 		}
+	}
+	// Required but absent from the stored factors: history cannot establish
+	// the state, so it stays missing rather than joining the unused group.
+	if len(required) != 0 {
+		for _, name := range required {
+			if _, ok := factors[name]; !ok {
+				groups[7].Factors = append(groups[7].Factors, factorView{Name: name})
+			}
+		}
+		sort.Slice(groups[7].Factors, func(i, j int) bool {
+			return groups[7].Factors[i].Name < groups[7].Factors[j].Name
+		})
 	}
 	var populated []factorGroup
 	for _, group := range groups {

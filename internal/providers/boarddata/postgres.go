@@ -5,11 +5,12 @@ import (
 	"errors"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mgh3326/factortrail/internal/board"
 )
 
 const operationTimeout = 2 * time.Second
@@ -83,41 +84,59 @@ func (p *Postgres) Check(ctx context.Context) error {
 	return nil
 }
 
-// LatestStoredTimes reads only fixed, schema-qualified source timestamps. Each
-// table is queried independently so a missing SELECT grant yields an unknown
-// timestamp for that input without hiding rows the role can read.
-func (p *Postgres) LatestStoredTimes(ctx context.Context, market, symbol string) map[string]time.Time {
-	queries := map[string]string{
-		"toss_investor_rankings": `SELECT MAX(s.first_received_at) FROM research.toss_investor_ranking_snapshots AS s JOIN research.toss_investor_ranking_rows AS r ON r.snapshot_id = s.id WHERE r.symbol = $1`,
-		"event_direction":        `SELECT MAX(ingested_at) FROM public.toss_ai_signals WHERE symbol = $1`,
-		"rsi_5m":                 `SELECT MAX(stored_at) FROM research.kr_rsi_5m WHERE symbol = $1`,
+// ReadSessionMinutes reads today's stored minute closes in one bounded query.
+// Venue remains part of the result so KR's KRX and NTX series never mix.
+func (p *Postgres) ReadSessionMinutes(ctx context.Context, market, symbol string, now time.Time) ([]board.MinuteBar, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var query string
+	var sessionDate string
+	switch market {
+	case "kr":
+		query = krSessionMinutesQuery
+		sessionDate = now.In(time.FixedZone("KST", 9*60*60)).Format("2006-01-02")
+	case "us":
+		location, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			return nil, errors.New("US session timezone unavailable")
+		}
+		query = usSessionMinutesQuery
+		sessionDate = usSessionDate(now.In(location))
+	default:
+		return nil, errors.New("unsupported live RSI market")
 	}
-	if market == "kr" {
-		queries["sector_strength"] = `SELECT MAX(ingested_at) FROM public.kr_candles_1d WHERE symbol = $1`
-	} else if market == "us" {
-		queries["sector_strength"] = `SELECT MAX(ingested_at) FROM public.us_candles_1d WHERE symbol = $1`
+	rows, err := p.pool.Query(ctx, query, symbol, sessionDate)
+	if err != nil {
+		return nil, err
 	}
-	if market != "kr" {
-		delete(queries, "rsi_5m")
+	defer rows.Close()
+	bars := make([]board.MinuteBar, 0, 400)
+	for rows.Next() {
+		var bar board.MinuteBar
+		if err := rows.Scan(&bar.At, &bar.Venue, &bar.Close, &bar.ReceivedAt); err != nil {
+			return nil, err
+		}
+		bars = append(bars, bar)
 	}
-	result := make(map[string]time.Time, len(queries))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for key, query := range queries {
-		key, query := key, query
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			readCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-			defer cancel()
-			var at *time.Time
-			if err := p.pool.QueryRow(readCtx, query, symbol).Scan(&at); err == nil && at != nil && !at.IsZero() {
-				mu.Lock()
-				result[key] = *at
-				mu.Unlock()
-			}
-		}()
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	wg.Wait()
-	return result
+	return bars, nil
+}
+
+const krSessionMinutesQuery = `SELECT time_utc, venue, close::double precision, retrieved_at
+	FROM research.kr_candles_1m
+	WHERE symbol = $1 AND session_date_kst = $2
+	ORDER BY venue, time_utc`
+
+const usSessionMinutesQuery = `SELECT time_utc, venue, close::double precision, retrieved_at
+	FROM research.us_candles_1m
+	WHERE symbol = $1 AND session_date = $2
+	ORDER BY venue, time_utc`
+
+func usSessionDate(et time.Time) string {
+	if et.Hour() >= 20 {
+		et = et.AddDate(0, 0, 1)
+	}
+	return et.Format("2006-01-02")
 }

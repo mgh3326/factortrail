@@ -114,7 +114,7 @@
     <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>{{with .Delta}}<span class="rank-delta">{{.}}</span>{{end}}
     <span class="candidate-symbol">{{if .Name}}<strong>{{.Name}}</strong><small>{{.Symbol}}</small>{{else}}<strong>{{.Symbol}}</strong>{{end}}</span>
     <span class="candidate-score {{scoreTone .ScoringRow .Board}}"{{with scoreTitle .ScoringRow .Board}} title="{{.}}"{{end}}>{{score .ScoringRow .Board}}</span>
-    <span class="candidate-readiness"{{with readinessTitle .ScoringRow}} title="{{.}}"{{end}}>사용 요인 {{coverage .ScoringRow}} · 준비율 {{readiness .ScoringRow}}</span>
+    <span class="candidate-readiness"{{with readinessTitle .ScoringRow}} title="{{.}}"{{end}}>사용 요인 {{coverage .ScoringRow .Board .Required}} · 준비율 {{readiness .ScoringRow}}</span>
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
     {{with .DerivedLevelPlan}}

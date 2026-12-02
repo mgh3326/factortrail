@@ -201,7 +201,7 @@ func TestFiveMinuteRSIIsScoreExcluded(t *testing.T) {
 	groups := factorGroups(map[string]at.ScoringFactor{
 		"rsi_5m": {Usage: "used", Percentile: "1/3", Observation: &at.ScoringObservation{Value: "63.45"}},
 		"rsi":    {Usage: "used", Percentile: "1/3"},
-	})
+	}, []string{"rsi"})
 	var excluded, used []string
 	for _, g := range groups {
 		for _, f := range g.Factors {
