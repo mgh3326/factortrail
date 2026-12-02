@@ -34,6 +34,46 @@ func TestBoardProfileRequiresAccessEvenInDev(t *testing.T) {
 	}
 }
 
+func TestBoardViewWithoutOptionalReaderServesSymbolDetail(t *testing.T) {
+	run := autotrader.ScoringRun{
+		ScoringRunSummary: autotrader.ScoringRunSummary{
+			ID: "11111111-1111-4111-8111-111111111111", Market: "kr", Session: "regular",
+			CutoffAt: time.Date(2026, 11, 30, 5, 10, 0, 0, time.UTC),
+			StoredAt: time.Date(2026, 11, 30, 5, 11, 0, 0, time.UTC),
+		},
+		Boards: map[string][]autotrader.ScoringRow{
+			"buy":  {{Symbol: "207940", Factors: map[string]autotrader.ScoringFactor{"rsi": {Usage: "used"}}}},
+			"sell": {},
+		},
+		FactorValidation: map[string]autotrader.FactorValidation{"rsi": {ValidationState: "validated"}},
+		Symbol:           "207940",
+	}
+	h, err := newBoardView(boardSourceFixture{run: run}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := httptest.NewRecorder()
+	h.ServeHTTP(body, httptest.NewRequest(http.MethodGet, "/symbol?market=kr&run="+run.ID+"&symbol=207940", nil))
+	if body.Code != http.StatusOK || !strings.Contains(body.Body.String(), "207940") {
+		t.Fatalf("symbol status=%d body=%q", body.Code, body.Body.String())
+	}
+}
+
+type boardSourceFixture struct{ run autotrader.ScoringRun }
+
+func (s boardSourceFixture) LatestRun(context.Context, string) ([]autotrader.ScoringRunSummary, error) {
+	return []autotrader.ScoringRunSummary{s.run.ScoringRunSummary}, nil
+}
+func (s boardSourceFixture) Runs(context.Context, string) ([]autotrader.ScoringRunSummary, error) {
+	return []autotrader.ScoringRunSummary{s.run.ScoringRunSummary}, nil
+}
+func (s boardSourceFixture) Run(context.Context, string, string) (autotrader.ScoringRun, error) {
+	return s.run, nil
+}
+func (s boardSourceFixture) Symbol(context.Context, string, string, string) (autotrader.ScoringRun, error) {
+	return s.run, nil
+}
+
 // blockingRunStream holds the SSE tail in XREAD BLOCK until the stream ends,
 // so the expiry subtest observes a live connection without any stored runs.
 type blockingRunStream struct{}

@@ -219,6 +219,12 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .live-rsi li { padding: .35rem 0; border-top: 1px solid var(--border); font-size: .875rem; }
 .live-rsi li:first-child { border-top: 0; }
 .plan-state { font-weight: 650; }
+.data-use-panel { overflow-x: auto; }
+.data-use { width: 100%; min-width: 38rem; border-collapse: collapse; font-size: .8125rem; }
+.data-use th, .data-use td { padding: .45rem .55rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.data-use thead { color: var(--muted); font-size: .75rem; }
+.data-use tbody th { font-weight: 600; }
+.data-use-reason { display: block; margin-top: .15rem; }
 
 @media (min-width: 900px) {
   .board-workspace { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
