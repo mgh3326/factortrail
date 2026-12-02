@@ -149,6 +149,8 @@ test("symbol live RSI refreshes on stored-run events and every 60 seconds", asyn
   let pagehide;
   let pageshow;
   let onRun;
+  let releaseFetch;
+  let gateFetch = false;
   const fetched = [];
   const streams = [];
   class SymbolEventSource {
@@ -173,7 +175,9 @@ test("symbol live RSI refreshes on stored-run events and every 60 seconds", asyn
     },
     fetch(url, init) {
       fetched.push({url, init});
-      return Promise.resolve({ok: true, async text() { return "symbol-fragment"; }});
+      const respond = () => ({ok: true, async text() { return "symbol-fragment"; }});
+      if (gateFetch) return new Promise((resolve) => { releaseFetch = () => resolve(respond()); });
+      return Promise.resolve(respond());
     },
     DOMParser: class {
       parseFromString() { return {getElementById: (id) => id === "live-rsi" ? fresh : null}; }
@@ -182,14 +186,23 @@ test("symbol live RSI refreshes on stored-run events and every 60 seconds", asyn
 
   assert.equal(timer.delay, 60000);
   assert.equal(typeof onRun, "function");
+  gateFetch = true;
   onRun({data: JSON.stringify({market: "kr", run_id: "new"})});
   await flush();
   assert.equal(fetched.length, 1);
   assert.match(fetched[0].url, /\/live-rsi\?market=kr&symbol=005930/);
+  onRun({data: JSON.stringify({market: "kr", run_id: "newer"})});
+  onRun({data: JSON.stringify({market: "kr", run_id: "newest"})});
+  await flush();
+  assert.equal(fetched.length, 1, "run events are coalesced while a read is in flight");
+  gateFetch = false;
+  releaseFetch();
+  await flush();
+  assert.equal(fetched.length, 2, "one follow-up read catches up with the stored-run event");
   assert.equal(current.replaced, fresh);
   timer.fn();
   await flush();
-  assert.equal(fetched.length, 2);
+  assert.equal(fetched.length, 3);
   pagehide();
   assert.equal(streams[0].closed, true);
   assert.equal(timer, undefined);
@@ -197,7 +210,7 @@ test("symbol live RSI refreshes on stored-run events and every 60 seconds", asyn
   await flush();
   assert.equal(streams.length, 2);
   assert.equal(timer.delay, 60000);
-  assert.equal(fetched.length, 3, "persisted pageshow refreshes immediately");
+  assert.equal(fetched.length, 4, "persisted pageshow refreshes immediately");
 });
 
 const runPayload = (overrides = {}) =>
