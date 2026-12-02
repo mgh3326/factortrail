@@ -39,11 +39,13 @@ type DataUseReader interface {
 }
 
 type server struct {
-	source  Source
-	dataUse DataUseReader
-	rsi     MinuteBarSource
-	views   *template.Template
-	runs    *runFeed
+	source   Source
+	dataUse  DataUseReader
+	rsi      MinuteBarSource
+	sessions MinuteSessionSource
+	requests *minuteRequestCoordinator
+	views    *template.Template
+	runs     *runFeed
 }
 
 // New renders the board with live updates disabled: the board still serves
@@ -56,6 +58,24 @@ func New(source Source) (http.Handler, error) {
 // scoring:runs:<market> Redis streams.
 func NewWithRunStream(source Source, streams RunStreamSource) (http.Handler, error) {
 	return newHandler(source, streams, 30*time.Second, 20*time.Second)
+}
+
+// NewWithLiveRSI adds the read-only stored-candle projection to the symbol page.
+func NewWithLiveRSI(source Source, streams RunStreamSource, rsi MinuteBarSource) (http.Handler, error) {
+	return NewWithLiveRSIRequests(source, streams, rsi, nil)
+}
+
+// NewWithLiveRSIRequests adds on-demand AT collection for a stale live RSI.
+func NewWithLiveRSIRequests(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests) (http.Handler, error) {
+	return newHandlerWithCalendar(source, streams, rsi, requests, nil, 30*time.Second, 20*time.Second)
+}
+
+func NewWithLiveRSIRequestCalendar(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, nil, rsi, requests, sessions, 30*time.Second, 20*time.Second)
+}
+
+func NewWithLiveRSIRequestCalendarAndDataUseReader(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, reader DataUseReader) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, reader, rsi, requests, sessions, 30*time.Second, 20*time.Second)
 }
 
 // NewWithDataUseReader renders data-use evidence from the read-only database role.
@@ -82,15 +102,22 @@ func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Du
 // newHandlerWithRSI retains the live-RSI constructor used by the board's
 // existing handler tests.
 func newHandlerWithRSI(source Source, streams RunStreamSource, rsi MinuteBarSource, block, heartbeat time.Duration) (http.Handler, error) {
-	return newHandlerWithDataUseAndRSI(source, streams, nil, rsi, block, heartbeat)
+	return newHandlerWithRequests(source, streams, rsi, nil, block, heartbeat)
 }
 
-// NewWithLiveRSI adds the read-only stored-candle projection to the symbol page.
-func NewWithLiveRSI(source Source, streams RunStreamSource, rsi MinuteBarSource) (http.Handler, error) {
-	return newHandlerWithDataUseAndRSI(source, streams, nil, rsi, 30*time.Second, 20*time.Second)
+func newHandlerWithRequests(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, block, heartbeat time.Duration) (http.Handler, error) {
+	return newHandlerWithCalendar(source, streams, rsi, requests, nil, block, heartbeat)
+}
+
+func newHandlerWithCalendar(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, nil, rsi, requests, sessions, block, heartbeat)
 }
 
 func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, block, heartbeat time.Duration) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, reader, rsi, nil, nil, block, heartbeat)
+}
+
+func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
@@ -105,18 +132,22 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 		"observationText": observationText, "observationTitle": observationTitle,
 		"currentSession": currentSession, "storedSession": storedSession, "storedLabel": storedLabel,
 		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded, "formatRSI": formatRSI, "formatRSITime": formatRSITime,
-		"candidateView": func(row candidate, board string) candidateView { return candidateView{row, board} },
-		"nextLimit":     func(limit int) int { return limit + pageSize },
+		"liveRSIURL":            liveRSIURL,
+		"liveRSIRequestURL":     liveRSIRequestURL,
+		"formatRSILastReceived": formatRSILastReceived,
+		"candidateView":         func(row candidate, board string) candidateView { return candidateView{row, board} },
+		"nextLimit":             func(limit int) int { return limit + pageSize },
 	}).ParseFS(files, "*.html")
 	if err != nil {
 		return nil, err
 	}
-	s := server{source: source, dataUse: reader, rsi: rsi, views: views, runs: newRunFeed(streams, block, heartbeat)}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), views: views, runs: newRunFeed(streams, block, heartbeat)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
 	mux.HandleFunc("GET /run-notice", s.runNotice)
 	mux.HandleFunc("GET /live-rsi", s.liveRSIFragment)
+	mux.HandleFunc("POST /live-rsi/request", s.requestLiveRSI)
 	mux.HandleFunc("GET /events", s.runs.serve)
 	for path, contentType := range map[string]string{
 		"/assets/app.css":       "text/css; charset=utf-8",
@@ -472,7 +503,9 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				if name == "" {
 					name = row.Name
 				}
-				rsi, rsiErr := s.liveRSI(r.Context(), selected.Market, symbol, time.Now())
+				rsi, _, rsiErr := s.liveRSIData(r.Context(), selected.Market, symbol, nowFunc())
+				request := s.requests.client != nil && s.sessions != nil && rsiErr == ""
+				poll := liveRSIPoll(rsi) || request
 				s.render(w, r, "symbol", struct {
 					selection
 					Run        *autotrader.ScoringRun
@@ -481,9 +514,11 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 					DataUse    []dataUseItem
 					RSI        []liveRSIValue
 					RSIError   string
+					Poll       bool
+					Request    bool
 					Symbol     string
 					Name, Back string
-				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, symbol, name, selected.url("/", "")}, http.StatusOK)
+				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", "")}, http.StatusOK)
 				return
 			}
 		}
@@ -498,18 +533,27 @@ func (s server) latestStoredTimes(ctx context.Context, market, symbol string) ma
 	return s.dataUse.LatestStoredTimes(ctx, market, symbol)
 }
 
-func (s server) liveRSI(ctx context.Context, market, symbol string, now time.Time) ([]liveRSIValue, string) {
+func (s server) liveRSI(ctx context.Context, market, symbol string, now time.Time, startRequest bool) ([]liveRSIValue, string) {
+	values, bars, errText := s.liveRSIData(ctx, market, symbol, now)
+	if errText != "" {
+		return values, errText
+	}
+	return s.requestMissingRSI(ctx, market, symbol, bars, values, now, startRequest), ""
+}
+
+func (s server) liveRSIData(ctx context.Context, market, symbol string, now time.Time) ([]liveRSIValue, []MinuteBar, string) {
 	if market != "kr" && market != "us" {
-		return []liveRSIValue{{Venue: "-", Reason: "미지원"}}, ""
+		return []liveRSIValue{{Venue: "-", Reason: "미지원"}}, nil, ""
 	}
 	if s.rsi == nil {
-		return nil, "분봉 자료 연결 없음"
+		return nil, nil, "분봉 자료 연결 없음"
 	}
 	bars, err := s.rsi.ReadSessionMinutes(ctx, market, symbol, now)
 	if err != nil {
-		return nil, "실시간 RSI 자료를 불러올 수 없습니다"
+		return nil, nil, "실시간 RSI 자료를 불러올 수 없습니다"
 	}
-	return calculateLiveRSI(market, bars, now), ""
+	values := calculateLiveRSI(market, bars, now)
+	return values, bars, ""
 }
 
 func (s server) liveRSIFragment(w http.ResponseWriter, r *http.Request) {
@@ -519,14 +563,79 @@ func (s server) liveRSIFragment(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	values, readErr := s.liveRSI(r.Context(), market, symbol, time.Now())
+	values, readErr := s.liveRSI(r.Context(), market, symbol, nowFunc(), false)
 	s.render(w, r, "live-rsi", struct {
 		Market   string
 		Symbol   string
+		RunID    string
+		Board    string
 		RSI      []liveRSIValue
 		RSIError string
-	}{market, symbol, values, readErr}, http.StatusOK)
+		Poll     bool
+		Request  bool
+	}{market, symbol, "", "", values, readErr, liveRSIPoll(values), false}, http.StatusOK)
 }
+
+func (s server) requestLiveRSI(w http.ResponseWriter, r *http.Request) {
+	if s.requests.client == nil || s.sessions == nil || !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	market, runID, boardName, symbol := query.Get("market"), query.Get("run"), query.Get("board"), query.Get("symbol")
+	if err != nil || !autotrader.ValidMarket(market) || !autotrader.ValidSymbol(symbol) || !validBoardName(boardName) || !autotrader.ValidRunID(runID) {
+		http.NotFound(w, r)
+		return
+	}
+	run, err := s.source.Symbol(r.Context(), market, runID, symbol)
+	if err != nil || !applies(run, boardName) {
+		http.NotFound(w, r)
+		return
+	}
+	for _, row := range run.Boards[boardName] {
+		if row.Symbol == symbol {
+			_, _ = s.liveRSI(r.Context(), market, symbol, nowFunc(), true)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host == r.Host && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+func liveRSIPoll(values []liveRSIValue) bool {
+	for _, value := range values {
+		if value.RequestState == "queued" || value.RequestState == "collecting" || value.RequestState == "filled" || value.RequestState == "unavailable" {
+			return true
+		}
+	}
+	return false
+}
+
+func liveRSIURL(market, symbol string) string {
+	return "/live-rsi?" + url.Values{"market": {market}, "symbol": {symbol}}.Encode()
+}
+
+func liveRSIRequestURL(market, runID, boardName, symbol string) string {
+	return "/live-rsi/request?" + url.Values{"market": {market}, "run": {runID}, "board": {boardName}, "symbol": {symbol}}.Encode()
+}
+
+func formatRSILastReceived(received time.Time, barAt *time.Time) string {
+	if !received.IsZero() {
+		return date(received)
+	}
+	return "-"
+}
+
+func validBoardName(board string) bool { return boardLabels[board] != "" }
 
 func (s server) upstreamError(w http.ResponseWriter, r *http.Request, err error, message string) {
 	status := http.StatusBadGateway
