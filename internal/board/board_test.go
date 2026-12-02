@@ -555,13 +555,47 @@ func TestDataUsePanelMatchesStoredFactorStatesAndUnknownReaderTable(t *testing.T
 	requireText(t, boardBody, "사용 요인 8/8")
 	for _, tc := range []struct{ name, want, reject string }{
 		{"장중 수급", "2026-12-02 10:02 KST", "확인 불가"},
-		{"토스 AI", "2026-12-02 10:02 KST", "반영"},
+		{"토스 AI", "2026-12-02 10:02 KST", "<td>반영</td>"},
 		{"event_direction · 출처 analyst_action", "반영", "2026-12-02 10:02 KST"},
 		{"섹터 강도", "확인 불가", "2026-12-02 10:02 KST"},
 	} {
 		row := dataUseRow(t, body, tc.name)
 		if !strings.Contains(row, tc.want) || (tc.reject != "" && strings.Contains(row, tc.reject)) {
 			t.Errorf("data-use row %q = %q; want %q and not %q", tc.name, row, tc.want, tc.reject)
+		}
+	}
+	if row := dataUseRow(t, body, "토스 AI"); !strings.Contains(row, "<td>해당 없음</td>") || !strings.Contains(row, "<td>미반영</td>") {
+		t.Errorf("Toss AI row with analyst_action source = %q, want not-applicable and not-applied", row)
+	}
+}
+
+func TestDataUseTossAIRowTracksResolvedEventSource(t *testing.T) {
+	storedAt := time.Date(2026, 12, 2, 1, 2, 0, 0, time.UTC)
+	for _, tc := range []struct{ source, cutoff, applied string }{
+		{"toss_ai", "가능", "반영"},
+		{"analyst_action", "해당 없음", "미반영"},
+		{"earnings_result", "해당 없음", "미반영"},
+	} {
+		run := testRun("kr")
+		row := at.ScoringRow{ProvisionalFactors: map[string]at.ProvisionalFactor{
+			"event_direction": {State: "used", Value: stringPointer("1"), Weight: stringPointer("0.5"), Source: tc.source},
+		}}
+		items := buildDataUse(run, row, map[string]time.Time{"event_direction": storedAt})
+		var toss, direction *dataUseItem
+		for i := range items {
+			item := &items[i]
+			switch item.Name {
+			case "토스 AI":
+				toss = item
+			case "event_direction · 출처 " + tc.source:
+				direction = item
+			}
+		}
+		if toss == nil || toss.StoredAt != date(storedAt) || toss.Cutoff != tc.cutoff || toss.Applied != tc.applied {
+			t.Errorf("source %q Toss AI row = %#v", tc.source, toss)
+		}
+		if direction == nil || direction.Applied != "반영" || direction.StoredAt != "확인 불가" {
+			t.Errorf("source %q event_direction row = %#v", tc.source, direction)
 		}
 	}
 }

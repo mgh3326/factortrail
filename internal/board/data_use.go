@@ -17,41 +17,50 @@ type dataUseItem struct {
 
 type dataInput struct {
 	name, key, factor string
+	source            string
 }
 
 var dataInputs = []dataInput{
 	{name: "토스 투자자 순위", key: "toss_investor_rankings"},
 	{name: "장중 수급", key: "toss_investor_rankings", factor: "intraday_investor_flow"},
 	{name: "섹터 강도", key: "sector_strength", factor: "sector_strength"},
-	{name: "토스 AI", key: "event_direction"},
+	{name: "토스 AI", key: "event_direction", factor: "event_direction", source: "toss_ai"},
 	{name: "event_direction", factor: "event_direction"},
 	{name: "rsi_5m", key: "rsi_5m", factor: "rsi_5m"},
 }
 
 func buildDataUse(run autotrader.ScoringRun, row autotrader.ScoringRow, stored map[string]time.Time) []dataUseItem {
 	items := make([]dataUseItem, 0, len(dataInputs)+len(run.FactorValidation))
+	eventSource := resolvedEventSource(run, row)
 	for _, input := range dataInputs {
 		validation, hasValidation := run.FactorValidation[input.factor]
 		provisional, hasProvisional := row.ProvisionalFactors[input.factor]
 		item := dataUseItem{Name: input.name, StoredAt: storedTime(stored, input.key), Cutoff: "미확인", Applied: "미확인"}
 		if input.factor == "event_direction" {
-			source := provisional.Source
-			if source == "" {
-				source = validation.Source
+			if eventSource != "" && input.source == "" {
+				item.Name += " · 출처 " + eventSource
 			}
-			if source == "" {
-				if factor, ok := row.Factors[input.factor]; ok && factor.Observation != nil {
-					source = factor.Observation.Source
-				}
-			}
-			if source != "" {
-				item.Name += " · 출처 " + source
-			}
-			if input.key == "" || (source != "" && source != "toss_ai") {
+			if input.source == "" && (input.key == "" || eventSource != "" && eventSource != "toss_ai") {
 				item.StoredAt = "확인 불가"
 			}
 		}
-		if input.factor == "" {
+		if input.source != "" {
+			if eventSource == input.source {
+				if hasProvisional {
+					switch provisional.State {
+					case "used":
+						item.Cutoff, item.Applied = "가능", "반영"
+					case "unused":
+						item.Cutoff, item.Applied = cutoffFromUnusedReason(provisional.Reason), "미반영"
+						item.Reason = provisional.Reason
+					}
+				} else if hasValidation {
+					item.Cutoff = cutoffFromValidation(validation, run.CutoffAt, run.Market)
+				}
+			} else if eventSource != "" {
+				item.Cutoff, item.Applied = "해당 없음", "미반영"
+			}
+		} else if input.factor == "" {
 			item.Cutoff = "회차 기록 없음"
 			item.Applied = "점수 요인 아님"
 		} else if hasProvisional {
@@ -117,6 +126,19 @@ func buildDataUse(run autotrader.ScoringRun, row autotrader.ScoringRow, stored m
 		items = append(items, item)
 	}
 	return items
+}
+
+func resolvedEventSource(run autotrader.ScoringRun, row autotrader.ScoringRow) string {
+	if factor, ok := row.ProvisionalFactors["event_direction"]; ok && factor.Source != "" {
+		return factor.Source
+	}
+	if validation, ok := run.FactorValidation["event_direction"]; ok && validation.Source != "" {
+		return validation.Source
+	}
+	if factor, ok := row.Factors["event_direction"]; ok && factor.Observation != nil {
+		return factor.Observation.Source
+	}
+	return ""
 }
 
 func storedTime(stored map[string]time.Time, key string) string {
