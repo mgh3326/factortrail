@@ -529,3 +529,36 @@ func TestBaseURLPathPrefixAndTrailingSlash(t *testing.T) {
 		t.Fatalf("paths = %v", got)
 	}
 }
+
+func TestCurrentMinuteRequestSessionsUsesEarlyCloseCalendar(t *testing.T) {
+	const body = `{"data":[{"market":"us","symbol":"AAPL","venue":"NASD","session":"US_REGULAR","session_start":"2026-11-27T14:30:00Z","session_end":"2026-11-27T18:00:00Z","state":"closed"},{"market":"us","symbol":"AAPL","venue":"NASD","session":"US_POST","session_start":"2026-11-27T18:00:00Z","session_end":"2026-11-28T01:00:00Z","state":"not_collected"}],"rule_parameters":{}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/trading/api/retro/v1/session_observation" || r.URL.Query().Get("date") != "2026-11-27" || r.URL.Query().Get("market") != "us" || r.URL.Query().Get("symbols") != "AAPL" {
+			t.Errorf("calendar request = %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		if r.Header.Get(TokenHeader) != testToken {
+			t.Errorf("calendar token header missing")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	p := newProvider(t, srv.URL, nil)
+	now := time.Date(2026, 11, 27, 14, 30, 0, 0, mustLocation(t, "America/New_York"))
+	got, err := p.CurrentMinuteRequestSessions(context.Background(), "us", "AAPL", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Key.Session != "US_POST" || got[0].Key.Venue != "NASD" || !got[0].Start.Equal(time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)) {
+		t.Fatalf("open sessions = %+v; want early-close US_POST only", got)
+	}
+}
+
+func mustLocation(t *testing.T, name string) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loc
+}

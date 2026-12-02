@@ -283,6 +283,21 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	if err != nil {
 		return nil, err
 	}
+	var minuteRequests *autotrader.MinuteRequests
+	var minuteSessions board.MinuteSessionSource
+	if cfg.MinuteRequestToken != "" {
+		minuteRequests, err = autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.Upstream.BaseURL != "" {
+			calendar, calendarErr := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
+			if calendarErr != nil {
+				return nil, calendarErr
+			}
+			minuteSessions = minuteSessionAdapter{provider: calendar}
+		}
+	}
 	handler, err := newBoardView(observedScoring{next: source}, nil, boardRSI)
 	if err != nil {
 		return nil, err
@@ -292,12 +307,26 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		handler, err = newBoardView(observedScoring{next: source}, streams, boardRSI)
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, minuteRequests, minuteSessions, boardRSI)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil
+}
+
+type minuteSessionAdapter struct{ provider *autotrader.Provider }
+
+func (a minuteSessionAdapter) CurrentMinuteRequestSessions(ctx context.Context, market, symbol string, now time.Time) ([]board.MinuteSession, error) {
+	sessions, err := a.provider.CurrentMinuteRequestSessions(ctx, market, symbol, now)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]board.MinuteSession, 0, len(sessions))
+	for _, session := range sessions {
+		out = append(out, board.MinuteSession{Venue: session.Key.Venue, Session: session.Key.Session, Start: session.Start, End: session.End})
+	}
+	return out, nil
 }
 
 func newBoardView(source board.Source, streams board.RunStreamSource, reader *boarddata.Postgres) (http.Handler, error) {

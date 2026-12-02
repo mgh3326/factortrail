@@ -164,6 +164,17 @@ func (p *Postgres) ReadSessionMinutes(ctx context.Context, market, symbol string
 	return bars, nil
 }
 
+// ReadListingVenue resolves the exchange used in AT's venue-bound request key.
+func (p *Postgres) ReadListingVenue(ctx context.Context, symbol string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var venue string
+	if err := p.pool.QueryRow(ctx, usListingVenueQuery, symbol).Scan(&venue); err != nil {
+		return "", err
+	}
+	return venue, nil
+}
+
 const krSessionMinutesQuery = `SELECT time_utc, venue, close::double precision, retrieved_at
 	FROM research.kr_candles_1m
 	WHERE symbol = $1 AND session_date_kst = $2
@@ -173,6 +184,8 @@ const usSessionMinutesQuery = `SELECT time_utc, venue, close::double precision, 
 	FROM research.us_candles_1m
 	WHERE symbol = $1 AND session_date = $2
 	ORDER BY venue, time_utc`
+
+const usListingVenueQuery = `SELECT exchange FROM public.us_symbol_universe WHERE symbol = $1 AND is_active IS TRUE`
 
 func usSessionDate(et time.Time) string {
 	if et.Hour() >= 20 {

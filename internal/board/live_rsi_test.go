@@ -121,3 +121,21 @@ func TestSymbolPageShowsNoBarsWithoutANumber(t *testing.T) {
 		t.Fatalf("empty session panel = %s", panel)
 	}
 }
+
+func TestLiveRSIPollDoesNotRestartOnFragmentSwap(t *testing.T) {
+	source, err := files.ReadFile("symbol.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(source)
+	if !strings.Contains(body, `hx-trigger="every 5s"`) || strings.Contains(body, `hx-trigger="load, every 5s"`) {
+		t.Fatalf("poll trigger restarts on fragment replacement: %s", body)
+	}
+}
+
+func TestLastReceivedDoesNotFallBackToMarketBarTime(t *testing.T) {
+	barAt := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	if got := formatRSILastReceived(time.Time{}, &barAt); got != "-" {
+		t.Fatalf("receive time fell back to market time: %q", got)
+	}
+}
