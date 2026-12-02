@@ -5,6 +5,7 @@
 <h1>{{if .Name}}{{.Name}}{{else}}{{.Row.Symbol}}{{end}}</h1>
 {{if .Name}}<p class="symbol-code">{{.Row.Symbol}}</p>{{end}}
 {{with chartURL .Market .Board .Row.Symbol}}<p class="symbol-actions"><a href="{{.}}" target="_blank" rel="noopener noreferrer">차트 열기</a></p>{{end}}
+<script defer src="/assets/run-notice.js"></script>
 <section class="panel summary" aria-label="후보 요약">
   <div>
     <span class="flag {{if eq .Board "sell"}}sell{{else}}buy{{end}}">{{label .Board}} · 순위 {{if .Row.Rank}}{{.Row.Rank}}{{else}}미확인{{end}}</span>
@@ -14,6 +15,7 @@
   {{with .Row.ExclusionReason}}<p class="summary-reason">순위 제외 · {{label .}}</p>{{end}}
   {{with rowReason .Row}}<p class="summary-reason">{{label .}}</p>{{end}}
 </section>
+{{template "live-rsi" .}}
 <section>
   <h2>레벨 계획</h2>
   {{with .Run.LevelPlan}}
@@ -68,4 +70,21 @@
   {{end}}
 </section>
 {{template "end"}}
+{{end}}
+
+{{define "live-rsi"}}
+<section id="live-rsi" class="panel live-rsi" aria-label="실시간 RSI(5분) 참고" data-market="{{.Market}}" data-symbol="{{.Symbol}}">
+  <h2>실시간 RSI(5분) · 참고 · 점수 미반영</h2>
+  {{if .RSIError}}
+  <p role="status">{{.RSIError}}</p>
+  {{else if .RSI}}
+  <ul>
+    {{range .RSI}}
+    <li><strong>{{.Venue}}</strong> · {{if .Value}}{{formatRSI .Value}}{{else}}{{.Reason}}{{end}} · 마지막 구간 마감 {{formatRSITime .BucketClose}} · 마지막 수신 {{if .LastReceived}}{{date .LastReceived}}{{else}}-{{end}} · 구간 {{.Buckets}}개 · 수신 분봉 {{.Minutes}}개</li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p role="status">오늘 분봉 없음</p>
+  {{end}}
+</section>
 {{end}}
