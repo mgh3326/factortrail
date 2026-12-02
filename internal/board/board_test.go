@@ -504,8 +504,8 @@ func TestCoverageUsesStoredFactorsAndUnknownWhenUnrecorded(t *testing.T) {
 	}
 	if got := coverage(at.ScoringRow{Factors: map[string]at.ScoringFactor{
 		"rsi": factor("used", ""), "rsi_5m": factor("used", ""),
-	}}); got != "1/1" {
-		t.Fatalf("coverage includes score-excluded factors, got %q", got)
+	}}); got != "2/2" {
+		t.Fatalf("coverage includes scored historical RSI, got %q", got)
 	}
 	// The same stored-field denominator applies to every board.
 	if got := coverage(at.ScoringRow{Factors: full}); got != "2/3" {
@@ -526,11 +526,11 @@ func TestDataUsePanelMatchesStoredFactorStatesAndUnknownReaderTable(t *testing.T
 	run.Boards["buy"] = []at.ScoringRow{{
 		Symbol: "207940", Factors: map[string]at.ScoringFactor{
 			"momentum": used, "rsi": used, "turnover": used, "volatility": used,
-			"distance_to_support": used, "sector_strength": used, "event_direction": used,
+			"distance_to_support": used, "sector_strength": used, "event_direction": used, "rsi_5m": used,
 		},
 		ProvisionalFactors: map[string]at.ProvisionalFactor{
-			"event_direction": {State: "used", Value: stringPointer("1"), Weight: stringPointer("0.5"), Source: "toss_ai"},
-			"rsi_5m":          {State: "unused", Reason: "time_unproven"},
+			"event_direction": {State: "used", Value: stringPointer("1"), Weight: stringPointer("0.5"), Source: "analyst_action"},
+			"rsi_5m":          {State: "used", Value: stringPointer("63.45"), Weight: stringPointer("0.5"), Source: "kr_rsi_5m"},
 		},
 	}}
 	run.FactorValidation = map[string]at.FactorValidation{
@@ -539,19 +539,45 @@ func TestDataUsePanelMatchesStoredFactorStatesAndUnknownReaderTable(t *testing.T
 		"rsi_5m":          {ValidationState: "provisional", Source: "kr_rsi_5m", SourceState: "wired"},
 	}
 	stored := time.Date(2026, 12, 2, 1, 2, 0, 0, time.UTC)
-	h, err := newHandlerWithDataUse(&fixture{run: run}, nil, dataUseReaderFixture{
-		"event_direction": stored,
-		"rsi_5m":          stored,
-	}, 30*time.Second, 20*time.Second)
+	h, err := newHandlerWithDataUseAndRSI(&fixture{run: run}, nil, dataUseReaderFixture{
+		"toss_investor_rankings": stored,
+		"event_direction":        stored,
+	}, nil, 30*time.Second, 20*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=207940", false, 200)
 	requireText(t, body,
-		"사용 요인 7/7", "데이터 사용", "토스 투자자 순위", "장중 수급", "섹터 강도",
-		"토스 AI / event_direction", "rsi_5m", "검증된 요인 · 섹터 강도",
-		"2026-12-02 10:02 KST", "확인 불가", "회차 컷오프 전 사용 가능", "가능 · 최초 적재 2026-11-30",
-		"반영", "불가", "미사용 사유 · 시각 미증명")
+		"사용 요인 8/8", "데이터 사용", "토스 투자자 순위", "장중 수급", "섹터 강도",
+		"토스 AI", "event_direction · 출처 analyst_action", "rsi_5m", "검증된 요인 · 섹터 강도",
+		"2026-12-02 10:02 KST", "회차 컷오프 전 사용 가능", "가능 · 최초 적재 2026-11-30", "반영")
+	boardBody := request(t, h, "GET", "/?market=kr&board=buy&run="+runID, false, 200)
+	requireText(t, boardBody, "사용 요인 8/8")
+	for _, tc := range []struct{ name, want, reject string }{
+		{"장중 수급", "2026-12-02 10:02 KST", "확인 불가"},
+		{"토스 AI", "2026-12-02 10:02 KST", "반영"},
+		{"event_direction · 출처 analyst_action", "반영", "2026-12-02 10:02 KST"},
+		{"섹터 강도", "확인 불가", "2026-12-02 10:02 KST"},
+	} {
+		row := dataUseRow(t, body, tc.name)
+		if !strings.Contains(row, tc.want) || (tc.reject != "" && strings.Contains(row, tc.reject)) {
+			t.Errorf("data-use row %q = %q; want %q and not %q", tc.name, row, tc.want, tc.reject)
+		}
+	}
+}
+
+func dataUseRow(t *testing.T, page, name string) string {
+	t.Helper()
+	needle := `<tr data-input="` + name + `">`
+	start := strings.Index(page, needle)
+	if start < 0 {
+		t.Fatalf("data-use row %q not found", name)
+	}
+	end := strings.Index(page[start:], "</tr>")
+	if end < 0 {
+		t.Fatalf("data-use row %q is not closed", name)
+	}
+	return page[start : start+end+len("</tr>")]
 }
 
 func stringPointer(value string) *string { return &value }

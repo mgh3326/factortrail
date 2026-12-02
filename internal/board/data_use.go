@@ -21,9 +21,10 @@ type dataInput struct {
 
 var dataInputs = []dataInput{
 	{name: "토스 투자자 순위", key: "toss_investor_rankings"},
-	{name: "장중 수급", key: "intraday_flow", factor: "intraday_investor_flow"},
+	{name: "장중 수급", key: "toss_investor_rankings", factor: "intraday_investor_flow"},
 	{name: "섹터 강도", key: "sector_strength", factor: "sector_strength"},
-	{name: "토스 AI / event_direction", key: "event_direction", factor: "event_direction"},
+	{name: "토스 AI", key: "event_direction"},
+	{name: "event_direction", factor: "event_direction"},
 	{name: "rsi_5m", key: "rsi_5m", factor: "rsi_5m"},
 }
 
@@ -33,9 +34,26 @@ func buildDataUse(run autotrader.ScoringRun, row autotrader.ScoringRow, stored m
 		validation, hasValidation := run.FactorValidation[input.factor]
 		provisional, hasProvisional := row.ProvisionalFactors[input.factor]
 		item := dataUseItem{Name: input.name, StoredAt: storedTime(stored, input.key), Cutoff: "미확인", Applied: "미확인"}
+		if input.factor == "event_direction" {
+			source := provisional.Source
+			if source == "" {
+				source = validation.Source
+			}
+			if source == "" {
+				if factor, ok := row.Factors[input.factor]; ok && factor.Observation != nil {
+					source = factor.Observation.Source
+				}
+			}
+			if source != "" {
+				item.Name += " · 출처 " + source
+			}
+			if input.key == "" || (source != "" && source != "toss_ai") {
+				item.StoredAt = "확인 불가"
+			}
+		}
 		if input.factor == "" {
 			item.Cutoff = "회차 기록 없음"
-			item.Applied = "회차 기록 없음"
+			item.Applied = "점수 요인 아님"
 		} else if hasProvisional {
 			switch provisional.State {
 			case "used":

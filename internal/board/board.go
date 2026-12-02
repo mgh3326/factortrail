@@ -79,6 +79,12 @@ func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Du
 	return newHandlerWithDataUseAndRSI(source, streams, nil, nil, block, heartbeat)
 }
 
+// newHandlerWithRSI retains the live-RSI constructor used by the board's
+// existing handler tests.
+func newHandlerWithRSI(source Source, streams RunStreamSource, rsi MinuteBarSource, block, heartbeat time.Duration) (http.Handler, error) {
+	return newHandlerWithDataUseAndRSI(source, streams, nil, rsi, block, heartbeat)
+}
+
 // NewWithLiveRSI adds the read-only stored-candle projection to the symbol page.
 func NewWithLiveRSI(source Source, streams RunStreamSource, rsi MinuteBarSource) (http.Handler, error) {
 	return newHandlerWithDataUseAndRSI(source, streams, nil, rsi, 30*time.Second, 20*time.Second)
@@ -450,6 +456,14 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.upstreamError(w, r, err, "종목 상세를 불러올 수 없습니다.")
 		return
+	}
+	if len(run.FactorValidation) == 0 {
+		// The v1 symbol projection keeps factor validation_state but omits the
+		// run-level source provenance. Read that evidence from the stored run
+		// endpoint and leave it unknown if the projection is unavailable.
+		if storedRun, readErr := s.source.Run(r.Context(), selected.Market, selected.RunID); readErr == nil {
+			run.FactorValidation = storedRun.FactorValidation
+		}
 	}
 	if applies(run, selected.Board) {
 		for _, row := range run.Boards[selected.Board] {

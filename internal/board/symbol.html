@@ -22,7 +22,7 @@
     <table class="data-use">
       <thead><tr><th>입력</th><th>적재됨</th><th>회차 컷오프 전 사용 가능</th><th>실제 반영</th></tr></thead>
       <tbody>{{range .DataUse}}
-        <tr>
+        <tr data-input="{{.Name}}">
           <th scope="row">{{.Name}}</th>
           <td>{{.StoredAt}}</td>
           <td>{{.Cutoff}}</td>

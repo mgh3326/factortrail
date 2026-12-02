@@ -1,7 +1,6 @@
 package board
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -191,13 +190,7 @@ func TestDistinctDataStates(t *testing.T) {
 	})
 }
 
-func TestFiveMinuteRSIIsScoreExcluded(t *testing.T) {
-	if !scoreExcluded("rsi_5m") {
-		t.Fatal("rsi_5m should be score-excluded")
-	}
-	if scoreExcluded("rsi") {
-		t.Fatal("plain rsi contributes to the score and must not be excluded")
-	}
+func TestStoredFiveMinuteRSIUsesScoringVerdict(t *testing.T) {
 	groups := factorGroups(map[string]at.ScoringFactor{
 		"rsi_5m": {Usage: "used", Percentile: "1/3", Observation: &at.ScoringObservation{Value: "63.45"}},
 		"rsi":    {Usage: "used", Percentile: "1/3"},
@@ -212,13 +205,11 @@ func TestFiveMinuteRSIIsScoreExcluded(t *testing.T) {
 			}
 		}
 	}
-	if len(excluded) != 1 || excluded[0] != "rsi_5m" {
-		t.Fatalf("excluded = %v, want [rsi_5m]", excluded)
+	if len(excluded) != 0 {
+		t.Fatalf("excluded = %v, want no score-excluded stored factors", excluded)
 	}
-	for _, name := range used {
-		if name == "rsi_5m" {
-			t.Fatalf("rsi_5m leaked into scored group: %v", used)
-		}
+	if len(used) != 2 || used[0] != "rsi" || used[1] != "rsi_5m" {
+		t.Fatalf("scored factors = %v, want [rsi rsi_5m]", used)
 	}
 	if got := observationText("rsi_5m", &at.ScoringObservation{Value: "63.45"}, "kr"); got != "63.5" {
 		t.Fatalf("rsi_5m observation = %q, want 63.5", got)
@@ -238,10 +229,8 @@ func TestFiveMinuteRSIIsScoreExcluded(t *testing.T) {
 		},
 	}}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=kr&run="+runID+"&symbol=005930", false, 200)
-	requireText(t, body, "점수 미반영", "RSI (5분) · 점수 미반영")
-	if strings.Count(body, "점수 미반영") < 2 {
-		t.Fatalf("symbol page should label 5-minute RSI wherever shown, got %q", body)
-	}
+	requireText(t, body, "RSI (5분)", "요인 상태 · 사용")
+	rejectText(t, body, "RSI (5분) · 점수 미반영")
 }
 
 func TestFactorLabelsKeepMomentumFlowNews(t *testing.T) {
