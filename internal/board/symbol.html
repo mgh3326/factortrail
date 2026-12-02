@@ -9,13 +9,29 @@
 <section class="panel summary" aria-label="후보 요약">
   <div>
     <span class="flag {{if eq .Board "sell"}}sell{{else}}buy{{end}}">{{label .Board}} · 순위 {{if .Row.Rank}}{{.Row.Rank}}{{else}}미확인{{end}}</span>
-    <p class="muted">사용 요인 {{coverage .Row .Board .Required}} · 준비율 {{readiness .Row}}</p>
+    <p class="muted">사용 요인 {{coverage .Row}} · 준비율 {{readiness .Row}}</p>
   </div>
   <div class="summary-score {{scoreTone .Row .Board}}"{{with scoreTitle .Row .Board}} title="{{.}}"{{end}}><small>저장 점수(회차 기준)</small>{{score .Row .Board}}</div>
   {{with .Row.ExclusionReason}}<p class="summary-reason">순위 제외 · {{label .}}</p>{{end}}
   {{with rowReason .Row}}<p class="summary-reason">{{label .}}</p>{{end}}
 </section>
 {{template "live-rsi" .}}
+<section>
+  <h2>데이터 사용</h2>
+  <div class="panel data-use-panel">
+    <table class="data-use">
+      <thead><tr><th>입력</th><th>적재됨</th><th>회차 컷오프 전 사용 가능</th><th>실제 반영</th></tr></thead>
+      <tbody>{{range .DataUse}}
+        <tr data-input="{{.Name}}">
+          <th scope="row">{{.Name}}</th>
+          <td>{{.StoredAt}}</td>
+          <td>{{.Cutoff}}</td>
+          <td>{{.Applied}}{{with .Reason}}<small class="data-use-reason">미사용 사유 · {{label .}}</small>{{end}}</td>
+        </tr>
+      {{end}}</tbody>
+    </table>
+  </div>
+</section>
 <section>
   <h2>레벨 계획</h2>
   {{with .Run.LevelPlan}}
@@ -49,7 +65,7 @@
         <h4>{{label $name}}{{if scoreExcluded $name}} · 점수 미반영{{end}}</h4>
         {{with .Observation}}<strong{{with observationTitle $name . $.Market}} title="{{.}}"{{end}}>{{observationText $name . $.Market}}</strong>{{end}}
       </div>
-      <p class="factor-usage">요인 상태 · {{if scoreExcluded $name}}점수 미반영{{else}}{{if .Usage}}{{usageLabel .Usage}}{{else}}미확인{{end}}{{end}}{{if .Contribution}} · 기여 방향 {{.Contribution}} (저장 백분위 부호){{end}}</p>
+      <p class="factor-usage">요인 상태 · {{if scoreExcluded $name}}점수 미반영{{else}}{{if recordedUsage .ScoringFactor}}{{usageLabel .Usage}}{{else}}미확인{{end}}{{end}}{{if .Contribution}} · 기여 방향 {{.Contribution}} (저장 백분위 부호){{end}}</p>
       <dl class="factor-meta">
         <div><dt>저장 백분위</dt><dd>{{unknown .Percentile}}</dd></div>
         {{with .Observation}}

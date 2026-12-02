@@ -28,12 +28,11 @@ type ScoringRun struct {
 	States map[string]ScoringBoardState `json:"board_states"`
 	Symbol string                       `json:"symbol"`
 	Name   string                       `json:"name"`
-	// PolicyVersion is the scoring policy that stored the run. The v1 read
-	// API does not project required_buy_factors, so entry-board required
-	// sets are mirrored locally per known policy version instead.
-	PolicyVersion   string            `json:"policy_version"`
-	LevelPlan       *ScoringLevelPlan `json:"level_plan"`
-	LevelPlanReason string            `json:"level_plan_reason"`
+	// PolicyVersion is the scoring policy that stored the run.
+	PolicyVersion    string                      `json:"policy_version"`
+	FactorValidation map[string]FactorValidation `json:"factor_validation"`
+	LevelPlan        *ScoringLevelPlan           `json:"level_plan"`
+	LevelPlanReason  string                      `json:"level_plan_reason"`
 }
 
 // ScoringLevelPlan is the read-only plan recorded with a symbol detail.
@@ -94,20 +93,21 @@ type ScoringBoardState struct {
 }
 
 type ScoringRow struct {
-	Symbol                   string                   `json:"symbol"`
-	Name                     string                   `json:"name"`
-	Rank                     *int                     `json:"rank"`
-	BuyStrength              string                   `json:"buy_strength"`
-	ReduceBasis              string                   `json:"reduce_basis"`
-	FundingPriority          string                   `json:"funding_priority"`
-	ShortStrength            string                   `json:"short_strength"`
-	Readiness                string                   `json:"data_readiness"`
-	ReadinessReason          string                   `json:"data_readiness_unknown_reason"`
-	ExclusionReason          string                   `json:"exclusion_reason"`
-	ScoreReason              string                   `json:"score_unavailable_reason"`
-	ReduceReason             string                   `json:"reduce_basis_unknown_reason"`
-	HoldingsOldestObservedAt *time.Time               `json:"holdings_oldest_observed_at"`
-	Factors                  map[string]ScoringFactor `json:"factors"`
+	Symbol                   string                       `json:"symbol"`
+	Name                     string                       `json:"name"`
+	Rank                     *int                         `json:"rank"`
+	BuyStrength              string                       `json:"buy_strength"`
+	ReduceBasis              string                       `json:"reduce_basis"`
+	FundingPriority          string                       `json:"funding_priority"`
+	ShortStrength            string                       `json:"short_strength"`
+	Readiness                string                       `json:"data_readiness"`
+	ReadinessReason          string                       `json:"data_readiness_unknown_reason"`
+	ExclusionReason          string                       `json:"exclusion_reason"`
+	ScoreReason              string                       `json:"score_unavailable_reason"`
+	ReduceReason             string                       `json:"reduce_basis_unknown_reason"`
+	HoldingsOldestObservedAt *time.Time                   `json:"holdings_oldest_observed_at"`
+	Factors                  map[string]ScoringFactor     `json:"factors"`
+	ProvisionalFactors       map[string]ProvisionalFactor `json:"provisional_factors"`
 	// DerivedLevelPlan is the newest plan built from this run, nil when no
 	// build has used the run yet. DerivedLevelPlanReason says why (closed:
 	// no_plan_for_run, plan_product_unsupported, source_unavailable).
@@ -116,11 +116,29 @@ type ScoringRow struct {
 }
 
 type ScoringFactor struct {
-	Usage       string              `json:"usage"`
-	UsageReason string              `json:"usage_reason"`
-	Reason      string              `json:"reason"`
-	Percentile  string              `json:"percentile"`
-	Observation *ScoringObservation `json:"observation"`
+	Usage           string              `json:"usage"`
+	UsageReason     string              `json:"usage_reason"`
+	Reason          string              `json:"reason"`
+	Percentile      string              `json:"percentile"`
+	ValidationState string              `json:"validation_state"`
+	Observation     *ScoringObservation `json:"observation"`
+}
+
+type FactorValidation struct {
+	ValidationState          string  `json:"validation_state"`
+	Source                   string  `json:"source"`
+	SourceState              string  `json:"source_state"`
+	SourceReason             string  `json:"source_reason"`
+	FirstStoredSession       *string `json:"first_stored_session"`
+	FirstStoredSessionReason string  `json:"first_stored_session_reason"`
+}
+
+type ProvisionalFactor struct {
+	State  string  `json:"state"`
+	Reason string  `json:"reason"`
+	Value  *string `json:"value"`
+	Weight *string `json:"weight"`
+	Source string  `json:"source"`
 }
 
 type ScoringObservation struct {
