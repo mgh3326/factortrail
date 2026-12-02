@@ -212,6 +212,12 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .market-flow p { margin: 0; color: var(--muted); }
 .symbol-actions { margin: -.15rem 0 .5rem; }
 .symbol-actions a { display: inline-flex; min-height: 44px; align-items: center; }
+.live-rsi { margin: .55rem 0; padding: .65rem; }
+.live-rsi h2 { margin: 0 0 .4rem; font-size: 1rem; }
+.live-rsi p { margin: 0; color: var(--muted); }
+.live-rsi ul { margin: 0; padding: 0; list-style: none; }
+.live-rsi li { padding: .35rem 0; border-top: 1px solid var(--border); font-size: .875rem; }
+.live-rsi li:first-child { border-top: 0; }
 .plan-state { font-weight: 650; }
 .data-use-panel { overflow-x: auto; }
 .data-use { width: 100%; min-width: 38rem; border-collapse: collapse; font-size: .8125rem; }
