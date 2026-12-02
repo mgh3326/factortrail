@@ -307,7 +307,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		handler, err = newBoardView(observedScoring{next: source}, streams, boardRSI)
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, minuteRequests, minuteSessions, boardRSI)
 		if err != nil {
 			return nil, err
 		}
