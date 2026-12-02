@@ -32,8 +32,15 @@ type Source interface {
 	Symbol(context.Context, string, string, string) (autotrader.ScoringRun, error)
 }
 
+// DataUseReader exposes only reader-role storage timestamps. Missing keys mean
+// the table was unavailable or the reader could not see it.
+type DataUseReader interface {
+	LatestStoredTimes(context.Context, string, string) map[string]time.Time
+}
+
 type server struct {
 	source   Source
+	dataUse  DataUseReader
 	rsi      MinuteBarSource
 	sessions MinuteSessionSource
 	requests *minuteRequestCoordinator
@@ -64,13 +71,36 @@ func NewWithLiveRSIRequests(source Source, streams RunStreamSource, rsi MinuteBa
 }
 
 func NewWithLiveRSIRequestCalendar(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource) (http.Handler, error) {
-	return newHandlerWithCalendar(source, streams, rsi, requests, sessions, 30*time.Second, 20*time.Second)
+	return newHandlerWithCalendarAndDataUse(source, streams, nil, rsi, requests, sessions, 30*time.Second, 20*time.Second)
+}
+
+func NewWithLiveRSIRequestCalendarAndDataUseReader(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, reader DataUseReader) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, reader, rsi, requests, sessions, 30*time.Second, 20*time.Second)
+}
+
+// NewWithDataUseReader renders data-use evidence from the read-only database role.
+func NewWithDataUseReader(source Source, reader DataUseReader) (http.Handler, error) {
+	return newHandlerWithDataUseAndRSI(source, nil, reader, nil, 30*time.Second, 20*time.Second)
+}
+
+// NewWithRunStreamAndDataUseReader combines live run notices with reader-role
+// timestamps for the symbol data-use panel.
+func NewWithRunStreamAndDataUseReader(source Source, streams RunStreamSource, reader DataUseReader) (http.Handler, error) {
+	return newHandlerWithDataUseAndRSI(source, streams, reader, nil, 30*time.Second, 20*time.Second)
+}
+
+// NewWithLiveRSIAndDataUseReader combines read-only minute bars with the
+// symbol page's reader-visible data-use evidence.
+func NewWithLiveRSIAndDataUseReader(source Source, streams RunStreamSource, rsi MinuteBarSource, reader DataUseReader) (http.Handler, error) {
+	return newHandlerWithDataUseAndRSI(source, streams, reader, rsi, 30*time.Second, 20*time.Second)
 }
 
 func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Duration) (http.Handler, error) {
-	return newHandlerWithRSI(source, streams, nil, block, heartbeat)
+	return newHandlerWithDataUseAndRSI(source, streams, nil, nil, block, heartbeat)
 }
 
+// newHandlerWithRSI retains the live-RSI constructor used by the board's
+// existing handler tests.
 func newHandlerWithRSI(source Source, streams RunStreamSource, rsi MinuteBarSource, block, heartbeat time.Duration) (http.Handler, error) {
 	return newHandlerWithRequests(source, streams, rsi, nil, block, heartbeat)
 }
@@ -80,11 +110,20 @@ func newHandlerWithRequests(source Source, streams RunStreamSource, rsi MinuteBa
 }
 
 func newHandlerWithCalendar(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, nil, rsi, requests, sessions, block, heartbeat)
+}
+
+func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, block, heartbeat time.Duration) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, reader, rsi, nil, nil, block, heartbeat)
+}
+
+func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
 		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
-		"shortID": shortID, "coverage": coverage, "factorGroups": factorGroups,
+		"recordedUsage": recordedUsage,
+		"shortID":       shortID, "coverage": coverage, "factorGroups": factorGroups,
 		"stateLabel": stateLabel, "sessionHeading": sessionHeading, "scoreTone": scoreTone,
 		"planReason": planReason, "present": present, "chartURL": chartURL,
 		"derivedPlanState": derivedPlanState, "derivedPlanReason": derivedPlanReason,
@@ -102,7 +141,7 @@ func newHandlerWithCalendar(source Source, streams RunStreamSource, rsi MinuteBa
 	if err != nil {
 		return nil, err
 	}
-	s := server{source: source, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), views: views, runs: newRunFeed(streams, block, heartbeat)}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), views: views, runs: newRunFeed(streams, block, heartbeat)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
@@ -192,9 +231,6 @@ type link struct {
 type candidate struct {
 	autotrader.ScoringRow
 	URL string
-	// Required is the run's authoritative required-factor set for entry
-	// boards, nil elsewhere. It backs the used-factor count.
-	Required []string
 	// Delta is the rank movement against the prev_run comparison run:
 	// ▲n, ▼n, 신규 or 유지. Empty when there is no comparison run or the
 	// row left the ranking.
@@ -401,9 +437,6 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 	}
 	for _, row := range visible {
 		entry := candidate{ScoringRow: row, URL: pinned.url("/symbol", row.Symbol)}
-		if entryBoard(p.Board) {
-			entry.Required = requiredFor(run.Market, run.PolicyVersion)
-		}
 		if excluded(row) {
 			p.Excluded = append(p.Excluded, entry)
 		} else {
@@ -455,16 +488,20 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		s.upstreamError(w, r, err, "종목 상세를 불러올 수 없습니다.")
 		return
 	}
+	if len(run.FactorValidation) == 0 {
+		// The v1 symbol projection keeps factor validation_state but omits the
+		// run-level source provenance. Read that evidence from the stored run
+		// endpoint and leave it unknown if the projection is unavailable.
+		if storedRun, readErr := s.source.Run(r.Context(), selected.Market, selected.RunID); readErr == nil {
+			run.FactorValidation = storedRun.FactorValidation
+		}
+	}
 	if applies(run, selected.Board) {
 		for _, row := range run.Boards[selected.Board] {
 			if row.Symbol == symbol {
 				name := run.Name
 				if name == "" {
 					name = row.Name
-				}
-				var required []string
-				if entryBoard(selected.Board) {
-					required = requiredFor(run.Market, run.PolicyVersion)
 				}
 				rsi, _, rsiErr := s.liveRSIData(r.Context(), selected.Market, symbol, nowFunc())
 				request := s.requests.client != nil && s.sessions != nil && rsiErr == ""
@@ -473,20 +510,27 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 					selection
 					Run        *autotrader.ScoringRun
 					Row        autotrader.ScoringRow
-					Required   []string
 					Factors    []factorGroup
+					DataUse    []dataUseItem
 					RSI        []liveRSIValue
 					RSIError   string
 					Poll       bool
 					Request    bool
 					Symbol     string
 					Name, Back string
-				}{selected, &run, row, required, factorGroups(row.Factors, required), rsi, rsiErr, poll, request, symbol, name, selected.url("/", "")}, http.StatusOK)
+				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", "")}, http.StatusOK)
 				return
 			}
 		}
 	}
 	http.NotFound(w, r)
+}
+
+func (s server) latestStoredTimes(ctx context.Context, market, symbol string) map[string]time.Time {
+	if s.dataUse == nil {
+		return nil
+	}
+	return s.dataUse.LatestStoredTimes(ctx, market, symbol)
 }
 
 func (s server) liveRSI(ctx context.Context, market, symbol string, now time.Time, startRequest bool) ([]liveRSIValue, string) {
