@@ -32,10 +32,17 @@ type Source interface {
 	Symbol(context.Context, string, string, string) (autotrader.ScoringRun, error)
 }
 
+// DataUseReader exposes only reader-role storage timestamps. Missing keys mean
+// the table was unavailable or the reader could not see it.
+type DataUseReader interface {
+	LatestStoredTimes(context.Context, string, string) map[string]time.Time
+}
+
 type server struct {
-	source Source
-	views  *template.Template
-	runs   *runFeed
+	source  Source
+	dataUse DataUseReader
+	views   *template.Template
+	runs    *runFeed
 }
 
 // New renders the board with live updates disabled: the board still serves
@@ -50,12 +57,28 @@ func NewWithRunStream(source Source, streams RunStreamSource) (http.Handler, err
 	return newHandler(source, streams, 30*time.Second, 20*time.Second)
 }
 
+// NewWithDataUseReader renders data-use evidence from the read-only database role.
+func NewWithDataUseReader(source Source, reader DataUseReader) (http.Handler, error) {
+	return newHandlerWithDataUse(source, nil, reader, 30*time.Second, 20*time.Second)
+}
+
+// NewWithRunStreamAndDataUseReader combines live run notices with reader-role
+// timestamps for the symbol data-use panel.
+func NewWithRunStreamAndDataUseReader(source Source, streams RunStreamSource, reader DataUseReader) (http.Handler, error) {
+	return newHandlerWithDataUse(source, streams, reader, 30*time.Second, 20*time.Second)
+}
+
 func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Duration) (http.Handler, error) {
+	return newHandlerWithDataUse(source, streams, nil, block, heartbeat)
+}
+
+func newHandlerWithDataUse(source Source, streams RunStreamSource, reader DataUseReader, block, heartbeat time.Duration) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
 		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
-		"shortID": shortID, "coverage": coverage, "factorGroups": factorGroups,
+		"recordedUsage": recordedUsage,
+		"shortID":       shortID, "coverage": coverage, "factorGroups": factorGroups,
 		"stateLabel": stateLabel, "sessionHeading": sessionHeading, "scoreTone": scoreTone,
 		"planReason": planReason, "present": present, "chartURL": chartURL,
 		"derivedPlanState": derivedPlanState, "derivedPlanReason": derivedPlanReason,
@@ -70,7 +93,7 @@ func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Du
 	if err != nil {
 		return nil, err
 	}
-	s := server{source: source, views: views, runs: newRunFeed(streams, block, heartbeat)}
+	s := server{source: source, dataUse: reader, views: views, runs: newRunFeed(streams, block, heartbeat)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
@@ -158,9 +181,6 @@ type link struct {
 type candidate struct {
 	autotrader.ScoringRow
 	URL string
-	// Required is the run's authoritative required-factor set for entry
-	// boards, nil elsewhere. It backs the used-factor count.
-	Required []string
 	// Delta is the rank movement against the prev_run comparison run:
 	// ▲n, ▼n, 신규 or 유지. Empty when there is no comparison run or the
 	// row left the ranking.
@@ -367,9 +387,6 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 	}
 	for _, row := range visible {
 		entry := candidate{ScoringRow: row, URL: pinned.url("/symbol", row.Symbol)}
-		if entryBoard(p.Board) {
-			entry.Required = requiredFor(run.Market, run.PolicyVersion)
-		}
 		if excluded(row) {
 			p.Excluded = append(p.Excluded, entry)
 		} else {
@@ -428,23 +445,26 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				if name == "" {
 					name = row.Name
 				}
-				var required []string
-				if entryBoard(selected.Board) {
-					required = requiredFor(run.Market, run.PolicyVersion)
-				}
 				s.render(w, r, "symbol", struct {
 					selection
 					Run        *autotrader.ScoringRun
 					Row        autotrader.ScoringRow
-					Required   []string
 					Factors    []factorGroup
+					DataUse    []dataUseItem
 					Name, Back string
-				}{selected, &run, row, required, factorGroups(row.Factors, required), name, selected.url("/", "")}, http.StatusOK)
+				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), name, selected.url("/", "")}, http.StatusOK)
 				return
 			}
 		}
 	}
 	http.NotFound(w, r)
+}
+
+func (s server) latestStoredTimes(ctx context.Context, market, symbol string) map[string]time.Time {
+	if s.dataUse == nil {
+		return nil
+	}
+	return s.dataUse.LatestStoredTimes(ctx, market, symbol)
 }
 
 func (s server) upstreamError(w http.ResponseWriter, r *http.Request, err error, message string) {

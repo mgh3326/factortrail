@@ -46,6 +46,12 @@ func (f *fixture) Symbol(context.Context, string, string, string) (at.ScoringRun
 	return f.run, f.err
 }
 
+type dataUseReaderFixture map[string]time.Time
+
+func (r dataUseReaderFixture) LatestStoredTimes(context.Context, string, string) map[string]time.Time {
+	return r
+}
+
 func testRun(market string) at.ScoringRun {
 	cutoff := time.Date(2026, 11, 30, 5, 10, 0, 0, time.UTC)
 	basis := cutoff.Add(-time.Minute)
@@ -445,8 +451,7 @@ func TestEmptyAndUnavailablePages(t *testing.T) {
 	}
 }
 
-func TestCoverageUsesRequiredFactorsAndUnknownWhenUnrecorded(t *testing.T) {
-	required := []string{"rsi", "momentum", "turnover"}
+func TestCoverageUsesStoredFactorsAndUnknownWhenUnrecorded(t *testing.T) {
 	factor := func(usage, reason string) at.ScoringFactor {
 		return at.ScoringFactor{Usage: usage, UsageReason: reason, Percentile: "1/3"}
 	}
@@ -455,54 +460,127 @@ func TestCoverageUsesRequiredFactorsAndUnknownWhenUnrecorded(t *testing.T) {
 		"momentum": factor("used", ""),
 		"turnover": factor("missing", "missing_data"),
 	}
-	if got := coverage(at.ScoringRow{Factors: full}, "buy", required); got != "2/3" {
-		t.Fatalf("coverage with required set = %q, want 2/3", got)
+	if got := coverage(at.ScoringRow{Factors: full}); got != "2/3" {
+		t.Fatalf("coverage = %q, want 2/3", got)
 	}
-	if got := coverage(at.ScoringRow{Factors: full}, "futures_short", required); got != "2/3" {
-		t.Fatalf("futures_short coverage with required set = %q, want 2/3", got)
+	if got := coverage(at.ScoringRow{Factors: full}); got != "2/3" {
+		t.Fatalf("stored factor coverage = %q, want 2/3", got)
 	}
-	// Entry boards ignore stored extras outside the required set.
+	// The count and detail list both include every stored factor.
 	withExtra := map[string]at.ScoringFactor{"news_direction": factor("used", "")}
 	for name, item := range full {
 		withExtra[name] = item
 	}
-	if got := coverage(at.ScoringRow{Factors: withExtra}, "buy", required); got != "2/3" {
-		t.Fatalf("coverage counts only the required set, got %q", got)
+	if got := coverage(at.ScoringRow{Factors: withExtra}); got != "3/4" {
+		t.Fatalf("coverage counts all displayed factors, got %q", got)
 	}
 	for name, tc := range map[string]struct {
 		factors map[string]at.ScoringFactor
-		board   string
 	}{
 		"null usage": {map[string]at.ScoringFactor{
 			"rsi": factor("", ""), "momentum": factor("used", ""), "turnover": factor("used", ""),
-		}, "buy"},
+		}},
 		"not recorded": {map[string]at.ScoringFactor{
 			"rsi": factor("", "not_recorded"), "momentum": factor("used", ""), "turnover": factor("used", ""),
-		}, "buy"},
-		"required key absent": {map[string]at.ScoringFactor{
-			"rsi": factor("used", ""), "momentum": factor("used", ""),
-		}, "buy"},
+		}},
 		"unrecorded fallback": {map[string]at.ScoringFactor{
 			"rsi": factor("", "not_recorded"), "momentum": factor("used", ""),
-		}, "sell"},
+		}},
 	} {
-		required := required
-		if tc.board != "buy" && tc.board != "futures_short" {
-			required = nil
-		}
-		if got := coverage(at.ScoringRow{Factors: tc.factors}, tc.board, required); got != "미기록" {
+		if got := coverage(at.ScoringRow{Factors: tc.factors}); got != "미기록" {
 			t.Errorf("%s coverage = %q, want 미기록", name, got)
 		}
 	}
-	// Non-entry boards without a required set fall back to recorded usage.
-	if got := coverage(at.ScoringRow{Factors: full}, "sell", nil); got != "2/3" {
+	if got := coverage(at.ScoringRow{Factors: map[string]at.ScoringFactor{
+		"rsi": factor("used", ""), "momentum": factor("used", ""),
+	}}); got != "2/2" {
+		t.Fatalf("coverage counts the same stored factors as detail, got %q", got)
+	}
+	if got := coverage(at.ScoringRow{Factors: map[string]at.ScoringFactor{
+		"rsi": factor("used", ""), "rsi_5m": factor("used", ""),
+	}}); got != "1/1" {
+		t.Fatalf("coverage includes score-excluded factors, got %q", got)
+	}
+	// The same stored-field denominator applies to every board.
+	if got := coverage(at.ScoringRow{Factors: full}); got != "2/3" {
 		t.Fatalf("sell coverage = %q, want 2/3", got)
 	}
-	if got := coverage(at.ScoringRow{}, "buy", required); got != "미기록" {
-		t.Fatalf("empty buy factors = %q, want 미기록", got)
+	if got := coverage(at.ScoringRow{}); got != "미확인" {
+		t.Fatalf("empty buy factors = %q, want 미확인", got)
 	}
-	if got := coverage(at.ScoringRow{}, "sell", nil); got != "미확인" {
+	if got := coverage(at.ScoringRow{}); got != "미확인" {
 		t.Fatalf("empty sell factors = %q, want 미확인", got)
+	}
+}
+
+func TestDataUsePanelMatchesStoredFactorStatesAndUnknownReaderTable(t *testing.T) {
+	run := testRun("kr")
+	run.PolicyVersion = "v5"
+	used := at.ScoringFactor{Usage: "used", Percentile: "1/3", ValidationState: "validated"}
+	run.Boards["buy"] = []at.ScoringRow{{
+		Symbol: "207940", Factors: map[string]at.ScoringFactor{
+			"momentum": used, "rsi": used, "turnover": used, "volatility": used,
+			"distance_to_support": used, "sector_strength": used, "event_direction": used,
+		},
+		ProvisionalFactors: map[string]at.ProvisionalFactor{
+			"event_direction": {State: "used", Value: stringPointer("1"), Weight: stringPointer("0.5"), Source: "toss_ai"},
+			"rsi_5m":          {State: "unused", Reason: "time_unproven"},
+		},
+	}}
+	run.FactorValidation = map[string]at.FactorValidation{
+		"sector_strength": {ValidationState: "validated", Source: "daily_bars", SourceState: "wired", FirstStoredSession: stringPointer("2026-11-30")},
+		"event_direction": {ValidationState: "provisional", Source: "toss_ai", SourceState: "wired"},
+		"rsi_5m":          {ValidationState: "provisional", Source: "kr_rsi_5m", SourceState: "wired"},
+	}
+	stored := time.Date(2026, 12, 2, 1, 2, 0, 0, time.UTC)
+	h, err := newHandlerWithDataUse(&fixture{run: run}, nil, dataUseReaderFixture{
+		"event_direction": stored,
+		"rsi_5m":          stored,
+	}, 30*time.Second, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=207940", false, 200)
+	requireText(t, body,
+		"사용 요인 7/7", "데이터 사용", "토스 투자자 순위", "장중 수급", "섹터 강도",
+		"토스 AI / event_direction", "rsi_5m", "검증된 요인 · 섹터 강도",
+		"2026-12-02 10:02 KST", "확인 불가", "회차 컷오프 전 사용 가능", "가능 · 최초 적재 2026-11-30",
+		"반영", "불가", "미사용 사유 · 시각 미증명")
+}
+
+func stringPointer(value string) *string { return &value }
+
+func TestDataUseCutoffStateMappings(t *testing.T) {
+	for _, tc := range []struct{ reason, want string }{
+		{"time_unproven", "불가"},
+		{"not_collected", "불가"},
+		{"stale", "가능 · 오래됨"},
+		{"not_applicable", "해당 없음"},
+		{"", "미확인"},
+	} {
+		if got := cutoffFromUnusedReason(tc.reason); got != tc.want {
+			t.Errorf("unused reason %q maps to %q, want %q", tc.reason, got, tc.want)
+		}
+	}
+	cutoff := time.Date(2026, 11, 30, 5, 10, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		state, first, firstReason, want string
+	}{
+		{"wired", "2026-11-29", "", "가능 · 최초 적재 2026-11-29"},
+		{"wired", "2026-12-01", "", "불가"},
+		{"wired", "", "no_stored_session", "불가"},
+		{"not_collected", "", "source_not_collected", "불가"},
+		{"not_applicable", "", "not_applicable", "해당 없음"},
+		{"not_tracked", "", "not_tracked", "미확인"},
+		{"unknown", "", "", "미확인"},
+	} {
+		v := at.FactorValidation{SourceState: tc.state, FirstStoredSessionReason: tc.firstReason}
+		if tc.first != "" {
+			v.FirstStoredSession = stringPointer(tc.first)
+		}
+		if got := cutoffFromValidation(v, cutoff, "kr"); got != tc.want {
+			t.Errorf("validation state %q session %q maps to %q, want %q", tc.state, tc.first, got, tc.want)
+		}
 	}
 }
 
@@ -545,7 +623,7 @@ func TestNeutralAndUnknownContributionStayDistinct(t *testing.T) {
 		"neg":     {Usage: "used", Percentile: "-1/4"},
 		"empty":   {Usage: "used", Percentile: ""},
 		"broken":  {Usage: "used", Percentile: "abc"},
-	}, nil))
+	}))
 	contains := func(title, name string) bool {
 		for _, got := range members[title] {
 			if got == name {
@@ -574,7 +652,7 @@ func TestUnusedStaleMissingStayDistinct(t *testing.T) {
 		"flow": {Usage: "present_but_stale", Reason: "missing"},
 		"news": {Usage: "missing", Reason: "missing_data"},
 		"rsi":  {UsageReason: "not_recorded"},
-	}, []string{"flow", "news", "rsi", "momentum"}))
+	}))
 	contains := func(title, name string) bool {
 		for _, got := range members[title] {
 			if got == name {
@@ -592,8 +670,8 @@ func TestUnusedStaleMissingStayDistinct(t *testing.T) {
 	if !contains("사용 상태 미확인", "rsi") {
 		t.Errorf("unrecorded factor does not stay unknown: %v", members)
 	}
-	if !contains("데이터 누락", "momentum") {
-		t.Errorf("required-but-absent factor is not missing: %v", members)
+	if contains("데이터 누락", "momentum") {
+		t.Errorf("detail listed a factor absent from stored fields: %v", members)
 	}
 }
 
@@ -698,43 +776,16 @@ func TestUsageLabelKeepsReasonTextIntact(t *testing.T) {
 	}
 }
 
-func TestRequiredForMirrorsKnownPolicyVersions(t *testing.T) {
-	want := []string{"rsi", "momentum", "turnover", "volatility", "distance_to_support"}
-	for _, market := range []string{"kr", "us", "upbit", "binance"} {
-		for _, version := range []string{"v3", "v4"} {
-			got := requiredFor(market, version)
-			if len(got) != len(want) {
-				t.Fatalf("requiredFor(%q, %q) = %v, want %v", market, version, got, want)
-			}
-			for i := range want {
-				if got[i] != want[i] {
-					t.Fatalf("requiredFor(%q, %q) = %v, want %v", market, version, got, want)
-				}
-			}
-		}
-	}
-	for _, tc := range []struct{ market, version string }{
-		{"kr", ""}, {"kr", "v1"}, {"kr", "v2"}, {"kr", "v5"},
-		{"other", "v4"}, {"", "v4"},
-	} {
-		if got := requiredFor(tc.market, tc.version); got != nil {
-			t.Errorf("requiredFor(%q, %q) = %v, want nil (unknown denominator)", tc.market, tc.version, got)
-		}
-	}
-}
-
-func TestEntryBoardWithoutRequiredSetIsUnknown(t *testing.T) {
+func TestCoverageUsesSameStoredFactorSetForEveryBoard(t *testing.T) {
 	recorded := map[string]at.ScoringFactor{
 		"rsi": {Usage: "used", Percentile: "1/3"}, "momentum": {Usage: "used", Percentile: "1/4"},
 	}
-	for _, board := range []string{"buy", "futures_short"} {
-		if got := coverage(at.ScoringRow{Factors: recorded}, board, nil); got != "미기록" {
-			t.Errorf("coverage(%s, nil required) = %q, want 미기록", board, got)
-		}
+	if got := coverage(at.ScoringRow{Factors: recorded}); got != "2/2" {
+		t.Errorf("coverage = %q, want 2/2", got)
 	}
 }
 
-func TestAuthoritativeCountIgnoresStoredExtras(t *testing.T) {
+func TestHeaderCountMatchesDetailForStoredExtras(t *testing.T) {
 	run := testRun("kr")
 	run.PolicyVersion = "v4"
 	stored := map[string]at.ScoringFactor{
@@ -747,8 +798,8 @@ func TestAuthoritativeCountIgnoresStoredExtras(t *testing.T) {
 	rank := 1
 	run.Boards["buy"] = []at.ScoringRow{{Symbol: "SYN", Rank: &rank, BuyStrength: "1/2", Readiness: "0.55", Factors: stored}}
 	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
-	requireText(t, body, "사용 요인 5/5 · 준비율 55%")
-	rejectText(t, body, "5/7")
+	requireText(t, body, "사용 요인 5/7 · 준비율 55%")
+	rejectText(t, body, "5/5")
 }
 
 func TestStaleFactorKeepsDataMissingReason(t *testing.T) {

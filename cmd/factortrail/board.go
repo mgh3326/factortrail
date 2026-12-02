@@ -56,20 +56,20 @@ func health(w http.ResponseWriter, _ *http.Request) {
 }
 
 // openBoardReaders gives the board process ownership of its optional readers.
-func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, func(), error) {
+func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, *boarddata.Postgres, func(), error) {
 	if cfg.Profile != config.BoardProfile || !cfg.BoardData.Configured() {
-		return health, func() {}, nil
+		return health, nil, func() {}, nil
 	}
 	d := cfg.BoardData
 	cache, err := boarddata.NewRedis(d.RedisDSN, d.StreamPrefix, d.KeyPrefix)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	db, err := boarddata.OpenPostgres(ctx, d.PostgresDSN)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return boardDataHealth(db.Check, cache.Check), db.Close, nil
+	return boardDataHealth(db.Check, cache.Check), db, db.Close, nil
 }
 
 func boardDataHealth(postgres, redis func(context.Context) error) http.HandlerFunc {
