@@ -201,6 +201,7 @@ The board needs two environment settings at startup.
 | --- | --- |
 | `FACTORTRAIL_SCORING_BASE_URL` | auto_trader API origin, HTTP or HTTPS. Use HTTPS outside a trusted local network. |
 | `FACTORTRAIL_SCORING_READ_TOKEN` | Server-held candidate-scoring API read token. |
+| `FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN` | Optional server-held token for the on-demand minute request API. |
 
 The provider sends the token only as `X-Candidate-Scoring-Read-Token` to the
 configured origin. The candidate-scoring v1 allowlist adds exactly these
@@ -209,6 +210,12 @@ upstream GET routes in `internal/providers/autotrader/scoring.go`.
 - `/trading/api/candidate-scoring/runs`
 - `/trading/api/candidate-scoring/runs/{run_id}`
 - `/trading/api/candidate-scoring/runs/{run_id}/symbols/{symbol}`
+
+When configured with the request token, a stale or missing live RSI can submit
+`POST /trading/api/research-minutes/requests` and read its state with GET at the
+same path. The token is sent only as `X-Research-Minutes-Ingest-Token`; the
+board coalesces concurrent requests by symbol, venue, session, and session
+date. The page polls while AT reports `queued` or `collecting`.
 
 The provider validates market, run ID and symbol before a request, bounds
 responses to 4 MiB and requests to 12 seconds, refuses redirects and validates

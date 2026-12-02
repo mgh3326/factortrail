@@ -26,6 +26,7 @@ const (
 	EnvBoardKeyPrefix      = "FACTORTRAIL_BOARD_REDIS_KEY_PREFIX"
 	EnvScoringBaseURL      = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken    = "FACTORTRAIL_SCORING_READ_TOKEN"
+	EnvMinuteRequestToken  = "FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN"
 	BoardProfile           = "board"
 	EnvRetroBaseURL        = "FACTORTRAIL_RETRO_BASE_URL"
 	EnvRetroTokenFile      = "FACTORTRAIL_RETRO_TOKEN_FILE"
@@ -61,6 +62,7 @@ unless --dev is given; a partial set is always refused.
 
   ` + EnvScoringBaseURL + `     auto_trader candidate-scoring API origin (board only)
   ` + EnvScoringReadToken + `   candidate-scoring read token (board only)
+  ` + EnvMinuteRequestToken + `   on-demand minute request token (optional, board only)
 
 Optional direct board readers require all four settings:
   ` + EnvBoardPostgresDSN + `
@@ -134,13 +136,14 @@ type Config struct {
 	Dev bool
 	// MetricsAddr is the loopback address of the /metrics listener. Empty
 	// means no metrics listener is started.
-	MetricsAddr      string
-	ScoringBaseURL   string
-	ScoringReadToken string
-	Access           Access
-	Upstream         Upstream
-	Sentry           Sentry
-	BoardData        BoardData
+	MetricsAddr        string
+	ScoringBaseURL     string
+	ScoringReadToken   string
+	MinuteRequestToken string
+	Access             Access
+	Upstream           Upstream
+	Sentry             Sentry
+	BoardData          BoardData
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -211,6 +214,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	if cfg.Profile == BoardProfile {
 		cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
+		cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
 		cfg.BoardData = BoardData{
 			PostgresDSN:  getenv(EnvBoardPostgresDSN),
 			RedisDSN:     getenv(EnvBoardRedisDSN),

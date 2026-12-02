@@ -45,6 +45,15 @@ func TestLiveRSIQueriesMatchResearchCandleSchemas(t *testing.T) {
 	}
 }
 
+func TestUSListingVenueQueryUsesActiveUniverse(t *testing.T) {
+	if !strings.Contains(usListingVenueQuery, "public.us_symbol_universe") ||
+		!strings.Contains(usListingVenueQuery, "exchange FROM") ||
+		!strings.Contains(usListingVenueQuery, "symbol = $1") ||
+		!strings.Contains(usListingVenueQuery, "is_active IS TRUE") {
+		t.Fatalf("US listing venue query does not resolve one active exchange: %s", usListingVenueQuery)
+	}
+}
+
 func TestUSSessionDateRollsAtEightPMEastern(t *testing.T) {
 	et := time.FixedZone("ET", -5*60*60)
 	cases := []struct {

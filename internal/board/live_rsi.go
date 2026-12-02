@@ -28,25 +28,36 @@ type MinuteBarSource interface {
 	ReadSessionMinutes(context.Context, string, string, time.Time) ([]MinuteBar, error)
 }
 
+// MinuteVenueSource resolves a US listing exchange when no bars exist yet.
+type MinuteVenueSource interface {
+	ReadListingVenue(context.Context, string) (string, error)
+}
+
 type liveRSIValue struct {
 	Venue        string
 	Value        *float64
 	BucketClose  *time.Time
+	LastBarAt    *time.Time
 	LastReceived time.Time
 	Buckets      int
 	Minutes      int
 	Reason       string
+	RequestState string
 }
 
 func calculateLiveRSI(market string, bars []MinuteBar, now time.Time) []liveRSIValue {
 	byVenue := map[string]map[int64]rsiBucket{}
 	minutes := map[string]map[int64]struct{}{}
 	lastReceived := map[string]time.Time{}
+	lastBarAt := map[string]time.Time{}
 	for _, bar := range bars {
 		if bar.Venue == "" || !bar.At.Before(now) || math.IsNaN(bar.Close) || math.IsInf(bar.Close, 0) {
 			continue
 		}
 		minute := bar.At.Unix() / 60
+		if bar.At.After(lastBarAt[bar.Venue]) {
+			lastBarAt[bar.Venue] = bar.At
+		}
 		if minutes[bar.Venue] == nil {
 			minutes[bar.Venue] = map[int64]struct{}{}
 			byVenue[bar.Venue] = map[int64]rsiBucket{}
@@ -79,7 +90,8 @@ func calculateLiveRSI(market string, bars []MinuteBar, now time.Time) []liveRSIV
 			series = append(series, b)
 		}
 		sort.Slice(series, func(i, j int) bool { return series[i].closeAt.Before(series[j].closeAt) })
-		item := liveRSIValue{Venue: venue, Buckets: len(series), Minutes: len(minutes[venue]), LastReceived: lastReceived[venue]}
+		lastBar := lastBarAt[venue]
+		item := liveRSIValue{Venue: venue, Buckets: len(series), Minutes: len(minutes[venue]), LastReceived: lastReceived[venue], LastBarAt: &lastBar}
 		if !supportedRSIVenue(market, venue) {
 			item.Reason = "미지원"
 			out = append(out, item)

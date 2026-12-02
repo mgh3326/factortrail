@@ -283,6 +283,13 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	if err != nil {
 		return nil, err
 	}
+	var minuteRequests *autotrader.MinuteRequests
+	if cfg.MinuteRequestToken != "" {
+		minuteRequests, err = autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
+		if err != nil {
+			return nil, err
+		}
+	}
 	handler, err := board.New(observedScoring{next: source})
 	if err != nil {
 		return nil, err
@@ -292,7 +299,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSI(source, streams, boardRSI)
+		handler, err = board.NewWithLiveRSIRequests(source, streams, boardRSI, minuteRequests)
 		if err != nil {
 			return nil, err
 		}
