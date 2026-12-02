@@ -73,17 +73,19 @@
 {{end}}
 
 {{define "live-rsi"}}
-<section id="live-rsi" class="panel live-rsi" aria-label="실시간 RSI(5분) 참고" data-market="{{.Market}}" data-symbol="{{.Symbol}}"{{if .Poll}} hx-get="{{liveRSIURL .Market .Symbol}}" hx-trigger="load, every 5s" hx-swap="outerHTML"{{end}}>
+<section id="live-rsi" class="panel live-rsi" aria-label="실시간 RSI(5분) 참고" data-market="{{.Market}}" data-symbol="{{.Symbol}}"{{if .Poll}} hx-get="{{liveRSIURL .Market .Symbol}}" hx-trigger="every 5s" hx-swap="outerHTML"{{end}}{{if .Request}} hx-post="{{liveRSIRequestURL .Market .RunID .Board .Symbol}}" hx-trigger="load" hx-swap="none"{{end}}>
   <h2>실시간 RSI(5분) · 참고 · 점수 미반영</h2>
   {{if .RSIError}}
   <p role="status">{{.RSIError}}</p>
   {{else if .RSI}}
+  {{if .Request}}<p role="status">수집 상태 확인 중</p>{{end}}
   <ul>
     {{range .RSI}}
-    <li><strong>{{.Venue}}</strong> · {{if .Value}}{{formatRSI .Value}}{{if or (eq .RequestState "queued") (eq .RequestState "collecting")}} · 수집 중{{end}}{{else if eq .RequestState "unsupported"}}미지원{{else if or (eq .RequestState "queued") (eq .RequestState "collecting")}}수집 중 · 계산 대기 ({{.Buckets}}/15){{else if or (eq .RequestState "filled") (eq .Reason "계산 대기")}}계산 대기 ({{.Buckets}}/15){{else}}{{.Reason}}{{end}} · 마지막 구간 마감 {{formatRSITime .BucketClose}} · 마지막 수신 {{formatRSILastReceived .LastReceived .LastBarAt}} · 구간 {{.Buckets}}개 · 수신 분봉 {{.Minutes}}개</li>
+    <li><strong>{{.Venue}}</strong> · {{if .Value}}{{formatRSI .Value}}{{if or (eq .RequestState "queued") (eq .RequestState "collecting")}} · 수집 중{{end}}{{else if eq .RequestState "unsupported"}}미지원{{else if or (eq .RequestState "queued") (eq .RequestState "collecting")}}수집 중 · 계산 대기 ({{.Buckets}}/15){{else if or (eq .RequestState "filled") (eq .Reason "계산 대기")}}계산 대기 ({{.Buckets}}/15){{else if eq .RequestState "unavailable"}}수집 상태 확인 불가{{else}}{{.Reason}}{{end}} · 마지막 구간 마감 {{formatRSITime .BucketClose}} · 마지막 분봉 {{formatRSITime .LastBarAt}} · 마지막 수신 {{formatRSILastReceived .LastReceived .LastBarAt}} · 구간 {{.Buckets}}개 · 수신 분봉 {{.Minutes}}개</li>
     {{end}}
   </ul>
   {{else}}
+  {{if .Request}}<p role="status">수집 상태 확인 중</p>{{end}}
   <p role="status">오늘 분봉 없음</p>
   {{end}}
 </section>

@@ -28,9 +28,12 @@ type MinuteBarSource interface {
 	ReadSessionMinutes(context.Context, string, string, time.Time) ([]MinuteBar, error)
 }
 
-// MinuteVenueSource resolves a US listing exchange when no bars exist yet.
-type MinuteVenueSource interface {
-	ReadListingVenue(context.Context, string) (string, error)
+type MinuteSession struct {
+	Venue, Session string
+	Start, End     time.Time
+}
+type MinuteSessionSource interface {
+	CurrentMinuteRequestSessions(context.Context, string, string, time.Time) ([]MinuteSession, error)
 }
 
 type liveRSIValue struct {

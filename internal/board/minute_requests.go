@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -14,15 +15,12 @@ type requestCacheKey struct {
 	autotrader.MinuteRequestKey
 	SessionDate string
 }
-
 type requestCacheEntry struct {
 	status    autotrader.MinuteRequestStatus
 	requested bool
+	submitted bool
 	expires   time.Time
 }
-
-// minuteRequestCoordinator joins concurrent page loads and holds a short
-// server-side result cache. AT remains the longer lived source of truth.
 type minuteRequestCoordinator struct {
 	client *autotrader.MinuteRequests
 	mu     sync.Mutex
@@ -32,7 +30,6 @@ type minuteRequestCoordinator struct {
 func newMinuteRequestCoordinator(client *autotrader.MinuteRequests) *minuteRequestCoordinator {
 	return &minuteRequestCoordinator{client: client, cache: make(map[requestCacheKey]requestCacheEntry)}
 }
-
 func (c *minuteRequestCoordinator) prune(now time.Time) {
 	for key, entry := range c.cache {
 		if !entry.requested && !now.Before(entry.expires) {
@@ -43,16 +40,16 @@ func (c *minuteRequestCoordinator) prune(now time.Time) {
 
 func (c *minuteRequestCoordinator) start(key requestCacheKey, now time.Time) autotrader.MinuteRequestStatus {
 	if c.client == nil {
-		return autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "expired"}
+		return autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}
 	}
 	c.mu.Lock()
 	c.prune(now)
 	entry, ok := c.cache[key]
-	if ok && (entry.requested || now.Before(entry.expires)) {
+	if ok && (entry.requested || entry.submitted && now.Before(entry.expires) || entry.status.State != "expired" && entry.status.State != "unavailable" && now.Before(entry.expires)) {
 		c.mu.Unlock()
 		return entry.status
 	}
-	entry = requestCacheEntry{status: autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "queued"}, requested: true}
+	entry = requestCacheEntry{status: autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "queued"}, requested: true, submitted: true}
 	c.cache[key] = entry
 	c.mu.Unlock()
 	go func() {
@@ -67,7 +64,8 @@ func (c *minuteRequestCoordinator) start(key requestCacheKey, now time.Time) aut
 		if err == nil {
 			current.status = status
 		} else {
-			current.status = autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "expired"}
+			slog.Warn("live RSI minute request failed", "market", key.Market, "venue", key.Venue, "session", key.Session)
+			current.status = autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}
 		}
 		c.cache[key] = current
 	}()
@@ -76,155 +74,98 @@ func (c *minuteRequestCoordinator) start(key requestCacheKey, now time.Time) aut
 
 func (c *minuteRequestCoordinator) status(ctx context.Context, key requestCacheKey, now time.Time) autotrader.MinuteRequestStatus {
 	if c.client == nil {
-		return autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "expired"}
+		return autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}
 	}
 	c.mu.Lock()
 	c.prune(now)
 	entry, ok := c.cache[key]
-	if ok && entry.requested {
+	if ok && (entry.requested || now.Before(entry.expires)) {
 		c.mu.Unlock()
 		return entry.status
 	}
 	c.mu.Unlock()
 	status, err := c.client.Status(ctx, key.MinuteRequestKey)
-	if err != nil || status.State == "expired" {
-		return c.start(key, now)
+	if err != nil {
+		slog.Warn("live RSI minute status unavailable", "market", key.Market, "venue", key.Venue, "session", key.Session)
+		c.mu.Lock()
+		c.cache[key] = requestCacheEntry{status: autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}, expires: now.Add(5 * time.Second)}
+		c.mu.Unlock()
+		return autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}
 	}
-	c.mu.Lock()
-	c.cache[key] = requestCacheEntry{status: status, expires: now.Add(30 * time.Second)}
-	c.mu.Unlock()
+	if status.State != "expired" {
+		c.mu.Lock()
+		c.cache[key] = requestCacheEntry{status: status, expires: now.Add(10 * time.Second)}
+		c.mu.Unlock()
+	}
 	return status
 }
 
-type requestSpec struct {
-	venue, session string
-}
-
-// activeMinuteRequestSpecs returns only endpoint-supported windows. Weekdays
-// follow the board's published-session behavior; no request is made overnight
-// or on weekends.
-func activeMinuteRequestSpecs(market string, now time.Time) []requestSpec {
-	switch market {
-	case "kr":
-		t := now.In(kst)
-		if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
-			return nil
-		}
-		minute := t.Hour()*60 + t.Minute()
-		switch {
-		case minute >= 8*60 && minute < 8*60+50:
-			return []requestSpec{{"NTX", "NXT_PRE"}}
-		case minute >= 9*60 && minute < 15*60+20:
-			return []requestSpec{{"KRX", "KRX_REGULAR"}, {"NTX", "NXT_OVERLAP"}}
-		case minute >= 15*60+20 && minute < 15*60+30:
-			return []requestSpec{{"KRX", "KRX_REGULAR"}}
-		case minute >= 15*60+40 && minute < 16*60:
-			return []requestSpec{{"NTX", "NXT_POST"}}
-		case minute >= 16*60 && minute < 20*60:
-			return []requestSpec{{"NTX", "NXT_POST"}, {"KRX", "KRX_AFTER"}}
-		default:
-			return nil
-		}
-	case "us":
-		t := now.In(etLoc)
-		if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
-			return nil
-		}
-		minute := t.Hour()*60 + t.Minute()
-		session := ""
-		switch {
-		case minute >= 4*60 && minute < 9*60+30:
-			session = "US_PRE"
-		case minute >= 9*60+30 && minute < 16*60:
-			session = "US_REGULAR"
-		case minute >= 16*60 && minute < 20*60:
-			session = "US_POST"
-		}
-		if session == "" {
-			return nil
-		}
-		return []requestSpec{{"NASD", session}, {"NYSE", session}, {"AMEX", session}}
-	default:
-		return nil
-	}
-}
-
 func (s server) requestMissingRSI(ctx context.Context, market, symbol string, bars []MinuteBar, values []liveRSIValue, now time.Time, start bool) []liveRSIValue {
-	specs := activeMinuteRequestSpecs(market, now)
-	if len(specs) == 0 {
+	// A disabled feature stays invisible and cannot trigger auxiliary lookups.
+	if s.requests.client == nil || s.sessions == nil {
 		return values
 	}
-	if market == "us" && len(bars) == 0 {
-		venueSource, ok := s.rsi.(MinuteVenueSource)
-		if !ok {
-			return values
+	open, err := s.sessions.CurrentMinuteRequestSessions(ctx, market, symbol, now)
+	if err != nil {
+		return values
+	}
+	for _, session := range open {
+		if now.Before(session.Start) || !now.Before(session.End) {
+			continue
 		}
-		venue, err := venueSource.ReadListingVenue(ctx, symbol)
-		if err != nil {
-			return values
-		}
-		filtered := specs[:0]
-		for _, spec := range specs {
-			if spec.venue == venue {
-				filtered = append(filtered, spec)
+		key := autotrader.MinuteRequestKey{Market: market, Symbol: symbol, Venue: session.Venue, Session: session.Session}
+		cacheKey := requestCacheKey{MinuteRequestKey: key, SessionDate: marketSessionDate(market, now)}
+		latest := time.Time{}
+		for _, bar := range bars {
+			if bar.Venue == session.Venue && !bar.At.Before(session.Start) && bar.At.Before(session.End) && bar.At.Before(now) && bar.At.After(latest) {
+				latest = bar.At
 			}
 		}
-		if len(filtered) == 0 {
-			return []liveRSIValue{{Venue: venue, Reason: "미지원"}}
-		}
-		specs = filtered
-	}
-	latest := make(map[string]time.Time)
-	for _, bar := range bars {
-		if bar.At.After(latest[bar.Venue]) {
-			latest[bar.Venue] = bar.At
-		}
-	}
-	if len(bars) == 0 && len(specs) > 1 {
-		// With no stored venue evidence, make one deterministic request. A
-		// subsequent load can request another venue only if its bars are known.
-		specs = specs[:1]
-	}
-	for _, spec := range specs {
-		last := latest[spec.venue]
-		if len(bars) > 0 && last.IsZero() {
+		if !latest.IsZero() && now.Sub(latest) <= liveRSIStaleAfter {
+			status := s.requests.status(ctx, cacheKey, now)
+			if status.State == "queued" || status.State == "collecting" {
+				values = setMinuteRequestState(values, session.Venue, status)
+			}
 			continue
 		}
-		if !last.IsZero() && now.Sub(last) <= liveRSIStaleAfter {
-			continue
-		}
-		key := autotrader.MinuteRequestKey{Market: market, Symbol: symbol, Venue: spec.venue, Session: spec.session}
-		cacheKey := requestCacheKey{MinuteRequestKey: key, SessionDate: marketSessionDate(market, now)}
-		var status autotrader.MinuteRequestStatus
+		status := autotrader.MinuteRequestStatus{Key: key, State: "needs_request"}
 		if start {
 			status = s.requests.start(cacheKey, now)
-		} else {
+		} else if !liveRSIHasRequest(values, session.Venue) {
 			status = s.requests.status(ctx, cacheKey, now)
 		}
-		found := false
-		for i := range values {
-			if values[i].Venue == spec.venue {
-				values[i].RequestState = status.State
-				if values[i].LastBarAt == nil && status.LastBarTime != nil {
-					values[i].LastBarAt = status.LastBarTime
-				}
-				found = true
-			}
-		}
-		if !found {
-			values = append(values, liveRSIValue{Venue: spec.venue, Reason: "오늘 분봉 없음", RequestState: status.State, LastBarAt: status.LastBarTime})
-		}
+		values = setMinuteRequestState(values, session.Venue, status)
 	}
 	return values
 }
 
-func marketSessionDate(market string, now time.Time) string {
-	switch market {
-	case "kr":
-		return now.In(kst).Format("2006-01-02")
-	case "us":
-		return now.In(etLoc).Format("2006-01-02")
-	default:
-		return ""
+func setMinuteRequestState(values []liveRSIValue, venue string, status autotrader.MinuteRequestStatus) []liveRSIValue {
+	for i := range values {
+		if values[i].Venue == venue {
+			values[i].RequestState = status.State
+			if values[i].LastBarAt == nil {
+				values[i].LastBarAt = status.LastBarTime
+			}
+			return values
+		}
 	}
+	return append(values, liveRSIValue{Venue: venue, Reason: "오늘 분봉 없음", RequestState: status.State, LastBarAt: status.LastBarTime})
+}
+
+func liveRSIHasRequest(values []liveRSIValue, venue string) bool {
+	for _, v := range values {
+		if v.Venue == venue && v.RequestState != "" {
+			return true
+		}
+	}
+	return false
+}
+func marketSessionDate(market string, now time.Time) string {
+	if market == "us" {
+		return now.In(etLoc).Format("2006-01-02")
+	}
+	if market == "kr" {
+		return now.In(kst).Format("2006-01-02")
+	}
+	return ""
 }

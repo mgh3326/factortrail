@@ -211,11 +211,15 @@ upstream GET routes in `internal/providers/autotrader/scoring.go`.
 - `/trading/api/candidate-scoring/runs/{run_id}`
 - `/trading/api/candidate-scoring/runs/{run_id}/symbols/{symbol}`
 
-When configured with the request token, a stale or missing live RSI can submit
+When configured with the request token and the retro API settings, a stale or missing live RSI can submit
 `POST /trading/api/research-minutes/requests` and read its state with GET at the
 same path. The token is sent only as `X-Research-Minutes-Ingest-Token`; the
 board coalesces concurrent requests by symbol, venue, session, and session
-date. The page polls while AT reports `queued` or `collecting`.
+date. It uses the retro session-observation endpoint as the exchange calendar,
+so requests stop on holidays and follow early closes. The symbol page submits
+through a same-origin, candidate-validated POST route; its fragment GET only
+reads request state. The page polls every five seconds while AT reports an
+active collection or the state is temporarily unavailable.
 
 The provider validates market, run ID and symbol before a request, bounds
 responses to 4 MiB and requests to 12 seconds, refuses redirects and validates
