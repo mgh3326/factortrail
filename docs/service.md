@@ -235,6 +235,15 @@ them at four, and sets `default_transaction_read_only=on`,
 `statement_timeout=1500` ms and `search_path=pg_catalog` on every session.
 Table queries added here use schema-qualified names.
 
+The symbol page uses this PostgreSQL reader for its separate, non-scoring
+`실시간 RSI(5분) · 참고 · 점수 미반영` block. It reads only today's stored
+minute rows from `research.kr_candles_1m` or `research.us_candles_1m`, with one
+query per page load or refresh. KR KRX and NTX and US listing exchanges are
+calculated separately. The result uses closed five-minute buckets and Wilder
+RSI(14); under 15 closed buckets shows `계산 대기`, and an empty session shows
+`오늘 분봉 없음`. The existing run-stored event stream and a 60-second timer
+refresh this block without changing the stored score.
+
 Limit the Redis account to the configured key and stream prefixes with
 `GET`, `XREAD`, `XRANGE` and `XREVRANGE` permissions. Each call uses a fresh
 connection and a two-second deadline, except the run tail below, whose

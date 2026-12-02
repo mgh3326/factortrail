@@ -6,9 +6,11 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mgh3326/factortrail/internal/board"
 )
 
 const operationTimeout = 2 * time.Second
@@ -80,4 +82,50 @@ func (p *Postgres) Check(ctx context.Context) error {
 		return errors.New("board PostgreSQL unavailable")
 	}
 	return nil
+}
+
+// ReadSessionMinutes reads today's stored minute closes in one bounded query.
+// Venue remains part of the result so KR's KRX and NTX series never mix.
+func (p *Postgres) ReadSessionMinutes(ctx context.Context, market, symbol string, now time.Time) ([]board.MinuteBar, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var query string
+	var sessionDate string
+	switch market {
+	case "kr":
+		query = `SELECT time_utc, venue, close::double precision
+			FROM research.kr_candles_1m
+			WHERE symbol = $1 AND session_date_kst = $2
+			ORDER BY venue, time_utc`
+		sessionDate = now.In(time.FixedZone("KST", 9*60*60)).Format("2006-01-02")
+	case "us":
+		location, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			return nil, errors.New("US session timezone unavailable")
+		}
+		query = `SELECT time_utc, exchange, close::double precision
+			FROM research.us_candles_1m
+			WHERE symbol = $1 AND (time_utc AT TIME ZONE 'America/New_York')::date = $2
+			ORDER BY exchange, time_utc`
+		sessionDate = now.In(location).Format("2006-01-02")
+	default:
+		return nil, errors.New("unsupported live RSI market")
+	}
+	rows, err := p.pool.Query(ctx, query, symbol, sessionDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	bars := make([]board.MinuteBar, 0, 400)
+	for rows.Next() {
+		var bar board.MinuteBar
+		if err := rows.Scan(&bar.At, &bar.Venue, &bar.Close); err != nil {
+			return nil, err
+		}
+		bars = append(bars, bar)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return bars, nil
 }

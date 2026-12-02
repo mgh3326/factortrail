@@ -141,6 +141,53 @@ function browser(options = {}) {
 const settle = () => new Promise(setImmediate);
 const flush = async () => { for (let i = 0; i < 5; i += 1) await settle(); };
 
+test("symbol live RSI refreshes on stored-run events and every 60 seconds", async () => {
+  const current = makeNode();
+  current.dataset = {market: "kr", symbol: "005930"};
+  const fresh = makeNode();
+  let timer;
+  let pagehide;
+  let onRun;
+  const fetched = [];
+  class SymbolEventSource {
+    constructor(url) { this.url = url; }
+    addEventListener(type, handler) { assert.equal(type, "run"); onRun = handler; }
+    close() {}
+  }
+  runInNewContext(script, {
+    URL,
+    URLSearchParams,
+    EventSource: SymbolEventSource,
+    document: {getElementById: (id) => id === "live-rsi" ? current : null},
+    window: {
+      location: {href: "https://board.example.test/symbol?market=kr"},
+      EventSource: SymbolEventSource,
+      setInterval(fn, delay) { timer = {fn, delay}; return timer; },
+      clearInterval() {},
+      addEventListener(type, handler) { if (type === "pagehide") pagehide = handler; },
+    },
+    fetch(url, init) {
+      fetched.push({url, init});
+      return Promise.resolve({ok: true, async text() { return "symbol-fragment"; }});
+    },
+    DOMParser: class {
+      parseFromString() { return {getElementById: (id) => id === "live-rsi" ? fresh : null}; }
+    },
+  });
+
+  assert.equal(timer.delay, 60000);
+  assert.equal(typeof onRun, "function");
+  onRun({data: JSON.stringify({market: "kr", run_id: "new"})});
+  await flush();
+  assert.equal(fetched.length, 1);
+  assert.match(fetched[0].url, /\/live-rsi\?market=kr&symbol=005930/);
+  assert.equal(current.replaced, fresh);
+  timer.fn();
+  await flush();
+  assert.equal(fetched.length, 2);
+  pagehide();
+});
+
 const runPayload = (overrides = {}) =>
   JSON.stringify({
     market: "kr",

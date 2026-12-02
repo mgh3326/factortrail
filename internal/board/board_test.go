@@ -280,6 +280,12 @@ func TestSymbolPage(t *testing.T) {
 	h := handlerFor(t, f)
 	target := "/symbol?market=us&run=" + runID + "&symbol=SYN.X"
 	body := request(t, h, "GET", target, false, 200)
+	requireText(t, body, "실시간 RSI(5분) · 참고 · 점수 미반영", "분봉 자료 연결 없음")
+	live := body[strings.Index(body, `id="live-rsi"`):]
+	live = live[:strings.Index(live, "</section>")]
+	if strings.Contains(live, "0.00") || strings.Contains(live, "NaN") {
+		t.Fatalf("missing live RSI rendered a number: %s", live)
+	}
 	requireText(t, body, "&lt;b&gt;가상기업&lt;/b&gt;", "SYN.X", "75.4점", "미확인", "시장 위험", "사용됨", "오래된 값 있음",
 		"오래된 데이터", "미사용", "기록 없음", "백분위", "1/3", "사용 요인 미기록 · 준비율 미기록", "긍정 기여 · 사용 요인",
 		"부정 기여 · 사용 요인", "오래된 값 있음", "미사용 요인", "사용 상태 미확인", "오래된 데이터", "데이터 누락", "기록 없음", "저장 백분위", "1/3", "-1/4", "기여 방향 긍정", "기여 방향 부정", "&lt;synthetic&gt;", "최초 수신", "‹ 점수표", "레벨 계획", "기준 시점에 확인된 계획 없음")
@@ -290,7 +296,7 @@ func TestSymbolPage(t *testing.T) {
 	if !(positive >= 0 && positive < negative && negative < stale && stale < unused) {
 		t.Fatalf("factor groups are not ordered used positive, used negative, stale, unused: %d %d %d %d", positive, negative, stale, unused)
 	}
-	rejectText(t, body, "<b>가상기업</b>", "<synthetic>", `id="run-notice"`, "/assets/run-notice.js")
+	rejectText(t, body, "<b>가상기업</b>", "<synthetic>", `id="run-notice"`)
 	request(t, h, "GET", target+"&board=sell", false, 404)
 	f.run.LevelPlan = &at.ScoringLevelPlan{State: "active", MockOnly: true, QuoteCurrency: "USD", RationaleCodes: []string{"missing_bars", "unknown_code"}, BuyLimitPrice: stringPtr("100"), BuyMaxPrice: stringPtr("105"), SellTargetPrice: stringPtr("120"), StopPrice: stringPtr("95"), ValidUntil: stringPtr("2026-12-01T00:00:00Z")}
 	body = request(t, h, "GET", target, false, 200)

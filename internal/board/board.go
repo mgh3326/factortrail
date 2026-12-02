@@ -34,6 +34,7 @@ type Source interface {
 
 type server struct {
 	source Source
+	rsi    MinuteBarSource
 	views  *template.Template
 	runs   *runFeed
 }
@@ -50,7 +51,16 @@ func NewWithRunStream(source Source, streams RunStreamSource) (http.Handler, err
 	return newHandler(source, streams, 30*time.Second, 20*time.Second)
 }
 
+// NewWithLiveRSI adds the read-only stored-candle projection to the symbol page.
+func NewWithLiveRSI(source Source, streams RunStreamSource, rsi MinuteBarSource) (http.Handler, error) {
+	return newHandlerWithRSI(source, streams, rsi, 30*time.Second, 20*time.Second)
+}
+
 func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Duration) (http.Handler, error) {
+	return newHandlerWithRSI(source, streams, nil, block, heartbeat)
+}
+
+func newHandlerWithRSI(source Source, streams RunStreamSource, rsi MinuteBarSource, block, heartbeat time.Duration) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
@@ -63,18 +73,19 @@ func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Du
 		"historicalPlanState": historicalPlanState, "planExpiry": planExpiry, "planRationale": planRationale,
 		"observationText": observationText, "observationTitle": observationTitle,
 		"currentSession": currentSession, "storedSession": storedSession, "storedLabel": storedLabel,
-		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded,
+		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded, "formatRSI": formatRSI,
 		"candidateView": func(row candidate, board string) candidateView { return candidateView{row, board} },
 		"nextLimit":     func(limit int) int { return limit + pageSize },
 	}).ParseFS(files, "*.html")
 	if err != nil {
 		return nil, err
 	}
-	s := server{source: source, views: views, runs: newRunFeed(streams, block, heartbeat)}
+	s := server{source: source, rsi: rsi, views: views, runs: newRunFeed(streams, block, heartbeat)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
 	mux.HandleFunc("GET /run-notice", s.runNotice)
+	mux.HandleFunc("GET /live-rsi", s.liveRSIFragment)
 	mux.HandleFunc("GET /events", s.runs.serve)
 	for path, contentType := range map[string]string{
 		"/assets/app.css":       "text/css; charset=utf-8",
@@ -432,19 +443,53 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				if entryBoard(selected.Board) {
 					required = requiredFor(run.Market, run.PolicyVersion)
 				}
+				rsi, rsiErr := s.liveRSI(r.Context(), selected.Market, symbol, time.Now())
 				s.render(w, r, "symbol", struct {
 					selection
 					Run        *autotrader.ScoringRun
 					Row        autotrader.ScoringRow
 					Required   []string
 					Factors    []factorGroup
+					RSI        []liveRSIValue
+					RSIError   string
+					Symbol     string
 					Name, Back string
-				}{selected, &run, row, required, factorGroups(row.Factors, required), name, selected.url("/", "")}, http.StatusOK)
+				}{selected, &run, row, required, factorGroups(row.Factors, required), rsi, rsiErr, symbol, name, selected.url("/", "")}, http.StatusOK)
 				return
 			}
 		}
 	}
 	http.NotFound(w, r)
+}
+
+func (s server) liveRSI(ctx context.Context, market, symbol string, now time.Time) ([]liveRSIValue, string) {
+	if market != "kr" && market != "us" {
+		return []liveRSIValue{{Venue: "-", Reason: "미지원"}}, ""
+	}
+	if s.rsi == nil {
+		return nil, "분봉 자료 연결 없음"
+	}
+	bars, err := s.rsi.ReadSessionMinutes(ctx, market, symbol, now)
+	if err != nil {
+		return nil, "실시간 RSI 자료를 불러올 수 없습니다"
+	}
+	return calculateLiveRSI(market, bars, now), ""
+}
+
+func (s server) liveRSIFragment(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	market, symbol := query.Get("market"), query.Get("symbol")
+	if err != nil || !autotrader.ValidMarket(market) || !autotrader.ValidSymbol(symbol) {
+		http.NotFound(w, r)
+		return
+	}
+	values, readErr := s.liveRSI(r.Context(), market, symbol, time.Now())
+	s.render(w, r, "live-rsi", struct {
+		Market   string
+		Symbol   string
+		RSI      []liveRSIValue
+		RSIError string
+	}{market, symbol, values, readErr}, http.StatusOK)
 }
 
 func (s server) upstreamError(w http.ResponseWriter, r *http.Request, err error, message string) {
