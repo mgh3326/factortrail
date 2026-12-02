@@ -283,21 +283,34 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	if err != nil {
 		return nil, err
 	}
-	handler, err := board.New(observedScoring{next: source})
+	handler, err := newBoardView(observedScoring{next: source}, nil, boardRSI)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.BoardData.Configured() {
+	if cfg.BoardData.Configured() && boardRSI != nil {
 		streams, err := boarddata.NewRedis(cfg.BoardData.RedisDSN, cfg.BoardData.StreamPrefix, cfg.BoardData.KeyPrefix)
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSI(source, streams, boardRSI)
+		handler, err = newBoardView(observedScoring{next: source}, streams, boardRSI)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil
+}
+
+func newBoardView(source board.Source, streams board.RunStreamSource, reader *boarddata.Postgres) (http.Handler, error) {
+	if reader == nil {
+		if streams == nil {
+			return board.New(source)
+		}
+		return board.NewWithRunStream(source, streams)
+	}
+	if streams == nil {
+		return board.NewWithDataUseReader(source, reader)
+	}
+	return board.NewWithLiveRSIAndDataUseReader(source, streams, reader, reader)
 }
 
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
