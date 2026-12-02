@@ -166,12 +166,6 @@ func priceBasisValue(run *autotrader.ScoringRun) string {
 }
 
 // scoreExcluded reports display-only factors that never enter the score.
-// The 5-minute RSI is shown for reference with a 점수 미반영 tag.
-func scoreExcluded(name string) bool {
-	switch strings.ToLower(name) {
-	case "rsi_5m", "rsi_5min", "rsi5m":
-		return true
-	default:
-		return false
-	}
+func scoreExcluded(_ string) bool {
+	return false
 }

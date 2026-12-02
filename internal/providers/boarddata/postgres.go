@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata"
 
@@ -82,6 +83,45 @@ func (p *Postgres) Check(ctx context.Context) error {
 		return errors.New("board PostgreSQL unavailable")
 	}
 	return nil
+}
+
+// LatestStoredTimes reads only fixed, schema-qualified source timestamps. Each
+// table is queried independently so a missing SELECT grant yields an unknown
+// timestamp for that input without hiding rows the role can read.
+func (p *Postgres) LatestStoredTimes(ctx context.Context, market, symbol string) map[string]time.Time {
+	queries := map[string]string{
+		"toss_investor_rankings": `SELECT MAX(s.first_received_at) FROM research.toss_investor_ranking_snapshots AS s JOIN research.toss_investor_ranking_rows AS r ON r.snapshot_id = s.id WHERE r.symbol = $1`,
+		"event_direction":        `SELECT MAX(ingested_at) FROM public.toss_ai_signals WHERE symbol = $1`,
+		"rsi_5m":                 `SELECT MAX(stored_at) FROM research.kr_rsi_5m WHERE symbol = $1`,
+	}
+	if market == "kr" {
+		queries["sector_strength"] = `SELECT MAX(ingested_at) FROM public.kr_candles_1d WHERE symbol = $1`
+	} else if market == "us" {
+		queries["sector_strength"] = `SELECT MAX(ingested_at) FROM public.us_candles_1d WHERE symbol = $1`
+	}
+	if market != "kr" {
+		delete(queries, "rsi_5m")
+	}
+	result := make(map[string]time.Time, len(queries))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for key, query := range queries {
+		key, query := key, query
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			readCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+			defer cancel()
+			var at *time.Time
+			if err := p.pool.QueryRow(readCtx, query, symbol).Scan(&at); err == nil && at != nil && !at.IsZero() {
+				mu.Lock()
+				result[key] = *at
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return result
 }
 
 // ReadSessionMinutes reads today's stored minute closes in one bounded query.
