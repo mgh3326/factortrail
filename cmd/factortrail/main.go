@@ -98,7 +98,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 	defer errs.Flush(2 * time.Second)
 	metrics := observe.NewMetrics()
-	boardHealth, boardDataReader, closeReaders, err := openBoardReaders(ctx, cfg)
+	boardHealth, closeReaders, boardDataReader, err := openBoardReaders(ctx, cfg)
 	if err != nil {
 		return refuse(err)
 	}
@@ -292,7 +292,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithRunStreamAndDataUseReader(source, streams, boardDataReader)
+		handler, err = board.NewWithLiveRSIAndDataUseReader(observedScoring{next: source}, streams, boardDataReader, boardDataReader)
 		if err != nil {
 			return nil, err
 		}
