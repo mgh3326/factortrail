@@ -298,16 +298,16 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 			minuteSessions = minuteSessionAdapter{provider: calendar}
 		}
 	}
-	handler, err := board.New(observedScoring{next: source})
+	handler, err := newBoardView(observedScoring{next: source}, nil, boardRSI)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.BoardData.Configured() {
+	if cfg.BoardData.Configured() && boardRSI != nil {
 		streams, err := boarddata.NewRedis(cfg.BoardData.RedisDSN, cfg.BoardData.StreamPrefix, cfg.BoardData.KeyPrefix)
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSIRequestCalendar(source, streams, boardRSI, minuteRequests, minuteSessions)
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(source, streams, boardRSI, minuteRequests, minuteSessions, boardRSI)
 		if err != nil {
 			return nil, err
 		}
@@ -327,6 +327,19 @@ func (a minuteSessionAdapter) CurrentMinuteRequestSessions(ctx context.Context, 
 		out = append(out, board.MinuteSession{Venue: session.Key.Venue, Session: session.Key.Session, Start: session.Start, End: session.End})
 	}
 	return out, nil
+}
+
+func newBoardView(source board.Source, streams board.RunStreamSource, reader *boarddata.Postgres) (http.Handler, error) {
+	if reader == nil {
+		if streams == nil {
+			return board.New(source)
+		}
+		return board.NewWithRunStream(source, streams)
+	}
+	if streams == nil {
+		return board.NewWithDataUseReader(source, reader)
+	}
+	return board.NewWithLiveRSIAndDataUseReader(source, streams, reader, reader)
 }
 
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
