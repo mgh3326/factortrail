@@ -209,6 +209,9 @@ func redactions(cfg config.Config) []string {
 		cfg.Upstream.BaseURL,
 		cfg.ScoringBaseURL,
 		cfg.ScoringReadToken,
+		cfg.Strategies.BaseURL,
+		cfg.Strategies.ReadToken,
+		cfg.Strategies.ApprovalToken,
 		cfg.BoardData.PostgresDSN,
 		cfg.BoardData.RedisDSN,
 		cfg.PublicHost,
@@ -298,7 +301,15 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 			minuteSessions = minuteSessionAdapter{provider: calendar}
 		}
 	}
-	handler, err := newBoardView(observedScoring{next: source}, nil, boardRSI)
+	var opts []board.Option
+	if cfg.Strategies.Enabled() {
+		strategies, strategyErr := autotrader.NewStrategies(cfg.Strategies.BaseURL, cfg.Strategies.ReadToken, cfg.Strategies.ApprovalToken)
+		if strategyErr != nil {
+			return nil, strategyErr
+		}
+		opts = append(opts, board.WithStrategies(strategies))
+	}
+	handler, err := newBoardView(observedScoring{next: source}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +318,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, minuteRequests, minuteSessions, boardRSI, board.WithMovers(boardRSI))
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, minuteRequests, minuteSessions, boardRSI, append(opts, board.WithMovers(boardRSI))...)
 		if err != nil {
 			return nil, err
 		}
@@ -329,17 +340,18 @@ func (a minuteSessionAdapter) CurrentMinuteRequestSessions(ctx context.Context, 
 	return out, nil
 }
 
-func newBoardView(source board.Source, streams board.RunStreamSource, reader *boarddata.Postgres) (http.Handler, error) {
+func newBoardView(source board.Source, streams board.RunStreamSource, reader *boarddata.Postgres, opts ...board.Option) (http.Handler, error) {
 	if reader == nil {
 		if streams == nil {
-			return board.New(source)
+			return board.New(source, opts...)
 		}
-		return board.NewWithRunStream(source, streams)
+		return board.NewWithRunStream(source, streams, opts...)
 	}
+	opts = append(opts, board.WithMovers(reader))
 	if streams == nil {
-		return board.NewWithDataUseReader(source, reader, board.WithMovers(reader))
+		return board.NewWithDataUseReader(source, reader, opts...)
 	}
-	return board.NewWithLiveRSIAndDataUseReader(source, streams, reader, reader, board.WithMovers(reader))
+	return board.NewWithLiveRSIAndDataUseReader(source, streams, reader, reader, opts...)
 }
 
 // assemble wires the routes. /mcp sits behind the verifier, which runs before

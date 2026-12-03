@@ -47,18 +47,20 @@ type server struct {
 	views    *template.Template
 	runs     *runFeed
 	movers   MoverSource
+	// strategies is nil unless WithStrategies enabled the page.
+	strategies StrategySource
 }
 
 // New renders the board with live updates disabled: the board still serves
 // and /events reports the feed as unavailable.
-func New(source Source) (http.Handler, error) {
-	return newHandler(source, nil, 30*time.Second, 20*time.Second)
+func New(source Source, opts ...Option) (http.Handler, error) {
+	return newHandlerWithDataUseAndRSI(source, nil, nil, nil, 30*time.Second, 20*time.Second, opts...)
 }
 
 // NewWithRunStream renders the board with stored-run SSE fed by the
 // scoring:runs:<market> Redis streams.
-func NewWithRunStream(source Source, streams RunStreamSource) (http.Handler, error) {
-	return newHandler(source, streams, 30*time.Second, 20*time.Second)
+func NewWithRunStream(source Source, streams RunStreamSource, opts ...Option) (http.Handler, error) {
+	return newHandlerWithDataUseAndRSI(source, streams, nil, nil, 30*time.Second, 20*time.Second, opts...)
 }
 
 // NewWithLiveRSI adds the read-only stored-candle projection to the symbol page.
@@ -119,8 +121,13 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat)}
+	for _, opt := range opts {
+		opt(&s)
+	}
 	views, err := template.New("").Funcs(template.FuncMap{
-		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
+		"hasStrategies": func() bool { return s.strategies != nil },
+		"label":         label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
 		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
 		"recordedUsage": recordedUsage,
@@ -142,10 +149,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	if err != nil {
 		return nil, err
 	}
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), views: views, runs: newRunFeed(streams, block, heartbeat)}
-	for _, opt := range opts {
-		opt(&s)
-	}
+	s.views = views
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
@@ -153,6 +157,10 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /live-rsi", s.liveRSIFragment)
 	mux.HandleFunc("POST /live-rsi/request", s.requestLiveRSI)
 	mux.HandleFunc("GET /events", s.runs.serve)
+	mux.HandleFunc("GET /strategies", s.strategiesPage)
+	mux.HandleFunc("GET /strategies/confirm", s.strategyConfirm)
+	mux.HandleFunc("POST /strategies/approve", s.strategyAct(actionApprove))
+	mux.HandleFunc("POST /strategies/pause", s.strategyAct(actionPause))
 	for path, contentType := range map[string]string{
 		"/assets/app.css":       "text/css; charset=utf-8",
 		"/assets/run-notice.js": "text/javascript; charset=utf-8",
