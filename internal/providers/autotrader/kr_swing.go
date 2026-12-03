@@ -57,8 +57,9 @@ type KRSwingConditions struct {
 
 // KRSwingOutcome is one stored outcome row. Kind "horizon" carries the close
 // to close result at D+1, D+5 or D+20; kind "first_touch" carries the target
-// or stop result within the 20-session window. Returns are decimal strings in
-// return units, net of cost.
+// or stop result within the 20-session window. Values are decimal strings in
+// return units: net_return is net of the round-trip cost; mfe and mae are the
+// largest gain and drawdown seen in the window, not a P&L.
 type KRSwingOutcome struct {
 	Kind         string  `json:"kind"`
 	Horizon      int     `json:"horizon"`
