@@ -180,12 +180,15 @@ All three Access settings are required, including with `--dev`.
 | `/symbol/search` | Resolve a symbol code or name against the board's existing candidate and mover lists |
 | `/events?market=…` | Stored-run events over SSE (GET streams; 503 while live updates are disabled) |
 | `/run-notice?market=…` | Latest run ID as an HTML fragment |
+| `/latest-status?market=…` | Background refresh status for the latest cached run |
 | `/assets/run-notice.js` | Native EventSource client |
 | `/assets/app.css` | Embedded stylesheet |
 | `/assets/htmx.min.js` | Embedded htmx |
 | `/healthz` | Empty health response, including direct reader availability when configured |
 
-매수 보드는 같은 종목의 `new_entry`와 `add_on` 행을 각각 신규 진입과 추가 매수로 표시하고, 추가 매수 근거를 함께 보여 줍니다. 상세 링크는 `row_kind`를 전달해 해당 행의 저장 점수와 요인을 엽니다. 파생 계획은 응답에 입력 행 종류가 있으면 그 종류를 사용하고, 없으면 순위가 있는 신규 진입 행을 우선하며 해당 행이 없을 때 추가 매수 행을 기준으로 삼습니다. 계획은 기준 행에 한 번 표시되고 다른 행에는 기준 행 종류를 안내합니다. 페이지의 계획 종목 수는 같은 종목의 중복 행을 한 번만 셉니다. `row_kind`가 없는 이전 회차는 신규 진입으로 취급합니다.
+기본 시장 화면은 시장별 마지막 성공 회차를 메모리에서 즉시 표시하고, 회차 목록과 상세 점수는 백그라운드에서 3초 제한으로 갱신합니다. 화면에는 회차 컷오프와 조회 시각을 표시하며 갱신 실패 시 마지막 성공 회차 옆에 안내를 남깁니다. 추가 매수 근거는 보유 수량, 평균 단가, 미실현 수익률, 사유 코드와 기타 필드를 이름을 붙여 표시합니다. 오늘 움직임 표는 저장된 분봉의 간단한 추이와 마지막 시각·가격을 보여 주며, 분봉이 없으면 미수집, 세션 밖 또는 조회 실패 사유를 표시합니다.
+
+매수 보드는 같은 종목의 `new_entry`와 `add_on` 행을 각각 신규 진입과 추가 매수로 표시합니다. 상세 링크는 `row_kind`를 전달해 해당 행의 저장 점수와 요인을 엽니다. 파생 계획은 응답에 입력 행 종류가 있으면 그 종류를 사용하고, 없으면 순위가 있는 신규 진입 행을 우선하며 해당 행이 없을 때 추가 매수 행을 기준으로 삼습니다. 계획은 기준 행에 한 번 표시되고 다른 행에는 기준 행 종류를 안내합니다. 페이지의 계획 종목 수는 같은 종목의 중복 행을 한 번만 셉니다. `row_kind`가 없는 이전 회차는 신규 진입으로 취급합니다.
 
 Every listed route except `/healthz` requires an Access assertion. HTML and
 assets use `Cache-Control: no-store`. htmx history caching is disabled.

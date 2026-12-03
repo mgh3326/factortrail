@@ -23,7 +23,7 @@ import (
 const pageSize = 20
 const maxFilterLength = 256
 
-//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js
 var files embed.FS
 
 type Source interface {
@@ -55,6 +55,7 @@ type server struct {
 	swingSource SwingSource
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies StrategySource
+	latest     *latestRunCache
 }
 
 // New renders the board with live updates disabled: the board still serves
@@ -127,7 +128,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat)}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source)}
 	for _, opt := range opts {
 		opt(&s)
 	}
@@ -135,15 +136,9 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"hasStrategies": func() bool { return s.strategies != nil },
 		"priceTime":     priceTime, "rawPrice": rawPrice,
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
-		"rowKindLabel": rowKindLabel,
-		"jsonValue": func(value any) string {
-			encoded, err := json.Marshal(value)
-			if err != nil {
-				return "{}"
-			}
-			return string(encoded)
-		},
-		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
+		"rowKindLabel":  rowKindLabel,
+		"addOnEvidence": addOnEvidence,
+		"score":         score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
 		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
 		"recordedUsage": recordedUsage,
 		"shortID":       shortID, "coverage": coverage, "factorGroups": factorGroups,
@@ -172,6 +167,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /symbol/search", s.searchSymbol)
 	mux.HandleFunc("POST /symbol/prices", s.latestSymbolPrices)
 	mux.HandleFunc("GET /run-notice", s.runNotice)
+	mux.HandleFunc("GET /latest-status", s.latestStatus)
 	mux.HandleFunc("GET /live-rsi", s.liveRSIFragment)
 	mux.HandleFunc("POST /live-rsi/request", s.requestLiveRSI)
 	mux.HandleFunc("GET /events", s.runs.serve)
@@ -180,9 +176,10 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("POST /strategies/approve", s.strategyAct(actionApprove))
 	mux.HandleFunc("POST /strategies/pause", s.strategyAct(actionPause))
 	for path, contentType := range map[string]string{
-		"/assets/app.css":       "text/css; charset=utf-8",
-		"/assets/run-notice.js": "text/javascript; charset=utf-8",
-		"/assets/htmx.min.js":   "text/javascript; charset=utf-8",
+		"/assets/app.css":           "text/css; charset=utf-8",
+		"/assets/run-notice.js":     "text/javascript; charset=utf-8",
+		"/assets/latest-refresh.js": "text/javascript; charset=utf-8",
+		"/assets/htmx.min.js":       "text/javascript; charset=utf-8",
 	} {
 		content, err := files.ReadFile(strings.TrimPrefix(path, "/"))
 		if err != nil {
@@ -333,6 +330,9 @@ type boardPage struct {
 	State, Reason    string
 	More             bool
 	HasRows          bool
+	FetchedAt        time.Time
+	Loading          bool
+	RefreshError     bool
 	Movers           *moverSection
 }
 
@@ -359,23 +359,37 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 				Current: market == selected.Market,
 			})
 		}
-		page.Runs, err = s.source.Runs(r.Context(), selected.Market)
-		if err != nil {
-			s.upstreamError(w, r, err, "점수 회차를 불러올 수 없습니다.")
-			return
-		}
-		if id == "" && len(page.Runs) != 0 {
-			id = page.Runs[0].ID
+		if id == "" {
+			s.latest.refreshIfDue(selected.Market)
+			cached := s.latest.snapshot(selected.Market)
+			page.Runs, page.FetchedAt = cached.runs, cached.fetched
+			page.RefreshError = cached.lastErr != nil
+			if cached.fetched.IsZero() {
+				page.Loading = true
+				s.render(w, r, "board", page, http.StatusOK)
+				return
+			}
+			if len(cached.runs) == 0 {
+				s.render(w, r, "board", page, http.StatusOK)
+				return
+			}
+			id = cached.run.ID
+			page.Run = &cached.run
 		}
 	}
 	if id == "" {
 		s.render(w, r, "board", page, http.StatusOK)
 		return
 	}
-	run, err := s.source.Run(r.Context(), selected.Market, id)
-	if err != nil {
-		s.upstreamError(w, r, err, "점수 회차를 불러올 수 없습니다.")
-		return
+	var run autotrader.ScoringRun
+	if page.Run != nil {
+		run = *page.Run
+	} else {
+		run, err = s.source.Run(r.Context(), selected.Market, id)
+		if err != nil {
+			s.upstreamError(w, r, err, "점수 회차를 불러올 수 없습니다.")
+			return
+		}
 	}
 	page.Run = &run
 	if !partial {
@@ -397,6 +411,22 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 		view = "rows"
 	}
 	s.render(w, r, view, page, http.StatusOK)
+}
+
+func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
+	market := r.URL.Query().Get("market")
+	if !autotrader.ValidMarket(market) {
+		http.NotFound(w, r)
+		return
+	}
+	s.latest.refreshIfDue(market)
+	state := s.latest.snapshot(market)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(struct {
+		FetchedAt int64 `json:"fetched_at"`
+		Loading   bool  `json:"loading"`
+		Failed    bool  `json:"failed"`
+	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil})
 }
 
 // annotateDeltas marks each visible row with its rank movement against the

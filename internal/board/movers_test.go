@@ -104,6 +104,31 @@ func TestMoverCoverageStatesFor20261203(t *testing.T) {
 	}
 }
 
+func TestMoverMinuteCellShowsSparklineOrShortReason(t *testing.T) {
+	data, now := moversFixture()
+	section := buildMovers(data, now)
+	bar := rowOf(t, section, "267260").MinuteBar
+	if !strings.Contains(bar, "· 09:29 521000") || !strings.ContainsAny(bar, "▁▂▃▄▅▆▇█") {
+		t.Fatalf("minute bar summary = %q, want sparkline and last bar", bar)
+	}
+	data.Bars["267260"] = nil
+	section = buildMovers(data, now)
+	if got := rowOf(t, section, "267260").Last.Reason; got != "미수집" {
+		t.Fatalf("missing minute reason = %q, want 미수집", got)
+	}
+	data.Gaps = map[string]string{"분봉": "읽을 수 없음"}
+	section = buildMovers(data, now)
+	if got := rowOf(t, section, "267260").Last.Reason; got != "조회 실패" {
+		t.Fatalf("failed minute reason = %q, want 조회 실패", got)
+	}
+	data.Gaps = nil
+	data.Captures[0].CapturedAt = kstAt(7, 30, 0)
+	section = buildMovers(data, now)
+	if got := rowOf(t, section, "267260").Last.Reason; got != "세션 밖" {
+		t.Fatalf("out of session reason = %q, want 세션 밖", got)
+	}
+}
+
 func TestMoverNotCollectedWhenCapturedWithoutMinuteRows(t *testing.T) {
 	data, now := moversFixture()
 	delete(data.Bars, "034020")
@@ -200,12 +225,12 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 	rank := 1
 	run.Boards["buy"] = []at.ScoringRow{{Symbol: "005930", Name: "삼성전자", Rank: &rank, BuyStrength: "377/500"}}
 	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
-	h, err := NewWithDataUseReader(f, nil, WithMovers(moverFake{data: data}))
+	h, err := NewWithDataUseReader(f, nil, WithMovers(moverFake{data: data}), withTestLatest(run))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/", false, 200)
-	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "전일 종가 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`)
+	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521000", "전일 종가 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`)
 	if strings.Index(body, `id="movers"`) > strings.Index(body, `id="board-rows"`) {
 		t.Error("movers must come before the candidate tables")
 	}
@@ -218,7 +243,7 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 func TestBoardMoversReadFailureStillRendersBoard(t *testing.T) {
 	run := testRun("kr")
 	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
-	h, _ := NewWithDataUseReader(f, nil, WithMovers(moverFake{err: errors.New("boom")}))
+	h, _ := NewWithDataUseReader(f, nil, WithMovers(moverFake{err: errors.New("boom")}), withTestLatest(run))
 	body := request(t, h, "GET", "/", false, 200)
 	requireText(t, body, "움직임 자료를 불러올 수 없습니다", "후보 컷오프")
 	rejectText(t, body, "boom")

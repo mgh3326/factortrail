@@ -137,6 +137,7 @@ type moverRow struct {
 	ReceiptDelay     string
 	SourceReceivedAt string
 	CurrentLag       string
+	MinuteBar        string
 	sortChange       *float64 // change vs previous close; nil when unavailable
 	sectorID         string
 }
@@ -206,7 +207,7 @@ func buildMovers(d MoverData, now time.Time) moverSection {
 		if name == "" {
 			name = d.Names[l.Symbol]
 		}
-		reason := "분봉·가격 자료 없음"
+		reason := missingMinuteReason(d, now)
 		rows = append(rows, moverRow{
 			Symbol: l.Symbol, Name: name, State: CoverageNotSelected, StateText: coverageText[CoverageNotSelected],
 			ListedSource: l.Source, Venue: "-", Session: "-",
@@ -253,7 +254,7 @@ func buildMoverRow(d MoverData, c MoverCapture, now time.Time) moverRow {
 	row.sectorID = sector.ID
 	bars := d.Bars[c.Symbol]
 	if len(bars) == 0 {
-		const reason = "분봉 없음"
+		reason := missingMinuteReason(d, c.CapturedAt)
 		row.State, row.StateText = CoverageNotCollected, coverageText[CoverageNotCollected]
 		row.Last, row.ChangePrevClose, row.ChangeOpen = metric{Reason: reason}, metric{Reason: reason}, metric{Reason: reason}
 		row.Move5, row.Move15, row.ValueUsual = metric{Reason: reason}, metric{Reason: reason}, metric{Reason: reason}
@@ -296,6 +297,22 @@ func buildMoverRow(d MoverData, c MoverCapture, now time.Time) moverRow {
 	return row
 }
 
+func missingMinuteReason(data MoverData, at time.Time) string {
+	if _, failed := data.Gaps["분봉"]; failed {
+		return "조회 실패"
+	}
+	if _, failed := data.Gaps["분봉 존재 여부"]; failed {
+		return "조회 실패"
+	}
+	if at.IsZero() {
+		at = nowFunc()
+	}
+	if currentSessionAt("kr", at) == "미확인" {
+		return "세션 밖"
+	}
+	return "미수집"
+}
+
 // fillPrices derives venue, the two reference changes, the 5/15 minute moves,
 // value versus usual and the current lag from one venue's bars.
 func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now time.Time) {
@@ -315,6 +332,7 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	}
 	sort.Slice(same, func(i, j int) bool { return same[i].At.Before(same[j].At) })
 	row.Last = metric{Text: fmt.Sprintf("%.0f", last.Close)}
+	row.MinuteBar = minuteBarSummary(same)
 
 	if pc, ok := d.PrevClose[symbol]; ok && pc.Close > 0 {
 		v := last.Close/pc.Close - 1
@@ -354,6 +372,37 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	} else {
 		row.CurrentLag = "장 마감 후"
 	}
+}
+
+func minuteBarSummary(bars []MoverBar) string {
+	if len(bars) == 0 {
+		return ""
+	}
+	blocks := []rune("▁▂▃▄▅▆▇█")
+	start := len(bars) - 8
+	if start < 0 {
+		start = 0
+	}
+	window := bars[start:]
+	min, max := window[0].Close, window[0].Close
+	for _, bar := range window[1:] {
+		if bar.Close < min {
+			min = bar.Close
+		}
+		if bar.Close > max {
+			max = bar.Close
+		}
+	}
+	var spark strings.Builder
+	for _, bar := range window {
+		level := 3
+		if max > min {
+			level = int((bar.Close-min)/(max-min)*7 + 0.5)
+		}
+		spark.WriteRune(blocks[level])
+	}
+	last := window[len(window)-1]
+	return spark.String() + " · " + hms(last.At)[:5] + " " + fmt.Sprintf("%.0f", last.Close)
 }
 
 func windowMove(bars []MoverBar, last MoverBar, window time.Duration) metric {

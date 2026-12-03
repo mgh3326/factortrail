@@ -13,6 +13,59 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
+type evidenceField struct{ Label, Value string }
+
+func addOnEvidence(values map[string]any) []evidenceField {
+	known := []struct {
+		label string
+		keys  []string
+	}{
+		{"보유 수량", []string{"held_qty", "held_quantity", "position_qty", "position_quantity", "quantity"}},
+		{"평균 단가", []string{"avg_cost", "average_cost", "average_price", "avg_price"}},
+		{"미실현 수익률", []string{"unrealized_pct", "unrealized_percent", "unrealized_pnl_pct", "unrealized_return_pct"}},
+		{"사유 코드", []string{"reason_codes", "reason_code", "reasons"}},
+	}
+	seen := make(map[string]bool, len(values))
+	fields := make([]evidenceField, 0, len(values))
+	for _, group := range known {
+		for _, key := range group.keys {
+			if value, ok := values[key]; ok {
+				fields = append(fields, evidenceField{Label: group.label, Value: evidenceValue(value)})
+				seen[key] = true
+				break
+			}
+		}
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		if !seen[key] {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		fields = append(fields, evidenceField{Label: label(key), Value: evidenceValue(values[key])})
+	}
+	return fields
+}
+
+func evidenceValue(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "미제공"
+	case []string:
+		return strings.Join(v, ", ")
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			parts = append(parts, fmt.Sprint(item))
+		}
+		return strings.Join(parts, ", ")
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
 var (
 	markets     = []string{"kr", "us", "upbit", "binance"}
 	boards      = []string{"buy", "sell", "cash_raising", "futures_close", "futures_short"}
