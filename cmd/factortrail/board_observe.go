@@ -8,9 +8,10 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
-// observedScoring times each read of the scoring source as a request stage and
-// records how many rows it returned. A failed read counts as one query with
-// no rows. It changes no result and no error.
+// observedScoring times each scoring source read as a trace stage and records
+// how many rows it returned. The latest-run refresh uses a detached background
+// trace; other reads remain child stages of their request. A failed read
+// counts as one query with no rows. It changes no result and no error.
 type observedScoring struct {
 	next board.Source
 }

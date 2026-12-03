@@ -138,12 +138,13 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 		{"GET", "/run-notice?market=kr", "board.example.test", "", 401, ""},
 		{"GET", "/assets/run-notice.js", "board.example.test", "", 401, ""},
 		{"GET", "/assets/run-notice.js", "board.example.test", assertion, 200, "new EventSource"},
+		{"GET", "/assets/latest-refresh.js", "board.example.test", assertion, 200, "location.assign"},
 		{"GET", "/assets/app.css", "board.example.test", "", 401, ""},
 		{"GET", "/assets/htmx.min.js", "board.example.test", "", 401, ""},
 		{"GET", "//assets/htmx.min.js", "board.example.test", "", 401, ""},
 		{"GET", "/", "board.example.test", assertion + "x", 401, ""},
 		{"GET", "/", "other.example.test", assertion, 403, ""},
-		{"GET", "/", "board.example.test", assertion, 200, "저장된 최신 회차 없음"},
+		{"GET", "/", "board.example.test", assertion, 200, "최신 회차 목록 불러오는 중"},
 		{"GET", "/assets/app.css", "board.example.test", assertion, 200, "color-scheme: light"},
 		{"GET", "/assets/htmx.min.js", "board.example.test", assertion, 200, "2.0.10"},
 		{"GET", "/mcp", "board.example.test", assertion, 404, ""},
@@ -164,8 +165,12 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 			t.Errorf("%s did not set no-store", tc.path)
 		}
 	}
+	deadline := time.Now().Add(time.Second)
+	for upstreamCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if calls := upstreamCalls.Load(); calls != 1 {
-		t.Errorf("upstream received %d calls, want one authorized board load", calls)
+		t.Errorf("background refresh made %d upstream calls, want one", calls)
 	}
 	t.Run("stream expires with the signed assertion", func(t *testing.T) {
 		sign := func(exp time.Time) string {

@@ -43,7 +43,7 @@ func MCPRoute(path string) string {
 // Every static asset shares the "/assets" label.
 func BoardRoute(path string) string {
 	switch {
-	case path == "/", path == "/symbol", path == "/run-notice", path == "/events", path == routeHealthz:
+	case path == "/", path == "/symbol", path == "/run-notice", path == "/latest-status", path == "/events", path == routeHealthz:
 		return path
 	case strings.HasPrefix(path, "/assets/"):
 		return "/assets"

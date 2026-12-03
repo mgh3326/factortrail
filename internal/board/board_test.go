@@ -23,6 +23,25 @@ type fixture struct {
 	listCalls int
 }
 
+type blockingRunsSource struct {
+	*fixture
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingRunsSource) Runs(ctx context.Context, market string) ([]at.ScoringRunSummary, error) {
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.release:
+		return s.fixture.runs, nil
+	}
+}
+
 func (f *fixture) LatestRun(context.Context, string) ([]at.ScoringRunSummary, error) {
 	if len(f.runs) == 0 {
 		return []at.ScoringRunSummary{}, f.err
@@ -98,11 +117,44 @@ func rejectText(t *testing.T, body string, texts ...string) {
 
 func handlerFor(t *testing.T, source *fixture) http.Handler {
 	t.Helper()
+	var opts []Option
+	if source.err == nil {
+		opts = append(opts, func(s *server) {
+			runs := source.runs
+			if len(runs) == 0 && source.run.ID != "" {
+				runs = []at.ScoringRunSummary{source.run.ScoringRunSummary}
+			}
+			if source.run.Market != "" {
+				s.latest.store(source.run.Market, runs, source.run)
+				return
+			}
+			for _, market := range markets {
+				s.latest.store(market, nil, at.ScoringRun{})
+			}
+		})
+	}
+	h, err := New(source, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func uncachedHandlerFor(t *testing.T, source *fixture) http.Handler {
+	t.Helper()
 	h, err := New(source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return h
+}
+
+func withTestLatest(run at.ScoringRun) Option {
+	return func(s *server) {
+		if run.ID != "" {
+			s.latest.store(run.Market, []at.ScoringRunSummary{run.ScoringRunSummary}, run)
+		}
+	}
 }
 
 func TestBoardPageAndFragments(t *testing.T) {
@@ -135,9 +187,6 @@ func TestBoardPageAndFragments(t *testing.T) {
 	body = request(t, h, "GET", base+"&limit=40", true, 200)
 	requireText(t, body, `id="board-rows"`, "SYN25", "순위 제외", "시장 위험", "&lt;script&gt;synthetic&lt;/script&gt;")
 	rejectText(t, body, "<html", "더 보기", "<script>synthetic")
-	if f.listCalls != 1 {
-		t.Fatal("fragment fetched the run list")
-	}
 	for _, q := range []string{"syn25", "가상기업 25"} {
 		body = request(t, h, "GET", base+"&q="+url.QueryEscape(q), true, 200)
 		requireText(t, body, "SYN25")
@@ -150,6 +199,20 @@ func TestBoardPageAndFragments(t *testing.T) {
 	body = request(t, h, "GET", base+"&limit=40", false, 200)
 	requireText(t, body, "<html", "SYN25", " selected")
 	rejectText(t, body, `id="run-notice"`, "/assets/run-notice.js", "새 회차")
+}
+
+func TestPinnedRunPageKeepsCachedHistoryInPicker(t *testing.T) {
+	selected := testRun("kr")
+	latest := selected.ScoringRunSummary
+	latest.ID = "22222222-2222-4222-8222-222222222222"
+	latest.CutoffAt = latest.CutoffAt.Add(24 * time.Hour)
+	f := &fixture{run: selected, runs: []at.ScoringRunSummary{latest, selected.ScoringRunSummary}}
+	h := handlerFor(t, f)
+	body := request(t, h, "GET", "/?market=kr&run="+selected.ID, false, http.StatusOK)
+	requireText(t, body,
+		`<option value="">저장된 최신 회차 · KRX 정규장 · 2026-12-01 14:10 KST</option>`,
+		`<option value="22222222-2222-4222-8222-222222222222">`,
+		`<option value="11111111-1111-4111-8111-111111111111" selected>`)
 }
 
 func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
@@ -166,7 +229,10 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 	newEntry.DerivedLevelPlan = plan
 	addOn := at.ScoringRow{
 		Symbol: "005930", Name: "삼성전자", Rank: &addRank, RowKind: "add_on", BuyStrength: "-1",
-		AddOnEvidence:    map[string]any{"position_qty": "10", "average_cost": "70000"},
+		AddOnEvidence: map[string]any{
+			"position_qty": "10", "average_cost": "70000", "unrealized_pct": "0.12",
+			"reason_codes": []any{"below_threshold", "stale_position"}, "future_metric": "kept",
+		},
 		Factors:          map[string]at.ScoringFactor{"beta_addon": {Usage: "used", Percentile: "0.2"}},
 		DerivedLevelPlan: plan,
 	}
@@ -176,7 +242,8 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 
 	board := request(t, h, "GET", "/?market=kr", false, 200)
 	requireText(t, board,
-		"삼성전자", "신규 진입", "추가 매수", "position_qty", "average_cost",
+		"삼성전자", "신규 진입", "추가 매수", "보유 수량: 10", "평균 단가: 70000",
+		"미실현 수익률: 0.12", "사유 코드: below_threshold, stale_position", "future metric: kept",
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=new_entry&amp;run=`+runID+`&amp;symbol=005930"`,
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=add_on&amp;run=`+runID+`&amp;symbol=005930"`,
 		"계획 있는 종목 1개", "계획은 신규 진입 행 기준", "매수 71000 – 72000")
@@ -186,6 +253,7 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 	if got := strings.Count(board, `class="candidate"`); got != 3 {
 		t.Fatalf("rendered %d candidate rows, want 3", got)
 	}
+	rejectText(t, board, `{"position_qty"`, `"average_cost":"70000"`)
 	if strings.Count(board, "신규 진입") < 2 {
 		t.Fatalf("legacy row did not default to 신규 진입: %s", board)
 	}
@@ -530,11 +598,11 @@ func TestEmptyAndUnavailablePages(t *testing.T) {
 	request(t, h, "POST", "/", false, 405)
 
 	f := &fixture{err: &at.CallError{Code: at.ErrorCodeTimeout}}
-	h = handlerFor(t, f)
-	body = request(t, h, "GET", "/", false, 504)
-	requireText(t, body, "응답 시간이 초과되었습니다")
-	f.err = &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}
-	body = request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=SYN", false, 502)
+	h = uncachedHandlerFor(t, f)
+	body = request(t, h, "GET", "/", false, 200)
+	requireText(t, body, "불러오는 중")
+	upstreamFailure := &fixture{err: &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}}
+	body = request(t, uncachedHandlerFor(t, upstreamFailure), "GET", "/symbol?market=kr&run="+runID+"&symbol=SYN", false, 502)
 	requireText(t, body, "종목 상세를 불러올 수 없습니다")
 
 	for _, tc := range []struct {
@@ -555,6 +623,79 @@ func TestEmptyAndUnavailablePages(t *testing.T) {
 			rejectText(t, body, "<html", "<head>")
 		})
 	}
+}
+
+func TestLatestBoardUsesCacheWhileATListIsSlow(t *testing.T) {
+	run := testRun("binance")
+	rank := 1
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "BTCUSDT", Name: "가상 비트코인", Rank: &rank}}
+	source := &blockingRunsSource{fixture: &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}, started: make(chan struct{}, 1), release: make(chan struct{})}
+	h, err := New(source, withTestLatest(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { close(source.release) })
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/?market=binance", nil).WithContext(ctx)
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("cached request status = %d, want 200", res.Code)
+	}
+	requireText(t, res.Body.String(), "가상 비트코인", "회차 14:10", "조회 ")
+	select {
+	case <-source.started:
+	case <-time.After(time.Second):
+		t.Fatal("background AT list refresh did not start")
+	}
+}
+
+func TestColdLatestBoardShowsTabAndBackgroundError(t *testing.T) {
+	f := &fixture{err: &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}}
+	h := uncachedHandlerFor(t, f)
+	body := request(t, h, "GET", "/?market=binance", false, http.StatusOK)
+	requireText(t, body, "바이낸스", "불러오는 중")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		status := request(t, h, "GET", "/latest-status?market=binance", false, http.StatusOK)
+		if strings.Contains(status, `"failed":true`) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("cold latest refresh failure was not exposed through status")
+}
+
+func TestLatestStatusIncludesCachedRunIdentity(t *testing.T) {
+	run := testRun("us")
+	h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
+	status := request(t, h, "GET", "/latest-status?market=us", false, http.StatusOK)
+	requireText(t, status, `"run_id":"`+run.ID+`"`, `"fetched_at":`)
+}
+
+func TestLatestBoardKeepsCachedRunAndShowsRefreshFailure(t *testing.T) {
+	run := testRun("binance")
+	rank := 1
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "BTCUSDT", Name: "저장된 비트코인", Rank: &rank}}
+	source := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}, err: &at.CallError{Code: at.ErrorCodeTimeout}}
+	h, err := New(source, withTestLatest(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/?market=binance", false, http.StatusOK)
+	requireText(t, body, "저장된 비트코인", "회차 14:10")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		status := request(t, h, "GET", "/latest-status?market=binance", false, http.StatusOK)
+		if strings.Contains(status, `"failed":true`) {
+			stale := request(t, h, "GET", "/?market=binance", false, http.StatusOK)
+			requireText(t, stale, "저장된 비트코인", "마지막 저장 회차를 표시합니다")
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("cached run refresh failure was not exposed")
 }
 
 func TestCoverageUsesStoredFactorsAndUnknownWhenUnrecorded(t *testing.T) {

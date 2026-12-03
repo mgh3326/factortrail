@@ -4,6 +4,10 @@
 <nav class="switch markets" aria-label="시장">
   {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
 </nav>
+{{if not .RunID}}<div id="latest-refresh" data-market="{{.Market}}" data-run-id="{{with .Run}}{{.ID}}{{end}}" data-fetched-at="{{.FetchedAt.UnixMilli}}">
+  {{if .RefreshError}}<p class="muted" role="status" data-refresh-error>새 회차를 불러오지 못했습니다. 마지막 저장 회차를 표시합니다.</p>{{end}}
+  {{if .Loading}}<p class="muted" role="status" data-refresh-loading>불러오는 중</p>{{end}}
+</div><script defer src="/assets/latest-refresh.js"></script>{{end}}
 {{if not .RunID}}
 <div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}" data-displayed-cutoff="{{with .Run}}{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}{{end}}">
   <p id="new-run" role="status" hidden><strong>새 회차</strong> · <a href="">최신 회차 보기</a></p>
@@ -25,7 +29,7 @@
   <input type="hidden" name="board" value="{{.Board}}">
   <label class="sr-only" for="run">회차</label>
   <select id="run" name="run">
-    <option value="">저장된 최신 회차{{if .Runs}}{{with index .Runs 0}} · {{storedLabel .Market .Session}} · {{date .CutoffAt}}{{end}}{{else}} 없음{{end}}</option>
+    <option value="">{{if .LatestListReady}}{{if .Runs}}저장된 최신 회차{{with index .Runs 0}} · {{storedLabel .Market .Session}} · {{date .CutoffAt}}{{end}}{{else}}저장된 최신 회차 없음{{end}}{{else}}최신 회차 목록 불러오는 중{{end}}</option>
     {{range .Runs}}
     <option value="{{.ID}}"{{if eq .ID $.RunID}} selected{{end}}>{{storedLabel .Market .Session}} · {{date .CutoffAt}}</option>
     {{end}}
@@ -36,6 +40,7 @@
 <section class="session-heading" id="session-heading" aria-label="시장 상태">
   <h2>현재 장: {{currentSession .Market}}</h2>
   <p>저장 점수: {{storedSession .Run}} {{cutoffHM .Run.CutoffAt}} · <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time></p>
+  {{if .FetchedAt}}<p id="latest-freshness" data-cutoff-hm="{{cutoffHM .Run.CutoffAt}}">회차 {{cutoffHM .Run.CutoffAt}} · 조회 {{cutoffHM .FetchedAt}}</p>{{end}}
   <p>점수에 쓴 가격 기준: {{priceBasisValue .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>
 </section>
 <p class="run-headline" id="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
@@ -77,7 +82,7 @@
 {{template "rows" .}}
 {{end}}
 {{else}}
-<div class="empty" role="status">선택한 시장에 저장된 점수 회차가 없습니다.</div>
+{{if .Loading}}<div class="empty" id="latest-empty-state" role="status">불러오는 중</div>{{else if .RefreshError}}<div class="empty" id="latest-empty-state" role="status">회차를 불러오지 못했습니다. 잠시 후 다시 시도합니다.</div>{{else}}<div class="empty" id="latest-empty-state" role="status">선택한 시장에 저장된 점수 회차가 없습니다.</div>{{end}}
 {{end}}
 {{template "end"}}
 {{end}}
@@ -125,7 +130,7 @@
     <span class="candidate-readiness"{{with readinessTitle .ScoringRow}} title="{{.}}"{{end}}>사용 요인 {{coverage .ScoringRow}} · 준비율 {{readiness .ScoringRow}}</span>
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
-    {{if and (eq $.Board "buy") (eq .RowKind "add_on") .AddOnEvidence}}<small class="candidate-evidence">추가 매수 근거 · {{jsonValue .AddOnEvidence}}</small>{{end}}
+    {{if and (eq $.Board "buy") (eq .RowKind "add_on") .AddOnEvidence}}<small class="candidate-evidence">추가 매수 근거 · {{range addOnEvidence .AddOnEvidence}}{{.Label}}: {{.Value}} · {{end}}</small>{{end}}
     {{if and (eq $.Board "buy") .PlanPresent (not .PlanOnRow)}}
     <small class="candidate-plan">계획은 {{rowKindLabel .PlanRowKind}} 행 기준</small>
     {{else}}
@@ -156,7 +161,7 @@
   <div class="movers-scroll">
   <table class="movers-table">
     <thead><tr>
-      <th>종목</th><th>거래소·세션</th><th>전일 종가 대비</th><th>세션 시가 대비</th><th>최근 5분</th><th>최근 15분</th>
+      <th>종목</th><th>거래소·세션</th><th>분봉</th><th>전일 종가 대비</th><th>세션 시가 대비</th><th>최근 5분</th><th>최근 15분</th>
       <th>거래대금(동시각 대비)</th><th>섹터 동반</th><th>최초 포착</th><th>최초 수신</th><th>현재 지연</th><th>수집 상태</th>
     </tr></thead>
     <tbody>
@@ -164,6 +169,7 @@
       <tr data-symbol="{{.Symbol}}" data-state="{{.State}}">
         <th scope="row"><a href="{{symbolURL "kr" .Symbol .Name}}"><strong>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</strong><small>{{.Symbol}}</small></a></th>
         <td>{{.Venue}}<small>{{.Session}}</small></td>
+        <td>{{if .MinuteBar}}{{.MinuteBar}}{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}</td>
         <td>{{template "metric" .ChangePrevClose}}</td>
         <td>{{template "metric" .ChangeOpen}}</td>
         <td>{{template "metric" .Move5}}</td>
