@@ -649,6 +649,30 @@ func TestColdLatestBoardShowsTabAndBackgroundError(t *testing.T) {
 	t.Fatal("cold latest refresh failure was not exposed through status")
 }
 
+func TestLatestBoardKeepsCachedRunAndShowsRefreshFailure(t *testing.T) {
+	run := testRun("binance")
+	rank := 1
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "BTCUSDT", Name: "저장된 비트코인", Rank: &rank}}
+	source := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}, err: &at.CallError{Code: at.ErrorCodeTimeout}}
+	h, err := New(source, withTestLatest(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/?market=binance", false, http.StatusOK)
+	requireText(t, body, "저장된 비트코인", "회차 14:10")
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		status := request(t, h, "GET", "/latest-status?market=binance", false, http.StatusOK)
+		if strings.Contains(status, `"failed":true`) {
+			stale := request(t, h, "GET", "/?market=binance", false, http.StatusOK)
+			requireText(t, stale, "저장된 비트코인", "마지막 저장 회차를 표시합니다")
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("cached run refresh failure was not exposed")
+}
+
 func TestCoverageUsesStoredFactorsAndUnknownWhenUnrecorded(t *testing.T) {
 	factor := func(usage, reason string) at.ScoringFactor {
 		return at.ScoringFactor{Usage: usage, UsageReason: reason, Percentile: "1/3"}
