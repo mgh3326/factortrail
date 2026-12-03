@@ -242,3 +242,12 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
   .board-workspace { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
   .candidate-panel { padding-inline: .75rem; }
 }
+
+header nav { display: flex; gap: 1rem; }
+.strategy { padding: .75rem; margin-block: .65rem; }
+.strategy h3 small { font-weight: 400; }
+.strategy-facts { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .9rem; margin: .5rem 0; }
+.strategy-facts dd { margin: 0; }
+.strategy-history { margin: .4rem 0; padding-left: 1.2rem; }
+.strategy button { min-height: 44px; padding: .4rem 1rem; border: 1px solid var(--accent); background: var(--panel); color: var(--accent); font: inherit; cursor: pointer; }
+.strategy button.strategy-pause { border-color: var(--stale); color: var(--stale); }

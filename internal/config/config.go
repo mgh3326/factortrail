@@ -27,6 +27,9 @@ const (
 	EnvScoringBaseURL      = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken    = "FACTORTRAIL_SCORING_READ_TOKEN"
 	EnvMinuteRequestToken  = "FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN"
+	EnvStrategyBaseURL     = "FACTORTRAIL_STRATEGY_BASE_URL"
+	EnvStrategyReadToken   = "FACTORTRAIL_STRATEGY_READ_TOKEN"
+	EnvStrategyApproval    = "FACTORTRAIL_STRATEGY_APPROVAL_TOKEN"
 	BoardProfile           = "board"
 	EnvRetroBaseURL        = "FACTORTRAIL_RETRO_BASE_URL"
 	EnvRetroTokenFile      = "FACTORTRAIL_RETRO_TOKEN_FILE"
@@ -63,6 +66,9 @@ unless --dev is given; a partial set is always refused.
   ` + EnvScoringBaseURL + `     auto_trader candidate-scoring API origin (board only)
   ` + EnvScoringReadToken + `   candidate-scoring read token (board only)
   ` + EnvMinuteRequestToken + `   on-demand minute request token (optional, board only)
+  ` + EnvStrategyBaseURL + `     auto_trader strategy API origin (board only; enables /strategies)
+  ` + EnvStrategyReadToken + `   strategy list read token (required with the base URL)
+  ` + EnvStrategyApproval + `   strategy approve/pause token (optional; buttons stay hidden when unset)
 
 Optional direct board readers require all four settings:
   ` + EnvBoardPostgresDSN + `
@@ -125,6 +131,18 @@ func (d BoardData) Configured() bool {
 	return d.PostgresDSN != "" && d.RedisDSN != "" && d.StreamPrefix != "" && d.KeyPrefix != ""
 }
 
+// Strategies holds the optional strategy page settings. The page is on only
+// with the base URL and read token; approval buttons need the approval token
+// as well.
+type Strategies struct {
+	BaseURL       string
+	ReadToken     string
+	ApprovalToken string
+}
+
+// Enabled reports whether the strategies page is configured.
+func (s Strategies) Enabled() bool { return s.BaseURL != "" && s.ReadToken != "" }
+
 // Config is the validated serve configuration.
 type Config struct {
 	// Profile is the requested tool profile name, trimmed. The profile table
@@ -144,6 +162,7 @@ type Config struct {
 	Upstream           Upstream
 	Sentry             Sentry
 	BoardData          BoardData
+	Strategies         Strategies
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -215,6 +234,15 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
 		cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
+		cfg.Strategies = Strategies{
+			BaseURL:       strings.TrimSpace(getenv(EnvStrategyBaseURL)),
+			ReadToken:     strings.TrimSpace(getenv(EnvStrategyReadToken)),
+			ApprovalToken: strings.TrimSpace(getenv(EnvStrategyApproval)),
+		}
+		if cfg.Strategies != (Strategies{}) && !cfg.Strategies.Enabled() {
+			return Config{}, fmt.Errorf("incomplete strategy configuration: %s and %s are required with %s or none of the three",
+				EnvStrategyBaseURL, EnvStrategyReadToken, EnvStrategyApproval)
+		}
 		cfg.BoardData = BoardData{
 			PostgresDSN:  getenv(EnvBoardPostgresDSN),
 			RedisDSN:     getenv(EnvBoardRedisDSN),

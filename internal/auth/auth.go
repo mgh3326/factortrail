@@ -115,6 +115,13 @@ func IdentityFrom(ctx context.Context) (Identity, bool) {
 	return id, ok
 }
 
+// WithIdentity returns ctx carrying id as the verified identity. Require is
+// the only production caller path; tests of handlers behind Require use this
+// to stand in for it.
+func WithIdentity(ctx context.Context, id Identity) context.Context {
+	return context.WithValue(ctx, identityKey{}, id)
+}
+
 // Verifier checks Access assertions against the team's published keys.
 type Verifier struct {
 	issuer  string
@@ -262,7 +269,7 @@ func (v *Verifier) Require(next http.Handler) http.Handler {
 			v.reject(w, r, err)
 			return
 		}
-		r2 := r.WithContext(context.WithValue(r.Context(), identityKey{}, id))
+		r2 := r.WithContext(WithIdentity(r.Context(), id))
 		r2.Header = r.Header.Clone()
 		r2.Header.Del("Authorization")
 		next.ServeHTTP(w, r2)

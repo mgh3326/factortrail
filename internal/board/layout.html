@@ -9,7 +9,7 @@
   <script defer src="/assets/htmx.min.js"></script>
 </head>
 <body hx-history="false">
-<header><a href="/">Factortrail</a></header>
+<header><a href="/">Factortrail</a>{{if hasStrategies}}<nav aria-label="메뉴"><a href="/strategies">전략</a></nav>{{end}}</header>
 <main>
 {{end}}
 {{define "end"}}</main>

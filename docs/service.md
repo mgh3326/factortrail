@@ -227,6 +227,39 @@ the projected response. The route allowlist has an HTTP test.
 The picker shows the latest 100 stored runs for the selected market. Row
 filtering and pagination operate on the selected run, pinned by ID.
 
+### Strategies page
+
+`/strategies` lists the auto_trader strategy registry grouped by stage (live,
+live_candidate, mock_running, backtest, then any other stage). Each entry shows
+its code SHA, markets, budget, latest profit factor, trade count and net result
+after costs, evidence keys and stage history. The nav link and the routes exist
+only when the three settings below are set.
+
+| Setting | Meaning |
+| --- | --- |
+| `FACTORTRAIL_STRATEGY_BASE_URL` | auto_trader origin of the strategy approval API. Set together with the read token. |
+| `FACTORTRAIL_STRATEGY_READ_TOKEN` | Token for the list call, sent as `X-Strategy-Registry-Token`. |
+| `FACTORTRAIL_STRATEGY_APPROVAL_TOKEN` | Optional. Token for approve and pause, sent as `X-Strategy-Approval-Token`. Without it the page is read-only: no button is shown and the confirm and POST routes answer `404`. |
+
+Upstream routes (the contract of hk 8221, in `internal/providers/autotrader/strategies.go`):
+
+- `GET /trading/api/strategy-approval/strategies` returns `{"strategies": [...]}`.
+- `POST /trading/api/strategy-approval/strategies/{strategy_id}/approve` and `.../pause`
+  with body `{"code_sha", "version", "request_id"}` and the headers
+  `X-Strategy-Approval-Token` and `X-Operator-Email`.
+
+Approve appears only on a `live_candidate` strategy and Pause only on a `live`
+one. A button opens a confirm page that re-reads the strategy and shows its id,
+code SHA, market and budget; only the confirm form POSTs. The POST sends the
+verified Cloudflare Access email of that request (never a form field, query or
+header from the client) and a request id minted when the confirm page is shown,
+so a resubmitted form repeats the same id. The POST route needs a same-origin
+`Origin` header, like the live RSI request route.
+
+AT answers a refusal with `{"code": ...}`. The page shows the code when it is
+in the closed set `StrategyRefusalCodes`, with its Korean reason; any other body
+or code is shown as `upstream_unavailable` and is never echoed.
+
 ### Direct board readers
 
 The board can initialize direct readers with the four environment variables below.
