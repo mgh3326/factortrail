@@ -99,7 +99,7 @@ func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if selected.RunID == "" {
-		view := &priceMinutes{}
+		view := &priceMinutes{LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol)}
 		if selected.Market != "kr" && selected.Market != "us" {
 			view.Status = autotrader.LatestUnsupported
 		} else {

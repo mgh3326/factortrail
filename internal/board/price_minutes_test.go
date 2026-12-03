@@ -113,8 +113,15 @@ func TestRunlessLatestSymbolFirstEntryUsesLatestClient(t *testing.T) {
 		t.Fatalf("first-entry refresh status %d: %s", w.Code, w.Body.String())
 	}
 	requireText(t, w.Body.String(), "612000", "611000", "KRX_REGULAR", "KIS", "14:12:02")
+	requireText(t, w.Body.String(), "hx-post=\"/symbol/prices?")
 	if calls.Load() != 1 {
 		t.Fatalf("latest calls = %d, want 1", calls.Load())
+	}
+	refresh.Header.Set("Origin", "http://"+refresh.Host)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, refresh)
+	if w.Code != http.StatusOK || calls.Load() != 2 {
+		t.Fatalf("explicit refresh status/calls = %d/%d, want 200/2: %s", w.Code, calls.Load(), w.Body.String())
 	}
 }
 
