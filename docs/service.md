@@ -182,6 +182,7 @@ All three Access settings are required, including with `--dev`.
 | `/run-notice?market=…` | Latest run ID as an HTML fragment |
 | `/latest-status?market=…` | Background refresh status for the latest cached run |
 | `/assets/run-notice.js` | Native EventSource client |
+| `/assets/latest-refresh.js` | Latest-run refresh status client |
 | `/assets/app.css` | Embedded stylesheet |
 | `/assets/htmx.min.js` | Embedded htmx |
 | `/healthz` | Empty health response, including direct reader availability when configured |

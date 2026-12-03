@@ -215,7 +215,10 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 	newEntry.DerivedLevelPlan = plan
 	addOn := at.ScoringRow{
 		Symbol: "005930", Name: "삼성전자", Rank: &addRank, RowKind: "add_on", BuyStrength: "-1",
-		AddOnEvidence:    map[string]any{"position_qty": "10", "average_cost": "70000", "future_metric": "kept"},
+		AddOnEvidence: map[string]any{
+			"position_qty": "10", "average_cost": "70000", "unrealized_pct": "0.12",
+			"reason_codes": []any{"below_threshold", "stale_position"}, "future_metric": "kept",
+		},
 		Factors:          map[string]at.ScoringFactor{"beta_addon": {Usage: "used", Percentile: "0.2"}},
 		DerivedLevelPlan: plan,
 	}
@@ -225,7 +228,8 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 
 	board := request(t, h, "GET", "/?market=kr", false, 200)
 	requireText(t, board,
-		"삼성전자", "신규 진입", "추가 매수", "보유 수량: 10", "평균 단가: 70000", "future metric: kept",
+		"삼성전자", "신규 진입", "추가 매수", "보유 수량: 10", "평균 단가: 70000",
+		"미실현 수익률: 0.12", "사유 코드: below_threshold, stale_position", "future metric: kept",
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=new_entry&amp;run=`+runID+`&amp;symbol=005930"`,
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=add_on&amp;run=`+runID+`&amp;symbol=005930"`,
 		"계획 있는 종목 1개", "계획은 신규 진입 행 기준", "매수 71000 – 72000")

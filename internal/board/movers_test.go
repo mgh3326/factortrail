@@ -234,6 +234,9 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 	if strings.Index(body, `id="movers"`) > strings.Index(body, `id="board-rows"`) {
 		t.Error("movers must come before the candidate tables")
 	}
+	data.Bars["267260"] = nil
+	body = request(t, h, "GET", "/?market=kr", false, 200)
+	requireText(t, body, `<span class="muted">미수집</span>`)
 	requireText(t, request(t, h, "GET", "/?market=kr&run="+runID, false, 200), "오늘 움직임")
 	rejectText(t, request(t, h, "GET", "/?market=kr&run="+runID, true, 200), "오늘 움직임")
 	f.run = testRun("us")

@@ -326,7 +326,7 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	row.Session = currentSessionAt("kr", last.At)
 	var same []MoverBar
 	for _, b := range bars {
-		if b.Venue == last.Venue {
+		if b.Venue == last.Venue && currentSessionAt("kr", b.At) == row.Session {
 			same = append(same, b)
 		}
 	}
