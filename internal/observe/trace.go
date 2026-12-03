@@ -11,16 +11,17 @@ import (
 )
 
 // Stage names. A name outside this set is recorded as "other". A stage is one
-// child operation of a request: an auth check, one read of a data source, or
-// the template render.
+// child operation of a request or background trace: an auth check, one read of
+// a data source, or the template render.
 const (
-	StageAuth          = "auth"
-	StageScoringRuns   = "scoring.runs"
-	StageScoringRun    = "scoring.run"
-	StageScoringSymbol = "scoring.symbol"
-	StageRender        = "render"
-	StageDBQuery       = "db.query"
-	StageRedisRead     = "redis.read"
+	StageAuth              = "auth"
+	StageScoringRuns       = "scoring.runs"
+	StageScoringRun        = "scoring.run"
+	StageScoringSymbol     = "scoring.symbol"
+	StageRender            = "render"
+	StageDBQuery           = "db.query"
+	StageRedisRead         = "redis.read"
+	BackgroundBoardRefresh = "board latest refresh"
 )
 
 var stageNames = map[string]bool{
@@ -31,8 +32,8 @@ var stageNames = map[string]bool{
 type traceKey struct{}
 type stageKey struct{}
 
-// requestTrace is the record of one request: its id, its metrics sink, the
-// Sentry transaction when tracing is on, and every stage that has ended.
+// requestTrace records one request or detached background operation: its id,
+// metrics sink, Sentry transaction when tracing is on, and ended stages.
 type requestTrace struct {
 	id      string
 	metrics *Metrics
@@ -47,9 +48,8 @@ type stageRecord struct {
 	dur  time.Duration
 }
 
-// Stage times one child operation of a request. A nil *Stage is valid and does
-// nothing: that is the state outside a request, such as the shared event
-// poller.
+// Stage times one child operation of a request or background trace. A nil
+// *Stage is valid and does nothing when the context has no trace.
 type Stage struct {
 	name    string
 	start   time.Time
@@ -60,8 +60,8 @@ type Stage struct {
 	once    sync.Once
 }
 
-// Start opens a stage of the request carried by ctx. The returned context
-// carries the stage for StageFrom. With no request in ctx it returns ctx and a
+// Start opens a stage of the trace carried by ctx. The returned context
+// carries the stage for StageFrom. With no trace in ctx it returns ctx and a
 // nil stage.
 func Start(ctx context.Context, name string) (context.Context, *Stage) {
 	tr, _ := ctx.Value(traceKey{}).(*requestTrace)
@@ -74,6 +74,29 @@ func Start(ctx context.Context, name string) (context.Context, *Stage) {
 		st.span = sentry.StartSpan(tr.tx.Context(), st.name, sentry.WithDescription(st.name))
 	}
 	return context.WithValue(ctx, stageKey{}, st), st
+}
+
+// StartBackground opens a detached trace for bounded work that continues
+// after an HTTP response, such as the board's latest-run refresh. Its stages
+// still feed stage-duration metrics and its Sentry spans belong to a separate
+// transaction rather than a completed request transaction.
+func StartBackground(ctx context.Context, metrics *Metrics, errs *Errors, name string) (context.Context, func()) {
+	tr := &requestTrace{metrics: metrics}
+	if errs.tracing() {
+		hub := sentry.NewHub(errs.client, sentry.NewScope())
+		ctx = sentry.SetHubOnContext(ctx, hub)
+		tr.tx = sentry.StartTransaction(ctx, name,
+			sentry.WithOpName("task"),
+			sentry.WithTransactionSource(sentry.SourceCustom),
+		)
+		ctx = tr.tx.Context()
+	}
+	ctx = context.WithValue(ctx, traceKey{}, tr)
+	return ctx, func() {
+		if tr.tx != nil {
+			tr.tx.Finish()
+		}
+	}
 }
 
 // StageFrom returns the stage most recently opened on ctx, or nil.

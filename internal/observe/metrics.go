@@ -84,7 +84,7 @@ func NewMetrics() *Metrics {
 		}, []string{"route"}),
 		stageDur: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "factortrail_request_stage_duration_seconds",
-			Help: "Time of one child operation of a request on the main listener (auth, a data read, the render), by stage.",
+			Help: "Time of one measured operation on the main listener or a background board refresh, by stage.",
 		}, []string{"stage"}),
 		toolCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "factortrail_mcp_tool_calls_total",

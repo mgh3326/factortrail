@@ -129,6 +129,27 @@ func TestMoverMinuteCellShowsSparklineOrShortReason(t *testing.T) {
 	}
 }
 
+func TestMoverMissingMinuteReasonsUseTheRowQueryGap(t *testing.T) {
+	data, now := moversFixture()
+	data.Bars["267260"] = nil
+	data.Gaps = map[string]string{"분봉 존재 여부": "읽을 수 없음"}
+	section := buildMovers(data, now)
+	if got := rowOf(t, section, "267260").Last.Reason; got != "미수집" {
+		t.Fatalf("captured row reason = %q after listed-only query failure, want 미수집", got)
+	}
+	if got := rowOf(t, section, "012330").Last.Reason; got != "조회 실패" {
+		t.Fatalf("listed row reason = %q after its query failure, want 조회 실패", got)
+	}
+	data.Gaps = map[string]string{"분봉": "읽을 수 없음"}
+	section = buildMovers(data, now)
+	if got := rowOf(t, section, "267260").Last.Reason; got != "조회 실패" {
+		t.Fatalf("captured row reason = %q after its query failure, want 조회 실패", got)
+	}
+	if got := rowOf(t, section, "012330").Last.Reason; got != "미수집" {
+		t.Fatalf("listed row reason = %q after captured-only query failure, want 미수집", got)
+	}
+}
+
 func TestMoverNotCollectedWhenCapturedWithoutMinuteRows(t *testing.T) {
 	data, now := moversFixture()
 	delete(data.Bars, "034020")
@@ -239,8 +260,8 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 	requireText(t, body, `<span class="muted">미수집</span>`)
 	requireText(t, request(t, h, "GET", "/?market=kr&run="+runID, false, 200), "오늘 움직임")
 	rejectText(t, request(t, h, "GET", "/?market=kr&run="+runID, true, 200), "오늘 움직임")
-	f.run = testRun("us")
-	rejectText(t, request(t, h, "GET", "/?market=us", false, 200), "오늘 움직임")
+	usHandler := handlerFor(t, &fixture{run: testRun("us")})
+	rejectText(t, request(t, usHandler, "GET", "/?market=us", false, 200), "오늘 움직임")
 }
 
 func TestBoardMoversReadFailureStillRendersBoard(t *testing.T) {

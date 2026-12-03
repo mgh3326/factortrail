@@ -39,6 +39,12 @@ type DataUseReader interface {
 	LatestStoredTimes(context.Context, string, string) map[string]time.Time
 }
 
+// WithLatestRunRefreshObserver attaches telemetry to the asynchronous latest
+// run refresh without tying it to the request that serves the cached page.
+func WithLatestRunRefreshObserver(start func(context.Context) (context.Context, func())) Option {
+	return func(s *server) { s.latest.observe = start }
+}
+
 type server struct {
 	source         Source
 	dataUse        DataUseReader
@@ -333,6 +339,7 @@ type boardPage struct {
 	FetchedAt        time.Time
 	Loading          bool
 	RefreshError     bool
+	LatestListReady  bool
 	Movers           *moverSection
 }
 
@@ -363,6 +370,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			s.latest.refreshIfDue(selected.Market)
 			cached := s.latest.snapshot(selected.Market)
 			page.Runs, page.FetchedAt = cached.runs, cached.fetched
+			page.LatestListReady = !cached.fetched.IsZero()
 			page.RefreshError = cached.lastErr != nil
 			if cached.fetched.IsZero() {
 				page.Loading = true
@@ -375,6 +383,12 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			}
 			id = cached.run.ID
 			page.Run = &cached.run
+		} else {
+			s.latest.refreshIfDue(selected.Market)
+			cached := s.latest.snapshot(selected.Market)
+			page.Runs, page.FetchedAt = cached.runs, cached.fetched
+			page.LatestListReady = !cached.fetched.IsZero()
+			page.RefreshError = cached.lastErr != nil
 		}
 	}
 	if id == "" {
@@ -423,10 +437,11 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 	state := s.latest.snapshot(market)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(struct {
-		FetchedAt int64 `json:"fetched_at"`
-		Loading   bool  `json:"loading"`
-		Failed    bool  `json:"failed"`
-	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil})
+		FetchedAt int64  `json:"fetched_at"`
+		Loading   bool   `json:"loading"`
+		Failed    bool   `json:"failed"`
+		RunID     string `json:"run_id"`
+	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID})
 }
 
 // annotateDeltas marks each visible row with its rank movement against the

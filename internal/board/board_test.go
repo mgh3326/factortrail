@@ -201,6 +201,20 @@ func TestBoardPageAndFragments(t *testing.T) {
 	rejectText(t, body, `id="run-notice"`, "/assets/run-notice.js", "새 회차")
 }
 
+func TestPinnedRunPageKeepsCachedHistoryInPicker(t *testing.T) {
+	selected := testRun("kr")
+	latest := selected.ScoringRunSummary
+	latest.ID = "22222222-2222-4222-8222-222222222222"
+	latest.CutoffAt = latest.CutoffAt.Add(24 * time.Hour)
+	f := &fixture{run: selected, runs: []at.ScoringRunSummary{latest, selected.ScoringRunSummary}}
+	h := handlerFor(t, f)
+	body := request(t, h, "GET", "/?market=kr&run="+selected.ID, false, http.StatusOK)
+	requireText(t, body,
+		`<option value="">저장된 최신 회차 · KRX 정규장 · 2026-12-01 14:10 KST</option>`,
+		`<option value="22222222-2222-4222-8222-222222222222">`,
+		`<option value="11111111-1111-4111-8111-111111111111" selected>`)
+}
+
 func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 	run := testRun("kr")
 	newRank, addRank, legacyRank := 2, 2, 3
@@ -587,8 +601,8 @@ func TestEmptyAndUnavailablePages(t *testing.T) {
 	h = uncachedHandlerFor(t, f)
 	body = request(t, h, "GET", "/", false, 200)
 	requireText(t, body, "불러오는 중")
-	f.err = &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}
-	body = request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=SYN", false, 502)
+	upstreamFailure := &fixture{err: &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}}
+	body = request(t, uncachedHandlerFor(t, upstreamFailure), "GET", "/symbol?market=kr&run="+runID+"&symbol=SYN", false, 502)
 	requireText(t, body, "종목 상세를 불러올 수 없습니다")
 
 	for _, tc := range []struct {
@@ -651,6 +665,13 @@ func TestColdLatestBoardShowsTabAndBackgroundError(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("cold latest refresh failure was not exposed through status")
+}
+
+func TestLatestStatusIncludesCachedRunIdentity(t *testing.T) {
+	run := testRun("us")
+	h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
+	status := request(t, h, "GET", "/latest-status?market=us", false, http.StatusOK)
+	requireText(t, status, `"run_id":"`+run.ID+`"`, `"fetched_at":`)
 }
 
 func TestLatestBoardKeepsCachedRunAndShowsRefreshFailure(t *testing.T) {

@@ -51,6 +51,12 @@ func spanNamed(ev *sentry.Event, op string) *sentry.Span {
 	return nil
 }
 
+func TestBoardRouteNamesLatestStatus(t *testing.T) {
+	if got := observe.BoardRoute("/latest-status"); got != "/latest-status" {
+		t.Fatalf("BoardRoute(/latest-status) = %q, want /latest-status", got)
+	}
+}
+
 // boardHandler stands in for the board: an auth stage, one scoring read that
 // returns three rows, and a render stage, then the response.
 func boardHandler(scoringFails bool) http.Handler {

@@ -4,7 +4,7 @@
 <nav class="switch markets" aria-label="시장">
   {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
 </nav>
-{{if not .RunID}}<div id="latest-refresh" data-market="{{.Market}}" data-fetched-at="{{.FetchedAt.UnixMilli}}">
+{{if not .RunID}}<div id="latest-refresh" data-market="{{.Market}}" data-run-id="{{with .Run}}{{.ID}}{{end}}" data-fetched-at="{{.FetchedAt.UnixMilli}}">
   {{if .RefreshError}}<p class="muted" role="status" data-refresh-error>새 회차를 불러오지 못했습니다. 마지막 저장 회차를 표시합니다.</p>{{end}}
   {{if .Loading}}<p class="muted" role="status" data-refresh-loading>불러오는 중</p>{{end}}
 </div><script defer src="/assets/latest-refresh.js"></script>{{end}}
@@ -29,7 +29,7 @@
   <input type="hidden" name="board" value="{{.Board}}">
   <label class="sr-only" for="run">회차</label>
   <select id="run" name="run">
-    <option value="">저장된 최신 회차{{if .Runs}}{{with index .Runs 0}} · {{storedLabel .Market .Session}} · {{date .CutoffAt}}{{end}}{{else}} 없음{{end}}</option>
+    <option value="">{{if .LatestListReady}}{{if .Runs}}저장된 최신 회차{{with index .Runs 0}} · {{storedLabel .Market .Session}} · {{date .CutoffAt}}{{end}}{{else}}저장된 최신 회차 없음{{end}}{{else}}최신 회차 목록 불러오는 중{{end}}</option>
     {{range .Runs}}
     <option value="{{.ID}}"{{if eq .ID $.RunID}} selected{{end}}>{{storedLabel .Market .Session}} · {{date .CutoffAt}}</option>
     {{end}}
@@ -40,7 +40,7 @@
 <section class="session-heading" id="session-heading" aria-label="시장 상태">
   <h2>현재 장: {{currentSession .Market}}</h2>
   <p>저장 점수: {{storedSession .Run}} {{cutoffHM .Run.CutoffAt}} · <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time></p>
-  {{if .FetchedAt}}<p>회차 {{cutoffHM .Run.CutoffAt}} · 조회 {{cutoffHM .FetchedAt}}</p>{{end}}
+  {{if .FetchedAt}}<p id="latest-freshness" data-cutoff-hm="{{cutoffHM .Run.CutoffAt}}">회차 {{cutoffHM .Run.CutoffAt}} · 조회 {{cutoffHM .FetchedAt}}</p>{{end}}
   <p>점수에 쓴 가격 기준: {{priceBasisValue .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>
 </section>
 <p class="run-headline" id="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>

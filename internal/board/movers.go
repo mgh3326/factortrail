@@ -207,7 +207,7 @@ func buildMovers(d MoverData, now time.Time) moverSection {
 		if name == "" {
 			name = d.Names[l.Symbol]
 		}
-		reason := missingMinuteReason(d, now)
+		reason := missingMinuteReason(d, now, "분봉 존재 여부")
 		rows = append(rows, moverRow{
 			Symbol: l.Symbol, Name: name, State: CoverageNotSelected, StateText: coverageText[CoverageNotSelected],
 			ListedSource: l.Source, Venue: "-", Session: "-",
@@ -254,7 +254,7 @@ func buildMoverRow(d MoverData, c MoverCapture, now time.Time) moverRow {
 	row.sectorID = sector.ID
 	bars := d.Bars[c.Symbol]
 	if len(bars) == 0 {
-		reason := missingMinuteReason(d, c.CapturedAt)
+		reason := missingMinuteReason(d, c.CapturedAt, "분봉")
 		row.State, row.StateText = CoverageNotCollected, coverageText[CoverageNotCollected]
 		row.Last, row.ChangePrevClose, row.ChangeOpen = metric{Reason: reason}, metric{Reason: reason}, metric{Reason: reason}
 		row.Move5, row.Move15, row.ValueUsual = metric{Reason: reason}, metric{Reason: reason}, metric{Reason: reason}
@@ -297,11 +297,8 @@ func buildMoverRow(d MoverData, c MoverCapture, now time.Time) moverRow {
 	return row
 }
 
-func missingMinuteReason(data MoverData, at time.Time) string {
-	if _, failed := data.Gaps["분봉"]; failed {
-		return "조회 실패"
-	}
-	if _, failed := data.Gaps["분봉 존재 여부"]; failed {
+func missingMinuteReason(data MoverData, at time.Time, query string) string {
+	if _, failed := data.Gaps[query]; failed {
 		return "조회 실패"
 	}
 	if at.IsZero() {

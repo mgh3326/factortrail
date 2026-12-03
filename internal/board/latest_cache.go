@@ -26,6 +26,7 @@ type latestRunCache struct {
 	mu      sync.Mutex
 	markets map[string]*cachedRun
 	source  Source
+	observe func(context.Context) (context.Context, func())
 }
 
 func newLatestRunCache(source Source) *latestRunCache {
@@ -62,8 +63,14 @@ func (c *latestRunCache) refreshIfDue(market string) {
 	c.mu.Unlock()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), latestRefreshTimeout)
+		ctx := context.Background()
+		finish := func() {}
+		if c.observe != nil {
+			ctx, finish = c.observe(ctx)
+		}
+		ctx, cancel := context.WithTimeout(ctx, latestRefreshTimeout)
 		defer cancel()
+		defer finish()
 		runs, err := c.source.Runs(ctx, market)
 		if err == nil && len(runs) > 0 {
 			var run autotrader.ScoringRun

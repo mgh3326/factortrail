@@ -226,7 +226,7 @@ func redactions(cfg config.Config) []string {
 // counted in m; provider failures are reported to e (nil reports nothing).
 func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres) (http.Handler, error) {
 	if cfg.Profile == config.BoardProfile {
-		return newBoardHandler(ctx, cfg, log, boardHealth, boardRSI)
+		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI)
 	}
 	opts := mcp.Options{
 		Profile:    cfg.Profile,
@@ -280,7 +280,7 @@ func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error)
 	})
 }
 
-func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres) (http.Handler, error) {
+func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, metrics *observe.Metrics, errs *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres) (http.Handler, error) {
 	if cfg.PublicHost != "" && !boardPublicHost.MatchString(cfg.PublicHost) {
 		return nil, errors.New("FACTORTRAIL_PUBLIC_HOST must be a bare host name with an optional port")
 	}
@@ -293,7 +293,11 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	if err != nil {
 		return nil, err
 	}
+	refreshObserver := board.WithLatestRunRefreshObserver(func(ctx context.Context) (context.Context, func()) {
+		return observe.StartBackground(ctx, metrics, errs, observe.BackgroundBoardRefresh)
+	})
 	var opts []board.Option
+	opts = append(opts, refreshObserver)
 	var latest *autotrader.MinuteRequests
 	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader
