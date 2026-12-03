@@ -46,7 +46,7 @@ func TestScoringDetailDecodesPlanMockFlagAndHoldingsObservation(t *testing.T) {
 func TestScoringRowDecodesDerivedLevelPlan(t *testing.T) {
 	var run ScoringRun
 	err := json.Unmarshal([]byte(`{"boards":{"buy":[{"symbol":"SYN","row_kind":"add_on","add_on_evidence":{"position_qty":"10"},"factors":{},"derived_level_plan":{`+
-		`"inputs":{"scoring_row_kind":"add_on"},"symbol":"SYN","plan_version":2,"state":"active","reason_code":null,"rationale_codes":["swing_support"],`+
+		`"symbol":"SYN","plan_version":2,"state":"active","reason_code":null,"rationale_codes":["swing_support"],`+
 		`"quote_currency":"KRW","buy_limit_price":"100.10","buy_max_price":"105","quantity":"10","notional":"1001.00",`+
 		`"sell_target_price":"120","stop_price":"95","invalidation_price":"90","valid_until":"2026-12-01T00:00:00Z",`+
 		`"budget":"10000","budget_source":"default","data_cutoff":"2026-11-30T05:00:00+00:00","mock_only":false,`+
@@ -61,7 +61,7 @@ func TestScoringRowDecodesDerivedLevelPlan(t *testing.T) {
 		t.Fatalf("derived plan did not survive decode: %#v", plan)
 	}
 	row := run.Boards["buy"][0]
-	if row.RowKind != "add_on" || row.AddOnEvidence["position_qty"] != "10" || plan.Inputs.ScoringRowKind != "add_on" {
+	if row.RowKind != "add_on" || row.AddOnEvidence["position_qty"] != "10" || plan.Inputs.ScoringRowKind != "" {
 		t.Fatalf("row-kind plan input evidence did not survive decode: %#v", row)
 	}
 	if got := stringPtr(plan.BuyLimitPrice); got != "100.10" {
@@ -78,6 +78,16 @@ func TestScoringRowDecodesDerivedLevelPlan(t *testing.T) {
 	}
 	if run.Boards["sell"][0].DerivedLevelPlan != nil {
 		t.Fatal("sell row without a plan must decode a nil plan")
+	}
+}
+
+func TestScoringRowDecodesDerivedPlanInputRowKindWhenAvailable(t *testing.T) {
+	var run ScoringRun
+	if err := json.Unmarshal([]byte(`{"boards":{"buy":[{"symbol":"SYN","factors":{},"derived_level_plan":{"inputs":{"scoring_row_kind":"add_on"}}}]}}`), &run); err != nil {
+		t.Fatal(err)
+	}
+	if got := run.Boards["buy"][0].DerivedLevelPlan.Inputs.ScoringRowKind; got != "add_on" {
+		t.Fatalf("scoring_row_kind = %q, want add_on", got)
 	}
 }
 

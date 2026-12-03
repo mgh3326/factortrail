@@ -85,6 +85,7 @@
 {{define "rows"}}
 <section class="board-section" id="board-rows" data-limit="{{.Limit}}" aria-label="{{label .Board}}" aria-live="polite">
   {{if and .HasRows .Reason}}<p class="muted" role="status">{{.Reason}}</p>{{end}}
+  {{if eq .Board "buy"}}<p class="muted plan-count">계획 있는 종목 {{.PlanCount}}개</p>{{end}}
   {{if .Ranked}}
   <div class="panel candidate-panel">
     <div class="candidate-head" aria-hidden="true"><span>순위</span><span>종목</span><span>저장 점수(회차 기준)</span><span>사용 요인 · 준비율</span></div>
@@ -125,7 +126,7 @@
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
     {{if and (eq $.Board "buy") (eq .RowKind "add_on") .AddOnEvidence}}<small class="candidate-evidence">추가 매수 근거 · {{jsonValue .AddOnEvidence}}</small>{{end}}
-    {{if and (eq $.Board "buy") (not .PlanOnRow)}}
+    {{if and (eq $.Board "buy") .PlanPresent (not .PlanOnRow)}}
     <small class="candidate-plan">계획은 {{rowKindLabel .PlanRowKind}} 행 기준</small>
     {{else}}
     {{with .DerivedLevelPlan}}
