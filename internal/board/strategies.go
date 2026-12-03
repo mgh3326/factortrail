@@ -2,8 +2,10 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -14,6 +16,7 @@ import (
 // StrategySource is the AT strategy approval API as the page uses it.
 type StrategySource interface {
 	List(context.Context) ([]autotrader.Strategy, error)
+	Activity(context.Context, string) (autotrader.StrategyActivity, error)
 	Approve(context.Context, autotrader.StrategyAction) (autotrader.StrategyActionResult, error)
 	Pause(context.Context, autotrader.StrategyAction) (autotrader.StrategyActionResult, error)
 	// ApprovalsEnabled is false when no approval token is configured; the
@@ -53,6 +56,26 @@ type strategyView struct {
 	autotrader.Strategy
 	Market, Budget, ProfitFactor, Trades, Net string
 	CanApprove, CanPause                      bool
+	Activity                                  strategyActivityView
+}
+
+type strategyActivityView struct {
+	Status, NextReviewDate, Failure string
+	Sources                         []strategyActivitySourceView
+	Signals, Fills                  []strategyActivityRowView
+	WatchReasons                    []strategyWatchReasonView
+}
+
+type strategyActivitySourceView struct {
+	Name, State, Reason string
+}
+
+type strategyActivityRowView struct {
+	Time, Symbol, Side, Quantity, Price, Venue, Source string
+}
+
+type strategyWatchReasonView struct {
+	Market, Symbol, Reason, Detail string
 }
 
 type strategyGroup struct {
@@ -83,7 +106,7 @@ func newStrategyView(st autotrader.Strategy, approvals bool) strategyView {
 	return v
 }
 
-func groupStrategies(list []autotrader.Strategy, approvals bool) []strategyGroup {
+func groupStrategies(list []autotrader.Strategy, approvals bool, activity map[string]strategyActivityView) []strategyGroup {
 	groups := make([]strategyGroup, len(strategyGroups))
 	for i, g := range strategyGroups {
 		groups[i].Title = g.Title
@@ -98,6 +121,7 @@ func groupStrategies(list []autotrader.Strategy, approvals bool) []strategyGroup
 			}
 		}
 		groups[i].Items = append(groups[i].Items, newStrategyView(st, approvals))
+		groups[i].Items[len(groups[i].Items)-1].Activity = activity[st.StrategyID]
 	}
 	return groups
 }
@@ -112,11 +136,143 @@ func (s server) strategiesPage(w http.ResponseWriter, r *http.Request) {
 		s.strategyError(w, r, err, "전략 목록을 불러올 수 없습니다.")
 		return
 	}
+	activities := make(map[string]strategyActivityView, len(list))
+	for _, st := range list {
+		activity, err := s.strategies.Activity(r.Context(), st.StrategyID)
+		if err != nil {
+			activities[st.StrategyID] = strategyActivityFailureView(err)
+			continue
+		}
+		activities[st.StrategyID] = newStrategyActivityView(activity)
+	}
 	s.render(w, r, "strategies", struct {
 		Groups    []strategyGroup
 		Approvals bool
 		Empty     bool
-	}{groupStrategies(list, s.strategies.ApprovalsEnabled()), s.strategies.ApprovalsEnabled(), len(list) == 0}, http.StatusOK)
+	}{groupStrategies(list, s.strategies.ApprovalsEnabled(), activities), s.strategies.ApprovalsEnabled(), len(list) == 0}, http.StatusOK)
+}
+
+func newStrategyActivityView(activity autotrader.StrategyActivity) strategyActivityView {
+	view := strategyActivityView{Status: strategyStatusLabel(activity.Status), NextReviewDate: "값 없음"}
+	if activity.NextReviewDate != nil {
+		view.NextReviewDate = *activity.NextReviewDate
+	}
+	for name, source := range activity.Sources {
+		item := strategyActivitySourceView{Name: name}
+		if source.Available {
+			item.State = "제공"
+		} else {
+			item.State = "조회 실패"
+			if source.Reason == "not_persisted" {
+				item.State = "미제공"
+			}
+			item.Reason = source.Reason
+			if item.Reason == "" {
+				item.Reason = "사유 없음"
+			}
+		}
+		view.Sources = append(view.Sources, item)
+	}
+	sort.Slice(view.Sources, func(i, j int) bool { return view.Sources[i].Name < view.Sources[j].Name })
+	for _, row := range activity.Signals {
+		view.Signals = append(view.Signals, strategyActivityRow(row))
+	}
+	for _, row := range activity.Fills {
+		view.Fills = append(view.Fills, strategyActivityRow(row))
+	}
+	for _, row := range activity.WhyNotBought["level_plan_watch_reasons"] {
+		view.WatchReasons = append(view.WatchReasons, strategyWatchReasonView{
+			Market: activityValue(row, "market"), Symbol: activityValue(row, "symbol"),
+			Reason: activityValue(row, "reason_code"), Detail: activityValue(row, "reason_detail"),
+		})
+	}
+	return view
+}
+
+func strategyStatusLabel(status string) string {
+	switch status {
+	case "research":
+		return "연구"
+	case "mock_running":
+		return "모의 실행 중"
+	case "live_running":
+		return "실전 실행 중"
+	default:
+		return "값 없음"
+	}
+}
+
+func strategyActivityFailureView(err error) strategyActivityView {
+	view := strategyActivityView{Status: "조회 불가"}
+	var refusal *autotrader.StrategyRefusal
+	if errors.As(err, &refusal) {
+		switch refusal.Status {
+		case http.StatusUnauthorized:
+			view.Failure = "AT 조회 불가 (HTTP 401 인증 거부)"
+		case http.StatusNotFound:
+			view.Failure = "AT 조회 불가 (HTTP 404 전략 없음)"
+		default:
+			if refusal.Status != 0 {
+				view.Failure = "AT 조회 실패 (HTTP " + strconv.Itoa(refusal.Status) + ")"
+			} else {
+				view.Failure = "AT 조회 실패: " + refusal.Code
+			}
+		}
+	} else {
+		view.Failure = "AT 조회 실패"
+	}
+	return view
+}
+
+func strategyActivityRow(row autotrader.StrategyActivityRow) strategyActivityRowView {
+	priceKeys := []string{"price", "avg_fill_price", "intended_price", "entry_price", "exit_price"}
+	if activityValue(row, "source") == "mock_strategy_orders" {
+		if activityValue(row, "side") == "sell" {
+			priceKeys = []string{"exit_price", "entry_price"}
+		} else {
+			priceKeys = []string{"entry_price", "exit_price"}
+		}
+	}
+	return strategyActivityRowView{
+		Time:   activityValue(row, "created_at", "at", "activity_at", "opened_at", "closed_at"),
+		Symbol: activityValue(row, "symbol"), Side: activityValue(row, "side"),
+		Quantity: activityValue(row, "quantity", "filled_qty", "intended_quantity"),
+		Price:    activityValue(row, priceKeys...),
+		Venue:    activityValue(row, "venue"), Source: activityValue(row, "source"),
+	}
+}
+
+func activityValue(row autotrader.StrategyActivityRow, keys ...string) string {
+	if value := activityValueFrom(row, keys...); value != "" {
+		return value
+	}
+	if payload, ok := row["payload"]; ok {
+		var nested autotrader.StrategyActivityRow
+		if json.Unmarshal(payload, &nested) == nil {
+			if value := activityValueFrom(nested, keys...); value != "" {
+				return value
+			}
+		}
+	}
+	return "값 없음"
+}
+
+func activityValueFrom(row autotrader.StrategyActivityRow, keys ...string) string {
+	for _, key := range keys {
+		raw, ok := row[key]
+		if !ok || len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var value string
+		if err := json.Unmarshal(raw, &value); err == nil {
+			return value
+		}
+		var number json.Number
+		if err := json.Unmarshal(raw, &number); err == nil {
+			return number.String()
+		}
+	}
+	return ""
 }
 
 // strategyConfirm shows what the operator is about to decide. It reads the

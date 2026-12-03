@@ -236,18 +236,29 @@ filtering and pagination operate on the selected run, pinned by ID.
 `/strategies` lists the auto_trader strategy registry grouped by stage (live,
 live_candidate, mock_running, backtest, then any other stage). Each entry shows
 its code SHA, markets, budget, latest profit factor, trade count and net result
-after costs, evidence keys and stage history. The nav link and the routes exist
-only when the three settings below are set.
+after costs, evidence keys, stage history and a read-only activity card. The
+card shows research/mock/live status, recent signals and fills, why an order
+was not bought, the next review date, and the availability and reason for each
+activity source. An unavailable source stays visibly unavailable; it is not
+shown as a successful empty list. AT activity failures, including HTTP 401 and
+404, are shown on that strategy's card. The nav link and the routes exist only
+when the base URL and read token below are set.
+
+`/strategies`의 각 전략 카드에는 AT 활동 API에서 읽은 연구·모의 실행 중·실전 실행 중
+상태, 최근 신호와 체결, 매수 보류 사유, 다음 검토일, 활동 원천별 제공 여부와 사유가
+표시됩니다. 원천을 읽을 수 없으면 빈 목록처럼 표시하지 않고 미제공 또는 조회 실패와
+사유를 표시합니다. AT 응답의 HTTP 401·404도 해당 전략의 조회 불가 상태로 표시합니다.
 
 | Setting | Meaning |
 | --- | --- |
 | `FACTORTRAIL_STRATEGY_BASE_URL` | auto_trader origin of the strategy approval API. Set together with the read token. |
-| `FACTORTRAIL_STRATEGY_READ_TOKEN` | Token for the list call, sent as `X-Strategy-Registry-Token`. |
+| `FACTORTRAIL_STRATEGY_READ_TOKEN` | Token for registry and activity reads, sent as `X-Strategy-Registry-Token`. |
 | `FACTORTRAIL_STRATEGY_APPROVAL_TOKEN` | Optional. Token for approve and pause, sent as `X-Strategy-Approval-Token`. Without it the page is read-only: no button is shown and the confirm and POST routes answer `404`. |
 
 Upstream routes (the contract of hk 8221, in `internal/providers/autotrader/strategies.go`):
 
 - `GET /trading/api/strategy-approval/strategies` returns `{"strategies": [...]}`.
+- `GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` returns the registry stage/history, status, up to 20 signals and fills, why-not-bought details, a nullable next review date, and per-source availability.
 - `POST /trading/api/strategy-approval/strategies/{strategy_id}/approve` and `.../pause`
   with body `{"code_sha", "version", "request_id"}` and the headers
   `X-Strategy-Approval-Token` and `X-Operator-Email`.

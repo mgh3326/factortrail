@@ -18,6 +18,7 @@ import (
 // The strategy approval API (hk 8221) paths and headers.
 const (
 	strategiesPath       = "/trading/api/strategy-approval/strategies"
+	strategyRegistryPath = "/trading/api/strategy-registry/strategies"
 	strategyReadHeader   = "X-Strategy-Registry-Token"
 	strategyApproveHdr   = "X-Strategy-Approval-Token"
 	strategyOperatorHdr  = "X-Operator-Email"
@@ -74,6 +75,32 @@ type Strategy struct {
 	Metrics      StrategyMetrics      `json:"metrics"`
 	EvidenceRefs []string             `json:"evidence_refs"`
 	History      []StrategyStageEvent `json:"history"`
+}
+
+// StrategyActivityRow retains the source-specific fields returned by AT's
+// activity projection. The source ledgers intentionally have different row
+// shapes; the board extracts only the common fields it displays.
+type StrategyActivityRow map[string]json.RawMessage
+
+// StrategyActivitySource describes whether one optional activity source was
+// read successfully. A missing value is not equivalent to an empty result.
+type StrategyActivitySource struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason"`
+}
+
+// StrategyActivity is the read-only registry and recent-activity projection
+// for one strategy.
+type StrategyActivity struct {
+	StrategyID     string                            `json:"strategy_id"`
+	Stage          string                            `json:"stage"`
+	History        []StrategyStageEvent              `json:"history"`
+	Status         string                            `json:"status"`
+	Signals        []StrategyActivityRow             `json:"signals"`
+	Fills          []StrategyActivityRow             `json:"fills"`
+	WhyNotBought   map[string][]StrategyActivityRow  `json:"why_not_bought"`
+	NextReviewDate *string                           `json:"next_review_date"`
+	Sources        map[string]StrategyActivitySource `json:"sources"`
 }
 
 // StrategyAction names one operator decision. OperatorEmail is the verified
@@ -176,6 +203,27 @@ func (s *Strategies) List(ctx context.Context) ([]Strategy, error) {
 		}
 	}
 	return page.Strategies, nil
+}
+
+// Activity reads the registry history and recent activity for one strategy.
+func (s *Strategies) Activity(ctx context.Context, strategyID string) (StrategyActivity, error) {
+	var activity StrategyActivity
+	if !ValidStrategyID(strategyID) {
+		return activity, &StrategyRefusal{Code: "validation_error"}
+	}
+	body, err := s.do(ctx, http.MethodGet, strategyRegistryPath+"/"+url.PathEscape(strategyID)+"/activity", nil, nil, strategyBodyLimit)
+	if err != nil {
+		return activity, err
+	}
+	if err := json.Unmarshal(body, &activity); err != nil || activity.StrategyID != strategyID || activity.Stage == "" ||
+		(activity.Status != "research" && activity.Status != "mock_running" && activity.Status != "live_running") ||
+		activity.Signals == nil || activity.Fills == nil || activity.WhyNotBought == nil || activity.Sources == nil {
+		return StrategyActivity{}, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
+	}
+	if len(activity.Signals) > 20 || len(activity.Fills) > 20 {
+		return StrategyActivity{}, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
+	}
+	return activity, nil
 }
 
 // Approve asks AT to promote a live_candidate strategy to live.
