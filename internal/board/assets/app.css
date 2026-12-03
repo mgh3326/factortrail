@@ -113,12 +113,13 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .candidate-symbol { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .3rem; min-width: 0; }
 .candidate-symbol strong { min-width: 0; }
 .candidate-symbol small { color: var(--muted); font-size: .75rem; }
+.candidate-symbol .candidate-kind { color: var(--accent); }
 .candidate-rank, .candidate-symbol > span { color: var(--accent); }
 .candidate-score.up, .summary-score.up { color: var(--up); }
 .candidate-score.down, .summary-score.down { color: var(--down); }
 .candidate-rank, .candidate-readiness { font-size: .8125rem; }
 .rank-delta { margin-left: .3rem; font-size: .75rem; color: var(--accent); }
-.candidate-reason, .candidate-plan { grid-column: 2 / -1; }
+.candidate-reason, .candidate-plan, .candidate-evidence { grid-column: 2 / -1; }
 .candidate-flags { grid-column: 2 / -1; }
 .candidate-flags:empty { display: none; }
 .flag {

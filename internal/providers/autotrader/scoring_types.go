@@ -56,35 +56,42 @@ type ScoringLevelPlan struct {
 // decodes. Field names follow candidate-scoring v1 DerivedLevelPlan at the
 // pinned commit.
 type DerivedLevelPlan struct {
-	Symbol             string   `json:"symbol"`
-	PlanVersion        int      `json:"plan_version"`
-	State              string   `json:"state"`
-	ReasonCode         *string  `json:"reason_code"`
-	RationaleCodes     []string `json:"rationale_codes"`
-	QuoteCurrency      string   `json:"quote_currency"`
-	BuyLimitPrice      *string  `json:"buy_limit_price"`
-	BuyMaxPrice        *string  `json:"buy_max_price"`
-	Quantity           *string  `json:"quantity"`
-	Notional           *string  `json:"notional"`
-	SellTargetPrice    *string  `json:"sell_target_price"`
-	StopPrice          *string  `json:"stop_price"`
-	InvalidationPrice  *string  `json:"invalidation_price"`
-	ValidUntil         *string  `json:"valid_until"`
-	Budget             string   `json:"budget"`
-	BudgetSource       string   `json:"budget_source"`
-	DataCutoff         string   `json:"data_cutoff"`
-	LastBarAt          *string  `json:"last_bar_at"`
-	MockOnly           bool     `json:"mock_only"`
-	Atr                *string  `json:"atr"`
-	SupportPrice       *string  `json:"support_price"`
-	ResistancePrice    *string  `json:"resistance_price"`
-	ReasonDetail       *string  `json:"reason_detail"`
-	InputSHA256        string   `json:"input_sha256"`
-	Market             string   `json:"market"`
-	RulesVersion       string   `json:"rules_version"`
-	ObservedAt         string   `json:"observed_at"`
-	ScoringRunID       string   `json:"scoring_run_id"`
-	DerivedAfterCutoff bool     `json:"derived_after_cutoff"`
+	Inputs             DerivedLevelPlanInputs `json:"inputs"`
+	Symbol             string                 `json:"symbol"`
+	PlanVersion        int                    `json:"plan_version"`
+	State              string                 `json:"state"`
+	ReasonCode         *string                `json:"reason_code"`
+	RationaleCodes     []string               `json:"rationale_codes"`
+	QuoteCurrency      string                 `json:"quote_currency"`
+	BuyLimitPrice      *string                `json:"buy_limit_price"`
+	BuyMaxPrice        *string                `json:"buy_max_price"`
+	Quantity           *string                `json:"quantity"`
+	Notional           *string                `json:"notional"`
+	SellTargetPrice    *string                `json:"sell_target_price"`
+	StopPrice          *string                `json:"stop_price"`
+	InvalidationPrice  *string                `json:"invalidation_price"`
+	ValidUntil         *string                `json:"valid_until"`
+	Budget             string                 `json:"budget"`
+	BudgetSource       string                 `json:"budget_source"`
+	DataCutoff         string                 `json:"data_cutoff"`
+	LastBarAt          *string                `json:"last_bar_at"`
+	MockOnly           bool                   `json:"mock_only"`
+	Atr                *string                `json:"atr"`
+	SupportPrice       *string                `json:"support_price"`
+	ResistancePrice    *string                `json:"resistance_price"`
+	ReasonDetail       *string                `json:"reason_detail"`
+	InputSHA256        string                 `json:"input_sha256"`
+	Market             string                 `json:"market"`
+	RulesVersion       string                 `json:"rules_version"`
+	ObservedAt         string                 `json:"observed_at"`
+	ScoringRunID       string                 `json:"scoring_run_id"`
+	DerivedAfterCutoff bool                   `json:"derived_after_cutoff"`
+}
+
+// DerivedLevelPlanInputs identifies the scoring row selected to build the
+// plan. An empty kind is from older plans and means new_entry.
+type DerivedLevelPlanInputs struct {
+	ScoringRowKind string `json:"scoring_row_kind"`
 }
 
 type ScoringBoardState struct {
@@ -96,6 +103,7 @@ type ScoringRow struct {
 	// RowKind is the buy-board judgement kind (new_entry or add_on); empty for
 	// rows stored before the key existed and on the other boards.
 	RowKind                  string                       `json:"row_kind"`
+	AddOnEvidence            map[string]any               `json:"add_on_evidence"`
 	Symbol                   string                       `json:"symbol"`
 	Name                     string                       `json:"name"`
 	Rank                     *int                         `json:"rank"`

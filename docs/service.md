@@ -185,6 +185,8 @@ All three Access settings are required, including with `--dev`.
 | `/assets/htmx.min.js` | Embedded htmx |
 | `/healthz` | Empty health response, including direct reader availability when configured |
 
+매수 보드는 같은 종목의 `new_entry`와 `add_on` 행을 각각 신규 진입과 추가 매수로 표시하고, 추가 매수 근거를 함께 보여 줍니다. 상세 링크는 `row_kind`를 전달해 해당 행의 저장 점수와 요인을 엽니다. 파생 계획은 응답에 입력 행 종류가 있으면 그 종류를 사용하고, 없으면 순위가 있는 신규 진입 행을 우선하며 해당 행이 없을 때 추가 매수 행을 기준으로 삼습니다. 계획은 기준 행에 한 번 표시되고 다른 행에는 기준 행 종류를 안내합니다. 페이지의 계획 종목 수는 같은 종목의 중복 행을 한 번만 셉니다. `row_kind`가 없는 이전 회차는 신규 진입으로 취급합니다.
+
 Every listed route except `/healthz` requires an Access assertion. HTML and
 assets use `Cache-Control: no-store`. htmx history caching is disabled.
 Templates use `html/template` contextual escaping. The stylesheet is byte

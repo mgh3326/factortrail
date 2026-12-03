@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
@@ -134,6 +135,14 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"hasStrategies": func() bool { return s.strategies != nil },
 		"priceTime":     priceTime, "rawPrice": rawPrice,
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
+		"rowKindLabel": rowKindLabel,
+		"jsonValue": func(value any) string {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return "{}"
+			}
+			return string(encoded)
+		},
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
 		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
 		"recordedUsage": recordedUsage,
@@ -196,12 +205,12 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 }
 
 type selection struct {
-	Market, RunID, Board, Filter string
-	Limit                        int
+	Market, RunID, Board, Filter, RowKind string
+	Limit                                 int
 }
 
 func parseSelection(q url.Values) (selection, bool) {
-	s := selection{Market: q.Get("market"), RunID: q.Get("run"), Board: q.Get("board"), Filter: q.Get("q"), Limit: pageSize}
+	s := selection{Market: q.Get("market"), RunID: q.Get("run"), Board: q.Get("board"), Filter: q.Get("q"), RowKind: q.Get("row_kind"), Limit: pageSize}
 	if s.Market == "" {
 		s.Market = "kr"
 	}
@@ -216,7 +225,44 @@ func parseSelection(q url.Values) (selection, bool) {
 		s.Limit = limit
 	}
 	return s, autotrader.ValidMarket(s.Market) && (s.RunID == "" || autotrader.ValidRunID(s.RunID)) &&
-		boardLabels[s.Board] != "" && filterLength(s.Filter) <= maxFilterLength
+		boardLabels[s.Board] != "" && filterLength(s.Filter) <= maxFilterLength && validRowKind(s.RowKind)
+}
+
+func validRowKind(kind string) bool {
+	return kind == "" || kind == "new_entry" || kind == "add_on"
+}
+
+func effectiveRowKind(kind string) string {
+	if kind == "" {
+		return "new_entry"
+	}
+	return kind
+}
+
+func rowKindLabel(kind string) string {
+	if effectiveRowKind(kind) == "add_on" {
+		return "추가 매수"
+	}
+	return "신규 진입"
+}
+
+func planRowKind(plan *autotrader.DerivedLevelPlan, rows []autotrader.ScoringRow) string {
+	if plan != nil && plan.Inputs.ScoringRowKind != "" {
+		return plan.Inputs.ScoringRowKind
+	}
+	// The current v1 projection omits plan inputs. Mirror its documented
+	// selection rule so a plan remains attributed while that field is absent.
+	for _, row := range rows {
+		if row.Rank != nil && effectiveRowKind(row.RowKind) == "new_entry" {
+			return "new_entry"
+		}
+	}
+	for _, row := range rows {
+		if effectiveRowKind(row.RowKind) == "add_on" {
+			return "add_on"
+		}
+	}
+	return "new_entry"
 }
 
 func filterLength(value string) int {
@@ -240,6 +286,9 @@ func (s selection) url(path string, symbol string) string {
 	}
 	if symbol != "" {
 		q.Set("symbol", symbol)
+		if s.RowKind != "" {
+			q.Set("row_kind", s.RowKind)
+		}
 	}
 	return path + "?" + q.Encode()
 }
@@ -251,7 +300,10 @@ type link struct {
 
 type candidate struct {
 	autotrader.ScoringRow
-	URL string
+	URL         string
+	PlanOnRow   bool
+	PlanPresent bool
+	PlanRowKind string
 	// Delta is the rank movement against the prev_run comparison run:
 	// ▲n, ▼n, 신규 or 유지. Empty when there is no comparison run or the
 	// row left the ranking.
@@ -277,6 +329,7 @@ type boardPage struct {
 	Runs             []autotrader.ScoringRunSummary
 	Run              *autotrader.ScoringRun
 	Ranked, Excluded []candidate
+	PlanCount        int
 	State, Reason    string
 	More             bool
 	HasRows          bool
@@ -355,11 +408,18 @@ func (s server) annotateDeltas(ctx context.Context, page *boardPage, run autotra
 		return
 	}
 	for i := range page.Ranked {
-		page.Ranked[i].Delta = rankDelta(prev[page.Ranked[i].Symbol], page.Ranked[i].Rank)
+		page.Ranked[i].Delta = rankDelta(prev[rankKey(page.Ranked[i].ScoringRow, page.Board)], page.Ranked[i].Rank)
 	}
 	for i := range page.Excluded {
-		page.Excluded[i].Delta = rankDelta(prev[page.Excluded[i].Symbol], page.Excluded[i].Rank)
+		page.Excluded[i].Delta = rankDelta(prev[rankKey(page.Excluded[i].ScoringRow, page.Board)], page.Excluded[i].Rank)
 	}
+}
+
+func rankKey(row autotrader.ScoringRow, board string) string {
+	if board == "buy" {
+		return row.Symbol + "\x00" + effectiveRowKind(row.RowKind)
+	}
+	return row.Symbol
 }
 
 // prevRanks maps each symbol of the comparison run's board to its rank. A nil
@@ -379,15 +439,16 @@ func (s server) prevRanks(ctx context.Context, market, board, curID, prevID stri
 	}
 	ranks := make(map[string]*int, len(rows))
 	for _, row := range rows {
-		if _, dup := ranks[row.Symbol]; dup {
+		key := rankKey(row, board)
+		if _, dup := ranks[key]; dup {
 			continue
 		}
 		if row.Rank == nil {
-			ranks[row.Symbol] = nil
+			ranks[key] = nil
 			continue
 		}
 		rank := *row.Rank
-		ranks[row.Symbol] = &rank
+		ranks[key] = &rank
 	}
 	return ranks, true
 }
@@ -461,12 +522,52 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 	})
 	pinned := p.selection
 	pinned.RunID = run.ID
+	planKinds := make(map[string]string)
+	plans := make(map[string]*autotrader.DerivedLevelPlan)
+	if p.Board == "buy" {
+		rowsBySymbol := make(map[string][]autotrader.ScoringRow)
+		for _, row := range rows {
+			rowsBySymbol[row.Symbol] = append(rowsBySymbol[row.Symbol], row)
+			if row.DerivedLevelPlan != nil {
+				plans[row.Symbol] = row.DerivedLevelPlan
+				if row.DerivedLevelPlan.Inputs.ScoringRowKind != "" {
+					planKinds[row.Symbol] = row.DerivedLevelPlan.Inputs.ScoringRowKind
+				}
+			}
+		}
+		for symbol, plan := range plans {
+			if planKinds[symbol] == "" {
+				planKinds[symbol] = planRowKind(plan, rowsBySymbol[symbol])
+			}
+		}
+	}
 	if len(visible) > p.Limit {
 		p.More = true
 		visible = visible[:p.Limit]
 	}
+	countedPlans := make(map[string]struct{})
 	for _, row := range visible {
-		entry := candidate{ScoringRow: row, URL: pinned.url("/symbol", row.Symbol)}
+		link := pinned
+		link.RowKind = effectiveRowKind(row.RowKind)
+		entry := candidate{ScoringRow: row, URL: link.url("/symbol", row.Symbol), PlanRowKind: "new_entry"}
+		if p.Board == "buy" {
+			if kind, ok := planKinds[row.Symbol]; ok {
+				entry.PlanRowKind = kind
+			}
+			entry.PlanOnRow = effectiveRowKind(row.RowKind) == entry.PlanRowKind
+			_, entry.PlanPresent = plans[row.Symbol]
+			if entry.PlanPresent {
+				if _, counted := countedPlans[row.Symbol]; !counted {
+					countedPlans[row.Symbol] = struct{}{}
+					p.PlanCount++
+				}
+				if entry.PlanOnRow {
+					entry.DerivedLevelPlan = plans[row.Symbol]
+				} else {
+					entry.DerivedLevelPlan = nil
+				}
+			}
+		}
 		if excluded(row) {
 			p.Excluded = append(p.Excluded, entry)
 		} else {
@@ -552,46 +653,66 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 			run.FactorValidation = storedRun.FactorValidation
 		}
 	}
+	rowKindExplicit := query.Get("row_kind") != ""
+	selected.RowKind = effectiveRowKind(selected.RowKind)
 	if applies(run, selected.Board) {
-		for _, row := range run.Boards[selected.Board] {
-			if row.Symbol == symbol {
-				name := run.Name
-				if name == "" {
-					name = row.Name
-				}
-				var prices *priceMinutes
-				var rsi []liveRSIValue
-				var rsiErr string
-				var request bool
-				retro := query.Get("price_mode") == "retro"
-				if s.latestMinutes != nil || s.storedMinutes != nil || retro {
-					prices = s.symbolPrices(r.Context(), selected, run, symbol, query)
-				}
-				if !retro && (prices == nil || s.rsi != nil) {
-					rsi, _, rsiErr = s.liveRSIData(r.Context(), selected.Market, symbol, nowFunc())
-					request = s.requests.client != nil && s.sessions != nil && rsiErr == ""
-				}
-				poll := liveRSIPoll(rsi) || request
-				swing := s.swing(r.Context(), selected.Market, symbol, run.CutoffAt)
-				timeline := withSwingEntries(s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary), swing)
-				s.render(w, r, "symbol", struct {
-					selection
-					Run        *autotrader.ScoringRun
-					Row        autotrader.ScoringRow
-					Factors    []factorGroup
-					DataUse    []dataUseItem
-					RSI        []liveRSIValue
-					RSIError   string
-					Poll       bool
-					Request    bool
-					Symbol     string
-					Name, Back string
-					Timeline   *timelineSection
-					Prices     *priceMinutes
-					Swing      *swingSection
-				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), timeline, prices, swing}, http.StatusOK)
-				return
+		var selectedRow *autotrader.ScoringRow
+		var addOnFallback *autotrader.ScoringRow
+		for i := range run.Boards[selected.Board] {
+			row := &run.Boards[selected.Board][i]
+			if row.Symbol != symbol {
+				continue
 			}
+			if effectiveRowKind(row.RowKind) == selected.RowKind {
+				selectedRow = row
+				break
+			}
+			if !rowKindExplicit && selected.Board == "buy" && effectiveRowKind(row.RowKind) == "add_on" {
+				addOnFallback = row
+			}
+		}
+		if selectedRow == nil && !rowKindExplicit {
+			selectedRow = addOnFallback
+		}
+		if selectedRow != nil {
+			row := *selectedRow
+			selected.RowKind = effectiveRowKind(row.RowKind)
+			name := run.Name
+			if name == "" {
+				name = row.Name
+			}
+			var prices *priceMinutes
+			var rsi []liveRSIValue
+			var rsiErr string
+			var request bool
+			retro := query.Get("price_mode") == "retro"
+			if s.latestMinutes != nil || s.storedMinutes != nil || retro {
+				prices = s.symbolPrices(r.Context(), selected, run, symbol, query)
+			}
+			if !retro && (prices == nil || s.rsi != nil) {
+				rsi, _, rsiErr = s.liveRSIData(r.Context(), selected.Market, symbol, nowFunc())
+				request = s.requests.client != nil && s.sessions != nil && rsiErr == ""
+			}
+			poll := liveRSIPoll(rsi) || request
+			swing := s.swing(r.Context(), selected.Market, symbol, run.CutoffAt)
+			timeline := withSwingEntries(s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary), swing)
+			s.render(w, r, "symbol", struct {
+				selection
+				Run        *autotrader.ScoringRun
+				Row        autotrader.ScoringRow
+				Factors    []factorGroup
+				DataUse    []dataUseItem
+				RSI        []liveRSIValue
+				RSIError   string
+				Poll       bool
+				Request    bool
+				Symbol     string
+				Name, Back string
+				Timeline   *timelineSection
+				Prices     *priceMinutes
+				Swing      *swingSection
+			}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), timeline, prices, swing}, http.StatusOK)
+			return
 		}
 	}
 	http.NotFound(w, r)

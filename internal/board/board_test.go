@@ -152,6 +152,106 @@ func TestBoardPageAndFragments(t *testing.T) {
 	rejectText(t, body, `id="run-notice"`, "/assets/run-notice.js", "새 회차")
 }
 
+func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
+	run := testRun("kr")
+	newRank, addRank, legacyRank := 2, 2, 3
+	newEntry := at.ScoringRow{
+		Symbol: "005930", Name: "삼성전자", Rank: &newRank, RowKind: "new_entry", BuyStrength: "1",
+		Factors: map[string]at.ScoringFactor{"alpha_entry": {Usage: "used", Percentile: "0.8"}},
+	}
+	plan := &at.DerivedLevelPlan{
+		State: "active", BuyLimitPrice: stringPointer("71000"), BuyMaxPrice: stringPointer("72000"),
+		Quantity: stringPointer("2"), Notional: stringPointer("142000"),
+	}
+	newEntry.DerivedLevelPlan = plan
+	addOn := at.ScoringRow{
+		Symbol: "005930", Name: "삼성전자", Rank: &addRank, RowKind: "add_on", BuyStrength: "-1",
+		AddOnEvidence:    map[string]any{"position_qty": "10", "average_cost": "70000"},
+		Factors:          map[string]at.ScoringFactor{"beta_addon": {Usage: "used", Percentile: "0.2"}},
+		DerivedLevelPlan: plan,
+	}
+	legacy := at.ScoringRow{Symbol: "000660", Name: "SK하이닉스", Rank: &legacyRank, BuyStrength: "0.5", Factors: map[string]at.ScoringFactor{}}
+	run.Boards["buy"] = []at.ScoringRow{newEntry, addOn, legacy}
+	h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
+
+	board := request(t, h, "GET", "/?market=kr", false, 200)
+	requireText(t, board,
+		"삼성전자", "신규 진입", "추가 매수", "position_qty", "average_cost",
+		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=new_entry&amp;run=`+runID+`&amp;symbol=005930"`,
+		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=add_on&amp;run=`+runID+`&amp;symbol=005930"`,
+		"계획 있는 종목 1개", "계획은 신규 진입 행 기준", "매수 71000 – 72000")
+	if got := strings.Count(board, "매수 71000 – 72000"); got != 1 {
+		t.Fatalf("rendered plan detail %d times, want once", got)
+	}
+	if got := strings.Count(board, `class="candidate"`); got != 3 {
+		t.Fatalf("rendered %d candidate rows, want 3", got)
+	}
+	if strings.Count(board, "신규 진입") < 2 {
+		t.Fatalf("legacy row did not default to 신규 진입: %s", board)
+	}
+
+	newDetail := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=005930&row_kind=new_entry", false, 200)
+	requireText(t, newDetail, "신규 진입", "&#43;100.0점", "<h4>alpha entry</h4>")
+	rejectText(t, newDetail, "<h4>beta addon</h4>")
+	addOnDetail := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=005930&row_kind=add_on", false, 200)
+	requireText(t, addOnDetail, "추가 매수", "-100.0점", "<h4>beta addon</h4>")
+	rejectText(t, addOnDetail, "<h4>alpha entry</h4>")
+	legacyDetail := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=000660", false, 200)
+	requireText(t, legacyDetail, "신규 진입")
+}
+
+func TestAddOnOnlyPlanAndLegacyDetailFallback(t *testing.T) {
+	run := testRun("kr")
+	rank := 4
+	run.Boards["buy"] = []at.ScoringRow{{
+		Symbol: "005930", RowKind: "add_on", Rank: &rank, BuyStrength: "0.4",
+		Factors:          map[string]at.ScoringFactor{},
+		DerivedLevelPlan: &at.DerivedLevelPlan{State: "active", BuyLimitPrice: stringPointer("70000")},
+	}}
+	h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
+	board := request(t, h, "GET", "/?market=kr", false, 200)
+	requireText(t, board, "계획 있는 종목 1개", "매수 70000")
+
+	legacyLink := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=005930", false, 200)
+	requireText(t, legacyLink, "추가 매수", "저장 점수(회차 기준)")
+	request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=005930&row_kind=new_entry", false, 404)
+}
+
+func TestBuyRowsWithoutPlanKeepNoPlanReason(t *testing.T) {
+	run := testRun("kr")
+	run.Boards["buy"] = []at.ScoringRow{
+		{Symbol: "005930", RowKind: "new_entry", Rank: new(2), Factors: map[string]at.ScoringFactor{}, DerivedLevelPlanReason: "no_plan_for_run"},
+		{Symbol: "005930", RowKind: "add_on", Rank: new(2), Factors: map[string]at.ScoringFactor{}, DerivedLevelPlanReason: "no_plan_for_run"},
+	}
+	board := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
+	requireText(t, board, "계획 없음(해당 회차의 계획 없음)")
+	rejectText(t, board, "계획은 신규 진입 행 기준", "계획 있는 종목 1개")
+}
+
+func TestBuyRankDeltasUseRowKind(t *testing.T) {
+	const curID = "22222222-2222-4222-8222-222222222222"
+	prev := testRun("kr")
+	prev.Boards["buy"] = []at.ScoringRow{
+		{Symbol: "005930", RowKind: "new_entry", Rank: new(2), Factors: map[string]at.ScoringFactor{}},
+		{Symbol: "005930", RowKind: "add_on", Rank: new(9), Factors: map[string]at.ScoringFactor{}},
+	}
+	cur := testRun("kr")
+	cur.ID = curID
+	cur.Boards["buy"] = []at.ScoringRow{
+		{Symbol: "005930", RowKind: "new_entry", Rank: new(2), Factors: map[string]at.ScoringFactor{}},
+		{Symbol: "005930", RowKind: "add_on", Rank: new(8), Factors: map[string]at.ScoringFactor{}},
+	}
+	source := &fixture{run: cur, runs: []at.ScoringRunSummary{cur.ScoringRunSummary}, byID: map[string]at.ScoringRun{runID: prev, curID: cur}}
+	body := request(t, handlerFor(t, source), "GET", "/?market=kr&run="+curID+"&prev_run="+runID, true, 200)
+	if got := strings.Count(body, "유지"); got != 1 {
+		t.Fatalf("new-entry rank delta text count = %d, want one", got)
+	}
+	if got := strings.Count(body, "▲1"); got != 1 {
+		t.Fatalf("add-on rank delta text count = %d, want one", got)
+	}
+	rejectText(t, body, "▼7")
+}
+
 func TestHeldAndCashSummaryStateText(t *testing.T) {
 	run := testRun("kr")
 	observed := run.CutoffAt.Add(-7 * 24 * time.Hour)
