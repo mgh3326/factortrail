@@ -76,6 +76,71 @@ func TestStrategiesListRejectsMalformedAnswers(t *testing.T) {
 	}
 }
 
+func TestStrategyActivityReadsRegistryAndSourceAvailability(t *testing.T) {
+	srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/trading/api/strategy-registry/strategies/trend_tsmom_v1/activity" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("X-Strategy-Registry-Token") != "read-token" || r.Header.Get("X-Strategy-Approval-Token") != "" || r.Header.Get("X-Operator-Email") != "" {
+			t.Errorf("activity sent wrong credentials: %v", r.Header)
+		}
+		io.WriteString(w, `{"strategy_id":"trend_tsmom_v1","stage":"mock_running","history":[{"version":2,"stage":"mock_running","at":"2026-12-03T05:00:00Z"}],"status":"mock_running","signals":[{"source":"kis_mock_signal_ledger","symbol":"005930","side":"buy","intended_quantity":2,"intended_price":"71000","created_at":"2026-12-03T05:01:00Z"}],"fills":[],"why_not_bought":{"level_plan_watch_reasons":[],"executor_refusals":[]},"next_review_date":null,"sources":{"kis_mock_signal_ledger":{"available":true},"level_plan_executor_refusals":{"available":false,"reason":"not_persisted"}}}`)
+	})
+	client, _ := NewStrategies(srv.URL, "read-token", "")
+	activity, err := client.Activity(context.Background(), "trend_tsmom_v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activity.StrategyID != "trend_tsmom_v1" || activity.Status != "mock_running" || len(activity.History) != 1 || len(activity.Signals) != 1 || len(activity.Fills) != 0 {
+		t.Fatalf("activity = %+v", activity)
+	}
+	if got := string(activity.Signals[0]["symbol"]); got != `"005930"` {
+		t.Fatalf("signal symbol = %s", got)
+	}
+	refusal := activity.Sources["level_plan_executor_refusals"]
+	if refusal.Available || refusal.Reason != "not_persisted" {
+		t.Fatalf("unavailable source = %+v", refusal)
+	}
+}
+
+func TestStrategyActivityMapsHTTPFailures(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				io.WriteString(w, `{"detail":"private upstream response"}`)
+			})
+			client, _ := NewStrategies(srv.URL, "read-token", "")
+			_, err := client.Activity(context.Background(), "trend_tsmom_v1")
+			var refusal *StrategyRefusal
+			if !errors.As(err, &refusal) || refusal.Code != "upstream_unavailable" || refusal.Status != status {
+				t.Fatalf("Activity error = %v, want upstream_unavailable HTTP %d", err, status)
+			}
+			if strings.Contains(err.Error(), "private upstream response") {
+				t.Fatalf("upstream body leaked: %v", err)
+			}
+		})
+	}
+}
+
+func TestStrategyActivityRejectsMalformedData(t *testing.T) {
+	for name, body := range map[string]string{
+		"wrong strategy":   `{"strategy_id":"other","stage":"live","status":"live_running","signals":[],"fills":[],"why_not_bought":{},"sources":{}}`,
+		"unknown status":   `{"strategy_id":"a","stage":"live","status":"active","signals":[],"fills":[],"why_not_bought":{},"sources":{}}`,
+		"too many signals": `{"strategy_id":"a","stage":"live","status":"live_running","signals":[{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}],"fills":[],"why_not_bought":{},"sources":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) })
+			client, _ := NewStrategies(srv.URL, "read-token", "")
+			_, err := client.Activity(context.Background(), "a")
+			var refusal *StrategyRefusal
+			if !errors.As(err, &refusal) || refusal.Code != "schema_mismatch" {
+				t.Fatalf("Activity error = %v, want schema_mismatch", err)
+			}
+		})
+	}
+}
+
 func TestStrategiesApproveSendsApprovalTokenAndOperator(t *testing.T) {
 	var gotPath, gotEmail, gotToken string
 	var gotBody map[string]any

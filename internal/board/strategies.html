@@ -11,6 +11,7 @@
   <article class="panel strategy" id="strategy-{{.StrategyID}}">
     <h3>{{.StrategyID}} <small>v{{.Version}} · {{.Stage}}</small></h3>
     <dl class="strategy-facts">
+      <dt>실행 상태</dt><dd>{{.Activity.Status}}</dd>
       <dt>코드 SHA</dt><dd><code>{{.CodeSHA}}</code></dd>
       <dt>시장</dt><dd>{{.Market}}</dd>
       <dt>예산</dt><dd>{{.Budget}}</dd>
@@ -19,6 +20,30 @@
       <dt>비용 반영 순손익</dt><dd>{{.Net}}</dd>
       <dt>근거</dt><dd>{{if .EvidenceRefs}}{{range $i, $ref := .EvidenceRefs}}{{if $i}}, {{end}}<code>{{$ref}}</code>{{end}}{{else}}값 없음{{end}}</dd>
     </dl>
+    {{if .Activity.Failure}}
+    <p class="empty" role="status">{{.Activity.Failure}}</p>
+    {{else}}
+    <section class="strategy-activity" aria-label="전략 활동">
+      <h4>다음 검토일</h4>
+      <p>{{.Activity.NextReviewDate}}</p>
+      <h4>최근 신호</h4>
+      {{if .Activity.Signals}}
+      <ul>{{range .Activity.Signals}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}</ul>
+      {{else}}<p>표시할 신호가 없습니다. 원천 상태를 확인하세요.</p>{{end}}
+      <h4>최근 체결</h4>
+      {{if .Activity.Fills}}
+      <ul>{{range .Activity.Fills}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}</ul>
+      {{else}}<p>표시할 체결이 없습니다. 원천 상태를 확인하세요.</p>{{end}}
+      <h4>매수하지 않은 이유</h4>
+      {{if .Activity.WatchReasons}}
+      <ul>{{range .Activity.WatchReasons}}<li>{{.Market}} · {{.Symbol}} · {{.Reason}} · {{.Detail}}</li>{{end}}</ul>
+      {{else}}<p>조회된 레벨 플랜 매수 보류 사유가 없습니다.</p>{{end}}
+      <h4>활동 원천 상태</h4>
+      {{if .Activity.Sources}}
+      <ul>{{range .Activity.Sources}}<li><code>{{.Name}}</code>: {{.State}}{{if .Reason}} · 사유: <code>{{.Reason}}</code>{{end}}</li>{{end}}</ul>
+      {{else}}<p>원천 상태를 제공하지 않았습니다.</p>{{end}}
+    </section>
+    {{end}}
     {{if .History}}
     <details>
       <summary>단계 이력 {{len .History}}건</summary>

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,11 +25,12 @@ const strategyList = `{"strategies":[
 ]}`
 
 type fakeAT struct {
-	mu       sync.Mutex
-	posts    []fakePost
-	gets     int
-	refuse   string
-	refuseSt int
+	mu               sync.Mutex
+	posts            []fakePost
+	gets             int
+	refuse           string
+	refuseSt         int
+	activityStatuses map[string]int
 }
 
 type fakePost struct {
@@ -39,6 +41,23 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r.Method == http.MethodGet {
+		if strings.HasSuffix(r.URL.Path, "/activity") {
+			parts := strings.Split(r.URL.Path, "/")
+			id := parts[len(parts)-2]
+			if status := f.activityStatuses[id]; status != 0 {
+				w.WriteHeader(status)
+				io.WriteString(w, `{"detail":"unavailable"}`)
+				return
+			}
+			status := "research"
+			if id == "live_one" {
+				status = "live_running"
+			} else if id == "mock_one" {
+				status = "mock_running"
+			}
+			io.WriteString(w, `{"strategy_id":"`+id+`","stage":"mock_running","history":[],"status":"`+status+`","signals":[{"source":"kis_mock_signal_ledger","symbol":"005930","side":"buy","intended_quantity":2,"intended_price":"71000","created_at":"2026-12-03T05:01:00Z"}],"fills":[{"source":"kis_mock_order_ledger","symbol":"005930","side":"buy","quantity":2,"price":"71000","venue":"KIS","created_at":"2026-12-03T05:02:00Z"}],"why_not_bought":{"level_plan_watch_reasons":[{"market":"kr","symbol":"000660","reason_code":"below_threshold","reason_detail":"점수가 기준보다 낮음"}],"executor_refusals":[]},"next_review_date":"2026-12-10","sources":{"kis_mock_signal_ledger":{"available":true},"kis_mock_order_ledger":{"available":true},"kiwoom_mock_order_ledger":{"available":false,"reason":"UndefinedTable"},"level_plan_watch_reasons":{"available":true},"level_plan_executor_refusals":{"available":false,"reason":"not_persisted"}}}`)
+			return
+		}
 		f.gets++
 		io.WriteString(w, strategyList)
 		return
@@ -103,7 +122,7 @@ func TestStrategiesPageShowsDetailAndButtonsOnlyOnTheRightStages(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{strategySHA, "binance, upbit", "50000 KRW", "1.76", "232", "88.8", "evidence/b", "decision/x", "단계 이력", "/strategies\">전략"} {
+	for _, want := range []string{strategySHA, "binance, upbit", "50000 KRW", "1.76", "232", "88.8", "evidence/b", "decision/x", "단계 이력", "/strategies\">전략", "실전 실행 중", "모의 실행 중", "최근 신호", "최근 체결", "2026-12-03T05:01:00Z", "005930", "buy", "수량 2", "가격 71000", "KIS", "below_threshold", "점수가 기준보다 낮음", "2026-12-10", "미제공", "not_persisted", "조회 실패", "UndefinedTable"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -132,6 +151,38 @@ func TestStrategiesPageShowsDetailAndButtonsOnlyOnTheRightStages(t *testing.T) {
 		if got := strings.Contains(a, `value="pause"`); got != want.pause {
 			t.Errorf("%s pause button = %v", id, got)
 		}
+	}
+}
+
+func TestStrategyActivityRowReadsNestedLiveEventFields(t *testing.T) {
+	row := at.StrategyActivityRow{
+		"source":  []byte(`"kis_live_p2_nxt_events"`),
+		"at":      []byte(`"2026-12-03T05:02:00Z"`),
+		"payload": []byte(`{"symbol":"005930","side":"sell","quantity":3,"price":"71200","venue":"NXT"}`),
+	}
+	got := strategyActivityRow(row)
+	if got.Time != "2026-12-03T05:02:00Z" || got.Symbol != "005930" || got.Side != "sell" || got.Quantity != "3" || got.Price != "71200" || got.Venue != "NXT" {
+		t.Fatalf("activity row = %+v", got)
+	}
+}
+
+func TestStrategiesPageShowsATActivityUnavailableStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			h, fake := newStrategiesBoard(t, "")
+			fake.activityStatuses = map[string]int{"mock_one": status}
+			rec := get(h, "/strategies")
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK || !strings.Contains(body, "AT 조회 불가 (HTTP "+strconv.Itoa(status)) || !strings.Contains(body, "조회 불가") {
+				t.Fatalf("status %d body %s", rec.Code, body)
+			}
+			start := strings.Index(body, `id="strategy-mock_one"`)
+			end := strings.Index(body[start:], "</article>")
+			article := body[start : start+end]
+			if strings.Contains(article, "표시할 신호가 없습니다") || strings.Contains(article, "원천 상태를 제공하지 않았습니다") {
+				t.Fatalf("unavailable activity was rendered as empty data: %s", article)
+			}
+		})
 	}
 }
 
