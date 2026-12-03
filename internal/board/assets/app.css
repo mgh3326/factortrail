@@ -226,6 +226,18 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .data-use tbody th { font-weight: 600; }
 .data-use-reason { display: block; margin-top: .15rem; }
 
+.movers { margin: .75rem 0; padding: .65rem; }
+.movers h2 { margin: 0 0 .3rem; font-size: 1rem; }
+.movers-scroll { overflow-x: auto; }
+.movers-table { width: 100%; min-width: 64rem; border-collapse: collapse; font-size: .8125rem; }
+.movers-table th, .movers-table td { padding: .4rem .5rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.movers-table thead { color: var(--muted); font-size: .75rem; }
+.movers-table small { display: block; margin-top: .1rem; }
+.timeline { list-style: none; margin: .4rem 0; padding: .5rem .65rem; }
+.timeline li { padding: .4rem 0; border-top: 1px solid var(--border); font-size: .875rem; }
+.timeline li:first-child { border-top: 0; }
+.timeline-reason { display: block; }
+
 @media (min-width: 900px) {
   .board-workspace { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
   .candidate-panel { padding-inline: .75rem; }

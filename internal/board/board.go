@@ -46,6 +46,7 @@ type server struct {
 	requests *minuteRequestCoordinator
 	views    *template.Template
 	runs     *runFeed
+	movers   MoverSource
 }
 
 // New renders the board with live updates disabled: the board still serves
@@ -74,13 +75,13 @@ func NewWithLiveRSIRequestCalendar(source Source, streams RunStreamSource, rsi M
 	return newHandlerWithCalendarAndDataUse(source, streams, nil, rsi, requests, sessions, 30*time.Second, 20*time.Second)
 }
 
-func NewWithLiveRSIRequestCalendarAndDataUseReader(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, reader DataUseReader) (http.Handler, error) {
-	return newHandlerWithCalendarAndDataUse(source, streams, reader, rsi, requests, sessions, 30*time.Second, 20*time.Second)
+func NewWithLiveRSIRequestCalendarAndDataUseReader(source Source, streams RunStreamSource, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, reader DataUseReader, opts ...Option) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, reader, rsi, requests, sessions, 30*time.Second, 20*time.Second, opts...)
 }
 
 // NewWithDataUseReader renders data-use evidence from the read-only database role.
-func NewWithDataUseReader(source Source, reader DataUseReader) (http.Handler, error) {
-	return newHandlerWithDataUseAndRSI(source, nil, reader, nil, 30*time.Second, 20*time.Second)
+func NewWithDataUseReader(source Source, reader DataUseReader, opts ...Option) (http.Handler, error) {
+	return newHandlerWithDataUseAndRSI(source, nil, reader, nil, 30*time.Second, 20*time.Second, opts...)
 }
 
 // NewWithRunStreamAndDataUseReader combines live run notices with reader-role
@@ -91,8 +92,8 @@ func NewWithRunStreamAndDataUseReader(source Source, streams RunStreamSource, re
 
 // NewWithLiveRSIAndDataUseReader combines read-only minute bars with the
 // symbol page's reader-visible data-use evidence.
-func NewWithLiveRSIAndDataUseReader(source Source, streams RunStreamSource, rsi MinuteBarSource, reader DataUseReader) (http.Handler, error) {
-	return newHandlerWithDataUseAndRSI(source, streams, reader, rsi, 30*time.Second, 20*time.Second)
+func NewWithLiveRSIAndDataUseReader(source Source, streams RunStreamSource, rsi MinuteBarSource, reader DataUseReader, opts ...Option) (http.Handler, error) {
+	return newHandlerWithDataUseAndRSI(source, streams, reader, rsi, 30*time.Second, 20*time.Second, opts...)
 }
 
 func newHandler(source Source, streams RunStreamSource, block, heartbeat time.Duration) (http.Handler, error) {
@@ -113,11 +114,11 @@ func newHandlerWithCalendar(source Source, streams RunStreamSource, rsi MinuteBa
 	return newHandlerWithCalendarAndDataUse(source, streams, nil, rsi, requests, sessions, block, heartbeat)
 }
 
-func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, block, heartbeat time.Duration) (http.Handler, error) {
-	return newHandlerWithCalendarAndDataUse(source, streams, reader, rsi, nil, nil, block, heartbeat)
+func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
+	return newHandlerWithCalendarAndDataUse(source, streams, reader, rsi, nil, nil, block, heartbeat, opts...)
 }
 
-func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration) (http.Handler, error) {
+func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
 	views, err := template.New("").Funcs(template.FuncMap{
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
@@ -142,6 +143,9 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		return nil, err
 	}
 	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), views: views, runs: newRunFeed(streams, block, heartbeat)}
+	for _, opt := range opts {
+		opt(&s)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
@@ -252,6 +256,7 @@ type boardPage struct {
 	State, Reason    string
 	More             bool
 	HasRows          bool
+	Movers           *moverSection
 }
 
 type boardSummary struct {
@@ -270,6 +275,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	page := boardPage{selection: selected}
 	id := selected.RunID
 	if !partial {
+		page.Movers = s.moversSection(r.Context(), selected.Market)
 		for _, market := range markets {
 			page.Markets = append(page.Markets, link{
 				Name: label(market), URL: (selection{Market: market, Board: "buy"}).url("/", ""),
@@ -518,7 +524,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 					Request    bool
 					Symbol     string
 					Name, Back string
-				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", "")}, http.StatusOK)
+					Timeline   *timelineSection
+				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary)}, http.StatusOK)
 				return
 			}
 		}

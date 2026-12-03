@@ -1,0 +1,409 @@
+package boarddata
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/board"
+)
+
+var kst = time.FixedZone("KST", 9*60*60)
+
+const (
+	// maxMoverSymbols bounds the minute-bar read: the newest first captures win.
+	maxMoverSymbols   = 60
+	maxListedSymbols  = 200
+	krxClose          = 15*time.Hour + 30*time.Minute
+	krxOpen           = 9 * time.Hour
+	usualLookbackDays = 21
+)
+
+var shortCode = regexp.MustCompile(`^[0-9A-Z]{6}$`)
+
+const (
+	moverCapturesQuery = `SELECT symbol, MAX(name), MIN(snapshot_at)
+		FROM public.invest_momentum_event_snapshots
+		WHERE trading_date = $1::date AND market = 'kr'
+		GROUP BY symbol
+		ORDER BY MIN(snapshot_at) DESC`
+	// first_received_at is added by AT (hk 8203). It is read on its own so a
+	// missing column leaves it absent instead of failing the captures.
+	moverReceivedQuery = `SELECT symbol, MIN(first_received_at)
+		FROM public.invest_momentum_event_snapshots
+		WHERE trading_date = $1::date AND market = 'kr'
+		GROUP BY symbol`
+	moverCaptureOneQuery = `SELECT MAX(name), MIN(snapshot_at)
+		FROM public.invest_momentum_event_snapshots
+		WHERE trading_date = $1::date AND market = 'kr' AND symbol = $2`
+	moverReceivedOneQuery = `SELECT MIN(first_received_at)
+		FROM public.invest_momentum_event_snapshots
+		WHERE trading_date = $1::date AND market = 'kr' AND symbol = $2`
+	listedInvestorQuery = `SELECT DISTINCT r.symbol
+		FROM research.toss_investor_ranking_rows AS r
+		JOIN research.toss_investor_ranking_snapshots AS s ON s.id = r.snapshot_id
+		WHERE (s.first_received_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+		LIMIT 400`
+	listedSectorQuery = `SELECT DISTINCT m.symbol
+		FROM research.toss_sector_ranking_rows AS r
+		JOIN research.toss_sector_ranking_snapshots AS s ON s.id = r.snapshot_id
+		JOIN research.toss_sector_members AS m
+		  ON m.sector_id = r.sector_id
+		 AND m.version_id = (SELECT MAX(id) FROM research.toss_sector_tree_versions)
+		WHERE s.market = 'KR' AND s.ranking_type = 'TOP_GAINERS' AND s.duration = '1d' AND r.rank <= 3
+		  AND (s.first_received_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+		LIMIT 400`
+	moverBarsQuery = `SELECT symbol, time_utc, venue, open::double precision, close::double precision,
+			value::double precision, retrieved_at
+		FROM research.kr_candles_1m
+		WHERE session_date_kst = $1::date AND symbol = ANY($2::text[])
+		ORDER BY symbol, time_utc`
+	barExistsQuery = `SELECT DISTINCT symbol FROM research.kr_candles_1m
+		WHERE session_date_kst = $1::date AND symbol = ANY($2::text[])`
+	prevCloseOfficialQuery = `SELECT DISTINCT ON (symbol) symbol, close_price::double precision, session_date::text
+		FROM public.krx_official_daily
+		WHERE symbol = ANY($1::text[]) AND session_date < $2::date AND close_price IS NOT NULL
+		ORDER BY symbol, session_date DESC`
+	prevCloseCandlesQuery = `SELECT DISTINCT ON (symbol) symbol, close::double precision,
+			((time AT TIME ZONE 'Asia/Seoul')::date)::text
+		FROM public.kr_candles_1d
+		WHERE venue = 'KRX' AND symbol = ANY($1::text[]) AND (time AT TIME ZONE 'Asia/Seoul')::date < $2::date
+		ORDER BY symbol, time DESC`
+	usualQuery = `SELECT symbol, session_date_kst::text, SUM(value)::double precision
+		FROM research.kr_candles_1m
+		WHERE symbol = ANY($1::text[]) AND venue = 'KRX'
+		  AND session_date_kst < $2::date AND session_date_kst >= $2::date - $4::int
+		  AND (time_utc AT TIME ZONE 'Asia/Seoul')::time >= TIME '09:00'
+		  AND (time_utc AT TIME ZONE 'Asia/Seoul')::time < $3::time
+		GROUP BY symbol, session_date_kst`
+	sectorQuery = `SELECT u.symbol, u.name, COALESCE(s.id::text, ''), COALESCE(s.name_kr, s.name_en, '')
+		FROM public.kr_symbol_universe AS u
+		LEFT JOIN public.symbol_sectors AS s ON s.id = u.sector_id
+		WHERE u.symbol = ANY($1::text[])`
+)
+
+// ReadCapture reads one symbol's first mover capture for a KST trading date.
+func (p *Postgres) ReadCapture(ctx context.Context, date, symbol string) (*board.MoverCapture, error) {
+	readCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var name *string
+	var at *time.Time
+	if err := p.pool.QueryRow(readCtx, moverCaptureOneQuery, date, symbol).Scan(&name, &at); err != nil {
+		return nil, err
+	}
+	if at == nil {
+		return nil, nil
+	}
+	capture := &board.MoverCapture{Symbol: symbol, CapturedAt: *at}
+	if name != nil {
+		capture.Name = *name
+	}
+	var received *time.Time
+	if err := p.pool.QueryRow(readCtx, moverReceivedOneQuery, date, symbol).Scan(&received); err == nil && received != nil {
+		capture.SourceReceivedAt = received
+	}
+	return capture, nil
+}
+
+// ReadMovers reads today's movers with fixed, read-only queries. Every input
+// besides the captures themselves degrades on its own: a missing grant or a
+// failed query leaves that input empty and names it in Gaps.
+func (p *Postgres) ReadMovers(ctx context.Context, now time.Time) (board.MoverData, error) {
+	local := now.In(kst)
+	data := board.MoverData{
+		Date: local.Format("2006-01-02"), Names: map[string]string{}, Bars: map[string][]board.MoverBar{},
+		PrevClose: map[string]board.PrevClose{}, Usual: map[string][]board.SessionValue{},
+		Sectors: map[string]board.SymbolSector{}, Gaps: map[string]string{},
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*operationTimeout)
+	defer cancel()
+
+	rows, err := p.pool.Query(ctx, moverCapturesQuery, data.Date)
+	if err != nil {
+		return data, err
+	}
+	var captures []board.MoverCapture
+	for rows.Next() {
+		var c board.MoverCapture
+		var name *string
+		if err := rows.Scan(&c.Symbol, &name, &c.CapturedAt); err != nil {
+			rows.Close()
+			return data, err
+		}
+		if name != nil {
+			c.Name = *name
+		}
+		captures = append(captures, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return data, err
+	}
+	if len(captures) > maxMoverSymbols {
+		data.HiddenCaptures = len(captures) - maxMoverSymbols
+		captures = captures[:maxMoverSymbols]
+	}
+	data.Captures = captures
+	capturedSymbols := make([]string, 0, len(captures))
+	for _, c := range captures {
+		capturedSymbols = append(capturedSymbols, c.Symbol)
+	}
+	capturedSet := map[string]bool{}
+	for _, s := range capturedSymbols {
+		capturedSet[s] = true
+	}
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	gap := func(key string, err error, reason string) {
+		if err != nil {
+			mu.Lock()
+			data.Gaps[key] = reason
+			mu.Unlock()
+		}
+	}
+	run := func(fn func()) {
+		wg.Add(1)
+		go func() { defer wg.Done(); fn() }()
+	}
+
+	// Listed (ranking) symbols that are not movers: the not_selected universe.
+	var listedInvestor, listedSector []string
+	run(func() {
+		syms, err := p.symbols(ctx, listedInvestorQuery, data.Date)
+		gap("토스 투자자 순위", err, "읽을 수 없음")
+		mu.Lock()
+		listedInvestor = syms
+		mu.Unlock()
+	})
+	run(func() {
+		syms, err := p.symbols(ctx, listedSectorQuery, data.Date)
+		gap("토스 섹터 상승 순위", err, "읽을 수 없음")
+		mu.Lock()
+		listedSector = syms
+		mu.Unlock()
+	})
+	run(func() {
+		r, err := p.pool.Query(ctx, moverReceivedQuery, data.Date)
+		if err != nil {
+			return // column not yet recorded by AT: leave the receipt absent
+		}
+		defer r.Close()
+		received := map[string]time.Time{}
+		for r.Next() {
+			var sym string
+			var at *time.Time
+			if r.Scan(&sym, &at) == nil && at != nil {
+				received[sym] = *at
+			}
+		}
+		mu.Lock()
+		for i := range data.Captures {
+			if at, ok := received[data.Captures[i].Symbol]; ok {
+				at := at
+				data.Captures[i].SourceReceivedAt = &at
+			}
+		}
+		mu.Unlock()
+	})
+	wg.Wait()
+
+	listed := make([]board.ListedSymbol, 0, len(listedInvestor)+len(listedSector))
+	listedSet := map[string]bool{}
+	add := func(syms []string, source string) {
+		for _, s := range syms {
+			if !shortCode.MatchString(s) || capturedSet[s] || listedSet[s] || len(listedSet) >= maxListedSymbols {
+				continue
+			}
+			listedSet[s] = true
+			listed = append(listed, board.ListedSymbol{Symbol: s, Source: source})
+		}
+	}
+	add(listedInvestor, "토스 투자자 순위")
+	add(listedSector, "토스 섹터 상승 순위")
+	data.Listed = listed
+	listedSymbols := make([]string, 0, len(listed))
+	for _, l := range listed {
+		listedSymbols = append(listedSymbols, l.Symbol)
+	}
+	all := append(append([]string(nil), capturedSymbols...), listedSymbols...)
+
+	cutoff := local
+	if tod := time.Duration(local.Hour())*time.Hour + time.Duration(local.Minute())*time.Minute; tod > krxClose {
+		cutoff = time.Date(local.Year(), local.Month(), local.Day(), 15, 30, 0, 0, kst)
+	}
+	cutoff = cutoff.Truncate(time.Minute)
+	data.UsualCutoff = cutoff
+
+	run(func() {
+		if len(capturedSymbols) == 0 {
+			return
+		}
+		bars, err := p.moverBars(ctx, data.Date, capturedSymbols)
+		gap("분봉", err, "읽을 수 없음")
+		mu.Lock()
+		for sym, b := range bars {
+			data.Bars[sym] = append(data.Bars[sym], b...)
+		}
+		mu.Unlock()
+	})
+	run(func() {
+		if len(listedSymbols) == 0 {
+			return
+		}
+		have, err := p.symbols(ctx, barExistsQuery, data.Date, listedSymbols)
+		gap("분봉 존재 여부", err, "읽을 수 없음")
+		mu.Lock()
+		for _, s := range have {
+			data.Bars[s] = append(data.Bars[s], board.MoverBar{}) // existence only
+		}
+		mu.Unlock()
+	})
+	run(func() {
+		prev, err := p.prevClose(ctx, data.Date, capturedSymbols)
+		gap("전일 종가", err, "읽을 수 없음")
+		mu.Lock()
+		data.PrevClose = prev
+		mu.Unlock()
+	})
+	run(func() {
+		if len(capturedSymbols) == 0 || krMinute(cutoff) <= krxOpen {
+			return
+		}
+		usual, err := p.usual(ctx, data.Date, cutoff, capturedSymbols)
+		gap("동시각 거래대금", err, "읽을 수 없음")
+		mu.Lock()
+		data.Usual = usual
+		mu.Unlock()
+	})
+	run(func() {
+		names, sectors, err := p.sectors(ctx, all)
+		gap("섹터", err, "섹터 자료를 읽을 수 없음")
+		mu.Lock()
+		data.Names, data.Sectors = names, sectors
+		mu.Unlock()
+	})
+	wg.Wait()
+	return data, nil
+}
+
+func krMinute(t time.Time) time.Duration {
+	k := t.In(kst)
+	return time.Duration(k.Hour())*time.Hour + time.Duration(k.Minute())*time.Minute
+}
+
+func (p *Postgres) symbols(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := p.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) moverBars(ctx context.Context, date string, symbols []string) (map[string][]board.MoverBar, error) {
+	rows, err := p.pool.Query(ctx, moverBarsQuery, date, symbols)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]board.MoverBar{}
+	for rows.Next() {
+		var sym string
+		var b board.MoverBar
+		if err := rows.Scan(&sym, &b.At, &b.Venue, &b.Open, &b.Close, &b.Value, &b.ReceivedAt); err != nil {
+			return nil, err
+		}
+		out[sym] = append(out[sym], b)
+	}
+	return out, rows.Err()
+}
+
+// prevClose prefers the official KRX daily close and falls back to the stored
+// KRX daily candle for symbols the official table does not hold.
+func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string) (map[string]board.PrevClose, error) {
+	out := map[string]board.PrevClose{}
+	if len(symbols) == 0 {
+		return out, nil
+	}
+	read := func(query, source string) error {
+		rows, err := p.pool.Query(ctx, query, symbols, date)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sym, day string
+			var close float64
+			if err := rows.Scan(&sym, &close, &day); err != nil {
+				return err
+			}
+			if _, ok := out[sym]; !ok {
+				out[sym] = board.PrevClose{Close: close, Date: day, Source: source}
+			}
+		}
+		return rows.Err()
+	}
+	errOfficial := read(prevCloseOfficialQuery, "krx_official_daily")
+	errCandles := read(prevCloseCandlesQuery, "kr_candles_1d")
+	if errOfficial != nil && errCandles != nil {
+		return out, errors.Join(errOfficial, errCandles)
+	}
+	return out, nil
+}
+
+func (p *Postgres) usual(ctx context.Context, date string, cutoff time.Time, symbols []string) (map[string][]board.SessionValue, error) {
+	rows, err := p.pool.Query(ctx, usualQuery, symbols, date, cutoff.In(kst).Format("15:04"), usualLookbackDays)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]board.SessionValue{}
+	for rows.Next() {
+		var sym string
+		var v board.SessionValue
+		if err := rows.Scan(&sym, &v.Date, &v.Value); err != nil {
+			return nil, err
+		}
+		out[sym] = append(out[sym], v)
+	}
+	for sym := range out {
+		sort.Slice(out[sym], func(i, j int) bool { return out[sym][i].Date > out[sym][j].Date })
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) sectors(ctx context.Context, symbols []string) (map[string]string, map[string]board.SymbolSector, error) {
+	names, sectors := map[string]string{}, map[string]board.SymbolSector{}
+	if len(symbols) == 0 {
+		return names, sectors, nil
+	}
+	rows, err := p.pool.Query(ctx, sectorQuery, symbols)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sym, name, id, sector string
+		if err := rows.Scan(&sym, &name, &id, &sector); err != nil {
+			return nil, nil, err
+		}
+		names[sym] = name
+		if id != "" {
+			sectors[sym] = board.SymbolSector{ID: id, Name: strings.TrimSpace(sector)}
+		}
+	}
+	return names, sectors, rows.Err()
+}

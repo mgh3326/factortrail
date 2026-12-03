@@ -76,3 +76,38 @@ func TestPostgresRejectsStartupOptionOverride(t *testing.T) {
 		t.Fatal("accepted a startup option override")
 	}
 }
+
+func TestMoverQueriesAreSchemaQualifiedReadOnlySelects(t *testing.T) {
+	queries := map[string]string{
+		"captures": moverCapturesQuery, "received": moverReceivedQuery, "capture one": moverCaptureOneQuery,
+		"received one": moverReceivedOneQuery, "investor": listedInvestorQuery, "sector ranking": listedSectorQuery,
+		"bars": moverBarsQuery, "bar exists": barExistsQuery, "official close": prevCloseOfficialQuery,
+		"candle close": prevCloseCandlesQuery, "usual": usualQuery, "sector": sectorQuery,
+	}
+	tables := []string{"invest_momentum_event_snapshots", "kr_candles_1m", "krx_official_daily", "kr_candles_1d", "symbol_sectors", "kr_symbol_universe", "toss_investor_ranking_rows", "toss_sector_members"}
+	for name, query := range queries {
+		fields := strings.Fields(strings.ToUpper(query))
+		if len(fields) == 0 || fields[0] != "SELECT" {
+			t.Errorf("%s is not a SELECT: %s", name, query)
+		}
+		for _, verb := range []string{"INSERT ", "UPDATE ", "DELETE ", "DROP ", "ALTER "} {
+			if strings.Contains(strings.ToUpper(query), verb) {
+				t.Errorf("%s contains %s", name, verb)
+			}
+		}
+	}
+	for _, table := range tables {
+		found := false
+		for _, query := range queries {
+			for _, schema := range []string{"public.", "research."} {
+				found = found || strings.Contains(query, schema+table)
+			}
+		}
+		if !found {
+			t.Errorf("no schema-qualified use of %s", table)
+		}
+	}
+	if !strings.Contains(moverBarsQuery, "session_date_kst = $1::date") || !strings.Contains(usualQuery, "venue = 'KRX'") {
+		t.Error("bar queries must filter by the KST session date and keep KRX apart")
+	}
+}

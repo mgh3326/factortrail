@@ -16,6 +16,26 @@
   {{with rowReason .Row}}<p class="summary-reason">{{label .}}</p>{{end}}
 </section>
 {{template "live-rsi" .}}
+{{with .Timeline}}
+<section class="symbol-timeline" aria-label="발견에서 판단까지">
+  <h2>발견 → 판단 시간축 · {{.Date}}</h2>
+  <p class="muted">첫 포착부터 저장된 후보 행을 시간 순서로 보여 줍니다. 같은 회차의 신규 진입과 추가 매수는 별개 판단입니다. 주문이 아닙니다.</p>
+  {{with .Reason}}<p class="muted" role="status">{{.}}</p>{{end}}
+  {{if .SkippedBeforeCapture}}<p class="muted">포착 이전 회차 {{.SkippedBeforeCapture}}개는 표시하지 않았습니다.</p>{{end}}
+  {{if .Failed}}<p class="muted" role="status">회차 {{.Failed}}개를 불러오지 못했습니다.</p>{{end}}
+  {{if .Entries}}
+  <ol class="panel timeline">
+    {{range .Entries}}
+    {{if .Capture}}
+    <li data-kind="capture"><strong>{{.CapturedAt}}</strong> 최초 포착{{with .SourceReceivedAt}} · AT 최초 수신 {{.}}{{end}}</li>
+    {{else}}
+    <li data-kind="candidate" data-row-kind="{{.RowKind}}"><strong>{{.At.Format "15:04"}}</strong> 회차 {{.RunID}} · {{.Board}}{{with .RowKind}} · {{.}}{{end}} · 점수 {{.Score}} · 순위 {{.Rank}}{{range .Reasons}}<small class="timeline-reason">{{.}}</small>{{end}}</li>
+    {{end}}
+    {{end}}
+  </ol>
+  {{end}}
+</section>
+{{end}}
 <section>
   <h2>데이터 사용</h2>
   <div class="panel data-use-panel">

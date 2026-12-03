@@ -1,0 +1,302 @@
+package board
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+func kstAt(h, m, s int) time.Time { return time.Date(2026, 12, 3, h, m, s, 0, kst) }
+
+// minuteBars builds KRX bars for [from, to] minutes at 09:xx, each retrieved
+// `arrive` after its minute ended, except those listed in late.
+func minuteBars(fromMin, toMin int, open, step float64, arrive time.Duration, late map[int]time.Time) []MoverBar {
+	var out []MoverBar
+	for m := fromMin; m <= toMin; m++ {
+		at := kstAt(9, m, 0)
+		price := open + step*float64(m-fromMin)
+		received := at.Add(time.Minute + arrive)
+		if t, ok := late[m]; ok {
+			received = t
+		}
+		out = append(out, MoverBar{At: at, ReceivedAt: received, Venue: "KRX", Open: price, Close: price + step, Value: 1e9})
+	}
+	return out
+}
+
+// moversFixture reproduces 2026-12-03 as stored: 267260 first seen 09:06:12 but
+// its 09:06 bar was retrieved 09:21:58 (Dagu runs 09:10/09:15 lost); 034020
+// first seen 09:25:14 with its 09:25 bar retrieved 09:26:27; 012330 is listed by
+// a ranking source but has no mover rows and no minute rows.
+func moversFixture() (MoverData, time.Time) {
+	now := kstAt(9, 30, 30)
+	late := map[int]time.Time{}
+	for m := 0; m <= 20; m++ {
+		late[m] = kstAt(9, 21, 58)
+	}
+	hd := minuteBars(0, 29, 500000, 700, 20*time.Second, late)
+	doosan := minuteBars(0, 29, 49000, 90, 20*time.Second, map[int]time.Time{25: kstAt(9, 26, 27)})
+	usual := func(v float64, n int) []SessionValue {
+		var out []SessionValue
+		for i := 0; i < n; i++ {
+			out = append(out, SessionValue{Date: time.Date(2026, 12, 2-i, 0, 0, 0, 0, kst).Format("2006-01-02"), Value: v})
+		}
+		return out
+	}
+	return MoverData{
+		Date: "2026-12-03",
+		Captures: []MoverCapture{
+			{Symbol: "267260", Name: "HD현대일렉트릭", CapturedAt: kstAt(9, 6, 12)},
+			{Symbol: "034020", Name: "두산에너빌리티", CapturedAt: kstAt(9, 25, 14)},
+		},
+		Listed: []ListedSymbol{{Symbol: "012330", Name: "현대모비스", Source: "토스 투자자 순위"}},
+		Bars:   map[string][]MoverBar{"267260": hd, "034020": doosan},
+		PrevClose: map[string]PrevClose{
+			"267260": {Close: 493000, Date: "2026-12-02", Source: "krx_official_daily"},
+			"034020": {Close: 48700, Date: "2026-12-02", Source: "krx_official_daily"},
+		},
+		UsualCutoff: kstAt(9, 30, 0),
+		// 10 bars/min of 1e9 each over 09:00-09:29 = 3e10 today; prior sessions 1.5e10.
+		Usual:   map[string][]SessionValue{"267260": usual(1.5e10, 5), "034020": usual(1.5e10, 2)},
+		Sectors: map[string]SymbolSector{"267260": {ID: "S1", Name: "전력기기"}, "034020": {ID: "S1", Name: "전력기기"}},
+	}, now
+}
+
+func rowOf(t *testing.T, section moverSection, symbol string) moverRow {
+	t.Helper()
+	for _, r := range section.Rows {
+		if r.Symbol == symbol {
+			return r
+		}
+	}
+	t.Fatalf("no row for %s in %+v", symbol, section.Rows)
+	return moverRow{}
+}
+
+func TestMoverCoverageStatesFor20261203(t *testing.T) {
+	data, now := moversFixture()
+	section := buildMovers(data, now)
+	got := map[string]string{
+		"267260": rowOf(t, section, "267260").State,
+		"034020": rowOf(t, section, "034020").State,
+		"012330": rowOf(t, section, "012330").State,
+	}
+	want := map[string]string{"267260": CoverageReceiptDelayed, "034020": CoverageCaptured, "012330": CoverageNotSelected}
+	for symbol, state := range want {
+		if got[symbol] != state {
+			t.Errorf("%s = %s, want %s", symbol, got[symbol], state)
+		}
+	}
+	hd := rowOf(t, section, "267260")
+	if hd.CapturedAt != "09:06:12" || hd.FirstReceipt != "09:21:58" || hd.ReceiptDelay != "15분 46초" {
+		t.Errorf("267260 capture/receipt = %s / %s / %s", hd.CapturedAt, hd.FirstReceipt, hd.ReceiptDelay)
+	}
+	doosan := rowOf(t, section, "034020")
+	if doosan.FirstReceipt != "09:26:27" {
+		t.Errorf("034020 first receipt = %s", doosan.FirstReceipt)
+	}
+	if rowOf(t, section, "012330").ListedSource != "토스 투자자 순위" {
+		t.Error("not_selected row must name the source that listed it")
+	}
+}
+
+func TestMoverNotCollectedWhenCapturedWithoutMinuteRows(t *testing.T) {
+	data, now := moversFixture()
+	delete(data.Bars, "034020")
+	row := rowOf(t, buildMovers(data, now), "034020")
+	if row.State != CoverageNotCollected || row.Last.Reason == "" || row.ChangePrevClose.Text != "" {
+		t.Errorf("row = %+v", row)
+	}
+}
+
+func TestMoverListedSymbolWithMinuteRowsIsNotAGap(t *testing.T) {
+	data, now := moversFixture()
+	data.Bars["012330"] = []MoverBar{{}}
+	for _, r := range buildMovers(data, now).Rows {
+		if r.Symbol == "012330" {
+			t.Fatalf("collected listed symbol shown as mover: %+v", r)
+		}
+	}
+}
+
+func TestMoverTwoReferenceChangesAreSeparateFields(t *testing.T) {
+	data, now := moversFixture()
+	hd := rowOf(t, buildMovers(data, now), "267260")
+	// last close = 500000+700*29+700 = 521000; prev close 493000; open 500000.
+	if hd.ChangePrevClose.Text != "+5.68%" || !strings.Contains(hd.ChangePrevClose.Reason, "2026-12-02 KRX 정규장 종가 493000") {
+		t.Errorf("vs prev close = %+v", hd.ChangePrevClose)
+	}
+	if hd.ChangeOpen.Text != "+4.20%" || !strings.Contains(hd.ChangeOpen.Reason, "시가 500000") {
+		t.Errorf("vs open = %+v", hd.ChangeOpen)
+	}
+	if hd.ChangePrevClose.Text == hd.ChangeOpen.Text {
+		t.Error("two references collapsed into one number")
+	}
+	if hd.Venue != "KRX" || hd.Session != "KRX 정규장" {
+		t.Errorf("venue/session = %s/%s", hd.Venue, hd.Session)
+	}
+	if hd.Move5.Text != "+0.68%" || hd.Move15.Text != "+2.06%" {
+		t.Errorf("5/15 minute = %s / %s", hd.Move5.Text, hd.Move15.Text)
+	}
+}
+
+func TestMoverValueVsUsualOmittedWithReason(t *testing.T) {
+	data, now := moversFixture()
+	section := buildMovers(data, now)
+	hd, doosan := rowOf(t, section, "267260"), rowOf(t, section, "034020")
+	if hd.ValueUsual.Text != "2.0배" {
+		t.Errorf("267260 value vs usual = %+v", hd.ValueUsual)
+	}
+	if doosan.ValueUsual.Text != "" || !strings.Contains(doosan.ValueUsual.Reason, "이전 장 2개") {
+		t.Errorf("034020 must omit the ratio with a reason, got %+v", doosan.ValueUsual)
+	}
+	data.UsualCutoff = kstAt(8, 30, 0)
+	if r := rowOf(t, buildMovers(data, now), "267260").ValueUsual; r.Text != "" || r.Reason == "" {
+		t.Errorf("before the open: %+v", r)
+	}
+}
+
+func TestMoverSectorCoMovement(t *testing.T) {
+	data, now := moversFixture()
+	hd := rowOf(t, buildMovers(data, now), "267260")
+	if hd.Sector.Text != "전력기기" || !strings.Contains(hd.Sector.Reason, "동반 1종목") {
+		t.Errorf("sector = %+v", hd.Sector)
+	}
+	data.Gaps = map[string]string{"섹터": "섹터 자료를 읽을 수 없음"}
+	if r := rowOf(t, buildMovers(data, now), "267260").Sector; r.Text != "" || r.Reason == "" {
+		t.Errorf("sector gap = %+v", r)
+	}
+}
+
+func TestMoverBarMissingForMinuteWindowIsAReasonNotZero(t *testing.T) {
+	data, now := moversFixture()
+	data.Bars["034020"] = data.Bars["034020"][25:]
+	row := rowOf(t, buildMovers(data, now), "034020")
+	if row.Move15.Text != "" || !strings.Contains(row.Move15.Reason, "15분 전 분봉 없음") {
+		t.Errorf("15m = %+v", row.Move15)
+	}
+}
+
+type moverFake struct {
+	data    MoverData
+	capture *MoverCapture
+	err     error
+}
+
+func (f moverFake) ReadMovers(context.Context, time.Time) (MoverData, error) { return f.data, f.err }
+func (f moverFake) ReadCapture(_ context.Context, _, _ string) (*MoverCapture, error) {
+	return f.capture, nil
+}
+
+func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
+	data, now := moversFixture()
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	run := testRun("kr")
+	rank := 1
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "005930", Name: "삼성전자", Rank: &rank, BuyStrength: "377/500"}}
+	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+	h, err := NewWithDataUseReader(f, nil, WithMovers(moverFake{data: data}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/", false, 200)
+	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "전일 종가 대비", "세션 시가 대비")
+	if strings.Index(body, `id="movers"`) > strings.Index(body, `id="board-rows"`) {
+		t.Error("movers must come before the candidate tables")
+	}
+	requireText(t, request(t, h, "GET", "/?market=kr&run="+runID, false, 200), "오늘 움직임")
+	rejectText(t, request(t, h, "GET", "/?market=kr&run="+runID, true, 200), "오늘 움직임")
+	f.run = testRun("us")
+	rejectText(t, request(t, h, "GET", "/?market=us", false, 200), "오늘 움직임")
+}
+
+func TestBoardMoversReadFailureStillRendersBoard(t *testing.T) {
+	run := testRun("kr")
+	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+	h, _ := NewWithDataUseReader(f, nil, WithMovers(moverFake{err: errors.New("boom")}))
+	body := request(t, h, "GET", "/", false, 200)
+	requireText(t, body, "움직임 자료를 불러올 수 없습니다", "후보 컷오프")
+	rejectText(t, body, "boom")
+}
+
+func TestBoardWithoutMoverSourceIsUnchanged(t *testing.T) {
+	run := testRun("kr")
+	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+	rejectText(t, request(t, handlerFor(t, f), "GET", "/", false, 200), "오늘 움직임")
+}
+
+func timelineRun(id string, cutoff time.Time, rows map[string][]at.ScoringRow) at.ScoringRun {
+	return at.ScoringRun{
+		ScoringRunSummary: at.ScoringRunSummary{ID: id, Market: "kr", Session: "regular", CutoffAt: cutoff, StoredAt: cutoff},
+		Boards:            rows,
+		States:            map[string]at.ScoringBoardState{"buy": {State: "ranked"}, "sell": {State: "ranked"}},
+	}
+}
+
+func TestSymbolTimelineSeparatesNewEntryAndAddOn(t *testing.T) {
+	r1, r2 := 3, 5
+	early := timelineRun("aaaaaaaa-1111-4111-8111-111111111111", kstAt(9, 0, 0), map[string][]at.ScoringRow{
+		"buy": {{Symbol: "267260", Rank: &r1, BuyStrength: "300/500"}},
+	})
+	later := timelineRun("bbbbbbbb-1111-4111-8111-111111111111", kstAt(9, 10, 0), map[string][]at.ScoringRow{
+		"buy": {
+			{Symbol: "267260", RowKind: "new_entry", Rank: &r1, BuyStrength: "377/500"},
+			{Symbol: "267260", RowKind: "add_on", Rank: &r2, BuyStrength: "250/500", ExclusionReason: "market_risk"},
+		},
+		"sell": {{Symbol: "267260", ReduceBasis: "100/500", ReduceReason: "insufficient_coverage"}},
+	})
+	capture := &MoverCapture{Symbol: "267260", CapturedAt: kstAt(9, 6, 12)}
+	// Supplied out of order: the builder sorts by cutoff.
+	section := buildTimeline("2026-12-03", "267260", capture, []at.ScoringRun{later, early})
+	if len(section.Entries) != 4 || !section.Entries[0].Capture {
+		t.Fatalf("entries = %+v", section.Entries)
+	}
+	if section.SkippedBeforeCapture != 1 {
+		t.Errorf("skipped = %d", section.SkippedBeforeCapture)
+	}
+	var kinds []string
+	for _, e := range section.Entries[1:] {
+		kinds = append(kinds, e.Board+"/"+e.RowKind+"/"+e.Rank)
+		if e.RunID != "bbbbbbbb" {
+			t.Errorf("entry from run %s", e.RunID)
+		}
+	}
+	want := []string{"매수 후보/신규 진입/3", "매수 후보/추가 매수/5", "매도 검토//—"}
+	if strings.Join(kinds, "|") != strings.Join(want, "|") {
+		t.Errorf("entries = %v, want %v", kinds, want)
+	}
+	if got := strings.Join(section.Entries[2].Reasons, ","); !strings.Contains(got, "순위 제외") {
+		t.Errorf("add_on reasons = %q", got)
+	}
+}
+
+func TestSymbolPageRendersTimelineInTimeOrder(t *testing.T) {
+	r1, r2 := 3, 5
+	run := timelineRun(runID, kstAt(9, 10, 0), map[string][]at.ScoringRow{
+		"buy": {
+			{Symbol: "267260", Name: "HD현대일렉트릭", RowKind: "new_entry", Rank: &r1, BuyStrength: "377/500"},
+			{Symbol: "267260", Name: "HD현대일렉트릭", RowKind: "add_on", Rank: &r2, BuyStrength: "250/500"},
+		},
+	})
+	nowFunc = func() time.Time { return kstAt(9, 30, 0) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+	h, err := NewWithDataUseReader(f, nil, WithMovers(moverFake{capture: &MoverCapture{Symbol: "267260", CapturedAt: kstAt(9, 6, 12)}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=267260", false, 200)
+	requireText(t, body, "발견 → 판단 시간축", "09:06:12</strong> 최초 포착", "신규 진입", "추가 매수")
+	if strings.Count(body, `data-kind="candidate"`) != 2 {
+		t.Errorf("want two separate judgements, body has %d", strings.Count(body, `data-kind="candidate"`))
+	}
+	if strings.Index(body, `data-kind="capture"`) > strings.Index(body, `data-kind="candidate"`) {
+		t.Error("capture must precede candidate rows")
+	}
+	rejectText(t, request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=kr&run="+runID+"&symbol=267260", false, 200), "발견 → 판단")
+}

@@ -1,0 +1,477 @@
+package board
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Coverage states of a mover row (hk 8204). They answer one question: did
+// Factortrail's own stored minute data cover the move when it was first seen?
+const (
+	// CoverageCaptured: a minute bar for the capture minute arrived on time.
+	CoverageCaptured = "captured"
+	// CoverageReceiptDelayed: the bar arrived after at least one missed run.
+	CoverageReceiptDelayed = "receipt_delayed"
+	// CoverageNotCollected: the symbol was seen as a mover but has no minute rows.
+	CoverageNotCollected = "not_collected"
+	// CoverageNotSelected: the symbol appears in a ranking source but was never
+	// a mover and has no minute rows, so it never became a collection target.
+	CoverageNotSelected = "not_selected"
+)
+
+const (
+	// moverRunInterval is the cadence of the AT minute-collection runs. A bar
+	// that arrives more than one interval after its minute ended means at
+	// least one scheduled run did not deliver it (the 2026-12-03 Dagu loss).
+	moverRunInterval = 5 * time.Minute
+	// minUsualSessions is the fewest prior sessions a same-time-of-day median
+	// may be computed from.
+	minUsualSessions = 3
+	// usualSessionLimit is how many of the newest prior sessions feed the median.
+	usualSessionLimit = 10
+	moverRowLimit     = 30
+	// barLookback is how far before the wanted minute a bar may sit and still
+	// stand in for it when computing the 5/15 minute moves.
+	barLookback = 2 * time.Minute
+)
+
+// MoverCapture is the first time a symbol appeared in the stored mover
+// snapshots for the trading date.
+type MoverCapture struct {
+	Symbol, Name string
+	CapturedAt   time.Time
+	// SourceReceivedAt is AT's own first_received_at for the mover row. It is
+	// absent until AT records it (hk 8203) and shown only when present.
+	SourceReceivedAt *time.Time
+}
+
+// ListedSymbol is a symbol that a ranking source listed for the trading date.
+// Source names the ranking that put it on the list.
+type ListedSymbol struct{ Symbol, Name, Source string }
+
+// MoverBar is one stored KR minute bar with its retrieval time.
+type MoverBar struct {
+	At, ReceivedAt time.Time
+	Venue          string
+	Open, Close    float64
+	Value          float64
+}
+
+// PrevClose is the previous KRX regular-session close.
+type PrevClose struct {
+	Close  float64
+	Date   string
+	Source string
+}
+
+// SessionValue is one prior session's cumulative traded value up to the same
+// time of day as today's cutoff.
+type SessionValue struct {
+	Date  string
+	Value float64
+}
+
+// SymbolSector is a symbol's sector. ID is empty when the symbol has none.
+type SymbolSector struct{ ID, Name string }
+
+// MoverData is everything the mover section reads, already grouped by symbol.
+type MoverData struct {
+	// Date is the KST trading date (2006-01-02).
+	Date     string
+	Captures []MoverCapture
+	// HiddenCaptures counts captured symbols the reader left out for size.
+	HiddenCaptures int
+	Listed         []ListedSymbol
+	Names          map[string]string
+	// Bars are today's minute bars per symbol; a listed symbol with any bar is
+	// present (possibly with no more than the existence of a row).
+	Bars      map[string][]MoverBar
+	PrevClose map[string]PrevClose
+	// UsualCutoff is the instant today's cumulative value is measured up to;
+	// Usual holds each symbol's prior sessions cut at the same time of day.
+	UsualCutoff time.Time
+	Usual       map[string][]SessionValue
+	Sectors     map[string]SymbolSector
+	// Gaps maps an input name to why it could not be read.
+	Gaps map[string]string
+}
+
+// MoverSource reads the stored inputs of the movers section with the board's
+// read-only role. It never writes.
+type MoverSource interface {
+	ReadMovers(ctx context.Context, now time.Time) (MoverData, error)
+}
+
+// Option customises the board handler.
+type Option func(*server)
+
+// WithMovers enables the "today's movers" section and the symbol timeline's
+// first-capture entry.
+func WithMovers(source MoverSource) Option {
+	return func(s *server) { s.movers = source }
+}
+
+// metric is a displayable number or the reason there is none. It is never a
+// silent zero.
+type metric struct {
+	Text, Reason string
+}
+
+type moverRow struct {
+	Symbol, Name     string
+	Venue, Session   string
+	State, StateText string
+	ListedSource     string
+	Last             metric
+	ChangePrevClose  metric
+	ChangeOpen       metric
+	Move5, Move15    metric
+	ValueUsual       metric
+	Sector           metric
+	CapturedAt       string
+	FirstReceipt     string
+	ReceiptDelay     string
+	SourceReceivedAt string
+	CurrentLag       string
+	sortChange       *float64 // change vs previous close; nil when unavailable
+	sectorID         string
+}
+
+type moverSection struct {
+	Date    string
+	Rows    []moverRow
+	Hidden  int
+	Reason  string
+	Gap     []string
+	Defined bool
+}
+
+var coverageText = map[string]string{
+	CoverageCaptured:       "수집됨",
+	CoverageReceiptDelayed: "수신 지연",
+	CoverageNotCollected:   "미수집",
+	CoverageNotSelected:    "수집 대상 아님",
+}
+
+func pct(v float64) string { return fmt.Sprintf("%+.2f%%", v*100) }
+
+func hms(t time.Time) string { return t.In(kst).Format("15:04:05") }
+
+func lagText(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	d = d.Round(time.Second)
+	if d < time.Minute {
+		return fmt.Sprintf("%d초", int(d.Seconds()))
+	}
+	return fmt.Sprintf("%d분 %02d초", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+func krMinuteOfDay(t time.Time) time.Duration {
+	k := t.In(kst)
+	return time.Duration(k.Hour())*time.Hour + time.Duration(k.Minute())*time.Minute
+}
+
+const krxOpen = 9 * time.Hour
+
+// buildMovers assembles the section from stored inputs. It is pure: the same
+// data and clock give the same rows.
+func buildMovers(d MoverData, now time.Time) moverSection {
+	section := moverSection{Date: d.Date, Defined: true, Hidden: d.HiddenCaptures}
+	for key, reason := range d.Gaps {
+		section.Gap = append(section.Gap, key+" · "+reason)
+	}
+	sort.Strings(section.Gap)
+
+	captured := map[string]bool{}
+	var rows []moverRow
+	for _, c := range d.Captures {
+		captured[c.Symbol] = true
+		rows = append(rows, buildMoverRow(d, c, now))
+	}
+	seen := map[string]bool{}
+	for _, l := range d.Listed {
+		if captured[l.Symbol] || seen[l.Symbol] || len(d.Bars[l.Symbol]) > 0 {
+			// A listed symbol that already has minute rows is collected; it is
+			// not a gap and not evidence of a move, so it stays off the list.
+			continue
+		}
+		seen[l.Symbol] = true
+		name := l.Name
+		if name == "" {
+			name = d.Names[l.Symbol]
+		}
+		reason := "분봉·가격 자료 없음"
+		rows = append(rows, moverRow{
+			Symbol: l.Symbol, Name: name, State: CoverageNotSelected, StateText: coverageText[CoverageNotSelected],
+			ListedSource: l.Source, Venue: "-", Session: "-",
+			Last: metric{Reason: reason}, ChangePrevClose: metric{Reason: reason}, ChangeOpen: metric{Reason: reason},
+			Move5: metric{Reason: reason}, Move15: metric{Reason: reason}, ValueUsual: metric{Reason: reason},
+			Sector: metric{Reason: "움직임 기록 없음"},
+		})
+	}
+	fillSectorPeers(d, rows)
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if (a.sortChange != nil) != (b.sortChange != nil) {
+			return a.sortChange != nil
+		}
+		if a.sortChange != nil {
+			return math.Abs(*a.sortChange) > math.Abs(*b.sortChange)
+		}
+		if a.State != b.State {
+			return a.State == CoverageNotCollected
+		}
+		return a.Symbol < b.Symbol
+	})
+	if len(rows) > moverRowLimit {
+		section.Hidden += len(rows) - moverRowLimit
+		rows = rows[:moverRowLimit]
+	}
+	section.Rows = rows
+	if len(rows) == 0 {
+		section.Reason = "오늘 저장된 움직임 포착 기록이 없습니다."
+	}
+	return section
+}
+
+func buildMoverRow(d MoverData, c MoverCapture, now time.Time) moverRow {
+	name := c.Name
+	if name == "" {
+		name = d.Names[c.Symbol]
+	}
+	row := moverRow{Symbol: c.Symbol, Name: name, CapturedAt: hms(c.CapturedAt), Venue: "-", Session: "-"}
+	if c.SourceReceivedAt != nil {
+		row.SourceReceivedAt = hms(*c.SourceReceivedAt)
+	}
+	sector := d.Sectors[c.Symbol]
+	row.sectorID = sector.ID
+	bars := d.Bars[c.Symbol]
+	if len(bars) == 0 {
+		const reason = "분봉 없음"
+		row.State, row.StateText = CoverageNotCollected, coverageText[CoverageNotCollected]
+		row.Last, row.ChangePrevClose, row.ChangeOpen = metric{Reason: reason}, metric{Reason: reason}, metric{Reason: reason}
+		row.Move5, row.Move15, row.ValueUsual = metric{Reason: reason}, metric{Reason: reason}, metric{Reason: reason}
+		row.FirstReceipt, row.ReceiptDelay = "없음", "-"
+		row.Sector = sectorBase(sector, d.Gaps)
+		return row
+	}
+
+	// Coverage: the first bar at or after the capture minute, and when it was
+	// first retrieved against when its minute ended.
+	captureMinute := c.CapturedAt.Truncate(time.Minute)
+	var first *MoverBar
+	for i := range bars {
+		b := bars[i]
+		if b.At.Before(captureMinute) {
+			continue
+		}
+		if first == nil || b.At.Before(first.At) || (b.At.Equal(first.At) && b.ReceivedAt.Before(first.ReceivedAt)) {
+			first = &bars[i]
+		}
+	}
+	row.State = CoverageCaptured
+	switch {
+	case first == nil:
+		row.FirstReceipt, row.ReceiptDelay = "없음", "-"
+		if now.Sub(captureMinute.Add(time.Minute)) > moverRunInterval {
+			row.State = CoverageReceiptDelayed
+		}
+	default:
+		row.FirstReceipt = hms(first.ReceivedAt)
+		row.ReceiptDelay = lagText(first.ReceivedAt.Sub(c.CapturedAt))
+		if first.ReceivedAt.Sub(first.At.Add(time.Minute)) > moverRunInterval {
+			row.State = CoverageReceiptDelayed
+		}
+	}
+	row.StateText = coverageText[row.State]
+
+	fillPrices(&row, d, c.Symbol, bars, now)
+	row.Sector = sectorBase(sector, d.Gaps)
+	return row
+}
+
+// fillPrices derives venue, the two reference changes, the 5/15 minute moves,
+// value versus usual and the current lag from one venue's bars.
+func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now time.Time) {
+	var last *MoverBar
+	for i := range bars {
+		if last == nil || bars[i].At.After(last.At) {
+			last = &bars[i]
+		}
+	}
+	row.Venue = last.Venue
+	row.Session = currentSessionAt("kr", last.At)
+	var same []MoverBar
+	for _, b := range bars {
+		if b.Venue == last.Venue {
+			same = append(same, b)
+		}
+	}
+	sort.Slice(same, func(i, j int) bool { return same[i].At.Before(same[j].At) })
+	row.Last = metric{Text: fmt.Sprintf("%.0f", last.Close)}
+
+	if pc, ok := d.PrevClose[symbol]; ok && pc.Close > 0 {
+		v := last.Close/pc.Close - 1
+		row.ChangePrevClose = metric{Text: pct(v), Reason: "기준 " + pc.Date + " KRX 정규장 종가 " + fmt.Sprintf("%.0f", pc.Close)}
+		row.sortChange = &v
+	} else {
+		row.ChangePrevClose = metric{Reason: "전 거래일 KRX 종가 없음"}
+	}
+
+	openBar := same[0]
+	if last.Venue == "KRX" {
+		openBar = MoverBar{}
+		for _, b := range same {
+			if krMinuteOfDay(b.At) >= krxOpen {
+				openBar = b
+				break
+			}
+		}
+	}
+	if openBar.Open > 0 {
+		row.ChangeOpen = metric{Text: pct(last.Close/openBar.Open - 1), Reason: row.Venue + " " + hms(openBar.At)[:5] + " 시가 " + fmt.Sprintf("%.0f", openBar.Open)}
+	} else {
+		row.ChangeOpen = metric{Reason: "세션 시가 분봉 없음"}
+	}
+
+	row.Move5 = windowMove(same, *last, 5*time.Minute)
+	row.Move15 = windowMove(same, *last, 15*time.Minute)
+	row.ValueUsual = valueVsUsual(d, symbol, bars)
+
+	live := false
+	switch currentSessionAt("kr", now) {
+	case "KRX 정규장", "NXT 프리", "NXT 애프터":
+		live = now.Sub(last.At) < 2*time.Hour
+	}
+	if live {
+		row.CurrentLag = lagText(now.Sub(last.At.Add(time.Minute)))
+	} else {
+		row.CurrentLag = "장 마감 후"
+	}
+}
+
+func windowMove(bars []MoverBar, last MoverBar, window time.Duration) metric {
+	target := last.At.Add(-window)
+	var base *MoverBar
+	for i := range bars {
+		if !bars[i].At.After(target) {
+			base = &bars[i]
+		}
+	}
+	if base == nil || target.Sub(base.At) > barLookback || base.Close <= 0 {
+		return metric{Reason: fmt.Sprintf("%d분 전 분봉 없음", int(window.Minutes()))}
+	}
+	return metric{Text: pct(last.Close/base.Close - 1)}
+}
+
+// valueVsUsual compares today's cumulative KRX value with the median of prior
+// sessions' cumulative value at the same time of day.
+func valueVsUsual(d MoverData, symbol string, bars []MoverBar) metric {
+	if d.UsualCutoff.IsZero() || krMinuteOfDay(d.UsualCutoff) <= krxOpen {
+		return metric{Reason: "정규장 시작 전이라 비교 불가"}
+	}
+	var today float64
+	rows := 0
+	for _, b := range bars {
+		if b.Venue != "KRX" || krMinuteOfDay(b.At) < krxOpen || krMinuteOfDay(b.At) >= krMinuteOfDay(d.UsualCutoff) {
+			continue
+		}
+		today += b.Value
+		rows++
+	}
+	if rows == 0 {
+		return metric{Reason: "오늘 KRX 정규장 분봉 없음"}
+	}
+	prior := append([]SessionValue(nil), d.Usual[symbol]...)
+	sort.Slice(prior, func(i, j int) bool { return prior[i].Date > prior[j].Date })
+	if len(prior) > usualSessionLimit {
+		prior = prior[:usualSessionLimit]
+	}
+	if len(prior) < minUsualSessions {
+		return metric{Reason: fmt.Sprintf("비교할 이전 장 %d개 (최소 %d개 필요)", len(prior), minUsualSessions)}
+	}
+	values := make([]float64, 0, len(prior))
+	for _, p := range prior {
+		values = append(values, p.Value)
+	}
+	sort.Float64s(values)
+	median := values[len(values)/2]
+	if len(values)%2 == 0 {
+		median = (values[len(values)/2-1] + values[len(values)/2]) / 2
+	}
+	if median <= 0 {
+		return metric{Reason: "이전 장 같은 시각 거래대금 0"}
+	}
+	return metric{
+		Text:   fmt.Sprintf("%.1f배", today/median),
+		Reason: fmt.Sprintf("이전 %d개 장 같은 시각 중앙값 대비 · 누적 %.0f억 / %.0f억", len(values), today/1e8, median/1e8),
+	}
+}
+
+func sectorBase(s SymbolSector, gaps map[string]string) metric {
+	if reason, ok := gaps["섹터"]; ok {
+		return metric{Reason: reason}
+	}
+	if s.ID == "" {
+		return metric{Reason: "섹터 미분류"}
+	}
+	return metric{Text: s.Name}
+}
+
+// fillSectorPeers adds, per row, how many other mover rows share its sector
+// and their average change against the previous close.
+func fillSectorPeers(d MoverData, rows []moverRow) {
+	type agg struct {
+		n   int
+		sum float64
+	}
+	bySector := map[string][]int{}
+	for i, r := range rows {
+		if r.sectorID != "" && r.sortChange != nil {
+			bySector[r.sectorID] = append(bySector[r.sectorID], i)
+		}
+	}
+	for i := range rows {
+		r := &rows[i]
+		if r.sectorID == "" || r.Sector.Text == "" {
+			continue
+		}
+		var a agg
+		for _, j := range bySector[r.sectorID] {
+			if j == i {
+				continue
+			}
+			a.n++
+			a.sum += *rows[j].sortChange
+		}
+		if a.n == 0 {
+			r.Sector.Reason = "같은 섹터 다른 움직임 종목 없음"
+			continue
+		}
+		r.Sector.Reason = fmt.Sprintf("동반 %d종목 · 평균 %s (전일 종가 대비)", a.n, pct(a.sum/float64(a.n)))
+	}
+}
+
+// moversSection reads and assembles the section for the KR board. It returns
+// nil for other markets or when no source is wired, and a section with a
+// reason when the stored inputs cannot be read.
+func (s server) moversSection(ctx context.Context, market string) *moverSection {
+	if s.movers == nil || market != "kr" {
+		return nil
+	}
+	now := nowFunc()
+	data, err := s.movers.ReadMovers(ctx, now)
+	if err != nil {
+		return &moverSection{Defined: true, Reason: "움직임 자료를 불러올 수 없습니다."}
+	}
+	section := buildMovers(data, now)
+	return &section
+}
+
+func moverStateClass(state string) string { return strings.ReplaceAll(state, "_", "-") }
