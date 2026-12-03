@@ -63,9 +63,9 @@ environment only:
 All three Access settings are required for board. For retro, all are required
 unless --dev is given; a partial set is always refused.
 
-  ` + EnvScoringBaseURL + `     auto_trader candidate-scoring API origin (board only)
+  ` + EnvScoringBaseURL + `     auto_trader API origin for candidate scoring and latest minutes
   ` + EnvScoringReadToken + `   candidate-scoring read token (board only)
-  ` + EnvMinuteRequestToken + `   on-demand minute request token (optional, board only)
+  ` + EnvMinuteRequestToken + `   on-demand minute read/request token (optional)
   ` + EnvStrategyBaseURL + `     auto_trader strategy API origin (board only; enables /strategies)
   ` + EnvStrategyReadToken + `   strategy list read token (required with the base URL)
   ` + EnvStrategyApproval + `   strategy approve/pause token (optional; buttons stay hidden when unset)
@@ -230,10 +230,10 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		}
 	}
 
+	cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
+	cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
 	if cfg.Profile == BoardProfile {
-		cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
-		cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
 		cfg.Strategies = Strategies{
 			BaseURL:       strings.TrimSpace(getenv(EnvStrategyBaseURL)),
 			ReadToken:     strings.TrimSpace(getenv(EnvStrategyReadToken)),

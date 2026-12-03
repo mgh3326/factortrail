@@ -39,14 +39,17 @@ type DataUseReader interface {
 }
 
 type server struct {
-	source   Source
-	dataUse  DataUseReader
-	rsi      MinuteBarSource
-	sessions MinuteSessionSource
-	requests *minuteRequestCoordinator
-	views    *template.Template
-	runs     *runFeed
-	movers   MoverSource
+	source         Source
+	dataUse        DataUseReader
+	latestMinutes  *autotrader.MinuteRequests
+	latestCalendar MinuteSessionSource
+	storedMinutes  autotrader.StoredBarReader
+	rsi            MinuteBarSource
+	sessions       MinuteSessionSource
+	requests       *minuteRequestCoordinator
+	views          *template.Template
+	runs           *runFeed
+	movers         MoverSource
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies StrategySource
 }
@@ -127,7 +130,8 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	views, err := template.New("").Funcs(template.FuncMap{
 		"hasStrategies": func() bool { return s.strategies != nil },
-		"label":         label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
+		"priceTime":     priceTime, "rawPrice": rawPrice,
+		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
 		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
 		"recordedUsage": recordedUsage,
@@ -517,8 +521,18 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				if name == "" {
 					name = row.Name
 				}
-				rsi, _, rsiErr := s.liveRSIData(r.Context(), selected.Market, symbol, nowFunc())
-				request := s.requests.client != nil && s.sessions != nil && rsiErr == ""
+				var prices *priceMinutes
+				var rsi []liveRSIValue
+				var rsiErr string
+				var request bool
+				retro := query.Get("price_mode") == "retro"
+				if s.latestMinutes != nil || s.storedMinutes != nil || retro {
+					prices = s.symbolPrices(r.Context(), selected, run, symbol, retro)
+				}
+				if !retro && (prices == nil || s.rsi != nil) {
+					rsi, _, rsiErr = s.liveRSIData(r.Context(), selected.Market, symbol, nowFunc())
+					request = s.requests.client != nil && s.sessions != nil && rsiErr == ""
+				}
 				poll := liveRSIPoll(rsi) || request
 				s.render(w, r, "symbol", struct {
 					selection
@@ -533,7 +547,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 					Symbol     string
 					Name, Back string
 					Timeline   *timelineSection
-				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary)}, http.StatusOK)
+					Prices     *priceMinutes
+				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary), prices}, http.StatusOK)
 				return
 			}
 		}

@@ -46,3 +46,28 @@ func TestLatestMinuteStates(t *testing.T) {
 		})
 	}
 }
+
+func TestLatestMinutesRejectsCrossVenueAndCrossSession(t *testing.T) {
+	for _, tc := range []struct {
+		key            MinuteRequestKey
+		venue, session string
+	}{
+		{MinuteRequestKey{Market: "kr", Symbol: "066570", Venue: "KRX", Session: "KRX_REGULAR"}, "NTX", "NXT_OVERLAP"},
+		{MinuteRequestKey{Market: "us", Symbol: "AAPL", Venue: "NASD", Session: "US_DAY"}, "NASD", "US_PRE"},
+	} {
+		t.Run(tc.key.Session, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"quote_status":"ok","bars_status":"ok","bars":[{"venue":%q,"session":%q}],"minute_read":{"state":"complete"}}`, tc.venue, tc.session)
+			}))
+			defer server.Close()
+			client, err := NewMinuteRequests(server.URL, "synthetic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := client.Latest(t.Context(), tc.key)
+			if err == nil || len(result.Bars) != 0 {
+				t.Fatalf("cross-partition bar returned: %+v, %v", result, err)
+			}
+		})
+	}
+}

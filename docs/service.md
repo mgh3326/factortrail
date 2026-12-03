@@ -201,7 +201,7 @@ The board needs two environment settings at startup.
 | --- | --- |
 | `FACTORTRAIL_SCORING_BASE_URL` | auto_trader API origin, HTTP or HTTPS. Use HTTPS outside a trusted local network. |
 | `FACTORTRAIL_SCORING_READ_TOKEN` | Server-held candidate-scoring API read token. |
-| `FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN` | Optional server-held token for the on-demand minute request API. |
+| `FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN` | Optional server-held token for the on-demand AT minute API on the board and MCP. |
 
 The provider sends the token only as `X-Candidate-Scoring-Read-Token` to the
 configured origin. The candidate-scoring v1 allowlist adds exactly these
@@ -278,6 +278,32 @@ over a network that requires TLS. The pool opens connections on demand, caps
 them at four, and sets `default_transaction_read_only=on`,
 `statement_timeout=1500` ms and `search_path=pg_catalog` on every session.
 Table queries added here use schema-qualified names.
+
+### Latest symbol prices and cutoff evidence
+
+Configure `FACTORTRAIL_SCORING_BASE_URL` and
+`FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN` on the board and MCP to issue
+`GET /trading/api/research-minutes/latest`. This endpoint uses
+`X-Research-Minutes-Ingest-Token` and takes `market`, `symbol`, `venue`,
+`session`, and `minutes=30`. It returns the quote and closed minute bars with
+per-part statuses, provenance, provider call count, and the remaining range
+and request state when the read is partial. MCP exposes this via
+`latest_symbol`. The board calls it on detail open and explicit refresh.
+With the retro upstream configured, the board uses AT's session calendar for
+venue and session selection. KR falls back to requesting KRX regular when
+the calendar has no active key. US requires a calendar-confirmed listing
+venue and active session. Each series keeps its own venue and session.
+Board lists continue to use stored data.
+
+Use the board's `회차 컷오프 기준 분봉` link or MCP's
+`retro_symbol_minutes` (market, symbol, from, to, RFC3339 cutoff and optional
+cursor) to read from the stored retro `get_bars` endpoint. Only closed bars
+whose receipt is proven at or before the cutoff appear in the cutoff data.
+Later receipts and later revisions appear under `사후 복원`. A bar with no
+provable receipt time is counted as unproven. Retrospective reads do not call
+the latest API or recompute a stored score or signal. Authentication and
+provider failures are explicit. The original `get_bars` MCP tool remains a
+date-range evidence read with the pinned AT contract.
 
 The symbol page uses this PostgreSQL reader for its separate, non-scoring
 `실시간 RSI(5분) · 참고 · 점수 미반영` block. It reads only today's stored

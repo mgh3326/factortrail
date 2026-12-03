@@ -15,6 +15,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
 // DisplayName is the server name MCP clients show.
@@ -33,6 +35,8 @@ type Options struct {
 	// "tools.example.com") when the server runs behind a reverse proxy on
 	// loopback. Empty keeps the SDK's DNS-rebinding protection on.
 	PublicHost string
+	// Latest enables the symbol price tools.
+	Latest *autotrader.MinuteRequests
 	// Retro is the upstream of the retro tools. Nil leaves the tools listed;
 	// each then answers that the upstream is not configured.
 	Retro  Retro
@@ -60,6 +64,12 @@ func NewHandler(o Options) (http.Handler, error) {
 	}
 	if o.PublicHost != "" && !publicHostRE.MatchString(o.PublicHost) {
 		return nil, fmt.Errorf("public host %q must be a bare host name with an optional port", o.PublicHost)
+	}
+	if o.Latest != nil {
+		tools = append(append([]tool(nil), tools...),
+			tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }},
+			tool{"retro_symbol_minutes", registerRetrospectiveMinutes},
+		)
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(*http.Request) *gmcp.Server { return srv }, &gmcp.StreamableHTTPOptions{
