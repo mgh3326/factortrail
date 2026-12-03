@@ -24,6 +24,9 @@ type timelineEntry struct {
 	Capture bool
 	// Capture entries
 	CapturedAt, SourceReceivedAt string
+	// Outcome entries (kr swing results, hk 8231): OutcomeDate is the exit or
+	// touch session, shown instead of a time of day.
+	Outcome, OutcomeDate string
 	// Candidate entries: one entry per stored row, so a new_entry row and an
 	// add_on row of the same run are two separate judgements.
 	RunID, Board, RowKind, Score, Rank string
