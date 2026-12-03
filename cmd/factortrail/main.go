@@ -245,6 +245,13 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
+	if cfg.MinuteRequestToken != "" {
+		client, err := autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
+		if err != nil {
+			return nil, err
+		}
+		opts.Latest = client
+	}
 	mcpHandler, err := mcp.NewHandler(opts)
 	if err != nil {
 		return nil, err
@@ -286,22 +293,28 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	if err != nil {
 		return nil, err
 	}
-	var minuteRequests *autotrader.MinuteRequests
-	var minuteSessions board.MinuteSessionSource
+	var opts []board.Option
+	var latest *autotrader.MinuteRequests
+	var calendar, rsiCalendar board.MinuteSessionSource
+	var stored autotrader.StoredBarReader
 	if cfg.MinuteRequestToken != "" {
-		minuteRequests, err = autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
+		latest, err = autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
 		if err != nil {
 			return nil, err
 		}
-		if cfg.Upstream.BaseURL != "" {
-			calendar, calendarErr := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
-			if calendarErr != nil {
-				return nil, calendarErr
-			}
-			minuteSessions = minuteSessionAdapter{provider: calendar}
-		}
 	}
-	var opts []board.Option
+	if cfg.Upstream.Configured() {
+		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
+		if err != nil {
+			return nil, err
+		}
+		calendar = minuteSessionAdapter{provider: provider, latest: true}
+		rsiCalendar = minuteSessionAdapter{provider: provider}
+		stored = provider
+	}
+	if latest != nil || stored != nil {
+		opts = append(opts, board.WithPriceMinutes(latest, calendar, stored))
+	}
 	if cfg.Strategies.Enabled() {
 		strategies, strategyErr := autotrader.NewStrategies(cfg.Strategies.BaseURL, cfg.Strategies.ReadToken, cfg.Strategies.ApprovalToken)
 		if strategyErr != nil {
@@ -318,7 +331,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, minuteRequests, minuteSessions, boardRSI, append(opts, board.WithMovers(boardRSI))...)
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, latest, rsiCalendar, boardRSI, append(opts, board.WithMovers(boardRSI))...)
 		if err != nil {
 			return nil, err
 		}
@@ -326,10 +339,17 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil
 }
 
-type minuteSessionAdapter struct{ provider *autotrader.Provider }
+type minuteSessionAdapter struct {
+	provider *autotrader.Provider
+	latest   bool
+}
 
 func (a minuteSessionAdapter) CurrentMinuteRequestSessions(ctx context.Context, market, symbol string, now time.Time) ([]board.MinuteSession, error) {
-	sessions, err := a.provider.CurrentMinuteRequestSessions(ctx, market, symbol, now)
+	read := a.provider.CurrentMinuteRequestSessions
+	if a.latest {
+		read = a.provider.CurrentLatestMinuteSessions
+	}
+	sessions, err := read(ctx, market, symbol, now)
 	if err != nil {
 		return nil, err
 	}

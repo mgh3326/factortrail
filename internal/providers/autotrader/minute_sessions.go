@@ -19,6 +19,14 @@ type MinuteRequestSession struct {
 // CurrentMinuteRequestSessions uses the same exchange calendar as collection.
 // It fails closed when AT cannot return a confirmed active session.
 func (p *Provider) CurrentMinuteRequestSessions(ctx context.Context, market, symbol string, now time.Time) ([]MinuteRequestSession, error) {
+	return p.currentMinuteSessions(ctx, market, symbol, now, validMinuteRequestKey)
+}
+
+func (p *Provider) CurrentLatestMinuteSessions(ctx context.Context, market, symbol string, now time.Time) ([]MinuteRequestSession, error) {
+	return p.currentMinuteSessions(ctx, market, symbol, now, validLatestKey)
+}
+
+func (p *Provider) currentMinuteSessions(ctx context.Context, market, symbol string, now time.Time, validKey func(MinuteRequestKey) bool) ([]MinuteRequestSession, error) {
 	if (market != "kr" && market != "us") || !ValidSymbol(symbol) {
 		return nil, &CallError{Code: ErrorCodeValidationError}
 	}
@@ -66,7 +74,7 @@ func (p *Provider) CurrentMinuteRequestSessions(ctx context.Context, market, sym
 			continue
 		}
 		key := MinuteRequestKey{Market: market, Symbol: symbol, Venue: *row.Venue, Session: string(row.Session)}
-		if !validMinuteRequestKey(key) {
+		if !validKey(key) {
 			continue
 		}
 		open = append(open, MinuteRequestSession{Key: key, Start: *row.SessionStart, End: *row.SessionEnd})
