@@ -176,7 +176,8 @@ All three Access settings are required, including with `--dev`.
 | Route (GET or HEAD) | Purpose |
 | --- | --- |
 | `/` | Full market/run board or an htmx candidate fragment |
-| `/symbol` | Selected run, board and symbol evidence |
+| `/symbol` | Selected run, board and symbol evidence, or the latest view when no run is selected |
+| `/symbol/search` | Resolve a symbol code or name against the board's existing candidate and mover lists |
 | `/events?market=…` | Stored-run events over SSE (GET streams; 503 while live updates are disabled) |
 | `/run-notice?market=…` | Latest run ID as an HTML fragment |
 | `/assets/run-notice.js` | Native EventSource client |
@@ -310,6 +311,10 @@ provable receipt time is counted as unproven. Retrospective reads do not call
 the latest API or recompute a stored score or signal. Authentication and
 provider failures are explicit. The original `get_bars` MCP tool remains a
 date-range evidence read with the pinned AT contract.
+
+회차 없이 GET /symbol?market=kr|us&symbol=<code>를 열면 최신 시세와 해당 세션의 최근 분봉을 표시합니다. 보드의 종목 검색은 코드 또는 이름으로 검색하며, 이름이 여러 종목과 일치하면 선택 목록을 표시합니다. 오늘 움직임 표의 종목명과 코드는 이 최신 상세 화면으로 연결됩니다.
+
+최신 제공처 읽기는 상세 화면 첫 진입 요청이나 최신 시세 새로고침을 눌렀을 때만 실행됩니다. 후보 목록과 오늘 움직임 목록은 제공처 최신 읽기를 호출하지 않습니다. 회차가 있는 상세 화면은 저장 점수와 회차 컷오프 자료를 유지하며, 컷오프 뒤에 수신된 분봉에는 사후 복원을 표시하고 저장 점수에는 반영하지 않습니다. 부분 수신 상태에는 요청 상태와 요청 ID를, 기타 응답에는 제공처 상태를 함께 표시합니다.
 
 The symbol page uses this PostgreSQL reader for its separate, non-scoring
 `실시간 RSI(5분) · 참고 · 점수 미반영` block. It reads only today's stored

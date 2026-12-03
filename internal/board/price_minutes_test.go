@@ -41,7 +41,10 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := testRun("kr")
-	run.Boards["buy"] = []at.ScoringRow{{Symbol: "066570"}}
+	for i := 0; i < 25; i++ {
+		run.Boards["buy"] = append(run.Boards["buy"], at.ScoringRow{Symbol: fmt.Sprintf("SYN%02d", i)})
+	}
+	run.Boards["buy"][0].Symbol = "066570"
 	handler, err := New(&fixture{run: run}, WithPriceMinutes(client, nil, nil))
 	if err != nil {
 		t.Fatal(err)
@@ -79,9 +82,45 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 	rejectText(t, authFailure, "데이터 없음 확인")
 }
 
+func TestRunlessLatestSymbolFirstEntryUsesLatestClient(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/trading/api/research-minutes/latest" || r.URL.Query().Get("symbol") != "010120" {
+			t.Errorf("unexpected AT request %s", r.URL)
+		}
+		fmt.Fprint(w, `{"key":{"market":"kr","symbol":"010120","venue":"KRX","session":"KRX_REGULAR"},"read_at":"2026-11-30T05:12:02Z","quote":{"status":"ok","source":"KIS","market_time":"2026-11-30T05:11:00Z","first_received_at":"2026-11-30T05:11:02Z","price":"612000"},"minute_read":{"status":"ok","bars":[{"source":"KIS","market_time":"2026-11-30T05:10:00Z","first_received_at":"2026-11-30T05:10:02Z","close":"611000"}],"state":"complete"},"provider_calls":1}`)
+	}))
+	defer upstream.Close()
+	client, err := at.NewMinuteRequests(upstream.URL, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(&fixture{run: testRun("kr")}, WithPriceMinutes(client, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := request(t, handler, http.MethodGet, "/symbol?market=kr&symbol=010120", false, http.StatusOK)
+	requireText(t, page, "010120", "저장 점수 없음", "hx-trigger=\"load\"", "hx-post=\"/symbol/prices?")
+	if calls.Load() != 0 {
+		t.Fatal("rendering a run-less detail page called latest before its first-entry request")
+	}
+	refresh := httptest.NewRequest(http.MethodPost, "/symbol/prices?market=kr&symbol=010120", nil)
+	refresh.Header.Set("Origin", "http://"+refresh.Host)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, refresh)
+	if w.Code != http.StatusOK {
+		t.Fatalf("first-entry refresh status %d: %s", w.Code, w.Body.String())
+	}
+	requireText(t, w.Body.String(), "612000", "611000", "KRX_REGULAR", "KIS", "14:12:02")
+	if calls.Load() != 1 {
+		t.Fatalf("latest calls = %d, want 1", calls.Load())
+	}
+}
+
 func TestSymbolRetrospectiveCutoffAndReadError(t *testing.T) {
 	run := testRun("kr")
-	run.Boards["buy"] = []at.ScoringRow{{Symbol: "066570"}}
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "066570", BuyStrength: "377/500"}}
 	var fail bool
 	stored := storedBarsFunc(func(_ context.Context, params *at.GetBarsParams) (at.Result, error) {
 		if fail {
@@ -104,7 +143,10 @@ func TestSymbolRetrospectiveCutoffAndReadError(t *testing.T) {
 	}
 	path := "/symbol?market=kr&run=" + run.ID + "&symbol=066570&price_mode=retro"
 	body := request(t, handler, http.MethodGet, path, false, http.StatusOK)
-	requireText(t, body, "164600", "사후 복원 · 점수 미반영</h3><ul>\n<li>164700", "수신 시각 미확인 1개")
+	requireText(t, body, "&#43;75.4점", "164600", "사후 복원 · 점수 미반영</h3><ul>\n<li>164700", "수신 시각 미확인 1개")
+	if got := run.Boards["buy"][0].BuyStrength; got != "377/500" {
+		t.Fatalf("stored score changed after retrospective view: %q", got)
+	}
 	rejectText(t, body, "164800", "164900")
 	fail = true
 	body = request(t, handler, http.MethodGet, path, false, http.StatusOK)

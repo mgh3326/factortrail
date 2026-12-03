@@ -14,6 +14,7 @@ import (
 
 type priceMinutes struct {
 	Retro                                 bool
+	HasRun                                bool
 	LatestURL, RetroURL, ReadURL, NextURL string
 	Pending                               bool
 	Results                               []latestPriceResult
@@ -39,7 +40,7 @@ func WithPriceMinutes(latest *autotrader.MinuteRequests, calendar MinuteSessionS
 func (s server) symbolPrices(ctx context.Context, selected selection, run autotrader.ScoringRun, symbol string, query url.Values) *priceMinutes {
 	latestURL := selected.url("/symbol", symbol)
 	view := &priceMinutes{
-		Retro: query.Get("price_mode") == "retro", LatestURL: latestURL,
+		Retro: query.Get("price_mode") == "retro", HasRun: true, LatestURL: latestURL,
 		RetroURL: latestURL + "&price_mode=retro", ReadURL: selected.url("/symbol/prices", symbol),
 	}
 	if !view.Retro {
@@ -93,8 +94,18 @@ func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
 	selected, ok := parseSelection(query)
 	symbol := query.Get("symbol")
 	if s.latestMinutes == nil || !sameOrigin(r) || err != nil || !ok ||
-		query.Get("market") == "" || selected.RunID == "" || !autotrader.ValidSymbol(symbol) {
+		query.Get("market") == "" || !autotrader.ValidSymbol(symbol) {
 		http.NotFound(w, r)
+		return
+	}
+	if selected.RunID == "" {
+		view := &priceMinutes{}
+		if selected.Market != "kr" && selected.Market != "us" {
+			view.Status = autotrader.LatestUnsupported
+		} else {
+			s.readLatestPrices(r.Context(), view, selected.Market, symbol)
+		}
+		s.render(w, r, "price-minutes", view, http.StatusOK)
 		return
 	}
 	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)

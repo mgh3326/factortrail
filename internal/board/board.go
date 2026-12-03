@@ -148,6 +148,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded, "formatRSI": formatRSI, "formatRSITime": formatRSITime,
 		"liveRSIURL":            liveRSIURL,
 		"liveRSIRequestURL":     liveRSIRequestURL,
+		"symbolURL":             symbolURL,
 		"formatRSILastReceived": formatRSILastReceived,
 		"candidateView":         func(row candidate, board string) candidateView { return candidateView{row, board} },
 		"nextLimit":             func(limit int) int { return limit + pageSize },
@@ -159,6 +160,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
+	mux.HandleFunc("GET /symbol/search", s.searchSymbol)
 	mux.HandleFunc("POST /symbol/prices", s.latestSymbolPrices)
 	mux.HandleFunc("GET /run-notice", s.runNotice)
 	mux.HandleFunc("GET /live-rsi", s.liveRSIFragment)
@@ -259,6 +261,13 @@ type candidate struct {
 type candidateView struct {
 	candidate
 	Board string
+}
+
+type symbolChoice struct{ Symbol, Name, URL string }
+
+type symbolSearchPage struct {
+	Market, Query string
+	Choices       []symbolChoice
 }
 
 type boardPage struct {
@@ -500,8 +509,34 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	selected, ok := parseSelection(query)
 	symbol := query.Get("symbol")
-	if err != nil || !ok || query.Get("market") == "" || selected.RunID == "" || !autotrader.ValidSymbol(symbol) {
+	if err != nil || !ok || query.Get("market") == "" {
 		http.NotFound(w, r)
+		return
+	}
+	if symbol == "" {
+		if query.Get("q") != "" {
+			s.searchSymbol(w, r)
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if !autotrader.ValidSymbol(symbol) {
+		http.NotFound(w, r)
+		return
+	}
+	if selected.RunID == "" {
+		name := query.Get("name")
+		view := &priceMinutes{LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol)}
+		if s.latestMinutes == nil || (selected.Market != "kr" && selected.Market != "us") {
+			view.Status = autotrader.LatestUnsupported
+		} else {
+			view.Pending = true
+		}
+		s.render(w, r, "symbol-latest", struct {
+			Market, Symbol, Name, Back string
+			Prices                     *priceMinutes
+		}{selected.Market, symbol, name, selected.url("/", ""), view}, http.StatusOK)
 		return
 	}
 	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
@@ -560,6 +595,16 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.NotFound(w, r)
+}
+
+func symbolURL(market, symbol, name string) string {
+	u, _ := url.Parse((selection{Market: market, Board: "buy"}).url("/symbol", symbol))
+	q := u.Query()
+	if name != "" {
+		q.Set("name", name)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func (s server) latestStoredTimes(ctx context.Context, market, symbol string) map[string]time.Time {

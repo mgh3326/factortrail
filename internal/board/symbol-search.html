@@ -1,0 +1,19 @@
+{{define "symbol-search"}}
+{{template "start" "종목 검색"}}
+<a class="back" href="/">‹ 후보 점수표</a>
+<h1>종목 검색</h1>
+<form class="board-tools" action="/symbol/search" method="get">
+  <input type="hidden" name="market" value="{{.Market}}">
+  <label for="symbol-q">종목명 또는 코드</label>
+  <input type="search" id="symbol-q" name="q" value="{{.Query}}" maxlength="256" required>
+  <button type="submit">검색</button>
+</form>
+{{if .Choices}}
+<ul class="panel">
+  {{range .Choices}}<li><a href="{{.URL}}"><strong>{{.Name}}</strong> · {{.Symbol}}</a></li>{{end}}
+</ul>
+{{else}}
+<p class="empty" role="status">일치하는 종목이 없습니다.</p>
+{{end}}
+{{template "end"}}
+{{end}}
