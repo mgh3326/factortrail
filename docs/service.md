@@ -211,6 +211,10 @@ upstream GET routes in `internal/providers/autotrader/scoring.go`.
 - `/trading/api/candidate-scoring/runs/{run_id}`
 - `/trading/api/candidate-scoring/runs/{run_id}/symbols/{symbol}`
 
+The kr swing marker reads one more GET route through the same origin and
+token: `/trading/api/kr-swing/signals?date=YYYY-MM-DD` (see
+[KR swing marker](#kr-swing-marker)).
+
 When configured with the request token and the retro API settings, a stale or missing live RSI can submit
 `POST /trading/api/research-minutes/requests` and read its state with GET at the
 same path. The token is sent only as `X-Research-Minutes-Ingest-Token`; the
@@ -329,6 +333,24 @@ When the readers are configured, `/healthz` checks PostgreSQL with
 The Redis key may be absent. The probe has a three-second total deadline and
 returns an empty 200 or 503. Startup and health errors omit connection details.
 The existing board views still use the HTTP scoring source.
+
+### KR swing marker
+
+The kr symbol page shows the auto_trader swing rows for the run's trading day
+(KST) in a read-only block. The block lists each row's group (A: the
+pre-registered rule, B: breakout only, C: rank-matched control), capture time,
+first enterable time, `observing` or `completed` status, and the three rule
+conditions with their stored values. Rows for `display_only` symbols carry a
+표시 검수용 label. The marker never feeds a score, an order, or any aggregate.
+
+D+1, D+5 and the first-touch result appear on the symbol timeline once AT has
+stored them, in that order. An observing signal adds no timeline entry.
+
+The block is shown for kr symbols only and is absent when AT answers that the
+symbol has no row for the day. An AT authentication or permission failure, or
+any other failure to read the day, is shown as unavailable and states that it
+is not a "no signal" answer. The board's own candidate pages do not depend on
+this read.
 
 ### Run-stored events
 
