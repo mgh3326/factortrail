@@ -284,3 +284,20 @@ func TestBoardStartupRefusesInvalidReaderDSNsWithoutLeaking(t *testing.T) {
 		})
 	}
 }
+
+func TestBoardViewPassesStrategiesOption(t *testing.T) {
+	client, err := autotrader.NewStrategies("http://127.0.0.1:1", "read-token", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := newBoardView(boardSourceFixture{}, nil, nil, board.WithStrategies(client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/strategies", nil))
+	// The upstream is closed, so the page answers its own failure, not 404.
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "upstream_unavailable") {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}

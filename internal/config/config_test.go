@@ -311,3 +311,34 @@ func TestBoardDataSettingsAreAllOrNoneAndBoardOnly(t *testing.T) {
 		t.Fatal("retro enabled direct board readers")
 	}
 }
+
+func TestStrategySettingsGoTogetherAndOnlyForBoard(t *testing.T) {
+	board := with(fullAccess, EnvScoringBaseURL, "http://127.0.0.1:1", EnvScoringReadToken, "t")
+	cfg, err := Load([]string{"--profile", "board"}, env(board))
+	if err != nil || cfg.Strategies.Enabled() {
+		t.Fatalf("unset: %+v, %v", cfg.Strategies, err)
+	}
+	cfg, err = Load([]string{"--profile", "board"}, env(with(board, EnvStrategyBaseURL, " http://127.0.0.1:2 ", EnvStrategyReadToken, "r")))
+	if err != nil || !cfg.Strategies.Enabled() || cfg.Strategies.ApprovalToken != "" || cfg.Strategies.BaseURL != "http://127.0.0.1:2" {
+		t.Fatalf("read-only: %+v, %v", cfg.Strategies, err)
+	}
+	cfg, err = Load([]string{"--profile", "board"}, env(with(board, EnvStrategyBaseURL, "http://127.0.0.1:2", EnvStrategyReadToken, "r", EnvStrategyApproval, "a")))
+	if err != nil || cfg.Strategies.ApprovalToken != "a" {
+		t.Fatalf("approval: %+v, %v", cfg.Strategies, err)
+	}
+	for _, partial := range [][]string{
+		{EnvStrategyBaseURL, "http://127.0.0.1:2"},
+		{EnvStrategyReadToken, "secret-read"},
+		{EnvStrategyApproval, "secret-approval"},
+		{EnvStrategyBaseURL, "http://127.0.0.1:2", EnvStrategyApproval, "secret-approval"},
+	} {
+		_, err := Load([]string{"--profile", "board"}, env(with(board, partial...)))
+		if err == nil || strings.Contains(err.Error(), "secret-") || strings.Contains(err.Error(), "127.0.0.1:2") {
+			t.Errorf("%v: err = %v", partial, err)
+		}
+	}
+	cfg, err = Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvStrategyApproval, "a")))
+	if err != nil || cfg.Strategies != (Strategies{}) {
+		t.Fatalf("retro ignores strategy settings: %+v, %v", cfg.Strategies, err)
+	}
+}

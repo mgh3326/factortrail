@@ -1,0 +1,276 @@
+package board
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/auth"
+	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+const strategySHA = "0123456789abcdef0123456789abcdef01234567"
+
+const strategyList = `{"strategies":[
+ {"strategy_id":"live_one","code_sha":"` + strategySHA + `","markets":["binance"],"budget_krw":"60000","stage":"live","version":9,"metrics":{"profit_factor_after_cost":"1.76","trades":215,"net_after_cost":"184.1"},"evidence_refs":["evidence/a"],"history":[{"version":9,"stage":"live","at":"2026-12-03T05:00:00Z","evidence_refs":["decision/x"]}]},
+ {"strategy_id":"cand_one","code_sha":"` + strategySHA + `","markets":["binance","upbit"],"budget_krw":"50000","stage":"live_candidate","version":4,"metrics":{"profit_factor_after_cost":"1.40","trades":232,"net_after_cost":"88.8"},"evidence_refs":["evidence/b"],"history":[]},
+ {"strategy_id":"mock_one","code_sha":"` + strategySHA + `","markets":["kr"],"stage":"mock_running","version":2,"metrics":{},"evidence_refs":[],"history":[]},
+ {"strategy_id":"bt_one","code_sha":"` + strategySHA + `","markets":["kr"],"stage":"backtest_passed","version":1,"metrics":{},"evidence_refs":[],"history":[]}
+]}`
+
+type fakeAT struct {
+	mu       sync.Mutex
+	posts    []fakePost
+	gets     int
+	refuse   string
+	refuseSt int
+}
+
+type fakePost struct {
+	Path, Email, Token, Body string
+}
+
+func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Method == http.MethodGet {
+		f.gets++
+		io.WriteString(w, strategyList)
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	f.posts = append(f.posts, fakePost{r.URL.Path, r.Header.Get("X-Operator-Email"), r.Header.Get("X-Strategy-Approval-Token"), string(body)})
+	if f.refuse != "" {
+		w.WriteHeader(f.refuseSt)
+		io.WriteString(w, `{"code":"`+f.refuse+`"}`)
+		return
+	}
+	id := strings.Split(r.URL.Path, "/")[5]
+	io.WriteString(w, `{"strategy_id":"`+id+`","stage":"live","version":10}`)
+}
+
+func newStrategiesBoard(t *testing.T, approvalToken string) (http.Handler, *fakeAT) {
+	t.Helper()
+	fake := &fakeAT{}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+	client, err := at.NewStrategies(srv.URL, "read-token", approvalToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(&fixture{}, WithStrategies(client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, fake
+}
+
+func asOperator(r *http.Request) *http.Request {
+	return r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com", ExpiresAt: time.Now().Add(time.Hour)}))
+}
+
+func get(h http.Handler, target string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, asOperator(httptest.NewRequest(http.MethodGet, target, nil)))
+	return rec
+}
+
+func post(h http.Handler, target string, form url.Values, mutate ...func(*http.Request)) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://example.com")
+	for _, m := range mutate {
+		m(req)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, asOperator(req))
+	return rec
+}
+
+func confirmForm(id string) url.Values {
+	return url.Values{"strategy": {id}, "code_sha": {strategySHA}, "version": {"4"}, "request_id": {"0123456789abcdef0123456789abcdef"}}
+}
+
+func TestStrategiesPageShowsDetailAndButtonsOnlyOnTheRightStages(t *testing.T) {
+	h, _ := newStrategiesBoard(t, "approval-token")
+	rec := get(h, "/strategies")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{strategySHA, "binance, upbit", "50000 KRW", "1.76", "232", "88.8", "evidence/b", "decision/x", "단계 이력", "/strategies\">전략"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	// Group order: live, live_candidate, mock_running, backtest.
+	last := -1
+	for _, id := range []string{"live_one", "cand_one", "mock_one", "bt_one"} {
+		i := strings.Index(body, `id="strategy-`+id+`"`)
+		if i <= last {
+			t.Errorf("%s out of group order", id)
+		}
+		last = i
+	}
+	article := func(id string) string {
+		start := strings.Index(body, `id="strategy-`+id+`"`)
+		end := strings.Index(body[start:], "</article>")
+		return body[start : start+end]
+	}
+	for id, want := range map[string]struct{ approve, pause bool }{
+		"live_one": {false, true}, "cand_one": {true, false}, "mock_one": {false, false}, "bt_one": {false, false},
+	} {
+		a := article(id)
+		if got := strings.Contains(a, `value="approve"`); got != want.approve {
+			t.Errorf("%s approve button = %v", id, got)
+		}
+		if got := strings.Contains(a, `value="pause"`); got != want.pause {
+			t.Errorf("%s pause button = %v", id, got)
+		}
+	}
+}
+
+func TestStrategiesApprovalHiddenWithoutToken(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "")
+	body := get(h, "/strategies").Body.String()
+	if strings.Contains(body, `value="approve"`) || strings.Contains(body, `value="pause"`) || !strings.Contains(body, "cand_one") {
+		t.Fatal("read-only page must list strategies and hide both buttons")
+	}
+	if rec := get(h, "/strategies/confirm?strategy=cand_one&action=approve"); rec.Code != http.StatusNotFound {
+		t.Errorf("confirm status %d", rec.Code)
+	}
+	for _, action := range []string{"approve", "pause"} {
+		if rec := post(h, "/strategies/"+action, confirmForm("cand_one")); rec.Code != http.StatusNotFound {
+			t.Errorf("%s status %d", action, rec.Code)
+		}
+	}
+	if len(fake.posts) != 0 {
+		t.Fatalf("AT got %d writes", len(fake.posts))
+	}
+}
+
+func TestStrategyConfirmShowsWhatIsDecidedAndMintsRequestIDPerClick(t *testing.T) {
+	h, _ := newStrategiesBoard(t, "approval-token")
+	rec := get(h, "/strategies/confirm?strategy=cand_one&action=approve")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	for _, want := range []string{"cand_one", strategySHA, "binance, upbit", "50000 KRW", "operator@example.com", `action="/strategies/approve"`, `name="version" value="4"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("confirm page lacks %q", want)
+		}
+	}
+	idOf := func(body string) string {
+		_, rest, _ := strings.Cut(body, `name="request_id" value="`)
+		id, _, _ := strings.Cut(rest, `"`)
+		return id
+	}
+	first, second := idOf(body), idOf(get(h, "/strategies/confirm?strategy=cand_one&action=approve").Body.String())
+	if !at.ValidRequestID(first) || first == second {
+		t.Fatalf("request ids %q %q", first, second)
+	}
+	// The wrong stage for the action has no confirm step.
+	if rec := get(h, "/strategies/confirm?strategy=cand_one&action=pause"); rec.Code != http.StatusConflict {
+		t.Errorf("pause of a candidate: status %d", rec.Code)
+	}
+	if rec := get(h, "/strategies/confirm?strategy=mock_one&action=approve"); rec.Code != http.StatusConflict {
+		t.Errorf("approve of a mock strategy: status %d", rec.Code)
+	}
+	if rec := get(h, "/strategies/confirm?strategy=nope&action=approve"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown strategy: status %d", rec.Code)
+	}
+}
+
+func TestStrategyPostUsesAuthContextEmailAndIgnoresClientEmail(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "approval-token")
+	form := confirmForm("cand_one")
+	for _, name := range []string{"email", "operator_email", "X-Operator-Email", "operator"} {
+		form.Set(name, "attacker@example.com")
+	}
+	rec := post(h, "/strategies/approve?email=attacker@example.com", form, func(r *http.Request) {
+		r.Header.Set("X-Operator-Email", "attacker@example.com")
+		r.Header.Set("Cf-Access-Authenticated-User-Email", "attacker@example.com")
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "live") {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.posts) != 1 {
+		t.Fatalf("AT writes: %d", len(fake.posts))
+	}
+	p := fake.posts[0]
+	if p.Email != "operator@example.com" || p.Token != "approval-token" || p.Path != "/trading/api/strategy-approval/strategies/cand_one/approve" {
+		t.Fatalf("AT saw %+v", p)
+	}
+	if strings.Contains(p.Body, "attacker") || !strings.Contains(p.Body, `"request_id":"0123456789abcdef0123456789abcdef"`) || !strings.Contains(p.Body, strategySHA) {
+		t.Fatalf("AT body %s", p.Body)
+	}
+	if rec := post(h, "/strategies/pause", confirmForm("live_one")); rec.Code != http.StatusOK || !strings.HasSuffix(fake.posts[1].Path, "/live_one/pause") {
+		t.Fatalf("pause: %d %+v", rec.Code, fake.posts)
+	}
+}
+
+func TestStrategyPostNeedsIdentitySameOriginAndWellFormedFields(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "approval-token")
+	noIdentity := httptest.NewRequest(http.MethodPost, "/strategies/approve", strings.NewReader(confirmForm("cand_one").Encode()))
+	noIdentity.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	noIdentity.Header.Set("Origin", "http://example.com")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, noIdentity)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("no identity: status %d", rec.Code)
+	}
+	if rec := post(h, "/strategies/approve", confirmForm("cand_one"), func(r *http.Request) { r.Header.Del("Origin") }); rec.Code != http.StatusNotFound {
+		t.Errorf("no origin: status %d", rec.Code)
+	}
+	if rec := post(h, "/strategies/approve", confirmForm("cand_one"), func(r *http.Request) { r.Header.Set("Origin", "http://evil.example") }); rec.Code != http.StatusNotFound {
+		t.Errorf("cross origin: status %d", rec.Code)
+	}
+	for name, mutate := range map[string]func(url.Values){
+		"bad id":      func(f url.Values) { f.Set("strategy", "../x") },
+		"bad request": func(f url.Values) { f.Set("request_id", "short") },
+		"bad version": func(f url.Values) { f.Set("version", "x") },
+	} {
+		form := confirmForm("cand_one")
+		mutate(form)
+		if rec := post(h, "/strategies/approve", form); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d", name, rec.Code)
+		}
+	}
+	if len(fake.posts) != 0 {
+		t.Fatalf("AT got %d writes", len(fake.posts))
+	}
+}
+
+func TestStrategyATRefusalIsShownByItsCode(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "approval-token")
+	fake.refuse, fake.refuseSt = "code_sha_mismatch", http.StatusConflict
+	rec := post(h, "/strategies/approve", confirmForm("cand_one"))
+	body := rec.Body.String()
+	if rec.Code != http.StatusConflict || !strings.Contains(body, "<code>code_sha_mismatch</code>") || !strings.Contains(body, "코드 SHA가 현재 등록된 값과 다릅니다") {
+		t.Fatalf("status %d body %s", rec.Code, body)
+	}
+	fake.refuse, fake.refuseSt = "made_up_code", http.StatusConflict
+	body = post(h, "/strategies/approve", confirmForm("cand_one")).Body.String()
+	if strings.Contains(body, "made_up_code") || !strings.Contains(body, "<code>upstream_unavailable</code>") {
+		t.Fatalf("unknown code must collapse to upstream_unavailable: %s", body)
+	}
+}
+
+func TestStrategiesAbsentWhenNotConfigured(t *testing.T) {
+	h, err := New(&fixture{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(h, "/strategies"); rec.Code != http.StatusNotFound {
+		t.Errorf("/strategies status %d", rec.Code)
+	}
+	if rec := get(h, "/"); strings.Contains(rec.Body.String(), "/strategies") {
+		t.Error("nav link shown without the page")
+	}
+}
