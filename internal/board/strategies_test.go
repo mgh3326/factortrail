@@ -31,6 +31,7 @@ type fakeAT struct {
 	refuse           string
 	refuseSt         int
 	activityStatuses map[string]int
+	emptyActivity    bool
 }
 
 type fakePost struct {
@@ -47,6 +48,10 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if status := f.activityStatuses[id]; status != 0 {
 				w.WriteHeader(status)
 				io.WriteString(w, `{"detail":"unavailable"}`)
+				return
+			}
+			if f.emptyActivity {
+				io.WriteString(w, `{"strategy_id":"`+id+`","stage":"backtest_passed","history":[],"status":"research","signals":[],"fills":[],"why_not_bought":{"level_plan_watch_reasons":[],"executor_refusals":[]},"next_review_date":null,"sources":{"level_plan_executor_refusals":{"available":false,"reason":"not_persisted"}}}`)
 				return
 			}
 			status := "research"
@@ -183,6 +188,22 @@ func TestStrategiesPageShowsATActivityUnavailableStatuses(t *testing.T) {
 				t.Fatalf("unavailable activity was rendered as empty data: %s", article)
 			}
 		})
+	}
+}
+
+func TestStrategiesPageKeepsEmptyActivityMessagesInListItems(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "")
+	fake.emptyActivity = true
+	body := get(h, "/strategies").Body.String()
+	for _, want := range []string{
+		`<ul><li>표시할 신호가 없습니다. 원천 상태를 확인하세요.</li></ul>`,
+		`<ul><li>표시할 체결이 없습니다. 원천 상태를 확인하세요.</li></ul>`,
+		`<ul><li>조회된 레벨 플랜 매수 보류 사유가 없습니다.</li></ul>`,
+		`<ul><li><code>level_plan_executor_refusals</code>: 미제공 · 사유: <code>not_persisted</code></li></ul>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("empty activity page lacks list item %q", want)
+		}
 	}
 }
 

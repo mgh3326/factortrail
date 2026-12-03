@@ -27,21 +27,13 @@
       <h4>다음 검토일</h4>
       <p>{{.Activity.NextReviewDate}}</p>
       <h4>최근 신호</h4>
-      {{if .Activity.Signals}}
-      <ul>{{range .Activity.Signals}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}</ul>
-      {{else}}<p>표시할 신호가 없습니다. 원천 상태를 확인하세요.</p>{{end}}
+      <ul>{{if .Activity.Signals}}{{range .Activity.Signals}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}{{else}}<li>표시할 신호가 없습니다. 원천 상태를 확인하세요.</li>{{end}}</ul>
       <h4>최근 체결</h4>
-      {{if .Activity.Fills}}
-      <ul>{{range .Activity.Fills}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}</ul>
-      {{else}}<p>표시할 체결이 없습니다. 원천 상태를 확인하세요.</p>{{end}}
+      <ul>{{if .Activity.Fills}}{{range .Activity.Fills}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}{{else}}<li>표시할 체결이 없습니다. 원천 상태를 확인하세요.</li>{{end}}</ul>
       <h4>매수하지 않은 이유</h4>
-      {{if .Activity.WatchReasons}}
-      <ul>{{range .Activity.WatchReasons}}<li>{{.Market}} · {{.Symbol}} · {{.Reason}} · {{.Detail}}</li>{{end}}</ul>
-      {{else}}<p>조회된 레벨 플랜 매수 보류 사유가 없습니다.</p>{{end}}
+      <ul>{{if .Activity.WatchReasons}}{{range .Activity.WatchReasons}}<li>{{.Market}} · {{.Symbol}} · {{.Reason}} · {{.Detail}}</li>{{end}}{{else}}<li>조회된 레벨 플랜 매수 보류 사유가 없습니다.</li>{{end}}</ul>
       <h4>활동 원천 상태</h4>
-      {{if .Activity.Sources}}
-      <ul>{{range .Activity.Sources}}<li><code>{{.Name}}</code>: {{.State}}{{if .Reason}} · 사유: <code>{{.Reason}}</code>{{end}}</li>{{end}}</ul>
-      {{else}}<p>원천 상태를 제공하지 않았습니다.</p>{{end}}
+      <ul>{{if .Activity.Sources}}{{range .Activity.Sources}}<li><code>{{.Name}}</code>: {{.State}}{{if .Reason}} · 사유: <code>{{.Reason}}</code>{{end}}</li>{{end}}{{else}}<li>원천 상태를 제공하지 않았습니다.</li>{{end}}</ul>
     </section>
     {{end}}
     {{if .History}}
