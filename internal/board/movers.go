@@ -415,7 +415,7 @@ func valueVsUsual(d MoverData, symbol string, bars []MoverBar) metric {
 }
 
 func sectorBase(s SymbolSector, gaps map[string]string) metric {
-	if reason, ok := gaps["sector"]; ok {
+	if reason, ok := gaps["섹터"]; ok {
 		return metric{Reason: reason}
 	}
 	if s.ID == "" {

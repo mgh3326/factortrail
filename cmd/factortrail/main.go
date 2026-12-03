@@ -307,7 +307,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, minuteRequests, minuteSessions, boardRSI)
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, minuteRequests, minuteSessions, boardRSI, board.WithMovers(boardRSI))
 		if err != nil {
 			return nil, err
 		}
@@ -337,9 +337,9 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 		return board.NewWithRunStream(source, streams)
 	}
 	if streams == nil {
-		return board.NewWithDataUseReader(source, reader)
+		return board.NewWithDataUseReader(source, reader, board.WithMovers(reader))
 	}
-	return board.NewWithLiveRSIAndDataUseReader(source, streams, reader, reader)
+	return board.NewWithLiveRSIAndDataUseReader(source, streams, reader, reader, board.WithMovers(reader))
 }
 
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
