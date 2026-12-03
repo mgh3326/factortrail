@@ -205,7 +205,7 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/", false, 200)
-	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "전일 종가 대비", "세션 시가 대비")
+	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "전일 종가 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`)
 	if strings.Index(body, `id="movers"`) > strings.Index(body, `id="board-rows"`) {
 		t.Error("movers must come before the candidate tables")
 	}

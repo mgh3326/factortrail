@@ -152,19 +152,19 @@
   <a href="{{.LatestURL}}">최신 조회</a>
   {{else}}
   <h2>최신 시세 및 분봉 · 점수 미반영</h2>
-  <button type="button" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML">최신 시세 새로고침</button> · <a href="{{.RetroURL}}">회차 컷오프 기준 분봉</a>
+  <button type="button" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML">최신 시세 새로고침</button>{{if .HasRun}} · <a href="{{.RetroURL}}">회차 컷오프 기준 분봉</a>{{end}}
   {{end}}
   {{with .Status}}<p role="status">{{.Label}}</p>{{end}}
   {{range .Results}}
   <h3>{{.Key.Venue}} · {{.Key.Session}}</h3>
   {{with .Status}}<p role="status">{{.Label}}</p>{{end}}
   {{with .Result}}
-  <p>시세 · {{.QuoteStatus.Label}}</p>
+  <p>시세 · {{.QuoteStatus}} · {{.QuoteStatus.Label}}</p>
   {{with .Quote}}<p>{{rawPrice .Price}} · {{template "latest-price-provenance" .}}</p>{{end}}
-  <p>분봉 · {{.BarsStatus.Label}} · {{len .Bars}}개</p>
+  <p>분봉 · {{.BarsStatus}} · {{.BarsStatus.Label}} · {{len .Bars}}개</p>
   {{if .Bars}}<ul>{{range .Bars}}<li>{{rawPrice .Close}} · {{template "latest-price-provenance" .}}</li>{{end}}</ul>{{end}}
   {{with .MinuteRead}}{{if .State}}
-  <p role="status">{{if eq .State "partial"}}부분 수신{{else}}조회 범위 완료{{end}}{{with .RemainingRange}} · 남은 범위 {{priceTime .From}} ~ {{priceTime .To}}{{end}}{{with .RequestState}} · 요청 상태 {{.}}{{end}}{{with .RequestID}} · 요청 ID {{rawPrice .}}{{end}}</p>
+  <p role="status">{{.State}} · {{if eq .State "partial"}}부분 수신{{else}}조회 범위 완료{{end}}{{with .RemainingRange}} · 남은 범위 {{priceTime .From}} ~ {{priceTime .To}}{{end}}{{with .RequestState}} · 요청 상태 {{.}}{{end}}{{with .RequestID}} · 요청 ID {{rawPrice .}}{{end}}</p>
   {{end}}{{end}}
   <p>조회 {{priceTime .ReadAt}} · 제공처 호출 {{.ProviderCalls}}회</p>
   {{end}}
