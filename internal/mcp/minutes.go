@@ -69,7 +69,7 @@ func registerRetrospectiveMinutes(s *gmcp.Server, reader Retro) {
 		market := autotrader.GetBarsParamsMarket(in.Market)
 		view, err := autotrader.ReadRetrospectiveMinutes(ctx, reader, autotrader.GetBarsParams{
 			Market: &market, Symbol: in.Symbol, Tf: "1m", From: from, To: to, Cursor: in.Cursor,
-		}, cutoff)
+		}, time.Time{}, cutoff)
 		if err != nil {
 			return nil, nil, minuteToolError(err)
 		}

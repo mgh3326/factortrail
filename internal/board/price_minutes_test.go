@@ -24,12 +24,13 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 		if r.URL.Path != "/trading/api/research-minutes/latest" || r.URL.Query().Get("venue") != "KRX" {
 			t.Errorf("unexpected AT request %s", r.URL)
 		}
-		const bar = `{"venue":"KRX","session":"KRX_REGULAR","source":"KIS","market_time":"2026-11-30T05:00:00Z","first_received_at":"2026-11-30T05:01:01Z","read_at":"2026-11-30T05:12:02Z","close":"164600"}`
+		const prefix = `"key":{"market":"kr","symbol":"066570","venue":"KRX","session":"KRX_REGULAR"},"read_at":"2026-11-30T05:12:02Z",`
+		const bar = `{"source":"KIS","market_time":"2026-11-30T05:00:00Z","first_received_at":"2026-11-30T05:01:01Z","close":"164600"}`
 		switch calls.Add(1) {
 		case 1:
-			fmt.Fprintf(w, `{"quote_status":"ok","bars_status":"partial","bars":[%s],"minute_read":{"state":"partial","remaining_range":{"from":"2026-11-30T05:01:00Z","to":"2026-11-30T05:08:00Z"},"request_id":"minute-1","request_state":"queued"},"provider_calls":1}`, bar)
+			fmt.Fprintf(w, `{%s"quote":{"status":"ok"},"minute_read":{"status":"partial","bars":[%s],"state":"partial","remaining_start":"2026-11-30T05:01:00Z","remaining_end":"2026-11-30T05:08:00Z","request_id":"minute-1","request_state":"queued"},"provider_calls":1}`, prefix, bar)
 		case 2:
-			fmt.Fprintf(w, `{"quote_status":"ok","bars_status":"ok","bars":[%s],"minute_read":{"state":"complete"},"provider_calls":0}`, bar)
+			fmt.Fprintf(w, `{%s"quote":{"status":"ok"},"minute_read":{"status":"ok","bars":[%s],"state":"complete"},"provider_calls":0}`, prefix, bar)
 		default:
 			w.WriteHeader(http.StatusUnauthorized)
 		}
@@ -50,12 +51,30 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 		t.Fatal("board list called latest")
 	}
 	path := "/symbol?market=kr&run=" + run.ID + "&symbol=066570"
-	partial := request(t, handler, http.MethodGet, path, false, http.StatusOK)
+	page := request(t, handler, http.MethodGet, path, false, http.StatusOK)
+	requireText(t, page, "hx-trigger=\"load\"", "/symbol/prices?")
+	request(t, handler, http.MethodHead, path, false, http.StatusOK)
+	postPath := "/symbol/prices?market=kr&run=" + run.ID + "&symbol=066570"
+	request(t, handler, http.MethodPost, postPath, false, http.StatusNotFound)
+	if calls.Load() != 0 {
+		t.Fatal("document GET, HEAD or originless POST called latest")
+	}
+	refresh := func() string {
+		r := httptest.NewRequest(http.MethodPost, postPath, nil)
+		r.Header.Set("Origin", "http://"+r.Host)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("refresh status %d: %s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	partial := refresh()
 	requireText(t, partial, "부분 수신", "164600", "남은 범위", "queued", "minute-1", "KRX_REGULAR", "KIS", "14:01:01", "14:12:02")
-	complete := request(t, handler, http.MethodGet, path, false, http.StatusOK)
+	complete := refresh()
 	requireText(t, complete, "조회 범위 완료", "164600")
 	rejectText(t, complete, "남은 범위", "queued")
-	authFailure := request(t, handler, http.MethodGet, path, false, http.StatusOK)
+	authFailure := refresh()
 	requireText(t, authFailure, "인증 실패")
 	rejectText(t, authFailure, "데이터 없음 확인")
 }
@@ -66,7 +85,7 @@ func TestSymbolRetrospectiveCutoffAndReadError(t *testing.T) {
 	var fail bool
 	stored := storedBarsFunc(func(_ context.Context, params *at.GetBarsParams) (at.Result, error) {
 		if fail {
-			return nil, &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}
+			return at.Result{"data": []at.BarRow{}, "unknowns": []map[string]string{{"field": "data", "reason": "upstream_error"}}}, nil
 		}
 		if params.Symbol != "066570" || params.Tf != "1m" || params.From.String() != "2026-11-30" {
 			t.Fatalf("unexpected params %+v", params)
@@ -94,3 +113,36 @@ func TestSymbolRetrospectiveCutoffAndReadError(t *testing.T) {
 }
 
 func ptrString(value string) *string { return &value }
+
+func TestUSCutoffUsesKSTDatesAndContinuesStoredPages(t *testing.T) {
+	run := testRun("us")
+	run.CutoffAt = time.Date(2026, 12, 2, 11, 0, 0, 0, etLoc)
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "AAPL"}}
+	stored := storedBarsFunc(func(_ context.Context, params *at.GetBarsParams) (at.Result, error) {
+		if params.From.String() != "2026-12-02" || params.To.String() != "2026-12-03" {
+			t.Errorf("KST query range = %s to %s", params.From, params.To)
+		}
+		if params.Cursor == nil {
+			beforeSession := time.Date(2026, 12, 1, 19, 59, 0, 0, etLoc)
+			return at.Result{"data": []at.BarRow{
+				{Time: beforeSession, FirstReceivedAt: &run.CutoffAt, ClosePrice: ptrString("111.11")},
+			}, "next_cursor": "more:bars"}, nil
+		}
+		if *params.Cursor != "more:bars" {
+			t.Errorf("cursor=%q", *params.Cursor)
+		}
+		return at.Result{"data": []at.BarRow{
+			{Time: run.CutoffAt.Add(-time.Minute), FirstReceivedAt: &run.CutoffAt, ClosePrice: ptrString("222.22")},
+		}}, nil
+	})
+	handler, err := New(&fixture{run: run}, WithPriceMinutes(nil, nil, stored))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/symbol?market=us&run=" + run.ID + "&symbol=AAPL&price_mode=retro"
+	body := request(t, handler, http.MethodGet, path, false, http.StatusOK)
+	requireText(t, body, "price_cursor=more%3Abars", "다음 분봉")
+	rejectText(t, body, "111.11")
+	body = request(t, handler, http.MethodGet, path+"&price_cursor=more%3Abars", false, http.StatusOK)
+	requireText(t, body, "222.22")
+}

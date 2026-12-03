@@ -22,7 +22,7 @@ type RetrospectiveMinutes struct {
 
 // ReadRetrospectiveMinutes projects stored bars as of a cutoff. A later
 // revision supersedes the returned price; the original cannot be inferred.
-func ReadRetrospectiveMinutes(ctx context.Context, reader StoredBarReader, params GetBarsParams, cutoff time.Time) (RetrospectiveMinutes, error) {
+func ReadRetrospectiveMinutes(ctx context.Context, reader StoredBarReader, params GetBarsParams, start, cutoff time.Time) (RetrospectiveMinutes, error) {
 	if cutoff.IsZero() || params.Tf != "1m" {
 		return RetrospectiveMinutes{}, &CallError{Code: ErrorCodeValidationError}
 	}
@@ -30,21 +30,32 @@ func ReadRetrospectiveMinutes(ctx context.Context, reader StoredBarReader, param
 	if err != nil {
 		return RetrospectiveMinutes{}, err
 	}
-	body, err := json.Marshal(result["data"])
+	body, err := json.Marshal(result)
 	if err != nil {
 		return RetrospectiveMinutes{}, &CallError{Code: ErrorCodeSchemaMismatch}
 	}
-	var rows []BarRow
-	if json.Unmarshal(body, &rows) != nil || rows == nil {
+	var envelope struct {
+		Data     []BarRow `json:"data"`
+		Unknowns []struct {
+			Field  string `json:"field"`
+			Reason string `json:"reason"`
+		} `json:"unknowns"`
+	}
+	if json.Unmarshal(body, &envelope) != nil || envelope.Data == nil {
 		return RetrospectiveMinutes{}, &CallError{Code: ErrorCodeSchemaMismatch}
+	}
+	for _, unknown := range envelope.Unknowns {
+		if unknown.Field == "data" && (unknown.Reason == "upstream_error" || unknown.Reason == "unavailable") {
+			return RetrospectiveMinutes{}, &CallError{Code: ErrorCodeUpstreamUnavailable}
+		}
 	}
 	cursor, _ := result["next_cursor"].(string)
 	view := RetrospectiveMinutes{
 		Cutoff: cutoff, ReadAt: time.Now(), Data: []BarRow{}, Restored: []BarRow{},
 		NextCursor: cursor, RestoredLabel: "사후 복원",
 	}
-	for _, row := range rows {
-		if row.Time.IsZero() || row.Time.Add(time.Minute).After(cutoff) {
+	for _, row := range envelope.Data {
+		if row.Time.Before(start) || row.Time.IsZero() || row.Time.Add(time.Minute).After(cutoff) {
 			continue
 		}
 		if row.RevisedAt != nil && row.RevisedAt.After(cutoff) ||

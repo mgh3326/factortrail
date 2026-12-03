@@ -295,7 +295,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	}
 	var opts []board.Option
 	var latest *autotrader.MinuteRequests
-	var calendar board.MinuteSessionSource
+	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader
 	if cfg.MinuteRequestToken != "" {
 		latest, err = autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
@@ -308,7 +308,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		calendar = minuteSessionAdapter{provider: provider}
+		calendar = minuteSessionAdapter{provider: provider, latest: true}
+		rsiCalendar = minuteSessionAdapter{provider: provider}
 		stored = provider
 	}
 	if latest != nil || stored != nil {
@@ -330,7 +331,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		if err != nil {
 			return nil, err
 		}
-		handler, err = newBoardView(observedScoring{next: source}, streams, boardRSI, opts...)
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, latest, rsiCalendar, boardRSI, append(opts, board.WithMovers(boardRSI))...)
 		if err != nil {
 			return nil, err
 		}
@@ -338,10 +339,17 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil
 }
 
-type minuteSessionAdapter struct{ provider *autotrader.Provider }
+type minuteSessionAdapter struct {
+	provider *autotrader.Provider
+	latest   bool
+}
 
 func (a minuteSessionAdapter) CurrentMinuteRequestSessions(ctx context.Context, market, symbol string, now time.Time) ([]board.MinuteSession, error) {
-	sessions, err := a.provider.CurrentLatestMinuteSessions(ctx, market, symbol, now)
+	read := a.provider.CurrentMinuteRequestSessions
+	if a.latest {
+		read = a.provider.CurrentLatestMinuteSessions
+	}
+	sessions, err := read(ctx, market, symbol, now)
 	if err != nil {
 		return nil, err
 	}

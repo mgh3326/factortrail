@@ -1,6 +1,7 @@
 package autotrader
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,11 +23,15 @@ func TestLatestMinuteStates(t *testing.T) {
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
-				state := "complete"
-				if status == LatestPartial {
-					state = "partial"
+				state := "null"
+				switch status {
+				case LatestOK:
+					state = `"complete"`
+				case LatestPartial:
+					state = `"partial"`
 				}
-				fmt.Fprintf(w, `{"quote_status":%q,"bars_status":%q,"minute_read":{"state":%q},"provider_calls":1}`, status, status, state)
+				encodedKey, _ := json.Marshal(key)
+				fmt.Fprintf(w, `{"key":%s,"read_at":"2026-11-30T05:12:02Z","quote":{"status":%q},"minute_read":{"status":%q,"state":%s},"provider_calls":1}`, encodedKey, status, status, state)
 			}))
 			defer fake.Close()
 			client, err := NewMinuteRequests(fake.URL, "test-token")
@@ -57,7 +62,7 @@ func TestLatestMinutesRejectsCrossVenueAndCrossSession(t *testing.T) {
 	} {
 		t.Run(tc.key.Session, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprintf(w, `{"quote_status":"ok","bars_status":"ok","bars":[{"venue":%q,"session":%q}],"minute_read":{"state":"complete"}}`, tc.venue, tc.session)
+				fmt.Fprintf(w, `{"key":{"market":%q,"symbol":%q,"venue":%q,"session":%q},"read_at":"2026-11-30T05:12:02Z","quote":{"status":"ok"},"minute_read":{"status":"ok","state":"complete","bars":[{"close":"1"}]}}`, tc.key.Market, tc.key.Symbol, tc.venue, tc.session)
 			}))
 			defer server.Close()
 			client, err := NewMinuteRequests(server.URL, "synthetic")
@@ -69,5 +74,20 @@ func TestLatestMinutesRejectsCrossVenueAndCrossSession(t *testing.T) {
 				t.Fatalf("cross-partition bar returned: %+v, %v", result, err)
 			}
 		})
+	}
+}
+
+func TestLatestMinutesForbiddenIsAuthenticationFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	client, err := NewMinuteRequests(server.URL, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Latest(t.Context(), MinuteRequestKey{Market: "kr", Symbol: "066570", Venue: "KRX", Session: "KRX_REGULAR"})
+	if LatestErrorStatus(err) != LatestAuthFailure {
+		t.Fatalf("403 rendered as %s: %v", LatestErrorStatus(err), err)
 	}
 }

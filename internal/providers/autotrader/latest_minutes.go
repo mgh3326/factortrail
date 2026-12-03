@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -77,19 +78,23 @@ type LatestPricePoint struct {
 	High            json.RawMessage `json:"high,omitempty"`
 	Low             json.RawMessage `json:"low,omitempty"`
 	Volume          json.RawMessage `json:"volume,omitempty"`
+	Value           json.RawMessage `json:"value,omitempty"`
+}
+
+type LatestMinuteRange struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
 }
 
 type LatestMinuteRead struct {
-	State          string `json:"state"`
-	RemainingRange *struct {
-		From time.Time `json:"from"`
-		To   time.Time `json:"to"`
-	} `json:"remaining_range"`
-	RequestID    json.RawMessage `json:"request_id"`
-	RequestState string          `json:"request_state"`
+	State          string             `json:"state"`
+	RemainingRange *LatestMinuteRange `json:"remaining_range"`
+	RequestID      json.RawMessage    `json:"request_id"`
+	RequestState   string             `json:"request_state"`
 }
 
 type LatestMinutesResult struct {
+	ReadAt        time.Time          `json:"read_at"`
 	Key           MinuteRequestKey   `json:"key"`
 	Quote         *LatestPricePoint  `json:"quote"`
 	Bars          []LatestPricePoint `json:"bars"`
@@ -106,9 +111,37 @@ func validLatestKey(key MinuteRequestKey) bool {
 	return validMinuteRequestKey(key)
 }
 
+type latestWireResponse struct {
+	Key    MinuteRequestKey `json:"key"`
+	ReadAt time.Time        `json:"read_at"`
+	Quote  struct {
+		LatestPricePoint
+		Status LatestStatus `json:"status"`
+	} `json:"quote"`
+	MinuteRead struct {
+		Status         LatestStatus       `json:"status"`
+		State          string             `json:"state"`
+		Bars           []LatestPricePoint `json:"bars"`
+		RemainingStart *time.Time         `json:"remaining_start"`
+		RemainingEnd   *time.Time         `json:"remaining_end"`
+		RequestID      json.RawMessage    `json:"request_id"`
+		RequestState   string             `json:"request_state"`
+	} `json:"minute_read"`
+	ProviderCalls int `json:"provider_calls"`
+}
+
 // Latest reads one venue/session through AT's machine-token minute API.
 func (m *MinuteRequests) Latest(ctx context.Context, key MinuteRequestKey) (LatestMinutesResult, error) {
 	var result LatestMinutesResult
+	key.Symbol = strings.ToUpper(strings.TrimSpace(key.Symbol))
+	if key.Market == "kr" {
+		if key.Venue == "NXT" {
+			key.Venue = "NTX"
+		}
+		if len(key.Symbol) > 0 && len(key.Symbol) < 6 && strings.Trim(key.Symbol, "0123456789") == "" {
+			key.Symbol = strings.Repeat("0", 6-len(key.Symbol)) + key.Symbol
+		}
+	}
 	if !validLatestKey(key) {
 		return result, &CallError{Code: ErrorCodeValidationError}
 	}
@@ -126,28 +159,48 @@ func (m *MinuteRequests) Latest(ctx context.Context, key MinuteRequestKey) (Late
 		return result, &CallError{Code: ErrorCodeUpstreamUnavailable}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		return result, &CallError{Code: ErrorCodeAuthInvalid, Status: resp.StatusCode}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return result, statusError(resp.StatusCode, nil)
 	}
 	const limit = 256 * 1024
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(body) > limit || json.Unmarshal(body, &result) != nil ||
-		!result.QuoteStatus.valid() || !result.BarsStatus.valid() || len(result.Bars) > LatestMinuteCount ||
-		(result.MinuteRead.State != "complete" && result.MinuteRead.State != "partial") ||
-		(result.Key != (MinuteRequestKey{}) && result.Key != key) {
-		return LatestMinutesResult{}, &CallError{Code: ErrorCodeSchemaMismatch}
+	var wire latestWireResponse
+	if err != nil || len(body) > limit || json.Unmarshal(body, &wire) != nil ||
+		wire.Key != key || wire.ReadAt.IsZero() ||
+		!wire.Quote.Status.valid() || !wire.MinuteRead.Status.valid() ||
+		len(wire.MinuteRead.Bars) > LatestMinuteCount {
+		return result, &CallError{Code: ErrorCodeSchemaMismatch}
 	}
-	matches := func(point LatestPricePoint) bool {
-		return point.Venue == key.Venue && point.Session == key.Session
-	}
-	if result.Quote != nil && !matches(*result.Quote) {
-		return LatestMinutesResult{}, &CallError{Code: ErrorCodeSchemaMismatch}
-	}
-	for _, bar := range result.Bars {
-		if !matches(bar) {
-			return LatestMinutesResult{}, &CallError{Code: ErrorCodeSchemaMismatch}
+	minutes := wire.MinuteRead
+	switch minutes.State {
+	case "complete", "partial":
+	case "":
+		if minutes.Status == LatestOK || minutes.Status == LatestPartial {
+			return result, &CallError{Code: ErrorCodeSchemaMismatch}
 		}
+	default:
+		return result, &CallError{Code: ErrorCodeSchemaMismatch}
 	}
-	result.Key = key
+	project := func(point *LatestPricePoint) {
+		point.Venue, point.Session, point.ReadAt = key.Venue, key.Session, wire.ReadAt
+	}
+	for i := range minutes.Bars {
+		project(&minutes.Bars[i])
+	}
+	result = LatestMinutesResult{
+		Key: key, ReadAt: wire.ReadAt, QuoteStatus: wire.Quote.Status, BarsStatus: minutes.Status,
+		Bars: minutes.Bars, ProviderCalls: wire.ProviderCalls,
+		MinuteRead: LatestMinuteRead{State: minutes.State, RequestID: minutes.RequestID, RequestState: minutes.RequestState},
+	}
+	if len(wire.Quote.Price) > 0 && string(wire.Quote.Price) != "null" {
+		project(&wire.Quote.LatestPricePoint)
+		result.Quote = &wire.Quote.LatestPricePoint
+	}
+	if minutes.RemainingStart != nil && minutes.RemainingEnd != nil {
+		result.MinuteRead.RemainingRange = &LatestMinuteRange{From: *minutes.RemainingStart, To: *minutes.RemainingEnd}
+	}
 	return result, nil
 }

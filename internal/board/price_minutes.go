@@ -3,6 +3,8 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/url"
 	"time"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -11,11 +13,12 @@ import (
 )
 
 type priceMinutes struct {
-	Retro               bool
-	LatestURL, RetroURL string
-	Results             []latestPriceResult
-	Stored              *autotrader.RetrospectiveMinutes
-	Status              autotrader.LatestStatus
+	Retro                                 bool
+	LatestURL, RetroURL, ReadURL, NextURL string
+	Pending                               bool
+	Results                               []latestPriceResult
+	Stored                                *autotrader.RetrospectiveMinutes
+	Status                                autotrader.LatestStatus
 }
 
 type latestPriceResult struct {
@@ -33,52 +36,98 @@ func WithPriceMinutes(latest *autotrader.MinuteRequests, calendar MinuteSessionS
 	}
 }
 
-func (s server) symbolPrices(ctx context.Context, selected selection, run autotrader.ScoringRun, symbol string, retro bool) *priceMinutes {
+func (s server) symbolPrices(ctx context.Context, selected selection, run autotrader.ScoringRun, symbol string, query url.Values) *priceMinutes {
 	latestURL := selected.url("/symbol", symbol)
-	view := &priceMinutes{Retro: retro, LatestURL: latestURL, RetroURL: latestURL + "&price_mode=retro"}
+	view := &priceMinutes{
+		Retro: query.Get("price_mode") == "retro", LatestURL: latestURL,
+		RetroURL: latestURL + "&price_mode=retro", ReadURL: selected.url("/symbol/prices", symbol),
+	}
+	if !view.Retro {
+		view.Pending = s.latestMinutes != nil && (selected.Market == "kr" || selected.Market == "us")
+		if !view.Pending {
+			view.Status = autotrader.LatestUnsupported
+		}
+		return view
+	}
 	if selected.Market != "kr" && selected.Market != "us" {
 		view.Status = autotrader.LatestUnsupported
 		return view
 	}
-	if retro {
-		if s.storedMinutes == nil {
-			view.Status = autotrader.LatestProviderError
-			return view
+	if s.storedMinutes == nil {
+		view.Status = autotrader.LatestProviderError
+		return view
+	}
+	market := autotrader.GetBarsParamsMarket(selected.Market)
+	cutoff := run.CutoffAt
+	day := cutoff.In(kst)
+	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, kst)
+	if selected.Market == "us" {
+		local := cutoff.In(etLoc)
+		start = time.Date(local.Year(), local.Month(), local.Day(), 20, 0, 0, 0, etLoc)
+		if local.Before(start) {
+			start = start.AddDate(0, 0, -1)
 		}
-		market := autotrader.GetBarsParamsMarket(selected.Market)
-		day := run.CutoffAt.In(kst)
-		if selected.Market == "us" {
-			day = run.CutoffAt.In(etLoc)
-			if day.Hour() >= 20 {
-				day = day.AddDate(0, 0, 1)
+	}
+	limit := 500
+	params := autotrader.GetBarsParams{
+		Market: &market, Symbol: symbol, Tf: "1m", Limit: &limit,
+		From: openapi_types.Date{Time: start.In(kst)}, To: openapi_types.Date{Time: day},
+	}
+	if cursor := query.Get("price_cursor"); cursor != "" {
+		params.Cursor = &cursor
+	}
+	stored, err := autotrader.ReadRetrospectiveMinutes(ctx, s.storedMinutes, params, start, cutoff)
+	if err != nil {
+		view.Status = autotrader.LatestErrorStatus(err)
+	} else {
+		view.Stored = &stored
+		if stored.NextCursor != "" {
+			view.NextURL = view.RetroURL + "&price_cursor=" + url.QueryEscape(stored.NextCursor)
+		}
+	}
+	return view
+}
+
+func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	selected, ok := parseSelection(query)
+	symbol := query.Get("symbol")
+	if s.latestMinutes == nil || !sameOrigin(r) || err != nil || !ok ||
+		query.Get("market") == "" || selected.RunID == "" || !autotrader.ValidSymbol(symbol) {
+		http.NotFound(w, r)
+		return
+	}
+	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
+	if err != nil || !applies(run, selected.Board) {
+		http.NotFound(w, r)
+		return
+	}
+	for _, row := range run.Boards[selected.Board] {
+		if row.Symbol == symbol {
+			view := s.symbolPrices(r.Context(), selected, run, symbol, url.Values{})
+			view.Pending = false
+			if view.Status == "" {
+				s.readLatestPrices(r.Context(), view, selected.Market, symbol)
 			}
+			s.render(w, r, "price-minutes", view, http.StatusOK)
+			return
 		}
-		date := openapi_types.Date{Time: day}
-		limit := 500
-		stored, err := autotrader.ReadRetrospectiveMinutes(ctx, s.storedMinutes, autotrader.GetBarsParams{
-			Market: &market, Symbol: symbol, Tf: "1m", From: date, To: date, Limit: &limit,
-		}, run.CutoffAt)
-		if err != nil {
-			view.Status = autotrader.LatestErrorStatus(err)
-		} else {
-			view.Stored = &stored
-		}
-		return view
 	}
-	if s.latestMinutes == nil {
-		view.Status = autotrader.LatestUnsupported
-		return view
-	}
+	http.NotFound(w, r)
+}
+
+func (s server) readLatestPrices(ctx context.Context, view *priceMinutes, market, symbol string) {
+
 	var sessions []MinuteSession
 	if s.latestCalendar != nil {
 		var err error
-		sessions, err = s.latestCalendar.CurrentMinuteRequestSessions(ctx, selected.Market, symbol, nowFunc())
+		sessions, err = s.latestCalendar.CurrentMinuteRequestSessions(ctx, market, symbol, nowFunc())
 		if err != nil {
 			view.Status = autotrader.LatestErrorStatus(err)
-			return view
+			return
 		}
 	}
-	if len(sessions) == 0 && selected.Market == "kr" {
+	if len(sessions) == 0 && market == "kr" {
 		sessions = []MinuteSession{{Venue: "KRX", Session: "KRX_REGULAR"}}
 	}
 	if len(sessions) == 0 {
@@ -89,7 +138,7 @@ func (s server) symbolPrices(ctx context.Context, selected selection, run autotr
 	}
 	seen := make(map[autotrader.MinuteRequestKey]bool)
 	for _, session := range sessions {
-		key := autotrader.MinuteRequestKey{Market: selected.Market, Symbol: symbol, Venue: session.Venue, Session: session.Session}
+		key := autotrader.MinuteRequestKey{Market: market, Symbol: symbol, Venue: session.Venue, Session: session.Session}
 		if seen[key] {
 			continue
 		}
@@ -103,7 +152,6 @@ func (s server) symbolPrices(ctx context.Context, selected selection, run autotr
 		}
 		view.Results = append(view.Results, item)
 	}
-	return view
 }
 
 func priceTime(t time.Time) string {

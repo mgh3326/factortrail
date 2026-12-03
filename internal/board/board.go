@@ -157,6 +157,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.board)
 	mux.HandleFunc("GET /symbol", s.symbol)
+	mux.HandleFunc("POST /symbol/prices", s.latestSymbolPrices)
 	mux.HandleFunc("GET /run-notice", s.runNotice)
 	mux.HandleFunc("GET /live-rsi", s.liveRSIFragment)
 	mux.HandleFunc("POST /live-rsi/request", s.requestLiveRSI)
@@ -527,7 +528,7 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				var request bool
 				retro := query.Get("price_mode") == "retro"
 				if s.latestMinutes != nil || s.storedMinutes != nil || retro {
-					prices = s.symbolPrices(r.Context(), selected, run, symbol, retro)
+					prices = s.symbolPrices(r.Context(), selected, run, symbol, query)
 				}
 				if !retro && (prices == nil || s.rsi != nil) {
 					rsi, _, rsiErr = s.liveRSIData(r.Context(), selected.Market, symbol, nowFunc())

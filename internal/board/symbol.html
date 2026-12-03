@@ -129,13 +129,13 @@
 {{end}}
 
 {{define "price-minutes"}}
-<section class="panel" aria-label="종목 가격 및 분봉">
+<section id="symbol-prices" class="panel" aria-label="종목 가격 및 분봉"{{if .Pending}} hx-post="{{.ReadURL}}" hx-trigger="load" hx-swap="outerHTML"{{end}}>
   {{if .Retro}}
   <h2>회차 컷오프 기준 분봉</h2>
   <a href="{{.LatestURL}}">최신 조회</a>
   {{else}}
   <h2>최신 시세 및 분봉 · 점수 미반영</h2>
-  <a href="{{.LatestURL}}">최신 시세 새로고침</a> · <a href="{{.RetroURL}}">회차 컷오프 기준 분봉</a>
+  <button type="button" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML">최신 시세 새로고침</button> · <a href="{{.RetroURL}}">회차 컷오프 기준 분봉</a>
   {{end}}
   {{with .Status}}<p role="status">{{.Label}}</p>{{end}}
   {{range .Results}}
@@ -146,18 +146,19 @@
   {{with .Quote}}<p>{{rawPrice .Price}} · {{template "latest-price-provenance" .}}</p>{{end}}
   <p>분봉 · {{.BarsStatus.Label}} · {{len .Bars}}개</p>
   {{if .Bars}}<ul>{{range .Bars}}<li>{{rawPrice .Close}} · {{template "latest-price-provenance" .}}</li>{{end}}</ul>{{end}}
-  {{with .MinuteRead}}
+  {{with .MinuteRead}}{{if .State}}
   <p role="status">{{if eq .State "partial"}}부분 수신{{else}}조회 범위 완료{{end}}{{with .RemainingRange}} · 남은 범위 {{priceTime .From}} ~ {{priceTime .To}}{{end}}{{with .RequestState}} · 요청 상태 {{.}}{{end}}{{with .RequestID}} · 요청 ID {{rawPrice .}}{{end}}</p>
+  {{end}}{{end}}
+  <p>조회 {{priceTime .ReadAt}} · 제공처 호출 {{.ProviderCalls}}회</p>
   {{end}}
-  <p>제공처 호출 {{.ProviderCalls}}회</p>
   {{end}}
-  {{end}}
+  {{with .NextURL}}<p><a href="{{.}}">다음 분봉</a></p>{{end}}
   {{with .Stored}}
   <p>컷오프 {{priceTime .Cutoff}} · 읽은 시각 {{priceTime .ReadAt}}</p>
-  {{if .Data}}<ul>{{range .Data}}{{template "stored-price-bar" .}}{{end}}</ul>{{else}}<p>컷오프 전 수신이 확인된 분봉 없음</p>{{end}}
+  {{if .Data}}<ul>{{range .Data}}{{template "stored-price-bar" .}}{{end}}</ul>{{else}}<p>이 페이지에 컷오프 전 수신이 확인된 분봉 없음</p>{{end}}
   {{if .Restored}}<h3>사후 복원 · 점수 미반영</h3><ul>{{range .Restored}}{{template "stored-price-bar" .}}{{end}}</ul>{{end}}
   {{if .Unproven}}<p>수신 시각 미확인 {{.Unproven}}개</p>{{end}}
-  {{if .NextCursor}}<p>조회 범위에 추가 분봉이 있습니다.</p>{{end}}
+
   {{end}}
 </section>
 {{end}}

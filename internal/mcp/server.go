@@ -65,11 +65,14 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.PublicHost != "" && !publicHostRE.MatchString(o.PublicHost) {
 		return nil, fmt.Errorf("public host %q must be a bare host name with an optional port", o.PublicHost)
 	}
-	if o.Latest != nil {
-		tools = append(append([]tool(nil), tools...),
-			tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }},
-			tool{"retro_symbol_minutes", registerRetrospectiveMinutes},
-		)
+	if o.Latest != nil || o.Retro != nil {
+		tools = append([]tool(nil), tools...)
+		if o.Latest != nil {
+			tools = append(tools, tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }})
+		}
+		if o.Retro != nil {
+			tools = append(tools, tool{"retro_symbol_minutes", registerRetrospectiveMinutes})
+		}
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(*http.Request) *gmcp.Server { return srv }, &gmcp.StreamableHTTPOptions{

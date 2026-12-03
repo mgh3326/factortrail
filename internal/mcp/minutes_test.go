@@ -19,11 +19,12 @@ func TestLatestSymbolToolReturnsPartialThenCompleteAndAuthFailure(t *testing.T) 
 		if r.URL.Path != "/trading/api/research-minutes/latest" || r.URL.Query().Get("session") != "NXT_PRE" {
 			t.Errorf("unexpected request %s", r.URL)
 		}
+		const prefix = `"key":{"market":"kr","symbol":"066570","venue":"NTX","session":"NXT_PRE"},"read_at":"2026-11-30T05:12:02Z",`
 		switch calls.Add(1) {
 		case 1:
-			fmt.Fprint(w, `{"quote_status":"ok","bars_status":"partial","quote":{"venue":"NTX","session":"NXT_PRE","price":"164600"},"minute_read":{"state":"partial","request_id":"later","request_state":"queued"},"provider_calls":1}`)
+			fmt.Fprint(w, `{`+prefix+`"quote":{"status":"ok","price":"164600"},"minute_read":{"status":"partial","state":"partial","request_id":"later","request_state":"queued"},"provider_calls":1}`)
 		case 2:
-			fmt.Fprint(w, `{"quote_status":"ok","bars_status":"ok","minute_read":{"state":"complete"},"provider_calls":0}`)
+			fmt.Fprint(w, `{`+prefix+`"quote":{"status":"ok"},"minute_read":{"status":"ok","state":"complete"},"provider_calls":0}`)
 		default:
 			w.WriteHeader(http.StatusUnauthorized)
 		}
@@ -58,9 +59,15 @@ func TestLatestSymbolToolReturnsPartialThenCompleteAndAuthFailure(t *testing.T) 
 
 type minuteRetroFixture struct {
 	Retro
+	unavailable bool
 }
 
-func (minuteRetroFixture) GetBars(_ context.Context, _ *autotrader.GetBarsParams) (autotrader.Result, error) {
+func (fixture minuteRetroFixture) GetBars(_ context.Context, _ *autotrader.GetBarsParams) (autotrader.Result, error) {
+	if fixture.unavailable {
+		return autotrader.Result{"data": []autotrader.BarRow{}, "unknowns": []map[string]string{
+			{"field": "data", "reason": "unavailable"},
+		}}, nil
+	}
 	return autotrader.Result{"data": []map[string]string{
 		{"time": "2026-11-30T05:00:00Z", "first_received_at": "2026-11-30T05:01:00Z", "close_price": "164600"},
 		{"time": "2026-11-30T05:01:00Z", "first_received_at": "2026-11-30T05:11:00Z", "close_price": "164700"},
@@ -69,16 +76,7 @@ func (minuteRetroFixture) GetBars(_ context.Context, _ *autotrader.GetBarsParams
 }
 
 func TestRetrospectiveSymbolToolKeepsLateBarsOutOfCutoffData(t *testing.T) {
-	latestServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("retrospective tool called latest")
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer latestServer.Close()
-	latest, err := autotrader.NewMinuteRequests(latestServer.URL, "synthetic")
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, err := NewHandler(Options{Profile: "retro", Latest: latest, Retro: minuteRetroFixture{}})
+	handler, err := NewHandler(Options{Profile: "retro", Retro: minuteRetroFixture{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,5 +94,21 @@ func TestRetrospectiveSymbolToolKeepsLateBarsOutOfCutoffData(t *testing.T) {
 		len(view.Restored) != 1 || view.Restored[0].ClosePrice == nil || *view.Restored[0].ClosePrice != "164700" ||
 		view.RestoredLabel != "사후 복원" {
 		t.Fatalf("unexpected cutoff evidence: %+v", view)
+	}
+}
+
+func TestRetrospectiveSymbolToolReportsDataLevelFailure(t *testing.T) {
+	handler, err := NewHandler(Options{Profile: "retro", Retro: minuteRetroFixture{unavailable: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+	mcp := &retroServer{mcp: srv}
+	result := mcp.call(t, "retro_symbol_minutes", args(map[string]string{
+		"market": "kr", "symbol": "066570", "from": "2026-11-30", "to": "2026-11-30", "cutoff": "2026-11-30T05:10:00Z",
+	}))
+	if !result.IsError || !strings.Contains(result.text(), "provider_error") {
+		t.Fatalf("envelope failure result: %+v", result)
 	}
 }

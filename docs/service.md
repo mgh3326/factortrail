@@ -288,7 +288,7 @@ Configure `FACTORTRAIL_SCORING_BASE_URL` and
 `session`, and `minutes=30`. It returns the quote and closed minute bars with
 per-part statuses, provenance, provider call count, and the remaining range
 and request state when the read is partial. MCP exposes this via
-`latest_symbol`. The board calls it on detail open and explicit refresh.
+`latest_symbol`. The board calls it from a same-origin POST on detail open and explicit refresh.
 With the retro upstream configured, the board uses AT's session calendar for
 venue and session selection. KR falls back to requesting KRX regular when
 the calendar has no active key. US requires a calendar-confirmed listing
@@ -297,7 +297,9 @@ Board lists continue to use stored data.
 
 Use the board's `회차 컷오프 기준 분봉` link or MCP's
 `retro_symbol_minutes` (market, symbol, from, to, RFC3339 cutoff and optional
-cursor) to read from the stored retro `get_bars` endpoint. Only closed bars
+cursor) to read from the stored retro `get_bars` endpoint. MCP enables the
+cutoff tool with the retro upstream configuration. The board offers a
+continuation link when the stored result has another page. Only closed bars
 whose receipt is proven at or before the cutoff appear in the cutoff data.
 Later receipts and later revisions appear under `사후 복원`. A bar with no
 provable receipt time is counted as unproven. Retrospective reads do not call
