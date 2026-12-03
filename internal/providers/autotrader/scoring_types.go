@@ -93,6 +93,9 @@ type ScoringBoardState struct {
 }
 
 type ScoringRow struct {
+	// RowKind is the buy-board judgement kind (new_entry or add_on); empty for
+	// rows stored before the key existed and on the other boards.
+	RowKind                  string                       `json:"row_kind"`
 	Symbol                   string                       `json:"symbol"`
 	Name                     string                       `json:"name"`
 	Rank                     *int                         `json:"rank"`

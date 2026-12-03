@@ -13,6 +13,7 @@
 </div>
 <script defer src="/assets/run-notice.js"></script>
 {{end}}
+{{with .Movers}}{{template "movers" .}}{{end}}
 <form class="run-picker" id="run-picker" action="/" method="get">
   <input type="hidden" name="market" value="{{.Market}}">
   <input type="hidden" name="board" value="{{.Board}}">
@@ -133,3 +134,44 @@
 {{end}}
 
 {{define "run-id"}}<span data-latest-run="{{.}}"></span>{{end}}
+
+{{define "movers"}}
+<section class="movers panel" id="movers" aria-labelledby="movers-title">
+  <h2 id="movers-title">오늘 움직임</h2>
+  <p class="muted">저장된 자료로만 표시합니다(페이지를 열 때 읽음) · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}</p>
+  {{range .Gap}}<p class="muted" role="status">자료 일부 없음 · {{.}}</p>{{end}}
+  {{if .Rows}}
+  <div class="movers-scroll">
+  <table class="movers-table">
+    <thead><tr>
+      <th>종목</th><th>거래소·세션</th><th>전일 종가 대비</th><th>세션 시가 대비</th><th>최근 5분</th><th>최근 15분</th>
+      <th>거래대금(동시각 대비)</th><th>섹터 동반</th><th>최초 포착</th><th>최초 수신</th><th>현재 지연</th><th>수집 상태</th>
+    </tr></thead>
+    <tbody>
+    {{range .Rows}}
+      <tr data-symbol="{{.Symbol}}" data-state="{{.State}}">
+        <th scope="row"><strong>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</strong><small>{{.Symbol}}</small></th>
+        <td>{{.Venue}}<small>{{.Session}}</small></td>
+        <td>{{template "metric" .ChangePrevClose}}</td>
+        <td>{{template "metric" .ChangeOpen}}</td>
+        <td>{{template "metric" .Move5}}</td>
+        <td>{{template "metric" .Move15}}</td>
+        <td>{{template "metric" .ValueUsual}}</td>
+        <td>{{template "metric" .Sector}}</td>
+        <td>{{if .CapturedAt}}{{.CapturedAt}}{{else}}—{{end}}{{with .SourceReceivedAt}}<small>AT 최초 수신 {{.}}</small>{{end}}</td>
+        <td>{{if .FirstReceipt}}{{.FirstReceipt}}<small>포착 대비 {{.ReceiptDelay}}</small>{{else}}—{{end}}</td>
+        <td>{{if .CurrentLag}}{{.CurrentLag}}{{else}}—{{end}}</td>
+        <td><span class="state-pill coverage-{{.State}}">{{.StateText}}</span>{{with .ListedSource}}<small>출처 · {{.}}</small>{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{if .Hidden}}<p class="muted">외 {{.Hidden}}종목은 표시하지 않았습니다.</p>{{end}}
+  {{else}}
+  <p class="muted" role="status">{{.Reason}}</p>
+  {{end}}
+</section>
+{{end}}
+
+{{define "metric"}}{{if .Text}}{{.Text}}{{with .Reason}}<small>{{.}}</small>{{end}}{{else}}<span class="muted">미확인</span><small>{{.Reason}}</small>{{end}}{{end}}
