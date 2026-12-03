@@ -50,6 +50,8 @@ type server struct {
 	views          *template.Template
 	runs           *runFeed
 	movers         MoverSource
+	// swingSource is nil unless WithSwing enabled the kr swing marker.
+	swingSource SwingSource
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies StrategySource
 }
@@ -535,6 +537,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 					request = s.requests.client != nil && s.sessions != nil && rsiErr == ""
 				}
 				poll := liveRSIPoll(rsi) || request
+				swing := s.swing(r.Context(), selected.Market, symbol, run.CutoffAt)
+				timeline := withSwingEntries(s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary), swing)
 				s.render(w, r, "symbol", struct {
 					selection
 					Run        *autotrader.ScoringRun
@@ -549,7 +553,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 					Name, Back string
 					Timeline   *timelineSection
 					Prices     *priceMinutes
-				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary), prices}, http.StatusOK)
+					Swing      *swingSection
+				}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), timeline, prices, swing}, http.StatusOK)
 				return
 			}
 		}

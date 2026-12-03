@@ -322,6 +322,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, b
 		}
 		opts = append(opts, board.WithStrategies(strategies))
 	}
+	opts = append(opts, board.WithSwing(source))
 	handler, err := newBoardView(observedScoring{next: source}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err

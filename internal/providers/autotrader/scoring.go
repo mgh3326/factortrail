@@ -24,6 +24,7 @@ var scoringReadPaths = map[string]bool{
 	scoringRunsPath:                                true,
 	scoringRunsPath + "/{run_id}":                  true,
 	scoringRunsPath + "/{run_id}/symbols/{symbol}": true,
+	krSwingSignalsPath:                             true,
 }
 
 var runIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -119,7 +120,7 @@ func (s *Scoring) Symbol(ctx context.Context, market, id, symbol string) (Scorin
 }
 
 func (s *Scoring) get(ctx context.Context, pattern, id, symbol string, query url.Values, dest any) error {
-	if !scoringReadPaths[pattern] || (pattern != scoringRunsPath && !ValidRunID(id)) {
+	if !scoringReadPaths[pattern] || (strings.Contains(pattern, "{run_id}") && !ValidRunID(id)) {
 		return &CallError{Code: ErrorCodeValidationError}
 	}
 	path := strings.NewReplacer("{run_id}", id, "{symbol}", url.PathEscape(symbol)).Replace(pattern)

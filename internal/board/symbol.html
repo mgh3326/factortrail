@@ -17,6 +17,21 @@
 </section>
 {{with .Prices}}{{template "price-minutes" .}}{{end}}
 {{if or (not .Prices) (and (not .Prices.Retro) (or .RSI .RSIError))}}{{template "live-rsi" .}}{{end}}
+{{with .Swing}}
+<section class="panel swing-marker" aria-label="스윙 신호 표시 · 읽기 전용" data-date="{{.Date}}">
+  <h2>스윙 신호 · 읽기 전용 · {{.Date}}</h2>
+  <p class="muted">AT 스윙 후보 기록입니다. 점수와 주문에 반영되지 않습니다.</p>
+  {{with .Reason}}<p class="muted" role="status">{{.}}</p>{{end}}
+  {{range .Rows}}
+  <div class="swing-row" data-group="{{.Group}}"{{if .DisplayOnly}} data-display-only="true"{{end}}>
+    {{if .DisplayOnly}}<span class="flag">표시 검수용</span>{{end}}
+    <p class="swing-head">그룹 {{.Group}} · {{.Meaning}} · {{.Status}}</p>
+    <p class="muted">포착 {{.CaptureTime}} · 첫 진입 가능 {{.FirstEnterable}}</p>
+    <ul>{{range .Conditions}}<li>{{.}}</li>{{end}}</ul>
+  </div>
+  {{end}}
+</section>
+{{end}}
 {{with .Timeline}}
 <section class="symbol-timeline" aria-label="발견에서 판단까지">
   <h2>발견 → 판단 시간축 · {{.Date}}</h2>
@@ -29,6 +44,8 @@
     {{range .Entries}}
     {{if .Capture}}
     <li data-kind="capture"><strong>{{.CapturedAt}}</strong> 최초 포착{{with .SourceReceivedAt}} · AT 최초 수신 {{.}}{{end}}</li>
+    {{else if .Outcome}}
+    <li data-kind="outcome"><strong>{{.OutcomeDate}}</strong> {{.Outcome}}</li>
     {{else}}
     <li data-kind="candidate" data-row-kind="{{.RowKind}}"><strong>{{.At.Format "15:04"}}</strong> 회차 {{.RunID}} · {{.Board}}{{with .RowKind}} · {{.}}{{end}} · 점수 {{.Score}} · 순위 {{.Rank}}{{range .Reasons}}<small class="timeline-reason">{{.}}</small>{{end}}</li>
     {{end}}
