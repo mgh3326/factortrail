@@ -8,7 +8,7 @@
 <script defer src="/assets/run-notice.js"></script>
 <section class="panel summary" aria-label="후보 요약">
   <div>
-    <span class="flag {{if eq .Board "sell"}}sell{{else}}buy{{end}}">{{label .Board}} · 순위 {{if .Row.Rank}}{{.Row.Rank}}{{else}}미확인{{end}}</span>
+    <span class="flag {{if eq .Board "sell"}}sell{{else}}buy{{end}}">{{label .Board}}{{if eq .Board "buy"}} · {{rowKindLabel .Row.RowKind}}{{end}} · 순위 {{if .Row.Rank}}{{.Row.Rank}}{{else}}미확인{{end}}</span>
     <p class="muted">사용 요인 {{coverage .Row}} · 준비율 {{readiness .Row}}</p>
   </div>
   <div class="summary-score {{scoreTone .Row .Board}}"{{with scoreTitle .Row .Board}} title="{{.}}"{{end}}><small>저장 점수(회차 기준)</small>{{score .Row .Board}}</div>

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
@@ -134,6 +135,14 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"hasStrategies": func() bool { return s.strategies != nil },
 		"priceTime":     priceTime, "rawPrice": rawPrice,
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
+		"rowKindLabel": rowKindLabel,
+		"jsonValue": func(value any) string {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return "{}"
+			}
+			return string(encoded)
+		},
 		"score": score, "scoreTitle": scoreTitle, "percent": percent, "readiness": readiness,
 		"readinessTitle": readinessTitle, "unknown": unknown, "rowReason": rowReason, "usageLabel": usageLabel,
 		"recordedUsage": recordedUsage,
@@ -196,12 +205,12 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 }
 
 type selection struct {
-	Market, RunID, Board, Filter string
-	Limit                        int
+	Market, RunID, Board, Filter, RowKind string
+	Limit                                 int
 }
 
 func parseSelection(q url.Values) (selection, bool) {
-	s := selection{Market: q.Get("market"), RunID: q.Get("run"), Board: q.Get("board"), Filter: q.Get("q"), Limit: pageSize}
+	s := selection{Market: q.Get("market"), RunID: q.Get("run"), Board: q.Get("board"), Filter: q.Get("q"), RowKind: q.Get("row_kind"), Limit: pageSize}
 	if s.Market == "" {
 		s.Market = "kr"
 	}
@@ -216,7 +225,32 @@ func parseSelection(q url.Values) (selection, bool) {
 		s.Limit = limit
 	}
 	return s, autotrader.ValidMarket(s.Market) && (s.RunID == "" || autotrader.ValidRunID(s.RunID)) &&
-		boardLabels[s.Board] != "" && filterLength(s.Filter) <= maxFilterLength
+		boardLabels[s.Board] != "" && filterLength(s.Filter) <= maxFilterLength && validRowKind(s.RowKind)
+}
+
+func validRowKind(kind string) bool {
+	return kind == "" || kind == "new_entry" || kind == "add_on"
+}
+
+func effectiveRowKind(kind string) string {
+	if kind == "" {
+		return "new_entry"
+	}
+	return kind
+}
+
+func rowKindLabel(kind string) string {
+	if effectiveRowKind(kind) == "add_on" {
+		return "추가 매수"
+	}
+	return "신규 진입"
+}
+
+func planRowKind(plan *autotrader.DerivedLevelPlan) string {
+	if plan == nil || plan.Inputs.ScoringRowKind == "" {
+		return "new_entry"
+	}
+	return plan.Inputs.ScoringRowKind
 }
 
 func filterLength(value string) int {
@@ -240,6 +274,9 @@ func (s selection) url(path string, symbol string) string {
 	}
 	if symbol != "" {
 		q.Set("symbol", symbol)
+		if s.RowKind != "" {
+			q.Set("row_kind", s.RowKind)
+		}
 	}
 	return path + "?" + q.Encode()
 }
@@ -251,7 +288,9 @@ type link struct {
 
 type candidate struct {
 	autotrader.ScoringRow
-	URL string
+	URL         string
+	PlanOnRow   bool
+	PlanRowKind string
 	// Delta is the rank movement against the prev_run comparison run:
 	// ▲n, ▼n, 신규 or 유지. Empty when there is no comparison run or the
 	// row left the ranking.
@@ -461,12 +500,26 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 	})
 	pinned := p.selection
 	pinned.RunID = run.ID
+	planKinds := make(map[string]string)
+	for _, row := range visible {
+		if p.Board == "buy" && row.DerivedLevelPlan != nil {
+			planKinds[row.Symbol] = planRowKind(row.DerivedLevelPlan)
+		}
+	}
 	if len(visible) > p.Limit {
 		p.More = true
 		visible = visible[:p.Limit]
 	}
 	for _, row := range visible {
-		entry := candidate{ScoringRow: row, URL: pinned.url("/symbol", row.Symbol)}
+		link := pinned
+		link.RowKind = effectiveRowKind(row.RowKind)
+		entry := candidate{ScoringRow: row, URL: link.url("/symbol", row.Symbol), PlanRowKind: "new_entry"}
+		if p.Board == "buy" {
+			if kind, ok := planKinds[row.Symbol]; ok {
+				entry.PlanRowKind = kind
+			}
+			entry.PlanOnRow = effectiveRowKind(row.RowKind) == entry.PlanRowKind
+		}
 		if excluded(row) {
 			p.Excluded = append(p.Excluded, entry)
 		} else {
@@ -552,9 +605,10 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 			run.FactorValidation = storedRun.FactorValidation
 		}
 	}
+	selected.RowKind = effectiveRowKind(selected.RowKind)
 	if applies(run, selected.Board) {
 		for _, row := range run.Boards[selected.Board] {
-			if row.Symbol == symbol {
+			if row.Symbol == symbol && effectiveRowKind(row.RowKind) == selected.RowKind {
 				name := run.Name
 				if name == "" {
 					name = row.Name

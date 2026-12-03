@@ -119,11 +119,15 @@
 <li>
   <a class="candidate" href="{{.URL}}">
     <span class="candidate-rank">{{if .Rank}}{{.Rank}}{{else}}—{{end}}</span>{{with .Delta}}<span class="rank-delta">{{.}}</span>{{end}}
-    <span class="candidate-symbol">{{if .Name}}<strong>{{.Name}}</strong><small>{{.Symbol}}</small>{{else}}<strong>{{.Symbol}}</strong>{{end}}</span>
+    <span class="candidate-symbol">{{if .Name}}<strong>{{.Name}}</strong><small>{{.Symbol}}</small>{{else}}<strong>{{.Symbol}}</strong>{{end}}{{if eq $.Board "buy"}}<small class="candidate-kind">{{rowKindLabel .RowKind}}</small>{{end}}</span>
     <span class="candidate-score {{scoreTone .ScoringRow .Board}}"{{with scoreTitle .ScoringRow .Board}} title="{{.}}"{{end}}>{{score .ScoringRow .Board}}</span>
     <span class="candidate-readiness"{{with readinessTitle .ScoringRow}} title="{{.}}"{{end}}>사용 요인 {{coverage .ScoringRow}} · 준비율 {{readiness .ScoringRow}}</span>
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
+    {{if and (eq $.Board "buy") (eq .RowKind "add_on") .AddOnEvidence}}<small class="candidate-evidence">추가 매수 근거 · {{jsonValue .AddOnEvidence}}</small>{{end}}
+    {{if and (eq $.Board "buy") (not .PlanOnRow)}}
+    <small class="candidate-plan">계획은 {{rowKindLabel .PlanRowKind}} 행 기준</small>
+    {{else}}
     {{with .DerivedLevelPlan}}
     {{if eq .State "watch"}}
     <small class="candidate-plan">계획 · 주문 아님{{if .MockOnly}} · 모의 전용{{end}} · {{derivedPlanState .State}}{{with .ReasonCode}} · {{derivedWatchReason .}}{{end}}{{with .ValidUntil}} · 만기 {{planValidDate .}}{{end}}</small>
@@ -134,6 +138,7 @@
     {{end}}
     {{else}}
     <small class="candidate-plan">계획 없음({{derivedPlanReason $.DerivedLevelPlanReason}})</small>
+    {{end}}
     {{end}}
   </a>
 </li>
