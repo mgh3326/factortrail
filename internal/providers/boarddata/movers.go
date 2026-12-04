@@ -77,18 +77,36 @@ const (
 		FROM public.kr_candles_1d
 		WHERE venue = 'KRX' AND symbol = ANY($1::text[]) AND (time AT TIME ZONE 'Asia/Seoul')::date = $2::date AND close IS NOT NULL
 		ORDER BY symbol, time DESC`
-	// prevSessionDatesQuery lists the session dates with any stored KRX row
-	// (official daily, stored daily or minute bars) inside the lookback
-	// window. The walk in walkPrevSession steps over dateless weekdays, so
-	// a market holiday never becomes the reference session.
-	prevSessionDatesQuery = `SELECT session_date::text FROM public.krx_official_daily
+	// prevSessionDatesQuery lists official session dates and dates with stored
+	// daily/minute evidence. The reference-symbol daily lookup uses Go-computed
+	// KST bounds; fallback existence probes check one weekday at a time with
+	// time ranges and stop at the first row, so a holiday or missing session
+	// never causes an older session to be selected.
+	prevSessionDatesQuery = `SELECT DISTINCT session_date::text FROM public.krx_official_daily
 		WHERE session_date < $1::date AND session_date >= $1::date - $2::int
 		UNION
 		SELECT ((time AT TIME ZONE 'Asia/Seoul')::date)::text FROM public.kr_candles_1d
-		WHERE venue = 'KRX' AND (time AT TIME ZONE 'Asia/Seoul')::date < $1::date AND (time AT TIME ZONE 'Asia/Seoul')::date >= $1::date - $2::int
+		WHERE venue = 'KRX' AND symbol = '005930' AND time >= $3::timestamptz AND time < $4::timestamptz
 		UNION
-		SELECT session_date_kst::text FROM research.kr_candles_1m
-		WHERE venue = 'KRX' AND session_date_kst < $1::date AND session_date_kst >= $1::date - $2::int`
+		SELECT d.session_date::text FROM (
+			SELECT ($1::date - day_offset)::date AS session_date
+			FROM generate_series(1, $2::int) AS offsets(day_offset)
+			WHERE EXTRACT(ISODOW FROM $1::date - day_offset) BETWEEN 1 AND 5
+		) AS d
+		WHERE EXISTS (
+			SELECT 1 FROM public.kr_candles_1d AS c
+			WHERE c.venue = 'KRX'
+			  AND c.time >= d.session_date::timestamp AT TIME ZONE 'Asia/Seoul'
+			  AND c.time < (d.session_date + 1)::timestamp AT TIME ZONE 'Asia/Seoul'
+			LIMIT 1
+		)
+		OR EXISTS (
+			SELECT 1 FROM research.kr_candles_1m AS m
+			WHERE m.venue = 'KRX' AND m.session_date_kst = d.session_date
+			  AND m.time_utc >= d.session_date::timestamp AT TIME ZONE 'Asia/Seoul'
+			  AND m.time_utc < (d.session_date + 1)::timestamp AT TIME ZONE 'Asia/Seoul'
+			LIMIT 1
+		)`
 	usualQuery = `SELECT symbol, session_date_kst::text, SUM(value)::double precision
 		FROM research.kr_candles_1m
 		WHERE symbol = ANY($1::text[]) AND venue = 'KRX'
@@ -452,7 +470,11 @@ func (p *Postgres) prevSession(ctx context.Context, date string) (string, error)
 			return pin, nil
 		}
 	}
-	rows, err := p.pool.Query(ctx, prevSessionDatesQuery, date, prevSessionLookbackDays)
+	start, end, err := prevSessionDateBounds(date)
+	if err != nil {
+		return "", err
+	}
+	rows, err := p.pool.Query(ctx, prevSessionDatesQuery, date, prevSessionLookbackDays, start, end)
 	if err != nil {
 		return "", err
 	}
@@ -469,6 +491,14 @@ func (p *Postgres) prevSession(ctx context.Context, date string) (string, error)
 		return "", err
 	}
 	return walkPrevSession(date, have), nil
+}
+
+func prevSessionDateBounds(date string) (time.Time, time.Time, error) {
+	end, err := time.ParseInLocation("2006-01-02", date, kst)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	return end.AddDate(0, 0, -prevSessionLookbackDays), end, nil
 }
 
 // resolvePrevSession walks back over weekends and calendar holidays to the
