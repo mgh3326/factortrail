@@ -64,6 +64,13 @@ type strategyActivityView struct {
 	Sources                         []strategyActivitySourceView
 	Signals, Fills                  []strategyActivityRowView
 	WatchReasons                    []strategyWatchReasonView
+	// PlannedNotice and ChildrenNotice replace their table when AT did not
+	// provide the source or could not read it, so a gap never looks empty.
+	PlannedNotice, ChildrenNotice string
+	// PlannedTruncated names the markets whose plans AT cut at its bound.
+	PlannedTruncated  string
+	PlannedOrders     []plannedOrderView
+	ExecutionChildren []executionChildView
 }
 
 type strategyActivitySourceView struct {
@@ -179,6 +186,15 @@ func newStrategyActivityView(activity autotrader.StrategyActivity) strategyActiv
 	}
 	for _, row := range activity.Fills {
 		view.Fills = append(view.Fills, strategyActivityRow(row))
+	}
+	view.PlannedNotice = sourceNotice(activity.Sources, "planned_orders", "AT가 예정 주문을 아직 제공하지 않습니다.")
+	view.PlannedTruncated = strings.Join(activity.Sources["planned_orders"].TruncatedMarkets, ", ")
+	for _, row := range activity.PlannedOrders {
+		view.PlannedOrders = append(view.PlannedOrders, newPlannedOrderView(row))
+	}
+	view.ChildrenNotice = sourceNotice(activity.Sources, "execution_children", "AT가 E1 주문 요청을 아직 제공하지 않습니다.")
+	for _, row := range activity.ExecutionChildren {
+		view.ExecutionChildren = append(view.ExecutionChildren, newExecutionChildView(row))
 	}
 	for _, row := range activity.WhyNotBought["level_plan_watch_reasons"] {
 		view.WatchReasons = append(view.WatchReasons, strategyWatchReasonView{

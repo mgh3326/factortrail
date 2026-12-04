@@ -263,6 +263,14 @@ when the base URL and read token below are set.
 표시됩니다. 원천을 읽을 수 없으면 빈 목록처럼 표시하지 않고 미제공 또는 조회 실패와
 사유를 표시합니다. AT 응답의 HTTP 401·404도 해당 전략의 조회 불가 상태로 표시합니다.
 
+카드에는 "예정 주문"과 "E1 주문 요청" 표도 있습니다. 예정 주문은 그 전략 rule version의
+최신 레벨 플랜 active 행(주문가·수량·금액·목표·손절·무효화·만료)이고, 행마다 그 플랜에 반응하는
+실행 경로(Fillwire `stratrun -strategy level_plan`의 KRX 모의 매수·축소와 트리거 가격, AT 모의
+실행기의 Binance demo·Alpaca paper, KIS·Toss 실계좌 플랜, 장기 플랜, 미확인)를 참고용으로 붙입니다.
+실제로 보냈는지와 거부 사유는 E1 표의 데이터로만 보여 주고, 판정의 권한자는 각 실행기입니다.
+E1 표는 전략의 의도와 child 요청 상태(미송신·송신 중·접수·거부·불확실)를 보여 줍니다.
+stratrun shadow 결정은 아직 저장되지 않아 원천 상태에 `not_persisted`로 나옵니다.
+
 | Setting | Meaning |
 | --- | --- |
 | `FACTORTRAIL_STRATEGY_BASE_URL` | auto_trader origin of the strategy approval API. Set together with the read token. |
@@ -272,7 +280,7 @@ when the base URL and read token below are set.
 Upstream routes (the contract of hk 8221, in `internal/providers/autotrader/strategies.go`):
 
 - `GET /trading/api/strategy-approval/strategies` returns `{"strategies": [...]}`.
-- `GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` returns the registry stage/history, status, up to 20 signals and fills, why-not-bought details, a nullable next review date, and per-source availability.
+- `GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` returns the registry stage/history, status, up to 20 signals and fills, why-not-bought details, a nullable next review date, and per-source availability. Two optional keys follow: `planned_orders` (active level plan rows of the strategy's rule versions in the newest live batch, at most 20 per plan market; `sources.planned_orders.truncated_markets` names a market cut at that bound) and `execution_children` (up to 20 E1 intents and child requests for the strategy). More than 120 planned rows or 20 E1 rows is a schema mismatch; an AT that omits them is shown as "not provided yet", never as empty.
 - `POST /trading/api/strategy-approval/strategies/{strategy_id}/approve` and `.../pause`
   with body `{"code_sha", "version", "request_id"}` and the headers
   `X-Strategy-Approval-Token` and `X-Operator-Email`.
