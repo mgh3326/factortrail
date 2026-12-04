@@ -129,31 +129,52 @@ func TestOrdersPaperUsesOnlyBoundMockOrders(t *testing.T) {
 	}
 }
 
-func TestOrdersLivePagesDecisionsAndFillsAndSumsQuantity(t *testing.T) {
+func TestOrdersLiveFollowsDecisionCursorForEarlierDecision(t *testing.T) {
 	source := &orderHistoryFixture{
-		livePages: map[string]at.Result{
-			"":        ordersFixtureData(t, `{"total":3,"next_cursor":"chain-2","data":[{"symbol":"SYN","stage":"order","status":"partially_filled","event_ref":"ord-1","decision_ref":"dec-1","decision_link_basis":"recorded","event_at":"2026-12-02T01:00:00Z","quantity":"10"},{"symbol":"SYN","stage":"fill","status":"buy_filled","linked_ref":"ord-1","link_basis":"recorded","quantity":"1.25"}]}`),
-			"chain-2": ordersFixtureData(t, `{"total":3,"data":[{"symbol":"SYN","stage":"fill","status":"buy_filled","linked_ref":"ord-1","link_basis":"recorded","quantity":"2.75"}]}`),
-		},
+		live: ordersFixtureData(t, `{"total":1,"data":[{"symbol":"SYN","stage":"order","status":"working","event_ref":"ord-1","decision_ref":"dec-1","decision_link_basis":"recorded"}]}`),
 		decisionPages: map[string]at.Result{
 			"":            ordersFixtureData(t, `{"total":501,"next_cursor":"decisions-2","data":[]}`),
 			"decisions-2": ordersFixtureData(t, `{"total":501,"data":[{"symbol":"SYN","decision_ref":"dec-1","strategy":"before-order-day","side":"buy"}]}`),
 		},
 	}
 	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=live&market=kr&date=2026-12-02", false, 200)
-	requireText(t, body, "before-order-day", "4")
-	if len(source.liveCursors) != 2 || source.liveCursors[1] != "chain-2" || len(source.decisionCursors) != 2 || source.decisionCursors[1] != "decisions-2" {
-		t.Fatalf("did not follow both page cursors: live=%v decisions=%v", source.liveCursors, source.decisionCursors)
+	requireText(t, body, "before-order-day")
+	if len(source.decisionCursors) != 2 || source.decisionCursors[1] != "decisions-2" {
+		t.Fatalf("did not follow decision cursor: %v", source.decisionCursors)
 	}
 }
 
-func TestOrdersPaperShowsNotionalAndNewestPageWithNeutralOriginLabel(t *testing.T) {
+func TestOrdersLiveJoinsAndSumsFillsAcrossPages(t *testing.T) {
+	source := &orderHistoryFixture{livePages: map[string]at.Result{
+		"":        ordersFixtureData(t, `{"total":3,"next_cursor":"chain-2","data":[{"symbol":"SYN","stage":"order","status":"partially_filled","event_ref":"ord-1","event_at":"2026-12-02T01:00:00Z","quantity":"10"},{"symbol":"SYN","stage":"fill","status":"buy_filled","linked_ref":"ord-1","link_basis":"recorded","quantity":"1.25"}]}`),
+		"chain-2": ordersFixtureData(t, `{"total":3,"data":[{"symbol":"SYN","stage":"fill","status":"buy_filled","linked_ref":"ord-1","link_basis":"recorded","quantity":"2.75"}]}`),
+	}}
+	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=live&market=kr&date=2026-12-02", false, 200)
+	requireText(t, body, "4")
+	if len(source.liveCursors) != 2 || source.liveCursors[1] != "chain-2" {
+		t.Fatalf("did not follow chain cursor: %v", source.liveCursors)
+	}
+}
+
+func TestOrdersPaperShowsRequestedNotional(t *testing.T) {
+	source := &orderHistoryFixture{paper: ordersFixtureData(t, `{"total":1,"data":[{"symbol":"NOTIONAL","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_notional":"125.5000","currency":"USD"}]}`)}
+	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=paper", false, 200)
+	requireText(t, body, "NOTIONAL", "125.5000 USD")
+}
+
+func TestOrdersPaperUsesNeutralLabelForManualAndORBRows(t *testing.T) {
+	source := &orderHistoryFixture{paper: ordersFixtureData(t, `{"total":1,"data":[{"symbol":"ORB","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"}]}`)}
+	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=paper", false, 200)
+	requireText(t, body, "알파카 모의 (수동·ORB 포함)", "ORB", "주문 (수동·ORB 포함)")
+}
+
+func TestOrdersPaperShowsNewestPageFirst(t *testing.T) {
 	source := &orderHistoryFixture{paperPages: map[string]at.Result{
 		"":        ordersFixtureData(t, `{"total":2,"next_cursor":"paper-2","data":[{"symbol":"OLD","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"}]}`),
-		"paper-2": ordersFixtureData(t, `{"total":2,"data":[{"symbol":"NEW","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_notional":"125.5000","currency":"USD"}]}`),
+		"paper-2": ordersFixtureData(t, `{"total":2,"data":[{"symbol":"NEW","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"2","currency":"USD"}]}`),
 	}}
 	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=paper", false, 200)
-	requireText(t, body, "알파카 모의 (수동·ORB 포함)", "NEW", "125.5000 USD", "이전 결과")
+	requireText(t, body, "NEW", "이전 결과")
 	rejectText(t, body, "OLD")
 }
 
