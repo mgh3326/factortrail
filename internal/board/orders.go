@@ -202,8 +202,8 @@ func (s server) readLiveOrders(ctx context.Context, v *ordersView, q *autotrader
 	return nil
 }
 
-const orderHistoryPageLimit = 100
 const orderHistoryMaxPages = 20
+const paperOrderHistoryMaxPages = 1000
 
 func cursorValue(cursor *string) string {
 	if cursor == nil {
@@ -228,7 +228,7 @@ func (s server) allLiveOrderRows(ctx context.Context, q *autotrader.RetroDayPara
 	rows := append([]autotrader.ChainRow(nil), first.Data...)
 	seen := map[string]bool{}
 	next := first.NextCursor
-	for pageNo := 1; next != nil && pageNo < orderHistoryMaxPages; pageNo++ {
+	for pageNo := 1; next != nil && pageNo < paperOrderHistoryMaxPages; pageNo++ {
 		cursor := *next
 		if seen[cursor] {
 			return rows, false, nil
@@ -383,6 +383,9 @@ func (s server) readPaperOrders(ctx context.Context, v *ordersView, q *autotrade
 	}
 	page = pages[selected]
 	v.setPage(page.Total, page.DataAsOf, nil)
+	if next != nil {
+		v.Incomplete = true
+	}
 	if selected > 0 {
 		previous := cursors[selected-1]
 		v.Next = v.pageURL(&previous)

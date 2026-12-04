@@ -18,6 +18,7 @@ type orderHistoryFixture struct {
 	paperQuery                                 *at.ManualPaperOrdersParams
 	decisionCalls                              int
 	liveCursors, decisionCursors, paperCursors []string
+	decisionFrom, decisionTo                   string
 }
 
 func (f *orderHistoryFixture) RetroDay(_ context.Context, q *at.RetroDayParams) (at.Result, error) {
@@ -35,6 +36,7 @@ func (f *orderHistoryFixture) RetroDay(_ context.Context, q *at.RetroDayParams) 
 
 func (f *orderHistoryFixture) RetroDecisions(_ context.Context, q *at.RetroDecisionsParams) (at.Result, error) {
 	f.decisionCalls++
+	f.decisionFrom, f.decisionTo = q.From.Time.Format("2006-01-02"), q.To.Time.Format("2006-01-02")
 	cursor := ""
 	if q.Cursor != nil {
 		cursor = *q.Cursor
@@ -139,8 +141,8 @@ func TestOrdersLiveFollowsDecisionCursorForEarlierDecision(t *testing.T) {
 	}
 	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=live&market=kr&date=2026-12-02", false, 200)
 	requireText(t, body, "before-order-day")
-	if len(source.decisionCursors) != 2 || source.decisionCursors[1] != "decisions-2" {
-		t.Fatalf("did not follow decision cursor: %v", source.decisionCursors)
+	if len(source.decisionCursors) != 2 || source.decisionCursors[1] != "decisions-2" || source.decisionFrom >= "2026-12-02" || source.decisionTo != "2026-12-02" {
+		t.Fatalf("did not follow decision cursor over earlier dates: cursors=%v window=%s..%s", source.decisionCursors, source.decisionFrom, source.decisionTo)
 	}
 }
 
