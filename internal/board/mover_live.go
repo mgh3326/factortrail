@@ -205,6 +205,10 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.Movers = section
 	if fragment {
+		if section == nil {
+			http.NotFound(w, r)
+			return
+		}
 		s.render(w, r, "movers", section, http.StatusOK)
 		return
 	}

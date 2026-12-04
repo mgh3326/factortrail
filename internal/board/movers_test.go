@@ -333,6 +333,7 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 	usBody := request(t, usMovers, "GET", "/movers?market=us", false, 200)
 	requireText(t, usBody, "국내부터 제공합니다")
 	rejectText(t, usBody, `id="movers"`)
+	request(t, usMovers, "GET", "/movers?market=us", true, 404)
 }
 
 func TestBoardMoversReadFailureStillRendersBoard(t *testing.T) {
