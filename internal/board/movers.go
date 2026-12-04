@@ -109,6 +109,12 @@ type MoverData struct {
 	UsualCutoff time.Time
 	Usual       map[string][]SessionValue
 	Sectors     map[string]SymbolSector
+	// Stale marks inputs that failed in this read but reuse the previous
+	// successful read's values (same trading date only). The time is the
+	// previous fetch that the kept values were read in: the 갱신 실패 basis.
+	// A failed input with no entry here never had a good read, so the board
+	// shows 미수집 for it.
+	Stale map[string]time.Time
 	// Gaps maps an input name to why it could not be read.
 	Gaps map[string]string
 }
@@ -170,6 +176,12 @@ type moverSection struct {
 	Gap     []string
 	Defined bool
 	Refresh bool
+	// StoredMinuteAt is the newest stored minute bar behind the rows, KST
+	// HH:MM:SS. Empty when no bar is stored.
+	StoredMinuteAt string
+	// FillwireTradeAt is the newest Fillwire trade overlaid on the rows, KST
+	// HH:MM:SS. Empty when no fresh trade is overlaid.
+	FillwireTradeAt string
 }
 
 var coverageText = map[string]string{
@@ -201,14 +213,201 @@ func krMinuteOfDay(t time.Time) time.Duration {
 
 const krxOpen = 9 * time.Hour
 
+// tossInvestorRankings and tossSectorRankings are the Gaps keys whose values
+// share the Listed list. Each keeps only its own source's entries.
+const tossInvestorRankings = "토스 투자자 순위"
+
+const tossSectorRankings = "토스 섹터 상승 순위"
+
+// mergeMoverGaps reuses the previous snapshot's inputs for the sources that
+// failed in next (same trading date only). Values copy forward on every
+// consecutive failure; the 갱신 실패 basis is the first failure's fetch,
+// carried in prev.Stale, and only a fresh failure (prev read the source)
+// stamps prevFetch. A failed input the previous fetch did not read stays
+// absent so the board shows 미수집. It is pure: the same two snapshots give
+// the same merged data.
+func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverData {
+	// basis carries the 갱신 실패 basis for a reused input: the previous
+	// Stale basis when already stale, else the previous fetch when the
+	// previous read produced the input. Nothing is marked when neither did.
+	// Callers invoke it only when they carried values forward for the key,
+	// so an input with no kept values stays 미수집.
+	basis := func(key string) {
+		if b, ok := prev.Stale[key]; ok && !b.IsZero() {
+			if next.Stale == nil {
+				next.Stale = map[string]time.Time{}
+			}
+			next.Stale[key] = b
+			return
+		}
+		if _, ok := prev.Gaps[key]; ok {
+			return
+		}
+		if next.Stale == nil {
+			next.Stale = map[string]time.Time{}
+		}
+		next.Stale[key] = prevFetch
+	}
+	keepListings := func(key string) {
+		carried := false
+		seen := map[string]bool{}
+		for _, l := range next.Listed {
+			seen[l.Symbol] = true
+		}
+		for _, l := range prev.Listed {
+			if l.Source != key || seen[l.Symbol] {
+				continue
+			}
+			seen[l.Symbol] = true
+			next.Listed = append(next.Listed, l)
+			carried = true
+		}
+		if carried {
+			basis(key)
+		}
+	}
+	// heldMinuteBars reports whether prev holds captured minute bars (real,
+	// non-zero-At bars; existence markers are all-zero-At and belong to the
+	// other key). Real bars only come from the captured-symbols query.
+	heldMinuteBars := func() bool {
+		for _, bars := range prev.Bars {
+			for _, b := range bars {
+				if !b.At.IsZero() {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// heldMarkers reports whether prev holds existence markers for listed
+	// symbols (all-zero-At entries written when only the existence query
+	// succeeded).
+	heldMarkers := func() bool {
+		for _, bars := range prev.Bars {
+			if len(bars) == 0 {
+				continue
+			}
+			marker := true
+			for _, b := range bars {
+				if !b.At.IsZero() {
+					marker = false
+					break
+				}
+			}
+			if marker {
+				return true
+			}
+		}
+		return false
+	}
+	// copyBars fills the missing symbols once for both bar keys: they share
+	// one map, so per-key copies would let insertion order decide the
+	// second key's label.
+	copyBars := func() {
+		if next.Bars == nil {
+			next.Bars = map[string][]MoverBar{}
+		}
+		for symbol, bars := range prev.Bars {
+			if _, ok := next.Bars[symbol]; !ok {
+				next.Bars[symbol] = bars
+			}
+		}
+	}
+	keepCloses := func() {
+		carried := false
+		if next.PrevClose == nil {
+			next.PrevClose = map[string]PrevClose{}
+		}
+		for symbol, pc := range prev.PrevClose {
+			if _, ok := next.PrevClose[symbol]; !ok {
+				next.PrevClose[symbol] = pc
+				carried = true
+			}
+		}
+		if carried {
+			basis("전일 종가")
+		}
+	}
+	keepSectors := func() {
+		carried := false
+		if next.Names == nil {
+			next.Names = map[string]string{}
+		}
+		for symbol, name := range prev.Names {
+			if _, ok := next.Names[symbol]; !ok {
+				next.Names[symbol] = name
+				carried = true
+			}
+		}
+		if next.Sectors == nil {
+			next.Sectors = map[string]SymbolSector{}
+		}
+		for symbol, sector := range prev.Sectors {
+			if _, ok := next.Sectors[symbol]; !ok {
+				next.Sectors[symbol] = sector
+				carried = true
+			}
+		}
+		if carried {
+			basis("섹터")
+		}
+	}
+	if _, failed := next.Gaps[tossInvestorRankings]; failed {
+		keepListings(tossInvestorRankings)
+	}
+	if _, failed := next.Gaps[tossSectorRankings]; failed {
+		keepListings(tossSectorRankings)
+	}
+	_, barsFailed := next.Gaps["분봉"]
+	_, existenceFailed := next.Gaps["분봉 존재 여부"]
+	if barsFailed || existenceFailed {
+		copyBars()
+		if barsFailed && heldMinuteBars() {
+			basis("분봉")
+		}
+		if existenceFailed && heldMarkers() {
+			basis("분봉 존재 여부")
+		}
+	}
+	if _, failed := next.Gaps["전일 종가"]; failed {
+		keepCloses()
+	}
+	if _, failed := next.Gaps["동시각 거래대금"]; failed {
+		if len(next.Usual) == 0 && len(prev.Usual) > 0 {
+			next.Usual, next.UsualCutoff = prev.Usual, prev.UsualCutoff
+			basis("동시각 거래대금")
+		}
+	}
+	if _, failed := next.Gaps["섹터"]; failed {
+		keepSectors()
+	}
+	return next
+}
+
 // buildMovers assembles the section from stored inputs. It is pure: the same
 // data and clock give the same rows.
 func buildMovers(d MoverData, now time.Time) moverSection {
 	section := moverSection{Date: d.Date, Defined: true, Hidden: d.HiddenCaptures}
 	for key, reason := range d.Gaps {
-		section.Gap = append(section.Gap, key+" · "+reason)
+		if basis, ok := d.Stale[key]; ok && !basis.IsZero() {
+			section.Gap = append(section.Gap, key+" 갱신 실패 (마지막 성공 "+hms(basis)+") · "+reason)
+			continue
+		}
+		section.Gap = append(section.Gap, key+" 미수집 · "+reason)
 	}
 	sort.Strings(section.Gap)
+	var latest time.Time
+	for _, bars := range d.Bars {
+		for _, b := range bars {
+			if b.At.IsZero() || !b.At.After(latest) {
+				continue
+			}
+			latest = b.At
+		}
+	}
+	if !latest.IsZero() {
+		section.StoredMinuteAt = hms(latest)
+	}
 
 	captured := map[string]bool{}
 	var rows []moverRow

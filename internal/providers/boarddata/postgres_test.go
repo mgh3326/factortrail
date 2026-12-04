@@ -1,6 +1,8 @@
 package boarddata
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +151,83 @@ func TestWalkPrevSessionStepsOverHolidays(t *testing.T) {
 	}
 	if got := walkPrevSession("2026-12-04", map[string]bool{}); got != "" {
 		t.Errorf("walkPrevSession with no stored sessions = %q, want no pin", got)
+	}
+}
+
+// stubCalendar is an AT/XKRX calendar backed by a fixed session map.
+type stubCalendar struct {
+	sessions map[string]bool
+	err      error
+	calls    []string
+}
+
+func (s *stubCalendar) IsKRXSession(_ context.Context, date string) (bool, error) {
+	s.calls = append(s.calls, date)
+	if s.err != nil {
+		return false, s.err
+	}
+	return s.sessions[date], nil
+}
+
+func TestResolvePrevSessionUsesCalendarFirst(t *testing.T) {
+	ctx := context.Background()
+	cal := &stubCalendar{sessions: map[string]bool{
+		"2026-12-24": true, "2026-12-23": true, "2026-12-22": true,
+		"2026-12-25": false, // market holiday, not a session
+		"2026-12-03": true, "2026-12-02": true,
+	}}
+	// The session after the 2026-12-25 holiday pins the pre-holiday session.
+	if pin, ok := resolvePrevSession(ctx, "2026-12-28", cal); !ok || pin != "2026-12-24" {
+		t.Errorf("resolvePrevSession(2026-12-28) = %q, %v, want 2026-12-24, true", pin, ok)
+	}
+	for _, weekend := range []string{"2026-12-26", "2026-12-27"} {
+		for _, call := range cal.calls {
+			if call == weekend {
+				t.Errorf("calendar consulted for weekend %q", weekend)
+			}
+		}
+	}
+	// An open trading day whose data is entirely missing still pins: the
+	// close lookup then finds nothing and the board shows 기준 미확인
+	// instead of an older close. No stored map is consulted at all.
+	if pin, ok := resolvePrevSession(ctx, "2026-12-04", cal); !ok || pin != "2026-12-03" {
+		t.Errorf("resolvePrevSession(2026-12-04) = %q, %v, want 2026-12-03, true", pin, ok)
+	}
+	if pin, ok := resolvePrevSession(ctx, "not-a-date", cal); !ok || pin != "" {
+		t.Errorf("resolvePrevSession(bad date) = %q, %v, want no pin", pin, ok)
+	}
+	failing := &stubCalendar{err: errors.New("boom")}
+	if _, ok := resolvePrevSession(ctx, "2026-12-28", failing); ok {
+		t.Error("calendar failure must report false so the stored dates decide")
+	}
+}
+
+func TestMemoCalendarCachesPerDate(t *testing.T) {
+	ctx := context.Background()
+	inner := &stubCalendar{sessions: map[string]bool{"2026-12-03": true, "2026-12-04": true}}
+	memo := newMemoCalendar(inner)
+	for range 2 {
+		if ok, err := memo.IsKRXSession(ctx, "2026-12-03"); err != nil || !ok {
+			t.Fatalf("IsKRXSession = %v, %v, want true, nil", ok, err)
+		}
+	}
+	if len(inner.calls) != 1 {
+		t.Errorf("memoized calendar re-queried: %v", inner.calls)
+	}
+	if _, err := memo.IsKRXSession(ctx, "2026-12-04"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.calls) != 2 {
+		t.Errorf("want one upstream call per date, got %v", inner.calls)
+	}
+	failing := &stubCalendar{err: errors.New("boom")}
+	failingMemo := newMemoCalendar(failing)
+	for range 2 {
+		if _, err := failingMemo.IsKRXSession(ctx, "2026-12-03"); err == nil {
+			t.Fatal("calendar error must propagate")
+		}
+	}
+	if len(failing.calls) != 2 {
+		t.Errorf("errors must not cache: %d upstream calls", len(failing.calls))
 	}
 }

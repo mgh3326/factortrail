@@ -159,7 +159,7 @@
 {{define "movers"}}
 <section class="movers panel" id="movers" aria-labelledby="movers-title"{{if .Refresh}} hx-get="/movers?market={{.Market}}" hx-trigger="every 15s" hx-swap="outerHTML"{{end}}>
   <h2 id="movers-title">오늘 움직임</h2>
-  <p class="muted">{{if .Refresh}}저장 분봉과 Fillwire 최근 체결을 15초마다 갱신합니다{{else}}저장된 자료로만 표시합니다(페이지를 열 때 읽음){{end}} · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}</p>
+  <p class="muted">{{if .Refresh}}저장 분봉과 Fillwire 최근 체결을 15초마다 갱신합니다{{else}}저장된 자료로만 표시합니다(페이지를 열 때 읽음){{end}} · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}{{if .StoredMinuteAt}} · 저장 분봉 {{.StoredMinuteAt}}{{end}}{{if .FillwireTradeAt}} · Fillwire 체결 {{.FillwireTradeAt}}{{end}}</p>
   {{range .Gap}}<p class="muted" role="status">자료 일부 없음 · {{.}}</p>{{end}}
   {{if .Rows}}
   <div class="movers-scroll">

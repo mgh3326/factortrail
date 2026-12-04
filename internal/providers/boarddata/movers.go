@@ -394,16 +394,64 @@ func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string)
 	return out, nil
 }
 
+// SessionCalendar reports whether a KST date (2006-01-02) was an XKRX
+// regular session. The AT session-observation endpoint is the calendar: it
+// knows market holidays and early closes that stored rows cannot tell apart
+// from a missing ingest.
+type SessionCalendar interface {
+	IsKRXSession(ctx context.Context, date string) (bool, error)
+}
+
+// memoCalendar memoizes IsKRXSession per date: a past date's session-hood
+// never changes, so every trading date resolves the calendar once and a
+// calendar outage on a later poll reuses the cached answers instead of
+// spending the read's deadline again. Errors are never cached.
+type memoCalendar struct {
+	mu    sync.Mutex
+	cache map[string]bool
+	next  SessionCalendar
+}
+
+func newMemoCalendar(next SessionCalendar) *memoCalendar {
+	return &memoCalendar{next: next}
+}
+
+func (m *memoCalendar) IsKRXSession(ctx context.Context, date string) (bool, error) {
+	m.mu.Lock()
+	if session, ok := m.cache[date]; ok {
+		m.mu.Unlock()
+		return session, nil
+	}
+	m.mu.Unlock()
+	session, err := m.next.IsKRXSession(ctx, date)
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	if m.cache == nil {
+		m.cache = map[string]bool{}
+	}
+	m.cache[date] = session
+	m.mu.Unlock()
+	return session, nil
+}
+
 // prevSession resolves the previous XKRX session before the movers trading
-// date from stored session dates: the newest weekday with a KRX row in any
-// of the official daily, stored daily or minute tables. A weekday with no
-// stored row anywhere reads as a market holiday and is stepped over, so the
-// first trading day after a holiday pins the holiday's previous session
-// instead of the holiday itself. The pin is global to every symbol, so one
-// table's gap for that session cannot pull in an older session's close; when
-// nothing is stored in the lookback window there is no pin and the board
-// shows 기준 미확인.
+// date from the AT/XKRX calendar first: weekends and calendar holidays step
+// aside, and the first calendar session back is pinned even when nothing is
+// stored for it, so an open trading day with missing data shows 기준 미확인
+// instead of an older close. When no calendar is wired or it fails, the
+// stored session dates decide as before: the newest weekday with a KRX row
+// in any of the official daily, stored daily or minute tables. The pin is
+// global to every symbol, so one table's gap for that session cannot pull in
+// an older session's close; when nothing is stored in the lookback window
+// there is no pin and the board shows 기준 미확인.
 func (p *Postgres) prevSession(ctx context.Context, date string) (string, error) {
+	if p.calendar != nil {
+		if pin, ok := resolvePrevSession(ctx, date, p.calendar); ok {
+			return pin, nil
+		}
+	}
 	rows, err := p.pool.Query(ctx, prevSessionDatesQuery, date, prevSessionLookbackDays)
 	if err != nil {
 		return "", err
@@ -423,9 +471,37 @@ func (p *Postgres) prevSession(ctx context.Context, date string) (string, error)
 	return walkPrevSession(date, have), nil
 }
 
+// resolvePrevSession walks back over weekends and calendar holidays to the
+// previous XKRX regular session. It reports false when the calendar fails so
+// the caller falls back to the stored session dates. A calendar session with
+// nothing stored still pins, so missing data never falls back to an older
+// close. It is pure apart from the calendar, so the holiday stepping is
+// unit-testable without a database.
+func resolvePrevSession(ctx context.Context, date string, calendar SessionCalendar) (string, bool) {
+	d, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return "", true
+	}
+	for range prevSessionLookbackDays {
+		d = d.AddDate(0, 0, -1)
+		if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+			continue
+		}
+		day := d.Format("2006-01-02")
+		session, err := calendar.IsKRXSession(ctx, day)
+		if err != nil {
+			return "", false
+		}
+		if session {
+			return day, true
+		}
+	}
+	return "", true
+}
+
 // walkPrevSession steps back over weekends and dateless days to the newest
-// stored session date. It is pure so the holiday stepping is unit-testable
-// without a database.
+// stored session date. It is the no-calendar fallback, kept pure so the
+// stepping stays unit-testable without a database.
 func walkPrevSession(date string, have map[string]bool) string {
 	d, err := time.Parse("2006-01-02", date)
 	if err != nil {

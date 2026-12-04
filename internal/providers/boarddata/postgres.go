@@ -20,6 +20,25 @@ const operationTimeout = 2 * time.Second
 // here as board data sources are introduced.
 type Postgres struct {
 	pool *pgxpool.Pool
+	// calendar resolves XKRX regular sessions through the AT exchange
+	// calendar. Nil keeps the stored-dates fallback: the newest weekday
+	// with a KRX row in any stored table.
+	calendar SessionCalendar
+}
+
+// SetSessionCalendar pins the previous-session search to the AT/XKRX
+// calendar first. It is a setter so tests and the no-upstream path keep the
+// stored-dates fallback without changing OpenPostgres.
+func (p *Postgres) SetSessionCalendar(c SessionCalendar) {
+	if c == nil {
+		p.calendar = nil
+		return
+	}
+	if mc, ok := c.(*memoCalendar); ok {
+		p.calendar = mc
+		return
+	}
+	p.calendar = newMemoCalendar(c)
 }
 
 func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {

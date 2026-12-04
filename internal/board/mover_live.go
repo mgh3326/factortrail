@@ -105,6 +105,9 @@ func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.T
 		return data, err
 	}
 	if err == nil {
+		if !c.fetchedAt.IsZero() && c.data.Date != "" && c.data.Date == data.Date && len(data.Gaps) > 0 {
+			data = mergeMoverGaps(c.data, c.fetchedAt, data)
+		}
 		c.data, c.err, c.fetchedAt = data, nil, now
 		c.failedAt = time.Time{}
 	} else if c.fetchedAt.IsZero() {
@@ -138,6 +141,7 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 	}
 	section.Refresh = true
 	available := 0
+	var latest time.Time
 	for i := range section.Rows {
 		row := &section.Rows[i]
 		quote, ok := s.moverTrades.Quote(row.Symbol)
@@ -152,10 +156,16 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 			continue
 		}
 		row.LiveTrade = &moverTrade{Price: quote.TradePrice, At: at.In(kst), Session: kistape.SessionLabel(quote.Session)}
+		if at.After(latest) {
+			latest = at
+		}
 		available++
 		if available == kistape.MaxSelection {
 			break
 		}
+	}
+	if !latest.IsZero() {
+		section.FillwireTradeAt = latest.In(kst).Format("15:04:05")
 	}
 	return section
 }

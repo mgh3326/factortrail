@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 	"github.com/mgh3326/factortrail/internal/providers/kistape"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 // revision is the source revision, set at build time with
@@ -382,6 +384,9 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		calendar = minuteSessionAdapter{provider: provider, latest: true}
 		rsiCalendar = minuteSessionAdapter{provider: provider}
 		stored = provider
+		if boardRSI != nil {
+			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})
+		}
 	}
 	if latest != nil || stored != nil {
 		opts = append(opts, board.WithPriceMinutes(latest, calendar, stored))
@@ -466,6 +471,74 @@ func (a minuteSessionAdapter) CurrentMinuteRequestSessions(ctx context.Context, 
 		out = append(out, board.MinuteSession{Venue: session.Key.Venue, Session: session.Key.Session, Start: session.Start, End: session.End})
 	}
 	return out, nil
+}
+
+// krxSessionCalendar answers boarddata.SessionCalendar from the AT exchange
+// calendar (the retro session-observation endpoint): a date is an XKRX
+// regular session unless every KRX_REGULAR row stands on not_trading_day.
+// An empty or undecidable answer is an error so the board falls back to the
+// stored session dates instead of pinning a wrong close.
+// calendarQueryTimeout bounds one session-observation lookup: the answer for
+// a past date is cached by the boarddata memo layer, so a slow calendar must
+// fail fast into the stored-dates fallback instead of spending the movers
+// read's shared deadline.
+const calendarQueryTimeout = 3 * time.Second
+
+type krxSessionCalendar struct {
+	provider *autotrader.Provider
+}
+
+func (c krxSessionCalendar) IsKRXSession(ctx context.Context, date string) (bool, error) {
+	day, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, calendarQueryTimeout)
+	defer cancel()
+	year, month, d := day.Date()
+	market := autotrader.SessionObservationParamsMarketKr
+	result, err := c.provider.SessionObservation(ctx, &autotrader.SessionObservationParams{
+		Date:   openapi_types.Date{Time: time.Date(year, month, d, 0, 0, 0, 0, time.UTC)},
+		Market: &market,
+	})
+	if err != nil {
+		return false, err
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return false, errors.New("session calendar response could not be decoded")
+	}
+	var response autotrader.SessionObservationResponse
+	if err := json.Unmarshal(encoded, &response); err != nil {
+		return false, errors.New("session calendar response could not be decoded")
+	}
+	rows := 0
+	unknown := false
+	for _, row := range response.Data {
+		if row.Venue == nil || *row.Venue != "KRX" ||
+			row.Session != autotrader.SessionObservationRowSessionKRXREGULAR {
+			continue
+		}
+		rows++
+		switch row.Phase {
+		case autotrader.SessionObservationRowPhaseOpen,
+			autotrader.SessionObservationRowPhaseEnded,
+			autotrader.SessionObservationRowPhaseBeforeOpen:
+			return true, nil
+		case autotrader.SessionObservationRowPhaseNotTradingDay:
+			// A market holiday: a decided non-session.
+		case autotrader.SessionObservationRowPhaseUnknown:
+			unknown = true
+		default:
+			// A new or misspelled phase decodes without error: fail closed
+			// into the stored-dates fallback instead of asserting a holiday.
+			unknown = true
+		}
+	}
+	if rows == 0 || unknown {
+		return false, errors.New("session calendar unknown for " + date)
+	}
+	return false, nil
 }
 
 func newBoardView(source board.Source, streams board.RunStreamSource, reader *boarddata.Postgres, opts ...board.Option) (http.Handler, error) {
