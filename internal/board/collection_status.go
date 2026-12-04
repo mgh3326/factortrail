@@ -32,6 +32,7 @@ func WithCollectionStatus(reader CollectionStatusReader, usage *collectionusage.
 
 type collectionStatusPageData struct {
 	Available  bool
+	Shared     bool
 	Error      string
 	AsOf       string
 	Collectors []collectionCollectorView
@@ -65,6 +66,8 @@ type collectionOnDemandView struct {
 
 func (s server) collectionStatusPage(w http.ResponseWriter, r *http.Request) {
 	page := collectionStatusPageData{}
+	s.collectionUsage.Refresh(r.Context())
+	page.Shared = s.collectionUsage.Shared()
 	page.UsageHits = collectionUsageViews(s.collectionUsage)
 	if s.collectionStatus == nil {
 		page.Error = "수집 상태 조회 설정이 없습니다."

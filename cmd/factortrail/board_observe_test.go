@@ -56,6 +56,24 @@ func TestObservedScoringRecordsBoardConsumerHit(t *testing.T) {
 	}
 }
 
+func TestMCPReadCollectionsMapsATTables(t *testing.T) {
+	tests := []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"get_bars", map[string]any{"market": "kr", "tf": "1m"}, "research.kr_candles_1m"},
+		{"get_bars", map[string]any{"market": "us", "tf": "1d"}, "public.us_candles_1d"},
+		{"latest_symbol", map[string]any{"market": "kr"}, "research.kr_candles_1m"},
+	}
+	for _, tt := range tests {
+		got := mcpReadCollections(tt.tool, tt.args)
+		if len(got) != 1 || got[0] != tt.want {
+			t.Errorf("mcpReadCollections(%q, %v) = %v, want %q", tt.tool, tt.args, got, tt.want)
+		}
+	}
+}
+
 func (c *capturedEvents) Flush(time.Duration) bool       { return true }
 func (c *capturedEvents) Configure(sentry.ClientOptions) {}
 func (c *capturedEvents) Close()                         {}

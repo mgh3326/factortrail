@@ -33,7 +33,7 @@
 {{if .UsageHits}}
 <section class="panel">
   <h2>Factortrail 자체 조회 기록</h2>
-  <p class="muted">현재 프로세스에서 관측한 보드·MCP 조회입니다.</p>
+  <p class="muted">{{if .Shared}}보드·MCP 프로필 간 Redis 공유 조회 기록입니다.{{else}}현재 프로세스에서 관측한 보드·MCP 조회입니다.{{end}}</p>
   <ul>{{range .UsageHits}}<li>{{.Kind}} · {{.Collection}} · {{.Count}}회 · {{.LastUsed}}</li>{{end}}</ul>
 </section>
 {{end}}

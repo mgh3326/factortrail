@@ -99,12 +99,20 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 	defer errs.Flush(2 * time.Second)
 	metrics := observe.NewMetrics()
+	usage := collectionusage.New()
+	if cfg.CollectionUsageRedisDSN != "" {
+		store, err := collectionusage.NewRedis(cfg.CollectionUsageRedisDSN, "factortrail:collection_usage:")
+		if err != nil {
+			return refuse(err)
+		}
+		usage = collectionusage.NewWithStore(store)
+	}
 	boardHealth, closeReaders, boardRSI, err := openBoardReaders(ctx, cfg)
 	if err != nil {
 		return refuse(err)
 	}
 	defer closeReaders()
-	handler, err := newHandler(ctx, cfg, log, metrics, errs, boardHealth, boardRSI)
+	handler, err := newHandler(ctx, cfg, log, metrics, errs, boardHealth, boardRSI, usage)
 	if err != nil {
 		return refuse(err)
 	}
@@ -225,16 +233,20 @@ func redactions(cfg config.Config) []string {
 // newHandler builds the MCP handler and, unless dev mode runs without Access
 // settings, the verifier that guards it. Tool calls and upstream calls are
 // counted in m; provider failures are reported to e (nil reports nothing).
-func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres) (http.Handler, error) {
+func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres, usages ...*collectionusage.Usage) (http.Handler, error) {
+	usage := collectionusage.Default
+	if len(usages) > 0 && usages[0] != nil {
+		usage = usages[0]
+	}
 	if cfg.Profile == config.BoardProfile {
-		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI)
+		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI, usage)
 	}
 	var onCollectionRead func(string, map[string]any)
 	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" {
 		onCollectionRead = func(tool string, args map[string]any) {
-			collectionusage.Default.Record("mcp", "endpoint:"+tool, time.Now())
+			usage.Record("mcp", "endpoint:"+tool, time.Now())
 			for _, table := range mcpReadCollections(tool, args) {
-				collectionusage.Default.Record("mcp", table, time.Now())
+				usage.Record("mcp", table, time.Now())
 			}
 		}
 	}
@@ -310,7 +322,11 @@ func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error)
 	})
 }
 
-func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, metrics *observe.Metrics, errs *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres) (http.Handler, error) {
+func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, metrics *observe.Metrics, errs *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres, usages ...*collectionusage.Usage) (http.Handler, error) {
+	usage := collectionusage.Default
+	if len(usages) > 0 && usages[0] != nil {
+		usage = usages[0]
+	}
 	if cfg.PublicHost != "" && !boardPublicHost.MatchString(cfg.PublicHost) {
 		return nil, errors.New("FACTORTRAIL_PUBLIC_HOST must be a bare host name with an optional port")
 	}
@@ -335,7 +351,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			return nil, err
 		}
 	}
-	opts = append(opts, board.WithCollectionStatus(collectionReader, collectionusage.Default))
+	opts = append(opts, board.WithCollectionStatus(collectionReader, usage))
 	var latest *autotrader.MinuteRequests
 	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader
@@ -365,7 +381,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithStrategies(strategies))
 	}
 	opts = append(opts, board.WithSwing(source))
-	handler, err := newBoardView(observedScoring{next: source, usage: collectionusage.Default}, nil, boardRSI, opts...)
+	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -374,7 +390,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source, usage: collectionusage.Default}, streams, boardRSI, latest, rsiCalendar, boardRSI, append(opts, board.WithMovers(boardRSI))...)
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source, usage: usage}, streams, boardRSI, latest, rsiCalendar, boardRSI, append(opts, board.WithMovers(boardRSI))...)
 		if err != nil {
 			return nil, err
 		}

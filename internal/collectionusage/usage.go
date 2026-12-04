@@ -3,6 +3,7 @@
 package collectionusage
 
 import (
+	"context"
 	"sort"
 	"sync"
 	"time"
@@ -11,8 +12,14 @@ import (
 type key struct{ kind, collection string }
 
 type Usage struct {
-	mu   sync.RWMutex
-	last map[key]Hit
+	mu    sync.RWMutex
+	last  map[key]Hit
+	store Store
+}
+
+type Store interface {
+	Record(context.Context, Hit) error
+	Snapshot(context.Context) ([]Hit, error)
 }
 
 type Hit struct {
@@ -24,6 +31,17 @@ type Hit struct {
 
 func New() *Usage { return &Usage{last: make(map[key]Hit)} }
 
+func NewWithStore(store Store) *Usage { return &Usage{last: make(map[key]Hit), store: store} }
+
+func (u *Usage) Shared() bool {
+	if u == nil {
+		return false
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	return u.store != nil
+}
+
 // Default is shared by the board and MCP handlers in one Factortrail process.
 var Default = New()
 
@@ -32,7 +50,6 @@ func (u *Usage) Record(kind, collection string, at time.Time) {
 		return
 	}
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	if u.last == nil {
 		u.last = make(map[key]Hit)
 	}
@@ -44,6 +61,13 @@ func (u *Usage) Record(kind, collection string, at time.Time) {
 		hit.LastUsed = at
 	}
 	u.last[k] = hit
+	store := u.store
+	u.mu.Unlock()
+	if store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_ = store.Record(ctx, Hit{Kind: kind, Collection: collection, LastUsed: at, Count: 1})
+	}
 }
 
 func (u *Usage) LastUsed(kind, collection string) (time.Time, bool) {
@@ -74,4 +98,38 @@ func (u *Usage) Snapshot() []Hit {
 		return out[i].Collection < out[j].Collection
 	})
 	return out
+}
+
+// Refresh merges persisted hits into this process's snapshot. Storage failure
+// leaves the local observations available to the tab.
+func (u *Usage) Refresh(ctx context.Context) {
+	if u == nil {
+		return
+	}
+	u.mu.RLock()
+	store := u.store
+	u.mu.RUnlock()
+	if store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	hits, err := store.Snapshot(ctx)
+	if err != nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, hit := range hits {
+		k := key{kind: hit.Kind, collection: hit.Collection}
+		current := u.last[k]
+		if hit.LastUsed.After(current.LastUsed) {
+			current.LastUsed = hit.LastUsed
+		}
+		if hit.Count > current.Count {
+			current.Count = hit.Count
+		}
+		current.Kind, current.Collection = hit.Kind, hit.Collection
+		u.last[k] = current
+	}
 }
