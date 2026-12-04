@@ -229,6 +229,8 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 	// basis carries the 갱신 실패 basis for a reused input: the previous
 	// Stale basis when already stale, else the previous fetch when the
 	// previous read produced the input. Nothing is marked when neither did.
+	// Callers invoke it only when they carried values forward for the key,
+	// so an input with no kept values stays 미수집.
 	basis := func(key string) {
 		if b, ok := prev.Stale[key]; ok && !b.IsZero() {
 			if next.Stale == nil {
@@ -246,6 +248,7 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 		next.Stale[key] = prevFetch
 	}
 	keepListings := func(key string) {
+		carried := false
 		seen := map[string]bool{}
 		for _, l := range next.Listed {
 			seen[l.Symbol] = true
@@ -256,19 +259,65 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 			}
 			seen[l.Symbol] = true
 			next.Listed = append(next.Listed, l)
+			carried = true
 		}
-		basis(key)
+		if carried {
+			basis(key)
+		}
 	}
 	keepBars := func(key string) {
+		carried := false
 		if next.Bars == nil {
 			next.Bars = map[string][]MoverBar{}
 		}
 		for symbol, bars := range prev.Bars {
 			if _, ok := next.Bars[symbol]; !ok {
 				next.Bars[symbol] = bars
+				carried = true
 			}
 		}
-		basis(key)
+		if carried {
+			basis(key)
+		}
+	}
+	keepCloses := func() {
+		carried := false
+		if next.PrevClose == nil {
+			next.PrevClose = map[string]PrevClose{}
+		}
+		for symbol, pc := range prev.PrevClose {
+			if _, ok := next.PrevClose[symbol]; !ok {
+				next.PrevClose[symbol] = pc
+				carried = true
+			}
+		}
+		if carried {
+			basis("전일 종가")
+		}
+	}
+	keepSectors := func() {
+		carried := false
+		if next.Names == nil {
+			next.Names = map[string]string{}
+		}
+		for symbol, name := range prev.Names {
+			if _, ok := next.Names[symbol]; !ok {
+				next.Names[symbol] = name
+				carried = true
+			}
+		}
+		if next.Sectors == nil {
+			next.Sectors = map[string]SymbolSector{}
+		}
+		for symbol, sector := range prev.Sectors {
+			if _, ok := next.Sectors[symbol]; !ok {
+				next.Sectors[symbol] = sector
+				carried = true
+			}
+		}
+		if carried {
+			basis("섹터")
+		}
 	}
 	if _, failed := next.Gaps[tossInvestorRankings]; failed {
 		keepListings(tossInvestorRankings)
@@ -283,40 +332,16 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 		keepBars("분봉 존재 여부")
 	}
 	if _, failed := next.Gaps["전일 종가"]; failed {
-		if next.PrevClose == nil {
-			next.PrevClose = map[string]PrevClose{}
-		}
-		for symbol, pc := range prev.PrevClose {
-			if _, ok := next.PrevClose[symbol]; !ok {
-				next.PrevClose[symbol] = pc
-			}
-		}
-		basis("전일 종가")
+		keepCloses()
 	}
 	if _, failed := next.Gaps["동시각 거래대금"]; failed {
 		if len(next.Usual) == 0 && len(prev.Usual) > 0 {
 			next.Usual, next.UsualCutoff = prev.Usual, prev.UsualCutoff
+			basis("동시각 거래대금")
 		}
-		basis("동시각 거래대금")
 	}
 	if _, failed := next.Gaps["섹터"]; failed {
-		if next.Names == nil {
-			next.Names = map[string]string{}
-		}
-		for symbol, name := range prev.Names {
-			if _, ok := next.Names[symbol]; !ok {
-				next.Names[symbol] = name
-			}
-		}
-		if next.Sectors == nil {
-			next.Sectors = map[string]SymbolSector{}
-		}
-		for symbol, sector := range prev.Sectors {
-			if _, ok := next.Sectors[symbol]; !ok {
-				next.Sectors[symbol] = sector
-			}
-		}
-		basis("섹터")
+		keepSectors()
 	}
 	return next
 }

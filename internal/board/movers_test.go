@@ -448,6 +448,34 @@ func TestMergeMoverGapsKeepsValuesAcrossRepeatedFailures(t *testing.T) {
 	}
 }
 
+// A failure for an input the previous fetch never held values for records
+// no 갱신 실패 basis: the gap stays 미수집 even though the previous fetch
+// itself succeeded (e.g. usual skipped before the open, or no symbols yet).
+func TestMergeMoverGapsMarksStaleOnlyWhenValuesCarried(t *testing.T) {
+	fetch := kstAt(9, 5, 0)
+	prev := MoverData{Date: "2026-12-03"}
+	next := MoverData{
+		Date: "2026-12-03",
+		Gaps: map[string]string{
+			"동시각 거래대금": "읽을 수 없음",
+			"분봉":       "읽을 수 없음",
+		},
+	}
+	got := mergeMoverGaps(prev, fetch, next)
+	if len(got.Stale) != 0 {
+		t.Fatalf("stale without carried values = %+v, want none", got.Stale)
+	}
+	section := buildMovers(got, kstAt(9, 6, 0))
+	for _, gap := range section.Gap {
+		if strings.Contains(gap, "갱신 실패") {
+			t.Errorf("valueless input rendered as a refresh failure: %q", gap)
+		}
+		if !strings.Contains(gap, "미수집") {
+			t.Errorf("valueless input must read 미수집: %q", gap)
+		}
+	}
+}
+
 type moverFake struct {
 	data    MoverData
 	capture *MoverCapture
