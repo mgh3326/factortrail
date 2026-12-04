@@ -5,43 +5,66 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
+// countingSource counts candidate reads. The board serves requests while a
+// background refresh runs, so the counters are mutex-guarded for -race.
 type countingSource struct {
 	*fixture
+	mu                               sync.Mutex
 	runCalls, runsCalls, latestCalls int
 }
 
 func (c *countingSource) Run(ctx context.Context, market, id string) (at.ScoringRun, error) {
+	c.mu.Lock()
 	c.runCalls++
+	c.mu.Unlock()
 	return c.fixture.Run(ctx, market, id)
 }
 
 func (c *countingSource) Runs(ctx context.Context, market string) ([]at.ScoringRunSummary, error) {
+	c.mu.Lock()
 	c.runsCalls++
+	c.mu.Unlock()
 	return c.fixture.Runs(ctx, market)
 }
 
 func (c *countingSource) LatestRun(ctx context.Context, market string) ([]at.ScoringRunSummary, error) {
+	c.mu.Lock()
 	c.latestCalls++
+	c.mu.Unlock()
 	return c.fixture.LatestRun(ctx, market)
 }
 
-func (c *countingSource) total() int { return c.runCalls + c.runsCalls + c.latestCalls }
+func (c *countingSource) total() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.runCalls + c.runsCalls + c.latestCalls
+}
 
 type countingMovers struct {
 	data  MoverData
 	err   error
+	mu    sync.Mutex
 	calls int
 }
 
 func (m *countingMovers) ReadMovers(context.Context, time.Time) (MoverData, error) {
+	m.mu.Lock()
 	m.calls++
+	m.mu.Unlock()
 	return m.data, m.err
+}
+
+func (m *countingMovers) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
 }
 
 func tabsHandler(t *testing.T, source *fixture, movers *countingMovers) (http.Handler, *countingSource) {
@@ -88,8 +111,8 @@ func TestCandidateScreenPerformsZeroMoversReads(t *testing.T) {
 		body := request(t, h, "GET", target, false, 200)
 		rejectText(t, body, `id="movers"`, "every 15s")
 	}
-	if movers.calls != 0 {
-		t.Fatalf("candidate screen performed %d movers reads, want 0", movers.calls)
+	if n := movers.count(); n != 0 {
+		t.Fatalf("candidate screen performed %d movers reads, want 0", n)
 	}
 }
 
@@ -100,7 +123,7 @@ func TestMoversScreenPerformsZeroCandidateReads(t *testing.T) {
 	run := testRun("kr")
 	movers := &countingMovers{data: data}
 	h, cs := tabsHandler(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}, movers)
-	before := movers.calls
+	before := movers.count()
 	for _, target := range []string{"/movers?market=kr", "/movers?market=kr&run=" + runID, "/movers"} {
 		body := request(t, h, "GET", target, false, 200)
 		requireText(t, body, "오늘 움직임")
@@ -109,7 +132,7 @@ func TestMoversScreenPerformsZeroCandidateReads(t *testing.T) {
 	if cs.total() != 0 {
 		t.Fatalf("movers screen performed %d candidate reads, want 0", cs.total())
 	}
-	if movers.calls == before {
+	if movers.count() == before {
 		t.Fatal("movers screen should read movers at least once")
 	}
 	fragment := request(t, h, "GET", "/movers?market=kr", true, 200)
