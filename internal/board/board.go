@@ -60,6 +60,8 @@ type server struct {
 	views          *template.Template
 	runs           *runFeed
 	movers         MoverSource
+	moverTrades    MoverTradeSource
+	moverSnapshot  *moverSnapshot
 	// swingSource is nil unless WithSwing enabled the kr swing marker.
 	swingSource SwingSource
 	// strategies is nil unless WithStrategies enabled the page.
@@ -182,6 +184,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /latest-status", s.trackRoute("latest-status", s.latestStatus))
 	mux.HandleFunc("GET /live-rsi", s.trackRoute("live-rsi", s.liveRSIFragment))
 	mux.HandleFunc("POST /live-rsi/request", s.trackRoute("live-rsi.request", s.requestLiveRSI))
+	mux.HandleFunc("GET /movers", s.trackRoute("movers", s.moversFragment))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
 	mux.HandleFunc("GET /strategies", s.trackRoute("strategies", s.strategiesPage))
 	mux.HandleFunc("GET /collection-status", s.trackRoute("collection-status", s.collectionStatusPage))
@@ -374,6 +377,9 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	id := selected.RunID
 	if !partial {
 		page.Movers = s.moversSection(r.Context(), selected.Market)
+		if id == "" {
+			page.Movers = s.liveMovers(page.Movers)
+		}
 		for _, market := range markets {
 			page.Markets = append(page.Markets, link{
 				Name: label(market), URL: (selection{Market: market, Board: "buy"}).url("/", ""),
