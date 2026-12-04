@@ -137,6 +137,7 @@ func TestLatestContextRefreshRetainsUsablePartsAndDoesNotStaleEmptyParts(t *test
 	requireText(t, researchPart(second, "뉴스"), `data-state="stale"`, "마지막 저장값", "saved headline")
 	requireText(t, researchPart(second, "종목 투자자 수급"), `data-state="not_confirmed"`)
 	rejectText(t, researchPart(second, "종목 투자자 수급"), `data-state="stale"`, `rank`)
+	requireText(t, researchPart(second, "일정"), "기준 시각 미확인", "조회 시각 2026-12-04 10:05")
 	_, third := postLatestContext(t, handler, "/symbol/context?market=us&symbol=AAPL&refresh=true")
 	requireText(t, third, "조회 완료, 자료 없음")
 	rejectText(t, third, "saved headline")

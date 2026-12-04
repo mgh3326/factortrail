@@ -323,9 +323,6 @@ func contextParts(snapshot contextSnapshot, cutoff, now time.Time) []contextPart
 			status = "stale"
 		}
 		basis := parseContextTime(part.part.BasisTime)
-		if basis.IsZero() {
-			basis = data.ReadAt
-		}
 		sourceLabel := contextValueLabel(part.part.Source)
 		if sourceLabel == "" {
 			sourceLabel = "AT latest-context"
