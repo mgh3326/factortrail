@@ -163,6 +163,7 @@ type moverRow struct {
 
 type moverSection struct {
 	Date    string
+	Market  string
 	Rows    []moverRow
 	Hidden  int
 	Reason  string
@@ -550,6 +551,7 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 	if s.moverSnapshot != nil && !KRRegularSessionOpen(now) {
 		if data, err, ok := s.moverSnapshot.peek(); ok && err == nil {
 			section := buildMovers(data, now)
+			section.Market = market
 			return &section
 		}
 	}
@@ -561,9 +563,10 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 	}
 	data, err := read(ctx, now)
 	if err != nil {
-		return &moverSection{Defined: true, Reason: "움직임 자료를 불러올 수 없습니다."}
+		return &moverSection{Defined: true, Market: market, Reason: "움직임 자료를 불러올 수 없습니다."}
 	}
 	section := buildMovers(data, now)
+	section.Market = market
 	return &section
 }
 

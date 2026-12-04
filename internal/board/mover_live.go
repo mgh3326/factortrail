@@ -3,9 +3,11 @@ package board
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/kistape"
 )
 
@@ -158,11 +160,57 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 	return section
 }
 
-func (s server) moversFragment(w http.ResponseWriter, r *http.Request) {
-	if s.movers == nil || s.moverTrades == nil {
+func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	section := s.liveMovers(s.moversSection(r.Context(), "kr"))
-	s.render(w, r, "movers", section, http.StatusOK)
+	market := query.Get("market")
+	if market == "" {
+		market = "kr"
+	}
+	runID := query.Get("run")
+	if !autotrader.ValidMarket(market) || (runID != "" && !autotrader.ValidRunID(runID)) {
+		http.NotFound(w, r)
+		return
+	}
+	fragment := r.Header.Get("HX-Request") == "true"
+	page := moversPage{Market: market, RunID: runID}
+	page.Screens = screenLinks(market, runID, "movers")
+	for _, m := range markets {
+		// A stored run belongs to one market: switching markets drops it,
+		// like the candidate market nav. Only the current market keeps it.
+		preserved := runID
+		if m != market {
+			preserved = ""
+		}
+		page.Markets = append(page.Markets, link{
+			Name: label(m), URL: moversScreenURL(m, preserved),
+			Current: m == market,
+		})
+	}
+	if s.movers == nil {
+		if fragment {
+			http.NotFound(w, r)
+			return
+		}
+		page.NoSource = true
+		s.render(w, r, "movers-page", page, http.StatusOK)
+		return
+	}
+	section := s.liveMovers(s.moversSection(r.Context(), market))
+	if section != nil && section.Market == "" {
+		section.Market = market
+	}
+	page.Movers = section
+	if fragment {
+		if section == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.render(w, r, "movers", section, http.StatusOK)
+		return
+	}
+	s.render(w, r, "movers-page", page, http.StatusOK)
 }

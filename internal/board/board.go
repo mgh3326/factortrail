@@ -185,7 +185,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /latest-status", s.trackRoute("latest-status", s.latestStatus))
 	mux.HandleFunc("GET /live-rsi", s.trackRoute("live-rsi", s.liveRSIFragment))
 	mux.HandleFunc("POST /live-rsi/request", s.trackRoute("live-rsi.request", s.requestLiveRSI))
-	mux.HandleFunc("GET /movers", s.trackRoute("movers", s.moversFragment))
+	mux.HandleFunc("GET /movers", s.trackRoute("movers", s.moversPage))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
 	mux.HandleFunc("GET /strategies", s.trackRoute("strategies", s.strategiesPage))
 	mux.HandleFunc("GET /collection-status", s.trackRoute("collection-status", s.collectionStatusPage))
@@ -345,20 +345,56 @@ type symbolSearchPage struct {
 
 type boardPage struct {
 	selection
-	Markets, Boards  []link
-	Summary          []boardSummary
-	Runs             []autotrader.ScoringRunSummary
-	Run              *autotrader.ScoringRun
-	Ranked, Excluded []candidate
-	PlanCount        int
-	State, Reason    string
-	More             bool
-	HasRows          bool
-	FetchedAt        time.Time
-	Loading          bool
-	RefreshError     bool
-	LatestListReady  bool
-	Movers           *moverSection
+	Markets, Boards, Screens []link
+	Summary                  []boardSummary
+	Runs                     []autotrader.ScoringRunSummary
+	Run                      *autotrader.ScoringRun
+	Ranked, Excluded         []candidate
+	PlanCount                int
+	State, Reason            string
+	More                     bool
+	HasRows                  bool
+	FetchedAt                time.Time
+	Loading                  bool
+	RefreshError             bool
+	LatestListReady          bool
+}
+
+// moversPage is the standalone 오늘 움직임 screen. It carries only the
+// market/run selectors needed for shared navigation; it never reads the
+// candidate-run source, so a candidate failure cannot break it.
+type moversPage struct {
+	Market  string
+	RunID   string
+	Markets []link
+	Screens []link
+	Movers  *moverSection
+	// NoSource marks a board with no movers source wired: the page explains
+	// instead of 404ing so the shared tab never dead-links.
+	NoSource bool
+}
+
+func screenLinks(market, runID, current string) []link {
+	return []link{
+		{Name: "후보 점수표", URL: candidateScreenURL(market, runID), Current: current == "board"},
+		{Name: "오늘 움직임", URL: moversScreenURL(market, runID), Current: current == "movers"},
+	}
+}
+
+func candidateScreenURL(market, runID string) string {
+	q := url.Values{"market": {market}, "board": {"buy"}}
+	if runID != "" {
+		q.Set("run", runID)
+	}
+	return "/?" + q.Encode()
+}
+
+func moversScreenURL(market, runID string) string {
+	q := url.Values{"market": {market}}
+	if runID != "" {
+		q.Set("run", runID)
+	}
+	return "/movers?" + q.Encode()
 }
 
 type boardSummary struct {
@@ -377,10 +413,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	page := boardPage{selection: selected}
 	id := selected.RunID
 	if !partial {
-		page.Movers = s.moversSection(r.Context(), selected.Market)
-		if id == "" {
-			page.Movers = s.liveMovers(page.Movers)
-		}
+		page.Screens = screenLinks(selected.Market, selected.RunID, "board")
 		for _, market := range markets {
 			page.Markets = append(page.Markets, link{
 				Name: label(market), URL: (selection{Market: market, Board: "buy"}).url("/", ""),

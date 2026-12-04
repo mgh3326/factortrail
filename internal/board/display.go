@@ -71,7 +71,7 @@ var (
 	boards      = []string{"buy", "sell", "cash_raising", "futures_close", "futures_short"}
 	kst         = time.FixedZone("KST", 9*60*60)
 	boardLabels = map[string]string{
-		"buy": "매수 후보", "sell": "매도 검토", "cash_raising": "현금 확보",
+		"buy": "매수 후보", "sell": "감축", "cash_raising": "현금 확보",
 		"futures_close": "선물 포지션 청산", "futures_short": "선물 숏 후보",
 	}
 	labels = map[string]string{
@@ -106,11 +106,10 @@ var (
 		"no_ranked_candidates":          "순위가 매겨진 후보 없음",
 		"no_candidate_source_rows":      "후보 원천 데이터 없음",
 		"no_stored_usdm_daily_bars":     "저장된 USD-M 일봉 없음",
-		"no_sell_candidates":            "매도 검토 후보 없음",
+		"no_sell_candidates":            "감축 후보 없음",
+		"no_futures_close_candidates":   "선물 청산 후보 없음",
 		"no_cash_raising_candidates":    "현금 확보 후보 없음",
 		"no_futures_short_candidates":   "선물 숏 후보 없음",
-		"no_futures_close_candidates":   "선물 청산 후보 없음",
-		"holdings_coverage_unknown":     "보유 데이터 범위 미확인",
 		"holdings_snapshot_unavailable": "보유 스냅숏 미수신",
 		"holdings_snapshot_age_unknown": "보유 스냅숏 시각 미확인",
 		"holdings_snapshot_stale":       "오래된 보유 스냅숏",

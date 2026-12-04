@@ -173,13 +173,13 @@ func TestBoardPageAndFragments(t *testing.T) {
 	body := request(t, h, "GET", "/", false, 200)
 	requireText(t, body, "저장된 최신 회차", "후보 컷오프", "국내 · KRX 정규장", "점수에 쓴 가격 기준: 2026-11-30 14:09 KST",
 		"2026-11-30 14:10 KST", "회차 11111111", "저장 점수(회차 기준)", "실시간 시세는 표시하지 않습니다", " 전", "75.4점", "70%", "SYN20", "더 보기", "미국", "업비트", "바이낸스",
-		`hx-target="#board-rows"`, `src="/assets/htmx.min.js"`)
-	rejectText(t, body, "SYN21", "선물 숏 후보")
+		`hx-target="#board-rows"`, `src="/assets/htmx.min.js"`, "후보 점수표", "오늘 움직임", `/movers?market=kr`)
+	rejectText(t, body, "SYN21", "선물 숏 후보", `id="movers"`, "hx-get=\"/movers", "every 15s")
 	if strings.Index(body, `aria-label="시장"`) > strings.Index(body, "run-picker") {
 		t.Error("market switch should appear before run selection")
 	}
-	requireText(t, body, "현재 장:", "저장 점수: KRX 정규장 14:10", "점수 시각", "시장 흐름", "준비 중", "감축 · 현금 확보", "매도 검토")
-	rejectText(t, body, `href="/?board=buy&amp;market=us&amp;run=`)
+	requireText(t, body, "현재 장:", "저장 점수: KRX 정규장 14:10", "점수 시각", "시장 흐름", "준비 중", "감축 · 현금 확보", "감축")
+	rejectText(t, body, `href="/?board=buy&amp;market=us&amp;run=`, "매도 검토")
 	if strings.Count(body, `class="candidate"`) != 20 {
 		t.Error("initial page should render 20 candidates")
 	}
@@ -364,7 +364,8 @@ func TestBinanceShowsFuturesBoardsAndSummary(t *testing.T) {
 		"futures_short": {State: "ranked"},
 	}
 	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=binance", false, 200)
-	requireText(t, body, "선물 포지션 청산", "선물 숏 후보", "후보 없음", "후보 있음")
+	requireText(t, body, "선물 포지션 청산", "선물 숏 후보", "후보 없음", "후보 있음", "선물 청산 후보 없음")
+	rejectText(t, body, "no_futures_close_candidates")
 }
 
 func TestFilterLengthMatchesBrowserUTF16Units(t *testing.T) {

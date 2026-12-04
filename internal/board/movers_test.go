@@ -220,7 +220,7 @@ func TestBoardMoversMissingReferenceRendersOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := request(t, h, "GET", "/", false, 200)
+	body := request(t, h, "GET", "/movers?market=kr", false, 200)
 	requireText(t, body, `<span class="muted">기준 미확인</span>`)
 	rejectText(t, body, `미확인</span><small>기준 미확인`)
 }
@@ -316,33 +316,47 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := request(t, h, "GET", "/", false, 200)
-	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521000", "전일 종가 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`)
-	if strings.Index(body, `id="movers"`) > strings.Index(body, `id="board-rows"`) {
-		t.Error("movers must come before the candidate tables")
-	}
+	board := request(t, h, "GET", "/", false, 200)
+	requireText(t, board, "후보 점수표", `<a href="/movers?market=kr`)
+	rejectText(t, board, `id="movers"`, "HD현대일렉트릭", `hx-get="/movers`)
+	body := request(t, h, "GET", "/movers?market=kr", false, 200)
+	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521000", "전일 종가 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`, "후보 점수표", `movers-cards`)
 	data.Bars["267260"] = nil
-	body = request(t, h, "GET", "/?market=kr", false, 200)
+	body = request(t, h, "GET", "/movers?market=kr", false, 200)
 	requireText(t, body, `<span class="muted">미수집</span>`)
-	requireText(t, request(t, h, "GET", "/?market=kr&run="+runID, false, 200), "오늘 움직임")
-	rejectText(t, request(t, h, "GET", "/?market=kr&run="+runID, true, 200), "오늘 움직임")
-	usHandler := handlerFor(t, &fixture{run: testRun("us")})
-	rejectText(t, request(t, usHandler, "GET", "/?market=us", false, 200), "오늘 움직임")
+	requireText(t, request(t, h, "GET", "/movers?market=kr&run="+runID, false, 200), "오늘 움직임", `href="/?board=buy&amp;market=kr&amp;run=`+runID)
+	rejectText(t, request(t, h, "GET", "/?market=kr&run="+runID, true, 200), `id="movers"`, "오늘 움직임")
+	usMovers, usErr := NewWithDataUseReader(&fixture{run: testRun("us")}, nil, WithMovers(moverFake{data: data}), withTestLatest(testRun("us")))
+	if usErr != nil {
+		t.Fatal(usErr)
+	}
+	usBody := request(t, usMovers, "GET", "/movers?market=us", false, 200)
+	requireText(t, usBody, "국내부터 제공합니다")
+	rejectText(t, usBody, `id="movers"`)
+	request(t, usMovers, "GET", "/movers?market=us", true, 404)
 }
 
 func TestBoardMoversReadFailureStillRendersBoard(t *testing.T) {
 	run := testRun("kr")
 	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
 	h, _ := NewWithDataUseReader(f, nil, WithMovers(moverFake{err: errors.New("boom")}), withTestLatest(run))
-	body := request(t, h, "GET", "/", false, 200)
-	requireText(t, body, "움직임 자료를 불러올 수 없습니다", "후보 컷오프")
+	board := request(t, h, "GET", "/", false, 200)
+	requireText(t, board, "후보 컷오프")
+	rejectText(t, board, "움직임 자료를 불러올 수 없습니다")
+	body := request(t, h, "GET", "/movers?market=kr", false, 200)
+	requireText(t, body, "움직임 자료를 불러올 수 없습니다")
 	rejectText(t, body, "boom")
 }
 
 func TestBoardWithoutMoverSourceIsUnchanged(t *testing.T) {
 	run := testRun("kr")
 	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
-	rejectText(t, request(t, handlerFor(t, f), "GET", "/", false, 200), "오늘 움직임")
+	h := handlerFor(t, f)
+	rejectText(t, request(t, h, "GET", "/", false, 200), `id="movers"`)
+	body := request(t, h, "GET", "/movers?market=kr", false, 200)
+	requireText(t, body, "오늘 움직임 자료가 연결되지 않았습니다", "후보 점수표는 그대로 볼 수 있습니다")
+	rejectText(t, body, `id="movers"`)
+	request(t, h, "GET", "/movers?market=kr", true, 404)
 }
 
 func timelineRun(id string, cutoff time.Time, rows map[string][]at.ScoringRow) at.ScoringRun {
@@ -381,7 +395,7 @@ func TestSymbolTimelineSeparatesNewEntryAndAddOn(t *testing.T) {
 			t.Errorf("entry from run %s", e.RunID)
 		}
 	}
-	want := []string{"매수 후보/신규 진입/3", "매수 후보/추가 매수/5", "매도 검토//—"}
+	want := []string{"매수 후보/신규 진입/3", "매수 후보/추가 매수/5", "감축//—"}
 	if strings.Join(kinds, "|") != strings.Join(want, "|") {
 		t.Errorf("entries = %v, want %v", kinds, want)
 	}
