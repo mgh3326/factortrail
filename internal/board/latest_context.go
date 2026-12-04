@@ -105,8 +105,9 @@ func (c *latestContextCache) read(market, symbol string, force bool) (contextSna
 	if value, ok := c.values[key]; ok && !force && now.Sub(value.attemptedAt) < latestContextFreshness {
 		value.lastUsed = now
 		c.values[key] = value
+		snapshot := cloneContextSnapshot(value)
 		c.mu.Unlock()
-		return cloneContextSnapshot(value), nil
+		return snapshot, nil
 	}
 	if flight := c.flights[key]; flight != nil {
 		c.mu.Unlock()

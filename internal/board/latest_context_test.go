@@ -232,3 +232,39 @@ func TestLatestContextCacheSnapshotsDoNotSharePartReceiptMap(t *testing.T) {
 		t.Fatal("read result mutation changed the cache's per-part receipt map")
 	}
 }
+
+func TestLatestContextFastReadsCloneReceiptMapBeforeConcurrentRefresh(t *testing.T) {
+	reader := latestContextFunc(func(_ context.Context, market, symbol string) (at.LatestResearchContext, error) {
+		return sampleLatestContext(), nil
+	})
+	cache := newLatestContextCache(reader)
+	if _, err := cache.read("kr", "010120", false); err != nil {
+		t.Fatal(err)
+	}
+	cache.mu.Lock()
+	snapshot := cache.values[contextKey("kr", "010120")]
+	for i := 0; i < 20000; i++ {
+		snapshot.partReceived["synthetic-"+fmt.Sprint(i)] = cache.now()
+	}
+	cache.values[contextKey("kr", "010120")] = snapshot
+	cache.mu.Unlock()
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, force := range []bool{false, true} {
+		force := force
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for i := 0; i < 100; i++ {
+				if _, err := cache.read("kr", "010120", force); err != nil {
+					t.Errorf("read (force=%v): %v", force, err)
+					return
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+}
