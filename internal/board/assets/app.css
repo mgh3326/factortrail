@@ -239,10 +239,10 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .movers-cards li { border: 1px solid var(--border); padding: .6rem; margin-bottom: .5rem; }
 .movers-cards li > a { display: flex; align-items: baseline; gap: .35rem; text-decoration: none; }
 .movers-cards dl { margin: .45rem 0 0; }
-.movers-cards dl > div { display: flex; justify-content: space-between; gap: .6rem; padding: .25rem 0; border-top: 1px solid var(--border); font-size: .8125rem; }
+.movers-cards dl > div { display: flex; justify-content: space-between; gap: .6rem; padding: .25rem 0; border-top: 1px solid var(--border); font-size: .8125rem; min-width: 0; }
 .movers-cards dl > div:first-child { border-top: 0; }
-.movers-cards dt { color: var(--muted); }
-.movers-cards dd { margin: 0; text-align: right; }
+.movers-cards dt { color: var(--muted); flex: none; }
+.movers-cards dd { margin: 0; text-align: right; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 700px) {
   .movers-scroll { display: none; }
   .movers-cards { display: block; }
