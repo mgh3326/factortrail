@@ -20,36 +20,44 @@ type observedScoring struct {
 }
 
 func (s observedScoring) LatestRun(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
-	s.record()
 	ctx, st := observe.Start(ctx, observe.StageScoringRuns)
 	runs, err := s.next.LatestRun(ctx, market)
+	if err == nil {
+		s.record()
+	}
 	st.Query(len(runs))
 	st.End()
 	return runs, err
 }
 
 func (s observedScoring) Runs(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
-	s.record()
 	ctx, st := observe.Start(ctx, observe.StageScoringRuns)
 	runs, err := s.next.Runs(ctx, market)
+	if err == nil {
+		s.record()
+	}
 	st.Query(len(runs))
 	st.End()
 	return runs, err
 }
 
 func (s observedScoring) Run(ctx context.Context, market, id string) (autotrader.ScoringRun, error) {
-	s.record()
 	ctx, st := observe.Start(ctx, observe.StageScoringRun)
 	run, err := s.next.Run(ctx, market, id)
+	if err == nil {
+		s.record()
+	}
 	st.Query(runRows(run))
 	st.End()
 	return run, err
 }
 
 func (s observedScoring) Symbol(ctx context.Context, market, id, symbol string) (autotrader.ScoringRun, error) {
-	s.record()
 	ctx, st := observe.Start(ctx, observe.StageScoringSymbol)
 	run, err := s.next.Symbol(ctx, market, id, symbol)
+	if err == nil {
+		s.record()
+	}
 	st.Query(runRows(run))
 	st.End()
 	return run, err

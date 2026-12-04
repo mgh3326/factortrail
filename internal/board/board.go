@@ -173,21 +173,21 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	s.views = views
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.board)
-	mux.HandleFunc("GET /symbol", s.symbol)
-	mux.HandleFunc("GET /symbol/search", s.searchSymbol)
-	mux.HandleFunc("POST /symbol/prices", s.latestSymbolPrices)
-	mux.HandleFunc("POST /symbol/context", s.latestSymbolContext)
-	mux.HandleFunc("GET /run-notice", s.runNotice)
-	mux.HandleFunc("GET /latest-status", s.latestStatus)
-	mux.HandleFunc("GET /live-rsi", s.liveRSIFragment)
-	mux.HandleFunc("POST /live-rsi/request", s.requestLiveRSI)
-	mux.HandleFunc("GET /events", s.runs.serve)
-	mux.HandleFunc("GET /strategies", s.strategiesPage)
-	mux.HandleFunc("GET /collection-status", s.collectionStatusPage)
-	mux.HandleFunc("GET /strategies/confirm", s.strategyConfirm)
-	mux.HandleFunc("POST /strategies/approve", s.strategyAct(actionApprove))
-	mux.HandleFunc("POST /strategies/pause", s.strategyAct(actionPause))
+	mux.HandleFunc("GET /{$}", s.trackRoute("root", s.board))
+	mux.HandleFunc("GET /symbol", s.trackRoute("symbol", s.symbol))
+	mux.HandleFunc("GET /symbol/search", s.trackRoute("symbol.search", s.searchSymbol))
+	mux.HandleFunc("POST /symbol/prices", s.trackRoute("symbol.prices", s.latestSymbolPrices))
+	mux.HandleFunc("POST /symbol/context", s.trackRoute("symbol.context", s.latestSymbolContext))
+	mux.HandleFunc("GET /run-notice", s.trackRoute("run-notice", s.runNotice))
+	mux.HandleFunc("GET /latest-status", s.trackRoute("latest-status", s.latestStatus))
+	mux.HandleFunc("GET /live-rsi", s.trackRoute("live-rsi", s.liveRSIFragment))
+	mux.HandleFunc("POST /live-rsi/request", s.trackRoute("live-rsi.request", s.requestLiveRSI))
+	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
+	mux.HandleFunc("GET /strategies", s.trackRoute("strategies", s.strategiesPage))
+	mux.HandleFunc("GET /collection-status", s.trackRoute("collection-status", s.collectionStatusPage))
+	mux.HandleFunc("GET /strategies/confirm", s.trackRoute("strategies.confirm", s.strategyConfirm))
+	mux.HandleFunc("POST /strategies/approve", s.trackRoute("strategies.approve", s.strategyAct(actionApprove)))
+	mux.HandleFunc("POST /strategies/pause", s.trackRoute("strategies.pause", s.strategyAct(actionPause)))
 	for path, contentType := range map[string]string{
 		"/assets/app.css":           "text/css; charset=utf-8",
 		"/assets/run-notice.js":     "text/javascript; charset=utf-8",
@@ -206,15 +206,19 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.collectionUsage != nil && !strings.HasPrefix(r.URL.Path, "/assets/") {
-			s.collectionUsage.Record("board", "endpoint:"+r.URL.Path, time.Now())
-		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		mux.ServeHTTP(w, r)
 	}), nil
+}
+
+func (s server) trackRoute(name string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.markCollectionRead("board", "endpoint:"+name)
+		next(w, r)
+	}
 }
 
 type selection struct {
@@ -813,6 +817,7 @@ func (s server) liveRSIData(ctx context.Context, market, symbol string, now time
 	if err != nil {
 		return nil, nil, "실시간 RSI 자료를 불러올 수 없습니다"
 	}
+	s.markCollectionRead("board", "research."+market+"_candles_1m")
 	values := calculateLiveRSI(market, bars, now)
 	return values, bars, ""
 }

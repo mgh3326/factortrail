@@ -46,6 +46,21 @@ func (emptyScoringSource) Symbol(context.Context, string, string, string) (autot
 	return autotrader.ScoringRun{}, nil
 }
 
+type failedScoringSource struct{}
+
+func (failedScoringSource) LatestRun(context.Context, string) ([]autotrader.ScoringRunSummary, error) {
+	return nil, fmt.Errorf("offline")
+}
+func (failedScoringSource) Runs(context.Context, string) ([]autotrader.ScoringRunSummary, error) {
+	return nil, fmt.Errorf("offline")
+}
+func (failedScoringSource) Run(context.Context, string, string) (autotrader.ScoringRun, error) {
+	return autotrader.ScoringRun{}, fmt.Errorf("offline")
+}
+func (failedScoringSource) Symbol(context.Context, string, string, string) (autotrader.ScoringRun, error) {
+	return autotrader.ScoringRun{}, fmt.Errorf("offline")
+}
+
 func TestObservedScoringRecordsBoardConsumerHit(t *testing.T) {
 	usage := collectionusage.New()
 	if _, err := (observedScoring{next: emptyScoringSource{}, usage: usage}).LatestRun(context.Background(), "kr"); err != nil {
@@ -53,6 +68,16 @@ func TestObservedScoringRecordsBoardConsumerHit(t *testing.T) {
 	}
 	if _, ok := usage.LastUsed("board", "review.candidate_scoring_runs"); !ok {
 		t.Fatal("board scoring read did not update the consumer counter")
+	}
+}
+
+func TestObservedScoringDoesNotRecordFailedRead(t *testing.T) {
+	usage := collectionusage.New()
+	if _, err := (observedScoring{next: failedScoringSource{}, usage: usage}).LatestRun(context.Background(), "kr"); err == nil {
+		t.Fatal("scoring read unexpectedly succeeded")
+	}
+	if _, ok := usage.LastUsed("board", "review.candidate_scoring_runs"); ok {
+		t.Fatal("failed scoring read was recorded as a successful collection hit")
 	}
 }
 
@@ -64,10 +89,18 @@ func TestMCPReadCollectionsMapsATTables(t *testing.T) {
 	}{
 		{"get_bars", map[string]any{"market": "kr", "tf": "1m"}, "research.kr_candles_1m"},
 		{"get_bars", map[string]any{"market": "us", "tf": "1d"}, "public.us_candles_1d"},
+		{"get_bars", map[string]any{"market": "crypto", "tf": "1m"}, "research.crypto_candles_1m"},
 		{"latest_symbol", map[string]any{"market": "kr"}, "research.kr_candles_1m"},
+		{"retro_symbol_minutes", map[string]any{"market": "us"}, "research.us_candles_1m"},
+		{"get_bars", map[string]any{"market": "kr", "tf": "5m"}, ""},
+		{"get_bars", map[string]any{"market": "kr", "tf": "60m"}, ""},
+		{"get_bars", map[string]any{"market": "kr", "tf": "bad"}, ""},
 	}
 	for _, tt := range tests {
 		got := mcpReadCollections(tt.tool, tt.args)
+		if tt.want == "" && len(got) == 0 {
+			continue
+		}
 		if len(got) != 1 || got[0] != tt.want {
 			t.Errorf("mcpReadCollections(%q, %v) = %v, want %q", tt.tool, tt.args, got, tt.want)
 		}

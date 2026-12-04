@@ -296,18 +296,30 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 
 func mcpReadCollections(tool string, args map[string]any) []string {
 	market, _ := args["market"].(string)
-	if market != "kr" && market != "us" {
-		return nil
-	}
 	switch tool {
 	case "latest_symbol":
+		if market != "kr" && market != "us" {
+			return nil
+		}
 		return []string{"research." + market + "_candles_1m"}
-	case "get_bars":
+	case "get_bars", "retro_symbol_minutes":
+		if market != "kr" && market != "us" && market != "crypto" {
+			return nil
+		}
+		if tool == "retro_symbol_minutes" && market == "crypto" {
+			return nil
+		}
 		tf, _ := args["tf"].(string)
+		if tool == "retro_symbol_minutes" {
+			tf = "1m"
+		}
 		if tf == "1m" {
 			return []string{"research." + market + "_candles_1m"}
 		}
-		return []string{"public." + market + "_candles_1d"}
+		if tf == "1d" {
+			return []string{"public." + market + "_candles_1d"}
+		}
+		return nil
 	default:
 		return nil
 	}

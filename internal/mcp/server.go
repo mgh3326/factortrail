@@ -160,16 +160,16 @@ func toolObserver(allowed map[string]struct{}, onToolCall func(string, time.Dura
 			if _, known := allowed[name]; !known {
 				return next(ctx, method, req)
 			}
-			if onCollectionRead != nil {
-				args := map[string]any{}
-				_ = json.Unmarshal(call.Params.Arguments, &args)
-				onCollectionRead(name, args)
-			}
 			start := time.Now()
 			res, err := next(ctx, method, req)
 			failed := err != nil
 			if r, ok := res.(*gmcp.CallToolResult); ok && r.IsError {
 				failed = true
+			}
+			if onCollectionRead != nil && !failed {
+				args := map[string]any{}
+				_ = json.Unmarshal(call.Params.Arguments, &args)
+				onCollectionRead(name, args)
 			}
 			if onToolCall != nil {
 				onToolCall(name, time.Since(start), failed)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"strconv"
@@ -14,11 +15,18 @@ import (
 )
 
 const redisRecordScript = `
-local count = redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2])
-redis.call('HSET', KEYS[2], ARGV[1], ARGV[3])
+local added = redis.call('SADD', KEYS[3], ARGV[1])
+if added == 1 then
+  redis.call('HINCRBY', KEYS[1], ARGV[2], 1)
+end
+local previous = redis.call('HGET', KEYS[2], ARGV[2])
+if (not previous) or previous < ARGV[3] then
+  redis.call('HSET', KEYS[2], ARGV[2], ARGV[3])
+end
 redis.call('EXPIRE', KEYS[1], ARGV[4])
 redis.call('EXPIRE', KEYS[2], ARGV[4])
-return count
+redis.call('EXPIRE', KEYS[3], ARGV[4])
+return added
 `
 
 type Redis struct {
@@ -65,7 +73,7 @@ func NewRedis(dsn, prefix string) (*Redis, error) {
 }
 
 func (r *Redis) Record(ctx context.Context, hit Hit) error {
-	if hit.Kind != "board" && hit.Kind != "mcp" || hit.Collection == "" || len(hit.Collection) > 256 || hit.LastUsed.IsZero() {
+	if hit.Kind != "board" && hit.Kind != "mcp" || hit.Collection == "" || len(hit.Collection) > 256 || hit.LastUsed.IsZero() || hit.EventID == "" {
 		return errors.New("invalid collection usage hit")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -75,9 +83,9 @@ func (r *Redis) Record(ctx context.Context, hit Hit) error {
 		return errors.New("collection usage storage unavailable")
 	}
 	defer conn.Close()
-	_, err = redis.DoContext(conn, ctx, "EVAL", redisRecordScript, 2,
-		r.prefix+"hits:"+hit.Kind, r.prefix+"last:"+hit.Kind,
-		hit.Collection, 1, hit.LastUsed.UTC().Format(time.RFC3339Nano), 90*24*60*60)
+	_, err = redis.DoContext(conn, ctx, "EVAL", redisRecordScript, 3,
+		r.prefix+"hits:"+hit.Kind, r.prefix+"last:"+hit.Kind, r.prefix+"events:"+hit.Kind,
+		hit.EventID, hit.Collection, encodeTimestamp(hit.LastUsed), 90*24*60*60)
 	if err != nil {
 		return errors.New("collection usage storage unavailable")
 	}
@@ -107,7 +115,7 @@ func (r *Redis) Snapshot(ctx context.Context) ([]Hit, error) {
 			if err != nil {
 				continue
 			}
-			at, err := time.Parse(time.RFC3339Nano, times[collection])
+			at, err := decodeTimestamp(times[collection])
 			if err != nil {
 				continue
 			}
@@ -115,4 +123,14 @@ func (r *Redis) Snapshot(ctx context.Context) ([]Hit, error) {
 		}
 	}
 	return out, nil
+}
+
+func encodeTimestamp(at time.Time) string { return fmt.Sprintf("%013d", at.UTC().UnixMilli()) }
+
+func decodeTimestamp(raw string) (time.Time, error) {
+	ms, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.UnixMilli(ms).UTC(), nil
 }

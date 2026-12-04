@@ -8,12 +8,12 @@
 {{if .Available}}
 <p class="muted">기준 시각 · {{.AsOf}}</p>
 {{range .Collectors}}
-<section class="panel collection-status-collector">
+<section class="panel collection-status-collector" data-collector="{{.Job}}">
   <h2>{{.Job}} <span class="state-pill">{{.Verdict}}</span></h2>
   <p>스케줄 실행 · {{.RunCount}}</p>
   {{if .Consumers}}
   <h3>소비자별 마지막 사용</h3>
-  <ul>{{range .Consumers}}<li>{{.Kind}} · {{.LastUsed}}</li>{{end}}</ul>
+  <ul>{{range .Consumers}}<li data-consumer="{{.Kind}}">{{.Kind}} · {{.LastUsed}}</li>{{end}}</ul>
   {{end}}
   {{if .Tables}}
   <h3>테이블 상태</h3>

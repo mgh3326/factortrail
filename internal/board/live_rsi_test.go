@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/collectionusage"
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -100,6 +101,18 @@ type emptyMinuteSource struct{}
 
 func (emptyMinuteSource) ReadSessionMinutes(context.Context, string, string, time.Time) ([]MinuteBar, error) {
 	return nil, nil
+}
+
+func TestLiveRSIStoredMinuteReadRecordsCollectionHit(t *testing.T) {
+	usage := collectionusage.New()
+	s := server{rsi: emptyMinuteSource{}, collectionUsage: usage}
+	_, _, readErr := s.liveRSIData(context.Background(), "kr", "005930", time.Now())
+	if readErr != "" {
+		t.Fatalf("live RSI read error = %q", readErr)
+	}
+	if _, ok := usage.LastUsed("board", "research.kr_candles_1m"); !ok {
+		t.Fatal("successful live RSI minute read did not record the table hit")
+	}
 }
 
 func TestSymbolPageShowsNoBarsWithoutANumber(t *testing.T) {
