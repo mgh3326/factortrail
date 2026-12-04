@@ -246,8 +246,8 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 		"미실현 수익률: 0.12", "사유 코드: below_threshold, stale_position", "future metric: kept",
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=new_entry&amp;run=`+runID+`&amp;symbol=005930"`,
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=add_on&amp;run=`+runID+`&amp;symbol=005930"`,
-		"계획 있는 종목 1개", "계획은 신규 진입 행 기준", "매수 71000 – 72000")
-	if got := strings.Count(board, "매수 71000 – 72000"); got != 1 {
+		"계획 있는 종목 1개", "계획은 신규 진입 행 기준", "매수 지정가·상한: 71,000 – 72,000")
+	if got := strings.Count(board, "매수 지정가·상한: 71,000 – 72,000"); got != 1 {
 		t.Fatalf("rendered plan detail %d times, want once", got)
 	}
 	if got := strings.Count(board, `class="candidate"`); got != 3 {
@@ -278,7 +278,7 @@ func TestAddOnOnlyPlanAndLegacyDetailFallback(t *testing.T) {
 	}}
 	h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
 	board := request(t, h, "GET", "/?market=kr", false, 200)
-	requireText(t, board, "계획 있는 종목 1개", "매수 70000")
+	requireText(t, board, "계획 있는 종목 1개", "매수 지정가·상한: 70,000")
 
 	legacyLink := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=005930", false, 200)
 	requireText(t, legacyLink, "추가 매수", "저장 점수(회차 기준)")
@@ -475,7 +475,7 @@ func TestSymbolPage(t *testing.T) {
 	request(t, h, "GET", target+"&board=sell", false, 404)
 	f.run.LevelPlan = &at.ScoringLevelPlan{State: "active", MockOnly: true, QuoteCurrency: "USD", RationaleCodes: []string{"missing_bars", "unknown_code"}, BuyLimitPrice: stringPtr("100"), BuyMaxPrice: stringPtr("105"), SellTargetPrice: stringPtr("120"), StopPrice: stringPtr("95"), ValidUntil: stringPtr("2026-12-01T00:00:00Z")}
 	body = request(t, h, "GET", target, false, 200)
-	requireText(t, body, "기록 당시 상태 · 활성", "모의 전용 · 실거래 계획이 아닙니다", "매수 구간", "100 – 105", "목표가", "120", "손절가", "95", "2026-12-01 09:00 KST · 기준 컷오프 뒤", "가격 봉 누락", "기타 계획 근거")
+	requireText(t, body, "기록 당시 상태 · 활성", "모의 전용 · 실거래 계획이 아닙니다", "매수 지정가·상한", "100.00 – 105.00", "목표", "120.00", "손절·무효화", "95.00", "2026-12-01 09:00 KST · 기준 컷오프 뒤", "가격 봉 누락", "기타 계획 근거")
 	rejectText(t, body, "유효")
 	f.run.LevelPlan.ValidUntil = stringPtr("2026-11-30T04:00:00Z")
 	body = request(t, h, "GET", target, false, 200)
@@ -1192,8 +1192,8 @@ func TestBuyBoardShowsDerivedPlanCells(t *testing.T) {
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=buy&run="+runID, false, 200)
 	requireText(t, body,
 		"계획 · 주문 아님", "모의 전용",
-		"활성", "매수 100.10 – 105", "수량 10", "금액 1001.00 KRW",
-		"목표가 120", "손절가 95", "만기 2026-12-01 09:00 KST",
+		"활성", "매수 지정가·상한: 100 – 105", "수량·금액: 10 · 1,001",
+		"목표: 120", "손절·무효화: 95 · 미제공", "만기: 2026-12-01 09:00 KST",
 		"관찰", "가격 봉 누락", "만기 2026-12-02 09:00 KST",
 		"계획 없음(해당 회차의 계획 없음)",
 	)
@@ -1232,7 +1232,7 @@ func TestSellBoardShowsDerivedPlanCells(t *testing.T) {
 	}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=sell&run="+runID, false, 200)
 	requireText(t, body,
-		"계획 · 주문 아님", "목표 매도가 120", "손절가 95", "무효화 90",
+		"계획 · 주문 아님", "목표: 120", "손절·무효화: 95 · 90",
 		"계획 없음(계획 정보를 불러올 수 없음)",
 	)
 }

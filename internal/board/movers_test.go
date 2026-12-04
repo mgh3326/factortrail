@@ -109,7 +109,7 @@ func TestMoverMinuteCellShowsSparklineOrShortReason(t *testing.T) {
 	data, now := moversFixture()
 	section := buildMovers(data, now)
 	bar := rowOf(t, section, "267260").MinuteBar
-	if !strings.Contains(bar, "· 09:29 521000") || !strings.ContainsAny(bar, "▁▂▃▄▅▆▇█") {
+	if !strings.Contains(bar, "· 09:29 521,000") || !strings.ContainsAny(bar, "▁▂▃▄▅▆▇█") {
 		t.Fatalf("minute bar summary = %q, want sparkline and last bar", bar)
 	}
 	data.Bars["267260"] = nil
@@ -174,11 +174,11 @@ func TestMoverTwoReferenceChangesAreSeparateFields(t *testing.T) {
 	data, now := moversFixture()
 	hd := rowOf(t, buildMovers(data, now), "267260")
 	// last close = 500000+700*29+700 = 521000; prev close 493000; open 500000.
-	wantPrevClose := "기준 2026-12-02 KRX 정규장 종가 493000 (KRX 공식)"
+	wantPrevClose := "기준 2026-12-02 KRX 정규장 종가 493,000 (KRX 공식)"
 	if hd.ChangePrevClose.Text != "+5.68%" || hd.ChangePrevClose.Reason != wantPrevClose {
 		t.Errorf("vs prev close = %+v, want reason %q", hd.ChangePrevClose, wantPrevClose)
 	}
-	if hd.ChangeOpen.Text != "+4.20%" || !strings.Contains(hd.ChangeOpen.Reason, "시가 500000") {
+	if hd.ChangeOpen.Text != "+4.20%" || !strings.Contains(hd.ChangeOpen.Reason, "시가 500,000") {
 		t.Errorf("vs open = %+v", hd.ChangeOpen)
 	}
 	if hd.ChangePrevClose.Text == hd.ChangeOpen.Text {
@@ -197,7 +197,7 @@ func TestMoverPrevCloseLabelsSourceAndNeverFallsBack(t *testing.T) {
 	data.PrevClose["267260"] = PrevClose{Close: 493000, Date: "2026-12-02", Source: "kr_candles_1d"}
 	delete(data.PrevClose, "034020")
 	section := buildMovers(data, now)
-	if got := rowOf(t, section, "267260").ChangePrevClose.Reason; got != "기준 2026-12-02 KRX 정규장 종가 493000 (저장 일봉)" {
+	if got := rowOf(t, section, "267260").ChangePrevClose.Reason; got != "기준 2026-12-02 KRX 정규장 종가 493,000 (저장 일봉)" {
 		t.Errorf("stored daily reason = %q", got)
 	}
 	if row := rowOf(t, section, "034020"); row.ChangePrevClose.Text != "" || row.ChangePrevClose.Reason != "기준 미확인" {
@@ -230,7 +230,7 @@ func TestMoverShowsPriceWhenTurnoverIsMissing(t *testing.T) {
 	data.Bars["267260"][10].Value = nil
 	section := buildMovers(data, now)
 	row := rowOf(t, section, "267260")
-	if row.Last.Text != "521000" || row.Move15.Text != "+2.06%" || row.FirstReceipt != "09:21:58" {
+	if row.Last.Text != "521,000" || row.Move15.Text != "+2.06%" || row.FirstReceipt != "09:21:58" {
 		t.Fatalf("missing turnover hid price or receipt data: %+v", row)
 	}
 	if row.ValueUsual.Text != "" || row.ValueUsual.Reason != "오늘 KRX 분봉 거래대금 일부 없음" {
@@ -245,7 +245,7 @@ func TestMoverRecentBarsDoNotSupplyTheSessionOpen(t *testing.T) {
 	data, now := moversFixture()
 	data.Bars["267260"] = data.Bars["267260"][1:]
 	row := rowOf(t, buildMovers(data, now), "267260")
-	if row.Last.Text != "521000" || row.Move5.Text != "+0.68%" {
+	if row.Last.Text != "521,000" || row.Move5.Text != "+0.68%" {
 		t.Fatalf("partial session hid recent prices: %+v", row)
 	}
 	if row.ChangeOpen.Text != "" || row.ChangeOpen.Reason != "세션 시가 분봉 없음" {
@@ -543,7 +543,7 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 	requireText(t, board, "후보 점수표", `<a href="/movers?market=kr`)
 	rejectText(t, board, `id="movers"`, "HD현대일렉트릭", `hx-get="/movers`)
 	body := request(t, h, "GET", "/movers?market=kr", false, 200)
-	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521000", "전일 종가 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`, "후보 점수표", `movers-cards`)
+	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521,000", "전일 종가 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`, "후보 점수표", `movers-cards`)
 	data.Bars["267260"] = nil
 	body = request(t, h, "GET", "/movers?market=kr", false, 200)
 	requireText(t, body, `<span class="muted">미수집</span>`)

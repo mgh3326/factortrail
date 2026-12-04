@@ -13,6 +13,7 @@ import (
 )
 
 type priceMinutes struct {
+	Market                                string
 	Retro                                 bool
 	HasRun                                bool
 	LatestURL, RetroURL, ReadURL, NextURL string
@@ -48,7 +49,7 @@ func WithPriceMinutes(latest *autotrader.MinuteRequests, calendar MinuteSessionS
 func (s server) symbolPrices(ctx context.Context, selected selection, run autotrader.ScoringRun, symbol string, query url.Values) *priceMinutes {
 	latestURL := selected.url("/symbol", symbol)
 	view := &priceMinutes{
-		Retro: query.Get("price_mode") == "retro", HasRun: true, LatestURL: latestURL,
+		Market: selected.Market, Retro: query.Get("price_mode") == "retro", HasRun: true, LatestURL: latestURL,
 		RetroURL: latestURL + "&price_mode=retro", ReadURL: selected.url("/symbol/prices", symbol),
 	}
 	if !view.Retro {
@@ -109,7 +110,7 @@ func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if selected.RunID == "" {
-		view := &priceMinutes{LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol), CanRefresh: true}
+		view := &priceMinutes{Market: selected.Market, LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol), CanRefresh: true}
 		if selected.Market != "kr" && selected.Market != "us" {
 			view.Status = autotrader.LatestUnsupported
 		} else {

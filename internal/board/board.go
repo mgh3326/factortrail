@@ -148,6 +148,9 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	views, err := template.New("").Funcs(template.FuncMap{
 		"hasStrategies": func() bool { return s.strategies != nil },
 		"priceTime":     priceTime, "rawPrice": rawPrice,
+		"displayPlanPrice": displayPlanPrice, "displayPlanPriceForMarket": displayPlanPriceForMarket, "displayPlanQuantity": displayPlanQuantity,
+		"displayPlanAmount": displayPlanAmount, "displayPlanAmountForMarket": displayPlanAmountForMarket,
+		"displayRawPrice": displayRawPrice, "displayStoredPrice": displayStoredPrice, "displayNumber": displayNumber,
 		"label": label, "date": date, "priceBasis": priceBasis, "priceBasisValue": priceBasisValue, "age": age,
 		"rowKindLabel":  rowKindLabel,
 		"addOnEvidence": addOnEvidence,
@@ -321,6 +324,7 @@ type link struct {
 
 type candidate struct {
 	autotrader.ScoringRow
+	Market      string
 	URL         string
 	PlanOnRow   bool
 	PlanPresent bool
@@ -648,7 +652,7 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 	for _, row := range visible {
 		link := pinned
 		link.RowKind = effectiveRowKind(row.RowKind)
-		entry := candidate{ScoringRow: row, URL: link.url("/symbol", row.Symbol), PlanRowKind: "new_entry"}
+		entry := candidate{ScoringRow: row, Market: p.Market, URL: link.url("/symbol", row.Symbol), PlanRowKind: "new_entry"}
 		if p.Board == "buy" {
 			if kind, ok := planKinds[row.Symbol]; ok {
 				entry.PlanRowKind = kind

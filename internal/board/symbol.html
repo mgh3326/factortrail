@@ -78,9 +78,9 @@
     <p class="plan-state">{{historicalPlanState .State}}{{with .QuoteCurrency}} · 기준 통화 {{.}}{{end}}</p>
     {{if .MockOnly}}<p class="plan-mock-only" role="status">모의 전용 · 실거래 계획이 아닙니다</p>{{end}}
     <dl>
-      <div><dt>매수 구간</dt><dd>{{present .BuyLimitPrice}} – {{present .BuyMaxPrice}}</dd></div>
-      <div><dt>목표가</dt><dd>{{present .SellTargetPrice}}</dd></div>
-      <div><dt>손절가</dt><dd>{{present .StopPrice}}</dd></div>
+      <div><dt>매수 지정가·상한</dt><dd>{{displayPlanPriceForMarket $.Market .QuoteCurrency .BuyLimitPrice}} – {{displayPlanPriceForMarket $.Market .QuoteCurrency .BuyMaxPrice}}</dd></div>
+      <div><dt>목표</dt><dd>{{displayPlanPriceForMarket $.Market .QuoteCurrency .SellTargetPrice}}</dd></div>
+      <div><dt>손절·무효화</dt><dd>{{displayPlanPriceForMarket $.Market .QuoteCurrency .StopPrice}}</dd></div>
       <div class="plan-expiry"><dt>만료</dt><dd>{{planExpiry .ValidUntil $.Run.CutoffAt}}</dd></div>
     </dl>
     {{with .ReasonCode}}<p class="muted">계획 사유 · {{label .}}</p>{{end}}
@@ -178,9 +178,9 @@
   {{with .Status}}<p role="status">{{.Label}}</p>{{end}}
   {{with .Result}}
   <p>시세 · {{.QuoteStatus}} · {{.QuoteStatus.Label}}</p>
-  {{with .Quote}}<p>{{rawPrice .Price}} · {{template "latest-price-provenance" .}}</p>{{end}}
+  {{with .Quote}}<p>{{displayRawPrice $.Market .Price}} · {{template "latest-price-provenance" .}}</p>{{end}}
   <p>분봉 · {{.BarsStatus}} · {{.BarsStatus.Label}} · {{len .Bars}}개</p>
-  {{if .Bars}}<ul>{{range .Bars}}<li>{{rawPrice .Close}} · {{template "latest-price-provenance" .}}</li>{{end}}</ul>{{end}}
+  {{if .Bars}}<ul>{{range .Bars}}<li>{{displayRawPrice $.Market .Close}} · {{template "latest-price-provenance" .}}</li>{{end}}</ul>{{end}}
   {{with .MinuteRead}}{{if .State}}
   <p role="status">{{.State}} · {{if eq .State "partial"}}부분 수신{{else}}조회 범위 완료{{end}}{{with .RemainingRange}} · 남은 범위 {{priceTime .From}} ~ {{priceTime .To}}{{end}}{{with .RequestState}} · 요청 상태 {{.}}{{end}}{{with .RequestID}} · 요청 ID {{rawPrice .}}{{end}}</p>
   {{end}}{{end}}
@@ -211,5 +211,5 @@
 {{define "latest-price-provenance"}}{{.Venue}} · {{.Session}} · {{with .Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .MarketTime}} · 최초 수신 {{priceTime .FirstReceivedAt}} · 조회 {{priceTime .ReadAt}}{{end}}
 
 {{define "stored-price-bar"}}
-<li>{{with .ClosePrice}}{{.}}{{else}}가격 미확인{{end}} · {{with .Venue}}{{.}}{{else}}거래소 미확인{{end}} · {{with .SessionSegment}}{{.}}{{else}}세션 미확인{{end}} · {{with .Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .Time}} · 최초 수신 {{with .FirstReceivedAt}}{{priceTime .}}{{else}}미확인{{end}}{{with .RevisedAt}} · 수정 수신 {{priceTime .}}{{end}}</li>
+<li>{{displayStoredPrice .Venue .ClosePrice}} · {{with .Venue}}{{.}}{{else}}거래소 미확인{{end}} · {{with .SessionSegment}}{{.}}{{else}}세션 미확인{{end}} · {{with .Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .Time}} · 최초 수신 {{with .FirstReceivedAt}}{{priceTime .}}{{else}}미확인{{end}}{{with .RevisedAt}} · 수정 수신 {{priceTime .}}{{end}}</li>
 {{end}}
