@@ -60,7 +60,14 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else if id == "mock_one" {
 				status = "mock_running"
 			}
-			io.WriteString(w, `{"strategy_id":"`+id+`","stage":"mock_running","history":[],"status":"`+status+`","signals":[{"source":"kis_mock_signal_ledger","symbol":"005930","side":"buy","intended_quantity":2,"intended_price":"71000","created_at":"2026-12-03T05:01:00Z"}],"fills":[{"source":"kis_mock_order_ledger","symbol":"005930","side":"buy","quantity":2,"price":"71000","venue":"KIS","created_at":"2026-12-03T05:02:00Z"}],"why_not_bought":{"level_plan_watch_reasons":[{"market":"kr","symbol":"000660","reason_code":"below_threshold","reason_detail":"점수가 기준보다 낮음"}],"executor_refusals":[]},"next_review_date":"2026-12-10","sources":{"kis_mock_signal_ledger":{"available":true},"kis_mock_order_ledger":{"available":true},"kiwoom_mock_order_ledger":{"available":false,"reason":"UndefinedTable"},"level_plan_watch_reasons":{"available":true},"level_plan_executor_refusals":{"available":false,"reason":"not_persisted"}}}`)
+			extra := ""
+			switch id {
+			case "mock_one":
+				extra = `"planned_orders":` + plannedOrdersJSON + `,"execution_children":` + executionChildrenJSON + `,`
+			case "live_one":
+				extra = `"planned_orders":[],"execution_children":[],`
+			}
+			io.WriteString(w, `{"strategy_id":"`+id+`","stage":"mock_running","history":[],"status":"`+status+`",`+extra+`"signals":[{"source":"kis_mock_signal_ledger","symbol":"005930","side":"buy","intended_quantity":2,"intended_price":"71000","created_at":"2026-12-03T05:01:00Z"}],"fills":[{"source":"kis_mock_order_ledger","symbol":"005930","side":"buy","quantity":2,"price":"71000","venue":"KIS","created_at":"2026-12-03T05:02:00Z"}],"why_not_bought":{"level_plan_watch_reasons":[{"market":"kr","symbol":"000660","reason_code":"below_threshold","reason_detail":"점수가 기준보다 낮음"}],"executor_refusals":[]},"next_review_date":"2026-12-10","sources":{"kis_mock_signal_ledger":{"available":true},"kis_mock_order_ledger":{"available":true},"kiwoom_mock_order_ledger":{"available":false,"reason":"UndefinedTable"},"level_plan_watch_reasons":{"available":true},"level_plan_executor_refusals":{"available":false,"reason":"not_persisted"}`+activitySources(id)+`}}`)
 			return
 		}
 		f.gets++

@@ -101,7 +101,21 @@ type StrategyActivity struct {
 	WhyNotBought   map[string][]StrategyActivityRow  `json:"why_not_bought"`
 	NextReviewDate *string                           `json:"next_review_date"`
 	Sources        map[string]StrategyActivitySource `json:"sources"`
+	// PlannedOrders are the active level plan rows of the strategy's rule
+	// version in the newest live batch: what stratrun would order next.
+	// ExecutionChildren are the E1 intents issued for the strategy and the
+	// child requests sent under them. An AT that predates them omits both
+	// keys and their sources entries.
+	PlannedOrders     []StrategyActivityRow `json:"planned_orders"`
+	ExecutionChildren []StrategyActivityRow `json:"execution_children"`
 }
+
+// Bounds AT applies to the activity lists; a longer list is a schema mismatch.
+const (
+	maxActivityRows       = 20
+	maxPlannedOrderRows   = 50
+	maxExecutionChildRows = 20
+)
 
 // StrategyAction names one operator decision. OperatorEmail is the verified
 // Access email; the caller takes it from the request context, never from
@@ -220,7 +234,8 @@ func (s *Strategies) Activity(ctx context.Context, strategyID string) (StrategyA
 		activity.Signals == nil || activity.Fills == nil || activity.WhyNotBought == nil || activity.Sources == nil {
 		return StrategyActivity{}, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
 	}
-	if len(activity.Signals) > 20 || len(activity.Fills) > 20 {
+	if len(activity.Signals) > maxActivityRows || len(activity.Fills) > maxActivityRows ||
+		len(activity.PlannedOrders) > maxPlannedOrderRows || len(activity.ExecutionChildren) > maxExecutionChildRows {
 		return StrategyActivity{}, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
 	}
 	return activity, nil

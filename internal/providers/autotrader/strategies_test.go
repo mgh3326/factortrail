@@ -128,6 +128,10 @@ func TestStrategyActivityRejectsMalformedData(t *testing.T) {
 		"wrong strategy":   `{"strategy_id":"other","stage":"live","status":"live_running","signals":[],"fills":[],"why_not_bought":{},"sources":{}}`,
 		"unknown status":   `{"strategy_id":"a","stage":"live","status":"active","signals":[],"fills":[],"why_not_bought":{},"sources":{}}`,
 		"too many signals": `{"strategy_id":"a","stage":"live","status":"live_running","signals":[{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}],"fills":[],"why_not_bought":{},"sources":{}}`,
+		"too many planned orders": `{"strategy_id":"a","stage":"live","status":"live_running","signals":[],"fills":[],"why_not_bought":{},"sources":{},"planned_orders":[` +
+			strings.TrimSuffix(strings.Repeat("{},", 51), ",") + `]}`,
+		"too many E1 children": `{"strategy_id":"a","stage":"live","status":"live_running","signals":[],"fills":[],"why_not_bought":{},"sources":{},"execution_children":[` +
+			strings.TrimSuffix(strings.Repeat("{},", 21), ",") + `]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) })
