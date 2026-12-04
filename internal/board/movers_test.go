@@ -16,6 +16,7 @@ func kstAt(h, m, s int) time.Time { return time.Date(2026, 12, 3, h, m, s, 0, ks
 // `arrive` after its minute ended, except those listed in late.
 func minuteBars(fromMin, toMin int, open, step float64, arrive time.Duration, late map[int]time.Time) []MoverBar {
 	var out []MoverBar
+	value := 1e9
 	for m := fromMin; m <= toMin; m++ {
 		at := kstAt(9, m, 0)
 		price := open + step*float64(m-fromMin)
@@ -23,7 +24,7 @@ func minuteBars(fromMin, toMin int, open, step float64, arrive time.Duration, la
 		if t, ok := late[m]; ok {
 			received = t
 		}
-		out = append(out, MoverBar{At: at, ReceivedAt: received, Venue: "KRX", Open: price, Close: price + step, Value: 1e9})
+		out = append(out, MoverBar{At: at, ReceivedAt: received, Venue: "KRX", Open: price, Close: price + step, Value: &value})
 	}
 	return out
 }
@@ -187,6 +188,37 @@ func TestMoverTwoReferenceChangesAreSeparateFields(t *testing.T) {
 	}
 	if hd.Move5.Text != "+0.68%" || hd.Move15.Text != "+2.06%" {
 		t.Errorf("5/15 minute = %s / %s", hd.Move5.Text, hd.Move15.Text)
+	}
+}
+
+func TestMoverShowsPriceWhenTurnoverIsMissing(t *testing.T) {
+	data, now := moversFixture()
+	data.Bars["267260"][10].Value = nil
+	section := buildMovers(data, now)
+	row := rowOf(t, section, "267260")
+	if row.Last.Text != "521000" || row.Move15.Text != "+2.06%" || row.FirstReceipt != "09:21:58" {
+		t.Fatalf("missing turnover hid price or receipt data: %+v", row)
+	}
+	if row.ValueUsual.Text != "" || row.ValueUsual.Reason != "오늘 KRX 분봉 거래대금 일부 없음" {
+		t.Errorf("reported a comparison from partial turnover: %+v", row.ValueUsual)
+	}
+	if row := rowOf(t, section, "034020"); row.Last.Text == "" {
+		t.Error("missing turnover hid another symbol's price")
+	}
+}
+
+func TestMoverRecentBarsDoNotSupplyTheSessionOpen(t *testing.T) {
+	data, now := moversFixture()
+	data.Bars["267260"] = data.Bars["267260"][1:]
+	row := rowOf(t, buildMovers(data, now), "267260")
+	if row.Last.Text != "521000" || row.Move5.Text != "+0.68%" {
+		t.Fatalf("partial session hid recent prices: %+v", row)
+	}
+	if row.ChangeOpen.Text != "" || row.ChangeOpen.Reason != "세션 시가 분봉 없음" {
+		t.Errorf("used a later price as the session open: %+v", row.ChangeOpen)
+	}
+	if row.ValueUsual.Text != "" || row.ValueUsual.Reason != "오늘 KRX 정규장 시작 분봉 없음" {
+		t.Errorf("reported session turnover without the opening bar: %+v", row.ValueUsual)
 	}
 }
 

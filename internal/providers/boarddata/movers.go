@@ -77,9 +77,13 @@ const (
 		FROM research.kr_candles_1m
 		WHERE symbol = ANY($1::text[]) AND venue = 'KRX'
 		  AND session_date_kst < $2::date AND session_date_kst >= $2::date - $4::int
+		  AND time_utc >= (($2::date - $4::int)::timestamp AT TIME ZONE 'Asia/Seoul')
+		  AND time_utc < ($2::date::timestamp AT TIME ZONE 'Asia/Seoul')
 		  AND (time_utc AT TIME ZONE 'Asia/Seoul')::time >= TIME '09:00'
 		  AND (time_utc AT TIME ZONE 'Asia/Seoul')::time < $3::time
-		GROUP BY symbol, session_date_kst`
+		GROUP BY symbol, session_date_kst
+		HAVING COUNT(value) = COUNT(*)
+		  AND MIN((time_utc AT TIME ZONE 'Asia/Seoul')::time) = TIME '09:00'`
 	sectorQuery = `SELECT u.symbol, u.name, COALESCE(s.id::text, ''), COALESCE(s.name_kr, s.name_en, '')
 		FROM public.kr_symbol_universe AS u
 		LEFT JOIN public.symbol_sectors AS s ON s.id = u.sector_id
