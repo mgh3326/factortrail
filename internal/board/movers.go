@@ -219,25 +219,33 @@ const tossInvestorRankings = "토스 투자자 순위"
 const tossSectorRankings = "토스 섹터 상승 순위"
 
 // mergeMoverGaps reuses the previous snapshot's inputs for the sources that
-// failed in next (same trading date only). Every reused input is marked in
-// next.Stale with the previous fetch as its 갱신 실패 basis; a failed input
-// the previous fetch did not read stays absent so the board shows 미수집.
-// It is pure: the same two snapshots give the same merged data.
+// failed in next (same trading date only). Values copy forward on every
+// consecutive failure; the 갱신 실패 basis is the first failure's fetch,
+// carried in prev.Stale, and only a fresh failure (prev read the source)
+// stamps prevFetch. A failed input the previous fetch did not read stays
+// absent so the board shows 미수집. It is pure: the same two snapshots give
+// the same merged data.
 func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverData {
-	mark := func(stale map[string]time.Time, key string) map[string]time.Time {
-		if _, ok := prev.Gaps[key]; ok {
-			return stale
+	// basis carries the 갱신 실패 basis for a reused input: the previous
+	// Stale basis when already stale, else the previous fetch when the
+	// previous read produced the input. Nothing is marked when neither did.
+	basis := func(key string) {
+		if b, ok := prev.Stale[key]; ok && !b.IsZero() {
+			if next.Stale == nil {
+				next.Stale = map[string]time.Time{}
+			}
+			next.Stale[key] = b
+			return
 		}
-		if stale == nil {
-			stale = map[string]time.Time{}
-		}
-		stale[key] = prevFetch
-		return stale
-	}
-	keepListings := func(key string) {
 		if _, ok := prev.Gaps[key]; ok {
 			return
 		}
+		if next.Stale == nil {
+			next.Stale = map[string]time.Time{}
+		}
+		next.Stale[key] = prevFetch
+	}
+	keepListings := func(key string) {
 		seen := map[string]bool{}
 		for _, l := range next.Listed {
 			seen[l.Symbol] = true
@@ -249,7 +257,18 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 			seen[l.Symbol] = true
 			next.Listed = append(next.Listed, l)
 		}
-		next.Stale = mark(next.Stale, key)
+		basis(key)
+	}
+	keepBars := func(key string) {
+		if next.Bars == nil {
+			next.Bars = map[string][]MoverBar{}
+		}
+		for symbol, bars := range prev.Bars {
+			if _, ok := next.Bars[symbol]; !ok {
+				next.Bars[symbol] = bars
+			}
+		}
+		basis(key)
 	}
 	if _, failed := next.Gaps[tossInvestorRankings]; failed {
 		keepListings(tossInvestorRankings)
@@ -258,70 +277,46 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 		keepListings(tossSectorRankings)
 	}
 	if _, failed := next.Gaps["분봉"]; failed {
-		if _, ok := prev.Gaps["분봉"]; !ok {
-			if next.Bars == nil {
-				next.Bars = map[string][]MoverBar{}
-			}
-			for symbol, bars := range prev.Bars {
-				if _, ok := next.Bars[symbol]; !ok {
-					next.Bars[symbol] = bars
-				}
-			}
-		}
-		next.Stale = mark(next.Stale, "분봉")
+		keepBars("분봉")
 	}
 	if _, failed := next.Gaps["분봉 존재 여부"]; failed {
-		if _, ok := prev.Gaps["분봉 존재 여부"]; !ok {
-			if next.Bars == nil {
-				next.Bars = map[string][]MoverBar{}
-			}
-			for symbol, bars := range prev.Bars {
-				if _, ok := next.Bars[symbol]; !ok {
-					next.Bars[symbol] = bars
-				}
-			}
-		}
-		next.Stale = mark(next.Stale, "분봉 존재 여부")
+		keepBars("분봉 존재 여부")
 	}
 	if _, failed := next.Gaps["전일 종가"]; failed {
-		if _, ok := prev.Gaps["전일 종가"]; !ok {
-			if next.PrevClose == nil {
-				next.PrevClose = map[string]PrevClose{}
-			}
-			for symbol, pc := range prev.PrevClose {
-				if _, ok := next.PrevClose[symbol]; !ok {
-					next.PrevClose[symbol] = pc
-				}
+		if next.PrevClose == nil {
+			next.PrevClose = map[string]PrevClose{}
+		}
+		for symbol, pc := range prev.PrevClose {
+			if _, ok := next.PrevClose[symbol]; !ok {
+				next.PrevClose[symbol] = pc
 			}
 		}
-		next.Stale = mark(next.Stale, "전일 종가")
+		basis("전일 종가")
 	}
 	if _, failed := next.Gaps["동시각 거래대금"]; failed {
-		if _, ok := prev.Gaps["동시각 거래대금"]; !ok {
+		if len(next.Usual) == 0 && len(prev.Usual) > 0 {
 			next.Usual, next.UsualCutoff = prev.Usual, prev.UsualCutoff
 		}
-		next.Stale = mark(next.Stale, "동시각 거래대금")
+		basis("동시각 거래대금")
 	}
 	if _, failed := next.Gaps["섹터"]; failed {
-		if _, ok := prev.Gaps["섹터"]; !ok {
-			if next.Names == nil {
-				next.Names = map[string]string{}
-			}
-			for symbol, name := range prev.Names {
-				if _, ok := next.Names[symbol]; !ok {
-					next.Names[symbol] = name
-				}
-			}
-			if next.Sectors == nil {
-				next.Sectors = map[string]SymbolSector{}
-			}
-			for symbol, sector := range prev.Sectors {
-				if _, ok := next.Sectors[symbol]; !ok {
-					next.Sectors[symbol] = sector
-				}
+		if next.Names == nil {
+			next.Names = map[string]string{}
+		}
+		for symbol, name := range prev.Names {
+			if _, ok := next.Names[symbol]; !ok {
+				next.Names[symbol] = name
 			}
 		}
-		next.Stale = mark(next.Stale, "섹터")
+		if next.Sectors == nil {
+			next.Sectors = map[string]SymbolSector{}
+		}
+		for symbol, sector := range prev.Sectors {
+			if _, ok := next.Sectors[symbol]; !ok {
+				next.Sectors[symbol] = sector
+			}
+		}
+		basis("섹터")
 	}
 	return next
 }

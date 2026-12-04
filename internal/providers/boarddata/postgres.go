@@ -30,7 +30,15 @@ type Postgres struct {
 // calendar first. It is a setter so tests and the no-upstream path keep the
 // stored-dates fallback without changing OpenPostgres.
 func (p *Postgres) SetSessionCalendar(c SessionCalendar) {
-	p.calendar = c
+	if c == nil {
+		p.calendar = nil
+		return
+	}
+	if mc, ok := c.(*memoCalendar); ok {
+		p.calendar = mc
+		return
+	}
+	p.calendar = newMemoCalendar(c)
 }
 
 func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {

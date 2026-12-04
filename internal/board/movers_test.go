@@ -400,6 +400,54 @@ func TestMergeMoverGapsWithoutPreviousSuccessShowsMissing(t *testing.T) {
 	}
 }
 
+// An outage longer than one snapshot cycle reuses the same kept values with
+// the first failure's basis instead of dropping them as missing.
+func TestMergeMoverGapsKeepsValuesAcrossRepeatedFailures(t *testing.T) {
+	first := kstAt(9, 30, 15)
+	second := kstAt(9, 31, 0)
+	bars := minuteBars(0, 29, 500000, 700, 20*time.Second, nil)
+	prev := MoverData{
+		Date:   "2026-12-03",
+		Listed: []ListedSymbol{{Symbol: "012330", Source: tossInvestorRankings}},
+		Bars:   map[string][]MoverBar{"267260": bars},
+	}
+	fail := func() MoverData {
+		return MoverData{
+			Date: "2026-12-03",
+			Bars: map[string][]MoverBar{},
+			Gaps: map[string]string{
+				tossInvestorRankings: "읽을 수 없음",
+				"분봉":                 "읽을 수 없음",
+			},
+		}
+	}
+	once := mergeMoverGaps(prev, first, fail())
+	if len(once.Listed) != 1 || len(once.Bars["267260"]) != len(bars) {
+		t.Fatalf("first failure kept %+v", once)
+	}
+	again := mergeMoverGaps(once, second, fail())
+	kept := false
+	for _, l := range again.Listed {
+		if l.Symbol == "012330" && l.Source == tossInvestorRankings {
+			kept = true
+		}
+	}
+	if !kept || len(again.Bars["267260"]) != len(bars) {
+		t.Fatalf("second failure dropped the kept values: %+v", again)
+	}
+	for _, key := range []string{tossInvestorRankings, "분봉"} {
+		if again.Stale[key] != first {
+			t.Errorf("stale basis %q = %v, want the first failure's fetch %v", key, again.Stale[key], first)
+		}
+	}
+	section := buildMovers(again, kstAt(9, 32, 0))
+	for _, gap := range section.Gap {
+		if strings.Contains(gap, "미수집") {
+			t.Errorf("repeated failure rendered as missing: %q", gap)
+		}
+	}
+}
+
 type moverFake struct {
 	data    MoverData
 	capture *MoverCapture

@@ -478,6 +478,12 @@ func (a minuteSessionAdapter) CurrentMinuteRequestSessions(ctx context.Context, 
 // regular session unless every KRX_REGULAR row stands on not_trading_day.
 // An empty or undecidable answer is an error so the board falls back to the
 // stored session dates instead of pinning a wrong close.
+// calendarQueryTimeout bounds one session-observation lookup: the answer for
+// a past date is cached by the boarddata memo layer, so a slow calendar must
+// fail fast into the stored-dates fallback instead of spending the movers
+// read's shared deadline.
+const calendarQueryTimeout = 3 * time.Second
+
 type krxSessionCalendar struct {
 	provider *autotrader.Provider
 }
@@ -487,6 +493,8 @@ func (c krxSessionCalendar) IsKRXSession(ctx context.Context, date string) (bool
 	if err != nil {
 		return false, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, calendarQueryTimeout)
+	defer cancel()
 	year, month, d := day.Date()
 	market := autotrader.SessionObservationParamsMarketKr
 	result, err := c.provider.SessionObservation(ctx, &autotrader.SessionObservationParams{
@@ -517,7 +525,13 @@ func (c krxSessionCalendar) IsKRXSession(ctx context.Context, date string) (bool
 			autotrader.SessionObservationRowPhaseEnded,
 			autotrader.SessionObservationRowPhaseBeforeOpen:
 			return true, nil
+		case autotrader.SessionObservationRowPhaseNotTradingDay:
+			// A market holiday: a decided non-session.
 		case autotrader.SessionObservationRowPhaseUnknown:
+			unknown = true
+		default:
+			// A new or misspelled phase decodes without error: fail closed
+			// into the stored-dates fallback instead of asserting a holiday.
 			unknown = true
 		}
 	}

@@ -402,6 +402,40 @@ type SessionCalendar interface {
 	IsKRXSession(ctx context.Context, date string) (bool, error)
 }
 
+// memoCalendar memoizes IsKRXSession per date: a past date's session-hood
+// never changes, so every trading date resolves the calendar once and a
+// calendar outage on a later poll reuses the cached answers instead of
+// spending the read's deadline again. Errors are never cached.
+type memoCalendar struct {
+	mu    sync.Mutex
+	cache map[string]bool
+	next  SessionCalendar
+}
+
+func newMemoCalendar(next SessionCalendar) *memoCalendar {
+	return &memoCalendar{next: next}
+}
+
+func (m *memoCalendar) IsKRXSession(ctx context.Context, date string) (bool, error) {
+	m.mu.Lock()
+	if session, ok := m.cache[date]; ok {
+		m.mu.Unlock()
+		return session, nil
+	}
+	m.mu.Unlock()
+	session, err := m.next.IsKRXSession(ctx, date)
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	if m.cache == nil {
+		m.cache = map[string]bool{}
+	}
+	m.cache[date] = session
+	m.mu.Unlock()
+	return session, nil
+}
+
 // prevSession resolves the previous XKRX session before the movers trading
 // date from the AT/XKRX calendar first: weekends and calendar holidays step
 // aside, and the first calendar session back is pinned even when nothing is

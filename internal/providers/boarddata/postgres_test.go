@@ -201,3 +201,33 @@ func TestResolvePrevSessionUsesCalendarFirst(t *testing.T) {
 		t.Error("calendar failure must report false so the stored dates decide")
 	}
 }
+
+func TestMemoCalendarCachesPerDate(t *testing.T) {
+	ctx := context.Background()
+	inner := &stubCalendar{sessions: map[string]bool{"2026-12-03": true, "2026-12-04": true}}
+	memo := newMemoCalendar(inner)
+	for range 2 {
+		if ok, err := memo.IsKRXSession(ctx, "2026-12-03"); err != nil || !ok {
+			t.Fatalf("IsKRXSession = %v, %v, want true, nil", ok, err)
+		}
+	}
+	if len(inner.calls) != 1 {
+		t.Errorf("memoized calendar re-queried: %v", inner.calls)
+	}
+	if _, err := memo.IsKRXSession(ctx, "2026-12-04"); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.calls) != 2 {
+		t.Errorf("want one upstream call per date, got %v", inner.calls)
+	}
+	failing := &stubCalendar{err: errors.New("boom")}
+	failingMemo := newMemoCalendar(failing)
+	for range 2 {
+		if _, err := failingMemo.IsKRXSession(ctx, "2026-12-03"); err == nil {
+			t.Fatal("calendar error must propagate")
+		}
+	}
+	if len(failing.calls) != 2 {
+		t.Errorf("errors must not cache: %d upstream calls", len(failing.calls))
+	}
+}

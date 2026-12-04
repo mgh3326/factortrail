@@ -293,6 +293,56 @@ func TestMoversSectionShowsStoredMinuteAndTradeTimes(t *testing.T) {
 	requireText(t, body, "15초마다 갱신합니다", "저장 분봉 09:29:00", "Fillwire 체결 09:30:20")
 }
 
+// Three reads — good, fail, fail — still show the kept ranking with the
+// first failure's basis: an outage past one snapshot cycle must not empty
+// the panel into 미수집.
+func TestMoverSnapshotPartialFailureAcrossRepeatedFailures(t *testing.T) {
+	data, now := moversFixture()
+	later := now.Add(moverSnapshotTTL + time.Second)
+	third := later.Add(moverSnapshotTTL + time.Second)
+	src := &moverGate{data: data}
+	snap := &moverSnapshot{}
+	ctx := context.Background()
+	if _, err := snap.read(ctx, src, now); err != nil {
+		t.Fatal(err)
+	}
+	fail := func() MoverData {
+		next, _ := moversFixture()
+		next.Listed = nil
+		next.Gaps = map[string]string{"토스 투자자 순위": "읽을 수 없음"}
+		return next
+	}
+	src.set(fail(), nil)
+	if _, err := snap.read(ctx, src, later); err != nil {
+		t.Fatal(err)
+	}
+	src.set(fail(), nil)
+	got, err := snap.read(ctx, src, third)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, l := range got.Listed {
+		if l.Symbol == "012330" && l.Source == "토스 투자자 순위" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("repeated failure dropped the last good ranking: %+v", got.Listed)
+	}
+	if got.Stale["토스 투자자 순위"] != now {
+		t.Fatalf("stale basis = %v, want the first fetch %v, not the failed one", got.Stale["토스 투자자 순위"], now)
+	}
+	section := buildMovers(got, third)
+	want := "토스 투자자 순위 갱신 실패 (마지막 성공 " + hms(now) + ") · 읽을 수 없음"
+	for _, gap := range section.Gap {
+		if gap == want {
+			return
+		}
+	}
+	t.Fatalf("gaps = %q, want %q", section.Gap, want)
+}
+
 // Outside the KRX regular session the board renders the last snapshot once:
 // no hx-trigger polling and no snapshot refresh on repeat loads.
 func TestMoversNoRefreshOutsideSession(t *testing.T) {
