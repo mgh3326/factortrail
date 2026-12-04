@@ -55,8 +55,10 @@ var strategyGroups = []struct {
 type strategyView struct {
 	autotrader.Strategy
 	Market, Budget, ProfitFactor, Trades, Net string
-	CanApprove, CanPause                      bool
-	Activity                                  strategyActivityView
+	// Evidence is the evidence keys of the current version's stage event.
+	Evidence             []string
+	CanApprove, CanPause bool
+	Activity             strategyActivityView
 }
 
 type strategyActivityView struct {
@@ -96,17 +98,25 @@ func newStrategyView(st autotrader.Strategy, approvals bool) strategyView {
 	if v.Market == "" {
 		v.Market = none
 	}
-	if st.BudgetKRW != nil {
-		v.Budget = st.BudgetKRW.String() + " KRW"
+	// AT's registry has no per-strategy budget: these are the shared limits.
+	if st.Budget.MarketKRW != "" {
+		v.Budget = "시장 " + st.Budget.MarketKRW + " KRW"
+		if st.Budget.DefaultSymbolKRW != "" {
+			v.Budget += " · 기본 종목 " + st.Budget.DefaultSymbolKRW + " KRW"
+		}
 	}
-	if st.Metrics.ProfitFactor != nil {
-		v.ProfitFactor = st.Metrics.ProfitFactor.String()
-	}
-	if st.Metrics.Trades != nil {
-		v.Trades = strconv.FormatInt(*st.Metrics.Trades, 10)
-	}
-	if st.Metrics.NetAfterCost != nil {
-		v.Net = st.Metrics.NetAfterCost.String()
+	if latest, ok := st.Latest(); ok {
+		m := latest.Metrics()
+		if m.ProfitFactor != nil {
+			v.ProfitFactor = m.ProfitFactor.String()
+		}
+		if m.Trades != nil {
+			v.Trades = strconv.FormatInt(*m.Trades, 10)
+		}
+		if m.NetAfterCost != nil {
+			v.Net = m.NetAfterCost.String()
+		}
+		v.Evidence = latest.EvidenceRefs
 	}
 	v.CanApprove = approvals && st.Stage == stageForAction[actionApprove]
 	v.CanPause = approvals && st.Stage == stageForAction[actionPause]
@@ -353,15 +363,14 @@ func (s server) strategyAct(action string) http.HandlerFunc {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
-		version, verr := strconv.ParseInt(r.PostFormValue("version"), 10, 64)
 		call := autotrader.StrategyAction{
 			StrategyID:    r.PostFormValue("strategy"),
 			CodeSHA:       r.PostFormValue("code_sha"),
-			Version:       version,
+			Market:        r.PostFormValue("market"),
 			RequestID:     r.PostFormValue("request_id"),
 			OperatorEmail: identity.Email,
 		}
-		if verr != nil || version < 0 || !autotrader.ValidStrategyID(call.StrategyID) || !autotrader.ValidRequestID(call.RequestID) {
+		if !autotrader.ValidStrategyID(call.StrategyID) || !autotrader.ValidRequestID(call.RequestID) || !autotrader.ValidRegistryMarket(call.Market) {
 			http.NotFound(w, r)
 			return
 		}
@@ -397,7 +406,9 @@ func (s server) strategyError(w http.ResponseWriter, r *http.Request, err error,
 		switch refusal.Code {
 		case "timeout":
 			status = http.StatusGatewayTimeout
-		case "upstream_unavailable", "schema_mismatch", "registry_token_invalid", "approval_token_invalid", "approval_disabled":
+		case "approval_role_not_provisioned":
+			status = http.StatusServiceUnavailable
+		case "upstream_unavailable", "schema_mismatch", "approval_disabled":
 		default:
 			status = http.StatusConflict
 		}

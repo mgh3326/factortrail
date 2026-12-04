@@ -249,8 +249,9 @@ filtering and pagination operate on the selected run, pinned by ID.
 
 `/strategies` lists the auto_trader strategy registry grouped by stage (live,
 live_candidate, mock_running, backtest, then any other stage). Each entry shows
-its code SHA, markets, budget, latest profit factor, trade count and net result
-after costs, evidence keys, stage history and a read-only activity card. The
+its code SHA, markets, the registry's shared budget limits, the latest profit
+factor, trade count and net result after costs and evidence keys of its current
+version, stage history and a read-only activity card. The
 card shows research/mock/live status, recent signals and fills, why an order
 was not bought, the next review date, and the availability and reason for each
 activity source. An unavailable source stays visibly unavailable; it is not
@@ -279,23 +280,41 @@ stratrun shadow 결정은 아직 저장되지 않아 원천 상태에 `not_persi
 
 Upstream routes (the contract of hk 8221, in `internal/providers/autotrader/strategies.go`):
 
-- `GET /trading/api/strategy-approval/strategies` returns `{"strategies": [...]}`.
+- `GET /trading/api/strategy-registry/strategies[?market=]` returns `{"strategies": [...]}`.
+  Each strategy has `strategy_id`, `code_sha`, `markets`, `stage`, `version`,
+  `budget` (`market_budget_krw` and `default_symbol_budget_krw`, shared by every
+  strategy because the registry stores no amount per strategy) and `history`,
+  newest first. Each history event has `version`, `stage`, `recorded_at`,
+  `evidence_refs` and `metrics`; the page reads metrics and evidence from the
+  event of the current `version`.
 - `GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` returns the registry stage/history, status, up to 20 signals and fills, why-not-bought details, a nullable next review date, and per-source availability. Two optional keys follow: `planned_orders` (active level plan rows of the strategy's rule versions in the newest live batch, at most 20 per plan market; `sources.planned_orders.truncated_markets` names a market cut at that bound) and `execution_children` (up to 20 E1 intents and child requests for the strategy). More than 120 planned rows or 20 E1 rows is a schema mismatch; an AT that omits them is shown as "not provided yet", never as empty.
-- `POST /trading/api/strategy-approval/strategies/{strategy_id}/approve` and `.../pause`
-  with body `{"code_sha", "version", "request_id"}` and the headers
+- `POST /trading/api/strategy-registry/strategies/{strategy_id}/approve` and `.../pause`
+  with body `{"request_id", "code_sha", "market"}` (exactly these fields) and the headers
   `X-Strategy-Approval-Token` and `X-Operator-Email`.
 
 Approve appears only on a `live_candidate` strategy and Pause only on a `live`
 one. A button opens a confirm page that re-reads the strategy and shows its id,
-code SHA, market and budget; only the confirm form POSTs. The POST sends the
+code SHA, markets and budget. The operator picks the market to decide from the
+strategy's markets (one radio each; the choice is required). AT accepts an
+approve only for a strategy with exactly that one market, so a multi-market
+candidate is refused with `market_mismatch`. A pause stops the whole strategy
+whenever the chosen market is among its markets, so the pause confirm page says
+every market of the strategy stops; resuming needs a new `live_candidate` and a
+new approval. Only the confirm form POSTs. The POST sends the
 verified Cloudflare Access email of that request (never a form field, query or
 header from the client) and a request id minted when the confirm page is shown,
 so a resubmitted form repeats the same id. The POST route needs a same-origin
 `Origin` header, like the live RSI request route.
 
-AT answers a refusal with `{"code": ...}`. The page shows the code when it is
-in the closed set `StrategyRefusalCodes`, with its Korean reason; any other body
-or code is shown as `upstream_unavailable` and is never echoed.
+AT answers a decision it refuses with `{"detail": "<code>"}`: 404
+`strategy_not_found`; 409 `not_live_candidate`, `not_live`, `code_sha_mismatch`,
+`market_mismatch`, `request_id_conflict`; 503 `approval_role_not_provisioned`.
+A success answers `replayed`: a request id seen before answers with the stage its
+first decision recorded, and the page says nothing changed rather than naming the
+current stage.
+The page shows the code when it is in the closed set `StrategyRefusalCodes`, with
+its Korean reason. Gate refusals (401, 403) carry prose, not a code, and any
+other body or code is shown as `upstream_unavailable`; neither is echoed.
 
 ### Direct board readers
 
