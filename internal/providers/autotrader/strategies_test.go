@@ -129,7 +129,7 @@ func TestStrategyActivityRejectsMalformedData(t *testing.T) {
 		"unknown status":   `{"strategy_id":"a","stage":"live","status":"active","signals":[],"fills":[],"why_not_bought":{},"sources":{}}`,
 		"too many signals": `{"strategy_id":"a","stage":"live","status":"live_running","signals":[{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}],"fills":[],"why_not_bought":{},"sources":{}}`,
 		"too many planned orders": `{"strategy_id":"a","stage":"live","status":"live_running","signals":[],"fills":[],"why_not_bought":{},"sources":{},"planned_orders":[` +
-			strings.TrimSuffix(strings.Repeat("{},", 51), ",") + `]}`,
+			strings.TrimSuffix(strings.Repeat("{},", 121), ",") + `]}`,
 		"too many E1 children": `{"strategy_id":"a","stage":"live","status":"live_running","signals":[],"fills":[],"why_not_bought":{},"sources":{},"execution_children":[` +
 			strings.TrimSuffix(strings.Repeat("{},", 21), ",") + `]}`,
 	} {

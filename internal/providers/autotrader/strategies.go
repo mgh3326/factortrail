@@ -87,6 +87,9 @@ type StrategyActivityRow map[string]json.RawMessage
 type StrategyActivitySource struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason"`
+	// TruncatedMarkets names the plan markets AT cut at its per-market bound
+	// (planned_orders only).
+	TruncatedMarkets []string `json:"truncated_markets"`
 }
 
 // StrategyActivity is the read-only registry and recent-activity projection
@@ -113,7 +116,7 @@ type StrategyActivity struct {
 // Bounds AT applies to the activity lists; a longer list is a schema mismatch.
 const (
 	maxActivityRows       = 20
-	maxPlannedOrderRows   = 50
+	maxPlannedOrderRows   = 120 // AT returns at most 20 per plan market, six markets
 	maxExecutionChildRows = 20
 )
 

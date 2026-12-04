@@ -33,13 +33,14 @@
         <thead><tr><th scope="col">종목</th><th scope="col">방향</th><th scope="col">주문가</th><th scope="col">수량 · 금액</th><th scope="col">목표 · 손절 · 무효화</th><th scope="col">만료</th><th scope="col">실행 경로</th></tr></thead>
         <tbody>{{range .Activity.PlannedOrders}}<tr><th scope="row">{{.Symbol}}<small>{{.Market}}</small></th><td>{{.Side}}</td><td>{{.Price}}</td><td>{{.Quantity}}<span>{{.Notional}}</span></td><td>{{.Target}}<span>{{.Stop}}</span><span>{{.Invalidation}}</span></td><td>{{.ValidUntil}}</td><td><strong>{{.Runner}}</strong><span>{{.RunnerDetail}}</span></td></tr>{{end}}</tbody>
       </table></div>
+      {{if .Activity.PlannedTruncated}}<p class="muted" role="status">일부만 표시: {{.Activity.PlannedTruncated}} 시장은 AT가 시장당 20건까지만 보냈습니다.</p>{{end}}
       {{else}}<p>이 전략의 최신 배치에 실행 대상(active) 플랜이 없습니다.</p>{{end}}
       <h4>E1 주문 요청</h4>
       {{if .Activity.ChildrenNotice}}<p class="empty" role="status">{{.Activity.ChildrenNotice}}</p>
       {{else if .Activity.ExecutionChildren}}
       <div class="order-table strategy-children"><table>
         <thead><tr><th scope="col">시각</th><th scope="col">종목</th><th scope="col">방향 · leg</th><th scope="col">요청</th><th scope="col">상태</th><th scope="col">계좌 · 근거</th></tr></thead>
-        <tbody>{{range .Activity.ExecutionChildren}}<tr><td>{{.Time}}</td><th scope="row">{{.Symbol}}</th><td>{{.Side}}{{if .Leg}}<span>{{.Leg}}</span>{{end}}</td><td>{{if .Action}}{{.Action}} · {{.Quantity}}주 · {{.Price}}{{else}}—{{end}}<span>의도 한도 {{.IntentPrice}}</span></td><td>{{.State}}{{if .Refusal}}<span>사유 <code>{{.Refusal}}</code></span>{{end}}{{if .BrokerOrderID}}<span>주문번호 {{.BrokerOrderID}}</span>{{end}}</td><td>{{.Account}}{{if .PlanRef}}<span>{{.PlanRef}}</span>{{end}}</td></tr>{{end}}</tbody>
+        <tbody>{{range .Activity.ExecutionChildren}}<tr><td>{{.Time}}</td><th scope="row">{{.Symbol}}</th><td>{{.Side}}{{if .Leg}}<span>{{.Leg}}</span>{{end}}</td><td>{{if .Action}}{{.Action}} · 수량 {{.Quantity}} · {{.Price}}{{else}}—{{end}}<span>의도 한도 {{.IntentPrice}}</span></td><td>{{.State}}{{if .Refusal}}<span>사유 <code>{{.Refusal}}</code></span>{{end}}{{if .BrokerOrderID}}<span>주문번호 {{.BrokerOrderID}}</span>{{end}}</td><td>{{.Account}}{{if .PlanRef}}<span>{{.PlanRef}}</span>{{end}}</td></tr>{{end}}</tbody>
       </table></div>
       {{else}}<p>이 전략으로 발급된 E1 의도가 없습니다.</p>{{end}}
       <h4>최근 신호</h4>

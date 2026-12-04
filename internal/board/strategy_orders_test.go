@@ -16,14 +16,14 @@ const plannedOrdersJSON = `[
 
 const executionChildrenJSON = `[
  {"intent_id":"i-1","account":"kis_mock","venue":"krx","symbol":"005930","side":"buy","level_plan_id":31,"plan_version":3,"level_plan_leg":"entry","intent_limit_price":71000,"action":"submit","quantity":3,"limit_price_krw":71000,"state":"accepted","broker_order_id":"0000123","requested_at":"2026-12-04T00:01:02+00:00","price_unit":"krw"},
- {"intent_id":"i-2","account":"kis_mock","venue":"krx","symbol":"000660","side":"sell","intent_limit_price":150000,"action":"submit","quantity":2,"limit_price_krw":150000,"state":"refused","refusal_reason":"sellable_unproven","requested_at":"2026-12-04T00:02:00+00:00","price_unit":"krw"},
+ {"intent_id":"i-2","account":"kis_mock","venue":"krx","symbol":"000660","side":"sell","intent_limit_price":150000,"action":"submit","quantity":"2","limit_price_krw":150000,"state":"refused","refusal_reason":"sellable_unproven","requested_at":"2026-12-04T00:02:00+00:00","price_unit":"krw"},
  {"intent_id":"i-3","account":"toss_live","venue":"us","symbol":"AAPL","side":"buy","intent_limit_price":19012,"action":null,"state":null,"issued_at":"2026-12-03T15:00:00+00:00","price_unit":"usd_cents"}
 ]`
 
 func activitySources(id string) string {
 	switch id {
 	case "mock_one":
-		return `,"planned_orders":{"available":true},"execution_children":{"available":true},"stratrun_shadow_decisions":{"available":false,"reason":"not_persisted"}`
+		return `,"planned_orders":{"available":true,"truncated_markets":["kr_nxt"]},"execution_children":{"available":true},"stratrun_shadow_decisions":{"available":false,"reason":"not_persisted"}`
 	case "live_one":
 		return `,"planned_orders":{"available":true},"execution_children":{"available":false,"reason":"InsufficientPrivilege"}`
 	}
@@ -52,6 +52,7 @@ func TestStrategyCardShowsPlannedOrdersWithStratrunVerdict(t *testing.T) {
 		"068270", "KIS 실계좌 플랜",
 		"BTCUSDT", "AT 모의 실행기 · Binance demo",
 		"AAPL", "AT 모의 실행기 · Alpaca paper",
+		"일부만 표시: kr_nxt 시장은",
 	} {
 		if !strings.Contains(article, want) {
 			t.Errorf("planned orders lack %q", want)
@@ -67,7 +68,7 @@ func TestStrategyCardShowsE1ChildRequestStates(t *testing.T) {
 	article := strategyArticle(t, get(h, "/strategies").Body.String(), "mock_one")
 	for _, want := range []string{
 		"<h4>E1 주문 요청</h4>",
-		"2026-12-04 09:01:02 KST", "submit · 3주 · 71,000원", "브로커 접수", "주문번호 0000123", "플랜 31 v3", "entry",
+		"2026-12-04 09:01:02 KST", "submit · 수량 3 · 71,000원", "브로커 접수", "주문번호 0000123", "플랜 31 v3", "entry",
 		"거부", "사유 <code>sellable_unproven</code>",
 		"의도 발급 · 미송신", "의도 한도 19012 USD센트",
 	} {

@@ -280,7 +280,7 @@ stratrun shadow 결정은 아직 저장되지 않아 원천 상태에 `not_persi
 Upstream routes (the contract of hk 8221, in `internal/providers/autotrader/strategies.go`):
 
 - `GET /trading/api/strategy-approval/strategies` returns `{"strategies": [...]}`.
-- `GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` returns the registry stage/history, status, up to 20 signals and fills, why-not-bought details, a nullable next review date, and per-source availability. Two optional keys follow: `planned_orders` (up to 50 active level plan rows of the strategy's rule version in the newest live batch) and `execution_children` (up to 20 E1 intents and child requests for the strategy). A longer list is a schema mismatch; an AT that omits them is shown as "not provided yet", never as empty.
+- `GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` returns the registry stage/history, status, up to 20 signals and fills, why-not-bought details, a nullable next review date, and per-source availability. Two optional keys follow: `planned_orders` (active level plan rows of the strategy's rule versions in the newest live batch, at most 20 per plan market; `sources.planned_orders.truncated_markets` names a market cut at that bound) and `execution_children` (up to 20 E1 intents and child requests for the strategy). More than 120 planned rows or 20 E1 rows is a schema mismatch; an AT that omits them is shown as "not provided yet", never as empty.
 - `POST /trading/api/strategy-approval/strategies/{strategy_id}/approve` and `.../pause`
   with body `{"code_sha", "version", "request_id"}` and the headers
   `X-Strategy-Approval-Token` and `X-Operator-Email`.
