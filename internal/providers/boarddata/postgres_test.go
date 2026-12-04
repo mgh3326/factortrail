@@ -33,8 +33,8 @@ func TestPostgresPoolSettings(t *testing.T) {
 
 func TestLiveRSIQueriesMatchResearchCandleSchemas(t *testing.T) {
 	for name, query := range map[string]string{"KR": krSessionMinutesQuery, "US": usSessionMinutesQuery} {
-		if !strings.Contains(query, "venue, close::double precision, retrieved_at") || !strings.Contains(query, "ORDER BY venue, time_utc") {
-			t.Errorf("%s query missing venue or receipt timestamp: %s", name, query)
+		if !strings.Contains(query, "venue, session_segment, close::double precision, retrieved_at") || !strings.Contains(query, "ORDER BY venue, time_utc") {
+			t.Errorf("%s query missing venue, session or receipt timestamp: %s", name, query)
 		}
 		if strings.Contains(query, "exchange") {
 			t.Errorf("%s query references a non-schema exchange column: %s", name, query)

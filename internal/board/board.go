@@ -161,6 +161,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"observationText": observationText, "observationTitle": observationTitle,
 		"currentSession": currentSession, "storedSession": storedSession, "storedLabel": storedLabel,
 		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded, "formatRSI": formatRSI, "formatRSITime": formatRSITime,
+		"formatLatestRSITime":   formatLatestRSITime,
 		"liveRSIURL":            liveRSIURL,
 		"liveRSIRequestURL":     liveRSIRequestURL,
 		"symbolURL":             symbolURL,

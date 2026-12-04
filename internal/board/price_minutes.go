@@ -19,6 +19,8 @@ type priceMinutes struct {
 	Pending                               bool
 	CanRefresh                            bool
 	Results                               []latestPriceResult
+	LatestRSI                             []latestRSIValue
+	LatestRSIError                        string
 	Stored                                *autotrader.RetrospectiveMinutes
 	Status                                autotrader.LatestStatus
 }
@@ -171,6 +173,21 @@ func (s server) readLatestPrices(ctx context.Context, view *priceMinutes, market
 		}
 		view.Results = append(view.Results, item)
 	}
+	s.readLatestRSI(ctx, view, market, symbol, nowFunc())
+}
+
+func (s server) readLatestRSI(ctx context.Context, view *priceMinutes, market, symbol string, now time.Time) {
+	var stored []MinuteBar
+	if s.rsi != nil {
+		bars, err := s.rsi.ReadSessionMinutes(ctx, market, symbol, now)
+		if err != nil {
+			view.LatestRSIError = "저장 분봉을 읽을 수 없습니다"
+		} else {
+			stored = bars
+			s.markCollectionRead("board", "research."+market+"_candles_1m")
+		}
+	}
+	view.LatestRSI = calculateLatestRSI(market, view.Results, stored, now)
 }
 
 func priceTime(t time.Time) string {
