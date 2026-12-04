@@ -17,6 +17,7 @@ type priceMinutes struct {
 	HasRun                                bool
 	LatestURL, RetroURL, ReadURL, NextURL string
 	Pending                               bool
+	CanRefresh                            bool
 	Results                               []latestPriceResult
 	Stored                                *autotrader.RetrospectiveMinutes
 	Status                                autotrader.LatestStatus
@@ -32,6 +33,10 @@ type latestPriceResult struct {
 func WithPriceMinutes(latest *autotrader.MinuteRequests, calendar MinuteSessionSource, stored autotrader.StoredBarReader) Option {
 	return func(s *server) {
 		s.latestMinutes = latest
+		if latest != nil {
+			s.contextReader = latest
+			s.contextCache = newLatestContextCache(latest)
+		}
 		s.latestCalendar = calendar
 		s.storedMinutes = stored
 	}
@@ -44,7 +49,8 @@ func (s server) symbolPrices(ctx context.Context, selected selection, run autotr
 		RetroURL: latestURL + "&price_mode=retro", ReadURL: selected.url("/symbol/prices", symbol),
 	}
 	if !view.Retro {
-		view.Pending = s.latestMinutes != nil && (selected.Market == "kr" || selected.Market == "us")
+		view.CanRefresh = s.latestMinutes != nil && (selected.Market == "kr" || selected.Market == "us")
+		view.Pending = view.CanRefresh
 		if !view.Pending {
 			view.Status = autotrader.LatestUnsupported
 		}
@@ -99,7 +105,7 @@ func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if selected.RunID == "" {
-		view := &priceMinutes{LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol)}
+		view := &priceMinutes{LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol), CanRefresh: true}
 		if selected.Market != "kr" && selected.Market != "us" {
 			view.Status = autotrader.LatestUnsupported
 		} else {

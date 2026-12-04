@@ -19,13 +19,13 @@ func (s server) searchSymbol(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if looksLikeSymbolCode(term) && autotrader.ValidSymbol(strings.ToUpper(term)) {
+		http.Redirect(w, r, selected.url("/symbol", strings.ToUpper(term)), http.StatusSeeOther)
+		return
+	}
 	choices := s.findSymbols(r.Context(), selected, term)
 	if len(choices) == 1 {
 		http.Redirect(w, r, choices[0].URL, http.StatusSeeOther)
-		return
-	}
-	if len(choices) == 0 && looksLikeSymbolCode(term) && autotrader.ValidSymbol(strings.ToUpper(term)) {
-		http.Redirect(w, r, selected.url("/symbol", strings.ToUpper(term)), http.StatusSeeOther)
 		return
 	}
 	s.render(w, r, "symbol-search", symbolSearchPage{Market: selected.Market, Query: term, Choices: choices}, http.StatusOK)
@@ -36,7 +36,7 @@ func looksLikeSymbolCode(value string) bool {
 }
 
 func (s server) findSymbols(ctx context.Context, selected selection, term string) []symbolChoice {
-	bySymbol := make(map[string]string)
+	bySymbol := make(map[string][]string)
 	if summaries, err := s.source.LatestRun(ctx, selected.Market); err == nil && len(summaries) > 0 {
 		if run, err := s.source.Run(ctx, selected.Market, summaries[0].ID); err == nil {
 			for _, rows := range run.Boards {
@@ -61,9 +61,12 @@ func (s server) findSymbols(ctx context.Context, selected selection, term string
 	}
 	needle := strings.ToLower(term)
 	choices := make([]symbolChoice, 0)
-	for symbol, name := range bySymbol {
-		if strings.Contains(strings.ToLower(name), needle) {
-			choices = append(choices, symbolChoice{Symbol: symbol, Name: name, URL: symbolURL(selected.Market, symbol, name)})
+	for symbol, names := range bySymbol {
+		for _, name := range names {
+			if strings.HasPrefix(strings.ToLower(name), needle) {
+				choices = append(choices, symbolChoice{Symbol: symbol, Name: name, URL: symbolURL(selected.Market, symbol, name)})
+				break
+			}
 		}
 	}
 	sort.Slice(choices, func(i, j int) bool {
@@ -75,11 +78,15 @@ func (s server) findSymbols(ctx context.Context, selected selection, term string
 	return choices
 }
 
-func addSymbolName(names map[string]string, symbol, name string) {
+func addSymbolName(names map[string][]string, symbol, name string) {
+	name = strings.TrimSpace(name)
 	if symbol == "" || name == "" {
 		return
 	}
-	if _, exists := names[symbol]; !exists {
-		names[symbol] = name
+	for _, current := range names[symbol] {
+		if strings.EqualFold(current, name) {
+			return
+		}
 	}
+	names[symbol] = append(names[symbol], name)
 }
