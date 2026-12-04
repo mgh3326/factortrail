@@ -475,7 +475,9 @@ func TestSymbolPage(t *testing.T) {
 	request(t, h, "GET", target+"&board=sell", false, 404)
 	f.run.LevelPlan = &at.ScoringLevelPlan{State: "active", MockOnly: true, QuoteCurrency: "USD", RationaleCodes: []string{"missing_bars", "unknown_code"}, BuyLimitPrice: stringPtr("100"), BuyMaxPrice: stringPtr("105"), SellTargetPrice: stringPtr("120"), StopPrice: stringPtr("95"), ValidUntil: stringPtr("2026-12-01T00:00:00Z")}
 	body = request(t, h, "GET", target, false, 200)
-	requireText(t, body, "기록 당시 상태 · 활성", "모의 전용 · 실거래 계획이 아닙니다", "매수 지정가·상한", "100.00 – 105.00", "목표", "120.00", "손절·무효화", "95.00", "2026-12-01 09:00 KST · 기준 컷오프 뒤", "가격 봉 누락", "기타 계획 근거")
+	requireText(t, body, "기록 당시 상태 · 활성", "모의 전용 · 실거래 계획이 아닙니다", "매수 지정가·상한", "100.00 – 105.00", "목표", "120.00", "손절", "95.00", "2026-12-01 09:00 KST · 기준 컷오프 뒤", "가격 봉 누락", "기타 계획 근거")
+	requireText(t, body, "<dt>손절</dt>")
+	rejectText(t, body, "<dt>손절·무효화</dt>")
 	rejectText(t, body, "유효")
 	f.run.LevelPlan.ValidUntil = stringPtr("2026-11-30T04:00:00Z")
 	body = request(t, h, "GET", target, false, 200)
@@ -1192,7 +1194,7 @@ func TestBuyBoardShowsDerivedPlanCells(t *testing.T) {
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=buy&run="+runID, false, 200)
 	requireText(t, body,
 		"계획 · 주문 아님", "모의 전용",
-		"활성", "매수 지정가·상한: 100 – 105", "수량·금액: 10 · 1,001",
+		"활성", "매수 지정가·상한: 100 – 105", "수량·금액: 10 · 1,001 KRW",
 		"목표: 120", "손절·무효화: 95 · 미제공", "만기: 2026-12-01 09:00 KST",
 		"관찰", "가격 봉 누락", "만기 2026-12-02 09:00 KST",
 		"계획 없음(해당 회차의 계획 없음)",

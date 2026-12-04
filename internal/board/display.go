@@ -50,6 +50,9 @@ func addOnEvidence(values map[string]any, market string) []evidenceField {
 }
 
 func displayEvidenceValue(value any, key, market string) string {
+	if value == nil {
+		return evidenceValue(nil)
+	}
 	text := fmt.Sprint(value)
 	switch key {
 	case "held_qty", "held_quantity", "position_qty", "position_quantity", "quantity":

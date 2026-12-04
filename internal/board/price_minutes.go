@@ -26,6 +26,15 @@ type priceMinutes struct {
 	Status                                autotrader.LatestStatus
 }
 
+type storedPriceView struct {
+	Market string
+	Row    autotrader.BarRow
+}
+
+func storedBar(market string, row autotrader.BarRow) storedPriceView {
+	return storedPriceView{Market: market, Row: row}
+}
+
 type latestPriceResult struct {
 	Key        autotrader.MinuteRequestKey
 	Start, End time.Time

@@ -153,13 +153,13 @@
     <small class="candidate-plan">매수 지정가·상한: {{displayPlanPriceForMarket $.Market .QuoteCurrency .BuyLimitPrice}} – {{displayPlanPriceForMarket $.Market .QuoteCurrency .BuyMaxPrice}}</small>
     <small class="candidate-plan">목표: {{displayPlanPriceForMarket $.Market .QuoteCurrency .SellTargetPrice}}</small>
     <small class="candidate-plan">손절·무효화: {{displayPlanPriceForMarket $.Market .QuoteCurrency .StopPrice}} · {{displayPlanPriceForMarket $.Market .QuoteCurrency .InvalidationPrice}}</small>
-    <small class="candidate-plan">수량·금액: {{displayPlanQuantity .Market .Quantity}} · {{displayPlanAmountForMarket $.Market .QuoteCurrency .Notional}}</small>
+    <small class="candidate-plan">수량·금액: {{displayPlanQuantity .Market .Quantity}} · {{displayPlanAmountForMarket $.Market .QuoteCurrency .Notional}}{{with .QuoteCurrency}} {{.}}{{end}}</small>
     <small class="candidate-plan">만기: {{planValidDate .ValidUntil}}</small>
     {{else}}
     <small class="candidate-plan">계획 · 주문 아님{{if .MockOnly}} · 모의 전용{{end}} · {{derivedPlanState .State}}</small>
     <small class="candidate-plan">목표: {{displayPlanPriceForMarket $.Market .QuoteCurrency .SellTargetPrice}}</small>
     <small class="candidate-plan">손절·무효화: {{displayPlanPriceForMarket $.Market .QuoteCurrency .StopPrice}} · {{displayPlanPriceForMarket $.Market .QuoteCurrency .InvalidationPrice}}</small>
-    <small class="candidate-plan">수량·금액: {{displayPlanQuantity .Market .Quantity}} · {{displayPlanAmountForMarket $.Market .QuoteCurrency .Notional}}</small>
+    <small class="candidate-plan">수량·금액: {{displayPlanQuantity .Market .Quantity}} · {{displayPlanAmountForMarket $.Market .QuoteCurrency .Notional}}{{with .QuoteCurrency}} {{.}}{{end}}</small>
     <small class="candidate-plan">만기: {{planValidDate .ValidUntil}}</small>
     {{end}}
     {{else}}

@@ -255,7 +255,7 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 			t.Errorf("unexpected AT request %s", r.URL)
 		}
 		const prefix = `"key":{"market":"kr","symbol":"066570","venue":"KRX","session":"KRX_REGULAR"},"read_at":"2026-11-30T05:12:02Z",`
-		const bar = `{"source":"KIS","market_time":"2026-11-30T05:00:00Z","first_received_at":"2026-11-30T05:01:01Z","close":"164,600"}`
+		const bar = `{"source":"KIS","market_time":"2026-11-30T05:00:00Z","first_received_at":"2026-11-30T05:01:01Z","close":"164600"}`
 		switch calls.Add(1) {
 		case 1:
 			fmt.Fprintf(w, `{%s"quote":{"status":"ok"},"minute_read":{"status":"partial","bars":[%s],"state":"partial","remaining_start":"2026-11-30T05:01:00Z","remaining_end":"2026-11-30T05:08:00Z","request_id":"minute-1","request_state":"queued"},"provider_calls":1}`, prefix, bar)
@@ -368,8 +368,8 @@ func TestSymbolRetrospectiveCutoffAndReadError(t *testing.T) {
 			t.Fatalf("unexpected params %+v", params)
 		}
 		return at.Result{"data": []at.BarRow{
-			{Time: run.CutoffAt.Add(-2 * time.Minute), FirstReceivedAt: &run.CutoffAt, ClosePrice: ptrString("164,600")},
-			{Time: run.CutoffAt.Add(-time.Minute), FirstReceivedAt: &run.StoredAt, ClosePrice: ptrString("164700")},
+			{Time: run.CutoffAt.Add(-2 * time.Minute), FirstReceivedAt: &run.CutoffAt, ClosePrice: ptrString("164600.0"), Currency: "KRW", Venue: ptrString("NTX")},
+			{Time: run.CutoffAt.Add(-time.Minute), FirstReceivedAt: &run.StoredAt, ClosePrice: ptrString("164700.0")},
 			{Time: run.CutoffAt, FirstReceivedAt: &run.StoredAt, ClosePrice: ptrString("164800")},
 			{Time: run.CutoffAt.Add(-3 * time.Minute), ClosePrice: ptrString("164900")},
 		}}, nil
@@ -381,7 +381,7 @@ func TestSymbolRetrospectiveCutoffAndReadError(t *testing.T) {
 	}
 	path := "/symbol?market=kr&run=" + run.ID + "&symbol=066570&price_mode=retro"
 	body := request(t, handler, http.MethodGet, path, false, http.StatusOK)
-	requireText(t, body, "&#43;75.4점", "164,600", "사후 복원 · 점수 미반영</h3><ul>\n<li>164700", "수신 시각 미확인 1개")
+	requireText(t, body, "&#43;75.4점", "164,600 · NTX", "사후 복원 · 점수 미반영</h3><ul>\n<li>164,700 · 거래소 미확인", "수신 시각 미확인 1개")
 	if got := run.Boards["buy"][0].BuyStrength; got != "377/500" {
 		t.Fatalf("stored score changed after retrospective view: %q", got)
 	}

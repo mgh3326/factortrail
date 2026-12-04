@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"strconv"
@@ -102,12 +103,16 @@ func displayRawPrice(market string, input any) string {
 		return "미확인"
 	}
 	var value string
-	if len(raw) > 0 && raw[0] == '"' {
-		if err := json.Unmarshal(raw, &value); err != nil {
+	if err := json.Unmarshal(raw, &value); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		var number json.Number
+		if decoder.Decode(&number) != nil || number == "" {
 			return "미확인"
 		}
-	} else {
-		value = string(raw)
+		value = number.String()
+	} else if _, err := strconv.ParseFloat(value, 64); err != nil {
+		return "미확인"
 	}
 	currency := "CRYPTO"
 	if market == "kr" {
@@ -118,20 +123,30 @@ func displayRawPrice(market string, input any) string {
 	return displayNumber(value, currency, displayPrice)
 }
 
-func displayStoredPrice(venueValue *string, value *string) string {
+func displayStoredPrice(market, currency string, venueValue *string, value *string) string {
 	if value == nil {
 		return "미확인"
+	}
+	if currency != "" {
+		return displayNumber(*value, currency, displayPrice)
 	}
 	venue := ""
 	if venueValue != nil {
 		venue = *venueValue
 	}
-	currency := "CRYPTO"
+	currency = "CRYPTO"
 	switch venue {
 	case "KRX", "NXT", "KOSPI", "KOSDAQ":
 		currency = "KRW"
 	case "NASD", "NYSE", "ARCA", "AMEX":
 		currency = "USD"
+	default:
+		switch market {
+		case "kr":
+			currency = "KRW"
+		case "us":
+			currency = "USD"
+		}
 	}
 	return displayNumber(*value, currency, displayPrice)
 }
@@ -143,7 +158,16 @@ func trimDecimal(value string) string {
 	if strings.ContainsAny(value, "eE") {
 		value = strconv.FormatFloat(mustFloat(value), 'f', -1, 64)
 	}
-	value = strings.TrimRight(strings.TrimRight(value, "0"), ".")
+	integer, fraction, hasFraction := strings.Cut(value, ".")
+	if !hasFraction {
+		return value
+	}
+	fraction = strings.TrimRight(fraction, "0")
+	if fraction == "" {
+		value = integer
+	} else {
+		value = integer + "." + fraction
+	}
 	if value == "-0" || value == "" {
 		return "0"
 	}

@@ -80,7 +80,7 @@
     <dl>
       <div><dt>매수 지정가·상한</dt><dd>{{displayPlanPriceForMarket $.Market .QuoteCurrency .BuyLimitPrice}} – {{displayPlanPriceForMarket $.Market .QuoteCurrency .BuyMaxPrice}}</dd></div>
       <div><dt>목표</dt><dd>{{displayPlanPriceForMarket $.Market .QuoteCurrency .SellTargetPrice}}</dd></div>
-      <div><dt>손절·무효화</dt><dd>{{displayPlanPriceForMarket $.Market .QuoteCurrency .StopPrice}}</dd></div>
+      <div><dt>손절</dt><dd>{{displayPlanPriceForMarket $.Market .QuoteCurrency .StopPrice}}</dd></div>
       <div class="plan-expiry"><dt>만료</dt><dd>{{planExpiry .ValidUntil $.Run.CutoffAt}}</dd></div>
     </dl>
     {{with .ReasonCode}}<p class="muted">계획 사유 · {{label .}}</p>{{end}}
@@ -200,8 +200,8 @@
   {{with .NextURL}}<p><a href="{{.}}">다음 분봉</a></p>{{end}}
   {{with .Stored}}
   <p>컷오프 {{priceTime .Cutoff}} · 읽은 시각 {{priceTime .ReadAt}}</p>
-  {{if .Data}}<ul>{{range .Data}}{{template "stored-price-bar" .}}{{end}}</ul>{{else}}<p>이 페이지에 컷오프 전 수신이 확인된 분봉 없음</p>{{end}}
-  {{if .Restored}}<h3>사후 복원 · 점수 미반영</h3><ul>{{range .Restored}}{{template "stored-price-bar" .}}{{end}}</ul>{{end}}
+  {{if .Data}}<ul>{{range .Data}}{{template "stored-price-bar" (storedBar $.Market .)}}{{end}}</ul>{{else}}<p>이 페이지에 컷오프 전 수신이 확인된 분봉 없음</p>{{end}}
+  {{if .Restored}}<h3>사후 복원 · 점수 미반영</h3><ul>{{range .Restored}}{{template "stored-price-bar" (storedBar $.Market .)}}{{end}}</ul>{{end}}
   {{if .Unproven}}<p>수신 시각 미확인 {{.Unproven}}개</p>{{end}}
 
   {{end}}
@@ -211,5 +211,5 @@
 {{define "latest-price-provenance"}}{{.Venue}} · {{.Session}} · {{with .Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .MarketTime}} · 최초 수신 {{priceTime .FirstReceivedAt}} · 조회 {{priceTime .ReadAt}}{{end}}
 
 {{define "stored-price-bar"}}
-<li>{{displayStoredPrice .Venue .ClosePrice}} · {{with .Venue}}{{.}}{{else}}거래소 미확인{{end}} · {{with .SessionSegment}}{{.}}{{else}}세션 미확인{{end}} · {{with .Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .Time}} · 최초 수신 {{with .FirstReceivedAt}}{{priceTime .}}{{else}}미확인{{end}}{{with .RevisedAt}} · 수정 수신 {{priceTime .}}{{end}}</li>
+<li>{{displayStoredPrice .Market .Row.Currency .Row.Venue .Row.ClosePrice}} · {{with .Row.Venue}}{{.}}{{else}}거래소 미확인{{end}} · {{with .Row.SessionSegment}}{{.}}{{else}}세션 미확인{{end}} · {{with .Row.Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .Row.Time}} · 최초 수신 {{with .Row.FirstReceivedAt}}{{priceTime .}}{{else}}미확인{{end}}{{with .Row.RevisedAt}} · 수정 수신 {{priceTime .}}{{end}}</li>
 {{end}}
