@@ -3,7 +3,7 @@
 <h1>주문·체결</h1>
 <nav class="switch screens" aria-label="계좌 유형">
   <a href="/orders?mode=live"{{if eq .Mode "live"}} aria-current="page"{{end}}>실전</a>
-  <a href="/orders?mode=paper"{{if eq .Mode "paper"}} aria-current="page"{{end}}>알파카 모의</a>
+  <a href="/orders?mode=paper"{{if eq .Mode "paper"}} aria-current="page"{{end}}>알파카 모의 (수동·ORB 포함)</a>
 </nav>
 <form class="run-picker order-filters" action="/orders" method="get">
   <input type="hidden" name="mode" value="{{.Mode}}">
@@ -35,7 +35,7 @@
 {{if eq .Mode "live"}}
 <p class="muted">실전 주문 원장과 연결된 체결 기록입니다. 방향 필터는 조회한 페이지에 적용됩니다.</p>
 {{else}}
-<p class="muted">알파카 수동 모의 원장의 최근 주문입니다. 가격은 기록된 평균 체결가입니다.</p>
+<p class="muted">알파카 모의 원장의 최근 주문입니다 (수동·ORB 포함). 가격은 기록된 평균 체결가입니다.</p>
 {{end}}
 {{with .DataAsOf}}<p class="muted">원장 기준 {{.}}</p>{{end}}
 {{with .Notice}}
@@ -47,14 +47,14 @@
     <table>
       <thead><tr>
         <th scope="col">종목</th><th scope="col">기록</th><th scope="col">방향</th><th scope="col">상태</th>
-        <th scope="col">주문 수량</th><th scope="col">체결 수량</th>
+        <th scope="col">주문 수량/금액</th><th scope="col">체결 수량</th>
         <th scope="col">{{if eq .Mode "paper"}}평균 체결가{{else}}가격{{end}}</th><th scope="col">시각 (KST)</th>
       </tr></thead>
       <tbody>
         {{range .Rows}}
         <tr>
           <th scope="row">{{.Symbol}}{{with .Strategy}}<small>{{.}}</small>{{end}}</th>
-          <td>{{.Kind}}</td><td>{{.Side}}</td><td>{{.State}}</td>
+          <td>{{if eq $.Mode "paper"}}주문 (수동·ORB 포함){{else}}{{.Kind}}{{end}}</td><td>{{.Side}}</td><td>{{.State}}</td>
           <td>{{unknown .RequestedQty}}</td><td>{{unknown .FilledQty}}</td>
           <td>{{unknown .Price}}{{if and .Price .Currency}} {{.Currency}}{{end}}</td>
           <td>
@@ -72,6 +72,6 @@
   <p class="empty" role="status">{{if .Incomplete}}확인된 주문·체결 자료가 없습니다.{{else}}이 페이지에서 조회 조건에 맞는 주문·체결 기록이 없습니다.{{end}}</p>
   {{end}}
 {{end}}
-{{if or .First .Next}}<nav class="order-pages" aria-label="주문·체결 페이지">{{with .First}}<a href="{{.}}">처음</a>{{end}}{{with .Next}}<a href="{{.}}">다음 결과</a>{{end}}</nav>{{end}}
+{{if or .First .Next}}<nav class="order-pages" aria-label="주문·체결 페이지">{{with .First}}<a href="{{.}}">처음</a>{{end}}{{with .Next}}<a href="{{.}}">{{if eq $.Mode "paper"}}이전 결과{{else}}다음 결과{{end}}</a>{{end}}</nav>{{end}}
 {{template "end"}}
 {{end}}

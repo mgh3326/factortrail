@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -111,7 +112,7 @@ func (s server) ordersPage(w http.ResponseWriter, r *http.Request) {
 		})
 	} else {
 		venue := autotrader.ManualPaperOrdersParamsVenue(v.Venue)
-		err = s.readPaperOrders(ctx, &v, &autotrader.ManualPaperOrdersParams{Venue: &venue, Limit: &limit, Cursor: cursor})
+		err = s.readPaperOrders(ctx, &v, &autotrader.ManualPaperOrdersParams{Venue: &venue, Limit: &limit, Cursor: cursor}, q.Get("paper_page") == "first")
 	}
 	status := http.StatusOK
 	if err != nil {
@@ -162,8 +163,17 @@ func (s server) readLiveOrders(ctx context.Context, v *ordersView, q *autotrader
 		return err
 	}
 	v.setPage(page.Total, page.DataAsOf, page.NextCursor)
-	fills := linkedOrderFills(page.Data)
-	decisions := s.linkedOrderDecisions(ctx, q, page.Data)
+	allRows, complete, consistent := s.allLiveOrderRows(ctx, q, page)
+	if !complete {
+		v.Incomplete = true
+	}
+	var fills map[string]autotrader.ChainRow
+	if complete && consistent {
+		fills = linkedOrderFills(allRows)
+	} else {
+		v.Incomplete = true
+	}
+	decisions := s.linkedOrderDecisions(ctx, q, allRows)
 	for _, event := range page.Data {
 		row := orderRow{Symbol: event.Symbol, Price: orderValue(event.Price), Currency: orderValue(event.Currency)}
 		switch event.Stage {
@@ -194,65 +204,291 @@ func (s server) readLiveOrders(ctx context.Context, v *ordersView, q *autotrader
 	return nil
 }
 
+const orderHistoryMaxPages = 20
+
+// allLiveOrderRows walks the bounded day chain so order rows on any page can
+// join their recorded fills. The requested page remains the one rendered.
+func sameSnapshot(a, b *time.Time) bool {
+	return a != nil && b != nil && a.Equal(*b)
+}
+
+func (s server) allLiveOrderRows(ctx context.Context, q *autotrader.RetroDayParams, current orderPage[autotrader.ChainRow]) ([]autotrader.ChainRow, bool, bool) {
+	first := current
+	consistent := true
+	if q.Cursor != nil {
+		firstQuery := *q
+		firstQuery.Cursor = nil
+		var err error
+		first, err = decodeOrderPage[autotrader.ChainRow](s.orderHistory.RetroDay(ctx, &firstQuery))
+		if err != nil {
+			return current.Data, false, false
+		}
+		consistent = sameSnapshot(current.DataAsOf, first.DataAsOf)
+	}
+	rows := append([]autotrader.ChainRow(nil), first.Data...)
+	seen := map[string]bool{}
+	next := first.NextCursor
+	pageCount := 1
+	for next != nil {
+		cursor := *next
+		if seen[cursor] {
+			return rows, false, false
+		}
+		seen[cursor] = true
+		pageQuery := *q
+		pageQuery.Cursor = &cursor
+		page, err := decodeOrderPage[autotrader.ChainRow](s.orderHistory.RetroDay(ctx, &pageQuery))
+		if err != nil {
+			return rows, false, false
+		}
+		if !sameSnapshot(first.DataAsOf, page.DataAsOf) {
+			consistent = false
+		}
+		rows = append(rows, page.Data...)
+		next = page.NextCursor
+		pageCount++
+	}
+	if pageCount == 1 {
+		consistent = true
+	}
+	return rows, next == nil, consistent
+}
+
 func recorded(basis *autotrader.LinkBasis) bool {
 	return basis != nil && *basis == "recorded"
 }
 
 func linkedOrderFills(rows []autotrader.ChainRow) map[string]autotrader.ChainRow {
-	fills := map[string]autotrader.ChainRow{}
+	type aggregate struct {
+		row   autotrader.ChainRow
+		total *big.Rat
+		scale int
+		valid bool
+	}
+	fills := map[string]*aggregate{}
+	seenEvents := map[string]autotrader.ChainRow{}
 	for _, row := range rows {
 		ref := orderValue(row.LinkedRef)
 		if row.Stage != "fill" || ref == "" || !recorded(row.LinkBasis) {
 			continue
 		}
-		if _, exists := fills[ref]; exists {
-			// Only a unique aggregate supplies an order's filled quantity.
-			fills[ref] = autotrader.ChainRow{}
+		agg := fills[ref]
+		if agg == nil {
+			agg = &aggregate{row: row, total: new(big.Rat), valid: true}
+			fills[ref] = agg
+		}
+		if row.EventRef == "" {
+			agg.valid = false
 			continue
 		}
-		fills[ref] = row
+		if previous, exists := seenEvents[row.EventRef]; exists {
+			previousRef := orderValue(previous.LinkedRef)
+			if previous.Symbol != row.Symbol || previous.Status != row.Status || previousRef != ref || orderValue(previous.Quantity) != orderValue(row.Quantity) {
+				agg.valid = false
+				if previousAgg := fills[previousRef]; previousAgg != nil {
+					previousAgg.valid = false
+				}
+			}
+			continue
+		}
+		seenEvents[row.EventRef] = row
+		value := orderValue(row.Quantity)
+		rational, ok := new(big.Rat).SetString(value)
+		if !ok {
+			agg.valid = false
+			continue
+		}
+		agg.total.Add(agg.total, rational)
+		if point := strings.IndexByte(value, '.'); point >= 0 && len(value)-point-1 > agg.scale {
+			agg.scale = len(value) - point - 1
+		}
+		if row.Symbol != agg.row.Symbol || row.Status != agg.row.Status {
+			agg.valid = false
+		}
 	}
-	return fills
+	out := make(map[string]autotrader.ChainRow, len(fills))
+	for ref, agg := range fills {
+		if !agg.valid {
+			continue
+		}
+		quantity := decimalString(agg.total, agg.scale)
+		agg.row.Quantity = &quantity
+		out[ref] = agg.row
+	}
+	return out
+}
+
+func decimalString(value *big.Rat, scale int) string {
+	formatted := value.FloatString(scale)
+	if strings.Contains(formatted, ".") {
+		formatted = strings.TrimRight(strings.TrimRight(formatted, "0"), ".")
+	}
+	return formatted
 }
 
 func (s server) linkedOrderDecisions(ctx context.Context, q *autotrader.RetroDayParams, rows []autotrader.ChainRow) map[string]autotrader.DecisionRow {
+	refsBySymbol := map[string]map[string]bool{}
 	for _, row := range rows {
 		if row.Stage != "order" || !recorded(row.DecisionLinkBasis) || orderValue(row.DecisionRef) == "" {
 			continue
 		}
-		market := autotrader.RetroDecisionsParamsMarket(q.Market)
-		decisions, err := decodeOrderPage[autotrader.DecisionRow](s.orderHistory.RetroDecisions(ctx, &autotrader.RetroDecisionsParams{
-			Market: &market, From: q.Date, To: q.Date, Limit: q.Limit,
-		}))
-		if err != nil {
-			return nil
+		if refsBySymbol[row.Symbol] == nil {
+			refsBySymbol[row.Symbol] = map[string]bool{}
 		}
-		byRef := make(map[string]autotrader.DecisionRow, len(decisions.Data))
-		for _, decision := range decisions.Data {
-			byRef[decision.DecisionRef] = decision
-		}
-		return byRef
+		refsBySymbol[row.Symbol][orderValue(row.DecisionRef)] = true
 	}
-	return nil
+	if len(refsBySymbol) == 0 {
+		return nil
+	}
+	market := autotrader.RetroDecisionsParamsMarket(q.Market)
+	limit := 500
+	byRef := make(map[string]autotrader.DecisionRow)
+	for symbol, refs := range refsBySymbol {
+		pending := make(map[string]bool, len(refs))
+		for ref := range refs {
+			pending[ref] = true
+		}
+		end := q.Date.Time
+		oldest := end.AddDate(0, 0, -365)
+		for !end.Before(oldest) && len(pending) > 0 {
+			start := end.AddDate(0, 0, -29)
+			if start.Before(oldest) {
+				start = oldest
+			}
+			searchDecisionWindow(ctx, s.orderHistory, market, symbol, openapi_types.Date{Time: start}, openapi_types.Date{Time: end}, &limit, pending, byRef)
+			end = start.AddDate(0, 0, -1)
+		}
+	}
+	return byRef
 }
 
-func (s server) readPaperOrders(ctx context.Context, v *ordersView, q *autotrader.ManualPaperOrdersParams) error {
-	page, err := decodeOrderPage[autotrader.ManualPaperOrderRow](s.orderHistory.ManualPaperOrders(ctx, q))
+const maxDecisionWindowRows = 5000
+
+func searchDecisionWindow(ctx context.Context, source OrderHistorySource, market autotrader.RetroDecisionsParamsMarket, symbol string, from, to openapi_types.Date, limit *int, pending map[string]bool, found map[string]autotrader.DecisionRow) {
+	if len(pending) == 0 {
+		return
+	}
+	symbolFilter := symbol
+	page, err := decodeOrderPage[autotrader.DecisionRow](source.RetroDecisions(ctx, &autotrader.RetroDecisionsParams{
+		Market: &market, Symbol: &symbolFilter, From: from, To: to, Limit: limit,
+	}))
+	if err != nil {
+		return
+	}
+	if page.Total != nil && *page.Total >= maxDecisionWindowRows && to.Time.Sub(from.Time) >= 24*time.Hour {
+		middle := from.Time.AddDate(0, 0, int(to.Time.Sub(from.Time).Hours()/48))
+		newerFrom := middle.AddDate(0, 0, 1)
+		searchDecisionWindow(ctx, source, market, symbol, openapi_types.Date{Time: newerFrom}, to, limit, pending, found)
+		searchDecisionWindow(ctx, source, market, symbol, from, openapi_types.Date{Time: middle}, limit, pending, found)
+		return
+	}
+	for _, decision := range page.Data {
+		if pending[decision.DecisionRef] {
+			found[decision.DecisionRef] = decision
+			delete(pending, decision.DecisionRef)
+		}
+	}
+	cursor := page.NextCursor
+	seen := map[string]bool{}
+	for pageNo := 1; cursor != nil && pageNo < orderHistoryMaxPages && len(pending) > 0; pageNo++ {
+		if seen[*cursor] {
+			return
+		}
+		seen[*cursor] = true
+		decisions, err := decodeOrderPage[autotrader.DecisionRow](source.RetroDecisions(ctx, &autotrader.RetroDecisionsParams{
+			Market: &market, Symbol: &symbolFilter, From: from, To: to, Limit: limit, Cursor: cursor,
+		}))
+		if err != nil {
+			return
+		}
+		for _, decision := range decisions.Data {
+			if pending[decision.DecisionRef] {
+				found[decision.DecisionRef] = decision
+				delete(pending, decision.DecisionRef)
+			}
+		}
+		cursor = decisions.NextCursor
+	}
+}
+
+func (s server) readPaperOrders(ctx context.Context, v *ordersView, q *autotrader.ManualPaperOrdersParams, firstPage bool) error {
+	firstQuery := *q
+	firstQuery.Cursor = nil
+	page, err := decodeOrderPage[autotrader.ManualPaperOrderRow](s.orderHistory.ManualPaperOrders(ctx, &firstQuery))
 	if err != nil {
 		return err
 	}
-	v.setPage(page.Total, page.DataAsOf, page.NextCursor)
-	for _, order := range page.Data {
+	pages := []orderPage[autotrader.ManualPaperOrderRow]{page}
+	cursors := []string{""}
+	seen := map[string]bool{}
+	next := page.NextCursor
+	for next != nil {
+		cursor := *next
+		if seen[cursor] {
+			break
+		}
+		seen[cursor] = true
+		pageQuery := *q
+		pageQuery.Cursor = &cursor
+		following, err := decodeOrderPage[autotrader.ManualPaperOrderRow](s.orderHistory.ManualPaperOrders(ctx, &pageQuery))
+		if err != nil {
+			return err
+		}
+		pages = append(pages, following)
+		cursors = append(cursors, cursor)
+		next = following.NextCursor
+	}
+	selected := len(pages) - 1
+	if firstPage {
+		selected = 0
+	} else if q.Cursor != nil {
+		selected = -1
+		for i, cursor := range cursors {
+			if cursor == *q.Cursor {
+				selected = i
+				break
+			}
+		}
+		if selected < 0 {
+			return errors.New("paper order cursor was not found in the bounded history")
+		}
+	}
+	page = pages[selected]
+	v.setPage(page.Total, page.DataAsOf, nil)
+	if next != nil {
+		v.Incomplete = true
+	}
+	if selected > 0 {
+		if selected == 1 {
+			v.Next = v.pageURL(nil) + "&paper_page=first"
+		} else {
+			previous := cursors[selected-1]
+			v.Next = v.pageURL(&previous)
+		}
+	}
+	v.First = ""
+	for i := len(page.Data) - 1; i >= 0; i-- {
+		order := page.Data[i]
 		if !order.BrokerOrderBound || order.Mode != "mock" {
 			continue
 		}
 		v.add(string(order.Side), orderRow{
 			Kind: "주문", Symbol: order.Symbol, State: paperOrderState(order), Currency: string(order.Currency),
-			RequestedQty: orderValue(order.RequestedQuantity), FilledQty: orderValue(order.FilledQuantity), Price: orderValue(order.AverageFillPrice),
+			RequestedQty: paperRequestedSize(order), FilledQty: orderValue(order.FilledQuantity), Price: orderValue(order.AverageFillPrice),
 			OrderTime: orderTime(order.SubmittedAt), BrokerFillTime: orderTime(order.BrokerFillTime),
 		})
 	}
 	return nil
+}
+
+func paperRequestedSize(order autotrader.ManualPaperOrderRow) string {
+	if order.RequestedQuantity != nil {
+		return orderValue(order.RequestedQuantity)
+	}
+	if order.RequestedNotional != nil {
+		return orderValue(order.RequestedNotional) + " " + string(order.Currency)
+	}
+	return ""
 }
 
 func paperOrderState(order autotrader.ManualPaperOrderRow) string {
