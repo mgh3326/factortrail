@@ -58,7 +58,7 @@ type MoverBar struct {
 	At, ReceivedAt time.Time
 	Venue          string
 	Open, Close    float64
-	Value          float64
+	Value          *float64
 }
 
 // PrevClose is the previous KRX regular-session close.
@@ -343,7 +343,7 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	if last.Venue == "KRX" {
 		openBar = MoverBar{}
 		for _, b := range same {
-			if krMinuteOfDay(b.At) >= krxOpen {
+			if krMinuteOfDay(b.At) == krxOpen {
 				openBar = b
 				break
 			}
@@ -422,17 +422,24 @@ func valueVsUsual(d MoverData, symbol string, bars []MoverBar) metric {
 	if d.UsualCutoff.IsZero() || krMinuteOfDay(d.UsualCutoff) <= krxOpen {
 		return metric{Reason: "정규장 시작 전이라 비교 불가"}
 	}
+	if reason, failed := d.Gaps["동시각 거래대금"]; failed {
+		return metric{Reason: reason}
+	}
 	var today float64
-	rows := 0
+	hasOpen := false
 	for _, b := range bars {
-		if b.Venue != "KRX" || krMinuteOfDay(b.At) < krxOpen || krMinuteOfDay(b.At) >= krMinuteOfDay(d.UsualCutoff) {
+		minute := krMinuteOfDay(b.At)
+		if b.Venue != "KRX" || minute < krxOpen || minute >= krMinuteOfDay(d.UsualCutoff) {
 			continue
 		}
-		today += b.Value
-		rows++
+		if b.Value == nil {
+			return metric{Reason: "오늘 KRX 분봉 거래대금 일부 없음"}
+		}
+		hasOpen = hasOpen || minute == krxOpen
+		today += *b.Value
 	}
-	if rows == 0 {
-		return metric{Reason: "오늘 KRX 정규장 분봉 없음"}
+	if !hasOpen {
+		return metric{Reason: "오늘 KRX 정규장 시작 분봉 없음"}
 	}
 	prior := append([]SessionValue(nil), d.Usual[symbol]...)
 	sort.Slice(prior, func(i, j int) bool { return prior[i].Date > prior[j].Date })
