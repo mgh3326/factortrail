@@ -93,7 +93,7 @@ func (c *latestContextCache) cached(market, symbol string) (contextSnapshot, boo
 		value.lastUsed = now
 		c.values[contextKey(market, symbol)] = value
 	}
-	return value, ok, !ok || now.Sub(value.attemptedAt) >= latestContextFreshness
+	return cloneContextSnapshot(value), ok, !ok || now.Sub(value.attemptedAt) >= latestContextFreshness
 }
 
 func (c *latestContextCache) read(market, symbol string, force bool) (contextSnapshot, error) {
@@ -106,7 +106,7 @@ func (c *latestContextCache) read(market, symbol string, force bool) (contextSna
 		value.lastUsed = now
 		c.values[key] = value
 		c.mu.Unlock()
-		return value, nil
+		return cloneContextSnapshot(value), nil
 	}
 	if flight := c.flights[key]; flight != nil {
 		c.mu.Unlock()
@@ -125,13 +125,25 @@ func (c *latestContextCache) read(market, symbol string, force bool) (contextSna
 	previous, exists := c.values[key]
 	value := mergeContextSnapshot(previous, exists, data, market, symbol, now, err)
 	c.values[key] = value
-	flight.snapshot = &value
+	snapshot := cloneContextSnapshot(value)
+	flight.snapshot = &snapshot
 	c.evict(now)
 	flight.err = err
 	delete(c.flights, key)
 	close(flight.done)
 	c.mu.Unlock()
 	return flight.snapshotValue(), err
+}
+
+func cloneContextSnapshot(value contextSnapshot) contextSnapshot {
+	if value.partReceived != nil {
+		received := make(map[string]time.Time, len(value.partReceived))
+		for name, at := range value.partReceived {
+			received[name] = at
+		}
+		value.partReceived = received
+	}
+	return value
 }
 
 func (c *latestContextCache) evict(now time.Time) {
@@ -276,7 +288,7 @@ func (f *contextFlight) snapshotValue() contextSnapshot {
 	if f.snapshot == nil {
 		return contextSnapshot{}
 	}
-	return *f.snapshot
+	return cloneContextSnapshot(*f.snapshot)
 }
 
 func (s server) latestContextFor(market, symbol string, cutoff time.Time) latestContextView {

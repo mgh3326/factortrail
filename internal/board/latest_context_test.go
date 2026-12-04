@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -171,34 +172,63 @@ func TestLatestContextCacheEvictsLeastRecentlyUsedAndExpiresRetainedEntries(t *t
 		}, nil
 	})
 	cache := newLatestContextCache(reader)
-	cache.max = 2
 	base := time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
 	now := base
 	cache.now = func() time.Time { return now }
-	for _, symbol := range []string{"AAPL", "MSFT"} {
+	for i := 0; i < 256; i++ {
+		symbol := fmt.Sprintf("S%04d", i)
 		if _, err := cache.read("us", symbol, false); err != nil {
 			t.Fatal(err)
 		}
 		now = now.Add(time.Second)
 	}
-	if _, ok, _ := cache.cached("us", "AAPL"); !ok {
-		t.Fatal("AAPL entry was unexpectedly absent before the LRU check")
+	if _, ok, _ := cache.cached("us", "S0000"); !ok {
+		t.Fatal("oldest entry was unexpectedly absent before refresh")
 	}
-	if _, err := cache.read("us", "NVDA", false); err != nil {
+	now = now.Add(time.Second)
+	if _, err := cache.read("us", "S0256", false); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Second)
-	if _, ok, _ := cache.cached("us", "AAPL"); !ok {
-		t.Fatal("most recently used AAPL entry was evicted")
+	if _, ok, _ := cache.cached("us", "S0000"); !ok {
+		t.Fatal("most recently used entry was evicted")
 	}
-	if _, ok, _ := cache.cached("us", "MSFT"); ok {
-		t.Fatal("least recently used MSFT entry was retained over newer entries")
+	if _, ok, _ := cache.cached("us", "S0001"); ok {
+		t.Fatal("least recently used entry was retained over newer entries")
 	}
-	if _, ok, _ := cache.cached("us", "NVDA"); !ok {
-		t.Fatal("NVDA entry was evicted")
+	if _, ok, _ := cache.cached("us", "S0256"); !ok {
+		t.Fatal("newest entry was evicted")
 	}
-	now = now.Add(latestContextRetention)
-	if _, ok, _ := cache.cached("us", "AAPL"); ok {
+	now = now.Add(16 * time.Minute)
+	if _, ok, _ := cache.cached("us", "S0000"); ok {
 		t.Fatal("entry remained cached beyond the configured retention period")
+	}
+}
+
+func TestLatestContextCacheSnapshotsDoNotSharePartReceiptMap(t *testing.T) {
+	reader := latestContextFunc(func(_ context.Context, market, symbol string) (at.LatestResearchContext, error) {
+		return sampleLatestContext(), nil
+	})
+	cache := newLatestContextCache(reader)
+	if _, err := cache.read("kr", "010120", false); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, ok, _ := cache.cached("kr", "010120")
+	if !ok {
+		t.Fatal("cached snapshot is missing")
+	}
+	snapshot.partReceived["news"] = time.Time{}
+	retained, ok, _ := cache.cached("kr", "010120")
+	if !ok || retained.partReceived["news"].IsZero() {
+		t.Fatal("caller mutation changed the cache's per-part receipt map")
+	}
+	readSnapshot, err := cache.read("kr", "010120", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readSnapshot.partReceived["news"] = time.Time{}
+	retained, ok, _ = cache.cached("kr", "010120")
+	if !ok || retained.partReceived["news"].IsZero() {
+		t.Fatal("read result mutation changed the cache's per-part receipt map")
 	}
 }
