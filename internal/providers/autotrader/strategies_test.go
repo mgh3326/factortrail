@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode"
 )
 
 const testSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -28,15 +29,16 @@ func newStrategiesFake(t *testing.T, handler http.HandlerFunc) (*httptest.Server
 
 func TestStrategiesListSendsReadTokenAndDecodes(t *testing.T) {
 	srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/trading/api/strategy-approval/strategies" {
+		if r.Method != http.MethodGet || r.URL.Path != "/trading/api/strategy-registry/strategies" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 		if r.Header.Get("X-Strategy-Registry-Token") != "read-token" || r.Header.Get("X-Strategy-Approval-Token") != "" || r.Header.Get("X-Operator-Email") != "" {
 			t.Errorf("list sent wrong credentials: %v", r.Header)
 		}
-		io.WriteString(w, `{"strategies":[{"strategy_id":"trend_tsmom_v1","code_sha":"`+testSHA+`","markets":["binance"],"budget_krw":"60000.5","stage":"live_candidate","version":7,
-		"metrics":{"profit_factor_after_cost":1.4,"trades":232,"net_after_cost":"88.8"},"evidence_refs":["evidence/2026-12-03/tv-backtest-trend-tsmom-v1"],
-		"history":[{"version":6,"stage":"mock_running","at":"2026-12-02T01:00:00Z","evidence_refs":["a"]}]}]}`)
+		io.WriteString(w, `{"market":null,"strategies":[{"strategy_id":"trend_tsmom_v1","code_sha":"`+testSHA+`","markets":["binance"],"stage":"live_candidate","version":7,
+		"price_inputs":["close"],"non_price_inputs":[],"budget":{"market_budget_krw":"3000000","default_symbol_budget_krw":"1500000"},
+		"history":[{"version":7,"code_sha":"`+testSHA+`","markets":["binance"],"stage":"live_candidate","recorded_at":"2026-12-03T01:00:00Z","evidence_refs":["evidence/2026-12-03/tv-backtest-trend-tsmom-v1"],"metrics":{"profit_factor_after_cost":1.4,"trades":232,"net_after_cost":"88.8"},"live_decision_ref":null},
+		{"version":6,"stage":"mock_running","recorded_at":"2026-12-02T01:00:00Z","evidence_refs":["a"],"metrics":{}}]}]}`)
 	})
 	client, err := NewStrategies(srv.URL, "read-token", "")
 	if err != nil {
@@ -50,9 +52,42 @@ func TestStrategiesListSendsReadTokenAndDecodes(t *testing.T) {
 		t.Fatalf("List = %v, %v", list, err)
 	}
 	st := list[0]
-	if st.StrategyID != "trend_tsmom_v1" || st.Version != 7 || st.BudgetKRW.String() != "60000.5" || st.Metrics.ProfitFactor.String() != "1.4" ||
-		*st.Metrics.Trades != 232 || len(st.History) != 1 || st.History[0].Stage != "mock_running" {
+	if st.StrategyID != "trend_tsmom_v1" || st.Version != 7 || st.Stage != "live_candidate" || st.Markets[0] != "binance" ||
+		st.Budget.MarketKRW != "3000000" || st.Budget.DefaultSymbolKRW != "1500000" || len(st.History) != 2 || st.History[1].Stage != "mock_running" {
 		t.Fatalf("decoded wrong: %+v", st)
+	}
+	latest, ok := st.Latest()
+	if m := latest.Metrics(); !ok || latest.Version != 7 || m.ProfitFactor.String() != "1.4" || *m.Trades != 232 ||
+		m.NetAfterCost.String() != "88.8" || latest.EvidenceRefs[0] != "evidence/2026-12-03/tv-backtest-trend-tsmom-v1" ||
+		latest.RecordedAt.IsZero() {
+		t.Fatalf("latest = %+v ok=%v", latest, ok)
+	}
+}
+
+func TestStrategyMetricsMalformedValueDoesNotFailTheList(t *testing.T) {
+	srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"strategies":[{"strategy_id":"a","code_sha":"`+testSHA+`","markets":["kr"],"stage":"live","version":2,
+		"history":[{"version":2,"stage":"live","recorded_at":"2026-12-03T05:00:00Z","evidence_refs":["x"],"metrics":{"trades":232.5}},
+		{"version":1,"stage":"mock_running","recorded_at":"2026-12-02T05:00:00Z","evidence_refs":["y"],"metrics":{"profit_factor_after_cost":"Infinity","trades":7}}]}]}`)
+	})
+	client, _ := NewStrategies(srv.URL, "read-token", "")
+	list, err := client.List(context.Background())
+	if err != nil || len(list) != 1 {
+		t.Fatalf("List = %v, %v; a malformed metric must not fail the list", list, err)
+	}
+	latest, _ := list[0].Latest()
+	if m := latest.Metrics(); m.Trades != nil || m.ProfitFactor != nil || m.NetAfterCost != nil {
+		t.Fatalf("malformed metrics read as %+v; want nil", m)
+	}
+}
+
+func TestStrategyLatestIsTheCurrentVersionEvent(t *testing.T) {
+	st := Strategy{Version: 3, History: []StrategyStageEvent{{Version: 3, Stage: "live"}, {Version: 2, Stage: "mock_running"}}}
+	if got, ok := st.Latest(); !ok || got.Stage != "live" {
+		t.Fatalf("Latest = %+v %v", got, ok)
+	}
+	if _, ok := (Strategy{Version: 9, History: []StrategyStageEvent{{Version: 2}}}).Latest(); ok {
+		t.Fatal("Latest found an event for a version the history does not hold")
 	}
 }
 
@@ -145,7 +180,10 @@ func TestStrategyActivityRejectsMalformedData(t *testing.T) {
 	}
 }
 
-func TestStrategiesApproveSendsApprovalTokenAndOperator(t *testing.T) {
+// TestStrategiesApproveSendsAContractBody pins the AT request exactly: the
+// path under the registry, the approval token and operator headers, and a body
+// of request_id, code_sha and market only.
+func TestStrategiesApproveSendsAContractBody(t *testing.T) {
 	var gotPath, gotEmail, gotToken string
 	var gotBody map[string]any
 	srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
@@ -154,46 +192,97 @@ func TestStrategiesApproveSendsApprovalTokenAndOperator(t *testing.T) {
 			t.Errorf("unexpected request %s %v", r.Method, r.Header)
 		}
 		json.NewDecoder(r.Body).Decode(&gotBody)
-		io.WriteString(w, `{"strategy_id":"trend_tsmom_v1","stage":"live","version":8}`)
+		io.WriteString(w, `{"strategy_id":"trend_tsmom_v1","action":"approve","approval_id":"id-1","version":8,"stage":"live","created_at":"2026-12-05T01:00:00Z","replayed":false}`)
 	})
 	client, _ := NewStrategies(srv.URL, "read-token", "approval-token")
-	result, err := client.Approve(context.Background(), StrategyAction{StrategyID: "trend_tsmom_v1", CodeSHA: testSHA, Version: 7, RequestID: testRequestID, OperatorEmail: "op@example.com"})
-	if err != nil || result.Stage != "live" || result.Version != 8 {
+	result, err := client.Approve(context.Background(), StrategyAction{StrategyID: "trend_tsmom_v1", CodeSHA: testSHA, Market: "binance", RequestID: testRequestID, OperatorEmail: "op@example.com"})
+	if err != nil || result.Stage != "live" || result.Version != 8 || result.StrategyID != "trend_tsmom_v1" {
 		t.Fatalf("Approve = %+v, %v", result, err)
 	}
-	if gotPath != "/trading/api/strategy-approval/strategies/trend_tsmom_v1/approve" || gotEmail != "op@example.com" || gotToken != "approval-token" {
+	if gotPath != "/trading/api/strategy-registry/strategies/trend_tsmom_v1/approve" || gotEmail != "op@example.com" || gotToken != "approval-token" {
 		t.Fatalf("path %q email %q token %q", gotPath, gotEmail, gotToken)
 	}
-	if gotBody["code_sha"] != testSHA || gotBody["request_id"] != testRequestID || gotBody["version"] != float64(7) || len(gotBody) != 3 {
+	if gotBody["code_sha"] != testSHA || gotBody["request_id"] != testRequestID || gotBody["market"] != "binance" || len(gotBody) != 3 {
 		t.Fatalf("body = %v", gotBody)
-	}
-	if _, err := client.Pause(context.Background(), StrategyAction{StrategyID: "trend_tsmom_v1", CodeSHA: testSHA, RequestID: testRequestID, OperatorEmail: "op@example.com"}); err != nil || !strings.HasSuffix(gotPath, "/pause") {
-		t.Fatalf("Pause path %q err %v", gotPath, err)
 	}
 }
 
-func TestStrategiesRefusalCodesAreClosed(t *testing.T) {
+func TestStrategiesPauseRoundTrip(t *testing.T) {
+	var gotPath string
+	var gotBody map[string]any
+	srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		json.NewDecoder(r.Body).Decode(&gotBody)
+		io.WriteString(w, `{"strategy_id":"live_one","action":"pause","approval_id":"id-2","version":10,"stage":"paused","replayed":false}`)
+	})
+	client, _ := NewStrategies(srv.URL, "read-token", "approval-token")
+	result, err := client.Pause(context.Background(), StrategyAction{StrategyID: "live_one", CodeSHA: testSHA, Market: "kr", RequestID: testRequestID, OperatorEmail: "op@example.com"})
+	if err != nil || gotPath != "/trading/api/strategy-registry/strategies/live_one/pause" || result.Version != 10 {
+		t.Fatalf("Pause path %q result %+v err %v", gotPath, result, err)
+	}
+	if gotBody["market"] != "kr" || len(gotBody) != 3 {
+		t.Fatalf("pause body = %v", gotBody)
+	}
+}
+
+// TestStrategyRefusalsAreShownByTheirCode runs every code AT answers with
+// through the client: each one reaches the page under its own code, with a
+// Korean reason in StrategyRefusalCodes.
+func TestStrategyRefusalsAreShownByTheirCode(t *testing.T) {
 	for _, tc := range []struct {
-		name, body, want string
-		status           int
+		code   string
+		status int
 	}{
-		{"known", `{"code":"not_live_candidate","detail":"x"}`, "not_live_candidate", 409},
-		{"unknown code", `{"code":"made_up"}`, "upstream_unavailable", 409},
-		{"html body", `<html>boom</html>`, "upstream_unavailable", 502},
-		{"auth", `{"code":"approval_token_invalid"}`, "approval_token_invalid", 401},
+		{"strategy_not_found", http.StatusNotFound},
+		{"not_live_candidate", http.StatusConflict},
+		{"not_live", http.StatusConflict},
+		{"code_sha_mismatch", http.StatusConflict},
+		{"market_mismatch", http.StatusConflict},
+		{"request_id_conflict", http.StatusConflict},
+		{"approval_role_not_provisioned", http.StatusServiceUnavailable},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.code, func(t *testing.T) {
+			srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				io.WriteString(w, `{"detail":"`+tc.code+`"}`)
+			})
+			client, _ := NewStrategies(srv.URL, "read-token", "approval-token")
+			_, err := client.Approve(context.Background(), StrategyAction{StrategyID: "a", CodeSHA: testSHA, Market: "binance", RequestID: testRequestID, OperatorEmail: "op@example.com"})
+			var refusal *StrategyRefusal
+			if !errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Status != tc.status {
+				t.Fatalf("err = %v, want code %s status %d", err, tc.code, tc.status)
+			}
+			if reason := StrategyRefusalCodes[tc.code]; !hasHangul(reason) {
+				t.Fatalf("code %s has no Korean reason: %q", tc.code, reason)
+			}
+		})
+	}
+}
+
+func TestStrategyRefusalsCollapseToUpstreamUnavailable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body   string
+		status int
+	}{
+		"unknown code":    {`{"detail":"made_up_code"}`, http.StatusConflict},
+		"gate prose 403":  {`{"detail":"Operator not allowed"}`, http.StatusForbidden},
+		"gate prose 401":  {`{"detail":"Invalid strategy approval token"}`, http.StatusUnauthorized},
+		"old code body":   {`{"code":"not_live_candidate"}`, http.StatusConflict},
+		"html body":       {`<html>boom</html>`, http.StatusBadGateway},
+		"local-only code": {`{"detail":"approval_disabled"}`, http.StatusConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
 			srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
 				io.WriteString(w, tc.body)
 			})
 			client, _ := NewStrategies(srv.URL, "read-token", "approval-token")
-			_, err := client.Approve(context.Background(), StrategyAction{StrategyID: "a", CodeSHA: testSHA, RequestID: testRequestID, OperatorEmail: "op@example.com"})
+			_, err := client.Approve(context.Background(), StrategyAction{StrategyID: "a", CodeSHA: testSHA, Market: "binance", RequestID: testRequestID, OperatorEmail: "op@example.com"})
 			var refusal *StrategyRefusal
-			if !errors.As(err, &refusal) || refusal.Code != tc.want || refusal.Status != tc.status {
-				t.Fatalf("err = %v, want code %s status %d", err, tc.want, tc.status)
+			if !errors.As(err, &refusal) || refusal.Code != "upstream_unavailable" || refusal.Status != tc.status {
+				t.Fatalf("err = %v, want upstream_unavailable status %d", err, tc.status)
 			}
-			if strings.Contains(err.Error(), "boom") || strings.Contains(err.Error(), "detail") {
+			if strings.Contains(err.Error(), "boom") || strings.Contains(err.Error(), "detail") || strings.Contains(err.Error(), "Operator") || strings.Contains(err.Error(), "made_up") {
 				t.Fatalf("upstream body leaked: %v", err)
 			}
 		})
@@ -202,18 +291,20 @@ func TestStrategiesRefusalCodesAreClosed(t *testing.T) {
 
 func TestStrategiesActionNeverCallsWithoutTokenOrValidInput(t *testing.T) {
 	srv, calls := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{}`) })
-	valid := StrategyAction{StrategyID: "a", CodeSHA: testSHA, RequestID: testRequestID, OperatorEmail: "op@example.com"}
+	valid := StrategyAction{StrategyID: "a", CodeSHA: testSHA, Market: "binance", RequestID: testRequestID, OperatorEmail: "op@example.com"}
 	readOnly, _ := NewStrategies(srv.URL, "read-token", "")
 	if _, err := readOnly.Approve(context.Background(), valid); err == nil || !strings.Contains(err.Error(), "approval_disabled") {
 		t.Fatalf("read-only Approve err = %v", err)
 	}
 	client, _ := NewStrategies(srv.URL, "read-token", "approval-token")
 	for name, mutate := range map[string]func(*StrategyAction){
-		"empty email":  func(a *StrategyAction) { a.OperatorEmail = "" },
-		"header split": func(a *StrategyAction) { a.OperatorEmail = "a@b.c\r\nX: y" },
-		"bad id":       func(a *StrategyAction) { a.StrategyID = "a/b" },
-		"bad sha":      func(a *StrategyAction) { a.CodeSHA = "abc" },
-		"bad request":  func(a *StrategyAction) { a.RequestID = "short" },
+		"empty email":    func(a *StrategyAction) { a.OperatorEmail = "" },
+		"header split":   func(a *StrategyAction) { a.OperatorEmail = "a@b.c\r\nX: y" },
+		"bad id":         func(a *StrategyAction) { a.StrategyID = "a/b" },
+		"bad sha":        func(a *StrategyAction) { a.CodeSHA = "abc" },
+		"bad request":    func(a *StrategyAction) { a.RequestID = "short" },
+		"no market":      func(a *StrategyAction) { a.Market = "" },
+		"unknown market": func(a *StrategyAction) { a.Market = "us" },
 	} {
 		a := valid
 		mutate(&a)
@@ -241,4 +332,13 @@ func TestNewStrategiesValidatesSettings(t *testing.T) {
 	if err != nil || !ValidRequestID(id) {
 		t.Fatalf("NewRequestID = %q, %v", id, err)
 	}
+}
+
+func hasHangul(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
 }

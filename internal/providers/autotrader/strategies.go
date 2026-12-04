@@ -11,14 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// The strategy approval API (hk 8221) paths and headers.
+// The strategy registry API (AT hk 8221) paths and headers.
 const (
-	strategiesPath       = "/trading/api/strategy-approval/strategies"
-	strategyRegistryPath = "/trading/api/strategy-registry/strategies"
+	strategiesPath       = "/trading/api/strategy-registry/strategies"
 	strategyReadHeader   = "X-Strategy-Registry-Token"
 	strategyApproveHdr   = "X-Strategy-Approval-Token"
 	strategyOperatorHdr  = "X-Operator-Email"
@@ -39,6 +39,15 @@ func ValidStrategyID(id string) bool { return strategyIDPattern.MatchString(id) 
 // ValidRequestID reports whether id has the shape NewRequestID produces.
 func ValidRequestID(id string) bool { return requestIDPattern.MatchString(id) }
 
+// ValidRegistryMarket reports whether m is in the registry's Market enum.
+func ValidRegistryMarket(m string) bool {
+	switch m {
+	case "kr", "upbit", "binance", "us_day":
+		return true
+	}
+	return false
+}
+
 // NewRequestID returns a fresh per-click request id: 128 random bits as hex.
 func NewRequestID() (string, error) {
 	var b [16]byte
@@ -56,25 +65,79 @@ type StrategyMetrics struct {
 	NetAfterCost *json.Number `json:"net_after_cost"`
 }
 
-// StrategyStageEvent is one append-only registry stage event.
+// StrategyStageEvent is one append-only registry stage event. Every event of
+// a strategy is decoded for its history, so the metrics stay raw until read:
+// a malformed metric in an old event must not fail the whole list.
 type StrategyStageEvent struct {
-	Version      int64     `json:"version"`
-	Stage        string    `json:"stage"`
-	At           time.Time `json:"at"`
-	EvidenceRefs []string  `json:"evidence_refs"`
+	Version      int64           `json:"version"`
+	Stage        string          `json:"stage"`
+	RecordedAt   time.Time       `json:"recorded_at"`
+	EvidenceRefs []string        `json:"evidence_refs"`
+	RawMetrics   json.RawMessage `json:"metrics"`
 }
 
-// Strategy is one registry entry with its current stage and history.
+// Metrics reads the event's metrics field by field. An absent or malformed
+// value is nil, so one bad metric hides neither the others nor the list.
+func (e StrategyStageEvent) Metrics() StrategyMetrics {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(e.RawMetrics, &fields) != nil {
+		return StrategyMetrics{}
+	}
+	return StrategyMetrics{
+		ProfitFactor: metricNumber(fields["profit_factor_after_cost"]),
+		Trades:       metricInteger(fields["trades"]),
+		NetAfterCost: metricNumber(fields["net_after_cost"]),
+	}
+}
+
+func metricNumber(raw json.RawMessage) *json.Number {
+	var n json.Number
+	if json.Unmarshal(raw, &n) != nil || n == "" {
+		return nil
+	}
+	return &n
+}
+
+func metricInteger(raw json.RawMessage) *int64 {
+	n := metricNumber(raw)
+	if n == nil {
+		return nil
+	}
+	v, err := strconv.ParseInt(n.String(), 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &v
+}
+
+// StrategyBudget is the registry's budget. The registry stores no amount per
+// strategy, so every strategy reports the same market and per-symbol limits.
+type StrategyBudget struct {
+	MarketKRW        string `json:"market_budget_krw"`
+	DefaultSymbolKRW string `json:"default_symbol_budget_krw"`
+}
+
+// Strategy is one registry entry with its current stage and history, newest
+// first.
 type Strategy struct {
-	StrategyID   string               `json:"strategy_id"`
-	CodeSHA      string               `json:"code_sha"`
-	Markets      []string             `json:"markets"`
-	BudgetKRW    *json.Number         `json:"budget_krw"`
-	Stage        string               `json:"stage"`
-	Version      int64                `json:"version"`
-	Metrics      StrategyMetrics      `json:"metrics"`
-	EvidenceRefs []string             `json:"evidence_refs"`
-	History      []StrategyStageEvent `json:"history"`
+	StrategyID string               `json:"strategy_id"`
+	CodeSHA    string               `json:"code_sha"`
+	Markets    []string             `json:"markets"`
+	Stage      string               `json:"stage"`
+	Version    int64                `json:"version"`
+	Budget     StrategyBudget       `json:"budget"`
+	History    []StrategyStageEvent `json:"history"`
+}
+
+// Latest returns the history event of the strategy's current version, which
+// carries its metrics and evidence keys.
+func (s Strategy) Latest() (StrategyStageEvent, bool) {
+	for _, event := range s.History {
+		if event.Version == s.Version {
+			return event, true
+		}
+	}
+	return StrategyStageEvent{}, false
 }
 
 // StrategyActivityRow retains the source-specific fields returned by AT's
@@ -122,41 +185,52 @@ const (
 
 // StrategyAction names one operator decision. OperatorEmail is the verified
 // Access email; the caller takes it from the request context, never from
-// client input.
+// client input. Market is the one the operator picked from the strategy's
+// markets on the confirm page.
 type StrategyAction struct {
 	StrategyID    string
 	CodeSHA       string
-	Version       int64
+	Market        string
 	RequestID     string
 	OperatorEmail string
 }
 
-// StrategyActionResult is AT's acknowledgement of an applied action.
+// StrategyActionResult is AT's acknowledgement of an applied action. A
+// replayed request answers with the stored approval and its stage.
 type StrategyActionResult struct {
 	StrategyID string `json:"strategy_id"`
 	Stage      string `json:"stage"`
 	Version    int64  `json:"version"`
 }
 
-// StrategyRefusalCodes is the closed set of refusal codes AT may answer with,
-// each with the operator-facing reason. Any other code is not shown.
+// atRefusalCodes are the codes AT answers a refused decision with, in the
+// body's detail field. Gate refusals (401, 403) carry prose, not a code.
+var atRefusalCodes = map[string]bool{
+	"strategy_not_found":            true,
+	"not_live_candidate":            true,
+	"not_live":                      true,
+	"code_sha_mismatch":             true,
+	"market_mismatch":               true,
+	"request_id_conflict":           true,
+	"approval_role_not_provisioned": true,
+}
+
+// StrategyRefusalCodes is the closed set of refusal codes the page shows, each
+// with its operator-facing reason. AT's codes are listed first; the rest are
+// raised here. Any other code is shown as upstream_unavailable.
 var StrategyRefusalCodes = map[string]string{
-	"strategy_not_found":     "등록된 전략이 아닙니다.",
-	"not_live_candidate":     "live_candidate 단계가 아니어서 승인할 수 없습니다.",
-	"not_live":               "live 단계가 아니어서 중지할 수 없습니다.",
-	"code_sha_mismatch":      "확인한 코드 SHA가 현재 등록된 값과 다릅니다. 목록을 새로고침한 뒤 다시 확인하세요.",
-	"version_mismatch":       "확인한 뒤 전략이 변경되었습니다. 목록을 새로고침한 뒤 다시 확인하세요.",
-	"evidence_missing":       "승인에 필요한 근거가 등록되어 있지 않습니다.",
-	"budget_over_cap":        "예산이 1단계 파일럿 한도를 넘습니다.",
-	"operator_not_allowed":   "이 운영자는 승인 권한이 없습니다.",
-	"request_id_conflict":    "같은 요청 ID가 다른 내용으로 이미 사용되었습니다.",
-	"approval_disabled":      "AT 쪽 승인 기능이 꺼져 있습니다.",
-	"approval_token_invalid": "승인 토큰이 거부되었습니다.",
-	"registry_token_invalid": "전략 조회 토큰이 거부되었습니다.",
-	"validation_error":       "요청 형식이 거부되었습니다.",
-	"upstream_unavailable":   "AT에 연결할 수 없습니다.",
-	"timeout":                "AT 응답 시간이 초과되었습니다.",
-	"schema_mismatch":        "AT 응답 형식을 해석할 수 없습니다.",
+	"strategy_not_found":            "등록된 전략이 아닙니다.",
+	"not_live_candidate":            "live_candidate 단계가 아니어서 승인할 수 없습니다.",
+	"not_live":                      "live 단계가 아니어서 중지할 수 없습니다.",
+	"code_sha_mismatch":             "확인한 코드 SHA가 현재 등록된 값과 다릅니다. 목록을 새로고침한 뒤 다시 확인하세요.",
+	"market_mismatch":               "선택한 시장이 전략의 등록 시장과 맞지 않습니다. 승인은 시장이 하나뿐인 후보만 가능합니다.",
+	"request_id_conflict":           "같은 요청 ID가 다른 내용으로 이미 사용되었습니다.",
+	"approval_role_not_provisioned": "AT의 승인 DB 역할이 준비되지 않아 승인이 거부되었습니다. AT 운영자에게 확인하세요.",
+	"approval_disabled":             "AT 쪽 승인 기능이 꺼져 있습니다.",
+	"validation_error":              "요청 형식이 거부되었습니다.",
+	"upstream_unavailable":          "AT에 연결할 수 없습니다.",
+	"timeout":                       "AT 응답 시간이 초과되었습니다.",
+	"schema_mismatch":               "AT 응답 형식을 해석할 수 없습니다.",
 }
 
 // StrategyRefusal is AT's refusal of a call, carried by a code from
@@ -228,7 +302,7 @@ func (s *Strategies) Activity(ctx context.Context, strategyID string) (StrategyA
 	if !ValidStrategyID(strategyID) {
 		return activity, &StrategyRefusal{Code: "validation_error"}
 	}
-	body, err := s.do(ctx, http.MethodGet, strategyRegistryPath+"/"+url.PathEscape(strategyID)+"/activity", nil, nil, strategyBodyLimit)
+	body, err := s.do(ctx, http.MethodGet, strategiesPath+"/"+url.PathEscape(strategyID)+"/activity", nil, nil, strategyBodyLimit)
 	if err != nil {
 		return activity, err
 	}
@@ -259,15 +333,16 @@ func (s *Strategies) act(ctx context.Context, action string, a StrategyAction) (
 	if s.approvalToken == "" {
 		return result, &StrategyRefusal{Code: "approval_disabled"}
 	}
-	if !ValidStrategyID(a.StrategyID) || !codeSHAPattern.MatchString(a.CodeSHA) || !ValidRequestID(a.RequestID) ||
-		a.OperatorEmail == "" || strings.ContainsAny(a.OperatorEmail, "\r\n") {
+	if !ValidStrategyID(a.StrategyID) || !codeSHAPattern.MatchString(a.CodeSHA) || !ValidRegistryMarket(a.Market) ||
+		!ValidRequestID(a.RequestID) || a.OperatorEmail == "" || strings.ContainsAny(a.OperatorEmail, "\r\n") {
 		return result, &StrategyRefusal{Code: "validation_error"}
 	}
+	// AT's ApprovalRequest: exactly these three fields.
 	payload, err := json.Marshal(struct {
-		CodeSHA   string `json:"code_sha"`
-		Version   int64  `json:"version"`
 		RequestID string `json:"request_id"`
-	}{a.CodeSHA, a.Version, a.RequestID})
+		CodeSHA   string `json:"code_sha"`
+		Market    string `json:"market"`
+	}{a.RequestID, a.CodeSHA, a.Market})
 	if err != nil {
 		return result, &StrategyRefusal{Code: "validation_error"}
 	}
@@ -285,7 +360,7 @@ func (s *Strategies) act(ctx context.Context, action string, a StrategyAction) (
 }
 
 // do sends one request and returns the 200 body. Any other outcome is a
-// *StrategyRefusal whose code is in StrategyRefusalCodes.
+// *StrategyRefusal whose code is one AT answers with (atRefusalCodes).
 func (s *Strategies) do(ctx context.Context, method, path string, payload []byte, extra http.Header, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, strategyCallTimeout)
 	defer cancel()
@@ -319,13 +394,12 @@ func (s *Strategies) do(ctx context.Context, method, path string, payload []byte
 	if resp.StatusCode == http.StatusOK {
 		return body, nil
 	}
+	// AT's refusals are {"detail": "<code>"}. Gate refusals are {"detail": "<prose>"}.
 	var refusal struct {
-		Code string `json:"code"`
+		Detail string `json:"detail"`
 	}
-	if json.Unmarshal(body, &refusal) == nil {
-		if _, known := StrategyRefusalCodes[refusal.Code]; known {
-			return nil, &StrategyRefusal{Code: refusal.Code, Status: resp.StatusCode}
-		}
+	if json.Unmarshal(body, &refusal) == nil && atRefusalCodes[refusal.Detail] {
+		return nil, &StrategyRefusal{Code: refusal.Detail, Status: resp.StatusCode}
 	}
 	return nil, &StrategyRefusal{Code: "upstream_unavailable", Status: resp.StatusCode}
 }

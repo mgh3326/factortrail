@@ -17,11 +17,13 @@ import (
 
 const strategySHA = "0123456789abcdef0123456789abcdef01234567"
 
-const strategyList = `{"strategies":[
- {"strategy_id":"live_one","code_sha":"` + strategySHA + `","markets":["binance"],"budget_krw":"60000","stage":"live","version":9,"metrics":{"profit_factor_after_cost":"1.76","trades":215,"net_after_cost":"184.1"},"evidence_refs":["evidence/a"],"history":[{"version":9,"stage":"live","at":"2026-12-03T05:00:00Z","evidence_refs":["decision/x"]}]},
- {"strategy_id":"cand_one","code_sha":"` + strategySHA + `","markets":["binance","upbit"],"budget_krw":"50000","stage":"live_candidate","version":4,"metrics":{"profit_factor_after_cost":"1.40","trades":232,"net_after_cost":"88.8"},"evidence_refs":["evidence/b"],"history":[]},
- {"strategy_id":"mock_one","code_sha":"` + strategySHA + `","markets":["kr"],"stage":"mock_running","version":2,"metrics":{},"evidence_refs":[],"history":[]},
- {"strategy_id":"bt_one","code_sha":"` + strategySHA + `","markets":["kr"],"stage":"backtest_passed","version":1,"metrics":{},"evidence_refs":[],"history":[]}
+const strategyBudgetJSON = `"budget":{"market_budget_krw":"3000000","default_symbol_budget_krw":"1500000"}`
+
+const strategyList = `{"market":null,"strategies":[
+ {"strategy_id":"live_one","code_sha":"` + strategySHA + `","markets":["binance"],"stage":"live","version":9,` + strategyBudgetJSON + `,"history":[{"version":9,"code_sha":"` + strategySHA + `","markets":["binance"],"stage":"live","recorded_at":"2026-12-03T05:00:00Z","evidence_refs":["decision/x"],"metrics":{"profit_factor_after_cost":"1.76","trades":215,"net_after_cost":"184.1"}}]},
+ {"strategy_id":"cand_one","code_sha":"` + strategySHA + `","markets":["binance","upbit"],"stage":"live_candidate","version":4,` + strategyBudgetJSON + `,"history":[{"version":4,"code_sha":"` + strategySHA + `","markets":["binance","upbit"],"stage":"live_candidate","recorded_at":"2026-12-03T04:00:00Z","evidence_refs":["evidence/b"],"metrics":{"profit_factor_after_cost":"1.40","trades":232,"net_after_cost":"88.8"}}]},
+ {"strategy_id":"mock_one","code_sha":"` + strategySHA + `","markets":["kr"],"stage":"mock_running","version":2,` + strategyBudgetJSON + `,"history":[{"version":2,"code_sha":"` + strategySHA + `","markets":["kr"],"stage":"mock_running","recorded_at":"2026-12-02T04:00:00Z","evidence_refs":["evidence/c"],"metrics":{}}]},
+ {"strategy_id":"bt_one","code_sha":"` + strategySHA + `","markets":["kr"],"stage":"backtest_passed","version":1,` + strategyBudgetJSON + `,"history":[{"version":1,"code_sha":"` + strategySHA + `","markets":["kr"],"stage":"backtest_passed","recorded_at":"2026-12-01T04:00:00Z","evidence_refs":["evidence/d"],"metrics":{}}]}
 ]}`
 
 type fakeAT struct {
@@ -78,7 +80,7 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.posts = append(f.posts, fakePost{r.URL.Path, r.Header.Get("X-Operator-Email"), r.Header.Get("X-Strategy-Approval-Token"), string(body)})
 	if f.refuse != "" {
 		w.WriteHeader(f.refuseSt)
-		io.WriteString(w, `{"code":"`+f.refuse+`"}`)
+		io.WriteString(w, `{"detail":"`+f.refuse+`"}`)
 		return
 	}
 	id := strings.Split(r.URL.Path, "/")[5]
@@ -124,7 +126,7 @@ func post(h http.Handler, target string, form url.Values, mutate ...func(*http.R
 }
 
 func confirmForm(id string) url.Values {
-	return url.Values{"strategy": {id}, "code_sha": {strategySHA}, "version": {"4"}, "request_id": {"0123456789abcdef0123456789abcdef"}}
+	return url.Values{"strategy": {id}, "code_sha": {strategySHA}, "market": {"binance"}, "request_id": {"0123456789abcdef0123456789abcdef"}}
 }
 
 func TestStrategiesPageShowsDetailAndButtonsOnlyOnTheRightStages(t *testing.T) {
@@ -134,7 +136,7 @@ func TestStrategiesPageShowsDetailAndButtonsOnlyOnTheRightStages(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{strategySHA, "binance, upbit", "50000 KRW", "1.76", "232", "88.8", "evidence/b", "decision/x", "단계 이력", "/strategies\">전략", "실전 실행 중", "모의 실행 중", "최근 신호", "최근 체결", "2026-12-03T05:01:00Z", "005930", "buy", "수량 2", "가격 71000", "KIS", "below_threshold", "점수가 기준보다 낮음", "2026-12-10", "미제공", "not_persisted", "조회 실패", "UndefinedTable"} {
+	for _, want := range []string{strategySHA, "binance, upbit", "시장 3000000 KRW · 기본 종목 1500000 KRW", "1.76", "232", "88.8", "evidence/b", "decision/x", "단계 이력", "/strategies\">전략", "실전 실행 중", "모의 실행 중", "최근 신호", "최근 체결", "2026-12-03T05:01:00Z", "005930", "buy", "수량 2", "가격 71000", "KIS", "below_threshold", "점수가 기준보다 낮음", "2026-12-10", "미제공", "not_persisted", "조회 실패", "UndefinedTable"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -240,7 +242,7 @@ func TestStrategyConfirmShowsWhatIsDecidedAndMintsRequestIDPerClick(t *testing.T
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
-	for _, want := range []string{"cand_one", strategySHA, "binance, upbit", "50000 KRW", "operator@example.com", `action="/strategies/approve"`, `name="version" value="4"`} {
+	for _, want := range []string{"cand_one", strategySHA, "binance, upbit", "시장 3000000 KRW", "operator@example.com", `action="/strategies/approve"`, `name="market" value="binance"`, `name="market" value="upbit"`, `required`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("confirm page lacks %q", want)
 		}
@@ -283,10 +285,10 @@ func TestStrategyPostUsesAuthContextEmailAndIgnoresClientEmail(t *testing.T) {
 		t.Fatalf("AT writes: %d", len(fake.posts))
 	}
 	p := fake.posts[0]
-	if p.Email != "operator@example.com" || p.Token != "approval-token" || p.Path != "/trading/api/strategy-approval/strategies/cand_one/approve" {
+	if p.Email != "operator@example.com" || p.Token != "approval-token" || p.Path != "/trading/api/strategy-registry/strategies/cand_one/approve" {
 		t.Fatalf("AT saw %+v", p)
 	}
-	if strings.Contains(p.Body, "attacker") || !strings.Contains(p.Body, `"request_id":"0123456789abcdef0123456789abcdef"`) || !strings.Contains(p.Body, strategySHA) {
+	if strings.Contains(p.Body, "attacker") || !strings.Contains(p.Body, `"request_id":"0123456789abcdef0123456789abcdef"`) || !strings.Contains(p.Body, strategySHA) || !strings.Contains(p.Body, `"market":"binance"`) || strings.Contains(p.Body, "version") {
 		t.Fatalf("AT body %s", p.Body)
 	}
 	if rec := post(h, "/strategies/pause", confirmForm("live_one")); rec.Code != http.StatusOK || !strings.HasSuffix(fake.posts[1].Path, "/live_one/pause") {
@@ -313,7 +315,8 @@ func TestStrategyPostNeedsIdentitySameOriginAndWellFormedFields(t *testing.T) {
 	for name, mutate := range map[string]func(url.Values){
 		"bad id":      func(f url.Values) { f.Set("strategy", "../x") },
 		"bad request": func(f url.Values) { f.Set("request_id", "short") },
-		"bad version": func(f url.Values) { f.Set("version", "x") },
+		"bad market":  func(f url.Values) { f.Set("market", "mars") },
+		"no market":   func(f url.Values) { f.Del("market") },
 	} {
 		form := confirmForm("cand_one")
 		mutate(form)
@@ -328,14 +331,29 @@ func TestStrategyPostNeedsIdentitySameOriginAndWellFormedFields(t *testing.T) {
 
 func TestStrategyATRefusalIsShownByItsCode(t *testing.T) {
 	h, fake := newStrategiesBoard(t, "approval-token")
+	// Every code AT answers with shows under its own name with its Korean reason.
+	for code, status := range map[string]int{
+		"strategy_not_found":            http.StatusConflict,
+		"not_live_candidate":            http.StatusConflict,
+		"not_live":                      http.StatusConflict,
+		"code_sha_mismatch":             http.StatusConflict,
+		"market_mismatch":               http.StatusConflict,
+		"request_id_conflict":           http.StatusConflict,
+		"approval_role_not_provisioned": http.StatusServiceUnavailable,
+	} {
+		fake.refuse, fake.refuseSt = code, status
+		rec := post(h, "/strategies/approve", confirmForm("cand_one"))
+		body := rec.Body.String()
+		if rec.Code != status || !strings.Contains(body, "<code>"+code+"</code>") || !strings.Contains(body, at.StrategyRefusalCodes[code]) {
+			t.Fatalf("%s: status %d body %s", code, rec.Code, body)
+		}
+	}
 	fake.refuse, fake.refuseSt = "code_sha_mismatch", http.StatusConflict
-	rec := post(h, "/strategies/approve", confirmForm("cand_one"))
-	body := rec.Body.String()
-	if rec.Code != http.StatusConflict || !strings.Contains(body, "<code>code_sha_mismatch</code>") || !strings.Contains(body, "코드 SHA가 현재 등록된 값과 다릅니다") {
-		t.Fatalf("status %d body %s", rec.Code, body)
+	if body := post(h, "/strategies/approve", confirmForm("cand_one")).Body.String(); !strings.Contains(body, "코드 SHA가 현재 등록된 값과 다릅니다") {
+		t.Fatalf("code_sha_mismatch reason missing: %s", body)
 	}
 	fake.refuse, fake.refuseSt = "made_up_code", http.StatusConflict
-	body = post(h, "/strategies/approve", confirmForm("cand_one")).Body.String()
+	body := post(h, "/strategies/approve", confirmForm("cand_one")).Body.String()
 	if strings.Contains(body, "made_up_code") || !strings.Contains(body, "<code>upstream_unavailable</code>") {
 		t.Fatalf("unknown code must collapse to upstream_unavailable: %s", body)
 	}

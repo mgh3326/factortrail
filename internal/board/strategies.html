@@ -18,7 +18,7 @@
       <dt>PF</dt><dd>{{.ProfitFactor}}</dd>
       <dt>거래 수</dt><dd>{{.Trades}}</dd>
       <dt>비용 반영 순손익</dt><dd>{{.Net}}</dd>
-      <dt>근거</dt><dd>{{if .EvidenceRefs}}{{range $i, $ref := .EvidenceRefs}}{{if $i}}, {{end}}<code>{{$ref}}</code>{{end}}{{else}}값 없음{{end}}</dd>
+      <dt>근거</dt><dd>{{if .Evidence}}{{range $i, $ref := .Evidence}}{{if $i}}, {{end}}<code>{{$ref}}</code>{{end}}{{else}}값 없음{{end}}</dd>
     </dl>
     {{if .Activity.Failure}}
     <p class="empty" role="status">{{.Activity.Failure}}</p>
@@ -57,7 +57,7 @@
     <details>
       <summary>단계 이력 {{len .History}}건</summary>
       <ol class="strategy-history">
-        {{range .History}}<li>v{{.Version}} · <strong>{{.Stage}}</strong> · {{date .At}}{{if .EvidenceRefs}} · {{range $i, $ref := .EvidenceRefs}}{{if $i}}, {{end}}<code>{{$ref}}</code>{{end}}{{end}}</li>{{end}}
+        {{range .History}}<li>v{{.Version}} · <strong>{{.Stage}}</strong> · {{date .RecordedAt}}{{if .EvidenceRefs}} · {{range $i, $ref := .EvidenceRefs}}{{if $i}}, {{end}}<code>{{$ref}}</code>{{end}}{{end}}</li>{{end}}
       </ol>
     </details>
     {{end}}
@@ -91,7 +91,9 @@
   <form method="post" action="/strategies/{{.Action}}">
     <input type="hidden" name="strategy" value="{{.Strategy.StrategyID}}">
     <input type="hidden" name="code_sha" value="{{.Strategy.CodeSHA}}">
-    <input type="hidden" name="version" value="{{.Strategy.Version}}">
+    <fieldset class="strategy-market"><legend>{{.Text}} 시장</legend>
+    {{range .Strategy.Markets}}<label><input type="radio" name="market" value="{{.}}" required{{if eq (len $.Strategy.Markets) 1}} checked{{end}}> {{.}}</label> {{end}}
+    </fieldset>
     <input type="hidden" name="request_id" value="{{.RequestID}}">
     <button class="strategy-{{.Action}}">{{.Text}} 확정</button>
     <a href="/strategies">취소</a>
