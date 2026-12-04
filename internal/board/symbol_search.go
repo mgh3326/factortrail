@@ -20,12 +20,18 @@ func (s server) searchSymbol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	choices := s.findSymbols(r.Context(), selected, term)
+	for _, choice := range choices {
+		if strings.EqualFold(choice.Symbol, term) {
+			http.Redirect(w, r, choice.URL, http.StatusSeeOther)
+			return
+		}
+	}
 	if len(choices) == 1 {
 		http.Redirect(w, r, choices[0].URL, http.StatusSeeOther)
 		return
 	}
-	if len(choices) == 0 && looksLikeSymbolCode(term) && autotrader.ValidSymbol(strings.ToUpper(term)) {
-		http.Redirect(w, r, selected.url("/symbol", strings.ToUpper(term)), http.StatusSeeOther)
+	if len(choices) == 0 && looksLikeMarketCode(selected.Market, term) {
+		http.Redirect(w, r, selected.url("/symbol", autotrader.NormalizeResearchSymbol(selected.Market, term)), http.StatusSeeOther)
 		return
 	}
 	s.render(w, r, "symbol-search", symbolSearchPage{Market: selected.Market, Query: term, Choices: choices}, http.StatusOK)
@@ -35,8 +41,18 @@ func looksLikeSymbolCode(value string) bool {
 	return value != "" && strings.IndexFunc(value, func(r rune) bool { return r > unicode.MaxASCII || unicode.IsSpace(r) }) < 0
 }
 
+func looksLikeMarketCode(market, value string) bool {
+	if !looksLikeSymbolCode(value) || !autotrader.ValidSymbol(strings.ToUpper(value)) {
+		return false
+	}
+	if market == "kr" {
+		return strings.Trim(value, "0123456789") == ""
+	}
+	return true
+}
+
 func (s server) findSymbols(ctx context.Context, selected selection, term string) []symbolChoice {
-	bySymbol := make(map[string]string)
+	bySymbol := make(map[string][]string)
 	if summaries, err := s.source.LatestRun(ctx, selected.Market); err == nil && len(summaries) > 0 {
 		if run, err := s.source.Run(ctx, selected.Market, summaries[0].ID); err == nil {
 			for _, rows := range run.Boards {
@@ -59,11 +75,29 @@ func (s server) findSymbols(ctx context.Context, selected selection, term string
 			}
 		}
 	}
+	for symbol, aliases := range knownSymbolAliases {
+		if selected.Market == "kr" {
+			for _, alias := range aliases {
+				addSymbolName(bySymbol, symbol, alias)
+			}
+		}
+	}
 	needle := strings.ToLower(term)
 	choices := make([]symbolChoice, 0)
-	for symbol, name := range bySymbol {
-		if strings.Contains(strings.ToLower(name), needle) {
+	for symbol, names := range bySymbol {
+		if strings.EqualFold(symbol, term) {
+			name := symbol
+			if len(names) > 0 {
+				name = names[0]
+			}
 			choices = append(choices, symbolChoice{Symbol: symbol, Name: name, URL: symbolURL(selected.Market, symbol, name)})
+			continue
+		}
+		for _, name := range names {
+			if strings.Contains(strings.ToLower(name), needle) {
+				choices = append(choices, symbolChoice{Symbol: symbol, Name: name, URL: symbolURL(selected.Market, symbol, name)})
+				break
+			}
 		}
 	}
 	sort.Slice(choices, func(i, j int) bool {
@@ -75,11 +109,28 @@ func (s server) findSymbols(ctx context.Context, selected selection, term string
 	return choices
 }
 
-func addSymbolName(names map[string]string, symbol, name string) {
-	if symbol == "" || name == "" {
+func addSymbolName(names map[string][]string, symbol, name string) {
+	symbol = strings.ToUpper(strings.TrimSpace(symbol))
+	name = strings.TrimSpace(name)
+	if symbol == "" {
 		return
 	}
 	if _, exists := names[symbol]; !exists {
-		names[symbol] = name
+		names[symbol] = nil
 	}
+	if name == "" {
+		return
+	}
+	for _, current := range names[symbol] {
+		if strings.EqualFold(current, name) {
+			return
+		}
+	}
+	names[symbol] = append(names[symbol], name)
+}
+
+// knownSymbolAliases supplements names when upstream candidate rows only carry
+// their English display name. Keep these explicit and market-specific.
+var knownSymbolAliases = map[string][]string{
+	"010120": {"LS일렉트릭"},
 }

@@ -16,6 +16,7 @@
   {{with rowReason .Row}}<p class="summary-reason">{{label .}}</p>{{end}}
 </section>
 {{with .Prices}}{{template "price-minutes" .}}{{end}}
+{{template "research-context" .Context}}
 {{if or (not .Prices) (and (not .Prices.Retro) (or .RSI .RSIError))}}{{template "live-rsi" .}}{{end}}
 {{with .Swing}}
 <section class="panel swing-marker" aria-label="스윙 신호 표시 · 읽기 전용" data-date="{{.Date}}">
@@ -126,6 +127,23 @@
 {{template "end"}}
 {{end}}
 
+{{define "research-context"}}
+<section id="research-context" class="panel research-context" aria-label="최신 종목 리서치 컨텍스트"{{if .ShouldRead}} hx-post="{{.ReadURL}}" hx-trigger="load" hx-swap="outerHTML"{{end}}>
+  <h2>최신 리서치 컨텍스트 · 점수 미반영</h2>
+  {{if .Supported}}<button type="button" hx-post="{{.RefreshURL}}" hx-target="#research-context" hx-swap="outerHTML">리서치 자료 새로고침</button>{{end}}
+  {{range .Parts}}
+  <section class="research-context-part" data-state="{{.Status}}">
+    <h3>{{.Name}}</h3>
+    <p role="status">{{.Label}}</p>
+    <p>출처 {{.Source}} · 시장 {{.Market}} · 세션 {{.Session}} · 기준 시각 {{.BasisTime}} · 최초 수신 {{.FirstReceived}} · 조회 시각 {{.ReadAt}}</p>
+    {{if .Items}}<ul>{{range .Items}}
+      <li>{{if .Summary}}{{.Summary}} · {{end}}출처 {{.Source}} · 시장 {{.Market}} · 세션 {{.Session}} · 기준 시각 {{.BasisTime}} · 최초 수신 {{.FirstReceived}}{{if .Restored}} · 사후 복원{{end}}{{if .Detail}}<pre>{{.Detail}}</pre>{{end}}</li>
+    {{end}}</ul>{{end}}
+  </section>
+  {{end}}
+</section>
+{{end}}
+
 {{define "live-rsi"}}
 <section id="live-rsi" class="panel live-rsi" aria-label="실시간 RSI(5분) 참고" data-market="{{.Market}}" data-symbol="{{.Symbol}}"{{if .Poll}} hx-get="{{liveRSIURL .Market .Symbol}}" hx-trigger="every 5s" hx-swap="outerHTML"{{end}}{{if .Request}} hx-post="{{liveRSIRequestURL .Market .RunID .Board .Symbol}}" hx-trigger="load" hx-swap="none"{{end}}>
   <h2>실시간 RSI(5분) · 참고 · 점수 미반영</h2>
@@ -152,7 +170,7 @@
   <a href="{{.LatestURL}}">최신 조회</a>
   {{else}}
   <h2>최신 시세 및 분봉 · 점수 미반영</h2>
-  <button type="button" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML">최신 시세 새로고침</button>{{if .HasRun}} · <a href="{{.RetroURL}}">회차 컷오프 기준 분봉</a>{{end}}
+  {{if .CanRefresh}}<button type="button" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML">최신 시세 새로고침</button>{{end}}{{if .HasRun}} · <a href="{{.RetroURL}}">회차 컷오프 기준 분봉</a>{{end}}
   {{end}}
   {{with .Status}}<p role="status">{{.Label}}</p>{{end}}
   {{range .Results}}

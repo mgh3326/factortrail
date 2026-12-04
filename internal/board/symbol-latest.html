@@ -5,5 +5,6 @@
 {{if .Name}}<p class="symbol-code">{{.Symbol}}</p>{{end}}
 <p class="muted">최신 시세와 분봉 · 저장 점수 없음</p>
 {{template "price-minutes" .Prices}}
+{{template "research-context" .Context}}
 {{template "end"}}
 {{end}}

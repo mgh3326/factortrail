@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,133 @@ type storedBarsFunc func(context.Context, *at.GetBarsParams) (at.Result, error)
 
 func (f storedBarsFunc) GetBars(ctx context.Context, params *at.GetBarsParams) (at.Result, error) {
 	return f(ctx, params)
+}
+
+func postLatestContext(t *testing.T, handler http.Handler, path string) (int, string) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, path, nil)
+	r.Header.Set("Origin", "http://"+r.Host)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w.Code, w.Body.String()
+}
+
+func researchPart(body, title string) string {
+	titleAt := strings.Index(body, "<h3>"+title+"</h3>")
+	if titleAt < 0 {
+		return ""
+	}
+	start := strings.LastIndex(body[:titleAt], `<section class="research-context-part"`)
+	if start < 0 {
+		return ""
+	}
+	end := strings.Index(body[titleAt:], "</section>")
+	if end < 0 {
+		return ""
+	}
+	return body[start : titleAt+end+len("</section>")]
+}
+
+func TestLatestContextRendersPartMetadataDARTAndLegacyFlowAfterSlowResponse(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/trading/api/research-minutes/latest-context" || r.URL.Query().Get("market") != "us" || r.URL.Query().Get("symbol") != "AAPL" {
+			t.Errorf("unexpected latest-context request %s", r.URL.String())
+		}
+		time.Sleep(3100 * time.Millisecond)
+		fmt.Fprint(w, `{"market":"us","symbol":"AAPL","read_at":"2026-12-04T01:00:00Z","news":{"status":"ok","source":["Finnhub","stored_news"],"basis_time":"2026-12-04T00:30:00Z","items":[{"title":"Apple report","source":"Finnhub","published_at":"2026-12-04T00:30:00Z","first_received_at":"2026-12-04T00:40:00Z"}]},"disclosures":{"status":"ok","source":"DART","basis_time":"2026-12-04T00:45:00Z","items":[{"report_nm":"주요사항보고서","date":"2026-12-04","rcp_no":"20261204999999"}]},"calendar_events":{"status":"confirmed_none","source":"market_events","basis_time":"2026-12-04T00:50:00Z","items":[]},"investor_flows":{"status":"ok","source":"investor flows","basis_time":"2026-12-04T00:55:00Z","items":[{"kind":"symbol_flow_source","source":"toss_investor_rankings","title":"시장 투자자 순위","data":{"rank":1}},{"kind":"symbol_flow_source","scope":"symbol","source":"KOFIA","data":{"amount":"10"}}]},"provider_calls":3}`)
+	}))
+	defer upstream.Close()
+	client, err := at.NewMinuteRequests(upstream.URL, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(&fixture{}, WithPriceMinutes(client, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	status, body := postLatestContext(t, handler, "/symbol/context?market=us&symbol=aapl")
+	if status != http.StatusOK {
+		t.Fatalf("context response = %d: %s", status, body)
+	}
+	if elapsed := time.Since(started); elapsed < 3*time.Second {
+		t.Fatalf("latest-context returned after %s, before the delayed provider response", elapsed)
+	}
+	requireText(t, body, "Finnhub · stored_news", "기준 시각 2026-12-04 09:30", "조회 시각 2026-12-04 10:00", "Apple report", "주요사항보고서", "20261204999999", "조회 완료, 자료 없음", "KOFIA")
+	rejectText(t, body, "시장 투자자 순위", `"rank":1`)
+	if calls.Load() != 1 {
+		t.Fatalf("latest-context calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestLatestContextFailureCooldownDeduplicatesDelayedOpenButManualRefreshRetries(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer upstream.Close()
+	client, err := at.NewMinuteRequests(upstream.URL, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(&fixture{}, WithPriceMinutes(client, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/symbol/context?market=kr&symbol=010120", "/symbol/context?market=kr&symbol=010120"} {
+		status, body := postLatestContext(t, handler, path)
+		if status != http.StatusOK {
+			t.Fatalf("cold read response = %d: %s", status, body)
+		}
+		requireText(t, body, "조회 실패·미확인")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("delayed cold open made %d upstream calls, want one", calls.Load())
+	}
+	status, body := postLatestContext(t, handler, "/symbol/context?market=kr&symbol=010120&refresh=true")
+	if status != http.StatusOK || calls.Load() != 2 {
+		t.Fatalf("explicit retry status/calls = %d/%d: %s", status, calls.Load(), body)
+	}
+}
+
+func TestLatestContextRefreshRetainsUsablePartsAndDoesNotStaleEmptyParts(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"market":"us","symbol":"AAPL","read_at":"2026-12-04T01:00:00Z","news":{"status":"ok","source":"Finnhub","basis_time":"2026-12-04T00:30:00Z","items":[{"title":"saved headline"}]},"disclosures":{"status":"unsupported","source":"DART","items":[]},"calendar_events":{"status":"not_confirmed","items":[]},"investor_flows":{"status":"not_confirmed","items":[]},"provider_calls":1}`)
+		case 2:
+			fmt.Fprint(w, `{"market":"us","symbol":"AAPL","read_at":"2026-12-04T01:05:00Z","news":{"status":"not_confirmed","items":[]},"disclosures":{"status":"unsupported","source":"DART","items":[]},"calendar_events":{"status":"not_confirmed","items":[]},"investor_flows":{"status":"stale","items":[{"kind":"symbol_flow_source","source":"toss_investor_rankings","data":{"rank":1}}]},"provider_calls":0}`)
+		default:
+			fmt.Fprint(w, `{"market":"us","symbol":"AAPL","read_at":"2026-12-04T01:10:00Z","news":{"status":"confirmed_none","source":"Finnhub","basis_time":"2026-12-04T01:10:00Z","items":[]},"disclosures":{"status":"unsupported","source":"DART","items":[]},"calendar_events":{"status":"not_confirmed","items":[]},"investor_flows":{"status":"not_confirmed","items":[]},"provider_calls":0}`)
+		}
+	}))
+	defer upstream.Close()
+	client, err := at.NewMinuteRequests(upstream.URL, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(&fixture{}, WithPriceMinutes(client, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, first := postLatestContext(t, handler, "/symbol/context?market=us&symbol=AAPL")
+	requireText(t, first, "saved headline")
+	_, second := postLatestContext(t, handler, "/symbol/context?market=us&symbol=AAPL&refresh=true")
+	requireText(t, second, "마지막 저장값", "saved headline", `data-state="unsupported"`, `data-state="not_confirmed"`)
+	requireText(t, researchPart(second, "뉴스"), `data-state="stale"`, "마지막 저장값", "saved headline")
+	requireText(t, researchPart(second, "종목 투자자 수급"), `data-state="not_confirmed"`)
+	rejectText(t, researchPart(second, "종목 투자자 수급"), `data-state="stale"`, `rank`)
+	requireText(t, researchPart(second, "일정"), "기준 시각 미확인", "조회 시각 2026-12-04 10:05")
+	_, third := postLatestContext(t, handler, "/symbol/context?market=us&symbol=AAPL&refresh=true")
+	requireText(t, third, "조회 완료, 자료 없음")
+	rejectText(t, third, "saved headline")
+	if calls.Load() != 3 {
+		t.Fatalf("latest-context refreshes = %d, want 3", calls.Load())
+	}
 }
 
 func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {

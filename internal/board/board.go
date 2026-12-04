@@ -49,6 +49,8 @@ type server struct {
 	source         Source
 	dataUse        DataUseReader
 	latestMinutes  *autotrader.MinuteRequests
+	contextReader  LatestContextReader
+	contextCache   *latestContextCache
 	latestCalendar MinuteSessionSource
 	storedMinutes  autotrader.StoredBarReader
 	rsi            MinuteBarSource
@@ -134,7 +136,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source)}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), contextCache: newLatestContextCache(nil)}
 	for _, opt := range opts {
 		opt(&s)
 	}
@@ -172,6 +174,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /symbol", s.symbol)
 	mux.HandleFunc("GET /symbol/search", s.searchSymbol)
 	mux.HandleFunc("POST /symbol/prices", s.latestSymbolPrices)
+	mux.HandleFunc("POST /symbol/context", s.latestSymbolContext)
 	mux.HandleFunc("GET /run-notice", s.runNotice)
 	mux.HandleFunc("GET /latest-status", s.latestStatus)
 	mux.HandleFunc("GET /live-rsi", s.liveRSIFragment)
@@ -674,7 +677,9 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 	if selected.RunID == "" {
 		name := query.Get("name")
 		view := &priceMinutes{LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol)}
-		if s.latestMinutes == nil || (selected.Market != "kr" && selected.Market != "us") {
+		view.CanRefresh = s.latestMinutes != nil && (selected.Market == "kr" || selected.Market == "us")
+		view.Pending = view.CanRefresh
+		if !view.CanRefresh {
 			view.Status = autotrader.LatestUnsupported
 		} else {
 			view.Pending = true
@@ -682,7 +687,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, "symbol-latest", struct {
 			Market, Symbol, Name, Back string
 			Prices                     *priceMinutes
-		}{selected.Market, symbol, name, selected.url("/", ""), view}, http.StatusOK)
+			Context                    latestContextView
+		}{selected.Market, symbol, name, selected.url("/", ""), view, s.latestContextFor(selected.Market, symbol, time.Time{})}, http.StatusOK)
 		return
 	}
 	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
@@ -756,7 +762,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				Timeline   *timelineSection
 				Prices     *priceMinutes
 				Swing      *swingSection
-			}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), timeline, prices, swing}, http.StatusOK)
+				Context    latestContextView
+			}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), timeline, prices, swing, s.latestContextFor(selected.Market, symbol, run.CutoffAt)}, http.StatusOK)
 			return
 		}
 	}
