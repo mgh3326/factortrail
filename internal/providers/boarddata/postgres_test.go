@@ -148,6 +148,26 @@ func TestPrevSessionDatesQueryUsesBoundedReferenceDailyRange(t *testing.T) {
 	}
 }
 
+func TestPrevSessionDatesQueryChecksBoundedAnySymbolEvidence(t *testing.T) {
+	query := strings.ToLower(prevSessionDatesQuery)
+	for _, part := range []string{
+		"from generate_series(1, $2::int)",
+		"where exists (",
+		"from public.kr_candles_1d as c",
+		"c.time >= d.session_date::timestamp at time zone 'asia/seoul'",
+		"c.time < (d.session_date + 1)::timestamp at time zone 'asia/seoul'",
+		"from research.kr_candles_1m as m",
+		"m.session_date_kst = d.session_date",
+		"m.time_utc >= d.session_date::timestamp at time zone 'asia/seoul'",
+		"m.time_utc < (d.session_date + 1)::timestamp at time zone 'asia/seoul'",
+		"limit 1",
+	} {
+		if !strings.Contains(query, part) {
+			t.Errorf("previous-session evidence query missing %q: %s", part, prevSessionDatesQuery)
+		}
+	}
+}
+
 func TestPrevSessionDateBoundsUseKSTMidnights(t *testing.T) {
 	start, end, err := prevSessionDateBounds("2026-12-04")
 	if err != nil {
@@ -182,6 +202,19 @@ func TestWalkPrevSessionStepsOverHolidays(t *testing.T) {
 	}
 	if got := walkPrevSession("2026-12-04", map[string]bool{}); got != "" {
 		t.Errorf("walkPrevSession with no stored sessions = %q, want no pin", got)
+	}
+}
+
+func TestWalkPrevSessionPinsAnyStoredSourceForTheLatestSession(t *testing.T) {
+	// These maps model the dates returned by the minute-only and other-symbol
+	// daily existence probes; neither session may fall back to an older official date.
+	for source, have := range map[string]map[string]bool{
+		"minute-only session":        {"2026-12-03": true, "2026-12-02": true},
+		"other-symbol daily session": {"2026-12-03": true, "2026-12-02": true},
+	} {
+		if got := walkPrevSession("2026-12-04", have); got != "2026-12-03" {
+			t.Errorf("%s pin = %q, want 2026-12-03", source, got)
+		}
 	}
 }
 
