@@ -187,7 +187,7 @@
   <p>조회 {{priceTime .ReadAt}} · 제공처 호출 {{.ProviderCalls}}회</p>
   {{end}}
   {{end}}
-  {{if and (not .Retro) .LatestRSI}}
+  {{if and (not .Retro) (not .HasRun) .LatestRSI}}
   <section class="latest-rsi" aria-label="최신 분봉 RSI-14 · 점수 미반영">
     <h3>분봉 RSI-14 · 점수 미반영</h3>
     <p class="muted">Wilder 방식 · AT <code>app/services/technical_math.py</code> <code>calculate_rsi_series</code>와 같은 계산</p>

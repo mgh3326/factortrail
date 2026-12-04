@@ -26,9 +26,10 @@ type priceMinutes struct {
 }
 
 type latestPriceResult struct {
-	Key    autotrader.MinuteRequestKey
-	Result *autotrader.LatestMinutesResult
-	Status autotrader.LatestStatus
+	Key        autotrader.MinuteRequestKey
+	Start, End time.Time
+	Result     *autotrader.LatestMinutesResult
+	Status     autotrader.LatestStatus
 }
 
 // WithPriceMinutes enables symbol detail price reads and stored cutoff evidence.
@@ -148,7 +149,10 @@ func (s server) readLatestPrices(ctx context.Context, view *priceMinutes, market
 		}
 	}
 	if len(sessions) == 0 && market == "kr" {
-		sessions = []MinuteSession{{Venue: "KRX", Session: "KRX_REGULAR"}}
+		local := nowFunc().In(kst)
+		start := time.Date(local.Year(), local.Month(), local.Day(), 9, 0, 0, 0, kst)
+		end := time.Date(local.Year(), local.Month(), local.Day(), 15, 30, 0, 0, kst)
+		sessions = []MinuteSession{{Venue: "KRX", Session: "KRX_REGULAR", Start: start, End: end}}
 	}
 	if len(sessions) == 0 {
 		view.Status = autotrader.LatestSessionClosed
@@ -164,7 +168,7 @@ func (s server) readLatestPrices(ctx context.Context, view *priceMinutes, market
 		}
 		seen[key] = true
 		result, err := s.latestMinutes.Latest(ctx, key)
-		item := latestPriceResult{Key: key}
+		item := latestPriceResult{Key: key, Start: session.Start, End: session.End}
 		if err != nil {
 			item.Status = autotrader.LatestErrorStatus(err)
 		} else {

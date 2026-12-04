@@ -61,6 +61,38 @@ type latestRSIValue struct {
 
 type latestRSIKey struct{ venue, session string }
 
+func normalizeLatestRSIKey(market, venue, session string) latestRSIKey {
+	if market == "kr" && venue == "NXT" {
+		venue = "NTX"
+	}
+	if market == "us" && session == "US_DAY" {
+		session = "US_REGULAR"
+	}
+	return latestRSIKey{venue: venue, session: session}
+}
+
+func latestRSISessionDate(market string, at time.Time) string {
+	switch market {
+	case "kr":
+		return at.In(kst).Format("2006-01-02")
+	case "us":
+		local := at.In(etLoc)
+		if local.Hour() >= 20 {
+			local = local.AddDate(0, 0, 1)
+		}
+		return local.Format("2006-01-02")
+	default:
+		return ""
+	}
+}
+
+func latestRSIBarInSession(market string, at, start, end, now time.Time) bool {
+	if !start.IsZero() && !end.IsZero() {
+		return !at.Before(start) && !at.Add(time.Minute).After(end)
+	}
+	return latestRSISessionDate(market, at) == latestRSISessionDate(market, now)
+}
+
 // calculateLatestRSI combines the endpoint's returned bars with stored bars,
 // keeping each venue/session series independent. A returned bar replaces the
 // stored copy for the same minute.
@@ -69,36 +101,44 @@ func calculateLatestRSI(market string, results []latestPriceResult, stored []Min
 	sources := map[latestRSIKey]map[string]bool{}
 	keys := map[latestRSIKey]bool{}
 	for _, item := range results {
-		key := latestRSIKey{venue: item.Key.Venue, session: item.Key.Session}
+		key := normalizeLatestRSIKey(market, item.Key.Venue, item.Key.Session)
 		if key.venue == "" || key.session == "" {
 			continue
 		}
-		keys[key] = true
 		if item.Result == nil {
+			keys[key] = true
 			continue
 		}
+		resultKey := normalizeLatestRSIKey(market, item.Result.Key.Venue, item.Result.Key.Session)
+		if resultKey.venue == "" || resultKey.session == "" {
+			resultKey = key
+		}
+		keys[resultKey] = true
 		for _, point := range item.Result.Bars {
-			if point.Venue != key.venue || point.Session != key.session || point.MarketTime.IsZero() || point.MarketTime.Add(time.Minute).After(now) {
+			pointKey := normalizeLatestRSIKey(market, point.Venue, point.Session)
+			if pointKey != resultKey || point.MarketTime.IsZero() || point.MarketTime.Add(time.Minute).After(now) ||
+				!latestRSIBarInSession(market, point.MarketTime, item.Start, item.End, now) {
 				continue
 			}
 			closeValue, err := strconv.ParseFloat(rawPrice(point.Close), 64)
 			if err != nil || math.IsNaN(closeValue) || math.IsInf(closeValue, 0) {
 				continue
 			}
-			if minuteBars[key] == nil {
-				minuteBars[key] = map[int64]MinuteBar{}
-				sources[key] = map[string]bool{}
+			if minuteBars[resultKey] == nil {
+				minuteBars[resultKey] = map[int64]MinuteBar{}
+				sources[resultKey] = map[string]bool{}
 			}
 			minute := point.MarketTime.Truncate(time.Minute)
-			minuteBars[key][minute.Unix()] = MinuteBar{At: minute, ReceivedAt: point.FirstReceivedAt, Venue: key.venue, Session: key.session, Close: closeValue}
+			minuteBars[resultKey][minute.Unix()] = MinuteBar{At: minute, ReceivedAt: point.FirstReceivedAt, Venue: resultKey.venue, Session: resultKey.session, Close: closeValue}
 			if point.Source != "" {
-				sources[key][point.Source] = true
+				sources[resultKey][point.Source] = true
 			}
 		}
 	}
 	for _, bar := range stored {
-		key := latestRSIKey{venue: bar.Venue, session: bar.Session}
-		if !keys[key] || bar.At.IsZero() || bar.At.Add(time.Minute).After(now) || math.IsNaN(bar.Close) || math.IsInf(bar.Close, 0) {
+		key := normalizeLatestRSIKey(market, bar.Venue, bar.Session)
+		if !keys[key] || bar.At.IsZero() || bar.At.Add(time.Minute).After(now) ||
+			!latestRSIBarInSession(market, bar.At, time.Time{}, time.Time{}, now) || math.IsNaN(bar.Close) || math.IsInf(bar.Close, 0) {
 			continue
 		}
 		if minuteBars[key] == nil {

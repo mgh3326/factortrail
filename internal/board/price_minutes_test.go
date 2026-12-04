@@ -307,6 +307,7 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 	complete := refresh()
 	requireText(t, complete, "조회 범위 완료", "164600")
 	rejectText(t, complete, "남은 범위", "queued")
+	rejectText(t, complete, "분봉 RSI-14")
 	authFailure := refresh()
 	requireText(t, authFailure, "인증 실패")
 	rejectText(t, authFailure, "데이터 없음 확인")
