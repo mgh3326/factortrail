@@ -15,7 +15,7 @@ import (
 
 type evidenceField struct{ Label, Value string }
 
-func addOnEvidence(values map[string]any) []evidenceField {
+func addOnEvidence(values map[string]any, market string) []evidenceField {
 	known := []struct {
 		label string
 		keys  []string
@@ -30,7 +30,7 @@ func addOnEvidence(values map[string]any) []evidenceField {
 	for _, group := range known {
 		for _, key := range group.keys {
 			if value, ok := values[key]; ok {
-				fields = append(fields, evidenceField{Label: group.label, Value: evidenceValue(value)})
+				fields = append(fields, evidenceField{Label: group.label, Value: displayEvidenceValue(value, key, market)})
 				seen[key] = true
 				break
 			}
@@ -47,6 +47,24 @@ func addOnEvidence(values map[string]any) []evidenceField {
 		fields = append(fields, evidenceField{Label: label(key), Value: evidenceValue(values[key])})
 	}
 	return fields
+}
+
+func displayEvidenceValue(value any, key, market string) string {
+	if value == nil {
+		return evidenceValue(nil)
+	}
+	text := fmt.Sprint(value)
+	switch key {
+	case "held_qty", "held_quantity", "position_qty", "position_quantity", "quantity":
+		return displayPlanQuantity(market, &text)
+	case "avg_cost", "average_cost", "average_price", "avg_price":
+		return displayPlanPriceForMarket(market, "", &text)
+	case "unrealized_pct", "unrealized_percent", "unrealized_pnl_pct", "unrealized_return_pct":
+		if n, err := strconv.ParseFloat(strings.TrimSuffix(text, "%"), 64); err == nil {
+			return fmt.Sprintf("%+.2f%%", n)
+		}
+	}
+	return evidenceValue(value)
 }
 
 func evidenceValue(value any) string {
@@ -713,7 +731,7 @@ func observationText(name string, observation *autotrader.ScoringObservation, ma
 		}
 	case "volatility":
 		if n, ok := observationFloat(value); ok {
-			return fmt.Sprintf("%.2f%%", n*100)
+			return fmt.Sprintf("%+.2f%%", n*100)
 		}
 	case "turnover":
 		return tradedValue(value, market)

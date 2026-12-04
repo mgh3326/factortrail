@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -548,12 +549,12 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 		}
 	}
 	sort.Slice(same, func(i, j int) bool { return same[i].At.Before(same[j].At) })
-	row.Last = metric{Text: fmt.Sprintf("%.0f", last.Close)}
+	row.Last = metric{Text: displayNumber(strconv.FormatFloat(last.Close, 'f', -1, 64), "KRW", displayPrice)}
 	row.MinuteBar = minuteBarSummary(same)
 
 	if pc, ok := d.PrevClose[symbol]; ok && pc.Close > 0 {
 		v := last.Close/pc.Close - 1
-		reason := "기준 " + pc.Date + " KRX 정규장 종가 " + fmt.Sprintf("%.0f", pc.Close)
+		reason := "기준 " + pc.Date + " KRX 정규장 종가 " + displayNumber(strconv.FormatFloat(pc.Close, 'f', -1, 64), "KRW", displayPrice)
 		if label := prevCloseSourceLabel(pc.Source); label != "" {
 			reason += " (" + label + ")"
 		}
@@ -576,7 +577,7 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 		}
 	}
 	if openBar.Open > 0 {
-		row.ChangeOpen = metric{Text: pct(last.Close/openBar.Open - 1), Reason: row.Venue + " " + hms(openBar.At)[:5] + " 시가 " + fmt.Sprintf("%.0f", openBar.Open)}
+		row.ChangeOpen = metric{Text: pct(last.Close/openBar.Open - 1), Reason: row.Venue + " " + hms(openBar.At)[:5] + " 시가 " + displayNumber(strconv.FormatFloat(openBar.Open, 'f', -1, 64), "KRW", displayPrice)}
 	} else {
 		row.ChangeOpen = metric{Reason: "세션 시가 분봉 없음"}
 	}
@@ -625,7 +626,7 @@ func minuteBarSummary(bars []MoverBar) string {
 		spark.WriteRune(blocks[level])
 	}
 	last := window[len(window)-1]
-	return spark.String() + " · " + hms(last.At)[:5] + " " + fmt.Sprintf("%.0f", last.Close)
+	return spark.String() + " · " + hms(last.At)[:5] + " " + displayNumber(strconv.FormatFloat(last.Close, 'f', -1, 64), "KRW", displayPrice)
 }
 
 func windowMove(bars []MoverBar, last MoverBar, window time.Duration) metric {
