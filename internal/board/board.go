@@ -66,6 +66,7 @@ type server struct {
 	swingSource SwingSource
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies       StrategySource
+	orderHistory     OrderHistorySource
 	collectionStatus CollectionStatusReader
 	collectionUsage  *collectionusage.Usage
 	latest           *latestRunCache
@@ -188,6 +189,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /movers", s.trackRoute("movers", s.moversPage))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
 	mux.HandleFunc("GET /strategies", s.trackRoute("strategies", s.strategiesPage))
+	mux.HandleFunc("GET /orders", s.trackRoute("orders", s.ordersPage))
 	mux.HandleFunc("GET /collection-status", s.trackRoute("collection-status", s.collectionStatusPage))
 	mux.HandleFunc("GET /strategies/confirm", s.trackRoute("strategies.confirm", s.strategyConfirm))
 	mux.HandleFunc("POST /strategies/approve", s.trackRoute("strategies.approve", s.strategyAct(actionApprove)))
