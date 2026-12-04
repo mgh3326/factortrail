@@ -161,10 +161,6 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 }
 
 func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
-	if s.movers == nil {
-		http.NotFound(w, r)
-		return
-	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		http.NotFound(w, r)
@@ -179,21 +175,38 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	fragment := r.Header.Get("HX-Request") == "true"
+	page := moversPage{Market: market, RunID: runID}
+	page.Screens = screenLinks(market, runID, "movers")
+	for _, m := range markets {
+		// A stored run belongs to one market: switching markets drops it,
+		// like the candidate market nav. Only the current market keeps it.
+		preserved := runID
+		if m != market {
+			preserved = ""
+		}
+		page.Markets = append(page.Markets, link{
+			Name: label(m), URL: moversScreenURL(m, preserved),
+			Current: m == market,
+		})
+	}
+	if s.movers == nil {
+		if fragment {
+			http.NotFound(w, r)
+			return
+		}
+		page.NoSource = true
+		s.render(w, r, "movers-page", page, http.StatusOK)
+		return
+	}
 	section := s.liveMovers(s.moversSection(r.Context(), market))
 	if section != nil && section.Market == "" {
 		section.Market = market
 	}
-	if r.Header.Get("HX-Request") == "true" {
+	page.Movers = section
+	if fragment {
 		s.render(w, r, "movers", section, http.StatusOK)
 		return
-	}
-	page := moversPage{Market: market, RunID: runID, Movers: section}
-	page.Screens = screenLinks(market, runID, "movers")
-	for _, m := range markets {
-		page.Markets = append(page.Markets, link{
-			Name: label(m), URL: moversScreenURL(m, runID),
-			Current: m == market,
-		})
 	}
 	s.render(w, r, "movers-page", page, http.StatusOK)
 }

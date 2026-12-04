@@ -350,8 +350,12 @@ func TestBoardMoversReadFailureStillRendersBoard(t *testing.T) {
 func TestBoardWithoutMoverSourceIsUnchanged(t *testing.T) {
 	run := testRun("kr")
 	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
-	rejectText(t, request(t, handlerFor(t, f), "GET", "/", false, 200), `id="movers"`)
-	request(t, handlerFor(t, f), "GET", "/movers", false, 404)
+	h := handlerFor(t, f)
+	rejectText(t, request(t, h, "GET", "/", false, 200), `id="movers"`)
+	body := request(t, h, "GET", "/movers?market=kr", false, 200)
+	requireText(t, body, "오늘 움직임 자료가 연결되지 않았습니다", "후보 점수표는 그대로 볼 수 있습니다")
+	rejectText(t, body, `id="movers"`)
+	request(t, h, "GET", "/movers?market=kr", true, 404)
 }
 
 func timelineRun(id string, cutoff time.Time, rows map[string][]at.ScoringRow) at.ScoringRun {

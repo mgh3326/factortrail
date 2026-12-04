@@ -146,3 +146,15 @@ func TestCandidatesRenderWhileMoversSourceFails(t *testing.T) {
 	body := request(t, h, "GET", "/movers?market=kr", false, 200)
 	requireText(t, body, "움직임 자료를 불러올 수 없습니다")
 }
+
+func TestMoversMarketSwitchDropsForeignRun(t *testing.T) {
+	data, now := moversFixture()
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	run := testRun("kr")
+	movers := &countingMovers{data: data}
+	h, _ := tabsHandler(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}, movers)
+	body := request(t, h, "GET", "/movers?market=kr&run="+runID, false, 200)
+	requireText(t, body, `/movers?market=kr&amp;run=`+runID, `/movers?market=us"`, `/?board=buy&amp;market=kr&amp;run=`+runID)
+	rejectText(t, body, `/movers?market=us&amp;run=`)
+}

@@ -244,8 +244,8 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .movers-cards dt { color: var(--muted); flex: none; }
 .movers-cards dd { margin: 0; text-align: right; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 700px) {
-  .movers-scroll { display: none; }
-  .movers-cards { display: block; }
+  #movers .movers-scroll { display: none; }
+  #movers .movers-cards { display: block; }
 }
 .timeline { list-style: none; margin: .4rem 0; padding: .5rem .65rem; }
 .timeline li { padding: .4rem 0; border-top: 1px solid var(--border); font-size: .875rem; }

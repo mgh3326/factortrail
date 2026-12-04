@@ -364,7 +364,8 @@ func TestBinanceShowsFuturesBoardsAndSummary(t *testing.T) {
 		"futures_short": {State: "ranked"},
 	}
 	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=binance", false, 200)
-	requireText(t, body, "선물 포지션 청산", "선물 숏 후보", "후보 없음", "후보 있음")
+	requireText(t, body, "선물 포지션 청산", "선물 숏 후보", "후보 없음", "후보 있음", "선물 청산 후보 없음")
+	rejectText(t, body, "no_futures_close_candidates")
 }
 
 func TestFilterLengthMatchesBrowserUTF16Units(t *testing.T) {

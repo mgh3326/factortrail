@@ -369,6 +369,9 @@ type moversPage struct {
 	Markets []link
 	Screens []link
 	Movers  *moverSection
+	// NoSource marks a board with no movers source wired: the page explains
+	// instead of 404ing so the shared tab never dead-links.
+	NoSource bool
 }
 
 func screenLinks(market, runID, current string) []link {
