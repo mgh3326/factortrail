@@ -2,6 +2,8 @@ package board
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -25,6 +27,167 @@ func TestCalculateLiveRSIMatchesWilderFixture(t *testing.T) {
 	const want = 88.9372033875828
 	if math.Abs(*got[0].Value-want) > 1e-9 {
 		t.Fatalf("RSI = %.15f, want %.15f", *got[0].Value, want)
+	}
+}
+
+func TestCalculateLatestRSICombinesEndpointAndStoredBarsByVenueSession(t *testing.T) {
+	base := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	closes := make([]float64, 15)
+	for i := range closes {
+		closes[i] = float64(i + 1)
+	}
+	closes[14] = 13
+	var stored []MinuteBar
+	var returned []at.LatestPricePoint
+	for i := 0; i < 75; i++ {
+		closeValue := closes[i/5]
+		barAt := base.Add(time.Duration(i) * time.Minute)
+		if i < 45 {
+			stored = append(stored, MinuteBar{At: barAt, Venue: "KRX", Session: "KRX_REGULAR", Close: closeValue})
+			continue
+		}
+		returned = append(returned, at.LatestPricePoint{
+			Venue: "KRX", Session: "KRX_REGULAR", Source: "KIS", MarketTime: barAt,
+			Close: json.RawMessage([]byte(fmt.Sprintf("%g", closeValue))),
+		})
+	}
+	result := latestPriceResult{
+		Key:    at.MinuteRequestKey{Market: "kr", Symbol: "005930", Venue: "KRX", Session: "KRX_REGULAR"},
+		Result: &at.LatestMinutesResult{Bars: returned},
+	}
+	got := calculateLatestRSI("kr", []latestPriceResult{result}, stored, base.Add(75*time.Minute))
+	if len(got) != 2 || got[0].Timeframe != "1m" || got[1].Timeframe != "5m" {
+		t.Fatalf("latest RSI = %#v, want ordered 1m and 5m values", got)
+	}
+	const want5m = 88.9372033875828
+	if got[1].Value == nil || math.Abs(*got[1].Value-want5m) > 1e-9 {
+		t.Fatalf("5m RSI = %#v, want %.13f", got[1].Value, want5m)
+	}
+	if got[0].Count != 75 || got[1].Count != 15 || got[0].Source != "KIS + 저장 분봉" || got[1].Source != "KIS + 저장 분봉" {
+		t.Fatalf("combined bar metadata = %#v", got)
+	}
+	wantLast := base.Add(74 * time.Minute)
+	if got[1].LastBarAt == nil || !got[1].LastBarAt.Equal(wantLast) {
+		t.Fatalf("5m last bar = %v, want %v", got[1].LastBarAt, wantLast)
+	}
+}
+
+func TestCalculateLatestRSIWaitsForFifteenClosedBars(t *testing.T) {
+	base := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	var points []at.LatestPricePoint
+	for i := 0; i < 14; i++ {
+		points = append(points, at.LatestPricePoint{
+			Venue: "KRX", Session: "KRX_REGULAR", MarketTime: base.Add(time.Duration(i)*time.Minute - time.Second),
+			Close: json.RawMessage([]byte("100")),
+		})
+	}
+	result := latestPriceResult{Key: at.MinuteRequestKey{Market: "kr", Venue: "KRX", Session: "KRX_REGULAR"}, Result: &at.LatestMinutesResult{Bars: points}}
+	got := calculateLatestRSI("kr", []latestPriceResult{result}, nil, base.Add(14*time.Minute))
+	if len(got) != 2 || got[0].Count != 14 || got[0].Reason != "계산 대기" || got[0].Value != nil || got[1].Reason != "계산 대기" {
+		t.Fatalf("insufficient latest RSI = %#v, want pending 14/15 and 2/15", got)
+	}
+}
+
+func TestCalculateLatestRSIKeepsKRXAndNTXSessionsApart(t *testing.T) {
+	base := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	var stored []MinuteBar
+	var results []latestPriceResult
+	for _, venue := range []string{"KRX", "NTX"} {
+		session := "KRX_REGULAR"
+		if venue == "NTX" {
+			session = "NXT_OVERLAP"
+		}
+		for i := 0; i < 15; i++ {
+			closeValue := float64(i + 1)
+			if i%2 == 1 {
+				closeValue = float64(i - 1)
+			}
+			if venue == "NTX" {
+				closeValue = 100 - closeValue
+			}
+			stored = append(stored, MinuteBar{At: base.Add(time.Duration(i)*5*time.Minute + 4*time.Minute), Venue: venue, Session: session, Close: closeValue})
+		}
+		results = append(results, latestPriceResult{Key: at.MinuteRequestKey{Market: "kr", Venue: venue, Session: session}, Result: &at.LatestMinutesResult{}})
+	}
+	got := calculateLatestRSI("kr", results, stored, base.Add(80*time.Minute))
+	if len(got) != 4 || got[0].Venue != "KRX" || got[1].Venue != "KRX" || got[2].Venue != "NTX" || got[3].Venue != "NTX" {
+		t.Fatalf("venue/session RSI = %#v", got)
+	}
+	for i := range got {
+		if got[i].Count != 15 || got[i].Value == nil {
+			t.Fatalf("series mixed or incomplete: %#v", got[i])
+		}
+	}
+	if math.Abs(*got[0].Value-*got[2].Value) < 1 || math.Abs(*got[1].Value-*got[3].Value) < 1 {
+		t.Fatalf("KRX/NTX RSI values were mixed: %#v", got)
+	}
+}
+
+func TestCalculateLatestRSINormalizesVenueAndStoredSessionAliases(t *testing.T) {
+	base := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	var stored []MinuteBar
+	var ntxPoints []at.LatestPricePoint
+	for i := 0; i < 15; i++ {
+		closeValue := float64(i + 1)
+		if i%2 == 1 {
+			closeValue = float64(i - 1)
+		}
+		atTime := base.Add(time.Duration(i) * 5 * time.Minute)
+		ntxPoints = append(ntxPoints, at.LatestPricePoint{
+			Venue: "NTX", Session: "NXT_OVERLAP", MarketTime: atTime,
+			Close: json.RawMessage([]byte(fmt.Sprintf("%g", closeValue))),
+		})
+	}
+	ntx := latestPriceResult{
+		Key:    at.MinuteRequestKey{Market: "kr", Venue: "NXT", Session: "NXT_OVERLAP"},
+		Result: &at.LatestMinutesResult{Key: at.MinuteRequestKey{Market: "kr", Venue: "NTX", Session: "NXT_OVERLAP"}, Bars: ntxPoints},
+	}
+	for i := 0; i < 75; i++ {
+		closeValue := float64(i/5 + 1)
+		if i/5%2 == 1 {
+			closeValue = float64(i/5 - 1)
+		}
+		stored = append(stored, MinuteBar{
+			At: base.Add(time.Duration(i) * time.Minute), Venue: "NASD", Session: "US_DAY", Close: closeValue,
+		})
+	}
+	us := latestPriceResult{
+		Key:    at.MinuteRequestKey{Market: "us", Venue: "NASD", Session: "US_REGULAR"},
+		Result: &at.LatestMinutesResult{Key: at.MinuteRequestKey{Market: "us", Venue: "NASD", Session: "US_REGULAR"}},
+	}
+	gotKR := calculateLatestRSI("kr", []latestPriceResult{ntx}, nil, base.Add(80*time.Minute))
+	if len(gotKR) != 2 || gotKR[0].Venue != "NTX" || gotKR[0].Count != 15 || gotKR[1].Count != 15 || gotKR[1].Value == nil {
+		t.Fatalf("NXT/NTX normalized series = %#v", gotKR)
+	}
+	gotUS := calculateLatestRSI("us", []latestPriceResult{us}, stored, base.Add(75*time.Minute))
+	if len(gotUS) != 2 || gotUS[0].Session != "US_REGULAR" || gotUS[0].Count != 75 || gotUS[1].Count != 15 || gotUS[1].Value == nil {
+		t.Fatalf("US_DAY stored session was dropped: %#v", gotUS)
+	}
+}
+
+func TestCalculateLatestRSIBoundsReturnedBarsToCalendarSession(t *testing.T) {
+	base := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	start, end, now := base.Add(30*time.Minute), base.Add(time.Hour), base.Add(50*time.Minute)
+	var points []at.LatestPricePoint
+	for i := 0; i < 15; i++ {
+		points = append(points, at.LatestPricePoint{
+			Venue: "KRX", Session: "KRX_REGULAR", MarketTime: base.Add(time.Duration(i) * time.Minute),
+			Close: json.RawMessage([]byte("100")),
+		})
+	}
+	for i := 0; i < 14; i++ {
+		points = append(points, at.LatestPricePoint{
+			Venue: "KRX", Session: "KRX_REGULAR", MarketTime: start.Add(time.Duration(i) * time.Minute),
+			Close: json.RawMessage([]byte("100")),
+		})
+	}
+	result := latestPriceResult{
+		Key: at.MinuteRequestKey{Market: "kr", Venue: "KRX", Session: "KRX_REGULAR"}, Start: start, End: end,
+		Result: &at.LatestMinutesResult{Key: at.MinuteRequestKey{Market: "kr", Venue: "KRX", Session: "KRX_REGULAR"}, Bars: points},
+	}
+	got := calculateLatestRSI("kr", []latestPriceResult{result}, nil, now)
+	if len(got) != 2 || got[0].Count != 14 || got[0].Reason != "계산 대기" {
+		t.Fatalf("bars before the current session were included: %#v", got)
 	}
 }
 

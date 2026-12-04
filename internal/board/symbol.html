@@ -187,6 +187,16 @@
   <p>조회 {{priceTime .ReadAt}} · 제공처 호출 {{.ProviderCalls}}회</p>
   {{end}}
   {{end}}
+  {{if and (not .Retro) (not .HasRun) .LatestRSI}}
+  <section class="latest-rsi" aria-label="최신 분봉 RSI-14 · 점수 미반영">
+    <h3>분봉 RSI-14 · 점수 미반영</h3>
+    <p class="muted">Wilder 방식 · AT <code>app/services/technical_math.py</code> <code>calculate_rsi_series</code>와 같은 계산</p>
+    <ul>{{range .LatestRSI}}
+      <li><strong>RSI {{.Timeframe}}</strong> · {{if .Value}}{{formatRSI .Value}}{{else if eq .Reason "계산 대기"}}계산 대기 ({{.Count}}/15){{else}}{{.Reason}}{{end}} · 출처 {{if .Source}}{{.Source}}{{else}}미확인{{end}} · {{.Venue}} · {{.Session}} · 마지막 분봉 {{formatLatestRSITime .LastBarAt}}</li>
+    {{end}}</ul>
+    {{with .LatestRSIError}}<p class="muted" role="status">{{.}}</p>{{end}}
+  </section>
+  {{end}}
   {{with .NextURL}}<p><a href="{{.}}">다음 분봉</a></p>{{end}}
   {{with .Stored}}
   <p>컷오프 {{priceTime .Cutoff}} · 읽은 시각 {{priceTime .ReadAt}}</p>

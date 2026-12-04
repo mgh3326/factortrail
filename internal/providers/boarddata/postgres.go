@@ -153,7 +153,7 @@ func (p *Postgres) ReadSessionMinutes(ctx context.Context, market, symbol string
 	bars := make([]board.MinuteBar, 0, 400)
 	for rows.Next() {
 		var bar board.MinuteBar
-		if err := rows.Scan(&bar.At, &bar.Venue, &bar.Close, &bar.ReceivedAt); err != nil {
+		if err := rows.Scan(&bar.At, &bar.Venue, &bar.Session, &bar.Close, &bar.ReceivedAt); err != nil {
 			return nil, err
 		}
 		bars = append(bars, bar)
@@ -175,12 +175,12 @@ func (p *Postgres) ReadListingVenue(ctx context.Context, symbol string) (string,
 	return venue, nil
 }
 
-const krSessionMinutesQuery = `SELECT time_utc, venue, close::double precision, retrieved_at
+const krSessionMinutesQuery = `SELECT time_utc, venue, session_segment, close::double precision, retrieved_at
 	FROM research.kr_candles_1m
 	WHERE symbol = $1 AND session_date_kst = $2
 	ORDER BY venue, time_utc`
 
-const usSessionMinutesQuery = `SELECT time_utc, venue, close::double precision, retrieved_at
+const usSessionMinutesQuery = `SELECT time_utc, venue, session_segment, close::double precision, retrieved_at
 	FROM research.us_candles_1m
 	WHERE symbol = $1 AND session_date = $2
 	ORDER BY venue, time_utc`

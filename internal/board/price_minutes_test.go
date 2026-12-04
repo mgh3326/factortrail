@@ -45,6 +45,91 @@ func TestStoredMinuteBoardReadRecordsCollectionHit(t *testing.T) {
 	}
 }
 
+func TestLatestSymbolPricesRenderRSIFromLatestAndStoredBars(t *testing.T) {
+	base := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	now := base.Add(75 * time.Minute)
+	closes := make([]float64, 15)
+	for i := range closes {
+		closes[i] = float64(i + 1)
+	}
+	closes[14] = 13
+	var minuteJSON strings.Builder
+	for i := 45; i < 75; i++ {
+		if minuteJSON.Len() > 0 {
+			minuteJSON.WriteByte(',')
+		}
+		barAt := base.Add(time.Duration(i) * time.Minute)
+		fmt.Fprintf(&minuteJSON, `{"source":"KIS","market_time":%q,"close":%g}`, barAt.Format(time.RFC3339), closes[i/5])
+	}
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprintf(w, `{"key":{"market":"kr","symbol":"005930","venue":"KRX","session":"KRX_REGULAR"},"read_at":%q,"quote":{"status":"ok"},"minute_read":{"status":"ok","state":"complete","bars":[%s]},"provider_calls":1}`, now.Format(time.RFC3339), minuteJSON.String())
+	}))
+	defer upstream.Close()
+	client, err := at.NewMinuteRequests(upstream.URL, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored []MinuteBar
+	for i := 0; i < 45; i++ {
+		stored = append(stored, MinuteBar{At: base.Add(time.Duration(i) * time.Minute), Venue: "KRX", Session: "KRX_REGULAR", Close: closes[i/5]})
+	}
+	sessions := fixedMinuteSessions{{Venue: "KRX", Session: "KRX_REGULAR", Start: time.Date(2026, 12, 2, 9, 0, 0, 0, kst), End: time.Date(2026, 12, 2, 15, 30, 0, 0, kst)}}
+	handler, err := newHandlerWithCalendarAndDataUse(&fixture{}, nil, nil, fixedMinuteBars(stored), nil, sessions, time.Second, time.Second, WithPriceMinutes(client, sessions, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldNow := nowFunc
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = oldNow })
+	status, body := postLatestContext(t, handler, "/symbol/prices?market=kr&symbol=005930")
+	if status != http.StatusOK {
+		t.Fatalf("latest price response = %d: %s", status, body)
+	}
+	if !strings.Contains(body, "KIS &#43; 저장 분봉") {
+		t.Fatalf("latest RSI provenance missing: %s", body)
+	}
+	requireText(t, body, "분봉 RSI-14", "Wilder", "calculate_rsi_series", "RSI 1m", "RSI 5m", "88.94", "KRX", "KRX_REGULAR", "2026-12-02 11:14:00 KST")
+	if calls.Load() != 1 {
+		t.Fatalf("latest endpoint calls = %d, want one", calls.Load())
+	}
+}
+
+func TestLatestSymbolPricesRenderPendingRSICount(t *testing.T) {
+	base := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	now := base.Add(14 * time.Minute)
+	var minuteJSON strings.Builder
+	for i := 0; i < 14; i++ {
+		if minuteJSON.Len() > 0 {
+			minuteJSON.WriteByte(',')
+		}
+		barAt := base.Add(time.Duration(i) * time.Minute)
+		fmt.Fprintf(&minuteJSON, `{"source":"KIS","market_time":%q,"close":%d}`, barAt.Format(time.RFC3339), 100+i)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"key":{"market":"kr","symbol":"005930","venue":"KRX","session":"KRX_REGULAR"},"read_at":%q,"quote":{"status":"ok"},"minute_read":{"status":"ok","state":"complete","bars":[%s]},"provider_calls":0}`, now.Format(time.RFC3339), minuteJSON.String())
+	}))
+	defer upstream.Close()
+	client, err := at.NewMinuteRequests(upstream.URL, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := fixedMinuteSessions{{Venue: "KRX", Session: "KRX_REGULAR", Start: time.Date(2026, 12, 2, 9, 0, 0, 0, kst), End: time.Date(2026, 12, 2, 15, 30, 0, 0, kst)}}
+	handler, err := newHandlerWithCalendarAndDataUse(&fixture{}, nil, nil, nil, nil, sessions, time.Second, time.Second, WithPriceMinutes(client, sessions, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldNow := nowFunc
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = oldNow })
+	status, body := postLatestContext(t, handler, "/symbol/prices?market=kr&symbol=005930")
+	if status != http.StatusOK {
+		t.Fatalf("latest price response = %d: %s", status, body)
+	}
+	requireText(t, body, "계산 대기 (14/15)", "계산 대기 (2/15)", "KIS", "KRX_REGULAR")
+}
+
 func researchPart(body, title string) string {
 	titleAt := strings.Index(body, "<h3>"+title+"</h3>")
 	if titleAt < 0 {
@@ -222,6 +307,7 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 	complete := refresh()
 	requireText(t, complete, "조회 범위 완료", "164600")
 	rejectText(t, complete, "남은 범위", "queued")
+	rejectText(t, complete, "분봉 RSI-14")
 	authFailure := refresh()
 	requireText(t, authFailure, "인증 실패")
 	rejectText(t, authFailure, "데이터 없음 확인")

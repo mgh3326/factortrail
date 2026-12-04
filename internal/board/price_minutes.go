@@ -19,14 +19,17 @@ type priceMinutes struct {
 	Pending                               bool
 	CanRefresh                            bool
 	Results                               []latestPriceResult
+	LatestRSI                             []latestRSIValue
+	LatestRSIError                        string
 	Stored                                *autotrader.RetrospectiveMinutes
 	Status                                autotrader.LatestStatus
 }
 
 type latestPriceResult struct {
-	Key    autotrader.MinuteRequestKey
-	Result *autotrader.LatestMinutesResult
-	Status autotrader.LatestStatus
+	Key        autotrader.MinuteRequestKey
+	Start, End time.Time
+	Result     *autotrader.LatestMinutesResult
+	Status     autotrader.LatestStatus
 }
 
 // WithPriceMinutes enables symbol detail price reads and stored cutoff evidence.
@@ -146,7 +149,10 @@ func (s server) readLatestPrices(ctx context.Context, view *priceMinutes, market
 		}
 	}
 	if len(sessions) == 0 && market == "kr" {
-		sessions = []MinuteSession{{Venue: "KRX", Session: "KRX_REGULAR"}}
+		local := nowFunc().In(kst)
+		start := time.Date(local.Year(), local.Month(), local.Day(), 9, 0, 0, 0, kst)
+		end := time.Date(local.Year(), local.Month(), local.Day(), 15, 30, 0, 0, kst)
+		sessions = []MinuteSession{{Venue: "KRX", Session: "KRX_REGULAR", Start: start, End: end}}
 	}
 	if len(sessions) == 0 {
 		view.Status = autotrader.LatestSessionClosed
@@ -162,7 +168,7 @@ func (s server) readLatestPrices(ctx context.Context, view *priceMinutes, market
 		}
 		seen[key] = true
 		result, err := s.latestMinutes.Latest(ctx, key)
-		item := latestPriceResult{Key: key}
+		item := latestPriceResult{Key: key, Start: session.Start, End: session.End}
 		if err != nil {
 			item.Status = autotrader.LatestErrorStatus(err)
 		} else {
@@ -171,6 +177,21 @@ func (s server) readLatestPrices(ctx context.Context, view *priceMinutes, market
 		}
 		view.Results = append(view.Results, item)
 	}
+	s.readLatestRSI(ctx, view, market, symbol, nowFunc())
+}
+
+func (s server) readLatestRSI(ctx context.Context, view *priceMinutes, market, symbol string, now time.Time) {
+	var stored []MinuteBar
+	if s.rsi != nil {
+		bars, err := s.rsi.ReadSessionMinutes(ctx, market, symbol, now)
+		if err != nil {
+			view.LatestRSIError = "저장 분봉을 읽을 수 없습니다"
+		} else {
+			stored = bars
+			s.markCollectionRead("board", "research."+market+"_candles_1m")
+		}
+	}
+	view.LatestRSI = calculateLatestRSI(market, view.Results, stored, now)
 }
 
 func priceTime(t time.Time) string {
