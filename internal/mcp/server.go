@@ -7,6 +7,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -45,6 +46,8 @@ type Options struct {
 	// profile: its name, duration and whether it failed (a protocol error or
 	// a tool result with isError). Calls to any other name are not reported.
 	OnToolCall func(tool string, d time.Duration, failed bool)
+	// OnCollectionRead records an allowed tool call that reads AT data.
+	OnCollectionRead func(tool string, arguments map[string]any)
 }
 
 var publicHostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`)
@@ -74,7 +77,7 @@ func NewHandler(o Options) (http.Handler, error) {
 			tools = append(tools, tool{"retro_symbol_minutes", registerRetrospectiveMinutes})
 		}
 	}
-	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall)
+	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(*http.Request) *gmcp.Server { return srv }, &gmcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		JSONResponse:               true,
@@ -123,7 +126,7 @@ func equalASCIIFold(a, b string) bool {
 // newServer builds a server that serves exactly tools. The receiving
 // middleware repeats the profile check at call time, so a handler that was
 // registered on the server by mistake is neither listed nor callable.
-func newServer(version string, tools []tool, retro Retro, onToolCall func(string, time.Duration, bool)) *gmcp.Server {
+func newServer(version string, tools []tool, retro Retro, onToolCall func(string, time.Duration, bool), readObservers ...func(string, map[string]any)) *gmcp.Server {
 	s := gmcp.NewServer(&gmcp.Implementation{Name: DisplayName, Version: version}, &gmcp.ServerOptions{
 		// Advertise tools even when a profile has none.
 		Capabilities: &gmcp.ServerCapabilities{Tools: &gmcp.ToolCapabilities{}},
@@ -134,15 +137,19 @@ func newServer(version string, tools []tool, retro Retro, onToolCall func(string
 		allowed[t.name] = struct{}{}
 	}
 	s.AddReceivingMiddleware(profileGuard(allowed))
-	if onToolCall != nil {
-		s.AddReceivingMiddleware(toolObserver(allowed, onToolCall))
+	var onCollectionRead func(string, map[string]any)
+	if len(readObservers) > 0 {
+		onCollectionRead = readObservers[0]
+	}
+	if onToolCall != nil || onCollectionRead != nil {
+		s.AddReceivingMiddleware(toolObserver(allowed, onToolCall, onCollectionRead))
 	}
 	return s
 }
 
 // toolObserver reports each call to an allowed tool. Names outside the
 // profile are skipped here; profileGuard refuses them anyway.
-func toolObserver(allowed map[string]struct{}, onToolCall func(string, time.Duration, bool)) gmcp.Middleware {
+func toolObserver(allowed map[string]struct{}, onToolCall func(string, time.Duration, bool), onCollectionRead func(string, map[string]any)) gmcp.Middleware {
 	return func(next gmcp.MethodHandler) gmcp.MethodHandler {
 		return func(ctx context.Context, method string, req gmcp.Request) (gmcp.Result, error) {
 			call, ok := req.(*gmcp.CallToolRequest)
@@ -159,7 +166,14 @@ func toolObserver(allowed map[string]struct{}, onToolCall func(string, time.Dura
 			if r, ok := res.(*gmcp.CallToolResult); ok && r.IsError {
 				failed = true
 			}
-			onToolCall(name, time.Since(start), failed)
+			if onCollectionRead != nil && !failed {
+				args := map[string]any{}
+				_ = json.Unmarshal(call.Params.Arguments, &args)
+				onCollectionRead(name, args)
+			}
+			if onToolCall != nil {
+				onToolCall(name, time.Since(start), failed)
+			}
 			return res, err
 		}
 	}

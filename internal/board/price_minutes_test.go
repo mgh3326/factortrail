@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/collectionusage"
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -26,6 +28,21 @@ func postLatestContext(t *testing.T, handler http.Handler, path string) (int, st
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	return w.Code, w.Body.String()
+}
+
+func TestStoredMinuteBoardReadRecordsCollectionHit(t *testing.T) {
+	usage := collectionusage.New()
+	reader := storedBarsFunc(func(context.Context, *at.GetBarsParams) (at.Result, error) {
+		return at.Result{"data": []any{}}, nil
+	})
+	server := server{storedMinutes: reader, collectionUsage: usage}
+	view := server.symbolPrices(context.Background(), selection{Market: "kr"}, testRun("kr"), "005930", url.Values{"price_mode": []string{"retro"}})
+	if view.Stored == nil {
+		t.Fatalf("stored minutes were not returned: %+v", view)
+	}
+	if _, ok := usage.LastUsed("board", "research.kr_candles_1m"); !ok {
+		t.Fatal("successful stored-minute board read did not record the table hit")
+	}
 }
 
 func researchPart(body, title string) string {

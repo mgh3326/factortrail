@@ -1,13 +1,15 @@
-# Work notes — hk 8277 / 8282
+# Work notes — hk 8382
 
-Goal: add first-open/manual latest research context to symbol detail with per-part provenance/state, keep market-wide flows out of symbol evidence, and fix code/name search plus unsupported refresh behavior.
+Goal: add a read-only `수집 상태` tab to the Factortrail board using AT's `GET /trading/api/collection-status`; preserve unobserved consumer usage as `미확인`, and record Factortrail board/MCP reads locally because AT offers no hit-write API.
 
-Data shape: AT response is four named `LatestContextPart`s (`news`, `disclosures`, `calendar_events`, `investor_flows`), each with status and item maps. Factortrail keeps one in-memory snapshot and one in-flight request per `{market,symbol}`; each item retains provider source/basis and gains a Factortrail first-received timestamp. A past-run cutoff determines whether its row is labeled as restored after cutoff.
+Data shape: one typed AT snapshot (`as_of`, `collectors[]`, each with verdict, tables/freshness/counts, per-kind `last_use`, optional on-demand stats, and nullable `run_count`) plus Factortrail hit counters keyed by `{kind, collection/table}`. They remain in memory by default and can use a shared Redis URL across board/MCP profiles; the board tab overlays those last-hit timestamps on the AT snapshot. Null scheduler observations and missing freshness/consumer data remain distinct states.
 
-Playbook: feature — thin end-to-end path, then edges. Acceptance is the closed list from the brief.
+Playbook: feature — thin end-to-end path, then edges. Acceptance is the closed two-item list from the brief.
 
-Initial inspection: assigned branch `wk/fthk8277-research-context`, clean at `f5e258d`; origin/main is the task base. AT #2952 exposes the required endpoint under the research-minutes machine-token gate. Search currently uses name substring; unsupported runless pages always render an active refresh button.
+Design alternatives considered: (1) display the AT response directly and rely on its markers; rejected because no usage-write endpoint exists, so Factortrail reads would stay unobserved. (2) record `{kind, collection, time, count}` hits at Factortrail read paths, optionally share them through Redis, and merge their latest timestamps into the response for rendering; selected because it preserves the API's other collector evidence and does not modify AT collection behavior.
 
-Verified unit: provider client uses `X-Research-Minutes-Ingest-Token`, 3-second timeout, bounded JSON read, and rejects mismatched market/symbol. Board cache is keyed by market+symbol, fresh for five minutes, and shares one flight; failed refresh retains the last snapshot and marks it stale. Detail fragments expose source, market/session, basis time, first receipt, per-part state labels, and cutoff restoration. Market-scope/daily ranking flows are filtered. Search exact-code routing precedes name matching; names match prefixes and aliases.
+Grounding: AT `main` contains the hk 8381 route and documents the auth header as `X-Collection-Status-Token`, the disabled-by-default/401/403 gate, and the response fields. Registry says board scoring reads `review.candidate_scoring_runs`; board bars read `research.kr_candles_1m` / `research.us_candles_1m`; MCP retro bars read public daily candle tables and minute reads use the same research candle tables.
 
-Checks run: `GOMAXPROCS=4 go test -p 2 ./internal/board ./internal/providers/autotrader` → pass; `git diff --check` → pass. No background processes started.
+Checks: `GOMAXPROCS=4 go test -p 2 ./cmd/factortrail ./internal/board ./internal/config ./internal/mcp ./internal/providers/autotrader ./internal/collectionusage` → all six packages passed. `git diff --check origin/main...HEAD` → pass. No database or background service was started.
+
+Phases: [x] AT typed client/config; [x] tab rendering and status labels; [x] board/MCP hit accounting; [x] changed-package checks; [ ] PR/report/READY.

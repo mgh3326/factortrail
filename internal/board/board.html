@@ -3,6 +3,7 @@
 <h1>후보 점수표</h1>
 <nav class="switch markets" aria-label="시장">
   {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+  <a href="/collection-status">수집 상태</a>
 </nav>
 {{if not .RunID}}<div id="latest-refresh" data-market="{{.Market}}" data-run-id="{{with .Run}}{{.ID}}{{end}}" data-fetched-at="{{.FetchedAt.UnixMilli}}">
   {{if .RefreshError}}<p class="muted" role="status" data-refresh-error>새 회차를 불러오지 못했습니다. 마지막 저장 회차를 표시합니다.</p>{{end}}
