@@ -22,7 +22,7 @@ func TestMoversRefreshShowsFreshFillwireTradeWithoutChangingStoredBar(t *testing
 	run := testRun("kr")
 	scoring := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
 	fresh := kistape.Quote{
-		Kind: kistape.KindTrade, Market: "kr", Venue: kistape.VenueKRX, Session: "live",
+		Kind: kistape.KindTrade, Market: "kr", Venue: kistape.VenueKRX, Session: "mock",
 		Freshness: kistape.FreshnessFresh, TradePrice: 523000,
 		ProviderTime: kistape.ProviderTime{Time: now.Add(-10 * time.Second)},
 	}
@@ -35,7 +35,7 @@ func TestMoversRefreshShowsFreshFillwireTradeWithoutChangingStoredBar(t *testing
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/movers", false, 200)
-	requireText(t, body, `hx-get="/movers"`, "Fillwire 체결 523000원", "09:30:20", "09:29 521000")
+	requireText(t, body, `hx-get="/movers"`, "Fillwire 체결 523000원 · KIS 모의 접속", "09:30:20", "09:29 521000")
 	rejectText(t, body, "99999", "<h1>후보 점수표</h1>")
 	requireText(t, request(t, h, "GET", "/", false, 200), "Fillwire 체결 523000원")
 	rejectText(t, request(t, h, "GET", "/?market=kr&run="+run.ID, false, 200), "Fillwire 체결", `hx-get="/movers"`)

@@ -49,8 +49,9 @@ func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.T
 }
 
 type moverTrade struct {
-	Price int64
-	At    time.Time
+	Price   int64
+	At      time.Time
+	Session string
 }
 
 func (s server) liveMovers(section *moverSection) *moverSection {
@@ -67,7 +68,7 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 		row := &section.Rows[i]
 		quote, ok := s.moverTrades.Quote(row.Symbol)
 		if !ok || quote.Kind != kistape.KindTrade || quote.Market != "kr" ||
-			quote.Venue != kistape.VenueKRX || quote.Session != "live" ||
+			quote.Venue != kistape.VenueKRX || !kistape.ExpectedFrames(quote.Session) ||
 			quote.Freshness != kistape.FreshnessFresh || quote.TradePrice <= 0 {
 			continue
 		}
@@ -76,7 +77,7 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 			currentSessionAt("kr", at) != "KRX 정규장" {
 			continue
 		}
-		row.LiveTrade = &moverTrade{Price: quote.TradePrice, At: at.In(kst)}
+		row.LiveTrade = &moverTrade{Price: quote.TradePrice, At: at.In(kst), Session: kistape.SessionLabel(quote.Session)}
 		available++
 		if available == kistape.MaxSelection {
 			break

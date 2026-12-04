@@ -170,7 +170,7 @@
       <tr data-symbol="{{.Symbol}}" data-state="{{.State}}">
         <th scope="row"><a href="{{symbolURL "kr" .Symbol .Name}}"><strong>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</strong><small>{{.Symbol}}</small></a></th>
         <td>{{.Venue}}<small>{{.Session}}</small></td>
-        <td>{{if .MinuteBar}}{{.MinuteBar}}{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}{{with .LiveTrade}}<small>Fillwire 체결 {{.Price}}원 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time></small>{{end}}</td>
+        <td>{{if .MinuteBar}}{{.MinuteBar}}{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}{{with .LiveTrade}}<small>Fillwire 체결 {{.Price}}원 · KIS {{.Session}} 접속 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time></small>{{end}}</td>
         <td>{{template "metric" .ChangePrevClose}}</td>
         <td>{{template "metric" .ChangeOpen}}</td>
         <td>{{template "metric" .Move5}}</td>
