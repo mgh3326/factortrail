@@ -47,8 +47,15 @@
   {{if .FetchedAt}}<p id="latest-freshness" data-cutoff-hm="{{cutoffHM .Run.CutoffAt}}">회차 {{cutoffHM .Run.CutoffAt}} · 조회 {{cutoffHM .FetchedAt}}</p>{{end}}
   <p>점수에 쓴 가격 기준: {{priceBasisValue .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>
 </section>
-<p class="run-headline" id="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}} · {{age .Run.CutoffAt}}</p>
-<p class="muted">점수는 저장된 회차 기준이며 현재 실시간 시세는 표시하지 않습니다.</p>
+<p class="run-headline" id="run-headline">{{label .Run.Market}} · {{storedSession .Run}} · 후보 컷오프 <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time> · 회차 {{shortID .Run.ID}}{{with .Run.PolicyVersion}} · 산식 {{.}}{{end}} · {{age .Run.CutoffAt}}</p>
+<p class="muted">후보 점수는 해당 회차에 저장된 입력으로 계산합니다.</p>
+{{if eq .Board "buy"}}
+<details class="muted">
+  <summary>매수 점수 읽는 법</summary>
+  <p>신규 진입 점수는 같은 회차의 후보군에서 사용한 요인의 백분위를 가중평균한 값입니다. 점수가 높을수록 해당 회차에서 매수 후보 순위가 높습니다. 종목을 열면 점수에 사용한 요인을 볼 수 있습니다.</p>
+  <p>준비율은 순위 산정에 필요한 데이터의 확보 정도입니다. 매수가는 별도 계획에서 계산하며, 체결률과 비용 차감 후 수익률은 따로 검증합니다.</p>
+</details>
+{{end}}
 <nav class="switch boards" id="board-tabs" aria-label="후보 보드">
   {{range .Boards}}<a href="{{.URL}}"{{if .Sell}} class="sell-switch"{{end}}{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
 </nav>

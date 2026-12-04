@@ -172,7 +172,7 @@ func TestBoardPageAndFragments(t *testing.T) {
 	h := handlerFor(t, f)
 	body := request(t, h, "GET", "/", false, 200)
 	requireText(t, body, "저장된 최신 회차", "후보 컷오프", "국내 · KRX 정규장", "점수에 쓴 가격 기준: 2026-11-30 14:09 KST",
-		"2026-11-30 14:10 KST", "회차 11111111", "저장 점수(회차 기준)", "실시간 시세는 표시하지 않습니다", " 전", "75.4점", "70%", "SYN20", "더 보기", "미국", "업비트", "바이낸스",
+		"2026-11-30 14:10 KST", "회차 11111111", "저장 점수(회차 기준)", "후보 점수는 해당 회차에 저장된 입력으로 계산합니다", " 전", "75.4점", "70%", "SYN20", "더 보기", "미국", "업비트", "바이낸스",
 		`hx-target="#board-rows"`, `src="/assets/htmx.min.js"`, "후보 점수표", "오늘 움직임", `/movers?market=kr`)
 	rejectText(t, body, "SYN21", "선물 숏 후보", `id="movers"`, "hx-get=\"/movers", "every 15s")
 	if strings.Index(body, `aria-label="시장"`) > strings.Index(body, "run-picker") {
@@ -1045,7 +1045,11 @@ func TestBoardSeparatesUsedFactorsAndReadiness(t *testing.T) {
 	}
 	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
 	requireText(t, body, "사용 요인 5/5 · 준비율 55%", "사용 요인 미기록 · 준비율 미기록", `title="377/500"`, `title="0.55"`)
+	requireText(t, body, "산식 v4", "매수 점수 읽는 법", "사용한 요인의 백분위를 가중평균", "체결률과 비용 차감 후 수익률")
 	rejectText(t, body, "0/5", "0/10")
+
+	sell := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr&board=sell", false, 200)
+	rejectText(t, sell, "매수 점수 읽는 법")
 }
 
 func TestHtmxKeepsAccessTargetIntact(t *testing.T) {
