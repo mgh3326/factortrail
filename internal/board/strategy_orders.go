@@ -84,32 +84,36 @@ func newPlannedOrderView(row autotrader.StrategyActivityRow) plannedOrderView {
 	return v
 }
 
-// stratrunVerdict mirrors the eligibility rules of Fillwire stratrun
-// -strategy level_plan (compileV3LevelPlanFor) as a reading aid. The runner
-// remains the authority; a row it rejects for a finer reason (trigger
-// parameters, price method) is labelled by the closest rule here.
+// stratrunVerdict names the runner that acts on a plan row and its trigger,
+// as a reading aid. The runners remain the authority; what they actually sent
+// and why a send was refused is in the E1 table, not here.
 func stratrunVerdict(row autotrader.StrategyActivityRow, side string, trigger map[string]string, market, currency string) (string, string) {
 	venue, session := activityValueFrom(row, "venue"), activityValueFrom(row, "session")
-	if market != "kr" || venue != "KRX" || session != "krx_regular" || activityValueFrom(row, "quote_currency") != "KRW" {
-		return "stratrun 대상 아님", "KRX 정규장 KRW 플랜만 실행 (" + unknown(venue) + " · " + unknown(session) + ")"
-	}
-	if horizon := activityValueFrom(row, "horizon"); horizon != "short" {
-		return "stratrun 대상 아님", "단기(short) 플랜만 실행 (horizon " + unknown(horizon) + ")"
-	}
 	account, mockOnly := activityValueFrom(row, "account_type"), string(row["mock_only"]) == "true"
-	switch {
-	case account == "mock" && mockOnly:
-		switch side {
-		case "buy":
-			trig := displayPlanPriceForMarket("kr", currency, nonEmpty(trigger["price"]))
-			return "모의 매수 대기", "매도호가 ≤ " + trig + "이면 지정가 주문 (shadow는 기록만, mock -confirm은 E1 송신)"
-		case "reduce":
-			return "모의 매도 차단", "sellable_unproven: 모의 보유·매도가능 수량을 확인할 수 없어 shadow 기록만"
-		}
-	case account == "live" && !mockOnly:
-		return "실계좌 플랜", "-allow-live와 레지스트리 live 단계일 때만 AT가 의도를 발급"
+	mock := account == "mock" && mockOnly
+	if horizon := activityValueFrom(row, "horizon"); horizon != "" && horizon != "short" {
+		return "장기 플랜", "자동 진입 없음 · 검토일 기준 (horizon " + horizon + ")"
 	}
-	return "stratrun 대상 아님", "계좌 유형 " + unknown(account) + " · mock_only " + unknown(string(row["mock_only"]))
+	price := func(key string) string {
+		return displayPlanPriceForMarket(boardMarket(market), currency, nonEmpty(trigger[key]))
+	}
+	switch {
+	case market == "kr" && venue == "KRX" && session == "krx_regular" && mock:
+		if side == "reduce" {
+			return "Fillwire stratrun · KRX 모의 축소", "매수호가 ≥ " + price("target_price") + " 또는 ≤ " + price("stop_price") +
+				"이면 매도 시도 · 송신 여부와 거부 사유는 E1 주문 요청 표"
+		}
+		return "Fillwire stratrun · KRX 모의 매수", "매도호가 ≤ " + price("price") + "이면 지정가 매수 · shadow는 기록만, mock -confirm은 E1 송신"
+	case market == "kr" && !mock:
+		return "KIS 실계좌 플랜", "레지스트리 live 단계와 실계좌 게이트가 열려 있을 때만 AT가 의도를 발급"
+	case market == "us" && !mock:
+		return "Toss 실계좌 플랜", "레지스트리 us live 단계일 때만 AT가 의도를 발급"
+	case market == "us" && mock:
+		return "AT 모의 실행기 · Alpaca paper", "level_plan_mock_executor --venue alpaca_paper"
+	case market == "binance":
+		return "AT 모의 실행기 · Binance demo", "level_plan_mock_executor --venue binance_spot_demo"
+	}
+	return "자동 실행 경로 미확인", unknown(market) + " · " + unknown(venue) + " · " + unknown(session) + " · 계좌 " + unknown(account)
 }
 
 func planTriggerParams(row autotrader.StrategyActivityRow) map[string]string {

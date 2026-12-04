@@ -26,11 +26,11 @@
     <section class="strategy-activity" aria-label="전략 활동">
       <h4>다음 검토일</h4>
       <p>{{.Activity.NextReviewDate}}</p>
-      <h4>예정 주문 <small>최신 레벨 플랜 · stratrun 판정은 참고용</small></h4>
+      <h4>예정 주문 <small>최신 레벨 플랜 · 실행 경로는 참고용</small></h4>
       {{if .Activity.PlannedNotice}}<p class="empty" role="status">{{.Activity.PlannedNotice}}</p>
       {{else if .Activity.PlannedOrders}}
       <div class="order-table strategy-planned"><table>
-        <thead><tr><th scope="col">종목</th><th scope="col">방향</th><th scope="col">주문가</th><th scope="col">수량 · 금액</th><th scope="col">목표 · 손절 · 무효화</th><th scope="col">만료</th><th scope="col">stratrun</th></tr></thead>
+        <thead><tr><th scope="col">종목</th><th scope="col">방향</th><th scope="col">주문가</th><th scope="col">수량 · 금액</th><th scope="col">목표 · 손절 · 무효화</th><th scope="col">만료</th><th scope="col">실행 경로</th></tr></thead>
         <tbody>{{range .Activity.PlannedOrders}}<tr><th scope="row">{{.Symbol}}<small>{{.Market}}</small></th><td>{{.Side}}</td><td>{{.Price}}</td><td>{{.Quantity}}<span>{{.Notional}}</span></td><td>{{.Target}}<span>{{.Stop}}</span><span>{{.Invalidation}}</span></td><td>{{.ValidUntil}}</td><td><strong>{{.Runner}}</strong><span>{{.RunnerDetail}}</span></td></tr>{{end}}</tbody>
       </table></div>
       {{else}}<p>이 전략의 최신 배치에 실행 대상(active) 플랜이 없습니다.</p>{{end}}

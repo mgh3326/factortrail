@@ -9,7 +9,9 @@ const plannedOrdersJSON = `[
  {"plan_id":31,"market":"kr","symbol":"005930","plan_version":3,"side":"buy","session":"krx_regular","venue":"KRX","account_type":"mock","mock_only":true,"horizon":"short","quote_currency":"KRW","price_lower":71000.0,"price_upper":71000.0,"quantity":3,"notional":213000,"sell_target_price":74000,"stop_price":69000,"invalidation_price":68000,"valid_until":"2026-12-07T06:30:00+00:00","trigger_kind":"ask_at_or_below","trigger_params":{"price":"71000","max_quote_age_seconds":"3"}},
  {"plan_id":32,"market":"kr","symbol":"000660","plan_version":1,"side":"reduce","session":"krx_regular","venue":"KRX","account_type":"mock","mock_only":true,"horizon":"short","quote_currency":"KRW","price_lower":150000,"price_upper":170000,"quantity":2,"trigger_params":{"target_price":"170000","stop_price":"150000"}},
  {"plan_id":33,"market":"kr_nxt","symbol":"035420","plan_version":1,"side":"buy","session":"nxt_after","venue":"NXT","account_type":"mock","mock_only":true,"horizon":"short","quote_currency":"KRW","price_lower":200000,"quantity":1},
- {"plan_id":34,"market":"kr","symbol":"068270","plan_version":2,"side":"buy","session":"krx_regular","venue":"KRX","account_type":"live","mock_only":false,"horizon":"short","quote_currency":"KRW","price_lower":180000,"quantity":1}
+ {"plan_id":34,"market":"kr","symbol":"068270","plan_version":2,"side":"buy","session":"krx_regular","venue":"KRX","account_type":"live","mock_only":false,"horizon":"short","quote_currency":"KRW","price_lower":180000,"quantity":1},
+ {"plan_id":35,"market":"binance","symbol":"BTCUSDT","plan_version":1,"side":"buy","session":"crypto_24h","venue":"BINANCE","account_type":"mock","mock_only":true,"horizon":"short","quote_currency":"USDT","price_lower":"91000.5","quantity":"0.001"},
+ {"plan_id":36,"market":"us","symbol":"AAPL","plan_version":1,"side":"buy","session":"us_regular","venue":"NASDAQ","account_type":"mock","mock_only":true,"horizon":"short","quote_currency":"USD","price_lower":"190.12","quantity":"1"}
 ]`
 
 const executionChildrenJSON = `[
@@ -44,10 +46,12 @@ func TestStrategyCardShowsPlannedOrdersWithStratrunVerdict(t *testing.T) {
 	for _, want := range []string{
 		"<h4>예정 주문",
 		"005930", "71,000", "213,000", "74,000", "69,000", "68,000", "2026-12-07 15:30:00 KST",
-		"모의 매수 대기", "매도호가 ≤ 71,000이면",
-		"000660", "축소(매도)", "모의 매도 차단", "sellable_unproven", "170,000",
-		"035420", "stratrun 대상 아님", "NXT · nxt_after",
-		"068270", "실계좌 플랜",
+		"Fillwire stratrun · KRX 모의 매수", "매도호가 ≤ 71,000이면",
+		"000660", "축소(매도)", "Fillwire stratrun · KRX 모의 축소", "매수호가 ≥ 170,000 또는 ≤ 150,000", "E1 주문 요청 표",
+		"035420", "자동 실행 경로 미확인", "kr_nxt · NXT · nxt_after",
+		"068270", "KIS 실계좌 플랜",
+		"BTCUSDT", "AT 모의 실행기 · Binance demo",
+		"AAPL", "AT 모의 실행기 · Alpaca paper",
 	} {
 		if !strings.Contains(article, want) {
 			t.Errorf("planned orders lack %q", want)

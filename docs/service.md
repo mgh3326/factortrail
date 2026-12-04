@@ -264,9 +264,10 @@ when the base URL and read token below are set.
 사유를 표시합니다. AT 응답의 HTTP 401·404도 해당 전략의 조회 불가 상태로 표시합니다.
 
 카드에는 "예정 주문"과 "E1 주문 요청" 표도 있습니다. 예정 주문은 그 전략 rule version의
-최신 레벨 플랜 active 행(주문가·수량·금액·목표·손절·무효화·만료)이고, 행마다 Fillwire
-`stratrun -strategy level_plan`의 실행 조건을 옮긴 참고용 판정(모의 매수 대기, 모의 매도
-차단(`sellable_unproven`), 실계좌 플랜, 대상 아님)을 붙입니다. 판정의 권한자는 stratrun입니다.
+최신 레벨 플랜 active 행(주문가·수량·금액·목표·손절·무효화·만료)이고, 행마다 그 플랜에 반응하는
+실행 경로(Fillwire `stratrun -strategy level_plan`의 KRX 모의 매수·축소와 트리거 가격, AT 모의
+실행기의 Binance demo·Alpaca paper, KIS·Toss 실계좌 플랜, 장기 플랜, 미확인)를 참고용으로 붙입니다.
+실제로 보냈는지와 거부 사유는 E1 표의 데이터로만 보여 주고, 판정의 권한자는 각 실행기입니다.
 E1 표는 전략의 의도와 child 요청 상태(미송신·송신 중·접수·거부·불확실)를 보여 줍니다.
 stratrun shadow 결정은 아직 저장되지 않아 원천 상태에 `not_persisted`로 나옵니다.
 
