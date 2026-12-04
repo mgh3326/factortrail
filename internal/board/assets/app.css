@@ -191,6 +191,12 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
   background: var(--panel); border: 1px solid var(--border); font: inherit;
 }
 .board-tools input { flex: 1; min-width: 0; }
+.order-filters { flex-wrap: wrap; align-items: center; }
+.order-table { overflow-x: auto; }
+.order-table table { width: 100%; border-collapse: collapse; }
+.order-table th, .order-table td { border-bottom: 1px solid var(--border); text-align: left; padding: .5rem .65rem; vertical-align: top; }
+.order-table tbody th small, .order-table td span { display: block; }
+.order-pages { display: flex; gap: 1rem; margin-block: .75rem; }
 .load-more { display: block; width: 100%; min-height: 44px; margin-top: .45rem; border: 1px solid var(--border); background: var(--panel); color: var(--accent); font: inherit; cursor: pointer; }
 .symbol-code { margin: -.2rem 0 .35rem; color: var(--muted); font-size: .8125rem; }
 .factor-usage { margin: .2rem 0 0; font-size: .8125rem; font-weight: 600; }
