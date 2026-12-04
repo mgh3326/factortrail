@@ -24,6 +24,7 @@ const (
 	EnvBoardRedisDSN           = "FACTORTRAIL_BOARD_REDIS_DSN"
 	EnvBoardStreamPrefix       = "FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX"
 	EnvBoardKeyPrefix          = "FACTORTRAIL_BOARD_REDIS_KEY_PREFIX"
+	EnvBoardLiveTape           = "FACTORTRAIL_BOARD_LIVE_TAPE"
 	EnvScoringBaseURL          = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken        = "FACTORTRAIL_SCORING_READ_TOKEN"
 	EnvMinuteRequestToken      = "FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN"
@@ -79,7 +80,7 @@ Optional direct board readers require all four settings:
   ` + EnvBoardRedisDSN + `
   ` + EnvBoardStreamPrefix + `
   ` + EnvBoardKeyPrefix + `
-
+  ` + EnvBoardLiveTape + `   live Fillwire trade tape: on/off (unset runs it only with the kistape: stream prefix)
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token
 
@@ -129,10 +130,28 @@ type BoardData struct {
 	RedisDSN     string
 	StreamPrefix string
 	KeyPrefix    string
+	// LiveTape is the explicit live-tape switch: "on" starts the Fillwire
+	// trade tape, "off" skips it, and "" keeps the historical kistape:
+	// stream-prefix gate. Load refuses any other value.
+	LiveTape string
 }
 
 func (d BoardData) Configured() bool {
 	return d.PostgresDSN != "" && d.RedisDSN != "" && d.StreamPrefix != "" && d.KeyPrefix != ""
+}
+
+// LiveTapeEnabled reports whether the live Fillwire trade tape runs: the
+// explicit LiveTape switch wins, and unset keeps today's behavior of running
+// only when the stream prefix is kistape:.
+func (d BoardData) LiveTapeEnabled() bool {
+	switch strings.ToLower(d.LiveTape) {
+	case "on", "1", "true", "yes":
+		return true
+	case "off", "0", "false", "no":
+		return false
+	default:
+		return d.StreamPrefix == "kistape:"
+	}
 }
 
 // Strategies holds the optional strategy page settings. The page is on only
@@ -256,6 +275,13 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			RedisDSN:     getenv(EnvBoardRedisDSN),
 			StreamPrefix: getenv(EnvBoardStreamPrefix),
 			KeyPrefix:    getenv(EnvBoardKeyPrefix),
+			LiveTape:     strings.TrimSpace(getenv(EnvBoardLiveTape)),
+		}
+		switch strings.ToLower(cfg.BoardData.LiveTape) {
+		case "", "on", "1", "true", "yes", "off", "0", "false", "no":
+		default:
+			return Config{}, fmt.Errorf("invalid board live tape value: set %s to on or off or unset it",
+				EnvBoardLiveTape)
 		}
 		if cfg.BoardData != (BoardData{}) && !cfg.BoardData.Configured() {
 			return Config{}, fmt.Errorf("incomplete board data configuration: set all of %s, %s, %s and %s or none",

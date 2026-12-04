@@ -112,7 +112,12 @@ type Option func(*server)
 // WithMovers enables the "today's movers" section and the symbol timeline's
 // first-capture entry.
 func WithMovers(source MoverSource) Option {
-	return func(s *server) { s.movers = source }
+	return func(s *server) {
+		s.movers = source
+		if s.moverSnapshot == nil {
+			s.moverSnapshot = &moverSnapshot{}
+		}
+	}
 }
 
 // metric is a displayable number or the reason there is none. It is never a
@@ -515,12 +520,20 @@ func fillSectorPeers(d MoverData, rows []moverRow) {
 
 // moversSection reads and assembles the section for the KR board. It returns
 // nil for other markets or when no source is wired, and a section with a
-// reason when the stored inputs cannot be read.
+// reason when the stored inputs cannot be read. The snapshot refreshes only
+// while the KRX regular session is open; outside it the last snapshot is
+// served as-is (one read renders it the first time) with no polling.
 func (s server) moversSection(ctx context.Context, market string) *moverSection {
 	if s.movers == nil || market != "kr" {
 		return nil
 	}
 	now := nowFunc()
+	if s.moverSnapshot != nil && !KRRegularSessionOpen(now) {
+		if data, err, ok := s.moverSnapshot.peek(); ok && err == nil {
+			section := buildMovers(data, now)
+			return &section
+		}
+	}
 	read := s.movers.ReadMovers
 	if s.moverSnapshot != nil {
 		read = func(ctx context.Context, now time.Time) (MoverData, error) {

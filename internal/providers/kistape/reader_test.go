@@ -415,3 +415,50 @@ func TestReaderRefusesInvalidConfig(t *testing.T) {
 		t.Error("nil source accepted")
 	}
 }
+
+type countSource struct {
+	fakeSource
+	reads int
+}
+
+func (s *countSource) XRead(ctx context.Context, stream, after string, count int) ([]any, error) {
+	s.reads++
+	return s.fakeSource.XRead(ctx, stream, after, count)
+}
+
+func (s *countSource) XRevRange(ctx context.Context, stream, start, end string, count int) ([]any, error) {
+	s.reads++
+	return s.fakeSource.XRevRange(ctx, stream, start, end, count)
+}
+
+// Run must not touch Redis while the session gate is closed, and must keep
+// polling while it is open.
+func TestRunPollsOnlyInsideSession(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	run := func(open bool) int {
+		t.Helper()
+		source := &countSource{fakeSource: fakeSource{
+			ranged: map[string][]any{"kis-trade:kr": {}},
+			read:   map[string][]any{},
+		}}
+		reader, err := NewReader(source, ReaderConfig{
+			Streams:      []string{"kis-trade:kr"},
+			PollInterval: 5 * time.Millisecond,
+			Now:          func() time.Time { return now },
+			Session:      func(time.Time) bool { return open },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		reader.Run(ctx)
+		return source.reads
+	}
+	if n := run(false); n != 0 {
+		t.Fatalf("closed session polled Redis %d times", n)
+	}
+	if n := run(true); n == 0 {
+		t.Fatal("open session never polled Redis")
+	}
+}

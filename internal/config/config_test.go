@@ -342,3 +342,49 @@ func TestStrategySettingsGoTogetherAndOnlyForBoard(t *testing.T) {
 		t.Fatalf("retro ignores strategy settings: %+v, %v", cfg.Strategies, err)
 	}
 }
+
+func TestBoardLiveTapeGate(t *testing.T) {
+	readers := []string{
+		EnvBoardPostgresDSN, "postgres://reader:synthetic@db.example.test/board",
+		EnvBoardRedisDSN, "redis://cache.example.test",
+		EnvBoardKeyPrefix, "keys:",
+	}
+	board := []string{"--profile", BoardProfile}
+	load := func(prefix, tape string) (BoardData, error) {
+		input := with(fullAccess, readers...)
+		input[EnvBoardStreamPrefix] = prefix
+		if tape != "" {
+			input[EnvBoardLiveTape] = tape
+		}
+		cfg, err := Load(board, env(input))
+		if err != nil {
+			return BoardData{}, err
+		}
+		return cfg.BoardData, nil
+	}
+	for _, tc := range []struct {
+		name, prefix, tape string
+		want               bool
+	}{
+		{"unset keeps the kistape prefix gate", "kistape:", "", true},
+		{"unset skips other prefixes", "streams:", "", false},
+		{"explicit off wins over kistape", "kistape:", "off", false},
+		{"explicit on wins over other prefixes", "streams:", "on", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := load(tc.prefix, tc.tape)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := d.LiveTapeEnabled(); got != tc.want {
+				t.Fatalf("LiveTapeEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	input := with(fullAccess, readers...)
+	input[EnvBoardStreamPrefix] = "kistape:"
+	input[EnvBoardLiveTape] = "sometimes"
+	if _, err := Load(board, env(input)); err == nil || !strings.Contains(err.Error(), EnvBoardLiveTape) {
+		t.Fatalf("invalid live tape value was not refused naming the setting: %v", err)
+	}
+}

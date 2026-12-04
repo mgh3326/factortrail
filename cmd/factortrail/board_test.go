@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -304,5 +306,39 @@ func TestBoardViewPassesStrategiesOption(t *testing.T) {
 	// The upstream is closed, so the page answers its own failure, not 404.
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "upstream_unavailable") {
 		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTapeGatePrefersExplicitSetting(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		data       config.BoardData
+		want       bool
+		wantReason string
+	}{
+		{"unset keeps kistape", config.BoardData{StreamPrefix: "kistape:"}, true, "live tape on"},
+		{"unset skips other prefixes", config.BoardData{StreamPrefix: "streams:"}, false, "not kistape"},
+		{"explicit off wins", config.BoardData{StreamPrefix: "kistape:", LiveTape: "off"}, false, config.EnvBoardLiveTape},
+		{"explicit on wins", config.BoardData{StreamPrefix: "streams:", LiveTape: "on"}, true, "live tape on"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			on, reason := tapeGate(tc.data)
+			if on != tc.want || !strings.Contains(reason, tc.wantReason) {
+				t.Fatalf("tapeGate = %v %q, want %v containing %q", on, reason, tc.want, tc.wantReason)
+			}
+		})
+	}
+}
+
+// The startup path logs the tape decision exactly once, so an off or
+// unconfigured tape is visible instead of silently absent.
+func TestEmitTapeStateLogsOnce(t *testing.T) {
+	var buf bytes.Buffer
+	emitTapeState(slog.New(slog.NewJSONHandler(&buf, nil)), false, "disabled by "+config.EnvBoardLiveTape)
+	if n := strings.Count(buf.String(), "\n"); n != 1 {
+		t.Fatalf("off tape logged %d lines, want 1: %q", n, buf.String())
+	}
+	if !strings.Contains(buf.String(), "board live tape") || !strings.Contains(buf.String(), `"enabled":false`) {
+		t.Fatalf("off tape log names nothing: %q", buf.String())
 	}
 }
