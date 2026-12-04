@@ -71,6 +71,13 @@ func currentSessionAt(market string, now time.Time) string {
 	}
 }
 
+// KRRegularSessionOpen reports whether the KRX regular session is open at
+// now. The movers refresh and the Fillwire tape poll only while it is open;
+// outside it the board renders the last snapshot once with no polling.
+func KRRegularSessionOpen(now time.Time) bool {
+	return currentSessionAt("kr", now) == "KRX 정규장"
+}
+
 // storedSession renders the frozen stored-run session label. Past runs never
 // change: this derives only from the run's market/session, never the
 // current clock.

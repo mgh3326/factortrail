@@ -405,8 +405,13 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		opts = append(opts, board.WithMovers(boardRSI))
 		var tape *kistape.Reader
-		if cfg.BoardData.StreamPrefix == "kistape:" {
-			tape, err = kistape.NewReader(streams, kistape.ReaderConfig{Streams: []string{"kis-trade:kr"}})
+		tapeOn, tapeReason := tapeGate(cfg.BoardData)
+		emitTapeState(log, tapeOn, tapeReason)
+		if tapeOn {
+			tape, err = kistape.NewReader(streams, kistape.ReaderConfig{
+				Streams: []string{"kis-trade:kr"},
+				Session: func(t time.Time) bool { return board.KRRegularSessionOpen(t) },
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -421,6 +426,25 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 	}
 	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil
+}
+
+// tapeGate decides whether the live Fillwire trade tape runs. The explicit
+// FACTORTRAIL_BOARD_LIVE_TAPE switch wins; unset keeps the historical kistape:
+// stream-prefix gate.
+func tapeGate(d config.BoardData) (bool, string) {
+	if !d.LiveTapeEnabled() {
+		if d.LiveTape == "" {
+			return false, "stream prefix is not kistape:"
+		}
+		return false, "disabled by " + config.EnvBoardLiveTape
+	}
+	return true, "live tape on"
+}
+
+// emitTapeState logs the live-tape decision once at startup, so an
+// off-or-unconfigured tape is visible instead of silently absent.
+func emitTapeState(log *slog.Logger, on bool, reason string) {
+	log.Info("board live tape", "enabled", on, "reason", reason)
 }
 
 type minuteSessionAdapter struct {

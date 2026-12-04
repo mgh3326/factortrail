@@ -11,6 +11,11 @@ import (
 
 const moverSnapshotTTL = 30 * time.Second
 
+// moverFailureTTL is the short negative TTL for a failed movers read: the
+// failure replays without a new read only for this long, so recovery is
+// bounded by the next poll instead of the full snapshot TTL.
+const moverFailureTTL = 5 * time.Second
+
 type MoverTradeSource interface {
 	Quote(symbol string) (kistape.Quote, bool)
 }
@@ -20,7 +25,9 @@ type MoverTradeSource interface {
 func WithMoverTrades(source MoverTradeSource) Option {
 	return func(s *server) {
 		s.moverTrades = source
-		s.moverSnapshot = &moverSnapshot{}
+		if s.moverSnapshot == nil {
+			s.moverSnapshot = &moverSnapshot{}
+		}
 	}
 }
 
@@ -29,22 +36,87 @@ type moverSnapshot struct {
 	data      MoverData
 	err       error
 	fetchedAt time.Time
+	failedAt  time.Time
+	// inflight is non-nil while one refresh runs. Waiters keep serving the
+	// previous snapshot instead of blocking on the remote read.
+	inflight chan struct{}
+}
+
+func (c *moverSnapshot) fresh(now time.Time) bool {
+	return !c.fetchedAt.IsZero() && now.Sub(c.fetchedAt) < moverSnapshotTTL &&
+		c.fetchedAt.In(kst).Format(time.DateOnly) == now.In(kst).Format(time.DateOnly)
+}
+
+// peek returns the last snapshot without starting a read. It reports false
+// only when no read has ever finished.
+func (c *moverSnapshot) peek() (MoverData, error, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.fetchedAt.IsZero() && c.failedAt.IsZero() {
+		return MoverData{}, nil, false
+	}
+	return c.data, c.err, true
 }
 
 func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.Time) (MoverData, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
 		return MoverData{}, err
 	}
-	if !c.fetchedAt.IsZero() && now.Sub(c.fetchedAt) < moverSnapshotTTL &&
-		c.fetchedAt.In(kst).Format(time.DateOnly) == now.In(kst).Format(time.DateOnly) {
-		return c.data, c.err
+	if c.fresh(now) {
+		data, err := c.data, c.err
+		c.mu.Unlock()
+		return data, err
 	}
+	if !c.failedAt.IsZero() && now.Sub(c.failedAt) < moverFailureTTL {
+		data, err := c.data, c.err
+		c.mu.Unlock()
+		return data, err
+	}
+	if c.inflight != nil {
+		if c.fetchedAt.IsZero() && c.failedAt.IsZero() {
+			done := c.inflight
+			c.mu.Unlock()
+			select {
+			case <-done:
+				return c.read(ctx, source, now)
+			case <-ctx.Done():
+				return MoverData{}, ctx.Err()
+			}
+		}
+		data, err := c.data, c.err
+		c.mu.Unlock()
+		return data, err
+	}
+	done := make(chan struct{})
+	c.inflight = done
+	c.mu.Unlock()
+
 	data, err := source.ReadMovers(ctx, now)
-	if ctx.Err() == nil {
-		c.data, c.err, c.fetchedAt = data, err, now
+
+	c.mu.Lock()
+	if ctx.Err() != nil {
+		close(done)
+		c.inflight = nil
+		c.mu.Unlock()
+		return data, err
 	}
+	if err == nil {
+		c.data, c.err, c.fetchedAt = data, nil, now
+		c.failedAt = time.Time{}
+	} else if c.fetchedAt.IsZero() {
+		// No good snapshot yet: replay the failure briefly, then retry.
+		c.data, c.err = data, err
+		c.failedAt = now
+	} else {
+		// Keep serving the last good snapshot; the next poll retries.
+		c.failedAt = now
+	}
+	close(done)
+	c.inflight = nil
+	data, err = c.data, c.err
+	c.mu.Unlock()
 	return data, err
 }
 
@@ -58,11 +130,11 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 	if section == nil || s.moverTrades == nil {
 		return section
 	}
-	section.Refresh = true
 	now := nowFunc()
-	if currentSessionAt("kr", now) != "KRX 정규장" {
+	if !KRRegularSessionOpen(now) {
 		return section
 	}
+	section.Refresh = true
 	available := 0
 	for i := range section.Rows {
 		row := &section.Rows[i]

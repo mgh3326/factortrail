@@ -37,11 +37,15 @@ type ReaderConfig struct {
 	StaleAfter   time.Duration
 	PollInterval time.Duration
 	Now          func() time.Time
+	// Session reports whether the tape is worth polling at the given time.
+	// Run skips every read while it reports false; nil means always poll.
+	Session func(time.Time) bool
 }
 
 // Reader keeps the last quote per symbol from the mirror streams. It starts
 // each stream from XREVRANGE and then follows it with XREAD from the newest
-// id. Poll does one round; Run polls until the context ends.
+// id. Poll does one round; Run polls until the context ends, skipping reads
+// while the session gate is closed.
 type Reader struct {
 	source     StreamSource
 	streams    []string
@@ -49,6 +53,7 @@ type Reader struct {
 	staleAfter time.Duration
 	poll       time.Duration
 	now        func() time.Time
+	session    func(time.Time) bool
 
 	mu      sync.RWMutex
 	last    map[string]string
@@ -113,13 +118,25 @@ func NewReader(source StreamSource, cfg ReaderConfig) (*Reader, error) {
 		staleAfter: staleAfter,
 		poll:       poll,
 		now:        now,
+		session:    cfg.Session,
 		last:       make(map[string]string, len(cfg.Streams)),
 		symbols:    make(map[string]*symbolState),
 	}, nil
 }
 
+// sessionOpen reports whether the tape is worth polling now. A nil gate
+// keeps the historical behavior of polling on every tick.
+func (r *Reader) sessionOpen() bool {
+	if r.session == nil {
+		return true
+	}
+	return r.session(r.now())
+}
+
 // Run polls until the context is cancelled. A failed round is retried on the
-// next poll; its error stays available through LastError.
+// next poll; its error stays available through LastError. While the session
+// gate is closed Run skips every read, so no connection or command touches
+// Redis outside the session.
 func (r *Reader) Run(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -129,7 +146,9 @@ func (r *Reader) Run(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		_ = r.Poll(ctx)
+		if r.sessionOpen() {
+			_ = r.Poll(ctx)
+		}
 		timer.Reset(r.poll)
 	}
 }

@@ -17,11 +17,17 @@ import (
 // maxBlock bounds one XREAD BLOCK wait.
 const maxBlock = time.Minute
 
+// redisPoolSize bounds the idle connections kept between board reads. Reads
+// check one out and return it, so the tape poller and the run tail share a
+// few connections instead of dialing per command.
+const redisPoolSize = 4
+
 var redisName = regexp.MustCompile(`^[A-Za-z0-9_:.\-]+$`)
 
-// Redis exposes the three board read commands. Each call owns its connection.
+// Redis exposes the three board read commands over a small pooled set of
+// connections.
 type Redis struct {
-	dial         func(context.Context) (redis.Conn, error)
+	pool         *redis.Pool
 	streamPrefix string
 	keyPrefix    string
 }
@@ -65,12 +71,29 @@ func NewRedis(dsn, streamPrefix, keyPrefix string) (*Redis, error) {
 	}
 
 	return &Redis{
-		dial: func(ctx context.Context) (redis.Conn, error) {
-			return redis.DialContext(ctx, "tcp", address, options...)
+		pool: &redis.Pool{
+			MaxIdle:     redisPoolSize,
+			IdleTimeout: 4 * time.Minute,
+			Dial: func() (redis.Conn, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+				defer cancel()
+				return redis.DialContext(ctx, "tcp", address, options...)
+			},
+			TestOnBorrow: func(c redis.Conn, idle time.Time) error {
+				if time.Since(idle) < time.Minute {
+					return nil
+				}
+				return c.Send("PING")
+			},
 		},
 		streamPrefix: streamPrefix,
 		keyPrefix:    keyPrefix,
 	}, nil
+}
+
+// Close releases the pooled connections.
+func (r *Redis) Close() {
+	_ = r.pool.Close()
 }
 
 // XRead returns the Redis stream reply after the supplied cursor, without blocking.
@@ -161,10 +184,7 @@ func streamID(s string) bool {
 func (r *Redis) read(ctx context.Context, command string, args ...any) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	conn, err := r.dial(ctx)
-	if err != nil {
-		return nil, errors.New("board Redis unavailable")
-	}
+	conn := r.pool.Get()
 	defer conn.Close()
 	reply, err := redis.DoContext(conn, ctx, command, args...)
 	if err != nil {
@@ -178,10 +198,7 @@ func (r *Redis) read(ctx context.Context, command string, args ...any) (any, err
 func (r *Redis) readBlock(ctx context.Context, block time.Duration, command string, args ...any) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, block+operationTimeout)
 	defer cancel()
-	conn, err := r.dial(ctx)
-	if err != nil {
-		return nil, errors.New("board Redis unavailable")
-	}
+	conn := r.pool.Get()
 	defer conn.Close()
 	reply, err := redis.DoContext(conn, ctx, command, args...)
 	if err != nil {

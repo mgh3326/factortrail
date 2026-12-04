@@ -67,9 +67,14 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 	}
 	db, err := boarddata.OpenPostgres(ctx, d.PostgresDSN)
 	if err != nil {
+		cache.Close()
 		return nil, nil, nil, err
 	}
-	return boardDataHealth(db.Check, cache.Check), db.Close, db, nil
+	closeReaders := func() {
+		db.Close()
+		cache.Close()
+	}
+	return boardDataHealth(db.Check, cache.Check), closeReaders, db, nil
 }
 
 func boardDataHealth(postgres, redis func(context.Context) error) http.HandlerFunc {

@@ -1,6 +1,9 @@
 package board
 
 import (
+	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,4 +53,169 @@ func TestMoversRefreshIsUnavailableWithoutTradeSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	request(t, h, "GET", "/movers", false, 404)
+}
+
+// moverGate is a MoverSource with a controllable delay and a call count.
+type moverGate struct {
+	mu    sync.Mutex
+	calls int
+	data  MoverData
+	err   error
+	block chan struct{}
+}
+
+func (f *moverGate) ReadMovers(ctx context.Context, _ time.Time) (MoverData, error) {
+	f.mu.Lock()
+	f.calls++
+	block, data, err := f.block, f.data, f.err
+	f.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return MoverData{}, ctx.Err()
+		}
+	}
+	return data, err
+}
+
+func (f *moverGate) set(data MoverData, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.data, f.err = data, err
+}
+
+func (f *moverGate) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// A slow refresh must not block concurrent renders: they keep serving the
+// previous snapshot while one fetch runs.
+func TestMoverSnapshotServesPreviousDuringSlowRead(t *testing.T) {
+	data, now := moversFixture()
+	later := now.Add(moverSnapshotTTL + time.Second)
+	next := data
+	next.Date = "2026-12-04"
+	src := &moverGate{data: data}
+	snap := &moverSnapshot{}
+	ctx := context.Background()
+	if _, err := snap.read(ctx, src, now); err != nil {
+		t.Fatal(err)
+	}
+	src.set(next, nil)
+	src.mu.Lock()
+	src.block = make(chan struct{})
+	src.mu.Unlock()
+	fetched := make(chan MoverData, 1)
+	go func() {
+		data, err := snap.read(ctx, src, later)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		fetched <- data
+	}()
+	// Give the fetcher a moment to enter the remote read.
+	deadline := time.Now().Add(5 * time.Second)
+	for src.count() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	got, err := snap.read(ctx, src, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Date != data.Date {
+		t.Fatalf("concurrent read served %q during the slow refresh, want previous %q", got.Date, data.Date)
+	}
+	if n := src.count(); n != 2 {
+		t.Fatalf("concurrent read started its own refresh: %d source calls", n)
+	}
+	src.mu.Lock()
+	close(src.block)
+	src.block = nil
+	src.mu.Unlock()
+	select {
+	case got := <-fetched:
+		if got.Date != next.Date {
+			t.Fatalf("refresh published %q, want %q", got.Date, next.Date)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("slow refresh never published")
+	}
+}
+
+// A failed read without a previous snapshot replays briefly, then retries on
+// the next poll instead of sticking for the full TTL.
+func TestMoverSnapshotRetriesFailedRead(t *testing.T) {
+	_, now := moversFixture()
+	src := &moverGate{err: errors.New("boom")}
+	snap := &moverSnapshot{}
+	ctx := context.Background()
+	if _, err := snap.read(ctx, src, now); err == nil {
+		t.Fatal("first read must report the failure")
+	}
+	if _, err := snap.read(ctx, src, now.Add(time.Second)); err == nil {
+		t.Fatalf("failure must replay within the negative TTL")
+	}
+	if n := src.count(); n != 1 {
+		t.Fatalf("negative TTL did not hold: %d source calls", n)
+	}
+	data, _ := moversFixture()
+	src.set(data, nil)
+	got, err := snap.read(ctx, src, now.Add(moverFailureTTL+time.Second))
+	if err != nil || got.Date != data.Date {
+		t.Fatalf("next poll must retry: data %q, err %v", got.Date, err)
+	}
+	if n := src.count(); n != 2 {
+		t.Fatalf("retry did not read again: %d source calls", n)
+	}
+}
+
+// A failed refresh keeps serving the last good snapshot and retries next.
+func TestMoverSnapshotKeepsLastGoodOnFailure(t *testing.T) {
+	data, now := moversFixture()
+	later := now.Add(moverSnapshotTTL + time.Second)
+	src := &moverGate{data: data}
+	snap := &moverSnapshot{}
+	ctx := context.Background()
+	if _, err := snap.read(ctx, src, now); err != nil {
+		t.Fatal(err)
+	}
+	src.set(MoverData{}, errors.New("boom"))
+	got, err := snap.read(ctx, src, later)
+	if err != nil || got.Date != data.Date {
+		t.Fatalf("failed refresh must serve last good: data %q, err %v", got.Date, err)
+	}
+	src.set(data, nil)
+	if _, err := snap.read(ctx, src, later.Add(moverFailureTTL+time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n := src.count(); n != 3 {
+		t.Fatalf("next poll must retry: %d source calls", n)
+	}
+}
+
+// Outside the KRX regular session the board renders the last snapshot once:
+// no hx-trigger polling and no snapshot refresh on repeat loads.
+func TestMoversNoRefreshOutsideSession(t *testing.T) {
+	data, _ := moversFixture()
+	outside := time.Date(2026, 12, 6, 10, 0, 0, 0, kst) // Sunday: 미확인
+	nowFunc = func() time.Time { return outside }
+	t.Cleanup(func() { nowFunc = time.Now })
+	src := &moverGate{data: data}
+	run := testRun("kr")
+	scoring := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+	h, err := NewWithDataUseReader(scoring, nil, WithMovers(src), WithMoverTrades(moverTradesFake{}), withTestLatest(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/", false, 200)
+	requireText(t, body, "저장된 자료로만 표시합니다(페이지를 열 때 읽음)")
+	rejectText(t, body, "every 15s", `hx-get="/movers"`)
+	rejectText(t, request(t, h, "GET", "/movers", false, 200), "every 15s")
+	if n := src.count(); n != 1 {
+		t.Fatalf("outside the session two page loads and one fragment must render one read, got %d", n)
+	}
 }
