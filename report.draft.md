@@ -10,4 +10,6 @@ Design alternatives considered: (1) display the AT response directly and rely on
 
 Grounding: AT `main` contains the hk 8381 route and documents the auth header as `X-Collection-Status-Token`, the disabled-by-default/401/403 gate, and the response fields. Registry says board scoring reads `review.candidate_scoring_runs`; board bars read `research.kr_candles_1m` / `research.us_candles_1m`; MCP retro bars read public daily candle tables and minute reads use the same research candle tables.
 
-Phases: [x] AT typed client/config; [x] tab rendering and status labels; [x] board/MCP hit accounting; [ ] changed-package checks; [ ] PR/report/READY.
+Checks: `GOMAXPROCS=4 go test -p 2 ./cmd/factortrail ./internal/board ./internal/config ./internal/mcp ./internal/providers/autotrader ./internal/collectionusage` → all six packages passed. `git diff --check origin/main...HEAD` → pass. No database or background service was started.
+
+Phases: [x] AT typed client/config; [x] tab rendering and status labels; [x] board/MCP hit accounting; [x] changed-package checks; [ ] PR/report/READY.
