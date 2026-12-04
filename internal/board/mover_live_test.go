@@ -38,21 +38,26 @@ func TestMoversRefreshShowsFreshFillwireTradeWithoutChangingStoredBar(t *testing
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/movers", false, 200)
-	requireText(t, body, `hx-get="/movers"`, "Fillwire 체결 523000원 · KIS 모의 접속", "09:30:20", "09:29 521000")
+	requireText(t, body, `hx-get="/movers?market=kr"`, "Fillwire 체결 523000원 · KIS 모의 접속", "09:30:20", "09:29 521000", "<h1>오늘 움직임</h1>")
 	rejectText(t, body, "99999", "<h1>후보 점수표</h1>")
-	requireText(t, request(t, h, "GET", "/", false, 200), "Fillwire 체결 523000원")
-	rejectText(t, request(t, h, "GET", "/?market=kr&run="+run.ID, false, 200), "Fillwire 체결", `hx-get="/movers"`)
-	rejectText(t, request(t, h, "GET", "/?market=us", false, 200), "Fillwire 체결", `hx-get="/movers"`)
+	fragment := request(t, h, "GET", "/movers?market=kr", true, 200)
+	requireText(t, fragment, `id="movers"`, "Fillwire 체결 523000원")
+	rejectText(t, fragment, "<h1>오늘 움직임</h1>")
+	rejectText(t, request(t, h, "GET", "/", false, 200), "Fillwire 체결", `hx-get="/movers`, `id="movers"`)
+	rejectText(t, request(t, h, "GET", "/?market=kr&run="+run.ID, false, 200), "Fillwire 체결", `hx-get="/movers`, `id="movers"`)
+	rejectText(t, request(t, h, "GET", "/?market=us", false, 200), "Fillwire 체결", `hx-get="/movers`, `id="movers"`)
 }
 
-func TestMoversRefreshIsUnavailableWithoutTradeSource(t *testing.T) {
+func TestMoversPageRendersWithoutTradeSource(t *testing.T) {
 	run := testRun("kr")
 	scoring := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
 	h, err := NewWithDataUseReader(scoring, nil, WithMovers(moverFake{}), withTestLatest(run))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request(t, h, "GET", "/movers", false, 404)
+	body := request(t, h, "GET", "/movers", false, 200)
+	requireText(t, body, "<h1>오늘 움직임</h1>")
+	rejectText(t, body, "Fillwire 체결")
 }
 
 // moverGate is a MoverSource with a controllable delay and a call count.
@@ -211,11 +216,12 @@ func TestMoversNoRefreshOutsideSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := request(t, h, "GET", "/", false, 200)
+	rejectText(t, request(t, h, "GET", "/", false, 200), `id="movers"`, "저장된 자료로만 표시합니다")
+	body := request(t, h, "GET", "/movers?market=kr", false, 200)
 	requireText(t, body, "저장된 자료로만 표시합니다(페이지를 열 때 읽음)")
-	rejectText(t, body, "every 15s", `hx-get="/movers"`)
-	rejectText(t, request(t, h, "GET", "/movers", false, 200), "every 15s")
+	rejectText(t, body, "every 15s", `hx-get="/movers`)
+	rejectText(t, request(t, h, "GET", "/movers?market=kr", true, 200), "every 15s")
 	if n := src.count(); n != 1 {
-		t.Fatalf("outside the session two page loads and one fragment must render one read, got %d", n)
+		t.Fatalf("outside the session two movers loads and one fragment must render one read, got %d", n)
 	}
 }

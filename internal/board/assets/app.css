@@ -73,6 +73,7 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .empty p { margin: .2rem 0 0; font-size: .8125rem; color: var(--muted); }
 
 .switch { display: grid; gap: .35rem; margin-block: .65rem; }
+.screens { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .markets { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .boards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
 .switch a {
@@ -234,6 +235,18 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .movers-table th, .movers-table td { padding: .4rem .5rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 .movers-table thead { color: var(--muted); font-size: .75rem; }
 .movers-table small { display: block; margin-top: .1rem; }
+.movers-cards { display: none; list-style: none; margin: .5rem 0 0; padding: 0; }
+.movers-cards li { border: 1px solid var(--border); padding: .6rem; margin-bottom: .5rem; }
+.movers-cards li > a { display: flex; align-items: baseline; gap: .35rem; text-decoration: none; }
+.movers-cards dl { margin: .45rem 0 0; }
+.movers-cards dl > div { display: flex; justify-content: space-between; gap: .6rem; padding: .25rem 0; border-top: 1px solid var(--border); font-size: .8125rem; }
+.movers-cards dl > div:first-child { border-top: 0; }
+.movers-cards dt { color: var(--muted); }
+.movers-cards dd { margin: 0; text-align: right; }
+@media (max-width: 700px) {
+  .movers-scroll { display: none; }
+  .movers-cards { display: block; }
+}
 .timeline { list-style: none; margin: .4rem 0; padding: .5rem .65rem; }
 .timeline li { padding: .4rem 0; border-top: 1px solid var(--border); font-size: .875rem; }
 .timeline li:first-child { border-top: 0; }

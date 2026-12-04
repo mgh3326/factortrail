@@ -3,9 +3,11 @@ package board
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/kistape"
 )
 
@@ -158,11 +160,40 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 	return section
 }
 
-func (s server) moversFragment(w http.ResponseWriter, r *http.Request) {
-	if s.movers == nil || s.moverTrades == nil {
+func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
+	if s.movers == nil {
 		http.NotFound(w, r)
 		return
 	}
-	section := s.liveMovers(s.moversSection(r.Context(), "kr"))
-	s.render(w, r, "movers", section, http.StatusOK)
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	market := query.Get("market")
+	if market == "" {
+		market = "kr"
+	}
+	runID := query.Get("run")
+	if !autotrader.ValidMarket(market) || (runID != "" && !autotrader.ValidRunID(runID)) {
+		http.NotFound(w, r)
+		return
+	}
+	section := s.liveMovers(s.moversSection(r.Context(), market))
+	if section != nil && section.Market == "" {
+		section.Market = market
+	}
+	if r.Header.Get("HX-Request") == "true" {
+		s.render(w, r, "movers", section, http.StatusOK)
+		return
+	}
+	page := moversPage{Market: market, RunID: runID, Movers: section}
+	page.Screens = screenLinks(market, runID, "movers")
+	for _, m := range markets {
+		page.Markets = append(page.Markets, link{
+			Name: label(m), URL: moversScreenURL(m, runID),
+			Current: m == market,
+		})
+	}
+	s.render(w, r, "movers-page", page, http.StatusOK)
 }

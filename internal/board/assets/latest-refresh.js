@@ -71,7 +71,7 @@
 })();
 
 (() => {
-  const movers = document.querySelector('#movers[hx-get="/movers"]');
+  const movers = document.querySelector('#movers[hx-get^="/movers"]');
   if (!movers) return;
 
   let scrollLeft = 0;
