@@ -303,9 +303,9 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 		return w.Body.String()
 	}
 	partial := refresh()
-	requireText(t, partial, "부분 수신", "164600", "남은 범위", "queued", "minute-1", "KRX_REGULAR", "KIS", "14:01:01", "14:12:02")
+	requireText(t, partial, "부분 수신", "164,600", "남은 범위", "queued", "minute-1", "KRX_REGULAR", "KIS", "14:01:01", "14:12:02")
 	complete := refresh()
-	requireText(t, complete, "조회 범위 완료", "164600")
+	requireText(t, complete, "조회 범위 완료", "164,600")
 	rejectText(t, complete, "남은 범위", "queued")
 	rejectText(t, complete, "분봉 RSI-14")
 	authFailure := refresh()
@@ -343,7 +343,7 @@ func TestRunlessLatestSymbolFirstEntryUsesLatestClient(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("first-entry refresh status %d: %s", w.Code, w.Body.String())
 	}
-	requireText(t, w.Body.String(), "612000", "611000", "KRX_REGULAR", "KIS", "14:12:02")
+	requireText(t, w.Body.String(), "612,000", "611,000", "KRX_REGULAR", "KIS", "14:12:02")
 	requireText(t, w.Body.String(), "hx-post=\"/symbol/prices?")
 	if calls.Load() != 1 {
 		t.Fatalf("latest calls = %d, want 1", calls.Load())
@@ -368,8 +368,8 @@ func TestSymbolRetrospectiveCutoffAndReadError(t *testing.T) {
 			t.Fatalf("unexpected params %+v", params)
 		}
 		return at.Result{"data": []at.BarRow{
-			{Time: run.CutoffAt.Add(-2 * time.Minute), FirstReceivedAt: &run.CutoffAt, ClosePrice: ptrString("164600")},
-			{Time: run.CutoffAt.Add(-time.Minute), FirstReceivedAt: &run.StoredAt, ClosePrice: ptrString("164700")},
+			{Time: run.CutoffAt.Add(-2 * time.Minute), FirstReceivedAt: &run.CutoffAt, ClosePrice: ptrString("164600.0"), Currency: "KRW", Venue: ptrString("NTX")},
+			{Time: run.CutoffAt.Add(-time.Minute), FirstReceivedAt: &run.StoredAt, ClosePrice: ptrString("164700.0")},
 			{Time: run.CutoffAt, FirstReceivedAt: &run.StoredAt, ClosePrice: ptrString("164800")},
 			{Time: run.CutoffAt.Add(-3 * time.Minute), ClosePrice: ptrString("164900")},
 		}}, nil
@@ -381,7 +381,7 @@ func TestSymbolRetrospectiveCutoffAndReadError(t *testing.T) {
 	}
 	path := "/symbol?market=kr&run=" + run.ID + "&symbol=066570&price_mode=retro"
 	body := request(t, handler, http.MethodGet, path, false, http.StatusOK)
-	requireText(t, body, "&#43;75.4점", "164600", "사후 복원 · 점수 미반영</h3><ul>\n<li>164700", "수신 시각 미확인 1개")
+	requireText(t, body, "&#43;75.4점", "164,600 · NTX", "사후 복원 · 점수 미반영</h3><ul>\n<li>164,700 · 거래소 미확인", "수신 시각 미확인 1개")
 	if got := run.Boards["buy"][0].BuyStrength; got != "377/500" {
 		t.Fatalf("stored score changed after retrospective view: %q", got)
 	}

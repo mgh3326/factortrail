@@ -38,10 +38,10 @@ func TestMoversRefreshShowsFreshFillwireTradeWithoutChangingStoredBar(t *testing
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/movers", false, 200)
-	requireText(t, body, `hx-get="/movers?market=kr"`, "Fillwire 체결 523000원 · KIS 모의 접속", "09:30:20", "09:29 521000", "<h1>오늘 움직임</h1>")
+	requireText(t, body, `hx-get="/movers?market=kr"`, "Fillwire 체결 523,000원 · KIS 모의 접속", "09:30:20", "09:29 521,000", "<h1>오늘 움직임</h1>")
 	rejectText(t, body, "99999", "<h1>후보 점수표</h1>")
 	fragment := request(t, h, "GET", "/movers?market=kr", true, 200)
-	requireText(t, fragment, `id="movers"`, "Fillwire 체결 523000원")
+	requireText(t, fragment, `id="movers"`, "Fillwire 체결 523,000원")
 	rejectText(t, fragment, "<h1>오늘 움직임</h1>")
 	rejectText(t, request(t, h, "GET", "/", false, 200), "Fillwire 체결", `hx-get="/movers`, `id="movers"`)
 	rejectText(t, request(t, h, "GET", "/?market=kr&run="+run.ID, false, 200), "Fillwire 체결", `hx-get="/movers`, `id="movers"`)
