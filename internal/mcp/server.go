@@ -7,6 +7,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -160,7 +161,8 @@ func toolObserver(allowed map[string]struct{}, onToolCall func(string, time.Dura
 				return next(ctx, method, req)
 			}
 			if onCollectionRead != nil {
-				args, _ := call.Params.Arguments.(map[string]any)
+				args := map[string]any{}
+				_ = json.Unmarshal(call.Params.Arguments, &args)
 				onCollectionRead(name, args)
 			}
 			start := time.Now()

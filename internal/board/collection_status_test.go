@@ -18,7 +18,7 @@ func (f collectionStatusFixture) Read(context.Context) (at.CollectionStatus, err
 }
 
 func TestCollectionStatusTabRendersFixtureStatesAndLocalHits(t *testing.T) {
-	zero, four, nine, eight, ten, five, tenSeconds := 0, 4, 9, 8, 10, 5, 10000
+	zero, four, nine, eight, ten, five, tenSeconds := 0, 4, 9, 8, 10, 5000, 10000
 	last := time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
 	status := at.CollectionStatus{AsOf: last, Collectors: []at.CollectionStatusCollector{
 		{
