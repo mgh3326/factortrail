@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -13,12 +15,15 @@ import (
 type orderHistoryFixture struct {
 	live, decisions, paper                     at.Result
 	livePages, decisionPages, paperPages       map[string]at.Result
+	decisionWindowPages                        map[string]at.Result
+	liveErrors                                 map[string]error
 	err                                        error
 	liveQuery                                  *at.RetroDayParams
 	paperQuery                                 *at.ManualPaperOrdersParams
 	decisionCalls                              int
 	liveCursors, decisionCursors, paperCursors []string
 	decisionFrom, decisionTo                   string
+	decisionSymbols                            []string
 }
 
 func (f *orderHistoryFixture) RetroDay(_ context.Context, q *at.RetroDayParams) (at.Result, error) {
@@ -28,6 +33,9 @@ func (f *orderHistoryFixture) RetroDay(_ context.Context, q *at.RetroDayParams) 
 		cursor = *q.Cursor
 	}
 	f.liveCursors = append(f.liveCursors, cursor)
+	if err, ok := f.liveErrors[cursor]; ok {
+		return at.Result{}, err
+	}
 	if result, ok := f.livePages[cursor]; ok {
 		return result, f.err
 	}
@@ -42,6 +50,15 @@ func (f *orderHistoryFixture) RetroDecisions(_ context.Context, q *at.RetroDecis
 		cursor = *q.Cursor
 	}
 	f.decisionCursors = append(f.decisionCursors, cursor)
+	symbol := ""
+	if q.Symbol != nil {
+		symbol = *q.Symbol
+	}
+	f.decisionSymbols = append(f.decisionSymbols, symbol)
+	key := f.decisionFrom + "|" + f.decisionTo + "|" + symbol + "|" + cursor
+	if result, ok := f.decisionWindowPages[key]; ok {
+		return result, nil
+	}
 	if result, ok := f.decisionPages[cursor]; ok {
 		return result, nil
 	}
@@ -94,7 +111,7 @@ func TestOrdersLiveRendersLinkedFillAndWorkingOrder(t *testing.T) {
 		decisions: ordersFixtureData(t, `{"total":2,"data":[
 		  {"symbol":"SYNSELL","decision_ref":"decision-secret-1","strategy":"swing-test","side":"sell"},
 		  {"symbol":"SYNUNKNOWN","decision_ref":"decision-secret-2","strategy":"do-not-infer","side":"sell"}]}`),
-		livePages: map[string]at.Result{"cursor:orders/page+2": ordersFixtureData(t, `{"total":6,"data":[]}`)},
+		livePages: map[string]at.Result{"cursor:orders/page+2": ordersFixtureData(t, `{"total":6,"data_as_of":"2026-12-02T06:00:00Z","data":[]}`)},
 	}
 	h := ordersHandler(t, source)
 	uri := "/orders?mode=live&market=kr&date=2026-12-02"
@@ -134,27 +151,86 @@ func TestOrdersPaperUsesOnlyBoundMockOrders(t *testing.T) {
 func TestOrdersLiveFollowsDecisionCursorForEarlierDecision(t *testing.T) {
 	source := &orderHistoryFixture{
 		live: ordersFixtureData(t, `{"total":1,"data":[{"symbol":"SYN","stage":"order","status":"working","event_ref":"ord-1","decision_ref":"dec-1","decision_link_basis":"recorded"}]}`),
-		decisionPages: map[string]at.Result{
-			"":            ordersFixtureData(t, `{"total":501,"next_cursor":"decisions-2","data":[]}`),
-			"decisions-2": ordersFixtureData(t, `{"total":501,"data":[{"symbol":"SYN","decision_ref":"dec-1","strategy":"before-order-day","side":"buy"}]}`),
+		decisionWindowPages: map[string]at.Result{
+			"2026-11-03|2026-12-02|SYN|":            ordersFixtureData(t, `{"total":5000,"data":[]}`),
+			"2026-11-18|2026-12-02|SYN|":            ordersFixtureData(t, `{"total":501,"next_cursor":"decisions-2","data":[]}`),
+			"2026-11-18|2026-12-02|SYN|decisions-2": ordersFixtureData(t, `{"total":501,"data":[{"symbol":"SYN","decision_ref":"dec-1","strategy":"before-order-day","side":"buy"}]}`),
 		},
 	}
 	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=live&market=kr&date=2026-12-02", false, 200)
 	requireText(t, body, "before-order-day")
-	if len(source.decisionCursors) != 2 || source.decisionCursors[1] != "decisions-2" || source.decisionFrom >= "2026-12-02" || source.decisionTo != "2026-12-02" {
-		t.Fatalf("did not follow decision cursor over earlier dates: cursors=%v window=%s..%s", source.decisionCursors, source.decisionFrom, source.decisionTo)
+	if len(source.decisionCursors) != 3 || source.decisionCursors[2] != "decisions-2" || source.decisionFrom != "2026-11-18" || source.decisionTo != "2026-12-02" {
+		t.Fatalf("did not split capped window and follow its cursor: cursors=%v window=%s..%s", source.decisionCursors, source.decisionFrom, source.decisionTo)
+	}
+	for _, symbol := range source.decisionSymbols {
+		if symbol != "SYN" {
+			t.Fatalf("decision lookup omitted symbol filter: %v", source.decisionSymbols)
+		}
 	}
 }
 
-func TestOrdersLiveJoinsAndSumsFillsAcrossPages(t *testing.T) {
+func orderRowHTML(t *testing.T, body, symbol string) string {
+	t.Helper()
+	start := strings.Index(body, `<th scope="row">`+symbol+`</th>`)
+	if start < 0 {
+		t.Fatalf("order row %q not found", symbol)
+	}
+	end := strings.Index(body[start:], "</tr>")
+	if end < 0 {
+		t.Fatalf("order row %q was not closed", symbol)
+	}
+	return body[start : start+end]
+}
+
+func requireFilledCell(t *testing.T, body, symbol, quantity string) {
+	t.Helper()
+	if !strings.Contains(orderRowHTML(t, body, symbol), "<td>"+quantity+"</td>") {
+		t.Fatalf("order row %q does not contain filled quantity cell %q", symbol, quantity)
+	}
+}
+
+func TestOrdersLiveFindsFillOnSecondChainPage(t *testing.T) {
+	asOf := "2026-12-02T06:00:00Z"
 	source := &orderHistoryFixture{livePages: map[string]at.Result{
-		"":        ordersFixtureData(t, `{"total":3,"next_cursor":"chain-2","data":[{"symbol":"SYN","stage":"order","status":"partially_filled","event_ref":"ord-1","event_at":"2026-12-02T01:00:00Z","quantity":"10"},{"symbol":"SYN","stage":"fill","status":"buy_filled","linked_ref":"ord-1","link_basis":"recorded","quantity":"1.25"}]}`),
-		"chain-2": ordersFixtureData(t, `{"total":3,"data":[{"symbol":"SYN","stage":"fill","status":"buy_filled","linked_ref":"ord-1","link_basis":"recorded","quantity":"2.75"}]}`),
+		"":        ordersFixtureData(t, `{"total":2,"data_as_of":"`+asOf+`","next_cursor":"chain-2","data":[{"symbol":"SYN-PAGE2","stage":"order","status":"partially_filled","event_ref":"ord-page2","quantity":"9"}]}`),
+		"chain-2": ordersFixtureData(t, `{"total":2,"data_as_of":"`+asOf+`","data":[{"symbol":"SYN-PAGE2","stage":"fill","status":"buy_filled","event_ref":"fill-page2","linked_ref":"ord-page2","link_basis":"recorded","quantity":"0.875"}]}`),
 	}}
 	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=live&market=kr&date=2026-12-02", false, 200)
-	requireText(t, body, "4")
-	if len(source.liveCursors) != 2 || source.liveCursors[1] != "chain-2" {
-		t.Fatalf("did not follow chain cursor: %v", source.liveCursors)
+	requireFilledCell(t, body, "SYN-PAGE2", "0.875")
+}
+
+func TestOrdersLiveSumsTwoDistinctFills(t *testing.T) {
+	asOf := "2026-12-02T06:00:00Z"
+	source := &orderHistoryFixture{livePages: map[string]at.Result{
+		"":        ordersFixtureData(t, `{"total":3,"data_as_of":"`+asOf+`","next_cursor":"chain-2","data":[{"symbol":"SYN-SUM","stage":"order","status":"partially_filled","event_ref":"ord-sum","quantity":"10"},{"symbol":"SYN-SUM","stage":"fill","status":"buy_filled","event_ref":"fill-a","linked_ref":"ord-sum","link_basis":"recorded","quantity":"1.25"}]}`),
+		"chain-2": ordersFixtureData(t, `{"total":3,"data_as_of":"`+asOf+`","data":[{"symbol":"SYN-SUM","stage":"fill","status":"buy_filled","event_ref":"fill-b","linked_ref":"ord-sum","link_basis":"recorded","quantity":"2.75"}]}`),
+	}}
+	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=live&market=kr&date=2026-12-02", false, 200)
+	requireFilledCell(t, body, "SYN-SUM", "4")
+}
+
+func TestOrdersLiveDeduplicatesFillSeenAcrossFreshPages(t *testing.T) {
+	asOf := "2026-12-02T06:00:00Z"
+	fill := `{"symbol":"SYN-BOUNDARY","stage":"fill","status":"buy_filled","event_ref":"stable-fill-ref","linked_ref":"ord-boundary","link_basis":"recorded","quantity":"4"}`
+	source := &orderHistoryFixture{livePages: map[string]at.Result{
+		"":        ordersFixtureData(t, `{"total":3,"data_as_of":"`+asOf+`","next_cursor":"chain-2","data":[{"symbol":"SYN-BOUNDARY","stage":"order","status":"partially_filled","event_ref":"ord-boundary","quantity":"10"},`+fill+`]} `),
+		"chain-2": ordersFixtureData(t, `{"total":3,"data_as_of":"`+asOf+`","data":[`+fill+`]}`),
+	}}
+	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=live&market=kr&date=2026-12-02", false, 200)
+	requireFilledCell(t, body, "SYN-BOUNDARY", "4")
+}
+
+func TestOrdersLivePreservesPageWhenFillEnrichmentFails(t *testing.T) {
+	asOf := "2026-12-02T06:00:00Z"
+	source := &orderHistoryFixture{
+		livePages:  map[string]at.Result{"": ordersFixtureData(t, `{"total":2,"data_as_of":"`+asOf+`","next_cursor":"chain-2","data":[{"symbol":"SYN-SURVIVES","stage":"order","status":"partially_filled","event_ref":"ord-survives","quantity":"10"},{"symbol":"SYN-SURVIVES","stage":"fill","status":"buy_filled","event_ref":"fill-local","linked_ref":"ord-survives","link_basis":"recorded","quantity":"3"}]}`)},
+		liveErrors: map[string]error{"chain-2": errors.New("page two timeout")},
+	}
+	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=live&market=kr&date=2026-12-02", false, 200)
+	requireText(t, body, "SYN-SURVIVES", "일부 원장 자료의 조회 범위를 확인할 수 없습니다.")
+	rejectText(t, body, "원장 조회 실패")
+	if row := orderRowHTML(t, body, "SYN-SURVIVES"); strings.Contains(row, "<td>3</td>") {
+		t.Fatalf("partial enrichment displayed an unverified fill total: %s", row)
 	}
 }
 
@@ -172,12 +248,54 @@ func TestOrdersPaperUsesNeutralLabelForManualAndORBRows(t *testing.T) {
 
 func TestOrdersPaperShowsNewestPageFirst(t *testing.T) {
 	source := &orderHistoryFixture{paperPages: map[string]at.Result{
-		"":        ordersFixtureData(t, `{"total":2,"next_cursor":"paper-2","data":[{"symbol":"OLD","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"}]}`),
-		"paper-2": ordersFixtureData(t, `{"total":2,"data":[{"symbol":"NEW","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"2","currency":"USD"}]}`),
+		"":        ordersFixtureData(t, `{"total":3,"next_cursor":"paper-2","data":[{"symbol":"OLDEST","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"}]}`),
+		"paper-2": ordersFixtureData(t, `{"total":3,"next_cursor":"paper-3","data":[{"symbol":"MIDDLE","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"2","currency":"USD"}]}`),
+		"paper-3": ordersFixtureData(t, `{"total":3,"data":[{"symbol":"NEWEST","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"3","currency":"USD"}]}`),
 	}}
 	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=paper", false, 200)
-	requireText(t, body, "NEW", "이전 결과")
-	rejectText(t, body, "OLD")
+	requireText(t, body, "NEWEST", "cursor=paper-2")
+	rejectText(t, body, "OLDEST", "MIDDLE")
+	explicitNewest := request(t, ordersHandler(t, source), "GET", "/orders?mode=paper&cursor=paper-3", false, 200)
+	requireText(t, explicitNewest, "NEWEST")
+	rejectText(t, explicitNewest, "OLDEST", "MIDDLE")
+
+	middle := request(t, ordersHandler(t, source), "GET", "/orders?mode=paper&cursor=paper-2", false, 200)
+	requireText(t, middle, "MIDDLE", "paper_page=first")
+	rejectText(t, middle, "OLDEST", "NEWEST")
+	oldest := request(t, ordersHandler(t, source), "GET", "/orders?mode=paper&paper_page=first", false, 200)
+	requireText(t, oldest, "OLDEST")
+	rejectText(t, oldest, "MIDDLE", "NEWEST")
+}
+
+func TestOrdersPaperWalksBeyondTwentyPagesAndReversesNewestPage(t *testing.T) {
+	source := &orderHistoryFixture{paperPages: map[string]at.Result{}}
+	for pageNo := 0; pageNo < 21; pageNo++ {
+		cursor := ""
+		if pageNo > 0 {
+			cursor = fmt.Sprintf("paper-%d", pageNo)
+		}
+		var next string
+		if pageNo < 20 {
+			next = fmt.Sprintf(",\"next_cursor\":\"paper-%d\"", pageNo+1)
+		}
+		data := fmt.Sprintf(`[{"symbol":"PAGE-%02d","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"}]`, pageNo)
+		if pageNo == 20 {
+			data = `[{"symbol":"OLDER-SAME-PAGE","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"},{"symbol":"NEWEST","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"}]`
+		}
+		raw := fmt.Sprintf(`{"total":2001%s,"data":%s}`, next, data)
+		if pageNo == 20 {
+			raw = fmt.Sprintf(`{"total":2001,"data":%s}`, data)
+		}
+		source.paperPages[cursor] = ordersFixtureData(t, raw)
+	}
+	body := request(t, ordersHandler(t, source), "GET", "/orders?mode=paper", false, 200)
+	requireText(t, body, "NEWEST", "OLDER-SAME-PAGE")
+	if strings.Index(body, "NEWEST") > strings.Index(body, "OLDER-SAME-PAGE") {
+		t.Fatal("newest row did not lead the last page")
+	}
+	if len(source.paperCursors) != 21 {
+		t.Fatalf("history stopped before its final page: fetched %d pages", len(source.paperCursors))
+	}
 }
 
 func TestOrdersReportsSourceErrorAndRejectsInvalidFilters(t *testing.T) {
