@@ -9,16 +9,38 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
 const latestContextPath = "/trading/api/research-minutes/latest-context"
+const LatestContextTimeout = 45 * time.Second
 
 // LatestContextPart is one independently-confirmed research-data section.
 type LatestContextPart struct {
 	Status     string           `json:"status"`
+	Source     any              `json:"source"`
+	BasisTime  any              `json:"basis_time"`
 	Items      []map[string]any `json:"items"`
 	ErrorClass string           `json:"error_class"`
+}
+
+// NormalizeResearchSymbol matches AutoTrader's normalization for this read.
+func NormalizeResearchSymbol(market, symbol string) string {
+	symbol = strings.ToUpper(strings.TrimSpace(symbol))
+	if market == "kr" && symbol != "" {
+		allDigits := true
+		for _, r := range symbol {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits && len(symbol) < 6 {
+			symbol = strings.Repeat("0", 6-len(symbol)) + symbol
+		}
+	}
+	return symbol
 }
 
 // LatestResearchContext is the read-only symbol context returned by AT.
@@ -37,12 +59,13 @@ type LatestResearchContext struct {
 // flows through the research-minutes machine-token endpoint.
 func (m *MinuteRequests) LatestContext(ctx context.Context, market, symbol string) (LatestResearchContext, error) {
 	var result LatestResearchContext
+	symbol = NormalizeResearchSymbol(market, symbol)
 	if market != "kr" && market != "us" || !ValidSymbol(symbol) {
 		return result, &CallError{Code: ErrorCodeValidationError}
 	}
 	query := url.Values{"market": {market}, "symbol": {symbol}}
 	target := m.base + latestContextPath + "?" + query.Encode()
-	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, LatestContextTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, target, nil)
 	if err != nil {

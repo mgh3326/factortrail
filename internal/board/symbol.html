@@ -135,7 +135,7 @@
   <section class="research-context-part" data-state="{{.Status}}">
     <h3>{{.Name}}</h3>
     <p role="status">{{.Label}}</p>
-    <p>출처 {{.Source}} · 시장 {{.Market}} · 세션 {{.Session}} · 기준 시각 {{.BasisTime}} · 최초 수신 {{.FirstReceived}}</p>
+    <p>출처 {{.Source}} · 시장 {{.Market}} · 세션 {{.Session}} · 기준 시각 {{.BasisTime}} · 최초 수신 {{.FirstReceived}} · 조회 시각 {{.ReadAt}}</p>
     {{if .Items}}<ul>{{range .Items}}
       <li>{{if .Summary}}{{.Summary}} · {{end}}출처 {{.Source}} · 시장 {{.Market}} · 세션 {{.Session}} · 기준 시각 {{.BasisTime}} · 최초 수신 {{.FirstReceived}}{{if .Restored}} · 사후 복원{{end}}{{if .Detail}}<pre>{{.Detail}}</pre>{{end}}</li>
     {{end}}</ul>{{end}}

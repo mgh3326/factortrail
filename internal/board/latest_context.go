@@ -14,6 +14,9 @@ import (
 )
 
 const latestContextFreshness = 5 * time.Minute
+const latestContextRetention = 15 * time.Minute
+const latestContextMaxEntries = 256
+const latestContextRequestTimeout = autotrader.LatestContextTimeout + 2*time.Second
 
 type LatestContextReader interface {
 	LatestContext(context.Context, string, string) (autotrader.LatestResearchContext, error)
@@ -22,6 +25,7 @@ type LatestContextReader interface {
 type contextPartView struct {
 	Name, Status, Label                               string
 	Source, Market, Session, BasisTime, FirstReceived string
+	ReadAt                                            string
 	Items                                             []contextItemView
 }
 
@@ -39,9 +43,10 @@ type latestContextView struct {
 }
 
 type contextSnapshot struct {
-	context  autotrader.LatestResearchContext
-	received time.Time
-	stale    bool
+	context      autotrader.LatestResearchContext
+	attemptedAt  time.Time
+	lastUsed     time.Time
+	partReceived map[string]time.Time
 }
 
 type contextFlight struct {
@@ -56,10 +61,12 @@ type latestContextCache struct {
 	values  map[string]contextSnapshot
 	flights map[string]*contextFlight
 	now     func() time.Time
+	max     int
+	retain  time.Duration
 }
 
 func newLatestContextCache(reader LatestContextReader) *latestContextCache {
-	return &latestContextCache{reader: reader, values: make(map[string]contextSnapshot), flights: make(map[string]*contextFlight), now: nowFunc}
+	return &latestContextCache{reader: reader, values: make(map[string]contextSnapshot), flights: make(map[string]*contextFlight), now: nowFunc, max: latestContextMaxEntries, retain: latestContextRetention}
 }
 
 func WithLatestContext(reader LatestContextReader) Option {
@@ -69,7 +76,9 @@ func WithLatestContext(reader LatestContextReader) Option {
 	}
 }
 
-func contextKey(market, symbol string) string { return market + "/" + strings.ToUpper(symbol) }
+func contextKey(market, symbol string) string {
+	return market + "/" + autotrader.NormalizeResearchSymbol(market, symbol)
+}
 
 func (c *latestContextCache) cached(market, symbol string) (contextSnapshot, bool, bool) {
 	if c == nil {
@@ -77,14 +86,25 @@ func (c *latestContextCache) cached(market, symbol string) (contextSnapshot, boo
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now()
+	c.evict(now)
 	value, ok := c.values[contextKey(market, symbol)]
-	return value, ok, !ok || value.stale || c.now().Sub(value.received) >= latestContextFreshness
+	if ok {
+		value.lastUsed = now
+		c.values[contextKey(market, symbol)] = value
+	}
+	return value, ok, !ok || now.Sub(value.attemptedAt) >= latestContextFreshness
 }
 
 func (c *latestContextCache) read(market, symbol string, force bool) (contextSnapshot, error) {
+	symbol = autotrader.NormalizeResearchSymbol(market, symbol)
 	key := contextKey(market, symbol)
 	c.mu.Lock()
-	if value, ok := c.values[key]; ok && !force && !value.stale && c.now().Sub(value.received) < latestContextFreshness {
+	now := c.now()
+	c.evict(now)
+	if value, ok := c.values[key]; ok && !force && now.Sub(value.attemptedAt) < latestContextFreshness {
+		value.lastUsed = now
+		c.values[key] = value
 		c.mu.Unlock()
 		return value, nil
 	}
@@ -97,24 +117,159 @@ func (c *latestContextCache) read(market, symbol string, force bool) (contextSna
 	c.flights[key] = flight
 	c.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), latestContextRequestTimeout)
 	data, err := c.reader.LatestContext(ctx, market, symbol)
 	cancel()
 	c.mu.Lock()
-	if err == nil {
-		value := contextSnapshot{context: data, received: c.now()}
-		c.values[key] = value
-		flight.snapshot = &value
-	} else if previous, ok := c.values[key]; ok {
-		previous.stale = true
-		c.values[key] = previous
-		flight.snapshot = &previous
-	}
+	now = c.now()
+	previous, exists := c.values[key]
+	value := mergeContextSnapshot(previous, exists, data, market, symbol, now, err)
+	c.values[key] = value
+	flight.snapshot = &value
+	c.evict(now)
 	flight.err = err
 	delete(c.flights, key)
 	close(flight.done)
 	c.mu.Unlock()
 	return flight.snapshotValue(), err
+}
+
+func (c *latestContextCache) evict(now time.Time) {
+	for key, value := range c.values {
+		if !value.lastUsed.IsZero() && now.Sub(value.lastUsed) >= c.retain {
+			delete(c.values, key)
+		}
+	}
+	for len(c.values) > c.max {
+		oldestKey := ""
+		var oldest time.Time
+		for key, value := range c.values {
+			if oldestKey == "" || value.lastUsed.Before(oldest) {
+				oldestKey, oldest = key, value.lastUsed
+			}
+		}
+		delete(c.values, oldestKey)
+	}
+}
+
+func mergeContextSnapshot(previous contextSnapshot, exists bool, incoming autotrader.LatestResearchContext, market, symbol string, now time.Time, readErr error) contextSnapshot {
+	if !exists {
+		previous = contextSnapshot{
+			context:      autotrader.LatestResearchContext{Market: market, Symbol: symbol},
+			partReceived: make(map[string]time.Time),
+		}
+	}
+	if previous.partReceived == nil {
+		previous.partReceived = make(map[string]time.Time)
+	}
+	previous.attemptedAt = now
+	previous.lastUsed = now
+	if readErr == nil {
+		incoming.Symbol = autotrader.NormalizeResearchSymbol(market, incoming.Symbol)
+		incoming.InvestorFlows = symbolScopedFlows(incoming.InvestorFlows)
+		mergePart := func(name string, old *autotrader.LatestContextPart, next autotrader.LatestContextPart) {
+			if next.Status == "not_confirmed" {
+				if usableContextPart(*old) {
+					old.Status = "stale"
+					return
+				}
+				*old = next
+				return
+			}
+			if next.Status == "unsupported" && usableContextPart(*old) {
+				old.Status = "stale"
+				return
+			}
+			if next.Status == "stale" && !usableContextPart(next) {
+				if usableContextPart(*old) {
+					old.Status = "stale"
+					return
+				}
+				next.Status = "not_confirmed"
+			}
+			if next.Status != "ok" && next.Status != "confirmed_none" && next.Status != "unsupported" && next.Status != "stale" {
+				if usableContextPart(*old) {
+					old.Status = "stale"
+					return
+				}
+				*old = next
+				return
+			}
+			*old = next
+			if next.Status == "ok" || next.Status == "confirmed_none" || next.Status == "unsupported" || (next.Status == "stale" && usableContextPart(next)) {
+				previous.partReceived[name] = now
+			}
+		}
+		mergePart("news", &previous.context.News, incoming.News)
+		mergePart("disclosures", &previous.context.Disclosures, incoming.Disclosures)
+		mergePart("calendar_events", &previous.context.Calendar, incoming.Calendar)
+		mergePart("investor_flows", &previous.context.InvestorFlows, incoming.InvestorFlows)
+		previous.context.Market = market
+		previous.context.Symbol = symbol
+		previous.context.ReadAt = incoming.ReadAt
+		previous.context.ProviderCalls = incoming.ProviderCalls
+		return previous
+	}
+	for _, name := range []string{"news", "disclosures", "calendar_events", "investor_flows"} {
+		part := contextPartByName(previous.context, name)
+		if usableContextPart(part) {
+			part.Status = "stale"
+		} else if part.Status != "unsupported" {
+			part.Status = "not_confirmed"
+		}
+		setContextPart(&previous.context, name, part)
+	}
+	return previous
+}
+
+func contextPartByName(data autotrader.LatestResearchContext, name string) autotrader.LatestContextPart {
+	switch name {
+	case "news":
+		return data.News
+	case "disclosures":
+		return data.Disclosures
+	case "calendar_events":
+		return data.Calendar
+	default:
+		return data.InvestorFlows
+	}
+}
+
+func setContextPart(data *autotrader.LatestResearchContext, name string, part autotrader.LatestContextPart) {
+	switch name {
+	case "news":
+		data.News = part
+	case "disclosures":
+		data.Disclosures = part
+	case "calendar_events":
+		data.Calendar = part
+	default:
+		data.InvestorFlows = part
+	}
+}
+
+func usableContextPart(part autotrader.LatestContextPart) bool {
+	return part.Status == "confirmed_none" || (part.Status == "stale" && (len(part.Items) > 0 || part.Source != nil || part.BasisTime != nil)) || (part.Status == "ok" && len(part.Items) > 0)
+}
+
+func symbolScopedFlows(part autotrader.LatestContextPart) autotrader.LatestContextPart {
+	items := make([]map[string]any, 0, len(part.Items))
+	for _, item := range part.Items {
+		kind := strings.ToLower(firstString(item, "kind"))
+		source := strings.ToLower(firstString(item, "source"))
+		scope := strings.ToLower(firstString(item, "scope"))
+		if kind == "daily_investor_group" || kind == "latest_intraday_snapshot" || scope == "market" || (scope != "" && scope != "symbol") || (scope == "" && source == "toss_investor_rankings") {
+			continue
+		}
+		items = append(items, item)
+	}
+	part.Items = items
+	if part.Status == "ok" && len(items) == 0 {
+		part.Status = "confirmed_none"
+	} else if part.Status == "stale" && len(items) == 0 {
+		part.Status = "not_confirmed"
+	}
+	return part
 }
 
 func (f *contextFlight) snapshotValue() contextSnapshot {
@@ -125,6 +280,7 @@ func (f *contextFlight) snapshotValue() contextSnapshot {
 }
 
 func (s server) latestContextFor(market, symbol string, cutoff time.Time) latestContextView {
+	symbol = autotrader.NormalizeResearchSymbol(market, symbol)
 	view := latestContextView{Market: market, Symbol: symbol, ReadURL: contextURLWithCutoff(market, symbol, false, cutoff), RefreshURL: contextURLWithCutoff(market, symbol, true, cutoff), Supported: s.contextReader != nil && (market == "kr" || market == "us")}
 	if !view.Supported {
 		view.Parts = emptyContextParts(market, "unsupported")
@@ -136,7 +292,7 @@ func (s server) latestContextFor(market, symbol string, cutoff time.Time) latest
 		view.Parts = emptyContextParts(market, "not_confirmed")
 		return view
 	}
-	view.Parts = contextParts(value, cutoff, stale)
+	view.Parts = contextParts(value, cutoff, s.contextCache.now())
 	return view
 }
 
@@ -145,47 +301,57 @@ func emptyContextParts(market, status string) []contextPartView {
 	for _, name := range []string{"뉴스", "공시", "일정", "종목 투자자 수급"} {
 		parts = append(parts, contextPartView{
 			Name: name, Status: status, Label: contextStatusLabel(status), Source: "AT latest-context",
-			Market: market, Session: "해당 없음", BasisTime: "미확인", FirstReceived: "미확인",
+			Market: market, Session: "해당 없음", BasisTime: "미확인", FirstReceived: "미확인", ReadAt: "미확인",
 		})
 	}
 	return parts
 }
 
-func contextParts(snapshot contextSnapshot, cutoff time.Time, stale bool) []contextPartView {
+func contextParts(snapshot contextSnapshot, cutoff, now time.Time) []contextPartView {
 	data := snapshot.context
 	parts := []struct {
-		name string
-		part autotrader.LatestContextPart
+		key, label string
+		part       autotrader.LatestContextPart
 	}{
-		{"뉴스", data.News}, {"공시", data.Disclosures}, {"일정", data.Calendar}, {"종목 투자자 수급", data.InvestorFlows},
+		{"news", "뉴스", data.News}, {"disclosures", "공시", data.Disclosures}, {"calendar_events", "일정", data.Calendar}, {"investor_flows", "종목 투자자 수급", data.InvestorFlows},
 	}
 	out := make([]contextPartView, 0, len(parts))
 	for _, part := range parts {
 		status := part.part.Status
-		if stale {
+		partReceived := snapshot.partReceived[part.key]
+		if usableContextPart(part.part) && !partReceived.IsZero() && now.Sub(partReceived) >= latestContextFreshness {
 			status = "stale"
 		}
+		basis := parseContextTime(part.part.BasisTime)
+		if basis.IsZero() {
+			basis = data.ReadAt
+		}
+		sourceLabel := contextValueLabel(part.part.Source)
+		if sourceLabel == "" {
+			sourceLabel = "AT latest-context"
+		}
 		view := contextPartView{
-			Name: part.name, Status: status, Label: contextStatusLabel(status), Source: "AT latest-context",
-			Market: data.Market, Session: "해당 없음", BasisTime: timeLabel(data.ReadAt), FirstReceived: timeLabel(snapshot.received),
+			Name: part.label, Status: status, Label: contextStatusLabel(status), Source: sourceLabel,
+			Market: data.Market, Session: "해당 없음", BasisTime: timeLabel(basis), FirstReceived: timeLabel(partReceived), ReadAt: timeLabel(data.ReadAt),
 		}
 		for _, item := range part.part.Items {
-			kind := strings.ToLower(firstString(item, "kind"))
-			if part.name == "종목 투자자 수급" && (strings.EqualFold(stringValue(item["scope"]), "market") || kind == "daily_investor_group" || kind == "latest_intraday_snapshot") {
-				continue
+			itemBasis := firstTime(item, "basis_time", "event_at", "event_time", "published_at", "provider_at", "as_of", "date")
+			if itemBasis.IsZero() {
+				itemBasis = basis
 			}
-			basis := firstTime(item, "basis_time", "event_at", "event_time", "published_at", "provider_at", "as_of")
 			received := firstTime(item, "first_received_at", "received_at", "first_observed_at")
 			if received.IsZero() {
-				received = snapshot.received
+				received = partReceived
 			}
 			source := firstString(item, "source", "source_group", "kind")
 			if source == "" {
-				source = "AT latest-context"
+				source = sourceLabel
 			}
 			session := firstString(item, "session", "session_segment", "venue")
 			detail := ""
-			if raw, err := json.Marshal(item["data"]); err == nil && string(raw) != "null" {
+			if firstString(item, "report_nm") != "" {
+				detail = strings.Join(nonempty("공시일 "+firstString(item, "date"), "접수번호 "+firstString(item, "rcp_no")), " · ")
+			} else if raw, err := json.Marshal(item["data"]); err == nil && string(raw) != "null" {
 				detail = string(raw)
 				if len(detail) > 500 {
 					detail = detail[:500] + "…"
@@ -193,14 +359,10 @@ func contextParts(snapshot contextSnapshot, cutoff time.Time, stale bool) []cont
 			}
 			view.Items = append(view.Items, contextItemView{
 				Source: source, Market: data.Market, Session: fallback(session, "해당 없음"),
-				BasisTime: timeLabel(basis), FirstReceived: timeLabel(received),
-				Summary: firstString(item, "title", "name", "summary", "category", "market_group", "kind"),
+				BasisTime: timeLabel(itemBasis), FirstReceived: timeLabel(received),
+				Summary: firstString(item, "title", "report_nm", "name", "summary", "category", "market_group", "kind"),
 				Detail:  detail, Restored: !cutoff.IsZero() && received.After(cutoff),
 			})
-		}
-		if part.name == "종목 투자자 수급" && len(view.Items) == 0 && view.Status == "ok" {
-			view.Status = "confirmed_none"
-			view.Label = contextStatusLabel(view.Status)
 		}
 		out = append(out, view)
 	}
@@ -237,6 +399,32 @@ func contextStatusLabel(status string) string {
 	}
 }
 
+func contextValueLabel(value any) string { return stringValue(value) }
+
+func parseContextTime(value any) time.Time {
+	if typed, ok := value.(time.Time); ok {
+		return typed
+	}
+	text := stringValue(value)
+	if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
+		return parsed
+	}
+	if parsed, err := time.ParseInLocation("2006-01-02", text, kst); err == nil {
+		return parsed
+	}
+	return time.Time{}
+}
+
+func nonempty(values ...string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
 func firstString(values map[string]any, keys ...string) string {
 	for _, key := range keys {
 		if value := strings.TrimSpace(stringValue(values[key])); value != "" {
@@ -250,6 +438,16 @@ func stringValue(value any) string {
 	switch typed := value.(type) {
 	case string:
 		return typed
+	case []string:
+		return strings.Join(typed, " · ")
+	case []any:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if label := strings.TrimSpace(stringValue(item)); label != "" {
+				parts = append(parts, label)
+			}
+		}
+		return strings.Join(parts, " · ")
 	case fmt.Stringer:
 		return typed.String()
 	default:
@@ -259,8 +457,8 @@ func stringValue(value any) string {
 
 func firstTime(values map[string]any, keys ...string) time.Time {
 	for _, key := range keys {
-		if value := stringValue(values[key]); value != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		if value := values[key]; value != nil {
+			if parsed := parseContextTime(value); !parsed.IsZero() {
 				return parsed
 			}
 		}
@@ -285,7 +483,7 @@ func fallback(value, otherwise string) string {
 func (s server) latestSymbolContext(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	selected, ok := parseSelection(query)
-	symbol := query.Get("symbol")
+	symbol := autotrader.NormalizeResearchSymbol(selected.Market, query.Get("symbol"))
 	if !sameOrigin(r) || err != nil || !ok || query.Get("market") == "" || !autotrader.ValidSymbol(symbol) {
 		http.NotFound(w, r)
 		return
@@ -298,12 +496,12 @@ func (s server) latestSymbolContext(w http.ResponseWriter, r *http.Request) {
 	if s.contextReader == nil || (selected.Market != "kr" && selected.Market != "us") {
 		view = s.latestContextFor(selected.Market, symbol, time.Time{})
 	} else {
-		snapshot, readErr := s.contextCache.read(selected.Market, symbol, query.Get("refresh") == "true")
+		snapshot, _ := s.contextCache.read(selected.Market, symbol, query.Get("refresh") == "true")
 		view = latestContextView{Market: selected.Market, Symbol: symbol, ReadURL: contextURLWithCutoff(selected.Market, symbol, false, cutoff), RefreshURL: contextURLWithCutoff(selected.Market, symbol, true, cutoff), Supported: true}
-		if snapshot.received.IsZero() {
+		if snapshot.attemptedAt.IsZero() {
 			view.Parts = emptyContextParts(selected.Market, "not_confirmed")
 		} else {
-			view.Parts = contextParts(snapshot, cutoff, readErr != nil || snapshot.stale)
+			view.Parts = contextParts(snapshot, cutoff, s.contextCache.now())
 		}
 	}
 	s.render(w, r, "research-context", view, http.StatusOK)

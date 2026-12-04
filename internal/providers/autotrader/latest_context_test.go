@@ -33,3 +33,24 @@ func TestLatestContextUsesResearchMinutesTokenAndDecodesParts(t *testing.T) {
 		t.Fatalf("calls=%d result=%+v", calls, result)
 	}
 }
+
+func TestLatestContextNormalizesNumericKoreanSymbolBeforeRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("symbol"); got != "010120" {
+			t.Errorf("normalized symbol query = %q, want 010120", got)
+		}
+		fmt.Fprint(w, `{"market":"kr","symbol":"010120","news":{"status":"ok","source":["Naver","연합"],"basis_time":"2026-12-04T00:30:00Z","items":[{"title":"headline"}]}}`)
+	}))
+	defer server.Close()
+	client, err := NewMinuteRequests(server.URL, "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.LatestContext(context.Background(), "kr", "10120")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Symbol != "010120" || result.News.Source == nil || result.News.BasisTime == nil {
+		t.Fatalf("normalized response or provenance not decoded: %+v", result)
+	}
+}
