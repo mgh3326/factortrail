@@ -14,28 +14,29 @@ import (
 
 // Environment variable names.
 const (
-	EnvProfile             = "FACTORTRAIL_PROFILE"
-	EnvAddr                = "FACTORTRAIL_ADDR"
-	EnvPublicHost          = "FACTORTRAIL_PUBLIC_HOST"
-	EnvAccessTeamDomain    = "FACTORTRAIL_ACCESS_TEAM_DOMAIN"
-	EnvAccessAUD           = "FACTORTRAIL_ACCESS_AUD"
-	EnvAccessAllowedEmails = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
-	EnvBoardPostgresDSN    = "FACTORTRAIL_BOARD_POSTGRES_DSN"
-	EnvBoardRedisDSN       = "FACTORTRAIL_BOARD_REDIS_DSN"
-	EnvBoardStreamPrefix   = "FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX"
-	EnvBoardKeyPrefix      = "FACTORTRAIL_BOARD_REDIS_KEY_PREFIX"
-	EnvScoringBaseURL      = "FACTORTRAIL_SCORING_BASE_URL"
-	EnvScoringReadToken    = "FACTORTRAIL_SCORING_READ_TOKEN"
-	EnvMinuteRequestToken  = "FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN"
-	EnvStrategyBaseURL     = "FACTORTRAIL_STRATEGY_BASE_URL"
-	EnvStrategyReadToken   = "FACTORTRAIL_STRATEGY_READ_TOKEN"
-	EnvStrategyApproval    = "FACTORTRAIL_STRATEGY_APPROVAL_TOKEN"
-	BoardProfile           = "board"
-	EnvRetroBaseURL        = "FACTORTRAIL_RETRO_BASE_URL"
-	EnvRetroTokenFile      = "FACTORTRAIL_RETRO_TOKEN_FILE"
-	EnvMetricsAddr         = "FACTORTRAIL_METRICS_ADDR"
-	EnvSentryDSN           = "FACTORTRAIL_SENTRY_DSN"
-	EnvSentryEnvironment   = "FACTORTRAIL_SENTRY_ENVIRONMENT"
+	EnvProfile               = "FACTORTRAIL_PROFILE"
+	EnvAddr                  = "FACTORTRAIL_ADDR"
+	EnvPublicHost            = "FACTORTRAIL_PUBLIC_HOST"
+	EnvAccessTeamDomain      = "FACTORTRAIL_ACCESS_TEAM_DOMAIN"
+	EnvAccessAUD             = "FACTORTRAIL_ACCESS_AUD"
+	EnvAccessAllowedEmails   = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
+	EnvBoardPostgresDSN      = "FACTORTRAIL_BOARD_POSTGRES_DSN"
+	EnvBoardRedisDSN         = "FACTORTRAIL_BOARD_REDIS_DSN"
+	EnvBoardStreamPrefix     = "FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX"
+	EnvBoardKeyPrefix        = "FACTORTRAIL_BOARD_REDIS_KEY_PREFIX"
+	EnvScoringBaseURL        = "FACTORTRAIL_SCORING_BASE_URL"
+	EnvScoringReadToken      = "FACTORTRAIL_SCORING_READ_TOKEN"
+	EnvMinuteRequestToken    = "FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN"
+	EnvCollectionStatusToken = "FACTORTRAIL_COLLECTION_STATUS_TOKEN"
+	EnvStrategyBaseURL       = "FACTORTRAIL_STRATEGY_BASE_URL"
+	EnvStrategyReadToken     = "FACTORTRAIL_STRATEGY_READ_TOKEN"
+	EnvStrategyApproval      = "FACTORTRAIL_STRATEGY_APPROVAL_TOKEN"
+	BoardProfile             = "board"
+	EnvRetroBaseURL          = "FACTORTRAIL_RETRO_BASE_URL"
+	EnvRetroTokenFile        = "FACTORTRAIL_RETRO_TOKEN_FILE"
+	EnvMetricsAddr           = "FACTORTRAIL_METRICS_ADDR"
+	EnvSentryDSN             = "FACTORTRAIL_SENTRY_DSN"
+	EnvSentryEnvironment     = "FACTORTRAIL_SENTRY_ENVIRONMENT"
 )
 
 // The default profile listeners bind to different loopback ports.
@@ -66,6 +67,7 @@ unless --dev is given; a partial set is always refused.
   ` + EnvScoringBaseURL + `     auto_trader API origin for candidate scoring and latest minutes
   ` + EnvScoringReadToken + `   candidate-scoring read token (board only)
   ` + EnvMinuteRequestToken + `   on-demand minute read/request token (optional)
+  ` + EnvCollectionStatusToken + `  수집 상태 조회 토큰 (board 프로필에서 사용; 미설정 시 탭에서 조회 불가)
   ` + EnvStrategyBaseURL + `     auto_trader strategy API origin (board only; enables /strategies)
   ` + EnvStrategyReadToken + `   strategy list read token (required with the base URL)
   ` + EnvStrategyApproval + `   strategy approve/pause token (optional; buttons stay hidden when unset)
@@ -154,15 +156,16 @@ type Config struct {
 	Dev bool
 	// MetricsAddr is the loopback address of the /metrics listener. Empty
 	// means no metrics listener is started.
-	MetricsAddr        string
-	ScoringBaseURL     string
-	ScoringReadToken   string
-	MinuteRequestToken string
-	Access             Access
-	Upstream           Upstream
-	Sentry             Sentry
-	BoardData          BoardData
-	Strategies         Strategies
+	MetricsAddr           string
+	ScoringBaseURL        string
+	ScoringReadToken      string
+	MinuteRequestToken    string
+	CollectionStatusToken string
+	Access                Access
+	Upstream              Upstream
+	Sentry                Sentry
+	BoardData             BoardData
+	Strategies            Strategies
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -232,6 +235,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 
 	cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 	cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
+	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	if cfg.Profile == BoardProfile {
 		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
 		cfg.Strategies = Strategies{

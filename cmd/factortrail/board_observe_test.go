@@ -18,6 +18,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/board"
+	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -28,6 +29,31 @@ import (
 type capturedEvents struct {
 	mu  sync.Mutex
 	evs []*sentry.Event
+}
+
+type emptyScoringSource struct{}
+
+func (emptyScoringSource) LatestRun(context.Context, string) ([]autotrader.ScoringRunSummary, error) {
+	return nil, nil
+}
+func (emptyScoringSource) Runs(context.Context, string) ([]autotrader.ScoringRunSummary, error) {
+	return nil, nil
+}
+func (emptyScoringSource) Run(context.Context, string, string) (autotrader.ScoringRun, error) {
+	return autotrader.ScoringRun{}, nil
+}
+func (emptyScoringSource) Symbol(context.Context, string, string, string) (autotrader.ScoringRun, error) {
+	return autotrader.ScoringRun{}, nil
+}
+
+func TestObservedScoringRecordsBoardConsumerHit(t *testing.T) {
+	usage := collectionusage.New()
+	if _, err := (observedScoring{next: emptyScoringSource{}, usage: usage}).LatestRun(context.Background(), "kr"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := usage.LastUsed("board", "review.candidate_scoring_runs"); !ok {
+		t.Fatal("board scoring read did not update the consumer counter")
+	}
 }
 
 func (c *capturedEvents) Flush(time.Duration) bool       { return true }

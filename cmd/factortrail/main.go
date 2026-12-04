@@ -21,6 +21,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/board"
+	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/observe"
@@ -228,12 +229,22 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if cfg.Profile == config.BoardProfile {
 		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI)
 	}
+	var onCollectionRead func(string, map[string]any)
+	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" {
+		onCollectionRead = func(tool string, args map[string]any) {
+			collectionusage.Default.Record("mcp", "endpoint:"+tool, time.Now())
+			for _, table := range mcpReadCollections(tool, args) {
+				collectionusage.Default.Record("mcp", table, time.Now())
+			}
+		}
+	}
 	opts := mcp.Options{
-		Profile:    cfg.Profile,
-		Version:    buildRevision(),
-		PublicHost: cfg.PublicHost,
-		Logger:     log,
-		OnToolCall: m.ObserveTool,
+		Profile:          cfg.Profile,
+		Version:          buildRevision(),
+		PublicHost:       cfg.PublicHost,
+		Logger:           log,
+		OnToolCall:       m.ObserveTool,
+		OnCollectionRead: onCollectionRead,
 	}
 	if cfg.Upstream.Configured() {
 		// New reads the token file once; its errors name the setting only.
@@ -271,6 +282,25 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	return assemble(mcpHandler, verifier), nil
 }
 
+func mcpReadCollections(tool string, args map[string]any) []string {
+	market, _ := args["market"].(string)
+	if market != "kr" && market != "us" {
+		return nil
+	}
+	switch tool {
+	case "latest_symbol":
+		return []string{"research." + market + "_candles_1m"}
+	case "get_bars":
+		tf, _ := args["tf"].(string)
+		if tf == "1m" {
+			return []string{"research." + market + "_candles_1m"}
+		}
+		return []string{"public." + market + "_candles_1d"}
+	default:
+		return nil
+	}
+}
+
 func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error) {
 	return auth.NewVerifier(auth.Config{
 		TeamDomain:    cfg.Access.TeamDomain,
@@ -298,6 +328,14 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	})
 	var opts []board.Option
 	opts = append(opts, refreshObserver)
+	var collectionReader board.CollectionStatusReader
+	if cfg.CollectionStatusToken != "" {
+		collectionReader, err = autotrader.NewCollectionStatusReader(cfg.ScoringBaseURL, cfg.CollectionStatusToken)
+		if err != nil {
+			return nil, err
+		}
+	}
+	opts = append(opts, board.WithCollectionStatus(collectionReader, collectionusage.Default))
 	var latest *autotrader.MinuteRequests
 	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader
@@ -327,7 +365,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithStrategies(strategies))
 	}
 	opts = append(opts, board.WithSwing(source))
-	handler, err := newBoardView(observedScoring{next: source}, nil, boardRSI, opts...)
+	handler, err := newBoardView(observedScoring{next: source, usage: collectionusage.Default}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +374,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source}, streams, boardRSI, latest, rsiCalendar, boardRSI, append(opts, board.WithMovers(boardRSI))...)
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source, usage: collectionusage.Default}, streams, boardRSI, latest, rsiCalendar, boardRSI, append(opts, board.WithMovers(boardRSI))...)
 		if err != nil {
 			return nil, err
 		}

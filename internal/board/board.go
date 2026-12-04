@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
@@ -62,8 +63,10 @@ type server struct {
 	// swingSource is nil unless WithSwing enabled the kr swing marker.
 	swingSource SwingSource
 	// strategies is nil unless WithStrategies enabled the page.
-	strategies StrategySource
-	latest     *latestRunCache
+	strategies       StrategySource
+	collectionStatus CollectionStatusReader
+	collectionUsage  *collectionusage.Usage
+	latest           *latestRunCache
 }
 
 // New renders the board with live updates disabled: the board still serves
@@ -181,6 +184,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("POST /live-rsi/request", s.requestLiveRSI)
 	mux.HandleFunc("GET /events", s.runs.serve)
 	mux.HandleFunc("GET /strategies", s.strategiesPage)
+	mux.HandleFunc("GET /collection-status", s.collectionStatusPage)
 	mux.HandleFunc("GET /strategies/confirm", s.strategyConfirm)
 	mux.HandleFunc("POST /strategies/approve", s.strategyAct(actionApprove))
 	mux.HandleFunc("POST /strategies/pause", s.strategyAct(actionPause))
@@ -202,6 +206,9 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.collectionUsage != nil && !strings.HasPrefix(r.URL.Path, "/assets/") {
+			s.collectionUsage.Record("board", "endpoint:"+r.URL.Path, time.Now())
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

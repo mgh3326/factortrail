@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/collectionusage"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -67,5 +68,23 @@ func TestServerWithoutHookStillServes(t *testing.T) {
 	cs := connect(t, newServer("test", []tool{testTool("in_profile", &calls)}, nil, nil))
 	if _, err := cs.CallTool(ctxT(t), &gmcp.CallToolParams{Name: "in_profile", Arguments: map[string]any{"text": "hi"}}); err != nil || calls.Load() != 1 {
 		t.Fatalf("err = %v calls = %d", err, calls.Load())
+	}
+}
+
+func TestCollectionReadHookRecordsMCPConsumerHit(t *testing.T) {
+	usage := collectionusage.New()
+	hook := func(tool string, args map[string]any) {
+		if tool != "in_profile" || args["market"] != "kr" {
+			t.Errorf("read callback = %s %#v", tool, args)
+		}
+		usage.Record("mcp", "endpoint:"+tool, time.Now())
+	}
+	var calls atomic.Int32
+	cs := connect(t, newServer("test", []tool{testTool("in_profile", &calls)}, nil, nil, hook))
+	if _, err := cs.CallTool(ctxT(t), &gmcp.CallToolParams{Name: "in_profile", Arguments: map[string]any{"market": "kr"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := usage.LastUsed("mcp", "endpoint:in_profile"); !ok {
+		t.Fatal("MCP read did not update its consumer counter")
 	}
 }

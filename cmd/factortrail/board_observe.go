@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/board"
+	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
@@ -13,10 +15,12 @@ import (
 // trace; other reads remain child stages of their request. A failed read
 // counts as one query with no rows. It changes no result and no error.
 type observedScoring struct {
-	next board.Source
+	next  board.Source
+	usage *collectionusage.Usage
 }
 
 func (s observedScoring) LatestRun(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
+	s.record()
 	ctx, st := observe.Start(ctx, observe.StageScoringRuns)
 	runs, err := s.next.LatestRun(ctx, market)
 	st.Query(len(runs))
@@ -25,6 +29,7 @@ func (s observedScoring) LatestRun(ctx context.Context, market string) ([]autotr
 }
 
 func (s observedScoring) Runs(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
+	s.record()
 	ctx, st := observe.Start(ctx, observe.StageScoringRuns)
 	runs, err := s.next.Runs(ctx, market)
 	st.Query(len(runs))
@@ -33,6 +38,7 @@ func (s observedScoring) Runs(ctx context.Context, market string) ([]autotrader.
 }
 
 func (s observedScoring) Run(ctx context.Context, market, id string) (autotrader.ScoringRun, error) {
+	s.record()
 	ctx, st := observe.Start(ctx, observe.StageScoringRun)
 	run, err := s.next.Run(ctx, market, id)
 	st.Query(runRows(run))
@@ -41,11 +47,19 @@ func (s observedScoring) Run(ctx context.Context, market, id string) (autotrader
 }
 
 func (s observedScoring) Symbol(ctx context.Context, market, id, symbol string) (autotrader.ScoringRun, error) {
+	s.record()
 	ctx, st := observe.Start(ctx, observe.StageScoringSymbol)
 	run, err := s.next.Symbol(ctx, market, id, symbol)
 	st.Query(runRows(run))
 	st.End()
 	return run, err
+}
+
+func (s observedScoring) record() {
+	if s.usage != nil {
+		s.usage.Record("board", "endpoint:candidate-scoring", time.Now())
+		s.usage.Record("board", "review.candidate_scoring_runs", time.Now())
+	}
 }
 
 // runRows counts the candidate rows a run returned across its boards.

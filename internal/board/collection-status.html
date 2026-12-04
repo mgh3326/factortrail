@@ -1,0 +1,41 @@
+{{define "collection-status"}}
+{{template "start" "수집 상태"}}
+<h1>수집 상태</h1>
+<nav class="switch markets" aria-label="시장">
+  <a href="/">후보 점수표</a>
+  <a href="/collection-status" aria-current="page">수집 상태</a>
+</nav>
+{{if .Available}}
+<p class="muted">기준 시각 · {{.AsOf}}</p>
+{{range .Collectors}}
+<section class="panel collection-status-collector">
+  <h2>{{.Job}} <span class="state-pill">{{.Verdict}}</span></h2>
+  <p>스케줄 실행 · {{.RunCount}}</p>
+  {{if .Consumers}}
+  <h3>소비자별 마지막 사용</h3>
+  <ul>{{range .Consumers}}<li>{{.Kind}} · {{.LastUsed}}</li>{{end}}</ul>
+  {{end}}
+  {{if .Tables}}
+  <h3>테이블 상태</h3>
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th>테이블</th><th>최신성</th><th>최신 행</th><th>1일 행</th><th>7일 행</th><th>공백·사유</th></tr></thead>
+    <tbody>{{range .Tables}}<tr><th scope="row">{{.Name}}</th><td>{{.Freshness}}</td><td>{{.LatestAt}}</td><td>{{.Rows1D}}</td><td>{{.Rows7D}}</td><td>{{if .Reason}}{{.Reason}}{{else}}—{{end}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{end}}
+  {{with .OnDemand}}
+  <p>요청 시 조회 · 성공률 {{.Success}} · p50 {{.P50}} · p95 {{.P95}}</p>
+  {{end}}
+</section>
+{{end}}
+{{else}}
+<p class="empty" role="status">{{.Error}}</p>
+{{end}}
+{{if .UsageHits}}
+<section class="panel">
+  <h2>Factortrail 자체 조회 기록</h2>
+  <p class="muted">현재 프로세스에서 관측한 보드·MCP 조회입니다.</p>
+  <ul>{{range .UsageHits}}<li>{{.Kind}} · {{.Collection}} · {{.Count}}회 · {{.LastUsed}}</li>{{end}}</ul>
+</section>
+{{end}}
+{{template "end"}}
+{{end}}
