@@ -265,19 +265,51 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 			basis(key)
 		}
 	}
-	keepBars := func(key string) {
-		carried := false
+	// heldMinuteBars reports whether prev holds captured minute bars (real,
+	// non-zero-At bars; existence markers are all-zero-At and belong to the
+	// other key). Real bars only come from the captured-symbols query.
+	heldMinuteBars := func() bool {
+		for _, bars := range prev.Bars {
+			for _, b := range bars {
+				if !b.At.IsZero() {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// heldMarkers reports whether prev holds existence markers for listed
+	// symbols (all-zero-At entries written when only the existence query
+	// succeeded).
+	heldMarkers := func() bool {
+		for _, bars := range prev.Bars {
+			if len(bars) == 0 {
+				continue
+			}
+			marker := true
+			for _, b := range bars {
+				if !b.At.IsZero() {
+					marker = false
+					break
+				}
+			}
+			if marker {
+				return true
+			}
+		}
+		return false
+	}
+	// copyBars fills the missing symbols once for both bar keys: they share
+	// one map, so per-key copies would let insertion order decide the
+	// second key's label.
+	copyBars := func() {
 		if next.Bars == nil {
 			next.Bars = map[string][]MoverBar{}
 		}
 		for symbol, bars := range prev.Bars {
 			if _, ok := next.Bars[symbol]; !ok {
 				next.Bars[symbol] = bars
-				carried = true
 			}
-		}
-		if carried {
-			basis(key)
 		}
 	}
 	keepCloses := func() {
@@ -325,11 +357,16 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 	if _, failed := next.Gaps[tossSectorRankings]; failed {
 		keepListings(tossSectorRankings)
 	}
-	if _, failed := next.Gaps["분봉"]; failed {
-		keepBars("분봉")
-	}
-	if _, failed := next.Gaps["분봉 존재 여부"]; failed {
-		keepBars("분봉 존재 여부")
+	_, barsFailed := next.Gaps["분봉"]
+	_, existenceFailed := next.Gaps["분봉 존재 여부"]
+	if barsFailed || existenceFailed {
+		copyBars()
+		if barsFailed && heldMinuteBars() {
+			basis("분봉")
+		}
+		if existenceFailed && heldMarkers() {
+			basis("분봉 존재 여부")
+		}
 	}
 	if _, failed := next.Gaps["전일 종가"]; failed {
 		keepCloses()

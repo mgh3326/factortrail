@@ -476,6 +476,46 @@ func TestMergeMoverGapsMarksStaleOnlyWhenValuesCarried(t *testing.T) {
 	}
 }
 
+// A double bar outage labels both inputs 갱신 실패 on the first failure and
+// keeps both labels on repeated failures: the two keys share one Bars map,
+// so the label must not depend on which key copies first.
+func TestMergeMoverGapsMarksBothBarInputsOnRepeatedDoubleFailures(t *testing.T) {
+	first := kstAt(9, 30, 15)
+	second := kstAt(9, 31, 0)
+	bars := minuteBars(0, 29, 500000, 700, 20*time.Second, nil)
+	prev := MoverData{
+		Date: "2026-12-03",
+		Bars: map[string][]MoverBar{"267260": bars, "012330": {{}}},
+	}
+	fail := func() MoverData {
+		return MoverData{
+			Date: "2026-12-03",
+			Bars: map[string][]MoverBar{},
+			Gaps: map[string]string{
+				"분봉":       "읽을 수 없음",
+				"분봉 존재 여부": "읽을 수 없음",
+			},
+		}
+	}
+	for round, fetch := range []time.Time{first, second} {
+		prev = mergeMoverGaps(prev, fetch, fail())
+		for _, key := range []string{"분봉", "분봉 존재 여부"} {
+			if prev.Stale[key] != first {
+				t.Fatalf("round %d: stale basis %q = %v, want the first fetch %v", round, key, prev.Stale[key], first)
+			}
+		}
+		if len(prev.Bars["267260"]) != len(bars) || len(prev.Bars["012330"]) != 1 {
+			t.Fatalf("round %d: kept bars = %+v", round, prev.Bars)
+		}
+		section := buildMovers(prev, kstAt(9, 32, 0))
+		for _, gap := range section.Gap {
+			if strings.Contains(gap, "미수집") {
+				t.Fatalf("round %d: kept input rendered as missing: %q", round, gap)
+			}
+		}
+	}
+}
+
 type moverFake struct {
 	data    MoverData
 	capture *MoverCapture
