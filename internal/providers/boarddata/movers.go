@@ -21,6 +21,10 @@ const (
 	krxClose          = 15*time.Hour + 30*time.Minute
 	krxOpen           = 9 * time.Hour
 	usualLookbackDays = 21
+	// prevSessionLookbackDays bounds the previous-session search: long
+	// enough to step over any KRX holiday stretch, short enough that a
+	// stale ingest yields no pin (기준 미확인) instead of an older close.
+	prevSessionLookbackDays = 15
 )
 
 var shortCode = regexp.MustCompile(`^[0-9A-Z]{6}$`)
@@ -73,6 +77,18 @@ const (
 		FROM public.kr_candles_1d
 		WHERE venue = 'KRX' AND symbol = ANY($1::text[]) AND (time AT TIME ZONE 'Asia/Seoul')::date = $2::date AND close IS NOT NULL
 		ORDER BY symbol, time DESC`
+	// prevSessionDatesQuery lists the session dates with any stored KRX row
+	// (official daily, stored daily or minute bars) inside the lookback
+	// window. The walk in walkPrevSession steps over dateless weekdays, so
+	// a market holiday never becomes the reference session.
+	prevSessionDatesQuery = `SELECT session_date::text FROM public.krx_official_daily
+		WHERE session_date < $1::date AND session_date >= $1::date - $2::int
+		UNION
+		SELECT ((time AT TIME ZONE 'Asia/Seoul')::date)::text FROM public.kr_candles_1d
+		WHERE venue = 'KRX' AND (time AT TIME ZONE 'Asia/Seoul')::date < $1::date AND (time AT TIME ZONE 'Asia/Seoul')::date >= $1::date - $2::int
+		UNION
+		SELECT session_date_kst::text FROM research.kr_candles_1m
+		WHERE venue = 'KRX' AND session_date_kst < $1::date AND session_date_kst >= $1::date - $2::int`
 	usualQuery = `SELECT symbol, session_date_kst::text, SUM(value)::double precision
 		FROM research.kr_candles_1m
 		WHERE symbol = ANY($1::text[]) AND venue = 'KRX'
@@ -337,19 +353,23 @@ func (p *Postgres) moverBars(ctx context.Context, date string, symbols []string)
 
 // prevClose reads the previous XKRX session's close only: the official KRX
 // daily close for that session when present, else the settled KRX daily
-// candle of the same session. When both are absent the symbol stays out so
-// the board shows 기준 미확인; an older session's close is never used.
+// candle of the same session. The session is pinned once for every symbol,
+// so a missing session never falls back to an older session's close; when
+// both are absent the symbol stays out and the board shows 기준 미확인.
 func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string) (map[string]board.PrevClose, error) {
 	out := map[string]board.PrevClose{}
 	if len(symbols) == 0 {
 		return out, nil
 	}
-	prev := prevKRSession(date)
-	if prev == "" {
+	pin, err := p.prevSession(ctx, date)
+	if err != nil {
+		return out, err
+	}
+	if pin == "" {
 		return out, nil
 	}
 	read := func(query, source string) error {
-		rows, err := p.pool.Query(ctx, query, symbols, prev)
+		rows, err := p.pool.Query(ctx, query, symbols, pin)
 		if err != nil {
 			return err
 		}
@@ -374,21 +394,53 @@ func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string)
 	return out, nil
 }
 
-// prevKRSession returns the previous XKRX session (KST calendar day) before
-// the movers trading date. Weekends are skipped; weekday holidays have no
-// calendar feed, so a holiday simply yields no rows and the board shows
-// 기준 미확인 instead of an older session's close.
-func prevKRSession(date string) string {
+// prevSession resolves the previous XKRX session before the movers trading
+// date from stored session dates: the newest weekday with a KRX row in any
+// of the official daily, stored daily or minute tables. A weekday with no
+// stored row anywhere reads as a market holiday and is stepped over, so the
+// first trading day after a holiday pins the holiday's previous session
+// instead of the holiday itself. The pin is global to every symbol, so one
+// table's gap for that session cannot pull in an older session's close; when
+// nothing is stored in the lookback window there is no pin and the board
+// shows 기준 미확인.
+func (p *Postgres) prevSession(ctx context.Context, date string) (string, error) {
+	rows, err := p.pool.Query(ctx, prevSessionDatesQuery, date, prevSessionLookbackDays)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	have := map[string]bool{}
+	for rows.Next() {
+		var day string
+		if err := rows.Scan(&day); err != nil {
+			return "", err
+		}
+		have[day] = true
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return walkPrevSession(date, have), nil
+}
+
+// walkPrevSession steps back over weekends and dateless days to the newest
+// stored session date. It is pure so the holiday stepping is unit-testable
+// without a database.
+func walkPrevSession(date string, have map[string]bool) string {
 	d, err := time.Parse("2006-01-02", date)
 	if err != nil {
 		return ""
 	}
-	for {
+	for range prevSessionLookbackDays {
 		d = d.AddDate(0, 0, -1)
-		if wd := d.Weekday(); wd != time.Saturday && wd != time.Sunday {
-			return d.Format("2006-01-02")
+		if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
+			continue
+		}
+		if day := d.Format("2006-01-02"); have[day] {
+			return day
 		}
 	}
+	return ""
 }
 
 func (p *Postgres) usual(ctx context.Context, date string, cutoff time.Time, symbols []string) (map[string][]board.SessionValue, error) {

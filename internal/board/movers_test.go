@@ -209,6 +209,22 @@ func TestMoverPrevCloseLabelsSourceAndNeverFallsBack(t *testing.T) {
 	}
 }
 
+func TestBoardMoversMissingReferenceRendersOnce(t *testing.T) {
+	data, now := moversFixture()
+	data.PrevClose = map[string]PrevClose{}
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	run := testRun("kr")
+	f := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+	h, err := NewWithDataUseReader(f, nil, WithMovers(moverFake{data: data}), withTestLatest(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/", false, 200)
+	requireText(t, body, `<span class="muted">기준 미확인</span>`)
+	rejectText(t, body, `미확인</span><small>기준 미확인`)
+}
+
 func TestMoverShowsPriceWhenTurnoverIsMissing(t *testing.T) {
 	data, now := moversFixture()
 	data.Bars["267260"][10].Value = nil

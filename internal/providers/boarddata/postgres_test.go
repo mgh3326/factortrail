@@ -82,7 +82,8 @@ func TestMoverQueriesAreSchemaQualifiedReadOnlySelects(t *testing.T) {
 		"captures": moverCapturesQuery, "received": moverReceivedQuery, "capture one": moverCaptureOneQuery,
 		"received one": moverReceivedOneQuery, "investor": listedInvestorQuery, "sector ranking": listedSectorQuery,
 		"bars": moverBarsQuery, "bar exists": barExistsQuery, "official close": prevCloseOfficialQuery,
-		"candle close": prevCloseCandlesQuery, "usual": usualQuery, "sector": sectorQuery,
+		"candle close": prevCloseCandlesQuery, "session dates": prevSessionDatesQuery,
+		"usual": usualQuery, "sector": sectorQuery,
 	}
 	tables := []string{"invest_momentum_event_snapshots", "kr_candles_1m", "krx_official_daily", "kr_candles_1d", "symbol_sectors", "kr_symbol_universe", "toss_investor_ranking_rows", "toss_sector_members"}
 	for name, query := range queries {
@@ -119,18 +120,34 @@ func TestMoverQueriesAreSchemaQualifiedReadOnlySelects(t *testing.T) {
 	if !strings.Contains(prevCloseCandlesQuery, "close IS NOT NULL") {
 		t.Error("prev-close candle query must skip null closes")
 	}
+	if !strings.Contains(prevSessionDatesQuery, "UNION") ||
+		!strings.Contains(prevSessionDatesQuery, "public.krx_official_daily") ||
+		!strings.Contains(prevSessionDatesQuery, "public.kr_candles_1d") ||
+		!strings.Contains(prevSessionDatesQuery, "research.kr_candles_1m") {
+		t.Error("session pin must union every stored KRX session source")
+	}
 }
 
-func TestPrevKRSessionSkipsWeekendsOnly(t *testing.T) {
+func TestWalkPrevSessionStepsOverHolidays(t *testing.T) {
+	// 2026-12-25 (Fri) is a market holiday with no stored rows; 2026-12-03
+	// is stored in the daily candles only (the official collector missed
+	// it), which still pins it as a session.
+	have := map[string]bool{
+		"2026-12-24": true, "2026-12-23": true,
+		"2026-12-04": true, "2026-12-03": true, "2026-12-02": true,
+	}
 	for date, want := range map[string]string{
 		"2026-12-04": "2026-12-03",
+		"2026-12-28": "2026-12-24",
 		"2026-12-07": "2026-12-04",
-		"2026-12-08": "2026-12-07",
 		"2026-12-06": "2026-12-04",
 		"not-a-date": "",
 	} {
-		if got := prevKRSession(date); got != want {
-			t.Errorf("prevKRSession(%q) = %q, want %q", date, got, want)
+		if got := walkPrevSession(date, have); got != want {
+			t.Errorf("walkPrevSession(%q) = %q, want %q", date, got, want)
 		}
+	}
+	if got := walkPrevSession("2026-12-04", map[string]bool{}); got != "" {
+		t.Errorf("walkPrevSession with no stored sessions = %q, want no pin", got)
 	}
 }
