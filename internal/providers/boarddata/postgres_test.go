@@ -123,10 +123,41 @@ func TestMoverQueriesAreSchemaQualifiedReadOnlySelects(t *testing.T) {
 		t.Error("prev-close candle query must skip null closes")
 	}
 	if !strings.Contains(prevSessionDatesQuery, "UNION") ||
-		!strings.Contains(prevSessionDatesQuery, "public.krx_official_daily") ||
-		!strings.Contains(prevSessionDatesQuery, "public.kr_candles_1d") ||
-		!strings.Contains(prevSessionDatesQuery, "research.kr_candles_1m") {
-		t.Error("session pin must union every stored KRX session source")
+		!strings.Contains(prevSessionDatesQuery, "SELECT DISTINCT session_date::text FROM public.krx_official_daily") ||
+		!strings.Contains(prevSessionDatesQuery, "public.kr_candles_1d") {
+		t.Error("session pin must combine official and stored daily session dates")
+	}
+}
+
+func TestPrevSessionDatesQueryUsesBoundedReferenceDailyRange(t *testing.T) {
+	query := strings.ToLower(prevSessionDatesQuery)
+	dailyQuery := query[strings.Index(query, "public.kr_candles_1d"):]
+	whereIndex := strings.Index(dailyQuery, "where")
+	if whereIndex < 0 {
+		t.Fatalf("stored daily session lookup is missing WHERE: %s", prevSessionDatesQuery)
+	}
+	where := dailyQuery[whereIndex:]
+	if !strings.Contains(where, "time >= $3::timestamptz") || !strings.Contains(where, "time < $4::timestamptz") {
+		t.Fatalf("stored daily session lookup must use a bounded time range: %s", prevSessionDatesQuery)
+	}
+	if strings.Contains(where, "time at time zone") {
+		t.Fatalf("stored daily session lookup must not transform time in its predicates: %s", prevSessionDatesQuery)
+	}
+	if !strings.Contains(where, "symbol = '005930'") {
+		t.Fatalf("stored daily session lookup must be limited to reference symbol 005930: %s", prevSessionDatesQuery)
+	}
+}
+
+func TestPrevSessionDateBoundsUseKSTMidnights(t *testing.T) {
+	start, end, err := prevSessionDateBounds("2026-12-04")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := start.Format(time.RFC3339), "2026-11-19T00:00:00+09:00"; got != want {
+		t.Errorf("start bound = %s, want %s", got, want)
+	}
+	if got, want := end.Format(time.RFC3339), "2026-12-04T00:00:00+09:00"; got != want {
+		t.Errorf("end bound = %s, want %s", got, want)
 	}
 }
 

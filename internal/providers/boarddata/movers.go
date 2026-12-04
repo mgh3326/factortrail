@@ -77,18 +77,16 @@ const (
 		FROM public.kr_candles_1d
 		WHERE venue = 'KRX' AND symbol = ANY($1::text[]) AND (time AT TIME ZONE 'Asia/Seoul')::date = $2::date AND close IS NOT NULL
 		ORDER BY symbol, time DESC`
-	// prevSessionDatesQuery lists the session dates with any stored KRX row
-	// (official daily, stored daily or minute bars) inside the lookback
-	// window. The walk in walkPrevSession steps over dateless weekdays, so
-	// a market holiday never becomes the reference session.
-	prevSessionDatesQuery = `SELECT session_date::text FROM public.krx_official_daily
+	// prevSessionDatesQuery lists official session dates and dates with a
+	// stored daily candle for the liquid reference symbol inside the lookback.
+	// The time bounds are KST midnights computed in Go to keep the time index
+	// usable. The walk in walkPrevSession steps over dateless weekdays, so a
+	// market holiday never becomes the reference session.
+	prevSessionDatesQuery = `SELECT DISTINCT session_date::text FROM public.krx_official_daily
 		WHERE session_date < $1::date AND session_date >= $1::date - $2::int
 		UNION
 		SELECT ((time AT TIME ZONE 'Asia/Seoul')::date)::text FROM public.kr_candles_1d
-		WHERE venue = 'KRX' AND (time AT TIME ZONE 'Asia/Seoul')::date < $1::date AND (time AT TIME ZONE 'Asia/Seoul')::date >= $1::date - $2::int
-		UNION
-		SELECT session_date_kst::text FROM research.kr_candles_1m
-		WHERE venue = 'KRX' AND session_date_kst < $1::date AND session_date_kst >= $1::date - $2::int`
+		WHERE venue = 'KRX' AND symbol = '005930' AND time >= $3::timestamptz AND time < $4::timestamptz`
 	usualQuery = `SELECT symbol, session_date_kst::text, SUM(value)::double precision
 		FROM research.kr_candles_1m
 		WHERE symbol = ANY($1::text[]) AND venue = 'KRX'
@@ -452,7 +450,11 @@ func (p *Postgres) prevSession(ctx context.Context, date string) (string, error)
 			return pin, nil
 		}
 	}
-	rows, err := p.pool.Query(ctx, prevSessionDatesQuery, date, prevSessionLookbackDays)
+	start, end, err := prevSessionDateBounds(date)
+	if err != nil {
+		return "", err
+	}
+	rows, err := p.pool.Query(ctx, prevSessionDatesQuery, date, prevSessionLookbackDays, start, end)
 	if err != nil {
 		return "", err
 	}
@@ -469,6 +471,14 @@ func (p *Postgres) prevSession(ctx context.Context, date string) (string, error)
 		return "", err
 	}
 	return walkPrevSession(date, have), nil
+}
+
+func prevSessionDateBounds(date string) (time.Time, time.Time, error) {
+	end, err := time.ParseInLocation("2006-01-02", date, kst)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	return end.AddDate(0, 0, -prevSessionLookbackDays), end, nil
 }
 
 // resolvePrevSession walks back over weekends and calendar holidays to the
