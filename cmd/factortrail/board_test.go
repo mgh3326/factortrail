@@ -87,6 +87,35 @@ func (blockingRunStream) XRevRange(ctx context.Context, _ string, _ string, _ st
 	return nil, nil
 }
 
+// gatedScoring blocks the first Runs call until gate is closed. The board
+// serves a cold cache with a background refresh, so without the gate the
+// loading assertion below races the refresh store: when the refresh wins,
+// the first render shows the loaded list instead of "최신 회차 목록 불러오는 중".
+type gatedScoring struct {
+	inner *autotrader.Scoring
+	gate  chan struct{}
+	first atomic.Bool
+}
+
+func (g *gatedScoring) LatestRun(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
+	return g.inner.LatestRun(ctx, market)
+}
+
+func (g *gatedScoring) Runs(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
+	if g.first.CompareAndSwap(false, true) {
+		<-g.gate
+	}
+	return g.inner.Runs(ctx, market)
+}
+
+func (g *gatedScoring) Run(ctx context.Context, market, id string) (autotrader.ScoringRun, error) {
+	return g.inner.Run(ctx, market, id)
+}
+
+func (g *gatedScoring) Symbol(ctx context.Context, market, id, symbol string) (autotrader.ScoringRun, error) {
+	return g.inner.Symbol(ctx, market, id, symbol)
+}
+
 // Exercise the Access boundary with a signed assertion, real routes, and the
 // real scoring provider backed by a synthetic HTTP response.
 func TestBoardRoutesThroughAuth(t *testing.T) {
@@ -100,7 +129,8 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, err := board.NewWithRunStream(source, blockingRunStream{})
+	gate := make(chan struct{})
+	view, err := board.NewWithRunStream(&gatedScoring{inner: source, gate: gate}, blockingRunStream{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +195,9 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 			t.Errorf("%s did not set no-store", tc.path)
 		}
 	}
+	// Release the first background refresh only after every route above
+	// rendered: the cold-cache loading assertion no longer races the store.
+	close(gate)
 	deadline := time.Now().Add(time.Second)
 	for upstreamCalls.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
