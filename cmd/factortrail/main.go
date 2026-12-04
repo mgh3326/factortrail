@@ -27,6 +27,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
+	"github.com/mgh3326/factortrail/internal/providers/kistape"
 )
 
 // revision is the source revision, set at build time with
@@ -402,9 +403,21 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if err != nil {
 			return nil, err
 		}
-		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source, usage: usage}, streams, boardRSI, latest, rsiCalendar, boardRSI, append(opts, board.WithMovers(boardRSI))...)
+		opts = append(opts, board.WithMovers(boardRSI))
+		var tape *kistape.Reader
+		if cfg.BoardData.StreamPrefix == "kistape:" {
+			tape, err = kistape.NewReader(streams, kistape.ReaderConfig{Streams: []string{"kis-trade:kr"}})
+			if err != nil {
+				return nil, err
+			}
+			opts = append(opts, board.WithMoverTrades(tape))
+		}
+		handler, err = board.NewWithLiveRSIRequestCalendarAndDataUseReader(observedScoring{next: source, usage: usage}, streams, boardRSI, latest, rsiCalendar, boardRSI, opts...)
 		if err != nil {
 			return nil, err
+		}
+		if tape != nil {
+			go tape.Run(ctx)
 		}
 	}
 	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil

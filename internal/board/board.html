@@ -154,9 +154,9 @@
 {{define "run-id"}}<span data-latest-run="{{.}}"></span>{{end}}
 
 {{define "movers"}}
-<section class="movers panel" id="movers" aria-labelledby="movers-title">
+<section class="movers panel" id="movers" aria-labelledby="movers-title"{{if .Refresh}} hx-get="/movers" hx-trigger="every 15s" hx-swap="outerHTML"{{end}}>
   <h2 id="movers-title">오늘 움직임</h2>
-  <p class="muted">저장된 자료로만 표시합니다(페이지를 열 때 읽음) · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}</p>
+  <p class="muted">{{if .Refresh}}저장 분봉과 Fillwire 최근 체결을 15초마다 갱신합니다{{else}}저장된 자료로만 표시합니다(페이지를 열 때 읽음){{end}} · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}</p>
   {{range .Gap}}<p class="muted" role="status">자료 일부 없음 · {{.}}</p>{{end}}
   {{if .Rows}}
   <div class="movers-scroll">
@@ -170,7 +170,7 @@
       <tr data-symbol="{{.Symbol}}" data-state="{{.State}}">
         <th scope="row"><a href="{{symbolURL "kr" .Symbol .Name}}"><strong>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</strong><small>{{.Symbol}}</small></a></th>
         <td>{{.Venue}}<small>{{.Session}}</small></td>
-        <td>{{if .MinuteBar}}{{.MinuteBar}}{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}</td>
+        <td>{{if .MinuteBar}}{{.MinuteBar}}{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}{{with .LiveTrade}}<small>Fillwire 체결 {{.Price}}원 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time></small>{{end}}</td>
         <td>{{template "metric" .ChangePrevClose}}</td>
         <td>{{template "metric" .ChangeOpen}}</td>
         <td>{{template "metric" .Move5}}</td>

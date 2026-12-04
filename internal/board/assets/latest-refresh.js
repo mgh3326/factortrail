@@ -69,3 +69,31 @@
   };
   window.setTimeout(poll, 250);
 })();
+
+(() => {
+  const movers = document.querySelector('#movers[hx-get="/movers"]');
+  if (!movers) return;
+
+  let scrollLeft = 0;
+  document.body.addEventListener("htmx:beforeRequest", (event) => {
+    const section = event.detail.elt;
+    if (section.id === "movers" && (document.hidden || section.contains(document.activeElement))) {
+      event.preventDefault();
+    }
+  });
+  document.body.addEventListener("htmx:beforeSwap", (event) => {
+    const section = event.detail.target;
+    if (section.id !== "movers") return;
+    if (section.contains(document.activeElement)) {
+      event.detail.shouldSwap = false;
+      return;
+    }
+    scrollLeft = section.querySelector(".movers-scroll")?.scrollLeft ?? 0;
+  });
+  document.body.addEventListener("htmx:afterSwap", (event) => {
+    const section = event.target;
+    if (section.id !== "movers") return;
+    const scroller = section.querySelector(".movers-scroll");
+    if (scroller) scroller.scrollLeft = scrollLeft;
+  });
+})();

@@ -138,6 +138,7 @@ type moverRow struct {
 	SourceReceivedAt string
 	CurrentLag       string
 	MinuteBar        string
+	LiveTrade        *moverTrade
 	sortChange       *float64 // change vs previous close; nil when unavailable
 	sectorID         string
 }
@@ -149,6 +150,7 @@ type moverSection struct {
 	Reason  string
 	Gap     []string
 	Defined bool
+	Refresh bool
 }
 
 var coverageText = map[string]string{
@@ -512,7 +514,13 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 		return nil
 	}
 	now := nowFunc()
-	data, err := s.movers.ReadMovers(ctx, now)
+	read := s.movers.ReadMovers
+	if s.moverSnapshot != nil {
+		read = func(ctx context.Context, now time.Time) (MoverData, error) {
+			return s.moverSnapshot.read(ctx, s.movers, now)
+		}
+	}
+	data, err := read(ctx, now)
 	if err != nil {
 		return &moverSection{Defined: true, Reason: "움직임 자료를 불러올 수 없습니다."}
 	}

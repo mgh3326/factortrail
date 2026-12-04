@@ -350,6 +350,15 @@ deadline extends past its `XREAD BLOCK` wait. Stream reads request at most
 1,000 entries per call. The kistape quote reader seeds each stream with
 XREVRANGE before it follows it with non-blocking XREAD.
 
+With the board stream prefix `kistape:`, one reader tails the Fillwire
+`kistape:kis-trade:kr` mirror. The latest KR board refreshes its movers
+section every 15 seconds and shows up to five fresh KRX live trades for the
+visible symbols already covered by the tape. Each trade shows its exchange
+time. The closed-minute chart, derived changes and stored scores keep their
+existing data sources. A stale, missing, non-KRX or mock print supplies no
+live price. The board neither subscribes to KIS nor requires a change to the
+Fillwire subscription budget.
+
 When the readers are configured, `/healthz` checks PostgreSQL with
 `SELECT 1` and Redis with a GET on the key prefix followed by `__health__`.
 The Redis key may be absent. The probe has a three-second total deadline and
