@@ -109,6 +109,12 @@ type MoverData struct {
 	UsualCutoff time.Time
 	Usual       map[string][]SessionValue
 	Sectors     map[string]SymbolSector
+	// Stale marks inputs that failed in this read but reuse the previous
+	// successful read's values (same trading date only). The time is the
+	// previous fetch that the kept values were read in: the 갱신 실패 basis.
+	// A failed input with no entry here never had a good read, so the board
+	// shows 미수집 for it.
+	Stale map[string]time.Time
 	// Gaps maps an input name to why it could not be read.
 	Gaps map[string]string
 }
@@ -169,6 +175,12 @@ type moverSection struct {
 	Gap     []string
 	Defined bool
 	Refresh bool
+	// StoredMinuteAt is the newest stored minute bar behind the rows, KST
+	// HH:MM:SS. Empty when no bar is stored.
+	StoredMinuteAt string
+	// FillwireTradeAt is the newest Fillwire trade overlaid on the rows, KST
+	// HH:MM:SS. Empty when no fresh trade is overlaid.
+	FillwireTradeAt string
 }
 
 var coverageText = map[string]string{
@@ -200,14 +212,144 @@ func krMinuteOfDay(t time.Time) time.Duration {
 
 const krxOpen = 9 * time.Hour
 
+// tossInvestorRankings and tossSectorRankings are the Gaps keys whose values
+// share the Listed list. Each keeps only its own source's entries.
+const tossInvestorRankings = "토스 투자자 순위"
+
+const tossSectorRankings = "토스 섹터 상승 순위"
+
+// mergeMoverGaps reuses the previous snapshot's inputs for the sources that
+// failed in next (same trading date only). Every reused input is marked in
+// next.Stale with the previous fetch as its 갱신 실패 basis; a failed input
+// the previous fetch did not read stays absent so the board shows 미수집.
+// It is pure: the same two snapshots give the same merged data.
+func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverData {
+	mark := func(stale map[string]time.Time, key string) map[string]time.Time {
+		if _, ok := prev.Gaps[key]; ok {
+			return stale
+		}
+		if stale == nil {
+			stale = map[string]time.Time{}
+		}
+		stale[key] = prevFetch
+		return stale
+	}
+	keepListings := func(key string) {
+		if _, ok := prev.Gaps[key]; ok {
+			return
+		}
+		seen := map[string]bool{}
+		for _, l := range next.Listed {
+			seen[l.Symbol] = true
+		}
+		for _, l := range prev.Listed {
+			if l.Source != key || seen[l.Symbol] {
+				continue
+			}
+			seen[l.Symbol] = true
+			next.Listed = append(next.Listed, l)
+		}
+		next.Stale = mark(next.Stale, key)
+	}
+	if _, failed := next.Gaps[tossInvestorRankings]; failed {
+		keepListings(tossInvestorRankings)
+	}
+	if _, failed := next.Gaps[tossSectorRankings]; failed {
+		keepListings(tossSectorRankings)
+	}
+	if _, failed := next.Gaps["분봉"]; failed {
+		if _, ok := prev.Gaps["분봉"]; !ok {
+			if next.Bars == nil {
+				next.Bars = map[string][]MoverBar{}
+			}
+			for symbol, bars := range prev.Bars {
+				if _, ok := next.Bars[symbol]; !ok {
+					next.Bars[symbol] = bars
+				}
+			}
+		}
+		next.Stale = mark(next.Stale, "분봉")
+	}
+	if _, failed := next.Gaps["분봉 존재 여부"]; failed {
+		if _, ok := prev.Gaps["분봉 존재 여부"]; !ok {
+			if next.Bars == nil {
+				next.Bars = map[string][]MoverBar{}
+			}
+			for symbol, bars := range prev.Bars {
+				if _, ok := next.Bars[symbol]; !ok {
+					next.Bars[symbol] = bars
+				}
+			}
+		}
+		next.Stale = mark(next.Stale, "분봉 존재 여부")
+	}
+	if _, failed := next.Gaps["전일 종가"]; failed {
+		if _, ok := prev.Gaps["전일 종가"]; !ok {
+			if next.PrevClose == nil {
+				next.PrevClose = map[string]PrevClose{}
+			}
+			for symbol, pc := range prev.PrevClose {
+				if _, ok := next.PrevClose[symbol]; !ok {
+					next.PrevClose[symbol] = pc
+				}
+			}
+		}
+		next.Stale = mark(next.Stale, "전일 종가")
+	}
+	if _, failed := next.Gaps["동시각 거래대금"]; failed {
+		if _, ok := prev.Gaps["동시각 거래대금"]; !ok {
+			next.Usual, next.UsualCutoff = prev.Usual, prev.UsualCutoff
+		}
+		next.Stale = mark(next.Stale, "동시각 거래대금")
+	}
+	if _, failed := next.Gaps["섹터"]; failed {
+		if _, ok := prev.Gaps["섹터"]; !ok {
+			if next.Names == nil {
+				next.Names = map[string]string{}
+			}
+			for symbol, name := range prev.Names {
+				if _, ok := next.Names[symbol]; !ok {
+					next.Names[symbol] = name
+				}
+			}
+			if next.Sectors == nil {
+				next.Sectors = map[string]SymbolSector{}
+			}
+			for symbol, sector := range prev.Sectors {
+				if _, ok := next.Sectors[symbol]; !ok {
+					next.Sectors[symbol] = sector
+				}
+			}
+		}
+		next.Stale = mark(next.Stale, "섹터")
+	}
+	return next
+}
+
 // buildMovers assembles the section from stored inputs. It is pure: the same
 // data and clock give the same rows.
 func buildMovers(d MoverData, now time.Time) moverSection {
 	section := moverSection{Date: d.Date, Defined: true, Hidden: d.HiddenCaptures}
 	for key, reason := range d.Gaps {
-		section.Gap = append(section.Gap, key+" · "+reason)
+		if basis, ok := d.Stale[key]; ok && !basis.IsZero() {
+			section.Gap = append(section.Gap, key+" 갱신 실패 (마지막 성공 "+hms(basis)+") · "+reason)
+			continue
+		}
+		section.Gap = append(section.Gap, key+" 미수집 · "+reason)
 	}
 	sort.Strings(section.Gap)
+	var latest time.Time
+	for _, bars := range d.Bars {
+		for _, b := range bars {
+			if b.At.IsZero() || !b.At.After(latest) {
+				continue
+			}
+			latest = b.At
+		}
+	}
+	if !latest.IsZero() {
+		section.StoredMinuteAt = hms(latest)
+	}
 
 	captured := map[string]bool{}
 	var rows []moverRow

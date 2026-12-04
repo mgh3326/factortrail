@@ -292,6 +292,113 @@ func TestMoverBarMissingForMinuteWindowIsAReasonNotZero(t *testing.T) {
 		t.Errorf("15m = %+v", row.Move15)
 	}
 }
+func TestMergeMoverGapsKeepsFailedInputs(t *testing.T) {
+	fetch := kstAt(9, 30, 15)
+	bars := minuteBars(0, 29, 500000, 700, 20*time.Second, nil)
+	prev := MoverData{
+		Date:   "2026-12-03",
+		Listed: []ListedSymbol{{Symbol: "012330", Source: tossInvestorRankings}, {Symbol: "005930", Source: tossSectorRankings}},
+		Bars:   map[string][]MoverBar{"267260": bars},
+		PrevClose: map[string]PrevClose{
+			"267260": {Close: 493000, Date: "2026-12-02", Source: "krx_official_daily"},
+		},
+		UsualCutoff: kstAt(9, 30, 0),
+		Usual:       map[string][]SessionValue{"267260": {{Date: "2026-12-02", Value: 1.5e10}}},
+		Names:       map[string]string{"012330": "현대모비스"},
+		Sectors:     map[string]SymbolSector{"012330": {ID: "S1", Name: "전력기기"}},
+	}
+	next := MoverData{
+		Date:   "2026-12-03",
+		Listed: []ListedSymbol{{Symbol: "005930", Source: tossSectorRankings}},
+		Bars:   map[string][]MoverBar{},
+		Gaps: map[string]string{
+			tossInvestorRankings: "읽을 수 없음",
+			"분봉":                 "읽을 수 없음",
+			"전일 종가":              "읽을 수 없음",
+			"동시각 거래대금":           "읽을 수 없음",
+			"섹터":                 "섹터 자료를 읽을 수 없음",
+		},
+		UsualCutoff: kstAt(9, 31, 0),
+	}
+	got := mergeMoverGaps(prev, fetch, next)
+	if len(got.Listed) != 2 {
+		t.Fatalf("kept listings = %+v, want the fresh sector entry and the kept investor entry", got.Listed)
+	}
+	seen := map[string]bool{}
+	for _, l := range got.Listed {
+		if seen[l.Symbol] {
+			t.Fatalf("duplicated listing %q", l.Symbol)
+		}
+		seen[l.Symbol] = true
+	}
+	for _, key := range []string{tossInvestorRankings, "분봉", "전일 종가", "동시각 거래대금", "섹터"} {
+		if got.Stale[key] != fetch {
+			t.Errorf("stale %q = %v, want the previous fetch %v", key, got.Stale[key], fetch)
+		}
+	}
+	if _, ok := got.Stale[tossSectorRankings]; ok {
+		t.Error("a succeeded input must not be marked stale")
+	}
+	if len(got.Bars["267260"]) != len(bars) {
+		t.Errorf("kept bars = %d, want %d", len(got.Bars["267260"]), len(bars))
+	}
+	if got.PrevClose["267260"].Close != 493000 {
+		t.Errorf("kept prev close = %+v", got.PrevClose["267260"])
+	}
+	if got.UsualCutoff != kstAt(9, 30, 0) || len(got.Usual["267260"]) != 1 {
+		t.Errorf("kept usual = %+v at %v", got.Usual, got.UsualCutoff)
+	}
+	if got.Names["012330"] != "현대모비스" || got.Sectors["012330"].Name != "전력기기" {
+		t.Errorf("kept names/sectors = %+v / %+v", got.Names, got.Sectors)
+	}
+	section := buildMovers(got, kstAt(9, 31, 30))
+	wantGap := tossInvestorRankings + " 갱신 실패 (마지막 성공 09:30:15) · 읽을 수 없음"
+	found := false
+	for _, gap := range section.Gap {
+		if gap == wantGap {
+			found = true
+		}
+		if strings.Contains(gap, "미수집") {
+			t.Errorf("kept input rendered as missing: %q", gap)
+		}
+	}
+	if !found {
+		t.Errorf("gaps = %q, want %q", section.Gap, wantGap)
+	}
+	if section.StoredMinuteAt != "09:29:00" {
+		t.Errorf("stored minute time = %q, want 09:29:00", section.StoredMinuteAt)
+	}
+}
+
+func TestMergeMoverGapsWithoutPreviousSuccessShowsMissing(t *testing.T) {
+	fetch := kstAt(9, 30, 15)
+	prev := MoverData{
+		Date: "2026-12-03",
+		Gaps: map[string]string{tossInvestorRankings: "읽을 수 없음"},
+	}
+	next := MoverData{
+		Date: "2026-12-03",
+		Gaps: map[string]string{tossInvestorRankings: "읽을 수 없음"},
+	}
+	got := mergeMoverGaps(prev, fetch, next)
+	if len(got.Listed) != 0 || len(got.Stale) != 0 {
+		t.Fatalf("without a previous success nothing is kept: %+v", got)
+	}
+	section := buildMovers(got, kstAt(9, 30, 30))
+	wantGap := tossInvestorRankings + " 미수집 · 읽을 수 없음"
+	found := false
+	for _, gap := range section.Gap {
+		if gap == wantGap {
+			found = true
+		}
+		if strings.Contains(gap, "갱신 실패") {
+			t.Errorf("never-read input rendered as a refresh failure: %q", gap)
+		}
+	}
+	if !found {
+		t.Errorf("gaps = %q, want %q", section.Gap, wantGap)
+	}
+}
 
 type moverFake struct {
 	data    MoverData
