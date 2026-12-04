@@ -37,7 +37,7 @@ func TestStrategiesListSendsReadTokenAndDecodes(t *testing.T) {
 		}
 		io.WriteString(w, `{"market":null,"strategies":[{"strategy_id":"trend_tsmom_v1","code_sha":"`+testSHA+`","markets":["binance"],"stage":"live_candidate","version":7,
 		"price_inputs":["close"],"non_price_inputs":[],"budget":{"market_budget_krw":"3000000","default_symbol_budget_krw":"1500000"},
-		"history":[{"version":7,"code_sha":"`+testSHA+`","markets":["binance"],"stage":"live_candidate","recorded_at":"2026-12-03T01:00:00Z","evidence_refs":["evidence/2026-12-03/tv-backtest-trend-tsmom-v1"],"metrics":{"profit_factor_after_cost":1.4,"trades":232,"net_after_cost":"88.8"},"live_decision_ref":null},
+		"history":[{"version":7,"code_sha":"`+testSHA+`","markets":["binance"],"stage":"live_candidate","recorded_at":"2026-12-03T01:00:00Z","evidence_refs":["evidence/2026-12-03/tv-backtest-trend-tsmom-v1"],"metrics":{"profit_factor_after_cost":1.4,"trades":232,"net_after_costs":"88.8"},"live_decision_ref":null},
 		{"version":6,"stage":"mock_running","recorded_at":"2026-12-02T01:00:00Z","evidence_refs":["a"],"metrics":{}}]}]}`)
 	})
 	client, err := NewStrategies(srv.URL, "read-token", "")
@@ -225,6 +225,46 @@ func TestStrategiesPauseRoundTrip(t *testing.T) {
 	}
 }
 
+// TestStrategiesUSMarketRoundTrip: AT's registry enum includes "us" (the
+// level-plan strategy promoted through this board path), so approve and pause
+// must send it.
+func TestStrategiesUSMarketRoundTrip(t *testing.T) {
+	var bodies []map[string]any
+	var paths []string
+	srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		bodies, paths = append(bodies, body), append(paths, r.URL.Path)
+		io.WriteString(w, `{"strategy_id":"level_plan.level-plan-v2-rule-1","action":"x","approval_id":"id","version":4,"stage":"live","replayed":false}`)
+	})
+	client, _ := NewStrategies(srv.URL, "read-token", "approval-token")
+	action := StrategyAction{StrategyID: "level_plan.level-plan-v2-rule-1", CodeSHA: testSHA, Market: "us", RequestID: testRequestID, OperatorEmail: "op@example.com"}
+	if _, err := client.Approve(context.Background(), action); err != nil {
+		t.Fatalf("approve us: %v", err)
+	}
+	if _, err := client.Pause(context.Background(), action); err != nil {
+		t.Fatalf("pause us: %v", err)
+	}
+	for i, action := range []string{"approve", "pause"} {
+		if bodies[i]["market"] != "us" || len(bodies[i]) != 3 || !strings.HasSuffix(paths[i], "/"+action) {
+			t.Fatalf("%s sent %q %v", action, paths[i], bodies[i])
+		}
+	}
+}
+
+// TestStrategyActionReportsReplay: a replayed request answers with the stage its
+// first approval recorded; the flag lets the page say so.
+func TestStrategyActionReportsReplay(t *testing.T) {
+	srv, _ := newStrategiesFake(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"strategy_id":"trend_tsmom_v1","action":"pause","approval_id":"id-1","version":5,"stage":"paused","replayed":true}`)
+	})
+	client, _ := NewStrategies(srv.URL, "read-token", "approval-token")
+	result, err := client.Pause(context.Background(), StrategyAction{StrategyID: "trend_tsmom_v1", CodeSHA: testSHA, Market: "binance", RequestID: testRequestID, OperatorEmail: "op@example.com"})
+	if err != nil || !result.Replayed || result.Stage != "paused" {
+		t.Fatalf("Pause = %+v, %v; want a replayed result", result, err)
+	}
+}
+
 // TestStrategyRefusalsAreShownByTheirCode runs every code AT answers with
 // through the client: each one reaches the page under its own code, with a
 // Korean reason in StrategyRefusalCodes.
@@ -304,7 +344,7 @@ func TestStrategiesActionNeverCallsWithoutTokenOrValidInput(t *testing.T) {
 		"bad sha":        func(a *StrategyAction) { a.CodeSHA = "abc" },
 		"bad request":    func(a *StrategyAction) { a.RequestID = "short" },
 		"no market":      func(a *StrategyAction) { a.Market = "" },
-		"unknown market": func(a *StrategyAction) { a.Market = "us" },
+		"unknown market": func(a *StrategyAction) { a.Market = "mars" },
 	} {
 		a := valid
 		mutate(&a)

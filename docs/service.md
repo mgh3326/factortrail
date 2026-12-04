@@ -297,7 +297,10 @@ one. A button opens a confirm page that re-reads the strategy and shows its id,
 code SHA, markets and budget. The operator picks the market to decide from the
 strategy's markets (one radio each; the choice is required). AT accepts an
 approve only for a strategy with exactly that one market, so a multi-market
-candidate is refused with `market_mismatch`. Only the confirm form POSTs. The POST sends the
+candidate is refused with `market_mismatch`. A pause stops the whole strategy
+whenever the chosen market is among its markets, so the pause confirm page says
+every market of the strategy stops; resuming needs a new `live_candidate` and a
+new approval. Only the confirm form POSTs. The POST sends the
 verified Cloudflare Access email of that request (never a form field, query or
 header from the client) and a request id minted when the confirm page is shown,
 so a resubmitted form repeats the same id. The POST route needs a same-origin
@@ -306,6 +309,9 @@ so a resubmitted form repeats the same id. The POST route needs a same-origin
 AT answers a decision it refuses with `{"detail": "<code>"}`: 404
 `strategy_not_found`; 409 `not_live_candidate`, `not_live`, `code_sha_mismatch`,
 `market_mismatch`, `request_id_conflict`; 503 `approval_role_not_provisioned`.
+A success answers `replayed`: a request id seen before answers with the stage its
+first decision recorded, and the page says nothing changed rather than naming the
+current stage.
 The page shows the code when it is in the closed set `StrategyRefusalCodes`, with
 its Korean reason. Gate refusals (401, 403) carry prose, not a code, and any
 other body or code is shown as `upstream_unavailable`; neither is echoed.

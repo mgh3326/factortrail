@@ -20,8 +20,8 @@ const strategySHA = "0123456789abcdef0123456789abcdef01234567"
 const strategyBudgetJSON = `"budget":{"market_budget_krw":"3000000","default_symbol_budget_krw":"1500000"}`
 
 const strategyList = `{"market":null,"strategies":[
- {"strategy_id":"live_one","code_sha":"` + strategySHA + `","markets":["binance"],"stage":"live","version":9,` + strategyBudgetJSON + `,"history":[{"version":9,"code_sha":"` + strategySHA + `","markets":["binance"],"stage":"live","recorded_at":"2026-12-03T05:00:00Z","evidence_refs":["decision/x"],"metrics":{"profit_factor_after_cost":"1.76","trades":215,"net_after_cost":"184.1"}}]},
- {"strategy_id":"cand_one","code_sha":"` + strategySHA + `","markets":["binance","upbit"],"stage":"live_candidate","version":4,` + strategyBudgetJSON + `,"history":[{"version":4,"code_sha":"` + strategySHA + `","markets":["binance","upbit"],"stage":"live_candidate","recorded_at":"2026-12-03T04:00:00Z","evidence_refs":["evidence/b"],"metrics":{"profit_factor_after_cost":"1.40","trades":232,"net_after_cost":"88.8"}}]},
+ {"strategy_id":"live_one","code_sha":"` + strategySHA + `","markets":["binance"],"stage":"live","version":9,` + strategyBudgetJSON + `,"history":[{"version":9,"code_sha":"` + strategySHA + `","markets":["binance"],"stage":"live","recorded_at":"2026-12-03T05:00:00Z","evidence_refs":["decision/x"],"metrics":{"profit_factor_after_cost":"1.76","trades":215,"net_after_costs":"184.1"}}]},
+ {"strategy_id":"cand_one","code_sha":"` + strategySHA + `","markets":["binance","upbit"],"stage":"live_candidate","version":4,` + strategyBudgetJSON + `,"history":[{"version":4,"code_sha":"` + strategySHA + `","markets":["binance","upbit"],"stage":"live_candidate","recorded_at":"2026-12-03T04:00:00Z","evidence_refs":["evidence/b"],"metrics":{"profit_factor_after_cost":"1.40","trades":232,"net_after_costs":"88.8"}}]},
  {"strategy_id":"mock_one","code_sha":"` + strategySHA + `","markets":["kr"],"stage":"mock_running","version":2,` + strategyBudgetJSON + `,"history":[{"version":2,"code_sha":"` + strategySHA + `","markets":["kr"],"stage":"mock_running","recorded_at":"2026-12-02T04:00:00Z","evidence_refs":["evidence/c"],"metrics":{}}]},
  {"strategy_id":"bt_one","code_sha":"` + strategySHA + `","markets":["kr"],"stage":"backtest_passed","version":1,` + strategyBudgetJSON + `,"history":[{"version":1,"code_sha":"` + strategySHA + `","markets":["kr"],"stage":"backtest_passed","recorded_at":"2026-12-01T04:00:00Z","evidence_refs":["evidence/d"],"metrics":{}}]}
 ]}`
@@ -32,6 +32,7 @@ type fakeAT struct {
 	gets             int
 	refuse           string
 	refuseSt         int
+	replayed         bool
 	activityStatuses map[string]int
 	emptyActivity    bool
 }
@@ -84,6 +85,10 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.Split(r.URL.Path, "/")[5]
+	if f.replayed {
+		io.WriteString(w, `{"strategy_id":"`+id+`","stage":"paused","version":5,"replayed":true}`)
+		return
+	}
 	io.WriteString(w, `{"strategy_id":"`+id+`","stage":"live","version":10}`)
 }
 
@@ -326,6 +331,35 @@ func TestStrategyPostNeedsIdentitySameOriginAndWellFormedFields(t *testing.T) {
 	}
 	if len(fake.posts) != 0 {
 		t.Fatalf("AT got %d writes", len(fake.posts))
+	}
+}
+
+func TestStrategyPostAcceptsEveryRegistryMarket(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "approval-token")
+	form := confirmForm("cand_one")
+	form.Set("market", "us")
+	if rec := post(h, "/strategies/approve", form); rec.Code != http.StatusOK {
+		t.Fatalf("approve us: status %d body %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.posts) != 1 || !strings.Contains(fake.posts[0].Body, `"market":"us"`) {
+		t.Fatalf("AT saw %+v", fake.posts)
+	}
+}
+
+func TestStrategyConfirmPauseSaysTheWholeStrategyStops(t *testing.T) {
+	h, _ := newStrategiesBoard(t, "approval-token")
+	body := get(h, "/strategies/confirm?strategy=live_one&action=pause").Body.String()
+	if !strings.Contains(body, "전략 전체가 멈춥니다") || !strings.Contains(body, "새 live_candidate와 새 승인") {
+		t.Fatalf("pause confirm does not state the scope: %s", body)
+	}
+}
+
+func TestStrategyReplayedResultDoesNotClaimTheCurrentStage(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "approval-token")
+	fake.replayed = true
+	body := post(h, "/strategies/pause", confirmForm("live_one")).Body.String()
+	if !strings.Contains(body, "이미 처리된 요청입니다") || strings.Contains(body, "현재 단계 paused") || strings.Contains(body, "중지했습니다") {
+		t.Fatalf("replayed result claims a current stage: %s", body)
 	}
 }
 

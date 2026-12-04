@@ -39,10 +39,11 @@ func ValidStrategyID(id string) bool { return strategyIDPattern.MatchString(id) 
 // ValidRequestID reports whether id has the shape NewRequestID produces.
 func ValidRequestID(id string) bool { return requestIDPattern.MatchString(id) }
 
-// ValidRegistryMarket reports whether m is in the registry's Market enum.
+// ValidRegistryMarket reports whether m is in the registry's Market enum (AT
+// app/services/strategy_registry.py: kr, us, upbit, binance, us_day).
 func ValidRegistryMarket(m string) bool {
 	switch m {
-	case "kr", "upbit", "binance", "us_day":
+	case "kr", "us", "upbit", "binance", "us_day":
 		return true
 	}
 	return false
@@ -62,7 +63,7 @@ func NewRequestID() (string, error) {
 type StrategyMetrics struct {
 	ProfitFactor *json.Number `json:"profit_factor_after_cost"`
 	Trades       *int64       `json:"trades"`
-	NetAfterCost *json.Number `json:"net_after_cost"`
+	NetAfterCost *json.Number `json:"net_after_costs"`
 }
 
 // StrategyStageEvent is one append-only registry stage event. Every event of
@@ -86,7 +87,7 @@ func (e StrategyStageEvent) Metrics() StrategyMetrics {
 	return StrategyMetrics{
 		ProfitFactor: metricNumber(fields["profit_factor_after_cost"]),
 		Trades:       metricInteger(fields["trades"]),
-		NetAfterCost: metricNumber(fields["net_after_cost"]),
+		NetAfterCost: metricNumber(fields["net_after_costs"]),
 	}
 }
 
@@ -196,11 +197,13 @@ type StrategyAction struct {
 }
 
 // StrategyActionResult is AT's acknowledgement of an applied action. A
-// replayed request answers with the stored approval and its stage.
+// replayed request answers with the stage its first approval recorded, not the
+// strategy's current stage, and changes nothing.
 type StrategyActionResult struct {
 	StrategyID string `json:"strategy_id"`
 	Stage      string `json:"stage"`
 	Version    int64  `json:"version"`
+	Replayed   bool   `json:"replayed"`
 }
 
 // atRefusalCodes are the codes AT answers a refused decision with, in the
