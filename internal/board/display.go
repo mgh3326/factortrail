@@ -728,7 +728,7 @@ func observationText(name string, observation *autotrader.ScoringObservation, ma
 		}
 	case "volatility":
 		if n, ok := observationFloat(value); ok {
-			return fmt.Sprintf("%.2f%%", n*100)
+			return fmt.Sprintf("%+.2f%%", n*100)
 		}
 	case "turnover":
 		return tradedValue(value, market)

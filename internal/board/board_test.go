@@ -994,7 +994,7 @@ func TestObservationFormattingKeepsRawInTitle(t *testing.T) {
 		{"momentum", "momentum", "0.01234", "us", "+1.23%", "0.01234"},
 		{"distance", "distance_to_support", "-0.005", "kr", "-0.50%", "-0.005"},
 		{"consensus", "consensus_revision", "0", "kr", "+0.00%", "0"},
-		{"volatility", "volatility", "0.008765", "us", "0.88%", "0.008765"},
+		{"volatility", "volatility", "0.008765", "us", "+0.88%", "0.008765"},
 		{"turnover kr large", "turnover", "123456789", "kr", "1.23억", "123456789"},
 		{"turnover kr small", "turnover", "54321", "upbit", "5.43만", "54321"},
 		{"turnover us large", "turnover", "2500000", "us", "2.50M", "2500000"},
