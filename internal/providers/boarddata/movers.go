@@ -66,12 +66,12 @@ const (
 		WHERE session_date_kst = $1::date AND symbol = ANY($2::text[])`
 	prevCloseOfficialQuery = `SELECT DISTINCT ON (symbol) symbol, close_price::double precision, session_date::text
 		FROM public.krx_official_daily
-		WHERE symbol = ANY($1::text[]) AND session_date < $2::date AND close_price IS NOT NULL
+		WHERE symbol = ANY($1::text[]) AND session_date = $2::date AND close_price IS NOT NULL
 		ORDER BY symbol, session_date DESC`
 	prevCloseCandlesQuery = `SELECT DISTINCT ON (symbol) symbol, close::double precision,
 			((time AT TIME ZONE 'Asia/Seoul')::date)::text
 		FROM public.kr_candles_1d
-		WHERE venue = 'KRX' AND symbol = ANY($1::text[]) AND (time AT TIME ZONE 'Asia/Seoul')::date < $2::date
+		WHERE venue = 'KRX' AND symbol = ANY($1::text[]) AND (time AT TIME ZONE 'Asia/Seoul')::date = $2::date AND close IS NOT NULL
 		ORDER BY symbol, time DESC`
 	usualQuery = `SELECT symbol, session_date_kst::text, SUM(value)::double precision
 		FROM research.kr_candles_1m
@@ -335,15 +335,21 @@ func (p *Postgres) moverBars(ctx context.Context, date string, symbols []string)
 	return out, rows.Err()
 }
 
-// prevClose prefers the official KRX daily close and falls back to the stored
-// KRX daily candle for symbols the official table does not hold.
+// prevClose reads the previous XKRX session's close only: the official KRX
+// daily close for that session when present, else the settled KRX daily
+// candle of the same session. When both are absent the symbol stays out so
+// the board shows 기준 미확인; an older session's close is never used.
 func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string) (map[string]board.PrevClose, error) {
 	out := map[string]board.PrevClose{}
 	if len(symbols) == 0 {
 		return out, nil
 	}
+	prev := prevKRSession(date)
+	if prev == "" {
+		return out, nil
+	}
 	read := func(query, source string) error {
-		rows, err := p.pool.Query(ctx, query, symbols, date)
+		rows, err := p.pool.Query(ctx, query, symbols, prev)
 		if err != nil {
 			return err
 		}
@@ -366,6 +372,23 @@ func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string)
 		return out, errors.Join(errOfficial, errCandles)
 	}
 	return out, nil
+}
+
+// prevKRSession returns the previous XKRX session (KST calendar day) before
+// the movers trading date. Weekends are skipped; weekday holidays have no
+// calendar feed, so a holiday simply yields no rows and the board shows
+// 기준 미확인 instead of an older session's close.
+func prevKRSession(date string) string {
+	d, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return ""
+	}
+	for {
+		d = d.AddDate(0, 0, -1)
+		if wd := d.Weekday(); wd != time.Saturday && wd != time.Sunday {
+			return d.Format("2006-01-02")
+		}
+	}
 }
 
 func (p *Postgres) usual(ctx context.Context, date string, cutoff time.Time, symbols []string) (map[string][]board.SessionValue, error) {

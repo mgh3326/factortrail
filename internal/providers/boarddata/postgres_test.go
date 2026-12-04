@@ -110,4 +110,27 @@ func TestMoverQueriesAreSchemaQualifiedReadOnlySelects(t *testing.T) {
 	if !strings.Contains(moverBarsQuery, "session_date_kst = $1::date") || !strings.Contains(usualQuery, "venue = 'KRX'") {
 		t.Error("bar queries must filter by the KST session date and keep KRX apart")
 	}
+	if !strings.Contains(prevCloseOfficialQuery, "session_date = $2::date") ||
+		strings.Contains(prevCloseOfficialQuery, "session_date <") ||
+		!strings.Contains(prevCloseCandlesQuery, "::date = $2::date") ||
+		strings.Contains(prevCloseCandlesQuery, "::date < $2") {
+		t.Error("prev-close queries must read exactly the previous session, never an older close")
+	}
+	if !strings.Contains(prevCloseCandlesQuery, "close IS NOT NULL") {
+		t.Error("prev-close candle query must skip null closes")
+	}
+}
+
+func TestPrevKRSessionSkipsWeekendsOnly(t *testing.T) {
+	for date, want := range map[string]string{
+		"2026-12-04": "2026-12-03",
+		"2026-12-07": "2026-12-04",
+		"2026-12-08": "2026-12-07",
+		"2026-12-06": "2026-12-04",
+		"not-a-date": "",
+	} {
+		if got := prevKRSession(date); got != want {
+			t.Errorf("prevKRSession(%q) = %q, want %q", date, got, want)
+		}
+	}
 }

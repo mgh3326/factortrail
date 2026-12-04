@@ -68,6 +68,19 @@ type PrevClose struct {
 	Source string
 }
 
+// prevCloseSourceLabel names the stored source of a previous-session close
+// in operator-facing Korean.
+func prevCloseSourceLabel(source string) string {
+	switch source {
+	case "krx_official_daily":
+		return "KRX 공식"
+	case "kr_candles_1d":
+		return "저장 일봉"
+	default:
+		return source
+	}
+}
+
 // SessionValue is one prior session's cumulative traded value up to the same
 // time of day as today's cutoff.
 type SessionValue struct {
@@ -335,10 +348,16 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 
 	if pc, ok := d.PrevClose[symbol]; ok && pc.Close > 0 {
 		v := last.Close/pc.Close - 1
-		row.ChangePrevClose = metric{Text: pct(v), Reason: "기준 " + pc.Date + " KRX 정규장 종가 " + fmt.Sprintf("%.0f", pc.Close)}
+		reason := "기준 " + pc.Date + " KRX 정규장 종가 " + fmt.Sprintf("%.0f", pc.Close)
+		if label := prevCloseSourceLabel(pc.Source); label != "" {
+			reason += " (" + label + ")"
+		}
+		row.ChangePrevClose = metric{Text: pct(v), Reason: reason}
 		row.sortChange = &v
+	} else if _, failed := d.Gaps["전일 종가"]; failed {
+		row.ChangePrevClose = metric{Reason: "조회 실패"}
 	} else {
-		row.ChangePrevClose = metric{Reason: "전 거래일 KRX 종가 없음"}
+		row.ChangePrevClose = metric{Reason: "기준 미확인"}
 	}
 
 	openBar := same[0]

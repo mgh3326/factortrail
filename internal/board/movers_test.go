@@ -174,8 +174,9 @@ func TestMoverTwoReferenceChangesAreSeparateFields(t *testing.T) {
 	data, now := moversFixture()
 	hd := rowOf(t, buildMovers(data, now), "267260")
 	// last close = 500000+700*29+700 = 521000; prev close 493000; open 500000.
-	if hd.ChangePrevClose.Text != "+5.68%" || !strings.Contains(hd.ChangePrevClose.Reason, "2026-12-02 KRX 정규장 종가 493000") {
-		t.Errorf("vs prev close = %+v", hd.ChangePrevClose)
+	wantPrevClose := "기준 2026-12-02 KRX 정규장 종가 493000 (KRX 공식)"
+	if hd.ChangePrevClose.Text != "+5.68%" || hd.ChangePrevClose.Reason != wantPrevClose {
+		t.Errorf("vs prev close = %+v, want reason %q", hd.ChangePrevClose, wantPrevClose)
 	}
 	if hd.ChangeOpen.Text != "+4.20%" || !strings.Contains(hd.ChangeOpen.Reason, "시가 500000") {
 		t.Errorf("vs open = %+v", hd.ChangeOpen)
@@ -188,6 +189,23 @@ func TestMoverTwoReferenceChangesAreSeparateFields(t *testing.T) {
 	}
 	if hd.Move5.Text != "+0.68%" || hd.Move15.Text != "+2.06%" {
 		t.Errorf("5/15 minute = %s / %s", hd.Move5.Text, hd.Move15.Text)
+	}
+}
+
+func TestMoverPrevCloseLabelsSourceAndNeverFallsBack(t *testing.T) {
+	data, now := moversFixture()
+	data.PrevClose["267260"] = PrevClose{Close: 493000, Date: "2026-12-02", Source: "kr_candles_1d"}
+	delete(data.PrevClose, "034020")
+	section := buildMovers(data, now)
+	if got := rowOf(t, section, "267260").ChangePrevClose.Reason; got != "기준 2026-12-02 KRX 정규장 종가 493000 (저장 일봉)" {
+		t.Errorf("stored daily reason = %q", got)
+	}
+	if row := rowOf(t, section, "034020"); row.ChangePrevClose.Text != "" || row.ChangePrevClose.Reason != "기준 미확인" {
+		t.Errorf("missing prev close = %+v, want 기준 미확인", row.ChangePrevClose)
+	}
+	data.Gaps = map[string]string{"전일 종가": "읽을 수 없음"}
+	if row := rowOf(t, buildMovers(data, now), "034020"); row.ChangePrevClose.Reason != "조회 실패" {
+		t.Errorf("failed prev close read = %q, want 조회 실패", row.ChangePrevClose.Reason)
 	}
 }
 
