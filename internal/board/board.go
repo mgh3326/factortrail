@@ -346,18 +346,18 @@ type symbolSearchPage struct {
 type boardPage struct {
 	selection
 	Markets, Boards, Screens []link
-	Summary                   []boardSummary
-	Runs                      []autotrader.ScoringRunSummary
-	Run                       *autotrader.ScoringRun
-	Ranked, Excluded          []candidate
-	PlanCount                 int
-	State, Reason             string
-	More                      bool
-	HasRows                   bool
-	FetchedAt                 time.Time
-	Loading                   bool
-	RefreshError              bool
-	LatestListReady           bool
+	Summary                  []boardSummary
+	Runs                     []autotrader.ScoringRunSummary
+	Run                      *autotrader.ScoringRun
+	Ranked, Excluded         []candidate
+	PlanCount                int
+	State, Reason            string
+	More                     bool
+	HasRows                  bool
+	FetchedAt                time.Time
+	Loading                  bool
+	RefreshError             bool
+	LatestListReady          bool
 }
 
 // moversPage is the standalone 오늘 움직임 screen. It carries only the
