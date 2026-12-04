@@ -141,7 +141,7 @@
     <span class="candidate-readiness"{{with readinessTitle .ScoringRow}} title="{{.}}"{{end}}>사용 요인 {{coverage .ScoringRow}} · 준비율 {{readiness .ScoringRow}}</span>
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
-    {{if and (eq $.Board "buy") (eq .RowKind "add_on") .AddOnEvidence}}<small class="candidate-evidence">추가 매수 근거 · {{range addOnEvidence .AddOnEvidence}}{{.Label}}: {{.Value}} · {{end}}</small>{{end}}
+    {{if and (eq $.Board "buy") (eq .RowKind "add_on") .AddOnEvidence}}<small class="candidate-evidence">추가 매수 근거 · {{range addOnEvidence .AddOnEvidence .Market}}{{.Label}}: {{.Value}} · {{end}}</small>{{end}}
     {{if and (eq $.Board "buy") .PlanPresent (not .PlanOnRow)}}
     <small class="candidate-plan">계획은 {{rowKindLabel .PlanRowKind}} 행 기준</small>
     {{else}}

@@ -242,8 +242,8 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 
 	board := request(t, h, "GET", "/?market=kr", false, 200)
 	requireText(t, board,
-		"삼성전자", "신규 진입", "추가 매수", "보유 수량: 10", "평균 단가: 70000",
-		"미실현 수익률: 0.12", "사유 코드: below_threshold, stale_position", "future metric: kept",
+		"삼성전자", "신규 진입", "추가 매수", "보유 수량: 10", "평균 단가: 70,000",
+		"미실현 수익률: &#43;0.12%", "사유 코드: below_threshold, stale_position", "future metric: kept",
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=new_entry&amp;run=`+runID+`&amp;symbol=005930"`,
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=add_on&amp;run=`+runID+`&amp;symbol=005930"`,
 		"계획 있는 종목 1개", "계획은 신규 진입 행 기준", "매수 지정가·상한: 71,000 – 72,000")
