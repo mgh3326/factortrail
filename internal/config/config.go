@@ -33,6 +33,9 @@ const (
 	EnvStrategyBaseURL         = "FACTORTRAIL_STRATEGY_BASE_URL"
 	EnvStrategyReadToken       = "FACTORTRAIL_STRATEGY_READ_TOKEN"
 	EnvStrategyApproval        = "FACTORTRAIL_STRATEGY_APPROVAL_TOKEN"
+	EnvOrderApprovalBaseURL    = "FACTORTRAIL_ORDER_APPROVAL_BASE_URL"
+	EnvOrderApprovalToken      = "FACTORTRAIL_ORDER_APPROVAL_TOKEN"
+	EnvLevelPlansToken         = "FACTORTRAIL_LEVEL_PLANS_TOKEN"
 	BoardProfile               = "board"
 	EnvRetroBaseURL            = "FACTORTRAIL_RETRO_BASE_URL"
 	EnvRetroTokenFile          = "FACTORTRAIL_RETRO_TOKEN_FILE"
@@ -74,6 +77,9 @@ unless --dev is given; a partial set is always refused.
   ` + EnvStrategyBaseURL + `     auto_trader strategy API origin (board only; enables /strategies)
   ` + EnvStrategyReadToken + `   strategy list read token (required with the base URL)
   ` + EnvStrategyApproval + `   strategy approve/pause token (optional; buttons stay hidden when unset)
+  ` + EnvOrderApprovalBaseURL + `  auto_trader order approval API origin (board only; enables /order-approvals)
+  ` + EnvOrderApprovalToken + `     주문 승인·승인 요청 토큰 (required with the base URL)
+  ` + EnvLevelPlansToken + `        레벨 플랜 읽기 토큰 (optional; without it 후보 상세 shows 플랜 읽기 꺼져 있음)
 
 Optional direct board readers require all four settings:
   ` + EnvBoardPostgresDSN + `
@@ -166,6 +172,18 @@ type Strategies struct {
 // Enabled reports whether the strategies page is configured.
 func (s Strategies) Enabled() bool { return s.BaseURL != "" && s.ReadToken != "" }
 
+// OrderBoard holds the optional order approval settings. The approval inbox and
+// order request pages are on only with the base URL and approval token; the
+// candidate detail reads level plans only with the level plan token as well.
+type OrderBoard struct {
+	BaseURL         string
+	ApprovalToken   string
+	LevelPlansToken string
+}
+
+// Enabled reports whether the order approval pages are configured.
+func (o OrderBoard) Enabled() bool { return o.BaseURL != "" && o.ApprovalToken != "" }
+
 // Config is the validated serve configuration.
 type Config struct {
 	// Profile is the requested tool profile name, trimmed. The profile table
@@ -188,6 +206,7 @@ type Config struct {
 	Sentry                  Sentry
 	BoardData               BoardData
 	Strategies              Strategies
+	OrderBoard              OrderBoard
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -269,6 +288,15 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		if cfg.Strategies != (Strategies{}) && !cfg.Strategies.Enabled() {
 			return Config{}, fmt.Errorf("incomplete strategy configuration: %s and %s are required with %s or none of the three",
 				EnvStrategyBaseURL, EnvStrategyReadToken, EnvStrategyApproval)
+		}
+		cfg.OrderBoard = OrderBoard{
+			BaseURL:         strings.TrimSpace(getenv(EnvOrderApprovalBaseURL)),
+			ApprovalToken:   strings.TrimSpace(getenv(EnvOrderApprovalToken)),
+			LevelPlansToken: strings.TrimSpace(getenv(EnvLevelPlansToken)),
+		}
+		if cfg.OrderBoard != (OrderBoard{}) && !cfg.OrderBoard.Enabled() {
+			return Config{}, fmt.Errorf("incomplete order approval configuration: %s and %s are required together, and %s only with both",
+				EnvOrderApprovalBaseURL, EnvOrderApprovalToken, EnvLevelPlansToken)
 		}
 		cfg.BoardData = BoardData{
 			PostgresDSN:  getenv(EnvBoardPostgresDSN),

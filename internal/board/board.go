@@ -65,7 +65,9 @@ type server struct {
 	// swingSource is nil unless WithSwing enabled the kr swing marker.
 	swingSource SwingSource
 	// strategies is nil unless WithStrategies enabled the page.
-	strategies       StrategySource
+	strategies StrategySource
+	// orders is nil unless WithOrderBoard enabled the order approval pages.
+	orders           OrderBoardSource
 	orderHistory     OrderHistorySource
 	collectionStatus CollectionStatusReader
 	collectionUsage  *collectionusage.Usage
@@ -147,8 +149,11 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		opt(&s)
 	}
 	views, err := template.New("").Funcs(template.FuncMap{
-		"hasStrategies": func() bool { return s.strategies != nil },
-		"priceTime":     priceTime, "rawPrice": rawPrice,
+		"hasStrategies":     func() bool { return s.strategies != nil },
+		"hasOrderBoard":     func() bool { return s.orders != nil },
+		"levelPlansEnabled": func() bool { return s.orders != nil && s.orders.LevelPlansEnabled() },
+		"orderPlansURL":     orderPlansURL,
+		"priceTime":         priceTime, "rawPrice": rawPrice,
 		"displayPlanPrice": displayPlanPrice, "displayPlanPriceForMarket": displayPlanPriceForMarket, "displayPlanQuantity": displayPlanQuantity,
 		"displayPlanAmount": displayPlanAmount, "displayPlanAmountForMarket": displayPlanAmountForMarket,
 		"displayRawPrice": displayRawPrice, "displayStoredPrice": displayStoredPrice, "displayNumber": displayNumber,
@@ -198,6 +203,17 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /strategies/confirm", s.trackRoute("strategies.confirm", s.strategyConfirm))
 	mux.HandleFunc("POST /strategies/approve", s.trackRoute("strategies.approve", s.strategyAct(actionApprove)))
 	mux.HandleFunc("POST /strategies/pause", s.trackRoute("strategies.pause", s.strategyAct(actionPause)))
+	mux.HandleFunc("GET /order-approvals", s.trackRoute("order-approvals", s.approvalInbox))
+	mux.HandleFunc("GET /order-approvals/proposal", s.trackRoute("order-approvals.proposal", s.approvalDetail))
+	mux.HandleFunc("GET /order-approvals/confirm", s.trackRoute("order-approvals.confirm", s.approvalConfirm))
+	for _, action := range []string{autotrader.ApprovalApprove, autotrader.ApprovalDeny, autotrader.ApprovalLossCutConfirm} {
+		mux.HandleFunc("POST /order-approvals/"+action, s.trackRoute("order-approvals."+action, s.approvalAct(action)))
+	}
+	mux.HandleFunc("POST /order-approvals/loss-cut-review", s.trackRoute("order-approvals.loss-cut-review", s.lossCutReview))
+	mux.HandleFunc("GET /order-requests/plans", s.trackRoute("order-requests.plans", s.orderPlans))
+	mux.HandleFunc("GET /order-requests/preview", s.trackRoute("order-requests.preview", s.orderPreview))
+	mux.HandleFunc("GET /order-requests/confirm", s.trackRoute("order-requests.confirm", s.orderConfirm))
+	mux.HandleFunc("POST /order-requests", s.trackRoute("order-requests.create", s.orderCreate))
 	for path, contentType := range map[string]string{
 		"/assets/app.css":           "text/css; charset=utf-8",
 		"/assets/run-notice.js":     "text/javascript; charset=utf-8",

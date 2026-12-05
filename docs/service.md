@@ -316,6 +316,68 @@ The page shows the code when it is in the closed set `StrategyRefusalCodes`, wit
 its Korean reason. Gate refusals (401, 403) carry prose, not a code, and any
 other body or code is shown as `upstream_unavailable`; neither is echoed.
 
+### Order approvals and order requests
+
+`/order-approvals`는 auto_trader의 승인함이고, 후보 상세의 "승인 요청 · 현재 레벨 플랜" 구역은
+레벨 플랜 한 행으로 주문 요청을 만드는 화면입니다. 설정이 없으면 메뉴, 후보 상세 구역, 아래 보드
+경로가 모두 없습니다(`404`).
+
+| Setting | Meaning |
+| --- | --- |
+| `FACTORTRAIL_ORDER_APPROVAL_BASE_URL` | auto_trader origin of the order approval, order request and level plan APIs. Set together with the approval token. |
+| `FACTORTRAIL_ORDER_APPROVAL_TOKEN` | Token of the order approval and order request routes, sent as `X-Order-Approval-Token`. AT requires it to differ from every other token. |
+| `FACTORTRAIL_LEVEL_PLANS_TOKEN` | Optional. Token of the level plan read, sent as `X-Level-Plans-Token`. Without it the candidate detail shows "플랜 읽기 꺼져 있음" instead of the request buttons. |
+
+Setting only part of the first two, or the level plan token without them, stops
+the board profile at startup. The message names settings, never values.
+
+| Board route | What it does |
+| --- | --- |
+| `GET /order-approvals` | Lists the pending proposals. |
+| `GET /order-approvals/proposal?id=` | One proposal. Approve and deny buttons appear only when AT says it is actionable and gives a `nonce` and `approval_hash`; otherwise the block reason is shown. |
+| `GET /order-approvals/confirm?id=&action=approve\|deny` | First click: reads the proposal again and shows it with a confirm form. |
+| `POST /order-approvals/approve`, `.../deny` | Second click: sends the shown `nonce` and `approval_hash`. |
+| `POST /order-approvals/loss-cut-confirm` | A loss cut's second confirmation: the new `nonce` and `approval_hash` plus the `confirmation_token`. |
+| `POST /order-approvals/loss-cut-review` | Reads the second confirm page again after a failed read. Decides nothing. |
+| `GET /order-requests/plans?market=&symbol=` | The candidate detail section (loaded by htmx): every row of the symbol in the newest batch of each plan market (`kr` reads `kr` and `kr_nxt`, `us` reads `us` and `us_day`). |
+| `GET /order-requests/preview?plan_id=[&account=]` | "승인 요청 만들기": the plan values, the accounts, and whether the chosen account goes to board approval or straight to a mock account. Creates nothing. |
+| `GET /order-requests/confirm?plan_id=&account=` | Confirm page. Mints the `request_id`. |
+| `POST /order-requests` | Creates the request. The only board route that does. |
+
+Every upstream call to the approval and request routes sends
+`X-Order-Approval-Token` and the verified Cloudflare Access email of that request
+as `X-Operator-Email`; no form field, query or client header can name the
+operator. Every board `POST` needs a same-origin `Origin` header. One confirm
+page has one `request_id`: after a timeout or an unclear answer the failure and
+result pages resend that same id, which AT handles once.
+
+Upstream routes (auto_trader@df84a9f, in
+`internal/providers/autotrader/orderboard.go`):
+
+- `GET /trading/api/order-approvals/pending` and `GET /trading/api/order-approvals/{proposal_id}`.
+- `POST /trading/api/order-approvals/{proposal_id}/approve|deny|loss-cut-confirm`
+  with body `{"nonce", "approval_hash"}`, plus `"confirmation_token"` for the loss
+  cut confirmation. A first loss cut approval answers
+  `loss_cut_confirmation_required` with that token and sends no order; the board
+  reads the proposal again for the new binding, which AT keeps valid for a short
+  time (about 90 seconds).
+- `GET /trading/api/order-requests/preview?plan_id=&account=` and
+  `POST /trading/api/order-requests` with body `{"plan_id", "account", "request_id"}`
+  (exactly these fields). A live account's proposal waits in the approval inbox
+  ("보드 승인 대기"); a mock account's order is sent at once and the page says
+  "모의 계좌 결과".
+- `GET /trading/api/level-plans/v2?market=&symbol=` with `X-Level-Plans-Token`.
+  This is where `plan_id` comes from; stored scoring runs do not carry it. The
+  board filters no row by side or state: AT's preview decides which row can make
+  an order.
+
+AT's refusal codes are the closed set `OrderRefusalCodes` in
+`internal/providers/autotrader/orderrefusals.go`, each with a Korean reason; the
+page shows the code, the reason, AT's identifier-shaped sub-reason and remedies.
+AT prose is never copied. A route whose AT gate is off answers `404` and is shown
+as "AT에서 꺼져 있음" (for the level plan read, "플랜 읽기 꺼져 있음"). Any code or
+body outside the set is shown as `upstream_unavailable`.
+
 ### Direct board readers
 
 The board can initialize direct readers with the four environment variables below.
