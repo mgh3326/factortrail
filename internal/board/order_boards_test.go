@@ -663,3 +663,36 @@ func TestOrderPagesShowPricesUnrounded(t *testing.T) {
 	fake.ok(atDetail, approvalDetailJSON(item))
 	wantPage(t, get(h, "/order-approvals/proposal?id="+orderProposalID), 200, "12.345")
 }
+
+// A proxy may replace a gateway error page, so no page that warns of an order
+// which may be live is served with a gateway status.
+func TestUnknownOutcomeWarningsAreNotGatewayErrors(t *testing.T) {
+	const live = "브로커 주문 내역을 확인하기 전에는"
+	const unknown = "처리 여부를 알 수 없습니다"
+	for _, c := range []struct {
+		name  string
+		reply atReply
+		want  string
+	}{
+		{"handled, unknown reason, accepted rung", atReply{body: `{"handled":true,"reason":"a_new_reason","rung_results":[{"rung_index":0,"result":"submitted_acked"}]}`}, live},
+		{"handled, unknown reason, unverified rung", atReply{body: `{"handled":true,"reason":"a_new_reason","rung_results":[{"rung_index":0,"result":"unverified"}]}`}, live},
+		{"refused, unknown reason, unverified rung", atReply{body: `{"handled":false,"reason":"a_new_reason","rung_results":[{"rung_index":0,"result":"unverified"}]}`}, live},
+		{"handled, unknown reason, no rungs", atReply{body: `{"handled":true,"reason":"a_new_reason"}`}, unknown},
+		{"server error", atReply{500, "boom"}, unknown},
+		{"unreadable answer", atReply{200, `{}`}, unknown},
+	} {
+		for action, path := range map[string]string{atApprove: "/order-approvals/approve", atDeny: "/order-approvals/deny", atLossCut: "/order-approvals/loss-cut-confirm"} {
+			h, fake := newOrderBoard(t, "", &fixture{})
+			fake.on(action, c.reply)
+			rec := post(h, path, decisionForm("confirmation_token", "t"))
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), c.want) {
+				t.Errorf("%s %s = %d, want 409 with %q: %s", c.name, path, rec.Code, c.want, rec.Body.String())
+			}
+		}
+	}
+
+	// A failed read decided nothing and stays a gateway error.
+	h, fake := newOrderBoard(t, "", &fixture{})
+	fake.on(atPending, atReply{500, "boom"})
+	wantPage(t, get(h, "/order-approvals"), http.StatusBadGateway, "upstream_unavailable")
+}

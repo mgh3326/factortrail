@@ -483,6 +483,8 @@ type orderFailure struct {
 	// Write marks a failed POST: when AT's answer is not a refusal, the
 	// outcome is unknown.
 	Write, Unknown bool
+	// MayBeSent marks rungs that were accepted, or may have been.
+	MayBeSent bool
 	// Retry resends an order request with the same request id.
 	Retry *orderRetry
 }
@@ -518,6 +520,7 @@ func (s server) orderError(w http.ResponseWriter, r *http.Request, err error, fa
 	// A refusal can still carry rungs that were sent, or may have been. Such a
 	// page offers no way to send the decision again.
 	if accepted, unknownRungs := rungTally(refusal.RungResults); accepted+unknownRungs > 0 {
+		failure.MayBeSent = true
 		failure.Message = "AT가 거절로 답했지만 접수되었거나 접수 여부를 알 수 없는 단계가 있습니다."
 		failure.Note = rungCounts(accepted, unknownRungs) + " " + checkBrokerNote
 		// Many codes read "no order was sent", which those rungs contradict.
@@ -541,14 +544,16 @@ func (s server) orderError(w http.ResponseWriter, r *http.Request, err error, fa
 	case "validation_error":
 		status = http.StatusBadRequest
 	}
-	// A proxy may replace a gateway error page, which would drop the form that
-	// continues the same request or loss cut.
-	if (failure.Retry != nil || failure.LossCutToken != "") && status >= http.StatusInternalServerError {
-		status = http.StatusConflict
-	}
 	s.orderFailurePage(w, r, failure, status)
 }
 
 func (s server) orderFailurePage(w http.ResponseWriter, r *http.Request, failure orderFailure, status int) {
+	// A proxy may replace a gateway error page, which would drop the warning
+	// that an order may be live, or the form that continues the same request or
+	// loss cut.
+	keep := failure.Unknown || failure.MayBeSent || failure.Retry != nil || failure.LossCutToken != ""
+	if keep && status >= http.StatusInternalServerError {
+		status = http.StatusConflict
+	}
 	s.render(w, r, "order-failure", failure, status)
 }
