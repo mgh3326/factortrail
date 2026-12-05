@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -527,4 +528,138 @@ func TestOrderRequestRetryReusesTheRequestID(t *testing.T) {
 	rejectText(t, body, "order-retry", "처리 여부를 알 수 없습니다")
 	fake.on(atOrderCreate, atReply{409, `{"detail":{"error":"mock_account_busy"}}`})
 	wantPage(t, post(h, "/order-requests", form), 409, "mock_account_busy", "같은 요청 ID로 다시 보내기")
+}
+
+// browserSubmit posts a form of a page the way a browser navigates a plain
+// form: it sends only the page's hidden fields, and Fetch derives Origin from
+// the page's referrer policy, "null" under no-referrer.
+func browserSubmit(t *testing.T, h http.Handler, page *httptest.ResponseRecorder, action string) *httptest.ResponseRecorder {
+	t.Helper()
+	body := page.Body.String()
+	form := regexp.MustCompile(`(?s)<form[^>]*method="post" action="` + regexp.QuoteMeta(action) + `">(.*?)</form>`).FindStringSubmatch(body)
+	if form == nil {
+		t.Fatalf("page (%d) has no post form %s: %s", page.Code, action, body)
+	}
+	fields := url.Values{}
+	for _, m := range regexp.MustCompile(`type="hidden" name="([^"]*)" value="([^"]*)"`).FindAllStringSubmatch(form[1], -1) {
+		fields.Set(m[1], m[2])
+	}
+	policy := page.Header().Get("Referrer-Policy")
+	return post(h, action, fields, func(r *http.Request) {
+		if policy == "no-referrer" {
+			r.Header.Set("Origin", "null")
+		}
+	})
+}
+
+func TestOrderFormsAreAcceptedFromABrowser(t *testing.T) {
+	h, fake := newOrderBoard(t, "", &fixture{})
+	lossCut := approvalItemJSON("nonce-1", "hash-1", `"requires_two_step":true`)
+	fake.ok(atDetail, approvalDetailJSON(lossCut))
+	fake.ok(atApprove, `{"handled":true,"reason":"loss_cut_confirmation_required","confirmation_token":"confirm-token-1"}`)
+	fake.ok(atDeny, `{"handled":true,"reason":"denied","rejected_rungs":[0]}`)
+	fake.ok(atLossCut, `{"handled":true,"reason":"approved","rung_results":[{"rung_index":0,"result":"submitted_acked"}]}`)
+
+	second := browserSubmit(t, h, get(h, "/order-approvals/confirm?id="+orderProposalID+"&action=approve"), "/order-approvals/approve")
+	wantPage(t, second, 200, "손실 매도 2차 확인")
+	wantPage(t, browserSubmit(t, h, second, "/order-approvals/loss-cut-confirm"), 200, "승인했고 주문이 접수되었습니다")
+	wantPage(t, browserSubmit(t, h, get(h, "/order-approvals/confirm?id="+orderProposalID+"&action=deny"), "/order-approvals/deny"), 200, "거부했습니다")
+
+	confirm := get(h, "/order-approvals/confirm?id="+orderProposalID+"&action=approve")
+	fake.on(atDetail, atReply{status: 500, body: "boom"}, atReply{body: approvalDetailJSON(lossCut)})
+	failed := browserSubmit(t, h, confirm, "/order-approvals/approve")
+	wantPage(t, browserSubmit(t, h, failed, "/order-approvals/loss-cut-review"), 200, "손실 매도 2차 확인")
+
+	fake.ok(atOrderPreview, previewJSON("kis_live", "live", ""))
+	request := get(h, "/order-requests/confirm?plan_id=101&account=kis_live")
+	id := hidden(t, request.Body.String(), "request_id")
+	fake.on(atOrderCreate,
+		atReply{500, "boom"},
+		atReply{body: createResultJSON(id, "kis_live", "live", "unresolved", `"`+orderProposalID+`"`, `{}`)},
+		atReply{body: createResultJSON(id, "kis_live", "live", "pending_operator_approval", `"`+orderProposalID+`"`, `{}`)})
+	fake.reset()
+	failed = browserSubmit(t, h, request, "/order-requests")
+	unresolved := browserSubmit(t, h, failed, "/order-requests")
+	wantPage(t, browserSubmit(t, h, unresolved, "/order-requests"), 200, "보드 승인 대기")
+	if posts := fake.posts(); len(posts) != 3 {
+		t.Fatalf("posts = %+v", posts)
+	}
+}
+
+func TestUnprovenRungIsNeverShownAsNotAccepted(t *testing.T) {
+	results := func(values ...string) string {
+		rungs := make([]string, len(values))
+		for i, v := range values {
+			rungs[i] = `{"rung_index":` + strconv.Itoa(i) + `,"result":"` + v + `"}`
+		}
+		return `"rung_results":[` + strings.Join(rungs, ",") + `]`
+	}
+	for _, c := range []struct {
+		answer string
+		status int
+	}{
+		{`{"handled":true,"reason":"approved",` + results("unverified") + `}`, 200},
+		{`{"handled":true,"reason":"approved",` + results("submitted_acked", "unverified") + `}`, 200},
+		{`{"handled":true,"reason":"approved",` + results("guard_blocked", "a_result_nobody_knows") + `}`, 200},
+		{`{"handled":true,"reason":"approved_with_window_block",` + results("expired", "unverified") + `}`, 200},
+		{`{"handled":true,"reason":"needs_reconfirm",` + results("needs_reconfirm", "unverified") + `}`, 200},
+		// A refusal can carry rungs that were sent before it.
+		{`{"handled":false,"reason":"approval_window_blocked",` + results("unverified", "needs_reconfirm") + `}`, 409},
+		{`{"handled":false,"reason":"approval_window_blocked",` + results("submitted_acked", "needs_reconfirm") + `}`, 409},
+	} {
+		for action, form := range map[string]url.Values{atApprove: decisionForm(), atLossCut: decisionForm("confirmation_token", "t")} {
+			h, fake := newOrderBoard(t, "", &fixture{})
+			fake.ok(action, c.answer)
+			path := "/order-approvals/approve"
+			if action == atLossCut {
+				path = "/order-approvals/loss-cut-confirm"
+			}
+			body := wantPage(t, post(h, path, form), c.status, "브로커 주문 내역을 확인하기 전에는 다시 승인하거나 새 승인 요청을 만들지 마세요")
+			rejectText(t, body, "접수된 주문이 없습니다", "일부 주문만 접수되었습니다", "처리를 하지 못했습니다", "loss-cut-review")
+			if c.status == 200 {
+				requireText(t, body, "주문 접수 여부를 확인할 수 없습니다")
+			} else {
+				requireText(t, body, "<code>approval_window_blocked</code> · 접수되지 않은 단계의 사유: ")
+			}
+		}
+	}
+
+	// A refusal whose rungs all prove nothing was sent stays a plain refusal.
+	h, fake := newOrderBoard(t, "", &fixture{})
+	fake.ok(atApprove, `{"handled":false,"reason":"mandate_fence_unavailable",`+results("guard_blocked")+`}`)
+	body := wantPage(t, post(h, "/order-approvals/approve", decisionForm()), 409, "승인 처리를 하지 못했습니다")
+	rejectText(t, body, "브로커 주문 내역을 확인하기 전에는")
+}
+
+func TestOrderPagesShowPricesUnrounded(t *testing.T) {
+	// Upbit quotes in KRW with ticks below one won.
+	small := strings.NewReplacer(
+		`"limit_price":"70000"`, `"limit_price":"7.35000000"`,
+		`"stop_price":"67000"`, `"stop_price":"0.01870000"`,
+		`"sell_target_price":"76000"`, `"sell_target_price":"7.9"`,
+		`"invalidation_price":"66000"`, `"invalidation_price":"0.0042"`,
+		`"price":"70200"`, `"price":"7.36"`,
+		`"notional":"700000"`, `"notional":"73500.5"`,
+		`"amount":"2520"`, `"amount":"26.46"`,
+		`"lower_bound":"70000"`, `"lower_bound":"0.0187"`,
+		`"upper_bound":"70500"`, `"upper_bound":"7.35"`,
+		`"limit_price":"70000.00000000"`, `"limit_price":"7.35"`,
+	)
+	want := []string{"7.35 KRW", "0.0187", "7.9", "0.0042", "73,500.5", "26.46"}
+	h, fake := newOrderBoard(t, "level-token", &fixture{})
+	fake.ok(atOrderPreview, small.Replace(previewJSON("kis_live", "live", "")))
+	for _, target := range []string{"/order-requests/preview?plan_id=101&account=kis_live", "/order-requests/confirm?plan_id=101&account=kis_live"} {
+		wantPage(t, get(h, target), 200, append([]string{"7.36 ·"}, want...)...)
+	}
+	id := strings.Repeat("a", 32)
+	fake.ok(atOrderCreate, small.Replace(createResultJSON(id, "kis_live", "live", "pending_operator_approval", `"`+orderProposalID+`"`, `{}`)))
+	wantPage(t, post(h, "/order-requests", url.Values{"plan_id": {"101"}, "account": {"kis_live"}, "request_id": {id}}), 200, want...)
+
+	fake.ok(atPlans+"?kr", small.Replace(planBatchJSON("kr", planRowJSON("101", "buy", "active"))))
+	fake.ok(atPlans+"?kr_nxt", `{"success":false,"error":"no_batch","market":"kr_nxt"}`)
+	wantPage(t, get(h, "/order-requests/plans?market=kr&symbol=005930"), 200, "0.0187 – 7.35", "73,500.5", "7.9")
+
+	item := strings.ReplaceAll(approvalItemJSON("n", "h", `"market":"equity_us"`), `"limit_price":"70000"`, `"limit_price":"12.345"`)
+	fake.ok(atDetail, approvalDetailJSON(item))
+	wantPage(t, get(h, "/order-approvals/proposal?id="+orderProposalID), 200, "12.345")
 }

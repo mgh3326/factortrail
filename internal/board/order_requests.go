@@ -119,19 +119,18 @@ type planSectionView struct {
 	Batches []planBatchView
 }
 
-func newPlanRowView(market string, plan autotrader.PlanRow) planRowView {
-	display := boardMarket(market)
-	price := func(value *string) string { return displayPlanPriceForMarket(display, plan.QuoteCurrency, value) }
+func newPlanRowView(plan autotrader.PlanRow) planRowView {
+	price := func(value *string) string { return exactNumber(deref(value)) }
 	v := planRowView{
 		PlanID: plan.PlanID, Version: plan.PlanVersion, Side: sideText(plan.Side), State: planStateText(plan.State),
 		Reason: deref(plan.ReasonCode), Session: plan.Session, Venue: plan.Venue, AccountType: plan.AccountType,
-		Price: "미제공", Quantity: exactQuantity(deref(plan.Quantity)),
-		Notional: displayPlanAmountForMarket(display, plan.QuoteCurrency, plan.Notional),
+		Price: "미제공", Quantity: exactNumber(deref(plan.Quantity)),
+		Notional: exactNumber(deref(plan.Notional)),
 		Target:   price(plan.SellTargetPrice), Stop: price(plan.StopPrice), Invalidation: price(plan.InvalidationPrice),
 		Expiry: "미제공", MockOnly: plan.MockOnly,
 	}
 	if plan.OrderPrice != nil {
-		v.Price = price(nonEmpty(plan.OrderPrice.LowerBound)) + " – " + price(nonEmpty(plan.OrderPrice.UpperBound))
+		v.Price = exactNumber(plan.OrderPrice.LowerBound) + " – " + exactNumber(plan.OrderPrice.UpperBound)
 	}
 	if plan.Expiry != nil {
 		v.Expiry = activityTime(*plan.Expiry)
@@ -162,7 +161,7 @@ func (s server) orderPlanSection(ctx context.Context, market, symbol string) pla
 			view.NoBatch = batch.NoBatch
 			view.SessionDate, view.Cutoff = batch.SessionDate, activityTime(batch.CutoffAt)
 			for _, plan := range batch.Plans {
-				view.Rows = append(view.Rows, newPlanRowView(planMarket, plan))
+				view.Rows = append(view.Rows, newPlanRowView(plan))
 			}
 		}
 		section.Batches = append(section.Batches, view)
@@ -190,18 +189,18 @@ type orderValuesView struct {
 }
 
 func newOrderValuesView(order autotrader.PlanOrder) orderValuesView {
-	price := func(value *string) string { return displayPlanPrice(order.QuoteCurrency, value) }
+	price := func(value *string) string { return exactNumber(deref(value)) }
 	v := orderValuesView{
 		Symbol: order.Symbol, Market: order.Market, Session: order.Session, Venue: order.Venue,
 		Side: sideText(order.Side), Leg: order.Leg, OrderType: order.OrderType, Currency: order.QuoteCurrency,
-		Price:    price(nonEmpty(order.LimitPrice)),
-		Quantity: exactQuantity(order.Quantity),
-		Notional: displayPlanAmount(order.QuoteCurrency, nonEmpty(order.Notional)),
+		Price:    exactNumber(order.LimitPrice),
+		Quantity: exactNumber(order.Quantity),
+		Notional: exactNumber(order.Notional),
 		Cost:     "미확인", Expiry: activityTime(order.Expiry), Strategy: order.Strategy,
 		Target: price(order.SellTargetPrice), Stop: price(order.StopPrice), Invalidation: price(order.InvalidationPrice),
 	}
 	if cost := order.EstimatedCost; cost != nil {
-		v.Cost = "추정 " + displayNumber(cost.Amount, cost.Currency, displayAmount) + " " + cost.Currency + " · 왕복 " + cost.RoundTripCostBps + "bp"
+		v.Cost = "추정 " + exactNumber(cost.Amount) + " " + cost.Currency + " · 왕복 " + cost.RoundTripCostBps + "bp"
 	} else if reason := deref(order.EstimatedCostReason); reason != "" {
 		v.Cost = "미확인 (" + reason + ")"
 	}
@@ -284,11 +283,7 @@ func newOrderPreviewPage(preview autotrader.OrderPreview) orderPreviewPage {
 		page.Order = &values
 	}
 	if quote := preview.Quote; quote != nil {
-		currency := ""
-		if preview.Order != nil {
-			currency = preview.Order.QuoteCurrency
-		}
-		page.Quote = displayNumber(quote.Price, currency, displayPrice) + " · " + quote.Venue + " · " + quote.Source +
+		page.Quote = exactNumber(quote.Price) + " · " + quote.Venue + " · " + quote.Source +
 			" · 분봉 " + activityTime(quote.BarStart) + " · 최초 수신 " + activityTime(quote.FirstReceivedAt)
 	} else if preview.QuoteReason != "" {
 		page.QuoteNote = named(quoteReasonText, preview.QuoteReason)

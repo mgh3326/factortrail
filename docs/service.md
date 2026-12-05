@@ -347,7 +347,13 @@ the board profile at startup. The message names settings, never values.
 Every upstream call to the approval and request routes sends
 `X-Order-Approval-Token` and the verified Cloudflare Access email of that request
 as `X-Operator-Email`; no form field, query or client header can name the
-operator. Every board `POST` needs a same-origin `Origin` header. One confirm
+operator. Every board `POST` needs a same-origin `Origin` header, and the order
+pages answer `Referrer-Policy: same-origin` (the rest of the board keeps
+`no-referrer`) because a browser posts a plain form from a `no-referrer` page
+with `Origin: null`. Prices, quantities and amounts on these pages are not
+rounded. A rung result that proves neither acceptance nor refusal (`unverified`
+or an unknown value) is shown as "주문 접수 여부를 확인할 수 없습니다" with a
+warning to check the broker's order history first. One confirm
 page has one `request_id`: after a timeout or an unclear answer the failure and
 result pages resend that same id, which AT handles once.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -95,18 +96,6 @@ func sideText(side string) string {
 	}
 }
 
-// proposalCurrency maps an order proposal market to the number display.
-func proposalCurrency(market string) string {
-	switch market {
-	case "equity_kr":
-		return "KRW"
-	case "equity_us":
-		return "USD"
-	default:
-		return "CRYPTO"
-	}
-}
-
 type approvalRungView struct {
 	Index                                            int
 	Side, Quantity, Price, Notional, State, Distance string
@@ -124,7 +113,6 @@ type approvalView struct {
 }
 
 func newApprovalView(item autotrader.ApprovalItem) approvalView {
-	currency := proposalCurrency(item.Market)
 	optional := func(value *string) string {
 		if value == nil || *value == "" {
 			return "미제공"
@@ -146,7 +134,7 @@ func newApprovalView(item autotrader.ApprovalItem) approvalView {
 	v := approvalView{
 		ID: item.ProposalID, Symbol: item.Symbol, Market: item.Market, Account: item.AccountMode,
 		Side: sideText(item.Side), OrderType: item.OrderType, Lifecycle: item.LifecycleState,
-		Quantity: exactQuantity(deref(item.TotalQuantity)), Notional: displayPlanAmount(currency, item.TotalNotional),
+		Quantity: exactNumber(deref(item.TotalQuantity)), Notional: exactNumber(deref(item.TotalNotional)),
 		ValidUntil: when(item.ValidUntil), Remaining: "미제공", Channel: optional(item.ApprovalChannel),
 		Distance: percent(item.DistancePct), DistanceAsOf: when(item.DistancePriceAsof),
 		Caveats: item.Caveats, Tier: optional(item.Tier),
@@ -172,8 +160,8 @@ func newApprovalView(item autotrader.ApprovalItem) approvalView {
 	v.CanDecide = item.Actionable && bound
 	for _, rung := range item.Rungs {
 		v.Rungs = append(v.Rungs, approvalRungView{
-			Index: rung.RungIndex, Side: sideText(rung.Side), Quantity: exactQuantity(rung.Quantity),
-			Price: displayPlanPrice(currency, rung.LimitPrice), Notional: displayPlanAmount(currency, rung.Notional),
+			Index: rung.RungIndex, Side: sideText(rung.Side), Quantity: exactNumber(rung.Quantity),
+			Price: exactNumber(deref(rung.LimitPrice)), Notional: exactNumber(deref(rung.Notional)),
 			State: named(rungStateText, rung.State), Distance: percent(rung.DistancePct),
 			BrokerOrderID: deref(rung.BrokerOrderID), FilledQty: deref(rung.FilledQty), VoidReason: deref(rung.VoidReason),
 		})
@@ -181,13 +169,20 @@ func newApprovalView(item autotrader.ApprovalItem) approvalView {
 	return v
 }
 
-// exactQuantity shows an order quantity without rounding it: what is approved
-// or requested must read as AT sent it.
-func exactQuantity(value string) string {
-	if value == "" {
+var plainDecimal = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+// exactNumber shows a price, quantity or amount of an order without rounding
+// it, since Upbit KRW prices go below one won: what is approved or requested
+// must read as AT sent it. Only the padding zeros go and thousands are grouped.
+func exactNumber(value string) string {
+	switch {
+	case value == "":
 		return "미제공"
+	case !plainDecimal.MatchString(value):
+		return value
+	default:
+		return grouped(trimDecimal(value))
 	}
-	return grouped(trimDecimal(value))
 }
 
 func deref(value *string) string {
@@ -217,6 +212,10 @@ func (s server) orderOperator(w http.ResponseWriter, r *http.Request) (string, b
 		http.NotFound(w, r)
 		return "", false
 	}
+	// These pages post plain forms. Under the board's no-referrer policy a
+	// browser sends such a post with "Origin: null", which sameOrigin refuses.
+	// same-origin keeps the real Origin and still sends no referrer elsewhere.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	identity, ok := auth.IdentityFrom(r.Context())
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -328,25 +327,59 @@ type approvalResultPage struct {
 	Rungs              []rungResultView
 }
 
-// approvalHeadline says what a handled decision did. An approval AT handled
-// may still have sent nothing, so the rung results decide the wording.
-func approvalHeadline(outcome autotrader.ApprovalOutcome) (headline, note string) {
-	accepted := 0
-	for _, result := range outcome.RungResults {
-		if result.Result == "submitted_acked" || result.Result == "submitted_resting" {
+// notAcceptedResults are the rung results with which AT records that no order of
+// the rung was accepted (revalidation.py at df84a9f). Any other result that is
+// not an acceptance, "unverified" or one the board does not know, proves
+// neither: the order may be live at the broker.
+var notAcceptedResults = map[string]bool{
+	"needs_reconfirm": true, "guard_blocked": true, "error": true, "cancelled": true,
+	"approval_required": true, "expired": true, "invalid_valid_until": true,
+	"defer_session_closed": true, "calendar_unknown": true, "no_executable_window": true,
+}
+
+// rungTally counts the rungs the broker accepted and those whose outcome is
+// unknown.
+func rungTally(results []autotrader.ApprovalRungResult) (accepted, unknownRungs int) {
+	for _, result := range results {
+		switch {
+		case result.Result == "submitted_acked" || result.Result == "submitted_resting":
 			accepted++
+		case !notAcceptedResults[result.Result]:
+			unknownRungs++
 		}
 	}
-	switch outcome.Reason {
-	case autotrader.ApprovalDenied:
+	return accepted, unknownRungs
+}
+
+func rungCounts(accepted, unknownRungs int) string {
+	return "접수된 단계 " + strconv.Itoa(accepted) + "개, 접수 여부를 알 수 없는 단계 " + strconv.Itoa(unknownRungs) + "개."
+}
+
+// checkBrokerNote is what the operator must do while an order may be live.
+const checkBrokerNote = "주문이 브로커에 살아 있거나 체결되었을 수 있습니다. 브로커 주문 내역을 확인하기 전에는 다시 승인하거나 새 승인 요청을 만들지 마세요."
+
+// approvalHeadline says what a handled decision did. An approval AT handled
+// may still have sent nothing, so the rung results decide the wording, and a
+// rung of unknown outcome outranks every other wording.
+func approvalHeadline(outcome autotrader.ApprovalOutcome) (headline, note string) {
+	if outcome.Reason == autotrader.ApprovalDenied {
 		return "거부했습니다", "거부한 대기 단계 " + strconv.Itoa(len(outcome.RejectedRungs)) + "개"
-	case autotrader.ApprovalNeedsReconfirm:
-		return "재확인이 필요합니다", "주문 조건이 바뀌어 AT가 다시 확인을 요구합니다. 단계별 결과를 보고 상세 화면에서 새 승인 요청을 확인하세요."
 	}
+	accepted, unknownRungs := rungTally(outcome.RungResults)
 	switch {
+	case unknownRungs > 0:
+		headline = "주문 접수 여부를 확인할 수 없습니다"
+		note = rungCounts(accepted, unknownRungs) + " " + checkBrokerNote
+	case outcome.Reason == autotrader.ApprovalNeedsReconfirm:
+		headline = "재확인이 필요합니다"
+		note = "주문 조건이 바뀌어 AT가 다시 확인을 요구합니다. 단계별 결과를 보고 상세 화면에서 새 승인 요청을 확인하세요."
+		if accepted > 0 {
+			note = "접수된 단계가 " + strconv.Itoa(accepted) + "개 있습니다. " + note
+		}
+		return headline, note
 	case len(outcome.RungResults) == 0:
 		headline = "승인 처리됨 · 접수 여부 미확인"
-		note = "AT가 단계별 결과를 보내지 않았습니다. 상세 화면과 주문 내역에서 확인하세요."
+		note = "AT가 단계별 결과를 보내지 않았습니다. " + checkBrokerNote
 	case accepted == len(outcome.RungResults):
 		headline = "승인했고 주문이 접수되었습니다"
 	case accepted == 0:
@@ -482,6 +515,15 @@ func (s server) orderError(w http.ResponseWriter, r *http.Request, err error, fa
 	}
 	failure.Rungs = rungResults(refusal.RungResults)
 	failure.Unknown = failure.Write && unknownOutcome[refusal.Code]
+	// A refusal can still carry rungs that were sent, or may have been. Such a
+	// page offers no way to send the decision again.
+	if accepted, unknownRungs := rungTally(refusal.RungResults); accepted+unknownRungs > 0 {
+		failure.Message = "AT가 거절로 답했지만 접수되었거나 접수 여부를 알 수 없는 단계가 있습니다."
+		failure.Note = rungCounts(accepted, unknownRungs) + " " + checkBrokerNote
+		// Many codes read "no order was sent", which those rungs contradict.
+		failure.Reason = "접수되지 않은 단계의 사유: " + failure.Reason
+		failure.LossCutToken, failure.Unknown = "", false
+	}
 	// A retry is offered only where sending the same request again can help.
 	if !unknownOutcome[refusal.Code] && refusal.Code != "mock_account_busy" {
 		failure.Retry = nil
