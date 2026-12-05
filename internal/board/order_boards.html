@@ -1,0 +1,249 @@
+{{define "approval-inbox"}}
+{{template "start" "승인함"}}
+<h1>승인함</h1>
+<p class="muted">AT 조회 시각 {{.AsOf}} · 승인할 수 있는 신규 주문 제안</p>
+{{if .Items}}
+<div class="order-table"><table>
+  <thead><tr><th scope="col">종목</th><th scope="col">계좌</th><th scope="col">방향</th><th scope="col">수량 · 금액</th><th scope="col">남은 시간</th><th scope="col">상세</th></tr></thead>
+  <tbody>{{range .Items}}
+    <tr data-proposal="{{.ID}}"><th scope="row">{{.Symbol}}<small>{{.Market}}</small></th><td>{{.Account}}<span>채널 {{.Channel}}</span></td><td>{{.Side}}{{if .LossCut}}<span><span class="flag sell">손실 매도 · 2단계</span></span>{{end}}</td><td>{{.Quantity}}<span>{{.Notional}}</span></td><td>{{.Remaining}}</td><td><a href="/order-approvals/proposal?id={{.ID}}">상세 보기</a></td></tr>{{end}}
+  </tbody>
+</table></div>
+{{else}}
+<div class="empty" role="status"><strong>승인 대기 중인 제안이 없습니다</strong></div>
+{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "approval-item"}}
+<dl class="strategy-facts">
+  <dt>종목</dt><dd>{{.Symbol}} · {{.Market}}</dd>
+  <dt>계좌</dt><dd>{{.Account}}</dd>
+  <dt>방향 · 주문 유형</dt><dd>{{.Side}} · {{.OrderType}}</dd>
+  {{with .ExitIntent}}<dt>청산 의도</dt><dd>{{.}}</dd>{{end}}
+  <dt>총 수량 · 금액</dt><dd>{{.Quantity}} · {{.Notional}}</dd>
+  <dt>현재가 대비</dt><dd>{{if .Distance}}{{.Distance}} · 가격 기준 {{.DistanceAsOf}}{{else}}미제공{{end}}</dd>
+  <dt>유효기간</dt><dd>{{.ValidUntil}} · 남은 시간 {{.Remaining}}</dd>
+  <dt>상태</dt><dd>{{.Lifecycle}} · 채널 {{.Channel}} · 등급 {{.Tier}}</dd>
+  {{if .Caveats}}<dt>주의</dt><dd>{{range $i, $c := .Caveats}}{{if $i}}, {{end}}<code>{{$c}}</code>{{end}}</dd>{{end}}
+  <dt>제안 ID</dt><dd><code>{{.ID}}</code></dd>
+</dl>
+<div class="order-table"><table>
+  <thead><tr><th scope="col">단계</th><th scope="col">방향</th><th scope="col">지정가</th><th scope="col">수량 · 금액</th><th scope="col">상태</th></tr></thead>
+  <tbody>{{range .Rungs}}<tr><th scope="row">{{.Index}}</th><td>{{.Side}}</td><td>{{.Price}}{{with .Distance}}<span>현재가 대비 {{.}}</span>{{end}}</td><td>{{.Quantity}}<span>{{.Notional}}</span></td><td>{{.State}}{{with .BrokerOrderID}}<span>주문번호 {{.}}</span>{{end}}{{with .FilledQty}}<span>체결 {{.}}</span>{{end}}{{with .VoidReason}}<span>사유 <code>{{.}}</code></span>{{end}}</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}
+
+{{define "approval-detail"}}
+{{template "start" "승인 상세"}}
+<a class="back" href="/order-approvals">‹ 승인함</a>
+<h1>승인 상세</h1>
+<p class="muted">AT 조회 시각 {{.AsOf}}</p>
+<section class="panel strategy" aria-label="제안">
+  {{template "approval-item" .Item}}
+  {{if .Item.CanDecide}}
+  {{if .Item.LossCut}}<p role="status">손실 매도 제안입니다. 승인은 두 단계이며, 첫 확인 뒤에 AT가 2차 확인을 요구합니다.</p>{{end}}
+  <form method="get" action="/order-approvals/confirm"><input type="hidden" name="id" value="{{.Item.ID}}"><input type="hidden" name="action" value="approve"><button class="strategy-approve">승인</button></form>
+  <form method="get" action="/order-approvals/confirm"><input type="hidden" name="id" value="{{.Item.ID}}"><input type="hidden" name="action" value="deny"><button class="strategy-pause">거부</button></form>
+  {{else}}
+  <p class="empty" role="status">지금은 승인·거부할 수 없습니다.{{with .Item.Block}} {{.}}{{end}}</p>
+  {{end}}
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "approval-confirm"}}
+{{template "start" "승인 확인"}}
+<h1>{{.Text}} 확인</h1>
+<section class="panel strategy" aria-label="확인할 제안">
+  {{template "approval-item" .Item}}
+  <p>{{.Text}}하는 운영자 {{.Operator}}</p>
+  {{if eq .Action "approve"}}
+  <p role="status">{{if .Item.LossCut}}손실 매도 1차 확인입니다. 확정해도 아직 주문은 나가지 않으며 AT가 2차 확인을 요구합니다.{{else}}승인하면 AT가 위 주문을 다시 검증한 뒤 이 계좌로 보냅니다.{{end}}</p>
+  {{else if eq .Action "deny"}}
+  <p role="status">거부하면 위 제안의 대기 단계가 보내지지 않고 끝납니다.</p>
+  {{else}}
+  <p role="alert">손실 매도 2차 확인입니다. 확정하면 AT가 위 손실 매도 주문을 보냅니다. 확인 시간은 짧습니다(약 90초).</p>
+  {{end}}
+  <form method="post" action="/order-approvals/{{.Action}}">
+    <input type="hidden" name="id" value="{{.Item.ID}}">
+    <input type="hidden" name="nonce" value="{{.Item.Nonce}}">
+    <input type="hidden" name="approval_hash" value="{{.Item.ApprovalHash}}">
+    {{with .ConfirmationToken}}<input type="hidden" name="confirmation_token" value="{{.}}">{{end}}
+    <button class="{{if eq .Action "approve"}}strategy-approve{{else}}strategy-pause{{end}}">{{.Text}} 확정</button>
+    <a href="/order-approvals/proposal?id={{.Item.ID}}">취소</a>
+  </form>
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "rung-results"}}
+{{if .}}<ul aria-label="단계별 결과">{{range .}}<li>단계 {{.Index}} · {{.Result}}</li>{{end}}</ul>{{end}}
+{{end}}
+
+{{define "approval-result"}}
+{{template "start" "승인 결과"}}
+<div class="empty" role="status"><strong>{{.Headline}}</strong>{{with .Note}}<p>{{.}}</p>{{end}}</div>
+{{template "rung-results" .Rungs}}
+<p><a href="/order-approvals/proposal?id={{.ID}}">제안 상세</a> · <a href="/order-approvals">승인함</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "order-failure"}}
+{{template "start" "주문 승인"}}
+<div class="empty" role="alert">
+  <strong>{{.Message}}</strong>
+  {{with .Note}}<p>{{.}}</p>{{end}}
+  {{if .Code}}<p>응답 코드: <code>{{.Code}}</code> · {{.Reason}}</p>{{end}}
+  {{with .Detail}}<p>세부 사유: {{.}}</p>{{end}}
+  {{range .Remedies}}<p>해결 방법: {{.}}</p>{{end}}
+  {{if .Unknown}}<p>처리 여부를 알 수 없습니다. 다시 누르기 전에 상태를 확인하세요.</p>{{end}}
+</div>
+{{template "rung-results" .Rungs}}
+{{with .Retry}}{{template "order-retry" .}}{{end}}
+{{if .LossCutToken}}
+<form class="order-retry" method="post" action="/order-approvals/loss-cut-review">
+  <input type="hidden" name="id" value="{{.ProposalID}}">
+  <input type="hidden" name="confirmation_token" value="{{.LossCutToken}}">
+  <button>손실 매도 2차 확인 다시 읽기</button>
+</form>
+{{end}}
+<p>{{with .ProposalID}}<a href="/order-approvals/proposal?id={{.}}">제안 상세</a> · {{end}}<a href="/order-approvals">승인함</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "order-retry"}}
+<p>새 확인 화면을 만들지 말고 아래 버튼으로 같은 요청 ID를 다시 보내세요. AT는 같은 요청 ID를 한 번만 처리합니다.</p>
+<form class="order-retry" method="post" action="/order-requests">
+  <input type="hidden" name="plan_id" value="{{.PlanID}}">
+  <input type="hidden" name="account" value="{{.Account}}">
+  <input type="hidden" name="request_id" value="{{.RequestID}}">
+  <button>같은 요청 ID로 다시 보내기</button>
+</form>
+{{end}}
+
+{{define "order-plans"}}
+<div class="order-plans">
+{{if .Off}}
+<div class="empty" role="status"><strong>플랜 읽기 꺼져 있음</strong></div>
+{{else}}
+<p class="muted">AT의 최신 레벨 플랜 배치입니다. 위 회차의 저장 계획과 다를 수 있습니다. 요청할 수 있는지는 미리보기에서 AT가 판정합니다.</p>
+{{range .Batches}}
+<h3>{{.Market}}{{if .SessionDate}} · 세션일 {{.SessionDate}} · 플랜 컷오프 {{.Cutoff}}{{end}}</h3>
+{{if .Reason}}
+<div class="empty" role="alert">플랜을 읽지 못했습니다.{{with .Code}} <code>{{.}}</code> ·{{end}} {{.Reason}}</div>
+{{else if .NoBatch}}
+<p>AT에 저장된 레벨 플랜 배치가 없습니다.</p>
+{{else if .Rows}}
+<div class="order-table"><table>
+  <thead><tr><th scope="col">플랜</th><th scope="col">방향 · 상태</th><th scope="col">주문가</th><th scope="col">수량 · 금액</th><th scope="col">목표 · 손절 · 무효화</th><th scope="col">만료</th><th scope="col">요청</th></tr></thead>
+  <tbody>{{range .Rows}}
+    <tr data-plan="{{.PlanID}}"><th scope="row">#{{.PlanID}} v{{.Version}}<small>{{.Session}} · {{.Venue}} · {{.AccountType}}{{if .MockOnly}} · 모의 전용{{end}}</small></th><td>{{.Side}}<span>{{.State}}</span>{{with .Reason}}<span><code>{{.}}</code></span>{{end}}</td><td>{{.Price}}</td><td>{{.Quantity}}<span>{{.Notional}}</span></td><td>{{.Target}}<span>{{.Stop}}</span><span>{{.Invalidation}}</span></td><td>{{.Expiry}}</td><td><form method="get" action="/order-requests/preview"><input type="hidden" name="plan_id" value="{{.PlanID}}"><button class="order-request">승인 요청 만들기</button></form></td></tr>{{end}}
+  </tbody>
+</table></div>
+{{else}}
+<p>AT 최신 배치에 이 종목의 플랜이 없습니다.</p>
+{{end}}
+{{end}}
+{{end}}
+</div>
+{{end}}
+
+{{define "order-refusal"}}
+<div class="empty" role="alert"><p><code>{{.Code}}</code> · {{.Reason}}</p>{{with .Detail}}<p>세부 사유: {{.}}</p>{{end}}{{range .Remedies}}<p>해결 방법: {{.}}</p>{{end}}</div>
+{{end}}
+
+{{define "order-values"}}
+<dl class="strategy-facts">
+  <dt>종목 · 시장</dt><dd>{{.Symbol}} · {{.Market}} · {{.Session}} · {{.Venue}}</dd>
+  <dt>방향 · leg</dt><dd>{{.Side}} · {{.Leg}} · {{.OrderType}}</dd>
+  <dt>지정가</dt><dd>{{.Price}} {{.Currency}}</dd>
+  <dt>수량 · 금액</dt><dd>{{.Quantity}} · {{.Notional}} {{.Currency}}</dd>
+  <dt>예상 비용</dt><dd>{{.Cost}}</dd>
+  <dt>목표 · 손절 · 무효화</dt><dd>{{.Target}} · {{.Stop}} · {{.Invalidation}}</dd>
+  <dt>만료</dt><dd>{{.Expiry}}</dd>
+  <dt>전략</dt><dd><code>{{.Strategy}}</code></dd>
+</dl>
+{{end}}
+
+{{define "order-plan-facts"}}
+<dl class="strategy-facts">
+  <dt>플랜</dt><dd>#{{.PlanID}} v{{.Version}} (종목의 최신 v{{.LatestVersion}})</dd>
+  <dt>종목 · 시장</dt><dd>{{.Symbol}} · {{.Market}} · {{.Session}} · {{.Venue}}</dd>
+  <dt>방향 · 상태</dt><dd>{{.Side}} · {{.State}}{{with .Reason}} · <code>{{.}}</code>{{end}}</dd>
+  <dt>플랜 계좌 유형</dt><dd>{{.PlanType}}{{if .MockOnly}} · 모의 전용{{end}}</dd>
+  <dt>규칙</dt><dd><code>{{.Rule}}</code></dd>
+  <dt>만료</dt><dd>{{.Expiry}}</dd>
+</dl>
+{{end}}
+
+{{define "order-preview"}}
+{{template "start" "승인 요청 미리보기"}}
+<a class="back" href="{{.Back}}">‹ 점수표</a>
+<h1>승인 요청 미리보기</h1>
+<p class="muted">미리보기는 아무것도 만들지 않습니다.</p>
+<section class="panel strategy" aria-label="레벨 플랜">
+  <h2>플랜 값</h2>
+  {{template "order-plan-facts" .}}
+</section>
+<section class="panel strategy" aria-label="계좌">
+  <h2>계좌 고르기</h2>
+  {{if .Accounts}}
+  <ul>{{range .Accounts}}<li data-account="{{.Account}}"><a href="{{.URL}}"{{if .Selected}} aria-current="true"{{end}}>{{.Account}}</a> · {{.Type}}{{with .Refusal}} · 요청 불가: {{.Reason}} (<code>{{.Code}}</code>){{with .Detail}} · {{.}}{{end}}{{end}}</li>{{end}}</ul>
+  {{else}}<p>AT에 이 플랜 시장의 계좌가 없습니다.</p>{{end}}
+  {{if .Account}}<p role="status"><strong>선택한 계좌 {{.Account}}</strong> · {{.Destination}}</p>{{end}}
+</section>
+<section class="panel strategy" aria-label="만들 주문">
+  <h2>만들 주문</h2>
+  {{if .Order}}{{template "order-values" .Order}}{{else}}<p>이 플랜 행으로 만들 주문이 없습니다.</p>{{end}}
+  {{with .Quote}}<p>저장 시세(실시간 아님) {{.}}</p>{{end}}{{with .QuoteNote}}<p class="muted">{{.}}</p>{{end}}
+  {{with .Refusal}}{{template "order-refusal" .}}{{end}}
+  {{if .CanConfirm}}
+  <form method="get" action="/order-requests/confirm"><input type="hidden" name="plan_id" value="{{.PlanID}}"><input type="hidden" name="account" value="{{.Account}}"><button class="strategy-approve">확인 화면으로</button></form>
+  {{else if not .Account}}<p>계좌를 고르면 확인 화면으로 갈 수 있습니다.</p>{{end}}
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "order-confirm"}}
+{{template "start" "승인 요청 확인"}}
+<h1>승인 요청 확인</h1>
+<section class="panel strategy" aria-label="확인할 요청">
+  {{template "order-plan-facts" .}}
+  {{with .Order}}{{template "order-values" .}}{{end}}
+  {{with .Quote}}<p>저장 시세(실시간 아님) {{.}}</p>{{end}}{{with .QuoteNote}}<p class="muted">{{.}}</p>{{end}}
+  <p role="status"><strong>계좌 {{.Account}}</strong> · {{.Destination}}</p>
+  <p>요청하는 운영자 {{.Operator}}</p>
+  <form method="post" action="/order-requests">
+    <input type="hidden" name="plan_id" value="{{.PlanID}}">
+    <input type="hidden" name="account" value="{{.Account}}">
+    <input type="hidden" name="request_id" value="{{.RequestID}}">
+    <button class="strategy-approve">{{if eq .AccountType "live"}}승인 요청 만들기{{else}}모의 주문 보내기{{end}}</button>
+    <a href="/order-requests/preview?plan_id={{.PlanID}}">취소</a>
+  </form>
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "order-result"}}
+{{template "start" "승인 요청 결과"}}
+<div class="empty" role="status" data-result="{{if .Live}}live{{else}}mock{{end}}">
+  <p><span class="flag {{if .Live}}buy{{else}}unknown{{end}}">{{if .Live}}실계좌{{else}}모의 계좌{{end}} · {{.Account}}</span></p>
+  <strong>{{.Headline}}</strong>
+  <p>{{.Note}}</p>
+  {{if .Replayed}}<p>이미 처리한 요청 ID의 저장된 결과입니다. 이번에는 아무것도 새로 만들지 않았습니다.</p>{{end}}
+</div>
+<section class="panel strategy" aria-label="요청 내용">
+  <dl class="strategy-facts">
+    <dt>요청 ID</dt><dd><code>{{.RequestID}}</code></dd>
+    <dt>플랜</dt><dd>#{{.PlanID}} v{{.PlanVersion}}</dd>
+    {{with .ProposalID}}<dt>제안 ID</dt><dd><code>{{.}}</code></dd>{{end}}
+    {{with .MockRef}}<dt>모의 주문 참조</dt><dd><code>{{.}}</code></dd>{{end}}
+    {{range .Details}}<dt><code>{{.Name}}</code></dt><dd>{{.Value}}</dd>{{end}}
+  </dl>
+  {{template "order-values" .Order}}
+</section>
+{{with .Retry}}{{template "order-retry" .}}{{end}}
+<p>{{if and .Live .ProposalID}}<a href="/order-approvals/proposal?id={{.ProposalID}}">제안 상세</a> · {{end}}<a href="/order-approvals">승인함</a></p>
+{{template "end"}}
+{{end}}

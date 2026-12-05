@@ -388,3 +388,34 @@ func TestBoardLiveTapeGate(t *testing.T) {
 		t.Fatalf("invalid live tape value was not refused naming the setting: %v", err)
 	}
 }
+
+func TestOrderBoardSettingsGoTogetherAndOnlyForBoard(t *testing.T) {
+	board := with(fullAccess, EnvScoringBaseURL, "http://127.0.0.1:1", EnvScoringReadToken, "t")
+	cfg, err := Load([]string{"--profile", "board"}, env(board))
+	if err != nil || cfg.OrderBoard.Enabled() {
+		t.Fatalf("unset: %+v, %v", cfg.OrderBoard, err)
+	}
+	cfg, err = Load([]string{"--profile", "board"}, env(with(board, EnvOrderApprovalBaseURL, " http://127.0.0.1:2 ", EnvOrderApprovalToken, "a")))
+	if err != nil || !cfg.OrderBoard.Enabled() || cfg.OrderBoard.LevelPlansToken != "" || cfg.OrderBoard.BaseURL != "http://127.0.0.1:2" {
+		t.Fatalf("without level plans: %+v, %v", cfg.OrderBoard, err)
+	}
+	cfg, err = Load([]string{"--profile", "board"}, env(with(board, EnvOrderApprovalBaseURL, "http://127.0.0.1:2", EnvOrderApprovalToken, "a", EnvLevelPlansToken, " l ")))
+	if err != nil || cfg.OrderBoard.LevelPlansToken != "l" {
+		t.Fatalf("with level plans: %+v, %v", cfg.OrderBoard, err)
+	}
+	for _, partial := range [][]string{
+		{EnvOrderApprovalBaseURL, "http://127.0.0.1:2"},
+		{EnvOrderApprovalToken, "secret-approval"},
+		{EnvLevelPlansToken, "secret-level"},
+		{EnvOrderApprovalBaseURL, "http://127.0.0.1:2", EnvLevelPlansToken, "secret-level"},
+	} {
+		_, err := Load([]string{"--profile", "board"}, env(with(board, partial...)))
+		if err == nil || strings.Contains(err.Error(), "secret-") || strings.Contains(err.Error(), "127.0.0.1:2") {
+			t.Errorf("%v: err = %v", partial, err)
+		}
+	}
+	cfg, err = Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvOrderApprovalToken, "a")))
+	if err != nil || cfg.OrderBoard != (OrderBoard{}) {
+		t.Fatalf("retro ignores order settings: %+v, %v", cfg.OrderBoard, err)
+	}
+}

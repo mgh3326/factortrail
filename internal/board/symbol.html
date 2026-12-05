@@ -90,6 +90,16 @@
   <div class="empty" role="status">{{if .Run.LevelPlanReason}}{{planReason .Run.LevelPlanReason}}{{else}}레벨 계획 정보 없음{{end}}</div>
   {{end}}
 </section>
+{{if hasOrderBoard}}
+<section class="order-request-section" aria-label="승인 요청">
+  <h2>승인 요청 · 현재 레벨 플랜</h2>
+  {{if levelPlansEnabled}}
+  <div class="empty" role="status" hx-get="{{orderPlansURL .Market .Row.Symbol}}" hx-trigger="load" hx-swap="outerHTML">현재 플랜을 읽는 중입니다.</div>
+  {{else}}
+  <div class="empty" role="status"><strong>플랜 읽기 꺼져 있음</strong></div>
+  {{end}}
+</section>
+{{end}}
 <section>
   <h2>왜 이 점수인가</h2>
   {{if .Factors}}

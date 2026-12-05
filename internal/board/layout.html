@@ -9,7 +9,7 @@
   <script defer src="/assets/htmx.min.js"></script>
 </head>
 <body hx-history="false">
-<header><a href="/">Factortrail</a><nav aria-label="메뉴"><a href="/orders">주문·체결</a>{{if hasStrategies}}<a href="/strategies">전략</a>{{end}}</nav></header>
+<header><a href="/">Factortrail</a><nav aria-label="메뉴"><a href="/orders">주문·체결</a>{{if hasStrategies}}<a href="/strategies">전략</a>{{end}}{{if hasOrderBoard}}<a href="/order-approvals">승인함</a>{{end}}</nav></header>
 <main>
 {{end}}
 {{define "end"}}</main>

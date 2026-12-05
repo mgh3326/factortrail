@@ -399,6 +399,13 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		opts = append(opts, board.WithStrategies(strategies))
 	}
+	if cfg.OrderBoard.Enabled() {
+		orders, orderErr := autotrader.NewOrderBoard(cfg.OrderBoard.BaseURL, cfg.OrderBoard.ApprovalToken, cfg.OrderBoard.LevelPlansToken)
+		if orderErr != nil {
+			return nil, orderErr
+		}
+		opts = append(opts, board.WithOrderBoard(orders))
+	}
 	opts = append(opts, board.WithSwing(source))
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {

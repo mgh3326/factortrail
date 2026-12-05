@@ -271,3 +271,4 @@ header nav { display: flex; gap: 1rem; }
 .strategy-history { margin: .4rem 0; padding-left: 1.2rem; }
 .strategy button { min-height: 44px; padding: .4rem 1rem; border: 1px solid var(--accent); background: var(--panel); color: var(--accent); font: inherit; cursor: pointer; }
 .strategy button.strategy-pause { border-color: var(--stale); color: var(--stale); }
+.order-plans button, .order-retry button { min-height: 44px; padding: .4rem 1rem; border: 1px solid var(--accent); background: var(--panel); color: var(--accent); font: inherit; cursor: pointer; }
