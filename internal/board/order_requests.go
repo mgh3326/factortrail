@@ -397,7 +397,7 @@ func newOrderResultPage(result autotrader.OrderRequestResult) orderResultPage {
 		if !page.Live {
 			page.Headline = "모의 계좌 결과 · 확인할 수 없습니다"
 		}
-		page.Note = "새 확인 화면을 만들지 말고 같은 요청 ID로 다시 확인하세요. AT는 같은 요청 ID를 한 번만 처리합니다."
+		page.Note = "AT가 이 요청을 끝까지 처리했는지 알 수 없습니다."
 		page.Retry = retry
 	}
 	for _, key := range []string{"code", "error_class", "error_code", "status", "reason", "correlation_id", "ledger_id", "client_order_id", "ledger_tracking_unavailable", "result_unrecorded"} {

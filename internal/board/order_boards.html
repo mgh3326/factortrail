@@ -100,10 +100,7 @@
   {{if .Unknown}}<p>처리 여부를 알 수 없습니다. 다시 누르기 전에 상태를 확인하세요.</p>{{end}}
 </div>
 {{template "rung-results" .Rungs}}
-{{with .Retry}}
-<p>새 확인 화면을 만들지 말고 아래 버튼으로 같은 요청 ID를 다시 보내세요. AT는 같은 요청 ID를 한 번만 처리합니다.</p>
-{{template "order-retry" .}}
-{{end}}
+{{with .Retry}}{{template "order-retry" .}}{{end}}
 {{if .LossCutToken}}
 <form class="order-retry" method="post" action="/order-approvals/loss-cut-review">
   <input type="hidden" name="id" value="{{.ProposalID}}">
@@ -116,6 +113,7 @@
 {{end}}
 
 {{define "order-retry"}}
+<p>새 확인 화면을 만들지 말고 아래 버튼으로 같은 요청 ID를 다시 보내세요. AT는 같은 요청 ID를 한 번만 처리합니다.</p>
 <form class="order-retry" method="post" action="/order-requests">
   <input type="hidden" name="plan_id" value="{{.PlanID}}">
   <input type="hidden" name="account" value="{{.Account}}">
