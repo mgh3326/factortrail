@@ -137,8 +137,8 @@ func spanOps(ev *sentry.Event) map[string]*sentry.Span {
 }
 
 // A cold board request through the real handler stack is one transaction
-// whose child spans are auth and render; its scoring refresh runs separately
-// in the background. A rejected request has the auth span only.
+// with auth, scoring and render spans. The background refresh has its own
+// transaction, and a rejected request has the auth span only.
 func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"runs":[],"next_offset":null}`)
@@ -179,7 +179,9 @@ func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics := observe.NewMetrics()
+	refreshGate := make(chan struct{})
 	view, err := board.New(observedScoring{next: source}, board.WithLatestRunRefreshObserver(func(ctx context.Context) (context.Context, func()) {
+		<-refreshGate
 		return observe.StartBackground(ctx, metrics, errs, observe.BackgroundBoardRefresh)
 	}))
 	if err != nil {
@@ -192,6 +194,7 @@ func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
 	req.Header.Set("Cf-Access-Jwt-Assertion", assertion)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
+	close(refreshGate)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("authorized board status = %d", rr.Code)
 	}
@@ -236,22 +239,25 @@ func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
 	}
 
 	ops := spanOps(board)
-	for _, op := range []string{observe.StageAuth, observe.StageRender} {
+	for _, op := range []string{observe.StageAuth, observe.StageScoringRuns, observe.StageRender} {
 		if ops[op] == nil {
 			t.Fatalf("board transaction lacks the %q span; has %d spans", op, len(board.Spans))
 		}
 	}
-	if ops[observe.StageScoringRuns] != nil {
-		t.Fatal("cold board transaction unexpectedly waited for a scoring read")
+	if got := fmt.Sprint(ops[observe.StageScoringRuns].Data["queries"]); got != "1" {
+		t.Fatalf("cold board scoring queries = %s, want 1", got)
 	}
-	refreshOps := spanOps(refresh)
-	if got := fmt.Sprint(refreshOps[observe.StageScoringRuns].Data["queries"]); got != "1" {
+	refreshScoring := spanOps(refresh)[observe.StageScoringRuns]
+	if refreshScoring == nil {
+		t.Fatal("background refresh transaction lacks the scoring span")
+	}
+	if got := fmt.Sprint(refreshScoring.Data["queries"]); got != "1" {
 		t.Fatalf("background scoring queries = %s, want 1", got)
 	}
 	metricsResponse := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if !strings.Contains(metricsResponse.Body.String(), `factortrail_request_stage_duration_seconds_count{stage="scoring.runs"} 1`) {
-		t.Fatalf("background scoring stage was not measured:\n%s", metricsResponse.Body.String())
+	if !strings.Contains(metricsResponse.Body.String(), `factortrail_request_stage_duration_seconds_count{stage="scoring.runs"} 2`) {
+		t.Fatalf("request and background scoring stages were not both measured:\n%s", metricsResponse.Body.String())
 	}
 	if got := fmt.Sprint(board.Extra["http.response.status_code"]); got != "200" {
 		t.Fatalf("board status = %s, want 200", got)

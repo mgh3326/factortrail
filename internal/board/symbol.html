@@ -73,6 +73,11 @@
 </section>
 <section>
   <h2>레벨 계획</h2>
+  <div class="panel plan">
+    <p class="plan-state">회차 후 생성 계획 · {{label .Board}}</p>
+    {{template "plan" (planView .Row .Market .Board .Run.Session .Run.Venue .Run.ID)}}
+  </div>
+  <h3>기준 시점 계획</h3>
   {{with .Run.LevelPlan}}
   <div class="panel plan">
     <p class="plan-state">{{historicalPlanState .State}}{{with .QuoteCurrency}} · 기준 통화 {{.}}{{end}}</p>

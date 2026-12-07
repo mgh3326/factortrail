@@ -223,7 +223,8 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 		Factors: map[string]at.ScoringFactor{"alpha_entry": {Usage: "used", Percentile: "0.8"}},
 	}
 	plan := &at.DerivedLevelPlan{
-		State: "active", BuyLimitPrice: stringPointer("71000"), BuyMaxPrice: stringPointer("72000"),
+		State: "active", RowKind: new("new_entry"), Side: new("buy"),
+		BuyLimitPrice: stringPointer("71000"), BuyMaxPrice: stringPointer("72000"),
 		Quantity: stringPointer("2"), Notional: stringPointer("142000"),
 	}
 	newEntry.DerivedLevelPlan = plan
@@ -233,8 +234,8 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 			"position_qty": "10", "average_cost": "70000", "unrealized_pct": "0.12",
 			"reason_codes": []any{"below_threshold", "stale_position"}, "future_metric": "kept",
 		},
-		Factors:          map[string]at.ScoringFactor{"beta_addon": {Usage: "used", Percentile: "0.2"}},
-		DerivedLevelPlan: plan,
+		Factors:                map[string]at.ScoringFactor{"beta_addon": {Usage: "used", Percentile: "0.2"}},
+		DerivedLevelPlanReason: "row_kind_mismatch",
 	}
 	legacy := at.ScoringRow{Symbol: "000660", Name: "SK하이닉스", Rank: &legacyRank, BuyStrength: "0.5", Factors: map[string]at.ScoringFactor{}}
 	run.Boards["buy"] = []at.ScoringRow{newEntry, addOn, legacy}
@@ -246,8 +247,8 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 		"미실현 수익률: &#43;0.12%", "사유 코드: below_threshold, stale_position", "future metric: kept",
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=new_entry&amp;run=`+runID+`&amp;symbol=005930"`,
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=add_on&amp;run=`+runID+`&amp;symbol=005930"`,
-		"계획 있는 종목 1개", "계획은 신규 진입 행 기준", "매수 지정가·상한: 71,000 – 72,000")
-	if got := strings.Count(board, "매수 지정가·상한: 71,000 – 72,000"); got != 1 {
+		"계획 있는 종목 1개", "계획 없음(다른 행 기준 계획)", "주문 가격: 지정가 71,000 · 상한 72,000")
+	if got := strings.Count(board, "주문 가격: 지정가 71,000 · 상한 72,000"); got != 1 {
 		t.Fatalf("rendered plan detail %d times, want once", got)
 	}
 	if got := strings.Count(board, `class="candidate"`); got != 3 {
@@ -278,7 +279,7 @@ func TestAddOnOnlyPlanAndLegacyDetailFallback(t *testing.T) {
 	}}
 	h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
 	board := request(t, h, "GET", "/?market=kr", false, 200)
-	requireText(t, board, "계획 있는 종목 1개", "매수 지정가·상한: 70,000")
+	requireText(t, board, "계획 있는 종목 1개", "주문 가격: 지정가 70,000")
 
 	legacyLink := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=005930", false, 200)
 	requireText(t, legacyLink, "추가 매수", "저장 점수(회차 기준)")
@@ -1047,7 +1048,7 @@ func TestBoardSeparatesUsedFactorsAndReadiness(t *testing.T) {
 	}
 	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
 	requireText(t, body, "사용 요인 5/5 · 준비율 55%", "사용 요인 미기록 · 준비율 미기록", `title="377/500"`, `title="0.55"`)
-	requireText(t, body, "산식 v4", "매수 점수 읽는 법", "사용한 요인의 백분위를 가중평균", "체결률과 비용 차감 후 수익률")
+	requireText(t, body, "산식 v4", "매수 점수 읽는 법", "사용한 요인의 백분위를 가중평균", "주문 결과와 비용 차감 후 수익률")
 	rejectText(t, body, "0/5", "0/10")
 
 	sell := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr&board=sell", false, 200)
@@ -1166,16 +1167,20 @@ func TestBoardPrevRunDeltas(t *testing.T) {
 }
 
 func TestBuyBoardShowsDerivedPlanCells(t *testing.T) {
+	nowFunc = func() time.Time { return time.Date(2026, 11, 30, 6, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { nowFunc = time.Now })
 	run := testRun("kr")
 	run.Boards["buy"] = []at.ScoringRow{
 		{
 			Symbol: "111111", Rank: new(1), BuyStrength: "0.5", Factors: map[string]at.ScoringFactor{},
 			DerivedLevelPlan: &at.DerivedLevelPlan{
+				PlanID: new(int64(90001)), PlanVersion: 2,
 				State: "active", MockOnly: true, QuoteCurrency: "KRW",
 				BuyLimitPrice: new("100.10"), BuyMaxPrice: new("105"),
 				Quantity: new("10"), Notional: new("1001.00"),
 				SellTargetPrice: new("120"), StopPrice: new("95"),
 				ValidUntil: new("2026-12-01T00:00:00Z"),
+				DataCutoff: "2026-11-30T05:00:00+00:00",
 			},
 		},
 		{
@@ -1193,10 +1198,11 @@ func TestBuyBoardShowsDerivedPlanCells(t *testing.T) {
 	}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=buy&run="+runID, false, 200)
 	requireText(t, body,
-		"계획 · 주문 아님", "모의 전용",
-		"활성", "매수 지정가·상한: 100 – 105", "수량·금액: 10 · 1,001 KRW",
-		"목표: 120", "손절·무효화: 95 · 미제공", "만기: 2026-12-01 09:00 KST",
-		"관찰", "가격 봉 누락", "만기 2026-12-02 09:00 KST",
+		"계획 #90001 v2 · 주문 아님 · 모의 전용 · 계획 유효", "모의 전용",
+		"신규 진입 · 국내 · 정규장 · 기준 2026-11-30 14:00 KST · 만료 2026-12-01 09:00 KST",
+		"주문 가격: 지정가 100 · 상한 105", "수량 10 · 금액 1,001 KRW",
+		"목표: 120", "손절·무효화: 95",
+		"감시 대기 · 가격 봉 누락", "만료 2026-12-02 09:00 KST",
 		"계획 없음(해당 회차의 계획 없음)",
 	)
 }
@@ -1210,11 +1216,13 @@ func TestBuyBoardWatchUnknownReasonRendersCode(t *testing.T) {
 		},
 	}}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=buy&run="+runID, false, 200)
-	requireText(t, body, "관찰", "future_reason")
+	requireText(t, body, "감시 대기 · future_reason")
 	rejectText(t, body, "기타 계획 근거")
 }
 
 func TestSellBoardShowsDerivedPlanCells(t *testing.T) {
+	nowFunc = func() time.Time { return time.Date(2026, 11, 30, 6, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { nowFunc = time.Now })
 	run := testRun("kr")
 	run.States = map[string]at.ScoringBoardState{"sell": {State: "held", Reason: "holdings_snapshot_stale"}}
 	run.Boards["sell"] = []at.ScoringRow{
@@ -1222,9 +1230,12 @@ func TestSellBoardShowsDerivedPlanCells(t *testing.T) {
 			Symbol: "111111", Factors: map[string]at.ScoringFactor{},
 			HoldingsOldestObservedAt: &run.CutoffAt,
 			DerivedLevelPlan: &at.DerivedLevelPlan{
-				State: "active", QuoteCurrency: "KRW",
-				SellTargetPrice: new("120"), StopPrice: new("95"),
-				InvalidationPrice: new("90"),
+				State: "active", Side: new("reduce"), QuoteCurrency: "KRW",
+				Trigger:    &at.PlanTrigger{Kind: "bid_target_or_stop", Params: map[string]string{"target_price": "120", "stop_price": "95"}},
+				OrderPrice: &at.PlanOrderPrice{Method: "limit_at_bid", LowerBound: "93", UpperBound: "120"},
+				Held: &at.PlanHeld{Decision: "reduce", Quantity: at.PlanHeldQuantity{
+					Held: new("10"), Planned: new("3"), ReservationState: "known",
+				}},
 			},
 		},
 		{
@@ -1234,7 +1245,10 @@ func TestSellBoardShowsDerivedPlanCells(t *testing.T) {
 	}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=sell&run="+runID, false, 200)
 	requireText(t, body,
-		"계획 · 주문 아님", "목표: 120", "손절·무효화: 95 · 90",
+		"계획 · 주문 아님 · 실전 · 계획 유효", "보유분 감축",
+		"익절 조건: 매수호가 ≥ 120", "손절 조건: 매수호가 ≤ 95",
+		"주문 가격: 최우선 매수호가 · 하한 93 · 상한 120",
+		"감축 수량 3 · 보유 10",
 		"계획 없음(계획 정보를 불러올 수 없음)",
 	)
 }
@@ -1264,18 +1278,31 @@ func TestFuturesBoardsShowMissingPlanReason(t *testing.T) {
 }
 
 func TestDerivedPlanVocabulary(t *testing.T) {
-	if got := derivedPlanState("active"); got != "활성" {
-		t.Errorf("derivedPlanState(active) = %q", got)
-	}
-	if got := derivedPlanState("watch"); got != "관찰" {
-		t.Errorf("derivedPlanState(watch) = %q", got)
-	}
-	if got := derivedPlanState("bogus"); !containsHangul(got) {
-		t.Errorf("derivedPlanState(bogus) = %q, want Korean fallback", got)
+	now := time.Date(2026, 11, 30, 6, 0, 0, 0, time.UTC)
+	valid := "2026-12-01T00:00:00Z"
+	expired := "2026-11-30T04:00:00Z"
+	for _, tc := range []struct {
+		name, status, reason string
+		plan                 *at.DerivedLevelPlan
+	}{
+		{"active valid", "계획 유효", "", &at.DerivedLevelPlan{State: "active", ValidUntil: &valid}},
+		{"active expired", "계획 만료", "", &at.DerivedLevelPlan{State: "active", ValidUntil: &expired}},
+		{"active no expiry", "계획 유효", "", &at.DerivedLevelPlan{State: "active"}},
+		{"watch", "감시 대기", "가격 봉 누락", &at.DerivedLevelPlan{State: "watch", ReasonCode: new("missing_bars")}},
+		{"watch hold", "감시 대기", "장기 보유 판단", &at.DerivedLevelPlan{State: "watch", ReasonCode: new("long_horizon_hold")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, reason := planStatus(tc.plan, now)
+			if status != tc.status || reason != tc.reason {
+				t.Fatalf("planStatus = %q, %q, want %q, %q", status, reason, tc.status, tc.reason)
+			}
+		})
 	}
 	for reason, want := range map[string]string{
-		"no_plan_for_run": "해당 회차의 계획 없음", "plan_product_unsupported": "상품 미지원",
-		"source_unavailable": "계획 정보를 불러올 수 없음",
+		"no_plan_for_run": "해당 회차의 계획 없음", "no_reduce_plan": "감축 계획 없음",
+		"not_applicable_board": "이 보드에는 계획 없음", "row_kind_mismatch": "다른 행 기준 계획",
+		"plan_product_unsupported": "상품 미지원",
+		"source_unavailable":       "계획 정보를 불러올 수 없음",
 	} {
 		if got := derivedPlanReason(reason); got != want {
 			t.Errorf("derivedPlanReason(%q) = %q, want %q", reason, got, want)

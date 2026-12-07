@@ -107,23 +107,31 @@
     {
       "name": "autotrader-candidate-scoring-v1",
       "source_repo": "https://github.com/mgh3326/auto_trader",
-      "source_commit": "b23008a0010ebe2a5672b90fb15ca16ea5086339",
+      "source_commit": "58862d0c1703b8f25453e285ee7aefe3f6d45524",
       "source_path": "contracts/candidate-scoring/v1/openapi.yaml",
       "path": "contracts/autotrader/candidate-scoring/v1/openapi.yaml",
-      "sha256": "26ddbf7c70739281bd86da2c556e85d2312f45832b20a11d9a398943ff1dd6b0",
+      "sha256": "47cbec5e6960954cad92101d82d9b306e0f165f7301fa093a6016dcf7a1efab9",
       "examples_source_path": "contracts/candidate-scoring/v1/examples",
       "examples": [
         {
+          "path": "contracts/autotrader/candidate-scoring/v1/examples/plan_outcomes.yaml",
+          "sha256": "68ed9c2e01a9b4a9079fe0f684d0e790edeb0fa1a41a56a7770dac5b1acc20b1"
+        },
+        {
           "path": "contracts/autotrader/candidate-scoring/v1/examples/run.yaml",
-          "sha256": "58c10abe2ea0b02836a7e6beb3e9a09dd551b0e799e8b03ec8b8c3c5a53f18a4"
+          "sha256": "6d4e2c0ae8767f1e4184584247d1e0c4d3d54ea1b4c1b94653c6c9fa18777416"
         },
         {
           "path": "contracts/autotrader/candidate-scoring/v1/examples/run_page.yaml",
-          "sha256": "12f2a042e9e9a8a48ae772cc1d544db926808b2ac723bcabebcdcc837d040266"
+          "sha256": "5b73b0a03fbc8175cb97af5c3784115f98757fb34947149cc6e299867f4490ed"
         },
         {
           "path": "contracts/autotrader/candidate-scoring/v1/examples/symbol.yaml",
-          "sha256": "f6356b9e7cb02f4ffc2ccdec6f4ccb21e52141a5b3bd40143a45266fa8936685"
+          "sha256": "f640e230b4c8483a043d9723402ed0dbe08881325c620d1f21f13383912a7e41"
+        },
+        {
+          "path": "contracts/autotrader/candidate-scoring/v1/examples/upbit_add_on_plans.yaml",
+          "sha256": "da39e1c48b78a39c2f8eacbad6bbeadc5791c04513c380f20beee249bbb6da45"
         }
       ]
     }

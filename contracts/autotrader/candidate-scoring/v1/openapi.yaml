@@ -3,6 +3,138 @@ info:
   title: Candidate Scoring Read API
   version: 1.0.0
 paths:
+  /trading/api/candidate-scoring/plan-outcomes:
+    get:
+      tags:
+      - candidate-scoring
+      summary: Evaluate stored level plans using closed one-minute bars
+      description: The response also carries candidates, one closed outcome per buy or sell
+        scoring row of the runs behind the cohort, with the stored row it came from. A price
+        touch is never a fill. A null outcome means the stored evidence cannot decide.
+        Defaults to the newest batch. At most 300 plans may match the selected filters.
+        The aggregate covers the selected cohort, and limit and offset page the rows.
+        To read a later page from the same cohort, send the first response's evaluated_at
+        back with the next offset, together with its batch_id when it has one. The cutoff is
+        pinned, so a batch or minute observed after it changes nothing; a batch committed
+        late with an earlier observation time can still join a date or run_id cohort.
+        The default cohort (newest batch) is fully pinned by batch_id. A row whose outcome is pending and whose reason is
+        collection_coverage_unproven or collection_gap is provisional, not a miss. The
+        collector is not proven to have covered every minute through the evaluation (or the
+        expiry, whichever is first), so the row is left out of the aggregate rates and means.
+      operationId: get_level_plan_outcomes
+      parameters:
+      - name: market
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+      - name: from
+        in: query
+        required: false
+        description: Inclusive plan session date (lower bound)
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: false
+        description: Inclusive plan session date (upper bound)
+        schema:
+          type: string
+          format: date
+      - name: run_id
+        in: query
+        required: false
+        description: Candidate-scoring run ID
+        schema:
+          type: string
+          format: uuid
+      - name: batch_id
+        in: query
+        required: false
+        description: Level-plan batch of a previous response; needs evaluated_at
+        schema:
+          type: integer
+          minimum: 1
+      - name: evaluated_at
+        in: query
+        required: false
+        description: Past instant with a timezone, from a previous response; pins the cutoff of the whole cohort
+        schema:
+          type: string
+          format: date-time
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          default: 0
+      - name: candidate_offset
+        in: query
+        required: false
+        description: Offset of the candidate page; limit pages candidates too
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          default: 0
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeReport'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '422':
+          description: Invalid query, inverted session date range, or cohort exceeds 300 plans
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutcomeQueryError'
+        '401':
+          description: Read token mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Read token missing or unconfigured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Surface disabled or requested resource absent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Read storage unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /trading/api/candidate-scoring/runs:
     get:
       tags:
@@ -203,6 +335,914 @@ paths:
                 $ref: '#/components/schemas/Error'
 components:
   schemas:
+    OutcomeQueryError:
+      oneOf:
+      - $ref: '#/components/schemas/HTTPValidationError'
+      - $ref: '#/components/schemas/Error'
+    OutcomeGroup:
+      properties:
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        board:
+          title: Board
+          type: string
+        rank_bucket:
+          enum:
+          - 1-5
+          - 6-10
+          - 11-20
+          - 21+
+          title: Rank Bucket
+          type: string
+        counts:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            enum:
+            - not_evaluated
+            - excluded_unreconciled_close
+            - no_minute_bars
+            - pending
+            - not_touched
+            - expired_open
+            - stopped
+            - target_hit
+            - ambiguous_same_bar
+            - invalidated
+          title: Counts
+          type: object
+        touch_rate:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Touch Rate
+        target_first_rate:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Target First Rate
+        mean_net_return_10bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Net Return 10Bp
+        mean_net_return_25bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Net Return 25Bp
+        mean_mfe_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Mfe Pct
+        mean_mae_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Mean Mae Pct
+      required:
+      - market
+      - board
+      - rank_bucket
+      - counts
+      - touch_rate
+      - target_first_rate
+      - mean_net_return_10bp
+      - mean_net_return_25bp
+      - mean_mfe_pct
+      - mean_mae_pct
+      title: OutcomeGroup
+      type: object
+    OutcomeRow:
+      properties:
+        outcome:
+          enum:
+          - not_evaluated
+          - excluded_unreconciled_close
+          - no_minute_bars
+          - pending
+          - not_touched
+          - expired_open
+          - stopped
+          - target_hit
+          - ambiguous_same_bar
+          - invalidated
+          title: Outcome
+          type: string
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Reason
+        touched_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Touched At
+        touch_label:
+          anyOf:
+          - const: touch, not a fill
+            type: string
+          - type: 'null'
+          default: null
+          title: Touch Label
+        exit_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Exit At
+        entry_reference:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Entry Reference
+        exit_reference:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Exit Reference
+        gross_return:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Gross Return
+        net_return_10bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Net Return 10Bp
+        net_return_25bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Net Return 25Bp
+        mfe_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Mfe Pct
+        mae_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Mae Pct
+        plan_id:
+          title: Plan Id
+          type: integer
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        symbol:
+          title: Symbol
+          type: string
+        cutoff_at:
+          format: date-time
+          title: Cutoff At
+          type: string
+        valid_until:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Valid Until
+        mock_only:
+          title: Mock Only
+          type: boolean
+        scoring_run_id:
+          anyOf:
+          - format: uuid
+            type: string
+          - type: 'null'
+          title: Scoring Run Id
+        board:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Board
+        rank:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Rank
+      required:
+      - outcome
+      - plan_id
+      - market
+      - symbol
+      - cutoff_at
+      - valid_until
+      - mock_only
+      - scoring_run_id
+      - board
+      - rank
+      title: OutcomeRow
+      type: object
+    OutcomeReport:
+      properties:
+        evaluated_at:
+          format: date-time
+          title: Evaluated At
+          type: string
+        batch_id:
+          type:
+          - integer
+          - 'null'
+          description: The one batch every row belongs to, or null when the cohort spans
+            several batches or is empty
+        rows:
+          items:
+            $ref: '#/components/schemas/OutcomeRow'
+          title: Rows
+          type: array
+        total:
+          type: integer
+          minimum: 0
+          maximum: 300
+          description: Number of plans in the selected cohort
+        next_offset:
+          type:
+          - integer
+          - 'null'
+          description: Next row offset, or null at the end of the cohort
+        aggregate:
+          items:
+            $ref: '#/components/schemas/OutcomeGroup'
+          title: Aggregate
+          type: array
+        candidates:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CandidateOutcome'
+            type: array
+          - type: 'null'
+          default: null
+          title: Candidates
+        candidate_total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Candidate Total
+        candidate_next_offset:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Candidate Next Offset
+        candidate_counts:
+          anyOf:
+          - additionalProperties:
+              type: integer
+            type: object
+          - type: 'null'
+          default: null
+          title: Candidate Counts
+        candidate_unavailable_reason:
+          anyOf:
+          - enum:
+            - cohort_too_large
+            - scoring_runs_unavailable
+            type: string
+          - type: 'null'
+          default: null
+          title: Candidate Unavailable Reason
+        candidate_sources:
+          additionalProperties:
+            enum:
+            - ok
+            - unavailable
+            type: string
+          title: Candidate Sources
+          type: object
+      required:
+      - evaluated_at
+      - batch_id
+      - rows
+      - total
+      - next_offset
+      - aggregate
+      - candidates
+      - candidate_total
+      - candidate_next_offset
+      - candidate_counts
+      - candidate_unavailable_reason
+      - candidate_sources
+      title: OutcomeReport
+      type: object
+    CandidateOutcome:
+      properties:
+        scoring_run_id:
+          format: uuid
+          title: Scoring Run Id
+          type: string
+        board:
+          enum:
+          - buy
+          - sell
+          title: Board
+          type: string
+        symbol:
+          title: Symbol
+          type: string
+        row_kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Row Kind
+        rank:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Rank
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        session_date:
+          format: date
+          title: Session Date
+          type: string
+        run_session:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Session
+        run_cutoff_at:
+          format: date-time
+          title: Run Cutoff At
+          type: string
+        outcome:
+          anyOf:
+          - enum:
+            - no_plan
+            - condition_not_met
+            - order_refused
+            - unfilled
+            - partially_filled
+            - filled
+            - held
+            type: string
+          - type: 'null'
+          title: Outcome
+        final:
+          title: Final
+          type: boolean
+        reason:
+          enum:
+          - no_plan_batch
+          - scoring_row_unranked
+          - not_selected_for_plan
+          - plan_built_from_other_row
+          - plan_watch
+          - hold_decision
+          - window_open
+          - window_expired
+          - touched_without_order
+          - order_working
+          - order_closed_unfilled
+          - send_unresolved
+          - order_closed
+          - full_quantity
+          - refused_before_send
+          - rejected_by_venue
+          - collection_coverage_unproven
+          - collection_gap
+          - no_minute_bars
+          - unreconciled_close
+          - order_evidence_unavailable
+          - fill_quantity_unproven
+          title: Reason
+          type: string
+        evidence:
+          $ref: '#/components/schemas/Evidence'
+        order_rows:
+          items:
+            $ref: '#/components/schemas/Evidence'
+          title: Order Rows
+          type: array
+        plan:
+          anyOf:
+          - $ref: '#/components/schemas/PlanRef'
+          - type: 'null'
+          default: null
+        touched_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Touched At
+        touch_label:
+          anyOf:
+          - const: touch, not a fill
+            type: string
+          - type: 'null'
+          default: null
+          title: Touch Label
+        fill:
+          anyOf:
+          - $ref: '#/components/schemas/Fill'
+          - type: 'null'
+          default: null
+        horizons:
+          items:
+            $ref: '#/components/schemas/Horizon'
+          title: Horizons
+          type: array
+        timestamps:
+          $ref: '#/components/schemas/Timestamps'
+        not_run:
+          anyOf:
+          - $ref: '#/components/schemas/PathBlock'
+          - type: 'null'
+          default: null
+      required:
+      - scoring_run_id
+      - board
+      - symbol
+      - row_kind
+      - rank
+      - market
+      - session_date
+      - run_session
+      - run_cutoff_at
+      - outcome
+      - final
+      - reason
+      - evidence
+      - timestamps
+      title: CandidateOutcome
+      type: object
+    Evidence:
+      description: The stored row something came from; refs are internal row ids only.
+      properties:
+        source:
+          enum:
+          - scoring_run
+          - level_plan
+          - mock_strategy_orders
+          - execution_child_request
+          - upbit_pilot_event
+          - kis_nxt_pilot_event
+          title: Source
+          type: string
+        ref:
+          title: Ref
+          type: string
+        account_class:
+          anyOf:
+          - enum:
+            - live
+            - mock
+            type: string
+          - type: 'null'
+          default: null
+          title: Account Class
+        path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Path
+        state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: State
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Reason
+        plan_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Plan Id
+      required:
+      - source
+      - ref
+      title: Evidence
+      type: object
+    Fill:
+      properties:
+        side:
+          enum:
+          - buy
+          - sell
+          title: Side
+          type: string
+        quantity:
+          pattern: ^-?[0-9]+(\.[0-9]+)?$
+          title: Quantity
+          type: string
+        order_quantity:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Order Quantity
+        price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Price
+        plan_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Plan Price
+        plan_price_kind:
+          anyOf:
+          - enum:
+            - buy_limit
+            - sell_target
+            - sell_stop
+            type: string
+          - type: 'null'
+          title: Plan Price Kind
+        fill_vs_plan_bps:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Fill Vs Plan Bps
+        cost:
+          anyOf:
+          - $ref: '#/components/schemas/FillCost'
+          - type: 'null'
+      required:
+      - side
+      - quantity
+      - order_quantity
+      - price
+      - plan_price
+      - plan_price_kind
+      - fill_vs_plan_bps
+      - cost
+      title: Fill
+      type: object
+    FillCost:
+      description: '``recorded`` is what the broker reported; ``estimated`` is a model.'
+      properties:
+        amount:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Amount
+        currency:
+          title: Currency
+          type: string
+        basis:
+          enum:
+          - recorded
+          - estimated
+          title: Basis
+          type: string
+        model_bps:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Model Bps
+      required:
+      - amount
+      - currency
+      - basis
+      title: FillCost
+      type: object
+    Horizon:
+      description: 'Return and adverse excursion from the fill time to the end of a horizon.
+
+
+        For a buy, a positive return means the price rose; for a sell, that it fell.
+
+        ``mae_pct`` is never positive.'
+      properties:
+        horizon:
+          enum:
+          - 15m
+          - 1h
+          - close
+          title: Horizon
+          type: string
+        status:
+          enum:
+          - closed
+          - pending
+          - unavailable
+          title: Status
+          type: string
+        ends_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Ends At
+        price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Price
+        return_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Return Pct
+        mae_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Mae Pct
+        reason:
+          anyOf:
+          - enum:
+            - horizon_not_closed
+            - fill_time_unknown
+            - fill_price_unknown
+            - fill_outside_session
+            - session_calendar_unknown
+            - window_crosses_session_end
+            - listing_venue_unproven
+            - missing_bars
+            - collection_coverage_unproven
+            - closing_auction_bar_missing
+            - no_trades_in_window
+            - bars_unavailable
+            type: string
+          - type: 'null'
+          default: null
+          title: Reason
+      required:
+      - horizon
+      - status
+      title: Horizon
+      type: object
+    PathBlock:
+      description: Why the order path did not run, and what would let it run next session.
+      properties:
+        reason:
+          enum:
+          - no_plan_batch
+          - scoring_row_unranked
+          - not_selected_for_plan
+          - plan_built_from_other_row
+          - plan_watch
+          - hold_decision
+          - session_closed
+          - no_live_path
+          - watchlist_missing
+          - gate_off
+          - condition_not_reached
+          - no_order_recorded
+          - order_refused
+          title: Reason
+          type: string
+        next_condition:
+          enum:
+          - level_plan_batch_built
+          - scoring_row_ranked
+          - symbol_selected_into_plan
+          - plan_row_becomes_active
+          - position_exit_decision
+          - session_opens
+          - live_order_path_exists
+          - symbol_added_to_watchlist
+          - gates_enabled
+          - price_reaches_trigger
+          - order_path_runs_in_session
+          - refusal_cleared
+          - new_plan_needed
+          title: Next Condition
+          type: string
+        basis:
+          enum:
+          - stored_evidence
+          - session_calendar
+          - plan_row
+          - evaluator_environment
+          title: Basis
+          type: string
+        detail:
+          items:
+            type: string
+          title: Detail
+          type: array
+      required:
+      - reason
+      - next_condition
+      - basis
+      title: PathBlock
+      type: object
+    PlanRef:
+      properties:
+        plan_id:
+          title: Plan Id
+          type: integer
+        batch_id:
+          title: Batch Id
+          type: integer
+        plan_version:
+          title: Plan Version
+          type: integer
+        state:
+          title: State
+          type: string
+        side:
+          title: Side
+          type: string
+        account_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Account Type
+        account:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Account
+        reason_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Code
+        valid_until:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Valid Until
+        buy_limit_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Buy Limit Price
+        sell_target_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Sell Target Price
+        stop_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Stop Price
+        quantity:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Quantity
+      required:
+      - plan_id
+      - batch_id
+      - plan_version
+      - state
+      - side
+      - account_type
+      - account
+      - reason_code
+      - valid_until
+      - buy_limit_price
+      - sell_target_price
+      - stop_price
+      - quantity
+      title: PlanRef
+      type: object
+    Timestamps:
+      description: Five separate instants; ``missing`` names why a null one is null.
+      properties:
+        market_event_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Market Event At
+        first_received_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: First Received At
+        decided_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Decided At
+        decision_basis:
+          anyOf:
+          - enum:
+            - execution_intent
+            - level_plan_batch
+            type: string
+          - type: 'null'
+          default: null
+          title: Decision Basis
+        order_sent_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Order Sent At
+        order_sent_basis:
+          anyOf:
+          - enum:
+            - child_journal
+            - mock_send_claimed
+            - mock_journal_recorded
+            - pilot_send_entered
+            - pilot_claim
+            type: string
+          - type: 'null'
+          default: null
+          title: Order Sent Basis
+        filled_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Filled At
+        fill_time_basis:
+          anyOf:
+          - enum:
+            - broker_fill_time
+            - broker_order_time
+            - observed_at
+            type: string
+          - type: 'null'
+          default: null
+          title: Fill Time Basis
+        missing:
+          additionalProperties:
+            type: string
+          title: Missing
+          type: object
+      title: Timestamps
+      type: object
     BoardCounts:
       properties:
         buy:
@@ -239,6 +1279,27 @@ components:
           description: Current catalog display name.
         name_reason:
           enum: [name_unknown, null]
+        row_kind:
+          anyOf:
+          - enum: [new_entry, add_on]
+          - type: 'null'
+          title: Row Kind
+          description: 'Buy board only (hk 8079). new_entry is the ranked new-entry
+            row; add_on is the row a held symbol gets for adding to its position.
+            Absent (null) for a row a run stored before the key existed, and on the
+            sell board.'
+        add_on_evidence:
+          type: [object, 'null']
+          description: 'Buy board add_on rows only (hk 8079/8080), as stored. Absent
+            on every other row.'
+        add_on_plan:
+          anyOf:
+          - $ref: '#/components/schemas/AddOnPlan'
+          - type: 'null'
+          description: 'Upbit add_on rows only (hk 8467): account weight, KRW cash
+            and invalidation loss after the add-on, an exit-signal conflict and a
+            closed status. A stored label; it places, approves and sizes no order.
+            Null on every other row and for a run stored before the field existed.'
         symbol:
           type: string
           title: Symbol
@@ -366,18 +1427,23 @@ components:
           anyOf:
           - $ref: '#/components/schemas/DerivedLevelPlan'
           - type: 'null'
-          description: 'Newest plan a level-plan build made from this run (hk 7906).
-            Null when no build has used the run yet; it is derived evidence, not
-            point-in-time evidence.'
+          description: 'The plan built for this row from this run (hk 7906, hk
+            8541). Null when the run has no plan for the row; it is derived
+            evidence, not point-in-time evidence.'
         derived_level_plan_reason:
           anyOf:
           - type: string
             enum:
             - no_plan_for_run
+            - no_reduce_plan
+            - not_applicable_board
+            - row_kind_mismatch
             - plan_product_unsupported
             - source_unavailable
           - type: 'null'
-          description: 'Why no derived plan is attached. Null when one is.'
+          description: 'Why no derived plan is attached. Null when one is. A sell
+            row never takes the buy plan: it takes a reduce plan or
+            no_reduce_plan.'
       additionalProperties: false
       type: object
       required:
@@ -394,6 +1460,341 @@ components:
       - market_risk_state
       - factors
       title: BoardRow
+    AddOnAccountEffect:
+      additionalProperties: false
+      description: Percent weights, KRW cash and KRW loss. Unknown is null with a reason.
+      properties:
+        weight_before_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Weight Before Pct
+        weight_before_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Weight Before Reason
+        weight_after_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Weight After Pct
+        weight_after_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Weight After Reason
+        cash_before:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Cash Before
+        cash_before_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Cash Before Reason
+        cash_after:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Cash After
+        cash_after_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Cash After Reason
+        invalidation_loss:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Invalidation Loss
+        invalidation_loss_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            type: string
+          - type: 'null'
+          title: Invalidation Loss Reason
+        unpriced_holdings:
+          items:
+            type: string
+          title: Unpriced Holdings
+          type: array
+      required:
+      - weight_before_pct
+      - weight_before_reason
+      - weight_after_pct
+      - weight_after_reason
+      - cash_before
+      - cash_before_reason
+      - cash_after
+      - cash_after_reason
+      - invalidation_loss
+      - invalidation_loss_reason
+      - unpriced_holdings
+      title: AddOnAccountEffect
+      type: object
+    AddOnConflict:
+      additionalProperties: false
+      description: Both sides' evidence. Neither side wins.
+      properties:
+        add:
+          items:
+            $ref: '#/components/schemas/AddOnSignal'
+          title: Add
+          type: array
+        exit:
+          items:
+            $ref: '#/components/schemas/AddOnSignal'
+          title: Exit
+          type: array
+      required:
+      - add
+      - exit
+      title: AddOnConflict
+      type: object
+    AddOnPlanBasis:
+      additionalProperties: false
+      properties:
+        source:
+          const: level_plan_buy
+          title: Source
+          type: string
+        entry_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          description: The live buy level plan's price ceiling.
+          title: Entry Price
+        quantity:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Quantity
+        invalidation_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Invalidation Price
+        reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            type: string
+          - type: 'null'
+          title: Reason
+      required:
+      - source
+      - entry_price
+      - quantity
+      - invalidation_price
+      - reason
+      title: AddOnPlanBasis
+      type: object
+    AddOnQuoteCheck:
+      additionalProperties: false
+      properties:
+        state:
+          enum:
+          - verified
+          - unverified
+          title: State
+          type: string
+        reason:
+          anyOf:
+          - enum:
+            - no_stored_book
+            - book_not_executable
+            type: string
+          - type: 'null'
+          title: Reason
+        book_received_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Book Received At
+        best_bid:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Best Bid
+        book_reasons:
+          items:
+            type: string
+          title: Book Reasons
+          type: array
+      required:
+      - state
+      - reason
+      - book_received_at
+      - best_bid
+      - book_reasons
+      title: AddOnQuoteCheck
+      type: object
+    AddOnSignal:
+      additionalProperties: false
+      properties:
+        code:
+          enum:
+          - add_on_ranked
+          - level_plan_buy
+          - sell_board_reduce
+          - mechanical_loss_cut
+          - plan_stop_breached
+          title: Code
+          type: string
+        values:
+          additionalProperties:
+            type: string
+          title: Values
+          type: object
+      required:
+      - code
+      - values
+      title: AddOnSignal
+      type: object
+    AddOnWeightCap:
+      additionalProperties: false
+      properties:
+        limit_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Limit Pct
+        source:
+          const: portfolio.sector_cluster_cap_pct
+          description: 'Policy key reused as a per-coin label threshold: one coin counts as one
+            cluster. Storage label only.'
+          title: Source
+          type: string
+        reason:
+          anyOf:
+          - const: weight_cap_unknown
+            type: string
+          - type: 'null'
+          title: Reason
+      required:
+      - limit_pct
+      - source
+      - reason
+      title: AddOnWeightCap
+      type: object
+    AddOnPlan:
+      additionalProperties: false
+      description: 'What an Upbit add-on would do to the account (hk 8467). A stored label:
+
+        it places, approves and sizes no order.'
+      properties:
+        status:
+          anyOf:
+          - enum:
+            - ready
+            - wait_quote_check
+            - held_by_weight
+            - blocked_by_conflict
+            type: string
+          - type: 'null'
+          title: Status
+        status_reason:
+          anyOf:
+          - enum:
+            - no_add_on_plan
+            - plan_levels_unknown
+            - cash_unknown
+            - cash_stale
+            - holding_price_missing
+            - insufficient_cash
+            - mark_at_or_below_invalidation
+            - weight_cap_unknown
+            type: string
+          - type: 'null'
+          title: Status Reason
+        quote_currency:
+          const: KRW
+          title: Quote Currency
+          type: string
+        cost_bps:
+          pattern: ^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$
+          title: Cost Bps
+          type: string
+        plan:
+          $ref: '#/components/schemas/AddOnPlanBasis'
+        weight_cap:
+          $ref: '#/components/schemas/AddOnWeightCap'
+        accounts:
+          additionalProperties:
+            $ref: '#/components/schemas/AddOnAccountEffect'
+          title: Accounts
+          type: object
+        quote_check:
+          $ref: '#/components/schemas/AddOnQuoteCheck'
+        conflict:
+          anyOf:
+          - $ref: '#/components/schemas/AddOnConflict'
+          - type: 'null'
+      required:
+      - status
+      - status_reason
+      - quote_currency
+      - cost_bps
+      - plan
+      - weight_cap
+      - accounts
+      - quote_check
+      - conflict
+      title: AddOnPlan
+      type: object
     Boards:
       properties:
         buy:
@@ -491,7 +1892,9 @@ components:
             receipt/stored time is not provably before the cutoff (including rows
             received or revised after it). stale: the latest admissible value is
             older than the factor allows (rsi_5m: not the cutoff''s KST session
-            day). not_applicable: the market or board does not use the factor.'
+            day; intraday_move: older than 15 minutes, or the cutoff is outside
+            every session of the market). not_applicable: the market or board
+            does not use the factor.'
         value:
           anyOf:
           - type: string
@@ -509,6 +1912,9 @@ components:
             or earnings_result.'
         label:
           enum: [점수 반영 · 미검증, null]
+        provisional:
+          type: boolean
+          description: Toss intraday flag for the contributing investor ranks.
       additionalProperties: false
       type: object
       required: [state, reason, value, weight, source, label]
@@ -547,8 +1953,36 @@ components:
       - event_at
       - first_observed_at
       title: Observation
+    RunTrigger:
+      description: What caused the snapshot to be stored. Omitted on older runs.
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [kind]
+        properties:
+          kind:
+            const: schedule
+      - type: object
+        additionalProperties: false
+        required: [kind, sources, symbols, base_run_id]
+        properties:
+          kind:
+            const: change
+          sources:
+            type: array
+            items:
+              type: string
+          symbols:
+            type: integer
+          base_run_id:
+            type: string
+            format: uuid
     RunDetail:
       properties:
+        add_on_comparison:
+          type: [object, 'null']
+          description: 'Account comparison of add-ons, new buys and cash (hk
+            8079/8080), as stored. Absent when the run stored none.'
         price_basis_at:
           type: [string, 'null']
           format: date-time
@@ -586,6 +2020,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         boards:
           $ref: '#/components/schemas/Boards'
         board_states:
@@ -617,12 +2053,113 @@ components:
           - type: integer
           - type: 'null'
           title: Next Offset
+        scoring_status:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringStatus'
+          - type: 'null'
+          description: >-
+            hk 8012. The market's latest stored run and latest build attempt,
+            including a failed attempt newer than that run. Additive; omitted
+            by servers that predate it.
       additionalProperties: false
       type: object
       required:
       - runs
       - next_offset
       title: RunPage
+    ScoringStatus:
+      properties:
+        market:
+          enum: [kr, us, upbit, binance]
+        latest_run:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringRun'
+          - type: 'null'
+        latest_attempt:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringAttempt'
+          - type: 'null'
+        latest_failed_attempt:
+          anyOf:
+          - $ref: '#/components/schemas/ScoringAttempt'
+          - type: 'null'
+          description: >-
+            Set only while a failure is unresolved: the latest failed attempt
+            finished after the latest run was stored, or no run exists.
+        attempts_reason:
+          enum: [source_unavailable, none_recorded, null]
+          description: Why latest_attempt is null.
+      additionalProperties: false
+      type: object
+      required: [market, latest_run, latest_attempt, latest_failed_attempt, attempts_reason]
+      title: ScoringStatus
+    ScoringRun:
+      properties:
+        run_id: {type: string, format: uuid}
+        session: {type: string}
+        cutoff_at: {type: string, format: date-time}
+        stored_at: {type: string, format: date-time}
+        price_basis_at:
+          type: [string, 'null']
+          format: date-time
+        price_basis_reason:
+          enum: [not_recorded, no_used_price_factors, null]
+        last_input_received_at:
+          type: [string, 'null']
+          format: date-time
+          description: >-
+            Newest input receipt in the 30-minute window before the run's
+            cutoff, across every receipt source and tracked symbol.
+        last_input_received_reason:
+          enum: [no_receipt_in_window, not_recorded, null]
+          description: >-
+            no_receipt_in_window: recorded, nothing arrived in the window.
+            not_recorded: the run predates the field.
+      additionalProperties: false
+      type: object
+      required:
+      - run_id
+      - session
+      - cutoff_at
+      - stored_at
+      - price_basis_at
+      - price_basis_reason
+      - last_input_received_at
+      - last_input_received_reason
+      title: ScoringRun
+    ScoringAttempt:
+      properties:
+        attempt_id: {type: string, format: uuid}
+        market:
+          enum: [kr, us, upbit, binance]
+        trigger_kind:
+          enum: [schedule, change]
+        cutoff_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        outcome:
+          enum: [stored, failed]
+        failure_reason:
+          enum: [database_error, timeout, build_error, null]
+        exception_class:
+          type: [string, 'null']
+        run_id:
+          type: [string, 'null']
+          format: uuid
+      additionalProperties: false
+      type: object
+      required:
+      - attempt_id
+      - market
+      - trigger_kind
+      - cutoff_at
+      - started_at
+      - finished_at
+      - outcome
+      - failure_reason
+      - exception_class
+      - run_id
+      title: ScoringAttempt
     RunSummary:
       properties:
         price_basis_at:
@@ -662,6 +2199,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         board_counts:
           $ref: '#/components/schemas/BoardCounts'
       additionalProperties: false
@@ -940,6 +2479,72 @@ components:
           type: boolean
           const: true
           title: Derived After Cutoff
+        plan_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Plan Id
+          description: 'hk 8541: the stored plan row. The server always sets it; the
+            field is optional so an older consumer keeps validating.'
+        batch_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Batch Id
+          description: 'hk 8541: the level-plan batch the plan row belongs to.'
+        side:
+          anyOf:
+          - type: string
+            enum:
+            - buy
+            - reduce
+          - type: 'null'
+          title: Side
+          description: 'hk 8541: buy for a buy board row, reduce for a sell board
+            row (hk 8024 reduce or long-horizon hold). A row never carries the plan
+            of the other side.'
+        horizon:
+          anyOf:
+          - type: string
+            enum:
+            - short
+            - long
+          - type: 'null'
+          title: Horizon
+        row_kind:
+          anyOf:
+          - type: string
+            enum:
+            - new_entry
+            - add_on
+          - type: 'null'
+          title: Row Kind
+          description: 'hk 8541/8079: the buy row kind the plan took
+            (inputs.scoring_row_kind). Null for a plan stored before that key
+            existed and for a reduce plan.'
+        trigger:
+          anyOf:
+          - $ref: '#/components/schemas/Trigger'
+          - type: 'null'
+          description: 'hk 8541: the v2 trigger of the plan (level-plans/v2); null
+            for a watch row.'
+        order_price:
+          anyOf:
+          - $ref: '#/components/schemas/OrderPrice'
+          - type: 'null'
+          description: 'hk 8541: the v2 order price of the plan (level-plans/v2);
+            null for a watch row.'
+        long_horizon:
+          anyOf:
+          - $ref: '#/components/schemas/LongHorizon'
+          - type: 'null'
+          description: 'hk 8541: present only when horizon is long.'
+        held:
+          anyOf:
+          - $ref: '#/components/schemas/HeldBasis'
+          - type: 'null'
+          description: 'hk 8541/8024: the basis, quantity and thesis of a held
+            symbol''s reduce row; null on a buy plan.'
       additionalProperties: false
       type: object
       required:
@@ -959,8 +2564,317 @@ components:
       - scoring_run_id
       - derived_after_cutoff
       title: DerivedLevelPlan
+    HeldBasis:
+      type: object
+      additionalProperties: false
+      required:
+      - decision
+      - table
+      - quantity
+      description: >-
+        decision reduce = an active reduce row (side reduce, horizon short);
+        hold = a long-horizon hold row (no order; judgement, thesis state and
+        next review date are the row's long_horizon block); watch = a short reduce
+        watch row with a closed reason_code (no usable bars, quantity unknown or
+        fully reserved, buy-only watchlist). A row is exactly one of the three.
+        take_profit and stop are the two price legs of a reduce row; a thesis break
+        is not a price leg and is recorded in thesis. take_profit and stop are also
+        present on a hold row (the reason for the hold) when the bars allowed them.
+      properties:
+        decision:
+          enum:
+          - reduce
+          - hold
+          - watch
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why the row is a hold or a watch (a closed code or a hold
+            reason such as thesis_intact); null on a reduce row.
+        table:
+          type: object
+          additionalProperties: false
+          required:
+          - cost_bps
+          - min_net_return
+          - max_slippage_bps
+          - prior_high_bars
+          description: >-
+            The decision table the take-profit is judged by. cost_bps is the
+            market's round-trip cost in basis points (candidate-scoring COST_BPS:
+            KR 25, US 10, Upbit 15, Binance 25), charged in full against the gain
+            from the last close; min_net_return is the minimum net target return
+            after that cost (2% equities, 1.5% crypto); max_slippage_bps bounds the
+            protective order below the stop; prior_high_bars is the number of
+            latest bars the prior-high basis reads.
+          properties:
+            cost_bps:
+              type: string
+            min_net_return:
+              type: string
+            max_slippage_bps:
+              type: string
+            prior_high_bars:
+              type: string
+        quantity:
+          type: object
+          additionalProperties: false
+          required:
+          - accounts
+          - reservation_state
+          description: >-
+            held is the total across the run's active accounts (accounts lists each
+            account by a hashed reference). reserved_sell is the open sell-order
+            quantity read from the order ledgers; planned = held - reserved_sell
+            floored to the venue unit. When reservation_state is unknown the
+            ledger read failed (reservation_reason says which) and planned is the
+            held quantity (rationale code held_sell_reservation_unread).
+          properties:
+            held:
+              type:
+              - string
+              - 'null'
+            accounts:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required:
+                - account_ref
+                properties:
+                  account_ref:
+                    type: string
+                  quantity:
+                    type:
+                    - string
+                    - 'null'
+            reserved_sell:
+              type:
+              - string
+              - 'null'
+            reservation_state:
+              enum:
+              - known
+              - unknown
+            reservation_reason:
+              type:
+              - string
+              - 'null'
+            planned:
+              type:
+              - string
+              - 'null'
+        take_profit:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - price_basis
+            - basis_price
+            - basis_known_at
+            - reference_close
+            - target_price
+            - gross_return
+            - cost_bps
+            - net_return
+            - min_net_return
+            - weak_basis
+            - net_below_minimum
+            description: >-
+              The target comes from a price already seen at the cutoff: the nearest
+              swing high above the last close (swing_resistance), else the highest
+              high of the latest prior_high_bars bars when above the close
+              (recent_range_target). With neither, an ATR multiple of the close
+              (atr_target_fallback) is no observed price: a weak basis, and the row
+              is a hold. net_return = (target - reference_close) / reference_close
+              - cost_bps / 10000; below min_net_return the row is a hold.
+            properties:
+              price_basis:
+                enum:
+                - swing_resistance
+                - recent_range_target
+                - atr_target_fallback
+              basis_price:
+                type: string
+              basis_known_at:
+                type: string
+                format: date-time
+                description: End time of the last bar the basis was read from.
+              reference_close:
+                type: string
+              target_price:
+                type: string
+              gross_return:
+                type: string
+              cost_bps:
+                type: string
+              net_return:
+                type: string
+              min_net_return:
+                type: string
+              weak_basis:
+                type: boolean
+              net_below_minimum:
+                type: boolean
+        stop:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - stop_price
+            - support_price
+            - price_basis
+            - max_slippage_bps
+            properties:
+              stop_price:
+                type: string
+              support_price:
+                type: string
+              price_basis:
+                enum:
+                - swing_support
+                - atr_support_fallback
+              max_slippage_bps:
+                type: string
+        thesis:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - state
+            - judgement
+            - next_review_date
+            - source
+            - note
+            description: >-
+              source operator_declared = the operator declared the position
+              long-term with this thesis state; none_recorded = no thesis store
+              exists, the state is unreviewed and the position is short-horizon.
+            properties:
+              state:
+                enum:
+                - intact
+                - weakened
+                - broken
+                - unreviewed
+              judgement:
+                enum:
+                - hold
+                - reduce
+                - exit
+              next_review_date:
+                type: string
+                format: date
+              source:
+                enum:
+                - operator_declared
+                - none_recorded
+              note:
+                type: string
+    Trigger:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - params
+      description: >-
+        What starts the order, stored apart from the order price. All params are
+        strings. Rows of rule level-plan-v2-rule-1 use two kinds. ask_at_or_below
+        (buy): fire when best ask <= params.price (the buy limit). bid_target_or_stop
+        (reduce): fire the target leg when best bid >= params.target_price and the
+        quantity resting at the best bid price (top of book, not the cumulative size
+        of lower levels) >= params.min_bid_depth, or the stop leg when best bid <=
+        params.stop_price (no depth needed). Both carry params.session and
+        params.venue (a quote from another session or venue never triggers) and
+        params.max_quote_age_seconds (a quote older than this at evaluation time
+        never triggers; the E1 book freshness, 5). price_at_or_below and
+        price_at_or_above are the hk 8002 kinds, kept for rows stored then; they
+        name no quote and carry only params.price.
+      properties:
+        kind:
+          enum:
+          - price_at_or_below
+          - price_at_or_above
+          - ask_at_or_below
+          - bid_target_or_stop
+        params:
+          type: object
+          additionalProperties:
+            type: string
+    OrderPrice:
+      type: object
+      additionalProperties: false
+      required:
+      - method
+      - lower_bound
+      - upper_bound
+      description: >-
+        How the order is priced once triggered. limit_at_plan (buy): a limit at
+        lower_bound (the buy limit), never above upper_bound (the buy maximum;
+        never chase). limit_at_bid (reduce): a limit at the best bid clamped into
+        [lower_bound, upper_bound]; upper_bound is the target and lower_bound the
+        protective floor = ceil_tick(stop_price x (1 - max_slippage_bps / 10000)),
+        so a stop order never sells more than that below the stop (a bid below the
+        floor is not chased; the limit rests at the floor). limit_zone is the hk
+        8002 method (a limit within [lower_bound, upper_bound]), kept for rows
+        stored then.
+      properties:
+        method:
+          enum:
+          - limit_zone
+          - limit_at_plan
+          - limit_at_bid
+        lower_bound:
+          type: string
+        upper_bound:
+          type: string
+        params:
+          type:
+          - object
+          - 'null'
+          additionalProperties:
+            type: string
+          description: Parameters of the method, strings. limit_at_bid carries
+            stop_price and max_slippage_bps (basis points of the stop, 100 in
+            level-plan-v2-rule-1); null for the other methods.
+    LongHorizon:
+      type: object
+      additionalProperties: false
+      required:
+      - thesis_state
+      - next_review_date
+      description: >-
+        Present only when horizon is long. judgement hold starts no order: the row
+        is state watch with reason_code long_horizon_hold. Reaching the short-term
+        target is recorded on the short reduce row (target leg) and never changes
+        the long-horizon judgement; only thesis_state does (intact/unreviewed ->
+        hold, weakened -> reduce, broken -> exit).
+      properties:
+        judgement:
+          enum:
+          - hold
+          - reduce
+          - exit
+          - null
+        thesis_state:
+          enum:
+          - intact
+          - weakened
+          - broken
+          - unreviewed
+        next_review_date:
+          type: string
+          format: date
     SymbolDetail:
       properties:
+        add_on_comparison:
+          type: [object, 'null']
+          description: 'Account comparison of add-ons, new buys and cash (hk
+            8079/8080), as stored. Absent when the run stored none.'
         name:
           type: [string, 'null']
           description: Current catalog display name.
@@ -1003,6 +2917,8 @@ components:
         policy_version:
           type: string
           title: Policy Version
+        trigger:
+          $ref: '#/components/schemas/RunTrigger'
         boards:
           $ref: '#/components/schemas/Boards'
         board_states:

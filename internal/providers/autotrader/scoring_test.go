@@ -111,6 +111,76 @@ func TestScoringRowDerivedPlanIgnoresUnknownFields(t *testing.T) {
 	}
 }
 
+func TestScoringRowDecodesReducePlanEvidence(t *testing.T) {
+	var run ScoringRun
+	err := json.Unmarshal([]byte(`{"venue":"UPBIT","boards":{"buy":[],"sell":[{"symbol":"KRW-BTC","factors":{},"derived_level_plan":{`+
+		`"symbol":"KRW-BTC","plan_version":2,"state":"active","reason_code":null,"rationale_codes":[],`+
+		`"quote_currency":"KRW","buy_limit_price":null,"buy_max_price":null,"quantity":null,"notional":null,`+
+		`"sell_target_price":"120","stop_price":"95","invalidation_price":null,"valid_until":"2026-12-08T03:17:00Z",`+
+		`"budget":"10000","budget_source":"default","data_cutoff":"2026-12-07T03:17:00+00:00","last_bar_at":null,`+
+		`"mock_only":false,"atr":null,"support_price":null,"resistance_price":null,"reason_detail":null,`+
+		`"input_sha256":"abc","market":"upbit","rules_version":"r1","observed_at":"2026-12-07T03:17:00Z",`+
+		`"scoring_run_id":"`+syntheticRunID+`","derived_after_cutoff":true,`+
+		`"plan_id":90002,"batch_id":4101,"side":"reduce","horizon":"short","row_kind":null,`+
+		`"trigger":{"kind":"bid_target_or_stop","params":{"target_price":"120","stop_price":"95","min_bid_depth":"5","session":"continuous","venue":"UPBIT","max_quote_age_seconds":"5"}},`+
+		`"order_price":{"method":"limit_at_bid","lower_bound":"93","upper_bound":"120","params":{"stop_price":"95","max_slippage_bps":"100"}},`+
+		`"held":{"decision":"reduce","reason":null,"table":{"cost_bps":"15","min_net_return":"0.015","max_slippage_bps":"100","prior_high_bars":"20"},`+
+		`"quantity":{"held":"10","reserved_sell":"0","planned":"3","reservation_state":"known","reservation_reason":null},`+
+		`"take_profit":{"price_basis":"swing_resistance","basis_price":"121","basis_known_at":"2026-12-07T03:00:00Z","reference_close":"100","target_price":"120","gross_return":"0.2","cost_bps":"15","net_return":"0.1985","min_net_return":"0.015","weak_basis":false,"net_below_minimum":false},`+
+		`"stop":{"stop_price":"95","support_price":"94","price_basis":"swing_support","max_slippage_bps":"100"},"thesis":null},`+
+		`"long_horizon":null},"derived_level_plan_reason":null}]}}`), &run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Venue != "UPBIT" {
+		t.Fatalf("venue = %q, want UPBIT", run.Venue)
+	}
+	plan := run.Boards["sell"][0].DerivedLevelPlan
+	if plan == nil || plan.PlanID == nil || *plan.PlanID != 90002 || plan.Side == nil || *plan.Side != "reduce" {
+		t.Fatalf("plan identity did not survive decode: %#v", plan)
+	}
+	if plan.Trigger == nil || plan.Trigger.Kind != "bid_target_or_stop" || plan.Trigger.Params["min_bid_depth"] != "5" {
+		t.Fatalf("trigger did not survive decode: %#v", plan.Trigger)
+	}
+	if plan.OrderPrice == nil || plan.OrderPrice.Method != "limit_at_bid" || plan.OrderPrice.Params["max_slippage_bps"] != "100" {
+		t.Fatalf("order price did not survive decode: %#v", plan.OrderPrice)
+	}
+	if plan.Held == nil || plan.Held.Decision != "reduce" || stringPtr(plan.Held.Quantity.Planned) != "3" {
+		t.Fatalf("held basis did not survive decode: %#v", plan.Held)
+	}
+	if plan.Held.TakeProfit == nil || plan.Held.TakeProfit.TargetPrice != "120" || plan.Held.Stop == nil || plan.Held.Stop.StopPrice != "95" {
+		t.Fatalf("price legs did not survive decode: %#v", plan.Held)
+	}
+}
+
+func TestScoringRowDecodesLongHorizonHold(t *testing.T) {
+	var run ScoringRun
+	err := json.Unmarshal([]byte(`{"boards":{"buy":[],"sell":[{"symbol":"KRW-ETH","factors":{},"derived_level_plan":{`+
+		`"symbol":"KRW-ETH","plan_version":2,"state":"watch","reason_code":"long_horizon_hold","rationale_codes":[],`+
+		`"quote_currency":"KRW","budget":"10000","budget_source":"default","data_cutoff":"2026-12-07T03:17:00+00:00",`+
+		`"mock_only":false,"input_sha256":"abc","market":"upbit","rules_version":"r1","observed_at":"2026-12-07T03:17:00Z",`+
+		`"scoring_run_id":"`+syntheticRunID+`","derived_after_cutoff":true,`+
+		`"plan_id":90003,"batch_id":4101,"side":"reduce","horizon":"long","row_kind":null,`+
+		`"trigger":null,"order_price":null,`+
+		`"long_horizon":{"judgement":"hold","thesis_state":"intact","next_review_date":"2026-12-14"},`+
+		`"held":{"decision":"hold","reason":"thesis_intact","table":{"cost_bps":"15","min_net_return":"0.015","max_slippage_bps":"100","prior_high_bars":"20"},`+
+		`"quantity":{"held":"4","reserved_sell":null,"planned":null,"reservation_state":"known","reservation_reason":null},`+
+		`"take_profit":null,"stop":null,"thesis":{"state":"intact","judgement":"hold","next_review_date":"2026-12-14","source":"operator_declared","note":""}}}`+
+		`}]}}`), &run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := run.Boards["sell"][0].DerivedLevelPlan
+	if plan.LongHorizon == nil || plan.LongHorizon.Judgement == nil || *plan.LongHorizon.Judgement != "hold" ||
+		plan.LongHorizon.ThesisState != "intact" || plan.LongHorizon.NextReviewDate != "2026-12-14" {
+		t.Fatalf("long horizon did not survive decode: %#v", plan.LongHorizon)
+	}
+	if plan.Held == nil || plan.Held.Reason == nil || *plan.Held.Reason != "thesis_intact" ||
+		plan.Held.Thesis == nil || plan.Held.Thesis.NextReviewDate != "2026-12-14" {
+		t.Fatalf("hold thesis did not survive decode: %#v", plan.Held)
+	}
+}
+
 func stringPtr(value *string) string {
 	if value == nil {
 		return ""

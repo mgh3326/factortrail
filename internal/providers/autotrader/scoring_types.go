@@ -10,6 +10,7 @@ import (
 type ScoringRunSummary struct {
 	ID               string     `json:"run_id"`
 	Market           string     `json:"market"`
+	Venue            string     `json:"venue"`
 	Session          string     `json:"session"`
 	CutoffAt         time.Time  `json:"cutoff_at"`
 	StoredAt         time.Time  `json:"stored_at"`
@@ -86,6 +87,87 @@ type DerivedLevelPlan struct {
 	ObservedAt         string                 `json:"observed_at"`
 	ScoringRunID       string                 `json:"scoring_run_id"`
 	DerivedAfterCutoff bool                   `json:"derived_after_cutoff"`
+	// hk 8541: the plan row identity, side and row kind, the v2 trigger and
+	// order price (level-plans/v2), the long-horizon block and the held-symbol
+	// basis. Each is null on the plans that predate it.
+	PlanID      *int64           `json:"plan_id"`
+	BatchID     *int64           `json:"batch_id"`
+	Side        *string          `json:"side"`
+	Horizon     *string          `json:"horizon"`
+	RowKind     *string          `json:"row_kind"`
+	Trigger     *PlanTrigger     `json:"trigger"`
+	OrderPrice  *PlanOrderPrice  `json:"order_price"`
+	LongHorizon *PlanLongHorizon `json:"long_horizon"`
+	Held        *PlanHeld        `json:"held"`
+}
+
+// PlanTrigger is what starts an order, stored apart from the order price.
+type PlanTrigger struct {
+	Kind   string            `json:"kind"`
+	Params map[string]string `json:"params"`
+}
+
+// PlanOrderPrice is how the order is priced once the trigger fires.
+type PlanOrderPrice struct {
+	Method     string            `json:"method"`
+	LowerBound string            `json:"lower_bound"`
+	UpperBound string            `json:"upper_bound"`
+	Params     map[string]string `json:"params"`
+}
+
+// PlanLongHorizon is present only when horizon is long.
+type PlanLongHorizon struct {
+	Judgement      *string `json:"judgement"`
+	ThesisState    string  `json:"thesis_state"`
+	NextReviewDate string  `json:"next_review_date"`
+}
+
+// PlanHeld is the basis, quantity and thesis of a held symbol's reduce row.
+type PlanHeld struct {
+	Decision   string           `json:"decision"`
+	Reason     *string          `json:"reason"`
+	Quantity   PlanHeldQuantity `json:"quantity"`
+	TakeProfit *PlanTakeProfit  `json:"take_profit"`
+	Stop       *PlanStop        `json:"stop"`
+	Thesis     *PlanThesis      `json:"thesis"`
+}
+
+// PlanHeldQuantity is the held and planned quantity of a reduce row.
+type PlanHeldQuantity struct {
+	Held              *string `json:"held"`
+	ReservedSell      *string `json:"reserved_sell"`
+	Planned           *string `json:"planned"`
+	ReservationState  string  `json:"reservation_state"`
+	ReservationReason *string `json:"reservation_reason"`
+}
+
+// PlanTakeProfit is the target leg's basis and net return.
+type PlanTakeProfit struct {
+	PriceBasis      string `json:"price_basis"`
+	BasisPrice      string `json:"basis_price"`
+	ReferenceClose  string `json:"reference_close"`
+	TargetPrice     string `json:"target_price"`
+	NetReturn       string `json:"net_return"`
+	MinNetReturn    string `json:"min_net_return"`
+	WeakBasis       bool   `json:"weak_basis"`
+	NetBelowMinimum bool   `json:"net_below_minimum"`
+}
+
+// PlanStop is the stop leg's price and slippage bound.
+type PlanStop struct {
+	StopPrice      string `json:"stop_price"`
+	SupportPrice   string `json:"support_price"`
+	PriceBasis     string `json:"price_basis"`
+	MaxSlippageBps string `json:"max_slippage_bps"`
+}
+
+// PlanThesis is the held symbol's long-horizon thesis.
+type PlanThesis struct {
+	State          string `json:"state"`
+	Judgement      string `json:"judgement"`
+	NextReviewDate string `json:"next_review_date"`
+	Source         string `json:"source"`
+	Note           string `json:"note"`
 }
 
 // DerivedLevelPlanInputs identifies the scoring row selected to build the
