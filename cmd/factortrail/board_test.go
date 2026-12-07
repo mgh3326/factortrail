@@ -89,10 +89,7 @@ func (blockingRunStream) XRevRange(ctx context.Context, _ string, _ string, _ st
 	return nil, nil
 }
 
-// gatedScoring blocks the first Runs call until gate is closed. The board
-// serves a cold cache with a background refresh, so without the gate the
-// loading assertion below races the refresh store: when the refresh wins,
-// the first render shows the loaded list instead of "최신 회차 목록 불러오는 중".
+// gatedScoring holds the background refresh until the cold request renders.
 type gatedScoring struct {
 	inner *autotrader.Scoring
 	gate  chan struct{}
@@ -176,7 +173,7 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 		{"GET", "//assets/htmx.min.js", "board.example.test", "", 401, ""},
 		{"GET", "/", "board.example.test", assertion + "x", 401, ""},
 		{"GET", "/", "other.example.test", assertion, 403, ""},
-		{"GET", "/", "board.example.test", assertion, 200, "최신 회차 목록 불러오는 중"},
+		{"GET", "/", "board.example.test", assertion, 200, "선택한 시장에 저장된 점수 회차가 없습니다."},
 		{"GET", "/assets/app.css", "board.example.test", assertion, 200, "color-scheme: light"},
 		{"GET", "/assets/htmx.min.js", "board.example.test", assertion, 200, "2.0.10"},
 		{"GET", "/mcp", "board.example.test", assertion, 404, ""},
@@ -197,15 +194,16 @@ func TestBoardRoutesThroughAuth(t *testing.T) {
 			t.Errorf("%s did not set no-store", tc.path)
 		}
 	}
-	// Release the first background refresh only after every route above
-	// rendered: the cold-cache loading assertion no longer races the store.
+	if calls := upstreamCalls.Load(); calls != 1 {
+		t.Errorf("routes made %d upstream calls before background refresh, want one", calls)
+	}
 	close(gate)
 	deadline := time.Now().Add(time.Second)
-	for upstreamCalls.Load() == 0 && time.Now().Before(deadline) {
+	for upstreamCalls.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if calls := upstreamCalls.Load(); calls != 1 {
-		t.Errorf("background refresh made %d upstream calls, want one", calls)
+	if calls := upstreamCalls.Load(); calls != 2 {
+		t.Errorf("routes and background refresh made %d upstream calls, want two", calls)
 	}
 	t.Run("stream expires with the signed assertion", func(t *testing.T) {
 		sign := func(exp time.Time) string {
