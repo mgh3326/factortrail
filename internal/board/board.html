@@ -53,7 +53,7 @@
 <details class="muted">
   <summary>매수 점수 읽는 법</summary>
   <p>신규 진입 점수는 같은 회차의 후보군에서 사용한 요인의 백분위를 가중평균한 값입니다. 점수가 높을수록 해당 회차에서 매수 후보 순위가 높습니다. 종목을 열면 점수에 사용한 요인을 볼 수 있습니다.</p>
-  <p>준비율은 순위 산정에 필요한 데이터의 확보 정도입니다. 매수가는 별도 계획에서 계산하며, 체결률과 비용 차감 후 수익률은 따로 검증합니다.</p>
+  <p>준비율은 순위 산정에 필요한 데이터의 확보 정도입니다. 매수가는 별도 계획에서 계산하며, 주문 결과와 비용 차감 후 수익률은 따로 검증합니다.</p>
 </details>
 {{end}}
 <nav class="switch boards" id="board-tabs" aria-label="후보 보드">
@@ -105,13 +105,13 @@
   {{if .Ranked}}
   <div class="panel candidate-panel">
     <div class="candidate-head" aria-hidden="true"><span>순위</span><span>종목</span><span>저장 점수(회차 기준)</span><span>사용 요인 · 준비율</span></div>
-    <ul>{{range .Ranked}}{{template "candidate" (candidateView . $.Board)}}{{end}}</ul>
+    <ul>{{range .Ranked}}{{template "candidate" (candidateView . $.Board $.Run.ID)}}{{end}}</ul>
   </div>
   {{end}}
   {{if .Excluded}}
   <h2>순위 제외</h2>
   <div class="panel candidate-panel">
-    <ul>{{range .Excluded}}{{template "candidate" (candidateView . $.Board)}}{{end}}</ul>
+    <ul>{{range .Excluded}}{{template "candidate" (candidateView . $.Board $.Run.ID)}}{{end}}</ul>
   </div>
   {{end}}
   {{if .More}}
@@ -142,32 +142,28 @@
     {{if .ExclusionReason}}<small class="candidate-reason">{{label .ExclusionReason}}</small>
     {{else}}{{with rowReason .ScoringRow}}<small class="candidate-reason">{{label .}}</small>{{end}}{{end}}
     {{if and (eq $.Board "buy") (eq .RowKind "add_on") .AddOnEvidence}}<small class="candidate-evidence">추가 매수 근거 · {{range addOnEvidence .AddOnEvidence .Market}}{{.Label}}: {{.Value}} · {{end}}</small>{{end}}
-    {{if and (eq $.Board "buy") .PlanPresent (not .PlanOnRow)}}
-    <small class="candidate-plan">계획은 {{rowKindLabel .PlanRowKind}} 행 기준</small>
-    {{else}}
-    {{with .DerivedLevelPlan}}
-    {{if eq .State "watch"}}
-    <small class="candidate-plan">계획 · 주문 아님{{if .MockOnly}} · 모의 전용{{end}} · {{derivedPlanState .State}}{{with .ReasonCode}} · {{derivedWatchReason .}}{{end}}{{with .ValidUntil}} · 만기 {{planValidDate .}}{{end}}</small>
-    {{else if eq $.Board "buy"}}
-    <small class="candidate-plan">계획 · 주문 아님{{if .MockOnly}} · 모의 전용{{end}} · {{derivedPlanState .State}}</small>
-    <small class="candidate-plan">매수 지정가·상한: {{displayPlanPriceForMarket $.Market .QuoteCurrency .BuyLimitPrice}} – {{displayPlanPriceForMarket $.Market .QuoteCurrency .BuyMaxPrice}}</small>
-    <small class="candidate-plan">목표: {{displayPlanPriceForMarket $.Market .QuoteCurrency .SellTargetPrice}}</small>
-    <small class="candidate-plan">손절·무효화: {{displayPlanPriceForMarket $.Market .QuoteCurrency .StopPrice}} · {{displayPlanPriceForMarket $.Market .QuoteCurrency .InvalidationPrice}}</small>
-    <small class="candidate-plan">수량·금액: {{displayPlanQuantity .Market .Quantity}} · {{displayPlanAmountForMarket $.Market .QuoteCurrency .Notional}}{{with .QuoteCurrency}} {{.}}{{end}}</small>
-    <small class="candidate-plan">만기: {{planValidDate .ValidUntil}}</small>
-    {{else}}
-    <small class="candidate-plan">계획 · 주문 아님{{if .MockOnly}} · 모의 전용{{end}} · {{derivedPlanState .State}}</small>
-    <small class="candidate-plan">목표: {{displayPlanPriceForMarket $.Market .QuoteCurrency .SellTargetPrice}}</small>
-    <small class="candidate-plan">손절·무효화: {{displayPlanPriceForMarket $.Market .QuoteCurrency .StopPrice}} · {{displayPlanPriceForMarket $.Market .QuoteCurrency .InvalidationPrice}}</small>
-    <small class="candidate-plan">수량·금액: {{displayPlanQuantity .Market .Quantity}} · {{displayPlanAmountForMarket $.Market .QuoteCurrency .Notional}}{{with .QuoteCurrency}} {{.}}{{end}}</small>
-    <small class="candidate-plan">만기: {{planValidDate .ValidUntil}}</small>
-    {{end}}
-    {{else}}
-    <small class="candidate-plan">계획 없음({{derivedPlanReason $.DerivedLevelPlanReason}})</small>
-    {{end}}
-    {{end}}
+    {{template "plan" (planView .ScoringRow .Market $.Board .Session .Venue $.RunID)}}
   </a>
 </li>
+{{end}}
+
+{{define "plan"}}
+{{if .Present}}
+<small class="candidate-plan">{{.Identity}} · 주문 아님 · {{.Mock}} · {{.Status}}{{with .WatchReason}} · {{.}}{{end}}</small>
+<small class="candidate-plan">{{.Kind}}{{with .Where}} · {{.}}{{end}}{{with .Basis}} · {{.}}{{end}}{{with .Expiry}} · {{.}}{{end}}</small>
+{{with .Trigger}}<small class="candidate-plan">매수 발동 조건: {{.}}</small>{{end}}
+{{with .TakeProfit}}<small class="candidate-plan">익절 조건: {{.}}</small>{{end}}
+{{with .StopLeg}}<small class="candidate-plan">손절 조건: {{.}}</small>{{end}}
+{{with .OrderPrice}}<small class="candidate-plan">주문 가격: {{.}}</small>{{end}}
+{{with .Quantity}}<small class="candidate-plan">{{.}}</small>{{end}}
+{{with .Target}}<small class="candidate-plan">목표: {{.}}</small>{{end}}
+{{with .StopInvalidation}}<small class="candidate-plan">손절·무효화: {{.}}</small>{{end}}
+{{with .HoldReason}}<small class="candidate-plan">보유 사유: {{.}}</small>{{end}}
+{{with .Thesis}}<small class="candidate-plan">논지 상태: {{.}}</small>{{end}}
+{{with .NextReview}}<small class="candidate-plan">다음 검토: {{.}}</small>{{end}}
+{{else}}
+<small class="candidate-plan">{{.Absent}}</small>
+{{end}}
 {{end}}
 
 {{define "run-id"}}<span data-latest-run="{{.}}"></span>{{end}}

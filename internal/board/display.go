@@ -344,26 +344,19 @@ func planReason(reason string) string {
 	}
 }
 
-// derivedPlanState renders a run-derived plan state. Derived plans are built
-// after the cutoff, so unlike historicalPlanState this never says 기록 당시.
-func derivedPlanState(state string) string {
-	switch state {
-	case "active":
-		return "활성"
-	case "watch":
-		return "관찰"
-	default:
-		return "상태 미확인"
-	}
-}
-
 // derivedPlanReason renders why no derived plan is attached. The upstream
-// enum is closed to the three codes below; anything else (including empty,
-// which means the provider sent no reason) still renders text, never blank.
+// enum is closed to the codes below; anything else (including empty, which
+// means the provider sent no reason) still renders text, never blank.
 func derivedPlanReason(reason string) string {
 	switch reason {
 	case "no_plan_for_run":
 		return "해당 회차의 계획 없음"
+	case "no_reduce_plan":
+		return "감축 계획 없음"
+	case "not_applicable_board":
+		return "이 보드에는 계획 없음"
+	case "row_kind_mismatch":
+		return "다른 행 기준 계획"
 	case "plan_product_unsupported":
 		return "상품 미지원"
 	case "source_unavailable":
@@ -399,6 +392,7 @@ var derivedWatchReasons = map[string]string{
 	"bars_unavailable":              "가격 봉 불러오기 불가",
 	"mock_unlisted_candidate":       "미등록 종목 모의 계획",
 	"mock_venue":                    "모의 거래소",
+	"long_horizon_hold":             "장기 보유 판단",
 }
 
 func derivedWatchReason(code string) string {

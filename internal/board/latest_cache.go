@@ -8,7 +8,10 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
-const latestRefreshTimeout = 3 * time.Second
+// latestRefreshTimeout bounds the background list+run read. Tests shorten it
+// to drive the cold-cache fallback.
+var latestRefreshTimeout = 3 * time.Second
+
 const latestRefreshInterval = 10 * time.Second
 
 type cachedRun struct {

@@ -167,7 +167,10 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"shortID":       shortID, "coverage": coverage, "factorGroups": factorGroups,
 		"stateLabel": stateLabel, "sessionHeading": sessionHeading, "scoreTone": scoreTone,
 		"planReason": planReason, "present": present, "chartURL": chartURL,
-		"derivedPlanState": derivedPlanState, "derivedPlanReason": derivedPlanReason,
+		"planView": func(row autotrader.ScoringRow, market, board, session, venue, runID string) planView {
+			return newPlanView(row, market, board, session, venue, runID, nowFunc())
+		},
+		"derivedPlanReason":  derivedPlanReason,
 		"derivedWatchReason": derivedWatchReason, "planValidDate": planValidDate,
 		"historicalPlanState": historicalPlanState, "planExpiry": planExpiry, "planRationale": planRationale,
 		"observationText": observationText, "observationTitle": observationTitle,
@@ -178,7 +181,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"liveRSIRequestURL":     liveRSIRequestURL,
 		"symbolURL":             symbolURL,
 		"formatRSILastReceived": formatRSILastReceived,
-		"candidateView":         func(row candidate, board string) candidateView { return candidateView{row, board} },
+		"candidateView":         func(row candidate, board, runID string) candidateView { return candidateView{row, board, runID} },
 		"nextLimit":             func(limit int) int { return limit + pageSize },
 	}).ParseFS(files, "*.html")
 	if err != nil {
@@ -289,25 +292,6 @@ func rowKindLabel(kind string) string {
 	return "신규 진입"
 }
 
-func planRowKind(plan *autotrader.DerivedLevelPlan, rows []autotrader.ScoringRow) string {
-	if plan != nil && plan.Inputs.ScoringRowKind != "" {
-		return plan.Inputs.ScoringRowKind
-	}
-	// The current v1 projection omits plan inputs. Mirror its documented
-	// selection rule so a plan remains attributed while that field is absent.
-	for _, row := range rows {
-		if row.Rank != nil && effectiveRowKind(row.RowKind) == "new_entry" {
-			return "new_entry"
-		}
-	}
-	for _, row := range rows {
-		if effectiveRowKind(row.RowKind) == "add_on" {
-			return "add_on"
-		}
-	}
-	return "new_entry"
-}
-
 func filterLength(value string) int {
 	length := 0
 	for _, r := range value {
@@ -343,11 +327,10 @@ type link struct {
 
 type candidate struct {
 	autotrader.ScoringRow
-	Market      string
-	URL         string
-	PlanOnRow   bool
-	PlanPresent bool
-	PlanRowKind string
+	Market string
+	// Session and Venue come from the run and label the row's plan.
+	Session, Venue string
+	URL            string
 	// Delta is the rank movement against the prev_run comparison run:
 	// ▲n, ▼n, 신규 or 유지. Empty when there is no comparison run or the
 	// row left the ranking.
@@ -357,6 +340,7 @@ type candidate struct {
 type candidateView struct {
 	candidate
 	Board string
+	RunID string
 }
 
 type symbolChoice struct{ Symbol, Name, URL string }
@@ -450,16 +434,26 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			page.LatestListReady = !cached.fetched.IsZero()
 			page.RefreshError = cached.lastErr != nil
 			if cached.fetched.IsZero() {
-				page.Loading = true
-				s.render(w, r, "board", page, http.StatusOK)
-				return
+				// A cold cache used to render an empty "불러오는 중" page until
+				// the background refresh stored a run. That refresh reads the
+				// run list and the run inside one short budget, which a large
+				// or slow market can exceed, so the default page never showed
+				// a run while the pinned run link did (hk 8542). Load the
+				// newest run on this request instead.
+				s.loadLatestNow(r.Context(), &page, selected.Market)
+				if page.Run == nil {
+					s.render(w, r, "board", page, http.StatusOK)
+					return
+				}
+				id = page.Run.ID
+			} else {
+				if len(cached.runs) == 0 {
+					s.render(w, r, "board", page, http.StatusOK)
+					return
+				}
+				id = cached.run.ID
+				page.Run = &cached.run
 			}
-			if len(cached.runs) == 0 {
-				s.render(w, r, "board", page, http.StatusOK)
-				return
-			}
-			id = cached.run.ID
-			page.Run = &cached.run
 		} else {
 			s.latest.refreshIfDue(selected.Market)
 			cached := s.latest.snapshot(selected.Market)
@@ -502,6 +496,34 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 		view = "rows"
 	}
 	s.render(w, r, view, page, http.StatusOK)
+}
+
+// loadLatestNow reads the newest run on the request path when the background
+// refresh has not stored a snapshot yet. It uses the request budget (the
+// provider's per-call timeout), so a slow market still renders its run instead
+// of an empty loading page.
+func (s server) loadLatestNow(ctx context.Context, page *boardPage, market string) {
+	runs, err := s.source.LatestRun(ctx, market)
+	if err != nil {
+		page.RefreshError = true
+		return
+	}
+	page.LatestListReady = true
+	page.Runs = runs
+	if len(runs) == 0 {
+		return
+	}
+	run, err := s.source.Run(ctx, market, runs[0].ID)
+	if err != nil {
+		page.RefreshError = true
+		return
+	}
+	if run.ID == "" {
+		run.ScoringRunSummary = runs[0]
+	}
+	s.latest.store(market, runs, run)
+	page.Run = &run
+	page.FetchedAt = time.Now()
 }
 
 func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
@@ -644,49 +666,22 @@ func (p *boardPage) fillRows(run autotrader.ScoringRun) {
 	})
 	pinned := p.selection
 	pinned.RunID = run.ID
-	planKinds := make(map[string]string)
-	plans := make(map[string]*autotrader.DerivedLevelPlan)
-	if p.Board == "buy" {
-		rowsBySymbol := make(map[string][]autotrader.ScoringRow)
-		for _, row := range rows {
-			rowsBySymbol[row.Symbol] = append(rowsBySymbol[row.Symbol], row)
-			if row.DerivedLevelPlan != nil {
-				plans[row.Symbol] = row.DerivedLevelPlan
-				if row.DerivedLevelPlan.Inputs.ScoringRowKind != "" {
-					planKinds[row.Symbol] = row.DerivedLevelPlan.Inputs.ScoringRowKind
-				}
-			}
-		}
-		for symbol, plan := range plans {
-			if planKinds[symbol] == "" {
-				planKinds[symbol] = planRowKind(plan, rowsBySymbol[symbol])
-			}
-		}
-	}
 	if len(visible) > p.Limit {
 		p.More = true
 		visible = visible[:p.Limit]
 	}
+	// Each row keeps its own plan: the same symbol on two boards or two buy
+	// row kinds never shares one plan (hk 8542).
 	countedPlans := make(map[string]struct{})
 	for _, row := range visible {
 		link := pinned
 		link.RowKind = effectiveRowKind(row.RowKind)
-		entry := candidate{ScoringRow: row, Market: p.Market, URL: link.url("/symbol", row.Symbol), PlanRowKind: "new_entry"}
+		entry := candidate{ScoringRow: row, Market: p.Market, Session: run.Session, Venue: run.Venue, URL: link.url("/symbol", row.Symbol)}
 		if p.Board == "buy" {
-			if kind, ok := planKinds[row.Symbol]; ok {
-				entry.PlanRowKind = kind
-			}
-			entry.PlanOnRow = effectiveRowKind(row.RowKind) == entry.PlanRowKind
-			_, entry.PlanPresent = plans[row.Symbol]
-			if entry.PlanPresent {
+			if plan, _ := attachPlan(row, p.Board, run.ID); plan != nil {
 				if _, counted := countedPlans[row.Symbol]; !counted {
 					countedPlans[row.Symbol] = struct{}{}
 					p.PlanCount++
-				}
-				if entry.PlanOnRow {
-					entry.DerivedLevelPlan = plans[row.Symbol]
-				} else {
-					entry.DerivedLevelPlan = nil
 				}
 			}
 		}
