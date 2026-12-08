@@ -190,6 +190,14 @@ func TestIdentifierInCopiedTextIsRefused(t *testing.T) {
 		"reason account":     {trades: trade, plan: "999-01-234567,2026-12-01,0000117842,70000,계좌 999 01 234567 확인\n"},
 		"reason short order": {trades: trade, plan: "999-01-234567,2026-12-01,0000117842,70000,주문 117842 정정\n"},
 		"price source":       {trades: trade, prices: "005930,71000,0000117842 화면,2026-12-04\n"},
+		"grouped digits":     {trades: trade, plan: "999-01-234567,2026-12-01,0000117842,70000,\"주문 117,842 정정\"\n"},
+		"spaced digits":      {trades: trade, plan: "999-01-234567,2026-12-01,0000117842,70000,주문 117 842 정정\n"},
+		"full-width account": {trades: trade, plan: "999-01-234567,2026-12-01,0000117842,70000,９９９０１２３４５６７\n"},
+		// 8+2 account numbers are often written without the product code.
+		"account without suffix": {
+			trades: strings.Replace(trade, "999-01-234567", "12345678-01", 1),
+			prices: "005930,71000,12345678 화면,2026-12-04\n",
+		},
 	}
 	for name, c := range cases {
 		_, _, err := run(c.trades, c.plan, c.prices)
@@ -258,6 +266,12 @@ func TestBadInputIsRefused(t *testing.T) {
 		"duplicate plan":    {trades: trade, plan: "1111,2026-12-01,0001,100,\n1111,2026-12-01,0001,100,\n", want: "already has a plan"},
 		"duplicate price":   {trades: trade, prices: "005930,1,s,2026-12-04\n005930,2,s,2026-12-04\n", want: "already has a price"},
 		"price without day": {trades: trade, prices: "005930,1,s,\n", want: "column date"},
+		// A dropped fraction of a second would reorder fills and change profit.
+		"fraction of second": {trades: strings.Replace(trade, "09:00:00", "09:00:00.900", 1), want: "column time"},
+		"one-digit hour":     {trades: strings.Replace(trade, "09:00:00", "9:00:00", 1), want: "column time"},
+		"three decimals":     {trades: strings.Replace(trade, ",100,", ",0.004,", 1), want: "column fill_price"},
+		"not UTF-8":          {trades: strings.Replace(trade, ",A,", ",\xbb\xef\xbc\xba,", 1), want: "UTF-8"},
+		"after a blank line": {trades: trade + "\n" + strings.Replace(trade, "buy", "hold", 1), want: "trades line 4:"},
 	}
 	for name, c := range cases {
 		if _, _, err := run(c.trades, c.plan, c.prices); err == nil || !strings.Contains(err.Error(), c.want) {

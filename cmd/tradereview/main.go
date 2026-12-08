@@ -55,12 +55,20 @@ func run(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	// The review is private trading data: owner-only permissions.
 	if err := os.MkdirAll(*out, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(*out, "review.html"), html, 0o600); err != nil {
+	if err := writePrivate(filepath.Join(*out, "review.html"), html); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(*out, "review.json"), data, 0o600)
+	return writePrivate(filepath.Join(*out, "review.json"), data)
+}
+
+// writePrivate keeps the review, which is private trading data, readable by its
+// owner only. WriteFile alone would keep the mode of a file that already exists.
+func writePrivate(path string, content []byte) error {
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }

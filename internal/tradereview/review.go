@@ -265,12 +265,15 @@ func times(price *big.Rat, qty int64) *big.Rat {
 // screen refuses an account number or order ID that was typed into a column the
 // report copies out.
 func screen(rows []tradeRow, plans []plan, quotes []quote) error {
-	var ids []string
+	var ids, accounts []string
 	for _, row := range rows {
+		accounts = append(accounts, normalizeID(row.key.account))
 		ids = append(ids, normalizeID(row.key.account), normalizeID(row.key.orderID))
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
+	slices.Sort(accounts)
+	accounts = slices.Compact(accounts)
 
 	refuse := func(file string, line int, column string) error {
 		return fmt.Errorf("%s line %d: column %s holds an account number or order ID; remove it", file, line, column)
@@ -280,28 +283,33 @@ func screen(rows []tradeRow, plans []plan, quotes []quote) error {
 		if slices.Contains(ids, normalizeID(row.symbol)) {
 			return refuse("trades", row.line, "symbol")
 		}
-		if mentions(row.name, ids) {
+		if mentions(row.name, ids, accounts) {
 			return refuse("trades", row.line, "name")
 		}
 	}
 	for _, p := range plans {
-		if mentions(p.reason, ids) {
+		if mentions(p.reason, ids, accounts) {
 			return refuse("plan", p.line, "unfilled_reason")
 		}
 	}
 	for _, q := range quotes {
-		if mentions(q.source, ids) {
+		if mentions(q.source, ids, accounts) {
 			return refuse("prices", q.line, "source")
 		}
 	}
 	return nil
 }
 
-// mentions reports whether text holds one of the identifiers, whatever the
-// separators, or a number that is one of them without its leading zeros.
-func mentions(text string, ids []string) bool {
+// mentions reports whether text holds one of the identifiers whatever the
+// separators, a number that is one of them without its leading zeros, or a long
+// piece of an account number.
+func mentions(text string, ids, accounts []string) bool {
 	flat := normalizeID(text)
-	numbers := strings.FieldsFunc(strings.ReplaceAll(text, "-", ""), func(r rune) bool { return r < '0' || r > '9' })
+	folded := strings.Map(foldDigit, text)
+	// Read numbers both as written and with grouping marks removed.
+	joined := strings.NewReplacer("-", "", ",", "", ".", "", " ", "").Replace(folded)
+	notDigit := func(r rune) bool { return r < '0' || r > '9' }
+	numbers := append(strings.FieldsFunc(folded, notDigit), strings.FieldsFunc(joined, notDigit)...)
 	for _, id := range ids {
 		if strings.Contains(flat, id) {
 			return true
@@ -311,14 +319,24 @@ func mentions(text string, ids []string) bool {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(numbers, func(n string) bool {
+		return len(n) >= accountPartLen && slices.ContainsFunc(accounts, func(a string) bool { return strings.Contains(a, n) })
+	})
+}
+
+// foldDigit turns a full-width digit into its ASCII form.
+func foldDigit(r rune) rune {
+	if r >= '０' && r <= '９' {
+		return r - '０' + '0'
+	}
+	return r
 }
 
 // normalizeID keeps letters and digits, so 123-45 and 12345 compare equal.
 func normalizeID(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return unicode.ToUpper(r)
+			return unicode.ToUpper(foldDigit(r))
 		}
 		return -1
 	}, s)

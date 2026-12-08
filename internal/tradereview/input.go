@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -33,10 +34,13 @@ const (
 
 	// minIDLen keeps identifiers long enough to be searched for in free text.
 	minIDLen = 4
+	// accountPartLen is the shortest piece of an account number that is refused
+	// on its own: Korean 8+2 numbers are often written without the last two.
+	accountPartLen = 8
 )
 
 var (
-	decimalPattern = regexp.MustCompile(`^[0-9]{1,15}(\.[0-9]{1,8})?$`)
+	decimalPattern = regexp.MustCompile(`^[0-9]{1,15}(\.[0-9]{1,2})?$`)
 	qtyPattern     = regexp.MustCompile(`^[0-9]{1,12}$`)
 	symbolPattern  = regexp.MustCompile(`^[A-Z0-9][A-Z0-9.-]{0,11}$`)
 )
@@ -101,12 +105,13 @@ func (r *record) id(column string) string {
 }
 
 func (r *record) clock(column, layout string) string {
-	t, err := time.Parse(layout, r.cells[column])
-	if err != nil {
+	v := r.cells[column]
+	// time.Parse also takes 9:00:00 and 09:00:00.5; the round trip refuses both,
+	// because rows are ordered by comparing these strings.
+	if t, err := time.Parse(layout, v); err != nil || t.Format(layout) != v {
 		r.fail(column, "must look like "+layout)
-		return ""
 	}
-	return t.Format(layout)
+	return v
 }
 
 func (r *record) symbol(column string) string {
@@ -135,7 +140,7 @@ func (r *record) decimal(column string) *big.Rat {
 		return n
 	}
 	if !decimalPattern.MatchString(v) {
-		r.fail(column, "must be a plain number without separators")
+		r.fail(column, "must be a plain number with at most two decimals and no separators")
 		return n
 	}
 	n.SetString(v)
@@ -156,27 +161,39 @@ func readCSV(file string, in io.Reader, header string) ([]*record, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
-	rows, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))).ReadAll()
-	if err != nil {
-		var parse *csv.ParseError
-		if errors.As(err, &parse) {
-			return nil, fmt.Errorf("%s line %d: %w", file, parse.Line, parse.Err)
-		}
-		return nil, fmt.Errorf("%s: %w", file, err)
+	// Korean spreadsheets often save CP949, which would garble names.
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%s: not UTF-8 text; save the file as UTF-8", file)
 	}
+	reader := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
 	columns := strings.Split(header, ",")
-	if len(rows) == 0 || !slices.Equal(rows[0], columns) {
-		return nil, fmt.Errorf("%s: unsupported format, the first line must be %s", file, header)
-	}
-	records := make([]*record, 0, len(rows)-1)
-	for i, row := range rows[1:] {
-		r := &record{file: file, line: i + 2, cells: make(map[string]string, len(columns))}
+	var records []*record
+	for first := true; ; first = false {
+		row, err := reader.Read()
+		if err != nil && err != io.EOF {
+			var parse *csv.ParseError
+			if errors.As(err, &parse) {
+				return nil, fmt.Errorf("%s line %d: %w", file, parse.Line, parse.Err)
+			}
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		if first {
+			if !slices.Equal(row, columns) {
+				return nil, fmt.Errorf("%s: unsupported format, the first line must be %s", file, header)
+			}
+			continue
+		}
+		if err == io.EOF {
+			return records, nil
+		}
+		// The reader skips blank lines, so ask it where the row really is.
+		line, _ := reader.FieldPos(0)
+		r := &record{file: file, line: line, cells: make(map[string]string, len(columns))}
 		for j, column := range columns {
 			r.cells[column] = strings.TrimSpace(row[j])
 		}
 		records = append(records, r)
 	}
-	return records, nil
 }
 
 func readTrades(in io.Reader) ([]tradeRow, error) {
