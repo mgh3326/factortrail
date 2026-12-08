@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>거래 복기</title>
+<style>
+body { font: 13px/1.45 -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; margin: 24px; color: #1a1a1a; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 24px 0 8px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border-bottom: 1px solid #ddd; padding: 5px 8px; text-align: left; white-space: nowrap; }
+thead th { border-bottom: 2px solid #999; font-weight: 600; }
+.n { text-align: right; font-variant-numeric: tabular-nums; }
+.muted { color: #666; }
+@page { size: A4 landscape; margin: 10mm; }
+@media print { body { margin: 0; font-size: 10px; } th, td { padding: 3px 4px; white-space: normal; } }
+</style>
+</head>
+<body>
+<h1>거래 복기</h1>
+<p class="muted">통화 {{.Currency}} · 계좌번호와 주문번호는 표시하지 않고 A1, O1 같은 순번으로 바꿨습니다.</p>
+
+<h2>주문</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>주문</th><th>계좌</th><th>일시</th><th>종목</th><th>구분</th><th>상태</th><th class="n">주문수량</th><th class="n">체결수량</th><th class="n">미체결수량</th><th class="n">평균 체결가</th><th class="n">수수료</th><th class="n">세금</th><th class="n">실현손익</th>{{if .HasPlan}}<th class="n">계획가</th><th class="n">체결가−계획가</th><th>미체결 사유</th>{{end}}</tr></thead>
+<tbody>
+{{- range .Orders}}
+<tr><th scope="row">{{.Ref}}</th><td>{{.Account}}</td><td>{{.Date}} {{.Time}}</td><td>{{.Name}} <span class="muted">{{.Symbol}}</span></td><td>{{side .Side}}</td><td>{{status .Status}}</td><td class="n">{{.OrderedQty}}</td><td class="n">{{.FilledQty}}</td><td class="n">{{.UnfilledQty}}</td><td class="n">{{with .AvgFillPrice}}{{.}}{{else}}—{{end}}</td><td class="n">{{.Fee}}</td><td class="n">{{.Tax}}</td><td class="n">{{if .CostUnknown}}원가 불명{{else}}{{with .RealizedPnL}}{{.}}{{else}}—{{end}}{{end}}</td>{{if $.HasPlan}}{{with .Plan}}<td class="n">{{.PlannedPrice}}</td><td class="n">{{with .FillMinusPlanned}}{{.}}{{end}}</td><td>{{.UnfilledReason}}</td>{{else}}<td></td><td></td><td></td>{{end}}{{end}}</tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+
+<h2>보유 포지션</h2>
+{{- if .Positions}}
+<div class="scroll">
+<table>
+<thead><tr><th>계좌</th><th>종목</th><th class="n">수량</th><th class="n">평균 원가</th><th class="n">평가 가격</th><th>가격 출처</th><th>가격 기준일</th><th class="n">미실현손익</th></tr></thead>
+<tbody>
+{{- range .Positions}}
+<tr><td>{{.Account}}</td><th scope="row">{{.Name}} <span class="muted">{{.Symbol}}</span></th><td class="n">{{.Quantity}}</td><td class="n">{{with .AvgCost}}{{.}}{{else}}원가 불명{{end}}</td><td class="n">{{with .Price}}{{.}}{{else}}가격 입력 없음{{end}}</td><td>{{.PriceSource}}</td><td>{{.PriceDate}}</td><td class="n">{{with .UnrealizedPnL}}{{.}}{{else}}—{{end}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- else}}
+<p>이 파일의 거래로 남은 보유 포지션이 없습니다.</p>
+{{- end}}
+
+<h2>계산 기준</h2>
+<ul class="muted">
+<li>실현손익은 계좌·종목별 이동평균법입니다. 매수 수수료·세금은 원가에 넣고, 매도 수수료·세금은 손익에서 뺍니다.</li>
+<li>미실현손익은 입력한 평가 가격에서 평균 원가를 뺀 값이며, 앞으로 낼 매도 비용은 반영하지 않습니다.</li>
+<li>파일에 있는 거래만 봅니다. 파일 이전부터 보유한 주식을 판 종목은 그때부터 원가 불명으로 표시합니다.</li>
+</ul>
+</body>
+</html>
