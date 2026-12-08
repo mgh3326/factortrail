@@ -16,11 +16,10 @@ import (
 const runID = "11111111-1111-4111-8111-111111111111"
 
 type fixture struct {
-	run       at.ScoringRun
-	runs      []at.ScoringRunSummary
-	byID      map[string]at.ScoringRun
-	err       error
-	listCalls int
+	run  at.ScoringRun
+	runs []at.ScoringRunSummary
+	byID map[string]at.ScoringRun
+	err  error
 }
 
 type blockingRunsSource struct {
@@ -50,7 +49,6 @@ func (f *fixture) LatestRun(context.Context, string) ([]at.ScoringRunSummary, er
 }
 
 func (f *fixture) Runs(context.Context, string) ([]at.ScoringRunSummary, error) {
-	f.listCalls++
 	return f.runs, f.err
 }
 
