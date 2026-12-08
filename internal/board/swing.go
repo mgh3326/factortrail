@@ -121,7 +121,7 @@ func swingRowFor(sig autotrader.KRSwingSignal) swingRow {
 		FirstEnterable: date(sig.FirstEnterableAt),
 		DisplayOnly:    sig.DisplayOnly,
 		Conditions: []string{
-			"돌파 · " + swingPassed(c.Breakout) + " · 종가 " + sig.Close + " · 직전 200세션 고가 " + swingText(c.PriorHigh),
+			"돌파 · " + swingPassed(c.Breakout) + " · " + dailyBasisText(sig.SessionDate, sig.Close, sig.CaptureSource) + " · 직전 200세션 고가 " + swingText(c.PriorHigh),
 			"정배열 · " + swingPassed(c.Aligned) + " · SMA20 " + swingText(c.SMA20) + " · SMA60 " + swingText(c.SMA60) + " · SMA120 " + swingText(c.SMA120),
 			"거래대금 · " + swingPassed(c.ValueOK) + " · 20세션 중앙값 " + swingText(c.MedianValueKRW) + " 원",
 		},
@@ -164,8 +164,8 @@ func swingOutcomeText(group string, o autotrader.KRSwingOutcome) (text, when str
 	if o.FillStatus == "unfilled_gap" {
 		return fmt.Sprintf("D+%d · 그룹 %s · %s", o.Horizon, group, swingLabel(swingFillText, o.FillStatus)), when
 	}
-	return fmt.Sprintf("D+%d · 그룹 %s · 진입가 %s · 순수익률 %s · 최대 상승 %s · 최대 하락 %s",
-		o.Horizon, group, swingText(o.EntryPrice), swingPercent(o.NetReturn), swingPercent(o.MFE), swingPercent(o.MAE)), when
+	return fmt.Sprintf("D+%d · 그룹 %s · 진입가 %s (%s 정규장 시가 · 출처 AT 스윙 결과) · 순수익률 %s · 최대 상승 %s · 최대 하락 %s",
+		o.Horizon, group, swingText(o.EntryPrice), swingEntryDay(o.EntrySession), swingPercent(o.NetReturn), swingPercent(o.MFE), swingPercent(o.MAE)), when
 }
 
 // swingLabel returns the Korean text for a code, or the code itself when the
@@ -192,6 +192,14 @@ func swingPassed(v *bool) string {
 func swingText(v *string) string {
 	if v == nil {
 		return "미확인"
+	}
+	return *v
+}
+
+// swingEntryDay is the trading day the entry price belongs to.
+func swingEntryDay(v *string) string {
+	if v == nil {
+		return "거래일 미확인"
 	}
 	return *v
 }

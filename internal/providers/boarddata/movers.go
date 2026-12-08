@@ -369,9 +369,10 @@ func (p *Postgres) moverBars(ctx context.Context, date string, symbols []string)
 	return out, rows.Err()
 }
 
-// prevClose reads the previous XKRX session's close only: the official KRX
-// daily close for that session when present, else the settled KRX daily
-// candle of the same session. The session is pinned once for every symbol,
+// prevClose reads the previous XKRX session's value only: the official KRX
+// daily close for that session when present, else the stored KRX daily
+// candle of the same session. When both exist the candle's value is kept
+// beside the official close so the board can mark a difference. The session is pinned once for every symbol,
 // so a missing session never falls back to an older session's close; when
 // both are absent the symbol stays out and the board shows 기준 미확인.
 func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string) (map[string]board.PrevClose, error) {
@@ -398,9 +399,7 @@ func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string)
 			if err := rows.Scan(&sym, &close, &day); err != nil {
 				return err
 			}
-			if _, ok := out[sym]; !ok {
-				out[sym] = board.PrevClose{Close: close, Date: day, Source: source}
-			}
+			addPrevClose(out, sym, board.PrevClose{Close: close, Date: day, Source: source})
 		}
 		return rows.Err()
 	}
@@ -410,6 +409,21 @@ func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string)
 		return out, errors.Join(errOfficial, errCandles)
 	}
 	return out, nil
+}
+
+// addPrevClose records one stored value of the pinned session. The first one
+// stays the basis (the official close is read first); a stored daily candle
+// that follows an official close is kept beside it.
+func addPrevClose(out map[string]board.PrevClose, symbol string, next board.PrevClose) {
+	basis, ok := out[symbol]
+	switch {
+	case !ok:
+		out[symbol] = next
+	case basis.Source == "krx_official_daily" && next.Source == "kr_candles_1d" && basis.Date == next.Date:
+		value := next.Close
+		basis.StoredDaily = &value
+		out[symbol] = basis
+	}
 }
 
 // SessionCalendar reports whether a KST date (2006-01-02) was an XKRX

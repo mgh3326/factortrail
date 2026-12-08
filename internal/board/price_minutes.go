@@ -35,6 +35,15 @@ func storedBar(market string, row autotrader.BarRow) storedPriceView {
 	return storedPriceView{Market: market, Row: row}
 }
 
+// Basis is the stored minute bar's trading day and session.
+func (v storedPriceView) Basis() string {
+	session := ""
+	if v.Row.SessionSegment != nil {
+		session = string(*v.Row.SessionSegment)
+	}
+	return "거래일 " + tradingDay(v.Market, v.Row.Time) + " · " + priceSessionName(session)
+}
+
 type latestPriceResult struct {
 	Key        autotrader.MinuteRequestKey
 	Start, End time.Time

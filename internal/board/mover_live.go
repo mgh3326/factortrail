@@ -129,6 +129,9 @@ type moverTrade struct {
 	Price   int64
 	At      time.Time
 	Session string
+	// Basis is the trade's trading day, session and source. Session above is
+	// the KIS connection's label, not the market session.
+	Basis string
 }
 
 func (s server) liveMovers(section *moverSection) *moverSection {
@@ -155,7 +158,11 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 			currentSessionAt("kr", at) != "KRX 정규장" {
 			continue
 		}
-		row.LiveTrade = &moverTrade{Price: quote.TradePrice, At: at.In(kst), Session: kistape.SessionLabel(quote.Session)}
+		row.LiveTrade = &moverTrade{
+			Price: quote.TradePrice, At: at.In(kst), Session: kistape.SessionLabel(quote.Session),
+			// Only fresh KRX regular-session trades get this far.
+			Basis: priceBasisText(tradingDay("kr", at), priceSessionName("KRX_REGULAR"), "Fillwire"),
+		}
 		if at.After(latest) {
 			latest = at
 		}
