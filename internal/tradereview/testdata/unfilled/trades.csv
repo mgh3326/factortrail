@@ -1,0 +1,3 @@
+account,order_id,date,time,symbol,name,side,order_qty,fill_qty,fill_price,fee,tax
+999-02-765432,0000330071,2026-12-03,09:00:00,035420,NAVER,buy,5,0,,0,0
+999-02-765432,0000330162,2026-12-03,09:01:00,005380,현대차,sell,3,0,,,

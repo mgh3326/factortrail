@@ -1,0 +1,62 @@
+{
+  "currency": "KRW",
+  "orders": [
+    {
+      "ref": "O1",
+      "account": "A1",
+      "date": "2026-12-01",
+      "time": "09:05:00",
+      "symbol": "000660",
+      "name": "SK하이닉스",
+      "side": "buy",
+      "status": "partial",
+      "ordered_qty": 10,
+      "filled_qty": 6,
+      "unfilled_qty": 4,
+      "avg_fill_price": 200200,
+      "fee": 180,
+      "tax": 0,
+      "realized_pnl": null,
+      "plan": {
+        "planned_price": 200000,
+        "fill_minus_planned": 200,
+        "unfilled_reason": "지정가 위로 가격 이탈"
+      }
+    },
+    {
+      "ref": "O2",
+      "account": "A1",
+      "date": "2026-12-02",
+      "time": "14:50:10",
+      "symbol": "000660",
+      "name": "SK하이닉스",
+      "side": "sell",
+      "status": "partial",
+      "ordered_qty": 5,
+      "filled_qty": 2,
+      "unfilled_qty": 3,
+      "avg_fill_price": 205000,
+      "fee": 61,
+      "tax": 738,
+      "realized_pnl": 8741,
+      "plan": {
+        "planned_price": 206000,
+        "fill_minus_planned": -1000,
+        "unfilled_reason": "장 마감 잔량 취소"
+      }
+    }
+  ],
+  "positions": [
+    {
+      "account": "A1",
+      "symbol": "000660",
+      "name": "SK하이닉스",
+      "quantity": 4,
+      "avg_cost": 200230,
+      "price": 199000,
+      "price_source": "KRX 종가(합성)",
+      "price_date": "2026-12-04",
+      "unrealized_pnl": -4920
+    }
+  ]
+}

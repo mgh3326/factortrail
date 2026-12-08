@@ -1,0 +1,52 @@
+{
+  "currency": "KRW",
+  "orders": [
+    {
+      "ref": "O1",
+      "account": "A1",
+      "date": "2026-12-01",
+      "time": "09:00:05",
+      "symbol": "005930",
+      "name": "삼성전자",
+      "side": "buy",
+      "status": "filled",
+      "ordered_qty": 10,
+      "filled_qty": 10,
+      "unfilled_qty": 0,
+      "avg_fill_price": 70120,
+      "fee": 100,
+      "tax": 0,
+      "realized_pnl": null
+    },
+    {
+      "ref": "O2",
+      "account": "A1",
+      "date": "2026-12-02",
+      "time": "10:30:00",
+      "symbol": "005930",
+      "name": "삼성전자",
+      "side": "sell",
+      "status": "filled",
+      "ordered_qty": 6,
+      "filled_qty": 6,
+      "unfilled_qty": 0,
+      "avg_fill_price": 71333.33,
+      "fee": 60,
+      "tax": 771,
+      "realized_pnl": 6389
+    }
+  ],
+  "positions": [
+    {
+      "account": "A1",
+      "symbol": "005930",
+      "name": "삼성전자",
+      "quantity": 4,
+      "avg_cost": 70130,
+      "price": 72000,
+      "price_source": "KRX 종가(합성)",
+      "price_date": "2026-12-04",
+      "unrealized_pnl": 7480
+    }
+  ]
+}

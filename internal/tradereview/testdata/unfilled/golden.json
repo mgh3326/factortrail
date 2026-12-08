@@ -1,0 +1,44 @@
+{
+  "currency": "KRW",
+  "orders": [
+    {
+      "ref": "O1",
+      "account": "A1",
+      "date": "2026-12-03",
+      "time": "09:00:00",
+      "symbol": "035420",
+      "name": "NAVER",
+      "side": "buy",
+      "status": "unfilled",
+      "ordered_qty": 5,
+      "filled_qty": 0,
+      "unfilled_qty": 5,
+      "avg_fill_price": null,
+      "fee": 0,
+      "tax": 0,
+      "realized_pnl": null,
+      "plan": {
+        "planned_price": 180000,
+        "unfilled_reason": "지정가 미도달"
+      }
+    },
+    {
+      "ref": "O2",
+      "account": "A1",
+      "date": "2026-12-03",
+      "time": "09:01:00",
+      "symbol": "005380",
+      "name": "현대차",
+      "side": "sell",
+      "status": "unfilled",
+      "ordered_qty": 3,
+      "filled_qty": 0,
+      "unfilled_qty": 3,
+      "avg_fill_price": null,
+      "fee": 0,
+      "tax": 0,
+      "realized_pnl": null
+    }
+  ],
+  "positions": []
+}
