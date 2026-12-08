@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mgh3326/factortrail/internal/board"
 )
 
 func TestPostgresPoolSettings(t *testing.T) {
@@ -293,5 +295,32 @@ func TestMemoCalendarCachesPerDate(t *testing.T) {
 	}
 	if len(failing.calls) != 2 {
 		t.Errorf("errors must not cache: %d upstream calls", len(failing.calls))
+	}
+}
+
+// The official close is read first and stays the basis; the stored daily candle
+// of the same session is kept beside it so the board can mark a difference.
+func TestAddPrevCloseKeepsOfficialAndStoredDaily(t *testing.T) {
+	out := map[string]board.PrevClose{}
+	official := func(symbol string, close float64) {
+		addPrevClose(out, symbol, board.PrevClose{Close: close, Date: "2026-12-04", Source: "krx_official_daily"})
+	}
+	candle := func(symbol, day string, close float64) {
+		addPrevClose(out, symbol, board.PrevClose{Close: close, Date: day, Source: "kr_candles_1d"})
+	}
+	official("005930", 188800)
+	official("035720", 40000)
+	candle("005930", "2026-12-04", 190900)
+	candle("000650", "2026-12-04", 205000)
+	candle("035720", "2026-12-03", 39000)
+
+	if got := out["005930"]; got.Close != 188800 || got.Source != "krx_official_daily" || got.StoredDaily == nil || *got.StoredDaily != 190900 {
+		t.Errorf("both sources = %+v", got)
+	}
+	if got := out["000650"]; got.Close != 205000 || got.Source != "kr_candles_1d" || got.StoredDaily != nil {
+		t.Errorf("stored daily only = %+v", got)
+	}
+	if got := out["035720"]; got.StoredDaily != nil {
+		t.Errorf("another session's candle attached = %+v", got)
 	}
 }

@@ -174,7 +174,7 @@ func TestMoverTwoReferenceChangesAreSeparateFields(t *testing.T) {
 	data, now := moversFixture()
 	hd := rowOf(t, buildMovers(data, now), "267260")
 	// last close = 500000+700*29+700 = 521000; prev close 493000; open 500000.
-	wantPrevClose := "기준 2026-12-02 KRX 정규장 종가 493,000 (KRX 공식)"
+	wantPrevClose := "기준 2026-12-02 KRX 정규장 종가 493,000 · 출처 krx_official_daily"
 	if hd.ChangePrevClose.Text != "+5.68%" || hd.ChangePrevClose.Reason != wantPrevClose {
 		t.Errorf("vs prev close = %+v, want reason %q", hd.ChangePrevClose, wantPrevClose)
 	}
@@ -197,7 +197,7 @@ func TestMoverPrevCloseLabelsSourceAndNeverFallsBack(t *testing.T) {
 	data.PrevClose["267260"] = PrevClose{Close: 493000, Date: "2026-12-02", Source: "kr_candles_1d"}
 	delete(data.PrevClose, "034020")
 	section := buildMovers(data, now)
-	if got := rowOf(t, section, "267260").ChangePrevClose.Reason; got != "기준 2026-12-02 KRX 정규장 종가 493,000 (저장 일봉)" {
+	if got := rowOf(t, section, "267260").ChangePrevClose.Reason; got != "기준 2026-12-02 저장 일봉 값(KRX 공식 미확인) 493,000 · 출처 kr_candles_1d" {
 		t.Errorf("stored daily reason = %q", got)
 	}
 	if row := rowOf(t, section, "034020"); row.ChangePrevClose.Text != "" || row.ChangePrevClose.Reason != "기준 미확인" {
@@ -543,7 +543,7 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 	requireText(t, board, "후보 점수표", `<a href="/movers?market=kr`)
 	rejectText(t, board, `id="movers"`, "HD현대일렉트릭", `hx-get="/movers`)
 	body := request(t, h, "GET", "/movers?market=kr", false, 200)
-	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521,000", "전일 종가 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`, "후보 점수표", `movers-cards`)
+	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521,000", "전일 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`, "후보 점수표", `movers-cards`)
 	data.Bars["267260"] = nil
 	body = request(t, h, "GET", "/movers?market=kr", false, 200)
 	requireText(t, body, `<span class="muted">미수집</span>`)

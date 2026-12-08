@@ -242,6 +242,7 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 .movers-table th, .movers-table td { padding: .4rem .5rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 .movers-table thead { color: var(--muted); font-size: .75rem; }
 .movers-table small { display: block; margin-top: .1rem; }
+.basis-diff { color: var(--stale); }
 .movers-cards { display: none; list-style: none; margin: .5rem 0 0; padding: 0; }
 .movers-cards li { border: 1px solid var(--border); padding: .6rem; margin-bottom: .5rem; }
 .movers-cards li > a { display: flex; align-items: baseline; gap: .35rem; text-decoration: none; }

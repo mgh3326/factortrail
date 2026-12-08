@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
@@ -283,13 +284,24 @@ func newOrderPreviewPage(preview autotrader.OrderPreview) orderPreviewPage {
 		page.Order = &values
 	}
 	if quote := preview.Quote; quote != nil {
-		page.Quote = exactNumber(quote.Price) + " · " + quote.Venue + " · " + quote.Source +
+		page.Quote = exactNumber(quote.Price) + " · " + quoteSessionBasis(boardMarket(plan.Market), quote.Venue, quote.BarStart) +
+			" · " + quote.Venue + " · " + quote.Source +
 			" · 분봉 " + activityTime(quote.BarStart) + " · 최초 수신 " + activityTime(quote.FirstReceivedAt)
 	} else if preview.QuoteReason != "" {
 		page.QuoteNote = named(quoteReasonText, preview.QuoteReason)
 	}
 	page.CanConfirm = preview.Account != "" && preview.Refusal == nil && preview.Order != nil
 	return page
+}
+
+// quoteSessionBasis is the trading day and session of the stored minute price
+// beside a preview.
+func quoteSessionBasis(market, venue, barStart string) string {
+	at, err := time.Parse(time.RFC3339Nano, barStart)
+	if err != nil {
+		return "거래일 미확인 · 세션 미확인"
+	}
+	return "거래일 " + tradingDay(market, at) + " · " + minuteSessionName(market, venue, at)
 }
 
 // orderQuery reads the plan id and account of a preview or confirm page.

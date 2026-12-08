@@ -177,7 +177,7 @@
   <div class="movers-scroll">
   <table class="movers-table">
     <thead><tr>
-      <th>종목</th><th>거래소·세션</th><th>분봉</th><th>전일 종가 대비</th><th>세션 시가 대비</th><th>최근 5분</th><th>최근 15분</th>
+      <th>종목</th><th>거래소·세션</th><th>분봉</th><th>전일 대비</th><th>세션 시가 대비</th><th>최근 5분</th><th>최근 15분</th>
       <th>거래대금(동시각 대비)</th><th>섹터 동반</th><th>최초 포착</th><th>최초 수신</th><th>현재 지연</th><th>수집 상태</th>
     </tr></thead>
     <tbody>
@@ -185,8 +185,8 @@
       <tr data-symbol="{{.Symbol}}" data-state="{{.State}}">
         <th scope="row"><a href="{{symbolURL "kr" .Symbol .Name}}"><strong>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</strong><small>{{.Symbol}}</small></a></th>
         <td>{{.Venue}}<small>{{.Session}}</small></td>
-        <td>{{if .MinuteBar}}{{.MinuteBar}}{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}{{with .LiveTrade}}<small>Fillwire 체결 {{displayNumber (printf "%d" .Price) "KRW" "price"}}원 · KIS {{.Session}} 접속 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time></small>{{end}}</td>
-        <td>{{with .ChangePrevClose}}{{if .Text}}{{.Text}}{{with .Reason}}<small>{{.}}</small>{{end}}{{else}}<span class="muted">{{.Reason}}</span>{{end}}{{end}}</td>
+        <td>{{if .MinuteBar}}{{.MinuteBar}}<small>{{.MinuteBasis}}</small>{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}{{with .LiveTrade}}<small>Fillwire 체결 {{displayNumber (printf "%d" .Price) "KRW" "price"}}원 · KIS {{.Session}} 접속 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time> · {{.Basis}}</small>{{end}}</td>
+        <td>{{with .ChangePrevClose}}{{if .Text}}{{.Text}}{{with .Reason}}<small>{{.}}</small>{{end}}{{else}}<span class="muted">{{.Reason}}</span>{{end}}{{end}}{{with .PrevCloseDiff}}<small class="basis-diff">{{.}}</small>{{end}}</td>
         <td>{{template "metric" .ChangeOpen}}</td>
         <td>{{template "metric" .Move5}}</td>
         <td>{{template "metric" .Move15}}</td>
@@ -207,9 +207,9 @@
       <a href="{{symbolURL "kr" .Symbol .Name}}"><strong>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</strong><small>{{.Symbol}}</small></a>
       <span class="state-pill coverage-{{.State}}">{{.StateText}}</span>
       <dl>
-        <div><dt>분봉</dt><dd>{{if .MinuteBar}}{{.MinuteBar}}{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}</dd></div>
-        {{with .LiveTrade}}<div><dt>Fillwire 체결</dt><dd>{{displayNumber (printf "%d" .Price) "KRW" "price"}}원 · KIS {{.Session}} 접속 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time></dd></div>{{end}}
-        <div><dt>전일 종가 대비</dt><dd>{{with .ChangePrevClose}}{{if .Text}}{{.Text}} <small>{{.Reason}}</small>{{else}}{{.Reason}}{{end}}{{end}}</dd></div>
+        <div><dt>분봉</dt><dd>{{if .MinuteBar}}{{.MinuteBar}} <small>{{.MinuteBasis}}</small>{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}</dd></div>
+        {{with .LiveTrade}}<div><dt>Fillwire 체결</dt><dd>{{displayNumber (printf "%d" .Price) "KRW" "price"}}원 · KIS {{.Session}} 접속 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time> · {{.Basis}}</dd></div>{{end}}
+        <div><dt>전일 대비</dt><dd>{{with .ChangePrevClose}}{{if .Text}}{{.Text}} <small>{{.Reason}}</small>{{else}}{{.Reason}}{{end}}{{end}}{{with .PrevCloseDiff}} <small class="basis-diff">{{.}}</small>{{end}}</dd></div>
         <div><dt>최근 5분</dt><dd>{{template "metric" .Move5}}</dd></div>
         <div><dt>최근 15분</dt><dd>{{template "metric" .Move15}}</dd></div>
         <div><dt>거래대금(동시각 대비)</dt><dd>{{template "metric" .ValueUsual}}</dd></div>

@@ -39,6 +39,7 @@ func swingDay() at.KRSwingSignals {
 		Signals: []at.KRSwingSignal{
 			{
 				Symbol: "SYN001", Group: "A", Close: "10500", Status: "completed",
+				SessionDate: "2026-11-30", CaptureSource: "krx_official_daily",
 				Conditions: at.KRSwingConditions{
 					Breakout: swingBool(true), Aligned: swingBool(true), ValueOK: swingBool(true),
 					PriorHigh: swingStr("10200"), SMA20: swingStr("9800"), SMA60: swingStr("9500"),
@@ -49,7 +50,7 @@ func swingDay() at.KRSwingSignals {
 					{Kind: "first_touch", Horizon: 20, FillStatus: "filled", EntryPrice: swingStr("10550"),
 						MFE: swingStr("0.12"), MAE: swingStr("-0.02"), TouchResult: swingStr("target"), TouchSession: swingStr("2026-12-14")},
 					{Kind: "horizon", Horizon: 5, FillStatus: "unfilled_gap", ExitSession: nil},
-					{Kind: "horizon", Horizon: 1, FillStatus: "filled", EntryPrice: swingStr("10550"), ExitSession: swingStr("2026-12-01"),
+					{Kind: "horizon", Horizon: 1, FillStatus: "filled", EntryPrice: swingStr("10550"), EntrySession: swingStr("2026-12-01"), ExitSession: swingStr("2026-12-01"),
 						NetReturn: swingStr("0.0121"), MFE: swingStr("0.03"), MAE: swingStr("-0.01")},
 				},
 			},
@@ -94,10 +95,10 @@ func TestSwingMarkerShowsGroupTimesConditionsAndOutcomes(t *testing.T) {
 		"그룹 A · 전체 규칙 · 완료",
 		"포착 2026-11-30 09:06 KST",
 		"첫 진입 가능 2026-12-01 09:00 KST",
-		"돌파 · 통과 · 종가 10500 · 직전 200세션 고가 10200",
+		"돌파 · 통과 · 2026-11-30 KRX 정규장 종가 10500 · 출처 krx_official_daily · 직전 200세션 고가 10200",
 		"정배열 · 통과 · SMA20 9800 · SMA60 9500 · SMA120 9100",
 		"거래대금 · 통과 · 20세션 중앙값 4000000000 원",
-		`data-kind="outcome"><strong>2026-12-01</strong> D+1 · 그룹 A · 진입가 10550 · 순수익률 +1.21% · 최대 상승 +3.00% · 최대 하락 -1.00%`,
+		`data-kind="outcome"><strong>2026-12-01</strong> D+1 · 그룹 A · 진입가 10550 (2026-12-01 정규장 시가 · 출처 AT 스윙 결과) · 순수익률 +1.21% · 최대 상승 +3.00% · 최대 하락 -1.00%`,
 		"D+5 · 그룹 A · 갭 상한 초과로 미체결",
 		"목표·손절 · 그룹 A · 목표가 먼저 닿음 · 최대 상승 +12.00% · 최대 하락 -2.00%",
 	)

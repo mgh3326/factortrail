@@ -223,8 +223,8 @@
 </section>
 {{end}}
 
-{{define "latest-price-provenance"}}{{.Venue}} · {{.Session}} · {{with .Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .MarketTime}} · 최초 수신 {{priceTime .FirstReceivedAt}} · 조회 {{priceTime .ReadAt}}{{end}}
+{{define "latest-price-provenance"}}{{pointBasis .Session .MarketTime}} · {{.Venue}} · {{.Session}} · {{with .Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .MarketTime}} · 최초 수신 {{priceTime .FirstReceivedAt}} · 조회 {{priceTime .ReadAt}}{{end}}
 
 {{define "stored-price-bar"}}
-<li>{{displayStoredPrice .Market .Row.Currency .Row.Venue .Row.ClosePrice}} · {{with .Row.Venue}}{{.}}{{else}}거래소 미확인{{end}} · {{with .Row.SessionSegment}}{{.}}{{else}}세션 미확인{{end}} · {{with .Row.Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .Row.Time}} · 최초 수신 {{with .Row.FirstReceivedAt}}{{priceTime .}}{{else}}미확인{{end}}{{with .Row.RevisedAt}} · 수정 수신 {{priceTime .}}{{end}}</li>
+<li>{{displayStoredPrice .Market .Row.Currency .Row.Venue .Row.ClosePrice}} · {{with .Row.Venue}}{{.}}{{else}}거래소 미확인{{end}} · {{with .Row.SessionSegment}}{{.}}{{else}}세션 미확인{{end}} · {{.Basis}} · {{with .Row.Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .Row.Time}} · 최초 수신 {{with .Row.FirstReceivedAt}}{{priceTime .}}{{else}}미확인{{end}}{{with .Row.RevisedAt}} · 수정 수신 {{priceTime .}}{{end}}</li>
 {{end}}

@@ -62,24 +62,15 @@ type MoverBar struct {
 	Value          *float64
 }
 
-// PrevClose is the previous KRX regular-session close.
+// PrevClose is the previous KRX session's daily value. Source decides what it
+// may be called: only the official daily row is a regular-session close.
 type PrevClose struct {
 	Close  float64
 	Date   string
 	Source string
-}
-
-// prevCloseSourceLabel names the stored source of a previous-session close
-// in operator-facing Korean.
-func prevCloseSourceLabel(source string) string {
-	switch source {
-	case "krx_official_daily":
-		return "KRX 공식"
-	case "kr_candles_1d":
-		return "저장 일봉"
-	default:
-		return source
-	}
+	// StoredDaily is the stored daily candle's value for the same session when
+	// Close is the official one; nil when there is none to compare with.
+	StoredDaily *float64
 }
 
 // SessionValue is one prior session's cumulative traded value up to the same
@@ -163,9 +154,14 @@ type moverRow struct {
 	SourceReceivedAt string
 	CurrentLag       string
 	MinuteBar        string
-	LiveTrade        *moverTrade
-	sortChange       *float64 // change vs previous close; nil when unavailable
-	sectorID         string
+	// MinuteBasis is the trading day, session and source of MinuteBar's price.
+	MinuteBasis string
+	// PrevCloseDiff marks a stored daily value that differs from the official
+	// close of the same session.
+	PrevCloseDiff string
+	LiveTrade     *moverTrade
+	sortChange    *float64 // change vs previous close; nil when unavailable
+	sectorID      string
 }
 
 type moverSection struct {
@@ -551,14 +547,13 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	sort.Slice(same, func(i, j int) bool { return same[i].At.Before(same[j].At) })
 	row.Last = metric{Text: displayNumber(strconv.FormatFloat(last.Close, 'f', -1, 64), "KRW", displayPrice)}
 	row.MinuteBar = minuteBarSummary(same)
+	row.MinuteBasis = minuteBarBasis(*last)
 
 	if pc, ok := d.PrevClose[symbol]; ok && pc.Close > 0 {
 		v := last.Close/pc.Close - 1
-		reason := "기준 " + pc.Date + " KRX 정규장 종가 " + displayNumber(strconv.FormatFloat(pc.Close, 'f', -1, 64), "KRW", displayPrice)
-		if label := prevCloseSourceLabel(pc.Source); label != "" {
-			reason += " (" + label + ")"
-		}
+		reason := "기준 " + dailyPriceText("kr", pc.Date, strconv.FormatFloat(pc.Close, 'f', -1, 64), pc.Source)
 		row.ChangePrevClose = metric{Text: pct(v), Reason: reason}
+		row.PrevCloseDiff = prevCloseDiff(pc)
 		row.sortChange = &v
 	} else if _, failed := d.Gaps["전일 종가"]; failed {
 		row.ChangePrevClose = metric{Reason: "조회 실패"}
@@ -577,7 +572,7 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 		}
 	}
 	if openBar.Open > 0 {
-		row.ChangeOpen = metric{Text: pct(last.Close/openBar.Open - 1), Reason: row.Venue + " " + hms(openBar.At)[:5] + " 시가 " + displayNumber(strconv.FormatFloat(openBar.Open, 'f', -1, 64), "KRW", displayPrice)}
+		row.ChangeOpen = metric{Text: pct(last.Close/openBar.Open - 1), Reason: row.Venue + " " + hms(openBar.At)[:5] + " 시가 " + displayNumber(strconv.FormatFloat(openBar.Open, 'f', -1, 64), "KRW", displayPrice) + " · " + minuteBarBasis(openBar)}
 	} else {
 		row.ChangeOpen = metric{Reason: "세션 시가 분봉 없음"}
 	}
@@ -596,6 +591,24 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	} else {
 		row.CurrentLag = "장 마감 후"
 	}
+}
+
+// minuteBarBasis is the trading day, session and source of a stored minute bar.
+func minuteBarBasis(bar MoverBar) string {
+	return priceBasisText(tradingDay("kr", bar.At), minuteSessionName("kr", bar.Venue, bar.At), sourceKRStoredMinute)
+}
+
+// prevCloseDiff names the stored daily value of the session when it differs
+// from the official close the row is computed from.
+func prevCloseDiff(pc PrevClose) string {
+	if pc.Source != sourceKRXOfficialDaily || pc.StoredDaily == nil || *pc.StoredDaily == pc.Close {
+		return ""
+	}
+	gap := displayNumber(strconv.FormatFloat(*pc.StoredDaily-pc.Close, 'f', -1, 64), "KRW", displayPrice)
+	if *pc.StoredDaily > pc.Close {
+		gap = "+" + gap
+	}
+	return "불일치: " + dailyPriceText("kr", pc.Date, strconv.FormatFloat(*pc.StoredDaily, 'f', -1, 64), sourceKRStoredDaily) + " · 공식 대비 " + gap
 }
 
 func minuteBarSummary(bars []MoverBar) string {
@@ -734,7 +747,7 @@ func fillSectorPeers(d MoverData, rows []moverRow) {
 			r.Sector.Reason = "같은 섹터 다른 움직임 종목 없음"
 			continue
 		}
-		r.Sector.Reason = fmt.Sprintf("동반 %d종목 · 평균 %s (전일 종가 대비)", a.n, pct(a.sum/float64(a.n)))
+		r.Sector.Reason = fmt.Sprintf("동반 %d종목 · 평균 %s (전일 대비)", a.n, pct(a.sum/float64(a.n)))
 	}
 }
 
