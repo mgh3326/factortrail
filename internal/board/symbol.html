@@ -1,11 +1,14 @@
 {{define "symbol"}}
 {{template "start" .Row.Symbol}}
-{{template "headline" .Run}}
 <a class="back" href="{{.Back}}">‹ 점수표</a>
 <h1>{{if .Name}}{{.Name}}{{else}}{{.Row.Symbol}}{{end}}</h1>
 {{if .Name}}<p class="symbol-code">{{.Row.Symbol}}</p>{{end}}
 {{with chartURL .Market .Board .Row.Symbol}}<p class="symbol-actions"><a href="{{.}}" target="_blank" rel="noopener noreferrer">차트 열기</a></p>{{end}}
 <script defer src="/assets/run-notice.js"></script>
+{{template "first-screen" .First}}
+<details class="symbol-more"{{if and .Prices .Prices.Retro}} open{{end}}>
+<summary>상세 자료 · 점수·시세·리서치·계획 표</summary>
+{{template "headline" .Run}}
 <section class="panel summary" aria-label="후보 요약">
   <div>
     <span class="flag {{if eq .Board "sell"}}sell{{else}}buy{{end}}">{{label .Board}}{{if eq .Board "buy"}} · {{rowKindLabel .Row.RowKind}}{{end}} · 순위 {{if .Row.Rank}}{{.Row.Rank}}{{else}}미확인{{end}}</span>
@@ -139,6 +142,7 @@
   <div class="empty" role="status">선택한 후보에 저장된 요인이 없습니다.</div>
   {{end}}
 </section>
+</details>
 {{template "end"}}
 {{end}}
 

@@ -7,8 +7,6 @@ import (
 	"net/url"
 	"time"
 
-	openapi_types "github.com/oapi-codegen/runtime/types"
-
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -86,22 +84,8 @@ func (s server) symbolPrices(ctx context.Context, selected selection, run autotr
 		view.Status = autotrader.LatestProviderError
 		return view
 	}
-	market := autotrader.GetBarsParamsMarket(selected.Market)
 	cutoff := run.CutoffAt
-	day := cutoff.In(kst)
-	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, kst)
-	if selected.Market == "us" {
-		local := cutoff.In(etLoc)
-		start = time.Date(local.Year(), local.Month(), local.Day(), 20, 0, 0, 0, etLoc)
-		if local.Before(start) {
-			start = start.AddDate(0, 0, -1)
-		}
-	}
-	limit := 500
-	params := autotrader.GetBarsParams{
-		Market: &market, Symbol: symbol, Tf: "1m", Limit: &limit,
-		From: openapi_types.Date{Time: start.In(kst)}, To: openapi_types.Date{Time: day},
-	}
+	params, start := retroBarsParams(selected.Market, symbol, cutoff)
 	if cursor := query.Get("price_cursor"); cursor != "" {
 		params.Cursor = &cursor
 	}
@@ -134,7 +118,7 @@ func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.readLatestPrices(r.Context(), view, selected.Market, symbol)
 		}
-		s.render(w, r, "price-minutes", view, http.StatusOK)
+		s.renderPrices(w, r, view, symbol, parseSince(query))
 		return
 	}
 	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
@@ -149,7 +133,7 @@ func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
 			if view.Status == "" {
 				s.readLatestPrices(r.Context(), view, selected.Market, symbol)
 			}
-			s.render(w, r, "price-minutes", view, http.StatusOK)
+			s.renderPrices(w, r, view, symbol, parseSince(query))
 			return
 		}
 	}

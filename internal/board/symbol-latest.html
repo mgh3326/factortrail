@@ -3,8 +3,12 @@
 <a class="back" href="{{.Back}}">‹ 후보 점수표</a>
 <h1>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</h1>
 {{if .Name}}<p class="symbol-code">{{.Symbol}}</p>{{end}}
+{{template "first-screen" .First}}
+<details class="symbol-more">
+<summary>상세 자료 · 시세·분봉·리서치</summary>
 <p class="muted">최신 시세와 분봉 · 저장 점수 없음</p>
 {{template "price-minutes" .Prices}}
 {{template "research-context" .Context}}
+</details>
 {{template "end"}}
 {{end}}

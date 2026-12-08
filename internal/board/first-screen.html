@@ -1,0 +1,29 @@
+{{define "first-screen"}}
+<div class="first-screen">
+  <section class="panel first-block" data-first-block="changed" aria-labelledby="first-changed">
+    <h2 id="first-changed">새로 바뀐 근거</h2>
+    <p class="muted">{{.Basis}}</p>
+    {{range .Changed}}{{template "first-line" .}}{{end}}
+  </section>
+  <section class="panel first-block" data-first-block="now" aria-labelledby="first-now">
+    <h2 id="first-now">가격 · 뉴스 · 공시</h2>
+    {{range .Now}}{{template "first-line" .}}{{end}}
+  </section>
+  <section class="panel first-block" data-first-block="judgement" aria-labelledby="first-judgement">
+    <h2 id="first-judgement">이전 판단</h2>
+    {{range .Judgement}}{{template "first-line" .}}{{end}}
+    <p class="first-retro">{{if .RetroOpen}}회고 보기 중 · 회차 컷오프 시점 · <a href="{{.LatestURL}}">최신 화면</a>{{else if .RetroURL}}<a href="{{.RetroURL}}">회고 보기 · 회차 컷오프 시점</a>{{else}}회고 보기 없음 · {{.RetroReason}}{{end}}</p>
+  </section>
+</div>
+{{end}}
+
+{{define "first-line"}}
+<div id="{{.ID}}" class="first-line" data-state="{{.State}}"{{if .OOB}} hx-swap-oob="true"{{end}}>
+  <p><strong>{{.Name}}</strong> {{.Text}}</p>
+  <small>{{.Source}} · {{.At}}</small>
+</div>
+{{end}}
+
+{{define "price-fragment"}}{{template "price-minutes" .Prices}}{{range .Lines}}{{template "first-line" .}}{{end}}{{end}}
+
+{{define "context-fragment"}}{{template "research-context" .Context}}{{range .Lines}}{{template "first-line" .}}{{end}}{{end}}

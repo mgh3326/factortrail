@@ -745,7 +745,7 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 	}
 	if selected.RunID == "" {
 		name := query.Get("name")
-		view := &priceMinutes{LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol)}
+		view := &priceMinutes{Market: selected.Market, LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol)}
 		view.CanRefresh = s.latestMinutes != nil && (selected.Market == "kr" || selected.Market == "us")
 		view.Pending = view.CanRefresh
 		if !view.CanRefresh {
@@ -753,11 +753,16 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		} else {
 			view.Pending = true
 		}
+		research := s.latestContextFor(selected.Market, symbol, time.Time{})
+		first := s.firstScreenFor(r.Context(), selected.Market, symbol, nil, research, view)
+		view.ReadURL = withSince(view.ReadURL, first.since)
+		research.ReadURL, research.RefreshURL = withSince(research.ReadURL, first.since), withSince(research.RefreshURL, first.since)
 		s.render(w, r, "symbol-latest", struct {
 			Market, Symbol, Name, Back string
+			First                      firstScreen
 			Prices                     *priceMinutes
 			Context                    latestContextView
-		}{selected.Market, symbol, name, selected.url("/", ""), view, s.latestContextFor(selected.Market, symbol, time.Time{})}, http.StatusOK)
+		}{selected.Market, symbol, name, selected.url("/", ""), first, view, research}, http.StatusOK)
 		return
 	}
 	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
@@ -814,6 +819,12 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				request = s.requests.client != nil && s.sessions != nil && rsiErr == ""
 			}
 			poll := liveRSIPoll(rsi) || request
+			research := s.latestContextFor(selected.Market, symbol, run.CutoffAt)
+			first := s.firstScreenFor(r.Context(), selected.Market, symbol, &symbolRun{run: run, board: selected.Board, row: row}, research, prices)
+			if prices != nil && !prices.Retro {
+				prices.ReadURL = withSince(prices.ReadURL, first.since)
+			}
+			research.ReadURL, research.RefreshURL = withSince(research.ReadURL, first.since), withSince(research.RefreshURL, first.since)
 			swing := s.swing(r.Context(), selected.Market, symbol, run.CutoffAt)
 			timeline := withSwingEntries(s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary), swing)
 			s.render(w, r, "symbol", struct {
@@ -832,7 +843,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 				Prices     *priceMinutes
 				Swing      *swingSection
 				Context    latestContextView
-			}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), timeline, prices, swing, s.latestContextFor(selected.Market, symbol, run.CutoffAt)}, http.StatusOK)
+				First      firstScreen
+			}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), timeline, prices, swing, research, first}, http.StatusOK)
 			return
 		}
 	}

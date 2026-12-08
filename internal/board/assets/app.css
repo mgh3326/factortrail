@@ -274,3 +274,16 @@ header nav { display: flex; gap: 1rem; }
 .strategy button { min-height: 44px; padding: .4rem 1rem; border: 1px solid var(--accent); background: var(--panel); color: var(--accent); font: inherit; cursor: pointer; }
 .strategy button.strategy-pause { border-color: var(--stale); color: var(--stale); }
 .order-plans button, .order-retry button { min-height: 44px; padding: .4rem 1rem; border: 1px solid var(--accent); background: var(--panel); color: var(--accent); font: inherit; cursor: pointer; }
+
+.first-screen { display: grid; gap: .35rem; }
+.first-block { margin: 0; padding: .35rem .6rem; }
+.first-block h2 { margin: 0 0 .15rem; font-size: .9375rem; }
+.first-block > p { margin: 0; font-size: .8125rem; }
+.first-line { padding-block: .15rem; border-top: 1px solid var(--border); }
+.first-line p { margin: 0; font-size: .8125rem; }
+.first-line strong { margin-right: .3rem; color: var(--muted); }
+.first-line small { display: block; color: var(--muted); font-size: .6875rem; line-height: 1.35; }
+.first-line[data-state="changed"] strong { color: var(--accent); }
+.first-block .first-retro { border-top: 1px solid var(--border); padding-top: .3rem; }
+.symbol-more > summary { min-height: 44px; line-height: 44px; cursor: pointer; color: var(--accent); }
+@media (min-width: 60rem) { .first-screen { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; } }

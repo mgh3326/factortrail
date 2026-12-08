@@ -33,6 +33,10 @@ type contextItemView struct {
 	Source, Market, Session, BasisTime, FirstReceived string
 	Summary, Detail                                   string
 	Restored                                          bool
+	// At is the item's own time, zero when it has none; BasisTime may be the
+	// part's. DateOnly marks a time recorded as a calendar day.
+	At       time.Time
+	DateOnly bool
 }
 
 type latestContextView struct {
@@ -345,7 +349,8 @@ func contextParts(snapshot contextSnapshot, cutoff, now time.Time) []contextPart
 			Market: data.Market, Session: "해당 없음", BasisTime: timeLabel(basis), FirstReceived: timeLabel(partReceived), ReadAt: timeLabel(data.ReadAt),
 		}
 		for _, item := range part.part.Items {
-			itemBasis := firstTime(item, "basis_time", "event_at", "event_time", "published_at", "provider_at", "as_of", "date")
+			own, dateOnly := itemOwnTime(item)
+			itemBasis := own
 			if itemBasis.IsZero() {
 				itemBasis = basis
 			}
@@ -372,11 +377,22 @@ func contextParts(snapshot contextSnapshot, cutoff, now time.Time) []contextPart
 				BasisTime: timeLabel(itemBasis), FirstReceived: timeLabel(received),
 				Summary: firstString(item, "title", "report_nm", "name", "summary", "category", "market_group", "kind"),
 				Detail:  detail, Restored: !cutoff.IsZero() && received.After(cutoff),
+				At: own, DateOnly: dateOnly,
 			})
 		}
 		out = append(out, view)
 	}
 	return out
+}
+
+// itemOwnTime is the item's first recorded time and whether it is only a day.
+func itemOwnTime(item map[string]any) (time.Time, bool) {
+	for _, key := range []string{"basis_time", "event_at", "event_time", "published_at", "provider_at", "as_of", "date"} {
+		if at := parseContextTime(item[key]); !at.IsZero() {
+			return at, len(stringValue(item[key])) == len(time.DateOnly)
+		}
+	}
+	return time.Time{}, false
 }
 
 func contextURL(market, symbol string, refresh bool) string {
@@ -514,5 +530,5 @@ func (s server) latestSymbolContext(w http.ResponseWriter, r *http.Request) {
 			view.Parts = contextParts(snapshot, cutoff, s.contextCache.now())
 		}
 	}
-	s.render(w, r, "research-context", view, http.StatusOK)
+	s.renderContext(w, r, view, parseSince(query))
 }
