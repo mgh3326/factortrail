@@ -203,7 +203,7 @@ func TestSymbolFirstScreenShowsThreeBlocksWithSourceAndTime(t *testing.T) {
 
 			got := lines(first)
 			requireText(t, first, "비교 기준 · 회차 22222222 · 컷오프 2026-12-08 09:30 KST")
-			requireLine(t, got, "first-score-change", "changed", "+60.0점 → +75.4점", "순위 5 → 3", "AT 점수 회차 11111111 · 이전 22222222", "컷오프 2026-12-08 10:30 KST · 이전 2026-12-08 09:30 KST")
+			requireLine(t, got, "first-score-change", "changed", "+60.0점 → +75.4점", "순위 5 → 3", "AT 점수 회차 11111111 · 컷오프 2026-12-08 10:30 KST")
 			requireLine(t, got, "first-plan-change", "changed", "주문가 지정가 70,000", "→ 지정가 71,000")
 			requireLine(t, got, "first-price", "pending", "조회 중")
 			requireLine(t, got, "first-decision", "value", "주문 제안 · 매수 · 전략 swing · 지정가 69,000 · 손절 66,000", "AT 판단 기록 · 2026-12-05 09:30 KST")
@@ -249,7 +249,7 @@ func TestSymbolWithoutPriorDecisionShowsReason(t *testing.T) {
 	requireLine(t, got, "first-plan", "missing", "이 종목의 저장 계획 없음")
 	requireLine(t, got, "first-score-change", "missing", "이 종목의 저장 점수 없음")
 	requireLine(t, got, "first-news-change", "missing", noBaseline)
-	requireText(t, first, "회고 보기 없음 · 이 종목의 저장 회차 없음")
+	requireText(t, first, "회고 보기 없음 · 최근 12개 회차에 이 종목의 저장 회차 없음")
 	rejectText(t, first, "price_mode=retro", "0점")
 	if empty.decisionFrom != "2025-12-08" || empty.decisionTo != "2026-12-08" || empty.decisionSymbols[0] != symbol {
 		t.Errorf("decision read = %s..%s %v", empty.decisionFrom, empty.decisionTo, empty.decisionSymbols)
@@ -306,4 +306,31 @@ func TestMoverRowLinksToDetailAndDetailToRetrospective(t *testing.T) {
 	got := lines(first)
 	requireLine(t, got, "first-price", "value", "71,500", "장중(KRX 정규장)", "회차 컷오프 시점", "출처 kr_candles_1m")
 	requireLine(t, got, "first-price-move", "changed", "+2.14%", "70,000", "71,500")
+}
+
+func TestFirstScreenFindsTheLatestPlanOnAnotherBoard(t *testing.T) {
+	const symbol = "005930"
+	source := firstTestSource(symbol)
+	current := source.byID[runID]
+	current.Boards["buy"][0].DerivedLevelPlan = nil
+	side := "reduce"
+	current.Boards["sell"] = []at.ScoringRow{{Symbol: symbol, DerivedLevelPlan: &at.DerivedLevelPlan{
+		Symbol: symbol, ScoringRunID: runID, State: "active", Side: &side,
+	}}}
+	h := firstTestHandler(t, source, symbol, nil)
+	first, _ := aboveTheFold(t, request(t, h, http.MethodGet, "/symbol?board=buy&market=kr&symbol="+symbol, false, http.StatusOK))
+	got := lines(first)
+	requireLine(t, got, "first-plan", "value", "보유분 감축", "AT 점수 회차 11111111")
+	requireLine(t, got, "first-plan-change", "changed", "이전 계획 없어짐")
+}
+
+func TestFirstScreenDoesNotCallAnOlderPriceAMove(t *testing.T) {
+	since := time.Date(2026, 12, 8, 18, 0, 0, 0, kst)
+	view := &priceMinutes{Market: "kr", Results: []latestPriceResult{{Result: &at.LatestMinutesResult{Quote: &at.LatestPricePoint{
+		Session: "KRX_REGULAR", Source: "KIS", MarketTime: since.Add(-3 * time.Hour), Price: []byte(`"72100"`),
+	}}}}}
+	_, move := server{}.priceLines(context.Background(), "kr", "005930", view, time.Time{}, since)
+	if move.State != lineSame || move.Text != "기준 2026-12-08 18:00 KST 이후 새 가격 없음" || strings.Contains(move.Text, "%") {
+		t.Errorf("move = %+v", move)
+	}
 }

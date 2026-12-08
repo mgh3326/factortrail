@@ -44,6 +44,8 @@ const (
 const (
 	noBaseline    = "비교 기준 회차 없음"
 	noPreviousRun = "비교할 이전 회차 없음"
+	// searchedRuns names the bound of firstRunLimit in a "none found" reason.
+	searchedRuns = "최근 12개 회차에 "
 )
 
 // firstLine is one line of a first-screen block. ID is also the out-of-band
@@ -94,22 +96,44 @@ func symbolRowIn(run autotrader.ScoringRun, symbol, board, rowKind string) *symb
 	return nil
 }
 
+// plannedRowIn is the run's row for the symbol that carries its own plan: the
+// preferred board and row kind first, else any board, since the latest plan of
+// a symbol can be a reduce plan beside a buy row without one.
+func plannedRowIn(run autotrader.ScoringRun, symbol, board, rowKind string) *symbolRun {
+	planned := func(hit *symbolRun) bool {
+		plan, _ := attachPlan(hit.row, hit.board, hit.run.ID)
+		return plan != nil
+	}
+	if hit := symbolRowIn(run, symbol, board, rowKind); hit != nil && planned(hit) {
+		return hit
+	}
+	for _, name := range boards {
+		if !applies(run, name) {
+			continue
+		}
+		for _, row := range run.Boards[name] {
+			if hit := (&symbolRun{run: run, board: name, row: row}); row.Symbol == symbol && planned(hit) {
+				return hit
+			}
+		}
+	}
+	return nil
+}
+
 // symbolHistory reads stored runs newest first until it knows the current row,
-// the one before it and the newest row that carries a plan. pinned is the run
-// the page is on; without it the newest run holding the symbol is current.
+// the one before it and the newest plan. pinned is the run the page is on;
+// without it the newest run holding the symbol is current.
 func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned *symbolRun) symbolHistory {
 	history := symbolHistory{current: pinned}
 	board, rowKind := "", ""
-	take := func(hit *symbolRun) {
+	takePlan := func(run autotrader.ScoringRun) {
 		if history.planned == nil {
-			if plan, _ := attachPlan(hit.row, hit.board, hit.run.ID); plan != nil {
-				history.planned = hit
-			}
+			history.planned = plannedRowIn(run, symbol, board, rowKind)
 		}
 	}
 	if pinned != nil {
 		board, rowKind = pinned.board, effectiveRowKind(pinned.row.RowKind)
-		take(pinned)
+		takePlan(pinned.run)
 	}
 	summaries, err := s.source.Runs(ctx, market)
 	if err != nil {
@@ -151,17 +175,15 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 				continue
 			}
 			hit := symbolRowIn(runs[i], symbol, board, rowKind)
-			if hit == nil {
-				continue
-			}
 			switch {
+			case hit == nil:
 			case history.current == nil:
 				history.current = hit
 				board, rowKind = hit.board, effectiveRowKind(hit.row.RowKind)
 			case history.previous == nil:
 				history.previous = hit
 			}
-			take(hit)
+			takePlan(runs[i])
 		}
 		if history.previous != nil && history.planned != nil {
 			break
@@ -189,7 +211,7 @@ func scoreChangeLine(h symbolHistory) firstLine {
 	line := firstLine{ID: "first-score-change", Name: "점수", State: lineMissing, Source: "AT 점수 회차", At: "시각 없음"}
 	current := h.current
 	if current == nil {
-		line.Text = h.missingRun("이 종목의 저장 점수 없음")
+		line.Text = h.missingRun(searchedRuns + "이 종목의 저장 점수 없음")
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
@@ -210,8 +232,6 @@ func scoreChangeLine(h symbolHistory) firstLine {
 		}
 		return strconv.Itoa(*value)
 	}
-	line.Source += " · 이전 " + shortID(previous.run.ID)
-	line.At += " · 이전 " + date(previous.run.CutoffAt)
 	if before == now && rank(previous.row.Rank) == rank(current.row.Rank) {
 		line.State, line.Text = lineSame, fmt.Sprintf("%s 변화 없음 · %s · 순위 %s", name, now, rank(current.row.Rank))
 		return line
@@ -247,7 +267,7 @@ func planChangeLine(h symbolHistory) firstLine {
 	line := firstLine{ID: "first-plan-change", Name: "계획", State: lineMissing, Source: "AT 점수 회차", At: "시각 없음"}
 	current := h.current
 	if current == nil {
-		line.Text = h.missingRun("이 종목의 저장 계획 없음")
+		line.Text = h.missingRun(searchedRuns + "이 종목의 저장 계획 없음")
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
@@ -258,8 +278,6 @@ func planChangeLine(h symbolHistory) firstLine {
 	}
 	previous := h.previous
 	before := planAsOf(previous, previous.run.CutoffAt)
-	line.Source += " · 이전 " + shortID(previous.run.ID)
-	line.At += " · 이전 " + date(previous.run.CutoffAt)
 	switch {
 	case !before.Present && !now.Present:
 		line.State, line.Text = lineSame, "두 회차 모두 "+now.Absent
@@ -416,6 +434,7 @@ func itemChangeLine(view latestContextView, id, name string, since time.Time) fi
 type firstPrice struct {
 	text, basis, source, at string
 	value                   float64
+	when                    time.Time
 }
 
 func rawFloat(raw []byte) (float64, bool) {
@@ -435,7 +454,7 @@ func latestPrice(market string, results []latestPriceResult) (firstPrice, bool) 
 		}
 		found, bestAt = true, point.MarketTime
 		best = firstPrice{
-			text: displayRawPrice(market, raw), value: value,
+			text: displayRawPrice(market, raw), value: value, when: point.MarketTime,
 			basis:  joinText(pointBasis(point.Session, point.MarketTime), point.Venue),
 			source: "출처 " + fallback(point.Source, "미확인"), at: "시장 " + priceTime(point.MarketTime),
 		}
@@ -543,7 +562,7 @@ func (s server) priceAt(ctx context.Context, market, symbol string, cutoff time.
 		source = *last.Source
 	}
 	return firstPrice{
-		text: displayStoredPrice(market, last.Currency, last.Venue, last.ClosePrice), value: value,
+		text: displayStoredPrice(market, last.Currency, last.Venue, last.ClosePrice), value: value, when: last.Time,
 		basis: joinText(storedBar(market, last).Basis(), venue), source: "출처 " + source, at: "시장 " + priceTime(last.Time),
 	}, ""
 }
@@ -595,6 +614,10 @@ func (s server) priceLines(ctx context.Context, market, symbol string, view *pri
 		move.Text = noPreviousRun
 	case !have:
 		move.Text = "현재 가격 없음 · " + price.Text
+	case now.when.Before(since):
+		// An older price must not be shown as a move after the baseline.
+		move.State, move.Source, move.At = lineSame, now.source, now.at
+		move.Text = "기준 " + date(since) + " 이후 새 가격 없음"
 	default:
 		before, reason := s.priceAt(ctx, market, symbol, since)
 		if reason != "" {
@@ -606,9 +629,12 @@ func (s server) priceLines(ctx context.Context, market, symbol string, view *pri
 		if before.value == now.value {
 			move.State = lineSame
 		}
-		move.Text = fmt.Sprintf("%s · 기준 %s (%s) → %s (%s)", pct(now.value/before.value-1), before.text, before.basis, now.text, now.basis)
+		move.Text = fmt.Sprintf("%s · %s (%s) → %s (%s)", pct(now.value/before.value-1), before.text, before.basis, now.text, now.basis)
+		if before.basis == now.basis {
+			move.Text = fmt.Sprintf("%s · %s → %s · %s", pct(now.value/before.value-1), before.text, now.text, now.basis)
+		}
 		move.Source = before.source + " → " + now.source
-		move.At = "기준 " + before.at + " → " + now.at
+		move.At = before.at + " → " + now.at
 	}
 	return price, move
 }
@@ -708,7 +734,7 @@ func marketCurrency(market string) string {
 func storedPlanLine(h symbolHistory) firstLine {
 	line := firstLine{ID: "first-plan", Name: "저장 계획", State: lineMissing, Source: "AT 점수 회차", At: "시각 없음"}
 	if h.planned == nil {
-		reason := "이 종목의 저장 계획 없음"
+		reason := searchedRuns + "이 종목의 저장 계획 없음"
 		if h.current != nil {
 			reason = "최근 회차에 저장 계획 없음 · " + planAsOf(h.current, h.current.run.CutoffAt).Absent
 		}
@@ -745,7 +771,7 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 	}
 	switch {
 	case baseline == nil:
-		view.Basis = history.missingRun("비교 기준 없음 · 이 종목의 저장 회차 없음")
+		view.Basis = history.missingRun("비교 기준 없음 · " + searchedRuns + "이 종목의 저장 회차 없음")
 	default:
 		view.since = baseline.run.CutoffAt
 		view.Basis = fmt.Sprintf("비교 기준 · 회차 %s · %s", shortID(baseline.run.ID), runCutoff(baseline))
@@ -777,7 +803,7 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 	case market != "kr" && market != "us":
 		view.RetroReason = "회고 보기 미지원 시장"
 	case current == nil:
-		view.RetroReason = history.missingRun("이 종목의 저장 회차 없음")
+		view.RetroReason = history.missingRun(searchedRuns + "이 종목의 저장 회차 없음")
 	case s.storedMinutes == nil:
 		view.RetroReason = "저장 분봉 연결 없음"
 	default:
