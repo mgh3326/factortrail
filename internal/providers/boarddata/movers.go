@@ -372,9 +372,10 @@ func (p *Postgres) moverBars(ctx context.Context, date string, symbols []string)
 // prevClose reads the previous XKRX session's value only: the official KRX
 // daily close for that session when present, else the stored KRX daily
 // candle of the same session. When both exist the candle's value is kept
-// beside the official close so the board can mark a difference. The session is pinned once for every symbol,
-// so a missing session never falls back to an older session's close; when
-// both are absent the symbol stays out and the board shows 기준 미확인.
+// beside the official close so the board can mark a difference. The session is
+// pinned once for every symbol, so a missing session never falls back to an
+// older session's close; when both are absent the symbol stays out and the
+// board shows 기준 미확인.
 func (p *Postgres) prevClose(ctx context.Context, date string, symbols []string) (map[string]board.PrevClose, error) {
 	out := map[string]board.PrevClose{}
 	if len(symbols) == 0 {
