@@ -37,9 +37,9 @@ const verifyCooldown = 5 * time.Second
 //
 // AT's run list is the authority on which run is newest. Each accepted list
 // answer gets a ticket and records the observed head before the detail read.
-// A foreground lookup supersedes any unanswered background list, which may
-// have read AT before the foreground lookup began. A later accepted lookup
-// may legitimately name an older run (a rollback) or no run at all.
+// A successful foreground lookup supersedes conflicting background results
+// that may have read AT before the foreground lookup began. A later accepted
+// lookup may legitimately name an older run (a rollback) or no run at all.
 type cachedRun struct {
 	runs    []autotrader.ScoringRunSummary
 	run     autotrader.ScoringRun
@@ -66,9 +66,10 @@ type cachedRun struct {
 	verifying chan struct{}
 	// listVersion changes when foreground verification starts its list read.
 	// A background lookup waits for an active foreground list to finish and
-	// discards its answer if another foreground list started in the meantime.
-	listVersion    uint64
-	foregroundList chan struct{}
+	// compares its answer with any successful overlapping foreground list.
+	listVersion         uint64
+	observedListVersion uint64
+	foregroundList      chan struct{}
 }
 
 // latestRunCache keeps one last-successful board snapshot per market. The
@@ -120,28 +121,44 @@ func (c *latestRunCache) backgroundListVersion(ctx context.Context, market strin
 	}
 }
 
-// recordList records an answer under the same lock that grants foreground
-// priority. An old background answer can neither change the head nor fail it.
-func (c *latestRunCache) recordList(market string, version uint64, foreground bool, runs []autotrader.ScoringRunSummary, err error) (uint64, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry := c.market(market)
-	if version != entry.listVersion {
-		return 0, false
+// recordBackgroundList waits for overlapping foreground verification to
+// resolve before deciding whether the history answer can still be used.
+func (c *latestRunCache) recordBackgroundList(ctx context.Context, market string, version uint64, runs []autotrader.ScoringRunSummary, err error) (uint64, bool) {
+	for {
+		c.mu.Lock()
+		entry := c.market(market)
+		done := entry.foregroundList
+		if done == nil {
+			defer c.mu.Unlock()
+			if version < entry.observedListVersion {
+				var headID string
+				if len(runs) > 0 {
+					headID = runs[0].ID
+				}
+				if err != nil || !strings.EqualFold(headID, entry.headID) {
+					return 0, false
+				}
+			}
+			return entry.recordList(runs, err), true
+		}
+		c.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return 0, false
+		}
 	}
-	if foreground {
-		close(entry.foregroundList)
-		entry.foregroundList = nil
-	}
+}
+
+func (entry *cachedRun) recordList(runs []autotrader.ScoringRunSummary, err error) uint64 {
 	if err != nil {
 		entry.seq++
-		return entry.seq, true
+		return entry.seq
 	}
-	var head *autotrader.ScoringRunSummary
 	if len(runs) > 0 {
-		head = &runs[0]
+		return entry.observeHead(&runs[0])
 	}
-	return entry.observeHead(head), true
+	return entry.observeHead(nil)
 }
 
 func (c *latestRunCache) observed(market string, head *autotrader.ScoringRunSummary) uint64 {
@@ -194,7 +211,7 @@ func (c *latestRunCache) refreshIfDue(market string) {
 		}
 		runs, err := c.source.Runs(ctx, market)
 		runs = newestFirst(runs)
-		ticket, accepted := c.recordList(market, version, false, runs, err)
+		ticket, accepted := c.recordBackgroundList(ctx, market, version, runs, err)
 		if !accepted {
 			return
 		}
@@ -354,7 +371,6 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 	c.mu.Lock()
 	entry := c.market(market)
 	entry.listVersion++
-	version := entry.listVersion
 	entry.foregroundList = make(chan struct{})
 	c.mu.Unlock()
 
@@ -362,7 +378,14 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 	runs, err := c.source.LatestRun(listCtx, market)
 	cancelList()
 	runs = newestFirst(runs)
-	ticket, _ := c.recordList(market, version, true, runs, err)
+	c.mu.Lock()
+	ticket := entry.recordList(runs, err)
+	if err == nil {
+		entry.observedListVersion = entry.listVersion
+	}
+	close(entry.foregroundList)
+	entry.foregroundList = nil
+	c.mu.Unlock()
 	if err != nil {
 		c.verifyFailed(market, ticket, autotrader.ScoringRunSummary{}, err)
 		return

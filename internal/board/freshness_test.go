@@ -672,6 +672,57 @@ func TestDelayedListAnswerCannotRollBackAFreshOpen(t *testing.T) {
 	}
 }
 
+func TestOverlappingBackgroundListRetainsAvailableRuns(t *testing.T) {
+	history, newest := dayRuns()
+	for _, failForeground := range []bool{true, false} {
+		name, cached := "same foreground head", newest
+		if failForeground {
+			name, cached = "foreground timeout", history
+		}
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			source := &blockingRunsSource{
+				fixture: &fixture{
+					run: newest, runs: []at.ScoringRunSummary{newest.ScoringRunSummary, history.ScoringRunSummary},
+				},
+				started: make(chan struct{}, 1), release: release,
+			}
+			var cache *latestRunCache
+			h, err := New(overlappingListSource{source, failForeground}, agedLatest(cached, time.Second), func(s *server) { cache = s.latest })
+			if err != nil {
+				t.Fatal(err)
+			}
+			cache.refreshIfDue("kr")
+			var once sync.Once
+			defer once.Do(func() { close(release) })
+			select {
+			case <-source.started:
+			case <-time.After(time.Second):
+				t.Fatal("background list did not start")
+			}
+			request(t, h, "GET", "/?market=kr", false, 200)
+			once.Do(func() { close(release) })
+			waitRefreshDone(t, h)
+			got := cache.snapshot("kr")
+			if got.run.ID != newest.ID || len(got.runs) != 2 || got.runs[1].ID != history.ID || got.lastErr != nil {
+				t.Fatalf("head = %s, picker entries = %d, stale error = %v", got.run.ID, len(got.runs), got.lastErr)
+			}
+		})
+	}
+}
+
+type overlappingListSource struct {
+	*blockingRunsSource
+	failForeground bool
+}
+
+func (s overlappingListSource) LatestRun(ctx context.Context, market string) ([]at.ScoringRunSummary, error) {
+	if s.failForeground {
+		return nil, &at.CallError{Code: at.ErrorCodeTimeout}
+	}
+	return s.fixture.LatestRun(ctx, market)
+}
+
 func TestSupersededDefaultReadReportsThePendingHead(t *testing.T) {
 	cached, newest := dayRuns()
 	middle := newest

@@ -20,17 +20,26 @@ async function page({shown, displayed, rev = 5, generation = "cache-a", hasRows 
   elements["latest-freshness"] = heading;
   const timers = [];
   let assigned = null;
+  const states = Array.isArray(state) ? state : [state];
+  const polls = states.length;
   const document = {
     getElementById: (id) => elements[id] || null,
     querySelector: (selector) => (selector === "#latest-freshness [data-receipt]" ? receipt : null),
-    createElement: () => ({setAttribute() {}, dataset: {}, remove() { delete elements["freshness-reason"]; }}),
+    createElement: () => ({
+      setAttribute() {},
+      dataset: {},
+      remove() {
+        if (this === bannerNode) bannerNode = null;
+        if (elements["freshness-reason"] === this) delete elements["freshness-reason"];
+      },
+    }),
   };
   runInNewContext(script, {
     document, URLSearchParams, Intl, Date, Object, Number, String,
     window: {setTimeout: (fn) => timers.push(fn), location: {assign: (url) => { assigned = url; }}},
-    fetch: async () => ({ok: true, json: async () => state}),
+    fetch: async () => ({ok: true, json: async () => states.shift()}),
   });
-  await timers.shift()();
+  for (let poll = 0; poll < polls && !assigned; poll++) await timers.shift()();
   return {receipt: receipt.textContent, reason: elements["freshness-reason"], assigned, banner: bannerNode};
 }
 
@@ -100,4 +109,18 @@ test("a successful snapshot from a new cache can reload at a lower revision", as
   assert.ok(rolledBack.assigned);
   const waiting = await page({shown: "runa", displayed: "runa", rev: 8, state: status({cache_generation: "cache-b", rev: 0, run_id: "", fetched_at: 0, loading: true})});
   assert.equal(waiting.assigned, null);
+});
+
+test("repeated cold failures after restart warn without replacing the shown receipt", async () => {
+  const failed = status({cache_generation: "cache-b", fetched_at: 0, run_id: "", failed: true, stale_reason: "AT 응답 시간 초과"});
+  const out = await page({shown: "runa", displayed: "runa", state: [failed, failed]});
+  assert.match(out.reason?.textContent ?? "", /AT 응답 시간 초과/);
+  assert.ok(out.banner);
+  assert.equal(out.receipt, "before");
+  assert.equal(out.assigned, null);
+
+  const recovered = await page({shown: "runa", displayed: "runa", state: [failed, status({cache_generation: "cache-b", rev: 1})]});
+  assert.equal(recovered.reason, undefined);
+  assert.equal(recovered.banner, null);
+  assert.notEqual(recovered.receipt, "before");
 });

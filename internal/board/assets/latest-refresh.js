@@ -67,14 +67,13 @@
           root.dataset.runId = shownRun;
         }
       }
-      // The generic error banner describes the cache's run, so it exists only
-      // while that run is the one on screen and the cache is failing.
+      // A restarted cache with no snapshot can only report a market-level
+      // failure. Keep the previous receipt while showing that failure.
       const banner = root.querySelector("[data-refresh-error]");
-      if (banner && (!state.failed || !same)) banner.remove();
-      // The stale reason follows every poll: it appears when a refresh fails
-      // and goes away when the cache recovers. It is only written while the
-      // header shows the run the status describes.
-      if (same) {
+      const coldFailure = generationChanged && state.fetched_at <= 0 && state.failed;
+      const showFailure = same || coldFailure;
+      if (banner && (!state.failed || !showFailure)) banner.remove();
+      if (showFailure) {
         const heading = document.getElementById("latest-freshness");
         let reason = document.getElementById("freshness-reason");
         if (!state.stale_reason || !heading) {
@@ -90,7 +89,7 @@
           reason.textContent = "오래된 값일 수 있음 · " + state.stale_reason;
         }
       }
-      if (state.failed && same) {
+      if (state.failed && showFailure) {
         if (loading) loading.remove();
         const empty = document.getElementById("latest-empty-state");
         if (empty) empty.textContent = "회차를 불러오지 못했습니다. 잠시 후 다시 시도합니다.";
