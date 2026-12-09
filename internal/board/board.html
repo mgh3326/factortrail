@@ -173,23 +173,24 @@
 {{define "movers"}}
 <section class="movers panel" id="movers" aria-labelledby="movers-title"{{if .Refresh}} hx-get="/movers?market={{.Market}}" hx-trigger="every 15s" hx-swap="outerHTML"{{end}}>
   <h2 id="movers-title">오늘 움직임</h2>
-  <p class="muted">{{if .Refresh}}저장 분봉과 Fillwire 최근 체결을 15초마다 갱신합니다{{else}}저장된 자료로만 표시합니다(페이지를 열 때 읽음){{end}} · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}{{if .StoredMinuteAt}} · 저장 분봉 {{.StoredMinuteAt}}{{end}}{{if .FillwireTradeAt}} · Fillwire 체결 {{.FillwireTradeAt}}{{end}}</p>
+  <p class="muted">{{if .Refresh}}저장 분봉을 15초마다 확인합니다{{else}}저장된 자료로만 표시합니다(페이지를 열 때 읽음){{end}} · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}{{with .ViewSession}} · 현재 시장 {{.}}{{end}}{{if .StoredMinuteAt}} · 저장 분봉 {{.StoredMinuteAt}}{{end}}{{if .FillwireTradeAt}} · Fillwire 체결 {{.FillwireTradeAt}}{{end}}</p>
   <p class="muted" id="movers-freshness">읽은 시각 {{.Freshness.Generated}} · 입력 기준 {{.Freshness.Basis}} · 마지막 정상 수신 {{.Freshness.Receipt}}</p>
   {{with .Freshness.Reason}}<p class="muted" role="status" id="movers-freshness-reason">오래된 값일 수 있음 · {{.}}</p>{{end}}
   {{range .Gap}}<p class="muted" role="status">자료 일부 없음 · {{.}}</p>{{end}}
   {{if .Rows}}
+  <p class="muted">수집 상태는 보드가 읽는 포착 목록과 저장 분봉 기준입니다. AT의 실행별 대상 선정은 미확인입니다.</p>
   <div class="movers-scroll">
   <table class="movers-table">
     <thead><tr>
       <th>종목</th><th>거래소·세션</th><th>분봉</th><th>전일 대비</th><th>세션 시가 대비</th><th>최근 5분</th><th>최근 15분</th>
-      <th>거래대금(동시각 대비)</th><th>섹터 동반</th><th>최초 포착</th><th>최초 수신</th><th>현재 지연</th><th>수집 상태</th>
+      <th>거래대금(동시각 대비)</th><th>섹터 동반</th><th>최초 포착</th><th>포착 후 첫 분봉 수신</th><th>현재 지연</th><th>수집 상태</th>
     </tr></thead>
     <tbody>
     {{range .Rows}}
-      <tr data-symbol="{{.Symbol}}" data-state="{{.State}}">
+      <tr data-symbol="{{.Symbol}}" {{with .State}}data-state="{{.}}"{{end}}>
         <th scope="row"><a href="{{symbolURL "kr" .Symbol .Name}}"><strong>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</strong><small>{{.Symbol}}</small></a></th>
         <td>{{.Venue}}<small>{{.Session}}</small></td>
-        <td>{{if .MinuteBar}}{{.MinuteBar}}<small>{{.MinuteBasis}}</small>{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}{{with .LiveTrade}}<small>Fillwire 체결 {{displayNumber (printf "%d" .Price) "KRW" "price"}}원 · KIS {{.Session}} 접속 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time> · {{.Basis}}</small>{{end}}</td>
+        <td>{{if .MinuteBar}}{{.MinuteBar}}<small>{{.MinuteBasis}}{{with .MinuteReceivedAt}} · 봉 최초 수신 {{.}}{{end}}</small>{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}{{with .LiveTrade}}<small>Fillwire 체결 {{displayNumber (printf "%d" .Price) "KRW" "price"}}원 · KIS {{.Session}} 접속 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time> · {{.Basis}}</small>{{end}}</td>
         <td>{{with .ChangePrevClose}}{{if .Text}}{{.Text}}{{with .Reason}}<small>{{.}}</small>{{end}}{{else}}<span class="muted">{{.Reason}}</span>{{end}}{{end}}{{with .PrevCloseDiff}}<small class="basis-diff">{{.}}</small>{{end}}</td>
         <td>{{template "metric" .ChangeOpen}}</td>
         <td>{{template "metric" .Move5}}</td>
@@ -199,7 +200,7 @@
         <td>{{if .CapturedAt}}{{.CapturedAt}}{{else}}—{{end}}{{with .SourceReceivedAt}}<small>AT 최초 수신 {{.}}</small>{{end}}</td>
         <td>{{if .FirstReceipt}}{{.FirstReceipt}}<small>포착 대비 {{.ReceiptDelay}}</small>{{else}}—{{end}}</td>
         <td>{{if .CurrentLag}}{{.CurrentLag}}{{else}}—{{end}}</td>
-        <td><span class="state-pill coverage-{{.State}}">{{.StateText}}</span>{{with .ListedSource}}<small>출처 · {{.}}</small>{{end}}</td>
+        <td><span class="state-pill{{with .State}} coverage-{{.}}{{end}}">{{.StateText}}</span>{{with .ListedSource}}<small>출처 · {{.}}</small>{{end}}</td>
       </tr>
     {{end}}
     </tbody>
@@ -207,11 +208,11 @@
   </div>
   <ul class="movers-cards">
   {{range .Rows}}
-    <li data-symbol="{{.Symbol}}" data-state="{{.State}}">
+    <li data-symbol="{{.Symbol}}" {{with .State}}data-state="{{.}}"{{end}}>
       <a href="{{symbolURL "kr" .Symbol .Name}}"><strong>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</strong><small>{{.Symbol}}</small></a>
-      <span class="state-pill coverage-{{.State}}">{{.StateText}}</span>
+      <span class="state-pill{{with .State}} coverage-{{.}}{{end}}">{{.StateText}}</span>
       <dl>
-        <div><dt>분봉</dt><dd>{{if .MinuteBar}}{{.MinuteBar}} <small>{{.MinuteBasis}}</small>{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}</dd></div>
+        <div><dt>분봉</dt><dd>{{if .MinuteBar}}{{.MinuteBar}} <small>{{.MinuteBasis}}{{with .MinuteReceivedAt}} · 봉 최초 수신 {{.}}{{end}}</small>{{else}}<span class="muted">{{.Last.Reason}}</span>{{end}}</dd></div>
         {{with .LiveTrade}}<div><dt>Fillwire 체결</dt><dd>{{displayNumber (printf "%d" .Price) "KRW" "price"}}원 · KIS {{.Session}} 접속 · <time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "15:04:05"}}</time> · {{.Basis}}</dd></div>{{end}}
         <div><dt>전일 대비</dt><dd>{{with .ChangePrevClose}}{{if .Text}}{{.Text}} <small>{{.Reason}}</small>{{else}}{{.Reason}}{{end}}{{end}}{{with .PrevCloseDiff}} <small class="basis-diff">{{.}}</small>{{end}}</dd></div>
         <div><dt>최근 5분</dt><dd>{{template "metric" .Move5}}</dd></div>

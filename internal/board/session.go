@@ -72,8 +72,7 @@ func currentSessionAt(market string, now time.Time) string {
 }
 
 // KRRegularSessionOpen reports whether the KRX regular session is open at
-// now. The movers refresh and the Fillwire tape poll only while it is open;
-// outside it the board renders the last snapshot once with no polling.
+// now. The KRX Fillwire overlay is available only during this session.
 func KRRegularSessionOpen(now time.Time) bool {
 	return currentSessionAt("kr", now) == "KRX 정규장"
 }

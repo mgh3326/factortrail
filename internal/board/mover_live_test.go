@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -190,7 +191,7 @@ func TestMoverSnapshotKeepsLastGoodOnFailure(t *testing.T) {
 	}
 	src.set(MoverData{}, errors.New("boom"))
 	got, err := snap.read(ctx, src, later)
-	if err != nil || got.Date != data.Date {
+	if err != nil || got.Date != data.Date || !got.ReadFailed {
 		t.Fatalf("failed refresh must serve last good: data %q, err %v", got.Date, err)
 	}
 	src.set(data, nil)
@@ -295,7 +296,7 @@ func TestMoversSectionShowsStoredMinuteAndTradeTimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/movers", false, 200)
-	requireText(t, body, "15초마다 갱신합니다", "저장 분봉 09:29:00", "Fillwire 체결 09:30:20")
+	requireText(t, body, "15초마다 확인합니다", "저장 분봉 09:29:00", "Fillwire 체결 09:30:20")
 }
 
 // Three reads — good, fail, fail — still show the kept ranking with the
@@ -369,5 +370,53 @@ func TestMoversNoRefreshOutsideSession(t *testing.T) {
 	rejectText(t, request(t, h, "GET", "/movers?market=kr", true, 200), "every 15s")
 	if n := src.count(); n != 1 {
 		t.Fatalf("outside the session two movers loads and one fragment must render one read, got %d", n)
+	}
+}
+
+func TestMovers425420RefreshAndBarOrdering(t *testing.T) {
+	atKST := func(h, m, s int) time.Time { return time.Date(2026, 12, 9, h, m, s, 0, kst) }
+	now := atKST(14, 17, 25)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	krx := MoverBar{At: atKST(14, 16, 0), ReceivedAt: atKST(14, 17, 20), Venue: "KRX", Segment: "KRX_REGULAR", Close: 54600}
+	overlap := MoverBar{At: krx.At, ReceivedAt: krx.ReceivedAt, Venue: "NTX", Segment: "NXT_OVERLAP", Close: 54500}
+	next := MoverBar{At: atKST(16, 41, 0), ReceivedAt: atKST(16, 42, 11), Venue: "NTX", Segment: "NXT_POST", Close: 54600}
+	late := overlap
+	late.ReceivedAt = atKST(16, 42, 12) // Simulate an older minute delivered after the latest.
+	data := MoverData{
+		Date:      "2026-12-09",
+		Captures:  []MoverCapture{{Symbol: "425420", Name: "티에프이", CapturedAt: atKST(13, 21, 26)}},
+		Bars:      map[string][]MoverBar{"425420": {overlap}},
+		PrevClose: map[string]PrevClose{"425420": {Close: 50600, Date: "2026-12-08", Source: sourceKRXOfficialDaily}},
+	}
+	src := &moverGate{data: data}
+	run := testRun("kr")
+	h, err := NewWithDataUseReader(&fixture{run: run}, nil, WithMovers(src), withTestLatest(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "/movers?market=kr"
+	initial := request(t, h, "GET", route, false, 200)
+	if !strings.Contains(initial, "14:16 54,500") || !strings.Contains(initial, "<td>NTX<small>장중(NXT)</small>") {
+		t.Error("14:16 NTX price did not carry its own session label")
+	}
+	afterKRX := next
+	afterKRX.Venue, afterKRX.Segment = "KRX", "KRX_AFTER"
+	boundary := MoverBar{At: atKST(15, 30, 0), ReceivedAt: atKST(15, 31, 51), Venue: "KRX", Segment: "UNKNOWN", Close: 54200}
+	data.Bars = map[string][]MoverBar{"425420": {krx, boundary}}
+	src.set(data, nil)
+	now = atKST(15, 32, 0)
+	betweenSessions := request(t, h, "GET", route, false, 200)
+	requireText(t, betweenSessions, "15:30 54,200", "<td>KRX<small>세션 미확인</small>")
+	rejectText(t, betweenSessions, `hx-get="/movers?market=kr"`)
+
+	data.Bars = map[string][]MoverBar{"425420": {afterKRX, next, krx, late}}
+	src.set(data, nil)
+	now = atKST(16, 42, 15)
+	reopened := request(t, h, "GET", route, false, 200)
+	requireText(t, reopened, "16:41 54,600", "현재 시장 NXT 애프터", "<td>NTX<small>NXT 애프터</small>", "봉 최초 수신 16:42:11", "16:42:15", "50,600", `hx-get="/movers?market=kr"`)
+	rejectText(t, reopened, "14:16 54,500")
+	if src.count() != 3 {
+		t.Fatalf("expected three stored reads, got %d", src.count())
 	}
 }

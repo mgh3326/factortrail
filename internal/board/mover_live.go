@@ -49,17 +49,6 @@ func (c *moverSnapshot) fresh(now time.Time) bool {
 		c.fetchedAt.In(kst).Format(time.DateOnly) == now.In(kst).Format(time.DateOnly)
 }
 
-// peek returns the last snapshot without starting a read. It reports false
-// only when no read has ever finished.
-func (c *moverSnapshot) peek() (MoverData, error, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.fetchedAt.IsZero() && c.failedAt.IsZero() {
-		return MoverData{}, nil, false
-	}
-	return c.data, c.err, true
-}
-
 func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.Time) (MoverData, error) {
 	c.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -71,13 +60,13 @@ func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.T
 		c.mu.Unlock()
 		return data, err
 	}
-	if !c.failedAt.IsZero() && now.Sub(c.failedAt) < moverFailureTTL {
+	if !c.failedAt.IsZero() && now.Sub(c.failedAt) < moverFailureTTL && tradingDay("kr", c.failedAt) == tradingDay("kr", now) {
 		data, err := c.data, c.err
 		c.mu.Unlock()
 		return data, err
 	}
 	if c.inflight != nil {
-		if c.fetchedAt.IsZero() && c.failedAt.IsZero() {
+		if c.fetchedAt.IsZero() || tradingDay("kr", c.fetchedAt) != tradingDay("kr", now) {
 			done := c.inflight
 			c.mu.Unlock()
 			select {
@@ -113,12 +102,14 @@ func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.T
 		}
 		c.data, c.err, c.fetchedAt = data, nil, now
 		c.failedAt = time.Time{}
-	} else if c.fetchedAt.IsZero() {
+	} else if c.fetchedAt.IsZero() || tradingDay("kr", c.fetchedAt) != tradingDay("kr", now) {
 		// No good snapshot yet: replay the failure briefly, then retry.
 		c.data, c.err = data, err
+		c.fetchedAt = time.Time{}
 		c.failedAt = now
 	} else {
 		// Keep serving the last good snapshot; the next poll retries.
+		c.data.ReadFailed = true
 		c.failedAt = now
 	}
 	close(done)
@@ -145,7 +136,6 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 	if !KRRegularSessionOpen(now) {
 		return section
 	}
-	section.Refresh = true
 	available := 0
 	var latest time.Time
 	for i := range section.Rows {

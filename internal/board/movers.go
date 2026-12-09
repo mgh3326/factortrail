@@ -10,28 +10,20 @@ import (
 	"time"
 )
 
-// Coverage states of a mover row (hk 8204). They answer one question: did
-// Factortrail's own stored minute data cover the move when it was first seen?
+// Coverage states describe exceptions to a fresh stored minute.
 const (
-	// CoverageCaptured: a minute bar for the capture minute arrived on time.
-	CoverageCaptured = "captured"
-	// CoverageReceiptDelayed: the bar arrived after at least one missed run.
-	CoverageReceiptDelayed = "receipt_delayed"
-	// CoverageNotCollected: the symbol was seen as a mover but has no minute rows.
 	CoverageNotCollected = "not_collected"
-	// CoverageNotSelected: the symbol appears in a ranking source but was never
-	// a mover and has no minute rows, so it never became a collection target.
-	CoverageNotSelected = "not_selected"
+	CoverageNotTarget    = "not_target"
+	CoverageDelayed      = "delayed"
+	CoverageFetchFailed  = "fetch_failed"
 )
 
 const (
-	// moverRunInterval is the cadence of the AT minute-collection runs. A bar
-	// that arrives more than one interval after its minute ended means at
-	// least one scheduled run did not deliver it (the 2026-12-03 Dagu loss).
+	// moverRunInterval is the cadence of the AT minute-collection runs.
 	moverRunInterval = 5 * time.Minute
 
 	// moverBasisLag is how far the newest stored minute may trail the clock
-	// during the regular session. Bars arrive in batches about every
+	// during an active session. Bars arrive in batches about every
 	// moverRunInterval and were seen up to 11 minutes after their minute
 	// (hk 8603), so three intervals separates a normal batch from a stall.
 	moverBasisLag = 3 * moverRunInterval
@@ -63,7 +55,7 @@ type ListedSymbol struct{ Symbol, Name, Source string }
 // MoverBar is one stored KR minute bar with its retrieval time.
 type MoverBar struct {
 	At, ReceivedAt time.Time
-	Venue          string
+	Venue, Segment string
 	Open, Close    float64
 	Value          *float64
 }
@@ -118,6 +110,8 @@ type MoverData struct {
 	// ReadAt is when the board read these inputs from storage. A cached
 	// snapshot keeps its own read time; it is zero for an unread value.
 	ReadAt time.Time
+	// ReadFailed marks a failed refresh that kept the last good snapshot.
+	ReadFailed bool
 }
 
 // MoverSource reads the stored inputs of the movers section with the board's
@@ -163,6 +157,7 @@ type moverRow struct {
 	SourceReceivedAt string
 	CurrentLag       string
 	MinuteBar        string
+	MinuteReceivedAt string
 	// MinuteBasis is the trading day, session and source of MinuteBar's price.
 	MinuteBasis string
 	// PrevCloseDiff marks a stored daily value that differs from the official
@@ -174,14 +169,15 @@ type moverRow struct {
 }
 
 type moverSection struct {
-	Date    string
-	Market  string
-	Rows    []moverRow
-	Hidden  int
-	Reason  string
-	Gap     []string
-	Defined bool
-	Refresh bool
+	Date        string
+	ViewSession string
+	Market      string
+	Rows        []moverRow
+	Hidden      int
+	Reason      string
+	Gap         []string
+	Defined     bool
+	Refresh     bool
 	// StoredMinuteAt is the newest stored minute bar behind the rows, KST
 	// HH:MM:SS. Empty when no bar is stored.
 	StoredMinuteAt string
@@ -196,10 +192,11 @@ type moverSection struct {
 }
 
 var coverageText = map[string]string{
-	CoverageCaptured:       "수집됨",
-	CoverageReceiptDelayed: "수신 지연",
-	CoverageNotCollected:   "미수집",
-	CoverageNotSelected:    "수집 대상 아님",
+	"":                   "수집됨",
+	CoverageNotCollected: "미수집",
+	CoverageNotTarget:    "수집 대상 아님",
+	CoverageDelayed:      "분봉 지연",
+	CoverageFetchFailed:  "조회 실패",
 }
 
 func pct(v float64) string { return fmt.Sprintf("%+.2f%%", v*100) }
@@ -398,7 +395,7 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 // buildMovers assembles the section from stored inputs. It is pure: the same
 // data and clock give the same rows.
 func buildMovers(d MoverData, now time.Time) moverSection {
-	section := moverSection{Date: d.Date, Defined: true, Hidden: d.HiddenCaptures}
+	section := moverSection{Date: d.Date, ViewSession: currentSessionAt("kr", now), Defined: true, Hidden: d.HiddenCaptures}
 	for key, reason := range d.Gaps {
 		if basis, ok := d.Stale[key]; ok && !basis.IsZero() {
 			section.Gap = append(section.Gap, key+" 갱신 실패 (마지막 성공 "+hms(basis)+") · "+reason)
@@ -437,6 +434,7 @@ func buildMovers(d MoverData, now time.Time) moverSection {
 	}
 	seen := map[string]bool{}
 	for _, l := range d.Listed {
+		_, failed := d.Gaps["분봉 존재 여부"]
 		if captured[l.Symbol] || seen[l.Symbol] || len(d.Bars[l.Symbol]) > 0 {
 			// A listed symbol that already has minute rows is collected; it is
 			// not a gap and not evidence of a move, so it stays off the list.
@@ -447,9 +445,13 @@ func buildMovers(d MoverData, now time.Time) moverSection {
 		if name == "" {
 			name = d.Names[l.Symbol]
 		}
+		state := CoverageNotTarget
 		reason := missingMinuteReason(d, now, "분봉 존재 여부")
+		if failed || d.ReadFailed {
+			state = CoverageFetchFailed
+		}
 		rows = append(rows, moverRow{
-			Symbol: l.Symbol, Name: name, State: CoverageNotSelected, StateText: coverageText[CoverageNotSelected],
+			Symbol: l.Symbol, Name: name, State: state, StateText: coverageText[state],
 			ListedSource: l.Source, Venue: "-", Session: "-",
 			Last: metric{Reason: reason}, ChangePrevClose: metric{Reason: reason}, ChangeOpen: metric{Reason: reason},
 			Move5: metric{Reason: reason}, Move15: metric{Reason: reason}, ValueUsual: metric{Reason: reason},
@@ -465,8 +467,8 @@ func buildMovers(d MoverData, now time.Time) moverSection {
 		if a.sortChange != nil {
 			return math.Abs(*a.sortChange) > math.Abs(*b.sortChange)
 		}
-		if a.State != b.State {
-			return a.State == CoverageNotCollected
+		if (a.ListedSource == "") != (b.ListedSource == "") {
+			return a.ListedSource == ""
 		}
 		return a.Symbol < b.Symbol
 	})
@@ -493,18 +495,23 @@ func buildMoverRow(d MoverData, c MoverCapture, now time.Time) moverRow {
 	sector := d.Sectors[c.Symbol]
 	row.sectorID = sector.ID
 	bars := d.Bars[c.Symbol]
-	if len(bars) == 0 {
+	_, failed := d.Gaps["분봉"]
+	if len(bars) == 0 || bars[0].At.IsZero() {
 		reason := missingMinuteReason(d, c.CapturedAt, "분봉")
-		row.State, row.StateText = CoverageNotCollected, coverageText[CoverageNotCollected]
+		row.State = CoverageNotCollected
+		if failed || d.ReadFailed {
+			row.State = CoverageFetchFailed
+		}
+		row.StateText = coverageText[row.State]
 		row.Last, row.ChangePrevClose, row.ChangeOpen = metric{Reason: reason}, metric{Reason: reason}, metric{Reason: reason}
-		row.Move5, row.Move15, row.ValueUsual = metric{Reason: reason}, metric{Reason: reason}, metric{Reason: reason}
+		row.Move5, row.Move15 = metric{Reason: reason}, metric{Reason: reason}
+		row.ValueUsual = metric{Reason: "오늘 KRX 분봉 비교 불가 · " + reason}
 		row.FirstReceipt, row.ReceiptDelay = "없음", "-"
 		row.Sector = sectorBase(sector, d.Gaps)
 		return row
 	}
 
-	// Coverage: the first bar at or after the capture minute, and when it was
-	// first retrieved against when its minute ended.
+	// Keep the receipt of the first bar at or after the capture minute.
 	captureMinute := c.CapturedAt.Truncate(time.Minute)
 	var first *MoverBar
 	for i := range bars {
@@ -516,29 +523,24 @@ func buildMoverRow(d MoverData, c MoverCapture, now time.Time) moverRow {
 			first = &bars[i]
 		}
 	}
-	row.State = CoverageCaptured
-	switch {
-	case first == nil:
+	if first == nil {
 		row.FirstReceipt, row.ReceiptDelay = "없음", "-"
-		if now.Sub(captureMinute.Add(time.Minute)) > moverRunInterval {
-			row.State = CoverageReceiptDelayed
-		}
-	default:
+	} else if !first.ReceivedAt.IsZero() {
 		row.FirstReceipt = hms(first.ReceivedAt)
 		row.ReceiptDelay = lagText(first.ReceivedAt.Sub(c.CapturedAt))
-		if first.ReceivedAt.Sub(first.At.Add(time.Minute)) > moverRunInterval {
-			row.State = CoverageReceiptDelayed
-		}
 	}
-	row.StateText = coverageText[row.State]
 
 	fillPrices(&row, d, c.Symbol, bars, now)
+	if failed || d.ReadFailed {
+		row.State = CoverageFetchFailed
+	}
+	row.StateText = coverageText[row.State]
 	row.Sector = sectorBase(sector, d.Gaps)
 	return row
 }
 
 func missingMinuteReason(data MoverData, at time.Time, query string) string {
-	if _, failed := data.Gaps[query]; failed {
+	if _, failed := data.Gaps[query]; failed || data.ReadFailed {
 		return "조회 실패"
 	}
 	if at.IsZero() {
@@ -555,15 +557,15 @@ func missingMinuteReason(data MoverData, at time.Time, query string) string {
 func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now time.Time) {
 	var last *MoverBar
 	for i := range bars {
-		if last == nil || bars[i].At.After(last.At) {
+		if last == nil || newerMoverBar(bars[i], *last) {
 			last = &bars[i]
 		}
 	}
 	row.Venue = last.Venue
-	row.Session = currentSessionAt("kr", last.At)
+	row.Session = moverBarSession(*last)
 	var same []MoverBar
 	for _, b := range bars {
-		if b.Venue == last.Venue && currentSessionAt("kr", b.At) == row.Session {
+		if b.Venue == last.Venue && moverBarSession(b) == row.Session {
 			same = append(same, b)
 		}
 	}
@@ -571,6 +573,9 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	row.Last = metric{Text: displayNumber(strconv.FormatFloat(last.Close, 'f', -1, 64), "KRW", displayPrice)}
 	row.MinuteBar = minuteBarSummary(same)
 	row.MinuteBasis = minuteBarBasis(*last)
+	if !last.ReceivedAt.IsZero() {
+		row.MinuteReceivedAt = hms(last.ReceivedAt)
+	}
 
 	if pc, ok := d.PrevClose[symbol]; ok && pc.Close > 0 {
 		v := last.Close/pc.Close - 1
@@ -604,21 +609,43 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	row.Move15 = windowMove(same, *last, 15*time.Minute)
 	row.ValueUsual = valueVsUsual(d, symbol, bars)
 
-	live := false
-	switch currentSessionAt("kr", now) {
-	case "KRX 정규장", "NXT 프리", "NXT 애프터":
-		live = now.Sub(last.At) < 2*time.Hour
-	}
-	if live {
-		row.CurrentLag = lagText(now.Sub(last.At.Add(time.Minute)))
-	} else {
-		row.CurrentLag = "장 마감 후"
+	age := now.Sub(last.At.Add(time.Minute))
+	row.CurrentLag = lagText(age)
+	if age > moverBasisLag && moverSessionActive(now) {
+		row.State = CoverageDelayed
 	}
 }
 
-// minuteBarBasis is the trading day, session and source of a stored minute bar.
+func newerMoverBar(a, b MoverBar) bool {
+	if !a.At.Equal(b.At) {
+		return a.At.After(b.At)
+	}
+	// Prefer NXT during its pre/post windows, and KRX during its regular
+	// session. Receipt order never breaks a tie between venues.
+	if a.Venue != b.Venue {
+		want := "KRX"
+		session := currentSessionAt("kr", a.At)
+		if session == "NXT 프리" || session == "NXT 애프터" {
+			want = "NTX"
+		}
+		if a.Venue == want || b.Venue == want {
+			return a.Venue == want
+		}
+		return a.Venue < b.Venue
+	}
+	return a.ReceivedAt.Before(b.ReceivedAt)
+}
+
+func moverBarSession(bar MoverBar) string {
+	if bar.Segment != "" {
+		return priceSessionName(bar.Segment)
+	}
+	return minuteSessionName("kr", bar.Venue, bar.At)
+}
+
+// minuteBarBasis is the trading day, venue, session and source of a stored minute bar.
 func minuteBarBasis(bar MoverBar) string {
-	return priceBasisText(tradingDay("kr", bar.At), minuteSessionName("kr", bar.Venue, bar.At), sourceKRStoredMinute)
+	return priceBasisText(tradingDay("kr", bar.At), bar.Venue+" · "+moverBarSession(bar), sourceKRStoredMinute)
 }
 
 // prevCloseDiff names the stored daily value of the session when it differs
@@ -682,6 +709,9 @@ func windowMove(bars []MoverBar, last MoverBar, window time.Duration) metric {
 // valueVsUsual compares today's cumulative KRX value with the median of prior
 // sessions' cumulative value at the same time of day.
 func valueVsUsual(d MoverData, symbol string, bars []MoverBar) metric {
+	if _, failed := d.Gaps["분봉"]; failed || d.ReadFailed {
+		return metric{Reason: "오늘 KRX 분봉 조회 실패"}
+	}
 	if d.UsualCutoff.IsZero() || krMinuteOfDay(d.UsualCutoff) <= krxOpen {
 		return metric{Reason: "정규장 시작 전이라 비교 불가"}
 	}
@@ -774,23 +804,12 @@ func fillSectorPeers(d MoverData, rows []moverRow) {
 	}
 }
 
-// moversSection reads and assembles the section for the KR board. It returns
-// nil for other markets or when no source is wired, and a section with a
-// reason when the stored inputs cannot be read. The snapshot refreshes only
-// while the KRX regular session is open; outside it the last snapshot is
-// served as-is (one read renders it the first time) with no polling.
+// moversSection reads stored inputs through the short-lived snapshot cache.
 func (s server) moversSection(ctx context.Context, market string) *moverSection {
 	if s.movers == nil || market != "kr" {
 		return nil
 	}
 	now := nowFunc()
-	if s.moverSnapshot != nil && !KRRegularSessionOpen(now) {
-		if data, err, ok := s.moverSnapshot.peek(); ok && err == nil {
-			section := buildMovers(data, now)
-			section.Market = market
-			return &section
-		}
-	}
 	read := s.movers.ReadMovers
 	if s.moverSnapshot != nil {
 		read = func(ctx context.Context, now time.Time) (MoverData, error) {
@@ -799,26 +818,31 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 	}
 	data, err := read(ctx, now)
 	if err != nil {
-		return &moverSection{Defined: true, Market: market, Reason: "움직임 자료를 불러올 수 없습니다."}
+		return &moverSection{Defined: true, Market: market, Date: tradingDay("kr", now), ViewSession: currentSessionAt("kr", now), Refresh: moverSessionActive(now), Reason: "움직임 자료를 불러올 수 없습니다."}
 	}
 	if data.ReadAt.IsZero() {
 		data.ReadAt = now // an unwrapped read happened just now
 	}
 	section := buildMovers(data, now)
 	section.Market = market
+	section.Refresh = moverSessionActive(now)
 	return &section
 }
 
 func moverStateClass(state string) string { return strings.ReplaceAll(state, "_", "-") }
 
+func moverSessionActive(now time.Time) bool {
+	return currentSessionAt("kr", now) != "미확인"
+}
+
 // moverFreshness builds the movers' three times and the reason a value is
-// stale. During the KRX regular session the stored minutes should be at most
-// two collection intervals behind: a later newest receipt is a collection
+// stale. During an active KR session the stored minutes should be within
+// moverBasisLag: a later newest receipt is a collection
 // delay, and an old read time is a board read that was not renewed.
 func moverFreshness(d MoverData, now, basis, received time.Time) freshnessView {
 	v := freshnessView{Generated: "읽은 기록 없음", Basis: "저장 분봉 없음", Receipt: "수신 기록 없음"}
 	if !d.ReadAt.IsZero() {
-		v.Generated = date(d.ReadAt)
+		v.Generated = d.ReadAt.In(kst).Format("2006-01-02 15:04:05 KST")
 	}
 	if !basis.IsZero() {
 		v.Basis = "저장 분봉 " + date(basis)
@@ -834,7 +858,11 @@ func moverFreshness(d MoverData, now, basis, received time.Time) freshnessView {
 		v.Reason = "분봉 " + reason
 		return v
 	}
-	if !KRRegularSessionOpen(now) {
+	if d.ReadFailed {
+		v.Reason = "갱신 실패 · 마지막으로 읽은 분봉을 표시합니다"
+		return v
+	}
+	if !moverSessionActive(now) {
 		return v
 	}
 	// An overdue board read comes first: the cached values cannot show a
