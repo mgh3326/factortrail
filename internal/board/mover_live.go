@@ -96,6 +96,9 @@ func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.T
 	c.mu.Unlock()
 
 	data, err := source.ReadMovers(ctx, now)
+	if err == nil {
+		data.ReadAt = now
+	}
 
 	c.mu.Lock()
 	if ctx.Err() != nil {

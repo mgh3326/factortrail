@@ -109,6 +109,9 @@ type MoverData struct {
 	Stale map[string]time.Time
 	// Gaps maps an input name to why it could not be read.
 	Gaps map[string]string
+	// ReadAt is when the board read these inputs from storage. A cached
+	// snapshot keeps its own read time; it is zero for an unread value.
+	ReadAt time.Time
 }
 
 // MoverSource reads the stored inputs of the movers section with the board's
@@ -176,6 +179,11 @@ type moverSection struct {
 	// StoredMinuteAt is the newest stored minute bar behind the rows, KST
 	// HH:MM:SS. Empty when no bar is stored.
 	StoredMinuteAt string
+	// Freshness separates three times (hk 8603): ReadAt, when the board read
+	// the stored inputs; Basis, the newest stored minute bar's minute; Receipt,
+	// when AT's collector received the newest stored bar. Reason says why a
+	// value is stale, and tells a collection delay from an old board read.
+	Freshness freshnessView
 	// FillwireTradeAt is the newest Fillwire trade overlaid on the rows, KST
 	// HH:MM:SS. Empty when no fresh trade is overlaid.
 	FillwireTradeAt string
@@ -402,9 +410,18 @@ func buildMovers(d MoverData, now time.Time) moverSection {
 			latest = b.At
 		}
 	}
+	var received time.Time
+	for _, bars := range d.Bars {
+		for _, b := range bars {
+			if !b.At.IsZero() && b.ReceivedAt.After(received) {
+				received = b.ReceivedAt
+			}
+		}
+	}
 	if !latest.IsZero() {
 		section.StoredMinuteAt = hms(latest)
 	}
+	section.Freshness = moverFreshness(d, now, latest, received)
 
 	captured := map[string]bool{}
 	var rows []moverRow
@@ -778,9 +795,47 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 	if err != nil {
 		return &moverSection{Defined: true, Market: market, Reason: "움직임 자료를 불러올 수 없습니다."}
 	}
+	if data.ReadAt.IsZero() {
+		data.ReadAt = now // an unwrapped read happened just now
+	}
 	section := buildMovers(data, now)
 	section.Market = market
 	return &section
 }
 
 func moverStateClass(state string) string { return strings.ReplaceAll(state, "_", "-") }
+
+// moverFreshness builds the movers' three times and the reason a value is
+// stale. During the KRX regular session the stored minutes should be at most
+// two collection intervals behind: a later newest receipt is a collection
+// delay, and an old read time is a board read that was not renewed.
+func moverFreshness(d MoverData, now, basis, received time.Time) freshnessView {
+	v := freshnessView{Generated: "읽은 기록 없음", Basis: "저장 분봉 없음", Receipt: "수신 기록 없음"}
+	if !d.ReadAt.IsZero() {
+		v.Generated = date(d.ReadAt)
+	}
+	if !basis.IsZero() {
+		v.Basis = "저장 분봉 " + date(basis)
+	}
+	if !received.IsZero() {
+		v.Receipt = date(received)
+	}
+	if kept, ok := d.Stale["분봉"]; ok {
+		v.Reason = "분봉 읽기 실패로 " + date(kept) + "에 읽은 값을 유지합니다"
+		return v
+	}
+	if reason, ok := d.Gaps["분봉"]; ok {
+		v.Reason = "분봉 " + reason
+		return v
+	}
+	if !KRRegularSessionOpen(now) {
+		return v
+	}
+	switch {
+	case !received.IsZero() && now.Sub(received) > 2*moverRunInterval:
+		v.Reason = fmt.Sprintf("수집 지연 · 마지막 분봉 수신 후 %d분 (읽기는 정상)", int(now.Sub(received).Minutes()))
+	case !d.ReadAt.IsZero() && now.Sub(d.ReadAt) > 2*time.Minute:
+		v.Reason = fmt.Sprintf("읽기 지연 · 이 자료는 %d분 전에 읽은 값입니다", int(now.Sub(d.ReadAt).Minutes()))
+	}
+	return v
+}
