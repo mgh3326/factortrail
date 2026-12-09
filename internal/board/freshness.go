@@ -3,6 +3,7 @@ package board
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -35,13 +36,18 @@ func buildFreshness(run autotrader.ScoringRun, receipt time.Time, reason string)
 }
 
 // latestStaleReason says why the cached default run may not be the newest
-// stored run: the last read of AT failed and no read has succeeded since. It
-// is empty for a current value.
+// stored run: a different head was observed but is still being loaded, or
+// the last read failed. It is empty for a current value.
 func latestStaleReason(c cachedRun) string {
-	if c.lastErr == nil {
+	var reason string
+	switch {
+	case c.lastErr != nil:
+		reason = fmt.Sprintf("새 회차 조회 실패 · %s · 실패 시각 %s", upstreamReason(c.lastErr), date(c.errAt))
+	case !strings.EqualFold(c.run.ID, c.headID):
+		reason = "최신 회차 확인 중"
+	default:
 		return ""
 	}
-	reason := fmt.Sprintf("새 회차 조회 실패 · %s · 실패 시각 %s", upstreamReason(c.lastErr), date(c.errAt))
 	if !c.fetched.IsZero() {
 		reason += " · 마지막 정상 수신 " + date(c.fetched)
 	}

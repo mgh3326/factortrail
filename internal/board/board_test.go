@@ -373,6 +373,8 @@ func TestSummarySkipsMissingBoardsButKeepsUnknownPresentState(t *testing.T) {
 	run := testRun("kr")
 	body := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
 	rejectText(t, body, "<strong>현금 확보</strong>")
+	// The first handler's background refresh can still read its Boards map.
+	run = testRun("kr")
 	run.Boards["cash_raising"] = []at.ScoringRow{}
 	body = request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
 	requireText(t, body, "<strong>현금 확보</strong><span class=\"state-pill\">상태 미확인</span>")

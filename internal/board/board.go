@@ -374,7 +374,8 @@ type boardPage struct {
 	Freshness freshnessView
 	// Rev is the cache revision the default page was rendered at; the tab
 	// reloads when the cache moves to another run after it.
-	Rev uint64
+	Rev             uint64
+	CacheGeneration string
 }
 
 // moversPage is the standalone 오늘 움직임 screen. It carries only the
@@ -447,6 +448,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			s.latest.verifyLatest(r.Context(), selected.Market)
 			cached := s.latest.snapshot(selected.Market)
 			page.Runs, page.FetchedAt, page.Rev = cached.runs, cached.fetched, cached.rev
+			page.CacheGeneration = s.latest.generation
 			page.LatestListReady = !cached.fetched.IsZero()
 			page.RefreshError = cached.lastErr != nil
 			page.Freshness.Reason = latestStaleReason(cached)
@@ -525,10 +527,11 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 		// A tab rendered at an older Rev whose run differs reloads: that is
 		// how a rollback or a cleared market reaches an open page, while a
 		// cache that is merely behind a live-swapped run (same Rev) is ignored.
-		Rev uint64 `json:"rev"`
+		Rev             uint64 `json:"rev"`
+		CacheGeneration string `json:"cache_generation"`
 		// StaleReason is why the cached run may be old; empty when current.
 		StaleReason string `json:"stale_reason"`
-	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, Rev: state.rev, StaleReason: latestStaleReason(state)})
+	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh != nil || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, Rev: state.rev, CacheGeneration: s.latest.generation, StaleReason: latestStaleReason(state)})
 }
 
 // annotateDeltas marks each visible row with its rank movement against the

@@ -6,6 +6,7 @@
   let shownAt = Number(root.dataset.fetchedAt || 0);
   let shownRun = root.dataset.runId || "";
   let shownRev = Number(root.dataset.rev || 0);
+  let generation = root.dataset.cacheGeneration || "";
   const loading = root.querySelector("[data-refresh-loading]");
   const refreshLatest = () => {
     const params = new URLSearchParams();
@@ -32,28 +33,28 @@
       const response = await fetch("/latest-status?" + new URLSearchParams({market}), {redirect: "error"});
       if (!response.ok) throw new Error("status");
       const state = await response.json();
-      // The header may have been swapped by run-notice.js on a live run event;
-      // the displayed run is what the page shows now, not what this script
-      // last saw.
       const runNotice = document.getElementById("run-notice");
-      const displayed = ((runNotice && runNotice.dataset.displayedRun) || shownRun).toLowerCase();
+      const rows = document.getElementById("board-rows");
+      const displayed = rows ? ((runNotice && runNotice.dataset.displayedRun) || shownRun).toLowerCase() : "";
       const current = (state.run_id || "").toLowerCase();
       const same = current === displayed;
-      const fresh = state.fetched_at > shownAt;
-      const moved = state.rev > shownRev;
-      shownRev = Math.max(shownRev, state.rev);
-      if (fresh) {
+      const generationChanged = (state.cache_generation || "") !== generation;
+      const reconciled = generationChanged && state.fetched_at > 0 && !state.failed && !state.stale_reason;
+      const moved = reconciled || (!generationChanged && state.rev > shownRev);
+      if (!same && moved) {
+        refreshLatest();
+        return;
+      }
+      if (reconciled) {
+        generation = state.cache_generation || "";
+        shownRev = state.rev;
+      } else if (!generationChanged) {
+        shownRev = Math.max(shownRev, state.rev);
+      }
+      // A new cache's clock and revision are independent of the old one's.
+      if (reconciled || (!generationChanged && state.fetched_at > shownAt)) {
         shownAt = state.fetched_at;
         root.dataset.fetchedAt = String(shownAt);
-        // The cache moved to another run (or to none) since this page was
-        // rendered or last polled: reload to the authoritative default. That
-        // covers a newer run, a rollback to an older one and a cleared
-        // market. A status at the revision already seen is a cache that is
-        // merely behind a run a live event displayed, and is ignored.
-        if (moved && !same) {
-          refreshLatest();
-          return;
-        }
         if (same) {
           const receipt = document.querySelector("#latest-freshness [data-receipt]");
           if (receipt) receipt.textContent = kstStamp(shownAt);

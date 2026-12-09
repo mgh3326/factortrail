@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"crypto/rand"
 	"sort"
 	"strings"
 	"sync"
@@ -34,19 +35,17 @@ const verifyCooldown = 5 * time.Second
 
 // cachedRun is one market's committed state.
 //
-// AT's run list is the authority on which run is newest. Lookups of it (the
-// background limit=100 list and the open's limit=1 check) are serialized per
-// market, so their answers have one order: each answer is numbered (a ticket)
-// and recorded as the observed head before any detail is read. A result is
-// accepted when it belongs to the newest observed head, whatever that head's
-// cutoff: a later lookup may legitimately name an older run (a rollback) or no
-// run at all.
+// AT's run list is the authority on which run is newest. Each accepted list
+// answer gets a ticket and records the observed head before the detail read.
+// A foreground lookup supersedes any unanswered background list, which may
+// have read AT before the foreground lookup began. A later accepted lookup
+// may legitimately name an older run (a rollback) or no run at all.
 type cachedRun struct {
 	runs    []autotrader.ScoringRunSummary
 	run     autotrader.ScoringRun
 	fetched time.Time // when run's detail was last read: the payload receipt
 	attempt time.Time
-	refresh bool
+	refresh chan struct{}
 	lastErr error
 	errAt   time.Time
 	// seq numbers lookup answers. headTicket and headID are the newest
@@ -65,27 +64,31 @@ type cachedRun struct {
 	// verifying is non-nil while one newest-run check runs; concurrent opens
 	// wait for it instead of starting their own reads.
 	verifying chan struct{}
-	// lookup serializes the run-list lookups of the market.
-	lookup chan struct{}
+	// listVersion changes when foreground verification starts its list read.
+	// A background lookup waits for an active foreground list to finish and
+	// discards its answer if another foreground list started in the meantime.
+	listVersion    uint64
+	foregroundList chan struct{}
 }
 
 // latestRunCache keeps one last-successful board snapshot per market. The
 // request path reads it under a short lock; AT I/O only runs outside it.
 type latestRunCache struct {
-	mu      sync.Mutex
-	markets map[string]*cachedRun
-	source  Source
-	observe func(context.Context) (context.Context, func())
+	mu         sync.Mutex
+	generation string
+	markets    map[string]*cachedRun
+	source     Source
+	observe    func(context.Context) (context.Context, func())
 }
 
 func newLatestRunCache(source Source) *latestRunCache {
-	return &latestRunCache{source: source, markets: make(map[string]*cachedRun)}
+	return &latestRunCache{source: source, generation: rand.Text(), markets: make(map[string]*cachedRun)}
 }
 
 func (c *latestRunCache) market(market string) *cachedRun {
 	entry := c.markets[market]
 	if entry == nil {
-		entry = &cachedRun{lookup: make(chan struct{}, 1)}
+		entry = &cachedRun{}
 		c.markets[market] = entry
 	}
 	return entry
@@ -98,25 +101,56 @@ func (c *latestRunCache) snapshot(market string) cachedRun {
 	return *entry
 }
 
-// lockLookup serializes list lookups of a market; the wait ends with ctx.
-func (c *latestRunCache) lockLookup(ctx context.Context, market string) (unlock func(), ok bool) {
-	c.mu.Lock()
-	gate := c.market(market).lookup
-	c.mu.Unlock()
-	select {
-	case gate <- struct{}{}:
-		return func() { <-gate }, true
-	case <-ctx.Done():
-		return nil, false
+// backgroundListVersion waits for any foreground list and captures the version
+// under which a background answer can be used.
+func (c *latestRunCache) backgroundListVersion(ctx context.Context, market string) (uint64, bool) {
+	for {
+		c.mu.Lock()
+		entry := c.market(market)
+		done, version := entry.foregroundList, entry.listVersion
+		c.mu.Unlock()
+		if done == nil {
+			return version, ctx.Err() == nil
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return 0, false
+		}
 	}
 }
 
-// observed numbers AT's answer to a list lookup and records its head (nil: no
-// run). Call it with the lookup lock held, right after the answer.
-func (c *latestRunCache) observed(market string, head *autotrader.ScoringRunSummary) uint64 {
+// recordList records an answer under the same lock that grants foreground
+// priority. An old background answer can neither change the head nor fail it.
+func (c *latestRunCache) recordList(market string, version uint64, foreground bool, runs []autotrader.ScoringRunSummary, err error) (uint64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.market(market)
+	if version != entry.listVersion {
+		return 0, false
+	}
+	if foreground {
+		close(entry.foregroundList)
+		entry.foregroundList = nil
+	}
+	if err != nil {
+		entry.seq++
+		return entry.seq, true
+	}
+	var head *autotrader.ScoringRunSummary
+	if len(runs) > 0 {
+		head = &runs[0]
+	}
+	return entry.observeHead(head), true
+}
+
+func (c *latestRunCache) observed(market string, head *autotrader.ScoringRunSummary) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.market(market).observeHead(head)
+}
+
+func (entry *cachedRun) observeHead(head *autotrader.ScoringRunSummary) uint64 {
 	entry.seq++
 	entry.headTicket = entry.seq
 	entry.headID = ""
@@ -126,24 +160,16 @@ func (c *latestRunCache) observed(market string, head *autotrader.ScoringRunSumm
 	return entry.seq
 }
 
-// ticket numbers a failed lookup. Call it with the lookup lock held.
-func (c *latestRunCache) ticket(market string) uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry := c.market(market)
-	entry.seq++
-	return entry.seq
-}
-
 func (c *latestRunCache) refreshIfDue(market string) {
 	c.mu.Lock()
 	entry := c.market(market)
 	now := time.Now()
-	if entry.refresh || (!entry.attempt.IsZero() && now.Sub(entry.attempt) < latestRefreshInterval) {
+	if entry.refresh != nil || (!entry.attempt.IsZero() && now.Sub(entry.attempt) < latestRefreshInterval) {
 		c.mu.Unlock()
 		return
 	}
-	entry.refresh = true
+	done := make(chan struct{})
+	entry.refresh = done
 	entry.attempt = now
 	c.mu.Unlock()
 
@@ -158,25 +184,20 @@ func (c *latestRunCache) refreshIfDue(market string) {
 		defer finish()
 		defer func() {
 			c.mu.Lock()
-			c.market(market).refresh = false
+			c.market(market).refresh = nil
+			close(done)
 			c.mu.Unlock()
 		}()
-		unlock, ok := c.lockLookup(ctx, market)
+		version, ok := c.backgroundListVersion(ctx, market)
 		if !ok {
 			return
 		}
 		runs, err := c.source.Runs(ctx, market)
 		runs = newestFirst(runs)
-		var ticket uint64
-		switch {
-		case err != nil:
-			ticket = c.ticket(market)
-		case len(runs) == 0:
-			ticket = c.observed(market, nil)
-		default:
-			ticket = c.observed(market, &runs[0])
+		ticket, accepted := c.recordList(market, version, false, runs, err)
+		if !accepted {
+			return
 		}
-		unlock()
 		switch {
 		case err != nil:
 			c.failed(market, ticket, autotrader.ScoringRunSummary{}, err)
@@ -270,6 +291,9 @@ func (c *latestRunCache) failed(market string, ticket uint64, loading autotrader
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.market(market)
+	if loading.ID == "" && (ticket < entry.headTicket || ticket < entry.errTicket) {
+		return
+	}
 	if !loading.CutoffAt.IsZero() {
 		if ticket < entry.headTicket && !strings.EqualFold(loading.ID, entry.headID) {
 			return
@@ -327,25 +351,18 @@ func (c *latestRunCache) verifyLatest(ctx context.Context, market string) {
 }
 
 func (c *latestRunCache) verify(ctx context.Context, market string) {
+	c.mu.Lock()
+	entry := c.market(market)
+	entry.listVersion++
+	version := entry.listVersion
+	entry.foregroundList = make(chan struct{})
+	c.mu.Unlock()
+
 	listCtx, cancelList := context.WithTimeout(ctx, verifyListBudget)
-	defer cancelList()
-	unlock, ok := c.lockLookup(listCtx, market)
-	if !ok {
-		c.verifyFailed(market, c.ticket(market), autotrader.ScoringRunSummary{}, listCtx.Err())
-		return
-	}
 	runs, err := c.source.LatestRun(listCtx, market)
-	var ticket uint64
-	switch {
-	case err != nil:
-		ticket = c.ticket(market)
-	case len(runs) == 0:
-		ticket = c.observed(market, nil)
-	default:
-		runs = newestFirst(runs)
-		ticket = c.observed(market, &runs[0])
-	}
-	unlock()
+	cancelList()
+	runs = newestFirst(runs)
+	ticket, _ := c.recordList(market, version, true, runs, err)
 	if err != nil {
 		c.verifyFailed(market, ticket, autotrader.ScoringRunSummary{}, err)
 		return
@@ -356,7 +373,7 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 	}
 	head := runs[0]
 	c.mu.Lock()
-	entry := c.market(market)
+	entry = c.market(market)
 	if !entry.fetched.IsZero() && strings.EqualFold(entry.run.ID, head.ID) {
 		c.mu.Unlock()
 		c.confirm(market, ticket)
@@ -372,8 +389,8 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 	}
 	c.mu.Unlock()
 	detailCtx, cancelDetail := context.WithTimeout(ctx, verifyDetailBudget)
+	defer cancelDetail()
 	run, err := c.source.Run(detailCtx, market, head.ID)
-	cancelDetail()
 	if err != nil {
 		c.verifyFailed(market, ticket, head, err)
 		return
@@ -381,7 +398,17 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 	if run.ID == "" {
 		run.ScoringRunSummary = head
 	}
-	c.publish(market, ticket, mergeRuns(runs, known), run)
+	if !c.publish(market, ticket, mergeRuns(runs, known), run) {
+		// The background list observed a different head during this read.
+		// Give its detail read the rest of this request's budget. The
+		// snapshot identifies an unresolved head if we run out of time.
+		if done := c.snapshot(market).refresh; done != nil {
+			select {
+			case <-done:
+			case <-detailCtx.Done():
+			}
+		}
+	}
 }
 
 // verifyFailed records a failed newest-run check and arms the cooldown.

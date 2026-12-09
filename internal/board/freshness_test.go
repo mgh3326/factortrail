@@ -246,6 +246,8 @@ type racingSource struct {
 	latestCall atomic.Int32
 	runBCall   atomic.Int32
 	runBDelay  time.Duration
+	startedB   chan struct{}
+	releaseB   chan struct{}
 	latestWait time.Duration
 	gateRuns   chan struct{}
 	runsCall   atomic.Int32
@@ -303,6 +305,14 @@ func (s *racingSource) Run(ctx context.Context, _ string, id string) (at.Scoring
 		return s.a, nil
 	}
 	s.runBCall.Add(1)
+	if s.releaseB != nil {
+		close(s.startedB)
+		select {
+		case <-s.releaseB:
+		case <-ctx.Done():
+			return at.ScoringRun{}, ctx.Err()
+		}
+	}
 	if s.runBDelay > 0 {
 		select {
 		case <-time.After(s.runBDelay):
@@ -638,18 +648,76 @@ func TestDelayedListAnswerCannotRollBackAFreshOpen(t *testing.T) {
 	// The background list (limit 100) read A before B was stored, and its
 	// answer is still on the way when an open checks for the newest run.
 	cache.refreshIfDue("kr")
-	for src.runsCall.Load() == 0 {
-		time.Sleep(time.Millisecond)
+	var release sync.Once
+	defer release.Do(func() { close(gate) })
+	for deadline := time.Now().Add(time.Second); src.runsCall.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("background list did not start")
+		}
 	}
 	done := make(chan string, 1)
 	go func() { done <- request(t, h, "GET", "/?market=kr", false, 200) }()
-	time.Sleep(30 * time.Millisecond)
-	close(gate) // the late list answer (A) arrives first; then the check lists B
-	requireText(t, <-done, "회차 "+shortID(changeRunID))
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case body := <-done:
+		requireText(t, body, "회차 "+shortID(changeRunID))
+	case <-time.After(time.Second):
+		t.Error("cold default open waited for the background list")
+		release.Do(func() { close(gate) })
+		<-done
+	}
+	release.Do(func() { close(gate) })
+	waitRefreshDone(t, h)
 	if got := cache.snapshot("kr"); got.run.ID != changeRunID {
 		t.Fatalf("a delayed list answer rolled the cache back to %s", got.run.ID)
 	}
+}
+
+func TestSupersededDefaultReadReportsThePendingHead(t *testing.T) {
+	cached, newest := dayRuns()
+	middle := newest
+	middle.ID = "12340000-0000-4000-8000-000000000003"
+	middle.CutoffAt = newest.CutoffAt.Add(-time.Minute)
+	src := &racingSource{
+		fixture: &fixture{}, a: newest, b: middle,
+		startedA: make(chan struct{}, 1), releaseA: make(chan struct{}),
+		startedB: make(chan struct{}), releaseB: make(chan struct{}),
+	}
+	var releaseA, releaseB sync.Once
+	defer releaseA.Do(func() { close(src.releaseA) })
+	defer releaseB.Do(func() { close(src.releaseB) })
+	var cache *latestRunCache
+	h, err := New(src, agedLatest(cached, time.Second), func(s *server) { cache = s.latest })
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cache.verifyLatest(context.Background(), "kr")
+	}()
+	select {
+	case <-src.startedB:
+	case <-time.After(time.Second):
+		t.Fatal("foreground detail did not start")
+	}
+	cache.refreshIfDue("kr")
+	select {
+	case <-src.startedA:
+	case <-time.After(time.Second):
+		t.Fatal("background detail did not start")
+	}
+	releaseB.Do(func() { close(src.releaseB) })
+	status := request(t, h, "GET", "/latest-status?market=kr", false, 200)
+	requireText(t, status, `"run_id":"`+scheduleRunID+`"`, "최신 회차 확인 중")
+	releaseA.Do(func() { close(src.releaseA) })
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("foreground verification did not finish")
+	}
+	waitRefreshDone(t, h)
+	status = request(t, h, "GET", "/latest-status?market=kr", false, 200)
+	requireText(t, status, `"run_id":"`+changeRunID+`"`, `"stale_reason":""`)
 }
 
 func TestStatusRevisionAdvancesOnlyWhenTheRunChanges(t *testing.T) {

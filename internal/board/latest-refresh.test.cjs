@@ -8,13 +8,14 @@ const script = readFileSync(join(__dirname, "assets/latest-refresh.js"), "utf8")
 
 // page runs latest-refresh.js against a fake header and returns what a poll
 // with `state` did to it.
-async function page({shown, displayed, rev = 5, state, reason = null, banner = false}) {
+async function page({shown, displayed, rev = 5, generation = "cache-a", hasRows = Boolean(shown), state, reason = null, banner = false}) {
   const elements = {};
   const receipt = {textContent: "before"};
   const heading = {insertAdjacentElement(_, el) { elements["freshness-reason"] = el; }};
   if (reason) elements["freshness-reason"] = {textContent: reason, remove() { delete elements["freshness-reason"]; }};
   let bannerNode = banner ? {remove() { bannerNode = null; }} : null;
-  elements["latest-refresh"] = {dataset: {market: "kr", runId: shown, fetchedAt: "1", rev: String(rev)}, querySelector: (sel) => (sel === "[data-refresh-error]" ? bannerNode : null), append(node) { bannerNode = node; }};
+  elements["latest-refresh"] = {dataset: {market: "kr", runId: shown, fetchedAt: "1", rev: String(rev), cacheGeneration: generation}, querySelector: (sel) => (sel === "[data-refresh-error]" ? bannerNode : null), append(node) { bannerNode = node; }};
+  if (hasRows) elements["board-rows"] = {dataset: {}};
   elements["run-notice"] = {dataset: {displayedRun: displayed}};
   elements["latest-freshness"] = heading;
   const timers = [];
@@ -33,7 +34,7 @@ async function page({shown, displayed, rev = 5, state, reason = null, banner = f
   return {receipt: receipt.textContent, reason: elements["freshness-reason"], assigned, banner: bannerNode};
 }
 
-const status = (over) => ({fetched_at: 2000, loading: false, failed: false, run_id: "runa", rev: 5, stale_reason: "", ...over});
+const status = (over) => ({fetched_at: 2000, loading: false, failed: false, run_id: "runa", rev: 5, cache_generation: "cache-a", stale_reason: "", ...over});
 
 test("a cache that is merely behind a live-swapped run is ignored", async () => {
   // The page was rendered at revision 5 on run A; a live event moved it to B;
@@ -84,4 +85,19 @@ test("the generic error banner goes when the cache recovers or the shown run is 
   assert.equal(other.banner, null, "a banner about run A must not stay over run B");
   const shown = await page({shown: "runa", displayed: "runa", state: status({failed: true, fetched_at: 1})});
   assert.ok(shown.banner, "a failing cache for the displayed run shows the banner");
+});
+
+
+test("a committed first run reloads an empty page after a live event", async () => {
+  const out = await page({shown: "", displayed: "runa", rev: 0, state: status({rev: 1})});
+  assert.ok(out.assigned, "a live event without rendered rows cannot consume the revision");
+});
+
+test("a successful snapshot from a new cache can reload at a lower revision", async () => {
+  const reopened = await page({shown: "runa", displayed: "runa", rev: 8, state: status({cache_generation: "cache-b", rev: 1, run_id: "runb"})});
+  assert.ok(reopened.assigned);
+  const rolledBack = await page({shown: "runb", displayed: "runb", rev: 8, state: status({cache_generation: "cache-b", rev: 1})});
+  assert.ok(rolledBack.assigned);
+  const waiting = await page({shown: "runa", displayed: "runa", rev: 8, state: status({cache_generation: "cache-b", rev: 0, run_id: "", fetched_at: 0, loading: true})});
+  assert.equal(waiting.assigned, null);
 });
