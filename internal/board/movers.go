@@ -847,14 +847,6 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 		return nil
 	}
 	now := nowFunc()
-	if s.moverSnapshot != nil && !KRRegularSessionOpen(now) {
-		if data, err, ok := s.moverSnapshot.peek(); ok && err == nil {
-			observe.CacheUsed(ctx, data.ReadAt)
-			section := buildMovers(data, now)
-			section.Market = market
-			return &section
-		}
-	}
 	read := s.movers.ReadMovers
 	if s.moverSnapshot != nil {
 		read = func(ctx context.Context, now time.Time) (MoverData, error) {
