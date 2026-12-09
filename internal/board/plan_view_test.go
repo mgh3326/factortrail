@@ -258,9 +258,9 @@ func planSection(body string) string {
 // refresh cannot finish inside its budget. The pinned run link already
 // worked; the default page used to show an empty loading page.
 func TestUpbitDefaultRunLoadsWhenRefreshIsSlow(t *testing.T) {
-	previous := latestRefreshTimeout
-	latestRefreshTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { latestRefreshTimeout = previous })
+	previous := backgroundDetailBudget
+	backgroundDetailBudget = 50 * time.Millisecond
+	t.Cleanup(func() { backgroundDetailBudget = previous })
 	h := upbitDefaultHandler(t)
 	body := request(t, h, "GET", "/?market=upbit", false, http.StatusOK)
 	requireText(t, body, "가상전자", "회차 11111111", "저장된 최신 회차")
@@ -268,7 +268,7 @@ func TestUpbitDefaultRunLoadsWhenRefreshIsSlow(t *testing.T) {
 }
 
 // upbitDefaultHandler serves the pinned run_page.yaml and run.yaml as an
-// upbit upstream whose run detail is slower than latestRefreshTimeout.
+// upbit upstream whose run detail is slower than backgroundDetailBudget.
 func upbitDefaultHandler(t *testing.T) http.Handler {
 	t.Helper()
 	page := exampleJSON(t, "run_page.yaml")
@@ -296,7 +296,7 @@ func upbitDefaultHandler(t *testing.T) http.Handler {
 		case "/trading/api/candidate-scoring/runs":
 			_, _ = w.Write(page)
 		case "/trading/api/candidate-scoring/runs/" + id:
-			// The background refresh gives up at latestRefreshTimeout; the
+			// The background refresh gives up at backgroundDetailBudget; the
 			// request path must still render this run.
 			time.Sleep(150 * time.Millisecond)
 			_, _ = w.Write(runBody)

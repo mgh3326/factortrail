@@ -321,3 +321,28 @@ func TestScoringConfig(t *testing.T) {
 		}
 	}
 }
+
+// A change-trigger run (hk 8603) is listed like a schedule run: the list
+// carries its `trigger` object and the page's `scoring_status`, neither of
+// which may make the client reject the run or reorder the newest first.
+func TestScoringRunsKeepsChangeTriggerRunNewestFirst(t *testing.T) {
+	const changeID = "d15e4451-0000-4000-8000-000000000001"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"runs":[`+
+			`{"run_id":"`+changeID+`","market":"kr","venue":"KRX","session":"regular","cutoff_at":"2026-12-09T04:28:00Z","stored_at":"2026-12-09T04:28:01Z","trigger":{"kind":"change","symbols":220},"price_basis_at":"2026-12-08T20:00:00+09:00"},`+
+			`{`+syntheticMeta+`,"trigger":{"kind":"schedule"}}],`+
+			`"next_offset":null,"scoring_status":{"market":"kr","latest_run":{"run_id":"`+changeID+`"}}}`)
+	}))
+	defer srv.Close()
+	client, err := NewScoring(srv.URL, "synthetic-scoring-read-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := client.Runs(context.Background(), "kr")
+	if err != nil || len(runs) != 2 || runs[0].ID != changeID || runs[1].ID != syntheticRunID {
+		t.Fatalf("runs = %v, %v", runs, err)
+	}
+	if b := runs[0].PriceBasisAt; b == nil || b.UTC().Format(time.RFC3339) != "2026-12-08T11:00:00Z" {
+		t.Fatalf("change run price basis = %v", b)
+	}
+}
