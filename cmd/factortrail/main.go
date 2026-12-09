@@ -417,6 +417,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			return nil, err
 		}
 		opts = append(opts, board.WithMovers(boardRSI))
+		opts = append(opts, board.WithIndustry(boardRSI))
 		var tape *kistape.Reader
 		tapeOn, tapeReason := tapeGate(cfg.BoardData)
 		emitTapeState(log, tapeOn, tapeReason)
@@ -557,6 +558,7 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 		return board.NewWithRunStream(source, streams, opts...)
 	}
 	opts = append(opts, board.WithMovers(reader))
+	opts = append(opts, board.WithIndustry(reader))
 	if streams == nil {
 		return board.NewWithDataUseReader(source, reader, opts...)
 	}

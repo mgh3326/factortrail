@@ -403,6 +403,10 @@ them at four, and sets `default_transaction_read_only=on`,
 `statement_timeout=1500` ms and `search_path=pg_catalog` on every session.
 Table queries added here use schema-qualified names.
 
+### KR industry tab
+
+`GET /industry?market=kr`는 확정 일봉만으로 국내 산업 순위를 보여 줍니다. 읽는 표는 `public.kr_symbol_universe`, `public.symbol_sectors`, `public.kr_candles_1d`(hk 7788·8203 읽기 권한)와 비교 열용 `research.toss_sector_ranking_*`(hk 7826)이며 모두 board reader 역할의 SELECT입니다. 일봉은 세션 20:00 KST 이후이고 그 이후에 저장된 값만 확정으로 보며, 값마다 기준 세션 날짜와 근거를 표시합니다. 강도 점수는 AT `invest_sector_strength`(hk 7325)와 같은 방식(동일가중 1·3·6·12개월 수익률의 섹터 간 백분위, 15·25·30·30% 가중)입니다. 섹터 구성 종목 일봉이 70% 미만이거나 섹터 매핑이 60% 미만이면 값 대신 `판정 불가`와 사유를 표시합니다. 토스 열은 당일 등락률 순위 스냅샷이며 우리 순위에 합치지 않습니다. `?sector=<key>`는 구성 종목과 종목 상세 링크를 보여 줍니다.
+
 ### Latest symbol prices and cutoff evidence
 
 Configure `FACTORTRAIL_SCORING_BASE_URL` and

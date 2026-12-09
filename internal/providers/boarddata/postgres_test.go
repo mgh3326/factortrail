@@ -324,3 +324,32 @@ func TestAddPrevCloseKeepsOfficialAndStoredDaily(t *testing.T) {
 		t.Errorf("another session's candle attached = %+v", got)
 	}
 }
+
+func TestIndustryQueriesReadOnlyGrantedTables(t *testing.T) {
+	granted := []string{"public.kr_candles_1d", "public.kr_symbol_universe", "public.symbol_sectors",
+		"research.toss_sector_ranking_snapshots", "research.toss_sector_ranking_rows"}
+	for name, query := range map[string]string{"sessions": industrySessionsQuery, "members": industryMembersQuery,
+		"bars": industryBarsQuery, "toss": industryTossQuery} {
+		if !strings.HasPrefix(strings.TrimSpace(query), "SELECT") {
+			t.Errorf("%s query is not a SELECT: %s", name, query)
+		}
+		for _, from := range []string{" FROM ", " JOIN "} {
+			for _, part := range strings.Split(query, from)[1:] {
+				table := strings.Fields(part)[0]
+				if strings.HasPrefix(table, "unnest(") || strings.HasPrefix(table, "(") {
+					continue
+				}
+				ok := false
+				for _, g := range granted {
+					ok = ok || table == g
+				}
+				if !ok {
+					t.Errorf("%s query reads %q outside the reader grants", name, table)
+				}
+			}
+		}
+	}
+	if !strings.Contains(industryBarsQuery, "c.time >=") || !strings.Contains(industryTossQuery, "ranking_type = 'TOP_GAINERS'") {
+		t.Error("bar read must use the time range; Toss read must pick the 1d top-gainers ranking")
+	}
+}

@@ -1,0 +1,50 @@
+{{define "industry-page"}}
+{{template "start" "산업"}}
+<h1>산업</h1>
+<nav class="switch screens" aria-label="화면">
+  {{range .Screens}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+<nav class="switch markets" aria-label="시장">
+  {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+  <a href="/collection-status">수집 상태</a>
+</nav>
+{{if .Unsupported}}<div class="empty" role="status">산업 화면은 국내부터 제공합니다. 국내 시장을 선택해 주세요.</div>
+{{else if .NoSource}}<div class="empty" role="status">산업 자료가 연결되지 않았습니다. 후보 점수표는 그대로 볼 수 있습니다.</div>
+{{else if .View}}{{with .View}}
+{{if ne .State "ready"}}<div class="empty" role="status" data-industry="unavailable">판정 불가 · {{.Reason}}{{if .AsOf}}<small>최근 확정 세션 {{.AsOf}}</small>{{end}}</div>
+{{else if .Sector}}{{with .Sector}}
+<section class="movers" id="industry-sector">
+  <h2>{{.Name}} 구성 종목</h2>
+  <p class="muted"><a href="{{.BackURL}}">← 산업 순위로 돌아가기</a> · 기준 세션 {{.AsOf}} · 확정 일봉 종가</p>
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th>종목</th><th>종가</th><th>전일 대비</th></tr></thead>
+    <tbody>{{range .Members}}<tr>
+      <td><a href="{{.URL}}">{{.Name}}</a> <span class="muted">{{.Symbol}}</span></td>
+      <td>{{template "metric" .Close}}</td>
+      <td>{{template "metric" .Change}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+{{else}}
+<section class="movers" id="industry">
+  {{$asOf := .AsOf}}
+  <h2>국내 산업 순위 · 기준 세션 {{.AsOf}}</h2>
+  <p class="muted">{{.Basis}}</p>
+  <p class="muted">{{.Coverage}} · {{.TossBasis}}</p>
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th>순위</th><th>산업</th><th>강도 점수</th><th>상승 종목 비율</th><th>대표 종목</th><th>토스 비교</th></tr></thead>
+    <tbody>{{range .Rows}}<tr>
+      <td>{{if .Rank}}{{.Rank}}{{else}}<span class="muted">판정 불가</span>{{end}}</td>
+      <td><a href="{{.URL}}">{{.Name}}</a><small class="muted">구성 {{.Members}}종목 · {{$asOf}} 확정 일봉 {{.Covered}}종목</small></td>
+      <td>{{template "metric" .Strength}}</td>
+      <td>{{template "metric" .Rising}}</td>
+      <td>{{if .Leaders}}{{range .Leaders}}<a href="{{.URL}}">{{.Name}}</a> {{.Change}}<br>{{end}}{{else}}<span class="muted">미확인</span><small>{{.LeadersReason}}</small>{{end}}</td>
+      <td>{{template "metric" .Toss}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+{{end}}{{end}}
+{{template "end"}}
+{{end}}
