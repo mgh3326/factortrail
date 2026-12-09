@@ -852,7 +852,7 @@ func moverFreshness(d MoverData, now, basis, received time.Time) freshnessView {
 	// just now.
 	switch {
 	case !basis.IsZero() && now.Sub(basis) > moverBasisLag:
-		v.Reason = fmt.Sprintf("수집 지연 · 최신 저장 분봉이 현재보다 %d분 앞서 있습니다 (읽기는 정상, 마지막 수신 %s)", int(now.Sub(basis).Minutes()), v.Receipt)
+		v.Reason = fmt.Sprintf("수집 지연 · 최신 저장 분봉이 현재보다 %d분 뒤처져 있습니다 (읽기는 정상, 마지막 수신 %s)", int(now.Sub(basis).Minutes()), v.Receipt)
 	case !received.IsZero() && now.Sub(received) > 2*moverRunInterval:
 		v.Reason = fmt.Sprintf("수집 지연 · 마지막 분봉 수신 후 %d분 (읽기는 정상)", int(now.Sub(received).Minutes()))
 	}

@@ -521,9 +521,11 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 		// CutoffAt is the cached run's cutoff (Unix ms; 0 for none): a tab
 		// that already shows a newer run ignores a status for an older one.
 		CutoffAt int64 `json:"cutoff_at"`
+		// StoredAt orders runs that share a cutoff (Unix ms; 0 for none).
+		StoredAt int64 `json:"stored_at"`
 		// StaleReason is why the cached run may be old; empty when current.
 		StaleReason string `json:"stale_reason"`
-	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, CutoffAt: state.run.CutoffAt.UnixMilli() * boolInt(!state.run.CutoffAt.IsZero()), StaleReason: latestStaleReason(state)})
+	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, CutoffAt: unixMilli(state.run.CutoffAt), StoredAt: unixMilli(state.run.StoredAt), StaleReason: latestStaleReason(state)})
 }
 
 // annotateDeltas marks each visible row with its rank movement against the
@@ -991,9 +993,10 @@ func (s server) render(w http.ResponseWriter, r *http.Request, name string, data
 	_, _ = w.Write(body.Bytes())
 }
 
-func boolInt(b bool) int64 {
-	if b {
-		return 1
+// unixMilli is t in Unix ms, 0 for the zero time.
+func unixMilli(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
 	}
-	return 0
+	return t.UnixMilli()
 }

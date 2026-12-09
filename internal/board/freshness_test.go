@@ -169,7 +169,7 @@ func TestMoverThreeTimesAndStaleReason(t *testing.T) {
 	// A backfill delivered the old 13:40 minute a minute ago: the receipt is
 	// recent, but the newest stored minute still trails the clock by 42 min.
 	if v := moverFreshnessAt(5*time.Second, time.Minute, nil, nil); !strings.Contains(v.Reason, "수집 지연") ||
-		!strings.Contains(v.Reason, "42분") || v.Receipt != "2026-12-03 14:21 KST" {
+		!strings.Contains(v.Reason, "현재보다 42분 뒤처져") || v.Receipt != "2026-12-03 14:21 KST" {
 		t.Fatalf("backfilled old minute = %+v", v)
 	}
 	// Current read of old stored minutes: AT's collector is behind.
@@ -243,9 +243,13 @@ type racingSource struct {
 	latestWait time.Duration
 	gateLatest chan struct{}
 	latestErr  error
+	runsErr    error
 }
 
 func (s *racingSource) Runs(context.Context, string) ([]at.ScoringRunSummary, error) {
+	if s.runsErr != nil {
+		return nil, s.runsErr
+	}
 	if s.latestErr != nil {
 		return nil, s.latestErr
 	}
@@ -311,14 +315,17 @@ func TestSlowBackgroundReadOfOlderRunCannotOverwriteNewerRun(t *testing.T) {
 	for _, failA := range []bool{false, true} {
 		schedule, change := dayRuns()
 		src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), failA: failA}
-		h, err := New(src)
+		var cache *latestRunCache
+		h, err := New(src, func(s *server) { cache = s.latest })
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The open starts the background read of A (held) and publishes B.
+		// The background refresh lists A and holds its detail read; then an
+		// open lists B and publishes it.
+		cache.refreshIfDue("kr")
+		<-src.startedA
 		body := request(t, h, "GET", "/?market=kr", false, 200)
 		requireText(t, body, "회차 "+shortID(changeRunID))
-		<-src.startedA
 		close(src.releaseA) // A's slow detail finishes last
 		time.Sleep(20 * time.Millisecond)
 		status := request(t, h, "GET", "/latest-status?market=kr", false, 200)
@@ -484,5 +491,68 @@ func TestMoverStaleReadIsNotBlamedOnCollection(t *testing.T) {
 	d.Bars["267260"][0].At = kstAt(13, 40, 0)
 	if v := buildMovers(d, now).Freshness; !strings.Contains(v.Reason, "읽기 지연") || !strings.Contains(v.Reason, "읽은 시점에도") {
 		t.Fatalf("lag at read time missing: %q", v.Reason)
+	}
+}
+
+func TestRolledBackLatestRunReplacesTheWithdrawnOne(t *testing.T) {
+	schedule, change := dayRuns()
+	// AT withdrew run B (the change run); its newest run is A again.
+	src := ordered{
+		fixture: &fixture{run: schedule, runs: []at.ScoringRunSummary{schedule.ScoringRunSummary},
+			byID: map[string]at.ScoringRun{scheduleRunID: schedule}},
+		newest: schedule.ScoringRunSummary,
+	}
+	h, err := New(src, agedLatest(change, 5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/?market=kr", false, 200)
+	requireText(t, body, "회차 "+shortID(scheduleRunID))
+	rejectText(t, body, "회차 "+shortID(changeRunID))
+	if got := request(t, h, "GET", "/latest-status?market=kr", false, 200); strings.Contains(got, changeRunID) {
+		t.Fatalf("withdrawn run still cached: %s", got)
+	}
+}
+
+func TestBackgroundFailureDoesNotSkipTheFirstForegroundCheck(t *testing.T) {
+	schedule, change := dayRuns()
+	src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1),
+		runsErr: &at.CallError{Code: at.ErrorCodeTimeout}}
+	close(src.releaseA)
+	var cache *latestRunCache
+	h, err := New(src, agedLatest(schedule, 5*time.Second), func(s *server) { cache = s.latest })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The background list (limit 100) fails first; the one-run lookup works.
+	cache.refreshIfDue("kr")
+	for deadline := time.Now().Add(time.Second); cache.snapshot("kr").lastErr == nil; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("background failure was not recorded")
+		}
+	}
+	body := request(t, h, "GET", "/?market=kr", false, 200)
+	requireText(t, body, "회차 "+shortID(changeRunID))
+	if src.latestCall.Load() != 1 {
+		t.Fatalf("foreground lookup calls = %d, want 1", src.latestCall.Load())
+	}
+}
+
+func TestSameIDCheckDoesNotAdvanceTheDetailReceipt(t *testing.T) {
+	schedule, _ := dayRuns()
+	old := time.Now().Add(-10 * time.Minute)
+	c := newLatestRunCache(ordered{fixture: &fixture{run: schedule, runs: []at.ScoringRunSummary{schedule.ScoringRunSummary}}, newest: schedule.ScoringRunSummary})
+	c.store("kr", []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	c.market("kr").fetched = old
+	// The detail refresh of A failed earlier.
+	failed := c.begin("kr")
+	c.failed("kr", failed, schedule.ScoringRunSummary, &at.CallError{Code: at.ErrorCodeTimeout})
+	c.verifyLatest(context.Background(), "kr")
+	got := c.snapshot("kr")
+	if !got.fetched.Equal(old) {
+		t.Fatalf("a list check advanced the payload receipt to %v", got.fetched)
+	}
+	if got.lastErr == nil {
+		t.Fatal("a list check hid the failed detail refresh")
 	}
 }
