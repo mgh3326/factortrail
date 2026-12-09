@@ -141,7 +141,9 @@ func TestLatestContextConcurrentOpensShareRequestAndFailureRendersStale(t *testi
 	previousNow := cache.now()
 	cache.now = func() time.Time { return previousNow.Add(6 * time.Minute) }
 	cache.mu.Unlock()
-	page := request(t, h, http.MethodGet, "/symbol?market=kr&run="+run.ID+"&symbol=010120", false, http.StatusOK)
+	first := request(t, h, http.MethodGet, "/symbol?market=kr&run="+run.ID+"&symbol=010120", false, http.StatusOK)
+	rejectText(t, first, `hx-trigger="load"`)
+	page := request(t, h, http.MethodGet, "/symbol?detail=retro&market=kr&run="+run.ID+"&symbol=010120", false, http.StatusOK)
 	if !strings.Contains(page, `id="research-context" class="panel research-context" aria-label="최신 종목 리서치 컨텍스트" hx-post=`) {
 		t.Fatal("stale context was not scheduled for a refresh on detail open")
 	}
