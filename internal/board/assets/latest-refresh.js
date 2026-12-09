@@ -33,13 +33,16 @@
           refreshLatest();
           return;
         }
-        const freshness = document.getElementById("latest-freshness");
-        if (freshness) {
-          const retrieved = new Intl.DateTimeFormat("en-GB", {
-            timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-          }).format(new Date(shownAt));
-          freshness.textContent = `회차 ${freshness.dataset.cutoffHm} · 조회 ${retrieved}`;
+        const receipt = document.querySelector("#latest-freshness [data-receipt]");
+        if (receipt) {
+          const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+            timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+            hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+          }).formatToParts(new Date(shownAt)).map((p) => [p.type, p.value]));
+          receipt.textContent = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} KST`;
         }
+        const reason = document.getElementById("freshness-reason");
+        if (reason) reason.remove();
         if (!state.run_id) {
           if (loading) loading.remove();
           const empty = document.getElementById("latest-empty-state");

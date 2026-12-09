@@ -669,7 +669,7 @@ func TestLatestBoardUsesCacheWhileATListIsSlow(t *testing.T) {
 	if res.Code != http.StatusOK {
 		t.Fatalf("cached request status = %d, want 200", res.Code)
 	}
-	requireText(t, res.Body.String(), "가상 비트코인", "회차 14:10", "조회 ")
+	requireText(t, res.Body.String(), "가상 비트코인", "회차 생성 <span data-generated>2026-11-30 14:10 KST", "마지막 정상 수신")
 	select {
 	case <-source.started:
 	case <-time.After(time.Second):
@@ -710,7 +710,7 @@ func TestLatestBoardKeepsCachedRunAndShowsRefreshFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/?market=binance", false, http.StatusOK)
-	requireText(t, body, "저장된 비트코인", "회차 14:10")
+	requireText(t, body, "저장된 비트코인", "회차 생성 <span data-generated>2026-11-30 14:10 KST")
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		status := request(t, h, "GET", "/latest-status?market=binance", false, http.StatusOK)

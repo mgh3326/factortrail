@@ -370,6 +370,8 @@ type boardPage struct {
 	Loading                  bool
 	RefreshError             bool
 	LatestListReady          bool
+	// Freshness is the run's three times and, for a stale value, its reason.
+	Freshness freshnessView
 }
 
 // moversPage is the standalone 오늘 움직임 screen. It carries only the
@@ -460,6 +462,11 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 				}
 				id = cached.run.ID
 				page.Run = &cached.run
+				if reason := latestStaleReason(cached, time.Now()); reason != "" {
+					// The snapshot is old or its last refresh failed: read the
+					// stored run list now so the default stays the newest run.
+					id = s.catchUpLatest(r.Context(), &page, selected.Market, cached, reason)
+				}
 			}
 		} else {
 			s.latest.refreshIfDue(selected.Market)
@@ -496,6 +503,13 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			page.Runs = append(page.Runs, run.ScoringRunSummary)
 		}
 	}
+	if !partial {
+		receipt := page.FetchedAt
+		if selected.RunID != "" {
+			receipt = time.Now() // a pinned run was read from AT just now
+		}
+		page.Freshness = buildFreshness(run, receipt, page.Freshness.Reason)
+	}
 	page.fillRows(run)
 	s.annotateDeltas(r.Context(), &page, run, query.Get("prev_run"))
 	view := "board"
@@ -513,8 +527,10 @@ func (s server) loadLatestNow(ctx context.Context, page *boardPage, market strin
 	runs, err := s.source.LatestRun(ctx, market)
 	if err != nil {
 		page.RefreshError = true
+		page.Freshness.Reason = "최신 회차 조회 실패 · " + upstreamReason(err)
 		return
 	}
+	runs = newestFirst(runs)
 	page.LatestListReady = true
 	page.Runs = runs
 	if len(runs) == 0 {
@@ -523,14 +539,40 @@ func (s server) loadLatestNow(ctx context.Context, page *boardPage, market strin
 	run, err := s.source.Run(ctx, market, runs[0].ID)
 	if err != nil {
 		page.RefreshError = true
+		page.Freshness.Reason = "최신 회차 " + shortID(runs[0].ID) + " 조회 실패 · " + upstreamReason(err)
 		return
 	}
 	if run.ID == "" {
 		run.ScoringRunSummary = runs[0]
 	}
+	// Keep the run list the background refresh stored: one newest run must not
+	// shrink the picker to one entry.
+	runs = mergeRuns(runs, s.latest.snapshot(market).runs)
+	page.Runs = runs
 	s.latest.store(market, runs, run)
 	page.Run = &run
 	page.FetchedAt = time.Now()
+}
+
+// catchUpLatest reads the newest stored run on the request path when the
+// cached default is old or its last refresh failed. It returns the run id the
+// page shows. On success the page shows the newest run as current; on failure
+// it keeps the cached run and says why it may be stale.
+func (s server) catchUpLatest(ctx context.Context, page *boardPage, market string, cached cachedRun, reason string) string {
+	var fresh boardPage
+	ctx, cancel := context.WithTimeout(ctx, catchUpBudget)
+	defer cancel()
+	s.loadLatestNow(ctx, &fresh, market)
+	if fresh.Run != nil {
+		page.Run, page.Runs, page.FetchedAt = fresh.Run, fresh.Runs, fresh.FetchedAt
+		page.RefreshError = false
+		return fresh.Run.ID
+	}
+	page.Freshness.Reason = reason
+	if fresh.Freshness.Reason != "" {
+		page.Freshness.Reason += " · " + fresh.Freshness.Reason
+	}
+	return cached.run.ID
 }
 
 func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
