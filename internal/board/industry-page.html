@@ -32,6 +32,7 @@
   <h2>국내 산업 순위 · 기준 세션 {{.AsOf}}</h2>
   <p class="muted">{{.Basis}}</p>
   <p class="muted">{{.Coverage}} · {{.TossBasis}}</p>
+  <p class="muted" data-rank-gate>{{.RankGate}}</p>
   <div class="movers-scroll"><table class="movers-table">
     <thead><tr><th>순위</th><th>산업</th><th>강도 점수</th><th>상승 종목 비율</th><th>대표 종목</th><th>토스 비교</th></tr></thead>
     <tbody>{{range .Rows}}<tr>

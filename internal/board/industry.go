@@ -47,9 +47,6 @@ const (
 	// serve as the as-of session: when the newest one has no confirmed bars
 	// yet (its official close lands the next morning), the one before it does.
 	industryAsOfCandidates = 2
-	// IndustryMinOfficialRows is how many official rows make a date's official
-	// feed complete: both KOSPI and KOSDAQ, not a one-market import.
-	IndustryMinOfficialRows = 2000
 	// IndustryMinSessionBasket is how many of IndustrySessionBasket must have
 	// a stored daily bar for a date to count as a KRX session.
 	IndustryMinSessionBasket = 18
@@ -99,10 +96,10 @@ type IndustryBars struct {
 	// Sessions are KRX session dates (ascending): the dates on which at least
 	// IndustryMinSessionBasket of IndustrySessionBasket have a daily bar.
 	Sessions []string
-	// OfficialDays are the session dates whose official close is stored for
-	// the whole market (at least IndustryMinOfficialRows rows). They join the
-	// session calendar, so a day the basket missed but KRX closed still
-	// counts as a session; they grant no eligibility to any bar.
+	// OfficialDays are the dates with any valid official close stored. KRX
+	// published a close, so each was a session even if an import covered one
+	// market or the basket missed it. They join the session calendar and grant
+	// no eligibility to any bar.
 	OfficialDays []string
 	// Universe is the number of active KR symbols, mapped or not.
 	Universe int
@@ -222,7 +219,13 @@ type IndustryView struct {
 	Basis string
 	// Coverage is the share of active symbols mapped to a sector.
 	Coverage string
-	Rows     []IndustryRow
+	// RankGate states, per strength window, the share of members with a
+	// confirmed pair on one price basis, and whether every window clears the
+	// bar the ranking needs. Until all four do, the rank is 판정 불가.
+	RankGate string
+	// RankReady is true when every window is covered.
+	RankReady bool
+	Rows      []IndustryRow
 	// TossBasis says what the Toss column ranks and when it was captured, or
 	// why there is no Toss column data.
 	TossBasis string
@@ -268,8 +271,12 @@ type industryObservation struct {
 	rising, paired int
 	// incomparable counts members whose two bars exist on different bases.
 	incomparable int
-	leaders      []industryDayMove
-	scoreReason  string
+	// comparable counts, per period label, the members with a confirmed,
+	// comparable pair; size is the sector's member count.
+	comparable  map[string]int
+	size        int
+	leaders     []industryDayMove
+	scoreReason string
 }
 
 type industryDayMove struct {
@@ -352,6 +359,7 @@ func BuildIndustry(in IndustryBars, tossFor func(date string) (*IndustryToss, st
 		Basis:    fmt.Sprintf("확정 일봉 종가 · %s 기준 · 동일가중 1개월·3개월·6개월·1년 수익률의 섹터 간 백분위를 15·25·30·30%%로 합성", asOf),
 		Coverage: fmt.Sprintf("섹터 매핑 %d/%d종목(%.0f%%)", len(members), in.Universe, mapped*100),
 	}
+	view.RankGate, view.RankReady = industryRankGate(groups, obs)
 	switch {
 	case toss != nil:
 		view.TossBasis = fmt.Sprintf("토스 당일 등락률 순위(%s 수신 스냅샷) · 우리 점수 순위와 기준이 달라 합치지 않습니다", toss.SnapshotAt.In(kst).Format("2006-01-02 15:04"))
@@ -420,6 +428,39 @@ func BuildIndustry(in IndustryBars, tossFor func(date string) (*IndustryToss, st
 		return a.Key < b.Key
 	})
 	return view
+}
+
+// industryRankGate reports, for each of the four strength windows, how many of
+// the mapped members have a confirmed pair (an equal official close and equal
+// listed shares on both the as-of and the base session, with the anchor
+// fallbacks). The ranking needs every window at the member coverage bar for
+// the sectors it compares; this line shows what a backfill still has to add.
+func industryRankGate(groups map[string][]IndustryMember, obs map[string]*industryObservation) (string, bool) {
+	total := 0
+	for _, g := range groups {
+		total += len(g)
+	}
+	ready := total > 0
+	var parts []string
+	for _, p := range industryPeriods {
+		have := 0
+		for _, o := range obs {
+			have += o.comparable[p.Label]
+		}
+		share := 0.0
+		if total > 0 {
+			share = float64(have) / float64(total) * 100
+		}
+		if share < industryMinCovered*100 {
+			ready = false
+		}
+		parts = append(parts, fmt.Sprintf("%s %.0f%%", p.Label, share))
+	}
+	state := "모든 기간이 기준을 넘어 순위를 계산합니다"
+	if !ready {
+		state = "기준 미달이라 강도 순위는 판정 불가입니다(공식 종가 백필 필요)"
+	}
+	return fmt.Sprintf("강도 순위 근거(공식 종가·상장주식수가 맞는 종목 비율, 기준 %.0f%%): %s · %s", industryMinCovered*100, strings.Join(parts, " · "), state), ready
 }
 
 func industryTossMetric(toss *IndustryToss, reason string, byName map[string]IndustryTossRow, name string) metric {
@@ -511,7 +552,7 @@ func industryAnchor(m IndustryMember, sessions []string, idx int) (IndustryBar, 
 }
 
 func industryObserve(group []IndustryMember, sessions []string, last int) *industryObservation {
-	o := &industryObservation{means: map[string]float64{}}
+	o := &industryObservation{means: map[string]float64{}, comparable: map[string]int{}, size: len(group)}
 	asOf := sessions[last]
 	var current []IndustryMember
 	for _, m := range group {
@@ -520,13 +561,11 @@ func industryObserve(group []IndustryMember, sessions []string, last int) *indus
 		}
 	}
 	o.coveredNow = len(current)
-	missing := ""
+	var short []string
 	for _, p := range industryPeriods {
 		base := last - p.Offset
 		if base < 0 {
-			if missing == "" {
-				missing = p.Label + " 수익률에 필요한 확정 일봉 이력이 부족합니다"
-			}
+			short = append(short, p.Label+" 수익률에 필요한 확정 일봉 이력이 부족합니다")
 			continue
 		}
 		var returns []float64
@@ -541,13 +580,13 @@ func industryObserve(group []IndustryMember, sessions []string, last int) *indus
 				incomparable++
 			}
 		}
+		o.comparable[p.Label] = len(returns)
 		if float64(len(returns))/float64(len(group)) < industryMinCovered {
-			if missing == "" {
-				missing = fmt.Sprintf("%s 수익률 확정 일봉 확보 %d/%d종목으로 기준 %.0f%% 미만", p.Label, len(returns), len(group), industryMinCovered*100)
-				if incomparable > 0 {
-					missing += fmt.Sprintf(" (가격 기준이 달라 제외 %d종목)", incomparable)
-				}
+			why := fmt.Sprintf("%s 수익률 확정 일봉 확보 %d/%d종목으로 기준 %.0f%% 미만", p.Label, len(returns), len(group), industryMinCovered*100)
+			if incomparable > 0 {
+				why += fmt.Sprintf(" (가격 기준이 달라 제외 %d종목)", incomparable)
 			}
+			short = append(short, why)
 			continue
 		}
 		// Sum in sorted order: float addition is not associative, and the
@@ -559,8 +598,8 @@ func industryObserve(group []IndustryMember, sessions []string, last int) *indus
 		}
 		o.means[p.Label] = sum / float64(len(returns))
 	}
-	o.scoreReason = missing
-	if missing == "" {
+	o.scoreReason = strings.Join(short, " · ")
+	if len(short) == 0 {
 		o.scoreReason = "비교할 섹터가 부족합니다"
 	}
 	if last > 0 {

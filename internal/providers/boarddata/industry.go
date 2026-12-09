@@ -25,15 +25,14 @@ const (
 		GROUP BY time
 		HAVING COUNT(*) >= $3::int
 		ORDER BY time`
-	// Dates whose official closes cover the whole market. The table is
-	// insert-only, so such a row is settlement evidence that cannot change; a
-	// one-date or one-market import has too few rows to count as the feed.
-	industryOfficialDaysQuery = `SELECT session_date::text
+	// Every date with any valid official close. KRX published a close that
+	// day, so it was a session, whatever share of the market the import
+	// covered; which symbols may be compared is decided per symbol by the
+	// official match and the coverage gates, not here.
+	industryOfficialDaysQuery = `SELECT DISTINCT session_date::text
 		FROM public.krx_official_daily
 		WHERE close_price IS NOT NULL AND session_date >= $1::date
-		GROUP BY session_date
-		HAVING COUNT(*) >= $2::int
-		ORDER BY session_date`
+		ORDER BY 1`
 	industryMembersQuery = `SELECT u.symbol, u.name, COALESCE(s.source_key, ''), COALESCE(s.name_kr, s.name_en, s.source_key, '')
 		FROM public.kr_symbol_universe AS u
 		LEFT JOIN public.symbol_sectors AS s ON s.id = u.sector_id AND s.market = 'kr'
@@ -87,7 +86,7 @@ func (p *Postgres) ReadIndustryBars(ctx context.Context, now time.Time) (board.I
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
-	orows, err := p.pool.Query(readCtx, industryOfficialDaysQuery, from.In(kst).Format(time.DateOnly), board.IndustryMinOfficialRows)
+	orows, err := p.pool.Query(readCtx, industryOfficialDaysQuery, from.In(kst).Format(time.DateOnly))
 	if err != nil {
 		return out, err
 	}

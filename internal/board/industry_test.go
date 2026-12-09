@@ -855,3 +855,77 @@ func TestIndustryCacheRetriesEachFailureOnItsOwnDeadline(t *testing.T) {
 		t.Errorf("an empty Toss snapshot was re-read: %d -> %d", n, len(empty.tossDates))
 	}
 }
+
+// Production today: official closes for the newest sessions only. The page must
+// say which strength windows lack evidence, for every window, and keep the
+// rank 판정 불가 instead of ranking from what it could not confirm.
+func TestIndustryRankGateNamesEveryWindowWithoutEvidence(t *testing.T) {
+	f := newIndustryFixture()
+	if v := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow); !v.RankReady || !strings.Contains(v.RankGate, "1y 100%") {
+		t.Fatalf("complete evidence: %q ready %v", v.RankGate, v.RankReady)
+	}
+	last := len(f.sessions) - 1
+	for i := range f.bars.Members {
+		for j, d := range f.sessions {
+			if j < last-9 { // only the newest ten sessions have official rows
+				bar := f.bars.Members[i].Bars[d]
+				bar.Official, bar.OfficialShares = nil, nil
+				f.bars.Members[i].Bars[d] = bar
+			}
+		}
+	}
+	v := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow)
+	if v.RankReady || !strings.Contains(v.RankGate, "1m 0%") || !strings.Contains(v.RankGate, "1y 0%") || !strings.Contains(v.RankGate, "판정 불가") {
+		t.Errorf("gate = %q ready %v", v.RankGate, v.RankReady)
+	}
+	row := industryRowByName(t, v, "가업종")
+	for _, w := range []string{"1m", "3m", "6m", "1y"} {
+		if !strings.Contains(row.Strength.Reason, w+" 수익률") {
+			t.Errorf("row reason must name the %s window: %q", w, row.Strength.Reason)
+		}
+	}
+	if row.Rank != 0 || row.Rising.Text == "" {
+		t.Errorf("breadth must still show while the rank cannot: %+v", row)
+	}
+	page := request(t, industryHandler(t, WithIndustry(industryFake{bars: f.bars})), "GET", "/industry?market=kr", false, 200)
+	requireText(t, page, "data-rank-gate", "1m 0%")
+}
+
+// A KOSDAQ-only official import (far below 2,000 rows) still proves Tuesday
+// was a session: Wednesday is compared with Tuesday where both are confirmed,
+// never with Monday.
+func TestIndustryPartialOfficialDayStillOnTheCalendar(t *testing.T) {
+	f := newIndustryFixture()
+	last, tue := f.sessions[len(f.sessions)-1], f.sessions[len(f.sessions)-2]
+	mon := f.sessions[len(f.sessions)-3]
+	for i := range f.bars.Members {
+		m := f.bars.Members[i]
+		set := func(date string, close float64, official bool) {
+			bar := m.Bars[date]
+			bar.Close = close
+			if official {
+				o, sh := close, 1e6
+				bar.Official, bar.OfficialShares = &o, &sh
+			} else {
+				bar.Official, bar.OfficialShares = nil, nil
+			}
+			m.Bars[date] = bar
+		}
+		set(mon, 100, true)
+		set(tue, 110, true) // every member has an official Tuesday close
+		set(last, 105, true)
+	}
+	var basket []string
+	for _, d := range f.bars.Sessions {
+		if d != tue { // the basket missed Tuesday
+			basket = append(basket, d)
+		}
+	}
+	f.bars.Sessions = basket
+	f.bars.OfficialDays = append(f.bars.OfficialDays, tue) // a partial import: still any valid close
+	v := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow)
+	row := industryRowByName(t, v, "나업종")
+	if row.Rising.Text != "0% (0/4)" || !strings.Contains(row.Leaders[0].Change, "-4.55") {
+		t.Errorf("Wednesday 105 vs Tuesday 110 is down 4.55%%, not up 5%% vs Monday: %+v leaders %+v", row.Rising, row.Leaders)
+	}
+}

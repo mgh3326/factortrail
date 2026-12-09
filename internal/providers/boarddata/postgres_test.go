@@ -352,6 +352,9 @@ func TestIndustryQueriesReadOnlyGrantedTables(t *testing.T) {
 	if !strings.Contains(industrySessionsQuery, "symbol = ANY($2::text[])") || !strings.Contains(industrySessionsQuery, "HAVING COUNT(*) >= $3") {
 		t.Errorf("session dates must come from a basket count, not one symbol: %s", industrySessionsQuery)
 	}
+	if strings.Contains(industryOfficialDaysQuery, "HAVING") || strings.Contains(industryOfficialDaysQuery, "COUNT") {
+		t.Errorf("any valid official close proves a session; the day list must not need a row count: %s", industryOfficialDaysQuery)
+	}
 	if !strings.Contains(industryBarsQuery, "krx_official_daily") || !strings.Contains(industryBarsQuery, "o.listed_shares") {
 		t.Error("bars must carry the official close and listed shares that confirm and compare them")
 	}
