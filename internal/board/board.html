@@ -149,7 +149,7 @@
 
 {{define "plan"}}
 {{if .Present}}
-<small class="candidate-plan">{{.Identity}} · 주문 아님 · {{.Mock}} · {{.Status}}{{with .WatchReason}} · {{.}}{{end}}</small>
+<small class="candidate-plan">{{.Identity}} · 주문 아님 · {{.Scope}} · {{.Operation}} · {{.Status}}{{with .StageReason}} ({{.}}){{end}}{{with .WatchReason}} · {{.}}{{end}}</small>
 <small class="candidate-plan">{{.Kind}}{{with .Where}} · {{.}}{{end}}{{with .Basis}} · {{.}}{{end}}{{with .Expiry}} · {{.}}{{end}}</small>
 {{with .Trigger}}<small class="candidate-plan">매수 발동 조건: {{.}}</small>{{end}}
 {{with .TakeProfit}}<small class="candidate-plan">익절 조건: {{.}}</small>{{end}}

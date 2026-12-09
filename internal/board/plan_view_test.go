@@ -116,12 +116,12 @@ func TestListAndDetailRenderTheSameDerivedPlan(t *testing.T) {
 	h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
 
 	list := request(t, h, "GET", "/?market=kr&board=buy&run="+runID, false, 200)
-	requireText(t, list, "계획 #90001 v2 · 주문 아님 · 실전 · 계획 유효",
+	requireText(t, list, "계획 #90001 v2 · 주문 아님 · 실계좌 대상 · 미승인·미가동 · 계획 유효",
 		"매수 발동 조건: 매도호가 ≤ 71,000 · KRX · 정규장",
 		"주문 가격: 지정가 71,000 · 상한 72,000", "수량 2 · 금액 142,000 KRW")
 
 	detail := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=005930&row_kind=new_entry", false, 200)
-	requireText(t, detail, "회차 후 생성 계획", "계획 #90001 v2 · 주문 아님 · 실전 · 계획 유효",
+	requireText(t, detail, "회차 후 생성 계획", "계획 #90001 v2 · 주문 아님 · 실계좌 대상 · 미승인·미가동 · 계획 유효",
 		"매수 발동 조건: 매도호가 ≤ 71,000 · KRX · 정규장",
 		"주문 가격: 지정가 71,000 · 상한 72,000", "수량 2 · 금액 142,000 KRW",
 		"기준 시점 계획", "기준 시점에 확인된 계획 없음")
@@ -175,7 +175,7 @@ func TestReduceAndHoldPlansRenderTheirOwnEvidence(t *testing.T) {
 		"손절 조건: 매수호가 ≤ 95",
 		"주문 가격: 최우선 매수호가 · 하한 93 · 상한 120",
 		"감축 수량 3 · 보유 10",
-		"계속 보유", "감시 대기 · 장기 보유 판단",
+		"계속 보유", "감시 중 · 장기 보유 판단",
 		"보유 사유: 논지 유지", "논지 상태: 유지", "다음 검토: 2026-12-14",
 	)
 }
@@ -228,14 +228,14 @@ func TestBoardPlanStatusVocabulary(t *testing.T) {
 
 	// The rows fragment is board output without the site header.
 	rows := request(t, h, "GET", "/?market=kr&board=buy&run="+runID, true, 200)
-	requireText(t, rows, "계획 유효", "계획 만료", "감시 대기")
-	rejectText(t, rows, "감시 중", "조건 충족", "브로커", "체결")
+	requireText(t, rows, "계획 유효", "데이터·정책 차단 (계획 만료)", "데이터·정책 차단 (가격 봉 누락)")
+	rejectText(t, rows, "감시 중", "조건 충족", "브로커", "체결", "미제출", "계획 만료</small>")
 
-	for symbol, status := range map[string]string{"111111": "계획 유효", "222222": "계획 만료", "333333": "감시 대기"} {
+	for symbol, status := range map[string]string{"111111": "계획 유효", "222222": "데이터·정책 차단 (계획 만료)", "333333": "데이터·정책 차단 (가격 봉 누락)"} {
 		detail := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol="+symbol, false, 200)
 		plan := planSection(detail)
 		requireText(t, plan, "회차 후 생성 계획", status)
-		rejectText(t, plan, "감시 중", "조건 충족", "브로커", "체결")
+		rejectText(t, plan, "감시 중", "조건 충족", "브로커", "체결", "미제출")
 	}
 }
 

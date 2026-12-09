@@ -308,7 +308,9 @@ func TestMoverRowLinksToDetailAndDetailToRetrospective(t *testing.T) {
 	requireLine(t, got, "first-price-move", "changed", "+2.14%", "70,000", "71,500")
 }
 
-func TestFirstScreenFindsTheLatestPlanOnAnotherBoard(t *testing.T) {
+// A reduce plan on the sell board is not the buy row's plan: the buy row's
+// stored plan line says there is none and never shows 보유분 감축 (hk 8589).
+func TestFirstScreenNeverBorrowsThePlanOfAnotherBoard(t *testing.T) {
 	const symbol = "005930"
 	source := firstTestSource(symbol)
 	current := source.byID[runID]
@@ -320,7 +322,10 @@ func TestFirstScreenFindsTheLatestPlanOnAnotherBoard(t *testing.T) {
 	h := firstTestHandler(t, source, symbol, nil)
 	first, _ := aboveTheFold(t, request(t, h, http.MethodGet, "/symbol?board=buy&market=kr&symbol="+symbol, false, http.StatusOK))
 	got := lines(first)
-	requireLine(t, got, "first-plan", "value", "보유분 감축", "AT 점수 회차 11111111")
+	requireLine(t, got, "first-plan", "missing", "계획 없음")
+	if strings.Contains(got["first-plan"], "보유분 감축") {
+		t.Fatalf("first-plan borrowed the sell plan: %q", got["first-plan"])
+	}
 	requireLine(t, got, "first-plan-change", "changed", "이전 계획 없어짐")
 }
 

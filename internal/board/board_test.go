@@ -20,6 +20,30 @@ type fixture struct {
 	runs []at.ScoringRunSummary
 	byID map[string]at.ScoringRun
 	err  error
+	// rawPlans serves the plans exactly as written. By default a plan that
+	// names no symbol or run gets its row's, as AT always sets them.
+	rawPlans bool
+}
+
+// linkPlans gives every plan the symbol and run of the row it sits on unless
+// the plan already names them, as AT does (hk 8589).
+func (f *fixture) linkPlans(run at.ScoringRun) at.ScoringRun {
+	if f.rawPlans {
+		return run
+	}
+	for _, rows := range run.Boards {
+		for _, row := range rows {
+			if plan := row.DerivedLevelPlan; plan != nil {
+				if plan.Symbol == "" {
+					plan.Symbol = row.Symbol
+				}
+				if plan.ScoringRunID == "" {
+					plan.ScoringRunID = run.ID
+				}
+			}
+		}
+	}
+	return run
 }
 
 type blockingRunsSource struct {
@@ -54,13 +78,13 @@ func (f *fixture) Runs(context.Context, string) ([]at.ScoringRunSummary, error) 
 
 func (f *fixture) Run(_ context.Context, _ string, id string) (at.ScoringRun, error) {
 	if run, ok := f.byID[id]; ok {
-		return run, f.err
+		return f.linkPlans(run), f.err
 	}
-	return f.run, f.err
+	return f.linkPlans(f.run), f.err
 }
 
 func (f *fixture) Symbol(context.Context, string, string, string) (at.ScoringRun, error) {
-	return f.run, f.err
+	return f.linkPlans(f.run), f.err
 }
 
 type dataUseReaderFixture map[string]time.Time
@@ -123,7 +147,7 @@ func handlerFor(t *testing.T, source *fixture) http.Handler {
 				runs = []at.ScoringRunSummary{source.run.ScoringRunSummary}
 			}
 			if source.run.Market != "" {
-				s.latest.store(source.run.Market, runs, source.run)
+				s.latest.store(source.run.Market, runs, source.linkPlans(source.run))
 				return
 			}
 			for _, market := range markets {
@@ -245,7 +269,7 @@ func TestBuyRowsSeparateEntryKindsAndRenderOnePlan(t *testing.T) {
 		"미실현 수익률: &#43;0.12%", "사유 코드: below_threshold, stale_position", "future metric: kept",
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=new_entry&amp;run=`+runID+`&amp;symbol=005930"`,
 		`href="/symbol?board=buy&amp;market=kr&amp;row_kind=add_on&amp;run=`+runID+`&amp;symbol=005930"`,
-		"계획 있는 종목 1개", "계획 없음(다른 행 기준 계획)", "주문 가격: 지정가 71,000 · 상한 72,000")
+		"계획 있는 종목 1개", "계획 없음", "주문 가격: 지정가 71,000 · 상한 72,000")
 	if got := strings.Count(board, "주문 가격: 지정가 71,000 · 상한 72,000"); got != 1 {
 		t.Fatalf("rendered plan detail %d times, want once", got)
 	}
@@ -273,7 +297,7 @@ func TestAddOnOnlyPlanAndLegacyDetailFallback(t *testing.T) {
 	run.Boards["buy"] = []at.ScoringRow{{
 		Symbol: "005930", RowKind: "add_on", Rank: &rank, BuyStrength: "0.4",
 		Factors:          map[string]at.ScoringFactor{},
-		DerivedLevelPlan: &at.DerivedLevelPlan{State: "active", BuyLimitPrice: stringPointer("70000")},
+		DerivedLevelPlan: &at.DerivedLevelPlan{State: "active", RowKind: new("add_on"), BuyLimitPrice: stringPointer("70000")},
 	}}
 	h := handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}})
 	board := request(t, h, "GET", "/?market=kr", false, 200)
@@ -291,7 +315,7 @@ func TestBuyRowsWithoutPlanKeepNoPlanReason(t *testing.T) {
 		{Symbol: "005930", RowKind: "add_on", Rank: new(2), Factors: map[string]at.ScoringFactor{}, DerivedLevelPlanReason: "no_plan_for_run"},
 	}
 	board := request(t, handlerFor(t, &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}), "GET", "/?market=kr", false, 200)
-	requireText(t, board, "계획 없음(해당 회차의 계획 없음)")
+	requireText(t, board, "계획 없음")
 	rejectText(t, board, "계획은 신규 진입 행 기준", "계획 있는 종목 1개")
 }
 
@@ -1196,12 +1220,12 @@ func TestBuyBoardShowsDerivedPlanCells(t *testing.T) {
 	}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=buy&run="+runID, false, 200)
 	requireText(t, body,
-		"계획 #90001 v2 · 주문 아님 · 모의 전용 · 계획 유효", "모의 전용",
+		"계획 #90001 v2 · 주문 아님 · 모의 전용 · 미승인·미가동 · 계획 유효 (주문 기록 미조회 · 제출 여부 확인 불가)", "모의 전용",
 		"신규 진입 · 국내 · 정규장 · 기준 2026-11-30 14:00 KST · 만료 2026-12-01 09:00 KST",
 		"주문 가격: 지정가 100 · 상한 105", "수량 10 · 금액 1,001 KRW",
 		"목표: 120", "손절·무효화: 95",
-		"감시 대기 · 가격 봉 누락", "만료 2026-12-02 09:00 KST",
-		"계획 없음(해당 회차의 계획 없음)",
+		"데이터·정책 차단 (가격 봉 누락)", "만료 2026-12-02 09:00 KST",
+		"계획 없음",
 	)
 }
 
@@ -1214,7 +1238,7 @@ func TestBuyBoardWatchUnknownReasonRendersCode(t *testing.T) {
 		},
 	}}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=buy&run="+runID, false, 200)
-	requireText(t, body, "감시 대기 · future_reason")
+	requireText(t, body, "데이터·정책 차단 (future_reason)")
 	rejectText(t, body, "기타 계획 근거")
 }
 
@@ -1243,7 +1267,7 @@ func TestSellBoardShowsDerivedPlanCells(t *testing.T) {
 	}
 	body := request(t, handlerFor(t, &fixture{run: run}), "GET", "/?market=kr&board=sell&run="+runID, false, 200)
 	requireText(t, body,
-		"계획 · 주문 아님 · 실전 · 계획 유효", "보유분 감축",
+		"계획 · 주문 아님 · 실계좌 대상 · 미승인·미가동 · 계획 유효", "보유분 감축",
 		"익절 조건: 매수호가 ≥ 120", "손절 조건: 매수호가 ≤ 95",
 		"주문 가격: 최우선 매수호가 · 하한 93 · 상한 120",
 		"감축 수량 3 · 보유 10",
@@ -1280,19 +1304,20 @@ func TestDerivedPlanVocabulary(t *testing.T) {
 	valid := "2026-12-01T00:00:00Z"
 	expired := "2026-11-30T04:00:00Z"
 	for _, tc := range []struct {
-		name, status, reason string
-		plan                 *at.DerivedLevelPlan
+		name, status, stageReason, watch string
+		plan                             *at.DerivedLevelPlan
 	}{
-		{"active valid", "계획 유효", "", &at.DerivedLevelPlan{State: "active", ValidUntil: &valid}},
-		{"active expired", "계획 만료", "", &at.DerivedLevelPlan{State: "active", ValidUntil: &expired}},
-		{"active no expiry", "계획 유효", "", &at.DerivedLevelPlan{State: "active"}},
-		{"watch", "감시 대기", "가격 봉 누락", &at.DerivedLevelPlan{State: "watch", ReasonCode: new("missing_bars")}},
-		{"watch hold", "감시 대기", "장기 보유 판단", &at.DerivedLevelPlan{State: "watch", ReasonCode: new("long_horizon_hold")}},
+		{"active valid", stageValid, "주문 기록 미조회 · 제출 여부 확인 불가", "", &at.DerivedLevelPlan{State: "active", ValidUntil: &valid}},
+		{"active expired", stageBlocked, "계획 만료", "", &at.DerivedLevelPlan{State: "active", ValidUntil: &expired}},
+		{"active no expiry", stageValid, "주문 기록 미조회 · 제출 여부 확인 불가", "", &at.DerivedLevelPlan{State: "active"}},
+		{"watch blocked", stageBlocked, "가격 봉 누락", "", &at.DerivedLevelPlan{State: "watch", ReasonCode: new("missing_bars")}},
+		{"watch hold", stageWatching, "", "장기 보유 판단", &at.DerivedLevelPlan{State: "watch", ReasonCode: new("long_horizon_hold")}},
+		{"watch no reason", stageBlocked, "차단 사유 미기록", "", &at.DerivedLevelPlan{State: "watch"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status, reason := planStatus(tc.plan, now)
-			if status != tc.status || reason != tc.reason {
-				t.Fatalf("planStatus = %q, %q, want %q, %q", status, reason, tc.status, tc.reason)
+			status, reason, watch := planStage(tc.plan, now, planEvidence{})
+			if status != tc.status || reason != tc.stageReason || watch != tc.watch {
+				t.Fatalf("planStage = %q, %q, %q, want %q, %q, %q", status, reason, watch, tc.status, tc.stageReason, tc.watch)
 			}
 		})
 	}

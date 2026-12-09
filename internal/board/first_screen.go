@@ -58,6 +58,11 @@ type firstLine struct {
 type firstScreen struct {
 	Basis                   string
 	Changed, Now, Judgement []firstLine
+	// Coin is the crypto evidence block (hk 8589): quote and order-book
+	// times, the support basis, each stage and the next re-evaluation.
+	Coin []firstLine
+	// Plan is the selected row's own plan with the stage evidence read for it.
+	Plan planView
 	// RetroURL opens the symbol's retrospective view; RetroReason says why
 	// there is none. RetroOpen marks the retrospective view itself.
 	RetroURL, RetroReason, LatestURL string
@@ -74,9 +79,9 @@ type symbolRun struct {
 }
 
 type symbolHistory struct {
-	current, previous, planned *symbolRun
-	searched, failed           int
-	listFailed                 bool
+	current, previous *symbolRun
+	searched, failed  int
+	listFailed        bool
 }
 
 // symbolRowIn finds the symbol's row in run: on board with rowKind when they are
@@ -96,44 +101,14 @@ func symbolRowIn(run autotrader.ScoringRun, symbol, board, rowKind string) *symb
 	return nil
 }
 
-// plannedRowIn is the run's row for the symbol that carries its own plan: the
-// preferred board and row kind first, else any board, since the latest plan of
-// a symbol can be a reduce plan beside a buy row without one.
-func plannedRowIn(run autotrader.ScoringRun, symbol, board, rowKind string) *symbolRun {
-	planned := func(hit *symbolRun) bool {
-		plan, _ := attachPlan(hit.row, hit.board, hit.run.ID)
-		return plan != nil
-	}
-	if hit := symbolRowIn(run, symbol, board, rowKind); hit != nil && planned(hit) {
-		return hit
-	}
-	for _, name := range boards {
-		if !applies(run, name) {
-			continue
-		}
-		for _, row := range run.Boards[name] {
-			if hit := (&symbolRun{run: run, board: name, row: row}); row.Symbol == symbol && planned(hit) {
-				return hit
-			}
-		}
-	}
-	return nil
-}
-
-// symbolHistory reads stored runs newest first until it knows the current row,
-// the one before it and the newest plan. pinned is the run the page is on;
+// symbolHistory reads stored runs newest first until it knows the current row
+// and the one before it. pinned is the run the page is on;
 // without it the newest run holding the symbol is current.
 func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned *symbolRun) symbolHistory {
 	history := symbolHistory{current: pinned}
 	board, rowKind := "", ""
-	takePlan := func(run autotrader.ScoringRun) {
-		if history.planned == nil {
-			history.planned = plannedRowIn(run, symbol, board, rowKind)
-		}
-	}
 	if pinned != nil {
 		board, rowKind = pinned.board, effectiveRowKind(pinned.row.RowKind)
-		takePlan(pinned.run)
 	}
 	summaries, err := s.source.Runs(ctx, market)
 	if err != nil {
@@ -183,9 +158,8 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 			case history.previous == nil:
 				history.previous = hit
 			}
-			takePlan(runs[i])
 		}
-		if history.previous != nil && history.planned != nil {
+		if history.previous != nil {
 			break
 		}
 	}
@@ -243,13 +217,13 @@ func scoreChangeLine(h symbolHistory) firstLine {
 
 // planAsOf is the row's plan as it stood at the run's own cutoff, so that a
 // plan which has expired since is not reported as a change between two runs.
-func planAsOf(hit *symbolRun, at time.Time) planView {
-	return newPlanView(hit.row, hit.run.Market, hit.board, hit.run.Session, hit.run.Venue, hit.run.ID, at)
+func planAsOf(hit *symbolRun, at time.Time, evidence planEvidence) planView {
+	return newPlanView(hit.row, hit.run.Market, hit.board, hit.run.Session, hit.run.Venue, hit.run.ID, at, evidence)
 }
 
 func planFields(v planView) [][2]string {
 	return [][2]string{
-		{"구분", v.Kind}, {"상태", v.Status}, {"대기 사유", v.WatchReason}, {"발동", v.Trigger}, {"익절", v.TakeProfit},
+		{"구분", v.Kind}, {"상태", v.Status}, {"단계 사유", v.StageReason}, {"대기 사유", v.WatchReason}, {"발동", v.Trigger}, {"익절", v.TakeProfit},
 		{"손절 발동", v.StopLeg}, {"주문가", v.OrderPrice}, {"수량", v.Quantity}, {"목표", v.Target},
 		{"손절·무효", v.StopInvalidation}, {"보유 사유", v.HoldReason}, {"논지", v.Thesis},
 	}
@@ -259,7 +233,7 @@ func planSummary(v planView) string {
 	if !v.Present {
 		return v.Absent
 	}
-	return joinText(v.Kind, v.Status, v.WatchReason, v.Trigger, labelled("익절 ", v.TakeProfit), labelled("손절 ", v.StopLeg),
+	return joinText(v.Kind, v.Status, v.StageReason, v.WatchReason, v.Trigger, labelled("익절 ", v.TakeProfit), labelled("손절 ", v.StopLeg),
 		v.OrderPrice, v.Quantity, labelled("목표 ", v.Target), labelled("손절·무효 ", v.StopInvalidation), v.HoldReason, labelled("논지 ", v.Thesis))
 }
 
@@ -271,13 +245,13 @@ func planChangeLine(h symbolHistory) firstLine {
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
-	now := planAsOf(current, current.run.CutoffAt)
+	now := planAsOf(current, current.run.CutoffAt, planEvidence{})
 	if h.previous == nil {
 		line.Text = planSummary(now) + " · " + h.missingRun(noPreviousRun)
 		return line
 	}
 	previous := h.previous
-	before := planAsOf(previous, previous.run.CutoffAt)
+	before := planAsOf(previous, previous.run.CutoffAt, planEvidence{})
 	switch {
 	case !before.Present && !now.Present:
 		line.State, line.Text = lineSame, "두 회차 모두 "+now.Absent
@@ -731,20 +705,23 @@ func marketCurrency(market string) string {
 	return "CRYPTO"
 }
 
-func storedPlanLine(h symbolHistory) firstLine {
+// storedPlanLine is the plan of the current row only: the same run, symbol and
+// row kind. A plan of another row, board or run is never shown here (hk 8589).
+func storedPlanLine(h symbolHistory, view planView) firstLine {
 	line := firstLine{ID: "first-plan", Name: "저장 계획", State: lineMissing, Source: "AT 점수 회차", At: "시각 없음"}
-	if h.planned == nil {
-		reason := searchedRuns + "이 종목의 저장 계획 없음"
-		if h.current != nil {
-			reason = "최근 회차에 저장 계획 없음 · " + planAsOf(h.current, h.current.run.CutoffAt).Absent
-		}
-		line.Text = h.missingRun(reason)
+	current := h.current
+	if current == nil {
+		line.Text = h.missingRun(searchedRuns + "이 종목의 저장 계획 없음")
 		return line
 	}
-	view := planAsOf(h.planned, nowFunc())
+	line.Source, line.At = runSource(current), runCutoff(current)
+	if !view.Present {
+		line.Text = view.Absent
+		return line
+	}
 	line.State, line.Text = lineValue, planSummary(view)
-	line.Source = runSource(h.planned) + " · " + view.Identity + " · " + view.Mock
-	line.At = joinText(runCutoff(h.planned), view.Expiry)
+	line.Source += " · " + view.Identity + " · " + view.Scope + " · " + view.Operation
+	line.At = joinText(runCutoff(current), view.Expiry)
 	return line
 }
 
@@ -796,7 +773,17 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 		latestItemLine(research, "first-news", "뉴스"),
 		latestItemLine(research, "first-disclosure", "공시"),
 	}
-	view.Judgement = []firstLine{decision, storedPlanLine(history)}
+	var own planView
+	var ownPlan *autotrader.DerivedLevelPlan
+	if history.current != nil {
+		ownPlan, _ = attachPlan(history.current.row, history.current.board, history.current.run.ID)
+		own = planAsOf(history.current, nowFunc(), s.planEvidenceFor(ctx, market, ownPlan))
+	}
+	view.Plan = own
+	view.Judgement = []firstLine{decision, storedPlanLine(history, own)}
+	if market == "upbit" {
+		view.Coin = s.coinEvidence(history.current, ownPlan)
+	}
 
 	current := history.current
 	switch {

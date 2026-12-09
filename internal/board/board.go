@@ -168,7 +168,12 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"stateLabel": stateLabel, "sessionHeading": sessionHeading, "scoreTone": scoreTone,
 		"planReason": planReason, "present": present, "chartURL": chartURL,
 		"planView": func(row autotrader.ScoringRow, market, board, session, venue, runID string) planView {
-			return newPlanView(row, market, board, session, venue, runID, nowFunc())
+			return newPlanView(row, market, board, session, venue, runID, nowFunc(), planEvidence{})
+		},
+		"pointPlanLinked": func(board, rowKind string) bool {
+			// The point-in-time plan carries no row kind or side: only the
+			// new-entry row can claim it (hk 8589).
+			return board == "buy" && effectiveRowKind(rowKind) == "new_entry"
 		},
 		"derivedPlanReason":  derivedPlanReason,
 		"derivedWatchReason": derivedWatchReason, "planValidDate": planValidDate,
@@ -379,6 +384,8 @@ type moversPage struct {
 	// NoSource marks a board with no movers source wired: the page explains
 	// instead of 404ing so the shared tab never dead-links.
 	NoSource bool
+	// MissingSource names the source a market's movers lack (upbit).
+	MissingSource string
 }
 
 func screenLinks(market, runID, current string) []link {

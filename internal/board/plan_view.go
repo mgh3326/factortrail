@@ -17,20 +17,26 @@ type planView struct {
 	Absent string
 	// Identity names the stored plan row, for example "계획 #90001 v2".
 	Identity string
-	Status   string
+	// Status is one of the closed plan stages (planStages); StageReason says
+	// why the plan stands at that stage and not a later one.
+	Status      string
+	StageReason string
 	// WatchReason is the closed reason a watch row waits for.
 	WatchReason string
 	Kind        string
-	Mock        string
-	Where       string
-	Basis       string
-	Expiry      string
-	Trigger     string
-	TakeProfit  string
-	StopLeg     string
-	OrderPrice  string
-	Quantity    string
-	Target      string
+	// Scope is the account the plan targets. It says nothing about whether
+	// a strategy is approved or running: that is Operation (hk 8589).
+	Scope      string
+	Operation  string
+	Where      string
+	Basis      string
+	Expiry     string
+	Trigger    string
+	TakeProfit string
+	StopLeg    string
+	OrderPrice string
+	Quantity   string
+	Target     string
 	// StopInvalidation keeps the plan's own stop and invalidation prices.
 	StopInvalidation string
 	HoldReason       string
@@ -38,19 +44,21 @@ type planView struct {
 	NextReview       string
 }
 
-// attachPlan returns the row's own derived plan when it belongs to this row,
-// board and run, else nil and the reason to render. A plan is never looked up
-// by symbol alone: a sell row takes only a reduce plan, never the buy plan of
-// the same symbol (hk 8541).
+// attachPlan returns the row's own derived plan when the response proves that
+// it belongs to this row: the plan names this symbol and this run, and its row
+// kind is the row's own (hk 8589). A plan is never looked up by symbol alone.
+// A sell row takes only a reduce plan, never the buy plan of the same symbol
+// (hk 8541). When a field needed for the proof is missing the plan is not
+// shown and the reason is no_link_evidence.
 func attachPlan(row autotrader.ScoringRow, board, runID string) (*autotrader.DerivedLevelPlan, string) {
 	plan := row.DerivedLevelPlan
 	if plan == nil {
 		return nil, row.DerivedLevelPlanReason
 	}
-	if plan.Symbol != "" && plan.Symbol != row.Symbol {
-		return nil, "no_plan_for_run"
+	if plan.Symbol == "" || plan.ScoringRunID == "" || runID == "" {
+		return nil, "no_link_evidence"
 	}
-	if plan.ScoringRunID != "" && runID != "" && plan.ScoringRunID != runID {
+	if plan.Symbol != row.Symbol || !strings.EqualFold(plan.ScoringRunID, runID) {
 		return nil, "no_plan_for_run"
 	}
 	switch board {
@@ -58,8 +66,16 @@ func attachPlan(row autotrader.ScoringRow, board, runID string) (*autotrader.Der
 		if plan.Side != nil && *plan.Side != "buy" {
 			return nil, "row_kind_mismatch"
 		}
-		if kind := planRowKindValue(plan); kind != "" && kind != effectiveRowKind(row.RowKind) {
+		want := effectiveRowKind(row.RowKind)
+		kind := planRowKindValue(plan)
+		switch {
+		case kind == want:
+		case kind != "":
 			return nil, "row_kind_mismatch"
+		case want != "new_entry":
+			// A plan stored before the row kind was recorded means new_entry
+			// (candidate-scoring v1); it proves nothing for an add_on row.
+			return nil, "no_link_evidence"
 		}
 	case "sell":
 		if plan.Side == nil || *plan.Side != "reduce" {
@@ -72,7 +88,7 @@ func attachPlan(row autotrader.ScoringRow, board, runID string) (*autotrader.Der
 }
 
 // planRowKindValue is the buy row kind the plan was built from. A plan stored
-// before hk 8541 carries only the older inputs key; a nil one matches any row.
+// before hk 8541 carries only the older inputs key; empty means not recorded.
 func planRowKindValue(plan *autotrader.DerivedLevelPlan) string {
 	if plan == nil {
 		return ""
@@ -83,12 +99,12 @@ func planRowKindValue(plan *autotrader.DerivedLevelPlan) string {
 	return plan.Inputs.ScoringRowKind
 }
 
-func newPlanView(row autotrader.ScoringRow, market, board, session, venue, runID string, now time.Time) planView {
+func newPlanView(row autotrader.ScoringRow, market, board, session, venue, runID string, now time.Time, evidence planEvidence) planView {
 	plan, reason := attachPlan(row, board, runID)
 	if plan == nil {
 		return planView{Absent: planAbsentText(board, reason)}
 	}
-	view := planView{Present: true, Identity: "계획", Mock: "실전"}
+	view := planView{Present: true, Identity: "계획", Scope: "실계좌 대상", Operation: evidence.operation()}
 	if plan.PlanID != nil {
 		view.Identity = fmt.Sprintf("계획 #%d", *plan.PlanID)
 	}
@@ -96,9 +112,9 @@ func newPlanView(row autotrader.ScoringRow, market, board, session, venue, runID
 		view.Identity += fmt.Sprintf(" v%d", plan.PlanVersion)
 	}
 	if plan.MockOnly {
-		view.Mock = "모의 전용"
+		view.Scope = "모의 전용"
 	}
-	view.Status, view.WatchReason = planStatus(plan, now)
+	view.Status, view.StageReason, view.WatchReason = planStage(plan, now, evidence)
 	view.Kind = planKindLabel(plan, row, board)
 	view.Where = planWhere(market, session, venue, plan.Market)
 	view.Basis = planBasisTime(plan.DataCutoff)
@@ -123,29 +139,103 @@ func planAbsentText(board, reason string) string {
 			return "감축 계획 없음"
 		}
 	}
-	if reason == "" {
+	switch reason {
+	case "no_link_evidence":
+		return "계획 없음 (연결 증거 없음)"
+	case "no_plan_for_run", "row_kind_mismatch":
+		return "계획 없음"
+	case "":
 		return "계획 없음(사유 미확인)"
 	}
 	return "계획 없음(" + derivedPlanReason(reason) + ")"
 }
 
-// planStatus is the only status vocabulary the board has evidence for: a
-// watch row waits, an active plan is valid or expired by the current time.
-func planStatus(plan *autotrader.DerivedLevelPlan, now time.Time) (string, string) {
+// The closed plan stages in order. A plan stands at the latest stage the
+// stored evidence proves; what cannot be proven shows the closest earlier
+// stage with its reason (hk 8589).
+const (
+	stageValid     = "계획 유효"
+	stageBlocked   = "데이터·정책 차단"
+	stageUnsent    = "미제출"
+	stageWatching  = "감시 중"
+	stageSubmitted = "제출"
+	stageFilled    = "체결"
+)
+
+// planEvidence is what the board read about the plan beyond the plan itself:
+// the E1 intents and fills of the strategy rows that name the plan, and the
+// registry and runner state of the strategy. The zero value is "nothing read".
+type planEvidence struct {
+	// OrdersRead is true when the strategy activity source with the E1
+	// intents was read; OrdersReason says why it was not.
+	OrdersRead   bool
+	OrdersReason string
+	// Intent, Submitted and Filled are about this plan's id and version only.
+	Intent, Submitted, Filled bool
+	// Approved is the registry stage live; Running is the runner's live_running.
+	StrategyRead, Approved, Running bool
+	StrategyReason                  string
+}
+
+func (e planEvidence) operation() string {
+	switch {
+	case !e.StrategyRead:
+		return "미승인·미가동"
+	case e.Approved && e.Running:
+		return "전략 승인됨 · 가동 중"
+	case e.Approved:
+		return "전략 승인됨 · 미가동"
+	case e.Running:
+		return "미승인 · 가동 중"
+	}
+	return "미승인·미가동"
+}
+
+// planStage returns the plan's stage, why it is not a later stage, and the
+// watch reason a watch plan waits for.
+func planStage(plan *autotrader.DerivedLevelPlan, now time.Time, ev planEvidence) (stage, reason, watch string) {
 	if plan.State == "watch" {
-		reason := ""
+		code := ""
 		if plan.ReasonCode != nil {
-			reason = derivedWatchReason(*plan.ReasonCode)
+			code = *plan.ReasonCode
+			watch = derivedWatchReason(code)
 		}
-		if reason == "" && isHoldPlan(plan) {
-			reason = "장기 보유 판단"
+		if watch == "" && isHoldPlan(plan) {
+			watch = "장기 보유 판단"
 		}
-		return "감시 대기", reason
+		switch {
+		case ev.Filled:
+			return stageFilled, "", watch
+		case ev.Submitted:
+			return stageSubmitted, "", watch
+		case isHoldPlan(plan) || code == "long_horizon_hold":
+			// A long-horizon hold judgement is the only watch plan that waits
+			// by design; every other watch reason is a refusal (hk 7906).
+			return stageWatching, "", watch
+		case code == "":
+			return stageBlocked, "차단 사유 미기록", ""
+		}
+		return stageBlocked, watch, ""
 	}
+	expired := false
 	if expiry, ok := parsePlanTime(plan.ValidUntil); ok && !expiry.After(now) {
-		return "계획 만료", ""
+		expired = true
 	}
-	return "계획 유효", ""
+	switch {
+	case ev.Filled:
+		return stageFilled, "", ""
+	case ev.Submitted:
+		return stageSubmitted, "", ""
+	case expired:
+		return stageBlocked, "계획 만료", ""
+	case !ev.OrdersRead:
+		return stageValid, fallback(ev.OrdersReason, "주문 기록 미조회") + " · 제출 여부 확인 불가", ""
+	case ev.StrategyRead && ev.Approved && ev.Running && !ev.Intent:
+		return stageWatching, "", ""
+	case ev.Intent:
+		return stageUnsent, "주문 의도 발급 · 송신 기록 없음", ""
+	}
+	return stageUnsent, "주문 의도·송신 기록 없음", ""
 }
 
 func isHoldPlan(plan *autotrader.DerivedLevelPlan) bool {
