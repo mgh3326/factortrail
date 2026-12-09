@@ -407,18 +407,22 @@ Table queries added here use schema-qualified names.
 
 `GET /industry?market=kr`는 확정 일봉만으로 국내 산업 순위를 보여 줍니다. 값마다 기준 세션 날짜와 근거를 표시하고, 섹터 구성 종목의 확정 일봉이 70% 미만이거나 섹터 매핑이 60% 미만이면 값 대신 `판정 불가`와 사유를 표시합니다. 강도 점수는 AT `invest_sector_strength`(hk 7325)와 같은 산식(동일가중 1·3·6·12개월 수익률의 섹터 간 백분위, 15·25·30·30% 가중)입니다. 토스 열은 당일 등락률 순위 스냅샷이며 우리 순위에 합치지 않습니다. `?sector=<key>`는 구성 종목과 종목 상세 링크를 보여 줍니다.
 
-확정 판정: 일봉은 세션 20:00 KST가 지난 뒤, 같은 종목·세션의 `public.krx_official_daily` 종가(insert-only)가 있고 일봉 종가와 같을 때만 확정입니다. 공식 종가가 없거나 다르면 날짜·저장 시각·수집 구간과 상관없이 확정으로 보지 않습니다(과거 한 날짜만 채워 넣어도 그 날짜의 행만 확정됩니다). 공식 종가는 다음 날 오전에 들어오므로 그 전에는 직전 세션이 기준입니다. 두 확정 종가의 비교(전일 대비, 기간 수익률)는 두 세션의 공식 `listed_shares`가 같을 때만 합니다. 다르면 분할 등으로 가격 기준이 달라진 것으로 보고 `판정 불가 · 가격 기준이 달라`로 표시하며, 일봉이 없는 경우와 구분합니다. 세션 달력은 대형주 30종목 중 18종목 이상에 일봉이 있는 날짜와 유효한 공식 종가가 하나라도 있는 날짜의 합집합입니다(한 시장만 가져온 날도 세션으로 봅니다). 강도 순위는 네 기간(21·63·126·252세션 전과 앵커 3세션)마다 공식 종가와 상장주식수가 맞는 종목이 70% 이상일 때만 나옵니다. 화면은 기간별 비율을 `강도 순위 근거` 줄로 보여 주고, 하나라도 모자라면 순위는 `판정 불가`입니다. 순위를 켜려면 AT 쪽에서 공식 종가를 252세션+앵커만큼 백필해야 하며, 백필이 끝났는지는 이 줄(1m·3m·6m·1y 모두 70% 이상)로 배포 후 확인합니다. 그 전에도 상승 비율·대표 종목·구성 종목 표는 계속 표시합니다.
+확정 판정: 일봉은 세션 20:00 KST가 지난 뒤, 같은 종목·세션의 `public.krx_official_daily` 종가(insert-only)가 있고 일봉 종가와 같을 때만 확정입니다. 공식 종가가 없거나 다르면 날짜·저장 시각·수집 구간과 상관없이 확정으로 보지 않습니다(과거 한 날짜만 채워 넣어도 그 날짜의 행만 확정됩니다). 공식 종가는 다음 날 오전에 들어옵니다. 최근 확정 시각을 지난 세 세션 중 매핑 종목의 확정 일봉을 60% 이상 확보한 가장 최신 세션이 기준입니다. 부분 수집일도 직전 세션과 기간 기준일을 계산하는 달력에는 남습니다. 두 확정 종가의 비교(전일 대비, 기간 수익률)는 두 세션의 공식 `listed_shares`가 같을 때만 합니다. 다르면 분할 등으로 가격 기준이 달라진 것으로 보고 `판정 불가 · 가격 기준이 달라`로 표시하며, 일봉이 없는 경우와 구분합니다. 세션 달력은 대형주 30종목 중 18종목 이상에 일봉이 있는 날짜와 유효한 공식 종가가 하나라도 있는 날짜의 합집합입니다(한 시장만 가져온 날도 세션으로 봅니다). 강도 순위는 네 기간(21·63·126·252세션 전과 앵커 3세션)마다 공식 종가와 상장주식수가 맞는 종목이 70% 이상일 때만 나옵니다. 화면은 기간별 비율을 `강도 순위 근거` 줄로 보여 주고, 하나라도 모자라면 순위는 `판정 불가`입니다. 순위를 켜려면 AT 쪽에서 공식 종가를 252세션+앵커만큼 백필해야 하며, 백필이 끝났는지는 이 줄에서 1m·3m·6m·1y가 모두 70% 이상이고 화면에 순위가 표시되는지 확인합니다. 네 기간에서 각각 구성 종목의 70% 이상을 확보한 섹터가 최소 세 개 있어야 순위가 표시됩니다. 그 전에도 상승 비율·대표 종목·구성 종목 표는 계속 표시합니다.
 
-board reader 역할(`at_factortrail_reader`)이 읽는 자료와 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
+#### Reuse
+
+board reader 역할(`at_factortrail_reader`)이 읽을 수 있는 자료와 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
 
 | 표 | 쓰는 열 | 부여 | 상태 |
 | --- | --- | --- | --- |
 | `public.kr_symbol_universe` | `symbol`, `name`, `is_active`, `sector_id` | hk 7788 | readable |
 | `public.symbol_sectors` | `id`, `market`, `source_key`, `name_kr`, `name_en` | hk 8203 | readable |
 | `public.kr_candles_1d` | `time`, `symbol`, `venue`, `close`, `ingested_at` | hk 8203 | readable |
-| `public.krx_official_daily` | `symbol`, `session_date`, `close_price` | hk 8203 | readable |
+| `public.krx_official_daily` | `symbol`, `session_date`, `close_price`, `listed_shares` | hk 8203 | readable |
 | `research.toss_sector_ranking_snapshots` | `id`, `market`, `ranking_type`, `duration`, `first_received_at` | hk 7826 | readable (`1d`만 저장) |
 | `research.toss_sector_ranking_rows` | `snapshot_id`, `rank`, `name`, `change_rate` | hk 7826 | readable |
+
+토스 수집기(hk 7827)가 적재하는 섹터 트리 `research.toss_sector_tree_versions`, `research.toss_sectors`, `research.toss_sector_members`와 투자자 순위 `research.toss_investor_ranking_snapshots`, `research.toss_investor_ranking_rows`도 readable입니다. 산업 탭은 섹터 순위 스냅샷과 행을 비교 열에 사용하고, 강도는 AT 산식(hk 7325)을 위 일봉에서 계산합니다.
 
 missing field: 토스 섹터와 `symbol_sectors`에는 공통 id가 없어 이름이 같은 섹터만 비교 열에 짝지어집니다.
 

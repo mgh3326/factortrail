@@ -102,7 +102,7 @@ func (p *Postgres) ReadIndustryBars(ctx context.Context, now time.Time) (board.I
 	if err := orows.Err(); err != nil {
 		return out, err
 	}
-	// Dates with a complete official feed are sessions even if the basket
+	// Dates with any official close are sessions even if the basket
 	// missed them; the merged calendar drives the offsets and the bar dates.
 	out.Sessions = board.IndustryMergeSessions(out.Sessions, out.OfficialDays)
 	dates := board.IndustryBarDates(out.Sessions, now)

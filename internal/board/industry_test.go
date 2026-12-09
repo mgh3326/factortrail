@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -341,14 +342,14 @@ func TestIndustryMarketWideShortCoverageHasNoRows(t *testing.T) {
 	if v.State != "unavailable" || len(v.Rows) != 0 || !strings.Contains(v.Reason, "매핑") {
 		t.Errorf("sector mapping gap: %+v", v)
 	}
-	// Half of the members lack the newest two sessions' bars: neither may
-	// serve as the as-of session.
+	// Half the members lack bars for every candidate session.
 	f = newIndustryFixture()
-	last, prev := f.sessions[len(f.sessions)-1], f.sessions[len(f.sessions)-2]
+	last := f.sessions[len(f.sessions)-1]
 	for i := range f.bars.Members {
 		if i%2 == 0 {
-			delete(f.bars.Members[i].Bars, last)
-			delete(f.bars.Members[i].Bars, prev)
+			for _, date := range f.sessions[len(f.sessions)-industryAsOfCandidates:] {
+				delete(f.bars.Members[i].Bars, date)
+			}
 		}
 	}
 	v = BuildIndustry(f.bars, tossFixed(nil, ""), industryNow)
@@ -928,4 +929,86 @@ func TestIndustryPartialOfficialDayStillOnTheCalendar(t *testing.T) {
 	if row.Rising.Text != "0% (0/4)" || !strings.Contains(row.Leaders[0].Change, "-4.55") {
 		t.Errorf("Wednesday 105 vs Tuesday 110 is down 4.55%%, not up 5%% vs Monday: %+v leaders %+v", row.Rising, row.Leaders)
 	}
+}
+
+func TestIndustryRankReadinessMatchesPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		missing      func(int) int
+		extra        int
+		wantCoverage string
+	}{
+		{"market window below threshold", func(sector int) int {
+			if sector == 3 {
+				return 3
+			}
+			return -1
+		}, 4, "1y 60%"},
+		{"no sector has all windows", func(sector int) int { return sector }, 0, "1y 75%"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIndustryFixture()
+			for i := 0; i < tc.extra; i++ {
+				f.bars.Members = append(f.bars.Members, industryMember(fmt.Sprintf("extra%d", i), "S4", "라업종", f.sessions, 0.001))
+				f.bars.Universe++
+			}
+			for i, m := range f.bars.Members {
+				p := tc.missing(min(i/4, 3))
+				if p < 0 {
+					continue
+				}
+				idx := len(f.sessions) - 1 - industryPeriods[p].Offset
+				for gap := 0; gap <= industryAnchorGap; gap++ {
+					delete(m.Bars, f.sessions[idx-gap])
+				}
+			}
+			v := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow)
+			if v.RankReady || !strings.Contains(v.RankGate, tc.wantCoverage) || !strings.Contains(v.RankGate, "판정 불가") {
+				t.Errorf("ready=%v gate=%q", v.RankReady, v.RankGate)
+			}
+			for _, row := range v.Rows {
+				if row.Rank != 0 || row.Strength.Text != "" || row.Strength.Reason == "" || row.Rising.Text == "" || len(row.Leaders) == 0 {
+					t.Errorf("unexpected row %+v", row)
+				}
+			}
+		})
+	}
+}
+
+func TestIndustryAsOfSkipsPartialOfficialDay(t *testing.T) {
+	f := newIndustryFixture()
+	last := len(f.sessions) - 1
+	mon, tue, wed := f.sessions[last-2], f.sessions[last-1], f.sessions[last]
+	f.bars.Sessions = append(append([]string(nil), f.sessions[:last-1]...), wed)
+	f.bars.OfficialDays = []string{mon, tue}
+	for i, m := range f.bars.Members {
+		delete(m.Bars, wed)
+		if i > 0 {
+			delete(m.Bars, tue)
+		}
+	}
+	dates := IndustryBarDates(IndustryMergeSessions(f.bars.Sessions, f.bars.OfficialDays), industryNow)
+	required := []string{mon, tue, wed}
+	for _, p := range industryPeriods {
+		required = append(required, f.sessions[last-2-p.Offset-industryAnchorGap])
+	}
+	for _, date := range required {
+		if !slices.Contains(dates, date) {
+			t.Errorf("missing requested date %s", date)
+		}
+	}
+	src := &industrySource{bars: f.bars}
+	c := &industryCache{}
+	sn := c.load(context.Background(), src, industryNow)
+	v := BuildIndustry(sn.bars, sn.tossFor, sn.selectedAt)
+	if v.AsOf != mon || v.State != "ready" || industryMemberList(sn.bars, v, "S1", sn.selectedAt) == nil {
+		t.Errorf("view state=%s as-of=%s, want ready on %s", v.State, v.AsOf, mon)
+	}
+	if !slices.Equal(src.tossDates, []string{mon}) {
+		t.Errorf("Toss dates %v, want only %s", src.tossDates, mon)
+	}
+
+	h := industryHandler(t, WithIndustry(industryFake{bars: f.bars}))
+	requireText(t, request(t, h, "GET", "/industry?market=kr&sector=S1", false, 200),
+		"가업종 구성 종목", "기준 세션 "+mon)
 }
