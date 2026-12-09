@@ -8,14 +8,14 @@ const script = readFileSync(join(__dirname, "assets/latest-refresh.js"), "utf8")
 
 // page runs latest-refresh.js against a fake header and returns what a poll
 // with `state` did to it.
-async function page({shown, displayed, displayedCutoff = "2026-12-09T14:00:00+09:00", displayedStored = String(Date.parse("2026-12-09T14:00:01+09:00")), state, reason = null, banner = false}) {
+async function page({shown, displayed, rev = 5, state, reason = null, banner = false}) {
   const elements = {};
   const receipt = {textContent: "before"};
   const heading = {insertAdjacentElement(_, el) { elements["freshness-reason"] = el; }};
   if (reason) elements["freshness-reason"] = {textContent: reason, remove() { delete elements["freshness-reason"]; }};
   let bannerNode = banner ? {remove() { bannerNode = null; }} : null;
-  elements["latest-refresh"] = {dataset: {market: "kr", runId: shown, fetchedAt: "1"}, querySelector: (sel) => (sel === "[data-refresh-error]" ? bannerNode : null), append(node) { bannerNode = node; }};
-  elements["run-notice"] = {dataset: {displayedRun: displayed, displayedCutoff, displayedStored}};
+  elements["latest-refresh"] = {dataset: {market: "kr", runId: shown, fetchedAt: "1", rev: String(rev)}, querySelector: (sel) => (sel === "[data-refresh-error]" ? bannerNode : null), append(node) { bannerNode = node; }};
+  elements["run-notice"] = {dataset: {displayedRun: displayed}};
   elements["latest-freshness"] = heading;
   const timers = [];
   let assigned = null;
@@ -33,18 +33,28 @@ async function page({shown, displayed, displayedCutoff = "2026-12-09T14:00:00+09
   return {receipt: receipt.textContent, reason: elements["freshness-reason"], assigned, banner: bannerNode};
 }
 
-const status = (over) => ({fetched_at: 2000, loading: false, failed: false, run_id: "runa", cutoff_at: Date.parse("2026-12-09T14:00:00+09:00"), stored_at: Date.parse("2026-12-09T14:00:01+09:00"), stale_reason: "", ...over});
+const status = (over) => ({fetched_at: 2000, loading: false, failed: false, run_id: "runa", rev: 5, stale_reason: "", ...over});
 
-test("a refresh of the older run A leaves a header that a live event already moved to run B", async () => {
-  const out = await page({shown: "runa", displayed: "runb", displayedCutoff: "2026-12-09T14:17:00+09:00",
-    state: status({run_id: "runa", cutoff_at: Date.parse("2026-12-09T13:28:00+09:00")})});
+test("a cache that is merely behind a live-swapped run is ignored", async () => {
+  // The page was rendered at revision 5 on run A; a live event moved it to B;
+  // the cache still holds A at revision 5.
+  const out = await page({shown: "runa", displayed: "runb", state: status({run_id: "runa", rev: 5})});
   assert.equal(out.receipt, "before");
-  assert.equal(out.assigned, null, "an older run must not navigate away from the live view");
+  assert.equal(out.assigned, null, "an unchanged cache must not navigate away from the live view");
 });
 
-test("a status for a run newer than the one shown moves the page", async () => {
-  const out = await page({shown: "runa", displayed: "runa", state: status({run_id: "runb", cutoff_at: Date.parse("2026-12-09T14:17:00+09:00")})});
-  assert.ok(out.assigned);
+test("the cache moving to another run reloads, whatever the order of the two runs", async () => {
+  const newer = await page({shown: "runa", displayed: "runa", state: status({run_id: "runb", rev: 6})});
+  assert.ok(newer.assigned, "a newer run, or one that shares the cutoff, reloads");
+  const rolledBack = await page({shown: "runb", displayed: "runb", state: status({run_id: "runa", rev: 6})});
+  assert.ok(rolledBack.assigned, "a rollback to an older run reloads: the shown run was withdrawn");
+});
+
+test("the cache catching up to the live-swapped run changes nothing, a later move reloads", async () => {
+  const caught = await page({shown: "runa", displayed: "runb", state: status({run_id: "runb", rev: 6})});
+  assert.equal(caught.assigned, null);
+  const moved = await page({shown: "runa", displayed: "runb", state: status({run_id: "runc", rev: 6})});
+  assert.ok(moved.assigned, "the cache chose a third run after the page was rendered");
 });
 
 test("the receipt follows a refresh of the displayed run", async () => {
@@ -60,29 +70,17 @@ test("a refresh failure adds its reason and recovery clears it", async () => {
   assert.equal(recovered.reason, undefined);
 });
 
-test("a run stored later with the same cutoff moves the page, an earlier one does not", async () => {
-  const later = await page({shown: "runa", displayed: "runa", state: status({run_id: "runb", stored_at: Date.parse("2026-12-09T14:00:09+09:00")})});
-  assert.ok(later.assigned, "same cutoff, later stored time is newer");
-  const earlier = await page({shown: "runa", displayed: "runa", state: status({run_id: "runb", stored_at: Date.parse("2026-12-09T13:59:59+09:00")})});
-  assert.equal(earlier.assigned, null);
-  const tie = await page({shown: "runa", displayed: "runa", state: status({run_id: "runb"})});
-  assert.ok(tie.assigned, "same cutoff and stored time falls back to the id order, as the server does");
-});
-
-test("a successful empty answer replaces a displayed run, a loading or failed one does not", async () => {
-  const cleared = await page({shown: "runa", displayed: "runa", state: status({run_id: "", cutoff_at: 0, stored_at: 0})});
+test("a cleared market reloads a page that shows a run", async () => {
+  const cleared = await page({shown: "runa", displayed: "runa", state: status({run_id: "", rev: 6})});
   assert.ok(cleared.assigned, "AT has no run any more: reload to the empty market");
-  const loadingState = await page({shown: "runa", displayed: "runa", state: status({run_id: "", cutoff_at: 0, stored_at: 0, loading: true})});
-  assert.equal(loadingState.assigned, null);
-  const failedState = await page({shown: "runa", displayed: "runa", state: status({run_id: "", cutoff_at: 0, stored_at: 0, failed: true})});
-  assert.equal(failedState.assigned, null);
+  const same = await page({shown: "runa", displayed: "runa", state: status({run_id: "", rev: 5, loading: true})});
+  assert.equal(same.assigned, null, "a cache that has not answered yet changes nothing");
 });
 
 test("the generic error banner goes when the cache recovers or the shown run is another one", async () => {
   const recovered = await page({shown: "runa", displayed: "runa", banner: true, state: status({failed: false})});
   assert.equal(recovered.banner, null);
-  const other = await page({shown: "runa", displayed: "runb", displayedCutoff: "2026-12-09T14:17:00+09:00", banner: true,
-    state: status({failed: true, cutoff_at: Date.parse("2026-12-09T13:28:00+09:00")})});
+  const other = await page({shown: "runa", displayed: "runb", banner: true, state: status({failed: true})});
   assert.equal(other.banner, null, "a banner about run A must not stay over run B");
   const shown = await page({shown: "runa", displayed: "runa", state: status({failed: true, fetched_at: 1})});
   assert.ok(shown.banner, "a failing cache for the displayed run shows the banner");

@@ -161,9 +161,6 @@
       displayedCutoff = cutoff;
       notice.dataset.displayedRun = event.run_id;
       notice.dataset.displayedCutoff = event.cutoff_at;
-      // The event carries no stored time: the status poll must not compare
-      // against the previous run's.
-      notice.dataset.displayedStored = "";
       if (liveText) {
         liveText.textContent = `${triggerLabel(event.trigger_kind)} ${formatCutoffKST(event.cutoff_at)}`;
       }

@@ -372,6 +372,9 @@ type boardPage struct {
 	LatestListReady          bool
 	// Freshness is the run's three times and, for a stale value, its reason.
 	Freshness freshnessView
+	// Rev is the cache revision the default page was rendered at; the tab
+	// reloads when the cache moves to another run after it.
+	Rev uint64
 }
 
 // moversPage is the standalone 오늘 움직임 screen. It carries only the
@@ -443,7 +446,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			s.latest.refreshIfDue(selected.Market)
 			s.latest.verifyLatest(r.Context(), selected.Market)
 			cached := s.latest.snapshot(selected.Market)
-			page.Runs, page.FetchedAt = cached.runs, cached.fetched
+			page.Runs, page.FetchedAt, page.Rev = cached.runs, cached.fetched, cached.rev
 			page.LatestListReady = !cached.fetched.IsZero()
 			page.RefreshError = cached.lastErr != nil
 			page.Freshness.Reason = latestStaleReason(cached)
@@ -518,14 +521,14 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 		Loading   bool   `json:"loading"`
 		Failed    bool   `json:"failed"`
 		RunID     string `json:"run_id"`
-		// CutoffAt is the cached run's cutoff (Unix ms; 0 for none): a tab
-		// that already shows a newer run ignores a status for an older one.
-		CutoffAt int64 `json:"cutoff_at"`
-		// StoredAt orders runs that share a cutoff (Unix ms; 0 for none).
-		StoredAt int64 `json:"stored_at"`
+		// Rev advances when the cached run changes to another run (or none).
+		// A tab rendered at an older Rev whose run differs reloads: that is
+		// how a rollback or a cleared market reaches an open page, while a
+		// cache that is merely behind a live-swapped run (same Rev) is ignored.
+		Rev uint64 `json:"rev"`
 		// StaleReason is why the cached run may be old; empty when current.
 		StaleReason string `json:"stale_reason"`
-	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, CutoffAt: unixMilli(state.run.CutoffAt), StoredAt: unixMilli(state.run.StoredAt), StaleReason: latestStaleReason(state)})
+	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, Rev: state.rev, StaleReason: latestStaleReason(state)})
 }
 
 // annotateDeltas marks each visible row with its rank movement against the
@@ -991,12 +994,4 @@ func (s server) render(w http.ResponseWriter, r *http.Request, name string, data
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(body.Bytes())
-}
-
-// unixMilli is t in Unix ms, 0 for the zero time.
-func unixMilli(t time.Time) int64 {
-	if t.IsZero() {
-		return 0
-	}
-	return t.UnixMilli()
 }

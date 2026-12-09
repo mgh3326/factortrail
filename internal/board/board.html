@@ -8,12 +8,12 @@
   {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
   <a href="/collection-status">수집 상태</a>
 </nav>
-{{if not .RunID}}<div id="latest-refresh" data-market="{{.Market}}" data-run-id="{{with .Run}}{{.ID}}{{end}}" data-fetched-at="{{.FetchedAt.UnixMilli}}">
+{{if not .RunID}}<div id="latest-refresh" data-market="{{.Market}}" data-run-id="{{with .Run}}{{.ID}}{{end}}" data-fetched-at="{{.FetchedAt.UnixMilli}}" data-rev="{{.Rev}}">
   {{if .RefreshError}}<p class="muted" role="status" data-refresh-error>새 회차를 불러오지 못했습니다. 마지막 저장 회차를 표시합니다.</p>{{end}}
   {{if .Loading}}<p class="muted" role="status" data-refresh-loading>불러오는 중</p>{{end}}
 </div><script defer src="/assets/latest-refresh.js"></script>{{end}}
 {{if not .RunID}}
-<div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}" data-displayed-cutoff="{{with .Run}}{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}{{end}}" data-displayed-stored="{{with .Run}}{{.StoredAt.UnixMilli}}{{end}}">
+<div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}" data-displayed-cutoff="{{with .Run}}{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}{{end}}">
   <p id="new-run" role="status" hidden><strong>새 회차</strong> · <a href="">최신 회차 보기</a></p>
   <p id="live-update" role="status" hidden>갱신: <span id="live-text"></span></p>
   <p id="run-disconnected" role="status" class="muted" hidden>실시간 연결이 끊겼습니다.</p>

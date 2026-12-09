@@ -5,6 +5,7 @@
   const market = root.dataset.market || "";
   let shownAt = Number(root.dataset.fetchedAt || 0);
   let shownRun = root.dataset.runId || "";
+  let shownRev = Number(root.dataset.rev || 0);
   const loading = root.querySelector("[data-refresh-loading]");
   const refreshLatest = () => {
     const params = new URLSearchParams();
@@ -26,19 +27,6 @@
     }).formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
     return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} KST`;
   };
-  // newerThan orders runs as the server does: cutoff, then stored time, then
-  // id. A field the page does not know (a run swapped in by a live event
-  // carries no stored time) cannot rule the status out, so it counts as newer
-  // and the page reloads to the authoritative default.
-  const newerThan = (state, notice) => {
-    const cutoff = Date.parse((notice && notice.dataset.displayedCutoff) || "");
-    if (Number.isNaN(cutoff) || state.cutoff_at > cutoff) return true;
-    if (state.cutoff_at < cutoff) return false;
-    const stored = Number((notice && notice.dataset.displayedStored) || "");
-    if (!stored || state.stored_at > stored) return true;
-    if (state.stored_at < stored) return false;
-    return (state.run_id || "").toLowerCase() > ((notice && notice.dataset.displayedRun) || "").toLowerCase();
-  };
   const poll = async () => {
     try {
       const response = await fetch("/latest-status?" + new URLSearchParams({market}), {redirect: "error"});
@@ -52,14 +40,17 @@
       const current = (state.run_id || "").toLowerCase();
       const same = current === displayed;
       const fresh = state.fetched_at > shownAt;
+      const moved = state.rev > shownRev;
+      shownRev = Math.max(shownRev, state.rev);
       if (fresh) {
         shownAt = state.fetched_at;
         root.dataset.fetchedAt = String(shownAt);
-        // Only a run newer than the one on screen moves the page. A status
-        // for the run this script first saw, finishing after a live event
-        // showed a newer one, is old news and leaves the header alone. A
-        // successful empty answer (AT has no run) replaces a shown run too.
-        if (current ? newerThan(state, runNotice) && !same : displayed && !state.loading && !state.failed) {
+        // The cache moved to another run (or to none) since this page was
+        // rendered or last polled: reload to the authoritative default. That
+        // covers a newer run, a rollback to an older one and a cleared
+        // market. A status at the revision already seen is a cache that is
+        // merely behind a run a live event displayed, and is ignored.
+        if (moved && !same) {
           refreshLatest();
           return;
         }

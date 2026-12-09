@@ -46,6 +46,12 @@ func (o ordered) LatestRun(context.Context, string) ([]at.ScoringRunSummary, err
 	return []at.ScoringRunSummary{o.newest}, o.err
 }
 
+// noBackground keeps the background refresh quiet for a market, so a test
+// drives the open's own check alone.
+func noBackground(market string) Option {
+	return func(s *server) { s.latest.market(market).attempt = time.Now().Add(time.Hour) }
+}
+
 // agedLatestAt primes the cache with run read at the given time.
 func agedLatestAt(run at.ScoringRun, when time.Time) Option {
 	return func(s *server) {
@@ -241,12 +247,22 @@ type racingSource struct {
 	runBCall   atomic.Int32
 	runBDelay  time.Duration
 	latestWait time.Duration
+	gateRuns   chan struct{}
+	runsCall   atomic.Int32
 	gateLatest chan struct{}
 	latestErr  error
 	runsErr    error
 }
 
-func (s *racingSource) Runs(context.Context, string) ([]at.ScoringRunSummary, error) {
+func (s *racingSource) Runs(ctx context.Context, _ string) ([]at.ScoringRunSummary, error) {
+	s.runsCall.Add(1)
+	if s.gateRuns != nil {
+		select {
+		case <-s.gateRuns:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if s.runsErr != nil {
 		return nil, s.runsErr
 	}
@@ -340,7 +356,7 @@ func TestConcurrentDefaultOpensShareOneCheckAndFailureCoolsDown(t *testing.T) {
 	schedule, change := dayRuns()
 	src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), gateLatest: make(chan struct{})}
 	close(src.releaseA)
-	h, err := New(src)
+	h, err := New(src, noBackground("kr"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,18 +394,15 @@ func TestConcurrentDefaultOpensShareOneCheckAndFailureCoolsDown(t *testing.T) {
 func TestLateSuccessOfOlderRunCannotHideFailureToLoadNewerRun(t *testing.T) {
 	schedule, change := dayRuns()
 	c := newLatestRunCache(&fixture{})
-	background := c.begin("kr") // lists A
-	verify := c.begin("kr")     // lists B and starts its detail read
-	// A's detail finishes while B's is pending, then B's detail fails.
-	c.publish("kr", background, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	background := c.observed("kr", &schedule.ScoringRunSummary) // lists A
+	verify := c.observed("kr", &change.ScoringRunSummary)       // lists B and starts its detail read
+	// B's detail fails; then A's detail, read under the older lookup, arrives.
 	c.failed("kr", verify, change.ScoringRunSummary, &at.CallError{Code: at.ErrorCodeTimeout})
-	if c.snapshot("kr").lastErr == nil {
-		t.Fatal("the failure to load run B was suppressed by the earlier read of run A")
+	if c.publish("kr", background, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule) {
+		t.Fatal("the older lookup's run was published over the newer head")
 	}
-	// A's detail finishing after the failure does not clear it either.
-	c.publish("kr", background, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
 	if c.snapshot("kr").lastErr == nil {
-		t.Fatal("a late read of run A cleared the failure to load run B")
+		t.Fatal("the failure to load run B was hidden by a late read of run A")
 	}
 	// Run B itself clears it.
 	c.publish("kr", verify, []at.ScoringRunSummary{change.ScoringRunSummary, schedule.ScoringRunSummary}, change)
@@ -401,7 +414,7 @@ func TestLateSuccessOfOlderRunCannotHideFailureToLoadNewerRun(t *testing.T) {
 func TestStoreRejectsOlderRunTogetherWithItsList(t *testing.T) {
 	schedule, change := dayRuns()
 	c := newLatestRunCache(&fixture{})
-	t1, t2 := c.begin("kr"), c.begin("kr")
+	t1, t2 := c.observed("kr", &schedule.ScoringRunSummary), c.observed("kr", &change.ScoringRunSummary)
 	c.publish("kr", t2, []at.ScoringRunSummary{change.ScoringRunSummary, schedule.ScoringRunSummary}, change)
 	if c.publish("kr", t1, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule) {
 		t.Fatal("older run published over a newer one")
@@ -414,12 +427,14 @@ func TestStoreRejectsOlderRunTogetherWithItsList(t *testing.T) {
 func TestEmptyLatestAnswerClearsAStaleRunOnlyWhenItIsNewer(t *testing.T) {
 	schedule, _ := dayRuns()
 	c := newLatestRunCache(&fixture{})
-	older, newer := c.begin("kr"), c.begin("kr")
+	older := c.observed("kr", &schedule.ScoringRunSummary)
 	c.publish("kr", older, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	newer := c.observed("kr", nil)
 	if !c.publish("kr", newer, nil, at.ScoringRun{}) {
 		t.Fatal("a newer empty answer was refused")
 	}
-	if got := c.snapshot("kr"); got.run.ID != "" || len(got.runs) != 0 || got.fetched.IsZero() {
+	got := c.snapshot("kr")
+	if got.run.ID != "" || len(got.runs) != 0 || got.fetched.IsZero() || got.rev != 2 {
 		t.Fatalf("removed run still cached: %+v", got)
 	}
 	if c.publish("kr", older, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule) {
@@ -427,7 +442,8 @@ func TestEmptyLatestAnswerClearsAStaleRunOnlyWhenItIsNewer(t *testing.T) {
 	}
 	// An empty answer from a lookup older than the snapshot is refused.
 	c2 := newLatestRunCache(&fixture{})
-	o, n := c2.begin("kr"), c2.begin("kr")
+	o := c2.observed("kr", nil)
+	n := c2.observed("kr", &schedule.ScoringRunSummary)
 	c2.publish("kr", n, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
 	if c2.publish("kr", o, nil, at.ScoringRun{}) || c2.snapshot("kr").run.ID == "" {
 		t.Fatal("an older empty answer replaced a newer snapshot")
@@ -443,7 +459,7 @@ func TestVerifyDetailReadHasItsOwnBudget(t *testing.T) {
 	// than the whole list budget: one shared deadline would cut it short.
 	src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), latestWait: 60 * time.Millisecond, runBDelay: 300 * time.Millisecond}
 	close(src.releaseA)
-	h, err := New(src)
+	h, err := New(src, noBackground("kr"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +470,7 @@ func TestWaiterSurvivesTheLeaderDisconnecting(t *testing.T) {
 	schedule, change := dayRuns()
 	src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), gateLatest: make(chan struct{})}
 	close(src.releaseA)
-	h, err := New(src, agedLatest(schedule, 5*time.Second))
+	h, err := New(src, agedLatest(schedule, 5*time.Second), noBackground("kr"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +561,7 @@ func TestSameIDCheckDoesNotAdvanceTheDetailReceipt(t *testing.T) {
 	c.store("kr", []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
 	c.market("kr").fetched = old
 	// The detail refresh of A failed earlier.
-	failed := c.begin("kr")
+	failed := c.observed("kr", &schedule.ScoringRunSummary)
 	c.failed("kr", failed, schedule.ScoringRunSummary, &at.CallError{Code: at.ErrorCodeTimeout})
 	c.verifyLatest(context.Background(), "kr")
 	got := c.snapshot("kr")
@@ -554,5 +570,98 @@ func TestSameIDCheckDoesNotAdvanceTheDetailReceipt(t *testing.T) {
 	}
 	if got.lastErr == nil {
 		t.Fatal("a list check hid the failed detail refresh")
+	}
+}
+
+func TestConfirmedHeadRejectsAPreRollbackPublish(t *testing.T) {
+	schedule, change := dayRuns()
+	c := newLatestRunCache(&fixture{})
+	c.store("kr", []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	// The background lookup lists B and is still reading its detail; B is
+	// withdrawn; the foreground check lists A again and confirms it.
+	background := c.observed("kr", &change.ScoringRunSummary)
+	foreground := c.observed("kr", &schedule.ScoringRunSummary)
+	c.confirm("kr", foreground)
+	if c.publish("kr", background, []at.ScoringRunSummary{change.ScoringRunSummary, schedule.ScoringRunSummary}, change) {
+		t.Fatal("a detail read before the rollback replaced the confirmed head")
+	}
+	if got := c.snapshot("kr"); got.run.ID != scheduleRunID {
+		t.Fatalf("shown run = %s, want the confirmed head", got.run.ID)
+	}
+	// A same-run detail refresh from the older lookup is still accepted.
+	if !c.publish("kr", background, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule) {
+		t.Fatal("a detail refresh of the confirmed head was refused")
+	}
+}
+
+// rollbackSource answers AT's newest run as A (B was withdrawn) and fails to
+// read A's detail.
+type rollbackSource struct {
+	*fixture
+	a at.ScoringRun
+}
+
+func (s rollbackSource) LatestRun(context.Context, string) ([]at.ScoringRunSummary, error) {
+	return []at.ScoringRunSummary{s.a.ScoringRunSummary}, nil
+}
+func (s rollbackSource) Runs(ctx context.Context, m string) ([]at.ScoringRunSummary, error) {
+	return s.LatestRun(ctx, m)
+}
+func (s rollbackSource) Run(context.Context, string, string) (at.ScoringRun, error) {
+	return at.ScoringRun{}, &at.CallError{Code: at.ErrorCodeTimeout}
+}
+
+func TestFailureToLoadTheRolledBackHeadIsShown(t *testing.T) {
+	schedule, change := dayRuns()
+	h, err := New(rollbackSource{fixture: &fixture{}, a: schedule}, agedLatest(change, 5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/?market=kr", false, 200)
+	// The withdrawn run stays on screen, but not as current: the reason says so.
+	requireText(t, body, `id="freshness-reason"`, "새 회차 조회 실패 · AT 응답 시간 초과", "회차 "+shortID(changeRunID))
+	if status := request(t, h, "GET", "/latest-status?market=kr", false, 200); !strings.Contains(status, `"failed":true`) {
+		t.Fatalf("status hides the failure: %s", status)
+	}
+}
+
+func TestDelayedListAnswerCannotRollBackAFreshOpen(t *testing.T) {
+	schedule, change := dayRuns()
+	gate := make(chan struct{})
+	src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), gateRuns: gate}
+	close(src.releaseA)
+	var cache *latestRunCache
+	h, err := New(src, func(s *server) { cache = s.latest })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The background list (limit 100) read A before B was stored, and its
+	// answer is still on the way when an open checks for the newest run.
+	cache.refreshIfDue("kr")
+	for src.runsCall.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	done := make(chan string, 1)
+	go func() { done <- request(t, h, "GET", "/?market=kr", false, 200) }()
+	time.Sleep(30 * time.Millisecond)
+	close(gate) // the late list answer (A) arrives first; then the check lists B
+	requireText(t, <-done, "회차 "+shortID(changeRunID))
+	time.Sleep(20 * time.Millisecond)
+	if got := cache.snapshot("kr"); got.run.ID != changeRunID {
+		t.Fatalf("a delayed list answer rolled the cache back to %s", got.run.ID)
+	}
+}
+
+func TestStatusRevisionAdvancesOnlyWhenTheRunChanges(t *testing.T) {
+	schedule, change := dayRuns()
+	c := newLatestRunCache(&fixture{})
+	c.store("kr", []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	c.store("kr", []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule) // same-run refresh
+	if got := c.snapshot("kr").rev; got != 1 {
+		t.Fatalf("rev after a same-run refresh = %d, want 1", got)
+	}
+	c.store("kr", []at.ScoringRunSummary{change.ScoringRunSummary}, change)
+	if got := c.snapshot("kr").rev; got != 2 {
+		t.Fatalf("rev after another run = %d, want 2", got)
 	}
 }

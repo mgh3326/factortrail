@@ -32,35 +32,45 @@ var (
 
 const verifyCooldown = 5 * time.Second
 
+// cachedRun is one market's committed state.
+//
+// AT's run list is the authority on which run is newest. Lookups of it (the
+// background limit=100 list and the open's limit=1 check) are serialized per
+// market, so their answers have one order: each answer is numbered (a ticket)
+// and recorded as the observed head before any detail is read. A result is
+// accepted when it belongs to the newest observed head, whatever that head's
+// cutoff: a later lookup may legitimately name an older run (a rollback) or no
+// run at all.
 type cachedRun struct {
 	runs    []autotrader.ScoringRunSummary
 	run     autotrader.ScoringRun
-	fetched time.Time
+	fetched time.Time // when run's detail was last read: the payload receipt
 	attempt time.Time
 	refresh bool
 	lastErr error
-	// errAt is when lastErr was recorded. lastErr stays set until a read
-	// that observed AT after the failure, or a run at least as new as the one
-	// that failed to load, succeeds: a retry that is still running, or a read
-	// that started earlier, does not hide the failure.
-	errAt time.Time
-	// seq numbers lookups in the order AT answered them. snapTicket is the lookup
-	// the cached content came from, okTicket the newest lookup that succeeded,
-	// errTicket and errRun the lookup that failed and the run it was loading
-	// (zero when the list itself failed).
-	seq, snapTicket, okTicket, errTicket uint64
-	// verifyFailAt is when the newest-run check itself last failed; it, not
-	// lastErr, arms verifyCooldown, so a background failure never skips the
-	// first foreground check.
+	errAt   time.Time
+	// seq numbers lookup answers. headTicket and headID are the newest
+	// observation (headID is empty when AT answered "no run"). payloadTicket is
+	// the lookup the cached detail was read under. errTicket and errRun are the
+	// lookup that failed and the run it was loading (zero when the list failed).
+	seq, headTicket, payloadTicket, errTicket uint64
+	headID                                    string
+	errRun                                    autotrader.ScoringRunSummary
+	// rev advances when the committed run changes (another run, or none). A
+	// tab compares it with the one its page was rendered at.
+	rev uint64
+	// verifyFailAt is when the newest-run check itself last failed; only it
+	// arms verifyCooldown, so a background failure never skips a first check.
 	verifyFailAt time.Time
-	errRun       autotrader.ScoringRunSummary
 	// verifying is non-nil while one newest-run check runs; concurrent opens
 	// wait for it instead of starting their own reads.
 	verifying chan struct{}
+	// lookup serializes the run-list lookups of the market.
+	lookup chan struct{}
 }
 
 // latestRunCache keeps one last-successful board snapshot per market. The
-// request path reads it under a short lock; AT I/O only runs in refresh.
+// request path reads it under a short lock; AT I/O only runs outside it.
 type latestRunCache struct {
 	mu      sync.Mutex
 	markets map[string]*cachedRun
@@ -75,7 +85,7 @@ func newLatestRunCache(source Source) *latestRunCache {
 func (c *latestRunCache) market(market string) *cachedRun {
 	entry := c.markets[market]
 	if entry == nil {
-		entry = &cachedRun{}
+		entry = &cachedRun{lookup: make(chan struct{}, 1)}
 		c.markets[market] = entry
 	}
 	return entry
@@ -86,6 +96,43 @@ func (c *latestRunCache) snapshot(market string) cachedRun {
 	defer c.mu.Unlock()
 	entry := c.market(market)
 	return *entry
+}
+
+// lockLookup serializes list lookups of a market; the wait ends with ctx.
+func (c *latestRunCache) lockLookup(ctx context.Context, market string) (unlock func(), ok bool) {
+	c.mu.Lock()
+	gate := c.market(market).lookup
+	c.mu.Unlock()
+	select {
+	case gate <- struct{}{}:
+		return func() { <-gate }, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
+// observed numbers AT's answer to a list lookup and records its head (nil: no
+// run). Call it with the lookup lock held, right after the answer.
+func (c *latestRunCache) observed(market string, head *autotrader.ScoringRunSummary) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.market(market)
+	entry.seq++
+	entry.headTicket = entry.seq
+	entry.headID = ""
+	if head != nil {
+		entry.headID = head.ID
+	}
+	return entry.seq
+}
+
+// ticket numbers a failed lookup. Call it with the lookup lock held.
+func (c *latestRunCache) ticket(market string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.market(market)
+	entry.seq++
+	return entry.seq
 }
 
 func (c *latestRunCache) refreshIfDue(market string) {
@@ -109,63 +156,78 @@ func (c *latestRunCache) refreshIfDue(market string) {
 		ctx, cancel := context.WithTimeout(ctx, latestRefreshTimeout)
 		defer cancel()
 		defer finish()
-		var loading autotrader.ScoringRunSummary
+		defer func() {
+			c.mu.Lock()
+			c.market(market).refresh = false
+			c.mu.Unlock()
+		}()
+		unlock, ok := c.lockLookup(ctx, market)
+		if !ok {
+			return
+		}
 		runs, err := c.source.Runs(ctx, market)
 		runs = newestFirst(runs)
-		ticket := c.begin(market) // the order AT answered the list in
-		if err == nil && len(runs) > 0 {
-			loading = runs[0]
-			var run autotrader.ScoringRun
-			run, err = c.source.Run(ctx, market, runs[0].ID)
-			if err == nil && run.ID == "" {
+		var ticket uint64
+		switch {
+		case err != nil:
+			ticket = c.ticket(market)
+		case len(runs) == 0:
+			ticket = c.observed(market, nil)
+		default:
+			ticket = c.observed(market, &runs[0])
+		}
+		unlock()
+		switch {
+		case err != nil:
+			c.failed(market, ticket, autotrader.ScoringRunSummary{}, err)
+		case len(runs) == 0:
+			c.publish(market, ticket, nil, autotrader.ScoringRun{})
+		default:
+			run, err := c.source.Run(ctx, market, runs[0].ID)
+			if err != nil {
+				c.failed(market, ticket, runs[0], err)
+				return
+			}
+			if run.ID == "" {
 				run.ScoringRunSummary = runs[0]
 			}
-			if err == nil {
-				c.publish(market, ticket, runs, run)
-			}
-		} else if err == nil {
-			c.publish(market, ticket, nil, autotrader.ScoringRun{})
+			c.publish(market, ticket, runs, run)
 		}
-		if err != nil {
-			c.failed(market, ticket, loading, err)
-		}
-		c.mu.Lock()
-		c.market(market).refresh = false
-		c.mu.Unlock()
 	}()
 }
 
-// begin numbers a lookup of the newest run. Call it when the lookup's run list
-// came back (or failed): results and failures are ordered by when AT answered,
-// not by when the request started.
-func (c *latestRunCache) begin(market string) uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry := c.market(market)
-	entry.seq++
-	return entry.seq
-}
-
-// store publishes a run read now. Tests and callers that did not number their
-// lookup use it.
+// store publishes a run known now: it observes the run as AT's head, then
+// publishes it. Tests and callers that did no lookup use it.
 func (c *latestRunCache) store(market string, runs []autotrader.ScoringRunSummary, run autotrader.ScoringRun) bool {
-	return c.publish(market, c.begin(market), runs, run)
+	var ticket uint64
+	if len(runs) == 0 {
+		ticket = c.observed(market, nil)
+	} else {
+		ticket = c.observed(market, &runs[0])
+	}
+	return c.publish(market, ticket, runs, run)
 }
 
-// publish stores the outcome of lookup ticket: its run list (newest first) and
-// the newest run read. AT's answer is authoritative, so a later lookup replaces
-// the cache whatever it holds: a run AT no longer lists (a rollback) and an
-// empty list ("AT has no run") both replace the cached run. A result of an
-// earlier lookup than the one the cache came from is rejected whole (list and
-// run together), so a slow read of run A cannot overwrite run B. A failure is
-// cleared by a later lookup, or by a run at least as new as the one that
-// failed to load.
+// publish commits the detail read for lookup ticket: the run list (newest
+// first) and the newest run. It is refused when a newer lookup has named
+// another head (or none) since: a slow read of run A cannot overwrite run B,
+// and a detail read before a rollback cannot bring the withdrawn run back. A
+// result for the observed head is accepted from any lookup, so a same-run
+// detail refresh is never lost. A failure clears when a later lookup, or the
+// detail of the run that failed to load, is committed.
 func (c *latestRunCache) publish(market string, ticket uint64, runs []autotrader.ScoringRunSummary, run autotrader.ScoringRun) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.market(market)
-	if ticket < entry.snapTicket {
-		return false // AT answered a newer lookup than this one before
+	if len(runs) == 0 {
+		if ticket < entry.headTicket {
+			return false
+		}
+	} else if ticket < entry.headTicket && !strings.EqualFold(run.ID, entry.headID) {
+		return false
+	}
+	if !strings.EqualFold(entry.run.ID, run.ID) {
+		entry.rev++
 	}
 	if len(runs) == 0 {
 		entry.runs, entry.run = nil, autotrader.ScoringRun{}
@@ -173,44 +235,48 @@ func (c *latestRunCache) publish(market string, ticket uint64, runs []autotrader
 		entry.runs = append([]autotrader.ScoringRunSummary(nil), runs...)
 		entry.run = run
 	}
-	c.succeeded(entry, ticket, run.ScoringRunSummary, true)
+	entry.fetched = time.Now()
+	entry.payloadTicket = max(entry.payloadTicket, ticket)
+	entry.verifyFailAt = time.Time{}
+	if entry.lastErr != nil && (ticket > entry.errTicket ||
+		(!entry.errRun.CutoffAt.IsZero() && strings.EqualFold(run.ID, entry.errRun.ID))) {
+		c.clearFailure(entry)
+	}
 	return true
 }
 
-// succeeded records a good lookup of run by ticket. payload says the run's
-// detail was read too (its receipt advances); a same-id check only confirms the
-// id, so the shown receipt stays the detail's and a failed detail refresh
-// stays visible. The caller holds mu.
-func (c *latestRunCache) succeeded(entry *cachedRun, ticket uint64, run autotrader.ScoringRunSummary, payload bool) {
-	if payload {
-		entry.fetched = time.Now()
-		entry.snapTicket = max(entry.snapTicket, ticket)
-	}
-	entry.okTicket = max(entry.okTicket, ticket)
+// confirm records that lookup ticket verified head without reading its
+// detail: the shown receipt stays the detail's, and a failed detail refresh
+// stays visible. It clears only a failure of the list lookup itself.
+func (c *latestRunCache) confirm(market string, ticket uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.market(market)
 	entry.verifyFailAt = time.Time{}
-	if entry.lastErr == nil {
-		return
-	}
-	later := ticket > entry.errTicket
-	detailFailure := !entry.errRun.CutoffAt.IsZero()
-	if (payload && (later || (detailFailure && !olderRun(run, entry.errRun)))) || (!payload && later && !detailFailure) {
-		entry.lastErr, entry.errAt, entry.errRun = nil, time.Time{}, autotrader.ScoringRunSummary{}
+	if entry.lastErr != nil && entry.errRun.CutoffAt.IsZero() && ticket > entry.errTicket {
+		c.clearFailure(entry)
 	}
 }
 
+func (c *latestRunCache) clearFailure(entry *cachedRun) {
+	entry.lastErr, entry.errAt, entry.errRun = nil, time.Time{}, autotrader.ScoringRunSummary{}
+}
+
 // failed records that lookup ticket could not read AT, or could not read run
-// loading (zero when the list failed). A failure is old news when a lookup
-// that started after it has succeeded, or when the cache already holds a run
-// newer than the one that failed to load.
+// loading (zero when the list failed). A detail failure is old news when a
+// newer lookup has named another head, or when a newer read of that run's
+// detail is already committed.
 func (c *latestRunCache) failed(market string, ticket uint64, loading autotrader.ScoringRunSummary, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.market(market)
-	if entry.okTicket > ticket {
-		return
-	}
-	if !loading.CutoffAt.IsZero() && entry.run.ID != "" && olderRun(loading, entry.run.ScoringRunSummary) {
-		return
+	if !loading.CutoffAt.IsZero() {
+		if ticket < entry.headTicket && !strings.EqualFold(loading.ID, entry.headID) {
+			return
+		}
+		if ticket < entry.payloadTicket && strings.EqualFold(loading.ID, entry.run.ID) {
+			return
+		}
 	}
 	entry.lastErr, entry.errAt, entry.errTicket, entry.errRun = err, time.Now(), ticket, loading
 }
@@ -226,9 +292,9 @@ func olderRun(a, b autotrader.ScoringRunSummary) bool {
 // verifyLatest makes the cached run the newest stored run before a default
 // open renders. It asks AT for its newest run id (one stored read), reuses the
 // cached run when the id matches and reads the run otherwise. One check runs
-// per market at a time and concurrent opens share it; after a failure opens
-// keep the cached run and its reason for verifyCooldown instead of retrying.
-// The outcome is in the snapshot: a new run, or lastErr.
+// per market at a time and concurrent opens share it; after a failed check
+// opens keep the cached run and its reason for verifyCooldown instead of
+// retrying. The outcome is in the snapshot: a new run, or lastErr.
 func (c *latestRunCache) verifyLatest(ctx context.Context, market string) {
 	c.mu.Lock()
 	entry := c.market(market)
@@ -262,9 +328,24 @@ func (c *latestRunCache) verifyLatest(ctx context.Context, market string) {
 
 func (c *latestRunCache) verify(ctx context.Context, market string) {
 	listCtx, cancelList := context.WithTimeout(ctx, verifyListBudget)
+	defer cancelList()
+	unlock, ok := c.lockLookup(listCtx, market)
+	if !ok {
+		c.verifyFailed(market, c.ticket(market), autotrader.ScoringRunSummary{}, listCtx.Err())
+		return
+	}
 	runs, err := c.source.LatestRun(listCtx, market)
-	cancelList()
-	ticket := c.begin(market) // the order AT answered the lookup in
+	var ticket uint64
+	switch {
+	case err != nil:
+		ticket = c.ticket(market)
+	case len(runs) == 0:
+		ticket = c.observed(market, nil)
+	default:
+		runs = newestFirst(runs)
+		ticket = c.observed(market, &runs[0])
+	}
+	unlock()
 	if err != nil {
 		c.verifyFailed(market, ticket, autotrader.ScoringRunSummary{}, err)
 		return
@@ -273,13 +354,12 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 		c.publish(market, ticket, nil, autotrader.ScoringRun{})
 		return
 	}
-	runs = newestFirst(runs)
 	head := runs[0]
 	c.mu.Lock()
 	entry := c.market(market)
 	if !entry.fetched.IsZero() && strings.EqualFold(entry.run.ID, head.ID) {
-		c.succeeded(entry, ticket, head, false)
 		c.mu.Unlock()
+		c.confirm(market, ticket)
 		return
 	}
 	// Runs newer than AT's newest were withdrawn: keep only the older ones of
