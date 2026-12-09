@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,14 @@ type ordered struct {
 
 func (o ordered) LatestRun(context.Context, string) ([]at.ScoringRunSummary, error) {
 	return []at.ScoringRunSummary{o.newest}, o.err
+}
+
+// agedLatestAt primes the cache with run read at the given time.
+func agedLatestAt(run at.ScoringRun, when time.Time) Option {
+	return func(s *server) {
+		s.latest.store(run.Market, []at.ScoringRunSummary{run.ScoringRunSummary}, run)
+		s.latest.market(run.Market).fetched = when
+	}
 }
 
 // agedLatest primes the latest-run cache with run, as if it was read age ago.
@@ -120,12 +129,13 @@ func TestStaleDefaultRunSaysWhy(t *testing.T) {
 		run: schedule, runs: []at.ScoringRunSummary{schedule.ScoringRunSummary},
 		err: &at.CallError{Code: at.ErrorCodeTimeout},
 	}
-	h, err := New(source, agedLatest(schedule, time.Hour))
+	read := time.Now().Add(-time.Hour) // fixed once: no minute boundary between setup and assertion
+	h, err := New(source, agedLatestAt(schedule, read))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/?market=kr", false, 200)
-	requireText(t, body, `id="freshness-reason"`, "오래된 값일 수 있음", "새 회차 조회 실패 · AT 응답 시간 초과", "마지막 정상 수신 "+date(time.Now().Add(-time.Hour)),
+	requireText(t, body, `id="freshness-reason"`, "오래된 값일 수 있음", "새 회차 조회 실패 · AT 응답 시간 초과", "마지막 정상 수신 "+date(read),
 		"회차 생성 <span data-generated>2026-12-08 19:55 KST")
 	// An open tab learns the same reason from the status endpoint.
 	if status := request(t, h, "GET", "/latest-status?market=kr", false, 200); !strings.Contains(status, "AT 응답 시간 초과") {
@@ -229,6 +239,8 @@ type racingSource struct {
 	failA      bool
 	latestCall atomic.Int32
 	runBCall   atomic.Int32
+	runBDelay  time.Duration
+	latestWait time.Duration
 	gateLatest chan struct{}
 	latestErr  error
 }
@@ -240,10 +252,17 @@ func (s *racingSource) Runs(context.Context, string) ([]at.ScoringRunSummary, er
 	return []at.ScoringRunSummary{s.a.ScoringRunSummary}, nil
 }
 
-func (s *racingSource) LatestRun(context.Context, string) ([]at.ScoringRunSummary, error) {
+func (s *racingSource) LatestRun(ctx context.Context, _ string) ([]at.ScoringRunSummary, error) {
 	s.latestCall.Add(1)
+	if s.latestWait > 0 {
+		time.Sleep(s.latestWait)
+	}
 	if s.gateLatest != nil {
-		<-s.gateLatest
+		select {
+		case <-s.gateLatest:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	if s.latestErr != nil {
 		return nil, s.latestErr
@@ -251,7 +270,7 @@ func (s *racingSource) LatestRun(context.Context, string) ([]at.ScoringRunSummar
 	return []at.ScoringRunSummary{s.b.ScoringRunSummary}, nil
 }
 
-func (s *racingSource) Run(_ context.Context, _ string, id string) (at.ScoringRun, error) {
+func (s *racingSource) Run(ctx context.Context, _ string, id string) (at.ScoringRun, error) {
 	if id == s.a.ID {
 		select {
 		case s.startedA <- struct{}{}:
@@ -264,6 +283,13 @@ func (s *racingSource) Run(_ context.Context, _ string, id string) (at.ScoringRu
 		return s.a, nil
 	}
 	s.runBCall.Add(1)
+	if s.runBDelay > 0 {
+		select {
+		case <-time.After(s.runBDelay):
+		case <-ctx.Done():
+			return at.ScoringRun{}, ctx.Err()
+		}
+	}
 	return s.b, nil
 }
 
@@ -339,5 +365,124 @@ func TestConcurrentDefaultOpensShareOneCheckAndFailureCoolsDown(t *testing.T) {
 	}
 	if got := src2.latestCall.Load(); got != 1 {
 		t.Fatalf("failed check repeated %d times inside the cooldown, want 1", got)
+	}
+}
+
+func TestLateSuccessOfOlderRunCannotHideFailureToLoadNewerRun(t *testing.T) {
+	schedule, change := dayRuns()
+	c := newLatestRunCache(&fixture{})
+	background := c.begin("kr") // lists A
+	verify := c.begin("kr")     // lists B and starts its detail read
+	// A's detail finishes while B's is pending, then B's detail fails.
+	c.publish("kr", background, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	c.failed("kr", verify, change.ScoringRunSummary, &at.CallError{Code: at.ErrorCodeTimeout})
+	if c.snapshot("kr").lastErr == nil {
+		t.Fatal("the failure to load run B was suppressed by the earlier read of run A")
+	}
+	// A's detail finishing after the failure does not clear it either.
+	c.publish("kr", background, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	if c.snapshot("kr").lastErr == nil {
+		t.Fatal("a late read of run A cleared the failure to load run B")
+	}
+	// Run B itself clears it.
+	c.publish("kr", verify, []at.ScoringRunSummary{change.ScoringRunSummary, schedule.ScoringRunSummary}, change)
+	if got := c.snapshot("kr"); got.lastErr != nil || got.run.ID != changeRunID {
+		t.Fatalf("after run B: err=%v run=%s", got.lastErr, got.run.ID)
+	}
+}
+
+func TestStoreRejectsOlderRunTogetherWithItsList(t *testing.T) {
+	schedule, change := dayRuns()
+	c := newLatestRunCache(&fixture{})
+	t1, t2 := c.begin("kr"), c.begin("kr")
+	c.publish("kr", t2, []at.ScoringRunSummary{change.ScoringRunSummary, schedule.ScoringRunSummary}, change)
+	if c.publish("kr", t1, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule) {
+		t.Fatal("older run published over a newer one")
+	}
+	if got := c.snapshot("kr"); got.run.ID != changeRunID || got.runs[0].ID != changeRunID || len(got.runs) != 2 {
+		t.Fatalf("picker list and shown run diverged: run=%s runs=%v", got.run.ID, got.runs)
+	}
+}
+
+func TestEmptyLatestAnswerClearsAStaleRunOnlyWhenItIsNewer(t *testing.T) {
+	schedule, _ := dayRuns()
+	c := newLatestRunCache(&fixture{})
+	older, newer := c.begin("kr"), c.begin("kr")
+	c.publish("kr", older, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	if !c.publish("kr", newer, nil, at.ScoringRun{}) {
+		t.Fatal("a newer empty answer was refused")
+	}
+	if got := c.snapshot("kr"); got.run.ID != "" || len(got.runs) != 0 || got.fetched.IsZero() {
+		t.Fatalf("removed run still cached: %+v", got)
+	}
+	if c.publish("kr", older, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule) {
+		t.Fatal("an older lookup brought a removed run back")
+	}
+	// An empty answer from a lookup older than the snapshot is refused.
+	c2 := newLatestRunCache(&fixture{})
+	o, n := c2.begin("kr"), c2.begin("kr")
+	c2.publish("kr", n, []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+	if c2.publish("kr", o, nil, at.ScoringRun{}) || c2.snapshot("kr").run.ID == "" {
+		t.Fatal("an older empty answer replaced a newer snapshot")
+	}
+}
+
+func TestVerifyDetailReadHasItsOwnBudget(t *testing.T) {
+	prevList, prevDetail := verifyListBudget, verifyDetailBudget
+	verifyListBudget, verifyDetailBudget = 80*time.Millisecond, 2*time.Second
+	t.Cleanup(func() { verifyListBudget, verifyDetailBudget = prevList, prevDetail })
+	schedule, change := dayRuns()
+	// The list read takes most of its budget and the detail read takes longer
+	// than the whole list budget: one shared deadline would cut it short.
+	src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), latestWait: 60 * time.Millisecond, runBDelay: 300 * time.Millisecond}
+	close(src.releaseA)
+	h, err := New(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireText(t, request(t, h, "GET", "/?market=kr", false, 200), "회차 "+shortID(changeRunID))
+}
+
+func TestWaiterSurvivesTheLeaderDisconnecting(t *testing.T) {
+	schedule, change := dayRuns()
+	src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), gateLatest: make(chan struct{})}
+	close(src.releaseA)
+	h, err := New(src, agedLatest(schedule, 5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaderCtx, leave := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?market=kr", nil).WithContext(leaderCtx))
+	}()
+	for src.latestCall.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	waiter := make(chan string, 1)
+	go func() { waiter <- request(t, h, "GET", "/?market=kr", false, 200) }()
+	time.Sleep(30 * time.Millisecond)
+	leave() // the leader's client goes away mid-read
+	close(src.gateLatest)
+	wg.Wait()
+	requireText(t, <-waiter, "회차 "+shortID(changeRunID))
+}
+
+func TestMoverStaleReadIsNotBlamedOnCollection(t *testing.T) {
+	// Read at 14:17 with a 14:06 minute received 14:15; reads then failed.
+	now := kstAt(14, 22, 0)
+	bar := MoverBar{At: kstAt(14, 6, 0), ReceivedAt: kstAt(14, 15, 0)}
+	d := MoverData{Bars: map[string][]MoverBar{"267260": {bar}}, ReadAt: kstAt(14, 17, 0)}
+	v := buildMovers(d, now).Freshness
+	if !strings.Contains(v.Reason, "읽기 지연") || strings.Contains(v.Reason, "읽기는 정상") || strings.Contains(v.Reason, "수집 지연 · 최신") {
+		t.Fatalf("an old read was attributed to collection: %q", v.Reason)
+	}
+	// A read that was already behind when it was taken says so.
+	d.ReadAt = kstAt(14, 22, 0).Add(-3 * time.Minute)
+	d.Bars["267260"][0].At = kstAt(13, 40, 0)
+	if v := buildMovers(d, now).Freshness; !strings.Contains(v.Reason, "읽기 지연") || !strings.Contains(v.Reason, "읽은 시점에도") {
+		t.Fatalf("lag at read time missing: %q", v.Reason)
 	}
 }

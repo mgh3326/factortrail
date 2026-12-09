@@ -518,9 +518,12 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 		Loading   bool   `json:"loading"`
 		Failed    bool   `json:"failed"`
 		RunID     string `json:"run_id"`
+		// CutoffAt is the cached run's cutoff (Unix ms; 0 for none): a tab
+		// that already shows a newer run ignores a status for an older one.
+		CutoffAt int64 `json:"cutoff_at"`
 		// StaleReason is why the cached run may be old; empty when current.
 		StaleReason string `json:"stale_reason"`
-	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, StaleReason: latestStaleReason(state)})
+	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, CutoffAt: state.run.CutoffAt.UnixMilli() * boolInt(!state.run.CutoffAt.IsZero()), StaleReason: latestStaleReason(state)})
 }
 
 // annotateDeltas marks each visible row with its rank movement against the
@@ -986,4 +989,11 @@ func (s server) render(w http.ResponseWriter, r *http.Request, name string, data
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(body.Bytes())
+}
+
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }

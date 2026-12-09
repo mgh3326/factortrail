@@ -30,35 +30,45 @@
       const runNotice = document.getElementById("run-notice");
       const displayed = ((runNotice && runNotice.dataset.displayedRun) || shownRun).toLowerCase();
       const current = (state.run_id || "").toLowerCase();
+      // Only a run newer than the one on screen moves the page. A status for
+      // the run this script first saw, finishing after a live event showed a
+      // newer one, is old news and leaves the header alone.
+      const shownCutoff = Date.parse((runNotice && runNotice.dataset.displayedCutoff) || "");
+      const newer = current !== displayed && (Number.isNaN(shownCutoff) || state.cutoff_at > shownCutoff);
+      const same = current === displayed;
       if (state.fetched_at > shownAt) {
         shownAt = state.fetched_at;
         root.dataset.fetchedAt = String(shownAt);
-        const refreshError = root.querySelector("[data-refresh-error]");
-        if (refreshError) refreshError.remove();
-        if (current !== displayed) {
+        if (same) {
+          const refreshError = root.querySelector("[data-refresh-error]");
+          if (refreshError) refreshError.remove();
+        }
+        if (newer) {
           refreshLatest();
           return;
         }
-        const receipt = document.querySelector("#latest-freshness [data-receipt]");
-        if (receipt) {
-          const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
-            timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
-            hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-          }).formatToParts(new Date(shownAt)).map((p) => [p.type, p.value]));
-          receipt.textContent = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} KST`;
+        if (same) {
+          const receipt = document.querySelector("#latest-freshness [data-receipt]");
+          if (receipt) {
+            const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+              timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+              hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+            }).formatToParts(new Date(shownAt)).map((p) => [p.type, p.value]));
+            receipt.textContent = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} KST`;
+          }
+          if (!state.run_id) {
+            if (loading) loading.remove();
+            const empty = document.getElementById("latest-empty-state");
+            if (empty) empty.textContent = "선택한 시장에 저장된 점수 회차가 없습니다.";
+          }
+          shownRun = state.run_id || "";
+          root.dataset.runId = shownRun;
         }
-        if (!state.run_id) {
-          if (loading) loading.remove();
-          const empty = document.getElementById("latest-empty-state");
-          if (empty) empty.textContent = "선택한 시장에 저장된 점수 회차가 없습니다.";
-        }
-        shownRun = state.run_id || "";
-        root.dataset.runId = shownRun;
       }
       // The stale reason follows every poll: it appears when a refresh fails
       // and goes away when the cache recovers. It is only written while the
       // header shows the run the status describes.
-      if (current === displayed) {
+      if (same) {
         const heading = document.getElementById("latest-freshness");
         let reason = document.getElementById("freshness-reason");
         if (!state.stale_reason || !heading) {

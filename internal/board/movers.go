@@ -837,16 +837,24 @@ func moverFreshness(d MoverData, now, basis, received time.Time) freshnessView {
 	if !KRRegularSessionOpen(now) {
 		return v
 	}
+	// An overdue board read comes first: the cached values cannot show a
+	// collection delay, and the clock is not the time they were read. The lag
+	// is judged at the read, and the receipt stays a separate time.
+	if !d.ReadAt.IsZero() && now.Sub(d.ReadAt) > 2*time.Minute {
+		v.Reason = fmt.Sprintf("읽기 지연 · 이 자료는 %d분 전에 읽은 값입니다", int(now.Sub(d.ReadAt).Minutes()))
+		if !basis.IsZero() && d.ReadAt.Sub(basis) > moverBasisLag {
+			v.Reason += fmt.Sprintf(" · 읽은 시점에도 최신 저장 분봉이 %d분 뒤처져 있었습니다", int(d.ReadAt.Sub(basis).Minutes()))
+		}
+		return v
+	}
 	// Collection lag is how far the newest stored minute trails the clock, not
 	// how old the last receipt is: a backfill can make an old minute arrive
-	// just now. The receipt stays a separate time.
+	// just now.
 	switch {
 	case !basis.IsZero() && now.Sub(basis) > moverBasisLag:
 		v.Reason = fmt.Sprintf("수집 지연 · 최신 저장 분봉이 현재보다 %d분 앞서 있습니다 (읽기는 정상, 마지막 수신 %s)", int(now.Sub(basis).Minutes()), v.Receipt)
 	case !received.IsZero() && now.Sub(received) > 2*moverRunInterval:
 		v.Reason = fmt.Sprintf("수집 지연 · 마지막 분봉 수신 후 %d분 (읽기는 정상)", int(now.Sub(received).Minutes()))
-	case !d.ReadAt.IsZero() && now.Sub(d.ReadAt) > 2*time.Minute:
-		v.Reason = fmt.Sprintf("읽기 지연 · 이 자료는 %d분 전에 읽은 값입니다", int(now.Sub(d.ReadAt).Minutes()))
 	}
 	return v
 }

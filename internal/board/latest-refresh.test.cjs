@@ -8,13 +8,13 @@ const script = readFileSync(join(__dirname, "assets/latest-refresh.js"), "utf8")
 
 // page runs latest-refresh.js against a fake header and returns what a poll
 // with `state` did to it.
-async function page({shown, displayed, state, reason = null}) {
+async function page({shown, displayed, displayedCutoff = "2026-12-09T14:00:00+09:00", state, reason = null}) {
   const elements = {};
   const receipt = {textContent: "before"};
   const heading = {insertAdjacentElement(_, el) { elements["freshness-reason"] = el; }};
   if (reason) elements["freshness-reason"] = {textContent: reason, remove() { delete elements["freshness-reason"]; }};
   elements["latest-refresh"] = {dataset: {market: "kr", runId: shown, fetchedAt: "1"}, querySelector: () => null, append() {}};
-  elements["run-notice"] = {dataset: {displayedRun: displayed}};
+  elements["run-notice"] = {dataset: {displayedRun: displayed, displayedCutoff}};
   elements["latest-freshness"] = heading;
   const timers = [];
   let assigned = null;
@@ -32,12 +32,18 @@ async function page({shown, displayed, state, reason = null}) {
   return {receipt: receipt.textContent, reason: elements["freshness-reason"], assigned};
 }
 
-const status = (over) => ({fetched_at: 2000, loading: false, failed: false, run_id: "runa", stale_reason: "", ...over});
+const status = (over) => ({fetched_at: 2000, loading: false, failed: false, run_id: "runa", cutoff_at: Date.parse("2026-12-09T14:00:00+09:00"), stale_reason: "", ...over});
 
-test("a refresh of run A does not write its receipt into a header already swapped to run B", async () => {
-  const out = await page({shown: "runa", displayed: "runb", state: status({run_id: "runa"})});
+test("a refresh of the older run A leaves a header that a live event already moved to run B", async () => {
+  const out = await page({shown: "runa", displayed: "runb", displayedCutoff: "2026-12-09T14:17:00+09:00",
+    state: status({run_id: "runa", cutoff_at: Date.parse("2026-12-09T13:28:00+09:00")})});
   assert.equal(out.receipt, "before");
-  assert.ok(out.assigned, "a status for another run reloads the default instead of editing the header");
+  assert.equal(out.assigned, null, "an older run must not navigate away from the live view");
+});
+
+test("a status for a run newer than the one shown moves the page", async () => {
+  const out = await page({shown: "runa", displayed: "runa", state: status({run_id: "runb", cutoff_at: Date.parse("2026-12-09T14:17:00+09:00")})});
+  assert.ok(out.assigned);
 });
 
 test("the receipt follows a refresh of the displayed run", async () => {

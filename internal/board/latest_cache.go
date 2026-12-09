@@ -2,7 +2,6 @@ package board
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -20,13 +19,18 @@ var latestRefreshTimeout = 25 * time.Second
 
 const latestRefreshInterval = 10 * time.Second
 
-// verifyBudget bounds the shared newest-run check a default open waits for, so
-// a down AT slows a default open by this much at most. verifyCooldown makes
-// opens during that failure reuse it instead of each calling AT again.
-const (
-	verifyBudget   = 10 * time.Second
-	verifyCooldown = 5 * time.Second
+// The shared newest-run check a default open waits for reads the run list and,
+// when the newest run is not the cached one, the run itself. Each read has its
+// own budget (the detail one is above the provider's 12 s per-call limit), so a
+// slow detail read that the provider accepts is not cut short here. A down AT
+// slows a default open by the list budget at most, and verifyCooldown makes
+// the opens after that failure reuse it instead of each calling AT again.
+var (
+	verifyListBudget   = 10 * time.Second
+	verifyDetailBudget = 15 * time.Second
 )
+
+const verifyCooldown = 5 * time.Second
 
 type cachedRun struct {
 	runs    []autotrader.ScoringRunSummary
@@ -36,8 +40,16 @@ type cachedRun struct {
 	refresh bool
 	lastErr error
 	// errAt is when lastErr was recorded. lastErr stays set until a read
-	// succeeds, so a retry that is still running does not hide the failure.
+	// that observed AT after the failure, or a run at least as new as the one
+	// that failed to load, succeeds: a retry that is still running, or a read
+	// that started earlier, does not hide the failure.
 	errAt time.Time
+	// seq numbers lookups in the order they started. snapTicket is the lookup
+	// the cached content came from, okTicket the newest lookup that succeeded,
+	// errTicket and errRun the lookup that failed and the run it was loading
+	// (zero when the list itself failed).
+	seq, snapTicket, okTicket, errTicket uint64
+	errRun                               autotrader.ScoringRunSummary
 	// verifying is non-nil while one newest-run check runs; concurrent opens
 	// wait for it instead of starting their own reads.
 	verifying chan struct{}
@@ -83,7 +95,7 @@ func (c *latestRunCache) refreshIfDue(market string) {
 	entry.refresh = true
 	entry.attempt = now
 	c.mu.Unlock()
-	started := now
+	ticket := c.begin(market)
 
 	go func() {
 		ctx := context.Background()
@@ -94,46 +106,104 @@ func (c *latestRunCache) refreshIfDue(market string) {
 		ctx, cancel := context.WithTimeout(ctx, latestRefreshTimeout)
 		defer cancel()
 		defer finish()
+		var loading autotrader.ScoringRunSummary
 		runs, err := c.source.Runs(ctx, market)
 		runs = newestFirst(runs)
 		if err == nil && len(runs) > 0 {
+			loading = runs[0]
 			var run autotrader.ScoringRun
 			run, err = c.source.Run(ctx, market, runs[0].ID)
 			if err == nil && run.ID == "" {
 				run.ScoringRunSummary = runs[0]
 			}
 			if err == nil {
-				c.store(market, runs, run)
+				c.publish(market, ticket, runs, run)
 			}
 		} else if err == nil {
-			c.store(market, nil, autotrader.ScoringRun{})
+			c.publish(market, ticket, nil, autotrader.ScoringRun{})
+		}
+		if err != nil {
+			c.failed(market, ticket, loading, err)
 		}
 		c.mu.Lock()
-		entry := c.market(market)
-		entry.refresh = false
-		// A failure that finishes after a newer read succeeded is old news.
-		if err != nil && !entry.fetched.After(started) {
-			entry.lastErr, entry.errAt = err, time.Now()
-		}
+		c.market(market).refresh = false
 		c.mu.Unlock()
 	}()
 }
 
-// store publishes a read run with its list. A result older than the run
-// already cached is rejected whole (list and run together), so a slow read of
-// run A cannot overwrite run B that a faster read stored meanwhile.
-func (c *latestRunCache) store(market string, runs []autotrader.ScoringRunSummary, run autotrader.ScoringRun) bool {
+// begin numbers a lookup of the newest run. Call it before the first AT read
+// of the lookup: results and failures are ordered by it.
+func (c *latestRunCache) begin(market string) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.market(market)
-	if entry.run.ID != "" && olderRun(run.ScoringRunSummary, entry.run.ScoringRunSummary) {
-		return false
+	entry.seq++
+	return entry.seq
+}
+
+// store publishes a run read now. Tests and callers that did not number their
+// lookup use it.
+func (c *latestRunCache) store(market string, runs []autotrader.ScoringRunSummary, run autotrader.ScoringRun) bool {
+	return c.publish(market, c.begin(market), runs, run)
+}
+
+// publish stores the outcome of lookup ticket: its run list (newest first) and
+// the newest run read. A run older than the cached one is rejected whole (list
+// and run together), so a slow read of run A cannot overwrite run B that a
+// faster lookup stored. An empty list is a successful answer, "AT has no run":
+// it replaces the cached run only when its lookup started after the one the
+// cache came from, and a lookup older than that answer cannot bring the run
+// back. A failure is cleared by a lookup that started after it, or by a run
+// at least as new as the one that failed to load.
+func (c *latestRunCache) publish(market string, ticket uint64, runs []autotrader.ScoringRunSummary, run autotrader.ScoringRun) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.market(market)
+	if len(runs) == 0 {
+		if entry.snapTicket != 0 && ticket < entry.snapTicket {
+			return false
+		}
+		entry.runs, entry.run = nil, autotrader.ScoringRun{}
+	} else {
+		if entry.run.ID != "" && olderRun(run.ScoringRunSummary, entry.run.ScoringRunSummary) {
+			return false
+		}
+		if entry.run.ID == "" && !entry.fetched.IsZero() && ticket < entry.snapTicket {
+			return false // an empty answer from a later lookup stands
+		}
+		entry.runs = append([]autotrader.ScoringRunSummary(nil), runs...)
+		entry.run = run
 	}
-	entry.runs = append([]autotrader.ScoringRunSummary(nil), runs...)
-	entry.run = run
-	entry.fetched = time.Now()
-	entry.lastErr, entry.errAt = nil, time.Time{}
+	c.succeeded(entry, ticket, run.ScoringRunSummary)
 	return true
+}
+
+// succeeded records a good read of run by lookup ticket. The caller holds mu.
+func (c *latestRunCache) succeeded(entry *cachedRun, ticket uint64, run autotrader.ScoringRunSummary) {
+	entry.fetched = time.Now()
+	entry.snapTicket = max(entry.snapTicket, ticket)
+	entry.okTicket = max(entry.okTicket, ticket)
+	if entry.lastErr != nil && (ticket > entry.errTicket ||
+		(!entry.errRun.CutoffAt.IsZero() && !olderRun(run, entry.errRun))) {
+		entry.lastErr, entry.errAt, entry.errRun = nil, time.Time{}, autotrader.ScoringRunSummary{}
+	}
+}
+
+// failed records that lookup ticket could not read AT, or could not read run
+// loading (zero when the list failed). A failure is old news when a lookup
+// that started after it has succeeded, or when the cache already holds a run
+// at least as new as the one that failed to load.
+func (c *latestRunCache) failed(market string, ticket uint64, loading autotrader.ScoringRunSummary, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.market(market)
+	if entry.okTicket > ticket {
+		return
+	}
+	if !loading.CutoffAt.IsZero() && entry.run.ID != "" && !olderRun(entry.run.ScoringRunSummary, loading) {
+		return
+	}
+	entry.lastErr, entry.errAt, entry.errTicket, entry.errRun = err, time.Now(), ticket, loading
 }
 
 // olderRun reports whether a was cut off or stored before b.
@@ -169,54 +239,53 @@ func (c *latestRunCache) verifyLatest(ctx context.Context, market string) {
 	done = make(chan struct{})
 	entry.verifying = done
 	c.mu.Unlock()
-	// The leader reads inside its own request, so the read is a stage of that
-	// request's trace; waiters share the outcome.
 	defer func() {
 		c.mu.Lock()
 		c.market(market).verifying = nil
 		c.mu.Unlock()
 		close(done)
 	}()
-	ctx, cancel := context.WithTimeout(ctx, verifyBudget)
-	defer cancel()
-	c.verify(ctx, market)
+	// The leader reads inside its own request, so the read is a stage of that
+	// request's trace, but it does not end with the request: waiters share its
+	// outcome, so a client that leaves must not cancel what they wait for.
+	c.verify(context.WithoutCancel(ctx), market)
 }
 
 func (c *latestRunCache) verify(ctx context.Context, market string) {
-	started := time.Now()
-	runs, err := c.source.LatestRun(ctx, market)
-	if err == nil && len(runs) == 0 {
-		c.store(market, nil, autotrader.ScoringRun{})
+	ticket := c.begin(market)
+	listCtx, cancelList := context.WithTimeout(ctx, verifyListBudget)
+	runs, err := c.source.LatestRun(listCtx, market)
+	cancelList()
+	if err != nil {
+		c.failed(market, ticket, autotrader.ScoringRunSummary{}, err)
 		return
 	}
-	if err == nil {
-		runs = newestFirst(runs)
-		head := runs[0]
-		c.mu.Lock()
-		entry := c.market(market)
-		if !entry.fetched.IsZero() && strings.EqualFold(entry.run.ID, head.ID) {
-			entry.fetched, entry.lastErr, entry.errAt = time.Now(), nil, time.Time{}
-			c.mu.Unlock()
-			return
-		}
-		known := entry.runs
-		c.mu.Unlock()
-		var run autotrader.ScoringRun
-		if run, err = c.source.Run(ctx, market, head.ID); err == nil {
-			if run.ID == "" {
-				run.ScoringRunSummary = head
-			}
-			c.store(market, mergeRuns(runs, known), run)
-		}
+	if len(runs) == 0 {
+		c.publish(market, ticket, nil, autotrader.ScoringRun{})
+		return
 	}
-	// A client that left is not an AT failure.
-	if err != nil && !errors.Is(err, context.Canceled) {
-		c.mu.Lock()
-		if entry := c.market(market); !entry.fetched.After(started) {
-			entry.lastErr, entry.errAt = err, time.Now()
-		}
+	runs = newestFirst(runs)
+	head := runs[0]
+	c.mu.Lock()
+	entry := c.market(market)
+	if !entry.fetched.IsZero() && strings.EqualFold(entry.run.ID, head.ID) {
+		c.succeeded(entry, ticket, head)
 		c.mu.Unlock()
+		return
 	}
+	known := entry.runs
+	c.mu.Unlock()
+	detailCtx, cancelDetail := context.WithTimeout(ctx, verifyDetailBudget)
+	run, err := c.source.Run(detailCtx, market, head.ID)
+	cancelDetail()
+	if err != nil {
+		c.failed(market, ticket, head, err)
+		return
+	}
+	if run.ID == "" {
+		run.ScoringRunSummary = head
+	}
+	c.publish(market, ticket, mergeRuns(runs, known), run)
 }
 
 // newestFirst orders stored runs by cutoff, then stored time, then id, the
