@@ -34,7 +34,10 @@ func industrySessions(last string, n int) []string {
 
 // industryOfficialFrom is the oldest session with an official close in the
 // fixtures: the newest ten sessions, like the stored table.
-func industryOfficialFrom(sessions []string) string { return sessions[len(sessions)-10] }
+func fixtureOfficialFrom(sessions []string) string { return sessions[len(sessions)-10] }
+
+// fixtureOfficialDays are the sessions whose official closes are complete.
+func fixtureOfficialDays(sessions []string) []string { return sessions[len(sessions)-10:] }
 
 // industryMember grows its close by the daily growth g, so a sector's return
 // order is its growth order in every period.
@@ -44,7 +47,7 @@ func industryMember(symbol, sector, name string, sessions []string, g float64) I
 	for _, d := range sessions {
 		at, _ := industrySettledAt(d)
 		bar := IndustryBar{Close: price, StoredAt: at.Add(10 * time.Hour)} // next morning
-		if d >= industryOfficialFrom(sessions) {
+		if d >= fixtureOfficialFrom(sessions) {
 			official := price
 			bar.Official = &official
 		}
@@ -71,7 +74,7 @@ func newIndustryFixture() industryFixture {
 		}
 	}
 	f.bars.Sessions = sessions
-	f.bars.OfficialFrom = industryOfficialFrom(sessions)
+	f.bars.OfficialDays = fixtureOfficialDays(sessions)
 	f.bars.Universe = len(f.bars.Members)
 	return f
 }
@@ -318,7 +321,7 @@ func TestIndustryUnconfirmedBarsAreNotUsed(t *testing.T) {
 
 	// No official table at all: nothing can be confirmed.
 	f = newIndustryFixture()
-	f.bars.OfficialFrom = ""
+	f.bars.OfficialDays = nil
 	if v := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow); v.State != "unavailable" || !strings.Contains(v.Reason, "krx_official_daily") {
 		t.Errorf("without official closes: %+v", v)
 	}
@@ -394,7 +397,7 @@ func TestIndustryEqualReturnsTieWhateverTheMemberOrder(t *testing.T) {
 	}
 	// A and B hold the same returns (member symbols differ only by sector);
 	// B's members arrive in the opposite order.
-	in := IndustryBars{Sessions: sessions, OfficialFrom: industryOfficialFrom(sessions)}
+	in := IndustryBars{Sessions: sessions, OfficialDays: fixtureOfficialDays(sessions)}
 	in.Members = append(in.Members, members("A", []int{0, 1, 2, 3, 4, 5, 6})...)
 	// B's symbols run the other way round, so symbol order (the board's
 	// canonical member order) lists B's returns in a different order than A's.
@@ -566,4 +569,136 @@ func TestIndustryTabStates(t *testing.T) {
 	tossDown := industryHandler(t, WithIndustry(industryFake{bars: f.bars, tossEr: errors.New("down")}))
 	body = request(t, tossDown, "GET", "/industry?market=kr", false, 200)
 	requireText(t, body, "1", "가업종", "토스 섹터 순위를 읽지 못했습니다")
+}
+
+// An isolated official import far from the recent feed must not move the
+// feed's start: the stored bars between them keep their evidence.
+func TestIndustryOldOfficialBackfillDoesNotMoveTheFeedStart(t *testing.T) {
+	f := newIndustryFixture()
+	base := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow)
+	old := f.sessions[100]
+	f.bars.OfficialDays = append([]string{old}, f.bars.OfficialDays...)
+	for i := range f.bars.Members {
+		bar := f.bars.Members[i].Bars[old]
+		official := bar.Close
+		bar.Official = &official
+		f.bars.Members[i].Bars[old] = bar
+	}
+	got := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow)
+	if got.State != "ready" || len(got.Rows) != len(base.Rows) {
+		t.Fatalf("a historical import changed the board: %+v", got)
+	}
+	for i := range got.Rows {
+		if got.Rows[i].Rank != base.Rows[i].Rank || got.Rows[i].Strength != base.Rows[i].Strength {
+			t.Errorf("row %d changed after an old official import: %+v vs %+v", i, got.Rows[i], base.Rows[i])
+		}
+	}
+	if from := industryOfficialFrom(f.sessions, f.bars.OfficialDays); from != fixtureOfficialFrom(f.sessions) {
+		t.Errorf("feed start = %s, want %s", from, fixtureOfficialFrom(f.sessions))
+	}
+	// An official row that disagrees still removes that one bar, nothing else.
+	wrong := f.member("S100").Bars[old].Close * 2
+	bar := f.member("S100").Bars[old]
+	bar.Official = &wrong
+	f.member("S100").Bars[old] = bar
+	if v := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow); industryRowByName(t, v, "가업종").Rank != 1 {
+		t.Errorf("one bad historical bar must not remove the sector: %+v", v.Rows[0])
+	}
+}
+
+func TestIndustryOfficialFeedStartIsTheUnbrokenRun(t *testing.T) {
+	sessions := industrySessions("2026-12-09", 30)
+	days := append([]string{sessions[2]}, sessions[20:28]...) // an old import, then the run
+	if got := industryOfficialFrom(sessions, days); got != sessions[20] {
+		t.Errorf("start = %s, want %s", got, sessions[20])
+	}
+	days = append(days, sessions[18]) // a gap at 19 keeps 18 out of the run
+	if got := industryOfficialFrom(sessions, days); got != sessions[20] {
+		t.Errorf("start with a gap = %s, want %s", got, sessions[20])
+	}
+	days = append(days, sessions[19]) // adjacent import extends the run
+	if got := industryOfficialFrom(sessions, days); got != sessions[18] {
+		t.Errorf("start with adjacent import = %s, want %s", got, sessions[18])
+	}
+	if got := industryOfficialFrom(sessions, nil); got != "" {
+		t.Errorf("no official days: %q", got)
+	}
+}
+
+// A split puts the previous session's close on another price basis. Official
+// closes are raw and the stored bar may or may not be adjusted; neither case
+// may become a fictitious move.
+func TestIndustrySplitIsNotAMove(t *testing.T) {
+	f := newIndustryFixture()
+	last, prev := f.sessions[len(f.sessions)-1], f.sessions[len(f.sessions)-2]
+	set := func(m *IndustryMember, date string, close, official float64) {
+		bar := m.Bars[date]
+		bar.Close, bar.Official = close, &official
+		m.Bars[date] = bar
+	}
+	// S200: 2-for-1 split, stored bar not yet adjusted: raw 100 then 50.
+	set(f.member("S200"), prev, 100, 100)
+	set(f.member("S200"), last, 50, 50)
+	// S201: stored bar adjusted (50) but the official row is raw (100).
+	set(f.member("S201"), prev, 50, 100)
+	set(f.member("S201"), last, 51, 51)
+	// S202, S203 are ordinary; S203 falls 2%.
+	set(f.member("S202"), prev, 100, 100)
+	set(f.member("S202"), last, 101, 101)
+	set(f.member("S203"), prev, 100, 100)
+	set(f.member("S203"), last, 98, 98)
+	v := BuildIndustry(f.bars, tossFixed(nil, ""), industryNow)
+	row := industryRowByName(t, v, "나업종")
+	if row.Rising.Text != "" || !strings.Contains(row.Rising.Reason, "2/4") {
+		t.Errorf("rising = %+v: the split pair and the unconfirmed pair must be left out (2/4 is below 70%%)", row.Rising)
+	}
+	for _, l := range row.Leaders {
+		if l.Symbol == "S200" || l.Symbol == "S201" || strings.HasPrefix(l.Change, "-50") {
+			t.Errorf("a split pair led: %+v", l)
+		}
+	}
+	members := industryMemberList(f.bars, v, "S2", industryNow)
+	for _, m := range members.Members {
+		if m.Symbol == "S200" && strings.Contains(m.Change.Text, "-50") {
+			t.Errorf("member list shows the split as a move: %+v", m.Change)
+		}
+	}
+}
+
+type industrySlowFake struct {
+	industryFake
+	calls int
+	delay time.Duration
+}
+
+func (f *industrySlowFake) ReadIndustryBars(ctx context.Context, now time.Time) (IndustryBars, error) {
+	f.calls++
+	time.Sleep(f.delay)
+	return f.industryFake.ReadIndustryBars(ctx, now)
+}
+
+// The failure TTL counts from the end of the refresh: a slow failed read must
+// not be repeated by the next request.
+func TestIndustryFailureTTLStartsWhenTheRefreshEnds(t *testing.T) {
+	src := &industrySlowFake{industryFake: industryFake{err: errors.New("down")}, delay: 80 * time.Millisecond}
+	c := &industryCache{failTTL: 50 * time.Millisecond}
+	c.load(context.Background(), src, industryNow)
+	c.load(context.Background(), src, industryNow.Add(60*time.Millisecond))
+	if src.calls != 1 {
+		t.Errorf("reads = %d, want 1: the TTL must start when the 80 ms refresh finished", src.calls)
+	}
+	c.load(context.Background(), src, industryNow.Add(200*time.Millisecond))
+	if src.calls != 2 {
+		t.Errorf("reads = %d, want a retry once the failure TTL has passed", src.calls)
+	}
+
+	// A Toss failure alone keeps the healthy bar read for the full TTL.
+	f := newIndustryFixture()
+	toss := &industrySlowFake{industryFake: industryFake{bars: f.bars, tossEr: errors.New("down")}}
+	c = &industryCache{failTTL: 50 * time.Millisecond}
+	c.load(context.Background(), toss, industryNow)
+	c.load(context.Background(), toss, industryNow.Add(time.Second))
+	if toss.calls != 1 {
+		t.Errorf("bar reads = %d, want 1: a Toss failure must not repeat the bar read", toss.calls)
+	}
 }

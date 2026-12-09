@@ -25,10 +25,16 @@ const (
 		GROUP BY time
 		HAVING COUNT(*) >= $3::int
 		ORDER BY time`
-	// The oldest session KRX's official close is stored for. The table is
-	// insert-only, so a row there is settlement evidence that cannot change.
-	industryOfficialFromQuery = `SELECT MIN(session_date)::text FROM public.krx_official_daily WHERE close_price IS NOT NULL`
-	industryMembersQuery      = `SELECT u.symbol, u.name, COALESCE(s.source_key, ''), COALESCE(s.name_kr, s.name_en, s.source_key, '')
+	// Dates whose official closes cover the whole market. The table is
+	// insert-only, so such a row is settlement evidence that cannot change; a
+	// one-date or one-market import has too few rows to count as the feed.
+	industryOfficialDaysQuery = `SELECT session_date::text
+		FROM public.krx_official_daily
+		WHERE close_price IS NOT NULL AND session_date >= $1::date
+		GROUP BY session_date
+		HAVING COUNT(*) >= $2::int
+		ORDER BY session_date`
+	industryMembersQuery = `SELECT u.symbol, u.name, COALESCE(s.source_key, ''), COALESCE(s.name_kr, s.name_en, s.source_key, '')
 		FROM public.kr_symbol_universe AS u
 		LEFT JOIN public.symbol_sectors AS s ON s.id = u.sector_id AND s.market = 'kr'
 		WHERE u.is_active IS TRUE`
@@ -80,12 +86,21 @@ func (p *Postgres) ReadIndustryBars(ctx context.Context, now time.Time) (board.I
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
-	var officialFrom *string
-	if err := p.pool.QueryRow(readCtx, industryOfficialFromQuery).Scan(&officialFrom); err != nil {
+	orows, err := p.pool.Query(readCtx, industryOfficialDaysQuery, from.In(kst).Format(time.DateOnly), board.IndustryMinOfficialRows)
+	if err != nil {
 		return out, err
 	}
-	if officialFrom != nil {
-		out.OfficialFrom = *officialFrom
+	for orows.Next() {
+		var day string
+		if err := orows.Scan(&day); err != nil {
+			orows.Close()
+			return out, err
+		}
+		out.OfficialDays = append(out.OfficialDays, day)
+	}
+	orows.Close()
+	if err := orows.Err(); err != nil {
+		return out, err
 	}
 	dates := board.IndustryBarDates(out.Sessions, now)
 

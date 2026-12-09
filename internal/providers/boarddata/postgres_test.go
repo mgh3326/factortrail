@@ -329,7 +329,7 @@ func TestIndustryQueriesReadOnlyGrantedTables(t *testing.T) {
 	granted := []string{"public.kr_candles_1d", "public.kr_symbol_universe", "public.symbol_sectors",
 		"public.krx_official_daily", "research.toss_sector_ranking_snapshots", "research.toss_sector_ranking_rows"}
 	for name, query := range map[string]string{"sessions": industrySessionsQuery, "members": industryMembersQuery,
-		"bars": industryBarsQuery, "toss": industryTossQuery, "official": industryOfficialFromQuery} {
+		"bars": industryBarsQuery, "toss": industryTossQuery, "official": industryOfficialDaysQuery} {
 		if !strings.HasPrefix(strings.TrimSpace(query), "SELECT") {
 			t.Errorf("%s query is not a SELECT: %s", name, query)
 		}
