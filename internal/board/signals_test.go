@@ -24,7 +24,7 @@ func TestSignalsTab(t *testing.T) {
 	const events = `[
 		{"symbol":"005930","name":"<삼성전자>","signal":"high52","stage":"near",
 			"first_captured_at":"2026-12-08T07:35:00+09:00",
-			"values":{"close":"97500.00","high_window":"100000.00","pct":"-2.5000"},
+			"values":{"close":"97500.00","high_window":"100000.00","pct":"-0.0250"},
 			"candidate":{"in_latest_run":true}},
 		{"symbol":"000660","name":null,"signal":"high52","stage":"breakout",
 			"first_captured_at":"2026-12-08T07:35:00+09:00",
@@ -46,18 +46,6 @@ func TestSignalsTab(t *testing.T) {
 			return
 		}
 		fmt.Fprintf(w, `{"schema_version":"kr-signals/v1","session_date":%q,`, day)
-		if q.Get("basis") == "provisional" && day == "2026-12-08" {
-			fmt.Fprint(w, `"basis":"provisional","evaluated_minute":"2026-12-08T10:00:00+09:00","total":2,"signals":[
-				{"symbol":"005930","venue":"KRX","status":"hit","stage":"surge","reason":null,
-					"bar_minute":"2026-12-08T09:59:00+09:00","first_received_at":"2026-12-08T09:59:30+09:00"},
-				{"symbol":"005930","venue":"NTX","status":"not_evaluable","stage":null,"reason":"missing_session_bar"}
-			]}`)
-			return
-		}
-		if q.Get("basis") == "provisional" && day == "2026-12-05" {
-			fmt.Fprint(w, `"basis":"provisional","evaluated_minute":null,"total":0,"signals":[]}`)
-			return
-		}
 		if day != "2026-12-07" {
 			fmt.Fprint(w, `"run":null,"candidate_scoring_run":null,"signals":[],"total":0}`)
 			return
@@ -69,7 +57,7 @@ func TestSignalsTab(t *testing.T) {
 		case "rs":
 			fmt.Fprint(w, `,"candidate_scoring_run":null,"signals":[
 				{"symbol":"000660","signal":"rs","stage":"leader","first_captured_at":"2026-12-08T07:35:00+09:00",
-					"values":{"percentile":98,"returns":{"3":"4.00"}},"candidate":{"in_latest_run":false}}
+					"values":{"percentile":98,"returns":{"3":"0.0400"},"blend":"0.0680"},"candidate":{"in_latest_run":false}}
 			],"total":101}`)
 		default:
 			fmt.Fprint(w, `,"candidate_scoring_run":{"run_id":"fixture","cutoff_at":"2026-12-09T04:00:00Z"},"signals":`, events, `,"total":2}`)
@@ -90,8 +78,8 @@ func TestSignalsTab(t *testing.T) {
 		requireText(t, body, `aria-current="page">신호`, "확정 일봉 신호 · 2026-12-07",
 			"2026-12-07 20:00 KST · 1일 전", "세션 마지막 수신 2026-12-07 20:05 KST",
 			"최신 후보 점수 컷오프 2026-12-09 13:00 KST", "있음</td>", "없음</td>", "신고가 근접",
-			"최고가 대비(%) -2.5000", "2026-12-08 07:35 KST", "&lt;삼성전자&gt;",
-			"symbol=005930", "잠정 신호는 장중 집계 연동 후 표시됩니다.")
+			"최고가 대비 -2.50%", "2026-12-08 07:35 KST", "&lt;삼성전자&gt;",
+			"symbol=005930", "장중 잠정 신호는 첫 버전에서 제공하지 않습니다.")
 		rejectText(t, body, "<h2>잠정", "<삼성전자>")
 	})
 	t.Run("evaluated versus undeterminable", func(t *testing.T) {
@@ -108,17 +96,6 @@ func TestSignalsTab(t *testing.T) {
 		requireText(t, body, "선택한 날짜에 확정 신호 회차가 없습니다.")
 		rejectText(t, body, `id="confirmed-signals"`)
 	})
-	t.Run("provisional results stay separate from confirmed daily results", func(t *testing.T) {
-		body := request(t, h, "GET", "/signals?signal_date=2026-12-08", false, 200)
-		requireText(t, body, `id="provisional-signals"`, "거래량 급증 평가 기준 2026-12-08 10:00 KST",
-			"KRX", "NTX", "판정 불가 · 분봉 누락", "2026-12-08 09:59 KST", "symbol=005930")
-		rejectText(t, body, `id="confirmed-signals"`, "잠정 신호는 장중 집계 연동 후 표시됩니다.")
-	})
-	t.Run("deployed provisional endpoint without evaluations", func(t *testing.T) {
-		body := request(t, h, "GET", "/signals?signal_date=2026-12-05", false, 200)
-		requireText(t, body, "2026-12-05 장중 잠정 평가 자료가 없습니다.")
-		rejectText(t, body, `id="provisional-signals"`)
-	})
 	t.Run("permission denial is not an empty signal", func(t *testing.T) {
 		body := request(t, h, "GET", "/signals?signal_date=2026-12-06", false, 200)
 		requireText(t, body, "AT 신호 읽기 권한이 없습니다.")
@@ -126,7 +103,7 @@ func TestSignalsTab(t *testing.T) {
 	})
 	t.Run("filters survive tab switches and pagination", func(t *testing.T) {
 		body := request(t, h, "GET", "/signals?signal_date=2026-12-07&signal=rs&run="+runID, false, 200)
-		requireText(t, body, `<option value="rs" selected>`, "3개월 4.00", "최신 후보 점수 회차 없음", "미확인</td>",
+		requireText(t, body, `<option value="rs" selected>`, "종목 간 백분위 98", "종목 기간별 수익률 3개월 4.00%", "종목 가중 수익률 6.80%", "최신 후보 점수 회차 없음", "미확인</td>",
 			"/?board=buy&amp;market=kr&amp;run="+runID+"&amp;signal=rs&amp;signal_date=2026-12-07",
 			"/signals?market=kr&amp;offset=100&amp;run="+runID+"&amp;signal=rs&amp;signal_date=2026-12-07")
 		body = request(t, h, "GET", "/?market=kr&run="+runID+"&signal_date=2026-12-07&signal=rs", false, 200)

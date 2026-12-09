@@ -15,7 +15,7 @@
   <label>신호 날짜 <input type="date" name="signal_date" value="{{.Day}}"></label>
   <label>신호 유형 <select name="signal">
     <option value="">전체</option>
-    <option value="high52"{{if eq .Filter "high52"}} selected{{end}}>52주 신고가</option>
+    <option value="high52"{{if eq .Filter "high52"}} selected{{end}}>52주 고가 근접</option>
     <option value="vol"{{if eq .Filter "vol"}} selected{{end}}>거래량 급증</option>
     <option value="rs"{{if eq .Filter "rs"}} selected{{end}}>상대강도</option>
   </select></label>
@@ -38,10 +38,10 @@
   </table></div>
   {{if .Rows}}<div class="movers-scroll"><table class="movers-table">
     <caption>저장된 신호 기록</caption>
-    <thead><tr><th scope="col">종목</th><th scope="col">신호 근거</th><th scope="col">최초 포착</th><th scope="col">최신 후보 점수</th></tr></thead>
+    <thead><tr><th scope="col">종목</th><th scope="col">신호 근거</th><th scope="col">최초 포착</th><th scope="col">최신 후보 점수 회차</th></tr></thead>
     <tbody>{{range .Rows}}<tr>
       <td><a href="{{.URL}}">{{if .Name}}{{.Name}} {{end}}{{.Symbol}}</a></td>
-      <td>{{.Reason}}{{range $key, $value := .Values}}<br><span class="muted">{{signalLabel $key}} {{signalValue $value}}</span>{{end}}</td>
+      <td>{{.Reason}}{{range $key, $value := .Values}}<br><span class="muted">{{signalLabel $key}} {{signalValue $key $value}}</span>{{end}}</td>
       <td>{{date .FirstCapturedAt}}</td>
       <td>{{if not $.ScoreBasis}}미확인{{else if .Candidate.InLatestRun}}있음{{else}}없음{{end}}</td>
     </tr>{{end}}</tbody>
@@ -52,23 +52,6 @@
   </nav>{{end}}
 </section>
 {{end}}
-{{with .Provisional}}
-<section class="movers" id="provisional-signals">
-  <h2>장중 잠정 신호</h2>
-  <p class="muted">거래량 급증 평가 기준 {{.Basis}}</p>
-  <div class="movers-scroll"><table class="movers-table">
-    <thead><tr><th scope="col">종목</th><th scope="col">거래소</th><th scope="col">평가 결과</th><th scope="col">원본 분봉</th><th scope="col">분봉 최초 수신</th></tr></thead>
-    <tbody>{{range .Rows}}<tr>
-      <td><a href="{{.URL}}">{{.Symbol}}</a></td><td>{{.Venue}}</td><td>{{.Outcome}}</td>
-      <td>{{with .BarAt}}{{date .}}{{else}}미기록{{end}}</td>
-      <td>{{with .FirstReceivedAt}}{{date .}}{{else}}미기록{{end}}</td>
-    </tr>{{else}}<tr><td colspan="5">이 페이지에 잠정 평가가 없습니다.</td></tr>{{end}}</tbody>
-  </table></div>
-  {{if or .Prev .Next}}<nav class="switch" aria-label="잠정 신호 페이지">
-    {{if .Prev}}<a href="{{.Prev}}">이전</a>{{end}}{{if .Next}}<a href="{{.Next}}">다음</a>{{end}}
-  </nav>{{end}}
-</section>
-{{end}}
-{{if .ProvisionalNote}}<p class="muted">{{.ProvisionalNote}}</p>{{end}}
+{{if eq .Market "kr"}}<p class="muted">장중 잠정 신호는 첫 버전에서 제공하지 않습니다.</p>{{end}}
 {{template "end"}}
 {{end}}
