@@ -177,6 +177,17 @@ func (s server) liveMovers(section *moverSection) *moverSection {
 	return section
 }
 
+// moversMissingSource names the source a market's movers need and the board
+// does not read. The board's mover inputs are the KRX stored minutes, the
+// Fillwire trades and the KR momentum snapshots; none of them holds an Upbit
+// coin (hk 8589).
+func moversMissingSource(market string) string {
+	if market != "upbit" {
+		return ""
+	}
+	return "업비트 오늘 움직임을 만들 자료가 없습니다. 없는 자료: 업비트 코인별 시세 스냅샷(현재가·전일 대비·거래대금, 거래소 시각과 우리 수신 시각). 보드가 읽는 움직임 자료는 국내(KRX) 저장 분봉·Fillwire 체결·국내 모멘텀 스냅샷뿐입니다. 후보 점수표와 종목 상세는 그대로 볼 수 있습니다."
+}
+
 func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
@@ -206,6 +217,15 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 			Name: label(m), URL: moversScreenURL(m, preserved),
 			Current: m == market,
 		})
+	}
+	if missing := moversMissingSource(market); missing != "" {
+		if fragment {
+			http.NotFound(w, r)
+			return
+		}
+		page.MissingSource = missing
+		s.render(w, r, "movers-page", page, http.StatusOK)
+		return
 	}
 	if s.movers == nil {
 		if fragment {

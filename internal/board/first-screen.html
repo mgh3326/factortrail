@@ -14,6 +14,10 @@
     {{range .Judgement}}{{template "first-line" .}}{{end}}
     <p class="first-retro">{{if .RetroOpen}}회고 보기 중 · 회차 컷오프 시점 · <a href="{{.LatestURL}}">최신 화면</a>{{else if .RetroURL}}<a href="{{.RetroURL}}">회고 보기 · 회차 컷오프 시점</a>{{else}}회고 보기 없음 · {{.RetroReason}}{{end}}</p>
   </section>
+  {{if .Coin}}<section class="panel first-block" data-first-block="coin" aria-labelledby="first-coin">
+    <h2 id="first-coin">코인 근거</h2>
+    {{range .Coin}}{{template "first-line" .}}{{end}}
+  </section>{{end}}
 </div>
 {{end}}
 
