@@ -46,6 +46,18 @@ func TestSignalsTab(t *testing.T) {
 			return
 		}
 		fmt.Fprintf(w, `{"schema_version":"kr-signals/v1","session_date":%q,`, day)
+		if q.Get("basis") == "provisional" && day == "2026-12-08" {
+			fmt.Fprint(w, `"basis":"provisional","evaluated_minute":"2026-12-08T10:00:00+09:00","total":2,"signals":[
+				{"symbol":"005930","venue":"KRX","status":"hit","stage":"surge","reason":null,
+					"bar_minute":"2026-12-08T09:59:00+09:00","first_received_at":"2026-12-08T09:59:30+09:00"},
+				{"symbol":"005930","venue":"NTX","status":"not_evaluable","stage":null,"reason":"missing_session_bar"}
+			]}`)
+			return
+		}
+		if q.Get("basis") == "provisional" && day == "2026-12-05" {
+			fmt.Fprint(w, `"basis":"provisional","evaluated_minute":null,"total":0,"signals":[]}`)
+			return
+		}
 		if day != "2026-12-07" {
 			fmt.Fprint(w, `"run":null,"candidate_scoring_run":null,"signals":[],"total":0}`)
 			return
@@ -95,6 +107,17 @@ func TestSignalsTab(t *testing.T) {
 		body := request(t, h, "GET", "/signals?signal_date=2026-12-08", false, 200)
 		requireText(t, body, "선택한 날짜에 확정 신호 회차가 없습니다.")
 		rejectText(t, body, `id="confirmed-signals"`)
+	})
+	t.Run("provisional results stay separate from confirmed daily results", func(t *testing.T) {
+		body := request(t, h, "GET", "/signals?signal_date=2026-12-08", false, 200)
+		requireText(t, body, `id="provisional-signals"`, "거래량 급증 평가 기준 2026-12-08 10:00 KST",
+			"KRX", "NTX", "판정 불가 · 분봉 누락", "2026-12-08 09:59 KST", "symbol=005930")
+		rejectText(t, body, `id="confirmed-signals"`, "잠정 신호는 장중 집계 연동 후 표시됩니다.")
+	})
+	t.Run("deployed provisional endpoint without evaluations", func(t *testing.T) {
+		body := request(t, h, "GET", "/signals?signal_date=2026-12-05", false, 200)
+		requireText(t, body, "2026-12-05 장중 잠정 평가 자료가 없습니다.")
+		rejectText(t, body, `id="provisional-signals"`)
 	})
 	t.Run("permission denial is not an empty signal", func(t *testing.T) {
 		body := request(t, h, "GET", "/signals?signal_date=2026-12-06", false, 200)

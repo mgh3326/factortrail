@@ -57,7 +57,7 @@ type KRSignalRow struct {
 // KRSignals reads one page of confirmed daily signal events and its run metadata.
 func (s *Scoring) KRSignals(ctx context.Context, day, signal string, offset int) (KRSignalPage, error) {
 	var page KRSignalPage
-	q := url.Values{"date": {day}, "limit": {strconv.Itoa(KRSignalsPageSize)}, "offset": {strconv.Itoa(offset)}}
+	q := krSignalsQuery(day, offset)
 	if signal != "" {
 		q.Set("signal", signal)
 	}
@@ -74,4 +74,55 @@ func (s *Scoring) KRSignals(ctx context.Context, day, signal string, offset int)
 		}
 	}
 	return page, nil
+}
+
+type KRProvisionalPage struct {
+	SchemaVersion string             `json:"schema_version"`
+	SessionDate   string             `json:"session_date"`
+	Basis         string             `json:"basis"`
+	EvaluatedAt   *time.Time         `json:"evaluated_minute"`
+	Total         int                `json:"total"`
+	Rows          []KRProvisionalRow `json:"signals"`
+}
+
+type KRProvisionalRow struct {
+	Symbol          string     `json:"symbol"`
+	Venue           string     `json:"venue"`
+	Status          string     `json:"status"`
+	Stage           string     `json:"stage"`
+	Reason          string     `json:"reason"`
+	BarAt           *time.Time `json:"bar_minute"`
+	FirstReceivedAt *time.Time `json:"first_received_at"`
+}
+
+func krSignalsQuery(day string, offset int) url.Values {
+	return url.Values{"date": {day}, "limit": {strconv.Itoa(KRSignalsPageSize)}, "offset": {strconv.Itoa(offset)}}
+}
+
+// KRProvisionalSignals returns nil when the hk 8600 reader ignores the basis
+// filter. A confirmed payload from that reader must never be rendered as provisional.
+func (s *Scoring) KRProvisionalSignals(ctx context.Context, day string, offset int) (*KRProvisionalPage, error) {
+	q := krSignalsQuery(day, offset)
+	q.Set("basis", "provisional")
+	q.Set("signal", "vol")
+	var page KRProvisionalPage
+	if err := s.get(ctx, krSignalsPath, "", "", q, &page); err != nil {
+		return nil, err
+	}
+	if page.SchemaVersion != "kr-signals/v1" || page.SessionDate != day || page.Rows == nil {
+		return nil, scoringSchemaError()
+	}
+	if page.Basis == "" {
+		return nil, nil
+	}
+	if page.Basis != "provisional" || len(page.Rows) > KRSignalsPageSize ||
+		page.Total < len(page.Rows) || (page.EvaluatedAt == nil && page.Total != 0) {
+		return nil, scoringSchemaError()
+	}
+	for _, row := range page.Rows {
+		if !ValidSymbol(row.Symbol) {
+			return nil, scoringSchemaError()
+		}
+	}
+	return &page, nil
 }

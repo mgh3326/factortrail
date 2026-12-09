@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +15,7 @@ import (
 
 type SignalsSource interface {
 	KRSignals(ctx context.Context, day, signal string, offset int) (autotrader.KRSignalPage, error)
+	KRProvisionalSignals(ctx context.Context, day string, offset int) (*autotrader.KRProvisionalPage, error)
 }
 
 func WithSignals(source SignalsSource) Option {
@@ -42,6 +41,18 @@ type signalsPage struct {
 	Summaries                           []signalSummary
 	Rows                                []signalRow
 	Prev, Next                          string
+	Provisional                         *provisionalSignalsView
+	ProvisionalNote                     string
+}
+
+type provisionalSignalsView struct {
+	Basis, Prev, Next string
+	Rows              []provisionalSignalRow
+}
+
+type provisionalSignalRow struct {
+	autotrader.KRProvisionalRow
+	URL, Outcome string
 }
 
 var signalNames = map[string]string{"high52": "52주 신고가", "vol": "거래량 급증", "rs": "상대강도"}
@@ -86,17 +97,15 @@ func (s server) signalsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	now := nowFunc()
 	_, dayErr := time.ParseInLocation(time.DateOnly, p.Day, kst)
-	offset, offsetErr := strconv.Atoi(q.Get("offset"))
+	offset, offsetOK := signalOffset(q.Get("offset"))
+	provisionalOffset, provisionalOffsetOK := signalOffset(q.Get("provisional_offset"))
 	if err != nil || !autotrader.ValidMarket(p.Market) ||
 		(p.RunID != "" && !autotrader.ValidRunID(p.RunID)) ||
 		(p.Day != "" && (dayErr != nil || p.Day > now.In(kst).Format(time.DateOnly))) ||
 		(p.Filter != "" && signalNames[p.Filter] == "") ||
-		(q.Has("offset") && (offsetErr != nil || offset < 0 || offset%autotrader.KRSignalsPageSize != 0 || p.Day == "")) {
+		!offsetOK || !provisionalOffsetOK || (offset > 0 && p.Day == "") {
 		http.NotFound(w, r)
 		return
-	}
-	if !q.Has("offset") {
-		offset = 0
 	}
 	switch {
 	case p.Market != "kr":
@@ -104,10 +113,12 @@ func (s server) signalsPage(w http.ResponseWriter, r *http.Request) {
 	case s.signals == nil:
 		p.Problem = "신호 자료가 연결되지 않았습니다."
 	default:
+		provisionalDay := p.Day
+		if provisionalDay == "" {
+			provisionalDay = now.In(kst).Format(time.DateOnly)
+		}
 		s.readSignals(r.Context(), &p, now, offset)
-	}
-	if p.Day != "" {
-		q.Set("signal_date", p.Day)
+		s.readProvisionalSignals(r.Context(), &p, now, provisionalDay, q.Get("signal_date"), offset, provisionalOffset)
 	}
 	p.Screens = screenLinks(p.Market, p.RunID, "signals", q)
 	for _, market := range markets {
@@ -118,6 +129,66 @@ func (s server) signalsPage(w http.ResponseWriter, r *http.Request) {
 		p.Markets = append(p.Markets, link{Name: label(market), URL: signalsURL(market, run, p.Day, p.Filter, 0), Current: market == p.Market})
 	}
 	s.render(w, r, "signals-page", p, http.StatusOK)
+}
+
+func signalOffset(value string) (int, bool) {
+	if value == "" {
+		return 0, true
+	}
+	offset, err := strconv.Atoi(value)
+	return offset, err == nil && offset >= 0 && offset%autotrader.KRSignalsPageSize == 0
+}
+
+func (s server) readProvisionalSignals(ctx context.Context, p *signalsPage, now time.Time, day, explicitDay string, confirmedOffset, offset int) {
+	if p.Filter != "" && p.Filter != "vol" {
+		p.ProvisionalNote = "장중 잠정 신호는 거래량 급증만 제공합니다."
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	page, err := s.signals.KRProvisionalSignals(ctx, day, offset)
+	switch {
+	case err != nil:
+		p.ProvisionalNote = "AT에서 잠정 신호 자료를 읽지 못했습니다."
+		return
+	case page == nil:
+		p.ProvisionalNote = "잠정 신호는 장중 집계 연동 후 표시됩니다."
+		return
+	case page.EvaluatedAt == nil:
+		p.ProvisionalNote = day + " 장중 잠정 평가 자료가 없습니다."
+		return
+	}
+	view := &provisionalSignalsView{Basis: date(*page.EvaluatedAt) + " · " + ageAt(*page.EvaluatedAt, now)}
+	for _, row := range page.Rows {
+		outcome := "판정 미확인"
+		switch row.Status {
+		case "not_evaluable":
+			outcome = "판정 불가 · " + signalLabel(row.Reason)
+			if row.Reason == "missing_session_bar" {
+				outcome = "판정 불가 · 분봉 누락"
+			}
+		case "no_signal":
+			outcome = "일치 신호 없음"
+		case "hit":
+			outcome = signalLabel(row.Stage)
+			if row.Stage == "breakout" {
+				outcome = "거래량 급증과 신고가 돌파"
+			}
+		}
+		view.Rows = append(view.Rows, provisionalSignalRow{KRProvisionalRow: row, URL: symbolURL("kr", row.Symbol, ""), Outcome: outcome})
+	}
+	// Keep auto-selection in the URL when only the provisional list is paged.
+	u, _ := url.Parse(signalsURL(p.Market, p.RunID, explicitDay, p.Filter, confirmedOffset))
+	q := u.Query()
+	if offset > 0 {
+		q.Set("provisional_offset", strconv.Itoa(offset-autotrader.KRSignalsPageSize))
+		view.Prev = "/signals?" + q.Encode()
+	}
+	if page.Total-offset > autotrader.KRSignalsPageSize {
+		q.Set("provisional_offset", strconv.Itoa(offset+autotrader.KRSignalsPageSize))
+		view.Next = "/signals?" + q.Encode()
+	}
+	p.Provisional = view
 }
 
 func (s server) readSignals(ctx context.Context, p *signalsPage, now time.Time, offset int) {
@@ -204,10 +275,14 @@ func signalValue(value any) string {
 		return "아니요"
 	case map[string]any:
 		var parts []string
-		for _, key := range slices.Sorted(maps.Keys(value)) {
-			parts = append(parts, fmt.Sprintf("%s개월 %v", key, value[key]))
+		for _, months := range []string{"3", "6", "9", "12"} {
+			if v, ok := value[months]; ok {
+				parts = append(parts, fmt.Sprintf("%s개월 %v", months, v))
+			}
 		}
-		return strings.Join(parts, " · ")
+		if len(parts) > 0 {
+			return strings.Join(parts, " · ")
+		}
 	case nil:
 		return "미기록"
 	}

@@ -52,6 +52,23 @@
   </nav>{{end}}
 </section>
 {{end}}
-{{if eq .Market "kr"}}<p class="muted">잠정 신호는 장중 집계 연동 후 표시됩니다.</p>{{end}}
+{{with .Provisional}}
+<section class="movers" id="provisional-signals">
+  <h2>장중 잠정 신호</h2>
+  <p class="muted">거래량 급증 평가 기준 {{.Basis}}</p>
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">종목</th><th scope="col">거래소</th><th scope="col">평가 결과</th><th scope="col">원본 분봉</th><th scope="col">분봉 최초 수신</th></tr></thead>
+    <tbody>{{range .Rows}}<tr>
+      <td><a href="{{.URL}}">{{.Symbol}}</a></td><td>{{.Venue}}</td><td>{{.Outcome}}</td>
+      <td>{{with .BarAt}}{{date .}}{{else}}미기록{{end}}</td>
+      <td>{{with .FirstReceivedAt}}{{date .}}{{else}}미기록{{end}}</td>
+    </tr>{{else}}<tr><td colspan="5">이 페이지에 잠정 평가가 없습니다.</td></tr>{{end}}</tbody>
+  </table></div>
+  {{if or .Prev .Next}}<nav class="switch" aria-label="잠정 신호 페이지">
+    {{if .Prev}}<a href="{{.Prev}}">이전</a>{{end}}{{if .Next}}<a href="{{.Next}}">다음</a>{{end}}
+  </nav>{{end}}
+</section>
+{{end}}
+{{if .ProvisionalNote}}<p class="muted">{{.ProvisionalNote}}</p>{{end}}
 {{template "end"}}
 {{end}}
