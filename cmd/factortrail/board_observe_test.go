@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -140,7 +142,9 @@ func spanOps(ev *sentry.Event) map[string]*sentry.Span {
 // with auth, scoring and render spans. The background refresh has its own
 // transaction, and a rejected request has the auth span only.
 func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
+	ids := make(chan string, 4)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids <- r.Header.Get(autotrader.RequestIDHeader)
 		fmt.Fprint(w, `{"runs":[],"next_offset":null}`)
 	}))
 	defer upstream.Close()
@@ -187,11 +191,13 @@ func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := observe.Instrument(boardRoutes(view, verifier, "board.example.test", health), metrics, errs, observe.BoardRoute)
+	var logs bytes.Buffer
+	handler := observe.InstrumentBoard(boardRoutes(view, verifier, "board.example.test", health), metrics, errs, slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	req := httptest.NewRequest(http.MethodGet, "/?market=kr", nil)
 	req.Host = "board.example.test"
 	req.Header.Set("Cf-Access-Jwt-Assertion", assertion)
+	req.Header.Set(autotrader.RequestIDHeader, "board_123")
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
 	close(refreshGate)
@@ -233,6 +239,20 @@ func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
 		case "GET /symbol":
 			rejected = tx
 		}
+	}
+	for _, call := range []string{"foreground", "background"} {
+		select {
+		case id := <-ids:
+			if id != "board_123" {
+				t.Errorf("%s upstream ID = %q", call, id)
+			}
+		default:
+			t.Errorf("%s upstream call missing", call)
+		}
+	}
+	if rr.Header().Get(autotrader.RequestIDHeader) != "board_123" ||
+		!strings.Contains(logs.String(), `"request_id":"board_123"`) {
+		t.Errorf("request ID missing from response or board log: %s", logs.String())
 	}
 	if board == nil || refresh == nil || rejected == nil {
 		t.Fatalf("transaction names = %q, %q, %q", txs[0].Transaction, txs[1].Transaction, txs[2].Transaction)

@@ -3,6 +3,8 @@ package observe_test
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -231,5 +233,82 @@ func TestNoServerTimingWithoutStages(t *testing.T) {
 	}
 	if rr.Header().Get("X-Request-Id") == "" {
 		t.Fatal("no X-Request-Id on a response without stages")
+	}
+}
+
+func TestBoardLatencySummary(t *testing.T) {
+	m := observe.NewMetrics()
+	h := observe.InstrumentBoard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observe.CacheUsed(r.Context(), time.Now().Add(-time.Minute))
+		outer := observe.ATWait(r.Context())
+		inner := observe.ATWait(r.Context())
+		outer()
+		inner()
+		w.WriteHeader(http.StatusOK)
+	}), m, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	for range 3 {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest("GET", "/orders?detail=1", nil))
+		if id := rr.Header().Get("X-Request-ID"); !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(id) {
+			t.Errorf("generated request ID = %q", id)
+		}
+	}
+
+	rr := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rr, httptest.NewRequest("GET", "/metrics", nil))
+	body := rr.Body.String()
+	for _, component := range []string{"total", "at_wait", "local", "cache_age"} {
+		for _, want := range []string{
+			fmt.Sprintf(`factortrail_board_route_seconds_count{component="%s",route="/orders"} 3`, component),
+			fmt.Sprintf(`factortrail_board_route_seconds{component="%s",route="/orders",quantile="0.5"}`, component),
+			fmt.Sprintf(`factortrail_board_route_seconds{component="%s",route="/orders",quantile="0.95"}`, component),
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("metrics missing %s", want)
+			}
+		}
+	}
+}
+
+func TestBoardStreamCountsOnlyFirstEvent(t *testing.T) {
+	m := observe.NewMetrics()
+	count := func() string {
+		rr := httptest.NewRecorder()
+		m.Handler().ServeHTTP(rr, httptest.NewRequest("GET", "/metrics", nil))
+		return rr.Body.String()
+	}
+	total := `factortrail_board_route_seconds_count{component="total",route="/events"} 1`
+	h := observe.InstrumentBoard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		send := func(data string) {
+			fmt.Fprint(w, data)
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send(": connected\n\n")
+		send(": heartbeat\n\n")
+		if strings.Contains(count(), `component="total",route="/events"`) {
+			t.Error("comments counted as an event")
+		}
+		if r.URL.Query().Has("disconnect") {
+			return
+		}
+		send("event: run\ndata: {}\n\n")
+		observe.FirstEvent(r.Context())
+		if !strings.Contains(count(), total) {
+			t.Error("event missing while stream still open")
+		}
+		observe.FirstEvent(r.Context())
+	}), m, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/events?disconnect", nil))
+	if strings.Contains(count(), `component="total",route="/events"`) {
+		t.Fatal("disconnect without an event counted as an event")
+	}
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/events", nil))
+	if !strings.Contains(count(), total) {
+		t.Fatal("stream emitted more or fewer than one sample")
 	}
 }
