@@ -51,32 +51,36 @@
       } else if (!generationChanged) {
         shownRev = Math.max(shownRev, state.rev);
       }
-      // A new cache's clock and revision are independent of the old one's.
-      if (reconciled || (!generationChanged && state.fetched_at > shownAt)) {
+      const receipt = document.querySelector("#latest-freshness [data-receipt]");
+      // Only a matching status can replace the receipt for the displayed rows.
+      if (same && (reconciled || (!generationChanged && state.fetched_at > shownAt))) {
         shownAt = state.fetched_at;
         root.dataset.fetchedAt = String(shownAt);
-        if (same) {
-          const receipt = document.querySelector("#latest-freshness [data-receipt]");
-          if (receipt) receipt.textContent = kstStamp(shownAt);
-          if (!state.run_id) {
-            if (loading) loading.remove();
-            const empty = document.getElementById("latest-empty-state");
-            if (empty) empty.textContent = "선택한 시장에 저장된 점수 회차가 없습니다.";
-          }
-          shownRun = state.run_id || "";
-          root.dataset.runId = shownRun;
+        if (receipt) {
+          receipt.dataset.receipt = String(shownAt);
+          receipt.textContent = kstStamp(shownAt);
         }
+        if (!state.run_id) {
+          if (loading) loading.remove();
+          const empty = document.getElementById("latest-empty-state");
+          if (empty) empty.textContent = "선택한 시장에 저장된 점수 회차가 없습니다.";
+        }
+        shownRun = state.run_id || "";
+        root.dataset.runId = shownRun;
       }
-      // A restarted cache with no snapshot can only report a market-level
-      // failure. Keep the previous receipt while showing that failure.
       const banner = root.querySelector("[data-refresh-error]");
-      const coldFailure = generationChanged && state.fetched_at <= 0 && state.failed;
-      const showFailure = same || coldFailure;
+      const showFailure = same || generationChanged;
       if (banner && (!state.failed || !showFailure)) banner.remove();
-      if (showFailure) {
-        const heading = document.getElementById("latest-freshness");
-        let reason = document.getElementById("freshness-reason");
-        if (!state.stale_reason || !heading) {
+
+      const marketWarning = Boolean(displayed) && (state.failed || (generationChanged && !reconciled));
+      const heading = document.getElementById("latest-freshness");
+      let reason = document.getElementById("freshness-reason");
+      if (same || marketWarning || reason?.dataset.marketWarning) {
+        let message = same || state.failed ? state.stale_reason : "";
+        if (!message && marketWarning) {
+          message = state.failed ? "새 회차 조회 실패" : "최신 회차 확인 중";
+        }
+        if (!message || !heading) {
           if (reason) reason.remove();
         } else {
           if (!reason) {
@@ -86,7 +90,14 @@
             reason.setAttribute("role", "status");
             heading.insertAdjacentElement("afterend", reason);
           }
-          reason.textContent = "오래된 값일 수 있음 · " + state.stale_reason;
+          reason.dataset.marketWarning = marketWarning ? "true" : "";
+          const receivedAt = Number(receipt?.dataset.receipt);
+          const age = receivedAt > 0 ? Math.max(0, Math.floor((Date.now() - receivedAt) / 60000)) : null;
+          // The status can carry the receipt of a different run. Use the
+          // timestamp from the heading, which also follows live row swaps.
+          message = message.split(" · 마지막 정상 수신 ")[0];
+          if (age !== null) message += ` · 마지막 정상 수신 후 ${age}분`;
+          reason.textContent = "오래된 값일 수 있음 · " + message;
         }
       }
       if (state.failed && showFailure) {

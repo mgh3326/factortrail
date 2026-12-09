@@ -494,11 +494,10 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !partial {
-		receipt := page.FetchedAt
 		if selected.RunID != "" {
-			receipt = time.Now() // a pinned run was read from AT just now
+			page.FetchedAt = time.Now() // a pinned run was read from AT just now
 		}
-		page.Freshness = buildFreshness(run, receipt, page.Freshness.Reason)
+		page.Freshness = buildFreshness(run, page.FetchedAt, page.Freshness.Reason)
 	}
 	page.fillRows(run)
 	s.annotateDeltas(r.Context(), &page, run, query.Get("prev_run"))

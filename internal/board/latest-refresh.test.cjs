@@ -10,9 +10,9 @@ const script = readFileSync(join(__dirname, "assets/latest-refresh.js"), "utf8")
 // with `state` did to it.
 async function page({shown, displayed, rev = 5, generation = "cache-a", hasRows = Boolean(shown), state, reason = null, banner = false}) {
   const elements = {};
-  const receipt = {textContent: "before"};
+  const receipt = {textContent: "before", dataset: {receipt: "1000"}};
   const heading = {insertAdjacentElement(_, el) { elements["freshness-reason"] = el; }};
-  if (reason) elements["freshness-reason"] = {textContent: reason, remove() { delete elements["freshness-reason"]; }};
+  if (reason) elements["freshness-reason"] = {textContent: reason, dataset: {}, remove() { delete elements["freshness-reason"]; }};
   let bannerNode = banner ? {remove() { bannerNode = null; }} : null;
   elements["latest-refresh"] = {dataset: {market: "kr", runId: shown, fetchedAt: "1", rev: String(rev), cacheGeneration: generation}, querySelector: (sel) => (sel === "[data-refresh-error]" ? bannerNode : null), append(node) { bannerNode = node; }};
   if (hasRows) elements["board-rows"] = {dataset: {}};
@@ -35,7 +35,7 @@ async function page({shown, displayed, rev = 5, generation = "cache-a", hasRows 
     }),
   };
   runInNewContext(script, {
-    document, URLSearchParams, Intl, Date, Object, Number, String,
+    document, URLSearchParams, Intl, Date: class extends Date { static now() { return 181000; } }, Object, Number, String,
     window: {setTimeout: (fn) => timers.push(fn), location: {assign: (url) => { assigned = url; }}},
     fetch: async () => ({ok: true, json: async () => states.shift()}),
   });
@@ -114,7 +114,7 @@ test("a successful snapshot from a new cache can reload at a lower revision", as
 test("repeated cold failures after restart warn without replacing the shown receipt", async () => {
   const failed = status({cache_generation: "cache-b", fetched_at: 0, run_id: "", failed: true, stale_reason: "AT 응답 시간 초과"});
   const out = await page({shown: "runa", displayed: "runa", state: [failed, failed]});
-  assert.match(out.reason?.textContent ?? "", /AT 응답 시간 초과/);
+  assert.match(out.reason?.textContent ?? "", /AT 응답 시간 초과.*마지막 정상 수신 후 3분/);
   assert.ok(out.banner);
   assert.equal(out.receipt, "before");
   assert.equal(out.assigned, null);
@@ -123,4 +123,19 @@ test("repeated cold failures after restart warn without replacing the shown rece
   assert.equal(recovered.reason, undefined);
   assert.equal(recovered.banner, null);
   assert.notEqual(recovered.receipt, "before");
+});
+
+test("an unreconciled cache warns with the age of the displayed receipt", async () => {
+  const loading = status({cache_generation: "cache-b", fetched_at: 0, run_id: "", rev: 0, loading: true});
+  const failed = status({cache_generation: "cache-b", fetched_at: 121000, run_id: "runb", rev: 1, failed: true, stale_reason: "AT 응답 시간 초과 · 마지막 정상 수신 다른 회차"});
+  const shown = {shown: "runa", displayed: "runa"};
+  const waiting = await page({...shown, state: loading});
+  assert.match(waiting.reason?.textContent ?? "", /최신 회차 확인 중.*마지막 정상 수신 후 3분/);
+  const out = await page({...shown, state: [loading, failed, failed]});
+  assert.match(out.reason?.textContent ?? "", /AT 응답 시간 초과.*마지막 정상 수신 후 3분/);
+  assert.doesNotMatch(out.reason.textContent, /다른 회차/);
+  assert.equal(out.receipt, "before");
+  assert.equal(out.assigned, null);
+  const recovered = await page({...shown, state: [failed, status({cache_generation: "cache-b", rev: 1, run_id: "runb"})]});
+  assert.ok(recovered.assigned);
 });
