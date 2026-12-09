@@ -139,3 +139,17 @@ test("an unreconciled cache warns with the age of the displayed receipt", async 
   const recovered = await page({...shown, state: [failed, status({cache_generation: "cache-b", rev: 1, run_id: "runb"})]});
   assert.ok(recovered.assigned);
 });
+
+test("a fresh successful check rolls back an SSE run the cache never held", async () => {
+  const shown = {shown: "runa", displayed: "runb"};
+  const before = status({attempt_at: 1000, fetched_at: 2000});
+  const inFlight = status({attempt_at: 3000, fetched_at: 2000, loading: true});
+  const failed = status({attempt_at: 3000, fetched_at: 2000, failed: true});
+  const confirmed = status({attempt_at: 5000, fetched_at: 5100});
+
+  const waiting = await page({...shown, state: [before, before, inFlight, failed]});
+  assert.equal(waiting.assigned, null);
+  const rolledBack = await page({...shown, state: [before, before, inFlight, failed, confirmed]});
+  assert.ok(rolledBack.assigned);
+  assert.equal(new URL(rolledBack.assigned, "https://board.test").searchParams.get("prev_run"), "runb");
+});

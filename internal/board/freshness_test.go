@@ -688,7 +688,8 @@ func TestOverlappingBackgroundListRetainsAvailableRuns(t *testing.T) {
 				started: make(chan struct{}, 1), release: release,
 			}
 			var cache *latestRunCache
-			h, err := New(overlappingListSource{source, failForeground}, agedLatest(cached, time.Second), func(s *server) { cache = s.latest })
+			overlap := &overlappingListSource{blockingRunsSource: source, failForeground: failForeground}
+			h, err := New(overlap, agedLatest(cached, time.Second), func(s *server) { cache = s.latest })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -704,6 +705,9 @@ func TestOverlappingBackgroundListRetainsAvailableRuns(t *testing.T) {
 			once.Do(func() { close(release) })
 			waitRefreshDone(t, h)
 			got := cache.snapshot("kr")
+			if !overlap.detailHadOwnBudget {
+				t.Error("detail read reused the list and arbitration context")
+			}
 			if got.run.ID != newest.ID || len(got.runs) != 2 || got.runs[1].ID != history.ID || got.lastErr != nil {
 				t.Fatalf("head = %s, picker entries = %d, stale error = %v", got.run.ID, len(got.runs), got.lastErr)
 			}
@@ -713,10 +717,24 @@ func TestOverlappingBackgroundListRetainsAvailableRuns(t *testing.T) {
 
 type overlappingListSource struct {
 	*blockingRunsSource
-	failForeground bool
+	failForeground     bool
+	listCtx            context.Context
+	detailHadOwnBudget bool
 }
 
-func (s overlappingListSource) LatestRun(ctx context.Context, market string) ([]at.ScoringRunSummary, error) {
+func (s *overlappingListSource) Runs(ctx context.Context, market string) ([]at.ScoringRunSummary, error) {
+	s.listCtx = ctx
+	return s.blockingRunsSource.Runs(ctx, market)
+}
+
+func (s *overlappingListSource) Run(ctx context.Context, market, id string) (at.ScoringRun, error) {
+	deadline, bounded := ctx.Deadline()
+	s.detailHadOwnBudget = s.listCtx.Err() == context.Canceled && ctx.Err() == nil &&
+		bounded && time.Until(deadline) <= backgroundDetailBudget
+	return s.fixture.Run(ctx, market, id)
+}
+
+func (s *overlappingListSource) LatestRun(ctx context.Context, market string) ([]at.ScoringRunSummary, error) {
 	if s.failForeground {
 		return nil, &at.CallError{Code: at.ErrorCodeTimeout}
 	}

@@ -519,6 +519,7 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(struct {
 		FetchedAt int64  `json:"fetched_at"`
+		AttemptAt int64  `json:"attempt_at"`
 		Loading   bool   `json:"loading"`
 		Failed    bool   `json:"failed"`
 		RunID     string `json:"run_id"`
@@ -530,7 +531,7 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 		CacheGeneration string `json:"cache_generation"`
 		// StaleReason is why the cached run may be old; empty when current.
 		StaleReason string `json:"stale_reason"`
-	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh != nil || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, Rev: state.rev, CacheGeneration: s.latest.generation, StaleReason: latestStaleReason(state)})
+	}{FetchedAt: state.fetched.UnixMilli(), AttemptAt: state.attempt.UnixMilli(), Loading: state.refresh != nil || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, Rev: state.rev, CacheGeneration: s.latest.generation, StaleReason: latestStaleReason(state)})
 }
 
 // annotateDeltas marks each visible row with its rank movement against the

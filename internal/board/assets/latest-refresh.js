@@ -7,8 +7,10 @@
   let shownRun = root.dataset.runId || "";
   let shownRev = Number(root.dataset.rev || 0);
   let generation = root.dataset.cacheGeneration || "";
+  let liveRun = "";
+  let liveAttempt = 0;
   const loading = root.querySelector("[data-refresh-loading]");
-  const refreshLatest = () => {
+  const refreshLatest = (displayed) => {
     const params = new URLSearchParams();
     params.set("market", market);
     const board = document.querySelector('#run-picker input[name="board"]');
@@ -18,7 +20,7 @@
     const section = document.getElementById("board-rows");
     const limit = section ? Number(section.dataset.limit || 20) : 20;
     if (limit > 20) params.set("limit", String(limit));
-    if (shownRun) params.set("prev_run", shownRun);
+    if (displayed) params.set("prev_run", displayed);
     window.location.assign("/?" + params);
   };
   const kstStamp = (ms) => {
@@ -30,19 +32,32 @@
   };
   const poll = async () => {
     try {
+      const runNotice = document.getElementById("run-notice");
+      const runAtRequest = runNotice?.dataset.displayedRun;
       const response = await fetch("/latest-status?" + new URLSearchParams({market}), {redirect: "error"});
       if (!response.ok) throw new Error("status");
       const state = await response.json();
-      const runNotice = document.getElementById("run-notice");
       const rows = document.getElementById("board-rows");
       const displayed = rows ? ((runNotice && runNotice.dataset.displayedRun) || shownRun).toLowerCase() : "";
       const current = (state.run_id || "").toLowerCase();
       const same = current === displayed;
       const generationChanged = (state.cache_generation || "") !== generation;
       const reconciled = generationChanged && state.fetched_at > 0 && !state.failed && !state.stale_reason;
+      // The first poll started after a live swap records the attempt already
+      // in flight. Only a later successful attempt can disprove that run at
+      // the same revision.
+      const liveMismatch = Boolean(displayed) && displayed !== shownRun.toLowerCase() && !same;
+      if (!liveMismatch || runAtRequest !== runNotice?.dataset.displayedRun) {
+        liveRun = "";
+      } else if (liveRun !== displayed) {
+        liveRun = displayed;
+        liveAttempt = state.attempt_at;
+      }
+      const checkedAfterSwap = liveRun === displayed && state.attempt_at > liveAttempt &&
+        state.fetched_at >= state.attempt_at && !state.loading && !state.failed && !state.stale_reason;
       const moved = reconciled || (!generationChanged && state.rev > shownRev);
-      if (!same && moved) {
-        refreshLatest();
+      if (!same && (moved || checkedAfterSwap)) {
+        refreshLatest(displayed);
         return;
       }
       if (reconciled) {

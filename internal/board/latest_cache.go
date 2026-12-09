@@ -11,14 +11,13 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
-// latestRefreshTimeout bounds the background list+run read. It is the budget of
-// two provider reads (12 s each): a daytime KR run carries every intraday
-// factor and is far larger than an after-hours run, and a 3 s budget made the
-// refresh fail all day while the request path still read it (hk 8603). Tests
-// shorten it to drive the cold-cache fallback.
-var latestRefreshTimeout = 25 * time.Second
+const (
+	backgroundListBudget  = 25 * time.Second
+	latestRefreshInterval = 10 * time.Second
+)
 
-const latestRefreshInterval = 10 * time.Second
+// The detail read gets a full provider call budget after list arbitration.
+var backgroundDetailBudget = 15 * time.Second
 
 // The shared newest-run check a default open waits for reads the run list and,
 // when the newest run is not the cached one, the run itself. Each read has its
@@ -196,8 +195,8 @@ func (c *latestRunCache) refreshIfDue(market string) {
 		if c.observe != nil {
 			ctx, finish = c.observe(ctx)
 		}
-		ctx, cancel := context.WithTimeout(ctx, latestRefreshTimeout)
-		defer cancel()
+		listCtx, cancelList := context.WithTimeout(ctx, backgroundListBudget)
+		defer cancelList()
 		defer finish()
 		defer func() {
 			c.mu.Lock()
@@ -205,13 +204,14 @@ func (c *latestRunCache) refreshIfDue(market string) {
 			close(done)
 			c.mu.Unlock()
 		}()
-		version, ok := c.backgroundListVersion(ctx, market)
+		version, ok := c.backgroundListVersion(listCtx, market)
 		if !ok {
 			return
 		}
-		runs, err := c.source.Runs(ctx, market)
+		runs, err := c.source.Runs(listCtx, market)
 		runs = newestFirst(runs)
-		ticket, accepted := c.recordBackgroundList(ctx, market, version, runs, err)
+		ticket, accepted := c.recordBackgroundList(listCtx, market, version, runs, err)
+		cancelList()
 		if !accepted {
 			return
 		}
@@ -221,7 +221,9 @@ func (c *latestRunCache) refreshIfDue(market string) {
 		case len(runs) == 0:
 			c.publish(market, ticket, nil, autotrader.ScoringRun{})
 		default:
-			run, err := c.source.Run(ctx, market, runs[0].ID)
+			detailCtx, cancelDetail := context.WithTimeout(ctx, backgroundDetailBudget)
+			defer cancelDetail()
+			run, err := c.source.Run(detailCtx, market, runs[0].ID)
 			if err != nil {
 				c.failed(market, ticket, runs[0], err)
 				return
