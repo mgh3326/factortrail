@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -51,6 +52,12 @@ type contextSnapshot struct {
 	attemptedAt  time.Time
 	lastUsed     time.Time
 	partReceived map[string]time.Time
+}
+
+func (s contextSnapshot) observeCache(ctx context.Context) {
+	for _, at := range s.partReceived {
+		observe.CacheUsed(ctx, at)
+	}
 }
 
 type contextFlight struct {
@@ -100,7 +107,7 @@ func (c *latestContextCache) cached(market, symbol string) (contextSnapshot, boo
 	return cloneContextSnapshot(value), ok, !ok || now.Sub(value.attemptedAt) >= latestContextFreshness
 }
 
-func (c *latestContextCache) read(market, symbol string, force bool) (contextSnapshot, error) {
+func (c *latestContextCache) read(ctx context.Context, market, symbol string, force bool) (contextSnapshot, error) {
 	symbol = autotrader.NormalizeResearchSymbol(market, symbol)
 	key := contextKey(market, symbol)
 	c.mu.Lock()
@@ -111,18 +118,25 @@ func (c *latestContextCache) read(market, symbol string, force bool) (contextSna
 		c.values[key] = value
 		snapshot := cloneContextSnapshot(value)
 		c.mu.Unlock()
+		snapshot.observeCache(ctx)
 		return snapshot, nil
 	}
 	if flight := c.flights[key]; flight != nil {
 		c.mu.Unlock()
-		<-flight.done
-		return flight.snapshotValue(), flight.err
+		stop := observe.ATWait(ctx)
+		defer stop()
+		select {
+		case <-flight.done:
+			return flight.snapshotValue(), flight.err
+		case <-ctx.Done():
+			return contextSnapshot{}, ctx.Err()
+		}
 	}
 	flight := &contextFlight{done: make(chan struct{})}
 	c.flights[key] = flight
 	c.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), latestContextRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), latestContextRequestTimeout)
 	data, err := c.reader.LatestContext(ctx, market, symbol)
 	cancel()
 	c.mu.Lock()
@@ -296,7 +310,7 @@ func (f *contextFlight) snapshotValue() contextSnapshot {
 	return cloneContextSnapshot(*f.snapshot)
 }
 
-func (s server) latestContextFor(market, symbol string, cutoff time.Time) latestContextView {
+func (s server) latestContextFor(ctx context.Context, market, symbol string, cutoff time.Time) latestContextView {
 	symbol = autotrader.NormalizeResearchSymbol(market, symbol)
 	view := latestContextView{Market: market, Symbol: symbol, ReadURL: contextURLWithCutoff(market, symbol, false, cutoff), RefreshURL: contextURLWithCutoff(market, symbol, true, cutoff), Supported: s.contextReader != nil && (market == "kr" || market == "us")}
 	if !view.Supported {
@@ -309,6 +323,7 @@ func (s server) latestContextFor(market, symbol string, cutoff time.Time) latest
 		view.Parts = emptyContextParts(market, "not_confirmed")
 		return view
 	}
+	value.observeCache(ctx)
 	view.Parts = contextParts(value, cutoff, s.contextCache.now())
 	return view
 }
@@ -520,9 +535,9 @@ func (s server) latestSymbolContext(w http.ResponseWriter, r *http.Request) {
 	}
 	view := latestContextView{Market: selected.Market, Symbol: symbol, ReadURL: contextURLWithCutoff(selected.Market, symbol, false, cutoff), RefreshURL: contextURLWithCutoff(selected.Market, symbol, true, cutoff)}
 	if s.contextReader == nil || (selected.Market != "kr" && selected.Market != "us") {
-		view = s.latestContextFor(selected.Market, symbol, time.Time{})
+		view = s.latestContextFor(r.Context(), selected.Market, symbol, time.Time{})
 	} else {
-		snapshot, _ := s.contextCache.read(selected.Market, symbol, query.Get("refresh") == "true")
+		snapshot, _ := s.contextCache.read(r.Context(), selected.Market, symbol, query.Get("refresh") == "true")
 		view = latestContextView{Market: selected.Market, Symbol: symbol, ReadURL: contextURLWithCutoff(selected.Market, symbol, false, cutoff), RefreshURL: contextURLWithCutoff(selected.Market, symbol, true, cutoff), Supported: true}
 		if snapshot.attemptedAt.IsZero() {
 			view.Parts = emptyContextParts(selected.Market, "not_confirmed")

@@ -6,7 +6,8 @@
 {{with chartURL .Market .Board .Row.Symbol}}<p class="symbol-actions"><a href="{{.}}" target="_blank" rel="noopener noreferrer">차트 열기</a></p>{{end}}
 <script defer src="/assets/run-notice.js"></script>
 {{template "first-screen" .First}}
-<details class="symbol-more"{{if and .Prices .Prices.Retro}} open{{end}}>
+<p><a href="{{.DetailURL}}">회고 상세 열기</a></p>
+<details class="symbol-more"{{if .Detail}} open{{end}}>
 <summary>상세 자료 · 점수·시세·리서치·계획 표</summary>
 {{template "headline" .Run}}
 <section class="panel summary" aria-label="후보 요약">
@@ -104,7 +105,7 @@
 <section class="order-request-section" aria-label="승인 요청">
   <h2>승인 요청 · 현재 레벨 플랜</h2>
   {{if levelPlansEnabled}}
-  <div class="empty" role="status" hx-get="{{orderPlansURL .Market .Row.Symbol}}" hx-trigger="load" hx-swap="outerHTML">현재 플랜을 읽는 중입니다.</div>
+  <div class="empty" role="status" hx-get="{{orderPlansURL .Market .Row.Symbol}}" hx-trigger="click" hx-swap="outerHTML"><button type="button">현재 주문 계획 열기</button></div>
   {{else}}
   <div class="empty" role="status"><strong>플랜 읽기 꺼져 있음</strong></div>
   {{end}}
@@ -185,7 +186,7 @@
 {{end}}
 
 {{define "price-minutes"}}
-<section id="symbol-prices" class="panel" aria-label="종목 가격 및 분봉"{{if .Pending}} hx-post="{{.ReadURL}}" hx-trigger="load" hx-swap="outerHTML"{{end}}>
+<section id="symbol-prices" class="panel" aria-label="종목 가격 및 분봉"{{if and .Pending .AutoRead}} hx-post="{{.ReadURL}}" hx-trigger="load" hx-swap="outerHTML"{{end}}>
   {{if .Retro}}
   <h2>회차 컷오프 기준 분봉</h2>
   <a href="{{.LatestURL}}">최신 조회</a>

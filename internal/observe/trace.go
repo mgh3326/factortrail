@@ -39,8 +39,11 @@ type requestTrace struct {
 	metrics *Metrics
 	tx      *sentry.Span
 
-	mu   sync.Mutex
-	done []stageRecord
+	mu                      sync.Mutex
+	done                    []stageRecord
+	waiting                 int
+	waitSince, cacheFetched time.Time
+	waitTime                time.Duration
 }
 
 type stageRecord struct {
@@ -81,7 +84,9 @@ func Start(ctx context.Context, name string) (context.Context, *Stage) {
 // still feed stage-duration metrics and its Sentry spans belong to a separate
 // transaction rather than a completed request transaction.
 func StartBackground(ctx context.Context, metrics *Metrics, errs *Errors, name string) (context.Context, func()) {
-	tr := &requestTrace{metrics: metrics}
+	id, _ := ctx.Value(detachedIDKey{}).(string)
+	tr := &requestTrace{metrics: metrics, id: requestID(id)}
+	ctx = withATTrace(ctx, tr)
 	if errs.tracing() {
 		hub := sentry.NewHub(errs.client, sentry.NewScope())
 		ctx = sentry.SetHubOnContext(ctx, hub)

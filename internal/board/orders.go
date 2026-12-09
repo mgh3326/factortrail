@@ -59,7 +59,7 @@ type orderRow struct {
 type ordersView struct {
 	Mode, Market, Venue, Side, Day string
 	Notice, DataAsOf, First, Next  string
-	Incomplete                     bool
+	Incomplete, Open               bool
 	Rows                           []orderRow
 }
 
@@ -98,6 +98,11 @@ func (s server) ordersPage(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, "orders", v, http.StatusServiceUnavailable)
 		return
 	}
+	v.Open = q.Get("detail") == "1" || q.Get("cursor") != "" || q.Get("paper_page") != ""
+	if !v.Open {
+		s.render(w, r, "orders", v, http.StatusOK)
+		return
+	}
 	var cursor *string
 	if c := q.Get("cursor"); c != "" {
 		cursor = &c
@@ -123,7 +128,7 @@ func (s server) ordersPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (v ordersView) pageURL(cursor *string) string {
-	q := url.Values{"mode": {v.Mode}, "side": {v.Side}}
+	q := url.Values{"mode": {v.Mode}, "side": {v.Side}, "detail": {"1"}}
 	if v.Mode == "live" {
 		q.Set("market", v.Market)
 		q.Set("date", v.Day)

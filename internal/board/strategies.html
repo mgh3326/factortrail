@@ -11,7 +11,7 @@
   <article class="panel strategy" id="strategy-{{.StrategyID}}">
     <h3>{{.StrategyID}} <small>v{{.Version}} · {{.Stage}}</small></h3>
     <dl class="strategy-facts">
-      <dt>실행 상태</dt><dd>{{.Activity.Status}}</dd>
+      {{with .Activity}}<dt>실행 상태</dt><dd>{{.Status}}</dd>{{end}}
       <dt>코드 SHA</dt><dd><code>{{.CodeSHA}}</code></dd>
       <dt>시장</dt><dd>{{.Market}}</dd>
       <dt>예산</dt><dd>{{.Budget}}</dd>
@@ -20,7 +20,9 @@
       <dt>비용 반영 순손익</dt><dd>{{.Net}}</dd>
       <dt>근거</dt><dd>{{if .Evidence}}{{range $i, $ref := .Evidence}}{{if $i}}, {{end}}<code>{{$ref}}</code>{{end}}{{else}}값 없음{{end}}</dd>
     </dl>
-    {{if .Activity.Failure}}
+    {{if not .Activity}}
+    <p><a href="/strategies?activity={{.StrategyID}}#strategy-{{.StrategyID}}">전략 활동 열기</a></p>
+    {{else if .Activity.Failure}}
     <p class="empty" role="status">{{.Activity.Failure}}</p>
     {{else}}
     <section class="strategy-activity" aria-label="전략 활동">

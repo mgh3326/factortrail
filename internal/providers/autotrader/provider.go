@@ -139,7 +139,7 @@ func readHTTPClient(transport http.RoundTripper) *http.Client {
 		rt = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second}
 	}
 	return &http.Client{
-		Transport: rt,
+		Transport: tracedTransport{rt},
 		// A redirect is returned to the caller as a 3xx response, which the
 		// provider treats as a failure. The token is never sent elsewhere.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -340,6 +340,28 @@ func (p *Provider) DataGaps(ctx context.Context, q *DataGapsParams) (Result, err
 
 func (p *Provider) RetroTrades(ctx context.Context, q *RetroTradesParams) (Result, error) {
 	return p.call(ctx, func(ctx context.Context) (*http.Response, error) { return p.client.RetroTrades(ctx, q) })
+}
+
+// LatestDecision reads the stored summary defined in AT PR #3045.
+func (p *Provider) LatestDecision(ctx context.Context, q *RetroDecisionsParams) (Result, error) {
+	target := strings.TrimRight(p.client.Server, "/") + "/trading/api/retro/v1/latest_decision"
+	params := url.Values{"from": {q.From.String()}, "to": {q.To.String()}}
+	if q.Market != nil {
+		params.Set("market", string(*q.Market))
+	}
+	if q.Symbol != nil {
+		params.Set("symbol", *q.Symbol)
+	}
+	return p.call(ctx, func(ctx context.Context) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target+"?"+params.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.client.applyEditors(ctx, req, nil); err != nil {
+			return nil, err
+		}
+		return p.client.Client.Do(req)
+	})
 }
 
 func (p *Provider) RetroDecisions(ctx context.Context, q *RetroDecisionsParams) (Result, error) {

@@ -119,7 +119,11 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	if err != nil {
 		return refuse(err)
 	}
-	handler = observe.Instrument(handler, metrics, errs, routeFunc(cfg.Profile))
+	if cfg.Profile == config.BoardProfile {
+		handler = observe.InstrumentBoard(handler, metrics, errs, log)
+	} else {
+		handler = observe.Instrument(handler, metrics, errs, observe.MCPRoute)
+	}
 
 	if listen == nil {
 		listen = func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
@@ -203,14 +207,6 @@ func tracesSampleRate(profile string) float64 {
 		return 1.0
 	}
 	return 0
-}
-
-// routeFunc is the profile's route labelling for the main listener.
-func routeFunc(profile string) observe.RouteFunc {
-	if profile == config.BoardProfile {
-		return observe.BoardRoute
-	}
-	return observe.MCPRoute
 }
 
 // redactions lists the configured literals that must not appear in any

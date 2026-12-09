@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"fmt"
+	"github.com/mgh3326/factortrail/internal/observe"
 	"math"
 	"net/http"
 	"net/url"
@@ -773,6 +774,7 @@ func industryMemberList(in IndustryBars, view IndustryView, key string, now time
 // industryTossEntry is one session's Toss read. A failed read carries its own
 // retry deadline, measured from the end of that attempt.
 type industryTossEntry struct {
+	readAt  time.Time
 	toss    *IndustryToss
 	gap     string
 	failed  bool
@@ -846,6 +848,8 @@ func (c *industryCache) load(ctx context.Context, src IndustrySource, now time.T
 	sn := c.snap
 	if sn == nil || now.Sub(sn.readyAt) >= sn.ttl || sn.boundary != industryBoundary(now) {
 		sn = c.readBars(ctx, src, now)
+	} else if sn.err == nil {
+		observe.CacheUsed(ctx, sn.readyAt)
 	}
 	sn = c.readToss(ctx, src, sn, now)
 	c.snap = sn
@@ -879,6 +883,7 @@ func (c *industryCache) readToss(ctx context.Context, src IndustrySource, sn *in
 	date := settled[idx]
 	e, ok := sn.toss[date]
 	if ok && (!e.failed || now.Before(e.retryAt)) {
+		observe.CacheUsed(ctx, e.readAt)
 		return sn
 	}
 
@@ -886,7 +891,7 @@ func (c *industryCache) readToss(ctx context.Context, src IndustrySource, sn *in
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), industryReadTimeout)
 	defer cancel()
 	toss, err := src.ReadIndustryToss(readCtx, date)
-	entry := industryTossEntry{toss: toss}
+	entry := industryTossEntry{toss: toss, readAt: now.Add(time.Since(started))}
 	switch {
 	case err != nil:
 		entry.failed = true

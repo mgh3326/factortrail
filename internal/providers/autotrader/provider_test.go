@@ -562,3 +562,26 @@ func mustLocation(t *testing.T, name string) *time.Location {
 	}
 	return loc
 }
+
+func TestLatestDecisionUsesStoredSummaryRoute(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/trading/api/retro/v1/latest_decision" ||
+			r.URL.Query().Encode() != "from=2025-12-09&market=kr&symbol=005930&to=2026-12-09" {
+			t.Errorf("summary target = %s", r.URL)
+		}
+		if r.Header.Get(TokenHeader) != testToken || r.Header.Get(RequestIDHeader) != "board_123" {
+			t.Error("missing retro read authentication or trace header")
+		}
+		fmt.Fprint(w, `{"data":[{"symbol":"005930","decided_at":"2026-12-09T00:30:00Z","reference_price":"71000.00"}]}`)
+	}))
+	defer upstream.Close()
+	p := newProvider(t, upstream.URL, nil)
+	market, symbol := RetroDecisionsParamsMarket("kr"), "005930"
+	ctx := WithRequestTrace(context.Background(), "board_123", func() func() { return func() {} })
+	got, err := p.LatestDecision(ctx, &RetroDecisionsParams{
+		Market: &market, Symbol: &symbol, From: date(t, "2025-12-09"), To: date(t, "2026-12-09"),
+	})
+	if err != nil || got["data"] == nil {
+		t.Fatalf("summary = %v, %v", got, err)
+	}
+}

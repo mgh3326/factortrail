@@ -58,7 +58,7 @@ type strategyView struct {
 	// Evidence is the evidence keys of the current version's stage event.
 	Evidence             []string
 	CanApprove, CanPause bool
-	Activity             strategyActivityView
+	Activity             *strategyActivityView
 }
 
 type strategyActivityView struct {
@@ -138,7 +138,10 @@ func groupStrategies(list []autotrader.Strategy, approvals bool, activity map[st
 			}
 		}
 		groups[i].Items = append(groups[i].Items, newStrategyView(st, approvals))
-		groups[i].Items[len(groups[i].Items)-1].Activity = activity[st.StrategyID]
+		item := &groups[i].Items[len(groups[i].Items)-1]
+		if detail, ok := activity[st.StrategyID]; ok {
+			item.Activity = &detail
+		}
 	}
 	return groups
 }
@@ -153,8 +156,12 @@ func (s server) strategiesPage(w http.ResponseWriter, r *http.Request) {
 		s.strategyError(w, r, err, "전략 목록을 불러올 수 없습니다.")
 		return
 	}
-	activities := make(map[string]strategyActivityView, len(list))
+	id := r.URL.Query().Get("activity")
+	activities := make(map[string]strategyActivityView, 1)
 	for _, st := range list {
+		if st.StrategyID != id {
+			continue
+		}
 		activity, err := s.strategies.Activity(r.Context(), st.StrategyID)
 		if err != nil {
 			activities[st.StrategyID] = strategyActivityFailureView(err)

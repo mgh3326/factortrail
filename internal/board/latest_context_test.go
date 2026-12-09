@@ -61,7 +61,7 @@ func TestSymbolDetailLoadsLatestContextOnceAndShowsScopedProvenance(t *testing.T
 	}
 	pagePath := "/symbol?market=kr&run=" + run.ID + "&symbol=010120"
 	page := request(t, h, http.MethodGet, pagePath, false, http.StatusOK)
-	requireText(t, page, `id="research-context"`, `hx-trigger="load"`, "출처 AT latest-context")
+	requireText(t, page, `id="research-context"`, "리서치 자료 새로고침", "출처 AT latest-context")
 	if calls.Load() != 0 {
 		t.Fatalf("page GET made %d latest-context calls", calls.Load())
 	}
@@ -106,7 +106,7 @@ func TestLatestContextConcurrentOpensShareRequestAndFailureRendersStale(t *testi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := cache.read("kr", "010120", false); err != nil {
+			if _, err := cache.read(context.Background(), "kr", "010120", false); err != nil {
 				t.Errorf("read: %v", err)
 			}
 		}()
@@ -118,7 +118,7 @@ func TestLatestContextConcurrentOpensShareRequestAndFailureRendersStale(t *testi
 	mu.Lock()
 	fail = true
 	mu.Unlock()
-	if _, err := cache.read("kr", "010120", true); err == nil {
+	if _, err := cache.read(context.Background(), "kr", "010120", true); err == nil {
 		t.Fatal("manual refresh unexpectedly succeeded")
 	}
 	value, ok, due := cache.cached("kr", "010120")
@@ -141,7 +141,9 @@ func TestLatestContextConcurrentOpensShareRequestAndFailureRendersStale(t *testi
 	previousNow := cache.now()
 	cache.now = func() time.Time { return previousNow.Add(6 * time.Minute) }
 	cache.mu.Unlock()
-	page := request(t, h, http.MethodGet, "/symbol?market=kr&run="+run.ID+"&symbol=010120", false, http.StatusOK)
+	first := request(t, h, http.MethodGet, "/symbol?market=kr&run="+run.ID+"&symbol=010120", false, http.StatusOK)
+	rejectText(t, first, `hx-trigger="load"`)
+	page := request(t, h, http.MethodGet, "/symbol?detail=retro&market=kr&run="+run.ID+"&symbol=010120", false, http.StatusOK)
 	if !strings.Contains(page, `id="research-context" class="panel research-context" aria-label="최신 종목 리서치 컨텍스트" hx-post=`) {
 		t.Fatal("stale context was not scheduled for a refresh on detail open")
 	}
@@ -177,7 +179,7 @@ func TestLatestContextCacheEvictsLeastRecentlyUsedAndExpiresRetainedEntries(t *t
 	cache.now = func() time.Time { return now }
 	for i := 0; i < 256; i++ {
 		symbol := fmt.Sprintf("S%04d", i)
-		if _, err := cache.read("us", symbol, false); err != nil {
+		if _, err := cache.read(context.Background(), "us", symbol, false); err != nil {
 			t.Fatal(err)
 		}
 		now = now.Add(time.Second)
@@ -186,7 +188,7 @@ func TestLatestContextCacheEvictsLeastRecentlyUsedAndExpiresRetainedEntries(t *t
 		t.Fatal("oldest entry was unexpectedly absent before refresh")
 	}
 	now = now.Add(time.Second)
-	if _, err := cache.read("us", "S0256", false); err != nil {
+	if _, err := cache.read(context.Background(), "us", "S0256", false); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Second)
@@ -210,7 +212,7 @@ func TestLatestContextCacheSnapshotsDoNotSharePartReceiptMap(t *testing.T) {
 		return sampleLatestContext(), nil
 	})
 	cache := newLatestContextCache(reader)
-	if _, err := cache.read("kr", "010120", false); err != nil {
+	if _, err := cache.read(context.Background(), "kr", "010120", false); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, ok, _ := cache.cached("kr", "010120")
@@ -222,7 +224,7 @@ func TestLatestContextCacheSnapshotsDoNotSharePartReceiptMap(t *testing.T) {
 	if !ok || retained.partReceived["news"].IsZero() {
 		t.Fatal("caller mutation changed the cache's per-part receipt map")
 	}
-	readSnapshot, err := cache.read("kr", "010120", false)
+	readSnapshot, err := cache.read(context.Background(), "kr", "010120", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +240,7 @@ func TestLatestContextFastReadsCloneReceiptMapBeforeConcurrentRefresh(t *testing
 		return sampleLatestContext(), nil
 	})
 	cache := newLatestContextCache(reader)
-	if _, err := cache.read("kr", "010120", false); err != nil {
+	if _, err := cache.read(context.Background(), "kr", "010120", false); err != nil {
 		t.Fatal(err)
 	}
 	cache.mu.Lock()
@@ -258,7 +260,7 @@ func TestLatestContextFastReadsCloneReceiptMapBeforeConcurrentRefresh(t *testing
 			defer wg.Done()
 			<-start
 			for i := 0; i < 100; i++ {
-				if _, err := cache.read("kr", "010120", force); err != nil {
+				if _, err := cache.read(context.Background(), "kr", "010120", force); err != nil {
 					t.Errorf("read (force=%v): %v", force, err)
 					return
 				}
