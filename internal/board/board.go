@@ -60,8 +60,11 @@ type server struct {
 	views          *template.Template
 	runs           *runFeed
 	movers         MoverSource
-	moverTrades    MoverTradeSource
-	moverSnapshot  *moverSnapshot
+	// industry is nil unless WithIndustry enabled the KR industry tab.
+	industry      IndustrySource
+	industryCache *industryCache
+	moverTrades   MoverTradeSource
+	moverSnapshot *moverSnapshot
 	// swingSource is nil unless WithSwing enabled the kr swing marker.
 	swingSource SwingSource
 	// strategies is nil unless WithStrategies enabled the page.
@@ -204,6 +207,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /live-rsi", s.trackRoute("live-rsi", s.liveRSIFragment))
 	mux.HandleFunc("POST /live-rsi/request", s.trackRoute("live-rsi.request", s.requestLiveRSI))
 	mux.HandleFunc("GET /movers", s.trackRoute("movers", s.moversPage))
+	mux.HandleFunc("GET /industry", s.trackRoute("industry", s.industryPage))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
 	mux.HandleFunc("GET /strategies", s.trackRoute("strategies", s.strategiesPage))
 	mux.HandleFunc("GET /orders", s.trackRoute("orders", s.ordersPage))
@@ -398,6 +402,7 @@ func screenLinks(market, runID, current string) []link {
 	return []link{
 		{Name: "후보 점수표", URL: candidateScreenURL(market, runID), Current: current == "board"},
 		{Name: "오늘 움직임", URL: moversScreenURL(market, runID), Current: current == "movers"},
+		{Name: "산업", URL: industryMarketURL(market), Current: current == "industry"},
 	}
 }
 
