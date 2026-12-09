@@ -932,7 +932,7 @@ func (s server) industryPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := industryPage{Market: market}
-	page.Screens = screenLinks(market, "", "industry")
+	page.Screens = screenLinks(market, "", "industry", query)
 	for _, m := range markets {
 		page.Markets = append(page.Markets, link{Name: label(m), URL: industryMarketURL(m), Current: m == market})
 	}

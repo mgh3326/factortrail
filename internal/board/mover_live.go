@@ -208,7 +208,7 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 	}
 	fragment := r.Header.Get("HX-Request") == "true"
 	page := moversPage{Market: market, RunID: runID}
-	page.Screens = screenLinks(market, runID, "movers")
+	page.Screens = screenLinks(market, runID, "movers", query)
 	for _, m := range markets {
 		// A stored run belongs to one market: switching markets drops it,
 		// like the candidate market nav. Only the current market keeps it.
