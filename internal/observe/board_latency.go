@@ -2,13 +2,15 @@ package observe
 
 import (
 	"context"
-	"log/slog"
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
 type firstEventKey struct{}
+type detachedIDKey struct{}
 
 // FirstEvent records the first successfully flushed application event.
 func FirstEvent(ctx context.Context) {
@@ -68,18 +70,30 @@ func (h *instrumented) boardSample(route string, sw *statusWriter, tr *requestTr
 	h.metrics.boardLatency.WithLabelValues(route, "total").Observe(total.Seconds())
 	h.metrics.boardLatency.WithLabelValues(route, "at_wait").Observe(wait.Seconds())
 	h.metrics.boardLatency.WithLabelValues(route, "local").Observe(local.Seconds())
-	fields := []any{"request_id", tr.id, "route", route, "status", sw.status,
+	tag := sha256.Sum256([]byte(tr.id))
+	fields := []any{"request_id", tr.id, "db_tag", "at-" + hex.EncodeToString(tag[:16]), "route", route, "status", sw.status,
 		"total_ms", millis(total), "at_wait_ms", millis(wait), "local_ms", millis(local)}
 	if !fetched.IsZero() {
 		age := max(end.Sub(fetched), 0)
 		h.metrics.boardLatency.WithLabelValues(route, "cache_age").Observe(age.Seconds())
 		fields = append(fields, "cache_age_ms", millis(age))
 	}
-	slog.Info("board request", fields...)
+	h.log.Info("board request", fields...)
 }
 
 func millis(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
 func withATTrace(ctx context.Context, tr *requestTrace) context.Context {
 	return autotrader.WithRequestTrace(ctx, tr.id, tr.startWait)
+}
+
+// DetachAT preserves correlation for asynchronous writes without counting them
+// as wait on the request that enqueued them.
+func DetachAT(ctx context.Context) context.Context {
+	detached := context.Background()
+	if tr, _ := ctx.Value(traceKey{}).(*requestTrace); tr != nil {
+		detached = context.WithValue(detached, detachedIDKey{}, tr.id)
+		detached = autotrader.WithRequestTrace(detached, tr.id, func() func() { return func() {} })
+	}
+	return detached
 }

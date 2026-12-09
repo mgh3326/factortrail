@@ -80,7 +80,7 @@ func swingPage(t *testing.T, src *swingFake, market, symbol string, opts ...Opti
 	if err != nil {
 		t.Fatal(err)
 	}
-	return html.UnescapeString(request(t, h, "GET", "/symbol?market="+market+"&run="+runID+"&symbol="+symbol, false, 200))
+	return html.UnescapeString(request(t, h, "GET", "/symbol?detail=retro&market="+market+"&run="+runID+"&symbol="+symbol, false, 200))
 }
 
 func TestSwingMarkerShowsGroupTimesConditionsAndOutcomes(t *testing.T) {
@@ -180,7 +180,7 @@ func TestSwingWithoutSourceLeavesThePageUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=SYN001", false, 200)
+	body := request(t, h, "GET", "/symbol?detail=retro&market=kr&run="+runID+"&symbol=SYN001", false, 200)
 	rejectText(t, body, "스윙 신호")
 }
 

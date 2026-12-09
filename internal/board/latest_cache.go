@@ -191,7 +191,7 @@ func (c *latestRunCache) refreshIfDue(ctx context.Context, market string) {
 	c.mu.Unlock()
 
 	go func() {
-		ctx := context.WithoutCancel(ctx)
+		ctx := observe.DetachAT(ctx)
 		finish := func() {}
 		if c.observe != nil {
 			ctx, finish = c.observe(ctx)

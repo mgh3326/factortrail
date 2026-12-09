@@ -58,7 +58,7 @@ func reproPage(t *testing.T, run at.ScoringRun, rowKind string, opts ...Option) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return request(t, h, "GET", "/symbol?board=buy&market=upbit&row_kind="+rowKind+"&run="+reproRunID+"&symbol=KRW-BTC", false, 200)
+	return request(t, h, "GET", "/symbol?detail=retro&board=buy&market=upbit&row_kind="+rowKind+"&run="+reproRunID+"&symbol=KRW-BTC", false, 200)
 }
 
 // Acceptance 1: the add-on row without its own plan shows no plan card; the

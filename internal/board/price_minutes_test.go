@@ -332,7 +332,7 @@ func TestRunlessLatestSymbolFirstEntryUsesLatestClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := request(t, handler, http.MethodGet, "/symbol?market=kr&symbol=010120", false, http.StatusOK)
-	requireText(t, page, "010120", "저장 점수 없음", "hx-trigger=\"load\"", "hx-post=\"/symbol/prices?")
+	requireText(t, page, "010120", "저장 점수 없음", "hx-post=\"/symbol/prices?")
 	if calls.Load() != 0 {
 		t.Fatal("rendering a run-less detail page called latest before its first-entry request")
 	}

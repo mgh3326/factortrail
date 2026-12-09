@@ -42,7 +42,7 @@ func strategyArticle(t *testing.T, body, id string) string {
 
 func TestStrategyCardShowsPlannedOrdersWithStratrunVerdict(t *testing.T) {
 	h, _ := newStrategiesBoard(t, "")
-	article := strategyArticle(t, get(h, "/strategies").Body.String(), "mock_one")
+	article := strategyArticle(t, get(h, "/strategies?activity=mock_one").Body.String(), "mock_one")
 	for _, want := range []string{
 		"<h4>예정 주문",
 		"005930", "71,000", "213,000", "74,000", "69,000", "68,000", "2026-12-07 15:30:00 KST",
@@ -65,7 +65,7 @@ func TestStrategyCardShowsPlannedOrdersWithStratrunVerdict(t *testing.T) {
 
 func TestStrategyCardShowsE1ChildRequestStates(t *testing.T) {
 	h, _ := newStrategiesBoard(t, "")
-	article := strategyArticle(t, get(h, "/strategies").Body.String(), "mock_one")
+	article := strategyArticle(t, get(h, "/strategies?activity=mock_one").Body.String(), "mock_one")
 	for _, want := range []string{
 		"<h4>E1 주문 요청</h4>",
 		"2026-12-04 09:01:02 KST", "submit · 수량 3 · 71,000원", "브로커 접수", "주문번호 0000123", "플랜 31 v3", "entry",
@@ -80,9 +80,7 @@ func TestStrategyCardShowsE1ChildRequestStates(t *testing.T) {
 
 func TestStrategyCardNeverShowsAMissingOrderSourceAsEmpty(t *testing.T) {
 	h, _ := newStrategiesBoard(t, "")
-	body := get(h, "/strategies").Body.String()
-
-	live := strategyArticle(t, body, "live_one")
+	live := strategyArticle(t, get(h, "/strategies?activity=live_one").Body.String(), "live_one")
 	if !strings.Contains(live, "이 전략의 최신 배치에 실행 대상(active) 플랜이 없습니다.") {
 		t.Error("an available, empty planned_orders source must say so")
 	}
@@ -90,7 +88,7 @@ func TestStrategyCardNeverShowsAMissingOrderSourceAsEmpty(t *testing.T) {
 		t.Error("an unreadable E1 source must show its failure, not an empty list")
 	}
 
-	old := strategyArticle(t, body, "cand_one")
+	old := strategyArticle(t, get(h, "/strategies?activity=cand_one").Body.String(), "cand_one")
 	for _, want := range []string{"AT가 예정 주문을 아직 제공하지 않습니다.", "AT가 E1 주문 요청을 아직 제공하지 않습니다."} {
 		if !strings.Contains(old, want) {
 			t.Errorf("an AT without the keys must say %q", want)

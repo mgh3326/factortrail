@@ -120,7 +120,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		return refuse(err)
 	}
 	if cfg.Profile == config.BoardProfile {
-		handler = observe.InstrumentBoard(handler, metrics, errs)
+		handler = observe.InstrumentBoard(handler, metrics, errs, log)
 	} else {
 		handler = observe.Instrument(handler, metrics, errs, observe.MCPRoute)
 	}

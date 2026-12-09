@@ -79,8 +79,8 @@ func Instrument(next http.Handler, m *Metrics, e *Errors, route RouteFunc) http.
 }
 
 // InstrumentBoard adds board request logs and latency summaries.
-func InstrumentBoard(next http.Handler, m *Metrics, e *Errors) http.Handler {
-	return &instrumented{next: next, metrics: m, errs: e, route: BoardRoute, board: true}
+func InstrumentBoard(next http.Handler, m *Metrics, e *Errors, log *slog.Logger) http.Handler {
+	return &instrumented{next: next, metrics: m, errs: e, route: BoardRoute, board: true, log: log}
 }
 
 type instrumented struct {
@@ -89,6 +89,7 @@ type instrumented struct {
 	errs    *Errors
 	route   RouteFunc
 	board   bool
+	log     *slog.Logger
 }
 
 func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +97,7 @@ func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tr := &requestTrace{id: requestID(r.Header.Get(requestIDHeader)), metrics: h.metrics}
 	w.Header().Set(requestIDHeader, tr.id)
 	ctx := context.WithValue(r.Context(), traceKey{}, tr)
-	if h.errs.tracing() && label != routeHealthz {
+	if h.errs.tracing() && label != routeHealthz && !(h.board && label == "/events") {
 		ctx, tr.tx = h.errs.startTransaction(ctx, transactionName(r.Method, label))
 	}
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK, trace: tr}
@@ -115,7 +116,7 @@ func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			sampled.Do(func() {
 				if sw.Header().Get("Content-Type") == "text/event-stream" {
-					slog.Info("board stream closed before first event", "request_id", tr.id, "route", label, "status", sw.status)
+					h.log.Info("board stream closed before first event", "request_id", tr.id, "route", label, "status", sw.status)
 					return
 				}
 				h.boardSample(label, sw, tr, start)

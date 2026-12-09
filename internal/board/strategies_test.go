@@ -27,6 +27,7 @@ const strategyList = `{"market":null,"strategies":[
 ]}`
 
 type fakeAT struct {
+	activityCalls    []string
 	mu               sync.Mutex
 	posts            []fakePost
 	gets             int
@@ -48,6 +49,7 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/activity") {
 			parts := strings.Split(r.URL.Path, "/")
 			id := parts[len(parts)-2]
+			f.activityCalls = append(f.activityCalls, id)
 			if status := f.activityStatuses[id]; status != 0 {
 				w.WriteHeader(status)
 				io.WriteString(w, `{"detail":"unavailable"}`)
@@ -135,13 +137,20 @@ func confirmForm(id string) url.Values {
 }
 
 func TestStrategiesPageShowsDetailAndButtonsOnlyOnTheRightStages(t *testing.T) {
-	h, _ := newStrategiesBoard(t, "approval-token")
-	rec := get(h, "/strategies")
+	h, fake := newStrategiesBoard(t, "approval-token")
+	initial := get(h, "/strategies").Body.String()
+	if len(fake.activityCalls) != 0 || !strings.Contains(initial, "전략 활동 열기") {
+		t.Fatalf("strategy first screen = activity calls %v", fake.activityCalls)
+	}
+	rec := get(h, "/strategies?activity=live_one")
+	if len(fake.activityCalls) != 1 || fake.activityCalls[0] != "live_one" {
+		t.Fatalf("strategy detail calls = %v", fake.activityCalls)
+	}
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{strategySHA, "binance, upbit", "시장 3000000 KRW · 기본 종목 1500000 KRW", "1.76", "232", "88.8", "evidence/b", "decision/x", "단계 이력", "/strategies\">전략", "실전 실행 중", "모의 실행 중", "최근 신호", "최근 체결", "2026-12-03T05:01:00Z", "005930", "buy", "수량 2", "가격 71000", "KIS", "below_threshold", "점수가 기준보다 낮음", "2026-12-10", "미제공", "not_persisted", "조회 실패", "UndefinedTable"} {
+	for _, want := range []string{strategySHA, "binance, upbit", "시장 3000000 KRW · 기본 종목 1500000 KRW", "1.76", "232", "88.8", "evidence/b", "decision/x", "단계 이력", "/strategies\">전략", "실전 실행 중", "최근 신호", "최근 체결", "2026-12-03T05:01:00Z", "005930", "buy", "수량 2", "가격 71000", "KIS", "below_threshold", "점수가 기준보다 낮음", "2026-12-10", "미제공", "not_persisted", "조회 실패", "UndefinedTable"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -190,7 +199,7 @@ func TestStrategiesPageShowsATActivityUnavailableStatuses(t *testing.T) {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			h, fake := newStrategiesBoard(t, "")
 			fake.activityStatuses = map[string]int{"mock_one": status}
-			rec := get(h, "/strategies")
+			rec := get(h, "/strategies?activity=mock_one")
 			body := rec.Body.String()
 			if rec.Code != http.StatusOK || !strings.Contains(body, "AT 조회 불가 (HTTP "+strconv.Itoa(status)) || !strings.Contains(body, "조회 불가") {
 				t.Fatalf("status %d body %s", rec.Code, body)
@@ -208,7 +217,7 @@ func TestStrategiesPageShowsATActivityUnavailableStatuses(t *testing.T) {
 func TestStrategiesPageKeepsEmptyActivityMessagesInListItems(t *testing.T) {
 	h, fake := newStrategiesBoard(t, "")
 	fake.emptyActivity = true
-	body := get(h, "/strategies").Body.String()
+	body := get(h, "/strategies?activity=mock_one").Body.String()
 	for _, want := range []string{
 		`<ul><li>표시할 신호가 없습니다. 원천 상태를 확인하세요.</li></ul>`,
 		`<ul><li>표시할 체결이 없습니다. 원천 상태를 확인하세요.</li></ul>`,

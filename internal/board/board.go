@@ -742,26 +742,30 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	detail := query.Get("detail") == "retro" || query.Get("price_mode") == "retro"
+	detailURL := selected.url("/symbol", symbol) + "&detail=retro"
 	if selected.RunID == "" {
 		name := query.Get("name")
 		view := &priceMinutes{Market: selected.Market, LatestURL: selected.url("/symbol", symbol), ReadURL: selected.url("/symbol/prices", symbol)}
 		view.CanRefresh = s.latestMinutes != nil && (selected.Market == "kr" || selected.Market == "us")
 		view.Pending = view.CanRefresh
+		view.AutoRead = detail
 		if !view.CanRefresh {
 			view.Status = autotrader.LatestUnsupported
 		} else {
 			view.Pending = true
 		}
-		research := s.latestContextFor(selected.Market, symbol, time.Time{})
-		first := s.firstScreenFor(r.Context(), selected.Market, symbol, nil, research, view)
+		research := s.latestContextFor(r.Context(), selected.Market, symbol, time.Time{})
+		research.ShouldRead = detail && research.ShouldRead
+		first := s.firstScreenFor(r.Context(), selected.Market, symbol, nil, research, view, detail)
 		view.ReadURL = withSince(view.ReadURL, first.since)
 		research.ReadURL, research.RefreshURL = withSince(research.ReadURL, first.since), withSince(research.RefreshURL, first.since)
 		s.render(w, r, "symbol-latest", struct {
-			Market, Symbol, Name, Back string
-			First                      firstScreen
-			Prices                     *priceMinutes
-			Context                    latestContextView
-		}{selected.Market, symbol, name, selected.url("/", ""), first, view, research}, http.StatusOK)
+			Market, Symbol, Name, Back, DetailURL string
+			First                                 firstScreen
+			Prices                                *priceMinutes
+			Context                               latestContextView
+		}{selected.Market, symbol, name, selected.url("/", ""), detailURL, first, view, research}, http.StatusOK)
 		return
 	}
 	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
@@ -815,35 +819,42 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 			}
 			if !retro && (prices == nil || s.rsi != nil) {
 				rsi, _, rsiErr = s.liveRSIData(r.Context(), selected.Market, symbol, nowFunc())
-				request = s.requests.client != nil && s.sessions != nil && rsiErr == ""
+				request = detail && s.requests.client != nil && s.sessions != nil && rsiErr == ""
 			}
-			poll := liveRSIPoll(rsi) || request
-			research := s.latestContextFor(selected.Market, symbol, run.CutoffAt)
-			first := s.firstScreenFor(r.Context(), selected.Market, symbol, &symbolRun{run: run, board: selected.Board, row: row}, research, prices)
+			poll := detail && (liveRSIPoll(rsi) || request)
+			research := s.latestContextFor(r.Context(), selected.Market, symbol, run.CutoffAt)
+			research.ShouldRead = detail && research.ShouldRead
+			first := s.firstScreenFor(r.Context(), selected.Market, symbol, &symbolRun{run: run, board: selected.Board, row: row}, research, prices, detail)
 			if prices != nil && !prices.Retro {
+				prices.AutoRead = detail
 				prices.ReadURL = withSince(prices.ReadURL, first.since)
 			}
 			research.ReadURL, research.RefreshURL = withSince(research.ReadURL, first.since), withSince(research.RefreshURL, first.since)
-			swing := s.swing(r.Context(), selected.Market, symbol, run.CutoffAt)
-			timeline := withSwingEntries(s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary), swing)
+			var swing *swingSection
+			var timeline *timelineSection
+			if detail {
+				swing = s.swing(r.Context(), selected.Market, symbol, run.CutoffAt)
+				timeline = withSwingEntries(s.timeline(r.Context(), selected.Market, symbol, run.ScoringRunSummary), swing)
+			}
 			s.render(w, r, "symbol", struct {
 				selection
-				Run        *autotrader.ScoringRun
-				Row        autotrader.ScoringRow
-				Factors    []factorGroup
-				DataUse    []dataUseItem
-				RSI        []liveRSIValue
-				RSIError   string
-				Poll       bool
-				Request    bool
-				Symbol     string
-				Name, Back string
-				Timeline   *timelineSection
-				Prices     *priceMinutes
-				Swing      *swingSection
-				Context    latestContextView
-				First      firstScreen
-			}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), timeline, prices, swing, research, first}, http.StatusOK)
+				Run                   *autotrader.ScoringRun
+				Row                   autotrader.ScoringRow
+				Factors               []factorGroup
+				DataUse               []dataUseItem
+				RSI                   []liveRSIValue
+				RSIError              string
+				Poll                  bool
+				Request               bool
+				Symbol                string
+				Name, Back, DetailURL string
+				Detail                bool
+				Timeline              *timelineSection
+				Prices                *priceMinutes
+				Swing                 *swingSection
+				Context               latestContextView
+				First                 firstScreen
+			}{selected, &run, row, factorGroups(row.Factors), buildDataUse(run, row, s.latestStoredTimes(r.Context(), run.Market, symbol)), rsi, rsiErr, poll, request, symbol, name, selected.url("/", ""), detailURL, detail, timeline, prices, swing, research, first}, http.StatusOK)
 			return
 		}
 	}

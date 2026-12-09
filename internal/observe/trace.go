@@ -84,10 +84,8 @@ func Start(ctx context.Context, name string) (context.Context, *Stage) {
 // still feed stage-duration metrics and its Sentry spans belong to a separate
 // transaction rather than a completed request transaction.
 func StartBackground(ctx context.Context, metrics *Metrics, errs *Errors, name string) (context.Context, func()) {
-	tr := &requestTrace{metrics: metrics, id: requestID("")}
-	if parent, _ := ctx.Value(traceKey{}).(*requestTrace); parent != nil {
-		tr.id = parent.id
-	}
+	id, _ := ctx.Value(detachedIDKey{}).(string)
+	tr := &requestTrace{metrics: metrics, id: requestID(id)}
 	ctx = withATTrace(ctx, tr)
 	if errs.tracing() {
 		hub := sentry.NewHub(errs.client, sentry.NewScope())
