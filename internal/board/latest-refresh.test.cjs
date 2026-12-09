@@ -10,8 +10,8 @@ const script = readFileSync(join(__dirname, "assets/latest-refresh.js"), "utf8")
 // with `state` did to it.
 async function page({shown, displayed, rev = 5, generation = "cache-a", hasRows = Boolean(shown), state, reason = null, banner = false}) {
   const elements = {};
-  const receipt = {textContent: "before", dataset: {receipt: "1000"}};
-  const heading = {insertAdjacentElement(_, el) { elements["freshness-reason"] = el; }};
+  const receipt = {textContent: "before"};
+  const heading = {dataset: {receivedAt: "1000"}, insertAdjacentElement(_, el) { elements["freshness-reason"] = el; }};
   if (reason) elements["freshness-reason"] = {textContent: reason, dataset: {}, remove() { delete elements["freshness-reason"]; }};
   let bannerNode = banner ? {remove() { bannerNode = null; }} : null;
   elements["latest-refresh"] = {dataset: {market: "kr", runId: shown, fetchedAt: "1", rev: String(rev), cacheGeneration: generation}, querySelector: (sel) => (sel === "[data-refresh-error]" ? bannerNode : null), append(node) { bannerNode = node; }};

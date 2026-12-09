@@ -44,7 +44,7 @@
 <section class="session-heading" id="session-heading" aria-label="시장 상태">
   <h2>현재 장: {{currentSession .Market}}</h2>
   <p>저장 점수: {{storedSession .Run}} {{cutoffHM .Run.CutoffAt}} · <time datetime="{{.Run.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .Run.CutoffAt}}</time></p>
-  <p id="latest-freshness" data-cutoff-hm="{{cutoffHM .Run.CutoffAt}}">회차 생성 <span data-generated>{{.Freshness.Generated}}</span> · 입력 기준 <span data-basis>{{.Freshness.Basis}}</span> · 마지막 정상 수신 <span data-receipt="{{.FetchedAt.UnixMilli}}">{{.Freshness.Receipt}}</span></p>
+  <p id="latest-freshness" data-received-at="{{.FetchedAt.UnixMilli}}" data-cutoff-hm="{{cutoffHM .Run.CutoffAt}}">회차 생성 <span data-generated>{{.Freshness.Generated}}</span> · 입력 기준 <span data-basis>{{.Freshness.Basis}}</span> · 마지막 정상 수신 <span data-receipt>{{.Freshness.Receipt}}</span></p>
   {{with .Freshness.BasisNote}}<p class="muted" id="freshness-basis-note">입력 기준 · {{.}}</p>{{end}}
   {{with .Freshness.Reason}}<p class="muted" role="status" id="freshness-reason">오래된 값일 수 있음 · {{.}}</p>{{end}}
   <p>점수에 쓴 가격 기준: {{priceBasisValue .Run}} <span class="time-separator">|</span> <span>점수 시각</span> · {{date .Run.StoredAt}}</p>

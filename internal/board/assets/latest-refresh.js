@@ -51,15 +51,14 @@
       } else if (!generationChanged) {
         shownRev = Math.max(shownRev, state.rev);
       }
+      const heading = document.getElementById("latest-freshness");
       const receipt = document.querySelector("#latest-freshness [data-receipt]");
       // Only a matching status can replace the receipt for the displayed rows.
       if (same && (reconciled || (!generationChanged && state.fetched_at > shownAt))) {
         shownAt = state.fetched_at;
         root.dataset.fetchedAt = String(shownAt);
-        if (receipt) {
-          receipt.dataset.receipt = String(shownAt);
-          receipt.textContent = kstStamp(shownAt);
-        }
+        if (heading) heading.dataset.receivedAt = String(shownAt);
+        if (receipt) receipt.textContent = kstStamp(shownAt);
         if (!state.run_id) {
           if (loading) loading.remove();
           const empty = document.getElementById("latest-empty-state");
@@ -73,7 +72,6 @@
       if (banner && (!state.failed || !showFailure)) banner.remove();
 
       const marketWarning = Boolean(displayed) && (state.failed || (generationChanged && !reconciled));
-      const heading = document.getElementById("latest-freshness");
       let reason = document.getElementById("freshness-reason");
       if (same || marketWarning || reason?.dataset.marketWarning) {
         let message = same || state.failed ? state.stale_reason : "";
@@ -91,7 +89,7 @@
             heading.insertAdjacentElement("afterend", reason);
           }
           reason.dataset.marketWarning = marketWarning ? "true" : "";
-          const receivedAt = Number(receipt?.dataset.receipt);
+          const receivedAt = Number(heading.dataset.receivedAt);
           const age = receivedAt > 0 ? Math.max(0, Math.floor((Date.now() - receivedAt) / 60000)) : null;
           // The status can carry the receipt of a different run. Use the
           // timestamp from the heading, which also follows live row swaps.
