@@ -61,7 +61,7 @@ const (
 		WHERE s.market = 'KR' AND s.ranking_type = 'TOP_GAINERS' AND s.duration = '1d' AND r.rank <= 3
 		  AND (s.first_received_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
 		LIMIT 400`
-	moverBarsQuery = `SELECT symbol, time_utc, venue, open::double precision, close::double precision,
+	moverBarsQuery = `SELECT symbol, time_utc, venue, session_segment, open::double precision, close::double precision,
 			value::double precision, retrieved_at
 		FROM research.kr_candles_1m
 		WHERE session_date_kst = $1::date AND symbol = ANY($2::text[])
@@ -361,7 +361,7 @@ func (p *Postgres) moverBars(ctx context.Context, date string, symbols []string)
 	for rows.Next() {
 		var sym string
 		var b board.MoverBar
-		if err := rows.Scan(&sym, &b.At, &b.Venue, &b.Open, &b.Close, &b.Value, &b.ReceivedAt); err != nil {
+		if err := rows.Scan(&sym, &b.At, &b.Venue, &b.Segment, &b.Open, &b.Close, &b.Value, &b.ReceivedAt); err != nil {
 			return nil, err
 		}
 		out[sym] = append(out[sym], b)

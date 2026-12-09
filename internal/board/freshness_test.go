@@ -180,7 +180,7 @@ func TestMoverThreeTimesAndStaleReason(t *testing.T) {
 	}
 	// Current read of old stored minutes: AT's collector is behind.
 	v := moverFreshnessAt(5*time.Second, 40*time.Minute, nil, nil)
-	if v.Generated != "2026-12-03 14:21 KST" || v.Basis != "저장 분봉 2026-12-03 13:40 KST" || v.Receipt != "2026-12-03 13:42 KST" {
+	if v.Generated != "2026-12-03 14:21:55 KST" || v.Basis != "저장 분봉 2026-12-03 13:40 KST" || v.Receipt != "2026-12-03 13:42 KST" {
 		t.Fatalf("three times = %+v", v)
 	}
 	if !strings.Contains(v.Reason, "수집 지연") || !strings.Contains(v.Reason, "읽기는 정상") {

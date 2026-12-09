@@ -102,7 +102,7 @@ func TestPriceBasisMoverMinutePricesCarryTheirSession(t *testing.T) {
 			body := basisMoversPage(t, "005930", krBar(tc.venue, tc.at, 190900),
 				PrevClose{Close: 187000, Date: "2026-12-03", Source: "krx_official_daily"}, tc.at.Add(time.Minute))
 
-			requireTwice(t, body, "<small>2026-12-04 · "+tc.session+" · 출처 kr_candles_1m</small>")
+			requireTwice(t, body, "<small>2026-12-04 · "+tc.venue+" · "+tc.session+" · 출처 kr_candles_1m · 봉 최초 수신 "+hms(tc.at.Add(time.Minute))+"</small>")
 			requireText(t, body, tc.at.Format("15:04")+" 190,900")
 			rejectText(t, body, "종가 190,900")
 			if got := closeHeading.FindString(body); got != "" {

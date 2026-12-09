@@ -78,30 +78,46 @@ func rowOf(t *testing.T, section moverSection, symbol string) moverRow {
 	return moverRow{}
 }
 
-func TestMoverCoverageStatesFor20261203(t *testing.T) {
+func TestMoverCoverageStates(t *testing.T) {
+	for _, tc := range []struct {
+		name, symbol, want string
+		age                time.Duration
+		noBars             bool
+		failedInput        string
+	}{
+		{name: "target without bars", symbol: "267260", want: CoverageNotCollected, noBars: true},
+		{name: "ranking only", symbol: "012330", want: CoverageNotTarget},
+		{name: "old minute", symbol: "267260", want: CoverageDelayed, age: 16 * time.Minute},
+		{name: "minute query failure with cached bars", symbol: "267260", want: CoverageFetchFailed, failedInput: "분봉"},
+		{name: "ranking existence failure", symbol: "012330", want: CoverageFetchFailed, failedInput: "분봉 존재 여부"},
+		{name: "fresh minute has no exception", symbol: "267260"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, now := moversFixture()
+			if tc.noBars {
+				delete(data.Bars, tc.symbol)
+			}
+			if tc.failedInput != "" {
+				data.Gaps = map[string]string{tc.failedInput: "읽을 수 없음"}
+			}
+			row := rowOf(t, buildMovers(data, now.Add(tc.age)), tc.symbol)
+			if row.State != tc.want {
+				t.Errorf("state = %q, want %q", row.State, tc.want)
+			}
+		})
+	}
+
 	data, now := moversFixture()
 	section := buildMovers(data, now)
-	got := map[string]string{
-		"267260": rowOf(t, section, "267260").State,
-		"034020": rowOf(t, section, "034020").State,
-		"012330": rowOf(t, section, "012330").State,
-	}
-	want := map[string]string{"267260": CoverageReceiptDelayed, "034020": CoverageCaptured, "012330": CoverageNotSelected}
-	for symbol, state := range want {
-		if got[symbol] != state {
-			t.Errorf("%s = %s, want %s", symbol, got[symbol], state)
-		}
-	}
 	hd := rowOf(t, section, "267260")
 	if hd.CapturedAt != "09:06:12" || hd.FirstReceipt != "09:21:58" || hd.ReceiptDelay != "15분 46초" {
 		t.Errorf("267260 capture/receipt = %s / %s / %s", hd.CapturedAt, hd.FirstReceipt, hd.ReceiptDelay)
 	}
-	doosan := rowOf(t, section, "034020")
-	if doosan.FirstReceipt != "09:26:27" {
-		t.Errorf("034020 first receipt = %s", doosan.FirstReceipt)
+	if got := rowOf(t, section, "034020").FirstReceipt; got != "09:26:27" {
+		t.Errorf("034020 first receipt = %s", got)
 	}
 	if rowOf(t, section, "012330").ListedSource != "토스 투자자 순위" {
-		t.Error("not_selected row must name the source that listed it")
+		t.Error("ranking row must name the source that listed it")
 	}
 }
 
@@ -184,7 +200,7 @@ func TestMoverTwoReferenceChangesAreSeparateFields(t *testing.T) {
 	if hd.ChangePrevClose.Text == hd.ChangeOpen.Text {
 		t.Error("two references collapsed into one number")
 	}
-	if hd.Venue != "KRX" || hd.Session != "KRX 정규장" {
+	if hd.Venue != "KRX" || hd.Session != "장중(KRX 정규장)" {
 		t.Errorf("venue/session = %s/%s", hd.Venue, hd.Session)
 	}
 	if hd.Move5.Text != "+0.68%" || hd.Move15.Text != "+2.06%" {
@@ -543,7 +559,7 @@ func TestBoardRendersMoversAboveCandidatesAndOnlyForKR(t *testing.T) {
 	requireText(t, board, "후보 점수표", `<a href="/movers?market=kr`)
 	rejectText(t, board, `id="movers"`, "HD현대일렉트릭", `hx-get="/movers`)
 	body := request(t, h, "GET", "/movers?market=kr", false, 200)
-	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "수신 지연", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521,000", "전일 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`, "후보 점수표", `movers-cards`)
+	requireText(t, body, "오늘 움직임", "HD현대일렉트릭", "15분 46초", "수집됨", "수집 대상 아님", "출처 · 토스 투자자 순위", "분봉", "▁", "09:29 521,000", "전일 대비", "세션 시가 대비", `href="/symbol?board=buy&amp;market=kr&amp;name=HD%ED%98%84%EB%8C%80%EC%9D%BC%EB%A0%89%ED%8A%B8%EB%A6%AD&amp;symbol=267260"`, "후보 점수표", `movers-cards`)
 	data.Bars["267260"] = nil
 	body = request(t, h, "GET", "/movers?market=kr", false, 200)
 	requireText(t, body, `<span class="muted">미수집</span>`)
@@ -651,4 +667,29 @@ func TestSymbolPageRendersTimelineInTimeOrder(t *testing.T) {
 		t.Error("capture must precede candidate rows")
 	}
 	rejectText(t, request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?detail=retro&market=kr&run="+runID+"&symbol=267260", false, 200), "발견 → 판단")
+}
+
+func TestMoverDelayUsesObservedVenueSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, venue, segment string
+		bar, now             time.Time
+		want                 string
+	}{
+		{"KRX close before KRX after", "KRX", "KRX_REGULAR", kstAt(15, 29, 0), kstAt(15, 47, 0), ""},
+		{"KRX regular-only symbol during NXT after", "KRX", "KRX_REGULAR", kstAt(15, 29, 0), kstAt(17, 0, 0), ""},
+		{"KRX after minute overdue", "KRX", "KRX_AFTER", kstAt(16, 0, 0), kstAt(16, 17, 0), CoverageDelayed},
+		{"NXT after minute overdue", "NTX", "NXT_POST", kstAt(15, 40, 0), kstAt(15, 57, 0), CoverageDelayed},
+		{"NXT overlap finished before KRX", "NTX", "NXT_OVERLAP", kstAt(15, 19, 0), kstAt(15, 50, 0), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const symbol = "425420"
+			data := MoverData{
+				Captures: []MoverCapture{{Symbol: symbol, CapturedAt: tc.bar}},
+				Bars:     map[string][]MoverBar{symbol: {{At: tc.bar, Venue: tc.venue, Segment: tc.segment, Close: 54600}}},
+			}
+			if got := rowOf(t, buildMovers(data, tc.now), symbol).State; got != tc.want {
+				t.Errorf("state = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
