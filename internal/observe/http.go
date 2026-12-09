@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/getsentry/sentry-go"
@@ -17,7 +19,7 @@ import (
 // token shape is kept; any other value is replaced by a generated one.
 const requestIDHeader = "X-Request-Id"
 
-var requestIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+var requestIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 var httpMethods = map[string]bool{
 	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true,
@@ -43,7 +45,15 @@ func MCPRoute(path string) string {
 // Every static asset shares the "/assets" label.
 func BoardRoute(path string) string {
 	switch {
-	case path == "/", path == "/symbol", path == "/run-notice", path == "/latest-status", path == "/events", path == routeHealthz:
+	case path == "/", path == "/symbol", path == "/symbol/search", path == "/symbol/prices",
+		path == "/symbol/context", path == "/run-notice", path == "/latest-status", path == "/events",
+		path == "/live-rsi", path == "/live-rsi/request", path == "/movers", path == "/industry",
+		path == "/strategies", path == "/strategies/confirm", path == "/strategies/approve",
+		path == "/strategies/pause", path == "/orders", path == "/collection-status",
+		path == "/order-approvals", path == "/order-approvals/proposal", path == "/order-approvals/confirm",
+		path == "/order-approvals/approve", path == "/order-approvals/deny", path == "/order-approvals/loss-cut-confirm", path == "/order-approvals/loss-cut-review",
+		path == "/order-requests", path == "/order-requests/plans", path == "/order-requests/preview",
+		path == "/order-requests/confirm", path == routeHealthz:
 		return path
 	case strings.HasPrefix(path, "/assets/"):
 		return "/assets"
@@ -68,11 +78,17 @@ func Instrument(next http.Handler, m *Metrics, e *Errors, route RouteFunc) http.
 	return &instrumented{next: next, metrics: m, errs: e, route: route}
 }
 
+// InstrumentBoard adds board request logs and latency summaries.
+func InstrumentBoard(next http.Handler, m *Metrics, e *Errors) http.Handler {
+	return &instrumented{next: next, metrics: m, errs: e, route: BoardRoute, board: true}
+}
+
 type instrumented struct {
 	next    http.Handler
 	metrics *Metrics
 	errs    *Errors
 	route   RouteFunc
+	board   bool
 }
 
 func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -85,6 +101,27 @@ func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK, trace: tr}
 	start := time.Now()
+	var sampled sync.Once
+	if h.board {
+		ctx = withATTrace(ctx, tr)
+		if label == "/events" {
+			ctx = context.WithValue(ctx, firstEventKey{}, func() {
+				sampled.Do(func() {
+					h.boardSample(label, sw, tr, start)
+					h.metrics.observeHTTP(label, sw.status, time.Since(start), sw.bytes)
+				})
+			})
+		}
+		defer func() {
+			sampled.Do(func() {
+				if sw.Header().Get("Content-Type") == "text/event-stream" {
+					slog.Info("board stream closed before first event", "request_id", tr.id, "route", label, "status", sw.status)
+					return
+				}
+				h.boardSample(label, sw, tr, start)
+			})
+		}()
+	}
 	defer func() {
 		rec := recover()
 		switch {
@@ -118,7 +155,9 @@ func (h *instrumented) done(label string, sw *statusWriter, tr *requestTrace, st
 		tr.tx.Status = sentry.HTTPtoSpanStatus(sw.status)
 		tr.tx.Finish()
 	}
-	h.metrics.observeHTTP(label, sw.status, time.Since(start), sw.bytes)
+	if !h.board || sw.Header().Get("Content-Type") != "text/event-stream" {
+		h.metrics.observeHTTP(label, sw.status, time.Since(start), sw.bytes)
+	}
 }
 
 // requestID returns the client's id when it has a plain token shape, and a

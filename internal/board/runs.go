@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/mgh3326/factortrail/internal/observe"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -331,6 +332,7 @@ func (f *runFeed) serve(w http.ResponseWriter, r *http.Request) {
 			if err != nil || !send(fmt.Sprintf("id: %s\nevent: run\ndata: %s\n\n", event.RunID, data)) {
 				return
 			}
+			observe.FirstEvent(ctx)
 			lastID = event.RunID
 		}
 	}

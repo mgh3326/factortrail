@@ -154,7 +154,7 @@ func TestRefreshFailureStaysVisibleWhileARetryRuns(t *testing.T) {
 	c := newLatestRunCache(&fixture{err: &at.CallError{Code: at.ErrorCodeTimeout}})
 	c.store("kr", []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
 	c.market("kr").lastErr, c.market("kr").errAt = &at.CallError{Code: at.ErrorCodeTimeout}, time.Now()
-	c.refreshIfDue("kr") // starts a retry; the failure must still be reported
+	c.refreshIfDue(context.Background(), "kr") // starts a retry; the failure must still be reported
 	if c.snapshot("kr").lastErr == nil {
 		t.Fatal("starting a retry cleared the failure the page must show")
 	}
@@ -348,7 +348,7 @@ func TestSlowBackgroundReadOfOlderRunCannotOverwriteNewerRun(t *testing.T) {
 		}
 		// The background refresh lists A and holds its detail read; then an
 		// open lists B and publishes it.
-		cache.refreshIfDue("kr")
+		cache.refreshIfDue(context.Background(), "kr")
 		<-src.startedA
 		body := request(t, h, "GET", "/?market=kr", false, 200)
 		requireText(t, body, "회차 "+shortID(changeRunID))
@@ -551,7 +551,7 @@ func TestBackgroundFailureDoesNotSkipTheFirstForegroundCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The background list (limit 100) fails first; the one-run lookup works.
-	cache.refreshIfDue("kr")
+	cache.refreshIfDue(context.Background(), "kr")
 	for deadline := time.Now().Add(time.Second); cache.snapshot("kr").lastErr == nil; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("background failure was not recorded")
@@ -647,7 +647,7 @@ func TestDelayedListAnswerCannotRollBackAFreshOpen(t *testing.T) {
 	}
 	// The background list (limit 100) read A before B was stored, and its
 	// answer is still on the way when an open checks for the newest run.
-	cache.refreshIfDue("kr")
+	cache.refreshIfDue(context.Background(), "kr")
 	var release sync.Once
 	defer release.Do(func() { close(gate) })
 	for deadline := time.Now().Add(time.Second); src.runsCall.Load() == 0; time.Sleep(time.Millisecond) {
@@ -693,7 +693,7 @@ func TestOverlappingBackgroundListRetainsAvailableRuns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cache.refreshIfDue("kr")
+			cache.refreshIfDue(context.Background(), "kr")
 			var once sync.Once
 			defer once.Do(func() { close(release) })
 			select {
@@ -769,7 +769,7 @@ func TestSupersededDefaultReadReportsThePendingHead(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("foreground detail did not start")
 	}
-	cache.refreshIfDue("kr")
+	cache.refreshIfDue(context.Background(), "kr")
 	select {
 	case <-src.startedA:
 	case <-time.After(time.Second):

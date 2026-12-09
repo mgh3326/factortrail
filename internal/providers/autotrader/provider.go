@@ -139,7 +139,7 @@ func readHTTPClient(transport http.RoundTripper) *http.Client {
 		rt = &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second}
 	}
 	return &http.Client{
-		Transport: rt,
+		Transport: tracedTransport{rt},
 		// A redirect is returned to the caller as a 3xx response, which the
 		// provider treats as a failure. The token is never sent elsewhere.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

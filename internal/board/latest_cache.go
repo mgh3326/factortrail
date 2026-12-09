@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"crypto/rand"
+	"github.com/mgh3326/factortrail/internal/observe"
 	"sort"
 	"strings"
 	"sync"
@@ -176,7 +177,7 @@ func (entry *cachedRun) observeHead(head *autotrader.ScoringRunSummary) uint64 {
 	return entry.seq
 }
 
-func (c *latestRunCache) refreshIfDue(market string) {
+func (c *latestRunCache) refreshIfDue(ctx context.Context, market string) {
 	c.mu.Lock()
 	entry := c.market(market)
 	now := time.Now()
@@ -190,7 +191,7 @@ func (c *latestRunCache) refreshIfDue(market string) {
 	c.mu.Unlock()
 
 	go func() {
-		ctx := context.Background()
+		ctx := context.WithoutCancel(ctx)
 		finish := func() {}
 		if c.observe != nil {
 			ctx, finish = c.observe(ctx)
@@ -344,6 +345,7 @@ func (c *latestRunCache) verifyLatest(ctx context.Context, market string) {
 	done := entry.verifying
 	if done != nil {
 		c.mu.Unlock()
+		defer observe.ATWait(ctx)()
 		select {
 		case <-done:
 		case <-ctx.Done():
@@ -428,6 +430,7 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 		// Give its detail read the rest of this request's budget. The
 		// snapshot identifies an unresolved head if we run out of time.
 		if done := c.snapshot(market).refresh; done != nil {
+			defer observe.ATWait(ctx)()
 			select {
 			case <-done:
 			case <-detailCtx.Done():

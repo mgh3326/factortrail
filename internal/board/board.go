@@ -449,9 +449,10 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			// The default is the newest stored run. The cache is checked
 			// against AT's newest run id on every open, not trusted for its
 			// age: a change run stored seconds after the last read must show.
-			s.latest.refreshIfDue(selected.Market)
+			s.latest.refreshIfDue(r.Context(), selected.Market)
 			s.latest.verifyLatest(r.Context(), selected.Market)
 			cached := s.latest.snapshot(selected.Market)
+			observe.CacheUsed(r.Context(), cached.fetched)
 			page.Runs, page.FetchedAt, page.Rev = cached.runs, cached.fetched, cached.rev
 			page.CacheGeneration = s.latest.generation
 			page.LatestListReady = !cached.fetched.IsZero()
@@ -464,8 +465,9 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			id = cached.run.ID
 			page.Run = &cached.run
 		} else {
-			s.latest.refreshIfDue(selected.Market)
+			s.latest.refreshIfDue(r.Context(), selected.Market)
 			cached := s.latest.snapshot(selected.Market)
+			observe.CacheUsed(r.Context(), cached.fetched)
 			page.Runs, page.FetchedAt = cached.runs, cached.fetched
 			page.LatestListReady = !cached.fetched.IsZero()
 			page.RefreshError = cached.lastErr != nil
@@ -519,8 +521,9 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	s.latest.refreshIfDue(market)
+	s.latest.refreshIfDue(r.Context(), market)
 	state := s.latest.snapshot(market)
+	observe.CacheUsed(r.Context(), state.fetched)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(struct {
 		FetchedAt int64  `json:"fetched_at"`
