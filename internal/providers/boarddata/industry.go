@@ -2,6 +2,7 @@ package boarddata
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/board"
@@ -13,23 +14,34 @@ const (
 	// holidays).
 	industrySessionLookbackDays = 460
 
-	industrySessionsQuery = `SELECT ((time AT TIME ZONE 'Asia/Seoul')::date)::text
+	// A session is a date on which at least $3 of the $2 reference symbols
+	// stored a daily bar. Counting a basket instead of one symbol means a
+	// single halt or late write neither removes a session nor shifts the
+	// offsets, and the (symbol, venue, time) index keeps the read small; a
+	// market-wide count over every bar exceeds the 1.5 s statement timeout.
+	industrySessionsQuery = `SELECT time
 		FROM public.kr_candles_1d
-		WHERE venue = 'KRX' AND symbol = $1 AND time >= $2::timestamptz
+		WHERE venue = 'KRX' AND symbol = ANY($2::text[]) AND time >= $1::timestamptz
+		GROUP BY time
+		HAVING COUNT(*) >= $3::int
 		ORDER BY time`
-	industryMembersQuery = `SELECT u.symbol, u.name, COALESCE(s.source_key, ''), COALESCE(s.name_kr, s.name_en, s.source_key, '')
+	// The oldest session KRX's official close is stored for. The table is
+	// insert-only, so a row there is settlement evidence that cannot change.
+	industryOfficialFromQuery = `SELECT MIN(session_date)::text FROM public.krx_official_daily WHERE close_price IS NOT NULL`
+	industryMembersQuery      = `SELECT u.symbol, u.name, COALESCE(s.source_key, ''), COALESCE(s.name_kr, s.name_en, s.source_key, '')
 		FROM public.kr_symbol_universe AS u
 		LEFT JOIN public.symbol_sectors AS s ON s.id = u.sector_id AND s.market = 'kr'
 		WHERE u.is_active IS TRUE`
 	// The bar read joins one KST-day range per wanted date, so it uses the
 	// time index instead of scanning a year of bars.
-	industryBarsQuery = `SELECT c.symbol, d.day::text, c.close::double precision, c.ingested_at
+	industryBarsQuery = `SELECT c.symbol, d.day::text, c.close::double precision, c.ingested_at, o.close_price::double precision
 		FROM unnest($1::date[]) AS d(day)
 		JOIN public.kr_candles_1d AS c
 		  ON c.venue = 'KRX'
 		 AND c.time >= (d.day::timestamp AT TIME ZONE 'Asia/Seoul')
 		 AND c.time < ((d.day + 1)::timestamp AT TIME ZONE 'Asia/Seoul')
 		JOIN public.kr_symbol_universe AS u ON u.symbol = c.symbol AND u.is_active IS TRUE
+		LEFT JOIN public.krx_official_daily AS o ON o.symbol = c.symbol AND o.session_date = d.day
 		WHERE u.sector_id IS NOT NULL`
 	// The newest 1-day top-gainers snapshot received on the session date
 	// before its daily settlement.
@@ -52,21 +64,28 @@ func (p *Postgres) ReadIndustryBars(ctx context.Context, now time.Time) (board.I
 	defer cancel()
 	var out board.IndustryBars
 	from := now.AddDate(0, 0, -industrySessionLookbackDays)
-	rows, err := p.pool.Query(readCtx, industrySessionsQuery, board.IndustryReferenceSymbol, from)
+	rows, err := p.pool.Query(readCtx, industrySessionsQuery, from, board.IndustrySessionBasket, board.IndustryMinSessionBasket)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
-		var day string
-		if err := rows.Scan(&day); err != nil {
+		var at time.Time
+		if err := rows.Scan(&at); err != nil {
 			rows.Close()
 			return out, err
 		}
-		out.Sessions = append(out.Sessions, day)
+		out.Sessions = append(out.Sessions, at.In(kst).Format(time.DateOnly))
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return out, err
+	}
+	var officialFrom *string
+	if err := p.pool.QueryRow(readCtx, industryOfficialFromQuery).Scan(&officialFrom); err != nil {
+		return out, err
+	}
+	if officialFrom != nil {
+		out.OfficialFrom = *officialFrom
 	}
 	dates := board.IndustryBarDates(out.Sessions, now)
 
@@ -102,7 +121,7 @@ func (p *Postgres) ReadIndustryBars(ctx context.Context, now time.Time) (board.I
 		for brows.Next() {
 			var symbol, day string
 			var bar board.IndustryBar
-			if err := brows.Scan(&symbol, &day, &bar.Close, &bar.StoredAt); err != nil {
+			if err := brows.Scan(&symbol, &day, &bar.Close, &bar.StoredAt, &bar.Official); err != nil {
 				brows.Close()
 				return out, err
 			}
@@ -119,6 +138,7 @@ func (p *Postgres) ReadIndustryBars(ctx context.Context, now time.Time) (board.I
 	for _, m := range members {
 		out.Members = append(out.Members, *m)
 	}
+	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].Symbol < out.Members[j].Symbol })
 	return out, nil
 }
 

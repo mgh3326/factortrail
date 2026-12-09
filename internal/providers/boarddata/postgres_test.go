@@ -327,9 +327,9 @@ func TestAddPrevCloseKeepsOfficialAndStoredDaily(t *testing.T) {
 
 func TestIndustryQueriesReadOnlyGrantedTables(t *testing.T) {
 	granted := []string{"public.kr_candles_1d", "public.kr_symbol_universe", "public.symbol_sectors",
-		"research.toss_sector_ranking_snapshots", "research.toss_sector_ranking_rows"}
+		"public.krx_official_daily", "research.toss_sector_ranking_snapshots", "research.toss_sector_ranking_rows"}
 	for name, query := range map[string]string{"sessions": industrySessionsQuery, "members": industryMembersQuery,
-		"bars": industryBarsQuery, "toss": industryTossQuery} {
+		"bars": industryBarsQuery, "toss": industryTossQuery, "official": industryOfficialFromQuery} {
 		if !strings.HasPrefix(strings.TrimSpace(query), "SELECT") {
 			t.Errorf("%s query is not a SELECT: %s", name, query)
 		}
@@ -348,6 +348,12 @@ func TestIndustryQueriesReadOnlyGrantedTables(t *testing.T) {
 				}
 			}
 		}
+	}
+	if !strings.Contains(industrySessionsQuery, "symbol = ANY($2::text[])") || !strings.Contains(industrySessionsQuery, "HAVING COUNT(*) >= $3") {
+		t.Errorf("session dates must come from a basket count, not one symbol: %s", industrySessionsQuery)
+	}
+	if !strings.Contains(industryBarsQuery, "krx_official_daily") {
+		t.Error("bars must carry the official close that confirms them")
 	}
 	if !strings.Contains(industryBarsQuery, "c.time >=") || !strings.Contains(industryTossQuery, "ranking_type = 'TOP_GAINERS'") {
 		t.Error("bar read must use the time range; Toss read must pick the 1d top-gainers ranking")

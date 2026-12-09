@@ -405,7 +405,22 @@ Table queries added here use schema-qualified names.
 
 ### KR industry tab
 
-`GET /industry?market=kr`는 확정 일봉만으로 국내 산업 순위를 보여 줍니다. 읽는 표는 `public.kr_symbol_universe`, `public.symbol_sectors`, `public.kr_candles_1d`(hk 7788·8203 읽기 권한)와 비교 열용 `research.toss_sector_ranking_*`(hk 7826)이며 모두 board reader 역할의 SELECT입니다. 일봉은 세션 20:00 KST 이후이고 그 이후에 저장된 값만 확정으로 보며, 값마다 기준 세션 날짜와 근거를 표시합니다. 강도 점수는 AT `invest_sector_strength`(hk 7325)와 같은 방식(동일가중 1·3·6·12개월 수익률의 섹터 간 백분위, 15·25·30·30% 가중)입니다. 섹터 구성 종목 일봉이 70% 미만이거나 섹터 매핑이 60% 미만이면 값 대신 `판정 불가`와 사유를 표시합니다. 토스 열은 당일 등락률 순위 스냅샷이며 우리 순위에 합치지 않습니다. `?sector=<key>`는 구성 종목과 종목 상세 링크를 보여 줍니다.
+`GET /industry?market=kr`는 확정 일봉만으로 국내 산업 순위를 보여 줍니다. 값마다 기준 세션 날짜와 근거를 표시하고, 섹터 구성 종목의 확정 일봉이 70% 미만이거나 섹터 매핑이 60% 미만이면 값 대신 `판정 불가`와 사유를 표시합니다. 강도 점수는 AT `invest_sector_strength`(hk 7325)와 같은 산식(동일가중 1·3·6·12개월 수익률의 섹터 간 백분위, 15·25·30·30% 가중)입니다. 토스 열은 당일 등락률 순위 스냅샷이며 우리 순위에 합치지 않습니다. `?sector=<key>`는 구성 종목과 종목 상세 링크를 보여 줍니다.
+
+확정 판정: 세션 20:00 KST가 지난 뒤, 같은 종목·세션의 `public.krx_official_daily` 종가(insert-only)와 일봉 종가가 같을 때만 확정으로 씁니다(공식 종가는 다음 날 오전에 들어오므로 그 전에는 직전 세션이 기준입니다). 공식 종가 이전 세션의 일봉은 세션 날짜가 끝난 뒤에 저장된 값만 씁니다. 세션 날짜는 대형주 30종목 중 18종목 이상에 일봉이 있는 날짜입니다.
+
+board reader 역할(`at_factortrail_reader`)이 읽는 자료와 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
+
+| 표 | 쓰는 열 | 부여 | 상태 |
+| --- | --- | --- | --- |
+| `public.kr_symbol_universe` | `symbol`, `name`, `is_active`, `sector_id` | hk 7788 | readable |
+| `public.symbol_sectors` | `id`, `market`, `source_key`, `name_kr`, `name_en` | hk 8203 | readable |
+| `public.kr_candles_1d` | `time`, `symbol`, `venue`, `close`, `ingested_at` | hk 8203 | readable |
+| `public.krx_official_daily` | `symbol`, `session_date`, `close_price` | hk 8203 | readable |
+| `research.toss_sector_ranking_snapshots` | `id`, `market`, `ranking_type`, `duration`, `first_received_at` | hk 7826 | readable (`1d`만 저장) |
+| `research.toss_sector_ranking_rows` | `snapshot_id`, `rank`, `name`, `change_rate` | hk 7826 | readable |
+
+missing field: 토스 섹터와 `symbol_sectors`에는 공통 id가 없어 이름이 같은 섹터만 비교 열에 짝지어집니다.
 
 ### Latest symbol prices and cutoff evidence
 
