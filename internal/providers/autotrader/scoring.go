@@ -25,6 +25,7 @@ var scoringReadPaths = map[string]bool{
 	scoringRunsPath + "/{run_id}":                  true,
 	scoringRunsPath + "/{run_id}/symbols/{symbol}": true,
 	krSwingSignalsPath:                             true,
+	krSignalsPath:                                  true,
 }
 
 var runIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)

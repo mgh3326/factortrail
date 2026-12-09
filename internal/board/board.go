@@ -72,6 +72,7 @@ type server struct {
 	// orders is nil unless WithOrderBoard enabled the order approval pages.
 	orders           OrderBoardSource
 	orderHistory     OrderHistorySource
+	signals          SignalsSource
 	collectionStatus CollectionStatusReader
 	collectionUsage  *collectionusage.Usage
 	latest           *latestRunCache
@@ -184,9 +185,10 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"observationText": observationText, "observationTitle": observationTitle,
 		"currentSession": currentSession, "storedSession": storedSession, "storedLabel": storedLabel,
 		"cutoffHM": cutoffHM, "scoreExcluded": scoreExcluded, "formatRSI": formatRSI, "formatRSITime": formatRSITime,
-		"formatLatestRSITime":   formatLatestRSITime,
-		"liveRSIURL":            liveRSIURL,
-		"liveRSIRequestURL":     liveRSIRequestURL,
+		"formatLatestRSITime": formatLatestRSITime,
+		"liveRSIURL":          liveRSIURL,
+		"liveRSIRequestURL":   liveRSIRequestURL,
+		"signalLabel":         signalLabel, "signalValue": signalValue,
 		"symbolURL":             symbolURL,
 		"formatRSILastReceived": formatRSILastReceived,
 		"candidateView":         func(row candidate, board, runID string) candidateView { return candidateView{row, board, runID} },
@@ -207,6 +209,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /live-rsi", s.trackRoute("live-rsi", s.liveRSIFragment))
 	mux.HandleFunc("POST /live-rsi/request", s.trackRoute("live-rsi.request", s.requestLiveRSI))
 	mux.HandleFunc("GET /movers", s.trackRoute("movers", s.moversPage))
+	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /industry", s.trackRoute("industry", s.industryPage))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
 	mux.HandleFunc("GET /strategies", s.trackRoute("strategies", s.strategiesPage))
@@ -392,12 +395,25 @@ type moversPage struct {
 	MissingSource string
 }
 
-func screenLinks(market, runID, current string) []link {
-	return []link{
+func screenLinks(market, runID, current string, query url.Values) []link {
+	links := []link{
 		{Name: "후보 점수표", URL: candidateScreenURL(market, runID), Current: current == "board"},
 		{Name: "오늘 움직임", URL: moversScreenURL(market, runID), Current: current == "movers"},
 		{Name: "산업", URL: industryMarketURL(market), Current: current == "industry"},
+		{Name: "신호", URL: signalsURL(market, runID, "", "", 0), Current: current == "signals"},
 	}
+	for i := range links {
+		u, _ := url.Parse(links[i].URL)
+		q := u.Query()
+		for _, key := range []string{"signal_date", "signal"} {
+			if value := query.Get(key); value != "" {
+				q.Set(key, value)
+			}
+		}
+		u.RawQuery = q.Encode()
+		links[i].URL = u.String()
+	}
+	return links
 }
 
 func candidateScreenURL(market, runID string) string {
@@ -432,7 +448,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	page := boardPage{selection: selected}
 	id := selected.RunID
 	if !partial {
-		page.Screens = screenLinks(selected.Market, selected.RunID, "board")
+		page.Screens = screenLinks(selected.Market, selected.RunID, "board", query)
 		for _, market := range markets {
 			page.Markets = append(page.Markets, link{
 				Name: label(market), URL: (selection{Market: market, Board: "buy"}).url("/", ""),

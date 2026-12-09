@@ -406,7 +406,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		opts = append(opts, board.WithOrderBoard(orders))
 	}
-	opts = append(opts, board.WithSwing(source))
+	opts = append(opts, board.WithSwing(source), board.WithSignals(source))
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err

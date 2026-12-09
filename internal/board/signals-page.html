@@ -1,0 +1,57 @@
+{{define "signals-page"}}
+{{template "start" "신호"}}
+<h1>신호</h1>
+<nav class="switch screens" aria-label="화면">
+  {{range .Screens}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+<nav class="switch markets" aria-label="시장">
+  {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+  <a href="/collection-status">수집 상태</a>
+</nav>
+{{if eq .Market "kr"}}
+<form action="/signals" method="get">
+  <input type="hidden" name="market" value="kr">
+  {{if .RunID}}<input type="hidden" name="run" value="{{.RunID}}">{{end}}
+  <label>신호 날짜 <input type="date" name="signal_date" value="{{.Day}}"></label>
+  <label>신호 유형 <select name="signal">
+    <option value="">전체</option>
+    <option value="high52"{{if eq .Filter "high52"}} selected{{end}}>52주 신고가</option>
+    <option value="vol"{{if eq .Filter "vol"}} selected{{end}}>거래량 급증</option>
+    <option value="rs"{{if eq .Filter "rs"}} selected{{end}}>상대강도</option>
+  </select></label>
+  <button type="submit">조회</button>
+</form>
+{{end}}
+{{if .Problem}}<div class="empty" role="status">{{.Problem}}</div>{{end}}
+{{if .Run}}
+<section class="movers" id="confirmed-signals">
+  <h2>확정 일봉 신호 · {{.Day}}</h2>
+  <p class="muted">자료 기준 {{.Basis}}{{if .Receipt}} · 세션 마지막 수신 {{.Receipt}}{{end}}</p>
+  <p class="muted">{{if .ScoreBasis}}최신 후보 점수 컷오프 {{.ScoreBasis}}{{else}}최신 후보 점수 회차 없음{{end}}</p>
+  <div class="movers-scroll"><table class="movers-table">
+    <caption>최신 확정 회차 집계</caption>
+    <thead><tr><th scope="col">신호</th><th scope="col">일치 종목</th><th scope="col">평가 종목</th><th scope="col">판정 불가</th></tr></thead>
+    <tbody>{{range .Summaries}}<tr>
+      <th scope="row">{{.Name}}</th><td>{{.Matched}}종목</td><td>{{.Checked}}종목</td>
+      <td>{{range $reason, $count := .Unavailable}}{{signalLabel $reason}} {{$count}}종목<br>{{else}}0종목{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{if .Rows}}<div class="movers-scroll"><table class="movers-table">
+    <caption>저장된 신호 기록</caption>
+    <thead><tr><th scope="col">종목</th><th scope="col">신호 근거</th><th scope="col">최초 포착</th><th scope="col">최신 후보 점수</th></tr></thead>
+    <tbody>{{range .Rows}}<tr>
+      <td><a href="{{.URL}}">{{if .Name}}{{.Name}} {{end}}{{.Symbol}}</a></td>
+      <td>{{.Reason}}{{range $key, $value := .Values}}<br><span class="muted">{{signalLabel $key}} {{signalValue $value}}</span>{{end}}</td>
+      <td>{{date .FirstCapturedAt}}</td>
+      <td>{{if not $.ScoreBasis}}미확인{{else if .Candidate.InLatestRun}}있음{{else}}없음{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p role="status">이 조건에 해당하는 저장 신호가 없습니다.</p>{{end}}
+  {{if or .Prev .Next}}<nav class="switch" aria-label="신호 페이지">
+    {{if .Prev}}<a href="{{.Prev}}">이전</a>{{end}}{{if .Next}}<a href="{{.Next}}">다음</a>{{end}}
+  </nav>{{end}}
+</section>
+{{end}}
+{{if eq .Market "kr"}}<p class="muted">잠정 신호는 장중 집계 연동 후 표시됩니다.</p>{{end}}
+{{template "end"}}
+{{end}}
