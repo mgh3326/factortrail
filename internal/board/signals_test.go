@@ -42,7 +42,12 @@ func TestSignalsTab(t *testing.T) {
 		day := q.Get("date")
 		if day == "2026-12-06" {
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"detail":"fixture database role permission denied"}`)
+			fmt.Fprint(w, `{"detail":"read token required"}`)
+			return
+		}
+		if day == "2026-12-05" {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"detail":"permission denied for table kr_signal_runs"}`)
 			return
 		}
 		fmt.Fprintf(w, `{"schema_version":"kr-signals/v1","session_date":%q,`, day)
@@ -96,10 +101,16 @@ func TestSignalsTab(t *testing.T) {
 		requireText(t, body, "선택한 날짜에 확정 신호 회차가 없습니다.")
 		rejectText(t, body, `id="confirmed-signals"`)
 	})
-	t.Run("permission denial is not an empty signal", func(t *testing.T) {
+	t.Run("token denial is not an empty signal", func(t *testing.T) {
 		body := request(t, h, "GET", "/signals?signal_date=2026-12-06", false, 200)
 		requireText(t, body, "AT 신호 읽기 권한이 없습니다.")
-		rejectText(t, body, "저장 신호가 없습니다", "permission denied", `id="confirmed-signals"`)
+		rejectText(t, body, "저장 신호가 없습니다", "read token required", `id="confirmed-signals"`)
+	})
+	t.Run("missing database grant surfaces a redacted server error", func(t *testing.T) {
+		body := request(t, h, "GET", "/signals?signal_date=2026-12-05", false, 200)
+		requireText(t, body, "AT 신호 조회 중 서버 오류가 발생했습니다.")
+		rejectText(t, body, "permission denied", "kr_signal_runs", "저장 신호가 없습니다",
+			"확정 신호 회차가 없습니다", `id="confirmed-signals"`)
 	})
 	t.Run("filters survive tab switches and pagination", func(t *testing.T) {
 		body := request(t, h, "GET", "/signals?signal_date=2026-12-07&signal=rs&run="+runID, false, 200)

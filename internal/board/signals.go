@@ -136,8 +136,10 @@ func (s server) readSignals(ctx context.Context, p *signalsPage, now time.Time, 
 			switch {
 			case errors.As(err, &sourceErr) && (sourceErr.Status == http.StatusForbidden || sourceErr.Status == http.StatusUnauthorized):
 				p.Problem = "AT 신호 읽기 권한이 없습니다."
-			case errors.As(err, &sourceErr) && sourceErr.Status == http.StatusNotFound:
+			case sourceErr != nil && sourceErr.Status == http.StatusNotFound:
 				p.Problem = "AT 신호 읽기 API를 사용할 수 없습니다."
+			case sourceErr != nil && sourceErr.Status == http.StatusInternalServerError:
+				p.Problem = "AT 신호 조회 중 서버 오류가 발생했습니다."
 			default:
 				p.Problem = "AT에서 신호 자료를 읽지 못했습니다."
 			}
