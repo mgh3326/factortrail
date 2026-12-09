@@ -4,6 +4,7 @@
 <h1>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</h1>
 {{if .Name}}<p class="symbol-code">{{.Symbol}}</p>{{end}}
 {{template "first-screen" .First}}
+<p><a href="{{.DetailURL}}">회고 상세 열기</a></p>
 <details class="symbol-more">
 <summary>상세 자료 · 시세·분봉·리서치</summary>
 <p class="muted">최신 시세와 분봉 · 저장 점수 없음</p>

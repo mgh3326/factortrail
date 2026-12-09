@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -16,10 +17,10 @@ type requestCacheKey struct {
 	SessionDate string
 }
 type requestCacheEntry struct {
-	status    autotrader.MinuteRequestStatus
-	requested bool
-	submitted bool
-	expires   time.Time
+	status           autotrader.MinuteRequestStatus
+	requested        bool
+	submitted        bool
+	expires, updated time.Time
 }
 type minuteRequestCoordinator struct {
 	client *autotrader.MinuteRequests
@@ -38,7 +39,7 @@ func (c *minuteRequestCoordinator) prune(now time.Time) {
 	}
 }
 
-func (c *minuteRequestCoordinator) start(key requestCacheKey, now time.Time) autotrader.MinuteRequestStatus {
+func (c *minuteRequestCoordinator) start(ctx context.Context, key requestCacheKey, now time.Time) autotrader.MinuteRequestStatus {
 	if c.client == nil {
 		return autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}
 	}
@@ -47,20 +48,22 @@ func (c *minuteRequestCoordinator) start(key requestCacheKey, now time.Time) aut
 	entry, ok := c.cache[key]
 	if ok && (entry.requested || entry.submitted && now.Before(entry.expires) || entry.status.State != "expired" && entry.status.State != "unavailable" && now.Before(entry.expires)) {
 		c.mu.Unlock()
+		observe.CacheUsed(ctx, entry.updated)
 		return entry.status
 	}
-	entry = requestCacheEntry{status: autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "queued"}, requested: true, submitted: true}
+	entry = requestCacheEntry{status: autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "queued"}, requested: true, submitted: true, updated: now}
 	c.cache[key] = entry
 	c.mu.Unlock()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(observe.DetachAT(ctx), 4*time.Second)
 		defer cancel()
 		status, err := c.client.Submit(ctx, key.MinuteRequestKey)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		current := c.cache[key]
 		current.requested = false
-		current.expires = time.Now().Add(30 * time.Second)
+		current.updated = time.Now()
+		current.expires = current.updated.Add(30 * time.Second)
 		if err == nil {
 			current.status = status
 		} else {
@@ -81,6 +84,7 @@ func (c *minuteRequestCoordinator) status(ctx context.Context, key requestCacheK
 	entry, ok := c.cache[key]
 	if ok && (entry.requested || now.Before(entry.expires)) {
 		c.mu.Unlock()
+		observe.CacheUsed(ctx, entry.updated)
 		return entry.status
 	}
 	c.mu.Unlock()
@@ -88,13 +92,13 @@ func (c *minuteRequestCoordinator) status(ctx context.Context, key requestCacheK
 	if err != nil {
 		slog.Warn("live RSI minute status unavailable", "market", key.Market, "venue", key.Venue, "session", key.Session)
 		c.mu.Lock()
-		c.cache[key] = requestCacheEntry{status: autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}, expires: now.Add(5 * time.Second)}
+		c.cache[key] = requestCacheEntry{status: autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}, expires: now.Add(5 * time.Second), updated: now}
 		c.mu.Unlock()
 		return autotrader.MinuteRequestStatus{Key: key.MinuteRequestKey, State: "unavailable"}
 	}
 	if status.State != "expired" {
 		c.mu.Lock()
-		c.cache[key] = requestCacheEntry{status: status, expires: now.Add(10 * time.Second)}
+		c.cache[key] = requestCacheEntry{status: status, expires: now.Add(10 * time.Second), updated: now}
 		c.mu.Unlock()
 	}
 	return status
@@ -130,7 +134,7 @@ func (s server) requestMissingRSI(ctx context.Context, market, symbol string, ba
 		}
 		status := autotrader.MinuteRequestStatus{Key: key, State: "needs_request"}
 		if start {
-			status = s.requests.start(cacheKey, now)
+			status = s.requests.start(ctx, cacheKey, now)
 		} else if !liveRSIHasRequest(values, session.Venue) {
 			status = s.requests.status(ctx, cacheKey, now)
 		}

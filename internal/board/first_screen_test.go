@@ -196,7 +196,8 @@ func TestSymbolFirstScreenShowsThreeBlocksWithSourceAndTime(t *testing.T) {
 		"latest page": "/symbol?board=buy&market=kr&symbol=" + symbol,
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := firstTestHandler(t, firstTestSource(symbol), symbol, someDecisions(symbol))
+			decisions := someDecisions(symbol)
+			h := firstTestHandler(t, firstTestSource(symbol), symbol, decisions)
 			page := request(t, h, http.MethodGet, path, false, http.StatusOK)
 			first, _ := aboveTheFold(t, page)
 			requireThreeBlocks(t, first)
@@ -205,11 +206,17 @@ func TestSymbolFirstScreenShowsThreeBlocksWithSourceAndTime(t *testing.T) {
 			requireText(t, first, "비교 기준 · 회차 22222222 · 컷오프 2026-12-08 09:30 KST")
 			requireLine(t, got, "first-score-change", "changed", "+60.0점 → +75.4점", "순위 5 → 3", "AT 점수 회차 11111111 · 컷오프 2026-12-08 10:30 KST")
 			requireLine(t, got, "first-plan-change", "changed", "주문가 지정가 70,000", "→ 지정가 71,000")
-			requireLine(t, got, "first-price", "pending", "조회 중")
-			requireLine(t, got, "first-decision", "value", "주문 제안 · 매수 · 전략 swing · 지정가 69,000 · 손절 66,000", "AT 판단 기록 · 2026-12-05 09:30 KST")
+			requireLine(t, got, "first-price", "missing", "시세를 열어 조회")
+			requireLine(t, got, "first-decision", "missing", "회고 상세에서 판단 기록")
+			if decisions.decisionCalls != 0 {
+				t.Fatalf("first screen read decisions %d times", decisions.decisionCalls)
+			}
+			detail, _ := aboveTheFold(t, request(t, h, http.MethodGet, path+"&detail=retro", false, http.StatusOK))
+			requireLine(t, lines(detail), "first-decision", "value", "주문 제안 · 매수 · 전략 swing · 지정가 69,000 · 손절 66,000", "AT 판단 기록 · 2026-12-05 09:30 KST")
 			requireLine(t, got, "first-plan", "value", "지정가 71,000", "AT 점수 회차 11111111", "컷오프 2026-12-08 10:30 KST")
 
-			fragments := loadFragments(t, h, page)
+			rejectText(t, page, `hx-trigger="load"`)
+			fragments := loadFragments(t, h, request(t, h, http.MethodGet, path+"&detail=retro", false, http.StatusOK))
 			requireText(t, fragments, `id="first-price" class="first-line" data-state="value" hx-swap-oob="true"`, `id="symbol-prices"`, `id="research-context"`)
 			got = lines(fragments)
 			// hk 8569 basis: trading day, session and source beside the price.
@@ -242,7 +249,7 @@ func TestSymbolWithoutPriorDecisionShowsReason(t *testing.T) {
 	empty := &orderHistoryFixture{decisions: at.Result{"data": []any{}}}
 	noRuns := historySource{&fixture{runs: []at.ScoringRunSummary{testRun("kr").ScoringRunSummary}, byID: map[string]at.ScoringRun{}}}
 	h := firstTestHandler(t, noRuns, symbol, empty)
-	first, _ := aboveTheFold(t, request(t, h, http.MethodGet, "/symbol?market=kr&symbol="+symbol, false, http.StatusOK))
+	first, _ := aboveTheFold(t, request(t, h, http.MethodGet, "/symbol?market=kr&detail=retro&symbol="+symbol, false, http.StatusOK))
 	requireThreeBlocks(t, first)
 	got := lines(first)
 	requireLine(t, got, "first-decision", "missing", "최근 365일 저장된 판단 없음")
@@ -269,7 +276,7 @@ func TestSymbolWithoutPriorDecisionShowsReason(t *testing.T) {
 				decisions = WithOrderHistory(failingDecisions{history})
 			}
 			h := firstTestHandler(t, noRuns, symbol, nil, decisions)
-			first, _ := aboveTheFold(t, request(t, h, http.MethodGet, "/symbol?market=kr&symbol="+symbol, false, http.StatusOK))
+			first, _ := aboveTheFold(t, request(t, h, http.MethodGet, "/symbol?market=kr&detail=retro&symbol="+symbol, false, http.StatusOK))
 			requireLine(t, lines(first), "first-decision", "missing", tc.reason)
 		})
 	}

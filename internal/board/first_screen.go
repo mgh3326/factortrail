@@ -563,6 +563,10 @@ func (s server) priceLines(ctx context.Context, market, symbol string, view *pri
 	case view.Pending:
 		price.State, price.Text = linePending, "조회 중"
 		move.State, move.Text = linePending, "조회 중"
+		if !view.AutoRead {
+			price.State, price.Text = lineMissing, "시세를 열어 조회"
+			move.State, move.Text = lineMissing, "시세를 열어 조회"
+		}
 		if since.IsZero() {
 			move.State, move.Text = lineMissing, noBaseline
 		}
@@ -621,10 +625,22 @@ var (
 )
 
 // decisionLine is the symbol's newest recorded decision of the last year.
-func (s server) decisionLine(ctx context.Context, market, symbol string) firstLine {
+// Switch after the AT latest_decision endpoint is deployed (hk 8639).
+const useLatestDecisionSummary = false
+
+type latestDecisionSource interface {
+	LatestDecision(context.Context, *autotrader.RetroDecisionsParams) (autotrader.Result, error)
+}
+
+func (s server) decisionLine(ctx context.Context, market, symbol string, detail bool) firstLine {
 	line := firstLine{ID: "first-decision", Name: "판단 기록", State: lineMissing, Source: "AT 판단 기록", At: "시각 없음"}
 	if s.orderHistory == nil {
 		line.Text = "AT 판단 기록 연결 없음"
+		return line
+	}
+	summary, hasSummary := s.orderHistory.(latestDecisionSource)
+	if !detail && (!useLatestDecisionSummary || !hasSummary) {
+		line.Text = "회고 상세에서 판단 기록을 조회할 수 있습니다."
 		return line
 	}
 	decisionMarket := autotrader.RetroDecisionsParamsMarket(market)
@@ -640,7 +656,13 @@ func (s server) decisionLine(ctx context.Context, market, symbol string) firstLi
 	}
 	var latest *autotrader.DecisionRow
 	for page := 0; ; page++ {
-		result, err := decodeOrderPage[autotrader.DecisionRow](s.orderHistory.RetroDecisions(ctx, &params))
+		var result orderPage[autotrader.DecisionRow]
+		var err error
+		if detail {
+			result, err = decodeOrderPage[autotrader.DecisionRow](s.orderHistory.RetroDecisions(ctx, &params))
+		} else {
+			result, err = decodeOrderPage[autotrader.DecisionRow](summary.LatestDecision(ctx, &params))
+		}
 		if err != nil {
 			line.Text = "AT 판단 기록 조회 실패"
 			return line
@@ -653,7 +675,7 @@ func (s server) decisionLine(ctx context.Context, market, symbol string) firstLi
 				latest = &row
 			}
 		}
-		if result.NextCursor == nil {
+		if !detail || result.NextCursor == nil {
 			break
 		}
 		// The rows have no promised order, so a cut read cannot name the latest.
@@ -729,14 +751,14 @@ func storedPlanLine(h symbolHistory, view planView) firstLine {
 
 // firstScreenFor builds the three blocks. pinned is the run row the page shows,
 // nil on the latest view.
-func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinned *symbolRun, research latestContextView, prices *priceMinutes) firstScreen {
+func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinned *symbolRun, research latestContextView, prices *priceMinutes, detail bool) firstScreen {
 	var history symbolHistory
 	var decision firstLine
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		decision = s.decisionLine(ctx, market, symbol)
+		decision = s.decisionLine(ctx, market, symbol, detail)
 	}()
 	history = s.symbolHistory(ctx, market, symbol, pinned)
 	wg.Wait()
@@ -777,7 +799,11 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 	var ownPlan *autotrader.DerivedLevelPlan
 	if history.current != nil {
 		ownPlan, _ = attachPlan(history.current.row, history.current.board, history.current.run.ID)
-		own = planAsOf(history.current, nowFunc(), s.planEvidenceFor(ctx, market, ownPlan))
+		evidence := planEvidence{OrdersReason: "회고 상세에서 조회", StrategyReason: "회고 상세에서 조회"}
+		if detail {
+			evidence = s.planEvidenceFor(ctx, market, ownPlan)
+		}
+		own = planAsOf(history.current, nowFunc(), evidence)
 	}
 	view.Plan = own
 	view.Judgement = []firstLine{decision, storedPlanLine(history, own)}

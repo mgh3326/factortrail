@@ -285,7 +285,9 @@ func TestSymbolLatestFirstOpenRefreshAndAuthFailure(t *testing.T) {
 	}
 	path := "/symbol?market=kr&run=" + run.ID + "&symbol=066570"
 	page := request(t, handler, http.MethodGet, path, false, http.StatusOK)
-	requireText(t, page, "hx-trigger=\"load\"", "/symbol/prices?")
+	requireText(t, page, "/symbol/prices?")
+	rejectText(t, page, `hx-trigger="load"`)
+	requireText(t, request(t, handler, http.MethodGet, path+"&detail=retro", false, http.StatusOK), `hx-trigger="load"`)
 	request(t, handler, http.MethodHead, path, false, http.StatusOK)
 	postPath := "/symbol/prices?market=kr&run=" + run.ID + "&symbol=066570"
 	request(t, handler, http.MethodPost, postPath, false, http.StatusNotFound)
@@ -332,7 +334,7 @@ func TestRunlessLatestSymbolFirstEntryUsesLatestClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := request(t, handler, http.MethodGet, "/symbol?market=kr&symbol=010120", false, http.StatusOK)
-	requireText(t, page, "010120", "저장 점수 없음", "hx-trigger=\"load\"", "hx-post=\"/symbol/prices?")
+	requireText(t, page, "010120", "저장 점수 없음", "hx-post=\"/symbol/prices?")
 	if calls.Load() != 0 {
 		t.Fatal("rendering a run-less detail page called latest before its first-entry request")
 	}

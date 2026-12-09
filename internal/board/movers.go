@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"fmt"
+	"github.com/mgh3326/factortrail/internal/observe"
 	"math"
 	"sort"
 	"strconv"
@@ -846,6 +847,14 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 		return nil
 	}
 	now := nowFunc()
+	if s.moverSnapshot != nil && !KRRegularSessionOpen(now) {
+		if data, err, ok := s.moverSnapshot.peek(); ok && err == nil {
+			observe.CacheUsed(ctx, data.ReadAt)
+			section := buildMovers(data, now)
+			section.Market = market
+			return &section
+		}
+	}
 	read := s.movers.ReadMovers
 	if s.moverSnapshot != nil {
 		read = func(ctx context.Context, now time.Time) (MoverData, error) {
@@ -859,6 +868,7 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 	if data.ReadAt.IsZero() {
 		data.ReadAt = now // an unwrapped read happened just now
 	}
+	observe.CacheUsed(ctx, data.ReadAt)
 	section := buildMovers(data, now)
 	section.Market = market
 	section.Refresh = moverRefreshWindow(now)

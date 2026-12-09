@@ -55,6 +55,7 @@ var upstreamOutcomes = map[string]bool{
 // /metrics output carries exactly the series defined here.
 type Metrics struct {
 	reg          *prometheus.Registry
+	boardLatency *prometheus.SummaryVec
 	httpRequests *prometheus.CounterVec
 	httpDuration *prometheus.HistogramVec
 	httpBytes    *prometheus.HistogramVec
@@ -69,6 +70,11 @@ type Metrics struct {
 func NewMetrics() *Metrics {
 	m := &Metrics{
 		reg: prometheus.NewRegistry(),
+		boardLatency: prometheus.NewSummaryVec(prometheus.SummaryOpts{
+			Name:       "factortrail_board_route_seconds",
+			Help:       "Board request timing by route and component. Quantiles cover the last 10 minutes. SSE ends at the first event.",
+			Objectives: map[float64]float64{0.5: 0.01, 0.95: 0.005},
+		}, []string{"route", "component"}),
 		httpRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "factortrail_http_requests_total",
 			Help: "Requests served on the main listener, by route and status class.",
@@ -104,7 +110,7 @@ func NewMetrics() *Metrics {
 		}, []string{"operation"}),
 	}
 	m.reg.MustRegister(
-		m.httpRequests, m.httpDuration, m.httpBytes, m.stageDur,
+		m.httpRequests, m.httpDuration, m.httpBytes, m.stageDur, m.boardLatency,
 		m.toolCalls, m.toolDuration,
 		m.upstreamReqs, m.upstreamDur,
 	)

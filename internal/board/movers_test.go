@@ -658,7 +658,7 @@ func TestSymbolPageRendersTimelineInTimeOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := request(t, h, "GET", "/symbol?market=kr&run="+runID+"&symbol=267260", false, 200)
+	body := request(t, h, "GET", "/symbol?detail=retro&market=kr&run="+runID+"&symbol=267260", false, 200)
 	requireText(t, body, "발견 → 판단 시간축", "09:06:12</strong> 최초 포착", "신규 진입", "추가 매수")
 	if strings.Count(body, `data-kind="candidate"`) != 2 {
 		t.Errorf("want two separate judgements, body has %d", strings.Count(body, `data-kind="candidate"`))
@@ -666,7 +666,7 @@ func TestSymbolPageRendersTimelineInTimeOrder(t *testing.T) {
 	if strings.Index(body, `data-kind="capture"`) > strings.Index(body, `data-kind="candidate"`) {
 		t.Error("capture must precede candidate rows")
 	}
-	rejectText(t, request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=kr&run="+runID+"&symbol=267260", false, 200), "발견 → 판단")
+	rejectText(t, request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?detail=retro&market=kr&run="+runID+"&symbol=267260", false, 200), "발견 → 판단")
 }
 
 func TestMoverDelayUsesObservedVenueSession(t *testing.T) {

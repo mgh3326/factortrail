@@ -15,7 +15,7 @@ type priceMinutes struct {
 	Retro                                 bool
 	HasRun                                bool
 	LatestURL, RetroURL, ReadURL, NextURL string
-	Pending                               bool
+	Pending, AutoRead                     bool
 	CanRefresh                            bool
 	Results                               []latestPriceResult
 	LatestRSI                             []latestRSIValue
