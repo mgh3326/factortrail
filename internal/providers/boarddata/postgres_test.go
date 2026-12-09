@@ -352,8 +352,8 @@ func TestIndustryQueriesReadOnlyGrantedTables(t *testing.T) {
 	if !strings.Contains(industrySessionsQuery, "symbol = ANY($2::text[])") || !strings.Contains(industrySessionsQuery, "HAVING COUNT(*) >= $3") {
 		t.Errorf("session dates must come from a basket count, not one symbol: %s", industrySessionsQuery)
 	}
-	if !strings.Contains(industryBarsQuery, "krx_official_daily") {
-		t.Error("bars must carry the official close that confirms them")
+	if !strings.Contains(industryBarsQuery, "krx_official_daily") || !strings.Contains(industryBarsQuery, "o.listed_shares") {
+		t.Error("bars must carry the official close and listed shares that confirm and compare them")
 	}
 	if !strings.Contains(industryBarsQuery, "c.time >=") || !strings.Contains(industryTossQuery, "ranking_type = 'TOP_GAINERS'") {
 		t.Error("bar read must use the time range; Toss read must pick the 1d top-gainers ranking")

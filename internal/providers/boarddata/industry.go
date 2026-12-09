@@ -40,7 +40,8 @@ const (
 		WHERE u.is_active IS TRUE`
 	// The bar read joins one KST-day range per wanted date, so it uses the
 	// time index instead of scanning a year of bars.
-	industryBarsQuery = `SELECT c.symbol, d.day::text, c.close::double precision, c.ingested_at, o.close_price::double precision
+	industryBarsQuery = `SELECT c.symbol, d.day::text, c.close::double precision, c.ingested_at,
+			o.close_price::double precision, o.listed_shares::double precision
 		FROM unnest($1::date[]) AS d(day)
 		JOIN public.kr_candles_1d AS c
 		  ON c.venue = 'KRX'
@@ -102,6 +103,9 @@ func (p *Postgres) ReadIndustryBars(ctx context.Context, now time.Time) (board.I
 	if err := orows.Err(); err != nil {
 		return out, err
 	}
+	// Dates with a complete official feed are sessions even if the basket
+	// missed them; the merged calendar drives the offsets and the bar dates.
+	out.Sessions = board.IndustryMergeSessions(out.Sessions, out.OfficialDays)
 	dates := board.IndustryBarDates(out.Sessions, now)
 
 	members := map[string]*board.IndustryMember{}
@@ -136,7 +140,7 @@ func (p *Postgres) ReadIndustryBars(ctx context.Context, now time.Time) (board.I
 		for brows.Next() {
 			var symbol, day string
 			var bar board.IndustryBar
-			if err := brows.Scan(&symbol, &day, &bar.Close, &bar.StoredAt, &bar.Official); err != nil {
+			if err := brows.Scan(&symbol, &day, &bar.Close, &bar.StoredAt, &bar.Official, &bar.OfficialShares); err != nil {
 				brows.Close()
 				return out, err
 			}

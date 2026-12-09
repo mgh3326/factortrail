@@ -50,10 +50,6 @@ const (
 	// IndustryMinOfficialRows is how many official rows make a date's official
 	// feed complete: both KOSPI and KOSDAQ, not a one-market import.
 	IndustryMinOfficialRows = 2000
-	// industryDayLimit is the KRX daily price limit in percent, with a little
-	// room for tick rounding. A day-over-day move beyond it is not a trade; it
-	// is a price-basis break such as a split.
-	industryDayLimit = 30.5
 	// IndustryMinSessionBasket is how many of IndustrySessionBasket must have
 	// a stored daily bar for a date to count as a KRX session.
 	IndustryMinSessionBasket = 18
@@ -84,6 +80,11 @@ type IndustryBar struct {
 	// (public.krx_official_daily), nil when none is stored. That table is
 	// insert-only, so a match proves the candle holds the settled close.
 	Official *float64
+	// OfficialShares is the listed share count of that official row. Two
+	// bars share a price basis only when it is the same on both sessions: a
+	// split or other capital change moves it, and the raw closes then
+	// describe different share units.
+	OfficialShares *float64
 }
 
 // IndustryMember is an active KR symbol mapped to a sector, with its daily
@@ -99,8 +100,9 @@ type IndustryBars struct {
 	// IndustryMinSessionBasket of IndustrySessionBasket have a daily bar.
 	Sessions []string
 	// OfficialDays are the session dates whose official close is stored for
-	// the whole market (at least IndustryMinOfficialRows rows). A single old
-	// import or a one-market backfill has too few rows to count.
+	// the whole market (at least IndustryMinOfficialRows rows). They join the
+	// session calendar, so a day the basket missed but KRX closed still
+	// counts as a session; they grant no eligibility to any bar.
 	OfficialDays []string
 	// Universe is the number of active KR symbols, mapped or not.
 	Universe int
@@ -134,6 +136,23 @@ type IndustrySource interface {
 // WithIndustry enables the KR industry tab.
 func WithIndustry(source IndustrySource) Option {
 	return func(s *server) { s.industry = source; s.industryCache = &industryCache{} }
+}
+
+// IndustryMergeSessions is the session calendar the board uses: the dates the
+// basket of large caps traded plus the dates with a complete official feed.
+func IndustryMergeSessions(a, b []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, list := range [][]string{a, b} {
+		for _, d := range list {
+			if !seen[d] {
+				seen[d] = true
+				out = append(out, d)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func industrySettledAt(date string) (time.Time, bool) {
@@ -247,8 +266,10 @@ type industryObservation struct {
 	means          map[string]float64
 	coveredNow     int
 	rising, paired int
-	leaders        []industryDayMove
-	scoreReason    string
+	// incomparable counts members whose two bars exist on different bases.
+	incomparable int
+	leaders      []industryDayMove
+	scoreReason  string
 }
 
 type industryDayMove struct {
@@ -267,15 +288,11 @@ func industryUnavailable(market, asOf, reason string) IndustryView {
 // none; it is asked only after the as-of session is chosen.
 func BuildIndustry(in IndustryBars, tossFor func(date string) (*IndustryToss, string), now time.Time) IndustryView {
 	const market = "kr"
-	settled := industrySettledSessions(in.Sessions, now)
+	settled := industrySettledSessions(IndustryMergeSessions(in.Sessions, in.OfficialDays), now)
 	if len(settled) == 0 {
 		return industryUnavailable(market, "", "확정된 일봉 세션이 없습니다")
 	}
-	officialFrom := industryOfficialFrom(in.Sessions, in.OfficialDays)
-	if officialFrom == "" {
-		return industryUnavailable(market, settled[len(settled)-1], "KRX 공식 종가(krx_official_daily) 자료가 없어 일봉 확정 여부를 판정할 수 없습니다")
-	}
-	members := industryConfirmedMembers(in.Members, officialFrom)
+	members := industryConfirmedMembers(in.Members)
 	if in.Universe == 0 || len(members) == 0 {
 		return industryUnavailable(market, settled[len(settled)-1], "섹터에 매핑된 종목이 없습니다")
 	}
@@ -428,55 +445,22 @@ func industrySigned(pct float64) string {
 	return fmt.Sprintf("%+.2f%%", pct)
 }
 
-// industryOfficialFrom is where the ongoing official feed starts: the oldest
-// session of the unbroken run of complete official days that ends at the
-// newest one. Isolated historical imports do not move it. Empty when no
-// session has a complete official day.
-func industryOfficialFrom(sessions, officialDays []string) string {
-	have := map[string]bool{}
-	for _, d := range officialDays {
-		have[d] = true
-	}
-	sorted := append([]string(nil), sessions...)
-	sort.Strings(sorted)
-	end := -1
-	for i, d := range sorted {
-		if have[d] {
-			end = i
-		}
-	}
-	if end < 0 {
-		return ""
-	}
-	from := end
-	for from > 0 && have[sorted[from-1]] {
-		from--
-	}
-	return sorted[from]
-}
-
-// industryConfirmedMembers drops every bar without settlement evidence. A bar
-// with an official close (KRX's, same symbol and session) counts only when it
-// equals the candle's close, whatever the date: the official table is
-// insert-only, so a provisional close stored after 20:00 cannot pass. A bar
-// without one counts only before officialFrom (the ongoing feed's start, see
-// industryOfficialFrom) and only when it was stored after the session day
-// ended, which a same-evening provisional write is not.
-func industryConfirmedMembers(in []IndustryMember, officialFrom string) []IndustryMember {
+// industryConfirmedMembers keeps a bar only with settlement evidence for that
+// exact value: KRX's official close for the same symbol and session, equal to
+// the candle's close. The official table is insert-only, so a provisional or
+// late-written value cannot match. No timestamp, row count or run of complete
+// days grants eligibility; a session without an official match for a symbol
+// leaves that symbol's bar unconfirmed, and an isolated import confirms only
+// its own rows.
+func industryConfirmedMembers(in []IndustryMember) []IndustryMember {
 	out := make([]IndustryMember, 0, len(in))
 	for _, m := range in {
 		bars := make(map[string]IndustryBar, len(m.Bars))
 		for date, bar := range m.Bars {
-			at, ok := industrySettledAt(date)
-			if !ok || !(bar.Close > 0) || math.IsInf(bar.Close, 0) {
+			if _, ok := industrySettledAt(date); !ok || !(bar.Close > 0) || math.IsInf(bar.Close, 0) {
 				continue
 			}
-			switch {
-			case bar.Official != nil:
-				if math.Abs(*bar.Official-bar.Close) > 1e-6 {
-					continue
-				}
-			case date >= officialFrom || bar.StoredAt.Before(at.Add(4*time.Hour)):
+			if bar.Official == nil || math.Abs(*bar.Official-bar.Close) > 1e-6 {
 				continue
 			}
 			bars[date] = bar
@@ -485,6 +469,30 @@ func industryConfirmedMembers(in []IndustryMember, officialFrom string) []Indust
 		out = append(out, m)
 	}
 	return out
+}
+
+// industryPair says how two confirmed bars of one member relate.
+type industryPair int
+
+const (
+	pairOK industryPair = iota
+	// pairMissing: an endpoint has no confirmed bar.
+	pairMissing
+	// pairIncomparable: both exist but the listed share count differs or is
+	// unknown, so the raw closes may be on different bases (a split).
+	pairIncomparable
+)
+
+// industryCompare is the one pair rule behind breadth, leaders, strength and
+// the member detail.
+func industryCompare(now IndustryBar, base IndustryBar, haveBase bool) industryPair {
+	switch {
+	case !haveBase:
+		return pairMissing
+	case now.OfficialShares == nil || base.OfficialShares == nil || *now.OfficialShares != *base.OfficialShares:
+		return pairIncomparable
+	}
+	return pairOK
 }
 
 // industryAnchor is the member's bar at session idx, or the newest one up to
@@ -522,15 +530,23 @@ func industryObserve(group []IndustryMember, sessions []string, last int) *indus
 			continue
 		}
 		var returns []float64
+		incomparable := 0
 		for _, m := range current {
 			now := m.Bars[asOf]
-			if b, ok := industryAnchor(m, sessions, base); ok {
+			b, ok := industryAnchor(m, sessions, base)
+			switch industryCompare(now, b, ok) {
+			case pairOK:
 				returns = append(returns, (now.Close/b.Close-1)*100)
+			case pairIncomparable:
+				incomparable++
 			}
 		}
 		if float64(len(returns))/float64(len(group)) < industryMinCovered {
 			if missing == "" {
 				missing = fmt.Sprintf("%s 수익률 확정 일봉 확보 %d/%d종목으로 기준 %.0f%% 미만", p.Label, len(returns), len(group), industryMinCovered*100)
+				if incomparable > 0 {
+					missing += fmt.Sprintf(" (가격 기준이 달라 제외 %d종목)", incomparable)
+				}
 			}
 			continue
 		}
@@ -551,16 +567,15 @@ func industryObserve(group []IndustryMember, sessions []string, last int) *indus
 		prev := sessions[last-1]
 		for _, m := range current {
 			p, ok := m.Bars[prev]
-			if !ok {
+			switch industryCompare(m.Bars[asOf], p, ok) {
+			case pairMissing:
 				continue
-			}
-			change := (m.Bars[asOf].Close/p.Close - 1) * 100
-			if math.Abs(change) > industryDayLimit {
-				// Beyond the daily limit the two closes are on different
-				// price bases (a split in raw prices); the pair is no move.
+			case pairIncomparable:
+				o.incomparable++
 				continue
 			}
 			o.paired++
+			change := (m.Bars[asOf].Close/p.Close - 1) * 100
 			if m.Bars[asOf].Close > p.Close {
 				o.rising++
 			}
@@ -643,9 +658,10 @@ func industryURL(sectorKey string) string {
 	return "/industry?" + q.Encode()
 }
 
-// industryMemberList builds the member rows of one sector at the as-of session.
+// industryMemberList builds the member rows of one sector at the view's as-of
+// session, with the same pair rule as the ranking.
 func industryMemberList(in IndustryBars, view IndustryView, key string, now time.Time) *IndustrySector {
-	settled := industrySettledSessions(in.Sessions, now)
+	settled := industrySettledSessions(IndustryMergeSessions(in.Sessions, in.OfficialDays), now)
 	last := -1
 	for i, d := range settled {
 		if d == view.AsOf {
@@ -657,7 +673,7 @@ func industryMemberList(in IndustryBars, view IndustryView, key string, now time
 	}
 	asOf := view.AsOf
 	out := &IndustrySector{Key: key, AsOf: asOf, BackURL: industryURL("")}
-	for _, m := range industryConfirmedMembers(in.Members, industryOfficialFrom(in.Sessions, in.OfficialDays)) {
+	for _, m := range industryConfirmedMembers(in.Members) {
 		if m.SectorKey != key {
 			continue
 		}
@@ -665,21 +681,20 @@ func industryMemberList(in IndustryBars, view IndustryView, key string, now time
 		row := IndustryMemberRow{Symbol: m.Symbol, Name: m.Name, URL: symbolURL("kr", m.Symbol, m.Name)}
 		bar, ok := m.Bars[asOf]
 		if !ok {
-			row.Close = metric{Reason: "판정 불가 · " + asOf + " 확정 일봉이 없습니다"}
-			row.Change = metric{Reason: "판정 불가 · " + asOf + " 확정 일봉이 없습니다"}
-		} else {
-			row.Close = metric{Text: grouped(fmt.Sprintf("%.0f", bar.Close)), Reason: asOf + " · 확정 종가"}
-			if last > 0 {
-				if prev, ok := m.Bars[settled[last-1]]; ok {
-					if change := (bar.Close/prev.Close - 1) * 100; math.Abs(change) > industryDayLimit {
-						row.Change = metric{Reason: "판정 불가 · 두 종가의 가격 기준이 달라 보입니다(분할 등)"}
-					} else {
-						row.Change = metric{Text: industrySigned(change), Reason: "전일 " + settled[last-1] + " 확정 종가 대비"}
-					}
-				}
-			}
-			if row.Change.Text == "" {
-				row.Change = metric{Reason: "판정 불가 · 직전 세션 확정 일봉이 없습니다"}
+			missing := metric{Reason: "판정 불가 · " + asOf + " 확정 일봉이 없습니다"}
+			row.Close, row.Change = missing, missing
+			out.Members = append(out.Members, row)
+			continue
+		}
+		row.Close = metric{Text: grouped(fmt.Sprintf("%.0f", bar.Close)), Reason: asOf + " · 확정 종가"}
+		row.Change = metric{Reason: "판정 불가 · 직전 세션 확정 일봉이 없습니다"}
+		if last > 0 {
+			prev, havePrev := m.Bars[settled[last-1]]
+			switch industryCompare(bar, prev, havePrev) {
+			case pairOK:
+				row.Change = metric{Text: industrySigned((bar.Close/prev.Close - 1) * 100), Reason: "전일 " + settled[last-1] + " 확정 종가 대비"}
+			case pairIncomparable:
+				row.Change = metric{Reason: "판정 불가 · 두 확정 종가의 가격 기준이 달라 비교할 수 없습니다(상장주식수 변동, 분할 등)"}
 			}
 		}
 		out.Members = append(out.Members, row)
@@ -700,23 +715,143 @@ func industryMemberList(in IndustryBars, view IndustryView, key string, now time
 	return out
 }
 
+// industryTossEntry is one session's Toss read. A failed read carries its own
+// retry deadline, measured from the end of that attempt.
+type industryTossEntry struct {
+	toss    *IndustryToss
+	gap     string
+	failed  bool
+	retryAt time.Time
+}
+
+// industrySnapshot is one immutable selection. The list, the member detail and
+// the Toss lookup all render from the same snapshot, so they agree on the
+// as-of session; changing anything makes a new value.
+type industrySnapshot struct {
+	bars IndustryBars
+	err  error
+	// selectedAt is the clock the sessions and bar dates were chosen with.
+	selectedAt time.Time
+	// boundary is the settlement boundary (20:00 KST) the selection is for.
+	boundary string
+	readyAt  time.Time
+	ttl      time.Duration
+	toss     map[string]industryTossEntry
+}
+
+func (sn *industrySnapshot) tossFor(date string) (*IndustryToss, string) {
+	e, ok := sn.toss[date]
+	switch {
+	case !ok:
+		return nil, date + " 세션의 토스 섹터 순위를 읽지 않았습니다"
+	case e.toss != nil:
+		return e.toss, ""
+	}
+	return nil, e.gap
+}
+
 type industryCache struct {
-	mu        sync.Mutex
-	bars      IndustryBars
-	toss      map[string]*IndustryToss
-	tossGap   map[string]string
-	err       error
-	fetchedAt time.Time
-	// newest is the newest settled session when the entry was read. The bar
-	// dates and Toss snapshot were chosen for it, so an entry is not reused
-	// once the clock settles a newer session (20:00 KST).
-	newest string
-	ttl    time.Duration
-	// readyAt is when the refresh finished. The TTL counts from it, not from
-	// the request that started the refresh, which may have waited seconds.
-	readyAt time.Time
+	mu   sync.Mutex
+	snap *industrySnapshot
 	// failTTL overrides industryFailTTL in tests.
 	failTTL time.Duration
+}
+
+// industryBoundary is the newest 20:00 KST settlement boundary at or before
+// now, as a date. The clock crossing it must trigger a read even when the
+// previous read had no rows for the session that just became eligible.
+func industryBoundary(now time.Time) string {
+	day := now.In(kst)
+	if day.Hour() < 20 {
+		day = day.AddDate(0, 0, -1)
+	}
+	return day.Format(time.DateOnly)
+}
+
+func (c *industryCache) retryAfter() time.Duration {
+	if c.failTTL > 0 {
+		return c.failTTL
+	}
+	return industryFailTTL
+}
+
+// load returns the current snapshot, reading what is missing or due. One
+// caller holds the lock, so concurrent page loads share a single read. Reads
+// run on their own bounded context: a client that disconnects must not fail
+// the entry every other client shares. The selection clock never moves
+// backwards, so a request queued behind a refresh cannot reselect an older
+// session. Bars and each session's Toss ranking are cached separately: a
+// failed Toss read is retried alone, soon, and the bars stay.
+func (c *industryCache) load(ctx context.Context, src IndustrySource, now time.Time) *industrySnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.snap != nil && now.Before(c.snap.selectedAt) {
+		now = c.snap.selectedAt
+	}
+	sn := c.snap
+	if sn == nil || now.Sub(sn.readyAt) >= sn.ttl || sn.boundary != industryBoundary(now) {
+		sn = c.readBars(ctx, src, now)
+	}
+	sn = c.readToss(ctx, src, sn, now)
+	c.snap = sn
+	return sn
+}
+
+func (c *industryCache) readBars(ctx context.Context, src IndustrySource, now time.Time) *industrySnapshot {
+	started := time.Now()
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), industryReadTimeout)
+	defer cancel()
+	sn := &industrySnapshot{selectedAt: now, boundary: industryBoundary(now), ttl: industryTTL, toss: map[string]industryTossEntry{}}
+	sn.bars, sn.err = src.ReadIndustryBars(readCtx, now)
+	if sn.err != nil {
+		sn.bars, sn.ttl = IndustryBars{}, c.retryAfter()
+	}
+	sn.readyAt = now.Add(time.Since(started))
+	return sn
+}
+
+// readToss reads Toss for each session that may become as-of when it has no
+// entry or its failed entry is due, and returns a new snapshot only if
+// something changed.
+func (c *industryCache) readToss(ctx context.Context, src IndustrySource, sn *industrySnapshot, now time.Time) *industrySnapshot {
+	if sn.err != nil {
+		return sn
+	}
+	settled := industrySettledSessions(IndustryMergeSessions(sn.bars.Sessions, sn.bars.OfficialDays), now)
+	var next *industrySnapshot
+	for i := 0; i < industryAsOfCandidates && len(settled)-1-i >= 0; i++ {
+		date := settled[len(settled)-1-i]
+		e, ok := sn.toss[date]
+		if ok && !(e.failed && !now.Before(e.retryAt)) {
+			continue
+		}
+		started := time.Now()
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), industryReadTimeout)
+		toss, err := src.ReadIndustryToss(readCtx, date)
+		cancel()
+		entry := industryTossEntry{toss: toss}
+		switch {
+		case err != nil:
+			entry.failed = true
+			entry.gap = "토스 섹터 순위를 읽지 못했습니다"
+			entry.retryAt = now.Add(time.Since(started)).Add(c.retryAfter())
+		case toss == nil:
+			entry.gap = date + " 세션에 수신한 토스 섹터 순위 스냅샷이 없습니다"
+		}
+		if next == nil {
+			clone := *sn
+			clone.toss = make(map[string]industryTossEntry, len(sn.toss)+1)
+			for k, v := range sn.toss {
+				clone.toss[k] = v
+			}
+			next = &clone
+		}
+		next.toss[date] = entry
+	}
+	if next != nil {
+		return next
+	}
+	return sn
 }
 
 type industryPage struct {
@@ -729,75 +864,6 @@ type industryPage struct {
 	NoSource bool
 	// Unsupported marks a market other than kr.
 	Unsupported bool
-}
-
-func industryNewest(bars IndustryBars, now time.Time) string {
-	settled := industrySettledSessions(bars.Sessions, now)
-	if len(settled) == 0 {
-		return ""
-	}
-	return settled[len(settled)-1]
-}
-
-// load reads the stored inputs, reusing the last read for its TTL. One reader
-// holds the lock, so concurrent page loads share a single database read. The
-// read runs on its own bounded context: a client that disconnects must not
-// fail the entry every other client shares. Toss is read for each session
-// that may become the as-of session.
-func (c *industryCache) load(ctx context.Context, src IndustrySource, now time.Time) (IndustryBars, func(string) (*IndustryToss, string), error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.fetchedAt.IsZero() || now.Before(c.fetchedAt) || now.Sub(c.readyAt) >= c.ttl ||
-		industryNewest(c.bars, now) != c.newest {
-		c.refresh(ctx, src, now)
-	}
-	toss, gap, bars := c.toss, c.tossGap, c.bars
-	return bars, func(date string) (*IndustryToss, string) {
-		if t := toss[date]; t != nil {
-			return t, ""
-		}
-		if g := gap[date]; g != "" {
-			return nil, g
-		}
-		return nil, date + " 세션의 토스 섹터 순위를 읽지 않았습니다"
-	}, c.err
-}
-
-func (c *industryCache) refresh(ctx context.Context, src IndustrySource, now time.Time) {
-	started := time.Now()
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), industryReadTimeout)
-	defer cancel()
-	failTTL := industryFailTTL
-	if c.failTTL > 0 {
-		failTTL = c.failTTL
-	}
-	c.toss, c.tossGap = map[string]*IndustryToss{}, map[string]string{}
-	c.ttl = industryTTL
-	c.bars, c.err = src.ReadIndustryBars(readCtx, now)
-	if c.err != nil {
-		c.bars = IndustryBars{}
-		c.ttl = failTTL
-	} else {
-		settled := industrySettledSessions(c.bars.Sessions, now)
-		for i := 0; i < industryAsOfCandidates && len(settled)-1-i >= 0; i++ {
-			date := settled[len(settled)-1-i]
-			toss, err := src.ReadIndustryToss(readCtx, date)
-			switch {
-			case err != nil:
-				// Toss is only the comparison column: keep the healthy bar
-				// read for its full TTL instead of re-reading it every few
-				// seconds while Toss is down.
-				c.tossGap[date] = "토스 섹터 순위를 읽지 못했습니다"
-			case toss == nil:
-				c.tossGap[date] = date + " 세션에 수신한 토스 섹터 순위 스냅샷이 없습니다"
-			default:
-				c.toss[date] = toss
-			}
-		}
-	}
-	c.newest = industryNewest(c.bars, now)
-	c.fetchedAt = now
-	c.readyAt = now.Add(time.Since(started))
 }
 
 func (s server) industryPage(w http.ResponseWriter, r *http.Request) {
@@ -830,12 +896,15 @@ func (s server) industryPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := nowFunc()
-	bars, tossFor, err := s.industryCache.load(r.Context(), s.industry, now)
+	snap := s.industryCache.load(r.Context(), s.industry, now)
+	// Everything below renders from this one snapshot and its selection clock.
+	now = snap.selectedAt
+	bars, err := snap.bars, snap.err
 	var view IndustryView
 	if err != nil {
 		view = industryUnavailable("kr", "", "일봉 자료를 읽지 못했습니다")
 	} else {
-		view = BuildIndustry(bars, tossFor, now)
+		view = BuildIndustry(bars, snap.tossFor, now)
 	}
 	if key := query.Get("sector"); key != "" {
 		if view.State != "ready" {
