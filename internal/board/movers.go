@@ -563,9 +563,10 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	}
 	row.Venue = last.Venue
 	row.Session = moverBarSession(*last)
+	metricSession := moverMetricSession(*last)
 	var same []MoverBar
 	for _, b := range bars {
-		if b.Venue == last.Venue && moverBarSession(b) == row.Session {
+		if b.Venue == last.Venue && moverMetricSession(b) == metricSession {
 			same = append(same, b)
 		}
 	}
@@ -609,11 +610,46 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	row.Move15 = windowMove(same, *last, 15*time.Minute)
 	row.ValueUsual = valueVsUsual(d, symbol, bars)
 
-	age := now.Sub(last.At.Add(time.Minute))
-	row.CurrentLag = lagText(age)
-	if age > moverBasisLag && moverSessionActive(now) {
-		row.State = CoverageDelayed
+	if age, known := moverBarLag(now, *last, metricSession); known {
+		row.CurrentLag = lagText(age)
+		if age > moverBasisLag {
+			row.State = CoverageDelayed
+		}
 	}
+}
+
+// moverBarLag measures the gap through the end of the session observed for
+// this symbol and venue. A later session requires evidence of its own.
+func moverBarLag(now time.Time, bar MoverBar, session string) (time.Duration, bool) {
+	var end time.Duration
+	switch session {
+	case priceSessionName("KRX_REGULAR"):
+		end = 15*time.Hour + 30*time.Minute
+	case priceSessionName("NXT_OVERLAP"):
+		end = 15*time.Hour + 20*time.Minute
+	case priceSessionName("NXT_PRE"):
+		end = 8*time.Hour + 50*time.Minute
+	case priceSessionName("KRX_AFTER"), priceSessionName("NXT_POST"):
+		end = 20 * time.Hour
+	default:
+		return 0, false
+	}
+	local := bar.At.In(kst)
+	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kst)
+	cutoff := midnight.Add(end)
+	if now.Before(cutoff) {
+		cutoff = now
+	}
+	return cutoff.Sub(bar.At.Add(time.Minute)), true
+}
+
+func moverMetricSession(bar MoverBar) string {
+	// The stored segment can be UNKNOWN for the KRX closing auction minute.
+	// Its comparison bases still belong to the regular session.
+	if bar.Venue == "KRX" && bar.Segment == "UNKNOWN" && krMinuteOfDay(bar.At) == 15*time.Hour+30*time.Minute {
+		return priceSessionName("KRX_REGULAR")
+	}
+	return moverBarSession(bar)
 }
 
 func newerMoverBar(a, b MoverBar) bool {
@@ -818,18 +854,29 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 	}
 	data, err := read(ctx, now)
 	if err != nil {
-		return &moverSection{Defined: true, Market: market, Date: tradingDay("kr", now), ViewSession: currentSessionAt("kr", now), Refresh: moverSessionActive(now), Reason: "움직임 자료를 불러올 수 없습니다."}
+		return &moverSection{Defined: true, Market: market, Date: tradingDay("kr", now), ViewSession: currentSessionAt("kr", now), Refresh: moverRefreshWindow(now), Reason: "움직임 자료를 불러올 수 없습니다."}
 	}
 	if data.ReadAt.IsZero() {
 		data.ReadAt = now // an unwrapped read happened just now
 	}
 	section := buildMovers(data, now)
 	section.Market = market
-	section.Refresh = moverSessionActive(now)
+	section.Refresh = moverRefreshWindow(now)
 	return &section
 }
 
 func moverStateClass(state string) string { return strings.ReplaceAll(state, "_", "-") }
+
+// Keep the fragment polling between the KR sessions so it can see the
+// next session open without a full-page reload.
+func moverRefreshWindow(now time.Time) bool {
+	switch now.In(kst).Weekday() {
+	case time.Saturday, time.Sunday:
+		return false
+	}
+	minute := krMinuteOfDay(now)
+	return minute >= 8*time.Hour && minute <= 20*time.Hour
+}
 
 func moverSessionActive(now time.Time) bool {
 	return currentSessionAt("kr", now) != "미확인"

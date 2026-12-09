@@ -403,17 +403,21 @@ func TestMovers425420RefreshAndBarOrdering(t *testing.T) {
 	afterKRX := next
 	afterKRX.Venue, afterKRX.Segment = "KRX", "KRX_AFTER"
 	boundary := MoverBar{At: atKST(15, 30, 0), ReceivedAt: atKST(15, 31, 51), Venue: "KRX", Segment: "UNKNOWN", Close: 54200}
-	data.Bars = map[string][]MoverBar{"425420": {krx, boundary}}
+	open := MoverBar{At: atKST(9, 0, 0), Venue: "KRX", Segment: "KRX_REGULAR", Open: 50000, Close: 50000}
+	five := MoverBar{At: atKST(15, 25, 0), Venue: "KRX", Segment: "KRX_REGULAR", Close: 54000}
+	fifteen := MoverBar{At: atKST(15, 15, 0), Venue: "KRX", Segment: "KRX_REGULAR", Close: 53500}
+	data.Bars = map[string][]MoverBar{"425420": {krx, open, five, fifteen, boundary}}
 	src.set(data, nil)
 	now = atKST(15, 32, 0)
-	betweenSessions := request(t, h, "GET", route, false, 200)
+	betweenSessions := request(t, h, "GET", route, true, 200)
 	requireText(t, betweenSessions, "15:30 54,200", "<td>KRX<small>세션 미확인</small>")
-	rejectText(t, betweenSessions, `hx-get="/movers?market=kr"`)
+	requireText(t, betweenSessions, `hx-get="/movers?market=kr"`, `hx-trigger="every 15s"`, "&#43;8.40%", "&#43;0.37%", "&#43;1.31%")
+	rejectText(t, betweenSessions, "<h1>오늘 움직임</h1>")
 
 	data.Bars = map[string][]MoverBar{"425420": {afterKRX, next, krx, late}}
 	src.set(data, nil)
 	now = atKST(16, 42, 15)
-	reopened := request(t, h, "GET", route, false, 200)
+	reopened := request(t, h, "GET", route, true, 200)
 	requireText(t, reopened, "16:41 54,600", "현재 시장 NXT 애프터", "<td>NTX<small>NXT 애프터</small>", "봉 최초 수신 16:42:11", "16:42:15", "50,600", `hx-get="/movers?market=kr"`)
 	rejectText(t, reopened, "14:16 54,500")
 	if src.count() != 3 {

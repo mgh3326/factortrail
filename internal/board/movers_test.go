@@ -668,3 +668,28 @@ func TestSymbolPageRendersTimelineInTimeOrder(t *testing.T) {
 	}
 	rejectText(t, request(t, handlerFor(t, &fixture{run: run}), "GET", "/symbol?market=kr&run="+runID+"&symbol=267260", false, 200), "발견 → 판단")
 }
+
+func TestMoverDelayUsesObservedVenueSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, venue, segment string
+		bar, now             time.Time
+		want                 string
+	}{
+		{"KRX close before KRX after", "KRX", "KRX_REGULAR", kstAt(15, 29, 0), kstAt(15, 47, 0), ""},
+		{"KRX regular-only symbol during NXT after", "KRX", "KRX_REGULAR", kstAt(15, 29, 0), kstAt(17, 0, 0), ""},
+		{"KRX after minute overdue", "KRX", "KRX_AFTER", kstAt(16, 0, 0), kstAt(16, 17, 0), CoverageDelayed},
+		{"NXT after minute overdue", "NTX", "NXT_POST", kstAt(15, 40, 0), kstAt(15, 57, 0), CoverageDelayed},
+		{"NXT overlap finished before KRX", "NTX", "NXT_OVERLAP", kstAt(15, 19, 0), kstAt(15, 50, 0), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const symbol = "425420"
+			data := MoverData{
+				Captures: []MoverCapture{{Symbol: symbol, CapturedAt: tc.bar}},
+				Bars:     map[string][]MoverBar{symbol: {{At: tc.bar, Venue: tc.venue, Segment: tc.segment, Close: 54600}}},
+			}
+			if got := rowOf(t, buildMovers(data, tc.now), symbol).State; got != tc.want {
+				t.Errorf("state = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
