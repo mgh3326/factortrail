@@ -35,15 +35,17 @@ func buildFreshness(run autotrader.ScoringRun, receipt time.Time, reason string)
 }
 
 // latestStaleReason says why the cached default run may not be the newest
-// stored run, or "" when it is current.
-func latestStaleReason(c cachedRun, now time.Time) string {
-	switch {
-	case c.lastErr != nil:
-		return fmt.Sprintf("새 회차 조회 실패 · %s · 실패 시각 %s", upstreamReason(c.lastErr), date(c.errAt))
-	case !c.fetched.IsZero() && now.Sub(c.fetched) > latestStaleAfter:
-		return fmt.Sprintf("마지막 정상 수신 후 %d분이 지났습니다", int(now.Sub(c.fetched).Minutes()))
+// stored run: the last read of AT failed and no read has succeeded since. It
+// is empty for a current value.
+func latestStaleReason(c cachedRun) string {
+	if c.lastErr == nil {
+		return ""
 	}
-	return ""
+	reason := fmt.Sprintf("새 회차 조회 실패 · %s · 실패 시각 %s", upstreamReason(c.lastErr), date(c.errAt))
+	if !c.fetched.IsZero() {
+		reason += " · 마지막 정상 수신 " + date(c.fetched)
+	}
+	return reason
 }
 
 // upstreamReason names an AT read failure in one short phrase.

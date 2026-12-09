@@ -29,6 +29,12 @@ const (
 	// that arrives more than one interval after its minute ended means at
 	// least one scheduled run did not deliver it (the 2026-12-03 Dagu loss).
 	moverRunInterval = 5 * time.Minute
+
+	// moverBasisLag is how far the newest stored minute may trail the clock
+	// during the regular session. Bars arrive in batches about every
+	// moverRunInterval and were seen up to 11 minutes after their minute
+	// (hk 8603), so three intervals separates a normal batch from a stall.
+	moverBasisLag = 3 * moverRunInterval
 	// minUsualSessions is the fewest prior sessions a same-time-of-day median
 	// may be computed from.
 	minUsualSessions = 3
@@ -831,7 +837,12 @@ func moverFreshness(d MoverData, now, basis, received time.Time) freshnessView {
 	if !KRRegularSessionOpen(now) {
 		return v
 	}
+	// Collection lag is how far the newest stored minute trails the clock, not
+	// how old the last receipt is: a backfill can make an old minute arrive
+	// just now. The receipt stays a separate time.
 	switch {
+	case !basis.IsZero() && now.Sub(basis) > moverBasisLag:
+		v.Reason = fmt.Sprintf("수집 지연 · 최신 저장 분봉이 현재보다 %d분 앞서 있습니다 (읽기는 정상, 마지막 수신 %s)", int(now.Sub(basis).Minutes()), v.Receipt)
 	case !received.IsZero() && now.Sub(received) > 2*moverRunInterval:
 		v.Reason = fmt.Sprintf("수집 지연 · 마지막 분봉 수신 후 %d분 (읽기는 정상)", int(now.Sub(received).Minutes()))
 	case !d.ReadAt.IsZero() && now.Sub(d.ReadAt) > 2*time.Minute:

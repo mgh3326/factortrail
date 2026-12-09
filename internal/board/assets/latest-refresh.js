@@ -24,12 +24,18 @@
       const response = await fetch("/latest-status?" + new URLSearchParams({market}), {redirect: "error"});
       if (!response.ok) throw new Error("status");
       const state = await response.json();
+      // The header may have been swapped by run-notice.js on a live run event;
+      // the displayed run is what the page shows now, not what this script
+      // last saw.
+      const runNotice = document.getElementById("run-notice");
+      const displayed = ((runNotice && runNotice.dataset.displayedRun) || shownRun).toLowerCase();
+      const current = (state.run_id || "").toLowerCase();
       if (state.fetched_at > shownAt) {
         shownAt = state.fetched_at;
         root.dataset.fetchedAt = String(shownAt);
         const refreshError = root.querySelector("[data-refresh-error]");
         if (refreshError) refreshError.remove();
-        if (state.run_id !== shownRun) {
+        if (current !== displayed) {
           refreshLatest();
           return;
         }
@@ -41,8 +47,6 @@
           }).formatToParts(new Date(shownAt)).map((p) => [p.type, p.value]));
           receipt.textContent = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} KST`;
         }
-        const reason = document.getElementById("freshness-reason");
-        if (reason) reason.remove();
         if (!state.run_id) {
           if (loading) loading.remove();
           const empty = document.getElementById("latest-empty-state");
@@ -50,6 +54,25 @@
         }
         shownRun = state.run_id || "";
         root.dataset.runId = shownRun;
+      }
+      // The stale reason follows every poll: it appears when a refresh fails
+      // and goes away when the cache recovers. It is only written while the
+      // header shows the run the status describes.
+      if (current === displayed) {
+        const heading = document.getElementById("latest-freshness");
+        let reason = document.getElementById("freshness-reason");
+        if (!state.stale_reason || !heading) {
+          if (reason) reason.remove();
+        } else {
+          if (!reason) {
+            reason = document.createElement("p");
+            reason.id = "freshness-reason";
+            reason.className = "muted";
+            reason.setAttribute("role", "status");
+            heading.insertAdjacentElement("afterend", reason);
+          }
+          reason.textContent = "오래된 값일 수 있음 · " + state.stale_reason;
+        }
       }
       if (state.failed) {
         if (loading) loading.remove();

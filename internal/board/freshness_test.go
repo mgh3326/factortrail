@@ -2,7 +2,10 @@ package board
 
 import (
 	"context"
+	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,8 +125,12 @@ func TestStaleDefaultRunSaysWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := request(t, h, "GET", "/?market=kr", false, 200)
-	requireText(t, body, `id="freshness-reason"`, "오래된 값일 수 있음", "마지막 정상 수신 후 60분", "AT 응답 시간 초과",
+	requireText(t, body, `id="freshness-reason"`, "오래된 값일 수 있음", "새 회차 조회 실패 · AT 응답 시간 초과", "마지막 정상 수신 "+date(time.Now().Add(-time.Hour)),
 		"회차 생성 <span data-generated>2026-12-08 19:55 KST")
+	// An open tab learns the same reason from the status endpoint.
+	if status := request(t, h, "GET", "/latest-status?market=kr", false, 200); !strings.Contains(status, "AT 응답 시간 초과") {
+		t.Fatalf("status lacks the stale reason: %s", status)
+	}
 }
 
 func TestRefreshFailureStaysVisibleWhileARetryRuns(t *testing.T) {
@@ -138,13 +145,23 @@ func TestRefreshFailureStaysVisibleWhileARetryRuns(t *testing.T) {
 }
 
 func moverFreshnessAt(readAgo, receivedAgo time.Duration, stale map[string]time.Time, gaps map[string]string) freshnessView {
+	return moverFreshnessBasis(kstAt(13, 40, 0), readAgo, receivedAgo, stale, gaps)
+}
+
+func moverFreshnessBasis(basis time.Time, readAgo, receivedAgo time.Duration, stale map[string]time.Time, gaps map[string]string) freshnessView {
 	now := kstAt(14, 22, 0)
-	bar := MoverBar{At: kstAt(13, 40, 0), ReceivedAt: now.Add(-receivedAgo)}
+	bar := MoverBar{At: basis, ReceivedAt: now.Add(-receivedAgo)}
 	d := MoverData{Bars: map[string][]MoverBar{"267260": {bar}}, ReadAt: now.Add(-readAgo), Stale: stale, Gaps: gaps}
 	return buildMovers(d, now).Freshness
 }
 
 func TestMoverThreeTimesAndStaleReason(t *testing.T) {
+	// A backfill delivered the old 13:40 minute a minute ago: the receipt is
+	// recent, but the newest stored minute still trails the clock by 42 min.
+	if v := moverFreshnessAt(5*time.Second, time.Minute, nil, nil); !strings.Contains(v.Reason, "수집 지연") ||
+		!strings.Contains(v.Reason, "42분") || v.Receipt != "2026-12-03 14:21 KST" {
+		t.Fatalf("backfilled old minute = %+v", v)
+	}
 	// Current read of old stored minutes: AT's collector is behind.
 	v := moverFreshnessAt(5*time.Second, 40*time.Minute, nil, nil)
 	if v.Generated != "2026-12-03 14:21 KST" || v.Basis != "저장 분봉 2026-12-03 13:40 KST" || v.Receipt != "2026-12-03 13:42 KST" {
@@ -154,17 +171,17 @@ func TestMoverThreeTimesAndStaleReason(t *testing.T) {
 		t.Fatalf("collection delay reason = %q", v.Reason)
 	}
 	// Current minutes read long ago: the board did not renew its read.
-	if v := moverFreshnessAt(10*time.Minute, time.Minute, nil, nil); !strings.Contains(v.Reason, "읽기 지연") || !strings.Contains(v.Reason, "10분") {
+	if v := moverFreshnessBasis(kstAt(14, 19, 0), 10*time.Minute, time.Minute, nil, nil); !strings.Contains(v.Reason, "읽기 지연") || !strings.Contains(v.Reason, "10분") {
 		t.Fatalf("stale read reason = %q", v.Reason)
 	}
 	// A failed bar read keeps the older values and names when they were read.
 	kept := kstAt(13, 41, 0)
-	v = moverFreshnessAt(5*time.Second, time.Minute, map[string]time.Time{"분봉": kept}, map[string]string{"분봉": "읽을 수 없음"})
+	v = moverFreshnessBasis(kstAt(14, 19, 0), 5*time.Second, time.Minute, map[string]time.Time{"분봉": kept}, map[string]string{"분봉": "읽을 수 없음"})
 	if !strings.Contains(v.Reason, "분봉 읽기 실패") || !strings.Contains(v.Reason, "2026-12-03 13:41 KST") {
 		t.Fatalf("failed read reason = %q", v.Reason)
 	}
 	// Fresh read, fresh receipt: no reason.
-	if v := moverFreshnessAt(5*time.Second, time.Minute, nil, nil); v.Reason != "" {
+	if v := moverFreshnessBasis(kstAt(14, 19, 0), 5*time.Second, time.Minute, nil, nil); v.Reason != "" {
 		t.Fatalf("fresh value carries a reason: %q", v.Reason)
 	}
 }
@@ -183,4 +200,144 @@ func TestMoversPageRendersThreeTimesAndReason(t *testing.T) {
 	}
 	body := request(t, h, "GET", "/movers?market=kr", false, 200)
 	requireText(t, body, `id="movers-freshness"`, "읽은 시각 ", "입력 기준 저장 분봉 ", "마지막 정상 수신 ", `id="movers-freshness-reason"`, "분봉 읽기 실패")
+}
+
+func TestDefaultOpenSeesNewRunStoredSecondsAfterTheLastRead(t *testing.T) {
+	schedule, change := dayRuns()
+	source := ordered{
+		fixture: &fixture{run: change, runs: []at.ScoringRunSummary{change.ScoringRunSummary, schedule.ScoringRunSummary},
+			byID: map[string]at.ScoringRun{scheduleRunID: schedule, changeRunID: change}},
+		newest: change.ScoringRunSummary,
+	}
+	// The cached run was read five seconds ago; AT stored a newer run since.
+	h, err := New(source, agedLatest(schedule, 5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/?market=kr", false, 200)
+	requireText(t, body, "회차 "+shortID(changeRunID))
+	rejectText(t, body, "회차 "+shortID(scheduleRunID))
+}
+
+// racingSource holds the background read of run A until released, while AT's
+// newest run is B.
+type racingSource struct {
+	*fixture
+	a, b       at.ScoringRun
+	releaseA   chan struct{}
+	startedA   chan struct{}
+	failA      bool
+	latestCall atomic.Int32
+	runBCall   atomic.Int32
+	gateLatest chan struct{}
+	latestErr  error
+}
+
+func (s *racingSource) Runs(context.Context, string) ([]at.ScoringRunSummary, error) {
+	if s.latestErr != nil {
+		return nil, s.latestErr
+	}
+	return []at.ScoringRunSummary{s.a.ScoringRunSummary}, nil
+}
+
+func (s *racingSource) LatestRun(context.Context, string) ([]at.ScoringRunSummary, error) {
+	s.latestCall.Add(1)
+	if s.gateLatest != nil {
+		<-s.gateLatest
+	}
+	if s.latestErr != nil {
+		return nil, s.latestErr
+	}
+	return []at.ScoringRunSummary{s.b.ScoringRunSummary}, nil
+}
+
+func (s *racingSource) Run(_ context.Context, _ string, id string) (at.ScoringRun, error) {
+	if id == s.a.ID {
+		select {
+		case s.startedA <- struct{}{}:
+		default:
+		}
+		<-s.releaseA
+		if s.failA {
+			return at.ScoringRun{}, &at.CallError{Code: at.ErrorCodeTimeout}
+		}
+		return s.a, nil
+	}
+	s.runBCall.Add(1)
+	return s.b, nil
+}
+
+func waitRefreshDone(t *testing.T, h interface {
+	ServeHTTP(http.ResponseWriter, *http.Request)
+}) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if body := request(t, h, "GET", "/latest-status?market=kr", false, 200); strings.Contains(body, `"loading":false`) {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("background refresh did not finish")
+}
+
+func TestSlowBackgroundReadOfOlderRunCannotOverwriteNewerRun(t *testing.T) {
+	for _, failA := range []bool{false, true} {
+		schedule, change := dayRuns()
+		src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), failA: failA}
+		h, err := New(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The open starts the background read of A (held) and publishes B.
+		body := request(t, h, "GET", "/?market=kr", false, 200)
+		requireText(t, body, "회차 "+shortID(changeRunID))
+		<-src.startedA
+		close(src.releaseA) // A's slow detail finishes last
+		time.Sleep(20 * time.Millisecond)
+		status := request(t, h, "GET", "/latest-status?market=kr", false, 200)
+		if !strings.Contains(status, `"run_id":"`+changeRunID+`"`) || strings.Contains(status, `"failed":true`) {
+			t.Fatalf("failA=%v: late result of run A changed the cache: %s", failA, status)
+		}
+		requireText(t, request(t, h, "GET", "/?market=kr", false, 200), "회차 "+shortID(changeRunID))
+	}
+}
+
+func TestConcurrentDefaultOpensShareOneCheckAndFailureCoolsDown(t *testing.T) {
+	schedule, change := dayRuns()
+	src := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), gateLatest: make(chan struct{})}
+	close(src.releaseA)
+	h, err := New(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() { defer wg.Done(); request(t, h, "GET", "/?market=kr", false, 200) }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(src.gateLatest)
+	wg.Wait()
+	if got := src.latestCall.Load(); got != 1 {
+		t.Fatalf("latest run read %d times for 6 concurrent opens, want 1", got)
+	}
+	if got := src.runBCall.Load(); got != 1 {
+		t.Fatalf("run B read %d times, want 1", got)
+	}
+	// After a failed check, opens inside the cooldown keep the cached run and
+	// its reason without calling AT again.
+	src2 := &racingSource{fixture: &fixture{}, a: schedule, b: change, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), latestErr: &at.CallError{Code: at.ErrorCodeTimeout}}
+	close(src2.releaseA)
+	h2, err := New(src2, agedLatest(schedule, time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		body := request(t, h2, "GET", "/?market=kr", false, 200)
+		requireText(t, body, "새 회차 조회 실패 · AT 응답 시간 초과", "회차 "+shortID(scheduleRunID))
+	}
+	if got := src2.latestCall.Load(); got != 1 {
+		t.Fatalf("failed check repeated %d times inside the cooldown, want 1", got)
+	}
 }

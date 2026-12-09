@@ -437,37 +437,22 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		if id == "" {
+			// The default is the newest stored run. The cache is checked
+			// against AT's newest run id on every open, not trusted for its
+			// age: a change run stored seconds after the last read must show.
 			s.latest.refreshIfDue(selected.Market)
+			s.latest.verifyLatest(r.Context(), selected.Market)
 			cached := s.latest.snapshot(selected.Market)
 			page.Runs, page.FetchedAt = cached.runs, cached.fetched
 			page.LatestListReady = !cached.fetched.IsZero()
 			page.RefreshError = cached.lastErr != nil
-			if cached.fetched.IsZero() {
-				// A cold cache used to render an empty "불러오는 중" page until
-				// the background refresh stored a run. That refresh reads the
-				// run list and the run inside one short budget, which a large
-				// or slow market can exceed, so the default page never showed
-				// a run while the pinned run link did (hk 8542). Load the
-				// newest run on this request instead.
-				s.loadLatestNow(r.Context(), &page, selected.Market)
-				if page.Run == nil {
-					s.render(w, r, "board", page, http.StatusOK)
-					return
-				}
-				id = page.Run.ID
-			} else {
-				if len(cached.runs) == 0 {
-					s.render(w, r, "board", page, http.StatusOK)
-					return
-				}
-				id = cached.run.ID
-				page.Run = &cached.run
-				if reason := latestStaleReason(cached, time.Now()); reason != "" {
-					// The snapshot is old or its last refresh failed: read the
-					// stored run list now so the default stays the newest run.
-					id = s.catchUpLatest(r.Context(), &page, selected.Market, cached, reason)
-				}
+			page.Freshness.Reason = latestStaleReason(cached)
+			if cached.fetched.IsZero() || len(cached.runs) == 0 {
+				s.render(w, r, "board", page, http.StatusOK)
+				return
 			}
+			id = cached.run.ID
+			page.Run = &cached.run
 		} else {
 			s.latest.refreshIfDue(selected.Market)
 			cached := s.latest.snapshot(selected.Market)
@@ -519,62 +504,6 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, view, page, http.StatusOK)
 }
 
-// loadLatestNow reads the newest run on the request path when the background
-// refresh has not stored a snapshot yet. It uses the request budget (the
-// provider's per-call timeout), so a slow market still renders its run instead
-// of an empty loading page.
-func (s server) loadLatestNow(ctx context.Context, page *boardPage, market string) {
-	runs, err := s.source.LatestRun(ctx, market)
-	if err != nil {
-		page.RefreshError = true
-		page.Freshness.Reason = "최신 회차 조회 실패 · " + upstreamReason(err)
-		return
-	}
-	runs = newestFirst(runs)
-	page.LatestListReady = true
-	page.Runs = runs
-	if len(runs) == 0 {
-		return
-	}
-	run, err := s.source.Run(ctx, market, runs[0].ID)
-	if err != nil {
-		page.RefreshError = true
-		page.Freshness.Reason = "최신 회차 " + shortID(runs[0].ID) + " 조회 실패 · " + upstreamReason(err)
-		return
-	}
-	if run.ID == "" {
-		run.ScoringRunSummary = runs[0]
-	}
-	// Keep the run list the background refresh stored: one newest run must not
-	// shrink the picker to one entry.
-	runs = mergeRuns(runs, s.latest.snapshot(market).runs)
-	page.Runs = runs
-	s.latest.store(market, runs, run)
-	page.Run = &run
-	page.FetchedAt = time.Now()
-}
-
-// catchUpLatest reads the newest stored run on the request path when the
-// cached default is old or its last refresh failed. It returns the run id the
-// page shows. On success the page shows the newest run as current; on failure
-// it keeps the cached run and says why it may be stale.
-func (s server) catchUpLatest(ctx context.Context, page *boardPage, market string, cached cachedRun, reason string) string {
-	var fresh boardPage
-	ctx, cancel := context.WithTimeout(ctx, catchUpBudget)
-	defer cancel()
-	s.loadLatestNow(ctx, &fresh, market)
-	if fresh.Run != nil {
-		page.Run, page.Runs, page.FetchedAt = fresh.Run, fresh.Runs, fresh.FetchedAt
-		page.RefreshError = false
-		return fresh.Run.ID
-	}
-	page.Freshness.Reason = reason
-	if fresh.Freshness.Reason != "" {
-		page.Freshness.Reason += " · " + fresh.Freshness.Reason
-	}
-	return cached.run.ID
-}
-
 func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 	market := r.URL.Query().Get("market")
 	if !autotrader.ValidMarket(market) {
@@ -589,7 +518,9 @@ func (s server) latestStatus(w http.ResponseWriter, r *http.Request) {
 		Loading   bool   `json:"loading"`
 		Failed    bool   `json:"failed"`
 		RunID     string `json:"run_id"`
-	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID})
+		// StaleReason is why the cached run may be old; empty when current.
+		StaleReason string `json:"stale_reason"`
+	}{FetchedAt: state.fetched.UnixMilli(), Loading: state.refresh || state.fetched.IsZero(), Failed: state.lastErr != nil, RunID: state.run.ID, StaleReason: latestStaleReason(state)})
 }
 
 // annotateDeltas marks each visible row with its rank movement against the
