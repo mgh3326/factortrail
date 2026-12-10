@@ -95,6 +95,11 @@ type Config struct {
 	AUD string
 	// AllowedEmails is the exact, case-insensitive allowlist of operators.
 	AllowedEmails []string
+	// ReaderClientIDs is the exact-match allowlist of Cloudflare service-token
+	// Client IDs (the assertion's common_name claim) that RequireRead admits as
+	// read-only service identities. Empty means no service token is admitted
+	// anywhere.
+	ReaderClientIDs []string
 
 	HTTPClient *http.Client
 	Now        func() time.Time
@@ -102,8 +107,12 @@ type Config struct {
 }
 
 // Identity is the verified principal of a request.
+//
+// An operator has Email set. A service-token identity has Service set to the
+// token's Client ID and Email empty; only RequireRead lets it through.
 type Identity struct {
 	Email     string
+	Service   string
 	ExpiresAt time.Time
 }
 
@@ -128,6 +137,7 @@ type Verifier struct {
 	aud     string
 	certs   string
 	allowed map[string]struct{}
+	readers map[string]struct{}
 	client  *http.Client
 	now     func() time.Time
 	log     *slog.Logger
@@ -178,11 +188,19 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 		return nil, errors.New("access email allowlist is empty")
 	}
 
+	readers := make(map[string]struct{}, len(cfg.ReaderClientIDs))
+	for _, id := range cfg.ReaderClientIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			readers[id] = struct{}{}
+		}
+	}
+
 	v := &Verifier{
 		issuer:  "https://" + team,
 		aud:     aud,
 		certs:   "https://" + team + "/cdn-cgi/access/certs",
 		allowed: allowed,
+		readers: readers,
 		client:  cfg.HTTPClient,
 		now:     cfg.Now,
 		log:     cfg.Logger,
@@ -221,7 +239,9 @@ func defaultHTTPClient() *http.Client {
 
 // Verify checks one assertion. The error wraps ErrUnauthorized when the
 // assertion is missing or invalid and ErrForbidden when it is valid for this
-// application but its email is not on the allowlist.
+// application but is neither an allowlisted operator email nor an allowlisted
+// service-token Client ID. A service identity comes back with Service set and
+// Email empty; callers that are operator-only must check for it (Require does).
 func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, error) {
 	if assertion == "" {
 		return Identity{}, fmt.Errorf("%w: no assertion", ErrUnauthorized)
@@ -241,7 +261,17 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, erro
 	email = strings.TrimSpace(email)
 	if email == "" {
 		// A service-token assertion carries no email; it is not an operator.
-		return Identity{}, fmt.Errorf("%w: assertion has no email claim", ErrForbidden)
+		// It is admitted as a read-only service only when its common_name (the
+		// token's Client ID) is on the reader allowlist.
+		cn, _ := claims["common_name"].(string)
+		if _, ok := v.readers[cn]; !ok || cn == "" {
+			return Identity{}, fmt.Errorf("%w: assertion has no email claim", ErrForbidden)
+		}
+		expiration, err := claims.GetExpirationTime()
+		if err != nil || expiration == nil {
+			return Identity{}, fmt.Errorf("%w: assertion has no valid expiration", ErrUnauthorized)
+		}
+		return Identity{Service: cn, ExpiresAt: expiration.Time}, nil
 	}
 	if _, ok := v.allowed[asciiLower(email)]; !ok {
 		return Identity{}, fmt.Errorf("%w: email is not on the allowlist", ErrForbidden)
@@ -253,11 +283,23 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, erro
 	return Identity{Email: email, ExpiresAt: expiration.Time}, nil
 }
 
-// Require wraps next so that only requests with a valid assertion reach it.
-// It works for any route. The Authorization header is removed from the
-// request next sees: the assertion is the only credential, and no bearer
-// value may be mistaken for one downstream.
+// Require wraps next so that only requests with a valid operator assertion
+// reach it. It works for any route; a service identity is forbidden here
+// whatever the method. The Authorization header is removed from the request
+// next sees: the assertion is the only credential, and no bearer value may be
+// mistaken for one downstream.
 func (v *Verifier) Require(next http.Handler) http.Handler {
+	return v.require(next, false)
+}
+
+// RequireRead is Require plus one admission: an allowlisted service-token
+// identity passes for GET and HEAD only. Any other method from it is
+// forbidden before next runs. Operators pass for every method.
+func (v *Verifier) RequireRead(next http.Handler) http.Handler {
+	return v.require(next, true)
+}
+
+func (v *Verifier) require(next http.Handler, readOnlyService bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		values := r.Header.Values(assertionHeader)
 		if len(values) != 1 {
@@ -268,6 +310,13 @@ func (v *Verifier) Require(next http.Handler) http.Handler {
 		if err != nil {
 			v.reject(w, r, err)
 			return
+		}
+		if id.Service != "" {
+			if !readOnlyService || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+				v.reject(w, r, fmt.Errorf("%w: service identity is not allowed here", ErrForbidden))
+				return
+			}
+			v.log.Info("auth.service_admitted", "service", id.Service, "method", r.Method, "path", r.URL.Path)
 		}
 		r2 := r.WithContext(WithIdentity(r.Context(), id))
 		r2.Header = r.Header.Clone()
