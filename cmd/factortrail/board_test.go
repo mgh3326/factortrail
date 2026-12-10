@@ -373,3 +373,74 @@ func TestEmitTapeStateLogsOnce(t *testing.T) {
 		t.Fatalf("off tape log names nothing: %q", buf.String())
 	}
 }
+
+// A service-token assertion (common_name, no email) on the allowlist reads the
+// board but cannot write, and never reaches MCP.
+func TestServiceTokenReadsBoardButNotMCP(t *testing.T) {
+	const clientID = "0123456789abcdef0123456789abcdef.access"
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.NewVerifier(auth.Config{
+		TeamDomain: testTeam, AUD: testAUD, AllowedEmails: []string{testMail}, ReaderClientIDs: []string{clientID},
+		HTTPClient: &http.Client{Transport: stubJWKS{&key.PublicKey}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(c jwt.MapClaims) string {
+		c["iss"], c["aud"], c["exp"] = "https://"+testTeam, testAUD, time.Now().Add(time.Hour).Unix()
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, c)
+		tok.Header["kid"] = "k1"
+		s, err := tok.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	service := sign(jwt.MapClaims{"common_name": clientID})
+	var boardHits, mcpHits atomic.Int32
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		boardHits.Add(1)
+		identity, _ := auth.IdentityFrom(r.Context())
+		fmt.Fprintf(w, "service=%s email=%q", identity.Service, identity.Email)
+	})
+	board := boardRoutes(inner, verifier, "board.example.test", health)
+	mcp := assemble(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { mcpHits.Add(1) }), verifier)
+
+	do := func(h http.Handler, method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		r.Host = "board.example.test"
+		r.Header.Set("Cf-Access-Jwt-Assertion", service)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := do(board, http.MethodGet, "/"); w.Code != http.StatusOK || w.Body.String() != `service=`+clientID+` email=""` {
+		t.Fatalf("GET / = %d %q", w.Code, w.Body.String())
+	}
+	if w := do(board, http.MethodHead, "/"); w.Code != http.StatusOK {
+		t.Fatalf("HEAD / = %d", w.Code)
+	}
+	if w := do(board, http.MethodGet, "/events?market=kr"); w.Code != http.StatusOK {
+		t.Fatalf("GET /events = %d", w.Code)
+	}
+	reads := boardHits.Load()
+	for _, path := range []string{"/strategies/approve", "/orders/approve", "/orders/request", "/"} {
+		if w := do(board, http.MethodPost, path); w.Code != http.StatusForbidden {
+			t.Fatalf("POST %s = %d, want 403", path, w.Code)
+		}
+	}
+	if boardHits.Load() != reads {
+		t.Fatal("a service POST reached the board handler")
+	}
+	for _, m := range []string{http.MethodGet, http.MethodPost} {
+		if w := do(mcp, m, "/mcp"); w.Code != http.StatusForbidden {
+			t.Fatalf("%s /mcp = %d, want 403", m, w.Code)
+		}
+	}
+	if mcpHits.Load() != 0 {
+		t.Fatal("a service identity reached MCP")
+	}
+}

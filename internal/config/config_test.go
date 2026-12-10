@@ -419,3 +419,20 @@ func TestOrderBoardSettingsGoTogetherAndOnlyForBoard(t *testing.T) {
 		t.Fatalf("retro ignores order settings: %+v, %v", cfg.OrderBoard, err)
 	}
 }
+
+func TestBoardReaderClientIDsAreOptionalAndSplit(t *testing.T) {
+	cfg, err := Load([]string{"--profile", "retro"}, env(fullAccess))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Access.BoardReaderClientIDs) != 0 || !cfg.Access.Configured() {
+		t.Fatalf("unset: ids = %q, configured = %v", cfg.Access.BoardReaderClientIDs, cfg.Access.Configured())
+	}
+	cfg, err = Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvBoardReaderClientIDs, " a.access, ,b.access ")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Access.BoardReaderClientIDs; len(got) != 2 || got[0] != "a.access" || got[1] != "b.access" {
+		t.Fatalf("ids = %q", got)
+	}
+}

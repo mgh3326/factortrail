@@ -20,6 +20,7 @@ const (
 	EnvAccessTeamDomain        = "FACTORTRAIL_ACCESS_TEAM_DOMAIN"
 	EnvAccessAUD               = "FACTORTRAIL_ACCESS_AUD"
 	EnvAccessAllowedEmails     = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
+	EnvBoardReaderClientIDs    = "FACTORTRAIL_BOARD_READER_CLIENT_IDS"
 	EnvBoardPostgresDSN        = "FACTORTRAIL_BOARD_POSTGRES_DSN"
 	EnvBoardRedisDSN           = "FACTORTRAIL_BOARD_REDIS_DSN"
 	EnvBoardStreamPrefix       = "FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX"
@@ -65,6 +66,8 @@ environment only:
   ` + EnvAccessTeamDomain + `   Cloudflare Access team domain
   ` + EnvAccessAUD + `           Access application audience tag
   ` + EnvAccessAllowedEmails + `  comma-separated operator email allowlist
+  ` + EnvBoardReaderClientIDs + `  optional, board only: comma-separated Cloudflare service-token
+                       Client IDs admitted for read-only GET and HEAD requests
 
 All three Access settings are required for board. For retro, all are required
 unless --dev is given; a partial set is always refused.
@@ -106,6 +109,9 @@ type Access struct {
 	TeamDomain    string
 	AUD           string
 	AllowedEmails []string
+	// BoardReaderClientIDs optionally admits Cloudflare service tokens, by
+	// Client ID, to the board for GET and HEAD only. It never applies to MCP.
+	BoardReaderClientIDs []string
 }
 
 // Configured reports whether all three settings are present.
@@ -238,9 +244,10 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		PublicHost: pick(*publicHost, EnvPublicHost),
 		Dev:        *dev,
 		Access: Access{
-			TeamDomain:    strings.TrimSpace(getenv(EnvAccessTeamDomain)),
-			AUD:           strings.TrimSpace(getenv(EnvAccessAUD)),
-			AllowedEmails: splitList(getenv(EnvAccessAllowedEmails)),
+			TeamDomain:           strings.TrimSpace(getenv(EnvAccessTeamDomain)),
+			AUD:                  strings.TrimSpace(getenv(EnvAccessAUD)),
+			AllowedEmails:        splitList(getenv(EnvAccessAllowedEmails)),
+			BoardReaderClientIDs: splitList(getenv(EnvBoardReaderClientIDs)),
 		},
 		Upstream: Upstream{
 			BaseURL:   strings.TrimSpace(getenv(EnvRetroBaseURL)),

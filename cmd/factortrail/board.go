@@ -16,7 +16,7 @@ import (
 var boardPublicHost = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`)
 
 func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost string, boardHealth http.HandlerFunc) http.Handler {
-	gated := verifier.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gated := verifier.RequireRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The assertion has passed: the auth stage opened by the caller ends here,
 		// before the board runs, so its time excludes the render.
 		observe.StageFrom(r.Context()).End()

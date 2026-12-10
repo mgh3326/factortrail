@@ -326,10 +326,11 @@ func mcpReadCollections(tool string, args map[string]any) []string {
 
 func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error) {
 	return auth.NewVerifier(auth.Config{
-		TeamDomain:    cfg.Access.TeamDomain,
-		AUD:           cfg.Access.AUD,
-		AllowedEmails: cfg.Access.AllowedEmails,
-		Logger:        log,
+		TeamDomain:      cfg.Access.TeamDomain,
+		AUD:             cfg.Access.AUD,
+		AllowedEmails:   cfg.Access.AllowedEmails,
+		ReaderClientIDs: cfg.Access.BoardReaderClientIDs,
+		Logger:          log,
 	})
 }
 
