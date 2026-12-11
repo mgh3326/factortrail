@@ -14,6 +14,13 @@
   });
 
   document.addEventListener("submit", (event) => {
+    const analysisForm = event.target.closest("form[data-analysis-run]");
+    if (analysisForm) {
+      const date = document.querySelector("#kr-analysis-date")?.value;
+      const preset = document.querySelector("#kr-analysis-preset")?.value;
+      if (date) analysisForm.elements.date.value = date;
+      if (preset && analysisForm.elements.preset) analysisForm.elements.preset.value = preset;
+    }
     const form = event.target.closest("form[data-loading-label]");
     if (!form) return;
     const button = form.querySelector('button[type="submit"]');
@@ -37,7 +44,7 @@
   });
 
   const state = document.querySelector("[data-run-id][data-status-url]");
-  if (!state) return;
+  if (!state || state.dataset.pending !== "true") return;
   let stopped = false;
   const poll = async () => {
     if (stopped) return;
@@ -49,7 +56,15 @@
         window.setTimeout(poll, 3000);
         return;
       }
-      window.location.assign(state.dataset.reloadUrl);
+      if (result.status === "computed") {
+        window.location.assign(state.dataset.reloadUrl);
+      } else if (result.status === "not_computable") {
+        state.textContent = "필요한 입력이 부족해 계산할 수 없습니다.";
+        state.dataset.pending = "false";
+      } else {
+        state.textContent = "분석 실행에 실패했습니다. 기존 저장 결과는 유지됩니다.";
+        state.dataset.pending = "false";
+      }
     } catch {
       state.textContent = "실행 상태를 확인하지 못했습니다. 페이지를 새로고침해 주세요.";
     }

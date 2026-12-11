@@ -191,6 +191,9 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 	if market == "" {
 		market = "kr"
 	}
+	if market == "kr" && s.krResearch != nil {
+		w.Header().Set("Referrer-Policy", "same-origin")
+	}
 	runID := query.Get("run")
 	if !autotrader.ValidMarket(market) || (runID != "" && !autotrader.ValidRunID(runID)) {
 		http.NotFound(w, r)

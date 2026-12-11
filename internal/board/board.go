@@ -70,13 +70,14 @@ type server struct {
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies StrategySource
 	// orders is nil unless WithOrderBoard enabled the order approval pages.
-	orders           OrderBoardSource
-	orderHistory     OrderHistorySource
-	signals          SignalsSource
-	collectionStatus CollectionStatusReader
-	collectionUsage  *collectionusage.Usage
-	krResearch       KRResearchClient
-	latest           *latestRunCache
+	orders            OrderBoardSource
+	orderHistory      OrderHistorySource
+	signals           SignalsSource
+	collectionStatus  CollectionStatusReader
+	collectionUsage   *collectionusage.Usage
+	krResearch        KRResearchClient
+	krSessionCalendar KRSessionCalendar
+	latest            *latestRunCache
 }
 
 // New renders the board with live updates disabled: the board still serves
@@ -239,6 +240,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"/assets/app.css":           "text/css; charset=utf-8",
 		"/assets/run-notice.js":     "text/javascript; charset=utf-8",
 		"/assets/latest-refresh.js": "text/javascript; charset=utf-8",
+		"/assets/kr-research.js":    "text/javascript; charset=utf-8",
 		"/assets/htmx.min.js":       "text/javascript; charset=utf-8",
 	} {
 		content, err := files.ReadFile(strings.TrimPrefix(path, "/"))
