@@ -356,6 +356,11 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	})
 	var opts []board.Option
 	opts = append(opts, refreshObserver)
+	krResearch, err := autotrader.NewKRResearch(cfg.ScoringBaseURL, cfg.ScoringReadToken, cfg.MinuteRequestToken)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, board.WithKRResearch(krResearch))
 	var collectionReader board.CollectionStatusReader
 	if cfg.CollectionStatusToken != "" {
 		collectionReader, err = autotrader.NewCollectionStatusReader(cfg.ScoringBaseURL, cfg.CollectionStatusToken)
@@ -381,6 +386,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		calendar = minuteSessionAdapter{provider: provider, latest: true}
 		rsiCalendar = minuteSessionAdapter{provider: provider}
 		stored = provider
+		opts = append(opts, board.WithKRSessionCalendar(krxSessionCalendar{provider: provider}))
 		opts = append(opts, board.WithOrderHistory(provider))
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})

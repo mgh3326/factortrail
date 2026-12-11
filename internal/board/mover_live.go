@@ -191,6 +191,9 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 	if market == "" {
 		market = "kr"
 	}
+	if market == "kr" && s.krResearch != nil {
+		w.Header().Set("Referrer-Policy", "same-origin")
+	}
 	runID := query.Get("run")
 	if !autotrader.ValidMarket(market) || (runID != "" && !autotrader.ValidRunID(runID)) {
 		http.NotFound(w, r)
@@ -198,6 +201,7 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 	}
 	fragment := r.Header.Get("HX-Request") == "true"
 	page := moversPage{Market: market, RunID: runID}
+	page.HasKRResearch = s.krResearch != nil
 	page.Screens = screenLinks(market, runID, "movers", query)
 	for _, m := range markets {
 		// A stored run belongs to one market: switching markets drops it,
