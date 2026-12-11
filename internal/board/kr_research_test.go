@@ -22,6 +22,10 @@ type krResearchFixture struct {
 	ratings       autotrader.KRTechnicalRatings
 	receipt       autotrader.KRRunReceipt
 	requested     string
+	benchmark     autotrader.KRBenchmarkComparison
+	compareErr    error
+	capture       autotrader.KRBenchmarkRun
+	captured      string
 	snapshotCalls int
 }
 
@@ -60,6 +64,13 @@ func (f *krResearchFixture) RequestRun(_ context.Context, path string, _ map[str
 }
 func (f *krResearchFixture) RunStatus(context.Context, string) (autotrader.KRRunReceipt, error) {
 	return f.receipt, nil
+}
+func (f *krResearchFixture) CaptureBenchmark(_ context.Context, provider, preset, day string) (autotrader.KRBenchmarkRun, error) {
+	f.captured = provider + ":" + preset + ":" + day
+	return f.capture, nil
+}
+func (f *krResearchFixture) CompareBenchmark(context.Context, string, string, string) (autotrader.KRBenchmarkComparison, error) {
+	return f.benchmark, f.compareErr
 }
 
 func TestMoversPageRequestsAndSortsSnapshotRanking(t *testing.T) {
@@ -143,6 +154,66 @@ func TestKRAnalysisRendersFixtureRunsAndRequestsRecompute(t *testing.T) {
 		t.Fatalf("empty grade rows status=%d body=%s", emptyResponse.Code, emptyResponse.Body.String())
 	}
 }
+
+func TestKRAnalysisBenchmarkCompareRenderingAndNotComputablePrimaryList(t *testing.T) {
+	total := 2
+	api := &krResearchFixture{
+		catalog: autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`), "family": json.RawMessage(`"quantus"`)}}},
+		benchmark: autotrader.KRBenchmarkComparison{
+			Provider: "quantus_screener", Preset: "quantus_v2", SessionDate: "2026-12-10", BenchmarkRunID: "bench-1",
+			BenchmarkStatus: "complete", BenchmarkTotal: &total, BenchmarkObserved: 2, Status: "not_computable",
+			OursMissingMetrics: []string{"roe"}, TheirsOnly: []struct {
+				Symbol string  `json:"symbol"`
+				Reason *string `json:"reason"`
+			}{{Symbol: "005930"}, {Symbol: "000001", Reason: krPtrString("not_computable")}},
+		},
+	}
+	h, err := New(&fixture{}, WithKRResearch(api))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, http.MethodGet, "/kr-analysis?date=2026-12-10&preset=quantus_v2&benchmark_provider=quantus_screener&benchmark_preset=quantus_v2", false, http.StatusOK)
+	requireText(t, body, "벤치마크 결과", "우리 결과를 계산할 수 없어 벤치마크 목록을 우선 표시합니다.", "자기자본이익률", "퀀터스 메타 종가 날짜 기준", "기준 세션 2026-12-10", "005930", "우리 쪽 계산 불가")
+	if strings.Contains(body, "전체 중복") || strings.Contains(body, "우리 쪽에만 있는 종목") {
+		t.Fatalf("not-computable benchmark should be the primary list, body=%s", body)
+	}
+}
+
+func TestKRAnalysisBenchmarkCaptureAndSessionMismatchRendering(t *testing.T) {
+	api := &krResearchFixture{
+		catalog:    autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`)}}},
+		capture:    autotrader.KRBenchmarkRun{Status: "complete", Session: "2026-12-10"},
+		compareErr: &autotrader.CallError{Status: http.StatusConflict, Reason: "session_mismatch"},
+	}
+	h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := httptestRequest(t, http.MethodPost, "/kr-analysis/benchmark", "run=true&provider=quantus_signals&preset=rs&date=2026-12-10&current_preset=quantus_v2")
+	post.Host = "example.com"
+	post.Header.Set("Origin", "http://example.com")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, post)
+	if w.Code != http.StatusSeeOther || api.captured != "quantus_signals:rs:2026-12-10" || !strings.Contains(w.Header().Get("Location"), "benchmark_provider=quantus_signals") {
+		t.Fatalf("capture status=%d captured=%q redirect=%q", w.Code, api.captured, w.Header().Get("Location"))
+	}
+	body := request(t, h, http.MethodGet, "/kr-analysis?date=2026-12-10&preset=quantus_v2&benchmark_provider=quantus_signals&benchmark_preset=rs", false, http.StatusOK)
+	requireText(t, body, "비교 불가", "세션 불일치로 비교할 수 없습니다.", "퀀터스 메타 종가 날짜 기준")
+	api.compareErr = &autotrader.CallError{Status: http.StatusConflict, Reason: "benchmark_session_unavailable"}
+	body = request(t, h, http.MethodGet, "/kr-analysis?date=2026-12-10&preset=quantus_v2&benchmark_provider=tradingview_screener&benchmark_preset=quantus_v2", false, http.StatusOK)
+	requireText(t, body, "장중 수집 또는 세션 확인 불가로 비교할 수 없습니다.", "장 마감 후 수신 기준")
+	api.captured = ""
+	toss := httptestRequest(t, http.MethodPost, "/kr-analysis/benchmark", "run=true&provider=toss&preset=toss_10&date=2026-12-10&current_preset=toss_10")
+	toss.Host = "example.com"
+	toss.Header.Set("Origin", "http://example.com")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, toss)
+	if w.Code != http.StatusSeeOther || api.captured != "" || !strings.Contains(w.Header().Get("Location"), "benchmark_error=toss") {
+		t.Fatalf("Toss request status=%d captured=%q redirect=%q", w.Code, api.captured, w.Header().Get("Location"))
+	}
+}
+
+func krPtrString(value string) *string { return &value }
 
 func TestKRAnalysisMapsUpstreamFailuresToKoreanAndRejectsBadRequests(t *testing.T) {
 	failing := &krResearchErrorFixture{krResearchFixture{catalog: autotrader.KRScreenerCatalog{Presets: []map[string]json.RawMessage{}}}}

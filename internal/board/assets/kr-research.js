@@ -19,7 +19,9 @@
       const date = document.querySelector("#kr-analysis-date")?.value;
       const preset = document.querySelector("#kr-analysis-preset")?.value;
       if (date) analysisForm.elements.date.value = date;
-      if (preset && analysisForm.elements.preset) analysisForm.elements.preset.value = preset;
+      if (preset && analysisForm.elements.current_preset) analysisForm.elements.current_preset.value = preset;
+      if (preset && analysisForm.hasAttribute("data-benchmark-preset") && analysisForm.elements.preset) analysisForm.elements.preset.value = preset;
+      if (preset && !analysisForm.elements.provider && analysisForm.elements.preset) analysisForm.elements.preset.value = preset;
     }
     const form = event.target.closest("form[data-loading-label]");
     if (!form) return;

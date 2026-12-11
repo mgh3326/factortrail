@@ -88,6 +88,8 @@ type CallError struct {
 	Code ErrorCode
 	// Status is the upstream HTTP status, or 0 when there was no response.
 	Status int
+	// Reason is set only for the two documented benchmark-session conflicts.
+	Reason string
 }
 
 func (e *CallError) Error() string {

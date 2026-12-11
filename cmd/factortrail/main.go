@@ -356,7 +356,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	})
 	var opts []board.Option
 	opts = append(opts, refreshObserver)
-	krResearch, err := autotrader.NewKRResearch(cfg.ScoringBaseURL, cfg.ScoringReadToken, cfg.MinuteRequestToken)
+	krResearch, err := autotrader.NewKRResearch(cfg.ScoringBaseURL, cfg.ScoringReadToken, cfg.MinuteRequestToken, cfg.BenchmarkCaptureToken)
 	if err != nil {
 		return nil, err
 	}

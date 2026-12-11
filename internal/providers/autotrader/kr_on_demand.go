@@ -14,12 +14,14 @@ import (
 )
 
 const (
-	krMarketSnapshotPath = "/trading/api/market-snapshot/kr"
-	krScreenerPrefix     = "/trading/api/kr-screener"
-	krOnDemandStatusPath = krScreenerPrefix + "/run-status"
-	krScoringTokenHeader = "X-Candidate-Scoring-Read-Token"
-	krSnapshotTimeout    = 3 * time.Minute
-	krResearchTimeout    = 30 * time.Second
+	krMarketSnapshotPath        = "/trading/api/market-snapshot/kr"
+	krScreenerPrefix            = "/trading/api/kr-screener"
+	krOnDemandStatusPath        = krScreenerPrefix + "/run-status"
+	krScoringTokenHeader        = "X-Candidate-Scoring-Read-Token"
+	benchmarkCaptureTokenHeader = "X-Benchmark-Capture-Token"
+	benchmarkPrefix             = "/trading/api/benchmarks"
+	krSnapshotTimeout           = 3 * time.Minute
+	krResearchTimeout           = 30 * time.Second
 )
 
 // KRMarketSnapshot is the latest whole-market snapshot and its pre-ranked slices.
@@ -112,15 +114,47 @@ type KRTechnicalRatings struct {
 	Ratings       []KRTechnicalRatingRow `json:"ratings"`
 }
 
+// KRBenchmarkRun is the capture receipt returned by AT's benchmark API.
+type KRBenchmarkRun struct {
+	RunID         string `json:"run_id"`
+	Status        string `json:"status"`
+	FailureReason string `json:"failure_reason"`
+	Session       string `json:"session"`
+	Preset        string `json:"preset"`
+}
+
+// KRBenchmarkComparison is the same-session membership comparison from AT.
+type KRBenchmarkComparison struct {
+	Provider               string   `json:"provider"`
+	Preset                 string   `json:"preset"`
+	SessionDate            string   `json:"session_date"`
+	BenchmarkRunID         string   `json:"benchmark_run_id"`
+	BenchmarkStatus        string   `json:"benchmark_status"`
+	BenchmarkFailureReason string   `json:"benchmark_failure_reason"`
+	BenchmarkTotal         *int     `json:"benchmark_total"`
+	BenchmarkObserved      int      `json:"benchmark_observed"`
+	BenchmarkTruncated     bool     `json:"benchmark_truncated"`
+	OursRunID              *string  `json:"ours_run_id"`
+	OursMissingMetrics     []string `json:"ours_missing_metrics"`
+	Status                 string   `json:"status"`
+	OverlapAt10            *int     `json:"overlap_at_10"`
+	OverlapAll             *int     `json:"overlap_all"`
+	OursOnly               []string `json:"ours_only"`
+	TheirsOnly             []struct {
+		Symbol string  `json:"symbol"`
+		Reason *string `json:"reason"`
+	} `json:"theirs_only"`
+}
+
 // KRResearch requests and reads the on-demand KR endpoints from the board.
 // Snapshot reads use the research-minutes gate; all other calls use the
 // candidate-scoring gate. Tokens stay server-side.
 type KRResearch struct {
-	base, scoringToken, minutesToken string
-	client                           *http.Client
+	base, scoringToken, minutesToken, benchmarkCaptureToken string
+	client                                                  *http.Client
 }
 
-func NewKRResearch(base, scoringToken, minutesToken string) (*KRResearch, error) {
+func NewKRResearch(base, scoringToken, minutesToken string, benchmarkCaptureToken ...string) (*KRResearch, error) {
 	origin, err := parseBaseURL(base)
 	if err != nil {
 		return nil, errors.New("invalid FACTORTRAIL_SCORING_BASE_URL")
@@ -129,7 +163,56 @@ func NewKRResearch(base, scoringToken, minutesToken string) (*KRResearch, error)
 	if u.Path != "" || strings.Contains(base, "#") {
 		return nil, errors.New("FACTORTRAIL_SCORING_BASE_URL must be an origin")
 	}
-	return &KRResearch{base: origin, scoringToken: scoringToken, minutesToken: minutesToken, client: readHTTPClient(nil)}, nil
+	captureToken := ""
+	if len(benchmarkCaptureToken) > 0 {
+		captureToken = strings.TrimSpace(benchmarkCaptureToken[0])
+	}
+	return &KRResearch{base: origin, scoringToken: scoringToken, minutesToken: minutesToken, benchmarkCaptureToken: captureToken, client: readHTTPClient(nil)}, nil
+}
+
+// CaptureBenchmark stores a requested Quantus or TradingView sample in AT.
+func (c *KRResearch) CaptureBenchmark(ctx context.Context, provider, preset, day string) (KRBenchmarkRun, error) {
+	var out KRBenchmarkRun
+	if !validKRDate(day) || preset == "" {
+		return out, &CallError{Code: ErrorCodeValidationError}
+	}
+	path := ""
+	switch provider {
+	case "quantus_signals":
+		if preset != "high52" && preset != "vol" && preset != "rs" {
+			return out, &CallError{Code: ErrorCodeValidationError}
+		}
+		path = benchmarkPrefix + "/quantus_signals/runs"
+	case "quantus_screener":
+		path = benchmarkPrefix + "/quantus_screener/runs"
+	case "tradingview_screener":
+		path = benchmarkPrefix + "/tradingview_screener/runs"
+	default:
+		return out, &CallError{Code: ErrorCodeValidationError}
+	}
+	if c.benchmarkCaptureToken == "" {
+		return out, &CallError{Code: ErrorCodeAuthMissing}
+	}
+	body := map[string]any{"run": true, "date": day, "preset": preset}
+	err := c.callWithAuth(ctx, http.MethodPost, path, nil, body, benchmarkCaptureTokenHeader, c.benchmarkCaptureToken, krResearchTimeout, &out)
+	if err == nil && out.Status == "" {
+		err = &CallError{Code: ErrorCodeSchemaMismatch}
+	}
+	return out, err
+}
+
+// CompareBenchmark reads AT's latest captured benchmark against its KR run.
+func (c *KRResearch) CompareBenchmark(ctx context.Context, provider, preset, day string) (KRBenchmarkComparison, error) {
+	var out KRBenchmarkComparison
+	if !validKRDate(day) || preset == "" || (provider != "quantus_signals" && provider != "quantus_screener" && provider != "tradingview_screener") {
+		return out, &CallError{Code: ErrorCodeValidationError}
+	}
+	query := url.Values{"provider": {provider}, "preset": {preset}, "date": {day}}
+	err := c.call(ctx, http.MethodGet, benchmarkPrefix+"/compare", query, nil, true, krResearchTimeout, &out)
+	if err == nil && (out.Provider != provider || out.Preset != preset || out.SessionDate != day || out.BenchmarkRunID == "") {
+		err = &CallError{Code: ErrorCodeSchemaMismatch}
+	}
+	return out, err
 }
 
 func (c *KRResearch) MarketSnapshot(ctx context.Context, limit int) (KRMarketSnapshot, error) {
@@ -234,6 +317,10 @@ func (c *KRResearch) call(ctx context.Context, method, path string, query url.Va
 	if scoring {
 		token, header = c.scoringToken, krScoringTokenHeader
 	}
+	return c.callWithAuth(ctx, method, path, query, body, header, token, timeout, dest)
+}
+
+func (c *KRResearch) callWithAuth(ctx context.Context, method, path string, query url.Values, body any, header, token string, timeout time.Duration, dest any) error {
 	if token == "" {
 		return &CallError{Code: ErrorCodeAuthMissing}
 	}
@@ -273,7 +360,20 @@ func (c *KRResearch) call(ctx context.Context, method, path string, query url.Va
 		return &CallError{Code: ErrorCodeUpstreamUnavailable, Status: resp.StatusCode}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return statusError(resp.StatusCode, raw)
+		callErr := statusError(resp.StatusCode, raw)
+		if path == benchmarkPrefix+"/compare" && resp.StatusCode == http.StatusConflict {
+			reason := strings.TrimSpace(string(raw))
+			var detail struct {
+				Detail string `json:"detail"`
+			}
+			if json.Unmarshal(raw, &detail) == nil && detail.Detail != "" {
+				reason = detail.Detail
+			}
+			if reason == "session_mismatch" || reason == "benchmark_session_unavailable" {
+				callErr.Reason = reason
+			}
+		}
+		return callErr
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()

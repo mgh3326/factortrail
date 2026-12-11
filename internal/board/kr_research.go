@@ -25,6 +25,8 @@ type KRResearchClient interface {
 	TechnicalRatings(context.Context, string) (autotrader.KRTechnicalRatings, error)
 	RequestRun(context.Context, string, map[string]any) (autotrader.KRRunReceiptList, error)
 	RunStatus(context.Context, string) (autotrader.KRRunReceipt, error)
+	CaptureBenchmark(context.Context, string, string, string) (autotrader.KRBenchmarkRun, error)
+	CompareBenchmark(context.Context, string, string, string) (autotrader.KRBenchmarkComparison, error)
 }
 
 type KRSessionCalendar interface {
@@ -178,7 +180,7 @@ func groupedInt(value float64) string {
 	return b.String()
 }
 
-type krPresetView struct{ ID, Name string }
+type krPresetView struct{ ID, Name, Family string }
 type krMetricView struct{ Key, Name, Value string }
 type krScreenerRowView struct {
 	Rank, Symbol, TechnicalRating string
@@ -210,6 +212,21 @@ type krAnalysisPage struct {
 	Receipt                                                   *autotrader.KRRunReceipt
 	RequestKind                                               string
 	Unavailable                                               bool
+	BenchmarkProvider, BenchmarkPreset, BenchmarkError        string
+	BenchmarkConflict, BenchmarkUnavailable                   string
+	Benchmark                                                 *krBenchmarkView
+}
+
+type krBenchmarkDiffView struct{ Symbol, Reason string }
+type krBenchmarkView struct {
+	Provider, Preset, Basis, Status string
+	RunID, Session, FailureReason   string
+	Observed, Total                 int
+	HasTotal, Truncated             bool
+	OverlapAt10, OverlapAll         string
+	NotComputable                   bool
+	MissingMetrics                  []krMetricView
+	OursOnly, TheirsOnly            []krBenchmarkDiffView
 }
 
 type krRunWire struct {
@@ -254,6 +271,14 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 	if page.Preset == "" {
 		page.Preset = "quantus_v2"
 	}
+	page.BenchmarkProvider = r.URL.Query().Get("benchmark_provider")
+	page.BenchmarkPreset = r.URL.Query().Get("benchmark_preset")
+	page.BenchmarkError = r.URL.Query().Get("benchmark_error")
+	if page.BenchmarkError == "toss" {
+		page.BenchmarkUnavailable = "토스 벤치마크 캡처는 준비 중입니다."
+	} else if page.BenchmarkError == "capture" {
+		page.BenchmarkUnavailable = "벤치마크를 가져오지 못했습니다. 캡처 토큰과 제공자 상태를 확인해 주세요."
+	}
 	if id := r.URL.Query().Get("run_id"); id != "" && autotrader.ValidRunID(id) && s.krResearch != nil {
 		if receipt, err := s.krResearch.RunStatus(r.Context(), id); err == nil {
 			page.Receipt, page.RequestKind = &receipt, r.URL.Query().Get("kind")
@@ -281,7 +306,7 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 				name = "토스 · " + id
 			}
 			if id != "" {
-				page.Presets = append(page.Presets, krPresetView{ID: id, Name: name})
+				page.Presets = append(page.Presets, krPresetView{ID: id, Name: name, Family: family})
 			}
 		}
 		if !hasPreset(page.Presets, page.Preset) {
@@ -323,8 +348,108 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 				page.GradeRows[i].TechnicalRating = page.TechnicalRatings[page.GradeRows[i].Symbol]
 			}
 		}
+		if page.BenchmarkProvider != "" && page.BenchmarkPreset != "" && page.Date != "" {
+			if comparison, compareErr := s.krResearch.CompareBenchmark(r.Context(), page.BenchmarkProvider, page.BenchmarkPreset, page.Date); compareErr == nil {
+				page.Benchmark = buildKRBenchmarkView(comparison)
+			} else if callErr, ok := compareErr.(*autotrader.CallError); ok && callErr.Status == http.StatusConflict {
+				if callErr.Reason == "session_mismatch" {
+					page.BenchmarkConflict = "세션 불일치로 비교할 수 없습니다. 벤치마크 기준 세션과 선택한 세션이 다릅니다."
+				} else {
+					page.BenchmarkConflict = "장중 수집 또는 세션 확인 불가로 비교할 수 없습니다. 장 마감 후 다시 가져와 주세요."
+				}
+				page.Benchmark = &krBenchmarkView{Provider: benchmarkProviderLabel(page.BenchmarkProvider), Preset: page.BenchmarkPreset, Basis: benchmarkBasisLabel(page.BenchmarkProvider), Session: page.Date}
+			} else {
+				page.BenchmarkUnavailable = "해당 세션의 벤치마크 비교 결과가 없습니다. 먼저 벤치마크를 가져와 주세요."
+			}
+		}
 	}
 	s.render(w, r, "kr-analysis-page", page, http.StatusOK)
+}
+
+func buildKRBenchmarkView(result autotrader.KRBenchmarkComparison) *krBenchmarkView {
+	view := &krBenchmarkView{
+		Provider: benchmarkProviderLabel(result.Provider), Preset: result.Preset,
+		Basis: benchmarkBasisLabel(result.Provider), Status: benchmarkStatusLabel(result.Status),
+		RunID: result.BenchmarkRunID, Session: result.SessionDate,
+		FailureReason: result.BenchmarkFailureReason, Observed: result.BenchmarkObserved,
+		Truncated: result.BenchmarkTruncated, NotComputable: result.Status == "not_computable",
+	}
+	if result.BenchmarkTotal != nil {
+		view.Total, view.HasTotal = *result.BenchmarkTotal, true
+	}
+	view.OverlapAt10 = overlapText(result.OverlapAt10)
+	view.OverlapAll = overlapText(result.OverlapAll)
+	for _, metric := range result.OursMissingMetrics {
+		view.MissingMetrics = append(view.MissingMetrics, krMetricView{Name: metricName(metric)})
+	}
+	for _, symbol := range result.OursOnly {
+		view.OursOnly = append(view.OursOnly, krBenchmarkDiffView{Symbol: symbol})
+	}
+	for _, item := range result.TheirsOnly {
+		reason := ""
+		if item.Reason != nil {
+			reason = missReasonLabel(*item.Reason)
+		} else if view.NotComputable {
+			reason = "우리 쪽 계산 불가"
+		}
+		view.TheirsOnly = append(view.TheirsOnly, krBenchmarkDiffView{Symbol: item.Symbol, Reason: reason})
+	}
+	return view
+}
+
+func overlapText(value *int) string {
+	if value == nil {
+		return "비교 불가"
+	}
+	return strconv.Itoa(*value) + "종목"
+}
+
+func benchmarkProviderLabel(provider string) string {
+	switch provider {
+	case "quantus_signals":
+		return "퀀터스 신호"
+	case "quantus_screener":
+		return "퀀터스 스크리너"
+	case "tradingview_screener":
+		return "TradingView 스크리너"
+	default:
+		return provider
+	}
+}
+
+func benchmarkBasisLabel(provider string) string {
+	if provider == "tradingview_screener" {
+		return "장 마감 후 수신 기준"
+	}
+	return "퀀터스 메타 종가 날짜 기준"
+}
+
+func benchmarkStatusLabel(status string) string {
+	switch status {
+	case "complete":
+		return "비교 가능"
+	case "observed_only":
+		return "관측 범위 기준"
+	case "not_computable":
+		return "우리 결과 계산 불가"
+	case "benchmark_failed":
+		return "벤치마크 수집 실패"
+	default:
+		return "비교 결과 상태 확인 필요"
+	}
+}
+
+func missReasonLabel(reason string) string {
+	switch reason {
+	case "not_computable":
+		return "우리 쪽 계산 불가"
+	case "provider_null":
+		return "제공자 값 없음"
+	case "not_provided":
+		return "제공되지 않음"
+	default:
+		return reason
+	}
 }
 
 func (p *krAnalysisPage) readScreenerRun(raw json.RawMessage) {
@@ -466,6 +591,54 @@ func (s server) krAnalysisRun(w http.ResponseWriter, r *http.Request) {
 	if preset != "" {
 		query.Set("preset", preset)
 	}
+	http.Redirect(w, r, "/kr-analysis?"+query.Encode(), http.StatusSeeOther)
+}
+
+func (s server) krAnalysisBenchmark(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "same-origin")
+	if !sameOrigin(r) {
+		http.Error(w, "잘못된 요청입니다.", http.StatusForbidden)
+		return
+	}
+	if s.krResearch == nil {
+		http.Error(w, "분석 자료가 연결되지 않았습니다.", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	day, provider, preset := r.FormValue("date"), r.FormValue("provider"), r.FormValue("preset")
+	if !validKRDate(day) || preset == "" || r.FormValue("run") != "true" {
+		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	query := url.Values{"date": {day}, "preset": {r.FormValue("current_preset")}}
+	if provider == "toss" {
+		query.Set("benchmark_error", "toss")
+		http.Redirect(w, r, "/kr-analysis?"+query.Encode(), http.StatusSeeOther)
+		return
+	}
+	if day >= nowFunc().In(kst).Format(time.DateOnly) {
+		http.Error(w, "선택한 기준일은 오늘 이전이어야 합니다.", http.StatusBadRequest)
+		return
+	}
+	if s.krSessionCalendar == nil {
+		http.Error(w, "KRX 거래 일정을 확인할 수 없습니다.", http.StatusServiceUnavailable)
+		return
+	}
+	isSession, calendarErr := s.krSessionCalendar.IsKRXSession(r.Context(), day)
+	if calendarErr != nil || !isSession {
+		http.Error(w, "선택한 기준일은 KRX 거래 세션이 아닙니다.", http.StatusBadRequest)
+		return
+	}
+	if _, err := s.krResearch.CaptureBenchmark(r.Context(), provider, preset, day); err != nil {
+		query.Set("benchmark_error", "capture")
+		http.Redirect(w, r, "/kr-analysis?"+query.Encode(), http.StatusSeeOther)
+		return
+	}
+	query.Set("benchmark_provider", provider)
+	query.Set("benchmark_preset", preset)
 	http.Redirect(w, r, "/kr-analysis?"+query.Encode(), http.StatusSeeOther)
 }
 
