@@ -18,6 +18,33 @@
     <input type="hidden" name="kind" value="screener"><input type="hidden" name="run" value="true"><input type="hidden" name="date" value="{{.Date}}"><input type="hidden" name="preset" value="{{.Preset}}">
     <button type="submit">선택한 프리셋 실행</button><span class="form-loading" role="status" hidden>실행 요청 중…</span>
   </form>{{end}}
+  {{if .Date}}<section class="movers" aria-labelledby="benchmark-controls-title">
+    <h3 id="benchmark-controls-title">외부 벤치마크 비교</h3>
+    <p class="muted">선택한 기준일과 프리셋으로 외부 결과를 가져와 비교합니다. 토스 벤치마크는 준비 중입니다.</p>
+    <form method="post" action="/kr-analysis/benchmark" data-analysis-run data-loading-label="퀀터스 신호 가져오는 중…">
+      <input type="hidden" name="run" value="true"><input type="hidden" name="provider" value="quantus_signals"><input type="hidden" name="date" value="{{.Date}}"><input type="hidden" name="current_preset" value="{{.Preset}}">
+      <label>퀀터스 신호 <select name="preset"><option value="high52">52주 신고가</option><option value="vol">거래량 급증</option><option value="rs">상대강도</option></select></label>
+      <button type="submit">퀀터스 신호 벤치마크 가져오기</button><span class="form-loading" role="status" hidden>가져오는 중…</span>
+    </form>
+    <form method="post" action="/kr-analysis/benchmark" data-analysis-run data-benchmark-preset data-loading-label="퀀터스 스크리너 가져오는 중…">
+      <input type="hidden" name="run" value="true"><input type="hidden" name="provider" value="quantus_screener"><input type="hidden" name="date" value="{{.Date}}"><input type="hidden" name="current_preset" value="{{.Preset}}"><input type="hidden" name="preset" value="{{.Preset}}">
+      <button type="submit">퀀터스 스크리너 벤치마크 가져오기</button><span class="form-loading" role="status" hidden>가져오는 중…</span>
+    </form>
+    <form method="post" action="/kr-analysis/benchmark" data-analysis-run data-benchmark-preset data-loading-label="TradingView 스크리너 가져오는 중…">
+      <input type="hidden" name="run" value="true"><input type="hidden" name="provider" value="tradingview_screener"><input type="hidden" name="date" value="{{.Date}}"><input type="hidden" name="current_preset" value="{{.Preset}}"><input type="hidden" name="preset" value="{{.Preset}}">
+      <button type="submit">TradingView 스크리너 벤치마크 가져오기</button><span class="form-loading" role="status" hidden>가져오는 중…</span>
+    </form>
+    <p class="muted">토스 벤치마크: 준비 중</p>
+  </section>{{end}}
+  {{if .BenchmarkUnavailable}}<div class="empty" role="status">{{.BenchmarkUnavailable}}</div>{{end}}
+  {{if .BenchmarkConflict}}<section class="empty" role="alert" aria-labelledby="benchmark-conflict-title"><h3 id="benchmark-conflict-title">벤치마크 결과 · 비교 불가</h3><p>{{.BenchmarkConflict}}</p>{{if .Benchmark}}<p>{{.Benchmark.Provider}} · {{.Benchmark.Basis}} · 선택 세션 {{.Benchmark.Session}}</p>{{end}}</section>{{end}}
+  {{if .Benchmark}}<section class="movers" aria-labelledby="benchmark-result-title">
+    <h3 id="benchmark-result-title">{{if .Benchmark.NotComputable}}벤치마크 결과{{else}}벤치마크 비교 결과{{end}}</h3>
+    <p class="muted">{{.Benchmark.Provider}} · {{.Benchmark.Preset}} · 기준 세션 {{.Benchmark.Session}} · 세션 기준 {{.Benchmark.Basis}} · {{.Benchmark.Status}}{{if .Benchmark.RunID}} · 실행 {{.Benchmark.RunID}}{{end}}{{if .Benchmark.HasTotal}} · 전체 {{.Benchmark.Total}}종목{{end}} · 관측 {{.Benchmark.Observed}}종목{{if .Benchmark.Truncated}} · 일부 결과만 수집됨{{end}}</p>
+    {{if .Benchmark.NotComputable}}<p class="empty" role="status">우리 결과를 계산할 수 없어 벤치마크 목록을 우선 표시합니다.{{if .Benchmark.MissingMetrics}} 필요한 지표: {{range $i, $metric := .Benchmark.MissingMetrics}}{{if $i}}, {{end}}{{$metric.Name}}{{end}}{{end}}</p>{{else if eq .Benchmark.Status "벤치마크 수집 실패"}}<p class="empty" role="alert">벤치마크 결과를 가져오지 못했습니다.</p>{{else}}<p>상위 10개 중복 {{.Benchmark.OverlapAt10}} · 전체 중복 {{.Benchmark.OverlapAll}}</p>{{end}}
+    {{if .Benchmark.OursOnly}}<h4>우리 쪽에만 있는 종목</h4><ul>{{range .Benchmark.OursOnly}}<li>{{.Symbol}}</li>{{end}}</ul>{{else if and (not .Benchmark.NotComputable) (ne .Benchmark.Status "벤치마크 수집 실패")}}<p class="muted">우리 쪽에만 있는 종목이 없습니다.</p>{{end}}
+    {{if .Benchmark.TheirsOnly}}<h4>{{if .Benchmark.NotComputable}}벤치마크 종목 목록{{else}}벤치마크에만 있는 종목{{end}}</h4><ul>{{range .Benchmark.TheirsOnly}}<li>{{.Symbol}}{{if .Reason}} · {{.Reason}}{{end}}</li>{{end}}</ul>{{else if ne .Benchmark.Status "벤치마크 수집 실패"}}<p class="muted">벤치마크에만 있는 종목이 없습니다.</p>{{end}}
+  </section>{{end}}
   {{if .ScreenerError}}<div class="empty" role="alert">{{.ScreenerError}}</div>{{else if .ScreenerStatus}}
   <p class="muted">{{screenerStatus .ScreenerStatus}} · 기준 세션 {{.Date}}{{if .Cutoff}} · 컷오프 {{.Cutoff}}{{end}} · 확인 {{.ScreenerChecked}}종목 · 통과 {{.ScreenerPassed}}종목 · 판정 불가 {{.NotComputable}}종목</p>
   {{if .ScreenerRows}}<div class="movers-scroll"><table class="movers-table"><thead><tr><th>순위</th><th>종목</th>{{if .ShowTechnicalRating}}<th>기술 평가</th>{{end}}{{range .MetricNames}}<th>{{.Name}}</th>{{end}}</tr></thead><tbody>{{range .ScreenerRows}}<tr><td>{{.Rank}}</td><td>{{.Symbol}}</td>{{if $.ShowTechnicalRating}}<td>{{.TechnicalRating}}</td>{{end}}{{range .Metrics}}<td>{{.Value}}</td>{{end}}</tr>{{end}}</tbody></table></div>{{else}}<div class="empty" role="status">통과한 종목이 없습니다.</div>{{end}}

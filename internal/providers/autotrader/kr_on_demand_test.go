@@ -141,7 +141,7 @@ func TestKRBenchmarkCallsUseCaptureAndReadGates(t *testing.T) {
 				return err
 			}},
 		{name: "TradingView screener", method: http.MethodPost, path: benchmarkPrefix + "/tradingview_screener/runs", header: benchmarkCaptureTokenHeader,
-			response: `{"run_id":"run-3","status":"complete","session":"2026-12-11"}`,
+			response: `{"run_id":"run-3","status":"partial","session":null}`,
 			call: func(c *KRResearch) error {
 				_, err := c.CaptureBenchmark(context.Background(), "tradingview_screener", "quantus_v2", "2026-12-11")
 				return err
@@ -184,6 +184,23 @@ func TestKRBenchmarkCallsUseCaptureAndReadGates(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestKRBenchmarkCompareKeepsSessionConflictReason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"detail":"benchmark_session_unavailable"}`))
+	}))
+	defer server.Close()
+	client, err := NewKRResearch(server.URL, "synthetic-read-token", "synthetic-minutes-token", "capture-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.CompareBenchmark(context.Background(), "tradingview_screener", "quantus_v2", "2026-12-11")
+	callErr, ok := err.(*CallError)
+	if !ok || callErr.Status != http.StatusConflict || callErr.Reason != "benchmark_session_unavailable" {
+		t.Fatalf("compare error = %#v", err)
 	}
 }
 

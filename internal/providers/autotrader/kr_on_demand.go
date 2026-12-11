@@ -195,7 +195,7 @@ func (c *KRResearch) CaptureBenchmark(ctx context.Context, provider, preset, day
 	}
 	body := map[string]any{"run": true, "date": day, "preset": preset}
 	err := c.callWithAuth(ctx, http.MethodPost, path, nil, body, benchmarkCaptureTokenHeader, c.benchmarkCaptureToken, krResearchTimeout, &out)
-	if err == nil && (out.Status == "" || out.Session == "") {
+	if err == nil && out.Status == "" {
 		err = &CallError{Code: ErrorCodeSchemaMismatch}
 	}
 	return out, err
@@ -360,7 +360,20 @@ func (c *KRResearch) callWithAuth(ctx context.Context, method, path string, quer
 		return &CallError{Code: ErrorCodeUpstreamUnavailable, Status: resp.StatusCode}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return statusError(resp.StatusCode, raw)
+		callErr := statusError(resp.StatusCode, raw)
+		if path == benchmarkPrefix+"/compare" && resp.StatusCode == http.StatusConflict {
+			reason := strings.TrimSpace(string(raw))
+			var detail struct {
+				Detail string `json:"detail"`
+			}
+			if json.Unmarshal(raw, &detail) == nil && detail.Detail != "" {
+				reason = detail.Detail
+			}
+			if reason == "session_mismatch" || reason == "benchmark_session_unavailable" {
+				callErr.Reason = reason
+			}
+		}
+		return callErr
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()

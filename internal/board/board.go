@@ -215,6 +215,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("POST /movers/market-snapshot", s.trackRoute("movers.market-snapshot", s.marketSnapshot))
 	mux.HandleFunc("GET /kr-analysis", s.trackRoute("kr-analysis", s.krAnalysisPage))
 	mux.HandleFunc("POST /kr-analysis/run", s.trackRoute("kr-analysis.run", s.krAnalysisRun))
+	mux.HandleFunc("POST /kr-analysis/benchmark", s.trackRoute("kr-analysis.benchmark", s.krAnalysisBenchmark))
 	mux.HandleFunc("GET /kr-analysis/status", s.trackRoute("kr-analysis.status", s.krAnalysisStatus))
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /industry", s.trackRoute("industry", s.industryPage))
