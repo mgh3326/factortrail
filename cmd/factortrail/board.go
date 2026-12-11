@@ -50,6 +50,17 @@ func boardRoutes(handler http.Handler, verifier *auth.Verifier, publicHost strin
 	})
 }
 
+// withBoardMCP serves /mcp beside the board routes. /mcp takes the operator's
+// Access identity only: Require refuses a service-token assertion, which the
+// board's own read routes admit for GET and HEAD. Every other path, /healthz
+// included, goes to routes unchanged.
+func withBoardMCP(routes, mcpHandler http.Handler, verifier *auth.Verifier) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", verifier.Require(mcpHandler))
+	mux.Handle("/", routes)
+	return mux
+}
+
 func health(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

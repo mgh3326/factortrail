@@ -59,6 +59,29 @@ func TestBoardRouteNamesLatestStatus(t *testing.T) {
 	}
 }
 
+// The board profile serves /mcp for board_page; its calls carry a fixed route
+// label and a fixed tool label.
+func TestBoardRouteNamesMCPAndToolLabelIsFixed(t *testing.T) {
+	if got := observe.BoardRoute("/mcp"); got != "/mcp" {
+		t.Fatalf("BoardRoute(/mcp) = %q, want /mcp", got)
+	}
+	m := observe.NewMetrics()
+	m.ObserveTool("board_page", time.Millisecond, false)
+	m.ObserveTool("board_page", time.Millisecond, true)
+	var b strings.Builder
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	b.WriteString(rec.Body.String())
+	for _, want := range []string{
+		`factortrail_mcp_tool_calls_total{result="ok",tool="board_page"} 1`,
+		`factortrail_mcp_tool_calls_total{result="error",tool="board_page"} 1`,
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("metrics output lacks %s", want)
+		}
+	}
+}
+
 // boardHandler stands in for the board: an auth stage, one scoring read that
 // returns three rows, and a render stage, then the response.
 func boardHandler(scoringFails bool) http.Handler {
