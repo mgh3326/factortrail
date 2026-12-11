@@ -20,7 +20,7 @@ import (
 // handler runs.
 var readablePages = map[string]bool{
 	"/": true, "/symbol": true, "/symbol/search": true, "/movers": true,
-	"/strategies": true, "/orders": true, "/collection-status": true,
+	"/strategies": true, "/orders": true, "/collection-status": true, "/kr-analysis": true,
 	"/order-approvals": true, "/order-approvals/proposal": true,
 	"/order-requests/plans": true, "/latest-status": true, "/run-notice": true,
 }
@@ -29,7 +29,7 @@ var readablePages = map[string]bool{
 func ReadablePages() []string {
 	return []string{
 		"/", "/symbol", "/symbol/search", "/movers", "/strategies", "/orders",
-		"/collection-status", "/order-approvals", "/order-approvals/proposal",
+		"/collection-status", "/kr-analysis", "/order-approvals", "/order-approvals/proposal",
 		"/order-requests/plans", "/latest-status", "/run-notice",
 	}
 }

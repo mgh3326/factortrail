@@ -99,6 +99,19 @@ type KRMarketTemperatures struct {
 	Sessions      []json.RawMessage `json:"sessions"`
 }
 
+type KRTechnicalRatingRow struct {
+	Symbol      string      `json:"symbol"`
+	Listing     string      `json:"listing"`
+	RatingAll   json.Number `json:"rating_all"`
+	RatingMA    json.Number `json:"rating_ma"`
+	RatingOther json.Number `json:"rating_other"`
+}
+
+type KRTechnicalRatings struct {
+	SchemaVersion string                 `json:"schema_version"`
+	Ratings       []KRTechnicalRatingRow `json:"ratings"`
+}
+
 // KRResearch requests and reads the on-demand KR endpoints from the board.
 // Snapshot reads use the research-minutes gate; all other calls use the
 // candidate-scoring gate. Tokens stay server-side.
@@ -171,6 +184,18 @@ func (c *KRResearch) MarketTemperatures(ctx context.Context, from, to string) (K
 	}
 	err := c.call(ctx, http.MethodGet, "/trading/api/kr-market-temperature", url.Values{"from": {from}, "to": {to}}, nil, true, krResearchTimeout, &out)
 	if err == nil && (out.SchemaVersion != "kr-market-temperature/v1" || out.Sessions == nil) {
+		err = &CallError{Code: ErrorCodeSchemaMismatch}
+	}
+	return out, err
+}
+
+func (c *KRResearch) TechnicalRatings(ctx context.Context, day string) (KRTechnicalRatings, error) {
+	var out KRTechnicalRatings
+	if !validKRDate(day) {
+		return out, &CallError{Code: ErrorCodeValidationError}
+	}
+	err := c.call(ctx, http.MethodGet, "/trading/api/technical-rating", url.Values{"market": {"kr"}, "date": {day}}, nil, true, krResearchTimeout, &out)
+	if err == nil && (out.SchemaVersion == "" || out.Ratings == nil) {
 		err = &CallError{Code: ErrorCodeSchemaMismatch}
 	}
 	return out, err

@@ -1,0 +1,59 @@
+{{define "kr-analysis-page"}}
+{{template "start" "국내 분석"}}
+<h1>국내 분석</h1>
+<nav class="switch screens" aria-label="화면"><a href="/movers">오늘 움직임</a><a href="/kr-analysis" aria-current="page">국내 분석</a></nav>
+{{if .Unavailable}}
+<div class="empty" role="status">국내 분석 자료가 연결되지 않았습니다.</div>
+{{else}}
+{{if .ErrorMessage}}<div class="empty" role="alert">{{.ErrorMessage}}</div>{{end}}
+<section class="movers" aria-labelledby="screener-title">
+  <h2 id="screener-title">국내 종목 스크리너</h2>
+  <form method="get" action="/kr-analysis" class="switch">
+    <label>기준일 <input type="date" name="date" value="{{.Date}}" required></label>
+    <label>프리셋 <select name="preset">{{range .Presets}}<option value="{{.ID}}"{{if eq .ID $.Preset}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+    <button type="submit">저장 결과 보기</button>
+  </form>
+  {{if .Preset}}<form method="post" action="/kr-analysis/run" data-loading-label="실행 요청 중…">
+    <input type="hidden" name="kind" value="screener"><input type="hidden" name="run" value="true"><input type="hidden" name="date" value="{{.Date}}"><input type="hidden" name="preset" value="{{.Preset}}">
+    <button type="submit">선택한 프리셋 실행</button><span class="form-loading" role="status" hidden>실행 요청 중…</span>
+  </form>{{end}}
+  {{if .ScreenerStatus}}
+  <p class="muted">{{screenerStatus .ScreenerStatus}} · 기준 세션 {{.Date}}{{if .Cutoff}} · 컷오프 {{.Cutoff}}{{end}} · 확인 {{.ScreenerChecked}}종목 · 통과 {{.ScreenerPassed}}종목 · 판정 불가 {{.NotComputable}}종목</p>
+  {{if .ScreenerRows}}<div class="movers-scroll"><table class="movers-table"><thead><tr><th>순위</th><th>종목</th>{{if .ShowTechnicalRating}}<th>기술 평가</th>{{end}}{{range .MetricNames}}<th>{{.Name}}</th>{{end}}</tr></thead><tbody>{{range .ScreenerRows}}<tr><td>{{.Rank}}</td><td>{{.Symbol}}</td>{{if $.ShowTechnicalRating}}<td>{{.TechnicalRating}}</td>{{end}}{{range .Metrics}}<td>{{.Value}}</td>{{end}}</tr>{{end}}</tbody></table></div>{{else}}<div class="empty" role="status">통과한 종목이 없습니다.</div>{{end}}
+  {{else}}<div class="empty" role="status">선택한 기준일에 저장된 실행 결과가 없습니다.</div>{{end}}
+</section>
+<section class="movers" aria-labelledby="grades-title">
+  <h2 id="grades-title">국내 종목 등급</h2>
+  <form method="post" action="/kr-analysis/run" data-loading-label="실행 요청 중…">
+    <input type="hidden" name="kind" value="grades"><input type="hidden" name="run" value="true"><input type="hidden" name="date" value="{{.Date}}">
+    <button type="submit">등급 다시 계산</button><span class="form-loading" role="status" hidden>실행 요청 중…</span>
+  </form>
+  {{if .GradeRunID}}<p class="muted">저장 회차 {{.GradeRunID}} · 기준 세션 {{.Date}}{{if .GradeCutoff}} · 컷오프 {{.GradeCutoff}}{{end}}</p>
+  <div class="movers-scroll"><table class="movers-table"><thead><tr><th>종목</th><th>산업</th><th>평가 등급</th>{{if .ShowTechnicalRating}}<th>기술 평가</th>{{end}}{{with index .GradeRows 0}}{{range .Points}}<th>{{.Name}}</th>{{end}}{{end}}</tr></thead><tbody>{{range .GradeRows}}<tr><td>{{.Symbol}}</td><td>{{.Sector}}</td><td>{{.Grade}}</td>{{if $.ShowTechnicalRating}}<td>{{.TechnicalRating}}</td>{{end}}{{range .Points}}<td>{{.Value}}</td>{{end}}</tr>{{end}}</tbody></table></div>
+  {{else}}<div class="empty" role="status">선택한 기준일에 저장된 등급이 없습니다.</div>{{end}}
+</section>
+<section class="movers" aria-labelledby="temperature-title">
+  <h2 id="temperature-title">시장 온도</h2>
+  <form method="post" action="/kr-analysis/run" data-loading-label="실행 요청 중…">
+    <input type="hidden" name="kind" value="temperature"><input type="hidden" name="run" value="true"><input type="hidden" name="date" value="{{.Date}}">
+    <button type="submit">시장 온도 다시 계산</button><span class="form-loading" role="status" hidden>실행 요청 중…</span>
+  </form>
+  {{if .Temperatures}}<p class="muted">저장된 결과가 최신 기준일 순으로 표시됩니다.</p><div class="movers-scroll"><table class="movers-table"><thead><tr><th>기준 세션</th><th>종합 온도</th><th>장기 추세</th><th>단기 추세</th><th>상승 비율</th><th>52주 고점 근접</th><th>과열−과매도</th><th>기준</th></tr></thead><tbody>{{range .Temperatures}}<tr><td>{{.Date}}</td><td>{{.Composite}}</td><td>{{.LongTrend}}</td><td>{{.ShortTrend}}</td><td>{{.RisingShare}}</td><td>{{.NearHigh}}</td><td>{{.Overheat}}</td><td>{{.Basis}}</td></tr>{{end}}</tbody></table></div>
+  {{else}}<div class="empty" role="status">저장된 시장 온도 결과가 없습니다.</div>{{end}}
+</section>
+<div id="analysis-request-state" aria-live="polite">
+{{if .Receipt}}<div class="empty" role="status" data-run-id="{{.Receipt.RunID}}" data-status-url="/kr-analysis/status?run_id={{.Receipt.RunID}}" data-reload-url="/kr-analysis?date={{.Date}}{{if .Preset}}&preset={{.Preset}}{{end}}">{{if eq .Receipt.Status "pending"}}분석 실행 중입니다. 완료되면 결과를 새로 불러옵니다.{{else if eq .Receipt.Status "computed"}}분석 결과가 저장되었습니다.{{else if eq .Receipt.Status "not_computable"}}필요한 입력이 부족해 계산할 수 없습니다.{{else}}실행 상태: {{.Receipt.Status}}{{end}}</div>{{end}}
+</div>
+{{end}}
+<script defer src="/assets/kr-research.js"></script>
+{{template "end"}}
+{{end}}
+
+{{define "market-snapshot-panel"}}
+{{if .Error}}<section id="market-snapshot-panel" class="empty" role="alert">{{.Message}}</section>
+{{else}}<section id="market-snapshot-panel" class="movers">
+  <p class="muted">수신 {{.FetchedAt}} · 출처 {{.Source}} · 스냅샷 {{.SnapshotID}} · 전체 {{.RowCount}}종목 · 아래는 원천이 제공한 순위의 합집합입니다.</p>
+  <div class="switch" role="group" aria-label="순위 정렬"><button type="button" data-rank-sort="change">등락률 순</button><button type="button" data-rank-sort="value">거래대금 순</button><button type="button" data-rank-sort="cap">시가총액 순</button></div>
+  <div class="movers-scroll"><table class="movers-table" data-market-ranking><thead><tr><th>순위</th><th>시장</th><th>종목</th><th>등락률</th><th>거래대금</th><th>시가총액</th></tr></thead><tbody>{{range .Rows}}<tr data-change="{{.ChangeNumber}}" data-value="{{.ValueNumber}}" data-cap="{{.CapNumber}}"><td></td><td>{{.Market}}</td><td>{{.Name}} <span class="muted">{{.Symbol}}</span></td><td>{{.Change}}</td><td>{{.Value}}</td><td>{{.Cap}}</td></tr>{{end}}</tbody></table></div>
+</section>{{end}}
+{{end}}

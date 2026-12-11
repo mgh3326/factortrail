@@ -24,7 +24,7 @@ import (
 const pageSize = 20
 const maxFilterLength = 256
 
-//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js
 var files embed.FS
 
 type Source interface {
@@ -75,6 +75,7 @@ type server struct {
 	signals          SignalsSource
 	collectionStatus CollectionStatusReader
 	collectionUsage  *collectionusage.Usage
+	krResearch       KRResearchClient
 	latest           *latestRunCache
 }
 
@@ -193,6 +194,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"formatRSILastReceived": formatRSILastReceived,
 		"candidateView":         func(row candidate, board, runID string) candidateView { return candidateView{row, board, runID} },
 		"nextLimit":             func(limit int) int { return limit + pageSize },
+		"screenerStatus":        screenerStatus,
 	}).ParseFS(files, "*.html")
 	if err != nil {
 		return nil, err
@@ -209,6 +211,10 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /live-rsi", s.trackRoute("live-rsi", s.liveRSIFragment))
 	mux.HandleFunc("POST /live-rsi/request", s.trackRoute("live-rsi.request", s.requestLiveRSI))
 	mux.HandleFunc("GET /movers", s.trackRoute("movers", s.moversPage))
+	mux.HandleFunc("POST /movers/market-snapshot", s.trackRoute("movers.market-snapshot", s.marketSnapshot))
+	mux.HandleFunc("GET /kr-analysis", s.trackRoute("kr-analysis", s.krAnalysisPage))
+	mux.HandleFunc("POST /kr-analysis/run", s.trackRoute("kr-analysis.run", s.krAnalysisRun))
+	mux.HandleFunc("GET /kr-analysis/status", s.trackRoute("kr-analysis.status", s.krAnalysisStatus))
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /industry", s.trackRoute("industry", s.industryPage))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
@@ -399,6 +405,7 @@ type moversPage struct {
 	NoSource bool
 	// MissingSource names the source a market's movers lack (upbit).
 	MissingSource string
+	HasKRResearch bool
 }
 
 func screenLinks(market, runID, current string, query url.Values) []link {

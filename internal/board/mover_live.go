@@ -198,6 +198,7 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 	}
 	fragment := r.Header.Get("HX-Request") == "true"
 	page := moversPage{Market: market, RunID: runID}
+	page.HasKRResearch = s.krResearch != nil
 	page.Screens = screenLinks(market, runID, "movers", query)
 	for _, m := range markets {
 		// A stored run belongs to one market: switching markets drops it,

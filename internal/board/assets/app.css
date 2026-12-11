@@ -286,4 +286,6 @@ header nav { display: flex; gap: 1rem; }
 .first-line[data-state="changed"] strong { color: var(--accent); }
 .first-block .first-retro { border-top: 1px solid var(--border); padding-top: .3rem; }
 .symbol-more > summary { min-height: 44px; line-height: 44px; cursor: pointer; color: var(--accent); }
+.htmx-indicator { margin-left: .6rem; color: var(--muted); visibility: hidden; opacity: 0; }
+.htmx-request .htmx-indicator { visibility: visible; opacity: 1; }
 @media (min-width: 60rem) { .first-screen { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; } }

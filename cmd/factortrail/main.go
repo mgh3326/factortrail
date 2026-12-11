@@ -356,6 +356,11 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	})
 	var opts []board.Option
 	opts = append(opts, refreshObserver)
+	krResearch, err := autotrader.NewKRResearch(cfg.ScoringBaseURL, cfg.ScoringReadToken, cfg.MinuteRequestToken)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, board.WithKRResearch(krResearch))
 	var collectionReader board.CollectionStatusReader
 	if cfg.CollectionStatusToken != "" {
 		collectionReader, err = autotrader.NewCollectionStatusReader(cfg.ScoringBaseURL, cfg.CollectionStatusToken)

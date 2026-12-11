@@ -8,7 +8,18 @@
   {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
   <a href="/collection-status">수집 상태</a>
 </nav>
+{{if and .HasKRResearch (eq .Market "kr")}}
+<section class="movers" aria-labelledby="market-snapshot-title">
+  <h2 id="market-snapshot-title">국내 전 종목 순위</h2>
+  <p class="muted">요청할 때 최신 스냅샷을 가져옵니다. 원천 순위는 지표별 상위 100개까지 제공됩니다.</p>
+  <form hx-post="/movers/market-snapshot" hx-target="#market-snapshot-panel" hx-swap="outerHTML" data-loading-label="가져오는 중…">
+    <button type="submit">전 종목 순위 가져오기</button><span class="htmx-indicator" role="status">가져오는 중…</span>
+  </form>
+  <section id="market-snapshot-panel" class="empty" role="status">요청하면 스냅샷 순위를 표시합니다.</section>
+</section>
+{{end}}
 {{if .MissingSource}}<div class="empty" role="status" data-missing-source="movers">{{.MissingSource}}</div>{{else if .NoSource}}<div class="empty" role="status">오늘 움직임 자료가 연결되지 않았습니다. 후보 점수표는 그대로 볼 수 있습니다.</div>{{else if .Movers}}{{template "movers" .Movers}}{{else}}<div class="empty" role="status">오늘 움직임은 국내부터 제공합니다. 국내 시장을 선택해 주세요.</div>{{end}}
 <script defer src="/assets/latest-refresh.js"></script>
+<script defer src="/assets/kr-research.js"></script>
 {{template "end"}}
 {{end}}

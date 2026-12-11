@@ -48,6 +48,14 @@ func TestKRResearchCallsUseExpectedRoutesGatesAndShapes(t *testing.T) {
 			},
 		},
 		{
+			name: "technical ratings", method: http.MethodGet, path: "/trading/api/technical-rating?date=2026-12-11&market=kr",
+			header: krScoringTokenHeader, response: `{"schema_version":"technical-rating/v1","ratings":[{"symbol":"005930","rating_all":0.75}]}`,
+			call: func(c *KRResearch) error {
+				_, err := c.TechnicalRatings(context.Background(), "2026-12-11")
+				return err
+			},
+		},
+		{
 			name: "request screener", method: http.MethodPost, path: krScreenerPrefix + "/runs",
 			header: krScoringTokenHeader, response: `{"runs":[{"run_id":"` + runID + `","status":"pending"}]}`,
 			call: func(c *KRResearch) error {
