@@ -28,6 +28,7 @@ const (
 	EnvBoardLiveTape           = "FACTORTRAIL_BOARD_LIVE_TAPE"
 	EnvScoringBaseURL          = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken        = "FACTORTRAIL_SCORING_READ_TOKEN"
+	EnvBenchmarkCaptureToken   = "FACTORTRAIL_BENCHMARK_CAPTURE_TOKEN"
 	EnvMinuteRequestToken      = "FACTORTRAIL_RESEARCH_MINUTES_REQUEST_TOKEN"
 	EnvCollectionStatusToken   = "FACTORTRAIL_COLLECTION_STATUS_TOKEN"
 	EnvCollectionUsageRedisDSN = "FACTORTRAIL_COLLECTION_USAGE_REDIS_DSN"
@@ -74,6 +75,7 @@ unless --dev is given; a partial set is always refused.
 
   ` + EnvScoringBaseURL + `     auto_trader API origin for candidate scoring and latest minutes
   ` + EnvScoringReadToken + `   candidate-scoring read token (board only)
+  ` + EnvBenchmarkCaptureToken + `   benchmark capture token (board only; optional)
   ` + EnvMinuteRequestToken + `   on-demand minute read/request token (optional)
   ` + EnvCollectionStatusToken + `  수집 상태 조회 토큰 (board 프로필에서 사용; 미설정 시 탭에서 조회 불가)
   ` + EnvCollectionUsageRedisDSN + `  보드·MCP 조회 기록 Redis URL (두 프로필에서 같은 URL 설정 시 공유)
@@ -204,6 +206,7 @@ type Config struct {
 	MetricsAddr             string
 	ScoringBaseURL          string
 	ScoringReadToken        string
+	BenchmarkCaptureToken   string
 	MinuteRequestToken      string
 	CollectionStatusToken   string
 	CollectionUsageRedisDSN string
@@ -282,6 +285,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 
 	cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
+	cfg.BenchmarkCaptureToken = strings.TrimSpace(getenv(EnvBenchmarkCaptureToken))
 	cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
