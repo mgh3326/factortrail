@@ -53,7 +53,7 @@ func BoardRoute(path string) string {
 		path == "/order-approvals", path == "/order-approvals/proposal", path == "/order-approvals/confirm",
 		path == "/order-approvals/approve", path == "/order-approvals/deny", path == "/order-approvals/loss-cut-confirm", path == "/order-approvals/loss-cut-review",
 		path == "/order-requests", path == "/order-requests/plans", path == "/order-requests/preview",
-		path == "/order-requests/confirm", path == routeHealthz:
+		path == "/order-requests/confirm", path == routeHealthz, path == routeMCP:
 		return path
 	case strings.HasPrefix(path, "/assets/"):
 		return "/assets"

@@ -24,8 +24,13 @@ type tool struct {
 // The retro profile holds eleven tools, each one operation of the pinned
 // auto_trader retro/v1 contract; a tool's name is its operationId. Newer
 // contract operations for board consumers have no tool here.
+//
+// The board profile has no static tool: its one tool, board_page, is added
+// by NewHandler when Options.Board is set, because it needs the board process's
+// in-process page reader.
 var profiles = map[string][]tool{
 	"retro": retroTools,
+	"board": nil,
 }
 
 var retroTools = []tool{

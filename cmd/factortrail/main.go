@@ -436,7 +436,18 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			go tape.Run(ctx)
 		}
 	}
-	return boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), nil
+	mcpHandler, err := mcp.NewHandler(mcp.Options{
+		Profile:    cfg.Profile,
+		Version:    buildRevision(),
+		PublicHost: cfg.PublicHost,
+		Logger:     log,
+		OnToolCall: metrics.ObserveTool,
+		Board:      board.NewPageReader(handler),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return withBoardMCP(boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), mcpHandler, verifier), nil
 }
 
 // tapeGate decides whether the live Fillwire trade tape runs. The explicit

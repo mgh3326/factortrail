@@ -186,7 +186,63 @@ All three Access settings are required, including with `--dev`.
 | `/assets/latest-refresh.js` | Latest-run refresh status client |
 | `/assets/app.css` | Embedded stylesheet |
 | `/assets/htmx.min.js` | Embedded htmx |
+| `/mcp` | MCP over Streamable HTTP with one tool, `board_page`; operator Access identity only, see [Board page tool](#board-page-tool) |
 | `/healthz` | Empty health response, including direct reader availability when configured |
+
+### Board page tool
+
+The board process also serves `/mcp` with exactly one tool, `board_page`, so
+an MCP client without a shell or a browser (Claude Duet) can read the board.
+This is a different endpoint from the `retro` profile's `/mcp`: the connector
+for it is registered separately, with the board's public host and the path
+`/mcp`, and it lists only `board_page`. The `retro` process is unchanged and
+has no `board_page`.
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `board_page` | `path` (required), `query` (optional URL query string without the `?`) | The text of one board page as the board renders it now: headings, tables as rows, links as text. Read-only. |
+
+How it works:
+
+- The tool calls the board's own handlers in process with a synthetic `GET`.
+  There is no HTTP hop through Cloudflare, no service token and no new
+  credential. The request context carries the verified operator identity, so
+  pages that need an operator (the approval inbox) read as that operator.
+- `/mcp` on the board uses the same verifier as the `retro` profile: only an
+  assertion with an allowlisted operator email passes. The read-only service
+  token that the board pages admit for `GET` and `HEAD` is refused with `403`
+  on `/mcp`, for every method, before the tool runs.
+- Allowlist, closed: `/`, `/symbol`, `/symbol/search`, `/movers`, `/strategies`,
+  `/orders`, `/collection-status`, `/order-approvals`,
+  `/order-approvals/proposal`, `/order-requests/plans`, `/latest-status`,
+  `/run-notice`. Any other path (each `*/confirm` page, `/events`, `/live-rsi`,
+  the `POST` routes, assets, a path with a trailing slash or a query inside the
+  path) is refused before any handler runs. The query string is passed through
+  as given; the page decides what an unknown parameter means.
+- Stripping rule: the page HTML is converted to text and every `form`,
+  `button`, `input`, `select`, `textarea`, `script`, `style`, `template`,
+  `noscript`, `iframe`, `object` and `embed` element is dropped with its
+  contents, so no hidden input, nonce, approval hash, confirmation token or
+  script reaches the output. A link keeps its text and its target without
+  any query parameter whose name contains `nonce`, `hash`, `token`, `secret`,
+  `csrf`, `sig`, `key`, `password`, `code_sha` or `otp`; a link to a `/confirm`
+  page keeps its text only; `javascript:` and other non-HTTP targets are
+  dropped. Attributes other than `href` are never output.
+- A handler answer of `400` or above comes back as an error result that starts
+  with `HTTP <status>`; a redirect is reported with its sanitized target and
+  not followed.
+- The text is capped at 80000 bytes. A longer page ends with the line
+  `[truncated: the page text exceeded the size limit; narrow it with query parameters]`.
+- Calls are counted as `factortrail_mcp_tool_calls_total{tool="board_page"}`
+  and `factortrail_mcp_tool_duration_seconds`, and the `/mcp` request has its
+  own route label `/mcp` and, with tracing on, its own transaction.
+
+보드 프로세스는 `/mcp` 에 `board_page` 도구 하나만 서빙합니다. 셸이 없는 MCP
+클라이언트(Claude Duet)가 보드 페이지를 텍스트로 읽는 용도이며, `retro` 프로세스의
+`/mcp` 와는 별개 엔드포인트라 커넥터를 board 공개 호스트의 `/mcp` 로 따로 등록해야
+합니다. 허용 경로 12개만 읽을 수 있고, `*/confirm` 등 나머지는 핸들러 호출 전에
+거부합니다. 폼·버튼·hidden input·nonce·approval hash·확인 토큰·스크립트는 출력에서
+모두 제거합니다. 운영자 이메일 Access 신원만 통과하며 읽기 전용 서비스 토큰은 `403` 입니다.
 
 기본 시장 화면은 시장별 마지막 성공 회차를 메모리에서 즉시 표시하고, 회차 목록과 상세 점수는 백그라운드에서 3초 제한으로 갱신합니다. 화면에는 회차 컷오프와 조회 시각을 표시하며 갱신 실패 시 마지막 성공 회차 옆에 안내를 남깁니다. 추가 매수 근거는 보유 수량, 평균 단가, 미실현 수익률, 사유 코드와 기타 필드를 이름을 붙여 표시합니다. 오늘 움직임 표는 저장된 분봉의 간단한 추이와 마지막 시각·가격을 보여 주며, 분봉이 없으면 미수집, 세션 밖 또는 조회 실패 사유를 표시합니다.
 
@@ -721,8 +777,8 @@ listener has no authentication, so the address must be a loopback IP literal:
 
 Label values come from fixed sets: on the MCP profile `route` is `/mcp`,
 `/healthz` or `other`; on the board profile it is `/`, `/symbol`, `/run-notice`,
-`/events`, `/healthz`, `/assets` (all static files) or `other`. `stage` is one
-of the five board stages above, or `other`. `class` is the status class (`2xx`, `4xx`, ...); `tool` and `operation` are the
+`/events`, `/mcp`, `/healthz`, `/assets` (all static files) or `other`. `stage` is one
+of the five board stages above, or `other`. `class` is the status class (`2xx`, `4xx`, ...); `tool` is one of the eleven retro tools, `board_page` or `other`, and `operation` is one of the
 eleven retro tools or `other`; `outcome` is `ok`, one of the eight contract
 error codes or `other`. No path, token, email or user input is a label. The
 standard Go and process collectors are not registered.
