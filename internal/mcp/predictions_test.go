@@ -108,13 +108,13 @@ func TestPredictionToolsAreListedOnlyWithAStore(t *testing.T) {
 	for _, n := range with {
 		have[n] = true
 	}
-	for _, n := range []string{"chart_prediction_record", "chart_prediction_list", "chart_bars_until"} {
+	for _, n := range []string{"chart_prediction_record", "chart_prediction_list", "chart_prediction_scores", "chart_bars_until"} {
 		if !have[n] {
 			t.Errorf("tool %s is not listed with a prediction store (got %v)", n, with)
 		}
 	}
-	if len(with) != len(without)+3 {
-		t.Errorf("tools with store = %d, without = %d; want exactly three more", len(with), len(without))
+	if len(with) != len(without)+4 {
+		t.Errorf("tools with store = %d, without = %d; want exactly four more", len(with), len(without))
 	}
 	// A call to the absent tool is refused.
 	s := predServer(t, Options{Retro: &fakeRetro{}})
@@ -477,4 +477,109 @@ func (lateKlines) ClosedUntil(context.Context, string, string, time.Time, int) (
 		{Open: open, Close: open.Add(time.Hour), O: "1", H: "1", L: "1", C: "1"},
 		{Open: open.Add(time.Hour), Close: open.Add(2 * time.Hour), O: "1", H: "1", L: "1", C: "1"},
 	}, nil
+}
+
+// fixedKlines answers every read with the same closed bars.
+type fixedKlines struct{ bars []binancepublic.Kline }
+
+func (f fixedKlines) ClosedUntil(_ context.Context, _, _ string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	var out []binancepublic.Kline
+	for _, k := range f.bars {
+		if !k.Close.After(cutoff) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+func TestScoresToolScoresRowsFromBarsAndKeepsLiveAndBlindApart(t *testing.T) {
+	open := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return open.Add(90 * time.Minute) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	store := &memStore{rows: []predictions.Row{
+		{ID: 1, Mode: "live", Author: "claude", Symbol: "UPBIT:BTCKRW", TF: "1h", TargetBarOpenAt: open, Kind: "close_above", Level: "150000000", Probability: "0.75"},
+		{ID: 2, Mode: "blind", Author: "claude", Symbol: "UPBIT:BTCKRW", TF: "1h", TargetBarOpenAt: open, Kind: "touch_above", Level: "151000000", Probability: "0.25"},
+		{ID: 3, Mode: "live", Author: "claude", Symbol: "BINANCE:BTCUSDT", TF: "1h", TargetBarOpenAt: open, Kind: "close_below", Level: "90000", Probability: "0.5"},
+		{ID: 4, Mode: "live", Author: "claude", Symbol: "UPBIT:BTCKRW", TF: "1h", TargetBarOpenAt: open.Add(time.Hour), Kind: "close_above", Level: "1", Probability: "0.5"},
+		{ID: 5, Mode: "live", Author: "claude", Symbol: "UPBIT:BTCKRW", TF: "1h", TargetBarOpenAt: open.Add(-time.Hour), Kind: "close_above", Level: "1", Probability: "0.5"},
+	}}
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		return page(upbitRow(open, "150500000", false)) // high 101, low 99
+	}}
+	klines := fixedKlines{bars: []binancepublic.Kline{{Open: open, Close: open.Add(time.Hour), O: "1", H: "91000", L: "89000", C: "90500", BaseVolume: "1"}}}
+	s := predServer(t, Options{Predictions: store, Retro: retro, Klines: klines})
+	tr := s.call(t, "chart_prediction_scores", map[string]any{"limit": 50})
+	if tr.IsError {
+		t.Fatalf("error: %s", tr.text())
+	}
+	var out struct {
+		Count       int    `json:"count"`
+		ScoredAt    string `json:"scored_at"`
+		Predictions []struct {
+			ID     int64  `json:"id"`
+			Result string `json:"result"`
+			Reason string `json:"reason"`
+			Level  string `json:"level"`
+		} `json:"predictions"`
+		Aggregates []struct {
+			Mode, Symbol, Author                  string
+			Count, Hits, Misses, Pending, Unknown int
+			HitRate                               *float64 `json:"hit_rate"`
+			Brier                                 *float64
+		} `json:"aggregates"`
+	}
+	if err := json.Unmarshal(tr.StructuredContent, &out); err != nil {
+		t.Fatal(err)
+	}
+	// upbitRow: high 101, low 99, close as given. Row 1: close 150500000 > 150000000 hit.
+	// Row 2: high 101 < 151000000 miss. Row 3: close 90500 < 90000 is false, miss.
+	// Row 4's bar is still open at now; row 5's bar has no AT row.
+	want := map[int64][2]string{
+		1: {"hit", "condition_met"}, 2: {"miss", "condition_not_met"}, 3: {"miss", "condition_not_met"},
+		4: {"pending", "target_bar_open"}, 5: {"unknown", "bar_missing"},
+	}
+	if out.Count != 5 || len(out.Predictions) != 5 || out.ScoredAt != "2026-12-13T10:30:00Z" {
+		t.Fatalf("count=%d rows=%d scored_at=%s", out.Count, len(out.Predictions), out.ScoredAt)
+	}
+	for _, p := range out.Predictions {
+		if w := want[p.ID]; p.Result != w[0] || p.Reason != w[1] || p.Level == "" {
+			t.Errorf("row %d = %s/%s, want %v", p.ID, p.Result, p.Reason, w)
+		}
+	}
+	live, blind := 0, 0
+	for _, a := range out.Aggregates {
+		switch a.Mode {
+		case "live":
+			live++
+		case "blind":
+			blind++
+			if a.Count != 1 || a.Misses != 1 || a.HitRate == nil || *a.HitRate != 0 || a.Brier == nil || *a.Brier != 0.0625 {
+				t.Errorf("blind aggregate = %+v", a)
+			}
+		}
+	}
+	if live != 2 || blind != 1 || len(out.Aggregates) != 3 {
+		t.Errorf("aggregates = %+v, want live per symbol and blind apart", out.Aggregates)
+	}
+	if len(store.filters) != 1 {
+		t.Errorf("store filters = %+v", store.filters)
+	}
+}
+
+func TestScoresToolWithoutSourcesAnswersUnknown(t *testing.T) {
+	open := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return open.Add(2 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	store := &memStore{rows: []predictions.Row{
+		{ID: 1, Mode: "live", Author: "claude", Symbol: "BINANCE:BTCUSDT", TF: "1h", TargetBarOpenAt: open, Kind: "close_above", Level: "1", Probability: "0.5"},
+	}}
+	s := predServer(t, Options{Predictions: store})
+	tr := s.call(t, "chart_prediction_scores", map[string]any{})
+	if tr.IsError || !strings.Contains(string(tr.StructuredContent), `"result":"unknown"`) || !strings.Contains(string(tr.StructuredContent), "source_not_configured") {
+		t.Errorf("result = %s", tr.StructuredContent)
+	}
+	bad := s.call(t, "chart_prediction_scores", map[string]any{"from": "yesterday"})
+	if !bad.IsError || !strings.HasPrefix(bad.text(), codeInvalidArgument+" · ") {
+		t.Errorf("bad filter = %q", bad.text())
+	}
 }
