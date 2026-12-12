@@ -163,8 +163,9 @@ func (s server) coinBenchmark(ctx context.Context, provider, preset, day string)
 	return column
 }
 
-// coinSessionDay is the latest settled UTC daily bar: AT refuses the current
-// UTC day, so the previous UTC date is the newest session that can be read.
+// coinSessionDay is the latest settled UTC daily bar. The current UTC day's bar
+// is not closed yet and AT builds sessions only from closed bars, so the
+// previous UTC date is the newest session with a settled result.
 func coinSessionDay(now time.Time) string {
 	return now.UTC().AddDate(0, 0, -1).Format(time.DateOnly)
 }
