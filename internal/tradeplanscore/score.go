@@ -78,9 +78,13 @@ type Report struct {
 	BucketAggregates []Aggregate
 }
 
+// readSpanBars bounds the bars one TargetBars call spans, under the Binance
+// reader's 6 x 500 bar walk.
+const readSpanBars = 2500
+
 // Score scores rows at now, in the order given, and aggregates them. The
-// reader is asked once per symbol and timeframe, for the union of the bars the
-// plans of that pair are replayed over.
+// reader is asked per symbol and timeframe for the union of the bars the plans
+// of that pair are replayed over, in chunks no wider than readSpanBars.
 func Score(ctx context.Context, reader predictionscore.BarReader, rows []predictions.PlanRow, now time.Time) Report {
 	type group struct {
 		symbol predictionscore.Symbol
@@ -111,7 +115,21 @@ func Score(ctx context.Context, reader predictionscore.BarReader, rows []predict
 			opens = append(opens, o)
 		}
 		sort.Slice(opens, func(i, j int) bool { return opens[i].Before(opens[j]) })
-		g.found = reader.TargetBars(ctx, g.symbol, key[1], opens)
+		step := predictions.Timeframes[key[1]]
+		// One read per chunk whose first and last bar lie at most readSpanBars
+		// apart: the readers walk back from the newest bar they are asked for and
+		// stop after a bounded number of bars (Binance: 3000), so one read over
+		// every plan would turn the oldest plans into unknown as plans accumulate.
+		for start := 0; start < len(opens); {
+			end := start + 1
+			for end < len(opens) && opens[end].Sub(opens[start]) <= readSpanBars*step {
+				end++
+			}
+			for o, l := range reader.TargetBars(ctx, g.symbol, key[1], opens[start:end]) {
+				g.found[o] = l
+			}
+			start = end
+		}
 	}
 	report := Report{Rows: make([]Scored, 0, len(rows))}
 	for _, row := range rows {

@@ -55,6 +55,57 @@ func TestScoreReadsOncePerSymbolAndTimeframe(t *testing.T) {
 	}
 }
 
+// walkLimited behaves like the Binance reader: it walks back at most 3000 bars
+// from the newest bar it is asked for and fails every older one.
+type walkLimited struct {
+	bars  map[time.Time]predictionscore.Lookup
+	calls int
+}
+
+func (r *walkLimited) TargetBars(_ context.Context, _ predictionscore.Symbol, _ string, opens []time.Time) map[time.Time]predictionscore.Lookup {
+	r.calls++
+	newest := opens[0]
+	for _, o := range opens {
+		if o.After(newest) {
+			newest = o
+		}
+	}
+	out := map[time.Time]predictionscore.Lookup{}
+	for _, o := range opens {
+		if newest.Sub(o) > 3000*time.Hour {
+			out[o] = predictionscore.Lookup{Err: predictionscore.ErrCoverageUnknown}
+			continue
+		}
+		if l, ok := r.bars[o]; ok {
+			out[o] = l
+		}
+	}
+	return out
+}
+
+// An old plan must keep its outcome when a much newer plan of the same symbol
+// and timeframe is read in the same call.
+func TestScoreKeepsOldPlansReadableWhenNewerOnesAccumulate(t *testing.T) {
+	old := plan(1, "analyst", "쉽알남", "live", "120")
+	newer := plan(2, "analyst", "쉽알남", "live", "120")
+	gap := 4000 * time.Hour // far beyond one 3000 bar walk
+	newer.PublishedAt, newer.ExpiresAt = old.PublishedAt.Add(gap), old.ExpiresAt.Add(gap)
+	bars := winBars()
+	for o, l := range winBars() {
+		bars[o.Add(gap)] = l
+	}
+	reader := &walkLimited{bars: bars}
+	rep := Score(context.Background(), reader, []predictions.PlanRow{old, newer}, afterExpiry.Add(gap))
+	for i, row := range rep.Rows {
+		if row.State != StateTargetHit {
+			t.Errorf("plan %d = %s (%s), want target_hit: the walk limit must not reach it", i+1, row.State, row.Reason)
+		}
+	}
+	if reader.calls != 2 {
+		t.Errorf("reader calls = %d, want 2 chunks", reader.calls)
+	}
+}
+
 // bySymbol serves each symbol its own bars.
 type bySymbol map[string]map[time.Time]predictionscore.Lookup
 
