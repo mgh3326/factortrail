@@ -94,6 +94,9 @@ func TestPlanTableRefusesAClientThatSkipsTheGoChecks(t *testing.T) {
 		"short stop below":        {"short", "90", "{80}", "now()", "trade_plans_geometry"},
 		"first target in zone":    {"long", "90", "{105}", "now()", "trade_plans_geometry"},
 		"four targets":            {"long", "90", "{120,130,140,150}", "now()", "trade_plans_target_count"},
+		"no target":               {"long", "90", "{}", "now()", "trade_plans_target_count"},
+		"a 2-D array":             {"long", "90", "{{120,130}}", "now()", "trade_plans_target_count"},
+		"a NULL target":           {"long", "90", "{120,NULL}", "now()", "trade_plans_target_count"},
 		"published in the future": {"long", "90", "{120}", "now() + interval '1 hour'", "trade_plans_published_not_future"},
 	} {
 		err := insert(tc.side, tc.stop, tc.targets, tc.published)

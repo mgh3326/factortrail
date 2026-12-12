@@ -38,7 +38,12 @@ CREATE TABLE factortrail.trade_plans (
     CONSTRAINT trade_plans_record_mode CHECK (record_mode IN ('live', 'retro')),
     CONSTRAINT trade_plans_context CHECK (jsonb_typeof(context) = 'object'),
     CONSTRAINT trade_plans_zone CHECK (entry_low > 0 AND entry_low <= entry_high),
-    CONSTRAINT trade_plans_target_count CHECK (array_length(targets, 1) BETWEEN 1 AND 3),
+    -- One flat array of one to three numbers: array_length('{}') and targets[1] of a
+    -- 2-D array are NULL, which a CHECK lets through, so each test is spelled out.
+    CONSTRAINT trade_plans_target_count CHECK (
+        COALESCE(array_ndims(targets), 0) = 1
+        AND COALESCE(cardinality(targets), 0) BETWEEN 1 AND 3
+        AND array_position(targets, NULL::numeric) IS NULL),
     -- A long's stop is below the zone and its targets rise above it; a short is
     -- the mirror. targets[2] and targets[3] are NULL when the array is shorter.
     CONSTRAINT trade_plans_geometry CHECK (
