@@ -1,0 +1,209 @@
+// Draws the symbol chart with TradingView Lightweight Charts (vendored,
+// Apache-2.0). Go computes everything (bars, pivots and their scale, channel,
+// Fibonacci levels, prediction marks, status); this file only draws it and
+// polls the data endpoint for the forming bar.
+(() => {
+  'use strict';
+  const KST = 9 * 3600;
+  const POLL_MS = 30000;
+  const pad = (n) => String(n).padStart(2, '0');
+
+  function kst(t, tf) {
+    const d = new Date((t + KST) * 1000);
+    const md = pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+    if (tf === '1d') return d.getUTCFullYear() + '-' + md;
+    return md + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes());
+  }
+
+  function group(s) {
+    const m = /^(-?)(\d+)(\.\d+)?$/.exec(s || '');
+    if (!m) return s || '';
+    return m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (m[3] || '');
+  }
+
+  function css(el, name, fallback) {
+    return getComputedStyle(el).getPropertyValue(name).trim() || fallback;
+  }
+
+  function alpha(hex, a) {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex);
+    if (!m) return hex;
+    const n = parseInt(m[1], 16);
+    return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+
+  function init(root) {
+    if (root.dataset.ready) return;
+    root.dataset.ready = '1';
+    const LW = window.LightweightCharts;
+    const holder = root.querySelector('.chart-canvas');
+    const legend = root.querySelector('.chart-ohlc');
+    const status = root.querySelector('.chart-status-slot');
+    const fibToggle = root.querySelector('.chart-fib-toggle');
+    const seed = root.querySelector('script[type="application/json"]');
+    if (!LW || !holder || !seed) return;
+    let data = JSON.parse(seed.textContent);
+    const tf = data.tf;
+    const c = {
+      up: css(root, '--up', '#ef5350'), down: css(root, '--down', '#2962ff'), muted: css(root, '--muted', '#888'),
+      border: css(root, '--border', '#444'), panel: css(root, '--panel', '#111'), hit: css(root, '--hit', '#26a69a'),
+      miss: css(root, '--miss', '#ff9800'), accent: css(root, '--accent', '#9cb8ff'),
+    };
+
+    const chart = LW.createChart(holder, {
+      width: holder.clientWidth, height: 380,
+      // The corner logo needs an inline <style>, which the board's CSP forbids; the
+      // required TradingView notice and link are in the page text under the chart.
+      layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize: 11, attributionLogo: false },
+      grid: { vertLines: { color: alpha(c.border, 0.5) }, horzLines: { color: alpha(c.border, 0.5) } },
+      rightPriceScale: { borderColor: c.border },
+      timeScale: {
+        borderColor: c.border, timeVisible: tf !== '1d', secondsVisible: false, rightOffset: 4,
+        tickMarkFormatter: (t) => kst(t, tf),
+      },
+      localization: { timeFormatter: (t) => kst(t, tf) + ' KST' },
+      crosshair: { mode: LW.CrosshairMode.Normal },
+    });
+    const candles = chart.addCandlestickSeries({
+      upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
+      lastValueVisible: false, priceLineVisible: false,
+    });
+    const gaps = chart.addHistogramSeries({ priceScaleId: 'gap', priceLineVisible: false, lastValueVisible: false });
+    chart.priceScale('gap').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
+
+    let overlays = [];
+    let fibSeries = [];
+    let byTime = new Map();
+    let rangeSet = false;
+
+    function line(points, opts) {
+      const s = chart.addLineSeries(Object.assign({
+        lastValueVisible: true, priceLineVisible: false, crosshairMarkerVisible: false, lineWidth: 1,
+      }, opts));
+      s.setData(points);
+      overlays.push(s);
+      return s;
+    }
+
+    function draw(d) {
+      data = d;
+      overlays.forEach((s) => chart.removeSeries(s));
+      overlays = [];
+      fibSeries = [];
+      byTime = new Map(d.bars.map((b) => [b.t, b]));
+      const priceFormat = { type: 'custom', minMove: Math.pow(10, -d.decimals), formatter: (p) => group(p.toFixed(d.decimals)) };
+      candles.applyOptions({ priceFormat });
+
+      candles.setData(d.bars.map((b) => {
+        if (b.s === 'unknown') return { time: b.t };
+        const p = { time: b.t, open: +b.o, high: +b.h, low: +b.l, close: +b.c };
+        if (b.s === 'partial') {
+          const col = alpha(+b.c < +b.o ? c.down : c.up, 0.35);
+          p.color = col; p.borderColor = col; p.wickColor = col;
+        }
+        return p;
+      }));
+      gaps.setData(d.bars.filter((b) => b.s === 'unknown').map((b) => ({ time: b.t, value: 1, color: alpha(c.muted, 0.22) })));
+
+      const markers = [];
+      d.pivots.forEach((p) => {
+        const color = p.kind === 'high' ? c.up : c.down;
+        const to = d.last_t;
+        const pts = p.t === to ? [] : [{ time: p.t, value: p.y }, { time: to, value: p.y }];
+        line(pts, {
+          color: p.dim ? alpha(color, 0.4) : color, lineWidth: p.scale === 'major' ? 2 : 1,
+          lineStyle: p.provisional ? LW.LineStyle.Dashed : LW.LineStyle.Solid, title: p.title,
+        });
+        if (p.in_window && !p.provisional) {
+          markers.push({
+            time: p.t, position: p.kind === 'high' ? 'aboveBar' : 'belowBar', shape: 'circle', color,
+            size: p.scale === 'major' ? 2 : 1, text: p.scale === 'major' ? '대' : '',
+          });
+        }
+      });
+
+      if (d.channel) {
+        d.channel.lines.forEach((l) => {
+          line([{ time: l.t1, value: l.y1 }, { time: l.t2, value: l.y2 }], {
+            color: l.kind === 'upper' ? c.up : c.down, lineStyle: LW.LineStyle.LargeDashed, lineWidth: 2, title: l.label,
+          });
+        });
+      }
+
+      (d.fib || []).forEach((f) => {
+        const color = f.scale === 'major' ? c.accent : c.muted;
+        f.levels.forEach((lv) => {
+          const s = line([{ time: f.from_t, value: lv.y }, { time: d.last_t, value: lv.y }], {
+            color, lineWidth: f.scale === 'major' ? 2 : 1, title: lv.title,
+            lineStyle: lv.ext ? LW.LineStyle.Dashed : (lv.ratio === '0' || lv.ratio === '1' ? LW.LineStyle.Solid : LW.LineStyle.Dotted),
+          });
+          fibSeries.push(s);
+        });
+      });
+      applyFib();
+
+      (d.marks || []).forEach((m) => {
+        const color = m.result === 'hit' ? c.hit : (m.result === 'miss' ? c.miss : c.muted);
+        line([{ time: m.t1, value: m.level }, { time: m.t2, value: m.level }], {
+          color, lineWidth: 2, lineStyle: m.blind ? LW.LineStyle.Dashed : LW.LineStyle.Solid, lastValueVisible: false,
+        });
+        markers.push({
+          time: m.t, position: m.up ? 'belowBar' : 'aboveBar', shape: m.up ? 'arrowUp' : 'arrowDown', color, text: m.glyph || '',
+        });
+      });
+      markers.sort((a, b) => a.time - b.time);
+      candles.setMarkers(markers);
+
+      if (!rangeSet) {
+        chart.timeScale().fitContent();
+        rangeSet = true;
+      }
+      showLegend(null);
+    }
+
+    function applyFib() {
+      const on = !fibToggle || fibToggle.checked;
+      fibSeries.forEach((s) => s.applyOptions({ visible: on }));
+    }
+    if (fibToggle) fibToggle.addEventListener('change', applyFib);
+
+    function showLegend(t) {
+      if (!legend) return;
+      const b = (t != null && byTime.get(t)) || data.bars.slice().reverse().find((x) => x.s !== 'unknown');
+      if (!b) { legend.textContent = ''; return; }
+      let text = kst(b.t, tf) + ' KST · ';
+      text += b.s === 'unknown' ? '미수집/불명' : '시 ' + group(b.o) + ' 고 ' + group(b.h) + ' 저 ' + group(b.l) + ' 종 ' + group(b.c) + (b.s === 'partial' ? ' · 분봉 수집 범위 미확인' : '');
+      if (t != null) {
+        const extra = [];
+        data.pivots.forEach((p) => { if (p.in_window && p.t === t) extra.push(p.label); });
+        (data.marks || []).forEach((m) => { if (m.t === t) extra.push(m.tip); });
+        if (extra.length) text += ' · ' + extra.join(' · ');
+      }
+      legend.textContent = text;
+    }
+    chart.subscribeCrosshairMove((param) => showLegend(param && param.time != null ? param.time : null));
+
+    draw(data);
+
+    const resize = () => chart.applyOptions({ width: holder.clientWidth });
+    if (window.ResizeObserver) new ResizeObserver(resize).observe(holder);
+
+    const timer = setInterval(async () => {
+      if (!root.isConnected) { clearInterval(timer); chart.remove(); return; }
+      try {
+        const res = await fetch(root.dataset.dataUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        if (!res.ok) return;
+        const poll = await res.json();
+        if (!poll.data) return;
+        draw(poll.data);
+        if (status && poll.status_html) status.innerHTML = poll.status_html;
+        const read = root.querySelector('.chart-read-at');
+        if (read && poll.read_at) read.textContent = poll.read_at;
+      } catch (e) { /* keep the last drawing; the next poll retries */ }
+    }, POLL_MS);
+  }
+
+  function scan() { document.querySelectorAll('.chart[data-data-url]').forEach(init); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan); else scan();
+  document.addEventListener('htmx:afterSettle', scan);
+})();
