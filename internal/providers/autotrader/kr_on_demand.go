@@ -128,11 +128,13 @@ type KRBenchmarkComparison struct {
 	Provider               string   `json:"provider"`
 	Preset                 string   `json:"preset"`
 	SessionDate            string   `json:"session_date"`
+	Market                 string   `json:"market"`
 	BenchmarkRunID         string   `json:"benchmark_run_id"`
 	BenchmarkStatus        string   `json:"benchmark_status"`
 	BenchmarkFailureReason string   `json:"benchmark_failure_reason"`
 	BenchmarkTotal         *int     `json:"benchmark_total"`
 	BenchmarkObserved      int      `json:"benchmark_observed"`
+	BenchmarkComparable    *int     `json:"benchmark_comparable_observed"`
 	BenchmarkTruncated     bool     `json:"benchmark_truncated"`
 	OursRunID              *string  `json:"ours_run_id"`
 	OursMissingMetrics     []string `json:"ours_missing_metrics"`

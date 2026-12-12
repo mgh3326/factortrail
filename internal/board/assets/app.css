@@ -289,3 +289,4 @@ header nav { display: flex; gap: 1rem; }
 .htmx-indicator { margin-left: .6rem; color: var(--muted); visibility: hidden; opacity: 0; }
 .htmx-request .htmx-indicator { visibility: visible; opacity: 1; }
 @media (min-width: 60rem) { .first-screen { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; } }
+.coin-benchmarks { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
