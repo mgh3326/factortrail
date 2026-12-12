@@ -593,6 +593,21 @@ this read.
 - 가격과 확률은 정확한 10진 문자열이며, `context`의 가격도 문자열로 적어야 숫자 손실이 없습니다.
 - DB 테스트(`internal/providers/predictions`)는 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며, 임시 데이터베이스를 만들어 쓰고 지웁니다. CI의 PostgreSQL 서비스에서 실행됩니다.
 
+### Trade plans
+
+가상 매매 계획(hk 8845)은 `factortrail.trade_plans`(마이그레이션 `0002_trade_plans`)에 추가만 가능하게 기록합니다. `serve` 역할에는 `GRANT SELECT, INSERT ON factortrail.trade_plans TO ft_serve;`를 `migrate` 뒤에 한 번 더 줍니다(시퀀스 권한은 위 `ALL SEQUENCES` 문이 이미 덮습니다). 같은 DSN(`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`)이 있으면 `trade_plan_record`, `trade_plan_list`, `trade_plan_scores`가 등록되고 board에 `/plans` 페이지와 메뉴 항목 “매매 계획”이 생깁니다.
+
+- 기록: `author_kind`(operator·claude·analyst·rule), `author`, `symbol`, `tf`(채점 봉), `side`, `published_at`(공개 시각 = 컷오프), `source_ref`, 진입 구간 `entry_low`·`entry_high`(정확한 10진 문자열), `entry_rule`(`touch`·`close_back`), `stop`, 목표 1~3개(롱은 오르고 숏은 내려가는 순서), `partial`(`none`·`half_at_t1_then_stop_to_entry`), `expires_at`, `rationale`. `created_at`은 DB 시계가 찍고 `record_mode`는 DB가 계산합니다: `created_at <= published_at + 5분`이면 `live`, 아니면 `retro`입니다(호출자가 줄 수 없고, 줄 값이 있어도 덮어씁니다). `published_at`이 기록 시각보다 5분 넘게 미래이면 거부합니다.
+- 채점은 읽을 때 봉에서 계산하며 저장하지 않습니다. `published_at` 이후에 열린 봉만 `expires_at`(또는 지금)까지 씁니다. 상태: `pending`(진입 전·만기 전), `not_triggered`(만기까지 미진입, 또는 `close_back`에서 진입 확정 전 손절가에 닿아 무효), `open`, `stopped`, `target_hit`(`targets_hit`개), `expired_open`(만기에 마지막 종가로 평가), `ambiguous`(한 봉이 손절과 목표에 모두 닿음, R 없음, 따로 셈), `unknown`(결정 전에 필요한 봉이 없거나 가격이 비었거나 일부 분봉만 모임, 손실로 세지 않음).
+- 진입가는 규칙이 체결하는 구간 가장자리입니다: 롱은 `entry_high`, 숏은 `entry_low`(구간을 건너뛴 갭은 모델링하지 않습니다). `touch`는 구간과 범위가 겹친 첫 봉이 체결하며, 그 봉은 순서를 알 수 없으므로 손절만 닿으면 `stopped`, 손절과 목표가 함께 닿으면 `ambiguous`, 목표만 닿으면 인정하지 않고 계속 `open`입니다. `close_back`은 구간을 건드린 봉(또는 이후 봉)의 종가가 롱은 `entry_high` 위, 숏은 `entry_low` 아래로 돌아오면 그 봉 종가에서 체결하고 판정은 다음 봉부터입니다.
+- 체결 뒤: 한 봉이 손절과 다음 목표에 함께 닿으면 `ambiguous`, 손절만이면 `stopped`, 목표만이면 도달(한 봉이 여러 목표에 닿을 수 있음)입니다. `partial=none`은 전량을 마지막 목표에서 정리하고, `half_at_t1_then_stop_to_entry`는 첫 목표에서 절반을 정리한 뒤 남은 절반의 손절을 **다음 봉부터** 진입가로 옮기며 마지막 목표(목표가 하나뿐이면 만기까지)에서 정리합니다. R = (정리가 − 진입가) ÷ (진입가 − 손절가), 숏은 반대이며 부분 청산은 절반씩 가중한 합입니다.
+- 집계는 (record_mode, author_kind, author, symbol)별 계획·진입·진입률(진입÷(진입+미진입))·결정(`stopped`+`target_hit`+`expired_open`)·승률(R>0 ÷ 결정)·평균 R과 판정 불가·불명·보유·대기 건수입니다. 라이브와 사후 기록은 합산하지 않습니다.
+- 맥락 스냅샷: 기록할 때 서버가 `context`(jsonb, 행과 함께 불변)를 계산해 저장합니다. 각 값은 출처·사건 시각·최초 수신 시각을 갖거나 `{unavailable: 사유}`이며 0으로 채우지 않습니다. (a) 플랜 `tf`에서 `published_at` 이전에 닫힌 마지막 봉의 거래량과 그 앞 20봉 평균의 비율(봉이 21개 미만·일부 분봉만 모임·인접하지 않음이면 불가), (b)(c) AT의 `GET /trading/api/research-minutes/market-context`(hk 8849, 저장 우선·없으면 한 번 수집, `as_of = published_at`)에서 받은 펀딩·미결제약정(변화율은 응답 항목 둘 이상일 때)·종목/시장 수급·프로그램 매매·공매도/신용 부분, (d) 시장 온도는 이 API에 부분이 없어 `not_in_market_context_api`입니다. 최초 수신이 `published_at` 뒤인 값(또는 AT가 `backfilled`로 표시한 값)은 `backfilled=true`로 남기되 라이브 구간 계산에서는 빠집니다. AT 엔드포인트가 없거나(404) 설정이 없으면 해당 부분은 `api_missing`, 오류면 `api_unavailable`입니다. 현재 봉 소스가 UPBIT·BINANCE뿐이라 KR 부분은 `market_not_supported`로 기록됩니다.
+- 맥락 구간(집계 `context_aggregates`와 `/plans`의 “맥락 구간별 비교”): 펀딩 `lt0`/`ge0`/`na`, 확인 봉 거래량 `below_avg`/`above_avg`/`na`. 라이브 계획의 backfilled 값은 `na`, 사후 기록 계획은 `_backfilled` 접미사를 붙여 따로 셉니다.
+- `/plans`는 작성자별 집계, 맥락 구간 표, 계획마다 봉 차트(진입 구간 띠, 손절 점선, 목표 실선, ● 진입, ○ 정리, 결과 배지)를 보여 줍니다. `record_mode`·`author_kind` 쿼리로 거릅니다. DSN이 없으면 페이지도 도구도 없습니다.
+- 한 계획이 읽는 봉은 최대 2000개(`tf` 기준 `expires_at − published_at`)입니다. 심볼은 `chart_prediction_*`와 같은 `UPBIT:`·`BINANCE:` 형식만 받습니다.
+- DB 테스트(`internal/providers/predictions/tradeplan_db_test.go`)는 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며 CI에서 실행됩니다.
+
 ### Run-stored events
 
 Each market with connected SSE clients gets one shared tail of the
