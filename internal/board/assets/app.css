@@ -350,3 +350,8 @@ header nav { display: flex; gap: 1rem; }
 .switch.plan-filter { display: flex; flex-wrap: wrap; }
 .plan-authors thead th:nth-child(-n+4), .plan-context thead th:nth-child(-n+5) { text-align: left; }
 .plan-filter a { min-width: 6rem; justify-content: center; }
+.chart-svg { width: 100%; height: auto; display: block; }
+.chart-grid { stroke: var(--border); stroke-width: 1; }
+.chart-axis { fill: var(--muted); font-size: 11px; }
+.candle.up { fill: var(--up); stroke: var(--up); }
+.candle.down { fill: var(--down); stroke: var(--down); }

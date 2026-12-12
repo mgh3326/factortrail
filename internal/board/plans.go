@@ -26,6 +26,22 @@ func WithTradePlans(src PlanSource, bars predictionscore.BarReader) Option {
 	return func(s *server) { s.plans, s.planBars = src, bars }
 }
 
+// px prints a coordinate with one decimal.
+type px float64
+
+func (p px) String() string { return strconv.FormatFloat(float64(p), 'f', 1, 64) }
+
+type planCandle struct {
+	X, W, WickX, WickTop, WickBottom, BodyY, BodyH px
+	Down                                           bool
+	Tip                                            string
+}
+
+type planTick struct {
+	Pos  px
+	Text string
+}
+
 const (
 	planChartW     = 760.0
 	planChartH     = 250.0
@@ -55,12 +71,12 @@ type planChart struct {
 	Width, Height  px
 	Left, Right    px
 	Top, Bottom    px
-	Candles        []chartCandle
+	Candles        []planCandle
 	ZoneX, ZoneY   px
 	ZoneW, ZoneH   px
 	Lines          []planLine
 	Marks          []planMark
-	YTicks, XTicks []chartTick
+	YTicks, XTicks []planTick
 	Badge          string
 	HasBars        bool
 }
@@ -376,7 +392,7 @@ func planChartOf(sc tradeplanscore.Scored, card planCard) planChart {
 		if bottom-top < 1 {
 			bottom = top + 1
 		}
-		c.Candles = append(c.Candles, chartCandle{
+		c.Candles = append(c.Candles, planCandle{
 			X: xc(i) - px(slot*0.34), W: px(slot * 0.68), WickX: xc(i), WickTop: y(h), WickBottom: y(l), BodyY: top, BodyH: bottom - top,
 			Down: cl < o, Tip: b.OpenAt.In(kst).Format("01-02 15:04") + " KST · 고 " + trimDecimal(b.High) + " 저 " + trimDecimal(b.Low) + " 종 " + trimDecimal(b.Close),
 		})
@@ -408,12 +424,12 @@ func planChartOf(sc tradeplanscore.Scored, card planCard) planChart {
 	}
 	for i := 0; i <= 4; i++ {
 		v := lo + (hi-lo)*float64(i)/4
-		c.YTicks = append(c.YTicks, chartTick{Pos: y(v), Text: trimDecimal(strconv.FormatFloat(v, 'f', 2, 64))})
+		c.YTicks = append(c.YTicks, planTick{Pos: y(v), Text: trimDecimal(strconv.FormatFloat(v, 'f', 2, 64))})
 	}
 	if len(bars) > 0 {
 		step := max(1, len(bars)/5)
 		for i := 0; i < len(bars); i += step {
-			c.XTicks = append(c.XTicks, chartTick{Pos: xc(i), Text: bars[i].OpenAt.In(kst).Format("01-02 15h")})
+			c.XTicks = append(c.XTicks, planTick{Pos: xc(i), Text: bars[i].OpenAt.In(kst).Format("01-02 15h")})
 		}
 	}
 	c.Badge = card.StateLabel
