@@ -54,12 +54,14 @@ type server struct {
 	contextCache   *latestContextCache
 	latestCalendar MinuteSessionSource
 	storedMinutes  autotrader.StoredBarReader
-	rsi            MinuteBarSource
-	sessions       MinuteSessionSource
-	requests       *minuteRequestCoordinator
-	views          *template.Template
-	runs           *runFeed
-	movers         MoverSource
+	// chart is nil unless WithChart enabled the symbol chart.
+	chart    ChartSource
+	rsi      MinuteBarSource
+	sessions MinuteSessionSource
+	requests *minuteRequestCoordinator
+	views    *template.Template
+	runs     *runFeed
+	movers   MoverSource
 	// industry is nil unless WithIndustry enabled the KR industry tab.
 	industry      IndustrySource
 	industryCache *industryCache
@@ -157,6 +159,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	views, err := template.New("").Funcs(template.FuncMap{
 		"hasStrategies":     func() bool { return s.strategies != nil },
+		"pivotChartURL":     s.pivotChartURL,
 		"hasOrderBoard":     func() bool { return s.orders != nil },
 		"levelPlansEnabled": func() bool { return s.orders != nil && s.orders.LevelPlansEnabled() },
 		"orderPlansURL":     orderPlansURL,
@@ -205,6 +208,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.trackRoute("root", s.board))
 	mux.HandleFunc("GET /symbol", s.trackRoute("symbol", s.symbol))
+	mux.HandleFunc("GET /symbol/chart", s.trackRoute("symbol.chart", s.symbolChart))
 	mux.HandleFunc("GET /symbol/search", s.trackRoute("symbol.search", s.searchSymbol))
 	mux.HandleFunc("POST /symbol/prices", s.trackRoute("symbol.prices", s.latestSymbolPrices))
 	mux.HandleFunc("POST /symbol/context", s.trackRoute("symbol.context", s.latestSymbolContext))

@@ -290,3 +290,25 @@ header nav { display: flex; gap: 1rem; }
 .htmx-request .htmx-indicator { visibility: visible; opacity: 1; }
 @media (min-width: 60rem) { .first-screen { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; } }
 .coin-benchmarks { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
+
+.chart { padding: .5rem .75rem; margin-block: .65rem; }
+.chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.chart-head h2 { margin: 0; font-size: .9375rem; }
+.chart-tf { display: flex; gap: .4rem; }
+.chart-tf a { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border); color: var(--accent); text-decoration: none; }
+.chart-tf a.active { background: var(--buy-bg); color: var(--buy); border-color: var(--accent); }
+.chart-svg { width: 100%; height: auto; display: block; }
+.chart-grid { stroke: var(--border); stroke-width: 1; }
+.chart-axis { fill: var(--muted); font-size: 11px; }
+.chart-hatch { stroke: var(--muted); stroke-width: 1.5; opacity: .55; }
+.chart-gap { opacity: .9; }
+.candle.up { fill: var(--up); stroke: var(--up); }
+.candle.down { fill: var(--down); stroke: var(--down); }
+.candle.partial rect { fill-opacity: .35; stroke-dasharray: 2 2; }
+.pivot line { stroke-width: 1.5; }
+.pivot.high { stroke: var(--up); fill: var(--up); }
+.pivot.low { stroke: var(--down); fill: var(--down); }
+.pivot text { stroke: var(--panel); stroke-width: 3px; paint-order: stroke; font-size: 11px; }
+.pivot.provisional line { stroke-dasharray: 6 4; }
+.pivot.dim { opacity: .4; }
+.chart-legend, .chart-note { margin: .3rem 0 0; font-size: .75rem; }

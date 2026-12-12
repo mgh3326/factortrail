@@ -6,6 +6,7 @@
 {{with chartURL .Market .Board .Row.Symbol}}<p class="symbol-actions"><a href="{{.}}" target="_blank" rel="noopener noreferrer">차트 열기</a></p>{{end}}
 <script defer src="/assets/run-notice.js"></script>
 {{template "first-screen" .First}}
+{{with pivotChartURL .Market .Row.Symbol}}<section id="symbol-chart" class="panel chart" hx-get="{{.}}" hx-trigger="load" hx-swap="outerHTML"><p class="muted" role="status">차트 불러오는 중</p></section>{{end}}
 <p><a href="{{.DetailURL}}">회고 상세 열기</a></p>
 <details class="symbol-more"{{if .Detail}} open{{end}}>
 <summary>상세 자료 · 점수·시세·리서치·계획 표</summary>
