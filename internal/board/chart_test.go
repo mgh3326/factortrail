@@ -126,7 +126,7 @@ func newChartUpstream(t *testing.T) *chartUpstream {
 	return u
 }
 
-func chartHandler(t *testing.T, upstream *chartUpstream) http.Handler {
+func chartHandler(t *testing.T, upstream *chartUpstream, extra ...Option) http.Handler {
 	t.Helper()
 	tokenPath := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenPath, []byte(chartToken+"\n"), 0o600); err != nil {
@@ -139,11 +139,25 @@ func chartHandler(t *testing.T, upstream *chartUpstream) http.Handler {
 	now := time.Date(2026, 1, 2, 21, 30, 0, 0, kst)
 	nowFunc = func() time.Time { return now }
 	t.Cleanup(func() { nowFunc = time.Now })
-	h, err := New(&fixture{}, WithChart(provider))
+	h, err := New(&fixture{}, append([]Option{WithChart(provider)}, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return h
+}
+
+// chartProvider is the AT provider of upstream, for the prediction bar reader.
+func chartProvider(t *testing.T, upstream *chartUpstream) *at.Provider {
+	t.Helper()
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte(chartToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provider, err := at.New(at.Config{BaseURL: upstream.URL, TokenFile: tokenPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return provider
 }
 
 const chartPath = "/symbol/chart?market=upbit&symbol=KRW-BTC&tf="

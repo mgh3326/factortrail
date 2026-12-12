@@ -12,7 +12,9 @@ import (
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
+	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 // ChartSource is the stored-bar and pivot read of the AT retro/v1 API.
@@ -85,6 +87,8 @@ type chartView struct {
 	Market, Symbol, TF, Title string
 	Switch                    []chartSwitch
 	Err                       string
+	Marks                     []chartMark
+	Scores                    []chartScoreRow
 	Candles                   []chartCandle
 	Gaps                      []chartGap
 	Lines                     []chartLine
@@ -199,7 +203,8 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(pivotErr))
 		pivots = nil
 	}
-	layoutChart(&view, toChartBars(bars), pivots, mk == "crypto", chartStep(tf), tf)
+	scored := s.scoredPredictions(ctx, &view, market, symbol, from, now)
+	layoutChart(&view, toChartBars(bars), pivots, mk == "crypto", chartStep(tf), tf, scored)
 	for _, u := range append(barUnknowns, pivotUnknowns...) {
 		view.Notes = append(view.Notes, "미수집/불명 · "+u.Field+" · "+chartReason(u.Reason))
 	}
@@ -307,7 +312,7 @@ func toChartBars(rows []autotrader.BarRow) []chartBar {
 // layoutChart places bars, gaps and pivot lines. Crypto trades around the
 // clock, so a slot with no bar is a gap the data did not cover; for kr and us
 // the bars sit in order and only an unknown bar is a gap.
-func layoutChart(v *chartView, bars []chartBar, pivots []autotrader.PivotRow, continuous bool, step time.Duration, tf string) {
+func layoutChart(v *chartView, bars []chartBar, pivots []autotrader.PivotRow, continuous bool, step time.Duration, tf string, scored []predictionscore.Scored) {
 	v.Width, v.Height = chartWidth, chartHeight
 	v.Plot.Left, v.Plot.Right, v.Plot.Top, v.Plot.Bottom = chartPadL, chartWidth-chartPadR, chartPadT, chartHeight-chartPadB
 	v.Plot.Height = chartHeight - chartPadT - chartPadB
@@ -426,6 +431,7 @@ func layoutChart(v *chartView, bars []chartBar, pivots []autotrader.PivotRow, co
 		v.Lines = append(v.Lines, line)
 	}
 	spreadLabels(v.Lines)
+	markPredictions(v, scored, slotOf, bars[0].At, n, continuous, step, currency, xOf, yOf, slotW)
 	for i := 0; i <= 3; i++ {
 		price := hi - (hi-lo)*float64(i)/3
 		v.YTicks = append(v.YTicks, chartTick{Pos: px(yOf(price)), Text: displayNumber(strconv.FormatFloat(price, 'f', 8, 64), currency, displayPrice)})
@@ -508,5 +514,51 @@ func spreadLabels(lines []chartLine) {
 		}
 		lines[i].LabelY = px(y)
 		last = y
+	}
+}
+
+// markPredictions places each scored prediction at its target bar's slot. One
+// whose target bar lies outside the plotted slots (a bar not yet open, or
+// before the window) is left off the chart and counted in a note; it is still
+// in the panel.
+func markPredictions(v *chartView, scored []predictionscore.Scored, slotOf map[int64]int, first time.Time, n int, continuous bool, step time.Duration, currency string, xOf func(int) float64, yOf func(float64) float64, slotW float64) {
+	outside := 0
+	for _, p := range scored {
+		target := p.TargetBarOpenAt
+		slot, ok := slotOf[target.Unix()]
+		if !ok && continuous {
+			if d := target.Sub(first); d >= 0 && d%step == 0 && int(d/step) < n {
+				slot, ok = int(d/step), true
+			}
+		}
+		level, parsed := parsePrice(&p.Level)
+		if !ok || !parsed {
+			outside++
+			continue
+		}
+		y, off := yOf(level), false
+		if lo, hi := float64(v.Plot.Top)+12, float64(v.Plot.Bottom)-12; y < lo || y > hi {
+			y, off = min(max(y, lo), hi), true
+		}
+		above := p.Kind == predictions.KindCloseAbove || p.Kind == predictions.KindTouchAbove
+		glyphY := y + 12
+		if above {
+			glyphY = y - 2
+		}
+		x1, x2 := xOf(slot), xOf(slot)+slotW
+		if x2-x1 < 12 { // a segment shorter than the triangle is hard to see
+			mid := (x1 + x2) / 2
+			x1, x2 = mid-6, mid+6
+		}
+		v.Marks = append(v.Marks, chartMark{
+			X1: px(x1), X2: px(x2), Y: px(y),
+			Points: markTriangle(xOf(slot)+slotW/2, y, above),
+			Glyph:  resultGlyph(p.Result), GlyphX: px(xOf(slot) + slotW/2 + 8), GlyphY: px(glyphY),
+			Result: p.Result, Blind: p.Mode == predictions.ModeBlind,
+			Tip: chartTime(target, "1h") + " 대상 봉 · " + predictionTip(p, displayNumber(p.Level, currency, displayPrice), off),
+		})
+	}
+	if outside > 0 {
+		v.Notes = append(v.Notes, "예측 "+strconv.Itoa(outside)+"건은 대상 봉이 이 차트 구간 밖이라 표시하지 않았습니다(집계에는 포함)")
 	}
 }

@@ -33,7 +33,7 @@ var toolNames = map[string]bool{
 	"retro_day": true, "retro_symbol": true, "retro_funnel": true, "retro_scoreboard": true,
 	"retro_positions": true, "mock_experiments": true, "get_bars": true, "data_gaps": true, "retro_trades": true,
 	"retro_decisions": true, "retro_timeline": true, "board_page": true,
-	"chart_prediction_record": true, "chart_prediction_list": true, "chart_bars_until": true,
+	"chart_prediction_record": true, "chart_prediction_list": true, "chart_prediction_scores": true, "chart_bars_until": true,
 }
 
 // outcomeOK labels a successful upstream call. Failures are labelled with the

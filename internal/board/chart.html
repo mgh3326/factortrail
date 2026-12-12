@@ -12,9 +12,21 @@
     {{range .XTicks}}<text class="chart-axis" x="{{.Pos}}" y="{{$.Plot.Bottom}}" dy="16" text-anchor="middle">{{.Text}}</text>{{end}}
     {{range .Gaps}}<rect class="chart-gap" x="{{.X}}" y="{{$.Plot.Top}}" width="{{.W}}" height="{{$.Plot.Height}}" data-unknown="true" fill="url(#chart-unknown)"><title>{{.Tip}}</title></rect>{{end}}
     {{range .Candles}}<g class="candle{{if .Down}} down{{else}} up{{end}}{{if .Partial}} partial{{end}}"><title>{{.Tip}}</title><line x1="{{.WickX}}" x2="{{.WickX}}" y1="{{.WickTop}}" y2="{{.WickBottom}}"/><rect x="{{.X}}" y="{{.BodyY}}" width="{{.W}}" height="{{.BodyH}}"/></g>{{end}}
+    {{range $m := .Marks}}<g class="pred {{.Result}}{{if .Blind}} blind{{end}}" data-result="{{.Result}}"{{if .Blind}} data-mode="blind"{{end}}><title>{{.Tip}}</title><line x1="{{.X1}}" x2="{{.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><polygon points="{{.Points}}"/>{{with .Glyph}}<text class="pred-glyph" x="{{$m.GlyphX}}" y="{{$m.GlyphY}}">{{.}}</text>{{end}}</g>{{end}}
     {{range .Lines}}<g class="pivot {{.Kind}}{{if .Provisional}} provisional{{end}}{{if .Dim}} dim{{end}}" data-kind="{{.Kind}}"><line x1="{{.X1}}" x2="{{.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><text x="{{.X2}}" y="{{.LabelY}}" text-anchor="end">{{.Label}}</text></g>{{end}}
   </svg>
   <p class="muted chart-legend">선은 피벗 봉에서 오른쪽 끝까지 · 실선 확정 · 점선 미확정 후보 · 흐린 선은 이후 종가가 넘어선 값 · 시각은 KST{{with .ReadAt}} · {{.}}{{end}}</p>
+  {{if .Marks}}<p class="muted chart-legend">예측 표시 · ▲ 위쪽 예측 ▼ 아래쪽 예측 · 초록 적중 · 주황 실패 · 속 빈 도형 진행 중 · 점선 도형 불명 · 점선 선분은 블라인드(과거 시점 재현)</p>{{end}}
+  {{end}}
+  {{if .Scores}}
+  <div class="chart-scores" role="group" aria-label="예측 채점">
+    <h3>예측 채점 <small class="muted">이 차트 구간 · 라이브와 블라인드는 합치지 않습니다</small></h3>
+    <div class="chart-scores-table"><table>
+      <thead><tr><th scope="col">구분</th><th scope="col">작성자</th><th scope="col">건수</th><th scope="col">적중</th><th scope="col">실패</th><th scope="col">진행 중</th><th scope="col">불명</th><th scope="col">적중률</th><th scope="col">평균 확률</th><th scope="col">Brier</th></tr></thead>
+      <tbody>{{range .Scores}}<tr{{if .Blind}} class="blind" data-mode="blind"{{else}} data-mode="live"{{end}}><th scope="row">{{.Label}}</th><td>{{.Author}}</td><td>{{.Count}}</td><td>{{.Hits}}</td><td>{{.Misses}}</td><td>{{.Pending}}</td><td>{{.Unknown}}</td><td>{{.HitRate}}</td><td>{{.AvgProbability}}</td><td>{{.Brier}}</td></tr>{{end}}</tbody>
+    </table></div>
+    <p class="muted chart-note">적중률은 적중÷(적중+실패), Brier는 채점된 예측만 · 대상 봉이 없거나 가격을 모르면 불명이며 실패로 세지 않습니다</p>
+  </div>
   {{end}}
   {{range .Notes}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}
 </section>

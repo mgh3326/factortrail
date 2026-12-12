@@ -18,6 +18,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/observe"
+	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -55,13 +56,16 @@ type server struct {
 	latestCalendar MinuteSessionSource
 	storedMinutes  autotrader.StoredBarReader
 	// chart is nil unless WithChart enabled the symbol chart.
-	chart    ChartSource
-	rsi      MinuteBarSource
-	sessions MinuteSessionSource
-	requests *minuteRequestCoordinator
-	views    *template.Template
-	runs     *runFeed
-	movers   MoverSource
+	chart ChartSource
+	// predictions is nil unless WithPredictions put predictions on the chart.
+	predictions    PredictionSource
+	predictionBars predictionscore.BarReader
+	rsi            MinuteBarSource
+	sessions       MinuteSessionSource
+	requests       *minuteRequestCoordinator
+	views          *template.Template
+	runs           *runFeed
+	movers         MoverSource
 	// industry is nil unless WithIndustry enabled the KR industry tab.
 	industry      IndustrySource
 	industryCache *industryCache
