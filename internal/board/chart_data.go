@@ -31,6 +31,8 @@ type chartData struct {
 	Chan   *jChannel `json:"channel,omitempty"`
 	Fib    []jFib    `json:"fib,omitempty"`
 	Marks  []jMark   `json:"marks,omitempty"`
+	// Drawn are the operator's saved lines (hk 8843).
+	Drawn []jDrawn `json:"drawn,omitempty"`
 }
 
 // jBar is one slot. S is ok, partial (stored minutes do not cover the bar)
@@ -108,6 +110,7 @@ type chartInput struct {
 	step       time.Duration
 	tf         string
 	scored     []predictionscore.Scored
+	lines      []predictions.LineRow
 	now        time.Time
 }
 
@@ -309,6 +312,13 @@ func buildChartData(v *chartView, in chartInput) {
 		d.Chan = jc
 	} else {
 		v.ChannelNote = noChannelNote
+	}
+	switch {
+	case len(in.lines) == 0:
+	case !continuous:
+		v.Notes = append(v.Notes, "그린 선 "+strconv.Itoa(len(in.lines))+"개는 봉이 끊기지 않는 차트에서만 판단할 수 있어 표시하지 않았습니다")
+	default:
+		addDrawnLines(v, d, panel, in.lines, slotAxis{First: slotTime(0), Step: step}, n, slotTime, currency)
 	}
 	v.StatusHead = panel.Head
 

@@ -125,22 +125,36 @@ func (p statusPanel) row(name, kind string, line func(int) *big.Rat, high bool, 
 	if st.Side != sideUnknown {
 		row.Close += " · 종가 " + displayNumber(ratString(st.Latest.Close), in.currency, displayPrice)
 	}
-	if st.Crossed {
-		way := "위로 마감"
-		if !high {
-			way = "아래로 마감"
-		}
-		row.Cross = "첫 돌파 " + chartTime(st.CrossAt, in.tf) + " KST 봉 (" + way + ")"
-		if st.Reentered {
-			row.Cross += " · 돌파 후 재진입 " + chartTime(st.ReenterAt, in.tf) + " KST 봉"
-		}
+	if core := p.crossCore(st, high); core != "" {
+		row.Cross = core
 	}
 	if st.Unknown > 0 {
-		row.Cross += " · 불명 봉 " + strconv.Itoa(st.Unknown) + "개는 판단에서 제외"
+		row.Cross += p.unknownNote(st)
 	}
 	row.Forming = "형성 중 봉 없음"
 	if st.Forming != "" {
 		row.Forming = "형성 중: " + st.Forming
 	}
 	return row
+}
+
+// crossCore is the first-breakout text of one direction; empty when the line
+// was not crossed.
+func (p statusPanel) crossCore(st lineState, high bool) string {
+	if !st.Crossed {
+		return ""
+	}
+	way := "위로 마감"
+	if !high {
+		way = "아래로 마감"
+	}
+	text := "첫 돌파 " + chartTime(st.CrossAt, p.in.tf) + " KST 봉 (" + way + ")"
+	if st.Reentered {
+		text += " · 돌파 후 재진입 " + chartTime(st.ReenterAt, p.in.tf) + " KST 봉"
+	}
+	return text
+}
+
+func (p statusPanel) unknownNote(st lineState) string {
+	return " · 불명 봉 " + strconv.Itoa(st.Unknown) + "개는 판단에서 제외"
 }

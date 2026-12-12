@@ -21,6 +21,7 @@
   --down: #74a6ff;
   --hit: #6fd6a0;
   --miss: #ffb067;
+  --drawn: #ffd24d;
 }
 
 @media (prefers-color-scheme: light) {
@@ -47,6 +48,7 @@
     --down: #1552bf;
     --hit: #0d6b3f;
     --miss: #9a4300;
+    --drawn: #8a5a00;
   }
 }
 
@@ -317,3 +319,13 @@ header nav { display: flex; gap: 1rem; }
 .chart-lines td:nth-child(2) { white-space: nowrap; }
 .chart-scores tr.blind th { color: var(--accent); }
 .chart-legend, .chart-note { margin: .3rem 0 0; font-size: .75rem; }
+.chart-draw[hidden] { display: none; }
+.chart-draw fieldset { margin: .25rem 0 0; padding: .25rem .5rem; border: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; font-size: .8125rem; }
+.chart-draw legend { padding: 0 .3rem; font-size: .75rem; color: var(--muted); }
+.chart-draw input[type="text"] { min-height: 44px; width: 11rem; max-width: 100%; padding: 0 .4rem; border: 1px solid var(--border); background: var(--panel); color: var(--ink); font: inherit; }
+.chart-draw button, .chart-drawn button { min-width: 44px; min-height: 44px; padding: .25rem .9rem; border: 1px solid var(--accent); background: var(--panel); color: var(--accent); font: inherit; cursor: pointer; }
+.chart-draw button:disabled { border-color: var(--border); color: var(--muted); cursor: not-allowed; }
+.chart-draw-hint { font-size: .75rem; }
+.chart-drawn form { margin: 0; }
+.chart-line-err { color: var(--required); }
+.chart-canvas.drawing { cursor: crosshair; }

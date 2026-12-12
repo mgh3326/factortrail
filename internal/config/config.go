@@ -101,11 +101,15 @@ Chart predictions (Factortrail's own factortrail schema; AT tables stay read-onl
                        write pool URL of the factortrail schema, same rules as the board
                        DSN. Set: the retro profile lists chart_prediction_record,
                        chart_prediction_list, chart_prediction_scores and chart_bars_until,
-                       and the board marks predictions on its 1h symbol chart. Unset:
-                       those tools are not registered and the chart shows no predictions. ` + "`factortrail migrate`" + ` must run with the schema owner's
+                       and the board marks predictions on its 1h symbol chart. It also
+                       turns on chart_line_save, chart_line_list and chart_line_retire and
+                       the board's drawing of saved lines on upbit and binance charts.
+                       Unset: those tools are not registered and the chart shows no
+                       predictions or drawing. ` + "`factortrail migrate`" + ` must run with the schema owner's
                        URL; ` + "`serve`" + ` must run with a non-owner role that has schema USAGE,
-                       SELECT and INSERT on the tables and USAGE on the identity sequences
-                       only. The append-only and server-clock guarantees hold for that
+                       SELECT and INSERT on the tables, UPDATE on chart_lines.retired_at
+                       alone, and USAGE on the identity sequences only. The append-only,
+                       insert-and-retire-only and server-clock guarantees hold for that
                        role; the schema owner can disable the triggers.
 
   ` + EnvMetricsAddr + `        loopback IP:port for the Prometheus /metrics listener (off when unset)
