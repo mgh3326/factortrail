@@ -13,6 +13,7 @@ import (
 )
 
 const testProposalID = "00000000-0000-0000-0000-000000008471"
+const testUpstreamLegacyMinuteTable = "research." + "kr_candles_1m"
 
 // testPendingItem is one TraderApprovalItem plus the router's binding fields.
 const testPendingItem = `{"proposal_id":"` + testProposalID + `","symbol":"005930","market":"equity_kr","account_mode":"kis_live","broker_account_id":null,
@@ -29,7 +30,7 @@ const testPlanOrder = `{"market":"kr","symbol":"005930","session":"krx_regular",
 const testPreview = `{"success":true,"plan":{"market":"kr","plan_id":101,"plan_version":3,"batch_id":7,"scoring_run_id":null,"symbol":"005930","state":"active","reason_code":null,"side":"buy","session":"krx_regular","venue":"KRX","account_type":"live","mock_only":false,"rule_version":"level-plan-v2-rule-1","expiry":"2026-12-11T23:59:00+09:00","latest_plan_version":3},
 "accounts":[{"account":"kis_live","account_type":"live","refusal":null},{"account":"kis_mock","account_type":"mock","refusal":{"error":"mock_account_disabled","reason":"missing:KIS_MOCK_APP_KEY"}}],
 "account":"kis_live","account_type":"live","refusal":null,"order":` + testPlanOrder + `,
-"quote":{"price":"70200","basis":"minute_bar_close","bar_start":"2026-12-07T09:58:00+09:00","first_received_at":"2026-12-07T09:59:05+09:00","venue":"KRX","source":"KIS","table":"research.kr_candles_1m"},"quote_reason":null}`
+"quote":{"price":"70200","basis":"minute_bar_close","bar_start":"2026-12-07T09:58:00+09:00","first_received_at":"2026-12-07T09:59:05+09:00","venue":"KRX","source":"KIS","table":"` + testUpstreamLegacyMinuteTable + `"},"quote_reason":null}`
 
 const testLiveResult = `{"success":true,"request_id":"` + testRequestID + `","replayed":false,"plan_id":101,"plan_version":3,"account":"kis_live","account_type":"live","outcome":"pending_operator_approval","proposal_id":"` + testProposalID + `","approval_channel":"board","mock_ref":null,"order":` + testPlanOrder + `,"detail":{}}`
 

@@ -1,35 +1,19 @@
-# Work notes — hk 8542
+# 작업 메모 — hk 8720
 
-Goal: the board shows the plan that belongs to each row. A row's own
-`derived_level_plan` is rendered on the list and the detail (labelled 회차 후
-생성 계획), a sell row never takes the buy plan, trigger and order price are
-separate, and the status vocabulary is only 계획 유효 / 계획 만료 / 감시 대기.
-Also: the upbit default run (no run id) failed while the pinned run link worked.
+목표: Factortrail의 분봉 DB 조회를 public 표로 옮기고, 최초 수신 이력이 값에 영향을 주는 읽기는 evidence 뷰를 사용해 기존 보드 payload를 유지한다.
 
-Data shape:
-- provider `DerivedLevelPlan` gains `plan_id`, `batch_id`, `side`, `horizon`,
-  `row_kind`, `trigger{kind,params}`, `order_price{method,lower,upper,params}`,
-  `long_horizon{judgement,thesis_state,next_review_date}`,
-  `held{decision,reason,quantity,take_profit,stop,thesis}`; `ScoringRunSummary`
-  gains `venue`.
-- board `planView` (plan_view.go) is built from the row's own plan by
-  `attachPlan(row, board, runID)`: symbol, scoring_run_id, side and row_kind
-  must match; a sell row takes only `side=reduce`, else `no_reduce_plan`.
-- list and detail call the same `planView` template func.
+데이터 모양: KR `(time, symbol, venue, session_date_kst, session_segment, OHLC/value, retrieved_at)`; US `(time, symbol, exchange, session_date, session_segment, OHLC/value, retrieved_at)`. KR/US evidence 뷰는 충돌한 봉의 최초 수신 OHLC/value를 투영한다. 읽기 흐름은 PostgreSQL → `boarddata` → board 화면/payload다. Toss 순위와 `kr_rsi_5m`는 이번 변경에서 제외한다.
 
-Playbook: bug + feature. Red gate: the default upbit page renders only
-"불러오는 중" on a cold cache (proved in a throwaway worktree at 638acc4; the
-same test passes after the fix). Acceptance is the closed six-item list.
+Playbook: feature, thin end-to-end path. 사용한 절차: robin-mode, principle-foundational-thinking, principle-model-the-domain, principle-sequence-verifiable-units.
 
-Phases: [x] contract sync to 58862d0 + lock; [x] provider types + decode tests;
-[x] per-row plan attach + shared plan block; [x] detail derived + point-in-time;
-[x] status vocabulary; [x] upbit cold-cache fallback; [x] acceptance tests;
-[x] changed-package tests + vet + gofmt; [ ] report/PR/READY.
+Acceptance (brief verbatim):
+Tests: each changed query against fixture rows in the public shape; golden equality of board payloads before/after; a test asserting no Go file references research.kr_candles_1m / research.us_candles_1m / research.crypto_candles_1m.
 
-Checks: `GOMAXPROCS=4 go test -p 2 -count=1 ./internal/board/
-./internal/providers/autotrader/` ok; `go vet ./...` clean; `gofmt -l .` empty.
+진행:
+- [ ] public 조회 및 evidence 의미 테스트
+- [ ] board payload golden 동등성 테스트
+- [ ] Go 파일 내 이전 분봉 표 참조 차단 테스트
+- [ ] 변경 패키지 테스트
+- [ ] merge origin/main, commit/push, PR, 보고서 업로드, READY
 
-Noticed but not touched: `account_type` is not a `DerivedLevelPlan` field (it is
-`PlanRef.account_type` on `/plan-outcomes`), so 모의/실전 comes from `mock_only`;
-the site nav label "주문·체결" belongs to the orders screen, so the status grep
-runs over the board rows fragment and the detail's level-plan panel.
+Noticed but not touched: `research.toss_*`, `research.kr_rsi_5m` 읽기; deploy/DB migration.

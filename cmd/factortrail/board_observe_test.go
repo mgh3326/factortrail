@@ -89,11 +89,11 @@ func TestMCPReadCollectionsMapsATTables(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{"get_bars", map[string]any{"market": "kr", "tf": "1m"}, "research.kr_candles_1m"},
+		{"get_bars", map[string]any{"market": "kr", "tf": "1m"}, "public.kr_candles_1m"},
 		{"get_bars", map[string]any{"market": "us", "tf": "1d"}, "public.us_candles_1d"},
-		{"get_bars", map[string]any{"market": "crypto", "tf": "1m"}, "research.crypto_candles_1m"},
-		{"latest_symbol", map[string]any{"market": "kr"}, "research.kr_candles_1m"},
-		{"retro_symbol_minutes", map[string]any{"market": "us"}, "research.us_candles_1m"},
+		{"get_bars", map[string]any{"market": "crypto", "tf": "1m"}, "public.crypto_candles_1m"},
+		{"latest_symbol", map[string]any{"market": "kr"}, "public.kr_candles_1m"},
+		{"retro_symbol_minutes", map[string]any{"market": "us"}, "public.us_candles_1m"},
 		{"get_bars", map[string]any{"market": "kr", "tf": "5m"}, ""},
 		{"get_bars", map[string]any{"market": "kr", "tf": "60m"}, ""},
 		{"get_bars", map[string]any{"market": "kr", "tf": "bad"}, ""},

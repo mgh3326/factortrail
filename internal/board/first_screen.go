@@ -506,7 +506,7 @@ func (s server) priceAt(ctx context.Context, market, symbol string, cutoff time.
 		if err != nil {
 			return firstPrice{}, "저장 분봉 조회 실패"
 		}
-		s.markCollectionRead("board", "research."+market+"_candles_1m")
+		s.markCollectionRead("board", "public."+market+"_candles_1m")
 		for _, row := range stored.Data {
 			if row.ClosePrice != nil && (row.Time.After(last.Time) || (row.Time.Equal(last.Time) && row.Venue != nil && *row.Venue == "KRX")) {
 				last = row

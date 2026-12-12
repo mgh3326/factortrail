@@ -16,7 +16,7 @@ func TestCollectionStatusReaderUsesTokenAndDecodesFixture(t *testing.T) {
 		if got := r.Header.Get(collectionStatusTokenHeader); got != "fixture-token" {
 			t.Errorf("token header = %q", got)
 		}
-		fmt.Fprint(w, `{"as_of":"2026-12-04T01:00:00Z","collectors":[{"job":"fixture.yaml","verdict":"KEEP","consumers":[{"kind":"board","evidence_path":"internal/board/board.go"}],"tables":[{"name":"research.kr_candles_1m","timestamp":"retrieved_at","scope":"table","freshness":"fresh","reason":null,"latest_at":"2026-12-04T00:59:00Z","rows_1d":4,"rows_7d":9}],"last_use":{"board":{"state":"unverified","last_used_at":null,"reason":"marker_missing"}},"on_demand":{"window":"utc_day","date":"2026-12-04","count":10,"filled":8,"failed":1,"p50_latency_ms":5000,"p95_latency_ms":10000,"reason":null},"run_count":null,"run_count_reason":"scheduler_not_observed"}]}`)
+		fmt.Fprint(w, `{"as_of":"2026-12-04T01:00:00Z","collectors":[{"job":"fixture.yaml","verdict":"KEEP","consumers":[{"kind":"board","evidence_path":"internal/board/board.go"}],"tables":[{"name":"public.kr_candles_1m","timestamp":"retrieved_at","scope":"table","freshness":"fresh","reason":null,"latest_at":"2026-12-04T00:59:00Z","rows_1d":4,"rows_7d":9}],"last_use":{"board":{"state":"unverified","last_used_at":null,"reason":"marker_missing"}},"on_demand":{"window":"utc_day","date":"2026-12-04","count":10,"filled":8,"failed":1,"p50_latency_ms":5000,"p95_latency_ms":10000,"reason":null},"run_count":null,"run_count_reason":"scheduler_not_observed"}]}`)
 	}))
 	defer server.Close()
 
