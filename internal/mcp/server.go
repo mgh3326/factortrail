@@ -50,6 +50,9 @@ type Options struct {
 	// prediction tools are listed only when it is non-nil, so a process without
 	// FACTORTRAIL_PREDICTIONS_POSTGRES_DSN does not offer them.
 	Predictions PredictionStore
+	// Lines is the operator's saved chart lines (hk 8843). The three chart line
+	// tools are listed only when it is non-nil.
+	Lines LineStore
 	// TradePlans is the Factortrail-owned trade plan record (hk 8845). The
 	// three trade_plan tools are listed only when it is non-nil.
 	TradePlans TradePlanStore
@@ -114,6 +117,13 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"trade_plan_record", func(s *gmcp.Server, _ Retro) { registerTradePlanRecord(s, o.TradePlans, builder) }},
 			tool{"trade_plan_list", func(s *gmcp.Server, _ Retro) { registerTradePlanList(s, o.TradePlans) }},
 			tool{"trade_plan_scores", func(s *gmcp.Server, r Retro) { registerTradePlanScores(s, o.TradePlans, r, o.Klines) }},
+		)
+	}
+	if o.Lines != nil {
+		tools = append(tools,
+			tool{"chart_line_save", func(s *gmcp.Server, _ Retro) { registerChartLineSave(s, o.Lines) }},
+			tool{"chart_line_list", func(s *gmcp.Server, _ Retro) { registerChartLineList(s, o.Lines) }},
+			tool{"chart_line_retire", func(s *gmcp.Server, _ Retro) { registerChartLineRetire(s, o.Lines) }},
 		)
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)

@@ -63,12 +63,14 @@ type server struct {
 	plans          PlanSource
 	planBars       predictionscore.BarReader
 	predictionBars predictionscore.BarReader
-	rsi            MinuteBarSource
-	sessions       MinuteSessionSource
-	requests       *minuteRequestCoordinator
-	views          *template.Template
-	runs           *runFeed
-	movers         MoverSource
+	// lines is nil unless WithChartLines let the operator draw on the chart.
+	lines    LineSource
+	rsi      MinuteBarSource
+	sessions MinuteSessionSource
+	requests *minuteRequestCoordinator
+	views    *template.Template
+	runs     *runFeed
+	movers   MoverSource
 	// industry is nil unless WithIndustry enabled the KR industry tab.
 	industry      IndustrySource
 	industryCache *industryCache
@@ -168,6 +170,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"hasStrategies":     func() bool { return s.strategies != nil },
 		"hasPlans":          func() bool { return s.plans != nil },
 		"pivotChartURL":     s.pivotChartURL,
+		"drawnRule":         func() string { return drawnRule },
 		"hasOrderBoard":     func() bool { return s.orders != nil },
 		"levelPlansEnabled": func() bool { return s.orders != nil && s.orders.LevelPlansEnabled() },
 		"orderPlansURL":     orderPlansURL,
@@ -218,6 +221,8 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /symbol", s.trackRoute("symbol", s.symbol))
 	mux.HandleFunc("GET /symbol/chart", s.trackRoute("symbol.chart", s.symbolChart))
 	mux.HandleFunc("GET /symbol/chart/data", s.trackRoute("symbol.chart.data", s.symbolChartData))
+	mux.HandleFunc("POST /symbol/chart/lines", s.trackRoute("symbol.chart.lines", s.chartLineSave))
+	mux.HandleFunc("POST /symbol/chart/lines/retire", s.trackRoute("symbol.chart.lines.retire", s.chartLineRetire))
 	mux.HandleFunc("GET /symbol/search", s.trackRoute("symbol.search", s.searchSymbol))
 	mux.HandleFunc("POST /symbol/prices", s.trackRoute("symbol.prices", s.latestSymbolPrices))
 	mux.HandleFunc("POST /symbol/context", s.trackRoute("symbol.context", s.latestSymbolContext))
