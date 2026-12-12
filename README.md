@@ -23,7 +23,7 @@ Logs are JSON on standard output. Optional Prometheus metrics (`FACTORTRAIL_METR
 
 ## Chart predictions
 
-`factortrail migrate` builds the Factortrail-owned `factortrail` schema, and `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` turns on the `chart_prediction_record`, `chart_prediction_list`, `chart_prediction_scores` and `chart_bars_until` tools on the retro profile and the prediction markers and scoring panel on the board's 1h symbol chart; without it they are not registered and the chart shows no predictions. See [docs/service.md](docs/service.md#chart-predictions).
+`factortrail migrate` builds the Factortrail-owned `factortrail` schema, and `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` turns on the `chart_prediction_record`, `chart_prediction_list`, `chart_prediction_scores` and `chart_bars_until` tools on the retro profile and the prediction markers and scoring panel on the board's 1h symbol chart, and the `chart_line_save`, `chart_line_list` and `chart_line_retire` tools with the board's click-to-draw lines (horizontal, trend, channel; saved, judged against closed bars, retired) on the upbit and binance charts; without it they are not registered and the chart shows no predictions or drawing. See [docs/service.md](docs/service.md#chart-predictions).
 
 ## Data policy
 
