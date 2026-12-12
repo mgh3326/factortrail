@@ -1,2 +1,5 @@
 0527451a0ac7525f81d742de937e631d07bb3411:internal/observe/observe_test.go:jwt:26
 0527451a0ac7525f81d742de937e631d07bb3411:cmd/factortrail/observability_test.go:jwt:198
+367fe01eaa3c6e0e4ac72d87bf6320df84e39d5d:internal/providers/chartapi/client_test.go:generic-api-key:15
+367fe01eaa3c6e0e4ac72d87bf6320df84e39d5d:internal/config/chart_api_test.go:generic-api-key:8
+367fe01eaa3c6e0e4ac72d87bf6320df84e39d5d:internal/mcp/chart_api_test.go:generic-api-key:17
