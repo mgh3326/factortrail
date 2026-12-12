@@ -1,0 +1,57 @@
+{{define "plans-page"}}
+{{template "start" "매매 계획"}}
+<h1>매매 계획</h1>
+<p class="muted">작성자(운영자·Claude·분석가·규칙)의 가상 매매 계획을 같은 규칙으로 채점합니다. 채점은 읽을 때마다 봉에서 계산하며 저장하지 않습니다 · 계획 공개 시각 이후에 열린 봉만 쓰고 · 라이브와 사후 기록은 합산하지 않습니다 · 봉이 없으면 불명이며 손실로 세지 않습니다 · {{.ReadAt}} 기준</p>
+<nav class="switch" aria-label="기록 구분">{{range .Filters}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
+<nav class="switch" aria-label="작성자 종류">{{range .Kinds}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
+{{if .Problem}}<div class="empty" role="alert">{{.Problem}}</div>{{end}}
+{{if .Empty}}<div class="empty" role="status">기록된 매매 계획이 없습니다.</div>{{end}}
+{{range .Notes}}<p class="muted" role="status">{{.}}</p>{{end}}
+{{if .Rows}}
+<section class="panel plan-authors" id="plan-authors">
+  <h2>작성자별 집계</h2>
+  <div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">구분</th><th scope="col">종류</th><th scope="col">작성자</th><th scope="col">심볼</th><th scope="col">계획</th><th scope="col">진입</th><th scope="col">진입률</th><th scope="col">결정</th><th scope="col">승률</th><th scope="col">평균 R</th><th scope="col">판정 불가</th><th scope="col">불명</th><th scope="col">보유</th><th scope="col">대기</th><th scope="col">미진입</th></tr></thead>
+    <tbody>{{range .Rows}}<tr data-mode="{{.ModeKey}}"><th scope="row">{{.Mode}}</th><td>{{.Kind}}</td><td>{{.Author}}</td><td>{{.Symbol}}</td><td>{{.Plans}}</td><td>{{.Entered}}</td><td>{{.TriggeredRate}}</td><td>{{.Decided}}</td><td>{{.WinRate}}</td><td>{{.AvgR}}</td><td>{{.Ambiguous}}</td><td>{{.Unknown}}</td><td>{{.Open}}</td><td>{{.Pending}}</td><td>{{.NotTriggered}}</td></tr>{{end}}</tbody>
+  </table></div>
+  <p class="muted chart-note">진입률 = 진입 ÷ (진입 + 미진입) · 승률 = R이 0보다 큰 계획 ÷ 결정(손절·목표 도달·만기 평가) · 평균 R은 결정된 계획만 · 판정 불가(같은 봉이 손절과 목표에 모두 닿음)와 불명은 R 없이 따로 셉니다</p>
+</section>
+{{end}}
+{{if .Context}}
+<section class="panel plan-context" id="plan-context">
+  <h2>맥락 구간별 비교</h2>
+  <div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">구분</th><th scope="col">종류</th><th scope="col">작성자</th><th scope="col">기준</th><th scope="col">구간</th><th scope="col">계획</th><th scope="col">결정</th><th scope="col">승률</th><th scope="col">평균 R</th></tr></thead>
+    <tbody>{{range .Context}}<tr data-mode="{{.ModeKey}}"><th scope="row">{{.Mode}}</th><td>{{.Kind}}</td><td>{{.Author}}</td><td>{{.Dimension}}</td><td>{{.Bucket}}</td><td>{{.Plans}}</td><td>{{.Decided}}</td><td>{{.WinRate}}</td><td>{{.AvgR}}</td></tr>{{end}}</tbody>
+  </table></div>
+  <p class="muted chart-note">계획 공개 시각에 알려져 있던 값만 씁니다. 공개 뒤에 수신된 값은 라이브 계획에서 제외(자료 없음)되고 사후 기록에서만 “사후 수신”으로 표시됩니다</p>
+</section>
+{{end}}
+{{range $c := .Cards}}
+<section class="panel plan-card" id="plan-{{.ID}}" data-state="{{.State}}" data-mode="{{.ModeKey}}">
+  <div class="plan-head">
+    <h2>{{.Symbol}} · {{.Side}} · {{.Author}} <small class="muted">({{.KindLabel}})</small></h2>
+    <span class="plan-badge {{.State}}">{{.StateLabel}}{{if ne .R "—"}} · {{.R}}{{end}}</span>
+    <span class="plan-mode {{.ModeKey}}">{{.Mode}}</span>
+  </div>
+  <p class="plan-facts">진입 구간 {{.Zone}} · {{.Rule}} · 손절 {{.Stop}} · 목표 {{.Targets}} · {{.Partial}} · 공개 {{.Published}} · 만기 {{.Expires}} (KST)</p>
+  {{with .Reason}}<p class="muted plan-reason">{{.}}</p>{{end}}
+  {{with $ch := .Chart}}
+  <svg class="chart-svg plan-svg" viewBox="0 0 {{.Width}} {{.Height}}" role="img" aria-label="{{$c.ID}}번 계획 차트">
+    {{range .YTicks}}<line class="chart-grid" x1="{{$ch.Left}}" x2="{{$ch.Right}}" y1="{{.Pos}}" y2="{{.Pos}}"/>{{end}}
+    <rect class="plan-zone" x="{{.ZoneX}}" y="{{.ZoneY}}" width="{{.ZoneW}}" height="{{.ZoneH}}"><title>진입 구간</title></rect>
+    {{range .Candles}}<g class="candle{{if .Down}} down{{else}} up{{end}}"><title>{{.Tip}}</title><line x1="{{.WickX}}" x2="{{.WickX}}" y1="{{.WickTop}}" y2="{{.WickBottom}}"/><rect x="{{.X}}" y="{{.BodyY}}" width="{{.W}}" height="{{.BodyH}}"/></g>{{end}}
+    {{range .Lines}}<g class="plan-line {{.Kind}}"><line x1="{{.X1}}" x2="{{.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><text x="{{.X2}}" dx="4" y="{{.Y}}" dy="4">{{.Label}}</text></g>{{end}}
+    {{range .Marks}}<g class="plan-mark {{.Kind}}"><circle cx="{{.X}}" cy="{{.Y}}" r="5"/><title>{{.Label}}</title></g>{{end}}
+    {{range .YTicks}}<text class="chart-axis" x="{{$ch.Left}}" dx="-6" y="{{.Pos}}" dy="4" text-anchor="end">{{.Text}}</text>{{end}}
+    {{range .XTicks}}<text class="chart-axis" x="{{.Pos}}" y="{{$ch.Bottom}}" dy="16" text-anchor="middle">{{.Text}}</text>{{end}}
+    {{if not .HasBars}}<text class="chart-axis" x="{{$ch.Left}}" dx="8" y="{{$ch.Top}}" dy="40">공개 이후 닫힌 봉이 아직 없습니다</text>{{end}}
+    <text class="plan-svg-badge {{$c.State}}" x="{{$ch.Left}}" y="16">{{.Badge}}</text>
+  </svg>
+  {{end}}
+  <p class="muted plan-context-line">맥락: {{.Buckets}}{{with .Rationale}} · 근거: {{.}}{{end}}{{with .Source}} · 출처: {{.}}{{end}}</p>
+</section>
+{{end}}
+<p class="muted chart-legend">밝은 띠 진입 구간 · 점선 손절 · 실선 목표(닿은 목표는 굵게) · ● 진입 · ◆ 정리 · 상승은 빨강, 하락은 파랑(국내 표기)</p>
+{{template "end"}}
+{{end}}

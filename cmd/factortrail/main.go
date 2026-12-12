@@ -414,7 +414,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 				return nil, err
 			}
 			go func() { <-ctx.Done(); store.Close() }()
-			opts = append(opts, board.WithPredictions(store, predictionscore.Reader{AT: provider, Klines: binancepublic.New()}))
+			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}
+			opts = append(opts, board.WithPredictions(store, reader), board.WithTradePlans(store, reader))
 		}
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})

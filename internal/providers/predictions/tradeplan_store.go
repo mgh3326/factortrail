@@ -8,12 +8,12 @@ import (
 )
 
 const planColumns = `id, created_at, author_kind, author, symbol, tf, side, published_at, source_ref,
-	entry_low::text, entry_high::text, entry_rule, stop::text, targets::text[], partial, expires_at, rationale, context::text, record_mode`
+	entry_low::text, entry_high::text, entry_rule, stop::text, array_to_json(targets)::text, partial, expires_at, rationale, context::text, record_mode`
 
 const insertPlanSQL = `INSERT INTO factortrail.trade_plans
 	(author_kind, author, symbol, tf, side, published_at, source_ref, entry_low, entry_high, entry_rule, stop, targets, partial, expires_at, rationale, context)
 	VALUES ($1::text, $2::text, $3::text, $4::text, $5::text, $6::timestamptz, $7::text,
-		$8::text::numeric, $9::text::numeric, $10::text, $11::text::numeric, $12::text[]::numeric[], $13::text, $14::timestamptz, $15::text, $16::text::jsonb)
+		$8::text::numeric, $9::text::numeric, $10::text, $11::text::numeric, ARRAY(SELECT x::numeric FROM unnest($12::text[]) WITH ORDINALITY AS t(x, n) ORDER BY n), $13::text, $14::timestamptz, $15::text, $16::text::jsonb)
 	RETURNING ` + planColumns
 
 // InsertPlan validates p, writes it and returns the stored row. created_at and
@@ -82,11 +82,18 @@ func (s *Store) ListPlans(ctx context.Context, f PlanFilter) ([]PlanRow, error) 
 
 func scanPlan(r pgx.Row) (PlanRow, error) {
 	var row PlanRow
-	var contextText string
+	var contextText, targetsJSON string
 	err := r.Scan(&row.ID, &row.CreatedAt, &row.AuthorKind, &row.Author, &row.Symbol, &row.TF, &row.Side, &row.PublishedAt, &row.SourceRef,
-		&row.EntryLow, &row.EntryHigh, &row.EntryRule, &row.Stop, &row.Targets, &row.Partial, &row.ExpiresAt, &row.Rationale, &contextText, &row.RecordMode)
+		&row.EntryLow, &row.EntryHigh, &row.EntryRule, &row.Stop, &targetsJSON, &row.Partial, &row.ExpiresAt, &row.Rationale, &contextText, &row.RecordMode)
 	if err != nil {
 		return PlanRow{}, err
+	}
+	var targets []json.Number
+	if err := json.Unmarshal([]byte(targetsJSON), &targets); err != nil {
+		return PlanRow{}, err
+	}
+	for _, t := range targets {
+		row.Targets = append(row.Targets, t.String())
 	}
 	row.Context = []byte(contextText)
 	row.CreatedAt, row.PublishedAt, row.ExpiresAt = row.CreatedAt.UTC(), row.PublishedAt.UTC(), row.ExpiresAt.UTC()
