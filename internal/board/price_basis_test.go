@@ -112,30 +112,6 @@ func TestPriceBasisMoverMinutePricesCarryTheirSession(t *testing.T) {
 	}
 }
 
-func TestPublicMinuteShapeKeepsLegacyBoardPayloadGolden(t *testing.T) {
-	at := time.Date(2026, 12, 4, 10, 0, 0, 0, kst)
-	legacy := struct {
-		TimeUTC        time.Time
-		Venue, Session string
-		Open, Close    float64
-		ReceivedAt     time.Time
-	}{at, "KRX", "KRX_REGULAR", 189500, 189500, at.Add(time.Minute)}
-	public := struct {
-		Time           time.Time
-		Venue, Session string
-		Open, Close    float64
-		ReceivedAt     time.Time
-	}{at, "KRX", "KRX_REGULAR", 189500, 189500, at.Add(time.Minute)}
-	legacyBar := MoverBar{At: legacy.TimeUTC, Venue: legacy.Venue, Segment: legacy.Session, Open: legacy.Open, Close: legacy.Close, ReceivedAt: legacy.ReceivedAt}
-	publicBar := MoverBar{At: public.Time, Venue: public.Venue, Segment: public.Session, Open: public.Open, Close: public.Close, ReceivedAt: public.ReceivedAt}
-	want := basisMoversPage(t, "005930", legacyBar, PrevClose{Close: 187000, Date: "2026-12-03", Source: "krx_official_daily"}, at.Add(time.Minute))
-	got := basisMoversPage(t, "005930", publicBar, PrevClose{Close: 187000, Date: "2026-12-03", Source: "krx_official_daily"}, at.Add(time.Minute))
-	if got != want {
-		t.Fatalf("public-shape board payload differs from the legacy fixture:\n--- legacy ---\n%s\n--- public ---\n%s", want, got)
-	}
-	requireText(t, got, "10:00 189,500")
-}
-
 func TestPriceBasisFillwireTradeIsLabelledIntraday(t *testing.T) {
 	now := time.Date(2026, 12, 4, 10, 0, 30, 0, kst)
 	trade := kistape.Quote{

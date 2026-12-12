@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/url"
@@ -61,11 +62,24 @@ func TestNoGoFileReferencesRetiredMinuteTables(t *testing.T) {
 		"research." + "us_candles_1m",
 		"research." + "crypto_candles_1m",
 	}
+	// These two test files retain the old table label only inside canned AT
+	// quote responses, preserving the historical upstream payload fixture.
+	legacyPayloadFixtureFiles := map[string]bool{
+		"internal/board/order_boards_test.go":              true,
+		"internal/providers/autotrader/orderboard_test.go": true,
+	}
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() || filepath.Ext(path) != ".go" {
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if legacyPayloadFixtureFiles[filepath.ToSlash(relative)] {
 			return nil
 		}
 		source, err := os.ReadFile(path)
@@ -85,32 +99,25 @@ func TestNoGoFileReferencesRetiredMinuteTables(t *testing.T) {
 }
 
 func TestPublicMinuteQueriesUseFirstReceiptFixtureRows(t *testing.T) {
-	conn := publicMinuteFixtureDB(t)
+	conn, dsn := publicMinuteFixtureDB(t)
 	ctx := context.Background()
 	date := "2026-12-04"
-	rows, err := conn.Query(ctx, moverBarsQuery, date, []string{"005930"})
+	provider, err := OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open boarddata provider: %v", err)
+	}
+	defer provider.Close()
+	gotBars, err := provider.moverBars(ctx, date, []string{"005930"})
+	if err != nil {
+		t.Fatalf("read public minute fixtures through boarddata: %v", err)
+	}
+	gotGolden, err := json.Marshal(gotBars["005930"])
 	if err != nil {
 		t.Fatal(err)
 	}
-	var symbol string
-	var at time.Time
-	var venue, segment string
-	var open, close, value float64
-	var received time.Time
-	if !rows.Next() {
-		rows.Close()
-		t.Fatal("mover query returned no public fixture row")
-	}
-	if err := rows.Scan(&symbol, &at, &venue, &segment, &open, &close, &value, &received); err != nil {
-		rows.Close()
-		t.Fatal(err)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if symbol != "005930" || at.UTC().Format(time.RFC3339) != "2026-12-04T00:00:00Z" || venue != "KRX" || segment != "KRX_REGULAR" || open != 99 || close != 100 || value != 1000 || received.UTC().Format(time.RFC3339) != "2026-12-04T00:01:00Z" {
-		t.Fatalf("mover row = %q %s %q %q %.2f %.2f %.2f %s", symbol, at, venue, segment, open, close, value, received)
+	const legacyBoardPayloadGolden = `[{"At":"2026-12-04T00:00:00Z","ReceivedAt":"2026-12-04T00:01:00Z","Venue":"KRX","Segment":"KRX_REGULAR","Open":99,"Close":100,"Value":1000}]`
+	if string(gotGolden) != legacyBoardPayloadGolden {
+		t.Fatalf("public boarddata payload = %s, want legacy-shape golden %s", gotGolden, legacyBoardPayloadGolden)
 	}
 	var exists string
 	if err := conn.QueryRow(ctx, barExistsQuery, date, []string{"005930"}).Scan(&exists); err != nil || exists != "005930" {
@@ -145,7 +152,7 @@ func TestPublicMinuteQueriesUseFirstReceiptFixtureRows(t *testing.T) {
 	checkSession("US", usSessionMinutesQuery, "AAPL", date, "NASD", 324.61)
 }
 
-func publicMinuteFixtureDB(t *testing.T) *pgx.Conn {
+func publicMinuteFixtureDB(t *testing.T) (*pgx.Conn, string) {
 	t.Helper()
 	adminDSN := os.Getenv("FACTORTRAIL_TEST_POSTGRES_DSN")
 	if adminDSN == "" {
@@ -217,16 +224,18 @@ func publicMinuteFixtureDB(t *testing.T) *pgx.Conn {
 	 FROM public.us_candles_1m;
 	CREATE TABLE public.krx_official_daily (symbol text, close_price numeric, session_date date);
 	CREATE TABLE public.kr_candles_1d (symbol text, venue text, time timestamptz);
-	INSERT INTO public.kr_candles_1m VALUES
-	 ('2026-12-04 00:00:00+00', '005930', 'KRX', 999, 1000, 98, 999, 10, 99999,
-	  '2026-12-04', 'KRX_REGULAR', '2026-12-04 00:01:00+00', 'fillwire-1', '[99,101,98,100,10,1000]');
-	INSERT INTO public.us_candles_1m VALUES
-	 ('2026-12-04 15:00:00+00', 'AAPL', 'NASD', 400, 401, 399, 399, 2, 99999,
-	  '2026-12-04', 'US_REGULAR', '2026-12-04 15:01:00+00', 'fillwire-2', '[324.50,325,324,324.61,2,1000]');`
+	INSERT INTO public.kr_candles_1m
+	 (time, symbol, venue, open, high, low, close, volume, value, session_date_kst, session_segment, source, retrieved_at, batch_id, receipt_ohlcv)
+	VALUES ('2026-12-04 00:00:00+00', '005930', 'KRX', 999, 1000, 98, 999, 10, 99999,
+	 '2026-12-04', 'KRX_REGULAR', 'KIS', '2026-12-04 00:01:00+00', 'fillwire-1', '[99,101,98,100,10,1000]');
+	INSERT INTO public.us_candles_1m
+	 (time, symbol, exchange, open, high, low, close, volume, value, session_date, session_segment, source, retrieved_at, batch_id, receipt_ohlcv)
+	VALUES ('2026-12-04 15:00:00+00', 'AAPL', 'NASD', 400, 401, 399, 399, 2, 99999,
+	 '2026-12-04', 'US_REGULAR', 'KIS', '2026-12-04 15:01:00+00', 'fillwire-2', '[324.50,325,324,324.61,2,1000]');`
 	if _, err := conn.Exec(ctx, fixture); err != nil {
 		t.Fatalf("create public minute fixtures: %v", err)
 	}
-	return conn
+	return conn, dsn.String()
 }
 
 func TestLiveRSIQueriesUsePublicEvidenceShape(t *testing.T) {
