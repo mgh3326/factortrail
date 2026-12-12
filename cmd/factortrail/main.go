@@ -288,6 +288,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		go func() { <-ctx.Done(); store.Close() }()
 		opts.Predictions = store
+		opts.TradePlans = store
 		opts.Klines = binancepublic.New()
 	}
 	mcpHandler, err := mcp.NewHandler(opts)
