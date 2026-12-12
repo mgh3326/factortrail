@@ -242,7 +242,7 @@ func fromAPI(part autotrader.MarketContextPart, asOf time.Time, valueKey string)
 	case "not_available":
 		return Part{Unavailable: "at_" + nonEmpty(part.Reason, "not_available")}
 	default:
-		return Part{Unavailable: nonEmpty(part.Reason, part.Status)}
+		return Part{Unavailable: nonEmpty(part.Reason, nonEmpty(part.Status, "part_missing"))}
 	}
 	items := usable(part, asOf)
 	if len(items) == 0 {
@@ -286,6 +286,9 @@ func openInterest(part autotrader.MarketContextPart, asOf time.Time) Part {
 		if it.backfilled == out.Backfilled {
 			pool = append(pool, it)
 		}
+	}
+	if len(pool) == 0 {
+		return Part{Unavailable: ReasonNoUsableItem}
 	}
 	oldest, newest := pool[len(pool)-1], pool[0]
 	a, ok1 := new(big.Rat).SetString(fmt.Sprint(oldest.raw["open_interest"]))
