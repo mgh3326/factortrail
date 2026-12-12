@@ -1,0 +1,169 @@
+package binancepublic
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+)
+
+// klines_btcusdt_1h.json is a recorded answer of GET /api/v3/klines for
+// BTCUSDT 1h, endTime=1765620000000, limit=6: five closed bars and the bar that
+// opens at endTime (1765620000000 = 2025-12-13T10:00:00Z).
+func fixture(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/klines_btcusdt_1h.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func serve(t *testing.T, h http.HandlerFunc) *Reader {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return newReader(srv.URL, nil)
+}
+
+func TestClosedUntilNeverReturnsABarThatClosesAfterCutoff(t *testing.T) {
+	body := fixture(t)
+	r := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+	cutoff := time.UnixMilli(1765620000000).UTC() // the instant the 09:00 bar closes
+	bars, err := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", cutoff, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bars) != 5 {
+		t.Fatalf("got %d bars, want 5 (the 10:00 bar is still open)", len(bars))
+	}
+	for _, b := range bars {
+		if b.Close.After(cutoff) {
+			t.Errorf("bar %v closes at %v, after cutoff %v", b.Open, b.Close, cutoff)
+		}
+	}
+	last := bars[len(bars)-1]
+	if !last.Close.Equal(cutoff) || last.C != "90422.57000000" {
+		t.Errorf("last bar = %+v", last)
+	}
+	if bars[0].O != "90371.81000000" || bars[0].BaseVolume != "103.66062000" {
+		t.Errorf("first bar decimals = %+v", bars[0])
+	}
+}
+
+func TestClosedUntilCutoffInsideABarExcludesIt(t *testing.T) {
+	body := fixture(t)
+	r := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+	cutoff := time.UnixMilli(1765620000000 - 1).UTC() // one millisecond before the 09:00 bar closes
+	bars, err := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", cutoff, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bars) != 4 {
+		t.Fatalf("got %d bars, want 4", len(bars))
+	}
+	if bars[3].Close.After(cutoff) {
+		t.Errorf("returned a bar closing at %v after cutoff %v", bars[3].Close, cutoff)
+	}
+}
+
+func TestClosedUntilKeepsTheNewestCountBars(t *testing.T) {
+	body := fixture(t)
+	r := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+	bars, err := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", time.UnixMilli(1765620000000).UTC(), 2)
+	if err != nil || len(bars) != 2 {
+		t.Fatalf("got %d, %v", len(bars), err)
+	}
+	if !bars[1].Close.After(bars[0].Close) {
+		t.Error("bars are not oldest first")
+	}
+}
+
+func TestRequestShape(t *testing.T) {
+	var got *http.Request
+	r := serve(t, func(w http.ResponseWriter, req *http.Request) { got = req; _, _ = w.Write([]byte("[]")) })
+	if _, err := r.ClosedUntil(context.Background(), "ETHUSDT", "4h", time.UnixMilli(1765620000000), 10); err != nil {
+		t.Fatal(err)
+	}
+	if got.Method != http.MethodGet || got.URL.Path != "/api/v3/klines" {
+		t.Errorf("request = %s %s", got.Method, got.URL.Path)
+	}
+	want := url.Values{"symbol": {"ETHUSDT"}, "interval": {"4h"}, "endTime": {"1765620000000"}, "limit": {"11"}}
+	if got.URL.RawQuery != want.Encode() {
+		t.Errorf("query = %s, want %s", got.URL.RawQuery, want.Encode())
+	}
+	for _, h := range []string{"Authorization", "X-Mbx-Apikey", "Cookie"} {
+		if got.Header.Get(h) != "" {
+			t.Errorf("header %s was sent", h)
+		}
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	called := false
+	r := serve(t, func(http.ResponseWriter, *http.Request) { called = true })
+	now := time.Now()
+	for name, f := range map[string]func() error{
+		"symbol":    func() error { _, e := r.ClosedUntil(context.Background(), "btc/usdt", "1h", now, 5); return e },
+		"tf":        func() error { _, e := r.ClosedUntil(context.Background(), "BTCUSDT", "5m", now, 5); return e },
+		"count 0":   func() error { _, e := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", now, 0); return e },
+		"count big": func() error { _, e := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", now, MaxCount+1); return e },
+		"cutoff":    func() error { _, e := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", time.Time{}, 5); return e },
+	} {
+		if err := f(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+	if called {
+		t.Error("an invalid request reached the network")
+	}
+}
+
+func TestRedirectIsNotFollowed(t *testing.T) {
+	hit := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hit = true }))
+	defer other.Close()
+	r := serve(t, func(w http.ResponseWriter, req *http.Request) { http.Redirect(w, req, other.URL, http.StatusFound) })
+	if _, err := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", time.Now(), 5); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("err = %v, want ErrUnavailable", err)
+	}
+	if hit {
+		t.Error("the redirect target was contacted")
+	}
+}
+
+func TestBadAnswersAreUnavailable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{
+		"5xx":              {500, `[]`},
+		"429":              {429, `{"code":-1003,"msg":"too many"}`},
+		"not json":         {200, `<html>`},
+		"short row":        {200, `[[1,"1"]]`},
+		"wrong bar length": {200, `[[1765602000000,"1","1","1","1","1",1765605599998,"0",1,"0","0","0"]]`},
+		"empty price":      {200, `[[1765602000000,"","1","1","1","1",1765605599999,"0",1,"0","0","0"]]`},
+	} {
+		r := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		})
+		if _, err := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", time.UnixMilli(1765620000000), 5); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s: err = %v, want ErrUnavailable", name, err)
+		}
+	}
+}
+
+func TestNewTargetsOnlyTheFixedHost(t *testing.T) {
+	r := New()
+	if r.base != "https://api.binance.com" {
+		t.Errorf("base = %s", r.base)
+	}
+	if r.client.CheckRedirect == nil {
+		t.Error("redirects are not disabled")
+	}
+}

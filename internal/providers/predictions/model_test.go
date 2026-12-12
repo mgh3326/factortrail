@@ -1,0 +1,135 @@
+package predictions
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func validBlind() Prediction {
+	open := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	return Prediction{
+		Mode: ModeBlind, Author: "claude", Symbol: "UPBIT:BTCKRW", TF: "1h",
+		CutoffAt: open.Add(-time.Minute), TargetBarOpenAt: open, Kind: KindCloseAbove,
+		Level: "150000000.50", Probability: "0.62",
+	}
+}
+
+func TestValidateRefusesWhatTheSchemaWouldRefuse(t *testing.T) {
+	if err := validBlind().Validate(); err != nil {
+		t.Fatalf("valid blind prediction refused: %v", err)
+	}
+	live := validBlind()
+	live.Mode, live.CutoffAt = ModeLive, time.Time{}
+	if err := live.Validate(); err != nil {
+		t.Fatalf("valid live prediction refused: %v", err)
+	}
+	cases := map[string]func(*Prediction){
+		"mode":              func(p *Prediction) { p.Mode = "paper" },
+		"empty author":      func(p *Prediction) { p.Author = " " },
+		"symbol shape":      func(p *Prediction) { p.Symbol = "btckrw" },
+		"tf":                func(p *Prediction) { p.TF = "5m" },
+		"kind":              func(p *Prediction) { p.Kind = "close_near" },
+		"unaligned 1h":      func(p *Prediction) { p.TargetBarOpenAt = p.TargetBarOpenAt.Add(time.Minute) },
+		"unaligned 4h":      func(p *Prediction) { p.TF = "4h"; p.TargetBarOpenAt = p.TargetBarOpenAt.Add(-time.Hour) },
+		"fractional second": func(p *Prediction) { p.TargetBarOpenAt = p.TargetBarOpenAt.Add(time.Millisecond) },
+		"cutoff after open": func(p *Prediction) { p.CutoffAt = p.TargetBarOpenAt.Add(time.Second) },
+		"blind no cutoff":   func(p *Prediction) { p.CutoffAt = time.Time{} },
+		"live with cutoff":  func(p *Prediction) { p.Mode = ModeLive },
+		"level zero":        func(p *Prediction) { p.Level = "0" },
+		"level float form":  func(p *Prediction) { p.Level = "1e3" },
+		"level negative":    func(p *Prediction) { p.Level = "-5" },
+		"probability > 1":   func(p *Prediction) { p.Probability = "1.01" },
+		"probability sign":  func(p *Prediction) { p.Probability = "-0.1" },
+		"rationale size":    func(p *Prediction) { p.Rationale = strings.Repeat("x", MaxRationale+1) },
+		"context not obj":   func(p *Prediction) { p.Context = []byte(`[1]`) },
+		"context not json":  func(p *Prediction) { p.Context = []byte(`{`) },
+	}
+	for name, mutate := range cases {
+		p := validBlind()
+		mutate(&p)
+		if err := p.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+func TestValidateAcceptsEveryTimeframeOpen(t *testing.T) {
+	for tf, step := range Timeframes {
+		p := validBlind()
+		p.TF = tf
+		p.TargetBarOpenAt = time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+		p.CutoffAt = p.TargetBarOpenAt.Add(-step)
+		if err := p.Validate(); err != nil {
+			t.Errorf("%s: %v", tf, err)
+		}
+	}
+}
+
+func TestFilterValidate(t *testing.T) {
+	now := time.Now()
+	later := now.Add(time.Hour)
+	for name, f := range map[string]Filter{
+		"mode": {Mode: "x"}, "symbol": {Symbol: "x"}, "limit": {Limit: MaxListLimit + 1}, "range": {From: &later, To: &now},
+	} {
+		if err := f.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+	if err := (Filter{Mode: ModeLive, Symbol: "UPBIT:BTCKRW", Limit: MaxListLimit, From: &now, To: &later}).Validate(); err != nil {
+		t.Errorf("valid filter refused: %v", err)
+	}
+}
+
+func TestDSNUsesTheBoardRules(t *testing.T) {
+	for _, bad := range []string{"", "mysql://u@h/d", "postgres://h/d", "postgres://u@/d", "postgres://u@h", "postgres://u@h/d?host=other", "postgres://u@h/d?options=-c%20x", "postgres://u@h/d#f"} {
+		if err := ValidateDSN(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		} else if strings.Contains(err.Error(), bad) && bad != "" {
+			t.Errorf("error repeats the DSN: %v", err)
+		}
+	}
+	for _, good := range []string{"postgres://u:p@h:5432/d", "postgresql://u@h/d?sslmode=verify-full"} {
+		if err := ValidateDSN(good); err != nil {
+			t.Errorf("%q refused: %v", good, err)
+		}
+	}
+}
+
+func TestMigrationsAreOrderedAndStayInTheirSchema(t *testing.T) {
+	all, err := Migrations()
+	if err != nil || len(all) == 0 {
+		t.Fatalf("Migrations() = %d, %v", len(all), err)
+	}
+	for i := 1; i < len(all); i++ {
+		if all[i-1].Version >= all[i].Version {
+			t.Errorf("not ordered: %s before %s", all[i-1].Version, all[i].Version)
+		}
+	}
+	forbidden := regexp.MustCompile(`(?i)\b(CREATE\s+(ROLE|USER|SCHEMA|EXTENSION)|ALTER\s+(ROLE|USER)|DROP\s+(ROLE|SCHEMA)|GRANT|REVOKE|SET\s+search_path)\b`)
+	// Every relation or function created is in the factortrail schema.
+	created := regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|FUNCTION|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?(\S+)`)
+	comments := regexp.MustCompile(`--[^\n]*`)
+	bodies := regexp.MustCompile(`(?s)\$\$.*?\$\$`)
+	for _, m := range all {
+		code := bodies.ReplaceAllString(comments.ReplaceAllString(m.SQL, ""), "$$$$")
+		if loc := forbidden.FindString(code); loc != "" {
+			t.Errorf("%s contains %q", m.Version, loc)
+		}
+		for _, c := range created.FindAllStringSubmatch(code, -1) {
+			if strings.Contains(c[0], "INDEX") || strings.Contains(c[0], "TRIGGER") {
+				continue // named after the table; the ON clause is checked below
+			}
+			if !strings.HasPrefix(c[1], "factortrail.") {
+				t.Errorf("%s creates %q outside the factortrail schema", m.Version, c[1])
+			}
+		}
+		for _, on := range regexp.MustCompile(`(?i)\bON\s+(\S+)`).FindAllStringSubmatch(code, -1) {
+			if !strings.HasPrefix(on[1], "factortrail.") {
+				t.Errorf("%s refers to %q outside the factortrail schema", m.Version, on[1])
+			}
+		}
+	}
+}

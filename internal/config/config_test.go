@@ -436,3 +436,23 @@ func TestBoardReaderClientIDsAreOptionalAndSplit(t *testing.T) {
 		t.Fatalf("ids = %q", got)
 	}
 }
+
+func TestPredictionsDSNIsReadForBothProfilesAndTrimmed(t *testing.T) {
+	boardEnv := with(fullAccess, EnvPredictionsPostgresDSN, "  postgres://owner@h/d  ", EnvScoringBaseURL, "https://at.example")
+	for _, profile := range []string{"retro", "board"} {
+		cfg, err := Load([]string{"--profile", profile}, env(boardEnv))
+		if err != nil {
+			t.Fatalf("%s: %v", profile, err)
+		}
+		if cfg.PredictionsDSN != "postgres://owner@h/d" {
+			t.Errorf("%s: PredictionsDSN = %q", profile, cfg.PredictionsDSN)
+		}
+	}
+	cfg, err := Load([]string{"--profile", "retro"}, env(fullAccess))
+	if err != nil || cfg.PredictionsDSN != "" {
+		t.Errorf("unset: %q, %v", cfg.PredictionsDSN, err)
+	}
+	if !strings.Contains(Usage, EnvPredictionsPostgresDSN) {
+		t.Error("Usage does not list the setting")
+	}
+}

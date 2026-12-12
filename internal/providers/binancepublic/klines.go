@@ -1,0 +1,165 @@
+// Package binancepublic reads closed spot klines from Binance's public market
+// data API. It sends GET requests to one fixed host, follows no redirect,
+// sends no key and no account identifier, and returns prices as the exact
+// decimal strings the API gives.
+package binancepublic
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"time"
+)
+
+// Host is the only host the reader contacts.
+const Host = "api.binance.com"
+
+const (
+	klinesPath    = "/api/v3/klines"
+	maxBodyBytes  = 4 << 20
+	requestBudget = 10 * time.Second
+	// MaxCount is the most closed bars one call returns.
+	MaxCount = 500
+)
+
+// Intervals maps a timeframe to the API interval and its length. The API
+// names are the same as ours.
+var Intervals = map[string]time.Duration{
+	"15m": 15 * time.Minute,
+	"1h":  time.Hour,
+	"4h":  4 * time.Hour,
+	"1d":  24 * time.Hour,
+}
+
+var symbolRE = regexp.MustCompile(`^[A-Z0-9]{5,20}$`)
+
+// ErrUnavailable is returned for every failed read: a transport error, a
+// non-200 status, a redirect or a body that is not klines. The reason is not
+// carried, so nothing from the response can leak.
+var ErrUnavailable = errors.New("binance klines unavailable")
+
+// ErrInvalid marks a request the reader refuses before sending it.
+var ErrInvalid = errors.New("invalid klines request")
+
+// Kline is one closed bar. Prices and volume are decimal strings as sent.
+// Close is the end of the bar: the API's closeTime plus one millisecond,
+// because the API reports the last millisecond the bar covers.
+type Kline struct {
+	Open                   time.Time
+	Close                  time.Time
+	O, H, L, C, BaseVolume string
+}
+
+// Reader fetches klines.
+type Reader struct {
+	client *http.Client
+	base   string // scheme://host, overridable in tests only
+}
+
+// New returns a Reader for the public API.
+func New() *Reader { return newReader("https://"+Host, nil) }
+
+// NewWithTransport is New with the HTTP transport replaced, so a test can
+// answer the request without a network. The host stays api.binance.com.
+func NewWithTransport(rt http.RoundTripper) *Reader { return newReader("https://"+Host, rt) }
+
+// newReader builds a Reader for base. A nil transport uses the default one.
+func newReader(base string, rt http.RoundTripper) *Reader {
+	return &Reader{
+		base: base,
+		client: &http.Client{
+			Timeout:       requestBudget,
+			Transport:     rt,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+}
+
+// ClosedUntil returns up to count bars of symbol (for example BTCUSDT) and
+// timeframe tf whose Close is at or before cutoff, oldest first. A bar that is
+// still open at cutoff is never returned, even when the API sends it.
+func (r *Reader) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]Kline, error) {
+	step, ok := Intervals[tf]
+	if !ok || !symbolRE.MatchString(symbol) || count < 1 || count > MaxCount || cutoff.IsZero() {
+		return nil, ErrInvalid
+	}
+	q := url.Values{}
+	q.Set("symbol", symbol)
+	q.Set("interval", tf)
+	// endTime selects bars by open time, so the newest candidate is the bar
+	// that opens at cutoff; it is dropped below. Ask for one more than count so
+	// that dropping it still leaves count bars.
+	q.Set("endTime", strconv.FormatInt(cutoff.UnixMilli(), 10))
+	q.Set("limit", strconv.Itoa(count+1))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+klinesPath+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, ErrUnavailable
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	if err != nil || len(body) > maxBodyBytes {
+		return nil, ErrUnavailable
+	}
+	all, err := parseKlines(body, step)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	closed := all[:0:0]
+	for _, k := range all {
+		if !k.Close.After(cutoff) {
+			closed = append(closed, k)
+		}
+	}
+	if len(closed) > count {
+		closed = closed[len(closed)-count:]
+	}
+	return closed, nil
+}
+
+// parseKlines decodes the API's array-of-arrays. Each row is
+// [openTime, open, high, low, close, volume, closeTime, ...]. A row whose
+// times do not span exactly one step is refused: the cutoff rule depends on it.
+func parseKlines(body []byte, step time.Duration) ([]Kline, error) {
+	var rows [][]json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return nil, err
+	}
+	out := make([]Kline, 0, len(rows))
+	for _, row := range rows {
+		if len(row) < 7 {
+			return nil, errors.New("short row")
+		}
+		var openMs, closeMs int64
+		if err := json.Unmarshal(row[0], &openMs); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(row[6], &closeMs); err != nil {
+			return nil, err
+		}
+		k := Kline{Open: time.UnixMilli(openMs).UTC(), Close: time.UnixMilli(closeMs + 1).UTC()}
+		for i, dst := range []*string{&k.O, &k.H, &k.L, &k.C, &k.BaseVolume} {
+			if err := json.Unmarshal(row[i+1], dst); err != nil || *dst == "" {
+				return nil, fmt.Errorf("column %d", i+1)
+			}
+		}
+		if k.Close.Sub(k.Open) != step {
+			return nil, errors.New("bar length differs from its interval")
+		}
+		out = append(out, k)
+	}
+	return out, nil
+}
