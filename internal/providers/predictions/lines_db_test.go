@@ -115,15 +115,25 @@ func TestLineTableAllowsNoOtherMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each column change is paired with a retire, so the refusal can only come
+	// from the trigger's comparison of the other columns, not from its first
+	// check that retired_at is being set.
+	const retire = ", retired_at = clock_timestamp()"
 	updates := map[string]string{
-		"label":            "UPDATE factortrail.chart_lines SET label = 'x'",
-		"price":            "UPDATE factortrail.chart_lines SET p1 = 1",
-		"price scale only": "UPDATE factortrail.chart_lines SET p1 = 100.500",
-		"anchor time":      "UPDATE factortrail.chart_lines SET t1 = t1 + interval '1 hour'",
-		"symbol":           "UPDATE factortrail.chart_lines SET symbol = 'UPBIT:ETHKRW'",
-		"kind":             "UPDATE factortrail.chart_lines SET kind = 'trend', t3 = NULL, p3 = NULL",
-		"created_at":       "UPDATE factortrail.chart_lines SET created_at = created_at - interval '1 day'",
+		"label":            "UPDATE factortrail.chart_lines SET label = 'x'" + retire,
+		"price":            "UPDATE factortrail.chart_lines SET p1 = 1" + retire,
+		"price scale only": "UPDATE factortrail.chart_lines SET p1 = 100.500" + retire,
+		"second price":     "UPDATE factortrail.chart_lines SET p2 = 109" + retire,
+		"third price":      "UPDATE factortrail.chart_lines SET p3 = 111" + retire,
+		"anchor time":      "UPDATE factortrail.chart_lines SET t1 = t1 - interval '1 hour'" + retire,
+		"second time":      "UPDATE factortrail.chart_lines SET t2 = t2 + interval '1 hour'" + retire,
+		"third time":       "UPDATE factortrail.chart_lines SET t3 = t3 + interval '1 hour'" + retire,
+		"symbol":           "UPDATE factortrail.chart_lines SET symbol = 'UPBIT:ETHKRW'" + retire,
+		"tf":               "UPDATE factortrail.chart_lines SET tf = '4h'" + retire,
+		"kind":             "UPDATE factortrail.chart_lines SET kind = 'trend', t3 = NULL, p3 = NULL" + retire,
+		"created_at":       "UPDATE factortrail.chart_lines SET created_at = created_at - interval '1 day'" + retire,
 		"retire and label": "UPDATE factortrail.chart_lines SET retired_at = now(), label = 'x'",
+		"label only":       "UPDATE factortrail.chart_lines SET label = 'x'",
 		"no-op":            "UPDATE factortrail.chart_lines SET label = label",
 		"delete":           "DELETE FROM factortrail.chart_lines",
 		"truncate":         "TRUNCATE factortrail.chart_lines",
