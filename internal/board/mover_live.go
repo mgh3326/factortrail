@@ -215,6 +215,15 @@ func (s server) moversPage(w http.ResponseWriter, r *http.Request) {
 			Current: m == market,
 		})
 	}
+	if market == "upbit" && s.upbitResearch != nil {
+		if fragment {
+			http.NotFound(w, r)
+			return
+		}
+		page.Coin = s.loadCoinPanel(r.Context(), query.Get("coin_preset"))
+		s.render(w, r, "movers-page", page, http.StatusOK)
+		return
+	}
 	if missing := moversMissingSource(market); missing != "" {
 		if fragment {
 			http.NotFound(w, r)

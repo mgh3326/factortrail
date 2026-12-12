@@ -77,6 +77,7 @@ type server struct {
 	collectionUsage   *collectionusage.Usage
 	krResearch        KRResearchClient
 	krSessionCalendar KRSessionCalendar
+	upbitResearch     UpbitResearchClient
 	latest            *latestRunCache
 }
 
@@ -213,6 +214,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("POST /live-rsi/request", s.trackRoute("live-rsi.request", s.requestLiveRSI))
 	mux.HandleFunc("GET /movers", s.trackRoute("movers", s.moversPage))
 	mux.HandleFunc("POST /movers/market-snapshot", s.trackRoute("movers.market-snapshot", s.marketSnapshot))
+	mux.HandleFunc("POST /movers/upbit-snapshot", s.trackRoute("movers.upbit-snapshot", s.upbitSnapshot))
 	mux.HandleFunc("GET /kr-analysis", s.trackRoute("kr-analysis", s.krAnalysisPage))
 	mux.HandleFunc("POST /kr-analysis/run", s.trackRoute("kr-analysis.run", s.krAnalysisRun))
 	mux.HandleFunc("POST /kr-analysis/benchmark", s.trackRoute("kr-analysis.benchmark", s.krAnalysisBenchmark))
@@ -409,6 +411,8 @@ type moversPage struct {
 	// MissingSource names the source a market's movers lack (upbit).
 	MissingSource string
 	HasKRResearch bool
+	// Coin is the Upbit tab's analysis block, set only when the coin reads are wired.
+	Coin *coinPanel
 }
 
 func screenLinks(market, runID, current string, query url.Values) []link {
