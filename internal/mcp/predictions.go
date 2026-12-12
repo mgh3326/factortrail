@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
+	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -46,31 +46,15 @@ const (
 func toolErr(code, reason string) error { return errors.New(code + " · " + reason) }
 
 // chartSymbol is a symbol of a supported exchange, split for the reader that
-// serves it. ATSymbol is the symbol AT's get_bars knows (UPBIT only).
-type chartSymbol struct {
-	Exchange string // UPBIT or BINANCE
-	Ticker   string // as written after the colon
-	ATSymbol string // UPBIT: QUOTE-BASE, e.g. KRW-BTC
-}
-
-var upbitTickerRE = regexp.MustCompile(`^([A-Z0-9]{1,15})(KRW|BTC|USDT)$`)
-var binanceTickerRE = regexp.MustCompile(`^[A-Z0-9]{5,20}$`)
+// serves it.
+type chartSymbol = predictionscore.Symbol
 
 func parseChartSymbol(s string) (chartSymbol, error) {
-	exchange, ticker, ok := strings.Cut(s, ":")
-	if ok {
-		switch exchange {
-		case "UPBIT":
-			if m := upbitTickerRE.FindStringSubmatch(ticker); m != nil {
-				return chartSymbol{Exchange: exchange, Ticker: ticker, ATSymbol: m[2] + "-" + m[1]}, nil
-			}
-		case "BINANCE":
-			if binanceTickerRE.MatchString(ticker) {
-				return chartSymbol{Exchange: exchange, Ticker: ticker}, nil
-			}
-		}
+	sym, err := predictionscore.ParseSymbol(s)
+	if err != nil {
+		return chartSymbol{}, toolErr(codeUnsupportedSymbol, "symbols are UPBIT:<BASE><KRW|BTC|USDT> or BINANCE:<spot symbol>")
 	}
-	return chartSymbol{}, toolErr(codeUnsupportedSymbol, "symbols are UPBIT:<BASE><KRW|BTC|USDT> or BINANCE:<spot symbol>")
+	return sym, nil
 }
 
 const decimalPattern = `^[0-9]+(\.[0-9]+)?$`
@@ -191,6 +175,44 @@ type predictionListIn struct {
 	Limit  *int    `json:"limit,omitempty"`
 }
 
+func predictionListSchema() *jsonschema.Schema {
+	return closedObject(nil, map[string]*jsonschema.Schema{
+		"symbol": strProp("EXCHANGE:TICKER filter."),
+		"mode":   enumProp("Mode filter.", "live", "blind"),
+		"author": {Type: "string", MaxLength: intPtr(predictions.MaxAuthor), Description: "Author filter."},
+		"from":   rfc3339Prop("Earliest created_at, inclusive."),
+		"to":     rfc3339Prop("Latest created_at, exclusive."),
+		"limit":  intProp("Rows to return, 1 to 200. Default 50.", 1, predictions.MaxListLimit),
+	})
+}
+
+// filter is the store filter of a list or scores call.
+func (in predictionListIn) filter() (predictions.Filter, error) {
+	f := predictions.Filter{Symbol: in.Symbol, Mode: in.Mode, Author: in.Author}
+	if in.Limit != nil {
+		if *in.Limit < 1 {
+			return predictions.Filter{}, toolErr(codeInvalidArgument, "limit is 1 to 200")
+		}
+		f.Limit = *in.Limit
+	}
+	for _, p := range []struct {
+		name string
+		in   *string
+		out  **time.Time
+	}{{"from", in.From, &f.From}, {"to", in.To, &f.To}} {
+		if p.in == nil {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, *p.in)
+		if err != nil {
+			return predictions.Filter{}, toolErr(codeInvalidArgument, p.name+" must be RFC3339")
+		}
+		t = t.UTC()
+		*p.out = &t
+	}
+	return f, nil
+}
+
 type predictionListOut struct {
 	Count       int               `json:"count"`
 	Predictions []predictions.Row `json:"predictions"`
@@ -201,37 +223,12 @@ func registerChartPredictionList(s *gmcp.Server, store PredictionStore) {
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "chart_prediction_list",
 		Description: "List stored chart predictions, newest first by created_at. from is inclusive and to exclusive, both on created_at. Decimals are strings.",
-		InputSchema: closedObject(nil, map[string]*jsonschema.Schema{
-			"symbol": strProp("EXCHANGE:TICKER filter."),
-			"mode":   enumProp("Mode filter.", "live", "blind"),
-			"author": {Type: "string", MaxLength: intPtr(predictions.MaxAuthor), Description: "Author filter."},
-			"from":   rfc3339Prop("Earliest created_at, inclusive."),
-			"to":     rfc3339Prop("Latest created_at, exclusive."),
-			"limit":  intProp("Rows to return, 1 to 200. Default 50.", 1, predictions.MaxListLimit),
-		}),
+		InputSchema: predictionListSchema(),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictionListIn) (*gmcp.CallToolResult, any, error) {
-		f := predictions.Filter{Symbol: in.Symbol, Mode: in.Mode, Author: in.Author}
-		if in.Limit != nil {
-			if *in.Limit < 1 {
-				return nil, nil, toolErr(codeInvalidArgument, "limit is 1 to 200")
-			}
-			f.Limit = *in.Limit
-		}
-		for _, p := range []struct {
-			name string
-			in   *string
-			out  **time.Time
-		}{{"from", in.From, &f.From}, {"to", in.To, &f.To}} {
-			if p.in == nil {
-				continue
-			}
-			t, err := time.Parse(time.RFC3339, *p.in)
-			if err != nil {
-				return nil, nil, toolErr(codeInvalidArgument, p.name+" must be RFC3339")
-			}
-			t = t.UTC()
-			*p.out = &t
+		f, err := in.filter()
+		if err != nil {
+			return nil, nil, err
 		}
 		rows, err := store.List(ctx, f)
 		if err != nil {
@@ -449,4 +446,46 @@ func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step 
 func kstDate(t time.Time) time.Time {
 	y, m, d := t.In(kst).Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+// nowFunc is the clock of the scores tool; tests replace it.
+var nowFunc = time.Now
+
+type predictionScoresOut struct {
+	Count       int                         `json:"count"`
+	ScoredAt    time.Time                   `json:"scored_at"`
+	Predictions []predictionscore.Scored    `json:"predictions"`
+	Aggregates  []predictionscore.Aggregate `json:"aggregates"`
+}
+
+func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro Retro, klines KlineReader) {
+	yes := true
+	var reader predictionscore.Reader
+	if retro != nil {
+		reader.AT = retro
+	}
+	if klines != nil {
+		reader.Klines = klines
+	}
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "chart_prediction_scores",
+		Description: "Score stored chart predictions against their target bar, computed now from bars; nothing is stored. " +
+			"Filters and ordering are those of chart_prediction_list. result is hit, miss, pending (the target bar has not closed) or unknown (the bar is missing, stored without prices or only partly covered; never counted as a miss), each with a reason. " +
+			"close_above hits when the target close is above level, close_below when it is below (equal is a miss); touch_above hits when the target high is at or above level, touch_below when the target low is at or below it. " +
+			"aggregates are per (mode, symbol, tf, author) over the returned rows; live and blind are never summed. hit_rate is hits over hits plus misses; avg_probability is the mean over all rows of the group; brier is the mean of (probability - outcome)^2 over hit and miss rows. Both are null while nothing is scored. UPBIT bars come from AT, BINANCE bars from Binance's public klines.",
+		InputSchema: predictionListSchema(),
+		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &yes},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictionListIn) (*gmcp.CallToolResult, any, error) {
+		f, err := in.filter()
+		if err != nil {
+			return nil, nil, err
+		}
+		rows, err := store.List(ctx, f)
+		if err != nil {
+			return nil, nil, predictionStoreError(err)
+		}
+		now := nowFunc().UTC()
+		report := predictionscore.Score(ctx, reader, rows, now)
+		return nil, predictionScoresOut{Count: len(rows), ScoredAt: now, Predictions: report.Rows, Aggregates: report.Aggregates}, nil
+	})
 }
