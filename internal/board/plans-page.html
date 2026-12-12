@@ -2,8 +2,8 @@
 {{template "start" "매매 계획"}}
 <h1>매매 계획</h1>
 <p class="muted">작성자(운영자·Claude·분석가·규칙)의 가상 매매 계획을 같은 규칙으로 채점합니다. 채점은 읽을 때마다 봉에서 계산하며 저장하지 않습니다 · 계획 공개 시각 이후에 열린 봉만 쓰고 · 라이브와 사후 기록은 합산하지 않습니다 · 봉이 없으면 불명이며 손실로 세지 않습니다 · {{.ReadAt}} 기준</p>
-<nav class="switch" aria-label="기록 구분">{{range .Filters}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
-<nav class="switch" aria-label="작성자 종류">{{range .Kinds}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
+<nav class="switch plan-filter" aria-label="기록 구분">{{range .Filters}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
+<nav class="switch plan-filter" aria-label="작성자 종류">{{range .Kinds}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
 {{if .Problem}}<div class="empty" role="alert">{{.Problem}}</div>{{end}}
 {{if .Empty}}<div class="empty" role="status">기록된 매매 계획이 없습니다.</div>{{end}}
 {{range .Notes}}<p class="muted" role="status">{{.}}</p>{{end}}

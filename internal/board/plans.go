@@ -189,7 +189,7 @@ func planBucketLabel(dim, bucket string) string {
 	case "volume/above_avg":
 		label = "확인 봉 거래량 평균 이상"
 	default:
-		label = "자료 없음"
+		label = planDimensionLabel(dim) + " 자료 없음"
 	}
 	return label + suffix
 }

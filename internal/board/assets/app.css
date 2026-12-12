@@ -362,3 +362,6 @@ header nav { display: flex; gap: 1rem; }
 .plan-authors th, .plan-authors td, .plan-context th, .plan-context td { padding: .25rem .4rem; text-align: right; border-bottom: 1px solid var(--border); }
 .plan-authors th[scope=row], .plan-authors td:nth-child(2), .plan-authors td:nth-child(3), .plan-authors td:nth-child(4), .plan-context th[scope=row], .plan-context td:nth-child(2), .plan-context td:nth-child(3), .plan-context td:nth-child(4), .plan-context td:nth-child(5) { text-align: left; }
 .plan-authors tr[data-mode=retro], .plan-context tr[data-mode=retro] { font-style: italic; }
+.switch.plan-filter { display: flex; flex-wrap: wrap; }
+.plan-authors thead th:nth-child(-n+4), .plan-context thead th:nth-child(-n+5) { text-align: left; }
+.plan-filter a { min-width: 6rem; justify-content: center; }
