@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -139,6 +140,46 @@ func TestPlanRecordStoresTheServerContextSnapshotAndTheDatabaseModeComesBack(t *
 	_ = json.Unmarshal(tr.StructuredContent, &late)
 	if late["record_mode"] != "retro" {
 		t.Errorf("late record_mode = %v, want retro", late["record_mode"])
+	}
+}
+
+// stuckKlines answers only when its context ends, or after a long wait.
+type stuckKlines struct{}
+
+func (stuckKlines) ClosedUntil(ctx context.Context, _, _ string, _ time.Time, _ int) ([]binancepublic.Kline, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(4 * time.Second):
+		return nil, errors.New("slow source")
+	}
+}
+
+func TestPlanRecordedInsideTheLiveWindowStopsTheSnapshotBuildBeforeTheWindowCloses(t *testing.T) {
+	old := liveReserve
+	liveReserve = predictions.LiveWindow - time.Second // the build may run one second past published_at
+	defer func() { liveReserve = old }()
+	published := time.Now().UTC().Truncate(time.Second)
+	args := planArgs()
+	args["published_at"] = published.Format(time.RFC3339)
+	args["expires_at"] = published.Add(24 * time.Hour).Format(time.RFC3339)
+	store := &memPlans{now: published}
+	s := predServer(t, Options{TradePlans: store, Klines: stuckKlines{}})
+	start := time.Now()
+	tr := s.call(t, "trade_plan_record", args)
+	if tr.IsError {
+		t.Fatalf("error: %s", tr.text())
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("record took %s, want the build cut at its live-window deadline", took)
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
+	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("volume part = %s (%v), want an unavailable reason for the part the deadline cut", store.inserts[0].Context, err)
 	}
 }
 

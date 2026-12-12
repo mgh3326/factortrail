@@ -77,6 +77,9 @@ func decimalProp(desc string) *jsonschema.Schema {
 	return &jsonschema.Schema{Type: "string", Pattern: decimalPattern, MaxLength: intPtr(40), Description: desc}
 }
 
+// liveReserve is the part of the live window kept for the insert itself.
+var liveReserve = 10 * time.Second
+
 func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder plancontext.Builder) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
@@ -131,7 +134,17 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 		if err := p.Validate(); err != nil {
 			return nil, nil, predictionStoreError(err)
 		}
-		snapshot, err := builder.Build(ctx, p)
+		// record_mode is judged at the insert against published_at + LiveWindow, and the
+		// row cannot be corrected afterwards: a slow context fetch must not turn a plan
+		// recorded in the window into retro. The build stops liveReserve before the
+		// window closes; parts it did not finish are stored as unavailable.
+		buildCtx := ctx
+		if until := p.PublishedAt.Add(predictions.LiveWindow - liveReserve); time.Now().Before(until) {
+			var cancel context.CancelFunc
+			buildCtx, cancel = context.WithDeadline(ctx, until)
+			defer cancel()
+		}
+		snapshot, err := builder.Build(buildCtx, p)
 		if err != nil {
 			return nil, nil, toolErr(codeInvalidArgument, "the context snapshot could not be built")
 		}
@@ -223,7 +236,7 @@ func registerTradePlanScores(s *gmcp.Server, store TradePlanStore, retro Retro, 
 		Name: "trade_plan_scores",
 		Description: "Score stored trade plans against bars, computed now; nothing is stored. Filters and ordering are those of trade_plan_list. " +
 			"Only bars that open at or after published_at are used, up to expires_at or now. state is pending (not filled, not expired), not_triggered (expired without a fill, or voided), open, stopped, target_hit (targets_hit says how many), expired_open (marked to the last close), ambiguous (one bar reached the stop and a target; no R) or unknown (a bar needed before the outcome was decided is missing or only partly covered; never a loss). " +
-			"Entry price is the zone edge (a long's entry_high, a short's entry_low). With touch the first bar overlapping the zone fills; that bar decides only a stop (alone) or an ambiguity, a target in it is not credited. With close_back the fill is the close of the first bar, at or after a touch, that closes beyond the zone edge, and judging starts with the next bar; reaching the stop after the touch and before that close voids the plan. " +
+			"With touch the entry price is the zone edge (a long's entry_high, a short's entry_low) and the first bar overlapping the zone fills; that bar decides only a stop (alone) or an ambiguity, a target in it is not credited. With close_back the entry price is the close of the first bar, at or after a touch, that closes beyond the zone edge (risk and R are measured from it; a close already at or beyond the first target is no trade), and judging starts with the next bar; reaching the stop after the touch and before that close voids the plan. " +
 			"After the fill a bar that reaches the stop and the next target is ambiguous. R = (exit - entry) / (entry - stop), mirrored for a short; without a partial rule the whole position leaves at the last target, with half_at_t1_then_stop_to_entry half leaves at the first and the rest's stop is the entry price from the next bar on (R is the half-weighted sum). " +
 			"aggregates are per (record_mode, author_kind, author, symbol): plans, entered, triggered_rate = entered / (entered + not_triggered), win_rate = wins (R above zero) / decided (stopped, target_hit, expired_open), avg_r, and the ambiguous, unknown, open and pending counts. " +
 			"context_aggregates split the same counts by context bucket (funding lt0/ge0/na and volume below_avg/above_avg/na, from the snapshot stored with each plan) per (record_mode, author_kind, author); a backfilled value is na for a live plan and suffixed _backfilled for a retro one. Live and retro are never summed.",
