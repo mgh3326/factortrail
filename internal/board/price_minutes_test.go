@@ -40,7 +40,7 @@ func TestStoredMinuteBoardReadRecordsCollectionHit(t *testing.T) {
 	if view.Stored == nil {
 		t.Fatalf("stored minutes were not returned: %+v", view)
 	}
-	if _, ok := usage.LastUsed("board", "research.kr_candles_1m"); !ok {
+	if _, ok := usage.LastUsed("board", "public.kr_candles_1m"); !ok {
 		t.Fatal("successful stored-minute board read did not record the table hit")
 	}
 }

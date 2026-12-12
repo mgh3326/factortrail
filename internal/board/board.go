@@ -945,7 +945,7 @@ func (s server) liveRSIData(ctx context.Context, market, symbol string, now time
 	if err != nil {
 		return nil, nil, "실시간 RSI 자료를 불러올 수 없습니다"
 	}
-	s.markCollectionRead("board", "research."+market+"_candles_1m")
+	s.markCollectionRead("board", "public."+market+"_candles_1m")
 	values := calculateLiveRSI(market, bars, now)
 	return values, bars, ""
 }

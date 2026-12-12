@@ -61,12 +61,14 @@ const (
 		WHERE s.market = 'KR' AND s.ranking_type = 'TOP_GAINERS' AND s.duration = '1d' AND r.rank <= 3
 		  AND (s.first_received_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
 		LIMIT 400`
-	moverBarsQuery = `SELECT symbol, time_utc, venue, session_segment, open::double precision, close::double precision,
+	// Movers display prices and receipt times as the board first knew them.
+	moverBarsQuery = `SELECT symbol, time AS time_utc, venue, session_segment, open::double precision, close::double precision,
 			value::double precision, retrieved_at
-		FROM research.kr_candles_1m
+		FROM public.kr_candles_1m_evidence
 		WHERE session_date_kst = $1::date AND symbol = ANY($2::text[])
-		ORDER BY symbol, time_utc`
-	barExistsQuery = `SELECT DISTINCT symbol FROM research.kr_candles_1m
+		ORDER BY symbol, time`
+	// This probe needs row existence only, so base-table OHLCV values are unused.
+	barExistsQuery = `SELECT DISTINCT symbol FROM public.kr_candles_1m
 		WHERE session_date_kst = $1::date AND symbol = ANY($2::text[])`
 	prevCloseOfficialQuery = `SELECT DISTINCT ON (symbol) symbol, close_price::double precision, session_date::text
 		FROM public.krx_official_daily
@@ -78,7 +80,8 @@ const (
 		WHERE venue = 'KRX' AND symbol = ANY($1::text[]) AND (time AT TIME ZONE 'Asia/Seoul')::date = $2::date AND close IS NOT NULL
 		ORDER BY symbol, time DESC`
 	// prevSessionDatesQuery lists official session dates and dates with stored
-	// daily/minute evidence. The reference-symbol daily lookup uses Go-computed
+	// daily/minute presence; its minute check reads the base table because it
+	// only needs the timestamp and session key, not first-receipt OHLCV. The reference-symbol daily lookup uses Go-computed
 	// KST bounds; fallback existence probes check one weekday at a time with
 	// time ranges and stop at the first row, so a holiday or missing session
 	// never causes an older session to be selected.
@@ -101,23 +104,24 @@ const (
 			LIMIT 1
 		)
 		OR EXISTS (
-			SELECT 1 FROM research.kr_candles_1m AS m
+			SELECT 1 FROM public.kr_candles_1m AS m
 			WHERE m.venue = 'KRX' AND m.session_date_kst = d.session_date
-			  AND m.time_utc >= d.session_date::timestamp AT TIME ZONE 'Asia/Seoul'
-			  AND m.time_utc < (d.session_date + 1)::timestamp AT TIME ZONE 'Asia/Seoul'
+			  AND m.time >= d.session_date::timestamp AT TIME ZONE 'Asia/Seoul'
+			  AND m.time < (d.session_date + 1)::timestamp AT TIME ZONE 'Asia/Seoul'
 			LIMIT 1
 		)`
+	// Historical traded-value comparisons use first-receipt values, not later corrections.
 	usualQuery = `SELECT symbol, session_date_kst::text, SUM(value)::double precision
-		FROM research.kr_candles_1m
+		FROM public.kr_candles_1m_evidence
 		WHERE symbol = ANY($1::text[]) AND venue = 'KRX'
 		  AND session_date_kst < $2::date AND session_date_kst >= $2::date - $4::int
-		  AND time_utc >= (($2::date - $4::int)::timestamp AT TIME ZONE 'Asia/Seoul')
-		  AND time_utc < ($2::date::timestamp AT TIME ZONE 'Asia/Seoul')
-		  AND (time_utc AT TIME ZONE 'Asia/Seoul')::time >= TIME '09:00'
-		  AND (time_utc AT TIME ZONE 'Asia/Seoul')::time < $3::time
+		  AND time >= (($2::date - $4::int)::timestamp AT TIME ZONE 'Asia/Seoul')
+		  AND time < ($2::date::timestamp AT TIME ZONE 'Asia/Seoul')
+		  AND (time AT TIME ZONE 'Asia/Seoul')::time >= TIME '09:00'
+		  AND (time AT TIME ZONE 'Asia/Seoul')::time < $3::time
 		GROUP BY symbol, session_date_kst
 		HAVING COUNT(value) = COUNT(*)
-		  AND MIN((time_utc AT TIME ZONE 'Asia/Seoul')::time) = TIME '09:00'`
+		  AND MIN((time AT TIME ZONE 'Asia/Seoul')::time) = TIME '09:00'`
 	sectorQuery = `SELECT u.symbol, u.name, COALESCE(s.id::text, ''), COALESCE(s.name_kr, s.name_en, '')
 		FROM public.kr_symbol_universe AS u
 		LEFT JOIN public.symbol_sectors AS s ON s.id = u.sector_id

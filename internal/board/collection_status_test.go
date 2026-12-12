@@ -14,8 +14,8 @@ import (
 
 func TestCollectionStatusTabRendersDecodedHTTPFixtureStatesAndLocalHits(t *testing.T) {
 	fixtureJSON := `{"as_of":"2026-12-04T01:00:00Z","collectors":[
-	{"job":"fresh.yaml","verdict":"KEEP","consumers":[{"kind":"board"},{"kind":"mcp"}],"tables":[{"name":"research.kr_candles_1m","freshness":"fresh","latest_at":"2026-12-04T01:00:00Z","rows_1d":4,"rows_7d":9}],"last_use":{"board":{"state":"unverified"},"mcp":{"state":"unverified"}},"on_demand":{"count":10,"filled":8,"failed":0,"p50_latency_ms":5000,"p95_latency_ms":10000},"run_count":null},
-	{"job":"late.yaml","verdict":"ON-DEMAND","consumers":[{"kind":"mcp"}],"tables":[{"name":"research.us_candles_1m","freshness":"late"}]},
+	{"job":"fresh.yaml","verdict":"KEEP","consumers":[{"kind":"board"},{"kind":"mcp"}],"tables":[{"name":"public.kr_candles_1m","freshness":"fresh","latest_at":"2026-12-04T01:00:00Z","rows_1d":4,"rows_7d":9}],"last_use":{"board":{"state":"unverified"},"mcp":{"state":"unverified"}},"on_demand":{"count":10,"filled":8,"failed":0,"p50_latency_ms":5000,"p95_latency_ms":10000},"run_count":null},
+	{"job":"late.yaml","verdict":"ON-DEMAND","consumers":[{"kind":"mcp"}],"tables":[{"name":"public.us_candles_1m","freshness":"late"}]},
 	{"job":"missing.yaml","verdict":"RETIRE-candidate","consumers":[{"kind":"board"}],"tables":[{"name":"research.kr_rsi_5m","freshness":"missing"}]}]}`
 	atServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, fixtureJSON) }))
 	defer atServer.Close()
@@ -25,7 +25,7 @@ func TestCollectionStatusTabRendersDecodedHTTPFixtureStatesAndLocalHits(t *testi
 	}
 	usage := collectionusage.New()
 	last, _ := time.Parse(time.RFC3339, "2026-12-04T01:00:01Z")
-	usage.Record("board", "research.kr_candles_1m", last)
+	usage.Record("board", "public.kr_candles_1m", last)
 	h, err := New(&fixture{run: testRun("kr")}, WithCollectionStatus(reader, usage))
 	if err != nil {
 		t.Fatal(err)
@@ -46,10 +46,10 @@ func TestCollectionStatusTabRendersDecodedHTTPFixtureStatesAndLocalHits(t *testi
 		t.Fatalf("missing collector sections:\n%s", body)
 	}
 	fresh, late, missing := body[freshStart:lateStart], body[lateStart:missingStart], body[missingStart:]
-	if !strings.Contains(fresh, `<li data-consumer="MCP">MCP · 미확인</li>`) || !strings.Contains(fresh, `<th scope="row">research.kr_candles_1m</th><td>최신</td>`) {
+	if !strings.Contains(fresh, `<li data-consumer="MCP">MCP · 미확인</li>`) || !strings.Contains(fresh, `<th scope="row">public.kr_candles_1m</th><td>최신</td>`) {
 		t.Fatalf("fresh row or unverified MCP consumer was not rendered in its row:\n%s", fresh)
 	}
-	if !strings.Contains(late, `<th scope="row">research.us_candles_1m</th><td>지연</td>`) || !strings.Contains(missing, `<th scope="row">research.kr_rsi_5m</th><td>누락</td>`) {
+	if !strings.Contains(late, `<th scope="row">public.us_candles_1m</th><td>지연</td>`) || !strings.Contains(missing, `<th scope="row">research.kr_rsi_5m</th><td>누락</td>`) {
 		t.Fatalf("late or missing row was not rendered in its own section:\nlate=%s\nmissing=%s", late, missing)
 	}
 }

@@ -44,8 +44,8 @@ func TestUsageCountsHitsAndKeepsMostRecentTime(t *testing.T) {
 	u := New()
 	first := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	last := first.Add(time.Minute)
-	u.Record("board", "research.kr_candles_1m", last)
-	u.Record("board", "research.kr_candles_1m", first)
+	u.Record("board", "public.kr_candles_1m", last)
+	u.Record("board", "public.kr_candles_1m", first)
 	hits := u.Snapshot()
 	if len(hits) != 1 || hits[0].Count != 2 || !hits[0].LastUsed.Equal(last) {
 		t.Fatalf("hits = %+v, want 2 hits and latest time %s", hits, last)
@@ -56,8 +56,8 @@ func TestUsageSharesHitsThroughStore(t *testing.T) {
 	store := &fixtureStore{}
 	writer, reader := NewWithStore(store), NewWithStore(store)
 	when := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
-	writer.Record("mcp", "research.kr_candles_1m", when)
-	writer.Record("mcp", "research.kr_candles_1m", when.Add(time.Second))
+	writer.Record("mcp", "public.kr_candles_1m", when)
+	writer.Record("mcp", "public.kr_candles_1m", when.Add(time.Second))
 	reader.Refresh(context.Background())
 	hits := reader.Snapshot()
 	if len(hits) != 1 || hits[0].Kind != "mcp" || hits[0].Count != 2 || !hits[0].LastUsed.Equal(when.Add(time.Second)) {
@@ -67,10 +67,10 @@ func TestUsageSharesHitsThroughStore(t *testing.T) {
 
 func TestUsageRefreshReplacesPersistedSnapshotAndReconcilesPendingHit(t *testing.T) {
 	when := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
-	store := &fixtureStore{hits: []Hit{{Kind: "mcp", Collection: "research.kr_candles_1m", LastUsed: when, Count: 10}}}
+	store := &fixtureStore{hits: []Hit{{Kind: "mcp", Collection: "public.kr_candles_1m", LastUsed: when, Count: 10}}}
 	reader := NewWithStore(store)
 	store.fail = true
-	reader.Record("mcp", "research.kr_candles_1m", when.Add(time.Second))
+	reader.Record("mcp", "public.kr_candles_1m", when.Add(time.Second))
 	if got := reader.Snapshot()[0].Count; got != 1 {
 		t.Fatalf("during outage local count = %d, want 1", got)
 	}
@@ -90,7 +90,7 @@ func TestUsageRetriesPersistedEventWithoutDoubleCounting(t *testing.T) {
 	store := &fixtureStore{fail: true}
 	u := NewWithStore(store)
 	at := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
-	u.Record("board", "research.kr_candles_1m", at)
+	u.Record("board", "public.kr_candles_1m", at)
 	store.fail = false
 	u.Refresh(context.Background())
 	if got := u.Snapshot(); len(got) != 1 || got[0].Count != 1 {
@@ -98,8 +98,8 @@ func TestUsageRetriesPersistedEventWithoutDoubleCounting(t *testing.T) {
 	}
 	// Simulate an ambiguous write result: replaying the same ID is idempotent.
 	store.events = nil
-	store.Record(context.Background(), Hit{Kind: "board", Collection: "research.kr_candles_1m", LastUsed: at, EventID: "duplicate", Count: 1})
-	store.Record(context.Background(), Hit{Kind: "board", Collection: "research.kr_candles_1m", LastUsed: at, EventID: "duplicate", Count: 1})
+	store.Record(context.Background(), Hit{Kind: "board", Collection: "public.kr_candles_1m", LastUsed: at, EventID: "duplicate", Count: 1})
+	store.Record(context.Background(), Hit{Kind: "board", Collection: "public.kr_candles_1m", LastUsed: at, EventID: "duplicate", Count: 1})
 	if got := store.hits[0].Count; got != 2 {
 		t.Fatalf("idempotent replay count = %d, want 2 total", got)
 	}
