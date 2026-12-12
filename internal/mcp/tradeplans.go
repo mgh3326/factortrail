@@ -136,12 +136,14 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 		}
 		// record_mode is judged at the insert against published_at + LiveWindow, and the
 		// row cannot be corrected afterwards: a slow context fetch must not turn a plan
-		// recorded in the window into retro. The build stops liveReserve before the
-		// window closes; parts it did not finish are stored as unavailable.
+		// recorded in the window into retro. While the window is open the build stops
+		// liveReserve before it closes, or at once when less than that is left; parts
+		// it did not finish are stored as unavailable.
 		buildCtx := ctx
-		if until := p.PublishedAt.Add(predictions.LiveWindow - liveReserve); time.Now().Before(until) {
+		now := time.Now()
+		if closes := p.PublishedAt.Add(predictions.LiveWindow); now.Before(closes) {
 			var cancel context.CancelFunc
-			buildCtx, cancel = context.WithDeadline(ctx, until)
+			buildCtx, cancel = context.WithDeadline(ctx, closes.Add(-liveReserve))
 			defer cancel()
 		}
 		snapshot, err := builder.Build(buildCtx, p)

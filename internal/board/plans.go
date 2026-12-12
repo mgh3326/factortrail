@@ -175,6 +175,10 @@ func planReasonLabel(reason string) string {
 		return "마지막 목표에 닿았습니다"
 	case tradeplanscore.ReasonMarkToClose:
 		return "만기에 보유 중이라 마지막 종가로 평가했습니다"
+	case tradeplanscore.ReasonEntryBeyondTarget:
+		return "확정 종가가 이미 첫 목표 이상(숏은 이하)이라 잡을 거래가 없습니다"
+	case tradeplanscore.ReasonNoBarInWindow:
+		return "공개와 만기 사이에 닫힌 봉이 한 개도 없어 아무 봉도 보지 못했습니다"
 	case tradeplanscore.ReasonSameBarStopTarget:
 		return "한 봉이 손절가와 목표에 모두 닿아 순서를 알 수 없습니다(R 없음)"
 	case tradeplanscore.ReasonBarMissing:

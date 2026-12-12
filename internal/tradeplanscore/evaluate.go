@@ -89,6 +89,14 @@ const (
 	ReasonNotConfigured     = predictionscore.ReasonNotConfigured
 )
 
+// Reasons lists every Reason constant, so a page can prove it words each one.
+var Reasons = []string{
+	ReasonWaitingForEntry, ReasonPositionOpen, ReasonExpiredNoEntry, ReasonStopBeforeEntry,
+	ReasonEntryBeyondTarget, ReasonNoBarInWindow, ReasonStopHit, ReasonStopToEntry, ReasonLastTargetHit,
+	ReasonMarkToClose, ReasonSameBarStopTarget, ReasonBarMissing, ReasonCoverageUnknown,
+	ReasonSourceError, ReasonNotConfigured,
+}
+
 // Result is the outcome of replaying one plan. Prices are exact decimals as
 // the caller's bars gave them or as the plan stated them; R has four decimals.
 type Result struct {

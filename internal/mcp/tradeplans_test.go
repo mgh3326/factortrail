@@ -287,3 +287,29 @@ func TestPlanScoresReplayStoredPlansAndSplitThemByContextBucket(t *testing.T) {
 		t.Errorf("without a reader: %s", tr.StructuredContent)
 	}
 }
+
+// Inside the last liveReserve of the window the build is cut at once, not left unbounded.
+func TestPlanRecordedInTheLastSecondsOfTheLiveWindowIsNotLeftToASlowFetch(t *testing.T) {
+	published := time.Now().UTC().Truncate(time.Second).Add(-(predictions.LiveWindow - 4*time.Second)) // 4s left, reserve is 10s
+	args := planArgs()
+	args["published_at"] = published.Format(time.RFC3339)
+	args["expires_at"] = published.Add(24 * time.Hour).Format(time.RFC3339)
+	store := &memPlans{now: published}
+	s := predServer(t, Options{TradePlans: store, Klines: stuckKlines{}})
+	start := time.Now()
+	tr := s.call(t, "trade_plan_record", args)
+	if tr.IsError {
+		t.Fatalf("error: %s", tr.text())
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("record took %s, want an immediate cut", took)
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
+	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
+	}
+}

@@ -212,3 +212,12 @@ func TestLongPlanChartKeepsTheExitAndTheLatestBars(t *testing.T) {
 		t.Errorf("a plan that fits one window loses a mark: %v", marks(short))
 	}
 }
+
+// Every reason the scorer can give is worded on the page: a bare badge says nothing.
+func TestEveryScorerReasonHasAnOperatorLabel(t *testing.T) {
+	for _, reason := range tradeplanscore.Reasons {
+		if planReasonLabel(reason) == "" {
+			t.Errorf("reason %q has no label", reason)
+		}
+	}
+}

@@ -2,6 +2,10 @@ package tradeplanscore
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strings"
 	"testing"
 	"time"
 
@@ -313,4 +317,37 @@ func TestAWindowWithNoWholeBarIsUnknownNotUntriggered(t *testing.T) {
 	p := longPlan("touch", "none", "120")
 	p.ExpiresAt = t0.Add(30 * time.Minute)
 	wantState(t, Evaluate(p, nil, t0.Add(2*time.Hour)), StateUnknown, ReasonNoBarInWindow)
+}
+
+// Reasons must name every Reason constant the evaluator declares.
+func TestReasonsListsEveryReasonConstant(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "evaluate.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared, listed := map[string]bool{}, map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch d := n.(type) {
+		case *ast.ValueSpec:
+			for _, name := range d.Names {
+				if strings.HasPrefix(name.Name, "Reason") && name.Name != "Reasons" {
+					declared[name.Name] = true
+				}
+				if name.Name == "Reasons" {
+					for _, e := range d.Values[0].(*ast.CompositeLit).Elts {
+						listed[e.(*ast.Ident).Name] = true
+					}
+				}
+			}
+		}
+		return true
+	})
+	for name := range declared {
+		if !listed[name] {
+			t.Errorf("%s is declared but missing from Reasons", name)
+		}
+	}
+	if len(declared) != len(Reasons) {
+		t.Errorf("%d Reason constants, %d in Reasons", len(declared), len(Reasons))
+	}
 }
