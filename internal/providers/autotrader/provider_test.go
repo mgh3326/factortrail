@@ -152,6 +152,14 @@ func opCalls(t *testing.T) map[string]func(*Provider, map[string]string) (Result
 			}
 			return p.GetBars(ctx, &GetBarsParams{Symbol: q["symbol"], Market: marketPtr, Tf: GetBarsParamsTf(q["tf"]), From: d(q, "from"), To: d(q, "to")})
 		},
+		"pivot_levels": func(p *Provider, q map[string]string) (Result, error) {
+			market := PivotLevelsParamsMarket(q["market"])
+			prov := PivotLevelsParamsIncludeProvisional(q["include_provisional"])
+			return p.PivotLevels(ctx, &PivotLevelsParams{Symbol: q["symbol"], Market: &market, Tf: PivotLevelsParamsTf(q["tf"]), From: d(q, "from"), To: d(q, "to"), IncludeProvisional: &prov})
+		},
+		"latest_decision": func(p *Provider, q map[string]string) (Result, error) {
+			return p.LatestDecision(ctx, &RetroDecisionsParams{From: d(q, "from"), To: d(q, "to"), Market: (*RetroDecisionsParamsMarket)(opt(q, "market")), Symbol: opt(q, "symbol")})
+		},
 		"data_gaps": func(p *Provider, _ map[string]string) (Result, error) {
 			return p.DataGaps(ctx, &DataGapsParams{})
 		},

@@ -388,6 +388,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		stored = provider
 		opts = append(opts, board.WithKRSessionCalendar(krxSessionCalendar{provider: provider}))
 		opts = append(opts, board.WithOrderHistory(provider))
+		opts = append(opts, board.WithChart(provider))
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})
 		}

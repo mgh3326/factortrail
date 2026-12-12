@@ -297,7 +297,7 @@ func registerMockExperiments(s *gmcp.Server, b Retro) {
 
 func registerGetBars(s *gmcp.Server, b Retro) {
 	tf := strProp("Bar timeframe.")
-	tf.Enum = []any{"1m", "5m", "60m", "1d"}
+	tf.Enum = []any{"1m", "5m", "60m", "1d", "15m", "1h", "4h"}
 	addRetroTool(s, b, "get_bars",
 		"Price bars for a symbol over a date range of at most 366 days, with source, venue and adjustment basis."+retroNote,
 		objectSchema([]string{"symbol", "market", "tf", "from", "to"}, map[string]*jsonschema.Schema{

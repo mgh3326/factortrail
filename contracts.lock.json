@@ -4,10 +4,10 @@
     {
       "name": "autotrader-retro-v1",
       "source_repo": "https://github.com/mgh3326/auto_trader",
-      "source_commit": "aae84037ed38ebcf58cba74c6035f313df1ca1f2",
+      "source_commit": "4b13fe1f3add229a527160827da877b7a22c12a3",
       "source_path": "contracts/retro/v1/openapi.yaml",
       "path": "contracts/autotrader/retro/v1/openapi.yaml",
-      "sha256": "7ddf8a74d4ea648182d9e8765f3b79af3cce09ccfd1a8d571a3f241013ccce8f",
+      "sha256": "25d45e288a336e3d0f341e066c3feb6968fee690f8bbcbee20cbdd8ccb5398a0",
       "examples_source_path": "contracts/retro/v1/examples",
       "examples": [
         {
@@ -31,8 +31,16 @@
           "sha256": "7f7f8aa65919c2934e596c678917c983942fcbf86f05544c5e915b0cace70ea6"
         },
         {
+          "path": "contracts/autotrader/retro/v1/examples/get_bars_crypto_1m.yaml",
+          "sha256": "d84d9daa0d8e31be337c25efa5886bca826ad5289ae56ddb97f682ad7145a5f4"
+        },
+        {
+          "path": "contracts/autotrader/retro/v1/examples/latest_decision.yaml",
+          "sha256": "88d0580110b83ad1e0b50f4b1da3bdb313ef904b3c31f6554627628de8ae7b2d"
+        },
+        {
           "path": "contracts/autotrader/retro/v1/examples/manual_paper_orders.yaml",
-          "sha256": "cbacdb09fff952328e9bd2c8e358d793b7f60a902f81c9d9d27d2fe65c3bc528"
+          "sha256": "a4474c2fc9cb6755ff4e4344cf12d35636a0f93e679d595253f6a4ec06c94f83"
         },
         {
           "path": "contracts/autotrader/retro/v1/examples/mock_experiments.yaml",
@@ -45,6 +53,10 @@
         {
           "path": "contracts/autotrader/retro/v1/examples/paginated.yaml",
           "sha256": "52193ea59d270f41095a6a61e6e121e6e29b9bac20b0a1d08d5ca1fa439c8f5a"
+        },
+        {
+          "path": "contracts/autotrader/retro/v1/examples/pivot_levels.yaml",
+          "sha256": "f33a38fe72d58cea16bf9e213da1f8b28d2e723b0ba256043b9bca5fd54f6ebd"
         },
         {
           "path": "contracts/autotrader/retro/v1/examples/retro_day.yaml",

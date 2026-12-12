@@ -1,0 +1,28 @@
+{{define "chart-panel"}}
+<section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}" aria-label="가격 차트">
+  <div class="chart-head">
+    <h2>{{.Title}} · {{.TF}}</h2>
+    <nav class="chart-tf" aria-label="시간 단위">{{range .Switch}}<a href="{{.URL}}" hx-get="{{.URL}}" hx-target="#symbol-chart" hx-swap="outerHTML"{{if .Active}} class="active" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
+  </div>
+  {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
+  {{if .HasPlot}}
+  <svg class="chart-svg" viewBox="0 0 {{.Width}} {{.Height}}" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트">
+    <defs><pattern id="chart-unknown" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" class="chart-hatch"/></pattern></defs>
+    {{range .YTicks}}<line class="chart-grid" x1="{{$.Plot.Left}}" x2="{{$.Plot.Right}}" y1="{{.Pos}}" y2="{{.Pos}}"/><text class="chart-axis" x="{{$.Plot.Left}}" dx="-6" y="{{.Pos}}" dy="4" text-anchor="end">{{.Text}}</text>{{end}}
+    {{range .XTicks}}<text class="chart-axis" x="{{.Pos}}" y="{{$.Plot.Bottom}}" dy="16" text-anchor="middle">{{.Text}}</text>{{end}}
+    {{range .Gaps}}<rect class="chart-gap" x="{{.X}}" y="{{$.Plot.Top}}" width="{{.W}}" height="{{$.Plot.Height}}" data-unknown="true" fill="url(#chart-unknown)"><title>{{.Tip}}</title></rect>{{end}}
+    {{range .Candles}}<g class="candle{{if .Down}} down{{else}} up{{end}}{{if .Partial}} partial{{end}}"><title>{{.Tip}}</title><line x1="{{.WickX}}" x2="{{.WickX}}" y1="{{.WickTop}}" y2="{{.WickBottom}}"/><rect x="{{.X}}" y="{{.BodyY}}" width="{{.W}}" height="{{.BodyH}}"/></g>{{end}}
+    {{range .Lines}}<g class="pivot {{.Kind}}{{if .Provisional}} provisional{{end}}{{if .Dim}} dim{{end}}" data-kind="{{.Kind}}"><line x1="{{.X1}}" x2="{{.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><text x="{{.X2}}" y="{{.LabelY}}" text-anchor="end">{{.Label}}</text></g>{{end}}
+  </svg>
+  <p class="muted chart-legend">선은 피벗 봉에서 오른쪽 끝까지 · 실선 확정 · 점선 미확정 후보 · 흐린 선은 이후 종가가 넘어선 값 · 시각은 KST{{with .ReadAt}} · {{.}}{{end}}</p>
+  {{end}}
+  {{range .Notes}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}
+</section>
+{{end}}
+
+{{define "symbol-chart"}}
+{{template "start" .Title}}
+<h1>{{.Title}}</h1>
+{{template "chart-panel" .}}
+{{template "end"}}
+{{end}}

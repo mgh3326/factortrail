@@ -124,7 +124,7 @@ func checkPinnedContract(t *testing.T, c lockedContract) {
 	}
 }
 
-// The pinned spec defines the sixteen operations, GET only, authenticated by
+// The pinned spec defines the eighteen operations, GET only, authenticated by
 // the one header the provider sends.
 func TestPinnedContractShape(t *testing.T) {
 	c := retroContract(t)
