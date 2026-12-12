@@ -17,6 +17,24 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for BarRowCoverageReason.
+const (
+	CollectionUnproven BarRowCoverageReason = "collection_unproven"
+	NoTradeMinutes     BarRowCoverageReason = "no_trade_minutes"
+)
+
+// Valid indicates whether the value is a known member of the BarRowCoverageReason enum.
+func (e BarRowCoverageReason) Valid() bool {
+	switch e {
+	case CollectionUnproven:
+		return true
+	case NoTradeMinutes:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BarRowMarket.
 const (
 	BarRowMarketCrypto BarRowMarket = "crypto"
@@ -893,6 +911,24 @@ func (e ManualPaperOrderRowNetPnlReason) Valid() bool {
 	}
 }
 
+// Defines values for ManualPaperOrderRowOrigin.
+const (
+	Manual ManualPaperOrderRowOrigin = "manual"
+	Orb    ManualPaperOrderRowOrigin = "orb"
+)
+
+// Valid indicates whether the value is a known member of the ManualPaperOrderRowOrigin enum.
+func (e ManualPaperOrderRowOrigin) Valid() bool {
+	switch e {
+	case Manual:
+		return true
+	case Orb:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ManualPaperOrderRowPairReason.
 const (
 	ManualPaperOrderRowPairReasonAmbiguousManualLink ManualPaperOrderRowPairReason = "ambiguous_manual_link"
@@ -977,6 +1013,114 @@ func (e ManualPaperOrderRowVenue) Valid() bool {
 	case ManualPaperOrderRowVenueAlpacaPaper:
 		return true
 	case ManualPaperOrderRowVenueAlpacaPaperCrypto:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PivotRowKind.
+const (
+	High PivotRowKind = "high"
+	Low  PivotRowKind = "low"
+)
+
+// Valid indicates whether the value is a known member of the PivotRowKind enum.
+func (e PivotRowKind) Valid() bool {
+	switch e {
+	case High:
+		return true
+	case Low:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PivotRowMarket.
+const (
+	PivotRowMarketCrypto PivotRowMarket = "crypto"
+	PivotRowMarketKr     PivotRowMarket = "kr"
+	PivotRowMarketUs     PivotRowMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the PivotRowMarket enum.
+func (e PivotRowMarket) Valid() bool {
+	switch e {
+	case PivotRowMarketCrypto:
+		return true
+	case PivotRowMarketKr:
+		return true
+	case PivotRowMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PivotRowMissingReason.
+const (
+	PivotRowMissingReasonNotApplicable PivotRowMissingReason = "not_applicable"
+)
+
+// Valid indicates whether the value is a known member of the PivotRowMissingReason enum.
+func (e PivotRowMissingReason) Valid() bool {
+	switch e {
+	case PivotRowMissingReasonNotApplicable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PivotRowSessionSegment.
+const (
+	PivotRowSessionSegmentKRXAFTER   PivotRowSessionSegment = "KRX_AFTER"
+	PivotRowSessionSegmentKRXREGULAR PivotRowSessionSegment = "KRX_REGULAR"
+	PivotRowSessionSegmentNXTOVERLAP PivotRowSessionSegment = "NXT_OVERLAP"
+	PivotRowSessionSegmentNXTPOST    PivotRowSessionSegment = "NXT_POST"
+	PivotRowSessionSegmentNXTPRE     PivotRowSessionSegment = "NXT_PRE"
+	PivotRowSessionSegmentUSPOST     PivotRowSessionSegment = "US_POST"
+	PivotRowSessionSegmentUSPRE      PivotRowSessionSegment = "US_PRE"
+	PivotRowSessionSegmentUSREGULAR  PivotRowSessionSegment = "US_REGULAR"
+)
+
+// Valid indicates whether the value is a known member of the PivotRowSessionSegment enum.
+func (e PivotRowSessionSegment) Valid() bool {
+	switch e {
+	case PivotRowSessionSegmentKRXAFTER:
+		return true
+	case PivotRowSessionSegmentKRXREGULAR:
+		return true
+	case PivotRowSessionSegmentNXTOVERLAP:
+		return true
+	case PivotRowSessionSegmentNXTPOST:
+		return true
+	case PivotRowSessionSegmentNXTPRE:
+		return true
+	case PivotRowSessionSegmentUSPOST:
+		return true
+	case PivotRowSessionSegmentUSPRE:
+		return true
+	case PivotRowSessionSegmentUSREGULAR:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PivotRowTf.
+const (
+	PivotRowTfN1d PivotRowTf = "1d"
+	PivotRowTfN1h PivotRowTf = "1h"
+)
+
+// Valid indicates whether the value is a known member of the PivotRowTf enum.
+func (e PivotRowTf) Valid() bool {
+	switch e {
+	case PivotRowTfN1d:
+		return true
+	case PivotRowTfN1h:
 		return true
 	default:
 		return false
@@ -2632,22 +2776,52 @@ func (e GetBarsParamsMarket) Valid() bool {
 
 // Defines values for GetBarsParamsTf.
 const (
-	N1d  GetBarsParamsTf = "1d"
-	N1m  GetBarsParamsTf = "1m"
-	N5m  GetBarsParamsTf = "5m"
-	N60m GetBarsParamsTf = "60m"
+	GetBarsParamsTfN15m GetBarsParamsTf = "15m"
+	GetBarsParamsTfN1d  GetBarsParamsTf = "1d"
+	GetBarsParamsTfN1h  GetBarsParamsTf = "1h"
+	GetBarsParamsTfN1m  GetBarsParamsTf = "1m"
+	GetBarsParamsTfN4h  GetBarsParamsTf = "4h"
+	GetBarsParamsTfN5m  GetBarsParamsTf = "5m"
+	GetBarsParamsTfN60m GetBarsParamsTf = "60m"
 )
 
 // Valid indicates whether the value is a known member of the GetBarsParamsTf enum.
 func (e GetBarsParamsTf) Valid() bool {
 	switch e {
-	case N1d:
+	case GetBarsParamsTfN15m:
 		return true
-	case N1m:
+	case GetBarsParamsTfN1d:
 		return true
-	case N5m:
+	case GetBarsParamsTfN1h:
 		return true
-	case N60m:
+	case GetBarsParamsTfN1m:
+		return true
+	case GetBarsParamsTfN4h:
+		return true
+	case GetBarsParamsTfN5m:
+		return true
+	case GetBarsParamsTfN60m:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LatestDecisionParamsMarket.
+const (
+	LatestDecisionParamsMarketCrypto LatestDecisionParamsMarket = "crypto"
+	LatestDecisionParamsMarketKr     LatestDecisionParamsMarket = "kr"
+	LatestDecisionParamsMarketUs     LatestDecisionParamsMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the LatestDecisionParamsMarket enum.
+func (e LatestDecisionParamsMarket) Valid() bool {
+	switch e {
+	case LatestDecisionParamsMarketCrypto:
+		return true
+	case LatestDecisionParamsMarketKr:
+		return true
+	case LatestDecisionParamsMarketUs:
 		return true
 	default:
 		return false
@@ -2690,6 +2864,63 @@ func (e MockRoundTripsParamsVenue) Valid() bool {
 	case MockRoundTripsParamsVenueBinanceFuturesDemo:
 		return true
 	case MockRoundTripsParamsVenueBinanceSpotDemo:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PivotLevelsParamsMarket.
+const (
+	PivotLevelsParamsMarketCrypto PivotLevelsParamsMarket = "crypto"
+	PivotLevelsParamsMarketKr     PivotLevelsParamsMarket = "kr"
+	PivotLevelsParamsMarketUs     PivotLevelsParamsMarket = "us"
+)
+
+// Valid indicates whether the value is a known member of the PivotLevelsParamsMarket enum.
+func (e PivotLevelsParamsMarket) Valid() bool {
+	switch e {
+	case PivotLevelsParamsMarketCrypto:
+		return true
+	case PivotLevelsParamsMarketKr:
+		return true
+	case PivotLevelsParamsMarketUs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PivotLevelsParamsTf.
+const (
+	PivotLevelsParamsTfN1d PivotLevelsParamsTf = "1d"
+	PivotLevelsParamsTfN1h PivotLevelsParamsTf = "1h"
+)
+
+// Valid indicates whether the value is a known member of the PivotLevelsParamsTf enum.
+func (e PivotLevelsParamsTf) Valid() bool {
+	switch e {
+	case PivotLevelsParamsTfN1d:
+		return true
+	case PivotLevelsParamsTfN1h:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PivotLevelsParamsIncludeProvisional.
+const (
+	False PivotLevelsParamsIncludeProvisional = "false"
+	True  PivotLevelsParamsIncludeProvisional = "true"
+)
+
+// Valid indicates whether the value is a known member of the PivotLevelsParamsIncludeProvisional enum.
+func (e PivotLevelsParamsIncludeProvisional) Valid() bool {
+	switch e {
+	case False:
+		return true
+	case True:
 		return true
 	default:
 		return false
@@ -2872,13 +3103,16 @@ type BarRow struct {
 	// ClosePrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
 	ClosePrice *DecimalValue `json:"close_price"`
 
+	// CoverageReason Aggregated crypto bars with minutes_present below minutes_expected only. no_trade_minutes means a stored collection range spans the whole bucket (the exchange omits minutes without a trade); collection_unproven means no such range was proven, so the missing minutes may be a collection gap. Absent on kr/us bars.
+	CoverageReason *BarRowCoverageReason `json:"coverage_reason,omitempty"`
+
 	// Currency Code or opaque reference only; no raw exception or broker message.
 	Currency string `json:"currency"`
 
-	// FirstReceivedAt First receipt time (research retrieved_at) of a kr/us 1m bar. Absent when the row came from a backfill/promotion batch.
+	// FirstReceivedAt First receipt time of a 1m bar. For kr/us it is the research retrieved_at and is absent when the row came from a backfill/promotion batch. For crypto it is the stored page receipt (source_event_at, hk 6701) and is absent when none is stored.
 	FirstReceivedAt *time.Time `json:"first_received_at,omitempty"`
 
-	// FirstReceivedReason Present only when first_received_at is absent on a kr/us 1m bar.
+	// FirstReceivedReason Present only when first_received_at is absent on a kr/us/crypto 1m bar.
 	FirstReceivedReason *UnknownReason `json:"first_received_reason,omitempty"`
 
 	// HighPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
@@ -2891,8 +3125,14 @@ type BarRow struct {
 	LowPrice *DecimalValue `json:"low_price"`
 
 	// Market Market actually read, selected explicitly or inferred from symbol.
-	Market        BarRowMarket   `json:"market"`
-	MissingReason *UnknownReason `json:"missing_reason"`
+	Market BarRowMarket `json:"market"`
+
+	// MinutesExpected Aggregated 15m/1h/4h bars only (hk 8829). Minutes of the bucket by calendar (crypto) or by its session segment window (kr/us); a bucket ending at its segment end is shorter. Absent on 1m and 1d bars.
+	MinutesExpected *int `json:"minutes_expected,omitempty"`
+
+	// MinutesPresent Aggregated bars only. Distinct stored 1m rows with a full OHLC that went into the bar. Never above minutes_expected.
+	MinutesPresent *int           `json:"minutes_present,omitempty"`
+	MissingReason  *UnknownReason `json:"missing_reason"`
 
 	// OpenPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
 	OpenPrice *DecimalValue `json:"open_price"`
@@ -2916,15 +3156,18 @@ type BarRow struct {
 	// Unit Code or opaque reference only; no raw exception or broker message.
 	Unit string `json:"unit"`
 
-	// Value Per-bar traded value of a kr/us 1m bar, exact decimal. Absent (never 0) when storage holds NULL; value_reason says why.
+	// Value Per-bar traded value of a kr/us 1m bar (or the sum over an aggregated bar whose minutes all state one), exact decimal. Absent (never 0) when storage holds NULL; value_reason says why.
 	Value *string `json:"value,omitempty"`
 
-	// ValueReason Present only when value is absent on a kr/us 1m bar.
+	// ValueReason Present only when value is absent on a kr/us 1m bar or on an aggregated bar (value is summed only when every minute's value is known).
 	ValueReason *UnknownReason `json:"value_reason,omitempty"`
 
 	// Venue Code or opaque reference only; no raw exception or broker message.
 	Venue *string `json:"venue"`
 }
+
+// BarRowCoverageReason Aggregated crypto bars with minutes_present below minutes_expected only. no_trade_minutes means a stored collection range spans the whole bucket (the exchange omits minutes without a trade); collection_unproven means no such range was proven, so the missing minutes may be a collection gap. Absent on kr/us bars.
+type BarRowCoverageReason string
 
 // BarRowMarket Market actually read, selected explicitly or inferred from symbol.
 type BarRowMarket string
@@ -3331,6 +3574,24 @@ type GetBarsResponse struct {
 	Data []BarRow `json:"data"`
 }
 
+// LatestDecisionResponse defines model for LatestDecisionResponse.
+type LatestDecisionResponse struct {
+	Data *[]struct {
+		DecidedAt     time.Time   `json:"decided_at"`
+		DecisionKind  *string     `json:"decision_kind"`
+		ReferenceKind interface{} `json:"reference_kind"`
+
+		// ReferencePrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+		ReferencePrice *DecimalValue `json:"reference_price"`
+		Side           interface{}   `json:"side"`
+
+		// StopPrice Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+		StopPrice *DecimalValue `json:"stop_price"`
+		Strategy  *string       `json:"strategy"`
+		Symbol    string        `json:"symbol"`
+	} `json:"data,omitempty"`
+}
+
 // LinkBasis How a link was made. recorded is an exact key a writer stored at its own event; inference is a heuristic, or a stored key without proof that the order was sent.
 type LinkBasis string
 
@@ -3370,6 +3631,7 @@ type ManualPaperOrderRow struct {
 	NetPnl         *DecimalValue                   `json:"net_pnl"`
 	NetPnlReason   ManualPaperOrderRowNetPnlReason `json:"net_pnl_reason"`
 	OrderRef       string                          `json:"order_ref"`
+	Origin         *ManualPaperOrderRowOrigin      `json:"origin,omitempty"`
 	PairReason     *ManualPaperOrderRowPairReason  `json:"pair_reason"`
 	PairState      ManualPaperOrderRowPairState    `json:"pair_state"`
 	PairedOrderRef *string                         `json:"paired_order_ref"`
@@ -3407,6 +3669,9 @@ type ManualPaperOrderRowMode string
 // ManualPaperOrderRowNetPnlReason defines model for ManualPaperOrderRow.NetPnlReason.
 type ManualPaperOrderRowNetPnlReason string
 
+// ManualPaperOrderRowOrigin defines model for ManualPaperOrderRow.Origin.
+type ManualPaperOrderRowOrigin string
+
 // ManualPaperOrderRowPairReason defines model for ManualPaperOrderRow.PairReason.
 type ManualPaperOrderRowPairReason string
 
@@ -3436,6 +3701,50 @@ type MockExperimentsResponse struct {
 type MockRoundTripsResponse struct {
 	Data []RoundTripRow `json:"data"`
 }
+
+// PivotLevelsResponse total counts the pivot rows before pagination, or null with count_unavailable when the bar read was cut off. Confirmed rows come first (bar_time, venue, session_segment, high before low), provisional rows last. unknowns: incomplete_evidence when a window was suppressed by an incomplete bar, missing_data when a bar is missing inside a series.
+type PivotLevelsResponse struct {
+	Data []PivotRow `json:"data"`
+}
+
+// PivotRow One swing high or low. kind=high carries the bar's high, kind=low its low. bar_time is the bar start (UTC). confirmed_at is the close of the second right bar (daily: the moment that day's bar can no longer move); it is null only on a provisional row.
+type PivotRow struct {
+	BarTime     time.Time      `json:"bar_time"`
+	ConfirmedAt *time.Time     `json:"confirmed_at"`
+	Currency    string         `json:"currency"`
+	Kind        PivotRowKind   `json:"kind"`
+	Market      PivotRowMarket `json:"market"`
+
+	// MissingReason Present only on a provisional row (confirmed_at is null because nothing has confirmed it yet).
+	MissingReason *PivotRowMissingReason `json:"missing_reason,omitempty"`
+
+	// Price Exact decimal string; no float conversion. Unit and currency are given by the containing row.
+	Price *DecimalValue `json:"price"`
+
+	// Provisional true for the newest unconfirmed candidate (the highest high or lowest low of the last two closed bars of a live series; a tie yields none). It may still fail to confirm.
+	Provisional bool `json:"provisional"`
+
+	// SessionSegment Session segment of a kr/us 1h bar; a pivot window never crosses it. Absent for crypto and daily bars.
+	SessionSegment *PivotRowSessionSegment `json:"session_segment,omitempty"`
+	Symbol         string                  `json:"symbol"`
+	Tf             PivotRowTf              `json:"tf"`
+	Venue          *string                 `json:"venue"`
+}
+
+// PivotRowKind defines model for PivotRow.Kind.
+type PivotRowKind string
+
+// PivotRowMarket defines model for PivotRow.Market.
+type PivotRowMarket string
+
+// PivotRowMissingReason Present only on a provisional row (confirmed_at is null because nothing has confirmed it yet).
+type PivotRowMissingReason string
+
+// PivotRowSessionSegment Session segment of a kr/us 1h bar; a pivot window never crosses it. Absent for crypto and daily bars.
+type PivotRowSessionSegment string
+
+// PivotRowTf defines model for PivotRow.Tf.
+type PivotRowTf string
 
 // PositionRow defines model for PositionRow.
 type PositionRow struct {
@@ -4295,6 +4604,17 @@ type GetBarsParamsMarket string
 // GetBarsParamsTf defines parameters for GetBars.
 type GetBarsParamsTf string
 
+// LatestDecisionParams defines parameters for LatestDecision.
+type LatestDecisionParams struct {
+	From   openapi_types.Date         `form:"from" json:"from"`
+	To     openapi_types.Date         `form:"to" json:"to"`
+	Market LatestDecisionParamsMarket `form:"market" json:"market"`
+	Symbol string                     `form:"symbol" json:"symbol"`
+}
+
+// LatestDecisionParamsMarket defines parameters for LatestDecision.
+type LatestDecisionParamsMarket string
+
 // ManualPaperOrdersParams defines parameters for ManualPaperOrders.
 type ManualPaperOrdersParams struct {
 	Venue  *ManualPaperOrdersParamsVenue `form:"venue,omitempty" json:"venue,omitempty"`
@@ -4322,6 +4642,29 @@ type MockRoundTripsParams struct {
 
 // MockRoundTripsParamsVenue defines parameters for MockRoundTrips.
 type MockRoundTripsParamsVenue string
+
+// PivotLevelsParams defines parameters for PivotLevels.
+type PivotLevelsParams struct {
+	Symbol string `form:"symbol" json:"symbol"`
+
+	// Market Explicit market selection; when omitted, inferred from symbol.
+	Market             *PivotLevelsParamsMarket             `form:"market,omitempty" json:"market,omitempty"`
+	Tf                 PivotLevelsParamsTf                  `form:"tf" json:"tf"`
+	From               openapi_types.Date                   `form:"from" json:"from"`
+	To                 openapi_types.Date                   `form:"to" json:"to"`
+	IncludeProvisional *PivotLevelsParamsIncludeProvisional `form:"include_provisional,omitempty" json:"include_provisional,omitempty"`
+	Limit              *int                                 `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor             *string                              `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// PivotLevelsParamsMarket defines parameters for PivotLevels.
+type PivotLevelsParamsMarket string
+
+// PivotLevelsParamsTf defines parameters for PivotLevels.
+type PivotLevelsParamsTf string
+
+// PivotLevelsParamsIncludeProvisional defines parameters for PivotLevels.
+type PivotLevelsParamsIncludeProvisional string
 
 // RetroDayParams defines parameters for RetroDay.
 type RetroDayParams struct {
@@ -4605,6 +4948,11 @@ type ClientInterface interface {
 	// Maximum date span: 366 days inclusive. Count and rows share one read-only snapshot.
 	GetBars(ctx context.Context, params *GetBarsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// LatestDecision performs a GET /trading/api/retro/v1/latest_decision (the `LatestDecision` operationId) request.
+	//
+	// Latest stored judgement for one symbol in the KST date window. Returns zero or one row, without retrospective enrichment.
+	LatestDecision(ctx context.Context, params *LatestDecisionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ManualPaperOrders performs a GET /trading/api/retro/v1/manual_paper_orders (the `ManualPaperOrders` operationId) request.
 	//
 	// Count and rows share one read-only snapshot. Manual Alpaca paper ledger orders and foreground ORB paper ledger orders in the dedicated per-session namespace, one row per order. A sell is paired only through an explicit link recorded on the sell. A booked crypto fee is reported; this operation never books one.
@@ -4619,6 +4967,11 @@ type ClientInterface interface {
 	//
 	// Count and rows share one read-only snapshot. Mock (paper/demo) strategy round trips only; never live.
 	MockRoundTrips(ctx context.Context, params *MockRoundTripsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PivotLevels performs a GET /trading/api/retro/v1/pivot_levels (the `PivotLevels` operationId) request.
+	//
+	// Confirmed swing highs and lows (rule v1, fixed: 2 bars left, 2 bars right, strict). A pivot is known only after its second right bar closes; confirmed_at is that bar's close. A window holding an incomplete bar, a missing bar or a session-segment boundary yields no pivot (unknowns state why). With include_provisional=true the newest unconfirmed candidates follow the confirmed rows, flagged provisional=true. Maximum date span: 366 days inclusive; bar_time falls in the requested KST days. Count and rows share one read-only snapshot.
+	PivotLevels(ctx context.Context, params *PivotLevelsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RetroDay performs a GET /trading/api/retro/v1/retro_day (the `RetroDay` operationId) request.
 	//
@@ -4709,6 +5062,21 @@ func (c *Client) GetBars(ctx context.Context, params *GetBarsParams, reqEditors 
 	return c.Client.Do(req)
 }
 
+// LatestDecision performs a GET /trading/api/retro/v1/latest_decision (the `LatestDecision` operationId) request.
+//
+// Latest stored judgement for one symbol in the KST date window. Returns zero or one row, without retrospective enrichment.
+func (c *Client) LatestDecision(ctx context.Context, params *LatestDecisionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewLatestDecisionRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ManualPaperOrders performs a GET /trading/api/retro/v1/manual_paper_orders (the `ManualPaperOrders` operationId) request.
 //
 // Count and rows share one read-only snapshot. Manual Alpaca paper ledger orders and foreground ORB paper ledger orders in the dedicated per-session namespace, one row per order. A sell is paired only through an explicit link recorded on the sell. A booked crypto fee is reported; this operation never books one.
@@ -4744,6 +5112,21 @@ func (c *Client) MockExperiments(ctx context.Context, params *MockExperimentsPar
 // Count and rows share one read-only snapshot. Mock (paper/demo) strategy round trips only; never live.
 func (c *Client) MockRoundTrips(ctx context.Context, params *MockRoundTripsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewMockRoundTripsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PivotLevels performs a GET /trading/api/retro/v1/pivot_levels (the `PivotLevels` operationId) request.
+//
+// Confirmed swing highs and lows (rule v1, fixed: 2 bars left, 2 bars right, strict). A pivot is known only after its second right bar closes; confirmed_at is that bar's close. A window holding an incomplete bar, a missing bar or a session-segment boundary yields no pivot (unknowns state why). With include_provisional=true the newest unconfirmed candidates follow the confirmed rows, flagged provisional=true. Maximum date span: 366 days inclusive; bar_time falls in the requested KST days. Count and rows share one read-only snapshot.
+func (c *Client) PivotLevels(ctx context.Context, params *PivotLevelsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPivotLevelsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -5098,6 +5481,80 @@ func NewGetBarsRequest(server string, params *GetBarsParams) (*http.Request, err
 	return req, nil
 }
 
+// NewLatestDecisionRequest constructs an http.Request for the LatestDecision method
+func NewLatestDecisionRequest(server string, params *LatestDecisionParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/trading/api/retro/v1/latest_decision")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "from", params.From, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "to", params.To, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "market", params.Market, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "symbol", params.Symbol, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewManualPaperOrdersRequest constructs an http.Request for the ManualPaperOrders method
 func NewManualPaperOrdersRequest(server string, params *ManualPaperOrdersParams) (*http.Request, error) {
 	var err error
@@ -5297,6 +5754,128 @@ func NewMockRoundTripsRequest(server string, params *MockRoundTripsParams) (*htt
 		if params.Venue != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "venue", *params.Venue, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPivotLevelsRequest constructs an http.Request for the PivotLevels method
+func NewPivotLevelsRequest(server string, params *PivotLevelsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/trading/api/retro/v1/pivot_levels")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "symbol", params.Symbol, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.Market != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "market", *params.Market, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tf", params.Tf, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "from", params.From, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "to", params.To, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "date"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.IncludeProvisional != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "include_provisional", *params.IncludeProvisional, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -6492,6 +7071,13 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	GetBarsWithResponse(ctx context.Context, params *GetBarsParams, reqEditors ...RequestEditorFn) (*GetBarsResult, error)
 
+	// LatestDecisionWithResponse performs a GET /trading/api/retro/v1/latest_decision (the `LatestDecision` operationId) request.
+	//
+	// Latest stored judgement for one symbol in the KST date window. Returns zero or one row, without retrospective enrichment.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	LatestDecisionWithResponse(ctx context.Context, params *LatestDecisionParams, reqEditors ...RequestEditorFn) (*LatestDecisionResult, error)
+
 	// ManualPaperOrdersWithResponse performs a GET /trading/api/retro/v1/manual_paper_orders (the `ManualPaperOrders` operationId) request.
 	//
 	// Count and rows share one read-only snapshot. Manual Alpaca paper ledger orders and foreground ORB paper ledger orders in the dedicated per-session namespace, one row per order. A sell is paired only through an explicit link recorded on the sell. A booked crypto fee is reported; this operation never books one.
@@ -6512,6 +7098,13 @@ type ClientWithResponsesInterface interface {
 	//
 	// Returns a wrapper object for the known response body format(s).
 	MockRoundTripsWithResponse(ctx context.Context, params *MockRoundTripsParams, reqEditors ...RequestEditorFn) (*MockRoundTripsResult, error)
+
+	// PivotLevelsWithResponse performs a GET /trading/api/retro/v1/pivot_levels (the `PivotLevels` operationId) request.
+	//
+	// Confirmed swing highs and lows (rule v1, fixed: 2 bars left, 2 bars right, strict). A pivot is known only after its second right bar closes; confirmed_at is that bar's close. A window holding an incomplete bar, a missing bar or a session-segment boundary yields no pivot (unknowns state why). With include_provisional=true the newest unconfirmed candidates follow the confirmed rows, flagged provisional=true. Maximum date span: 366 days inclusive; bar_time falls in the requested KST days. Count and rows share one read-only snapshot.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	PivotLevelsWithResponse(ctx context.Context, params *PivotLevelsParams, reqEditors ...RequestEditorFn) (*PivotLevelsResult, error)
 
 	// RetroDayWithResponse performs a GET /trading/api/retro/v1/retro_day (the `RetroDay` operationId) request.
 	//
@@ -6746,6 +7339,82 @@ func (r GetBarsResult) ContentType() string {
 	return ""
 }
 
+type LatestDecisionResult struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *LatestDecisionResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r LatestDecisionResult) GetJSON200() *LatestDecisionResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r LatestDecisionResult) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r LatestDecisionResult) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r LatestDecisionResult) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r LatestDecisionResult) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r LatestDecisionResult) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r LatestDecisionResult) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r LatestDecisionResult) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r LatestDecisionResult) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r LatestDecisionResult) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ManualPaperOrdersResult struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -6968,6 +7637,82 @@ func (r MockRoundTripsResult) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r MockRoundTripsResult) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PivotLevelsResult struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PivotLevelsResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *Error
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PivotLevelsResult) GetJSON200() *PivotLevelsResponse {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r PivotLevelsResult) GetJSON401() *Error {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r PivotLevelsResult) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r PivotLevelsResult) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r PivotLevelsResult) GetJSON422() *Error {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r PivotLevelsResult) GetJSON503() *Error {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PivotLevelsResult) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PivotLevelsResult) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PivotLevelsResult) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PivotLevelsResult) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -7836,6 +8581,19 @@ func (c *ClientWithResponses) GetBarsWithResponse(ctx context.Context, params *G
 	return ParseGetBarsResult(rsp)
 }
 
+// LatestDecisionWithResponse performs a GET /trading/api/retro/v1/latest_decision (the `LatestDecision` operationId) request.
+//
+// Latest stored judgement for one symbol in the KST date window. Returns zero or one row, without retrospective enrichment.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) LatestDecisionWithResponse(ctx context.Context, params *LatestDecisionParams, reqEditors ...RequestEditorFn) (*LatestDecisionResult, error) {
+	rsp, err := c.LatestDecision(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseLatestDecisionResult(rsp)
+}
+
 // ManualPaperOrdersWithResponse performs a GET /trading/api/retro/v1/manual_paper_orders (the `ManualPaperOrders` operationId) request.
 //
 // Count and rows share one read-only snapshot. Manual Alpaca paper ledger orders and foreground ORB paper ledger orders in the dedicated per-session namespace, one row per order. A sell is paired only through an explicit link recorded on the sell. A booked crypto fee is reported; this operation never books one.
@@ -7873,6 +8631,19 @@ func (c *ClientWithResponses) MockRoundTripsWithResponse(ctx context.Context, pa
 		return nil, err
 	}
 	return ParseMockRoundTripsResult(rsp)
+}
+
+// PivotLevelsWithResponse performs a GET /trading/api/retro/v1/pivot_levels (the `PivotLevels` operationId) request.
+//
+// Confirmed swing highs and lows (rule v1, fixed: 2 bars left, 2 bars right, strict). A pivot is known only after its second right bar closes; confirmed_at is that bar's close. A window holding an incomplete bar, a missing bar or a session-segment boundary yields no pivot (unknowns state why). With include_provisional=true the newest unconfirmed candidates follow the confirmed rows, flagged provisional=true. Maximum date span: 366 days inclusive; bar_time falls in the requested KST days. Count and rows share one read-only snapshot.
+//
+// Returns a wrapper object for the known response body format(s).
+func (c *ClientWithResponses) PivotLevelsWithResponse(ctx context.Context, params *PivotLevelsParams, reqEditors ...RequestEditorFn) (*PivotLevelsResult, error) {
+	rsp, err := c.PivotLevels(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePivotLevelsResult(rsp)
 }
 
 // RetroDayWithResponse performs a GET /trading/api/retro/v1/retro_day (the `RetroDay` operationId) request.
@@ -8143,6 +8914,67 @@ func ParseGetBarsResult(rsp *http.Response) (*GetBarsResult, error) {
 	return response, nil
 }
 
+// ParseLatestDecisionResult parses an HTTP response from a LatestDecisionWithResponse call
+func ParseLatestDecisionResult(rsp *http.Response) (*LatestDecisionResult, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &LatestDecisionResult{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LatestDecisionResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseManualPaperOrdersResult parses an HTTP response from a ManualPaperOrdersWithResponse call
 func ParseManualPaperOrdersResult(rsp *http.Response) (*ManualPaperOrdersResult, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -8281,6 +9113,67 @@ func ParseMockRoundTripsResult(rsp *http.Response) (*MockRoundTripsResult, error
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest MockRoundTripsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePivotLevelsResult parses an HTTP response from a PivotLevelsWithResponse call
+func ParsePivotLevelsResult(rsp *http.Response) (*PivotLevelsResult, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PivotLevelsResult{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PivotLevelsResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

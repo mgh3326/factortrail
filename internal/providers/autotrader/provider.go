@@ -7,7 +7,7 @@
 //
 // What the layer guarantees:
 //
-//   - The base URL comes from Config only. A call chooses one of sixteen fixed
+//   - The base URL comes from Config only. A call chooses one of eighteen fixed
 //     operations through a typed method; no argument is a URL, path or
 //     operation name.
 //   - The read token is read once from a file and sent only as the
@@ -305,7 +305,7 @@ func decodeObject(body []byte) (Result, error) {
 	return res, nil
 }
 
-// The sixteen operations. Each calls its one fixed generated method exactly
+// The eighteen operations. Each calls its one fixed generated method exactly
 // once.
 
 func (p *Provider) RetroDay(ctx context.Context, q *RetroDayParams) (Result, error) {
@@ -364,6 +364,11 @@ func (p *Provider) LatestDecision(ctx context.Context, q *RetroDecisionsParams) 
 		}
 		return p.client.Client.Do(req)
 	})
+}
+
+// PivotLevels reads the confirmed swing highs and lows (hk 8830).
+func (p *Provider) PivotLevels(ctx context.Context, q *PivotLevelsParams) (Result, error) {
+	return p.call(ctx, func(ctx context.Context) (*http.Response, error) { return p.client.PivotLevels(ctx, q) })
 }
 
 func (p *Provider) RetroDecisions(ctx context.Context, q *RetroDecisionsParams) (Result, error) {

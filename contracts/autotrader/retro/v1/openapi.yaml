@@ -575,11 +575,16 @@ paths:
         required: true
         schema:
           type: string
+          description: 15m, 1h and 4h bars are aggregated from the stored 1m rows
+            of the same market (hk 8829); 5m and 60m are unsupported.
           enum:
           - 1m
           - 5m
           - 60m
           - 1d
+          - 15m
+          - 1h
+          - 4h
       - name: from
         in: query
         required: true
@@ -611,6 +616,111 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GetBarsResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/pivot_levels:
+    get:
+      operationId: pivot_levels
+      description: >-
+        Confirmed swing highs and lows (rule v1, fixed: 2 bars left, 2 bars
+        right, strict). A pivot is known only after its second right bar closes;
+        confirmed_at is that bar's close. A window holding an incomplete bar, a
+        missing bar or a session-segment boundary yields no pivot (unknowns
+        state why). With include_provisional=true the newest unconfirmed
+        candidates follow the confirmed rows, flagged provisional=true.
+        Maximum date span: 366 days inclusive; bar_time falls in the requested
+        KST days. Count and rows share one read-only snapshot.
+      parameters:
+      - name: symbol
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: market
+        in: query
+        required: false
+        description: Explicit market selection; when omitted, inferred from symbol.
+        schema:
+          type: string
+          enum: [kr, us, crypto]
+      - name: tf
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 1h is aggregated from the stored 1m rows (hk 8829, closed
+            buckets only); 1d reads the stored daily bars.
+          enum:
+          - 1h
+          - 1d
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: include_provisional
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - 'true'
+          - 'false'
+          default: 'false'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      - name: cursor
+        in: query
+        required: false
+        schema: *id001
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PivotLevelsResponse'
         '401':
           description: auth_missing or auth_invalid
           content:
@@ -847,6 +957,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RetroDecisionsResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/latest_decision:
+    get:
+      operationId: latest_decision
+      description: Latest stored judgement for one symbol in the KST date window. Returns zero or one row, without retrospective enrichment.
+      parameters:
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: market
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - kr
+          - us
+          - crypto
+      - name: symbol
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:/\-]{1,32}$
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LatestDecisionResponse'
         '401':
           description: auth_missing or auth_invalid
           content:
@@ -1926,21 +2105,25 @@ components:
           - US_DAY
           - UNKNOWN
         value:
-          description: Per-bar traded value of a kr/us 1m bar, exact decimal. Absent
+          description: Per-bar traded value of a kr/us 1m bar (or the sum over an aggregated
+            bar whose minutes all state one), exact decimal. Absent
             (never 0) when storage holds NULL; value_reason says why.
           type: string
           pattern: ^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$
         value_reason:
-          description: Present only when value is absent on a kr/us 1m bar.
+          description: Present only when value is absent on a kr/us 1m bar or on an
+            aggregated bar (value is summed only when every minute's value is known).
           $ref: '#/components/schemas/UnknownReason'
         first_received_at:
-          description: First receipt time (research retrieved_at) of a kr/us 1m bar.
-            Absent when the row came from a backfill/promotion batch.
+          description: First receipt time of a 1m bar. For kr/us it is the research
+            retrieved_at and is absent when the row came from a backfill/promotion
+            batch. For crypto it is the stored page receipt (source_event_at, hk
+            6701) and is absent when none is stored.
           type: string
           format: date-time
         first_received_reason:
-          description: Present only when first_received_at is absent on a kr/us 1m
-            bar.
+          description: Present only when first_received_at is absent on a kr/us/crypto
+            1m bar.
           $ref: '#/components/schemas/UnknownReason'
         revised_at:
           description: Receipt time of the selected KIS KRX auction revision, if present.
@@ -1950,6 +2133,27 @@ components:
           description: Exact KRW close from the revised KIS KRX 15:30 auction bar, if present.
           type: string
           pattern: ^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$
+        minutes_expected:
+          description: Aggregated 15m/1h/4h bars only (hk 8829). Minutes of the
+            bucket by calendar (crypto) or by its session segment window (kr/us); a
+            bucket ending at its segment end is shorter. Absent on 1m and 1d bars.
+          type: integer
+          minimum: 1
+        minutes_present:
+          description: Aggregated bars only. Distinct stored 1m rows with a full
+            OHLC that went into the bar. Never above minutes_expected.
+          type: integer
+          minimum: 1
+        coverage_reason:
+          description: Aggregated crypto bars with minutes_present below
+            minutes_expected only. no_trade_minutes means a stored collection range
+            spans the whole bucket (the exchange omits minutes without a trade);
+            collection_unproven means no such range was proven, so the missing
+            minutes may be a collection gap. Absent on kr/us bars.
+          type: string
+          enum:
+          - no_trade_minutes
+          - collection_unproven
     GapRow:
       type: object
       additionalProperties: false
@@ -2257,6 +2461,11 @@ components:
           type: string
           pattern: '^[A-Za-z0-9_.:\-]+$'
           maxLength: 64
+        origin:
+          type: string
+          enum:
+          - manual
+          - orb
         venue:
           type: string
           enum:
@@ -2398,6 +2607,105 @@ components:
               $ref: '#/components/schemas/BarRow'
       description: total counts matching bars in the requested interval before pagination,
         or null with count_unavailable. Page length is never total.
+      unevaluatedProperties: false
+    PivotRow:
+      type: object
+      additionalProperties: false
+      description: >-
+        One swing high or low. kind=high carries the bar's high, kind=low its
+        low. bar_time is the bar start (UTC). confirmed_at is the close of the
+        second right bar (daily: the moment that day's bar can no longer move);
+        it is null only on a provisional row.
+      required:
+      - symbol
+      - market
+      - tf
+      - kind
+      - bar_time
+      - price
+      - currency
+      - venue
+      - confirmed_at
+      - provisional
+      properties:
+        symbol:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+        market:
+          type: string
+          enum: [kr, us, crypto]
+        tf:
+          type: string
+          enum:
+          - 1h
+          - 1d
+        kind:
+          type: string
+          enum:
+          - high
+          - low
+        bar_time:
+          type: string
+          format: date-time
+        price:
+          $ref: '#/components/schemas/DecimalValue'
+        currency:
+          type: string
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+        venue:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Za-z0-9_.:\-]+$
+          maxLength: 128
+        confirmed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        provisional:
+          type: boolean
+          description: true for the newest unconfirmed candidate (the highest
+            high or lowest low of the last two closed bars of a live series; a
+            tie yields none). It may still fail to confirm.
+        session_segment:
+          description: Session segment of a kr/us 1h bar; a pivot window never
+            crosses it. Absent for crypto and daily bars.
+          type: string
+          enum:
+          - KRX_REGULAR
+          - KRX_AFTER
+          - NXT_PRE
+          - NXT_OVERLAP
+          - NXT_POST
+          - US_PRE
+          - US_REGULAR
+          - US_POST
+        missing_reason:
+          description: Present only on a provisional row (confirmed_at is null
+            because nothing has confirmed it yet).
+          type: string
+          enum:
+          - not_applicable
+    PivotLevelsResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        required:
+        - data
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/PivotRow'
+      description: >-
+        total counts the pivot rows before pagination, or null with
+        count_unavailable when the bar read was cut off. Confirmed rows come first
+        (bar_time, venue, session_segment, high before low), provisional rows
+        last. unknowns: incomplete_evidence when a window was suppressed by an
+        incomplete bar, missing_data when a bar is missing inside a series.
       unevaluatedProperties: false
     DataGapsResponse:
       allOf:
@@ -2930,6 +3238,39 @@ components:
           $ref: '#/components/schemas/DecimalValue'
         sell_fill_reason:
           $ref: '#/components/schemas/DecisionReason'
+    LatestDecisionResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        properties:
+          data:
+            type: array
+            maxItems: 1
+            items:
+              type: object
+              additionalProperties: false
+              required: [symbol, decided_at, decision_kind, side, strategy, stop_price, reference_price, reference_kind]
+              properties:
+                symbol:
+                  type: string
+                  pattern: '^[A-Za-z0-9_.:/-]{1,32}$'
+                decided_at:
+                  type: string
+                  format: date-time
+                decision_kind:
+                  type: [string, 'null']
+                  pattern: '^[A-Za-z0-9_.:-]{1,64}$'
+                side:
+                  enum: [buy, sell, null]
+                strategy:
+                  type: [string, 'null']
+                  pattern: '^[A-Za-z0-9_.:-]{1,64}$'
+                stop_price:
+                  $ref: '#/components/schemas/DecimalValue'
+                reference_price:
+                  $ref: '#/components/schemas/DecimalValue'
+                reference_kind:
+                  enum: [limit, approval_price, quote_at_decision, candidate_price, null]
     RetroDecisionsResponse:
       allOf:
       - $ref: '#/components/schemas/Envelope'

@@ -89,13 +89,14 @@ func Load(t testing.TB) map[string]Example {
 	return out
 }
 
-// Operations are the sixteen operations, in the contract's order.
+// Operations are the eighteen operations, in the contract's order.
 var Operations = []string{
 	"retro_day", "retro_symbol", "retro_funnel", "retro_scoreboard",
 	"retro_positions", "mock_experiments", "mock_round_trips", "manual_paper_orders",
 	"get_bars", "data_gaps", "retro_trades",
 	"retro_decisions", "retro_timeline", "session_observation",
 	"retro_symbol_events", "us_mover_causes",
+	"latest_decision", "pivot_levels",
 }
 
 // Request is one request the fake saw.
