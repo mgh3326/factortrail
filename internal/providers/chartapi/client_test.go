@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const testToken = "0123456789abcdef0"
+var testToken = strings.Repeat("t", 17)
 
 func TestNewRefusesNonLoopbackURLsAndShortTokens(t *testing.T) {
 	for _, tc := range []struct{ url, token string }{

@@ -14,7 +14,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 )
 
-const chartTestToken = "0123456789abcdef0"
+var chartTestToken = strings.Repeat("t", 17)
 
 // chartAPIServer answers /v1/bars the way fillwire does for a fully collected
 // series: bearer-checked, one confirmed bar per expected minute (or day). high

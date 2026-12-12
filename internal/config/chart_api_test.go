@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const chartToken = "0123456789abcdef0"
+var chartToken = strings.Repeat("t", 17)
 
 func TestChartAPIUnsetLeavesTheReadersInPlace(t *testing.T) {
 	cfg, err := Load([]string{"--profile", "retro"}, env(fullAccess))
