@@ -93,7 +93,7 @@ func (s server) symbolPrices(ctx context.Context, selected selection, run autotr
 	if err != nil {
 		view.Status = autotrader.LatestErrorStatus(err)
 	} else {
-		s.markCollectionRead("board", "research."+selected.Market+"_candles_1m")
+		s.markCollectionRead("board", "public."+selected.Market+"_candles_1m")
 		view.Stored = &stored
 		if stored.NextCursor != "" {
 			view.NextURL = view.RetroURL + "&price_cursor=" + url.QueryEscape(stored.NextCursor)
@@ -175,7 +175,7 @@ func (s server) readLatestPrices(ctx context.Context, view *priceMinutes, market
 		if err != nil {
 			item.Status = autotrader.LatestErrorStatus(err)
 		} else {
-			s.markCollectionRead("board", "research."+market+"_candles_1m")
+			s.markCollectionRead("board", "public."+market+"_candles_1m")
 			item.Result = &result
 		}
 		view.Results = append(view.Results, item)
@@ -191,7 +191,7 @@ func (s server) readLatestRSI(ctx context.Context, view *priceMinutes, market, s
 			view.LatestRSIError = "저장 분봉을 읽을 수 없습니다"
 		} else {
 			stored = bars
-			s.markCollectionRead("board", "research."+market+"_candles_1m")
+			s.markCollectionRead("board", "public."+market+"_candles_1m")
 		}
 	}
 	view.LatestRSI = calculateLatestRSI(market, view.Results, stored, now)

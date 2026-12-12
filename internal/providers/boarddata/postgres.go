@@ -194,15 +194,19 @@ func (p *Postgres) ReadListingVenue(ctx context.Context, symbol string) (string,
 	return venue, nil
 }
 
-const krSessionMinutesQuery = `SELECT time_utc, venue, session_segment, close::double precision, retrieved_at
-	FROM research.kr_candles_1m
+// The live RSI uses the values and receipt time the board could first have
+// known, so it reads the first-receipt evidence view.
+const krSessionMinutesQuery = `SELECT time AS time_utc, venue, session_segment, close::double precision, retrieved_at
+	FROM public.kr_candles_1m_evidence
 	WHERE symbol = $1 AND session_date_kst = $2
-	ORDER BY venue, time_utc`
+	ORDER BY venue, time`
 
-const usSessionMinutesQuery = `SELECT time_utc, venue, session_segment, close::double precision, retrieved_at
-	FROM research.us_candles_1m
+// The live RSI uses the values and receipt time the board could first have
+// known, so it reads the first-receipt evidence view; exchange maps to Venue.
+const usSessionMinutesQuery = `SELECT time AS time_utc, exchange AS venue, session_segment, close::double precision, retrieved_at
+	FROM public.us_candles_1m_evidence
 	WHERE symbol = $1 AND session_date = $2
-	ORDER BY venue, time_utc`
+	ORDER BY exchange, time`
 
 const usListingVenueQuery = `SELECT exchange FROM public.us_symbol_universe WHERE symbol = $1 AND is_active IS TRUE`
 

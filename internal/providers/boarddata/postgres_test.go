@@ -2,7 +2,14 @@ package boarddata
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,17 +42,213 @@ func TestPostgresPoolSettings(t *testing.T) {
 	}
 }
 
-func TestLiveRSIQueriesMatchResearchCandleSchemas(t *testing.T) {
-	for name, query := range map[string]string{"KR": krSessionMinutesQuery, "US": usSessionMinutesQuery} {
-		if !strings.Contains(query, "venue, session_segment, close::double precision, retrieved_at") || !strings.Contains(query, "ORDER BY venue, time_utc") {
-			t.Errorf("%s query missing venue, session or receipt timestamp: %s", name, query)
+func TestNoGoFileReferencesRetiredMinuteTables(t *testing.T) {
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
+			break
 		}
-		if strings.Contains(query, "exchange") {
-			t.Errorf("%s query references a non-schema exchange column: %s", name, query)
+		parent := filepath.Dir(root)
+		if parent == root {
+			t.Fatal("could not locate repository root")
+		}
+		root = parent
+	}
+	retired := []string{
+		"research." + "kr_candles_1m",
+		"research." + "us_candles_1m",
+		"research." + "crypto_candles_1m",
+	}
+	// These two test files retain the old table label only inside canned AT
+	// quote responses, preserving the historical upstream payload fixture.
+	legacyPayloadFixtureFiles := map[string]bool{
+		"internal/board/order_boards_test.go":              true,
+		"internal/providers/autotrader/orderboard_test.go": true,
+	}
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || filepath.Ext(path) != ".go" {
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if legacyPayloadFixtureFiles[filepath.ToSlash(relative)] {
+			return nil
+		}
+		source, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, name := range retired {
+			if strings.Contains(string(source), name) {
+				t.Errorf("%s still references %s", path, name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublicMinuteQueriesUseFirstReceiptFixtureRows(t *testing.T) {
+	conn, dsn := publicMinuteFixtureDB(t)
+	ctx := context.Background()
+	date := "2026-12-04"
+	provider, err := OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open boarddata provider: %v", err)
+	}
+	defer provider.Close()
+	gotBars, err := provider.moverBars(ctx, date, []string{"005930"})
+	if err != nil {
+		t.Fatalf("read public minute fixtures through boarddata: %v", err)
+	}
+	gotGolden, err := json.Marshal(gotBars["005930"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const legacyBoardPayloadGolden = `[{"At":"2026-12-04T00:00:00Z","ReceivedAt":"2026-12-04T00:01:00Z","Venue":"KRX","Segment":"KRX_REGULAR","Open":99,"Close":100,"Value":1000}]`
+	if string(gotGolden) != legacyBoardPayloadGolden {
+		t.Fatalf("public boarddata payload = %s, want legacy-shape golden %s", gotGolden, legacyBoardPayloadGolden)
+	}
+	var exists string
+	if err := conn.QueryRow(ctx, barExistsQuery, date, []string{"005930"}).Scan(&exists); err != nil || exists != "005930" {
+		t.Fatalf("public presence probe = %q, %v", exists, err)
+	}
+	var previous string
+	if err := conn.QueryRow(ctx, prevSessionDatesQuery, "2026-12-07", prevSessionLookbackDays,
+		time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)).Scan(&previous); err != nil || previous != date {
+		t.Fatalf("public minute session evidence = %q, %v", previous, err)
+	}
+	var usualSymbol, usualDate string
+	var usualValue float64
+	if err := conn.QueryRow(ctx, usualQuery, []string{"005930"}, "2026-12-07", "15:30", usualLookbackDays).Scan(&usualSymbol, &usualDate, &usualValue); err != nil {
+		t.Fatal(err)
+	}
+	if usualSymbol != "005930" || usualDate != date || usualValue != 1000 {
+		t.Fatalf("usual-value row = %q %q %.2f", usualSymbol, usualDate, usualValue)
+	}
+	checkSession := func(name, query, symbol, date, wantVenue string, wantClose float64) {
+		t.Helper()
+		var gotVenue, gotSession string
+		var gotAt, gotReceived time.Time
+		var gotClose float64
+		if err := conn.QueryRow(ctx, query, symbol, date).Scan(&gotAt, &gotVenue, &gotSession, &gotClose, &gotReceived); err != nil {
+			t.Fatalf("%s public evidence query: %v", name, err)
+		}
+		if gotVenue != wantVenue || gotSession == "" || gotClose != wantClose || gotReceived.IsZero() || gotAt.IsZero() {
+			t.Errorf("%s evidence row = %s %q %q %.2f %s", name, gotAt, gotVenue, gotSession, gotClose, gotReceived)
 		}
 	}
-	if !strings.Contains(usSessionMinutesQuery, "session_date = $2") {
-		t.Fatalf("US query must use indexed session_date: %s", usSessionMinutesQuery)
+	checkSession("KR", krSessionMinutesQuery, "005930", date, "KRX", 100)
+	checkSession("US", usSessionMinutesQuery, "AAPL", date, "NASD", 324.61)
+}
+
+func publicMinuteFixtureDB(t *testing.T) (*pgx.Conn, string) {
+	t.Helper()
+	adminDSN := os.Getenv("FACTORTRAIL_TEST_POSTGRES_DSN")
+	if adminDSN == "" {
+		t.Skip("FACTORTRAIL_TEST_POSTGRES_DSN is not set; database query fixtures run in CI")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, adminDSN)
+	if err != nil {
+		t.Fatalf("connect fixture PostgreSQL: %v", err)
+	}
+	var random [6]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		admin.Close(ctx)
+		t.Fatal(err)
+	}
+	database := "ft_minutes_" + hex.EncodeToString(random[:])
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+database); err != nil {
+		admin.Close(ctx)
+		t.Fatalf("create fixture database: %v", err)
+	}
+	dsn, err := url.Parse(adminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn.Path = "/" + database
+	conn, err := pgx.Connect(ctx, dsn.String())
+	if err != nil {
+		admin.Exec(ctx, "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)")
+		admin.Close(ctx)
+		t.Fatalf("connect fixture database: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close(ctx)
+		_, _ = admin.Exec(ctx, "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)")
+		_ = admin.Close(ctx)
+	})
+	fixture := `
+	CREATE TABLE public.kr_candles_1m (
+	 time timestamptz NOT NULL, symbol text NOT NULL, venue text NOT NULL,
+	 open numeric, high numeric, low numeric, close numeric, volume numeric, value numeric,
+	 session_date_kst date NOT NULL, session_segment text NOT NULL, source text, retrieved_at timestamptz,
+	 batch_id text, receipt_ohlcv jsonb
+	);
+	CREATE VIEW public.kr_candles_1m_evidence AS
+	 SELECT time, symbol, venue,
+	  CASE WHEN receipt_ohlcv IS NULL THEN open ELSE (receipt_ohlcv ->> 0)::numeric END AS open,
+	  CASE WHEN receipt_ohlcv IS NULL THEN high ELSE (receipt_ohlcv ->> 1)::numeric END AS high,
+	  CASE WHEN receipt_ohlcv IS NULL THEN low ELSE (receipt_ohlcv ->> 2)::numeric END AS low,
+	  CASE WHEN receipt_ohlcv IS NULL THEN close ELSE (receipt_ohlcv ->> 3)::numeric END AS close,
+	  CASE WHEN receipt_ohlcv IS NULL THEN volume ELSE (receipt_ohlcv ->> 4)::numeric END AS volume,
+	  CASE WHEN receipt_ohlcv IS NULL THEN value ELSE (receipt_ohlcv ->> 5)::numeric END AS value,
+	  session_date_kst, session_segment, source, retrieved_at, batch_id
+	 FROM public.kr_candles_1m;
+	CREATE TABLE public.us_candles_1m (
+	 time timestamptz NOT NULL, symbol text NOT NULL, exchange text NOT NULL,
+	 open numeric, high numeric, low numeric, close numeric, volume numeric, value numeric,
+	 session_date date NOT NULL, session_segment text NOT NULL, source text, retrieved_at timestamptz,
+	 batch_id text, receipt_ohlcv jsonb
+	);
+	CREATE VIEW public.us_candles_1m_evidence AS
+	 SELECT time, symbol, exchange,
+	  CASE WHEN receipt_ohlcv IS NULL THEN open ELSE (receipt_ohlcv ->> 0)::numeric END AS open,
+	  CASE WHEN receipt_ohlcv IS NULL THEN high ELSE (receipt_ohlcv ->> 1)::numeric END AS high,
+	  CASE WHEN receipt_ohlcv IS NULL THEN low ELSE (receipt_ohlcv ->> 2)::numeric END AS low,
+	  CASE WHEN receipt_ohlcv IS NULL THEN close ELSE (receipt_ohlcv ->> 3)::numeric END AS close,
+	  CASE WHEN receipt_ohlcv IS NULL THEN volume ELSE (receipt_ohlcv ->> 4)::numeric END AS volume,
+	  CASE WHEN receipt_ohlcv IS NULL THEN value ELSE (receipt_ohlcv ->> 5)::numeric END AS value,
+	  session_date, session_segment, source, retrieved_at, batch_id
+	 FROM public.us_candles_1m;
+	CREATE TABLE public.krx_official_daily (symbol text, close_price numeric, session_date date);
+	CREATE TABLE public.kr_candles_1d (symbol text, venue text, time timestamptz);
+	INSERT INTO public.kr_candles_1m
+	 (time, symbol, venue, open, high, low, close, volume, value, session_date_kst, session_segment, source, retrieved_at, batch_id, receipt_ohlcv)
+	VALUES ('2026-12-04 00:00:00+00', '005930', 'KRX', 999, 1000, 98, 999, 10, 99999,
+	 '2026-12-04', 'KRX_REGULAR', 'KIS', '2026-12-04 00:01:00+00', 'fillwire-1', '[99,101,98,100,10,1000]');
+	INSERT INTO public.us_candles_1m
+	 (time, symbol, exchange, open, high, low, close, volume, value, session_date, session_segment, source, retrieved_at, batch_id, receipt_ohlcv)
+	VALUES ('2026-12-04 15:00:00+00', 'AAPL', 'NASD', 400, 401, 399, 399, 2, 99999,
+	 '2026-12-04', 'US_REGULAR', 'KIS', '2026-12-04 15:01:00+00', 'fillwire-2', '[324.50,325,324,324.61,2,1000]');`
+	if _, err := conn.Exec(ctx, fixture); err != nil {
+		t.Fatalf("create public minute fixtures: %v", err)
+	}
+	return conn, dsn.String()
+}
+
+func TestLiveRSIQueriesUsePublicEvidenceShape(t *testing.T) {
+	if !strings.Contains(krSessionMinutesQuery, "FROM public.kr_candles_1m_evidence") ||
+		!strings.Contains(krSessionMinutesQuery, "time AS time_utc, venue, session_segment, close::double precision, retrieved_at") ||
+		!strings.Contains(krSessionMinutesQuery, "ORDER BY venue, time") {
+		t.Errorf("KR live RSI query does not use first-receipt values in the public shape: %s", krSessionMinutesQuery)
+	}
+	if !strings.Contains(usSessionMinutesQuery, "FROM public.us_candles_1m_evidence") ||
+		!strings.Contains(usSessionMinutesQuery, "time AS time_utc, exchange AS venue, session_segment, close::double precision, retrieved_at") ||
+		!strings.Contains(usSessionMinutesQuery, "ORDER BY exchange, time") ||
+		!strings.Contains(usSessionMinutesQuery, "session_date = $2") {
+		t.Errorf("US live RSI query does not use first-receipt values in the public shape: %s", usSessionMinutesQuery)
 	}
 }
 
@@ -89,7 +292,7 @@ func TestMoverQueriesAreSchemaQualifiedReadOnlySelects(t *testing.T) {
 		"candle close": prevCloseCandlesQuery, "session dates": prevSessionDatesQuery,
 		"usual": usualQuery, "sector": sectorQuery,
 	}
-	tables := []string{"invest_momentum_event_snapshots", "kr_candles_1m", "krx_official_daily", "kr_candles_1d", "symbol_sectors", "kr_symbol_universe", "toss_investor_ranking_rows", "toss_sector_members"}
+	tables := []string{"invest_momentum_event_snapshots", "krx_official_daily", "kr_candles_1d", "symbol_sectors", "kr_symbol_universe", "toss_investor_ranking_rows", "toss_sector_members"}
 	for name, query := range queries {
 		fields := strings.Fields(strings.ToUpper(query))
 		if len(fields) == 0 || fields[0] != "SELECT" {
@@ -112,7 +315,9 @@ func TestMoverQueriesAreSchemaQualifiedReadOnlySelects(t *testing.T) {
 			t.Errorf("no schema-qualified use of %s", table)
 		}
 	}
-	if !strings.Contains(moverBarsQuery, "session_date_kst = $1::date") || !strings.Contains(usualQuery, "venue = 'KRX'") {
+	if !strings.Contains(moverBarsQuery, "public.kr_candles_1m_evidence") || !strings.Contains(moverBarsQuery, "time AS time_utc") ||
+		!strings.Contains(usualQuery, "public.kr_candles_1m_evidence") || !strings.Contains(usualQuery, "venue = 'KRX'") ||
+		!strings.Contains(barExistsQuery, "public.kr_candles_1m") {
 		t.Error("bar queries must filter by the KST session date and keep KRX apart")
 	}
 	if !strings.Contains(prevCloseOfficialQuery, "session_date = $2::date") ||
@@ -158,10 +363,10 @@ func TestPrevSessionDatesQueryChecksBoundedAnySymbolEvidence(t *testing.T) {
 		"from public.kr_candles_1d as c",
 		"c.time >= d.session_date::timestamp at time zone 'asia/seoul'",
 		"c.time < (d.session_date + 1)::timestamp at time zone 'asia/seoul'",
-		"from research.kr_candles_1m as m",
+		"from public.kr_candles_1m as m",
 		"m.session_date_kst = d.session_date",
-		"m.time_utc >= d.session_date::timestamp at time zone 'asia/seoul'",
-		"m.time_utc < (d.session_date + 1)::timestamp at time zone 'asia/seoul'",
+		"m.time >= d.session_date::timestamp at time zone 'asia/seoul'",
+		"m.time < (d.session_date + 1)::timestamp at time zone 'asia/seoul'",
 		"limit 1",
 	} {
 		if !strings.Contains(query, part) {

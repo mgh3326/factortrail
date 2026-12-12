@@ -326,7 +326,7 @@ func mcpReadCollections(tool string, args map[string]any) []string {
 		if market != "kr" && market != "us" {
 			return nil
 		}
-		return []string{"research." + market + "_candles_1m"}
+		return []string{"public." + market + "_candles_1m"}
 	case "get_bars", "retro_symbol_minutes":
 		if market != "kr" && market != "us" && market != "crypto" {
 			return nil
@@ -339,7 +339,7 @@ func mcpReadCollections(tool string, args map[string]any) []string {
 			tf = "1m"
 		}
 		if tf == "1m" {
-			return []string{"research." + market + "_candles_1m"}
+			return []string{"public." + market + "_candles_1m"}
 		}
 		if tf == "1d" {
 			return []string{"public." + market + "_candles_1d"}
