@@ -113,6 +113,17 @@ func validDecimal(s string) (*big.Rat, bool) {
 	return r, true
 }
 
+// FirstBarOpen is the open of the first bar of a timeframe step that opens at
+// or after t, on the UTC grid every bar is aligned to.
+func FirstBarOpen(t time.Time, step time.Duration) time.Time {
+	sec := int64(step / time.Second)
+	first := time.Unix(t.Unix()-((t.Unix()%sec)+sec)%sec, 0).UTC()
+	if first.Before(t) {
+		first = first.Add(step)
+	}
+	return first
+}
+
 // Validate applies every rule that does not need the database clock.
 func (p TradePlan) Validate() error {
 	switch p.AuthorKind {
@@ -147,6 +158,9 @@ func (p TradePlan) Validate() error {
 	}
 	if p.ExpiresAt.Sub(p.PublishedAt) > MaxPlanBars*step {
 		return invalid("a plan spans at most %d bars of its tf", MaxPlanBars)
+	}
+	if FirstBarOpen(p.PublishedAt, step).Add(step).After(p.ExpiresAt) {
+		return invalid("expires_at must leave room for a whole bar of tf after published_at")
 	}
 	if len(p.SourceRef) > MaxSourceRef {
 		return invalid("source_ref is at most %d bytes", MaxSourceRef)

@@ -45,6 +45,7 @@ func TestTradePlanValidateRefusals(t *testing.T) {
 		"partial":              func(p *TradePlan) { p.Partial = "third" },
 		"expiry not after":     func(p *TradePlan) { p.ExpiresAt = p.PublishedAt },
 		"window too long":      func(p *TradePlan) { p.TF, p.ExpiresAt = "15m", p.PublishedAt.Add(2001*15*time.Minute) },
+		"no whole bar":         func(p *TradePlan) { p.TF, p.ExpiresAt = "1d", p.PublishedAt.Add(time.Second).Add(23*time.Hour) },
 		"zone inverted":        func(p *TradePlan) { p.EntryLow, p.EntryHigh = "58748.73", "57157.25" },
 		"decimal text":         func(p *TradePlan) { p.EntryLow = "5.7e4" },
 		"zero stop":            func(p *TradePlan) { p.Stop = "0" },

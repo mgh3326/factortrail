@@ -270,3 +270,47 @@ func TestOnlyBarsOpeningAtOrAfterPublicationAreUsed(t *testing.T) {
 		t.Errorf("bars at 02:30 = %d, want 2 closed ones", len(got))
 	}
 }
+
+// close_back fills at the confirming close, so R, the entry price and the moved
+// stop are measured from it, not from the zone edge.
+func TestCloseBackIsScoredFromTheConfirmingClose(t *testing.T) {
+	// zone 100-110, stop 90; bar 1 confirms with close 111, bar 2 reaches T1 120
+	bars := seq(hb{"112", "104", "108"}, hb{"113", "107", "111"}, hb{"125", "112", "122"})
+	r := eval(longPlan("close_back", "none", "120"), bars, midway)
+	wantState(t, r, StateTargetHit, ReasonLastTargetHit)
+	wantR(t, r, "0.4286") // (120-111)/(111-90), not (120-110)/(110-90)
+	if r.EntryPrice != "111" {
+		t.Errorf("entry price = %q, want the confirming close 111", r.EntryPrice)
+	}
+	// half at T1, the rest stopped at the real entry 111 from the next bar on
+	half := eval(longPlan("close_back", "half_at_t1_then_stop_to_entry", "120", "130"),
+		seq(hb{"112", "104", "108"}, hb{"113", "107", "111"}, hb{"121", "112", "118"}, hb{"119", "110", "112"}), midway)
+	wantState(t, half, StateStopped, ReasonStopToEntry)
+	wantR(t, half, "0.2143") // half at (120-111)/21 = 0.4286 -> 0.2143, the rest leaves at 111: 0
+}
+
+// The reviewer's case: the confirming close already sits beyond the first
+// target, so no trade is left to take and the plan is no free win.
+func TestCloseBackWhoseConfirmingCloseIsBeyondTheFirstTargetIsNotATrade(t *testing.T) {
+	bars := seq(hb{"113", "104", "108"}, hb{"126", "104", "125"}, hb{"126", "119", "120"})
+	r := eval(longPlan("close_back", "none", "120"), bars, midway)
+	wantState(t, r, StateNotTriggered, ReasonEntryBeyondTarget)
+	if r.R != nil || r.Entered {
+		t.Errorf("entered %v R %v, want neither", r.Entered, r.R)
+	}
+}
+
+func TestShortCloseBackIsScoredFromTheConfirmingCloseToo(t *testing.T) {
+	// zone 100-110, stop 120, T1 90: bar 1 touches, bar 2 closes 98 (< 100), bar 3 reaches 90
+	r := eval(shortPlan("close_back", "none", "90"), seq(hb{"106", "99", "104"}, hb{"101", "95", "98"}, hb{"97", "89", "91"}), midway)
+	wantState(t, r, StateTargetHit, ReasonLastTargetHit)
+	wantR(t, r, "0.3636") // (98-90)/(120-98)
+}
+
+// Rows recorded before Validate refused them can hold a window with no whole
+// bar; once expired they say nothing was examined instead of a missed entry.
+func TestAWindowWithNoWholeBarIsUnknownNotUntriggered(t *testing.T) {
+	p := longPlan("touch", "none", "120")
+	p.ExpiresAt = t0.Add(30 * time.Minute)
+	wantState(t, Evaluate(p, nil, t0.Add(2*time.Hour)), StateUnknown, ReasonNoBarInWindow)
+}

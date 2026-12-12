@@ -11,8 +11,11 @@
 //
 // Rules, in the order a bar is judged:
 //
-//   - Entry price is the zone edge the rule fills at: a long's entry_high, a
-//     short's entry_low. Gaps through the zone are not modelled.
+//   - Entry price: touch fills at the zone edge, a long's entry_high and a
+//     short's entry_low (gaps through the zone are not modelled); close_back
+//     fills at the confirming bar's close, and risk, R and the moved stop all
+//     use that price. A close at or beyond the first target leaves no trade:
+//     not_triggered.
 //   - touch: the first bar whose range overlaps the zone fills the plan. That
 //     bar cannot be ordered inside itself, so it decides only what it proves:
 //     it reaching the stop alone is a stop, reaching the stop and a target is
@@ -73,6 +76,8 @@ const (
 	ReasonPositionOpen      = "position_open"
 	ReasonExpiredNoEntry    = "expired_without_entry"
 	ReasonStopBeforeEntry   = "stop_before_entry"
+	ReasonEntryBeyondTarget = "close_beyond_first_target"
+	ReasonNoBarInWindow     = "no_bar_in_window"
 	ReasonStopHit           = "stop_hit"
 	ReasonStopToEntry       = "stop_at_entry_after_first_target"
 	ReasonLastTargetHit     = "last_target_hit"
@@ -113,11 +118,7 @@ func Opens(p predictions.PlanRow, now time.Time) []time.Time {
 	if now.Before(end) {
 		end = now
 	}
-	sec := int64(step / time.Second)
-	first := time.Unix(p.PublishedAt.Unix()-((p.PublishedAt.Unix()%sec)+sec)%sec, 0).UTC()
-	if first.Before(p.PublishedAt) {
-		first = first.Add(step)
-	}
+	first := predictions.FirstBarOpen(p.PublishedAt, step)
 	var out []time.Time
 	for o := first; !o.Add(step).After(end) && len(out) < predictions.MaxPlanBars; o = o.Add(step) {
 		out = append(out, o)
@@ -166,12 +167,14 @@ func Evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 	last := len(targets) - 1
 
 	res := Result{}
-	entryText := func() string { // the plan's own text of the entry edge
+	entryText := func() string { // the plan's own text of the entry edge; close_back replaces it at the fill
 		if p.Side == predictions.SideShort {
 			return p.EntryLow
 		}
 		return p.EntryHigh
 	}()
+	// entry and risk start at the zone edge, which is where touch fills; close_back
+	// moves them to the confirming close when it fills.
 	curStop := stop0
 	var firstLeg *big.Rat // R realised by the first half, once it left
 	var lastClose *big.Rat
@@ -263,6 +266,12 @@ func Evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 				}
 				touched = touched || overlap
 				if touched && C.Cmp(zoneHigh) > 0 {
+					if C.Cmp(targets[0]) >= 0 {
+						// the move to the first target already happened: no trade left to take
+						return Result{State: StateNotTriggered, Reason: ReasonEntryBeyondTarget}
+					}
+					entry, entryText = C, bar.Close
+					risk = new(big.Rat).Sub(entry, stop0)
 					filled(open)
 				}
 				continue
@@ -301,6 +310,10 @@ func Evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 	}
 
 	if !now.Before(p.ExpiresAt) {
+		if len(Opens(p, p.ExpiresAt)) == 0 {
+			// no whole bar fits between publication and expiry: nothing was examined
+			return Result{State: StateUnknown, Reason: ReasonNoBarInWindow}
+		}
 		if !res.Entered {
 			return Result{State: StateNotTriggered, Reason: ReasonExpiredNoEntry}
 		}
