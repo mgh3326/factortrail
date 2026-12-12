@@ -94,6 +94,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		tools = append(tools,
 			tool{"chart_prediction_record", func(s *gmcp.Server, _ Retro) { registerChartPredictionRecord(s, o.Predictions) }},
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
+			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines) }},
 			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines) }},
 		)
 	}

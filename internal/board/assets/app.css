@@ -19,6 +19,8 @@
   --unknown-bg: #293544;
   --up: #ff747e;
   --down: #74a6ff;
+  --hit: #6fd6a0;
+  --miss: #ffb067;
 }
 
 @media (prefers-color-scheme: light) {
@@ -43,6 +45,8 @@
     --unknown-bg: #e8edf6;
     --up: #c32636;
     --down: #1552bf;
+    --hit: #0d6b3f;
+    --miss: #9a4300;
   }
 }
 
@@ -311,4 +315,20 @@ header nav { display: flex; gap: 1rem; }
 .pivot text { stroke: var(--panel); stroke-width: 3px; paint-order: stroke; font-size: 11px; }
 .pivot.provisional line { stroke-dasharray: 6 4; }
 .pivot.dim { opacity: .4; }
+.pred line { stroke-width: 2; }
+.pred polygon { stroke-width: 1.5; }
+.pred-glyph { font-size: 11px; stroke: var(--panel); stroke-width: 3px; paint-order: stroke; }
+.pred.hit { stroke: var(--hit); fill: var(--hit); }
+.pred.miss { stroke: var(--miss); fill: var(--miss); }
+.pred.pending, .pred.unknown { stroke: var(--muted); fill: none; }
+.pred.unknown polygon { stroke-dasharray: 2 2; }
+.pred.blind line { stroke-dasharray: 3 3; }
+.chart-scores { margin-top: .5rem; }
+.chart-scores h3 { margin: 0 0 .25rem; font-size: .875rem; }
+.chart-scores h3 small { font-weight: 400; margin-left: .4rem; }
+.chart-scores-table { overflow-x: auto; }
+.chart-scores table { width: 100%; border-collapse: collapse; font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.chart-scores th, .chart-scores td { padding: .3rem .5rem; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+.chart-scores thead { color: var(--muted); font-size: .75rem; }
+.chart-scores tr.blind th { color: var(--accent); }
 .chart-legend, .chart-note { margin: .3rem 0 0; font-size: .75rem; }

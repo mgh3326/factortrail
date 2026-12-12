@@ -26,6 +26,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/observe"
+	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
@@ -404,6 +405,16 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithKRSessionCalendar(krxSessionCalendar{provider: provider}))
 		opts = append(opts, board.WithOrderHistory(provider))
 		opts = append(opts, board.WithChart(provider))
+		if cfg.PredictionsDSN != "" {
+			// The board only lists predictions; the same non-owner role that serve
+			// uses can read them.
+			store, err := predictions.Open(ctx, cfg.PredictionsDSN)
+			if err != nil {
+				return nil, err
+			}
+			go func() { <-ctx.Done(); store.Close() }()
+			opts = append(opts, board.WithPredictions(store, predictionscore.Reader{AT: provider, Klines: binancepublic.New()}))
+		}
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})
 		}
