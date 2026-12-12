@@ -1,0 +1,267 @@
+package chartapi
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// fakeSource answers from a map of statuses keyed by bar open. A request gets
+// the statuses inside [From, To), so a missing key stays absent from the
+// response, the way an unexpected slot would.
+type fakeSource struct {
+	statuses map[time.Time]BarStatus
+	queries  []Query
+	err      error
+}
+
+func (f *fakeSource) Bars(_ context.Context, q Query) (Response, error) {
+	f.queries = append(f.queries, q)
+	if f.err != nil {
+		return Response{}, f.err
+	}
+	step := time.Minute
+	if q.Interval == Interval1d {
+		step = 24 * time.Hour
+	}
+	var out []BarStatus
+	for t := q.From; t.Before(q.To); t = t.Add(step) {
+		if bs, ok := f.statuses[t]; ok {
+			out = append(out, bs)
+		}
+	}
+	return Response{Bars: out}, nil
+}
+
+func confirmed(t time.Time, open, high, low, closing, volume string) BarStatus {
+	return BarStatus{Time: t, Status: StatusConfirmed, Bar: &Bar{Open: open, High: high, Low: low, Close: closing, Volume: volume}}
+}
+
+func status(t time.Time, s Status) BarStatus { return BarStatus{Time: t, Status: s} }
+
+var (
+	btc   = Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}
+	hour0 = time.Date(2026, 3, 1, 1, 0, 0, 0, time.UTC)
+)
+
+// hourOfMinutes is 60 confirmed minutes at 100 with volume 1, then overrides.
+func hourOfMinutes(overrides map[int]BarStatus) map[time.Time]BarStatus {
+	m := map[time.Time]BarStatus{}
+	for i := 0; i < 60; i++ {
+		t := hour0.Add(time.Duration(i) * time.Minute)
+		m[t] = confirmed(t, "100", "100", "100", "100", "1")
+	}
+	for i, bs := range overrides {
+		m[hour0.Add(time.Duration(i)*time.Minute)] = bs
+	}
+	return m
+}
+
+func TestHourAggregatesFromMinutes(t *testing.T) {
+	src := &fakeSource{statuses: hourOfMinutes(map[int]BarStatus{
+		0:  confirmed(hour0, "100", "101", "99", "100.5", "1.25"),
+		30: confirmed(hour0.Add(30*time.Minute), "100", "105", "98", "100", "1"),
+		59: confirmed(hour0.Add(59*time.Minute), "100", "100", "100", "102", "0.75"),
+	})}
+	got, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := got[hour0]
+	if a.Outcome != Confirmed {
+		t.Fatalf("outcome = %v, want confirmed", a.Outcome)
+	}
+	b := a.Bar
+	if b.Open != "100" || b.High != "105" || b.Low != "98" || b.Close != "102" || b.Volume != "60" {
+		t.Fatalf("bar = %+v, want open 100 high 105 low 98 close 102 volume 60", b)
+	}
+	if !b.OpenAt.Equal(hour0) || !b.CloseAt.Equal(hour0.Add(time.Hour)) {
+		t.Fatalf("bar times = %v..%v", b.OpenAt, b.CloseAt)
+	}
+	if len(src.queries) != 1 || src.queries[0].Interval != Interval1m || !src.queries[0].To.Equal(hour0.Add(time.Hour)) {
+		t.Fatalf("queries = %+v, want one 1m request for the hour", src.queries)
+	}
+}
+
+func TestNotCollectedOrMissingMinuteMakesBucketIncomplete(t *testing.T) {
+	cases := map[string]map[int]BarStatus{
+		"not_collected": {10: status(hour0.Add(10*time.Minute), StatusNotCollected)},
+		"forming":       {10: status(hour0.Add(10*time.Minute), StatusForming)},
+	}
+	for name, overrides := range cases {
+		src := &fakeSource{statuses: hourOfMinutes(overrides)}
+		got, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[hour0].Outcome != Incomplete {
+			t.Errorf("%s minute: outcome = %v, want incomplete", name, got[hour0].Outcome)
+		}
+	}
+	// A minute the response does not carry at all.
+	m := hourOfMinutes(nil)
+	delete(m, hour0.Add(20*time.Minute))
+	src := &fakeSource{statuses: m}
+	got, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[hour0].Outcome != Incomplete {
+		t.Errorf("absent minute: outcome = %v, want incomplete", got[hour0].Outcome)
+	}
+}
+
+func TestNoTradeMinutesCountAsPresentWithNoTrade(t *testing.T) {
+	// 59 no_trade minutes and one trade: the bucket is the one trade.
+	m := map[time.Time]BarStatus{}
+	for i := 0; i < 60; i++ {
+		t := hour0.Add(time.Duration(i) * time.Minute)
+		if i == 5 {
+			m[t] = confirmed(t, "7", "8", "6", "7.5", "2")
+		} else {
+			m[t] = status(t, StatusNoTrade)
+		}
+	}
+	src := &fakeSource{statuses: m}
+	got, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := got[hour0]
+	if b.Outcome != Confirmed || b.Bar.Open != "7" || b.Bar.High != "8" || b.Bar.Low != "6" || b.Bar.Close != "7.5" || b.Bar.Volume != "2" {
+		t.Fatalf("answer = %+v, want the single trade's bar", b)
+	}
+
+	// Every minute no_trade: the bucket has no prices and is not incomplete.
+	all := map[time.Time]BarStatus{}
+	for i := 0; i < 60; i++ {
+		t := hour0.Add(time.Duration(i) * time.Minute)
+		all[t] = status(t, StatusNoTrade)
+	}
+	src = &fakeSource{statuses: all}
+	got, err = Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[hour0].Outcome != NoTrade {
+		t.Fatalf("all no_trade: outcome = %v, want no_trade", got[hour0].Outcome)
+	}
+}
+
+func TestDayBarIsReadDirectly(t *testing.T) {
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	src := &fakeSource{statuses: map[time.Time]BarStatus{
+		day:                  confirmed(day, "10", "12", "9", "11", "100"),
+		day.AddDate(0, 0, 1): status(day.AddDate(0, 0, 1), StatusNotCollected),
+		day.AddDate(0, 0, 2): status(day.AddDate(0, 0, 2), StatusNoTrade),
+	}}
+	got, err := Window(context.Background(), src, btc, 24*time.Hour, day, day.AddDate(0, 0, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got[day]; a.Outcome != Confirmed || a.Bar.High != "12" || a.Bar.Volume != "100" {
+		t.Fatalf("day = %+v", a)
+	}
+	if got[day.AddDate(0, 0, 1)].Outcome != Incomplete || got[day.AddDate(0, 0, 2)].Outcome != NoTrade {
+		t.Fatalf("day 2 = %+v, day 3 = %+v", got[day.AddDate(0, 0, 1)], got[day.AddDate(0, 0, 2)])
+	}
+	if src.queries[0].Interval != Interval1d {
+		t.Fatalf("interval = %q, want 1d", src.queries[0].Interval)
+	}
+}
+
+func TestWindowRefusesMisalignedAndOversizedRanges(t *testing.T) {
+	src := &fakeSource{}
+	if _, err := Window(context.Background(), src, btc, time.Hour, hour0.Add(time.Minute), hour0.Add(2*time.Hour)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("misaligned from: err = %v", err)
+	}
+	if _, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(25*time.Hour)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("25h of 1m bars: err = %v, want ErrInvalid (one request is at most a day of minutes)", err)
+	}
+	if len(src.queries) != 0 {
+		t.Errorf("refused ranges still sent requests: %+v", src.queries)
+	}
+}
+
+func TestOpensBatchBucketsIntoFewRequests(t *testing.T) {
+	src := &fakeSource{statuses: map[time.Time]BarStatus{}}
+	for i := 0; i < 60; i++ {
+		t := hour0.Add(time.Duration(i) * time.Minute)
+		src.statuses[t] = confirmed(t, "1", "1", "1", "1", "1")
+	}
+	far := hour0.AddDate(0, 0, 2)
+	for i := 0; i < 60; i++ {
+		t := far.Add(time.Duration(i) * time.Minute)
+		src.statuses[t] = confirmed(t, "1", "1", "1", "1", "1")
+	}
+	opens := []time.Time{hour0, hour0.Add(time.Hour), far}
+	got := Opens(context.Background(), src, btc, time.Hour, opens)
+	if len(src.queries) != 2 {
+		t.Fatalf("requests = %d, want 2 (one for the near buckets, one for the far one)", len(src.queries))
+	}
+	for _, o := range opens {
+		if got[o].Err != nil {
+			t.Errorf("open %v: err %v", o, got[o].Err)
+		}
+	}
+	if got[hour0].Outcome != Confirmed || got[hour0.Add(time.Hour)].Outcome != Incomplete {
+		t.Errorf("answers = %+v", got)
+	}
+}
+
+func TestOpensAnswerFailedReadsWithTheError(t *testing.T) {
+	src := &fakeSource{err: ErrUnavailable}
+	got := Opens(context.Background(), src, btc, time.Hour, []time.Time{hour0})
+	if !errors.Is(got[hour0].Err, ErrUnavailable) {
+		t.Fatalf("answer = %+v, want the read error", got[hour0])
+	}
+}
+
+func TestWalkReturnsClosedBarsOldestFirstAndCountsIncompleteOnes(t *testing.T) {
+	// Buckets 0h..4h are closed at cutoff 5h. The 1h bucket has a not_collected
+	// minute; the 3h bucket is all no_trade. The walk asks for 3 bars: 4h, 2h
+	// and 0h. The 1h bucket is incomplete and newer than the oldest bar
+	// returned, so it counts; the 3h bucket is quiet and does not.
+	m := map[time.Time]BarStatus{}
+	for i := 0; i < 5*60; i++ {
+		t := hour0.Add(time.Duration(i) * time.Minute)
+		switch {
+		case i == 60+10:
+			m[t] = status(t, StatusNotCollected)
+		case i >= 180 && i < 240:
+			m[t] = status(t, StatusNoTrade)
+		default:
+			m[t] = confirmed(t, "1", "2", "0.5", "1.5", "1")
+		}
+	}
+	src := &fakeSource{statuses: m}
+	cutoff := hour0.Add(5 * time.Hour)
+	bars, unknown, err := Walk(context.Background(), src, btc, time.Hour, cutoff, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bars) != 3 {
+		t.Fatalf("bars = %d, want 3", len(bars))
+	}
+	wantOpens := []time.Time{hour0, hour0.Add(2 * time.Hour), hour0.Add(4 * time.Hour)}
+	for i, b := range bars {
+		if !b.OpenAt.Equal(wantOpens[i]) || !b.CloseAt.Equal(wantOpens[i].Add(time.Hour)) {
+			t.Errorf("bar %d = %v..%v, want open %v", i, b.OpenAt, b.CloseAt, wantOpens[i])
+		}
+	}
+	if unknown != 1 {
+		t.Errorf("unknown = %d, want 1", unknown)
+	}
+}
+
+func TestFoldSumsVolumesExactly(t *testing.T) {
+	m := map[time.Time]BarStatus{
+		hour0:                  confirmed(hour0, "1", "1", "1", "1", "0.1"),
+		hour0.Add(time.Minute): confirmed(hour0.Add(time.Minute), "1", "1", "1", "1", "0.2"),
+	}
+	a := fold(hour0, 2*time.Minute, func(t time.Time) (BarStatus, bool) { bs, ok := m[t]; return bs, ok })
+	if a.Outcome != Confirmed || a.Bar.Volume != "0.3" {
+		t.Fatalf("volume = %+v, want 0.3 exactly", a)
+	}
+}

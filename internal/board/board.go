@@ -25,7 +25,7 @@ import (
 const pageSize = 20
 const maxFilterLength = 256
 
-//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/lightweight-charts.standalone.production.js
 var files embed.FS
 
 type Source interface {
@@ -217,6 +217,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /{$}", s.trackRoute("root", s.board))
 	mux.HandleFunc("GET /symbol", s.trackRoute("symbol", s.symbol))
 	mux.HandleFunc("GET /symbol/chart", s.trackRoute("symbol.chart", s.symbolChart))
+	mux.HandleFunc("GET /symbol/chart/data", s.trackRoute("symbol.chart.data", s.symbolChartData))
 	mux.HandleFunc("GET /symbol/search", s.trackRoute("symbol.search", s.searchSymbol))
 	mux.HandleFunc("POST /symbol/prices", s.trackRoute("symbol.prices", s.latestSymbolPrices))
 	mux.HandleFunc("POST /symbol/context", s.trackRoute("symbol.context", s.latestSymbolContext))
@@ -255,11 +256,13 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /order-requests/confirm", s.trackRoute("order-requests.confirm", s.orderConfirm))
 	mux.HandleFunc("POST /order-requests", s.trackRoute("order-requests.create", s.orderCreate))
 	for path, contentType := range map[string]string{
-		"/assets/app.css":           "text/css; charset=utf-8",
-		"/assets/run-notice.js":     "text/javascript; charset=utf-8",
-		"/assets/latest-refresh.js": "text/javascript; charset=utf-8",
-		"/assets/kr-research.js":    "text/javascript; charset=utf-8",
-		"/assets/htmx.min.js":       "text/javascript; charset=utf-8",
+		"/assets/app.css":                                     "text/css; charset=utf-8",
+		"/assets/run-notice.js":                               "text/javascript; charset=utf-8",
+		"/assets/latest-refresh.js":                           "text/javascript; charset=utf-8",
+		"/assets/kr-research.js":                              "text/javascript; charset=utf-8",
+		"/assets/htmx.min.js":                                 "text/javascript; charset=utf-8",
+		"/assets/chart.js":                                    "text/javascript; charset=utf-8",
+		"/assets/lightweight-charts.standalone.production.js": "text/javascript; charset=utf-8",
 	} {
 		content, err := files.ReadFile(strings.TrimPrefix(path, "/"))
 		if err != nil {

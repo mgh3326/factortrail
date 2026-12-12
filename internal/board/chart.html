@@ -1,23 +1,23 @@
 {{define "chart-panel"}}
-<section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}" aria-label="가격 차트">
+<section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}"{{if .HasPlot}} data-data-url="{{.DataURL}}"{{end}} aria-label="가격 차트">
   <div class="chart-head">
     <h2>{{.Title}} · {{.TF}}</h2>
     <nav class="chart-tf" aria-label="시간 단위">{{range .Switch}}<a href="{{.URL}}" hx-get="{{.URL}}" hx-target="#symbol-chart" hx-swap="outerHTML"{{if .Active}} class="active" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
   </div>
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
-  {{if .HasPlot}}
-  <svg class="chart-svg" viewBox="0 0 {{.Width}} {{.Height}}" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트">
-    <defs><pattern id="chart-unknown" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" class="chart-hatch"/></pattern></defs>
-    {{range .YTicks}}<line class="chart-grid" x1="{{$.Plot.Left}}" x2="{{$.Plot.Right}}" y1="{{.Pos}}" y2="{{.Pos}}"/><text class="chart-axis" x="{{$.Plot.Left}}" dx="-6" y="{{.Pos}}" dy="4" text-anchor="end">{{.Text}}</text>{{end}}
-    {{range .XTicks}}<text class="chart-axis" x="{{.Pos}}" y="{{$.Plot.Bottom}}" dy="16" text-anchor="middle">{{.Text}}</text>{{end}}
-    {{range .Gaps}}<rect class="chart-gap" x="{{.X}}" y="{{$.Plot.Top}}" width="{{.W}}" height="{{$.Plot.Height}}" data-unknown="true" fill="url(#chart-unknown)"><title>{{.Tip}}</title></rect>{{end}}
-    {{range .Candles}}<g class="candle{{if .Down}} down{{else}} up{{end}}{{if .Partial}} partial{{end}}"><title>{{.Tip}}</title><line x1="{{.WickX}}" x2="{{.WickX}}" y1="{{.WickTop}}" y2="{{.WickBottom}}"/><rect x="{{.X}}" y="{{.BodyY}}" width="{{.W}}" height="{{.BodyH}}"/></g>{{end}}
-    {{range $m := .Marks}}<g class="pred {{.Result}}{{if .Blind}} blind{{end}}" data-result="{{.Result}}"{{if .Blind}} data-mode="blind"{{end}}><title>{{.Tip}}</title><line x1="{{.X1}}" x2="{{.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><polygon points="{{.Points}}"/>{{with .Glyph}}<text class="pred-glyph" x="{{$m.GlyphX}}" y="{{$m.GlyphY}}">{{.}}</text>{{end}}</g>{{end}}
-    {{range .Lines}}<g class="pivot {{.Kind}}{{if .Provisional}} provisional{{end}}{{if .Dim}} dim{{end}}" data-kind="{{.Kind}}"><line x1="{{.X1}}" x2="{{.X2}}" y1="{{.Y}}" y2="{{.Y}}"/><text x="{{.X2}}" y="{{.LabelY}}" text-anchor="end">{{.Label}}</text></g>{{end}}
-  </svg>
-  <p class="muted chart-legend">선은 피벗 봉에서 오른쪽 끝까지 · 실선 확정 · 점선 미확정 후보 · 흐린 선은 이후 종가가 넘어선 값 · 시각은 KST{{with .ReadAt}} · {{.}}{{end}}</p>
-  {{if .Marks}}<p class="muted chart-legend">예측 표시 · ▲ 위쪽 예측 ▼ 아래쪽 예측 · 초록 적중 · 주황 실패 · 속 빈 도형 진행 중 · 점선 도형 불명 · 점선 선분은 블라인드(과거 시점 재현)</p>{{end}}
+  {{with .Data}}
+  <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트"></div>
+  <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
+  <p class="chart-ohlc muted" aria-live="off"></p>
+  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}</div>
+  <script type="application/json" class="chart-data">{{.}}</script>
+  <p class="muted chart-legend">실선 확정 피벗 · 점선 미확정 후보 · 큰 동그라미(대) 5/5 구간의 극값, 작은 동그라미(소) 2/2 피벗 · 흐린 선은 이후 종가가 넘어선 값 · 회색 띠는 미수집/불명 · 시각은 KST{{with $.ReadAt}} · <span class="chart-read-at">{{.}}</span>{{end}}</p>
+  {{with .Chan}}<p class="muted chart-legend">긴 점선 · {{.Title}} · 확정 피벗만 사용, 오른쪽 끝까지 연장</p>{{end}}
+  {{if .Fib}}<div class="muted chart-legend">{{range .Fib}}<p>{{.Summary}}</p>{{end}}<p>0=구간 끝, 1=구간 시작, 1 초과는 시작을 넘어선 연장(파선) · 수준은 구간이 확정된 봉부터만 그립니다</p></div>{{end}}
+  {{if .Marks}}<p class="muted chart-legend">예측 표시 · ▲ 위쪽 예측 ▼ 아래쪽 예측 · 초록 적중 · 주황 실패 · 회색 진행 중/불명 · 점선 선분은 블라인드(과거 시점 재현) · ✓ 적중 ✗ 실패 ? 불명</p>{{end}}
   {{end}}
+  {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="none">{{.}}</p>{{end}}
+  <div class="chart-status-slot">{{template "chart-status" .}}</div>
   {{if .Scores}}
   <div class="chart-scores" role="group" aria-label="예측 채점">
     <h3>예측 채점 <small class="muted">이 차트 구간 · 라이브와 블라인드는 합치지 않습니다</small></h3>
@@ -29,11 +29,25 @@
   </div>
   {{end}}
   {{range .Notes}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}
+  {{if .HasPlot}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
 </section>
 {{end}}
 
+{{define "chart-status"}}{{if .StatusRows}}
+<div class="chart-scores chart-lines" role="group" aria-label="선 상태">
+  <h3>선 상태 <small class="muted">{{.StatusHead}}</small></h3>
+  <div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">선</th><th scope="col">선 가격(기준 봉)</th><th scope="col">마지막 마감</th><th scope="col">돌파</th><th scope="col">형성 중 봉</th></tr></thead>
+    <tbody>{{range .StatusRows}}<tr data-line="{{.Kind}}"><th scope="row">{{.Name}}</th><td>{{.Price}}</td><td>{{.Close}}</td><td>{{.Cross}}</td><td>{{.Forming}}</td></tr>{{end}}</tbody>
+  </table></div>
+  <p class="muted chart-note">마감은 닫힌 봉의 종가만 · 같으면 위/아래로 세지 않고 "같음" · 형성 중 봉은 마감으로 세지 않음 · 저장 봉이 없거나 가격·분봉 수집 범위를 모르는 봉은 불명 · 봉 시각은 시작 시각(KST)</p>
+</div>
+{{end}}{{end}}
+
 {{define "symbol-chart"}}
 {{template "start" .Title}}
+<script defer src="/assets/lightweight-charts.standalone.production.js"></script>
+<script defer src="/assets/chart.js"></script>
 <h1>{{.Title}}</h1>
 {{template "chart-panel" .}}
 {{template "end"}}

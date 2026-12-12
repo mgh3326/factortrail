@@ -30,6 +30,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/kistape"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -291,6 +292,13 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.TradePlans = store
 		opts.Klines = binancepublic.New()
 	}
+	if cfg.ChartAPI.URL != "" {
+		chart, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
+		if err != nil {
+			return nil, err
+		}
+		opts.Chart = chart
+	}
 	mcpHandler, err := mcp.NewHandler(opts)
 	if err != nil {
 		return nil, err
@@ -415,7 +423,14 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			}
 			go func() { <-ctx.Done(); store.Close() }()
 			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}
-			opts = append(opts, board.WithPredictions(store, reader), board.WithTradePlans(store, reader))
+			if cfg.ChartAPI.URL != "" {
+				chart, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
+				if err != nil {
+					return nil, err
+				}
+				reader.Chart = chart
+			}
+			opts = append(opts, board.WithPredictions(store, reader))
 		}
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})
