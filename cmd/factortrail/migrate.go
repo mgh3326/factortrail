@@ -15,7 +15,8 @@ const migrateUsage = `usage: factortrail migrate
 Applies the pending factortrail schema migrations, each in its own
 transaction, and records them in factortrail.schema_migrations. A rerun with
 nothing pending applies 0. The schema and its owner role must already exist;
-migrate creates neither. It reads ` + config.EnvPredictionsPostgresDSN + ` (never a flag).
+migrate creates neither, and it must run as that schema owner (serve runs as a
+non-owner role). It reads ` + config.EnvPredictionsPostgresDSN + ` (never a flag).
 `
 
 // migrate is the migrate subcommand. Exit codes follow run: 0 done, 1 a

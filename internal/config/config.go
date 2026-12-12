@@ -98,11 +98,14 @@ Optional direct board readers require all four settings:
 
 Chart predictions (Factortrail's own factortrail schema; AT tables stay read-only):
   ` + EnvPredictionsPostgresDSN + `
-                       write pool URL of the role that owns the factortrail schema, same
-                       rules as the board DSN. Set: the retro profile lists
-                       chart_prediction_record, chart_prediction_list and chart_bars_until.
-                       Unset: those tools are not registered. ` + "`factortrail migrate`" + ` applies
-                       the schema migrations with this URL.
+                       write pool URL of the factortrail schema, same rules as the board
+                       DSN. Set: the retro profile lists chart_prediction_record,
+                       chart_prediction_list and chart_bars_until. Unset: those tools are
+                       not registered. ` + "`factortrail migrate`" + ` must run with the schema owner's
+                       URL; ` + "`serve`" + ` must run with a non-owner role that has schema USAGE,
+                       SELECT and INSERT on the tables and USAGE on the identity sequences
+                       only. The append-only and server-clock guarantees hold for that
+                       role; the schema owner can disable the triggers.
 
   ` + EnvMetricsAddr + `        loopback IP:port for the Prometheus /metrics listener (off when unset)
   ` + EnvSentryDSN + `          Sentry DSN; error reporting is off when unset

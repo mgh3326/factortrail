@@ -58,7 +58,7 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_ACCESS_ALLOWED_EMAILS` | env only | comma-separated operator email allowlist |
 | `FACTORTRAIL_RETRO_BASE_URL` | env only | base URL of the auto_trader `retro/v1` API (`http` or `https`, host only, no user info, query or fragment) |
 | `FACTORTRAIL_RETRO_TOKEN_FILE` | env only | path of the file that holds the upstream read token |
-| `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` | env only | optional write-pool URL of the Factortrail-owned `factortrail` schema (same URL rules as the board DSN), see [Chart predictions](#chart-predictions). Unset: the prediction tools are not registered |
+| `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` | env only | optional write-pool URL of the Factortrail-owned `factortrail` schema (same URL rules as the board DSN), see [Chart predictions](#chart-predictions). `migrate` runs it as the schema owner, `serve` as a non-owner role. Unset: the prediction tools are not registered |
 | `FACTORTRAIL_METRICS_ADDR` | env only | optional loopback `IP:PORT` of the metrics listener, see [Observability](#observability) |
 | `FACTORTRAIL_SENTRY_DSN` | env only | optional Sentry DSN; error reporting is off when unset |
 | `FACTORTRAIL_SENTRY_ENVIRONMENT` | env only | optional Sentry environment name |
@@ -568,12 +568,25 @@ this read.
 
 ### Chart predictions
 
-차트 예측 기록은 Factortrail이 소유하는 `factortrail` 스키마에만 쓰며, AT 테이블은 읽기 전용 그대로입니다. 쓰기 풀은 `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`(board DSN과 같은 URL 규칙: 명시적 user·host·database, 질의는 `sslmode`·`sslrootcert`·`sslcert`·`sslkey`만)으로 따로 열며, 읽기 전용 board 풀은 바뀌지 않습니다. 스키마와 소유 역할은 한 번 따로 만들어 두어야 하고, `factortrail migrate`는 역할이나 스키마를 만들지 않습니다.
+차트 예측 기록은 Factortrail이 소유하는 `factortrail` 스키마에만 쓰며, AT 테이블은 읽기 전용 그대로입니다. 쓰기 풀은 `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`(board DSN과 같은 URL 규칙: 명시적 user·host·database, 질의는 `sslmode`·`sslrootcert`·`sslcert`·`sslkey`만)으로 따로 열며, 읽기 전용 board 풀은 바뀌지 않습니다. 스키마와 역할은 한 번 따로 만들어 두어야 하고, `factortrail migrate`는 역할이나 스키마를 만들지 않습니다. 같은 변수를 두 곳에서 서로 다른 역할로 설정합니다: `factortrail migrate`는 스키마 소유 역할로 실행하고, `factortrail serve`는 소유자가 아닌 역할(스키마 USAGE, 테이블 SELECT·INSERT, identity 시퀀스 USAGE만)로 실행해야 합니다.
 
 - `factortrail migrate`: 내장된 순서 있는 SQL을 파일마다 한 트랜잭션으로 적용하고 `factortrail.schema_migrations`에 기록합니다. 다시 실행하면 0건을 적용합니다. 종료 코드 0 완료, 1 DB 실패, 2 설정 거부.
-- `factortrail.chart_predictions`는 추가만 가능합니다(UPDATE·DELETE·TRUNCATE는 모든 역할에서 트리거가 막습니다). `created_at`은 DB 시계가 찍으며 클라이언트 값은 덮어씁니다. `live`는 `cutoff_at = created_at`이고 대상 봉이 닫히기 전에만 기록되며, `blind`는 `cutoff_at <= target_bar_open_at`이고 `cutoff_at < created_at`입니다. `target_bar_open_at`은 UTC 기준으로 `tf`에 정렬되어야 합니다.
+- `factortrail.chart_predictions`는 추가만 가능합니다. UPDATE·DELETE·TRUNCATE는 `serve` 역할에게 권한이 없고, 트리거도 막습니다(`ENABLE ALWAYS`라 `session_replication_role = replica`에서도 동작). 단 스키마 소유자는 `ALTER TABLE ... DISABLE TRIGGER`로 트리거를 끌 수 있으므로, 이 보장은 **소유자를 제외한 모든 역할**에 대해서만 성립합니다. `created_at`은 DB 시계가 찍으며(같은 예외) 클라이언트 값은 덮어씁니다. `live`는 `cutoff_at = created_at`이고 대상 봉이 닫히기 전에만 기록되며, `blind`는 `cutoff_at <= target_bar_open_at`이고 `cutoff_at < created_at`입니다. `target_bar_open_at`은 UTC 기준으로 `tf`에 정렬되어야 합니다.
 - retro 프로필에서 DSN이 설정되면 `chart_prediction_record`, `chart_prediction_list`, `chart_bars_until`이 등록됩니다. DSN이 없으면 세 도구는 목록에도 호출에도 없습니다. 오류는 닫힌 코드(`invalid_argument`, `unsupported_symbol`, `not_configured`, `upstream_unavailable`, `rejected`, `store_unavailable`)로 답합니다.
 - `chart_bars_until`은 닫힌 봉(종료 시각 ≤ cutoff)만 돌려줍니다. `UPBIT:BTCKRW`는 AT `get_bars`(crypto `KRW-BTC`), `BINANCE:BTCUSDT`는 `https://api.binance.com/api/v3/klines`(GET만, 고정 호스트, 리다이렉트 없음, 키 없음)에서 읽습니다.
+- 역할 준비(한 번, 관리자가 실행; 이름과 비밀번호는 자리표시자). 소유 역할은 스키마를 갖고 `migrate`만 쓰며, `serve` 역할은 아래 권한만 가집니다:
+
+  ```sql
+  CREATE ROLE ft_owner LOGIN PASSWORD '<owner-password>';
+  CREATE ROLE ft_serve LOGIN PASSWORD '<serve-password>';
+  CREATE SCHEMA factortrail AUTHORIZATION ft_owner;
+  GRANT USAGE ON SCHEMA factortrail TO ft_serve;
+  -- 아래는 `factortrail migrate` 실행 후(테이블이 생긴 뒤), 소유 역할이 또는 관리자가 실행:
+  GRANT SELECT, INSERT ON factortrail.chart_predictions TO ft_serve;
+  GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
+  ```
+
+  `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`은 `migrate`에는 `ft_owner`, `serve`에는 `ft_serve`의 URL을 줍니다. `ft_serve`에는 UPDATE·DELETE·TRUNCATE·TRIGGER·CREATE 권한을 주지 않습니다.
 - 가격과 확률은 정확한 10진 문자열이며, `context`의 가격도 문자열로 적어야 숫자 손실이 없습니다.
 - DB 테스트(`internal/providers/predictions`)는 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며, 임시 데이터베이스를 만들어 쓰고 지웁니다. CI의 PostgreSQL 서비스에서 실행됩니다.
 

@@ -108,7 +108,10 @@ func TestMigrateNeedsTheSchemaAndDoesNotCreateIt(t *testing.T) {
 	}
 }
 
-func TestAppendOnlyRefusesUpdateDeleteTruncate(t *testing.T) {
+// The pool here connects as the schema owner (the CI admin), so these checks
+// exercise the triggers themselves: a non-owner serve role is also refused by
+// missing privileges, see TestServeRoleIsAppendOnlyAndStampedButOwnerCanDisableTriggers.
+func TestAppendOnlyTriggersRefuseUpdateDeleteTruncate(t *testing.T) {
 	s := migrated(t)
 	ctx := context.Background()
 	statements := map[string]string{
@@ -135,8 +138,97 @@ func TestAppendOnlyRefusesUpdateDeleteTruncate(t *testing.T) {
 	}
 	// Replica mode skips ordinary triggers; the ALWAYS triggers still fire. A
 	// role that may not set it is refused earlier, which also ends in an error.
+	// (Disabling the trigger is a different matter: see the owner test below.)
 	if _, err := s.pool.Exec(ctx, "BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM factortrail.chart_predictions; COMMIT"); err == nil {
 		t.Error("delete succeeded under session_replication_role = replica")
+	}
+}
+
+// TestServeRoleIsAppendOnlyAndStampedButOwnerCanDisableTriggers runs the
+// guarantees as the role `serve` must use: a non-owner with schema USAGE,
+// SELECT and INSERT on the table and USAGE on its sequences, nothing more. The
+// owner is the documented exception: it can disable the triggers.
+func TestServeRoleIsAppendOnlyAndStampedButOwnerCanDisableTriggers(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	role := "ft_serve_" + hex.EncodeToString(buf)
+	for _, sql := range []string{
+		"CREATE ROLE " + role + " NOLOGIN",
+		"GRANT USAGE ON SCHEMA factortrail TO " + role,
+		"GRANT SELECT, INSERT ON factortrail.chart_predictions TO " + role,
+		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO " + role,
+	} {
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	t.Cleanup(func() {
+		// Roles are cluster-wide: drop it before the database goes away.
+		_, _ = s.pool.Exec(ctx, "DROP OWNED BY "+role)
+		_, _ = s.pool.Exec(ctx, "DROP ROLE IF EXISTS "+role)
+	})
+
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "SET ROLE "+role); err != nil {
+		t.Fatalf("set role: %v", err)
+	}
+	// The connection returns to the pool with its role reset.
+	defer conn.Exec(ctx, "RESET ROLE") //nolint:errcheck
+
+	// A client-supplied created_at and cutoff_at are replaced for this role too.
+	var created, cutoff time.Time
+	err = conn.QueryRow(ctx, `INSERT INTO factortrail.chart_predictions
+		(created_at, mode, author, symbol, tf, cutoff_at, target_bar_open_at, kind, level, probability)
+		VALUES ('2000-01-01T00:00:00Z', 'live', 'a', 'UPBIT:BTCKRW', '1h', '2000-01-01T00:00:00Z', $1, 'close_above', 1, 0.5)
+		RETURNING created_at, cutoff_at`, livePrediction(t).TargetBarOpenAt).Scan(&created, &cutoff)
+	if err != nil {
+		t.Fatalf("serve role insert: %v", err)
+	}
+	if created.Year() < 2026 || !cutoff.Equal(created) {
+		t.Errorf("serve role: client-supplied created_at survived: created=%v cutoff=%v", created, cutoff)
+	}
+
+	// Nothing edits, deletes or truncates, and the role cannot lift the triggers.
+	for name, sql := range map[string]string{
+		"update":          "UPDATE factortrail.chart_predictions SET author = 'x'",
+		"delete":          "DELETE FROM factortrail.chart_predictions",
+		"truncate":        "TRUNCATE factortrail.chart_predictions",
+		"disable trigger": "ALTER TABLE factortrail.chart_predictions DISABLE TRIGGER chart_predictions_append_only",
+		"disable all":     "ALTER TABLE factortrail.chart_predictions DISABLE TRIGGER ALL",
+		"drop trigger":    "DROP TRIGGER chart_predictions_append_only ON factortrail.chart_predictions",
+	} {
+		if _, err := conn.Exec(ctx, sql); err == nil {
+			t.Errorf("serve role %s succeeded", name)
+		}
+	}
+	var n int
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM factortrail.chart_predictions").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("rows after refused statements = %d, %v; want 1", n, err)
+	}
+	if _, err := conn.Exec(ctx, "RESET ROLE"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The owner exception, stated by the docs: it can disable the trigger. The
+	// transaction is rolled back, so the schema is unchanged.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, "ALTER TABLE factortrail.chart_predictions DISABLE TRIGGER chart_predictions_append_only"); err != nil {
+		t.Fatalf("owner could not disable the trigger: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM factortrail.chart_predictions"); err != nil {
+		t.Errorf("owner delete with the trigger disabled: %v; the docs say the owner can lift the guarantee", err)
 	}
 }
 

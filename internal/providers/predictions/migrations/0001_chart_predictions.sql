@@ -46,7 +46,8 @@ CREATE INDEX chart_predictions_symbol_created_idx ON factortrail.chart_predictio
 CREATE INDEX chart_predictions_created_idx ON factortrail.chart_predictions (created_at DESC);
 
 -- The server clock stamps every row: a client-supplied created_at is replaced,
--- and a live row's cutoff is that same instant.
+-- and a live row's cutoff is that same instant. As with the trigger below, the
+-- table's owner can disable it; every other role cannot.
 CREATE FUNCTION factortrail.chart_predictions_stamp() RETURNS trigger
 LANGUAGE plpgsql
 AS $$
@@ -63,8 +64,12 @@ CREATE TRIGGER chart_predictions_stamp BEFORE INSERT ON factortrail.chart_predic
     FOR EACH ROW EXECUTE FUNCTION factortrail.chart_predictions_stamp();
 ALTER TABLE factortrail.chart_predictions ENABLE ALWAYS TRIGGER chart_predictions_stamp;
 
--- Append-only for every role, including the owner. A statement trigger fires
--- even when no row matches, so DELETE on an empty table is refused too.
+-- Append-only for every role except the table's owner. An ALWAYS trigger fires
+-- even under session_replication_role = replica, and a statement trigger fires
+-- even when no row matches, so DELETE on an empty table is refused too. The
+-- owner can still ALTER TABLE ... DISABLE TRIGGER, so `factortrail migrate`
+-- (the owner) is the only role that can lift this; `serve` runs as a non-owner
+-- role with SELECT and INSERT only.
 CREATE FUNCTION factortrail.chart_predictions_append_only() RETURNS trigger
 LANGUAGE plpgsql
 AS $$

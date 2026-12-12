@@ -124,7 +124,7 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 		Name: "chart_prediction_record",
 		Description: "Append one chart prediction and return the stored row. The server clock sets created_at; a live prediction's cutoff_at is that same instant, so omit it. " +
 			"A blind prediction (a replay of a past point) needs cutoff_at, the end of the data it saw, at or before target_bar_open_at. " +
-			"level and probability are exact decimal strings. Rows are append-only: nothing can edit or delete one.",
+			"level and probability are exact decimal strings. Rows are append-only: this server's database role can neither edit nor delete one.",
 		InputSchema: closedObject(
 			[]string{"mode", "author", "symbol", "tf", "target_bar_open_at", "kind", "level", "probability"},
 			map[string]*jsonschema.Schema{
