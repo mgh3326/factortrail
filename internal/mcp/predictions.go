@@ -159,7 +159,7 @@ func predictionStoreError(err error) error {
 	var rejected *predictions.Rejected
 	switch {
 	case errors.As(err, &rejected):
-		return toolErr(codeRejected, strings.TrimPrefix(rejected.Constraint, "chart_predictions_"))
+		return toolErr(codeRejected, strings.TrimPrefix(strings.TrimPrefix(rejected.Constraint, "chart_predictions_"), "trade_plans_"))
 	case errors.Is(err, predictions.ErrInvalid):
 		return toolErr(codeInvalidArgument, strings.TrimPrefix(err.Error(), predictions.ErrInvalid.Error()+": "))
 	default:

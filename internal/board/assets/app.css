@@ -317,3 +317,41 @@ header nav { display: flex; gap: 1rem; }
 .chart-lines td:nth-child(2) { white-space: nowrap; }
 .chart-scores tr.blind th { color: var(--accent); }
 .chart-legend, .chart-note { margin: .3rem 0 0; font-size: .75rem; }
+
+/* trade plans (hk 8845) */
+.plan-card { margin-block: .75rem; }
+.plan-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.plan-head h2 { margin: 0; font-size: .9375rem; flex: 1 1 auto; }
+.plan-badge, .plan-mode { display: inline-block; padding: .15rem .55rem; border: 1px solid var(--border); border-radius: 4px; font-size: .8125rem; font-weight: 600; }
+.plan-mode.retro { border-style: dashed; }
+.plan-badge.target_hit { color: var(--hit); border-color: var(--hit); }
+.plan-badge.stopped { color: var(--miss); border-color: var(--miss); }
+.plan-badge.expired_open { color: var(--ink); }
+.plan-badge.open, .plan-badge.pending, .plan-badge.not_triggered { color: var(--muted); }
+.plan-badge.ambiguous, .plan-badge.unknown { color: var(--muted); border-style: dotted; }
+.plan-facts, .plan-reason, .plan-context-line { margin: .25rem 0; font-size: .8125rem; }
+.plan-zone { fill: var(--accent); fill-opacity: .16; stroke: var(--accent); stroke-width: 1; stroke-opacity: .55; }
+.plan-line line { stroke-width: 1.5; }
+.plan-line text { font-size: 11px; stroke: var(--panel); stroke-width: 3px; paint-order: stroke; }
+.plan-line.stop { stroke: var(--miss); fill: var(--miss); }
+.plan-line.stop line { stroke-dasharray: 6 4; }
+.plan-line.target { stroke: var(--hit); fill: var(--hit); }
+.plan-line.target.reached line { stroke-width: 2.5; }
+.plan-line text { stroke-width: 3px; }
+.plan-mark.entry circle { fill: var(--ink); stroke: var(--panel); stroke-width: 2; }
+.plan-mark.exit circle { fill: none; stroke: var(--ink); stroke-width: 2.5; }
+.plan-svg-badge { font-size: 13px; font-weight: 700; fill: var(--ink); }
+.plan-authors, .plan-context { margin-block: .75rem; padding: .5rem .75rem; }
+.plan-authors h2, .plan-context h2 { margin: 0 0 .25rem; font-size: .9375rem; }
+.plan-authors table, .plan-context table { width: 100%; border-collapse: collapse; font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.plan-authors th, .plan-authors td, .plan-context th, .plan-context td { padding: .25rem .4rem; text-align: right; border-bottom: 1px solid var(--border); }
+.plan-authors th[scope=row], .plan-authors td:nth-child(2), .plan-authors td:nth-child(3), .plan-authors td:nth-child(4), .plan-context th[scope=row], .plan-context td:nth-child(2), .plan-context td:nth-child(3), .plan-context td:nth-child(4), .plan-context td:nth-child(5) { text-align: left; }
+.plan-authors tr[data-mode=retro], .plan-context tr[data-mode=retro] { font-style: italic; }
+.switch.plan-filter { display: flex; flex-wrap: wrap; }
+.plan-authors thead th:nth-child(-n+4), .plan-context thead th:nth-child(-n+5) { text-align: left; }
+.plan-filter a { min-width: 6rem; justify-content: center; }
+.chart-svg { width: 100%; height: auto; display: block; }
+.chart-grid { stroke: var(--border); stroke-width: 1; }
+.chart-axis { fill: var(--muted); font-size: 11px; }
+.candle.up { fill: var(--up); stroke: var(--up); }
+.candle.down { fill: var(--down); stroke: var(--down); }

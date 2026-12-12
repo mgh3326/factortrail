@@ -95,11 +95,11 @@ func listTools(t *testing.T, env func(string) string) string {
 }
 
 func TestPredictionToolsFollowTheDSNSetting(t *testing.T) {
-	if got := listTools(t, nopEnv); strings.Contains(got, "chart_") {
+	if got := listTools(t, nopEnv); strings.Contains(got, "chart_") || strings.Contains(got, "trade_plan") {
 		t.Errorf("prediction tools listed without the DSN: %s", got)
 	}
 	got := listTools(t, envMap(config.EnvPredictionsPostgresDSN+"="+predictionsDSN))
-	for _, name := range []string{"chart_prediction_record", "chart_prediction_list", "chart_prediction_scores", "chart_bars_until"} {
+	for _, name := range []string{"chart_prediction_record", "chart_prediction_list", "chart_prediction_scores", "chart_bars_until", "trade_plan_record", "trade_plan_list", "trade_plan_scores"} {
 		if !strings.Contains(got, `"`+name+`"`) {
 			t.Errorf("%s is not listed with the DSN set", name)
 		}

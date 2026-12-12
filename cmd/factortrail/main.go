@@ -289,6 +289,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		go func() { <-ctx.Done(); store.Close() }()
 		opts.Predictions = store
+		opts.TradePlans = store
 		opts.Klines = binancepublic.New()
 	}
 	if cfg.ChartAPI.URL != "" {
@@ -429,7 +430,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 				}
 				reader.Chart = chart
 			}
-			opts = append(opts, board.WithPredictions(store, reader))
+			opts = append(opts, board.WithPredictions(store, reader), board.WithTradePlans(store, reader))
 		}
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})

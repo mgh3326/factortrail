@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 )
@@ -49,6 +50,9 @@ type Options struct {
 	// prediction tools are listed only when it is non-nil, so a process without
 	// FACTORTRAIL_PREDICTIONS_POSTGRES_DSN does not offer them.
 	Predictions PredictionStore
+	// TradePlans is the Factortrail-owned trade plan record (hk 8845). The
+	// three trade_plan tools are listed only when it is non-nil.
+	TradePlans TradePlanStore
 	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
 	// not_configured for them; UPBIT symbols read Retro.
 	Klines KlineReader
@@ -102,6 +106,14 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
 			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines, o.Chart) }},
 			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart) }},
+		)
+	}
+	if o.TradePlans != nil {
+		builder := plancontext.Builder{Bars: planBars(o.Retro, o.Klines), Context: marketContextOf(o.Latest)}
+		tools = append(tools,
+			tool{"trade_plan_record", func(s *gmcp.Server, _ Retro) { registerTradePlanRecord(s, o.TradePlans, builder) }},
+			tool{"trade_plan_list", func(s *gmcp.Server, _ Retro) { registerTradePlanList(s, o.TradePlans) }},
+			tool{"trade_plan_scores", func(s *gmcp.Server, r Retro) { registerTradePlanScores(s, o.TradePlans, r, o.Klines) }},
 		)
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)

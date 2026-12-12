@@ -39,8 +39,8 @@ const (
 
 // Bar is one closed bar. Prices are exact decimal strings.
 type Bar struct {
-	OpenAt, CloseAt  time.Time
-	High, Low, Close string
+	OpenAt, CloseAt        time.Time
+	Open, High, Low, Close string
 	// Partial marks an AT bar built from fewer stored minutes than its bucket
 	// holds, without proof that the exchange simply had no trades.
 	Partial bool
