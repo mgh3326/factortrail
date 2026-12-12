@@ -58,7 +58,10 @@ type server struct {
 	// chart is nil unless WithChart enabled the symbol chart.
 	chart ChartSource
 	// predictions is nil unless WithPredictions put predictions on the chart.
-	predictions    PredictionSource
+	predictions PredictionSource
+	// plans is nil unless WithTradePlans enabled the /plans page.
+	plans          PlanSource
+	planBars       predictionscore.BarReader
 	predictionBars predictionscore.BarReader
 	// lines is nil unless WithChartLines let the operator draw on the chart.
 	lines    LineSource
@@ -165,6 +168,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	views, err := template.New("").Funcs(template.FuncMap{
 		"hasStrategies":     func() bool { return s.strategies != nil },
+		"hasPlans":          func() bool { return s.plans != nil },
 		"pivotChartURL":     s.pivotChartURL,
 		"drawnRule":         func() string { return drawnRule },
 		"hasOrderBoard":     func() bool { return s.orders != nil },
@@ -233,6 +237,9 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("POST /kr-analysis/run", s.trackRoute("kr-analysis.run", s.krAnalysisRun))
 	mux.HandleFunc("POST /kr-analysis/benchmark", s.trackRoute("kr-analysis.benchmark", s.krAnalysisBenchmark))
 	mux.HandleFunc("GET /kr-analysis/status", s.trackRoute("kr-analysis.status", s.krAnalysisStatus))
+	if s.plans != nil {
+		mux.HandleFunc("GET /plans", s.trackRoute("plans", s.plansPage))
+	}
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /industry", s.trackRoute("industry", s.industryPage))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))

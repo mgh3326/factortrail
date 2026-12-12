@@ -13,6 +13,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -83,9 +84,14 @@ type Klines interface {
 
 // Reader reads target bars: AT's stored bars for UPBIT, Binance public klines
 // for BINANCE. A nil source answers ErrNotConfigured for its exchange.
+//
+// When Chart is set it serves every symbol it routes (UPBIT KRW quotes,
+// BINANCE USDT pairs) and AT and Klines are not read at all. A symbol it does
+// not route answers ErrNotConfigured.
 type Reader struct {
 	AT     Bars
 	Klines Klines
+	Chart  chartapi.Source
 }
 
 const (
@@ -104,6 +110,10 @@ func (r Reader) TargetBars(ctx context.Context, sym Symbol, tf string, opens []t
 	if !ok {
 		return fail(out, opens, ErrBarMissing)
 	}
+	if r.Chart != nil {
+		r.chart(ctx, out, sym, step, opens)
+		return out
+	}
 	switch sym.Exchange {
 	case "UPBIT":
 		if r.AT == nil {
@@ -119,6 +129,34 @@ func (r Reader) TargetBars(ctx context.Context, sym Symbol, tf string, opens []t
 		return fail(out, opens, ErrNotConfigured)
 	}
 	return out
+}
+
+// chart answers the target bars from the chart API. A bar is a hit or miss
+// input only when every minute of it is confirmed or no_trade; any other
+// minute makes the bar unknown, never a miss.
+func (r Reader) chart(ctx context.Context, out map[time.Time]Lookup, sym Symbol, step time.Duration, opens []time.Time) {
+	series, err := chartapi.Route(sym.Exchange, sym.Ticker)
+	if err != nil {
+		fail(out, opens, ErrNotConfigured)
+		return
+	}
+	answers := chartapi.Opens(ctx, r.Chart, series, step, opens)
+	for _, o := range opens {
+		a := answers[o]
+		switch {
+		case a.Err != nil && errors.Is(a.Err, chartapi.ErrUnsupported):
+			out[o] = Lookup{Err: ErrNotConfigured}
+		case a.Err != nil:
+			out[o] = Lookup{Err: errRead}
+		case a.Outcome == chartapi.Confirmed:
+			b := a.Bar
+			out[o] = Lookup{Bar: Bar{OpenAt: b.OpenAt, CloseAt: b.CloseAt, High: b.High, Low: b.Low, Close: b.Close}}
+		case a.Outcome == chartapi.NoTrade:
+			out[o] = Lookup{Err: ErrBarMissing}
+		default:
+			out[o] = Lookup{Err: ErrCoverageUnknown}
+		}
+	}
 }
 
 func fail(out map[time.Time]Lookup, opens []time.Time, err error) map[time.Time]Lookup {
@@ -169,7 +207,7 @@ func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, t
 				out[o] = Lookup{Err: ErrCoverageUnknown}
 			default:
 				out[o] = Lookup{Bar: Bar{
-					OpenAt: o, CloseAt: o.Add(step), High: *row.HighPrice, Low: *row.LowPrice, Close: *row.ClosePrice,
+					OpenAt: o, CloseAt: o.Add(step), Open: *row.OpenPrice, High: *row.HighPrice, Low: *row.LowPrice, Close: *row.ClosePrice,
 					Partial: row.CoverageReason != nil && *row.CoverageReason == autotrader.CollectionUnproven,
 				}}
 			}
@@ -239,7 +277,7 @@ func (r Reader) binance(ctx context.Context, out map[time.Time]Lookup, ticker, t
 		var left []time.Time
 		for _, o := range remaining {
 			if k, ok := byOpen[o]; ok {
-				out[o] = Lookup{Bar: Bar{OpenAt: o, CloseAt: k.Close.UTC(), High: k.H, Low: k.L, Close: k.C}}
+				out[o] = Lookup{Bar: Bar{OpenAt: o, CloseAt: k.Close.UTC(), Open: k.O, High: k.H, Low: k.L, Close: k.C}}
 			} else if reachedStart || o.After(oldest) {
 				out[o] = Lookup{Err: ErrBarMissing} // inside the range read, or before the symbol existed
 			} else {

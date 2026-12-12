@@ -1,0 +1,315 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+// memPlans is an in-memory TradePlanStore. It applies Validate, stamps
+// created_at and computes record_mode the way the database does.
+type memPlans struct {
+	rows    []predictions.PlanRow
+	inserts []predictions.TradePlan
+	filters []predictions.PlanFilter
+	now     time.Time
+}
+
+func (m *memPlans) InsertPlan(_ context.Context, p predictions.TradePlan) (predictions.PlanRow, error) {
+	m.inserts = append(m.inserts, p)
+	if err := p.Validate(); err != nil {
+		return predictions.PlanRow{}, err
+	}
+	mode := predictions.RecordRetro
+	if !m.now.After(p.PublishedAt.Add(predictions.LiveWindow)) {
+		mode = predictions.RecordLive
+	}
+	row := predictions.PlanRow{
+		ID: int64(len(m.rows) + 1), CreatedAt: m.now, AuthorKind: p.AuthorKind, Author: p.Author, Symbol: p.Symbol, TF: p.TF, Side: p.Side,
+		PublishedAt: p.PublishedAt, EntryLow: p.EntryLow, EntryHigh: p.EntryHigh, EntryRule: p.EntryRule, Stop: p.Stop, Targets: p.Targets,
+		Partial: p.Partial, ExpiresAt: p.ExpiresAt, Context: p.Context, RecordMode: mode,
+	}
+	m.rows = append(m.rows, row)
+	return row, nil
+}
+
+func (m *memPlans) ListPlans(_ context.Context, f predictions.PlanFilter) ([]predictions.PlanRow, error) {
+	m.filters = append(m.filters, f)
+	return m.rows, nil
+}
+
+var planOpen = time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+
+func planArgs() map[string]any {
+	return map[string]any{
+		"author_kind": "analyst", "author": "쉽알남", "symbol": "BINANCE:BTCUSDT", "tf": "1h", "side": "long",
+		"published_at": planOpen.Format(time.RFC3339), "entry_low": "100", "entry_high": "110.50", "entry_rule": "touch",
+		"stop": "90", "targets": []string{"120", "130"}, "partial": "half_at_t1_then_stop_to_entry",
+		"expires_at": planOpen.Add(24 * time.Hour).Format(time.RFC3339), "source_ref": "https://example.test/post/1",
+	}
+}
+
+// planKlines are 21 closed bars before planOpen (volume 100, the last 150)
+// and two after it that fill the plan and reach its first target.
+func planKlines() fixedKlines {
+	var bars []binancepublic.Kline
+	for i := 21; i >= 1; i-- {
+		open := planOpen.Add(-time.Duration(i) * time.Hour)
+		vol := "100"
+		if i == 1 {
+			vol = "150"
+		}
+		bars = append(bars, binancepublic.Kline{Open: open, Close: open.Add(time.Hour), O: "105", H: "106", L: "104", C: "105", BaseVolume: vol})
+	}
+	bars = append(bars,
+		binancepublic.Kline{Open: planOpen, Close: planOpen.Add(time.Hour), O: "111", H: "112", L: "108", C: "111", BaseVolume: "1"},
+		binancepublic.Kline{Open: planOpen.Add(time.Hour), Close: planOpen.Add(2 * time.Hour), O: "112", H: "121", L: "111", C: "120", BaseVolume: "1"},
+	)
+	return fixedKlines{bars: bars}
+}
+
+func TestTradePlanToolsAreListedOnlyWithAStore(t *testing.T) {
+	without := toolNamesOf(t, predServer(t, Options{Retro: &fakeRetro{}, Predictions: &memStore{}}))
+	with := toolNamesOf(t, predServer(t, Options{Retro: &fakeRetro{}, Predictions: &memStore{}, TradePlans: &memPlans{}}))
+	have := map[string]bool{}
+	for _, n := range with {
+		have[n] = true
+	}
+	for _, n := range []string{"trade_plan_record", "trade_plan_list", "trade_plan_scores"} {
+		if !have[n] {
+			t.Errorf("tool %s is not listed with a trade plan store (got %v)", n, with)
+		}
+	}
+	if len(with) != len(without)+3 {
+		t.Errorf("tools with store = %d, without = %d; want exactly three more", len(with), len(without))
+	}
+	for _, n := range without {
+		if strings.HasPrefix(n, "trade_plan") {
+			t.Errorf("tool %s is listed without a trade plan store", n)
+		}
+	}
+}
+
+func TestPlanRecordStoresTheServerContextSnapshotAndTheDatabaseModeComesBack(t *testing.T) {
+	store := &memPlans{now: planOpen.Add(2 * time.Minute)}
+	s := predServer(t, Options{TradePlans: store, Klines: planKlines()})
+	tr := s.call(t, "trade_plan_record", planArgs())
+	if tr.IsError {
+		t.Fatalf("error: %s", tr.text())
+	}
+	var row map[string]any
+	if err := json.Unmarshal(tr.StructuredContent, &row); err != nil {
+		t.Fatal(err)
+	}
+	if row["record_mode"] != "live" || row["entry_high"] != "110.50" {
+		t.Errorf("row = record_mode %v entry_high %v, want live and the decimal text kept", row["record_mode"], row["entry_high"])
+	}
+	in := store.inserts[0]
+	var snap struct {
+		Version int `json:"version"`
+		Volume  struct {
+			Value  map[string]string `json:"value"`
+			Source string            `json:"source"`
+		} `json:"volume"`
+		FundingRate struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"funding_rate"`
+		MarketTemperature struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"market_temperature"`
+	}
+	if err := json.Unmarshal(in.Context, &snap); err != nil {
+		t.Fatalf("context %s: %v", in.Context, err)
+	}
+	if snap.Volume.Value["ratio"] != "1.500000" || snap.Volume.Source != "binance_public" {
+		t.Errorf("volume = %+v, want ratio 1.5 from the public klines", snap.Volume)
+	}
+	if snap.FundingRate.Unavailable != "api_missing" || snap.MarketTemperature.Unavailable == "" {
+		t.Errorf("funding %q temperature %q, want the unavailable reasons, not zero", snap.FundingRate.Unavailable, snap.MarketTemperature.Unavailable)
+	}
+	// recorded two hours after publication: retro
+	store.now = planOpen.Add(2 * time.Hour)
+	tr = s.call(t, "trade_plan_record", planArgs())
+	var late map[string]any
+	_ = json.Unmarshal(tr.StructuredContent, &late)
+	if late["record_mode"] != "retro" {
+		t.Errorf("late record_mode = %v, want retro", late["record_mode"])
+	}
+}
+
+// stuckKlines answers only when its context ends, or after a long wait.
+type stuckKlines struct{}
+
+func (stuckKlines) ClosedUntil(ctx context.Context, _, _ string, _ time.Time, _ int) ([]binancepublic.Kline, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(4 * time.Second):
+		return nil, errors.New("slow source")
+	}
+}
+
+func TestPlanRecordedInsideTheLiveWindowStopsTheSnapshotBuildBeforeTheWindowCloses(t *testing.T) {
+	old := liveReserve
+	liveReserve = predictions.LiveWindow - time.Second // the build may run one second past published_at
+	defer func() { liveReserve = old }()
+	published := time.Now().UTC().Truncate(time.Second)
+	args := planArgs()
+	args["published_at"] = published.Format(time.RFC3339)
+	args["expires_at"] = published.Add(24 * time.Hour).Format(time.RFC3339)
+	store := &memPlans{now: published}
+	s := predServer(t, Options{TradePlans: store, Klines: stuckKlines{}})
+	start := time.Now()
+	tr := s.call(t, "trade_plan_record", args)
+	if tr.IsError {
+		t.Fatalf("error: %s", tr.text())
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("record took %s, want the build cut at its live-window deadline", took)
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
+	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("volume part = %s (%v), want an unavailable reason for the part the deadline cut", store.inserts[0].Context, err)
+	}
+}
+
+func TestPlanRecordRefusalsUseClosedCodesAndWriteNothing(t *testing.T) {
+	store := &memPlans{now: planOpen}
+	s := predServer(t, Options{TradePlans: store, Klines: planKlines()})
+	for name, tc := range map[string]struct {
+		mutate func(map[string]any)
+		want   string
+	}{
+		"unsupported symbol":   {func(a map[string]any) { a["symbol"] = "KRX:005930" }, codeUnsupportedSymbol},
+		"bad published_at":     {func(a map[string]any) { a["published_at"] = "tomorrow" }, codeInvalidArgument},
+		"stop above a long":    {func(a map[string]any) { a["stop"] = "105" }, codeInvalidArgument},
+		"targets not rising":   {func(a map[string]any) { a["targets"] = []string{"130", "120"} }, codeInvalidArgument},
+		"first target in zone": {func(a map[string]any) { a["targets"] = []string{"110"} }, codeInvalidArgument},
+		"expiry before":        {func(a map[string]any) { a["expires_at"] = planOpen.Add(-time.Hour).Format(time.RFC3339) }, codeInvalidArgument},
+		"unknown field":        {func(a map[string]any) { a["record_mode"] = "live" }, ""},
+	} {
+		a := planArgs()
+		tc.mutate(a)
+		tr := s.call(t, "trade_plan_record", a)
+		if !tr.IsError || (tc.want != "" && !strings.HasPrefix(tr.text(), tc.want+" · ")) {
+			t.Errorf("%s: isError=%v text=%q, want %s", name, tr.IsError, tr.text(), tc.want)
+		}
+	}
+	if len(store.inserts) != 0 {
+		t.Errorf("%d plans reached the store, want none", len(store.inserts))
+	}
+}
+
+func TestPlanListPassesFiltersThrough(t *testing.T) {
+	store := &memPlans{now: planOpen}
+	s := predServer(t, Options{TradePlans: store, Klines: planKlines()})
+	tr := s.call(t, "trade_plan_list", map[string]any{"author_kind": "analyst", "record_mode": "retro", "symbol": "BINANCE:BTCUSDT", "limit": 5})
+	if tr.IsError {
+		t.Fatal(tr.text())
+	}
+	f := store.filters[0]
+	if f.AuthorKind != "analyst" || f.RecordMode != "retro" || f.Symbol != "BINANCE:BTCUSDT" || f.Limit != 5 {
+		t.Errorf("filter = %+v", f)
+	}
+	if bad := s.call(t, "trade_plan_list", map[string]any{"record_mode": "blind"}); !bad.IsError {
+		t.Error("record_mode blind was accepted")
+	}
+}
+
+func TestPlanScoresReplayStoredPlansAndSplitThemByContextBucket(t *testing.T) {
+	nowFunc = func() time.Time { return planOpen.Add(2*time.Hour + time.Minute) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	store := &memPlans{now: planOpen.Add(time.Minute)}
+	s := predServer(t, Options{TradePlans: store, Klines: planKlines()})
+	if tr := s.call(t, "trade_plan_record", planArgs()); tr.IsError {
+		t.Fatal(tr.text())
+	}
+	tr := s.call(t, "trade_plan_scores", map[string]any{})
+	if tr.IsError {
+		t.Fatal(tr.text())
+	}
+	var out struct {
+		Count int `json:"count"`
+		Plans []struct {
+			State      string            `json:"state"`
+			Reason     string            `json:"reason"`
+			TargetsHit int               `json:"targets_hit"`
+			Entry      *string           `json:"entry_price"`
+			Buckets    map[string]string `json:"context_buckets"`
+		} `json:"plans"`
+		Aggregates []struct {
+			RecordMode string `json:"record_mode"`
+			Plans      int    `json:"plans"`
+			Entered    int    `json:"entered"`
+			Open       int    `json:"open"`
+		} `json:"aggregates"`
+		Context []struct {
+			Dimension string `json:"dimension"`
+			Bucket    string `json:"bucket"`
+			Plans     int    `json:"plans"`
+		} `json:"context_aggregates"`
+	}
+	if err := json.Unmarshal(tr.StructuredContent, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Count != 1 || out.Plans[0].State != "open" || out.Plans[0].TargetsHit != 1 || out.Plans[0].Entry == nil || *out.Plans[0].Entry != "110.50" {
+		t.Errorf("plans = %+v, want open after t1 with the fill at 110.50", out.Plans)
+	}
+	if out.Plans[0].Buckets["volume"] != "above_avg" || out.Plans[0].Buckets["funding"] != "na" {
+		t.Errorf("buckets = %v", out.Plans[0].Buckets)
+	}
+	if len(out.Aggregates) != 1 || out.Aggregates[0].RecordMode != "live" || out.Aggregates[0].Open != 1 {
+		t.Errorf("aggregates = %+v", out.Aggregates)
+	}
+	found := false
+	for _, c := range out.Context {
+		if c.Dimension == "volume" && c.Bucket == "above_avg" && c.Plans == 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("context aggregates = %+v, want volume above_avg with the plan", out.Context)
+	}
+	// no bar reader at all: the plan is unknown, never a loss
+	s = predServer(t, Options{TradePlans: store})
+	tr = s.call(t, "trade_plan_scores", map[string]any{})
+	if tr.IsError || !strings.Contains(string(tr.StructuredContent), `"state":"unknown"`) {
+		t.Errorf("without a reader: %s", tr.StructuredContent)
+	}
+}
+
+// Inside the last liveReserve of the window the build is cut at once, not left unbounded.
+func TestPlanRecordedInTheLastSecondsOfTheLiveWindowIsNotLeftToASlowFetch(t *testing.T) {
+	published := time.Now().UTC().Truncate(time.Second).Add(-(predictions.LiveWindow - 4*time.Second)) // 4s left, reserve is 10s
+	args := planArgs()
+	args["published_at"] = published.Format(time.RFC3339)
+	args["expires_at"] = published.Add(24 * time.Hour).Format(time.RFC3339)
+	store := &memPlans{now: published}
+	s := predServer(t, Options{TradePlans: store, Klines: stuckKlines{}})
+	start := time.Now()
+	tr := s.call(t, "trade_plan_record", args)
+	if tr.IsError {
+		t.Fatalf("error: %s", tr.text())
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("record took %s, want an immediate cut", took)
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
+	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
+	}
+}

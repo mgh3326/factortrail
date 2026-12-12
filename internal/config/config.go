@@ -10,6 +10,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 )
 
 // Environment variable names.
@@ -27,6 +29,8 @@ const (
 	EnvBoardKeyPrefix          = "FACTORTRAIL_BOARD_REDIS_KEY_PREFIX"
 	EnvBoardLiveTape           = "FACTORTRAIL_BOARD_LIVE_TAPE"
 	EnvPredictionsPostgresDSN  = "FACTORTRAIL_PREDICTIONS_POSTGRES_DSN"
+	EnvChartAPIURL             = "FACTORTRAIL_CHART_API_URL"
+	EnvChartAPIToken           = "FACTORTRAIL_CHART_API_TOKEN"
 	EnvScoringBaseURL          = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken        = "FACTORTRAIL_SCORING_READ_TOKEN"
 	EnvBenchmarkCaptureToken   = "FACTORTRAIL_BENCHMARK_CAPTURE_TOKEN"
@@ -100,17 +104,22 @@ Chart predictions (Factortrail's own factortrail schema; AT tables stay read-onl
   ` + EnvPredictionsPostgresDSN + `
                        write pool URL of the factortrail schema, same rules as the board
                        DSN. Set: the retro profile lists chart_prediction_record,
-                       chart_prediction_list, chart_prediction_scores and chart_bars_until,
-                       and the board marks predictions on its 1h symbol chart. It also
-                       turns on chart_line_save, chart_line_list and chart_line_retire and
+                       chart_prediction_list, chart_prediction_scores and chart_bars_until
+                       and trade_plan_record, trade_plan_list and trade_plan_scores,
+                       and the board lists trade plans on /plans and marks predictions on its 1h symbol chart.
+                       It also turns on chart_line_save, chart_line_list and chart_line_retire and
                        the board's drawing of saved lines on upbit and binance charts.
                        Unset: those tools are not registered and the chart shows no
-                       predictions or drawing. ` + "`factortrail migrate`" + ` must run with the schema owner's
+                       predictions, trade plans or drawing. ` + "`factortrail migrate`" + ` must run with the schema owner's
                        URL; ` + "`serve`" + ` must run with a non-owner role that has schema USAGE,
                        SELECT and INSERT on the tables, UPDATE on chart_lines.retired_at
                        alone, and USAGE on the identity sequences only. The append-only,
                        insert-and-retire-only and server-clock guarantees hold for that
                        role; the schema owner can disable the triggers.
+
+Chart API (fillwire's chart read-through; unset: the prediction tools read AT and Binance):
+  ` + EnvChartAPIURL + `    loopback base URL of the chart API (http or https)
+  ` + EnvChartAPIToken + `  its bearer token, at least 16 characters; set both or neither
 
   ` + EnvMetricsAddr + `        loopback IP:port for the Prometheus /metrics listener (off when unset)
   ` + EnvSentryDSN + `          Sentry DSN; error reporting is off when unset
@@ -136,6 +145,13 @@ type Access struct {
 // Configured reports whether all three settings are present.
 func (a Access) Configured() bool {
 	return a.TeamDomain != "" && a.AUD != "" && len(a.AllowedEmails) > 0
+}
+
+// ChartAPI is fillwire's chart read-through API: its loopback base URL and
+// bearer token. Both are empty when the API is not configured.
+type ChartAPI struct {
+	URL   string
+	Token string
 }
 
 // Upstream holds the auto_trader retro/v1 settings.
@@ -231,12 +247,15 @@ type Config struct {
 	// means no prediction tools. Its URL rules are checked where the pool is
 	// opened (internal/providers/predictions).
 	PredictionsDSN string
-	Access         Access
-	Upstream       Upstream
-	Sentry         Sentry
-	BoardData      BoardData
-	Strategies     Strategies
-	OrderBoard     OrderBoard
+	// ChartAPI is the fillwire chart API. Empty means the AT and Binance readers
+	// serve the prediction tools.
+	ChartAPI   ChartAPI
+	Access     Access
+	Upstream   Upstream
+	Sentry     Sentry
+	BoardData  BoardData
+	Strategies Strategies
+	OrderBoard OrderBoard
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -311,6 +330,16 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
 	cfg.PredictionsDSN = strings.TrimSpace(getenv(EnvPredictionsPostgresDSN))
+	cfg.ChartAPI = ChartAPI{URL: strings.TrimSpace(getenv(EnvChartAPIURL)), Token: strings.TrimSpace(getenv(EnvChartAPIToken))}
+	if (cfg.ChartAPI.URL == "") != (cfg.ChartAPI.Token == "") {
+		return Config{}, fmt.Errorf("incomplete chart API configuration: set both %s and %s or neither",
+			EnvChartAPIURL, EnvChartAPIToken)
+	}
+	if cfg.ChartAPI.URL != "" {
+		if _, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token); err != nil {
+			return Config{}, fmt.Errorf("invalid chart API configuration (%s, %s): %w", EnvChartAPIURL, EnvChartAPIToken, err)
+		}
+	}
 	if cfg.Profile == BoardProfile {
 		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
 		cfg.Strategies = Strategies{

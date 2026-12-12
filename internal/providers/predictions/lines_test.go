@@ -139,7 +139,7 @@ func TestLinesMigrationIsEmbedded(t *testing.T) {
 	}
 	var found bool
 	for _, m := range all {
-		if m.Version == "0002_chart_lines" {
+		if m.Version == "0003_chart_lines" {
 			found = true
 			for _, want := range []string{"chart_lines_anchors", "chart_lines_aligned", "chart_lines_channel_width", "chart_lines_retire_only", "chart_lines_no_delete"} {
 				if !strings.Contains(m.SQL, want) {

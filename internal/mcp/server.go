@@ -17,7 +17,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 )
 
 // DisplayName is the server name MCP clients show.
@@ -51,9 +53,17 @@ type Options struct {
 	// Lines is the operator's saved chart lines (hk 8843). The three chart line
 	// tools are listed only when it is non-nil.
 	Lines LineStore
+	// TradePlans is the Factortrail-owned trade plan record (hk 8845). The
+	// three trade_plan tools are listed only when it is non-nil.
+	TradePlans TradePlanStore
 	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
 	// not_configured for them; UPBIT symbols read Retro.
 	Klines KlineReader
+	// Chart is the fillwire chart API. When set, the bars of chart_bars_until
+	// and chart_prediction_scores come from it (UPBIT KRW and BINANCE USDT
+	// symbols), and Retro and Klines are not read for them. Nil keeps the
+	// readers above.
+	Chart  chartapi.Source
 	Logger *slog.Logger
 	// OnToolCall, when set, is told about every call to a tool of the
 	// profile: its name, duration and whether it failed (a protocol error or
@@ -97,8 +107,16 @@ func NewHandler(o Options) (http.Handler, error) {
 		tools = append(tools,
 			tool{"chart_prediction_record", func(s *gmcp.Server, _ Retro) { registerChartPredictionRecord(s, o.Predictions) }},
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
-			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines) }},
-			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines) }},
+			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines, o.Chart) }},
+			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart) }},
+		)
+	}
+	if o.TradePlans != nil {
+		builder := plancontext.Builder{Bars: planBars(o.Retro, o.Klines), Context: marketContextOf(o.Latest)}
+		tools = append(tools,
+			tool{"trade_plan_record", func(s *gmcp.Server, _ Retro) { registerTradePlanRecord(s, o.TradePlans, builder) }},
+			tool{"trade_plan_list", func(s *gmcp.Server, _ Retro) { registerTradePlanList(s, o.TradePlans) }},
+			tool{"trade_plan_scores", func(s *gmcp.Server, r Retro) { registerTradePlanScores(s, o.TradePlans, r, o.Klines) }},
 		)
 	}
 	if o.Lines != nil {
