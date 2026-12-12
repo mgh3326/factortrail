@@ -27,6 +27,8 @@ type chartUpstream struct {
 	*fake.Server
 	mu    sync.Mutex
 	query map[string]url.Values
+	// pivots replaces the pivot rows when set.
+	pivots string
 }
 
 func (u *chartUpstream) seen(path string) url.Values {
@@ -120,7 +122,11 @@ func newChartUpstream(t *testing.T) *chartUpstream {
 		case "/trading/api/retro/v1/get_bars":
 			fake.WriteJSON(w, http.StatusOK, []byte(fmt.Sprintf(envelope, 11, `[{"field":"data.8.missing_reason","reason":"missing_data"}]`, chartBars(r.URL.Query().Get("tf")))))
 		case "/trading/api/retro/v1/pivot_levels":
-			fake.WriteJSON(w, http.StatusOK, []byte(fmt.Sprintf(envelope, 4, `[{"field":"data","reason":"incomplete_evidence"}]`, chartPivots())))
+			rows := chartPivots()
+			if u.pivots != "" {
+				rows = u.pivots
+			}
+			fake.WriteJSON(w, http.StatusOK, []byte(fmt.Sprintf(envelope, 4, `[{"field":"data","reason":"incomplete_evidence"}]`, rows)))
 		default:
 			fake.WriteJSON(w, http.StatusNotFound, []byte(`{"code":"feature_off","message":"Feature unavailable."}`))
 		}

@@ -314,5 +314,6 @@ header nav { display: flex; gap: 1rem; }
 .chart-scores th, .chart-scores td { padding: .3rem .5rem; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
 .chart-scores thead { color: var(--muted); font-size: .75rem; }
 .chart-lines td, .chart-lines th { white-space: normal; }
+.chart-lines td:nth-child(2) { white-space: nowrap; }
 .chart-scores tr.blind th { color: var(--accent); }
 .chart-legend, .chart-note { margin: .3rem 0 0; font-size: .75rem; }

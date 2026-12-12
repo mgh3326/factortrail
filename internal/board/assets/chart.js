@@ -52,7 +52,9 @@
 
     const chart = LW.createChart(holder, {
       width: holder.clientWidth, height: 380,
-      layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize: 11 },
+      // The corner logo needs an inline <style>, which the board's CSP forbids; the
+      // required TradingView notice and link are in the page text under the chart.
+      layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize: 11, attributionLogo: false },
       grid: { vertLines: { color: alpha(c.border, 0.5) }, horzLines: { color: alpha(c.border, 0.5) } },
       rightPriceScale: { borderColor: c.border },
       timeScale: {
@@ -89,7 +91,7 @@
       overlays = [];
       fibSeries = [];
       byTime = new Map(d.bars.map((b) => [b.t, b]));
-      const priceFormat = { type: 'price', precision: d.decimals, minMove: Math.pow(10, -d.decimals) };
+      const priceFormat = { type: 'custom', minMove: Math.pow(10, -d.decimals), formatter: (p) => group(p.toFixed(d.decimals)) };
       candles.applyOptions({ priceFormat });
 
       candles.setData(d.bars.map((b) => {
