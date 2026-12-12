@@ -11,6 +11,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/tradeplanscore"
 )
 
 type fakePlans struct {
@@ -160,4 +161,54 @@ func TestPlansPageStatesWhatItCannotShow(t *testing.T) {
 	body := request(t, plansHandler(t, &fakePlans{rows: btcPlans()[3:]}, mapBars{}), http.MethodGet, "/plans", false, http.StatusOK)
 	requireText(t, body, `data-state="unknown"`, "판정에 필요한 봉이 없습니다(손실로 세지 않음)", "공개 이후 닫힌 봉이 아직 없습니다")
 	rejectText(t, body, `data-state="stopped"`)
+}
+
+func longRun(n int) []predictionscore.Bar {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	out := make([]predictionscore.Bar, n)
+	for i := range out {
+		o := t0.Add(time.Duration(i) * 15 * time.Minute)
+		out[i] = predictionscore.Bar{OpenAt: o, CloseAt: o.Add(15 * time.Minute), Open: "100", High: "101", Low: "99", Close: "100"}
+	}
+	return out
+}
+
+func scoredOver(bars []predictionscore.Bar, entry, exit int) tradeplanscore.Scored {
+	sc := tradeplanscore.Scored{Bars: bars}
+	sc.EntryLow, sc.EntryHigh, sc.Stop, sc.Targets = "98", "100", "95", []string{"105"}
+	if entry >= 0 {
+		o, p := bars[entry].OpenAt, "100"
+		sc.EntryBarOpen, sc.EntryPrice = &o, &p
+	}
+	if exit >= 0 {
+		o, p := bars[exit].OpenAt, "95"
+		sc.ExitBarOpen, sc.ExitPrice = &o, &p
+	}
+	return sc
+}
+
+// A plan with more bars than the chart holds still draws its exit, and a plan
+// still waiting draws the newest bars, not the oldest.
+func TestLongPlanChartKeepsTheExitAndTheLatestBars(t *testing.T) {
+	bars := longRun(400)
+	marks := func(c planChart) map[string]bool {
+		m := map[string]bool{}
+		for _, k := range c.Marks {
+			m[k.Kind] = true
+		}
+		return m
+	}
+	decided := planChartOf(scoredOver(bars, 20, 300), planCard{})
+	if len(decided.Candles) != planMaxBars || !marks(decided)["exit"] {
+		t.Errorf("decided: %d candles, marks %v, want %d candles with the exit mark", len(decided.Candles), marks(decided), planMaxBars)
+	}
+	waiting := planChartOf(scoredOver(bars, -1, -1), planCard{})
+	wantTip := bars[len(bars)-1].OpenAt.In(kst).Format("01-02 15:04")
+	if last := waiting.Candles[len(waiting.Candles)-1].Tip; !strings.HasPrefix(last, wantTip) {
+		t.Errorf("waiting plan's last drawn bar = %q, want the newest bar %s", last, wantTip)
+	}
+	short := planChartOf(scoredOver(bars, 20, 60), planCard{})
+	if !marks(short)["entry"] || !marks(short)["exit"] {
+		t.Errorf("a plan that fits one window loses a mark: %v", marks(short))
+	}
 }

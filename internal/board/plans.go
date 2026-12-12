@@ -340,21 +340,40 @@ func parseF(s string) float64 {
 	return f
 }
 
+// planWindowStart is where the planMaxBars drawn bars begin when there are more.
+// A decided plan ends a few bars after its exit and, when the entry still fits,
+// starts a few bars before it; a plan with no exit (pending, open, not
+// triggered, unknown) shows its latest bars, which are the ones that decide
+// whether it is still waiting.
+func planWindowStart(bars []predictionscore.Bar, entry, exit *time.Time) int {
+	at := func(t *time.Time) int {
+		if t != nil {
+			for i, b := range bars {
+				if b.OpenAt.Equal(*t) {
+					return i
+				}
+			}
+		}
+		return -1
+	}
+	end := len(bars)
+	if i := at(exit); i >= 0 {
+		end = min(end, i+6)
+	}
+	first := max(0, end-planMaxBars)
+	if i := at(entry); i >= 0 && i-10 < first && end-max(0, i-10) <= planMaxBars {
+		first = max(0, i-10)
+	}
+	return min(first, len(bars)-planMaxBars)
+}
+
 // planChartOf draws the bars the plan was replayed over with its zone box, its
 // stop and target lines, the fill and exit marks and the outcome badge.
 func planChartOf(sc tradeplanscore.Scored, card planCard) planChart {
 	c := planChart{Width: planChartW, Height: planChartH, Left: planPadL, Right: planChartW - planPadR, Top: planPadT, Bottom: planChartH - planPadB}
 	bars := sc.Bars
-	first := 0
 	if len(bars) > planMaxBars {
-		if sc.EntryBarOpen != nil {
-			for i, b := range bars {
-				if b.OpenAt.Equal(*sc.EntryBarOpen) {
-					first = max(0, i-10)
-				}
-			}
-		}
-		first = min(first, len(bars)-planMaxBars)
+		first := planWindowStart(bars, sc.EntryBarOpen, sc.ExitBarOpen)
 		bars = bars[first : first+planMaxBars]
 	}
 	zoneLow, zoneHigh, stop := parseF(sc.EntryLow), parseF(sc.EntryHigh), parseF(sc.Stop)
