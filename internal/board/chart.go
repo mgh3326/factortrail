@@ -92,11 +92,18 @@ type chartView struct {
 	Candles                   []chartCandle
 	Gaps                      []chartGap
 	Lines                     []chartLine
-	YTicks, XTicks            []chartTick
-	Notes                     []string
-	ReadAt                    string
-	Plot                      struct{ Left, Right, Top, Bottom, Height px }
-	Width, Height             px
+	Channel                   struct {
+		Rule, Title string
+		Lines       []chartChannel
+	}
+	ChannelNote    string
+	StatusHead     string
+	StatusRows     []chartStatusRow
+	YTicks, XTicks []chartTick
+	Notes          []string
+	ReadAt         string
+	Plot           struct{ Left, Right, Top, Bottom, Height, Width px }
+	Width, Height  px
 }
 
 func (v chartView) HasPlot() bool { return len(v.Candles) > 0 }
@@ -204,7 +211,7 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 		pivots = nil
 	}
 	scored := s.scoredPredictions(ctx, &view, market, symbol, from, now)
-	layoutChart(&view, toChartBars(bars), pivots, mk == "crypto", chartStep(tf), tf, scored)
+	layoutChart(&view, toChartBars(bars), pivots, mk == "crypto", chartStep(tf), tf, scored, now)
 	for _, u := range append(barUnknowns, pivotUnknowns...) {
 		view.Notes = append(view.Notes, "미수집/불명 · "+u.Field+" · "+chartReason(u.Reason))
 	}
@@ -312,10 +319,11 @@ func toChartBars(rows []autotrader.BarRow) []chartBar {
 // layoutChart places bars, gaps and pivot lines. Crypto trades around the
 // clock, so a slot with no bar is a gap the data did not cover; for kr and us
 // the bars sit in order and only an unknown bar is a gap.
-func layoutChart(v *chartView, bars []chartBar, pivots []autotrader.PivotRow, continuous bool, step time.Duration, tf string, scored []predictionscore.Scored) {
+func layoutChart(v *chartView, bars []chartBar, pivots []autotrader.PivotRow, continuous bool, step time.Duration, tf string, scored []predictionscore.Scored, now time.Time) {
 	v.Width, v.Height = chartWidth, chartHeight
 	v.Plot.Left, v.Plot.Right, v.Plot.Top, v.Plot.Bottom = chartPadL, chartWidth-chartPadR, chartPadT, chartHeight-chartPadB
 	v.Plot.Height = chartHeight - chartPadT - chartPadB
+	v.Plot.Width = chartWidth - chartPadL - chartPadR
 	if len(bars) == 0 {
 		v.Notes = append(v.Notes, "미수집/불명 · 이 구간의 저장 봉이 없습니다")
 		return
@@ -431,6 +439,10 @@ func layoutChart(v *chartView, bars []chartBar, pivots []autotrader.PivotRow, co
 		v.Lines = append(v.Lines, line)
 	}
 	spreadLabels(v.Lines)
+	addLineStatus(v, lineInput{
+		bars: bars, slots: slots, slotOf: slotOf, n: n, continuous: continuous, step: step, now: now, tf: tf,
+		currency: currency, pivots: pivots, yOf: yOf, slotW: slotW,
+	}, xOf)
 	markPredictions(v, scored, slotOf, bars[0].At, n, continuous, step, currency, xOf, yOf, slotW)
 	for i := 0; i <= 3; i++ {
 		price := hi - (hi-lo)*float64(i)/3
