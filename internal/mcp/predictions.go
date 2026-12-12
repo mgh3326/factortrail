@@ -16,6 +16,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -264,8 +265,10 @@ type barsUntilOut struct {
 	TF     string    `json:"tf"`
 	Cutoff time.Time `json:"cutoff"`
 	Source string    `json:"source"`
-	// SkippedUnknown counts bars in range AT holds without a full OHLC; they
-	// are left out, so a gap in open_at means a missing bar, not a quiet one.
+	// SkippedUnknown counts bars in range that are left out because their
+	// prices are not known: AT holds no full OHLC for them, or the chart API
+	// has a minute of them that is not final. A gap in open_at that is not
+	// counted here is a bar the exchange had no trade in.
 	SkippedUnknown int           `json:"skipped_unknown"`
 	Bars           []chartBarOut `json:"bars"`
 }
@@ -275,12 +278,16 @@ const (
 	maxBarsUntil     = 500
 )
 
-func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader) {
+func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source) {
 	yes := true
+	source := "UPBIT symbols read AT's stored bars; BINANCE spot symbols read Binance's public klines."
+	if chart != nil {
+		source = "Bars come from the fillwire chart API: UPBIT:<BASE>KRW and BINANCE:<BASE>USDT symbols only, and source is chart_api."
+	}
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "chart_bars_until",
 		Description: "The last count closed bars of a symbol whose close time is at or before cutoff, oldest first, for blind replays: no bar that closes after cutoff is ever returned. " +
-			"UPBIT symbols read AT's stored bars; BINANCE spot symbols read Binance's public klines. Prices are exact decimal strings.",
+			source + " Prices are exact decimal strings.",
 		InputSchema: closedObject([]string{"symbol", "tf", "cutoff"}, map[string]*jsonschema.Schema{
 			"symbol": strProp("UPBIT:BTCKRW or BINANCE:BTCUSDT."),
 			"tf":     enumProp("Bar timeframe.", timeframes...),
@@ -310,14 +317,21 @@ func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader) {
 			return nil, nil, toolErr(codeInvalidArgument, "count is 1 to 500")
 		}
 		out := barsUntilOut{Symbol: in.Symbol, TF: in.TF, Cutoff: cutoff, Bars: []chartBarOut{}}
-		switch sym.Exchange {
-		case "UPBIT":
+		switch {
+		case chart != nil:
+			series, routeErr := chartapi.Route(sym.Exchange, sym.Ticker)
+			if routeErr != nil {
+				return nil, nil, toolErr(codeUnsupportedSymbol, "the chart API serves UPBIT:<BASE>KRW and BINANCE:<BASE>USDT")
+			}
+			out.Source = "chart_api"
+			out.Bars, out.SkippedUnknown, err = chartBarsUntil(ctx, chart, series, step, cutoff, count)
+		case sym.Exchange == "UPBIT":
 			if retro == nil {
 				return nil, nil, toolErr(codeNotConfigured, "the AT retro upstream is not configured")
 			}
 			out.Source = "auto_trader"
 			out.Bars, out.SkippedUnknown, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, in.TF, step, cutoff, count)
-		case "BINANCE":
+		case sym.Exchange == "BINANCE":
 			if klines == nil {
 				return nil, nil, toolErr(codeNotConfigured, "the Binance kline reader is not configured")
 			}
@@ -346,6 +360,21 @@ func binanceBarsUntil(ctx context.Context, klines KlineReader, ticker, tf string
 		bars = append(bars, chartBarOut{OpenAt: k.Open, CloseAt: k.Close, Open: k.O, High: k.H, Low: k.L, Close: k.C, Volume: k.BaseVolume})
 	}
 	return bars, nil
+}
+
+// chartBarsUntil reads the closed bars of series through the chart API, newest
+// first from the cutoff, and returns them oldest first with the count of
+// incomplete bars that were left out.
+func chartBarsUntil(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, cutoff time.Time, count int) ([]chartBarOut, int, error) {
+	buckets, unknown, err := chartapi.Walk(ctx, src, series, step, cutoff, count)
+	if err != nil {
+		return nil, 0, toolErr(codeUpstream, "the chart API could not be read")
+	}
+	bars := make([]chartBarOut, 0, len(buckets))
+	for _, b := range buckets {
+		bars = append(bars, chartBarOut{OpenAt: b.OpenAt, CloseAt: b.CloseAt, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume})
+	}
+	return bars, unknown, nil
 }
 
 var kst = time.FixedZone("KST", 9*60*60)
@@ -458,7 +487,7 @@ type predictionScoresOut struct {
 	Aggregates  []predictionscore.Aggregate `json:"aggregates"`
 }
 
-func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro Retro, klines KlineReader) {
+func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro Retro, klines KlineReader, chart chartapi.Source) {
 	yes := true
 	var reader predictionscore.Reader
 	if retro != nil {
@@ -467,12 +496,19 @@ func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro 
 	if klines != nil {
 		reader.Klines = klines
 	}
+	if chart != nil {
+		reader.Chart = chart
+	}
+	source := "UPBIT bars come from AT, BINANCE bars from Binance's public klines."
+	if chart != nil {
+		source = "Bars come from the fillwire chart API (UPBIT:<BASE>KRW and BINANCE:<BASE>USDT symbols); other symbols are not scored."
+	}
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "chart_prediction_scores",
 		Description: "Score stored chart predictions against their target bar, computed now from bars; nothing is stored. " +
 			"Filters and ordering are those of chart_prediction_list. result is hit, miss, pending (the target bar has not closed) or unknown (the bar is missing, stored without prices or only partly covered; never counted as a miss), each with a reason. " +
 			"close_above hits when the target close is above level, close_below when it is below (equal is a miss); touch_above hits when the target high is at or above level, touch_below when the target low is at or below it. " +
-			"aggregates are per (mode, symbol, tf, author) over the returned rows; live and blind are never summed. hit_rate is hits over hits plus misses; avg_probability is the mean over all rows of the group; brier is the mean of (probability - outcome)^2 over hit and miss rows. Both are null while nothing is scored. UPBIT bars come from AT, BINANCE bars from Binance's public klines.",
+			"aggregates are per (mode, symbol, tf, author) over the returned rows; live and blind are never summed. hit_rate is hits over hits plus misses; avg_probability is the mean over all rows of the group; brier is the mean of (probability - outcome)^2 over hit and miss rows. Both are null while nothing is scored. " + source,
 		InputSchema: predictionListSchema(),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &yes},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictionListIn) (*gmcp.CallToolResult, any, error) {

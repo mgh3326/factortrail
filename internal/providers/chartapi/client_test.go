@@ -1,0 +1,126 @@
+package chartapi
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testToken = "0123456789abcdef0"
+
+func TestNewRefusesNonLoopbackURLsAndShortTokens(t *testing.T) {
+	for _, tc := range []struct{ url, token string }{
+		{"http://api.example.com:8793", testToken},
+		{"http://0.0.0.0:8793", testToken},
+		{"ftp://127.0.0.1:8793", testToken},
+		{"http://127.0.0.1:8793/v1", testToken},
+		{"http://127.0.0.1:8793", "short"},
+	} {
+		if _, err := New(tc.url, tc.token); err == nil {
+			t.Errorf("New(%q) accepted", tc.url)
+		}
+	}
+	for _, u := range []string{"http://127.0.0.1:8793", "http://localhost:8793", "http://[::1]:8793"} {
+		if _, err := New(u, testToken); err != nil {
+			t.Errorf("New(%q): %v", u, err)
+		}
+	}
+}
+
+func TestBarsSendsBearerTokenQueryAndDecodesStatuses(t *testing.T) {
+	var gotAuth string
+	var gotQuery url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotQuery = r.URL.Query()
+		if r.URL.Path != BarsPath {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"bars":[`+
+			`{"time":"2026-03-01T00:00:00Z","status":"no_trade"},`+
+			`{"time":"2026-03-01T00:01:00Z","status":"confirmed","open":"1","high":"2","low":"0.5","close":"1.5","volume":"3"},`+
+			`{"time":"2026-03-01T00:02:00Z","status":"not_collected"}]}`)
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	resp, err := c.Bars(context.Background(), Query{
+		Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC", Interval: Interval1m,
+		From: from, To: from.Add(3 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer "+testToken {
+		t.Fatalf("Authorization = %q, want the bearer token", gotAuth)
+	}
+	if gotQuery.Get("symbol") != "KRW-BTC" || gotQuery.Get("venue") != "upbit" || gotQuery.Get("market") != "crypto" ||
+		gotQuery.Get("interval") != "1m" || gotQuery.Get("from") != "2026-03-01T00:00:00Z" || gotQuery.Get("to") != "2026-03-01T00:03:00Z" {
+		t.Fatalf("query = %v", gotQuery)
+	}
+	if len(resp.Bars) != 3 {
+		t.Fatalf("bars = %+v", resp.Bars)
+	}
+	if resp.Bars[0].Status != StatusNoTrade || resp.Bars[0].Bar != nil {
+		t.Fatalf("no_trade bar = %+v", resp.Bars[0])
+	}
+	if b := resp.Bars[1].Bar; resp.Bars[1].Status != StatusConfirmed || b == nil || b.High != "2" || b.Low != "0.5" || b.Volume != "3" {
+		t.Fatalf("confirmed bar = %+v", resp.Bars[1])
+	}
+	if resp.Bars[2].Status != StatusNotCollected || resp.Bars[2].Bar != nil {
+		t.Fatalf("not_collected bar = %+v", resp.Bars[2])
+	}
+}
+
+func TestBarsMapsHTTPFailuresToErrors(t *testing.T) {
+	for code, want := range map[int]error{
+		http.StatusNotFound:           ErrUnsupported,
+		http.StatusBadRequest:         ErrInvalid,
+		http.StatusUnauthorized:       ErrUnavailable,
+		http.StatusServiceUnavailable: ErrUnavailable,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, `{"error":"x","message":"secret body must not surface"}`)
+		}))
+		c, err := New(srv.URL, testToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Bars(context.Background(), Query{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC", Interval: Interval1m,
+			From: time.Unix(0, 0).UTC(), To: time.Unix(60, 0).UTC()})
+		if !errors.Is(err, want) {
+			t.Errorf("status %d: err = %v, want %v", code, err, want)
+		}
+		if err != nil && strings.Contains(err.Error(), "secret") {
+			t.Errorf("status %d: error echoes the body: %v", code, err)
+		}
+		srv.Close()
+	}
+}
+
+func TestRouteMapsOnlySupportedSymbols(t *testing.T) {
+	if s, err := Route("UPBIT", "BTCKRW"); err != nil || s != (Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}) {
+		t.Fatalf("UPBIT:BTCKRW = %+v, %v", s, err)
+	}
+	if s, err := Route("BINANCE", "BTCUSDT"); err != nil || s != (Series{Market: "crypto", Venue: "binance", Symbol: "BTCUSDT"}) {
+		t.Fatalf("BINANCE:BTCUSDT = %+v, %v", s, err)
+	}
+	for _, sym := range [][2]string{{"UPBIT", "BTCBTC"}, {"UPBIT", "BTCUSDT"}, {"UPBIT", "KRW"}, {"BINANCE", "BTCKRW"}, {"BINANCE", "USDT"}, {"KRX", "005930"}} {
+		if _, err := Route(sym[0], sym[1]); !errors.Is(err, ErrUnsupportedSymbol) {
+			t.Errorf("Route(%s, %s) err = %v, want unsupported", sym[0], sym[1], err)
+		}
+	}
+}
