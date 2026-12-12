@@ -26,6 +26,7 @@ const (
 	EnvBoardStreamPrefix       = "FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX"
 	EnvBoardKeyPrefix          = "FACTORTRAIL_BOARD_REDIS_KEY_PREFIX"
 	EnvBoardLiveTape           = "FACTORTRAIL_BOARD_LIVE_TAPE"
+	EnvPredictionsPostgresDSN  = "FACTORTRAIL_PREDICTIONS_POSTGRES_DSN"
 	EnvScoringBaseURL          = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken        = "FACTORTRAIL_SCORING_READ_TOKEN"
 	EnvBenchmarkCaptureToken   = "FACTORTRAIL_BENCHMARK_CAPTURE_TOKEN"
@@ -94,6 +95,14 @@ Optional direct board readers require all four settings:
   ` + EnvBoardLiveTape + `   live Fillwire trade tape: on/off (unset runs it only with the kistape: stream prefix)
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token
+
+Chart predictions (Factortrail's own factortrail schema; AT tables stay read-only):
+  ` + EnvPredictionsPostgresDSN + `
+                       write pool URL of the role that owns the factortrail schema, same
+                       rules as the board DSN. Set: the retro profile lists
+                       chart_prediction_record, chart_prediction_list and chart_bars_until.
+                       Unset: those tools are not registered. ` + "`factortrail migrate`" + ` applies
+                       the schema migrations with this URL.
 
   ` + EnvMetricsAddr + `        loopback IP:port for the Prometheus /metrics listener (off when unset)
   ` + EnvSentryDSN + `          Sentry DSN; error reporting is off when unset
@@ -210,12 +219,16 @@ type Config struct {
 	MinuteRequestToken      string
 	CollectionStatusToken   string
 	CollectionUsageRedisDSN string
-	Access                  Access
-	Upstream                Upstream
-	Sentry                  Sentry
-	BoardData               BoardData
-	Strategies              Strategies
-	OrderBoard              OrderBoard
+	// PredictionsDSN is the write pool URL of the factortrail schema. Empty
+	// means no prediction tools. Its URL rules are checked where the pool is
+	// opened (internal/providers/predictions).
+	PredictionsDSN string
+	Access         Access
+	Upstream       Upstream
+	Sentry         Sentry
+	BoardData      BoardData
+	Strategies     Strategies
+	OrderBoard     OrderBoard
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -289,6 +302,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
+	cfg.PredictionsDSN = strings.TrimSpace(getenv(EnvPredictionsPostgresDSN))
 	if cfg.Profile == BoardProfile {
 		cfg.ScoringReadToken = getenv(EnvScoringReadToken)
 		cfg.Strategies = Strategies{

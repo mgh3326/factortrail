@@ -1,0 +1,452 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+// PredictionStore is the Factortrail-owned prediction record. The tools below
+// are listed only when Options.Predictions is set, which happens only when
+// FACTORTRAIL_PREDICTIONS_POSTGRES_DSN is.
+type PredictionStore interface {
+	Insert(context.Context, predictions.Prediction) (predictions.Row, error)
+	List(context.Context, predictions.Filter) ([]predictions.Row, error)
+}
+
+// KlineReader reads closed Binance spot klines.
+type KlineReader interface {
+	ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error)
+}
+
+// Closed error codes of the prediction tools. A tool error reads
+// "<code> · <short reason>"; the reason never carries upstream text.
+const (
+	codeInvalidArgument   = "invalid_argument"
+	codeUnsupportedSymbol = "unsupported_symbol"
+	codeNotConfigured     = "not_configured"
+	codeUpstream          = "upstream_unavailable"
+	codeRejected          = "rejected"
+	codeStoreUnavailable  = "store_unavailable"
+)
+
+func toolErr(code, reason string) error { return errors.New(code + " · " + reason) }
+
+// chartSymbol is a symbol of a supported exchange, split for the reader that
+// serves it. ATSymbol is the symbol AT's get_bars knows (UPBIT only).
+type chartSymbol struct {
+	Exchange string // UPBIT or BINANCE
+	Ticker   string // as written after the colon
+	ATSymbol string // UPBIT: QUOTE-BASE, e.g. KRW-BTC
+}
+
+var upbitTickerRE = regexp.MustCompile(`^([A-Z0-9]{1,15})(KRW|BTC|USDT)$`)
+var binanceTickerRE = regexp.MustCompile(`^[A-Z0-9]{5,20}$`)
+
+func parseChartSymbol(s string) (chartSymbol, error) {
+	exchange, ticker, ok := strings.Cut(s, ":")
+	if ok {
+		switch exchange {
+		case "UPBIT":
+			if m := upbitTickerRE.FindStringSubmatch(ticker); m != nil {
+				return chartSymbol{Exchange: exchange, Ticker: ticker, ATSymbol: m[2] + "-" + m[1]}, nil
+			}
+		case "BINANCE":
+			if binanceTickerRE.MatchString(ticker) {
+				return chartSymbol{Exchange: exchange, Ticker: ticker}, nil
+			}
+		}
+	}
+	return chartSymbol{}, toolErr(codeUnsupportedSymbol, "symbols are UPBIT:<BASE><KRW|BTC|USDT> or BINANCE:<spot symbol>")
+}
+
+const decimalPattern = `^[0-9]+(\.[0-9]+)?$`
+
+func enumProp(desc string, values ...string) *jsonschema.Schema {
+	s := strProp(desc)
+	for _, v := range values {
+		s.Enum = append(s.Enum, v)
+	}
+	return s
+}
+
+func rfc3339Prop(desc string) *jsonschema.Schema {
+	s := strProp(desc + " RFC3339.")
+	s.Format = "date-time"
+	return s
+}
+
+func intProp(desc string, min, max float64) *jsonschema.Schema {
+	return &jsonschema.Schema{Type: "integer", Minimum: &min, Maximum: &max, Description: desc}
+}
+
+// closedObject is an object schema that refuses unknown arguments.
+func closedObject(required []string, props map[string]*jsonschema.Schema) *jsonschema.Schema {
+	return &jsonschema.Schema{
+		Type: "object", Properties: props, Required: required,
+		AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
+	}
+}
+
+var timeframes = []string{"15m", "1h", "4h", "1d"}
+
+type predictionRecordIn struct {
+	Mode            string          `json:"mode"`
+	Author          string          `json:"author"`
+	Symbol          string          `json:"symbol"`
+	TF              string          `json:"tf"`
+	CutoffAt        *string         `json:"cutoff_at,omitempty"`
+	TargetBarOpenAt string          `json:"target_bar_open_at"`
+	Kind            string          `json:"kind"`
+	Level           string          `json:"level"`
+	Probability     string          `json:"probability"`
+	Invalidation    string          `json:"invalidation,omitempty"`
+	Rationale       string          `json:"rationale,omitempty"`
+	Context         json.RawMessage `json:"context,omitempty"`
+}
+
+func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
+	no := false
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "chart_prediction_record",
+		Description: "Append one chart prediction and return the stored row. The server clock sets created_at; a live prediction's cutoff_at is that same instant, so omit it. " +
+			"A blind prediction (a replay of a past point) needs cutoff_at, the end of the data it saw, at or before target_bar_open_at. " +
+			"level and probability are exact decimal strings. Rows are append-only: nothing can edit or delete one.",
+		InputSchema: closedObject(
+			[]string{"mode", "author", "symbol", "tf", "target_bar_open_at", "kind", "level", "probability"},
+			map[string]*jsonschema.Schema{
+				"mode":               enumProp("live: made before the target bar closes. blind: a replay with a past cutoff.", "live", "blind"),
+				"author":             {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "Who predicts, for example claude."},
+				"symbol":             strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
+				"tf":                 enumProp("Bar timeframe.", timeframes...),
+				"cutoff_at":          rfc3339Prop("Blind only: the data the predictor saw ends here."),
+				"target_bar_open_at": rfc3339Prop("Open time of the bar predicted, aligned to tf in UTC."),
+				"kind":               enumProp("What is predicted about the target bar.", "close_above", "close_below", "touch_above", "touch_below"),
+				"level":              {Type: "string", Pattern: decimalPattern, MaxLength: intPtr(40), Description: "Price level, exact decimal string."},
+				"probability":        {Type: "string", Pattern: decimalPattern, MaxLength: intPtr(20), Description: "Probability the kind comes true, a decimal string from 0 to 1."},
+				"invalidation":       {Type: "string", MaxLength: intPtr(predictions.MaxInvalidation), Description: "What would make the call wrong."},
+				"rationale":          {Type: "string", MaxLength: intPtr(predictions.MaxRationale), Description: "Why."},
+				"context":            {Type: "object", Description: "Optional JSON object, for example the pivot levels used. Write prices as strings: a JSON number may lose digits on the way in."},
+			}),
+		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictionRecordIn) (*gmcp.CallToolResult, any, error) {
+		if _, err := parseChartSymbol(in.Symbol); err != nil {
+			return nil, nil, err
+		}
+		target, err := time.Parse(time.RFC3339, in.TargetBarOpenAt)
+		if err != nil {
+			return nil, nil, toolErr(codeInvalidArgument, "target_bar_open_at must be RFC3339")
+		}
+		p := predictions.Prediction{
+			Mode: in.Mode, Author: in.Author, Symbol: in.Symbol, TF: in.TF, TargetBarOpenAt: target.UTC(),
+			Kind: in.Kind, Level: in.Level, Probability: in.Probability,
+			Invalidation: in.Invalidation, Rationale: in.Rationale, Context: in.Context,
+		}
+		if in.CutoffAt != nil {
+			cutoff, err := time.Parse(time.RFC3339, *in.CutoffAt)
+			if err != nil {
+				return nil, nil, toolErr(codeInvalidArgument, "cutoff_at must be RFC3339")
+			}
+			p.CutoffAt = cutoff.UTC()
+		}
+		row, err := store.Insert(ctx, p)
+		if err != nil {
+			return nil, nil, predictionStoreError(err)
+		}
+		return nil, row, nil
+	})
+}
+
+func predictionStoreError(err error) error {
+	var rejected *predictions.Rejected
+	switch {
+	case errors.As(err, &rejected):
+		return toolErr(codeRejected, strings.TrimPrefix(rejected.Constraint, "chart_predictions_"))
+	case errors.Is(err, predictions.ErrInvalid):
+		return toolErr(codeInvalidArgument, strings.TrimPrefix(err.Error(), predictions.ErrInvalid.Error()+": "))
+	default:
+		return toolErr(codeStoreUnavailable, "the prediction store did not answer")
+	}
+}
+
+type predictionListIn struct {
+	Symbol string  `json:"symbol,omitempty"`
+	Mode   string  `json:"mode,omitempty"`
+	Author string  `json:"author,omitempty"`
+	From   *string `json:"from,omitempty"`
+	To     *string `json:"to,omitempty"`
+	Limit  *int    `json:"limit,omitempty"`
+}
+
+type predictionListOut struct {
+	Count       int               `json:"count"`
+	Predictions []predictions.Row `json:"predictions"`
+}
+
+func registerChartPredictionList(s *gmcp.Server, store PredictionStore) {
+	no := false
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name:        "chart_prediction_list",
+		Description: "List stored chart predictions, newest first by created_at. from is inclusive and to exclusive, both on created_at. Decimals are strings.",
+		InputSchema: closedObject(nil, map[string]*jsonschema.Schema{
+			"symbol": strProp("EXCHANGE:TICKER filter."),
+			"mode":   enumProp("Mode filter.", "live", "blind"),
+			"author": {Type: "string", MaxLength: intPtr(predictions.MaxAuthor), Description: "Author filter."},
+			"from":   rfc3339Prop("Earliest created_at, inclusive."),
+			"to":     rfc3339Prop("Latest created_at, exclusive."),
+			"limit":  intProp("Rows to return, 1 to 200. Default 50.", 1, predictions.MaxListLimit),
+		}),
+		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictionListIn) (*gmcp.CallToolResult, any, error) {
+		f := predictions.Filter{Symbol: in.Symbol, Mode: in.Mode, Author: in.Author}
+		if in.Limit != nil {
+			if *in.Limit < 1 {
+				return nil, nil, toolErr(codeInvalidArgument, "limit is 1 to 200")
+			}
+			f.Limit = *in.Limit
+		}
+		for _, p := range []struct {
+			name string
+			in   *string
+			out  **time.Time
+		}{{"from", in.From, &f.From}, {"to", in.To, &f.To}} {
+			if p.in == nil {
+				continue
+			}
+			t, err := time.Parse(time.RFC3339, *p.in)
+			if err != nil {
+				return nil, nil, toolErr(codeInvalidArgument, p.name+" must be RFC3339")
+			}
+			t = t.UTC()
+			*p.out = &t
+		}
+		rows, err := store.List(ctx, f)
+		if err != nil {
+			return nil, nil, predictionStoreError(err)
+		}
+		return nil, predictionListOut{Count: len(rows), Predictions: rows}, nil
+	})
+}
+
+type barsUntilIn struct {
+	Symbol string `json:"symbol"`
+	TF     string `json:"tf"`
+	Cutoff string `json:"cutoff"`
+	Count  *int   `json:"count,omitempty"`
+}
+
+// chartBarOut is one closed bar. Prices are exact decimal strings.
+type chartBarOut struct {
+	OpenAt  time.Time `json:"open_at"`
+	CloseAt time.Time `json:"close_at"`
+	Open    string    `json:"open"`
+	High    string    `json:"high"`
+	Low     string    `json:"low"`
+	Close   string    `json:"close"`
+	Volume  string    `json:"volume,omitempty"`
+	// Partial is set on a bar AT aggregated from fewer stored minutes than the
+	// bucket holds, without proof that the exchange simply had no trades.
+	Partial bool `json:"partial,omitempty"`
+}
+
+type barsUntilOut struct {
+	Symbol string    `json:"symbol"`
+	TF     string    `json:"tf"`
+	Cutoff time.Time `json:"cutoff"`
+	Source string    `json:"source"`
+	// SkippedUnknown counts bars in range AT holds without a full OHLC; they
+	// are left out, so a gap in open_at means a missing bar, not a quiet one.
+	SkippedUnknown int           `json:"skipped_unknown"`
+	Bars           []chartBarOut `json:"bars"`
+}
+
+const (
+	defaultBarsUntil = 100
+	maxBarsUntil     = 500
+)
+
+func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader) {
+	yes := true
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "chart_bars_until",
+		Description: "The last count closed bars of a symbol whose close time is at or before cutoff, oldest first, for blind replays: no bar that closes after cutoff is ever returned. " +
+			"UPBIT symbols read AT's stored bars; BINANCE spot symbols read Binance's public klines. Prices are exact decimal strings.",
+		InputSchema: closedObject([]string{"symbol", "tf", "cutoff"}, map[string]*jsonschema.Schema{
+			"symbol": strProp("UPBIT:BTCKRW or BINANCE:BTCUSDT."),
+			"tf":     enumProp("Bar timeframe.", timeframes...),
+			"cutoff": rfc3339Prop("Only bars closed at or before this instant."),
+			"count":  intProp("Closed bars to return, 1 to 500. Default 100.", 1, maxBarsUntil),
+		}),
+		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &yes},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in barsUntilIn) (*gmcp.CallToolResult, any, error) {
+		sym, err := parseChartSymbol(in.Symbol)
+		if err != nil {
+			return nil, nil, err
+		}
+		step, ok := predictions.Timeframes[in.TF]
+		if !ok {
+			return nil, nil, toolErr(codeInvalidArgument, "tf must be 15m, 1h, 4h or 1d")
+		}
+		cutoff, err := time.Parse(time.RFC3339, in.Cutoff)
+		if err != nil {
+			return nil, nil, toolErr(codeInvalidArgument, "cutoff must be RFC3339")
+		}
+		cutoff = cutoff.UTC()
+		count := defaultBarsUntil
+		if in.Count != nil {
+			count = *in.Count
+		}
+		if count < 1 || count > maxBarsUntil {
+			return nil, nil, toolErr(codeInvalidArgument, "count is 1 to 500")
+		}
+		out := barsUntilOut{Symbol: in.Symbol, TF: in.TF, Cutoff: cutoff, Bars: []chartBarOut{}}
+		switch sym.Exchange {
+		case "UPBIT":
+			if retro == nil {
+				return nil, nil, toolErr(codeNotConfigured, "the AT retro upstream is not configured")
+			}
+			out.Source = "auto_trader"
+			out.Bars, out.SkippedUnknown, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, in.TF, step, cutoff, count)
+		case "BINANCE":
+			if klines == nil {
+				return nil, nil, toolErr(codeNotConfigured, "the Binance kline reader is not configured")
+			}
+			out.Source = "binance_public"
+			out.Bars, err = binanceBarsUntil(ctx, klines, sym.Ticker, in.TF, cutoff, count)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, out, nil
+	})
+}
+
+func binanceBarsUntil(ctx context.Context, klines KlineReader, ticker, tf string, cutoff time.Time, count int) ([]chartBarOut, error) {
+	rows, err := klines.ClosedUntil(ctx, ticker, tf, cutoff, count)
+	if err != nil {
+		return nil, toolErr(codeUpstream, "Binance klines could not be read")
+	}
+	bars := make([]chartBarOut, 0, len(rows))
+	for _, k := range rows {
+		// The reader already drops later bars; the tool states the rule once more
+		// because it is the one that blind replays depend on.
+		if k.Close.After(cutoff) {
+			continue
+		}
+		bars = append(bars, chartBarOut{OpenAt: k.Open, CloseAt: k.Close, Open: k.O, High: k.H, Low: k.L, Close: k.C, Volume: k.BaseVolume})
+	}
+	return bars, nil
+}
+
+var kst = time.FixedZone("KST", 9*60*60)
+
+const (
+	barsWindowDays = 360 // under get_bars' 366-day range limit
+	barsPageLimit  = 500
+	barsMaxPages   = 8
+	barsMaxWindows = 4
+)
+
+// upbitBarsUntil reads AT's stored crypto bars in date windows of at most 360
+// days (sized to the bars still missing), walking back from the cutoff's KST date until count closed bars are
+// found. A bar is closed when open + step is at or before cutoff.
+func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) ([]chartBarOut, int, error) {
+	market := autotrader.GetBarsParamsMarket("crypto")
+	toDay := kstDate(cutoff)
+	found := map[time.Time]chartBarOut{}
+	skipped := map[time.Time]bool{}
+	for window := 0; window < barsMaxWindows && len(found) < count; window++ {
+		// Read only the days the missing bars can span, plus margin; a gap in
+		// the stored bars makes the next window reach further back.
+		days := int(math.Ceil(float64(count-len(found))*step.Hours()/24)) + 2
+		if days > barsWindowDays {
+			days = barsWindowDays
+		}
+		fromDay := toDay.AddDate(0, 0, -(days - 1))
+		var cursor *string
+		for page := 0; page < barsMaxPages; page++ {
+			limit := barsPageLimit
+			res, err := retro.GetBars(ctx, &autotrader.GetBarsParams{
+				Symbol: atSymbol, Market: &market, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
+				From: openapi_types.Date{Time: fromDay}, To: openapi_types.Date{Time: toDay},
+			})
+			if err != nil {
+				return nil, 0, toolErr(codeUpstream, "AT bars could not be read")
+			}
+			raw, err := json.Marshal(res)
+			if err != nil {
+				return nil, 0, toolErr(codeUpstream, "AT bars could not be read")
+			}
+			var decoded struct {
+				Data       []autotrader.BarRow `json:"data"`
+				NextCursor *string             `json:"next_cursor"`
+			}
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				return nil, 0, toolErr(codeUpstream, "AT bars could not be read")
+			}
+			for _, row := range decoded.Data {
+				open := row.Time.UTC()
+				if open.Add(step).After(cutoff) {
+					continue // not closed at cutoff
+				}
+				if row.OpenPrice == nil || row.HighPrice == nil || row.LowPrice == nil || row.ClosePrice == nil || row.MissingReason != nil {
+					skipped[open] = true
+					continue
+				}
+				bar := chartBarOut{OpenAt: open, CloseAt: open.Add(step), Open: *row.OpenPrice, High: *row.HighPrice, Low: *row.LowPrice, Close: *row.ClosePrice}
+				if row.Quantity != nil {
+					bar.Volume = *row.Quantity
+				}
+				bar.Partial = row.CoverageReason != nil && *row.CoverageReason == autotrader.CollectionUnproven
+				found[open] = bar
+			}
+			if decoded.NextCursor == nil || *decoded.NextCursor == "" {
+				break
+			}
+			cursor = decoded.NextCursor
+			if page == barsMaxPages-1 {
+				return nil, 0, toolErr(codeUpstream, "AT returned more pages than one read follows")
+			}
+		}
+		toDay = fromDay.AddDate(0, 0, -1)
+	}
+	bars := make([]chartBarOut, 0, len(found))
+	for _, b := range found {
+		bars = append(bars, b)
+	}
+	sort.Slice(bars, func(i, j int) bool { return bars[i].OpenAt.Before(bars[j].OpenAt) })
+	if len(bars) > count {
+		bars = bars[len(bars)-count:]
+	}
+	unknown := 0
+	if len(bars) > 0 {
+		for open := range skipped {
+			if !open.Before(bars[0].OpenAt) {
+				unknown++
+			}
+		}
+	} else {
+		unknown = len(skipped)
+	}
+	return bars, unknown, nil
+}
+
+// kstDate is t's KST calendar date as a UTC-midnight time, the form the
+// date parameters take.
+func kstDate(t time.Time) time.Time {
+	y, m, d := t.In(kst).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}

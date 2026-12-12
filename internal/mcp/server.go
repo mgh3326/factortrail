@@ -43,7 +43,14 @@ type Options struct {
 	Retro Retro
 	// Board renders board pages for the board_page tool. It is set only by the
 	// board process; the tool is listed only when it is non-nil.
-	Board  BoardPages
+	Board BoardPages
+	// Predictions is the Factortrail-owned prediction record. The three chart
+	// prediction tools are listed only when it is non-nil, so a process without
+	// FACTORTRAIL_PREDICTIONS_POSTGRES_DSN does not offer them.
+	Predictions PredictionStore
+	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
+	// not_configured for them; UPBIT symbols read Retro.
+	Klines KlineReader
 	Logger *slog.Logger
 	// OnToolCall, when set, is told about every call to a tool of the
 	// profile: its name, duration and whether it failed (a protocol error or
@@ -71,7 +78,7 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.PublicHost != "" && !publicHostRE.MatchString(o.PublicHost) {
 		return nil, fmt.Errorf("public host %q must be a bare host name with an optional port", o.PublicHost)
 	}
-	if o.Latest != nil || o.Retro != nil || o.Board != nil {
+	if o.Latest != nil || o.Retro != nil || o.Board != nil || o.Predictions != nil {
 		tools = append([]tool(nil), tools...)
 		if o.Latest != nil {
 			tools = append(tools, tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }})
@@ -82,6 +89,13 @@ func NewHandler(o Options) (http.Handler, error) {
 		if o.Board != nil {
 			tools = append(tools, tool{"board_page", func(s *gmcp.Server, _ Retro) { registerBoardPage(s, o.Board) }})
 		}
+	}
+	if o.Predictions != nil {
+		tools = append(tools,
+			tool{"chart_prediction_record", func(s *gmcp.Server, _ Retro) { registerChartPredictionRecord(s, o.Predictions) }},
+			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
+			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines) }},
+		)
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(*http.Request) *gmcp.Server { return srv }, &gmcp.StreamableHTTPOptions{

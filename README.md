@@ -21,6 +21,10 @@ Later capabilities may own data quality, datasets, and analysis when their value
 
 Logs are JSON on standard output. Optional Prometheus metrics (`FACTORTRAIL_METRICS_ADDR`, loopback only) and Sentry error reporting (`FACTORTRAIL_SENTRY_DSN`, off when unset) are described in [docs/service.md](docs/service.md#observability). Reports and metrics never carry a token, header, cookie, query string, email address or JWT. Creating the Sentry project and DSN, the NCP scrape setup and log collection are outside this repository's scope.
 
+## Chart predictions
+
+`factortrail migrate` builds the Factortrail-owned `factortrail` schema, and `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` turns on the `chart_prediction_record`, `chart_prediction_list` and `chart_bars_until` tools on the retro profile; without it they are not registered. See [docs/service.md](docs/service.md#chart-predictions).
+
 ## Data policy
 
 This repository is public. It holds code and fully synthetic test data only. Real account, amount, or holdings data, including anonymized copies, never enters this repository.
