@@ -184,9 +184,11 @@ func TestLineConstraintsAreEnforcedByTheDatabase(t *testing.T) {
 		mutate func(*args)
 		want   string
 	}{
-		"symbol":                  {func(a *args) { a.symbol = "btc" }, "chart_lines_symbol"},
-		"tf":                      {func(a *args) { a.tf = "5m" }, "chart_lines_tf"},
-		"kind":                    {func(a *args) { a.kind = "ray" }, "chart_lines_kind"},
+		"symbol": {func(a *args) { a.symbol = "btc" }, "chart_lines_symbol"},
+		"tf":     {func(a *args) { a.tf = "5m" }, "chart_lines_tf"},
+		// Postgres checks CHECK constraints in name order and reports the first
+		// that fails: an unknown kind fails both, and "anchors" sorts before "kind".
+		"kind":                    {func(a *args) { a.kind = "ray" }, "chart_lines_anchors"},
 		"horizontal with second":  {func(a *args) { a.kind = "horizontal" }, "chart_lines_anchors"},
 		"trend without second":    {func(a *args) { a.t2, a.p2 = nil, nil }, "chart_lines_anchors"},
 		"trend with third":        {func(a *args) { a.t3, a.p3 = at(t2), str("1") }, "chart_lines_anchors"},
