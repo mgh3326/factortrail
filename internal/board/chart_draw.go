@@ -177,6 +177,20 @@ func (s server) chartLineRetire(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The id is global; only a line of this chart may be retired from it.
+	own, lerr := s.lines.ListLines(r.Context(), predictions.LineFilter{Symbol: chartLineSymbol(market, symbol), TF: tf, IncludeRetired: true, Limit: predictions.MaxListLimit})
+	if lerr != nil {
+		s.chartLineAnswer(w, r, market, symbol, tf, "", "선을 해제하지 못했습니다. 잠시 후 다시 시도해 주세요.", http.StatusServiceUnavailable)
+		return
+	}
+	found := false
+	for _, row := range own {
+		found = found || row.ID == id
+	}
+	if !found {
+		s.chartLineAnswer(w, r, market, symbol, tf, "", "선 #"+strconv.FormatInt(id, 10)+"을 이 차트에서 찾을 수 없습니다.", http.StatusNotFound)
+		return
+	}
 	_, err = s.lines.RetireLine(r.Context(), id)
 	switch {
 	case err == nil:

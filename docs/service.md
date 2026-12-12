@@ -594,6 +594,8 @@ this read.
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
 
+  이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 `0003_chart_lines`를 적용한 뒤 위 `chart_lines`의 GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)만 한 번 더 실행하세요. 권한이 없으면 board는 그린 선 목록을 읽지 못해 그리기 양식을 숨깁니다.
+
   `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`은 `migrate`에는 `ft_owner`, `serve`에는 `ft_serve`의 URL을 줍니다. `ft_serve`에는 DELETE·TRUNCATE·TRIGGER·CREATE 권한을 주지 않고, UPDATE는 `chart_lines.retired_at` 한 열에만 줍니다.
 - 가격과 확률은 정확한 10진 문자열이며, `context`의 가격도 문자열로 적어야 숫자 손실이 없습니다.
 - DB 테스트(`internal/providers/predictions`)는 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며, 임시 데이터베이스를 만들어 쓰고 지웁니다. CI의 PostgreSQL 서비스에서 실행됩니다.

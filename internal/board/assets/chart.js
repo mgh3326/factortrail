@@ -143,7 +143,7 @@
       applyFib();
 
       (d.drawn || []).forEach((ln) => {
-        ln.segs.forEach((g) => {
+        (ln.segs || []).forEach((g) => {
           line([{ time: g.t1, value: g.y1 }, { time: g.t2, value: g.y2 }], { color: c.drawn, lineWidth: 2, title: g.label });
         });
         if (ln.anchors && ln.anchors.length) {

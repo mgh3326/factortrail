@@ -500,3 +500,41 @@ func TestChartScriptKeepsTheDrawingFormOutOfNoScriptPages(t *testing.T) {
 	body := request(t, linesHandler(t, &memLines{}), http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	requireText(t, body, `<form class="chart-draw" hidden`)
 }
+
+// A saved line whose anchors lie after the last bar draws nothing: it must not
+// reach the browser as a line with null segments (chart.js would throw).
+func TestSavedLineBeyondTheLastBarIsNotPublishedAsADrawnLine(t *testing.T) {
+	lines := &memLines{rows: []predictions.LineRow{
+		savedLine(6, fixtureOpen, "trend", "", fixtureAnchor(40, "64600000"), fixtureAnchor(50, "64800000")),
+	}}
+	body := request(t, linesHandler(t, lines), http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	if strings.Contains(body, `"segs":null`) {
+		t.Errorf("a line with no drawable segment is published with null segs")
+	}
+	if d := chartJSON(t, body); len(d.Drawn) != 0 {
+		t.Errorf("drawn = %+v", d.Drawn)
+	}
+	requireText(t, body, "그린 선 1개는 앵커가 이 차트 구간 뒤쪽이라 그리지 않았습니다")
+	requireText(t, body, `data-line-id="6"`)
+}
+
+func TestRetireOnAnotherChartCannotRetireThisChartsLine(t *testing.T) {
+	other := savedLine(7, fixtureOpen.Add(5*time.Hour+30*time.Minute), "horizontal", "", fixtureAnchor(2, "3000000"))
+	other.Symbol = "UPBIT:ETHKRW"
+	lines := &memLines{rows: []predictions.LineRow{other}}
+	form := url.Values{"market": {"upbit"}, "symbol": {"KRW-BTC"}, "tf": {"1h"}, "id": {"7"}}
+	w := postChart(linesHandler(t, lines), "/symbol/chart/lines/retire", form, true, sameOriginHeader)
+	if w.Code != http.StatusNotFound || lines.rows[0].RetiredAt != nil {
+		t.Errorf("retire of another symbol's line = %d, retired %v", w.Code, lines.rows[0].RetiredAt)
+	}
+}
+
+func TestLineSavedBeforeTheChartWindowIsLabelledWindowLimited(t *testing.T) {
+	lines := &memLines{rows: []predictions.LineRow{
+		savedLine(8, fixtureOpen.Add(-5*time.Hour), "horizontal", "", fixtureAnchor(2, "64600000")),
+		savedLine(9, fixtureOpen.Add(5*time.Hour+30*time.Minute), "horizontal", "", fixtureAnchor(2, "64600000")),
+	}}
+	body := request(t, linesHandler(t, lines), http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	requireText(t, body, "그린 선 1개는 저장 시각이 이 차트 구간보다 앞서, 구간 앞의 봉은 판단에서 빠졌습니다")
+	requireText(t, body, "저장한 시각이 속한 봉 이후에 마감한 1h 봉의 종가로 판단합니다")
+}

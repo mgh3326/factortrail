@@ -196,7 +196,7 @@ func (p statusPanel) bothWays(name, kind string, line func(int) *big.Rat, start 
 func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predictions.LineRow, axis slotAxis, n int, slotTime func(int) time.Time, currency string) {
 	ordered := append([]predictions.LineRow(nil), rows...)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
-	skipped, offscreen := 0, 0
+	skipped, offscreen, windowLimited := 0, 0, 0
 	for _, row := range ordered {
 		shape, ok := placeDrawn(row, axis)
 		if !ok {
@@ -204,7 +204,10 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 			continue
 		}
 		title := drawnTitle(row)
-		jd := jDrawn{ID: row.ID, Kind: row.Kind, Title: title}
+		if shape.Start < 0 {
+			windowLimited++
+		}
+		jd := jDrawn{ID: row.ID, Kind: row.Kind, Title: title, Segs: []jDrawnSeg{}}
 		drew := false
 		for _, dl := range shape.Lines {
 			from := max(dl.From, 0)
@@ -231,7 +234,9 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 				}
 			}
 		}
-		d.Drawn = append(d.Drawn, jd)
+		if drew || len(jd.Pts) > 0 {
+			d.Drawn = append(d.Drawn, jd)
+		}
 		for _, dl := range shape.Lines {
 			switch dl.Role {
 			case "upper":
@@ -245,6 +250,9 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 	}
 	if skipped > 0 {
 		v.Notes = append(v.Notes, fmt.Sprintf("그린 선 %d개는 앵커 시각이 이 차트의 봉 시작과 맞지 않아 표시하지도 판단하지도 않았습니다", skipped))
+	}
+	if windowLimited > 0 {
+		v.Notes = append(v.Notes, fmt.Sprintf("그린 선 %d개는 저장 시각이 이 차트 구간보다 앞서, 구간 앞의 봉은 판단에서 빠졌습니다(구간 한정 결과: 그 전에 돌파가 있었어도 여기에는 나오지 않음)", windowLimited))
 	}
 	if offscreen > 0 {
 		v.Notes = append(v.Notes, fmt.Sprintf("그린 선 %d개는 앵커가 이 차트 구간 뒤쪽이라 그리지 않았습니다(상태 표에는 있음)", offscreen))

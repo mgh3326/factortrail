@@ -30,7 +30,7 @@
   <p class="muted chart-legend">실선 확정 피벗 · 점선 미확정 후보 · 큰 동그라미(대) 5/5 구간의 극값, 작은 동그라미(소) 2/2 피벗 · 흐린 선은 이후 종가가 넘어선 값 · 회색 띠는 미수집/불명 · 시각은 KST{{with $.ReadAt}} · <span class="chart-read-at">{{.}}</span>{{end}}</p>
   {{with .Chan}}<p class="muted chart-legend">긴 점선 · {{.Title}} · 확정 피벗만 사용, 오른쪽 끝까지 연장</p>{{end}}
   {{if .Fib}}<div class="muted chart-legend">{{range .Fib}}<p>{{.Summary}}</p>{{end}}<p>0=구간 끝, 1=구간 시작, 1 초과는 시작을 넘어선 연장(파선) · 수준은 구간이 확정된 봉부터만 그립니다</p></div>{{end}}
-  {{if .Drawn}}<p class="muted chart-legend">그린 선 · 황색 실선은 저장한 수평선·추세선·채널(오른쪽 끝까지 연장), 작은 점은 앵커 · 저장 후 마감한 1h 봉의 종가로 판단합니다({{drawnRule}})</p>{{end}}
+  {{if .Drawn}}<p class="muted chart-legend">그린 선 · 황색 실선은 저장한 수평선·추세선·채널(오른쪽 끝까지 연장), 작은 점은 앵커 · 저장한 시각이 속한 봉 이후에 마감한 {{$.TF}} 봉의 종가로 판단합니다({{drawnRule}})</p>{{end}}
   {{if .Marks}}<p class="muted chart-legend">예측 표시 · ▲ 위쪽 예측 ▼ 아래쪽 예측 · 초록 적중 · 주황 실패 · 회색 진행 중/불명 · 점선 선분은 블라인드(과거 시점 재현) · ✓ 적중 ✗ 실패 ? 불명</p>{{end}}
   {{end}}
   {{with .LineMsg}}<p class="chart-note chart-line-msg" role="status">{{.}}</p>{{end}}
