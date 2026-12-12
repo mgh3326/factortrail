@@ -169,7 +169,7 @@ func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, t
 				out[o] = Lookup{Err: ErrCoverageUnknown}
 			default:
 				out[o] = Lookup{Bar: Bar{
-					OpenAt: o, CloseAt: o.Add(step), High: *row.HighPrice, Low: *row.LowPrice, Close: *row.ClosePrice,
+					OpenAt: o, CloseAt: o.Add(step), Open: *row.OpenPrice, High: *row.HighPrice, Low: *row.LowPrice, Close: *row.ClosePrice,
 					Partial: row.CoverageReason != nil && *row.CoverageReason == autotrader.CollectionUnproven,
 				}}
 			}
@@ -239,7 +239,7 @@ func (r Reader) binance(ctx context.Context, out map[time.Time]Lookup, ticker, t
 		var left []time.Time
 		for _, o := range remaining {
 			if k, ok := byOpen[o]; ok {
-				out[o] = Lookup{Bar: Bar{OpenAt: o, CloseAt: k.Close.UTC(), High: k.H, Low: k.L, Close: k.C}}
+				out[o] = Lookup{Bar: Bar{OpenAt: o, CloseAt: k.Close.UTC(), Open: k.O, High: k.H, Low: k.L, Close: k.C}}
 			} else if reachedStart || o.After(oldest) {
 				out[o] = Lookup{Err: ErrBarMissing} // inside the range read, or before the symbol existed
 			} else {
