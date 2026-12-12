@@ -17,6 +17,23 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # The prediction store tests (internal/providers/predictions) create a
+    # throwaway database on this throwaway service; they skip without the DSN.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      FACTORTRAIL_TEST_POSTGRES_DSN: postgres://postgres:ci-only@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

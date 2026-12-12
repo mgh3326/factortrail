@@ -27,8 +27,10 @@ import (
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 	"github.com/mgh3326/factortrail/internal/providers/kistape"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
@@ -41,6 +43,7 @@ const usage = `usage: factortrail <command>
 
 commands:
   serve     run the MCP or board server (factortrail serve -h for flags)
+  migrate   apply pending factortrail schema migrations (needs ` + config.EnvPredictionsPostgresDSN + `)
   version   print the build revision
 `
 
@@ -65,6 +68,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return 0
 	case "serve":
 		return serve(ctx, args[1:], getenv, stdout, stderr, listen)
+	case "migrate":
+		return migrate(ctx, args[1:], getenv, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -156,7 +161,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 	}
 	log.Info("serve.start", "addr", ln.Addr().String(), "profile", cfg.Profile, "dev", cfg.Dev,
 		"access", cfg.Access.Configured(), "upstream", cfg.Upstream.Configured(), "public_host_set", cfg.PublicHost != "",
-		"metrics_addr", metricsBound, "sentry", cfg.Sentry.DSN != "", "revision", buildRevision())
+		"metrics_addr", metricsBound, "sentry", cfg.Sentry.DSN != "", "predictions", cfg.PredictionsDSN != "", "revision", buildRevision())
 
 	errc := make(chan error, len(servers))
 	for i, srv := range servers {
@@ -221,6 +226,7 @@ func redactions(cfg config.Config) []string {
 		cfg.Strategies.ReadToken,
 		cfg.Strategies.ApprovalToken,
 		cfg.BoardData.PostgresDSN,
+		cfg.PredictionsDSN,
 		cfg.BoardData.RedisDSN,
 		cfg.PublicHost,
 		cfg.Access.TeamDomain,
@@ -273,6 +279,15 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 			return nil, err
 		}
 		opts.Latest = client
+	}
+	if cfg.PredictionsDSN != "" {
+		store, err := predictions.Open(ctx, cfg.PredictionsDSN)
+		if err != nil {
+			return nil, err
+		}
+		go func() { <-ctx.Done(); store.Close() }()
+		opts.Predictions = store
+		opts.Klines = binancepublic.New()
 	}
 	mcpHandler, err := mcp.NewHandler(opts)
 	if err != nil {
