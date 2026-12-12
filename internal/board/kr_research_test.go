@@ -217,7 +217,7 @@ func krPtrString(value string) *string { return &value }
 
 func TestKRAnalysisMapsUpstreamFailuresToKoreanAndRejectsBadRequests(t *testing.T) {
 	failing := &krResearchErrorFixture{krResearchFixture{catalog: autotrader.KRScreenerCatalog{Presets: []map[string]json.RawMessage{}}}}
-	h, err := New(&fixture{}, WithKRResearch(failing))
+	h, err := New(&fixture{}, WithKRResearch(failing), WithKRSessionCalendar(&krCalendarFixture{session: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
