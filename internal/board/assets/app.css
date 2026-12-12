@@ -301,32 +301,11 @@ header nav { display: flex; gap: 1rem; }
 .chart-tf { display: flex; gap: .4rem; }
 .chart-tf a { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border); color: var(--accent); text-decoration: none; }
 .chart-tf a.active { background: var(--buy-bg); color: var(--buy); border-color: var(--accent); }
-.chart-svg { width: 100%; height: auto; display: block; }
-.chart-grid { stroke: var(--border); stroke-width: 1; }
-.chart-axis { fill: var(--muted); font-size: 11px; }
-.chart-hatch { stroke: var(--muted); stroke-width: 1.5; opacity: .55; }
-.chart-gap { opacity: .9; }
-.candle.up { fill: var(--up); stroke: var(--up); }
-.candle.down { fill: var(--down); stroke: var(--down); }
-.candle.partial rect { fill-opacity: .35; stroke-dasharray: 2 2; }
-.pivot line { stroke-width: 1.5; }
-.pivot.high { stroke: var(--up); fill: var(--up); }
-.pivot.low { stroke: var(--down); fill: var(--down); }
-.pivot text { stroke: var(--panel); stroke-width: 3px; paint-order: stroke; font-size: 11px; }
-.pivot.provisional line { stroke-dasharray: 6 4; }
-.pivot.dim { opacity: .4; }
-.chan { stroke-width: 1.5; stroke-dasharray: 8 4; }
-.chan.upper { stroke: var(--up); }
-.chan.lower { stroke: var(--down); }
-.chan-label { font-size: 11px; fill: var(--muted); stroke: var(--panel); stroke-width: 3px; paint-order: stroke; }
-.pred line { stroke-width: 2; }
-.pred polygon { stroke-width: 1.5; }
-.pred-glyph { font-size: 11px; stroke: var(--panel); stroke-width: 3px; paint-order: stroke; }
-.pred.hit { stroke: var(--hit); fill: var(--hit); }
-.pred.miss { stroke: var(--miss); fill: var(--miss); }
-.pred.pending, .pred.unknown { stroke: var(--muted); fill: none; }
-.pred.unknown polygon { stroke-dasharray: 2 2; }
-.pred.blind line { stroke-dasharray: 3 3; }
+.chart-canvas { width: 100%; height: 380px; }
+.chart-ohlc { min-height: 1.2em; margin: .3rem 0 0; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.chart-tools { margin-top: .25rem; font-size: .8125rem; }
+.chart-toggle { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; }
+.chart-attribution a { color: var(--accent); }
 .chart-scores { margin-top: .5rem; }
 .chart-scores h3 { margin: 0 0 .25rem; font-size: .875rem; }
 .chart-scores h3 small { font-weight: 400; margin-left: .4rem; }

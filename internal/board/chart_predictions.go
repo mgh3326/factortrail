@@ -2,7 +2,6 @@ package board
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -25,20 +24,6 @@ func WithPredictions(src PredictionSource, bars predictionscore.BarReader) Optio
 
 // predictionChartTF is the one timeframe whose chart carries predictions.
 const predictionChartTF = "1h"
-
-// chartMark is one prediction on the chart: a level segment across the target
-// bar and a triangle on it, pointing the way the prediction goes.
-type chartMark struct {
-	X1, X2, Y px
-	Points    string
-	// Glyph is ✓ for a hit, ✗ for a miss and ? for unknown, so the result does
-	// not rest on colour alone.
-	Glyph          string
-	GlyphX, GlyphY px
-	Result         string
-	Blind          bool
-	Tip            string
-}
 
 // chartScoreRow is one aggregate row of the panel.
 type chartScoreRow struct {
@@ -169,16 +154,6 @@ func predictionTip(p predictionscore.Scored, level string, off bool) string {
 		parts = append(parts, "수준이 차트 가격 범위 밖이라 가장자리에 표시")
 	}
 	return strings.Join(parts, " · ")
-}
-
-// markTriangle is a triangle of half-width 6 on the level segment: its tip up
-// above the segment for a prediction of a price above the level, down below
-// for one under it.
-func markTriangle(cx, y float64, above bool) string {
-	if above {
-		return fmt.Sprintf("%.1f,%.1f %.1f,%.1f %.1f,%.1f", cx, y-2, cx-6, y-12, cx+6, y-12)
-	}
-	return fmt.Sprintf("%.1f,%.1f %.1f,%.1f %.1f,%.1f", cx, y+2, cx-6, y+12, cx+6, y+12)
 }
 
 func resultGlyph(result string) string {

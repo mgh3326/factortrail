@@ -1,11 +1,13 @@
 package board
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -162,6 +164,33 @@ func chartProvider(t *testing.T, upstream *chartUpstream) *at.Provider {
 
 const chartPath = "/symbol/chart?market=upbit&symbol=KRW-BTC&tf="
 
+var chartDataBlock = regexp.MustCompile(`(?s)<script type="application/json" class="chart-data">(.*?)</script>`)
+
+// chartJSON is the data block the browser draws from, decoded.
+func chartJSON(t *testing.T, body string) chartData {
+	t.Helper()
+	m := chartDataBlock.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no chart data block in %.300s", body)
+	}
+	var d chartData
+	if err := json.Unmarshal([]byte(m[1]), &d); err != nil {
+		t.Fatalf("chart data: %v", err)
+	}
+	return d
+}
+
+func pivotByLabel(t *testing.T, d chartData, text string) jPivot {
+	t.Helper()
+	for _, p := range d.Pivots {
+		if strings.Contains(p.Label, text) {
+			return p
+		}
+	}
+	t.Fatalf("no pivot labelled %q in %+v", text, d.Pivots)
+	return jPivot{}
+}
+
 func TestChartDrawsHourlyBarsWithConfirmedPivotLines(t *testing.T) {
 	upstream := newChartUpstream(t)
 	body := request(t, chartHandler(t, upstream), http.MethodGet, chartPath+"1h", true, http.StatusOK)
@@ -173,47 +202,81 @@ func TestChartDrawsHourlyBarsWithConfirmedPivotLines(t *testing.T) {
 	if pivots.Get("tf") != "1h" || pivots.Get("include_provisional") != "true" || pivots.Get("market") != "crypto" {
 		t.Errorf("pivot_levels query = %v, want 1h, include_provisional=true, crypto", pivots)
 	}
-	if got := strings.Count(body, `<g class="candle`); got != 10 {
-		t.Errorf("drawn candles = %d, want the 10 bars that have prices", got)
+	d := chartJSON(t, body)
+	candles := 0
+	for _, b := range d.Bars {
+		if b.S != "unknown" {
+			candles++
+		}
 	}
-	requireText(t, body,
-		"고점 65,000,000 · 확정 01-02 21:00 KST", // confirmed_at 12:00Z in KST
-		"저점 64,000,000 · 확정 01-02 15:00 KST",
-		"저점 64,500,000 · 미확정",
-		`<g class="pivot low provisional"`,
-		`aria-current="true"`,
-	)
-	rejectText(t, body, "확정 시각 미확인")
+	if candles != 10 || len(d.Bars) != 12 {
+		t.Errorf("drawn candles = %d of %d slots, want the 10 bars that have prices of 12 slots", candles, len(d.Bars))
+	}
+	if d.Currency != "KRW" || d.StepSec != 3600 || d.Decimals != 0 {
+		t.Errorf("currency/step/decimals = %s/%d/%d", d.Currency, d.StepSec, d.Decimals)
+	}
+	pivotByLabel(t, d, "고점 65,000,000 · 소 · 확정 01-02 21:00 KST") // confirmed_at 12:00Z in KST
+	pivotByLabel(t, d, "저점 64,000,000 · 소 · 확정 01-02 15:00 KST")
+	prov := pivotByLabel(t, d, "저점 64,500,000 · 미확정")
+	if !prov.Provisional || prov.Scale != "" {
+		t.Errorf("provisional pivot = %+v, want a candidate without a scale", prov)
+	}
+	requireText(t, body, `aria-current="true"`, `class="chart-canvas"`, `data-data-url="/symbol/chart/data?market=upbit&amp;symbol=KRW-BTC&amp;tf=1h"`)
+	rejectText(t, body, "확정 시각 미확인", "<svg")
 }
 
 func TestChartDimsAPivotThatLaterClosedBeyond(t *testing.T) {
-	body := request(t, chartHandler(t, newChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK)
-	requireText(t, body, `<g class="pivot high dim"`, "고점 64,700,000 · 확정 01-02 13:00 KST · 종가 이탈")
-	if got := strings.Count(body, " dim"); got != 1 {
-		t.Errorf("dimmed pivot lines = %d, want only the one closed beyond", got)
+	d := chartJSON(t, request(t, chartHandler(t, newChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK))
+	dimmed := 0
+	for _, p := range d.Pivots {
+		if p.Dim {
+			dimmed++
+		}
+	}
+	if dimmed != 1 {
+		t.Errorf("dimmed pivots = %d, want only the one closed beyond", dimmed)
+	}
+	if p := pivotByLabel(t, d, "고점 64,700,000 · 소 · 확정 01-02 13:00 KST · 종가 이탈"); !p.Dim {
+		t.Errorf("pivot = %+v, want dim", p)
 	}
 	// The provisional low and the untouched confirmed pivots stay solid.
-	rejectText(t, body, "저점 64,000,000 · 확정 01-02 15:00 KST · 종가 이탈", "고점 65,000,000 · 확정 01-02 21:00 KST · 종가 이탈")
+	for _, text := range []string{"저점 64,000,000 · 소 · 확정 01-02 15:00 KST", "고점 65,000,000 · 소 · 확정 01-02 21:00 KST"} {
+		if p := pivotByLabel(t, d, text); p.Dim || strings.Contains(p.Label, "종가 이탈") {
+			t.Errorf("pivot %q = %+v, want solid", text, p)
+		}
+	}
 }
 
 func TestChartShowsUnknownCoverageNeverFlatBars(t *testing.T) {
 	body := request(t, chartHandler(t, newChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK)
-	// 06:00 has no stored row and 08:00 has no prices: two hatched gaps, no candle.
-	if got := strings.Count(body, `data-unknown="true"`); got != 2 {
-		t.Errorf("unknown gaps = %d, want 2", got)
+	d := chartJSON(t, body)
+	// 06:00 has no stored row and 08:00 has no prices: two gaps, no prices drawn.
+	gaps := map[string]string{}
+	partial := 0
+	for _, b := range d.Bars {
+		switch b.S {
+		case "unknown":
+			gaps[time.Unix(b.T, 0).In(kst).Format("01-02 15:04")] = b.Why
+			if b.O != "" || b.H != "" || b.C != "" {
+				t.Errorf("unknown bar %+v carries prices", b)
+			}
+		case "partial":
+			partial++
+		}
+	}
+	if len(gaps) != 2 || gaps["01-02 15:00"] != "미수집/불명" || gaps["01-02 17:00"] != "미수집/불명 (봉 누락)" {
+		t.Errorf("gaps = %v, want 15:00 and 17:00 KST", gaps)
+	}
+	if partial != 1 {
+		t.Errorf("partial bars = %d, want the 10:00Z bar", partial)
 	}
 	requireText(t, body,
-		"01-02 15:00 · 미수집/불명",        // 06:00Z in KST
-		"01-02 17:00 · 미수집/불명 (봉 누락)", // 08:00Z in KST
-		"미수집/불명 · 2개 구간은 봉으로 그리지 않고 빗금으로 표시했습니다",
-		"미수집/불명 · 1개 봉은 분봉 수집 범위를 확인하지 못해 점선으로 표시했습니다",
+		"미수집/불명 · 2개 구간은 봉으로 그리지 않고 회색 띠로 표시했습니다",
+		"미수집/불명 · 1개 봉은 분봉 수집 범위를 확인하지 못해 흐리게 표시했습니다",
 		"미수집/불명 · data · 미완성 봉이 있어 피벗 판단 불가",
 		"미수집/불명 · data.8.missing_reason · 봉 누락",
-		`class="candle down partial"`,
 	)
-	for _, flat := range []string{`height="0.0"`, `height="NaN"`, "NaN"} {
-		rejectText(t, body, flat)
-	}
+	rejectText(t, body, "NaN")
 }
 
 func TestChartTimeframeSwitchReadsDailyBars(t *testing.T) {
@@ -228,7 +291,10 @@ func TestChartTimeframeSwitchReadsDailyBars(t *testing.T) {
 	if got := upstream.seen("/trading/api/retro/v1/pivot_levels").Get("tf"); got != "1d" {
 		t.Errorf("pivot_levels tf = %q, want 1d", got)
 	}
-	requireText(t, body, `data-tf="1d"`, "2026-01-02")
+	requireText(t, body, `data-tf="1d"`)
+	if d := chartJSON(t, body); d.TF != "1d" || d.StepSec != 86400 || len(d.Bars) != 1 {
+		t.Errorf("1d data = %s/%d/%d bars", d.TF, d.StepSec, len(d.Bars))
+	}
 }
 
 func TestChartPageWithoutHTMXCarriesTheSwitchAsLinks(t *testing.T) {
@@ -243,7 +309,7 @@ func TestChartUpstreamFailureNamesTheCodeAndDrawsNothing(t *testing.T) {
 	}
 	body := request(t, chartHandler(t, upstream), http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	requireText(t, body, "AT 저장 봉을 불러오지 못했습니다 · upstream_unavailable")
-	rejectText(t, body, "<svg", `<g class="candle`)
+	rejectText(t, body, "chart-data", "chart-canvas")
 }
 
 func TestChartIsOffWithoutASourceAndRejectsUnknownTimeframes(t *testing.T) {
@@ -259,7 +325,7 @@ func TestChartIsOffWithoutASourceAndRejectsUnknownTimeframes(t *testing.T) {
 func TestUpbitSymbolPageLoadsTheChartLazily(t *testing.T) {
 	h := chartHandler(t, newChartUpstream(t))
 	body := request(t, h, http.MethodGet, "/symbol?market=upbit&symbol=KRW-BTC", false, http.StatusOK)
-	requireText(t, body, `id="symbol-chart"`, `hx-get="/symbol/chart?market=upbit&amp;symbol=KRW-BTC&amp;tf=1h"`, `hx-trigger="load"`)
+	requireText(t, body, `id="symbol-chart"`, `hx-get="/symbol/chart?market=upbit&amp;symbol=KRW-BTC&amp;tf=1h"`, `hx-trigger="load"`, `src="/assets/chart.js"`, `src="/assets/lightweight-charts.standalone.production.js"`)
 	off, err := New(&fixture{})
 	if err != nil {
 		t.Fatal(err)
@@ -274,9 +340,14 @@ func TestChartReadsKRBarsInOrderWithoutInventingGaps(t *testing.T) {
 	if got := upstream.seen("/trading/api/retro/v1/get_bars").Get("market"); got != "kr" {
 		t.Errorf("get_bars market = %q, want kr", got)
 	}
-	// Only the stored bar without prices is a gap; the missing 06:00 row is a
-	// market-hours question for kr, not a collection hole.
-	if got := strings.Count(body, `data-unknown="true"`); got != 1 {
-		t.Errorf("unknown gaps = %d, want 1", got)
+	d := chartJSON(t, body)
+	gaps := 0
+	for _, b := range d.Bars {
+		if b.S == "unknown" {
+			gaps++
+		}
+	}
+	if gaps != 1 || len(d.Bars) != 11 {
+		t.Errorf("kr slots = %d with %d gaps, want 11 stored bars and only the priceless one a gap", len(d.Bars), gaps)
 	}
 }

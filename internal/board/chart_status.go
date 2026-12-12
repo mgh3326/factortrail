@@ -2,19 +2,9 @@ package board
 
 import (
 	"math/big"
-	"sort"
 	"strconv"
 	"time"
-
-	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
-
-// chartChannel is one drawn line of the mechanical channel.
-type chartChannel struct {
-	X1, Y1, X2, Y2, LabelY px
-	Kind                   string // upper | lower
-	Label                  string
-}
 
 // chartStatusRow is one line of the status panel.
 type chartStatusRow struct {
@@ -23,23 +13,16 @@ type chartStatusRow struct {
 
 const noChannelNote = "채널 없음: 확정 고점 2개·저점 1개 필요"
 
-// lineInput is what the status panel and the channel read from the layout.
+// lineInput is what the status panel reads from the chart's bars.
 type lineInput struct {
 	bars       []chartBar
 	slots      []int // slot of bars[i]
-	slotOf     map[int64]int
-	n          int
 	continuous bool
 	step       time.Duration
 	now        time.Time
 	tf         string
 	currency   string
-	pivots     []autotrader.PivotRow
-	yOf        func(float64) float64
-	slotW      float64
 }
-
-func slotX(xOf func(int) float64, slot int, slotW float64) float64 { return xOf(slot) + slotW/2 }
 
 // closeOf is the exact close of a bar the chart may count; a bar without
 // prices, or only partly covered by stored minutes, is unknown.
@@ -100,112 +83,64 @@ func ratFloat(r *big.Rat) float64 {
 	return f
 }
 
-// addLineStatus draws the mechanical channel and fills the status panel.
-func addLineStatus(v *chartView, in lineInput, xOf func(int) float64) {
-	closed, forming := closedTimeline(in)
-	v.StatusHead = "마감된 봉이 아직 없어 모든 선이 불명입니다"
-	if len(closed) > 0 {
-		last := closed[len(closed)-1]
-		v.StatusHead = "기준 마감 봉 " + chartTime(last.At, in.tf) + " KST 시작"
+// statusPanel judges lines against the closed bars of one chart.
+type statusPanel struct {
+	in      lineInput
+	closed  []barClose
+	forming *barClose
+	Head    string
+}
+
+func newStatusPanel(in lineInput) statusPanel {
+	p := statusPanel{in: in}
+	p.closed, p.forming = closedTimeline(in)
+	p.Head = "마감된 봉이 아직 없어 모든 선이 불명입니다"
+	if len(p.closed) > 0 {
+		last := p.closed[len(p.closed)-1]
+		p.Head = "기준 마감 봉 " + chartTime(last.At, in.tf) + " KST 시작"
 		if last.Close == nil {
-			v.StatusHead += " · 이 봉의 종가를 알 수 없어 불명"
+			p.Head += " · 이 봉의 종가를 알 수 없어 불명"
 		}
 	}
-	judged := func(name, kind string, line func(int) *big.Rat, high bool, start int) chartStatusRow {
-		st := lineStatus(line, high, start, closed, forming)
-		row := chartStatusRow{Name: name, Kind: kind, Price: "불명", Close: sideUnknown, Cross: "돌파 없음"}
-		if st.Price != nil {
-			row.Price = displayNumber(ratString(st.Price), in.currency, displayPrice)
-		}
-		switch st.Side {
-		case sideAbove:
-			row.Close = "마감 위"
-		case sideBelow:
-			row.Close = "마감 아래"
-		case sideEqual:
-			row.Close = sideEqual
-		}
-		if st.Side != sideUnknown {
-			row.Close += " · 종가 " + displayNumber(ratString(st.Latest.Close), in.currency, displayPrice)
-		}
-		if st.Crossed {
-			way := "위로 마감"
-			if !high {
-				way = "아래로 마감"
-			}
-			row.Cross = "첫 돌파 " + chartTime(st.CrossAt, in.tf) + " KST 봉 (" + way + ")"
-			if st.Reentered {
-				row.Cross += " · 돌파 후 재진입 " + chartTime(st.ReenterAt, in.tf) + " KST 봉"
-			}
-		}
-		if st.Unknown > 0 {
-			row.Cross += " · 불명 봉 " + strconv.Itoa(st.Unknown) + "개는 판단에서 제외"
-		}
-		row.Forming = "형성 중 봉 없음"
-		if st.Forming != "" {
-			row.Forming = "형성 중: " + st.Forming
-		}
-		return row
-	}
+	return p
+}
 
-	type pivotRow struct {
-		price *big.Rat
-		row   chartStatusRow
+// row judges one line: high lines break out upward, low lines downward, and
+// only bars after slot start count for the breakout.
+func (p statusPanel) row(name, kind string, line func(int) *big.Rat, high bool, start int) chartStatusRow {
+	in := p.in
+	st := lineStatus(line, high, start, p.closed, p.forming)
+	row := chartStatusRow{Name: name, Kind: kind, Price: "불명", Close: sideUnknown, Cross: "돌파 없음"}
+	if st.Price != nil {
+		row.Price = displayNumber(ratString(st.Price), in.currency, displayPrice)
 	}
-	var rows []pivotRow
-	var points []pivotPoint
-	for _, p := range in.pivots {
-		if p.Provisional || p.Price == nil {
-			continue
+	switch st.Side {
+	case sideAbove:
+		row.Close = "마감 위"
+	case sideBelow:
+		row.Close = "마감 아래"
+	case sideEqual:
+		row.Close = sideEqual
+	}
+	if st.Side != sideUnknown {
+		row.Close += " · 종가 " + displayNumber(ratString(st.Latest.Close), in.currency, displayPrice)
+	}
+	if st.Crossed {
+		way := "위로 마감"
+		if !high {
+			way = "아래로 마감"
 		}
-		price, ok := exactPrice(*p.Price)
-		if !ok {
-			continue
+		row.Cross = "첫 돌파 " + chartTime(st.CrossAt, in.tf) + " KST 봉 (" + way + ")"
+		if st.Reentered {
+			row.Cross += " · 돌파 후 재진입 " + chartTime(st.ReenterAt, in.tf) + " KST 봉"
 		}
-		high := p.Kind == autotrader.PivotRowKind("high")
-		start, inWindow := in.slotOf[p.BarTime.Unix()]
-		if !inWindow {
-			start = -1
-		} else {
-			points = append(points, pivotPoint{Idx: start, High: high, Price: price})
-		}
-		name, kind := "확정 저점 ", "low"
-		if high {
-			name, kind = "확정 고점 ", "high"
-		}
-		name += displayNumber(*p.Price, in.currency, displayPrice) + " · " + chartTime(p.BarTime, in.tf) + " KST 봉"
-		rows = append(rows, pivotRow{price, judged(name, kind, func(int) *big.Rat { return price }, high, start)})
 	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].price.Cmp(rows[j].price) > 0 })
-	for _, r := range rows {
-		v.StatusRows = append(v.StatusRows, r.row)
+	if st.Unknown > 0 {
+		row.Cross += " · 불명 봉 " + strconv.Itoa(st.Unknown) + "개는 판단에서 제외"
 	}
-
-	ch, ok := channelV1(points)
-	if !ok {
-		v.ChannelNote = noChannelNote
-		return
+	row.Forming = "형성 중 봉 없음"
+	if st.Forming != "" {
+		row.Forming = "형성 중: " + st.Forming
 	}
-	dir := "하락"
-	if ch.Rising {
-		dir = "상승"
-	}
-	v.Channel.Rule = channelRule
-	v.Channel.Title = dir + " 채널 · " + channelRule + " · " + ch.Basis
-	x1, xN := slotX(xOf, ch.First, in.slotW), slotX(xOf, in.n-1, in.slotW)
-	for _, l := range []struct {
-		kind, name string
-		line       priceLine
-		high       bool
-	}{{"upper", "채널 상단", ch.Upper, true}, {"lower", "채널 하단", ch.Lower, false}} {
-		y1, yN := in.yOf(ratFloat(l.line.At(ch.First))), in.yOf(ratFloat(l.line.At(in.n-1)))
-		right := float64(v.Plot.Right)
-		y2 := y1
-		if xN > x1 {
-			y2 = y1 + (yN-y1)*(right-x1)/(xN-x1)
-		}
-		label := l.name + " " + displayNumber(ratString(l.line.At(in.n-1)), in.currency, displayPrice)
-		v.Channel.Lines = append(v.Channel.Lines, chartChannel{X1: px(x1), Y1: px(y1), X2: px(right), Y2: px(y2), LabelY: px(y2 - 4), Kind: l.kind, Label: label})
-		v.StatusRows = append(v.StatusRows, judged(l.name+" ("+dir+", "+channelRule+")", l.kind, l.line.At, l.high, ch.Last))
-	}
+	return row
 }
