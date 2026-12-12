@@ -51,6 +51,9 @@ func (m *memLines) ListLines(_ context.Context, f predictions.LineFilter) ([]pre
 			out = append(out, r)
 		}
 	}
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
 	return out, nil
 }
 
@@ -537,4 +540,21 @@ func TestLineSavedBeforeTheChartWindowIsLabelledWindowLimited(t *testing.T) {
 	body := request(t, linesHandler(t, lines), http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	requireText(t, body, "그린 선 1개는 저장 시각이 이 차트 구간보다 앞서, 구간 앞의 봉은 판단에서 빠졌습니다")
 	requireText(t, body, "저장한 시각이 속한 봉 이후에 마감한 1h 봉의 종가로 판단합니다")
+}
+
+// More than MaxListLimit newer retired lines must not stop an old active line,
+// still listed with its 해제 button, from being retired.
+func TestRetireStillWorksWhenManyNewerRetiredLinesExist(t *testing.T) {
+	lines := &memLines{rows: []predictions.LineRow{savedLine(1, fixtureOpen.Add(5*time.Hour+30*time.Minute), "horizontal", "", fixtureAnchor(2, "64600000"))}}
+	at := fixtureOpen
+	for i := 0; i < predictions.MaxListLimit+5; i++ {
+		row := savedLine(int64(100+i), fixtureOpen.Add(6*time.Hour), "horizontal", "", fixtureAnchor(2, "64600000"))
+		row.RetiredAt = &at
+		lines.rows = append(lines.rows, row)
+	}
+	form := url.Values{"market": {"upbit"}, "symbol": {"KRW-BTC"}, "tf": {"1h"}, "id": {"1"}}
+	w := postChart(linesHandler(t, lines), "/symbol/chart/lines/retire", form, true, sameOriginHeader)
+	if w.Code != http.StatusOK || lines.rows[0].RetiredAt == nil {
+		t.Errorf("retire = %d, retired %v", w.Code, lines.rows[0].RetiredAt)
+	}
 }

@@ -177,15 +177,27 @@ func (s server) chartLineRetire(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// The id is global; only a line of this chart may be retired from it.
-	own, lerr := s.lines.ListLines(r.Context(), predictions.LineFilter{Symbol: chartLineSymbol(market, symbol), TF: tf, IncludeRetired: true, Limit: predictions.MaxListLimit})
+	// The id is global; only a line of this chart may be retired from it. The
+	// ownership check reads the same active-only list the page shows (so every
+	// line with a 해제 button passes); the list that includes retired lines is
+	// only for telling "already retired" from "not here".
+	sym := chartLineSymbol(market, symbol)
+	owns := func(includeRetired bool) (bool, error) {
+		rows, err := s.lines.ListLines(r.Context(), predictions.LineFilter{Symbol: sym, TF: tf, IncludeRetired: includeRetired, Limit: predictions.MaxListLimit})
+		for _, row := range rows {
+			if row.ID == id {
+				return true, err
+			}
+		}
+		return false, err
+	}
+	found, lerr := owns(false)
+	if lerr == nil && !found {
+		found, lerr = owns(true)
+	}
 	if lerr != nil {
 		s.chartLineAnswer(w, r, market, symbol, tf, "", "선을 해제하지 못했습니다. 잠시 후 다시 시도해 주세요.", http.StatusServiceUnavailable)
 		return
-	}
-	found := false
-	for _, row := range own {
-		found = found || row.ID == id
 	}
 	if !found {
 		s.chartLineAnswer(w, r, market, symbol, tf, "", "선 #"+strconv.FormatInt(id, 10)+"을 이 차트에서 찾을 수 없습니다.", http.StatusNotFound)
