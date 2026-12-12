@@ -252,3 +252,17 @@ func TestUpbitSymbolPageLoadsTheChartLazily(t *testing.T) {
 	}
 	rejectText(t, request(t, off, http.MethodGet, "/symbol?market=upbit&symbol=KRW-BTC", false, http.StatusOK), `id="symbol-chart"`)
 }
+
+// kr and us bars sit in order (no 24h slots), and the market reaches AT as is.
+func TestChartReadsKRBarsInOrderWithoutInventingGaps(t *testing.T) {
+	upstream := newChartUpstream(t)
+	body := request(t, chartHandler(t, upstream), http.MethodGet, "/symbol/chart?market=kr&symbol=005930&tf=1h", true, http.StatusOK)
+	if got := upstream.seen("/trading/api/retro/v1/get_bars").Get("market"); got != "kr" {
+		t.Errorf("get_bars market = %q, want kr", got)
+	}
+	// Only the stored bar without prices is a gap; the missing 06:00 row is a
+	// market-hours question for kr, not a collection hole.
+	if got := strings.Count(body, `data-unknown="true"`); got != 1 {
+		t.Errorf("unknown gaps = %d, want 1", got)
+	}
+}
