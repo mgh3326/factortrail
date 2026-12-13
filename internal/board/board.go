@@ -68,8 +68,9 @@ type server struct {
 	predictionBars predictionscore.BarReader
 	// binance is nil unless WithBinance enabled the Binance spot chart; catalog
 	// is its daily spot pair list for the symbol search.
-	binance BinanceSource
-	catalog *binanceCatalog
+	binance            BinanceSource
+	binancePositioning BinancePositioningSource
+	catalog            *binanceCatalog
 	// lines is nil unless WithChartLines let the operator draw on the chart.
 	lines    LineSource
 	practice PracticeStore

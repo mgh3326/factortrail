@@ -153,7 +153,7 @@ func buildPracticeChart(v *chartView, in chartInput, index int) {
 
 func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	market, symbol, tf, ok := s.chartRequest(r)
-	if !ok {
+	if !ok || tf == "4h" {
 		http.NotFound(w, r)
 		return
 	}

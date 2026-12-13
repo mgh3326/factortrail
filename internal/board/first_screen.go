@@ -556,6 +556,22 @@ func (s server) priceAt(ctx context.Context, market, symbol string, cutoff time.
 func (s server) priceLines(ctx context.Context, market, symbol string, view *priceMinutes, cutoff, since time.Time) (firstLine, firstLine) {
 	price := firstLine{ID: "first-price", Name: "가격", State: lineMissing, Source: "AT 최신 시세", At: "시각 없음"}
 	move := firstLine{ID: "first-price-move", Name: "가격 변화", State: lineMissing, Source: "AT 저장 분봉", At: "시각 없음"}
+	if market == "binance" {
+		price.Source = binanceSourceLabel
+		price.Text = "마감 종가 없음"
+		move.Source, move.Text = price.Source, "가격 변화 미지원"
+		if s.binance != nil {
+			bars, err := s.binance.ClosedUntil(ctx, symbol, "1h", nowFunc(), 1)
+			if err == nil && len(bars) > 0 {
+				bar := bars[len(bars)-1]
+				if _, ok := exactPrice(bar.C); ok {
+					price.State, price.Text, price.At = lineValue, grouped(trimDecimal(bar.C))+" USDT · 1h 마감 종가", priceTime(bar.Close)
+				}
+			}
+		}
+		return price, move
+	}
+
 	var now firstPrice
 	have := false
 	switch {

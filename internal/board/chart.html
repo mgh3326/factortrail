@@ -3,7 +3,7 @@
 <section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}"{{if .HasPlot}} data-data-url="{{.DataURL}}"{{end}} aria-label="가격 차트">
   <div class="chart-head">
     <h2>{{.Title}} · {{.TF}}</h2>
-    <a href="{{.PracticeURL}}">연습 모드</a>
+    {{with .PracticeURL}}<a href="{{.}}">연습 모드</a>{{end}}
     <nav class="chart-tf" aria-label="시간 단위">{{range .Switch}}<a href="{{.URL}}" hx-get="{{.URL}}" hx-target="#symbol-chart" hx-swap="outerHTML"{{if .Active}} class="active" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
   </div>
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
@@ -13,7 +13,8 @@
   <div class="chart-panes"></div>
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>
-  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-toggle" checked> FVG</label></div>
+  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-toggle" checked> FVG</label>{{if $.FilterFVG}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-width" checked> 폭 ≥ 0.1%</label>{{end}}</div>
+  {{if $.FilterFVG}}<p class="muted chart-legend">FVG 목록과 박스는 기본으로 폭 ≥ 0.1%만 표시합니다</p>{{end}}
   {{if $.CanDraw}}
   <form class="chart-draw" hidden method="post" action="/symbol/chart/lines" hx-post="/symbol/chart/lines" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="선 그리기">
     <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
@@ -173,13 +174,19 @@
   <p class="muted chart-note">상태는 형성 후 마감된 봉으로만 판단 · 진입 단계는 가장 깊이 닿은 사다리 · 맥락은 기록용이며 박스 성립 조건이 아닙니다</p>
 </div>
 {{end}}
-{{if .FVGRows}}
+{{if .FilterFVG}}
+<div class="chart-fvg-wide-list">{{template "chart-fvg-list" .FVGWideRows}}</div>
+<div class="chart-fvg-all-list" hidden>{{template "chart-fvg-list" .FVGRows}}</div>
+{{else}}{{template "chart-fvg-list" .FVGRows}}{{end}}
+{{end}}
+
+{{define "chart-fvg-list"}}{{if .}}
 <div class="chart-scores" role="group" aria-label="FVG">
-  <h3>FVG <small class="muted">최근 {{len .FVGRows}}개 · fvg-v1</small></h3>
+  <h3>FVG <small class="muted">최근 {{len .}}개 · fvg-v1</small></h3>
   <p class="muted chart-note">파랑 상승 · 보라 하락 · 가운데 점선은 중간값 · 종가 이탈 후 파선은 반대편 재접촉까지 표시</p>
   <div class="chart-scores-table"><table>
     <thead><tr><th scope="col">방향</th><th scope="col">확정</th><th scope="col">상단</th><th scope="col">중간</th><th scope="col">하단</th><th scope="col">폭</th><th scope="col">손절</th><th scope="col">현재 상태</th><th scope="col">최초 상태 시각</th></tr></thead>
-    <tbody>{{range .FVGRows}}<tr data-fvg="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Confirmed}}</td><td>{{.Top}}</td><td>{{.Mid}}</td><td>{{.Bottom}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.State}}</td><td>{{range .History}}<div>{{.State}} · {{.At}}</div>{{end}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .}}<tr data-fvg="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Confirmed}}</td><td>{{.Top}}</td><td>{{.Mid}}</td><td>{{.Bottom}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.State}}</td><td>{{range .History}}<div>{{.State}} · {{.At}}</div>{{end}}</td></tr>{{end}}</tbody>
   </table></div>
 </div>
 {{end}}{{end}}

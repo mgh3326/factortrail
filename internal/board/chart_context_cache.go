@@ -71,6 +71,9 @@ func WithChartContextCalendar(calendar chartSessionReader) Option {
 }
 
 func (s server) loadChartContext(ctx context.Context, data *chartData, now time.Time) chartContextResponse {
+	if data.Market == "binance" {
+		return s.loadBinancePositioning(ctx, data, now)
+	}
 	if s.latestMinutes == nil {
 		markPanelUnavailable(data, "api_missing")
 		return chartContextResponse{Panes: data.Panes[1:]}

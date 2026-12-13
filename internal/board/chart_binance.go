@@ -12,15 +12,9 @@ import (
 // binanceSourceLabel names the bars of a Binance spot chart.
 const binanceSourceLabel = "바이낸스 현물 공개 시세(api.binance.com) · 마감된 봉만"
 
-// binanceNoPivotNote is why a Binance chart has no pivots, channel or
-// Fibonacci levels: AT computes pivots for its own bars (Upbit, KR, US) and
-// does not know a Binance symbol, so they are shown as unavailable instead of
-// being asked of AT with a Binance symbol. Order blocks come from the bars
-// alone and are drawn, without the swing target a pivot would give.
-const binanceNoPivotNote = "피벗·채널·피보나치 없음: 피벗은 AT가 업비트·국내·미국 봉으로만 계산하며 바이낸스 현물 봉에는 아직 계산하지 않습니다 · 오더블록은 봉만으로 계산해 표시하고 스윙 기반 1차 목표는 표시하지 않습니다"
+const binanceNoPivotNote = "바이낸스 현물 마감 봉에서 계산한 확정 피벗으로 채널을 구성할 수 없습니다"
 
-// binanceBars reads the closed spot klines of one Binance symbol for a chart
-// window of days days. The pivots stay empty on purpose (binanceNoPivotNote).
+// binanceBars reads the closed spot klines of one Binance symbol.
 // It reports false, with the reason on the view, when no bar could be read.
 func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf string, days int, now time.Time) (chartInput, bool) {
 	view.Source = binanceSourceLabel
@@ -49,7 +43,11 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 	if len(bars) > 0 {
 		q.From = bars[0].At
 	}
-	in.fvgSwings = chartseries.Detect(q, series).Pivots
+	if tf == "1d" {
+		// Daily detection uses an exclusive UTC date boundary.
+		q.Until = now.UTC().Truncate(24 * time.Hour)
+	}
+	in.pivots = chartPivotRows(chartseries.Detect(q, series).Pivots, in.currency)
 	return in, true
 }
 

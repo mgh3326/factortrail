@@ -161,3 +161,43 @@ func TestChartPermissionErrorLeavesSeriesUnavailable(t *testing.T) {
 		}
 	}
 }
+
+func TestBinancePositioningStoredSnapshotsPostgres(t *testing.T) {
+	admin, dsn := publicMinuteFixtureDB(t)
+	ctx := context.Background()
+	_, err := admin.Exec(ctx, `
+CREATE TABLE public.crypto_insight_snapshots (
+	symbol text, metric text, provider text, snapshot_at timestamptz,
+	created_at timestamptz, updated_at timestamptz, value numeric
+);
+INSERT INTO public.crypto_insight_snapshots VALUES
+	('BTCUSDT','funding_rate','binance','2026-12-13 15:00Z','2026-12-13 15:01Z','2026-12-13 15:01Z',0.0001),
+	('BTCUSDT','funding_settlement_rate','binance_settlement','2026-12-13 16:00Z','2026-12-13 16:01Z','2026-12-13 16:01Z',0.0002),
+	('BTCUSDT','open_interest','binance_usdm','2026-12-13 16:00Z','2026-12-13 16:01Z','2026-12-13 16:01Z',1000),
+	('BTCUSDT','open_interest','binance_usdm','2026-12-13 17:00Z','2026-12-13 17:01Z','2026-12-13 17:01Z',1234),
+	('BTCUSDT','open_interest','binance_usdm','2026-12-13 18:00Z','2026-12-13 19:01Z','2026-12-13 19:01Z',8888),
+	('ETHUSDT','open_interest','binance_usdm','2026-12-13 17:00Z','2026-12-13 17:01Z','2026-12-13 17:01Z',9999),
+	('BTCUSDT','open_interest','other','2026-12-13 17:00Z','2026-12-13 17:01Z','2026-12-13 17:01Z',9999);
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	first := time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)
+	second := first.Add(2 * time.Hour)
+	points, err := db.BinancePositioning(ctx, "BTCUSDT", []time.Time{first, second},
+		[]time.Time{first.Add(time.Hour), second.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 3 || points[0].Metric != "funding_rate" || points[0].Value != "0.0001" ||
+		points[1].Metric != "funding_settlement_rate" || points[1].Value != "0.0002" ||
+		points[2].Metric != "open_interest" || points[2].Value != "1234" ||
+		points[2].BarTime != second.Unix() || !points[2].Received.Equal(second.Add(time.Minute)) {
+		t.Fatalf("unexpected cutoff-safe USD-M observations: %+v", points)
+	}
+}

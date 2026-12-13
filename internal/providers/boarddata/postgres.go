@@ -216,3 +216,45 @@ func usSessionDate(et time.Time) string {
 	}
 	return et.Format("2006-01-02")
 }
+
+// BinancePositioning reads the latest value known by each cutoff. Settlement
+// funding takes precedence over the premium-index snapshot when both exist.
+func (p *Postgres) BinancePositioning(ctx context.Context, symbol string, opens, cutoffs []time.Time) ([]board.BinancePositioningPoint, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	rows, err := p.pool.Query(ctx, `
+SELECT s.bar_time, pick.metric, pick.value::text, pick.received
+FROM unnest($2::timestamptz[], $3::timestamptz[]) AS s(bar_time, cutoff)
+CROSS JOIN LATERAL (
+    SELECT DISTINCT ON (kind) metric, value, received
+    FROM (VALUES ('funding', 0, 'binance_settlement', 'funding_settlement_rate'),
+                 ('funding', 1, 'binance', 'funding_rate'),
+                 ('oi', 0, 'binance_usdm', 'open_interest')) AS src(kind, priority, provider, metric)
+    CROSS JOIN LATERAL (
+        SELECT i.value, GREATEST(i.created_at, i.updated_at) AS received
+        FROM public.crypto_insight_snapshots AS i
+        WHERE i.symbol = $1 AND i.provider = src.provider AND i.metric = src.metric
+          AND i.snapshot_at <= s.cutoff AND GREATEST(i.created_at, i.updated_at) <= s.cutoff
+          AND i.value IS NOT NULL
+        ORDER BY i.snapshot_at DESC
+        LIMIT 1
+    ) AS latest
+    ORDER BY kind, priority
+) AS pick
+ORDER BY s.bar_time, pick.metric`, symbol, opens, cutoffs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var points []board.BinancePositioningPoint
+	for rows.Next() {
+		var at time.Time
+		var point board.BinancePositioningPoint
+		if err := rows.Scan(&at, &point.Metric, &point.Value, &point.Received); err != nil {
+			return nil, err
+		}
+		point.BarTime = at.Unix()
+		points = append(points, point)
+	}
+	return points, rows.Err()
+}

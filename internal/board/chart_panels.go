@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -59,6 +60,9 @@ func contextPanes(market string) []chartPane {
 		{ID: "investors", Name: "종목 수급 (주)", Source: "investor_flow_snapshots"},
 		{ID: "market-flow", Name: "시장 수급 (원)", Source: "kr_market_investor_net", Note: "장중 수급 미제공(AT 계약 없음)"},
 		{ID: "program", Name: "프로그램 순매수 (원)", Source: "kr_program_trading_observations"},
+	}
+	if cryptoMarket(market) {
+		return panes[:2]
 	}
 	for i := range panes {
 		if i < 2 && !cryptoMarket(market) {
@@ -239,4 +243,65 @@ func (p *chartPane) addMarketFlow(at int64, row paneObservation) {
 	if institutionCount > 0 && !math.IsInf(institution, 0) {
 		p.add(market+" 기관 합산", panePoint{Time: at, Value: &institution, Badge: paneBadge(basis)}, row.received)
 	}
+}
+
+// BinancePositioningPoint is a stored USD-M observation aligned to a candle.
+type BinancePositioningPoint struct {
+	BarTime       int64
+	Metric, Value string
+	Received      time.Time
+}
+
+type BinancePositioningSource interface {
+	BinancePositioning(context.Context, string, []time.Time, []time.Time) ([]BinancePositioningPoint, error)
+}
+
+func WithBinancePositioning(source BinancePositioningSource) Option {
+	return func(s *server) { s.binancePositioning = source }
+}
+
+func (s server) loadBinancePositioning(ctx context.Context, data *chartData, now time.Time) chartContextResponse {
+	response := chartContextResponse{Panes: data.Panes[1:]}
+	if s.binancePositioning == nil {
+		markPanelUnavailable(data, "api_missing")
+		return response
+	}
+	if len(data.panelSlots) == 0 {
+		return response
+	}
+
+	opens := make([]time.Time, len(data.panelSlots))
+	cutoffs := make([]time.Time, len(data.panelSlots))
+	for i, slot := range data.panelSlots {
+		opens[i], cutoffs[i] = time.Unix(slot.at, 0).UTC(), slot.close
+	}
+	// The newest candle carries the latest live reading, including observations
+	// received since that candle closed. Older candles use their own cutoff.
+	cutoffs[len(cutoffs)-1] = now
+	points, err := s.binancePositioning.BinancePositioning(ctx, data.Symbol, opens, cutoffs)
+	if err != nil {
+		markPanelUnavailable(data, "read_failed")
+		response.Retry = true
+		return response
+	}
+	for _, point := range points {
+		n := paneNumber(point.Value)
+		if n == nil {
+			continue
+		}
+		var pane *chartPane
+		switch point.Metric {
+		case "funding_settlement_rate", "funding_rate":
+			pane = &data.Panes[1]
+			*n *= 100
+		case "open_interest":
+			pane = &data.Panes[2]
+		default:
+			continue
+		}
+		pane.add(pane.Name, panePoint{Time: point.BarTime, Value: n}, point.Received)
+	}
+	// Refresh independently of candle changes, since receipts can arrive between closes.
+	response.Retry = true
+	return response
 }
