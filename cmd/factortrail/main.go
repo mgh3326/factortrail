@@ -289,6 +289,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		go func() { <-ctx.Done(); store.Close() }()
 		opts.Predictions = store
+		opts.Lines = store
 		opts.TradePlans = store
 		opts.Klines = binancepublic.New()
 	}
@@ -325,7 +326,7 @@ func mcpReadCollections(tool string, args map[string]any) []string {
 		if market != "kr" && market != "us" {
 			return nil
 		}
-		return []string{"research." + market + "_candles_1m"}
+		return []string{"public." + market + "_candles_1m"}
 	case "get_bars", "retro_symbol_minutes":
 		if market != "kr" && market != "us" && market != "crypto" {
 			return nil
@@ -338,7 +339,7 @@ func mcpReadCollections(tool string, args map[string]any) []string {
 			tf = "1m"
 		}
 		if tf == "1m" {
-			return []string{"research." + market + "_candles_1m"}
+			return []string{"public." + market + "_candles_1m"}
 		}
 		if tf == "1d" {
 			return []string{"public." + market + "_candles_1d"}
@@ -431,6 +432,10 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 				reader.Chart = chart
 			}
 			opts = append(opts, board.WithPredictions(store, reader), board.WithTradePlans(store, reader))
+			// The operator's chart lines: the board inserts and retires them with
+			// the same role (SELECT, INSERT and UPDATE of retired_at only).
+			opts = append(opts, board.WithChartLines(store))
+
 		}
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})

@@ -44,6 +44,8 @@ func approvalDetailJSON(item string) string {
 	return `{"as_of":"2026-12-07T10:00:00+09:00","item":` + item + `}`
 }
 
+const upstreamLegacyMinuteTable = "research." + "kr_candles_1m"
+
 const previewOrderJSON = `{"market":"kr","symbol":"005930","session":"krx_regular","venue":"KRX","side":"buy","leg":"entry","order_type":"limit","limit_price":"70000","quantity":"10","notional":"700000","quote_currency":"KRW",
 "estimated_cost":{"basis":"estimated","round_trip_cost_bps":"36","amount":"2520","currency":"KRW","policy_version":"7"},"estimated_cost_reason":null,"expiry":"2026-12-11T23:59:00+09:00","invalidation_price":"66000","stop_price":"67000","sell_target_price":"76000","strategy":"level_plan.r1"}`
 
@@ -60,7 +62,7 @@ func previewJSON(account, kind, refusal string) string {
 	return `{"success":true,"plan":{"market":"kr","plan_id":101,"plan_version":3,"latest_plan_version":3,"batch_id":7,"scoring_run_id":null,"symbol":"005930","state":"active","reason_code":null,"side":"buy","session":"krx_regular","venue":"KRX","account_type":"live","mock_only":false,"rule_version":"r1","expiry":"2026-12-11T23:59:00+09:00"},
 	"accounts":[{"account":"kis_live","account_type":"live","refusal":null},{"account":"kis_mock","account_type":"mock","refusal":null},{"account":"toss_live","account_type":"live","refusal":{"error":"plan_mock_only","remedies":["watchlist_add_enables_live_next_plan"]}}],
 	"account":` + quoted(account) + `,"account_type":` + quoted(kind) + `,"refusal":` + refusal + `,"order":` + previewOrderJSON + `,
-	"quote":{"price":"70200","basis":"minute_bar_close","bar_start":"2026-12-07T09:58:00+09:00","first_received_at":"2026-12-07T09:59:05+09:00","venue":"KRX","source":"KIS","table":"research.kr_candles_1m"},"quote_reason":null}`
+	"quote":{"price":"70200","basis":"minute_bar_close","bar_start":"2026-12-07T09:58:00+09:00","first_received_at":"2026-12-07T09:59:05+09:00","venue":"KRX","source":"KIS","table":"` + upstreamLegacyMinuteTable + `"},"quote_reason":null}`
 }
 
 func createResultJSON(requestID, account, kind, outcome, proposal, detail string) string {

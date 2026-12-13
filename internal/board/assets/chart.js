@@ -47,7 +47,7 @@
     const c = {
       up: css(root, '--up', '#ef5350'), down: css(root, '--down', '#2962ff'), muted: css(root, '--muted', '#888'),
       border: css(root, '--border', '#444'), panel: css(root, '--panel', '#111'), hit: css(root, '--hit', '#26a69a'),
-      miss: css(root, '--miss', '#ff9800'), accent: css(root, '--accent', '#9cb8ff'),
+      miss: css(root, '--miss', '#ff9800'), accent: css(root, '--accent', '#9cb8ff'), drawn: css(root, '--drawn', '#ffd24d'),
     };
 
     const chart = LW.createChart(holder, {
@@ -142,6 +142,17 @@
       });
       applyFib();
 
+      (d.drawn || []).forEach((ln) => {
+        (ln.segs || []).forEach((g) => {
+          line([{ time: g.t1, value: g.y1 }, { time: g.t2, value: g.y2 }], { color: c.drawn, lineWidth: 2, title: g.label });
+        });
+        if (ln.anchors && ln.anchors.length) {
+          line(ln.anchors.slice().sort((a, b) => a.t - b.t).map((a) => ({ time: a.t, value: a.y })), {
+            color: c.drawn, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 3, lastValueVisible: false,
+          });
+        }
+      });
+
       (d.marks || []).forEach((m) => {
         const color = m.result === 'hit' ? c.hit : (m.result === 'miss' ? c.miss : c.muted);
         line([{ time: m.t1, value: m.level }, { time: m.t2, value: m.level }], {
@@ -184,6 +195,100 @@
     chart.subscribeCrosshairMove((param) => showLegend(param && param.time != null ? param.time : null));
 
     draw(data);
+
+    // Drawing (hk 8843): click to place the anchors of the chosen kind, then the
+    // form posts them. The browser only collects points; the server validates,
+    // stamps and judges them.
+    const form = root.querySelector('.chart-draw');
+    if (form) initDraw(form);
+
+    function initDraw(f) {
+      const NEED = { horizontal: 1, trend: 2, channel: 3 };
+      const hint = f.querySelector('.chart-draw-hint');
+      const save = f.querySelector('.chart-draw-save');
+      const cancel = f.querySelector('.chart-draw-cancel');
+      const kinds = f.querySelectorAll('input[name="kind"]');
+      const draft = [];
+      let pts = [];
+      let kind = '';
+      f.hidden = false;
+
+      function line2(a, b, end) {
+        // The segment through a and b, extended to the right edge like saved lines.
+        const slope = (b.y - a.y) / (b.t - a.t);
+        return [{ time: a.t, value: a.y }, { time: end, value: b.y + slope * (end - b.t) }];
+      }
+
+      function preview() {
+        draft.splice(0).forEach((s) => chart.removeSeries(s));
+        const add = (points, opts) => {
+          const s = chart.addLineSeries(Object.assign({
+            color: c.drawn, lineWidth: 2, lineStyle: LW.LineStyle.Dashed, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+          }, opts));
+          s.setData(points);
+          draft.push(s);
+        };
+        const P = pts.map((p) => ({ t: p.t, y: +p.p }));
+        if (P.length) add(P.slice().sort((a, b) => a.t - b.t).map((a) => ({ time: a.t, value: a.y })), { lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 4 });
+        if (kind === 'horizontal' && P.length === 1) add([{ time: data.first_t, value: P[0].y }, { time: data.last_t, value: P[0].y }]);
+        if (kind !== 'horizontal' && P.length >= 2) add(line2(P[0], P[1], data.last_t));
+        if (kind === 'channel' && P.length === 3) {
+          const base = line2(P[0], P[1], data.last_t);
+          const slope = (base[1].value - base[0].value) / (base[1].time - base[0].time);
+          add([{ time: P[2].t, value: P[2].y }, { time: data.last_t, value: P[2].y + slope * (data.last_t - P[2].t) }]);
+        }
+      }
+
+      function fields() {
+        ['1', '2', '3'].forEach((i) => {
+          const p = pts[+i - 1];
+          f.elements['t' + i].value = p ? String(p.t) : '';
+          f.elements['p' + i].value = p ? p.p : '';
+        });
+        const need = NEED[kind] || 0;
+        save.disabled = !need || pts.length !== need;
+        holder.classList.toggle('drawing', need > 0 && pts.length < need);
+        if (!need) hint.textContent = '종류를 고른 뒤 차트를 클릭해 점을 찍습니다';
+        else if (pts.length < need) hint.textContent = (pts.length + 1) + '번째 점을 차트에서 클릭하세요 (' + pts.length + '/' + need + ')';
+        else hint.textContent = '점을 모두 찍었습니다. 이름을 적고 저장하세요 (점을 바꾸려면 취소)';
+        preview();
+      }
+
+      function reset() {
+        pts = [];
+        kind = '';
+        kinds.forEach((k) => { k.checked = false; });
+        fields();
+      }
+
+      kinds.forEach((k) => k.addEventListener('change', () => {
+        kind = k.checked ? k.value : kind;
+        pts = [];
+        fields();
+      }));
+      cancel.addEventListener('click', reset);
+
+      chart.subscribeClick((param) => {
+        const need = NEED[kind] || 0;
+        if (!need || pts.length >= need || !param.point) return;
+        const logical = chart.timeScale().coordinateToLogical(param.point.x);
+        const price = candles.coordinateToPrice(param.point.y);
+        if (logical == null || price == null || !(price > 0)) return;
+        const bar = data.bars[Math.min(Math.max(Math.round(logical), 0), data.bars.length - 1)];
+        const p = { t: bar.t, p: price.toFixed(Math.min(Math.max(data.decimals, 0), 8)) };
+        if (!(+p.p > 0)) return;
+        if (need >= 2 && pts.length === 1 && p.t === pts[0].t) { hint.textContent = '두 번째 점은 첫 점과 다른 봉에 찍어 주세요'; return; }
+        pts.push(p);
+        // The first two points are the base line, in time order.
+        if (need >= 2 && pts.length === 2 && pts[1].t < pts[0].t) pts.reverse();
+        fields();
+      });
+
+      f.addEventListener('submit', (e) => {
+        if (save.disabled) e.preventDefault();
+      });
+      fields();
+    }
 
     const resize = () => chart.applyOptions({ width: holder.clientWidth });
     if (window.ResizeObserver) new ResizeObserver(resize).observe(holder);

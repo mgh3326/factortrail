@@ -10,14 +10,47 @@
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>
   <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}</div>
+  {{if $.CanDraw}}
+  <form class="chart-draw" hidden method="post" action="/symbol/chart/lines" hx-post="/symbol/chart/lines" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="선 그리기">
+    <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+    <input type="hidden" name="t1"><input type="hidden" name="p1"><input type="hidden" name="t2"><input type="hidden" name="p2"><input type="hidden" name="t3"><input type="hidden" name="p3">
+    <fieldset>
+      <legend>선 그리기</legend>
+      <label class="chart-toggle"><input type="radio" name="kind" value="horizontal"> 수평선(점 1개)</label>
+      <label class="chart-toggle"><input type="radio" name="kind" value="trend"> 추세선(점 2개)</label>
+      <label class="chart-toggle"><input type="radio" name="kind" value="channel"> 채널(점 3개)</label>
+      <label class="chart-toggle">이름 <input type="text" name="label" maxlength="200" autocomplete="off"></label>
+      <button type="submit" class="chart-draw-save" disabled>저장</button>
+      <button type="button" class="chart-draw-cancel">취소</button>
+      <span class="chart-draw-hint muted" role="status">종류를 고른 뒤 차트를 클릭해 점을 찍습니다</span>
+    </fieldset>
+  </form>
+  {{end}}
   <script type="application/json" class="chart-data">{{.}}</script>
   <p class="muted chart-legend">실선 확정 피벗 · 점선 미확정 후보 · 큰 동그라미(대) 5/5 구간의 극값, 작은 동그라미(소) 2/2 피벗 · 흐린 선은 이후 종가가 넘어선 값 · 회색 띠는 미수집/불명 · 시각은 KST{{with $.ReadAt}} · <span class="chart-read-at">{{.}}</span>{{end}}</p>
   {{with .Chan}}<p class="muted chart-legend">긴 점선 · {{.Title}} · 확정 피벗만 사용, 오른쪽 끝까지 연장</p>{{end}}
   {{if .Fib}}<div class="muted chart-legend">{{range .Fib}}<p>{{.Summary}}</p>{{end}}<p>0=구간 끝, 1=구간 시작, 1 초과는 시작을 넘어선 연장(파선) · 수준은 구간이 확정된 봉부터만 그립니다</p></div>{{end}}
+  {{if .Drawn}}<p class="muted chart-legend">그린 선 · 황색 실선은 저장한 수평선·추세선·채널(오른쪽 끝까지 연장), 작은 점은 앵커 · 저장한 시각이 속한 봉 이후에 마감한 {{$.TF}} 봉의 종가로 판단합니다({{drawnRule}})</p>{{end}}
   {{if .Marks}}<p class="muted chart-legend">예측 표시 · ▲ 위쪽 예측 ▼ 아래쪽 예측 · 초록 적중 · 주황 실패 · 회색 진행 중/불명 · 점선 선분은 블라인드(과거 시점 재현) · ✓ 적중 ✗ 실패 ? 불명</p>{{end}}
   {{end}}
+  {{with .LineMsg}}<p class="chart-note chart-line-msg" role="status">{{.}}</p>{{end}}
+  {{with .LineErr}}<p class="chart-note chart-line-err" role="alert">{{.}}</p>{{end}}
   {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="none">{{.}}</p>{{end}}
   <div class="chart-status-slot">{{template "chart-status" .}}</div>
+  {{if .CanDraw}}
+  <div class="chart-scores chart-drawn" role="group" aria-label="그린 선">
+    <h3>그린 선 <small class="muted">저장한 선 · 해제하면 판단에서 빠집니다 · 저장 후 마감한 봉부터 판단</small></h3>
+    {{if .Lines}}<div class="chart-scores-table"><table>
+      <thead><tr><th scope="col">선</th><th scope="col">점</th><th scope="col">저장</th><th scope="col"><span class="sr-only">해제</span></th></tr></thead>
+      <tbody>{{range .Lines}}<tr data-line-id="{{.ID}}"><th scope="row">{{.Title}}</th><td>{{range .Anchors}}<span>{{.}}</span><br>{{end}}</td><td>{{.Saved}}</td><td>
+        <form method="post" action="/symbol/chart/lines/retire" hx-post="/symbol/chart/lines/retire" hx-target="#symbol-chart" hx-swap="outerHTML">
+          <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="id" value="{{.ID}}">
+          <button type="submit">해제</button>
+        </form></td></tr>{{end}}</tbody>
+    </table></div>
+    {{else}}<p class="muted chart-note">저장한 선이 없습니다. 차트 위에서 종류를 고르고 클릭해 그린 뒤 저장합니다.</p>{{end}}
+  </div>
+  {{end}}
   {{if .Scores}}
   <div class="chart-scores" role="group" aria-label="예측 채점">
     <h3>예측 채점 <small class="muted">이 차트 구간 · 라이브와 블라인드는 합치지 않습니다</small></h3>

@@ -1,0 +1,292 @@
+package predictions
+
+import (
+	"context"
+	"errors"
+	"math/big"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Operator chart lines (hk 8843) live in the same factortrail schema, on the
+// same write pool and migrations as the predictions: a line is inserted once
+// and retired once, and nothing else about it ever changes.
+
+// Line kinds, the same values as the table's CHECK constraint.
+const (
+	KindHorizontal = "horizontal"
+	KindTrend      = "trend"
+	KindChannel    = "channel"
+)
+
+// MaxLabel is the longest line label, in characters.
+const MaxLabel = 200
+
+// Anchor is one point of a line: a bar open time, aligned to the line's
+// timeframe in UTC, and an exact decimal price.
+type Anchor struct {
+	At    time.Time `json:"time"`
+	Price string    `json:"price"`
+}
+
+// AnchorCount is the number of anchors a kind takes: 1 for horizontal, 2 for
+// trend, 3 for channel; 0 for an unknown kind.
+func AnchorCount(kind string) int {
+	switch kind {
+	case KindHorizontal:
+		return 1
+	case KindTrend:
+		return 2
+	case KindChannel:
+		return 3
+	}
+	return 0
+}
+
+// Line is what a caller saves. There is no created_at: the database stamps it.
+// For a trend or channel the first two anchors are the base line; for a
+// channel the third is a point on the parallel line.
+type Line struct {
+	Symbol  string
+	TF      string
+	Kind    string
+	Anchors []Anchor
+	Label   string
+}
+
+// LineRow is a stored line. Prices are the stored decimal text.
+type LineRow struct {
+	ID        int64      `json:"id"`
+	CreatedAt time.Time  `json:"created_at"`
+	Symbol    string     `json:"symbol"`
+	TF        string     `json:"tf"`
+	Kind      string     `json:"kind"`
+	Anchors   []Anchor   `json:"anchors"`
+	Label     *string    `json:"label"`
+	RetiredAt *time.Time `json:"retired_at"`
+}
+
+// LineFilter selects lines for ListLines. Empty fields do not filter; retired
+// lines are left out unless IncludeRetired is set.
+type LineFilter struct {
+	Symbol         string
+	TF             string
+	IncludeRetired bool
+	Limit          int
+}
+
+// Validate checks a list filter.
+func (f LineFilter) Validate() error {
+	if f.Symbol != "" && !symbolRE.MatchString(f.Symbol) {
+		return invalid("symbol must look like EXCHANGE:TICKER")
+	}
+	if f.TF != "" {
+		if _, ok := Timeframes[f.TF]; !ok {
+			return invalid("tf must be 15m, 1h, 4h or 1d")
+		}
+	}
+	if f.Limit < 0 || f.Limit > MaxListLimit {
+		return invalid("limit is 1 to %d", MaxListLimit)
+	}
+	return nil
+}
+
+var (
+	// ErrLineNotFound and ErrLineRetired answer RetireLine.
+	ErrLineNotFound = errors.New("chart line not found")
+	ErrLineRetired  = errors.New("chart line is already retired")
+)
+
+// Normalized returns l with the first two anchors of a trend or channel in
+// time order, so a caller may give them either way round.
+func (l Line) Normalized() Line {
+	if (l.Kind == KindTrend || l.Kind == KindChannel) && len(l.Anchors) >= 2 && l.Anchors[1].At.Before(l.Anchors[0].At) {
+		anchors := append([]Anchor(nil), l.Anchors...)
+		anchors[0], anchors[1] = anchors[1], anchors[0]
+		l.Anchors = anchors
+	}
+	return l
+}
+
+func positiveDecimal(s string) (*big.Rat, bool) {
+	r, ok := new(big.Rat).SetString(s)
+	if !decimalRE.MatchString(s) || !ok || r.Sign() <= 0 || len(s) > 40 {
+		return nil, false
+	}
+	return r, true
+}
+
+// Validate applies every rule the database also enforces, so a refusal is
+// named before any write. It expects the first two anchors in time order (see
+// Normalized).
+func (l Line) Validate() error {
+	if !symbolRE.MatchString(l.Symbol) {
+		return invalid("symbol must look like EXCHANGE:TICKER")
+	}
+	step, ok := Timeframes[l.TF]
+	if !ok {
+		return invalid("tf must be 15m, 1h, 4h or 1d")
+	}
+	want := AnchorCount(l.Kind)
+	if want == 0 {
+		return invalid("kind must be horizontal, trend or channel")
+	}
+	if len(l.Anchors) != want {
+		return invalid("a %s line takes %d anchor(s)", l.Kind, want)
+	}
+	secs := int64(step / time.Second)
+	times := make([]int64, want)
+	prices := make([]*big.Rat, want)
+	for i, a := range l.Anchors {
+		if a.At.IsZero() || a.At.Nanosecond() != 0 || a.At.Unix()%secs != 0 {
+			return invalid("anchor %d time must be aligned to %s in UTC", i+1, l.TF)
+		}
+		p, ok := positiveDecimal(a.Price)
+		if !ok {
+			return invalid("anchor %d price must be a positive decimal string", i+1)
+		}
+		times[i], prices[i] = a.At.Unix(), p
+	}
+	if want >= 2 && times[0] >= times[1] {
+		return invalid("anchor 1 must be earlier than anchor 2")
+	}
+	if want == 3 {
+		// Cross product of (a2-a1) and (a3-a1): zero when a3 is on the base line.
+		left := new(big.Rat).Sub(prices[1], prices[0])
+		left.Mul(left, big.NewRat(times[2]-times[0], 1))
+		right := new(big.Rat).Sub(prices[2], prices[0])
+		right.Mul(right, big.NewRat(times[1]-times[0], 1))
+		if left.Cmp(right) == 0 {
+			return invalid("anchor 3 must not lie on the line through anchors 1 and 2")
+		}
+	}
+	if utf8.RuneCountInString(l.Label) > MaxLabel {
+		return invalid("label is at most %d characters", MaxLabel)
+	}
+	return nil
+}
+
+const lineColumns = `id, created_at, symbol, tf, kind, t1, p1::text, t2, p2::text, t3, p3::text, label, retired_at`
+
+const insertLineSQL = `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1, t2, p2, t3, p3, label)
+	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::text::numeric,
+		$6::timestamptz, $7::text::numeric, $8::timestamptz, $9::text::numeric, $10::text)
+	RETURNING ` + lineColumns
+
+// InsertLine validates l, writes it and returns the stored row. created_at
+// comes from the database clock; a constraint refusal is returned as *Rejected.
+func (s *Store) InsertLine(ctx context.Context, l Line) (LineRow, error) {
+	l = l.Normalized()
+	if err := l.Validate(); err != nil {
+		return LineRow{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var t [3]*time.Time
+	var p [3]*string
+	for i, a := range l.Anchors {
+		at, price := a.At.UTC(), a.Price
+		t[i], p[i] = &at, &price
+	}
+	row, err := scanLine(s.pool.QueryRow(ctx, insertLineSQL, l.Symbol, l.TF, l.Kind, t[0], p[0], t[1], p[1], t[2], p[2], nullable(l.Label)))
+	if err != nil {
+		return LineRow{}, mapError(err)
+	}
+	return row, nil
+}
+
+const listLinesSQL = `SELECT ` + lineColumns + `
+	FROM factortrail.chart_lines
+	WHERE ($1::text IS NULL OR symbol = $1::text)
+	  AND ($2::text IS NULL OR tf = $2::text)
+	  AND ($3::boolean OR retired_at IS NULL)
+	ORDER BY created_at DESC, id DESC
+	LIMIT $4::int`
+
+// ListLines returns lines newest first.
+func (s *Store) ListLines(ctx context.Context, f LineFilter) ([]LineRow, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	limit := f.Limit
+	if limit == 0 {
+		limit = DefaultListLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, listLinesSQL, nullable(f.Symbol), nullable(f.TF), f.IncludeRetired, limit)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer rows.Close()
+	out := []LineRow{}
+	for rows.Next() {
+		row, err := scanLine(rows)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return out, nil
+}
+
+// The retire is the table's one allowed UPDATE: it sets retired_at and
+// nothing else (the row trigger stamps it from the server clock).
+const retireLineSQL = `UPDATE factortrail.chart_lines SET retired_at = clock_timestamp()
+	WHERE id = $1::bigint AND retired_at IS NULL
+	RETURNING ` + lineColumns
+
+const lineExistsSQL = `SELECT true FROM factortrail.chart_lines WHERE id = $1::bigint`
+
+// RetireLine retires an active line and returns it. A line that does not exist
+// is ErrLineNotFound; one already retired is ErrLineRetired and is left as it
+// was.
+func (s *Store) RetireLine(ctx context.Context, id int64) (LineRow, error) {
+	if id <= 0 {
+		return LineRow{}, invalid("id must be positive")
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	row, err := scanLine(s.pool.QueryRow(ctx, retireLineSQL, id))
+	if err == nil {
+		return row, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return LineRow{}, mapError(err)
+	}
+	var exists bool
+	if err := s.pool.QueryRow(ctx, lineExistsSQL, id).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return LineRow{}, ErrLineNotFound
+		}
+		return LineRow{}, mapError(err)
+	}
+	return LineRow{}, ErrLineRetired
+}
+
+func scanLine(r pgx.Row) (LineRow, error) {
+	var row LineRow
+	var t [3]*time.Time
+	var p [3]*string
+	err := r.Scan(&row.ID, &row.CreatedAt, &row.Symbol, &row.TF, &row.Kind, &t[0], &p[0], &t[1], &p[1], &t[2], &p[2], &row.Label, &row.RetiredAt)
+	if err != nil {
+		return LineRow{}, err
+	}
+	row.CreatedAt = row.CreatedAt.UTC()
+	if row.RetiredAt != nil {
+		at := row.RetiredAt.UTC()
+		row.RetiredAt = &at
+	}
+	row.Anchors = []Anchor{}
+	for i := range t {
+		if t[i] != nil && p[i] != nil {
+			row.Anchors = append(row.Anchors, Anchor{At: t[i].UTC(), Price: *p[i]})
+		}
+	}
+	return row, nil
+}

@@ -273,7 +273,7 @@ func TestLiveRSIStoredMinuteReadRecordsCollectionHit(t *testing.T) {
 	if readErr != "" {
 		t.Fatalf("live RSI read error = %q", readErr)
 	}
-	if _, ok := usage.LastUsed("board", "research.kr_candles_1m"); !ok {
+	if _, ok := usage.LastUsed("board", "public.kr_candles_1m"); !ok {
 		t.Fatal("successful live RSI minute read did not record the table hit")
 	}
 }

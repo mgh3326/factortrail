@@ -112,6 +112,11 @@ Chart predictions (Factortrail's own factortrail schema; AT tables stay read-onl
                        SELECT and INSERT on the tables and USAGE on the identity sequences
                        only. The append-only and server-clock guarantees hold for that
                        role; the schema owner can disable the triggers.
+                       Chart lines (hk 8843): the same DSN also turns on chart_line_save,
+                       chart_line_list and chart_line_retire and the board's drawing of
+                       saved lines on upbit and binance charts. The serve role also needs
+                       UPDATE on chart_lines.retired_at alone (a line is only inserted or
+                       retired; the triggers refuse every other change).
 
 Chart API (fillwire's chart read-through; unset: the prediction tools read AT and Binance):
   ` + EnvChartAPIURL + `    loopback base URL of the chart API (http or https)

@@ -59,6 +59,14 @@ type chartView struct {
 	ChannelNote string
 	StatusHead  string
 	StatusRows  []chartStatusRow
+	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
+	// lines are off for it. CanDraw shows the drawing form, Lines the active
+	// saved lines with their retire buttons, LineMsg and LineErr the answer to
+	// the last save or retire.
+	LineSym          string
+	CanDraw          bool
+	Lines            []chartLineItem
+	LineMsg, LineErr string
 }
 
 func (v chartView) HasPlot() bool { return v.Data != nil }
@@ -108,12 +116,21 @@ func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The drawing form posts plain when htmx is absent; under the board's
+	// no-referrer policy that post would carry "Origin: null".
+	w.Header().Set("Referrer-Policy", "same-origin")
 	view := s.chartFor(r.Context(), market, symbol, tf, nowFunc())
+	s.renderChart(w, r, view, http.StatusOK)
+}
+
+// renderChart answers with the chart panel for an htmx request and the whole
+// page otherwise.
+func (s server) renderChart(w http.ResponseWriter, r *http.Request, view chartView, status int) {
 	if r.Header.Get("HX-Request") == "true" {
-		s.render(w, r, "chart-panel", view, http.StatusOK)
+		s.render(w, r, "chart-panel", view, status)
 		return
 	}
-	s.render(w, r, "symbol-chart", view, http.StatusOK)
+	s.render(w, r, "symbol-chart", view, status)
 }
 
 // symbolChartData is the JSON the browser draws and polls: everything is
@@ -215,8 +232,9 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 		pivots = nil
 	}
 	scored := s.scoredPredictions(ctx, &view, market, symbol, from, now)
+	lines := s.activeLines(ctx, &view, market, symbol, tf)
 	buildChartData(&view, chartInput{
-		bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto", step: chartStep(tf), tf: tf, scored: scored, now: now,
+		bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto", step: chartStep(tf), tf: tf, scored: scored, lines: lines, now: now,
 	})
 	for _, u := range append(barUnknowns, pivotUnknowns...) {
 		view.Notes = append(view.Notes, "미수집/불명 · "+u.Field+" · "+chartReason(u.Reason))

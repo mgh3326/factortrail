@@ -104,6 +104,11 @@ func TestPredictionToolsFollowTheDSNSetting(t *testing.T) {
 			t.Errorf("%s is not listed with the DSN set", name)
 		}
 	}
+	for _, name := range []string{"chart_line_save", "chart_line_list", "chart_line_retire"} {
+		if !strings.Contains(got, `"`+name+`"`) {
+			t.Errorf("%s is not listed with the DSN set", name)
+		}
+	}
 }
 
 func TestServeRefusesAnInvalidPredictionsDSN(t *testing.T) {

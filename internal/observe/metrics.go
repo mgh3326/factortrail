@@ -34,6 +34,8 @@ var toolNames = map[string]bool{
 	"retro_positions": true, "mock_experiments": true, "get_bars": true, "data_gaps": true, "retro_trades": true,
 	"retro_decisions": true, "retro_timeline": true, "board_page": true,
 	"chart_prediction_record": true, "chart_prediction_list": true, "chart_prediction_scores": true, "chart_bars_until": true,
+	// the three chart line tools (hk 8843)
+	"chart_line_save": true, "chart_line_list": true, "chart_line_retire": true,
 	"trade_plan_record": true, "trade_plan_list": true, "trade_plan_scores": true,
 }
 
