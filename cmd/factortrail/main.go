@@ -661,6 +661,7 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 	}
 	opts = append(opts, board.WithMovers(reader))
 	opts = append(opts, board.WithIndustry(reader))
+	opts = append(opts, board.WithZoneUpbitMarkets(reader))
 	if streams == nil {
 		return board.NewWithDataUseReader(source, reader, opts...)
 	}

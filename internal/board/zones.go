@@ -1,0 +1,510 @@
+package board
+
+import (
+	"context"
+	"math"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/memo"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+// The zone list (hk 8935): the open order blocks and FVGs of a bounded symbol
+// universe, computed on request. Every zone is read out of the payload the
+// symbol chart builds for the same symbol and timeframe, so the detector rules
+// live in one place. Nothing is stored; one scan of a market and timeframe is
+// shared for zoneCacheTTL.
+const (
+	zoneCacheTTL = time.Minute
+	// zoneUpbitSince is how recent a stored Upbit minute must be for its market
+	// to be listed, and zoneUpbitMax caps those markets.
+	zoneUpbitSince = 24 * time.Hour
+	zoneUpbitMax   = 100
+
+	zoneDefaultDistance = 3.0
+	zoneDefaultWidth    = 0.1
+)
+
+// zoneScanBudget bounds one group scan and zoneSymbolBudget one symbol, so a
+// slow source turns into a reason row rather than a hung page.
+var zoneScanBudget, zoneSymbolBudget = 60 * time.Second, 20 * time.Second
+
+// zoneStoredReads bounds the concurrent bar reads of the fillwire and stored
+// markets: it stays under the board's PostgreSQL pool, which live pages share.
+// zoneBinanceReads bounds the public kline requests.
+const zoneStoredReads, zoneBinanceReads = 3, 4
+
+var zoneBinanceSymbols = []string{"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"}
+
+type zoneGroup struct{ Market, TF string }
+
+// zoneGroups is the coverage of the list, in display order.
+var zoneGroups = []zoneGroup{
+	{"binance", "1h"}, {"binance", "1d"}, {"upbit", "1h"}, {"kr", "1d"}, {"us", "1d"},
+}
+
+var zoneMarketNames = map[string]string{
+	"binance": "바이낸스 현물", "upbit": "업비트 KRW", "kr": "국내", "us": "미국",
+}
+
+// UpbitMinuteMarketSource lists the Upbit KRW markets that have a stored minute
+// bar at or after since, sorted, at most limit of them.
+type UpbitMinuteMarketSource interface {
+	UpbitMinuteMarkets(ctx context.Context, since time.Time, limit int) ([]string, error)
+}
+
+// WithZoneUpbitMarkets names the Upbit markets of the zone list.
+func WithZoneUpbitMarkets(source UpbitMinuteMarketSource) Option {
+	return func(s *server) { s.upbitMarkets = source }
+}
+
+// zoneState is what the board keeps between zone list requests.
+type zoneState struct {
+	scans           memo.Cache[zoneGroup, zoneScan]
+	stored, binance chan struct{}
+}
+
+func newZoneState() *zoneState {
+	return &zoneState{
+		scans:  memo.Cache[zoneGroup, zoneScan]{TTL: zoneCacheTTL, Max: len(zoneGroups), Now: readClock},
+		stored: make(chan struct{}, zoneStoredReads), binance: make(chan struct{}, zoneBinanceReads),
+	}
+}
+
+type zoneSymbol struct{ Symbol, Name string }
+
+// zone is one open zone. OB or FVG is the chart payload's own box.
+type zone struct {
+	Market, Symbol, Name, TF string
+	OB                       *jOB
+	FVG                      *jFVG
+	Bull                     bool
+	Formed                   time.Time
+	// State is the chart's state key and StateText its label.
+	State, StateText string
+	Top, Bottom      string
+	Stop, T1         string
+	// WidthPct is (top − bottom) / middle and DistancePct the way from the last
+	// closed close to the nearest box edge over that close, both in percent.
+	// DistancePct is negative for a box below the close and zero inside it.
+	WidthPct, DistancePct float64
+	Close                 string
+	CloseAt               time.Time
+}
+
+type zoneFailure struct{ Market, Symbol, Name, TF, Reason string }
+
+// zoneScan is one group's unfiltered result.
+type zoneScan struct {
+	Zones    []zone
+	Failures []zoneFailure
+	// Symbols is how many were scanned; Note says why the group is empty or cut.
+	Symbols int
+	Note    string
+	ReadAt  time.Time
+}
+
+type zoneFilter struct {
+	Market, Direction, Kind string
+	Distance, Width         float64
+}
+
+func parseZoneFilter(q url.Values) (zoneFilter, bool) {
+	f := zoneFilter{Market: q.Get("market"), Direction: q.Get("direction"), Kind: q.Get("kind"),
+		Distance: zoneDefaultDistance, Width: zoneDefaultWidth}
+	for _, p := range []struct {
+		name string
+		into *float64
+	}{{"distance", &f.Distance}, {"width", &f.Width}} {
+		raw := q.Get(p.name)
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+			return f, false
+		}
+		*p.into = n
+	}
+	ok := (f.Market == "" || zoneMarketNames[f.Market] != "") &&
+		(f.Direction == "" || f.Direction == "bull" || f.Direction == "bear") &&
+		(f.Kind == "" || f.Kind == "ob" || f.Kind == "fvg")
+	return f, ok
+}
+
+func (f zoneFilter) match(z zone) bool {
+	switch {
+	case f.Direction == "bull" && !z.Bull, f.Direction == "bear" && z.Bull:
+		return false
+	case f.Kind == "ob" && z.OB == nil, f.Kind == "fvg" && z.FVG == nil:
+		return false
+	}
+	return math.Abs(z.DistancePct) <= f.Distance && z.WidthPct >= f.Width
+}
+
+// scanZones reads one group, shared for zoneCacheTTL. The load does not follow
+// the request's context: its waiters share the outcome.
+func (s server) scanZones(ctx context.Context, group zoneGroup) (zoneScan, error) {
+	return s.zones.scans.Get(ctx, group, func(context.Context) (zoneScan, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), zoneScanBudget)
+		defer cancel()
+		return s.readZones(ctx, group), nil
+	})
+}
+
+func (s server) readZones(ctx context.Context, group zoneGroup) zoneScan {
+	now := nowFunc()
+	scan := zoneScan{ReadAt: now}
+	symbols, note := s.zoneUniverse(ctx, group.Market, now)
+	scan.Symbols, scan.Note = len(symbols), note
+
+	slots := s.zones.stored
+	if group.Market == "binance" {
+		slots = s.zones.binance
+	}
+	zones := make([][]zone, len(symbols))
+	reasons := make([]string, len(symbols))
+	var wg sync.WaitGroup
+	for i, symbol := range symbols {
+		wg.Go(func() {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-ctx.Done():
+				reasons[i] = "시간 초과로 읽지 못했습니다"
+				return
+			}
+			zones[i], reasons[i] = s.symbolZones(ctx, group, symbol, now)
+		})
+	}
+	wg.Wait()
+	for i, symbol := range symbols {
+		scan.Zones = append(scan.Zones, zones[i]...)
+		if reasons[i] != "" {
+			scan.Failures = append(scan.Failures, zoneFailure{group.Market, symbol.Symbol, symbol.Name, group.TF, reasons[i]})
+		}
+	}
+	return scan
+}
+
+// zoneUniverse is the symbols of a market, with why there are none or not all.
+func (s server) zoneUniverse(ctx context.Context, market string, now time.Time) ([]zoneSymbol, string) {
+	if !s.chartAvailable(market) {
+		return nil, "차트 봉 읽기가 설정되지 않았습니다"
+	}
+	var symbols []zoneSymbol
+	switch market {
+	case "binance":
+		for _, symbol := range zoneBinanceSymbols {
+			symbols = append(symbols, zoneSymbol{Symbol: symbol})
+		}
+	case "upbit":
+		if s.upbitMarkets == nil {
+			return nil, "업비트 저장 분봉 시장 목록을 읽을 수 없습니다"
+		}
+		markets, err := s.upbitMarkets.UpbitMinuteMarkets(ctx, now.Add(-zoneUpbitSince), zoneUpbitMax+1)
+		if err != nil {
+			return nil, "업비트 저장 분봉 시장 목록을 불러오지 못했습니다"
+		}
+		note := ""
+		switch {
+		case len(markets) == 0:
+			note = "최근 24시간에 저장 분봉이 있는 시장이 없습니다"
+		case len(markets) > zoneUpbitMax:
+			markets = markets[:zoneUpbitMax]
+			note = "시장이 " + strconv.Itoa(zoneUpbitMax) + "개를 넘어 앞의 " + strconv.Itoa(zoneUpbitMax) + "개만 읽었습니다"
+		}
+		for _, m := range markets {
+			symbols = append(symbols, zoneSymbol{Symbol: m})
+		}
+		return symbols, note
+	default:
+		return s.boardSymbols(ctx, market)
+	}
+	return symbols, ""
+}
+
+// boardSymbols is every symbol on the newest stored run's buy and sell boards.
+func (s server) boardSymbols(ctx context.Context, market string) ([]zoneSymbol, string) {
+	s.latest.refreshIfDue(ctx, market)
+	s.latest.verifyLatest(ctx, market)
+	cached := s.latest.snapshot(market)
+	if cached.run.ID == "" {
+		if cached.lastErr != nil {
+			return nil, "최신 점수 회차를 불러오지 못했습니다"
+		}
+		return nil, "저장된 점수 회차가 없습니다"
+	}
+	var symbols []zoneSymbol
+	seen := make(map[string]bool)
+	for _, board := range []string{"buy", "sell"} {
+		if !applies(cached.run, board) {
+			continue
+		}
+		for _, row := range cached.run.Boards[board] {
+			if !seen[row.Symbol] && autotrader.ValidSymbol(row.Symbol) {
+				seen[row.Symbol] = true
+				symbols = append(symbols, zoneSymbol{row.Symbol, row.Name})
+			}
+		}
+	}
+	note := "점수 회차 " + shortID(cached.run.ID) + " · 컷오프 " + date(cached.run.CutoffAt)
+	if cached.lastErr != nil {
+		note += " · 최신 회차 확인 실패, 이전 회차"
+	}
+	if len(symbols) == 0 {
+		note += " · 매수·감축 보드에 종목이 없습니다"
+	}
+	return symbols, note
+}
+
+// symbolZones builds the chart of one symbol and returns its open zones, or why
+// its bars could not be read.
+func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol zoneSymbol, now time.Time) ([]zone, string) {
+	ctx, cancel := context.WithTimeout(ctx, zoneSymbolBudget)
+	defer cancel()
+	// The chart path without its overlays: predictions, drawn lines and
+	// positions do not move a zone. The chart's 30 s bar cache is left to the
+	// charts themselves.
+	chart := s
+	chart.predictions, chart.lines, chart.positions, chart.reads = nil, nil, nil, nil
+	view := chart.chartFor(ctx, group.Market, symbol.Symbol, group.TF, now)
+	if view.Data == nil {
+		switch {
+		case ctx.Err() != nil:
+			return nil, "시간 초과로 읽지 못했습니다"
+		case view.Err != "":
+			return nil, view.Err
+		case len(view.Notes) > 0:
+			// buildChartData's own reason is first; the reader's follow.
+			return nil, view.Notes[0]
+		}
+		return nil, "봉을 읽지 못했습니다"
+	}
+	closing, closeText, closeAt, ok := lastClosedClose(view.Data, group.TF, now)
+	if !ok {
+		return nil, "마감된 봉의 종가가 없습니다"
+	}
+	base := zone{Market: group.Market, Symbol: symbol.Symbol, Name: symbol.Name, TF: group.TF,
+		Close: displayNumber(closeText, view.Data.Currency, displayPrice), CloseAt: closeAt}
+	return openZones(view.Data, base, closing), ""
+}
+
+// lastClosedClose is the close of the newest bar of the payload that has ended
+// and is fully covered, the bars the detectors read.
+func lastClosedClose(d *chartData, tf string, now time.Time) (float64, string, time.Time, bool) {
+	// The panel slots are the payload's ended bars, with the chart's own close
+	// times (a session bar can end early).
+	ended := make(map[int64]time.Time, len(d.panelSlots))
+	for _, slot := range d.panelSlots {
+		ended[slot.at] = slot.close
+	}
+	for i := len(d.Bars) - 1; i >= 0; i-- {
+		bar := d.Bars[i]
+		end, ok := ended[bar.T]
+		if !ok || bar.S != "ok" || end.After(now) {
+			continue
+		}
+		price, err := strconv.ParseFloat(bar.C, 64)
+		if err != nil || price <= 0 {
+			continue
+		}
+		return price, bar.C, time.Unix(bar.T, 0), true
+	}
+	return 0, "", time.Time{}, false
+}
+
+// openZones picks the live boxes of a chart payload: an order block that has
+// not ended (stopped, invalidated or expired) and a gap no candle has closed
+// through.
+func openZones(d *chartData, base zone, closing float64) []zone {
+	var out []zone
+	place := func(z zone, topY, bottomY float64) {
+		if mid := (topY + bottomY) / 2; mid > 0 {
+			z.WidthPct = (topY - bottomY) / mid * 100
+		}
+		switch {
+		case closing > topY:
+			z.DistancePct = (topY - closing) / closing * 100
+		case closing < bottomY:
+			z.DistancePct = (bottomY - closing) / closing * 100
+		}
+		out = append(out, z)
+	}
+	for _, box := range d.OB {
+		if box.EndT != 0 {
+			continue
+		}
+		z := base
+		z.OB, z.Bull, z.Formed = &box, box.Bull, time.Unix(box.FormedT, 0)
+		z.State, z.StateText = box.State, obStateText[box.State]
+		z.Top, z.Bottom, z.Stop, z.T1 = box.Top, box.Bottom, box.Stop, box.T1
+		place(z, box.TopY, box.BottomY)
+	}
+	for _, gap := range d.FVG {
+		text, open := fvgOpenText(gap.State, gap.Bull)
+		if !open {
+			continue
+		}
+		z := base
+		z.FVG, z.Bull, z.Formed = &gap, gap.Bull, time.Unix(gap.ConfirmedT, 0)
+		z.State, z.StateText = gap.State, text
+		z.Top, z.Bottom, z.Stop = gap.Top, gap.Bottom, gap.Stop
+		place(z, gap.TopY, gap.BottomY)
+	}
+	return out
+}
+
+// fvgOpenText is the chart's label of an open gap state. The keys name the near
+// and far edge of a bullish gap, so a bearish one swaps top and bottom.
+func fvgOpenText(state string, bull bool) (string, bool) {
+	top, bottom := "상단 접촉", "하단 접촉"
+	if !bull {
+		top, bottom = bottom, top
+	}
+	switch state {
+	case fvgStateKeys[fvgUntouched]:
+		return "미접촉", true
+	case fvgStateKeys[fvgTouchedTop]:
+		return top, true
+	case fvgStateKeys[fvgTouchedMid]:
+		return "중간 접촉", true
+	case fvgStateKeys[fvgTouchedBottom]:
+		return bottom, true
+	}
+	return "", false
+}
+
+type zoneRow struct {
+	Symbol, Name, Market, TF, Kind, Side, Box, Width, Stop, T1, Formed, State, Distance, Close, URL string
+}
+
+type zoneSourceRow struct {
+	Name, TF, Window, ReadAt, Note string
+	Symbols                        int
+}
+
+type zoneFailureRow struct{ Symbol, Name, Market, TF, Reason, URL string }
+
+type zonesPage struct {
+	zoneFilter
+	Sources  []zoneSourceRow
+	Rows     []zoneRow
+	Failures []zoneFailureRow
+}
+
+// Markets is the market choices of the filter form.
+func (zonesPage) Markets() []link {
+	var out []link
+	for _, market := range []string{"binance", "upbit", "kr", "us"} {
+		out = append(out, link{Name: zoneMarketNames[market], URL: market})
+	}
+	return out
+}
+
+func (s server) zonesPage(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	filter, ok := parseZoneFilter(query)
+	if err != nil || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	var groups []zoneGroup
+	for _, g := range zoneGroups {
+		if filter.Market == "" || filter.Market == g.Market {
+			groups = append(groups, g)
+		}
+	}
+	scans := make([]zoneScan, len(groups))
+	errs := make([]error, len(groups))
+	var wg sync.WaitGroup
+	for i, group := range groups {
+		wg.Go(func() { scans[i], errs[i] = s.scanZones(r.Context(), group) })
+	}
+	wg.Wait()
+	if r.Context().Err() != nil {
+		return
+	}
+	s.render(w, r, "zones-page", newZonesPage(filter, groups, scans, errs), http.StatusOK)
+}
+
+func newZonesPage(filter zoneFilter, groups []zoneGroup, scans []zoneScan, errs []error) zonesPage {
+	page := zonesPage{zoneFilter: filter}
+	var zones []zone
+	for i, group := range groups {
+		scan := scans[i]
+		source := zoneSourceRow{Name: zoneMarketNames[group.Market], TF: group.TF, Symbols: scan.Symbols, Note: scan.Note}
+		for _, t := range chartTimeframes {
+			if t.TF == group.TF {
+				source.Window = "최근 " + strconv.Itoa(t.Days) + "일"
+			}
+		}
+		if errs[i] != nil {
+			source.Note = "읽기 실패"
+		} else {
+			source.ReadAt = scan.ReadAt.In(kst).Format("01-02 15:04:05") + " KST"
+		}
+		page.Sources = append(page.Sources, source)
+		for _, z := range scan.Zones {
+			if filter.match(z) {
+				zones = append(zones, z)
+			}
+		}
+		for _, f := range scan.Failures {
+			page.Failures = append(page.Failures, zoneFailureRow{f.Symbol, f.Name, zoneMarketNames[f.Market], f.TF, f.Reason,
+				chartLink(f.Market, f.Symbol, f.TF)})
+		}
+	}
+	sort.SliceStable(zones, func(i, j int) bool {
+		a, b := zones[i], zones[j]
+		if x, y := math.Abs(a.DistancePct), math.Abs(b.DistancePct); x != y {
+			return x < y
+		}
+		if a.Market != b.Market {
+			return a.Market < b.Market
+		}
+		if a.Symbol != b.Symbol {
+			return a.Symbol < b.Symbol
+		}
+		if a.TF != b.TF {
+			return a.TF < b.TF
+		}
+		return a.Formed.After(b.Formed)
+	})
+	for _, z := range zones {
+		page.Rows = append(page.Rows, newZoneRow(z))
+	}
+	return page
+}
+
+func newZoneRow(z zone) zoneRow {
+	row := zoneRow{
+		Symbol: z.Symbol, Name: z.Name, Market: zoneMarketNames[z.Market], TF: z.TF, Kind: "오더블록", Side: "하락(저항)",
+		Box: z.Bottom + " – " + z.Top, Width: strconv.FormatFloat(z.WidthPct, 'f', 2, 64) + "%",
+		Stop: z.Stop, T1: z.T1, Formed: z.Formed.In(kst).Format("2006-01-02 15:04") + " KST", State: z.StateText,
+		Close: z.Close + " (" + chartTime(z.CloseAt, z.TF) + " 봉)", URL: chartLink(z.Market, z.Symbol, z.TF),
+	}
+	if z.FVG != nil {
+		row.Kind = "FVG"
+	}
+	if z.Bull {
+		row.Side = "상승(지지)"
+	}
+	if row.T1 == "" {
+		row.T1 = "—"
+	}
+	switch {
+	case z.DistancePct == 0:
+		row.Distance = "0.00% (박스 안)"
+	case z.DistancePct > 0:
+		row.Distance = "+" + strconv.FormatFloat(z.DistancePct, 'f', 2, 64) + "%"
+	default:
+		row.Distance = strconv.FormatFloat(z.DistancePct, 'f', 2, 64) + "%"
+	}
+	return row
+}

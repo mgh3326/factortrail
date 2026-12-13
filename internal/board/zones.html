@@ -1,0 +1,52 @@
+{{define "zones-page"}}
+{{template "start" "구간"}}
+<h1>구간</h1>
+<p class="muted">아직 열려 있는 오더블록(ob-v1)·FVG(fvg-v1)를 종목 차트와 같은 계산으로 모읍니다. 저장하지 않고 요청할 때 계산하며, 시장·시간 단위별 결과는 60초 동안 다시 씁니다.</p>
+<p class="muted">열린 구간: 오더블록은 미진입·상단/중간/하단 진입(손절·무효·만료 제외), FVG는 미접촉·상단/중간/하단 접촉(종가 이탈·손절 도달·반대편 재접촉 제외). 거리: 마지막 마감 종가에서 가까운 박스 가장자리까지 ÷ 종가. 음수는 박스가 아래, 양수는 위, 박스 안은 0%. 폭: (상단 − 하단) ÷ 중간값. 거리순(부호 무시)으로 정렬합니다.</p>
+<form action="/zones" method="get">
+  <label>시장 <select name="market">
+    <option value="">전체</option>
+    {{range .Markets}}<option value="{{.URL}}"{{if eq .URL $.Market}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select></label>
+  <label>방향 <select name="direction">
+    <option value="">전체</option>
+    <option value="bull"{{if eq .Direction "bull"}} selected{{end}}>상승(지지)</option>
+    <option value="bear"{{if eq .Direction "bear"}} selected{{end}}>하락(저항)</option>
+  </select></label>
+  <label>종류 <select name="kind">
+    <option value="">전체</option>
+    <option value="ob"{{if eq .Kind "ob"}} selected{{end}}>오더블록</option>
+    <option value="fvg"{{if eq .Kind "fvg"}} selected{{end}}>FVG</option>
+  </select></label>
+  <label>최대 거리 % <input type="number" name="distance" min="0" step="any" value="{{.Distance}}"></label>
+  <label>최소 폭 % <input type="number" name="width" min="0" step="any" value="{{.Width}}"></label>
+  <button type="submit">조회</button>
+</form>
+<section aria-label="대상과 조회 시각">
+  <h2>대상</h2>
+  <p class="muted">바이낸스: 공개 현물 마감 봉, BTC·ETH·SOL·XRP·BNB·DOGE(USDT). 업비트: 최근 24시간에 저장 분봉이 있는 KRW 시장. 국내·미국: 최신 점수 회차의 매수·감축 보드 종목, 일봉. 봉은 종목 차트와 같은 읽기 경로(fillwire 차트 API 또는 DB 저장 봉)를 씁니다.</p>
+  <div class="order-table"><table>
+    <thead><tr><th scope="col">시장</th><th scope="col">시간 단위</th><th scope="col">봉 구간</th><th scope="col">종목 수</th><th scope="col">조회 시각</th><th scope="col">참고</th></tr></thead>
+    <tbody>{{range .Sources}}<tr><th scope="row">{{.Name}}</th><td>{{.TF}}</td><td>{{.Window}}</td><td>{{.Symbols}}</td><td>{{.ReadAt}}</td><td>{{.Note}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+<section aria-label="열린 구간">
+  <h2>열린 구간 {{len .Rows}}건</h2>
+  {{if .Rows}}
+  <div class="order-table zone-table"><table>
+    <thead><tr><th scope="col">종목</th><th scope="col">종류</th><th scope="col">방향</th><th scope="col">시간 단위</th><th scope="col">박스(하단 – 상단)</th><th scope="col">폭</th><th scope="col">손절</th><th scope="col">1차 목표</th><th scope="col">형성</th><th scope="col">접촉 상태</th><th scope="col">거리</th><th scope="col">마지막 마감 종가</th></tr></thead>
+    <tbody>{{range .Rows}}<tr><th scope="row"><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a><small>{{with .Name}}{{.}} · {{end}}{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.Side}}</td><td>{{.TF}}</td><td>{{.Box}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.T1}}</td><td>{{.Formed}}</td><td>{{.State}}</td><td>{{.Distance}}</td><td>{{.Close}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty" role="status">조건에 맞는 열린 구간이 없습니다.</div>{{end}}
+</section>
+{{if .Failures}}
+<section aria-label="읽지 못한 종목">
+  <h2>읽지 못한 종목 {{len .Failures}}건</h2>
+  <div class="order-table"><table>
+    <thead><tr><th scope="col">종목</th><th scope="col">시간 단위</th><th scope="col">사유</th><th scope="col">차트</th></tr></thead>
+    <tbody>{{range .Failures}}<tr><th scope="row">{{.Symbol}}<small>{{with .Name}}{{.}} · {{end}}{{.Market}}</small></th><td>{{.TF}}</td><td>{{.Reason}}</td><td><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a></td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+{{template "end"}}
+{{end}}
