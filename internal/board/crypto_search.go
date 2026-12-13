@@ -219,14 +219,14 @@ func (s server) findCryptoSymbols(ctx context.Context, term string) []symbolChoi
 }
 
 // cryptoMatch ranks e against a lowercase needle: 0 for an exact code, pair or
-// base, 1 for a base that starts with it or a name that contains it, -1 for no
+// base, 1 for a base or code that starts with it or a name that contains it, -1 for no
 // match. The second result is the display name that matched, when one did.
 func cryptoMatch(e cryptoEntry, needle string) (int, string) {
 	name := firstName(e.Names)
 	switch {
 	case strings.EqualFold(e.Symbol, needle), strings.EqualFold(e.pair(), needle), strings.EqualFold(e.Base, needle):
 		return 0, name
-	case strings.HasPrefix(strings.ToLower(e.Base), needle):
+	case strings.HasPrefix(strings.ToLower(e.Base), needle), strings.HasPrefix(strings.ToLower(e.Symbol), needle):
 		return 1, name
 	}
 	for _, n := range e.Names {
