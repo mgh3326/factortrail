@@ -12,8 +12,6 @@ blocking:
     reason: Upstream and provider packages decide which data leaves the service and what authority it calls with.
   - paths: ['cmd/**', 'internal/config/**']
     reason: Entrypoint and configuration changes alter what the process starts with and which listeners and settings it accepts.
-  - paths: ['internal/providers/predictions/migrations/**']
-    reason: A schema migration must be applied with factortrail migrate (ft_owner) before the board serves the new image.
   - paths: ['deploy/**', 'Dockerfile', '.dockerignore']
     reason: Deploy, image and host-unit changes reach production directly.
   - paths: ['.github/workflows/**', '.mergewake/**', 'go.mod', 'go.sum']
@@ -31,3 +29,5 @@ deploy_approval:
     reason: Environment, secret and listener configuration changes alter how production starts.
   - paths: ['deploy/**', 'Dockerfile', '.github/workflows/publish.yml', '.github/workflows/promote-deploy.yml']
     reason: Service enablement, image, publishing and promotion changes reach production directly.
+  - paths: ['internal/providers/predictions/migrations/**']
+    reason: A predictions schema migration must be applied with factortrail migrate (ft_owner) before the board serves the new image.

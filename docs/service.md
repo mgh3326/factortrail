@@ -908,7 +908,9 @@ the event JSON and the log output.
   and tool surface, upstream, entrypoint, config, deploy, image, workflow,
   policy and dependency paths as blocking. Deploy approval covers auth,
   configuration, the service entrypoint, deployment files, the Dockerfile,
-  and the publish and promotion workflows.
+  the publish and promotion workflows, and predictions schema migrations
+  (`internal/providers/predictions/migrations/**`): run `factortrail migrate`
+  as `ft_owner` before approving such a promotion.
 - Promotion: successful main push CI and successful main image publication
   each trigger `promote-deploy.yml`. Once both have succeeded for the same full
   SHA, the workflow reads the digest recorded by the successful publish
