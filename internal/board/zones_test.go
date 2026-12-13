@@ -327,6 +327,11 @@ func TestZonesFiltersAndSort(t *testing.T) {
 	for _, query := range []string{"?distance=-1", "?width=wide", "?distance=NaN", "?market=nyse", "?kind=x", "?direction=up"} {
 		request(t, h, "GET", "/zones"+query, false, http.StatusNotFound)
 	}
+	// The market filter decides which groups are read at all.
+	only := section(t, zonePage(t, h, "?market=upbit"), "대상과 조회 시각")
+	if strings.Count(only, `<th scope="row">`) != 1 || !strings.Contains(only, "업비트 KRW</th>") {
+		t.Errorf("market=upbit sources = %s", only)
+	}
 	body := zonePage(t, h, "")
 	for _, want := range []string{`value="3"`, `value="0.1"`, `<a href="/zones">구간</a>`, "01-02 23:30:00 KST",
 		"바이낸스 현물", "차트 봉 읽기가 설정되지 않았습니다", "국내", "저장된 점수 회차가 없습니다"} {
@@ -475,5 +480,24 @@ func TestZonesBinanceUniverseAndCache(t *testing.T) {
 	defer mu.Unlock()
 	if !reflect.DeepEqual(seen, want) {
 		t.Errorf("a cached scan read again: %v", seen)
+	}
+}
+
+// A daily bar dated today is still forming: the distance and the shown close
+// come from the previous day, the newest bar the order block rule reads. The
+// chart's own KR daily close time (00:00 of the bar's day) does not say so.
+func TestZonesLastClosedCloseSkipsTodaysDailyBar(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, kst)
+	zoneClock(t, start.AddDate(0, 0, len(zonePrices)-1).Add(11*time.Hour))
+	source := &zoneSource{bars: map[string][]chartseries.Bar{"005930": zoneBars("kr", 24*time.Hour, start, false)}}
+	run := testRun("kr")
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "005930", Name: "가상전자"}}
+	h, err := New(&fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}, WithChart(source), withTestLatest(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := zoneLines(t, zonePage(t, h, "?market=kr&distance=10"))
+	if !lineWith(lines, "005930", "104,600 (2026-01-14 봉)") || lineWith(lines, "104,700") {
+		t.Errorf("rows = %q", lines)
 	}
 }

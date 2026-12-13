@@ -295,7 +295,7 @@ func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol zoneSym
 		}
 		return nil, "봉을 읽지 못했습니다"
 	}
-	closing, closeText, closeAt, ok := lastClosedClose(view.Data, group.TF, now)
+	closing, closeText, closeAt, ok := lastClosedClose(view.Data, now)
 	if !ok {
 		return nil, "마감된 봉의 종가가 없습니다"
 	}
@@ -304,19 +304,13 @@ func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol zoneSym
 	return openZones(view.Data, base, closing), ""
 }
 
-// lastClosedClose is the close of the newest bar of the payload that has ended
-// and is fully covered, the bars the detectors read.
-func lastClosedClose(d *chartData, tf string, now time.Time) (float64, string, time.Time, bool) {
-	// The panel slots are the payload's ended bars, with the chart's own close
-	// times (a session bar can end early).
-	ended := make(map[int64]time.Time, len(d.panelSlots))
-	for _, slot := range d.panelSlots {
-		ended[slot.at] = slot.close
-	}
+// lastClosedClose is the close of the newest fully covered bar whose slot has
+// ended: the order block rule's own test. The chart's KR daily close time is
+// 00:00 of the bar's own day, so it would take today's forming bar.
+func lastClosedClose(d *chartData, now time.Time) (float64, string, time.Time, bool) {
 	for i := len(d.Bars) - 1; i >= 0; i-- {
 		bar := d.Bars[i]
-		end, ok := ended[bar.T]
-		if !ok || bar.S != "ok" || end.After(now) {
+		if bar.S != "ok" || bar.T+d.StepSec > now.Unix() {
 			continue
 		}
 		price, err := strconv.ParseFloat(bar.C, 64)
