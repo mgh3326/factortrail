@@ -291,6 +291,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.Predictions = store
 		opts.Lines = store
 		opts.TradePlans = store
+		opts.Positions = store
 		opts.Klines = binancepublic.New()
 	}
 	if cfg.ChartAPI.URL != "" {
@@ -430,6 +431,9 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 					return nil, err
 				}
 				reader.Chart = chart
+				// Virtual positions (hk 8872) decide their fills from the chart
+				// API's 1m bars, so they need it as well as the store.
+				opts = append(opts, board.WithPositions(store, chart))
 			}
 			opts = append(opts, board.WithPredictions(store, reader), board.WithTradePlans(store, reader))
 			// The operator's chart lines: the board inserts and retires them with

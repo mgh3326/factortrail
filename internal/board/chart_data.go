@@ -36,6 +36,8 @@ type chartData struct {
 	OB []jOB `json:"ob,omitempty"`
 	// Drawn are the operator's saved lines (hk 8843).
 	Drawn []jDrawn `json:"drawn,omitempty"`
+	// Pos is the virtual position overlay: fills and live levels (hk 8872).
+	Pos *jPos `json:"pos,omitempty"`
 }
 
 // jBar is one slot. S is ok, partial (stored minutes do not cover the bar)

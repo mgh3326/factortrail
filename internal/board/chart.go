@@ -69,9 +69,20 @@ type chartView struct {
 	CanDraw          bool
 	Lines            []chartLineItem
 	LineMsg, LineErr string
+	// Virtual positions (hk 8872): PosOn shows the panel and its forms for
+	// PosSym; PosHide is why they are hidden when positions are configured but
+	// not offered for this chart; PosPlans are the plans an open form can use.
+	PosOn           bool
+	PosSym, PosHide string
+	Positions       []chartPosition
+	PosPlans        []planOption
+	PosMsg, PosErr  string
 }
 
 func (v chartView) HasPlot() bool { return v.Data != nil }
+
+// LadderRows numbers the ladder inputs of the open form.
+func (chartView) LadderRows() []int { return []int{1, 2, 3, 4, 5} }
 
 // pivotChartURL is the lazy chart fragment of a symbol page; empty when the
 // chart is off or the symbol cannot be read.
@@ -154,6 +165,19 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out.StatusHTML = html.String()
+		// Only the live part of each position is refreshed: its forms stay as
+		// they are, so a poll never wipes what the operator is typing.
+		for _, pos := range view.Positions {
+			var live bytes.Buffer
+			if err := s.views.ExecuteTemplate(&live, "chart-pos-live", pos); err != nil {
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			if out.Positions == nil {
+				out.Positions = map[string]string{}
+			}
+			out.Positions[strconv.FormatInt(pos.ID, 10)] = live.String()
+		}
 	}
 	body, err := json.Marshal(out)
 	if err != nil {
@@ -170,6 +194,8 @@ type chartPoll struct {
 	ReadAt     string     `json:"read_at"`
 	Data       *chartData `json:"data,omitempty"`
 	StatusHTML string     `json:"status_html,omitempty"`
+	// Positions is the live HTML of each position panel, by position id.
+	Positions map[string]string `json:"positions,omitempty"`
 }
 
 func chartStep(tf string) time.Duration {
@@ -235,9 +261,11 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	}
 	scored := s.scoredPredictions(ctx, &view, market, symbol, from, now)
 	lines := s.activeLines(ctx, &view, market, symbol, tf)
+	posResults := s.loadPositions(ctx, &view, market, symbol, now)
 	buildChartData(&view, chartInput{
 		bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto", step: chartStep(tf), tf: tf, scored: scored, lines: lines, now: now,
 	})
+	addPositionOverlay(view.Data, posResults)
 	for _, u := range append(barUnknowns, pivotUnknowns...) {
 		view.Notes = append(view.Notes, "미수집/불명 · "+u.Field+" · "+chartReason(u.Reason))
 	}
