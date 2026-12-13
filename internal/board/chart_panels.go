@@ -17,6 +17,11 @@ type panePoint struct {
 	Badge string   `json:"badge,omitempty"`
 }
 
+type paneLive struct {
+	Value    float64   `json:"value"`
+	Received time.Time `json:"received"`
+}
+
 type paneSeries struct {
 	Name   string      `json:"name"`
 	Points []panePoint `json:"points"`
@@ -36,6 +41,7 @@ type chartPane struct {
 	Note         string       `json:"note,omitempty"`
 	HiddenReason string       `json:"hidden_reason,omitempty"`
 	LastReceived *time.Time   `json:"last_received,omitempty"`
+	Live         *paneLive    `json:"live,omitempty"`
 	Series       []paneSeries `json:"series,omitempty"`
 	Statuses     []paneStatus `json:"statuses,omitempty"`
 }
@@ -247,9 +253,9 @@ func (p *chartPane) addMarketFlow(at int64, row paneObservation) {
 
 // BinancePositioningPoint is a stored USD-M observation aligned to a candle.
 type BinancePositioningPoint struct {
-	BarTime       int64
-	Metric, Value string
-	Received      time.Time
+	BarTime         int64
+	Metric, Value   string
+	Event, Received time.Time
 }
 
 type BinancePositioningSource interface {
@@ -262,28 +268,24 @@ func WithBinancePositioning(source BinancePositioningSource) Option {
 
 func (s server) loadBinancePositioning(ctx context.Context, data *chartData, now time.Time) chartContextResponse {
 	response := chartContextResponse{Panes: data.Panes[1:]}
-	if s.binancePositioning == nil {
-		markPanelUnavailable(data, "api_missing")
-		return response
-	}
 	if len(data.panelSlots) == 0 {
 		return response
 	}
 
-	opens := make([]time.Time, len(data.panelSlots))
-	cutoffs := make([]time.Time, len(data.panelSlots))
+	opens := make([]time.Time, len(data.panelSlots)+1)
+	cutoffs := make([]time.Time, len(data.panelSlots)+1)
 	for i, slot := range data.panelSlots {
 		opens[i], cutoffs[i] = time.Unix(slot.at, 0).UTC(), slot.close
 	}
-	// The newest candle carries the latest live reading, including observations
-	// received since that candle closed. Older candles use their own cutoff.
-	cutoffs[len(cutoffs)-1] = now
+	// A separate cutoff supplies the live reading without changing any candle.
+	opens[len(opens)-1], cutoffs[len(cutoffs)-1] = time.Unix(0, 0).UTC(), now
 	points, err := s.binancePositioning.BinancePositioning(ctx, data.Symbol, opens, cutoffs)
 	if err != nil {
 		markPanelUnavailable(data, "read_failed")
 		response.Retry = true
 		return response
 	}
+	var freshFunding, freshOI bool
 	for _, point := range points {
 		n := paneNumber(point.Value)
 		if n == nil {
@@ -299,9 +301,23 @@ func (s server) loadBinancePositioning(ctx context.Context, data *chartData, now
 		default:
 			continue
 		}
+		if point.BarTime == 0 {
+			pane.Live = &paneLive{Value: *n, Received: point.Received}
+			age := now.Sub(point.Event)
+			if point.Metric == "funding_settlement_rate" {
+				freshFunding = age <= 9*time.Hour
+			}
+			if point.Metric == "open_interest" {
+				freshOI = age <= 15*time.Minute
+			}
+			continue
+		}
 		pane.add(pane.Name, panePoint{Time: point.BarTime, Value: n}, point.Received)
 	}
 	// Refresh independently of candle changes, since receipts can arrive between closes.
+	if s.latestMinutes != nil && (!freshFunding || !freshOI) {
+		response.Pending = s.chartContexts.refreshBinance(ctx, s.latestMinutes, data.Symbol, now)
+	}
 	response.Retry = true
 	return response
 }

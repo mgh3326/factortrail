@@ -560,6 +560,10 @@ func (s server) priceLines(ctx context.Context, market, symbol string, view *pri
 		price.Source = binanceSourceLabel
 		price.Text = "마감 종가 없음"
 		move.Source, move.Text = price.Source, "가격 변화 미지원"
+		if !strings.HasSuffix(symbol, "USDT") {
+			price.Text = "USDT 현물 종목만 지원"
+			return price, move
+		}
 		if s.binance != nil {
 			bars, err := s.binance.ClosedUntil(ctx, symbol, "1h", nowFunc(), 1)
 			if err == nil && len(bars) > 0 {

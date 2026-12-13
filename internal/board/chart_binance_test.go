@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,6 +100,65 @@ window.addEventListener('error', (event) => {
   document.documentElement.dataset.chartProbe =
     event.message + ' at ' + event.filename + ':' + event.lineno + ':' + event.colno;
 });
+const drawn = new WeakMap();
+Object.defineProperty(window, 'LightweightCharts', {configurable: true, set(library) {
+  const instrumented = {...library, createChart(holder, options) {
+    const chart = library.createChart(holder, options);
+    if (!holder.matches('.chart-canvas')) return chart;
+    const evidence = {lines: [], markers: [], target: false};
+    drawn.set(holder, evidence);
+    const addLine = chart.addLineSeries.bind(chart);
+    chart.addLineSeries = (opts) => {
+      const series = addLine(opts);
+      const setData = series.setData.bind(series);
+      series.setData = (data) => {
+        evidence.lines.push({title: opts.title, data});
+        setData(data);
+      };
+      return series;
+    };
+    const addCandles = chart.addCandlestickSeries.bind(chart);
+    chart.addCandlestickSeries = (opts) => {
+      const series = addCandles(opts);
+      const setMarkers = series.setMarkers.bind(series);
+      evidence.candles = series;
+        series.setMarkers = (markers) => {
+        evidence.markers = markers;
+        setMarkers(markers);
+      };
+      return series;
+    };
+    return chart;
+  }};
+  Object.defineProperty(window, 'LightweightCharts', {value: instrumented, configurable: true});
+}});
+
+const lineTo = CanvasRenderingContext2D.prototype.lineTo;
+CanvasRenderingContext2D.prototype.lineTo = function(x, y) {
+  const holder = this.canvas.closest('.chart-canvas');
+  const evidence = drawn.get(holder);
+  if (evidence?.candles) {
+    const dash = this.getLineDash();
+    const ratio = this.canvas.width / this.canvas.getBoundingClientRect().width;
+    const targetY = evidence.candles.priceToCoordinate(120);
+    if (targetY != null && dash.length === 2 && dash[0] === 2 * ratio && dash[1] === 3 * ratio &&
+        Math.abs(y - (Math.round(targetY * ratio) + 0.5)) < 0.01) evidence.target = true;
+  }
+  return lineTo.call(this, x, y);
+};
+
+function overlaysDrawn(root) {
+  const data = JSON.parse(root.querySelector('.chart-data').textContent);
+  const evidence = drawn.get(root.querySelector('.chart-canvas'));
+  if (!evidence?.target) return false;
+  const lineAt = (title, time, value) => evidence.lines.some((l) =>
+    l.title === title && l.data.some((p) => p.time === time && p.value === value));
+  const high = data.pivots.find((p) => p.y === 120 && !p.provisional);
+  if (!high || !evidence.markers.some((m) => m.time === high.t && m.shape === 'circle') ||
+      !lineAt(high.title, high.t, 120)) return false;
+  return data.channel.lines.every((l) => lineAt(l.label, l.t2, l.y2)) &&
+    data.fib.some((f) => f.levels.every((l) => lineAt(l.title, f.from_t, l.y)));
+}
 let switched = false;
 const probe = setInterval(() => {
   const root = document.querySelector('#symbol-chart[data-market="binance"]');
@@ -114,10 +174,10 @@ const probe = setInterval(() => {
   }
   const panes = root.querySelector('.chart-panes')?.textContent || '';
   const ohlc = root.querySelector('.chart-ohlc')?.textContent || '';
-  if (!panes.includes('마지막 수신 12-14 04:59 KST') || !panes.includes('0.02') ||
+  if (!panes.includes('마지막 수신 12-14 04:59 KST') || !panes.includes('수신 12-14 05:29 KST') || !panes.includes('0.02') ||
       !panes.includes('1,234') || panes.includes('조회 중') || panes.includes('종목 수급') ||
       !ohlc.includes('고 117 저 111 종 116') || !root.querySelector('.chart-fib-toggle') ||
-      !root.querySelector('.chart-ob-toggle') || !root.textContent.includes('확정 피벗만 사용')) return;
+      !overlaysDrawn(root)) return;
 
   const style = getComputedStyle(root);
   const colors = ['--up', '--down'].map((color) => parseInt(style.getPropertyValue(color).trim().slice(1), 16));
@@ -142,7 +202,7 @@ setTimeout(() => {
     '; library=' + !!window.LightweightCharts + '; canvas=' + root?.querySelectorAll('canvas').length +
     '; legend=' + root?.querySelector('.chart-ohlc')?.textContent +
     '; panes=' + root?.querySelector('.chart-panes')?.textContent +
-    '; switched=' + switched;
+    '; overlays=' + (drawn.get(root?.querySelector('.chart-canvas'))?.target ?? 'missing') + '; switched=' + switched;
 }, 2500);
 `
 
@@ -152,19 +212,24 @@ type binancePositioningFixture struct {
 
 func (f binancePositioningFixture) BinancePositioning(_ context.Context, symbol string, opens, cutoffs []time.Time) ([]BinancePositioningPoint, error) {
 	last := len(opens) - 1
-	if symbol != "BTCUSDT" || last < 1 || !cutoffs[last].Equal(f.now) || !cutoffs[0].After(opens[0]) {
+	closeAt := f.now.Truncate(time.Hour)
+	if symbol != "BTCUSDT" || last < 2 || !cutoffs[last].Equal(f.now) || opens[last].Unix() != 0 ||
+		!cutoffs[last-1].Equal(closeAt) {
 		return nil, fmt.Errorf("unexpected positioning request for %s: %v / %v", symbol, opens, cutoffs)
 	}
-	received := f.now.Add(-time.Minute)
+	liveReceipt := f.now.Add(-time.Minute)
+	historicalReceipt := closeAt.Add(-time.Minute)
 	return []BinancePositioningPoint{
-		{BarTime: opens[last].Unix(), Metric: "funding_settlement_rate", Value: "0.0002", Received: received},
-		{BarTime: opens[last].Unix(), Metric: "open_interest", Value: "1234", Received: received},
+		{BarTime: opens[last-1].Unix(), Metric: "funding_settlement_rate", Value: "0.0001", Event: historicalReceipt, Received: historicalReceipt},
+		{BarTime: opens[last-1].Unix(), Metric: "open_interest", Value: "1000", Event: historicalReceipt, Received: historicalReceipt},
+		{Metric: "funding_settlement_rate", Value: "0.0002", Event: liveReceipt, Received: liveReceipt},
+		{Metric: "open_interest", Value: "1234", Event: liveReceipt, Received: liveReceipt},
 	}, nil
 }
 
-func binanceGapFixture(t *testing.T) (http.Handler, time.Time) {
+func binanceGapFixture(t *testing.T, options ...Option) (http.Handler, time.Time) {
 	t.Helper()
-	now := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 13, 20, 30, 0, 0, time.UTC)
 	nowFunc = func() time.Time { return now }
 	t.Cleanup(func() { nowFunc = time.Now })
 	quiet := obCandle{"100.24000000", "110.10000000", "98.00000000", "101.14000000"}
@@ -184,7 +249,7 @@ func binanceGapFixture(t *testing.T) (http.Handler, time.Time) {
 			prices = []obCandle{quiet, obEngulf, quiet}
 		}
 		for i, bar := range prices {
-			open := now.Add(-time.Duration(len(prices)-1-i) * step)
+			open := now.Truncate(step).Add(-time.Duration(len(prices)-1-i) * step)
 			rows = append(rows, []any{open.UnixMilli(), bar[0], bar[1], bar[2], bar[3], "1", open.Add(step).UnixMilli() - 1})
 		}
 		body, err := json.Marshal(rows)
@@ -194,7 +259,7 @@ func binanceGapFixture(t *testing.T) (http.Handler, time.Time) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
 	}))
 	run := cryptoRun("binance", at.ScoringRow{Symbol: "BTCUSDT", Name: "Bitcoin"})
-	h, err := New(&fixture{run: run}, WithBinance(&fakeBinance{klines: reader}), WithBinancePositioning(binancePositioningFixture{now}), WithChart(&atNeverAsked{t: t}))
+	h, err := New(&fixture{run: run}, append([]Option{WithBinance(&fakeBinance{klines: reader}), WithBinancePositioning(binancePositioningFixture{now}), WithChart(&atNeverAsked{t: t})}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,9 +279,10 @@ func TestBinancePositioningResolvesStoredObservations(t *testing.T) {
 	if response.Pending || len(response.Panes) != 2 {
 		t.Fatalf("want two resolved positioning panes: %s", body)
 	}
-	for i, want := range []float64{0.02, 1234} {
+	for i, want := range []float64{0.01, 1000} {
 		pane := response.Panes[i]
-		if pane.LastReceived == nil || !pane.LastReceived.Equal(now.Add(-time.Minute)) ||
+		if pane.LastReceived == nil || !pane.LastReceived.Equal(now.Truncate(time.Hour).Add(-time.Minute)) ||
+			pane.Live == nil || !pane.Live.Received.Equal(now.Add(-time.Minute)) || pane.Live.Value != []float64{0.02, 1234}[i] ||
 			len(pane.Series) != 1 || len(pane.Series[0].Points) != 1 ||
 			pane.Series[0].Points[0].Value == nil || *pane.Series[0].Points[0].Value != want {
 			t.Fatalf("unexpected observation: %+v", pane)
@@ -250,7 +316,7 @@ func TestBinanceFourHourChartUsesOnlyClosedFourHourKlines(t *testing.T) {
 	request(t, h, "GET", "/symbol/chart?market=upbit&symbol=KRW-BTC&tf=4h", true, 404)
 	request(t, h, "GET", "/symbol/chart"+binanceChartQuery+"4h&practice=1", true, 404)
 	d := chartJSON(t, body)
-	if d.StepSec != 14400 || len(d.Bars) != 2 || d.LastT != now.Add(-4*time.Hour).Unix() {
+	if d.StepSec != 14400 || len(d.Bars) != 2 || d.LastT != now.Truncate(4*time.Hour).Add(-4*time.Hour).Unix() {
 		t.Fatalf("unexpected 4h bars: %+v", d.Bars)
 	}
 }
@@ -280,4 +346,50 @@ func TestCryptoChartOmitsDomesticPanes(t *testing.T) {
 			t.Fatalf("unexpected crypto panes: %+v", panes)
 		}
 	}
+}
+
+type emptyBinancePositioning struct{}
+
+func (emptyBinancePositioning) BinancePositioning(context.Context, string, []time.Time, []time.Time) ([]BinancePositioningPoint, error) {
+	return nil, nil
+}
+
+func TestBinanceMissingPositioningRefreshesATOnce(t *testing.T) {
+	requests := make(chan string, 10)
+	unblock := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.RequestURI()
+		<-unblock
+		_ = json.NewEncoder(w).Encode(at.MarketContext{Market: "crypto"})
+	}))
+	defer upstream.Close()
+	defer close(unblock)
+	client, err := at.NewMinuteRequests(upstream.URL, chartToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, now := binanceGapFixture(t, WithPriceMinutes(client, nil, nil), WithBinancePositioning(emptyBinancePositioning{}))
+	const path = "/symbol/chart/data" + binanceChartQuery + "1h&panels=context"
+	for range 3 {
+		body := request(t, h, "GET", path, false, 200)
+		requireText(t, body, `"pending":true`)
+	}
+	select {
+	case uri := <-requests:
+		requireText(t, uri, "/trading/api/research-minutes/market-context?", "symbol=BTCUSDT", "market=crypto", url.QueryEscape(now.Format(time.RFC3339)))
+	case <-time.After(time.Second):
+		t.Fatal("missing snapshots did not refresh AT")
+	}
+	select {
+	case uri := <-requests:
+		t.Fatalf("duplicate refresh while request is in flight: %s", uri)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestBinancePriceCardRejectsNonUSDTQuote(t *testing.T) {
+	h, _ := binanceGapFixture(t)
+	body := request(t, h, "GET", "/symbol?market=binance&symbol=ETHBTC", false, 200)
+	requireText(t, body, "USDT 현물 종목만 지원")
+	rejectText(t, body, "116 USDT")
 }

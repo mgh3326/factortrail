@@ -369,6 +369,10 @@
         }
         const received = pane.last_received ? kst(Date.parse(pane.last_received) / 1000, '1h') + ' KST' : '불명';
         p.meta.textContent = pane.source + ' · 마지막 수신 ' + received;
+        if (pane.live) {
+          const liveReceipt = kst(Date.parse(pane.live.received) / 1000, '1h');
+          p.meta.textContent += ' · 최신 저장값 ' + formatter.format(pane.live.value) + ' · 수신 ' + liveReceipt + ' KST';
+        }
         if (pane.note) p.meta.textContent += ' · ' + pane.note;
         const sourceSeries = (pane.series || []).filter((s) => s.points.some((v) => v.value != null && byTime.has(v.time)));
         if (!sourceSeries.length) {
@@ -379,7 +383,7 @@
             p.chart = null;
           }
           const missing = (pane.statuses || []).some((s) => s.reason === 'api_missing');
-          p.meta.textContent += missing ? ' · API 미제공' : (pane.id !== 'volume' && pending ? ' · 조회 중' : ' · 표시할 값 없음');
+          if (!pane.live) p.meta.textContent += missing ? ' · API 미제공' : (pane.id !== 'volume' && pending ? ' · 조회 중' : ' · 표시할 값 없음');
           continue;
         }
         if (!p.chart) {

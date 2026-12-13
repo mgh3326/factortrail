@@ -223,15 +223,15 @@ func (p *Postgres) BinancePositioning(ctx context.Context, symbol string, opens,
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	rows, err := p.pool.Query(ctx, `
-SELECT s.bar_time, pick.metric, pick.value::text, pick.received, pick.first_available
+SELECT s.bar_time, pick.metric, pick.value::text, pick.received, pick.first_available, pick.snapshot_at
 FROM unnest($2::timestamptz[], $3::timestamptz[]) AS s(bar_time, cutoff)
 CROSS JOIN LATERAL (
-    SELECT DISTINCT ON (kind) metric, value, received, first_available
+    SELECT DISTINCT ON (kind) metric, value, received, first_available, snapshot_at
     FROM (VALUES ('funding', 0, 'binance_settlement', 'funding_settlement_rate'),
                  ('funding', 1, 'binance', 'funding_rate'),
                  ('oi', 0, 'binance_usdm', 'open_interest')) AS src(kind, priority, provider, metric)
     CROSS JOIN LATERAL (
-        SELECT i.value, GREATEST(i.created_at, i.updated_at) AS received,
+        SELECT i.value, i.snapshot_at, GREATEST(i.created_at, i.updated_at) AS received,
                i.raw_payload #>> '{timing,first_available_at}' AS first_available
         FROM public.crypto_insight_snapshots AS i
         WHERE i.symbol = $1 AND i.provider = src.provider AND i.metric = src.metric
@@ -252,7 +252,7 @@ ORDER BY s.bar_time, pick.metric`, symbol, opens, cutoffs)
 		var at time.Time
 		var point board.BinancePositioningPoint
 		var firstAvailable *string
-		if err := rows.Scan(&at, &point.Metric, &point.Value, &point.Received, &firstAvailable); err != nil {
+		if err := rows.Scan(&at, &point.Metric, &point.Value, &point.Received, &firstAvailable, &point.Event); err != nil {
 			return nil, err
 		}
 		// Canonical append-only rows record their provider receipt separately
