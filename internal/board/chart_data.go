@@ -1,6 +1,7 @@
 package board
 
 import (
+	"hash/fnv"
 	"math/big"
 	"sort"
 	"strconv"
@@ -26,13 +27,16 @@ type chartData struct {
 	Currency string `json:"currency"`
 	Decimals int    `json:"decimals"`
 	// FirstT/LastT are the first and last slot times; lines run to LastT.
-	FirstT int64     `json:"first_t"`
-	LastT  int64     `json:"last_t"`
-	Bars   []jBar    `json:"bars"`
-	Pivots []jPivot  `json:"pivots"`
-	Chan   *jChannel `json:"channel,omitempty"`
-	Fib    []jFib    `json:"fib,omitempty"`
-	Marks  []jMark   `json:"marks,omitempty"`
+	FirstT     int64       `json:"first_t"`
+	LastT      int64       `json:"last_t"`
+	Bars       []jBar      `json:"bars"`
+	Panes      []chartPane `json:"panes,omitempty"`
+	PanelKey   string      `json:"panel_key,omitempty"`
+	panelSlots []panelSlot
+	Pivots     []jPivot  `json:"pivots"`
+	Chan       *jChannel `json:"channel,omitempty"`
+	Fib        []jFib    `json:"fib,omitempty"`
+	Marks      []jMark   `json:"marks,omitempty"`
 	// OB are the order block candidates, rule ob-v1 (hk 8861), at most the
 	// last 20, oldest first.
 	OB []jOB `json:"ob,omitempty"`
@@ -193,6 +197,8 @@ func buildChartData(v *chartView, in chartInput) {
 	}
 
 	// Bars and the slots the 5/5 scale window reads.
+	panelKey := fnv.New64a()
+	volume := chartPane{ID: "volume", Name: "거래량", Source: v.Source}
 	byslot := make(map[int]chartBar, len(bars))
 	for i, b := range bars {
 		byslot[slots[i]] = b
@@ -203,6 +209,24 @@ func buildChartData(v *chartView, in chartInput) {
 	for slot := 0; slot < n; slot++ {
 		at := slotTime(slot)
 		b, ok := byslot[slot]
+		point := panePoint{Time: at.Unix(), Value: b.Volume}
+		volume.add("거래량", point, b.Received)
+		var end time.Time
+		if ok {
+			end = panelBarClose(at, b.End, step)
+			calendar := v.Market == "kr" && tf == "1d"
+			if calendar {
+				day := at.In(kst)
+				end = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, kst)
+			}
+			if !end.After(now) {
+				d.panelSlots = append(d.panelSlots, panelSlot{at: at.Unix(), close: end, calendar: calendar})
+				panelKey.Write(strconv.AppendInt(nil, at.Unix(), 10))
+				panelKey.Write([]byte{'/'})
+				panelKey.Write(strconv.AppendInt(nil, end.Unix(), 10))
+				panelKey.Write([]byte{','})
+			}
+		}
 		obBars[slot].Closed = !at.Add(step).After(now)
 		switch {
 		case !ok:
@@ -405,6 +429,8 @@ func buildChartData(v *chartView, in chartInput) {
 	addOrderBlocks(v, d, obChartInput{bars: obBars, pivots: obPivots, slotTime: slotTime, step: step, decimals: d.Decimals, currency: currency, tf: tf})
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
+	d.PanelKey = strconv.FormatUint(panelKey.Sum64(), 16)
+	d.Panes = append([]chartPane{volume}, contextPanes(v.Market)...)
 	v.Data = d
 }
 

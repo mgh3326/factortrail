@@ -51,20 +51,21 @@
       miss: css(root, '--miss', '#ff9800'), accent: css(root, '--accent', '#9cb8ff'), drawn: css(root, '--drawn', '#ffd24d'),
     };
 
-    const chart = LW.createChart(holder, {
+    const chartOptions = {
       width: holder.clientWidth, height: 380,
       // The corner logo needs an inline <style>, which the board's CSP forbids; the
       // required TradingView notice and link are in the page text under the chart.
       layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize: 11, attributionLogo: false },
       grid: { vertLines: { color: alpha(c.border, 0.5) }, horzLines: { color: alpha(c.border, 0.5) } },
-      rightPriceScale: { borderColor: c.border },
+      rightPriceScale: { borderColor: c.border, minimumWidth: 106 },
       timeScale: {
         borderColor: c.border, timeVisible: tf !== '1d', secondsVisible: false, rightOffset: 4,
         tickMarkFormatter: (t) => kst(t, tf),
       },
       localization: { timeFormatter: (t) => kst(t, tf) + ' KST' },
       crosshair: { mode: LW.CrosshairMode.Normal },
-    });
+    };
+    const chart = LW.createChart(holder, chartOptions);
     const candles = chart.addCandlestickSeries({
       upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
       lastValueVisible: false, priceLineVisible: false,
@@ -194,6 +195,228 @@
       return s;
     }
 
+    const paneToggle = root.querySelector('.chart-pane-toggle');
+    const paneHolder = root.querySelector('.chart-panes');
+    const paneCharts = new Map();
+    const sizeObserver = window.ResizeObserver ? new ResizeObserver(() => {
+      chart.resize(holder.clientWidth, 380);
+      resizePanes();
+    }) : null;
+    if (sizeObserver) sizeObserver.observe(holder);
+
+    const formatter = new Intl.NumberFormat('ko-KR', { maximumSignificantDigits: 6 });
+    const seriesColors = [c.accent, c.hit, c.miss, c.down, c.up, c.drawn];
+    let contextResult;
+    let contextRequest;
+    let contextKey;
+    let contextReadAt = 0;
+    let contextRetry = false;
+    let contextPending = false;
+    let contextTimer;
+    let linkingCrosshair = false;
+    let updatingPanes = false;
+
+    function resizePanes() {
+      if (!paneToggle || !paneToggle.checked) return;
+      paneCharts.forEach((p) => p.chart?.resize(p.canvas.clientWidth, 125));
+    }
+
+    function linkRange(from, range) {
+      if (!range || updatingPanes || !paneToggle.checked) return;
+      const targets = [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean)];
+      for (const other of targets) {
+        if (other === from) continue;
+        const scale = other.timeScale();
+        const current = scale.getVisibleLogicalRange();
+        if (!current || Math.abs(current.from - range.from) > 0.01 || Math.abs(current.to - range.to) > 0.01) {
+          scale.setVisibleLogicalRange(range);
+        }
+      }
+    }
+
+    function linkCrosshair(from, time) {
+      if (linkingCrosshair || !paneToggle.checked) return;
+      linkingCrosshair = true;
+      try {
+        showLegend(time);
+        if (from !== chart) {
+          const bar = byTime.get(time);
+          if (bar && bar.c != null) chart.setCrosshairPosition(+bar.c, time, candles);
+          else chart.clearCrosshairPosition();
+        }
+        paneCharts.forEach((p) => {
+          if (!p.chart) return;
+          showPaneValues(p, time);
+          if (p.chart === from) return;
+          const first = p.series[0];
+          if (time != null && first && first.points.length) {
+            const value = first.byTime.get(time)?.value ?? first.points[0].value;
+            p.chart.setCrosshairPosition(value, time, first.handle);
+          } else {
+            p.chart.clearCrosshairPosition();
+          }
+        });
+      } finally {
+        linkingCrosshair = false;
+      }
+    }
+
+    function showPaneValues(p, time) {
+      p.values.replaceChildren();
+      p.series.forEach((s, i) => {
+        const point = time == null ? s.points.at(-1) : s.byTime.get(time);
+        const item = document.createElement('span');
+        item.style.color = seriesColors[i % seriesColors.length];
+        item.textContent = s.name + ' ' + (point ? formatter.format(point.value) : '—') + ' ';
+        if (point?.badge) {
+          const badge = document.createElement('span');
+          badge.className = 'chart-pane-badge';
+          badge.textContent = point.badge;
+          item.append(badge, ' ');
+        }
+        p.values.append(item);
+      });
+    }
+
+    function addPane(pane) {
+      const section = document.createElement('section');
+      section.className = 'chart-pane';
+      const title = document.createElement('strong');
+      title.textContent = pane.name;
+      const meta = document.createElement('p');
+      meta.className = 'muted';
+      section.append(title, meta);
+      paneHolder.append(section);
+      return { section, meta };
+    }
+
+    function drawPanes() {
+      if (!paneHolder || !paneToggle.checked) return;
+      const panes = data.panes || [];
+      const pending = contextPending || !contextResult && panes.some((p) => p.id !== 'volume' && !p.hidden_reason);
+      paneHolder.setAttribute('aria-busy', String(pending));
+      const unavailable = panes.filter((p) => p.hidden_reason);
+      let support = paneHolder.querySelector('.chart-pane-support');
+      if (unavailable.length && !support) {
+        support = document.createElement('p');
+        support.className = 'chart-pane-support muted';
+        support.textContent = unavailable.map((p) => p.name + ' · ' + p.hidden_reason).join(' / ');
+      }
+      const context = new Map((contextResult || []).map((p) => [p.id, p]));
+      const range = chart.timeScale().getVisibleLogicalRange();
+      updatingPanes = true;
+      for (const base of panes) {
+        const pane = context.get(base.id) || base;
+        if (pane.hidden_reason) continue;
+        let p = paneCharts.get(pane.id);
+        if (!p) {
+          p = addPane(pane);
+          paneCharts.set(pane.id, p);
+        }
+        const received = pane.last_received ? kst(Date.parse(pane.last_received) / 1000, '1h') + ' KST' : '불명';
+        p.meta.textContent = pane.source + ' · 마지막 수신 ' + received;
+        if (pane.note) p.meta.textContent += ' · ' + pane.note;
+        const sourceSeries = (pane.series || []).filter((s) => s.points.some((v) => v.value != null && byTime.has(v.time)));
+        if (!sourceSeries.length) {
+          if (p.chart) {
+            p.chart.remove();
+            p.values.remove();
+            p.canvas.remove();
+            p.chart = null;
+          }
+          const missing = (pane.statuses || []).some((s) => s.reason === 'api_missing');
+          p.meta.textContent += missing ? ' · API 미제공' : (pane.id !== 'volume' && pending ? ' · 조회 중' : ' · 표시할 값 없음');
+          continue;
+        }
+        if (!p.chart) {
+          p.values = document.createElement('p');
+          p.canvas = document.createElement('div');
+          p.canvas.className = 'chart-pane-canvas';
+          p.canvas.setAttribute('role', 'img');
+          p.canvas.setAttribute('aria-label', pane.name);
+          p.section.append(p.values, p.canvas);
+          p.chart = LW.createChart(p.canvas, {
+            ...chartOptions, width: p.canvas.clientWidth, height: 125,
+            crosshair: { mode: LW.CrosshairMode.Normal, horzLine: { visible: false, labelVisible: false } },
+            timeScale: { ...chartOptions.timeScale, visible: false },
+          });
+          p.axis = p.chart.addLineSeries({ visible: false });
+          p.series = [];
+          p.chart.timeScale().subscribeVisibleLogicalRangeChange((next) => linkRange(p.chart, next));
+          p.chart.subscribeCrosshairMove((param) => linkCrosshair(p.chart, param.time));
+        }
+        p.axis.setData(data.bars.map((b) => ({ time: b.t })));
+        while (p.series.length > sourceSeries.length) p.chart.removeSeries(p.series.pop().handle);
+        for (const [i, s] of sourceSeries.entries()) {
+          const options = {
+            color: seriesColors[i % seriesColors.length], lastValueVisible: false, priceLineVisible: false,
+            priceFormat: { type: 'custom', minMove: pane.id === 'funding' ? 0.00001 : 0.001, formatter: (n) => formatter.format(n) },
+          };
+          const isFlow = pane.id === 'investors' || pane.id === 'market-flow' || pane.id === 'program';
+          const handle = p.series[i]?.handle || (isFlow
+            ? p.chart.addLineSeries({ ...options, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 3 })
+            : p.chart.addHistogramSeries(options));
+          const points = s.points.filter((v) => v.value != null && byTime.has(v.time));
+          handle.setData(points);
+          p.series[i] = { name: s.name, handle, points, byTime: new Map(points.map((v) => [v.time, v])) };
+        }
+        showPaneValues(p, null);
+        if (range) p.chart.timeScale().setVisibleLogicalRange(range);
+      }
+      if (support) paneHolder.append(support);
+      updatingPanes = false;
+    }
+
+    async function readContext() {
+      if (!root.isConnected || !paneToggle || !paneToggle.checked || contextRequest ||
+          !(data.panes || []).some((p) => p.id !== 'volume' && !p.hidden_reason)) return;
+      const key = data.panel_key;
+      if (contextKey === key && (!contextRetry || Date.now() < contextReadAt)) return;
+      clearTimeout(contextTimer);
+      const request = new AbortController();
+      contextRequest = request;
+      const url = new URL(root.dataset.dataUrl, location.href);
+      url.searchParams.set('panels', 'context');
+      try {
+        const res = await fetch(url, { signal: request.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error('context');
+        const response = await res.json();
+        contextResult = response.panes || [];
+        contextKey = key;
+        contextPending = !!response.pending;
+        contextRetry = response.pending || response.retry;
+        contextReadAt = Date.now() + (response.pending ? 2000 : 60000);
+        if (response.pending) contextTimer = setTimeout(readContext, 2100);
+      } catch (error) {
+        if (error.name !== 'AbortError') {
+          contextResult ||= [];
+          contextPending = false;
+          contextRetry = true;
+          contextReadAt = Date.now() + 60000;
+          contextKey = key;
+        }
+      } finally {
+        if (contextRequest === request) contextRequest = null;
+        if (root.isConnected) drawPanes();
+      }
+    }
+
+    if (paneToggle) {
+      paneToggle.addEventListener('change', () => {
+        paneHolder.hidden = !paneToggle.checked;
+        if (!paneToggle.checked) {
+          clearTimeout(contextTimer);
+          contextRequest?.abort();
+        }
+        else {
+          resizePanes();
+          drawPanes();
+          readContext();
+        }
+      });
+      chart.timeScale().subscribeVisibleLogicalRangeChange((range) => linkRange(chart, range));
+    }
+
     function draw(d) {
       data = d;
       overlays.forEach((s) => chart.removeSeries(s));
@@ -296,6 +519,8 @@
         rangeSet = true;
       }
       showLegend(null);
+      drawPanes();
+      readContext();
     }
 
     function applyFib() {
@@ -318,7 +543,10 @@
       }
       legend.textContent = text;
     }
-    chart.subscribeCrosshairMove((param) => showLegend(param && param.time != null ? param.time : null));
+    chart.subscribeCrosshairMove((param) => {
+      if (paneToggle?.checked) linkCrosshair(chart, param.time);
+      else showLegend(param.time);
+    });
 
     draw(data);
 
@@ -416,11 +644,16 @@
       fields();
     }
 
-    const resize = () => chart.applyOptions({ width: holder.clientWidth });
-    if (window.ResizeObserver) new ResizeObserver(resize).observe(holder);
-
     const timer = setInterval(async () => {
-      if (!root.isConnected) { clearInterval(timer); chart.remove(); return; }
+      if (!root.isConnected) {
+        clearInterval(timer);
+        sizeObserver?.disconnect();
+        contextRequest?.abort();
+        clearTimeout(contextTimer);
+        paneCharts.forEach((p) => p.chart?.remove());
+        chart.remove();
+        return;
+      }
       try {
         const res = await fetch(root.dataset.dataUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
         if (!res.ok) return;

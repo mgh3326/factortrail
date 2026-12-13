@@ -7,6 +7,8 @@
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트"></div>
+  <div class="chart-tools"><label class="chart-toggle"><input type="checkbox" class="chart-pane-toggle" checked> 보조 패널 표시</label></div>
+  <div class="chart-panes"></div>
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>
   <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}</div>
