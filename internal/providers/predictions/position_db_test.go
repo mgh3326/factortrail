@@ -93,6 +93,20 @@ func TestPositionEventRefusals(t *testing.T) {
 	other.Symbol, other.ChartMarket = "UPBIT:BTCKRW", "upbit"
 	_, err = s.AppendPositionEvents(ctx, []PositionEvent{other})
 	rejected("other symbol", err, "position_events_open_ref")
+	// An open event may name the trade plan it started from, and only a plan that exists.
+	ghost := dbOpen()
+	ghost.PlanID = 999999
+	_, err = s.AppendPositionEvents(ctx, []PositionEvent{ghost})
+	rejected("unknown plan", err, "position_events_plan_ref")
+	plan, err := s.InsertPlan(ctx, dbPlan(time.Now().UTC().Add(-time.Minute)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromPlan := dbOpen()
+	fromPlan.PlanID = plan.ID
+	if rows, err := s.AppendPositionEvents(ctx, []PositionEvent{fromPlan}); err != nil || rows[0].PlanID != plan.ID {
+		t.Fatalf("open from a plan: %+v, %v", rows, err)
+	}
 	// Nothing follows a close.
 	if _, err := s.AppendPositionEvents(ctx, []PositionEvent{dbLater(id, EventClose)}); err != nil {
 		t.Fatal(err)
@@ -111,8 +125,8 @@ func TestPositionEventRefusals(t *testing.T) {
 	if _, err := s.AppendPositionEvents(ctx, []PositionEvent{dbOpen(), bad}); err == nil {
 		t.Fatal("batch with an invalid stop accepted")
 	}
-	if got, _ := s.ListPositions(ctx, PositionFilter{}); len(got) != 2 {
-		t.Errorf("rows after the failed batch = %d, want the first position's 2", len(got))
+	if got, _ := s.ListPositions(ctx, PositionFilter{}); len(got) != 3 {
+		t.Errorf("rows after the failed batch = %d, want the first position's 2 and the plan one's 1", len(got))
 	}
 }
 

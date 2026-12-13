@@ -54,7 +54,10 @@ CREATE TABLE factortrail.position_events (
     entry_kind   text,
     ladder_prices  numeric[],
     ladder_weights numeric[],
-    plan_id      bigint REFERENCES factortrail.trade_plans (id),
+    -- The trade plan an open event started from. Not a foreign key: a
+    -- REFERENCES would make TRUNCATE of trade_plans fail with an FK error
+    -- before its append-only trigger refuses it. The stamp trigger checks it.
+    plan_id      bigint,
     -- stop_set, stop_moved, target_set: the price. take_partial: the limit
     -- price, NULL for a market partial.
     price        numeric,
@@ -69,6 +72,7 @@ CREATE TABLE factortrail.position_events (
     CONSTRAINT position_events_symbol CHECK (symbol ~ '^[A-Z0-9]+:[A-Z0-9._-]+$'),
     CONSTRAINT position_events_tf CHECK (tf IN ('15m', '1h', '4h', '1d')),
     CONSTRAINT position_events_note CHECK (note IS NULL OR char_length(note) <= 500),
+    CONSTRAINT position_events_plan CHECK (plan_id IS NULL OR plan_id > 0),
     CONSTRAINT position_events_position CHECK (position_id > 0 AND (type <> 'open' OR position_id = id)),
     -- Each type carries exactly its own columns. A CHECK passes when its
     -- expression is NULL, so every branch is spelled to be true or false and
@@ -106,6 +110,12 @@ BEGIN
     NEW.created_at := clock_timestamp();
     IF NEW.type = 'open' THEN
         NEW.position_id := NEW.id;
+        IF NEW.plan_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM factortrail.trade_plans p WHERE p.id = NEW.plan_id
+        ) THEN
+            RAISE EXCEPTION 'trade plan % does not exist', NEW.plan_id
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'position_events_plan_ref';
+        END IF;
         RETURN NEW;
     END IF;
     IF NOT EXISTS (
