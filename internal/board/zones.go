@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -344,9 +345,48 @@ func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol zoneSym
 		return nil, reason
 	}
 	base := zone{Market: group.Market, Symbol: symbol.Symbol, Name: symbol.Name, TF: group.TF, Warn: warn}
+	// A box is listed as open only when every slot that ended after it formed is
+	// known. The others are counted in the symbol's reason row.
+	var open []zone
+	dropped := 0
+	for _, z := range openZones(view.Data, base, ob, fvg) {
+		from := int64(0)
+		if z.OB != nil {
+			from = z.OB.EngulfT + 1
+		} else {
+			from = z.FVG.ConfirmedT
+		}
+		if unproven(view.Data, from, z.FVG != nil, cryptoMarket(group.Market), now) {
+			dropped++
+			continue
+		}
+		open = append(open, z)
+	}
 	// The warning is also the symbol's own reason row, so a filter that drops
 	// its boxes does not drop it.
-	return openZones(view.Data, base, ob, fvg), warn
+	var reasons []string
+	if dropped > 0 {
+		reasons = append(reasons, "형성 뒤 확인되지 않은 봉이 있어 구간 "+strconv.Itoa(dropped)+"개를 뺐습니다")
+	}
+	if warn != "" {
+		reasons = append(reasons, warn)
+	}
+	return open, strings.Join(reasons, " · ")
+}
+
+// unproven reports whether a slot at or after from has ended without a fully
+// covered bar. Both detectors skip such a slot, so a stop or a close through
+// inside it would not show. The gap rule also ends a KR or US daily bar at its
+// session close. Crypto trades around the clock, so hours after the newest bar
+// count too.
+func unproven(d *chartData, from int64, gap, crypto bool, now time.Time) bool {
+	ended := func(t int64) bool { return t+d.StepSec <= now.Unix() }
+	for _, bar := range d.Bars {
+		if bar.T >= from && bar.S != "ok" && (ended(bar.T) || gap && bar.fvgClosed) {
+			return true
+		}
+	}
+	return crypto && len(d.Bars) > 0 && ended(d.Bars[len(d.Bars)-1].T+d.StepSec)
 }
 
 // reference is the close a row is measured from.

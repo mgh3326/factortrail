@@ -550,6 +550,26 @@ func TestZonesDailyReferenceCloseFollowsEachRule(t *testing.T) {
 	}
 }
 
+// Today's bar has no prices. After the session close the gap rule has ended it
+// and skips it, so the gaps are not known to be open; the order block rule has
+// not ended it yet.
+func TestZonesDropGapsWhenTheEndedDailyBarIsUnreadable(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, kst)
+	today := start.AddDate(0, 0, len(zonePrices)-1)
+	h := dailyZones(t, "kr", "005930", start, 20*time.Hour, today.Add(21*time.Hour), zonePrices, func(bars []chartseries.Bar) {
+		last := &bars[len(bars)-1]
+		last.Open, last.High, last.Low, last.Close = "", "", "", ""
+	})
+	body := zonePage(t, h, "?market=kr&distance=10")
+	lines := zoneLines(t, body)
+	if !lineWith(lines, "<td>오더블록</td>") || lineWith(lines, "<td>FVG</td>") {
+		t.Errorf("rows = %q, want order blocks and no gap", lines)
+	}
+	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "005930", "확인되지 않은 봉") {
+		t.Errorf("no reason for the dropped gaps: %q", section(t, body, "읽지 못한 종목"))
+	}
+}
+
 // Today's candle ends the bullish block at 103,800–104,000. Until the order
 // block rule counts that candle the block is listed as open, measured from the
 // previous close; then it is gone.
@@ -579,16 +599,21 @@ func TestZonesOrderBlockEndsWithItsOwnClose(t *testing.T) {
 	}
 }
 
-// Newer hours without coverage leave an older close: the rows say so.
-func TestZonesWarnWhenCoverageCouldNotBeRead(t *testing.T) {
-	h, _, source, markets, _ := upbitZones(t)
+// coveredBars is the fixture with every hour proven complete.
+func coveredBars() []chartseries.Bar {
 	bars := zoneBars("crypto", time.Hour, zoneStart, false)
 	for i := range bars {
 		bars[i].Expected = 60
 	}
-	for i := len(bars) - 2; i < len(bars); i++ {
-		bars[i].Complete = false
-	}
+	return bars
+}
+
+// A failed coverage read is shown beside the rows it left standing: here the
+// unproven hour comes before every box formed.
+func TestZonesWarnWhenCoverageCouldNotBeRead(t *testing.T) {
+	h, _, source, markets, _ := upbitZones(t)
+	bars := coveredBars()
+	bars[0].Complete = false
 	source.bars["KRW-MIXED"] = bars
 	source.reasons = map[string][]string{"KRW-MIXED": {"coverage_unavailable"}}
 	markets.markets = []string{"KRW-MIXED", "KRW-UP"}
@@ -603,8 +628,8 @@ func TestZonesWarnWhenCoverageCouldNotBeRead(t *testing.T) {
 			continue
 		}
 		mixed++
-		if !warned || !strings.Contains(line, "104,200") {
-			t.Errorf("row = %q, want the last covered close and the warning", line)
+		if !warned || !strings.Contains(line, "104,700") {
+			t.Errorf("row = %q, want the close and the warning", line)
 		}
 	}
 	if mixed == 0 {
@@ -617,7 +642,47 @@ func TestZonesWarnWhenCoverageCouldNotBeRead(t *testing.T) {
 	}
 }
 
-func dailyZones(t *testing.T, market, symbol string, start time.Time, length time.Duration, now time.Time, prices [][4]float64) http.Handler {
+// The coverage read succeeds and still leaves one hour unproven, with a low
+// under every stop. The detectors skip that hour, so no box formed before it is
+// known to be open.
+func TestZonesDropBoxesWithAnUnprovenHourAfterThem(t *testing.T) {
+	h, _, source, markets, _ := upbitZones(t)
+	bars := coveredBars()
+	bars[9].Complete, bars[9].Low = false, "90000"
+	source.bars["KRW-GAP"] = bars
+	source.bars["KRW-UP"] = coveredBars()
+	markets.markets = []string{"KRW-GAP", "KRW-UP"}
+	body := zonePage(t, h, "?market=upbit&distance=10")
+	lines := zoneLines(t, body)
+	if !lineWith(lines, "KRW-UP", "<td>오더블록</td>") || !lineWith(lines, "KRW-UP", "<td>FVG</td>") {
+		t.Fatalf("the fully covered symbol lists no order block and gap: %q", lines)
+	}
+	if lineWith(lines, "KRW-GAP") {
+		t.Errorf("a box with an unproven hour after it is listed as open: %q", lines)
+	}
+	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-GAP", "확인되지 않은 봉") {
+		t.Errorf("no reason for the dropped boxes: %q", section(t, body, "읽지 못한 종목"))
+	}
+}
+
+// Crypto trades around the clock: ended hours after the newest stored bar are
+// unproven too.
+func TestZonesDropBoxesWhenTheStoredBarsStop(t *testing.T) {
+	h, _, _, _, advance := upbitZones(t)
+	if lines := zoneLines(t, zonePage(t, h, "?market=upbit&distance=10")); !lineWith(lines, "KRW-UP") {
+		t.Fatalf("no row while the bars are current: %q", lines)
+	}
+	advance(2 * time.Hour)
+	body := zonePage(t, h, "?market=upbit&distance=10")
+	if lines := zoneLines(t, body); lineWith(lines, "KRW-UP") {
+		t.Errorf("rows from bars that stopped two hours ago: %q", lines)
+	}
+	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-UP", "확인되지 않은 봉") {
+		t.Errorf("no reason: %q", section(t, body, "읽지 못한 종목"))
+	}
+}
+
+func dailyZones(t *testing.T, market, symbol string, start time.Time, length time.Duration, now time.Time, prices [][4]float64, edits ...func([]chartseries.Bar)) http.Handler {
 	t.Helper()
 	zoneClock(t, now)
 	held := zonePrices
@@ -626,6 +691,9 @@ func dailyZones(t *testing.T, market, symbol string, start time.Time, length tim
 	zonePrices = held
 	for i := range bars {
 		bars[i].End = bars[i].At.Add(length)
+	}
+	for _, edit := range edits {
+		edit(bars)
 	}
 	source := &zoneSource{bars: map[string][]chartseries.Bar{symbol: bars}}
 	run := testRun(market)
@@ -698,5 +766,17 @@ func TestZonesReadStoredBarsOnly(t *testing.T) {
 	}
 	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-SPARSE", "저장 봉이 없습니다") {
 		t.Errorf("a symbol without stored bars has no reason: %q", section(t, body, "읽지 못한 종목"))
+	}
+
+	// A chart reader without a store is not a fallback: it fills what is missing.
+	h, err = New(&fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}},
+		WithChart(chart), withTestLatest(run))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = zonePage(t, h, "?market=kr")
+	if !strings.Contains(body, "저장 봉 읽기가 설정되지 않았습니다") || len(chart.reads) != 0 {
+		t.Errorf("without a store: chart reads = %v, page lacks the reason: %v", chart.reads,
+			!strings.Contains(body, "저장 봉 읽기가 설정되지 않았습니다"))
 	}
 }
