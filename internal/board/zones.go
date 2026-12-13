@@ -12,9 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/memo"
-	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
 // The zone list (hk 8935): the open order blocks and FVGs of a bounded symbol
@@ -33,50 +31,39 @@ const (
 // slow source turns into a reason row rather than a hung page.
 var zoneScanBudget, zoneSymbolBudget = 60 * time.Second, 20 * time.Second
 
-// zoneStoredReads bounds the concurrent stored bar reads: it stays under the
-// board's PostgreSQL pool, which live pages share.
-// zoneBinanceReads bounds the public kline requests.
-const zoneStoredReads, zoneBinanceReads = 3, 4
+// zoneBinanceReads bounds the concurrent public kline requests.
+const zoneBinanceReads = 4
 
 var zoneBinanceSymbols = []string{"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"}
 
 type zoneGroup struct{ Market, TF string }
 
-// zoneGroups is the coverage of the list, in display order. Upbit waits for hk
-// 8939: an hour without a trade has no stored bar to prove it was collected.
-var zoneGroups = []zoneGroup{{"binance", "1h"}, {"kr", "1d"}, {"us", "1d"}}
+// zoneGroups is the coverage of the list. KR and US daily bars and Upbit wait
+// for hk 8939.
+var zoneGroups = []zoneGroup{{"binance", "1h"}}
 
-var zoneMarketNames = map[string]string{"binance": "바이낸스 현물", "kr": "국내", "us": "미국"}
-
-// WithZoneStore gives the zone list its KR and US bars: the board's stored bars
-// and nothing else. The chart's reader asks the chart API first, which fills
-// missing bars from the exchange, and a scan of many symbols must not start that.
-func WithZoneStore(store chartseries.Source) Option {
-	return func(s *server) { s.zoneStore = store }
-}
+var zoneMarketNames = map[string]string{"binance": "바이낸스 현물"}
 
 // zoneState is what the board keeps between zone list requests.
 type zoneState struct {
-	scans           memo.Cache[zoneGroup, zoneScan]
-	stored, binance chan struct{}
+	scans memo.Cache[zoneGroup, zoneScan]
+	reads chan struct{}
 }
 
 func newZoneState() *zoneState {
 	return &zoneState{
-		scans:  memo.Cache[zoneGroup, zoneScan]{TTL: zoneCacheTTL, Max: len(zoneGroups), Now: readClock},
-		stored: make(chan struct{}, zoneStoredReads), binance: make(chan struct{}, zoneBinanceReads),
+		scans: memo.Cache[zoneGroup, zoneScan]{TTL: zoneCacheTTL, Max: len(zoneGroups), Now: readClock},
+		reads: make(chan struct{}, zoneBinanceReads),
 	}
 }
 
-type zoneSymbol struct{ Symbol, Name string }
-
 // zone is one open zone. OB or FVG is the chart payload's own box.
 type zone struct {
-	Market, Symbol, Name, TF string
-	OB                       *jOB
-	FVG                      *jFVG
-	Bull                     bool
-	Formed                   time.Time
+	Market, Symbol, TF string
+	OB                 *jOB
+	FVG                *jFVG
+	Bull               bool
+	Formed             time.Time
 	// State is the chart's state key and StateText its label.
 	State, StateText string
 	Top, Bottom      string
@@ -87,12 +74,12 @@ type zone struct {
 	// They are rounded for display; width and distance (unsigned) are exact.
 	WidthPct, DistancePct float64
 	width, distance       *big.Rat
-	// Close is the last close the box's own rule has seen.
+	// Close is the newest readable close.
 	Close   string
 	CloseAt time.Time
 }
 
-type zoneFailure struct{ Market, Symbol, Name, TF, Reason string }
+type zoneFailure struct{ Market, Symbol, TF, Reason string }
 
 // zoneScan is one group's unfiltered result.
 type zoneScan struct {
@@ -174,21 +161,22 @@ func (s server) scanZones(ctx context.Context, group zoneGroup) (zoneScan, error
 func (s server) readZones(ctx context.Context, group zoneGroup) zoneScan {
 	now := nowFunc()
 	scan := zoneScan{ReadAt: now}
-	symbols, note := s.zoneUniverse(ctx, group.Market)
-	scan.Symbols, scan.Note = len(symbols), note
-
-	slots := s.zones.stored
-	if group.Market == "binance" {
-		slots = s.zones.binance
+	var symbols []string
+	if s.binance == nil {
+		scan.Note = "바이낸스 봉 읽기가 설정되지 않았습니다"
+	} else {
+		symbols = zoneBinanceSymbols
 	}
+	scan.Symbols = len(symbols)
+
 	zones := make([][]zone, len(symbols))
 	reasons := make([]string, len(symbols))
 	var wg sync.WaitGroup
 	for i, symbol := range symbols {
 		wg.Go(func() {
 			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
+			case s.zones.reads <- struct{}{}:
+				defer func() { <-s.zones.reads }()
 			case <-ctx.Done():
 				reasons[i] = "시간 초과로 읽지 못했습니다"
 				return
@@ -197,7 +185,7 @@ func (s server) readZones(ctx context.Context, group zoneGroup) zoneScan {
 			// the board process.
 			defer func() {
 				if v := recover(); v != nil {
-					slog.Error("zone scan failed", "market", group.Market, "symbol", symbol.Symbol, "tf", group.TF, "panic", v)
+					slog.Error("zone scan failed", "market", group.Market, "symbol", symbol, "tf", group.TF, "panic", v)
 					zones[i], reasons[i] = nil, "계산하지 못했습니다"
 				}
 			}()
@@ -208,75 +196,22 @@ func (s server) readZones(ctx context.Context, group zoneGroup) zoneScan {
 	for i, symbol := range symbols {
 		scan.Zones = append(scan.Zones, zones[i]...)
 		if reasons[i] != "" {
-			scan.Failures = append(scan.Failures, zoneFailure{group.Market, symbol.Symbol, symbol.Name, group.TF, reasons[i]})
+			scan.Failures = append(scan.Failures, zoneFailure{group.Market, symbol, group.TF, reasons[i]})
 		}
 	}
 	return scan
 }
 
-// zoneUniverse is the symbols of a market, with why there are none.
-func (s server) zoneUniverse(ctx context.Context, market string) ([]zoneSymbol, string) {
-	switch {
-	case market == "binance" && s.binance == nil:
-		return nil, "바이낸스 봉 읽기가 설정되지 않았습니다"
-	case market != "binance" && s.zoneStore == nil:
-		return nil, "저장 봉 읽기가 설정되지 않았습니다"
-	case market != "binance":
-		return s.boardSymbols(ctx, market)
-	}
-	var symbols []zoneSymbol
-	for _, symbol := range zoneBinanceSymbols {
-		symbols = append(symbols, zoneSymbol{Symbol: symbol})
-	}
-	return symbols, ""
-}
-
-// boardSymbols is every symbol on the newest stored run's buy and sell boards.
-func (s server) boardSymbols(ctx context.Context, market string) ([]zoneSymbol, string) {
-	s.latest.refreshIfDue(ctx, market)
-	s.latest.verifyLatest(ctx, market)
-	cached := s.latest.snapshot(market)
-	if cached.run.ID == "" {
-		if cached.lastErr != nil {
-			return nil, "최신 점수 회차를 불러오지 못했습니다"
-		}
-		return nil, "저장된 점수 회차가 없습니다"
-	}
-	var symbols []zoneSymbol
-	seen := make(map[string]bool)
-	for _, board := range []string{"buy", "sell"} {
-		if !applies(cached.run, board) {
-			continue
-		}
-		for _, row := range cached.run.Boards[board] {
-			if !seen[row.Symbol] && autotrader.ValidSymbol(row.Symbol) {
-				seen[row.Symbol] = true
-				symbols = append(symbols, zoneSymbol{row.Symbol, row.Name})
-			}
-		}
-	}
-	note := "점수 회차 " + shortID(cached.run.ID) + " · 컷오프 " + date(cached.run.CutoffAt)
-	if cached.lastErr != nil {
-		note += " · 최신 회차 확인 실패, 이전 회차"
-	}
-	if len(symbols) == 0 {
-		note += " · 매수·감축 보드에 종목이 없습니다"
-	}
-	return symbols, note
-}
-
 // symbolZones builds the chart of one symbol and returns its open zones, and why
 // its bars could not be read or some zones were left out.
-func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol zoneSymbol, now time.Time) ([]zone, string) {
+func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol string, now time.Time) ([]zone, string) {
 	ctx, cancel := context.WithTimeout(ctx, zoneSymbolBudget)
 	defer cancel()
 	// The chart path without its overlays: predictions, drawn lines and
-	// positions do not move a zone. The chart's 30 s bar cache is left to the
-	// charts themselves. Outside Binance it reads stored bars only.
+	// positions do not move a zone.
 	chart := s
-	chart.predictions, chart.lines, chart.positions, chart.reads = nil, nil, nil, nil
-	chart.chart = s.zoneStore
-	view := chart.chartFor(ctx, group.Market, symbol.Symbol, group.TF, now)
+	chart.predictions, chart.lines, chart.positions = nil, nil, nil
+	view := chart.chartFor(ctx, group.Market, symbol, group.TF, now)
 	if view.Data == nil {
 		switch {
 		case ctx.Err() != nil:
@@ -289,80 +224,63 @@ func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol zoneSym
 		}
 		return nil, "봉을 읽지 못했습니다"
 	}
-	// Each detector has its own rule for when a candle has closed. A row is
-	// measured from the last close its state has seen.
-	ob := lastClosedClose(view.Data, func(b jBar) bool { return b.obClosed })
-	fvg := lastClosedClose(view.Data, func(b jBar) bool { return b.fvgClosed })
-	if ob == nil && fvg == nil {
+	last := newestClose(view.Data)
+	if last == nil {
 		return nil, "마감된 봉의 종가가 없습니다"
 	}
-	base := zone{Market: group.Market, Symbol: symbol.Symbol, Name: symbol.Name, TF: group.TF}
-	// A box is listed as open only when every slot that ended after it formed is
-	// known. The others are counted in the symbol's reason row.
+	// A box is listed as open only when every hour that ended after it formed
+	// has a readable bar. The others are counted in the symbol's reason row.
 	var open []zone
 	dropped := 0
-	for _, z := range openZones(view.Data, base, ob, fvg) {
-		// A block counts from its own candle, so that a session missing between
-		// it and the candle engulfing it is seen.
+	for _, z := range openZones(view.Data, zone{Market: group.Market, Symbol: symbol, TF: group.TF}, last) {
 		from := int64(0)
 		if z.OB != nil {
-			from = z.OB.T + 1
+			from = z.OB.EngulfT + 1
 		} else {
 			from = z.FVG.ConfirmedT
 		}
-		if unproven(view.Data, from, z.OB != nil, group.Market, now) {
+		if unproven(view.Data, from, now) {
 			dropped++
 			continue
 		}
 		open = append(open, z)
 	}
 	if dropped > 0 {
-		return open, "형성 뒤 확인되지 않은 봉(저장 일봉이 없는 거래일, 규칙에 아직 반영되지 않은 봉 포함)이 있어 상태를 알 수 없는 구간 " + strconv.Itoa(dropped) + "개를 뺐습니다"
+		return open, "형성 뒤 봉이 없는 시간이 있어 상태를 알 수 없는 구간 " + strconv.Itoa(dropped) + "개를 뺐습니다"
 	}
 	return open, ""
 }
 
-// unproven reports whether a box's state is not known from from on: a slot that
-// ended without a readable bar, hours after the newest bar for crypto, or for kr
-// and us a closed trading session without a stored daily row. The detectors pass
-// over such a period, so a stop or a close through inside it would not show.
-//
-// A kr or us daily bar ends at its session close, and the gap rule counts it
-// then. The order block rule counts it a day after it starts, so until then a
-// block is not known to be open. A row dated on a closed day never ends, and the
-// gap rule skips it.
-func unproven(d *chartData, from int64, block bool, market string, now time.Time) bool {
+// unproven reports whether an hour from from on has ended without a bar the
+// detectors can read. They pass over such an hour, so a stop or a close through
+// inside it would not show. Crypto trades around the clock, so hours after the
+// newest bar count too.
+func unproven(d *chartData, from int64, now time.Time) bool {
 	ended := func(t int64) bool { return t+d.StepSec <= now.Unix() }
-	crypto := cryptoMarket(market)
-	missed := func(after, before int64) bool {
-		var next time.Time
-		if before != 0 {
-			next = time.Unix(before, 0)
-		}
-		return chartseries.MissedSession(market, time.Unix(after, 0), next, now)
-	}
 	for i, bar := range d.Bars {
-		if bar.T < from {
+		if bar.T < from || !ended(bar.T) {
 			continue
 		}
-		if bar.S != "ok" && (ended(bar.T) || bar.fvgClosed) {
-			return true
-		}
-		if !crypto && (ended(bar.T) && !bar.fvgClosed || block && bar.fvgClosed && !bar.obClosed) {
-			return true
-		}
-		if !crypto && i > 0 && missed(d.Bars[i-1].T, bar.T) {
+		// A slot the chart could not place leaves a jump in the bar times.
+		if !readable(bar) || i > 0 && bar.T != d.Bars[i-1].T+d.StepSec {
 			return true
 		}
 	}
-	if len(d.Bars) == 0 {
+	return len(d.Bars) > 0 && ended(d.Bars[len(d.Bars)-1].T+d.StepSec)
+}
+
+// readable is whether the detectors take the bar: every price parses as theirs
+// does.
+func readable(bar jBar) bool {
+	if bar.S != "ok" {
 		return false
 	}
-	last := d.Bars[len(d.Bars)-1].T
-	if crypto {
-		return ended(last + d.StepSec)
+	for _, text := range [...]string{bar.O, bar.H, bar.L, bar.C} {
+		if _, ok := exactPrice(text); !ok {
+			return false
+		}
 	}
-	return missed(last, 0)
+	return true
 }
 
 // reference is the close a row is measured from.
@@ -372,11 +290,12 @@ type reference struct {
 	at    time.Time
 }
 
-// lastClosedClose is the newest fully covered bar that closed says has ended.
-func lastClosedClose(d *chartData, closed func(jBar) bool) *reference {
+// newestClose is the close of the newest readable bar. The Binance chart holds
+// closed bars only.
+func newestClose(d *chartData) *reference {
 	for i := len(d.Bars) - 1; i >= 0; i-- {
 		bar := d.Bars[i]
-		if bar.S != "ok" || !closed(bar) {
+		if bar.S != "ok" {
 			continue
 		}
 		price, ok := exactPrice(bar.C)
@@ -391,13 +310,9 @@ func lastClosedClose(d *chartData, closed func(jBar) bool) *reference {
 // openZones picks the live boxes of a chart payload: an order block that has
 // not ended (stopped, invalidated or expired) and a gap no candle has closed
 // through.
-func openZones(d *chartData, base zone, ob, fvg *reference) []zone {
+func openZones(d *chartData, base zone, from *reference) []zone {
 	var out []zone
-	// A box is made of closed candles, so its rule has a close to measure from.
-	place := func(z zone, topY, bottomY float64, from *reference) {
-		if from == nil {
-			return
-		}
+	place := func(z zone, topY, bottomY float64) {
 		top, bottom, hundred := shortest(topY), shortest(bottomY), big.NewRat(100, 1)
 		z.width = new(big.Rat)
 		if sum := new(big.Rat).Add(top, bottom); sum.Sign() > 0 {
@@ -425,7 +340,7 @@ func openZones(d *chartData, base zone, ob, fvg *reference) []zone {
 		z.OB, z.Bull, z.Formed = &box, box.Bull, time.Unix(box.FormedT, 0)
 		z.State, z.StateText = box.State, obStateText[box.State]
 		z.Top, z.Bottom, z.Stop, z.T1 = box.Top, box.Bottom, box.Stop, box.T1
-		place(z, box.TopY, box.BottomY, ob)
+		place(z, box.TopY, box.BottomY)
 	}
 	for _, gap := range d.FVG {
 		text, open := fvgOpenText(gap.State, gap.Bull)
@@ -436,7 +351,7 @@ func openZones(d *chartData, base zone, ob, fvg *reference) []zone {
 		z.FVG, z.Bull, z.Formed = &gap, gap.Bull, time.Unix(gap.ConfirmedT, 0)
 		z.State, z.StateText = gap.State, text
 		z.Top, z.Bottom, z.Stop = gap.Top, gap.Bottom, gap.Stop
-		place(z, gap.TopY, gap.BottomY, fvg)
+		place(z, gap.TopY, gap.BottomY)
 	}
 	return out
 }
@@ -462,7 +377,7 @@ func fvgOpenText(state string, bull bool) (string, bool) {
 }
 
 type zoneRow struct {
-	Symbol, Name, Market, TF, Kind, Side, Box, Width, Stop, T1, Formed, State, Distance, Close, URL string
+	Symbol, Market, TF, Kind, Side, Box, Width, Stop, T1, Formed, State, Distance, Close, URL string
 }
 
 type zoneSourceRow struct {
@@ -470,7 +385,7 @@ type zoneSourceRow struct {
 	Symbols                        int
 }
 
-type zoneFailureRow struct{ Symbol, Name, Market, TF, Reason, URL string }
+type zoneFailureRow struct{ Symbol, Market, TF, Reason, URL string }
 
 type zonesPage struct {
 	zoneFilter
@@ -482,7 +397,7 @@ type zonesPage struct {
 // Markets is the market choices of the filter form.
 func (zonesPage) Markets() []link {
 	var out []link
-	for _, market := range []string{"binance", "kr", "us"} {
+	for _, market := range []string{"binance"} {
 		out = append(out, link{Name: zoneMarketNames[market], URL: market})
 	}
 	return out
@@ -537,7 +452,7 @@ func newZonesPage(filter zoneFilter, groups []zoneGroup, scans []zoneScan, errs 
 			}
 		}
 		for _, f := range scan.Failures {
-			page.Failures = append(page.Failures, zoneFailureRow{f.Symbol, f.Name, zoneMarketNames[f.Market], f.TF, f.Reason,
+			page.Failures = append(page.Failures, zoneFailureRow{f.Symbol, zoneMarketNames[f.Market], f.TF, f.Reason,
 				chartLink(f.Market, f.Symbol, f.TF)})
 		}
 	}
@@ -565,7 +480,7 @@ func newZonesPage(filter zoneFilter, groups []zoneGroup, scans []zoneScan, errs 
 
 func newZoneRow(z zone) zoneRow {
 	row := zoneRow{
-		Symbol: z.Symbol, Name: z.Name, Market: zoneMarketNames[z.Market], TF: z.TF, Kind: "오더블록", Side: "하락(저항)",
+		Symbol: z.Symbol, Market: zoneMarketNames[z.Market], TF: z.TF, Kind: "오더블록", Side: "하락(저항)",
 		Box: z.Bottom + " – " + z.Top, Width: strconv.FormatFloat(z.WidthPct, 'f', 2, 64) + "%",
 		Stop: z.Stop, T1: z.T1, Formed: z.Formed.In(kst).Format("2006-01-02 15:04") + " KST", State: z.StateText,
 		Close: z.Close + " (" + chartTime(z.CloseAt, z.TF) + " 봉)", URL: chartLink(z.Market, z.Symbol, z.TF),

@@ -66,9 +66,6 @@ type jBar struct {
 	L   string `json:"l,omitempty"`
 	C   string `json:"c,omitempty"`
 	Why string `json:"why,omitempty"`
-	// obClosed and fvgClosed say whether the order block and gap rules count
-	// this candle as closed; the browser does not get them.
-	obClosed, fvgClosed bool
 }
 
 type jPivot struct {
@@ -254,8 +251,7 @@ func buildChartData(v *chartView, in chartInput) {
 			unknownBars++
 			d.Bars = append(d.Bars, jBar{T: at.Unix(), S: "unknown", Why: "미수집/불명" + reasonSuffix(b.UnknownReason)})
 		default:
-			jb := jBar{T: at.Unix(), S: "ok", O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS,
-				obClosed: obBars[slot].Closed}
+			jb := jBar{T: at.Unix(), S: "ok", O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS}
 			if b.Partial {
 				partialBars++
 				jb.S, jb.Why = "partial", "분봉 수집 범위 미확인"
@@ -453,7 +449,6 @@ func buildChartData(v *chartView, in chartInput) {
 		source := byslot[slot]
 		end := source.End
 		b.Closed = !end.IsZero() && !end.After(now)
-		d.Bars[slot].fvgClosed = b.Closed
 		fvgBars[slot] = fvgBar{obBar: b, OpenAt: at, CloseAt: end, Follows: source.Follows}
 	}
 	fvgPivots := obPivots
