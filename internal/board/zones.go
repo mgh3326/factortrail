@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -179,6 +180,14 @@ func (s server) readZones(ctx context.Context, group zoneGroup) zoneScan {
 				reasons[i] = "시간 초과로 읽지 못했습니다"
 				return
 			}
+			// Outside net/http's recovery: one symbol's bad data must not end
+			// the board process.
+			defer func() {
+				if v := recover(); v != nil {
+					slog.Error("zone scan failed", "market", group.Market, "symbol", symbol.Symbol, "tf", group.TF, "panic", v)
+					zones[i], reasons[i] = nil, "계산하지 못했습니다"
+				}
+			}()
 			zones[i], reasons[i] = s.symbolZones(ctx, group, symbol, now)
 		})
 	}

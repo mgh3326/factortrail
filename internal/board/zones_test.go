@@ -82,6 +82,9 @@ func (z *zoneSource) ReadChart(ctx context.Context, q chartseries.Request) (char
 	z.reads[q.Symbol]++
 	bars, fail, hang := z.bars[q.Symbol], z.fail[q.Symbol], z.hang[q.Symbol]
 	z.mu.Unlock()
+	if q.Symbol == "KRW-PANIC" {
+		panic("synthetic")
+	}
 	if hang {
 		<-ctx.Done()
 		return chartseries.Result{}, ctx.Err()
@@ -335,7 +338,7 @@ func TestZonesFiltersAndSort(t *testing.T) {
 
 func TestZonesShowWhyASymbolCouldNotBeRead(t *testing.T) {
 	h, _, source, markets, advance := upbitZones(t)
-	markets.markets = []string{"KRW-EMPTY", "KRW-FAIL", "KRW-SLOW", "KRW-UP"}
+	markets.markets = []string{"KRW-EMPTY", "KRW-FAIL", "KRW-PANIC", "KRW-SLOW", "KRW-UP"}
 	source.fail = map[string]bool{"KRW-FAIL": true}
 	source.hang = map[string]bool{"KRW-SLOW": true}
 	budget := zoneSymbolBudget
@@ -348,6 +351,7 @@ func TestZonesShowWhyASymbolCouldNotBeRead(t *testing.T) {
 		{"KRW-EMPTY", "저장 봉이 없습니다"},
 		{"KRW-FAIL", "차트 봉을 불러오지 못했습니다"},
 		{"KRW-SLOW", "시간 초과"},
+		{"KRW-PANIC", "계산하지 못했습니다"},
 	} {
 		if !lineWith(failures, c[0], c[1]) {
 			t.Errorf("%s has no reason %q in %q", c[0], c[1], failures)
