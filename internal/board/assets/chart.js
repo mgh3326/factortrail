@@ -210,6 +210,9 @@
     let contextRequest;
     let contextKey;
     let contextReadAt = 0;
+    let contextRetry = false;
+    let contextPending = false;
+    let contextTimer;
     let linkingCrosshair = false;
     let updatingPanes = false;
 
@@ -290,24 +293,30 @@
     function drawPanes() {
       if (!paneHolder || !paneToggle.checked) return;
       const panes = data.panes || [];
+      const pending = contextPending || !contextResult && panes.some((p) => p.id !== 'volume' && !p.hidden_reason);
+      paneHolder.setAttribute('aria-busy', String(pending));
+      const unavailable = panes.filter((p) => p.hidden_reason);
+      let support = paneHolder.querySelector('.chart-pane-support');
+      if (unavailable.length && !support) {
+        support = document.createElement('p');
+        support.className = 'chart-pane-support muted';
+        support.textContent = unavailable.map((p) => p.name + ' · ' + p.hidden_reason).join(' / ');
+      }
       const context = new Map((contextResult || []).map((p) => [p.id, p]));
       const range = chart.timeScale().getVisibleLogicalRange();
       updatingPanes = true;
       for (const base of panes) {
         const pane = context.get(base.id) || base;
+        if (pane.hidden_reason) continue;
         let p = paneCharts.get(pane.id);
         if (!p) {
           p = addPane(pane);
           paneCharts.set(pane.id, p);
         }
-        if (pane.hidden_reason) {
-          p.meta.textContent = pane.hidden_reason;
-          continue;
-        }
         const received = pane.last_received ? kst(Date.parse(pane.last_received) / 1000, '1h') + ' KST' : '불명';
         p.meta.textContent = pane.source + ' · 마지막 수신 ' + received;
         if (pane.note) p.meta.textContent += ' · ' + pane.note;
-        const sourceSeries = (pane.series || []).filter((s) => s.points.some((v) => v.value != null));
+        const sourceSeries = (pane.series || []).filter((s) => s.points.some((v) => v.value != null && byTime.has(v.time)));
         if (!sourceSeries.length) {
           if (p.chart) {
             p.chart.remove();
@@ -316,7 +325,7 @@
             p.chart = null;
           }
           const missing = (pane.statuses || []).some((s) => s.reason === 'api_missing');
-          p.meta.textContent += missing ? ' · API 미제공' : (pane.id !== 'volume' && !contextResult ? ' · 조회 중' : ' · 표시할 값 없음');
+          p.meta.textContent += missing ? ' · API 미제공' : (pane.id !== 'volume' && pending ? ' · 조회 중' : ' · 표시할 값 없음');
           continue;
         }
         if (!p.chart) {
@@ -347,22 +356,23 @@
           const handle = p.series[i]?.handle || (isFlow
             ? p.chart.addLineSeries({ ...options, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 3 })
             : p.chart.addHistogramSeries(options));
-          const points = s.points.filter((v) => v.value != null);
+          const points = s.points.filter((v) => v.value != null && byTime.has(v.time));
           handle.setData(points);
           p.series[i] = { name: s.name, handle, points, byTime: new Map(points.map((v) => [v.time, v])) };
         }
         showPaneValues(p, null);
         if (range) p.chart.timeScale().setVisibleLogicalRange(range);
       }
+      if (support) paneHolder.append(support);
       updatingPanes = false;
     }
 
     async function readContext() {
-      if (!paneToggle || !paneToggle.checked || contextRequest ||
+      if (!root.isConnected || !paneToggle || !paneToggle.checked || contextRequest ||
           !(data.panes || []).some((p) => p.id !== 'volume' && !p.hidden_reason)) return;
-      const key = data.last_t;
-      const retryable = (contextResult || []).some((p) => (p.statuses || []).some((s) => s.status === 'unavailable'));
-      if (contextKey === key && (!retryable || Date.now() - contextReadAt < 300000)) return;
+      const key = data.panel_key;
+      if (contextKey === key && (!contextRetry || Date.now() < contextReadAt)) return;
+      clearTimeout(contextTimer);
       const request = new AbortController();
       contextRequest = request;
       const url = new URL(root.dataset.dataUrl, location.href);
@@ -370,11 +380,21 @@
       try {
         const res = await fetch(url, { signal: request.signal, cache: 'no-store' });
         if (!res.ok) throw new Error('context');
-        contextResult = (await res.json()).panes;
+        const response = await res.json();
+        contextResult = response.panes || [];
         contextKey = key;
-        contextReadAt = Date.now();
+        contextPending = !!response.pending;
+        contextRetry = response.pending || response.retry;
+        contextReadAt = Date.now() + (response.pending ? 2000 : 60000);
+        if (response.pending) contextTimer = setTimeout(readContext, 2100);
       } catch (error) {
-        if (error.name !== 'AbortError') contextResult ||= [];
+        if (error.name !== 'AbortError') {
+          contextResult ||= [];
+          contextPending = false;
+          contextRetry = true;
+          contextReadAt = Date.now() + 60000;
+          contextKey = key;
+        }
       } finally {
         if (contextRequest === request) contextRequest = null;
         if (root.isConnected) drawPanes();
@@ -384,7 +404,10 @@
     if (paneToggle) {
       paneToggle.addEventListener('change', () => {
         paneHolder.hidden = !paneToggle.checked;
-        if (!paneToggle.checked) contextRequest?.abort();
+        if (!paneToggle.checked) {
+          clearTimeout(contextTimer);
+          contextRequest?.abort();
+        }
         else {
           resizePanes();
           drawPanes();
@@ -626,6 +649,7 @@
         clearInterval(timer);
         sizeObserver?.disconnect();
         contextRequest?.abort();
+        clearTimeout(contextTimer);
         paneCharts.forEach((p) => p.chart?.remove());
         chart.remove();
         return;

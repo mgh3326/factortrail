@@ -53,6 +53,7 @@ type server struct {
 	latestMinutes  *autotrader.MinuteRequests
 	contextReader  LatestContextReader
 	contextCache   *latestContextCache
+	chartContexts  *chartContextCache
 	latestCalendar MinuteSessionSource
 	storedMinutes  autotrader.StoredBarReader
 	// chart is nil unless WithChart enabled the symbol chart.
@@ -168,7 +169,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), contextCache: newLatestContextCache(nil)}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache()}
 	for _, opt := range opts {
 		opt(&s)
 	}

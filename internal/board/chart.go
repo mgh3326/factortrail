@@ -170,19 +170,17 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := nowFunc()
-	view := s.chartFor(r.Context(), market, symbol, tf, now)
 	if r.URL.Query().Get("panels") == "context" {
-		var panes []chartPane
+		view := s.chartForMode(r.Context(), market, symbol, tf, now, true)
+		var response chartContextResponse
 		if view.Data != nil {
-			s.loadChartContext(r.Context(), view.Data, now)
-			panes = view.Data.Panes[1:]
+			response = s.loadChartContext(r.Context(), view.Data, now)
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(struct {
-			Panes []chartPane `json:"panes"`
-		}{Panes: panes})
+		_ = json.NewEncoder(w).Encode(response)
 		return
 	}
+	view := s.chartFor(r.Context(), market, symbol, tf, now)
 	out := chartPoll{Err: view.Err, Notes: view.Notes, ReadAt: view.ReadAt}
 	if view.Data != nil {
 		out.Data = view.Data
@@ -250,6 +248,10 @@ type chartBar struct {
 type chartUnknown struct{ Field, Reason string }
 
 func (s server) chartFor(ctx context.Context, market, symbol, tf string, now time.Time) chartView {
+	return s.chartForMode(ctx, market, symbol, tf, now, false)
+}
+
+func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
 	if cryptoMarket(market) {
 		view.Title = symbol + " · " + venueLabel(market) + " 차트"
@@ -272,15 +274,19 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	if market == "binance" {
 		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now)
 	} else {
-		in, unknowns, ok = s.atBars(ctx, &view, market, symbol, tf, from, to)
+		in, unknowns, ok = s.atBars(ctx, &view, market, symbol, tf, from, to, panelsOnly)
 	}
 	if !ok {
+		return view
+	}
+	in.step, in.tf, in.now = chartStep(tf), tf, now
+	if panelsOnly {
+		buildChartData(&view, in)
 		return view
 	}
 	in.scored = s.scoredPredictions(ctx, &view, market, symbol, from, now)
 	in.lines = s.activeLines(ctx, &view, market, symbol, tf)
 	posResults := s.loadPositions(ctx, &view, market, symbol, now)
-	in.step, in.tf, in.now = chartStep(tf), tf, now
 	buildChartData(&view, in)
 	addPositionOverlay(view.Data, posResults)
 	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
@@ -291,7 +297,7 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 // atBars reads the AT stored bars and confirmed pivots of an upbit, kr or us
 // chart. It reports false, with the reason on the view, when no bar could be
 // read; a failed pivot read only drops the pivots.
-func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf string, from, to time.Time) (chartInput, []chartUnknown, bool) {
+func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf string, from, to time.Time, panelsOnly bool) (chartInput, []chartUnknown, bool) {
 	mk := retroMarket(market)
 	view.Source = "AT 저장 봉"
 	bars, barUnknowns, err := readChartPages[autotrader.BarRow](func(cursor *string) (autotrader.Result, error) {
@@ -306,6 +312,10 @@ func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf 
 		return chartInput{}, nil, false
 	}
 	s.markCollectionRead("board", "research."+mk+"_candles_"+tf)
+	in := chartInput{bars: toChartBars(bars), continuous: mk == "crypto"}
+	if panelsOnly {
+		return in, barUnknowns, true
+	}
 	pivots, pivotUnknowns, pivotErr := readChartPages[autotrader.PivotRow](func(cursor *string) (autotrader.Result, error) {
 		m, limit, prov := autotrader.PivotLevelsParamsMarket(mk), 500, autotrader.PivotLevelsParamsIncludeProvisional("true")
 		return s.chart.PivotLevels(ctx, &autotrader.PivotLevelsParams{
@@ -317,7 +327,8 @@ func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf 
 		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(pivotErr))
 		pivots = nil
 	}
-	return chartInput{bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto"}, append(barUnknowns, pivotUnknowns...), true
+	in.pivots = pivots
+	return in, append(barUnknowns, pivotUnknowns...), true
 }
 
 // rowUnknown is a per-row unknown of the retro/v1 envelope: data.N.<field>.

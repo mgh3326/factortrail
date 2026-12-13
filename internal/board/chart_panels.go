@@ -1,14 +1,10 @@
 package board
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -99,104 +95,11 @@ func paneNumber(raw any) *float64 {
 	return &n
 }
 
-func panelBarClose(market, tf string, start, end time.Time, step time.Duration) time.Time {
+func panelBarClose(start, end time.Time, step time.Duration) time.Time {
 	if !end.IsZero() {
 		return end
 	}
-	if market == "kr" && tf == "1d" {
-		y, m, d := start.In(kst).Date()
-		return time.Date(y, m, d, 15, 30, 0, 0, kst)
-	}
 	return start.Add(step)
-}
-
-type chartContextReader interface {
-	MarketContext(context.Context, string, string, time.Time) (autotrader.MarketContext, error)
-}
-
-func (s server) loadChartContext(ctx context.Context, data *chartData, now time.Time) {
-	var reader chartContextReader
-	if s.latestMinutes != nil {
-		reader = s.latestMinutes
-	}
-	fillChartContext(ctx, reader, data, now)
-}
-
-type contextRead struct {
-	value autotrader.MarketContext
-	err   error
-}
-
-func fillChartContext(ctx context.Context, reader chartContextReader, data *chartData, now time.Time) {
-	market := retroMarket(data.Market)
-	if market != "crypto" && market != "kr" {
-		return
-	}
-	var indices []int
-	for i, close := range data.panelCloses {
-		if !close.IsZero() && !close.After(now) {
-			indices = append(indices, i)
-		}
-	}
-	if reader == nil {
-		markPanelUnavailable(data, "api_missing")
-		return
-	}
-	if len(indices) == 0 {
-		return
-	}
-	results := make([]contextRead, len(data.Bars))
-	read := func(i int) contextRead {
-		value, err := reader.MarketContext(ctx, market, data.Symbol, data.panelCloses[i])
-		return contextRead{value: value, err: err}
-	}
-	// The newest close also checks whether the route is deployed, before
-	// asking AT to resolve the historical window.
-	last := indices[len(indices)-1]
-	results[last] = read(last)
-	if apiMissing(results[last].err) {
-		markPanelUnavailable(data, "api_missing")
-		return
-	}
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	for range min(4, len(indices)-1) {
-		workers.Go(func() {
-			for i := range jobs {
-				results[i].err = ctx.Err()
-				if results[i].err == nil {
-					results[i] = read(i)
-				}
-			}
-		})
-	}
-	for _, i := range indices[:len(indices)-1] {
-		jobs <- i
-	}
-	close(jobs)
-	workers.Wait()
-	for _, i := range indices {
-		at, cutoff := data.Bars[i].T, data.panelCloses[i]
-		result := results[i]
-		if result.err != nil {
-			reason := "read_failed"
-			if apiMissing(result.err) {
-				reason = "api_missing"
-			}
-			for j := range data.Panes {
-				if p := &data.Panes[j]; p.ID != "volume" && p.HiddenReason == "" {
-					p.Statuses = append(p.Statuses, paneStatus{Time: at, Part: p.ID, Status: "unavailable", Reason: reason})
-				}
-			}
-			continue
-		}
-		data.addContext(at, cutoff, result.value)
-	}
-}
-
-func apiMissing(err error) bool {
-	var call *autotrader.CallError
-	return errors.As(err, &call) && (call.Status == http.StatusNotFound || call.Code == autotrader.ErrorCodeFeatureOff)
 }
 
 func markPanelUnavailable(data *chartData, reason string) {
@@ -227,7 +130,7 @@ func (d *chartData) addContext(at int64, cutoff time.Time, value autotrader.Mark
 				market.addMarketFlow(at, row)
 			}
 		}
-		programRows := program.rows(at, cutoff, value.ProgramTrading, "program_trading", false)
+		programRows := program.rows(at, cutoff, value.ProgramTrading, "program_trading", true)
 		for _, row := range latestPaneRows(programRows, "market", "venue") {
 			program.addField(fmt.Sprint(row.item["market"], " ", row.item["venue"]), "total_net_amount", at, row)
 		}

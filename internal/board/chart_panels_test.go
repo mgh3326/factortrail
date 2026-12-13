@@ -4,20 +4,24 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader/fake"
 )
 
 func TestChartPanelsPointInTime(t *testing.T) {
 	upstream := newChartUpstream(t)
 	bars := upstream.Override
+	var reads atomic.Int32
 	upstream.Override = func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/trading/api/research-minutes/market-context" {
 			bars(w, r)
 			return
 		}
+		reads.Add(1)
 		cutoff, err := time.Parse(time.RFC3339, r.URL.Query().Get("as_of"))
 		if err != nil || r.URL.Query().Get("symbol") != "KRW-BTC" {
 			t.Error("market-context request did not use the chart symbol and bar cutoff")
@@ -50,7 +54,16 @@ func TestChartPanelsPointInTime(t *testing.T) {
 	if len(volume) != len(price.Data.Bars) || volume[0].Value == nil || *volume[0].Value != 1 || volume[6].Value != nil {
 		t.Fatalf("volume should preserve the same bar values and gaps: %+v", volume)
 	}
-	body = request(t, h, "GET", path+"&panels=context", false, 200)
+	first := request(t, h, "GET", path+"&panels=context", false, 200)
+	if !strings.Contains(first, `"pending":true`) || reads.Load() > 4 {
+		t.Fatalf("cold response must return immediately with at most four scheduled reads, got %d reads", reads.Load())
+	}
+	body = awaitChartPanels(t, h, path+"&panels=context")
+	cachedReads := reads.Load()
+	_ = request(t, h, "GET", path+"&panels=context", false, 200)
+	if reads.Load() != cachedReads {
+		t.Fatal("poll repeated reads for already cached closes")
+	}
 	var extra struct{ Panes []chartPane }
 	if err := json.Unmarshal([]byte(body), &extra); err != nil {
 		t.Fatal(err)
@@ -81,7 +94,7 @@ func panelFixtureItem(event, receipt time.Time, field, value string) map[string]
 func TestChartPanelsKRRevisionAndFallback(t *testing.T) {
 	start := time.Date(2026, 1, 2, 15, 0, 0, 0, kst)
 	close := start.Add(30 * time.Minute)
-	if got := panelBarClose("kr", "1h", start, close, time.Hour); !got.Equal(close) {
+	if got := panelBarClose(start, close, time.Hour); !got.Equal(close) {
 		t.Fatalf("truncated bucket close = %s", got)
 	}
 	early := panelFixtureItem(close, close, "total_net_amount", "40")
@@ -111,6 +124,9 @@ func TestChartPanelsKRRevisionAndFallback(t *testing.T) {
 	}
 	nextSession := close.Add(19 * time.Hour)
 	data.addContext(nextSession.Add(-time.Hour).Unix(), nextSession, response)
+	if got := data.Panes[5].Series[0].Points; len(got) != 2 {
+		t.Fatalf("previous-session program row must leave the following session blank: %+v", got)
+	}
 	if p := data.Panes[4]; len(p.Series[0].Points) != 1 || p.Note != "장중 수급 미제공(AT 계약 없음)" {
 		t.Fatalf("intraday flow should stay blank with the API limitation stated: %+v", p)
 	}
@@ -122,5 +138,79 @@ func TestChartPanelsAPIUnavailable(t *testing.T) {
 	body := request(t, h, "GET", path, false, 200)
 	if strings.Count(body, `"reason":"api_missing"`) != 2 || strings.Contains(body, `"series"`) {
 		t.Fatalf("expected unavailable with api_missing for both supported parts: %s", body)
+	}
+}
+
+func awaitChartPanels(t *testing.T, h http.Handler, path string) string {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		body := request(t, h, "GET", path, false, 200)
+		if !strings.Contains(body, `"pending":true`) {
+			return body
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("context batch did not finish")
+	return ""
+}
+
+func TestChartPanelsDelayedKRCloseAndTransientRetry(t *testing.T) {
+	u := newChartUpstream(t)
+	original := u.Override
+	u.Override = func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/trading/api/retro/v1/get_bars":
+			fake.WriteJSON(w, http.StatusOK, []byte(`{"data":[`+chartBarJSON(time.Date(2026, 11, 19, 0, 0, 0, 0, kst), "100", "105", "95", "101", "")+`]}`))
+		case "/trading/api/retro/v1/session_observation":
+			fake.WriteJSON(w, http.StatusOK, []byte(`{"data":[{"symbol":"005930","market":"kr","venue":"KRX","session":"KRX_REGULAR","phase":"ended","session_end":"2026-11-19T16:30:00+09:00"}]}`))
+		case "/trading/api/research-minutes/market-context":
+			if got := r.URL.Query().Get("as_of"); got != "2026-11-19T07:30:00Z" {
+				t.Errorf("queried %s instead of delayed calendar close", got)
+			}
+			_ = json.NewEncoder(w).Encode(at.MarketContext{
+				Market: "kr", SymbolInvestorFlow: at.MarketContextPart{Status: "not_available", Reason: "rate_limited"},
+			})
+		default:
+			original(w, r)
+		}
+	}
+	client, err := at.NewMinuteRequests(u.URL, chartToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := chartHandler(t, u, WithPriceMinutes(client, nil, nil))
+	nowFunc = func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, kst) }
+	body := awaitChartPanels(t, h, "/symbol/chart/data?market=kr&symbol=005930&tf=1d&panels=context")
+	if !strings.Contains(body, `"retry":true`) || !strings.Contains(body, `"reason":"rate_limited"`) {
+		t.Fatalf("retry must cover a transient AT part response: %s", body)
+	}
+}
+
+func TestChartPanelsKeyChangesWhenHistoricalBarArrives(t *testing.T) {
+	u := newChartUpstream(t)
+	h := chartHandler(t, u)
+	const path = "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h"
+	read := func() struct {
+		Last int64  `json:"last_t"`
+		Key  string `json:"panel_key"`
+	} {
+		var response struct {
+			Data struct {
+				Last int64  `json:"last_t"`
+				Key  string `json:"panel_key"`
+			}
+		}
+		body := request(t, h, "GET", path, false, 200)
+		if err := json.Unmarshal([]byte(body), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Data
+	}
+	first := read()
+	at := time.Date(2026, 1, 2, 6, 0, 0, 0, time.UTC)
+	u.bars = strings.TrimSuffix(chartBars("1h"), "]") + "," + chartBarJSON(at, "65000000", "65300000", "64900000", "65200000", "") + "]"
+	new := read()
+	if first.Last != new.Last || first.Key == new.Key {
+		t.Fatalf("historical slot must change the context key with the same last bar: %v -> %v", first, new)
 	}
 }
