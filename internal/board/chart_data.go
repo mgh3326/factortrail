@@ -231,10 +231,6 @@ func buildChartData(v *chartView, in chartInput) {
 	panel := newStatusPanel(in2)
 
 	// Pivots: scale, lines, status rows, channel points and leg ends.
-	type statusPivot struct {
-		price *big.Rat
-		row   chartStatusRow
-	}
 	var statusRows []statusPivot
 	var points []pivotPoint
 	var obPivots []obPivot
@@ -306,8 +302,12 @@ func buildChartData(v *chartView, in chartInput) {
 		statusRows = append(statusRows, statusPivot{price, panel.row(rowName, string(p.Kind), func(int) *big.Rat { return price }, high, start)})
 	}
 	sort.SliceStable(statusRows, func(i, j int) bool { return statusRows[i].price.Cmp(statusRows[j].price) > 0 })
-	for _, r := range statusRows {
+	near, far := nearestLevels(statusRows, lastClose(panel.closed), levelsEachSide)
+	for _, r := range near {
 		v.StatusRows = append(v.StatusRows, r.row)
+	}
+	for _, r := range far {
+		v.StatusMore = append(v.StatusMore, r.row)
 	}
 
 	// Channel channel-v1 and its status rows.

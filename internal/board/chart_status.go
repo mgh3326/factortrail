@@ -2,6 +2,7 @@ package board
 
 import (
 	"math/big"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -12,6 +13,64 @@ type chartStatusRow struct {
 }
 
 const noChannelNote = "채널 없음: 확정 고점 2개·저점 1개 필요"
+
+// levelsEachSide is how many confirmed levels above and below the last close the
+// status panel shows by default; the rest sit in a collapsed list.
+const levelsEachSide = 3
+
+// statusPivot is one confirmed level of the status panel with its price.
+type statusPivot struct {
+	price *big.Rat
+	row   chartStatusRow
+}
+
+// lastClose is the exact close of the latest closed bar that has one; nil when
+// no closed bar has a known close.
+func lastClose(closed []barClose) *big.Rat {
+	for i := len(closed) - 1; i >= 0; i-- {
+		if closed[i].Close != nil {
+			return closed[i].Close
+		}
+	}
+	return nil
+}
+
+// nearestLevels keeps the each levels nearest above the last close and the each
+// nearest at or below it, in the order given; the rest come back separately. A
+// level equal to the close counts as below. With no known close nothing is
+// hidden, since there is no side to measure from.
+func nearestLevels(rows []statusPivot, last *big.Rat, each int) (near, far []statusPivot) {
+	if last == nil {
+		return rows, nil
+	}
+	var above, below []int
+	for i, r := range rows {
+		if r.price.Cmp(last) > 0 {
+			above = append(above, i)
+		} else {
+			below = append(below, i)
+		}
+	}
+	dist := func(i int) *big.Rat {
+		d := new(big.Rat).Sub(rows[i].price, last)
+		return d.Abs(d)
+	}
+	keep := make([]bool, len(rows))
+	for _, side := range [][]int{above, below} {
+		sort.SliceStable(side, func(a, b int) bool { return dist(side[a]).Cmp(dist(side[b])) < 0 })
+		for k := 0; k < len(side) && k < each; k++ {
+			keep[side[k]] = true
+		}
+	}
+	for i, r := range rows {
+		if keep[i] {
+			near = append(near, r)
+		} else {
+			far = append(far, r)
+		}
+	}
+	return near, far
+}
 
 // lineInput is what the status panel reads from the chart's bars.
 type lineInput struct {
