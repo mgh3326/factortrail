@@ -27,8 +27,9 @@ type chartUpstream struct {
 	*fake.Server
 	mu    sync.Mutex
 	query map[string]url.Values
-	// pivots replaces the pivot rows when set.
+	// pivots replaces the pivot rows when set; bars replaces the 1h bar rows.
 	pivots string
+	bars   string
 }
 
 func (u *chartUpstream) seen(path string) url.Values {
@@ -120,7 +121,11 @@ func newChartUpstream(t *testing.T) *chartUpstream {
 		envelope := `{"as_of":"2026-01-02T12:30:00Z","data_as_of":"2026-01-02T12:00:00Z","timezone":"UTC","total":%d,"truncated":false,"limit":500,"cursor":null,"next_cursor":null,"unknowns":%s,"data":%s}`
 		switch r.URL.Path {
 		case "/trading/api/retro/v1/get_bars":
-			fake.WriteJSON(w, http.StatusOK, []byte(fmt.Sprintf(envelope, 11, `[{"field":"data.8.missing_reason","reason":"missing_data"}]`, chartBars(r.URL.Query().Get("tf")))))
+			rows := chartBars(r.URL.Query().Get("tf"))
+			if u.bars != "" && r.URL.Query().Get("tf") == "1h" {
+				rows = u.bars
+			}
+			fake.WriteJSON(w, http.StatusOK, []byte(fmt.Sprintf(envelope, 11, `[{"field":"data.8.missing_reason","reason":"missing_data"}]`, rows)))
 		case "/trading/api/retro/v1/pivot_levels":
 			rows := chartPivots()
 			if u.pivots != "" {
