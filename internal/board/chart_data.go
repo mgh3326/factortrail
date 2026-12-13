@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"hash/fnv"
 	"math/big"
 	"sort"
@@ -46,6 +47,13 @@ type chartData struct {
 	Drawn []jDrawn `json:"drawn,omitempty"`
 	// Pos is the virtual position overlay: fills and live levels (hk 8872).
 	Pos *jPos `json:"pos,omitempty"`
+}
+
+// SeedJSON is embedded as escaped HTML text so it survives an HTMX swap
+// with script tags disabled.
+func (d chartData) SeedJSON() (string, error) {
+	body, err := json.Marshal(d)
+	return string(body), err
 }
 
 // jBar is one slot. S is ok, partial (stored minutes do not cover the bar)
