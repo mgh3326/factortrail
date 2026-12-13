@@ -36,6 +36,7 @@ type chartPane struct {
 	ID           string       `json:"id"`
 	Name         string       `json:"name"`
 	Source       string       `json:"source"`
+	Note         string       `json:"note,omitempty"`
 	HiddenReason string       `json:"hidden_reason,omitempty"`
 	LastReceived *time.Time   `json:"last_received,omitempty"`
 	Series       []paneSeries `json:"series,omitempty"`
@@ -60,7 +61,7 @@ func contextPanes(market string) []chartPane {
 		{ID: "funding", Name: "펀딩 요율 (%)", Source: "Binance USD-M · crypto_insight_snapshots"},
 		{ID: "oi", Name: "미결제약정", Source: "Binance USD-M · crypto_insight_snapshots"},
 		{ID: "investors", Name: "종목 수급 (주)", Source: "investor_flow_snapshots"},
-		{ID: "market-flow", Name: "시장 수급 (원)", Source: "kr_market_investor_net"},
+		{ID: "market-flow", Name: "시장 수급 (원)", Source: "kr_market_investor_net", Note: "장중 수급 미제공(AT 계약 없음)"},
 		{ID: "program", Name: "프로그램 순매수 (원)", Source: "kr_program_trading_observations"},
 	}
 	for i := range panes {
@@ -215,8 +216,8 @@ func (d *chartData) addContext(at int64, cutoff time.Time, value autotrader.Mark
 		oi.addMetric(at, cutoff, value.OpenInterest, "open_interest", 1)
 	case "kr":
 		symbol, market, program := &d.Panes[3], &d.Panes[4], &d.Panes[5]
-		symbolRows := symbol.rows(at, cutoff, value.SymbolInvestorFlow, "symbol_investor_flow")
-		marketRows := market.rows(at, cutoff, value.MarketInvestorFlow, "market_investor_flow")
+		symbolRows := symbol.rows(at, cutoff, value.SymbolInvestorFlow, "symbol_investor_flow", true)
+		marketRows := market.rows(at, cutoff, value.MarketInvestorFlow, "market_investor_flow", true)
 		if len(symbolRows) != 0 {
 			row := symbolRows[0]
 			symbol.addField("외국인", "foreign_net", at, row)
@@ -226,7 +227,7 @@ func (d *chartData) addContext(at int64, cutoff time.Time, value autotrader.Mark
 				market.addMarketFlow(at, row)
 			}
 		}
-		programRows := program.rows(at, cutoff, value.ProgramTrading, "program_trading")
+		programRows := program.rows(at, cutoff, value.ProgramTrading, "program_trading", false)
 		for _, row := range latestPaneRows(programRows, "market", "venue") {
 			program.addField(fmt.Sprint(row.item["market"], " ", row.item["venue"]), "total_net_amount", at, row)
 		}
@@ -234,7 +235,7 @@ func (d *chartData) addContext(at int64, cutoff time.Time, value autotrader.Mark
 }
 
 func (p *chartPane) addMetric(at int64, cutoff time.Time, part autotrader.MarketContextPart, field string, scale float64) {
-	for _, row := range p.rows(at, cutoff, part, field) {
+	for _, row := range p.rows(at, cutoff, part, field, false) {
 		if n := paneNumber(row.item[field]); n != nil {
 			*n *= scale
 			if !math.IsInf(*n, 0) {
@@ -258,7 +259,7 @@ func paneTime(value any) time.Time {
 
 // rows preserves API status even when no values can be drawn at this close.
 // The API returns newest events first and resolves revisions per key.
-func (p *chartPane) rows(at int64, cutoff time.Time, part autotrader.MarketContextPart, name string) []paneObservation {
+func (p *chartPane) rows(at int64, cutoff time.Time, part autotrader.MarketContextPart, name string, sameSession bool) []paneObservation {
 	p.Statuses = append(p.Statuses, paneStatus{Time: at, Part: name, Status: part.Status, Reason: part.Reason})
 	if part.Backfilled || part.Status != "ok" && part.Status != "fetched" {
 		return nil
@@ -267,6 +268,9 @@ func (p *chartPane) rows(at int64, cutoff time.Time, part autotrader.MarketConte
 	for _, item := range part.Items {
 		event, known := paneTime(item["event_time"]), paneTime(item["known_at"])
 		if item["backfilled"] == true || event.IsZero() || known.IsZero() || event.After(cutoff) || known.After(cutoff) {
+			continue
+		}
+		if sameSession && event.In(kst).Format(time.DateOnly) != cutoff.In(kst).Format(time.DateOnly) {
 			continue
 		}
 		rows = append(rows, paneObservation{item: item, received: known})

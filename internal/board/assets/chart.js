@@ -306,6 +306,7 @@
         }
         const received = pane.last_received ? kst(Date.parse(pane.last_received) / 1000, '1h') + ' KST' : '불명';
         p.meta.textContent = pane.source + ' · 마지막 수신 ' + received;
+        if (pane.note) p.meta.textContent += ' · ' + pane.note;
         const sourceSeries = (pane.series || []).filter((s) => s.points.some((v) => v.value != null));
         if (!sourceSeries.length) {
           if (p.chart) {

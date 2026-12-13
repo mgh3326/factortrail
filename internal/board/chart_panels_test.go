@@ -109,6 +109,11 @@ func TestChartPanelsKRRevisionAndFallback(t *testing.T) {
 	if got := data.Panes[3].Series[0].Points; len(got) != 1 || *got[0].Value != 120 {
 		t.Fatalf("symbol row should begin after receipt: %+v", got)
 	}
+	nextSession := close.Add(19 * time.Hour)
+	data.addContext(nextSession.Add(-time.Hour).Unix(), nextSession, response)
+	if p := data.Panes[4]; len(p.Series[0].Points) != 1 || p.Note != "장중 수급 미제공(AT 계약 없음)" {
+		t.Fatalf("intraday flow should stay blank with the API limitation stated: %+v", p)
+	}
 }
 
 func TestChartPanelsAPIUnavailable(t *testing.T) {
