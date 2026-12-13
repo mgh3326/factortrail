@@ -1,0 +1,136 @@
+package board
+
+import (
+	"math/big"
+	"time"
+)
+
+const fvgRule = "fvg-v1"
+
+type fvgState int
+
+const (
+	fvgUntouched fvgState = iota
+	fvgTouchedTop
+	fvgTouchedMid
+	fvgTouchedBottom
+	fvgClosedThrough
+	fvgStopped
+	fvgInvertedRetest
+	fvgStateCount
+)
+
+var fvgStateKeys = [fvgStateCount]string{
+	"untouched", "touched_top", "touched_mid", "touched_bottom",
+	"closed_through", "stopped", "inverted_retest",
+}
+
+type fvgBar struct {
+	obBar
+	OpenAt, CloseAt time.Time
+	Follows         bool // consecutive with the previous slot under the series rules
+}
+
+type fairValueGap struct {
+	Bull                   bool
+	From, Confirmed        time.Time
+	Bottom, Mid, Top, Stop *big.Rat
+	WidthPct               *big.Rat // fraction of mid
+	State                  fvgState
+	First                  [fvgStateCount]time.Time // contact times are bar opens
+}
+
+func fairValueGapsV1(bars []fvgBar, pivots []obPivot) []fairValueGap {
+	var gaps []fairValueGap
+	for i := 0; i+2 < len(bars); i++ {
+		a, b, c := bars[i], bars[i+1], bars[i+2]
+		if !a.OK || !b.OK || !c.OK || !a.Closed || !b.Closed || !c.Closed || !b.Follows || !c.Follows {
+			continue
+		}
+		gap := fairValueGap{From: a.OpenAt, Confirmed: c.CloseAt}
+		switch {
+		case a.High.Cmp(c.Low) < 0:
+			gap.Bull, gap.Bottom, gap.Top = true, a.High, c.Low
+		case c.High.Cmp(a.Low) < 0:
+			gap.Bottom, gap.Top = c.High, a.Low
+		default:
+			continue
+		}
+		gap.Mid = new(big.Rat).Add(gap.Bottom, gap.Top)
+		gap.Mid.Quo(gap.Mid, big.NewRat(2, 1))
+		if gap.Mid.Sign() != 0 {
+			gap.WidthPct = new(big.Rat).Sub(gap.Top, gap.Bottom)
+			gap.WidthPct.Quo(gap.WidthPct, gap.Mid)
+		}
+		gap.Stop = fvgStop(bars, pivots, i, gap)
+		gap.First[fvgUntouched] = gap.Confirmed
+		gap.walk(bars[i+3:])
+		gaps = append(gaps, gap)
+	}
+	return gaps
+}
+
+// compare orders prices from the near edge toward the far edge in both directions.
+func (g fairValueGap) compare(a, b *big.Rat) int {
+	if g.Bull {
+		return a.Cmp(b)
+	}
+	return b.Cmp(a)
+}
+
+func (g fairValueGap) wick(b fvgBar) *big.Rat {
+	if g.Bull {
+		return b.Low
+	}
+	return b.High
+}
+
+func fvgStop(bars []fvgBar, pivots []obPivot, slot int, gap fairValueGap) *big.Rat {
+	start := -1
+	for _, p := range pivots {
+		if p.High != gap.Bull && p.Idx >= max(0, slot-48) && p.Idx <= slot &&
+			!p.Confirmed.IsZero() && p.Confirmed.Before(gap.Confirmed) {
+			start = max(start, p.Idx)
+		}
+	}
+	if start < 0 {
+		start = slot
+	}
+	stop := gap.wick(bars[slot])
+	for _, b := range bars[start : slot+3] {
+		if wick := gap.wick(b); b.Closed && wick != nil && gap.compare(wick, stop) < 0 {
+			stop = wick
+		}
+	}
+	return stop
+}
+
+func (g *fairValueGap) walk(bars []fvgBar) {
+	near, far := g.Top, g.Bottom
+	if !g.Bull {
+		near, far = g.Bottom, g.Top
+	}
+	for _, b := range bars {
+		if !b.Closed || !b.OK || !b.CloseAt.After(g.Confirmed) {
+			continue
+		}
+		reached := func(level *big.Rat) bool { return g.compare(g.wick(b), level) <= 0 }
+		through := g.compare(b.Close, far) < 0
+		// Check the previously recorded close before recording this bar's events.
+		opposite := b.High
+		if !g.Bull {
+			opposite = b.Low
+		}
+		retest := through && !g.First[fvgClosedThrough].IsZero() && g.compare(opposite, far) >= 0
+		events := [...]bool{false, reached(near), reached(g.Mid), reached(far), through, reached(g.Stop), retest}
+		for state := fvgTouchedTop; state < fvgStateCount; state++ {
+			if events[state] && g.First[state].IsZero() {
+				g.First[state] = b.OpenAt
+				g.State = max(g.State, state)
+			}
+		}
+		if g.State == fvgInvertedRetest && !g.First[fvgStopped].IsZero() {
+			break
+		}
+	}
+}
