@@ -89,6 +89,8 @@ type server struct {
 	moverSnapshot *moverSnapshot
 	// swingSource is nil unless WithSwing enabled the kr swing marker.
 	swingSource SwingSource
+	// zones is the zone list's cache.
+	zones *zoneState
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies StrategySource
 	// orders is nil unless WithOrderBoard enabled the order approval pages.
@@ -175,7 +177,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache()}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache(), zones: newZoneState()}
 	for _, opt := range opts {
 		opt(&s)
 	}
@@ -257,6 +259,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		mux.HandleFunc("GET /plans", s.trackRoute("plans", s.plansPage))
 	}
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
+	mux.HandleFunc("GET /zones", s.trackRoute("zones", s.zonesPage))
 	mux.HandleFunc("GET /industry", s.trackRoute("industry", s.industryPage))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
 	mux.HandleFunc("GET /strategies", s.trackRoute("strategies", s.strategiesPage))
