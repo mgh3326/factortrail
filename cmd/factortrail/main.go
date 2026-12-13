@@ -481,7 +481,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	opts = append(opts, board.WithSwing(source), board.WithSignals(source))
 	// Added here so the live constructor below takes it too.
 	if boardRSI != nil {
-		opts = append(opts, board.WithZoneUpbitMarkets(boardRSI))
+		opts = append(opts, board.WithZoneStore(boardRSI))
 	}
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {

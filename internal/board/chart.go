@@ -56,6 +56,8 @@ type chartView struct {
 	// Source names where the bars were read from, shown under the chart.
 	Source     string
 	StatusRows []chartStatusRow
+	// readReasons are the bar reader's own reasons for missing evidence.
+	readReasons []string
 	// StatusMore holds the levels beyond the nearest few, shown collapsed.
 	StatusMore []chartStatusRow
 	// OBRows lists the last five order block boxes under the status panel.
@@ -344,7 +346,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		view.Err = "차트 봉을 불러오지 못했습니다 · " + chartErrorText(err)
 		return chartInput{}, nil, false
 	}
-	view.Source = result.Source
+	view.Source, view.readReasons = result.Source, result.Reasons
 	if result.Source == chartseries.Database && len(result.Bars) != 0 {
 		step := tf
 		if step == "1h" {

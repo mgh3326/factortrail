@@ -88,9 +88,9 @@ type server struct {
 	moverSnapshot *moverSnapshot
 	// swingSource is nil unless WithSwing enabled the kr swing marker.
 	swingSource SwingSource
-	// upbitMarkets names the Upbit markets of the zone list; zones is its cache.
-	upbitMarkets UpbitMinuteMarketSource
-	zones        *zoneState
+	// zoneStore is the stored bars of the zone list; zones is its cache.
+	zoneStore ZoneStore
+	zones     *zoneState
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies StrategySource
 	// orders is nil unless WithOrderBoard enabled the order approval pages.
