@@ -1,0 +1,82 @@
+{{define "chart-practice"}}
+<section id="symbol-chart" class="panel chart" data-practice aria-label="차트 연습">
+  <div class="chart-head">
+    <h2>{{.Title}} · {{.TF}}</h2>
+    <a href="{{.Practice.Exit}}">실시간 차트</a>
+  </div>
+  {{with .Err}}<p role="status">{{.}}</p>{{end}}
+  {{with .Practice.Message}}<p role="alert">{{.}}</p>{{end}}
+  {{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}
+  {{if .Practice.Cursor}}
+  <form class="chart-tools" method="get" action="/symbol/chart">
+    <input type="hidden" name="practice" value="1">
+    <input type="hidden" name="market" value="{{.Market}}">
+    <input type="hidden" name="symbol" value="{{.Symbol}}">
+    <input type="hidden" name="tf" value="{{.TF}}">
+    <label>시작 봉(KST) <input type="datetime-local" name="start" value="{{.Practice.CursorText}}" min="{{.Practice.FirstText}}" max="{{.Practice.LastText}}" required></label>
+    <button>이동</button>
+  </form>
+  <nav class="chart-tools chart-tf" aria-label="봉 재생">
+    {{with .Practice.Next}}<a class="chart-practice-next" href="{{.}}" title="오른쪽 화살표">다음 봉</a>{{else}}<span>마지막 마감 봉</span>{{end}}
+    {{with .Practice.NextFive}}<a href="{{.}}">다음 5봉</a>{{end}}
+    {{with .Practice.End}}<a href="{{.}}">끝으로</a>{{end}}
+  </nav>
+  {{end}}
+  {{with .Data}}
+  <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 연습 봉 차트"></div>
+  <p class="chart-ohlc muted"></p>
+  <script type="application/json" class="chart-data">{{.}}</script>
+  {{end}}
+  {{if .Practice.CanSave}}
+  {{$form := .Practice.Form}}
+  <form class="chart-pos-form chart-practice-form" method="post" action="{{.Practice.Save}}">
+    <fieldset>
+      <legend>계획 기록 · {{.TF}}</legend>
+      <p class="muted chart-note">차트의 박스를 클릭하면 가격을 가져옵니다.</p>
+      <label>종류 <select name="kind">
+        <option value="other">기타</option>
+        <option value="order_block"{{if eq $form.Kind "order_block"}} selected{{end}}>오더블록</option>
+        <option value="fvg"{{if eq $form.Kind "fvg"}} selected{{end}}>FVG</option>
+      </select></label>
+      <label>방향 <select name="direction">
+        <option value="bull">상승</option>
+        <option value="bear"{{if eq $form.Direction "bear"}} selected{{end}}>하락</option>
+      </select></label>
+      <span class="chart-pos-row">
+        <label>상단 <input name="top" inputmode="decimal" size="12" value="{{$form.Top}}" required></label>
+        <label>하단 <input name="bottom" inputmode="decimal" size="12" value="{{$form.Bottom}}" required></label>
+        <label>손절가 <input name="stop" inputmode="decimal" size="12" value="{{$form.Stop}}" required></label>
+        <label>1차 목표 <input name="target" inputmode="decimal" size="12" value="{{$form.Target}}" required></label>
+      </span>
+      <span class="chart-pos-row">
+        <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="{{if $form.Deadline}}{{$form.Deadline}}{{end}}" required></label>
+        <label>메모 <input name="note" maxlength="500" value="{{$form.Note}}"></label>
+        <button>기록 저장</button>
+      </span>
+    </fieldset>
+  </form>
+  {{end}}
+  {{with .Practice}}
+  <section class="chart-scores" aria-label="연습 기록">
+    <h3>연습 기록</h3>
+    <p>기록 {{.Count}}건 · 판정 {{.Graded}}건 · 접촉률 {{.ReachedRate}} · 손절률 {{.StoppedRate}} · 목표 우선 도달률 {{.TargetRate}}</p>
+    {{if .Rows}}
+    <div class="chart-scores-table"><table>
+      <thead><tr><th scope="col">계획</th><th scope="col">가격</th><th scope="col">기한</th><th scope="col">결과</th></tr></thead>
+      <tbody>{{range .Rows}}
+      <tr>
+        <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .Note}}<br>{{.}}{{end}}</th>
+        <td>{{.Bottom}} – {{.Top}}<br>손절 {{.Stop}} · 목표 {{.Target}}</td>
+        <td>{{.Deadline}}봉</td>
+        <td data-outcome="{{.Outcome.Key}}">{{.Outcome.Label}}{{if .Provisional}} (기한 전){{end}}{{with .Outcome.At}} · {{.}}{{end}}
+          {{range .Contacts}}<div>{{.Label}} · {{.At}}</div>{{end}}
+          {{if or .Provisional (eq .Outcome.Key "pending") (eq .Outcome.Key "unavailable")}}<a href="{{.Evaluate}}">현재까지 결과 확인</a>{{end}}
+        </td>
+      </tr>{{end}}</tbody>
+    </table></div>
+    {{end}}
+  </section>
+  {{end}}
+  {{if .HasPlot}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
+</section>
+{{end}}

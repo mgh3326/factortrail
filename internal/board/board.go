@@ -71,7 +71,8 @@ type server struct {
 	binance BinanceSource
 	catalog *binanceCatalog
 	// lines is nil unless WithChartLines let the operator draw on the chart.
-	lines LineSource
+	lines    LineSource
+	practice PracticeStore
 	// positions is nil unless WithPositions enabled virtual positions.
 	positions *positionState
 	rsi       MinuteBarSource
@@ -233,6 +234,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /symbol", s.trackRoute("symbol", s.symbol))
 	mux.HandleFunc("GET /symbol/chart", s.trackRoute("symbol.chart", s.symbolChart))
 	mux.HandleFunc("GET /symbol/chart/data", s.trackRoute("symbol.chart.data", s.symbolChartData))
+	mux.HandleFunc("POST /symbol/chart/practice", s.trackRoute("symbol.chart.practice", s.chartPractice))
 	mux.HandleFunc("POST /symbol/chart/lines", s.trackRoute("symbol.chart.lines", s.chartLineSave))
 	mux.HandleFunc("POST /symbol/chart/lines/retire", s.trackRoute("symbol.chart.lines.retire", s.chartLineRetire))
 	mux.HandleFunc("POST /symbol/chart/positions", s.trackRoute("symbol.chart.positions", s.chartPositionAct))

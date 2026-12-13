@@ -59,8 +59,10 @@ type chartView struct {
 	// StatusMore holds the levels beyond the nearest few, shown collapsed.
 	StatusMore []chartStatusRow
 	// OBRows lists the last five order block boxes under the status panel.
-	OBRows  []chartOBRow
-	FVGRows []chartFVGRow
+	OBRows      []chartOBRow
+	FVGRows     []chartFVGRow
+	Practice    *practiceView
+	PracticeURL string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
 	// lines are off for it. CanDraw shows the drawing form, Lines the active
 	// saved lines with their retire buttons, LineMsg and LineErr the answer to
@@ -133,6 +135,10 @@ func (s server) chartRequest(r *http.Request) (market, symbol, tf string, ok boo
 }
 
 func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("practice") == "1" {
+		s.chartPractice(w, r)
+		return
+	}
 	market, symbol, tf, ok := s.chartRequest(r)
 	if !ok {
 		http.NotFound(w, r)
@@ -249,6 +255,7 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 
 func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
+	view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
 	if cryptoMarket(market) {
 		view.Title = symbol + " · " + venueLabel(market) + " 차트"
 	}

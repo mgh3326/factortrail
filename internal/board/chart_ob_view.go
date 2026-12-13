@@ -13,8 +13,9 @@ import (
 // strings with float values only for placing a line. FormedT is the close of
 // the engulfing candle: the box exists from then on and is never redrawn.
 type jOB struct {
-	Rule string `json:"rule"`
-	Bull bool   `json:"bull"`
+	Practice *practiceBoxPrices `json:"practice,omitempty"`
+	Rule     string             `json:"rule"`
+	Bull     bool               `json:"bull"`
 	// T is the box candle's open, EngulfT the engulfing candle's open and
 	// FormedT its close. EndT is the open of the candle that ended the box
 	// (stopped, invalidated, expired); zero while live. ToT is where the box is
@@ -120,6 +121,9 @@ func addOrderBlocks(v *chartView, d *chartData, in obChartInput) {
 		}
 		if ob.T1 != nil {
 			j.T1, j.T1Y = show(ob.T1), ratFloat(ob.T1)
+		}
+		if v.Practice != nil {
+			j.Practice = boxPrices(ob.Top, ob.Bottom, ob.Stop, ob.T1)
 		}
 		for _, l := range ob.Ladder {
 			j.Ladder = append(j.Ladder, jOBLevel{Name: l.Name, Percent: l.Percent, P: show(l.Price), Y: ratFloat(l.Price), TouchedT: unix(l.TouchedAt)})

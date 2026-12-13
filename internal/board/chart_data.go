@@ -231,6 +231,10 @@ func buildChartData(v *chartView, in chartInput) {
 			}
 		}
 		obBars[slot].Closed = !at.Add(step).After(now)
+		if v.Practice != nil {
+			obBars[slot].End = b.End
+			obBars[slot].Closed = !b.End.IsZero() && !b.End.After(now)
+		}
 		switch {
 		case !ok:
 			unknownBars++

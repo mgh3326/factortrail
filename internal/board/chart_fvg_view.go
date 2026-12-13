@@ -8,22 +8,23 @@ import (
 // jFVG carries display prices, drawing coordinates and the first time of
 // each reached state. WidthPct is a fraction, with nil for a zero midpoint.
 type jFVG struct {
-	Rule       string           `json:"rule"`
-	Bull       bool             `json:"bull"`
-	T          int64            `json:"t"`
-	ConfirmedT int64            `json:"confirmed_t"`
-	ToT        int64            `json:"to_t"`
-	FlipT      *int64           `json:"flip_t,omitempty"`
-	Top        string           `json:"top"`
-	Mid        string           `json:"mid"`
-	Bottom     string           `json:"bottom"`
-	Stop       string           `json:"stop"`
-	TopY       float64          `json:"top_y"`
-	MidY       float64          `json:"mid_y"`
-	BottomY    float64          `json:"bottom_y"`
-	WidthPct   *float64         `json:"width_pct"`
-	State      string           `json:"state"`
-	First      map[string]int64 `json:"first"`
+	Practice   *practiceBoxPrices `json:"practice,omitempty"`
+	Rule       string             `json:"rule"`
+	Bull       bool               `json:"bull"`
+	T          int64              `json:"t"`
+	ConfirmedT int64              `json:"confirmed_t"`
+	ToT        int64              `json:"to_t"`
+	FlipT      *int64             `json:"flip_t,omitempty"`
+	Top        string             `json:"top"`
+	Mid        string             `json:"mid"`
+	Bottom     string             `json:"bottom"`
+	Stop       string             `json:"stop"`
+	TopY       float64            `json:"top_y"`
+	MidY       float64            `json:"mid_y"`
+	BottomY    float64            `json:"bottom_y"`
+	WidthPct   *float64           `json:"width_pct"`
+	State      string             `json:"state"`
+	First      map[string]int64   `json:"first"`
 }
 
 type chartFVGRow struct {
@@ -46,6 +47,9 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 			Top: show(g.Top), Mid: show(g.Mid), Bottom: show(g.Bottom), Stop: show(g.Stop),
 			TopY: ratFloat(g.Top), MidY: ratFloat(g.Mid), BottomY: ratFloat(g.Bottom),
 			State: fvgStateKeys[g.State], First: make(map[string]int64),
+		}
+		if v.Practice != nil {
+			j.Practice = boxPrices(g.Top, g.Bottom, g.Stop, nil)
 		}
 		if g.WidthPct != nil {
 			width := ratFloat(g.WidthPct)
