@@ -614,9 +614,9 @@
         if (price == null) return;
         const hit = (b) => b.practice && time >= b.t && time <= b.to_t &&
           price >= b.bottom_y && price <= b.top_y;
-        const gap = fvgToggle?.checked !== false && (data.fvg || []).findLast(hit);
         const block = obToggle?.checked !== false && (data.ob || []).findLast(hit);
-        const box = gap || block;
+        const gap = !block && fvgToggle?.checked !== false && (data.fvg || []).findLast(hit);
+        const box = block || gap;
         if (!box) return;
         practiceForm.elements.namedItem('kind').value = gap ? 'fvg' : 'order_block';
         practiceForm.elements.namedItem('direction').value = box.bull ? 'bull' : 'bear';
