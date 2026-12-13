@@ -89,7 +89,7 @@ type server struct {
 	// swingSource is nil unless WithSwing enabled the kr swing marker.
 	swingSource SwingSource
 	// zoneStore is the stored bars of the zone list; zones is its cache.
-	zoneStore ZoneStore
+	zoneStore chartseries.Source
 	zones     *zoneState
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies StrategySource

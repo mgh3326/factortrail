@@ -22,9 +22,9 @@ import (
 
 // With PostgreSQL and Redis configured, newBoardHandler builds a second board
 // handler for the live pages. That is the one that serves /zones, so it needs
-// the Upbit market reader too. No server listens on the reader addresses: a
-// wired reader reports a failed read, a missing one that it cannot read at all.
-func TestLiveBoardZonesAskTheUpbitMarketReader(t *testing.T) {
+// the stored bar reader too. With it the KR scan gets as far as the score run,
+// of which there is none; without it the page says stored reads are not set up.
+func TestLiveBoardZonesHaveTheStoredReader(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"runs":[],"next_offset":null}`)
 	}))
@@ -70,12 +70,12 @@ func TestLiveBoardZonesAskTheUpbitMarketReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest(http.MethodGet, "/zones?market=upbit", nil)
+	r := httptest.NewRequest(http.MethodGet, "/zones?market=kr", nil)
 	r.Host = "board.example.test"
 	r.Header.Set("Cf-Access-Jwt-Assertion", assertion)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "업비트 저장 분봉 시장 목록을 불러오지 못했습니다") {
-		t.Fatalf("status %d, page does not show a market read:\n%s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "저장된 점수 회차가 없습니다") {
+		t.Fatalf("status %d, page does not reach the score run:\n%s", w.Code, w.Body.String())
 	}
 }

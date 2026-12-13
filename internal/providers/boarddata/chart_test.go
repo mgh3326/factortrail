@@ -99,14 +99,6 @@ func TestChartQueriesAndMissingGrantsPostgres(t *testing.T) {
 			t.Fatalf("read = %+v, want close=%s reason=%s complete=%v", out, close, why, complete)
 		}
 	}
-	// The zone list's market query works with the chart's column grants, and
-	// lists each Upbit market with a closed minute in range once.
-	if got, err := db.UpbitMinuteMarkets(ctx, from, 10); err != nil || !slices.Equal(got, []string{"KRW-BTC"}) {
-		t.Fatalf("Upbit minute markets = %v, %v", got, err)
-	}
-	if got, err := db.UpbitMinuteMarkets(ctx, from.Add(48*time.Hour), 10); err != nil || len(got) != 0 {
-		t.Fatalf("Upbit markets without a recent minute = %v, %v", got, err)
-	}
 	checkBar(read("kr", "005930", "1h"), "100", "revisions_unavailable", false)
 	checkBar(read("us", "AAPL", "1h"), "324.61", "", false)
 	checkBar(read("crypto", "KRW-BTC", "1h"), "3", "coverage_unavailable", false)

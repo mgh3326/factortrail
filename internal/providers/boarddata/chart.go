@@ -46,28 +46,6 @@ const cryptoChartMinuteQuery = `
 	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'upbit' AND c.is_closed
 	ORDER BY c.time LIMIT 60000`
 
-// upbitMinuteMarketsQuery is the Upbit KRW markets with a stored minute since
-// $1. EXISTS probes the (instrument_id, time) key once per market.
-const upbitMinuteMarketsQuery = `
-	SELECT DISTINCT i.venue_symbol
-	FROM public.crypto_instruments i
-	WHERE i.venue = 'upbit' AND i.venue_symbol LIKE 'KRW-%'
-	  AND EXISTS (SELECT 1 FROM public.crypto_candles_1m c
-	    WHERE c.instrument_id = i.id AND c.time >= $1 AND c.is_closed)
-	ORDER BY i.venue_symbol LIMIT $2`
-
-// UpbitMinuteMarkets lists the markets the Upbit 1h chart can draw from stored
-// minute bars.
-func (p *Postgres) UpbitMinuteMarkets(ctx context.Context, since time.Time, limit int) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
-	rows, err := p.pool.Query(ctx, upbitMinuteMarketsQuery, since, limit)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 const chartCryptoCoverageQuery = `
 	SELECT covered_from, covered_until
 	FROM public.upbit_minute_collection_coverage

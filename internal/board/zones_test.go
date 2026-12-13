@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"math"
@@ -59,7 +60,7 @@ func zoneBars(market string, step time.Duration, start time.Time, mirror bool) [
 		if mirror {
 			o, h, l, c = 200-o, 200-l, 200-h, 200-c
 		}
-		row := chartseries.Row{At: start.Add(time.Duration(i) * step), Venue: "upbit",
+		row := chartseries.Row{At: start.Add(time.Duration(i) * step),
 			Open: text(o), High: text(h), Low: text(l), Close: text(c), Volume: "1"}
 		if market == "kr" {
 			row.Venue = "KRX"
@@ -71,12 +72,11 @@ func zoneBars(market string, step time.Duration, start time.Time, mirror bool) [
 
 // zoneSource answers chart reads by symbol and counts them.
 type zoneSource struct {
-	mu      sync.Mutex
-	bars    map[string][]chartseries.Bar
-	reasons map[string][]string
-	fail    map[string]bool
-	hang    map[string]bool
-	reads   map[string]int
+	mu    sync.Mutex
+	bars  map[string][]chartseries.Bar
+	fail  map[string]bool
+	hang  map[string]bool
+	reads map[string]int
 }
 
 func (z *zoneSource) ReadChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
@@ -86,9 +86,8 @@ func (z *zoneSource) ReadChart(ctx context.Context, q chartseries.Request) (char
 	}
 	z.reads[q.Symbol]++
 	bars, fail, hang := z.bars[q.Symbol], z.fail[q.Symbol], z.hang[q.Symbol]
-	reasons := z.reasons[q.Symbol]
 	z.mu.Unlock()
-	if q.Symbol == "KRW-PANIC" {
+	if q.Symbol == "000003" {
 		panic("synthetic")
 	}
 	if hang {
@@ -98,7 +97,7 @@ func (z *zoneSource) ReadChart(ctx context.Context, q chartseries.Request) (char
 	if fail {
 		return chartseries.Result{}, errors.New("synthetic read failure")
 	}
-	return chartseries.Result{Source: chartseries.Database, Bars: slices.Clone(bars), Reasons: reasons}, nil
+	return chartseries.Result{Source: chartseries.Database, Bars: slices.Clone(bars)}, nil
 }
 
 func (z *zoneSource) count(symbol string) int {
@@ -107,29 +106,7 @@ func (z *zoneSource) count(symbol string) int {
 	return z.reads[symbol]
 }
 
-type zoneMarkets struct {
-	mu      sync.Mutex
-	markets []string
-	err     error
-	since   time.Time
-	calls   int
-}
-
-func (m *zoneMarkets) UpbitMinuteMarkets(_ context.Context, since time.Time, limit int) ([]string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.since, m.calls = since, m.calls+1
-	return m.markets[:min(limit, len(m.markets))], m.err
-}
-
-type zoneStore struct {
-	*zoneSource
-	*zoneMarkets
-}
-
-func zoneStored(source *zoneSource) Option {
-	return WithZoneStore(zoneStore{source, &zoneMarkets{}})
-}
+func zoneStored(source *zoneSource) Option { return WithZoneStore(source) }
 
 func zoneClock(t *testing.T, now time.Time) func(time.Duration) {
 	t.Helper()
@@ -141,22 +118,30 @@ func zoneClock(t *testing.T, now time.Time) func(time.Duration) {
 	}
 }
 
-// upbitZones is a board with two readable Upbit markets, KRW-DOWN mirroring
-// KRW-UP, and the handler's server for reading the scan itself.
-func upbitZones(t *testing.T) (http.Handler, *server, *zoneSource, *zoneMarkets, func(time.Duration)) {
+// krZones is a board whose newest run holds the given KR symbols, with stored
+// daily bars for 005930 and, mirrored, 000660, long closed.
+func krZones(t *testing.T, symbols ...string) (http.Handler, *server, *zoneSource, func(time.Duration)) {
 	t.Helper()
-	advance := zoneClock(t, zoneStart.Add(14*time.Hour+30*time.Minute))
+	if len(symbols) == 0 {
+		symbols = []string{"005930", "000660"}
+	}
+	advance := zoneClock(t, zoneStart.AddDate(0, 0, 20))
 	source := &zoneSource{bars: map[string][]chartseries.Bar{
-		"KRW-UP":   zoneBars("crypto", time.Hour, zoneStart, false),
-		"KRW-DOWN": zoneBars("crypto", time.Hour, zoneStart, true),
+		"005930": zoneBars("kr", 24*time.Hour, zoneStart, false),
+		"000660": zoneBars("kr", 24*time.Hour, zoneStart, true),
 	}}
-	markets := &zoneMarkets{markets: []string{"KRW-DOWN", "KRW-UP"}}
+	run := testRun("kr")
+	run.Boards["buy"], run.Boards["sell"] = nil, nil
+	for _, symbol := range symbols {
+		run.Boards["buy"] = append(run.Boards["buy"], at.ScoringRow{Symbol: symbol, Name: "가상종목"})
+	}
 	var srv *server
-	h, err := New(&fixture{}, WithChart(source), WithZoneStore(zoneStore{source, markets}), func(s *server) { srv = s })
+	h, err := New(&fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}},
+		WithChart(source), zoneStored(source), withTestLatest(run), func(s *server) { srv = s })
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, srv, source, markets, advance
+	return h, srv, source, advance
 }
 
 func zonePage(t *testing.T, h http.Handler, query string) string {
@@ -200,15 +185,15 @@ func lineWith(lines []string, wants ...string) bool {
 // The listed zones are the chart payload's own boxes: same bars, same box and
 // state, and only the live ones.
 func TestZonesMatchTheChartPayload(t *testing.T) {
-	h, srv, _, _, _ := upbitZones(t)
-	scan := srv.readZones(context.Background(), zoneGroup{"upbit", "1h"})
+	h, srv, _, _ := krZones(t)
+	scan := srv.readZones(context.Background(), zoneGroup{"kr", "1d"})
 	if len(scan.Failures) != 0 || scan.Symbols != 2 {
 		t.Fatalf("scan = %+v", scan)
 	}
 	ended := map[string]bool{}
-	for _, symbol := range []string{"KRW-UP", "KRW-DOWN"} {
+	for _, symbol := range []string{"005930", "000660"} {
 		var poll chartPoll
-		body := request(t, h, "GET", "/symbol/chart/data?market=upbit&tf=1h&symbol="+symbol, false, http.StatusOK)
+		body := request(t, h, "GET", "/symbol/chart/data?market=kr&tf=1d&symbol="+symbol, false, http.StatusOK)
 		if err := json.Unmarshal([]byte(body), &poll); err != nil || poll.Data == nil {
 			t.Fatalf("chart data: %v %s", err, body)
 		}
@@ -260,22 +245,22 @@ func TestZonesMatchTheChartPayload(t *testing.T) {
 		}
 	}
 
-	lines := zoneLines(t, zonePage(t, h, "?market=upbit"))
-	link := `href="/symbol/chart?market=upbit&symbol=KRW-UP&tf=1h"`
+	lines := zoneLines(t, zonePage(t, h, "?market=kr"))
+	link := `href="/symbol/chart?market=kr&symbol=005930&tf=1d"`
 	// The open bullish block below the close: box, stop, state and distance.
-	if !lineWith(lines, "KRW-UP", "오더블록", "상승(지지)", "103,800 – 104,000", "<td>103,400</td>", "미진입", "-0.67%", "0.19%", "104,700", link) {
+	if !lineWith(lines, "005930", "오더블록", "상승(지지)", "103,800 – 104,000", "<td>103,400</td>", "미진입", "-0.67%", "0.19%", "104,700", link) {
 		t.Errorf("open bullish block missing from %q", lines)
 	}
-	if !lineWith(lines, "KRW-UP", "FVG", "상승(지지)", "103,000 – 103,600", "상단 접촉", "-1.05%") {
+	if !lineWith(lines, "005930", "FVG", "상승(지지)", "103,000 – 103,600", "상단 접촉", "-1.05%") {
 		t.Errorf("open bullish gap missing from %q", lines)
 	}
-	if !lineWith(lines, "KRW-DOWN", "오더블록", "하락(저항)", "96,000 – 96,200", "+0.73%") {
+	if !lineWith(lines, "000660", "오더블록", "하락(저항)", "96,000 – 96,200", "+0.73%") {
 		t.Errorf("open bearish block missing from %q", lines)
 	}
 	// The invalidated [100, 101.5] and stopped [104.4, 104.8] blocks and the
 	// gap closed through [104, 105] are not listed.
 	for _, gone := range []string{"100,000 – 101,500", "104,400 – 104,800", "104,000 – 105,000"} {
-		if lineWith(lines, "KRW-UP", "상승(지지)", gone) || lineWith(lines, "KRW-UP", "<td>오더블록</td>", gone) {
+		if lineWith(lines, "005930", "상승(지지)", gone) || lineWith(lines, "005930", "<td>오더블록</td>", gone) {
 			t.Errorf("ended zone %s is listed", gone)
 		}
 	}
@@ -291,10 +276,10 @@ func asJSON(t *testing.T, v any) string {
 }
 
 func TestZonesFiltersAndSort(t *testing.T) {
-	h, _, _, _, _ := upbitZones(t)
+	h, _, source, _ := krZones(t)
 	lines := func(query string) []string {
 		t.Helper()
-		return zoneLines(t, zonePage(t, h, "?market=upbit"+query))
+		return zoneLines(t, zonePage(t, h, "?market=kr"+query))
 	}
 	distances := func(rows []string) []float64 {
 		t.Helper()
@@ -318,7 +303,7 @@ func TestZonesFiltersAndSort(t *testing.T) {
 	}
 	// The untouched [99.5, 101.5] block is 3.06% below the close: outside the
 	// default, inside 5%.
-	if lineWith(defaults, "KRW-UP", "99,500 – 101,500") || !lineWith(lines("&distance=5"), "KRW-UP", "99,500 – 101,500", "-3.06%") {
+	if lineWith(defaults, "005930", "99,500 – 101,500") || !lineWith(lines("&distance=5"), "005930", "99,500 – 101,500", "-3.06%") {
 		t.Error("the distance filter did not decide the far block")
 	}
 	if near := distances(lines("&distance=0.7")); len(near) == 0 || near[len(near)-1] > 0.7 || len(near) >= len(got) {
@@ -339,39 +324,66 @@ func TestZonesFiltersAndSort(t *testing.T) {
 			t.Errorf("%s rows = %q", c.query, rows)
 		}
 	}
-	for _, query := range []string{"?distance=-1", "?width=wide", "?distance=NaN", "?market=nyse", "?kind=x", "?direction=up"} {
+	for _, query := range []string{"?distance=-1", "?width=wide", "?distance=NaN", "?market=nyse", "?market=upbit", "?kind=x", "?direction=up"} {
 		request(t, h, "GET", "/zones"+query, false, http.StatusNotFound)
 	}
 	// The market filter decides which groups are read at all.
-	only := section(t, zonePage(t, h, "?market=upbit"), "대상과 조회 시각")
-	if strings.Count(only, `<th scope="row">`) != 1 || !strings.Contains(only, "업비트 KRW</th>") {
-		t.Errorf("market=upbit sources = %s", only)
+	only := section(t, zonePage(t, h, "?market=kr"), "대상과 조회 시각")
+	if strings.Count(only, `<th scope="row">`) != 1 || !strings.Contains(only, "국내</th>") {
+		t.Errorf("market=kr sources = %s", only)
 	}
 	body := zonePage(t, h, "")
-	for _, want := range []string{`value="3"`, `value="0.1"`, `<a href="/zones">구간</a>`, "01-02 23:30:00 KST",
-		"바이낸스 현물", "바이낸스 봉 읽기가 설정되지 않았습니다", "국내", "저장된 점수 회차가 없습니다"} {
+	for _, want := range []string{`value="3"`, `value="0.1"`, `<a href="/zones">구간</a>`, "01-22 09:00:00 KST",
+		"바이낸스 현물", "바이낸스 봉 읽기가 설정되지 않았습니다", "국내", "미국"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
+	empty, err := New(&fixture{}, zoneStored(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := zonePage(t, empty, "?market=kr"); !strings.Contains(body, "저장된 점수 회차가 없습니다") {
+		t.Error("a board without a run has no reason")
+	}
+}
+
+// Upbit is not in v1: no group, no market choice, and the page says it waits.
+func TestZonesLeaveUpbitForLater(t *testing.T) {
+	h, _, _, _ := krZones(t)
+	body := zonePage(t, h, "")
+	var groups []string
+	for _, row := range strings.Split(section(t, body, "대상과 조회 시각"), `<tr><th scope="row">`)[1:] {
+		cells := strings.SplitN(row, "</td>", 2)
+		groups = append(groups, strings.ReplaceAll(cells[0], "</th><td>", " "))
+	}
+	if want := []string{"바이낸스 현물 1h", "국내 1d", "미국 1d"}; !slices.Equal(groups, want) {
+		t.Errorf("sources = %q, want %q", groups, want)
+	}
+	if !strings.Contains(body, "업비트는 준비 중입니다(hk 8939)") {
+		t.Error("the page does not say that Upbit is pending")
+	}
+	if strings.Contains(body, `value="upbit"`) {
+		t.Error("Upbit is still offered as a market")
+	}
 }
 
 func TestZonesShowWhyASymbolCouldNotBeRead(t *testing.T) {
-	h, _, source, markets, advance := upbitZones(t)
-	markets.markets = []string{"KRW-EMPTY", "KRW-FAIL", "KRW-PANIC", "KRW-SLOW", "KRW-UP"}
-	source.fail = map[string]bool{"KRW-FAIL": true}
-	source.hang = map[string]bool{"KRW-SLOW": true}
+	// No bars, a failing read, a panic, a hang, and one readable symbol.
+	h, _, source, _ := krZones(t, "000001", "000002", "000003", "000004", "005930")
+	source.fail = map[string]bool{"000002": true}
+	source.hang = map[string]bool{"000004": true}
 	budget := zoneSymbolBudget
 	zoneSymbolBudget = 50 * time.Millisecond
 	t.Cleanup(func() { zoneSymbolBudget = budget })
 
-	body := zonePage(t, h, "?market=upbit")
+	body := zonePage(t, h, "?market=kr")
 	failures := strings.Split(section(t, body, "읽지 못한 종목"), "</tr>")
 	for _, c := range [][2]string{
-		{"KRW-EMPTY", "저장 봉이 없습니다"},
-		{"KRW-FAIL", "차트 봉을 불러오지 못했습니다"},
-		{"KRW-SLOW", "시간 초과"},
-		{"KRW-PANIC", "계산하지 못했습니다"},
+		{"000001", "저장 봉이 없습니다"},
+		{"000002", "차트 봉을 불러오지 못했습니다"},
+		{"000004", "시간 초과"},
+		{"000003", "계산하지 못했습니다"},
 	} {
 		if !lineWith(failures, c[0], c[1]) {
 			t.Errorf("%s has no reason %q in %q", c[0], c[1], failures)
@@ -380,51 +392,28 @@ func TestZonesShowWhyASymbolCouldNotBeRead(t *testing.T) {
 			t.Errorf("%s is listed as a zone", c[0])
 		}
 	}
-	if !lineWith(zoneLines(t, body), "KRW-UP") {
+	if !lineWith(zoneLines(t, body), "005930") {
 		t.Error("a failing symbol removed the readable one")
-	}
-
-	// A failed coverage read leaves priced bars that are all partial.
-	partial := zoneBars("crypto", time.Hour, zoneStart, false)
-	for i := range partial {
-		partial[i].Expected, partial[i].Complete = 60, false
-	}
-	source.bars["KRW-NOCOVER"] = partial
-	source.reasons = map[string][]string{"KRW-NOCOVER": {"coverage_unavailable"}}
-	markets.markets = []string{"KRW-NOCOVER"}
-	advance(2 * time.Minute)
-	body = zonePage(t, h, "?market=upbit")
-	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-NOCOVER", "업비트 분봉 수집 범위 확인 불가") {
-		t.Errorf("partial bars lost the coverage reason: %q", section(t, body, "읽지 못한 종목"))
-	}
-
-	markets.err = errors.New("synthetic")
-	advance(4 * time.Minute)
-	if body := zonePage(t, h, "?market=upbit"); !strings.Contains(body, "업비트 저장 분봉 시장 목록을 불러오지 못했습니다") {
-		t.Error("a failing market list has no reason")
 	}
 }
 
 func TestZonesCacheSharesOneScanForAMinute(t *testing.T) {
-	h, _, source, markets, advance := upbitZones(t)
-	zonePage(t, h, "?market=upbit")
-	if source.count("KRW-UP") != 1 || markets.calls != 1 {
-		t.Fatalf("first scan reads = %d, lists = %d", source.count("KRW-UP"), markets.calls)
-	}
-	if want := nowFunc().Add(-24 * time.Hour); !markets.since.Equal(want) {
-		t.Errorf("market list since %v, want %v", markets.since, want)
+	h, _, source, advance := krZones(t)
+	zonePage(t, h, "?market=kr")
+	if source.count("005930") != 1 {
+		t.Fatalf("first scan reads = %d", source.count("005930"))
 	}
 	// Past the chart's 30 s cache and with other filters: still no new read,
 	// and the legend keeps the scan's own time.
 	advance(45 * time.Second)
-	body := zonePage(t, h, "?market=upbit&distance=1&kind=ob")
-	if source.count("KRW-UP") != 1 || markets.calls != 1 || !strings.Contains(body, "01-02 23:30:00 KST") {
-		t.Fatalf("cached scan reads = %d, lists = %d", source.count("KRW-UP"), markets.calls)
+	body := zonePage(t, h, "?market=kr&distance=1&kind=ob")
+	if source.count("005930") != 1 || !strings.Contains(body, "01-22 09:00:00 KST") {
+		t.Fatalf("cached scan reads = %d", source.count("005930"))
 	}
 	advance(61 * time.Second)
-	zonePage(t, h, "?market=upbit")
-	if source.count("KRW-UP") != 2 || markets.calls != 2 {
-		t.Errorf("expired scan reads = %d, lists = %d", source.count("KRW-UP"), markets.calls)
+	zonePage(t, h, "?market=kr")
+	if source.count("005930") != 2 {
+		t.Errorf("expired scan reads = %d", source.count("005930"))
 	}
 }
 
@@ -454,7 +443,7 @@ func TestZonesBoardUniverse(t *testing.T) {
 	}
 }
 
-// Binance reads its six symbols on 1h and 1d, and one failing symbol keeps its
+// Binance reads its six symbols on 1h, and a failing or empty symbol keeps its
 // reason beside the others.
 func TestZonesBinanceUniverseAndCache(t *testing.T) {
 	advance := zoneClock(t, time.Date(2025, 12, 13, 10, 0, 0, 0, time.UTC))
@@ -473,7 +462,7 @@ func TestZonesBinanceUniverseAndCache(t *testing.T) {
 		if q.Get("symbol") == "SOLUSDT" {
 			return &http.Response{StatusCode: 500, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 		}
-		if q.Get("interval") != "1h" {
+		if q.Get("symbol") == "ETHUSDT" {
 			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("[]")), Request: r}, nil
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(recorded)), Request: r}, nil
@@ -485,12 +474,12 @@ func TestZonesBinanceUniverseAndCache(t *testing.T) {
 	body := zonePage(t, h, "?market=binance")
 	failures := strings.Split(section(t, body, "읽지 못한 종목"), "</tr>")
 	if !lineWith(failures, "SOLUSDT", "<td>1h</td>", "바이낸스 현물 봉을 불러오지 못했습니다") ||
-		!lineWith(failures, "BTCUSDT", "<td>1d</td>", "저장 봉이 없습니다") || lineWith(failures, "BTCUSDT", "<td>1h</td>") {
+		!lineWith(failures, "ETHUSDT", "<td>1h</td>", "저장 봉이 없습니다") || lineWith(failures, "BTCUSDT") {
 		t.Errorf("failures = %q", failures)
 	}
 	want := map[string]int{}
 	for _, symbol := range []string{"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"} {
-		want[symbol+" 1h"], want[symbol+" 1d"] = 1, 1
+		want[symbol+" 1h"] = 1
 	}
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("kline reads = %v", seen)
@@ -599,86 +588,64 @@ func TestZonesOrderBlockEndsWithItsOwnClose(t *testing.T) {
 	}
 }
 
-// coveredBars is the fixture with every hour proven complete.
-func coveredBars() []chartseries.Bar {
-	bars := zoneBars("crypto", time.Hour, zoneStart, false)
-	for i := range bars {
-		bars[i].Expected = 60
+// A bar nobody can read hides nothing from a box that formed after it.
+func TestZonesKeepBoxesFormedAfterAnUnreadBar(t *testing.T) {
+	h, _, source, _ := krZones(t, "005930")
+	first := &source.bars["005930"][0]
+	first.Open, first.High, first.Low, first.Close = "", "", "", ""
+	body := zonePage(t, h, "?market=kr&distance=10")
+	lines := zoneLines(t, body)
+	if !lineWith(lines, "<td>오더블록</td>", "103,800 – 104,000") || !lineWith(lines, "<td>FVG</td>", "103,000 – 103,600") {
+		t.Errorf("rows = %q", lines)
 	}
-	return bars
+	if strings.Contains(body, "확인되지 않은 봉이 있어") {
+		t.Errorf("boxes were counted as left out: %q", section(t, body, "읽지 못한 종목"))
+	}
 }
 
-// A failed coverage read is shown beside the rows it left standing: here the
-// unproven hour comes before every box formed.
-func TestZonesWarnWhenCoverageCouldNotBeRead(t *testing.T) {
-	h, _, source, markets, _ := upbitZones(t)
-	bars := coveredBars()
-	bars[0].Complete = false
-	source.bars["KRW-MIXED"] = bars
-	source.reasons = map[string][]string{"KRW-MIXED": {"coverage_unavailable"}}
-	markets.markets = []string{"KRW-MIXED", "KRW-UP"}
-	lines := zoneLines(t, zonePage(t, h, "?market=upbit&distance=10"))
-	mixed := 0
-	for _, line := range lines {
-		warned := strings.Contains(line, "업비트 분봉 수집 범위 확인 불가")
-		if !strings.Contains(line, "KRW-MIXED") {
-			if warned {
-				t.Errorf("a fully covered symbol is warned: %q", line)
-			}
+// binanceZones serves the fixture prices as hourly klines, without the hour at
+// index skip (-1 skips none).
+func binanceZones(t *testing.T, skip int) (http.Handler, func(time.Duration)) {
+	t.Helper()
+	advance := zoneClock(t, zoneStart.Add(14*time.Hour+30*time.Minute))
+	var rows []string
+	for i, p := range zonePrices {
+		if i == skip {
 			continue
 		}
-		mixed++
-		if !warned || !strings.Contains(line, "104,700") {
-			t.Errorf("row = %q, want the close and the warning", line)
-		}
+		open := zoneStart.Add(time.Duration(i) * time.Hour).UnixMilli()
+		rows = append(rows, fmt.Sprintf(`[%d,"%v","%v","%v","%v","1",%d,"1",1,"1","1","0"]`,
+			open, p[0], p[1], p[2], p[3], open+time.Hour.Milliseconds()-1))
 	}
-	if mixed == 0 {
-		t.Fatalf("no row for the mixed symbol: %q", lines)
+	klines := "[" + strings.Join(rows, ",") + "]"
+	reader := binancepublic.NewWithTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(klines)), Request: r}, nil
+	}))
+	h, err := New(&fixture{}, WithBinance(&fakeBinance{klines: reader}))
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Filters that drop every one of its rows must not drop the reason.
-	body := zonePage(t, h, "?market=upbit&width=50")
-	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-MIXED", "업비트 분봉 수집 범위 확인 불가") {
-		t.Errorf("a filtered symbol lost its coverage reason: %q", section(t, body, "읽지 못한 종목"))
-	}
+	return h, advance
 }
 
-// The coverage read succeeds and still leaves one hour unproven, with a low
-// under every stop. The detectors skip that hour, so no box formed before it is
-// known to be open.
-func TestZonesDropBoxesWithAnUnprovenHourAfterThem(t *testing.T) {
-	h, _, source, markets, _ := upbitZones(t)
-	bars := coveredBars()
-	bars[9].Complete, bars[9].Low = false, "90000"
-	source.bars["KRW-GAP"] = bars
-	source.bars["KRW-UP"] = coveredBars()
-	markets.markets = []string{"KRW-GAP", "KRW-UP"}
-	body := zonePage(t, h, "?market=upbit&distance=10")
-	lines := zoneLines(t, body)
-	if !lineWith(lines, "KRW-UP", "<td>오더블록</td>") || !lineWith(lines, "KRW-UP", "<td>FVG</td>") {
-		t.Fatalf("the fully covered symbol lists no order block and gap: %q", lines)
+// Crypto trades around the clock: a missing hour after a box formed, or ended
+// hours after the newest bar, could hide a stop.
+func TestZonesDropBinanceBoxesAcrossUnreadHours(t *testing.T) {
+	read := func(h http.Handler) ([]string, bool) {
+		body := zonePage(t, h, "?market=binance&distance=10&width=0")
+		return zoneLines(t, body), lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "BTCUSDT", "확인되지 않은 봉")
 	}
-	if lineWith(lines, "KRW-GAP") {
-		t.Errorf("a box with an unproven hour after it is listed as open: %q", lines)
-	}
-	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-GAP", "확인되지 않은 봉") {
-		t.Errorf("no reason for the dropped boxes: %q", section(t, body, "읽지 못한 종목"))
-	}
-}
-
-// Crypto trades around the clock: ended hours after the newest stored bar are
-// unproven too.
-func TestZonesDropBoxesWhenTheStoredBarsStop(t *testing.T) {
-	h, _, _, _, advance := upbitZones(t)
-	if lines := zoneLines(t, zonePage(t, h, "?market=upbit&distance=10")); !lineWith(lines, "KRW-UP") {
-		t.Fatalf("no row while the bars are current: %q", lines)
+	h, advance := binanceZones(t, -1)
+	if lines, dropped := read(h); !lineWith(lines, "BTCUSDT", "<td>오더블록</td>") || !lineWith(lines, "BTCUSDT", "<td>FVG</td>") || dropped {
+		t.Fatalf("complete bars: rows = %q, dropped = %v", lines, dropped)
 	}
 	advance(2 * time.Hour)
-	body := zonePage(t, h, "?market=upbit&distance=10")
-	if lines := zoneLines(t, body); lineWith(lines, "KRW-UP") {
-		t.Errorf("rows from bars that stopped two hours ago: %q", lines)
+	if lines, dropped := read(h); lineWith(lines, "BTCUSDT") || !dropped {
+		t.Errorf("bars that stopped two hours ago: rows = %q, dropped = %v", lines, dropped)
 	}
-	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-UP", "확인되지 않은 봉") {
-		t.Errorf("no reason: %q", section(t, body, "읽지 못한 종목"))
+	h, _ = binanceZones(t, 9)
+	if lines, dropped := read(h); lineWith(lines, "BTCUSDT") || !dropped {
+		t.Errorf("a missing hour after the boxes: rows = %q, dropped = %v", lines, dropped)
 	}
 }
 
@@ -742,21 +709,19 @@ func TestZonesReadStoredBarsOnly(t *testing.T) {
 	zoneClock(t, zoneStart.Add(14*time.Hour+30*time.Minute))
 	chart := &zoneSource{}
 	stored := &zoneSource{bars: map[string][]chartseries.Bar{
-		"KRW-UP": zoneBars("crypto", time.Hour, zoneStart, false),
 		"005930": zoneBars("kr", 24*time.Hour, zoneStart.AddDate(0, 0, -20), false),
 	}}
-	markets := &zoneMarkets{markets: []string{"KRW-SPARSE", "KRW-UP"}}
 	run := testRun("kr")
-	run.Boards["buy"] = []at.ScoringRow{{Symbol: "005930", Name: "가상전자"}}
+	run.Boards["buy"] = []at.ScoringRow{{Symbol: "005930", Name: "가상전자"}, {Symbol: "000001", Name: "봉 없음"}}
 	run.Boards["sell"] = nil
 	h, err := New(&fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}},
-		WithChart(chart), WithZoneStore(zoneStore{stored, markets}), withTestLatest(run))
+		WithChart(chart), zoneStored(stored), withTestLatest(run))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := zonePage(t, h, "?distance=10")
-	// The fixture's run answers both markets, so 005930 is read as KR and as US.
-	for symbol, want := range map[string]int{"KRW-SPARSE": 1, "KRW-UP": 1, "005930": 2} {
+	// The fixture's run answers both markets, so each is read as KR and as US.
+	for symbol, want := range map[string]int{"000001": 2, "005930": 2} {
 		if stored.count(symbol) != want {
 			t.Errorf("%s: stored reads = %d, want %d", symbol, stored.count(symbol), want)
 		}
@@ -764,7 +729,7 @@ func TestZonesReadStoredBarsOnly(t *testing.T) {
 	if len(chart.reads) != 0 {
 		t.Errorf("the chart reader was asked: %v", chart.reads)
 	}
-	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-SPARSE", "저장 봉이 없습니다") {
+	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "000001", "저장 봉이 없습니다") {
 		t.Errorf("a symbol without stored bars has no reason: %q", section(t, body, "읽지 못한 종목"))
 	}
 
