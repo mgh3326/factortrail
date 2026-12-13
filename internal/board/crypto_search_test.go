@@ -237,11 +237,11 @@ func TestBinanceChartDataComesFromSpotKlinesNotAT(t *testing.T) {
 	if d.LastT != last.T || d.FirstT != first.T {
 		t.Errorf("slot range = %d..%d", d.FirstT, d.LastT)
 	}
-	// Pivots, channel and order blocks are unavailable, with the reason shown.
-	if len(d.Pivots) != 0 || d.Chan != nil || len(d.Fib) != 0 {
+	// This short fixture cannot form a confirmed channel or Fibonacci leg.
+	if d.Chan != nil || len(d.Fib) != 0 {
 		t.Errorf("pivots=%d channel=%v fib=%d", len(d.Pivots), d.Chan, len(d.Fib))
 	}
-	requireText(t, body, "봉 출처 · 바이낸스 현물 공개 시세", "피벗·채널·피보나치 없음", "BTCUSDT · 바이낸스 현물 차트")
+	requireText(t, body, "봉 출처 · 바이낸스 현물 공개 시세", "확정 피벗으로 채널을 구성할 수 없습니다", "BTCUSDT · 바이낸스 현물 차트")
 	rejectText(t, body, "AT 저장 봉")
 }
 

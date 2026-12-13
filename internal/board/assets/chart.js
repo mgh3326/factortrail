@@ -42,6 +42,7 @@
     const fibToggle = root.querySelector('.chart-fib-toggle');
     const obToggle = root.querySelector('.chart-ob-toggle');
     const fvgToggle = root.querySelector('.chart-fvg-toggle');
+    const fvgWidth = root.querySelector('.chart-fvg-width');
     const seed = root.querySelector('.chart-data');
     if (!LW || !holder || !seed) return;
     let data = JSON.parse(seed.textContent);
@@ -213,10 +214,16 @@
     function applyOb() {
       obLayer.on = !obToggle || obToggle.checked;
       obLayer.fvgOn = !fvgToggle || fvgToggle.checked;
+      obLayer.fvg = (data.fvg || []).filter((gap) => !fvgWidth?.checked || gap.wide);
+      if (fvgWidth) {
+        root.querySelector('.chart-fvg-wide-list').hidden = !fvgWidth.checked;
+        root.querySelector('.chart-fvg-all-list').hidden = fvgWidth.checked;
+      }
       if (obLayer.request) obLayer.request();
     }
     if (obToggle) obToggle.addEventListener('change', applyOb);
     if (fvgToggle) fvgToggle.addEventListener('change', applyOb);
+    if (fvgWidth) fvgWidth.addEventListener('change', applyOb);
 
     let overlays = [];
     let fibSeries = [];
@@ -362,6 +369,10 @@
         }
         const received = pane.last_received ? kst(Date.parse(pane.last_received) / 1000, '1h') + ' KST' : '불명';
         p.meta.textContent = pane.source + ' · 마지막 수신 ' + received;
+        if (pane.live) {
+          const liveReceipt = kst(Date.parse(pane.live.received) / 1000, '1h');
+          p.meta.textContent += ' · 최신 저장값 ' + formatter.format(pane.live.value) + ' · 수신 ' + liveReceipt + ' KST';
+        }
         if (pane.note) p.meta.textContent += ' · ' + pane.note;
         const sourceSeries = (pane.series || []).filter((s) => s.points.some((v) => v.value != null && byTime.has(v.time)));
         if (!sourceSeries.length) {
@@ -372,7 +383,7 @@
             p.chart = null;
           }
           const missing = (pane.statuses || []).some((s) => s.reason === 'api_missing');
-          p.meta.textContent += missing ? ' · API 미제공' : (pane.id !== 'volume' && pending ? ' · 조회 중' : ' · 표시할 값 없음');
+          if (!pane.live) p.meta.textContent += missing ? ' · API 미제공' : (pane.id !== 'volume' && pending ? ' · 조회 중' : ' · 표시할 값 없음');
           continue;
         }
         if (!p.chart) {
@@ -523,7 +534,6 @@
       });
       applyFib();
       obLayer.boxes = d.ob || [];
-      obLayer.fvg = d.fvg || [];
       applyOb();
 
       (d.drawn || []).forEach((ln) => {
@@ -584,7 +594,8 @@
       const b = (t != null && byTime.get(t)) || data.bars.slice().reverse().find((x) => x.s !== 'unknown');
       if (!b) { legend.textContent = ''; return; }
       let text = kst(b.t, tf) + ' KST · ';
-      text += b.s === 'unknown' ? '미수집/불명' : '시 ' + group(b.o) + ' 고 ' + group(b.h) + ' 저 ' + group(b.l) + ' 종 ' + group(b.c) + (b.s === 'partial' ? ' · 분봉 수집 범위 미확인' : '');
+      const price = (value) => group(data.market === 'binance' && value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value);
+      text += b.s === 'unknown' ? '미수집/불명' : '시 ' + price(b.o) + ' 고 ' + price(b.h) + ' 저 ' + price(b.l) + ' 종 ' + price(b.c) + (b.s === 'partial' ? ' · 분봉 수집 범위 미확인' : '');
       if (t != null) {
         const extra = [];
         data.pivots.forEach((p) => { if (p.in_window && p.t === t) extra.push(p.label); });
@@ -736,6 +747,7 @@
           const more = status.querySelector('details.chart-more');
           const wasOpen = !!(more && more.open);
           status.innerHTML = poll.status_html;
+          if (fvgWidth) applyOb();
           if (wasOpen) {
             const next = status.querySelector('details.chart-more');
             if (next) next.open = true;

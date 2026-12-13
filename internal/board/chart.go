@@ -61,6 +61,7 @@ type chartView struct {
 	// OBRows lists the last five order block boxes under the status panel.
 	OBRows      []chartOBRow
 	FVGRows     []chartFVGRow
+	FVGWideRows []chartFVGRow
 	Practice    *practiceView
 	PracticeURL string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
@@ -80,6 +81,8 @@ type chartView struct {
 	PosPlans        []planOption
 	PosMsg, PosErr  string
 }
+
+func (v chartView) FilterFVG() bool { return v.Market == "binance" && v.Practice == nil }
 
 func (v chartView) HasPlot() bool { return v.Data != nil }
 
@@ -130,7 +133,7 @@ func (s server) chartRequest(r *http.Request) (market, symbol, tf string, ok boo
 	if tf == "" {
 		tf = "1h"
 	}
-	ok = s.chartAvailable(market) && autotrader.ValidMarket(market) && autotrader.ValidSymbol(symbol) && chartStep(tf) != 0
+	ok = s.chartAvailable(market) && autotrader.ValidMarket(market) && autotrader.ValidSymbol(symbol) && chartMarketStep(market, tf) != 0
 	return
 }
 
@@ -224,6 +227,13 @@ type chartPoll struct {
 	Positions map[string]string `json:"positions,omitempty"`
 }
 
+func chartMarketStep(market, tf string) time.Duration {
+	if market == "binance" && tf == "4h" {
+		return 4 * time.Hour
+	}
+	return chartStep(tf)
+}
+
 func chartStep(tf string) time.Duration {
 	for _, t := range chartTimeframes {
 		if t.TF == tf {
@@ -255,11 +265,16 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 
 func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
-	view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
+	if tf != "4h" {
+		view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
+	}
 	if cryptoMarket(market) {
 		view.Title = symbol + " · " + venueLabel(market) + " 차트"
 	}
 	for _, t := range chartTimeframes {
+		if market == "binance" && t.TF == "1d" {
+			view.Switch = append(view.Switch, chartSwitch{Label: "4h", URL: chartLink(market, symbol, "4h"), Active: tf == "4h"})
+		}
 		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartLink(market, symbol, t.TF), Active: t.TF == tf})
 	}
 	days := 14
@@ -282,14 +297,16 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	if !ok {
 		return view
 	}
-	in.step, in.tf, in.now = chartStep(tf), tf, now
+	in.step, in.tf, in.now = chartMarketStep(market, tf), tf, now
 	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
 	if panelsOnly {
 		buildChartData(&view, in)
 		return view
 	}
 	in.scored = s.scoredPredictions(ctx, &view, market, symbol, in.bars, from, now)
-	in.lines = s.activeLines(ctx, &view, market, symbol, tf)
+	if chartStep(tf) != 0 {
+		in.lines = s.activeLines(ctx, &view, market, symbol, tf)
+	}
 	posResults := s.loadPositions(ctx, &view, market, symbol, now)
 	buildChartData(&view, in)
 	addPositionOverlay(view.Data, posResults)
@@ -384,14 +401,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	_, stage := observe.Start(ctx, observe.StageChartPivots)
 	defer stage.End()
 	detection := chartseries.Detect(q, bars)
-	for _, pivot := range detection.Pivots {
-		row := autotrader.PivotRow{Kind: autotrader.PivotRowKind(pivot.Kind), Price: &pivot.Price, BarTime: pivot.At,
-			Currency: currency, Provisional: pivot.ConfirmedAt.IsZero()}
-		if !row.Provisional {
-			row.ConfirmedAt = &pivot.ConfirmedAt
-		}
-		in.pivots = append(in.pivots, row)
-	}
+	in.pivots = chartPivotRows(detection.Pivots, currency)
 	if detection.Incomplete {
 		unknowns = append(unknowns, chartUnknown{"data", "incomplete_evidence"})
 	}
@@ -402,6 +412,19 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		unknowns = append(unknowns, chartUnknown{"calendar", "unavailable"})
 	}
 	return in, unknowns, true
+}
+
+func chartPivotRows(pivots []chartseries.Pivot, currency string) []autotrader.PivotRow {
+	var rows []autotrader.PivotRow
+	for _, pivot := range pivots {
+		row := autotrader.PivotRow{Kind: autotrader.PivotRowKind(pivot.Kind), Price: &pivot.Price, BarTime: pivot.At,
+			Currency: currency, Provisional: pivot.ConfirmedAt.IsZero()}
+		if !row.Provisional {
+			row.ConfirmedAt = &pivot.ConfirmedAt
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // chartPlotBars selects the same series for candles and pivots. Keep the

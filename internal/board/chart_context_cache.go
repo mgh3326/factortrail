@@ -71,6 +71,9 @@ func WithChartContextCalendar(calendar chartSessionReader) Option {
 }
 
 func (s server) loadChartContext(ctx context.Context, data *chartData, now time.Time) chartContextResponse {
+	if data.Market == "binance" && s.binancePositioning != nil {
+		return s.loadBinancePositioning(ctx, data, now)
+	}
 	if s.latestMinutes == nil {
 		markPanelUnavailable(data, "api_missing")
 		return chartContextResponse{Panes: data.Panes[1:]}
@@ -126,11 +129,31 @@ func (cache *chartContextCache) read(ctx context.Context, reader chartContextRea
 	return response
 }
 
+// Refresh only the live context, once per symbol within the retry window.
+func (cache *chartContextCache) refreshBinance(ctx context.Context, reader chartContextReader, symbol string, now time.Time) bool {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	key := chartContextKey{market: "crypto", symbol: symbol}
+	wall := time.Now()
+	if cache.inFlight[key] {
+		return true
+	}
+	if wall.Before(cache.entries[key].expires) || wall.Before(cache.missing) || len(cache.inFlight) >= chartContextParallel {
+		return false
+	}
+	cache.inFlight[key] = true
+	go cache.load(context.WithoutCancel(ctx), reader, nil, key, now)
+	return true
+}
+
 func (cache *chartContextCache) load(ctx context.Context, reader chartContextReader, calendar chartSessionReader, key chartContextKey, now time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, autotrader.MarketContextTimeout)
 	defer cancel()
 	entry := chartContextEntry{close: key.slot.close}
 	ttl := chartContextTTL
+	if key.slot.close.IsZero() {
+		entry.close, ttl = now, chartContextRetry
+	}
 	if key.slot.calendar {
 		entry.close = krChartClose(ctx, calendar, key.symbol, key.slot.close)
 		if entry.close.IsZero() {

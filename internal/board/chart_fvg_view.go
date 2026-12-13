@@ -22,6 +22,7 @@ type jFVG struct {
 	TopY       float64            `json:"top_y"`
 	MidY       float64            `json:"mid_y"`
 	BottomY    float64            `json:"bottom_y"`
+	Wide       bool               `json:"wide,omitempty"`
 	WidthPct   *float64           `json:"width_pct"`
 	State      string             `json:"state"`
 	First      map[string]int64   `json:"first"`
@@ -41,6 +42,7 @@ const fvgListRows = 5
 func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivot) {
 	show := func(r *big.Rat) string { return displayNumber(ratString(r), d.Currency, displayPrice) }
 	gaps := fairValueGapsV1(bars, pivots)
+	minimumWidth := big.NewRat(1, 1000)
 	for _, g := range gaps {
 		j := jFVG{
 			Rule: fvgRule, Bull: g.Bull, T: g.From.Unix(), ConfirmedT: g.Confirmed.Unix(), ToT: d.LastT,
@@ -54,6 +56,7 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 		if g.WidthPct != nil {
 			width := ratFloat(g.WidthPct)
 			j.WidthPct = &width
+			j.Wide = v.FilterFVG() && g.WidthPct.Cmp(minimumWidth) >= 0
 		}
 		for state, at := range g.First {
 			if !at.IsZero() {
@@ -70,6 +73,13 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 	}
 	for i := len(gaps) - 1; i >= max(0, len(gaps)-fvgListRows); i-- {
 		v.FVGRows = append(v.FVGRows, fvgRow(gaps[i], d.FVG[i]))
+	}
+	if v.FilterFVG() {
+		for i := len(gaps) - 1; i >= 0 && len(v.FVGWideRows) < fvgListRows; i-- {
+			if d.FVG[i].Wide {
+				v.FVGWideRows = append(v.FVGWideRows, fvgRow(gaps[i], d.FVG[i]))
+			}
+		}
 	}
 }
 
