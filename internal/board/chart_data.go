@@ -66,6 +66,8 @@ type jBar struct {
 	L   string `json:"l,omitempty"`
 	C   string `json:"c,omitempty"`
 	Why string `json:"why,omitempty"`
+	// end is when an ok slot's candle closes; the browser does not get it.
+	end time.Time
 }
 
 type jPivot struct {
@@ -251,7 +253,8 @@ func buildChartData(v *chartView, in chartInput) {
 			unknownBars++
 			d.Bars = append(d.Bars, jBar{T: at.Unix(), S: "unknown", Why: "미수집/불명" + reasonSuffix(b.UnknownReason)})
 		default:
-			jb := jBar{T: at.Unix(), S: "ok", O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS}
+			jb := jBar{T: at.Unix(), S: "ok", O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS,
+				end: panelBarClose(at, b.End, step)}
 			if b.Partial {
 				partialBars++
 				jb.S, jb.Why = "partial", "분봉 수집 범위 미확인"

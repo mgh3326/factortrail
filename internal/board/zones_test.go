@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -69,11 +70,12 @@ func zoneBars(market string, step time.Duration, start time.Time, mirror bool) [
 
 // zoneSource answers chart reads by symbol and counts them.
 type zoneSource struct {
-	mu    sync.Mutex
-	bars  map[string][]chartseries.Bar
-	fail  map[string]bool
-	hang  map[string]bool
-	reads map[string]int
+	mu      sync.Mutex
+	bars    map[string][]chartseries.Bar
+	reasons map[string][]string
+	fail    map[string]bool
+	hang    map[string]bool
+	reads   map[string]int
 }
 
 func (z *zoneSource) ReadChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
@@ -83,6 +85,7 @@ func (z *zoneSource) ReadChart(ctx context.Context, q chartseries.Request) (char
 	}
 	z.reads[q.Symbol]++
 	bars, fail, hang := z.bars[q.Symbol], z.fail[q.Symbol], z.hang[q.Symbol]
+	reasons := z.reasons[q.Symbol]
 	z.mu.Unlock()
 	if q.Symbol == "KRW-PANIC" {
 		panic("synthetic")
@@ -94,7 +97,7 @@ func (z *zoneSource) ReadChart(ctx context.Context, q chartseries.Request) (char
 	if fail {
 		return chartseries.Result{}, errors.New("synthetic read failure")
 	}
-	return chartseries.Result{Source: chartseries.Database, Bars: slices.Clone(bars)}, nil
+	return chartseries.Result{Source: chartseries.Database, Bars: slices.Clone(bars), Reasons: reasons}, nil
 }
 
 func (z *zoneSource) count(symbol string) int {
@@ -371,8 +374,22 @@ func TestZonesShowWhyASymbolCouldNotBeRead(t *testing.T) {
 		t.Error("a failing symbol removed the readable one")
 	}
 
-	markets.err = errors.New("synthetic")
+	// A failed coverage read leaves priced bars that are all partial.
+	partial := zoneBars("crypto", time.Hour, zoneStart, false)
+	for i := range partial {
+		partial[i].Expected, partial[i].Complete = 60, false
+	}
+	source.bars["KRW-NOCOVER"] = partial
+	source.reasons = map[string][]string{"KRW-NOCOVER": {"coverage_unavailable"}}
+	markets.markets = []string{"KRW-NOCOVER"}
 	advance(2 * time.Minute)
+	body = zonePage(t, h, "?market=upbit")
+	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "KRW-NOCOVER", "업비트 분봉 수집 범위 확인 불가") {
+		t.Errorf("partial bars lost the coverage reason: %q", section(t, body, "읽지 못한 종목"))
+	}
+
+	markets.err = errors.New("synthetic")
+	advance(4 * time.Minute)
 	if body := zonePage(t, h, "?market=upbit"); !strings.Contains(body, "업비트 저장 분봉 시장 목록을 불러오지 못했습니다") {
 		t.Error("a failing market list has no reason")
 	}
@@ -477,21 +494,60 @@ func TestZonesBinanceUniverseAndCache(t *testing.T) {
 	}
 }
 
-// A daily bar dated today is still forming: the distance and the shown close
-// come from the previous day, the newest bar the order block rule reads. The
-// chart's own KR daily close time (00:00 of the bar's day) does not say so.
-func TestZonesLastClosedCloseSkipsTodaysDailyBar(t *testing.T) {
+// A KR daily bar starts at 00:00 KST and ends at 20:00 KST. The reference
+// close is the previous session's before that and today's from then on.
+func TestZonesDailyCloseFollowsTheBarEnd(t *testing.T) {
 	start := time.Date(2026, 1, 2, 0, 0, 0, 0, kst)
-	zoneClock(t, start.AddDate(0, 0, len(zonePrices)-1).Add(11*time.Hour))
-	source := &zoneSource{bars: map[string][]chartseries.Bar{"005930": zoneBars("kr", 24*time.Hour, start, false)}}
-	run := testRun("kr")
-	run.Boards["buy"] = []at.ScoringRow{{Symbol: "005930", Name: "가상전자"}}
-	h, err := New(&fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}, WithChart(source), withTestLatest(run))
-	if err != nil {
-		t.Fatal(err)
+	today := start.AddDate(0, 0, len(zonePrices)-1)
+	for _, c := range []struct {
+		name, want, not string
+		now             time.Time
+	}{
+		{"forming", "104,600 (2026-01-14 봉)", "104,700", today.Add(20*time.Hour - time.Second)},
+		{"closed", "104,700 (2026-01-15 봉)", "104,600", today.Add(20 * time.Hour)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			zoneClock(t, c.now)
+			bars := zoneBars("kr", 24*time.Hour, start, false)
+			for i := range bars {
+				bars[i].End = bars[i].At.Add(20 * time.Hour)
+			}
+			source := &zoneSource{bars: map[string][]chartseries.Bar{"005930": bars}}
+			run := testRun("kr")
+			run.Boards["buy"] = []at.ScoringRow{{Symbol: "005930", Name: "가상전자"}}
+			h, err := New(&fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}, WithChart(source), withTestLatest(run))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := zoneLines(t, zonePage(t, h, "?market=kr&distance=10"))
+			if !lineWith(lines, "005930", c.want) || lineWith(lines, c.not) {
+				t.Errorf("rows = %q", lines)
+			}
+		})
 	}
-	lines := zoneLines(t, zonePage(t, h, "?market=kr&distance=10"))
-	if !lineWith(lines, "005930", "104,600 (2026-01-14 봉)") || lineWith(lines, "104,700") {
-		t.Errorf("rows = %q", lines)
+}
+
+// A zone exactly at a limit stays, although the percentage carries float
+// rounding: (993-1000)/1000*100 is a hair over 0.7 in magnitude.
+func TestZonesFilterKeepsTheExactLimit(t *testing.T) {
+	base := zone{Market: "upbit", Symbol: "KRW-UP", TF: "1h"}
+	zones := openZones(&chartData{FVG: []jFVG{{Bull: true, State: "untouched", TopY: 993, BottomY: 986}}}, base, 1000)
+	if len(zones) != 1 {
+		t.Fatalf("zones = %+v", zones)
+	}
+	for query, want := range map[string]bool{"distance=0.7": true, "distance=0.69": false} {
+		values, err := url.ParseQuery(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, ok := parseZoneFilter(values)
+		if !ok || f.match(zones[0]) != want {
+			t.Errorf("%s: match = %v, want %v (distance %v)", query, !want, want, zones[0].DistancePct)
+		}
+	}
+	// The same for the smallest width: this box is 7/989.5 wide.
+	f := zoneFilter{Distance: 1, Width: 7.0 / 989.5 * 100}
+	if !f.match(zones[0]) {
+		t.Errorf("width exactly at the limit is excluded: %v", zones[0].WidthPct)
 	}
 }

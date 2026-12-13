@@ -6,8 +6,10 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -145,7 +147,9 @@ func (f zoneFilter) match(z zone) bool {
 	case f.Kind == "ob" && z.OB == nil, f.Kind == "fvg" && z.FVG == nil:
 		return false
 	}
-	return math.Abs(z.DistancePct) <= f.Distance && z.WidthPct >= f.Width
+	// A zone exactly at a limit stays: the percentages carry float rounding.
+	const slack = 1e-9
+	return math.Abs(z.DistancePct) <= f.Distance+slack && z.WidthPct >= f.Width-slack
 }
 
 // scanZones reads one group, shared for zoneCacheTTL. The load does not follow
@@ -297,20 +301,27 @@ func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol zoneSym
 	}
 	closing, closeText, closeAt, ok := lastClosedClose(view.Data, now)
 	if !ok {
-		return nil, "마감된 봉의 종가가 없습니다"
+		reason := "마감된 봉의 종가가 없습니다"
+		// A failed coverage read leaves every bar partial; the chart says why.
+		coverage := chartReason("coverage_unavailable")
+		if slices.ContainsFunc(view.Notes, func(note string) bool { return strings.Contains(note, coverage) }) {
+			reason += " · " + coverage
+		}
+		return nil, reason
 	}
 	base := zone{Market: group.Market, Symbol: symbol.Symbol, Name: symbol.Name, TF: group.TF,
 		Close: displayNumber(closeText, view.Data.Currency, displayPrice), CloseAt: closeAt}
 	return openZones(view.Data, base, closing), ""
 }
 
-// lastClosedClose is the close of the newest fully covered bar whose slot has
-// ended: the order block rule's own test. The chart's KR daily close time is
-// 00:00 of the bar's own day, so it would take today's forming bar.
+// lastClosedClose is the close of the newest fully covered bar that has closed
+// by its own end time: a KR daily bar ends at 20:00 KST, not a day after its
+// 00:00 start. The chart's panel close time for KR daily bars is that 00:00, so
+// it would take today's forming bar.
 func lastClosedClose(d *chartData, now time.Time) (float64, string, time.Time, bool) {
 	for i := len(d.Bars) - 1; i >= 0; i-- {
 		bar := d.Bars[i]
-		if bar.S != "ok" || bar.T+d.StepSec > now.Unix() {
+		if bar.S != "ok" || bar.end.After(now) {
 			continue
 		}
 		price, err := strconv.ParseFloat(bar.C, 64)

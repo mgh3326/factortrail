@@ -479,6 +479,10 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithOrderBoard(orders))
 	}
 	opts = append(opts, board.WithSwing(source), board.WithSignals(source))
+	// Added here so the live constructor below takes it too.
+	if boardRSI != nil {
+		opts = append(opts, board.WithZoneUpbitMarkets(boardRSI))
+	}
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err
@@ -661,7 +665,6 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 	}
 	opts = append(opts, board.WithMovers(reader))
 	opts = append(opts, board.WithIndustry(reader))
-	opts = append(opts, board.WithZoneUpbitMarkets(reader))
 	if streams == nil {
 		return board.NewWithDataUseReader(source, reader, opts...)
 	}
