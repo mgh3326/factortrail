@@ -273,6 +273,21 @@
           time: m.t, position: m.up ? 'belowBar' : 'aboveBar', shape: m.up ? 'arrowUp' : 'arrowDown', color, text: m.glyph || '',
         });
       });
+      // Virtual positions (hk 8872): fills as markers, live levels as lines. The
+      // server decided both; the browser only draws them.
+      const pos = d.pos || { lines: [], marks: [] };
+      (pos.lines || []).forEach((l) => {
+        if (!(d.first_t < d.last_t)) return;
+        const color = l.kind === 'stop' ? c.miss : (l.kind === 'target' ? c.hit : (l.kind === 'avg' ? c.accent : c.muted));
+        const style = l.kind === 'stop' ? LW.LineStyle.LargeDashed : (l.kind === 'level' ? LW.LineStyle.Dashed : LW.LineStyle.Dotted);
+        line([{ time: d.first_t, value: l.y }, { time: d.last_t, value: l.y }], { color, lineWidth: 2, lineStyle: style, title: l.label });
+      });
+      (pos.marks || []).forEach((m) => {
+        markers.push({
+          time: m.t, position: m.buy ? 'belowBar' : 'aboveBar', shape: m.buy ? 'arrowUp' : 'arrowDown',
+          color: m.ambiguous || m.kind === 'stop' ? c.miss : c.accent, text: m.text,
+        });
+      });
       markers.sort((a, b) => a.time - b.time);
       candles.setMarkers(markers);
 
@@ -422,6 +437,11 @@
             if (next) next.open = true;
           }
         }
+        // Only the live part of each position is swapped; its forms are left alone.
+        Object.keys(poll.positions || {}).forEach((id) => {
+          const el = root.querySelector('[data-pos-live="' + id + '"]');
+          if (el) el.innerHTML = poll.positions[id];
+        });
         const read = root.querySelector('.chart-read-at');
         if (read && poll.read_at) read.textContent = poll.read_at;
       } catch (e) { /* keep the last drawing; the next poll retries */ }
