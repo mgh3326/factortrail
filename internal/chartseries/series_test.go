@@ -1,0 +1,129 @@
+package chartseries
+
+import (
+	"reflect"
+	"testing"
+	"time"
+)
+
+func at(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+// AT origin/main tests/services/retro_v1/test_get_bars_aggregated.py
+// test_crypto_1h_and_4h_are_utc_aligned_and_ohlcv_is_exact.
+func TestATAggregationCrypto(t *testing.T) {
+	q := Request{Market: "crypto", From: at("2026-11-24T15:00:00Z"), Until: at("2026-11-25T15:00:00Z"), AsOf: at("2026-11-26T00:00:00Z")}
+	rows := []Row{
+		{At: q.From.Add(30 * time.Minute), Venue: "upbit", Open: "90", High: "90", Low: "90", Close: "90", Volume: "1.5"},
+		{At: q.From.Add(70 * time.Minute), Venue: "upbit", Open: "99.5", High: "101", Low: "98", Close: "100", Volume: "2"},
+		{At: q.From.Add(299 * time.Minute), Venue: "upbit", Open: "102", High: "104", Low: "101.5", Close: "103", Volume: "0.25"},
+		{At: q.From.Add(5 * time.Hour), Venue: "upbit", Open: "105", High: "105", Low: "105", Close: "105", Volume: "3"},
+	}
+	got, unaligned := Aggregate(q, rows, 4*time.Hour, nil, time.Time{})
+	if len(got) != 2 || unaligned != 0 {
+		t.Fatalf("bars=%+v unaligned=%d", got, unaligned)
+	}
+	b := got[0]
+	if b.At != q.From.Add(time.Hour) || b.Open != "99.5" || b.High != "104" || b.Low != "98" || b.Close != "103" ||
+		b.Volume != "2.25" || b.Expected != 240 || b.Present != 2 || b.Complete {
+		t.Fatalf("first bucket = %+v", b)
+	}
+	closed, _ := Aggregate(q, rows, 4*time.Hour, nil, b.End)
+	if len(closed) != 1 {
+		t.Fatalf("truncated range returned %+v", closed)
+	}
+}
+
+// AT test_get_bars_aggregated.py: KRX, NTX, XNYS regular and postmarket.
+func TestATAggregationSessionEdges(t *testing.T) {
+	for _, tc := range []struct {
+		market, segment, minute, start, end string
+		terminal                            bool
+	}{
+		{"kr", "KRX_REGULAR", "2026-11-25T06:29:00Z", "2026-11-25T06:00:00Z", "2026-11-25T06:30:00Z", true},
+		{"kr", "NXT_POST", "2026-11-25T06:40:00Z", "2026-11-25T06:40:00Z", "2026-11-25T07:40:00Z", false},
+		{"us", "US_REGULAR", "2026-11-25T15:29:00Z", "2026-11-25T14:30:00Z", "2026-11-25T15:30:00Z", false},
+		{"us", "US_POST", "2026-11-26T00:59:00Z", "2026-11-26T00:00:00Z", "2026-11-26T01:00:00Z", true},
+		{"us", "US_REGULAR", "2026-11-27T17:59:00Z", "2026-11-27T17:30:00Z", "2026-11-27T18:00:00Z", true},
+	} {
+		start, end, terminal := Align(tc.market, tc.segment, at(tc.minute), time.Hour)
+		if !start.Equal(at(tc.start)) || !end.Equal(at(tc.end)) || terminal != tc.terminal {
+			t.Errorf("%s %s got %s–%s terminal=%v", tc.segment, tc.minute, start, end, terminal)
+		}
+	}
+	if start, _, _ := Align("us", "US_DAY", at("2026-11-25T14:30:00Z"), time.Hour); !start.IsZero() {
+		t.Fatalf("unknown day market aligned at %v", start)
+	}
+}
+
+// AT test_pivot_levels.py: KRW-BTC fixture, one traded minute per hour.
+func TestATGoldPivots(t *testing.T) {
+	last := at("2026-12-12T11:00:00Z")
+	q := Request{Market: "crypto", TF: "1h", From: at("2026-12-09T15:00:00Z"), Until: at("2026-12-12T15:00:00Z"), AsOf: last.Add(2 * time.Hour)}
+	want := []Pivot{
+		{Kind: "high", Price: "65873000", Venue: "upbit", At: at("2026-12-10T13:00:00Z"), ConfirmedAt: at("2026-12-10T16:00:00Z")},
+		{Kind: "high", Price: "64743000", Venue: "upbit", At: at("2026-12-10T20:00:00Z"), ConfirmedAt: at("2026-12-10T23:00:00Z")},
+		{Kind: "high", Price: "64642000", Venue: "upbit", At: at("2026-12-12T09:00:00Z"), ConfirmedAt: at("2026-12-12T12:00:00Z")},
+		{Kind: "high", Price: "60000001", Venue: "upbit", At: last},
+	}
+	highs := map[time.Time]string{}
+	for _, p := range want {
+		highs[p.At] = p.Price
+	}
+	var rows []Row
+	first := q.From.Add(-3 * time.Hour)
+	for m := first; !m.After(last); m = m.Add(time.Hour) {
+		high := highs[m]
+		if high == "" {
+			high = "60000000"
+		}
+		rows = append(rows, Row{At: m, Venue: "upbit", Open: "60000000", High: high, Low: "60000000", Close: "60000000"})
+	}
+	load := q
+	load.From = q.From.Add(-2 * time.Hour)
+	spans := Union([]Span{{first, q.From}, {q.From, last.Add(2 * time.Hour)}})
+	bars, _ := Aggregate(load, rows, time.Hour, spans, time.Time{})
+	if got := Detect(q, bars); !reflect.DeepEqual(got.Pivots, want) || got.Missing || got.Incomplete {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	early := q
+	early.AsOf = last
+	earlyWant := append([]Pivot(nil), want[:3]...)
+	earlyWant[2].ConfirmedAt = time.Time{}
+	if got := Detect(early, bars); !reflect.DeepEqual(got.Pivots, earlyWant) {
+		t.Fatalf("early pivots %+v", got)
+	}
+	partial, _ := Aggregate(load, rows, time.Hour, []Span{{first, want[2].At.Add(30 * time.Minute)}}, time.Time{})
+	if got := Detect(q, partial); !reflect.DeepEqual(got.Pivots, want[:2]) || !got.Incomplete {
+		t.Fatalf("unproven coverage: %+v", got)
+	}
+	gap, _ := Aggregate(load, append(append([]Row(nil), rows[:len(rows)-2]...), rows[len(rows)-1]), time.Hour, spans, time.Time{})
+	if got := Detect(q, gap); !reflect.DeepEqual(got.Pivots, want[:2]) || !got.Missing {
+		t.Fatalf("hole: %+v", got)
+	}
+}
+
+// AT test_pivot_levels.py: the Thursday holiday can be crossed, a missing
+// Friday cannot, and the closing time is the regular exchange close.
+func TestATDailyUSHoliday(t *testing.T) {
+	q := Request{Market: "us", TF: "1d", From: at("2026-11-22T15:00:00Z").In(seoul), Until: at("2026-12-01T15:00:00Z").In(seoul), AsOf: at("2026-12-05T00:00:00Z")}
+	var rows []Row
+	for _, item := range []struct{ day, high string }{{"23", "10"}, {"24", "11"}, {"25", "15"}, {"27", "12"}, {"30", "11"}} {
+		rows = append(rows, Row{At: at("2026-11-" + item.day + "T00:00:00Z"), Venue: "NYSE", Open: "10", High: item.high, Low: "9", Close: "10"})
+	}
+	bars := Daily(q, rows)
+	got := Detect(q, bars)
+	want := Pivot{Kind: "high", Price: "15", Venue: "NYSE", At: rows[2].At, ConfirmedAt: at("2026-11-30T21:00:00Z")}
+	if len(got.Pivots) != 2 || !reflect.DeepEqual(got.Pivots[0], want) || !got.Pivots[1].ConfirmedAt.IsZero() || got.Missing {
+		t.Fatalf("pivots = %+v", got)
+	}
+	gapped := append(append([]Bar(nil), bars[:3]...), bars[4])
+	if got := Detect(q, gapped); len(got.Pivots) != 0 || !got.Missing {
+		t.Fatalf("missing Friday = %+v", got)
+	}
+}

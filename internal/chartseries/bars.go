@@ -1,0 +1,225 @@
+// Package chartseries builds chart bars and pivots from closed market data.
+package chartseries
+
+import (
+	"context"
+	"math/big"
+	"sort"
+	"strings"
+	"time"
+)
+
+type Request struct {
+	Market, Symbol, TF string
+	From, Until, AsOf  time.Time
+}
+
+type Source interface {
+	ReadChart(context.Context, Request) (Result, error)
+}
+
+type Result struct {
+	Bars   []Bar
+	Source string
+	// Reasons describe evidence missing from the stored read.
+	Reasons []string
+}
+
+const (
+	Database = "DB 저장 봉"
+	Fillwire = "fillwire 차트 API"
+)
+
+type Row struct {
+	At, Received           time.Time
+	Venue, Segment, Source string
+	Open, High, Low, Close string
+	Volume, Value          string
+}
+
+type Bar struct {
+	Row
+	End                         time.Time
+	Expected, Present           int
+	Complete, EndsSeries, Mixed bool
+}
+
+type Span struct{ From, Until time.Time }
+
+func prices(row Row) bool {
+	for _, s := range [...]string{row.Open, row.High, row.Low, row.Close} {
+		if _, ok := new(big.Rat).SetString(s); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (b Bar) HasPrices() bool { return prices(b.Row) }
+
+// Align places a minute on the retro/v1 UTC or venue/segment grid.
+func Align(market, segment string, at time.Time, step time.Duration) (start, end time.Time, endsSeries bool) {
+	if market == "crypto" {
+		start = at.UTC().Truncate(step)
+		return start, start.Add(step), false
+	}
+	open, close := segmentBounds(market, segment, at)
+	if at.Before(open) || !at.Before(close) {
+		return time.Time{}, time.Time{}, false
+	}
+	start = open.Add(at.Sub(open).Truncate(step)).UTC()
+	end = start.Add(step)
+	if end.Before(close) {
+		return start, end, false
+	}
+	return start, close.UTC(), true
+}
+
+type seriesKey struct{ venue, segment string }
+
+type bucketKey struct {
+	seriesKey
+	start time.Time
+}
+
+type bucket struct {
+	Bar
+	high, low     *big.Rat
+	volume, value decimalSum
+	last          time.Time
+}
+
+type decimalSum struct {
+	sum   big.Rat
+	scale int
+	null  bool
+}
+
+func (s *decimalSum) add(v string) {
+	n, ok := new(big.Rat).SetString(v)
+	if !ok {
+		s.null = true
+		return
+	}
+	s.sum.Add(&s.sum, n)
+	_, fraction, _ := strings.Cut(v, ".")
+	s.scale = max(s.scale, len(fraction))
+}
+
+func (s *decimalSum) text() string {
+	if s.null {
+		return ""
+	}
+	out := s.sum.FloatString(s.scale)
+	if s.scale > 0 {
+		out = strings.TrimRight(strings.TrimRight(out, "0"), ".")
+	}
+	return out
+}
+
+func (b *bucket) add(row Row) {
+	h, _ := new(big.Rat).SetString(row.High)
+	l, _ := new(big.Rat).SetString(row.Low)
+	if b.high == nil || h.Cmp(b.high) > 0 {
+		b.high, b.High = h, row.High
+	}
+	if b.low == nil || l.Cmp(b.low) < 0 {
+		b.low, b.Low = l, row.Low
+	}
+	if !row.At.Equal(b.last) {
+		b.Present++
+	}
+	b.last = row.At
+	b.Close = row.Close
+	b.volume.add(row.Volume)
+	b.value.add(row.Value)
+	b.Mixed = b.Mixed || row.Source != b.Source
+}
+
+// Aggregate consumes minute observations and collection evidence from the same
+// read. A proven empty minute counts toward completeness, never toward OHLCV.
+func Aggregate(q Request, rows []Row, step time.Duration, covered []Span, loadedUntil time.Time) ([]Bar, int) {
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].At.Before(rows[j].At) })
+	groups := make(map[bucketKey]*bucket)
+	unaligned := 0
+	for _, row := range rows {
+		if !prices(row) {
+			continue
+		}
+		start, end, ends := Align(q.Market, row.Segment, row.At, step)
+		switch {
+		case start.IsZero():
+			unaligned++
+			continue
+		case start.Before(q.From), !start.Before(q.Until), end.After(q.AsOf), !loadedUntil.IsZero() && end.After(loadedUntil):
+			continue
+		}
+		key := bucketKey{seriesKey{row.Venue, row.Segment}, start}
+		b := groups[key]
+		if b == nil {
+			b = &bucket{Bar: Bar{Row: Row{At: start, Open: row.Open, Venue: row.Venue, Segment: row.Segment, Source: row.Source}, End: end,
+				EndsSeries: ends, Expected: int(end.Sub(start) / time.Minute)}}
+			groups[key] = b
+		}
+		b.add(row)
+	}
+	out := make([]Bar, 0, len(groups))
+	for _, b := range groups {
+		b.Volume = b.volume.text()
+		if q.Market != "crypto" {
+			b.Value = b.value.text()
+		}
+		if b.Mixed {
+			b.Source = ""
+		}
+		b.Complete = b.Present >= b.Expected || b.Venue == "upbit" && covers(covered, b.At, b.End)
+		out = append(out, b.Bar)
+	}
+	orderBars(out)
+	return out, unaligned
+}
+
+// Union sorts and coalesces overlapping or adjoining collection receipts.
+func Union(spans []Span) []Span {
+	sort.Slice(spans, func(i, j int) bool { return spans[i].From.Before(spans[j].From) })
+	out := spans[:0]
+	for _, s := range spans {
+		if len(out) == 0 || s.From.After(out[len(out)-1].Until) {
+			out = append(out, s)
+		} else if s.Until.After(out[len(out)-1].Until) {
+			out[len(out)-1].Until = s.Until
+		}
+	}
+	return out
+}
+
+func covers(spans []Span, start, end time.Time) bool {
+	i := sort.Search(len(spans), func(i int) bool { return spans[i].Until.After(start) })
+	return i < len(spans) && !start.Before(spans[i].From) && !end.After(spans[i].Until)
+}
+
+func Daily(q Request, rows []Row) []Bar {
+	out := make([]Bar, 0, len(rows))
+	for _, row := range rows {
+		if row.At.Before(q.From) || !row.At.Before(q.Until) {
+			continue
+		}
+		end := dailyEnd(q.Market, dayOf(q.Market, row.At))
+		out = append(out, Bar{Row: row, End: end, Complete: prices(row)})
+	}
+	orderBars(out)
+	return out
+}
+
+func orderBars(bars []Bar) {
+	sort.SliceStable(bars, func(i, j int) bool {
+		a, b := bars[i], bars[j]
+		if !a.At.Equal(b.At) {
+			return a.At.Before(b.At)
+		}
+		if a.Venue != b.Venue {
+			return a.Venue < b.Venue
+		}
+		return a.Segment < b.Segment
+	})
+}
