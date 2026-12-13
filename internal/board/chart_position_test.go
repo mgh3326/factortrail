@@ -95,10 +95,12 @@ func (m *memPositions) ListPositions(_ context.Context, f predictions.PositionFi
 type minuteFixture struct {
 	bars  map[time.Time]chartapi.Bar
 	calls int
+	last  chartapi.Query
 }
 
 func (f *minuteFixture) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 	f.calls++
+	f.last = q
 	var out chartapi.Response
 	for t := q.From; t.Before(q.To); t = t.Add(time.Minute) {
 		if b, ok := f.bars[t]; ok {
@@ -506,6 +508,40 @@ func TestOpenFromATradePlanTakesItsLadderStopAndFirstTarget(t *testing.T) {
 		if w := postChart(h, "/symbol/chart/positions", posFormValues("upbit", "action", "open", "plan", id, "size_mode", "quantity", "size", "2"), true, sameOriginHeader); w.Code != http.StatusUnprocessableEntity || len(mem.rows) != n {
 			t.Errorf("plan %s: %d", id, w.Code)
 		}
+	}
+}
+
+// A position that is still waiting is polled every 30 s per open tab; it must
+// not read every day of 1m bars again each time (hk 8872 review).
+func TestUnfinishedPositionReadsOnlyTheNewMinutesOnLaterPolls(t *testing.T) {
+	mem := &memPositions{rows: seededRows()[:3]}
+	minutes := seededMinutes("11:15")
+	// The fixture clock is 12:30Z; a minute the fixture does not hold is a
+	// minute with no trade, so the read runs through to the clock minute.
+	h := positionsHandler(t, mem, minutes)
+	url := "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h"
+	request(t, h, http.MethodGet, url, false, http.StatusOK)
+	first := minutes.calls
+	if first == 0 {
+		t.Fatal("the first poll read no bars")
+	}
+	request(t, h, http.MethodGet, url, false, http.StatusOK)
+	request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	// Same clock minute: the later reads ask for nothing new.
+	if minutes.calls != first {
+		t.Errorf("bar reads after repeat polls = %d, want the first poll's %d", minutes.calls, first)
+	}
+	// Two minutes later, with a new bar: one more request, from where the last read ended.
+	minutes.bars[z("12:30")] = mb("64300000", "64310000", "64290000", "64300000")
+	later := nowFunc
+	nowFunc = func() time.Time { return later().Add(2 * time.Minute) }
+	t.Cleanup(func() { nowFunc = later })
+	request(t, h, http.MethodGet, url, false, http.StatusOK)
+	if minutes.calls != first+1 {
+		t.Errorf("bar reads after the clock moved = %d, want %d", minutes.calls, first+1)
+	}
+	if minutes.last.From.Before(z("12:30")) {
+		t.Errorf("the resumed read started at %v, before what was already read", minutes.last.From)
 	}
 }
 

@@ -512,7 +512,8 @@ func (m *sim) stopOut(price *big.Rat, at time.Time, why string) {
 func (m *sim) enter(l *level, price *big.Rat, at time.Time, why string) {
 	qty := new(big.Rat).Mul(l.weight, m.base)
 	if m.notional {
-		qty.Quo(qty, price)
+		// price is a frame price, negated for a short: size by the real one.
+		qty.Quo(qty, new(big.Rat).Abs(price))
 	}
 	l.state, l.filledAt = "filled", at
 	m.qty.Add(m.qty, qty)

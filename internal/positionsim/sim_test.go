@@ -365,6 +365,34 @@ func TestNotionalSizesEveryLevelByItsOwnPrice(t *testing.T) {
 	wantFills(t, res, "12:01 entry 125 8")
 }
 
+// A short sized by notional divides by the real price, not the negated frame
+// price: the quantity is positive, so the stop can still fire (hk 8872 review).
+func TestShortSizedByNotionalHasAPositiveQuantityAndItsStopFires(t *testing.T) {
+	m := (&evBuilder{}).open("12:00:30", "short", "market", "n1000")
+	m.price("12:00:40", predictions.EventStopSet, "130")
+	res := replay(m,
+		bar("12:01:00", "125", "126", "124", "125"),
+		bar("12:02:00", "126", "131", "125", "130"), // reaches the stop at 130
+	)
+	wantFills(t, res, "12:01 entry 125 8", "12:02 stop 130 8")
+	if res.Status != StatusStopped || res.FilledQty != "8" || res.Fees != "2.04" {
+		t.Errorf("status %s filled %s fees %s", res.Status, res.FilledQty, res.Fees)
+	}
+	// 8 x (125 - 130) = -40 on 1000 entered: -4%, and -40 / (8 x 5) = -1R.
+	if res.Realised.Amount != "-40" || res.Realised.Percent != "-4" || res.Realised.R != "-1" {
+		t.Errorf("realised = %+v", res.Realised)
+	}
+
+	l := (&evBuilder{}).open("12:00:30", "short", "limit", "n1000", "100", "0.5", "120", "0.5")
+	l.price("12:00:40", predictions.EventStopSet, "130")
+	res = replay(l, bar("12:01:00", "95", "121", "94", "110"))
+	// 500 at 100 is 5 units; 500 at 120 is 25/6 units.
+	wantFills(t, res, "12:01 entry 100 5", "12:01 entry 120 4.16666667")
+	if res.Status != StatusOpen || res.FilledQty != "9.16666667" {
+		t.Errorf("status %s filled %s", res.Status, res.FilledQty)
+	}
+}
+
 func TestCloseFillsAtTheNextOpenAndCancelsTheRest(t *testing.T) {
 	b := (&evBuilder{}).open("12:00:30", "long", "limit", "4", "100", "0.5", "90", "0.5")
 	b.plain("12:02:30", predictions.EventClose)

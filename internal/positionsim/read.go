@@ -20,6 +20,17 @@ const MaxSpan = 14 * 24 * time.Hour
 // A minute the API does not hold as confirmed or no_trade stops the read: the
 // result covers the time before it and says why it stops (never a guess).
 func ReadMinutes(ctx context.Context, src chartapi.Source, rows []predictions.PositionEventRow, now time.Time) Input {
+	return ResumeMinutes(ctx, src, rows, now, Input{})
+}
+
+// ResumeMinutes is ReadMinutes for the same events, continuing from what an
+// earlier read of them (prev) already holds: it asks the source only for the
+// minutes from prev.Through on, so a poll of a position that is still waiting
+// costs one request, and none within the same minute. A minute that was
+// missing when prev was read is asked for again. prev must have been read for
+// the same events (the caller keys it by them); a zero prev reads everything.
+// prev is not modified.
+func ResumeMinutes(ctx context.Context, src chartapi.Source, rows []predictions.PositionEventRow, now time.Time, prev Input) Input {
 	in := Input{Events: rows}
 	if len(rows) == 0 {
 		return in
@@ -37,7 +48,14 @@ func ReadMinutes(ctx context.Context, src chartapi.Source, rows []predictions.Po
 		end = start.Add(MaxSpan)
 		in.Stall = "읽기 범위(14일)를 넘어 그 이후는 판단하지 않았습니다"
 	}
-	for from := start; from.Before(end); {
+	from := start
+	if prev.Through.After(start) {
+		// Copy with a full capacity cut so appending never writes into prev.
+		in.Minutes = append(prev.Minutes[:len(prev.Minutes):len(prev.Minutes)], nil...)
+		in.Through = prev.Through
+		from = prev.Through
+	}
+	for from.Before(end) {
 		to := from.Add(24 * time.Hour)
 		if to.After(end) {
 			to = end

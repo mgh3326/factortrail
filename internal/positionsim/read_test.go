@@ -98,3 +98,58 @@ func TestReadMinutesRefusesAnUnroutedSymbol(t *testing.T) {
 		t.Errorf("stall %q minutes %d", in.Stall, len(in.Minutes))
 	}
 }
+
+func TestResumeMinutesReadsOnlyWhatIsNewAndEqualsAFullRead(t *testing.T) {
+	src := &fakeMinutes{bars: map[time.Time]chartapi.BarStatus{}}
+	for m := 0; m < 12; m++ {
+		ts := at("12:00:00").Add(time.Duration(m) * time.Minute)
+		src.bars[ts] = confirmed(ts, "100", "101", "99", "100")
+	}
+	rows := openRow(at("12:00:30"))
+	first := ReadMinutes(context.Background(), src, rows, at("12:05:10"))
+	if len(first.Minutes) != 4 || !first.Through.Equal(at("12:05:00")) || len(src.calls) != 1 {
+		t.Fatalf("first read: %d minutes through %v, %d calls", len(first.Minutes), first.Through, len(src.calls))
+	}
+	// Same minute: nothing to ask.
+	same := ResumeMinutes(context.Background(), src, rows, at("12:05:40"), first)
+	if len(src.calls) != 1 || len(same.Minutes) != 4 {
+		t.Errorf("same minute: %d calls, %d minutes", len(src.calls), len(same.Minutes))
+	}
+	// Later: one request, starting at prev.Through, and the same result as a full read.
+	next := ResumeMinutes(context.Background(), src, rows, at("12:09:10"), first)
+	if len(src.calls) != 2 || !src.calls[1].From.Equal(at("12:05:00")) {
+		t.Fatalf("calls = %+v", src.calls)
+	}
+	full := ReadMinutes(context.Background(), src, rows, at("12:09:10"))
+	if len(next.Minutes) != len(full.Minutes) || !next.Through.Equal(full.Through) || next.Stall != full.Stall {
+		t.Errorf("resumed %d through %v, full %d through %v", len(next.Minutes), next.Through, len(full.Minutes), full.Through)
+	}
+	for i := range next.Minutes {
+		if !next.Minutes[i].Open.Equal(full.Minutes[i].Open) || next.Minutes[i].C.Cmp(full.Minutes[i].C) != 0 {
+			t.Errorf("minute %d differs", i)
+		}
+	}
+	// prev is untouched: the earlier read still has its four minutes.
+	if len(first.Minutes) != 4 || !first.Through.Equal(at("12:05:00")) {
+		t.Errorf("prev changed: %d minutes through %v", len(first.Minutes), first.Through)
+	}
+}
+
+func TestResumeMinutesAsksAgainForAMinuteThatWasMissing(t *testing.T) {
+	src := &fakeMinutes{bars: map[time.Time]chartapi.BarStatus{
+		at("12:01:00"): confirmed(at("12:01:00"), "1", "2", "1", "2"),
+		at("12:03:00"): confirmed(at("12:03:00"), "1", "2", "1", "2"),
+	}}
+	rows := openRow(at("12:00:30"))
+	first := ReadMinutes(context.Background(), src, rows, at("12:05:10"))
+	if first.Stall == "" || !first.Through.Equal(at("12:02:00")) {
+		t.Fatalf("first read: through %v stall %q", first.Through, first.Stall)
+	}
+	// The collector catches up on 12:02; the resumed read picks it up and goes on.
+	src.bars[at("12:02:00")] = confirmed(at("12:02:00"), "1", "2", "1", "2")
+	src.bars[at("12:04:00")] = confirmed(at("12:04:00"), "1", "2", "1", "2")
+	next := ResumeMinutes(context.Background(), src, rows, at("12:05:10"), first)
+	if next.Stall != "" || len(next.Minutes) != 4 || !next.Through.Equal(at("12:05:00")) {
+		t.Errorf("resumed: %d minutes through %v stall %q", len(next.Minutes), next.Through, next.Stall)
+	}
+}

@@ -30,17 +30,21 @@ type PositionSource interface {
 // fills are decided from. Without it the chart has no position panel.
 func WithPositions(src PositionSource, bars chartapi.Source) Option {
 	return func(s *server) {
-		s.positions = &positionState{src: src, bars: bars, done: map[positionKey]positionsim.Result{}}
+		s.positions = &positionState{src: src, bars: bars, done: map[positionKey]positionsim.Result{}, live: map[positionKey]positionsim.Input{}}
 	}
 }
 
-// positionState holds the source and a small cache of finished positions: a
-// stopped or closed position never changes, so its replay is kept.
+// positionState holds the source and two small caches. A stopped or closed
+// position never changes, so its replay is kept (done). A position still
+// waiting or open keeps the 1m bars it has read (live), so the next page or
+// 30 s poll asks the chart API only for the minutes since, not for every day
+// since the position began.
 type positionState struct {
 	src  PositionSource
 	bars chartapi.Source
 	mu   sync.Mutex
 	done map[positionKey]positionsim.Result
+	live map[positionKey]positionsim.Input
 }
 
 type positionKey struct{ position, lastEvent int64 }
@@ -48,6 +52,9 @@ type positionKey struct{ position, lastEvent int64 }
 const (
 	maxShownPositions = 10
 	maxPositionCache  = 200
+	// maxLivePositions bounds the unfinished positions whose bars are kept
+	// (a fortnight of 1m bars is about twenty thousand rows each).
+	maxLivePositions = 40
 )
 
 // positionSymbol is the position symbol of a board market and symbol; empty
@@ -65,17 +72,32 @@ func (p *positionState) replay(ctx context.Context, rows []predictions.PositionE
 	if ok {
 		return cached
 	}
-	res := positionsim.Replay(positionsim.ReadMinutes(ctx, p.bars, rows, now))
+	p.mu.Lock()
+	prev := p.live[key]
+	p.mu.Unlock()
+	in := positionsim.ResumeMinutes(ctx, p.bars, rows, now, prev)
+	res := positionsim.Replay(in)
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	// An ended position (stopped, closed or cancelled) never changes unless a
 	// new event is written, which changes the key.
 	if res.Status != positionsim.StatusPending && res.Status != positionsim.StatusOpen {
-		p.mu.Lock()
 		if len(p.done) >= maxPositionCache {
 			p.done = map[positionKey]positionsim.Result{}
 		}
 		p.done[key] = res
-		p.mu.Unlock()
+		delete(p.live, key)
+		return res
 	}
+	if _, kept := p.live[key]; !kept && len(p.live) >= maxLivePositions {
+		p.live = map[positionKey]positionsim.Input{}
+	}
+	for k := range p.live { // a new event changed the key: forget the old reads
+		if k.position == key.position && k != key {
+			delete(p.live, k)
+		}
+	}
+	p.live[key] = in
 	return res
 }
 
