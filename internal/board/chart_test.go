@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -211,7 +212,7 @@ func chartProvider(t *testing.T, upstream *chartUpstream) *at.Provider {
 
 const chartPath = "/symbol/chart?market=upbit&symbol=KRW-BTC&tf="
 
-var chartDataBlock = regexp.MustCompile(`(?s)<script type="application/json" class="chart-data">(.*?)</script>`)
+var chartDataBlock = regexp.MustCompile(`(?s)<div class="chart-data" hidden>(.*?)</div>`)
 
 // chartJSON is the data block the browser draws from, decoded.
 func chartJSON(t *testing.T, body string) chartData {
@@ -221,7 +222,7 @@ func chartJSON(t *testing.T, body string) chartData {
 		t.Fatalf("no chart data block in %.300s", body)
 	}
 	var d chartData
-	if err := json.Unmarshal([]byte(m[1]), &d); err != nil {
+	if err := json.Unmarshal([]byte(html.UnescapeString(m[1])), &d); err != nil {
 		t.Fatalf("chart data: %v", err)
 	}
 	return d

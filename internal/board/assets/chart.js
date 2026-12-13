@@ -42,7 +42,7 @@
     const fibToggle = root.querySelector('.chart-fib-toggle');
     const obToggle = root.querySelector('.chart-ob-toggle');
     const fvgToggle = root.querySelector('.chart-fvg-toggle');
-    const seed = root.querySelector('script[type="application/json"]');
+    const seed = root.querySelector('.chart-data');
     if (!LW || !holder || !seed) return;
     let data = JSON.parse(seed.textContent);
     const tf = data.tf;

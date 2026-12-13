@@ -25,7 +25,7 @@
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 연습 봉 차트"></div>
   <p class="chart-ohlc muted"></p>
-  <script type="application/json" class="chart-data">{{.}}</script>
+  <div class="chart-data" hidden>{{.SeedJSON}}</div>
   {{end}}
   {{if .Practice.CanSave}}
   {{$form := .Practice.Form}}
