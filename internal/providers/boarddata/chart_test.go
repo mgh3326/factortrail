@@ -168,9 +168,9 @@ func TestBinancePositioningStoredSnapshotsPostgres(t *testing.T) {
 	_, err := admin.Exec(ctx, `
 CREATE TABLE public.crypto_insight_snapshots (
 	symbol text, metric text, provider text, snapshot_at timestamptz,
-	created_at timestamptz, updated_at timestamptz, value numeric
+	created_at timestamptz, updated_at timestamptz, value numeric, raw_payload jsonb
 );
-INSERT INTO public.crypto_insight_snapshots VALUES
+INSERT INTO public.crypto_insight_snapshots (symbol, metric, provider, snapshot_at, created_at, updated_at, value) VALUES
 	('BTCUSDT','funding_rate','binance','2026-12-13 15:00Z','2026-12-13 15:01Z','2026-12-13 15:01Z',0.0001),
 	('BTCUSDT','funding_settlement_rate','binance_settlement','2026-12-13 16:00Z','2026-12-13 16:01Z','2026-12-13 16:01Z',0.0002),
 	('BTCUSDT','open_interest','binance_usdm','2026-12-13 16:00Z','2026-12-13 16:01Z','2026-12-13 16:01Z',1000),
@@ -178,6 +178,9 @@ INSERT INTO public.crypto_insight_snapshots VALUES
 	('BTCUSDT','open_interest','binance_usdm','2026-12-13 18:00Z','2026-12-13 19:01Z','2026-12-13 19:01Z',8888),
 	('ETHUSDT','open_interest','binance_usdm','2026-12-13 17:00Z','2026-12-13 17:01Z','2026-12-13 17:01Z',9999),
 	('BTCUSDT','open_interest','other','2026-12-13 17:00Z','2026-12-13 17:01Z','2026-12-13 17:01Z',9999);
+UPDATE public.crypto_insight_snapshots
+SET raw_payload = '{"timing":{"first_available_at":"2026-12-13T17:00:30Z"}}'
+WHERE symbol = 'BTCUSDT' AND provider = 'binance_usdm' AND value = 1234;
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +200,7 @@ INSERT INTO public.crypto_insight_snapshots VALUES
 	if len(points) != 3 || points[0].Metric != "funding_rate" || points[0].Value != "0.0001" ||
 		points[1].Metric != "funding_settlement_rate" || points[1].Value != "0.0002" ||
 		points[2].Metric != "open_interest" || points[2].Value != "1234" ||
-		points[2].BarTime != second.Unix() || !points[2].Received.Equal(second.Add(time.Minute)) {
+		points[2].BarTime != second.Unix() || !points[2].Received.Equal(second.Add(30*time.Second)) {
 		t.Fatalf("unexpected cutoff-safe USD-M observations: %+v", points)
 	}
 }

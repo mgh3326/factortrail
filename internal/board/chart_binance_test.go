@@ -90,7 +90,7 @@ func TestBinanceChartDrawsSpotKlines(t *testing.T) {
 				return
 			}
 		}
-		t.Fatal("browser probe did not run")
+		t.Fatalf("browser probe did not run: %.300s", html)
 	})
 }
 

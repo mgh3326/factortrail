@@ -133,7 +133,7 @@ func (s server) chartRequest(r *http.Request) (market, symbol, tf string, ok boo
 	if tf == "" {
 		tf = "1h"
 	}
-	ok = s.chartAvailable(market) && autotrader.ValidMarket(market) && autotrader.ValidSymbol(symbol) && chartStep(tf) != 0 && (tf != "4h" || market == "binance")
+	ok = s.chartAvailable(market) && autotrader.ValidMarket(market) && autotrader.ValidSymbol(symbol) && chartMarketStep(market, tf) != 0
 	return
 }
 
@@ -227,10 +227,14 @@ type chartPoll struct {
 	Positions map[string]string `json:"positions,omitempty"`
 }
 
-func chartStep(tf string) time.Duration {
-	if tf == "4h" {
+func chartMarketStep(market, tf string) time.Duration {
+	if market == "binance" && tf == "4h" {
 		return 4 * time.Hour
 	}
+	return chartStep(tf)
+}
+
+func chartStep(tf string) time.Duration {
 	for _, t := range chartTimeframes {
 		if t.TF == tf {
 			return t.Step
@@ -293,14 +297,16 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	if !ok {
 		return view
 	}
-	in.step, in.tf, in.now = chartStep(tf), tf, now
+	in.step, in.tf, in.now = chartMarketStep(market, tf), tf, now
 	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
 	if panelsOnly {
 		buildChartData(&view, in)
 		return view
 	}
 	in.scored = s.scoredPredictions(ctx, &view, market, symbol, in.bars, from, now)
-	in.lines = s.activeLines(ctx, &view, market, symbol, tf)
+	if chartStep(tf) != 0 {
+		in.lines = s.activeLines(ctx, &view, market, symbol, tf)
+	}
 	posResults := s.loadPositions(ctx, &view, market, symbol, now)
 	buildChartData(&view, in)
 	addPositionOverlay(view.Data, posResults)

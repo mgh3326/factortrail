@@ -18,7 +18,7 @@ const binanceNoPivotNote = "바이낸스 현물 마감 봉에서 계산한 확�
 // It reports false, with the reason on the view, when no bar could be read.
 func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf string, days int, now time.Time) (chartInput, bool) {
 	view.Source = binanceSourceLabel
-	count := min(days*int(24*time.Hour/chartStep(tf)), binancepublic.MaxCount)
+	count := min(days*int(24*time.Hour/chartMarketStep("binance", tf)), binancepublic.MaxCount)
 	klines, err := s.binance.ClosedUntil(ctx, symbol, tf, now, count)
 	if err != nil {
 		view.Err = "바이낸스 현물 봉을 불러오지 못했습니다"
