@@ -209,6 +209,9 @@ func TestChartPanelsKeyChangesWhenHistoricalBarArrives(t *testing.T) {
 	first := read()
 	at := time.Date(2026, 1, 2, 6, 0, 0, 0, time.UTC)
 	u.bars = strings.TrimSuffix(chartBars("1h"), "]") + "," + chartBarJSON(at, "65000000", "65300000", "64900000", "65200000", "") + "]"
+	// The chart's AT reads are shared for chartReadTTL (hk 8880): the arrival is seen after it.
+	base := nowFunc()
+	nowFunc = func() time.Time { return base.Add(chartReadTTL + time.Second) }
 	new := read()
 	if first.Last != new.Last || first.Key == new.Key {
 		t.Fatalf("historical slot must change the context key with the same last bar: %v -> %v", first, new)

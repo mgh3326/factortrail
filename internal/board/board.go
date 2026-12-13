@@ -97,6 +97,8 @@ type server struct {
 	krSessionCalendar KRSessionCalendar
 	upbitResearch     UpbitResearchClient
 	latest            *latestRunCache
+	// reads keeps the AT reads of stored runs, which never change (hk 8880).
+	reads *runReads
 }
 
 // New renders the board with live updates disabled: the board still serves
@@ -169,7 +171,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache()}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache()}
 	for _, opt := range opts {
 		opt(&s)
 	}
@@ -277,8 +279,23 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.Method == http.MethodHead && headIsHeaderOnly(mux, r) {
+			// A liveness probe asks HEAD of the pages every 30 s; running the
+			// page would read AT for a body that is thrown away (hk 8880).
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	}), nil
+}
+
+// headIsHeaderOnly reports whether a HEAD request is answered with 200 and no
+// work: it matched a GET page route of the board. /events is a stream and the
+// assets are static, so both keep their own handlers; an unknown path keeps
+// the mux's 404.
+func headIsHeaderOnly(mux *http.ServeMux, r *http.Request) bool {
+	_, pattern := mux.Handler(r)
+	return strings.HasPrefix(pattern, "GET /") && pattern != "GET /events" && !strings.HasPrefix(pattern, "GET /assets/")
 }
 
 func (s server) trackRoute(name string, next http.HandlerFunc) http.HandlerFunc {
@@ -815,7 +832,7 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		}{selected.Market, symbol, name, selected.url("/", ""), detailURL, first, view, research}, http.StatusOK)
 		return
 	}
-	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
+	run, err := s.symbolRun(r.Context(), selected.Market, selected.RunID, symbol)
 	if err != nil {
 		s.upstreamError(w, r, err, "종목 상세를 불러올 수 없습니다.")
 		return
@@ -824,8 +841,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		// The v1 symbol projection keeps factor validation_state but omits the
 		// run-level source provenance. Read that evidence from the stored run
 		// endpoint and leave it unknown if the projection is unavailable.
-		if storedRun, readErr := s.source.Run(r.Context(), selected.Market, selected.RunID); readErr == nil {
-			run.FactorValidation = storedRun.FactorValidation
+		if factors, readErr := s.factorValidation(r.Context(), selected.Market, selected.RunID); readErr == nil {
+			run.FactorValidation = factors
 		}
 	}
 	rowKindExplicit := query.Get("row_kind") != ""
@@ -980,7 +997,7 @@ func (s server) requestLiveRSI(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	run, err := s.source.Symbol(r.Context(), market, runID, symbol)
+	run, err := s.symbolRun(r.Context(), market, runID, symbol)
 	if err != nil || !applies(run, boardName) {
 		http.NotFound(w, r)
 		return

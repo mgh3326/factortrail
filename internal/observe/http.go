@@ -45,7 +45,7 @@ func MCPRoute(path string) string {
 // Every static asset shares the "/assets" label.
 func BoardRoute(path string) string {
 	switch {
-	case path == "/", path == "/symbol", path == "/symbol/search", path == "/symbol/prices",
+	case path == "/", path == "/symbol", path == "/symbol/search", path == "/symbol/chart", path == "/symbol/chart/data", path == "/symbol/prices",
 		path == "/symbol/context", path == "/run-notice", path == "/latest-status", path == "/events",
 		path == "/live-rsi", path == "/live-rsi/request", path == "/movers", path == "/industry",
 		path == "/strategies", path == "/strategies/confirm", path == "/strategies/approve",

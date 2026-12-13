@@ -25,6 +25,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/mcp"
+	"github.com/mgh3326/factortrail/internal/memo"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -416,7 +417,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		calendar = minuteSessionAdapter{provider: provider, latest: true}
 		rsiCalendar = minuteSessionAdapter{provider: provider}
 		stored = provider
-		opts = append(opts, board.WithKRSessionCalendar(krxSessionCalendar{provider: provider}))
+		krxCalendar := newKRXSessionCalendar(provider)
+		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
 		opts = append(opts, board.WithChart(provider))
 		if cfg.PredictionsDSN != "" {
@@ -445,7 +447,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 
 		}
 		if boardRSI != nil {
-			boardRSI.SetSessionCalendar(krxSessionCalendar{provider: provider})
+			boardRSI.SetSessionCalendar(krxCalendar)
 		}
 	}
 	if latest != nil || stored != nil {
@@ -565,13 +567,32 @@ const calendarQueryTimeout = 3 * time.Second
 
 type krxSessionCalendar struct {
 	provider *autotrader.Provider
+	// answers keeps each KST date's answer: whether a date is a session does
+	// not change within the day, and one lookup ran 24.6 s of SQL upstream
+	// (hk 8880). Nil asks AT every time.
+	answers *memo.Cache[string, bool]
+}
+
+// calendarFailureTTL keeps a failed lookup from being retried by every request:
+// callers fall back to stored dates meanwhile.
+const calendarFailureTTL = time.Minute
+
+func newKRXSessionCalendar(provider *autotrader.Provider) krxSessionCalendar {
+	return krxSessionCalendar{provider: provider, answers: &memo.Cache[string, bool]{ErrTTL: calendarFailureTTL, Max: 64}}
 }
 
 func (c krxSessionCalendar) IsKRXSession(ctx context.Context, date string) (bool, error) {
-	day, err := time.Parse("2006-01-02", date)
-	if err != nil {
+	if _, err := time.Parse("2006-01-02", date); err != nil {
 		return false, err
 	}
+	if c.answers == nil {
+		return c.lookup(ctx, date)
+	}
+	return c.answers.Get(ctx, date, func(ctx context.Context) (bool, error) { return c.lookup(ctx, date) })
+}
+
+func (c krxSessionCalendar) lookup(ctx context.Context, date string) (bool, error) {
+	day, _ := time.Parse("2006-01-02", date)
 	ctx, cancel := context.WithTimeout(ctx, calendarQueryTimeout)
 	defer cancel()
 	year, month, d := day.Date()

@@ -27,6 +27,10 @@ const (
 	// symbol; runs are read firstRunBatch at a time.
 	firstRunLimit = 12
 	firstRunBatch = 4
+	// firstMissStreak stops the search once this many consecutive runs answered
+	// 404: a symbol that dropped out of the stored runs is not worth the rest
+	// of the bound (hk 8880).
+	firstMissStreak = 2 * firstRunBatch
 	// decisionDays is the widest window retro_decisions accepts.
 	decisionDays = 365
 	// priceAtPages bounds the minute-bar pages read to reach a cutoff.
@@ -110,7 +114,7 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 	if pinned != nil {
 		board, rowKind = pinned.board, effectiveRowKind(pinned.row.RowKind)
 	}
-	summaries, err := s.source.Runs(ctx, market)
+	summaries, err := s.recentRuns(ctx, market)
 	if err != nil {
 		history.listFailed = true
 		return history
@@ -126,6 +130,7 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 	if len(older) > firstRunLimit {
 		older = older[:firstRunLimit]
 	}
+	misses := 0
 	for start := 0; start < len(older); start += firstRunBatch {
 		batch := older[start:min(start+firstRunBatch, len(older))]
 		runs := make([]autotrader.ScoringRun, len(batch))
@@ -135,7 +140,7 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				runs[i], errs[i] = s.source.Symbol(ctx, market, summary.ID, symbol)
+				runs[i], errs[i] = s.symbolRun(ctx, market, summary.ID, symbol)
 			}()
 		}
 		wg.Wait()
@@ -146,9 +151,13 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 				var call *autotrader.CallError
 				if !errors.As(errs[i], &call) || call.Status != http.StatusNotFound {
 					history.failed++
+					misses = 0
+				} else {
+					misses++
 				}
 				continue
 			}
+			misses = 0
 			hit := symbolRowIn(runs[i], symbol, board, rowKind)
 			switch {
 			case hit == nil:
@@ -159,7 +168,7 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 				history.previous = hit
 			}
 		}
-		if history.previous != nil {
+		if history.previous != nil || misses >= firstMissStreak {
 			break
 		}
 	}

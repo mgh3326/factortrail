@@ -1,0 +1,161 @@
+// Package memo is a small bounded cache with single-flight loading. The board
+// uses it to read an immutable or slowly changing AT answer once instead of on
+// every page view (hk 8880).
+package memo
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/observe"
+)
+
+// Cache keeps loaded values for TTL (forever when TTL is 0) and holds at most
+// Max entries, dropping the oldest first. Concurrent Gets of one key share a
+// single load; a waiter leaves on its own context without cancelling the load.
+//
+// A failed load is kept for ErrTTL only when KeepErr says so (every error when
+// KeepErr is nil and ErrTTL is positive); otherwise the next Get loads again.
+type Cache[K comparable, V any] struct {
+	TTL, ErrTTL time.Duration
+	Max         int
+	KeepErr     func(error) bool
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+
+	mu      sync.Mutex
+	entries map[K]*entry[V]
+	order   []K
+}
+
+type entry[V any] struct {
+	value  V
+	err    error
+	at     time.Time
+	flight *flight[V]
+}
+
+// flight is one load in progress. Its outcome is handed to every Get that
+// waited on it, kept or not, so N waiters of a failing key see one failure
+// instead of running N loads in turn.
+type flight[V any] struct {
+	done      chan struct{}
+	value     V
+	err       error
+	completed bool
+}
+
+func (c *Cache[K, V]) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *Cache[K, V]) fresh(e *entry[V], now time.Time) bool {
+	ttl := c.TTL
+	if e.err != nil {
+		ttl = c.ErrTTL
+	} else if ttl == 0 {
+		return true
+	}
+	return now.Sub(e.at) < ttl
+}
+
+// Get returns the cached value for key or loads it. The load runs under a
+// context that keeps ctx's values (its trace) but not its cancellation, because
+// the waiters share its outcome.
+func (c *Cache[K, V]) Get(ctx context.Context, key K, load func(context.Context) (V, error)) (V, error) {
+	for {
+		c.mu.Lock()
+		if c.entries == nil {
+			c.entries = make(map[K]*entry[V])
+		}
+		e := c.entries[key]
+		switch {
+		case e != nil && e.flight != nil:
+			f := e.flight
+			c.mu.Unlock()
+			// The wait is time blocked on the shared read.
+			stop := observe.ATWait(ctx)
+			select {
+			case <-f.done:
+				stop()
+				if f.completed {
+					return f.value, f.err
+				}
+				continue // the owner panicked: load again
+			case <-ctx.Done():
+				stop()
+				var zero V
+				return zero, ctx.Err()
+			}
+		case e != nil && c.fresh(e, c.now()):
+			value, err := e.value, e.err
+			c.mu.Unlock()
+			return value, err
+		}
+		if e == nil {
+			e = &entry[V]{}
+			c.entries[key] = e
+			c.order = append(c.order, key)
+			c.evict(key)
+		}
+		f := &flight[V]{done: make(chan struct{})}
+		e.flight = f
+		c.mu.Unlock()
+
+		return c.finish(key, e, f, load, ctx)
+	}
+}
+
+// finish runs the load for the entry this Get owns and publishes its outcome.
+// A panic in load removes the entry and wakes the waiters before it propagates.
+func (c *Cache[K, V]) finish(key K, e *entry[V], f *flight[V], load func(context.Context) (V, error), ctx context.Context) (V, error) {
+	defer func() {
+		c.mu.Lock()
+		keep := f.completed && (f.err == nil || (c.ErrTTL > 0 && (c.KeepErr == nil || c.KeepErr(f.err))))
+		if keep {
+			e.value, e.err, e.at = f.value, f.err, c.now()
+			e.flight = nil
+		} else if c.entries[key] == e {
+			delete(c.entries, key)
+			c.forget(key)
+		}
+		c.mu.Unlock()
+		close(f.done)
+	}()
+	value, err := load(context.WithoutCancel(ctx))
+	f.value, f.err, f.completed = value, err, true
+	return value, err
+}
+
+// evict drops the oldest idle entries beyond Max. keep is the entry being
+// added. Callers hold mu.
+func (c *Cache[K, V]) evict(keep K) {
+	for c.Max > 0 && len(c.entries) > c.Max {
+		dropped := false
+		for i, key := range c.order {
+			if key == keep || c.entries[key].flight != nil {
+				continue
+			}
+			delete(c.entries, key)
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			dropped = true
+			break
+		}
+		if !dropped {
+			return
+		}
+	}
+}
+
+func (c *Cache[K, V]) forget(key K) {
+	for i, k := range c.order {
+		if k == key {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			return
+		}
+	}
+}
