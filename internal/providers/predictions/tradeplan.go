@@ -35,6 +35,8 @@ const (
 const (
 	MaxSourceRef = 500
 	MaxTargets   = 3
+	// MaxLadderLevels bounds the entry levels of a ladder.
+	MaxLadderLevels = 5
 	// MaxPlanContext bounds the stored context snapshot.
 	MaxPlanContext = 64 << 10
 	// MaxPlanBars bounds the bars one plan reads: its window from published_at
@@ -43,6 +45,13 @@ const (
 	// LiveWindow is how long after published_at a plan can still be recorded as live.
 	LiveWindow = 5 * time.Minute
 )
+
+// LadderLevel is one limit level of an entry ladder: the price and the share of
+// the position it takes. Both are exact decimal strings.
+type LadderLevel struct {
+	Price  string `json:"price"`
+	Weight string `json:"weight"`
+}
 
 // TradePlan is what a caller writes. There is no created_at and no
 // record_mode: the database stamps both. Prices are exact decimal strings.
@@ -62,6 +71,9 @@ type TradePlan struct {
 	Partial     string
 	ExpiresAt   time.Time
 	Rationale   string
+	// Ladder splits the entry into limit levels (hk 8863); empty is the single
+	// zone. Only with entry_rule touch.
+	Ladder []LadderLevel
 	// Context is the server-computed snapshot of what was known at
 	// PublishedAt (internal/plancontext). InsertPlan requires it.
 	Context json.RawMessage
@@ -86,6 +98,8 @@ type PlanRow struct {
 	Partial     string    `json:"partial"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	Rationale   *string   `json:"rationale"`
+	// Ladder is the entry ladder; absent for a plan without one.
+	Ladder []LadderLevel `json:"ladder,omitempty"`
 	// Context is the snapshot stored with the plan.
 	Context json.RawMessage `json:"context"`
 	// RecordMode is live when created_at is at most five minutes after
@@ -202,6 +216,42 @@ func (p TradePlan) Validate() error {
 			return invalid("a short's targets fall, the first below entry_low (target %d)", i+1)
 		}
 		prev = price
+	}
+	return p.validateLadder(low, high)
+}
+
+// validateLadder checks the optional entry ladder: one to MaxLadderLevels
+// distinct prices inside or at the zone, positive weights that sum to exactly
+// one, and only with the touch rule (a ladder is limit orders).
+func (p TradePlan) validateLadder(low, high *big.Rat) error {
+	if len(p.Ladder) == 0 {
+		return nil
+	}
+	if p.EntryRule != RuleTouch {
+		return invalid("a ladder needs entry_rule touch")
+	}
+	if len(p.Ladder) > MaxLadderLevels {
+		return invalid("ladder holds 1 to %d levels", MaxLadderLevels)
+	}
+	sum := new(big.Rat)
+	seen := map[string]bool{}
+	for i, l := range p.Ladder {
+		price, ok1 := validDecimal(l.Price)
+		weight, ok2 := validDecimal(l.Weight)
+		if !ok1 || !ok2 || price.Sign() <= 0 || weight.Sign() <= 0 {
+			return invalid("ladder level %d needs a positive decimal price and weight", i+1)
+		}
+		if price.Cmp(low) < 0 || price.Cmp(high) > 0 {
+			return invalid("ladder level %d price must be inside or at the entry zone", i+1)
+		}
+		if seen[price.RatString()] {
+			return invalid("ladder prices must differ (level %d)", i+1)
+		}
+		seen[price.RatString()] = true
+		sum.Add(sum, weight)
+	}
+	if sum.Cmp(big.NewRat(1, 1)) != 0 {
+		return invalid("ladder weights must sum to 1")
 	}
 	return nil
 }
