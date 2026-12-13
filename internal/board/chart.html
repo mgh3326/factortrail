@@ -36,6 +36,7 @@
   {{end}}
   {{with .LineMsg}}<p class="chart-note chart-line-msg" role="status">{{.}}</p>{{end}}
   {{with .LineErr}}<p class="chart-note chart-line-err" role="alert">{{.}}</p>{{end}}
+  {{with .Source}}<p class="muted chart-note chart-source" data-source="bars">봉 출처 · {{.}}</p>{{end}}
   {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="none">{{.}}</p>{{end}}
   <div class="chart-status-slot">{{template "chart-status" .}}</div>
   {{if .CanDraw}}

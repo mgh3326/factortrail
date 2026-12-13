@@ -396,6 +396,9 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 	}
 	opts = append(opts, board.WithCollectionStatus(collectionReader, usage))
+	// Binance spot chart and the crypto symbol search's Binance pairs read the
+	// public market data API only: no key, no account.
+	opts = append(opts, board.WithBinance(binancepublic.New()))
 	var latest *autotrader.MinuteRequests
 	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader

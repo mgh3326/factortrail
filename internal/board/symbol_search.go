@@ -20,11 +20,9 @@ func (s server) searchSymbol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	choices := s.findSymbols(r.Context(), selected, term)
-	for _, choice := range choices {
-		if strings.EqualFold(choice.Symbol, term) {
-			http.Redirect(w, r, choice.URL, http.StatusSeeOther)
-			return
-		}
+	if exact := exactChoices(choices, term); len(exact) > 0 && (!cryptoMarket(selected.Market) || len(exact) == 1) {
+		http.Redirect(w, r, exact[0].URL, http.StatusSeeOther)
+		return
 	}
 	if len(choices) == 1 {
 		http.Redirect(w, r, choices[0].URL, http.StatusSeeOther)
@@ -35,6 +33,17 @@ func (s server) searchSymbol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, "symbol-search", symbolSearchPage{Market: selected.Market, Query: term, Choices: choices}, http.StatusOK)
+}
+
+// exactChoices are the choices whose code (or pair, for crypto) is the query.
+func exactChoices(choices []symbolChoice, term string) []symbolChoice {
+	var exact []symbolChoice
+	for _, choice := range choices {
+		if strings.EqualFold(choice.Symbol, term) || (choice.Pair != "" && strings.EqualFold(choice.Pair, term)) {
+			exact = append(exact, choice)
+		}
+	}
+	return exact
 }
 
 func looksLikeSymbolCode(value string) bool {
@@ -52,6 +61,9 @@ func looksLikeMarketCode(market, value string) bool {
 }
 
 func (s server) findSymbols(ctx context.Context, selected selection, term string) []symbolChoice {
+	if cryptoMarket(selected.Market) {
+		return s.findCryptoSymbols(ctx, term)
+	}
 	bySymbol := make(map[string][]string)
 	if run, ok := s.newestRun(ctx, selected.Market); ok {
 		for _, rows := range run.Boards {
