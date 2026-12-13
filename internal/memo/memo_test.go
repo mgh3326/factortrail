@@ -1,0 +1,185 @@
+package memo
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type clock struct{ now time.Time }
+
+func (c *clock) Now() time.Time          { return c.now }
+func (c *clock) advance(d time.Duration) { c.now = c.now.Add(d) }
+
+func counting(calls *atomic.Int32, value string, err error) func(context.Context) (string, error) {
+	return func(context.Context) (string, error) {
+		calls.Add(1)
+		return value, err
+	}
+}
+
+func TestValueIsLoadedOnceUntilItExpires(t *testing.T) {
+	clk := &clock{now: time.Unix(1000, 0)}
+	c := &Cache[string, string]{TTL: 30 * time.Second, Now: clk.Now}
+	var calls atomic.Int32
+	for range 3 {
+		if v, err := c.Get(context.Background(), "k", counting(&calls, "v", nil)); err != nil || v != "v" {
+			t.Fatalf("Get = %q, %v", v, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("loads = %d, want 1 inside the TTL", calls.Load())
+	}
+	clk.advance(29 * time.Second)
+	_, _ = c.Get(context.Background(), "k", counting(&calls, "v", nil))
+	if calls.Load() != 1 {
+		t.Fatalf("loads = %d, want 1 at 29 s", calls.Load())
+	}
+	clk.advance(time.Second)
+	_, _ = c.Get(context.Background(), "k", counting(&calls, "v2", nil))
+	if calls.Load() != 2 {
+		t.Fatalf("loads = %d, want 2 once the TTL passed", calls.Load())
+	}
+}
+
+func TestZeroTTLKeepsValuesForever(t *testing.T) {
+	clk := &clock{now: time.Unix(1000, 0)}
+	c := &Cache[string, string]{Now: clk.Now}
+	var calls atomic.Int32
+	_, _ = c.Get(context.Background(), "k", counting(&calls, "v", nil))
+	clk.advance(1000 * time.Hour)
+	_, _ = c.Get(context.Background(), "k", counting(&calls, "v", nil))
+	if calls.Load() != 1 {
+		t.Fatalf("loads = %d, want 1", calls.Load())
+	}
+}
+
+func TestErrorsAreNotKeptUnlessAskedTo(t *testing.T) {
+	boom, gone := errors.New("boom"), errors.New("gone")
+	clk := &clock{now: time.Unix(1000, 0)}
+	c := &Cache[string, string]{ErrTTL: time.Minute, KeepErr: func(err error) bool { return errors.Is(err, gone) }, Now: clk.Now}
+	var calls atomic.Int32
+	for range 2 {
+		if _, err := c.Get(context.Background(), "a", counting(&calls, "", boom)); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("an unkept error loaded %d times, want 2", calls.Load())
+	}
+	calls.Store(0)
+	for range 2 {
+		if _, err := c.Get(context.Background(), "b", counting(&calls, "", gone)); !errors.Is(err, gone) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("a kept error loaded %d times, want 1", calls.Load())
+	}
+	clk.advance(time.Minute)
+	_, _ = c.Get(context.Background(), "b", counting(&calls, "", gone))
+	if calls.Load() != 2 {
+		t.Fatalf("a kept error loaded %d times after ErrTTL, want 2", calls.Load())
+	}
+}
+
+func TestConcurrentGetsShareOneLoad(t *testing.T) {
+	c := &Cache[string, string]{TTL: time.Minute}
+	var calls atomic.Int32
+	release := make(chan struct{})
+	load := func(context.Context) (string, error) {
+		calls.Add(1)
+		<-release
+		return "v", nil
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if v, err := c.Get(context.Background(), "k", load); err != nil || v != "v" {
+				t.Errorf("Get = %q, %v", v, err)
+			}
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("loads = %d, want 1", calls.Load())
+	}
+}
+
+func TestWaiterLeavesOnItsOwnContextAndLoadFinishes(t *testing.T) {
+	c := &Cache[string, string]{TTL: time.Minute}
+	release := make(chan struct{})
+	started := make(chan struct{})
+	go func() {
+		_, _ = c.Get(context.Background(), "k", func(context.Context) (string, error) {
+			close(started)
+			<-release
+			return "v", nil
+		})
+	}()
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Get(ctx, "k", func(context.Context) (string, error) { return "x", nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiter err = %v, want context.Canceled", err)
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var calls atomic.Int32
+		if v, _ := c.Get(context.Background(), "k", counting(&calls, "other", nil)); v == "v" && calls.Load() == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the leader's value was not kept")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestLoadSurvivesTheLeadersCancellation(t *testing.T) {
+	c := &Cache[string, string]{TTL: time.Minute}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	v, err := c.Get(ctx, "k", func(ctx context.Context) (string, error) { return "v", ctx.Err() })
+	if err != nil || v != "v" {
+		t.Fatalf("Get = %q, %v: the load must not see the caller's cancellation", v, err)
+	}
+}
+
+func TestOldestEntryIsDroppedBeyondMax(t *testing.T) {
+	c := &Cache[string, string]{Max: 2}
+	var calls atomic.Int32
+	for _, k := range []string{"a", "b", "c"} {
+		_, _ = c.Get(context.Background(), k, counting(&calls, k, nil))
+	}
+	calls.Store(0)
+	_, _ = c.Get(context.Background(), "b", counting(&calls, "b", nil))
+	_, _ = c.Get(context.Background(), "c", counting(&calls, "c", nil))
+	if calls.Load() != 0 {
+		t.Fatalf("newest entries were dropped: %d loads", calls.Load())
+	}
+	_, _ = c.Get(context.Background(), "a", counting(&calls, "a", nil))
+	if calls.Load() != 1 {
+		t.Fatalf("oldest entry was kept: %d loads", calls.Load())
+	}
+}
+
+func TestPanicInLoadReleasesTheKey(t *testing.T) {
+	c := &Cache[string, string]{TTL: time.Minute}
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = c.Get(context.Background(), "k", func(context.Context) (string, error) { panic("x") })
+	}()
+	var calls atomic.Int32
+	if v, err := c.Get(context.Background(), "k", counting(&calls, "v", nil)); err != nil || v != "v" || calls.Load() != 1 {
+		t.Fatalf("Get after panic = %q, %v, %d loads", v, err, calls.Load())
+	}
+}
