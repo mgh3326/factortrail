@@ -183,3 +183,38 @@ func TestPanicInLoadReleasesTheKey(t *testing.T) {
 		t.Fatalf("Get after panic = %q, %v, %d loads", v, err, calls.Load())
 	}
 }
+
+// TestWaitersOfAFailingLoadShareItsError: N concurrent Gets of one failing key
+// run one load and all see its error (not N loads in turn), and the next Get
+// after it still loads again.
+func TestWaitersOfAFailingLoadShareItsError(t *testing.T) {
+	boom := errors.New("boom")
+	c := &Cache[string, string]{TTL: time.Minute}
+	var calls atomic.Int32
+	release := make(chan struct{})
+	load := func(context.Context) (string, error) {
+		calls.Add(1)
+		<-release
+		return "", boom
+	}
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Get(context.Background(), "k", load); !errors.Is(err, boom) {
+				t.Errorf("err = %v, want boom", err)
+			}
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("loads = %d, want 1 shared by the waiters", calls.Load())
+	}
+	var again atomic.Int32
+	if v, err := c.Get(context.Background(), "k", counting(&again, "v", nil)); err != nil || v != "v" || again.Load() != 1 {
+		t.Fatalf("the failure was kept: %q, %v, %d loads", v, err, again.Load())
+	}
+}

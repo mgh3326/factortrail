@@ -11,14 +11,15 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
-// Stored runs never change once written (hk 8880), so the reads of one run id
-// are kept instead of asked of AT on every page view. The run list is the one
-// read that does change: it is shared for runListTTL.
+// A stored run's scores never change, so the run-level read (factor
+// validation) is kept for good. What AT attaches at read time does change:
+// the run list, and the level plan on a symbol row (the newest plan build
+// that used the run). Those are shared for 30 s. A 404 from the symbol read
+// cannot be told from an AT outage or a flag that is off, so it is kept for
+// that long too (hk 8880).
 const (
-	runListTTL = 30 * time.Second
-	// A run that does not hold the symbol never will; the 404 is kept as long
-	// as the run read itself.
-	symbolMissTTL   = 24 * time.Hour
+	runListTTL      = 30 * time.Second
+	symbolReadTTL   = 30 * time.Second
 	symbolReadsMax  = 512
 	factorReadsMax  = 64
 	runListReadsMax = 8
@@ -42,14 +43,14 @@ func readClock() time.Time { return nowFunc() }
 
 func newRunReads() *runReads {
 	return &runReads{
-		symbols: memo.Cache[symbolKey, autotrader.ScoringRun]{ErrTTL: symbolMissTTL, Max: symbolReadsMax, KeepErr: isSymbolMiss, Now: readClock},
+		symbols: memo.Cache[symbolKey, autotrader.ScoringRun]{TTL: symbolReadTTL, ErrTTL: symbolReadTTL, Max: symbolReadsMax, KeepErr: isSymbolMiss, Now: readClock},
 		factors: memo.Cache[runKey, map[string]autotrader.FactorValidation]{Max: factorReadsMax, Now: readClock},
 		lists:   memo.Cache[string, []autotrader.ScoringRunSummary]{TTL: runListTTL, Max: runListReadsMax, Now: readClock},
 		charts:  memo.Cache[chartKey, chartAT]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
 	}
 }
 
-// isSymbolMiss reports AT's 404 for a run that does not hold the symbol.
+// isSymbolMiss reports a 404: the run does not hold the symbol (or AT could not say).
 func isSymbolMiss(err error) bool {
 	var call *autotrader.CallError
 	return errors.As(err, &call) && call.Status == http.StatusNotFound
@@ -57,7 +58,7 @@ func isSymbolMiss(err error) bool {
 
 func normalRun(market, id string) runKey { return runKey{market, strings.ToLower(id)} }
 
-// symbolRun reads run id's projection of symbol once per process.
+// symbolRun reads run id's projection of symbol, shared for symbolReadTTL.
 func (s server) symbolRun(ctx context.Context, market, id, symbol string) (autotrader.ScoringRun, error) {
 	if s.reads == nil {
 		return s.source.Symbol(ctx, market, id, symbol)
@@ -88,12 +89,13 @@ func (s server) factorValidation(ctx context.Context, market, id string) (map[st
 }
 
 // recentRuns lists the market's stored runs, newest first. It reuses the
-// latest-run cache's list while that is fresh, else one shared read per
+// latest-run cache's list while that is fresh and holds more than the newest
+// run (the foreground check publishes only that one), else one shared read per
 // runListTTL.
 func (s server) recentRuns(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
 	if s.latest != nil {
 		cached := s.latest.snapshot(market)
-		if len(cached.runs) > 0 && time.Since(cached.fetched) < runListTTL {
+		if len(cached.runs) > 1 && time.Since(cached.fetched) < runListTTL {
 			return cached.runs, nil
 		}
 	}

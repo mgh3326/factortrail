@@ -23,6 +23,8 @@ type speedSource struct {
 	held    map[string]bool        // run id -> holds the symbol
 	factors map[string]at.FactorValidation
 	failAll bool
+	// plan is attached to the symbol row at read time, as AT does.
+	plan *at.DerivedLevelPlan
 }
 
 func (s *speedSource) count(name string) {
@@ -110,7 +112,14 @@ func (s *speedSource) Symbol(_ context.Context, _, id, _ string) (at.ScoringRun,
 	if !s.held[id] {
 		return at.ScoringRun{}, &at.CallError{Code: at.ErrorCodeUpstreamUnavailable, Status: http.StatusNotFound}
 	}
-	return s.body(id), nil
+	run := s.body(id)
+	for name, rows := range run.Boards {
+		for i := range rows {
+			rows[i].DerivedLevelPlan = s.plan
+		}
+		run.Boards[name] = rows
+	}
+	return run, nil
 }
 
 func speedRuns(n int) []at.ScoringRunSummary {
@@ -183,11 +192,12 @@ func TestSymbolPageReadsAtMostOncePerRun(t *testing.T) {
 			t.Errorf("view %d made AT calls: %s", i+2, describe(v))
 		}
 	}
-	// The run list is the one read that changes: it is read again after its TTL.
-	advance(runListTTL + time.Second)
+	// What AT attaches at read time (the run list, a row's level plan) is
+	// shared for 30 s, then read again; the run-level factor read is not.
+	advance(symbolReadTTL + time.Second)
 	serve(t, h, "GET", target)
-	if v := src.take(); v["Runs"] != 1 || v["Symbol"] != 0 || v["Run"] != 0 {
-		t.Errorf("after the run list expired: %s, want one Runs call and nothing else", describe(v))
+	if v := src.take(); v["Runs"] != 1 || v["Symbol"] != 1+firstMissStreak || v["Run"] != 0 {
+		t.Errorf("after 31 s: %s, want Runs 1, Symbol %d and no Run call", describe(v), 1+firstMissStreak)
 	}
 }
 
@@ -441,5 +451,70 @@ func TestChartBarFailureIsNotShared(t *testing.T) {
 	chart.mu.Unlock()
 	if body := serve(t, h, "GET", chartPath+"1h").Body.String(); strings.Contains(body, "AT 저장 봉을 불러오지 못했습니다") {
 		t.Fatalf("the failure was kept: %.300s", body)
+	}
+}
+
+// TestSymbolReadSeesAPlanAttachedAfterTheFirstView: AT attaches the level plan
+// to a stored run's symbol row when it is read, so a view made before the plan
+// build must not keep showing "no plan" (or a superseded plan) for good.
+func TestSymbolReadSeesAPlanAttachedAfterTheFirstView(t *testing.T) {
+	advance := frozenClock(t)
+	src := newSpeedSource()
+	s := server{source: src, reads: newRunReads()}
+	id := src.runs[0].ID
+	first, err := s.symbolRun(context.Background(), "kr", id, "SYN1")
+	if err != nil || first.Boards["buy"][0].DerivedLevelPlan != nil {
+		t.Fatalf("first read = %v, plan %v", err, first.Boards["buy"][0].DerivedLevelPlan)
+	}
+	src.plan = &at.DerivedLevelPlan{State: "active", BuyLimitPrice: stringPtr("100")}
+	if again, _ := s.symbolRun(context.Background(), "kr", id, "SYN1"); again.Boards["buy"][0].DerivedLevelPlan != nil {
+		t.Fatal("a read inside the TTL asked AT again")
+	}
+	advance(symbolReadTTL + time.Second)
+	later, err := s.symbolRun(context.Background(), "kr", id, "SYN1")
+	if err != nil || later.Boards["buy"][0].DerivedLevelPlan == nil {
+		t.Fatalf("the plan attached after the first view is not shown after the TTL: %v", err)
+	}
+	src.plan = &at.DerivedLevelPlan{State: "active", BuyLimitPrice: stringPtr("90")}
+	advance(symbolReadTTL + time.Second)
+	if replaced, _ := s.symbolRun(context.Background(), "kr", id, "SYN1"); *replaced.Boards["buy"][0].DerivedLevelPlan.BuyLimitPrice != "90" {
+		t.Fatal("a replaced plan is not shown after the TTL")
+	}
+}
+
+// TestSymbolMissIsNotKeptForLong: a 404 can be an AT outage or a flag that is
+// off, so the next read after the TTL asks again.
+func TestSymbolMissIsNotKeptForLong(t *testing.T) {
+	advance := frozenClock(t)
+	src := newSpeedSource()
+	s := server{source: src, reads: newRunReads()}
+	id := src.runs[3].ID
+	if _, err := s.symbolRun(context.Background(), "kr", id, "SYN1"); err == nil {
+		t.Fatal("run 3 holds no SYN1 yet")
+	}
+	src.held[id] = true
+	if _, err := s.symbolRun(context.Background(), "kr", id, "SYN1"); err == nil {
+		t.Fatal("a miss inside the TTL asked AT again")
+	}
+	advance(symbolReadTTL + time.Second)
+	if _, err := s.symbolRun(context.Background(), "kr", id, "SYN1"); err != nil {
+		t.Fatalf("a miss outlived the TTL: %v", err)
+	}
+}
+
+// TestSymbolHistoryNeedsMoreThanTheNewestRunInTheCachedList: the foreground
+// newest-run check leaves a one-run list in the latest-run cache; that is not
+// a history, so the shared list read is used.
+func TestSymbolHistoryNeedsMoreThanTheNewestRunInTheCachedList(t *testing.T) {
+	frozenClock(t)
+	src := newSpeedSource()
+	newest := src.body(src.runs[0].ID)
+	h, err := New(src, func(s *server) { s.latest.store("kr", src.runs[:1], newest) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve(t, h, "GET", "/symbol?market=kr&run="+newest.ID+"&symbol=SYN1")
+	if got := src.take(); got["Runs"] != 1 {
+		t.Fatalf("calls = %s, want one Runs call", describe(got))
 	}
 }

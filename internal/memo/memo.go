@@ -30,10 +30,20 @@ type Cache[K comparable, V any] struct {
 }
 
 type entry[V any] struct {
-	value   V
-	err     error
-	at      time.Time
-	loading chan struct{}
+	value  V
+	err    error
+	at     time.Time
+	flight *flight[V]
+}
+
+// flight is one load in progress. Its outcome is handed to every Get that
+// waited on it, kept or not, so N waiters of a failing key see one failure
+// instead of running N loads in turn.
+type flight[V any] struct {
+	done      chan struct{}
+	value     V
+	err       error
+	completed bool
 }
 
 func (c *Cache[K, V]) now() time.Time {
@@ -64,15 +74,18 @@ func (c *Cache[K, V]) Get(ctx context.Context, key K, load func(context.Context)
 		}
 		e := c.entries[key]
 		switch {
-		case e != nil && e.loading != nil:
-			done := e.loading
+		case e != nil && e.flight != nil:
+			f := e.flight
 			c.mu.Unlock()
 			// The wait is time blocked on the shared read.
 			stop := observe.ATWait(ctx)
 			select {
-			case <-done:
+			case <-f.done:
 				stop()
-				continue
+				if f.completed {
+					return f.value, f.err
+				}
+				continue // the owner panicked: load again
 			case <-ctx.Done():
 				stop()
 				var zero V
@@ -89,35 +102,32 @@ func (c *Cache[K, V]) Get(ctx context.Context, key K, load func(context.Context)
 			c.order = append(c.order, key)
 			c.evict(key)
 		}
-		done := make(chan struct{})
-		e.loading = done
+		f := &flight[V]{done: make(chan struct{})}
+		e.flight = f
 		c.mu.Unlock()
 
-		return c.finish(key, e, done, load, ctx)
+		return c.finish(key, e, f, load, ctx)
 	}
 }
 
 // finish runs the load for the entry this Get owns and publishes its outcome.
 // A panic in load removes the entry and wakes the waiters before it propagates.
-func (c *Cache[K, V]) finish(key K, e *entry[V], done chan struct{}, load func(context.Context) (V, error), ctx context.Context) (V, error) {
-	var value V
-	var err error
-	completed := false
+func (c *Cache[K, V]) finish(key K, e *entry[V], f *flight[V], load func(context.Context) (V, error), ctx context.Context) (V, error) {
 	defer func() {
 		c.mu.Lock()
-		keep := completed && (err == nil || (c.ErrTTL > 0 && (c.KeepErr == nil || c.KeepErr(err))))
+		keep := f.completed && (f.err == nil || (c.ErrTTL > 0 && (c.KeepErr == nil || c.KeepErr(f.err))))
 		if keep {
-			e.value, e.err, e.at = value, err, c.now()
-			e.loading = nil
+			e.value, e.err, e.at = f.value, f.err, c.now()
+			e.flight = nil
 		} else if c.entries[key] == e {
 			delete(c.entries, key)
 			c.forget(key)
 		}
 		c.mu.Unlock()
-		close(done)
+		close(f.done)
 	}()
-	value, err = load(context.WithoutCancel(ctx))
-	completed = true
+	value, err := load(context.WithoutCancel(ctx))
+	f.value, f.err, f.completed = value, err, true
 	return value, err
 }
 
@@ -127,7 +137,7 @@ func (c *Cache[K, V]) evict(keep K) {
 	for c.Max > 0 && len(c.entries) > c.Max {
 		dropped := false
 		for i, key := range c.order {
-			if key == keep || c.entries[key].loading != nil {
+			if key == keep || c.entries[key].flight != nil {
 				continue
 			}
 			delete(c.entries, key)
