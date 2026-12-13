@@ -73,7 +73,7 @@
 {{if .Receipt}}<div class="empty" role="status" data-run-id="{{.Receipt.RunID}}" data-pending="{{if eq .Receipt.Status "pending"}}true{{else}}false{{end}}" data-status-url="/kr-analysis/status?run_id={{.Receipt.RunID}}" data-reload-url="/kr-analysis?date={{.Date}}{{if .Preset}}&preset={{.Preset}}{{end}}&run_id={{.Receipt.RunID}}&kind={{.RequestKind}}">{{if eq .Receipt.Status "pending"}}분석 실행 중입니다. 완료를 확인하고 있습니다.{{else if eq .Receipt.Status "computed"}}분석 결과가 저장되었습니다.{{else if eq .Receipt.Status "not_computable"}}필요한 입력이 부족해 계산할 수 없습니다.{{else if eq .Receipt.Status "failed"}}분석 실행에 실패했습니다. 기존 저장 결과는 유지됩니다.{{else}}실행 상태: {{.Receipt.Status}}{{end}}</div>{{end}}
 </div>
 {{end}}
-<script defer src="/assets/kr-research.js"></script>
+<script defer src="{{asset "kr-research.js"}}"></script>
 {{template "end"}}
 {{end}}
 

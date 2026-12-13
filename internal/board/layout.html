@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true,"responseHandling":[{"code":"204","swap":false},{"code":"401","swap":false},{"code":"403","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true},{"code":"...","swap":true}]}'>
   <title>{{.}} · Factortrail</title>
-  <link rel="stylesheet" href="/assets/app.css">
-  <script defer src="/assets/htmx.min.js"></script>
+  <link rel="stylesheet" href="{{asset "app.css"}}">
+  <script defer src="{{asset "htmx.min.js"}}"></script>
 </head>
 <body hx-history="false">
 <header><a href="/">Factortrail</a><nav aria-label="메뉴"><a href="/kr-analysis">국내 분석</a><a href="/orders">주문·체결</a>{{if hasStrategies}}<a href="/strategies">전략</a>{{end}}{{if hasOrderBoard}}<a href="/order-approvals">승인함</a>{{end}}{{if hasPlans}}<a href="/plans">매매 계획</a>{{end}}</nav></header>
