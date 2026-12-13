@@ -59,6 +59,8 @@ type chartView struct {
 	ChannelNote string
 	StatusHead  string
 	StatusRows  []chartStatusRow
+	// OBRows lists the last five order block boxes under the status panel.
+	OBRows []chartOBRow
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
 	// lines are off for it. CanDraw shows the drawing form, Lines the active
 	// saved lines with their retire buttons, LineMsg and LineErr the answer to

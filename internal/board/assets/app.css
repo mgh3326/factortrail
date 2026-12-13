@@ -318,6 +318,9 @@ header nav { display: flex; gap: 1rem; }
 .chart-lines td, .chart-lines th { white-space: normal; }
 .chart-lines td:nth-child(2) { white-space: nowrap; }
 .chart-scores tr.blind th { color: var(--accent); }
+.chart-ob tr[data-ob="bull"] th { color: var(--hit); }
+.chart-ob tr[data-ob="bear"] th { color: var(--up); }
+.chart-ob td { white-space: normal; }
 .chart-legend, .chart-note { margin: .3rem 0 0; font-size: .75rem; }
 .chart-draw[hidden] { display: none; }
 .chart-draw fieldset { margin: .25rem 0 0; padding: .25rem .5rem; border: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; font-size: .8125rem; }

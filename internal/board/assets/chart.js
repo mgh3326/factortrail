@@ -40,6 +40,7 @@
     const legend = root.querySelector('.chart-ohlc');
     const status = root.querySelector('.chart-status-slot');
     const fibToggle = root.querySelector('.chart-fib-toggle');
+    const obToggle = root.querySelector('.chart-ob-toggle');
     const seed = root.querySelector('script[type="application/json"]');
     if (!LW || !holder || !seed) return;
     let data = JSON.parse(seed.textContent);
@@ -70,6 +71,104 @@
     });
     const gaps = chart.addHistogramSeries({ priceScaleId: 'gap', priceLineVisible: false, lastValueVisible: false });
     chart.priceScale('gap').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
+
+    // Order block boxes (hk 8861): a series primitive that paints the boxes the
+    // server computed; it places them from the data and decides nothing.
+    const obLayer = {
+      boxes: [], on: true, request: null,
+      attached(p) { this.request = p.requestUpdate; },
+      detached() { this.request = null; },
+      updateAllViews() {},
+      paneViews() { return [obView]; },
+    };
+    const obView = {
+      zOrder: () => 'bottom',
+      renderer: () => ({
+        draw(target) {
+          if (!obLayer.on || !obLayer.boxes.length) return;
+          target.useBitmapCoordinateSpace((scope) => paintBoxes(scope, obLayer.boxes));
+        },
+      }),
+    };
+    candles.attachPrimitive(obLayer);
+
+    function paintBoxes(scope, boxes) {
+      const ctx = scope.context;
+      const px = scope.horizontalPixelRatio;
+      const py = scope.verticalPixelRatio;
+      const ts = chart.timeScale();
+      const x = (t) => { const v = ts.timeToCoordinate(t); return v == null ? null : Math.round(v * px); };
+      const y = (p) => { const v = candles.priceToCoordinate(p); return v == null ? null : Math.round(v * py); };
+      ctx.save();
+      ctx.font = Math.round(10 * py) + 'px sans-serif';
+      ctx.textBaseline = 'bottom';
+      boxes.forEach((b, i) => {
+        const x1 = x(b.t);
+        const x2 = x(b.to_t);
+        const yt = y(b.top_y);
+        const yb = y(b.bottom_y);
+        if (x1 == null || x2 == null || yt == null || yb == null) return;
+        const color = b.bull ? c.hit : c.up;
+        const fade = b.failed ? 0.35 : 1;
+        const left = Math.min(x1, x2);
+        const width = Math.max(Math.abs(x2 - x1), 2 * px);
+        ctx.globalAlpha = fade;
+        ctx.fillStyle = alpha(color, 0.18);
+        ctx.fillRect(left, Math.min(yt, yb), width, Math.abs(yb - yt) || py);
+        ctx.strokeStyle = alpha(color, 0.9);
+        ctx.lineWidth = px;
+        ctx.setLineDash([]);
+        ctx.strokeRect(left + 0.5, Math.min(yt, yb) + 0.5, width, Math.abs(yb - yt) || py);
+        // Ladder ticks: short marks at the left edge, longer once the level was reached.
+        b.ladder.forEach((l) => {
+          const yl = y(l.y);
+          if (yl == null) return;
+          ctx.globalAlpha = fade * (l.touched_t ? 1 : 0.7);
+          ctx.lineWidth = (l.touched_t ? 2 : 1) * px;
+          ctx.beginPath();
+          ctx.moveTo(left, yl + 0.5);
+          ctx.lineTo(left + (l.touched_t ? 14 : 8) * px, yl + 0.5);
+          ctx.stroke();
+        });
+        ctx.globalAlpha = fade;
+        ctx.lineWidth = px;
+        // Stop: dashed at the wick end.
+        const ys = y(b.stop_y);
+        if (ys != null) {
+          ctx.setLineDash([5 * px, 4 * px]);
+          ctx.strokeStyle = alpha(c.miss, 0.95);
+          ctx.beginPath();
+          ctx.moveTo(left, ys + 0.5);
+          ctx.lineTo(left + width, ys + 0.5);
+          ctx.stroke();
+        }
+        // First target: dotted, only when a confirmed swing existed at formation.
+        const y1 = b.t1_y ? y(b.t1_y) : null;
+        if (y1 != null) {
+          ctx.setLineDash([2 * px, 3 * px]);
+          ctx.strokeStyle = alpha(color, 0.9);
+          ctx.beginPath();
+          ctx.moveTo(left, y1 + 0.5);
+          ctx.lineTo(left + width, y1 + 0.5);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        // State label above (support) or below (resistance) the box, for the
+        // last five boxes (the ones the list names) so older boxes do not crowd the chart.
+        if (i < boxes.length - 5) return;
+        ctx.globalAlpha = Math.max(fade, 0.6);
+        ctx.fillStyle = color;
+        ctx.textBaseline = b.bull ? 'top' : 'bottom';
+        ctx.fillText(b.label, left + 2 * px, b.bull ? Math.max(yt, yb) + 2 * py : Math.min(yt, yb) - 2 * py);
+      });
+      ctx.restore();
+    }
+
+    function applyOb() {
+      obLayer.on = !obToggle || obToggle.checked;
+      if (obLayer.request) obLayer.request();
+    }
+    if (obToggle) obToggle.addEventListener('change', applyOb);
 
     let overlays = [];
     let fibSeries = [];
@@ -141,6 +240,8 @@
         });
       });
       applyFib();
+      obLayer.boxes = d.ob || [];
+      applyOb();
 
       (d.drawn || []).forEach((ln) => {
         (ln.segs || []).forEach((g) => {

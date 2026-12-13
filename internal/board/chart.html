@@ -9,7 +9,7 @@
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트"></div>
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>
-  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}</div>
+  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}</div>
   {{if $.CanDraw}}
   <form class="chart-draw" hidden method="post" action="/symbol/chart/lines" hx-post="/symbol/chart/lines" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="선 그리기">
     <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
@@ -30,6 +30,7 @@
   <p class="muted chart-legend">실선 확정 피벗 · 점선 미확정 후보 · 큰 동그라미(대) 5/5 구간의 극값, 작은 동그라미(소) 2/2 피벗 · 흐린 선은 이후 종가가 넘어선 값 · 회색 띠는 미수집/불명 · 시각은 KST{{with $.ReadAt}} · <span class="chart-read-at">{{.}}</span>{{end}}</p>
   {{with .Chan}}<p class="muted chart-legend">긴 점선 · {{.Title}} · 확정 피벗만 사용, 오른쪽 끝까지 연장</p>{{end}}
   {{if .Fib}}<div class="muted chart-legend">{{range .Fib}}<p>{{.Summary}}</p>{{end}}<p>0=구간 끝, 1=구간 시작, 1 초과는 시작을 넘어선 연장(파선) · 수준은 구간이 확정된 봉부터만 그립니다</p></div>{{end}}
+  {{if .OB}}<p class="muted chart-legend">오더블록 후보 · {{(index .OB 0).Rule}} · 초록 지지(하락 봉이 다음 상승 봉에 감싸임)·빨강 저항(반대), 박스 = 감싸인 봉의 몸통, 파선 = 손절(꼬리 끝), 눈금 = 진입 25%(상단)·25%(중간)·50%(하단), 점선 = 1차 목표(형성 시점까지 확정된 직전 스윙) · 1차 목표 도달 시 절반 청산, 손절을 체결 평균가로 이동 · 감싸는 봉이 마감될 때 박스가 고정되며 다시 그리지 않습니다 · 흐린 박스는 실패(손절·무효) · 최근 {{len .OB}}개(최대 20개)</p>{{end}}
   {{if .Drawn}}<p class="muted chart-legend">그린 선 · 황색 실선은 저장한 수평선·추세선·채널(오른쪽 끝까지 연장), 작은 점은 앵커 · 저장한 시각이 속한 봉 이후에 마감한 {{$.TF}} 봉의 종가로 판단합니다({{drawnRule}})</p>{{end}}
   {{if .Marks}}<p class="muted chart-legend">예측 표시 · ▲ 위쪽 예측 ▼ 아래쪽 예측 · 초록 적중 · 주황 실패 · 회색 진행 중/불명 · 점선 선분은 블라인드(과거 시점 재현) · ✓ 적중 ✗ 실패 ? 불명</p>{{end}}
   {{end}}
@@ -74,6 +75,16 @@
     <tbody>{{range .StatusRows}}<tr data-line="{{.Kind}}"><th scope="row">{{.Name}}</th><td>{{.Price}}</td><td>{{.Close}}</td><td>{{.Cross}}</td><td>{{.Forming}}</td></tr>{{end}}</tbody>
   </table></div>
   <p class="muted chart-note">마감은 닫힌 봉의 종가만 · 같으면 위/아래로 세지 않고 "같음" · 형성 중 봉은 마감으로 세지 않음 · 저장 봉이 없거나 가격·분봉 수집 범위를 모르는 봉은 불명 · 봉 시각은 시작 시각(KST)</p>
+</div>
+{{end}}
+{{if .OBRows}}
+<div class="chart-scores chart-ob" role="group" aria-label="오더블록">
+  <h3>오더블록 <small class="muted">최근 {{len .OBRows}}개 · ob-v1 · 닫힌 봉만 사용</small></h3>
+  <div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">구분</th><th scope="col">형성</th><th scope="col">박스(하단–상단)</th><th scope="col">손절</th><th scope="col">1차 목표</th><th scope="col">상태</th><th scope="col">맥락</th></tr></thead>
+    <tbody>{{range .OBRows}}<tr data-ob="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Formed}}</td><td>{{.Box}}</td><td>{{.Stop}}</td><td>{{.T1}}</td><td>{{.State}}</td><td>{{.Flags}}</td></tr>{{end}}</tbody>
+  </table></div>
+  <p class="muted chart-note">상태는 형성 후 마감된 봉으로만 판단 · 진입 단계는 가장 깊이 닿은 사다리 · 맥락은 기록용이며 박스 성립 조건이 아닙니다</p>
 </div>
 {{end}}{{end}}
 
