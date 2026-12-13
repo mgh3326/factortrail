@@ -13,6 +13,7 @@ import (
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -210,28 +211,17 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	from := to.AddDate(0, 0, -(days - 1))
 	mk := retroMarket(market)
 
-	bars, barUnknowns, err := readChartPages[autotrader.BarRow](func(cursor *string) (autotrader.Result, error) {
-		m, limit := autotrader.GetBarsParamsMarket(mk), 500
-		return s.chart.GetBars(ctx, &autotrader.GetBarsParams{
-			Symbol: symbol, Market: &m, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
-			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
-		})
+	reads, err := s.chartReads(ctx, chartKey{mk, symbol, tf, from.Format("2006-01-02")}, func(ctx context.Context) (chartAT, error) {
+		return s.readChartAT(ctx, mk, symbol, tf, from, to)
 	})
 	if err != nil {
 		view.Err = "AT 저장 봉을 불러오지 못했습니다 · " + chartErrorText(err)
 		return view
 	}
 	s.markCollectionRead("board", "research."+mk+"_candles_"+tf)
-	pivots, pivotUnknowns, pivotErr := readChartPages[autotrader.PivotRow](func(cursor *string) (autotrader.Result, error) {
-		m, limit, prov := autotrader.PivotLevelsParamsMarket(mk), 500, autotrader.PivotLevelsParamsIncludeProvisional("true")
-		return s.chart.PivotLevels(ctx, &autotrader.PivotLevelsParams{
-			Symbol: symbol, Market: &m, Tf: autotrader.PivotLevelsParamsTf(tf), Limit: &limit, Cursor: cursor, IncludeProvisional: &prov,
-			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
-		})
-	})
-	if pivotErr != nil {
-		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(pivotErr))
-		pivots = nil
+	bars, barUnknowns, pivots, pivotUnknowns := reads.bars, reads.barUnknowns, reads.pivots, reads.pivotUnknowns
+	if reads.pivotErr != nil {
+		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(reads.pivotErr))
 	}
 	scored := s.scoredPredictions(ctx, &view, market, symbol, from, now)
 	lines := s.activeLines(ctx, &view, market, symbol, tf)
@@ -243,6 +233,70 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	}
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
+}
+
+// chartKey names one stored-bar read: the day the window starts on moves the
+// key at midnight KST.
+type chartKey struct{ market, symbol, tf, from string }
+
+// chartAT is what the AT bar and pivot reads of one chart answered. The bars
+// are the read: without them there is no chart. A pivot failure is kept with
+// the answer so the polls inside chartReadTTL do not retry it.
+type chartAT struct {
+	bars          []autotrader.BarRow
+	barUnknowns   []chartUnknown
+	pivots        []autotrader.PivotRow
+	pivotUnknowns []chartUnknown
+	pivotErr      error
+}
+
+// chartReadTTL is how long a chart's AT reads are shared. The browser polls
+// every 30 s; each tab, and each chart switch, would otherwise repeat the
+// reads (hk 8880). Saved lines and predictions are not part of it: they are
+// read from the store on every view.
+const chartReadTTL = 30 * time.Second
+
+func (s server) chartReads(ctx context.Context, key chartKey, load func(context.Context) (chartAT, error)) (chartAT, error) {
+	if s.reads == nil {
+		return load(ctx)
+	}
+	return s.reads.charts.Get(ctx, key, load)
+}
+
+// readChartAT reads the bars and the pivots together: the pivot read does not
+// depend on the bars, and the two together took the sum of their times.
+func (s server) readChartAT(ctx context.Context, mk, symbol, tf string, from, to time.Time) (chartAT, error) {
+	var out chartAT
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctx, st := observe.Start(ctx, observe.StageChartPivots)
+		defer st.End()
+		out.pivots, out.pivotUnknowns, out.pivotErr = readChartPages[autotrader.PivotRow](func(cursor *string) (autotrader.Result, error) {
+			m, limit, prov := autotrader.PivotLevelsParamsMarket(mk), 500, autotrader.PivotLevelsParamsIncludeProvisional("true")
+			return s.chart.PivotLevels(ctx, &autotrader.PivotLevelsParams{
+				Symbol: symbol, Market: &m, Tf: autotrader.PivotLevelsParamsTf(tf), Limit: &limit, Cursor: cursor, IncludeProvisional: &prov,
+				From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
+			})
+		})
+		st.Query(len(out.pivots))
+		if out.pivotErr != nil {
+			out.pivots = nil
+		}
+	}()
+	barCtx, st := observe.Start(ctx, observe.StageChartBars)
+	var err error
+	out.bars, out.barUnknowns, err = readChartPages[autotrader.BarRow](func(cursor *string) (autotrader.Result, error) {
+		m, limit := autotrader.GetBarsParamsMarket(mk), 500
+		return s.chart.GetBars(barCtx, &autotrader.GetBarsParams{
+			Symbol: symbol, Market: &m, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
+			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
+		})
+	})
+	st.Query(len(out.bars))
+	st.End()
+	<-done
+	return out, err
 }
 
 func chartErrorText(err error) string {

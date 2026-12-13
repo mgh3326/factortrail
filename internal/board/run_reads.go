@@ -22,6 +22,7 @@ const (
 	symbolReadsMax  = 512
 	factorReadsMax  = 64
 	runListReadsMax = 8
+	chartReadsMax   = 64
 )
 
 type runKey struct{ market, id string }
@@ -34,6 +35,7 @@ type runReads struct {
 	symbols memo.Cache[symbolKey, autotrader.ScoringRun]
 	factors memo.Cache[runKey, map[string]autotrader.FactorValidation]
 	lists   memo.Cache[string, []autotrader.ScoringRunSummary]
+	charts  memo.Cache[chartKey, chartAT]
 }
 
 func readClock() time.Time { return nowFunc() }
@@ -43,6 +45,7 @@ func newRunReads() *runReads {
 		symbols: memo.Cache[symbolKey, autotrader.ScoringRun]{ErrTTL: symbolMissTTL, Max: symbolReadsMax, KeepErr: isSymbolMiss, Now: readClock},
 		factors: memo.Cache[runKey, map[string]autotrader.FactorValidation]{Max: factorReadsMax, Now: readClock},
 		lists:   memo.Cache[string, []autotrader.ScoringRunSummary]{TTL: runListTTL, Max: runListReadsMax, Now: readClock},
+		charts:  memo.Cache[chartKey, chartAT]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
 	}
 }
 
@@ -85,16 +88,13 @@ func (s server) factorValidation(ctx context.Context, market, id string) (map[st
 }
 
 // recentRuns lists the market's stored runs, newest first. It reuses the
-// latest-run cache's list while that is fresh (a cold cache starts its
-// refresh), else one shared read per runListTTL.
+// latest-run cache's list while that is fresh, else one shared read per
+// runListTTL.
 func (s server) recentRuns(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
 	if s.latest != nil {
 		cached := s.latest.snapshot(market)
 		if len(cached.runs) > 0 && time.Since(cached.fetched) < runListTTL {
 			return cached.runs, nil
-		}
-		if cached.fetched.IsZero() {
-			s.latest.refreshIfDue(ctx, market)
 		}
 	}
 	if s.reads == nil {

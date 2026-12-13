@@ -287,8 +287,23 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.Method == http.MethodHead && headIsHeaderOnly(mux, r) {
+			// A liveness probe asks HEAD of the pages every 30 s; running the
+			// page would read AT for a body that is thrown away (hk 8880).
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	}), nil
+}
+
+// headIsHeaderOnly reports whether a HEAD request is answered with 200 and no
+// work: it matched a GET page route of the board. /events is a stream and the
+// assets are static, so both keep their own handlers; an unknown path keeps
+// the mux's 404.
+func headIsHeaderOnly(mux *http.ServeMux, r *http.Request) bool {
+	_, pattern := mux.Handler(r)
+	return strings.HasPrefix(pattern, "GET /") && pattern != "GET /events" && !strings.HasPrefix(pattern, "GET /assets/")
 }
 
 func (s server) trackRoute(name string, next http.HandlerFunc) http.HandlerFunc {

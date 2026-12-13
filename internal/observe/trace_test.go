@@ -59,6 +59,43 @@ func TestBoardRouteNamesLatestStatus(t *testing.T) {
 	}
 }
 
+// The chart panel and its 30 s poll are board routes with their own labels,
+// not "other" (hk 8880).
+func TestBoardRouteNamesTheChartRoutes(t *testing.T) {
+	for _, path := range []string{"/symbol/chart", "/symbol/chart/data"} {
+		if got := observe.BoardRoute(path); got != path {
+			t.Fatalf("BoardRoute(%s) = %q, want %s", path, got, path)
+		}
+	}
+	if got := observe.BoardRoute("/symbol/chart/other"); got != "other" {
+		t.Fatalf("BoardRoute(/symbol/chart/other) = %q, want other", got)
+	}
+}
+
+// The chart's two AT reads are stages of their own in Server-Timing.
+func TestChartReadStagesAreNamed(t *testing.T) {
+	h := observe.Instrument(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, bars := observe.Start(r.Context(), observe.StageChartBars)
+		bars.Query(11)
+		bars.End()
+		_, pivots := observe.Start(r.Context(), observe.StageChartPivots)
+		pivots.Query(4)
+		pivots.End()
+		_, _ = w.Write([]byte("{}"))
+	}), observe.NewMetrics(), nil, observe.BoardRoute)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/symbol/chart/data?market=upbit&symbol=KRW-BTC", nil))
+	timing := rr.Header().Get("Server-Timing")
+	for _, want := range []string{"chart.bars;dur=", "chart.pivots;dur="} {
+		if !strings.Contains(timing, want) {
+			t.Fatalf("Server-Timing %q lacks %q", timing, want)
+		}
+	}
+	if strings.Contains(timing, "other") {
+		t.Fatalf("Server-Timing %q names a stage as other", timing)
+	}
+}
+
 // The board profile serves /mcp for board_page; its calls carry a fixed route
 // label and a fixed tool label.
 func TestBoardRouteNamesMCPAndToolLabelIsFixed(t *testing.T) {
