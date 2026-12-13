@@ -59,7 +59,9 @@ type chartView struct {
 	ReadAt      string
 	ChannelNote string
 	StatusHead  string
-	StatusRows  []chartStatusRow
+	// Source names where the bars were read from, shown under the chart.
+	Source     string
+	StatusRows []chartStatusRow
 	// StatusMore holds the levels beyond the nearest few, shown collapsed.
 	StatusMore []chartStatusRow
 	// OBRows lists the last five order block boxes under the status panel.
@@ -238,9 +240,7 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	in.lines = s.activeLines(ctx, &view, market, symbol, tf)
 	in.step, in.tf, in.now = chartStep(tf), tf, now
 	buildChartData(&view, in)
-	for _, u := range unknowns {
-		view.Notes = append(view.Notes, "미수집/불명 · "+u.Field+" · "+chartReason(u.Reason))
-	}
+	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
 }
@@ -274,14 +274,7 @@ func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf 
 		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(pivotErr))
 		pivots = nil
 	}
-	scored := s.scoredPredictions(ctx, &view, market, symbol, from, now)
-	lines := s.activeLines(ctx, &view, market, symbol, tf)
-	buildChartData(&view, chartInput{
-		bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto", step: chartStep(tf), tf: tf, scored: scored, lines: lines, now: now,
-	})
-	view.Notes = append(view.Notes, chartUnknownNotes(append(barUnknowns, pivotUnknowns...))...)
-	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
-	return view
+	return chartInput{bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto"}, append(barUnknowns, pivotUnknowns...), true
 }
 
 // rowUnknown is a per-row unknown of the retro/v1 envelope: data.N.<field>.
