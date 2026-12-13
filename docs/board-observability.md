@@ -33,6 +33,8 @@ to find its request later. Any other value is replaced by a generated id.
 | `scoring.runs` | the runs list read from the auto_trader scoring API (`Runs`, or `LatestRun` with a limit of one) | 1 per read | runs returned |
 | `scoring.run` | one run read | 1 per read | candidate rows across the run's boards |
 | `scoring.symbol` | one symbol's evidence read | 1 per read | candidate rows across the run's boards |
+| `chart.bars` | the stored bar read of a chart (`GetBars`, every page of one view); runs beside `chart.pivots` and only when the 30 s shared read is not fresh | 1 per read | bars returned |
+| `chart.pivots` | the pivot read of a chart (`PivotLevels`) | 1 per read | pivots returned |
 | `render` | executing the page or the htmx fragment template | 0 | 0 |
 
 `db.query` and `redis.read` are reserved names. At this revision the board

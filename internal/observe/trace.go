@@ -18,6 +18,8 @@ const (
 	StageScoringRuns       = "scoring.runs"
 	StageScoringRun        = "scoring.run"
 	StageScoringSymbol     = "scoring.symbol"
+	StageChartBars         = "chart.bars"
+	StageChartPivots       = "chart.pivots"
 	StageRender            = "render"
 	StageDBQuery           = "db.query"
 	StageRedisRead         = "redis.read"
@@ -26,6 +28,7 @@ const (
 
 var stageNames = map[string]bool{
 	StageAuth: true, StageScoringRuns: true, StageScoringRun: true, StageScoringSymbol: true,
+	StageChartBars: true, StageChartPivots: true,
 	StageRender: true, StageDBQuery: true, StageRedisRead: true,
 }
 
