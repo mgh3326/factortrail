@@ -145,19 +145,23 @@ func TestPositionEventChecksAndClockStamp(t *testing.T) {
 			t.Errorf("%s: err = %v", constraint, err)
 		}
 	}
-	shapes := []string{
-		// open without a side, with two sizes, a market entry carrying a ladder
-		"INSERT INTO factortrail.position_events (type, actor, chart_market, symbol, tf, quantity, entry_kind) VALUES ('open', 'a', 'binance', 'BINANCE:BTCUSDT', '1h', 1, 'market')",
-		"INSERT INTO factortrail.position_events (type, actor, chart_market, symbol, tf, side, quantity, notional, entry_kind) VALUES ('open', 'a', 'binance', 'BINANCE:BTCUSDT', '1h', 'long', 1, 5, 'market')",
-		"INSERT INTO factortrail.position_events (type, actor, chart_market, symbol, tf, side, quantity, entry_kind, ladder_prices, ladder_weights) VALUES ('open', 'a', 'binance', 'BINANCE:BTCUSDT', '1h', 'long', 1, 'market', '{1}', '{1}')",
-		// later events: a stop without a price, a partial of everything, a close carrying a side
-		"INSERT INTO factortrail.position_events (position_id, type, actor, chart_market, symbol, tf) VALUES (" + itoa(id) + ", 'stop_set', 'a', 'binance', 'BINANCE:BTCUSDT', '1h')",
-		"INSERT INTO factortrail.position_events (position_id, type, actor, chart_market, symbol, tf, price, fraction) VALUES (" + itoa(id) + ", 'take_partial', 'a', 'binance', 'BINANCE:BTCUSDT', '1h', 1, 1)",
-		"INSERT INTO factortrail.position_events (position_id, type, actor, chart_market, symbol, tf, side) VALUES (" + itoa(id) + ", 'close', 'a', 'binance', 'BINANCE:BTCUSDT', '1h', 'long')",
+	later := func(cols, vals string) string {
+		return "INSERT INTO factortrail.position_events (position_id, type, actor, chart_market, symbol, tf" + cols + ") VALUES (" + itoa(id) + ", " + vals + ")"
 	}
-	for _, sql := range shapes {
-		if _, err := s.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "position_events_") {
-			t.Errorf("%s: err = %v", sql, err)
+	const ident = "'a', 'binance', 'BINANCE:BTCUSDT', '1h'"
+	shapes := []struct{ constraint, sql string }{
+		// open without a side, with two sizes, a market entry carrying a ladder
+		{"position_events_shape", "INSERT INTO factortrail.position_events (type, actor, chart_market, symbol, tf, quantity, entry_kind) VALUES ('open', " + ident + ", 1, 'market')"},
+		{"position_events_shape", "INSERT INTO factortrail.position_events (type, actor, chart_market, symbol, tf, side, quantity, notional, entry_kind) VALUES ('open', " + ident + ", 'long', 1, 5, 'market')"},
+		{"position_events_shape", "INSERT INTO factortrail.position_events (type, actor, chart_market, symbol, tf, side, quantity, entry_kind, ladder_prices, ladder_weights) VALUES ('open', " + ident + ", 'long', 1, 'market', '{1}', '{1}')"},
+		// later events: a stop without a price, a partial of everything, a close carrying a side
+		{"position_events_shape", later("", "'stop_set', "+ident)},
+		{"position_events_shape", later(", price, fraction", "'take_partial', "+ident+", 1, 1")},
+		{"position_events_open_columns", later(", side", "'close', "+ident+", 'long'")},
+	}
+	for _, c := range shapes {
+		if _, err := s.pool.Exec(ctx, c.sql); err == nil || !strings.Contains(err.Error(), c.constraint) {
+			t.Errorf("%s: err = %v, want %s", c.sql, err, c.constraint)
 		}
 	}
 }
