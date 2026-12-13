@@ -123,6 +123,18 @@ func chartGrantMissing(err error) bool {
 func (p *Postgres) ReadChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	out, err := p.readChart(ctx, q)
+	if chartGrantMissing(err) {
+		reason := "stored_unavailable"
+		if q.Market == "crypto" && q.TF == "1d" {
+			reason = "daily_unavailable"
+		}
+		return chartseries.Result{Source: chartseries.Database, Reasons: []string{reason}}, nil
+	}
+	return out, err
+}
+
+func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
 	out := chartseries.Result{Source: chartseries.Database}
 	if q.TF == "1d" {
 		query := map[string]string{"kr": krChartDailyQuery, "us": usChartDailyQuery, "crypto": cryptoChartDailyQuery}[q.Market]
@@ -130,10 +142,6 @@ func (p *Postgres) ReadChart(ctx context.Context, q chartseries.Request) (charts
 			return out, errors.New("unsupported chart market")
 		}
 		rows, err := chartRows(ctx, p.pool, query, q)
-		if q.Market == "crypto" && chartGrantMissing(err) {
-			out.Reasons = append(out.Reasons, "daily_unavailable")
-			return out, nil
-		}
 		if err == nil {
 			out.Bars = chartseries.Daily(q, rows)
 		}

@@ -70,7 +70,14 @@ func (u *chartUpstream) ReadChart(_ context.Context, q chartseries.Request) (cha
 			}
 			return *p
 		}
-		r := chartseries.Row{At: row.Time, Venue: "upbit", Open: str(row.OpenPrice), High: str(row.HighPrice),
+		venue, segment := "upbit", ""
+		if q.Market == "kr" {
+			venue = "KRX"
+			if q.TF == "1h" {
+				segment = "KRX_REGULAR"
+			}
+		}
+		r := chartseries.Row{At: row.Time, Venue: venue, Segment: segment, Open: str(row.OpenPrice), High: str(row.HighPrice),
 			Low: str(row.LowPrice), Close: str(row.ClosePrice), Volume: str(row.Quantity)}
 		b := chartseries.Bar{Row: r, End: row.Time.Add(chartStep(q.TF)), Complete: row.MissingReason == nil && row.CoverageReason == nil}
 		if q.TF == "1h" {
@@ -426,5 +433,67 @@ func TestChartViewsCountUpstreamCalls(t *testing.T) {
 		if fillwire != tc.want || db != tc.want || atCalls != 0 {
 			t.Fatalf("%s: want Fillwire=%d DB reads=%d AT=0", tc.label, tc.want, tc.want)
 		}
+	}
+}
+
+type testChartSource func(context.Context, chartseries.Request) (chartseries.Result, error)
+
+func (f testChartSource) ReadChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
+	return f(ctx, q)
+}
+
+func TestKRChartSelectsKRXForCandlesAndPivots(t *testing.T) {
+	for _, tf := range []string{"1h", "1d"} {
+		t.Run(tf, func(t *testing.T) {
+			upstream := newChartUpstream(t)
+			src := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+				out := chartseries.Result{Source: chartseries.Database}
+				for i, day := range []int{22, 23, 24, 26, 29} {
+					at := time.Date(2025, 12, day, 0, 0, 0, 0, time.UTC)
+					end := at.Add(11 * time.Hour)
+					if tf == "1h" {
+						at = time.Date(2026, 1, 2, i, 0, 0, 0, time.UTC)
+						end = at.Add(time.Hour)
+					}
+					for _, venue := range []string{"KRX", "NTX"} {
+						segment := ""
+						if tf == "1h" {
+							segment = "KRX_REGULAR"
+							if venue == "NTX" {
+								segment = "NXT_OVERLAP"
+							}
+						}
+						h, c := "101", "100"
+						if venue == "NTX" {
+							h, c = "201", "200"
+						}
+						if i == 2 {
+							h = "120"
+							if venue == "NTX" {
+								h = "220"
+							}
+						}
+						out.Bars = append(out.Bars, chartseries.Bar{Row: chartseries.Row{
+							At: at, Venue: venue, Segment: segment, Open: c, High: h, Low: "99", Close: c,
+						}, End: end, Complete: true})
+					}
+				}
+				return out, nil
+			})
+			h := chartHandler(t, upstream, WithChart(src))
+			body := request(t, h, http.MethodGet, "/symbol/chart?market=kr&symbol=005930&tf="+tf, true, http.StatusOK)
+			data := chartJSON(t, body)
+			if len(data.Bars) != 5 {
+				t.Fatalf("%s candle count = %d, want 5", tf, len(data.Bars))
+			}
+			for i, b := range data.Bars {
+				if b.C != "100" || i > 0 && b.T <= data.Bars[i-1].T {
+					t.Fatalf("%s candle %d is not an ordered KRX candle: %+v", tf, i, b)
+				}
+			}
+			if len(data.Pivots) != 1 || data.Pivots[0].P != "120" || data.Pivots[0].Provisional {
+				t.Fatalf("%s pivots = %+v, want one confirmed KRX pivot", tf, data.Pivots)
+			}
+		})
 	}
 }

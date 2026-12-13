@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -342,12 +343,13 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		s.markCollectionRead("board", "public."+mk+"_candles_"+step)
 	}
+	bars := chartPlotBars(q, result.Bars)
 	in := chartInput{continuous: mk == "crypto", currency: currency}
 	var unknowns []chartUnknown
 	for _, reason := range result.Reasons {
 		unknowns = append(unknowns, chartUnknown{"data", reason})
 	}
-	for _, b := range result.Bars {
+	for _, b := range bars {
 		if b.At.Before(from) || !b.At.Before(until) {
 			continue
 		}
@@ -371,7 +373,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	}
 	_, stage := observe.Start(ctx, observe.StageChartPivots)
 	defer stage.End()
-	detection := chartseries.Detect(q, result.Bars)
+	detection := chartseries.Detect(q, bars)
 	for _, pivot := range detection.Pivots {
 		row := autotrader.PivotRow{Kind: autotrader.PivotRowKind(pivot.Kind), Price: &pivot.Price, BarTime: pivot.At,
 			Currency: currency, Provisional: pivot.ConfirmedAt.IsZero()}
@@ -390,6 +392,46 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		unknowns = append(unknowns, chartUnknown{"calendar", "unavailable"})
 	}
 	return in, unknowns, true
+}
+
+// chartPlotBars selects the same series for candles and pivots. Keep the
+// margin bars here for pivot detection, then trim the candles for display.
+func chartPlotBars(q chartseries.Request, bars []chartseries.Bar) []chartseries.Bar {
+	var venue, segment string
+	switch q.Market {
+	case "crypto":
+		venue = "upbit"
+	case "kr":
+		venue = "KRX"
+		if q.TF == "1h" {
+			segment = "KRX_REGULAR"
+		}
+	case "us":
+		if q.TF == "1h" {
+			segment = "US_REGULAR"
+		}
+		// Stored evidence may have multiple venue codes. Choose one even
+		// when the listing universe does not resolve the stock.
+		coverage := make(map[string]int)
+		for _, b := range bars {
+			if b.Segment == segment && !b.At.Before(q.From) && b.At.Before(q.Until) {
+				coverage[b.Venue]++
+			}
+		}
+		for candidate, count := range coverage {
+			if count > coverage[venue] || count == coverage[venue] && candidate < venue {
+				venue = candidate
+			}
+		}
+	}
+	var plot []chartseries.Bar
+	for _, b := range bars {
+		if b.Venue == venue && b.Segment == segment {
+			plot = append(plot, b)
+		}
+	}
+	slices.SortStableFunc(plot, func(a, b chartseries.Bar) int { return a.At.Compare(b.At) })
+	return slices.CompactFunc(plot, func(a, b chartseries.Bar) bool { return a.At.Equal(b.At) })
 }
 
 // rowUnknown is a per-row unknown of the retro/v1 envelope: data.N.<field>.
@@ -439,6 +481,8 @@ func chartReason(reason string) string {
 	switch reason {
 	case "revisions_unavailable":
 		return "경매 정정 자료 확인 불가"
+	case "stored_unavailable":
+		return "저장 봉 자료 확인 불가"
 	case "coverage_unavailable":
 		return "업비트 분봉 수집 범위 확인 불가"
 	case "daily_unavailable":

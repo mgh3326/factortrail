@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/factortrail/internal/chartseries"
 )
@@ -115,5 +116,48 @@ func TestChartQueriesAndMissingGrantsPostgres(t *testing.T) {
 	checkBar(read("us", "AAPL", "1d"), "3", "", true)
 	if kr := read("kr", "005930", "1d"); len(kr.Bars) != 2 || kr.Bars[0].Close != "102" || kr.Bars[1].Close != "101" {
 		t.Errorf("reconciled KRX/NTX = %+v", kr)
+	}
+	// Exercise the narrower industry-only privileges documented in service.md.
+	exec("REVOKE SELECT ON public.kr_candles_1d, public.krx_official_daily FROM " + role)
+	exec("GRANT SELECT (time, symbol, venue, close) ON public.kr_candles_1d TO " + role)
+	exec("GRANT SELECT (symbol, session_date, close_price) ON public.krx_official_daily TO " + role)
+	if kr := read("kr", "005930", "1d"); len(kr.Bars) != 0 || !slices.Contains(kr.Reasons, "stored_unavailable") {
+		t.Errorf("industry-only grants = %+v, want unavailable chart", kr)
+	}
+	exec("REVOKE SELECT ON public.us_candles_1m_evidence FROM " + role)
+	if us := read("us", "AAPL", "1h"); len(us.Bars) != 0 || !slices.Contains(us.Reasons, "stored_unavailable") {
+		t.Errorf("ungranted US minute = %+v, want unavailable chart", us)
+	}
+
+}
+
+func TestChartPermissionErrorLeavesSeriesUnavailable(t *testing.T) {
+	cfg, err := postgresConfig("postgres://reader:fixture@127.0.0.1/chart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fail before a network connection. CI separately runs the queries
+	// against a PostgreSQL role with the chart grants revoked.
+	cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+		return &pgconn.PgError{Code: "42501"}
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	db := &Postgres{pool: pool}
+	for _, market := range []string{"kr", "us", "crypto"} {
+		for _, tf := range []string{"1h", "1d"} {
+			if market == "crypto" && tf == "1d" {
+				continue // tested separately for its existing daily message
+			}
+			t.Run(market+"/"+tf, func(t *testing.T) {
+				result, err := db.ReadChart(context.Background(), chartseries.Request{Market: market, TF: tf})
+				if err != nil || len(result.Bars) != 0 || !slices.Contains(result.Reasons, "stored_unavailable") {
+					t.Errorf("result=%+v err=%v, want stored_unavailable with no bars", result, err)
+				}
+			})
+		}
 	}
 }

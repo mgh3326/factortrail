@@ -472,7 +472,8 @@ fillwire 차트 API에서 읽습니다. 조회한 시리즈를 API에서 제공�
   맞춰 집계합니다. 구간 끝에서 마지막 봉을 자릅니다. DB는 국내·미국 분봉 evidence
   뷰와 업비트 분봉 표를 읽습니다. KRX 경매 정정이 있으면 반영하고, 업비트 수집
   영수증으로 무체결이 확인된 분은 빈 분으로 인정합니다. 근거가 부족한 봉은 흐리게
-  표시하고 피벗 계산에서 제외합니다.
+  표시하고 피벗 계산에서 제외합니다. 국내 차트는 KRX 정규장 한 시리즈를 사용하고,
+  미국 차트는 정규장 한 거래소의 봉을 사용합니다.
 - **일봉**은 저장 일봉을 읽고, 완전한 KRX 공식 일봉이 있으면 같은 거래일의 KRX 봉에
   우선합니다. 국내·미국의 거래일과 미국 조기 마감은 AT가 쓰는 XKRX·XNYS 달력
   (`exchange-calendars 4.13.2`, AT의 국내 휴장일 보정 포함)의 2000–2050 스냅샷을
@@ -481,8 +482,12 @@ fillwire 차트 API에서 읽습니다. 조회한 시리즈를 API에서 제공�
   엄격히 비교하고 두 번째 오른쪽 봉의 마감에 확정합니다. 누락·미완성 봉 또는
   세션 경계를 건너뛰지 않습니다. 이어지는 두 최신 확정 봉의 고점·저점이 다르면
   진행 중인 시리즈에만 미확정 후보를 표시합니다. 업비트 예측 채점도 차트 봉을 재사용합니다.
-- DB의 업비트 일봉·수집 범위와 KRX 경매 정정에는 `hk 8910`의 SELECT 권한이
-  필요합니다. 권한이 없으면 해당 자료를 없음 또는 확인 불가로 표시합니다.
+- 차트 DB 조회에는 `hk 8203`의 `kr_candles_1d`·`us_candles_1d`·`krx_official_daily`
+  테이블 SELECT, `hk 8865`의 `kr_candles_1m_evidence`·`us_candles_1m_evidence`
+  뷰 SELECT, `hk 7788`의 `crypto_candles_1m` SELECT와 `crypto_instruments`의
+  `id`·`venue`·`venue_symbol` 열 SELECT가 필요합니다. 업비트 일봉·수집 범위와
+  KRX 경매 정정은 `hk 8910`에서 SELECT를 부여합니다. 실제 적용 여부는 배포할 환경의
+  보드 역할에서 확인합니다. 권한이 빠져 있으면 해당 자료를 없음 또는 확인 불가로 표시합니다.
 
 ### KR industry tab
 
@@ -492,7 +497,7 @@ fillwire 차트 API에서 읽습니다. 조회한 시리즈를 API에서 제공�
 
 #### Reuse
 
-board reader 역할(`at_factortrail_reader`)이 읽을 수 있는 자료와 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
+국내 업종 탭이 board reader 역할(`at_factortrail_reader`)로 읽는 열과 자료의 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
 
 | 표 | 쓰는 열 | 부여 | 상태 |
 | --- | --- | --- | --- |
