@@ -313,3 +313,25 @@ func TestChartLinesAndPlansAreKeyedByVenueAndSymbol(t *testing.T) {
 		}
 	}
 }
+
+// The line post keeps its 4 KiB body cap and its same-origin check ahead of
+// any form read, for the binance market as for the others.
+func TestChartLinePostBodyCapAndOriginComeBeforeFormParsing(t *testing.T) {
+	h, _, _ := binanceChartHandler(t, WithChartLines(&memLines{}))
+	form := url.Values{"market": {"binance"}, "symbol": {"BTCUSDT"}, "tf": {"1h"}, "kind": {"horizontal"}, "label": {strings.Repeat("x", maxLineForm*2)}}
+	if w := postChart(h, "/symbol/chart/lines", form, true, sameOriginHeader); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized same-origin post = %d, want 400 from the body cap", w.Code)
+	}
+	if w := postChart(h, "/symbol/chart/lines", form, true, "http://evil.example"); w.Code != http.StatusNotFound {
+		t.Errorf("oversized cross-origin post = %d, want 404", w.Code)
+	}
+	// Without a Binance source the binance market is not available for lines.
+	off, err := New(&fixture{}, WithChart(&atNeverAsked{t: t}), WithChartLines(&memLines{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := url.Values{"market": {"binance"}, "symbol": {"BTCUSDT"}, "tf": {"1h"}, "kind": {"horizontal"}, "t1": {"1765602000"}, "p1": {"90300"}}
+	if w := postChart(off, "/symbol/chart/lines", small, true, sameOriginHeader); w.Code != http.StatusNotFound {
+		t.Errorf("binance line post without the binance source = %d, want 404", w.Code)
+	}
+}

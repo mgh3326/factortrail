@@ -84,7 +84,7 @@ const maxLineForm = 4 << 10
 // chartLineRequest validates the chart identity of a line post.
 func (s server) chartLineRequest(w http.ResponseWriter, r *http.Request) (market, symbol, tf string, ok bool) {
 	w.Header().Set("Referrer-Policy", "same-origin")
-	if s.lines == nil || !s.chartAvailable(r.PostFormValue("market")) || !sameOrigin(r) {
+	if s.lines == nil || !sameOrigin(r) {
 		http.NotFound(w, r)
 		return "", "", "", false
 	}
@@ -97,7 +97,7 @@ func (s server) chartLineRequest(w http.ResponseWriter, r *http.Request) (market
 	if tf == "" {
 		tf = "1h"
 	}
-	if !autotrader.ValidMarket(market) || !autotrader.ValidSymbol(symbol) || chartStep(tf) == 0 || chartLineSymbol(market, symbol) == "" {
+	if !autotrader.ValidMarket(market) || !s.chartAvailable(market) || !autotrader.ValidSymbol(symbol) || chartStep(tf) == 0 || chartLineSymbol(market, symbol) == "" {
 		http.NotFound(w, r)
 		return "", "", "", false
 	}
