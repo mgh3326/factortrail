@@ -5,7 +5,6 @@ import (
 	"context"
 	"math/big"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -90,9 +89,8 @@ type bucket struct {
 }
 
 type decimalSum struct {
-	sum   big.Rat
-	scale int
-	null  bool
+	sum  big.Rat
+	null bool
 }
 
 func (s *decimalSum) add(v string) {
@@ -102,19 +100,17 @@ func (s *decimalSum) add(v string) {
 		return
 	}
 	s.sum.Add(&s.sum, n)
-	_, fraction, _ := strings.Cut(v, ".")
-	s.scale = max(s.scale, len(fraction))
 }
 
 func (s *decimalSum) text() string {
 	if s.null {
 		return ""
 	}
-	out := s.sum.FloatString(s.scale)
-	if s.scale > 0 {
-		out = strings.TrimRight(strings.TrimRight(out, "0"), ".")
+	digits, exact := s.sum.FloatPrec()
+	if !exact {
+		return ""
 	}
-	return out
+	return s.sum.FloatString(digits)
 }
 
 func (b *bucket) add(row Row) {
@@ -172,10 +168,11 @@ func Aggregate(q Request, rows []Row, step time.Duration, covered []Span, loaded
 		if b.Mixed {
 			b.Source = ""
 		}
-		b.Complete = b.Present >= b.Expected || b.Venue == "upbit" && covers(covered, b.At, b.End)
+		b.Complete = b.Present >= b.Expected
 		out = append(out, b.Bar)
 	}
 	orderBars(out)
+	ApplyUpbitCoverage(out, covered)
 	return out, unaligned
 }
 
@@ -191,6 +188,18 @@ func Union(spans []Span) []Span {
 		}
 	}
 	return out
+}
+
+// ApplyUpbitCoverage proves that missing minutes were empty, using collection
+// receipts from the same snapshot as the minute rows.
+func ApplyUpbitCoverage(bars []Bar, spans []Span) {
+	spans = Union(spans)
+	for i := range bars {
+		b := &bars[i]
+		if b.Venue == "upbit" && !b.Complete {
+			b.Complete = covers(spans, b.At, b.End)
+		}
+	}
 }
 
 func covers(spans []Span, start, end time.Time) bool {

@@ -22,7 +22,7 @@ type chartData struct {
 	Symbol  string `json:"symbol"`
 	TF      string `json:"tf"`
 	StepSec int64  `json:"step_s"`
-	// Source names where the bars came from (AT stored bars or Binance public klines).
+	// Source names the bar reader shown under the chart.
 	Source   string `json:"source,omitempty"`
 	Currency string `json:"currency"`
 	Decimals int    `json:"decimals"`

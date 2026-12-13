@@ -22,6 +22,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/board"
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/mcp"
@@ -400,6 +401,20 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	// Binance spot chart and the crypto symbol search's Binance pairs read the
 	// public market data API only: no key, no account.
 	opts = append(opts, board.WithBinance(binancepublic.New()))
+	var chartClient chartapi.Source
+	if cfg.ChartAPI.URL != "" {
+		chartClient, err = chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
+		if err != nil {
+			return nil, err
+		}
+	}
+	chartReaders := chartseries.Readers{API: chartClient}
+	if boardRSI != nil {
+		chartReaders.Stored, chartReaders.Listing = boardRSI, boardRSI
+	}
+	if chartReaders.API != nil || chartReaders.Stored != nil {
+		opts = append(opts, board.WithChart(chartReaders))
+	}
 	var latest *autotrader.MinuteRequests
 	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader
@@ -420,7 +435,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		krxCalendar := newKRXSessionCalendar(provider)
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
-		opts = append(opts, board.WithChart(provider))
+		opts = append(opts, board.WithChartContextCalendar(provider))
 		if cfg.PredictionsDSN != "" {
 			// The board only lists predictions; the same non-owner role that serve
 			// uses can read them.
@@ -430,15 +445,11 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			}
 			go func() { <-ctx.Done(); store.Close() }()
 			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}
-			if cfg.ChartAPI.URL != "" {
-				chart, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
-				if err != nil {
-					return nil, err
-				}
-				reader.Chart = chart
+			if chartClient != nil {
+				reader.Chart = chartClient
 				// Virtual positions (hk 8872) decide their fills from the chart
 				// API's 1m bars, so they need it as well as the store.
-				opts = append(opts, board.WithPositions(store, chart))
+				opts = append(opts, board.WithPositions(store, chartClient))
 			}
 			opts = append(opts, board.WithPredictions(store, reader), board.WithTradePlans(store, reader))
 			// The operator's chart lines: the board inserts and retires them with

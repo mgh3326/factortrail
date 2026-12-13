@@ -37,7 +37,7 @@ type chartScoreRow struct {
 // scoredPredictions reads and scores the predictions of one symbol whose
 // target bar lies at or after from. It returns nil, with a note on the view
 // when needed, if the chart shows none.
-func (s server) scoredPredictions(ctx context.Context, v *chartView, market, symbol string, from, now time.Time) []predictionscore.Scored {
+func (s server) scoredPredictions(ctx context.Context, v *chartView, market, symbol string, bars []chartBar, from, now time.Time) []predictionscore.Scored {
 	if s.predictions == nil || v.TF != predictionChartTF {
 		return nil
 	}
@@ -62,7 +62,15 @@ func (s server) scoredPredictions(ctx context.Context, v *chartView, market, sym
 	if len(inView) == 0 {
 		return nil
 	}
-	report := predictionscore.Score(ctx, s.predictionBars, inView, now)
+	reader := s.predictionBars
+	if market == "upbit" {
+		snapshot := make(chartPredictionBars, len(bars))
+		for _, b := range bars {
+			snapshot[b.At.UTC()] = b
+		}
+		reader = snapshot
+	}
+	report := predictionscore.Score(ctx, reader, inView, now)
 	for _, a := range report.Aggregates {
 		row := chartScoreRow{
 			Label: modeLabel(a.Mode), Blind: a.Mode == predictions.ModeBlind, Author: a.Author,
@@ -78,6 +86,26 @@ func (s server) scoredPredictions(ctx context.Context, v *chartView, market, sym
 		v.Scores = append(v.Scores, row)
 	}
 	return report.Rows
+}
+
+// chartPredictionBars reuses the plotted Upbit bars for scoring.
+type chartPredictionBars map[time.Time]chartBar
+
+func (bars chartPredictionBars) TargetBars(_ context.Context, _ predictionscore.Symbol, _ string, opens []time.Time) map[time.Time]predictionscore.Lookup {
+	out := make(map[time.Time]predictionscore.Lookup, len(opens))
+	for _, open := range opens {
+		b, ok := bars[open.UTC()]
+		switch {
+		case !ok:
+			out[open] = predictionscore.Lookup{Err: predictionscore.ErrBarMissing}
+		case !b.Known:
+			out[open] = predictionscore.Lookup{Err: predictionscore.ErrCoverageUnknown}
+		default:
+			out[open] = predictionscore.Lookup{Bar: predictionscore.Bar{OpenAt: b.At, CloseAt: b.End,
+				Open: b.OpenS, High: b.HighS, Low: b.LowS, Close: b.CloseS, Partial: b.Partial}}
+		}
+	}
+	return out
 }
 
 func modeLabel(mode string) string {

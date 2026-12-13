@@ -156,11 +156,10 @@ func awaitChartPanels(t *testing.T, h http.Handler, path string) string {
 
 func TestChartPanelsDelayedKRCloseAndTransientRetry(t *testing.T) {
 	u := newChartUpstream(t)
+	u.daily = "[" + chartBarJSON(time.Date(2026, 11, 19, 0, 0, 0, 0, kst), "100", "105", "95", "101", "") + "]"
 	original := u.Override
 	u.Override = func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/trading/api/retro/v1/get_bars":
-			fake.WriteJSON(w, http.StatusOK, []byte(`{"data":[`+chartBarJSON(time.Date(2026, 11, 19, 0, 0, 0, 0, kst), "100", "105", "95", "101", "")+`]}`))
 		case "/trading/api/retro/v1/session_observation":
 			fake.WriteJSON(w, http.StatusOK, []byte(`{"data":[{"symbol":"005930","market":"kr","venue":"KRX","session":"KRX_REGULAR","phase":"ended","session_end":"2026-11-19T16:30:00+09:00"}]}`))
 		case "/trading/api/research-minutes/market-context":
@@ -209,7 +208,7 @@ func TestChartPanelsKeyChangesWhenHistoricalBarArrives(t *testing.T) {
 	first := read()
 	at := time.Date(2026, 1, 2, 6, 0, 0, 0, time.UTC)
 	u.bars = strings.TrimSuffix(chartBars("1h"), "]") + "," + chartBarJSON(at, "65000000", "65300000", "64900000", "65200000", "") + "]"
-	// The chart's AT reads are shared for chartReadTTL (hk 8880): the arrival is seen after it.
+	// The chart's bar reads are shared for chartReadTTL (hk 8880): the arrival is seen after it.
 	base := nowFunc()
 	nowFunc = func() time.Time { return base.Add(chartReadTTL + time.Second) }
 	new := read()

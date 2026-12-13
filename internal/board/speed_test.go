@@ -345,58 +345,9 @@ func TestSymbolHistoryReusesTheLatestRunList(t *testing.T) {
 	}
 }
 
-// countingChart counts the chart reads of a view and checks that the bar read
-// and the pivot read are in flight together.
-type countingChart struct {
-	next     ChartSource
-	mu       sync.Mutex
-	bars     int
-	pivots   int
-	failBars bool
-	// overlap is closed when the pivot read starts while the bar read waits.
-	pivotStarted chan struct{}
-	once         sync.Once
-	overlapped   bool
-}
-
-func (c *countingChart) GetBars(ctx context.Context, p *at.GetBarsParams) (at.Result, error) {
-	c.mu.Lock()
-	c.bars++
-	fail := c.failBars
-	c.mu.Unlock()
-	if fail {
-		return nil, &at.CallError{Code: at.ErrorCodeUpstreamUnavailable}
-	}
-	select {
-	case <-c.pivotStarted:
-		c.mu.Lock()
-		c.overlapped = true
-		c.mu.Unlock()
-	case <-time.After(300 * time.Millisecond):
-	}
-	return c.next.GetBars(ctx, p)
-}
-
-func (c *countingChart) PivotLevels(ctx context.Context, p *at.PivotLevelsParams) (at.Result, error) {
-	c.mu.Lock()
-	c.pivots++
-	c.once.Do(func() { close(c.pivotStarted) })
-	c.mu.Unlock()
-	return c.next.PivotLevels(ctx, p)
-}
-
-func (c *countingChart) take() (bars, pivots int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	bars, pivots = c.bars, c.pivots
-	c.bars, c.pivots = 0, 0
-	return
-}
-
-func newCountingChart(t *testing.T) (*countingChart, http.Handler, func(time.Duration)) {
+func newCountingChart(t *testing.T) (*chartUpstream, http.Handler, func(time.Duration)) {
 	t.Helper()
-	upstream := newChartUpstream(t)
-	chart := &countingChart{next: chartProvider(t, upstream), pivotStarted: make(chan struct{})}
+	chart := newChartUpstream(t)
 	now := time.Date(2026, 1, 2, 21, 30, 0, 0, kst)
 	nowFunc = func() time.Time { return now }
 	t.Cleanup(func() { nowFunc = time.Now })
@@ -407,49 +358,42 @@ func newCountingChart(t *testing.T) (*countingChart, http.Handler, func(time.Dur
 	return chart, h, func(d time.Duration) { now = now.Add(d) }
 }
 
-// TestChartReadsAreSharedForThirtySeconds: the bars and pivots of a chart are
-// read together, once per 30 s per (market, symbol, tf), whoever polls.
 func TestChartReadsAreSharedForThirtySeconds(t *testing.T) {
 	chart, h, advance := newCountingChart(t)
-	for _, target := range []string{chartPath + "1h", "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h", "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h"} {
+	const data = "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h"
+	for _, target := range []string{chartPath + "1h", data, data + "&panels=context"} {
 		if w := serve(t, h, "GET", target); w.Code != 200 {
-			t.Fatalf("GET %s = %d: %.200s", target, w.Code, w.Body.String())
+			t.Fatalf("GET %s = %d", target, w.Code)
 		}
 	}
-	if bars, pivots := chart.take(); bars != 1 || pivots != 1 {
-		t.Fatalf("three views read %d bar pages and %d pivot pages, want 1 and 1", bars, pivots)
-	}
-	if !chart.overlapped {
-		t.Error("the pivot read did not start while the bar read was in flight")
+	q, atCalls := chart.seen()
+	if chart.reads != 1 || atCalls != 0 {
+		t.Fatalf("three views: reads=%d AT=%d", chart.reads, atCalls)
 	}
 	advance(29 * time.Second)
 	serve(t, h, "GET", chartPath+"1h")
-	if bars, pivots := chart.take(); bars+pivots != 0 {
-		t.Fatalf("29 s later the chart read %d+%d pages again", bars, pivots)
+	if got, _ := chart.seen(); got.AsOf != q.AsOf || chart.reads != 1 {
+		t.Fatalf("29 s later the chart read again")
 	}
 	advance(2 * time.Second)
 	serve(t, h, "GET", chartPath+"1h")
-	if bars, pivots := chart.take(); bars != 1 || pivots != 1 {
-		t.Fatalf("31 s later the chart read %d bar pages and %d pivot pages, want 1 and 1", bars, pivots)
+	if got, _ := chart.seen(); got.AsOf == q.AsOf || chart.reads != 2 {
+		t.Fatalf("31 s later the chart did not read again")
 	}
 	serve(t, h, "GET", chartPath+"1d")
-	if bars, pivots := chart.take(); bars != 1 || pivots != 1 {
-		t.Fatalf("another timeframe read %d bar pages and %d pivot pages, want its own 1 and 1", bars, pivots)
+	if got, calls := chart.seen(); got.TF != "1d" || calls != 0 || chart.reads != 3 {
+		t.Fatalf("daily chart request=%+v reads=%d AT=%d", got, chart.reads, calls)
 	}
 }
 
-// TestChartBarFailureIsNotShared: a failed bar read is not kept; the next poll
-// reads again and recovers.
 func TestChartBarFailureIsNotShared(t *testing.T) {
 	chart, h, _ := newCountingChart(t)
-	chart.failBars = true
-	if body := serve(t, h, "GET", chartPath+"1h").Body.String(); !strings.Contains(body, "AT 저장 봉을 불러오지 못했습니다") {
+	chart.err = context.DeadlineExceeded
+	if body := serve(t, h, "GET", chartPath+"1h").Body.String(); !strings.Contains(body, "차트 봉을 불러오지 못했습니다") {
 		t.Fatalf("a failed bar read did not show its error: %.300s", body)
 	}
-	chart.mu.Lock()
-	chart.failBars = false
-	chart.mu.Unlock()
-	if body := serve(t, h, "GET", chartPath+"1h").Body.String(); strings.Contains(body, "AT 저장 봉을 불러오지 못했습니다") {
+	chart.err = nil
+	if body := serve(t, h, "GET", chartPath+"1h").Body.String(); strings.Contains(body, "차트 봉을 불러오지 못했습니다") {
 		t.Fatalf("the failure was kept: %.300s", body)
 	}
 }
@@ -519,24 +463,18 @@ func TestSymbolHistoryNeedsMoreThanTheNewestRunInTheCachedList(t *testing.T) {
 	}
 }
 
-// TestPanelsOnlyChartReadSkipsThePivots: the panel reads need the bars alone,
-// and their key is not the full chart's, so one never serves the other.
 func TestPanelsOnlyChartReadSkipsThePivots(t *testing.T) {
 	chart, _, _ := newCountingChart(t)
 	s := server{chart: chart, reads: newRunReads()}
 	from := time.Date(2026, 1, 1, 0, 0, 0, 0, kst)
-	to := time.Date(2026, 1, 2, 0, 0, 0, 0, kst)
+	until := from.AddDate(0, 0, 2)
 	var view chartView
-	if _, _, ok := s.atBars(context.Background(), &view, "upbit", "KRW-BTC", "1h", from, to, true); !ok {
-		t.Fatalf("panels-only read failed: %s", view.Err)
+	panels, _, ok := s.marketBars(context.Background(), &view, "upbit", "KRW-BTC", "1h", from, until, nowFunc(), true)
+	if !ok || len(panels.pivots) != 0 {
+		t.Fatalf("panels-only read = %+v, %v", panels, ok)
 	}
-	if bars, pivots := chart.take(); bars != 1 || pivots != 0 {
-		t.Fatalf("panels-only read made %d bar and %d pivot reads, want 1 and 0", bars, pivots)
-	}
-	if _, _, ok := s.atBars(context.Background(), &view, "upbit", "KRW-BTC", "1h", from, to, false); !ok {
-		t.Fatal("full read failed")
-	}
-	if bars, pivots := chart.take(); bars != 1 || pivots != 1 {
-		t.Fatalf("the full chart read %d bar and %d pivot reads after a panels-only one, want its own 1 and 1", bars, pivots)
+	full, _, ok := s.marketBars(context.Background(), &view, "upbit", "KRW-BTC", "1h", from, until, nowFunc(), false)
+	if !ok || len(full.pivots) == 0 || chart.reads != 1 {
+		t.Fatalf("full pivots = %+v, reads = %d, ok = %v", full.pivots, chart.reads, ok)
 	}
 }

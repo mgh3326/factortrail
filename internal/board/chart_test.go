@@ -1,41 +1,88 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader/fake"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 )
 
 const chartToken = "synthetic-chart-token"
 
-// chartUpstream serves synthetic KRW-BTC hourly bars and pivots through the
-// retro fake. The bars run 00:00Z-11:00Z on 2026-01-02 with the 06:00 bar
-// absent and the 08:00 bar stored without prices, and the 10:00 bar only
-// partly covered by stored minutes.
+// chartUpstream supplies chart bars directly. The HTTP fake counts any
+// legacy AT traffic and serves auxiliary panel fixtures.
 type chartUpstream struct {
 	*fake.Server
-	mu    sync.Mutex
-	query map[string]url.Values
-	// pivots replaces the pivot rows when set; bars replaces the 1h bar rows.
-	pivots string
-	bars   string
+	mu      sync.Mutex
+	atCalls int
+	reads   int
+	last    chartseries.Request
+	bars    string
+	daily   string
+	err     error
 }
 
-func (u *chartUpstream) seen(path string) url.Values {
+func (u *chartUpstream) seen() (chartseries.Request, int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.query[path]
+	return u.last, u.atCalls
+}
+
+func (u *chartUpstream) ReadChart(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.last = q
+	u.reads++
+	if u.err != nil {
+		return chartseries.Result{}, u.err
+	}
+	raw := chartBars(q.TF)
+	if u.bars != "" && q.TF == "1h" {
+		raw = u.bars
+	} else if u.daily != "" && q.TF == "1d" {
+		raw = u.daily
+	}
+	var rows []at.BarRow
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+		return chartseries.Result{}, err
+	}
+	out := chartseries.Result{Source: chartseries.Database}
+	for _, row := range rows {
+		str := func(p *string) string {
+			if p == nil {
+				return ""
+			}
+			return *p
+		}
+		r := chartseries.Row{At: row.Time, Venue: "upbit", Open: str(row.OpenPrice), High: str(row.HighPrice),
+			Low: str(row.LowPrice), Close: str(row.ClosePrice), Volume: str(row.Quantity)}
+		b := chartseries.Bar{Row: r, End: row.Time.Add(chartStep(q.TF)), Complete: row.MissingReason == nil && row.CoverageReason == nil}
+		if q.TF == "1h" {
+			b.Expected = 60
+		}
+		if row.MissingReason != nil {
+			out.Reasons = append(out.Reasons, "missing_data")
+		}
+		out.Bars = append(out.Bars, b)
+	}
+	sort.SliceStable(out.Bars, func(i, j int) bool { return out.Bars[i].At.Before(out.Bars[j].At) })
+	return out, nil
 }
 
 func chartBarJSON(at time.Time, open, high, low, closing string, extra string) string {
@@ -88,54 +135,38 @@ func chartBars(tf string) string {
 	return "[" + strings.Join(rows, ",") + "]"
 }
 
-func chartPivotRow(kind, barTime, price, confirmed string, provisional bool) string {
-	conf := "null"
-	if confirmed != "" {
-		conf = `"` + confirmed + `"`
-	}
-	extra := ""
-	if provisional {
-		extra = `,"missing_reason":"not_applicable"`
-	}
-	return fmt.Sprintf(`{"symbol":"KRW-BTC","market":"crypto","tf":"1h","kind":%q,"bar_time":%q,"price":%q,"currency":"KRW","venue":"upbit","confirmed_at":%s,"provisional":%t%s}`,
-		kind, barTime, price, conf, provisional, extra)
-}
-
-func chartPivots() string {
-	return "[" + strings.Join([]string{
-		chartPivotRow("high", "2026-01-02T01:00:00Z", "64700000", "2026-01-02T04:00:00Z", false), // exceeded by the 05:00 close
-		chartPivotRow("low", "2026-01-02T03:00:00Z", "64000000", "2026-01-02T06:00:00Z", false),
-		chartPivotRow("high", "2026-01-02T09:00:00Z", "65000000", "2026-01-02T12:00:00Z", false),
-		chartPivotRow("low", "2026-01-02T11:00:00Z", "64500000", "", true),
-	}, ",") + "]"
-}
-
 func newChartUpstream(t *testing.T) *chartUpstream {
 	t.Helper()
-	u := &chartUpstream{query: map[string]url.Values{}}
-	u.Server = fake.NewServer(t, chartToken)
+	u := &chartUpstream{Server: fake.NewServer(t, chartToken)}
 	u.Server.Override = func(w http.ResponseWriter, r *http.Request) {
 		u.mu.Lock()
-		u.query[r.URL.Path] = r.URL.Query()
+		u.atCalls++
 		u.mu.Unlock()
-		envelope := `{"as_of":"2026-01-02T12:30:00Z","data_as_of":"2026-01-02T12:00:00Z","timezone":"UTC","total":%d,"truncated":false,"limit":500,"cursor":null,"next_cursor":null,"unknowns":%s,"data":%s}`
-		switch r.URL.Path {
-		case "/trading/api/retro/v1/get_bars":
-			rows := chartBars(r.URL.Query().Get("tf"))
-			if u.bars != "" && r.URL.Query().Get("tf") == "1h" {
-				rows = u.bars
-			}
-			fake.WriteJSON(w, http.StatusOK, []byte(fmt.Sprintf(envelope, 11, `[{"field":"data.8.missing_reason","reason":"missing_data"}]`, rows)))
-		case "/trading/api/retro/v1/pivot_levels":
-			rows := chartPivots()
-			if u.pivots != "" {
-				rows = u.pivots
-			}
-			fake.WriteJSON(w, http.StatusOK, []byte(fmt.Sprintf(envelope, 4, `[{"field":"data","reason":"incomplete_evidence"}]`, rows)))
-		default:
-			fake.WriteJSON(w, http.StatusNotFound, []byte(`{"code":"feature_off","message":"Feature unavailable."}`))
-		}
+		fake.WriteJSON(w, http.StatusNotFound, []byte(`{"code":"feature_off","message":"Feature unavailable."}`))
 	}
+	return u
+}
+
+// levelChartUpstream has enough real neighbours to confirm two highs and
+// one low. The default fixture exercises missing and incomplete bars.
+func levelChartUpstream(t *testing.T) *chartUpstream {
+	u := newChartUpstream(t)
+	day := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	bar := func(hour int, open, high, low, close string) string {
+		return chartBarJSON(day.Add(time.Duration(hour)*time.Hour), open, high, low, close, "")
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal([]byte(chartBars("1h")), &rows); err != nil {
+		t.Fatal(err)
+	}
+	rows[7] = json.RawMessage(bar(8, "64850000", "64900000", "64800000", "64850000"))
+	rows[9] = json.RawMessage(bar(10, "64900000", "64950000", "64600000", "64650000"))
+	rows = append([]json.RawMessage{json.RawMessage(bar(-1, "64300000", "64400000", "64200000", "64300000"))}, rows...)
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.bars = string(raw)
 	return u
 }
 
@@ -147,18 +178,10 @@ func chartHandler(t *testing.T, upstream *chartUpstream, extra ...Option) http.H
 // chartHandlerFor is chartHandler over a stored-run source, for the run page.
 func chartHandlerFor(t *testing.T, upstream *chartUpstream, source *fixture, extra ...Option) http.Handler {
 	t.Helper()
-	tokenPath := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(tokenPath, []byte(chartToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	provider, err := at.New(at.Config{BaseURL: upstream.URL, TokenFile: tokenPath})
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := time.Date(2026, 1, 2, 21, 30, 0, 0, kst)
 	nowFunc = func() time.Time { return now }
 	t.Cleanup(func() { nowFunc = time.Now })
-	h, err := New(source, append([]Option{WithChart(provider)}, extra...)...)
+	h, err := New(source, append([]Option{WithChart(upstream), WithChartContextCalendar(chartProvider(t, upstream))}, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,12 +235,8 @@ func TestChartDrawsHourlyBarsWithConfirmedPivotLines(t *testing.T) {
 	upstream := newChartUpstream(t)
 	body := request(t, chartHandler(t, upstream), http.MethodGet, chartPath+"1h", true, http.StatusOK)
 
-	bars, pivots := upstream.seen("/trading/api/retro/v1/get_bars"), upstream.seen("/trading/api/retro/v1/pivot_levels")
-	if bars.Get("tf") != "1h" || bars.Get("market") != "crypto" || bars.Get("symbol") != "KRW-BTC" {
-		t.Errorf("get_bars query = %v, want 1h crypto KRW-BTC", bars)
-	}
-	if pivots.Get("tf") != "1h" || pivots.Get("include_provisional") != "true" || pivots.Get("market") != "crypto" {
-		t.Errorf("pivot_levels query = %v, want 1h, include_provisional=true, crypto", pivots)
+	if q, atCalls := upstream.seen(); q.TF != "1h" || q.Market != "crypto" || q.Symbol != "KRW-BTC" || atCalls != 0 {
+		t.Errorf("chart request = %+v, AT calls = %d", q, atCalls)
 	}
 	d := chartJSON(t, body)
 	candles := 0
@@ -232,18 +251,16 @@ func TestChartDrawsHourlyBarsWithConfirmedPivotLines(t *testing.T) {
 	if d.Currency != "KRW" || d.StepSec != 3600 || d.Decimals != 0 {
 		t.Errorf("currency/step/decimals = %s/%d/%d", d.Currency, d.StepSec, d.Decimals)
 	}
-	pivotByLabel(t, d, "고점 65,000,000 · 소 · 확정 01-02 21:00 KST") // confirmed_at 12:00Z in KST
 	pivotByLabel(t, d, "저점 64,000,000 · 소 · 확정 01-02 15:00 KST")
-	prov := pivotByLabel(t, d, "저점 64,500,000 · 미확정")
-	if !prov.Provisional || prov.Scale != "" {
-		t.Errorf("provisional pivot = %+v, want a candidate without a scale", prov)
+	if len(d.Pivots) != 1 || d.Source != chartseries.Database {
+		t.Errorf("pivots = %+v, source = %q", d.Pivots, d.Source)
 	}
 	requireText(t, body, `aria-current="true"`, `class="chart-canvas"`, `data-data-url="/symbol/chart/data?market=upbit&amp;symbol=KRW-BTC&amp;tf=1h"`)
 	rejectText(t, body, "확정 시각 미확인", "<svg")
 }
 
 func TestChartDimsAPivotThatLaterClosedBeyond(t *testing.T) {
-	d := chartJSON(t, request(t, chartHandler(t, newChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK))
+	d := chartJSON(t, request(t, chartHandler(t, levelChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK))
 	dimmed := 0
 	for _, p := range d.Pivots {
 		if p.Dim {
@@ -290,8 +307,7 @@ func TestChartShowsUnknownCoverageNeverFlatBars(t *testing.T) {
 	requireText(t, body,
 		"미수집/불명 · 2개 구간은 봉으로 그리지 않고 회색 띠로 표시했습니다",
 		"미수집/불명 · 1개 봉은 분봉 수집 범위를 확인하지 못해 흐리게 표시했습니다",
-		"미수집/불명 · data · 미완성 봉이 있어 피벗 판단 불가",
-		"미수집/불명 · 행 1개 · 봉 누락",
+		"미수집/불명 · data · 봉 누락",
 	)
 	rejectText(t, body, "NaN")
 }
@@ -302,11 +318,8 @@ func TestChartTimeframeSwitchReadsDailyBars(t *testing.T) {
 	first := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	requireText(t, first, `hx-get="/symbol/chart?market=upbit&amp;symbol=KRW-BTC&amp;tf=1d"`)
 	body := request(t, h, http.MethodGet, chartPath+"1d", true, http.StatusOK)
-	if got := upstream.seen("/trading/api/retro/v1/get_bars").Get("tf"); got != "1d" {
-		t.Errorf("get_bars tf = %q, want 1d", got)
-	}
-	if got := upstream.seen("/trading/api/retro/v1/pivot_levels").Get("tf"); got != "1d" {
-		t.Errorf("pivot_levels tf = %q, want 1d", got)
+	if q, calls := upstream.seen(); q.TF != "1d" || calls != 0 {
+		t.Errorf("request = %+v, AT calls = %d", q, calls)
 	}
 	requireText(t, body, `data-tf="1d"`)
 	if d := chartJSON(t, body); d.TF != "1d" || d.StepSec != 86400 || len(d.Bars) != 1 {
@@ -321,11 +334,9 @@ func TestChartPageWithoutHTMXCarriesTheSwitchAsLinks(t *testing.T) {
 
 func TestChartUpstreamFailureNamesTheCodeAndDrawsNothing(t *testing.T) {
 	upstream := newChartUpstream(t)
-	upstream.Server.Override = func(w http.ResponseWriter, _ *http.Request) {
-		fake.WriteJSON(w, http.StatusServiceUnavailable, []byte(`{"code":"upstream_unavailable","message":"Upstream unavailable."}`))
-	}
+	upstream.err = errors.New("fixture read failed")
 	body := request(t, chartHandler(t, upstream), http.MethodGet, chartPath+"1h", true, http.StatusOK)
-	requireText(t, body, "AT 저장 봉을 불러오지 못했습니다 · upstream_unavailable")
+	requireText(t, body, "차트 봉을 불러오지 못했습니다 · 읽기 실패")
 	rejectText(t, body, "chart-data", "chart-canvas")
 }
 
@@ -350,12 +361,12 @@ func TestUpbitSymbolPageLoadsTheChartLazily(t *testing.T) {
 	rejectText(t, request(t, off, http.MethodGet, "/symbol?market=upbit&symbol=KRW-BTC", false, http.StatusOK), `id="symbol-chart"`)
 }
 
-// kr and us bars sit in order (no 24h slots), and the market reaches AT as is.
+// kr and us bars sit in order (no 24h slots), and the market reaches the bar reader as is.
 func TestChartReadsKRBarsInOrderWithoutInventingGaps(t *testing.T) {
 	upstream := newChartUpstream(t)
 	body := request(t, chartHandler(t, upstream), http.MethodGet, "/symbol/chart?market=kr&symbol=005930&tf=1h", true, http.StatusOK)
-	if got := upstream.seen("/trading/api/retro/v1/get_bars").Get("market"); got != "kr" {
-		t.Errorf("get_bars market = %q, want kr", got)
+	if q, calls := upstream.seen(); q.Market != "kr" || calls != 0 {
+		t.Errorf("request = %+v, AT calls = %d", q, calls)
 	}
 	d := chartJSON(t, body)
 	gaps := 0
@@ -366,5 +377,54 @@ func TestChartReadsKRBarsInOrderWithoutInventingGaps(t *testing.T) {
 	}
 	if gaps != 1 || len(d.Bars) != 11 {
 		t.Errorf("kr slots = %d with %d gaps, want 11 stored bars and only the priceless one a gap", len(d.Bars), gaps)
+	}
+}
+
+// Exercise the same HTTP routes the browser uses with the real Fillwire client.
+func TestChartViewsCountUpstreamCalls(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 30, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	direct := newChartUpstream(t)
+	var apiCalls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiCalls.Add(1)
+		if r.URL.Path != chartapi.BarsPath || r.URL.Query().Get("venue") != "upbit" {
+			t.Errorf("unexpected Fillwire route %s", r.URL)
+		}
+		http.Error(w, "unsupported_series", http.StatusNotFound)
+	}))
+	t.Cleanup(api.Close)
+	client, err := chartapi.New(api.URL, chartToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(&fixture{}, WithChart(chartseries.Readers{API: client, Stored: direct}),
+		WithChartContextCalendar(chartProvider(t, direct)), WithPredictions(&fakePredictions{rows: chartPredictionRows()}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const data = "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h"
+	totalFillwire, totalDB := 0, 0
+	for _, tc := range []struct {
+		label, url string
+		want       int
+	}{
+		{"cold 1h HTML", chartPath + "1h", 1},
+		{"cached 1h JSON", data, 0},
+		{"cached 1h context bar read", data + "&panels=context", 0},
+		{"cold 1d HTML", chartPath + "1d", 1},
+		{"cached 1d JSON", strings.ReplaceAll(data, "tf=1h", "tf=1d"), 0},
+	} {
+		if w := serve(t, h, "GET", tc.url); w.Code != http.StatusOK {
+			t.Fatalf("%s status %d: %s", tc.label, w.Code, w.Body.String())
+		}
+		_, atCalls := direct.seen()
+		fillwire, db := int(apiCalls.Load())-totalFillwire, direct.reads-totalDB
+		totalFillwire, totalDB = int(apiCalls.Load()), direct.reads
+		t.Logf("%s: Fillwire=%d DB reads=%d AT=%d", tc.label, fillwire, db, atCalls)
+		if fillwire != tc.want || db != tc.want || atCalls != 0 {
+			t.Fatalf("%s: want Fillwire=%d DB reads=%d AT=0", tc.label, tc.want, tc.want)
+		}
 	}
 }

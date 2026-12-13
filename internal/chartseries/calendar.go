@@ -19,9 +19,14 @@ var sessionExceptions string
 var exceptions = func() map[string]int {
 	out := make(map[string]int)
 	for line := range strings.SplitSeq(sessionExceptions, "\n") {
-		key, value, ok := strings.Cut(line, " ")
-		if ok && len(key) == 10 {
-			out[key], _ = strconv.Atoi(value)
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		for _, entry := range fields[1:] {
+			day, close, _ := strings.Cut(entry, "=")
+			minutes, _ := strconv.Atoi(close)
+			out[fields[0]+day] = minutes
 		}
 	}
 	return out

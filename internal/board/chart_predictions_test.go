@@ -139,16 +139,13 @@ func TestChartStillDrawsWhenPredictionsCannotBeRead(t *testing.T) {
 	rejectText(t, body, "hunter2", `"marks"`, "예측 채점")
 }
 
-func TestChartPredictionsUnknownWhenBarsCannotBeRead(t *testing.T) {
+func TestChartPredictionsReuseBarsWithoutAnATScoringReader(t *testing.T) {
 	upstream := newChartUpstream(t)
 	src := &fakePredictions{rows: chartPredictionRows()[:2]}
-	// No bar reader: the scores are unknown, never a miss.
 	h := chartHandler(t, upstream, WithPredictions(src, nil))
 	body := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
-	requireText(t, body, "대상 봉을 읽는 소스가 설정되지 않음", `<td>claude</td><td>2</td><td>0</td><td>0</td><td>0</td><td>2</td><td>—</td>`)
-	for _, m := range chartJSON(t, body).Marks {
-		if m.Result != "unknown" {
-			t.Errorf("mark result = %q, want unknown (never a miss without bars)", m.Result)
-		}
+	requireText(t, body, `<td>claude</td><td>2</td><td>1</td><td>1</td><td>0</td><td>0</td>`)
+	if _, calls := upstream.seen(); calls != 0 {
+		t.Fatalf("AT calls = %d", calls)
 	}
 }

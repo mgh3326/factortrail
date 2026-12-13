@@ -25,6 +25,14 @@ func obChartBars() string {
 		rows = append(rows, [4]string{"64450000", "64600000", "64300000", "64490000"})
 	}
 	var out []string
+	// A real 2/2 high before the order block, with two bars on each side.
+	for i := -4; i < 0; i++ {
+		high := "64400000"
+		if i == -2 {
+			high = "64700000"
+		}
+		out = append(out, chartBarJSON(day.Add(time.Duration(i)*time.Hour), "64300000", high, "64200000", "64300000", ""))
+	}
 	for i, p := range rows {
 		out = append(out, chartBarJSON(day.Add(time.Duration(i)*time.Hour), p[0], p[1], p[2], p[3], `,"minutes_expected":60,"minutes_present":60`))
 	}
@@ -34,11 +42,6 @@ func obChartBars() string {
 func obChartUpstream(t *testing.T) *chartUpstream {
 	u := newChartUpstream(t)
 	u.bars = obChartBars()
-	u.pivots = "[" + strings.Join([]string{
-		chartPivotRow("high", "2026-01-02T01:00:00Z", "64700000", "2026-01-02T03:00:00Z", false),
-		// A later high, confirmed after the box formed: not the first target.
-		chartPivotRow("high", "2026-01-02T03:00:00Z", "64900000", "2026-01-02T06:00:00Z", false),
-	}, ",") + "]"
 	return u
 }
 

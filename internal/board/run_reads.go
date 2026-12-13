@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/memo"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
@@ -36,7 +37,7 @@ type runReads struct {
 	symbols memo.Cache[symbolKey, autotrader.ScoringRun]
 	factors memo.Cache[runKey, map[string]autotrader.FactorValidation]
 	lists   memo.Cache[string, []autotrader.ScoringRunSummary]
-	charts  memo.Cache[chartKey, chartAT]
+	charts  memo.Cache[chartKey, chartseries.Result]
 }
 
 func readClock() time.Time { return nowFunc() }
@@ -46,7 +47,7 @@ func newRunReads() *runReads {
 		symbols: memo.Cache[symbolKey, autotrader.ScoringRun]{TTL: symbolReadTTL, ErrTTL: symbolReadTTL, Max: symbolReadsMax, KeepErr: isSymbolMiss, Now: readClock},
 		factors: memo.Cache[runKey, map[string]autotrader.FactorValidation]{Max: factorReadsMax, Now: readClock},
 		lists:   memo.Cache[string, []autotrader.ScoringRunSummary]{TTL: runListTTL, Max: runListReadsMax, Now: readClock},
-		charts:  memo.Cache[chartKey, chartAT]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
+		charts:  memo.Cache[chartKey, chartseries.Result]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
 	}
 }
 

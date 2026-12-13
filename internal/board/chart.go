@@ -8,26 +8,17 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
-	"sort"
 	"strconv"
+	"strings"
 	"time"
 
-	openapi_types "github.com/oapi-codegen/runtime/types"
-
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
-// ChartSource is the stored-bar and pivot read of the AT retro/v1 API.
-type ChartSource interface {
-	GetBars(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error)
-	PivotLevels(context.Context, *autotrader.PivotLevelsParams) (autotrader.Result, error)
-}
-
-// WithChart enables the symbol chart: stored 1h or 1d bars with the
-// confirmed pivot lines (hk 8831).
-func WithChart(src ChartSource) Option {
+// WithChart enables charts from fillwire or stored PostgreSQL bars.
+func WithChart(src chartseries.Source) Option {
 	return func(s *server) { s.chart = src }
 }
 
@@ -111,7 +102,7 @@ func chartDataLink(market, symbol, tf string) string {
 }
 
 // chartAvailable reports whether the chart of a board market can read bars:
-// Binance reads its own public klines, every other market the AT bars.
+// Binance reads its own public klines, other markets read fillwire or the database.
 func (s server) chartAvailable(market string) bool {
 	if market == "binance" {
 		return s.binance != nil
@@ -276,123 +267,129 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	if market == "binance" {
 		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now)
 	} else {
-		in, unknowns, ok = s.atBars(ctx, &view, market, symbol, tf, from, to, panelsOnly)
+		in, unknowns, ok = s.marketBars(ctx, &view, market, symbol, tf, from, to.AddDate(0, 0, 1), now, panelsOnly)
 	}
 	if !ok {
 		return view
 	}
 	in.step, in.tf, in.now = chartStep(tf), tf, now
+	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
 	if panelsOnly {
 		buildChartData(&view, in)
 		return view
 	}
-	in.scored = s.scoredPredictions(ctx, &view, market, symbol, from, now)
+	in.scored = s.scoredPredictions(ctx, &view, market, symbol, in.bars, from, now)
 	in.lines = s.activeLines(ctx, &view, market, symbol, tf)
 	posResults := s.loadPositions(ctx, &view, market, symbol, now)
 	buildChartData(&view, in)
 	addPositionOverlay(view.Data, posResults)
-	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
 }
 
-// atBars reads the AT stored bars and confirmed pivots of an upbit, kr or us
-// chart. It reports false, with the reason on the view, when no bar could be
-// read; a failed pivot read only drops the pivots. The reads are shared for
-// chartReadTTL (hk 8880); panelsOnly needs the bars alone, so it does not wait
-// for the pivots.
-func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf string, from, to time.Time, panelsOnly bool) (chartInput, []chartUnknown, bool) {
-	mk := retroMarket(market)
-	view.Source = "AT 저장 봉"
-	reads, err := s.chartReads(ctx, chartKey{mk, symbol, tf, from.Format("2006-01-02"), panelsOnly}, func(ctx context.Context) (chartAT, error) {
-		return s.readChartAT(ctx, mk, symbol, tf, from, to, panelsOnly)
-	})
-	if err != nil {
-		view.Err = "AT 저장 봉을 불러오지 못했습니다 · " + chartErrorText(err)
-		return chartInput{}, nil, false
-	}
-	s.markCollectionRead("board", "research."+mk+"_candles_"+tf)
-	in := chartInput{bars: toChartBars(reads.bars), continuous: mk == "crypto"}
-	if panelsOnly {
-		return in, slices.Clone(reads.barUnknowns), true
-	}
-	if reads.pivotErr != nil {
-		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(reads.pivotErr))
-	}
-	in.pivots = reads.pivots
-	return in, slices.Concat(reads.barUnknowns, reads.pivotUnknowns), true
-}
-
-// chartKey names one stored-bar read: the day the window starts on moves the
-// key at midnight KST.
-type chartKey struct {
-	market, symbol, tf, from string
-	panelsOnly               bool
-}
-
-// chartAT is what the AT bar and pivot reads of one chart answered. The bars
-// are the read: without them there is no chart. A pivot failure is kept with
-// the answer so the polls inside chartReadTTL do not retry it.
-type chartAT struct {
-	bars          []autotrader.BarRow
-	barUnknowns   []chartUnknown
-	pivots        []autotrader.PivotRow
-	pivotUnknowns []chartUnknown
-	pivotErr      error
-}
-
-// chartReadTTL is how long a chart's AT reads are shared. The browser polls
-// every 30 s; each tab, and each chart switch, would otherwise repeat the
-// reads (hk 8880). Saved lines and predictions are not part of it: they are
-// read from the store on every view.
+// chartReadTTL shares a series across the HTML, JSON and context views.
 const chartReadTTL = 30 * time.Second
 
-func (s server) chartReads(ctx context.Context, key chartKey, load func(context.Context) (chartAT, error)) (chartAT, error) {
-	if s.reads == nil {
-		return load(ctx)
-	}
-	return s.reads.charts.Get(ctx, key, load)
+type chartKey struct {
+	market, symbol, tf string
+	from               time.Time
 }
 
-// readChartAT reads the bars and the pivots together: the pivot read does not
-// depend on the bars, and the two together took the sum of their times. With
-// panelsOnly only the bars are read.
-func (s server) readChartAT(ctx context.Context, mk, symbol, tf string, from, to time.Time, panelsOnly bool) (chartAT, error) {
-	var out chartAT
-	done := make(chan struct{})
-	if panelsOnly {
-		close(done)
-	} else {
-		go func() {
-			defer close(done)
-			ctx, st := observe.Start(ctx, observe.StageChartPivots)
-			defer st.End()
-			out.pivots, out.pivotUnknowns, out.pivotErr = readChartPages[autotrader.PivotRow](func(cursor *string) (autotrader.Result, error) {
-				m, limit, prov := autotrader.PivotLevelsParamsMarket(mk), 500, autotrader.PivotLevelsParamsIncludeProvisional("true")
-				return s.chart.PivotLevels(ctx, &autotrader.PivotLevelsParams{
-					Symbol: symbol, Market: &m, Tf: autotrader.PivotLevelsParamsTf(tf), Limit: &limit, Cursor: cursor, IncludeProvisional: &prov,
-					From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
-				})
-			})
-			st.Query(len(out.pivots))
-			if out.pivotErr != nil {
-				out.pivots = nil
-			}
-		}()
+func (s server) marketBars(ctx context.Context, view *chartView, market, symbol, tf string, from, until, now time.Time, panelsOnly bool) (chartInput, []chartUnknown, bool) {
+	mk := retroMarket(market)
+	currency := "KRW"
+	symbol = strings.ToUpper(strings.TrimSpace(symbol))
+	switch mk {
+	case "crypto":
+		if !strings.Contains(symbol, "-") {
+			symbol = "KRW-" + symbol
+		}
+		currency, _, _ = strings.Cut(symbol, "-")
+	case "us":
+		symbol = strings.NewReplacer("-", ".", "/", ".").Replace(symbol)
+		currency = "USD"
 	}
-	barCtx, st := observe.Start(ctx, observe.StageChartBars)
+	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, From: from, Until: until, AsOf: now}
+	load := func(ctx context.Context) (chartseries.Result, error) {
+		ctx, stage := observe.Start(ctx, observe.StageChartBars)
+		defer stage.End()
+		read := q
+		margin := 2 * time.Hour
+		if tf == "1d" {
+			margin = 14 * 24 * time.Hour
+		}
+		read.From, read.Until = q.From.Add(-margin), q.Until.Add(margin)
+		result, err := s.chart.ReadChart(ctx, read)
+		stage.Query(len(result.Bars))
+		return result, err
+	}
+	var result chartseries.Result
 	var err error
-	out.bars, out.barUnknowns, err = readChartPages[autotrader.BarRow](func(cursor *string) (autotrader.Result, error) {
-		m, limit := autotrader.GetBarsParamsMarket(mk), 500
-		return s.chart.GetBars(barCtx, &autotrader.GetBarsParams{
-			Symbol: symbol, Market: &m, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
-			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
-		})
-	})
-	st.Query(len(out.bars))
-	st.End()
-	<-done
-	return out, err
+	if s.reads == nil {
+		result, err = load(ctx)
+	} else {
+		result, err = s.reads.charts.Get(ctx, chartKey{mk, symbol, tf, from}, load)
+	}
+	if err != nil {
+		view.Err = "차트 봉을 불러오지 못했습니다 · " + chartErrorText(err)
+		return chartInput{}, nil, false
+	}
+	view.Source = result.Source
+	if result.Source == chartseries.Database && len(result.Bars) != 0 {
+		step := tf
+		if step == "1h" {
+			step = "1m"
+		}
+		s.markCollectionRead("board", "public."+mk+"_candles_"+step)
+	}
+	in := chartInput{continuous: mk == "crypto", currency: currency}
+	var unknowns []chartUnknown
+	for _, reason := range result.Reasons {
+		unknowns = append(unknowns, chartUnknown{"data", reason})
+	}
+	for _, b := range result.Bars {
+		if b.At.Before(from) || !b.At.Before(until) {
+			continue
+		}
+		bar := chartBar{At: b.At, End: b.End, Received: b.Received,
+			Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
+			OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close}
+		if !bar.Known {
+			bar.UnknownReason = "missing_data"
+		}
+		bar.Open, _ = parsePrice(&b.Open)
+		bar.High, _ = parsePrice(&b.High)
+		bar.Low, _ = parsePrice(&b.Low)
+		bar.Close, _ = parsePrice(&b.Close)
+		if b.Volume != "" {
+			bar.Volume = paneNumber(&b.Volume)
+		}
+		in.bars = append(in.bars, bar)
+	}
+	if panelsOnly {
+		return in, unknowns, true
+	}
+	_, stage := observe.Start(ctx, observe.StageChartPivots)
+	defer stage.End()
+	detection := chartseries.Detect(q, result.Bars)
+	for _, pivot := range detection.Pivots {
+		row := autotrader.PivotRow{Kind: autotrader.PivotRowKind(pivot.Kind), Price: &pivot.Price, BarTime: pivot.At,
+			Currency: currency, Provisional: pivot.ConfirmedAt.IsZero()}
+		if !row.Provisional {
+			row.ConfirmedAt = &pivot.ConfirmedAt
+		}
+		in.pivots = append(in.pivots, row)
+	}
+	if detection.Incomplete {
+		unknowns = append(unknowns, chartUnknown{"data", "incomplete_evidence"})
+	}
+	if detection.Missing {
+		unknowns = append(unknowns, chartUnknown{"data", "missing_data"})
+	}
+	if detection.CalendarUnknown {
+		unknowns = append(unknowns, chartUnknown{"calendar", "unavailable"})
+	}
+	return in, unknowns, true
 }
 
 // rowUnknown is a per-row unknown of the retro/v1 envelope: data.N.<field>.
@@ -440,6 +437,12 @@ func chartErrorText(err error) string {
 
 func chartReason(reason string) string {
 	switch reason {
+	case "revisions_unavailable":
+		return "경매 정정 자료 확인 불가"
+	case "coverage_unavailable":
+		return "업비트 분봉 수집 범위 확인 불가"
+	case "daily_unavailable":
+		return "업비트 일봉 자료 없음"
 	case "missing_data":
 		return "봉 누락"
 	case "incomplete_evidence":
@@ -498,39 +501,6 @@ func parsePrice(p *string) (float64, bool) {
 	}
 	n, err := strconv.ParseFloat(*p, 64)
 	return n, err == nil
-}
-
-func toChartBars(rows []autotrader.BarRow) []chartBar {
-	bars := make([]chartBar, 0, len(rows))
-	for _, row := range rows {
-		bar := chartBar{At: row.Time, Volume: paneNumber(row.Quantity)}
-		if row.MinutesExpected != nil && *row.MinutesExpected > 0 {
-			bar.End = row.Time.Add(time.Duration(*row.MinutesExpected) * time.Minute)
-		}
-		if row.FirstReceivedAt != nil {
-			bar.Received = *row.FirstReceivedAt
-		}
-		var okO, okH, okL, okC bool
-		bar.Open, okO = parsePrice(row.OpenPrice)
-		bar.High, okH = parsePrice(row.HighPrice)
-		bar.Low, okL = parsePrice(row.LowPrice)
-		bar.Close, okC = parsePrice(row.ClosePrice)
-		bar.Known = okO && okH && okL && okC && row.MissingReason == nil
-		if row.MissingReason != nil {
-			bar.UnknownReason = string(*row.MissingReason)
-		}
-		if bar.Known {
-			bar.OpenS, bar.HighS, bar.LowS, bar.CloseS = *row.OpenPrice, *row.HighPrice, *row.LowPrice, *row.ClosePrice
-		}
-		// Fewer stored minutes than the bucket holds, with no proof that the
-		// exchange simply had no trades: part of the bar is unknown.
-		if row.CoverageReason != nil && *row.CoverageReason == autotrader.CollectionUnproven {
-			bar.Partial = true
-		}
-		bars = append(bars, bar)
-	}
-	sort.SliceStable(bars, func(i, j int) bool { return bars[i].At.Before(bars[j].At) })
-	return bars
 }
 
 func chartTime(t time.Time, tf string) string {
