@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -39,7 +40,8 @@ type chartData struct {
 	Marks      []jMark   `json:"marks,omitempty"`
 	// OB are the order block candidates, rule ob-v1 (hk 8861), at most the
 	// last 20, oldest first.
-	OB []jOB `json:"ob,omitempty"`
+	OB  []jOB  `json:"ob,omitempty"`
+	FVG []jFVG `json:"fvg,omitempty"`
 	// Drawn are the operator's saved lines (hk 8843).
 	Drawn []jDrawn `json:"drawn,omitempty"`
 	// Pos is the virtual position overlay: fills and live levels (hk 8872).
@@ -117,6 +119,7 @@ type jMark struct {
 type chartInput struct {
 	bars       []chartBar
 	pivots     []autotrader.PivotRow
+	fvgSwings  []chartseries.Pivot // chart sources without displayed pivots
 	continuous bool
 	step       time.Duration
 	tf         string
@@ -427,6 +430,22 @@ func buildChartData(v *chartView, in chartInput) {
 	}
 
 	addOrderBlocks(v, d, obChartInput{bars: obBars, pivots: obPivots, slotTime: slotTime, step: step, decimals: d.Decimals, currency: currency, tf: tf})
+
+	fvgBars := make([]fvgBar, n)
+	for slot, b := range obBars {
+		at := slotTime(slot)
+		source := byslot[slot]
+		end := source.End
+		b.Closed = !end.IsZero() && !end.After(now)
+		fvgBars[slot] = fvgBar{obBar: b, OpenAt: at, CloseAt: end, Follows: source.Follows}
+	}
+	fvgPivots := obPivots
+	for _, p := range in.fvgSwings {
+		if slot, ok := slotOf[p.At.Unix()]; ok {
+			fvgPivots = append(fvgPivots, obPivot{High: p.Kind == "high", Idx: slot, Confirmed: p.ConfirmedAt})
+		}
+	}
+	addFairValueGaps(v, d, fvgBars, fvgPivots)
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
 	d.PanelKey = strconv.FormatUint(panelKey.Sum64(), 16)

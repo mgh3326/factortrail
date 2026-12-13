@@ -11,7 +11,7 @@
   <div class="chart-panes"></div>
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>
-  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}</div>
+  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-toggle" checked> FVG</label></div>
   {{if $.CanDraw}}
   <form class="chart-draw" hidden method="post" action="/symbol/chart/lines" hx-post="/symbol/chart/lines" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="선 그리기">
     <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
@@ -167,6 +167,16 @@
     <tbody>{{range .OBRows}}<tr data-ob="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Formed}}</td><td>{{.Box}}</td><td>{{.Stop}}</td><td>{{.T1}}</td><td>{{.State}}</td><td>{{.Flags}}</td></tr>{{end}}</tbody>
   </table></div>
   <p class="muted chart-note">상태는 형성 후 마감된 봉으로만 판단 · 진입 단계는 가장 깊이 닿은 사다리 · 맥락은 기록용이며 박스 성립 조건이 아닙니다</p>
+</div>
+{{end}}
+{{if .FVGRows}}
+<div class="chart-scores" role="group" aria-label="FVG">
+  <h3>FVG <small class="muted">최근 {{len .FVGRows}}개 · fvg-v1</small></h3>
+  <p class="muted chart-note">파랑 상승 · 보라 하락 · 가운데 점선은 중간값 · 종가 이탈 후 파선은 반대편 재접촉까지 표시</p>
+  <div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">방향</th><th scope="col">확정</th><th scope="col">상단</th><th scope="col">중간</th><th scope="col">하단</th><th scope="col">폭</th><th scope="col">손절</th><th scope="col">현재 상태</th><th scope="col">최초 상태 시각</th></tr></thead>
+    <tbody>{{range .FVGRows}}<tr data-fvg="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Confirmed}}</td><td>{{.Top}}</td><td>{{.Mid}}</td><td>{{.Bottom}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.State}}</td><td>{{range .History}}<div>{{.State}} · {{.At}}</div>{{end}}</td></tr>{{end}}</tbody>
+  </table></div>
 </div>
 {{end}}{{end}}
 

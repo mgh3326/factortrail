@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 )
 
@@ -31,11 +32,22 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 	}
 	bars := binanceChartBars(klines)
 	received := nowFunc()
+	series := make([]chartseries.Bar, len(bars))
 	for i := range bars {
-		bars[i].Received = received
+		b := &bars[i]
+		b.Received = received
+		series[i] = chartseries.Bar{
+			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS},
+			End: b.End, Complete: b.Known,
+		}
 	}
+	q := chartseries.Request{Market: "crypto", TF: tf, From: now.AddDate(0, 0, -days), Until: now, AsOf: now}
+	if len(bars) > 0 {
+		q.From = bars[0].At
+	}
+	swings := chartseries.Detect(q, series).Pivots
 	return chartInput{
-		bars: bars, continuous: true, currency: "USDT", pivotNote: binanceNoPivotNote,
+		bars: bars, continuous: true, currency: "USDT", pivotNote: binanceNoPivotNote, fvgSwings: swings,
 	}, true
 }
 
@@ -43,8 +55,9 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 // decimal strings the API sent; a bar whose price does not parse is unknown.
 func binanceChartBars(klines []binancepublic.Kline) []chartBar {
 	bars := make([]chartBar, 0, len(klines))
-	for _, k := range klines {
+	for i, k := range klines {
 		bar := chartBar{At: k.Open, End: k.Close, Volume: paneNumber(&k.BaseVolume), OpenS: k.O, HighS: k.H, LowS: k.L, CloseS: k.C}
+		bar.Follows = i > 0 && klines[i-1].Close.Equal(k.Open)
 		var okO, okH, okL, okC bool
 		bar.Open, okO = parseFloat(k.O)
 		bar.High, okH = parseFloat(k.H)
