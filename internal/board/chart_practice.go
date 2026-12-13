@@ -326,7 +326,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 }
 
 func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow, now time.Time) []chartBar {
-	v := chartView{Market: row.Market, Symbol: row.Symbol, TF: row.TF}
+	v := chartView{Market: row.Market, Symbol: row.Symbol, TF: row.TF, Practice: &practiceView{}}
 	step := chartStep(row.TF)
 	if row.Market == "binance" {
 		until := row.CursorAt.Add(time.Duration(row.Deadline+1) * step)

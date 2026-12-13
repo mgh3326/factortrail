@@ -352,7 +352,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		s.markCollectionRead("board", "public."+mk+"_candles_"+step)
 	}
-	bars := chartPlotBars(q, result.Bars)
+	bars := chartPlotBars(q, result.Bars, view.Practice != nil)
 	in := chartInput{continuous: mk == "crypto", currency: currency}
 	var unknowns []chartUnknown
 	for _, reason := range result.Reasons {
@@ -406,7 +406,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 
 // chartPlotBars selects the same series for candles and pivots. Keep the
 // margin bars here for pivot detection, then trim the candles for display.
-func chartPlotBars(q chartseries.Request, bars []chartseries.Bar) []chartseries.Bar {
+func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool) []chartseries.Bar {
 	var venue, segment string
 	switch q.Market {
 	case "crypto":
@@ -422,15 +422,30 @@ func chartPlotBars(q chartseries.Request, bars []chartseries.Bar) []chartseries.
 		}
 		// Stored evidence may have multiple venue codes. Choose one even
 		// when the listing universe does not resolve the stock.
-		coverage := make(map[string]int)
-		for _, b := range bars {
-			if b.Segment == segment && !b.At.Before(q.From) && b.At.Before(q.Until) {
-				coverage[b.Venue]++
+		if practice {
+			// Pin the venue at the first closed slot in the replay window.
+			// Later candles cannot change which series is being replayed.
+			var first time.Time
+			for _, b := range bars {
+				if b.Segment != segment || b.At.Before(q.From) || !b.At.Before(q.Until) ||
+					b.End.IsZero() || b.End.After(q.AsOf) {
+					continue
+				}
+				if first.IsZero() || b.At.Before(first) || b.At.Equal(first) && b.Venue < venue {
+					first, venue = b.At, b.Venue
+				}
 			}
-		}
-		for candidate, count := range coverage {
-			if count > coverage[venue] || count == coverage[venue] && candidate < venue {
-				venue = candidate
+		} else {
+			coverage := make(map[string]int)
+			for _, b := range bars {
+				if b.Segment == segment && !b.At.Before(q.From) && b.At.Before(q.Until) {
+					coverage[b.Venue]++
+				}
+			}
+			for candidate, count := range coverage {
+				if count > coverage[venue] || count == coverage[venue] && candidate < venue {
+					venue = candidate
+				}
 			}
 		}
 	}

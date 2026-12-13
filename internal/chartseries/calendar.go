@@ -131,3 +131,21 @@ func segmentBounds(market, segment string, at time.Time) (time.Time, time.Time) 
 	}
 	return time.Time{}, time.Time{}
 }
+
+// RegularSessionRollover reports whether a regular-session bar ends at the
+// scheduled close and the next bar opens at the next trading day's scheduled open.
+func RegularSessionRollover(market string, firstOpen, firstEnd, nextOpen time.Time) bool {
+	var segment string
+	switch market {
+	case "kr":
+		segment = "KRX_REGULAR"
+	case "us":
+		segment = "US_REGULAR"
+	default:
+		return false
+	}
+	_, close := segmentBounds(market, segment, firstOpen)
+	open, _ := segmentBounds(market, segment, nextOpen)
+	return !close.IsZero() && firstEnd.Equal(close) && nextOpen.Equal(open) &&
+		dailyFollows(market, firstOpen, nextOpen)
+}

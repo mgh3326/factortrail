@@ -4,6 +4,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -100,7 +101,7 @@ func observePractice(row predictions.PracticeRow, bars []chartBar, cutoff time.T
 		low, lOK := exactPrice(bar.LowS)
 		closePrice, cOK := exactPrice(bar.CloseS)
 		previous := bars[start+i]
-		gap := (row.Market == "upbit" || row.Market == "binance") && !bar.At.Equal(previous.End)
+		gap := !practiceConsecutive(row, previous, bar)
 		if gap || !bar.Known || bar.Partial || !hOK || !lOK || !cOK {
 			result.Result = practiceEvent{"unavailable", bar.At}
 			return result
@@ -154,4 +155,14 @@ func observePractice(row predictions.PracticeRow, bars []chartBar, cutoff time.T
 		result.Provisional = n < row.Deadline
 	}
 	return result
+}
+
+func practiceConsecutive(row predictions.PracticeRow, previous, bar chartBar) bool {
+	if row.Market == "upbit" || row.Market == "binance" {
+		return bar.At.Equal(previous.End)
+	}
+	if row.TF == "1d" {
+		return bar.Follows
+	}
+	return bar.Follows || chartseries.RegularSessionRollover(row.Market, previous.At, previous.End, bar.At)
 }

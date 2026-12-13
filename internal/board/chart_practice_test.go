@@ -253,3 +253,59 @@ func TestPracticeChartSavesAtCursorAndGradesOnReplayOrDemand(t *testing.T) {
 	stepped := request(t, h, http.MethodGet, practicePageLink(t, page, "다음 5봉"), false, http.StatusOK)
 	requireText(t, stepped, "data-outcome=\"touched_bottom\"", "접촉률 100.0%")
 }
+
+func TestPracticeUSVenueDoesNotDependOnFutureBars(t *testing.T) {
+	at := time.Date(2026, 1, 5, 14, 30, 0, 0, time.UTC)
+	makeBar := func(venue, price string, start time.Time) chartseries.Bar {
+		return chartseries.Bar{Row: chartseries.Row{
+			At: start, Venue: venue, Segment: "US_REGULAR", Open: price, High: price, Low: price, Close: price,
+		}, End: start.Add(time.Hour), Complete: true}
+	}
+	nowFunc = func() time.Time { return at.Add(3 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	for _, future := range []bool{false, true} {
+		source := practiceChartSource{makeBar("NASD", "11", at), makeBar("NYSE", "22", at)}
+		if future {
+			source = append(source, makeBar("NYSE", "33", at.Add(time.Hour)))
+		}
+		h, err := New(&fixture{}, WithChart(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := request(t, h, http.MethodGet, practiceURL("us", "XYZ", "1h", "", 0), false, http.StatusOK)
+		data := chartJSON(t, body)
+		if len(data.Bars) != 1 || data.Bars[0].O != "11" {
+			t.Fatalf("future=%v: candles at replay cursor = %+v, want NASD open 11", future, data.Bars)
+		}
+	}
+}
+
+func TestPracticeEquityOutcomesRequireSessionContinuity(t *testing.T) {
+	for _, tc := range []struct {
+		name, market, tf  string
+		anchor, end, next time.Time
+		follows           bool
+		want              string
+	}{
+		{"missing daily session", "kr", "1d", practiceBase.Add(72 * time.Hour), practiceBase.Add(84 * time.Hour), practiceBase.Add(120 * time.Hour), false, "unavailable"},
+		{"adjacent daily sessions", "kr", "1d", practiceBase.Add(72 * time.Hour), practiceBase.Add(84 * time.Hour), practiceBase.Add(96 * time.Hour), true, "target_first"},
+		{"missing US open", "us", "1h", time.Date(2026, 1, 2, 20, 30, 0, 0, time.UTC), time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC), time.Date(2026, 1, 5, 15, 30, 0, 0, time.UTC), false, "unavailable"},
+		{"normal US weekend", "us", "1h", time.Date(2026, 1, 2, 20, 30, 0, 0, time.UTC), time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC), time.Date(2026, 1, 5, 14, 30, 0, 0, time.UTC), false, "target_first"},
+		{"missing KR intraday bar", "kr", "1h", practiceBase, practiceBase.Add(time.Hour), practiceBase.Add(2 * time.Hour), false, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := predictions.PracticeRow{
+				Market: tc.market, TF: tc.tf, Direction: "bull", Top: "12", Bottom: "10",
+				Stop: "9", Target: "20", Deadline: 1, CursorAt: tc.anchor,
+			}
+			anchor := practiceTestBar(0, "19", "13", "14")
+			anchor.At, anchor.End = tc.anchor, tc.end
+			observation := practiceTestBar(1, "20", "13", "14")
+			observation.At, observation.End, observation.Follows = tc.next, tc.next.Add(time.Hour), tc.follows
+			outcome := observePractice(row, []chartBar{anchor, observation}, observation.End, false)
+			if outcome.Result.Key != tc.want || !outcome.Result.At.Equal(observation.At) {
+				t.Fatalf("got %+v, want %s at %s", outcome, tc.want, observation.At)
+			}
+		})
+	}
+}
