@@ -26,6 +26,12 @@ type Scored struct {
 	ExitBarOpen  *time.Time `json:"exit_bar_open_at"`
 	// R has four decimals and is set only for stopped, target_hit and expired_open.
 	R *string `json:"r"`
+	// LadderFills and FilledWeight are set for a plan with an entry ladder
+	// (hk 8863): each level with whether and when it filled, and the weight
+	// that filled, 0 to 1 (eight decimals). EntryPrice is then the average of the
+	// filled levels and R is measured on the filled part.
+	LadderFills  []LadderFill `json:"ladder_fills,omitempty"`
+	FilledWeight *string      `json:"filled_weight,omitempty"`
 	// ContextBuckets sorts the plan's stored context snapshot: funding (lt0,
 	// ge0, na), volume (below_avg, above_avg, na). A backfilled value is na for
 	// a live plan and carries a _backfilled suffix for a retro one.
@@ -33,6 +39,14 @@ type Scored struct {
 	Bars           []predictionscore.Bar `json:"-"`
 	// rat is R before rounding, for the aggregates.
 	rat *big.Rat
+}
+
+// LadderFill is one entry level of a scored plan.
+type LadderFill struct {
+	Price     string     `json:"price"`
+	Weight    string     `json:"weight"`
+	Filled    bool       `json:"filled"`
+	FillBarAt *time.Time `json:"fill_bar_open_at"`
 }
 
 // Aggregate summarizes one (author_kind, author, symbol, record_mode). Live and
@@ -161,6 +175,13 @@ func scored(row predictions.PlanRow, res Result, found map[time.Time]predictions
 	if res.R != nil {
 		r := res.R.FloatString(4)
 		s.R = &r
+	}
+	for _, l := range res.Levels {
+		s.LadderFills = append(s.LadderFills, LadderFill{Price: l.Price, Weight: l.Weight, Filled: l.Filled, FillBarAt: l.BarOpen})
+	}
+	if res.FilledWeight != nil {
+		w := res.FilledWeight.FloatString(8)
+		s.FilledWeight = &w
 	}
 	for _, o := range Opens(row, now) {
 		if l, ok := found[o]; ok && l.Err == nil {

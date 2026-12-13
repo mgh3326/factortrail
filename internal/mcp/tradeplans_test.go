@@ -33,7 +33,7 @@ func (m *memPlans) InsertPlan(_ context.Context, p predictions.TradePlan) (predi
 	row := predictions.PlanRow{
 		ID: int64(len(m.rows) + 1), CreatedAt: m.now, AuthorKind: p.AuthorKind, Author: p.Author, Symbol: p.Symbol, TF: p.TF, Side: p.Side,
 		PublishedAt: p.PublishedAt, EntryLow: p.EntryLow, EntryHigh: p.EntryHigh, EntryRule: p.EntryRule, Stop: p.Stop, Targets: p.Targets,
-		Partial: p.Partial, ExpiresAt: p.ExpiresAt, Context: p.Context, RecordMode: mode,
+		Partial: p.Partial, ExpiresAt: p.ExpiresAt, Ladder: p.Ladder, Context: p.Context, RecordMode: mode,
 	}
 	m.rows = append(m.rows, row)
 	return row, nil
@@ -197,6 +197,19 @@ func TestPlanRecordRefusalsUseClosedCodesAndWriteNothing(t *testing.T) {
 		"first target in zone": {func(a map[string]any) { a["targets"] = []string{"110"} }, codeInvalidArgument},
 		"expiry before":        {func(a map[string]any) { a["expires_at"] = planOpen.Add(-time.Hour).Format(time.RFC3339) }, codeInvalidArgument},
 		"unknown field":        {func(a map[string]any) { a["record_mode"] = "live" }, ""},
+		"ladder weights not one": {func(a map[string]any) {
+			a["ladder"] = []map[string]string{{"price": "110", "weight": "0.5"}, {"price": "105", "weight": "0.4"}}
+		}, codeInvalidArgument},
+		"ladder price above the zone": {func(a map[string]any) {
+			a["ladder"] = []map[string]string{{"price": "111", "weight": "0.5"}, {"price": "105", "weight": "0.5"}}
+		}, codeInvalidArgument},
+		"ladder with close_back": {func(a map[string]any) {
+			a["entry_rule"] = "close_back"
+			a["ladder"] = []map[string]string{{"price": "110", "weight": "1"}}
+		}, codeInvalidArgument},
+		"ladder level with a stray field": {func(a map[string]any) {
+			a["ladder"] = []map[string]string{{"price": "110", "weight": "1", "note": "x"}}
+		}, ""},
 	} {
 		a := planArgs()
 		tc.mutate(a)
@@ -311,5 +324,65 @@ func TestPlanRecordedInTheLastSecondsOfTheLiveWindowIsNotLeftToASlowFetch(t *tes
 	}
 	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
 		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
+	}
+}
+
+// The ladder goes in through trade_plan_record, comes back from trade_plan_list
+// and trade_plan_scores shows each level's fill and the filled weight.
+func TestPlanLadderRecordListAndScores(t *testing.T) {
+	nowFunc = func() time.Time { return planOpen.Add(2*time.Hour + time.Minute) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	store := &memPlans{now: planOpen.Add(time.Minute)}
+	s := predServer(t, Options{TradePlans: store, Klines: planKlines()})
+	a := planArgs()
+	a["ladder"] = []map[string]string{{"price": "110.50", "weight": "0.25"}, {"price": "105", "weight": "0.25"}, {"price": "100", "weight": "0.5"}}
+	if tr := s.call(t, "trade_plan_record", a); tr.IsError {
+		t.Fatal(tr.text())
+	}
+	if got := store.inserts[0].Ladder; len(got) != 3 || got[0] != (predictions.LadderLevel{Price: "110.50", Weight: "0.25"}) {
+		t.Fatalf("ladder reaching the store = %+v", got)
+	}
+	type ladderOut struct {
+		Price  string `json:"price"`
+		Weight string `json:"weight"`
+	}
+	tr := s.call(t, "trade_plan_list", map[string]any{})
+	var list struct {
+		Plans []struct {
+			Ladder []ladderOut `json:"ladder"`
+		} `json:"plans"`
+	}
+	if err := json.Unmarshal(tr.StructuredContent, &list); err != nil || len(list.Plans) != 1 || len(list.Plans[0].Ladder) != 3 || list.Plans[0].Ladder[2] != (ladderOut{"100", "0.5"}) {
+		t.Fatalf("list = %s (%v)", tr.StructuredContent, err)
+	}
+	tr = s.call(t, "trade_plan_scores", map[string]any{})
+	var out struct {
+		Plans []struct {
+			State        string  `json:"state"`
+			Entry        *string `json:"entry_price"`
+			FilledWeight *string `json:"filled_weight"`
+			Fills        []struct {
+				Price  string  `json:"price"`
+				Filled bool    `json:"filled"`
+				At     *string `json:"fill_bar_open_at"`
+			} `json:"ladder_fills"`
+		} `json:"plans"`
+	}
+	if err := json.Unmarshal(tr.StructuredContent, &out); err != nil || len(out.Plans) != 1 {
+		t.Fatalf("scores = %s (%v)", tr.StructuredContent, err)
+	}
+	pl := out.Plans[0]
+	// bar 1 trades down to 108: the top level (110.50) fills, 105 and 100 do not
+	if pl.State != "open" || pl.FilledWeight == nil || *pl.FilledWeight != "0.25000000" || pl.Entry == nil || *pl.Entry != "110.50000000" {
+		t.Errorf("plan = %+v", pl)
+	}
+	if len(pl.Fills) != 3 || !pl.Fills[0].Filled || pl.Fills[0].At == nil || pl.Fills[1].Filled || pl.Fills[2].Filled || pl.Fills[2].At != nil {
+		t.Errorf("fills = %+v", pl.Fills)
+	}
+	// a plan without a ladder carries neither field
+	store.rows[0].Ladder = nil
+	tr = s.call(t, "trade_plan_scores", map[string]any{})
+	if strings.Contains(string(tr.StructuredContent), "ladder_fills") || strings.Contains(string(tr.StructuredContent), "filled_weight") {
+		t.Errorf("non-ladder scores carry ladder fields: %s", tr.StructuredContent)
 	}
 }

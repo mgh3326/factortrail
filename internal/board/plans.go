@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -96,7 +97,17 @@ type planCard struct {
 	TargetsHit          int
 	Rationale, Source   string
 	Buckets             string
-	Chart               planChart
+	// Ladder lists the entry levels of a plan with a ladder (hk 8863); empty
+	// for the single zone. FilledWeight is the share that filled, for example 50%.
+	Ladder       []planLevel
+	FilledWeight string
+	Chart        planChart
+}
+
+// planLevel is one entry level of a ladder and whether price traded through it.
+type planLevel struct {
+	Price, Weight, Status string
+	Filled                bool
 }
 
 type planAggRow struct {
@@ -334,9 +345,28 @@ func planCardOf(sc tradeplanscore.Scored) planCard {
 	if sc.SourceRef != nil {
 		card.Source = *sc.SourceRef
 	}
+	for _, l := range sc.LadderFills {
+		lv := planLevel{Price: trimDecimal(l.Price), Weight: percentOf(l.Weight), Filled: l.Filled, Status: "미체결"}
+		if l.FillBarAt != nil {
+			lv.Status = "체결 " + l.FillBarAt.In(kst).Format("01-02 15:04")
+		}
+		card.Ladder = append(card.Ladder, lv)
+	}
+	if sc.FilledWeight != nil {
+		card.FilledWeight = percentOf(*sc.FilledWeight)
+	}
 	card.Buckets = planBucketLabel("funding", sc.ContextBuckets["funding"]) + " · " + planBucketLabel("volume", sc.ContextBuckets["volume"])
 	card.Chart = planChartOf(sc, card)
 	return card
+}
+
+// percentOf writes a weight such as 0.25 as 25%.
+func percentOf(weight string) string {
+	r, ok := new(big.Rat).SetString(weight)
+	if !ok {
+		return weight
+	}
+	return trimDecimal(r.Mul(r, big.NewRat(100, 1)).FloatString(2)) + "%"
 }
 
 func parseF(s string) float64 {
@@ -426,6 +456,13 @@ func planChartOf(sc tradeplanscore.Scored, card planCard) planChart {
 	line := func(v float64, kind, label string) {
 		yy := y(v)
 		c.Lines = append(c.Lines, planLine{Y: yy, LabelY: yy - 3, X1: c.Left, X2: c.Right, Kind: kind, Label: label})
+	}
+	for i, l := range sc.LadderFills {
+		kind := "ladder"
+		if l.Filled {
+			kind = "ladder filled"
+		}
+		line(parseF(l.Price), kind, card.Ladder[i].Weight+" "+card.Ladder[i].Price)
 	}
 	line(stop, "stop", "손절 "+card.Stop)
 	for i, t := range sc.Targets {

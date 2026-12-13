@@ -35,6 +35,20 @@
 //     leaves at the last target, or stays open when there is only one.
 //   - At expiry an open position is marked to the close of the last bar.
 //
+// Ladder (hk 8863): a plan with an entry ladder (touch rule only) has limit
+// levels, each with a weight, instead of one fill at the zone edge. A level
+// fills at its own price on the first bar that trades through it (a long's low
+// at or below it, a short's high at or above it; the first fill also needs the
+// bar to overlap the zone, as the single zone does). A bar that fills a level
+// is judged like the single zone's fill bar: it decides only a stop or an
+// ambiguity, a target in it is not credited. Levels not reached stay unfilled
+// and count 0. The entry price is the weight-averaged price of the filled
+// levels, risk and R are measured from that average on the filled part (R is
+// not scaled by the filled weight, which is reported beside it), and
+// half_at_t1_then_stop_to_entry moves the stop to the average of what was
+// filled at the first target. A deeper level the stop would reach first does
+// not fill once the stop has moved.
+//
 // R = (exit - entry) / (entry - stop) for a long, mirrored for a short; with a
 // partial rule it is the half-weighted sum of both legs. The short side is
 // scored by negating every price and applying the long rules.
@@ -42,6 +56,7 @@ package tradeplanscore
 
 import (
 	"math/big"
+	"sort"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/predictionscore"
@@ -113,6 +128,27 @@ type Result struct {
 	ExitBarOpen *time.Time
 	// R is set for stopped, target_hit and expired_open only.
 	R *big.Rat
+	// Levels and FilledWeight are set for a plan with a ladder only: each level
+	// with whether and when it filled, and the weight that filled (0 to 1).
+	// EntryPrice is then the average of the filled levels.
+	Levels       []LevelFill
+	FilledWeight *big.Rat
+}
+
+// LevelFill is one ladder level and what became of it.
+type LevelFill struct {
+	Price   string
+	Weight  string
+	Filled  bool
+	BarOpen *time.Time
+}
+
+// ladderLevel is a level in the long frame while a plan is replayed.
+type ladderLevel struct {
+	price, weight    *big.Rat
+	text, weightText string
+	filled           bool
+	open             time.Time
 }
 
 // Opens returns the open times of the bars a plan is replayed over: every bar
@@ -139,6 +175,24 @@ func rat(s string) (*big.Rat, bool) { return new(big.Rat).SetString(s) }
 
 // Evaluate replays plan p over found, the lookups of Opens(p, now), at now.
 func Evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup, now time.Time) Result {
+	var levels []*ladderLevel
+	res := evaluate(p, found, now, &levels)
+	if len(levels) > 0 {
+		res.FilledWeight = new(big.Rat)
+		for _, l := range levels {
+			lf := LevelFill{Price: l.text, Weight: l.weightText, Filled: l.filled}
+			if l.filled {
+				res.FilledWeight.Add(res.FilledWeight, l.weight)
+				o := l.open
+				lf.BarOpen = &o
+			}
+			res.Levels = append(res.Levels, lf)
+		}
+	}
+	return res
+}
+
+func evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup, now time.Time, ladder *[]*ladderLevel) Result {
 	sign := int64(1)
 	if p.Side == predictions.SideShort {
 		sign = -1
@@ -166,9 +220,25 @@ func Evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 	for i, t := range p.Targets {
 		targets[i] = neg(t)
 	}
+	// The ladder in the long frame, best (highest) price first: the order price
+	// trades through the levels on its way down.
+	var lv []*ladderLevel
+	for _, l := range p.Ladder {
+		w, ok := rat(l.Weight)
+		if !ok {
+			bad = true
+			break
+		}
+		lv = append(lv, &ladderLevel{price: neg(l.Price), weight: w, text: l.Price, weightText: l.Weight})
+	}
+	if len(lv) > 0 && p.EntryRule != predictions.RuleTouch {
+		bad = true // a ladder is limit orders; the store refuses the combination
+	}
+	sort.SliceStable(lv, func(i, j int) bool { return lv[i].price.Cmp(lv[j].price) > 0 })
 	if bad || len(targets) == 0 || zoneHigh.Cmp(stop0) <= 0 {
 		return Result{State: StateUnknown, Reason: ReasonCoverageUnknown}
 	}
+	*ladder = lv
 	entry := zoneHigh
 	risk := new(big.Rat).Sub(entry, stop0)
 	half := p.Partial == predictions.PartialHalf
@@ -187,6 +257,37 @@ func Evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 	var firstLeg *big.Rat // R realised by the first half, once it left
 	var lastClose *big.Rat
 	touched := false
+
+	// fillLevels fills every unfilled level the bar trades through (low L in the
+	// long frame) that the stop in force would not reach first, and moves the
+	// entry to the weight-averaged price of the filled levels.
+	fillLevels := func(open time.Time, L *big.Rat) bool {
+		any := false
+		for _, l := range lv {
+			if !l.filled && l.price.Cmp(curStop) > 0 && L.Cmp(l.price) <= 0 {
+				l.filled, l.open, any = true, open, true
+			}
+		}
+		if !any {
+			return false
+		}
+		sumW, sumWP := new(big.Rat), new(big.Rat)
+		for _, l := range lv {
+			if l.filled {
+				sumW.Add(sumW, l.weight)
+				sumWP.Add(sumWP, new(big.Rat).Mul(l.weight, l.price))
+			}
+		}
+		entry = new(big.Rat).Quo(sumWP, sumW)
+		risk = new(big.Rat).Sub(entry, stop0)
+		shown := new(big.Rat).Set(entry)
+		if sign < 0 {
+			shown.Neg(shown)
+		}
+		entryText = shown.FloatString(8)
+		res.EntryPrice = entryText
+		return true
+	}
 
 	r := func(exit *big.Rat) *big.Rat { // R of a full exit at exit
 		return new(big.Rat).Quo(new(big.Rat).Sub(exit, entry), risk)
@@ -255,7 +356,13 @@ func Evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 		if !res.Entered {
 			switch p.EntryRule {
 			case predictions.RuleTouch:
-				if !overlap {
+				if len(lv) > 0 {
+					// the first fill needs the best level reached and the zone overlapped
+					if L.Cmp(lv[0].price) > 0 || H.Cmp(zoneLow) < 0 {
+						continue
+					}
+					fillLevels(open, L)
+				} else if !overlap {
 					continue
 				}
 				filled(open)
@@ -284,6 +391,25 @@ func Evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 				}
 				continue
 			}
+		}
+
+		// A bar that fills a deeper level is a fill bar too: it decides only a
+		// stop or an ambiguity, a target in it is not credited.
+		if len(lv) > 0 && fillLevels(open, L) {
+			next := res.TargetsHit
+			anyTarget := next <= last && H.Cmp(targets[next]) >= 0
+			switch {
+			case stopHit && anyTarget:
+				res.State, res.Reason = StateAmbiguous, ReasonSameBarStopTarget
+				return res
+			case stopHit:
+				reason := ReasonStopHit
+				if firstLeg != nil {
+					reason = ReasonStopToEntry
+				}
+				return finish(StateStopped, reason, open, curStop, finalR(curStop))
+			}
+			continue
 		}
 
 		// In position: the stop in force is the one set before this bar.

@@ -352,6 +352,13 @@ header nav { display: flex; gap: 1rem; }
 .plan-line.stop line { stroke-dasharray: 6 4; }
 .plan-line.target { stroke: var(--hit); fill: var(--hit); }
 .plan-line.target.reached line { stroke-width: 2.5; }
+.plan-line.ladder { stroke: var(--accent); fill: var(--muted); }
+.plan-line.ladder line { stroke-width: 1; stroke-dasharray: 2 3; }
+.plan-line.ladder.filled { fill: var(--ink); }
+.plan-line.ladder.filled line { stroke-width: 1.5; stroke-dasharray: none; }
+.plan-ladder { margin: .25rem 0; font-size: .8125rem; }
+.plan-level { white-space: nowrap; color: var(--muted); }
+.plan-level.filled { color: var(--ink); }
 .plan-line text { stroke-width: 3px; }
 .plan-mark.entry circle { fill: var(--ink); stroke: var(--panel); stroke-width: 2; }
 .plan-mark.exit circle { fill: none; stroke: var(--ink); stroke-width: 2.5; }
