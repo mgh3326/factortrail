@@ -59,7 +59,8 @@ type chartView struct {
 	// StatusMore holds the levels beyond the nearest few, shown collapsed.
 	StatusMore []chartStatusRow
 	// OBRows lists the last five order block boxes under the status panel.
-	OBRows []chartOBRow
+	OBRows  []chartOBRow
+	FVGRows []chartFVGRow
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
 	// lines are off for it. CanDraw shows the drawing form, Lines the active
 	// saved lines with their retire buttons, LineMsg and LineErr the answer to
@@ -237,6 +238,7 @@ type chartBar struct {
 	Known, Partial  bool
 	UnknownReason   string
 	CoverageMissing bool
+	Follows         bool // consecutive with the preceding plotted bar
 }
 
 type chartUnknown struct{ Field, Reason string }
@@ -349,13 +351,14 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	for _, reason := range result.Reasons {
 		unknowns = append(unknowns, chartUnknown{"data", reason})
 	}
-	for _, b := range bars {
+	for i, b := range bars {
 		if b.At.Before(from) || !b.At.Before(until) {
 			continue
 		}
 		bar := chartBar{At: b.At, End: b.End, Received: b.Received,
 			Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
-			OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close}
+			OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close,
+			Follows: i > 0 && chartseries.Consecutive(q, bars[i-1], b)}
 		if !bar.Known {
 			bar.UnknownReason = "missing_data"
 		}

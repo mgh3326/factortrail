@@ -43,6 +43,19 @@ type Bar struct {
 	Complete, EndsSeries, Mixed bool
 }
 
+// Consecutive reports whether two bars can share a candle window under the
+// pivot rule: adjacent trading days for daily bars and the same uninterrupted
+// session for intraday bars.
+func Consecutive(q Request, a, b Bar) bool {
+	if a.Venue != b.Venue || a.Segment != b.Segment {
+		return false
+	}
+	if q.TF == "1d" {
+		return dailyFollows(q.Market, a.At, b.At)
+	}
+	return !a.EndsSeries && a.End.Equal(b.At)
+}
+
 type Span struct{ From, Until time.Time }
 
 func prices(row Row) bool {

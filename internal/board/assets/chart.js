@@ -41,6 +41,7 @@
     const status = root.querySelector('.chart-status-slot');
     const fibToggle = root.querySelector('.chart-fib-toggle');
     const obToggle = root.querySelector('.chart-ob-toggle');
+    const fvgToggle = root.querySelector('.chart-fvg-toggle');
     const seed = root.querySelector('script[type="application/json"]');
     if (!LW || !holder || !seed) return;
     let data = JSON.parse(seed.textContent);
@@ -73,10 +74,9 @@
     const gaps = chart.addHistogramSeries({ priceScaleId: 'gap', priceLineVisible: false, lastValueVisible: false });
     chart.priceScale('gap').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
 
-    // Order block boxes (hk 8861): a series primitive that paints the boxes the
-    // server computed; it places them from the data and decides nothing.
+    // Paint the order blocks and FVG segments computed by the server.
     const obLayer = {
-      boxes: [], on: true, request: null,
+      boxes: [], on: true, fvg: [], fvgOn: true, request: null,
       attached(p) { this.request = p.requestUpdate; },
       detached() { this.request = null; },
       updateAllViews() {},
@@ -86,8 +86,13 @@
       zOrder: () => 'bottom',
       renderer: () => ({
         draw(target) {
-          if (!obLayer.on || !obLayer.boxes.length) return;
-          target.useBitmapCoordinateSpace((scope) => paintBoxes(scope, obLayer.boxes));
+          const showOB = obLayer.on && obLayer.boxes.length;
+          const showFVG = obLayer.fvgOn && obLayer.fvg.length;
+          if (!showOB && !showFVG) return;
+          target.useBitmapCoordinateSpace((scope) => {
+            if (showFVG) paintFairValueGaps(scope, obLayer.fvg);
+            if (showOB) paintBoxes(scope, obLayer.boxes);
+          });
         },
       }),
     };
@@ -165,11 +170,53 @@
       ctx.restore();
     }
 
+    function paintFairValueGaps(scope, gaps) {
+      const { context: ctx, horizontalPixelRatio: px, verticalPixelRatio: py } = scope;
+      const ts = chart.timeScale();
+      ctx.save();
+      ctx.lineWidth = px;
+      for (const gap of gaps) {
+        const start = ts.timeToCoordinate(gap.t);
+        const end = ts.timeToCoordinate(gap.to_t);
+        const flip = gap.flip_t == null ? end : ts.timeToCoordinate(gap.flip_t);
+        const top = candles.priceToCoordinate(gap.top_y);
+        const bottom = candles.priceToCoordinate(gap.bottom_y);
+        const mid = candles.priceToCoordinate(gap.mid_y);
+        if ([start, end, flip, top, bottom, mid].some((v) => v == null)) continue;
+        const color = gap.bull ? '#3489d1' : '#a05ecf';
+        const y = Math.round(Math.min(top, bottom) * py) + 0.5;
+        const height = Math.max(py, Math.round(Math.abs(bottom - top) * py));
+        const middle = Math.round(mid * py) + 0.5;
+
+        function segment(from, to, flipped) {
+          const left = Math.round(from * px) + 0.5;
+          const width = Math.round(to * px) - Math.round(from * px);
+          if (width <= 0) return;
+          ctx.fillStyle = alpha(color, flipped ? 0.07 : 0.16);
+          ctx.strokeStyle = color;
+          ctx.fillRect(left, y, width, height);
+          ctx.setLineDash(flipped ? [5 * px, 4 * px] : []);
+          ctx.strokeRect(left, y, width, height);
+          ctx.setLineDash([px, 3 * px]);
+          ctx.beginPath();
+          ctx.moveTo(left, middle);
+          ctx.lineTo(left + width, middle);
+          ctx.stroke();
+        }
+
+        segment(start, flip, false);
+        if (gap.flip_t != null) segment(flip, end, true);
+      }
+      ctx.restore();
+    }
+
     function applyOb() {
       obLayer.on = !obToggle || obToggle.checked;
+      obLayer.fvgOn = !fvgToggle || fvgToggle.checked;
       if (obLayer.request) obLayer.request();
     }
     if (obToggle) obToggle.addEventListener('change', applyOb);
+    if (fvgToggle) fvgToggle.addEventListener('change', applyOb);
 
     let overlays = [];
     let fibSeries = [];
@@ -476,6 +523,7 @@
       });
       applyFib();
       obLayer.boxes = d.ob || [];
+      obLayer.fvg = d.fvg || [];
       applyOb();
 
       (d.drawn || []).forEach((ln) => {
