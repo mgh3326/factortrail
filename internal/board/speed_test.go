@@ -518,3 +518,25 @@ func TestSymbolHistoryNeedsMoreThanTheNewestRunInTheCachedList(t *testing.T) {
 		t.Fatalf("calls = %s, want one Runs call", describe(got))
 	}
 }
+
+// TestPanelsOnlyChartReadSkipsThePivots: the panel reads need the bars alone,
+// and their key is not the full chart's, so one never serves the other.
+func TestPanelsOnlyChartReadSkipsThePivots(t *testing.T) {
+	chart, _, _ := newCountingChart(t)
+	s := server{chart: chart, reads: newRunReads()}
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, kst)
+	to := time.Date(2026, 1, 2, 0, 0, 0, 0, kst)
+	var view chartView
+	if _, _, ok := s.atBars(context.Background(), &view, "upbit", "KRW-BTC", "1h", from, to, true); !ok {
+		t.Fatalf("panels-only read failed: %s", view.Err)
+	}
+	if bars, pivots := chart.take(); bars != 1 || pivots != 0 {
+		t.Fatalf("panels-only read made %d bar and %d pivot reads, want 1 and 0", bars, pivots)
+	}
+	if _, _, ok := s.atBars(context.Background(), &view, "upbit", "KRW-BTC", "1h", from, to, false); !ok {
+		t.Fatal("full read failed")
+	}
+	if bars, pivots := chart.take(); bars != 1 || pivots != 1 {
+		t.Fatalf("the full chart read %d bar and %d pivot reads after a panels-only one, want its own 1 and 1", bars, pivots)
+	}
+}
