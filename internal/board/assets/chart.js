@@ -606,6 +606,26 @@
     const form = root.querySelector('.chart-draw');
     if (form) initDraw(form);
 
+    const practiceForm = root.querySelector('.chart-practice-form');
+    if (practiceForm) {
+      chart.subscribeClick(({ point, time }) => {
+        if (!point || time == null) return;
+        const price = candles.coordinateToPrice(point.y);
+        if (price == null) return;
+        const hit = (b) => b.practice && time >= b.t && time <= b.to_t &&
+          price >= b.bottom_y && price <= b.top_y;
+        const block = obToggle?.checked !== false && (data.ob || []).findLast(hit);
+        const gap = !block && fvgToggle?.checked !== false && (data.fvg || []).findLast(hit);
+        const box = block || gap;
+        if (!box) return;
+        practiceForm.elements.namedItem('kind').value = gap ? 'fvg' : 'order_block';
+        practiceForm.elements.namedItem('direction').value = box.bull ? 'bull' : 'bear';
+        for (const [name, value] of Object.entries(box.practice)) {
+          practiceForm.elements.namedItem(name).value = value;
+        }
+      });
+    }
+
     function initDraw(f) {
       const NEED = { horizontal: 1, trend: 2, channel: 3 };
       const hint = f.querySelector('.chart-draw-hint');
@@ -694,6 +714,7 @@
       fields();
     }
 
+    if (!root.dataset.dataUrl) return;
     const timer = setInterval(async () => {
       if (!root.isConnected) {
         clearInterval(timer);
@@ -731,7 +752,17 @@
     }, POLL_MS);
   }
 
-  function scan() { document.querySelectorAll('.chart[data-data-url]').forEach(init); }
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowRight' || event.defaultPrevented || event.altKey || event.ctrlKey ||
+        event.metaKey || event.shiftKey || event.target.closest?.('input, select, textarea, [contenteditable]')) return;
+    const next = document.querySelector('.chart-practice-next');
+    if (next) {
+      event.preventDefault();
+      next.click();
+    }
+  });
+
+  function scan() { document.querySelectorAll('.chart[data-data-url], .chart[data-practice]').forEach(init); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan); else scan();
   document.addEventListener('htmx:afterSettle', scan);
 })();

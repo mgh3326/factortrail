@@ -424,6 +424,15 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			return nil, err
 		}
 	}
+	var chartStore *predictions.Store
+	if cfg.PredictionsDSN != "" {
+		chartStore, err = predictions.Open(ctx, cfg.PredictionsDSN)
+		if err != nil {
+			return nil, err
+		}
+		go func() { <-ctx.Done(); chartStore.Close() }()
+		opts = append(opts, board.WithChartPractice(chartStore))
+	}
 	if cfg.Upstream.Configured() {
 		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
 		if err != nil {
@@ -436,26 +445,17 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
 		opts = append(opts, board.WithChartContextCalendar(provider))
-		if cfg.PredictionsDSN != "" {
-			// The board only lists predictions; the same non-owner role that serve
-			// uses can read them.
-			store, err := predictions.Open(ctx, cfg.PredictionsDSN)
-			if err != nil {
-				return nil, err
-			}
-			go func() { <-ctx.Done(); store.Close() }()
+		if chartStore != nil {
 			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}
 			if chartClient != nil {
 				reader.Chart = chartClient
 				// Virtual positions (hk 8872) decide their fills from the chart
 				// API's 1m bars, so they need it as well as the store.
-				opts = append(opts, board.WithPositions(store, chartClient))
+				opts = append(opts, board.WithPositions(chartStore, chartClient))
 			}
-			opts = append(opts, board.WithPredictions(store, reader), board.WithTradePlans(store, reader))
-			// The operator's chart lines: the board inserts and retires them with
-			// the same role (SELECT, INSERT and UPDATE of retired_at only).
-			opts = append(opts, board.WithChartLines(store))
-
+			opts = append(opts, board.WithPredictions(chartStore, reader), board.WithTradePlans(chartStore, reader))
+			// Lines need SELECT, INSERT and UPDATE of retired_at only.
+			opts = append(opts, board.WithChartLines(chartStore))
 		}
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxCalendar)

@@ -1,0 +1,378 @@
+package board
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+type PracticeStore interface {
+	InsertPractice(context.Context, predictions.PracticeRow) error
+	ListPractice(context.Context, string, string) ([]predictions.PracticeRow, error)
+}
+
+func WithChartPractice(store PracticeStore) Option {
+	return func(s *server) { s.practice = store }
+}
+
+const practiceDateTime = "2006-01-02T15:04"
+
+type practiceView struct {
+	Exit, Save, Next, NextFive, End         string
+	Cursor, CursorText, FirstText, LastText string
+	CanSave                                 bool
+	Message                                 string
+	Form                                    predictions.PracticeRow
+	Rows                                    []practiceRecord
+	Count, Graded                           int
+	ReachedRate, StoppedRate, TargetRate    string
+}
+
+type practiceRecord struct {
+	Provisional bool
+	predictions.PracticeRow
+	CursorText, SavedText, KindText, DirectionText string
+	Outcome                                        practiceEventView
+	Contacts                                       []practiceEventView
+	Evaluate                                       string
+}
+
+type practiceBoxPrices struct {
+	Top    string `json:"top"`
+	Bottom string `json:"bottom"`
+	Stop   string `json:"stop"`
+	Target string `json:"target"`
+}
+
+type practiceEventView struct {
+	Key, Label, At string
+}
+
+var practiceLabels = map[string]string{
+	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "bull": "상승", "bear": "하락",
+	"pending": "관찰 중", "unavailable": "봉 자료 부족", "not_reached": "미접촉",
+	"touched_top": "상단 접촉", "touched_mid": "중간 접촉", "touched_bottom": "하단 접촉",
+	"stopped": "손절", "target_first": "목표 먼저 도달", "closed_through": "종가 이탈",
+	"unresolved": "같은 봉에서 순서 불명",
+}
+
+func practiceURL(market, symbol, tf, cursor string, evaluate int64) string {
+	q := url.Values{"market": {market}, "symbol": {symbol}, "tf": {tf}, "practice": {"1"}}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if evaluate > 0 {
+		q.Set("evaluate", strconv.FormatInt(evaluate, 10))
+	}
+	return "/symbol/chart?" + q.Encode()
+}
+
+func practiceIndex(bars []chartBar, at time.Time) int {
+	return sort.Search(len(bars), func(i int) bool { return bars[i].At.After(at) }) - 1
+}
+
+func practiceStep(index, count, delta int) int {
+	return min(index+delta, count-1)
+}
+
+func practiceBarTime(bar chartBar) string {
+	return strconv.FormatInt(bar.At.Unix(), 10)
+}
+
+func (s server) practiceInput(ctx context.Context, v *chartView, now time.Time) chartInput {
+	days := 0
+	for _, t := range chartTimeframes {
+		if t.TF == v.TF {
+			days = t.Days
+		}
+	}
+	var in chartInput
+	if v.Market == "binance" {
+		in, _ = s.binanceBars(ctx, v, v.Symbol, v.TF, days, now)
+	} else {
+		today := now.In(kst)
+		day := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, kst)
+		in, _, _ = s.marketBars(ctx, v, v.Market, v.Symbol, v.TF, day.AddDate(0, 0, -(days-1)), day.AddDate(0, 0, 1), now, true)
+	}
+	in.step, in.tf = chartStep(v.TF), v.TF
+	in.bars = closedPracticeBars(in.bars, now)
+	return in
+}
+
+func closedPracticeBars(bars []chartBar, now time.Time) []chartBar {
+	closed := make([]chartBar, 0, len(bars))
+	for _, b := range bars {
+		if !b.End.IsZero() && !b.End.After(now) {
+			closed = append(closed, b)
+		}
+	}
+	return closed
+}
+
+// buildPracticeChart cuts off the input before any pattern or pane calculation.
+func buildPracticeChart(v *chartView, in chartInput, index int) {
+	bars := in.bars[:index+1]
+	in = chartInput{bars: bars, step: in.step, tf: in.tf, now: bars[index].End,
+		continuous: in.continuous, currency: in.currency, pivotNote: in.pivotNote}
+	series := make([]chartseries.Bar, len(bars))
+	for i, b := range bars {
+		series[i] = chartseries.Bar{
+			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS},
+			End: b.End, Complete: b.Known && !b.Partial,
+			EndsSeries: i < index && !bars[i+1].Follows,
+		}
+	}
+	q := chartseries.Request{Market: retroMarket(v.Market), TF: in.tf, From: bars[0].At, Until: in.now, AsOf: in.now}
+	for _, p := range chartseries.Detect(q, series).Pivots {
+		if v.Market == "binance" {
+			in.fvgSwings = append(in.fvgSwings, p)
+			continue
+		}
+		row := autotrader.PivotRow{Kind: autotrader.PivotRowKind(p.Kind), Price: &p.Price, BarTime: p.At,
+			Currency: in.currency, Provisional: p.ConfirmedAt.IsZero()}
+		if !row.Provisional {
+			row.ConfirmedAt = &p.ConfirmedAt
+		}
+		in.pivots = append(in.pivots, row)
+	}
+	buildChartData(v, in)
+	if v.Data != nil {
+		v.Data.Panes = v.Data.Panes[:1]
+	}
+}
+
+func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
+	market, symbol, tf, ok := s.chartRequest(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Set("Cache-Control", "no-store")
+	save := r.Method == http.MethodPost
+	if save && (s.practice == nil || !sameOrigin(r)) {
+		http.NotFound(w, r)
+		return
+	}
+
+	now := nowFunc()
+	ctx := r.Context()
+	p := &practiceView{Exit: chartLink(market, symbol, tf)}
+	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p}
+	in := s.practiceInput(ctx, &v, now)
+	if len(in.bars) == 0 {
+		if v.Err == "" {
+			v.Err = "연습할 마감 봉이 없습니다."
+		}
+		status := http.StatusOK
+		if save {
+			status = http.StatusServiceUnavailable
+		}
+		s.renderChart(w, r, v, status)
+		return
+	}
+	q := r.URL.Query()
+	first, last := in.bars[0], in.bars[len(in.bars)-1]
+	p.FirstText, p.LastText = first.At.In(kst).Format(practiceDateTime), last.At.In(kst).Format(practiceDateTime)
+	at := first.At
+	switch {
+	case q.Get("start") != "":
+		start, err := time.ParseInLocation(practiceDateTime, q.Get("start"), kst)
+		if err != nil || start.Before(first.At) || start.After(last.At) {
+			p.Message = "차트 구간 안의 시작 시각을 입력하세요."
+		} else {
+			at = start
+		}
+	case q.Get("cursor") != "":
+		if seconds, err := strconv.ParseInt(q.Get("cursor"), 10, 64); err == nil {
+			at = time.Unix(seconds, 0)
+		}
+	}
+	index := max(0, practiceIndex(in.bars, at))
+	cursor := in.bars[index]
+	p.Cursor, p.CursorText = practiceBarTime(cursor), cursor.At.In(kst).Format(practiceDateTime)
+	p.Save = strings.Replace(practiceURL(market, symbol, tf, p.Cursor, 0), "/symbol/chart?", "/symbol/chart/practice?", 1)
+	p.CanSave = s.practice != nil && cursor.Known && !cursor.Partial
+	if index < len(in.bars)-1 {
+		link := func(delta int) string {
+			next := in.bars[practiceStep(index, len(in.bars), delta)]
+			return practiceURL(market, symbol, tf, practiceBarTime(next), 0)
+		}
+		p.Next, p.NextFive, p.End = link(1), link(5), link(len(in.bars))
+	}
+
+	status := http.StatusOK
+	if save {
+		r.Body = http.MaxBytesReader(w, r.Body, maxLineForm)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+			return
+		}
+		p.Form, ok = practiceForm(r, market, symbol, tf, cursor.At)
+		switch {
+		case !p.CanSave || p.Cursor != q.Get("cursor") || !ok:
+			p.Message, status = "마감 봉과 방향, 가격 관계, 관찰 기한을 확인하세요.", http.StatusUnprocessableEntity
+		case s.practice.InsertPractice(ctx, p.Form) != nil:
+			p.Message, status = "연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
+		default:
+			http.Redirect(w, r, practiceURL(market, symbol, tf, p.Cursor, 0), http.StatusSeeOther)
+			return
+		}
+	}
+
+	buildPracticeChart(&v, in, index)
+	evaluate, _ := strconv.ParseInt(q.Get("evaluate"), 10, 64)
+	s.loadPracticeRecords(ctx, &v, in, cursor.End, now, evaluate)
+	s.renderChart(w, r, v, status)
+}
+
+func practiceForm(r *http.Request, market, symbol, tf string, at time.Time) (predictions.PracticeRow, bool) {
+	value := func(name string) string { return strings.TrimSpace(r.PostFormValue(name)) }
+	deadline, _ := strconv.Atoi(value("deadline"))
+	row := predictions.PracticeRow{
+		Market: market, Symbol: symbol, TF: tf, CursorAt: at,
+		Kind: value("kind"), Direction: value("direction"),
+		Top: value("top"), Bottom: value("bottom"), Stop: value("stop"), Target: value("target"),
+		Deadline: deadline, Note: value("note"),
+	}
+	for _, price := range []string{row.Top, row.Bottom, row.Stop, row.Target} {
+		if len(price) > 64 || strings.Trim(price, "0123456789.") != "" {
+			return row, false
+		}
+	}
+	_, _, valid := practiceLevels(row)
+	return row, valid && (row.Kind == "order_block" || row.Kind == "fvg" || row.Kind == "other") &&
+		row.Deadline >= 1 && row.Deadline <= predictions.PracticeMaxDeadline &&
+		utf8.ValidString(row.Note) && utf8.RuneCountInString(row.Note) <= 500
+}
+
+func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartInput, cutoff, now time.Time, evaluate int64) {
+	p := v.Practice
+	if s.practice == nil {
+		return
+	}
+	rows, err := s.practice.ListPractice(ctx, v.Market, v.Symbol)
+	if err != nil {
+		v.Notes = append(v.Notes, "연습 기록을 불러오지 못했습니다.")
+		return
+	}
+	series := map[string][]chartBar{v.TF: in.bars}
+	reached, stopped, target := 0, 0, 0
+	for _, row := range rows {
+		if !row.CursorAt.Before(cutoff) {
+			continue
+		}
+		bars, ok := series[row.TF]
+		if !ok {
+			other := chartView{Market: v.Market, Symbol: v.Symbol, TF: row.TF, Practice: p}
+			bars = s.practiceInput(ctx, &other, now).bars
+			series[row.TF] = bars
+		}
+		start := practiceIndex(bars, row.CursorAt)
+		anchorPresent := start >= 0 && bars[start].At.Equal(row.CursorAt)
+		anchorEnd := row.CursorAt.Add(chartStep(row.TF))
+		if anchorPresent {
+			anchorEnd = bars[start].End
+		}
+		if anchorEnd.After(cutoff) {
+			continue
+		}
+		until, onDemand := cutoff, row.ID == evaluate
+		if onDemand {
+			until = now
+			if !anchorPresent {
+				bars = s.practiceHistory(ctx, row, now)
+			}
+		}
+		outcome := observePractice(row, bars, until, onDemand)
+		record := practiceRecord{PracticeRow: row,
+			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
+			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
+			Outcome: practiceEventText(outcome.Result), Evaluate: practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
+			Provisional: outcome.Provisional,
+		}
+		for _, event := range outcome.Touches {
+			record.Contacts = append(record.Contacts, practiceEventText(event))
+		}
+		p.Rows = append(p.Rows, record)
+		if outcome.Provisional {
+			continue
+		}
+		switch outcome.Result.Key {
+		case "pending", "unavailable", "unresolved":
+			continue
+		case "stopped":
+			stopped++
+		case "target_first":
+			target++
+		}
+		if len(outcome.Touches) != 0 {
+			reached++
+		}
+		p.Graded++
+	}
+	p.Count = len(p.Rows)
+	p.ReachedRate, p.StoppedRate, p.TargetRate = practiceRate(reached, p.Graded), practiceRate(stopped, p.Graded), practiceRate(target, p.Graded)
+}
+
+func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow, now time.Time) []chartBar {
+	v := chartView{Market: row.Market, Symbol: row.Symbol, TF: row.TF, Practice: &practiceView{}}
+	step := chartStep(row.TF)
+	if row.Market == "binance" {
+		until := row.CursorAt.Add(time.Duration(row.Deadline+1) * step)
+		klines, err := s.binance.ClosedUntil(ctx, row.Symbol, row.TF, practiceEarlier(until, now), min(row.Deadline+1, binancepublic.MaxCount))
+		if err != nil {
+			return nil
+		}
+		return closedPracticeBars(binanceChartBars(klines), now)
+	}
+	days := row.Deadline/24 + 2
+	if row.TF == "1d" || row.Market != "upbit" {
+		days = 2*row.Deadline + 14
+		if row.TF == "1h" {
+			days = row.Deadline/2 + 14
+		}
+	}
+	until := practiceEarlier(row.CursorAt.AddDate(0, 0, days), now)
+	// The chart cache is keyed by chart window start, while this read has a
+	// row-specific end. Keep these reads out of the live chart cache.
+	s.reads = nil
+	in, _, _ := s.marketBars(ctx, &v, row.Market, row.Symbol, row.TF, row.CursorAt, until, now, true)
+	return closedPracticeBars(in.bars, now)
+}
+
+func practiceEarlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func practiceTime(at time.Time) string {
+	return at.In(kst).Format("2006-01-02 15:04") + " KST"
+}
+
+func practiceEventText(event practiceEvent) practiceEventView {
+	view := practiceEventView{Key: event.Key, Label: practiceLabels[event.Key]}
+	if !event.At.IsZero() {
+		view.At = practiceTime(event.At)
+	}
+	return view
+}
+
+func practiceRate(count, total int) string {
+	if total == 0 {
+		return "—"
+	}
+	return strconv.FormatFloat(100*float64(count)/float64(total), 'f', 1, 64) + "%"
+}

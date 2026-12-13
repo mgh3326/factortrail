@@ -1,0 +1,311 @@
+package board
+
+import (
+	"context"
+	"html"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+var practiceBase = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+
+func practiceTestBar(slot int, high, low, closePrice string) chartBar {
+	at := practiceBase.Add(time.Duration(slot) * time.Hour)
+	return chartBar{
+		At: at, End: at.Add(time.Hour), Known: true, Follows: slot > 0,
+		OpenS: closePrice, HighS: high, LowS: low, CloseS: closePrice,
+	}
+}
+
+func TestPracticeOutcome(t *testing.T) {
+	cases := []struct {
+		name, direction, key string
+		candles              [][3]string
+	}{
+		{"not reached", "bull", "not_reached", [][3]string{{"19", "13", "14"}}},
+		{"top", "bull", "touched_top", [][3]string{{"19", "12", "14"}}},
+		{"mid", "bull", "touched_mid", [][3]string{{"19", "11", "14"}}},
+		{"bottom", "bull", "touched_bottom", [][3]string{{"19", "10", "10"}}},
+		{"stop", "bull", "stopped", [][3]string{{"19", "9", "12"}}},
+		{"through", "bull", "closed_through", [][3]string{{"19", "9.5", "9.5"}}},
+		{"target first", "bull", "target_first", [][3]string{{"20", "13", "14"}, {"19", "9", "12"}}},
+		{"target after touch", "bull", "touched_top", [][3]string{{"19", "12", "14"}, {"20", "13", "14"}}},
+		{"same bar stop and target", "bull", "unresolved", [][3]string{{"20", "9", "12"}}},
+		{"same bar first touch and target", "bull", "unresolved", [][3]string{{"20", "12", "14"}}},
+		{"bear near edge", "bear", "touched_bottom", [][3]string{{"10", "3", "6"}}},
+		{"bear far edge", "bear", "touched_top", [][3]string{{"12", "3", "10"}}},
+		{"bear target", "bear", "target_first", [][3]string{{"9", "2", "6"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := predictions.PracticeRow{
+				Market: "upbit", Top: "12", Bottom: "10", Stop: "9", Target: "20",
+				Direction: tc.direction, Deadline: len(tc.candles), CursorAt: practiceBase,
+			}
+			if tc.direction == "bear" {
+				row.Stop, row.Target = "13", "2"
+			}
+			// The cursor candle and a subsequent bar past the deadline would
+			// both be ambiguous if they entered the observation.
+			bars := []chartBar{practiceTestBar(0, "22", "1", "10")}
+			for i, c := range tc.candles {
+				bars = append(bars, practiceTestBar(i+1, c[0], c[1], c[2]))
+			}
+			bars = append(bars, practiceTestBar(len(bars), "22", "1", "10"))
+			got := observePractice(row, bars, bars[len(bars)-1].End, false)
+			if got.Result.Key != tc.key || !got.Result.At.Equal(bars[1].At) {
+				t.Fatalf("got %+v, want %s on first observation", got, tc.key)
+			}
+		})
+	}
+}
+
+func TestPracticeOutcomeWaitsForDeadlineAndRefusesIncompleteEvidence(t *testing.T) {
+	row := predictions.PracticeRow{
+		Market: "upbit", Top: "12", Bottom: "10", Stop: "9", Target: "20",
+		Direction: "bull", Deadline: 2, CursorAt: practiceBase,
+	}
+	bars := []chartBar{practiceTestBar(0, "19", "13", "14"), practiceTestBar(1, "20", "13", "14"),
+		practiceTestBar(2, "19", "11", "12")}
+	if got := observePractice(row, bars, bars[1].End, false); got.Result.Key != "pending" {
+		t.Fatalf("premature automatic outcome: %+v", got)
+	}
+	if got := observePractice(row, bars, bars[1].End, true); got.Result.Key != "target_first" {
+		t.Fatalf("on-demand terminal outcome: %+v", got)
+	}
+	touchBars := append([]chartBar(nil), bars...)
+	touchBars[1].HighS, touchBars[1].LowS = "19", "12"
+	if got := observePractice(row, touchBars, bars[1].End, true); got.Result.Key != "touched_top" || !got.Provisional {
+		t.Fatalf("on-demand provisional result: %+v", got)
+	}
+	bars[1].Partial = true
+	if got := observePractice(row, bars, bars[2].End, false); got.Result.Key != "unavailable" || !got.Result.At.Equal(bars[1].At) {
+		t.Fatalf("incomplete observation: %+v", got)
+	}
+	if got := observePractice(row, []chartBar{bars[0], bars[2]}, bars[2].End, true); got.Result.Key != "unavailable" {
+		t.Fatalf("missing continuous slot: %+v", got)
+	}
+}
+
+type practiceChartSource []chartseries.Bar
+
+func (p practiceChartSource) ReadChart(context.Context, chartseries.Request) (chartseries.Result, error) {
+	return chartseries.Result{Bars: p}, nil
+}
+
+type practiceMemory struct {
+	rows []predictions.PracticeRow
+}
+
+func (m *practiceMemory) InsertPractice(_ context.Context, row predictions.PracticeRow) error {
+	row.ID, row.SavedAt = int64(len(m.rows)+1), nowFunc()
+	m.rows = append(m.rows, row)
+	return nil
+}
+
+func (m *practiceMemory) ListPractice(_ context.Context, market, symbol string) ([]predictions.PracticeRow, error) {
+	var out []predictions.PracticeRow
+	for _, row := range m.rows {
+		if row.Market == market && row.Symbol == symbol {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+func practiceHandler(t *testing.T) (http.Handler, *practiceMemory) {
+	t.Helper()
+	candles := [][4]string{
+		{"12", "12", "10", "11"}, {"11", "14", "11", "14"}, {"15", "16", "15", "16"},
+		{"16", "16", "14", "15"}, {"15", "16", "11.5", "12.5"}, {"13", "16", "10.8", "13"},
+		{"13", "16", "12", "14"}, {"14", "16", "12", "14"}, {"14", "99", "1", "30"},
+	}
+	var source practiceChartSource
+	for i, c := range candles {
+		at := practiceBase.Add(time.Duration(i) * time.Hour)
+		source = append(source, chartseries.Bar{
+			Row: chartseries.Row{At: at, Venue: "upbit", Open: c[0], High: c[1], Low: c[2], Close: c[3]},
+			End: at.Add(time.Hour), Complete: true,
+		})
+	}
+	nowFunc = func() time.Time { return practiceBase.Add(8*time.Hour + 15*time.Minute) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	mem := &practiceMemory{}
+	h, err := New(&fixture{}, WithChart(source), WithChartPractice(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, mem
+}
+
+func practiceSlot(slot int) int64 {
+	return practiceBase.Add(time.Duration(slot) * time.Hour).Unix()
+}
+
+func practicePageLink(t *testing.T, body, label string) string {
+	t.Helper()
+	pattern := regexp.MustCompile("<a[^<>]*href=\"([^\"]+)\"[^<>]*>" + regexp.QuoteMeta(label) + "</a>")
+	match := pattern.FindStringSubmatch(body)
+	if len(match) != 2 {
+		t.Fatalf("missing link %q", label)
+	}
+	return html.UnescapeString(match[1])
+}
+
+func TestPracticeChartSteppingAndNoLookAhead(t *testing.T) {
+	h, _ := practiceHandler(t)
+	live := request(t, h, http.MethodGet, chartPath+"1h", false, http.StatusOK)
+	entry := practicePageLink(t, live, "연습 모드")
+	page := request(t, h, http.MethodGet, entry, false, http.StatusOK)
+	rejectText(t, page, "data-data-url")
+	assertLast := func(body string, slot int) chartData {
+		t.Helper()
+		d := chartJSON(t, body)
+		if d.LastT != practiceSlot(slot) || len(d.Bars) != slot+1 {
+			t.Fatalf("slot %d: last %d, bars %d", slot, d.LastT, len(d.Bars))
+		}
+		return d
+	}
+	if d := assertLast(page, 0); len(d.OB) != 0 || len(d.FVG) != 0 {
+		t.Fatalf("future box at first bar: %+v %+v", d.OB, d.FVG)
+	}
+	next := request(t, h, http.MethodGet, practicePageLink(t, page, "다음 봉"), false, http.StatusOK)
+	ob := obAt(t, assertLast(next, 1), practiceSlot(0))
+	if ob.State != "untouched" || ob.Ladder[0].TouchedT != 0 || ob.Practice == nil || ob.Practice.Top != "12" {
+		t.Fatalf("OB at formation: %+v", ob)
+	}
+	if d := assertLast(next, 1); len(d.FVG) != 0 {
+		t.Fatalf("gap shown before confirmation: %+v", d.FVG)
+	}
+	atFVG := request(t, h, http.MethodGet, entry+"&start=2026-01-02T11%3A00", false, http.StatusOK)
+	d := assertLast(atFVG, 2)
+	if len(d.FVG) != 1 || d.FVG[0].State != "untouched" || len(d.FVG[0].First) != 1 {
+		t.Fatalf("FVG at confirmation: %+v", d.FVG)
+	}
+	atTouch := request(t, h, http.MethodGet, practicePageLink(t, atFVG, "다음 봉"), false, http.StatusOK)
+	d = assertLast(atTouch, 3)
+	if d.FVG[0].State != "touched_top" || d.FVG[0].First["touched_top"] != practiceSlot(3) ||
+		d.FVG[0].First["touched_mid"] != 0 || obAt(t, d, practiceSlot(0)).Ladder[0].TouchedT != 0 {
+		t.Fatalf("state after one contact: %+v %+v", d.OB, d.FVG)
+	}
+	five := request(t, h, http.MethodGet, practicePageLink(t, page, "다음 5봉"), false, http.StatusOK)
+	d = assertLast(five, 5)
+	if ob := obAt(t, d, practiceSlot(0)); ob.State != "touched_bottom" || ob.Ladder[0].TouchedT != practiceSlot(4) {
+		t.Fatalf("OB after stepping: %+v", ob)
+	}
+	for _, label := range []string{"다음 5봉", "끝으로"} {
+		body := request(t, h, http.MethodGet, practicePageLink(t, five, label), false, http.StatusOK)
+		assertLast(body, 7)
+		rejectText(t, body, "chart-practice-next")
+	}
+}
+
+func TestPracticeChartSavesAtCursorAndGradesOnReplayOrDemand(t *testing.T) {
+	h, mem := practiceHandler(t)
+	entry := practiceURL("upbit", "KRW-BTC", "1h", "", 0)
+	start := request(t, h, http.MethodGet, entry+"&start=2026-01-02T10%3A00", false, http.StatusOK)
+	action := regexp.MustCompile("method=\"post\" action=\"([^\"]+)\"").FindStringSubmatch(start)
+	if len(action) != 2 {
+		t.Fatal("missing practice form")
+	}
+	form := url.Values{
+		"kind": {"order_block"}, "direction": {"bull"}, "top": {"12"}, "bottom": {"11"},
+		"stop": {"10"}, "target": {"20"}, "deadline": {"5"}, "note": {"<연습>"},
+	}
+	save := func(origin string, values url.Values) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", html.UnescapeString(action[1]), strings.NewReader(values.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := save("https://foreign.example", form); rec.Code != http.StatusNotFound || len(mem.rows) != 0 {
+		t.Fatalf("foreign POST: %d, rows %+v", rec.Code, mem.rows)
+	}
+	form.Set("target", "9")
+	if rec := save("http://example.com", form); rec.Code != http.StatusUnprocessableEntity || len(mem.rows) != 0 {
+		t.Fatalf("invalid POST: %d, rows %+v", rec.Code, mem.rows)
+	}
+	form.Set("target", "20")
+	rec := save("http://example.com", form)
+	if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body)
+	}
+	if row := mem.rows[0]; row.CursorAt.Unix() != practiceSlot(1) || row.SavedAt != nowFunc() || row.Deadline != 5 {
+		t.Fatalf("saved row: %+v", row)
+	}
+	page := request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
+	requireText(t, page, "data-outcome=\"pending\"", "&lt;연습&gt;")
+	demand := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+	requireText(t, demand, "data-outcome=\"touched_bottom\"", "접촉률 100.0%")
+	if got := chartJSON(t, demand).LastT; got != practiceSlot(1) {
+		t.Fatalf("on-demand result advanced chart to %d", got)
+	}
+	stepped := request(t, h, http.MethodGet, practicePageLink(t, page, "다음 5봉"), false, http.StatusOK)
+	requireText(t, stepped, "data-outcome=\"touched_bottom\"", "접촉률 100.0%")
+}
+
+func TestPracticeUSVenueDoesNotDependOnFutureBars(t *testing.T) {
+	at := time.Date(2026, 1, 5, 14, 30, 0, 0, time.UTC)
+	makeBar := func(venue, price string, start time.Time) chartseries.Bar {
+		return chartseries.Bar{Row: chartseries.Row{
+			At: start, Venue: venue, Segment: "US_REGULAR", Open: price, High: price, Low: price, Close: price,
+		}, End: start.Add(time.Hour), Complete: true}
+	}
+	nowFunc = func() time.Time { return at.Add(3 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	for _, future := range []bool{false, true} {
+		source := practiceChartSource{makeBar("NASD", "11", at), makeBar("NYSE", "22", at)}
+		if future {
+			source = append(source, makeBar("NYSE", "33", at.Add(time.Hour)))
+		}
+		h, err := New(&fixture{}, WithChart(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := request(t, h, http.MethodGet, practiceURL("us", "XYZ", "1h", "", 0), false, http.StatusOK)
+		data := chartJSON(t, body)
+		if len(data.Bars) != 1 || data.Bars[0].O != "11" {
+			t.Fatalf("future=%v: candles at replay cursor = %+v, want NASD open 11", future, data.Bars)
+		}
+	}
+}
+
+func TestPracticeEquityOutcomesRequireSessionContinuity(t *testing.T) {
+	for _, tc := range []struct {
+		name, market, tf  string
+		anchor, end, next time.Time
+		follows           bool
+		want              string
+	}{
+		{"missing daily session", "kr", "1d", practiceBase.Add(72 * time.Hour), practiceBase.Add(84 * time.Hour), practiceBase.Add(120 * time.Hour), false, "unavailable"},
+		{"adjacent daily sessions", "kr", "1d", practiceBase.Add(72 * time.Hour), practiceBase.Add(84 * time.Hour), practiceBase.Add(96 * time.Hour), true, "target_first"},
+		{"missing US open", "us", "1h", time.Date(2026, 1, 2, 20, 30, 0, 0, time.UTC), time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC), time.Date(2026, 1, 5, 15, 30, 0, 0, time.UTC), false, "unavailable"},
+		{"normal US weekend", "us", "1h", time.Date(2026, 1, 2, 20, 30, 0, 0, time.UTC), time.Date(2026, 1, 2, 21, 0, 0, 0, time.UTC), time.Date(2026, 1, 5, 14, 30, 0, 0, time.UTC), false, "target_first"},
+		{"missing KR intraday bar", "kr", "1h", practiceBase, practiceBase.Add(time.Hour), practiceBase.Add(2 * time.Hour), false, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := predictions.PracticeRow{
+				Market: tc.market, TF: tc.tf, Direction: "bull", Top: "12", Bottom: "10",
+				Stop: "9", Target: "20", Deadline: 1, CursorAt: tc.anchor,
+			}
+			anchor := practiceTestBar(0, "19", "13", "14")
+			anchor.At, anchor.End = tc.anchor, tc.end
+			observation := practiceTestBar(1, "20", "13", "14")
+			observation.At, observation.End, observation.Follows = tc.next, tc.next.Add(time.Hour), tc.follows
+			outcome := observePractice(row, []chartBar{anchor, observation}, observation.End, false)
+			if outcome.Result.Key != tc.want || !outcome.Result.At.Equal(observation.At) {
+				t.Fatalf("got %+v, want %s at %s", outcome, tc.want, observation.At)
+			}
+		})
+	}
+}

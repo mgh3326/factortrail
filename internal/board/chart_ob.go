@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Order block candidates, rule ob-v1 (hk 8861, from 쉽알남 lessons 7-8). Pure:
+// Order block candidates, rule ob-v1 (hk 8861). Pure:
 // prices are exact decimals and bars are addressed by slot index.
 //
 // A bullish order block is a bearish candle (close < open) whose body is
@@ -54,6 +54,7 @@ const (
 type obBar struct {
 	Open, High, Low, Close *big.Rat
 	Closed, OK             bool
+	End                    time.Time // replay uses the actual close of a shortened session bar
 }
 
 // obPivot is a pivot row as the order block rule reads it. Confirmed is the
@@ -164,6 +165,9 @@ func engulfs(a, b obBar, tick *big.Rat) (bull, ok bool) {
 func newOrderBlock(in obInput, slot int, bull bool) orderBlock {
 	a, b := in.bars[slot], in.bars[slot+1]
 	ob := orderBlock{Bull: bull, Slot: slot, Engulf: slot + 1, FormedAt: in.times(slot + 1).Add(in.step)}
+	if !b.End.IsZero() {
+		ob.FormedAt = b.End
+	}
 	if bull {
 		ob.Top, ob.Bottom, ob.Stop = a.Open, a.Close, a.Low
 	} else {

@@ -59,8 +59,10 @@ type chartView struct {
 	// StatusMore holds the levels beyond the nearest few, shown collapsed.
 	StatusMore []chartStatusRow
 	// OBRows lists the last five order block boxes under the status panel.
-	OBRows  []chartOBRow
-	FVGRows []chartFVGRow
+	OBRows      []chartOBRow
+	FVGRows     []chartFVGRow
+	Practice    *practiceView
+	PracticeURL string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
 	// lines are off for it. CanDraw shows the drawing form, Lines the active
 	// saved lines with their retire buttons, LineMsg and LineErr the answer to
@@ -133,6 +135,10 @@ func (s server) chartRequest(r *http.Request) (market, symbol, tf string, ok boo
 }
 
 func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("practice") == "1" {
+		s.chartPractice(w, r)
+		return
+	}
 	market, symbol, tf, ok := s.chartRequest(r)
 	if !ok {
 		http.NotFound(w, r)
@@ -249,6 +255,7 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 
 func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
+	view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
 	if cryptoMarket(market) {
 		view.Title = symbol + " · " + venueLabel(market) + " 차트"
 	}
@@ -345,7 +352,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		s.markCollectionRead("board", "public."+mk+"_candles_"+step)
 	}
-	bars := chartPlotBars(q, result.Bars)
+	bars := chartPlotBars(q, result.Bars, view.Practice != nil)
 	in := chartInput{continuous: mk == "crypto", currency: currency}
 	var unknowns []chartUnknown
 	for _, reason := range result.Reasons {
@@ -399,7 +406,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 
 // chartPlotBars selects the same series for candles and pivots. Keep the
 // margin bars here for pivot detection, then trim the candles for display.
-func chartPlotBars(q chartseries.Request, bars []chartseries.Bar) []chartseries.Bar {
+func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool) []chartseries.Bar {
 	var venue, segment string
 	switch q.Market {
 	case "crypto":
@@ -415,15 +422,30 @@ func chartPlotBars(q chartseries.Request, bars []chartseries.Bar) []chartseries.
 		}
 		// Stored evidence may have multiple venue codes. Choose one even
 		// when the listing universe does not resolve the stock.
-		coverage := make(map[string]int)
-		for _, b := range bars {
-			if b.Segment == segment && !b.At.Before(q.From) && b.At.Before(q.Until) {
-				coverage[b.Venue]++
+		if practice {
+			// Pin the venue at the first closed slot in the replay window.
+			// Later candles cannot change which series is being replayed.
+			var first time.Time
+			for _, b := range bars {
+				if b.Segment != segment || b.At.Before(q.From) || !b.At.Before(q.Until) ||
+					b.End.IsZero() || b.End.After(q.AsOf) {
+					continue
+				}
+				if first.IsZero() || b.At.Before(first) || b.At.Equal(first) && b.Venue < venue {
+					first, venue = b.At, b.Venue
+				}
 			}
-		}
-		for candidate, count := range coverage {
-			if count > coverage[venue] || count == coverage[venue] && candidate < venue {
-				venue = candidate
+		} else {
+			coverage := make(map[string]int)
+			for _, b := range bars {
+				if b.Segment == segment && !b.At.Before(q.From) && b.At.Before(q.Until) {
+					coverage[b.Venue]++
+				}
+			}
+			for candidate, count := range coverage {
+				if count > coverage[venue] || count == coverage[venue] && candidate < venue {
+					venue = candidate
+				}
 			}
 		}
 	}

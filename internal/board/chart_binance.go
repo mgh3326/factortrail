@@ -31,6 +31,10 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 		return chartInput{}, false
 	}
 	bars := binanceChartBars(klines)
+	in := chartInput{bars: bars, continuous: true, currency: "USDT", pivotNote: binanceNoPivotNote}
+	if view.Practice != nil {
+		return in, true
+	}
 	received := nowFunc()
 	series := make([]chartseries.Bar, len(bars))
 	for i := range bars {
@@ -45,10 +49,8 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 	if len(bars) > 0 {
 		q.From = bars[0].At
 	}
-	swings := chartseries.Detect(q, series).Pivots
-	return chartInput{
-		bars: bars, continuous: true, currency: "USDT", pivotNote: binanceNoPivotNote, fvgSwings: swings,
-	}, true
+	in.fvgSwings = chartseries.Detect(q, series).Pivots
+	return in, true
 }
 
 // binanceChartBars turns closed klines into chart bars. Prices keep the exact
