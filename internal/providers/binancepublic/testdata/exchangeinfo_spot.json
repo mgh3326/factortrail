@@ -1,0 +1,7 @@
+{"timezone":"UTC","serverTime":1765620000000,"symbols":[
+{"symbol":"ETHBTC","status":"TRADING","baseAsset":"ETH","quoteAsset":"BTC"},
+{"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT"},
+{"symbol":"ETHUSDT","status":"TRADING","baseAsset":"ETH","quoteAsset":"USDT"},
+{"symbol":"OLDUSDT","status":"BREAK","baseAsset":"OLD","quoteAsset":"USDT"},
+{"symbol":"WBTCUSDT","status":"TRADING","baseAsset":"WBTC","quoteAsset":"USDT"}
+]}

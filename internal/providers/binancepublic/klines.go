@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -37,7 +38,10 @@ var Intervals = map[string]time.Duration{
 	"1d":  24 * time.Hour,
 }
 
-var symbolRE = regexp.MustCompile(`^[A-Z0-9]{5,20}$`)
+var (
+	symbolRE = regexp.MustCompile(`^[A-Z0-9]{5,20}$`)
+	assetRE  = regexp.MustCompile(`^[A-Z0-9]{2,15}$`)
+)
 
 // ErrUnavailable is returned for every failed read: a transport error, a
 // non-200 status, a redirect or a body that is not klines. The reason is not
@@ -161,5 +165,63 @@ func parseKlines(body []byte, step time.Duration) ([]Kline, error) {
 		}
 		out = append(out, k)
 	}
+	return out, nil
+}
+
+const (
+	exchangeInfoPath = "/api/v3/exchangeInfo"
+	// maxExchangeInfoBytes bounds the spot symbol list, which is several MB.
+	maxExchangeInfoBytes = 32 << 20
+)
+
+// Instrument is one spot pair that trades now, for example BTC and USDT for
+// BTCUSDT.
+type Instrument struct {
+	Symbol, Base, Quote string
+}
+
+// SpotInstruments returns the spot pairs quoted in quote (for example USDT)
+// whose status is TRADING, sorted by symbol. It is one request for the whole
+// list; callers cache the answer (the list changes by days, not minutes).
+func (r *Reader) SpotInstruments(ctx context.Context, quote string) ([]Instrument, error) {
+	if !assetRE.MatchString(quote) {
+		return nil, ErrInvalid
+	}
+	q := url.Values{}
+	q.Set("permissions", "SPOT")
+	q.Set("symbolStatus", "TRADING")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+exchangeInfoPath+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, ErrUnavailable
+	}
+	var body struct {
+		Symbols []struct {
+			Symbol string `json:"symbol"`
+			Status string `json:"status"`
+			Base   string `json:"baseAsset"`
+			Quote  string `json:"quoteAsset"`
+		} `json:"symbols"`
+	}
+	limited := io.LimitReader(resp.Body, maxExchangeInfoBytes+1)
+	if err := json.NewDecoder(limited).Decode(&body); err != nil || len(body.Symbols) == 0 {
+		return nil, ErrUnavailable
+	}
+	out := make([]Instrument, 0, len(body.Symbols)/4)
+	for _, s := range body.Symbols {
+		if s.Status != "TRADING" || s.Quote != quote || !symbolRE.MatchString(s.Symbol) || !assetRE.MatchString(s.Base) {
+			continue
+		}
+		out = append(out, Instrument{Symbol: s.Symbol, Base: s.Base, Quote: s.Quote})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol })
 	return out, nil
 }

@@ -59,7 +59,9 @@ type chartView struct {
 	ReadAt      string
 	ChannelNote string
 	StatusHead  string
-	StatusRows  []chartStatusRow
+	// Source names where the bars were read from, shown under the chart.
+	Source     string
+	StatusRows []chartStatusRow
 	// StatusMore holds the levels beyond the nearest few, shown collapsed.
 	StatusMore []chartStatusRow
 	// OBRows lists the last five order block boxes under the status panel.
@@ -79,7 +81,7 @@ func (v chartView) HasPlot() bool { return v.Data != nil }
 // pivotChartURL is the lazy chart fragment of a symbol page; empty when the
 // chart is off or the symbol cannot be read.
 func (s server) pivotChartURL(market, symbol string) string {
-	if s.chart == nil || !autotrader.ValidMarket(market) || !autotrader.ValidSymbol(symbol) {
+	if !s.chartAvailable(market) || !autotrader.ValidMarket(market) || !autotrader.ValidSymbol(symbol) {
 		return ""
 	}
 	return chartLink(market, symbol, "1h")
@@ -93,6 +95,15 @@ func chartLink(market, symbol, tf string) string {
 func chartDataLink(market, symbol, tf string) string {
 	q := url.Values{"market": {market}, "symbol": {symbol}, "tf": {tf}}
 	return "/symbol/chart/data?" + q.Encode()
+}
+
+// chartAvailable reports whether the chart of a board market can read bars:
+// Binance reads its own public klines, every other market the AT bars.
+func (s server) chartAvailable(market string) bool {
+	if market == "binance" {
+		return s.binance != nil
+	}
+	return s.chart != nil
 }
 
 // retroMarket is the retro/v1 market of a board market.
@@ -111,7 +122,7 @@ func (s server) chartRequest(r *http.Request) (market, symbol, tf string, ok boo
 	if tf == "" {
 		tf = "1h"
 	}
-	ok = s.chart != nil && autotrader.ValidMarket(market) && autotrader.ValidSymbol(symbol) && chartStep(tf) != 0
+	ok = s.chartAvailable(market) && autotrader.ValidMarket(market) && autotrader.ValidSymbol(symbol) && chartStep(tf) != 0
 	return
 }
 
@@ -199,6 +210,9 @@ type chartUnknown struct{ Field, Reason string }
 
 func (s server) chartFor(ctx context.Context, market, symbol, tf string, now time.Time) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
+	if cryptoMarket(market) {
+		view.Title = symbol + " · " + venueLabel(market) + " 차트"
+	}
 	for _, t := range chartTimeframes {
 		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartLink(market, symbol, t.TF), Active: t.TF == tf})
 	}
@@ -211,8 +225,32 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	today := now.In(kst)
 	to := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, kst)
 	from := to.AddDate(0, 0, -(days - 1))
-	mk := retroMarket(market)
+	var in chartInput
+	var unknowns []chartUnknown
+	var ok bool
+	if market == "binance" {
+		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now)
+	} else {
+		in, unknowns, ok = s.atBars(ctx, &view, market, symbol, tf, from, to)
+	}
+	if !ok {
+		return view
+	}
+	in.scored = s.scoredPredictions(ctx, &view, market, symbol, from, now)
+	in.lines = s.activeLines(ctx, &view, market, symbol, tf)
+	in.step, in.tf, in.now = chartStep(tf), tf, now
+	buildChartData(&view, in)
+	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
+	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
+	return view
+}
 
+// atBars reads the AT stored bars and confirmed pivots of an upbit, kr or us
+// chart. It reports false, with the reason on the view, when no bar could be
+// read; a failed pivot read only drops the pivots.
+func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf string, from, to time.Time) (chartInput, []chartUnknown, bool) {
+	mk := retroMarket(market)
+	view.Source = "AT 저장 봉"
 	bars, barUnknowns, err := readChartPages[autotrader.BarRow](func(cursor *string) (autotrader.Result, error) {
 		m, limit := autotrader.GetBarsParamsMarket(mk), 500
 		return s.chart.GetBars(ctx, &autotrader.GetBarsParams{
@@ -222,7 +260,7 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	})
 	if err != nil {
 		view.Err = "AT 저장 봉을 불러오지 못했습니다 · " + chartErrorText(err)
-		return view
+		return chartInput{}, nil, false
 	}
 	s.markCollectionRead("board", "research."+mk+"_candles_"+tf)
 	pivots, pivotUnknowns, pivotErr := readChartPages[autotrader.PivotRow](func(cursor *string) (autotrader.Result, error) {
@@ -236,14 +274,7 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(pivotErr))
 		pivots = nil
 	}
-	scored := s.scoredPredictions(ctx, &view, market, symbol, from, now)
-	lines := s.activeLines(ctx, &view, market, symbol, tf)
-	buildChartData(&view, chartInput{
-		bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto", step: chartStep(tf), tf: tf, scored: scored, lines: lines, now: now,
-	})
-	view.Notes = append(view.Notes, chartUnknownNotes(append(barUnknowns, pivotUnknowns...))...)
-	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
-	return view
+	return chartInput{bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto"}, append(barUnknowns, pivotUnknowns...), true
 }
 
 // rowUnknown is a per-row unknown of the retro/v1 envelope: data.N.<field>.

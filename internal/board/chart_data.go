@@ -17,10 +17,12 @@ import (
 // and prediction marks. Times are Unix seconds; prices are exact decimal
 // strings for display, with float values only for placing a line.
 type chartData struct {
-	Market   string `json:"market"`
-	Symbol   string `json:"symbol"`
-	TF       string `json:"tf"`
-	StepSec  int64  `json:"step_s"`
+	Market  string `json:"market"`
+	Symbol  string `json:"symbol"`
+	TF      string `json:"tf"`
+	StepSec int64  `json:"step_s"`
+	// Source names where the bars came from (AT stored bars or Binance public klines).
+	Source   string `json:"source,omitempty"`
 	Currency string `json:"currency"`
 	Decimals int    `json:"decimals"`
 	// FirstT/LastT are the first and last slot times; lines run to LastT.
@@ -115,6 +117,12 @@ type chartInput struct {
 	scored     []predictionscore.Scored
 	lines      []predictions.LineRow
 	now        time.Time
+	// currency is the quote currency of the prices; empty reads as KRW unless
+	// the pivots name one.
+	currency string
+	// pivotNote, when set, says why there are no pivots, channel or order
+	// blocks: the chart's source does not provide them.
+	pivotNote string
 }
 
 // buildChartData fills v.Data and the status panel. Crypto trades around the
@@ -171,11 +179,14 @@ func buildChartData(v *chartView, in chartInput) {
 	}
 
 	currency := "KRW"
+	if in.currency != "" {
+		currency = in.currency
+	}
 	if len(in.pivots) > 0 {
 		currency = in.pivots[0].Currency
 	}
 	d := &chartData{
-		Market: v.Market, Symbol: v.Symbol, TF: tf, StepSec: int64(step / time.Second), Currency: currency,
+		Market: v.Market, Symbol: v.Symbol, TF: tf, Source: v.Source, StepSec: int64(step / time.Second), Currency: currency,
 		FirstT: slotTime(0).Unix(), LastT: slotTime(n - 1).Unix(), Pivots: []jPivot{},
 	}
 
@@ -330,6 +341,8 @@ func buildChartData(v *chartView, in chartInput) {
 			v.StatusRows = append(v.StatusRows, panel.row(l.name+" ("+dir+", "+channelRule+")", l.kind, l.line.At, l.high, ch.Last))
 		}
 		d.Chan = jc
+	} else if in.pivotNote != "" {
+		v.ChannelNote = in.pivotNote
 	} else {
 		v.ChannelNote = noChannelNote
 	}
