@@ -806,7 +806,7 @@ Every response on the main listener carries `X-Request-Id`. A client may send
 its own id; it is kept when it is 8 to 64 letters, digits or hyphens, and
 replaced by a generated one otherwise. A response whose request ran board
 stages also carries `Server-Timing`, with one `dur` in milliseconds per ended
-stage (`auth`, `scoring.runs`, `scoring.run`, `scoring.symbol`, `render`). The
+stage (`auth`, `scoring.runs`, `scoring.run`, `scoring.symbol`, `chart.bars`, `chart.pivots`, `render`). The
 id is the `request_id` tag of the Sentry transaction. `board-measure` reads
 both (see [Board observability](board-observability.md)).
 
@@ -823,7 +823,7 @@ listener has no authentication, so the address must be a loopback IP literal:
 | `factortrail_http_requests_total` | `route`, `class` | requests on the main listener |
 | `factortrail_http_request_duration_seconds` | `route` | time to serve a request |
 | `factortrail_http_response_size_bytes` | `route` | response body size |
-| `factortrail_request_stage_duration_seconds` | `stage` | time of one child operation of a request: `auth`, `scoring.runs`, `scoring.run`, `scoring.symbol`, `render` (board) |
+| `factortrail_request_stage_duration_seconds` | `stage` | time of one child operation of a request: `auth`, `scoring.runs`, `scoring.run`, `scoring.symbol`, `chart.bars`, `chart.pivots`, `render` (board) |
 | `factortrail_mcp_tool_calls_total` | `tool`, `result` | calls of the profile's tools; `result` is `ok` or `error` |
 | `factortrail_mcp_tool_duration_seconds` | `tool` | time of a tool call |
 | `factortrail_upstream_requests_total` | `operation`, `outcome` | calls to auto_trader; `outcome` is `ok` or the contract error code |

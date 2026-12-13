@@ -7,6 +7,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/mgh3326/factortrail/internal/observe"
 )
 
 // Cache keeps loaded values for TTL (forever when TTL is 0) and holds at most
@@ -65,10 +67,14 @@ func (c *Cache[K, V]) Get(ctx context.Context, key K, load func(context.Context)
 		case e != nil && e.loading != nil:
 			done := e.loading
 			c.mu.Unlock()
+			// The wait is time blocked on the shared read.
+			stop := observe.ATWait(ctx)
 			select {
 			case <-done:
+				stop()
 				continue
 			case <-ctx.Done():
+				stop()
 				var zero V
 				return zero, ctx.Err()
 			}
