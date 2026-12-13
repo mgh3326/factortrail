@@ -1,0 +1,60 @@
+package board
+
+import (
+	"context"
+	"strconv"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+)
+
+// binanceSourceLabel names the bars of a Binance spot chart.
+const binanceSourceLabel = "바이낸스 현물 공개 시세(api.binance.com) · 마감된 봉만"
+
+// binanceNoPivotNote is why a Binance chart has no pivots, channel or order
+// blocks: AT computes pivots for its own stored bars only, and does not know
+// a Binance symbol, so they are shown as unavailable instead of being asked
+// of AT with a Binance symbol.
+const binanceNoPivotNote = "피벗·채널·오더블록 없음: 피벗은 AT 저장 봉(업비트·국내·미국)으로만 계산되고, 바이낸스 현물 봉에는 아직 계산하지 않습니다"
+
+// binanceBars reads the closed spot klines of one Binance symbol for a chart
+// window of days days. The pivots stay empty on purpose (binanceNoPivotNote).
+// It reports false, with the reason on the view, when no bar could be read.
+func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf string, days int, now time.Time) (chartInput, bool) {
+	view.Source = binanceSourceLabel
+	count := min(days*int(24*time.Hour/chartStep(tf)), binancepublic.MaxCount)
+	klines, err := s.binance.ClosedUntil(ctx, symbol, tf, now, count)
+	if err != nil {
+		view.Err = "바이낸스 현물 봉을 불러오지 못했습니다"
+		return chartInput{}, false
+	}
+	return chartInput{
+		bars: binanceChartBars(klines), continuous: true, currency: "USDT", pivotNote: binanceNoPivotNote,
+	}, true
+}
+
+// binanceChartBars turns closed klines into chart bars. Prices keep the exact
+// decimal strings the API sent; a bar whose price does not parse is unknown.
+func binanceChartBars(klines []binancepublic.Kline) []chartBar {
+	bars := make([]chartBar, 0, len(klines))
+	for _, k := range klines {
+		bar := chartBar{At: k.Open, OpenS: k.O, HighS: k.H, LowS: k.L, CloseS: k.C}
+		var okO, okH, okL, okC bool
+		bar.Open, okO = parseFloat(k.O)
+		bar.High, okH = parseFloat(k.H)
+		bar.Low, okL = parseFloat(k.L)
+		bar.Close, okC = parseFloat(k.C)
+		bar.Known = okO && okH && okL && okC
+		if !bar.Known {
+			bar.OpenS, bar.HighS, bar.LowS, bar.CloseS = "", "", "", ""
+			bar.UnknownReason = "missing_data"
+		}
+		bars = append(bars, bar)
+	}
+	return bars
+}
+
+func parseFloat(s string) (float64, bool) {
+	n, err := strconv.ParseFloat(s, 64)
+	return n, err == nil
+}

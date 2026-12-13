@@ -10,7 +10,7 @@
 </form>
 {{if .Choices}}
 <ul class="panel">
-  {{range .Choices}}<li><a href="{{.URL}}"><strong>{{.Name}}</strong> · {{.Symbol}}</a></li>{{end}}
+  {{range .Choices}}<li><a href="{{.URL}}">{{if .Label}}<strong>{{.Label}}</strong> · {{.Symbol}}{{if .Name}} · {{.Name}}{{end}}{{else}}<strong>{{.Name}}</strong> · {{.Symbol}}{{end}}</a></li>{{end}}
 </ul>
 {{else}}
 <p class="empty" role="status">일치하는 종목이 없습니다.</p>
