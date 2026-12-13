@@ -1,6 +1,8 @@
 package predictions
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -133,5 +135,172 @@ func TestPlanTableIsAppendOnly(t *testing.T) {
 		if _, err := s.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "append-only") {
 			t.Errorf("%s: err = %v, want the append-only refusal", name, err)
 		}
+	}
+}
+
+func TestPlanLadderRoundTripAndPlansWithoutOneKeepNullColumns(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	p := dbPlan(time.Now().UTC())
+	p.EntryLow, p.EntryHigh, p.Stop, p.Targets = "57157.25", "58748.73", "56000.00", []string{"62000.5"}
+	p.Ladder = []LadderLevel{{"58748.73", "0.25"}, {"57953.000", "0.25"}, {"57157.25", "0.5"}}
+	row, err := s.InsertPlan(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(row.Ladder) != 3 || row.Ladder[0] != (LadderLevel{"58748.73", "0.25"}) || row.Ladder[1] != (LadderLevel{"57953.000", "0.25"}) || row.Ladder[2] != (LadderLevel{"57157.25", "0.5"}) {
+		t.Errorf("ladder = %+v, want the decimals and the order as written", row.Ladder)
+	}
+	plain, err := s.InsertPlan(ctx, dbPlan(time.Now().UTC()))
+	if err != nil || len(plain.Ladder) != 0 {
+		t.Fatalf("plan without a ladder = %+v, %v", plain, err)
+	}
+	var nulls int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM factortrail.trade_plans WHERE id = $1 AND ladder_prices IS NULL AND ladder_weights IS NULL`, plain.ID).Scan(&nulls); err != nil || nulls != 1 {
+		t.Errorf("a plan without a ladder must keep both columns NULL: %d, %v", nulls, err)
+	}
+	rows, err := s.ListPlans(ctx, PlanFilter{})
+	if err != nil || len(rows) != 2 || len(rows[0].Ladder) != 0 || len(rows[1].Ladder) != 3 {
+		t.Fatalf("list = %+v, %v", rows, err)
+	}
+	// the new columns are as append-only as the rest
+	if _, err := s.pool.Exec(ctx, "UPDATE factortrail.trade_plans SET ladder_weights = '{1}'"); err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Errorf("update of the ladder: %v, want the append-only refusal", err)
+	}
+}
+
+func TestPlanTableRefusesABrokenLadder(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	insert := func(rule, prices, weights string) error {
+		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.trade_plans
+			(author_kind, author, symbol, tf, side, published_at, entry_low, entry_high, entry_rule, stop, targets, partial, expires_at, context, ladder_prices, ladder_weights)
+			VALUES ('rule','x','BINANCE:BTCUSDT','1h','long', now(), 100, 110, '`+rule+`', 90, '{120}', 'none', now() + interval '1 day', '{}', `+prices+`, `+weights+`)`)
+		return err
+	}
+	for name, tc := range map[string]struct{ rule, prices, weights string }{
+		"weights below one":      {"touch", "'{110,105,100}'", "'{0.25,0.25,0.4}'"},
+		"weights above one":      {"touch", "'{110,100}'", "'{0.6,0.6}'"},
+		"price above the zone":   {"touch", "'{111,100}'", "'{0.5,0.5}'"},
+		"price below the zone":   {"touch", "'{110,99}'", "'{0.5,0.5}'"},
+		"duplicate price":        {"touch", "'{105,105}'", "'{0.5,0.5}'"},
+		"zero weight":            {"touch", "'{110,100}'", "'{0,1}'"},
+		"negative weight":        {"touch", "'{110,100}'", "'{-0.5,1.5}'"},
+		"lengths differ":         {"touch", "'{110,105,100}'", "'{0.5,0.5}'"},
+		"six levels":             {"touch", "'{110,108,106,104,102,100}'", "'{0.2,0.2,0.2,0.2,0.1,0.1}'"},
+		"empty":                  {"touch", "'{}'", "'{}'"},
+		"a NULL price":           {"touch", "'{110,NULL}'", "'{0.5,0.5}'"},
+		"a 2-D array":            {"touch", "'{{110,100}}'", "'{{0.5,0.5}}'"},
+		"prices without weights": {"touch", "'{110}'", "NULL"},
+		"weights without prices": {"touch", "NULL", "'{1}'"},
+		"close_back":             {"close_back", "'{110}'", "'{1}'"},
+	} {
+		err := insert(tc.rule, tc.prices, tc.weights)
+		if err == nil || !strings.Contains(err.Error(), "trade_plans_ladder") {
+			t.Errorf("%s: err = %v, want trade_plans_ladder", name, err)
+		}
+	}
+	if err := insert("touch", "'{110,105.5,100}'", "'{0.25,0.25,0.5}'"); err != nil {
+		t.Errorf("a valid ladder: %v", err)
+	}
+	if err := insert("close_back", "NULL", "NULL"); err != nil {
+		t.Errorf("close_back without a ladder: %v", err)
+	}
+	// through the store a refusal is a *Rejected naming the constraint
+	p := dbPlan(time.Now().UTC())
+	p.EntryLow, p.EntryHigh, p.Stop, p.Targets = "100", "110", "90", []string{"120"}
+	p.Ladder = []LadderLevel{{"110", "0.5"}, {"100", "0.5"}}
+	if _, err := s.InsertPlan(ctx, p); err != nil {
+		t.Fatalf("valid ladder through the store: %v", err)
+	}
+}
+
+// 0004 is additive: a plan stored by the migrations before it, without the
+// ladder columns, reads back as a plan without a ladder.
+func TestLadderMigrationKeepsAPlanStoredBeforeIt(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ladder Migration
+	for _, m := range all {
+		if strings.HasSuffix(m.Version, "trade_plan_ladder") {
+			ladder = m
+			continue
+		}
+		if ladder.Version != "" {
+			break
+		}
+		if _, err := s.pool.Exec(ctx, m.SQL); err != nil {
+			t.Fatalf("%s: %v", m.Version, err)
+		}
+	}
+	if ladder.Version == "" {
+		t.Fatal("no trade_plan_ladder migration")
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.trade_plans
+		(author_kind, author, symbol, tf, side, published_at, entry_low, entry_high, entry_rule, stop, targets, partial, expires_at, context)
+		VALUES ('rule','old','BINANCE:BTCUSDT','1h','long', now(), 100, 110, 'close_back', 90, '{120}', 'none', now() + interval '1 day', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, ladder.SQL); err != nil {
+		t.Fatalf("applying 0004 over a stored plan: %v", err)
+	}
+	rows, err := s.ListPlans(ctx, PlanFilter{})
+	if err != nil || len(rows) != 1 || rows[0].Author != "old" || len(rows[0].Ladder) != 0 || rows[0].EntryRule != RuleCloseBack {
+		t.Fatalf("plan after 0004 = %+v, %v", rows, err)
+	}
+}
+
+// The serve role holds SELECT and INSERT on the table and nothing else (docs/service.md);
+// the ladder CHECK runs for it too.
+func TestServeRoleInsertsAndReadsALadderPlan(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	role := "ft_serve_" + hex.EncodeToString(buf)
+	for _, sql := range []string{
+		"CREATE ROLE " + role + " NOLOGIN",
+		"GRANT USAGE ON SCHEMA factortrail TO " + role,
+		"GRANT SELECT, INSERT ON factortrail.trade_plans TO " + role,
+		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO " + role,
+	} {
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(ctx, "DROP OWNED BY "+role)
+		_, _ = s.pool.Exec(ctx, "DROP ROLE IF EXISTS "+role)
+	})
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "SET ROLE "+role); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Exec(ctx, "RESET ROLE") //nolint:errcheck
+	insert := func(weights string) error {
+		_, err := conn.Exec(ctx, `INSERT INTO factortrail.trade_plans
+			(author_kind, author, symbol, tf, side, published_at, entry_low, entry_high, entry_rule, stop, targets, partial, expires_at, context, ladder_prices, ladder_weights)
+			VALUES ('rule','x','BINANCE:BTCUSDT','1h','long', now(), 100, 110, 'touch', 90, '{120}', 'none', now() + interval '1 day', '{}', '{110,105,100}', '`+weights+`')`)
+		return err
+	}
+	if err := insert("{0.25,0.25,0.5}"); err != nil {
+		t.Fatalf("serve role inserting a ladder plan: %v", err)
+	}
+	if err := insert("{0.25,0.25,0.4}"); err == nil || !strings.Contains(err.Error(), "trade_plans_ladder") {
+		t.Errorf("serve role inserting a broken ladder: %v", err)
+	}
+	var prices string
+	if err := conn.QueryRow(ctx, "SELECT ladder_prices::text FROM factortrail.trade_plans").Scan(&prices); err != nil || prices != "{110,105,100}" {
+		t.Errorf("serve role reading the ladder = %q, %v", prices, err)
 	}
 }

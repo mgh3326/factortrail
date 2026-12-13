@@ -71,6 +71,13 @@ type tradePlanRecordIn struct {
 	Partial     string   `json:"partial,omitempty"`
 	ExpiresAt   string   `json:"expires_at"`
 	Rationale   string   `json:"rationale,omitempty"`
+	// Ladder splits the entry into limit levels (hk 8863).
+	Ladder []tradePlanLadderIn `json:"ladder,omitempty"`
+}
+
+type tradePlanLadderIn struct {
+	Price  string `json:"price"`
+	Weight string `json:"weight"`
 }
 
 func decimalProp(desc string) *jsonschema.Schema {
@@ -87,7 +94,8 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 		Description: "Append one virtual trade plan and return the stored row. A plan is a zone, a stop and one to three targets that an author made public at published_at. " +
 			"The server clock sets created_at; record_mode is live when created_at is at most five minutes after published_at, otherwise retro, computed by the database, never supplied. " +
 			"The server also stores a context snapshot of what was known at published_at (last closed bar's volume against its 20-bar average, funding rate and open interest from AT's market-context read), each value with its source, event time and first-received time, or the reason it is unavailable; a value first received after published_at is stored with backfilled=true. " +
-			"Prices are exact decimal strings. A long's stop is below entry_low and its targets rise above entry_high; a short is the mirror. Rows are append-only.",
+			"Prices are exact decimal strings. A long's stop is below entry_low and its targets rise above entry_high; a short is the mirror. " +
+			"An optional ladder splits the entry into limit levels, each {price, weight}: one to five distinct prices inside or at the entry zone and positive weights that sum to exactly 1 (for an order block, 0.25 at the top, 0.25 in the middle, 0.5 at the bottom). A ladder needs entry_rule touch. Rows are append-only.",
 		InputSchema: closedObject(
 			[]string{"author_kind", "author", "symbol", "tf", "side", "published_at", "entry_low", "entry_high", "entry_rule", "stop", "targets", "expires_at"},
 			map[string]*jsonschema.Schema{
@@ -109,6 +117,12 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 					predictions.PartialNone, predictions.PartialHalf),
 				"expires_at": rfc3339Prop("When the plan lapses; an open position is then marked to the last close."),
 				"rationale":  {Type: "string", MaxLength: intPtr(predictions.MaxRationale), Description: "Why."},
+				"ladder": {Type: "array", MinItems: intPtr(1), MaxItems: intPtr(predictions.MaxLadderLevels),
+					Description: "Optional entry levels. Each fills when price trades through it after published_at; unfilled levels count 0. Omit for the single zone.",
+					Items: closedObject([]string{"price", "weight"}, map[string]*jsonschema.Schema{
+						"price":  decimalProp("Limit price of the level, inside or at [entry_low, entry_high]."),
+						"weight": decimalProp("Share of the position this level takes, above 0; all weights sum to 1."),
+					})},
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in tradePlanRecordIn) (*gmcp.CallToolResult, any, error) {
@@ -127,6 +141,9 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 			AuthorKind: in.AuthorKind, Author: in.Author, Symbol: in.Symbol, TF: in.TF, Side: in.Side,
 			PublishedAt: published.UTC(), SourceRef: in.SourceRef, EntryLow: in.EntryLow, EntryHigh: in.EntryHigh,
 			EntryRule: in.EntryRule, Stop: in.Stop, Targets: in.Targets, Partial: in.Partial, ExpiresAt: expires.UTC(), Rationale: in.Rationale,
+		}
+		for _, l := range in.Ladder {
+			p.Ladder = append(p.Ladder, predictions.LadderLevel{Price: l.Price, Weight: l.Weight})
 		}
 		if p.Partial == "" {
 			p.Partial = predictions.PartialNone
@@ -201,7 +218,7 @@ func registerTradePlanList(s *gmcp.Server, store TradePlanStore) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "trade_plan_list",
-		Description: "List stored trade plans, newest first by created_at, with their record_mode and context snapshot. from is inclusive and to exclusive, both on created_at. Decimals are strings.",
+		Description: "List stored trade plans, newest first by created_at, with their record_mode, context snapshot and, for a plan with an entry ladder, its levels (ladder: price and weight). from is inclusive and to exclusive, both on created_at. Decimals are strings.",
 		InputSchema: tradePlanListSchema(),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in tradePlanListIn) (*gmcp.CallToolResult, any, error) {
@@ -240,6 +257,7 @@ func registerTradePlanScores(s *gmcp.Server, store TradePlanStore, retro Retro, 
 			"Only bars that open at or after published_at are used, up to expires_at or now. state is pending (not filled, not expired), not_triggered (expired without a fill, or voided), open, stopped, target_hit (targets_hit says how many), expired_open (marked to the last close), ambiguous (one bar reached the stop and a target; no R) or unknown (a bar needed before the outcome was decided is missing or only partly covered; never a loss). " +
 			"With touch the entry price is the zone edge (a long's entry_high, a short's entry_low) and the first bar overlapping the zone fills; that bar decides only a stop (alone) or an ambiguity, a target in it is not credited. With close_back the entry price is the close of the first bar, at or after a touch, that closes beyond the zone edge (risk and R are measured from it; a close already at or beyond the first target is no trade), and judging starts with the next bar; reaching the stop after the touch and before that close voids the plan. " +
 			"After the fill a bar that reaches the stop and the next target is ambiguous. R = (exit - entry) / (entry - stop), mirrored for a short; without a partial rule the whole position leaves at the last target, with half_at_t1_then_stop_to_entry half leaves at the first and the rest's stop is the entry price from the next bar on (R is the half-weighted sum). " +
+			"A plan with an entry ladder (touch rule only) has limit levels instead of one fill: a level fills at its own price on the first bar that trades through it (a long's low at or below it, a short's high at or above it; the first fill also needs the bar to overlap the zone), a bar that fills a level decides only a stop or an ambiguity and credits no target, levels not reached count 0. ladder_fills lists every level with filled and fill_bar_open_at and filled_weight is the weight that filled (0 to 1). entry_price is then the weight-averaged price of the filled levels and R is measured from that average on the filled part (it is not scaled by filled_weight); half_at_t1_then_stop_to_entry moves the stop to the average filled at the first target. Plans without a ladder are scored as before. " +
 			"aggregates are per (record_mode, author_kind, author, symbol): plans, entered, triggered_rate = entered / (entered + not_triggered), win_rate = wins (R above zero) / decided (stopped, target_hit, expired_open), avg_r, and the ambiguous, unknown, open and pending counts. " +
 			"context_aggregates split the same counts by context bucket (funding lt0/ge0/na and volume below_avg/above_avg/na, from the snapshot stored with each plan) per (record_mode, author_kind, author); a backfilled value is na for a live plan and suffixed _backfilled for a retro one. Live and retro are never summed.",
 		InputSchema: tradePlanListSchema(),

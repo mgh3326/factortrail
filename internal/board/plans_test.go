@@ -221,3 +221,29 @@ func TestEveryScorerReasonHasAnOperatorLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestPlansPageShowsTheEntryLevelsOfALadderPlanAndOnlyThose(t *testing.T) {
+	rows := btcPlans()
+	ladder, plain := rows[3], rows[2]
+	ladder.Ladder = []predictions.LadderLevel{{Price: "58748.73", Weight: "0.25"}, {Price: "57953", Weight: "0.25"}, {Price: "57157.25", Weight: "0.5"}}
+	body := request(t, plansHandler(t, &fakePlans{rows: []predictions.PlanRow{ladder}}, btcDaily(t)), http.MethodGet, "/plans", false, http.StatusOK)
+	requireText(t, body, "분할 진입 · 체결 비중", "58748.73 (25%)", "57953 (25%)", "57157.25 (50%)")
+	if got := strings.Count(body, `class="plan-level`); got != 3 {
+		t.Errorf("ladder levels listed = %d, want 3", got)
+	}
+	if got := strings.Count(body, `class="plan-line ladder`); got != 3 {
+		t.Errorf("ladder lines drawn = %d, want 3", got)
+	}
+	body = request(t, plansHandler(t, &fakePlans{rows: []predictions.PlanRow{plain}}, btcDaily(t)), http.MethodGet, "/plans", false, http.StatusOK)
+	if strings.Contains(body, "분할 진입") || strings.Contains(body, `plan-line ladder`) {
+		t.Error("a plan without a ladder shows ladder levels")
+	}
+}
+
+func TestPercentOfWeights(t *testing.T) {
+	for in, want := range map[string]string{"0.25": "25%", "0.5": "50%", "1": "100%", "0.125": "12.5%", "0.3333": "33.33%"} {
+		if got := percentOf(in); got != want {
+			t.Errorf("percentOf(%s) = %s, want %s", in, got, want)
+		}
+	}
+}

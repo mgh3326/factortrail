@@ -66,6 +66,74 @@ func TestTradePlanValidateRefusals(t *testing.T) {
 	}
 }
 
+// goodLadder is the order-block ladder across goodPlan's zone 57157.25-58748.73:
+// 25% at the top, 25% in the middle, 50% at the bottom.
+func goodLadder() []LadderLevel {
+	return []LadderLevel{{"58748.73", "0.25"}, {"57953", "0.25"}, {"57157.25", "0.5"}}
+}
+
+func TestTradePlanValidateAcceptsALadder(t *testing.T) {
+	p := goodPlan()
+	p.Ladder = goodLadder()
+	if err := p.Validate(); err != nil {
+		t.Fatalf("ladder: %v", err)
+	}
+	// order does not matter, a single level at the edge and the mirror are fine
+	p.Ladder = []LadderLevel{{"57157.25", "0.5"}, {"58748.73", "0.5"}}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("unsorted ladder: %v", err)
+	}
+	p.Ladder = []LadderLevel{{"58000", "1"}}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("one level: %v", err)
+	}
+	short := goodPlan()
+	short.Side, short.Stop, short.Targets, short.Ladder = SideShort, "60000", []string{"55000"}, goodLadder()
+	if err := short.Validate(); err != nil {
+		t.Fatalf("short ladder: %v", err)
+	}
+	five := goodPlan()
+	five.Ladder = []LadderLevel{{"58748.73", "0.2"}, {"58500", "0.2"}, {"58000", "0.2"}, {"57500", "0.2"}, {"57157.25", "0.2"}}
+	if err := five.Validate(); err != nil {
+		t.Fatalf("five levels: %v", err)
+	}
+}
+
+func TestTradePlanValidateLadderRefusals(t *testing.T) {
+	for name, mutate := range map[string]func(*TradePlan){
+		"weights below one": func(p *TradePlan) { p.Ladder[2].Weight = "0.4" },
+		"weights above one": func(p *TradePlan) { p.Ladder[2].Weight = "0.6" },
+		"thirds that miss one": func(p *TradePlan) {
+			p.Ladder = []LadderLevel{{"58748.73", "0.333"}, {"57953", "0.333"}, {"57157.25", "0.333"}}
+		},
+		"zero weight":          func(p *TradePlan) { p.Ladder[0].Weight = "0"; p.Ladder[2].Weight = "0.75" },
+		"negative weight":      func(p *TradePlan) { p.Ladder[0].Weight = "-0.25"; p.Ladder[2].Weight = "0.75" },
+		"price above the zone": func(p *TradePlan) { p.Ladder[0].Price = "58748.74" },
+		"price below the zone": func(p *TradePlan) { p.Ladder[2].Price = "57157.24" },
+		"zero price":           func(p *TradePlan) { p.Ladder[2].Price = "0" },
+		"duplicate price":      func(p *TradePlan) { p.Ladder[1].Price = "58748.730" },
+		"six levels": func(p *TradePlan) {
+			p.Ladder = []LadderLevel{{"58748.73", "0.2"}, {"58500", "0.2"}, {"58000", "0.2"}, {"57500", "0.1"}, {"57300", "0.1"}, {"57157.25", "0.2"}}
+		},
+		"exponent text":   func(p *TradePlan) { p.Ladder[0].Weight = "2.5e-1" },
+		"price not text":  func(p *TradePlan) { p.Ladder[0].Price = "" },
+		"close_back rule": func(p *TradePlan) { p.EntryRule = RuleCloseBack },
+	} {
+		p := goodPlan()
+		p.Ladder = goodLadder()
+		mutate(&p)
+		if err := p.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// no ladder is the single zone, also with close_back
+	p := goodPlan()
+	p.EntryRule = RuleCloseBack
+	if err := p.Validate(); err != nil {
+		t.Errorf("close_back without a ladder: %v", err)
+	}
+}
+
 func TestPlanFilterValidate(t *testing.T) {
 	for _, f := range []PlanFilter{{AuthorKind: "robot"}, {RecordMode: "blind"}, {Symbol: "x"}, {Limit: 201}} {
 		if err := f.Validate(); err == nil {

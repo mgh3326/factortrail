@@ -17,9 +17,9 @@ ALTER TABLE factortrail.trade_plans
 
 -- True for a plan without a ladder. Otherwise: touch rule, one to five levels
 -- as two flat arrays of the same length, no NULLs, distinct positive prices
--- inside or at [low, high], positive weights summing to exactly one.
+-- inside or at [zone_low, zone_high], positive weights summing to exactly one.
 CREATE FUNCTION factortrail.trade_plan_ladder_ok(
-    low numeric, high numeric, rule text, prices numeric[], weights numeric[])
+    zone_low numeric, zone_high numeric, entry_rule text, prices numeric[], weights numeric[])
 RETURNS boolean
 LANGUAGE sql
 IMMUTABLE
@@ -27,12 +27,12 @@ AS $$
     SELECT CASE
         WHEN prices IS NULL AND weights IS NULL THEN true
         WHEN prices IS NULL OR weights IS NULL THEN false
-        WHEN rule <> 'touch' THEN false
+        WHEN entry_rule <> 'touch' THEN false
         WHEN COALESCE(array_ndims(prices), 0) <> 1 OR COALESCE(array_ndims(weights), 0) <> 1 THEN false
         WHEN cardinality(prices) NOT BETWEEN 1 AND 5 OR cardinality(prices) <> cardinality(weights) THEN false
         WHEN array_position(prices, NULL::numeric) IS NOT NULL OR array_position(weights, NULL::numeric) IS NOT NULL THEN false
         ELSE
-            (SELECT bool_and(p > 0 AND p >= low AND p <= high) FROM unnest(prices) AS p)
+            (SELECT bool_and(p > 0 AND p >= zone_low AND p <= zone_high) FROM unnest(prices) AS p)
             AND (SELECT bool_and(w > 0) FROM unnest(weights) AS w)
             AND (SELECT count(DISTINCT p) FROM unnest(prices) AS p) = cardinality(prices)
             AND (SELECT sum(w) FROM unnest(weights) AS w) = 1

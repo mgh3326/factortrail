@@ -35,6 +35,7 @@
     <span class="plan-mode {{.ModeKey}}">{{.Mode}}</span>
   </div>
   <p class="plan-facts">진입 구간 {{.Zone}} · {{.Rule}} · 손절 {{.Stop}} · 목표 {{.Targets}} · {{.Partial}} · 공개 {{.Published}} · 만기 {{.Expires}} (KST)</p>
+  {{if .Ladder}}<p class="plan-ladder">분할 진입 · 체결 비중 {{.FilledWeight}}{{range .Ladder}} · <span class="plan-level{{if .Filled}} filled{{end}}">{{.Price}} ({{.Weight}}) {{.Status}}</span>{{end}}</p>{{end}}
   {{with .Reason}}<p class="muted plan-reason">{{.}}</p>{{end}}
   {{with $ch := .Chart}}
   <svg class="chart-svg plan-svg" viewBox="0 0 {{.Width}} {{.Height}}" role="img" aria-label="{{$c.ID}}번 계획 차트">
