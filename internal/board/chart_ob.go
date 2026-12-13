@@ -9,8 +9,12 @@ import (
 // prices are exact decimals and bars are addressed by slot index.
 //
 // A bullish order block is a bearish candle (close < open) whose body is
-// engulfed by the next bullish candle (bull close > bear open and bull open <=
-// bear close). The box is the bearish candle's body [close, open]; the stop is
+// engulfed by the next bullish candle. The engulf is judged by the close
+// (amendment of 2026-12-13): a 24-hour market opens each bar at about the
+// previous close, so the engulfing open is not required to lie beyond the other
+// body: bull close > bear open and bull open <= bear close + tol, with tol =
+// max(2 price ticks, 0.05% of the bear close). The bearish block mirrors it
+// (bear close < bull open and bear open >= bull close - tol). The box is the bearish candle's body [close, open]; the stop is
 // that candle's low (the wick end); the entry ladder on touch is the box top
 // 25%, middle 25% and bottom 50%; the first target T1 is the most recent
 // confirmed swing high before the box formed. The bearish block is the mirror:
@@ -70,8 +74,9 @@ type obInput struct {
 	pivots  []obPivot
 	times   func(slot int) time.Time // open time of a slot
 	step    time.Duration
-	expiry  int // bars; obExpireBars when 0
-	maxKeep int // boxes; obMaxBoxes when 0
+	tick    *big.Rat // one price tick of the chart; zero or nil adds no tick floor
+	expiry  int      // bars; obExpireBars when 0
+	maxKeep int      // boxes; obMaxBoxes when 0
 }
 
 // obLevel is one rung of the entry ladder.
@@ -114,13 +119,8 @@ func orderBlocksV1(in obInput) []orderBlock {
 		if !a.OK || !b.OK || !a.Closed || !b.Closed {
 			continue
 		}
-		var bull bool
-		switch {
-		case a.Close.Cmp(a.Open) < 0 && b.Close.Cmp(a.Open) > 0 && b.Open.Cmp(a.Close) <= 0:
-			bull = true
-		case a.Close.Cmp(a.Open) > 0 && b.Close.Cmp(a.Open) < 0 && b.Open.Cmp(a.Close) >= 0:
-			bull = false
-		default:
+		bull, ok := engulfs(a, b, in.tick)
+		if !ok {
 			continue
 		}
 		out = append(out, newOrderBlock(in, i, bull))
@@ -133,6 +133,32 @@ func orderBlocksV1(in obInput) []orderBlock {
 		out = out[len(out)-keep:]
 	}
 	return out
+}
+
+// obTolerance is the slack on the engulfing candle's open: the larger of two
+// price ticks and 0.05% of price.
+func obTolerance(price, tick *big.Rat) *big.Rat {
+	tol := new(big.Rat).Mul(price, big.NewRat(5, 10000))
+	if tick != nil {
+		if two := new(big.Rat).Mul(tick, big.NewRat(2, 1)); two.Cmp(tol) > 0 {
+			tol = two
+		}
+	}
+	return tol.Abs(tol)
+}
+
+// engulfs says whether b engulfs the body of a, and which block that makes.
+func engulfs(a, b obBar, tick *big.Rat) (bull, ok bool) {
+	tol := obTolerance(a.Close, tick)
+	switch {
+	case a.Close.Cmp(a.Open) < 0 && b.Close.Cmp(b.Open) > 0 && b.Close.Cmp(a.Open) > 0 &&
+		b.Open.Cmp(new(big.Rat).Add(a.Close, tol)) <= 0:
+		return true, true
+	case a.Close.Cmp(a.Open) > 0 && b.Close.Cmp(b.Open) < 0 && b.Close.Cmp(a.Open) < 0 &&
+		b.Open.Cmp(new(big.Rat).Sub(a.Close, tol)) >= 0:
+		return false, true
+	}
+	return false, false
 }
 
 func newOrderBlock(in obInput, slot int, bull bool) orderBlock {

@@ -31,6 +31,9 @@ type chartData struct {
 	Chan   *jChannel `json:"channel,omitempty"`
 	Fib    []jFib    `json:"fib,omitempty"`
 	Marks  []jMark   `json:"marks,omitempty"`
+	// OB are the order block candidates, rule ob-v1 (hk 8861), at most the
+	// last 20, oldest first.
+	OB []jOB `json:"ob,omitempty"`
 	// Drawn are the operator's saved lines (hk 8843).
 	Drawn []jDrawn `json:"drawn,omitempty"`
 }
@@ -182,10 +185,12 @@ func buildChartData(v *chartView, in chartInput) {
 		byslot[slots[i]] = b
 	}
 	slotBars := make([]slotBar, n)
+	obBars := make([]obBar, n)
 	unknownBars, partialBars := 0, 0
 	for slot := 0; slot < n; slot++ {
 		at := slotTime(slot)
 		b, ok := byslot[slot]
+		obBars[slot].Closed = !at.Add(step).After(now)
 		switch {
 		case !ok:
 			unknownBars++
@@ -201,6 +206,12 @@ func buildChartData(v *chartView, in chartInput) {
 			} else if hi, ok1 := exactPrice(b.HighS); ok1 {
 				if lo, ok2 := exactPrice(b.LowS); ok2 {
 					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now)}
+				}
+				if o, okO := exactPrice(b.OpenS); okO && slotBars[slot].Known {
+					if c, okC := exactPrice(b.CloseS); okC {
+						obBars[slot].Open, obBars[slot].Close = o, c
+						obBars[slot].High, obBars[slot].Low, obBars[slot].OK = slotBars[slot].High, slotBars[slot].Low, true
+					}
 				}
 			}
 			d.Bars = append(d.Bars, jb)
@@ -226,6 +237,7 @@ func buildChartData(v *chartView, in chartInput) {
 	}
 	var statusRows []statusPivot
 	var points []pivotPoint
+	var obPivots []obPivot
 	var minorEnds, majorEnds []legPivot
 	for _, p := range in.pivots {
 		if p.Price == nil {
@@ -251,6 +263,14 @@ func buildChartData(v *chartView, in chartInput) {
 			continue
 		}
 		scale, scaleText := "minor", "소"
+		op := obPivot{High: high, Price: price, BarTime: p.BarTime, Idx: -1}
+		if p.ConfirmedAt != nil {
+			op.Confirmed = *p.ConfirmedAt
+		}
+		if inWindow {
+			op.Idx = slot
+		}
+		obPivots = append(obPivots, op)
 		if inWindow && isMajor(slotBars, slot, high, price) {
 			scale, scaleText = "major", "대"
 		}
@@ -366,6 +386,8 @@ func buildChartData(v *chartView, in chartInput) {
 		}
 		d.Fib = append(d.Fib, f)
 	}
+
+	addOrderBlocks(v, d, obChartInput{bars: obBars, pivots: obPivots, slotTime: slotTime, step: step, decimals: d.Decimals, currency: currency, tf: tf})
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
 	v.Data = d
