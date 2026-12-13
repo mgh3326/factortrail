@@ -203,7 +203,9 @@ func posPrice(s, currency string) string {
 	if s == "" {
 		return "—"
 	}
-	return grouped(trimDecimal(displayNumber(s, currency, displayPrice)))
+	// Exact as stored: a fill price is never rounded for display.
+	_ = currency
+	return grouped(trimDecimal(s))
 }
 
 func posQty(s string) string {

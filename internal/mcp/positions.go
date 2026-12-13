@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -78,7 +77,7 @@ func registerPositionList(s *gmcp.Server, store PositionStore, bars chartapi.Sou
 		if bars == nil {
 			out.FillsFrom = "none: the chart API is not configured, so no fill was decided"
 		}
-		now := time.Now()
+		now := nowFunc()
 		var group []predictions.PositionEventRow
 		flush := func() {
 			if len(group) == 0 {
