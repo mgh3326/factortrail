@@ -26,13 +26,15 @@ type chartData struct {
 	Currency string `json:"currency"`
 	Decimals int    `json:"decimals"`
 	// FirstT/LastT are the first and last slot times; lines run to LastT.
-	FirstT int64     `json:"first_t"`
-	LastT  int64     `json:"last_t"`
-	Bars   []jBar    `json:"bars"`
-	Pivots []jPivot  `json:"pivots"`
-	Chan   *jChannel `json:"channel,omitempty"`
-	Fib    []jFib    `json:"fib,omitempty"`
-	Marks  []jMark   `json:"marks,omitempty"`
+	FirstT      int64       `json:"first_t"`
+	LastT       int64       `json:"last_t"`
+	Bars        []jBar      `json:"bars"`
+	Panes       []chartPane `json:"panes,omitempty"`
+	panelCloses []time.Time
+	Pivots      []jPivot  `json:"pivots"`
+	Chan        *jChannel `json:"channel,omitempty"`
+	Fib         []jFib    `json:"fib,omitempty"`
+	Marks       []jMark   `json:"marks,omitempty"`
 	// OB are the order block candidates, rule ob-v1 (hk 8861), at most the
 	// last 20, oldest first.
 	OB []jOB `json:"ob,omitempty"`
@@ -193,6 +195,7 @@ func buildChartData(v *chartView, in chartInput) {
 	}
 
 	// Bars and the slots the 5/5 scale window reads.
+	volume := chartPane{ID: "volume", Name: "거래량", Source: v.Source}
 	byslot := make(map[int]chartBar, len(bars))
 	for i, b := range bars {
 		byslot[slots[i]] = b
@@ -203,6 +206,13 @@ func buildChartData(v *chartView, in chartInput) {
 	for slot := 0; slot < n; slot++ {
 		at := slotTime(slot)
 		b, ok := byslot[slot]
+		point := panePoint{Time: at.Unix(), Value: b.Volume}
+		volume.add("거래량", point, b.Received)
+		var end time.Time
+		if ok {
+			end = panelBarClose(v.Market, tf, at, b.End, step)
+		}
+		d.panelCloses = append(d.panelCloses, end)
 		obBars[slot].Closed = !at.Add(step).After(now)
 		switch {
 		case !ok:
@@ -405,6 +415,7 @@ func buildChartData(v *chartView, in chartInput) {
 	addOrderBlocks(v, d, obChartInput{bars: obBars, pivots: obPivots, slotTime: slotTime, step: step, decimals: d.Decimals, currency: currency, tf: tf})
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
+	d.Panes = append([]chartPane{volume}, contextPanes(v.Market)...)
 	v.Data = d
 }
 

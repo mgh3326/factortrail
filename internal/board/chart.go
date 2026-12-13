@@ -169,7 +169,20 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	view := s.chartFor(r.Context(), market, symbol, tf, nowFunc())
+	now := nowFunc()
+	view := s.chartFor(r.Context(), market, symbol, tf, now)
+	if r.URL.Query().Get("panels") == "context" {
+		var panes []chartPane
+		if view.Data != nil {
+			s.loadChartContext(r.Context(), view.Data, now)
+			panes = view.Data.Panes[1:]
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(struct {
+			Panes []chartPane `json:"panes"`
+		}{Panes: panes})
+		return
+	}
 	out := chartPoll{Err: view.Err, Notes: view.Notes, ReadAt: view.ReadAt}
 	if view.Data != nil {
 		out.Data = view.Data
@@ -223,6 +236,8 @@ func chartStep(tf string) time.Duration {
 
 type chartBar struct {
 	At              time.Time
+	End, Received   time.Time
+	Volume          *float64
 	Open, High      float64
 	Low, Close      float64
 	OpenS, HighS    string
@@ -413,7 +428,13 @@ func parsePrice(p *string) (float64, bool) {
 func toChartBars(rows []autotrader.BarRow) []chartBar {
 	bars := make([]chartBar, 0, len(rows))
 	for _, row := range rows {
-		bar := chartBar{At: row.Time}
+		bar := chartBar{At: row.Time, Volume: paneNumber(row.Quantity)}
+		if row.MinutesExpected != nil && *row.MinutesExpected > 0 {
+			bar.End = row.Time.Add(time.Duration(*row.MinutesExpected) * time.Minute)
+		}
+		if row.FirstReceivedAt != nil {
+			bar.Received = *row.FirstReceivedAt
+		}
 		var okO, okH, okL, okC bool
 		bar.Open, okO = parsePrice(row.OpenPrice)
 		bar.High, okH = parsePrice(row.HighPrice)
