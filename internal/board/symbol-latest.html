@@ -4,8 +4,8 @@
 <h1>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</h1>
 {{if .Name}}<p class="symbol-code">{{.Symbol}}</p>{{end}}
 {{template "first-screen" .First}}
-{{with pivotChartURL .Market .Symbol}}<script defer src="/assets/lightweight-charts.standalone.production.js"></script>
-<script defer src="/assets/chart.js"></script>
+{{with pivotChartURL .Market .Symbol}}<script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
+<script defer src="{{asset "chart.js"}}"></script>
 <section id="symbol-chart" class="panel chart" hx-get="{{.}}" hx-trigger="load" hx-swap="outerHTML"><p class="muted" role="status">차트 불러오는 중</p></section>{{end}}
 <p><a href="{{.DetailURL}}">회고 상세 열기</a></p>
 <details class="symbol-more">

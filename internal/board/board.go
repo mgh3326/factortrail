@@ -170,6 +170,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"hasStrategies":     func() bool { return s.strategies != nil },
 		"hasPlans":          func() bool { return s.plans != nil },
 		"pivotChartURL":     s.pivotChartURL,
+		"asset":             assetURL,
 		"drawnRule":         func() string { return drawnRule },
 		"hasOrderBoard":     func() bool { return s.orders != nil },
 		"levelPlansEnabled": func() bool { return s.orders != nil && s.orders.LevelPlansEnabled() },
@@ -260,25 +261,8 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /order-requests/preview", s.trackRoute("order-requests.preview", s.orderPreview))
 	mux.HandleFunc("GET /order-requests/confirm", s.trackRoute("order-requests.confirm", s.orderConfirm))
 	mux.HandleFunc("POST /order-requests", s.trackRoute("order-requests.create", s.orderCreate))
-	for path, contentType := range map[string]string{
-		"/assets/app.css":                                     "text/css; charset=utf-8",
-		"/assets/run-notice.js":                               "text/javascript; charset=utf-8",
-		"/assets/latest-refresh.js":                           "text/javascript; charset=utf-8",
-		"/assets/kr-research.js":                              "text/javascript; charset=utf-8",
-		"/assets/htmx.min.js":                                 "text/javascript; charset=utf-8",
-		"/assets/chart.js":                                    "text/javascript; charset=utf-8",
-		"/assets/lightweight-charts.standalone.production.js": "text/javascript; charset=utf-8",
-	} {
-		content, err := files.ReadFile(strings.TrimPrefix(path, "/"))
-		if err != nil {
-			return nil, err
-		}
-		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", contentType)
-			if r.Method == http.MethodGet {
-				_, _ = w.Write(content)
-			}
-		})
+	if err := mountAssets(mux); err != nil {
+		return nil, err
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
