@@ -11,7 +11,7 @@
 {{if not .RunID}}<div id="latest-refresh" data-market="{{.Market}}" data-run-id="{{with .Run}}{{.ID}}{{end}}" data-fetched-at="{{.FetchedAt.UnixMilli}}" data-rev="{{.Rev}}" data-cache-generation="{{.CacheGeneration}}">
   {{if .RefreshError}}<p class="muted" role="status" data-refresh-error>새 회차를 불러오지 못했습니다. 마지막 저장 회차를 표시합니다.</p>{{end}}
   {{if .Loading}}<p class="muted" role="status" data-refresh-loading>불러오는 중</p>{{end}}
-</div><script defer src="/assets/latest-refresh.js"></script>{{end}}
+</div><script defer src="{{asset "latest-refresh.js"}}"></script>{{end}}
 {{if not .RunID}}
 <div id="run-notice" data-market="{{.Market}}" data-displayed-run="{{with .Run}}{{.ID}}{{end}}" data-displayed-cutoff="{{with .Run}}{{.CutoffAt.Format "2006-01-02T15:04:05Z07:00"}}{{end}}">
   <p id="new-run" role="status" hidden><strong>새 회차</strong> · <a href="">최신 회차 보기</a></p>
@@ -19,7 +19,7 @@
   <p id="run-disconnected" role="status" class="muted" hidden>실시간 연결이 끊겼습니다.</p>
   <p id="run-offline" role="status" class="muted" hidden>실시간 갱신 꺼짐</p>
 </div>
-<script defer src="/assets/run-notice.js"></script>
+<script defer src="{{asset "run-notice.js"}}"></script>
 {{end}}
 {{/* 오늘 움직임은 /movers 화면에서만 읽습니다. 후보 화면은 움직임 조회를 0건으로 유지합니다. */}}
 <form class="board-tools" action="/symbol/search" method="get">

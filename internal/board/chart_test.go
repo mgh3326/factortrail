@@ -141,6 +141,12 @@ func newChartUpstream(t *testing.T) *chartUpstream {
 
 func chartHandler(t *testing.T, upstream *chartUpstream, extra ...Option) http.Handler {
 	t.Helper()
+	return chartHandlerFor(t, upstream, &fixture{}, extra...)
+}
+
+// chartHandlerFor is chartHandler over a stored-run source, for the run page.
+func chartHandlerFor(t *testing.T, upstream *chartUpstream, source *fixture, extra ...Option) http.Handler {
+	t.Helper()
 	tokenPath := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenPath, []byte(chartToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -152,7 +158,7 @@ func chartHandler(t *testing.T, upstream *chartUpstream, extra ...Option) http.H
 	now := time.Date(2026, 1, 2, 21, 30, 0, 0, kst)
 	nowFunc = func() time.Time { return now }
 	t.Cleanup(func() { nowFunc = time.Now })
-	h, err := New(&fixture{}, append([]Option{WithChart(provider)}, extra...)...)
+	h, err := New(source, append([]Option{WithChart(provider)}, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +291,7 @@ func TestChartShowsUnknownCoverageNeverFlatBars(t *testing.T) {
 		"미수집/불명 · 2개 구간은 봉으로 그리지 않고 회색 띠로 표시했습니다",
 		"미수집/불명 · 1개 봉은 분봉 수집 범위를 확인하지 못해 흐리게 표시했습니다",
 		"미수집/불명 · data · 미완성 봉이 있어 피벗 판단 불가",
-		"미수집/불명 · data.8.missing_reason · 봉 누락",
+		"미수집/불명 · 행 1개 · 봉 누락",
 	)
 	rejectText(t, body, "NaN")
 }
@@ -336,7 +342,7 @@ func TestChartIsOffWithoutASourceAndRejectsUnknownTimeframes(t *testing.T) {
 func TestUpbitSymbolPageLoadsTheChartLazily(t *testing.T) {
 	h := chartHandler(t, newChartUpstream(t))
 	body := request(t, h, http.MethodGet, "/symbol?market=upbit&symbol=KRW-BTC", false, http.StatusOK)
-	requireText(t, body, `id="symbol-chart"`, `hx-get="/symbol/chart?market=upbit&amp;symbol=KRW-BTC&amp;tf=1h"`, `hx-trigger="load"`, `src="/assets/chart.js"`, `src="/assets/lightweight-charts.standalone.production.js"`)
+	requireText(t, body, `id="symbol-chart"`, `hx-get="/symbol/chart?market=upbit&amp;symbol=KRW-BTC&amp;tf=1h"`, `hx-trigger="load"`, "src=\""+assetURL("chart.js")+"\"", "src=\""+assetURL("lightweight-charts.standalone.production.js")+"\"")
 	off, err := New(&fixture{})
 	if err != nil {
 		t.Fatal(err)

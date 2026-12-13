@@ -62,18 +62,23 @@
     <p class="muted chart-note">적중률은 적중÷(적중+실패), Brier는 채점된 예측만 · 대상 봉이 없거나 가격을 모르면 불명이며 실패로 세지 않습니다</p>
   </div>
   {{end}}
-  {{range .Notes}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}
+  {{if .Notes}}<details class="chart-notes"><summary>참고 {{len .Notes}}건</summary>{{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}</details>{{end}}
   {{if .HasPlot}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
 </section>
 {{end}}
 
+{{define "chart-status-table"}}<div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">선</th><th scope="col">선 가격(기준 봉)</th><th scope="col">마지막 마감</th><th scope="col">돌파</th><th scope="col">형성 중 봉</th></tr></thead>
+    <tbody>{{range .}}<tr data-line="{{.Kind}}"><th scope="row">{{.Name}}</th><td>{{.Price}}</td><td>{{.Close}}</td><td>{{.Cross}}</td><td>{{.Forming}}</td></tr>{{end}}</tbody>
+  </table></div>{{end}}
+
 {{define "chart-status"}}{{if .StatusRows}}
 <div class="chart-scores chart-lines" role="group" aria-label="선 상태">
   <h3>선 상태 <small class="muted">{{.StatusHead}}</small></h3>
-  <div class="chart-scores-table"><table>
-    <thead><tr><th scope="col">선</th><th scope="col">선 가격(기준 봉)</th><th scope="col">마지막 마감</th><th scope="col">돌파</th><th scope="col">형성 중 봉</th></tr></thead>
-    <tbody>{{range .StatusRows}}<tr data-line="{{.Kind}}"><th scope="row">{{.Name}}</th><td>{{.Price}}</td><td>{{.Close}}</td><td>{{.Cross}}</td><td>{{.Forming}}</td></tr>{{end}}</tbody>
-  </table></div>
+  {{template "chart-status-table" .StatusRows}}
+  {{if .StatusMore}}<details class="chart-more"><summary>나머지 {{len .StatusMore}}개 수준 펼치기</summary>
+  {{template "chart-status-table" .StatusMore}}
+  </details>{{end}}
   <p class="muted chart-note">마감은 닫힌 봉의 종가만 · 같으면 위/아래로 세지 않고 "같음" · 형성 중 봉은 마감으로 세지 않음 · 저장 봉이 없거나 가격·분봉 수집 범위를 모르는 봉은 불명 · 봉 시각은 시작 시각(KST)</p>
 </div>
 {{end}}
@@ -90,8 +95,8 @@
 
 {{define "symbol-chart"}}
 {{template "start" .Title}}
-<script defer src="/assets/lightweight-charts.standalone.production.js"></script>
-<script defer src="/assets/chart.js"></script>
+<script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
+<script defer src="{{asset "chart.js"}}"></script>
 <h1>{{.Title}}</h1>
 {{template "chart-panel" .}}
 {{template "end"}}
