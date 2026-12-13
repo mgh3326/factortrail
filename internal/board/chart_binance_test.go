@@ -45,7 +45,7 @@ func TestBinanceChartDrawsSpotKlines(t *testing.T) {
 	t.Run("browser", func(t *testing.T) {
 		chrome := os.Getenv("BOARD_TEST_CHROME")
 		if chrome == "" {
-			t.Skip("set BOARD_TEST_CHROME to a Chromium executable to verify canvas rendering")
+			t.Skip("set BOARD_TEST_CHROME to a headless browser command that dumps the DOM")
 		}
 
 		h, _ := binanceGapFixture(t)
@@ -79,7 +79,7 @@ func TestBinanceChartDrawsSpotKlines(t *testing.T) {
 			server.URL+"/symbol?board=buy&market=binance&q=BTC&row_kind=new_entry&run="+runID+"&symbol=BTCUSDT")
 		html, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("headless Chromium: %v", err)
+			t.Fatalf("headless browser: %v", err)
 		}
 		for _, line := range strings.Split(string(html), "\n") {
 			if strings.Contains(line, "data-chart-probe=") {
@@ -105,7 +105,7 @@ const probe = setInterval(() => {
   const canvas = root?.querySelector('.chart-canvas canvas');
   if (!canvas?.width || !canvas.height || document.documentElement.dataset.chartProbe) return;
   if (switched) {
-    if (root.dataset.tf === '4h' && root.querySelector('.chart-tf .active')?.textContent === '4h' &&
+    if (location.pathname === '/symbol' && root.dataset.tf === '4h' && root.querySelector('.chart-tf .active')?.textContent === '4h' &&
         root.querySelector('.chart-ohlc')?.textContent.includes('종 111')) {
       document.documentElement.dataset.chartProbe = 'candles, positioning, overlays and 4h verified';
       clearInterval(probe);
@@ -117,7 +117,7 @@ const probe = setInterval(() => {
   if (!panes.includes('마지막 수신 12-14 04:59 KST') || !panes.includes('0.02') ||
       !panes.includes('1,234') || panes.includes('조회 중') || panes.includes('종목 수급') ||
       !ohlc.includes('고 117 저 111 종 116') || !root.querySelector('.chart-fib-toggle') ||
-      !root.querySelector('.chart-ob-toggle') || !root.textContent.includes('고점 2·저점 1')) return;
+      !root.querySelector('.chart-ob-toggle') || !root.textContent.includes('확정 피벗만 사용')) return;
 
   const style = getComputedStyle(root);
   const colors = ['--up', '--down'].map((color) => parseInt(style.getPropertyValue(color).trim().slice(1), 16));
@@ -194,7 +194,7 @@ func binanceGapFixture(t *testing.T) (http.Handler, time.Time) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
 	}))
 	run := cryptoRun("binance", at.ScoringRow{Symbol: "BTCUSDT", Name: "Bitcoin"})
-	h, err := New(&fixture{run: run}, WithBinance(&fakeBinance{klines: reader}), WithBinancePositioning(binancePositioningFixture{now}))
+	h, err := New(&fixture{run: run}, WithBinance(&fakeBinance{klines: reader}), WithBinancePositioning(binancePositioningFixture{now}), WithChart(&atNeverAsked{t: t}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +247,8 @@ func TestBinanceFourHourChartUsesOnlyClosedFourHourKlines(t *testing.T) {
 	h, now := binanceGapFixture(t)
 	body := request(t, h, "GET", "/symbol/chart"+binanceChartQuery+"4h", true, 200)
 	requireText(t, body, `data-tf="4h"`, `aria-current="true">4h`)
+	request(t, h, "GET", "/symbol/chart?market=upbit&symbol=KRW-BTC&tf=4h", true, 404)
+	request(t, h, "GET", "/symbol/chart"+binanceChartQuery+"4h&practice=1", true, 404)
 	d := chartJSON(t, body)
 	if d.StepSec != 14400 || len(d.Bars) != 2 || d.LastT != now.Add(-4*time.Hour).Unix() {
 		t.Fatalf("unexpected 4h bars: %+v", d.Bars)
