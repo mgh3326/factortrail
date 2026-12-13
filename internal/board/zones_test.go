@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -431,7 +433,11 @@ func TestZonesBinanceUniverseAndCache(t *testing.T) {
 	advance := zoneClock(t, time.Date(2025, 12, 13, 10, 0, 0, 0, time.UTC))
 	var mu sync.Mutex
 	seen := map[string]int{}
-	recorded, _ := klineFixtureReader(t)
+	// Read once: the scan asks from several goroutines at a time.
+	recorded, err := os.ReadFile("../providers/binancepublic/testdata/klines_btcusdt_1h.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	reader := binancepublic.NewWithTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
 		q := r.URL.Query()
 		mu.Lock()
@@ -443,19 +449,7 @@ func TestZonesBinanceUniverseAndCache(t *testing.T) {
 		if q.Get("interval") != "1h" {
 			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("[]")), Request: r}, nil
 		}
-		klines, err := recorded.ClosedUntil(r.Context(), "BTCUSDT", "1h", nowFunc(), 10)
-		if err != nil {
-			return nil, err
-		}
-		var rows [][]any
-		for _, k := range klines {
-			rows = append(rows, []any{k.Open.UnixMilli(), k.O, k.H, k.L, k.C, k.BaseVolume, k.Close.UnixMilli() - 1})
-		}
-		body, err := json.Marshal(rows)
-		if err != nil {
-			return nil, err
-		}
-		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(recorded)), Request: r}, nil
 	}))
 	h, err := New(&fixture{}, WithBinance(&fakeBinance{klines: reader}))
 	if err != nil {
