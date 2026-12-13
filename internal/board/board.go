@@ -53,6 +53,7 @@ type server struct {
 	latestMinutes  *autotrader.MinuteRequests
 	contextReader  LatestContextReader
 	contextCache   *latestContextCache
+	chartContexts  *chartContextCache
 	latestCalendar MinuteSessionSource
 	storedMinutes  autotrader.StoredBarReader
 	// chart is nil unless WithChart enabled the symbol chart.
@@ -68,13 +69,15 @@ type server struct {
 	binance BinanceSource
 	catalog *binanceCatalog
 	// lines is nil unless WithChartLines let the operator draw on the chart.
-	lines    LineSource
-	rsi      MinuteBarSource
-	sessions MinuteSessionSource
-	requests *minuteRequestCoordinator
-	views    *template.Template
-	runs     *runFeed
-	movers   MoverSource
+	lines LineSource
+	// positions is nil unless WithPositions enabled virtual positions.
+	positions *positionState
+	rsi       MinuteBarSource
+	sessions  MinuteSessionSource
+	requests  *minuteRequestCoordinator
+	views     *template.Template
+	runs      *runFeed
+	movers    MoverSource
 	// industry is nil unless WithIndustry enabled the KR industry tab.
 	industry      IndustrySource
 	industryCache *industryCache
@@ -168,7 +171,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), reads: newRunReads(), contextCache: newLatestContextCache(nil)}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache()}
 	for _, opt := range opts {
 		opt(&s)
 	}
@@ -230,6 +233,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /symbol/chart/data", s.trackRoute("symbol.chart.data", s.symbolChartData))
 	mux.HandleFunc("POST /symbol/chart/lines", s.trackRoute("symbol.chart.lines", s.chartLineSave))
 	mux.HandleFunc("POST /symbol/chart/lines/retire", s.trackRoute("symbol.chart.lines.retire", s.chartLineRetire))
+	mux.HandleFunc("POST /symbol/chart/positions", s.trackRoute("symbol.chart.positions", s.chartPositionAct))
 	mux.HandleFunc("GET /symbol/search", s.trackRoute("symbol.search", s.searchSymbol))
 	mux.HandleFunc("POST /symbol/prices", s.trackRoute("symbol.prices", s.latestSymbolPrices))
 	mux.HandleFunc("POST /symbol/context", s.trackRoute("symbol.context", s.latestSymbolContext))

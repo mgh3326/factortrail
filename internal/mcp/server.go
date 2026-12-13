@@ -56,6 +56,9 @@ type Options struct {
 	// TradePlans is the Factortrail-owned trade plan record (hk 8845). The
 	// three trade_plan tools are listed only when it is non-nil.
 	TradePlans TradePlanStore
+	// Positions is the Factortrail-owned virtual position record (hk 8872),
+	// read only here. The position_list tool is listed only when it is non-nil.
+	Positions PositionStore
 	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
 	// not_configured for them; UPBIT symbols read Retro.
 	Klines KlineReader
@@ -118,6 +121,9 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"trade_plan_list", func(s *gmcp.Server, _ Retro) { registerTradePlanList(s, o.TradePlans) }},
 			tool{"trade_plan_scores", func(s *gmcp.Server, r Retro) { registerTradePlanScores(s, o.TradePlans, r, o.Klines) }},
 		)
+	}
+	if o.Positions != nil {
+		tools = append(tools, tool{"position_list", func(s *gmcp.Server, _ Retro) { registerPositionList(s, o.Positions, o.Chart) }})
 	}
 	if o.Lines != nil {
 		tools = append(tools,

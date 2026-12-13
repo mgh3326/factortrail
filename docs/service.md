@@ -590,6 +590,7 @@ this read.
   -- 아래는 `factortrail migrate` 실행 후(테이블이 생긴 뒤), 소유 역할이 또는 관리자가 실행:
   GRANT SELECT, INSERT ON factortrail.chart_predictions TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_lines TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.position_events TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
@@ -617,6 +618,18 @@ this read.
 - `expires_at`은 `published_at` 뒤 `tf` 봉 한 개가 통째로 들어갈 만큼 뒤여야 합니다(아니면 기록 거부, 이미 있는 행은 만기 뒤 `unknown`/`no_bar_in_window`). 채점은 (심볼, tf)마다 봉을 2500봉 폭 이내 묶음으로 나눠 읽어 오래된 계획이 읽기 한도 밖으로 밀리지 않습니다. 맥락 스냅샷 구성은 공개 후 5분 창이 닫히기 10초 전에 끊고 끝내지 못한 부분은 `unavailable`로 저장합니다(느린 조회 때문에 `live`가 `retro`가 되지 않게).
 - 한 계획이 읽는 봉은 최대 2000개(`tf` 기준 `expires_at − published_at`)입니다. 심볼은 `chart_prediction_*`와 같은 `UPBIT:`·`BINANCE:` 형식만 받습니다.
 - DB 테스트(`internal/providers/predictions/tradeplan_db_test.go`)는 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며 CI에서 실행됩니다.
+
+### Virtual positions
+
+board 차트에서 연습하는 가상 포지션(hk 8872)은 실제 주문이 아닙니다. 브로커·AT 호출이 없고, 기록은 `factortrail.position_events`(마이그레이션 `0005_position_events`)에 **추가만** 됩니다.
+
+- 권한: `serve` 역할에는 `GRANT SELECT, INSERT ON factortrail.position_events TO ft_serve;`를 `migrate` 뒤에 한 번 더 줍니다(시퀀스 권한은 `ALL SEQUENCES` 문이 덮고, CHECK가 부르는 함수 `factortrail.position_ladder_ok`는 PUBLIC 기본 EXECUTE입니다). UPDATE·DELETE·TRUNCATE는 GRANT가 없어 `serve`에게 거부되고, 문장 트리거 `position_events_append_only`(`ENABLE ALWAYS`)가 소유 역할에게도 거부합니다. 권한이 없으면 board는 포지션 패널을 “불러오지 못했습니다”로 바꾸고 차트는 그대로 그립니다.
+- 이벤트: `open`(방향, 수량 또는 금액, 시장가 또는 지정가 사다리 1~5단·비중 합 1, 선택 `plan_id`), `stop_set`/`stop_moved`, `target_set`, `take_partial`(비율 0~1 미만, 시장가 또는 가격), `stop_to_breakeven`, `cancel_unfilled`, `close`. 모든 이벤트는 작성자(board 로그인 이메일), 서버 수신 시각(`created_at`, DB가 `clock_timestamp()`로 덮어씀), 차트의 시장·심볼·tf를 저장합니다. 서비스 토큰(이메일 없음)은 쓸 수 없습니다. `open` 이후의 이벤트는 같은 심볼의 `open`을 가리켜야 하고 `close` 뒤에는 쓸 수 없습니다(트리거가 CHECK 위반으로 거부).
+- 체결은 저장하지 않고 매번 계산합니다. 이벤트 시각 **이후에 열린** 1분봉(차트 API)만 읽습니다. 시장가=다음 1분봉 시가. 지정가 단계=가격에서 체결, 롱은 저가가 가격보다 **낮아야**, 숏은 고가가 **높아야** 하며 닿기만 하면 체결이 아닙니다(시가가 이미 지나 있으면 그 가격에 체결). 손절은 닿으면 손절가에 체결하고, 시가가 이미 손절가를 지났으면 시가에 체결합니다(갭). 일부 청산(지정가)은 가격을 지나야 체결합니다. 손절은 남은 수량 전부를 정리하고 미체결 단계를 취소합니다. 한 1분봉 안에서 목표와 (아래 단계 또는 손절)이 모두 닿으면 순서를 알 수 없으므로 손절·진입을 먼저 처리하고 목표는 인정하지 않으며 그 분봉의 체결에 `ambiguous`를 붙여 화면에 보여 줍니다. 진입과 손절이 같은 분봉이어도 손절이 단계 바깥이면 순서가 분명하므로 모호하지 않습니다.
+- 수수료는 체결마다 가격×수량의 0.1%이며 손익과 따로(`fees`, `net`) 보여 줍니다. R은 `손익 ÷ (진입 수량 × (평균 진입가 − 처음 손절가))`, %는 `손익 ÷ 진입 원가`입니다. 1분봉이 미수집이면 그 시각에서 멈추고 이유를 표시합니다(14일 넘는 읽기는 하지 않습니다).
+- board: 심볼 차트에 “가상 포지션” 패널(UPBIT·BINANCE만; 그 밖의 시장은 버튼을 숨기고 이유를 표시)과 `POST /symbol/chart/positions`(같은 출처·운영자 이메일 필요). 체결 마커와 대기 단계·손절·목표·평균 진입선이 차트에 그려지고 기존 30초 폴링이 포지션의 변하는 부분만 갱신합니다(양식은 건드리지 않음).
+- MCP: 같은 DSN이 있으면 읽기 전용 도구 `position_list`(심볼·position_id·limit)가 등록됩니다. 이벤트와 서버가 계산한 체결·손익을 돌려주고, 차트 API가 없으면 체결은 계산하지 않았다고 말합니다.
+- DB 테스트(`internal/providers/predictions/position_db_test.go`)는 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며 CI에서 실행됩니다.
 
 ### Run-stored events
 

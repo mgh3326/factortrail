@@ -29,8 +29,13 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 		view.Err = "바이낸스 현물 봉을 불러오지 못했습니다"
 		return chartInput{}, false
 	}
+	bars := binanceChartBars(klines)
+	received := nowFunc()
+	for i := range bars {
+		bars[i].Received = received
+	}
 	return chartInput{
-		bars: binanceChartBars(klines), continuous: true, currency: "USDT", pivotNote: binanceNoPivotNote,
+		bars: bars, continuous: true, currency: "USDT", pivotNote: binanceNoPivotNote,
 	}, true
 }
 
@@ -39,7 +44,7 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 func binanceChartBars(klines []binancepublic.Kline) []chartBar {
 	bars := make([]chartBar, 0, len(klines))
 	for _, k := range klines {
-		bar := chartBar{At: k.Open, OpenS: k.O, HighS: k.H, LowS: k.L, CloseS: k.C}
+		bar := chartBar{At: k.Open, End: k.Close, Volume: paneNumber(&k.BaseVolume), OpenS: k.O, HighS: k.H, LowS: k.L, CloseS: k.C}
 		var okO, okH, okL, okC bool
 		bar.Open, okO = parseFloat(k.O)
 		bar.High, okH = parseFloat(k.H)

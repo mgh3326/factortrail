@@ -75,9 +75,20 @@ type chartView struct {
 	CanDraw          bool
 	Lines            []chartLineItem
 	LineMsg, LineErr string
+	// Virtual positions (hk 8872): PosOn shows the panel and its forms for
+	// PosSym; PosHide is why they are hidden when positions are configured but
+	// not offered for this chart; PosPlans are the plans an open form can use.
+	PosOn           bool
+	PosSym, PosHide string
+	Positions       []chartPosition
+	PosPlans        []planOption
+	PosMsg, PosErr  string
 }
 
 func (v chartView) HasPlot() bool { return v.Data != nil }
+
+// LadderRows numbers the ladder inputs of the open form.
+func (chartView) LadderRows() []int { return []int{1, 2, 3, 4, 5} }
 
 // pivotChartURL is the lazy chart fragment of a symbol page; empty when the
 // chart is off or the symbol cannot be read.
@@ -159,7 +170,18 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	view := s.chartFor(r.Context(), market, symbol, tf, nowFunc())
+	now := nowFunc()
+	if r.URL.Query().Get("panels") == "context" {
+		view := s.chartForMode(r.Context(), market, symbol, tf, now, true)
+		var response chartContextResponse
+		if view.Data != nil {
+			response = s.loadChartContext(r.Context(), view.Data, now)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(response)
+		return
+	}
+	view := s.chartFor(r.Context(), market, symbol, tf, now)
 	out := chartPoll{Err: view.Err, Notes: view.Notes, ReadAt: view.ReadAt}
 	if view.Data != nil {
 		out.Data = view.Data
@@ -169,6 +191,19 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out.StatusHTML = html.String()
+		// Only the live part of each position is refreshed: its forms stay as
+		// they are, so a poll never wipes what the operator is typing.
+		for _, pos := range view.Positions {
+			var live bytes.Buffer
+			if err := s.views.ExecuteTemplate(&live, "chart-pos-live", pos); err != nil {
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			if out.Positions == nil {
+				out.Positions = map[string]string{}
+			}
+			out.Positions[strconv.FormatInt(pos.ID, 10)] = live.String()
+		}
 	}
 	body, err := json.Marshal(out)
 	if err != nil {
@@ -185,6 +220,8 @@ type chartPoll struct {
 	ReadAt     string     `json:"read_at"`
 	Data       *chartData `json:"data,omitempty"`
 	StatusHTML string     `json:"status_html,omitempty"`
+	// Positions is the live HTML of each position panel, by position id.
+	Positions map[string]string `json:"positions,omitempty"`
 }
 
 func chartStep(tf string) time.Duration {
@@ -198,6 +235,8 @@ func chartStep(tf string) time.Duration {
 
 type chartBar struct {
 	At              time.Time
+	End, Received   time.Time
+	Volume          *float64
 	Open, High      float64
 	Low, Close      float64
 	OpenS, HighS    string
@@ -210,6 +249,10 @@ type chartBar struct {
 type chartUnknown struct{ Field, Reason string }
 
 func (s server) chartFor(ctx context.Context, market, symbol, tf string, now time.Time) chartView {
+	return s.chartForMode(ctx, market, symbol, tf, now, false)
+}
+
+func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
 	if cryptoMarket(market) {
 		view.Title = symbol + " · " + venueLabel(market) + " 차트"
@@ -232,15 +275,21 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	if market == "binance" {
 		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now)
 	} else {
-		in, unknowns, ok = s.atBars(ctx, &view, market, symbol, tf, from, to)
+		in, unknowns, ok = s.atBars(ctx, &view, market, symbol, tf, from, to, panelsOnly)
 	}
 	if !ok {
 		return view
 	}
+	in.step, in.tf, in.now = chartStep(tf), tf, now
+	if panelsOnly {
+		buildChartData(&view, in)
+		return view
+	}
 	in.scored = s.scoredPredictions(ctx, &view, market, symbol, from, now)
 	in.lines = s.activeLines(ctx, &view, market, symbol, tf)
-	in.step, in.tf, in.now = chartStep(tf), tf, now
+	posResults := s.loadPositions(ctx, &view, market, symbol, now)
 	buildChartData(&view, in)
+	addPositionOverlay(view.Data, posResults)
 	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
@@ -248,24 +297,39 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 
 // atBars reads the AT stored bars and confirmed pivots of an upbit, kr or us
 // chart. It reports false, with the reason on the view, when no bar could be
-// read; a failed pivot read only drops the pivots. The reads are shared for
-// chartReadTTL (hk 8880).
-func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf string, from, to time.Time) (chartInput, []chartUnknown, bool) {
+// read; a failed pivot read only drops the pivots.
+func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf string, from, to time.Time, panelsOnly bool) (chartInput, []chartUnknown, bool) {
 	mk := retroMarket(market)
 	view.Source = "AT 저장 봉"
-	reads, err := s.chartReads(ctx, chartKey{mk, symbol, tf, from.Format("2006-01-02")}, func(ctx context.Context) (chartAT, error) {
-		return s.readChartAT(ctx, mk, symbol, tf, from, to)
+	bars, barUnknowns, err := readChartPages[autotrader.BarRow](func(cursor *string) (autotrader.Result, error) {
+		m, limit := autotrader.GetBarsParamsMarket(mk), 500
+		return s.chart.GetBars(ctx, &autotrader.GetBarsParams{
+			Symbol: symbol, Market: &m, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
+			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
+		})
 	})
 	if err != nil {
 		view.Err = "AT 저장 봉을 불러오지 못했습니다 · " + chartErrorText(err)
 		return chartInput{}, nil, false
 	}
 	s.markCollectionRead("board", "research."+mk+"_candles_"+tf)
-	bars, barUnknowns, pivots, pivotUnknowns := reads.bars, reads.barUnknowns, reads.pivots, reads.pivotUnknowns
-	if reads.pivotErr != nil {
-		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(reads.pivotErr))
+	in := chartInput{bars: toChartBars(bars), continuous: mk == "crypto"}
+	if panelsOnly {
+		return in, barUnknowns, true
 	}
-	return chartInput{bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto"}, append(barUnknowns, pivotUnknowns...), true
+	pivots, pivotUnknowns, pivotErr := readChartPages[autotrader.PivotRow](func(cursor *string) (autotrader.Result, error) {
+		m, limit, prov := autotrader.PivotLevelsParamsMarket(mk), 500, autotrader.PivotLevelsParamsIncludeProvisional("true")
+		return s.chart.PivotLevels(ctx, &autotrader.PivotLevelsParams{
+			Symbol: symbol, Market: &m, Tf: autotrader.PivotLevelsParamsTf(tf), Limit: &limit, Cursor: cursor, IncludeProvisional: &prov,
+			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
+		})
+	})
+	if pivotErr != nil {
+		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(pivotErr))
+		pivots = nil
+	}
+	in.pivots = pivots
+	return in, append(barUnknowns, pivotUnknowns...), true
 }
 
 // chartKey names one stored-bar read: the day the window starts on moves the
@@ -440,7 +504,13 @@ func parsePrice(p *string) (float64, bool) {
 func toChartBars(rows []autotrader.BarRow) []chartBar {
 	bars := make([]chartBar, 0, len(rows))
 	for _, row := range rows {
-		bar := chartBar{At: row.Time}
+		bar := chartBar{At: row.Time, Volume: paneNumber(row.Quantity)}
+		if row.MinutesExpected != nil && *row.MinutesExpected > 0 {
+			bar.End = row.Time.Add(time.Duration(*row.MinutesExpected) * time.Minute)
+		}
+		if row.FirstReceivedAt != nil {
+			bar.Received = *row.FirstReceivedAt
+		}
 		var okO, okH, okL, okC bool
 		bar.Open, okO = parsePrice(row.OpenPrice)
 		bar.High, okH = parsePrice(row.HighPrice)

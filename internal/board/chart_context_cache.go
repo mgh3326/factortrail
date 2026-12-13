@@ -1,0 +1,213 @@
+package board
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+const (
+	chartContextParallel = 4
+	chartContextCapacity = 4096
+	chartContextTTL      = 6 * time.Hour
+	chartContextRetry    = time.Minute
+)
+
+type panelSlot struct {
+	at       int64
+	close    time.Time
+	calendar bool
+}
+
+type chartContextKey struct {
+	market, symbol string
+	slot           panelSlot
+}
+
+type chartContextEntry struct {
+	value   autotrader.MarketContext
+	close   time.Time
+	reason  string
+	expires time.Time
+}
+
+type chartContextCache struct {
+	mu       sync.Mutex
+	entries  map[chartContextKey]chartContextEntry
+	inFlight map[chartContextKey]bool
+	missing  time.Time
+}
+
+func newChartContextCache() *chartContextCache {
+	return &chartContextCache{
+		entries: make(map[chartContextKey]chartContextEntry), inFlight: make(map[chartContextKey]bool),
+	}
+}
+
+type chartContextResponse struct {
+	Panes   []chartPane `json:"panes"`
+	Pending bool        `json:"pending"`
+	Retry   bool        `json:"retry"`
+}
+
+type chartContextReader interface {
+	MarketContext(context.Context, string, string, time.Time) (autotrader.MarketContext, error)
+}
+
+type chartSessionReader interface {
+	SessionObservation(context.Context, *autotrader.SessionObservationParams) (autotrader.Result, error)
+}
+
+func (s server) loadChartContext(ctx context.Context, data *chartData, now time.Time) chartContextResponse {
+	if s.latestMinutes == nil {
+		markPanelUnavailable(data, "api_missing")
+		return chartContextResponse{Panes: data.Panes[1:]}
+	}
+	calendar, _ := s.chart.(chartSessionReader)
+	return s.chartContexts.read(ctx, s.latestMinutes, calendar, data, now)
+}
+
+// Each poll schedules a bounded batch, newest first. It returns the cache
+// immediately. Slots in flight are shared by all tabs on this board.
+func (cache *chartContextCache) read(ctx context.Context, reader chartContextReader, calendar chartSessionReader, data *chartData, now time.Time) chartContextResponse {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	wall := time.Now()
+	if wall.Before(cache.missing) {
+		markPanelUnavailable(data, "api_missing")
+		return chartContextResponse{Panes: data.Panes[1:], Retry: true}
+	}
+	market := retroMarket(data.Market)
+	if market != "kr" && market != "crypto" {
+		return chartContextResponse{Panes: data.Panes[1:]}
+	}
+	response := chartContextResponse{}
+	for _, slot := range data.panelSlots {
+		key := chartContextKey{market: market, symbol: data.Symbol, slot: slot}
+		entry, ok := cache.entries[key]
+		if !ok || !wall.Before(entry.expires) {
+			response.Pending = true
+		}
+		if !ok {
+			continue
+		}
+		response.Retry = response.Retry || entry.expires.Sub(wall) <= chartContextRetry
+		if entry.reason != "" {
+			for i := range data.Panes[1:] {
+				p := &data.Panes[i+1]
+				if p.HiddenReason == "" {
+					p.Statuses = append(p.Statuses, paneStatus{Time: slot.at, Part: p.ID, Status: "unavailable", Reason: entry.reason})
+				}
+			}
+			continue
+		}
+		data.addContext(slot.at, entry.close, entry.value)
+	}
+	for i := len(data.panelSlots) - 1; i >= 0 && len(cache.inFlight) < chartContextParallel; i-- {
+		key := chartContextKey{market: market, symbol: data.Symbol, slot: data.panelSlots[i]}
+		if cache.inFlight[key] || wall.Before(cache.entries[key].expires) {
+			continue
+		}
+		cache.inFlight[key] = true
+		go cache.load(context.WithoutCancel(ctx), reader, calendar, key, now)
+	}
+	response.Panes = data.Panes[1:]
+	return response
+}
+
+func (cache *chartContextCache) load(ctx context.Context, reader chartContextReader, calendar chartSessionReader, key chartContextKey, now time.Time) {
+	ctx, cancel := context.WithTimeout(ctx, autotrader.MarketContextTimeout)
+	defer cancel()
+	entry := chartContextEntry{close: key.slot.close}
+	ttl := chartContextTTL
+	if key.slot.calendar {
+		entry.close = krChartClose(ctx, calendar, key.symbol, key.slot.close)
+		if entry.close.IsZero() {
+			entry.reason, ttl = "calendar_unavailable", chartContextRetry
+		} else if entry.close.After(now) {
+			entry.reason, ttl = "open_bar", chartContextRetry
+		}
+	}
+	if entry.reason == "" {
+		value, err := reader.MarketContext(ctx, key.market, key.symbol, entry.close)
+		entry.value = value
+		switch {
+		case apiMissing(err):
+			entry.reason, ttl = "api_missing", chartContextRetry
+		case err != nil:
+			entry.reason, ttl = "read_failed", chartContextRetry
+		case retryContextPart(value):
+			ttl = chartContextRetry
+		}
+	}
+	wall := time.Now()
+	entry.expires = wall.Add(ttl)
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	delete(cache.inFlight, key)
+	if len(cache.entries) >= chartContextCapacity {
+		for k, v := range cache.entries {
+			if !wall.Before(v.expires) {
+				delete(cache.entries, k)
+			}
+		}
+		if len(cache.entries) >= chartContextCapacity {
+			for k := range cache.entries {
+				delete(cache.entries, k)
+				break
+			}
+		}
+	}
+	if entry.reason == "api_missing" {
+		cache.missing = entry.expires
+	}
+	cache.entries[key] = entry
+}
+
+func retryContextPart(value autotrader.MarketContext) bool {
+	for _, part := range []autotrader.MarketContextPart{
+		value.FundingRate, value.OpenInterest, value.SymbolInvestorFlow, value.MarketInvestorFlow, value.ProgramTrading,
+	} {
+		if part.Status == "not_available" && part.Reason != "no_data_at_as_of" {
+			return true
+		}
+	}
+	return false
+}
+
+func krChartClose(ctx context.Context, calendar chartSessionReader, symbol string, day time.Time) time.Time {
+	if calendar == nil {
+		return time.Time{}
+	}
+	y, m, d := day.In(kst).Date()
+	market := autotrader.SessionObservationParamsMarketKr
+	query := autotrader.SessionObservationParams{
+		Date: openapi_types.Date{Time: time.Date(y, m, d, 0, 0, 0, 0, time.UTC)}, Market: &market, Symbols: &symbol,
+	}
+	rows, _, err := readChartPages[autotrader.SessionObservationRow](func(cursor *string) (autotrader.Result, error) {
+		query.Cursor = cursor
+		return calendar.SessionObservation(ctx, &query)
+	})
+	if err != nil {
+		return time.Time{}
+	}
+	for _, row := range rows {
+		if row.Symbol == symbol && row.Venue != nil && *row.Venue == "KRX" &&
+			row.Session == autotrader.SessionObservationRowSessionKRXREGULAR && row.SessionEnd != nil &&
+			row.Phase != autotrader.SessionObservationRowPhaseUnknown && row.Phase != autotrader.SessionObservationRowPhaseNotTradingDay {
+			return *row.SessionEnd
+		}
+	}
+	return time.Time{}
+}
+
+func apiMissing(err error) bool {
+	var call *autotrader.CallError
+	return errors.As(err, &call) && (call.Status == http.StatusNotFound || call.Code == autotrader.ErrorCodeFeatureOff)
+}

@@ -303,6 +303,10 @@ header nav { display: flex; gap: 1rem; }
 .chart-tf { display: flex; gap: .4rem; }
 .chart-tf a { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border); color: var(--accent); text-decoration: none; }
 .chart-tf a.active { background: var(--buy-bg); color: var(--buy); border-color: var(--accent); }
+.chart-pane { border-top: 1px solid var(--border); padding-top: .5rem; margin-top: .35rem; }
+.chart-pane p { margin: .25rem 0; font-size: .8rem; }
+.chart-pane-canvas { width: 100%; height: 125px; }
+.chart-pane-badge { border: 1px solid var(--border); border-radius: .25rem; padding: 0 .25rem; }
 .chart-canvas { width: 100%; height: 380px; }
 .chart-ohlc { min-height: 1.2em; margin: .3rem 0 0; font-size: .75rem; font-variant-numeric: tabular-nums; }
 .chart-tools { margin-top: .25rem; font-size: .8125rem; }
@@ -377,3 +381,30 @@ header nav { display: flex; gap: 1rem; }
 .chart-axis { fill: var(--muted); font-size: 11px; }
 .candle.up { fill: var(--up); stroke: var(--up); }
 .candle.down { fill: var(--down); stroke: var(--down); }
+
+/* Virtual positions (hk 8872) */
+.chart-positions { margin-top: .75rem; }
+.chart-pos-new { margin: .25rem 0 .5rem; }
+.chart-pos-new summary { cursor: pointer; font-size: .875rem; }
+.chart-pos-form fieldset, .chart-pos-actions form { border: 1px solid var(--border); padding: .25rem .5rem; margin: .25rem 0; font-size: .8125rem; }
+.chart-pos-row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin: .25rem 0; }
+.chart-pos-ladder { border-collapse: collapse; font-size: .8125rem; }
+.chart-pos-ladder th, .chart-pos-ladder td { padding: .15rem .4rem; text-align: left; }
+.chart-pos { border-top: 1px solid var(--border); margin-top: .5rem; padding-top: .5rem; }
+.chart-pos-title { margin: 0 0 .25rem; font-size: .875rem; }
+.chart-pos-status { font-weight: 400; color: var(--accent); margin-left: .4rem; }
+.chart-pos-status[data-status="stopped"] { color: var(--miss, #ff9800); }
+.chart-pos-flag { color: var(--miss, #ff9800); font-weight: 400; font-size: .75rem; margin-left: .4rem; }
+.chart-pos-facts { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin: 0 0 .25rem; font-size: .8125rem; }
+.chart-pos-facts div { display: flex; gap: .35rem; }
+.chart-pos-facts dt { color: var(--muted); }
+.chart-pos-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.chart-pos-levels { margin: .25rem 0; font-size: .8125rem; }
+.chart-pos-level { margin-right: .75rem; }
+.chart-pos-level[data-state="filled"] { color: var(--hit, #26a69a); }
+.chart-pos-level[data-state="cancelled"] { color: var(--muted); text-decoration: line-through; }
+.chart-pos-fills tr.ambiguous td { color: var(--miss, #ff9800); }
+.chart-pos-actions { display: flex; flex-wrap: wrap; gap: .25rem .5rem; }
+.chart-pos-actions form { display: flex; align-items: center; gap: .35rem; }
+.chart-pos-history summary { cursor: pointer; font-size: .8125rem; color: var(--muted); }
+.chart-pos-err { color: var(--miss, #ff9800); }

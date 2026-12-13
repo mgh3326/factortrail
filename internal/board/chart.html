@@ -7,6 +7,8 @@
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트"></div>
+  <div class="chart-tools"><label class="chart-toggle"><input type="checkbox" class="chart-pane-toggle" checked> 보조 패널 표시</label></div>
+  <div class="chart-panes"></div>
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>
   <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}</div>
@@ -53,6 +55,80 @@
     {{else}}<p class="muted chart-note">저장한 선이 없습니다. 차트 위에서 종류를 고르고 클릭해 그린 뒤 저장합니다.</p>{{end}}
   </div>
   {{end}}
+  {{if or .PosOn .PosHide}}
+  <div class="chart-scores chart-positions" role="group" aria-label="가상 포지션">
+    <h3>가상 포지션 <small class="muted">실제 주문이 아닙니다 · 서버가 이벤트 시각 이후의 1분봉으로 체결을 판단 · 기록은 추가만 되고 고치거나 지울 수 없습니다</small></h3>
+    {{with .PosMsg}}<p class="chart-note chart-pos-msg" role="status">{{.}}</p>{{end}}
+    {{with .PosErr}}<p class="chart-note chart-pos-err" role="alert">{{.}}</p>{{end}}
+    {{with .PosHide}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}
+    {{if .PosOn}}
+    <details class="chart-pos-new"{{if not .Positions}} open{{end}}>
+      <summary>새 포지션 시작</summary>
+      <form class="chart-pos-form" method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="포지션 시작">
+        <input type="hidden" name="action" value="open"><input type="hidden" name="market" value="{{.Market}}"><input type="hidden" name="symbol" value="{{.Symbol}}"><input type="hidden" name="tf" value="{{.TF}}">
+        <fieldset>
+          <legend>{{.PosSym}}</legend>
+          <span class="chart-pos-row">방향
+            <label class="chart-toggle"><input type="radio" name="side" value="long"> 롱</label>
+            <label class="chart-toggle"><input type="radio" name="side" value="short"> 숏</label></span>
+          <span class="chart-pos-row">크기
+            <label class="chart-toggle"><input type="radio" name="size_mode" value="quantity" checked> 수량</label>
+            <label class="chart-toggle"><input type="radio" name="size_mode" value="notional"> 금액</label>
+            <input type="text" name="size" inputmode="decimal" autocomplete="off" size="12" aria-label="수량 또는 금액"></span>
+          <span class="chart-pos-row">진입
+            <label class="chart-toggle"><input type="radio" name="entry" value="market"> 시장가(다음 1분봉 시가)</label>
+            <label class="chart-toggle"><input type="radio" name="entry" value="limit" checked> 지정가 사다리</label></span>
+          <table class="chart-pos-ladder">
+            <thead><tr><th scope="col">단</th><th scope="col">지정가 가격</th><th scope="col">비중(%)</th></tr></thead>
+            <tbody>{{range $i := .LadderRows}}<tr><th scope="row">{{$i}}</th><td><input type="text" name="lp{{$i}}" inputmode="decimal" autocomplete="off" size="14" aria-label="{{$i}}단 가격"></td><td><input type="text" name="lw{{$i}}" inputmode="decimal" autocomplete="off" size="5" aria-label="{{$i}}단 비중"></td></tr>{{end}}</tbody>
+          </table>
+          <p class="muted chart-note">한 줄만 쓰고 비중을 비우면 100%입니다. 예: 25 / 25 / 50. 가격을 지나가야 체결되고(닿기만 하면 체결 아님) 같은 시각의 한 분봉에서 순서를 알 수 없으면 불리한 쪽으로 계산해 표시합니다.</p>
+          <span class="chart-pos-row"><label>손절가 <input type="text" name="stop" inputmode="decimal" autocomplete="off" size="14"></label>
+            <label>1차 목표 <input type="text" name="target" inputmode="decimal" autocomplete="off" size="14"></label>
+            <label>메모 <input type="text" name="note" maxlength="500" autocomplete="off" size="20"></label></span>
+          {{if .PosPlans}}<span class="chart-pos-row"><label>매매 계획에서 시작 <select name="plan"><option value="">직접 입력</option>{{range .PosPlans}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</select></label>
+            <small class="muted">계획을 고르면 방향·진입 사다리(또는 구간 가장자리)·손절가·1차 목표를 계획에서 가져옵니다</small></span>{{end}}
+          <button type="submit">포지션 시작</button>
+        </fieldset>
+      </form>
+    </details>
+    {{range .Positions}}
+    <article class="chart-pos" data-position="{{.ID}}" data-status="{{.StatusKey}}">
+      <div class="chart-pos-live" data-pos-live="{{.ID}}">{{template "chart-pos-live" .}}</div>
+      {{if .Active}}
+      <div class="chart-pos-actions" role="group" aria-label="포지션 #{{.ID}} 동작">
+        <form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
+          <input type="hidden" name="action" value="stop"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <label>손절가 <input type="text" name="price" inputmode="decimal" autocomplete="off" size="12"></label><button type="submit">{{if .HasStop}}손절가 이동{{else}}손절가 설정{{end}}</button>
+        </form>
+        <form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
+          <input type="hidden" name="action" value="target"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <label>1차 목표 <input type="text" name="price" inputmode="decimal" autocomplete="off" size="12"></label><button type="submit">목표 설정</button>
+        </form>
+        <form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
+          <input type="hidden" name="action" value="partial"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <label>비율(%) <input type="text" name="percent" inputmode="decimal" autocomplete="off" size="4" value="50"></label>
+          <label>지정가(비우면 시장가) <input type="text" name="price" inputmode="decimal" autocomplete="off" size="12"></label><button type="submit">일부 청산</button>
+        </form>
+        {{if .CanBreakeven}}<form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
+          <input type="hidden" name="action" value="breakeven"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <button type="submit">손절가를 체결 평균가로</button>
+        </form>{{end}}
+        {{if .CanCancel}}<form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
+          <input type="hidden" name="action" value="cancel"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <button type="submit">미체결 취소</button>
+        </form>{{end}}
+        <form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
+          <input type="hidden" name="action" value="close"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <button type="submit">청산(시장가)</button>
+        </form>
+      </div>
+      {{end}}
+    </article>
+    {{else}}<p class="muted chart-note">이 심볼의 가상 포지션이 없습니다.</p>{{end}}
+    {{end}}
+  </div>
+  {{end}}
   {{if .Scores}}
   <div class="chart-scores" role="group" aria-label="예측 채점">
     <h3>예측 채점 <small class="muted">이 차트 구간 · 라이브와 블라인드는 합치지 않습니다</small></h3>
@@ -93,6 +169,28 @@
   <p class="muted chart-note">상태는 형성 후 마감된 봉으로만 판단 · 진입 단계는 가장 깊이 닿은 사다리 · 맥락은 기록용이며 박스 성립 조건이 아닙니다</p>
 </div>
 {{end}}{{end}}
+
+{{define "chart-pos-live"}}
+<h4 class="chart-pos-title">{{.Title}} <span class="chart-pos-status" data-status="{{.StatusKey}}">{{.Status}}</span>{{if .Ambiguous}} <span class="chart-pos-flag">순서 불명 분봉 포함</span>{{end}}</h4>
+<dl class="chart-pos-facts">{{range .Facts}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>
+{{if .Levels}}<p class="chart-pos-levels"><span class="muted">진입 단계</span> {{range .Levels}}<span class="chart-pos-level" data-state="{{.State}}">{{.Text}}</span>{{end}}</p>{{end}}
+<div class="chart-scores-table"><table class="chart-pos-pnl">
+  <thead><tr><th scope="col">손익</th><th scope="col">금액</th><th scope="col">단위당 가격</th><th scope="col">%</th><th scope="col">R</th></tr></thead>
+  <tbody>{{range .PnL}}<tr><th scope="row">{{.Label}}</th><td>{{.Amount}}</td><td>{{.PerUnit}}</td><td>{{.Percent}}</td><td>{{.R}}</td></tr>{{end}}
+  <tr class="chart-pos-fees"><th scope="row">수수료(별도, 0.1%/체결)</th><td>{{.Fees}}</td><td colspan="3" class="muted">수수료 차감 후 순손익 {{.Net}}</td></tr></tbody>
+</table></div>
+{{if .Fills}}<div class="chart-scores-table"><table class="chart-pos-fills">
+  <thead><tr><th scope="col">#</th><th scope="col">분봉(KST)</th><th scope="col">구분</th><th scope="col">체결가</th><th scope="col">수량</th><th scope="col">수수료</th><th scope="col">메모</th></tr></thead>
+  <tbody>{{range .Fills}}<tr{{if .Ambiguous}} class="ambiguous" data-ambiguous="true"{{end}}><td>{{.Seq}}</td><td>{{.At}}</td><td>{{.Kind}}</td><td>{{.Price}}</td><td>{{.Qty}}</td><td>{{.Fee}}</td><td>{{.Why}}{{if .Ambiguous}} · 순서 불명{{end}}</td></tr>{{end}}</tbody>
+</table></div>{{else}}<p class="muted chart-note">아직 체결이 없습니다. 이벤트 이후에 열리는 1분봉부터 판단합니다.</p>{{end}}
+<details class="chart-pos-history"><summary>이벤트 기록 {{len .Events}}건</summary>
+  <div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">서버 시각(KST)</th><th scope="col">작성자</th><th scope="col">이벤트</th><th scope="col">상태</th></tr></thead>
+    <tbody>{{range .Events}}<tr><td>{{.At}}</td><td>{{.Actor}}</td><td>{{.Text}}</td><td>{{.State}}{{with .Note}} · {{.}}{{end}}</td></tr>{{end}}</tbody>
+  </table></div>
+</details>
+{{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}
+{{end}}
 
 {{define "symbol-chart"}}
 {{template "start" .Title}}
