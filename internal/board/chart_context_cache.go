@@ -64,13 +64,18 @@ type chartSessionReader interface {
 	SessionObservation(context.Context, *autotrader.SessionObservationParams) (autotrader.Result, error)
 }
 
+// WithChartContextCalendar configures the regular close used by the KR
+// market-context panel.
+func WithChartContextCalendar(calendar chartSessionReader) Option {
+	return func(s *server) { s.chartCalendar = calendar }
+}
+
 func (s server) loadChartContext(ctx context.Context, data *chartData, now time.Time) chartContextResponse {
 	if s.latestMinutes == nil {
 		markPanelUnavailable(data, "api_missing")
 		return chartContextResponse{Panes: data.Panes[1:]}
 	}
-	calendar, _ := s.chart.(chartSessionReader)
-	return s.chartContexts.read(ctx, s.latestMinutes, calendar, data, now)
+	return s.chartContexts.read(ctx, s.latestMinutes, s.chartCalendar, data, now)
 }
 
 // Each poll schedules a bounded batch, newest first. It returns the cache

@@ -1,0 +1,133 @@
+package chartseries
+
+import (
+	_ "embed"
+	"strconv"
+	"strings"
+	"time"
+	_ "time/tzdata"
+)
+
+var seoul = time.FixedZone("KST", 9*60*60)
+var eastern, _ = time.LoadLocation("America/New_York")
+
+//go:embed sessions.txt
+var sessionExceptions string
+
+// Weekday exceptions from the XKRX and XNYS snapshots used by AT. A time of
+// zero marks a closure; other values are US close times (minutes since midnight).
+var exceptions = func() map[string]int {
+	out := make(map[string]int)
+	for line := range strings.SplitSeq(sessionExceptions, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		for _, entry := range fields[1:] {
+			day, close, _ := strings.Cut(entry, "=")
+			minutes, _ := strconv.Atoi(close)
+			out[fields[0]+day] = minutes
+		}
+	}
+	return out
+}()
+
+func clock(day time.Time, minutes int, zone *time.Location) time.Time {
+	y, m, d := day.Date()
+	return time.Date(y, m, d, minutes/60, minutes%60, 0, 0, zone)
+}
+
+func dayOf(market string, t time.Time) time.Time {
+	t = t.UTC()
+	if market == "kr" {
+		t = t.In(seoul)
+	}
+	return clock(t, 0, time.UTC)
+}
+
+// regularClose returns the local close in minutes, zero on a closed day,
+// and -1 outside the calendar's supported dates.
+func regularClose(market string, day time.Time) int {
+	if day.Year() < 2000 || day.Year() > 2050 {
+		return -1
+	}
+	if day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+		return 0
+	}
+	if close, ok := exceptions[market+day.Format("20060102")]; ok {
+		return close
+	}
+	if market == "kr" {
+		return 15*60 + 30
+	}
+	return 16 * 60
+}
+
+func dailyEnd(market string, day time.Time) time.Time {
+	if market == "crypto" {
+		return day.AddDate(0, 0, 1)
+	}
+	close := regularClose(market, day)
+	if close <= 0 {
+		return time.Time{}
+	}
+	if market == "kr" {
+		return clock(day, 20*60, seoul).UTC()
+	}
+	return clock(day, close, eastern).UTC()
+}
+
+func dailyFollows(market string, a, b time.Time) bool {
+	first, next := dayOf(market, a), dayOf(market, b)
+	if !next.After(first) {
+		return false
+	}
+	if market == "crypto" {
+		return first.AddDate(0, 0, 1).Equal(next)
+	}
+	for day := first.AddDate(0, 0, 1); !day.After(next); day = day.AddDate(0, 0, 1) {
+		if close := regularClose(market, day); close != 0 {
+			return close > 0 && day.Equal(next)
+		}
+	}
+	return false
+}
+
+var krSegments = map[string][2]int{
+	"KRX_REGULAR": {9 * 60, 15*60 + 30},
+	"KRX_AFTER":   {16 * 60, 20 * 60},
+	"NXT_PRE":     {8 * 60, 8*60 + 50},
+	"NXT_OVERLAP": {9 * 60, 15*60 + 20},
+	"NXT_POST":    {15*60 + 40, 20 * 60},
+}
+
+func segmentBounds(market, segment string, at time.Time) (time.Time, time.Time) {
+	if market == "kr" {
+		bounds, ok := krSegments[segment]
+		if ok {
+			day := at.In(seoul)
+			return clock(day, bounds[0], seoul), clock(day, bounds[1], seoul)
+		}
+	} else if market == "us" {
+		day := at.In(eastern)
+		close := regularClose(market, day)
+		if close > 0 {
+			var start, end int
+			switch segment {
+			case "US_PRE":
+				start, end = 4*60, 9*60+30
+			case "US_REGULAR":
+				start, end = 9*60+30, close
+			case "US_POST":
+				start, end = close, 20*60
+				if close < 16*60 {
+					end = 17 * 60
+				}
+			}
+			if end > start {
+				return clock(day, start, eastern), clock(day, end, eastern)
+			}
+		}
+	}
+	return time.Time{}, time.Time{}
+}

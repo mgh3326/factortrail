@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
@@ -182,16 +183,10 @@ type atNeverAsked struct {
 	calls int
 }
 
-func (a *atNeverAsked) GetBars(_ context.Context, p *at.GetBarsParams) (at.Result, error) {
+func (a *atNeverAsked) ReadChart(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
 	a.calls++
-	a.t.Errorf("AT get_bars called with %q", p.Symbol)
-	return nil, context.Canceled
-}
-
-func (a *atNeverAsked) PivotLevels(_ context.Context, p *at.PivotLevelsParams) (at.Result, error) {
-	a.calls++
-	a.t.Errorf("AT pivot_levels called with %q", p.Symbol)
-	return nil, context.Canceled
+	a.t.Errorf("regular chart reader called with %q", q.Symbol)
+	return chartseries.Result{}, context.Canceled
 }
 
 func binanceChartHandler(t *testing.T, extra ...Option) (http.Handler, *[]*http.Request, *atNeverAsked) {

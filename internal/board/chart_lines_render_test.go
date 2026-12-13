@@ -17,7 +17,7 @@ import (
 func TestChartPanelShowsChannelAndLineStatus(t *testing.T) {
 	// Fixture read at 12:30Z: the 11:00Z bar (close 64,700,000) is the last
 	// closed bar and the 12:00Z bar, not stored yet, is forming.
-	body := request(t, chartHandler(t, newChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	body := request(t, chartHandler(t, levelChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	d := chartJSON(t, body)
 	if d.Chan == nil || d.Chan.Rule != "channel-v1" {
 		t.Fatalf("channel = %+v, want channel-v1", d.Chan)
@@ -35,11 +35,11 @@ func TestChartPanelShowsChannelAndLineStatus(t *testing.T) {
 		`aria-label="선 상태"`,
 		"기준 마감 봉 01-02 20:00 KST 시작",
 		// 65,000,000 high: last close 64,700,000 is below; never closed above.
-		`<th scope="row">확정 고점(소) 65,000,000 · 01-02 18:00 KST 봉</th><td>65,000,000</td><td>마감 아래 · 종가 64,700,000</td><td>돌파 없음 · 불명 봉 1개는 판단에서 제외</td><td>형성 중: 불명</td>`,
-		// 64,700,000 high: equal now, closed above at 14:00 KST (05:00Z) and came back at 20:00 KST.
-		`<td>64,700,000</td><td>같음 · 종가 64,700,000</td><td>첫 돌파 01-02 14:00 KST 봉 (위로 마감) · 돌파 후 재진입 01-02 20:00 KST 봉 · 불명 봉 3개는 판단에서 제외</td>`,
+		`<th scope="row">확정 고점(소) 65,000,000 · 01-02 18:00 KST 봉</th><td>65,000,000</td><td>마감 아래 · 종가 64,700,000</td><td>돌파 없음</td><td>형성 중: 불명</td>`,
+		// 64,700,000 high: equal now, closed above at 14:00 KST (05:00Z) and came back at 19:00 KST.
+		`<td>64,700,000</td><td>같음 · 종가 64,700,000</td><td>첫 돌파 01-02 14:00 KST 봉 (위로 마감) · 돌파 후 재진입 01-02 19:00 KST 봉 · 불명 봉 1개는 판단에서 제외</td>`,
 		// 64,000,000 low: closes above it; the unknown bars after it are not counted.
-		`<td>64,000,000</td><td>마감 위 · 종가 64,700,000</td><td>돌파 없음 · 불명 봉 3개는 판단에서 제외</td>`,
+		`<td>64,000,000</td><td>마감 위 · 종가 64,700,000</td><td>돌파 없음 · 불명 봉 1개는 판단에서 제외</td>`,
 		`<th scope="row">채널 상단 (상승, channel-v1)</th><td>65,075,000</td><td>마감 아래 · 종가 64,700,000</td>`,
 		`<th scope="row">채널 하단 (상승, channel-v1)</th><td>64,300,000</td><td>마감 위 · 종가 64,700,000</td>`,
 	)
@@ -54,7 +54,6 @@ func TestChartFormingBarIsShownApartAndNeverCounted(t *testing.T) {
 	body := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	requireText(t, body,
 		"기준 마감 봉 01-02 19:00 KST 시작 · 이 봉의 종가를 알 수 없어 불명",
-		`<td>65,000,000</td><td>불명</td><td>돌파 없음 · 불명 봉 1개는 판단에서 제외</td><td>형성 중: 아래</td>`,
 		`<td>64,000,000</td><td>불명</td><td>돌파 없음 · 불명 봉 3개는 판단에서 제외</td><td>형성 중: 위</td>`,
 	)
 	rejectText(t, body, "마감 위 ·", "마감 아래 ·")
@@ -62,10 +61,6 @@ func TestChartFormingBarIsShownApartAndNeverCounted(t *testing.T) {
 
 func TestChartHasNoChannelWithoutTwoHighsAndALowBetween(t *testing.T) {
 	upstream := newChartUpstream(t)
-	upstream.pivots = "[" + strings.Join([]string{
-		chartPivotRow("high", "2026-01-02T01:00:00Z", "64700000", "2026-01-02T04:00:00Z", false),
-		chartPivotRow("low", "2026-01-02T03:00:00Z", "64000000", "2026-01-02T06:00:00Z", false),
-	}, ",") + "]"
 	body := request(t, chartHandler(t, upstream), http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	requireText(t, body, "채널 없음: 확정 고점 2개·저점 1개 필요", `aria-label="선 상태"`)
 	if d := chartJSON(t, body); d.Chan != nil {
@@ -75,7 +70,7 @@ func TestChartHasNoChannelWithoutTwoHighsAndALowBetween(t *testing.T) {
 }
 
 func TestChartDataEndpointCarriesTheDataAndTheServerRenderedStatus(t *testing.T) {
-	h := chartHandler(t, newChartUpstream(t))
+	h := chartHandler(t, levelChartUpstream(t))
 	r := httptestGet(h, "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h")
 	if r.Code != http.StatusOK || !strings.HasPrefix(r.Header().Get("Content-Type"), "application/json") {
 		t.Fatalf("data endpoint = %d %q", r.Code, r.Header().Get("Content-Type"))
@@ -84,7 +79,7 @@ func TestChartDataEndpointCarriesTheDataAndTheServerRenderedStatus(t *testing.T)
 	if err := json.Unmarshal(r.Body.Bytes(), &poll); err != nil {
 		t.Fatal(err)
 	}
-	if poll.Data == nil || len(poll.Data.Bars) != 12 || poll.Data.Chan == nil {
+	if poll.Data == nil || len(poll.Data.Bars) != 13 || poll.Data.Chan == nil {
 		t.Fatalf("poll data = %+v", poll.Data)
 	}
 	requireText(t, poll.StatusHTML, `aria-label="선 상태"`, "마감 아래 · 종가 64,700,000", "형성 중: 불명")
@@ -296,7 +291,7 @@ func TestFibLevelsDoNotExistBeforeTheLegIsConfirmed(t *testing.T) {
 func TestFibToggleAndLegendAreRenderedForTheFixture(t *testing.T) {
 	// The HTTP fixture has no 5/5 majors but confirmed minor pivots: a leg
 	// high 64.7M -> low 64.0M exists, confirmed at slot 6 (06:00Z).
-	body := request(t, chartHandler(t, newChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	body := request(t, chartHandler(t, levelChartUpstream(t)), http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	d := chartJSON(t, body)
 	if len(d.Fib) != 1 || d.Fib[0].Scale != "minor" || d.Fib[0].FromT != slotUnix(6) {
 		t.Fatalf("fib = %+v, want one minor leg from slot 6", d.Fib)

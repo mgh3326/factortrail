@@ -1,0 +1,163 @@
+package boarddata
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/mgh3326/factortrail/internal/chartseries"
+)
+
+// This fixture runs on CI's disposable PostgreSQL. The application connection
+// acts as a reader and exercises the same role restriction as deployment.
+func TestChartQueriesAndMissingGrantsPostgres(t *testing.T) {
+	admin, dsn := publicMinuteFixtureDB(t)
+	ctx := context.Background()
+	role := pgx.Identifier{strings.TrimPrefix(admin.Config().Database, "ft_minutes_") + "_chart_reader"}.Sanitize()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := admin.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE ROLE " + role)
+	t.Cleanup(func() {
+		_, _ = admin.Exec(ctx, "DROP OWNED BY "+role)
+		_, _ = admin.Exec(ctx, "DROP ROLE "+role)
+	})
+	exec(`
+		CREATE SCHEMA research;
+		CREATE TABLE research.kr_auction_minute_revisions (
+		 time_utc timestamptz, symbol text, venue text, open numeric, high numeric,
+		 low numeric, close numeric, volume numeric, value numeric, revised_at timestamptz
+		);
+		ALTER TABLE public.kr_candles_1d ADD open numeric, ADD high numeric, ADD low numeric,
+		 ADD close numeric, ADD volume numeric, ADD source text;
+		ALTER TABLE public.krx_official_daily ADD open_price numeric, ADD high_price numeric,
+		 ADD low_price numeric, ADD volume numeric, ADD source text;
+		CREATE TABLE public.us_candles_1d (time timestamptz, symbol text, exchange text,
+		 open numeric, high numeric, low numeric, close numeric, volume numeric, source text);
+		CREATE TABLE public.crypto_instruments (id int, venue text, venue_symbol text, product text);
+		CREATE TABLE public.crypto_candles_1m (instrument_id int, time timestamptz, open numeric, high numeric,
+		 low numeric, close numeric, base_volume numeric, source text, is_closed boolean);
+		CREATE TABLE public.crypto_candles_1d (LIKE public.crypto_candles_1m);
+		CREATE TABLE public.upbit_minute_collection_coverage
+		 (market text, covered_from timestamptz, covered_until timestamptz, completed_at timestamptz);
+		INSERT INTO public.crypto_instruments VALUES (1,'upbit','KRW-BTC','spot'), (2,'other','KRW-BTC','spot');
+		INSERT INTO public.crypto_candles_1m VALUES
+		 (1,'2026-12-04 00:00Z',1,3,1,2,0.110,'upbit_rest',true),
+		 (1,'2026-12-04 00:05Z',2,4,2,3,0.127,'upbit_rest',true),
+		 (1,'2026-12-04 00:59Z',99,99,99,99,99,'upbit_rest',false),
+		 (2,'2026-12-04 00:59Z',99,99,99,99,99,'other',true);
+		INSERT INTO public.crypto_candles_1d VALUES (1,'2026-12-04 00:00Z',1,4,1,3,5,'upbit',true);
+		INSERT INTO public.upbit_minute_collection_coverage VALUES
+		 ('KRW-BTC','2026-12-04 00:00Z','2026-12-04 00:30Z','2026-12-04 00:31Z'),
+		 ('KRW-BTC','2026-12-04 00:30Z','2026-12-04 01:00Z','2026-12-04 01:01Z');
+		INSERT INTO research.kr_auction_minute_revisions VALUES
+		 ('2026-12-04 00:00Z','005930','KRX',100,105,99,104,12,1200,'2026-12-04 00:10Z');
+		INSERT INTO public.kr_candles_1d (symbol,venue,time,open,high,low,close,volume,source) VALUES
+		 ('005930','KRX','2026-12-04 00:00Z',99,101,98,100,5,'KIS'),
+		 ('005930','NTX','2026-12-04 00:00Z',99,101,98,101,6,'KIS');
+		INSERT INTO public.krx_official_daily VALUES ('005930',102,'2026-12-04',99,103,98,4,'KRX');
+		INSERT INTO public.us_candles_1d VALUES ('2026-12-04 00:00Z','AAPL','NASD',1,4,1,3,2,'KIS');
+	`)
+	exec("GRANT USAGE ON SCHEMA public, research TO " + role)
+	exec("GRANT SELECT ON public.kr_candles_1m_evidence, public.us_candles_1m_evidence, public.kr_candles_1d, public.krx_official_daily, public.us_candles_1d, public.crypto_candles_1m TO " + role)
+	exec("GRANT SELECT (id, venue, venue_symbol) ON public.crypto_instruments TO " + role)
+	cfg, err := postgresConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	db := &Postgres{pool: pool}
+	from := time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC)
+	read := func(market, symbol, tf string) chartseries.Result {
+		t.Helper()
+		out, err := db.ReadChart(ctx, chartseries.Request{Market: market, Symbol: symbol, TF: tf, From: from, Until: from.Add(24 * time.Hour), AsOf: from.Add(48 * time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	checkBar := func(out chartseries.Result, close string, why string, complete bool) {
+		t.Helper()
+		if len(out.Bars) != 1 || out.Bars[0].Close != close || out.Bars[0].Complete != complete ||
+			(why != "" && !slices.Contains(out.Reasons, why)) {
+			t.Fatalf("read = %+v, want close=%s reason=%s complete=%v", out, close, why, complete)
+		}
+	}
+	checkBar(read("kr", "005930", "1h"), "100", "revisions_unavailable", false)
+	checkBar(read("us", "AAPL", "1h"), "324.61", "", false)
+	checkBar(read("crypto", "KRW-BTC", "1h"), "3", "coverage_unavailable", false)
+	if daily := read("crypto", "KRW-BTC", "1d"); len(daily.Bars) != 0 || !slices.Contains(daily.Reasons, "daily_unavailable") {
+		t.Fatalf("ungranted Upbit daily = %+v", daily)
+	}
+	exec("GRANT SELECT ON research.kr_auction_minute_revisions, public.upbit_minute_collection_coverage, public.crypto_candles_1d TO " + role)
+	checkBar(read("kr", "005930", "1h"), "104", "", false)
+	upbit := read("crypto", "KRW-BTC", "1h")
+	checkBar(upbit, "3", "", true)
+	if b := upbit.Bars[0]; b.Volume != "0.237" || b.Present != 2 || b.Expected != 60 {
+		t.Errorf("Upbit aggregation = %+v", b)
+	}
+	checkBar(read("crypto", "KRW-BTC", "1d"), "3", "", true)
+	checkBar(read("us", "AAPL", "1d"), "3", "", true)
+	if kr := read("kr", "005930", "1d"); len(kr.Bars) != 2 || kr.Bars[0].Close != "102" || kr.Bars[1].Close != "101" {
+		t.Errorf("reconciled KRX/NTX = %+v", kr)
+	}
+	// Exercise the narrower industry-only privileges documented in service.md.
+	exec("REVOKE SELECT ON public.kr_candles_1d, public.krx_official_daily FROM " + role)
+	exec("GRANT SELECT (time, symbol, venue, close) ON public.kr_candles_1d TO " + role)
+	exec("GRANT SELECT (symbol, session_date, close_price) ON public.krx_official_daily TO " + role)
+	if kr := read("kr", "005930", "1d"); len(kr.Bars) != 0 || !slices.Contains(kr.Reasons, "stored_unavailable") {
+		t.Errorf("industry-only grants = %+v, want unavailable chart", kr)
+	}
+	exec("REVOKE SELECT ON public.us_candles_1m_evidence FROM " + role)
+	if us := read("us", "AAPL", "1h"); len(us.Bars) != 0 || !slices.Contains(us.Reasons, "stored_unavailable") {
+		t.Errorf("ungranted US minute = %+v, want unavailable chart", us)
+	}
+
+}
+
+func TestChartPermissionErrorLeavesSeriesUnavailable(t *testing.T) {
+	cfg, err := postgresConfig("postgres://reader:fixture@127.0.0.1/chart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fail before a network connection. CI separately runs the queries
+	// against a PostgreSQL role with the chart grants revoked.
+	cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+		return &pgconn.PgError{Code: "42501"}
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	db := &Postgres{pool: pool}
+	for _, market := range []string{"kr", "us", "crypto"} {
+		for _, tf := range []string{"1h", "1d"} {
+			if market == "crypto" && tf == "1d" {
+				continue // tested separately for its existing daily message
+			}
+			t.Run(market+"/"+tf, func(t *testing.T) {
+				result, err := db.ReadChart(context.Background(), chartseries.Request{Market: market, TF: tf})
+				if err != nil || len(result.Bars) != 0 || !slices.Contains(result.Reasons, "stored_unavailable") {
+					t.Errorf("result=%+v err=%v, want stored_unavailable with no bars", result, err)
+				}
+			})
+		}
+	}
+}

@@ -419,6 +419,8 @@
 
     function draw(d) {
       data = d;
+      const source = root.querySelector('.chart-source');
+      if (source && d.source) source.textContent = '봉 출처 · ' + d.source;
       overlays.forEach((s) => chart.removeSeries(s));
       overlays = [];
       fibSeries = [];

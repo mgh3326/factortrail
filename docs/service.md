@@ -461,6 +461,34 @@ them at four, and sets `default_transaction_read_only=on`,
 `statement_timeout=1500` ms and `search_path=pg_catalog` on every session.
 Table queries added here use schema-qualified names.
 
+### 심볼 차트 데이터 출처
+
+업비트·국내·미국의 1시간봉과 일봉은 `FACTORTRAIL_CHART_API_URL`로 설정한
+fillwire 차트 API에서 읽습니다. 조회한 시리즈를 API에서 제공하지 않거나 읽을 수 없으면
+읽기 전용 board PostgreSQL 풀을 사용합니다. 차트 아래에 현재 봉 출처를 표시하며, HTML과
+30초 JSON 폴링은 같은 봉 캐시를 사용합니다.
+
+- **1시간봉**은 확정 분봉을 업비트는 UTC 정각, 국내·미국은 거래소와 세션 구간의 시작에
+  맞춰 집계합니다. 구간 끝에서 마지막 봉을 자릅니다. DB는 국내·미국 분봉 evidence
+  뷰와 업비트 분봉 표를 읽습니다. KRX 경매 정정이 있으면 반영하고, 업비트 수집
+  영수증으로 무체결이 확인된 분은 빈 분으로 인정합니다. 근거가 부족한 봉은 흐리게
+  표시하고 피벗 계산에서 제외합니다. 국내 차트는 KRX 정규장 한 시리즈를 사용하고,
+  미국 차트는 정규장 한 거래소의 봉을 사용합니다.
+- **일봉**은 저장 일봉을 읽고, 완전한 KRX 공식 일봉이 있으면 같은 거래일의 KRX 봉에
+  우선합니다. 국내·미국의 거래일과 미국 조기 마감은 AT가 쓰는 XKRX·XNYS 달력
+  (`exchange-calendars 4.13.2`, AT의 국내 휴장일 보정 포함)의 2000–2050 스냅샷을
+  따릅니다. 달력 범위 밖에서는 세션을 추측하지 않습니다.
+- **피벗**은 가격 차트와 같은 봉에서 Go로 계산합니다. 좌우 두 봉의 고가·저가를
+  엄격히 비교하고 두 번째 오른쪽 봉의 마감에 확정합니다. 누락·미완성 봉 또는
+  세션 경계를 건너뛰지 않습니다. 이어지는 두 최신 확정 봉의 고점·저점이 다르면
+  진행 중인 시리즈에만 미확정 후보를 표시합니다. 업비트 예측 채점도 차트 봉을 재사용합니다.
+- 차트 DB 조회에는 `hk 8203`의 `kr_candles_1d`·`us_candles_1d`·`krx_official_daily`
+  테이블 SELECT, `hk 8865`의 `kr_candles_1m_evidence`·`us_candles_1m_evidence`
+  뷰 SELECT, `hk 7788`의 `crypto_candles_1m` SELECT와 `crypto_instruments`의
+  `id`·`venue`·`venue_symbol` 열 SELECT가 필요합니다. 업비트 일봉·수집 범위와
+  KRX 경매 정정은 `hk 8910`에서 SELECT를 부여합니다. 실제 적용 여부는 배포할 환경의
+  보드 역할에서 확인합니다. 권한이 빠져 있으면 해당 자료를 없음 또는 확인 불가로 표시합니다.
+
 ### KR industry tab
 
 `GET /industry?market=kr`는 확정 일봉만으로 국내 산업 순위를 보여 줍니다. 값마다 기준 세션 날짜와 근거를 표시하고, 섹터 구성 종목의 확정 일봉이 70% 미만이거나 섹터 매핑이 60% 미만이면 값 대신 `판정 불가`와 사유를 표시합니다. 강도 점수는 AT `invest_sector_strength`(hk 7325)와 같은 산식(동일가중 1·3·6·12개월 수익률의 섹터 간 백분위, 15·25·30·30% 가중)입니다. 토스 열은 당일 등락률 순위 스냅샷이며 우리 순위에 합치지 않습니다. `?sector=<key>`는 구성 종목과 종목 상세 링크를 보여 줍니다.
@@ -469,7 +497,7 @@ Table queries added here use schema-qualified names.
 
 #### Reuse
 
-board reader 역할(`at_factortrail_reader`)이 읽을 수 있는 자료와 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
+국내 업종 탭이 board reader 역할(`at_factortrail_reader`)로 읽는 열과 자료의 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
 
 | 표 | 쓰는 열 | 부여 | 상태 |
 | --- | --- | --- | --- |

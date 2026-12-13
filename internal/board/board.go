@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
@@ -57,7 +58,8 @@ type server struct {
 	latestCalendar MinuteSessionSource
 	storedMinutes  autotrader.StoredBarReader
 	// chart is nil unless WithChart enabled the symbol chart.
-	chart ChartSource
+	chart         chartseries.Source
+	chartCalendar chartSessionReader
 	// predictions is nil unless WithPredictions put predictions on the chart.
 	predictions PredictionSource
 	// plans is nil unless WithTradePlans enabled the /plans page.

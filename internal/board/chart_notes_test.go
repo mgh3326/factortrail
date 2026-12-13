@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A complete row carries data.N.missing_reason=not_applicable (AT retro/v1), which
@@ -133,11 +134,15 @@ func TestLastCloseSkipsBarsWithoutAPrice(t *testing.T) {
 func TestChartLevelTableCollapsesLevelsBeyondTheNearestThree(t *testing.T) {
 	u := newChartUpstream(t)
 	prices := []string{"62000000", "63000000", "63500000", "64000000", "65000000", "65500000", "66000000", "67000000"}
+	start := time.Date(2025, 12, 30, 0, 0, 0, 0, time.UTC)
 	var rows []string
-	for i, p := range prices {
-		rows = append(rows, chartPivotRow("high", "2025-12-31T0"+strconv.Itoa(i)+":00:00Z", p, "", false))
+	for _, price := range prices {
+		for _, high := range []string{"61000000", "61000000", price, "61000000", "61000000"} {
+			rows = append(rows, chartBarJSON(start, "60500000", high, "60000000", "60500000", ""))
+			start = start.Add(time.Hour)
+		}
 	}
-	u.pivots = "[" + strings.Join(rows, ",") + "]"
+	u.bars = "[" + strings.Join(rows, ",") + "," + chartBarJSON(time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC), "64600000", "64800000", "64500000", "64700000", "") + "]"
 	body := request(t, chartHandler(t, u), http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	more := strings.Index(body, `<details class="chart-more">`)
 	if more < 0 {
