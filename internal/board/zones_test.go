@@ -125,7 +125,7 @@ func krZones(t *testing.T, symbols ...string) (http.Handler, *server, *zoneSourc
 	if len(symbols) == 0 {
 		symbols = []string{"005930", "000660"}
 	}
-	advance := zoneClock(t, zoneStart.AddDate(0, 0, 20))
+	advance := zoneClock(t, zoneStart.AddDate(0, 0, 14))
 	source := &zoneSource{bars: map[string][]chartseries.Bar{
 		"005930": zoneBars("kr", 24*time.Hour, zoneStart, false),
 		"000660": zoneBars("kr", 24*time.Hour, zoneStart, true),
@@ -333,7 +333,7 @@ func TestZonesFiltersAndSort(t *testing.T) {
 		t.Errorf("market=kr sources = %s", only)
 	}
 	body := zonePage(t, h, "")
-	for _, want := range []string{`value="3"`, `value="0.1"`, `<a href="/zones">구간</a>`, "01-22 09:00:00 KST",
+	for _, want := range []string{`value="3"`, `value="0.1"`, `<a href="/zones">구간</a>`, "01-16 09:00:00 KST",
 		"바이낸스 현물", "바이낸스 봉 읽기가 설정되지 않았습니다", "국내", "미국"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
@@ -407,7 +407,7 @@ func TestZonesCacheSharesOneScanForAMinute(t *testing.T) {
 	// and the legend keeps the scan's own time.
 	advance(45 * time.Second)
 	body := zonePage(t, h, "?market=kr&distance=1&kind=ob")
-	if source.count("005930") != 1 || !strings.Contains(body, "01-22 09:00:00 KST") {
+	if source.count("005930") != 1 || !strings.Contains(body, "01-16 09:00:00 KST") {
 		t.Fatalf("cached scan reads = %d", source.count("005930"))
 	}
 	advance(61 * time.Second)
@@ -419,7 +419,7 @@ func TestZonesCacheSharesOneScanForAMinute(t *testing.T) {
 
 // KR and US read the symbols of the newest run's buy and sell boards once each.
 func TestZonesBoardUniverse(t *testing.T) {
-	zoneClock(t, zoneStart.AddDate(0, 0, 20))
+	zoneClock(t, zoneStart.AddDate(0, 0, 14))
 	source := &zoneSource{bars: map[string][]chartseries.Bar{
 		"005930": zoneBars("kr", 24*time.Hour, zoneStart, false),
 		"000660": zoneBars("kr", 24*time.Hour, zoneStart, false),
@@ -512,7 +512,7 @@ func TestZonesDailyReferenceCloseFollowsEachRule(t *testing.T) {
 			ob, fvg string // the reference close's bar date
 		}{
 			{"forming", today.Add(m.length - time.Second), "01-14", "01-14"},
-			{"ended", today.Add(m.length), "01-14", "01-15"},
+			{"ended", today.Add(m.length), "", "01-15"},
 			{"next day", today.Add(24 * time.Hour), "01-15", "01-15"},
 		} {
 			t.Run(m.market+" "+c.name, func(t *testing.T) {
@@ -524,6 +524,12 @@ func TestZonesDailyReferenceCloseFollowsEachRule(t *testing.T) {
 						if strings.Contains(line, kind) {
 							rows = append(rows, line)
 						}
+					}
+					if want == "" {
+						if len(rows) != 0 {
+							t.Errorf("%s rows before the rule counted the closed session: %q", kind, rows)
+						}
+						continue
 					}
 					if len(rows) == 0 {
 						t.Fatalf("no %s row in %q", kind, lines)
@@ -539,10 +545,9 @@ func TestZonesDailyReferenceCloseFollowsEachRule(t *testing.T) {
 	}
 }
 
-// Today's bar has no prices. After the session close the gap rule has ended it
-// and skips it, so the gaps are not known to be open; the order block rule has
-// not ended it yet.
-func TestZonesDropGapsWhenTheEndedDailyBarIsUnreadable(t *testing.T) {
+// Today's bar has no prices and its session has closed, so nothing formed
+// before it is known to be open.
+func TestZonesDropBoxesWhenTheClosedDailyBarIsUnreadable(t *testing.T) {
 	start := time.Date(2026, 1, 2, 0, 0, 0, 0, kst)
 	today := start.AddDate(0, 0, len(zonePrices)-1)
 	h := dailyZones(t, "kr", "005930", start, 20*time.Hour, today.Add(21*time.Hour), zonePrices, func(bars []chartseries.Bar) {
@@ -551,40 +556,61 @@ func TestZonesDropGapsWhenTheEndedDailyBarIsUnreadable(t *testing.T) {
 	})
 	body := zonePage(t, h, "?market=kr&distance=10")
 	lines := zoneLines(t, body)
-	if !lineWith(lines, "<td>오더블록</td>") || lineWith(lines, "<td>FVG</td>") {
-		t.Errorf("rows = %q, want order blocks and no gap", lines)
+	if len(lines) != 0 {
+		t.Errorf("rows = %q, want none", lines)
 	}
 	if !lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), "005930", "확인되지 않은 봉") {
-		t.Errorf("no reason for the dropped gaps: %q", section(t, body, "읽지 못한 종목"))
+		t.Errorf("no reason for the dropped boxes: %q", section(t, body, "읽지 못한 종목"))
 	}
 }
 
-// Today's candle ends the bullish block at 103,800–104,000. Until the order
-// block rule counts that candle the block is listed as open, measured from the
-// previous close; then it is gone.
-func TestZonesOrderBlockEndsWithItsOwnClose(t *testing.T) {
+// Today's candle ends the bullish block at 103,800–104,000. From the session
+// close until the order block rule counts that candle, a day after it starts, the
+// block is not known to be open.
+func TestZonesOrderBlockIsWithheldUntilItsRuleCountsTheClose(t *testing.T) {
 	start := time.Date(2026, 1, 2, 0, 0, 0, 0, kst)
 	today := start.AddDate(0, 0, len(zonePrices)-1)
 	prices := slices.Clone(zonePrices)
 	prices[len(prices)-1] = [4]float64{104.6, 104.8, 102, 102.5}
-	blocks := func(now time.Time) []string {
-		h := dailyZones(t, "kr", "005930", start, 20*time.Hour, now, prices)
-		return zoneLines(t, zonePage(t, h, "?market=kr&distance=10&kind=ob&direction=bull"))
-	}
-	before := blocks(today.Add(21 * time.Hour))
-	if len(before) == 0 {
-		t.Fatal("no open block before the rule counts today's candle")
-	}
-	for _, row := range before {
-		if !strings.Contains(row, "104,600") || strings.Contains(row, "102,500") {
-			t.Errorf("block measured from a close its state has not seen: %q", row)
+	for _, c := range []struct {
+		name           string
+		now            time.Time
+		listed, reason bool
+	}{
+		{"session open", today.Add(20*time.Hour - time.Second), true, false},
+		{"session closed, not yet counted", today.Add(20 * time.Hour), false, true},
+		{"counted and stopped", today.Add(24 * time.Hour), false, false},
+	} {
+		h := dailyZones(t, "kr", "005930", start, 20*time.Hour, c.now, prices)
+		body := zonePage(t, h, "?market=kr&distance=10&kind=ob&direction=bull")
+		lines := zoneLines(t, body)
+		listed := lineWith(lines, "103,800 – 104,000")
+		reason := strings.Contains(body, "알 수 없는 구간")
+		if listed != c.listed || reason != c.reason {
+			t.Errorf("%s: listed = %v, reason = %v, want %v, %v: %q", c.name, listed, reason, c.listed, c.reason, lines)
+		}
+		if listed && !lineWith(lines, "103,800 – 104,000", "104,600") {
+			t.Errorf("%s: not measured from the previous close: %q", c.name, lines)
 		}
 	}
-	if !lineWith(before, "103,800 – 104,000") {
-		t.Fatalf("the block is not listed before the rule counts today's candle: %q", before)
-	}
-	if after := blocks(today.Add(24 * time.Hour)); lineWith(after, "103,800 – 104,000") {
-		t.Errorf("the ended block is still listed: %q", after)
+}
+
+// A row on a day without a session is never ended for the gap rule, which skips
+// it, so what it shows is unknown.
+func TestZonesDropBoxesBeforeARowOnAClosedDay(t *testing.T) {
+	day := func(d int) time.Time { return time.Date(2026, 1, d, 0, 0, 0, 0, kst) }
+	// Thirteen sessions, then a row dated Saturday the 24th.
+	days := []int{7, 8, 9, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24}
+	h := dailyZones(t, "kr", "005930", day(7), 20*time.Hour, day(26), zonePrices, func(bars []chartseries.Bar) {
+		for i := range bars {
+			bars[i].At, bars[i].End = day(days[i]), day(days[i]).Add(20*time.Hour)
+		}
+		// The stored read gives a row on a closed day no end.
+		bars[13].End = time.Time{}
+	})
+	body := zonePage(t, h, "?market=kr&distance=10")
+	if lines := zoneLines(t, body); len(lines) != 0 || !strings.Contains(body, "알 수 없는 구간") {
+		t.Errorf("rows = %q, want none and a reason", lines)
 	}
 }
 
@@ -598,8 +624,91 @@ func TestZonesKeepBoxesFormedAfterAnUnreadBar(t *testing.T) {
 	if !lineWith(lines, "<td>오더블록</td>", "103,800 – 104,000") || !lineWith(lines, "<td>FVG</td>", "103,000 – 103,600") {
 		t.Errorf("rows = %q", lines)
 	}
-	if strings.Contains(body, "확인되지 않은 봉이 있어") {
+	if strings.Contains(body, "알 수 없는 구간") {
 		t.Errorf("boxes were counted as left out: %q", section(t, body, "읽지 못한 종목"))
+	}
+}
+
+// Daily rows exist for trading days only. A session that has closed without one
+// could have stopped a box, so the box is not listed; weekends, holidays and a
+// session still open are not missing.
+func TestZonesDailyGapOnATradingDayMakesBoxesUnknown(t *testing.T) {
+	for _, m := range []struct {
+		market, symbol string
+		zone           *time.Location
+		length         time.Duration // start of the day to the session close
+		days           []int         // January 2026 sessions that have a row
+		next           int           // the session after the newest row
+	}{
+		{"kr", "005930", kst, 20 * time.Hour, []int{5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 19, 20, 21, 22}, 23},
+		// January 19 is a US holiday.
+		{"us", "AAPL", time.UTC, 21 * time.Hour, []int{5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 20, 21, 22, 23}, 26},
+	} {
+		day := func(d int) time.Time { return time.Date(2026, 1, d, 0, 0, 0, 0, m.zone) }
+		newest := day(m.days[len(m.days)-1])
+		for _, c := range []struct {
+			name    string
+			now     time.Time
+			missing int // index of the row that was not stored, -1 for none
+			listed  bool
+		}{
+			{"every session stored", newest.Add(24 * time.Hour), -1, true},
+			{"next session still open", day(m.next).Add(m.length - time.Second), -1, true},
+			{"next session closed without a row", day(m.next).Add(m.length), -1, false},
+			{"newest session missing", newest.Add(24 * time.Hour), 13, false},
+			{"earlier session missing", newest.Add(24 * time.Hour), 12, false},
+			{"session missing before the gap formed", newest.Add(24 * time.Hour), 1, true},
+		} {
+			t.Run(m.market+" "+c.name, func(t *testing.T) {
+				zoneClock(t, c.now)
+				bars := zoneBars(m.market, 24*time.Hour, day(5), false)
+				for i := range bars {
+					bars[i].At, bars[i].End = day(m.days[i]), day(m.days[i]).Add(m.length)
+				}
+				if c.missing >= 0 {
+					bars = slices.Delete(bars, c.missing, c.missing+1)
+				}
+				source := &zoneSource{bars: map[string][]chartseries.Bar{m.symbol: bars}}
+				run := testRun(m.market)
+				run.Boards["buy"] = []at.ScoringRow{{Symbol: m.symbol, Name: "가상종목"}}
+				run.Boards["sell"] = nil
+				h, err := New(&fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}, WithChart(source), zoneStored(source), withTestLatest(run))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := zonePage(t, h, "?distance=10&market="+m.market)
+				// A gap formed before every row left out here. US prices carry cents.
+				listed := lineWith(zoneLines(t, body), "103,000", "103,600")
+				reason := lineWith(strings.Split(section(t, body, "읽지 못한 종목"), "</tr>"), m.symbol, "확인되지 않은 봉")
+				if listed != c.listed || reason == c.listed {
+					t.Errorf("listed = %v, reason = %v, want listed %v: %q", listed, reason, c.listed, zoneLines(t, body))
+				}
+			})
+		}
+	}
+}
+
+// The block at 103,800–104,000 is the candle of January 15 engulfed by the next
+// row. With no row for the session between them, that row is not the next candle.
+func TestZonesDropABlockFormedAcrossAMissingSession(t *testing.T) {
+	day := func(d int) time.Time { return time.Date(2026, 1, d, 0, 0, 0, 0, kst) }
+	for _, c := range []struct {
+		name   string
+		days   []int
+		listed bool
+	}{
+		{"consecutive sessions", []int{5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 19, 20, 21, 22}, true},
+		{"January 16 has no row", []int{5, 6, 7, 8, 9, 12, 13, 14, 15, 19, 20, 21, 22, 23}, false},
+	} {
+		h := dailyZones(t, "kr", "005930", day(5), 20*time.Hour, day(c.days[13]+1), zonePrices, func(bars []chartseries.Bar) {
+			for i := range bars {
+				bars[i].At, bars[i].End = day(c.days[i]), day(c.days[i]).Add(20*time.Hour)
+			}
+		})
+		lines := zoneLines(t, zonePage(t, h, "?market=kr&distance=10&kind=ob"))
+		if got := lineWith(lines, "103,800 – 104,000"); got != c.listed {
+			t.Errorf("%s: listed = %v, want %v: %q", c.name, got, c.listed, lines)
+		}
 	}
 }
 

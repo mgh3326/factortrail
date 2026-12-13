@@ -302,37 +302,67 @@ func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol zoneSym
 	var open []zone
 	dropped := 0
 	for _, z := range openZones(view.Data, base, ob, fvg) {
+		// A block counts from its own candle, so that a session missing between
+		// it and the candle engulfing it is seen.
 		from := int64(0)
 		if z.OB != nil {
-			from = z.OB.EngulfT + 1
+			from = z.OB.T + 1
 		} else {
 			from = z.FVG.ConfirmedT
 		}
-		if unproven(view.Data, from, z.FVG != nil, cryptoMarket(group.Market), now) {
+		if unproven(view.Data, from, z.OB != nil, group.Market, now) {
 			dropped++
 			continue
 		}
 		open = append(open, z)
 	}
 	if dropped > 0 {
-		return open, "형성 뒤 확인되지 않은 봉이 있어 구간 " + strconv.Itoa(dropped) + "개를 뺐습니다"
+		return open, "형성 뒤 확인되지 않은 봉(저장 일봉이 없는 거래일, 규칙에 아직 반영되지 않은 봉 포함)이 있어 상태를 알 수 없는 구간 " + strconv.Itoa(dropped) + "개를 뺐습니다"
 	}
 	return open, ""
 }
 
-// unproven reports whether a slot at or after from has ended without a fully
-// covered bar. Both detectors skip such a slot, so a stop or a close through
-// inside it would not show. The gap rule also ends a KR or US daily bar at its
-// session close. Crypto trades around the clock, so hours after the newest bar
-// count too.
-func unproven(d *chartData, from int64, gap, crypto bool, now time.Time) bool {
+// unproven reports whether a box's state is not known from from on: a slot that
+// ended without a readable bar, hours after the newest bar for crypto, or for kr
+// and us a closed trading session without a stored daily row. The detectors pass
+// over such a period, so a stop or a close through inside it would not show.
+//
+// A kr or us daily bar ends at its session close, and the gap rule counts it
+// then. The order block rule counts it a day after it starts, so until then a
+// block is not known to be open. A row dated on a closed day never ends, and the
+// gap rule skips it.
+func unproven(d *chartData, from int64, block bool, market string, now time.Time) bool {
 	ended := func(t int64) bool { return t+d.StepSec <= now.Unix() }
-	for _, bar := range d.Bars {
-		if bar.T >= from && bar.S != "ok" && (ended(bar.T) || gap && bar.fvgClosed) {
+	crypto := cryptoMarket(market)
+	missed := func(after, before int64) bool {
+		var next time.Time
+		if before != 0 {
+			next = time.Unix(before, 0)
+		}
+		return chartseries.MissedSession(market, time.Unix(after, 0), next, now)
+	}
+	for i, bar := range d.Bars {
+		if bar.T < from {
+			continue
+		}
+		if bar.S != "ok" && (ended(bar.T) || bar.fvgClosed) {
+			return true
+		}
+		if !crypto && (ended(bar.T) && !bar.fvgClosed || block && bar.fvgClosed && !bar.obClosed) {
+			return true
+		}
+		if !crypto && i > 0 && missed(d.Bars[i-1].T, bar.T) {
 			return true
 		}
 	}
-	return crypto && len(d.Bars) > 0 && ended(d.Bars[len(d.Bars)-1].T+d.StepSec)
+	if len(d.Bars) == 0 {
+		return false
+	}
+	last := d.Bars[len(d.Bars)-1].T
+	if crypto {
+		return ended(last + d.StepSec)
+	}
+	return missed(last, 0)
 }
 
 // reference is the close a row is measured from.

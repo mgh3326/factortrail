@@ -93,6 +93,25 @@ func dailyFollows(market string, a, b time.Time) bool {
 	return false
 }
 
+// MissedSession reports whether a kr or us session that had closed by asOf lies
+// between the day of the daily bar at after and the day of the one at before. A
+// zero before means no later bar is stored. Days outside the calendar cannot be
+// checked, so they count as missed.
+func MissedSession(market string, after, before, asOf time.Time) bool {
+	for day := dayOf(market, after).AddDate(0, 0, 1); ; day = day.AddDate(0, 0, 1) {
+		if !before.IsZero() && !day.Before(dayOf(market, before)) {
+			return false
+		}
+		switch close := regularClose(market, day); {
+		case close < 0:
+			return true
+		case close > 0:
+			// Later sessions close after this one.
+			return !dailyEnd(market, day).After(asOf)
+		}
+	}
+}
+
 var krSegments = map[string][2]int{
 	"KRX_REGULAR": {9 * 60, 15*60 + 30},
 	"KRX_AFTER":   {16 * 60, 20 * 60},
