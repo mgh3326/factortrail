@@ -167,3 +167,42 @@ func TestNewTargetsOnlyTheFixedHost(t *testing.T) {
 		t.Error("redirects are not disabled")
 	}
 }
+
+func TestSpotInstrumentsKeepsTradingPairsOfOneQuote(t *testing.T) {
+	body, err := os.ReadFile("testdata/exchangeinfo_spot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen *http.Request
+	r := serve(t, func(w http.ResponseWriter, req *http.Request) { seen = req; _, _ = w.Write(body) })
+	got, err := r.SpotInstruments(context.Background(), "USDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Instrument{{"BTCUSDT", "BTC", "USDT"}, {"ETHUSDT", "ETH", "USDT"}, {"WBTCUSDT", "WBTC", "USDT"}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("instrument %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if seen.URL.Path != "/api/v3/exchangeInfo" || seen.URL.Query().Get("symbolStatus") != "TRADING" || len(seen.Header.Values("Authorization")) != 0 {
+		t.Errorf("request = %v", seen.URL)
+	}
+}
+
+func TestSpotInstrumentsRefusesBadQuoteAndFailedAnswers(t *testing.T) {
+	r := serve(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "x", http.StatusTeapot) })
+	if _, err := r.SpotInstruments(context.Background(), "usdt"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("bad quote err = %v", err)
+	}
+	if _, err := r.SpotInstruments(context.Background(), "USDT"); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("status err = %v", err)
+	}
+	empty := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"symbols":[]}`)) })
+	if _, err := empty.SpotInstruments(context.Background(), "USDT"); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("empty list err = %v", err)
+	}
+}

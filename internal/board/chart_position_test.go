@@ -556,3 +556,35 @@ func TestFinishedPositionIsReplayedOnce(t *testing.T) {
 		t.Errorf("bar reads: %d then %d, want the finished position kept", first, minutes.calls)
 	}
 }
+
+// The Binance spot chart (hk 8882) takes positions like the Upbit one: the
+// symbol is the BINANCE:<pair> the fills are read for.
+func TestPositionsOnABinanceChart(t *testing.T) {
+	mem := &memPositions{}
+	base, _, _ := binanceChartHandler(t, WithPositions(mem, seededMinutes("")))
+	mem.now = func() time.Time { return nowFunc() }
+	h := withOperator(base, "op@example.com")
+	body := request(t, h, http.MethodGet, "/symbol/chart?market=binance&symbol=BTCUSDT&tf=1h", true, http.StatusOK)
+	requireText(t, body, `aria-label="가상 포지션"`, `name="market" value="binance"`, `<legend>BINANCE:BTCUSDT</legend>`)
+	f := url.Values{"market": {"binance"}, "symbol": {"BTCUSDT"}, "tf": {"1h"}, "action": {"open"}, "side": {"short"},
+		"size_mode": {"quantity"}, "size": {"0.5"}, "entry": {"limit"}, "lp1": {"50433.05"}, "lp2": {"49507.815"}, "lp3": {"48582.58"},
+		"lw1": {"25"}, "lw2": {"25"}, "lw3": {"50"}, "stop": {"51100.24"}, "target": {"46191"}}
+	if w := postChart(h, "/symbol/chart/positions", f, true, sameOriginHeader); w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if len(mem.rows) != 3 || mem.rows[0].ChartMarket != "binance" || mem.rows[0].Symbol != "BINANCE:BTCUSDT" || mem.rows[0].Actor != "op@example.com" || mem.rows[1].Price != "51100.24" || mem.rows[2].Price != "46191" {
+		t.Fatalf("rows = %+v", mem.rows)
+	}
+}
+
+// Without the Binance chart configured a post for it is refused, not rendered
+// (the chart handler has no Binance reader to draw from).
+func TestPositionPostForAnUnconfiguredBinanceChartIsRefused(t *testing.T) {
+	mem := &memPositions{}
+	h := positionsHandler(t, mem, seededMinutes(""))
+	f := url.Values{"market": {"binance"}, "symbol": {"BTCUSDT"}, "tf": {"1h"}, "action": {"open"}, "side": {"long"},
+		"size_mode": {"quantity"}, "size": {"1"}, "entry": {"market"}}
+	if w := postChart(h, "/symbol/chart/positions", f, true, sameOriginHeader); w.Code != http.StatusNotFound || len(mem.rows) != 0 {
+		t.Errorf("status %d, rows %d", w.Code, len(mem.rows))
+	}
+}

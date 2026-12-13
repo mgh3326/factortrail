@@ -50,7 +50,7 @@ func (s server) chartPositionAct(w http.ResponseWriter, r *http.Request) {
 		f.tf = "1h"
 	}
 	f.sym = positionSymbol(f.market, f.symbol)
-	if f.sym == "" || chartStep(f.tf) == 0 {
+	if f.sym == "" || chartStep(f.tf) == 0 || !s.chartAvailable(f.market) {
 		http.NotFound(w, r)
 		return
 	}

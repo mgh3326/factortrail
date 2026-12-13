@@ -63,6 +63,10 @@ type server struct {
 	plans          PlanSource
 	planBars       predictionscore.BarReader
 	predictionBars predictionscore.BarReader
+	// binance is nil unless WithBinance enabled the Binance spot chart; catalog
+	// is its daily spot pair list for the symbol search.
+	binance BinanceSource
+	catalog *binanceCatalog
 	// lines is nil unless WithChartLines let the operator draw on the chart.
 	lines LineSource
 	// positions is nil unless WithPositions enabled virtual positions.
@@ -376,7 +380,9 @@ type candidateView struct {
 	RunID string
 }
 
-type symbolChoice struct{ Symbol, Name, URL string }
+// symbolChoice is one search result. Label, Pair and Market are set for a
+// crypto result: Market is the venue (upbit or binance) the URL opens.
+type symbolChoice struct{ Symbol, Name, URL, Label, Pair, Market string }
 
 type symbolSearchPage struct {
 	Market, Query string
