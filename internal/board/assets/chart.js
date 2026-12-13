@@ -175,11 +175,21 @@
     let byTime = new Map();
     let rangeSet = false;
 
+    // Times must strictly increase: a leg whose two ends share a time (a Fib leg
+    // that starts on the last bar) makes setData throw, so it is skipped alone.
     function line(points, opts) {
+      for (let i = 1; i < points.length; i++) {
+        if (!(points[i].time > points[i - 1].time)) return null;
+      }
       const s = chart.addLineSeries(Object.assign({
         lastValueVisible: true, priceLineVisible: false, crosshairMarkerVisible: false, lineWidth: 1,
       }, opts));
-      s.setData(points);
+      try {
+        s.setData(points);
+      } catch (e) {
+        chart.removeSeries(s);
+        return null;
+      }
       overlays.push(s);
       return s;
     }
@@ -236,7 +246,7 @@
             color, lineWidth: f.scale === 'major' ? 2 : 1, title: lv.title,
             lineStyle: lv.ext ? LW.LineStyle.Dashed : (lv.ratio === '0' || lv.ratio === '1' ? LW.LineStyle.Solid : LW.LineStyle.Dotted),
           });
-          fibSeries.push(s);
+          if (s) fibSeries.push(s);
         });
       });
       applyFib();
@@ -417,7 +427,16 @@
         const poll = await res.json();
         if (!poll.data) return;
         draw(poll.data);
-        if (status && poll.status_html) status.innerHTML = poll.status_html;
+        if (status && poll.status_html) {
+          // The poll redraws the status panel; keep the collapsed level list open if the operator opened it.
+          const more = status.querySelector('details.chart-more');
+          const wasOpen = !!(more && more.open);
+          status.innerHTML = poll.status_html;
+          if (wasOpen) {
+            const next = status.querySelector('details.chart-more');
+            if (next) next.open = true;
+          }
+        }
         // Only the live part of each position is swapped; its forms are left alone.
         Object.keys(poll.positions || {}).forEach((id) => {
           const el = root.querySelector('[data-pos-live="' + id + '"]');

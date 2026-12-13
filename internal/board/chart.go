@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"time"
@@ -59,6 +60,8 @@ type chartView struct {
 	ChannelNote string
 	StatusHead  string
 	StatusRows  []chartStatusRow
+	// StatusMore holds the levels beyond the nearest few, shown collapsed.
+	StatusMore []chartStatusRow
 	// OBRows lists the last five order block boxes under the status panel.
 	OBRows []chartOBRow
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
@@ -266,11 +269,44 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 		bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto", step: chartStep(tf), tf: tf, scored: scored, lines: lines, now: now,
 	})
 	addPositionOverlay(view.Data, posResults)
-	for _, u := range append(barUnknowns, pivotUnknowns...) {
-		view.Notes = append(view.Notes, "미수집/불명 · "+u.Field+" · "+chartReason(u.Reason))
-	}
+	view.Notes = append(view.Notes, chartUnknownNotes(append(barUnknowns, pivotUnknowns...))...)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
+}
+
+// rowUnknown is a per-row unknown of the retro/v1 envelope: data.N.<field>.
+var rowUnknown = regexp.MustCompile(`^data\.\d+\.`)
+
+// rowNotApplicable is the marker AT adds to every complete row
+// (data.N.missing_reason, data.N.reason). It says nothing is missing, so it is
+// not an unknown.
+var rowNotApplicable = regexp.MustCompile(`^data\.\d+\.(missing_reason|reason)$`)
+
+// chartUnknownNotes turns the unknowns of the stored reads into the chart's
+// notes: not_applicable row markers are dropped, the other per-row unknowns are
+// counted once per reason (in order of first appearance), and every other
+// unknown keeps its own line.
+func chartUnknownNotes(unknowns []chartUnknown) []string {
+	var notes []string
+	counts := map[string]int{}
+	var reasons []string
+	for _, u := range unknowns {
+		if u.Reason == "not_applicable" && rowNotApplicable.MatchString(u.Field) {
+			continue
+		}
+		if rowUnknown.MatchString(u.Field) {
+			if counts[u.Reason] == 0 {
+				reasons = append(reasons, u.Reason)
+			}
+			counts[u.Reason]++
+			continue
+		}
+		notes = append(notes, "미수집/불명 · "+u.Field+" · "+chartReason(u.Reason))
+	}
+	for _, reason := range reasons {
+		notes = append(notes, "미수집/불명 · 행 "+strconv.Itoa(counts[reason])+"개 · "+chartReason(reason))
+	}
+	return notes
 }
 
 func chartErrorText(err error) string {
