@@ -499,6 +499,8 @@ func TestSymbolPage(t *testing.T) {
 	rejectText(t, body, "<b>가상기업</b>", "<synthetic>", `id="run-notice"`)
 	request(t, h, "GET", target+"&board=sell", false, 404)
 	f.run.LevelPlan = &at.ScoringLevelPlan{State: "active", MockOnly: true, QuoteCurrency: "USD", RationaleCodes: []string{"missing_bars", "unknown_code"}, BuyLimitPrice: stringPtr("100"), BuyMaxPrice: stringPtr("105"), SellTargetPrice: stringPtr("120"), StopPrice: stringPtr("95"), ValidUntil: stringPtr("2026-12-01T00:00:00Z")}
+	// A stored run never changes, so the board keeps its reads: the edited run is a new process.
+	h = handlerFor(t, f)
 	body = request(t, h, "GET", target, false, 200)
 	requireText(t, body, "기록 당시 상태 · 활성", "모의 전용 · 실거래 계획이 아닙니다", "매수 지정가·상한", "100.00 – 105.00", "목표", "120.00", "손절", "95.00", "2026-12-01 09:00 KST · 기준 컷오프 뒤", "가격 봉 누락", "기타 계획 근거")
 	requireText(t, body, "<dt>손절</dt>")

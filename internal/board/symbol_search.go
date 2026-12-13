@@ -53,12 +53,10 @@ func looksLikeMarketCode(market, value string) bool {
 
 func (s server) findSymbols(ctx context.Context, selected selection, term string) []symbolChoice {
 	bySymbol := make(map[string][]string)
-	if summaries, err := s.source.LatestRun(ctx, selected.Market); err == nil && len(summaries) > 0 {
-		if run, err := s.source.Run(ctx, selected.Market, summaries[0].ID); err == nil {
-			for _, rows := range run.Boards {
-				for _, row := range rows {
-					addSymbolName(bySymbol, row.Symbol, row.Name)
-				}
+	if run, ok := s.newestRun(ctx, selected.Market); ok {
+		for _, rows := range run.Boards {
+			for _, row := range rows {
+				addSymbolName(bySymbol, row.Symbol, row.Name)
 			}
 		}
 	}

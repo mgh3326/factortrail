@@ -121,7 +121,7 @@ func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
 		s.renderPrices(w, r, view, symbol, parseSince(query))
 		return
 	}
-	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
+	run, err := s.symbolRun(r.Context(), selected.Market, selected.RunID, symbol)
 	if err != nil || !applies(run, selected.Board) {
 		http.NotFound(w, r)
 		return

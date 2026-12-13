@@ -1,0 +1,126 @@
+package board
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/memo"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+// Stored runs never change once written (hk 8880), so the reads of one run id
+// are kept instead of asked of AT on every page view. The run list is the one
+// read that does change: it is shared for runListTTL.
+const (
+	runListTTL = 30 * time.Second
+	// A run that does not hold the symbol never will; the 404 is kept as long
+	// as the run read itself.
+	symbolMissTTL   = 24 * time.Hour
+	symbolReadsMax  = 512
+	factorReadsMax  = 64
+	runListReadsMax = 8
+)
+
+type runKey struct{ market, id string }
+
+type symbolKey struct{ market, id, symbol string }
+
+// runReads holds the board's kept AT reads of stored runs. A nil *runReads
+// reads through to the source every time.
+type runReads struct {
+	symbols memo.Cache[symbolKey, autotrader.ScoringRun]
+	factors memo.Cache[runKey, map[string]autotrader.FactorValidation]
+	lists   memo.Cache[string, []autotrader.ScoringRunSummary]
+}
+
+func readClock() time.Time { return nowFunc() }
+
+func newRunReads() *runReads {
+	return &runReads{
+		symbols: memo.Cache[symbolKey, autotrader.ScoringRun]{ErrTTL: symbolMissTTL, Max: symbolReadsMax, KeepErr: isSymbolMiss, Now: readClock},
+		factors: memo.Cache[runKey, map[string]autotrader.FactorValidation]{Max: factorReadsMax, Now: readClock},
+		lists:   memo.Cache[string, []autotrader.ScoringRunSummary]{TTL: runListTTL, Max: runListReadsMax, Now: readClock},
+	}
+}
+
+// isSymbolMiss reports AT's 404 for a run that does not hold the symbol.
+func isSymbolMiss(err error) bool {
+	var call *autotrader.CallError
+	return errors.As(err, &call) && call.Status == http.StatusNotFound
+}
+
+func normalRun(market, id string) runKey { return runKey{market, strings.ToLower(id)} }
+
+// symbolRun reads run id's projection of symbol once per process.
+func (s server) symbolRun(ctx context.Context, market, id, symbol string) (autotrader.ScoringRun, error) {
+	if s.reads == nil {
+		return s.source.Symbol(ctx, market, id, symbol)
+	}
+	key := symbolKey{market, strings.ToLower(id), symbol}
+	return s.reads.symbols.Get(ctx, key, func(ctx context.Context) (autotrader.ScoringRun, error) {
+		return s.source.Symbol(ctx, market, id, symbol)
+	})
+}
+
+// factorValidation is the run-level factor provenance of run id. The symbol
+// projection omits it, so the stored run is read once; the cached newest run
+// answers without a read.
+func (s server) factorValidation(ctx context.Context, market, id string) (map[string]autotrader.FactorValidation, error) {
+	if s.latest != nil {
+		if cached := s.latest.snapshot(market).run; strings.EqualFold(cached.ID, id) && cached.FactorValidation != nil {
+			return cached.FactorValidation, nil
+		}
+	}
+	load := func(ctx context.Context) (map[string]autotrader.FactorValidation, error) {
+		run, err := s.source.Run(ctx, market, id)
+		return run.FactorValidation, err
+	}
+	if s.reads == nil {
+		return load(ctx)
+	}
+	return s.reads.factors.Get(ctx, normalRun(market, id), load)
+}
+
+// recentRuns lists the market's stored runs, newest first. It reuses the
+// latest-run cache's list while that is fresh (a cold cache starts its
+// refresh), else one shared read per runListTTL.
+func (s server) recentRuns(ctx context.Context, market string) ([]autotrader.ScoringRunSummary, error) {
+	if s.latest != nil {
+		cached := s.latest.snapshot(market)
+		if len(cached.runs) > 0 && time.Since(cached.fetched) < runListTTL {
+			return cached.runs, nil
+		}
+		if cached.fetched.IsZero() {
+			s.latest.refreshIfDue(ctx, market)
+		}
+	}
+	if s.reads == nil {
+		return s.source.Runs(ctx, market)
+	}
+	return s.reads.lists.Get(ctx, market, func(ctx context.Context) ([]autotrader.ScoringRunSummary, error) {
+		return s.source.Runs(ctx, market)
+	})
+}
+
+// newestRun is the market's newest stored run for a lookup that needs its
+// rows, not its freshness: the cached run when there is one, else one shared
+// newest-run check (which fills the cache for the next lookup).
+func (s server) newestRun(ctx context.Context, market string) (autotrader.ScoringRun, bool) {
+	if s.latest == nil {
+		summaries, err := s.source.LatestRun(ctx, market)
+		if err != nil || len(summaries) == 0 {
+			return autotrader.ScoringRun{}, false
+		}
+		run, err := s.source.Run(ctx, market, summaries[0].ID)
+		return run, err == nil
+	}
+	cached := s.latest.snapshot(market)
+	if cached.fetched.IsZero() {
+		s.latest.verifyLatest(ctx, market)
+		cached = s.latest.snapshot(market)
+	}
+	return cached.run, cached.run.ID != ""
+}

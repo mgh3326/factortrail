@@ -90,6 +90,8 @@ type server struct {
 	krSessionCalendar KRSessionCalendar
 	upbitResearch     UpbitResearchClient
 	latest            *latestRunCache
+	// reads keeps the AT reads of stored runs, which never change (hk 8880).
+	reads *runReads
 }
 
 // New renders the board with live updates disabled: the board still serves
@@ -162,7 +164,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), contextCache: newLatestContextCache(nil)}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), reads: newRunReads(), contextCache: newLatestContextCache(nil)}
 	for _, opt := range opts {
 		opt(&s)
 	}
@@ -821,7 +823,7 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		}{selected.Market, symbol, name, selected.url("/", ""), detailURL, first, view, research}, http.StatusOK)
 		return
 	}
-	run, err := s.source.Symbol(r.Context(), selected.Market, selected.RunID, symbol)
+	run, err := s.symbolRun(r.Context(), selected.Market, selected.RunID, symbol)
 	if err != nil {
 		s.upstreamError(w, r, err, "종목 상세를 불러올 수 없습니다.")
 		return
@@ -830,8 +832,8 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		// The v1 symbol projection keeps factor validation_state but omits the
 		// run-level source provenance. Read that evidence from the stored run
 		// endpoint and leave it unknown if the projection is unavailable.
-		if storedRun, readErr := s.source.Run(r.Context(), selected.Market, selected.RunID); readErr == nil {
-			run.FactorValidation = storedRun.FactorValidation
+		if factors, readErr := s.factorValidation(r.Context(), selected.Market, selected.RunID); readErr == nil {
+			run.FactorValidation = factors
 		}
 	}
 	rowKindExplicit := query.Get("row_kind") != ""
@@ -986,7 +988,7 @@ func (s server) requestLiveRSI(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	run, err := s.source.Symbol(r.Context(), market, runID, symbol)
+	run, err := s.symbolRun(r.Context(), market, runID, symbol)
 	if err != nil || !applies(run, boardName) {
 		http.NotFound(w, r)
 		return
