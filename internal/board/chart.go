@@ -248,22 +248,32 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 
 // atBars reads the AT stored bars and confirmed pivots of an upbit, kr or us
 // chart. It reports false, with the reason on the view, when no bar could be
-// read; a failed pivot read only drops the pivots. The reads are shared for
-// chartReadTTL (hk 8880).
+// read; a failed pivot read only drops the pivots.
 func (s server) atBars(ctx context.Context, view *chartView, market, symbol, tf string, from, to time.Time) (chartInput, []chartUnknown, bool) {
 	mk := retroMarket(market)
 	view.Source = "AT 저장 봉"
-	reads, err := s.chartReads(ctx, chartKey{mk, symbol, tf, from.Format("2006-01-02")}, func(ctx context.Context) (chartAT, error) {
-		return s.readChartAT(ctx, mk, symbol, tf, from, to)
+	bars, barUnknowns, err := readChartPages[autotrader.BarRow](func(cursor *string) (autotrader.Result, error) {
+		m, limit := autotrader.GetBarsParamsMarket(mk), 500
+		return s.chart.GetBars(ctx, &autotrader.GetBarsParams{
+			Symbol: symbol, Market: &m, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
+			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
+		})
 	})
 	if err != nil {
 		view.Err = "AT 저장 봉을 불러오지 못했습니다 · " + chartErrorText(err)
 		return chartInput{}, nil, false
 	}
 	s.markCollectionRead("board", "research."+mk+"_candles_"+tf)
-	bars, barUnknowns, pivots, pivotUnknowns := reads.bars, reads.barUnknowns, reads.pivots, reads.pivotUnknowns
-	if reads.pivotErr != nil {
-		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(reads.pivotErr))
+	pivots, pivotUnknowns, pivotErr := readChartPages[autotrader.PivotRow](func(cursor *string) (autotrader.Result, error) {
+		m, limit, prov := autotrader.PivotLevelsParamsMarket(mk), 500, autotrader.PivotLevelsParamsIncludeProvisional("true")
+		return s.chart.PivotLevels(ctx, &autotrader.PivotLevelsParams{
+			Symbol: symbol, Market: &m, Tf: autotrader.PivotLevelsParamsTf(tf), Limit: &limit, Cursor: cursor, IncludeProvisional: &prov,
+			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
+		})
+	})
+	if pivotErr != nil {
+		view.Notes = append(view.Notes, "피벗 선을 불러오지 못했습니다 · "+chartErrorText(pivotErr))
+		pivots = nil
 	}
 	return chartInput{bars: toChartBars(bars), pivots: pivots, continuous: mk == "crypto"}, append(barUnknowns, pivotUnknowns...), true
 }
