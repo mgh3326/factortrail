@@ -620,6 +620,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_lines TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.position_events TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
@@ -665,6 +666,18 @@ board 차트에서 연습하는 가상 포지션(hk 8872)은 실제 주문이 �
 심볼 차트의 **연습 모드**에서 KST 시작 시각을 고르면 해당 봉까지 보입니다. 다음 봉(오른쪽 화살표), 다음 5봉, 끝으로 이동할 수 있습니다. 오더블록과 FVG는 커서까지의 마감 봉으로 다시 계산합니다. 박스를 클릭하면 방향·경계·손절가와 박스에 있는 1차 목표가 입력됩니다. 모든 가격은 저장 전에 수정할 수 있고 관찰 기한은 1–180봉입니다.
 
 `0006_chart_practice`는 기존 Factortrail 쓰기 DSN의 `factortrail.chart_practice`에 계획을 추가합니다. 기준 시각은 커서 봉의 시작 시각이며 저장 시각은 DB가 찍습니다. 마이그레이션 뒤 위의 SELECT·INSERT 및 시퀀스 권한을 부여합니다. AT 데이터는 읽기 전용입니다.
+
+컵앤핸들 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0007_chart_practice_cup_handle`을 적용하고, 아래 권한을 부여합니다. 새 버전은 박스와 컵앤핸들 테이블을 함께 조회합니다. 컵앤핸들은 기존 연습 기록의 ID 시퀀스를 사용합니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_cup_handle', 'SELECT')
+   AND has_table_privilege('ft_serve', 'factortrail.chart_practice_cup_handle', 'INSERT')
+   AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
+   AS practice_cup_ready;
+```
+
+`practice_cup_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
 
 결과는 저장하지 않고 읽을 때마다 커서 다음 봉부터 기한까지 계산합니다. 자동 판정은 재생 커서까지의 봉으로 제한하며, **현재까지 결과 확인**은 해당 기록만 최신 마감 봉까지 확인합니다. 긴 구간과 오래된 기록은 이 동작으로 다시 조회할 수 있습니다. 상승은 고가로 목표, 저가로 접촉·손절을 보고 하락은 반대로 판단합니다. 첫 접촉과 목표의 순서를 같은 봉에서 알 수 없거나 같은 봉에 손절과 목표가 있으면 순서 불명입니다. 미접촉 시각은 기한의 마지막 봉이며 접촉·종가 이탈 시각은 각 수준에 처음 도달한 봉의 시작입니다. 집계율은 판정 완료 건을 분모로 쓰고 진행 중·자료 부족·순서 불명은 분모에서 뺍니다.
 

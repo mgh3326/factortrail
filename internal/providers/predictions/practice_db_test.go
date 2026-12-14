@@ -6,10 +6,52 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// practiceServeStore uses the deployment grants on a disposable non-owner role.
+func practiceServeStore(t *testing.T, owner *Store) *Store {
+	t.Helper()
+	ctx := context.Background()
+	role := pgx.Identifier{owner.pool.Config().ConnConfig.Database + "_serve"}.Sanitize()
+	if _, err := owner.pool.Exec(ctx, "CREATE ROLE "+role); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, stmt := range []string{"DROP OWNED BY ", "DROP ROLE "} {
+			if _, err := owner.pool.Exec(ctx, stmt+role); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	for _, grant := range []string{
+		"GRANT USAGE ON SCHEMA factortrail TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ",
+		"GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ",
+	} {
+		if _, err := owner.pool.Exec(ctx, grant+role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := owner.pool.Config()
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return &Store{pool: pool}
+}
+
 func TestPracticeStoreRoundTrip(t *testing.T) {
-	s := migrated(t)
+	owner := migrated(t)
+	s := practiceServeStore(t, owner)
 	ctx := context.Background()
 	at := time.Date(2026, 1, 5, 3, 0, 0, 0, time.UTC)
 	want := PracticeRow{
@@ -56,7 +98,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 		t.Fatalf("ListPractice cup = %+v, %v", rows, err)
 	}
 	var legacyCount int
-	err = s.pool.QueryRow(ctx, `SELECT count(*) FROM factortrail.chart_practice
+	err = owner.pool.QueryRow(ctx, `SELECT count(*) FROM factortrail.chart_practice
 		WHERE market = $1 AND symbol = $2`, want.Market, want.Symbol).Scan(&legacyCount)
 	if err != nil || legacyCount != 1 {
 		t.Fatalf("legacy reader count = %d, %v", legacyCount, err)
@@ -76,7 +118,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	}
 	for _, table := range []string{"factortrail.chart_practice", "factortrail.chart_practice_cup_handle"} {
 		for _, sql := range []string{"UPDATE " + table + " SET note = ''", "DELETE FROM " + table, "TRUNCATE " + table} {
-			if _, err := s.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "append-only") {
+			if _, err := owner.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "append-only") {
 				t.Errorf("%s: %v", sql, err)
 			}
 		}

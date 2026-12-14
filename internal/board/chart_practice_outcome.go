@@ -236,16 +236,27 @@ func observePracticeCup(row predictions.PracticeRow, bars []chartBar, cutoff tim
 	}
 	for i := start + 1; i <= start+n; i++ {
 		bar := bars[i]
-		open, oOK := exactPrice(bar.OpenS)
 		high, hOK := exactPrice(bar.HighS)
 		low, lOK := exactPrice(bar.LowS)
 		closePrice, cOK := exactPrice(bar.CloseS)
-		if !practiceConsecutive(row, bars[i-1], bar) || !bar.Known || bar.Partial || !oOK || !hOK || !lOK || !cOK {
+		if !practiceConsecutive(row, bars[i-1], bar) || !bar.Known || bar.Partial || !hOK || !lOK || !cOK {
 			out.Result = practiceEvent{"unavailable", bar.At}
 			return out
 		}
 
 		stopHit := low.Cmp(stop) <= 0
+		retestHit := cup.Break.Fill.Key == "filled" && cup.Retest.Fill.Key == "" && low.Cmp(neck) <= 0
+		retestAndTarget := retestHit && high.Cmp(levels.MinTarget) >= 0
+		var open *big.Rat
+		if stopHit || retestAndTarget {
+			// Match chartseries.Bar.HasPrices, including exponent notation.
+			open, _ = new(big.Rat).SetString(bar.OpenS)
+		}
+		if stopHit && open != nil && open.Cmp(stop) <= 0 {
+			exit(&cup.Break, "stopped", bar.At, stop)
+			exit(&cup.Retest, "stopped", bar.At, stop)
+			return finish("stopped", bar.At)
+		}
 		if cup.Break.Fill.Key == "" {
 			breakHit := high.Cmp(neck) > 0
 			switch {
@@ -256,13 +267,13 @@ func observePracticeCup(row predictions.PracticeRow, bars []chartBar, cutoff tim
 			case breakHit:
 				fill(&cup.Break, bar.At)
 			}
-		} else if cup.Retest.Fill.Key == "" && low.Cmp(neck) <= 0 {
-			if high.Cmp(levels.MinTarget) >= 0 {
+		} else if retestHit {
+			if retestAndTarget {
 				switch {
-				case open.Cmp(levels.MinTarget) >= 0:
+				case open != nil && open.Cmp(levels.MinTarget) >= 0:
 					exit(&cup.Break, "min_target", bar.At, levels.MinTarget)
 					return finish("min_target", bar.At)
-				case open.Cmp(neck) > 0:
+				case open == nil || open.Cmp(neck) > 0:
 					if !stopHit {
 						exit(&cup.Break, "min_target", bar.At, levels.MinTarget)
 					}
