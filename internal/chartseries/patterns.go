@@ -128,9 +128,8 @@ type CupLevels struct {
 	MaxTarget *big.Rat
 }
 
-// CupHandleLevels applies the pattern-v1 cup & handle level formulas to
-// three anchors. It is shared by the detector and practice-mode manual
-// anchors so the two never drift.
+// CupHandleLevels derives manual practice targets from the right neckline.
+// It shares the detector’s depth and target-offset calculations.
 func CupHandleLevels(rim1, rim2, bottom *big.Rat) (CupLevels, bool) {
 	return cupHandleLevels(rim1, rim2, bottom, false)
 }

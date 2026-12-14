@@ -254,9 +254,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	s.renderChart(w, r, v, status)
 }
 
-// practiceCupAnchorLevels derives the manual cup's levels through the same
-// chartseries helper as the detector. It also rejects anchors whose derived
-// targets cannot form a coherent long trade.
+// practiceCupAnchorLevels derives the cup levels and checks the long stop.
 func practiceCupAnchorLevels(cup *predictions.PracticeCupAnchors) (chartseries.CupLevels, *big.Rat, *big.Rat, bool) {
 	var levels chartseries.CupLevels
 	if cup == nil {
@@ -279,7 +277,7 @@ func practiceCupAnchorLevels(cup *predictions.PracticeCupAnchors) (chartseries.C
 		return levels, nil, nil, false
 	}
 	levels, ok = chartseries.CupHandleLevels(left, right, bottom)
-	if !ok || handle.Cmp(levels.Neckline) >= 0 || levels.MinTarget.Cmp(levels.Neckline) <= 0 || levels.MaxTarget.Cmp(levels.Neckline) <= 0 {
+	if !ok || handle.Sign() <= 0 || handle.Cmp(levels.Neckline) >= 0 {
 		return levels, nil, nil, false
 	}
 	return levels, bottom, handle, true
