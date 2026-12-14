@@ -79,7 +79,7 @@
         <td>{{.Deadline}}봉</td>
         <td data-outcome="{{.Outcome.Key}}">{{.Outcome.Label}}{{if .Provisional}} (기한 전){{end}}{{with .Outcome.At}} · {{.}}{{end}}
           {{range .CupHalves}}<div>{{.Name}} · {{if .Fill.Label}}{{.Fill.Label}}{{else}}대기{{end}}{{with .EntryPrice}} {{.}}{{end}}{{with .Fill.At}} · {{.}}{{end}}
-            {{if .Exit.Key}}<br>청산 {{.Exit.Label}} {{.ExitPrice}} · {{.Exit.At}} · {{.R}}R{{end}}</div>{{end}}
+            {{if .Exit.Key}}<br>청산 {{.Exit.Label}} {{.ExitPrice}} · {{.Exit.At}}{{with .R}} · {{.}}R{{end}}{{end}}</div>{{end}}
           {{range .Contacts}}<div>{{.Label}} · {{.At}}</div>{{end}}
           {{if or .Provisional (eq .Outcome.Key "pending") (eq .Outcome.Key "unavailable")}}<a href="{{.Evaluate}}">현재까지 결과 확인</a>{{end}}
         </td>
