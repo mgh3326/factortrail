@@ -32,26 +32,35 @@
   <form class="chart-pos-form chart-practice-form" method="post" action="{{.Practice.Save}}">
     <fieldset>
       <legend>계획 기록 · {{.TF}}</legend>
-      <p class="muted chart-note">차트의 박스를 클릭하면 가격을 가져옵니다.</p>
+      <p class="muted chart-note chart-practice-hint" aria-live="polite">차트의 박스를 클릭하면 가격을 가져옵니다.</p>
       <label>종류 <select name="kind">
         <option value="other">기타</option>
         <option value="order_block"{{if eq $form.Kind "order_block"}} selected{{end}}>오더블록</option>
         <option value="fvg"{{if eq $form.Kind "fvg"}} selected{{end}}>FVG</option>
+        <option value="cup_handle"{{if eq $form.Kind "cup_handle"}} selected{{end}}>컵앤핸들</option>
       </select></label>
-      <label>방향 <select name="direction">
+      <button type="button" class="chart-practice-clear" hidden>클릭 초기화</button>
+      <input type="hidden" name="cup_left_t" value="{{with $form.Cup}}{{.LeftAt.Unix}}{{end}}">
+      <input type="hidden" name="cup_bottom_t" value="{{with $form.Cup}}{{.BottomAt.Unix}}{{end}}">
+      <input type="hidden" name="cup_right_t" value="{{with $form.Cup}}{{.RightAt.Unix}}{{end}}">
+      <input type="hidden" name="cup_handle_t" value="{{with $form.Cup}}{{.HandleAt.Unix}}{{end}}">
+      <label class="chart-practice-box"{{if eq $form.Kind "cup_handle"}} hidden{{end}}>방향 <select name="direction">
         <option value="bull">상승</option>
         <option value="bear"{{if eq $form.Direction "bear"}} selected{{end}}>하락</option>
       </select></label>
-      <span class="chart-pos-row">
-        <label>상단 <input name="top" inputmode="decimal" size="12" value="{{$form.Top}}" required></label>
-        <label>하단 <input name="bottom" inputmode="decimal" size="12" value="{{$form.Bottom}}" required></label>
-        <label>손절가 <input name="stop" inputmode="decimal" size="12" value="{{$form.Stop}}" required></label>
-        <label>1차 목표 <input name="target" inputmode="decimal" size="12" value="{{$form.Target}}" required></label>
+      <span class="chart-pos-row chart-practice-box"{{if eq $form.Kind "cup_handle"}} hidden{{end}}>
+        <label>상단 <input name="top" inputmode="decimal" size="12" value="{{$form.Top}}" required{{if eq $form.Kind "cup_handle"}} disabled{{end}}></label>
+        <label>하단 <input name="bottom" inputmode="decimal" size="12" value="{{$form.Bottom}}" required{{if eq $form.Kind "cup_handle"}} disabled{{end}}></label>
+        <label>손절가 <input name="stop" inputmode="decimal" size="12" value="{{$form.Stop}}" required{{if eq $form.Kind "cup_handle"}} disabled{{end}}></label>
+        <label>1차 목표 <input name="target" inputmode="decimal" size="12" value="{{$form.Target}}" required{{if eq $form.Kind "cup_handle"}} disabled{{end}}></label>
       </span>
+      {{with .Practice.CupPreview}}
+      <p class="chart-practice-preview">넥라인 {{.Neckline}} · 깊이 {{.Depth}} · 손절 {{.Stop}} · 최소 목표 {{.MinTarget}} · 최대 목표 {{.MaxTarget}}</p>
+      {{end}}
       <span class="chart-pos-row">
         <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="{{if $form.Deadline}}{{$form.Deadline}}{{end}}" required></label>
         <label>메모 <input name="note" maxlength="500" value="{{$form.Note}}"></label>
-        <button>기록 저장</button>
+        <button class="chart-practice-submit" name="cup_confirm" value="{{with .Practice.CupPreview}}{{.Confirmation}}{{end}}">{{if and (eq $form.Kind "cup_handle") (not .Practice.CupPreview)}}수준 미리보기{{else}}기록 저장{{end}}</button>
       </span>
     </fieldset>
   </form>
@@ -69,6 +78,8 @@
         <td>{{.Bottom}} – {{.Top}}<br>손절 {{.Stop}} · 목표 {{.Target}}</td>
         <td>{{.Deadline}}봉</td>
         <td data-outcome="{{.Outcome.Key}}">{{.Outcome.Label}}{{if .Provisional}} (기한 전){{end}}{{with .Outcome.At}} · {{.}}{{end}}
+          {{range .CupHalves}}<div>{{.Name}} · {{if .Fill.Label}}{{.Fill.Label}}{{else}}대기{{end}}{{with .EntryPrice}} {{.}}{{end}}{{with .Fill.At}} · {{.}}{{end}}
+            {{if .Exit.Key}}<br>청산 {{.Exit.Label}} {{.ExitPrice}} · {{.Exit.At}}{{with .R}} · {{.}}R{{end}}{{end}}</div>{{end}}
           {{range .Contacts}}<div>{{.Label}} · {{.At}}</div>{{end}}
           {{if or .Provisional (eq .Outcome.Key "pending") (eq .Outcome.Key "unavailable")}}<a href="{{.Evaluate}}">현재까지 결과 확인</a>{{end}}
         </td>

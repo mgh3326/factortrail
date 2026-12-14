@@ -2,6 +2,9 @@ package board
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"sort"
@@ -33,9 +36,15 @@ type practiceView struct {
 	CanSave                                 bool
 	Message                                 string
 	Form                                    predictions.PracticeRow
+	CupPreview                              *practiceCupPreview
 	Rows                                    []practiceRecord
 	Count, Graded                           int
 	ReachedRate, StoppedRate, TargetRate    string
+}
+
+type practiceCupPreview struct {
+	Neckline, Depth, Stop, MinTarget, MaxTarget string
+	Confirmation                                string
 }
 
 type practiceRecord struct {
@@ -43,6 +52,7 @@ type practiceRecord struct {
 	predictions.PracticeRow
 	CursorText, SavedText, KindText, DirectionText string
 	Outcome                                        practiceEventView
+	CupHalves                                      []practiceCupHalfView
 	Contacts                                       []practiceEventView
 	Evaluate                                       string
 }
@@ -54,16 +64,23 @@ type practiceBoxPrices struct {
 	Target string `json:"target"`
 }
 
+type practiceCupHalfView struct {
+	Name, EntryPrice, ExitPrice, R string
+	Fill, Exit                     practiceEventView
+}
+
 type practiceEventView struct {
 	Key, Label, At string
 }
 
 var practiceLabels = map[string]string{
-	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "bull": "상승", "bear": "하락",
+	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "cup_handle": "컵앤핸들", "bull": "상승", "bear": "하락",
 	"pending": "관찰 중", "unavailable": "봉 자료 부족", "not_reached": "미접촉",
 	"touched_top": "상단 접촉", "touched_mid": "중간 접촉", "touched_bottom": "하단 접촉",
 	"stopped": "손절", "target_first": "목표 먼저 도달", "closed_through": "종가 이탈",
 	"unresolved": "같은 봉에서 순서 불명",
+	"filled":     "체결", "break_unfilled": "돌파 미체결", "retest_unfilled": "리테스트 미체결",
+	"min_target": "최소 목표", "max_target": "최대 목표", "deadline_exit": "관찰 기한 종료",
 }
 
 func practiceURL(market, symbol, tf, cursor string, evaluate int64) string {
@@ -220,10 +237,13 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 			return
 		}
-		p.Form, ok = practiceForm(r, market, symbol, tf, cursor.At)
+		p.Form, ok = practiceForm(r, market, symbol, tf, cursor.At, in.bars[:index+1])
+		preview := practiceCupPreviewOf(p.Form)
 		switch {
 		case !p.CanSave || p.Cursor != q.Get("cursor") || !ok:
 			p.Message, status = "마감 봉과 방향, 가격 관계, 관찰 기한을 확인하세요.", http.StatusUnprocessableEntity
+		case preview != nil && r.PostFormValue("cup_confirm") != preview.Confirmation:
+			p.CupPreview = preview
 		case s.practice.InsertPractice(ctx, p.Form) != nil:
 			p.Message, status = "연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
 		default:
@@ -238,7 +258,92 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	s.renderChart(w, r, v, status)
 }
 
-func practiceForm(r *http.Request, market, symbol, tf string, at time.Time) (predictions.PracticeRow, bool) {
+// practiceCupAnchorLevels derives the cup levels and checks the long stop.
+func practiceCupAnchorLevels(cup *predictions.PracticeCupAnchors) (chartseries.CupLevels, *big.Rat, *big.Rat, bool) {
+	var levels chartseries.CupLevels
+	if cup == nil {
+		return levels, nil, nil, false
+	}
+	left, ok := exactPrice(cup.Left)
+	if !ok {
+		return levels, nil, nil, false
+	}
+	bottom, ok := exactPrice(cup.Bottom)
+	if !ok {
+		return levels, nil, nil, false
+	}
+	right, ok := exactPrice(cup.Right)
+	if !ok {
+		return levels, nil, nil, false
+	}
+	handle, ok := exactPrice(cup.Handle)
+	if !ok {
+		return levels, nil, nil, false
+	}
+	levels, ok = chartseries.CupHandleLevels(left, right, bottom)
+	if !ok || handle.Sign() <= 0 || handle.Cmp(levels.Neckline) >= 0 {
+		return levels, nil, nil, false
+	}
+	return levels, bottom, handle, true
+}
+
+func practiceCupForm(r *http.Request, bars []chartBar) (*predictions.PracticeCupAnchors, chartseries.CupLevels, *big.Rat, *big.Rat, bool) {
+	var cup predictions.PracticeCupAnchors
+	points := []struct {
+		name  string
+		at    *time.Time
+		price *string
+		high  bool
+	}{
+		{"cup_left_t", &cup.LeftAt, &cup.Left, true},
+		{"cup_bottom_t", &cup.BottomAt, &cup.Bottom, false},
+		{"cup_right_t", &cup.RightAt, &cup.Right, true},
+		{"cup_handle_t", &cup.HandleAt, &cup.Handle, false},
+	}
+	previous := -1
+	for _, point := range points {
+		seconds, err := strconv.ParseInt(r.PostFormValue(point.name), 10, 64)
+		if err != nil {
+			return nil, chartseries.CupLevels{}, nil, nil, false
+		}
+		at := time.Unix(seconds, 0).UTC()
+		i := practiceIndex(bars, at)
+		if i <= previous || !bars[i].At.Equal(at) || !bars[i].Known || bars[i].Partial {
+			return nil, chartseries.CupLevels{}, nil, nil, false
+		}
+		bar := bars[i]
+		*point.at, *point.price = bar.At, bar.LowS
+		if point.high {
+			*point.price = bar.HighS
+		}
+		previous = i
+	}
+	levels, bottom, handle, ok := practiceCupAnchorLevels(&cup)
+	return &cup, levels, bottom, handle, ok
+}
+
+func practiceCupPreviewOf(row predictions.PracticeRow) *practiceCupPreview {
+	levels, _, handle, ok := practiceCupAnchorLevels(row.Cup)
+	if !ok {
+		return nil
+	}
+	preview := &practiceCupPreview{
+		Neckline: exactDecimal(levels.Neckline), Depth: exactDecimal(levels.Depth),
+		Stop: exactDecimal(handle), MinTarget: exactDecimal(levels.MinTarget), MaxTarget: exactDecimal(levels.MaxTarget),
+	}
+	cup := row.Cup
+	// Compare the current plan with the preview without keeping server-side form state.
+	fields := []string{
+		row.Market, row.Symbol, row.TF, practiceTime(row.CursorAt),
+		practiceTime(cup.LeftAt), cup.Left, practiceTime(cup.BottomAt), cup.Bottom,
+		practiceTime(cup.RightAt), cup.Right, practiceTime(cup.HandleAt), cup.Handle,
+		preview.Neckline, preview.Depth, preview.Stop, preview.MinTarget, preview.MaxTarget,
+	}
+	preview.Confirmation = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q", fields))))
+	return preview
+}
+
+func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars []chartBar) (predictions.PracticeRow, bool) {
 	value := func(name string) string { return strings.TrimSpace(r.PostFormValue(name)) }
 	deadline, _ := strconv.Atoi(value("deadline"))
 	row := predictions.PracticeRow{
@@ -247,14 +352,28 @@ func practiceForm(r *http.Request, market, symbol, tf string, at time.Time) (pre
 		Top: value("top"), Bottom: value("bottom"), Stop: value("stop"), Target: value("target"),
 		Deadline: deadline, Note: value("note"),
 	}
-	for _, price := range []string{row.Top, row.Bottom, row.Stop, row.Target} {
-		if len(price) > 64 || strings.Trim(price, "0123456789.") != "" {
-			return row, false
+	valid := false
+	if row.Kind == chartseries.PatternCup {
+		cup, levels, bottom, handle, ok := practiceCupForm(r, bars)
+		if ok {
+			row.Direction = "bull" // a cup & handle practice is inherently long
+			row.Cup = cup
+			row.Top = exactDecimal(levels.Neckline)
+			row.Bottom = exactDecimal(bottom)
+			row.Stop = exactDecimal(handle)
+			row.Target = exactDecimal(levels.MaxTarget)
+			valid = true
 		}
+	} else {
+		for _, price := range []string{row.Top, row.Bottom, row.Stop, row.Target} {
+			if len(price) > 64 || strings.Trim(price, "0123456789.") != "" {
+				return row, false
+			}
+		}
+		_, _, valid = practiceLevels(row)
+		valid = valid && (row.Kind == "order_block" || row.Kind == "fvg" || row.Kind == "other")
 	}
-	_, _, valid := practiceLevels(row)
-	return row, valid && (row.Kind == "order_block" || row.Kind == "fvg" || row.Kind == "other") &&
-		row.Deadline >= 1 && row.Deadline <= predictions.PracticeMaxDeadline &&
+	return row, valid && row.Deadline >= 1 && row.Deadline <= predictions.PracticeMaxDeadline &&
 		utf8.ValidString(row.Note) && utf8.RuneCountInString(row.Note) <= 500
 }
 
@@ -306,7 +425,22 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		for _, event := range outcome.Touches {
 			record.Contacts = append(record.Contacts, practiceEventText(event))
 		}
+		if outcome.Cup != nil {
+			for _, item := range []struct {
+				name string
+				half practiceCupHalf
+			}{{"돌파 절반", outcome.Cup.Break}, {"리테스트 절반", outcome.Cup.Retest}} {
+				record.CupHalves = append(record.CupHalves, practiceCupHalfView{
+					Name: item.name, Fill: practiceEventText(item.half.Fill), Exit: practiceEventText(item.half.Exit),
+					EntryPrice: item.half.EntryPrice, ExitPrice: item.half.ExitPrice, R: item.half.R,
+				})
+			}
+		}
 		p.Rows = append(p.Rows, record)
+		// The summary rates describe box contacts and target-first outcomes.
+		if row.Kind == chartseries.PatternCup {
+			continue
+		}
 		if outcome.Provisional {
 			continue
 		}

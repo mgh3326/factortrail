@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -121,7 +122,7 @@ func (m *practiceMemory) ListPractice(_ context.Context, market, symbol string) 
 	return out, nil
 }
 
-func practiceHandler(t *testing.T) (http.Handler, *practiceMemory) {
+func practiceHandler(t *testing.T) (http.Handler, *practiceMemory, practiceChartSource) {
 	t.Helper()
 	candles := [][4]string{
 		{"12", "12", "10", "11"}, {"11", "14", "11", "14"}, {"15", "16", "15", "16"},
@@ -143,7 +144,7 @@ func practiceHandler(t *testing.T) (http.Handler, *practiceMemory) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, mem
+	return h, mem, source
 }
 
 func practiceSlot(slot int) int64 {
@@ -161,7 +162,7 @@ func practicePageLink(t *testing.T, body, label string) string {
 }
 
 func TestPracticeChartSteppingAndNoLookAhead(t *testing.T) {
-	h, _ := practiceHandler(t)
+	h, _, _ := practiceHandler(t)
 	live := request(t, h, http.MethodGet, chartPath+"1h", false, http.StatusOK)
 	entry := practicePageLink(t, live, "연습 모드")
 	page := request(t, h, http.MethodGet, entry, false, http.StatusOK)
@@ -209,7 +210,7 @@ func TestPracticeChartSteppingAndNoLookAhead(t *testing.T) {
 }
 
 func TestPracticeChartSavesAtCursorAndGradesOnReplayOrDemand(t *testing.T) {
-	h, mem := practiceHandler(t)
+	h, mem, _ := practiceHandler(t)
 	entry := practiceURL("upbit", "KRW-BTC", "1h", "", 0)
 	start := request(t, h, http.MethodGet, entry+"&start=2026-01-02T10%3A00", false, http.StatusOK)
 	action := regexp.MustCompile("method=\"post\" action=\"([^\"]+)\"").FindStringSubmatch(start)
@@ -307,5 +308,256 @@ func TestPracticeEquityOutcomesRequireSessionContinuity(t *testing.T) {
 				t.Fatalf("got %+v, want %s at %s", outcome, tc.want, observation.At)
 			}
 		})
+	}
+}
+
+func TestPracticeCupOutcome(t *testing.T) {
+	cases := []struct {
+		name, result              string
+		candles                   [][3]string
+		breakFill, breakExit      int
+		retestFill, retestExit    int
+		breakReason, retestReason string
+		breakPrice, retestPrice   string
+		breakR, retestR           string
+	}{
+		{
+			name: "break then retest then both targets", result: "max_target",
+			candles:   [][3]string{{"104", "99", "103"}, {"108", "100", "106"}, {"110", "103", "109"}, {"121", "106", "120"}},
+			breakFill: 1, breakExit: 3, retestFill: 2, retestExit: 4,
+			breakReason: "min_target", retestReason: "max_target",
+			breakPrice: "110", retestPrice: "120", breakR: "1", retestR: "2",
+		},
+		{
+			name: "target before retest", result: "min_target",
+			candles:   [][3]string{{"110", "99", "109"}, {"108", "99", "104"}},
+			breakFill: 1, breakExit: 1, breakReason: "min_target", breakPrice: "110", breakR: "1",
+		},
+		{
+			name: "stop before strict break", result: "stopped",
+			candles: [][3]string{{"100", "90", "95"}, {"104", "99", "103"}},
+		},
+		{
+			name: "stop after break also fills retest", result: "stopped",
+			candles:   [][3]string{{"104", "99", "103"}, {"108", "89", "103"}},
+			breakFill: 1, breakExit: 2, retestFill: 2, retestExit: 2,
+			breakReason: "stopped", retestReason: "stopped",
+			breakPrice: "90", retestPrice: "90", breakR: "-1", retestR: "-1",
+		},
+		{
+			name: "deadline exits both at close", result: "deadline_exit",
+			candles:   [][3]string{{"104", "100", "103"}, {"108", "100", "105"}},
+			breakFill: 1, breakExit: 2, retestFill: 2, retestExit: 2,
+			breakReason: "deadline_exit", retestReason: "deadline_exit",
+			breakPrice: "105", retestPrice: "105", breakR: "0.5", retestR: "0.5",
+		},
+		{
+			name: "deadline without retest", result: "deadline_exit",
+			candles:   [][3]string{{"104", "100", "103"}, {"108", "101", "106"}},
+			breakFill: 1, breakExit: 2, breakReason: "deadline_exit", breakPrice: "106", breakR: "0.6",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := predictions.PracticeRow{
+				Market: "upbit", Kind: chartseries.PatternCup, Deadline: len(tc.candles), CursorAt: practiceBase,
+				Cup: &predictions.PracticeCupAnchors{Left: "100", Bottom: "80", Right: "100", Handle: "90"},
+			}
+			// A break, stop and target on the cursor or past the deadline must be ignored.
+			bars := []chartBar{practiceTestBar(0, "130", "80", "105")}
+			for i, c := range tc.candles {
+				bars = append(bars, practiceTestBar(i+1, c[0], c[1], c[2]))
+			}
+			bars[1].OpenS = bars[1].LowS
+			bars = append(bars, practiceTestBar(len(bars), "130", "80", "105"))
+			got := observePractice(row, bars, bars[len(bars)-1].End, false)
+			if got.Result.Key != tc.result || got.Cup == nil || got.Provisional {
+				t.Fatalf("outcome = %+v, want %s", got, tc.result)
+			}
+			check := func(half practiceCupHalf, unfilled string, fill, exit int, reason, price, r string) {
+				t.Helper()
+				if fill == 0 {
+					if half.Fill.Key != unfilled || half.Exit.Key != "" || half.R != "" {
+						t.Fatalf("unfilled half = %+v, want %s", half, unfilled)
+					}
+					return
+				}
+				if half.Fill.Key != "filled" || !half.Fill.At.Equal(bars[fill].At) || half.EntryPrice != "100" ||
+					half.Exit.Key != reason || !half.Exit.At.Equal(bars[exit].At) || half.ExitPrice != price || half.R != r {
+					t.Fatalf("half = %+v, want fill %d, exit %d (%s at %s), %sR", half, fill, exit, reason, price, r)
+				}
+			}
+			check(got.Cup.Break, "break_unfilled", tc.breakFill, tc.breakExit, tc.breakReason, tc.breakPrice, tc.breakR)
+			check(got.Cup.Retest, "retest_unfilled", tc.retestFill, tc.retestExit, tc.retestReason, tc.retestPrice, tc.retestR)
+		})
+	}
+}
+
+func TestPracticeCupPreviewsSharedLevelsBeforeSave(t *testing.T) {
+	h, mem, source := practiceHandler(t)
+	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(6), 10), 0), false, http.StatusOK)
+	action := regexp.MustCompile("method=\"post\" action=\"([^\"]+)\"").FindStringSubmatch(page)
+	if len(action) != 2 {
+		t.Fatal("missing practice form")
+	}
+	form := url.Values{"kind": {"cup_handle"}, "deadline": {"1"}}
+	for name, slot := range map[string]int{"left": 1, "bottom": 4, "right": 5, "handle": 6} {
+		form.Set("cup_"+name+"_t", strconv.FormatInt(practiceSlot(slot), 10))
+	}
+	post := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, html.UnescapeString(action[1]), strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://example.com")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	form.Set("cup_handle_t", strconv.FormatInt(practiceSlot(7), 10))
+	if rec := post(); rec.Code != http.StatusUnprocessableEntity || len(mem.rows) != 0 {
+		t.Fatalf("future anchor: status %d, rows %d", rec.Code, len(mem.rows))
+	}
+	form.Set("cup_handle_t", strconv.FormatInt(practiceSlot(6), 10))
+	rec := post()
+	if rec.Code != http.StatusOK || len(mem.rows) != 0 {
+		t.Fatalf("preview: status %d, rows %d", rec.Code, len(mem.rows))
+	}
+	left, _ := exactPrice("14")
+	right, _ := exactPrice("16")
+	bottom, _ := exactPrice("11.5")
+	levels, ok := chartseries.CupHandleLevels(left, right, bottom)
+	if !ok {
+		t.Fatal("invalid test anchors")
+	}
+	requireText(t, rec.Body.String(), "넥라인 "+exactDecimal(levels.Neckline), "깊이 "+exactDecimal(levels.Depth),
+		"손절 12", "최소 목표 "+exactDecimal(levels.MinTarget), "최대 목표 "+exactDecimal(levels.MaxTarget))
+
+	confirmation := func(html string) string {
+		t.Helper()
+		match := regexp.MustCompile(`name="cup_confirm" value="([^"]+)"`).FindStringSubmatch(html)
+		if len(match) != 2 {
+			t.Fatal("missing preview confirmation")
+		}
+		return match[1]
+	}
+	original := confirmation(rec.Body.String())
+	form.Set("cup_confirm", original)
+	// A provider correction changes the right rim while the preview is open.
+	source[5].High = "17"
+	rec = post()
+	if rec.Code != http.StatusOK || len(mem.rows) != 0 {
+		t.Fatalf("stale confirmation: status %d, rows %d", rec.Code, len(mem.rows))
+	}
+	requireText(t, rec.Body.String(), "넥라인 17", "최소 목표 18.25", "최대 목표 19.5")
+	corrected := confirmation(rec.Body.String())
+	if corrected == original {
+		t.Fatal("different anchors returned the same confirmation")
+	}
+	form.Set("cup_confirm", corrected)
+	rec = post()
+	if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 {
+		t.Fatalf("save: status %d, rows %d", rec.Code, len(mem.rows))
+	}
+	row := mem.rows[0]
+	if row.Kind != chartseries.PatternCup || row.Cup == nil || row.Cup.RightAt.Unix() != practiceSlot(5) ||
+		row.Stop != "12" || row.Target != "19.5" {
+		t.Fatalf("saved cup row: %+v", row)
+	}
+	stepped := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(7), 10), 0), false, http.StatusOK)
+	requireText(t, stepped, "돌파 절반", "리테스트 절반", "리테스트 미체결")
+}
+
+func TestPracticeCupRetestAndTargetOnSameBar(t *testing.T) {
+	row := predictions.PracticeRow{
+		Market: "upbit", Kind: chartseries.PatternCup, Deadline: 2, CursorAt: practiceBase,
+		Cup: &predictions.PracticeCupAnchors{Left: "100", Bottom: "80", Right: "100", Handle: "90"},
+	}
+	for _, tc := range []struct {
+		open, high, result, retest, retestExit string
+	}{
+		{"110", "121", "min_target", "retest_unfilled", ""},
+		{"1.1e2", "121", "min_target", "retest_unfilled", ""},
+		{"105", "111", "unresolved", "unresolved", ""},
+		{"100", "121", "max_target", "filled", "max_target"},
+	} {
+		t.Run(tc.open, func(t *testing.T) {
+			bars := []chartBar{
+				practiceTestBar(0, "100", "95", "98"),
+				practiceTestBar(1, "104", "100", "103"),
+				practiceTestBar(2, tc.high, "99", "105"),
+			}
+			bars[1].OpenS = "100"
+			bars[2].OpenS = tc.open
+			got := observePractice(row, bars, bars[2].End, false)
+			if got.Cup == nil || got.Result.Key != tc.result ||
+				got.Cup.Break.Exit.Key != "min_target" || got.Cup.Break.R != "1" ||
+				got.Cup.Retest.Fill.Key != tc.retest || got.Cup.Retest.Exit.Key != tc.retestExit {
+				t.Fatalf("outcome %+v, halves %+v", got, got.Cup)
+			}
+		})
+	}
+}
+
+func TestPracticeCupOpenAndIntrabarOrder(t *testing.T) {
+	cases := []struct {
+		name, open, high, low, last                   string
+		heldRetest                                    bool
+		result, breakExit, breakPrice, breakR         string
+		retestEntry, retestExit, retestPrice, retestR string
+	}{
+		{"held targets at open", "121", "121", "89", "95", true,
+			"max_target", "min_target", "121", "2.1", "100", "max_target", "121", "2.1"},
+		{"gap through pending retest and stop", "90", "121", "89", "105", false,
+			"stopped", "stopped", "90", "-1", "90", "stopped", "90", "0"},
+		{"held halves stop first at open", "90", "121", "89", "105", true,
+			"stopped", "stopped", "90", "-1", "100", "stopped", "90", "-1"},
+		{"downward retest then stop", "105", "106", "89", "95", false,
+			"stopped", "stopped", "90", "-1", "100", "stopped", "90", "-1"},
+		{"retest at open then minimum target", "95", "112", "94", "111", false,
+			"deadline_exit", "min_target", "110", "1", "95", "deadline_exit", "111", "1.6"},
+		{"independent first target with two held halves", "105", "111", "99", "106", true,
+			"deadline_exit", "min_target", "110", "1", "100", "deadline_exit", "106", "0.6"},
+		{"keep open target despite ambiguous second exit", "111", "121", "89", "105", true,
+			"unresolved", "min_target", "111", "1.1", "100", "unresolved", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bars := []chartBar{
+				practiceTestBar(0, "100", "95", "98"),
+				practiceTestBar(1, "104", "100", "103"),
+			}
+			bars[1].OpenS = "100"
+			if tc.heldRetest {
+				bar := practiceTestBar(len(bars), "106", "100", "105")
+				bar.OpenS = "103"
+				bars = append(bars, bar)
+			}
+			bar := practiceTestBar(len(bars), tc.high, tc.low, tc.last)
+			bar.OpenS = tc.open
+			bars = append(bars, bar)
+			row := predictions.PracticeRow{
+				Market: "upbit", Kind: chartseries.PatternCup, Deadline: len(bars) - 1, CursorAt: practiceBase,
+				Cup: &predictions.PracticeCupAnchors{Left: "100", Bottom: "80", Right: "100", Handle: "90"},
+			}
+			got := observePractice(row, bars, bar.End, false)
+			if got.Cup == nil || got.Result.Key != tc.result ||
+				got.Cup.Break.Exit.Key != tc.breakExit || got.Cup.Break.ExitPrice != tc.breakPrice || got.Cup.Break.R != tc.breakR ||
+				got.Cup.Retest.EntryPrice != tc.retestEntry || got.Cup.Retest.Exit.Key != tc.retestExit ||
+				got.Cup.Retest.ExitPrice != tc.retestPrice || got.Cup.Retest.R != tc.retestR {
+				t.Fatalf("outcome %+v, halves %+v", got, got.Cup)
+			}
+		})
+	}
+}
+
+func TestPracticeCupCompletesWithExponentOpen(t *testing.T) {
+	row := predictions.PracticeRow{
+		Market: "upbit", Kind: chartseries.PatternCup, Deadline: 1, CursorAt: practiceBase,
+		Cup: &predictions.PracticeCupAnchors{Left: "100", Bottom: "80", Right: "100", Handle: "90"},
+	}
+	bars := []chartBar{practiceTestBar(0, "100", "95", "98"), practiceTestBar(1, "104", "99", "103")}
+	bars[1].OpenS = "1e2"
+	got := observePractice(row, bars, bars[1].End, false)
+	if got.Cup == nil || got.Cup.Break.Fill.Key != "filled" || got.Cup.Break.Exit.Key != "deadline_exit" {
+		t.Fatalf("outcome %+v, halves %+v", got, got.Cup)
 	}
 }

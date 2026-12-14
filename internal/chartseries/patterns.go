@@ -118,6 +118,48 @@ type Pattern struct {
 	VolUnknown bool
 }
 
+// CupLevels are the price levels pattern-v1 derives from cup anchors.
+// Neckline is the right rim. Depth is measured from the lower rim to the
+// cup bottom, as in the detector; the targets use that same depth.
+type CupLevels struct {
+	Neckline  *big.Rat
+	Depth     *big.Rat
+	MinTarget *big.Rat
+	MaxTarget *big.Rat
+}
+
+// CupHandleLevels derives manual practice targets from the right neckline.
+// It shares the detector’s depth and target-offset calculations.
+func CupHandleLevels(rim1, rim2, bottom *big.Rat) (CupLevels, bool) {
+	return cupHandleLevels(rim1, rim2, bottom, false)
+}
+
+func cupHandleLevels(rim1, rim2, bottom *big.Rat, useLowerRimForTargets bool) (CupLevels, bool) {
+	if rim1 == nil || rim2 == nil || bottom == nil || rim1.Sign() <= 0 || rim2.Sign() <= 0 || bottom.Sign() <= 0 {
+		return CupLevels{}, false
+	}
+	near := rim1
+	if rim2.Cmp(near) < 0 {
+		near = rim2
+	}
+	depth := new(big.Rat).Sub(near, bottom)
+	if depth.Sign() <= 0 {
+		return CupLevels{}, false
+	}
+	targetBase := rim2
+	if useLowerRimForTargets {
+		targetBase = near
+	}
+	minTarget := new(big.Rat).Mul(depth, patHalf)
+	minTarget.Add(minTarget, targetBase)
+	return CupLevels{
+		Neckline:  new(big.Rat).Set(rim2),
+		Depth:     depth,
+		MinTarget: minTarget,
+		MaxTarget: new(big.Rat).Add(targetBase, depth),
+	}, true
+}
+
 // patBar is one closed, fully covered bar of a series.
 type patBar struct {
 	at, end          time.Time
@@ -351,16 +393,14 @@ func cupHandle(bars []patBar, r1, r2 patPivot, lows []patPivot) (Pattern, bool) 
 			bIdx = k
 		}
 	}
-	near, far := r1.price, r2.price
-	if near.Cmp(far) > 0 {
-		near, far = far, near
-	}
-	var depth *big.Rat
+	var levels CupLevels
 	if bIdx >= 0 {
 		p.MiddleAt, p.Middle = bars[bIdx].at, bars[bIdx].low
-		depth = new(big.Rat).Sub(near, bars[bIdx].low) // N − B
+		// Keep the detector’s existing targets for unequal rims.
+		levels, _ = cupHandleLevels(r1.price, r2.price, bars[bIdx].low, true)
 	}
-	if depth == nil || depth.Sign() <= 0 {
+	depth := levels.Depth
+	if depth == nil {
 		// No interior bar or no measurable depth: no bowl shape at all.
 		p.State, p.Rejected = PatRejectedV, PatRejectedV
 		return p, true
@@ -391,9 +431,8 @@ func cupHandle(bars []patBar, r1, r2 patPivot, lows []patPivot) (Pattern, bool) 
 		p.State, p.Rejected = PatRejectedV, PatRejectedV
 		return p, true
 	}
-	p.MinTarget = new(big.Rat).Mul(depth, patHalf)
-	p.MinTarget.Add(p.MinTarget, near)          // N + 0.5D
-	p.MaxTarget = new(big.Rat).Add(near, depth) // N + D
+	p.MinTarget = levels.MinTarget
+	p.MaxTarget = levels.MaxTarget
 
 	// The handle is the first confirmed pivot low after the right rim and
 	// before any close above it; it is fixed once set — a later deeper low

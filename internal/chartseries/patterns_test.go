@@ -327,6 +327,29 @@ func TestCupLevelsAndVolume(t *testing.T) {
 	}
 }
 
+func TestCupHandleLevelsFromAnchors(t *testing.T) {
+	r1, _ := new(big.Rat).SetString("100")
+	r2, _ := new(big.Rat).SetString("101")
+	bottom, _ := new(big.Rat).SetString("80")
+	levels, ok := CupHandleLevels(r1, r2, bottom)
+	if !ok {
+		t.Fatal("valid cup anchors rejected")
+	}
+	for _, level := range []struct {
+		name string
+		got  *big.Rat
+		want string
+	}{
+		{"neckline", levels.Neckline, "101"}, {"depth", levels.Depth, "20"},
+		{"min target", levels.MinTarget, "111"}, {"max target", levels.MaxTarget, "121"},
+	} {
+		wantPatPrice(t, level.name, level.got, level.want)
+	}
+	if _, ok := CupHandleLevels(r1, r2, r2); ok {
+		t.Error("a bottom at the rim gave a positive-depth cup")
+	}
+}
+
 func TestCupStates(t *testing.T) {
 	pivots := cupPivots()
 	run := func(tail ...patCandle) Pattern {

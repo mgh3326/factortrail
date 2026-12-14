@@ -98,6 +98,37 @@ func TestDSNUsesTheBoardRules(t *testing.T) {
 	}
 }
 
+func TestCupPracticeMigrationIsEmbedded(t *testing.T) {
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sql string
+	for _, m := range all {
+		if m.Version == "0007_chart_practice_cup_handle" {
+			sql = m.SQL
+		}
+	}
+	if sql == "" {
+		t.Fatal("0007_chart_practice_cup_handle migration missing")
+	}
+	for _, want := range []string{
+		"CREATE TABLE factortrail.chart_practice_cup_handle",
+		"cup_left_at timestamptz NOT NULL", "cup_left numeric NOT NULL",
+		"cup_bottom_at timestamptz NOT NULL", "cup_bottom numeric NOT NULL",
+		"cup_right_at timestamptz NOT NULL", "cup_right numeric NOT NULL",
+		"cup_handle_at timestamptz NOT NULL", "cup_handle numeric NOT NULL",
+		"'cup_handle'", "factortrail.chart_practice_id_seq",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("0007 migration lacks %q", want)
+		}
+	}
+	if strings.Contains(sql, "ALTER TABLE factortrail.chart_practice\n") || strings.Contains(sql, "DROP ") {
+		t.Error("0007 migration mutates legacy practice storage")
+	}
+}
+
 func TestMigrationsAreOrderedAndStayInTheirSchema(t *testing.T) {
 	all, err := Migrations()
 	if err != nil || len(all) == 0 {
