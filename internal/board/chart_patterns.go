@@ -53,6 +53,8 @@ type jPattern struct {
 	Badge   string `json:"badge"`
 	Label   string `json:"label"`
 	Title   string `json:"title"`
+
+	neckline *big.Rat
 }
 
 // chartPatternRow is one line of the pattern list under the status panel.
@@ -150,6 +152,7 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		}
 		if p.Neckline != nil {
 			j.Neck, j.NeckY = show(p.Neckline), ratFloat(p.Neckline)
+			j.neckline = new(big.Rat).Set(p.Neckline)
 		}
 		mark := func(t time.Time, price *big.Rat) (int64, float64) {
 			if price == nil {

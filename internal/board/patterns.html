@@ -1,0 +1,55 @@
+{{define "patterns-page"}}
+{{template "start" "패턴"}}
+<h1>패턴</h1>
+<p class="muted">pattern-v1이 찾은 이중 천장·이중 바닥·컵앤핸들 후보를 종목 차트와 같은 계산으로 모읍니다. 저장하지 않고 요청할 때 계산하며, 시장·시간 단위별 결과는 60초 동안 다시 씁니다.</p>
+<p class="muted">국내는 활성 종목 중 저장 일봉 20개 이상이고 최근 20봉 평균 거래대금 30억 원 이상(최대 600개), 미국은 5천만 달러 이상(최대 300개)을 읽습니다. 바이낸스는 BTC·ETH·SOL·XRP·BNB·DOGE(USDT)의 공개 현물 1h 마감 봉입니다.</p>
+<p class="muted">거리: 기준 종가에서 넥라인까지 ÷ 종가. 음수는 넥라인이 아래, 양수는 위입니다. 부호 없는 거리가 가까운 순서로 정렬합니다. 패턴이 형성된 뒤 지난 봉 중 읽을 수 없는 것이 있으면 상태를 알 수 없어 빼고 &ldquo;읽지 못한 종목&rdquo;에 개수를 적습니다.</p>
+<form action="/patterns" method="get">
+  <label>시장 <select name="market">
+    <option value="">전체</option>
+    {{range .Markets}}<option value="{{.URL}}"{{if eq .URL $.Market}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select></label>
+  <label>시간 단위 <select name="tf">
+    <option value="">전체</option>
+    <option value="1h"{{if eq .TF "1h"}} selected{{end}}>1h</option>
+    <option value="1d"{{if eq .TF "1d"}} selected{{end}}>1d</option>
+  </select></label>
+  <label>종류 <select name="kind">
+    <option value="">전체</option>
+    {{range .Kinds}}<option value="{{.URL}}"{{if eq .URL $.Kind}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select></label>
+  <label>상태 <select name="state">
+    <option value="">진행·종료(반려 제외)</option>
+    <option value="active"{{if eq .State "active"}} selected{{end}}>진행</option>
+    <option value="ended"{{if eq .State "ended"}} selected{{end}}>종료</option>
+    <option value="rejected"{{if eq .State "rejected"}} selected{{end}}>반려</option>
+  </select></label>
+  <button type="submit">조회</button>
+</form>
+<section aria-label="대상과 조회 시각">
+  <h2>대상</h2>
+  <div class="order-table"><table>
+    <thead><tr><th scope="col">시장</th><th scope="col">시간 단위</th><th scope="col">봉 구간</th><th scope="col">종목 수</th><th scope="col">조회 시각</th><th scope="col">참고</th></tr></thead>
+    <tbody>{{range .Sources}}<tr><th scope="row">{{.Name}}</th><td>{{.TF}}</td><td>{{.Window}}</td><td>{{.Symbols}}</td><td>{{.ReadAt}}</td><td>{{.Note}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+<section aria-label="패턴 후보">
+  <h2>패턴 후보 {{len .Rows}}건</h2>
+  {{if .Rows}}
+  <div class="order-table zone-table"><table>
+    <thead><tr><th scope="col">종목</th><th scope="col">종류</th><th scope="col">시간 단위</th><th scope="col">형성</th><th scope="col">상태</th><th scope="col">넥라인</th><th scope="col">거리</th><th scope="col">손절·목표</th><th scope="col">리테스트·거래량</th><th scope="col">마지막 마감 종가</th></tr></thead>
+    <tbody>{{range .Rows}}<tr><th scope="row"><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a>{{if .Name}}<small>{{.Name}}</small>{{end}}<small>{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.TF}}</td><td>{{.Formed}}</td><td>{{.State}}</td><td>{{.Neck}}</td><td>{{.Distance}}</td><td>{{.Levels}}</td><td>{{.Flags}}</td><td>{{.Close}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty" role="status">조건에 맞는 패턴 후보가 없습니다.</div>{{end}}
+</section>
+{{if .Failures}}
+<section aria-label="읽지 못한 종목">
+  <h2>읽지 못한 종목 {{len .Failures}}건</h2>
+  <div class="order-table"><table>
+    <thead><tr><th scope="col">종목</th><th scope="col">시간 단위</th><th scope="col">사유</th><th scope="col">차트</th></tr></thead>
+    <tbody>{{range .Failures}}<tr><th scope="row">{{.Symbol}}<small>{{.Market}}</small></th><td>{{.TF}}</td><td>{{.Reason}}</td><td><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a></td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+{{template "end"}}
+{{end}}

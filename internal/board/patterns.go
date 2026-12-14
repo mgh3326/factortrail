@@ -1,0 +1,410 @@
+package board
+
+import (
+	"context"
+	"math/big"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/memo"
+)
+
+// The pattern list (hk 8986) is the open pattern-v1 candidates of a bounded
+// universe, read out of the same chart payload a symbol chart draws. Nothing is
+// stored; one scan of a market and timeframe is shared for patternCacheTTL.
+const (
+	patternCacheTTL = time.Minute
+	patternReads    = 4
+)
+
+var patternScanBudget, patternSymbolBudget = 60 * time.Second, 20 * time.Second
+
+type patternGroup = scanGroup
+
+var patternGroups = []patternGroup{{"kr", "1d"}, {"us", "1d"}, {"binance", "1h"}, {"binance", "1d"}}
+
+var patternMarketNames = map[string]string{"kr": "국내 주식", "us": "미국 주식", "binance": "바이낸스 현물"}
+
+type patternState struct {
+	scans memo.Cache[patternGroup, patternScan]
+	reads chan struct{}
+}
+
+func newPatternState() *patternState {
+	return &patternState{
+		scans: memo.Cache[patternGroup, patternScan]{TTL: patternCacheTTL, Max: len(patternGroups), Now: readClock},
+		reads: make(chan struct{}, patternReads),
+	}
+}
+
+type patternCandidate struct {
+	Market, Symbol, Name, TF string
+	Pattern                  jPattern
+	Formed                   time.Time
+	Close                    string
+	CloseAt                  time.Time
+	DistancePct              float64
+	distance                 *big.Rat
+}
+
+type patternScan struct {
+	Patterns []patternCandidate
+	Failures []scanFailure
+	Symbols  int
+	Note     string
+	ReadAt   time.Time
+}
+
+type patternFilter struct{ Market, TF, Kind, State string }
+
+func parsePatternFilter(q url.Values) (patternFilter, bool) {
+	var f patternFilter
+	for key := range q {
+		if key != "market" && key != "tf" && key != "kind" && key != "state" && key != "state_group" {
+			return f, false
+		}
+	}
+	f.Market, f.TF, f.Kind, f.State = q.Get("market"), q.Get("tf"), q.Get("kind"), q.Get("state")
+	if f.State == "" {
+		f.State = q.Get("state_group")
+	}
+	ok := (f.Market == "" || patternMarketNames[f.Market] != "") &&
+		(f.TF == "" || f.TF == "1h" || f.TF == "1d") &&
+		(f.Kind == "" || patKindText[f.Kind] != "") &&
+		(f.State == "" || f.State == "active" || f.State == "ended" || f.State == "rejected")
+	return f, ok
+}
+
+func (f patternFilter) match(p patternCandidate) bool {
+	group := patternStateGroup(p)
+	if f.State != "" {
+		return group == f.State && (f.Kind == "" || p.Pattern.Kind == f.Kind)
+	}
+	return group != "rejected" && (f.Kind == "" || p.Pattern.Kind == f.Kind)
+}
+
+// patternStateGroup is the list filter's grouping, not a detector state:
+// active candidates still wait for a breakout or retest evidence, ended
+// candidates have a terminal answer, and rejected shapes stay hidden unless
+// the operator asks for them.
+func patternStateGroup(p patternCandidate) string {
+	if p.Pattern.Rejected != "" || p.Pattern.State == chartseries.PatRejectedV || p.Pattern.State == chartseries.PatRejectedHandle {
+		return "rejected"
+	}
+	switch p.Pattern.State {
+	case chartseries.PatForming, chartseries.PatTouched, chartseries.PatWaitingBreakout, chartseries.PatBreakTouch, chartseries.PatBreakClose:
+		return "active"
+	}
+	if p.Pattern.Retest == "pending" {
+		return "active"
+	}
+	return "ended"
+}
+
+// scanPatterns reads one group, shared for patternCacheTTL. As with the zone
+// scan, waiters share the load rather than tying it to one request context.
+func (s server) scanPatterns(ctx context.Context, group patternGroup) (patternScan, error) {
+	return s.patterns.scans.Get(ctx, group, func(context.Context) (patternScan, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), patternScanBudget)
+		defer cancel()
+		return s.readPatterns(ctx, group), nil
+	})
+}
+
+func (s server) readPatterns(ctx context.Context, group patternGroup) patternScan {
+	now := nowFunc()
+	scan := patternScan{ReadAt: now}
+	var symbols []scanSymbol
+	switch group.Market {
+	case "binance":
+		if s.binance == nil {
+			scan.Note = "바이낸스 봉 읽기가 설정되지 않았습니다"
+		} else {
+			symbols = make([]scanSymbol, len(zoneBinanceSymbols))
+			for i, symbol := range zoneBinanceSymbols {
+				symbols[i] = scanSymbol{Symbol: symbol}
+			}
+		}
+	case "kr", "us":
+		if s.patternUniverse == nil {
+			scan.Note = "저장 봉 종목 읽기가 설정되지 않았습니다"
+			break
+		}
+		rows, err := s.patternUniverse.ReadPatternUniverse(ctx, group.Market)
+		if err != nil {
+			scan.Note = "종목 목록을 읽지 못했습니다"
+			break
+		}
+		symbols = selectPatternUniverse(rows, group.Market)
+	}
+	scan.Symbols = len(symbols)
+	out := scanUniverse(ctx, group, symbols, s.patterns.reads, func(ctx context.Context, symbol scanSymbol) ([]patternCandidate, string) {
+		return s.symbolPatterns(ctx, group, symbol, now)
+	})
+	scan.Patterns, scan.Failures = out.Items, out.Failures
+	return scan
+}
+
+// symbolPatterns builds the chart of one symbol and returns its open patterns,
+// and why its bars could not be read or some candidates were left out.
+func (s server) symbolPatterns(ctx context.Context, group patternGroup, symbol scanSymbol, now time.Time) ([]patternCandidate, string) {
+	ctx, cancel := context.WithTimeout(ctx, patternSymbolBudget)
+	defer cancel()
+	chart := s
+	chart.predictions, chart.lines, chart.positions = nil, nil, nil
+	view := chart.chartFor(ctx, group.Market, symbol.Symbol, group.TF, now)
+	if view.Data == nil {
+		switch {
+		case ctx.Err() != nil:
+			return nil, "시간 초과로 읽지 못했습니다"
+		case view.Err != "":
+			return nil, view.Err
+		case len(view.Notes) > 0:
+			return nil, view.Notes[0]
+		}
+		return nil, "봉을 읽지 못했습니다"
+	}
+	last := newestClose(view.Data)
+	if last == nil {
+		return nil, "마감된 봉의 종가가 없습니다"
+	}
+	base := patternCandidate{Market: group.Market, Symbol: symbol.Symbol, Name: symbol.Name, TF: group.TF}
+	open, dropped := openPatterns(view.Data, base, last, now)
+	if dropped > 0 {
+		return open, "형성 뒤 봉이 없는 구간이 있어 상태를 알 수 없는 패턴 " + strconv.Itoa(dropped) + "개를 뺐습니다"
+	}
+	return open, ""
+}
+
+// patternUnproven reports whether a bar that ended after formed has no
+// readable evidence. The payload's slots carry their own end and adjacency, so
+// crypto holes inside the window count; for KR/US daily bars the same trading
+// calendar decides whether the next close after the newest bar has passed.
+func patternUnproven(d *chartData, formed int64, now time.Time) bool {
+	step := time.Duration(d.StepSec) * time.Second
+	formedAt := time.Unix(formed, 0)
+	var latestEnd time.Time
+	for i := range d.Bars {
+		bar := &d.Bars[i]
+		end := bar.end
+		if end.IsZero() {
+			end = time.Unix(bar.T, 0).Add(step)
+		}
+		if end.After(now) {
+			continue
+		}
+		if end.After(latestEnd) {
+			latestEnd = end
+		}
+		if !end.After(formedAt) {
+			continue
+		}
+		if !readable(*bar) || !bar.follows {
+			return true
+		}
+	}
+	if latestEnd.IsZero() {
+		return false
+	}
+	if d.Market == "binance" {
+		return !latestEnd.Add(step).After(now)
+	}
+	if d.TF == "1d" && (d.Market == "kr" || d.Market == "us") {
+		next := chartseries.DailyEndAfter(d.Market, latestEnd)
+		return !next.IsZero() && !next.After(now)
+	}
+	return false
+}
+
+// openPatterns picks every payload pattern, except those whose post-formation
+// evidence is incomplete. Distance is exact: neckline minus close, over close,
+// in percent, with the sign dropped only for sorting.
+func openPatterns(d *chartData, base patternCandidate, last *reference, now time.Time) ([]patternCandidate, int) {
+	var out []patternCandidate
+	dropped := 0
+	for _, p := range d.Patterns {
+		if p.neckline == nil || p.neckline.Sign() <= 0 {
+			continue
+		}
+		if patternUnproven(d, p.FormedT, now) {
+			dropped++
+			continue
+		}
+		row := base
+		row.Pattern, row.Formed = p, time.Unix(p.FormedT, 0)
+		gap := new(big.Rat).Sub(p.neckline, last.close)
+		gap.Quo(gap.Mul(gap, big.NewRat(100, 1)), last.close)
+		row.distance = new(big.Rat).Abs(gap)
+		row.DistancePct, _ = gap.Float64()
+		row.Close, row.CloseAt = displayNumber(last.text, d.Currency, displayPrice), last.at
+		out = append(out, row)
+	}
+	return out, dropped
+}
+
+type patternListRow struct {
+	Symbol, Name, Market, TF, Kind, Formed, State, Neck, Distance, Levels, Flags, Close, URL string
+}
+
+type patternSourceRow struct {
+	Name, TF, Window, ReadAt, Note string
+	Symbols                        int
+}
+
+type patternFailureRow struct{ Symbol, Market, TF, Reason, URL string }
+
+type patternsPage struct {
+	patternFilter
+	Sources  []patternSourceRow
+	Rows     []patternListRow
+	Failures []patternFailureRow
+}
+
+func (patternsPage) Markets() []link {
+	var out []link
+	for _, market := range []string{"kr", "us", "binance"} {
+		out = append(out, link{Name: patternMarketNames[market], URL: market})
+	}
+	return out
+}
+
+func (patternsPage) Kinds() []link {
+	return []link{
+		{Name: patKindText[chartseries.PatternDoubleTop], URL: chartseries.PatternDoubleTop},
+		{Name: patKindText[chartseries.PatternDoubleBottom], URL: chartseries.PatternDoubleBottom},
+		{Name: patKindText[chartseries.PatternCup], URL: chartseries.PatternCup},
+	}
+}
+
+func (s server) patternsPage(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	filter, ok := parsePatternFilter(query)
+	if err != nil || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	var groups []patternGroup
+	for _, g := range patternGroups {
+		if (filter.Market == "" || filter.Market == g.Market) && (filter.TF == "" || filter.TF == g.TF) {
+			groups = append(groups, g)
+		}
+	}
+	scans := make([]patternScan, len(groups))
+	errs := make([]error, len(groups))
+	var wg sync.WaitGroup
+	for i, group := range groups {
+		wg.Go(func() { scans[i], errs[i] = s.scanPatterns(r.Context(), group) })
+	}
+	wg.Wait()
+	if r.Context().Err() != nil {
+		return
+	}
+	s.render(w, r, "patterns-page", newPatternsPage(filter, groups, scans, errs), http.StatusOK)
+}
+
+func newPatternsPage(filter patternFilter, groups []patternGroup, scans []patternScan, errs []error) patternsPage {
+	page := patternsPage{patternFilter: filter}
+	var patterns []patternCandidate
+	for i, group := range groups {
+		scan := scans[i]
+		source := patternSourceRow{Name: patternMarketNames[group.Market], TF: group.TF, Symbols: scan.Symbols, Note: scan.Note}
+		for _, t := range chartTimeframes {
+			if t.TF == group.TF {
+				source.Window = "최근 " + strconv.Itoa(t.Days) + "일"
+			}
+		}
+		if errs[i] != nil {
+			source.Note = "읽기 실패"
+		} else {
+			source.ReadAt = scan.ReadAt.In(kst).Format("01-02 15:04:05") + " KST"
+		}
+		page.Sources = append(page.Sources, source)
+		for _, p := range scan.Patterns {
+			if filter.match(p) {
+				patterns = append(patterns, p)
+			}
+		}
+		for _, f := range scan.Failures {
+			page.Failures = append(page.Failures, patternFailureRow{f.Symbol, patternMarketNames[f.Market], f.TF, f.Reason,
+				chartLink(f.Market, f.Symbol, f.TF)})
+		}
+	}
+	sort.SliceStable(patterns, func(i, j int) bool {
+		a, b := patterns[i], patterns[j]
+		activeA, activeB := patternStateGroup(a) == "active", patternStateGroup(b) == "active"
+		if activeA != activeB {
+			return activeA
+		}
+		if order := a.distance.Cmp(b.distance); order != 0 {
+			return order < 0
+		}
+		if a.Market != b.Market {
+			return a.Market < b.Market
+		}
+		if a.Symbol != b.Symbol {
+			return a.Symbol < b.Symbol
+		}
+		if a.TF != b.TF {
+			return a.TF < b.TF
+		}
+		return a.Formed.After(b.Formed)
+	})
+	for _, p := range patterns {
+		page.Rows = append(page.Rows, newPatternRow(p))
+	}
+	return page
+}
+
+func newPatternRow(p patternCandidate) patternListRow {
+	row := patternListRow{
+		Symbol: p.Symbol, Name: p.Name, Market: patternMarketNames[p.Market], TF: p.TF,
+		Kind: patKindText[p.Pattern.Kind], Formed: chartTime(p.Formed, p.TF) + " KST", State: patStateText[p.Pattern.State],
+		Neck: p.Pattern.Neck, Distance: strconv.FormatFloat(p.DistancePct, 'f', 2, 64) + "%",
+		Close: p.Close + " (" + chartTime(p.CloseAt, p.TF) + " 봉)", URL: chartLink(p.Market, p.Symbol, p.TF),
+	}
+	if p.DistancePct > 0 {
+		row.Distance = "+" + row.Distance
+	}
+	var levels []string
+	if p.Pattern.Stop != "" {
+		levels = append(levels, "손절 "+p.Pattern.Stop)
+	}
+	if p.Pattern.Min != "" {
+		levels = append(levels, "1차 "+p.Pattern.Min)
+	}
+	if p.Pattern.Max != "" {
+		levels = append(levels, "2차 "+p.Pattern.Max)
+	}
+	row.Levels = "—"
+	if len(levels) > 0 {
+		row.Levels = joinComma(levels)
+	}
+	var flags []string
+	if p.Pattern.Retest != "" {
+		flags = append(flags, "리테스트 "+patRetestText[p.Pattern.Retest])
+	}
+	if p.Pattern.VolSeq {
+		flags = append(flags, "거래량 순서 충족")
+	}
+	if p.Pattern.VolUnknown {
+		flags = append(flags, "거래량 미확인")
+	}
+	row.Flags = "—"
+	if len(flags) > 0 {
+		row.Flags = joinComma(flags)
+	}
+	return row
+}
+
+func joinComma(parts []string) string {
+	out := parts[0]
+	for _, part := range parts[1:] {
+		out += ", " + part
+	}
+	return out
+}

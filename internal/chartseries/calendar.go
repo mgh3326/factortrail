@@ -77,6 +77,21 @@ func dailyEnd(market string, day time.Time) time.Time {
 	return clock(day, close, eastern).UTC()
 }
 
+// DailyEndAfter returns the next supported daily session close strictly after
+// after, or zero when the market has none in the calendar. Weekends, closures
+// and half-day close times come from the same calendar the bar adjacency rule
+// uses.
+func DailyEndAfter(market string, after time.Time) time.Time {
+	day := dayOf(market, after)
+	for i := 0; i < 16; i++ {
+		if end := dailyEnd(market, day); end.After(after) {
+			return end
+		}
+		day = day.AddDate(0, 0, 1)
+	}
+	return time.Time{}
+}
+
 func dailyFollows(market string, a, b time.Time) bool {
 	first, next := dayOf(market, a), dayOf(market, b)
 	if !next.After(first) {
