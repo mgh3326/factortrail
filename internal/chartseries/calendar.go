@@ -109,6 +109,12 @@ func segmentBounds(market, segment string, at time.Time) (time.Time, time.Time) 
 			return clock(day, bounds[0], seoul), clock(day, bounds[1], seoul)
 		}
 	} else if market == "us" {
+		if segment == "US_DAY" {
+			// The day-market windows are listed in a calendar; the listed
+			// windows run 10:00–18:00 KST (fillwire usminute calendar).
+			day := at.In(seoul)
+			return clock(day, 10*60, seoul), clock(day, 18*60, seoul)
+		}
 		day := at.In(eastern)
 		close := regularClose(market, day)
 		if close > 0 {
