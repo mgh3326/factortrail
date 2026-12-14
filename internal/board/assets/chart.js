@@ -43,6 +43,7 @@
     const obToggle = root.querySelector('.chart-ob-toggle');
     const fvgToggle = root.querySelector('.chart-fvg-toggle');
     const fvgWidth = root.querySelector('.chart-fvg-width');
+    const patToggle = root.querySelector('.chart-pat-toggle');
     const seed = root.querySelector('.chart-data');
     if (!LW || !holder || !seed) return;
     let data = JSON.parse(seed.textContent);
@@ -227,6 +228,8 @@
 
     let overlays = [];
     let fibSeries = [];
+    let patSeries = [];
+    let allMarkers = [];
     let byTime = new Map();
     let rangeSet = false;
 
@@ -536,6 +539,45 @@
       obLayer.boxes = d.ob || [];
       applyOb();
 
+      // Chart patterns (pattern-v1): a dotted sketch through the anchors, the
+      // neckline, the cup's dashed stop and dotted targets, and a state badge.
+      patSeries = [];
+      (d.patterns || []).forEach((p) => {
+        const color = p.kind === 'double_bottom' ? c.down : (p.kind === 'cup_handle' ? c.hit : c.up);
+        const col = alpha(color, p.faded ? 0.4 : 0.9);
+        const add = (s) => { if (s) patSeries.push(s); };
+        const pts = [];
+        if (p.first_t) pts.push({ time: p.first_t, value: p.first_y });
+        if (p.mid_t && p.mid_t !== p.first_t && p.mid_t !== p.second_t) pts.push({ time: p.mid_t, value: p.mid_y });
+        if (p.second_t) pts.push({ time: p.second_t, value: p.second_y });
+        add(line(pts, { color: col, lineWidth: 1, lineStyle: LW.LineStyle.Dotted, lastValueVisible: false, title: p.title }));
+        if (p.neck_t !== p.to_t) {
+          add(line([{ time: p.neck_t, value: p.neck_y }, { time: p.to_t, value: p.neck_y }], { color: col, lineWidth: 2, title: p.title }));
+        }
+        if (p.stop_y != null) {
+          add(line([{ time: p.handle_t || p.second_t, value: p.stop_y }, { time: p.to_t, value: p.stop_y }], {
+            color: alpha(c.miss, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.LargeDashed, title: '손절 ' + p.stop,
+          }));
+        }
+        [['1차 목표', p.min_y, p.min], ['2차 목표', p.max_y, p.max]].forEach(([name, y, ptxt]) => {
+          if (y == null) return;
+          add(line([{ time: p.second_t, value: y }, { time: p.to_t, value: y }], {
+            color: alpha(c.hit, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.Dashed, title: name + ' ' + ptxt,
+          }));
+        });
+        const above = p.kind !== 'double_bottom';
+        const anchor = (t, up) => {
+          if (t) markers.push({ time: t, position: up ? 'aboveBar' : 'belowBar', shape: 'circle', color: col, size: 1, pat: true });
+        };
+        anchor(p.first_t, above);
+        anchor(p.second_t, above);
+        anchor(p.mid_t, !above);
+        anchor(p.handle_t, false);
+        if (p.badge_t) {
+          markers.push({ time: p.badge_t, position: above ? 'aboveBar' : 'belowBar', shape: 'square', color: col, size: 1, text: p.badge, pat: true });
+        }
+      });
+
       (d.drawn || []).forEach((ln) => {
         (ln.segs || []).forEach((g) => {
           line([{ time: g.t1, value: g.y1 }, { time: g.t2, value: g.y2 }], { color: c.drawn, lineWidth: 2, title: g.label });
@@ -572,7 +614,9 @@
         });
       });
       markers.sort((a, b) => a.time - b.time);
+      allMarkers = markers;
       candles.setMarkers(markers);
+      applyPat();
 
       if (!rangeSet) {
         chart.timeScale().fitContent();
@@ -588,6 +632,13 @@
       fibSeries.forEach((s) => s.applyOptions({ visible: on }));
     }
     if (fibToggle) fibToggle.addEventListener('change', applyFib);
+
+    function applyPat() {
+      const on = !patToggle || patToggle.checked;
+      patSeries.forEach((s) => s.applyOptions({ visible: on }));
+      candles.setMarkers(allMarkers.filter((m) => on || !m.pat));
+    }
+    if (patToggle) patToggle.addEventListener('change', applyPat);
 
     function showLegend(t) {
       if (!legend) return;

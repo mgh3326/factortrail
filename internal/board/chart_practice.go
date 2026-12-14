@@ -127,13 +127,15 @@ func buildPracticeChart(v *chartView, in chartInput, index int) {
 	series := make([]chartseries.Bar, len(bars))
 	for i, b := range bars {
 		series[i] = chartseries.Bar{
-			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS},
+			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
 			End: b.End, Complete: b.Known && !b.Partial,
 			EndsSeries: i < index && !bars[i+1].Follows,
 		}
 	}
 	q := chartseries.Request{Market: retroMarket(v.Market), TF: in.tf, From: bars[0].At, Until: in.now, AsOf: in.now}
-	for _, p := range chartseries.Detect(q, series).Pivots {
+	detection := chartseries.Detect(q, series)
+	in.patterns = chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
+	for _, p := range detection.Pivots {
 		if v.Market == "binance" {
 			in.fvgSwings = append(in.fvgSwings, p)
 			continue

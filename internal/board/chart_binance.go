@@ -35,7 +35,7 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 		b := &bars[i]
 		b.Received = received
 		series[i] = chartseries.Bar{
-			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS},
+			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
 			End: b.End, Complete: b.Known,
 		}
 	}
@@ -47,7 +47,9 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 		// Daily detection uses an exclusive UTC date boundary.
 		q.Until = now.UTC().Truncate(24 * time.Hour)
 	}
-	in.pivots = chartPivotRows(chartseries.Detect(q, series).Pivots, in.currency)
+	detection := chartseries.Detect(q, series)
+	in.pivots = chartPivotRows(detection.Pivots, in.currency)
+	in.patterns = chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
 	return in, true
 }
 
@@ -56,7 +58,7 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 func binanceChartBars(klines []binancepublic.Kline) []chartBar {
 	bars := make([]chartBar, 0, len(klines))
 	for i, k := range klines {
-		bar := chartBar{At: k.Open, End: k.Close, Volume: paneNumber(&k.BaseVolume), OpenS: k.O, HighS: k.H, LowS: k.L, CloseS: k.C}
+		bar := chartBar{At: k.Open, End: k.Close, Volume: paneNumber(&k.BaseVolume), OpenS: k.O, HighS: k.H, LowS: k.L, CloseS: k.C, VolumeS: k.BaseVolume}
 		bar.Follows = i > 0 && klines[i-1].Close.Equal(k.Open)
 		var okO, okH, okL, okC bool
 		bar.Open, okO = parseFloat(k.O)

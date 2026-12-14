@@ -1,0 +1,266 @@
+package board
+
+import (
+	"math/big"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
+)
+
+// Pattern overlay of the chart (hk 8985): chartseries.DetectPatterns decides
+// every anchor, level and state; this file only turns the result into the
+// JSON the browser draws and the rows of the list under the status panel.
+
+// jPattern is one pattern-v1 candidate. Times are Unix seconds; anchor times
+// are bar opens while FormedT/StateT are the rule's own event times (a close
+// for FormedT). BadgeT is the plotted slot that carries the state badge.
+type jPattern struct {
+	Kind     string `json:"kind"`
+	Rule     string `json:"rule"`
+	State    string `json:"state"`
+	Rejected string `json:"rejected,omitempty"`
+	Faded    bool   `json:"faded,omitempty"`
+
+	FirstT  int64   `json:"first_t"`
+	MidT    int64   `json:"mid_t"`
+	SecondT int64   `json:"second_t"`
+	HandleT int64   `json:"handle_t,omitempty"`
+	FirstY  float64 `json:"first_y"`
+	MidY    float64 `json:"mid_y"`
+	SecondY float64 `json:"second_y"`
+	HandleY float64 `json:"handle_y,omitempty"`
+
+	Neck  string  `json:"neck"`
+	NeckY float64 `json:"neck_y"`
+	NeckT int64   `json:"neck_t"` // where the neckline starts
+	Stop  string  `json:"stop,omitempty"`
+	StopY float64 `json:"stop_y,omitempty"`
+	Min   string  `json:"min_target,omitempty"`
+	MinY  float64 `json:"min_y,omitempty"`
+	Max   string  `json:"max_target,omitempty"`
+	MaxY  float64 `json:"max_y,omitempty"`
+	Ratio string  `json:"ratio,omitempty"` // handle ratio, two decimals
+
+	Retest     string `json:"retest,omitempty"`
+	VolSeq     bool   `json:"vol_seq_ok,omitempty"`
+	VolUnknown bool   `json:"vol_unknown,omitempty"`
+
+	FormedT int64  `json:"formed_t"`
+	BadgeT  int64  `json:"badge_t,omitempty"`
+	ToT     int64  `json:"to_t"`
+	Badge   string `json:"badge"`
+	Label   string `json:"label"`
+	Title   string `json:"title"`
+}
+
+// chartPatternRow is one line of the pattern list under the status panel.
+type chartPatternRow struct {
+	Kind, Formed, Anchors, Neck, Levels, State, Flags string
+}
+
+var patKindText = map[string]string{
+	chartseries.PatternDoubleTop:    "이중 천장",
+	chartseries.PatternDoubleBottom: "이중 바닥",
+	chartseries.PatternCup:          "컵앤핸들",
+}
+
+var patStateText = map[string]string{
+	chartseries.PatForming:         "형성 중(넥라인 미접촉)",
+	chartseries.PatTouched:         "넥라인 접촉(종가 미돌파)",
+	chartseries.PatConfirmed:       "넥라인 종가 돌파 확정",
+	chartseries.PatHeld:            "돌파 유지",
+	chartseries.PatReclaimed:       "넥라인 회복",
+	chartseries.PatInvalid:         "무효(극점 넘는 종가)",
+	chartseries.PatWaitingBreakout: "돌파 대기",
+	chartseries.PatBreakTouch:      "고가 돌파(진입1)",
+	chartseries.PatBreakClose:      "종가 돌파(진입1)",
+	chartseries.PatRetestFilled:    "리테스트 채움(진입2)",
+	chartseries.PatRetestUnfilled:  "리테스트 없이 마감",
+	chartseries.PatInvalidated:     "무효(손잡이 저점 이탈)",
+	chartseries.PatStopped:         "손절 도달",
+	chartseries.PatMinHit:          "1차 목표 도달",
+	chartseries.PatMaxHit:          "2차 목표 도달",
+	chartseries.PatAmbiguous:       "불명(같은 봉 손절·목표)",
+	chartseries.PatRejectedV:       "반려 · V자(다리·바닥 부족)",
+	chartseries.PatRejectedHandle:  "반려 · 손잡이 비율 0.5 초과",
+}
+
+// patBadgeText is the short badge the chart tags at the deciding bar.
+var patBadgeText = map[string]string{
+	chartseries.PatForming:         "형성",
+	chartseries.PatTouched:         "접촉",
+	chartseries.PatConfirmed:       "확정",
+	chartseries.PatHeld:            "유지",
+	chartseries.PatReclaimed:       "회복",
+	chartseries.PatInvalid:         "무효",
+	chartseries.PatWaitingBreakout: "대기",
+	chartseries.PatBreakTouch:      "고가돌파",
+	chartseries.PatBreakClose:      "종가돌파",
+	chartseries.PatRetestFilled:    "리테스트",
+	chartseries.PatRetestUnfilled:  "리테스트없음",
+	chartseries.PatInvalidated:     "무효",
+	chartseries.PatStopped:         "손절",
+	chartseries.PatMinHit:          "1차도달",
+	chartseries.PatMaxHit:          "2차도달",
+	chartseries.PatAmbiguous:       "불명",
+	chartseries.PatRejectedV:       "반려",
+	chartseries.PatRejectedHandle:  "반려",
+}
+
+// patTerminal states end the drawn lines at the deciding bar instead of the
+// last slot.
+var patTerminal = map[string]bool{
+	chartseries.PatInvalid: true, chartseries.PatInvalidated: true,
+	chartseries.PatStopped: true, chartseries.PatAmbiguous: true,
+}
+
+// addPatterns fills d.Patterns and the list rows of v.
+func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
+	slotOf map[int64]int, slotTime func(int) time.Time, confirmSlot func(time.Time) int, n int, currency, tf string) {
+	if len(pats) == 0 {
+		return
+	}
+	show := func(r *big.Rat) string {
+		if r == nil {
+			return "—"
+		}
+		return displayNumber(ratString(r), currency, displayPrice)
+	}
+	slotAt := func(t time.Time) (int, bool) {
+		s, ok := slotOf[t.Unix()]
+		return s, ok
+	}
+	// formedSlot is the slot of the bar whose close formed the pattern.
+	formedSlot := func(t time.Time) (int, bool) {
+		s := confirmSlot(t) - 1
+		if s < 0 || s >= n {
+			return 0, false
+		}
+		return s, true
+	}
+	for _, p := range pats {
+		j := jPattern{
+			Kind: p.Kind, Rule: p.Rule, State: p.State, Rejected: p.Rejected,
+			Faded: p.Rejected != "" || patTerminal[p.State],
+			NeckT: slotTime(0).Unix(), ToT: slotTime(n - 1).Unix(),
+			Label: patKindText[p.Kind] + " · " + patStateText[p.State],
+			Badge: patBadgeText[p.State],
+		}
+		if p.Neckline != nil {
+			j.Neck, j.NeckY = show(p.Neckline), ratFloat(p.Neckline)
+		}
+		mark := func(t time.Time, price *big.Rat) (int64, float64) {
+			if price == nil {
+				return 0, 0
+			}
+			return t.Unix(), ratFloat(price)
+		}
+		j.FirstT, j.FirstY = mark(p.FirstAt, p.First)
+		j.MidT, j.MidY = mark(p.MiddleAt, p.Middle)
+		j.SecondT, j.SecondY = mark(p.SecondAt, p.Second)
+		j.HandleT, j.HandleY = mark(p.HandleAt, p.Handle)
+		// The neckline starts at the middle pivot of a double pattern and at
+		// the right rim of a cup; stop and targets span the cup's right side.
+		neckStart := p.SecondAt
+		if p.Kind != chartseries.PatternCup {
+			neckStart = p.MiddleAt
+		}
+		if s, ok := slotAt(neckStart); ok {
+			j.NeckT = slotTime(s).Unix()
+		}
+		if p.Stop != nil {
+			j.Stop, j.StopY = show(p.Stop), ratFloat(p.Stop)
+		}
+		if p.MinTarget != nil {
+			j.Min, j.MinY = show(p.MinTarget), ratFloat(p.MinTarget)
+		}
+		if p.MaxTarget != nil {
+			j.Max, j.MaxY = show(p.MaxTarget), ratFloat(p.MaxTarget)
+		}
+		if p.HandleRatio != nil {
+			j.Ratio = strconv.FormatFloat(ratFloat(p.HandleRatio), 'f', 2, 64)
+		}
+		j.Retest, j.VolSeq, j.VolUnknown = p.Retest, p.VolSeqOK, p.VolUnknown
+		j.FormedT = p.FormedAt.Unix()
+		if s, ok := slotAt(p.StateAt); ok {
+			j.BadgeT = slotTime(s).Unix()
+			if patTerminal[p.State] {
+				j.ToT = j.BadgeT
+			}
+		} else if s, ok := formedSlot(p.FormedAt); ok {
+			j.BadgeT = slotTime(s).Unix()
+		}
+		var title strings.Builder
+		title.WriteString(patKindText[p.Kind] + " " + p.Rule + " · " + patStateText[p.State])
+		title.WriteString(" · 넥라인 " + j.Neck)
+		if p.StateAt.IsZero() {
+			title.WriteString(" · " + chartTime(p.FormedAt, tf) + " KST 확정")
+		}
+		if p.Retest != "" {
+			title.WriteString(" · 리테스트 " + patRetestText[p.Retest])
+		}
+		if p.VolSeqOK {
+			title.WriteString(" · 거래량 순서 충족")
+		}
+		if p.VolUnknown {
+			title.WriteString(" · 거래량 미확인")
+		}
+		j.Title = title.String()
+		d.Patterns = append(d.Patterns, j)
+	}
+	// The list: every detected pattern, newest first.
+	for i := len(pats) - 1; i >= 0; i-- {
+		v.PatternRows = append(v.PatternRows, patternRow(pats[i], d.Patterns[i], currency, tf))
+	}
+}
+
+var patRetestText = map[string]string{
+	"filled": "채움", "unfilled": "미충족", "pending": "대기",
+}
+
+func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPatternRow {
+	show := func(r *big.Rat) string {
+		if r == nil {
+			return "—"
+		}
+		return displayNumber(ratString(r), currency, displayPrice)
+	}
+	row := chartPatternRow{Kind: patKindText[p.Kind], State: patStateText[p.State], Neck: j.Neck}
+	row.Formed = chartTime(p.FormedAt, tf) + " KST"
+	first, mid, second := "고점", "저점", "고점"
+	if p.Kind == chartseries.PatternDoubleBottom {
+		first, mid, second = "저점", "고점", "저점"
+	} else if p.Kind == chartseries.PatternCup {
+		first, mid, second = "림", "바닥", "림"
+	}
+	anchors := first + " " + show(p.First) + " · " + mid + " " + show(p.Middle) + " · " + second + " " + show(p.Second)
+	if p.Handle != nil {
+		anchors += " · 손잡이 " + show(p.Handle)
+	}
+	row.Anchors = anchors
+	switch {
+	case p.Kind == chartseries.PatternCup && p.Stop != nil:
+		row.Levels = "손절 " + j.Stop + " · 1차 " + j.Min + " · 2차 " + j.Max + " · 비율 " + j.Ratio
+	case p.Kind == chartseries.PatternCup:
+		row.Levels = "손잡이 없음 · 1차 " + j.Min + " · 2차 " + j.Max
+	default:
+		row.Levels = "—"
+	}
+	var flags []string
+	if p.Retest != "" {
+		flags = append(flags, "리테스트 "+patRetestText[p.Retest])
+	}
+	if p.VolSeqOK {
+		flags = append(flags, "거래량 순서 충족")
+	}
+	if p.VolUnknown {
+		flags = append(flags, "거래량 미확인")
+	}
+	row.Flags = "—"
+	if len(flags) > 0 {
+		row.Flags = strings.Join(flags, " · ")
+	}
+	return row
+}

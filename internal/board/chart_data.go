@@ -43,6 +43,9 @@ type chartData struct {
 	// last 20, oldest first.
 	OB  []jOB  `json:"ob,omitempty"`
 	FVG []jFVG `json:"fvg,omitempty"`
+	// Patterns are the pattern-v1 candidates (hk 8985) on the chart's
+	// confirmed pivots, anchors and levels all decided server side.
+	Patterns []jPattern `json:"patterns,omitempty"`
 	// Drawn are the operator's saved lines (hk 8843).
 	Drawn []jDrawn `json:"drawn,omitempty"`
 	// Pos is the virtual position overlay: fills and live levels (hk 8872).
@@ -127,6 +130,7 @@ type jMark struct {
 type chartInput struct {
 	bars       []chartBar
 	pivots     []autotrader.PivotRow
+	patterns   []chartseries.Pattern
 	fvgSwings  []chartseries.Pivot // chart sources without displayed pivots
 	continuous bool
 	step       time.Duration
@@ -458,6 +462,8 @@ func buildChartData(v *chartView, in chartInput) {
 		}
 	}
 	addFairValueGaps(v, d, fvgBars, fvgPivots)
+
+	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf)
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
 	d.PanelKey = strconv.FormatUint(panelKey.Sum64(), 16)
