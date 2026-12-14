@@ -242,10 +242,18 @@ func TestPatternsArePointInTime(t *testing.T) {
 		t.Fatalf("%d patterns from a provisional pivot, want none", n)
 	}
 	pivots[2] = patPiv("high", 8, "101", 10)
+	// Bars closing at or before the second extreme's confirmation — slots 9
+	// and 10 here — never decide a state: the pattern does not exist yet.
+	preConf := doubleTopBars()
+	preConf[9] = patCandleAt(9, patCandle{"100", "86", "87", "1"}) // closes below the neckline
+	p := patOne(t, patRun(patMore(preConf, patCandle{"98", "91", "95", "1"}), pivots), PatternDoubleTop)
+	if p.State != PatForming || !p.ConfirmedAt.IsZero() || !p.TouchedAt.IsZero() {
+		t.Fatalf("state %s confirmed %s touched %s, decided by bars closed at or before FormedAt", p.State, p.ConfirmedAt, p.TouchedAt)
+	}
 	// A bar still forming, and one without proven coverage, do not decide states.
 	bars := patMore(doubleTopBars(), patCandle{"92", "87", "86", "1"})
 	bars[len(bars)-1].End = patT(20) // open beyond the evaluation: not closed
-	p := patOne(t, patRun(bars, pivots), PatternDoubleTop)
+	p = patOne(t, patRun(bars, pivots), PatternDoubleTop)
 	if p.State != PatForming {
 		t.Fatalf("an open bar decided %s, want forming", p.State)
 	}
@@ -378,6 +386,22 @@ func TestCupStates(t *testing.T) {
 		p := run(patCandle{"102", "98", "100", "30"}, patCandle{"112", "95", "108", "2"})
 		if p.State != PatAmbiguous {
 			t.Fatalf("state %s, want ambiguous (same-bar stop and target)", p.State)
+		}
+	})
+	t.Run("no break before the anchors confirm", func(t *testing.T) {
+		// Slot 14 closes before the handle's confirmation (slot 15's close):
+		// its high above the rim cannot start the break.
+		bars := cupBars()
+		bars[14] = patCandleAt(14, patCandle{"103", "97", "102", "1"})
+		p := patOne(t, patRun(bars, cupPivots()), PatternCup)
+		if p.State != PatWaitingBreakout || !p.BreakAt.IsZero() {
+			t.Fatalf("state %s break %s, decided by a bar closed at or before FormedAt", p.State, p.BreakAt)
+		}
+		// Without a handle the right rim's confirmation is the boundary.
+		bars[13] = patCandleAt(13, patCandle{"103", "96", "102", "5"})
+		p = patOne(t, patRun(bars, cupPivots()[:2]), PatternCup)
+		if p.State != PatWaitingBreakout || !p.BreakAt.IsZero() {
+			t.Fatalf("state %s break %s, decided before the rim confirmed", p.State, p.BreakAt)
 		}
 	})
 	t.Run("break and handle breach on the same bar are ambiguous", func(t *testing.T) {

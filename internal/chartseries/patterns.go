@@ -290,12 +290,16 @@ func doublePattern(bars []patBar, e1, e2 patPivot, mids []patPivot, top bool) (P
 			return p, true
 		}
 	}
-	// State walk: bars after the second extreme. A touch is a wick at the
+	// State walk: the second extreme's confirmation forms the pattern, so
+	// only bars closed after it decide a state. A touch is a wick at the
 	// neckline without a close beyond it; the first close beyond it confirms
 	// and the next closed bar decides held or reclaimed.
 	confirmIdx := -1
 	for k := e2.idx + 1; k < len(bars); k++ {
 		b := bars[k]
+		if !b.end.After(e2.confirmed) {
+			continue
+		}
 		wick, through := b.low.Cmp(neck.price) <= 0, b.close.Cmp(neck.price) < 0
 		if !top {
 			wick, through = b.high.Cmp(neck.price) >= 0, b.close.Cmp(neck.price) > 0
@@ -311,16 +315,22 @@ func doublePattern(bars []patBar, e1, e2 patPivot, mids []patPivot, top bool) (P
 			p.State, p.StateAt = PatTouched, b.at
 		}
 	}
-	if confirmIdx >= 0 && confirmIdx+1 < len(bars) {
-		next := bars[confirmIdx+1]
-		beyond := next.close.Cmp(neck.price) < 0
-		if !top {
-			beyond = next.close.Cmp(neck.price) > 0
-		}
-		if beyond {
-			p.State, p.StateAt = PatHeld, next.at
-		} else {
-			p.State, p.StateAt = PatReclaimed, next.at
+	if confirmIdx >= 0 {
+		for k := confirmIdx + 1; k < len(bars); k++ {
+			if !bars[k].end.After(e2.confirmed) {
+				continue
+			}
+			next := bars[k]
+			beyond := next.close.Cmp(neck.price) < 0
+			if !top {
+				beyond = next.close.Cmp(neck.price) > 0
+			}
+			if beyond {
+				p.State, p.StateAt = PatHeld, next.at
+			} else {
+				p.State, p.StateAt = PatReclaimed, next.at
+			}
+			break
 		}
 	}
 	return p, true
@@ -489,6 +499,9 @@ func (p *Pattern) walkCup(bars []patBar, neck *big.Rat, handle *patPivot, start 
 	}
 	for k := start + 1; k < len(bars); k++ {
 		b := bars[k]
+		if !b.end.After(p.FormedAt) {
+			continue // closed at or before the pattern formed
+		}
 		touch := b.high.Cmp(neck) > 0
 		stop := handle != nil && b.low.Cmp(handle.price) < 0
 		hitMin := b.high.Cmp(p.MinTarget) >= 0
