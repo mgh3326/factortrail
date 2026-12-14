@@ -62,6 +62,8 @@ type chartView struct {
 	OBRows      []chartOBRow
 	FVGRows     []chartFVGRow
 	FVGWideRows []chartFVGRow
+	// PatternRows lists every pattern-v1 candidate, newest first.
+	PatternRows []chartPatternRow
 	Practice    *practiceView
 	PracticeURL string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
@@ -251,6 +253,7 @@ type chartBar struct {
 	Low, Close      float64
 	OpenS, HighS    string
 	LowS, CloseS    string
+	VolumeS         string // exact source volume, for the pattern volume labels
 	Known, Partial  bool
 	UnknownReason   string
 	CoverageMissing bool
@@ -381,7 +384,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		bar := chartBar{At: b.At, End: b.End, Received: b.Received,
 			Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
-			OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close,
+			OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close, VolumeS: b.Volume,
 			Follows: i > 0 && chartseries.Consecutive(q, bars[i-1], b)}
 		if !bar.Known {
 			bar.UnknownReason = "missing_data"
@@ -402,6 +405,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	defer stage.End()
 	detection := chartseries.Detect(q, bars)
 	in.pivots = chartPivotRows(detection.Pivots, currency)
+	in.patterns = chartseries.DetectPatterns(q.AsOf, bars, detection.Pivots)
 	if detection.Incomplete {
 		unknowns = append(unknowns, chartUnknown{"data", "incomplete_evidence"})
 	}
