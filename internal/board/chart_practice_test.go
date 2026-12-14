@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -308,4 +309,137 @@ func TestPracticeEquityOutcomesRequireSessionContinuity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPracticeCupOutcome(t *testing.T) {
+	cases := []struct {
+		name, result              string
+		candles                   [][3]string
+		breakFill, breakExit      int
+		retestFill, retestExit    int
+		breakReason, retestReason string
+		breakPrice, retestPrice   string
+		breakR, retestR           string
+	}{
+		{
+			name: "break then retest then both targets", result: "max_target",
+			candles:   [][3]string{{"104", "99", "103"}, {"108", "100", "106"}, {"110", "103", "109"}, {"121", "106", "120"}},
+			breakFill: 1, breakExit: 3, retestFill: 2, retestExit: 4,
+			breakReason: "min_target", retestReason: "max_target",
+			breakPrice: "110", retestPrice: "120", breakR: "1", retestR: "2",
+		},
+		{
+			name: "target before retest", result: "min_target",
+			candles:   [][3]string{{"110", "99", "109"}, {"108", "99", "104"}},
+			breakFill: 1, breakExit: 1, breakReason: "min_target", breakPrice: "110", breakR: "1",
+		},
+		{
+			name: "stop before strict break", result: "stopped",
+			candles: [][3]string{{"100", "90", "95"}, {"104", "99", "103"}},
+		},
+		{
+			name: "stop after break also fills retest", result: "stopped",
+			candles:   [][3]string{{"104", "99", "103"}, {"108", "89", "95"}},
+			breakFill: 1, breakExit: 2, retestFill: 2, retestExit: 2,
+			breakReason: "stopped", retestReason: "stopped",
+			breakPrice: "90", retestPrice: "90", breakR: "-1", retestR: "-1",
+		},
+		{
+			name: "deadline exits both at close", result: "deadline_exit",
+			candles:   [][3]string{{"104", "100", "103"}, {"108", "100", "105"}},
+			breakFill: 1, breakExit: 2, retestFill: 2, retestExit: 2,
+			breakReason: "deadline_exit", retestReason: "deadline_exit",
+			breakPrice: "105", retestPrice: "105", breakR: "0.5", retestR: "0.5",
+		},
+		{
+			name: "deadline without retest", result: "deadline_exit",
+			candles:   [][3]string{{"104", "100", "103"}, {"108", "101", "106"}},
+			breakFill: 1, breakExit: 2, breakReason: "deadline_exit", breakPrice: "106", breakR: "0.6",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := predictions.PracticeRow{
+				Market: "upbit", Kind: chartseries.PatternCup, Deadline: len(tc.candles), CursorAt: practiceBase,
+				Cup: &predictions.PracticeCupAnchors{Left: "100", Bottom: "80", Right: "100", Handle: "90"},
+			}
+			// A break, stop and target on the cursor or past the deadline must be ignored.
+			bars := []chartBar{practiceTestBar(0, "130", "80", "105")}
+			for i, c := range tc.candles {
+				bars = append(bars, practiceTestBar(i+1, c[0], c[1], c[2]))
+			}
+			bars = append(bars, practiceTestBar(len(bars), "130", "80", "105"))
+			got := observePractice(row, bars, bars[len(bars)-1].End, false)
+			if got.Result.Key != tc.result || got.Cup == nil || got.Provisional {
+				t.Fatalf("outcome = %+v, want %s", got, tc.result)
+			}
+			check := func(half practiceCupHalf, unfilled string, fill, exit int, reason, price, r string) {
+				t.Helper()
+				if fill == 0 {
+					if half.Fill.Key != unfilled || half.Exit.Key != "" || half.R != "" {
+						t.Fatalf("unfilled half = %+v, want %s", half, unfilled)
+					}
+					return
+				}
+				if half.Fill.Key != "filled" || !half.Fill.At.Equal(bars[fill].At) || half.EntryPrice != "100" ||
+					half.Exit.Key != reason || !half.Exit.At.Equal(bars[exit].At) || half.ExitPrice != price || half.R != r {
+					t.Fatalf("half = %+v, want fill %d, exit %d (%s at %s), %sR", half, fill, exit, reason, price, r)
+				}
+			}
+			check(got.Cup.Break, "break_unfilled", tc.breakFill, tc.breakExit, tc.breakReason, tc.breakPrice, tc.breakR)
+			check(got.Cup.Retest, "retest_unfilled", tc.retestFill, tc.retestExit, tc.retestReason, tc.retestPrice, tc.retestR)
+		})
+	}
+}
+
+func TestPracticeCupPreviewsSharedLevelsBeforeSave(t *testing.T) {
+	h, mem := practiceHandler(t)
+	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(6), 10), 0), false, http.StatusOK)
+	action := regexp.MustCompile("method=\"post\" action=\"([^\"]+)\"").FindStringSubmatch(page)
+	if len(action) != 2 {
+		t.Fatal("missing practice form")
+	}
+	form := url.Values{"kind": {"cup_handle"}, "deadline": {"1"}}
+	for name, slot := range map[string]int{"left": 1, "bottom": 4, "right": 5, "handle": 6} {
+		form.Set("cup_"+name+"_t", strconv.FormatInt(practiceSlot(slot), 10))
+	}
+	post := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, html.UnescapeString(action[1]), strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://example.com")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	form.Set("cup_handle_t", strconv.FormatInt(practiceSlot(7), 10))
+	if rec := post(); rec.Code != http.StatusUnprocessableEntity || len(mem.rows) != 0 {
+		t.Fatalf("future anchor: status %d, rows %d", rec.Code, len(mem.rows))
+	}
+	form.Set("cup_handle_t", strconv.FormatInt(practiceSlot(6), 10))
+	rec := post()
+	if rec.Code != http.StatusOK || len(mem.rows) != 0 {
+		t.Fatalf("preview: status %d, rows %d", rec.Code, len(mem.rows))
+	}
+	left, _ := exactPrice("14")
+	right, _ := exactPrice("16")
+	bottom, _ := exactPrice("11.5")
+	levels, ok := chartseries.CupHandleLevels(left, right, bottom)
+	if !ok {
+		t.Fatal("invalid test anchors")
+	}
+	requireText(t, rec.Body.String(), "넥라인 "+exactDecimal(levels.Neckline), "깊이 "+exactDecimal(levels.Depth),
+		"손절 12", "최소 목표 "+exactDecimal(levels.MinTarget), "최대 목표 "+exactDecimal(levels.MaxTarget))
+
+	form.Set("cup_confirm", "1")
+	rec = post()
+	if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 {
+		t.Fatalf("save: status %d, rows %d", rec.Code, len(mem.rows))
+	}
+	row := mem.rows[0]
+	if row.Kind != chartseries.PatternCup || row.Cup == nil || row.Cup.RightAt.Unix() != practiceSlot(5) ||
+		row.Stop != "12" || row.Target != exactDecimal(levels.MaxTarget) {
+		t.Fatalf("saved cup row: %+v", row)
+	}
+	stepped := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(7), 10), 0), false, http.StatusOK)
+	requireText(t, stepped, "돌파 절반", "리테스트 절반", "리테스트 미체결")
 }

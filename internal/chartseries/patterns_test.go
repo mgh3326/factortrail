@@ -341,7 +341,7 @@ func TestCupHandleLevelsFromAnchors(t *testing.T) {
 		want string
 	}{
 		{"neckline", levels.Neckline, "101"}, {"depth", levels.Depth, "20"},
-		{"min target", levels.MinTarget, "110"}, {"max target", levels.MaxTarget, "120"},
+		{"min target", levels.MinTarget, "111"}, {"max target", levels.MaxTarget, "121"},
 	} {
 		wantPatPrice(t, level.name, level.got, level.want)
 	}

@@ -132,6 +132,10 @@ type CupLevels struct {
 // three anchors. It is shared by the detector and practice-mode manual
 // anchors so the two never drift.
 func CupHandleLevels(rim1, rim2, bottom *big.Rat) (CupLevels, bool) {
+	return cupHandleLevels(rim1, rim2, bottom, false)
+}
+
+func cupHandleLevels(rim1, rim2, bottom *big.Rat, useLowerRimForTargets bool) (CupLevels, bool) {
 	if rim1 == nil || rim2 == nil || bottom == nil || rim1.Sign() <= 0 || rim2.Sign() <= 0 || bottom.Sign() <= 0 {
 		return CupLevels{}, false
 	}
@@ -143,13 +147,17 @@ func CupHandleLevels(rim1, rim2, bottom *big.Rat) (CupLevels, bool) {
 	if depth.Sign() <= 0 {
 		return CupLevels{}, false
 	}
+	targetBase := rim2
+	if useLowerRimForTargets {
+		targetBase = near
+	}
 	minTarget := new(big.Rat).Mul(depth, patHalf)
-	minTarget.Add(minTarget, near)
+	minTarget.Add(minTarget, targetBase)
 	return CupLevels{
 		Neckline:  new(big.Rat).Set(rim2),
 		Depth:     depth,
 		MinTarget: minTarget,
-		MaxTarget: new(big.Rat).Add(near, depth),
+		MaxTarget: new(big.Rat).Add(targetBase, depth),
 	}, true
 }
 
@@ -389,7 +397,8 @@ func cupHandle(bars []patBar, r1, r2 patPivot, lows []patPivot) (Pattern, bool) 
 	var levels CupLevels
 	if bIdx >= 0 {
 		p.MiddleAt, p.Middle = bars[bIdx].at, bars[bIdx].low
-		levels, _ = CupHandleLevels(r1.price, r2.price, bars[bIdx].low)
+		// Keep the detector’s existing targets for unequal rims.
+		levels, _ = cupHandleLevels(r1.price, r2.price, bars[bIdx].low, true)
 	}
 	depth := levels.Depth
 	if depth == nil {

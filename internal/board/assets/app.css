@@ -388,6 +388,7 @@ header nav { display: flex; gap: 1rem; }
 .chart-pos-new { margin: .25rem 0 .5rem; }
 .chart-pos-new summary { cursor: pointer; font-size: .875rem; }
 .chart-pos-form fieldset, .chart-pos-actions form { border: 1px solid var(--border); padding: .25rem .5rem; margin: .25rem 0; font-size: .8125rem; }
+.chart-practice-box[hidden] { display: none; }
 .chart-pos-row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin: .25rem 0; }
 .chart-pos-ladder { border-collapse: collapse; font-size: .8125rem; }
 .chart-pos-ladder th, .chart-pos-ladder td { padding: .15rem .4rem; text-align: left; }

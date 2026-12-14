@@ -49,6 +49,7 @@ type practiceRecord struct {
 	predictions.PracticeRow
 	CursorText, SavedText, KindText, DirectionText string
 	Outcome                                        practiceEventView
+	CupHalves                                      []practiceCupHalfView
 	Contacts                                       []practiceEventView
 	Evaluate                                       string
 }
@@ -58,6 +59,11 @@ type practiceBoxPrices struct {
 	Bottom string `json:"bottom"`
 	Stop   string `json:"stop"`
 	Target string `json:"target"`
+}
+
+type practiceCupHalfView struct {
+	Name, EntryPrice, ExitPrice, R string
+	Fill, Exit                     practiceEventView
 }
 
 type practiceEventView struct {
@@ -70,6 +76,8 @@ var practiceLabels = map[string]string{
 	"touched_top": "상단 접촉", "touched_mid": "중간 접촉", "touched_bottom": "하단 접촉",
 	"stopped": "손절", "target_first": "목표 먼저 도달", "closed_through": "종가 이탈",
 	"unresolved": "같은 봉에서 순서 불명",
+	"filled":     "체결", "break_unfilled": "돌파 미체결", "retest_unfilled": "리테스트 미체결",
+	"min_target": "최소 목표", "max_target": "최대 목표", "deadline_exit": "관찰 기한 종료",
 }
 
 func practiceURL(market, symbol, tf, cursor string, evaluate int64) string {
@@ -226,10 +234,12 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 			return
 		}
-		p.Form, ok = practiceForm(r, market, symbol, tf, cursor.At)
+		p.Form, ok = practiceForm(r, market, symbol, tf, cursor.At, in.bars[:index+1])
 		switch {
 		case !p.CanSave || p.Cursor != q.Get("cursor") || !ok:
 			p.Message, status = "마감 봉과 방향, 가격 관계, 관찰 기한을 확인하세요.", http.StatusUnprocessableEntity
+		case p.Form.Kind == chartseries.PatternCup && r.PostFormValue("cup_confirm") != "1":
+			p.CupPreview = practiceCupPreviewOf(p.Form)
 		case s.practice.InsertPractice(ctx, p.Form) != nil:
 			p.Message, status = "연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
 		default:
@@ -275,34 +285,36 @@ func practiceCupAnchorLevels(cup *predictions.PracticeCupAnchors) (chartseries.C
 	return levels, bottom, handle, true
 }
 
-func practiceCupForm(r *http.Request, cursor time.Time) (*predictions.PracticeCupAnchors, chartseries.CupLevels, *big.Rat, *big.Rat, bool) {
+func practiceCupForm(r *http.Request, bars []chartBar) (*predictions.PracticeCupAnchors, chartseries.CupLevels, *big.Rat, *big.Rat, bool) {
 	var cup predictions.PracticeCupAnchors
-	times := []struct {
-		name string
-		out  *time.Time
+	points := []struct {
+		name  string
+		at    *time.Time
+		price *string
+		high  bool
 	}{
-		{"cup_left_t", &cup.LeftAt}, {"cup_bottom_t", &cup.BottomAt},
-		{"cup_right_t", &cup.RightAt}, {"cup_handle_t", &cup.HandleAt},
+		{"cup_left_t", &cup.LeftAt, &cup.Left, true},
+		{"cup_bottom_t", &cup.BottomAt, &cup.Bottom, false},
+		{"cup_right_t", &cup.RightAt, &cup.Right, true},
+		{"cup_handle_t", &cup.HandleAt, &cup.Handle, false},
 	}
-	for _, item := range times {
-		seconds, err := strconv.ParseInt(r.PostFormValue(item.name), 10, 64)
-		if err != nil || seconds <= 0 {
+	previous := -1
+	for _, point := range points {
+		seconds, err := strconv.ParseInt(r.PostFormValue(point.name), 10, 64)
+		if err != nil {
 			return nil, chartseries.CupLevels{}, nil, nil, false
 		}
-		*item.out = time.Unix(seconds, 0).UTC()
-	}
-	cup.Left = strings.TrimSpace(r.PostFormValue("cup_left_p"))
-	cup.Bottom = strings.TrimSpace(r.PostFormValue("cup_bottom_p"))
-	cup.Right = strings.TrimSpace(r.PostFormValue("cup_right_p"))
-	cup.Handle = strings.TrimSpace(r.PostFormValue("cup_handle_p"))
-	for _, price := range []string{cup.Left, cup.Bottom, cup.Right, cup.Handle} {
-		if len(price) > 64 || strings.Trim(price, "0123456789.") != "" {
+		at := time.Unix(seconds, 0).UTC()
+		i := practiceIndex(bars, at)
+		if i <= previous || !bars[i].At.Equal(at) || !bars[i].Known || bars[i].Partial {
 			return nil, chartseries.CupLevels{}, nil, nil, false
 		}
-	}
-	if !cup.LeftAt.Before(cup.BottomAt) || !cup.BottomAt.Before(cup.RightAt) ||
-		!cup.RightAt.Before(cup.HandleAt) || cup.HandleAt.After(cursor) {
-		return nil, chartseries.CupLevels{}, nil, nil, false
+		bar := bars[i]
+		*point.at, *point.price = bar.At, bar.LowS
+		if point.high {
+			*point.price = bar.HighS
+		}
+		previous = i
 	}
 	levels, bottom, handle, ok := practiceCupAnchorLevels(&cup)
 	return &cup, levels, bottom, handle, ok
@@ -319,7 +331,7 @@ func practiceCupPreviewOf(row predictions.PracticeRow) *practiceCupPreview {
 	}
 }
 
-func practiceForm(r *http.Request, market, symbol, tf string, at time.Time) (predictions.PracticeRow, bool) {
+func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars []chartBar) (predictions.PracticeRow, bool) {
 	value := func(name string) string { return strings.TrimSpace(r.PostFormValue(name)) }
 	deadline, _ := strconv.Atoi(value("deadline"))
 	row := predictions.PracticeRow{
@@ -330,7 +342,7 @@ func practiceForm(r *http.Request, market, symbol, tf string, at time.Time) (pre
 	}
 	valid := false
 	if row.Kind == chartseries.PatternCup {
-		cup, levels, bottom, handle, ok := practiceCupForm(r, at)
+		cup, levels, bottom, handle, ok := practiceCupForm(r, bars)
 		if ok {
 			row.Direction = "bull" // a cup & handle practice is inherently long
 			row.Cup = cup
@@ -401,7 +413,22 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		for _, event := range outcome.Touches {
 			record.Contacts = append(record.Contacts, practiceEventText(event))
 		}
+		if outcome.Cup != nil {
+			for _, item := range []struct {
+				name string
+				half practiceCupHalf
+			}{{"돌파 절반", outcome.Cup.Break}, {"리테스트 절반", outcome.Cup.Retest}} {
+				record.CupHalves = append(record.CupHalves, practiceCupHalfView{
+					Name: item.name, Fill: practiceEventText(item.half.Fill), Exit: practiceEventText(item.half.Exit),
+					EntryPrice: item.half.EntryPrice, ExitPrice: item.half.ExitPrice, R: item.half.R,
+				})
+			}
+		}
 		p.Rows = append(p.Rows, record)
+		// The summary rates describe box contacts and target-first outcomes.
+		if row.Kind == chartseries.PatternCup {
+			continue
+		}
 		if outcome.Provisional {
 			continue
 		}

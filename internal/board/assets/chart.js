@@ -670,8 +670,52 @@
 
     const practiceForm = root.querySelector('.chart-practice-form');
     if (practiceForm) {
+      const kind = practiceForm.elements.namedItem('kind');
+      const hint = practiceForm.querySelector('.chart-practice-hint');
+      const clear = practiceForm.querySelector('.chart-practice-clear');
+      const submit = practiceForm.querySelector('.chart-practice-submit');
+      const preview = practiceForm.querySelector('.chart-practice-preview');
+      const anchors = ['left', 'bottom', 'right', 'handle'].map(
+        (name) => practiceForm.elements.namedItem('cup_' + name + '_t'));
+      const labels = ['왼쪽 림 고점', '컵 바닥 저점', '오른쪽 림 고점', '핸들 저점'];
+      const firstEmpty = () => anchors.findIndex((input) => !input.value);
+      function updatePracticeForm() {
+        const cup = kind.value === 'cup_handle';
+        const next = firstEmpty();
+        const confirmed = cup && submit.value === '1';
+        for (const group of practiceForm.querySelectorAll('.chart-practice-box')) {
+          group.hidden = cup;
+          for (const input of group.querySelectorAll('input, select')) input.disabled = cup;
+        }
+        clear.hidden = !cup;
+        submit.disabled = cup && next >= 0;
+        submit.textContent = cup && !confirmed ? '수준 미리보기' : '기록 저장';
+        if (preview) preview.hidden = !confirmed;
+        hint.textContent = !cup ? '차트의 박스를 클릭하면 가격을 가져옵니다.'
+          : next < 0 ? '왼쪽 림 → 컵 바닥 → 오른쪽 림 → 핸들 저점 선택 완료'
+          : labels[next] + ' 봉을 시간순으로 선택하세요.';
+      }
+      function resetPracticeAnchors() {
+        for (const input of anchors) input.value = '';
+        submit.value = '';
+        updatePracticeForm();
+      }
+      kind.addEventListener('change', resetPracticeAnchors);
+      clear.addEventListener('click', resetPracticeAnchors);
+      updatePracticeForm();
+
       chart.subscribeClick(({ point, time }) => {
         if (!point || time == null) return;
+        if (kind.value === 'cup_handle') {
+          const next = firstEmpty();
+          if (next < 0) return;
+          if (next > 0 && time <= Number(anchors[next - 1].value)) return;
+          const bar = byTime.get(time);
+          if (!bar || bar.s === 'unknown' || bar.s === 'partial') return;
+          anchors[next].value = String(time);
+          updatePracticeForm();
+          return;
+        }
         const price = candles.coordinateToPrice(point.y);
         if (price == null) return;
         const hit = (b) => b.practice && time >= b.t && time <= b.to_t &&
@@ -680,7 +724,7 @@
         const gap = !block && fvgToggle?.checked !== false && (data.fvg || []).findLast(hit);
         const box = block || gap;
         if (!box) return;
-        practiceForm.elements.namedItem('kind').value = gap ? 'fvg' : 'order_block';
+        kind.value = gap ? 'fvg' : 'order_block';
         practiceForm.elements.namedItem('direction').value = box.bull ? 'bull' : 'bear';
         for (const [name, value] of Object.entries(box.practice)) {
           practiceForm.elements.namedItem(name).value = value;
