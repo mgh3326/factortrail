@@ -98,6 +98,34 @@ func TestDSNUsesTheBoardRules(t *testing.T) {
 	}
 }
 
+func TestCupPracticeMigrationIsEmbedded(t *testing.T) {
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sql string
+	for _, m := range all {
+		if m.Version == "0007_chart_practice_cup_handle" {
+			sql = m.SQL
+		}
+	}
+	if sql == "" {
+		t.Fatal("0007_chart_practice_cup_handle migration missing")
+	}
+	for _, want := range []string{
+		"ADD COLUMN cup_left_at", "ADD COLUMN cup_left", "ADD COLUMN cup_bottom_at", "ADD COLUMN cup_bottom",
+		"ADD COLUMN cup_right_at", "ADD COLUMN cup_right", "ADD COLUMN cup_handle_at", "ADD COLUMN cup_handle",
+		"'cup_handle'", "chart_practice_cup_anchors",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("0007 migration lacks %q", want)
+		}
+	}
+	if strings.Contains(sql, "DROP TABLE") || strings.Contains(sql, "DROP COLUMN") {
+		t.Error("0007 migration removes practice storage")
+	}
+}
+
 func TestMigrationsAreOrderedAndStayInTheirSchema(t *testing.T) {
 	all, err := Migrations()
 	if err != nil || len(all) == 0 {

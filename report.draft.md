@@ -16,7 +16,7 @@ Playbook: feature, thin end-to-end path, verified units.
 
 ## 진행
 - [ ] chartseries 수준 계산 helper 추출 및 탐지기 재사용
-- [ ] PracticeRow/마이그레이션 앵커 저장
+- [x] PracticeRow/마이그레이션 앵커 저장
 - [ ] 연습 차트 클릭 입력과 서버 미리보기
 - [ ] 두 절반 결과 평가
 - [ ] synthetic bars 및 수준 일치 테스트
