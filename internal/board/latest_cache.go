@@ -188,6 +188,7 @@ func (c *latestRunCache) refreshIfDue(ctx context.Context, market string) {
 	done := make(chan struct{})
 	entry.refresh = done
 	entry.attempt = now
+	detailBudget := backgroundDetailBudget
 	c.mu.Unlock()
 
 	go func() {
@@ -222,7 +223,7 @@ func (c *latestRunCache) refreshIfDue(ctx context.Context, market string) {
 		case len(runs) == 0:
 			c.publish(market, ticket, nil, autotrader.ScoringRun{})
 		default:
-			detailCtx, cancelDetail := context.WithTimeout(ctx, backgroundDetailBudget)
+			detailCtx, cancelDetail := context.WithTimeout(ctx, detailBudget)
 			defer cancelDetail()
 			run, err := c.source.Run(detailCtx, market, runs[0].ID)
 			if err != nil {

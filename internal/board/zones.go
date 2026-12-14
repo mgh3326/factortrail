@@ -2,7 +2,6 @@ package board
 
 import (
 	"context"
-	"log/slog"
 	"math"
 	"math/big"
 	"net/http"
@@ -36,7 +35,7 @@ const zoneBinanceReads = 4
 
 var zoneBinanceSymbols = []string{"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"}
 
-type zoneGroup struct{ Market, TF string }
+type zoneGroup = scanGroup
 
 // zoneGroups is the coverage of the list. KR and US daily bars and Upbit wait
 // for hk 8939.
@@ -79,7 +78,7 @@ type zone struct {
 	CloseAt time.Time
 }
 
-type zoneFailure struct{ Market, Symbol, TF, Reason string }
+type zoneFailure = scanFailure
 
 // zoneScan is one group's unfiltered result.
 type zoneScan struct {
@@ -168,37 +167,14 @@ func (s server) readZones(ctx context.Context, group zoneGroup) zoneScan {
 		symbols = zoneBinanceSymbols
 	}
 	scan.Symbols = len(symbols)
-
-	zones := make([][]zone, len(symbols))
-	reasons := make([]string, len(symbols))
-	var wg sync.WaitGroup
+	input := make([]scanSymbol, len(symbols))
 	for i, symbol := range symbols {
-		wg.Go(func() {
-			select {
-			case s.zones.reads <- struct{}{}:
-				defer func() { <-s.zones.reads }()
-			case <-ctx.Done():
-				reasons[i] = "시간 초과로 읽지 못했습니다"
-				return
-			}
-			// Outside net/http's recovery: one symbol's bad data must not end
-			// the board process.
-			defer func() {
-				if v := recover(); v != nil {
-					slog.Error("zone scan failed", "market", group.Market, "symbol", symbol, "tf", group.TF, "panic", v)
-					zones[i], reasons[i] = nil, "계산하지 못했습니다"
-				}
-			}()
-			zones[i], reasons[i] = s.symbolZones(ctx, group, symbol, now)
-		})
+		input[i] = scanSymbol{Symbol: symbol}
 	}
-	wg.Wait()
-	for i, symbol := range symbols {
-		scan.Zones = append(scan.Zones, zones[i]...)
-		if reasons[i] != "" {
-			scan.Failures = append(scan.Failures, zoneFailure{group.Market, symbol, group.TF, reasons[i]})
-		}
-	}
+	out := scanUniverse(ctx, group, input, s.zones.reads, func(ctx context.Context, symbol scanSymbol) ([]zone, string) {
+		return s.symbolZones(ctx, group, symbol.Symbol, now)
+	})
+	scan.Zones, scan.Failures = out.Items, out.Failures
 	return scan
 }
 

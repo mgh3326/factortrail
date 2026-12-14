@@ -69,6 +69,9 @@ type jBar struct {
 	L   string `json:"l,omitempty"`
 	C   string `json:"c,omitempty"`
 	Why string `json:"why,omitempty"`
+
+	end     time.Time
+	follows bool
 }
 
 type jPivot struct {
@@ -250,12 +253,12 @@ func buildChartData(v *chartView, in chartInput) {
 		switch {
 		case !ok:
 			unknownBars++
-			d.Bars = append(d.Bars, jBar{T: at.Unix(), S: "unknown", Why: "미수집/불명"})
+			d.Bars = append(d.Bars, jBar{T: at.Unix(), S: "unknown", Why: "미수집/불명", end: b.End, follows: b.Follows})
 		case !b.Known:
 			unknownBars++
-			d.Bars = append(d.Bars, jBar{T: at.Unix(), S: "unknown", Why: "미수집/불명" + reasonSuffix(b.UnknownReason)})
+			d.Bars = append(d.Bars, jBar{T: at.Unix(), S: "unknown", Why: "미수집/불명" + reasonSuffix(b.UnknownReason), end: b.End, follows: b.Follows})
 		default:
-			jb := jBar{T: at.Unix(), S: "ok", O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS}
+			jb := jBar{T: at.Unix(), S: "ok", O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS, end: b.End, follows: b.Follows}
 			if b.Partial {
 				partialBars++
 				jb.S, jb.Why = "partial", "분봉 수집 범위 미확인"

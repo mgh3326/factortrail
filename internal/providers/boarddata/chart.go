@@ -98,14 +98,18 @@ func chartRows(ctx context.Context, db chartQuerier, query string, q chartseries
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (chartseries.Row, error) {
-		var r chartseries.Row
-		var venue, segment, source, open, high, low, close, volume, value *string
-		err := row.Scan(&r.At, &venue, &segment, &source, &open, &high, &low, &close, &volume, &value)
-		r.Venue, r.Segment, r.Source = stringValue(venue), stringValue(segment), stringValue(source)
-		r.Open, r.High, r.Low, r.Close = stringValue(open), stringValue(high), stringValue(low), stringValue(close)
-		r.Volume, r.Value = stringValue(volume), stringValue(value)
-		return r, err
+		return scanChartRow(row)
 	})
+}
+
+func scanChartRow(row pgx.CollectableRow, prefix ...any) (chartseries.Row, error) {
+	var r chartseries.Row
+	var venue, segment, source, open, high, low, close, volume, value *string
+	err := row.Scan(append(prefix, &r.At, &venue, &segment, &source, &open, &high, &low, &close, &volume, &value)...)
+	r.Venue, r.Segment, r.Source = stringValue(venue), stringValue(segment), stringValue(source)
+	r.Open, r.High, r.Low, r.Close = stringValue(open), stringValue(high), stringValue(low), stringValue(close)
+	r.Volume, r.Value = stringValue(volume), stringValue(value)
+	return r, err
 }
 
 func stringValue(p *string) string {

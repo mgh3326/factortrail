@@ -280,22 +280,15 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 		}
 		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartLink(market, symbol, t.TF), Active: t.TF == tf})
 	}
-	days := 14
-	for _, t := range chartTimeframes {
-		if t.TF == tf {
-			days = t.Days
-		}
-	}
-	today := now.In(kst)
-	to := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, kst)
-	from := to.AddDate(0, 0, -(days - 1))
+	days := chartDays(tf)
+	from, until := chartDateWindow(now, days)
 	var in chartInput
 	var unknowns []chartUnknown
 	var ok bool
 	if market == "binance" {
 		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now)
 	} else {
-		in, unknowns, ok = s.marketBars(ctx, &view, market, symbol, tf, from, to.AddDate(0, 0, 1), now, panelsOnly)
+		in, unknowns, ok = s.marketBars(ctx, &view, market, symbol, tf, from, until, now, panelsOnly)
 	}
 	if !ok {
 		return view
@@ -315,6 +308,21 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	addPositionOverlay(view.Data, posResults)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
+}
+
+func chartDays(tf string) int {
+	for _, t := range chartTimeframes {
+		if t.TF == tf {
+			return t.Days
+		}
+	}
+	return 14
+}
+
+func chartDateWindow(now time.Time, days int) (time.Time, time.Time) {
+	today := now.In(kst)
+	to := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, kst)
+	return to.AddDate(0, 0, -(days - 1)), to.AddDate(0, 0, 1)
 }
 
 // chartReadTTL shares a series across the HTML, JSON and context views.
