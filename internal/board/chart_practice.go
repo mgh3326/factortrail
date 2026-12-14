@@ -2,6 +2,8 @@ package board
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -42,6 +44,7 @@ type practiceView struct {
 
 type practiceCupPreview struct {
 	Neckline, Depth, Stop, MinTarget, MaxTarget string
+	Confirmation                                string
 }
 
 type practiceRecord struct {
@@ -235,11 +238,12 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.Form, ok = practiceForm(r, market, symbol, tf, cursor.At, in.bars[:index+1])
+		preview := practiceCupPreviewOf(p.Form)
 		switch {
 		case !p.CanSave || p.Cursor != q.Get("cursor") || !ok:
 			p.Message, status = "마감 봉과 방향, 가격 관계, 관찰 기한을 확인하세요.", http.StatusUnprocessableEntity
-		case p.Form.Kind == chartseries.PatternCup && r.PostFormValue("cup_confirm") != "1":
-			p.CupPreview = practiceCupPreviewOf(p.Form)
+		case preview != nil && r.PostFormValue("cup_confirm") != preview.Confirmation:
+			p.CupPreview = preview
 		case s.practice.InsertPractice(ctx, p.Form) != nil:
 			p.Message, status = "연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
 		default:
@@ -323,10 +327,20 @@ func practiceCupPreviewOf(row predictions.PracticeRow) *practiceCupPreview {
 	if !ok {
 		return nil
 	}
-	return &practiceCupPreview{
+	preview := &practiceCupPreview{
 		Neckline: exactDecimal(levels.Neckline), Depth: exactDecimal(levels.Depth),
 		Stop: exactDecimal(handle), MinTarget: exactDecimal(levels.MinTarget), MaxTarget: exactDecimal(levels.MaxTarget),
 	}
+	cup := row.Cup
+	// Compare the current plan with the preview without keeping server-side form state.
+	fields := []string{
+		row.Market, row.Symbol, row.TF, practiceTime(row.CursorAt),
+		practiceTime(cup.LeftAt), cup.Left, practiceTime(cup.BottomAt), cup.Bottom,
+		practiceTime(cup.RightAt), cup.Right, practiceTime(cup.HandleAt), cup.Handle,
+		preview.Neckline, preview.Depth, preview.Stop, preview.MinTarget, preview.MaxTarget,
+	}
+	preview.Confirmation = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q", fields))))
+	return preview
 }
 
 func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars []chartBar) (predictions.PracticeRow, bool) {

@@ -40,20 +40,26 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	}
 
 	cup := PracticeRow{
-		Market: "upbit", Symbol: "KRW-ETH", TF: "1h", Kind: "cup_handle", Direction: "bull",
-		Top: "101", Bottom: "80", Stop: "96", Target: "120",
+		Market: "upbit", Symbol: want.Symbol, TF: "1h", Kind: "cup_handle", Direction: "bull",
+		Top: "101", Bottom: "80", Stop: "80", Target: "121",
 		Deadline: 20, Note: "컵", CursorAt: at.Add(5 * time.Hour),
 		Cup: &PracticeCupAnchors{
 			LeftAt: at, BottomAt: at.Add(2 * time.Hour), RightAt: at.Add(3 * time.Hour), HandleAt: at.Add(4 * time.Hour),
-			Left: "100", Bottom: "80", Right: "101", Handle: "96",
+			Left: "100", Bottom: "80", Right: "101", Handle: "80",
 		},
 	}
 	if err := s.InsertPractice(ctx, cup); err != nil {
 		t.Fatalf("insert cup_handle: %v", err)
 	}
 	rows, err = s.ListPractice(ctx, cup.Market, cup.Symbol)
-	if err != nil || len(rows) != 1 {
+	if err != nil || len(rows) != 2 || rows[1].ID != want.ID || rows[0].ID <= rows[1].ID {
 		t.Fatalf("ListPractice cup = %+v, %v", rows, err)
+	}
+	var legacyCount int
+	err = s.pool.QueryRow(ctx, `SELECT count(*) FROM factortrail.chart_practice
+		WHERE market = $1 AND symbol = $2`, want.Market, want.Symbol).Scan(&legacyCount)
+	if err != nil || legacyCount != 1 {
+		t.Fatalf("legacy reader count = %d, %v", legacyCount, err)
 	}
 	gotCup := rows[0]
 	if gotCup.Cup == nil || !gotCup.Cup.LeftAt.Equal(cup.Cup.LeftAt) || !gotCup.Cup.BottomAt.Equal(cup.Cup.BottomAt) ||
@@ -68,13 +74,11 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertPractice(ctx, bad); err == nil {
 		t.Error("cup_handle without anchors accepted")
 	}
-	for _, sql := range []string{
-		"UPDATE factortrail.chart_practice SET note = ''",
-		"DELETE FROM factortrail.chart_practice",
-		"TRUNCATE factortrail.chart_practice",
-	} {
-		if _, err := s.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "append-only") {
-			t.Errorf("%s: %v", sql, err)
+	for _, table := range []string{"factortrail.chart_practice", "factortrail.chart_practice_cup_handle"} {
+		for _, sql := range []string{"UPDATE " + table + " SET note = ''", "DELETE FROM " + table, "TRUNCATE " + table} {
+			if _, err := s.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "append-only") {
+				t.Errorf("%s: %v", sql, err)
+			}
 		}
 	}
 }

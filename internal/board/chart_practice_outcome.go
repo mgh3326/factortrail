@@ -236,10 +236,11 @@ func observePracticeCup(row predictions.PracticeRow, bars []chartBar, cutoff tim
 	}
 	for i := start + 1; i <= start+n; i++ {
 		bar := bars[i]
+		open, oOK := exactPrice(bar.OpenS)
 		high, hOK := exactPrice(bar.HighS)
 		low, lOK := exactPrice(bar.LowS)
 		closePrice, cOK := exactPrice(bar.CloseS)
-		if !practiceConsecutive(row, bars[i-1], bar) || !bar.Known || bar.Partial || !hOK || !lOK || !cOK {
+		if !practiceConsecutive(row, bars[i-1], bar) || !bar.Known || bar.Partial || !oOK || !hOK || !lOK || !cOK {
 			out.Result = practiceEvent{"unavailable", bar.At}
 			return out
 		}
@@ -256,7 +257,21 @@ func observePracticeCup(row predictions.PracticeRow, bars []chartBar, cutoff tim
 				fill(&cup.Break, bar.At)
 			}
 		} else if cup.Retest.Fill.Key == "" && low.Cmp(neck) <= 0 {
-			// As in pattern-v1, the later retest fills before a stop on the same bar.
+			if high.Cmp(levels.MinTarget) >= 0 {
+				switch {
+				case open.Cmp(levels.MinTarget) >= 0:
+					exit(&cup.Break, "min_target", bar.At, levels.MinTarget)
+					return finish("min_target", bar.At)
+				case open.Cmp(neck) > 0:
+					if !stopHit {
+						exit(&cup.Break, "min_target", bar.At, levels.MinTarget)
+					}
+					cup.Retest.Fill = practiceEvent{"unresolved", bar.At}
+					out.Result = practiceEvent{"unresolved", bar.At}
+					return out
+				}
+			}
+			// A later retest fills before a stop when no target could precede entry.
 			fill(&cup.Retest, bar.At)
 		}
 

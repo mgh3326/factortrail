@@ -682,7 +682,7 @@
       function updatePracticeForm() {
         const cup = kind.value === 'cup_handle';
         const next = firstEmpty();
-        const confirmed = cup && submit.value === '1';
+        const confirmed = cup && Boolean(submit.value);
         for (const group of practiceForm.querySelectorAll('.chart-practice-box')) {
           group.hidden = cup;
           for (const input of group.querySelectorAll('input, select')) input.disabled = cup;

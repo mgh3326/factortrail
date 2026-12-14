@@ -113,16 +113,19 @@ func TestCupPracticeMigrationIsEmbedded(t *testing.T) {
 		t.Fatal("0007_chart_practice_cup_handle migration missing")
 	}
 	for _, want := range []string{
-		"ADD COLUMN cup_left_at", "ADD COLUMN cup_left", "ADD COLUMN cup_bottom_at", "ADD COLUMN cup_bottom",
-		"ADD COLUMN cup_right_at", "ADD COLUMN cup_right", "ADD COLUMN cup_handle_at", "ADD COLUMN cup_handle",
-		"'cup_handle'", "chart_practice_cup_anchors",
+		"CREATE TABLE factortrail.chart_practice_cup_handle",
+		"cup_left_at timestamptz NOT NULL", "cup_left numeric NOT NULL",
+		"cup_bottom_at timestamptz NOT NULL", "cup_bottom numeric NOT NULL",
+		"cup_right_at timestamptz NOT NULL", "cup_right numeric NOT NULL",
+		"cup_handle_at timestamptz NOT NULL", "cup_handle numeric NOT NULL",
+		"'cup_handle'", "factortrail.chart_practice_id_seq",
 	} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("0007 migration lacks %q", want)
 		}
 	}
-	if strings.Contains(sql, "DROP TABLE") || strings.Contains(sql, "DROP COLUMN") {
-		t.Error("0007 migration removes practice storage")
+	if strings.Contains(sql, "ALTER TABLE factortrail.chart_practice\n") || strings.Contains(sql, "DROP ") {
+		t.Error("0007 migration mutates legacy practice storage")
 	}
 }
 
