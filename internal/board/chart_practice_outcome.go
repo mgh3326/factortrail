@@ -2,6 +2,7 @@ package board
 
 import (
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
@@ -17,6 +18,21 @@ type practiceOutcome struct {
 	Result      practiceEvent
 	Touches     []practiceEvent
 	Provisional bool
+}
+
+func exactDecimal(price *big.Rat) string {
+	if price == nil {
+		return ""
+	}
+	digits, exact := price.FloatPrec()
+	if !exact {
+		digits = 12
+	}
+	text := price.FloatString(digits)
+	if strings.Contains(text, ".") {
+		text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
+	}
+	return text
 }
 
 func boxPrices(top, bottom, stop, target *big.Rat) *practiceBoxPrices {

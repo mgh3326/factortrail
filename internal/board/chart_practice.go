@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"math/big"
 	"net/http"
 	"net/url"
 	"sort"
@@ -33,9 +34,14 @@ type practiceView struct {
 	CanSave                                 bool
 	Message                                 string
 	Form                                    predictions.PracticeRow
+	CupPreview                              *practiceCupPreview
 	Rows                                    []practiceRecord
 	Count, Graded                           int
 	ReachedRate, StoppedRate, TargetRate    string
+}
+
+type practiceCupPreview struct {
+	Neckline, Depth, Stop, MinTarget, MaxTarget string
 }
 
 type practiceRecord struct {
@@ -59,7 +65,7 @@ type practiceEventView struct {
 }
 
 var practiceLabels = map[string]string{
-	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "bull": "상승", "bear": "하락",
+	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "cup_handle": "컵앤핸들", "bull": "상승", "bear": "하락",
 	"pending": "관찰 중", "unavailable": "봉 자료 부족", "not_reached": "미접촉",
 	"touched_top": "상단 접촉", "touched_mid": "중간 접촉", "touched_bottom": "하단 접촉",
 	"stopped": "손절", "target_first": "목표 먼저 도달", "closed_through": "종가 이탈",
@@ -238,6 +244,81 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	s.renderChart(w, r, v, status)
 }
 
+// practiceCupAnchorLevels derives the manual cup's levels through the same
+// chartseries helper as the detector. It also rejects anchors whose derived
+// targets cannot form a coherent long trade.
+func practiceCupAnchorLevels(cup *predictions.PracticeCupAnchors) (chartseries.CupLevels, *big.Rat, *big.Rat, bool) {
+	var levels chartseries.CupLevels
+	if cup == nil {
+		return levels, nil, nil, false
+	}
+	left, ok := exactPrice(cup.Left)
+	if !ok {
+		return levels, nil, nil, false
+	}
+	bottom, ok := exactPrice(cup.Bottom)
+	if !ok {
+		return levels, nil, nil, false
+	}
+	right, ok := exactPrice(cup.Right)
+	if !ok {
+		return levels, nil, nil, false
+	}
+	handle, ok := exactPrice(cup.Handle)
+	if !ok {
+		return levels, nil, nil, false
+	}
+	levels, ok = chartseries.CupHandleLevels(left, right, bottom)
+	if !ok || handle.Cmp(levels.Neckline) >= 0 || levels.MinTarget.Cmp(levels.Neckline) <= 0 || levels.MaxTarget.Cmp(levels.Neckline) <= 0 {
+		return levels, nil, nil, false
+	}
+	return levels, bottom, handle, true
+}
+
+func practiceCupForm(r *http.Request, cursor time.Time) (*predictions.PracticeCupAnchors, chartseries.CupLevels, *big.Rat, *big.Rat, bool) {
+	var cup predictions.PracticeCupAnchors
+	times := []struct {
+		name string
+		out  *time.Time
+	}{
+		{"cup_left_t", &cup.LeftAt}, {"cup_bottom_t", &cup.BottomAt},
+		{"cup_right_t", &cup.RightAt}, {"cup_handle_t", &cup.HandleAt},
+	}
+	for _, item := range times {
+		seconds, err := strconv.ParseInt(r.PostFormValue(item.name), 10, 64)
+		if err != nil || seconds <= 0 {
+			return nil, chartseries.CupLevels{}, nil, nil, false
+		}
+		*item.out = time.Unix(seconds, 0).UTC()
+	}
+	cup.Left = strings.TrimSpace(r.PostFormValue("cup_left_p"))
+	cup.Bottom = strings.TrimSpace(r.PostFormValue("cup_bottom_p"))
+	cup.Right = strings.TrimSpace(r.PostFormValue("cup_right_p"))
+	cup.Handle = strings.TrimSpace(r.PostFormValue("cup_handle_p"))
+	for _, price := range []string{cup.Left, cup.Bottom, cup.Right, cup.Handle} {
+		if len(price) > 64 || strings.Trim(price, "0123456789.") != "" {
+			return nil, chartseries.CupLevels{}, nil, nil, false
+		}
+	}
+	if !cup.LeftAt.Before(cup.BottomAt) || !cup.BottomAt.Before(cup.RightAt) ||
+		!cup.RightAt.Before(cup.HandleAt) || cup.HandleAt.After(cursor) {
+		return nil, chartseries.CupLevels{}, nil, nil, false
+	}
+	levels, bottom, handle, ok := practiceCupAnchorLevels(&cup)
+	return &cup, levels, bottom, handle, ok
+}
+
+func practiceCupPreviewOf(row predictions.PracticeRow) *practiceCupPreview {
+	levels, _, handle, ok := practiceCupAnchorLevels(row.Cup)
+	if !ok {
+		return nil
+	}
+	return &practiceCupPreview{
+		Neckline: exactDecimal(levels.Neckline), Depth: exactDecimal(levels.Depth),
+		Stop: exactDecimal(handle), MinTarget: exactDecimal(levels.MinTarget), MaxTarget: exactDecimal(levels.MaxTarget),
+	}
+}
+
 func practiceForm(r *http.Request, market, symbol, tf string, at time.Time) (predictions.PracticeRow, bool) {
 	value := func(name string) string { return strings.TrimSpace(r.PostFormValue(name)) }
 	deadline, _ := strconv.Atoi(value("deadline"))
@@ -247,14 +328,28 @@ func practiceForm(r *http.Request, market, symbol, tf string, at time.Time) (pre
 		Top: value("top"), Bottom: value("bottom"), Stop: value("stop"), Target: value("target"),
 		Deadline: deadline, Note: value("note"),
 	}
-	for _, price := range []string{row.Top, row.Bottom, row.Stop, row.Target} {
-		if len(price) > 64 || strings.Trim(price, "0123456789.") != "" {
-			return row, false
+	valid := false
+	if row.Kind == chartseries.PatternCup {
+		cup, levels, bottom, handle, ok := practiceCupForm(r, at)
+		if ok {
+			row.Direction = "bull" // a cup & handle practice is inherently long
+			row.Cup = cup
+			row.Top = exactDecimal(levels.Neckline)
+			row.Bottom = exactDecimal(bottom)
+			row.Stop = exactDecimal(handle)
+			row.Target = exactDecimal(levels.MaxTarget)
+			valid = true
 		}
+	} else {
+		for _, price := range []string{row.Top, row.Bottom, row.Stop, row.Target} {
+			if len(price) > 64 || strings.Trim(price, "0123456789.") != "" {
+				return row, false
+			}
+		}
+		_, _, valid = practiceLevels(row)
+		valid = valid && (row.Kind == "order_block" || row.Kind == "fvg" || row.Kind == "other")
 	}
-	_, _, valid := practiceLevels(row)
-	return row, valid && (row.Kind == "order_block" || row.Kind == "fvg" || row.Kind == "other") &&
-		row.Deadline >= 1 && row.Deadline <= predictions.PracticeMaxDeadline &&
+	return row, valid && row.Deadline >= 1 && row.Deadline <= predictions.PracticeMaxDeadline &&
 		utf8.ValidString(row.Note) && utf8.RuneCountInString(row.Note) <= 500
 }
 
