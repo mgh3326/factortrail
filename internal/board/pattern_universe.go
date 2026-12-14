@@ -4,6 +4,8 @@ import (
 	"context"
 	"math/big"
 	"sort"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
 )
 
 // PatternUniverseRow is one active stock and the mean traded value of its
@@ -20,6 +22,17 @@ type PatternUniverseRow struct {
 // tested without a database.
 type PatternUniverseReader interface {
 	ReadPatternUniverse(context.Context, string) ([]PatternUniverseRow, error)
+}
+
+// PatternDailyReader loads the selected equity universe in a single stored-bar read.
+type PatternDailyReader interface {
+	ReadPatternDaily(context.Context, chartseries.Request, []string) (map[string][]chartseries.Bar, error)
+}
+
+type patternDailyBars map[string][]chartseries.Bar
+
+func (bars patternDailyBars) ReadChart(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+	return chartseries.Result{Source: chartseries.Database, Bars: bars[q.Symbol]}, nil
 }
 
 // WithPatternUniverse enables the KR/US daily pattern universe.

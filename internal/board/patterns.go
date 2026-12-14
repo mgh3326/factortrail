@@ -112,14 +112,16 @@ func (s server) scanPatterns(ctx context.Context, group patternGroup) (patternSc
 	return s.patterns.scans.Get(ctx, group, func(context.Context) (patternScan, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), patternScanBudget)
 		defer cancel()
-		return s.readPatterns(ctx, group), nil
+		return s.readPatterns(ctx, group)
 	})
 }
 
-func (s server) readPatterns(ctx context.Context, group patternGroup) patternScan {
+func (s server) readPatterns(ctx context.Context, group patternGroup) (patternScan, error) {
 	now := nowFunc()
 	scan := patternScan{ReadAt: now}
 	var symbols []scanSymbol
+	chart := s
+	chart.predictions, chart.lines, chart.positions, chart.collectionUsage = nil, nil, nil, nil
 	switch group.Market {
 	case "binance":
 		if s.binance == nil {
@@ -138,16 +140,38 @@ func (s server) readPatterns(ctx context.Context, group patternGroup) patternSca
 		rows, err := s.patternUniverse.ReadPatternUniverse(ctx, group.Market)
 		if err != nil {
 			scan.Note = "종목 목록을 읽지 못했습니다"
-			break
+			return scan, err
 		}
 		symbols = selectPatternUniverse(rows, group.Market)
+		chart.chart, chart.reads = patternDailyBars(nil), nil
+		if len(symbols) == 0 {
+			break
+		}
+		if reader, ok := s.patternUniverse.(PatternDailyReader); ok {
+			var keys []string
+			for _, symbol := range symbols {
+				keys = append(keys, symbol.Symbol)
+			}
+			from, until := chartDateWindow(now, chartDays(group.TF))
+			q := chartseries.Request{Market: group.Market, TF: group.TF, From: from, Until: until, AsOf: now}
+			bars, err := reader.ReadPatternDaily(ctx, q, keys)
+			if err != nil {
+				scan.Symbols = len(symbols)
+				scan.Note = "저장 일봉을 읽지 못했습니다"
+				for _, symbol := range symbols {
+					scan.Failures = append(scan.Failures, scanFailure{group.Market, symbol.Symbol, group.TF, scan.Note})
+				}
+				return scan, err
+			}
+			chart.chart = patternDailyBars(bars)
+		}
 	}
 	scan.Symbols = len(symbols)
 	out := scanUniverse(ctx, group, symbols, s.patterns.reads, func(ctx context.Context, symbol scanSymbol) ([]patternCandidate, string) {
-		return s.symbolPatterns(ctx, group, symbol, now)
+		return chart.symbolPatterns(ctx, group, symbol, now)
 	})
 	scan.Patterns, scan.Failures = out.Items, out.Failures
-	return scan
+	return scan, ctx.Err()
 }
 
 // symbolPatterns builds the chart of one symbol and returns its open patterns,
@@ -155,9 +179,7 @@ func (s server) readPatterns(ctx context.Context, group patternGroup) patternSca
 func (s server) symbolPatterns(ctx context.Context, group patternGroup, symbol scanSymbol, now time.Time) ([]patternCandidate, string) {
 	ctx, cancel := context.WithTimeout(ctx, patternSymbolBudget)
 	defer cancel()
-	chart := s
-	chart.predictions, chart.lines, chart.positions = nil, nil, nil
-	view := chart.chartFor(ctx, group.Market, symbol.Symbol, group.TF, now)
+	view := s.chartFor(ctx, group.Market, symbol.Symbol, group.TF, now)
 	if view.Data == nil {
 		switch {
 		case ctx.Err() != nil:
@@ -169,25 +191,43 @@ func (s server) symbolPatterns(ctx context.Context, group patternGroup, symbol s
 		}
 		return nil, "봉을 읽지 못했습니다"
 	}
-	last := newestClose(view.Data)
+	last := newestPatternClose(view.Data, now)
 	if last == nil {
 		return nil, "마감된 봉의 종가가 없습니다"
 	}
 	base := patternCandidate{Market: group.Market, Symbol: symbol.Symbol, Name: symbol.Name, TF: group.TF}
 	open, dropped := openPatterns(view.Data, base, last, now)
 	if dropped > 0 {
-		return open, "형성 뒤 봉이 없는 구간이 있어 상태를 알 수 없는 패턴 " + strconv.Itoa(dropped) + "개를 뺐습니다"
+		return open, "판정에 필요한 봉이 없어 상태를 알 수 없는 패턴 " + strconv.Itoa(dropped) + "개를 뺐습니다"
 	}
 	return open, ""
 }
 
-// patternUnproven reports whether a bar that ended after formed has no
-// readable evidence. The payload's slots carry their own end and adjacency, so
-// crypto holes inside the window count; for KR/US daily bars the same trading
-// calendar decides whether the next close after the newest bar has passed.
-func patternUnproven(d *chartData, formed int64, now time.Time) bool {
+// newestPatternClose uses only closed, readable slots in the chart payload.
+func newestPatternClose(d *chartData, now time.Time) *reference {
+	for i := len(d.Bars) - 1; i >= 0; i-- {
+		bar := d.Bars[i]
+		if bar.end.IsZero() || bar.end.After(now) || !readable(bar) {
+			continue
+		}
+		price, _ := exactPrice(bar.C)
+		if price.Sign() > 0 {
+			return &reference{price, bar.C, time.Unix(bar.T, 0)}
+		}
+	}
+	return nil
+}
+
+// patternUnproven checks the slots used to judge the candidate. Doubles can be
+// invalidated by a close after the first extreme. Cups use post-formation bars.
+// The trading calendar determines whether a daily close is overdue.
+func patternUnproven(d *chartData, p jPattern, now time.Time) bool {
 	step := time.Duration(d.StepSec) * time.Second
-	formedAt := time.Unix(formed, 0)
+	formedAt := time.Unix(p.FormedT, 0)
+	firstExtreme := int64(0)
+	if p.Kind == chartseries.PatternDoubleTop || p.Kind == chartseries.PatternDoubleBottom {
+		firstExtreme = p.FirstT
+	}
 	var latestEnd time.Time
 	for i := range d.Bars {
 		bar := &d.Bars[i]
@@ -201,7 +241,7 @@ func patternUnproven(d *chartData, formed int64, now time.Time) bool {
 		if end.After(latestEnd) {
 			latestEnd = end
 		}
-		if !end.After(formedAt) {
+		if !end.After(formedAt) && (firstExtreme == 0 || bar.T <= firstExtreme) {
 			continue
 		}
 		if !readable(*bar) || !bar.follows {
@@ -231,7 +271,7 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 		if p.neckline == nil || p.neckline.Sign() <= 0 {
 			continue
 		}
-		if patternUnproven(d, p.FormedT, now) {
+		if patternUnproven(d, p, now) {
 			dropped++
 			continue
 		}
@@ -319,7 +359,9 @@ func newPatternsPage(filter patternFilter, groups []patternGroup, scans []patter
 			}
 		}
 		if errs[i] != nil {
-			source.Note = "읽기 실패"
+			if source.Note == "" {
+				source.Note = "읽기 실패"
+			}
 		} else {
 			source.ReadAt = scan.ReadAt.In(kst).Format("01-02 15:04:05") + " KST"
 		}
