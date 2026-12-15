@@ -7,7 +7,7 @@ import (
 )
 
 // Chart pattern detection, rule pattern-v1 (hk 8985): double top, double
-// bottom, cup & handle and diamonds on the chart's confirmed pivots and closed bars.
+// bottom, cup & handle, diamonds and head and shoulders on the chart's confirmed pivots and closed bars.
 //
 // Everything is point in time: only bars closed at the evaluation time and
 // pivots already confirmed at it are read, so the replay cursor gets the
@@ -31,11 +31,13 @@ import (
 const PatternRule = "pattern-v1"
 
 const (
-	PatternDoubleTop     = "double_top"
-	PatternDoubleBottom  = "double_bottom"
-	PatternCup           = "cup_handle"
-	PatternDiamondTop    = "diamond_top"
-	PatternDiamondBottom = "diamond_bottom"
+	PatternDoubleTop               = "double_top"
+	PatternDoubleBottom            = "double_bottom"
+	PatternCup                     = "cup_handle"
+	PatternDiamondTop              = "diamond_top"
+	PatternDiamondBottom           = "diamond_bottom"
+	PatternHeadAndShoulders        = "head_and_shoulders"
+	PatternInverseHeadAndShoulders = "inverse_head_and_shoulders"
 )
 
 // pattern-v1 states. Rejected states mark a candidate that matched the shape
@@ -106,10 +108,10 @@ type Pattern struct {
 	// confirmations for the cup (the rim alone when no handle exists yet).
 	FormedAt time.Time
 	// ConfirmedAt is the confirmation close for doubles and the breakout
-	// close for diamonds.
+	// close for diamonds and head and shoulders.
 	ConfirmedAt time.Time
 	TouchedAt   time.Time // first post-extreme bar touching the neckline (doubles)
-	BreakAt     time.Time // cup entry 1 touch or diamond breakout close, identified by bar open
+	BreakAt     time.Time // cup entry 1 touch or breakout close, identified by bar open
 	RetestAt    time.Time // first later bar back at or below the neckline (cup, entry 2)
 	Retest      string    // "" | "pending" | "filled" | "unfilled"
 	Rejected    string    // "" | rejected_v_shape | rejected_handle_too_deep
@@ -123,9 +125,10 @@ type Pattern struct {
 	VolSeqOK   bool
 	VolUnknown bool
 
-	BreakUp    bool                // direction of a diamond breakout, including terminal states
-	Diamond    *DiamondPriceLevels // diamond only
-	PullbackAt time.Time           // first later bar touching the broken diamond boundary
+	BreakUp          bool                // direction of a breakout, including terminal states
+	Diamond          *DiamondPriceLevels // diamond only
+	HeadAndShoulders *HeadAndShouldersLevels
+	PullbackAt       time.Time // first later bar touching the broken boundary
 }
 
 // CupLevels are the price levels pattern-v1 derives from cup anchors.
@@ -261,6 +264,16 @@ func DetectPatterns(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
 		for _, p := range diamondPatterns(rows, hs, ls) {
 			p.Venue, p.Segment = key.venue, key.segment
 			out = append(out, p)
+		}
+		for _, up := range []bool{false, true} {
+			extremes, troughs := hs, ls
+			if up {
+				extremes, troughs = ls, hs
+			}
+			for _, p := range headAndShouldersPatterns(rows, extremes, troughs, up) {
+				p.Venue, p.Segment = key.venue, key.segment
+				out = append(out, p)
+			}
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {

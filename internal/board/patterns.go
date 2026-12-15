@@ -226,7 +226,8 @@ func patternUnproven(d *chartData, p jPattern, now time.Time) bool {
 	step := time.Duration(d.StepSec) * time.Second
 	formedAt := time.Unix(p.FormedT, 0)
 	firstExtreme := int64(0)
-	if p.Kind == chartseries.PatternDoubleTop || p.Kind == chartseries.PatternDoubleBottom || p.diamond != nil {
+	if p.Kind == chartseries.PatternDoubleTop || p.Kind == chartseries.PatternDoubleBottom ||
+		p.diamond != nil || p.headAndShoulders != nil {
 		firstExtreme = p.FirstT
 	}
 	var latestEnd time.Time
@@ -274,7 +275,11 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 			level = nearestDiamondBoundary(p, last)
 			p.Neck = displayNumber(ratString(level), d.Currency, displayPrice)
 		}
-		if level == nil || (p.diamond == nil && level.Sign() <= 0) {
+		if p.headAndShoulders != nil && p.BreakT == 0 {
+			level = p.headAndShoulders.Neckline.PriceAt(last.at)
+			p.Neck = displayNumber(ratString(level), d.Currency, displayPrice)
+		}
+		if level == nil || (p.diamond == nil && p.headAndShoulders == nil && level.Sign() <= 0) {
 			continue
 		}
 		if patternUnproven(d, p, now) {
@@ -338,6 +343,8 @@ func (patternsPage) Kinds() []link {
 		{Name: patKindText[chartseries.PatternCup], URL: chartseries.PatternCup},
 		{Name: patKindText[chartseries.PatternDiamondTop], URL: chartseries.PatternDiamondTop},
 		{Name: patKindText[chartseries.PatternDiamondBottom], URL: chartseries.PatternDiamondBottom},
+		{Name: patKindText[chartseries.PatternHeadAndShoulders], URL: chartseries.PatternHeadAndShoulders},
+		{Name: patKindText[chartseries.PatternInverseHeadAndShoulders], URL: chartseries.PatternInverseHeadAndShoulders},
 	}
 }
 
@@ -432,8 +439,8 @@ func newPatternRow(p patternCandidate) patternListRow {
 	if p.DistancePct > 0 {
 		row.Distance = "+" + row.Distance
 	}
-	if p.Pattern.diamond != nil {
-		row.Levels, row.Flags = p.Pattern.diamondLevels, p.Pattern.diamondFlags
+	if p.Pattern.diamond != nil || p.Pattern.headAndShoulders != nil {
+		row.Levels, row.Flags = p.Pattern.reversalLevels, p.Pattern.reversalFlags
 		if row.Flags == "" {
 			row.Flags = "—"
 		}

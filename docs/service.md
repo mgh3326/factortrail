@@ -621,6 +621,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.position_events TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
@@ -676,6 +677,13 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_cup_handle', 
    AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
    AS practice_cup_ready;
 ```
+
+다이아몬드 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0008_chart_practice_diamond`를 적용하고 연습 기록을 읽고 쓰는 역할에 권한을 부여합니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
+```
+
 
 `practice_cup_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
 

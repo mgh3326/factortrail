@@ -138,3 +138,72 @@ func TestDiamondChartOverlayAndCandidatesRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadAndShouldersChartOverlayAndCandidatesRoute(t *testing.T) {
+	h, srv, _, _ := binanceZones(t)
+	bars, _, _ := patternFixtures(t)
+	now := bars[len(bars)-1].End
+	for i := range bars {
+		bars[i].Follows = i > 0
+	}
+	scan := patternScan{ReadAt: now}
+	cases := []struct {
+		kind, name, state, target, shoulder, head string
+		inverse                                   bool
+	}{
+		{chartseries.PatternHeadAndShoulders, "머리어깨", chartseries.PatBrokenDown, "70", "110", "120", false},
+		{chartseries.PatternInverseHeadAndShoulders, "역머리어깨", chartseries.PatBrokenUp, "140", "100", "90", true},
+	}
+	for _, tc := range cases {
+		point := func(slot int, price int64) chartseries.DiamondPoint {
+			if tc.inverse {
+				price = 210 - price
+			}
+			return chartseries.DiamondPoint{At: bars[slot].At, Price: big.NewRat(price, 1)}
+		}
+		left, head, right := point(1, 109), point(3, 120), point(5, 110)
+		p := chartseries.Pattern{
+			Kind: tc.kind, Rule: chartseries.PatternRule, State: tc.state, BreakUp: tc.inverse,
+			FirstAt: left.At, MiddleAt: head.At, SecondAt: right.At,
+			First: left.Price, Middle: head.Price, Second: right.Price,
+			FormedAt: bars[8].End, BreakAt: bars[9].At, StateAt: bars[9].At, PullbackAt: bars[10].At,
+			HeadAndShoulders: &chartseries.HeadAndShouldersLevels{
+				Neckline: chartseries.DiamondLine{point(2, 82), point(4, 86)},
+				Height:   big.NewRat(36, 1), Target: point(9, 70).Price,
+				ShoulderStop: right.Price, HeadStop: head.Price,
+			},
+		}
+		v := &chartView{Market: "binance", Symbol: "BTCUSDT", TF: "1h"}
+		buildChartData(v, chartInput{bars: bars, patterns: []chartseries.Pattern{p},
+			continuous: true, step: time.Hour, tf: "1h", now: now})
+		overlay := v.Data.Patterns[0]
+		neckStart, neckEnd := point(2, 82), point(9, 96)
+		if len(overlay.Boundaries) != 5 || overlay.BreakT != p.BreakAt.Unix() ||
+			overlay.Boundaries[2][0] != (jDiamondPoint{head.At.Unix(), ratFloat(head.Price)}) ||
+			overlay.Boundaries[4] != ([2]jDiamondPoint{
+				{neckStart.At.Unix(), ratFloat(neckStart.Price)},
+				{neckEnd.At.Unix(), ratFloat(neckEnd.Price)},
+			}) {
+			t.Fatalf("overlay = %+v", overlay)
+		}
+		candidates, dropped := openPatterns(v.Data, patternCandidate{Market: v.Market, Symbol: v.Symbol, TF: v.TF}, newestPatternClose(v.Data, now), now)
+		if len(candidates) != 1 || dropped != 0 {
+			t.Fatalf("candidates = %v, dropped = %d", candidates, dropped)
+		}
+		scan.Patterns = append(scan.Patterns, candidates...)
+	}
+	group := patternGroup{"binance", "1h"}
+	if _, err := srv.patterns.scans.Get(context.Background(), group, func(context.Context) (patternScan, error) { return scan, nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		body := request(t, h, "GET", "/patterns?market=binance&tf=1h&state=active&kind="+tc.kind, false, 200)
+		rows := section(t, body, "패턴 후보")
+		for _, want := range []string{tc.name, patStateText[tc.state], "목표 " + tc.target,
+			"오른쪽 어깨 손절 " + tc.shoulder, "머리 손절 " + tc.head, "넥라인 되돌림"} {
+			if !strings.Contains(rows, want) {
+				t.Errorf("%s: missing %q", tc.kind, want)
+			}
+		}
+	}
+}

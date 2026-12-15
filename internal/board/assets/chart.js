@@ -710,7 +710,7 @@
       // neckline, the cup's dashed stop and dotted targets, and a state badge.
       patSeries = [];
       (d.patterns || []).forEach((p) => {
-        const bottom = p.kind === 'double_bottom' || p.kind === 'diamond_bottom';
+        const bottom = p.kind === 'double_bottom' || p.kind === 'diamond_bottom' || p.kind === 'inverse_head_and_shoulders';
         const color = bottom ? c.down : (p.kind === 'cup_handle' ? c.hit : c.up);
         const col = alpha(color, p.faded ? 0.4 : 0.9);
         const add = (s) => { if (s) patSeries.push(s); };
@@ -852,44 +852,73 @@
       const clear = practiceForm.querySelector('.chart-practice-clear');
       const submit = practiceForm.querySelector('.chart-practice-submit');
       const preview = practiceForm.querySelector('.chart-practice-preview');
-      const anchors = ['left', 'bottom', 'right', 'handle'].map(
-        (name) => practiceForm.elements.namedItem('cup_' + name + '_t'));
-      const labels = ['왼쪽 림 고점', '컵 바닥 저점', '오른쪽 림 고점', '핸들 저점'];
-      const firstEmpty = () => anchors.findIndex((input) => !input.value);
+      const direction = practiceForm.elements.namedItem('direction');
+      const directionGroup = practiceForm.querySelector('.chart-practice-direction');
+      const fields = (prefix, names) => names.map(
+        (name) => practiceForm.elements.namedItem(prefix + '_' + name + '_t'));
+      const cup = {
+        inputs: fields('cup', ['left', 'bottom', 'right', 'handle']),
+        labels: ['왼쪽 림 고점', '컵 바닥 저점', '오른쪽 림 고점', '핸들 저점'],
+      };
+      const diamond = {
+        inputs: fields('diamond', ['start', 'high', 'low', 'lower_high', 'higher_low']),
+        labels: ['시작', '최고점', '최저점', '수렴 고점', '수렴 저점'],
+      };
+      const selection = () => ({ cup_handle: cup, diamond })[kind.value];
+      const firstEmpty = (plan) => plan.inputs.findIndex((input) => !input.value);
+      const previewLines = Array.from(preview?.querySelectorAll('[data-practice-line]') || [], ({ dataset }) =>
+        line([
+          { time: Number(dataset.fromTime), value: Number(dataset.from) },
+          { time: Number(dataset.toTime), value: Number(dataset.to) },
+        ], { color: c.drawn, lineWidth: 2, lastValueVisible: false })
+      ).filter(Boolean);
       function updatePracticeForm() {
-        const cup = kind.value === 'cup_handle';
-        const next = firstEmpty();
-        const confirmed = cup && Boolean(submit.value);
+        const plan = selection();
+        const next = plan ? firstEmpty(plan) : -1;
+        const confirmed = Boolean(plan && submit.value);
+        directionGroup.hidden = direction.disabled = plan === cup;
+        direction.options[0].textContent = plan === diamond ? '롱' : '상승';
+        direction.options[1].textContent = plan === diamond ? '숏' : '하락';
         for (const group of practiceForm.querySelectorAll('.chart-practice-box')) {
-          group.hidden = cup;
-          for (const input of group.querySelectorAll('input, select')) input.disabled = cup;
+          group.hidden = Boolean(plan);
+          for (const input of group.querySelectorAll('input')) input.disabled = Boolean(plan);
         }
-        clear.hidden = !cup;
-        submit.disabled = cup && next >= 0;
-        submit.textContent = cup && !confirmed ? '수준 미리보기' : '기록 저장';
+        clear.hidden = !plan;
+        submit.name = plan === diamond ? 'diamond_confirm' : 'cup_confirm';
+        submit.disabled = next >= 0;
+        submit.textContent = plan && !confirmed ? '수준 미리보기' : '기록 저장';
         if (preview) preview.hidden = !confirmed;
-        hint.textContent = !cup ? '차트의 박스를 클릭하면 가격을 가져옵니다.'
-          : next < 0 ? '왼쪽 림 → 컵 바닥 → 오른쪽 림 → 핸들 저점 선택 완료'
-          : labels[next] + ' 봉을 시간순으로 선택하세요.';
+        for (const series of previewLines) series.applyOptions({ visible: confirmed });
+        hint.textContent = !plan ? '차트의 박스를 클릭하면 가격을 가져옵니다.'
+          : next < 0 ? plan.labels.join(' → ') + ' 선택 완료'
+          : plan.labels[next] + ' 봉을 선택하세요.';
       }
       function resetPracticeAnchors() {
-        for (const input of anchors) input.value = '';
+        for (const input of [...cup.inputs, ...diamond.inputs]) input.value = '';
         submit.value = '';
         updatePracticeForm();
       }
+      direction.addEventListener('change', () => {
+        if (selection() !== diamond) return;
+        submit.value = '';
+        updatePracticeForm();
+      });
       kind.addEventListener('change', resetPracticeAnchors);
       clear.addEventListener('click', resetPracticeAnchors);
       updatePracticeForm();
 
       chart.subscribeClick(({ point, time }) => {
         if (!point || time == null) return;
-        if (kind.value === 'cup_handle') {
-          const next = firstEmpty();
+        const plan = selection();
+        if (plan) {
+          const next = firstEmpty(plan);
           if (next < 0) return;
-          if (next > 0 && time <= Number(anchors[next - 1].value)) return;
+          const times = plan.inputs.map((input) => Number(input.value));
+          if (plan === cup && next > 0 && time <= times[next - 1]) return;
+          if (plan === diamond && next > 0 && time <= (next < 3 ? times[0] : Math.max(times[1], times[2]))) return;
           const bar = byTime.get(time);
           if (!bar || bar.s === 'unknown' || bar.s === 'partial') return;
-          anchors[next].value = String(time);
+          plan.inputs[next].value = String(time);
           updatePracticeForm();
           return;
         }
