@@ -379,7 +379,7 @@ func TestShortSizedByNotionalHasAPositiveQuantityAndItsStopFires(t *testing.T) {
 		t.Errorf("status %s filled %s fees %s", res.Status, res.FilledQty, res.Fees)
 	}
 	// 8 x (125 - 130) = -40 on 1000 entered: -4%, and -40 / (8 x 5) = -1R.
-	if res.Realised.Amount != "-40" || res.Realised.Percent != "-4" || res.Realised.R != "-1" {
+	if res.Realised.Amount != "-40" || res.Realised.Percent != "-4" || res.Realised.R != "-1" || res.ExactRealisedR != "-1" {
 		t.Errorf("realised = %+v", res.Realised)
 	}
 

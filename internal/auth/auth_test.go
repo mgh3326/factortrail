@@ -819,3 +819,12 @@ func TestRefreshIsNotCancelledByTheRequest(t *testing.T) {
 		t.Fatalf("rotated kid after a cancelled request: status = %d, want 204", w.Code)
 	}
 }
+
+func TestPrincipalKeyFoldsASCIIOnly(t *testing.T) {
+	if got := PrincipalKey("  Op@Example.com "); got != "op@example.com" {
+		t.Fatalf("ASCII key = %q", got)
+	}
+	if got := PrincipalKey("K@example.com"); got != "K@example.com" {
+		t.Fatalf("non-ASCII key = %q", got)
+	}
+}

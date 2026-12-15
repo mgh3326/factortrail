@@ -1,4 +1,4 @@
-// Package riskreward calculates pre-entry trade economics using exact arithmetic.
+// Package riskreward calculates planned and realized trade economics using exact arithmetic.
 package riskreward
 
 import (

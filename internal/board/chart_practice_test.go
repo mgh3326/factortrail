@@ -103,7 +103,9 @@ func (p practiceChartSource) ReadChart(context.Context, chartseries.Request) (ch
 }
 
 type practiceMemory struct {
-	rows []predictions.PracticeRow
+	rows        []predictions.PracticeRow
+	legacy      int
+	preferences map[string]predictions.RRRecordPreference
 }
 
 func (m *practiceMemory) InsertPractice(_ context.Context, row predictions.PracticeRow) error {
@@ -112,14 +114,39 @@ func (m *practiceMemory) InsertPractice(_ context.Context, row predictions.Pract
 	return nil
 }
 
-func (m *practiceMemory) ListPractice(_ context.Context, market, symbol string) ([]predictions.PracticeRow, error) {
+func (m *practiceMemory) ListPractice(_ context.Context, owner, market, symbol string) ([]predictions.PracticeRow, error) {
 	var out []predictions.PracticeRow
 	for _, row := range m.rows {
-		if row.Market == market && row.Symbol == symbol {
+		if row.OwnerEmail == owner && row.Market == market && row.Symbol == symbol {
 			out = append(out, row)
 		}
 	}
 	return out, nil
+}
+
+func (m *practiceMemory) ListOwnedPractice(_ context.Context, owner string) ([]predictions.PracticeRow, int, error) {
+	var out []predictions.PracticeRow
+	for _, row := range m.rows {
+		if row.OwnerEmail == owner {
+			out = append(out, row)
+		}
+	}
+	return out, m.legacy, nil
+}
+
+func (m *practiceMemory) GetRRRecordPreference(_ context.Context, owner string) (predictions.RRRecordPreference, error) {
+	if p, ok := m.preferences[owner]; ok {
+		return p, nil
+	}
+	return predictions.RRRecordPreference{RiskPercent: "1"}, nil
+}
+
+func (m *practiceMemory) SaveRRRecordPreference(_ context.Context, owner string, p predictions.RRRecordPreference) error {
+	if m.preferences == nil {
+		m.preferences = map[string]predictions.RRRecordPreference{}
+	}
+	m.preferences[owner] = p
+	return nil
 }
 
 func practiceHandler(t *testing.T) (http.Handler, *practiceMemory, practiceChartSource) {
@@ -144,7 +171,7 @@ func practiceHandler(t *testing.T) (http.Handler, *practiceMemory, practiceChart
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, mem, source
+	return withOperator(h, "op@example.com"), mem, source
 }
 
 func practiceSlot(slot int) int64 {
@@ -219,7 +246,8 @@ func TestPracticeChartSavesAtCursorAndGradesOnReplayOrDemand(t *testing.T) {
 	}
 	form := url.Values{
 		"kind": {"order_block"}, "direction": {"bull"}, "top": {"12"}, "bottom": {"11"},
-		"stop": {"10"}, "target": {"20"}, "deadline": {"5"}, "note": {"<연습>"},
+		"stop": {"10"}, "target": {"20"}, "rr_entry": {"11"}, "rr_stop": {"10"}, "rr_target": {"20"},
+		"deadline": {"5"}, "note": {"<연습>"},
 	}
 	save := func(origin string, values url.Values) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", html.UnescapeString(action[1]), strings.NewReader(values.Encode()))
@@ -400,7 +428,7 @@ func TestPracticeCupPreviewsSharedLevelsBeforeSave(t *testing.T) {
 	if len(action) != 2 {
 		t.Fatal("missing practice form")
 	}
-	form := url.Values{"kind": {"cup_handle"}, "deadline": {"1"}}
+	form := url.Values{"kind": {"cup_handle"}, "deadline": {"1"}, "rr_entry": {"110"}, "rr_stop": {"90"}, "rr_target": {"130"}}
 	for name, slot := range map[string]int{"left": 1, "bottom": 4, "right": 5, "handle": 6} {
 		form.Set("cup_"+name+"_t", strconv.FormatInt(practiceSlot(slot), 10))
 	}

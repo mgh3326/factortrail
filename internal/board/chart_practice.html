@@ -90,6 +90,11 @@
       </div>
       {{end}}
       <span class="chart-pos-row">
+        <label>진입가 <input name="rr_entry" inputmode="decimal" value="{{$form.RREntry}}" required></label>
+        <label>손익비 기준 손절가 <input name="rr_stop" inputmode="decimal" value="{{$form.RRStop}}" required></label>
+        <label>손익비 기준 목표가 <input name="rr_target" inputmode="decimal" value="{{$form.RRTarget}}" required></label>
+      </span>
+      <span class="chart-pos-row">
         <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="{{if $form.Deadline}}{{$form.Deadline}}{{end}}" required></label>
         <label>메모 <input name="note" maxlength="500" value="{{$form.Note}}"></label>
         <button class="chart-practice-submit" name="{{if $diamond}}diamond_confirm{{else}}cup_confirm{{end}}" value="{{with .Practice.CupPreview}}{{.Confirmation}}{{end}}{{with .Practice.DiamondPreview}}{{.Confirmation}}{{end}}">{{if and (or $cup $diamond) (not (or .Practice.CupPreview .Practice.DiamondPreview))}}수준 미리보기{{else}}기록 저장{{end}}</button>

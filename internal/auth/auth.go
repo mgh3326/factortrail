@@ -656,3 +656,8 @@ func asciiLower(s string) string {
 	}
 	return string(b)
 }
+
+// PrincipalKey returns the verifier-compatible, ASCII case-folded key for a
+// verified login email. It preserves non-ASCII bytes so distinct principals do
+// not collapse under Unicode case mappings.
+func PrincipalKey(email string) string { return asciiLower(strings.TrimSpace(email)) }

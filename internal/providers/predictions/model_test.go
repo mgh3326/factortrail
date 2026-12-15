@@ -164,3 +164,28 @@ func TestMigrationsAreOrderedAndStayInTheirSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestRRRecordMigrationKeepsLegacyRowsOwnerlessAndAddsScopedFields(t *testing.T) {
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sql string
+	for _, migration := range all {
+		if migration.Version == "0009_practice_rr_preferences" {
+			sql = migration.SQL
+		}
+	}
+	for _, want := range []string{
+		"ADD COLUMN owner_email text", "ADD COLUMN rr_side text", "ADD COLUMN rr_entry numeric",
+		"ADD COLUMN rr_stop numeric", "ADD COLUMN rr_target numeric", "factortrail.rr_record_preferences",
+		"risk_percent numeric NOT NULL DEFAULT 1", "account_value numeric",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("migration missing %q", want)
+		}
+	}
+	if strings.Contains(strings.ToUpper(sql), "UPDATE FACTORTRAIL.CHART_PRACTICE") {
+		t.Fatal("migration must leave legacy rows unattributed")
+	}
+}
