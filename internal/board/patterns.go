@@ -50,6 +50,7 @@ type patternCandidate struct {
 	CloseAt                  time.Time
 	DistancePct              float64
 	distance                 *big.Rat
+	RR                       rrListRow
 }
 
 type patternScan struct {
@@ -60,12 +61,16 @@ type patternScan struct {
 	ReadAt   time.Time
 }
 
-type patternFilter struct{ Market, TF, Kind, State string }
+type patternFilter struct {
+	rrListFilter
+	Market, TF, Kind, State string
+}
 
 func parsePatternFilter(q url.Values) (patternFilter, bool) {
-	var f patternFilter
+	rr, rrOK := listRRFilter(q)
+	f := patternFilter{rrListFilter: rr}
 	for key := range q {
-		if key != "market" && key != "tf" && key != "kind" && key != "state" && key != "state_group" {
+		if key != "market" && key != "tf" && key != "kind" && key != "state" && key != "state_group" && key != "rr_min" && key != "rr_sort" {
 			return f, false
 		}
 	}
@@ -73,7 +78,7 @@ func parsePatternFilter(q url.Values) (patternFilter, bool) {
 	if f.State == "" {
 		f.State = q.Get("state_group")
 	}
-	ok := (f.Market == "" || patternMarketNames[f.Market] != "") &&
+	ok := rrOK && (f.Market == "" || patternMarketNames[f.Market] != "") &&
 		(f.TF == "" || f.TF == "1h" || f.TF == "1d") &&
 		(f.Kind == "" || patKindText[f.Kind] != "") &&
 		(f.State == "" || f.State == "active" || f.State == "ended" || f.State == "rejected")
@@ -293,9 +298,52 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 		row.distance = new(big.Rat).Abs(gap)
 		row.DistancePct, _ = gap.Float64()
 		row.Close, row.CloseAt = displayNumber(last.text, d.Currency, displayPrice), last.at
+		row.RR = patternRiskReward(row.Market, p, last, level)
 		out = append(out, row)
 	}
 	return out, dropped
+}
+
+func patternRiskReward(market string, p jPattern, last *reference, breakout *big.Rat) rrListRow {
+	levels := p.listLevels
+	basis := "마지막 마감 종가 기준"
+	levels.Entry = last.text
+	if !p.listBroken {
+		basis = "돌파 수준 기준"
+		levels.Entry = exactDecimal(breakout)
+	}
+	if d := p.diamond; d != nil {
+		if !p.listBroken {
+			upper := d.UpperRight.PriceAt(last.at)
+			if breakout.Cmp(upper) == 0 {
+				levels.Side = "long"
+			} else {
+				levels.Side = "short"
+			}
+		}
+		if levels.Side == "long" {
+			levels.Stop, levels.Target = exactDecimal(d.LongApexStop), exactDecimal(d.LongTarget)
+		} else {
+			levels.Stop, levels.Target = exactDecimal(d.ShortApexStop), exactDecimal(d.ShortTarget)
+		}
+		if !p.listBroken {
+			levels.Target = projectedPatternTarget(breakout, d.Height, levels.Side)
+		}
+	}
+	if h := p.headAndShoulders; h != nil {
+		levels.Stop, levels.Target = exactDecimal(h.ShoulderStop), exactDecimal(h.Target)
+		if !p.listBroken {
+			levels.Target = projectedPatternTarget(breakout, h.Height, levels.Side)
+		}
+	}
+	return newRRListRow(market, basis, levels)
+}
+
+func projectedPatternTarget(entry, height *big.Rat, side string) string {
+	if side == "short" {
+		return exactDecimal(new(big.Rat).Sub(entry, height))
+	}
+	return exactDecimal(new(big.Rat).Add(entry, height))
 }
 
 // Pending diamonds are sorted by the nearer boundary at the last close.
@@ -311,6 +359,8 @@ func nearestDiamondBoundary(p jPattern, last *reference) *big.Rat {
 }
 
 type patternListRow struct {
+	RR                                                                                       rrListRow
+	RRURL                                                                                    string
 	Symbol, Name, Market, TF, Kind, Formed, State, Neck, Distance, Levels, Flags, Close, URL string
 }
 
@@ -323,6 +373,7 @@ type patternFailureRow struct{ Symbol, Market, TF, Reason, URL string }
 
 type patternsPage struct {
 	patternFilter
+	Budget   rrListBudget
 	Sources  []patternSourceRow
 	Rows     []patternListRow
 	Failures []patternFailureRow
@@ -355,6 +406,10 @@ func (s server) patternsPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	budget, ok := readListBudget(w, r)
+	if !ok {
+		return
+	}
 	var groups []patternGroup
 	for _, g := range patternGroups {
 		if (filter.Market == "" || filter.Market == g.Market) && (filter.TF == "" || filter.TF == g.TF) {
@@ -371,7 +426,12 @@ func (s server) patternsPage(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	s.render(w, r, "patterns-page", newPatternsPage(filter, groups, scans, errs), http.StatusOK)
+	page := newPatternsPage(filter, groups, scans, errs)
+	page.Budget = budget
+	for i := range page.Rows {
+		page.Rows[i].RR.size(budget)
+	}
+	s.render(w, r, "patterns-page", page, http.StatusOK)
 }
 
 func newPatternsPage(filter patternFilter, groups []patternGroup, scans []patternScan, errs []error) patternsPage {
@@ -426,15 +486,20 @@ func newPatternsPage(filter patternFilter, groups []patternGroup, scans []patter
 	for _, p := range patterns {
 		page.Rows = append(page.Rows, newPatternRow(p))
 	}
+	page.Rows = selectRRRows(page.Rows, filter.rrListFilter, func(row *patternListRow) *rrListRow { return &row.RR })
 	return page
 }
 
 func newPatternRow(p patternCandidate) patternListRow {
 	row := patternListRow{
+		RR:     p.RR,
 		Symbol: p.Symbol, Name: p.Name, Market: patternMarketNames[p.Market], TF: p.TF,
 		Kind: patKindText[p.Pattern.Kind], Formed: chartTime(p.Formed, p.TF) + " KST", State: patternStateText(p.Pattern.Kind, p.Pattern.State),
 		Neck: p.Pattern.Neck, Distance: strconv.FormatFloat(p.DistancePct, 'f', 2, 64) + "%",
 		Close: p.Close + " (" + chartTime(p.CloseAt, p.TF) + " 봉)", URL: chartLink(p.Market, p.Symbol, p.TF),
+	}
+	if p.RR.Market != "" {
+		row.RRURL = rrChartLink(p.Market, p.Symbol, p.TF, p.RR.Levels)
 	}
 	if p.DistancePct > 0 {
 		row.Distance = "+" + row.Distance

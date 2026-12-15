@@ -1,0 +1,30 @@
+{{define "rr-list-filter"}}
+<label>손익비 ≥ <select name="rr_min">
+  <option value="">전체</option>
+  {{range .RRMinimums}}<option value="{{.}}"{{if eq . $.RRMin}} selected{{end}}>{{.}}</option>{{end}}
+</select></label>
+<label>정렬 <select name="rr_sort">
+  <option value="">기본</option>
+  <option value="desc"{{if eq .RRSort "desc"}} selected{{end}}>손익비 높은 순</option>
+  <option value="asc"{{if eq .RRSort "asc"}} selected{{end}}>손익비 낮은 순</option>
+</select></label>
+{{end}}
+
+{{define "rr-list-budget"}}
+<form method="post" data-rr-list-budget data-rr-key="{{.Preference}}" data-rr-submitted="{{.Submitted}}" data-rr-valid-percent="{{.ValidPercent}}">
+  <label>계좌 금액 <input name="rr_account" inputmode="decimal" size="12" maxlength="80" value="{{.Account}}"></label>
+  <label>위험 비율(%) <input name="rr_percent" inputmode="decimal" size="6" maxlength="80" value="{{.Percent}}"></label>
+  <button type="submit">수량 계산</button>
+</form>
+{{with .Reason}}<p role="alert">{{.}}</p>{{end}}
+<script src="{{asset "list-risk-reward.js"}}" defer></script>
+{{end}}
+
+{{define "rr-list-head"}}<th scope="col">손익비</th><th scope="col">손익분기 승률</th><th scope="col">수량</th>{{end}}
+{{define "rr-list-cells"}}
+<td>{{if .Reason}}{{.Reason}}{{else}}{{.Ratio}}{{end}}{{if .Basis}}<small>{{.Basis}}</small>{{end}}</td>
+<td>{{if .BreakEven}}{{.BreakEven}}{{else}}—{{end}}</td>
+<td>{{if .Quantity}}{{.Quantity}}{{else}}—{{end}}</td>
+{{end}}
+
+{{define "rr-list-note"}}<p class="muted">손익비는 왕복 비용을 차감한 1차 목표 기준입니다. 손익분기 승률은 비용 차감 전 손익비를 기준으로 합니다.</p>{{end}}

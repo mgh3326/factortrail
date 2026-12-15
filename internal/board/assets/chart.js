@@ -168,6 +168,8 @@
       edit(event, posFields, calcFields);
     });
 
+    if (calculator.hasAttribute('data-rr-prefilled')) preview(calcFields);
+
     return (bars) => {
       const latest = bars.findLast((bar) => bar.c)?.c || '';
       currentButton.disabled = !latest;

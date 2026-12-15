@@ -70,6 +70,7 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 			j.ToT = retest
 		}
 		d.FVG = append(d.FVG, j)
+		d.fvgEdges = append(d.fvgEdges, zoneEdges{g.Top, g.Bottom})
 	}
 	for i := len(gaps) - 1; i >= max(0, len(gaps)-fvgListRows); i-- {
 		v.FVGRows = append(v.FVGRows, fvgRow(gaps[i], d.FVG[i]))

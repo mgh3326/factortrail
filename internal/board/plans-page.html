@@ -4,6 +4,13 @@
 <p class="muted">작성자(운영자·Claude·분석가·규칙)의 가상 매매 계획을 같은 규칙으로 채점합니다. 채점은 읽을 때마다 봉에서 계산하며 저장하지 않습니다 · 계획 공개 시각 이후에 열린 봉만 쓰고 · 라이브와 사후 기록은 합산하지 않습니다 · 봉이 없으면 불명이며 손실로 세지 않습니다 · {{.ReadAt}} 기준</p>
 <nav class="switch plan-filter" aria-label="기록 구분">{{range .Filters}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
 <nav class="switch plan-filter" aria-label="작성자 종류">{{range .Kinds}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
+<form action="/plans" method="get">
+  <input type="hidden" name="record_mode" value="{{.RecordMode}}">
+  <input type="hidden" name="author_kind" value="{{.AuthorKind}}">
+  {{template "rr-list-filter" .}}
+  <button type="submit">조회</button>
+</form>
+{{template "rr-list-budget" .Budget}}
 {{if .Problem}}<div class="empty" role="alert">{{.Problem}}</div>{{end}}
 {{if .Empty}}<div class="empty" role="status">기록된 매매 계획이 없습니다.</div>{{end}}
 {{range .Notes}}<p class="muted" role="status">{{.}}</p>{{end}}
@@ -27,6 +34,17 @@
   <p class="muted chart-note">계획 공개 시각에 알려져 있던 값만 씁니다. 공개 뒤에 수신된 값은 라이브 계획에서 제외(자료 없음)되고 사후 기록에서만 “사후 수신”으로 표시됩니다</p>
 </section>
 {{end}}
+{{if .Cards}}
+<section aria-label="매매 계획 손익비">
+  <h2>매매 계획 손익비</h2>
+  <div class="order-table"><table>
+    <thead><tr><th scope="col">계획</th>{{template "rr-list-head"}}</tr></thead>
+    <tbody>{{range .Cards}}<tr><th scope="row"><a href="#plan-{{.ID}}">{{.Symbol}} · {{.Side}} · {{.Author}} (#{{.ID}})</a>{{if .RRURL}}<small><a href="{{.RRURL}}">차트에서 손익비 보기</a></small>{{end}}</th>{{template "rr-list-cells" .RR}}</tr>{{end}}</tbody>
+  </table></div>
+  <p class="muted">진입 구간 또는 분할 지정가 중 매수는 가장 높은 가격, 매도는 가장 낮은 가격을 사용합니다.</p>
+  {{template "rr-list-note"}}
+</section>
+{{else if .RRFilteredEmpty}}<div class="empty" role="status">손익비 조건에 맞는 매매 계획이 없습니다.</div>{{end}}
 {{range $c := .Cards}}
 <section class="panel plan-card" id="plan-{{.ID}}" data-state="{{.State}}" data-mode="{{.ModeKey}}">
   <div class="plan-head">
