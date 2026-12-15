@@ -77,6 +77,7 @@ const (
 	PatMaxHit          = "max_hit"
 	PatAmbiguous       = "ambiguous"
 
+	PatRejectedTrend  = "rejected_prior_trend"
 	PatRejectedV      = "rejected_v_shape"
 	PatRejectedHandle = "rejected_handle_too_deep"
 )
@@ -108,9 +109,9 @@ type Pattern struct {
 	First, Middle, Second, Handle         *big.Rat
 
 	Neckline    *big.Rat // L for the doubles, R2 for the cup (entry line)
-	Stop        *big.Rat // the handle low (cup only)
-	MinTarget   *big.Rat // N + 0.5D (cup only)
-	MaxTarget   *big.Rat // N + D (cup only)
+	Stop        *big.Rat // the handle low for cups; beyond the second extreme for doubles
+	MinTarget   *big.Rat
+	MaxTarget   *big.Rat
 	HandleRatio *big.Rat // (R2−H)/D (cup with a handle)
 
 	State   string
@@ -142,7 +143,8 @@ type Pattern struct {
 	HeadAndShoulders *HeadAndShouldersLevels
 	Continuation     *ContinuationLevels
 	Lines            *LinePatternLevels // triangle, wedge or rectangle only
-	PullbackAt       time.Time          // first later bar touching the broken boundary
+	Double           *DoubleShape
+	PullbackAt       time.Time // first later bar touching the broken boundary
 }
 
 // CupLevels are the price levels pattern-v1 derives from cup anchors.
@@ -213,6 +215,15 @@ func patRat(s string) *big.Rat {
 // DetectPatterns applies pattern-v1 to the same bars and pivots the chart
 // shows, evaluated at asOf.
 func DetectPatterns(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
+	return detectPatterns(asOf, bars, pivots, false)
+}
+
+// DetectPatternsIncludingRejected also reports double reversals missing a prior trend.
+func DetectPatternsIncludingRejected(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
+	return detectPatterns(asOf, bars, pivots, true)
+}
+
+func detectPatterns(asOf time.Time, bars []Bar, pivots []Pivot, includeRejected bool) []Pattern {
 	series := make(map[seriesKey][]patBar)
 	for _, b := range bars {
 		if b.End.IsZero() || b.End.After(asOf) || !b.Complete {
@@ -260,7 +271,7 @@ func DetectPatterns(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
 		sort.SliceStable(hs, func(i, j int) bool { return hs[i].idx < hs[j].idx })
 		sort.SliceStable(ls, func(i, j int) bool { return ls[i].idx < ls[j].idx })
 		for i := 0; i+1 < len(hs); i++ {
-			if p, ok := doublePattern(rows, hs[i], hs[i+1], ls, true); ok {
+			if p, ok := doublePattern(rows, hs[i], hs[i+1], hs, ls, true); ok && (p.Rejected == "" || includeRejected) {
 				p.Venue, p.Segment = key.venue, key.segment
 				out = append(out, p)
 			}
@@ -270,7 +281,7 @@ func DetectPatterns(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
 			}
 		}
 		for i := 0; i+1 < len(ls); i++ {
-			if p, ok := doublePattern(rows, ls[i], ls[i+1], hs, false); ok {
+			if p, ok := doublePattern(rows, ls[i], ls[i+1], ls, hs, false); ok && (p.Rejected == "" || includeRejected) {
 				p.Venue, p.Segment = key.venue, key.segment
 				out = append(out, p)
 			}
@@ -335,10 +346,21 @@ func extremePivot(list []patPivot, after, before int, lowest bool) (patPivot, bo
 // doublePattern is the double top (top) and double bottom rule. For a top the
 // neckline is the lowest confirmed low between the two highs and a break is a
 // close below it; the bottom is the mirror.
-func doublePattern(bars []patBar, e1, e2 patPivot, mids []patPivot, top bool) (Pattern, bool) {
+func doublePattern(bars []patBar, e1, e2 patPivot, extremes, mids []patPivot, top bool) (Pattern, bool) {
 	neck, ok := extremePivot(mids, e1.idx, e2.idx, top)
 	if !ok {
 		return Pattern{}, false
+	}
+	// Require a confirmed intervening swing, then use the actual bar
+	// extreme for the neckline even if it differs from that pivot.
+	for k := e1.idx + 1; k < e2.idx; k++ {
+		price := bars[k].high
+		if top {
+			price = bars[k].low
+		}
+		if doubleDistance(price, neck.price, top).Sign() > 0 {
+			neck.idx, neck.at, neck.price = k, bars[k].at, price
+		}
 	}
 	near, far := e1.price, e2.price
 	if near.Cmp(far) > 0 {
@@ -366,8 +388,25 @@ func doublePattern(bars []patBar, e1, e2 patPivot, mids []patPivot, top bool) (P
 		Kind: kind, Rule: PatternRule,
 		FirstAt: e1.at, MiddleAt: neck.at, SecondAt: e2.at,
 		First: e1.price, Middle: neck.price, Second: e2.price,
-		Neckline: neck.price, State: PatForming, FormedAt: e2.confirmed,
+		Neckline: neck.price, State: PatForming, FormedAt: latestTime(e2.confirmed, neck.confirmed), BreakUp: !top,
 	}
+	levels, ok := DoubleLevels(p.First, p.Neckline, p.Second, top)
+	if !ok {
+		return Pattern{}, false
+	}
+	p.Stop, p.MinTarget, p.MaxTarget = levels.Stop, levels.MinTarget, levels.MaxTarget
+	ownTrend, ownAt := diamondTrend(extremes, e1.idx)
+	otherTrend, otherAt := diamondTrend(mids, e1.idx)
+	want := -1
+	if top {
+		want = 1
+	}
+	if ownTrend != want || otherTrend != want {
+		p.Rejected, p.State = PatRejectedTrend, PatRejectedTrend
+		return p, true
+	}
+	p.FormedAt = latestTime(p.FormedAt, latestTime(ownAt, otherAt))
+	p.Double = doubleShape(bars, mids, e1, neck, e2, levels.Height, top)
 	// invalid once a bar closes above max(H1,H2) (below min(L1,L2) for a
 	// bottom); the scan covers every closed bar after the first extreme, so
 	// a close beyond the tops between them already voids the pair.
@@ -388,7 +427,7 @@ func doublePattern(bars []patBar, e1, e2 patPivot, mids []patPivot, top bool) (P
 	confirmIdx := -1
 	for k := e2.idx + 1; k < len(bars); k++ {
 		b := bars[k]
-		if !b.end.After(e2.confirmed) {
+		if !b.end.After(p.FormedAt) {
 			continue
 		}
 		wick, through := b.low.Cmp(neck.price) <= 0, b.close.Cmp(neck.price) < 0
@@ -400,6 +439,7 @@ func doublePattern(bars []patBar, e1, e2 patPivot, mids []patPivot, top bool) (P
 		}
 		if through {
 			p.State, p.StateAt, p.ConfirmedAt, confirmIdx = PatConfirmed, b.at, b.end, k
+			p.BreakAt = b.at
 			break
 		}
 		if wick {
@@ -407,21 +447,26 @@ func doublePattern(bars []patBar, e1, e2 patPivot, mids []patPivot, top bool) (P
 		}
 	}
 	if confirmIdx >= 0 {
-		for k := confirmIdx + 1; k < len(bars); k++ {
-			if !bars[k].end.After(e2.confirmed) {
-				continue
-			}
+		p.Retest = "pending"
+		for k := confirmIdx + 1; k < len(bars) && k <= confirmIdx+DoubleRetestBars; k++ {
 			next := bars[k]
-			beyond := next.close.Cmp(neck.price) < 0
-			if !top {
-				beyond = next.close.Cmp(neck.price) > 0
-			}
-			if beyond {
-				p.State, p.StateAt = PatHeld, next.at
-			} else {
+			if k == confirmIdx+1 {
 				p.State, p.StateAt = PatReclaimed, next.at
+				if doubleDistance(next.close, neck.price, top).Sign() > 0 {
+					p.State = PatHeld
+				}
 			}
-			break
+			price := next.low
+			if top {
+				price = next.high
+			}
+			if doubleDistance(price, neck.price, top).Sign() < 0 {
+				p.PullbackAt, p.RetestAt, p.Retest = next.at, next.at, "filled"
+				break
+			}
+			if k == confirmIdx+DoubleRetestBars {
+				p.Retest = "unfilled"
+			}
 		}
 	}
 	return p, true

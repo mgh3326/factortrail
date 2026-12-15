@@ -1,6 +1,10 @@
 package chartseries
 
-import "math/big"
+import (
+	"math/big"
+	"sort"
+	"time"
+)
 
 const (
 	DoubleAdam      = "adam"
@@ -68,4 +72,58 @@ func doubleCombination(first, second string) string {
 		return DoubleAmbiguous
 	}
 	return first + "_" + second
+}
+
+// DoubleSwing describes a classified extreme and the near-extreme price band.
+type DoubleSwing struct {
+	Shape    string
+	From, To time.Time
+	Band     *big.Rat
+}
+
+type DoubleShape struct {
+	First, Second DoubleSwing
+	Combination   string
+}
+
+func doubleShape(bars []patBar, opposite []patPivot, first, neck, second patPivot, height *big.Rat, top bool) *DoubleShape {
+	left := sort.Search(len(opposite), func(i int) bool { return opposite[i].idx >= first.idx })
+	right := sort.Search(len(opposite), func(i int) bool { return opposite[i].idx > second.idx })
+	end := len(bars) - 1
+	if right < len(opposite) {
+		end = opposite[right].idx
+	}
+	quarter := new(big.Rat).Mul(height, patBottomPart)
+	swing := func(from, to int, extreme *big.Rat) DoubleSwing {
+		band := new(big.Rat).Add(extreme, quarter)
+		if top {
+			band.Sub(extreme, quarter)
+		}
+		count := 0
+		for _, bar := range bars[from : to+1] {
+			price := bar.low
+			if top {
+				price = bar.high
+			}
+			if doubleDistance(price, extreme, top).Cmp(quarter) <= 0 {
+				count++
+			}
+		}
+		return DoubleSwing{Shape: doubleSwingShape(count, to-from+1), From: bars[from].at, To: bars[to].at, Band: band}
+	}
+	firstSwing := swing(opposite[left-1].idx+1, neck.idx-1, first.price)
+	// End the recovery at its next opposite pivot or first neckline touch.
+	// With neither available, the right swing grows as the chart advances.
+	for k := second.idx + 1; k <= end; k++ {
+		price := bars[k].high
+		if top {
+			price = bars[k].low
+		}
+		if doubleDistance(price, neck.price, top).Sign() >= 0 {
+			end = k - 1
+			break
+		}
+	}
+	secondSwing := swing(neck.idx+1, end, second.price)
+	return &DoubleShape{First: firstSwing, Second: secondSwing, Combination: doubleCombination(firstSwing.Shape, secondSwing.Shape)}
 }
