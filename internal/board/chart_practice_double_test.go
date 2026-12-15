@@ -104,3 +104,27 @@ func TestPracticeDoubleSaveAndReveal(t *testing.T) {
 	demand := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
 	requireText(t, demand, "탐지 결과 · 일치하는 패턴 없음", "돌파 다음 봉 · 돌파 미체결", "넥라인 되돌림 지정가 (선택) · 리테스트 미체결")
 }
+
+func TestPracticeDoubleTopLimitAfterBreakoutDeadline(t *testing.T) {
+	row := predictions.PracticeRow{Market: "upbit", Direction: "bear", CursorAt: practiceBase, Deadline: 1}
+	neck := big.NewRat(100, 1)
+	levels := chartseries.DoublePriceLevels{
+		Stop: big.NewRat(110, 1), MinTarget: big.NewRat(95, 1), MaxTarget: big.NewRat(90, 1),
+	}
+	bars := []chartBar{
+		practiceTestBar(0, "104", "100", "101"),
+		practiceTestBar(1, "102", "97", "98"),
+	}
+	for i := 2; i <= 10; i++ {
+		bars = append(bars, practiceTestBar(i, "100", "97", "98"))
+	}
+	out, event := observePracticeDouble(row, bars, bars[10].End, neck, levels)
+	if event.Key != "pending" || out.Retest.Fill.Key != "" {
+		t.Fatalf("retest closed before its tenth bar: %+v %v", out.Retest, event)
+	}
+	bars = append(bars, practiceTestBar(11, "101", "97", "99"))
+	out, event = observePracticeDouble(row, bars, bars[11].End, neck, levels)
+	if event.Key != "deadline_exit" || !out.Retest.Fill.At.Equal(bars[11].At) || out.Retest.R != "0.1" {
+		t.Fatalf("tenth-bar retest: %+v %v", out.Retest, event)
+	}
+}
