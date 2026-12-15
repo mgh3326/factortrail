@@ -287,7 +287,7 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 		page.BenchmarkUnavailable = "벤치마크를 가져오지 못했습니다. 캡처 토큰과 제공자 상태를 확인해 주세요."
 	}
 	if id := r.URL.Query().Get("run_id"); id != "" && autotrader.ValidRunID(id) && s.krResearch != nil {
-		if receipt, err := s.krResearch.RunStatus(r.Context(), id); err == nil {
+		if receipt, err := s.krResearch.RunStatus(ctx, id); err == nil {
 			page.Receipt, page.RequestKind = &receipt, r.URL.Query().Get("kind")
 		}
 	}

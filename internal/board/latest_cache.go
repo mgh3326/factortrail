@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"sort"
 	"strings"
@@ -376,6 +377,11 @@ func (c *latestRunCache) verifyLatest(ctx context.Context, market string) {
 // cancel what the others wait for.
 func (c *latestRunCache) lead(ctx context.Context, market string, done chan struct{}) {
 	defer func() {
+		// A panic here runs outside the request's recovery: record it as the
+		// check's failure instead of ending the process (hk 9126 review).
+		if r := recover(); r != nil {
+			c.verifyFailed(market, 0, autotrader.ScoringRunSummary{}, fmt.Errorf("newest-run check panicked: %T", r))
+		}
 		c.mu.Lock()
 		c.market(market).verifying = nil
 		c.mu.Unlock()

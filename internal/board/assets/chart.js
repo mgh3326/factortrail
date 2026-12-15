@@ -793,7 +793,8 @@
         }
         // A target with no value is not drawn, and its label never names a
         // missing price (a 1h crypto chart has no second target, hk 9126).
-        [['1차 목표', p.min_y, p.min], ['2차 목표', p.max_y, p.max]].forEach(([name, y, ptxt]) => {
+        // The price text is min_target / max_target (chart_patterns.go).
+        [['1차 목표', p.min_y, p.min_target], ['2차 목표', p.max_y, p.max_target]].forEach(([name, y, ptxt]) => {
           if (y == null) return;
           add(line([{ time: p.second_t, value: y }, { time: p.to_t, value: y }], {
             color: alpha(c.hit, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.Dashed, title: compact ? '' : (ptxt == null || ptxt === '' ? name : name + ' ' + ptxt),

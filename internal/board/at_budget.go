@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -111,7 +112,7 @@ func (m *atMemo) start(ctx context.Context, key string, fetch func(context.Conte
 	go func() {
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), atReadLimit)
 		defer cancel()
-		value, err := fetch(fctx)
+		value, err := runRecovered(fctx, fetch)
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		flight.value, flight.err, flight.at = value, err, time.Now()
@@ -125,6 +126,18 @@ func (m *atMemo) start(ctx context.Context, key string, fetch func(context.Conte
 		close(flight.done)
 	}()
 	return flight
+}
+
+// runRecovered runs fetch in a background goroutine. A panic there is not
+// caught by the HTTP recovery of the request that started it, so it becomes
+// the read's error instead of ending the process (hk 9126 review).
+func runRecovered(ctx context.Context, fetch func(context.Context) (any, error)) (value any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			value, err = nil, fmt.Errorf("AT read panicked: %T", r)
+		}
+	}()
+	return fetch(ctx)
 }
 
 // atFallback returns the last good answer for key, stale, or nothing usable.

@@ -91,7 +91,7 @@ function lineTitles(calls) {
 const cupHandle = {
   kind: "cup_handle", first_t: 100, first_y: 1, mid_t: 150, mid_y: 0.8, second_t: 200, second_y: 2,
   neck_t: 200, neck_y: 1.5, to_t: 300, handle_t: 200, badge: "돌파 대기", badge_t: 200,
-  min_y: 1.8, min: "1,800", max_y: 2.6, max: "2,600",
+  min_y: 1.8, min_target: "1,800", max_y: 2.6, max_target: "2,600",
 };
 
 test("both targets are drawn with their prices", () => {
@@ -101,14 +101,14 @@ test("both targets are drawn with their prices", () => {
 });
 
 test("a fixture without the second target draws no 2차 line and no undefined label", () => {
-  const titles = lineTitles(runChart({pattern: {...cupHandle, max_y: null, max: undefined}}).calls);
+  const titles = lineTitles(runChart({pattern: {...cupHandle, max_y: null, max_target: undefined}}).calls);
   assert.ok(titles.includes("1차 목표 1,800"), JSON.stringify(titles));
   assert.equal(titles.some((title) => title.includes("2차")), false, JSON.stringify(titles));
   assert.equal(titles.some((title) => title.includes("undefined")), false, JSON.stringify(titles));
 });
 
 test("a target with a value but no price text is labelled by its name", () => {
-  const titles = lineTitles(runChart({pattern: {...cupHandle, max_y: 2.6, max: undefined}}).calls);
+  const titles = lineTitles(runChart({pattern: {...cupHandle, max_y: 2.6, max_target: undefined}}).calls);
   assert.ok(titles.includes("2차 목표"), JSON.stringify(titles));
   assert.equal(titles.some((title) => title.includes("undefined")), false, JSON.stringify(titles));
 });

@@ -194,3 +194,16 @@ func TestBudgetedReadWithoutMemoReportsFailureAsUnusable(t *testing.T) {
 		t.Fatalf("read = %+v, want a failure with no answer", read)
 	}
 }
+
+func TestBudgetedReadTurnsAPanicIntoAFailure(t *testing.T) {
+	memo := newATMemo()
+	read := budgetedRead(context.Background(), memo, "panics", func(context.Context) (int, error) { panic("provider parser") })
+	if read.Usable() || read.Err == nil {
+		t.Fatalf("read = %+v, want a failure with no answer", read)
+	}
+	// The flight is released, so the next read for the key runs again.
+	next := budgetedRead(context.Background(), memo, "panics", func(context.Context) (int, error) { return 4, nil })
+	if !next.Usable() || next.Value != 4 {
+		t.Fatalf("next read = %+v, want the key to recover", next)
+	}
+}
