@@ -61,6 +61,7 @@ type jPattern struct {
 	neckline         *big.Rat
 	diamond          *chartseries.DiamondPriceLevels
 	headAndShoulders *chartseries.HeadAndShouldersLevels
+	lines            *chartseries.LinePatternLevels
 	reversalLevels   string
 	reversalFlags    string
 }
@@ -83,7 +84,15 @@ var patKindText = map[string]string{
 	chartseries.PatternDiamondBottom:           "다이아몬드 바닥",
 	chartseries.PatternHeadAndShoulders:        "머리어깨",
 	chartseries.PatternInverseHeadAndShoulders: "역머리어깨",
+	chartseries.PatternAscendingTriangle:       "상승 삼각형",
+	chartseries.PatternDescendingTriangle:      "하락 삼각형",
+	chartseries.PatternSymmetricalTriangle:     "대칭 삼각형",
+	chartseries.PatternRisingWedge:             "상승 쐐기",
+	chartseries.PatternFallingWedge:            "하락 쐐기",
+	chartseries.PatternRectangle:               "박스",
 }
+
+var patBiasText = map[string]string{"up": "상승", "down": "하락", "neutral": "중립"}
 
 var patStateText = map[string]string{
 	chartseries.PatBrokenUp:        "상단 종가 돌파",
@@ -102,6 +111,8 @@ var patStateText = map[string]string{
 	chartseries.PatRetestUnfilled:  "리테스트 없이 마감",
 	chartseries.PatInvalidated:     "무효(손잡이 저점 이탈)",
 	chartseries.PatStopped:         "손절 도달",
+	chartseries.PatLate:            "늦은 돌파",
+	chartseries.PatExpired:         "돌파 없이 종료",
 	chartseries.PatMinHit:          "1차 목표 도달",
 	chartseries.PatMaxHit:          "2차 목표 도달",
 	chartseries.PatAmbiguous:       "불명(같은 봉 손절·목표)",
@@ -127,6 +138,8 @@ var patBadgeText = map[string]string{
 	chartseries.PatRetestUnfilled:  "리테스트없음",
 	chartseries.PatInvalidated:     "무효",
 	chartseries.PatStopped:         "손절",
+	chartseries.PatLate:            "늦은돌파",
+	chartseries.PatExpired:         "만료",
 	chartseries.PatMinHit:          "1차도달",
 	chartseries.PatMaxHit:          "2차도달",
 	chartseries.PatAmbiguous:       "불명",
@@ -138,7 +151,7 @@ var patBadgeText = map[string]string{
 // last slot.
 var patTerminal = map[string]bool{
 	chartseries.PatInvalid: true, chartseries.PatInvalidated: true,
-	chartseries.PatStopped: true, chartseries.PatAmbiguous: true,
+	chartseries.PatStopped: true, chartseries.PatAmbiguous: true, chartseries.PatLate: true, chartseries.PatExpired: true,
 }
 
 // addPatterns fills d.Patterns and the list rows of v.
@@ -195,6 +208,45 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 				j.Neck = show(j.neckline)
 				j.reversalLevels += " · 목표 " + show(target) + " · 꼭지점 손절 " + show(apex) + " · 스윙 손절 " + show(swing)
 				j.reversalFlags = "돌파 " + chartTime(p.BreakAt, tf) + " KST"
+				if !p.PullbackAt.IsZero() {
+					j.reversalFlags += " · 경계선 되돌림 " + chartTime(p.PullbackAt, tf) + " KST"
+				}
+			}
+		}
+		if l := p.Lines; l != nil {
+			j.lines = l
+			j.FirstT = p.FirstAt.Unix()
+			j.Neck = "—"
+			end := slotTime(n - 1)
+			if !p.BreakAt.IsZero() {
+				end = p.BreakAt
+			} else if !l.Apex.IsZero() && end.After(l.Apex) {
+				end = l.Apex
+			}
+			for _, edge := range []chartseries.DiamondLine{l.Upper, l.Lower} {
+				j.Boundaries = append(j.Boundaries, [2]jDiamondPoint{
+					{edge[0].At.Unix(), ratFloat(edge[0].Price)},
+					{end.Unix(), ratFloat(edge.PriceAt(end))},
+				})
+			}
+			j.reversalLevels = "높이 " + show(l.Height)
+			if !p.BreakAt.IsZero() {
+				j.BreakT = p.BreakAt.Unix()
+				edge := l.Upper
+				if !p.BreakUp {
+					edge = l.Lower
+				}
+				j.neckline = edge.PriceAt(p.BreakAt)
+				j.Neck = show(j.neckline)
+				j.reversalLevels += " · 목표 " + show(l.Target) + " · 피벗 손절 " + show(l.PivotStop) + " · 반대선 손절 " + show(l.LineStop)
+				j.reversalFlags = "돌파 " + chartTime(p.BreakAt, tf) + " KST · 편향 " + patBiasText[l.Bias]
+				if l.Bias == "neutral" {
+					j.reversalFlags += " · 방향 중립"
+				} else if l.BreakWithBias {
+					j.reversalFlags += " · 편향 일치"
+				} else {
+					j.reversalFlags += " · 편향 반대"
+				}
 				if !p.PullbackAt.IsZero() {
 					j.reversalFlags += " · 경계선 되돌림 " + chartTime(p.PullbackAt, tf) + " KST"
 				}
@@ -281,7 +333,7 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		}
 		var title strings.Builder
 		title.WriteString(patKindText[p.Kind] + " " + p.Rule + " · " + patternStateText(p.Kind, p.State))
-		if p.Diamond == nil {
+		if p.Diamond == nil && p.Lines == nil {
 			title.WriteString(" · 넥라인 " + j.Neck)
 		}
 		if p.StateAt.IsZero() {
@@ -318,6 +370,15 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 	}
 	row := chartPatternRow{Kind: patKindText[p.Kind], State: patternStateText(p.Kind, p.State), Neck: j.Neck}
 	row.Formed = chartTime(p.FormedAt, tf) + " KST"
+	if l := p.Lines; l != nil {
+		row.Anchors = "상단 " + show(l.Upper[0].Price) + "→" + show(l.Upper[1].Price) +
+			" · 하단 " + show(l.Lower[0].Price) + "→" + show(l.Lower[1].Price)
+		row.Levels, row.Flags = j.reversalLevels, j.reversalFlags
+		if row.Flags == "" {
+			row.Flags = "—"
+		}
+		return row
+	}
 	if p.Diamond != nil {
 		row.Anchors = "최고점 " + show(p.Diamond.ShortApexStop) + " · 최저점 " + show(p.Diamond.LongApexStop)
 		row.Levels, row.Flags = j.reversalLevels, j.reversalFlags
@@ -374,7 +435,10 @@ func patternStateText(kind, state string) string {
 	if state == chartseries.PatForming {
 		switch kind {
 		case chartseries.PatternDiamondTop, chartseries.PatternDiamondBottom,
-			chartseries.PatternHeadAndShoulders, chartseries.PatternInverseHeadAndShoulders:
+			chartseries.PatternHeadAndShoulders, chartseries.PatternInverseHeadAndShoulders,
+			chartseries.PatternAscendingTriangle, chartseries.PatternDescendingTriangle,
+			chartseries.PatternSymmetricalTriangle, chartseries.PatternRisingWedge,
+			chartseries.PatternFallingWedge, chartseries.PatternRectangle:
 			return "형성 중"
 		}
 	}

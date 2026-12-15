@@ -139,6 +139,92 @@ func TestDiamondChartOverlayAndCandidatesRoute(t *testing.T) {
 	}
 }
 
+func TestLinePatternChartOverlayAndCandidatesRoute(t *testing.T) {
+	h, srv, _, _ := binanceZones(t)
+	bars, _, _ := patternFixtures(t)
+	base, now := bars[0].At, bars[len(bars)-1].End
+	for i := range bars {
+		bars[i].Follows = i > 0
+	}
+	point := func(slot int, price int64) chartseries.DiamondPoint {
+		return chartseries.DiamondPoint{At: base.Add(time.Duration(slot) * time.Hour), Price: big.NewRat(price, 1)}
+	}
+	scan := patternScan{ReadAt: now}
+	for _, tc := range []struct {
+		kind, name, bias string
+		up               bool
+	}{
+		{chartseries.PatternAscendingTriangle, "상승 삼각형", "up", true},
+		{chartseries.PatternDescendingTriangle, "하락 삼각형", "down", false},
+		{chartseries.PatternSymmetricalTriangle, "대칭 삼각형", "neutral", true},
+		{chartseries.PatternRisingWedge, "상승 쐐기", "down", false},
+		{chartseries.PatternFallingWedge, "하락 쐐기", "up", true},
+		{chartseries.PatternRectangle, "박스", "neutral", true},
+	} {
+		p := chartseries.Pattern{
+			Kind: tc.kind, Rule: chartseries.PatternRule, State: chartseries.PatBrokenUp,
+			FirstAt: bars[1].At, SecondAt: bars[5].At, FormedAt: bars[8].End,
+			BreakAt: bars[9].At, StateAt: bars[9].At, PullbackAt: bars[10].At,
+			BreakUp: tc.up,
+			Lines: &chartseries.LinePatternLevels{
+				Upper:  chartseries.DiamondLine{point(1, 100), point(5, 100)},
+				Lower:  chartseries.DiamondLine{point(2, 90), point(4, 90)},
+				Height: big.NewRat(10, 1), Target: big.NewRat(110, 1), Apex: base.Add(20 * time.Hour),
+				PivotStop: big.NewRat(90, 1), LineStop: big.NewRat(95, 1),
+				Bias: tc.bias, BreakWithBias: tc.bias != "neutral" && ((tc.bias == "up") == tc.up),
+			},
+		}
+		if !tc.up {
+			p.State = chartseries.PatBrokenDown
+		}
+		v := &chartView{Market: "binance", Symbol: "BTCUSDT", TF: "1h"}
+		buildChartData(v, chartInput{bars: bars, patterns: []chartseries.Pattern{p},
+			continuous: true, step: time.Hour, tf: "1h", now: now})
+		overlay := v.Data.Patterns[0]
+		if len(overlay.Boundaries) != 2 || overlay.BreakT != p.BreakAt.Unix() {
+			t.Fatalf("%s overlay = %+v", tc.kind, overlay)
+		}
+		for _, want := range []string{"목표 110", "피벗 손절 90", "반대선 손절 95"} {
+			if !strings.Contains(overlay.reversalLevels, want) {
+				t.Errorf("%s levels %q missing %q", tc.kind, overlay.reversalLevels, want)
+			}
+		}
+		for _, want := range []string{"돌파", "편향", "경계선 되돌림"} {
+			if !strings.Contains(overlay.reversalFlags, want) {
+				t.Errorf("%s flags %q missing %q", tc.kind, overlay.reversalFlags, want)
+			}
+		}
+		if row := v.PatternRows[0]; row.Kind != tc.name || !strings.HasPrefix(row.Anchors, "상단 ") {
+			t.Errorf("%s row = %+v", tc.kind, row)
+		}
+		candidates, dropped := openPatterns(v.Data, patternCandidate{Market: v.Market, Symbol: v.Symbol, TF: v.TF}, newestPatternClose(v.Data, now), now)
+		if len(candidates) != 1 || dropped != 0 {
+			t.Fatalf("%s candidates = %v, dropped = %d", tc.kind, candidates, dropped)
+		}
+		scan.Patterns = append(scan.Patterns, candidates...)
+	}
+	group := patternGroup{"binance", "1h"}
+	if _, err := srv.patterns.scans.Get(context.Background(), group, func(context.Context) (patternScan, error) { return scan, nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, name string }{
+		{chartseries.PatternAscendingTriangle, "상승 삼각형"},
+		{chartseries.PatternDescendingTriangle, "하락 삼각형"},
+		{chartseries.PatternSymmetricalTriangle, "대칭 삼각형"},
+		{chartseries.PatternRisingWedge, "상승 쐐기"},
+		{chartseries.PatternFallingWedge, "하락 쐐기"},
+		{chartseries.PatternRectangle, "박스"},
+	} {
+		body := request(t, h, "GET", "/patterns?market=binance&tf=1h&state=active&kind="+tc.kind, false, 200)
+		rows := section(t, body, "패턴 후보")
+		for _, want := range []string{tc.name, "목표 110", "피벗 손절 90", "반대선 손절 95", "경계선 되돌림"} {
+			if !strings.Contains(rows, want) {
+				t.Errorf("%s: missing %q", tc.kind, want)
+			}
+		}
+	}
+}
+
 func TestHeadAndShouldersChartOverlayAndCandidatesRoute(t *testing.T) {
 	h, srv, _, _ := binanceZones(t)
 	bars, _, _ := patternFixtures(t)
