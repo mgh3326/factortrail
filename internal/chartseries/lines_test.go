@@ -241,14 +241,28 @@ func TestLinePatternsFromSyntheticSwings(t *testing.T) {
 }
 
 func TestLinePatternLateBreakAndAgainstBias(t *testing.T) {
-	tc := lineCases()[0] // ascending triangle, apex at slot 13, 75% at 9.75
+	tc := lineCases()[0] // ascending triangle, apex at slot 13, cutoff at 9.75
+	inside := func(slot int) Bar {
+		return patCandleAt(slot, patCandle{"99", "93", "96", "1"})
+	}
+	// A candle opening at slot 9 closes at slot 10, after the 9.75 cutoff.
 	base := lineBaseBars(tc.lastAnchor + 1)
-	for slot := tc.lastAnchor + 1; slot < 10; slot++ {
-		base = patMore(base, patCandle{"99", "93", "96", "1"})
+	for slot := tc.lastAnchor + 1; slot < 9; slot++ {
+		base = append(base, inside(slot))
 	}
 	p := lineOne(t, patRun(patMore(base, patCandle{"103", "97", "102", "1"}), tc.pivots), tc.kind)
-	if p.State != PatLate || !p.BreakAt.Equal(patT(10)) || !p.Lines.BreakWithBias {
+	if p.State != PatLate || !p.BreakAt.Equal(patT(9)) || !p.Lines.BreakWithBias {
 		t.Fatalf("late break = %+v", p)
+	}
+
+	// The same close one candle earlier is within the 75% window.
+	valid := lineBaseBars(tc.lastAnchor + 1)
+	for slot := tc.lastAnchor + 1; slot < 8; slot++ {
+		valid = append(valid, inside(slot))
+	}
+	p = lineOne(t, patRun(patMore(valid, patCandle{"103", "97", "102", "1"}), tc.pivots), tc.kind)
+	if p.State != PatBrokenUp || !p.BreakAt.Equal(patT(8)) {
+		t.Fatalf("valid break before cutoff = %+v", p)
 	}
 
 	// A downward break of an ascending triangle goes against its upward bias.
@@ -260,6 +274,60 @@ func TestLinePatternLateBreakAndAgainstBias(t *testing.T) {
 	wantPatPrice(t, "against-bias target", p.Lines.Target, "77")
 	wantPatPrice(t, "against-bias pivot stop", p.Lines.PivotStop, "100")
 	wantPatPrice(t, "against-bias line stop", p.Lines.LineStop, "100")
+}
+
+func TestLinePatternRectangleWithSlopedEdges(t *testing.T) {
+	pivots := linePivots(
+		linePivotSpec{"high", "100", 0, 0}, linePivotSpec{"low", "90", 1, 1},
+		linePivotSpec{"high", "100", 2, 2}, linePivotSpec{"low", "90.5", 3, 3},
+		linePivotSpec{"high", "100", 4, 4},
+	)
+	bars := patMore(lineBaseBars(5), patCandle{"104", "101", "102", "1"})
+	p := lineOne(t, patRun(bars, pivots), PatternRectangle)
+	if p.State != PatBrokenUp || !p.BreakAt.Equal(patT(5)) ||
+		!p.Lines.Apex.IsZero() {
+		t.Fatalf("sloped rectangle breakout = %+v", p)
+	}
+	wantPatPrice(t, "height", p.Lines.Height, "41/4")
+	wantPatPrice(t, "target", p.Lines.Target, "449/4")
+	wantPatPrice(t, "pivot stop", p.Lines.PivotStop, "181/2")
+	wantPatPrice(t, "line stop", p.Lines.LineStop, "91")
+}
+
+func TestLinePatternOverlapKeepsEarlierBreakout(t *testing.T) {
+	pivots := linePivots(
+		linePivotSpec{"high", "100", 0, 0}, linePivotSpec{"low", "90", 2, 2},
+		linePivotSpec{"high", "100", 4, 4}, linePivotSpec{"low", "90", 6, 6},
+		linePivotSpec{"high", "100", 8, 8}, linePivotSpec{"low", "90", 10, 12},
+	)
+	bars := lineBaseBars(9)
+	bars = patMore(bars,
+		patCandle{"100.5", "99", "99.5", "1"},   // slot 9
+		patCandle{"100.5", "89.5", "99.5", "1"}, // slot 10: later pivot low
+		patCandle{"101", "99.5", "100.2", "1"},  // slot 11: breakout
+		patCandle{"102", "99", "101", "1"},      // slot 12
+		patCandle{"102", "99", "101", "1"},      // slot 13
+	)
+	p := lineOne(t, patRun(bars, pivots), PatternRectangle)
+	if p.State != PatBrokenUp || !p.BreakAt.Equal(patT(11)) {
+		t.Fatalf("later-confirmed window replaced the breakout: %+v", p)
+	}
+	wantPatPrice(t, "target", p.Lines.Target, "551/5")
+}
+
+func TestLinePatternExpiresAfterApexWithoutBreakout(t *testing.T) {
+	tc := lineCases()[0]
+	bars := lineBaseBars(tc.lastAnchor + 1)
+	for slot := tc.lastAnchor + 1; slot <= 12; slot++ {
+		bars = append(bars, patCandleAt(slot, patCandle{"99.5", "98", "99", "1"}))
+	}
+	if p := lineOne(t, patRun(bars[:len(bars)-1], tc.pivots), tc.kind); p.State != PatForming {
+		t.Fatalf("before the apex closed: %+v", p)
+	}
+	p := lineOne(t, patRun(bars, tc.pivots), tc.kind)
+	if p.State != PatExpired || !p.StateAt.Equal(patT(12)) || !p.BreakAt.IsZero() || p.Lines.Target != nil {
+		t.Fatalf("expired pattern = %+v", p)
+	}
 }
 
 func TestLinePatternNearMisses(t *testing.T) {
@@ -291,6 +359,11 @@ func TestLinePatternNearMisses(t *testing.T) {
 		{"rectangle with rising parallel lines", 6, []linePivotSpec{
 			{"high", "100", 0, 0}, {"low", "88", 1, 1}, {"high", "102", 2, 2},
 			{"low", "90", 3, 3}, {"high", "104", 4, 4}, {"low", "92", 5, 5},
+		}},
+		{"simultaneous highs and lows on one candle", 5, []linePivotSpec{
+			{"high", "100", 0, 0}, {"low", "90", 0, 0},
+			{"high", "100.2", 2, 2}, {"low", "89.8", 2, 2},
+			{"high", "100.4", 4, 4}, {"low", "89.6", 4, 4},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

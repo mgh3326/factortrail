@@ -111,6 +111,7 @@ var patStateText = map[string]string{
 	chartseries.PatInvalidated:     "무효(손잡이 저점 이탈)",
 	chartseries.PatStopped:         "손절 도달",
 	chartseries.PatLate:            "늦은 돌파",
+	chartseries.PatExpired:         "돌파 없이 종료",
 	chartseries.PatMinHit:          "1차 목표 도달",
 	chartseries.PatMaxHit:          "2차 목표 도달",
 	chartseries.PatAmbiguous:       "불명(같은 봉 손절·목표)",
@@ -137,6 +138,7 @@ var patBadgeText = map[string]string{
 	chartseries.PatInvalidated:     "무효",
 	chartseries.PatStopped:         "손절",
 	chartseries.PatLate:            "늦은돌파",
+	chartseries.PatExpired:         "만료",
 	chartseries.PatMinHit:          "1차도달",
 	chartseries.PatMaxHit:          "2차도달",
 	chartseries.PatAmbiguous:       "불명",
@@ -148,7 +150,7 @@ var patBadgeText = map[string]string{
 // last slot.
 var patTerminal = map[string]bool{
 	chartseries.PatInvalid: true, chartseries.PatInvalidated: true,
-	chartseries.PatStopped: true, chartseries.PatAmbiguous: true, chartseries.PatLate: true,
+	chartseries.PatStopped: true, chartseries.PatAmbiguous: true, chartseries.PatLate: true, chartseries.PatExpired: true,
 }
 
 // addPatterns fills d.Patterns and the list rows of v.

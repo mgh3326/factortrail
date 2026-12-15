@@ -70,6 +70,7 @@ const (
 	PatInvalidated     = "invalidated"
 	PatStopped         = "stopped"
 	PatLate            = "late"
+	PatExpired         = "expired"
 	PatMinHit          = "min_hit"
 	PatMaxHit          = "max_hit"
 	PatAmbiguous       = "ambiguous"

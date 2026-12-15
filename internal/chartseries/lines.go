@@ -65,9 +65,25 @@ func linePatterns(bars []patBar, highs, lows []patPivot) []Pattern {
 		}
 		start = end
 	}
-	// Longest windows win; overlapping shorter windows are the same pattern.
+	// Resolve overlapping windows by evidence, not only length: a window
+	// that already broke cannot be replaced by a later-confirmed expansion
+	// whose later FormedAt would hide that breakout.
+	for i := range candidates {
+		c := &candidates[i]
+		c.p.walkLine(bars[c.lastIdx+1:], c.lastHigh, c.lastLow)
+	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
+		aBroken, bBroken := !a.p.BreakAt.IsZero(), !b.p.BreakAt.IsZero()
+		if aBroken != bBroken {
+			return aBroken
+		}
+		if aBroken && !a.p.BreakAt.Equal(b.p.BreakAt) {
+			return a.p.BreakAt.Before(b.p.BreakAt)
+		}
+		if !a.p.FormedAt.Equal(b.p.FormedAt) {
+			return a.p.FormedAt.Before(b.p.FormedAt)
+		}
 		if a.pivots != b.pivots {
 			return a.pivots > b.pivots
 		}
@@ -89,9 +105,8 @@ func linePatterns(bars []patBar, highs, lows []patPivot) []Pattern {
 			chosen = append(chosen, c)
 		}
 	}
-	var out []Pattern
+	out := make([]Pattern, 0, len(chosen))
 	for _, c := range chosen {
-		c.p.walkLine(bars[c.lastIdx+1:], c.lastHigh, c.lastLow)
 		out = append(out, c.p)
 	}
 	return out
@@ -142,6 +157,11 @@ func lineIntersection(upper, lower DiamondLine, start time.Time) (*big.Rat, bool
 }
 
 func lineWindow(highs, lows []patPivot, window []lineSwing) (lineCandidate, bool) {
+	for i := 1; i < len(window); i++ {
+		if !window[i].at.After(window[i-1].at) {
+			return lineCandidate{}, false // one candle cannot supply two swings
+		}
+	}
 	var hp, lp []patPivot
 	for _, s := range window {
 		if s.high {
@@ -254,7 +274,13 @@ func lineWindow(highs, lows []patPivot, window []lineSwing) (lineCandidate, bool
 // both the stop and the target is reported as stopped (order unknown).
 func (p *Pattern) walkLine(bars []patBar, lastHigh, lastLow *big.Rat) {
 	l := p.Lines
-	apexOffset, hasApex := lineIntersection(l.Upper, l.Lower, p.FirstAt)
+	hasApex := !l.Apex.IsZero()
+	var apexOffset *big.Rat
+	if hasApex {
+		var ok bool
+		apexOffset, ok = lineIntersection(l.Upper, l.Lower, p.FirstAt)
+		hasApex = ok
+	}
 	var boundary DiamondLine
 	var stop, target *big.Rat
 	long := false
@@ -263,8 +289,9 @@ func (p *Pattern) walkLine(bars []patBar, lastHigh, lastLow *big.Rat) {
 			continue
 		}
 		if p.BreakAt.IsZero() {
-			if hasApex && !bar.at.Before(l.Apex) {
-				continue // the lines already met
+			if hasApex && !bar.end.Before(l.Apex) {
+				p.State, p.StateAt = PatExpired, bar.at
+				return // the lines met without a breakout
 			}
 			upper, lower := l.Upper.PriceAt(bar.at), l.Lower.PriceAt(bar.at)
 			up, down := bar.close.Cmp(upper) > 0, bar.close.Cmp(lower) < 0
@@ -299,7 +326,7 @@ func (p *Pattern) walkLine(bars []patBar, lastHigh, lastLow *big.Rat) {
 			l.BreakWithBias = (l.Bias == "up" && long) || (l.Bias == "down" && !long)
 			target = l.Target
 			if hasApex {
-				breakOffset := big.NewRat(int64(bar.at.Sub(p.FirstAt)), 1)
+				breakOffset := big.NewRat(int64(bar.end.Sub(p.FirstAt)), 1)
 				if new(big.Rat).Mul(breakOffset, big.NewRat(4, 1)).Cmp(new(big.Rat).Mul(apexOffset, big.NewRat(3, 1))) > 0 {
 					p.State = PatLate
 					return
