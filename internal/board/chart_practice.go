@@ -262,6 +262,10 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			p.Form.RRSide = "short"
 		}
 		p.Form.RREntry, p.Form.RRStop, p.Form.RRTarget = form(r, "rr_entry"), form(r, "rr_stop"), form(r, "rr_target")
+		if p.Form.Double != nil {
+			// The neckline is the planned reference until the actual next open is visible.
+			p.Form.RREntry, p.Form.RRStop, p.Form.RRTarget = p.Form.Double.Neck.Price, p.Form.Stop, p.Form.Target
+		}
 		if _, reason := riskreward.Calculate(riskreward.Input{Market: market, Side: p.Form.RRSide, Entry: p.Form.RREntry,
 			Stop: p.Form.RRStop, Targets: []string{p.Form.RRTarget}}); reason != "" {
 			ok = false

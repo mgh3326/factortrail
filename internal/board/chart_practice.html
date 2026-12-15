@@ -89,10 +89,10 @@
         <ul>{{range .Lines}}<li data-practice-line data-from-time="{{.FromTime}}" data-to-time="{{.ToTime}}" data-from="{{.From}}" data-to="{{.To}}">{{.Name}} {{.From}} → {{.To}}</li>{{end}}</ul>
       </div>
       {{end}}
-      <span class="chart-pos-row">
-        <label>진입가 <input name="rr_entry" inputmode="decimal" value="{{$form.RREntry}}" required></label>
-        <label>손익비 기준 손절가 <input name="rr_stop" inputmode="decimal" value="{{$form.RRStop}}" required></label>
-        <label>손익비 기준 목표가 <input name="rr_target" inputmode="decimal" value="{{$form.RRTarget}}" required></label>
+      <span class="chart-pos-row chart-practice-rr"{{if $double}} hidden{{end}}>
+        <label>진입가 <input name="rr_entry" inputmode="decimal" value="{{$form.RREntry}}" required{{if $double}} disabled{{end}}></label>
+        <label>손익비 기준 손절가 <input name="rr_stop" inputmode="decimal" value="{{$form.RRStop}}" required{{if $double}} disabled{{end}}></label>
+        <label>손익비 기준 목표가 <input name="rr_target" inputmode="decimal" value="{{$form.RRTarget}}" required{{if $double}} disabled{{end}}></label>
       </span>
       <span class="chart-pos-row">
         <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="{{if $form.Deadline}}{{$form.Deadline}}{{end}}" required></label>

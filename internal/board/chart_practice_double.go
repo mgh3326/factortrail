@@ -18,6 +18,7 @@ type practiceDoubleTrade struct {
 	Fill, Exit practiceEvent
 	Entry, R   string
 	minExit    string
+	exactR     string
 }
 
 // observePracticeDouble compares the two entries independently using the same
@@ -118,7 +119,8 @@ func (t *practiceDoubleTrade) close(key string, at time.Time, price *big.Rat, le
 		reward.Add(reward, new(big.Rat).Sub(firstExit, entry))
 		reward.Quo(reward, big.NewRat(2, 1))
 	}
-	t.R = exactDecimal(reward.Quo(reward, risk))
+	reward.Quo(reward, risk)
+	t.exactR, t.R = reward.RatString(), exactDecimal(reward)
 }
 
 func (t *practiceDoubleTrade) walk(at time.Time, open, favorable, adverse, last *big.Rat, levels chartseries.DoublePriceLevels, cmp func(*big.Rat, *big.Rat) int, limitBar bool) {

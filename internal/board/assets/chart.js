@@ -893,6 +893,7 @@
       const doubleBottom = { inputs: doubleFields, labels: ['왼쪽 저점', '넥라인 고점', '오른쪽 저점'] };
       const doubleTop = { inputs: doubleFields, labels: ['왼쪽 고점', '넥라인 저점', '오른쪽 고점'] };
       const doubleGroup = practiceForm.querySelector('.chart-practice-double');
+      const rrGroup = practiceForm.querySelector('.chart-practice-rr');
       const selection = () => ({ cup_handle: cup, diamond, double_bottom: doubleBottom, double_top: doubleTop })[kind.value];
       const firstEmpty = (plan) => plan.inputs.findIndex((input) => !input.value);
       const previewLines = Array.from(preview?.querySelectorAll('[data-practice-line]') || [], ({ dataset }) =>
@@ -908,6 +909,8 @@
         const confirmed = Boolean(plan && submit.value);
         directionGroup.hidden = direction.disabled = plan === cup || isDouble;
         doubleGroup.hidden = !isDouble;
+        rrGroup.hidden = isDouble;
+        for (const input of rrGroup.querySelectorAll('input')) input.disabled = isDouble;
         for (const select of doubleGroup.querySelectorAll('select')) select.disabled = !isDouble;
         direction.options[0].textContent = plan === diamond ? '롱' : '상승';
         direction.options[1].textContent = plan === diamond ? '숏' : '하락';

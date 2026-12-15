@@ -97,6 +97,10 @@ func TestPracticeDoubleSaveAndReveal(t *testing.T) {
 	if res.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].Double == nil {
 		t.Fatalf("save status = %d, records = %+v", res.Code, mem.rows)
 	}
+	row := mem.rows[0]
+	if row.OwnerEmail != "op@example.com" || row.RRSide != "long" || row.RREntry != "16" || row.RRStop != "11.44" || row.RRTarget != "22" {
+		t.Fatalf("owned risk inputs: %+v", row)
+	}
 	page := request(t, h, http.MethodGet, res.Header().Get("Location"), false, http.StatusOK)
 	if strings.Contains(page, "탐지 결과 ·") {
 		t.Fatal("answer shown before reveal")
