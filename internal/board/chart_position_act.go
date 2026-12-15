@@ -186,14 +186,7 @@ func (s server) openEvents(r *http.Request, f positionForm) ([]predictions.Posit
 			return nil, "close_back 규칙의 계획은 지정가로 옮길 수 없습니다. 값을 직접 입력하세요."
 		}
 		open.PlanID, open.Side, open.EntryKind = plan.ID, plan.Side, predictions.EntryLimit
-		open.Ladder = plan.Ladder
-		if len(open.Ladder) == 0 {
-			edge := plan.EntryHigh // a long fills at the top of its zone, a short at the bottom
-			if plan.Side == predictions.SideShort {
-				edge = plan.EntryLow
-			}
-			open.Ladder = []predictions.LadderLevel{{Price: edge, Weight: "1"}}
-		}
+		open.Ladder = planPositionLadder(*plan)
 		if stop == "" {
 			stop = plan.Stop
 		}
@@ -242,6 +235,18 @@ func (s server) openEvents(r *http.Request, f positionForm) ([]predictions.Posit
 		events = append(events, predictions.PositionEvent{Type: p.typ, Actor: f.actor, ChartMarket: f.market, Symbol: f.sym, TF: f.tf, Price: p.price})
 	}
 	return events, ""
+}
+
+// planPositionLadder maps the plan to the entry levels used by a position.
+func planPositionLadder(plan predictions.PlanRow) []predictions.LadderLevel {
+	if len(plan.Ladder) > 0 {
+		return plan.Ladder
+	}
+	edge := plan.EntryHigh
+	if plan.Side == predictions.SideShort {
+		edge = plan.EntryLow
+	}
+	return []predictions.LadderLevel{{Price: edge, Weight: "1"}}
 }
 
 func openInvalidText(err error) string {

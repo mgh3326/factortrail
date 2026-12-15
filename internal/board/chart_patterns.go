@@ -57,6 +57,7 @@ type jPattern struct {
 	Boundaries [][2]jDiamondPoint `json:"boundaries,omitempty"`
 	BreakT     int64              `json:"break_t,omitempty"`
 
+	rr               rrLevels
 	neckline         *big.Rat
 	diamond          *chartseries.DiamondPriceLevels
 	headAndShoulders *chartseries.HeadAndShouldersLevels
@@ -264,6 +265,9 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		}
 		if p.HandleRatio != nil {
 			j.Ratio = strconv.FormatFloat(ratFloat(p.HandleRatio), 'f', 2, 64)
+		}
+		if !j.Faded && p.Kind == chartseries.PatternCup && p.Neckline != nil && p.Stop != nil && p.MinTarget != nil {
+			j.rr = rrLevels{Side: "long", Entry: exactDecimal(p.Neckline), Stop: exactDecimal(p.Stop), Target: exactDecimal(p.MinTarget), Target2: exactDecimal(p.MaxTarget)}
 		}
 		j.Retest, j.VolSeq, j.VolUnknown = p.Retest, p.VolSeqOK, p.VolUnknown
 		j.FormedT = p.FormedAt.Unix()

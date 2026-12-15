@@ -12,6 +12,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 )
 
 // Virtual positions on the symbol chart (hk 8872). The operator opens a
@@ -115,10 +116,12 @@ func groupPositions(rows []predictions.PositionEventRow) [][]predictions.Positio
 	return out
 }
 
-// planOption is one trade plan the open form can start a position from.
+// planOption is a trade plan for the calculator and, for touch rules, the open form.
 type planOption struct {
-	ID    int64
-	Label string
+	ID       int64
+	Label    string
+	Levels   rrLevels
+	Position bool
 }
 
 type posFact struct{ Label, Value string }
@@ -190,13 +193,10 @@ func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol 
 		results = append(results, res)
 		v.Positions = append(v.Positions, buildChartPosition(res, currency))
 	}
-	if s.plans != nil {
-		v.PosPlans = s.planOptions(ctx, sym, currency)
-	}
 	return results
 }
 
-// planOptions lists the touch-rule plans of a symbol that can start a position.
+// planOptions lists the plans of a symbol and flags those that can start a position.
 func (s server) planOptions(ctx context.Context, sym, currency string) []planOption {
 	plans, err := s.plans.ListPlans(ctx, predictions.PlanFilter{Symbol: sym, Limit: 20})
 	if err != nil {
@@ -204,7 +204,7 @@ func (s server) planOptions(ctx context.Context, sym, currency string) []planOpt
 	}
 	var out []planOption
 	for _, p := range plans {
-		if p.EntryRule != predictions.RuleTouch {
+		if len(p.Targets) == 0 {
 			continue
 		}
 		side := "롱"
@@ -216,7 +216,24 @@ func (s server) planOptions(ctx context.Context, sym, currency string) []planOpt
 		if len(p.Ladder) > 0 {
 			label += " · 사다리 " + strconv.Itoa(len(p.Ladder)) + "단"
 		}
-		out = append(out, planOption{ID: p.ID, Label: label})
+		var entries []*big.Rat
+		for _, level := range planPositionLadder(p) {
+			entry, ok := riskreward.PositiveDecimal(level.Price)
+			if !ok {
+				entries = nil
+				break
+			}
+			entries = append(entries, entry)
+		}
+		levels := rrLevels{Side: p.Side, Stop: p.Stop, Target: p.Targets[0]}
+		if lo, hi := minMax(entries); lo != nil {
+			levels.Low, levels.High = exactDecimal(lo), exactDecimal(hi)
+			levels.Entry = exactDecimal(adverseEntry(lo, hi, p.Side))
+		}
+		if len(p.Targets) > 1 {
+			levels.Target2 = p.Targets[1]
+		}
+		out = append(out, planOption{ID: p.ID, Label: label, Levels: levels, Position: p.EntryRule == predictions.RuleTouch})
 	}
 	return out
 }
