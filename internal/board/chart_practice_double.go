@@ -23,10 +23,13 @@ type practiceDoubleTrade struct {
 
 // observePracticeDouble compares the two entries independently using the same
 // neckline, stop and targets. Manual anchors must precede the saved cursor.
-func observePracticeDouble(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, neck *big.Rat, levels chartseries.DoublePriceLevels) (practiceDoubleResults, practiceEvent) {
+func observePracticeDouble(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, reveal bool, neck *big.Rat, levels chartseries.DoublePriceLevels) (practiceDoubleResults, practiceEvent) {
 	var result practiceDoubleResults
 	if row.Deadline < 1 || neck == nil {
 		return result, practiceEvent{Key: "unavailable"}
+	}
+	if _, _, event := practiceWindow(row, bars, cutoff, reveal); event.Key != "" {
+		return result, event
 	}
 	window := row
 	window.Deadline += chartseries.DoubleRetestBars
@@ -77,24 +80,31 @@ func observePracticeDouble(row predictions.PracticeRow, bars []chartBar, cutoff 
 		if result.Retest.Fill.Key == "" {
 			switch {
 			case cmp(adverse, neck) < 0:
-				result.Retest.enter(bar.At, neck)
+				entry := open
 				limitBar = cmp(open, neck) > 0
+				if limitBar {
+					entry = neck
+				}
+				result.Retest.enter(bar.At, entry)
 			case i == breakout+chartseries.DoubleRetestBars:
 				result.Retest.Fill = practiceEvent{"retest_unfilled", bar.At}
 			}
 		}
 		result.Break.walk(bar.At, open, favorable, adverse, closePrice, levels, cmp, false)
 		result.Retest.walk(bar.At, open, favorable, adverse, closePrice, levels, cmp, limitBar)
-		if result.Break.Exit.Key != "" && (result.Retest.Exit.Key != "" || result.Retest.Fill.Key == "retest_unfilled") {
-			return result, practiceEvent{"evaluated", bar.At}
-		}
-		if i >= deadline && result.Retest.Fill.Key != "" {
+		if i >= deadline {
 			for _, trade := range []*practiceDoubleTrade{&result.Break, &result.Retest} {
 				if trade.Fill.Key == "filled" && trade.Exit.Key == "" {
 					trade.close("deadline_exit", bar.At, closePrice, levels, cmp)
 				}
 			}
-			return result, practiceEvent{"deadline_exit", bar.At}
+		}
+		if result.Break.Exit.Key != "" && (result.Retest.Exit.Key != "" || result.Retest.Fill.Key == "retest_unfilled") {
+			key := "evaluated"
+			if result.Break.Exit.Key == "deadline_exit" || result.Retest.Exit.Key == "deadline_exit" {
+				key = "deadline_exit"
+			}
+			return result, practiceEvent{key, bar.At}
 		}
 	}
 
@@ -245,7 +255,7 @@ func practiceDoubleForm(r *http.Request, row *predictions.PracticeRow, bars []ch
 		return false
 	}
 	// An earlier breakout would make the next-open entry retrospective.
-	for i := previous + 1; i < len(bars)-1; i++ {
+	for i := previous; i < len(bars)-1; i++ {
 		bar := bars[i]
 		closePrice, ok := new(big.Rat).SetString(bar.CloseS)
 		if !bar.Known || bar.Partial || !practiceConsecutive(*row, bars[i-1], bar) || !ok {
@@ -284,18 +294,23 @@ func fillPracticeDoubleRecord(record *practiceRecord, bars []chartBar, cutoff ti
 		record.Outcome = practiceEventText(practiceEvent{Key: "unavailable"})
 		return
 	}
-	result, event := observePracticeDouble(row, bars, cutoff, neck, levels)
+	result, event := observePracticeDouble(row, bars, cutoff, reveal, neck, levels)
 	record.Outcome = practiceEventText(event)
-	if !reveal && event.Key == "pending" {
+	if event.Key == "unavailable" || !reveal && event.Key == "pending" {
 		return
 	}
 	record.Provisional = event.Key == "pending"
-	record.DoubleAnswer = "탐지 결과 · 일치하는 패턴 없음"
+	record.DoubleAnswer = "탐지 결과 · 앵커 봉 자료 부족"
 	n := 0
 	for n < len(bars) && !bars[n].End.After(cutoff) {
 		n++
 	}
-	if n > 0 && !d.First.At.Before(bars[0].At) {
+	visible := func(at time.Time) bool {
+		idx := practiceIndex(bars[:n], at)
+		return idx >= 0 && bars[idx].At.Equal(at) && bars[idx].Known && !bars[idx].Partial
+	}
+	if visible(d.First.At) && visible(d.Neck.At) && visible(d.Second.At) {
+		record.DoubleAnswer = "탐지 결과 · 일치하는 패턴 없음"
 		_, patterns := practicePatterns(row.Market, row.TF, bars[:n])
 		for _, p := range patterns {
 			if p.Double != nil && p.Kind == row.Kind && p.FirstAt.Equal(d.First.At) && p.SecondAt.Equal(d.Second.At) {

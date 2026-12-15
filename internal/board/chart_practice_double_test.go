@@ -28,7 +28,7 @@ func TestPracticeDoubleEntriesAndManagement(t *testing.T) {
 		practiceTestBar(5, "108", "101", "104"),
 		practiceTestBar(6, "111", "103", "110"),
 	}
-	out, event := observePracticeDouble(row, bars, bars[6].End, neck, levels)
+	out, event := observePracticeDouble(row, bars, bars[6].End, true, neck, levels)
 	if event.Key != "evaluated" ||
 		out.Break.Fill.At != bars[3].At || out.Break.Entry != "102" || out.Break.Exit.Key != "break_even" || out.Break.R != "0.125" ||
 		out.Retest.Fill.At != bars[3].At || out.Retest.Entry != "100" || out.Retest.Exit.Key != "max_target" || out.Retest.R != "0.75" {
@@ -39,7 +39,7 @@ func TestPracticeDoubleEntriesAndManagement(t *testing.T) {
 	for i := len(bars); i <= 13; i++ {
 		bars = append(bars, practiceTestBar(i, "111", "100", "109"))
 	}
-	out, event = observePracticeDouble(row, bars, bars[len(bars)-1].End, neck, levels)
+	out, event = observePracticeDouble(row, bars, bars[len(bars)-1].End, true, neck, levels)
 	if event.Key != "evaluated" || out.Retest.Fill.Key != "retest_unfilled" || out.Retest.Fill.At != bars[12].At || out.Retest.R != "" {
 		t.Fatalf("unfilled outcomes: %+v, event %+v", out, event)
 	}
@@ -76,6 +76,12 @@ func TestPracticeDoubleFormAndReveal(t *testing.T) {
 		record.DoubleTrades[0].EntryPrice != "102" || record.DoubleTrades[1].EntryPrice != "100" {
 		t.Fatalf("answer and entries at reveal: %+v", record)
 	}
+	bars[2].CloseS = "101"
+	req = httptest.NewRequest("POST", "/", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if _, _, ok := practiceForm(req, "upbit", "KRW-BTC", "1h", bars[3].At, bars[:4]); ok {
+		t.Fatal("accepted a breakout that closed on the earlier second anchor")
+	}
 }
 
 func TestPracticeDoubleSaveAndReveal(t *testing.T) {
@@ -107,6 +113,11 @@ func TestPracticeDoubleSaveAndReveal(t *testing.T) {
 	}
 	demand := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
 	requireText(t, demand, "탐지 결과 · 일치하는 패턴 없음", "돌파 다음 봉 · 돌파 미체결", "넥라인 되돌림 지정가 (선택) · 리테스트 미체결")
+	for _, contact := range []string{"상단 접촉", "중간 접촉", "하단 접촉", "종가 이탈"} {
+		if strings.Contains(demand, contact) {
+			t.Fatalf("double plan leaked box contact %q", contact)
+		}
+	}
 }
 
 func TestPracticeDoubleTopLimitAfterBreakoutDeadline(t *testing.T) {
@@ -122,13 +133,80 @@ func TestPracticeDoubleTopLimitAfterBreakoutDeadline(t *testing.T) {
 	for i := 2; i <= 10; i++ {
 		bars = append(bars, practiceTestBar(i, "100", "97", "98"))
 	}
-	out, event := observePracticeDouble(row, bars, bars[10].End, neck, levels)
+	out, event := observePracticeDouble(row, bars, bars[10].End, true, neck, levels)
 	if event.Key != "pending" || out.Retest.Fill.Key != "" {
 		t.Fatalf("retest closed before its tenth bar: %+v %v", out.Retest, event)
 	}
 	bars = append(bars, practiceTestBar(11, "101", "97", "99"))
-	out, event = observePracticeDouble(row, bars, bars[11].End, neck, levels)
+	out, event = observePracticeDouble(row, bars, bars[11].End, true, neck, levels)
 	if event.Key != "deadline_exit" || !out.Retest.Fill.At.Equal(bars[11].At) || out.Retest.R != "0.1" {
 		t.Fatalf("tenth-bar retest: %+v %v", out.Retest, event)
+	}
+}
+
+func doubleReviewRow() predictions.PracticeRow {
+	bars := []chartBar{
+		practiceTestBar(0, "96", "90", "94"),
+		practiceTestBar(1, "100", "94", "99"),
+		practiceTestBar(2, "96", "90", "95"),
+	}
+	return predictions.PracticeRow{
+		Market: "upbit", Kind: chartseries.PatternDoubleBottom, Direction: "bull", TF: "1h",
+		CursorAt: bars[2].At, Deadline: 12, Double: &predictions.PracticeDoubleAnchors{
+			First:  predictions.PracticeDiamondPoint{At: bars[0].At, Price: "90"},
+			Neck:   predictions.PracticeDiamondPoint{At: bars[1].At, Price: "100"},
+			Second: predictions.PracticeDiamondPoint{At: bars[2].At, Price: "90"},
+		},
+	}
+}
+
+func TestPracticeDoubleRevealRequiresDeadlineOrExplicitRequest(t *testing.T) {
+	row := doubleReviewRow()
+	bars := []chartBar{
+		practiceTestBar(0, "96", "90", "94"), practiceTestBar(1, "100", "94", "99"),
+		practiceTestBar(2, "96", "90", "95"), practiceTestBar(3, "103", "99", "102"),
+		practiceTestBar(4, "104", "88", "101"),
+	}
+	record := practiceRecord{PracticeRow: row}
+	fillPracticeDoubleRecord(&record, bars, bars[4].End, false)
+	if record.Outcome.Key != "pending" || record.DoubleAnswer != "" || len(record.DoubleTrades) != 0 {
+		t.Errorf("automatic reveal before deadline: %+v", record)
+	}
+	record = practiceRecord{PracticeRow: row}
+	fillPracticeDoubleRecord(&record, bars[2:], bars[4].End, true)
+	if record.DoubleAnswer != "탐지 결과 · 앵커 봉 자료 부족" || len(record.DoubleTrades) != 2 {
+		t.Fatalf("missing pre-cursor history after explicit reveal: %+v", record)
+	}
+}
+
+func TestPracticeDoubleUsesIndependentDeadlineAndGapFill(t *testing.T) {
+	row := doubleReviewRow()
+	row.Deadline = 3
+	bars := []chartBar{
+		practiceTestBar(0, "96", "90", "94"), practiceTestBar(1, "100", "94", "99"),
+		practiceTestBar(2, "96", "90", "95"), practiceTestBar(3, "103", "99", "102"),
+		practiceTestBar(4, "104", "101", "102"), practiceTestBar(5, "104", "101", "103"),
+		practiceTestBar(6, "112", "104", "110"),
+	}
+	record := practiceRecord{PracticeRow: row}
+	fillPracticeDoubleRecord(&record, bars, bars[6].End, true)
+	if trade := record.DoubleTrades[0]; trade.Exit.Key != "deadline_exit" || trade.Exit.At != practiceTime(bars[5].At) {
+		t.Errorf("pending retest extended the breakout trade: %+v", trade)
+	}
+	bars[4] = practiceTestBar(4, "102", "98", "99")
+	record = practiceRecord{PracticeRow: row}
+	fillPracticeDoubleRecord(&record, bars, bars[6].End, true)
+	if trade := record.DoubleTrades[1]; trade.EntryPrice != "99" {
+		t.Fatalf("gap-through buy limit: %+v", trade)
+	}
+}
+
+func TestRRDoublePracticeMissingMarketProvider(t *testing.T) {
+	row := doubleReviewRow()
+	row.Market = "binance"
+	req := httptest.NewRequest("GET", "/risk-reward-record", nil)
+	status, realised := rrDoublePracticeOutcome(server{chart: practiceChartSource(nil)}, req, row)
+	if status != "자료 부족" || realised != nil {
+		t.Fatalf("missing Binance provider: %q %v", status, realised)
 	}
 }

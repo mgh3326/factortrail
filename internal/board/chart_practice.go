@@ -483,16 +483,19 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 				bars = s.practiceHistory(ctx, row, now)
 			}
 		}
-		outcome := observePractice(row, bars, until, onDemand)
 		record := practiceRecord{PracticeRow: row,
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
-			Outcome: practiceEventText(outcome.Result), Evaluate: practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
-			Provisional: outcome.Provisional, DiamondResult: outcome.Diamond,
+			Evaluate: practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
 		}
 		if row.Double != nil {
 			fillPracticeDoubleRecord(&record, bars, until, onDemand)
+			p.Rows = append(p.Rows, record)
+			continue
 		}
+		outcome := observePractice(row, bars, until, onDemand)
+		record.Outcome = practiceEventText(outcome.Result)
+		record.Provisional, record.DiamondResult = outcome.Provisional, outcome.Diamond
 		for _, event := range outcome.Touches {
 			record.Contacts = append(record.Contacts, practiceEventText(event))
 		}
@@ -509,7 +512,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		}
 		p.Rows = append(p.Rows, record)
 		// The summary rates describe box contacts and target-first outcomes.
-		if row.Kind == chartseries.PatternCup || row.Kind == predictions.PracticeDiamond || row.Double != nil {
+		if row.Kind == chartseries.PatternCup || row.Kind == predictions.PracticeDiamond {
 			continue
 		}
 		if outcome.Provisional {

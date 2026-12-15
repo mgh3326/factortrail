@@ -448,7 +448,7 @@ func doublePattern(bars []patBar, e1, e2 patPivot, extremes, mids []patPivot, to
 	}
 	if confirmIdx >= 0 {
 		p.Retest = "pending"
-		for k := confirmIdx + 1; k < len(bars) && k <= confirmIdx+DoubleRetestBars; k++ {
+		for k := confirmIdx + 1; k < invalidIdx && k <= confirmIdx+DoubleRetestBars; k++ {
 			next := bars[k]
 			if k == confirmIdx+1 {
 				p.State, p.StateAt = PatReclaimed, next.at

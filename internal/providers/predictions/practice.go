@@ -86,17 +86,23 @@ func (s *Store) InsertPractice(ctx context.Context, row PracticeRow) error {
 			cup.LeftAt, cup.Left, cup.BottomAt, cup.Bottom, cup.RightAt, cup.Right, cup.HandleAt, cup.Handle)
 		return err
 	}
-	var anchors any
 	if row.Double != nil {
-		anchors = row.Double
-	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice
+		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_double
 		(market, symbol, tf, kind, direction, top, bottom, stop, target, deadline, note, cursor_at, owner_email, rr_side, rr_entry, rr_stop, rr_target, double_anchors)
 		VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7::text::numeric,
 		        $8::text::numeric, $9::text::numeric, $10, $11, $12, NULLIF($13, ''), NULLIF($14, ''),
 		        NULLIF($15, '')::text::numeric, NULLIF($16, '')::text::numeric, NULLIF($17, '')::text::numeric, $18::jsonb)`,
+			row.Market, row.Symbol, row.TF, row.Kind, row.Direction, row.Top, row.Bottom,
+			row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget, row.Double)
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice
+		(market, symbol, tf, kind, direction, top, bottom, stop, target, deadline, note, cursor_at, owner_email, rr_side, rr_entry, rr_stop, rr_target)
+		VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7::text::numeric,
+		        $8::text::numeric, $9::text::numeric, $10, $11, $12, NULLIF($13, ''), NULLIF($14, ''),
+		        NULLIF($15, '')::text::numeric, NULLIF($16, '')::text::numeric, NULLIF($17, '')::text::numeric)`,
 		row.Market, row.Symbol, row.TF, row.Kind, row.Direction, row.Top, row.Bottom,
-		row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget, anchors)
+		row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget)
 	return err
 }
 
@@ -107,8 +113,14 @@ func (s *Store) ListOwnedPractice(ctx context.Context, owner string) ([]Practice
 	rows, err := s.pool.Query(ctx, `SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text,
 		stop::text, target::text, deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
-		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], double_anchors
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], NULL::jsonb
 		FROM factortrail.chart_practice WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
+		UNION ALL
+		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text,
+		stop::text, target::text, deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], double_anchors
+		FROM factortrail.chart_practice_double WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text, stop::text, target::text,
 		deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
@@ -164,8 +176,14 @@ func (s *Store) ListPractice(ctx context.Context, owner, market, symbol string) 
 	rows, err := s.pool.Query(ctx, `SELECT id, market, symbol, tf, kind, direction, top::text,
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
-		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], double_anchors
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], NULL::jsonb
 		FROM factortrail.chart_practice WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
+		UNION ALL
+		SELECT id, market, symbol, tf, kind, direction, top::text,
+		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], double_anchors
+		FROM factortrail.chart_practice_double WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1) AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text,
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),

@@ -156,12 +156,12 @@ func (p *rrRecordPage) addPractice(s server, r *http.Request, row predictions.Pr
 
 func rrDoublePracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (string, *big.Rat) {
 	neck, levels, ok := practiceDoubleLevels(*row.Double, row.Direction == "bear")
-	if !ok || s.chart == nil && s.binance == nil {
+	if !ok || !s.chartAvailable(row.Market) {
 		return "자료 부족", nil
 	}
 	now := nowFunc()
 	bars := s.practiceHistory(r.Context(), row, now)
-	results, event := observePracticeDouble(row, bars, now, neck, levels)
+	results, event := observePracticeDouble(row, bars, now, false, neck, levels)
 	trade := results.Break
 	if row.Double.EntryStyle == doubleRetestLimit {
 		trade = results.Retest

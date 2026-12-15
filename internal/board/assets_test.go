@@ -76,3 +76,8 @@ func TestAssetURLCarriesTheContentHash(t *testing.T) {
 		t.Errorf("assetURL(chart.js) = %q", got)
 	}
 }
+
+func TestHiddenPracticeRowsAreRemovedFromLayout(t *testing.T) {
+	body := request(t, handlerFor(t, &fixture{}), "GET", "/assets/app.css", false, 200)
+	requireText(t, body, ".chart-pos-row[hidden] { display: none; }")
+}

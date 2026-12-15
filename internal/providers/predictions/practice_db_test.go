@@ -31,6 +31,7 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 		"GRANT SELECT, INSERT ON factortrail.chart_practice TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ",
 		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ",
 	} {
 		if _, err := owner.pool.Exec(ctx, grant+role); err != nil {
@@ -192,6 +193,10 @@ func TestDoublePracticeUsesOwnedRiskColumns(t *testing.T) {
 	}
 	if err := s.InsertPractice(ctx, row); err != nil {
 		t.Fatal(err)
+	}
+	var legacyCount int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM factortrail.chart_practice WHERE owner_email = $1", row.OwnerEmail).Scan(&legacyCount); err != nil || legacyCount != 0 {
+		t.Fatalf("legacy reader sees %d double plans: %v", legacyCount, err)
 	}
 	rows, err := s.ListPractice(ctx, "other@example.com", row.Market, row.Symbol)
 	if err != nil || len(rows) != 0 {

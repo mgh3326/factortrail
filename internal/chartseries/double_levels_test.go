@@ -165,3 +165,12 @@ func TestDoubleUsesInterveningBarHighAndDeeperLow(t *testing.T) {
 	wantPatPrice(t, "maximum", p.MaxTarget, "113")
 	wantPatPrice(t, "stop", p.Stop, "2222/25")
 }
+
+func TestDoubleInvalidationStopsRetestObservation(t *testing.T) {
+	bars, pivots := doubleFixture(false, 1, 6)
+	bars = patMore(bars, patCandle{"102", "88", "89", "1"}, patCandle{"104", "99", "103", "1"})
+	p := patOne(t, patRun(bars, pivots), PatternDoubleBottom)
+	if p.State != PatInvalid || !p.PullbackAt.IsZero() || !p.RetestAt.IsZero() {
+		t.Fatalf("invalidation leaves retest evidence: %+v", p)
+	}
+}
