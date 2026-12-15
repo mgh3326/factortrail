@@ -19,6 +19,7 @@ type practiceOutcome struct {
 	Touches     []practiceEvent
 	Provisional bool
 	Cup         *practiceCupOutcome
+	Diamond     *practiceDiamondOutcome
 }
 
 type practiceCupHalf struct {
@@ -96,6 +97,9 @@ func observePractice(row predictions.PracticeRow, bars []chartBar, cutoff time.T
 	result := practiceOutcome{Result: practiceEvent{Key: "pending"}}
 	if row.Kind == chartseries.PatternCup {
 		return observePracticeCup(row, bars, cutoff, onDemand)
+	}
+	if row.Kind == predictions.PracticeDiamond {
+		return observePracticeDiamond(row, bars, cutoff, onDemand)
 	}
 	g, target, valid := practiceLevels(row)
 	if !valid || row.Deadline < 1 {
