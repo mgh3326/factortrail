@@ -149,19 +149,19 @@ func (s *Store) SaveRRRecordPreference(ctx context.Context, owner string, p RRRe
 
 func (s *Store) ListPractice(ctx context.Context, owner, market, symbol string) ([]PracticeRow, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id, market, symbol, tf, kind, direction, top::text,
-		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
+		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[]
 		FROM factortrail.chart_practice WHERE (owner_email = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text,
-		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
+		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		cup_left_at, cup_left::text, cup_bottom_at, cup_bottom::text,
 		cup_right_at, cup_right::text, cup_handle_at, cup_handle::text, NULL, NULL
 		FROM factortrail.chart_practice_cup_handle WHERE (owner_email = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text,
-		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
+		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 		ARRAY[start_at, high_at, low_at, lower_high_at, higher_low_at],
 		ARRAY[start_price::text, apex_high::text, apex_low::text, lower_high::text, higher_low::text]
