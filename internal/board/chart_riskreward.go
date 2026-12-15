@@ -174,7 +174,9 @@ func riskRewardPreview(r *http.Request) rrPreview {
 	if out.Quantity != nil {
 		view.Quantity, view.Loss, view.Budget = exactDecimal(out.Quantity), exactDecimal(out.Loss), exactDecimal(out.Budget)
 	}
-	if len(out.Targets) > 0 {
+	// out.Targets[0] is the first target only when it was entered; with a blank
+	// first target it holds the second target's result.
+	if len(out.Targets) > 0 && targets[0] != "" {
 		entry, _ := parsePatternRat(in.Entry)
 		stop, _ := parsePatternRat(in.Stop)
 		view.planned = &rrPlanned{entry: entry, stop: stop, ratio: out.Targets[0].Ratio}

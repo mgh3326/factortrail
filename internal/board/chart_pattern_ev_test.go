@@ -219,6 +219,27 @@ func TestChartRiskRewardPreviewReportsStoreErrorWithoutDetail(t *testing.T) {
 	rejectText(t, rec.Body.String(), "secret dsn detail", "기대값(과거 통계)")
 }
 
+func TestChartRiskRewardPreviewIgnoresSecondTargetAsPlannedFirst(t *testing.T) {
+	store := chartPreviewStore()
+	h, err := New(&fixture{}, WithPatternStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the second target is set: the first-target ratio is undefined, so
+	// the stored expectancy must not be computed from the second target.
+	form := plannedPreviewForm("cup_handle")
+	form.Del("target")
+	form.Set("target2", "110")
+	rec := postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d", rec.Code)
+	}
+	rejectText(t, rec.Body.String(), "기대값(과거 통계)")
+	if store.evidenceCalls != 0 {
+		t.Fatalf("blank first target read the store %d times", store.evidenceCalls)
+	}
+}
+
 func TestChartRiskRewardPreviewGatesThinSample(t *testing.T) {
 	store := chartPreviewStore()
 	thin := plannedEVEvidence()
