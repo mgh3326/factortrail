@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +23,8 @@ type fakeoutView struct {
 	BreakEven, Submitted                                          bool
 	Stop, Reference                                               string
 }
+
+func (v fakeoutView) ObservationBars() int { return predictions.PracticeMaxDeadline }
 
 func (v *fakeoutView) addBoundary(key, kind, edge, label string, created, cutoff time.Time, price *big.Rat) {
 	// An overlay first formed by the signal close cannot be used to explain it.
@@ -71,7 +72,8 @@ func fakeoutFormPrice(value string) (*big.Rat, bool) {
 	if len(value) > 64 || strings.Trim(value, "0123456789.") != "" {
 		return nil, false
 	}
-	return exactPrice(value)
+	price, ok := exactPrice(value)
+	return price, ok && price.Sign() > 0
 }
 
 func (v *fakeoutView) form(r *http.Request, market, symbol, tf string, cursor chartBar, data *chartData, pivots []chartseries.Pivot) (predictions.PracticeRow, bool) {
@@ -197,20 +199,12 @@ func (s server) practiceLines(ctx context.Context, v *chartView, cursor chartBar
 	if s.lines == nil || symbol == "" {
 		return nil
 	}
-	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: symbol, TF: v.TF, IncludeRetired: true, Limit: predictions.MaxListLimit})
+	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: symbol, TF: v.TF, AsOf: &cursor.End, AnchorsThrough: &cursor.At, Limit: predictions.MaxListLimit})
 	if err != nil {
 		v.Notes = append(v.Notes, "그린 선을 불러오지 못했습니다.")
 		return nil
 	}
-	var visible []predictions.LineRow
-	for _, row := range rows {
-		if !row.CreatedAt.IsZero() && row.CreatedAt.Before(cursor.End) && (row.RetiredAt == nil || row.RetiredAt.After(cursor.End)) && !slices.ContainsFunc(row.Anchors, func(a predictions.Anchor) bool {
-			return a.At.After(cursor.At)
-		}) {
-			visible = append(visible, row)
-		}
-	}
-	return visible
+	return rows
 }
 
 func (s server) saveFakeout(w http.ResponseWriter, r *http.Request, v *chartView, cursor chartBar, pivots []chartseries.Pivot) int {

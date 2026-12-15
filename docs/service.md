@@ -628,6 +628,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
@@ -698,8 +699,19 @@ GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ft_serve;
 ```
 
 
-
 `practice_cup_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
+
+거짓 돌파 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0011_chart_practice_fakeout`을 적용합니다. 아래 GRANT는 실제 serve DSN의 역할에 부여합니다(`ft_serve`가 기본 예시). 새 버전은 기존 기록을 조회할 때도 새 테이블을 함께 읽습니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'SELECT')
+   AND has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'INSERT')
+   AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
+   AS practice_fakeout_ready;
+```
+
+`practice_fakeout_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
 
 결과는 저장하지 않고 읽을 때마다 커서 다음 봉부터 기한까지 계산합니다. 자동 판정은 재생 커서까지의 봉으로 제한하며, **현재까지 결과 확인**은 해당 기록만 최신 마감 봉까지 확인합니다. 긴 구간과 오래된 기록은 이 동작으로 다시 조회할 수 있습니다. 상승은 고가로 목표, 저가로 접촉·손절을 보고 하락은 반대로 판단합니다. 첫 접촉과 목표의 순서를 같은 봉에서 알 수 없거나 같은 봉에 손절과 목표가 있으면 순서 불명입니다. 미접촉 시각은 기한의 마지막 봉이며 접촉·종가 이탈 시각은 각 수준에 처음 도달한 봉의 시작입니다. 집계율은 판정 완료 건을 분모로 쓰고 진행 중·자료 부족·순서 불명은 분모에서 뺍니다.
 

@@ -23,6 +23,10 @@ func TestFakeoutReplaySavesTrendBoundaryAndDisplaysR(t *testing.T) {
 		savedLine(3, created, predictions.KindChannel, "", fixtureAnchor(0, "10"), fixtureAnchor(2, "11"), fixtureAnchor(0, "13")),
 		savedLine(4, created, predictions.KindHorizontal, "", fixtureAnchor(0, "12")),
 	}}
+	for i := 0; i < predictions.MaxListLimit; i++ {
+		lines.rows = append(lines.rows, savedLine(int64(100+i), fixtureOpen.Add(6*time.Hour), predictions.KindHorizontal, "", fixtureAnchor(0, "12")))
+	}
+
 	h, err := New(&fixture{}, WithChart(source), WithChartPractice(mem), WithChartLines(lines))
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +142,16 @@ func TestFakeoutPlanTargetsAndDefaultLimit(t *testing.T) {
 	if _, ok := parse(); ok {
 		t.Fatal("accepted a close exactly at the boundary")
 	}
+	bar.CloseS = "9.5"
+	values.Set("tp1", "0")
+	if _, ok := parse(); ok {
+		t.Error("accepted zero TP1")
+	}
+	values.Set("tp1", "9")
+	values.Set("tp2", "0")
+	if _, ok := parse(); ok {
+		t.Error("accepted zero TP2")
+	}
 }
 
 func TestFakeoutOutcomes(t *testing.T) {
@@ -147,7 +161,7 @@ func TestFakeoutOutcomes(t *testing.T) {
 		return b
 	}
 	signal := bar(0, "101", "106", "99", "104")
-	long := predictions.PracticeRow{Market: "upbit", TF: "1h", Direction: "bull", CursorAt: signal.At, Stop: "98", Target: "108",
+	long := predictions.PracticeRow{Market: "upbit", TF: "1h", Direction: "bull", CursorAt: signal.At, Deadline: predictions.PracticeMaxDeadline, Stop: "98", Target: "108",
 		Fakeout: &predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "100"}, Target2: "114"}}
 	for _, tc := range []struct {
 		name, direction, stop, target, tp2, key, r string
@@ -161,6 +175,16 @@ func TestFakeoutOutcomes(t *testing.T) {
 			[]chartBar{bar(1, "102", "108", "100", "107")}},
 		{"ambiguous stop and target", "bull", "98", "108", "114", "stopped", "-1.00", 0, false, true,
 			[]chartBar{bar(1, "102", "114", "98", "110")}},
+		{"long both targets at open", "bull", "98", "108", "114", "tp1_then_tp2", "3.25", 0, false, false,
+			[]chartBar{bar(1, "102", "105", "100", "104"), bar(2, "115", "116", "97", "101")}},
+		{"short both targets at open", "bear", "106", "96", "90", "tp1_then_tp2", "3.25", 0, false, false,
+			[]chartBar{bar(1, "102", "104", "98", "101"), bar(2, "89", "107", "88", "103")}},
+		{"long remaining target at open", "bull", "98", "108", "114", "tp1_then_tp2", "2.38", 0, true, false,
+			[]chartBar{bar(1, "102", "108", "100", "107"), bar(2, "115", "116", "97", "101")}},
+		{"short remaining target at open", "bear", "106", "96", "90", "tp1_then_tp2", "2.38", 0, true, false,
+			[]chartBar{bar(1, "102", "104", "96", "97"), bar(2, "89", "107", "88", "103")}},
+		{"opening TP1 before later stop", "bull", "98", "108", "114", "tp1_then_stop", "0.50", 0, true, false,
+			[]chartBar{bar(1, "102", "105", "100", "104"), bar(2, "110", "112", "97", "101")}},
 		{"hold half then break even", "bull", "98", "108", "", "tp1_then_stop", "0.75", 0, true, false,
 			[]chartBar{bar(1, "102", "108", "100", "107"), bar(2, "105", "106", "102", "104")}},
 		{"original stop on half", "bull", "98", "108", "", "tp1_then_stop", "0.25", 0, false, false,
@@ -199,4 +223,28 @@ func testFakeoutPrice(t *testing.T, text string) *big.Rat {
 		t.Fatalf("invalid fixture price %q", text)
 	}
 	return price
+}
+
+func TestFakeoutReplayAndHistoryUseSameDeadline(t *testing.T) {
+	bars := make([]chartBar, predictions.PracticeMaxDeadline+2)
+	for i := range bars {
+		bars[i] = practiceTestBar(i, "105", "100", "102")
+	}
+	row := predictions.PracticeRow{Market: "binance", TF: "1h", CursorAt: bars[0].At,
+		Direction: "bull", Stop: "98", Target: "105", Deadline: predictions.PracticeMaxDeadline,
+		Fakeout: &predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "100"}, Target2: "110"}}
+	last := len(bars) - 1
+	bars[last].HighS = "110"
+	cutoff := bars[last].End
+	want := observeFakeout(row, bars[:last], cutoff)
+	got := observeFakeout(row, bars, cutoff)
+	if want.Event.Key != "pending" || want.R != "0.38" || *got != *want {
+		t.Fatalf("replay %+v differs from archived observation %+v", got, want)
+	}
+	bars[last-1].HighS = "110"
+	for _, input := range [][]chartBar{bars, bars[:last]} {
+		if out := observeFakeout(row, input, cutoff); out.Event.Key != "tp1_then_tp2" || out.R != "1.38" {
+			t.Fatalf("last eligible bar: %+v", out)
+		}
+	}
 }

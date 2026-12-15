@@ -39,7 +39,8 @@ func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 	var entry, risk *big.Rat
 	realized := new(big.Rat)
 	firstTaken := false
-	for i := start + 1; i < len(bars); i++ {
+	// The saved deadline also bounds practiceHistory after the signal ages out.
+	for i := start + 1; i < len(bars) && i-start <= row.Deadline; i++ {
 		bar := bars[i]
 		if bar.End.After(cutoff) {
 			break
@@ -85,6 +86,33 @@ func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 			}
 			return r
 		}
+		// At the open, executable targets precede any subsequent wick. A
+		// stop already breached at the open likewise has a known ordering.
+		takeTargets := func(reached *big.Rat, atOpen bool) bool {
+			if !firstTaken && cmp(reached, tp1) >= 0 {
+				exit := tp1
+				if atOpen {
+					exit = reached
+				}
+				realized.Quo(multiple(exit), big.NewRat(2, 1))
+				out.R = realized.FloatString(2)
+				firstTaken = true
+			}
+			if firstTaken && tp2 != nil && cmp(reached, tp2) >= 0 {
+				exit := tp2
+				if atOpen {
+					exit = reached
+				}
+				second := new(big.Rat).Quo(multiple(exit), big.NewRat(2, 1))
+				out.Event = practiceEvent{Key: "tp1_then_tp2", At: bar.At}
+				out.R = realized.Add(realized, second).FloatString(2)
+				return true
+			}
+			return false
+		}
+		if atOpen && takeTargets(open, true) {
+			return out
+		}
 		target := tp1
 		if firstTaken {
 			target = tp2
@@ -94,8 +122,9 @@ func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 			out.Event = practiceEvent{Key: "stopped", At: bar.At}
 			out.Ambiguous = targetTouched
 			exit := stop
-			if atOpen && cmp(open, stop) < 0 {
+			if atOpen && cmp(open, stop) <= 0 {
 				exit = open
+				out.Ambiguous = false
 			}
 			loss := multiple(exit)
 			if firstTaken {
@@ -110,28 +139,12 @@ func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 		if !atOpen {
 			favorable = closePrice
 		}
-		if !firstTaken && cmp(favorable, tp1) >= 0 {
-			exit := tp1
-			if atOpen && cmp(open, tp1) > 0 {
-				exit = open
-			}
-			realized.Quo(multiple(exit), big.NewRat(2, 1))
-			out.R = realized.FloatString(2)
-			firstTaken = true
-			// Effective on the next bar. This bar already used the initial stop.
-			if plan.BreakEven {
-				stop = entry
-			}
-		}
-		if firstTaken && tp2 != nil && cmp(favorable, tp2) >= 0 {
-			exit := tp2
-			if atOpen && cmp(open, tp2) > 0 {
-				exit = open
-			}
-			second := new(big.Rat).Quo(multiple(exit), big.NewRat(2, 1))
-			out.Event = practiceEvent{Key: "tp1_then_tp2", At: bar.At}
-			out.R = realized.Add(realized, second).FloatString(2)
+		if takeTargets(favorable, false) {
 			return out
+		}
+		// The original stop remains in effect until the TP1 bar closes.
+		if firstTaken && plan.BreakEven {
+			stop = entry
 		}
 	}
 	return out

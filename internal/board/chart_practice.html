@@ -110,6 +110,7 @@
     <form class="chart-pos-form" method="post" action="{{.Practice.Save}}">
       <fieldset>
         <legend>거짓 돌파 계획 · {{.TF}}</legend>
+        <p class="muted chart-note">확인 봉 다음부터 최대 {{.Practice.Fakeout.ObservationBars}}봉을 평가합니다.</p>
         <input type="hidden" name="kind" value="fakeout">
         <label>경계 <select name="boundary" required>
           <option value="">선택</option>
@@ -153,7 +154,7 @@
         <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .DoubleGuess}}<br>내 분류 {{.}}{{end}}{{with .Note}}<br>{{.}}{{end}}</th>
         {{if .Fakeout}}
         <td>{{.Fakeout.Boundary.Label}}<br>손절 {{.Stop}} · 1차 목표 {{.Target}} · 2차 {{if .Fakeout.Target2}}{{.Fakeout.Target2}}{{else}}보유{{end}}</td>
-        <td>{{if .Fakeout.RetestBars}}지정가 {{.Fakeout.RetestBars}}봉{{else}}다음 봉 시가{{end}}</td>
+        <td>{{if .Fakeout.RetestBars}}지정가 {{.Fakeout.RetestBars}}봉{{else}}다음 봉 시가{{end}}<br>평가 {{.Deadline}}봉</td>
         {{else}}
         <td>{{.Bottom}} – {{.Top}}<br>{{if .Diamond}}반대 꼭짓점 손절 {{.Stop}}{{else}}손절 {{.Stop}} · 목표 {{.Target}}{{end}}</td>
         <td>{{.Deadline}}봉</td>

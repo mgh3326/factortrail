@@ -310,3 +310,42 @@ func TestServeRoleCanDrawAndRetireOnly(t *testing.T) {
 		t.Fatalf("retired rows = %d, %v; want 1", n, err)
 	}
 }
+
+func TestLineReplayFiltersBeforeLimit(t *testing.T) {
+	store := migrated(t)
+	ctx := context.Background()
+	line := Line{Symbol: "UPBIT:BTCKRW", TF: "1h", Kind: KindHorizontal, Anchors: []Anchor{anchorAt(0, "100")}}
+	historical, err := store.InsertLine(ctx, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired, err := store.InsertLine(ctx, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RetireLine(ctx, retired.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InsertLine(ctx, channelLine()); err != nil {
+		t.Fatal(err)
+	}
+	var cutoff time.Time
+	if err := store.pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RetireLine(ctx, historical.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1)
+		SELECT $1, '1h', 'horizontal', $2, 100 FROM generate_series(1, $3::int)`,
+		line.Symbol, line.Anchors[0].At, MaxListLimit); err != nil {
+		t.Fatal(err)
+	}
+	through := anchorAt(1, "").At
+	rows, err := store.ListLines(ctx, LineFilter{
+		Symbol: line.Symbol, TF: line.TF, Limit: MaxListLimit, AsOf: &cutoff, AnchorsThrough: &through,
+	})
+	if err != nil || len(rows) != 1 || rows[0].ID != historical.ID {
+		t.Fatalf("historical lines = %+v, %v; want #%d only", rows, err, historical.ID)
+	}
+}

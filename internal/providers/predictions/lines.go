@@ -75,6 +75,9 @@ type LineFilter struct {
 	TF             string
 	IncludeRetired bool
 	Limit          int
+	// AsOf selects lines active before this cutoff, including lines since retired.
+	AsOf           *time.Time
+	AnchorsThrough *time.Time
 }
 
 // Validate checks a list filter.
@@ -201,7 +204,9 @@ const listLinesSQL = `SELECT ` + lineColumns + `
 	FROM factortrail.chart_lines
 	WHERE ($1::text IS NULL OR symbol = $1::text)
 	  AND ($2::text IS NULL OR tf = $2::text)
-	  AND ($3::boolean OR retired_at IS NULL)
+	  AND (($5::timestamptz IS NULL AND ($3::boolean OR retired_at IS NULL))
+	       OR (created_at < $5 AND (retired_at IS NULL OR retired_at > $5)))
+	  AND ($6::timestamptz IS NULL OR GREATEST(t1, t2, t3) <= $6)
 	ORDER BY created_at DESC, id DESC
 	LIMIT $4::int`
 
@@ -216,7 +221,7 @@ func (s *Store) ListLines(ctx context.Context, f LineFilter) ([]LineRow, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listLinesSQL, nullable(f.Symbol), nullable(f.TF), f.IncludeRetired, limit)
+	rows, err := s.pool.Query(ctx, listLinesSQL, nullable(f.Symbol), nullable(f.TF), f.IncludeRetired, limit, f.AsOf, f.AnchorsThrough)
 	if err != nil {
 		return nil, mapError(err)
 	}
