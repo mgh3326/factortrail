@@ -12,6 +12,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 )
 
 // Virtual positions on the symbol chart (hk 8872). The operator opens a
@@ -115,7 +116,7 @@ func groupPositions(rows []predictions.PositionEventRow) [][]predictions.Positio
 	return out
 }
 
-// planOption is one trade plan the open form can start a position from.
+// planOption is a trade plan for the calculator and, for touch rules, the open form.
 type planOption struct {
 	ID       int64
 	Label    string
@@ -215,13 +216,20 @@ func (s server) planOptions(ctx context.Context, sym, currency string) []planOpt
 		if len(p.Ladder) > 0 {
 			label += " · 사다리 " + strconv.Itoa(len(p.Ladder)) + "단"
 		}
-		ladder := planPositionLadder(p)
-		lo, hi := ladderRange(ladder)
-		entry := ""
-		if lo != nil {
-			entry = exactDecimal(adverseEntry(lo, hi, p.Side))
+		var entries []*big.Rat
+		for _, level := range planPositionLadder(p) {
+			entry, ok := riskreward.PositiveDecimal(level.Price)
+			if !ok {
+				entries = nil
+				break
+			}
+			entries = append(entries, entry)
 		}
-		levels := rrLevels{Side: p.Side, Entry: entry, Stop: p.Stop, Target: p.Targets[0], Low: exactDecimal(lo), High: exactDecimal(hi)}
+		levels := rrLevels{Side: p.Side, Stop: p.Stop, Target: p.Targets[0]}
+		if lo, hi := minMax(entries); lo != nil {
+			levels.Low, levels.High = exactDecimal(lo), exactDecimal(hi)
+			levels.Entry = exactDecimal(adverseEntry(lo, hi, p.Side))
+		}
 		if len(p.Targets) > 1 {
 			levels.Target2 = p.Targets[1]
 		}

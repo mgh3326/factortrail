@@ -33,11 +33,14 @@ func TestRiskRewardChartRendersInputsAndLoginScopedPreference(t *testing.T) {
 func TestRiskRewardRendersPlanAndPositionPreview(t *testing.T) {
 	plan := predictions.PlanRow{ID: 12, Author: "운영자", Side: "short", EntryRule: "touch", EntryLow: "100",
 		EntryHigh: "101", Stop: "110", Targets: []string{"80", "70"}}
+	incomplete := plan
+	incomplete.ID = 13
+	incomplete.Ladder = []predictions.LadderLevel{{Price: "102", Weight: "0.5"}, {Price: "", Weight: "0.5"}}
 	mem := &memPositions{}
-	h := positionsHandler(t, mem, seededMinutes(""), WithTradePlans(planStub{rows: []predictions.PlanRow{plan}}, nil))
+	h := positionsHandler(t, mem, seededMinutes(""), WithTradePlans(planStub{rows: []predictions.PlanRow{plan, incomplete}}, nil))
 	body := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	requireText(t, body, `data-rr-plan`, `data-side="short" data-entry="100" data-stop="110" data-target="80" data-target2="70"`,
-		`<option value="12">#12 운영자`, "손익비 미리보기", "2차 목표(미리보기용)")
+		`<option value="12">#12 운영자`, `<option value="13" data-side="short" data-entry=""`, "손익비 미리보기", "2차 목표(미리보기용)")
 	form := url.Values{
 		"rr_position": {"1"}, "market": {"upbit"}, "side": {"short"}, "entry": {"limit"},
 		"lp1": {"102"}, "lw1": {"25"}, "lp2": {"100"}, "lw2": {"75"}, "stop": {"110"}, "target": {"80"}, "target2": {"70"},
