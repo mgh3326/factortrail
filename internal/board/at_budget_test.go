@@ -186,3 +186,11 @@ func TestBoardPageRendersWithinBudgetWhenNewestRunCheckHangs(t *testing.T) {
 		t.Fatalf("board page took %s with a hung AT check, want about the %s budget", took, atPageBudget)
 	}
 }
+
+func TestBudgetedReadWithoutMemoReportsFailureAsUnusable(t *testing.T) {
+	boom := errors.New("upstream")
+	read := budgetedRead(context.Background(), nil, "none", func(context.Context) (int, error) { return 0, boom })
+	if read.Usable() || !errors.Is(read.Err, boom) {
+		t.Fatalf("read = %+v, want a failure with no answer", read)
+	}
+}

@@ -75,7 +75,11 @@ func (r atRead[T]) Usable() bool { return !r.At.IsZero() }
 func budgetedRead[T any](ctx context.Context, memo *atMemo, key string, fetch func(context.Context) (T, error)) atRead[T] {
 	if memo == nil {
 		value, err := fetch(ctx)
-		return atRead[T]{Value: value, At: time.Now(), Err: err}
+		read := atRead[T]{Value: value, Err: err}
+		if err == nil {
+			read.At = time.Now()
+		}
+		return read
 	}
 	flight := memo.start(ctx, key, func(c context.Context) (any, error) {
 		value, err := fetch(c)
