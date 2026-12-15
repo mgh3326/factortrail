@@ -24,12 +24,15 @@
   <button type="submit">조회</button>
 </form>
 {{template "rr-list-budget" .Budget}}
+{{if .DiamondPullbackShare}}
+<p>다이아몬드 목표 전 경계 복귀 {{.DiamondPullbackShare}} ({{.DiamondPullbacks.Count}}건 / 표본 {{.DiamondPullbacks.Sample}}건)</p>
+{{end}}
 <section aria-label="패턴 후보">
   <h2>패턴 후보 {{len .Rows}}건</h2>
   {{if .Rows}}
   <div class="order-table zone-table"><table>
     <thead><tr><th scope="col">종목</th><th scope="col">패턴</th><th scope="col">상태·경과</th><th scope="col">경계선</th><th scope="col">경계선 거리</th><th scope="col">목표</th><th scope="col">손절</th><th scope="col">차트</th>{{template "rr-list-head"}}<th scope="col">목표 우선율</th><th scope="col">기대 R</th><th scope="col">기대값</th><th scope="col">1/4 켈리</th><th scope="col">표본 수</th></tr></thead>
-    <tbody>{{range .Rows}}<tr><th scope="row">{{.Symbol}}{{if .Name}}<small>{{.Name}}</small>{{end}}<small>{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.State}}<small>{{.Age}}</small></td><td>{{.Boundary}}</td><td>{{.Distance}}</td><td>{{.Target}}</td><td>{{.Stops}}</td><td><a href="{{.URL}}">차트에서 패턴선 보기</a></td>{{template "rr-list-cells" .RR}}<td>{{.TargetRate}}</td><td>{{.Expectancy}}</td><td title="{{.StatNote}}">{{.EV}}</td><td title="{{.StatNote}}">{{.Kelly}}</td><td>{{.Sample}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .Rows}}<tr><th scope="row">{{.Symbol}}{{if .Name}}<small>{{.Name}}</small>{{end}}<small>{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.State}}<small>{{.Age}}</small>{{with .VolumeLabel}}<small>{{.}}</small>{{end}}</td><td>{{.Boundary}}</td><td>{{.Distance}}</td><td>{{.Target}}</td><td>{{.Stops}}</td><td><a href="{{.URL}}">차트에서 패턴선 보기</a></td>{{template "rr-list-cells" .RR}}<td>{{.TargetRate}}</td><td>{{.Expectancy}}</td><td title="{{.StatNote}}">{{.EV}}</td><td title="{{.StatNote}}">{{.Kelly}}</td><td>{{.Sample}}</td></tr>{{end}}</tbody>
   </table></div>
   {{template "rr-list-note"}}
   {{else}}<div class="empty" role="status">조건에 맞는 패턴 후보가 없습니다.</div>{{end}}

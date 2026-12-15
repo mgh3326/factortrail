@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -92,12 +93,23 @@ func TestDiamondVolumeAndExitsReachChartAndLiveCandidates(t *testing.T) {
 		},
 	}
 	v := &chartView{Market: "binance", Symbol: "BTCUSDT", TF: "1h"}
-	buildChartData(v, chartInput{bars: bars, patterns: []chartseries.Pattern{p}, continuous: true, step: time.Hour, tf: "1h", now: now})
+	oldPrice := "115"
+	oldConfirmation := bars[0].At
+	pivots := []autotrader.PivotRow{
+		{Kind: "high", Price: &oldPrice, BarTime: bars[0].At.Add(-4 * time.Hour), ConfirmedAt: &oldConfirmation},
+		{Kind: "high", Price: &oldPrice, BarTime: bars[0].At.Add(-2 * time.Hour), ConfirmedAt: &oldConfirmation},
+	}
+	buildChartData(v, chartInput{bars: bars, pivots: pivots, patterns: []chartseries.Pattern{p},
+		continuous: true, step: time.Hour, tf: "1h", now: now})
 	overlay := v.Data.Patterns[0]
 	if overlay.VolumeLabel != p.DiamondVolume || !strings.Contains(overlay.Badge, "돌파 급증") {
 		t.Fatalf("chart overlay = %+v", overlay)
 	}
-	terms := []string{"거래량 확산기 많음", "반대 꼭짓점 기준 전량", "최근 스윙 기준 전량", "절반 후 본전 손절"}
+	if overlay.Congestion == nil || overlay.Congestion.Price != "115" || overlay.Congestion.Source != "pivot_cluster" {
+		t.Fatalf("chart warning = %+v", overlay.Congestion)
+	}
+	terms := []string{"거래량 확산기 많음", "반대 꼭짓점 기준 전량", "최근 스윙 기준 전량", "절반 후 본전 손절",
+		"목표 전 선행 매물대 115 (확정 피벗 군집)"}
 	requireText(t, v.PatternRows[0].Flags, terms...)
 	candidates, dropped := openPatterns(v.Data, patternCandidate{Market: v.Market, Symbol: v.Symbol, TF: v.TF}, newestPatternClose(v.Data, now), now)
 	if len(candidates) != 1 || dropped != 0 {
@@ -130,4 +142,37 @@ func TestPracticeDiamondRendersBothExitStrategies(t *testing.T) {
 	requireText(t, body, "2차 목표 200", "전량 1차 목표 도달 · 실현 1.333333R",
 		"절반 후 본전 손절 절반 청산 · 잔여 보유 중 · 실현 0.666667R",
 		"전량 손절 도달 · 실현 -1R", "절반 후 본전 손절 손절 도달 · 실현 -1R")
+}
+
+func TestPracticeDiamondRunnerGapKeepsKnownFullExit(t *testing.T) {
+	_, _, source := diamondPracticeFixture(t, false, false)
+	source[21].Low = "105"
+	source[22].Open, source[22].Low = "121", "121"
+	point := func(i int, price string) predictions.PracticeDiamondPoint {
+		return predictions.PracticeDiamondPoint{At: source[i].At, Price: price}
+	}
+	row := predictions.PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
+		Direction: "bull", CursorAt: source[19].At, Deadline: 5,
+		Diamond: &predictions.PracticeDiamondAnchors{
+			Start: point(14, "110"), High: point(15, "130"), Low: point(16, "90"),
+			LowerHigh: point(17, "124"), HigherLow: point(18, "100"),
+		},
+	}
+	var bars []chartBar
+	for i, bar := range source {
+		bars = append(bars, chartBar{At: bar.At, End: bar.End, Known: true, Follows: i > 0,
+			OpenS: bar.Open, HighS: bar.High, LowS: bar.Low, CloseS: bar.Close})
+	}
+	last := bars[len(bars)-1]
+	bars = append(bars, chartBar{At: last.End, End: last.End.Add(time.Hour)})
+	out := observePractice(row, bars, bars[len(bars)-1].End, false)
+	if out.Result.Key != "evaluation_complete" || !out.Result.At.Equal(last.At) {
+		t.Fatalf("full exit result lost after gap: %+v", out.Result)
+	}
+	for _, variant := range out.Diamond.Variants {
+		if variant.Exit.Key != "target_first" || !strings.Contains(variant.Half, "이후 봉 자료 부족") {
+			t.Fatalf("full exit or runner gap obscured: %+v", variant)
+		}
+	}
 }

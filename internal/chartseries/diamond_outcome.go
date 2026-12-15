@@ -168,9 +168,15 @@ func diamondVolume(bars []patBar, first, apex, breakout int) string {
 		}
 		return total.Quo(total, big.NewRat(int64(len(sample)), 1))
 	}
-	expansion := mean(bars[first : apex+1])
-	contraction := mean(bars[apex+1 : breakout])
-	heavy, spike := expansion.Cmp(contraction) > 0, bars[breakout].vol.Cmp(contraction) > 0
+	return DiamondVolumeLabel(mean(bars[first:apex+1]), mean(bars[apex+1:breakout]), bars[breakout].vol)
+}
+
+// DiamondVolumeLabel classifies the two phase means and the breakout volume.
+func DiamondVolumeLabel(expansion, contraction, breakout *big.Rat) string {
+	if expansion == nil || contraction == nil || breakout == nil {
+		return DiamondVolumeUnknown
+	}
+	heavy, spike := expansion.Cmp(contraction) > 0, breakout.Cmp(contraction) > 0
 	switch {
 	case heavy && spike:
 		return DiamondVolumeSequence

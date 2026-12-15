@@ -228,7 +228,14 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 		low, lOK := new(big.Rat).SetString(bar.LowS)
 		closePrice, cOK := new(big.Rat).SetString(bar.CloseS)
 		if !practiceConsecutive(row, bars[i-1], bar) || !bar.Known || bar.Partial || !oOK || !hOK || !lOK || !cOK {
-			out.Result = practiceEvent{"unavailable", bar.At}
+			if out.Result.Key != "evaluation_complete" {
+				out.Result = practiceEvent{"unavailable", bar.At}
+			}
+			for j, trade := range trades {
+				if trade.Half.State != "" && !trade.Half.Done() {
+					diamond.Variants[j].Half += " · 이후 봉 자료 부족"
+				}
+			}
 			return out
 		}
 		boundary := line.PriceAt(bar.At)
@@ -306,19 +313,23 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 				v.Exit = practiceEventText(practiceEvent{key, bar.At})
 			}
 		}
-		if trades[0].Half.Done() && trades[1].Half.Done() && diamond.Variants[0].Exit.Key != "" && diamond.Variants[1].Exit.Key != "" {
-			out.Result = practiceEvent{"evaluation_complete", bar.At}
-			return out
+		if diamond.Variants[0].Exit.Key != "" && diamond.Variants[1].Exit.Key != "" {
+			if out.Result.Key != "evaluation_complete" {
+				out.Result = practiceEvent{"evaluation_complete", bar.At}
+			}
+			if trades[0].Half.Done() && trades[1].Half.Done() {
+				return out
+			}
 		}
 	}
-	if n == row.Deadline {
+	if n < row.Deadline {
+		out.Provisional = n > 0
+	} else if out.Result.Key != "evaluation_complete" {
 		key := "deadline_exit"
 		if entry == nil {
 			key = "break_unfilled"
 		}
 		out.Result = practiceEvent{key, bars[start+n].At}
-	} else {
-		out.Provisional = n > 0
 	}
 	return out
 }
