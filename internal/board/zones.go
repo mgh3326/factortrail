@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"github.com/mgh3326/factortrail/internal/observe"
 	"math"
 	"math/big"
 	"net/http"
@@ -156,6 +157,7 @@ func (f zoneFilter) match(z zone) bool {
 // scanZones reads one group, shared for zoneCacheTTL. The load does not follow
 // the request's context: its waiters share the outcome.
 func (s server) scanZones(ctx context.Context, group zoneGroup) (zoneScan, error) {
+	defer observe.ATWait(ctx)()
 	return s.zones.scans.Get(ctx, group, func(context.Context) (zoneScan, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), zoneScanBudget)
 		defer cancel()

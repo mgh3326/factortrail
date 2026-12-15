@@ -1,0 +1,139 @@
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
+const {test} = require("node:test");
+const {runInNewContext} = require("node:vm");
+
+const script = readFileSync(join(__dirname, "assets/chart.js"), "utf8");
+
+// stub answers any property access or call, and records each call's path and
+// arguments, so the chart code runs without a browser or the chart library.
+function stub(calls, path = []) {
+  return new Proxy(function () {}, {
+    get(_, key) {
+      if (typeof key === "symbol" || key === "then") return undefined;
+      return stub(calls, [...path, key]);
+    },
+    apply(_, __, args) {
+      calls.push({path, args});
+      return stub(calls, [...path, "()"]);
+    },
+    construct(_, args) {
+      calls.push({path: [...path, "new"], args});
+      return stub(calls, [...path, "new()"]);
+    },
+  });
+}
+
+// runChart starts the chart on one fixture and returns what it did: the calls
+// it made on the chart library, and the listeners it put on the chart holder.
+function runChart({pattern = null, phone = false, practice = false} = {}) {
+  const calls = [];
+  const LW = stub(calls, ["LW"]);
+  const data = {
+    tf: "1h", decimals: 2, last_t: 200, source: "test",
+    bars: [{t: 100, o: 1, h: 2, l: 0.5, c: 1.5, s: "final"}, {t: 200, o: 1.5, h: 2.5, l: 1, c: 2, s: "final"}],
+    pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], patterns: pattern ? [pattern] : [],
+  };
+  const listeners = {};
+  const holder = {
+    clientWidth: 800,
+    addEventListener(type, fn) { listeners[type] = fn; },
+    getBoundingClientRect: () => ({left: 0, top: 0}),
+  };
+  const seed = {textContent: JSON.stringify(data)};
+  // A practice form with plain fields: the tap reaches the handler, which then
+  // finds no box at the tap and does nothing more.
+  const field = () => ({value: "", dataset: {}, options: [{}, {}], disabled: false, addEventListener() {}});
+  const element = () => ({addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], dataset: {}, value: "", checked: false, hidden: false, disabled: false});
+  const practiceForm = {
+    elements: {namedItem: () => field()},
+    querySelector: () => element(),
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+  const root = {
+    querySelector: (sel) => ({
+      ".chart-canvas": holder, ".chart-data": seed,
+      ".chart-practice-form": practice ? practiceForm : null,
+    })[sel] ?? null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    dataset: {},
+  };
+  const document = {
+    readyState: "complete",
+    querySelectorAll: () => [root],
+    addEventListener() {},
+  };
+  const matchMedia = () => ({matches: phone});
+  runInNewContext(script, {
+    document,
+    window: {LightweightCharts: LW, matchMedia},
+    LightweightCharts: LW,
+    getComputedStyle: () => ({getPropertyValue: () => ""}),
+    setInterval: () => 0,
+    setTimeout,
+    clearInterval() {},
+    Intl,
+  });
+  return {calls, listeners};
+}
+
+// lineTitles returns the titles of the price lines the chart added.
+function lineTitles(calls) {
+  return calls
+    .filter((call) => call.path[call.path.length - 1] === "addLineSeries")
+    .map((call) => call.args[0] && call.args[0].title)
+    .filter((title) => title !== undefined);
+}
+
+const cupHandle = {
+  kind: "cup_handle", first_t: 100, first_y: 1, mid_t: 150, mid_y: 0.8, second_t: 200, second_y: 2,
+  neck_t: 200, neck_y: 1.5, to_t: 300, handle_t: 200, badge: "돌파 대기", badge_t: 200,
+  min_y: 1.8, min_target: "1,800", max_y: 2.6, max_target: "2,600",
+};
+
+test("both targets are drawn with their prices", () => {
+  const titles = lineTitles(runChart({pattern: cupHandle}).calls);
+  assert.ok(titles.includes("1차 목표 1,800"), JSON.stringify(titles));
+  assert.ok(titles.includes("2차 목표 2,600"), JSON.stringify(titles));
+});
+
+test("a fixture without the second target draws no 2차 line and no undefined label", () => {
+  const titles = lineTitles(runChart({pattern: {...cupHandle, max_y: null, max_target: undefined}}).calls);
+  assert.ok(titles.includes("1차 목표 1,800"), JSON.stringify(titles));
+  assert.equal(titles.some((title) => title.includes("2차")), false, JSON.stringify(titles));
+  assert.equal(titles.some((title) => title.includes("undefined")), false, JSON.stringify(titles));
+});
+
+test("a target with a value but no price text is labelled by its name", () => {
+  const titles = lineTitles(runChart({pattern: {...cupHandle, max_y: 2.6, max_target: undefined}}).calls);
+  assert.ok(titles.includes("2차 목표"), JSON.stringify(titles));
+  assert.equal(titles.some((title) => title.includes("undefined")), false, JSON.stringify(titles));
+});
+
+test("on a phone the chart keeps its level lines and drops their text labels", () => {
+  const titles = lineTitles(runChart({pattern: cupHandle, phone: true}).calls);
+  assert.ok(titles.length > 0, "the level lines are still drawn");
+  assert.equal(titles.every((title) => title === ""), true, JSON.stringify(titles));
+});
+
+test("a touch tap the chart does not click reaches the practice handler", async () => {
+  const {calls, listeners} = runChart({practice: true});
+  listeners.pointerdown({pointerType: "touch", clientX: 10, clientY: 10});
+  listeners.pointerup({pointerType: "touch", clientX: 10, clientY: 10});
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.ok(calls.some((call) => call.path[call.path.length - 1] === "coordinateToTime"), "tap was not handled");
+});
+
+test("a tap the chart already clicked is handled once", async () => {
+  const {calls, listeners} = runChart({practice: true});
+  const subscribed = calls.filter((call) => call.path[call.path.length - 1] === "subscribeClick");
+  assert.ok(subscribed.length >= 1, "the chart's click handler is subscribed");
+  listeners.pointerdown({pointerType: "touch", clientX: 10, clientY: 10});
+  subscribed[0].args[0]({point: {x: 10, y: 10}, time: 200});
+  listeners.pointerup({pointerType: "touch", clientX: 10, clientY: 10});
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(calls.some((call) => call.path[call.path.length - 1] === "coordinateToTime"), false, "tap was handled twice");
+});

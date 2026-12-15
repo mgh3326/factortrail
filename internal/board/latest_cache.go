@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"sort"
 	"strings"
@@ -287,6 +288,13 @@ func (c *latestRunCache) publish(market string, ticket uint64, runs []autotrader
 	return true
 }
 
+// checking reports whether a newest-run check is still running for market.
+func (c *latestRunCache) checking(market string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.market(market).verifying != nil
+}
+
 // confirm records that lookup ticket verified head without reading its
 // detail: the shown receipt stays the detail's, and a failed detail refresh
 // stays visible. It clears only a failure of the list lookup itself.
@@ -344,31 +352,41 @@ func (c *latestRunCache) verifyLatest(ctx context.Context, market string) {
 	c.mu.Lock()
 	entry := c.market(market)
 	done := entry.verifying
-	if done != nil {
-		c.mu.Unlock()
-		defer observe.ATWait(ctx)()
-		select {
-		case <-done:
-		case <-ctx.Done():
+	if done == nil {
+		if !entry.verifyFailAt.IsZero() && time.Since(entry.verifyFailAt) < verifyCooldown {
+			c.mu.Unlock()
+			return
 		}
-		return
+		done = make(chan struct{})
+		entry.verifying = done
+		go c.lead(ctx, market, done)
 	}
-	if !entry.verifyFailAt.IsZero() && time.Since(entry.verifyFailAt) < verifyCooldown {
-		c.mu.Unlock()
-		return
-	}
-	done = make(chan struct{})
-	entry.verifying = done
 	c.mu.Unlock()
+	// The page waits for the check only within its AT budget (hk 9126). Past
+	// it the page renders the cached run; the check finishes in the background
+	// and the next open sees its outcome.
+	defer observe.ATWait(ctx)()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// lead runs the newest-run check for one market. It outlives the request that
+// started it: waiters share its outcome, so a client that leaves must not
+// cancel what the others wait for.
+func (c *latestRunCache) lead(ctx context.Context, market string, done chan struct{}) {
 	defer func() {
+		// A panic here runs outside the request's recovery: record it as the
+		// check's failure instead of ending the process (hk 9126 review).
+		if r := recover(); r != nil {
+			c.verifyFailed(market, 0, autotrader.ScoringRunSummary{}, fmt.Errorf("newest-run check panicked: %T", r))
+		}
 		c.mu.Lock()
 		c.market(market).verifying = nil
 		c.mu.Unlock()
 		close(done)
 	}()
-	// The leader reads inside its own request, so the read is a stage of that
-	// request's trace, but it does not end with the request: waiters share its
-	// outcome, so a client that leaves must not cancel what they wait for.
 	c.verify(context.WithoutCancel(ctx), market)
 }
 

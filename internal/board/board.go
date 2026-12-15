@@ -110,6 +110,8 @@ type server struct {
 	krSessionCalendar KRSessionCalendar
 	upbitResearch     UpbitResearchClient
 	latest            *latestRunCache
+	// atReads keeps each budgeted AT read's last good answer (at_budget.go).
+	atReads *atMemo
 	// reads keeps the AT reads of stored runs, which never change (hk 8880).
 	reads *runReads
 }
@@ -184,7 +186,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache(), zones: newZoneState(), patterns: newPatternState()}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), atReads: newATMemo(), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache(), zones: newZoneState(), patterns: newPatternState()}
 	for _, opt := range opts {
 		opt(&s)
 	}
@@ -524,6 +526,10 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	partial := r.Header.Get("HX-Request") == "true" && selected.RunID != ""
 	page := boardPage{selection: selected}
 	id := selected.RunID
+	// Every AT read of this page shares one budget (hk 9126): a read past it
+	// renders the last good answer or a delay notice instead of holding the page.
+	ctx, cancel := withATBudget(r.Context())
+	defer cancel()
 	if !partial {
 		page.Screens = screenLinks(selected.Market, selected.RunID, "board", query)
 		for _, market := range markets {
@@ -537,7 +543,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			// against AT's newest run id on every open, not trusted for its
 			// age: a change run stored seconds after the last read must show.
 			s.latest.refreshIfDue(r.Context(), selected.Market)
-			s.latest.verifyLatest(r.Context(), selected.Market)
+			s.latest.verifyLatest(ctx, selected.Market)
 			cached := s.latest.snapshot(selected.Market)
 			observe.CacheUsed(r.Context(), cached.fetched)
 			page.Runs, page.FetchedAt, page.Rev = cached.runs, cached.fetched, cached.rev
@@ -545,6 +551,9 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 			page.LatestListReady = !cached.fetched.IsZero()
 			page.RefreshError = cached.lastErr != nil
 			page.Freshness.Reason = latestStaleReason(cached)
+			if s.latest.checking(selected.Market) {
+				page.Freshness.Reason = atDelayReason(cached.fetched)
+			}
 			if cached.fetched.IsZero() || len(cached.runs) == 0 {
 				s.render(w, r, "board", page, http.StatusOK)
 				return
@@ -568,10 +577,21 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 	if page.Run != nil {
 		run = *page.Run
 	} else {
-		run, err = s.source.Run(r.Context(), selected.Market, id)
-		if err != nil {
-			s.upstreamError(w, r, err, "점수 회차를 불러올 수 없습니다.")
+		read := budgetedRead(ctx, s.atReads, "run:"+selected.Market+":"+id, func(c context.Context) (autotrader.ScoringRun, error) {
+			return s.source.Run(c, selected.Market, id)
+		})
+		if !read.Usable() {
+			message := "점수 회차를 불러올 수 없습니다."
+			if read.Delayed {
+				message = "AT 응답 지연으로 점수 회차를 아직 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
+			}
+			s.upstreamError(w, r, read.Err, message)
 			return
+		}
+		run = read.Value
+		if read.Stale {
+			page.FetchedAt = read.At
+			page.Freshness.Reason = atDelayReason(read.At)
 		}
 	}
 	page.Run = &run
@@ -594,7 +614,7 @@ func (s server) board(w http.ResponseWriter, r *http.Request) {
 		page.Freshness = buildFreshness(run, page.FetchedAt, page.Freshness.Reason)
 	}
 	page.fillRows(run)
-	s.annotateDeltas(r.Context(), &page, run, query.Get("prev_run"))
+	s.annotateDeltas(ctx, &page, run, query.Get("prev_run"))
 	view := "board"
 	if partial {
 		view = "rows"
@@ -659,11 +679,13 @@ func (s server) prevRanks(ctx context.Context, market, board, curID, prevID stri
 	if prevID == "" || strings.EqualFold(prevID, curID) || !autotrader.ValidRunID(prevID) {
 		return nil, false
 	}
-	prev, err := s.source.Run(ctx, market, prevID)
-	if err != nil {
+	prev := budgetedRead(ctx, s.atReads, "run:"+market+":"+prevID, func(c context.Context) (autotrader.ScoringRun, error) {
+		return s.source.Run(c, market, prevID)
+	})
+	if !prev.Usable() {
 		return nil, false
 	}
-	rows, ok := prev.Boards[board]
+	rows, ok := prev.Value.Boards[board]
 	if !ok {
 		return nil, false
 	}

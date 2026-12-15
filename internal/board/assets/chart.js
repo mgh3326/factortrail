@@ -7,6 +7,38 @@
   const KST = 9 * 3600;
   const POLL_MS = 30000;
   const pad = (n) => String(n).padStart(2, '0');
+  // On a phone the chart's text labels cover the candles, so they are left off
+  // and the lines stay (hk 9126). Read on every draw: a rotation changes it.
+  const phoneWidth = () => Boolean(window.matchMedia && window.matchMedia('(max-width: 480px)').matches);
+
+  // A tap on a touch screen reaches the handler as the chart's click. Where the
+  // chart does not raise one for a touch, the tap is handed to the same handler
+  // from pointerup (hk 9126), so practice and drawing work on a phone as with a
+  // mouse. A tap the chart did click is not handled twice.
+  function subscribeTaps(holder, chart, handler) {
+    let press = null;
+    let clicked = false;
+    chart.subscribeClick((param) => {
+      clicked = true;
+      handler(param);
+    });
+    holder.addEventListener('pointerdown', (e) => {
+      press = e.pointerType === 'touch' ? { x: e.clientX, y: e.clientY } : null;
+      clicked = false;
+    });
+    holder.addEventListener('pointerup', (e) => {
+      const start = press;
+      press = null;
+      if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) return;
+      const rect = holder.getBoundingClientRect();
+      const point = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      setTimeout(() => {
+        if (clicked) return;
+        const time = chart.timeScale().coordinateToTime(point.x);
+        if (time != null) handler({ point, time });
+      }, 50);
+    });
+  }
 
   function kst(t, tf) {
     const d = new Date((t + KST) * 1000);
@@ -666,6 +698,7 @@
 
     function draw(d) {
       data = d;
+      const compact = phoneWidth();
       updateRiskReward(d.bars);
       const source = root.querySelector('.chart-source');
       if (source && d.source) source.textContent = '봉 출처 · ' + d.source;
@@ -694,12 +727,12 @@
         const pts = p.t === to ? [] : [{ time: p.t, value: p.y }, { time: to, value: p.y }];
         line(pts, {
           color: p.dim ? alpha(color, 0.4) : color, lineWidth: p.scale === 'major' ? 2 : 1,
-          lineStyle: p.provisional ? LW.LineStyle.Dashed : LW.LineStyle.Solid, title: p.title,
+          lineStyle: p.provisional ? LW.LineStyle.Dashed : LW.LineStyle.Solid, title: compact ? '' : p.title,
         });
         if (p.in_window && !p.provisional) {
           markers.push({
             time: p.t, position: p.kind === 'high' ? 'aboveBar' : 'belowBar', shape: 'circle', color,
-            size: p.scale === 'major' ? 2 : 1, text: p.scale === 'major' ? '대' : '',
+            size: p.scale === 'major' ? 2 : 1, text: compact ? '' : (p.scale === 'major' ? '대' : ''),
           });
         }
       });
@@ -739,10 +772,10 @@
         const add = (s) => { if (s) patSeries.push(s); };
         if (p.boundaries) {
           p.boundaries.forEach((points) => {
-            add(line(points, { color: col, lineWidth: 2, lastValueVisible: false, title: p.title }));
+            add(line(points, { color: col, lineWidth: 2, lastValueVisible: false, title: compact ? '' : p.title }));
           });
           if (p.badge_t) {
-            markers.push({ time: p.badge_t, position: bottom ? 'belowBar' : 'aboveBar', shape: 'square', color: col, size: 1, text: p.badge, pat: true });
+            markers.push({ time: p.badge_t, position: bottom ? 'belowBar' : 'aboveBar', shape: 'square', color: col, size: 1, text: compact ? '' : p.badge, pat: true });
           }
           return;
         }
@@ -750,24 +783,27 @@
         if (p.first_t) pts.push({ time: p.first_t, value: p.first_y });
         if (p.mid_t && p.mid_t !== p.first_t && p.mid_t !== p.second_t) pts.push({ time: p.mid_t, value: p.mid_y });
         if (p.second_t) pts.push({ time: p.second_t, value: p.second_y });
-        add(line(pts, { color: col, lineWidth: 1, lineStyle: LW.LineStyle.Dotted, lastValueVisible: false, title: p.title }));
+        add(line(pts, { color: col, lineWidth: 1, lineStyle: LW.LineStyle.Dotted, lastValueVisible: false, title: compact ? '' : p.title }));
         if (p.neck_t !== p.to_t) {
-          add(line([{ time: p.neck_t, value: p.neck_y }, { time: p.to_t, value: p.neck_y }], { color: col, lineWidth: 2, title: p.title }));
+          add(line([{ time: p.neck_t, value: p.neck_y }, { time: p.to_t, value: p.neck_y }], { color: col, lineWidth: 2, title: compact ? '' : p.title }));
         }
         if (p.stop_y != null) {
           add(line([{ time: p.handle_t || p.second_t, value: p.stop_y }, { time: p.to_t, value: p.stop_y }], {
             color: alpha(c.miss, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.LargeDashed, title: '손절 ' + p.stop,
           }));
         }
-        [['1차 목표', p.min_y, p.min], ['2차 목표', p.max_y, p.max]].forEach(([name, y, ptxt]) => {
+        // A target with no value is not drawn, and its label never names a
+        // missing price (a 1h crypto chart has no second target, hk 9126).
+        // The price text is min_target / max_target (chart_patterns.go).
+        [['1차 목표', p.min_y, p.min_target], ['2차 목표', p.max_y, p.max_target]].forEach(([name, y, ptxt]) => {
           if (y == null) return;
           add(line([{ time: p.second_t, value: y }, { time: p.to_t, value: y }], {
-            color: alpha(c.hit, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.Dashed, title: name + ' ' + ptxt,
+            color: alpha(c.hit, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.Dashed, title: compact ? '' : (ptxt == null || ptxt === '' ? name : name + ' ' + ptxt),
           }));
         });
         const above = !bottom;
         const anchor = (t, up, text) => {
-          if (t) markers.push({ time: t, position: up ? 'aboveBar' : 'belowBar', shape: 'circle', color: col, size: 1, text, pat: true });
+          if (t) markers.push({ time: t, position: up ? 'aboveBar' : 'belowBar', shape: 'circle', color: col, size: 1, text: compact ? '' : text, pat: true });
         };
         if (p.double_bands) obLayer.doubleBands.push(...p.double_bands);
         anchor(p.first_t, above, p.double_bands?.[0]?.label);
@@ -775,7 +811,7 @@
         anchor(p.mid_t, !above);
         anchor(p.handle_t, false);
         if (p.badge_t) {
-          markers.push({ time: p.badge_t, position: above ? 'aboveBar' : 'belowBar', shape: 'square', color: col, size: 1, text: p.badge, pat: true });
+          markers.push({ time: p.badge_t, position: above ? 'aboveBar' : 'belowBar', shape: 'square', color: col, size: 1, text: compact ? '' : p.badge, pat: true });
         }
       });
 
@@ -943,7 +979,7 @@
       clear.addEventListener('click', resetPracticeAnchors);
       updatePracticeForm();
 
-      chart.subscribeClick(({ point, time }) => {
+      subscribeTaps(holder, chart, ({ point, time }) => {
         if (!point || time == null) return;
         const plan = selection();
         if (plan) {
@@ -1040,7 +1076,7 @@
       }));
       cancel.addEventListener('click', reset);
 
-      chart.subscribeClick((param) => {
+      subscribeTaps(holder, chart, (param) => {
         const need = NEED[kind] || 0;
         if (!need || pts.length >= need || !param.point) return;
         const logical = chart.timeScale().coordinateToLogical(param.point.x);

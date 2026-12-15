@@ -151,10 +151,25 @@ func (s server) strategiesPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	list, err := s.strategies.List(r.Context())
-	if err != nil {
-		s.strategyError(w, r, err, "전략 목록을 불러올 수 없습니다.")
+	// The page shares one AT budget (hk 9126). A list past it renders the last
+	// good list with a delay notice; with no list at all, the page says so.
+	ctx, cancel := withATBudget(r.Context())
+	defer cancel()
+	read := budgetedRead(ctx, s.atReads, "strategies:list", func(c context.Context) ([]autotrader.Strategy, error) {
+		return s.strategies.List(c)
+	})
+	if !read.Usable() {
+		message := "전략 목록을 불러올 수 없습니다."
+		if read.Delayed {
+			message = "AT 응답 지연으로 전략 목록을 아직 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
+		}
+		s.strategyError(w, r, read.Err, message)
 		return
+	}
+	list := read.Value
+	notice := ""
+	if read.Stale {
+		notice = atDelayReason(read.At)
 	}
 	id := r.URL.Query().Get("activity")
 	activities := make(map[string]strategyActivityView, 1)
@@ -162,18 +177,21 @@ func (s server) strategiesPage(w http.ResponseWriter, r *http.Request) {
 		if st.StrategyID != id {
 			continue
 		}
-		activity, err := s.strategies.Activity(r.Context(), st.StrategyID)
-		if err != nil {
-			activities[st.StrategyID] = strategyActivityFailureView(err)
+		activity := budgetedRead(ctx, s.atReads, "strategies:activity:"+st.StrategyID, func(c context.Context) (autotrader.StrategyActivity, error) {
+			return s.strategies.Activity(c, st.StrategyID)
+		})
+		if !activity.Usable() {
+			activities[st.StrategyID] = strategyActivityFailureView(activity.Err)
 			continue
 		}
-		activities[st.StrategyID] = newStrategyActivityView(activity)
+		activities[st.StrategyID] = newStrategyActivityView(activity.Value)
 	}
 	s.render(w, r, "strategies", struct {
 		Groups    []strategyGroup
 		Approvals bool
 		Empty     bool
-	}{groupStrategies(list, s.strategies.ApprovalsEnabled(), activities), s.strategies.ApprovalsEnabled(), len(list) == 0}, http.StatusOK)
+		Notice    string
+	}{groupStrategies(list, s.strategies.ApprovalsEnabled(), activities), s.strategies.ApprovalsEnabled(), len(list) == 0, notice}, http.StatusOK)
 }
 
 func newStrategyActivityView(activity autotrader.StrategyActivity) strategyActivityView {

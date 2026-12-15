@@ -194,7 +194,10 @@ type krTemperatureView struct {
 	Date, Composite, LongTrend, ShortTrend, RisingShare, NearHigh, Overheat, Basis string
 }
 type krAnalysisPage struct {
-	Date, Preset, ErrorMessage                                string
+	Date, Preset, ErrorMessage string
+	// SessionNote says how the base session was chosen when AT did not
+	// confirm it; ATNotice says a section shows a stored answer (hk 9126).
+	SessionNote, ATNotice                                     string
 	ScreenerError, GradeError, TemperatureError, RatingsError string
 	Presets                                                   []krPresetView
 	MetricNames                                               []krMetricView
@@ -256,15 +259,19 @@ type krGradeWire struct {
 
 func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
+	// One AT budget for the whole page (hk 9126): sections past it keep their
+	// last good answer or show their error, and the page still renders.
+	ctx, cancel := withATBudget(r.Context())
+	defer cancel()
 	page := krAnalysisPage{}
 	if value := r.URL.Query().Get("date"); validKRDate(value) {
 		page.Date = value
 	} else {
-		day, err := latestKRSession(r.Context(), s.krSessionCalendar, nowFunc())
+		day, note, err := s.latestKRSession(ctx, nowFunc())
 		if err != nil {
 			page.ErrorMessage = "기준 세션을 확인하지 못했습니다. 날짜를 선택해 주세요."
 		} else {
-			page.Date = day
+			page.Date, page.SessionNote = day, note
 		}
 	}
 	page.Preset = r.URL.Query().Get("preset")
@@ -280,7 +287,7 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 		page.BenchmarkUnavailable = "벤치마크를 가져오지 못했습니다. 캡처 토큰과 제공자 상태를 확인해 주세요."
 	}
 	if id := r.URL.Query().Get("run_id"); id != "" && autotrader.ValidRunID(id) && s.krResearch != nil {
-		if receipt, err := s.krResearch.RunStatus(r.Context(), id); err == nil {
+		if receipt, err := s.krResearch.RunStatus(ctx, id); err == nil {
 			page.Receipt, page.RequestKind = &receipt, r.URL.Query().Get("kind")
 		}
 	}
@@ -289,7 +296,7 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, "kr-analysis-page", page, http.StatusOK)
 		return
 	}
-	catalog, err := s.krResearch.ScreenerPresets(r.Context())
+	catalog, err := krRead(ctx, s.atReads, &page.ATNotice, "kr:presets", s.krResearch.ScreenerPresets)
 	if err != nil {
 		page.ErrorMessage = "분석 자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
 	} else {
@@ -313,14 +320,18 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 			page.Preset = firstPreset(page.Presets)
 		}
 		if page.Preset != "" && page.Date != "" {
-			if runs, readErr := s.krResearch.ScreenerRuns(r.Context(), page.Preset, page.Date); readErr == nil && len(runs.Runs) > 0 {
+			if runs, readErr := krRead(ctx, s.atReads, &page.ATNotice, "kr:runs:"+page.Preset+":"+page.Date, func(c context.Context) (autotrader.KRScreenerRuns, error) {
+				return s.krResearch.ScreenerRuns(c, page.Preset, page.Date)
+			}); readErr == nil && len(runs.Runs) > 0 {
 				page.readScreenerRun(runs.Runs[0])
 			} else if readErr != nil {
 				page.ScreenerError = "저장된 스크리너 결과를 불러오지 못했습니다."
 			}
 		}
 		if page.Date != "" {
-			if ratings, readErr := s.krResearch.TechnicalRatings(r.Context(), page.Date); readErr == nil {
+			if ratings, readErr := krRead(ctx, s.atReads, &page.ATNotice, "kr:ratings:"+page.Date, func(c context.Context) (autotrader.KRTechnicalRatings, error) {
+				return s.krResearch.TechnicalRatings(c, page.Date)
+			}); readErr == nil {
 				page.TechnicalRatings = make(map[string]string, len(ratings.Ratings))
 				for _, rating := range ratings.Ratings {
 					page.TechnicalRatings[rating.Symbol] = rating.RatingAll.String()
@@ -329,14 +340,18 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 			} else {
 				page.RatingsError = "기술 평가를 불러오지 못했습니다."
 			}
-			if grades, readErr := s.krResearch.Grades(r.Context(), page.Date); readErr != nil {
+			if grades, readErr := krRead(ctx, s.atReads, &page.ATNotice, "kr:grades:"+page.Date, func(c context.Context) (autotrader.KRGrades, error) {
+				return s.krResearch.Grades(c, page.Date)
+			}); readErr != nil {
 				page.GradeError = "저장된 등급을 불러오지 못했습니다."
 			} else if len(grades.Run) > 0 && string(grades.Run) != "null" {
 				page.readGradeRun(grades.Run)
 			}
 			toDay, _ := time.Parse(time.DateOnly, page.Date)
 			from := toDay.AddDate(0, 0, -30).Format(time.DateOnly)
-			if temps, readErr := s.krResearch.MarketTemperatures(r.Context(), from, page.Date); readErr == nil {
+			if temps, readErr := krRead(ctx, s.atReads, &page.ATNotice, "kr:temps:"+from+":"+page.Date, func(c context.Context) (autotrader.KRMarketTemperatures, error) {
+				return s.krResearch.MarketTemperatures(c, from, page.Date)
+			}); readErr == nil {
 				page.readTemperatures(temps.Sessions)
 			} else {
 				page.TemperatureError = "저장된 시장 온도를 불러오지 못했습니다."
@@ -349,8 +364,10 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if page.BenchmarkProvider != "" && page.BenchmarkPreset != "" && page.Date != "" {
-			if comparison, compareErr := s.krResearch.CompareBenchmark(r.Context(), page.BenchmarkProvider, page.BenchmarkPreset, page.Date); compareErr == nil {
+			if comparison, compareErr := s.krResearch.CompareBenchmark(ctx, page.BenchmarkProvider, page.BenchmarkPreset, page.Date); compareErr == nil {
 				page.Benchmark = buildKRBenchmarkView(comparison)
+			} else if errors.Is(compareErr, context.DeadlineExceeded) {
+				page.BenchmarkUnavailable = "AT 응답 지연으로 벤치마크 비교를 아직 가져오지 못했습니다. 잠시 후 다시 시도해 주세요."
 			} else if callErr, ok := compareErr.(*autotrader.CallError); ok && callErr.Status == http.StatusConflict {
 				if callErr.Reason == "session_mismatch" {
 					page.BenchmarkConflict = "세션 불일치로 비교할 수 없습니다. 벤치마크 기준 세션과 선택한 세션이 다릅니다."
@@ -692,24 +709,57 @@ func sortedKeys(values map[string]bool) []string {
 	return keys
 }
 
-func latestKRSession(ctx context.Context, calendar KRSessionCalendar, now time.Time) (string, error) {
-	if calendar == nil {
-		return "", errors.New("KRX session calendar unavailable")
+// latestKRSession names the base session for the page: the last KRX session
+// before today (hk 9126). It asks AT at most once per request, and only about
+// the one candidate weekday; a session answer for a past date never changes, so
+// it is kept and not asked again. A holiday, or an AT answer that did not come
+// in time, falls back to the last session the board resolved, with a note. With
+// none resolved yet, the weekday is shown as an unverified estimate: the page
+// always has a date.
+func (s server) latestKRSession(ctx context.Context, now time.Time) (string, string, error) {
+	if s.krSessionCalendar == nil || s.atReads == nil {
+		return "", "", errors.New("KRX session calendar unavailable")
 	}
 	local := now.In(kst)
-	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kst)
-	for i := 0; i < 31; i++ {
-		day = day.AddDate(0, 0, -1)
-		date := day.Format(time.DateOnly)
-		isSession, err := calendar.IsKRXSession(ctx, date)
-		if err != nil {
-			return "", err
-		}
-		if isSession {
-			return date, nil
+	candidate := weekdayBefore(time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kst))
+	key := "kr:session:" + candidate
+	isSession, known := s.atReads.recall(key).(bool)
+	if !known {
+		read := budgetedRead(ctx, s.atReads, key, func(c context.Context) (bool, error) {
+			return s.krSessionCalendar.IsKRXSession(c, candidate)
+		})
+		if read.Usable() {
+			isSession, known = read.Value, true
 		}
 	}
-	return "", errors.New("no KRX session in calendar window")
+	if known && isSession {
+		s.atReads.remember(krSessionLastKey, candidate)
+		return candidate, "", nil
+	}
+	if last, ok := s.atReads.recall(krSessionLastKey).(string); ok {
+		return last, "휴장 또는 AT 응답 지연으로 확인하지 못해 마지막으로 확인된 세션 " + last + " 기준", nil
+	}
+	estimate := candidate
+	if known {
+		// AT said the candidate is a holiday: the estimate is the weekday before it.
+		day, _ := time.ParseInLocation(time.DateOnly, candidate, kst)
+		estimate = weekdayBefore(day)
+	}
+	return estimate, "세션 확인 전이라 평일 " + estimate + " 기준으로 추정했습니다", nil
+}
+
+// krSessionLastKey names the last KRX session the board resolved.
+const krSessionLastKey = "kr:session:last"
+
+// weekdayBefore returns the date of the latest Monday-to-Friday day before
+// day. Holidays are not known here; the caller checks them.
+func weekdayBefore(day time.Time) string {
+	for {
+		day = day.AddDate(0, 0, -1)
+		if wd := day.Weekday(); wd != time.Saturday && wd != time.Sunday {
+			return day.Format(time.DateOnly)
+		}
+	}
 }
 
 func metricName(key string) string {

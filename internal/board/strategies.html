@@ -1,6 +1,7 @@
 {{define "strategies"}}
 {{template "start" "전략"}}
 <h1>전략</h1>
+{{with .Notice}}<p class="muted" role="status" id="strategies-notice">오래된 값일 수 있음 · {{.}}</p>{{end}}
 {{if .Empty}}
 <div class="empty" role="status"><strong>등록된 전략이 없습니다</strong></div>
 {{end}}
