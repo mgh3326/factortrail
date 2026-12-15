@@ -32,6 +32,7 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ",
 		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ",
 	} {
 		if _, err := owner.pool.Exec(ctx, grant+role); err != nil {
