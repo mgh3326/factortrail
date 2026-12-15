@@ -278,6 +278,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /zones", s.trackRoute("zones", s.zonesPage))
+	mux.HandleFunc("GET /fakeouts", s.trackRoute("fakeouts", s.fakeoutsPage))
 	mux.HandleFunc("GET /patterns", s.patternsPage)
 	mux.HandleFunc("POST /patterns", s.patternsPage)
 	mux.HandleFunc("POST /zones", s.zonesPage)

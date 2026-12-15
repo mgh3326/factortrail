@@ -27,6 +27,8 @@ const (
 // closes or a saved line changes.
 type fakeoutState struct {
 	cache memo.Cache[fakeoutKey, []fakeoutCandidate]
+	// scans holds the candidate list of each market and timeframe.
+	scans memo.Cache[patternGroup, fakeoutScan]
 }
 
 type fakeoutKey struct {
@@ -36,7 +38,10 @@ type fakeoutKey struct {
 }
 
 func newFakeoutState() *fakeoutState {
-	return &fakeoutState{cache: memo.Cache[fakeoutKey, []fakeoutCandidate]{Max: fakeoutCacheEntries}}
+	return &fakeoutState{
+		cache: memo.Cache[fakeoutKey, []fakeoutCandidate]{Max: fakeoutCacheEntries},
+		scans: memo.Cache[patternGroup, fakeoutScan]{TTL: patternCacheTTL, Max: len(patternGroups), Now: readClock},
+	}
 }
 
 // jFakeout marks a confirmation bar: the structures it took back in one
@@ -135,7 +140,8 @@ func (s server) addFakeouts(ctx context.Context, v *chartView, in chartInput) {
 		return detectFakeouts(d, in, windowStart(in.bars, in.now, s.fakeoutWindow)), nil
 	})
 	if err != nil {
-		v.Notes = append(v.Notes, "거짓 돌파 후보를 시간 안에 계산하지 못했습니다")
+		v.FakeoutErr = "거짓 돌파 후보를 시간 안에 계산하지 못했습니다"
+		v.Notes = append(v.Notes, v.FakeoutErr)
 		return
 	}
 	v.FakeoutRows = fakeoutRows(candidates, d.Currency, v.TF)

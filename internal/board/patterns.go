@@ -125,16 +125,14 @@ func (s server) scanPatterns(ctx context.Context, group patternGroup) (patternSc
 	})
 }
 
-func (s server) readPatterns(ctx context.Context, group patternGroup) (patternScan, error) {
-	now := nowFunc()
-	scan := patternScan{ReadAt: now}
-	var symbols []scanSymbol
-	chart := s
-	chart.predictions, chart.lines, chart.positions, chart.collectionUsage, chart.fakeouts = nil, nil, nil, nil, nil
+// groupUniverse selects the symbols one scan of group reads and, for kr and
+// us, hands chart their stored daily bars from one read. note says why there is
+// no universe; failures names every symbol when the daily read failed.
+func (s server) groupUniverse(ctx context.Context, group patternGroup, chart *server, now time.Time) (symbols []scanSymbol, note string, failures []scanFailure, err error) {
 	switch group.Market {
 	case "binance":
 		if s.binance == nil {
-			scan.Note = "바이낸스 봉 읽기가 설정되지 않았습니다"
+			note = "바이낸스 봉 읽기가 설정되지 않았습니다"
 		} else {
 			symbols = make([]scanSymbol, len(zoneBinanceSymbols))
 			for i, symbol := range zoneBinanceSymbols {
@@ -143,13 +141,12 @@ func (s server) readPatterns(ctx context.Context, group patternGroup) (patternSc
 		}
 	case "kr", "us":
 		if s.patternUniverse == nil {
-			scan.Note = "저장 봉 종목 읽기가 설정되지 않았습니다"
+			note = "저장 봉 종목 읽기가 설정되지 않았습니다"
 			break
 		}
 		rows, err := s.patternUniverse.ReadPatternUniverse(ctx, group.Market)
 		if err != nil {
-			scan.Note = "종목 목록을 읽지 못했습니다"
-			return scan, err
+			return nil, "종목 목록을 읽지 못했습니다", nil, err
 		}
 		symbols = selectPatternUniverse(rows, group.Market)
 		chart.chart, chart.reads = patternDailyBars(nil), nil
@@ -165,15 +162,28 @@ func (s server) readPatterns(ctx context.Context, group patternGroup) (patternSc
 			q := chartseries.Request{Market: group.Market, TF: group.TF, From: from, Until: until, AsOf: now}
 			bars, err := reader.ReadPatternDaily(ctx, q, keys)
 			if err != nil {
-				scan.Symbols = len(symbols)
-				scan.Note = "저장 일봉을 읽지 못했습니다"
+				note = "저장 일봉을 읽지 못했습니다"
 				for _, symbol := range symbols {
-					scan.Failures = append(scan.Failures, scanFailure{group.Market, symbol.Symbol, group.TF, scan.Note})
+					failures = append(failures, scanFailure{group.Market, symbol.Symbol, group.TF, note})
 				}
-				return scan, err
+				return symbols, note, failures, err
 			}
 			chart.chart = patternDailyBars(bars)
 		}
+	}
+	return symbols, note, nil, nil
+}
+
+func (s server) readPatterns(ctx context.Context, group patternGroup) (patternScan, error) {
+	now := nowFunc()
+	scan := patternScan{ReadAt: now}
+	chart := s
+	chart.predictions, chart.lines, chart.positions, chart.collectionUsage, chart.fakeouts = nil, nil, nil, nil, nil
+	symbols, note, failures, err := s.groupUniverse(ctx, group, &chart, now)
+	scan.Note = note
+	if err != nil {
+		scan.Symbols, scan.Failures = len(failures), failures
+		return scan, err
 	}
 	scan.Symbols = len(symbols)
 	out := scanUniverse(ctx, group, symbols, s.patterns.reads, func(ctx context.Context, symbol scanSymbol) ([]patternCandidate, string) {
@@ -190,15 +200,7 @@ func (s server) symbolPatterns(ctx context.Context, group patternGroup, symbol s
 	defer cancel()
 	view := s.chartFor(ctx, group.Market, symbol.Symbol, group.TF, now)
 	if view.Data == nil {
-		switch {
-		case ctx.Err() != nil:
-			return nil, "시간 초과로 읽지 못했습니다"
-		case view.Err != "":
-			return nil, view.Err
-		case len(view.Notes) > 0:
-			return nil, view.Notes[0]
-		}
-		return nil, "봉을 읽지 못했습니다"
+		return nil, unreadChartReason(ctx, view)
 	}
 	last := newestPatternClose(view.Data, now)
 	if last == nil {
@@ -210,6 +212,19 @@ func (s server) symbolPatterns(ctx context.Context, group patternGroup, symbol s
 		return open, "판정에 필요한 봉이 없어 상태를 알 수 없는 패턴 " + strconv.Itoa(dropped) + "개를 뺐습니다"
 	}
 	return open, ""
+}
+
+// unreadChartReason says why a scanned symbol has no chart data.
+func unreadChartReason(ctx context.Context, view chartView) string {
+	switch {
+	case ctx.Err() != nil:
+		return "시간 초과로 읽지 못했습니다"
+	case view.Err != "":
+		return view.Err
+	case len(view.Notes) > 0:
+		return view.Notes[0]
+	}
+	return "봉을 읽지 못했습니다"
 }
 
 // newestPatternClose uses only closed, readable slots in the chart payload.

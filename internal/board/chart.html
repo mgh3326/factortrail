@@ -194,7 +194,7 @@
   <h3>거짓 돌파 후보 <small class="muted">이 구간 {{len .FakeoutRows}}건 · 최근 {{len .RecentFakeouts}}건 표시 · 마감 봉만 · <a href="/fakeouts">전체 종목 목록</a></small></h3>
   <div class="chart-scores-table"><table>
     <thead><tr><th scope="col">봉(KST)</th><th scope="col">방향</th><th scope="col">구조 · 봉에서의 가격</th><th scope="col">진입(다음 봉 시가)</th><th scope="col">손절</th><th scope="col">1차 목표</th><th scope="col">1차 목표까지 R</th><th scope="col">결과</th></tr></thead>
-    <tbody>{{range .RecentFakeouts}}<tr data-fakeout="{{.DirectionKey}}"><th scope="row">{{.Time}}</th><td>{{.Direction}}</td><td>{{range .Structures}}<div>{{.Name}} · {{.Price}}</div>{{end}}</td><td>{{.Entry}}</td><td>{{.Stop}}</td><td>{{.Target}}{{with .TargetName}} <span class="muted">{{.}}</span>{{end}}</td><td>{{.R}}</td><td>{{.Outcome}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .RecentFakeouts}}<tr data-fakeout="{{.DirectionKey}}"><th scope="row">{{.Time}}</th><td>{{.Direction}}</td><td>{{range .Structures}}<div>{{.KindLabel}} · {{.Name}} · {{.Price}}</div>{{end}}</td><td>{{.Entry}}</td><td>{{.Stop}}</td><td>{{.Target}}{{with .TargetName}} <span class="muted">{{.}}</span>{{end}}</td><td>{{.R}}</td><td>{{.Outcome}}</td></tr>{{end}}</tbody>
   </table></div>
   <p class="muted chart-note">봉이 열리기 전에 있던 구조만 판정 · 손절은 꼬리 끝에서 1틱 · 1차 목표는 신호 종가 너머의 가장 가까운 반대편 구조 · 결과는 다음 봉 시가 진입, 1차 목표에서 절반 청산, 나머지는 손절까지 보유</p>
 </div>

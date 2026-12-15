@@ -67,6 +67,8 @@ type chartView struct {
 	PatternRows []chartPatternRow
 	// FakeoutRows are the false-breakout signals, newest first.
 	FakeoutRows []fakeoutRow
+	// FakeoutErr says why the signals could not be computed.
+	FakeoutErr  string
 	Practice    *practiceView
 	PracticeURL string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
