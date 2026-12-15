@@ -57,6 +57,8 @@ func newZoneState() *zoneState {
 }
 
 // zone is one open zone. OB or FVG is the chart payload's own box.
+type zoneEdges struct{ top, bottom *big.Rat }
+
 type zone struct {
 	Market, Symbol, TF string
 	OB                 *jOB
@@ -67,6 +69,8 @@ type zone struct {
 	State, StateText string
 	Top, Bottom      string
 	Stop, T1         string
+	zoneEdges
+	RR rrListRow
 	// WidthPct is (top − bottom) / middle and DistancePct the way from the last
 	// closed close to the nearest box edge over that close, both in percent.
 	// DistancePct is negative for a box below the close and zero inside it.
@@ -91,6 +95,7 @@ type zoneScan struct {
 }
 
 type zoneFilter struct {
+	rrListFilter
 	Market, Direction, Kind string
 	// Distance and Width are the limits as the form shows them, maxDistance and
 	// minWidth the same as the submitted decimals.
@@ -106,7 +111,8 @@ func shortest(v float64) *big.Rat {
 }
 
 func parseZoneFilter(q url.Values) (zoneFilter, bool) {
-	f := zoneFilter{Market: q.Get("market"), Direction: q.Get("direction"), Kind: q.Get("kind"),
+	rr, rrOK := listRRFilter(q)
+	f := zoneFilter{rrListFilter: rr, Market: q.Get("market"), Direction: q.Get("direction"), Kind: q.Get("kind"),
 		Distance: zoneDefaultDistance, Width: zoneDefaultWidth,
 		maxDistance: shortest(zoneDefaultDistance), minWidth: shortest(zoneDefaultWidth)}
 	for _, p := range []struct {
@@ -130,7 +136,7 @@ func parseZoneFilter(q url.Values) (zoneFilter, bool) {
 			return f, false
 		}
 	}
-	ok := (f.Market == "" || zoneMarketNames[f.Market] != "") &&
+	ok := rrOK && (f.Market == "" || zoneMarketNames[f.Market] != "") &&
 		(f.Direction == "" || f.Direction == "bull" || f.Direction == "bear") &&
 		(f.Kind == "" || f.Kind == "ob" || f.Kind == "fvg")
 	return f, ok
@@ -221,6 +227,9 @@ func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol string,
 		}
 		open = append(open, z)
 	}
+	for i := range open {
+		open[i].RR = zoneRiskReward(open[i], open, view.Data)
+	}
 	if dropped > 0 {
 		return open, "형성 뒤 봉이 없는 시간이 있어 상태를 알 수 없는 구간 " + strconv.Itoa(dropped) + "개를 뺐습니다"
 	}
@@ -288,8 +297,12 @@ func newestClose(d *chartData) *reference {
 // through.
 func openZones(d *chartData, base zone, from *reference) []zone {
 	var out []zone
-	place := func(z zone, topY, bottomY float64) {
+	place := func(z zone, edges zoneEdges, topY, bottomY float64) {
 		top, bottom, hundred := shortest(topY), shortest(bottomY), big.NewRat(100, 1)
+		z.zoneEdges = edges
+		if edges.top == nil || edges.bottom == nil {
+			z.zoneEdges = zoneEdges{top, bottom}
+		}
 		z.width = new(big.Rat)
 		if sum := new(big.Rat).Add(top, bottom); sum.Sign() > 0 {
 			z.width.Sub(top, bottom).Quo(z.width.Mul(z.width, big.NewRat(200, 1)), sum)
@@ -308,7 +321,7 @@ func openZones(d *chartData, base zone, from *reference) []zone {
 		z.Close, z.CloseAt = displayNumber(from.text, d.Currency, displayPrice), from.at
 		out = append(out, z)
 	}
-	for _, box := range d.OB {
+	for i, box := range d.OB {
 		if box.EndT != 0 {
 			continue
 		}
@@ -316,9 +329,13 @@ func openZones(d *chartData, base zone, from *reference) []zone {
 		z.OB, z.Bull, z.Formed = &box, box.Bull, time.Unix(box.FormedT, 0)
 		z.State, z.StateText = box.State, obStateText[box.State]
 		z.Top, z.Bottom, z.Stop, z.T1 = box.Top, box.Bottom, box.Stop, box.T1
-		place(z, box.TopY, box.BottomY)
+		var edges zoneEdges
+		if i < len(d.obEdges) {
+			edges = d.obEdges[i]
+		}
+		place(z, edges, box.TopY, box.BottomY)
 	}
-	for _, gap := range d.FVG {
+	for i, gap := range d.FVG {
 		text, open := fvgOpenText(gap.State, gap.Bull)
 		if !open {
 			continue
@@ -327,9 +344,63 @@ func openZones(d *chartData, base zone, from *reference) []zone {
 		z.FVG, z.Bull, z.Formed = &gap, gap.Bull, time.Unix(gap.ConfirmedT, 0)
 		z.State, z.StateText = gap.State, text
 		z.Top, z.Bottom, z.Stop = gap.Top, gap.Bottom, gap.Stop
-		place(z, gap.TopY, gap.BottomY)
+		var edges zoneEdges
+		if i < len(d.fvgEdges) {
+			edges = d.fvgEdges[i]
+		}
+		place(z, edges, gap.TopY, gap.BottomY)
 	}
 	return out
+}
+
+// zoneRiskReward uses the approach edge of the setup and the first price
+// obstacle in the trade direction, among open opposite boxes and confirmed swings.
+func zoneRiskReward(z zone, open []zone, d *chartData) rrListRow {
+	side, swingKind, direction := "short", "low", -1
+	entry, far := z.bottom, z.top
+	if z.Bull {
+		side, swingKind, direction = "long", "high", 1
+		entry, far = z.top, z.bottom
+	}
+	levels := rrLevels{Side: side, Entry: exactDecimal(entry)}
+	if entry == nil || far == nil || z.top.Cmp(z.bottom) < 0 {
+		return newRRListRow(z.Market, "", levels)
+	}
+	tick := obTick(d.Decimals)
+	stop := new(big.Rat).Sub(far, tick)
+	if !z.Bull {
+		stop.Add(far, tick)
+	}
+	levels.Stop = exactDecimal(stop)
+	var target *big.Rat
+	consider := func(price *big.Rat) {
+		if price != nil && price.Sign() > 0 && price.Cmp(entry) == direction &&
+			(target == nil || target.Cmp(price) == direction) {
+			target = price
+		}
+	}
+	for _, other := range open {
+		if z.Bull != other.Bull {
+			if z.Bull {
+				consider(other.bottom)
+			} else {
+				consider(other.top)
+			}
+		}
+	}
+	for _, pivot := range d.Pivots {
+		if pivot.Kind == swingKind && !pivot.Provisional && !pivot.Dim && pivot.InWindow && pivot.T <= z.CloseAt.Unix() {
+			if price, ok := exactPrice(pivot.P); ok {
+				consider(price)
+			}
+		}
+	}
+	levels.Target = exactDecimal(target)
+	basis := "진입 " + levels.Entry + " · 손절 " + levels.Stop
+	if levels.Target != "" {
+		basis += " · 목표 " + levels.Target
+	}
+	return newRRListRow(z.Market, basis, levels)
 }
 
 // fvgOpenText is the chart's label of an open gap state. The keys name the near
@@ -353,6 +424,8 @@ func fvgOpenText(state string, bull bool) (string, bool) {
 }
 
 type zoneRow struct {
+	RR                                                                                        rrListRow
+	RRURL                                                                                     string
 	Symbol, Market, TF, Kind, Side, Box, Width, Stop, T1, Formed, State, Distance, Close, URL string
 }
 
@@ -365,6 +438,7 @@ type zoneFailureRow struct{ Symbol, Market, TF, Reason, URL string }
 
 type zonesPage struct {
 	zoneFilter
+	Budget   rrListBudget
 	Sources  []zoneSourceRow
 	Rows     []zoneRow
 	Failures []zoneFailureRow
@@ -386,6 +460,10 @@ func (s server) zonesPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	budget, ok := readListBudget(w, r)
+	if !ok {
+		return
+	}
 	var groups []zoneGroup
 	for _, g := range zoneGroups {
 		if filter.Market == "" || filter.Market == g.Market {
@@ -402,7 +480,12 @@ func (s server) zonesPage(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	s.render(w, r, "zones-page", newZonesPage(filter, groups, scans, errs), http.StatusOK)
+	page := newZonesPage(filter, groups, scans, errs)
+	page.Budget = budget
+	for i := range page.Rows {
+		page.Rows[i].RR.size(budget)
+	}
+	s.render(w, r, "zones-page", page, http.StatusOK)
 }
 
 func newZonesPage(filter zoneFilter, groups []zoneGroup, scans []zoneScan, errs []error) zonesPage {
@@ -451,15 +534,20 @@ func newZonesPage(filter zoneFilter, groups []zoneGroup, scans []zoneScan, errs 
 	for _, z := range zones {
 		page.Rows = append(page.Rows, newZoneRow(z))
 	}
+	page.Rows = selectRRRows(page.Rows, filter.rrListFilter, func(row *zoneRow) *rrListRow { return &row.RR })
 	return page
 }
 
 func newZoneRow(z zone) zoneRow {
 	row := zoneRow{
+		RR:     z.RR,
 		Symbol: z.Symbol, Market: zoneMarketNames[z.Market], TF: z.TF, Kind: "오더블록", Side: "하락(저항)",
 		Box: z.Bottom + " – " + z.Top, Width: strconv.FormatFloat(z.WidthPct, 'f', 2, 64) + "%",
 		Stop: z.Stop, T1: z.T1, Formed: z.Formed.In(kst).Format("2006-01-02 15:04") + " KST", State: z.StateText,
 		Close: z.Close + " (" + chartTime(z.CloseAt, z.TF) + " 봉)", URL: chartLink(z.Market, z.Symbol, z.TF),
+	}
+	if z.RR.Market != "" {
+		row.RRURL = rrChartLink(z.Market, z.Symbol, z.TF, z.RR.Levels)
 	}
 	if z.FVG != nil {
 		row.Kind = "FVG"

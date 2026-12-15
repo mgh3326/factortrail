@@ -26,7 +26,7 @@ import (
 const pageSize = 20
 const maxFilterLength = 256
 
-//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/lightweight-charts.standalone.production.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/lightweight-charts.standalone.production.js
 var files embed.FS
 
 type Source interface {
@@ -262,10 +262,13 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /kr-analysis/status", s.trackRoute("kr-analysis.status", s.krAnalysisStatus))
 	if s.plans != nil {
 		mux.HandleFunc("GET /plans", s.trackRoute("plans", s.plansPage))
+		mux.HandleFunc("POST /plans", s.plansPage)
 	}
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /zones", s.trackRoute("zones", s.zonesPage))
 	mux.HandleFunc("GET /patterns", s.patternsPage)
+	mux.HandleFunc("POST /patterns", s.patternsPage)
+	mux.HandleFunc("POST /zones", s.zonesPage)
 	mux.HandleFunc("GET /industry", s.trackRoute("industry", s.industryPage))
 	mux.HandleFunc("GET /events", s.trackRoute("events", s.runs.serve))
 	mux.HandleFunc("GET /strategies", s.trackRoute("strategies", s.strategiesPage))
