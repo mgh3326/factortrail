@@ -53,6 +53,7 @@ ALTER TABLE factortrail.chart_practice_diamond
 CREATE INDEX chart_practice_owner ON factortrail.chart_practice (owner_email, id DESC) WHERE owner_email IS NOT NULL;
 CREATE INDEX chart_practice_cup_handle_owner ON factortrail.chart_practice_cup_handle (owner_email, id DESC) WHERE owner_email IS NOT NULL;
 CREATE INDEX chart_practice_diamond_owner ON factortrail.chart_practice_diamond (owner_email, id DESC) WHERE owner_email IS NOT NULL;
+CREATE INDEX position_events_actor_idx ON factortrail.position_events (actor, id DESC) WHERE type = 'open';
 
 CREATE TABLE factortrail.rr_record_preferences (
     owner_email text PRIMARY KEY CHECK (owner_email <> '' AND char_length(owner_email) <= 320),
