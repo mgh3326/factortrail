@@ -97,7 +97,8 @@ func patternStateGroup(p patternCandidate) string {
 		return "rejected"
 	}
 	switch p.Pattern.State {
-	case chartseries.PatForming, chartseries.PatTouched, chartseries.PatWaitingBreakout, chartseries.PatBreakTouch, chartseries.PatBreakClose:
+	case chartseries.PatBrokenUp, chartseries.PatBrokenDown,
+		chartseries.PatForming, chartseries.PatTouched, chartseries.PatWaitingBreakout, chartseries.PatBreakTouch, chartseries.PatBreakClose:
 		return "active"
 	}
 	if p.Pattern.Retest == "pending" {
@@ -225,7 +226,7 @@ func patternUnproven(d *chartData, p jPattern, now time.Time) bool {
 	step := time.Duration(d.StepSec) * time.Second
 	formedAt := time.Unix(p.FormedT, 0)
 	firstExtreme := int64(0)
-	if p.Kind == chartseries.PatternDoubleTop || p.Kind == chartseries.PatternDoubleBottom {
+	if p.Kind == chartseries.PatternDoubleTop || p.Kind == chartseries.PatternDoubleBottom || p.diamond != nil {
 		firstExtreme = p.FirstT
 	}
 	var latestEnd time.Time
@@ -262,13 +263,18 @@ func patternUnproven(d *chartData, p jPattern, now time.Time) bool {
 }
 
 // openPatterns picks every payload pattern, except those whose post-formation
-// evidence is incomplete. Distance is exact: neckline minus close, over close,
+// evidence is incomplete. Distance is exact: neckline or boundary minus close, over close,
 // in percent, with the sign dropped only for sorting.
 func openPatterns(d *chartData, base patternCandidate, last *reference, now time.Time) ([]patternCandidate, int) {
 	var out []patternCandidate
 	dropped := 0
 	for _, p := range d.Patterns {
-		if p.neckline == nil || p.neckline.Sign() <= 0 {
+		level := p.neckline
+		if p.diamond != nil && level == nil {
+			level = nearestDiamondBoundary(p, last)
+			p.Neck = displayNumber(ratString(level), d.Currency, displayPrice)
+		}
+		if level == nil || (p.diamond == nil && level.Sign() <= 0) {
 			continue
 		}
 		if patternUnproven(d, p, now) {
@@ -277,7 +283,7 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 		}
 		row := base
 		row.Pattern, row.Formed = p, time.Unix(p.FormedT, 0)
-		gap := new(big.Rat).Sub(p.neckline, last.close)
+		gap := new(big.Rat).Sub(level, last.close)
 		gap.Quo(gap.Mul(gap, big.NewRat(100, 1)), last.close)
 		row.distance = new(big.Rat).Abs(gap)
 		row.DistancePct, _ = gap.Float64()
@@ -285,6 +291,18 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 		out = append(out, row)
 	}
 	return out, dropped
+}
+
+// Pending diamonds are sorted by the nearer boundary at the last close.
+func nearestDiamondBoundary(p jPattern, last *reference) *big.Rat {
+	upper := p.diamond.UpperRight.PriceAt(last.at)
+	lower := p.diamond.LowerRight.PriceAt(last.at)
+	upperGap := new(big.Rat).Sub(upper, last.close)
+	lowerGap := new(big.Rat).Sub(lower, last.close)
+	if upperGap.Abs(upperGap).Cmp(lowerGap.Abs(lowerGap)) < 0 {
+		return upper
+	}
+	return lower
 }
 
 type patternListRow struct {
@@ -318,6 +336,8 @@ func (patternsPage) Kinds() []link {
 		{Name: patKindText[chartseries.PatternDoubleTop], URL: chartseries.PatternDoubleTop},
 		{Name: patKindText[chartseries.PatternDoubleBottom], URL: chartseries.PatternDoubleBottom},
 		{Name: patKindText[chartseries.PatternCup], URL: chartseries.PatternCup},
+		{Name: patKindText[chartseries.PatternDiamondTop], URL: chartseries.PatternDiamondTop},
+		{Name: patKindText[chartseries.PatternDiamondBottom], URL: chartseries.PatternDiamondBottom},
 	}
 }
 
@@ -405,12 +425,19 @@ func newPatternsPage(filter patternFilter, groups []patternGroup, scans []patter
 func newPatternRow(p patternCandidate) patternListRow {
 	row := patternListRow{
 		Symbol: p.Symbol, Name: p.Name, Market: patternMarketNames[p.Market], TF: p.TF,
-		Kind: patKindText[p.Pattern.Kind], Formed: chartTime(p.Formed, p.TF) + " KST", State: patStateText[p.Pattern.State],
+		Kind: patKindText[p.Pattern.Kind], Formed: chartTime(p.Formed, p.TF) + " KST", State: patternStateText(p.Pattern.Kind, p.Pattern.State),
 		Neck: p.Pattern.Neck, Distance: strconv.FormatFloat(p.DistancePct, 'f', 2, 64) + "%",
 		Close: p.Close + " (" + chartTime(p.CloseAt, p.TF) + " 봉)", URL: chartLink(p.Market, p.Symbol, p.TF),
 	}
 	if p.DistancePct > 0 {
 		row.Distance = "+" + row.Distance
+	}
+	if p.Pattern.diamond != nil {
+		row.Levels, row.Flags = p.Pattern.diamondLevels, p.Pattern.diamondFlags
+		if row.Flags == "" {
+			row.Flags = "—"
+		}
+		return row
 	}
 	var levels []string
 	if p.Pattern.Stop != "" {

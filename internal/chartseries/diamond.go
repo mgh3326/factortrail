@@ -135,10 +135,9 @@ func diamondPatterns(bars []patBar, highs, lows []patPivot) []Pattern {
 		// Leave the original lines fixed while tracking subsequent inside
 		// swings for the tighter stop. On entry only use swings known at
 		// that bar's close.
-		cutoff := bars[len(bars)-1].end
-		if !p.BreakAt.IsZero() {
-			k := sort.Search(len(bars), func(k int) bool { return !bars[k].at.Before(p.BreakAt) })
-			cutoff = bars[k].end
+		cutoff := p.ConfirmedAt
+		if cutoff.IsZero() {
+			cutoff = bars[len(bars)-1].end
 		}
 		for _, swing := range swings[i+6:] {
 			if !p.BreakAt.IsZero() && !swing.at.Before(p.BreakAt) {
@@ -193,23 +192,20 @@ func (p *Pattern) walkDiamond(bars []patBar) {
 		}
 		if p.BreakAt.IsZero() {
 			upper, lower := l.UpperRight.PriceAt(bar.at), l.LowerRight.PriceAt(bar.at)
-			up := new(big.Rat).Sub(bar.close, upper)
-			down := new(big.Rat).Sub(lower, bar.close)
-			// If the projected lines have crossed, use the side with the
-			// greater breach. A close equally beyond both gives no direction.
-			switch {
-			case up.Sign() > 0 && up.Cmp(down) > 0:
-				long, boundary, p.State = true, l.UpperRight, PatBrokenUp
-				l.setTargets(bar.close)
-				stop, target = l.LongApexStop, l.LongTarget
-			case down.Sign() > 0 && down.Cmp(up) > 0:
-				boundary, p.State = l.LowerRight, PatBrokenDown
-				l.setTargets(bar.close)
-				stop, target = l.ShortApexStop, l.ShortTarget
-			default:
+			up, down := bar.close.Cmp(upper) > 0, bar.close.Cmp(lower) < 0
+			// After the lines intersect, a close beyond both sides cannot
+			// identify a breakout direction.
+			if up == down {
 				continue
 			}
-			p.BreakAt, p.StateAt, p.BreakUp = bar.at, bar.at, long
+			l.setTargets(bar.close)
+			long, boundary, p.State = up, l.LowerRight, PatBrokenDown
+			stop, target = l.ShortApexStop, l.ShortTarget
+			if long {
+				boundary, p.State = l.UpperRight, PatBrokenUp
+				stop, target = l.LongApexStop, l.LongTarget
+			}
+			p.BreakAt, p.StateAt, p.ConfirmedAt, p.BreakUp = bar.at, bar.at, bar.end, long
 			continue // entry is at the close, after this bar's wicks
 		}
 

@@ -105,8 +105,8 @@ type Pattern struct {
 	// confirmation for the doubles, the later of the rim and handle
 	// confirmations for the cup (the rim alone when no handle exists yet).
 	FormedAt time.Time
-	// ConfirmedAt is the close of the bar that confirmed a double pattern —
-	// the rule's own "time = that bar's close".
+	// ConfirmedAt is the confirmation close for doubles and the breakout
+	// close for diamonds.
 	ConfirmedAt time.Time
 	TouchedAt   time.Time // first post-extreme bar touching the neckline (doubles)
 	BreakAt     time.Time // cup entry 1 touch or diamond breakout close, identified by bar open

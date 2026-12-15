@@ -132,3 +132,16 @@ func TestDiamondRequiresPriorTrendAndContraction(t *testing.T) {
 		})
 	}
 }
+
+func TestDiamondSwingStopUsesLatestInsideSwingKnownAtBreakout(t *testing.T) {
+	bars := diamondBars(false)
+	bars[40] = patCandleAt(40, patCandle{"112", "104", "106", ""})
+	bars[41] = patCandleAt(41, patCandle{"111", "97", "110", ""})
+	q := Request{From: patT(0), Until: patT(45), AsOf: patT(43), TF: "1h"}
+	p := patOne(t, DetectPatterns(q.AsOf, bars, Detect(q, bars).Pivots), PatternDiamondTop)
+	if p.State != PatBrokenDown {
+		t.Fatalf("expected bearish breakout, got %+v", p)
+	}
+	wantPatPrice(t, "latest lower swing stop", p.Diamond.ShortSwingStop, "112")
+	wantPatPrice(t, "original right anchor", p.Diamond.UpperRight[1].Price, "116")
+}
