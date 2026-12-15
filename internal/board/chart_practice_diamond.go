@@ -182,14 +182,15 @@ func practiceDiamondSide(levels chartseries.DiamondPriceLevels, direction string
 }
 
 type practiceDiamondOutcome struct {
-	Entry              practiceEventView
-	EntryPrice, Target string
-	Variants           [2]practiceDiamondVariant
+	Entry                            practiceEventView
+	EntryPrice, Target, SecondTarget string
+	Variants                         [2]practiceDiamondVariant
 }
 
 type practiceDiamondVariant struct {
 	Name, Stop, Adverse, Retest string
 	Exit                        practiceEventView
+	Full, Half                  string
 	Bars                        int
 }
 
@@ -210,9 +211,11 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 		compare = func(a, b *big.Rat) int { return b.Cmp(a) }
 	}
 	stops := [2]*big.Rat{apex, swing}
+	var trades [2]chartseries.DiamondTrade
+	long := row.Direction == "bull"
 	diamond := &practiceDiamondOutcome{Variants: [2]practiceDiamondVariant{
-		{Name: "반대 꼭짓점", Stop: exactDecimal(apex)},
-		{Name: "최근 스윙", Stop: exactDecimal(swing)},
+		{Name: diamondStopNames[0], Stop: exactDecimal(apex)},
+		{Name: diamondStopNames[1], Stop: exactDecimal(swing)},
 	}}
 	out := practiceOutcome{Result: practiceEvent{Key: "pending"}, Diamond: diamond}
 	var entry, target *big.Rat
@@ -234,9 +237,13 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 				continue
 			}
 			entry, entered = closePrice, i
-			target = new(big.Rat).Add(entry, levels.Height)
-			if row.Direction == "bear" {
-				target.Sub(entry, levels.Height)
+			var second *big.Rat
+			target, second = chartseries.DiamondTargets(entry, levels.Height, long)
+			diamond.SecondTarget = exactDecimal(second)
+			for j, stop := range stops {
+				trades[j] = chartseries.NewDiamondTrade(entry, stop, levels.Height, long)
+				diamond.Variants[j].Full = diamondExitText(trades[j].Full)
+				diamond.Variants[j].Half = diamondExitText(trades[j].Half)
 			}
 			diamond.Entry = practiceEventText(practiceEvent{"filled", bar.End})
 			diamond.EntryPrice, diamond.Target = exactDecimal(entry), exactDecimal(target)
@@ -249,6 +256,9 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 		}
 		for j, stop := range stops {
 			v := &diamond.Variants[j]
+			trade := &trades[j]
+			trade.Observe(bar.At, open, high, low, closePrice)
+			v.Full, v.Half = diamondExitText(trade.Full), diamondExitText(trade.Half)
 			if v.Exit.Key != "" {
 				continue
 			}
@@ -296,7 +306,7 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 				v.Exit = practiceEventText(practiceEvent{key, bar.At})
 			}
 		}
-		if diamond.Variants[0].Exit.Key != "" && diamond.Variants[1].Exit.Key != "" {
+		if trades[0].Half.Done() && trades[1].Half.Done() && diamond.Variants[0].Exit.Key != "" && diamond.Variants[1].Exit.Key != "" {
 			out.Result = practiceEvent{"evaluation_complete", bar.At}
 			return out
 		}
