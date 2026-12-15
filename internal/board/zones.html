@@ -21,11 +21,13 @@
   </select></label>
   <label>최대 거리 % <input type="number" name="distance" min="0" step="any" value="{{.Distance}}"></label>
   <label>최소 폭 % <input type="number" name="width" min="0" step="any" value="{{.Width}}"></label>
+  {{template "rr-list-filter" .}}
   <button type="submit">조회</button>
 </form>
+{{template "rr-list-budget" .Budget}}
 <section aria-label="대상과 조회 시각">
   <h2>대상</h2>
-  <p class="muted">바이낸스: 공개 현물 1h 마감 봉, BTC·ETH·SOL·XRP·BNB·DOGE(USDT). 바이낸스는 피벗이 없어 1차 목표를 표시하지 않습니다. 국내·미국 일봉과 업비트는 준비 중입니다(hk 8939).</p>
+  <p class="muted">바이낸스: 공개 현물 1h 마감 봉, BTC·ETH·SOL·XRP·BNB·DOGE(USDT). 국내·미국 일봉과 업비트는 준비 중입니다(hk 8939).</p>
   <div class="order-table"><table>
     <thead><tr><th scope="col">시장</th><th scope="col">시간 단위</th><th scope="col">봉 구간</th><th scope="col">종목 수</th><th scope="col">조회 시각</th><th scope="col">참고</th></tr></thead>
     <tbody>{{range .Sources}}<tr><th scope="row">{{.Name}}</th><td>{{.TF}}</td><td>{{.Window}}</td><td>{{.Symbols}}</td><td>{{.ReadAt}}</td><td>{{.Note}}</td></tr>{{end}}</tbody>
@@ -35,9 +37,11 @@
   <h2>열린 구간 {{len .Rows}}건</h2>
   {{if .Rows}}
   <div class="order-table zone-table"><table>
-    <thead><tr><th scope="col">종목</th><th scope="col">종류</th><th scope="col">방향</th><th scope="col">시간 단위</th><th scope="col">박스(하단 – 상단)</th><th scope="col">폭</th><th scope="col">손절</th><th scope="col">1차 목표</th><th scope="col">형성</th><th scope="col">접촉 상태</th><th scope="col">거리</th><th scope="col">마지막 마감 종가</th></tr></thead>
-    <tbody>{{range .Rows}}<tr><th scope="row"><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a><small>{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.Side}}</td><td>{{.TF}}</td><td>{{.Box}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.T1}}</td><td>{{.Formed}}</td><td>{{.State}}</td><td>{{.Distance}}</td><td>{{.Close}}</td></tr>{{end}}</tbody>
+    <thead><tr><th scope="col">종목</th><th scope="col">종류</th><th scope="col">방향</th><th scope="col">시간 단위</th><th scope="col">박스(하단 – 상단)</th><th scope="col">폭</th><th scope="col">탐지 손절</th><th scope="col">탐지 목표</th><th scope="col">형성</th><th scope="col">접촉 상태</th>{{template "rr-list-head"}}<th scope="col">거리</th><th scope="col">마지막 마감 종가</th></tr></thead>
+    <tbody>{{range .Rows}}<tr><th scope="row"><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a>{{if .RRURL}}<small><a href="{{.RRURL}}">차트에서 손익비 보기</a></small>{{end}}<small>{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.Side}}</td><td>{{.TF}}</td><td>{{.Box}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.T1}}</td><td>{{.Formed}}</td><td>{{.State}}</td>{{template "rr-list-cells" .RR}}<td>{{.Distance}}</td><td>{{.Close}}</td></tr>{{end}}</tbody>
   </table></div>
+  <p class="muted">매수 진입가는 상단, 매도 진입가는 하단입니다. 손절가는 반대쪽 경계 바깥으로 차트 가격 단위 1틱을 더 둡니다. 1차 목표는 진행 방향에서 가장 가까운 열린 반대 구간의 진입 쪽 경계 또는 아직 종가가 넘지 않은 확정 스윙입니다.</p>
+  {{template "rr-list-note"}}
   {{else}}<div class="empty" role="status">조건에 맞는 열린 구간이 없습니다.</div>{{end}}
 </section>
 {{if .Failures}}

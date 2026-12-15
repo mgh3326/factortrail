@@ -22,8 +22,10 @@
     <option value="ended"{{if eq .State "ended"}} selected{{end}}>종료</option>
     <option value="rejected"{{if eq .State "rejected"}} selected{{end}}>반려</option>
   </select></label>
+  {{template "rr-list-filter" .}}
   <button type="submit">조회</button>
 </form>
+{{template "rr-list-budget" .Budget}}
 <section aria-label="대상과 조회 시각">
   <h2>대상</h2>
   <div class="order-table"><table>
@@ -35,9 +37,10 @@
   <h2>패턴 후보 {{len .Rows}}건</h2>
   {{if .Rows}}
   <div class="order-table zone-table"><table>
-    <thead><tr><th scope="col">종목</th><th scope="col">종류</th><th scope="col">시간 단위</th><th scope="col">형성</th><th scope="col">상태</th><th scope="col">넥라인·경계선</th><th scope="col">거리</th><th scope="col">손절·목표</th><th scope="col">돌파·리테스트·거래량</th><th scope="col">마지막 마감 종가</th></tr></thead>
-    <tbody>{{range .Rows}}<tr><th scope="row"><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a>{{if .Name}}<small>{{.Name}}</small>{{end}}<small>{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.TF}}</td><td>{{.Formed}}</td><td>{{.State}}</td><td>{{.Neck}}</td><td>{{.Distance}}</td><td>{{.Levels}}</td><td>{{.Flags}}</td><td>{{.Close}}</td></tr>{{end}}</tbody>
+    <thead><tr><th scope="col">종목</th><th scope="col">종류</th><th scope="col">시간 단위</th><th scope="col">형성</th><th scope="col">상태</th><th scope="col">넥라인·경계선</th><th scope="col">거리</th><th scope="col">손절·목표</th><th scope="col">돌파·리테스트·거래량</th><th scope="col">마지막 마감 종가</th>{{template "rr-list-head"}}</tr></thead>
+    <tbody>{{range .Rows}}<tr><th scope="row"><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a>{{if .RRURL}}<small><a href="{{.RRURL}}">차트에서 손익비 보기</a></small>{{end}}{{if .Name}}<small>{{.Name}}</small>{{end}}<small>{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.TF}}</td><td>{{.Formed}}</td><td>{{.State}}</td><td>{{.Neck}}</td><td>{{.Distance}}</td><td>{{.Levels}}</td><td>{{.Flags}}</td><td>{{.Close}}</td>{{template "rr-list-cells" .RR}}</tr>{{end}}</tbody>
   </table></div>
+  {{template "rr-list-note"}}
   {{else}}<div class="empty" role="status">조건에 맞는 패턴 후보가 없습니다.</div>{{end}}
 </section>
 {{if .Failures}}

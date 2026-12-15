@@ -59,6 +59,8 @@ type jPattern struct {
 	BreakT           int64              `json:"break_t,omitempty"`
 
 	rr               rrLevels
+	listLevels       rrLevels
+	listBroken       bool
 	neckline         *big.Rat
 	diamond          *chartseries.DiamondPriceLevels
 	headAndShoulders *chartseries.HeadAndShouldersLevels
@@ -362,6 +364,35 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		}
 		if !j.Faded && p.Kind == chartseries.PatternCup && p.Neckline != nil && p.Stop != nil && p.MinTarget != nil {
 			j.rr = rrLevels{Side: "long", Entry: exactDecimal(p.Neckline), Stop: exactDecimal(p.Stop), Target: exactDecimal(p.MinTarget), Target2: exactDecimal(p.MaxTarget)}
+		}
+		j.listBroken = !p.BreakAt.IsZero()
+		j.listLevels = rrLevels{Side: "long", Stop: exactDecimal(p.Stop), Target: exactDecimal(p.MinTarget), Target2: exactDecimal(p.MaxTarget)}
+		switch p.Kind {
+		case chartseries.PatternDoubleTop, chartseries.PatternDoubleBottom:
+			j.listBroken = !p.ConfirmedAt.IsZero()
+			if p.First != nil && p.Second != nil && p.Neckline != nil {
+				near, far := p.First, p.Second
+				if near.Cmp(far) > 0 {
+					near, far = far, near
+				}
+				stop := near
+				depth := new(big.Rat).Sub(p.Neckline, far)
+				if p.Kind == chartseries.PatternDoubleTop {
+					j.listLevels.Side = "short"
+					stop = far
+					depth.Sub(near, p.Neckline)
+				}
+				j.listLevels.Stop = exactDecimal(stop)
+				j.listLevels.Target = exactDecimal(projectedPatternTarget(p.Neckline, depth, j.listLevels.Side))
+			}
+		case chartseries.PatternHeadAndShoulders:
+			j.listLevels.Side = "short"
+		case chartseries.PatternDiamondTop, chartseries.PatternDiamondBottom,
+			chartseries.PatternAscendingTriangle, chartseries.PatternDescendingTriangle, chartseries.PatternSymmetricalTriangle,
+			chartseries.PatternRisingWedge, chartseries.PatternFallingWedge, chartseries.PatternRectangle:
+			if !p.BreakUp {
+				j.listLevels.Side = "short"
+			}
 		}
 		j.Retest, j.VolSeq, j.VolUnknown = p.Retest, p.VolSeqOK, p.VolUnknown
 		j.FormedT = p.FormedAt.Unix()

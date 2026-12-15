@@ -41,8 +41,9 @@ type chartData struct {
 	Marks      []jMark   `json:"marks,omitempty"`
 	// OB are the order block candidates, rule ob-v1 (hk 8861), at most the
 	// last 20, oldest first.
-	OB  []jOB  `json:"ob,omitempty"`
-	FVG []jFVG `json:"fvg,omitempty"`
+	OB                []jOB  `json:"ob,omitempty"`
+	FVG               []jFVG `json:"fvg,omitempty"`
+	obEdges, fvgEdges []zoneEdges
 	// Patterns are the pattern-v1 candidates (hk 8985) on the chart's
 	// confirmed pivots, anchors and levels all decided server side.
 	Patterns []jPattern `json:"patterns,omitempty"`
