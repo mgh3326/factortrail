@@ -51,13 +51,25 @@ func TestPositionEventsRoundTrip(t *testing.T) {
 	}
 
 	// A second position, then a list newest first with each chain in order.
-	second, err := s.AppendPositionEvents(ctx, []PositionEvent{func() PositionEvent { e := dbOpen(); e.Side = SideLong; return e }()})
+	second, err := s.AppendPositionEvents(ctx, []PositionEvent{func() PositionEvent { e := dbOpen(); e.Side = SideLong; e.Actor = "other@example.com"; return e }()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	listed, err := s.ListPositions(ctx, PositionFilter{Symbol: "BINANCE:BTCUSDT"})
 	if err != nil || len(listed) != 4 || listed[0].PositionID != second[0].ID || listed[1].PositionID != rows[0].ID || listed[3].Type != EventTargetSet {
 		t.Fatalf("list = %+v, %v", listed, err)
+	}
+	owned, err := s.ListPositions(ctx, PositionFilter{Actor: "op@example.com"})
+	if err != nil || len(owned) != 3 || owned[0].Actor != "op@example.com" {
+		t.Fatalf("owner-filtered list = %+v, %v", owned, err)
+	}
+	other, err := s.ListPositions(ctx, PositionFilter{Actor: "other@example.com"})
+	if err != nil || len(other) != 1 || other[0].PositionID != second[0].ID {
+		t.Fatalf("other owner list = %+v, %v", other, err)
+	}
+	allOwned, err := s.ListPositionsByActor(ctx, "op@example.com")
+	if err != nil || len(allOwned) != 3 {
+		t.Fatalf("all owner positions = %+v, %v", allOwned, err)
 	}
 	one, err := s.ListPositions(ctx, PositionFilter{PositionID: rows[0].ID})
 	if err != nil || len(one) != 3 {

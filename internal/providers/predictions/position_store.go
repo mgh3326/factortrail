@@ -100,6 +100,14 @@ const listPositionsSQL = `SELECT ` + positionColumns + `
 	ORDER BY position_id DESC, id ASC
 	LIMIT 5000`
 
+const listPositionsByActorSQL = `SELECT ` + positionColumns + `
+	FROM factortrail.position_events
+	WHERE position_id IN (
+		SELECT id FROM factortrail.position_events WHERE type = 'open' AND actor = $1
+	)
+	ORDER BY position_id DESC, id ASC
+	LIMIT 5000`
+
 // ListPositions returns the events of the newest positions that match f, the
 // newest position first and each position's events in the order they were
 // written.
@@ -124,6 +132,33 @@ func (s *Store) ListPositions(ctx context.Context, f PositionFilter) ([]Position
 	}
 	defer rows.Close()
 	out := []PositionEventRow{}
+	for rows.Next() {
+		row, err := scanPositionEvent(rows)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return out, nil
+}
+
+// ListPositionsByActor returns all position event chains owned by actor,
+// bounded by MaxPositionEvents just like the symbol-scoped list.
+func (s *Store) ListPositionsByActor(ctx context.Context, actor string) ([]PositionEventRow, error) {
+	if actor == "" || len(actor) > MaxActor {
+		return nil, invalid("actor is required, at most %d bytes", MaxActor)
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, listPositionsByActorSQL, actor)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer rows.Close()
+	var out []PositionEventRow
 	for rows.Next() {
 		row, err := scanPositionEvent(rows)
 		if err != nil {
