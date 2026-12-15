@@ -41,19 +41,33 @@ func MCPRoute(path string) string {
 	}
 }
 
+// boardRoutes is every fixed board route, one label each (hk 9126): a page
+// route must not fall into "other", or its latency and AT wait are lost. A new
+// route is added here with its mux pattern.
+var boardRoutes = map[string]bool{
+	"/": true, "/symbol": true, "/symbol/chart": true, "/symbol/chart/data": true,
+	"/symbol/chart/risk-reward": true, "/symbol/chart/practice": true, "/symbol/chart/lines": true,
+	"/symbol/chart/lines/retire": true, "/symbol/chart/positions": true,
+	"/symbol/search": true, "/symbol/prices": true, "/symbol/context": true,
+	"/risk-reward-record": true, "/run-notice": true, "/latest-status": true,
+	"/live-rsi": true, "/live-rsi/request": true,
+	"/movers": true, "/movers/market-snapshot": true, "/movers/upbit-snapshot": true,
+	"/kr-analysis": true, "/kr-analysis/run": true, "/kr-analysis/benchmark": true, "/kr-analysis/status": true,
+	"/plans": true, "/signals": true, "/zones": true, "/patterns": true, "/industry": true, "/events": true,
+	"/strategies": true, "/strategies/confirm": true, "/strategies/approve": true, "/strategies/pause": true,
+	"/orders": true, "/collection-status": true,
+	"/order-approvals": true, "/order-approvals/proposal": true, "/order-approvals/confirm": true,
+	"/order-approvals/approve": true, "/order-approvals/deny": true, "/order-approvals/loss-cut-confirm": true,
+	"/order-approvals/loss-cut-review": true,
+	"/order-requests":                  true, "/order-requests/plans": true, "/order-requests/preview": true, "/order-requests/confirm": true,
+	routeHealthz: true, routeMCP: true,
+}
+
 // BoardRoute labels the board profile's main listener by its route template.
 // Every static asset shares the "/assets" label.
 func BoardRoute(path string) string {
 	switch {
-	case path == "/", path == "/symbol", path == "/symbol/search", path == "/symbol/chart", path == "/symbol/chart/data", path == "/symbol/prices",
-		path == "/symbol/context", path == "/run-notice", path == "/latest-status", path == "/events",
-		path == "/live-rsi", path == "/live-rsi/request", path == "/movers", path == "/industry",
-		path == "/strategies", path == "/strategies/confirm", path == "/strategies/approve",
-		path == "/strategies/pause", path == "/orders", path == "/collection-status",
-		path == "/order-approvals", path == "/order-approvals/proposal", path == "/order-approvals/confirm",
-		path == "/order-approvals/approve", path == "/order-approvals/deny", path == "/order-approvals/loss-cut-confirm", path == "/order-approvals/loss-cut-review",
-		path == "/order-requests", path == "/order-requests/plans", path == "/order-requests/preview",
-		path == "/order-requests/confirm", path == routeHealthz, path == routeMCP:
+	case boardRoutes[path]:
 		return path
 	case strings.HasPrefix(path, "/assets/"):
 		return "/assets"

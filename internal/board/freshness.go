@@ -54,6 +54,16 @@ func latestStaleReason(c cachedRun) string {
 	return reason
 }
 
+// atDelayReason names a page that shows a stored answer because AT did not
+// answer within the page budget, with the answer's age.
+func atDelayReason(fetched time.Time) string {
+	reason := "AT 응답 지연 · 저장된 값 표시"
+	if fetched.IsZero() {
+		return reason
+	}
+	return reason + " · " + date(fetched)
+}
+
 // upstreamReason names an AT read failure in one short phrase.
 func upstreamReason(err error) string {
 	var call *autotrader.CallError

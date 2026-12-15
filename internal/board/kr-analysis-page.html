@@ -6,6 +6,8 @@
 <div class="empty" role="status">국내 분석 자료가 연결되지 않았습니다.</div>
 {{else}}
 {{if .ErrorMessage}}<div class="empty" role="alert">{{.ErrorMessage}}</div>{{end}}
+{{with .SessionNote}}<p class="muted" role="status" id="kr-session-note">기준 세션 확인 · {{.}}</p>{{end}}
+{{with .ATNotice}}<p class="muted" role="status" id="kr-at-notice">오래된 값일 수 있음 · {{.}}</p>{{end}}
 <section class="movers" aria-labelledby="screener-title">
   <h2 id="screener-title">국내 종목 스크리너</h2>
   {{if .RatingsError}}<div class="empty" role="alert">{{.RatingsError}}</div>{{end}}

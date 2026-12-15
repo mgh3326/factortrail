@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"github.com/mgh3326/factortrail/internal/observe"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -116,6 +117,7 @@ func patternStateGroup(p patternCandidate) string {
 // scanPatterns reads one group, shared for patternCacheTTL. As with the zone
 // scan, waiters share the load rather than tying it to one request context.
 func (s server) scanPatterns(ctx context.Context, group patternGroup) (patternScan, error) {
+	defer observe.ATWait(ctx)()
 	return s.patterns.scans.Get(ctx, group, func(context.Context) (patternScan, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), patternScanBudget)
 		defer cancel()
