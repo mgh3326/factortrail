@@ -1,0 +1,57 @@
+{{define "chart-risk-reward"}}
+{{if .RiskReward}}
+<section class="chart-scores" aria-label="손익비">
+  <h3>손익비</h3>
+  <form class="chart-pos-form chart-rr-form" method="post" action="/symbol/chart/risk-reward" data-rr-key="{{.RiskReward.Preference}}">
+    <input type="hidden" name="market" value="{{.Market}}">
+    <div class="chart-pos-row">
+      <label>방향 <select name="side"><option value="long">매수</option><option value="short">매도</option></select></label>
+      <label>진입가 <input name="rr_entry" inputmode="decimal" size="12" maxlength="80"></label>
+      <label>손절가 <input name="stop" inputmode="decimal" size="12" maxlength="80"></label>
+      <label>1차 목표 <input name="target" inputmode="decimal" size="12" maxlength="80"></label>
+      <label>2차 목표 <input name="target2" inputmode="decimal" size="12" maxlength="80"></label>
+    </div>
+    <div class="chart-pos-row">
+      <button type="button" data-rr-current disabled>현재가로 진입가 채우기</button>
+      {{with .RiskReward.Pattern}}{{if .Entry}}
+      <button type="button" data-rr-fill data-side="{{.Side}}" data-entry="{{.Entry}}" data-stop="{{.Stop}}" data-target="{{.Target}}" data-target2="{{.Target2}}">패턴 미리보기에서 채우기</button>
+      {{end}}{{end}}
+      {{if .RiskReward.Plans}}
+      <label>매매 계획에서 채우기 <select data-rr-plan>
+        <option value="">직접 입력</option>
+        {{range .RiskReward.Plans}}<option value="{{.ID}}" {{template "rr-level-attributes" .Levels}}>{{.Label}}</option>{{end}}
+      </select></label>
+      {{end}}
+    </div>
+    {{template "rr-budget" true}}
+    <div class="chart-rr-result" aria-live="polite"></div>
+    <noscript><p>손익비를 계산하려면 JavaScript가 필요합니다.</p></noscript>
+  </form>
+</section>
+{{end}}
+{{end}}
+
+{{define "rr-level-attributes"}}data-side="{{.Side}}" data-entry="{{.Entry}}" data-stop="{{.Stop}}" data-target="{{.Target}}" data-target2="{{.Target2}}" data-low="{{.Low}}" data-high="{{.High}}"{{end}}
+
+{{define "rr-budget"}}
+<div class="chart-pos-row">
+  <label>계좌 금액 <input data-rr-account{{if .}} name="rr_account"{{end}} inputmode="decimal" size="12" maxlength="80"></label>
+  <label>위험 비율(%) <input data-rr-percent{{if .}} name="rr_percent"{{end}} inputmode="decimal" size="6" maxlength="80" value="1"></label>
+</div>
+{{end}}
+
+{{define "rr-preview"}}
+<div data-rr-preview data-entry="{{.Entry}}" data-stop="{{.Stop}}" data-valid-percent="{{.PercentValid}}">
+  {{if .Reason}}<p class="muted chart-note">{{.Reason}}</p>{{else}}
+  {{if .Basis}}<p class="muted chart-note">{{.Basis}} {{.Entry}}</p>{{end}}
+  <div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">목표가</th><th scope="col">단위당 위험</th><th scope="col">단위당 보상</th><th scope="col">손익비</th><th scope="col">비용 차감 손익비</th><th scope="col">손익분기 승률</th></tr></thead>
+    <tbody>{{range .Rows}}
+      <tr data-rr-target="{{.Price}}" data-rr-number="{{.Number}}"><th scope="row">{{.Number}}차 · {{.Price}}</th><td>{{.Risk}}</td><td>{{.Reward}}</td><td>{{.Ratio}}</td><td>{{.NetRatio}}</td><td>{{.BreakEven}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+  {{if .Budget}}<p class="chart-note">위험 예산 {{.Budget}} · 수량 {{.Quantity}} · 비용 포함 손실액 {{.Loss}}</p>
+  {{else}}<p class="muted chart-note">계좌 금액을 입력하면 위험 예산에 맞는 수량과 손실액을 계산합니다.</p>{{end}}
+  {{end}}
+</div>
+{{end}}

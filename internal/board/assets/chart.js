@@ -32,6 +32,150 @@
     return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
   }
 
+  function initRiskReward(root, drawLevels = () => {}) {
+    const calculator = root.querySelector('.chart-rr-form');
+    if (!calculator) return () => {};
+    const position = root.querySelector('.chart-rr-position');
+    const positionForm = position?.closest('form');
+    const currentButton = calculator.querySelector('[data-rr-current]');
+    const plans = calculator.querySelector('[data-rr-plan]');
+    const key = calculator.dataset.rrKey && 'board.risk-percent.' + calculator.dataset.rrKey;
+    const fields = (scope) => ({
+      account: scope.querySelector('[data-rr-account]'),
+      percent: scope.querySelector('[data-rr-percent]'),
+      result: scope.querySelector('.chart-rr-result'),
+    });
+    const calcFields = fields(calculator);
+    const posFields = position && fields(position);
+    let active = null;
+    let current = '';
+    let pending;
+    let timer;
+
+    try {
+      const preference = key && localStorage.getItem(key);
+      if (preference) calcFields.percent.value = preference;
+    } catch (_) {
+      // The preview still works when browser storage is unavailable.
+    }
+    if (posFields) posFields.percent.value = calcFields.percent.value;
+
+    function values(scope) {
+      const form = scope === calcFields ? calculator : positionForm;
+      const read = (name) => form.elements.namedItem(name)?.value || '';
+      const body = new URLSearchParams({
+        market: read('market'), side: read('side'), rr_entry: read('rr_entry'),
+        stop: read('stop'), target: read('target'), target2: read('target2'),
+        rr_account: scope.account.value, rr_percent: scope.percent.value,
+      });
+      if (scope === calcFields) return body;
+      body.set('rr_position', '1');
+      body.set('entry', read('entry'));
+      const planID = read('plan');
+      const plan = planID && Array.from(plans.options).find((option) => option.value === planID);
+      if (plan) {
+        const levels = plan.dataset;
+        body.set('entry', 'plan');
+        body.set('side', levels.side);
+        body.set('rr_entry', levels.entry);
+        body.set('rr_low', levels.low);
+        body.set('rr_high', levels.high);
+        body.set('stop', read('stop').trim() || levels.stop);
+        body.set('target', read('target').trim() || levels.target);
+        body.set('target2', levels.target2);
+      } else if (read('entry') === 'market') {
+        body.set('rr_entry', current);
+      } else {
+        for (const input of form.querySelectorAll('.chart-pos-ladder input')) {
+          body.set(input.name, input.value);
+        }
+      }
+      return body;
+    }
+
+    function preview(scope) {
+      active = scope;
+      pending?.abort();
+      clearTimeout(timer);
+      scope.result.replaceChildren();
+      drawLevels(null);
+      timer = setTimeout(async () => {
+        const request = new AbortController();
+        pending = request;
+        const body = values(scope);
+        try {
+          const response = await fetch(calculator.action, {
+            method: 'POST', body, signal: request.signal, credentials: 'same-origin',
+          });
+          if (!response.ok) throw new Error();
+          const html = await response.text();
+          if (request.signal.aborted || !root.isConnected) return;
+          scope.result.innerHTML = html;
+          const result = scope.result.querySelector('[data-rr-preview]');
+          if (!result) throw new Error();
+          if (key && result.dataset.validPercent === 'true') {
+            try { localStorage.setItem(key, body.get('rr_percent').trim()); } catch (_) {}
+          }
+          drawLevels(result);
+        } catch (_) {
+          if (!request.signal.aborted && root.isConnected) {
+            scope.result.textContent = '손익비를 계산하지 못했습니다. 입력을 바꿔 다시 시도하세요.';
+          }
+        }
+      }, 180);
+    }
+
+    function edit(event, scope, other) {
+      if (event.target === scope.account || event.target === scope.percent) {
+        if (other) {
+          other.account.value = scope.account.value;
+          other.percent.value = scope.percent.value;
+          other.result.replaceChildren();
+        }
+      }
+      preview(scope);
+    }
+
+    function fill(levels) {
+      const names = {side: 'side', entry: 'rr_entry', stop: 'stop', target: 'target', target2: 'target2'};
+      for (const [key, name] of Object.entries(names)) {
+        calculator.elements.namedItem(name).value = levels[key];
+      }
+      preview(calcFields);
+    }
+
+    calculator.addEventListener('submit', (event) => {
+      event.preventDefault();
+      preview(calcFields);
+    });
+    calculator.addEventListener('input', (event) => {
+      if (event.target !== plans) edit(event, calcFields, posFields);
+    });
+    currentButton.addEventListener('click', () => {
+      calculator.elements.namedItem('rr_entry').value = current;
+      preview(calcFields);
+    });
+    const pattern = calculator.querySelector('[data-rr-fill]');
+    pattern?.addEventListener('click', () => fill(pattern.dataset));
+    plans?.addEventListener('change', (event) => {
+      const option = event.target.selectedOptions[0];
+      if (option?.value) fill(option.dataset);
+    });
+    positionForm?.addEventListener('input', (event) => {
+      if (['size', 'size_mode', 'note'].includes(event.target.name)) return;
+      edit(event, posFields, calcFields);
+    });
+
+    return (bars) => {
+      const latest = bars.findLast((bar) => bar.c)?.c || '';
+      currentButton.disabled = !latest;
+      if (current !== latest) {
+        current = latest;
+        if (posFields && active === posFields && values(posFields).get('entry') === 'market') preview(posFields);
+      }
+    };
+  }
+
   function init(root) {
     if (root.dataset.ready) return;
     root.dataset.ready = '1';
@@ -45,7 +189,10 @@
     const fvgWidth = root.querySelector('.chart-fvg-width');
     const patToggle = root.querySelector('.chart-pat-toggle');
     const seed = root.querySelector('.chart-data');
-    if (!LW || !holder || !seed) return;
+    if (!LW || !holder || !seed) {
+      initRiskReward(root)(seed ? JSON.parse(seed.textContent).bars : []);
+      return;
+    }
     let data = JSON.parse(seed.textContent);
     const tf = data.tf;
     const c = {
@@ -72,6 +219,23 @@
     const candles = chart.addCandlestickSeries({
       upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
       lastValueVisible: false, priceLineVisible: false,
+    });
+    let rrLines = [];
+    const updateRiskReward = initRiskReward(root, (result) => {
+      for (const priceLine of rrLines) candles.removePriceLine(priceLine);
+      rrLines = [];
+      if (!result?.dataset.entry) return;
+      const add = (raw, title, color) => {
+        const price = Number(raw);
+        if (price > 0 && Number.isFinite(price)) {
+          rrLines.push(candles.createPriceLine({price, title, color, lineWidth: 1, lineStyle: LW.LineStyle.Dashed}));
+        }
+      };
+      add(result.dataset.entry, '손익비 진입', c.accent);
+      add(result.dataset.stop, '손익비 손절', c.miss);
+      for (const target of result.querySelectorAll('[data-rr-target]')) {
+        add(target.dataset.rrTarget, '손익비 목표 ' + target.dataset.rrNumber, c.hit);
+      }
     });
     const gaps = chart.addHistogramSeries({ priceScaleId: 'gap', priceLineVisible: false, lastValueVisible: false });
     chart.priceScale('gap').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
@@ -480,6 +644,7 @@
 
     function draw(d) {
       data = d;
+      updateRiskReward(d.bars);
       const source = root.querySelector('.chart-source');
       if (source && d.source) source.textContent = '봉 출처 · ' + d.source;
       overlays.forEach((s) => chart.removeSeries(s));
@@ -879,7 +1044,7 @@
     }
   });
 
-  function scan() { document.querySelectorAll('.chart[data-data-url], .chart[data-practice]').forEach(init); }
+  function scan() { document.querySelectorAll('.chart[data-data-url], .chart[data-practice], .chart:has(.chart-rr-form)').forEach(init); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan); else scan();
   document.addEventListener('htmx:afterSettle', scan);
 })();

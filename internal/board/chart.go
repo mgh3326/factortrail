@@ -81,6 +81,7 @@ type chartView struct {
 	PosSym, PosHide string
 	Positions       []chartPosition
 	PosPlans        []planOption
+	RiskReward      *rrChartView
 	PosMsg, PosErr  string
 }
 
@@ -159,6 +160,7 @@ func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
 // renderChart answers with the chart panel for an htmx request and the whole
 // page otherwise.
 func (s server) renderChart(w http.ResponseWriter, r *http.Request, view chartView, status int) {
+	s.prepareRiskReward(r, &view)
 	if r.Header.Get("HX-Request") == "true" {
 		s.render(w, r, "chart-panel", view, status)
 		return

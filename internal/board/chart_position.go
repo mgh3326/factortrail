@@ -117,8 +117,10 @@ func groupPositions(rows []predictions.PositionEventRow) [][]predictions.Positio
 
 // planOption is one trade plan the open form can start a position from.
 type planOption struct {
-	ID    int64
-	Label string
+	ID       int64
+	Label    string
+	Levels   rrLevels
+	Position bool
 }
 
 type posFact struct{ Label, Value string }
@@ -190,13 +192,10 @@ func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol 
 		results = append(results, res)
 		v.Positions = append(v.Positions, buildChartPosition(res, currency))
 	}
-	if s.plans != nil {
-		v.PosPlans = s.planOptions(ctx, sym, currency)
-	}
 	return results
 }
 
-// planOptions lists the touch-rule plans of a symbol that can start a position.
+// planOptions lists the plans of a symbol and flags those that can start a position.
 func (s server) planOptions(ctx context.Context, sym, currency string) []planOption {
 	plans, err := s.plans.ListPlans(ctx, predictions.PlanFilter{Symbol: sym, Limit: 20})
 	if err != nil {
@@ -204,7 +203,7 @@ func (s server) planOptions(ctx context.Context, sym, currency string) []planOpt
 	}
 	var out []planOption
 	for _, p := range plans {
-		if p.EntryRule != predictions.RuleTouch {
+		if len(p.Targets) == 0 {
 			continue
 		}
 		side := "롱"
@@ -216,7 +215,17 @@ func (s server) planOptions(ctx context.Context, sym, currency string) []planOpt
 		if len(p.Ladder) > 0 {
 			label += " · 사다리 " + strconv.Itoa(len(p.Ladder)) + "단"
 		}
-		out = append(out, planOption{ID: p.ID, Label: label})
+		ladder := planPositionLadder(p)
+		lo, hi := ladderRange(ladder)
+		entry := ""
+		if lo != nil {
+			entry = exactDecimal(adverseEntry(lo, hi, p.Side))
+		}
+		levels := rrLevels{Side: p.Side, Entry: entry, Stop: p.Stop, Target: p.Targets[0], Low: exactDecimal(lo), High: exactDecimal(hi)}
+		if len(p.Targets) > 1 {
+			levels.Target2 = p.Targets[1]
+		}
+		out = append(out, planOption{ID: p.ID, Label: label, Levels: levels, Position: p.EntryRule == predictions.RuleTouch})
 	}
 	return out
 }

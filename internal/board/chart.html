@@ -59,6 +59,7 @@
     {{else}}<p class="muted chart-note">저장한 선이 없습니다. 차트 위에서 종류를 고르고 클릭해 그린 뒤 저장합니다.</p>{{end}}
   </div>
   {{end}}
+  {{template "chart-risk-reward" .}}
   {{if or .PosOn .PosHide}}
   <div class="chart-scores chart-positions" role="group" aria-label="가상 포지션">
     <h3>가상 포지션 <small class="muted">실제 주문이 아닙니다 · 서버가 이벤트 시각 이후의 1분봉으로 체결을 판단 · 기록은 추가만 되고 고치거나 지울 수 없습니다</small></h3>
@@ -92,6 +93,11 @@
             <label>메모 <input type="text" name="note" maxlength="500" autocomplete="off" size="20"></label></span>
           {{if .PosPlans}}<span class="chart-pos-row"><label>매매 계획에서 시작 <select name="plan"><option value="">직접 입력</option>{{range .PosPlans}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</select></label>
             <small class="muted">계획을 고르면 방향·진입 사다리(또는 구간 가장자리)·손절가·1차 목표를 계획에서 가져옵니다</small></span>{{end}}
+          {{with .RiskReward}}<fieldset class="chart-rr-position" data-rr-key="{{.Preference}}">
+            <legend>손익비 미리보기</legend>
+            {{template "rr-budget" false}}
+            <div class="chart-rr-result" aria-live="polite"></div>
+          </fieldset>{{end}}
           <button type="submit">포지션 시작</button>
         </fieldset>
       </form>
