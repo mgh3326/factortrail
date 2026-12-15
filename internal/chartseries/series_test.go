@@ -2,6 +2,7 @@ package chartseries
 
 import (
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -58,6 +59,68 @@ func TestATAggregationSessionEdges(t *testing.T) {
 	}
 	if start, _, _ := Align("us", "US_DAY", at("2026-11-25T14:30:00Z"), time.Hour); !start.IsZero() {
 		t.Fatalf("unknown day market aligned at %v", start)
+	}
+	for _, tc := range []struct {
+		market, segment, minute, start, end string
+		terminal                            bool
+	}{
+		{"kr", "KRX_REGULAR", "2026-11-25T05:00:00Z", "2026-11-25T04:00:00Z", "2026-11-25T06:30:00Z", true},
+		{"us", "US_REGULAR", "2026-11-25T15:00:00Z", "2026-11-25T14:30:00Z", "2026-11-25T18:30:00Z", false},
+	} {
+		start, end, terminal := Align(tc.market, tc.segment, at(tc.minute), 4*time.Hour)
+		if !start.Equal(at(tc.start)) || !end.Equal(at(tc.end)) || terminal != tc.terminal {
+			t.Errorf("4h %s %s got %s–%s terminal=%v", tc.segment, tc.minute, start, end, terminal)
+		}
+	}
+}
+
+func TestFoldCompleteHoursUsesUTCBucketsAndDropsIncomplete(t *testing.T) {
+	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	hour := func(i int) Bar {
+		open := strconv.Itoa(100 + i)
+		return Bar{
+			Row: Row{At: base.Add(time.Duration(i) * time.Hour), Venue: "upbit",
+				Open: open, High: strconv.Itoa(101 + i), Low: strconv.Itoa(99 + i), Close: strconv.Itoa(100 + i), Volume: "1"},
+			End: base.Add(time.Duration(i+1) * time.Hour), Complete: true, Expected: 60, Present: 60,
+		}
+	}
+	newHours := func() []Bar {
+		out := make([]Bar, 0, 24)
+		for i := 0; i < 24; i++ {
+			out = append(out, hour(i))
+		}
+		return out
+	}
+	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "12h", From: base, Until: base.Add(24 * time.Hour), AsOf: base.Add(24 * time.Hour)}
+
+	full := FoldCompleteHours(q, newHours())
+	if len(full) != 2 {
+		t.Fatalf("full day folded into %d bars, want 2", len(full))
+	}
+	first := full[0]
+	if !first.At.Equal(base) || !first.End.Equal(base.Add(12*time.Hour)) {
+		t.Fatalf("first bucket %s..%s, want UTC %s..%s", first.At, first.End, base, base.Add(12*time.Hour))
+	}
+	if first.Open != "100" || first.High != "112" || first.Low != "99" || first.Close != "111" || first.Volume != "12" ||
+		first.Expected != 12 || first.Present != 12 || !first.Complete {
+		t.Errorf("folded first bar = %+v", first)
+	}
+	second := full[1]
+	if !second.At.Equal(base.Add(12*time.Hour)) || !second.End.Equal(base.Add(24*time.Hour)) {
+		t.Errorf("second bucket %s..%s is not the UTC afternoon bucket", second.At, second.End)
+	}
+
+	for _, missing := range []bool{false, true} {
+		rows := newHours()
+		if missing {
+			rows = append(rows[:15], rows[16:]...)
+		} else {
+			rows[15].Complete = false
+		}
+		folded := FoldCompleteHours(q, rows)
+		if len(folded) != 1 || !folded[0].At.Equal(base) {
+			t.Errorf("missing=%v incomplete afternoon bucket folded into %+v", missing, folded)
+		}
 	}
 }
 
