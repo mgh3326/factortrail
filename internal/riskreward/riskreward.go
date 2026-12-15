@@ -71,6 +71,26 @@ func ValidPercent(s string) bool {
 
 // Calculate returns either a complete preview or a closed reason and no values.
 func Calculate(in Input) (Result, Reason) {
+	return CalculatePrices(in, Prices{})
+}
+
+// Prices supplies exact computed prices in place of decimal inputs. A nil
+// field uses the corresponding decimal input. CalculatePrices leaves the
+// supplied rationals unchanged.
+type Prices struct {
+	Entry, Stop *big.Rat
+	Targets     []*big.Rat
+}
+
+func calculationPrice(text string, exact *big.Rat) (*big.Rat, bool) {
+	if exact != nil {
+		return exact, exact.Sign() > 0
+	}
+	return PositiveDecimal(text)
+}
+
+// CalculatePrices evaluates levels that may have nonterminating decimal expansions.
+func CalculatePrices(in Input, prices Prices) (Result, Reason) {
 	bps, decimals, ok := MarketTerms(in.Market)
 	if !ok {
 		return Result{}, InvalidMarket
@@ -78,11 +98,11 @@ func Calculate(in Input) (Result, Reason) {
 	if in.Side != "long" && in.Side != "short" {
 		return Result{}, InvalidSide
 	}
-	entry, ok := PositiveDecimal(in.Entry)
+	entry, ok := calculationPrice(in.Entry, prices.Entry)
 	if !ok {
 		return Result{}, InvalidEntry
 	}
-	stop, ok := PositiveDecimal(in.Stop)
+	stop, ok := calculationPrice(in.Stop, prices.Stop)
 	if !ok {
 		return Result{}, InvalidStop
 	}
@@ -97,14 +117,24 @@ func Calculate(in Input) (Result, Reason) {
 	if risk.Sign() != direction {
 		return Result{}, WrongStopSide
 	}
-	if len(in.Targets) < 1 || len(in.Targets) > 2 {
+	targetCount := len(in.Targets)
+	if prices.Targets != nil {
+		targetCount = len(prices.Targets)
+	}
+	if targetCount < 1 || targetCount > 2 {
 		return Result{}, InvalidTargets
 	}
 	risk.Abs(risk)
 	cost := new(big.Rat).Mul(entry, big.NewRat(bps, 10000))
 	out := Result{Risk: risk, Cost: cost, NetRisk: new(big.Rat).Add(risk, cost)}
-	for _, raw := range in.Targets {
-		target, ok := PositiveDecimal(raw)
+	for i := range targetCount {
+		var target *big.Rat
+		var ok bool
+		if prices.Targets != nil {
+			target, ok = calculationPrice("", prices.Targets[i])
+		} else {
+			target, ok = PositiveDecimal(in.Targets[i])
+		}
 		if !ok {
 			return Result{}, InvalidTarget
 		}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/memo"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 )
 
 // The pattern list (hk 8986) is the open pattern-v1 candidates of a bounded
@@ -50,6 +51,7 @@ type patternCandidate struct {
 	CloseAt                  time.Time
 	DistancePct              float64
 	distance                 *big.Rat
+	RR                       rrListRow
 }
 
 type patternScan struct {
@@ -60,12 +62,16 @@ type patternScan struct {
 	ReadAt   time.Time
 }
 
-type patternFilter struct{ Market, TF, Kind, State string }
+type patternFilter struct {
+	rrListFilter
+	Market, TF, Kind, State string
+}
 
 func parsePatternFilter(q url.Values) (patternFilter, bool) {
-	var f patternFilter
+	rr, rrOK := listRRFilter(q)
+	f := patternFilter{rrListFilter: rr}
 	for key := range q {
-		if key != "market" && key != "tf" && key != "kind" && key != "state" && key != "state_group" {
+		if key != "market" && key != "tf" && key != "kind" && key != "state" && key != "state_group" && key != "rr_min" && key != "rr_sort" {
 			return f, false
 		}
 	}
@@ -73,7 +79,7 @@ func parsePatternFilter(q url.Values) (patternFilter, bool) {
 	if f.State == "" {
 		f.State = q.Get("state_group")
 	}
-	ok := (f.Market == "" || patternMarketNames[f.Market] != "") &&
+	ok := rrOK && (f.Market == "" || patternMarketNames[f.Market] != "") &&
 		(f.TF == "" || f.TF == "1h" || f.TF == "1d") &&
 		(f.Kind == "" || patKindText[f.Kind] != "") &&
 		(f.State == "" || f.State == "active" || f.State == "ended" || f.State == "rejected")
@@ -227,7 +233,7 @@ func patternUnproven(d *chartData, p jPattern, now time.Time) bool {
 	formedAt := time.Unix(p.FormedT, 0)
 	firstExtreme := int64(0)
 	if p.Kind == chartseries.PatternDoubleTop || p.Kind == chartseries.PatternDoubleBottom ||
-		p.diamond != nil || p.headAndShoulders != nil {
+		p.diamond != nil || p.headAndShoulders != nil || p.lines != nil || p.continuation != nil {
 		firstExtreme = p.FirstT
 	}
 	var latestEnd time.Time
@@ -279,7 +285,11 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 			level = p.headAndShoulders.Neckline.PriceAt(last.at)
 			p.Neck = displayNumber(ratString(level), d.Currency, displayPrice)
 		}
-		if level == nil || (p.diamond == nil && p.headAndShoulders == nil && level.Sign() <= 0) {
+		if p.lines != nil && level == nil {
+			level = nearestLineBoundary(p, last)
+			p.Neck = displayNumber(ratString(level), d.Currency, displayPrice)
+		}
+		if level == nil || (p.diamond == nil && p.headAndShoulders == nil && p.lines == nil && level.Sign() <= 0) {
 			continue
 		}
 		if patternUnproven(d, p, now) {
@@ -293,17 +303,112 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 		row.distance = new(big.Rat).Abs(gap)
 		row.DistancePct, _ = gap.Float64()
 		row.Close, row.CloseAt = displayNumber(last.text, d.Currency, displayPrice), last.at
+		row.RR = patternRiskReward(row.Market, p, last, level)
 		out = append(out, row)
 	}
 	return out, dropped
+}
+
+func patternRiskReward(market string, p jPattern, last *reference, breakout *big.Rat) rrListRow {
+	levels := p.listLevels
+	var prices riskreward.Prices
+	var target *big.Rat
+	basis := "마지막 마감 종가 기준"
+	levels.Entry = last.text
+	if !p.listBroken {
+		basis = "돌파 수준 기준"
+		prices.Entry = breakout
+		levels.Entry = exactDecimal(breakout)
+	}
+	if d := p.diamond; d != nil {
+		if !p.listBroken {
+			upper := d.UpperRight.PriceAt(last.at)
+			if breakout.Cmp(upper) == 0 {
+				levels.Side = "long"
+			} else {
+				levels.Side = "short"
+			}
+		}
+		if levels.Side == "long" {
+			prices.Stop, target = d.LongApexStop, d.LongTarget
+		} else {
+			prices.Stop, target = d.ShortApexStop, d.ShortTarget
+		}
+		if !p.listBroken {
+			target = projectedPatternTarget(breakout, d.Height, levels.Side)
+		}
+	}
+	if h := p.headAndShoulders; h != nil {
+		prices.Stop, target = h.ShoulderStop, h.Target
+		if !p.listBroken {
+			target = projectedPatternTarget(breakout, h.Height, levels.Side)
+		}
+	}
+	if l := p.lines; l != nil {
+		stop := l.LineStop
+		target = l.Target
+		if !p.listBroken {
+			upper, lower := l.Upper.PriceAt(last.at), l.Lower.PriceAt(last.at)
+			levels.Side, stop = "short", upper
+			if breakout.Cmp(upper) == 0 {
+				levels.Side, stop = "long", lower
+			}
+			target = projectedPatternTarget(breakout, l.Height, levels.Side)
+		} else if l.PivotStop != nil && stop != nil {
+			// Use the first stop reached in the adverse direction, as the pattern detector does.
+			if levels.Side == "long" && l.PivotStop.Cmp(stop) > 0 ||
+				levels.Side == "short" && l.PivotStop.Cmp(stop) < 0 {
+				stop = l.PivotStop
+			}
+		}
+		prices.Stop = stop
+	}
+	if c := p.continuation; c != nil {
+		levels.Side = "long"
+		opposite := c.Lower
+		if !c.Up {
+			levels.Side, opposite = "short", c.Upper
+		}
+		prices.Stop, target = c.BoundaryStop, c.Target
+		if !p.listBroken {
+			prices.Stop = opposite.PriceAt(time.Unix(p.SecondT, 0))
+			target = projectedPatternTarget(breakout, c.PoleLength, levels.Side)
+		}
+	}
+	if prices.Stop != nil {
+		levels.Stop = exactDecimal(prices.Stop)
+	}
+	if target != nil {
+		levels.Target = exactDecimal(target)
+		prices.Targets = []*big.Rat{target}
+	}
+	return newRRListRowPrices(market, basis+" · "+levels.Entry, levels, prices)
+}
+
+func projectedPatternTarget(entry, height *big.Rat, side string) *big.Rat {
+	if side == "short" {
+		return new(big.Rat).Sub(entry, height)
+	}
+	return new(big.Rat).Add(entry, height)
 }
 
 // Pending diamonds are sorted by the nearer boundary at the last close.
 func nearestDiamondBoundary(p jPattern, last *reference) *big.Rat {
 	upper := p.diamond.UpperRight.PriceAt(last.at)
 	lower := p.diamond.LowerRight.PriceAt(last.at)
-	upperGap := new(big.Rat).Sub(upper, last.close)
-	lowerGap := new(big.Rat).Sub(lower, last.close)
+	return nearerBoundary(upper, lower, last.close)
+}
+
+// Pending triangles, wedges and rectangles use the nearer boundary too.
+func nearestLineBoundary(p jPattern, last *reference) *big.Rat {
+	upper := p.lines.Upper.PriceAt(last.at)
+	lower := p.lines.Lower.PriceAt(last.at)
+	return nearerBoundary(upper, lower, last.close)
+}
+
+func nearerBoundary(upper, lower, close *big.Rat) *big.Rat {
+	upperGap := new(big.Rat).Sub(upper, close)
+	lowerGap := new(big.Rat).Sub(lower, close)
 	if upperGap.Abs(upperGap).Cmp(lowerGap.Abs(lowerGap)) < 0 {
 		return upper
 	}
@@ -311,6 +416,8 @@ func nearestDiamondBoundary(p jPattern, last *reference) *big.Rat {
 }
 
 type patternListRow struct {
+	RR                                                                                       rrListRow
+	RRURL                                                                                    string
 	Symbol, Name, Market, TF, Kind, Formed, State, Neck, Distance, Levels, Flags, Close, URL string
 }
 
@@ -323,6 +430,7 @@ type patternFailureRow struct{ Symbol, Market, TF, Reason, URL string }
 
 type patternsPage struct {
 	patternFilter
+	Budget   rrListBudget
 	Sources  []patternSourceRow
 	Rows     []patternListRow
 	Failures []patternFailureRow
@@ -345,6 +453,14 @@ func (patternsPage) Kinds() []link {
 		{Name: patKindText[chartseries.PatternDiamondBottom], URL: chartseries.PatternDiamondBottom},
 		{Name: patKindText[chartseries.PatternHeadAndShoulders], URL: chartseries.PatternHeadAndShoulders},
 		{Name: patKindText[chartseries.PatternInverseHeadAndShoulders], URL: chartseries.PatternInverseHeadAndShoulders},
+		{Name: patKindText[chartseries.PatternAscendingTriangle], URL: chartseries.PatternAscendingTriangle},
+		{Name: patKindText[chartseries.PatternDescendingTriangle], URL: chartseries.PatternDescendingTriangle},
+		{Name: patKindText[chartseries.PatternSymmetricalTriangle], URL: chartseries.PatternSymmetricalTriangle},
+		{Name: patKindText[chartseries.PatternRisingWedge], URL: chartseries.PatternRisingWedge},
+		{Name: patKindText[chartseries.PatternFallingWedge], URL: chartseries.PatternFallingWedge},
+		{Name: patKindText[chartseries.PatternRectangle], URL: chartseries.PatternRectangle},
+		{Name: patKindText[chartseries.PatternFlag], URL: chartseries.PatternFlag},
+		{Name: patKindText[chartseries.PatternPennant], URL: chartseries.PatternPennant},
 	}
 }
 
@@ -353,6 +469,10 @@ func (s server) patternsPage(w http.ResponseWriter, r *http.Request) {
 	filter, ok := parsePatternFilter(query)
 	if err != nil || !ok {
 		http.NotFound(w, r)
+		return
+	}
+	budget, ok := readListBudget(w, r)
+	if !ok {
 		return
 	}
 	var groups []patternGroup
@@ -371,7 +491,12 @@ func (s server) patternsPage(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	s.render(w, r, "patterns-page", newPatternsPage(filter, groups, scans, errs), http.StatusOK)
+	page := newPatternsPage(filter, groups, scans, errs)
+	page.Budget = budget
+	for i := range page.Rows {
+		page.Rows[i].RR.size(budget)
+	}
+	s.render(w, r, "patterns-page", page, http.StatusOK)
 }
 
 func newPatternsPage(filter patternFilter, groups []patternGroup, scans []patternScan, errs []error) patternsPage {
@@ -426,20 +551,25 @@ func newPatternsPage(filter patternFilter, groups []patternGroup, scans []patter
 	for _, p := range patterns {
 		page.Rows = append(page.Rows, newPatternRow(p))
 	}
+	page.Rows = selectRRRows(page.Rows, filter.rrListFilter, func(row *patternListRow) *rrListRow { return &row.RR })
 	return page
 }
 
 func newPatternRow(p patternCandidate) patternListRow {
 	row := patternListRow{
+		RR:     p.RR,
 		Symbol: p.Symbol, Name: p.Name, Market: patternMarketNames[p.Market], TF: p.TF,
 		Kind: patKindText[p.Pattern.Kind], Formed: chartTime(p.Formed, p.TF) + " KST", State: patternStateText(p.Pattern.Kind, p.Pattern.State),
 		Neck: p.Pattern.Neck, Distance: strconv.FormatFloat(p.DistancePct, 'f', 2, 64) + "%",
 		Close: p.Close + " (" + chartTime(p.CloseAt, p.TF) + " 봉)", URL: chartLink(p.Market, p.Symbol, p.TF),
 	}
+	if p.RR.Market != "" {
+		row.RRURL = rrChartLink(p.Market, p.Symbol, p.TF, p.RR.Levels)
+	}
 	if p.DistancePct > 0 {
 		row.Distance = "+" + row.Distance
 	}
-	if p.Pattern.diamond != nil || p.Pattern.headAndShoulders != nil {
+	if p.Pattern.diamond != nil || p.Pattern.headAndShoulders != nil || p.Pattern.lines != nil || p.Pattern.continuation != nil {
 		row.Levels, row.Flags = p.Pattern.reversalLevels, p.Pattern.reversalFlags
 		if row.Flags == "" {
 			row.Flags = "—"

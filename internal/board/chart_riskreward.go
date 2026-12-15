@@ -17,6 +17,7 @@ type rrLevels struct{ Side, Entry, Stop, Target, Target2, Low, High string }
 type rrChartView struct {
 	Preference string
 	Pattern    rrLevels
+	Prefill    *rrLevels
 	Plans      []planOption
 }
 
@@ -37,6 +38,14 @@ func (s server) prepareRiskReward(r *http.Request, v *chartView) {
 				rr.Pattern = p
 				break
 			}
+		}
+	}
+	if q := r.URL.Query(); v.Practice == nil && q.Has("rr_side") {
+		values := rrLevels{Side: q.Get("rr_side"), Entry: q.Get("rr_entry"), Stop: q.Get("rr_stop"),
+			Target: q.Get("rr_target"), Target2: q.Get("rr_target2")}
+		if (values.Side == "long" || values.Side == "short") && len(values.Entry) <= 80 &&
+			len(values.Stop) <= 80 && len(values.Target) <= 80 && len(values.Target2) <= 80 {
+			rr.Prefill = &values
 		}
 	}
 	v.RiskReward = rr

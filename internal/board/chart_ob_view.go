@@ -144,6 +144,7 @@ func addOrderBlocks(v *chartView, d *chartData, in obChartInput) {
 		}
 		j.Title = side + " 오더블록 " + obRule + " · " + support + " · 박스 " + j.Bottom + "–" + j.Top + " · 손절 " + j.Stop
 		d.OB = append(d.OB, j)
+		d.obEdges = append(d.obEdges, zoneEdges{ob.Top, ob.Bottom})
 	}
 	// The list: the last five boxes, newest first.
 	for i := len(d.OB) - 1; i >= 0 && len(v.OBRows) < obListRows; i-- {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 	"github.com/mgh3326/factortrail/internal/tradeplanscore"
 )
 
@@ -84,6 +85,8 @@ type planChart struct {
 
 // planCard is one plan with its result and chart.
 type planCard struct {
+	RR                  rrListRow
+	RRURL               string
 	ID                  int64
 	Mode, ModeKey       string
 	KindLabel, Author   string
@@ -118,15 +121,19 @@ type planAggRow struct {
 }
 
 type plansPage struct {
-	Filters []link
-	Kinds   []link
-	Rows    []planAggRow
-	Context []planAggRow
-	Cards   []planCard
-	Notes   []string
-	ReadAt  string
-	Empty   bool
-	Problem string
+	rrListFilter
+	Budget                 rrListBudget
+	RecordMode, AuthorKind string
+	RRFilteredEmpty        bool
+	Filters                []link
+	Kinds                  []link
+	Rows                   []planAggRow
+	Context                []planAggRow
+	Cards                  []planCard
+	Notes                  []string
+	ReadAt                 string
+	Empty                  bool
+	Problem                string
 }
 
 func planModeLabel(mode string) string {
@@ -262,17 +269,22 @@ func aggRow(a tradeplanscore.Aggregate) planAggRow {
 func (s server) plansPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := predictions.PlanFilter{RecordMode: q.Get("record_mode"), AuthorKind: q.Get("author_kind"), Limit: predictions.MaxListLimit}
-	if f.Validate() != nil || s.plans == nil {
+	rr, ok := listRRFilter(q)
+	if !ok || f.Validate() != nil || s.plans == nil {
 		http.NotFound(w, r)
 		return
 	}
+	budget, ok := readListBudget(w, r)
+	if !ok {
+		return
+	}
 	now := nowFunc().UTC()
-	page := plansPage{ReadAt: now.In(kst).Format("01-02 15:04") + " KST"}
+	page := plansPage{rrListFilter: rr, Budget: budget, RecordMode: f.RecordMode, AuthorKind: f.AuthorKind, ReadAt: now.In(kst).Format("01-02 15:04") + " KST"}
 	for _, m := range []struct{ key, label string }{{"", "전체"}, {predictions.RecordLive, "라이브"}, {predictions.RecordRetro, "사후 기록"}} {
-		page.Filters = append(page.Filters, link{Name: m.label, URL: plansURL(m.key, f.AuthorKind), Current: m.key == f.RecordMode})
+		page.Filters = append(page.Filters, link{Name: m.label, URL: plansRRURL(m.key, f.AuthorKind, rr), Current: m.key == f.RecordMode})
 	}
 	for _, k := range []struct{ key, label string }{{"", "전체"}, {predictions.AuthorOperator, "운영자"}, {predictions.AuthorClaude, "Claude"}, {predictions.AuthorAnalyst, "분석가"}, {predictions.AuthorRule, "규칙"}} {
-		page.Kinds = append(page.Kinds, link{Name: k.label, URL: plansURL(f.RecordMode, k.key), Current: k.key == f.AuthorKind})
+		page.Kinds = append(page.Kinds, link{Name: k.label, URL: plansRRURL(f.RecordMode, k.key, rr), Current: k.key == f.AuthorKind})
 	}
 	rows, err := s.plans.ListPlans(r.Context(), f)
 	switch {
@@ -292,10 +304,80 @@ func (s server) plansPage(w http.ResponseWriter, r *http.Request) {
 			page.Context = append(page.Context, aggRow(a))
 		}
 		for _, sc := range report.Rows {
-			page.Cards = append(page.Cards, planCardOf(sc))
+			card := planCardOf(sc)
+			card.RR, card.RRURL = planRiskReward(sc.PlanRow)
+			page.Cards = append(page.Cards, card)
+		}
+		page.Cards = selectRRRows(page.Cards, rr, func(card *planCard) *rrListRow { return &card.RR })
+		page.RRFilteredEmpty = rr.RRMin != "" && len(page.Cards) == 0
+		for i := range page.Cards {
+			page.Cards[i].RR.size(budget)
 		}
 	}
 	s.render(w, r, "plans-page", page, http.StatusOK)
+}
+
+func plansRRURL(mode, kind string, filter rrListFilter) string {
+	path, query, _ := strings.Cut(plansURL(mode, kind), "?")
+	if filter.RRMin == "" && filter.RRSort == "" {
+		return plansURL(mode, kind)
+	}
+	q, _ := url.ParseQuery(query)
+	if filter.RRMin != "" {
+		q.Set("rr_min", filter.RRMin)
+	}
+	if filter.RRSort != "" {
+		q.Set("rr_sort", filter.RRSort)
+	}
+	return path + "?" + q.Encode()
+}
+
+func planRiskReward(p predictions.PlanRow) (rrListRow, string) {
+	sym, err := predictionscore.ParseSymbol(p.Symbol)
+	market := strings.ToLower(sym.Exchange)
+	levels := rrLevels{Side: p.Side, Stop: p.Stop}
+	var lo, hi *big.Rat
+	for _, level := range planPositionLadder(p) {
+		price, ok := riskreward.PositiveDecimal(level.Price)
+		if !ok {
+			lo, hi = nil, nil
+			break
+		}
+		if lo == nil || price.Cmp(lo) < 0 {
+			lo = price
+		}
+		if hi == nil || price.Cmp(hi) > 0 {
+			hi = price
+		}
+	}
+	levels.Entry = exactDecimal(adverseEntry(lo, hi, p.Side))
+	if len(p.Targets) > 0 {
+		levels.Target = p.Targets[0]
+	}
+	if len(p.Targets) > 1 {
+		levels.Target2 = p.Targets[1]
+	}
+	row := newRRListRow(market, "", levels)
+	if err != nil {
+		return row, ""
+	}
+	symbol := sym.Ticker
+	if sym.ATSymbol != "" {
+		symbol = sym.ATSymbol
+		row.Currency, _, _ = strings.Cut(symbol, "-")
+	} else {
+		row.Currency = ""
+		for _, quote := range rrCurrencies {
+			if len(symbol) > len(quote) && len(quote) > len(row.Currency) && strings.HasSuffix(symbol, quote) {
+				row.Currency = quote
+			}
+		}
+	}
+	tf := p.TF
+	if chartMarketStep(market, tf) == 0 {
+		tf = "1h"
+	}
+	return row, rrChartLink(market, symbol, tf, levels)
 }
 
 func plansURL(mode, kind string) string {
