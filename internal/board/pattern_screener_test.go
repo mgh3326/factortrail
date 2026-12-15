@@ -20,6 +20,18 @@ type fakePatternStore struct {
 	storeErr   error
 	runsCalls  int
 	storeCalls int
+	// evidence is keyed by market|tf|symbol|kind|direction (hk 9123).
+	evidence      map[string]PatternChartEvidence
+	evidenceErr   error
+	evidenceCalls int
+}
+
+func (f *fakePatternStore) ReadPatternChartEvidence(_ context.Context, market, tf, symbol, kind, direction string) (PatternChartEvidence, error) {
+	f.evidenceCalls++
+	if f.evidenceErr != nil {
+		return PatternChartEvidence{}, f.evidenceErr
+	}
+	return f.evidence[strings.Join([]string{market, tf, symbol, kind, direction}, "|")], nil
 }
 
 func (f *fakePatternStore) ReadPatternRuns(context.Context) ([]PatternRunInfo, error) {

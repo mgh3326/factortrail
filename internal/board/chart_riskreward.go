@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	"github.com/mgh3326/factortrail/internal/riskreward"
 )
@@ -19,6 +20,9 @@ type rrChartView struct {
 	Pattern    rrLevels
 	Prefill    *rrLevels
 	Plans      []planOption
+	// Stat names the stored statistic of the pattern the preview shows; nil
+	// unless the store is enabled and keeps that kind (hk 9123).
+	Stat *chartPatternStat
 }
 
 func (s server) prepareRiskReward(r *http.Request, v *chartView) {
@@ -29,16 +33,22 @@ func (s server) prepareRiskReward(r *http.Request, v *chartView) {
 	if id, ok := auth.IdentityFrom(r.Context()); ok && id.Email != "" {
 		rr.Preference = fmt.Sprintf("%x", sha256.Sum256([]byte(auth.PrincipalKey(id.Email))))
 	}
+	var patternKind, patternSide string
 	if v.Practice != nil && v.Practice.CupPreview != nil {
 		p := v.Practice.CupPreview
 		rr.Pattern = rrLevels{Side: "long", Entry: p.Neckline, Stop: p.Stop, Target: p.MinTarget, Target2: p.MaxTarget}
+		patternKind, patternSide = chartseries.PatternCup, "long"
 	} else if v.Data != nil {
 		for i := len(v.Data.Patterns) - 1; i >= 0; i-- {
 			if p := v.Data.Patterns[i].rr; p.Entry != "" {
 				rr.Pattern = p
+				patternKind, patternSide = v.Data.Patterns[i].Kind, p.Side
 				break
 			}
 		}
+	}
+	if stored, direction := storedPatternKey(patternKind, patternSide); stored != "" && s.patternStore != nil {
+		rr.Stat = &chartPatternStat{Symbol: v.Symbol, TF: v.TF, Kind: stored, Direction: direction}
 	}
 	if q := r.URL.Query(); v.Practice == nil && q.Has("rr_side") {
 		values := rrLevels{Side: q.Get("rr_side"), Entry: q.Get("rr_entry"), Stop: q.Get("rr_stop"),
@@ -67,7 +77,17 @@ type rrPreview struct {
 	Entry, Stop, Quantity, Loss, Budget, Basis, Reason string
 	PercentValid                                       bool
 	Rows                                               []rrPreviewRow
+	// planned is the priced trade the stored expected value is computed from.
+	planned *rrPlanned
+	// StatEV is the expected value under the stored statistic, StatSample its
+	// sample; StatErr says why the statistic could not be read.
+	StatEV, StatErr, StatTitle string
+	StatSample                 int64
 }
+
+// rrPlanned is the trade a preview priced: entry, stop, and the ratio to the
+// first target.
+type rrPlanned struct{ entry, stop, ratio *big.Rat }
 
 type rrPreviewRow struct {
 	Number                                          int
@@ -99,7 +119,9 @@ func (s server) chartRiskReward(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 		return
 	}
-	s.render(w, r, "rr-preview", riskRewardPreview(r), http.StatusOK)
+	view := riskRewardPreview(r)
+	s.attachPlannedPatternEV(r, &view)
+	s.render(w, r, "rr-preview", view, http.StatusOK)
 }
 
 func riskRewardPreview(r *http.Request) rrPreview {
@@ -151,6 +173,13 @@ func riskRewardPreview(r *http.Request) rrPreview {
 	view.Entry, view.Stop = in.Entry, in.Stop
 	if out.Quantity != nil {
 		view.Quantity, view.Loss, view.Budget = exactDecimal(out.Quantity), exactDecimal(out.Loss), exactDecimal(out.Budget)
+	}
+	// out.Targets[0] is the first target only when it was entered; with a blank
+	// first target it holds the second target's result.
+	if len(out.Targets) > 0 && targets[0] != "" {
+		entry, _ := parsePatternRat(in.Entry)
+		stop, _ := parsePatternRat(in.Stop)
+		view.planned = &rrPlanned{entry: entry, stop: stop, ratio: out.Targets[0].Ratio}
 	}
 	resultIndex := 0
 	for i, target := range targets {

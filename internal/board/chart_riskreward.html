@@ -5,6 +5,7 @@
   <form class="chart-pos-form chart-rr-form" method="post" action="/symbol/chart/risk-reward" data-rr-key="{{.RiskReward.Preference}}"{{if .RiskReward.Prefill}} data-rr-prefilled{{end}}>
     {{$prefill := .RiskReward.Prefill}}
     <input type="hidden" name="market" value="{{.Market}}">
+    {{with .RiskReward.Stat}}<input type="hidden" name="symbol" value="{{.Symbol}}"><input type="hidden" name="tf" value="{{.TF}}"><input type="hidden" name="stat_kind" value="{{.Kind}}"><input type="hidden" name="stat_direction" value="{{.Direction}}">{{end}}
     <div class="chart-pos-row">
       <label>방향 <select name="side"><option value="long">매수</option><option value="short"{{if $prefill}}{{if eq $prefill.Side "short"}} selected{{end}}{{end}}>매도</option></select></label>
       <label>진입가 <input name="rr_entry"{{with $prefill}} value="{{.Entry}}"{{end}} inputmode="decimal" size="12" maxlength="80"></label>
@@ -53,6 +54,8 @@
   </table></div>
   {{if .Budget}}<p class="chart-note">위험 예산 {{.Budget}} · 수량 {{.Quantity}} · 비용 포함 손실액 {{.Loss}}</p>
   {{else}}<p class="muted chart-note">계좌 금액을 입력하면 위험 예산에 맞는 수량과 손실액을 계산합니다.</p>{{end}}
+  {{if .StatEV}}<p class="chart-note" title="{{.StatTitle}}">기대값(과거 통계) {{.StatEV}} · 표본 n={{.StatSample}}</p>{{end}}
+  {{if .StatErr}}<p class="muted chart-note">{{.StatErr}}</p>{{end}}
   {{end}}
 </div>
 {{end}}
