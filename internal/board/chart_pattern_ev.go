@@ -42,7 +42,9 @@ func storedPatternKey(kind, side string) (string, string) {
 
 // chartPatternStatForm reads the stored-statistic fields of the preview form.
 // Anything that does not name a stored kind, direction, timeframe or symbol
-// disables the lookup.
+// disables the lookup. So does a trade side that differs from the stored
+// direction: the side is editable (the 방향 select, a plan's side), while the
+// statistic belongs to the pattern, so a mismatch would score the wrong trade.
 func chartPatternStatForm(r *http.Request) (chartPatternStat, bool) {
 	stat := chartPatternStat{
 		Symbol: form(r, "symbol"), TF: form(r, "tf"),
@@ -51,7 +53,8 @@ func chartPatternStatForm(r *http.Request) (chartPatternStat, bool) {
 	market := form(r, "market")
 	ok := storedPatternMarkets[market] != "" && storedPatternTFSupported(market, stat.TF) &&
 		stat.Symbol != "" && len(stat.Symbol) <= 80 && storedPatKindText[stat.Kind] != "" &&
-		(stat.Direction == "up" || stat.Direction == "down")
+		(stat.Direction == "up" || stat.Direction == "down") &&
+		patternStatDirection[form(r, "side")] == stat.Direction
 	return stat, ok
 }
 

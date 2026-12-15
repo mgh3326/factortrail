@@ -154,6 +154,27 @@ func TestChartRiskRewardPreviewShowsStoredExpectedValue(t *testing.T) {
 	}
 }
 
+func TestChartRiskRewardPreviewScoresMatchingShortSide(t *testing.T) {
+	store := &fakePatternStore{evidence: map[string]PatternChartEvidence{
+		"kr|1d|005930|double_top|down": plannedEVEvidence(),
+	}}
+	h, err := New(&fixture{}, WithPatternStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A short trade (stop above entry, target below) on a down statistic is scored.
+	form := plannedPreviewForm("double_top")
+	form.Set("side", "short")
+	form.Set("stat_direction", "down")
+	form.Set("stop", "105")
+	form.Set("target", "90")
+	rec := postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
+	requireText(t, rec.Body.String(), "기대값(과거 통계)")
+	if store.evidenceCalls != 1 {
+		t.Fatalf("matching short side reads = %d, want 1", store.evidenceCalls)
+	}
+}
+
 func TestChartRiskRewardPreviewSkipsStoredLookupWithoutValidStat(t *testing.T) {
 	store := chartPreviewStore()
 	h, err := New(&fixture{}, WithPatternStore(store))
@@ -165,7 +186,16 @@ func TestChartRiskRewardPreviewSkipsStoredLookupWithoutValidStat(t *testing.T) {
 		withoutStat.Del(key)
 	}
 	bad := plannedPreviewForm("zigzag")
-	for name, form := range map[string]url.Values{"no stat fields": withoutStat, "unknown kind": bad} {
+	// The stored statistic is an up (long) statistic: a short side, whether
+	// from the 방향 select or a short plan, must not be scored with it.
+	// A valid short trade: the stop is above the entry and the target below it.
+	shortSide := plannedPreviewForm("cup_handle")
+	shortSide.Set("side", "short")
+	shortSide.Set("stop", "105")
+	shortSide.Set("target", "90")
+	for name, form := range map[string]url.Values{
+		"no stat fields": withoutStat, "unknown kind": bad, "short side on up statistic": shortSide,
+	} {
 		rec := postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d", name, rec.Code)
