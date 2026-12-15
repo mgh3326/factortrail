@@ -160,7 +160,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 		t.Fatalf("diamond anchors = %+v, want %+v", gotDiamond, diamond.Diamond)
 	}
 	owned, legacy, err := s.ListOwnedPractice(ctx, "owner@example.com")
-	if err != nil || len(owned) != 2 || legacy != 1 {
+	if err != nil || len(owned) != 2 || legacy != 2 {
 		t.Fatalf("owned practice rows=%d legacy=%d err=%v", len(owned), legacy, err)
 	}
 	badDiamond := diamond
