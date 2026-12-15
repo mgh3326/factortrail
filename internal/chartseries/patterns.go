@@ -46,6 +46,8 @@ const (
 	PatternRisingWedge         = "rising_wedge"
 	PatternFallingWedge        = "falling_wedge"
 	PatternRectangle           = "rectangle"
+	PatternFlag                = "flag"
+	PatternPennant             = "pennant"
 )
 
 // pattern-v1 states. Rejected states mark a candidate that matched the shape
@@ -138,6 +140,7 @@ type Pattern struct {
 	BreakUp          bool                // direction of a breakout, including terminal states
 	Diamond          *DiamondPriceLevels // diamond only
 	HeadAndShoulders *HeadAndShouldersLevels
+	Continuation     *ContinuationLevels
 	Lines            *LinePatternLevels // triangle, wedge or rectangle only
 	PullbackAt       time.Time          // first later bar touching the broken boundary
 }
@@ -277,6 +280,10 @@ func DetectPatterns(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
 			out = append(out, p)
 		}
 		for _, p := range linePatterns(rows, hs, ls) {
+			p.Venue, p.Segment = key.venue, key.segment
+			out = append(out, p)
+		}
+		for _, p := range continuationPatterns(rows) {
 			p.Venue, p.Segment = key.venue, key.segment
 			out = append(out, p)
 		}
