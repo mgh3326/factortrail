@@ -107,7 +107,7 @@
       <thead><tr><th scope="col">계획</th><th scope="col">가격</th><th scope="col">기한</th><th scope="col">결과</th></tr></thead>
       <tbody>{{range .Rows}}
       <tr>
-        <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .Note}}<br>{{.}}{{end}}</th>
+        <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .DoubleGuess}}<br>내 분류 {{.}}{{end}}{{with .Note}}<br>{{.}}{{end}}</th>
         <td>{{.Bottom}} – {{.Top}}<br>{{if .Diamond}}반대 꼭짓점 손절 {{.Stop}}{{else}}손절 {{.Stop}} · 목표 {{.Target}}{{end}}</td>
         <td>{{.Deadline}}봉</td>
         <td data-outcome="{{.Outcome.Key}}">{{.Outcome.Label}}{{if .Provisional}} (기한 전){{end}}{{with .Outcome.At}} · {{.}}{{end}}

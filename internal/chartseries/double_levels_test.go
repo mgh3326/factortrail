@@ -150,3 +150,18 @@ func TestDoubleRetestWindow(t *testing.T) {
 		t.Fatalf("10th-bar retest: %s %v", filled.Retest, filled.PullbackAt)
 	}
 }
+
+func TestDoubleUsesInterveningBarHighAndDeeperLow(t *testing.T) {
+	bars, pivots := doubleFixture(false, 1, 6)
+	bars[19].High = "101"
+	bars[29].Low = "89"
+	pivots[len(pivots)-1].Price = "89"
+	p := patOne(t, patRun(bars, pivots), PatternDoubleBottom)
+	if !p.MiddleAt.Equal(patT(19)) || !p.ConfirmedAt.Equal(patT(38)) {
+		t.Fatalf("middle %v, confirmation %v", p.MiddleAt, p.ConfirmedAt)
+	}
+	wantPatPrice(t, "neckline", p.Neckline, "101")
+	wantPatPrice(t, "minimum", p.MinTarget, "107")
+	wantPatPrice(t, "maximum", p.MaxTarget, "113")
+	wantPatPrice(t, "stop", p.Stop, "2222/25")
+}

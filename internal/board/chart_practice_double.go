@@ -17,7 +17,7 @@ type practiceDoubleResults struct {
 type practiceDoubleTrade struct {
 	Fill, Exit practiceEvent
 	Entry, R   string
-	minHit     bool
+	minExit    string
 }
 
 // observePracticeDouble compares the two entries independently using the same
@@ -113,8 +113,9 @@ func (t *practiceDoubleTrade) close(key string, at time.Time, price *big.Rat, le
 	}
 	risk := new(big.Rat).Sub(entry, levels.Stop)
 	reward := new(big.Rat).Sub(price, entry)
-	if t.minHit {
-		reward.Add(reward, new(big.Rat).Sub(levels.MinTarget, entry))
+	if t.minExit != "" {
+		firstExit, _ := exactPrice(t.minExit)
+		reward.Add(reward, new(big.Rat).Sub(firstExit, entry))
 		reward.Quo(reward, big.NewRat(2, 1))
 	}
 	t.R = exactDecimal(reward.Quo(reward, risk))
@@ -127,21 +128,29 @@ func (t *practiceDoubleTrade) walk(at time.Time, open, favorable, adverse, last 
 	entry, _ := exactPrice(t.Entry)
 	walk := func(favorableFirst bool) practiceDoubleTrade {
 		state := *t
-		up := func(price *big.Rat) {
+		up := func(price *big.Rat, gap bool) {
 			if state.Exit.Key != "" {
 				return
 			}
-			if cmp(price, levels.MinTarget) >= 0 {
-				state.minHit = true
+			if state.minExit == "" && cmp(price, levels.MinTarget) >= 0 {
+				first := levels.MinTarget
+				if gap {
+					first = price
+				}
+				state.minExit = exactDecimal(first)
 			}
 			if cmp(price, levels.MaxTarget) >= 0 {
-				state.close("max_target", at, levels.MaxTarget, levels, cmp)
+				second := levels.MaxTarget
+				if gap {
+					second = price
+				}
+				state.close("max_target", at, second, levels, cmp)
 			}
 		}
 		down := func(price *big.Rat, gap bool) {
 			stop := levels.Stop
 			key := "stopped"
-			if state.minHit {
+			if state.minExit != "" {
 				stop, key = entry, "break_even"
 			}
 			if state.Exit.Key == "" && cmp(price, stop) <= 0 {
@@ -156,24 +165,24 @@ func (t *practiceDoubleTrade) walk(at time.Time, open, favorable, adverse, last 
 			// resting. After the adverse extreme only the close is known.
 			if favorableFirst {
 				down(adverse, false)
-				up(last)
+				up(last, false)
 			} else {
 				down(adverse, false)
-				up(favorable)
+				up(favorable, false)
 				down(last, false)
 			}
 			return state
 		}
 		down(open, true)
-		up(open)
+		up(open, true)
 		if favorableFirst {
-			up(favorable)
+			up(favorable, false)
 			down(adverse, false)
 		} else {
 			down(adverse, false)
-			up(favorable)
+			up(favorable, false)
 		}
-		up(last)
+		up(last, false)
 		down(last, false)
 		return state
 	}
@@ -267,6 +276,7 @@ func practiceDoubleLevels(d predictions.PracticeDoubleAnchors, top bool) (*big.R
 func fillPracticeDoubleRecord(record *practiceRecord, bars []chartBar, cutoff time.Time, reveal bool) {
 	row := record.PracticeRow
 	d := row.Double
+	record.DoubleGuess = doubleCombinationText[d.FirstShape+"_"+d.SecondShape]
 	neck, levels, ok := practiceDoubleLevels(*d, row.Kind == chartseries.PatternDoubleTop)
 	if !ok {
 		record.Outcome = practiceEventText(practiceEvent{Key: "unavailable"})

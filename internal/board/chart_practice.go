@@ -55,7 +55,7 @@ type practiceRecord struct {
 	Outcome                                        practiceEventView
 	CupHalves                                      []practiceCupHalfView
 	DiamondResult                                  *practiceDiamondOutcome
-	DoubleAnswer                                   string
+	DoubleAnswer, DoubleGuess                      string
 	DoubleTrades                                   []practiceCupHalfView
 	Contacts                                       []practiceEventView
 	Evaluate                                       string

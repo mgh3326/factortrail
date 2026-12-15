@@ -105,7 +105,8 @@ func doubleShape(bars []patBar, opposite []patPivot, first, neck, second patPivo
 			if top {
 				price = bar.high
 			}
-			if doubleDistance(price, extreme, top).Cmp(quarter) <= 0 {
+			distance := doubleDistance(price, extreme, top)
+			if distance.Sign() >= 0 && distance.Cmp(quarter) <= 0 {
 				count++
 			}
 		}
