@@ -621,6 +621,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.position_events TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
@@ -671,6 +672,7 @@ board 차트에서 연습하는 가상 포지션(hk 8872)은 실제 주문이 �
 
 ```sql
 GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
+GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
 SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_cup_handle', 'SELECT')
    AND has_table_privilege('ft_serve', 'factortrail.chart_practice_cup_handle', 'INSERT')
    AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
