@@ -70,7 +70,7 @@ func diamondPracticeFixture(t *testing.T, mirror, flatPrior bool) (http.Handler,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, mem, source
+	return withOperator(h, "op@example.com"), mem, source
 }
 
 func diamondPracticePost(h http.Handler, cursor int, form url.Values) *httptest.ResponseRecorder {
@@ -95,6 +95,15 @@ func diamondPracticeForm(mirror bool) url.Values {
 		high, low, lowerHigh, higherLow = low, high, higherLow, lowerHigh
 	}
 	form := url.Values{"kind": {"diamond"}, "direction": {direction}, "deadline": {"4"}}
+	if direction == "bull" {
+		form.Set("rr_entry", "101")
+		form.Set("rr_stop", "90")
+		form.Set("rr_target", "120")
+	} else {
+		form.Set("rr_entry", "99")
+		form.Set("rr_stop", "110")
+		form.Set("rr_target", "80")
+	}
 	for name, slot := range map[string]int{
 		"start": 14, "high": high, "low": low, "lower_high": lowerHigh, "higher_low": higherLow,
 	} {
@@ -139,10 +148,28 @@ func TestPracticeDiamondPreviewSaveAndReplay(t *testing.T) {
 				other = "bull"
 			}
 			form.Set("direction", other)
+			if other == "bull" {
+				form.Set("rr_entry", "101")
+				form.Set("rr_stop", "90")
+				form.Set("rr_target", "120")
+			} else {
+				form.Set("rr_entry", "99")
+				form.Set("rr_stop", "110")
+				form.Set("rr_target", "80")
+			}
 			if changed := diamondPracticePost(h, 19, form); changed.Code != 200 || len(mem.rows) != 0 {
 				t.Fatal("changing direction must invalidate confirmation")
 			}
 			form.Set("direction", dir)
+			if dir == "bull" {
+				form.Set("rr_entry", "101")
+				form.Set("rr_stop", "90")
+				form.Set("rr_target", "120")
+			} else {
+				form.Set("rr_entry", "99")
+				form.Set("rr_stop", "110")
+				form.Set("rr_target", "80")
+			}
 			if saved := diamondPracticePost(h, 19, form); saved.Code != 303 || len(mem.rows) != 1 || mem.rows[0].Diamond == nil {
 				t.Fatalf("save status = %d, rows = %+v", saved.Code, mem.rows)
 			}

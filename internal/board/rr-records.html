@@ -1,0 +1,32 @@
+{{define "rr-records"}}
+{{template "start" "내 손익비 기록"}}
+<h1>내 손익비 기록</h1>
+{{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
+{{with .Message}}<p class="empty" role="status">{{.}}</p>{{end}}
+<section class="movers" aria-labelledby="rr-preferences-title">
+  <h2 id="rr-preferences-title">위험 예산</h2>
+  <p class="muted">계좌 금액은 직접 입력합니다. 위험 예산은 계좌 금액 × 위험 비율이며, 수량은 왕복 비용을 더한 1단위 위험을 기준으로 내림합니다.</p>
+  <p class="muted">실현 R은 방향을 반영한 결과를 최초 위험으로 나눈 값입니다. 기대값 R은 승률 × 평균 이익 R − 손실률 × 평균 손실 R로 계산합니다.</p>
+  <form method="post" action="/risk-reward-record" class="chart-pos-form">
+    <label>계좌 금액 <input name="account_value" inputmode="decimal" value="{{.Preference.AccountValue}}" placeholder="직접 입력"></label>
+    <label>위험 비율(%) <input name="risk_percent" inputmode="decimal" value="{{.Preference.RiskPercent}}" required></label>
+    <button type="submit">저장</button>
+  </form>
+</section>
+{{if gt .LegacyCount 0}}<p class="muted">이전 연습 기록 {{.LegacyCount}}건(손익비 계산 불가)</p>{{end}}
+{{range .Summaries}}
+  <section class="movers" aria-label="{{.Label}}별 요약">
+    <h2>{{.Label}}별 요약</h2>
+    {{if .Groups}}<div class="movers-scroll"><table class="movers-table"><thead><tr><th>{{.Label}}</th><th>건수</th><th>승률</th><th>평균 이익 R</th><th>평균 손실 R</th><th>기대값 R</th></tr></thead><tbody>
+      {{range .Groups}}<tr><th scope="row">{{.Label}}</th><td>{{.Stats.Count}}</td><td>{{.WinRate}}</td><td>{{.AverageWin}}</td><td>{{.AverageLoss}}</td><td>{{.Expectancy}}</td></tr>{{end}}
+    </tbody></table></div>{{else}}<p class="muted">완료된 거래가 없습니다.</p>{{end}}
+  </section>
+{{end}}
+<section class="movers" aria-labelledby="rr-trades-title">
+  <h2 id="rr-trades-title">거래 기록</h2>
+  {{if .Records}}<div class="movers-scroll"><table class="movers-table"><thead><tr><th>유형</th><th>설정</th><th>시장·종목</th><th>시간봉</th><th>방향</th><th>진입</th><th>손절</th><th>목표</th><th>계획 R:R</th><th>비용 차감 R:R</th><th>손익분기 승률</th><th>비용 차감 손익분기 승률</th><th>결과</th><th>실현 R</th><th>위험 예산 수량</th></tr></thead><tbody>
+    {{range .Records}}<tr><td>{{.Source}}</td><td>{{.Setup}}</td><td>{{.Market}} · {{.Symbol}}</td><td>{{.TF}}</td><td>{{.Side}}</td><td>{{.Entry}}</td><td>{{.Stop}}</td><td>{{.Target}}</td><td>{{.Planned}}</td><td>{{.NetPlanned}}</td><td>{{.BreakEven}}</td><td>{{.NetBreakEven}}</td><td>{{.Outcome}}</td><td>{{.Realised}}</td><td>{{.Quantity}}</td></tr>{{end}}
+  </tbody></table></div>{{else}}<p class="muted">표시할 거래가 없습니다.</p>{{end}}
+</section>
+{{template "end"}}
+{{end}}

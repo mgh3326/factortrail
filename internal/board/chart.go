@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -305,7 +306,11 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	if chartStep(tf) != 0 {
 		in.lines = s.activeLines(ctx, &view, market, symbol, tf)
 	}
-	posResults := s.loadPositions(ctx, &view, market, symbol, now)
+	owner := ""
+	if identity, ok := auth.IdentityFrom(ctx); ok {
+		owner = strings.ToLower(strings.TrimSpace(identity.Email))
+	}
+	posResults := s.loadPositions(ctx, &view, market, symbol, owner, now)
 	buildChartData(&view, in)
 	addPositionOverlay(view.Data, posResults)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"

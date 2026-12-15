@@ -82,7 +82,7 @@ func (s server) chartPositionAct(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		rows, err := s.positions.src.ListPositions(r.Context(), predictions.PositionFilter{Symbol: f.sym, PositionID: id, Limit: 1})
+		rows, err := s.positions.src.ListPositions(r.Context(), predictions.PositionFilter{Symbol: f.sym, PositionID: id, Actor: f.actor, Limit: 1})
 		if err != nil {
 			fail("포지션을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", http.StatusServiceUnavailable)
 			return

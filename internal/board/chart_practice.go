@@ -13,15 +13,17 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 )
 
 type PracticeStore interface {
 	InsertPractice(context.Context, predictions.PracticeRow) error
-	ListPractice(context.Context, string, string) ([]predictions.PracticeRow, error)
+	ListPractice(context.Context, string, string, string) ([]predictions.PracticeRow, error)
 }
 
 func WithChartPractice(store PracticeStore) Option {
@@ -242,6 +244,15 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		}
 		var diamond *practiceDiamondPreview
 		p.Form, diamond, ok = practiceForm(r, market, symbol, tf, cursor.At, in.bars[:index+1])
+		p.Form.RRSide = "long"
+		if p.Form.Direction == "bear" {
+			p.Form.RRSide = "short"
+		}
+		p.Form.RREntry, p.Form.RRStop, p.Form.RRTarget = form(r, "rr_entry"), form(r, "rr_stop"), form(r, "rr_target")
+		if _, reason := riskreward.Calculate(riskreward.Input{Market: market, Side: p.Form.RRSide, Entry: p.Form.RREntry,
+			Stop: p.Form.RRStop, Targets: []string{p.Form.RRTarget}}); reason != "" {
+			ok = false
+		}
 		preview := practiceCupPreviewOf(p.Form)
 		switch {
 		case !p.CanSave || p.Cursor != q.Get("cursor") || !ok:
@@ -253,6 +264,9 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			p.CupPreview = preview
 		case diamond != nil && r.PostFormValue("diamond_confirm") != diamond.Confirmation:
 			p.DiamondPreview = diamond
+		case !practiceOwner(r, &p.Form):
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
 		case s.practice.InsertPractice(ctx, p.Form) != nil:
 			p.Message, status = "연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
 		default:
@@ -265,6 +279,15 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	evaluate, _ := strconv.ParseInt(q.Get("evaluate"), 10, 64)
 	s.loadPracticeRecords(ctx, &v, in, cursor.End, now, evaluate)
 	s.renderChart(w, r, v, status)
+}
+
+func practiceOwner(r *http.Request, row *predictions.PracticeRow) bool {
+	identity, ok := auth.IdentityFrom(r.Context())
+	if !ok || strings.TrimSpace(identity.Email) == "" {
+		return false
+	}
+	row.OwnerEmail = strings.ToLower(strings.TrimSpace(identity.Email))
+	return true
 }
 
 // practiceCupAnchorLevels derives the cup levels and checks the long stop.
@@ -403,7 +426,11 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 	if s.practice == nil {
 		return
 	}
-	rows, err := s.practice.ListPractice(ctx, v.Market, v.Symbol)
+	identity, ok := auth.IdentityFrom(ctx)
+	if !ok || strings.TrimSpace(identity.Email) == "" {
+		return
+	}
+	rows, err := s.practice.ListPractice(ctx, strings.ToLower(strings.TrimSpace(identity.Email)), v.Market, v.Symbol)
 	if err != nil {
 		v.Notes = append(v.Notes, "연습 기록을 불러오지 못했습니다.")
 		return
