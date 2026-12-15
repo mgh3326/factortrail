@@ -45,6 +45,21 @@ func patternFixtures(t *testing.T) ([]chartBar, []chartseries.Bar, []chartseries
 func TestChartPatternOverlayAndRows(t *testing.T) {
 	bars, series, pivots := patternFixtures(t)
 	base := bars[0].At
+	lead := [][3]string{{"high", "70", "66"}, {"low", "68", "60"}, {"high", "80", "76"}, {"low", "79", "75"}}
+	var leadBars []chartBar
+	var leadSeries []chartseries.Bar
+	for i, p := range lead {
+		at := base.Add(time.Duration(i-len(lead)) * time.Hour)
+		end := at.Add(time.Hour)
+		price := p[1]
+		if p[0] == "low" {
+			price = p[2]
+		}
+		pivots = append(pivots, chartseries.Pivot{Kind: p[0], Price: price, Venue: "upbit", At: at, ConfirmedAt: end.Add(2 * time.Hour)})
+		leadSeries = append(leadSeries, chartseries.Bar{Row: chartseries.Row{At: at, Open: price, High: p[1], Low: p[2], Close: price, Venue: "upbit"}, End: end, Complete: true})
+		leadBars = append(leadBars, chartBar{At: at, End: end, Known: true, OpenS: price, HighS: p[1], LowS: p[2], CloseS: price})
+	}
+	bars, series = append(leadBars, bars...), append(leadSeries, series...)
 	pats := chartseries.DetectPatterns(bars[len(bars)-1].End, series, pivots)
 	v := &chartView{Market: "upbit", Symbol: "KRW-BTC", TF: "1h"}
 	buildChartData(v, chartInput{bars: bars, patterns: pats,

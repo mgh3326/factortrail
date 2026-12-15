@@ -401,7 +401,10 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		switch p.Kind {
 		case chartseries.PatternDoubleTop, chartseries.PatternDoubleBottom:
 			j.listBroken = !p.ConfirmedAt.IsZero()
-			if p.First != nil && p.Second != nil && p.Neckline != nil {
+			if p.Kind == chartseries.PatternDoubleTop {
+				j.listLevels.Side = "short"
+			}
+			if p.Double == nil && p.First != nil && p.Second != nil && p.Neckline != nil {
 				near, far := p.First, p.Second
 				if near.Cmp(far) > 0 {
 					near, far = far, near
@@ -520,7 +523,6 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 	row.Anchors = anchors
 	switch {
 	case p.Double != nil:
-		row.Anchors += " · " + doubleCombinationText[p.Double.Combination]
 		row.Levels = "손절 " + j.Stop + " · 최소 " + j.Min + " · 최대 " + j.Max
 	case p.Kind == chartseries.PatternCup && p.Stop != nil:
 		row.Levels = "손절 " + j.Stop + " · 1차 " + j.Min + " · 2차 " + j.Max + " · 비율 " + j.Ratio
@@ -530,6 +532,9 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 		row.Levels = "—"
 	}
 	var flags []string
+	if p.Double != nil {
+		flags = append(flags, doubleCombinationText[p.Double.Combination])
+	}
 	if p.Retest != "" {
 		flags = append(flags, "리테스트 "+patRetestText[p.Retest])
 	}
