@@ -103,6 +103,7 @@ type PositionEventRow struct {
 type PositionFilter struct {
 	Symbol     string
 	PositionID int64
+	Actor      string
 	Limit      int
 }
 

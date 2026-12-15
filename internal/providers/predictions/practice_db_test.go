@@ -68,7 +68,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertPractice(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.ListPractice(ctx, want.Market, want.Symbol)
+	rows, err := s.ListPractice(ctx, "", want.Market, want.Symbol)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("ListPractice = %+v, %v", rows, err)
 	}
@@ -94,7 +94,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertPractice(ctx, cup); err != nil {
 		t.Fatalf("insert cup_handle: %v", err)
 	}
-	rows, err = s.ListPractice(ctx, cup.Market, cup.Symbol)
+	rows, err = s.ListPractice(ctx, "", cup.Market, cup.Symbol)
 	if err != nil || len(rows) != 2 || rows[1].ID != want.ID || rows[0].ID <= rows[1].ID {
 		t.Fatalf("ListPractice cup = %+v, %v", rows, err)
 	}
@@ -132,7 +132,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertPractice(ctx, diamond); err != nil {
 		t.Fatalf("insert diamond: %v", err)
 	}
-	rows, err = s.ListPractice(ctx, diamond.Market, diamond.Symbol)
+	rows, err = s.ListPractice(ctx, "", diamond.Market, diamond.Symbol)
 	if err != nil || len(rows) != 3 || rows[0].ID <= rows[1].ID || rows[1].Cup == nil || rows[2].ID != want.ID {
 		t.Fatalf("ListPractice diamond = %+v, %v", rows, err)
 	}

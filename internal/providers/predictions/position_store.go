@@ -94,6 +94,7 @@ const listPositionsSQL = `SELECT ` + positionColumns + `
 		WHERE type = 'open'
 		  AND ($1::text IS NULL OR symbol = $1::text)
 		  AND ($2::bigint IS NULL OR id = $2::bigint)
+		  AND ($4::text IS NULL OR actor = $4::text)
 		ORDER BY id DESC
 		LIMIT $3::int)
 	ORDER BY position_id DESC, id ASC
@@ -117,7 +118,7 @@ func (s *Store) ListPositions(ctx context.Context, f PositionFilter) ([]Position
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listPositionsSQL, nullable(f.Symbol), id, limit)
+	rows, err := s.pool.Query(ctx, listPositionsSQL, nullable(f.Symbol), id, limit, nullable(f.Actor))
 	if err != nil {
 		return nil, mapError(err)
 	}

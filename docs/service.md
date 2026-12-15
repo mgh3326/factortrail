@@ -622,6 +622,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_practice TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
+  GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
@@ -666,7 +667,7 @@ board 차트에서 연습하는 가상 포지션(hk 8872)은 실제 주문이 �
 
 심볼 차트의 **연습 모드**에서 KST 시작 시각을 고르면 해당 봉까지 보입니다. 다음 봉(오른쪽 화살표), 다음 5봉, 끝으로 이동할 수 있습니다. 오더블록과 FVG는 커서까지의 마감 봉으로 다시 계산합니다. 박스를 클릭하면 방향·경계·손절가와 박스에 있는 1차 목표가 입력됩니다. 모든 가격은 저장 전에 수정할 수 있고 관찰 기한은 1–180봉입니다.
 
-`0006_chart_practice`는 기존 Factortrail 쓰기 DSN의 `factortrail.chart_practice`에 계획을 추가합니다. 기준 시각은 커서 봉의 시작 시각이며 저장 시각은 DB가 찍습니다. 마이그레이션 뒤 위의 SELECT·INSERT 및 시퀀스 권한을 부여합니다. AT 데이터는 읽기 전용입니다.
+`0006_chart_practice`는 기존 Factortrail 쓰기 DSN의 `factortrail.chart_practice`에 계획을 추가합니다. 기준 시각은 커서 봉의 시작 시각이며 저장 시각은 DB가 찍습니다. 마이그레이션 뒤 위의 SELECT·INSERT 및 시퀀스 권한을 부여합니다. AT 데이터는 읽기 전용입니다. `0009_practice_rr_preferences`는 로그인별 연습 거래의 손익비 입력값과 `rr_record_preferences`의 위험 비율·계좌 금액을 저장합니다. `ft_serve`에 위 preferences GRANT도 부여합니다.
 
 컵앤핸들 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0007_chart_practice_cup_handle`을 적용하고, 아래 권한을 부여합니다. 새 버전은 박스와 컵앤핸들 테이블을 함께 조회합니다. 컵앤핸들은 기존 연습 기록의 ID 시퀀스를 사용합니다.
 
