@@ -41,12 +41,13 @@ func Summarize(values []*big.Rat) (Summary, bool) {
 	if len(values) == 0 {
 		return Summary{}, false
 	}
-	var wins, losses int
+	var wins, losses, count int
 	winTotal, lossTotal := new(big.Rat), new(big.Rat)
 	for _, r := range values {
 		if r == nil {
 			continue
 		}
+		count++
 		switch r.Sign() {
 		case 1:
 			wins++
@@ -56,7 +57,9 @@ func Summarize(values []*big.Rat) (Summary, bool) {
 			lossTotal.Sub(lossTotal, r)
 		}
 	}
-	count := len(values)
+	if count == 0 {
+		return Summary{}, false
+	}
 	winRate := new(big.Rat).SetFrac(big.NewInt(int64(wins)), big.NewInt(int64(count)))
 	lossRate := new(big.Rat).SetFrac(big.NewInt(int64(losses)), big.NewInt(int64(count)))
 	var avgWin, avgLoss *big.Rat
