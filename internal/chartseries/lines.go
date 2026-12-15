@@ -74,11 +74,11 @@ func linePatterns(bars []patBar, highs, lows []patPivot) []Pattern {
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
-		aBroken, bBroken := !a.p.BreakAt.IsZero(), !b.p.BreakAt.IsZero()
-		if aBroken != bBroken {
-			return aBroken
+		ar, br := lineCandidateRank(a.p), lineCandidateRank(b.p)
+		if ar != br {
+			return ar > br
 		}
-		if aBroken && !a.p.BreakAt.Equal(b.p.BreakAt) {
+		if !a.p.BreakAt.Equal(b.p.BreakAt) {
 			return a.p.BreakAt.Before(b.p.BreakAt)
 		}
 		if !a.p.FormedAt.Equal(b.p.FormedAt) {
@@ -110,6 +110,22 @@ func linePatterns(bars []patBar, highs, lows []patPivot) []Pattern {
 		out = append(out, c.p)
 	}
 	return out
+}
+
+// lineCandidateRank orders overlapping windows by the strongest evidence:
+// an actual entry beats a rejected late breakout, and a still-forming window
+// beats one whose apex already expired.
+func lineCandidateRank(p Pattern) int {
+	switch p.State {
+	case PatBrokenUp, PatBrokenDown, PatTargetReached, PatStopped:
+		return 3
+	case PatForming:
+		return 2
+	case PatLate:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func lineSlope(l DiamondLine) *big.Rat {
@@ -294,6 +310,10 @@ func (p *Pattern) walkLine(bars []patBar, lastHigh, lastLow *big.Rat) {
 				return // the lines met without a breakout
 			}
 			upper, lower := l.Upper.PriceAt(bar.at), l.Lower.PriceAt(bar.at)
+			if upper.Cmp(lower) <= 0 {
+				p.State, p.StateAt = PatExpired, bar.at
+				return // projected boundaries met or crossed
+			}
 			up, down := bar.close.Cmp(upper) > 0, bar.close.Cmp(lower) < 0
 			if up == down {
 				continue

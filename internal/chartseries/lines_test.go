@@ -330,6 +330,60 @@ func TestLinePatternExpiresAfterApexWithoutBreakout(t *testing.T) {
 	}
 }
 
+func TestLinePatternOverlapPrefersValidEntryOverLate(t *testing.T) {
+	pivots := linePivots(
+		linePivotSpec{"high", "100", 0, 0}, linePivotSpec{"low", "88", 1, 1},
+		linePivotSpec{"high", "100", 2, 2}, linePivotSpec{"low", "90", 3, 3},
+		linePivotSpec{"high", "100", 4, 4}, linePivotSpec{"low", "91", 5, 5},
+		linePivotSpec{"high", "100", 6, 6}, linePivotSpec{"low", "92", 7, 7},
+		linePivotSpec{"high", "100", 8, 8},
+	)
+	bars := lineBaseBars(9)
+	for i := range bars {
+		bars[i] = patCandleAt(i, patCandle{"100.5", "97", "99", "1"})
+	}
+	bars = patMore(bars, patCandle{"103", "99", "102", "1"}) // slot 9 closes at slot 10
+	p := lineOne(t, patRun(bars, pivots), PatternAscendingTriangle)
+	if p.State != PatBrokenUp || !p.BreakAt.Equal(patT(9)) {
+		t.Fatalf("valid entry lost to an overlapping late window: %+v", p)
+	}
+}
+
+func TestLinePatternOverlapPrefersFormingOverExpired(t *testing.T) {
+	pivots := linePivots(
+		linePivotSpec{"high", "100", 0, 0}, linePivotSpec{"low", "80", 1, 1},
+		linePivotSpec{"high", "100", 2, 2}, linePivotSpec{"low", "90", 3, 3},
+		linePivotSpec{"high", "100", 4, 4}, linePivotSpec{"low", "90.5", 5, 5},
+		linePivotSpec{"high", "100", 6, 6},
+	)
+	bars := lineBaseBars(7)
+	for i := range bars {
+		bars[i] = patCandleAt(i, patCandle{"100", "97", "99", "1"})
+	}
+	p := lineOne(t, patRun(bars, pivots), PatternAscendingTriangle)
+	if p.State != PatForming || p.SecondAt.Equal(patT(4)) {
+		t.Fatalf("expired short window suppressed the forming expansion: %+v", p)
+	}
+	wantLineAnchor(t, "lower left", p.Lines.Lower[0], [2]string{"1", "80"})
+	wantLineAnchor(t, "lower right", p.Lines.Lower[1], [2]string{"5", "181/2"})
+}
+
+func TestLinePatternRectangleExpiresWhenEdgesCross(t *testing.T) {
+	pivots := linePivots(
+		linePivotSpec{"high", "100", 0, 0}, linePivotSpec{"low", "99.5", 1, 1},
+		linePivotSpec{"high", "100", 2, 2}, linePivotSpec{"low", "99.75", 3, 3},
+		linePivotSpec{"high", "100", 4, 4},
+	)
+	bars := patMore(lineBaseBars(5),
+		patCandle{"100.5", "99.5", "100", "1"},  // slot 5: edges meet
+		patCandle{"101", "100.1", "100.2", "1"}, // slot 6: lower edge is above resistance
+	)
+	p := lineOne(t, patRun(bars, pivots), PatternRectangle)
+	if p.State != PatExpired || !p.StateAt.Equal(patT(5)) || !p.BreakAt.IsZero() {
+		t.Fatalf("crossed rectangle reported a fresh entry: %+v", p)
+	}
+}
+
 func TestLinePatternNearMisses(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
