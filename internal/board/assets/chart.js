@@ -889,7 +889,11 @@
         inputs: fields('diamond', ['start', 'high', 'low', 'lower_high', 'higher_low']),
         labels: ['시작', '최고점', '최저점', '수렴 고점', '수렴 저점'],
       };
-      const selection = () => ({ cup_handle: cup, diamond })[kind.value];
+      const doubleFields = fields('double', ['first', 'neck', 'second']);
+      const doubleBottom = { inputs: doubleFields, labels: ['왼쪽 저점', '넥라인 고점', '오른쪽 저점'] };
+      const doubleTop = { inputs: doubleFields, labels: ['왼쪽 고점', '넥라인 저점', '오른쪽 고점'] };
+      const doubleGroup = practiceForm.querySelector('.chart-practice-double');
+      const selection = () => ({ cup_handle: cup, diamond, double_bottom: doubleBottom, double_top: doubleTop })[kind.value];
       const firstEmpty = (plan) => plan.inputs.findIndex((input) => !input.value);
       const previewLines = Array.from(preview?.querySelectorAll('[data-practice-line]') || [], ({ dataset }) =>
         line([
@@ -900,8 +904,11 @@
       function updatePracticeForm() {
         const plan = selection();
         const next = plan ? firstEmpty(plan) : -1;
+        const isDouble = plan === doubleBottom || plan === doubleTop;
         const confirmed = Boolean(plan && submit.value);
-        directionGroup.hidden = direction.disabled = plan === cup;
+        directionGroup.hidden = direction.disabled = plan === cup || isDouble;
+        doubleGroup.hidden = !isDouble;
+        for (const select of doubleGroup.querySelectorAll('select')) select.disabled = !isDouble;
         direction.options[0].textContent = plan === diamond ? '롱' : '상승';
         direction.options[1].textContent = plan === diamond ? '숏' : '하락';
         for (const group of practiceForm.querySelectorAll('.chart-practice-box')) {
@@ -911,7 +918,7 @@
         clear.hidden = !plan;
         submit.name = plan === diamond ? 'diamond_confirm' : 'cup_confirm';
         submit.disabled = next >= 0;
-        submit.textContent = plan && !confirmed ? '수준 미리보기' : '기록 저장';
+        submit.textContent = plan && !isDouble && !confirmed ? '수준 미리보기' : '기록 저장';
         if (preview) preview.hidden = !confirmed;
         for (const series of previewLines) series.applyOptions({ visible: confirmed });
         hint.textContent = !plan ? '차트의 박스를 클릭하면 가격을 가져옵니다.'
@@ -919,7 +926,7 @@
           : plan.labels[next] + ' 봉을 선택하세요.';
       }
       function resetPracticeAnchors() {
-        for (const input of [...cup.inputs, ...diamond.inputs]) input.value = '';
+        for (const input of [...cup.inputs, ...diamond.inputs, ...doubleFields]) input.value = '';
         submit.value = '';
         updatePracticeForm();
       }
@@ -939,7 +946,7 @@
           const next = firstEmpty(plan);
           if (next < 0) return;
           const times = plan.inputs.map((input) => Number(input.value));
-          if (plan === cup && next > 0 && time <= times[next - 1]) return;
+          if (plan !== diamond && next > 0 && time <= times[next - 1]) return;
           if (plan === diamond && next > 0 && time <= (next < 3 ? times[0] : Math.max(times[1], times[2]))) return;
           const bar = byTime.get(time);
           if (!bar || bar.s === 'unknown' || bar.s === 'partial') return;

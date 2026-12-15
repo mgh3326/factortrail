@@ -34,6 +34,11 @@ func (d PracticeDiamondAnchors) LastAt() time.Time {
 	return d.HigherLow.At
 }
 
+type PracticeDoubleAnchors struct {
+	First, Neck, Second                 PracticeDiamondPoint
+	FirstShape, SecondShape, EntryStyle string
+}
+
 // PracticeRow records the plan at a chart bar open. Prices are exact decimal
 // strings. Outcomes are read-time observations and are never written here.
 // Cup is nil except for a cup_handle row.
@@ -46,6 +51,7 @@ type PracticeRow struct {
 	CursorAt, SavedAt               time.Time
 	Cup                             *PracticeCupAnchors
 	Diamond                         *PracticeDiamondAnchors
+	Double                          *PracticeDoubleAnchors
 }
 
 func (s *Store) InsertPractice(ctx context.Context, row PracticeRow) error {

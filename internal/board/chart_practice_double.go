@@ -2,6 +2,8 @@ package board
 
 import (
 	"math/big"
+	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
@@ -20,9 +22,14 @@ type practiceDoubleTrade struct {
 
 // observePracticeDouble compares the two entries independently using the same
 // neckline, stop and targets. Manual anchors must precede the saved cursor.
-func observePracticeDouble(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool, neck *big.Rat, levels chartseries.DoublePriceLevels) (practiceDoubleResults, practiceEvent) {
+func observePracticeDouble(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, neck *big.Rat, levels chartseries.DoublePriceLevels) (practiceDoubleResults, practiceEvent) {
 	var result practiceDoubleResults
-	start, n, event := practiceWindow(row, bars, cutoff, onDemand)
+	if row.Deadline < 1 || neck == nil {
+		return result, practiceEvent{Key: "unavailable"}
+	}
+	window := row
+	window.Deadline += chartseries.DoubleRetestBars
+	start, n, event := practiceWindow(window, bars, cutoff, true)
 	if event.Key != "" {
 		return result, event
 	}
@@ -34,20 +41,26 @@ func observePracticeDouble(row predictions.PracticeRow, bars []chartBar, cutoff 
 		return a.Cmp(b)
 	}
 	breakout := -1
-	var last chartBar
+	if price, ok := new(big.Rat).SetString(bars[start].CloseS); ok && cmp(price, neck) > 0 {
+		breakout = start
+	}
+	deadline := start + row.Deadline
 	for i := start + 1; i <= start+n; i++ {
 		bar := bars[i]
-		last = bar
-		open, oOK := exactPrice(bar.OpenS)
-		high, hOK := exactPrice(bar.HighS)
-		low, lOK := exactPrice(bar.LowS)
-		closePrice, cOK := exactPrice(bar.CloseS)
+		open, oOK := new(big.Rat).SetString(bar.OpenS)
+		high, hOK := new(big.Rat).SetString(bar.HighS)
+		low, lOK := new(big.Rat).SetString(bar.LowS)
+		closePrice, cOK := new(big.Rat).SetString(bar.CloseS)
 		if !bar.Known || bar.Partial || !practiceConsecutive(row, bars[i-1], bar) || !oOK || !hOK || !lOK || !cOK {
 			return result, practiceEvent{"unavailable", bar.At}
 		}
 		if breakout < 0 {
 			if cmp(closePrice, neck) > 0 {
 				breakout = i
+			} else if i == deadline {
+				result.Break.Fill = practiceEvent{"break_unfilled", bar.At}
+				result.Retest.Fill = practiceEvent{"retest_unfilled", bar.At}
+				return result, practiceEvent{"deadline_exit", bar.At}
 			}
 			continue
 		}
@@ -74,22 +87,16 @@ func observePracticeDouble(row predictions.PracticeRow, bars []chartBar, cutoff 
 		if result.Break.Exit.Key != "" && (result.Retest.Exit.Key != "" || result.Retest.Fill.Key == "retest_unfilled") {
 			return result, practiceEvent{"evaluated", bar.At}
 		}
-	}
-	if n == row.Deadline {
-		closePrice, _ := exactPrice(last.CloseS)
-		for _, trade := range []*practiceDoubleTrade{&result.Break, &result.Retest} {
-			if trade.Fill.Key == "filled" && trade.Exit.Key == "" {
-				trade.close("deadline_exit", last.At, closePrice, levels, cmp)
+		if i >= deadline && result.Retest.Fill.Key != "" {
+			for _, trade := range []*practiceDoubleTrade{&result.Break, &result.Retest} {
+				if trade.Fill.Key == "filled" && trade.Exit.Key == "" {
+					trade.close("deadline_exit", bar.At, closePrice, levels, cmp)
+				}
 			}
+			return result, practiceEvent{"deadline_exit", bar.At}
 		}
-		if result.Break.Fill.Key == "" {
-			result.Break.Fill = practiceEvent{"break_unfilled", last.At}
-		}
-		if result.Retest.Fill.Key == "" {
-			result.Retest.Fill = practiceEvent{"retest_unfilled", last.At}
-		}
-		return result, practiceEvent{"deadline_exit", last.At}
 	}
+
 	return result, practiceEvent{Key: "pending"}
 }
 
@@ -176,4 +183,126 @@ func (t *practiceDoubleTrade) walk(at time.Time, open, favorable, adverse, last 
 		return
 	}
 	*t = a
+}
+
+const (
+	doubleNextOpen    = "next_open"
+	doubleRetestLimit = "retest_limit"
+)
+
+var doubleEntryText = map[string]string{doubleNextOpen: "돌파 다음 봉", doubleRetestLimit: "넥라인 되돌림 지정가"}
+
+func practiceDoubleForm(r *http.Request, row *predictions.PracticeRow, bars []chartBar) bool {
+	top := row.Kind == chartseries.PatternDoubleTop
+	d := &predictions.PracticeDoubleAnchors{
+		FirstShape:  r.PostFormValue("double_first_shape"),
+		SecondShape: r.PostFormValue("double_second_shape"),
+		EntryStyle:  r.PostFormValue("double_entry"),
+	}
+	row.Double = d
+	if !validDoubleShape(d.FirstShape) || !validDoubleShape(d.SecondShape) || doubleEntryText[d.EntryStyle] == "" {
+		return false
+	}
+	previous := -1
+	for i, pick := range []struct {
+		name  string
+		point *predictions.PracticeDiamondPoint
+	}{{"first", &d.First}, {"neck", &d.Neck}, {"second", &d.Second}} {
+		unix, err := strconv.ParseInt(r.PostFormValue("double_"+pick.name+"_t"), 10, 64)
+		if err != nil {
+			return false
+		}
+		at := time.Unix(unix, 0)
+		idx := practiceIndex(bars, at)
+		if idx <= previous || !bars[idx].At.Equal(at) || !bars[idx].Known || bars[idx].Partial {
+			return false
+		}
+		bar := bars[idx]
+		raw := bar.LowS
+		if top != (i == 1) {
+			raw = bar.HighS
+		}
+		price, ok := new(big.Rat).SetString(raw)
+		if !ok || price.Sign() <= 0 {
+			return false
+		}
+		*pick.point = predictions.PracticeDiamondPoint{At: bar.At, Price: exactDecimal(price)}
+		previous = idx
+	}
+	neck, levels, ok := practiceDoubleLevels(*d, top)
+	if !ok || levels.Stop.Sign() <= 0 || levels.MaxTarget.Sign() <= 0 {
+		return false
+	}
+	// An earlier breakout would make the next-open entry retrospective.
+	for i := previous + 1; i < len(bars)-1; i++ {
+		bar := bars[i]
+		closePrice, ok := new(big.Rat).SetString(bar.CloseS)
+		if !bar.Known || bar.Partial || !practiceConsecutive(*row, bars[i-1], bar) || !ok {
+			return false
+		}
+		if comparison := closePrice.Cmp(neck); (top && comparison < 0) || (!top && comparison > 0) {
+			return false
+		}
+	}
+	row.Direction, row.Top, row.Bottom = "bull", d.Neck.Price, d.Second.Price
+	if top {
+		row.Direction, row.Top, row.Bottom = "bear", d.Second.Price, d.Neck.Price
+	}
+	row.Stop, row.Target = exactDecimal(levels.Stop), exactDecimal(levels.MaxTarget)
+	return true
+}
+
+func validDoubleShape(s string) bool {
+	return s == chartseries.DoubleAdam || s == chartseries.DoubleEve
+}
+
+func practiceDoubleLevels(d predictions.PracticeDoubleAnchors, top bool) (*big.Rat, chartseries.DoublePriceLevels, bool) {
+	first, _ := exactPrice(d.First.Price)
+	neck, _ := exactPrice(d.Neck.Price)
+	second, _ := exactPrice(d.Second.Price)
+	levels, ok := chartseries.DoubleLevels(first, neck, second, top)
+	return neck, levels, ok
+}
+
+func fillPracticeDoubleRecord(record *practiceRecord, bars []chartBar, cutoff time.Time, reveal bool) {
+	row := record.PracticeRow
+	d := row.Double
+	neck, levels, ok := practiceDoubleLevels(*d, row.Kind == chartseries.PatternDoubleTop)
+	if !ok {
+		record.Outcome = practiceEventText(practiceEvent{Key: "unavailable"})
+		return
+	}
+	result, event := observePracticeDouble(row, bars, cutoff, neck, levels)
+	record.Outcome = practiceEventText(event)
+	if !reveal && event.Key == "pending" {
+		return
+	}
+	record.Provisional = event.Key == "pending"
+	record.DoubleAnswer = "탐지 결과 · 일치하는 패턴 없음"
+	n := 0
+	for n < len(bars) && !bars[n].End.After(cutoff) {
+		n++
+	}
+	if n > 0 && !d.First.At.Before(bars[0].At) {
+		_, patterns := practicePatterns(row.Market, row.TF, bars[:n])
+		for _, p := range patterns {
+			if p.Double != nil && p.Kind == row.Kind && p.FirstAt.Equal(d.First.At) && p.SecondAt.Equal(d.Second.At) {
+				record.DoubleAnswer = "탐지 결과 · " + doubleCombinationText[p.Double.Combination] + " · 넥라인 " + exactDecimal(p.Neckline)
+				break
+			}
+		}
+	}
+	for _, item := range []struct {
+		style string
+		trade practiceDoubleTrade
+	}{{doubleNextOpen, result.Break}, {doubleRetestLimit, result.Retest}} {
+		name := doubleEntryText[item.style]
+		if item.style == d.EntryStyle {
+			name += " (선택)"
+		}
+		record.DoubleTrades = append(record.DoubleTrades, practiceCupHalfView{
+			Name: name, Fill: practiceEventText(item.trade.Fill), Exit: practiceEventText(item.trade.Exit),
+			EntryPrice: item.trade.Entry, R: item.trade.R,
+		})
+	}
 }

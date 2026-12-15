@@ -353,6 +353,10 @@ func doublePattern(bars []patBar, e1, e2 patPivot, extremes, mids []patPivot, to
 	}
 	// Require a confirmed intervening swing, then use the actual bar
 	// extreme for the neckline even if it differs from that pivot.
+	neck.price = bars[neck.idx].high
+	if top {
+		neck.price = bars[neck.idx].low
+	}
 	for k := e1.idx + 1; k < e2.idx; k++ {
 		price := bars[k].high
 		if top {
@@ -407,17 +411,13 @@ func doublePattern(bars []patBar, e1, e2 patPivot, extremes, mids []patPivot, to
 	}
 	p.FormedAt = latestTime(p.FormedAt, latestTime(ownAt, otherAt))
 	p.Double = doubleShape(bars, mids, e1, neck, e2, levels.Height, top)
-	// invalid once a bar closes above max(H1,H2) (below min(L1,L2) for a
-	// bottom); the scan covers every closed bar after the first extreme, so
-	// a close beyond the tops between them already voids the pair.
+	// A close beyond both extremes invalidates the shape. Preserve any
+	// earlier confirmation and retest evidence when the state later fails.
+	invalidIdx := len(bars)
 	for k := e1.idx + 1; k < len(bars); k++ {
-		beyond := bars[k].close.Cmp(far) > 0
-		if !top {
-			beyond = bars[k].close.Cmp(near) < 0
-		}
-		if beyond {
-			p.State, p.StateAt = PatInvalid, bars[k].at
-			return p, true
+		if (top && bars[k].close.Cmp(far) > 0) || (!top && bars[k].close.Cmp(near) < 0) {
+			invalidIdx = k
+			break
 		}
 	}
 	// State walk: the second extreme's confirmation forms the pattern, so
@@ -425,7 +425,7 @@ func doublePattern(bars []patBar, e1, e2 patPivot, extremes, mids []patPivot, to
 	// neckline without a close beyond it; the first close beyond it confirms
 	// and the next closed bar decides held or reclaimed.
 	confirmIdx := -1
-	for k := e2.idx + 1; k < len(bars); k++ {
+	for k := e2.idx + 1; k < invalidIdx; k++ {
 		b := bars[k]
 		if !b.end.After(p.FormedAt) {
 			continue
@@ -468,6 +468,9 @@ func doublePattern(bars []patBar, e1, e2 patPivot, extremes, mids []patPivot, to
 				p.Retest = "unfilled"
 			}
 		}
+	}
+	if invalidIdx < len(bars) {
+		p.State, p.StateAt = PatInvalid, bars[invalidIdx].at
 	}
 	return p, true
 }

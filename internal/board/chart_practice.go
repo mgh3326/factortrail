@@ -55,6 +55,8 @@ type practiceRecord struct {
 	Outcome                                        practiceEventView
 	CupHalves                                      []practiceCupHalfView
 	DiamondResult                                  *practiceDiamondOutcome
+	DoubleAnswer                                   string
+	DoubleTrades                                   []practiceCupHalfView
 	Contacts                                       []practiceEventView
 	Evaluate                                       string
 }
@@ -78,6 +80,7 @@ type practiceEventView struct {
 var practiceLabels = map[string]string{
 	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "cup_handle": "컵앤핸들", "bull": "상승", "bear": "하락",
 	"diamond": "다이아몬드", "evaluation_complete": "평가 완료",
+	"double_bottom": "이중 바닥", "double_top": "이중 천장", "evaluated": "평가 완료", "break_even": "본전 손절",
 	"pending": "관찰 중", "unavailable": "봉 자료 부족", "not_reached": "미접촉",
 	"touched_top": "상단 접촉", "touched_mid": "중간 접촉", "touched_bottom": "하단 접촉",
 	"stopped": "손절", "target_first": "목표 먼저 도달", "closed_through": "종가 이탈",
@@ -144,17 +147,12 @@ func buildPracticeChart(v *chartView, in chartInput, index int) {
 	bars := in.bars[:index+1]
 	in = chartInput{bars: bars, step: in.step, tf: in.tf, now: bars[index].End,
 		continuous: in.continuous, currency: in.currency, pivotNote: in.pivotNote}
-	series := make([]chartseries.Bar, len(bars))
-	for i, b := range bars {
-		series[i] = chartseries.Bar{
-			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
-			End: b.End, Complete: b.Known && !b.Partial,
-			EndsSeries: i < index && !bars[i+1].Follows,
+	detection, patterns := practicePatterns(v.Market, in.tf, bars)
+	for _, pattern := range patterns {
+		if pattern.Kind != chartseries.PatternDoubleBottom && pattern.Kind != chartseries.PatternDoubleTop {
+			in.patterns = append(in.patterns, pattern)
 		}
 	}
-	q := chartseries.Request{Market: retroMarket(v.Market), TF: in.tf, From: bars[0].At, Until: in.now, AsOf: in.now}
-	detection := chartseries.Detect(q, series)
-	in.patterns = chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
 	for _, p := range detection.Pivots {
 		if v.Market == "binance" {
 			in.fvgSwings = append(in.fvgSwings, p)
@@ -171,6 +169,21 @@ func buildPracticeChart(v *chartView, in chartInput, index int) {
 	if v.Data != nil {
 		v.Data.Panes = v.Data.Panes[:1]
 	}
+}
+
+func practicePatterns(market, tf string, bars []chartBar) (chartseries.Detection, []chartseries.Pattern) {
+	end := bars[len(bars)-1].End
+	series := make([]chartseries.Bar, len(bars))
+	for i, b := range bars {
+		series[i] = chartseries.Bar{
+			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
+			End: b.End, Complete: b.Known && !b.Partial,
+			EndsSeries: i+1 < len(bars) && !bars[i+1].Follows,
+		}
+	}
+	q := chartseries.Request{Market: retroMarket(market), TF: tf, From: bars[0].At, Until: end, AsOf: end}
+	detection := chartseries.Detect(q, series)
+	return detection, chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
 }
 
 func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +388,8 @@ func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars
 			row.Target = exactDecimal(levels.MaxTarget)
 			valid = true
 		}
+	case chartseries.PatternDoubleBottom, chartseries.PatternDoubleTop:
+		valid = practiceDoubleForm(r, &row, bars)
 	case predictions.PracticeDiamond:
 		diamond = practiceDiamondForm(r, &row, bars)
 		valid = diamond != nil
@@ -444,6 +459,9 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 			Outcome: practiceEventText(outcome.Result), Evaluate: practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
 			Provisional: outcome.Provisional, DiamondResult: outcome.Diamond,
 		}
+		if row.Double != nil {
+			fillPracticeDoubleRecord(&record, bars, until, onDemand)
+		}
 		for _, event := range outcome.Touches {
 			record.Contacts = append(record.Contacts, practiceEventText(event))
 		}
@@ -460,7 +478,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		}
 		p.Rows = append(p.Rows, record)
 		// The summary rates describe box contacts and target-first outcomes.
-		if row.Kind == chartseries.PatternCup || row.Kind == predictions.PracticeDiamond {
+		if row.Kind == chartseries.PatternCup || row.Kind == predictions.PracticeDiamond || row.Double != nil {
 			continue
 		}
 		if outcome.Provisional {
@@ -495,19 +513,23 @@ func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow
 	v := chartView{Market: row.Market, Symbol: row.Symbol, TF: row.TF, Practice: &practiceView{}}
 	step := chartStep(row.TF)
 	anchor := practiceObservationAnchor(row)
+	deadline := row.Deadline
+	if row.Double != nil {
+		deadline += chartseries.DoubleRetestBars
+	}
 	if row.Market == "binance" {
-		until := anchor.Add(time.Duration(row.Deadline+1) * step)
-		klines, err := s.binance.ClosedUntil(ctx, row.Symbol, row.TF, practiceEarlier(until, now), min(row.Deadline+1, binancepublic.MaxCount))
+		until := anchor.Add(time.Duration(deadline+1) * step)
+		klines, err := s.binance.ClosedUntil(ctx, row.Symbol, row.TF, practiceEarlier(until, now), min(deadline+1, binancepublic.MaxCount))
 		if err != nil {
 			return nil
 		}
 		return closedPracticeBars(binanceChartBars(klines), now)
 	}
-	days := row.Deadline/24 + 2
+	days := deadline/24 + 2
 	if row.TF == "1d" || row.Market != "upbit" {
-		days = 2*row.Deadline + 14
+		days = 2*deadline + 14
 		if row.TF == "1h" {
-			days = row.Deadline/2 + 14
+			days = deadline/2 + 14
 		}
 	}
 	until := practiceEarlier(anchor.AddDate(0, 0, days), now)
