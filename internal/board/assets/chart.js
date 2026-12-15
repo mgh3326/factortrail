@@ -543,9 +543,19 @@
       // neckline, the cup's dashed stop and dotted targets, and a state badge.
       patSeries = [];
       (d.patterns || []).forEach((p) => {
-        const color = p.kind === 'double_bottom' ? c.down : (p.kind === 'cup_handle' ? c.hit : c.up);
+        const bottom = p.kind === 'double_bottom' || p.kind === 'diamond_bottom';
+        const color = bottom ? c.down : (p.kind === 'cup_handle' ? c.hit : c.up);
         const col = alpha(color, p.faded ? 0.4 : 0.9);
         const add = (s) => { if (s) patSeries.push(s); };
+        if (p.boundaries) {
+          p.boundaries.forEach((points) => {
+            add(line(points, { color: col, lineWidth: 2, lastValueVisible: false, title: p.title }));
+          });
+          if (p.badge_t) {
+            markers.push({ time: p.badge_t, position: bottom ? 'belowBar' : 'aboveBar', shape: 'square', color: col, size: 1, text: p.badge, pat: true });
+          }
+          return;
+        }
         const pts = [];
         if (p.first_t) pts.push({ time: p.first_t, value: p.first_y });
         if (p.mid_t && p.mid_t !== p.first_t && p.mid_t !== p.second_t) pts.push({ time: p.mid_t, value: p.mid_y });
@@ -565,7 +575,7 @@
             color: alpha(c.hit, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.Dashed, title: name + ' ' + ptxt,
           }));
         });
-        const above = p.kind !== 'double_bottom';
+        const above = !bottom;
         const anchor = (t, up) => {
           if (t) markers.push({ time: t, position: up ? 'aboveBar' : 'belowBar', shape: 'circle', color: col, size: 1, pat: true });
         };

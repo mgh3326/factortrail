@@ -54,7 +54,18 @@ type jPattern struct {
 	Label   string `json:"label"`
 	Title   string `json:"title"`
 
-	neckline *big.Rat
+	Boundaries [][2]jDiamondPoint `json:"boundaries,omitempty"`
+	BreakT     int64              `json:"break_t,omitempty"`
+
+	neckline      *big.Rat
+	diamond       *chartseries.DiamondPriceLevels
+	diamondLevels string
+	diamondFlags  string
+}
+
+type jDiamondPoint struct {
+	Time  int64   `json:"time"`
+	Value float64 `json:"value"`
 }
 
 // chartPatternRow is one line of the pattern list under the status panel.
@@ -63,12 +74,17 @@ type chartPatternRow struct {
 }
 
 var patKindText = map[string]string{
-	chartseries.PatternDoubleTop:    "이중 천장",
-	chartseries.PatternDoubleBottom: "이중 바닥",
-	chartseries.PatternCup:          "컵앤핸들",
+	chartseries.PatternDoubleTop:     "이중 천장",
+	chartseries.PatternDoubleBottom:  "이중 바닥",
+	chartseries.PatternCup:           "컵앤핸들",
+	chartseries.PatternDiamondTop:    "다이아몬드 천장",
+	chartseries.PatternDiamondBottom: "다이아몬드 바닥",
 }
 
 var patStateText = map[string]string{
+	chartseries.PatBrokenUp:        "상단 종가 돌파",
+	chartseries.PatBrokenDown:      "하단 종가 돌파",
+	chartseries.PatTargetReached:   "목표 도달",
 	chartseries.PatForming:         "형성 중(넥라인 미접촉)",
 	chartseries.PatTouched:         "넥라인 접촉(종가 미돌파)",
 	chartseries.PatConfirmed:       "넥라인 종가 돌파 확정",
@@ -91,6 +107,9 @@ var patStateText = map[string]string{
 
 // patBadgeText is the short badge the chart tags at the deciding bar.
 var patBadgeText = map[string]string{
+	chartseries.PatBrokenUp:        "상단 돌파",
+	chartseries.PatBrokenDown:      "하단 돌파",
+	chartseries.PatTargetReached:   "목표 도달",
 	chartseries.PatForming:         "형성",
 	chartseries.PatTouched:         "접촉",
 	chartseries.PatConfirmed:       "확정",
@@ -147,8 +166,35 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 			Kind: p.Kind, Rule: p.Rule, State: p.State, Rejected: p.Rejected,
 			Faded: p.Rejected != "" || patTerminal[p.State],
 			NeckT: slotTime(0).Unix(), ToT: slotTime(n - 1).Unix(),
-			Label: patKindText[p.Kind] + " · " + patStateText[p.State],
+			Label: patKindText[p.Kind] + " · " + patternStateText(p.Kind, p.State),
 			Badge: patBadgeText[p.State],
+		}
+		if p.Diamond != nil {
+			j.diamond = p.Diamond
+			j.FirstT = p.FirstAt.Unix()
+			j.Neck = "—"
+			l := p.Diamond
+			for _, edge := range []chartseries.DiamondLine{l.UpperLeft, l.UpperRight, l.LowerLeft, l.LowerRight} {
+				j.Boundaries = append(j.Boundaries, [2]jDiamondPoint{
+					{edge[0].At.Unix(), ratFloat(edge[0].Price)},
+					{edge[1].At.Unix(), ratFloat(edge[1].Price)},
+				})
+			}
+			j.diamondLevels = "높이 " + show(l.Height)
+			if !p.BreakAt.IsZero() {
+				j.BreakT = p.BreakAt.Unix()
+				edge, target, apex, swing := l.LowerRight, l.ShortTarget, l.ShortApexStop, l.ShortSwingStop
+				if p.BreakUp {
+					edge, target, apex, swing = l.UpperRight, l.LongTarget, l.LongApexStop, l.LongSwingStop
+				}
+				j.neckline = edge.PriceAt(p.BreakAt)
+				j.Neck = show(j.neckline)
+				j.diamondLevels += " · 목표 " + show(target) + " · 꼭지점 손절 " + show(apex) + " · 스윙 손절 " + show(swing)
+				j.diamondFlags = "돌파 " + chartTime(p.BreakAt, tf) + " KST"
+				if !p.PullbackAt.IsZero() {
+					j.diamondFlags += " · 경계선 되돌림 " + chartTime(p.PullbackAt, tf) + " KST"
+				}
+			}
 		}
 		if p.Neckline != nil {
 			j.Neck, j.NeckY = show(p.Neckline), ratFloat(p.Neckline)
@@ -160,7 +206,9 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 			}
 			return t.Unix(), ratFloat(price)
 		}
-		j.FirstT, j.FirstY = mark(p.FirstAt, p.First)
+		if p.Diamond == nil {
+			j.FirstT, j.FirstY = mark(p.FirstAt, p.First)
+		}
 		j.MidT, j.MidY = mark(p.MiddleAt, p.Middle)
 		j.SecondT, j.SecondY = mark(p.SecondAt, p.Second)
 		j.HandleT, j.HandleY = mark(p.HandleAt, p.Handle)
@@ -196,8 +244,10 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 			j.BadgeT = slotTime(s).Unix()
 		}
 		var title strings.Builder
-		title.WriteString(patKindText[p.Kind] + " " + p.Rule + " · " + patStateText[p.State])
-		title.WriteString(" · 넥라인 " + j.Neck)
+		title.WriteString(patKindText[p.Kind] + " " + p.Rule + " · " + patternStateText(p.Kind, p.State))
+		if p.Diamond == nil {
+			title.WriteString(" · 넥라인 " + j.Neck)
+		}
 		if p.StateAt.IsZero() {
 			title.WriteString(" · " + chartTime(p.FormedAt, tf) + " KST 확정")
 		}
@@ -230,8 +280,16 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 		}
 		return displayNumber(ratString(r), currency, displayPrice)
 	}
-	row := chartPatternRow{Kind: patKindText[p.Kind], State: patStateText[p.State], Neck: j.Neck}
+	row := chartPatternRow{Kind: patKindText[p.Kind], State: patternStateText(p.Kind, p.State), Neck: j.Neck}
 	row.Formed = chartTime(p.FormedAt, tf) + " KST"
+	if p.Diamond != nil {
+		row.Anchors = "최고점 " + show(p.Diamond.ShortApexStop) + " · 최저점 " + show(p.Diamond.LongApexStop)
+		row.Levels, row.Flags = j.diamondLevels, j.diamondFlags
+		if row.Flags == "" {
+			row.Flags = "—"
+		}
+		return row
+	}
 	first, mid, second := "고점", "저점", "고점"
 	if p.Kind == chartseries.PatternDoubleBottom {
 		first, mid, second = "저점", "고점", "저점"
@@ -266,4 +324,11 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 		row.Flags = strings.Join(flags, " · ")
 	}
 	return row
+}
+
+func patternStateText(kind, state string) string {
+	if state == chartseries.PatForming && (kind == chartseries.PatternDiamondTop || kind == chartseries.PatternDiamondBottom) {
+		return "형성 중"
+	}
+	return patStateText[state]
 }
