@@ -93,6 +93,17 @@ func TestChartPatternOverlayAndRows(t *testing.T) {
 	if row.Anchors != "고점 100 · 저점 88 · 고점 101" {
 		t.Errorf("anchors %q, want the three pivots", row.Anchors)
 	}
+	if !strings.Contains(row.Flags, "판단 보류") || len(j.DoubleBands) != 2 || j.DoubleBands[0].Label != "?" {
+		t.Errorf("double classification row = %+v, bands = %+v", row, j.DoubleBands)
+	}
+	wantRR := rrLevels{Side: "short", Stop: "101.13", Target: "81.5", Target2: "75"}
+	if j.listLevels != wantRR {
+		t.Errorf("list risk/reward = %+v, want %+v", j.listLevels, wantRR)
+	}
+	wantRR.Entry = "88"
+	if j.rr != wantRR || j.StopY != 101.13 || j.MinY != 81.5 || j.MaxY != 75 {
+		t.Errorf("chart risk/reward = %+v, stop and targets = %v %v %v", j.rr, j.StopY, j.MinY, j.MaxY)
+	}
 }
 
 func TestDiamondChartOverlayAndCandidatesRoute(t *testing.T) {
