@@ -25,7 +25,7 @@ CREATE TABLE factortrail.chart_practice_diamond (
     CHECK (apex_low > 0 AND apex_high < 'Infinity'::numeric AND
            apex_low < start_price AND start_price < apex_high AND
            apex_low < higher_low AND higher_low < lower_high AND lower_high < apex_high),
-    CHECK (top = apex_high AND bottom = apex_low AND
+    CHECK (top = apex_high AND bottom = apex_low AND target = 0 AND
            stop = CASE direction WHEN 'bull' THEN apex_low ELSE apex_high END)
 );
 

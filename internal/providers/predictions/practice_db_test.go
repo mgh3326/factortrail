@@ -117,7 +117,44 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertPractice(ctx, bad); err == nil {
 		t.Error("cup_handle without anchors accepted")
 	}
-	for _, table := range []string{"factortrail.chart_practice", "factortrail.chart_practice_cup_handle"} {
+	diamond := PracticeRow{
+		Market: "upbit", Symbol: want.Symbol, TF: "1h", Kind: PracticeDiamond, Direction: "bear",
+		Top: "130.125", Bottom: "90", Stop: "130.125", Target: "0",
+		Deadline: 4, CursorAt: at.Add(5 * time.Hour),
+		Diamond: &PracticeDiamondAnchors{
+			Start:     PracticeDiamondPoint{At: at, Price: "110"},
+			High:      PracticeDiamondPoint{At: at.Add(2 * time.Hour), Price: "130.125"},
+			Low:       PracticeDiamondPoint{At: at.Add(time.Hour), Price: "90"},
+			LowerHigh: PracticeDiamondPoint{At: at.Add(4 * time.Hour), Price: "124"},
+			HigherLow: PracticeDiamondPoint{At: at.Add(3 * time.Hour), Price: "100"},
+		},
+	}
+	if err := s.InsertPractice(ctx, diamond); err != nil {
+		t.Fatalf("insert diamond: %v", err)
+	}
+	rows, err = s.ListPractice(ctx, diamond.Market, diamond.Symbol)
+	if err != nil || len(rows) != 3 || rows[0].ID <= rows[1].ID || rows[1].Cup == nil || rows[2].ID != want.ID {
+		t.Fatalf("ListPractice diamond = %+v, %v", rows, err)
+	}
+	gotDiamond := rows[0].Diamond
+	if gotDiamond == nil {
+		t.Fatal("missing diamond anchors")
+	}
+	for _, point := range []*PracticeDiamondPoint{
+		&gotDiamond.Start, &gotDiamond.High, &gotDiamond.Low, &gotDiamond.LowerHigh, &gotDiamond.HigherLow,
+	} {
+		point.At = point.At.UTC()
+	}
+	if *gotDiamond != *diamond.Diamond {
+		t.Fatalf("diamond anchors = %+v, want %+v", gotDiamond, diamond.Diamond)
+	}
+	badDiamond := diamond
+	badDiamond.Diamond = nil
+	if err := s.InsertPractice(ctx, badDiamond); err == nil {
+		t.Error("diamond without anchors accepted")
+	}
+
+	for _, table := range []string{"factortrail.chart_practice", "factortrail.chart_practice_cup_handle", "factortrail.chart_practice_diamond"} {
 		for _, sql := range []string{"UPDATE " + table + " SET note = ''", "DELETE FROM " + table, "TRUNCATE " + table} {
 			if _, err := owner.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "append-only") {
 				t.Errorf("%s: %v", sql, err)

@@ -37,6 +37,7 @@ type practiceView struct {
 	Message                                 string
 	Form                                    predictions.PracticeRow
 	CupPreview                              *practiceCupPreview
+	DiamondPreview                          *practiceDiamondPreview
 	Rows                                    []practiceRecord
 	Count, Graded                           int
 	ReachedRate, StoppedRate, TargetRate    string
@@ -53,6 +54,7 @@ type practiceRecord struct {
 	CursorText, SavedText, KindText, DirectionText string
 	Outcome                                        practiceEventView
 	CupHalves                                      []practiceCupHalfView
+	DiamondResult                                  *practiceDiamondOutcome
 	Contacts                                       []practiceEventView
 	Evaluate                                       string
 }
@@ -75,6 +77,7 @@ type practiceEventView struct {
 
 var practiceLabels = map[string]string{
 	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "cup_handle": "컵앤핸들", "bull": "상승", "bear": "하락",
+	"diamond": "다이아몬드", "evaluation_complete": "평가 완료",
 	"pending": "관찰 중", "unavailable": "봉 자료 부족", "not_reached": "미접촉",
 	"touched_top": "상단 접촉", "touched_mid": "중간 접촉", "touched_bottom": "하단 접촉",
 	"stopped": "손절", "target_first": "목표 먼저 도달", "closed_through": "종가 이탈",
@@ -237,13 +240,19 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 			return
 		}
-		p.Form, ok = practiceForm(r, market, symbol, tf, cursor.At, in.bars[:index+1])
+		var diamond *practiceDiamondPreview
+		p.Form, diamond, ok = practiceForm(r, market, symbol, tf, cursor.At, in.bars[:index+1])
 		preview := practiceCupPreviewOf(p.Form)
 		switch {
 		case !p.CanSave || p.Cursor != q.Get("cursor") || !ok:
 			p.Message, status = "마감 봉과 방향, 가격 관계, 관찰 기한을 확인하세요.", http.StatusUnprocessableEntity
+			if p.Form.Kind == predictions.PracticeDiamond {
+				p.Message = "다이아몬드의 선행 추세, 다섯 마감 봉, 방향과 관찰 기한을 확인하세요."
+			}
 		case preview != nil && r.PostFormValue("cup_confirm") != preview.Confirmation:
 			p.CupPreview = preview
+		case diamond != nil && r.PostFormValue("diamond_confirm") != diamond.Confirmation:
+			p.DiamondPreview = diamond
 		case s.practice.InsertPractice(ctx, p.Form) != nil:
 			p.Message, status = "연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
 		default:
@@ -343,7 +352,7 @@ func practiceCupPreviewOf(row predictions.PracticeRow) *practiceCupPreview {
 	return preview
 }
 
-func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars []chartBar) (predictions.PracticeRow, bool) {
+func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars []chartBar) (predictions.PracticeRow, *practiceDiamondPreview, bool) {
 	value := func(name string) string { return strings.TrimSpace(r.PostFormValue(name)) }
 	deadline, _ := strconv.Atoi(value("deadline"))
 	row := predictions.PracticeRow{
@@ -353,7 +362,9 @@ func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars
 		Deadline: deadline, Note: value("note"),
 	}
 	valid := false
-	if row.Kind == chartseries.PatternCup {
+	var diamond *practiceDiamondPreview
+	switch row.Kind {
+	case chartseries.PatternCup:
 		cup, levels, bottom, handle, ok := practiceCupForm(r, bars)
 		if ok {
 			row.Direction = "bull" // a cup & handle practice is inherently long
@@ -364,17 +375,27 @@ func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars
 			row.Target = exactDecimal(levels.MaxTarget)
 			valid = true
 		}
-	} else {
+	case predictions.PracticeDiamond:
+		diamond = practiceDiamondForm(r, &row, bars)
+		valid = diamond != nil
+	default:
 		for _, price := range []string{row.Top, row.Bottom, row.Stop, row.Target} {
 			if len(price) > 64 || strings.Trim(price, "0123456789.") != "" {
-				return row, false
+				return row, nil, false
 			}
 		}
 		_, _, valid = practiceLevels(row)
 		valid = valid && (row.Kind == "order_block" || row.Kind == "fvg" || row.Kind == "other")
 	}
-	return row, valid && row.Deadline >= 1 && row.Deadline <= predictions.PracticeMaxDeadline &&
+	return row, diamond, valid && row.Deadline >= 1 && row.Deadline <= predictions.PracticeMaxDeadline &&
 		utf8.ValidString(row.Note) && utf8.RuneCountInString(row.Note) <= 500
+}
+
+func practiceObservationAnchor(row predictions.PracticeRow) time.Time {
+	if row.Diamond != nil {
+		return row.Diamond.LastAt()
+	}
+	return row.CursorAt
 }
 
 func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartInput, cutoff, now time.Time, evaluate int64) {
@@ -399,13 +420,14 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 			bars = s.practiceInput(ctx, &other, now).bars
 			series[row.TF] = bars
 		}
-		start := practiceIndex(bars, row.CursorAt)
-		anchorPresent := start >= 0 && bars[start].At.Equal(row.CursorAt)
-		anchorEnd := row.CursorAt.Add(chartStep(row.TF))
+		anchor := practiceObservationAnchor(row)
+		start := practiceIndex(bars, anchor)
+		anchorPresent := start >= 0 && bars[start].At.Equal(anchor)
+		anchorEnd := anchor.Add(chartStep(row.TF))
 		if anchorPresent {
 			anchorEnd = bars[start].End
 		}
-		if anchorEnd.After(cutoff) {
+		if anchorEnd.After(cutoff) || (!anchor.Equal(row.CursorAt) && !practiceSavedCursorVisible(row, bars, cutoff)) {
 			continue
 		}
 		until, onDemand := cutoff, row.ID == evaluate
@@ -420,7 +442,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
 			Outcome: practiceEventText(outcome.Result), Evaluate: practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
-			Provisional: outcome.Provisional,
+			Provisional: outcome.Provisional, DiamondResult: outcome.Diamond,
 		}
 		for _, event := range outcome.Touches {
 			record.Contacts = append(record.Contacts, practiceEventText(event))
@@ -438,7 +460,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		}
 		p.Rows = append(p.Rows, record)
 		// The summary rates describe box contacts and target-first outcomes.
-		if row.Kind == chartseries.PatternCup {
+		if row.Kind == chartseries.PatternCup || row.Kind == predictions.PracticeDiamond {
 			continue
 		}
 		if outcome.Provisional {
@@ -461,11 +483,20 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 	p.ReachedRate, p.StoppedRate, p.TargetRate = practiceRate(reached, p.Graded), practiceRate(stopped, p.Graded), practiceRate(target, p.Graded)
 }
 
+func practiceSavedCursorVisible(row predictions.PracticeRow, bars []chartBar, cutoff time.Time) bool {
+	i := practiceIndex(bars, row.CursorAt)
+	if i >= 0 && bars[i].At.Equal(row.CursorAt) {
+		return !bars[i].End.After(cutoff)
+	}
+	return !row.CursorAt.Add(chartStep(row.TF)).After(cutoff)
+}
+
 func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow, now time.Time) []chartBar {
 	v := chartView{Market: row.Market, Symbol: row.Symbol, TF: row.TF, Practice: &practiceView{}}
 	step := chartStep(row.TF)
+	anchor := practiceObservationAnchor(row)
 	if row.Market == "binance" {
-		until := row.CursorAt.Add(time.Duration(row.Deadline+1) * step)
+		until := anchor.Add(time.Duration(row.Deadline+1) * step)
 		klines, err := s.binance.ClosedUntil(ctx, row.Symbol, row.TF, practiceEarlier(until, now), min(row.Deadline+1, binancepublic.MaxCount))
 		if err != nil {
 			return nil
@@ -479,11 +510,11 @@ func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow
 			days = row.Deadline/2 + 14
 		}
 	}
-	until := practiceEarlier(row.CursorAt.AddDate(0, 0, days), now)
+	until := practiceEarlier(anchor.AddDate(0, 0, days), now)
 	// The chart cache is keyed by chart window start, while this read has a
 	// row-specific end. Keep these reads out of the live chart cache.
 	s.reads = nil
-	in, _, _ := s.marketBars(ctx, &v, row.Market, row.Symbol, row.TF, row.CursorAt, until, now, true)
+	in, _, _ := s.marketBars(ctx, &v, row.Market, row.Symbol, row.TF, anchor, until, now, true)
 	return closedPracticeBars(in.bars, now)
 }
 

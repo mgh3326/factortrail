@@ -672,12 +672,18 @@ board 차트에서 연습하는 가상 포지션(hk 8872)은 실제 주문이 �
 
 ```sql
 GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
-GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
 SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_cup_handle', 'SELECT')
    AND has_table_privilege('ft_serve', 'factortrail.chart_practice_cup_handle', 'INSERT')
    AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
    AS practice_cup_ready;
 ```
+
+다이아몬드 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0008_chart_practice_diamond`를 적용하고 연습 기록을 읽고 쓰는 역할에 권한을 부여합니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
+```
+
 
 `practice_cup_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
 
