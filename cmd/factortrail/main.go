@@ -411,7 +411,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	chartReaders := chartseries.Readers{API: chartClient}
 	if boardRSI != nil {
 		chartReaders.Stored, chartReaders.Listing = boardRSI, boardRSI
-		opts = append(opts, board.WithBinancePositioning(boardRSI), board.WithPatternUniverse(boardRSI))
+		opts = append(opts, board.WithBinancePositioning(boardRSI), board.WithPatternUniverse(boardRSI), board.WithPatternStore(boardRSI))
 	}
 	if chartReaders.API != nil || chartReaders.Stored != nil {
 		opts = append(opts, board.WithChart(chartReaders))

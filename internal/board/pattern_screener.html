@@ -1,0 +1,39 @@
+{{define "patterns-screener-page"}}
+{{template "start" "패턴"}}
+<h1>패턴</h1>
+<p class="muted">저장된 패턴 이벤트 중 각 패턴의 마지막 상태를 프리셋으로 거릅니다. 손익비는 저장된 진입 종가에서 목표까지, 넓은 손절(없으면 좁은 손절) 기준이며 왕복 비용을 차감합니다. 이력은 같은 패턴 종류·방향의 저장 통계입니다.</p>
+<nav class="switch" aria-label="시장">
+  {{range .Markets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+<nav class="switch" aria-label="시간 단위">
+  {{range .Timeframes}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+<nav class="switch" aria-label="프리셋">
+  {{range .Presets}}<a href="{{.URL}}"{{if .Current}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+<section aria-label="실행 시각">
+  <p>{{if .RunTime}}실행 시각 {{.RunTime}}{{if .InputBasis}} · 입력 기준 {{.InputBasis}}{{end}}{{else}}실행 시각 없음{{end}}</p>
+  {{if .Stale}}<p role="alert">저장된 실행이 한 세션보다 오래되었습니다.</p>{{end}}
+</section>
+{{if .Error}}<div class="empty" role="alert">{{.Error}}</div>{{else if .NoRun}}<div class="empty" role="status">저장된 패턴 실행이 없습니다.</div>{{else}}
+<form action="/patterns" method="get">
+  <input type="hidden" name="market" value="{{.Market}}">
+  <input type="hidden" name="tf" value="{{.TF}}">
+  <input type="hidden" name="preset" value="{{.Preset}}">
+  {{template "rr-list-filter" .}}
+  <button type="submit">조회</button>
+</form>
+{{template "rr-list-budget" .Budget}}
+<section aria-label="패턴 후보">
+  <h2>패턴 후보 {{len .Rows}}건</h2>
+  {{if .Rows}}
+  <div class="order-table zone-table"><table>
+    <thead><tr><th scope="col">종목</th><th scope="col">패턴</th><th scope="col">상태·경과</th><th scope="col">경계선</th><th scope="col">경계선 거리</th><th scope="col">목표</th><th scope="col">손절</th><th scope="col">차트</th>{{template "rr-list-head"}}<th scope="col">목표 우선율</th><th scope="col">기대 R</th><th scope="col">표본 수</th></tr></thead>
+    <tbody>{{range .Rows}}<tr><th scope="row">{{.Symbol}}{{if .Name}}<small>{{.Name}}</small>{{end}}<small>{{.Market}}</small></th><td>{{.Kind}}</td><td>{{.State}}<small>{{.Age}}</small></td><td>{{.Boundary}}</td><td>{{.Distance}}</td><td>{{.Target}}</td><td>{{.Stops}}</td><td><a href="{{.URL}}">차트에서 패턴선 보기</a></td>{{template "rr-list-cells" .RR}}<td>{{.TargetRate}}</td><td>{{.Expectancy}}</td><td>{{.Sample}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{template "rr-list-note"}}
+  {{else}}<div class="empty" role="status">조건에 맞는 패턴 후보가 없습니다.</div>{{end}}
+</section>
+{{end}}
+{{template "end"}}
+{{end}}
