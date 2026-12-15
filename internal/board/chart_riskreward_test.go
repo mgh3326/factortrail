@@ -37,16 +37,16 @@ func TestRiskRewardRendersPlanAndPositionPreview(t *testing.T) {
 	h := positionsHandler(t, mem, seededMinutes(""), WithTradePlans(planStub{rows: []predictions.PlanRow{plan}}, nil))
 	body := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
 	requireText(t, body, `data-rr-plan`, `data-side="short" data-entry="100" data-stop="110" data-target="80" data-target2="70"`,
-		`<option value="12">#12 운영자`, "손익비 미리보기")
+		`<option value="12">#12 운영자`, "손익비 미리보기", "2차 목표(미리보기용)")
 	form := url.Values{
 		"rr_position": {"1"}, "market": {"upbit"}, "side": {"short"}, "entry": {"limit"},
-		"lp1": {"102"}, "lw1": {"25"}, "lp2": {"100"}, "lw2": {"75"}, "stop": {"110"}, "target": {"80"},
+		"lp1": {"102"}, "lw1": {"25"}, "lp2": {"100"}, "lw2": {"75"}, "stop": {"110"}, "target": {"80"}, "target2": {"70"},
 	}
 	rec := postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
 	if rec.Code != http.StatusOK || len(mem.rows) != 0 {
 		t.Fatalf("preview wrote positions or failed: %d, %d rows", rec.Code, len(mem.rows))
 	}
-	requireText(t, rec.Body.String(), `data-entry="100" data-stop="110"`, "사다리 중 가장 불리한 가격", "<td>10</td><td>20</td><td>2</td>")
+	requireText(t, rec.Body.String(), `data-entry="100" data-stop="110"`, "사다리 중 가장 불리한 가격", "<td>10</td><td>20</td><td>2</td>", `data-rr-target="70" data-rr-number="2"`)
 	form.Set("stop", "101")
 	rec = postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
 	requireText(t, rec.Body.String(), "손절가는 모든 지정가 진입 수준의 바깥에 있어야 합니다.")

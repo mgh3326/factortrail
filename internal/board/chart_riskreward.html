@@ -12,7 +12,7 @@
       <label>2차 목표 <input name="target2" inputmode="decimal" size="12" maxlength="80"></label>
     </div>
     <div class="chart-pos-row">
-      <button type="button" data-rr-current disabled>현재가로 진입가 채우기</button>
+      <button type="button" data-rr-current disabled>{{if .Practice}}재생 봉 종가로 진입가 채우기{{else}}현재가로 진입가 채우기{{end}}</button>
       {{with .RiskReward.Pattern}}{{if .Entry}}
       <button type="button" data-rr-fill data-side="{{.Side}}" data-entry="{{.Entry}}" data-stop="{{.Stop}}" data-target="{{.Target}}" data-target2="{{.Target2}}">패턴 미리보기에서 채우기</button>
       {{end}}{{end}}

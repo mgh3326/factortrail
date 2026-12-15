@@ -71,6 +71,8 @@
       if (scope === calcFields) return body;
       body.set('rr_position', '1');
       body.set('entry', read('entry'));
+      const second = position.querySelector('[data-rr-target2]').value.trim();
+      body.set('target2', second);
       const planID = read('plan');
       const plan = planID && Array.from(plans.options).find((option) => option.value === planID);
       if (plan) {
@@ -82,7 +84,7 @@
         body.set('rr_high', levels.high);
         body.set('stop', read('stop').trim() || levels.stop);
         body.set('target', read('target').trim() || levels.target);
-        body.set('target2', levels.target2);
+        body.set('target2', second || levels.target2);
       } else if (read('entry') === 'market') {
         body.set('rr_entry', current);
       } else {

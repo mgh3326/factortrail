@@ -95,6 +95,9 @@
             <small class="muted">계획을 고르면 방향·진입 사다리(또는 구간 가장자리)·손절가·1차 목표를 계획에서 가져옵니다</small></span>{{end}}
           {{with .RiskReward}}<fieldset class="chart-rr-position" data-rr-key="{{.Preference}}">
             <legend>손익비 미리보기</legend>
+            <div class="chart-pos-row">
+              <label>2차 목표(미리보기용) <input data-rr-target2 inputmode="decimal" size="12" maxlength="80"></label>
+            </div>
             {{template "rr-budget" false}}
             <div class="chart-rr-result" aria-live="polite"></div>
           </fieldset>{{end}}
