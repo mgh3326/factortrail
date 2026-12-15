@@ -273,6 +273,12 @@ time, .candidate, .summary-score { font-variant-numeric: tabular-nums; }
 }
 
 header nav { display: flex; gap: 1rem; }
+/* On a phone the menu wraps by item, never by character (hk 9126). */
+@media (max-width: 480px) {
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; }
+  header nav { flex-wrap: wrap; gap: .25rem .7rem; font-size: .875rem; }
+  header nav a { white-space: nowrap; }
+}
 .strategy { padding: .75rem; margin-block: .65rem; }
 .strategy h3 small { font-weight: 400; }
 .strategy-facts { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .9rem; margin: .5rem 0; }
