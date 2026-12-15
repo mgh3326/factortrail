@@ -163,13 +163,13 @@ type chartPosition struct {
 }
 
 // positionRows reads the newest positions of symbol with their events.
-func (s server) positionRows(ctx context.Context, sym string) ([]predictions.PositionEventRow, error) {
-	return s.positions.src.ListPositions(ctx, predictions.PositionFilter{Symbol: sym, Limit: maxShownPositions})
+func (s server) positionRows(ctx context.Context, sym, owner string) ([]predictions.PositionEventRow, error) {
+	return s.positions.src.ListPositions(ctx, predictions.PositionFilter{Symbol: sym, Actor: owner, Limit: maxShownPositions})
 }
 
 // loadPositions fills the panel of a chart and returns the replays for the
 // chart overlay. It is a no-op when positions are off.
-func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol string, now time.Time) []positionsim.Result {
+func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol, owner string, now time.Time) []positionsim.Result {
 	if s.positions == nil {
 		return nil
 	}
@@ -179,7 +179,11 @@ func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol 
 		return nil
 	}
 	v.PosOn, v.PosSym = true, sym
-	rows, err := s.positionRows(ctx, sym)
+	if owner == "" {
+		v.PosHide = "로그인해야 가상 포지션을 볼 수 있습니다."
+		return nil
+	}
+	rows, err := s.positionRows(ctx, sym, owner)
 	if err != nil {
 		v.Notes = append(v.Notes, "가상 포지션을 불러오지 못했습니다")
 		v.PosOn = false

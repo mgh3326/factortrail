@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 func diamondPracticeFixture(t *testing.T, mirror, flatPrior bool) (http.Handler, *practiceMemory, practiceChartSource) {
@@ -70,7 +71,7 @@ func diamondPracticeFixture(t *testing.T, mirror, flatPrior bool) (http.Handler,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, mem, source
+	return withOperator(h, "op@example.com"), mem, source
 }
 
 func diamondPracticePost(h http.Handler, cursor int, form url.Values) *httptest.ResponseRecorder {
@@ -95,6 +96,15 @@ func diamondPracticeForm(mirror bool) url.Values {
 		high, low, lowerHigh, higherLow = low, high, higherLow, lowerHigh
 	}
 	form := url.Values{"kind": {"diamond"}, "direction": {direction}, "deadline": {"4"}}
+	if direction == "bull" {
+		form.Set("rr_entry", "101")
+		form.Set("rr_stop", "90")
+		form.Set("rr_target", "120")
+	} else {
+		form.Set("rr_entry", "99")
+		form.Set("rr_stop", "110")
+		form.Set("rr_target", "80")
+	}
 	for name, slot := range map[string]int{
 		"start": 14, "high": high, "low": low, "lower_high": lowerHigh, "higher_low": higherLow,
 	} {
@@ -139,10 +149,28 @@ func TestPracticeDiamondPreviewSaveAndReplay(t *testing.T) {
 				other = "bull"
 			}
 			form.Set("direction", other)
+			if other == "bull" {
+				form.Set("rr_entry", "101")
+				form.Set("rr_stop", "90")
+				form.Set("rr_target", "120")
+			} else {
+				form.Set("rr_entry", "99")
+				form.Set("rr_stop", "110")
+				form.Set("rr_target", "80")
+			}
 			if changed := diamondPracticePost(h, 19, form); changed.Code != 200 || len(mem.rows) != 0 {
 				t.Fatal("changing direction must invalidate confirmation")
 			}
 			form.Set("direction", dir)
+			if dir == "bull" {
+				form.Set("rr_entry", "101")
+				form.Set("rr_stop", "90")
+				form.Set("rr_target", "120")
+			} else {
+				form.Set("rr_entry", "99")
+				form.Set("rr_stop", "110")
+				form.Set("rr_target", "80")
+			}
 			if saved := diamondPracticePost(h, 19, form); saved.Code != 303 || len(mem.rows) != 1 || mem.rows[0].Diamond == nil {
 				t.Fatalf("save status = %d, rows = %+v", saved.Code, mem.rows)
 			}
@@ -156,6 +184,60 @@ func TestPracticeDiamondPreviewSaveAndReplay(t *testing.T) {
 				"진입 후 2봉 · 최대 역행폭 21 · 경계 복귀 예",
 				"진입 후 1봉 · 최대 역행폭 20 · 경계 복귀 예")
 		})
+	}
+}
+
+func TestRRRecordDiamondIgnoresBarrierBeforeBreakoutEntry(t *testing.T) {
+	h, _, all := diamondPracticeFixture(t, false, false)
+	_ = h
+	bars := all[:21] // through the close-confirmation bar, before any post-entry exit
+	nowFunc = func() time.Time { return bars[len(bars)-1].End }
+	points := func(i int, price string) predictions.PracticeDiamondPoint {
+		return predictions.PracticeDiamondPoint{At: bars[i].At, Price: price}
+	}
+	row := predictions.PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
+		Direction: "bull", RRSide: "long", RREntry: "101", RRStop: "90", RRTarget: "120",
+		Deadline: 2, CursorAt: bars[19].At,
+		Diamond: &predictions.PracticeDiamondAnchors{
+			Start: points(14, "110"), High: points(15, "130"), Low: points(16, "90"),
+			LowerHigh: points(17, "124"), HigherLow: points(18, "100"),
+		},
+	}
+	s := server{chart: bars}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	history := s.practiceHistory(req.Context(), row, nowFunc())
+	observed := observePractice(row, history, nowFunc(), false)
+	if observed.Diamond == nil || observed.Diamond.Entry.Key != "filled" {
+		t.Fatalf("test did not reach the breakout fill: outcome=%+v", observed)
+	}
+	status, exit := rrPracticeOutcome(s, req, row)
+	if status != "진행 중" || exit != "" {
+		t.Fatalf("barrier touched before breakout was treated as a trade: status=%q exit=%q", status, exit)
+	}
+}
+
+func TestRRRecordCupIgnoresStopBeforeBreakoutFill(t *testing.T) {
+	base := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return base.Add(3 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	bar := func(hour int, high, low string) chartseries.Bar {
+		at := base.Add(time.Duration(hour) * time.Hour)
+		return chartseries.Bar{Row: chartseries.Row{At: at, Venue: "upbit", Open: "95", High: high, Low: low, Close: "95"}, End: at.Add(time.Hour), Complete: true}
+	}
+	row := predictions.PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: "cup_handle", Direction: "bull",
+		RRSide: "long", RREntry: "100", RRStop: "90", RRTarget: "120", Deadline: 2, CursorAt: base,
+		Cup: &predictions.PracticeCupAnchors{
+			LeftAt: base.Add(-4 * time.Hour), BottomAt: base.Add(-3 * time.Hour),
+			RightAt: base.Add(-2 * time.Hour), HandleAt: base.Add(-time.Hour),
+			Left: "100", Bottom: "80", Right: "100", Handle: "90",
+		},
+	}
+	s := server{chart: practiceChartSource{bar(0, "99", "95"), bar(1, "99", "80"), bar(2, "99", "95")}}
+	status, exit := rrPracticeOutcome(s, httptest.NewRequest(http.MethodGet, "/", nil), row)
+	if status != "진행 중" || exit != "" {
+		t.Fatalf("stop before breakout fill was treated as a trade: status=%q exit=%q", status, exit)
 	}
 }
 

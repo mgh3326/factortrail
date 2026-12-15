@@ -31,7 +31,7 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 		"GRANT SELECT, INSERT ON factortrail.chart_practice TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ",
-		"GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ",
+		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ",
 	} {
 		if _, err := owner.pool.Exec(ctx, grant+role); err != nil {
 			t.Fatal(err)
@@ -68,7 +68,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertPractice(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.ListPractice(ctx, want.Market, want.Symbol)
+	rows, err := s.ListPractice(ctx, "", want.Market, want.Symbol)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("ListPractice = %+v, %v", rows, err)
 	}
@@ -86,6 +86,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 		Market: "upbit", Symbol: want.Symbol, TF: "1h", Kind: "cup_handle", Direction: "bull",
 		Top: "101", Bottom: "80", Stop: "80", Target: "121",
 		Deadline: 20, Note: "컵", CursorAt: at.Add(5 * time.Hour),
+		OwnerEmail: "owner@example.com", RRSide: "long", RREntry: "101", RRStop: "80", RRTarget: "121",
 		Cup: &PracticeCupAnchors{
 			LeftAt: at, BottomAt: at.Add(2 * time.Hour), RightAt: at.Add(3 * time.Hour), HandleAt: at.Add(4 * time.Hour),
 			Left: "100", Bottom: "80", Right: "101", Handle: "80",
@@ -94,7 +95,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertPractice(ctx, cup); err != nil {
 		t.Fatalf("insert cup_handle: %v", err)
 	}
-	rows, err = s.ListPractice(ctx, cup.Market, cup.Symbol)
+	rows, err = s.ListPractice(ctx, cup.OwnerEmail, cup.Market, cup.Symbol)
 	if err != nil || len(rows) != 2 || rows[1].ID != want.ID || rows[0].ID <= rows[1].ID {
 		t.Fatalf("ListPractice cup = %+v, %v", rows, err)
 	}
@@ -121,6 +122,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 		Market: "upbit", Symbol: want.Symbol, TF: "1h", Kind: PracticeDiamond, Direction: "bear",
 		Top: "130.125", Bottom: "90", Stop: "130.125", Target: "0",
 		Deadline: 4, CursorAt: at.Add(5 * time.Hour),
+		OwnerEmail: "owner@example.com", RRSide: "short", RREntry: "110", RRStop: "120", RRTarget: "90",
 		Diamond: &PracticeDiamondAnchors{
 			Start:     PracticeDiamondPoint{At: at, Price: "110"},
 			High:      PracticeDiamondPoint{At: at.Add(2 * time.Hour), Price: "130.125"},
@@ -132,7 +134,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertPractice(ctx, diamond); err != nil {
 		t.Fatalf("insert diamond: %v", err)
 	}
-	rows, err = s.ListPractice(ctx, diamond.Market, diamond.Symbol)
+	rows, err = s.ListPractice(ctx, diamond.OwnerEmail, diamond.Market, diamond.Symbol)
 	if err != nil || len(rows) != 3 || rows[0].ID <= rows[1].ID || rows[1].Cup == nil || rows[2].ID != want.ID {
 		t.Fatalf("ListPractice diamond = %+v, %v", rows, err)
 	}
@@ -147,6 +149,10 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	}
 	if *gotDiamond != *diamond.Diamond {
 		t.Fatalf("diamond anchors = %+v, want %+v", gotDiamond, diamond.Diamond)
+	}
+	owned, legacy, err := s.ListOwnedPractice(ctx, "owner@example.com")
+	if err != nil || len(owned) != 2 || legacy != 2 {
+		t.Fatalf("owned practice rows=%d legacy=%d err=%v", len(owned), legacy, err)
 	}
 	badDiamond := diamond
 	badDiamond.Diamond = nil

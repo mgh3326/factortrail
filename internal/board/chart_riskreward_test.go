@@ -85,7 +85,7 @@ func TestRiskRewardTakesConfirmedPracticePatternLevels(t *testing.T) {
 	h, mem, _ := practiceHandler(t)
 	cursor := strconv.FormatInt(practiceSlot(6), 10)
 	action := "/symbol/chart/practice?market=upbit&symbol=KRW-BTC&tf=1h&cursor=" + cursor
-	form := url.Values{"kind": {"cup_handle"}, "deadline": {"1"}}
+	form := url.Values{"kind": {"cup_handle"}, "deadline": {"1"}, "rr_entry": {"110"}, "rr_stop": {"90"}, "rr_target": {"130"}}
 	for name, slot := range map[string]int{"left": 1, "bottom": 4, "right": 5, "handle": 6} {
 		form.Set("cup_"+name+"_t", strconv.FormatInt(practiceSlot(slot), 10))
 	}

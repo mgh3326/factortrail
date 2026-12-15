@@ -94,10 +94,19 @@ const listPositionsSQL = `SELECT ` + positionColumns + `
 		WHERE type = 'open'
 		  AND ($1::text IS NULL OR symbol = $1::text)
 		  AND ($2::bigint IS NULL OR id = $2::bigint)
+		  AND ($4::text IS NULL OR translate(actor, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $4::text)
 		ORDER BY id DESC
 		LIMIT $3::int)
 	ORDER BY position_id DESC, id ASC
 	LIMIT 5000`
+
+const listPositionsByActorSQL = `SELECT ` + positionColumns + `
+	FROM factortrail.position_events
+	WHERE position_id IN (
+		SELECT id FROM factortrail.position_events WHERE type = 'open'
+		  AND translate(actor, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
+	)
+	ORDER BY position_id DESC, id ASC`
 
 // ListPositions returns the events of the newest positions that match f, the
 // newest position first and each position's events in the order they were
@@ -117,12 +126,38 @@ func (s *Store) ListPositions(ctx context.Context, f PositionFilter) ([]Position
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listPositionsSQL, nullable(f.Symbol), id, limit)
+	rows, err := s.pool.Query(ctx, listPositionsSQL, nullable(f.Symbol), id, limit, nullable(f.Actor))
 	if err != nil {
 		return nil, mapError(err)
 	}
 	defer rows.Close()
 	out := []PositionEventRow{}
+	for rows.Next() {
+		row, err := scanPositionEvent(rows)
+		if err != nil {
+			return nil, mapError(err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return out, nil
+}
+
+// ListPositionsByActor returns all position event chains owned by actor.
+func (s *Store) ListPositionsByActor(ctx context.Context, actor string) ([]PositionEventRow, error) {
+	if actor == "" || len(actor) > MaxActor {
+		return nil, invalid("actor is required, at most %d bytes", MaxActor)
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, listPositionsByActorSQL, actor)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer rows.Close()
+	var out []PositionEventRow
 	for rows.Next() {
 		row, err := scanPositionEvent(rows)
 		if err != nil {

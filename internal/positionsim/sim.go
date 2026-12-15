@@ -181,7 +181,9 @@ type Result struct {
 	MarkAt time.Time `json:"mark_at,omitzero"`
 
 	Realised PnL `json:"realised"`
-	Open     PnL `json:"open"`
+	// ExactRealisedR is the unrounded rational R value for exact aggregation.
+	ExactRealisedR string `json:"-"`
+	Open           PnL    `json:"open"`
 	// Fees is the total of every fill's fee, apart from the profit; Net is the
 	// realised plus open profit less the fees, in the quote currency.
 	Fees string `json:"fees"`
@@ -602,6 +604,11 @@ func (m *sim) finish(res *Result) {
 		open = new(big.Rat)
 	}
 	res.Realised = m.pnl(m.realised)
+	if m.entered.Sign() > 0 && m.initStop != nil {
+		if risk := new(big.Rat).Abs(new(big.Rat).Sub(m.avg(), m.initStop)); risk.Sign() > 0 {
+			res.ExactRealisedR = new(big.Rat).Quo(m.realised, new(big.Rat).Mul(m.entered, risk)).RatString()
+		}
+	}
 	if open != nil {
 		res.Open = m.pnl(open)
 	}
@@ -624,7 +631,7 @@ func (m *sim) pnl(p *big.Rat) PnL {
 		out.Percent = text(new(big.Rat).Mul(new(big.Rat).Quo(p, cost), big.NewRat(100, 1)), 4)
 	}
 	if m.initStop != nil {
-		if risk := new(big.Rat).Sub(m.avg(), m.initStop); risk.Sign() > 0 {
+		if risk := new(big.Rat).Abs(new(big.Rat).Sub(m.avg(), m.initStop)); risk.Sign() > 0 {
 			out.R = text(new(big.Rat).Quo(p, new(big.Rat).Mul(m.entered, risk)), 4)
 		}
 	}

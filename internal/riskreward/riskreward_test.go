@@ -95,3 +95,50 @@ func TestCalculateBudgetAndNegativeNetReward(t *testing.T) {
 		t.Fatalf("unexpected sizing: %+v / %s", out, reason)
 	}
 }
+
+func TestRealisedRAndClosedReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name, entry, stop, exit, side, want string
+		reason                              Reason
+	}{
+		{"long win", "100", "90", "120", "long", "2", ""},
+		{"long loss", "100", "90", "95", "long", "-1/2", ""},
+		{"short win", "100", "110", "80", "short", "2", ""},
+		{"short loss", "100", "110", "105", "short", "-1/2", ""},
+		{"bad entry", "1e2", "90", "120", "long", "", InvalidEntry},
+		{"bad stop", "100", "0", "120", "long", "", InvalidStop},
+		{"zero risk", "100", "100", "120", "long", "", ZeroRisk},
+		{"wrong stop", "100", "110", "120", "long", "", WrongStopSide},
+		{"bad exit", "100", "90", "-1", "long", "", InvalidTarget},
+		{"bad side", "100", "90", "120", "buy", "", InvalidSide},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, reason := RealisedR(tc.entry, tc.stop, tc.exit, tc.side)
+			if reason != tc.reason {
+				t.Fatalf("reason = %q, want %q", reason, tc.reason)
+			}
+			if tc.want == "" {
+				if got != nil {
+					t.Fatalf("invalid input returned %s", got)
+				}
+				return
+			}
+			want, _ := new(big.Rat).SetString(tc.want)
+			if got == nil || got.Cmp(want) != 0 {
+				t.Fatalf("R = %v, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestSummarizeExactMetricsAndEmptyGroups(t *testing.T) {
+	values := []*big.Rat{big.NewRat(2, 1), big.NewRat(1, 1), big.NewRat(-1, 1), big.NewRat(-3, 1)}
+	got, ok := Summarize(values)
+	if !ok || got.Count != 4 || got.WinRate.RatString() != "1/2" || got.AverageWin.RatString() != "3/2" ||
+		got.AverageLoss.RatString() != "2" || got.Expectancy.RatString() != "-1/4" {
+		t.Fatalf("summary = %+v, %v", got, ok)
+	}
+	if _, ok := Summarize(nil); ok {
+		t.Fatal("empty groups must be omitted")
+	}
+}

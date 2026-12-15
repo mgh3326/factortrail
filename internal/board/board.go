@@ -188,6 +188,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	views, err := template.New("").Funcs(template.FuncMap{
 		"hasStrategies":     func() bool { return s.strategies != nil },
 		"hasPlans":          func() bool { return s.plans != nil },
+		"hasRRRecords":      func() bool { _, ok := s.practice.(rrRecordStore); return ok },
 		"pivotChartURL":     s.pivotChartURL,
 		"asset":             assetURL,
 		"drawnRule":         func() string { return drawnRule },
@@ -242,6 +243,8 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /symbol/chart", s.trackRoute("symbol.chart", s.symbolChart))
 	mux.HandleFunc("GET /symbol/chart/data", s.trackRoute("symbol.chart.data", s.symbolChartData))
 	mux.HandleFunc("POST /symbol/chart/risk-reward", s.trackRoute("symbol.chart.risk_reward", s.chartRiskReward))
+	mux.HandleFunc("GET /risk-reward-record", s.trackRoute("risk_reward_record", s.rrRecords))
+	mux.HandleFunc("POST /risk-reward-record", s.trackRoute("risk_reward_record.save", s.rrRecords))
 	mux.HandleFunc("POST /symbol/chart/practice", s.trackRoute("symbol.chart.practice", s.chartPractice))
 	mux.HandleFunc("POST /symbol/chart/lines", s.trackRoute("symbol.chart.lines", s.chartLineSave))
 	mux.HandleFunc("POST /symbol/chart/lines/retire", s.trackRoute("symbol.chart.lines.retire", s.chartLineRetire))
