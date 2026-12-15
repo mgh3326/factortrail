@@ -497,7 +497,7 @@ fillwire 차트 API에서 읽습니다. 조회한 시리즈를 API에서 제공�
 
 #### Reuse
 
-국내 업종 탭이 board reader 역할(`at_factortrail_reader`)로 읽는 열과 자료의 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
+국내 업종 탭과 `/patterns` 저장 패턴 스크리너가 board reader 역할(`at_factortrail_reader`)로 읽는 열과 자료의 상태입니다. 상태는 2026-12-09 pi에서 `has_table_privilege`와 `SELECT`로 확인했습니다. AT 마이그레이션은 login/group 역할이 없으면 부여를 건너뛸 수 있으므로 새 환경에서는 같은 확인을 다시 하고, 건너뛴 경우 AT `docs/runbooks/factortrail-postgres-reader.md`의 복구 절차를 따릅니다.
 
 | 표 | 쓰는 열 | 부여 | 상태 |
 | --- | --- | --- | --- |
@@ -507,6 +507,11 @@ fillwire 차트 API에서 읽습니다. 조회한 시리즈를 API에서 제공�
 | `public.krx_official_daily` | `symbol`, `session_date`, `close_price`, `listed_shares` | hk 8203 | readable |
 | `research.toss_sector_ranking_snapshots` | `id`, `market`, `ranking_type`, `duration`, `first_received_at` | hk 7826 | readable (`1d`만 저장) |
 | `research.toss_sector_ranking_rows` | `snapshot_id`, `rank`, `name`, `change_rate` | hk 7826 | readable |
+| `public.chart_pattern_runs` | `id`, `market`, `timeframe`, `computed_at`, `input_basis_at`, `definition_version` | AT 별도 마이그레이션 | AT 부여 필요 |
+| `public.chart_pattern_events` | `id`, `market`, `timeframe`, `definition_version`, `symbol`, `venue`, `kind`, `direction`, `state`, `start_at`, `breakout_at`, `breakout_level`, `target`, `stop_tight`, `stop_wide`, `height`, `anchors`, `first_captured_at` | AT 별도 마이그레이션 | AT 부여 필요 |
+| `public.chart_pattern_stats` | `id`, `run_id`, `kind`, `direction`, `sample_count`, `target_before_tight_stop_rate`, `target_before_wide_stop_rate`, `expectancy_r_tight`, `expectancy_r_wide`, `reasons` | AT 별도 마이그레이션 | AT 부여 필요 |
+
+`/patterns` 저장 패턴 스크리너는 `public.chart_pattern_runs`·`public.chart_pattern_events`·`public.chart_pattern_stats` SELECT와 `public.kr_symbol_universe`·`public.us_symbol_universe`의 종목명 열 SELECT가 필요합니다. AT 쪽 GRANT는 이 저장소의 Factortrail 마이그레이션이 아니라 AT의 별도 마이그레이션에서 부여하며, 배포 전에 해당 환경의 `at_factortrail_reader` 역할에서 실제 적용 여부를 확인합니다. 권한이 없으면 페이지는 저장된 패턴 실행/이벤트 읽기 오류를 표시합니다.
 
 토스 수집기(hk 7827)가 적재하는 섹터 트리 `research.toss_sector_tree_versions`, `research.toss_sectors`, `research.toss_sector_members`와 투자자 순위 `research.toss_investor_ranking_snapshots`, `research.toss_investor_ranking_rows`도 readable입니다. 산업 탭은 섹터 순위 스냅샷과 행을 비교 열에 사용하고, 강도는 AT 산식(hk 7325)을 위 일봉에서 계산합니다.
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -12,17 +14,21 @@ import (
 )
 
 type fakePatternStore struct {
-	runs      []PatternRunInfo
-	snapshots map[string]PatternStoreSnapshot
-	runsErr   error
-	storeErr  error
+	runs       []PatternRunInfo
+	snapshots  map[string]PatternStoreSnapshot
+	runsErr    error
+	storeErr   error
+	runsCalls  int
+	storeCalls int
 }
 
 func (f *fakePatternStore) ReadPatternRuns(context.Context) ([]PatternRunInfo, error) {
+	f.runsCalls++
 	return f.runs, f.runsErr
 }
 
 func (f *fakePatternStore) ReadPatternStore(_ context.Context, market, tf string) (PatternStoreSnapshot, error) {
+	f.storeCalls++
 	if f.storeErr != nil {
 		return PatternStoreSnapshot{}, f.storeErr
 	}
@@ -93,14 +99,14 @@ func storedTestStore(t *testing.T) *fakePatternStore {
 		ev("RETLOW", "Retest Low", "ascending_triangle", "up", "retest", 0, "100", "115", "95", "92", nil),
 		ev("RETDOWN", "Retest Down", "descending_triangle", "down", "retest", 0, "100", "70", "105", "110", nil),
 		ev("VEROK", "Verified Ok", "rectangle", "up", "broke_up", 2, "105", "120", "98", "95", 1.2),
-		ev("VEROLD", "Verified Old", "rectangle", "up", "broke_up", 4, "105", "120", "98", "95", 1.2),
+		ev("VEROLD", "Verified Old", "rectangle", "up", "broke_up", 9, "105", "120", "98", "95", 1.2),
 		ev("VERSTAT", "Verified Stat", "head_shoulders", "up", "broke_up", 1, "105", "120", "98", "95", 1.2),
 		ev("VERNEG", "Verified Neg", "double_bottom", "up", "broke_up", 1, "105", "120", "98", "95", 1.2),
 		ev("VOLOK", "Volume Ok", "symmetric_triangle", "up", "broke_up", 1, "105", "120", "98", "95", 1.8),
 		ev("VOLLOW", "Volume Low", "symmetric_triangle", "up", "broke_up", 1, "105", "120", "98", "95", 1.79),
 		ev("DNBRK", "Down Break", "double_top", "down", "broke_down", 1, "98", "85", "102", "105", nil),
 		ev("FAILOK", "Fail Ok", "double_top", "down", "failed", 3, "99", "80", "100", "105", nil),
-		ev("FAILOLD", "Fail Old", "double_top", "down", "failed", 4, "99", "80", "100", "105", nil),
+		ev("FAILOLD", "Fail Old", "double_top", "down", "failed", 9, "99", "80", "100", "105", nil),
 	}
 	// breakout_level on down events is the lower boundary; every synthetic
 	// boundary stays 100 except the down breakout above, which is 100 too.
@@ -252,4 +258,130 @@ func TestStoredPatternsNoRunAndErrors(t *testing.T) {
 	body = request(t, h, "GET", "/patterns?market=kr&tf=1d", false, 200)
 	requireText(t, body, "저장된 패턴을 읽지 못했습니다.")
 	rejectText(t, body, "secret dsn detail")
+}
+
+func TestStoredPatternAgeCountsTradingBars(t *testing.T) {
+	parse := func(t *testing.T, text string) time.Time {
+		t.Helper()
+		at, err := time.Parse(time.RFC3339, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	for _, tc := range []struct {
+		name, market, tf, signal, basis string
+		want                            int
+	}{
+		{"kr daily weekend", "kr", "1d", "2026-12-11T00:00:00Z", "2026-12-15T00:00:00Z", 2},
+		{"kr daily holiday", "kr", "1d", "2026-12-24T00:00:00Z", "2026-12-28T00:00:00Z", 1},
+		{"us daily weekend", "us", "1d", "2026-12-11T00:00:00Z", "2026-12-15T00:00:00Z", 2},
+		{"kr 1h overnight", "kr", "1h", "2026-12-11T06:30:00Z", "2026-12-14T03:00:00Z", 3},
+		{"us 1h overnight", "us", "1h", "2026-12-11T21:00:00Z", "2026-12-14T17:00:00Z", 2},
+		{"upbit 1d continuous", "upbit", "1d", "2026-12-11T00:00:00Z", "2026-12-15T00:00:00Z", 4},
+		{"binance 4h continuous", "binance", "4h", "2026-12-11T00:00:00Z", "2026-12-11T10:00:00Z", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := PatternEvent{Market: tc.market, TF: tc.tf, Symbol: "TEST", State: "squeeze",
+				Anchors: storedAnchors(t, tc.signal, "100", "", nil)}
+			candidate := newPatternScreenerCandidate(tc.market, tc.tf, event, nil, parse(t, tc.basis))
+			if !candidate.hasAge || candidate.age != tc.want {
+				t.Fatalf("age = %d (hasAge=%v), want %d", candidate.age, candidate.hasAge, tc.want)
+			}
+		})
+	}
+}
+
+func TestStoredPatternRiskRewardUsesStoredQuoteCurrency(t *testing.T) {
+	basis := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ market, symbol, currency string }{
+		{"upbit", "KRW-BTC", "KRW"},
+		{"upbit", "USDT-BTC", "USDT"},
+		{"binance", "ETHBTC", "BTC"},
+		{"binance", "BTCFDUSD", "FDUSD"},
+	} {
+		t.Run(tc.market+" "+tc.symbol, func(t *testing.T) {
+			target, stop, boundary := "120", "90", "101"
+			event := PatternEvent{
+				Market: tc.market, TF: "1d", Symbol: tc.symbol, Kind: "rectangle",
+				Direction: "up", State: "broke_up",
+				Anchors:       storedAnchors(t, basis.Format(time.RFC3339), "100", "", nil),
+				BreakoutLevel: &boundary, Target: &target, StopWide: &stop,
+			}
+			candidate := newPatternScreenerCandidate(tc.market, "1d", event, nil, basis)
+			if candidate.rr.Currency != tc.currency || candidate.rr.ratio == nil {
+				t.Fatalf("rr currency=%q ratio=%v, want currency %q and ratio", candidate.rr.Currency, candidate.rr.ratio, tc.currency)
+			}
+			candidate.rr.size(rrListBudget{Account: "1000", Currency: tc.currency, Percent: "1"})
+			if candidate.rr.Quantity == "" {
+				t.Fatalf("quantity was not sized for %s", tc.currency)
+			}
+		})
+	}
+}
+
+func TestStoredPatternsHideUnsupportedTimeframesAndGuardChartLinks(t *testing.T) {
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	storedTestClock(t, now)
+	store := storedTestStore(t)
+	runTime := time.Date(2026, 12, 14, 23, 0, 0, 0, time.UTC)
+	store.runs = append(store.runs,
+		PatternRunInfo{ID: 20, Market: "kr", TF: "4h", ComputedAt: runTime},
+		PatternRunInfo{ID: 21, Market: "upbit", TF: "4h", ComputedAt: runTime},
+	)
+	h, err := New(&fixture{}, WithPatternStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/patterns?market=kr&tf=4h",
+		"/patterns?market=us&tf=4h",
+		"/patterns?market=upbit&tf=4h",
+	} {
+		request(t, h, "GET", path, false, 404)
+	}
+	body := request(t, h, "GET", "/patterns?market=kr&tf=1d", false, 200)
+	rejectText(t, body, ">4h</a>", "tf=4h")
+	binance4h := request(t, h, "GET", "/patterns?market=binance&tf=4h", false, 200)
+	requireText(t, binance4h, `aria-current="page">4h</a>`)
+
+	boundary := "101"
+	event := PatternEvent{Market: "kr", TF: "1h", Symbol: "005930", State: "squeeze",
+		BreakoutLevel: &boundary, Anchors: storedAnchors(t, now.Format(time.RFC3339), "100", "", nil)}
+	candidate := newPatternScreenerCandidate("kr", "1h", event, nil, now)
+	if got := newPatternScreenerRow("kr", "4h", candidate).URL; got != chartLink("kr", "005930", "1h") {
+		t.Errorf("non-binance 4h chart link = %q, want 1h fallback", got)
+	}
+	if got := newPatternScreenerRow("binance", "4h", candidate).URL; got != chartLink("binance", "005930", "4h") {
+		t.Errorf("binance 4h chart link = %q, want 4h", got)
+	}
+}
+
+func TestStoredPatternsCheckBudgetBeforeStoreReads(t *testing.T) {
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	storedTestClock(t, now)
+	store := storedTestStore(t)
+	store.runsErr = errors.New("should not be read")
+	h, err := New(&fixture{}, WithPatternStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"rr_account": {"1000"}, "rr_currency": {"KRW"}, "rr_percent": {"1"}}
+	rec := postChart(h, "/patterns", form, false, "https://outside.example")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-origin POST = %d, want 404", rec.Code)
+	}
+	if store.runsCalls != 0 || store.storeCalls != 0 {
+		t.Fatalf("cross-origin POST read store: runs=%d store=%d", store.runsCalls, store.storeCalls)
+	}
+	rec = postChart(h, "/patterns", form, false, sameOriginHeader)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("same-origin POST = %d, want 200", rec.Code)
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Referrer-Policy") != "same-origin" {
+		t.Fatalf("budget headers = Cache-Control %q / Referrer-Policy %q", rec.Header().Get("Cache-Control"), rec.Header().Get("Referrer-Policy"))
+	}
+	if store.runsCalls != 1 {
+		t.Fatalf("same-origin POST read runs %d times, want 1", store.runsCalls)
+	}
 }

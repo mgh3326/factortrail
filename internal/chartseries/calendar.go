@@ -92,6 +92,59 @@ func DailyEndAfter(market string, after time.Time) time.Time {
 	return time.Time{}
 }
 
+// RegularBarsBetween counts completed regular-session bars of step between
+// from and to for a market with a regular exchange session (kr or us). Daily
+// bars count trading sessions whose market date is strictly after from's date
+// and on or before to's date, so weekends and closures do not count as bars.
+// Intraday bars count regular-session bars whose start is at or after from and
+// whose end is at or before to. It returns zero for unsupported inputs.
+func RegularBarsBetween(market string, from, to time.Time, step time.Duration) int {
+	if (market != "kr" && market != "us") || step <= 0 || from.IsZero() || to.IsZero() || !to.After(from) {
+		return 0
+	}
+	fromDay, toDay := dayOf(market, from), dayOf(market, to)
+	if step == 24*time.Hour {
+		count := 0
+		for day := fromDay.AddDate(0, 0, 1); !day.After(toDay); day = day.AddDate(0, 0, 1) {
+			if regularClose(market, day) > 0 {
+				count++
+			}
+		}
+		return count
+	}
+	count := 0
+	for day := fromDay; !day.After(toDay); day = day.AddDate(0, 0, 1) {
+		open, close := regularSessionBounds(market, day)
+		if open.IsZero() || !open.Before(close) {
+			continue
+		}
+		for start := open; start.Before(close); start = start.Add(step) {
+			end := start.Add(step)
+			if end.After(close) {
+				end = close
+			}
+			if !start.Before(from) && !end.After(to) {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func regularSessionBounds(market string, day time.Time) (time.Time, time.Time) {
+	closeMin := regularClose(market, day)
+	if closeMin <= 0 {
+		return time.Time{}, time.Time{}
+	}
+	openMin := 9*60 + 30
+	zone := eastern
+	if market == "kr" {
+		openMin = 9 * 60
+		zone = seoul
+	}
+	return clock(day, openMin, zone), clock(day, closeMin, zone)
+}
+
 func dailyFollows(market string, a, b time.Time) bool {
 	first, next := dayOf(market, a), dayOf(market, b)
 	if !next.After(first) {

@@ -77,13 +77,18 @@ func (p *Postgres) ReadPatternStore(ctx context.Context, market, tf string) (boa
 	ctx, cancel := context.WithTimeout(ctx, patternScreenerTimeout)
 	defer cancel()
 	var snapshot board.PatternStoreSnapshot
-	if err := p.pool.QueryRow(ctx, patternLatestRunQuery, market, tf).Scan(
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return snapshot, err
+	}
+	defer tx.Rollback(ctx)
+	if err := tx.QueryRow(ctx, patternLatestRunQuery, market, tf).Scan(
 		&snapshot.Run.ID, &snapshot.Run.Market, &snapshot.Run.TF,
 		&snapshot.Run.ComputedAt, &snapshot.Run.InputBasisAt, &snapshot.Run.DefinitionVersion,
 	); err != nil {
 		return snapshot, err
 	}
-	eventRows, err := p.pool.Query(ctx, patternEventsQuery, market, tf, snapshot.Run.DefinitionVersion)
+	eventRows, err := tx.Query(ctx, patternEventsQuery, market, tf, snapshot.Run.DefinitionVersion)
 	if err != nil {
 		return snapshot, err
 	}
@@ -106,7 +111,7 @@ func (p *Postgres) ReadPatternStore(ctx context.Context, market, tf string) (boa
 	if err := eventRows.Err(); err != nil {
 		return snapshot, err
 	}
-	statRows, err := p.pool.Query(ctx, patternStatsQuery, snapshot.Run.ID)
+	statRows, err := tx.Query(ctx, patternStatsQuery, snapshot.Run.ID)
 	if err != nil {
 		return snapshot, err
 	}
@@ -122,5 +127,11 @@ func (p *Postgres) ReadPatternStore(ctx context.Context, market, tf string) (boa
 		}
 		snapshot.Stats = append(snapshot.Stats, stat)
 	}
-	return snapshot, statRows.Err()
+	if err := statRows.Err(); err != nil {
+		return snapshot, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return snapshot, err
+	}
+	return snapshot, nil
 }

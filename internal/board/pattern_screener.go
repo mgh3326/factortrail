@@ -188,7 +188,7 @@ func parseStoredPatternFilter(q url.Values) (storedPatternFilter, bool) {
 		f.Preset = patternPresets[0].ID
 	}
 	ok := rrOK && storedPatternMarkets[f.Market] != "" &&
-		(f.TF == "1d" || f.TF == "1h" || f.TF == "4h")
+		storedPatternTFSupported(f.Market, f.TF)
 	if !ok {
 		return f, false
 	}
@@ -291,6 +291,10 @@ func (s server) patternScreenerPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	budget, ok := readListBudget(w, r)
+	if !ok {
+		return
+	}
 	runs, err := s.patternStore.ReadPatternRuns(r.Context())
 	if err != nil {
 		if r.Context().Err() != nil {
@@ -303,7 +307,7 @@ func (s server) patternScreenerPage(w http.ResponseWriter, r *http.Request) {
 	}
 	available := map[string]map[string]PatternRunInfo{}
 	for _, run := range runs {
-		if storedPatternMarkets[run.Market] == "" || !storedPatternTF(run.TF) {
+		if storedPatternMarkets[run.Market] == "" || !storedPatternTFSupported(run.Market, run.TF) {
 			continue
 		}
 		if available[run.Market] == nil {
@@ -343,10 +347,6 @@ func (s server) patternScreenerPage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		snapshot.Run = run
 	}
-	budget, ok := readListBudget(w, r)
-	if !ok {
-		return
-	}
 	page := s.buildPatternScreenerPage(filter, query, available, &snapshot, hasRun)
 	page.Budget = budget
 	for i := range page.Rows {
@@ -355,13 +355,19 @@ func (s server) patternScreenerPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "patterns-screener-page", page, http.StatusOK)
 }
 
-func storedPatternTF(tf string) bool {
-	return tf == "1d" || tf == "1h" || tf == "4h"
+func storedPatternTFSupported(market, tf string) bool {
+	switch tf {
+	case "1d", "1h":
+		return true
+	case "4h":
+		return market == "binance"
+	}
+	return false
 }
 
 func storedFallbackTF(available map[string]map[string]PatternRunInfo, market string) string {
 	for _, tf := range storedTFOrder {
-		if available[market][tf].Market != "" {
+		if storedPatternTFSupported(market, tf) && available[market][tf].Market != "" {
 			return tf
 		}
 	}
@@ -372,7 +378,7 @@ func (s server) newPatternScreenerPage(filter storedPatternFilter, query url.Val
 	page := patternScreenerPage{storedPatternFilter: filter}
 	for _, market := range storedMarketOrder {
 		tf := filter.TF
-		if available[market][tf].Market == "" {
+		if !storedPatternTFSupported(market, tf) || available[market][tf].Market == "" {
 			tf = storedFallbackTF(available, market)
 		}
 		page.Markets = append(page.Markets, link{
@@ -382,7 +388,7 @@ func (s server) newPatternScreenerPage(filter storedPatternFilter, query url.Val
 		})
 	}
 	for _, tf := range storedTFOrder {
-		if tf != "1d" && available[filter.Market][tf].Market == "" {
+		if !storedPatternTFSupported(filter.Market, tf) || (tf != "1d" && available[filter.Market][tf].Market == "") {
 			continue
 		}
 		page.Timeframes = append(page.Timeframes, link{
@@ -494,15 +500,9 @@ func newPatternScreenerCandidate(market, tf string, event PatternEvent, stats ma
 		candidate.entry = parsed
 	}
 	candidate.stat = stats[event.Kind+"\x00"+event.Direction]
-	if stateTime, ok := patternStateTime(event, candidate.anchors); ok && !basis.IsZero() {
-		step := patternTFStep(tf)
-		if step > 0 {
-			delta := basis.Sub(stateTime)
-			if delta < 0 {
-				delta = 0
-			}
-			candidate.age = int(delta / step)
-			candidate.hasAge = true
+	if stateTime, ok := patternStateTime(event, candidate.anchors); ok {
+		if age, ok := patternCandidateAge(market, tf, stateTime, basis); ok {
+			candidate.age, candidate.hasAge = age, true
 		}
 	}
 	if ratio, ok := parsePatternRat(string(candidate.anchors.VolumeRatio)); ok {
@@ -539,10 +539,14 @@ func patternEventRiskReward(market string, event PatternEvent, candidate pattern
 	if candidate.target != nil {
 		levels.Target = exactDecimal(candidate.target)
 	}
+	var row rrListRow
 	if candidate.entry == nil || stop == nil || candidate.target == nil {
-		return rrListRow{Levels: levels, Basis: basis}
+		row = rrListRow{Levels: levels, Basis: basis}
+	} else {
+		row = newRRListRow(market, basis, levels)
 	}
-	return newRRListRow(market, basis, levels)
+	row.Currency = storedPatternCurrency(market, event.Symbol)
+	return row
 }
 
 func parsePatternRat(text string) (*big.Rat, bool) {
@@ -604,6 +608,24 @@ func patternTFStep(tf string) time.Duration {
 	return 0
 }
 
+func patternCandidateAge(market, tf string, stateTime, basis time.Time) (int, bool) {
+	if stateTime.IsZero() || basis.IsZero() {
+		return 0, false
+	}
+	step := patternTFStep(tf)
+	if step <= 0 {
+		return 0, false
+	}
+	if market == "kr" || market == "us" {
+		return chartseries.RegularBarsBetween(market, stateTime, basis, step), true
+	}
+	delta := basis.Sub(stateTime)
+	if delta < 0 {
+		delta = 0
+	}
+	return int(delta / step), true
+}
+
 func patternRunStale(market, tf string, computedAt, now time.Time) bool {
 	if computedAt.IsZero() {
 		return false
@@ -644,6 +666,10 @@ func storedPatternCurrency(market, symbol string) string {
 func newPatternScreenerRow(market, tf string, candidate patternScreenerCandidate) patternScreenerRow {
 	event := candidate.event
 	currency := storedPatternCurrency(market, event.Symbol)
+	chartTF := tf
+	if chartMarketStep(market, chartTF) == 0 {
+		chartTF = "1h"
+	}
 	showPrice := func(price *big.Rat, raw *string) string {
 		if price != nil {
 			return displayNumber(exactDecimal(price), currency, displayPrice)
@@ -657,7 +683,7 @@ func newPatternScreenerRow(market, tf string, candidate patternScreenerCandidate
 		Symbol: event.Symbol, Name: event.Name, Market: storedPatternMarkets[market], TF: tf,
 		Kind: storedPatKindText[event.Kind], State: storedPatStateText[event.State],
 		Age: "—", Boundary: showPrice(candidate.boundary, event.BreakoutLevel),
-		Target: showPrice(candidate.target, event.Target), URL: chartLink(market, event.Symbol, tf),
+		Target: showPrice(candidate.target, event.Target), URL: chartLink(market, event.Symbol, chartTF),
 		TargetRate: "—", Expectancy: "—", Sample: "—",
 		RR: candidate.rr,
 	}
