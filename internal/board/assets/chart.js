@@ -67,6 +67,7 @@
         market: read('market'), side: read('side'), rr_entry: read('rr_entry'),
         stop: read('stop'), target: read('target'), target2: read('target2'),
         rr_account: scope.account.value, rr_percent: scope.percent.value,
+        symbol: read('symbol'), tf: read('tf'), stat_kind: read('stat_kind'), stat_direction: read('stat_direction'),
       });
       if (scope === calcFields) return body;
       body.set('rr_position', '1');

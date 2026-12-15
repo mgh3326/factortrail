@@ -62,11 +62,22 @@ type PatternStoreSnapshot struct {
 	Stats  []PatternStat
 }
 
+// PatternChartEvidence is the stored evidence behind a chart's planned-trade
+// expected value (hk 9123): the newest stored episode's stop widths and the
+// latest run's statistic of the same kind and direction. Either part is nil
+// or absent when the store has none.
+type PatternChartEvidence struct {
+	StopTight, StopWide *string
+	Stat                *PatternStat
+}
+
 // PatternStoreReader reads the stored pattern screener inputs. ReadPatternRuns
 // returns the latest run of every market/timeframe that has one.
+// ReadPatternChartEvidence returns the evidence of one symbol's pattern kind.
 type PatternStoreReader interface {
 	ReadPatternRuns(context.Context) ([]PatternRunInfo, error)
 	ReadPatternStore(context.Context, string, string) (PatternStoreSnapshot, error)
+	ReadPatternChartEvidence(ctx context.Context, market, tf, symbol, kind, direction string) (PatternChartEvidence, error)
 }
 
 // WithPatternStore enables the stored preset screener on /patterns. Without it

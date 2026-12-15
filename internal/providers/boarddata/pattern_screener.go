@@ -2,6 +2,7 @@ package boarddata
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -56,6 +57,28 @@ const patternStatsQuery = `
 	FROM public.chart_pattern_stats
 	WHERE run_id = $1 AND COALESCE(reasons ->> 'signal_kind', '') = ''
 	ORDER BY kind, direction, id`
+
+// The newest stored episode of one symbol, kind and direction: its stop widths
+// are compared with a planned stop (hk 9123).
+const patternChartEventQuery = `
+	SELECT e.stop_tight::text, e.stop_wide::text
+	FROM public.chart_pattern_events AS e
+	WHERE e.market = $1 AND e.timeframe = $2 AND e.definition_version = $3
+	  AND e.symbol = $4 AND e.kind = $5 AND e.direction = $6
+	ORDER BY e.start_at DESC, e.first_captured_at DESC, e.id DESC
+	LIMIT 1`
+
+// The latest run's statistic of one kind and direction.
+const patternChartStatQuery = `
+	SELECT kind, direction, sample_count,
+	       target_before_tight_stop_rate::text, target_before_wide_stop_rate::text,
+	       expectancy_r_tight::text, expectancy_r_wide::text,
+	       median_planned_rr_tight::text, median_planned_rr_wide::text, cost_bps::text
+	FROM public.chart_pattern_stats
+	WHERE run_id = $1 AND kind = $2 AND direction = $3
+	  AND COALESCE(reasons ->> 'signal_kind', '') = ''
+	ORDER BY id
+	LIMIT 1`
 
 // ReadPatternRuns reads the latest stored run of each market and timeframe.
 func (p *Postgres) ReadPatternRuns(ctx context.Context) ([]board.PatternRunInfo, error) {
@@ -136,4 +159,50 @@ func (p *Postgres) ReadPatternStore(ctx context.Context, market, tf string) (boa
 		return snapshot, err
 	}
 	return snapshot, nil
+}
+
+// ReadPatternChartEvidence reads the stored evidence of one symbol's pattern
+// kind in the latest run of a market and timeframe. A market with no run, or a
+// symbol with no stored episode or statistic, returns the missing part as nil.
+func (p *Postgres) ReadPatternChartEvidence(ctx context.Context, market, tf, symbol, kind, direction string) (board.PatternChartEvidence, error) {
+	ctx, cancel := context.WithTimeout(ctx, patternScreenerTimeout)
+	defer cancel()
+	var evidence board.PatternChartEvidence
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return evidence, err
+	}
+	defer tx.Rollback(ctx)
+	var run board.PatternRunInfo
+	err = tx.QueryRow(ctx, patternLatestRunQuery, market, tf).Scan(
+		&run.ID, &run.Market, &run.TF, &run.ComputedAt, &run.InputBasisAt, &run.DefinitionVersion,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return evidence, nil
+	}
+	if err != nil {
+		return evidence, err
+	}
+	err = tx.QueryRow(ctx, patternChartEventQuery, market, tf, run.DefinitionVersion, symbol, kind, direction).Scan(
+		&evidence.StopTight, &evidence.StopWide,
+	)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return evidence, err
+	}
+	var stat board.PatternStat
+	err = tx.QueryRow(ctx, patternChartStatQuery, run.ID, kind, direction).Scan(
+		&stat.Kind, &stat.Direction, &stat.SampleCount,
+		&stat.TargetBeforeTightStopRate, &stat.TargetBeforeWideStopRate,
+		&stat.ExpectancyRTight, &stat.ExpectancyRWide,
+		&stat.MedianPlannedRRTight, &stat.MedianPlannedRRWide, &stat.CostBps,
+	)
+	if err == nil {
+		evidence.Stat = &stat
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return evidence, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return evidence, err
+	}
+	return evidence, nil
 }
