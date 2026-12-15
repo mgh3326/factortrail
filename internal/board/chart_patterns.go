@@ -43,9 +43,10 @@ type jPattern struct {
 	MaxY  float64 `json:"max_y,omitempty"`
 	Ratio string  `json:"ratio,omitempty"` // handle ratio, two decimals
 
-	Retest     string `json:"retest,omitempty"`
-	VolSeq     bool   `json:"vol_seq_ok,omitempty"`
-	VolUnknown bool   `json:"vol_unknown,omitempty"`
+	DoubleBands []jDoubleBand `json:"double_bands,omitempty"`
+	Retest      string        `json:"retest,omitempty"`
+	VolSeq      bool          `json:"vol_seq_ok,omitempty"`
+	VolUnknown  bool          `json:"vol_unknown,omitempty"`
 
 	FormedT int64  `json:"formed_t"`
 	BadgeT  int64  `json:"badge_t,omitempty"`
@@ -68,6 +69,19 @@ type jPattern struct {
 	continuation     *chartseries.ContinuationLevels
 	reversalLevels   string
 	reversalFlags    string
+}
+
+type jDoubleBand struct {
+	From    int64   `json:"from"`
+	To      int64   `json:"to"`
+	Extreme float64 `json:"extreme"`
+	Edge    float64 `json:"edge"`
+	Label   string  `json:"label"`
+}
+
+var doubleCombinationText = map[string]string{
+	"adam_adam": "아담&아담", "adam_eve": "아담&이브",
+	"eve_adam": "이브&아담", "eve_eve": "이브&이브", chartseries.DoubleAmbiguous: "판단 보류",
 }
 
 type jDiamondPoint struct {
@@ -122,6 +136,7 @@ var patStateText = map[string]string{
 	chartseries.PatMinHit:          "1차 목표 도달",
 	chartseries.PatMaxHit:          "2차 목표 도달",
 	chartseries.PatAmbiguous:       "불명(같은 봉 손절·목표)",
+	chartseries.PatRejectedTrend:   "반려 · 선행 추세 없음",
 	chartseries.PatRejectedV:       "반려 · V자(다리·바닥 부족)",
 	chartseries.PatRejectedHandle:  "반려 · 손잡이 비율 0.5 초과",
 }
@@ -149,6 +164,7 @@ var patBadgeText = map[string]string{
 	chartseries.PatMinHit:          "1차도달",
 	chartseries.PatMaxHit:          "2차도달",
 	chartseries.PatAmbiguous:       "불명",
+	chartseries.PatRejectedTrend:   "반려",
 	chartseries.PatRejectedV:       "반려",
 	chartseries.PatRejectedHandle:  "반려",
 }
@@ -362,15 +378,33 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		if p.HandleRatio != nil {
 			j.Ratio = strconv.FormatFloat(ratFloat(p.HandleRatio), 'f', 2, 64)
 		}
-		if !j.Faded && p.Kind == chartseries.PatternCup && p.Neckline != nil && p.Stop != nil && p.MinTarget != nil {
-			j.rr = rrLevels{Side: "long", Entry: exactDecimal(p.Neckline), Stop: exactDecimal(p.Stop), Target: exactDecimal(p.MinTarget), Target2: exactDecimal(p.MaxTarget)}
+		if p.Double != nil {
+			j.Label += " · " + doubleCombinationText[p.Double.Combination]
+			for i, swing := range []chartseries.DoubleSwing{p.Double.First, p.Double.Second} {
+				label := map[string]string{chartseries.DoubleAdam: "V", chartseries.DoubleEve: "U", chartseries.DoubleAmbiguous: "?"}[swing.Shape]
+				extreme := j.FirstY
+				if i == 1 {
+					extreme = j.SecondY
+				}
+				j.DoubleBands = append(j.DoubleBands, jDoubleBand{swing.From.Unix(), swing.To.Unix(), extreme, ratFloat(swing.Band), label})
+			}
+		}
+		if !j.Faded && (p.Kind == chartseries.PatternCup || p.Double != nil) && p.Neckline != nil && p.Stop != nil && p.MinTarget != nil {
+			side := "long"
+			if p.Kind == chartseries.PatternDoubleTop {
+				side = "short"
+			}
+			j.rr = rrLevels{Side: side, Entry: exactDecimal(p.Neckline), Stop: exactDecimal(p.Stop), Target: exactDecimal(p.MinTarget), Target2: exactDecimal(p.MaxTarget)}
 		}
 		j.listBroken = !p.BreakAt.IsZero()
 		j.listLevels = rrLevels{Side: "long", Stop: exactDecimal(p.Stop), Target: exactDecimal(p.MinTarget), Target2: exactDecimal(p.MaxTarget)}
 		switch p.Kind {
 		case chartseries.PatternDoubleTop, chartseries.PatternDoubleBottom:
 			j.listBroken = !p.ConfirmedAt.IsZero()
-			if p.First != nil && p.Second != nil && p.Neckline != nil {
+			if p.Kind == chartseries.PatternDoubleTop {
+				j.listLevels.Side = "short"
+			}
+			if p.Double == nil && p.First != nil && p.Second != nil && p.Neckline != nil {
 				near, far := p.First, p.Second
 				if near.Cmp(far) > 0 {
 					near, far = far, near
@@ -408,6 +442,9 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		title.WriteString(patKindText[p.Kind] + " " + p.Rule + " · " + patternStateText(p.Kind, p.State))
 		if p.Diamond == nil && p.Lines == nil && p.Continuation == nil {
 			title.WriteString(" · 넥라인 " + j.Neck)
+			if p.Double != nil {
+				title.WriteString(" · " + doubleCombinationText[p.Double.Combination])
+			}
 		}
 		if p.StateAt.IsZero() {
 			title.WriteString(" · " + chartTime(p.FormedAt, tf) + " KST 확정")
@@ -485,6 +522,8 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 	}
 	row.Anchors = anchors
 	switch {
+	case p.Double != nil:
+		row.Levels = "손절 " + j.Stop + " · 최소 " + j.Min + " · 최대 " + j.Max
 	case p.Kind == chartseries.PatternCup && p.Stop != nil:
 		row.Levels = "손절 " + j.Stop + " · 1차 " + j.Min + " · 2차 " + j.Max + " · 비율 " + j.Ratio
 	case p.Kind == chartseries.PatternCup:
@@ -493,6 +532,9 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 		row.Levels = "—"
 	}
 	var flags []string
+	if p.Double != nil {
+		flags = append(flags, doubleCombinationText[p.Double.Combination])
+	}
 	if p.Retest != "" {
 		flags = append(flags, "리테스트 "+patRetestText[p.Retest])
 	}

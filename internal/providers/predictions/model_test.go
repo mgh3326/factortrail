@@ -189,3 +189,29 @@ func TestRRRecordMigrationKeepsLegacyRowsOwnerlessAndAddsScopedFields(t *testing
 		t.Fatal("migration must leave legacy rows unattributed")
 	}
 }
+
+func TestDoublePracticeMigrationKeepsLegacyTableIsolated(t *testing.T) {
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all {
+		if m.Version != "0010_chart_practice_double" {
+			continue
+		}
+		for _, expected := range []string{
+			"CREATE TABLE factortrail.chart_practice_double (",
+			"nextval('factortrail.chart_practice_id_seq'::regclass)",
+			"ALTER TABLE factortrail.chart_practice_double ENABLE ALWAYS TRIGGER chart_practice_append_only",
+		} {
+			if !strings.Contains(m.SQL, expected) {
+				t.Errorf("double migration missing %q", expected)
+			}
+		}
+		if strings.Contains(m.SQL, "ALTER TABLE factortrail.chart_practice\n") {
+			t.Error("double migration changes the legacy practice table")
+		}
+		return
+	}
+	t.Fatal("missing double practice migration")
+}

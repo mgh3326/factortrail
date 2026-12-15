@@ -246,7 +246,7 @@
 
     // Paint the order blocks and FVG segments computed by the server.
     const obLayer = {
-      boxes: [], on: true, fvg: [], fvgOn: true, request: null,
+      doubleBands: [], patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null,
       attached(p) { this.request = p.requestUpdate; },
       detached() { this.request = null; },
       updateAllViews() {},
@@ -258,8 +258,10 @@
         draw(target) {
           const showOB = obLayer.on && obLayer.boxes.length;
           const showFVG = obLayer.fvgOn && obLayer.fvg.length;
-          if (!showOB && !showFVG) return;
+          const showBands = obLayer.patOn && obLayer.doubleBands.length;
+          if (!showOB && !showFVG && !showBands) return;
           target.useBitmapCoordinateSpace((scope) => {
+            if (showBands) paintDoubleBands(scope);
             if (showFVG) paintFairValueGaps(scope, obLayer.fvg);
             if (showOB) paintBoxes(scope, obLayer.boxes);
           });
@@ -267,6 +269,21 @@
       }),
     };
     candles.attachPrimitive(obLayer);
+
+    function paintDoubleBands({context: ctx, horizontalPixelRatio: px, verticalPixelRatio: py}) {
+      ctx.save();
+      ctx.fillStyle = alpha(c.accent, 0.2);
+      const scale = chart.timeScale();
+      for (const band of obLayer.doubleBands) {
+        const from = scale.timeToCoordinate(band.from);
+        const to = scale.timeToCoordinate(band.to);
+        const a = candles.priceToCoordinate(band.extreme);
+        const b = candles.priceToCoordinate(band.edge);
+        if ([from, to, a, b].some((v) => v == null)) continue;
+        ctx.fillRect(from * px, Math.min(a, b) * py, Math.max((to - from) * px, px), Math.abs(a - b) * py);
+      }
+      ctx.restore();
+    }
 
     function paintBoxes(scope, boxes) {
       const ctx = scope.context;
@@ -711,6 +728,7 @@
       // Chart patterns (pattern-v1): a dotted sketch through the anchors, the
       // neckline, the cup's dashed stop and dotted targets, and a state badge.
       patSeries = [];
+      obLayer.doubleBands = [];
       (d.patterns || []).forEach((p) => {
         const bottom = p.continuation_down || p.kind === 'double_bottom' || p.kind === 'diamond_bottom' || p.kind === 'inverse_head_and_shoulders' ||
           p.kind === 'descending_triangle' || p.kind === 'rising_wedge';
@@ -747,11 +765,12 @@
           }));
         });
         const above = !bottom;
-        const anchor = (t, up) => {
-          if (t) markers.push({ time: t, position: up ? 'aboveBar' : 'belowBar', shape: 'circle', color: col, size: 1, pat: true });
+        const anchor = (t, up, text) => {
+          if (t) markers.push({ time: t, position: up ? 'aboveBar' : 'belowBar', shape: 'circle', color: col, size: 1, text, pat: true });
         };
-        anchor(p.first_t, above);
-        anchor(p.second_t, above);
+        if (p.double_bands) obLayer.doubleBands.push(...p.double_bands);
+        anchor(p.first_t, above, p.double_bands?.[0]?.label);
+        anchor(p.second_t, above, p.double_bands?.[1]?.label);
         anchor(p.mid_t, !above);
         anchor(p.handle_t, false);
         if (p.badge_t) {
@@ -817,6 +836,8 @@
     function applyPat() {
       const on = !patToggle || patToggle.checked;
       patSeries.forEach((s) => s.applyOptions({ visible: on }));
+      obLayer.patOn = on;
+      if (obLayer.request) obLayer.request();
       candles.setMarkers(allMarkers.filter((m) => on || !m.pat));
     }
     if (patToggle) patToggle.addEventListener('change', applyPat);
@@ -868,7 +889,12 @@
         inputs: fields('diamond', ['start', 'high', 'low', 'lower_high', 'higher_low']),
         labels: ['시작', '최고점', '최저점', '수렴 고점', '수렴 저점'],
       };
-      const selection = () => ({ cup_handle: cup, diamond })[kind.value];
+      const doubleFields = fields('double', ['first', 'neck', 'second']);
+      const doubleBottom = { inputs: doubleFields, labels: ['왼쪽 저점', '넥라인 고점', '오른쪽 저점'] };
+      const doubleTop = { inputs: doubleFields, labels: ['왼쪽 고점', '넥라인 저점', '오른쪽 고점'] };
+      const doubleGroup = practiceForm.querySelector('.chart-practice-double');
+      const rrGroup = practiceForm.querySelector('.chart-practice-rr');
+      const selection = () => ({ cup_handle: cup, diamond, double_bottom: doubleBottom, double_top: doubleTop })[kind.value];
       const firstEmpty = (plan) => plan.inputs.findIndex((input) => !input.value);
       const previewLines = Array.from(preview?.querySelectorAll('[data-practice-line]') || [], ({ dataset }) =>
         line([
@@ -879,8 +905,13 @@
       function updatePracticeForm() {
         const plan = selection();
         const next = plan ? firstEmpty(plan) : -1;
+        const isDouble = plan === doubleBottom || plan === doubleTop;
         const confirmed = Boolean(plan && submit.value);
-        directionGroup.hidden = direction.disabled = plan === cup;
+        directionGroup.hidden = direction.disabled = plan === cup || isDouble;
+        doubleGroup.hidden = !isDouble;
+        rrGroup.hidden = isDouble;
+        for (const input of rrGroup.querySelectorAll('input')) input.disabled = isDouble;
+        for (const select of doubleGroup.querySelectorAll('select')) select.disabled = !isDouble;
         direction.options[0].textContent = plan === diamond ? '롱' : '상승';
         direction.options[1].textContent = plan === diamond ? '숏' : '하락';
         for (const group of practiceForm.querySelectorAll('.chart-practice-box')) {
@@ -890,7 +921,7 @@
         clear.hidden = !plan;
         submit.name = plan === diamond ? 'diamond_confirm' : 'cup_confirm';
         submit.disabled = next >= 0;
-        submit.textContent = plan && !confirmed ? '수준 미리보기' : '기록 저장';
+        submit.textContent = plan && !isDouble && !confirmed ? '수준 미리보기' : '기록 저장';
         if (preview) preview.hidden = !confirmed;
         for (const series of previewLines) series.applyOptions({ visible: confirmed });
         hint.textContent = !plan ? '차트의 박스를 클릭하면 가격을 가져옵니다.'
@@ -898,7 +929,7 @@
           : plan.labels[next] + ' 봉을 선택하세요.';
       }
       function resetPracticeAnchors() {
-        for (const input of [...cup.inputs, ...diamond.inputs]) input.value = '';
+        for (const input of [...cup.inputs, ...diamond.inputs, ...doubleFields]) input.value = '';
         submit.value = '';
         updatePracticeForm();
       }
@@ -918,7 +949,7 @@
           const next = firstEmpty(plan);
           if (next < 0) return;
           const times = plan.inputs.map((input) => Number(input.value));
-          if (plan === cup && next > 0 && time <= times[next - 1]) return;
+          if (plan !== diamond && next > 0 && time <= times[next - 1]) return;
           if (plan === diamond && next > 0 && time <= (next < 3 ? times[0] : Math.max(times[1], times[2]))) return;
           const bar = byTime.get(time);
           if (!bar || bar.s === 'unknown' || bar.s === 'partial') return;

@@ -31,6 +31,7 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 		"GRANT SELECT, INSERT ON factortrail.chart_practice TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ",
 		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ",
 	} {
 		if _, err := owner.pool.Exec(ctx, grant+role); err != nil {
@@ -165,6 +166,57 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 			if _, err := owner.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "append-only") {
 				t.Errorf("%s: %v", sql, err)
 			}
+		}
+	}
+}
+
+func TestDoublePracticeUsesOwnedRiskColumns(t *testing.T) {
+	s := practiceServeStore(t, migrated(t))
+	ctx := context.Background()
+	at := time.Date(2026, 1, 5, 3, 0, 0, 0, time.UTC)
+	row := PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: "double_bottom", Direction: "bull",
+		Top: "100", Bottom: "91", Stop: "90.9", Target: "110", Deadline: 15,
+		CursorAt: at.Add(4 * time.Hour), OwnerEmail: "owner@example.com", RRSide: "long",
+		RREntry: "100", RRStop: "90.9", RRTarget: "110",
+		Double: &PracticeDoubleAnchors{
+			First:      PracticeDiamondPoint{At: at, Price: "90"},
+			Neck:       PracticeDiamondPoint{At: at.Add(time.Hour), Price: "100"},
+			Second:     PracticeDiamondPoint{At: at.Add(2 * time.Hour), Price: "91"},
+			FirstShape: "adam", SecondShape: "eve", EntryStyle: "retest_limit",
+		},
+	}
+	invalid := row
+	invalid.OwnerEmail = ""
+	if err := s.InsertPractice(ctx, invalid); err == nil {
+		t.Fatal("accepted a double plan without a login")
+	}
+	if err := s.InsertPractice(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	var legacyCount int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM factortrail.chart_practice WHERE owner_email = $1", row.OwnerEmail).Scan(&legacyCount); err != nil || legacyCount != 0 {
+		t.Fatalf("legacy reader sees %d double plans: %v", legacyCount, err)
+	}
+	rows, err := s.ListPractice(ctx, "other@example.com", row.Market, row.Symbol)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("another login read %d rows: %v", len(rows), err)
+	}
+	for _, read := range []func() ([]PracticeRow, error){
+		func() ([]PracticeRow, error) { return s.ListPractice(ctx, row.OwnerEmail, row.Market, row.Symbol) },
+		func() ([]PracticeRow, error) {
+			rows, _, err := s.ListOwnedPractice(ctx, row.OwnerEmail)
+			return rows, err
+		},
+	} {
+		rows, err := read()
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("owned list: %+v, %v", rows, err)
+		}
+		got := rows[0]
+		if !reflect.DeepEqual(got.Double, row.Double) || got.OwnerEmail != row.OwnerEmail ||
+			got.RRSide != row.RRSide || got.RREntry != row.RREntry || got.RRStop != row.RRStop || got.RRTarget != row.RRTarget {
+			t.Fatalf("owned double round trip: %+v, anchors %+v", got, got.Double)
 		}
 	}
 }
