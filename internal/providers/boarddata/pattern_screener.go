@@ -51,7 +51,8 @@ const patternEventsQuery = `
 const patternStatsQuery = `
 	SELECT kind, direction, sample_count,
 	       target_before_tight_stop_rate::text, target_before_wide_stop_rate::text,
-	       expectancy_r_tight::text, expectancy_r_wide::text
+	       expectancy_r_tight::text, expectancy_r_wide::text,
+	       median_planned_rr_tight::text, median_planned_rr_wide::text, cost_bps::text
 	FROM public.chart_pattern_stats
 	WHERE run_id = $1 AND COALESCE(reasons ->> 'signal_kind', '') = ''
 	ORDER BY kind, direction, id`
@@ -122,6 +123,7 @@ func (p *Postgres) ReadPatternStore(ctx context.Context, market, tf string) (boa
 			&stat.Kind, &stat.Direction, &stat.SampleCount,
 			&stat.TargetBeforeTightStopRate, &stat.TargetBeforeWideStopRate,
 			&stat.ExpectancyRTight, &stat.ExpectancyRWide,
+			&stat.MedianPlannedRRTight, &stat.MedianPlannedRRWide, &stat.CostBps,
 		); err != nil {
 			return snapshot, err
 		}

@@ -49,6 +49,10 @@ type PatternStat struct {
 	TargetBeforeWideStopRate  *string
 	ExpectancyRTight          *string
 	ExpectancyRWide           *string
+	MedianPlannedRRTight      *string
+	MedianPlannedRRWide       *string
+	// CostBps is the round-trip cost of the statistic in basis points of entry.
+	CostBps *string
 }
 
 // PatternStoreSnapshot is the latest run, its stored events and statistics.
@@ -147,6 +151,8 @@ type patternStatValues struct {
 	sample     int64
 	target     *big.Rat
 	expectancy *big.Rat
+	tight      patternStopStat
+	wide       patternStopStat
 }
 
 type patternScreenerCandidate struct {
@@ -247,7 +253,10 @@ type patternScreenerRow struct {
 	Symbol, Name, Market, TF, Kind, State, Age string
 	Boundary, Distance, Target, Stops, URL     string
 	TargetRate, Expectancy, Sample             string
-	RR                                         rrListRow
+	// EV and Kelly are the per-stop expected value and 1/4 Kelly size; StatNote
+	// is their tooltip (hk 9123).
+	EV, Kelly, StatNote string
+	RR                  rrListRow
 }
 
 type patternScreenerPage struct {
@@ -463,6 +472,8 @@ func patternStatMap(stats []PatternStat) map[string]*patternStatValues {
 		values := &patternStatValues{sample: stat.SampleCount}
 		values.target = firstStatRat(stat.TargetBeforeWideStopRate, stat.TargetBeforeTightStopRate)
 		values.expectancy = firstStatRat(stat.ExpectancyRWide, stat.ExpectancyRTight)
+		values.tight = patternStopStat{expectancy: patternStatNumber(stat.ExpectancyRTight), rr: patternStatNumber(stat.MedianPlannedRRTight)}
+		values.wide = patternStopStat{expectancy: patternStatNumber(stat.ExpectancyRWide), rr: patternStatNumber(stat.MedianPlannedRRWide)}
 		out[stat.Kind+"\x00"+stat.Direction] = values
 	}
 	return out
@@ -685,6 +696,7 @@ func newPatternScreenerRow(market, tf string, candidate patternScreenerCandidate
 		Age: "—", Boundary: showPrice(candidate.boundary, event.BreakoutLevel),
 		Target: showPrice(candidate.target, event.Target), URL: chartLink(market, event.Symbol, chartTF),
 		TargetRate: "—", Expectancy: "—", Sample: "—",
+		EV: "—", Kelly: "—",
 		RR: candidate.rr,
 	}
 	if row.Kind == "" {
@@ -727,6 +739,7 @@ func newPatternScreenerRow(market, tf string, candidate patternScreenerCandidate
 			row.Expectancy = rrText(candidate.stat.expectancy) + "R"
 		}
 		row.Sample = strconv.FormatInt(candidate.stat.sample, 10)
+		row.EV, row.Kelly, row.StatNote = patternStatCells(candidate.stat)
 	}
 	return row
 }
