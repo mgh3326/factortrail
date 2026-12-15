@@ -35,10 +35,11 @@ type chartData struct {
 	Panes      []chartPane `json:"panes,omitempty"`
 	PanelKey   string      `json:"panel_key,omitempty"`
 	panelSlots []panelSlot
-	Pivots     []jPivot  `json:"pivots"`
-	Chan       *jChannel `json:"channel,omitempty"`
-	Fib        []jFib    `json:"fib,omitempty"`
-	Marks      []jMark   `json:"marks,omitempty"`
+	slots      *chartSlots // read by the fake-out detector
+	Pivots     []jPivot    `json:"pivots"`
+	Chan       *jChannel   `json:"channel,omitempty"`
+	Fib        []jFib      `json:"fib,omitempty"`
+	Marks      []jMark     `json:"marks,omitempty"`
 	// OB are the order block candidates, rule ob-v1 (hk 8861), at most the
 	// last 20, oldest first.
 	OB                []jOB  `json:"ob,omitempty"`
@@ -466,6 +467,8 @@ func buildChartData(v *chartView, in chartInput) {
 		}
 	}
 	addFairValueGaps(v, d, fvgBars, fvgPivots)
+	d.slots = &chartSlots{continuous: continuous, slots: slots, slotTime: slotTime,
+		ob: obBars, obPivots: obPivots, fvg: fvgBars, fvgPivots: fvgPivots}
 
 	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf)
 

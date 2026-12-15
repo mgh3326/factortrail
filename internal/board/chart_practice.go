@@ -186,6 +186,13 @@ func buildPracticeChart(v *chartView, in chartInput, index int) []chartseries.Pi
 }
 
 func practicePatterns(market, tf string, bars []chartBar) (chartseries.Detection, []chartseries.Pattern) {
+	q, series := practiceSeries(market, tf, bars)
+	detection := chartseries.Detect(q, series)
+	return detection, chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
+}
+
+// practiceSeries is the detector input for chart bars, read as of their last close.
+func practiceSeries(market, tf string, bars []chartBar) (chartseries.Request, []chartseries.Bar) {
 	end := bars[len(bars)-1].End
 	series := make([]chartseries.Bar, len(bars))
 	for i, b := range bars {
@@ -195,9 +202,7 @@ func practicePatterns(market, tf string, bars []chartBar) (chartseries.Detection
 			EndsSeries: i+1 < len(bars) && !bars[i+1].Follows,
 		}
 	}
-	q := chartseries.Request{Market: retroMarket(market), TF: tf, From: bars[0].At, Until: end, AsOf: end}
-	detection := chartseries.Detect(q, series)
-	return detection, chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
+	return chartseries.Request{Market: retroMarket(market), TF: tf, From: bars[0].At, Until: end, AsOf: end}, series
 }
 
 func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
