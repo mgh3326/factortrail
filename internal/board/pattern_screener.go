@@ -1,0 +1,706 @@
+package board
+
+import (
+	"context"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
+)
+
+// The stored pattern screener (hk 9090) reads barlab's append-only pattern
+// events and per-kind statistics through the board's PostgreSQL reader. The
+// event table keeps every transition; the reader returns the latest stored
+// state of each episode, and the page only applies fixed preset filters.
+
+// PatternRunInfo is the latest stored pattern run of one market and timeframe.
+type PatternRunInfo struct {
+	ID                            int64
+	Market, TF, DefinitionVersion string
+	ComputedAt                    time.Time
+	InputBasisAt                  *time.Time
+}
+
+// PatternEvent is one stored pattern state. Exact numeric columns and anchors
+// stay as text/JSON so the board parses them without float conversion.
+type PatternEvent struct {
+	ID                              int64
+	Market, TF, Symbol, Name, Venue string
+	Kind, Direction, State          string
+	StartAt                         time.Time
+	BreakoutAt                      *time.Time
+	BreakoutLevel, Target           *string
+	StopTight, StopWide, Height     *string
+	Anchors                         json.RawMessage
+	FirstCapturedAt                 time.Time
+}
+
+// PatternStat is one per-kind/direction row of the latest stored run.
+type PatternStat struct {
+	Kind, Direction           string
+	SampleCount               int64
+	TargetBeforeTightStopRate *string
+	TargetBeforeWideStopRate  *string
+	ExpectancyRTight          *string
+	ExpectancyRWide           *string
+}
+
+// PatternStoreSnapshot is the latest run, its stored events and statistics.
+type PatternStoreSnapshot struct {
+	Run    PatternRunInfo
+	Events []PatternEvent
+	Stats  []PatternStat
+}
+
+// PatternStoreReader reads the stored pattern screener inputs. ReadPatternRuns
+// returns the latest run of every market/timeframe that has one.
+type PatternStoreReader interface {
+	ReadPatternRuns(context.Context) ([]PatternRunInfo, error)
+	ReadPatternStore(context.Context, string, string) (PatternStoreSnapshot, error)
+}
+
+// WithPatternStore enables the stored preset screener on /patterns. Without it
+// the page keeps the live pattern-v1 scan.
+func WithPatternStore(reader PatternStoreReader) Option {
+	return func(s *server) { s.patternStore = reader }
+}
+
+var storedPatternMarkets = map[string]string{
+	"kr": "국내 주식", "us": "미국 주식", "upbit": "업비트", "binance": "바이낸스 현물",
+}
+
+var storedMarketOrder = []string{"kr", "us", "upbit", "binance"}
+var storedTFOrder = []string{"1d", "1h", "4h"}
+
+var storedPatKindText = map[string]string{
+	"diamond_top":            "다이아몬드 천장",
+	"diamond_bottom":         "다이아몬드 바닥",
+	"cup_handle":             "컵앤핸들",
+	"inverse_cup_handle":     "역컵앤핸들",
+	"head_shoulders":         "머리어깨",
+	"inverse_head_shoulders": "역머리어깨",
+	"ascending_triangle":     "상승 삼각형",
+	"descending_triangle":    "하락 삼각형",
+	"symmetric_triangle":     "대칭 삼각형",
+	"rising_wedge":           "상승 쐐기",
+	"falling_wedge":          "하락 쐐기",
+	"rectangle":              "박스",
+	"bull_flag":              "상승 깃발",
+	"bear_flag":              "하락 깃발",
+	"bull_pennant":           "상승 페넌트",
+	"bear_pennant":           "하락 페넌트",
+	"double_top":             "이중 천장",
+	"double_bottom":          "이중 바닥",
+}
+
+var storedPatStateText = map[string]string{
+	"forming":        "형성 중",
+	"squeeze":        "돌파 임박",
+	"broke_up":       "상승 돌파",
+	"broke_down":     "하락 돌파",
+	"retest":         "되돌림",
+	"failed":         "실패 돌파",
+	"target_reached": "목표 도달",
+	"stopped":        "손절",
+}
+
+// jsonDecimal accepts either a JSON number or a JSON string so numeric
+// anchors keep their stored decimal text.
+type jsonDecimal string
+
+func (d *jsonDecimal) UnmarshalJSON(raw []byte) error {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		*d = ""
+		return nil
+	}
+	if strings.HasPrefix(text, `"`) {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return err
+		}
+		*d = jsonDecimal(value)
+		return nil
+	}
+	*d = jsonDecimal(text)
+	return nil
+}
+
+type patternAnchors struct {
+	SignalAt     jsonDecimal `json:"signal_at"`
+	EntryClose   jsonDecimal `json:"entry_close"`
+	VolumeRatio  jsonDecimal `json:"volume_ratio"`
+	DecisionDate jsonDecimal `json:"decision_date"`
+	BreakoutDate jsonDecimal `json:"breakout_date"`
+	Confluence   struct {
+		VolumeRatioGte18 bool `json:"volume_ratio_gte_1_8"`
+	} `json:"confluence"`
+}
+
+type patternStatValues struct {
+	sample     int64
+	target     *big.Rat
+	expectancy *big.Rat
+}
+
+type patternScreenerCandidate struct {
+	event               PatternEvent
+	anchors             patternAnchors
+	entry, boundary     *big.Rat
+	target              *big.Rat
+	stopTight, stopWide *big.Rat
+	age                 int
+	hasAge              bool
+	rr                  rrListRow
+	stat                *patternStatValues
+	volumeBreakout      bool
+}
+
+type storedPatternFilter struct {
+	rrListFilter
+	Market, TF, Preset string
+}
+
+func parseStoredPatternFilter(q url.Values) (storedPatternFilter, bool) {
+	rr, rrOK := listRRFilter(q)
+	f := storedPatternFilter{rrListFilter: rr}
+	for key := range q {
+		switch key {
+		case "market", "tf", "preset", "rr_min", "rr_sort":
+		default:
+			return f, false
+		}
+	}
+	f.Market, f.TF, f.Preset = q.Get("market"), q.Get("tf"), q.Get("preset")
+	if f.Market == "" {
+		f.Market = "kr"
+	}
+	if f.TF == "" {
+		f.TF = "1d"
+	}
+	if f.Preset == "" {
+		f.Preset = patternPresets[0].ID
+	}
+	ok := rrOK && storedPatternMarkets[f.Market] != "" &&
+		(f.TF == "1d" || f.TF == "1h" || f.TF == "4h")
+	if !ok {
+		return f, false
+	}
+	if _, ok := patternPresetByID(f.Preset); !ok {
+		return f, false
+	}
+	return f, true
+}
+
+type patternPreset struct {
+	ID, Name string
+	Match    func(patternScreenerCandidate) bool
+}
+
+func patternIsBreakout(state string) bool {
+	return state == "broke_up" || state == "broke_down"
+}
+
+var patternPresets = []patternPreset{
+	{"squeeze", "돌파 임박", func(c patternScreenerCandidate) bool {
+		return c.event.State == "squeeze"
+	}},
+	{"retest", "돌파 후 되돌림", func(c patternScreenerCandidate) bool {
+		return c.event.State == "retest" && c.event.Direction == "up" &&
+			c.stopWide != nil && c.rr.ratio != nil && c.rr.ratio.Cmp(big.NewRat(2, 1)) >= 0
+	}},
+	{"verified", "검증된 패턴 돌파", func(c patternScreenerCandidate) bool {
+		if !patternIsBreakout(c.event.State) || !c.hasAge || c.age > 3 {
+			return false
+		}
+		return c.stat != nil && c.stat.sample >= 100 &&
+			c.stat.expectancy != nil && c.stat.expectancy.Sign() > 0
+	}},
+	{"volume_breakout", "거래량 동반 돌파", func(c patternScreenerCandidate) bool {
+		return patternIsBreakout(c.event.State) && c.volumeBreakout
+	}},
+	{"failed", "실패 돌파 반전", func(c patternScreenerCandidate) bool {
+		return c.event.State == "failed" && c.hasAge && c.age <= 3
+	}},
+	{"down", "하락 패턴 (매도·숏 후보)", func(c patternScreenerCandidate) bool {
+		return c.event.Direction == "down" &&
+			(c.event.State == "squeeze" || patternIsBreakout(c.event.State))
+	}},
+}
+
+func patternPresetByID(id string) (patternPreset, bool) {
+	for _, preset := range patternPresets {
+		if preset.ID == id {
+			return preset, true
+		}
+	}
+	return patternPreset{}, false
+}
+
+type patternScreenerRow struct {
+	Symbol, Name, Market, TF, Kind, State, Age string
+	Boundary, Distance, Target, Stops, URL     string
+	TargetRate, Expectancy, Sample             string
+	RR                                         rrListRow
+}
+
+type patternScreenerPage struct {
+	storedPatternFilter
+	Budget              rrListBudget
+	Markets, Timeframes []link
+	Presets             []link
+	RunTime, InputBasis string
+	Stale, NoRun        bool
+	Error               string
+	Rows                []patternScreenerRow
+}
+
+func patternStoredURL(query url.Values, market, tf, preset string) string {
+	q := url.Values{}
+	if market != "" {
+		q.Set("market", market)
+	}
+	if tf != "" {
+		q.Set("tf", tf)
+	}
+	if preset != "" {
+		q.Set("preset", preset)
+	}
+	for _, key := range []string{"rr_min", "rr_sort"} {
+		if value := query.Get(key); value != "" {
+			q.Set(key, value)
+		}
+	}
+	encoded := q.Encode()
+	if encoded == "" {
+		return "/patterns"
+	}
+	return "/patterns?" + encoded
+}
+
+func (s server) patternScreenerPage(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	filter, ok := parseStoredPatternFilter(query)
+	if err != nil || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	runs, err := s.patternStore.ReadPatternRuns(r.Context())
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		page := s.newPatternScreenerPage(filter, query, nil, nil)
+		page.Error = "저장된 패턴 실행을 읽지 못했습니다."
+		s.render(w, r, "patterns-screener-page", page, http.StatusOK)
+		return
+	}
+	available := map[string]map[string]PatternRunInfo{}
+	for _, run := range runs {
+		if storedPatternMarkets[run.Market] == "" || !storedPatternTF(run.TF) {
+			continue
+		}
+		if available[run.Market] == nil {
+			available[run.Market] = map[string]PatternRunInfo{}
+		}
+		if current, ok := available[run.Market][run.TF]; !ok || run.ComputedAt.After(current.ComputedAt) ||
+			(run.ComputedAt.Equal(current.ComputedAt) && run.ID > current.ID) {
+			available[run.Market][run.TF] = run
+		}
+	}
+	if filter.TF != "1d" && available[filter.Market][filter.TF].Market == "" {
+		http.NotFound(w, r)
+		return
+	}
+	run, hasRun := available[filter.Market][filter.TF]
+	var snapshot PatternStoreSnapshot
+	if hasRun {
+		snapshot, err = s.patternStore.ReadPatternStore(r.Context(), filter.Market, filter.TF)
+		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			page := s.newPatternScreenerPage(filter, query, available, &run)
+			page.Error = "저장된 패턴을 읽지 못했습니다."
+			s.render(w, r, "patterns-screener-page", page, http.StatusOK)
+			return
+		}
+		if snapshot.Run.ComputedAt.IsZero() {
+			snapshot.Run = run
+		}
+		if snapshot.Run.Market == "" {
+			snapshot.Run.Market = filter.Market
+		}
+		if snapshot.Run.TF == "" {
+			snapshot.Run.TF = filter.TF
+		}
+	} else {
+		snapshot.Run = run
+	}
+	budget, ok := readListBudget(w, r)
+	if !ok {
+		return
+	}
+	page := s.buildPatternScreenerPage(filter, query, available, &snapshot, hasRun)
+	page.Budget = budget
+	for i := range page.Rows {
+		page.Rows[i].RR.size(budget)
+	}
+	s.render(w, r, "patterns-screener-page", page, http.StatusOK)
+}
+
+func storedPatternTF(tf string) bool {
+	return tf == "1d" || tf == "1h" || tf == "4h"
+}
+
+func storedFallbackTF(available map[string]map[string]PatternRunInfo, market string) string {
+	for _, tf := range storedTFOrder {
+		if available[market][tf].Market != "" {
+			return tf
+		}
+	}
+	return "1d"
+}
+
+func (s server) newPatternScreenerPage(filter storedPatternFilter, query url.Values, available map[string]map[string]PatternRunInfo, run *PatternRunInfo) patternScreenerPage {
+	page := patternScreenerPage{storedPatternFilter: filter}
+	for _, market := range storedMarketOrder {
+		tf := filter.TF
+		if available[market][tf].Market == "" {
+			tf = storedFallbackTF(available, market)
+		}
+		page.Markets = append(page.Markets, link{
+			Name:    storedPatternMarkets[market],
+			URL:     patternStoredURL(query, market, tf, filter.Preset),
+			Current: market == filter.Market,
+		})
+	}
+	for _, tf := range storedTFOrder {
+		if tf != "1d" && available[filter.Market][tf].Market == "" {
+			continue
+		}
+		page.Timeframes = append(page.Timeframes, link{
+			Name:    tf,
+			URL:     patternStoredURL(query, filter.Market, tf, filter.Preset),
+			Current: tf == filter.TF,
+		})
+	}
+	for _, preset := range patternPresets {
+		page.Presets = append(page.Presets, link{
+			Name:    preset.Name,
+			URL:     patternStoredURL(query, filter.Market, filter.TF, preset.ID),
+			Current: preset.ID == filter.Preset,
+		})
+	}
+	if run != nil && !run.ComputedAt.IsZero() {
+		page.RunTime = run.ComputedAt.In(kst).Format("2006-01-02 15:04:05") + " KST"
+		if run.InputBasisAt != nil && !run.InputBasisAt.IsZero() {
+			page.InputBasis = run.InputBasisAt.In(kst).Format("2006-01-02 15:04") + " KST"
+		}
+		page.Stale = patternRunStale(filter.Market, filter.TF, run.ComputedAt, nowFunc())
+	}
+	return page
+}
+
+func (s server) buildPatternScreenerPage(filter storedPatternFilter, query url.Values, available map[string]map[string]PatternRunInfo, snapshot *PatternStoreSnapshot, hasRun bool) patternScreenerPage {
+	page := s.newPatternScreenerPage(filter, query, available, &snapshot.Run)
+	if !hasRun {
+		page.NoRun = true
+		return page
+	}
+	preset, _ := patternPresetByID(filter.Preset)
+	stats := patternStatMap(snapshot.Stats)
+	basis := snapshot.Run.ComputedAt
+	if snapshot.Run.InputBasisAt != nil && !snapshot.Run.InputBasisAt.IsZero() {
+		basis = *snapshot.Run.InputBasisAt
+	}
+	var candidates []patternScreenerCandidate
+	for _, event := range snapshot.Events {
+		candidate := newPatternScreenerCandidate(filter.Market, filter.TF, event, stats, basis)
+		if preset.Match(candidate) {
+			candidates = append(candidates, candidate)
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.hasAge != b.hasAge {
+			return a.hasAge
+		}
+		if a.hasAge && a.age != b.age {
+			return a.age < b.age
+		}
+		if a.event.Symbol != b.event.Symbol {
+			return a.event.Symbol < b.event.Symbol
+		}
+		if a.event.Kind != b.event.Kind {
+			return a.event.Kind < b.event.Kind
+		}
+		return a.event.StartAt.Before(b.event.StartAt)
+	})
+	for _, candidate := range candidates {
+		page.Rows = append(page.Rows, newPatternScreenerRow(filter.Market, filter.TF, candidate))
+	}
+	rows := selectRRRows(page.Rows, filter.rrListFilter, func(row *patternScreenerRow) *rrListRow { return &row.RR })
+	page.Rows = rows
+	return page
+}
+
+func patternStatMap(stats []PatternStat) map[string]*patternStatValues {
+	out := make(map[string]*patternStatValues, len(stats))
+	for _, stat := range stats {
+		values := &patternStatValues{sample: stat.SampleCount}
+		values.target = firstStatRat(stat.TargetBeforeWideStopRate, stat.TargetBeforeTightStopRate)
+		values.expectancy = firstStatRat(stat.ExpectancyRWide, stat.ExpectancyRTight)
+		out[stat.Kind+"\x00"+stat.Direction] = values
+	}
+	return out
+}
+
+func firstStatRat(values ...*string) *big.Rat {
+	for _, value := range values {
+		if value == nil {
+			continue
+		}
+		if parsed, ok := parsePatternRat(*value); ok {
+			return parsed
+		}
+	}
+	return nil
+}
+
+func newPatternScreenerCandidate(market, tf string, event PatternEvent, stats map[string]*patternStatValues, basis time.Time) patternScreenerCandidate {
+	candidate := patternScreenerCandidate{event: event}
+	if len(event.Anchors) > 0 {
+		_ = json.Unmarshal(event.Anchors, &candidate.anchors)
+	}
+	parse := func(value *string) *big.Rat {
+		if value == nil {
+			return nil
+		}
+		parsed, _ := parsePatternRat(*value)
+		return parsed
+	}
+	candidate.boundary = parse(event.BreakoutLevel)
+	candidate.target = parse(event.Target)
+	candidate.stopTight = parse(event.StopTight)
+	candidate.stopWide = parse(event.StopWide)
+	if parsed, ok := parsePatternRat(string(candidate.anchors.EntryClose)); ok && parsed.Sign() > 0 {
+		candidate.entry = parsed
+	}
+	candidate.stat = stats[event.Kind+"\x00"+event.Direction]
+	if stateTime, ok := patternStateTime(event, candidate.anchors); ok && !basis.IsZero() {
+		step := patternTFStep(tf)
+		if step > 0 {
+			delta := basis.Sub(stateTime)
+			if delta < 0 {
+				delta = 0
+			}
+			candidate.age = int(delta / step)
+			candidate.hasAge = true
+		}
+	}
+	if ratio, ok := parsePatternRat(string(candidate.anchors.VolumeRatio)); ok {
+		candidate.volumeBreakout = ratio.Cmp(big.NewRat(18, 10)) >= 0
+	} else {
+		candidate.volumeBreakout = candidate.anchors.Confluence.VolumeRatioGte18
+	}
+	candidate.rr = patternEventRiskReward(market, event, candidate)
+	return candidate
+}
+
+func patternEventRiskReward(market string, event PatternEvent, candidate patternScreenerCandidate) rrListRow {
+	side := "short"
+	if event.Direction == "up" {
+		side = "long"
+	}
+	stop := candidate.stopWide
+	if stop == nil {
+		stop = candidate.stopTight
+	}
+	levels := rrLevels{Side: side}
+	basis := "저장 이벤트 진입 종가 기준"
+	if candidate.entry != nil {
+		levels.Entry = exactDecimal(candidate.entry)
+	}
+	if stop != nil {
+		levels.Stop = exactDecimal(stop)
+		if candidate.stopWide != nil {
+			basis += " · 넓은 손절"
+		} else {
+			basis += " · 좁은 손절"
+		}
+	}
+	if candidate.target != nil {
+		levels.Target = exactDecimal(candidate.target)
+	}
+	if candidate.entry == nil || stop == nil || candidate.target == nil {
+		return rrListRow{Levels: levels, Basis: basis}
+	}
+	return newRRListRow(market, basis, levels)
+}
+
+func parsePatternRat(text string) (*big.Rat, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, false
+	}
+	r, ok := new(big.Rat).SetString(text)
+	return r, ok
+}
+
+func parsePatternTime(text string) (time.Time, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02 15:04:05.999999999",
+		time.DateOnly,
+	} {
+		if at, err := time.Parse(layout, text); err == nil {
+			return at, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func patternStateTime(event PatternEvent, anchors patternAnchors) (time.Time, bool) {
+	candidates := []string{string(anchors.SignalAt)}
+	if event.State == "squeeze" || event.State == "forming" {
+		candidates = append(candidates, string(anchors.DecisionDate))
+	}
+	if event.BreakoutAt != nil && !event.BreakoutAt.IsZero() {
+		candidates = append(candidates, event.BreakoutAt.Format(time.RFC3339Nano))
+	}
+	candidates = append(candidates, string(anchors.BreakoutDate))
+	for _, text := range candidates {
+		if at, ok := parsePatternTime(text); ok {
+			return at, true
+		}
+	}
+	if !event.StartAt.IsZero() {
+		return event.StartAt, true
+	}
+	return time.Time{}, false
+}
+
+func patternTFStep(tf string) time.Duration {
+	switch tf {
+	case "1d":
+		return 24 * time.Hour
+	case "4h":
+		return 4 * time.Hour
+	case "1h":
+		return time.Hour
+	}
+	return 0
+}
+
+func patternRunStale(market, tf string, computedAt, now time.Time) bool {
+	if computedAt.IsZero() {
+		return false
+	}
+	if tf == "1d" {
+		if market == "kr" || market == "us" {
+			next := chartseries.DailyEndAfter(market, computedAt)
+			return !next.IsZero() && !next.After(now)
+		}
+		return !computedAt.Add(24 * time.Hour).After(now)
+	}
+	step := patternTFStep(tf)
+	return step > 0 && !computedAt.Add(step).After(now)
+}
+
+func storedPatternCurrency(market, symbol string) string {
+	switch market {
+	case "kr":
+		return "KRW"
+	case "us":
+		return "USD"
+	case "upbit":
+		if quote, _, ok := strings.Cut(symbol, "-"); ok && quote != "" {
+			return quote
+		}
+		return "KRW"
+	case "binance":
+		for _, quote := range []string{"USDT", "USDC", "FDUSD", "BTC", "ETH", "BNB"} {
+			if strings.HasSuffix(symbol, quote) {
+				return quote
+			}
+		}
+		return "USDT"
+	}
+	return "USDT"
+}
+
+func newPatternScreenerRow(market, tf string, candidate patternScreenerCandidate) patternScreenerRow {
+	event := candidate.event
+	currency := storedPatternCurrency(market, event.Symbol)
+	showPrice := func(price *big.Rat, raw *string) string {
+		if price != nil {
+			return displayNumber(exactDecimal(price), currency, displayPrice)
+		}
+		if raw != nil && *raw != "" {
+			return displayNumber(*raw, currency, displayPrice)
+		}
+		return "—"
+	}
+	row := patternScreenerRow{
+		Symbol: event.Symbol, Name: event.Name, Market: storedPatternMarkets[market], TF: tf,
+		Kind: storedPatKindText[event.Kind], State: storedPatStateText[event.State],
+		Age: "—", Boundary: showPrice(candidate.boundary, event.BreakoutLevel),
+		Target: showPrice(candidate.target, event.Target), URL: chartLink(market, event.Symbol, tf),
+		TargetRate: "—", Expectancy: "—", Sample: "—",
+		RR: candidate.rr,
+	}
+	if row.Kind == "" {
+		row.Kind = event.Kind
+	}
+	if row.State == "" {
+		row.State = event.State
+	}
+	if candidate.hasAge {
+		row.Age = strconv.Itoa(candidate.age) + "봉"
+	}
+	if candidate.entry != nil && candidate.boundary != nil && candidate.entry.Sign() > 0 {
+		gap := new(big.Rat).Sub(candidate.boundary, candidate.entry)
+		gap.Mul(gap, big.NewRat(100, 1))
+		gap.Quo(gap, candidate.entry)
+		value, _ := gap.Float64()
+		row.Distance = strconv.FormatFloat(value, 'f', 2, 64) + "%"
+		if value > 0 {
+			row.Distance = "+" + row.Distance
+		}
+	} else {
+		row.Distance = "—"
+	}
+	var stops []string
+	if candidate.stopTight != nil {
+		stops = append(stops, "좁음 "+showPrice(candidate.stopTight, event.StopTight))
+	}
+	if candidate.stopWide != nil {
+		stops = append(stops, "넓음 "+showPrice(candidate.stopWide, event.StopWide))
+	}
+	row.Stops = "—"
+	if len(stops) > 0 {
+		row.Stops = strings.Join(stops, " · ")
+	}
+	if candidate.stat != nil {
+		if candidate.stat.target != nil {
+			row.TargetRate = rrPercent(candidate.stat.target)
+		}
+		if candidate.stat.expectancy != nil {
+			row.Expectancy = rrText(candidate.stat.expectancy) + "R"
+		}
+		row.Sample = strconv.FormatInt(candidate.stat.sample, 10)
+	}
+	return row
+}
