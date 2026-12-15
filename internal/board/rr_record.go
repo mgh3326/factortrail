@@ -136,15 +136,44 @@ func (p *rrRecordPage) addPractice(s server, r *http.Request, row predictions.Pr
 		item.BreakEven, item.NetBreakEven = rrPercent(grossBE), rrPercent(netBE)
 		item.Quantity = rrSizeQuantity(row.Market, side, entry, stop, target, p.Preference)
 	}
-	status, exit := rrPracticeOutcome(s, r, row)
-	item.Outcome = status
-	if status == "목표" || status == "손절" {
-		if realised, reason := riskreward.RealisedR(entry, stop, exit, side); reason == "" {
-			item.Realised = rrText(realised)
-			item.exactRealised = realised
+	if row.Double != nil {
+		item.Outcome, item.exactRealised = rrDoublePracticeOutcome(s, r, row)
+		if item.exactRealised != nil {
+			item.Realised = rrText(item.exactRealised)
+		}
+	} else {
+		status, exit := rrPracticeOutcome(s, r, row)
+		item.Outcome = status
+		if status == "목표" || status == "손절" {
+			if realised, reason := riskreward.RealisedR(entry, stop, exit, side); reason == "" {
+				item.Realised = rrText(realised)
+				item.exactRealised = realised
+			}
 		}
 	}
 	p.Records = append(p.Records, item)
+}
+
+func rrDoublePracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (string, *big.Rat) {
+	neck, levels, ok := practiceDoubleLevels(*row.Double, row.Direction == "bear")
+	if !ok || !s.chartAvailable(row.Market) {
+		return "자료 부족", nil
+	}
+	now := nowFunc()
+	bars := s.practiceHistory(r.Context(), row, now)
+	results, event := observePracticeDouble(row, bars, now, false, neck, levels)
+	trade := results.Break
+	if row.Double.EntryStyle == doubleRetestLimit {
+		trade = results.Retest
+	}
+	key := event.Key
+	if trade.Exit.Key != "" {
+		key = trade.Exit.Key
+	} else if trade.Fill.Key == "retest_unfilled" || trade.Fill.Key == "break_unfilled" {
+		key = trade.Fill.Key
+	}
+	realised, _ := new(big.Rat).SetString(trade.exactR)
+	return practiceLabels[key], realised
 }
 
 func rrPracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (string, string) {
@@ -293,6 +322,8 @@ func rrSetupLabel(kind string) string {
 		return "컵앤핸들"
 	case "diamond":
 		return "다이아몬드"
+	case "double_bottom", "double_top":
+		return practiceLabels[kind]
 	case "order_block":
 		return "오더블록"
 	case "fvg":

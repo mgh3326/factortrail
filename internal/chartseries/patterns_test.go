@@ -92,47 +92,102 @@ func doubleTopPivots() []Pivot {
 	}
 }
 
+// Prepend the two rising highs and lows required for the existing top
+// state fixtures. Negative slots keep their event times and assertions intact.
+func patRunWithDoubleTrend(bars []Bar, pivots []Pivot) []Pattern {
+	return patRunWithPriorTrend(bars, pivots, false)
+}
+
+func patRunWithDoubleTrendBottom(bars []Bar, pivots []Pivot) []Pattern {
+	return patRunWithPriorTrend(bars, pivots, true)
+}
+
+func patRunWithPriorTrend(bars []Bar, pivots []Pivot, mirror bool) []Pattern {
+	prefix := []patCandle{
+		{"70", "66", "69", "1"}, {"68", "60", "63", "1"},
+		{"80", "76", "79", "1"}, {"79", "75", "76", "1"},
+	}
+	kinds := []string{"high", "low", "high", "low"}
+	if mirror {
+		for i, candle := range prefix {
+			price := func(raw string) string {
+				return new(big.Rat).Sub(big.NewRat(200, 1), patRat(raw)).RatString()
+			}
+			prefix[i][0], prefix[i][1], prefix[i][2] = price(candle[1]), price(candle[0]), price(candle[2])
+		}
+		kinds = []string{"low", "high", "low", "high"}
+	}
+	var lead []Bar
+	var swings []Pivot
+	for i, candle := range prefix {
+		slot := i - len(prefix)
+		lead = append(lead, patCandleAt(slot, candle))
+		price := candle[0]
+		if kinds[i] == "low" {
+			price = candle[1]
+		}
+		swings = append(swings, patPiv(kinds[i], slot, price, slot+2))
+	}
+	out := DetectPatterns(patT(len(bars)), append(lead, bars...), append(swings, pivots...))
+	// Assertions in these fixtures refer to the original pair.
+	var original []Pattern
+	for _, p := range out {
+		if !p.FirstAt.Before(patT(0)) {
+			original = append(original, p)
+		}
+	}
+	return original
+}
+
+func TestOriginalDoubleTopWithoutPriorTrend(t *testing.T) {
+	for _, p := range patRun(doubleTopBars(), doubleTopPivots()) {
+		if p.Kind == PatternDoubleTop {
+			t.Fatalf("double top with missing trend: %+v", p)
+		}
+	}
+}
+
 func TestDoubleTopStates(t *testing.T) {
 	pivots := doubleTopPivots()
 	t.Run("forming", func(t *testing.T) {
-		p := patOne(t, patRun(patMore(doubleTopBars(), patCandle{"98", "91", "95", "1"}), pivots), PatternDoubleTop)
+		p := patOne(t, patRunWithDoubleTrend(patMore(doubleTopBars(), patCandle{"98", "91", "95", "1"}), pivots), PatternDoubleTop)
 		if p.State != PatForming || p.Neckline.RatString() != "88" || !p.FormedAt.Equal(patT(11)) {
 			t.Fatalf("state %s, neckline %v, formed %s", p.State, p.Neckline, p.FormedAt)
 		}
 	})
 	t.Run("touch but close above", func(t *testing.T) {
 		// A wick to the neckline that closes above it is a touch, not a confirmation.
-		p := patOne(t, patRun(patMore(doubleTopBars(), patCandle{"98", "88", "92", "1"}), pivots), PatternDoubleTop)
+		p := patOne(t, patRunWithDoubleTrend(patMore(doubleTopBars(), patCandle{"98", "88", "92", "1"}), pivots), PatternDoubleTop)
 		if p.State != PatTouched || !p.TouchedAt.Equal(patT(11)) {
 			t.Fatalf("state %s touched %s, want touched at slot 11", p.State, p.TouchedAt)
 		}
-		p = patOne(t, patRun(patMore(doubleTopBars(), patCandle{"98", "87", "90", "1"}), pivots), PatternDoubleTop)
+		p = patOne(t, patRunWithDoubleTrend(patMore(doubleTopBars(), patCandle{"98", "87", "90", "1"}), pivots), PatternDoubleTop)
 		if p.State != PatTouched {
 			t.Fatalf("low through the neckline with close above: state %s, want touched", p.State)
 		}
 	})
 	t.Run("confirmed at the bar's close", func(t *testing.T) {
-		p := patOne(t, patRun(patMore(doubleTopBars(), patCandle{"92", "87", "86", "1"}), pivots), PatternDoubleTop)
+		p := patOne(t, patRunWithDoubleTrend(patMore(doubleTopBars(), patCandle{"92", "87", "86", "1"}), pivots), PatternDoubleTop)
 		if p.State != PatConfirmed || !p.ConfirmedAt.Equal(patT(12)) {
 			t.Fatalf("state %s confirmed %s, want confirmed at close of slot 11 (%s)", p.State, p.ConfirmedAt, patT(12))
 		}
 	})
 	t.Run("held", func(t *testing.T) {
-		p := patOne(t, patRun(patMore(doubleTopBars(),
+		p := patOne(t, patRunWithDoubleTrend(patMore(doubleTopBars(),
 			patCandle{"92", "87", "86", "1"}, patCandle{"90", "84", "85", "1"}), pivots), PatternDoubleTop)
 		if p.State != PatHeld || !p.StateAt.Equal(patT(12)) {
 			t.Fatalf("state %s at %s, want held at slot 12", p.State, p.StateAt)
 		}
 	})
 	t.Run("reclaimed", func(t *testing.T) {
-		p := patOne(t, patRun(patMore(doubleTopBars(),
+		p := patOne(t, patRunWithDoubleTrend(patMore(doubleTopBars(),
 			patCandle{"92", "87", "86", "1"}, patCandle{"90", "85", "91", "1"}), pivots), PatternDoubleTop)
 		if p.State != PatReclaimed {
 			t.Fatalf("state %s, want reclaimed (close back at or above the neckline)", p.State)
 		}
 	})
 	t.Run("invalid on a close above the tops", func(t *testing.T) {
-		p := patOne(t, patRun(patMore(doubleTopBars(), patCandle{"104", "98", "103", "1"}), pivots), PatternDoubleTop)
+		p := patOne(t, patRunWithDoubleTrend(patMore(doubleTopBars(), patCandle{"104", "98", "103", "1"}), pivots), PatternDoubleTop)
 		if p.State != PatInvalid || !p.StateAt.Equal(patT(11)) {
 			t.Fatalf("state %s at %s, want invalid at slot 11", p.State, p.StateAt)
 		}
@@ -140,7 +195,7 @@ func TestDoubleTopStates(t *testing.T) {
 	t.Run("invalid by a close between the tops", func(t *testing.T) {
 		bars := doubleTopBars()
 		bars[5].Row.High, bars[5].Row.Close = "103", "102" // L keeps its low, but the close beat both tops
-		p := patOne(t, patRun(bars, pivots), PatternDoubleTop)
+		p := patOne(t, patRunWithDoubleTrend(bars, pivots), PatternDoubleTop)
 		if p.State != PatInvalid || !p.StateAt.Equal(patT(5)) {
 			t.Fatalf("state %s at %s, want invalid at slot 5", p.State, p.StateAt)
 		}
@@ -152,12 +207,12 @@ func TestDoubleTopShapeGate(t *testing.T) {
 	t.Run("rim tolerance edge", func(t *testing.T) {
 		// |H1−H2| = 0.2 × depth exactly is still a double top.
 		pivots[2].Price = "102.4" // depth 12, tolerance 2.4
-		p := patOne(t, patRun(doubleTopBars(), pivots), PatternDoubleTop)
+		p := patOne(t, patRunWithDoubleTrend(doubleTopBars(), pivots), PatternDoubleTop)
 		if p.State != PatForming {
 			t.Fatalf("state %s at the tolerance edge, want forming", p.State)
 		}
 		pivots[2].Price = "102.41"
-		if n := len(patRun(doubleTopBars(), pivots)); n != 0 {
+		if n := len(patRunWithDoubleTrend(doubleTopBars(), pivots)); n != 0 {
 			t.Fatalf("%d patterns past the tolerance, want none", n)
 		}
 		pivots[2].Price = "101"
@@ -166,13 +221,13 @@ func TestDoubleTopShapeGate(t *testing.T) {
 		more := append([]Pivot{}, pivots...)
 		more[1] = patPiv("low", 4, "92", 7)
 		more = append(more, patPiv("low", 5, "88", 7))
-		p := patOne(t, patRun(doubleTopBars(), more), PatternDoubleTop)
+		p := patOne(t, patRunWithDoubleTrend(doubleTopBars(), more), PatternDoubleTop)
 		if p.Neckline.RatString() != "88" || !p.MiddleAt.Equal(patT(5)) {
 			t.Fatalf("neckline %v at %s, want 88 at slot 5", p.Neckline, p.MiddleAt)
 		}
 	})
 	t.Run("no confirmed low between", func(t *testing.T) {
-		for _, p := range patRun(doubleTopBars(), []Pivot{pivots[0], pivots[2]}) {
+		for _, p := range patRunWithDoubleTrend(doubleTopBars(), []Pivot{pivots[0], pivots[2]}) {
 			if p.Kind == PatternDoubleTop {
 				t.Fatalf("double_top %v emitted without a middle low", p)
 			}
@@ -199,33 +254,33 @@ func TestDoubleBottomMirror(t *testing.T) {
 		patPiv("high", 5, "99", 7),
 		patPiv("low", 8, "87", 10),
 	}
-	p := patOne(t, patRun(bars, pivots), PatternDoubleBottom)
+	p := patOne(t, patRunWithDoubleTrendBottom(bars, pivots), PatternDoubleBottom)
 	if p.State != PatForming || p.Neckline.RatString() != "99" {
 		t.Fatalf("state %s, neckline %v, want forming at 99", p.State, p.Neckline)
 	}
 	// Mirror states: touch from above, confirm on a close above the neckline.
 	up := patMore(bars, patCandle{"100", "94", "98", "1"})
-	p = patOne(t, patRun(up, pivots), PatternDoubleBottom)
+	p = patOne(t, patRunWithDoubleTrendBottom(up, pivots), PatternDoubleBottom)
 	if p.State != PatTouched {
 		t.Fatalf("high at the neckline with a close below: state %s, want touched", p.State)
 	}
 	up[len(up)-1] = patCandleAt(len(up)-1, patCandle{"100", "94", "100", "1"}) // close > 99 confirms
-	p = patOne(t, patRun(up, pivots), PatternDoubleBottom)
+	p = patOne(t, patRunWithDoubleTrendBottom(up, pivots), PatternDoubleBottom)
 	if p.State != PatConfirmed || !p.ConfirmedAt.Equal(patT(12)) {
 		t.Fatalf("state %s confirmed %s", p.State, p.ConfirmedAt)
 	}
 	up = patMore(up, patCandle{"101", "99", "100", "1"})
-	p = patOne(t, patRun(up, pivots), PatternDoubleBottom)
+	p = patOne(t, patRunWithDoubleTrendBottom(up, pivots), PatternDoubleBottom)
 	if p.State != PatHeld {
 		t.Fatalf("state %s, want held (next close still above)", p.State)
 	}
 	up[len(up)-1] = patCandleAt(len(up)-1, patCandle{"101", "97", "99", "1"})
-	p = patOne(t, patRun(up, pivots), PatternDoubleBottom)
+	p = patOne(t, patRunWithDoubleTrendBottom(up, pivots), PatternDoubleBottom)
 	if p.State != PatReclaimed {
 		t.Fatalf("state %s, want reclaimed (close back at or below)", p.State)
 	}
 	up[len(up)-1] = patCandleAt(len(up)-1, patCandle{"95", "85", "86", "1"}) // close below min(L1,L2) = 87
-	p = patOne(t, patRun(up, pivots), PatternDoubleBottom)
+	p = patOne(t, patRunWithDoubleTrendBottom(up, pivots), PatternDoubleBottom)
 	if p.State != PatInvalid {
 		t.Fatalf("state %s, want invalid on a close below both bottoms", p.State)
 	}
@@ -234,11 +289,11 @@ func TestDoubleBottomMirror(t *testing.T) {
 func TestPatternsArePointInTime(t *testing.T) {
 	pivots := doubleTopPivots()
 	pivots[2].ConfirmedAt = patT(20) // H2 confirms only after the evaluation
-	if n := len(patRun(doubleTopBars(), pivots)); n != 0 {
+	if n := len(patRunWithDoubleTrend(doubleTopBars(), pivots)); n != 0 {
 		t.Fatalf("%d patterns before H2's confirmation, want none", n)
 	}
 	pivots[2].ConfirmedAt = time.Time{} // provisional pivots never anchor
-	if n := len(patRun(doubleTopBars(), pivots)); n != 0 {
+	if n := len(patRunWithDoubleTrend(doubleTopBars(), pivots)); n != 0 {
 		t.Fatalf("%d patterns from a provisional pivot, want none", n)
 	}
 	pivots[2] = patPiv("high", 8, "101", 10)
@@ -246,19 +301,19 @@ func TestPatternsArePointInTime(t *testing.T) {
 	// and 10 here — never decide a state: the pattern does not exist yet.
 	preConf := doubleTopBars()
 	preConf[9] = patCandleAt(9, patCandle{"100", "86", "87", "1"}) // closes below the neckline
-	p := patOne(t, patRun(patMore(preConf, patCandle{"98", "91", "95", "1"}), pivots), PatternDoubleTop)
+	p := patOne(t, patRunWithDoubleTrend(patMore(preConf, patCandle{"98", "91", "95", "1"}), pivots), PatternDoubleTop)
 	if p.State != PatForming || !p.ConfirmedAt.IsZero() || !p.TouchedAt.IsZero() {
 		t.Fatalf("state %s confirmed %s touched %s, decided by bars closed at or before FormedAt", p.State, p.ConfirmedAt, p.TouchedAt)
 	}
 	// A bar still forming, and one without proven coverage, do not decide states.
 	bars := patMore(doubleTopBars(), patCandle{"92", "87", "86", "1"})
 	bars[len(bars)-1].End = patT(20) // open beyond the evaluation: not closed
-	p = patOne(t, patRun(bars, pivots), PatternDoubleTop)
+	p = patOne(t, patRunWithDoubleTrend(bars, pivots), PatternDoubleTop)
 	if p.State != PatForming {
 		t.Fatalf("an open bar decided %s, want forming", p.State)
 	}
 	bars[len(bars)-1].End, bars[len(bars)-1].Complete = patT(12), false
-	p = patOne(t, patRun(bars, pivots), PatternDoubleTop)
+	p = patOne(t, patRunWithDoubleTrend(bars, pivots), PatternDoubleTop)
 	if p.State != PatForming {
 		t.Fatalf("a partly covered bar decided %s, want forming", p.State)
 	}

@@ -31,7 +31,8 @@
   {{$form := .Practice.Form}}
   {{$cup := eq $form.Kind "cup_handle"}}
   {{$diamond := eq $form.Kind "diamond"}}
-  {{$anchors := or $cup $diamond}}
+  {{$double := or (eq $form.Kind "double_bottom") (eq $form.Kind "double_top")}}
+  {{$anchors := or $cup $diamond $double}}
   <form class="chart-pos-form chart-practice-form" method="post" action="{{.Practice.Save}}">
     <fieldset>
       <legend>계획 기록 · {{.TF}}</legend>
@@ -41,6 +42,8 @@
         <option value="order_block"{{if eq $form.Kind "order_block"}} selected{{end}}>오더블록</option>
         <option value="fvg"{{if eq $form.Kind "fvg"}} selected{{end}}>FVG</option>
         <option value="cup_handle"{{if eq $form.Kind "cup_handle"}} selected{{end}}>컵앤핸들</option>
+        <option value="double_bottom"{{if eq $form.Kind "double_bottom"}} selected{{end}}>이중 바닥</option>
+        <option value="double_top"{{if eq $form.Kind "double_top"}} selected{{end}}>이중 천장</option>
         <option value="diamond"{{if $diamond}} selected{{end}}>다이아몬드</option>
       </select></label>
       <button type="button" class="chart-practice-clear" hidden>클릭 초기화</button>
@@ -53,7 +56,21 @@
       <input type="hidden" name="diamond_low_t" value="{{with $form.Diamond}}{{.Low.At.Unix}}{{end}}">
       <input type="hidden" name="diamond_lower_high_t" value="{{with $form.Diamond}}{{.LowerHigh.At.Unix}}{{end}}">
       <input type="hidden" name="diamond_higher_low_t" value="{{with $form.Diamond}}{{.HigherLow.At.Unix}}{{end}}">
-      <label class="chart-practice-direction"{{if $cup}} hidden{{end}}>방향 <select name="direction"{{if $cup}} disabled{{end}}>
+      <input type="hidden" name="double_first_t" value="{{with $form.Double}}{{if not .First.At.IsZero}}{{.First.At.Unix}}{{end}}{{end}}">
+      <input type="hidden" name="double_neck_t" value="{{with $form.Double}}{{if not .Neck.At.IsZero}}{{.Neck.At.Unix}}{{end}}{{end}}">
+      <input type="hidden" name="double_second_t" value="{{with $form.Double}}{{if not .Second.At.IsZero}}{{.Second.At.Unix}}{{end}}{{end}}">
+      <span class="chart-pos-row chart-practice-double"{{if not $double}} hidden{{end}}>
+        <label>왼쪽 모양 <select name="double_first_shape" required{{if not $double}} disabled{{end}}>
+          <option value="">선택</option><option value="adam"{{with $form.Double}}{{if eq .FirstShape "adam"}} selected{{end}}{{end}}>V (아담)</option><option value="eve"{{with $form.Double}}{{if eq .FirstShape "eve"}} selected{{end}}{{end}}>U (이브)</option>
+        </select></label>
+        <label>오른쪽 모양 <select name="double_second_shape" required{{if not $double}} disabled{{end}}>
+          <option value="">선택</option><option value="adam"{{with $form.Double}}{{if eq .SecondShape "adam"}} selected{{end}}{{end}}>V (아담)</option><option value="eve"{{with $form.Double}}{{if eq .SecondShape "eve"}} selected{{end}}{{end}}>U (이브)</option>
+        </select></label>
+        <label>진입 방식 <select name="double_entry" required{{if not $double}} disabled{{end}}>
+          <option value="next_open">돌파 다음 봉</option><option value="retest_limit"{{with $form.Double}}{{if eq .EntryStyle "retest_limit"}} selected{{end}}{{end}}>넥라인 되돌림 지정가</option>
+        </select></label>
+      </span>
+      <label class="chart-practice-direction"{{if or $cup $double}} hidden{{end}}>방향 <select name="direction"{{if or $cup $double}} disabled{{end}}>
         <option value="bull">{{if $diamond}}롱{{else}}상승{{end}}</option>
         <option value="bear"{{if eq $form.Direction "bear"}} selected{{end}}>{{if $diamond}}숏{{else}}하락{{end}}</option>
       </select></label>
@@ -72,15 +89,15 @@
         <ul>{{range .Lines}}<li data-practice-line data-from-time="{{.FromTime}}" data-to-time="{{.ToTime}}" data-from="{{.From}}" data-to="{{.To}}">{{.Name}} {{.From}} → {{.To}}</li>{{end}}</ul>
       </div>
       {{end}}
-      <span class="chart-pos-row">
-        <label>진입가 <input name="rr_entry" inputmode="decimal" value="{{$form.RREntry}}" required></label>
-        <label>손익비 기준 손절가 <input name="rr_stop" inputmode="decimal" value="{{$form.RRStop}}" required></label>
-        <label>손익비 기준 목표가 <input name="rr_target" inputmode="decimal" value="{{$form.RRTarget}}" required></label>
+      <span class="chart-pos-row chart-practice-rr"{{if $double}} hidden{{end}}>
+        <label>진입가 <input name="rr_entry" inputmode="decimal" value="{{$form.RREntry}}" required{{if $double}} disabled{{end}}></label>
+        <label>손익비 기준 손절가 <input name="rr_stop" inputmode="decimal" value="{{$form.RRStop}}" required{{if $double}} disabled{{end}}></label>
+        <label>손익비 기준 목표가 <input name="rr_target" inputmode="decimal" value="{{$form.RRTarget}}" required{{if $double}} disabled{{end}}></label>
       </span>
       <span class="chart-pos-row">
         <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="{{if $form.Deadline}}{{$form.Deadline}}{{end}}" required></label>
         <label>메모 <input name="note" maxlength="500" value="{{$form.Note}}"></label>
-        <button class="chart-practice-submit" name="{{if $diamond}}diamond_confirm{{else}}cup_confirm{{end}}" value="{{with .Practice.CupPreview}}{{.Confirmation}}{{end}}{{with .Practice.DiamondPreview}}{{.Confirmation}}{{end}}">{{if and $anchors (not (or .Practice.CupPreview .Practice.DiamondPreview))}}수준 미리보기{{else}}기록 저장{{end}}</button>
+        <button class="chart-practice-submit" name="{{if $diamond}}diamond_confirm{{else}}cup_confirm{{end}}" value="{{with .Practice.CupPreview}}{{.Confirmation}}{{end}}{{with .Practice.DiamondPreview}}{{.Confirmation}}{{end}}">{{if and (or $cup $diamond) (not (or .Practice.CupPreview .Practice.DiamondPreview))}}수준 미리보기{{else}}기록 저장{{end}}</button>
       </span>
     </fieldset>
   </form>
@@ -95,7 +112,7 @@
       <thead><tr><th scope="col">계획</th><th scope="col">가격</th><th scope="col">기한</th><th scope="col">결과</th></tr></thead>
       <tbody>{{range .Rows}}
       <tr>
-        <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .Note}}<br>{{.}}{{end}}</th>
+        <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .DoubleGuess}}<br>내 분류 {{.}}{{end}}{{with .Note}}<br>{{.}}{{end}}</th>
         <td>{{.Bottom}} – {{.Top}}<br>{{if .Diamond}}반대 꼭짓점 손절 {{.Stop}}{{else}}손절 {{.Stop}} · 목표 {{.Target}}{{end}}</td>
         <td>{{.Deadline}}봉</td>
         <td data-outcome="{{.Outcome.Key}}">{{.Outcome.Label}}{{if .Provisional}} (기한 전){{end}}{{with .Outcome.At}} · {{.}}{{end}}
@@ -105,6 +122,9 @@
           {{range .Variants}}<div>{{.Name}} 손절 {{.Stop}} · {{if .Exit.Key}}{{.Exit.Label}} · {{.Exit.At}}{{else}}청산 미확인{{end}}
             · 진입 후 {{.Bars}}봉 · 최대 역행폭 {{if .Adverse}}{{.Adverse}}{{else}}0{{end}} · 경계 복귀 {{if .Retest}}{{.Retest}}{{else}}없음{{end}}</div>{{end}}
           {{end}}{{end}}
+          {{with .DoubleAnswer}}<div>{{.}}</div>{{end}}
+          {{range .DoubleTrades}}<div>{{.Name}} · {{if .Fill.Label}}{{.Fill.Label}}{{else}}대기{{end}}{{with .EntryPrice}} {{.}}{{end}}
+            {{with .Fill.At}} · {{.}}{{end}}{{if .Exit.Key}} · {{.Exit.Label}}{{end}}{{with .R}} · {{.}}R{{end}}</div>{{end}}
           {{range .Contacts}}<div>{{.Label}} · {{.At}}</div>{{end}}
           {{if or .Provisional (eq .Outcome.Key "pending") (eq .Outcome.Key "unavailable")}}<a href="{{.Evaluate}}">현재까지 결과 확인</a>{{end}}
         </td>
