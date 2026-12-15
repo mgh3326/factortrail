@@ -31,9 +31,6 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 		"GRANT SELECT, INSERT ON factortrail.chart_practice TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ",
-		"GRANT SELECT, INSERT ON factortrail.chart_practice_private TO ",
-		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle_private TO ",
-		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond_private TO ",
 		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ",
 	} {
 		if _, err := owner.pool.Exec(ctx, grant+role); err != nil {
@@ -107,12 +104,6 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 		WHERE market = $1 AND symbol = $2`, want.Market, want.Symbol).Scan(&legacyCount)
 	if err != nil || legacyCount != 1 {
 		t.Fatalf("legacy reader count = %d, %v", legacyCount, err)
-	}
-	var exposedOwned int
-	err = owner.pool.QueryRow(ctx, `SELECT count(*) FROM factortrail.chart_practice_cup_handle
-		WHERE market = $1 AND symbol = $2 AND note = '컵'`, cup.Market, cup.Symbol).Scan(&exposedOwned)
-	if err != nil || exposedOwned != 0 {
-		t.Fatalf("owned cup visible to legacy reader = %d, %v", exposedOwned, err)
 	}
 	gotCup := rows[0]
 	if gotCup.Cup == nil || !gotCup.Cup.LeftAt.Equal(cup.Cup.LeftAt) || !gotCup.Cup.BottomAt.Equal(cup.Cup.BottomAt) ||

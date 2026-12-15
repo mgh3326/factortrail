@@ -605,7 +605,7 @@ func (m *sim) finish(res *Result) {
 	}
 	res.Realised = m.pnl(m.realised)
 	if m.entered.Sign() > 0 && m.initStop != nil {
-		if risk := new(big.Rat).Sub(m.avg(), m.initStop); risk.Sign() > 0 {
+		if risk := new(big.Rat).Abs(new(big.Rat).Sub(m.avg(), m.initStop)); risk.Sign() > 0 {
 			res.ExactRealisedR = new(big.Rat).Quo(m.realised, new(big.Rat).Mul(m.entered, risk)).RatString()
 		}
 	}
@@ -631,7 +631,7 @@ func (m *sim) pnl(p *big.Rat) PnL {
 		out.Percent = text(new(big.Rat).Mul(new(big.Rat).Quo(p, cost), big.NewRat(100, 1)), 4)
 	}
 	if m.initStop != nil {
-		if risk := new(big.Rat).Sub(m.avg(), m.initStop); risk.Sign() > 0 {
+		if risk := new(big.Rat).Abs(new(big.Rat).Sub(m.avg(), m.initStop)); risk.Sign() > 0 {
 			out.R = text(new(big.Rat).Quo(p, new(big.Rat).Mul(m.entered, risk)), 4)
 		}
 	}
