@@ -303,7 +303,8 @@ func TestFakeoutPatternLevelsAtTheBar(t *testing.T) {
 }
 
 // A double top after a rise, detected from the bars alone, gives its neckline
-// to a later bar and to no bar before it formed.
+// to a later bar and to no bar before it formed. A still later close that
+// voids the pattern does not take the neckline back from the earlier bar.
 func TestFakeoutDetectedNeckline(t *testing.T) {
 	var bars []chartBar
 	for i, c := range [][3]string{ // high, low, close
@@ -324,6 +325,11 @@ func TestFakeoutDetectedNeckline(t *testing.T) {
 			t.Errorf("neckline used before the pattern formed: %s", c.At)
 		}
 	}
+	// A close above the second top voids the pattern from the next bar on.
+	bars = append(bars, ohlc(23, "90", "104", "89", "103"), ohlc(24, "93", "94", "87", "90"))
+	after := fakeoutChart(t, chartInput{bars: bars})
+	wantCandidate(t, after, 22, structNeckline, "bull", "88", "86")
+	noLevel(t, after, 24, structNeckline, "neckline of a voided pattern")
 }
 
 // randomWalk is a reproducible series that gives pivots, boxes, gaps and
