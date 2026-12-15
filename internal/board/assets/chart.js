@@ -543,8 +543,10 @@
       // neckline, the cup's dashed stop and dotted targets, and a state badge.
       patSeries = [];
       (d.patterns || []).forEach((p) => {
-        const bottom = p.kind === 'double_bottom' || p.kind === 'diamond_bottom' || p.kind === 'inverse_head_and_shoulders';
-        const color = bottom ? c.down : (p.kind === 'cup_handle' ? c.hit : c.up);
+        const bottom = p.kind === 'double_bottom' || p.kind === 'diamond_bottom' || p.kind === 'inverse_head_and_shoulders' ||
+          p.kind === 'descending_triangle' || p.kind === 'rising_wedge';
+        const neutral = p.kind === 'symmetrical_triangle' || p.kind === 'rectangle';
+        const color = bottom ? c.down : (neutral ? c.accent : (p.kind === 'cup_handle' ? c.hit : c.up));
         const col = alpha(color, p.faded ? 0.4 : 0.9);
         const add = (s) => { if (s) patSeries.push(s); };
         if (p.boundaries) {

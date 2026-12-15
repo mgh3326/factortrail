@@ -7,7 +7,8 @@ import (
 )
 
 // Chart pattern detection, rule pattern-v1 (hk 8985): double top, double
-// bottom, cup & handle, diamonds and head and shoulders on the chart's confirmed pivots and closed bars.
+// bottom, cup & handle, diamonds, head and shoulders, and triangles, wedges
+// and rectangles on the chart's confirmed pivots and closed bars.
 //
 // Everything is point in time: only bars closed at the evaluation time and
 // pivots already confirmed at it are read, so the replay cursor gets the
@@ -38,6 +39,13 @@ const (
 	PatternDiamondBottom           = "diamond_bottom"
 	PatternHeadAndShoulders        = "head_and_shoulders"
 	PatternInverseHeadAndShoulders = "inverse_head_and_shoulders"
+
+	PatternAscendingTriangle   = "ascending_triangle"
+	PatternDescendingTriangle  = "descending_triangle"
+	PatternSymmetricalTriangle = "symmetrical_triangle"
+	PatternRisingWedge         = "rising_wedge"
+	PatternFallingWedge        = "falling_wedge"
+	PatternRectangle           = "rectangle"
 )
 
 // pattern-v1 states. Rejected states mark a candidate that matched the shape
@@ -61,6 +69,7 @@ const (
 	PatRetestUnfilled  = "retest_unfilled"
 	PatInvalidated     = "invalidated"
 	PatStopped         = "stopped"
+	PatLate            = "late"
 	PatMinHit          = "min_hit"
 	PatMaxHit          = "max_hit"
 	PatAmbiguous       = "ambiguous"
@@ -128,7 +137,8 @@ type Pattern struct {
 	BreakUp          bool                // direction of a breakout, including terminal states
 	Diamond          *DiamondPriceLevels // diamond only
 	HeadAndShoulders *HeadAndShouldersLevels
-	PullbackAt       time.Time // first later bar touching the broken boundary
+	Lines            *LinePatternLevels // triangle, wedge or rectangle only
+	PullbackAt       time.Time          // first later bar touching the broken boundary
 }
 
 // CupLevels are the price levels pattern-v1 derives from cup anchors.
@@ -262,6 +272,10 @@ func DetectPatterns(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
 			}
 		}
 		for _, p := range diamondPatterns(rows, hs, ls) {
+			p.Venue, p.Segment = key.venue, key.segment
+			out = append(out, p)
+		}
+		for _, p := range linePatterns(rows, hs, ls) {
 			p.Venue, p.Segment = key.venue, key.segment
 			out = append(out, p)
 		}
