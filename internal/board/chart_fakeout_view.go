@@ -44,13 +44,10 @@ func newFakeoutState() *fakeoutState {
 	}
 }
 
-// jFakeout marks a confirmation bar: the structures it took back in one
-// direction.
+// jFakeout marks a confirmation bar, once per direction.
 type jFakeout struct {
-	T     int64  `json:"t"`
-	Bull  bool   `json:"bull"` // a bear trap, long
-	N     int    `json:"n"`
-	Title string `json:"title"`
+	T    int64 `json:"t"`
+	Bull bool  `json:"bull"` // a bear trap, long
 }
 
 type fakeoutStructure struct{ Kind, KindLabel, Name, Price string }
@@ -147,11 +144,7 @@ func (s server) addFakeouts(ctx context.Context, v *chartView, in chartInput) {
 	v.FakeoutRows = fakeoutRows(candidates, d.Currency, v.TF)
 	for i := len(v.FakeoutRows) - 1; i >= 0; i-- {
 		row := v.FakeoutRows[i]
-		title := row.Direction
-		for _, st := range row.Structures {
-			title += " · " + st.Name + " " + st.Price
-		}
-		d.Fakeouts = append(d.Fakeouts, jFakeout{T: row.At.Unix(), Bull: row.DirectionKey == "bull", N: len(row.Structures), Title: title})
+		d.Fakeouts = append(d.Fakeouts, jFakeout{T: row.At.Unix(), Bull: row.DirectionKey == "bull"})
 	}
 }
 

@@ -142,13 +142,12 @@ test("false-breakout markers sit on their bars and the legend toggle hides only 
   let change;
   const toggle = {checked: true, addEventListener(type, fn) { if (type === "change") change = fn; }};
   const {calls} = runChart({
-    fakeouts: [{t: 100, bull: true, n: 2, title: "a"}, {t: 200, bull: false, n: 1, title: "b"}],
+    fakeouts: [{t: 100, bull: true}, {t: 200, bull: false}],
     toggles: {".chart-fakeout-toggle": toggle},
   });
   const shown = () => calls.filter((c) => c.path.at(-1) === "setMarkers").at(-1).args[0]
-    .map((m) => [m.time, m.position, m.shape, m.text]);
-  assert.deepEqual(JSON.parse(JSON.stringify(shown())),
-    [[100, "belowBar", "arrowUp", "함정 2"], [200, "aboveBar", "arrowDown", "함정"]]);
+    .map((m) => [m.time, m.position, m.shape]);
+  assert.deepEqual(JSON.parse(JSON.stringify(shown())), [[100, "belowBar", "arrowUp"], [200, "aboveBar", "arrowDown"]]);
   toggle.checked = false;
   change();
   assert.equal(shown().length, 0);

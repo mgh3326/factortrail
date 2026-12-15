@@ -851,11 +851,12 @@
           color: m.ambiguous || m.kind === 'stop' ? c.miss : c.accent, text: m.text,
         });
       });
-      // False breakouts (hk 9145): the server marks confirmation bars only.
+      // False breakouts (hk 9145): the server marks confirmation bars only. No
+      // label: many bars qualify and text would cover the chart.
       (d.fakeouts || []).forEach((f) => {
         markers.push({
           time: f.t, position: f.bull ? 'belowBar' : 'aboveBar', shape: f.bull ? 'arrowUp' : 'arrowDown',
-          color: c.miss, size: 1, text: compact ? '' : (f.n > 1 ? '함정 ' + f.n : '함정'), fakeout: true,
+          color: c.miss, size: 1, fakeout: true,
         });
       });
       markers.sort((a, b) => a.time - b.time);

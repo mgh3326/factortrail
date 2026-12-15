@@ -424,11 +424,8 @@ func TestFakeoutChartPage(t *testing.T) {
 	if len(d.Fakeouts) != 2 {
 		t.Fatalf("markers = %+v", d.Fakeouts)
 	}
-	for i, want := range []struct {
-		bull bool
-		n    int
-	}{{true, 2}, {false, 1}} {
-		if m := d.Fakeouts[i]; m.T != practiceSlot(5) || m.Bull != want.bull || m.N != want.n {
+	for i, bull := range []bool{true, false} {
+		if m := d.Fakeouts[i]; m.T != practiceSlot(5) || m.Bull != bull {
 			t.Errorf("marker %d = %+v", i, m)
 		}
 	}
