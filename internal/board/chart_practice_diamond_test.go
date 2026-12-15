@@ -198,14 +198,20 @@ func TestRRRecordDiamondIgnoresBarrierBeforeBreakoutEntry(t *testing.T) {
 	row := predictions.PracticeRow{
 		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
 		Direction: "bull", RRSide: "long", RREntry: "101", RRStop: "90", RRTarget: "120",
-		Deadline: 4, CursorAt: bars[19].At,
+		Deadline: 2, CursorAt: bars[19].At,
 		Diamond: &predictions.PracticeDiamondAnchors{
 			Start: points(14, "110"), High: points(15, "130"), Low: points(16, "90"),
 			LowerHigh: points(17, "124"), HigherLow: points(18, "100"),
 		},
 	}
-	server := server{chart: bars}
-	status, exit := rrPracticeOutcome(server, httptest.NewRequest(http.MethodGet, "/", nil), row)
+	s := server{chart: bars}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	history := s.practiceHistory(req.Context(), row, nowFunc())
+	observed := observePractice(row, history, nowFunc(), false)
+	if observed.Diamond == nil || observed.Diamond.Entry.Key != "filled" {
+		t.Fatalf("test did not reach the breakout fill: outcome=%+v", observed)
+	}
+	status, exit := rrPracticeOutcome(s, req, row)
 	if status != "진행 중" || exit != "" {
 		t.Fatalf("barrier touched before breakout was treated as a trade: status=%q exit=%q", status, exit)
 	}
