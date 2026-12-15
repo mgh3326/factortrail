@@ -12,6 +12,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/memo"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 )
 
 // The pattern list (hk 8986) is the open pattern-v1 candidates of a bounded
@@ -310,10 +311,13 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 
 func patternRiskReward(market string, p jPattern, last *reference, breakout *big.Rat) rrListRow {
 	levels := p.listLevels
+	var prices riskreward.Prices
+	var target *big.Rat
 	basis := "마지막 마감 종가 기준"
 	levels.Entry = last.text
 	if !p.listBroken {
 		basis = "돌파 수준 기준"
+		prices.Entry = breakout
 		levels.Entry = exactDecimal(breakout)
 	}
 	if d := p.diamond; d != nil {
@@ -326,30 +330,30 @@ func patternRiskReward(market string, p jPattern, last *reference, breakout *big
 			}
 		}
 		if levels.Side == "long" {
-			levels.Stop, levels.Target = exactDecimal(d.LongApexStop), exactDecimal(d.LongTarget)
+			prices.Stop, target = d.LongApexStop, d.LongTarget
 		} else {
-			levels.Stop, levels.Target = exactDecimal(d.ShortApexStop), exactDecimal(d.ShortTarget)
+			prices.Stop, target = d.ShortApexStop, d.ShortTarget
 		}
 		if !p.listBroken {
-			levels.Target = projectedPatternTarget(breakout, d.Height, levels.Side)
+			target = projectedPatternTarget(breakout, d.Height, levels.Side)
 		}
 	}
 	if h := p.headAndShoulders; h != nil {
-		levels.Stop, levels.Target = exactDecimal(h.ShoulderStop), exactDecimal(h.Target)
+		prices.Stop, target = h.ShoulderStop, h.Target
 		if !p.listBroken {
-			levels.Target = projectedPatternTarget(breakout, h.Height, levels.Side)
+			target = projectedPatternTarget(breakout, h.Height, levels.Side)
 		}
 	}
 	if l := p.lines; l != nil {
 		stop := l.LineStop
-		levels.Target = exactDecimal(l.Target)
+		target = l.Target
 		if !p.listBroken {
 			upper, lower := l.Upper.PriceAt(last.at), l.Lower.PriceAt(last.at)
 			levels.Side, stop = "short", upper
 			if breakout.Cmp(upper) == 0 {
 				levels.Side, stop = "long", lower
 			}
-			levels.Target = projectedPatternTarget(breakout, l.Height, levels.Side)
+			target = projectedPatternTarget(breakout, l.Height, levels.Side)
 		} else if l.PivotStop != nil && stop != nil {
 			// Use the first stop reached in the adverse direction, as the pattern detector does.
 			if levels.Side == "long" && l.PivotStop.Cmp(stop) > 0 ||
@@ -357,16 +361,35 @@ func patternRiskReward(market string, p jPattern, last *reference, breakout *big
 				stop = l.PivotStop
 			}
 		}
-		levels.Stop = exactDecimal(stop)
+		prices.Stop = stop
 	}
-	return newRRListRow(market, basis+" · "+levels.Entry, levels)
+	if c := p.continuation; c != nil {
+		levels.Side = "long"
+		opposite := c.Lower
+		if !c.Up {
+			levels.Side, opposite = "short", c.Upper
+		}
+		prices.Stop, target = c.BoundaryStop, c.Target
+		if !p.listBroken {
+			prices.Stop = opposite.PriceAt(time.Unix(p.SecondT, 0))
+			target = projectedPatternTarget(breakout, c.PoleLength, levels.Side)
+		}
+	}
+	if prices.Stop != nil {
+		levels.Stop = exactDecimal(prices.Stop)
+	}
+	if target != nil {
+		levels.Target = exactDecimal(target)
+		prices.Targets = []*big.Rat{target}
+	}
+	return newRRListRowPrices(market, basis+" · "+levels.Entry, levels, prices)
 }
 
-func projectedPatternTarget(entry, height *big.Rat, side string) string {
+func projectedPatternTarget(entry, height *big.Rat, side string) *big.Rat {
 	if side == "short" {
-		return exactDecimal(new(big.Rat).Sub(entry, height))
+		return new(big.Rat).Sub(entry, height)
 	}
-	return exactDecimal(new(big.Rat).Add(entry, height))
+	return new(big.Rat).Add(entry, height)
 }
 
 // Pending diamonds are sorted by the nearer boundary at the last close.

@@ -2,9 +2,11 @@ package board
 
 import (
 	"context"
+	"html"
 	"math/big"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +80,10 @@ func TestRRListPatternLevels(t *testing.T) {
 			"105", "95", "115", "long", "돌파 수준 기준"},
 		{"rectangle broken up", chartseries.Pattern{Kind: chartseries.PatternRectangle, Lines: lineLevels, BreakAt: breakAt, BreakUp: true},
 			"103", "97", "120", "long", "마지막 마감 종가 기준"},
+		{"flag waiting down", chartseries.Pattern{Kind: chartseries.PatternFlag, FirstAt: at, MiddleAt: at, SecondAt: breakAt,
+			First: r(120), Middle: r(95), Second: r(100),
+			Continuation: &chartseries.ContinuationLevels{Upper: line(105), Lower: line(95), PoleLength: r(25)}},
+			"95", "105", "70", "short", "돌파 수준 기준"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.pattern.FormedAt = at
@@ -174,7 +180,7 @@ func TestRRListZonesRenderFilterAndSizing(t *testing.T) {
 	h, _, _, _ := binanceZones(t)
 	h = withOperator(h, "size@example.com")
 	q := "/zones?market=binance&rr_min=1.5&rr_sort=desc"
-	form := url.Values{"rr_account": {"10000"}, "rr_percent": {"1.25"}}
+	form := url.Values{"rr_account": {"10000"}, "rr_currency": {"USDT"}, "rr_percent": {"1.25"}}
 	rec := postChart(h, q, form, false, sameOriginHeader)
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("sizing response: %d / %s", rec.Code, rec.Header().Get("Cache-Control"))
@@ -235,4 +241,60 @@ func TestRRListPlansRenderSortAndClosedReason(t *testing.T) {
 	requireText(t, filtered, `href="#plan-5"`, "작성자별 집계", "rr_min=3")
 	rejectText(t, filtered, `id="plan-4"`, `id="plan-6"`)
 	request(t, h, "GET", "/plans?rr_min=1.1", false, http.StatusNotFound)
+}
+
+func TestRRPlanUnsupportedTimeframesOpenPrefilledChart(t *testing.T) {
+	for _, tf := range []string{"15m", "4h"} {
+		t.Run(tf, func(t *testing.T) {
+			p := btcPlans()[0]
+			p.Symbol, p.TF = "UPBIT:BTCKRW", tf
+			h := chartHandler(t, newChartUpstream(t), WithTradePlans(&fakePlans{rows: []predictions.PlanRow{p}}, mapBars{}))
+			body := request(t, h, http.MethodGet, "/plans", false, http.StatusOK)
+			match := regexp.MustCompile(`href="([^"]+)">차트에서 손익비 보기</a>`).FindStringSubmatch(body)
+			if len(match) != 2 {
+				t.Fatal("missing risk/reward chart link")
+			}
+			path, _, _ := strings.Cut(html.UnescapeString(match[1]), "#")
+			chart := request(t, h, http.MethodGet, path, true, http.StatusOK)
+			requireText(t, chart, `data-rr-prefilled`, `name="rr_entry" value="45678.98"`, `name="stop" value="44000"`, `name="target" value="48000"`)
+		})
+	}
+}
+
+func TestRRListSizingUsesOnlyMatchingQuoteCurrency(t *testing.T) {
+	a := btcPlans()[0]
+	a.EntryLow, a.EntryHigh, a.Stop, a.Targets = "100", "100", "90", []string{"120"}
+	b, c := a, a
+	b.ID, b.Symbol = 5, "UPBIT:BTCKRW"
+	c.ID, c.Symbol = 6, "BINANCE:BTCFDUSD"
+	h := plansHandler(t, &fakePlans{rows: []predictions.PlanRow{a, b, c}}, mapBars{})
+	r := postChart(h, "/plans", url.Values{"rr_account": {"10000"}, "rr_currency": {"USDT"}, "rr_percent": {"1"}}, false, sameOriginHeader)
+	if r.Code != http.StatusOK {
+		t.Fatalf("sizing response: %d", r.Code)
+	}
+	body := section(t, r.Body.String(), "매매 계획 손익비")
+	requireText(t, body, "9.75609756", "UPBIT:BTCKRW", "BINANCE:BTCFDUSD")
+	if strings.Count(body, "9.75609756") != 1 {
+		t.Fatal("the USDT balance sized more than one plan")
+	}
+	rejectText(t, body, "9.85221674")
+}
+
+func TestRRListPendingDiamondKeepsExactRatioAndSize(t *testing.T) {
+	entry := big.NewRat(302, 3)
+	last := &reference{close: big.NewRat(100, 1), text: "100", at: time.Unix(100, 0)}
+	d := &chartseries.DiamondPriceLevels{
+		UpperRight: chartseries.DiamondLine{{At: last.at, Price: entry}, {At: last.at.Add(time.Hour), Price: entry}},
+		Height:     big.NewRat(1117, 100), LongApexStop: big.NewRat(90, 1),
+	}
+	row := patternRiskReward("binance", jPattern{diamond: d}, last, entry)
+	rows := selectRRRows([]rrListRow{row}, rrListFilter{RRMin: "1"}, func(r *rrListRow) *rrListRow { return r })
+	if len(rows) != 1 || row.ratio.Cmp(big.NewRat(1, 1)) != 0 {
+		t.Errorf("net ratio %v should qualify at the inclusive minimum of 1", row.ratio)
+	}
+	row.size(rrListBudget{Account: "3275.5", Currency: "USDT", Percent: "1"})
+	if row.Quantity != "3" {
+		t.Errorf("quantity = %q, want 3 lots at the exact risk budget", row.Quantity)
+	}
+
 }

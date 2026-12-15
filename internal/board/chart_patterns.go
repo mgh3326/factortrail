@@ -383,7 +383,7 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 					depth.Sub(near, p.Neckline)
 				}
 				j.listLevels.Stop = exactDecimal(stop)
-				j.listLevels.Target = projectedPatternTarget(p.Neckline, depth, j.listLevels.Side)
+				j.listLevels.Target = exactDecimal(projectedPatternTarget(p.Neckline, depth, j.listLevels.Side))
 			}
 		case chartseries.PatternHeadAndShoulders:
 			j.listLevels.Side = "short"

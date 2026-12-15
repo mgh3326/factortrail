@@ -12,9 +12,13 @@
 
 {{define "rr-list-budget"}}
 <form method="post" data-rr-list-budget data-rr-key="{{.Preference}}" data-rr-submitted="{{.Submitted}}" data-rr-valid-percent="{{.ValidPercent}}">
+  <label>계좌 통화 <select name="rr_currency">
+    <option value="">선택</option>
+    {{range .Currencies}}<option value="{{.}}"{{if eq . $.Currency}} selected{{end}}>{{.}}</option>{{end}}
+  </select></label>
   <label>계좌 금액 <input name="rr_account" inputmode="decimal" size="12" maxlength="80" value="{{.Account}}"></label>
   <label>위험 비율(%) <input name="rr_percent" inputmode="decimal" size="6" maxlength="80" value="{{.Percent}}"></label>
-  <button type="submit">수량 계산</button>
+  <button type="submit">같은 통화의 수량 계산</button>
 </form>
 {{with .Reason}}<p role="alert">{{.}}</p>{{end}}
 <script src="{{asset "list-risk-reward.js"}}" defer></script>

@@ -28,9 +28,13 @@ func listRRFilter(q url.Values) (rrListFilter, bool) {
 }
 
 type rrListBudget struct {
-	Account, Percent, Preference, Reason string
-	Submitted, ValidPercent              bool
+	Account, Currency, Percent, Preference, Reason string
+	Submitted, ValidPercent                        bool
 }
+
+var rrCurrencies = []string{"KRW", "USD", "USDT", "BTC", "USDC", "FDUSD", "ETH", "BNB", "EUR", "TRY"}
+
+func (rrListBudget) Currencies() []string { return rrCurrencies }
 
 func readListBudget(w http.ResponseWriter, r *http.Request) (rrListBudget, bool) {
 	b := rrListBudget{Percent: "1"}
@@ -53,6 +57,7 @@ func readListBudget(w http.ResponseWriter, r *http.Request) (rrListBudget, bool)
 	}
 	b.Submitted = true
 	b.Account = strings.TrimSpace(r.PostForm.Get("rr_account"))
+	b.Currency = r.PostForm.Get("rr_currency")
 	b.Percent = strings.TrimSpace(r.PostForm.Get("rr_percent"))
 	if b.Percent == "" {
 		b.Percent = "1"
@@ -64,20 +69,36 @@ func readListBudget(w http.ResponseWriter, r *http.Request) (rrListBudget, bool)
 	case b.Account != "":
 		if _, ok := riskreward.PositiveDecimal(b.Account); len(b.Account) > 80 || !ok {
 			b.Reason = rrReasonText[riskreward.InvalidAccount]
+		} else if !slices.Contains(rrCurrencies, b.Currency) {
+			b.Reason = "계좌 통화를 고르세요."
 		}
 	}
 	return b, true
 }
 
 type rrListRow struct {
-	Levels                                            rrLevels
-	Market, Basis, Ratio, BreakEven, Reason, Quantity string
-	ratio                                             *big.Rat
+	Levels                                                      rrLevels
+	Market, Currency, Basis, Ratio, BreakEven, Reason, Quantity string
+	ratio                                                       *big.Rat
+	prices                                                      riskreward.Prices
 }
 
 func newRRListRow(market, basis string, levels rrLevels) rrListRow {
-	row := rrListRow{Market: market, Basis: basis, Levels: levels}
-	out, reason := riskreward.Calculate(row.input())
+	return newRRListRowPrices(market, basis, levels, riskreward.Prices{})
+}
+
+func newRRListRowPrices(market, basis string, levels rrLevels, prices riskreward.Prices) rrListRow {
+	row := rrListRow{Market: market, Basis: basis, Levels: levels, prices: prices}
+	switch market {
+	case "kr":
+		row.Currency = "KRW"
+	case "us":
+		row.Currency = "USD"
+	case "binance":
+		// Both scan lists currently use Binance's USDT pairs.
+		row.Currency = "USDT"
+	}
+	out, reason := riskreward.CalculatePrices(row.input(), prices)
 	if reason != "" {
 		row.Reason = rrReasonText[reason]
 		if reason == riskreward.InvalidTarget && levels.Target == "" {
@@ -98,12 +119,12 @@ func (row rrListRow) input() riskreward.Input {
 }
 
 func (row *rrListRow) size(b rrListBudget) {
-	if row.ratio == nil || b.Account == "" || b.Reason != "" {
+	if row.ratio == nil || b.Account == "" || b.Currency == "" || b.Currency != row.Currency || b.Reason != "" {
 		return
 	}
 	in := row.input()
 	in.Account, in.RiskPercent = b.Account, b.Percent
-	out, reason := riskreward.Calculate(in)
+	out, reason := riskreward.CalculatePrices(in, row.prices)
 	if reason == "" {
 		row.Quantity = exactDecimal(out.Quantity)
 	}

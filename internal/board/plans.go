@@ -364,8 +364,20 @@ func planRiskReward(p predictions.PlanRow) (rrListRow, string) {
 	symbol := sym.Ticker
 	if sym.ATSymbol != "" {
 		symbol = sym.ATSymbol
+		row.Currency, _, _ = strings.Cut(symbol, "-")
+	} else {
+		row.Currency = ""
+		for _, quote := range rrCurrencies {
+			if len(symbol) > len(quote) && len(quote) > len(row.Currency) && strings.HasSuffix(symbol, quote) {
+				row.Currency = quote
+			}
+		}
 	}
-	return row, rrChartLink(market, symbol, p.TF, levels)
+	tf := p.TF
+	if chartMarketStep(market, tf) == 0 {
+		tf = "1h"
+	}
+	return row, rrChartLink(market, symbol, tf, levels)
 }
 
 func plansURL(mode, kind string) string {
