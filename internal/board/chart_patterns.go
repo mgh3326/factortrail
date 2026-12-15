@@ -345,7 +345,9 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 			}
 		case chartseries.PatternHeadAndShoulders:
 			j.listLevels.Side = "short"
-		case chartseries.PatternDiamondTop, chartseries.PatternDiamondBottom:
+		case chartseries.PatternDiamondTop, chartseries.PatternDiamondBottom,
+			chartseries.PatternAscendingTriangle, chartseries.PatternDescendingTriangle, chartseries.PatternSymmetricalTriangle,
+			chartseries.PatternRisingWedge, chartseries.PatternFallingWedge, chartseries.PatternRectangle:
 			if !p.BreakUp {
 				j.listLevels.Side = "short"
 			}

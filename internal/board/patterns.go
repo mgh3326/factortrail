@@ -340,7 +340,26 @@ func patternRiskReward(market string, p jPattern, last *reference, breakout *big
 			levels.Target = projectedPatternTarget(breakout, h.Height, levels.Side)
 		}
 	}
-	return newRRListRow(market, basis, levels)
+	if l := p.lines; l != nil {
+		stop := l.LineStop
+		levels.Target = exactDecimal(l.Target)
+		if !p.listBroken {
+			upper, lower := l.Upper.PriceAt(last.at), l.Lower.PriceAt(last.at)
+			levels.Side, stop = "short", upper
+			if breakout.Cmp(upper) == 0 {
+				levels.Side, stop = "long", lower
+			}
+			levels.Target = projectedPatternTarget(breakout, l.Height, levels.Side)
+		} else if l.PivotStop != nil && stop != nil {
+			// Use the first stop reached in the adverse direction, as the pattern detector does.
+			if levels.Side == "long" && l.PivotStop.Cmp(stop) > 0 ||
+				levels.Side == "short" && l.PivotStop.Cmp(stop) < 0 {
+				stop = l.PivotStop
+			}
+		}
+		levels.Stop = exactDecimal(stop)
+	}
+	return newRRListRow(market, basis+" · "+levels.Entry, levels)
 }
 
 func projectedPatternTarget(entry, height *big.Rat, side string) string {

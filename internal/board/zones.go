@@ -297,12 +297,12 @@ func newestClose(d *chartData) *reference {
 // through.
 func openZones(d *chartData, base zone, from *reference) []zone {
 	var out []zone
-	place := func(z zone, top, bottom *big.Rat, topY, bottomY float64) {
-		if top == nil || bottom == nil {
-			top, bottom = shortest(topY), shortest(bottomY)
+	place := func(z zone, edges zoneEdges, topY, bottomY float64) {
+		top, bottom, hundred := shortest(topY), shortest(bottomY), big.NewRat(100, 1)
+		z.zoneEdges = edges
+		if edges.top == nil || edges.bottom == nil {
+			z.zoneEdges = zoneEdges{top, bottom}
 		}
-		z.top, z.bottom = top, bottom
-		hundred := big.NewRat(100, 1)
 		z.width = new(big.Rat)
 		if sum := new(big.Rat).Add(top, bottom); sum.Sign() > 0 {
 			z.width.Sub(top, bottom).Quo(z.width.Mul(z.width, big.NewRat(200, 1)), sum)
@@ -333,7 +333,7 @@ func openZones(d *chartData, base zone, from *reference) []zone {
 		if i < len(d.obEdges) {
 			edges = d.obEdges[i]
 		}
-		place(z, edges.top, edges.bottom, box.TopY, box.BottomY)
+		place(z, edges, box.TopY, box.BottomY)
 	}
 	for i, gap := range d.FVG {
 		text, open := fvgOpenText(gap.State, gap.Bull)
@@ -348,7 +348,7 @@ func openZones(d *chartData, base zone, from *reference) []zone {
 		if i < len(d.fvgEdges) {
 			edges = d.fvgEdges[i]
 		}
-		place(z, edges.top, edges.bottom, gap.TopY, gap.BottomY)
+		place(z, edges, gap.TopY, gap.BottomY)
 	}
 	return out
 }

@@ -51,6 +51,8 @@ func TestRRListPatternLevels(t *testing.T) {
 	line := func(n int64) chartseries.DiamondLine {
 		return chartseries.DiamondLine{{At: at, Price: r(n)}, {At: breakAt, Price: r(n)}}
 	}
+	lineLevels := &chartseries.LinePatternLevels{Upper: line(105), Lower: line(95), Height: r(10),
+		Target: r(120), PivotStop: r(97), LineStop: r(95)}
 	diamond := &chartseries.DiamondPriceLevels{
 		UpperLeft: line(105), LowerLeft: line(95), UpperRight: line(105), LowerRight: line(95), Height: r(20),
 		LongApexStop: r(90), ShortApexStop: r(110), LongTarget: r(130), ShortTarget: r(70),
@@ -72,6 +74,10 @@ func TestRRListPatternLevels(t *testing.T) {
 			"105", "90", "125", "long", "돌파 수준 기준"},
 		{"diamond broken down", chartseries.Pattern{Kind: chartseries.PatternDiamondTop, Diamond: diamond, BreakAt: breakAt},
 			"103", "110", "70", "short", "마지막 마감 종가 기준"},
+		{"rectangle waiting", chartseries.Pattern{Kind: chartseries.PatternRectangle, Lines: lineLevels},
+			"105", "95", "115", "long", "돌파 수준 기준"},
+		{"rectangle broken up", chartseries.Pattern{Kind: chartseries.PatternRectangle, Lines: lineLevels, BreakAt: breakAt, BreakUp: true},
+			"103", "97", "120", "long", "마지막 마감 종가 기준"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.pattern.FormedAt = at
@@ -85,9 +91,12 @@ func TestRRListPatternLevels(t *testing.T) {
 			if breakout == nil && p.diamond != nil {
 				breakout = nearestDiamondBoundary(p, last)
 			}
+			if breakout == nil && p.lines != nil {
+				breakout = nearestLineBoundary(p, last)
+			}
 			got := patternRiskReward("binance", p, last, breakout)
 			want := rrLevels{Entry: tc.entry, Stop: tc.stop, Target: tc.target, Side: tc.side}
-			if got.Levels != want || got.Basis != tc.basis || got.Reason != "" {
+			if got.Levels != want || got.Basis != tc.basis+" · "+tc.entry || got.Reason != "" {
 				t.Fatalf("got %+v, want %+v / %s", got, want, tc.basis)
 			}
 		})
