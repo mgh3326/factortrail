@@ -222,6 +222,9 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 			jd.Segs = append(jd.Segs, jDrawnSeg{
 				Role: dl.Role, T1: slotTime(from).Unix(), Y1: ratFloat(dl.Line.At(from)), T2: slotTime(n - 1).Unix(), Y2: ratFloat(end), Label: label,
 			})
+			if v.Practice != nil {
+				v.Practice.Fakeout.addLine(row, dl, n-1, v.Practice.Fakeout.cutoff)
+			}
 			drew = true
 		}
 		if !drew {

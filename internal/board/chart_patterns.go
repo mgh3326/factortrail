@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"math/big"
 	"strconv"
 	"strings"
@@ -460,6 +461,16 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		}
 		j.Title = title.String()
 		d.Patterns = append(d.Patterns, j)
+		if v.Practice != nil && (p.Neckline != nil || p.HeadAndShoulders != nil) {
+			at := slotTime(n - 1)
+			price := p.Neckline
+			if p.HeadAndShoulders != nil {
+				price = p.HeadAndShoulders.Neckline.PriceAt(at)
+			}
+			key := fmt.Sprintf("neckline:%s:%d:%d:%d:%d", p.Kind, p.FirstAt.Unix(), p.MiddleAt.Unix(), p.SecondAt.Unix(), p.HandleAt.Unix())
+			v.Practice.Fakeout.addBoundary(key, "neckline", "line",
+				patKindText[p.Kind]+" 넥라인 "+chartTime(neckStart, tf)+" · "+exactDecimal(price), p.FormedAt, v.Practice.Fakeout.cutoff, price)
+		}
 	}
 	// The list: every detected pattern, newest first.
 	for i := len(pats) - 1; i >= 0; i-- {

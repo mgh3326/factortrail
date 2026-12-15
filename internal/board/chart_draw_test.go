@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,7 +48,16 @@ func (m *memLines) ListLines(_ context.Context, f predictions.LineFilter) ([]pre
 	out := []predictions.LineRow{}
 	for i := len(m.rows) - 1; i >= 0; i-- {
 		r := m.rows[i]
-		if (f.Symbol == "" || r.Symbol == f.Symbol) && (f.TF == "" || r.TF == f.TF) && (f.IncludeRetired || r.RetiredAt == nil) {
+		active := f.IncludeRetired || r.RetiredAt == nil
+		if f.AsOf != nil {
+			active = r.CreatedAt.Before(*f.AsOf) && (r.RetiredAt == nil || r.RetiredAt.After(*f.AsOf))
+		}
+		if f.AnchorsThrough != nil && slices.ContainsFunc(r.Anchors, func(a predictions.Anchor) bool {
+			return a.At.After(*f.AnchorsThrough)
+		}) {
+			continue
+		}
+		if (f.Symbol == "" || r.Symbol == f.Symbol) && (f.TF == "" || r.TF == f.TF) && active {
 			out = append(out, r)
 		}
 	}

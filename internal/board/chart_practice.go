@@ -40,6 +40,7 @@ type practiceView struct {
 	Form                                    predictions.PracticeRow
 	CupPreview                              *practiceCupPreview
 	DiamondPreview                          *practiceDiamondPreview
+	Fakeout                                 fakeoutView
 	Rows                                    []practiceRecord
 	Count, Graded                           int
 	ReachedRate, StoppedRate, TargetRate    string
@@ -59,6 +60,7 @@ type practiceRecord struct {
 	DiamondResult                                  *practiceDiamondOutcome
 	DoubleAnswer, DoubleGuess                      string
 	DoubleTrades                                   []practiceCupHalfView
+	FakeoutResult                                  *fakeoutOutcome
 	Contacts                                       []practiceEventView
 	Evaluate                                       string
 }
@@ -81,7 +83,8 @@ type practiceEventView struct {
 
 var practiceLabels = map[string]string{
 	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "cup_handle": "컵앤핸들", "bull": "상승", "bear": "하락",
-	"diamond": "다이아몬드", "evaluation_complete": "평가 완료",
+	"diamond": "다이아몬드", "evaluation_complete": "평가 완료", "fakeout": "거짓 돌파",
+	"not_entered": "미진입", "tp1_then_stop": "1차 익절 후 손절", "tp1_then_tp2": "1·2차 익절",
 	"double_bottom": "이중 바닥", "double_top": "이중 천장", "evaluated": "평가 완료", "break_even": "본전 손절",
 	"pending": "관찰 중", "unavailable": "봉 자료 부족", "not_reached": "미접촉",
 	"touched_top": "상단 접촉", "touched_mid": "중간 접촉", "touched_bottom": "하단 접촉",
@@ -145,10 +148,11 @@ func closedPracticeBars(bars []chartBar, now time.Time) []chartBar {
 }
 
 // buildPracticeChart cuts off the input before any pattern or pane calculation.
-func buildPracticeChart(v *chartView, in chartInput, index int) {
+func buildPracticeChart(v *chartView, in chartInput, index int) []chartseries.Pivot {
 	bars := in.bars[:index+1]
+	v.Practice.Fakeout.cutoff = bars[index].End
 	in = chartInput{bars: bars, step: in.step, tf: in.tf, now: bars[index].End,
-		continuous: in.continuous, currency: in.currency, pivotNote: in.pivotNote}
+		continuous: in.continuous, currency: in.currency, pivotNote: in.pivotNote, lines: in.lines}
 	detection, patterns := practicePatterns(v.Market, in.tf, bars)
 	for _, pattern := range patterns {
 		if pattern.Kind != chartseries.PatternDoubleBottom && pattern.Kind != chartseries.PatternDoubleTop {
@@ -170,7 +174,15 @@ func buildPracticeChart(v *chartView, in chartInput, index int) {
 	buildChartData(v, in)
 	if v.Data != nil {
 		v.Data.Panes = v.Data.Panes[:1]
+		fakeout := &v.Practice.Fakeout
+		for i, ob := range v.Data.OB {
+			fakeout.addBox("order_block", "오더블록", ob.T, ob.FormedT, v.Data.obEdges[i], bars[index])
+		}
+		for i, fvg := range v.Data.FVG {
+			fakeout.addBox("fvg", "FVG", fvg.T, fvg.ConfirmedT, v.Data.fvgEdges[i], bars[index])
+		}
 	}
+	return detection.Pivots
 }
 
 func practicePatterns(market, tf string, bars []chartBar) (chartseries.Detection, []chartseries.Pattern) {
@@ -248,6 +260,10 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		p.Next, p.NextFive, p.End = link(1), link(5), link(len(in.bars))
 	}
 
+	// Saved lines can be listed now, but only lines that already existed
+	// at the replay cursor can enter its chart or be selected as a boundary.
+	in.lines = s.practiceLines(ctx, &v, cursor)
+	pivots := buildPracticeChart(&v, in, index)
 	status := http.StatusOK
 	if save {
 		r.Body = http.MaxBytesReader(w, r.Body, maxLineForm)
@@ -255,6 +271,13 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 			return
 		}
+	}
+	if save && form(r, "kind") == predictions.PracticeFakeout {
+		status = s.saveFakeout(w, r, &v, cursor, pivots)
+		if status == http.StatusSeeOther || status == http.StatusUnauthorized {
+			return
+		}
+	} else if save {
 		var diamond *practiceDiamondPreview
 		p.Form, diamond, ok = practiceForm(r, market, symbol, tf, cursor.At, in.bars[:index+1])
 		p.Form.RRSide = "long"
@@ -292,7 +315,6 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	buildPracticeChart(&v, in, index)
 	evaluate, _ := strconv.ParseInt(q.Get("evaluate"), 10, 64)
 	s.loadPracticeRecords(ctx, &v, in, cursor.End, now, evaluate)
 	s.renderChart(w, r, v, status)
@@ -487,6 +509,16 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
 			Evaluate: practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
+		}
+		if row.Fakeout != nil {
+			record.FakeoutResult = observeFakeout(row, bars, until)
+			record.Outcome = practiceEventText(record.FakeoutResult.Event)
+			record.DirectionText = "하락 함정 · 롱"
+			if row.Direction == "bear" {
+				record.DirectionText = "상승 함정 · 숏"
+			}
+			p.Rows = append(p.Rows, record)
+			continue
 		}
 		if row.Double != nil {
 			fillPracticeDoubleRecord(&record, bars, until, onDemand)
