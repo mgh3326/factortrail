@@ -54,14 +54,16 @@ type jPattern struct {
 	Label   string `json:"label"`
 	Title   string `json:"title"`
 
-	Boundaries [][2]jDiamondPoint `json:"boundaries,omitempty"`
-	BreakT     int64              `json:"break_t,omitempty"`
+	ContinuationDown bool               `json:"continuation_down,omitempty"`
+	Boundaries       [][2]jDiamondPoint `json:"boundaries,omitempty"`
+	BreakT           int64              `json:"break_t,omitempty"`
 
 	rr               rrLevels
 	neckline         *big.Rat
 	diamond          *chartseries.DiamondPriceLevels
 	headAndShoulders *chartseries.HeadAndShouldersLevels
 	lines            *chartseries.LinePatternLevels
+	continuation     *chartseries.ContinuationLevels
 	reversalLevels   string
 	reversalFlags    string
 }
@@ -90,6 +92,8 @@ var patKindText = map[string]string{
 	chartseries.PatternRisingWedge:             "상승 쐐기",
 	chartseries.PatternFallingWedge:            "하락 쐐기",
 	chartseries.PatternRectangle:               "박스",
+	chartseries.PatternFlag:                    "깃발",
+	chartseries.PatternPennant:                 "페넌트",
 }
 
 var patBiasText = map[string]string{"up": "상승", "down": "하락", "neutral": "중립"}
@@ -252,6 +256,44 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 				}
 			}
 		}
+		if l := p.Continuation; l != nil {
+			j.continuation = l
+			j.ContinuationDown = !l.Up
+			end := p.SecondAt
+			if !p.BreakAt.IsZero() {
+				end = p.BreakAt
+			}
+			j.Boundaries = [][2]jDiamondPoint{{
+				{p.FirstAt.Unix(), ratFloat(p.First)},
+				{p.MiddleAt.Unix(), ratFloat(p.Middle)},
+			}}
+			for _, edge := range []chartseries.DiamondLine{l.Upper, l.Lower} {
+				j.Boundaries = append(j.Boundaries, [2]jDiamondPoint{
+					{edge[0].At.Unix(), ratFloat(edge[0].Price)},
+					{end.Unix(), ratFloat(edge.PriceAt(end))},
+				})
+			}
+			edge, side := l.Upper, "long"
+			j.reversalFlags = "상승"
+			if !l.Up {
+				edge, side = l.Lower, "short"
+				j.reversalFlags = "하락"
+			}
+			j.neckline = edge.PriceAt(end)
+			j.Neck = show(j.neckline)
+			j.reversalLevels = "깃대 길이 " + show(l.PoleLength)
+			if !p.BreakAt.IsZero() {
+				j.BreakT = p.BreakAt.Unix()
+				j.reversalLevels += " · 목표 " + show(l.Target) + " · 반대선 손절 " + show(l.BoundaryStop) + " · 중간값 손절 " + show(l.MidpointStop)
+				j.reversalFlags += " · 돌파 " + chartTime(p.BreakAt, tf) + " KST"
+				if !p.PullbackAt.IsZero() {
+					j.reversalFlags += " · 경계선 되돌림 " + chartTime(p.PullbackAt, tf) + " KST"
+				}
+				if p.State == chartseries.PatBrokenUp || p.State == chartseries.PatBrokenDown {
+					j.rr = rrLevels{Side: side, Entry: exactDecimal(l.Entry), Stop: exactDecimal(l.BoundaryStop), Target: exactDecimal(l.Target)}
+				}
+			}
+		}
 		if l := p.HeadAndShoulders; l != nil {
 			j.headAndShoulders = l
 			end := slotTime(n - 1)
@@ -333,7 +375,7 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		}
 		var title strings.Builder
 		title.WriteString(patKindText[p.Kind] + " " + p.Rule + " · " + patternStateText(p.Kind, p.State))
-		if p.Diamond == nil && p.Lines == nil {
+		if p.Diamond == nil && p.Lines == nil && p.Continuation == nil {
 			title.WriteString(" · 넥라인 " + j.Neck)
 		}
 		if p.StateAt.IsZero() {
@@ -387,6 +429,11 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 		}
 		return row
 	}
+	if p.Continuation != nil {
+		row.Anchors = "깃대 " + show(p.First) + " → " + show(p.Middle)
+		row.Levels, row.Flags = j.reversalLevels, j.reversalFlags
+		return row
+	}
 	if p.HeadAndShoulders != nil {
 		row.Anchors = "왼쪽 어깨 " + show(p.First) + " · 머리 " + show(p.Middle) + " · 오른쪽 어깨 " + show(p.Second)
 		row.Levels, row.Flags = j.reversalLevels, j.reversalFlags
@@ -438,7 +485,8 @@ func patternStateText(kind, state string) string {
 			chartseries.PatternHeadAndShoulders, chartseries.PatternInverseHeadAndShoulders,
 			chartseries.PatternAscendingTriangle, chartseries.PatternDescendingTriangle,
 			chartseries.PatternSymmetricalTriangle, chartseries.PatternRisingWedge,
-			chartseries.PatternFallingWedge, chartseries.PatternRectangle:
+			chartseries.PatternFallingWedge, chartseries.PatternRectangle,
+			chartseries.PatternFlag, chartseries.PatternPennant:
 			return "형성 중"
 		}
 	}

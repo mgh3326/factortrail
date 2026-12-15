@@ -293,3 +293,67 @@ func TestHeadAndShouldersChartOverlayAndCandidatesRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestContinuationChartOverlayAndCandidatesRoute(t *testing.T) {
+	h, srv, _, _ := binanceZones(t)
+	bars, _, _ := patternFixtures(t)
+	now := bars[len(bars)-1].End
+	for i := range bars {
+		bars[i].Follows = i > 0
+	}
+	point := func(slot int, price int64) chartseries.DiamondPoint {
+		return chartseries.DiamondPoint{At: bars[slot].At, Price: big.NewRat(price, 1)}
+	}
+	scan := patternScan{ReadAt: now}
+	for _, kind := range []string{chartseries.PatternFlag, chartseries.PatternPennant} {
+		l := &chartseries.ContinuationLevels{
+			Upper: chartseries.DiamondLine{point(7, 129), point(8, 127)},
+			Lower: chartseries.DiamondLine{point(7, 123), point(8, 121)},
+			Up:    true, PoleLength: big.NewRat(30, 1), Entry: big.NewRat(132, 1),
+			Target: big.NewRat(162, 1), BoundaryStop: big.NewRat(119, 1), MidpointStop: big.NewRat(122, 1),
+		}
+		p := chartseries.Pattern{
+			Kind: kind, Rule: chartseries.PatternRule, State: chartseries.PatBrokenUp, BreakUp: true,
+			FirstAt: bars[1].At, First: big.NewRat(100, 1), MiddleAt: bars[6].At, Middle: big.NewRat(130, 1),
+			SecondAt: bars[8].At, FormedAt: bars[8].End, BreakAt: bars[9].At, StateAt: bars[9].At,
+			PullbackAt: bars[10].At, Continuation: l,
+		}
+		v := &chartView{Market: "binance", Symbol: "BTCUSDT", TF: "1h"}
+		buildChartData(v, chartInput{bars: bars, patterns: []chartseries.Pattern{p},
+			continuous: true, step: time.Hour, tf: "1h", now: now})
+		overlay := v.Data.Patterns[0]
+		if len(overlay.Boundaries) != 3 || overlay.BreakT != p.BreakAt.Unix() ||
+			overlay.Boundaries[0] != ([2]jDiamondPoint{{p.FirstAt.Unix(), 100}, {p.MiddleAt.Unix(), 130}}) ||
+			overlay.Boundaries[1][1] != (jDiamondPoint{p.BreakAt.Unix(), 125}) ||
+			overlay.Boundaries[2][1] != (jDiamondPoint{p.BreakAt.Unix(), 119}) {
+			t.Fatalf("overlay = %+v", overlay)
+		}
+		if want := (rrLevels{Side: "long", Entry: "132", Stop: "119", Target: "162"}); overlay.rr != want {
+			t.Errorf("risk/reward = %+v, want %+v", overlay.rr, want)
+		}
+		candidates, dropped := openPatterns(v.Data, patternCandidate{Market: v.Market, Symbol: v.Symbol, TF: v.TF}, newestPatternClose(v.Data, now), now)
+		if len(candidates) != 1 || dropped != 0 {
+			t.Fatalf("candidates = %v, dropped = %d", candidates, dropped)
+		}
+		scan.Patterns = append(scan.Patterns, candidates...)
+	}
+	group := patternGroup{"binance", "1h"}
+	if _, err := srv.patterns.scans.Get(context.Background(), group, func(context.Context) (patternScan, error) { return scan, nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, want, other string }{
+		{chartseries.PatternFlag, "깃발", "페넌트"},
+		{chartseries.PatternPennant, "페넌트", "깃발"},
+	} {
+		body := request(t, h, "GET", "/patterns?market=binance&tf=1h&state=active&kind="+tc.kind, false, 200)
+		rows := section(t, body, "패턴 후보")
+		for _, want := range []string{tc.want, "상단 종가 돌파", "목표 162", "반대선 손절 119", "중간값 손절 122", "경계선 되돌림"} {
+			if !strings.Contains(rows, want) {
+				t.Errorf("%s: missing %q", tc.kind, want)
+			}
+		}
+		if strings.Contains(rows, tc.other) {
+			t.Errorf("%s: filter included %q", tc.kind, tc.other)
+		}
+	}
+}

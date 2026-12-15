@@ -227,7 +227,7 @@ func patternUnproven(d *chartData, p jPattern, now time.Time) bool {
 	formedAt := time.Unix(p.FormedT, 0)
 	firstExtreme := int64(0)
 	if p.Kind == chartseries.PatternDoubleTop || p.Kind == chartseries.PatternDoubleBottom ||
-		p.diamond != nil || p.headAndShoulders != nil || p.lines != nil {
+		p.diamond != nil || p.headAndShoulders != nil || p.lines != nil || p.continuation != nil {
 		firstExtreme = p.FirstT
 	}
 	var latestEnd time.Time
@@ -366,6 +366,8 @@ func (patternsPage) Kinds() []link {
 		{Name: patKindText[chartseries.PatternRisingWedge], URL: chartseries.PatternRisingWedge},
 		{Name: patKindText[chartseries.PatternFallingWedge], URL: chartseries.PatternFallingWedge},
 		{Name: patKindText[chartseries.PatternRectangle], URL: chartseries.PatternRectangle},
+		{Name: patKindText[chartseries.PatternFlag], URL: chartseries.PatternFlag},
+		{Name: patKindText[chartseries.PatternPennant], URL: chartseries.PatternPennant},
 	}
 }
 
@@ -460,7 +462,7 @@ func newPatternRow(p patternCandidate) patternListRow {
 	if p.DistancePct > 0 {
 		row.Distance = "+" + row.Distance
 	}
-	if p.Pattern.diamond != nil || p.Pattern.headAndShoulders != nil || p.Pattern.lines != nil {
+	if p.Pattern.diamond != nil || p.Pattern.headAndShoulders != nil || p.Pattern.lines != nil || p.Pattern.continuation != nil {
 		row.Levels, row.Flags = p.Pattern.reversalLevels, p.Pattern.reversalFlags
 		if row.Flags == "" {
 			row.Flags = "—"
