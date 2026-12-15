@@ -57,10 +57,11 @@ type jPattern struct {
 	Boundaries [][2]jDiamondPoint `json:"boundaries,omitempty"`
 	BreakT     int64              `json:"break_t,omitempty"`
 
-	neckline      *big.Rat
-	diamond       *chartseries.DiamondPriceLevels
-	diamondLevels string
-	diamondFlags  string
+	neckline         *big.Rat
+	diamond          *chartseries.DiamondPriceLevels
+	headAndShoulders *chartseries.HeadAndShouldersLevels
+	reversalLevels   string
+	reversalFlags    string
 }
 
 type jDiamondPoint struct {
@@ -74,11 +75,13 @@ type chartPatternRow struct {
 }
 
 var patKindText = map[string]string{
-	chartseries.PatternDoubleTop:     "이중 천장",
-	chartseries.PatternDoubleBottom:  "이중 바닥",
-	chartseries.PatternCup:           "컵앤핸들",
-	chartseries.PatternDiamondTop:    "다이아몬드 천장",
-	chartseries.PatternDiamondBottom: "다이아몬드 바닥",
+	chartseries.PatternDoubleTop:               "이중 천장",
+	chartseries.PatternDoubleBottom:            "이중 바닥",
+	chartseries.PatternCup:                     "컵앤핸들",
+	chartseries.PatternDiamondTop:              "다이아몬드 천장",
+	chartseries.PatternDiamondBottom:           "다이아몬드 바닥",
+	chartseries.PatternHeadAndShoulders:        "머리어깨",
+	chartseries.PatternInverseHeadAndShoulders: "역머리어깨",
 }
 
 var patStateText = map[string]string{
@@ -180,7 +183,7 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 					{edge[1].At.Unix(), ratFloat(edge[1].Price)},
 				})
 			}
-			j.diamondLevels = "높이 " + show(l.Height)
+			j.reversalLevels = "높이 " + show(l.Height)
 			if !p.BreakAt.IsZero() {
 				j.BreakT = p.BreakAt.Unix()
 				edge, target, apex, swing := l.LowerRight, l.ShortTarget, l.ShortApexStop, l.ShortSwingStop
@@ -189,11 +192,40 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 				}
 				j.neckline = edge.PriceAt(p.BreakAt)
 				j.Neck = show(j.neckline)
-				j.diamondLevels += " · 목표 " + show(target) + " · 꼭지점 손절 " + show(apex) + " · 스윙 손절 " + show(swing)
-				j.diamondFlags = "돌파 " + chartTime(p.BreakAt, tf) + " KST"
+				j.reversalLevels += " · 목표 " + show(target) + " · 꼭지점 손절 " + show(apex) + " · 스윙 손절 " + show(swing)
+				j.reversalFlags = "돌파 " + chartTime(p.BreakAt, tf) + " KST"
 				if !p.PullbackAt.IsZero() {
-					j.diamondFlags += " · 경계선 되돌림 " + chartTime(p.PullbackAt, tf) + " KST"
+					j.reversalFlags += " · 경계선 되돌림 " + chartTime(p.PullbackAt, tf) + " KST"
 				}
+			}
+		}
+		if l := p.HeadAndShoulders; l != nil {
+			j.headAndShoulders = l
+			end := slotTime(n - 1)
+			j.reversalLevels = "높이 " + show(l.Height) + " · 오른쪽 어깨 손절 " + show(l.ShoulderStop) + " · 머리 손절 " + show(l.HeadStop)
+			if !p.BreakAt.IsZero() {
+				end = p.BreakAt
+				j.BreakT = end.Unix()
+				j.reversalLevels += " · 목표 " + show(l.Target)
+				j.reversalFlags = "돌파 " + chartTime(end, tf) + " KST"
+				if !p.PullbackAt.IsZero() {
+					j.reversalFlags += " · 넥라인 되돌림 " + chartTime(p.PullbackAt, tf) + " KST"
+				}
+			}
+			j.neckline = l.Neckline.PriceAt(end)
+			j.Neck = show(j.neckline)
+			point := func(at time.Time, price *big.Rat) jDiamondPoint {
+				return jDiamondPoint{at.Unix(), ratFloat(price)}
+			}
+			leftNeck := point(l.Neckline[0].At, l.Neckline[0].Price)
+			rightNeck := point(l.Neckline[1].At, l.Neckline[1].Price)
+			head := point(p.MiddleAt, p.Middle)
+			j.Boundaries = [][2]jDiamondPoint{
+				{point(p.FirstAt, p.First), leftNeck},
+				{leftNeck, head},
+				{head, rightNeck},
+				{rightNeck, point(p.SecondAt, p.Second)},
+				{leftNeck, point(end, j.neckline)},
 			}
 		}
 		if p.Neckline != nil {
@@ -284,7 +316,15 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 	row.Formed = chartTime(p.FormedAt, tf) + " KST"
 	if p.Diamond != nil {
 		row.Anchors = "최고점 " + show(p.Diamond.ShortApexStop) + " · 최저점 " + show(p.Diamond.LongApexStop)
-		row.Levels, row.Flags = j.diamondLevels, j.diamondFlags
+		row.Levels, row.Flags = j.reversalLevels, j.reversalFlags
+		if row.Flags == "" {
+			row.Flags = "—"
+		}
+		return row
+	}
+	if p.HeadAndShoulders != nil {
+		row.Anchors = "왼쪽 어깨 " + show(p.First) + " · 머리 " + show(p.Middle) + " · 오른쪽 어깨 " + show(p.Second)
+		row.Levels, row.Flags = j.reversalLevels, j.reversalFlags
 		if row.Flags == "" {
 			row.Flags = "—"
 		}
@@ -327,8 +367,12 @@ func patternRow(p chartseries.Pattern, j jPattern, currency, tf string) chartPat
 }
 
 func patternStateText(kind, state string) string {
-	if state == chartseries.PatForming && (kind == chartseries.PatternDiamondTop || kind == chartseries.PatternDiamondBottom) {
-		return "형성 중"
+	if state == chartseries.PatForming {
+		switch kind {
+		case chartseries.PatternDiamondTop, chartseries.PatternDiamondBottom,
+			chartseries.PatternHeadAndShoulders, chartseries.PatternInverseHeadAndShoulders:
+			return "형성 중"
+		}
 	}
 	return patStateText[state]
 }
