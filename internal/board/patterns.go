@@ -232,7 +232,7 @@ func patternUnproven(d *chartData, p jPattern, now time.Time) bool {
 	formedAt := time.Unix(p.FormedT, 0)
 	firstExtreme := int64(0)
 	if p.Kind == chartseries.PatternDoubleTop || p.Kind == chartseries.PatternDoubleBottom ||
-		p.diamond != nil || p.headAndShoulders != nil {
+		p.diamond != nil || p.headAndShoulders != nil || p.lines != nil {
 		firstExtreme = p.FirstT
 	}
 	var latestEnd time.Time
@@ -284,7 +284,11 @@ func openPatterns(d *chartData, base patternCandidate, last *reference, now time
 			level = p.headAndShoulders.Neckline.PriceAt(last.at)
 			p.Neck = displayNumber(ratString(level), d.Currency, displayPrice)
 		}
-		if level == nil || (p.diamond == nil && p.headAndShoulders == nil && level.Sign() <= 0) {
+		if p.lines != nil && level == nil {
+			level = nearestLineBoundary(p, last)
+			p.Neck = displayNumber(ratString(level), d.Currency, displayPrice)
+		}
+		if level == nil || (p.diamond == nil && p.headAndShoulders == nil && p.lines == nil && level.Sign() <= 0) {
 			continue
 		}
 		if patternUnproven(d, p, now) {
@@ -350,8 +354,19 @@ func projectedPatternTarget(entry, height *big.Rat, side string) string {
 func nearestDiamondBoundary(p jPattern, last *reference) *big.Rat {
 	upper := p.diamond.UpperRight.PriceAt(last.at)
 	lower := p.diamond.LowerRight.PriceAt(last.at)
-	upperGap := new(big.Rat).Sub(upper, last.close)
-	lowerGap := new(big.Rat).Sub(lower, last.close)
+	return nearerBoundary(upper, lower, last.close)
+}
+
+// Pending triangles, wedges and rectangles use the nearer boundary too.
+func nearestLineBoundary(p jPattern, last *reference) *big.Rat {
+	upper := p.lines.Upper.PriceAt(last.at)
+	lower := p.lines.Lower.PriceAt(last.at)
+	return nearerBoundary(upper, lower, last.close)
+}
+
+func nearerBoundary(upper, lower, close *big.Rat) *big.Rat {
+	upperGap := new(big.Rat).Sub(upper, close)
+	lowerGap := new(big.Rat).Sub(lower, close)
 	if upperGap.Abs(upperGap).Cmp(lowerGap.Abs(lowerGap)) < 0 {
 		return upper
 	}
@@ -396,6 +411,12 @@ func (patternsPage) Kinds() []link {
 		{Name: patKindText[chartseries.PatternDiamondBottom], URL: chartseries.PatternDiamondBottom},
 		{Name: patKindText[chartseries.PatternHeadAndShoulders], URL: chartseries.PatternHeadAndShoulders},
 		{Name: patKindText[chartseries.PatternInverseHeadAndShoulders], URL: chartseries.PatternInverseHeadAndShoulders},
+		{Name: patKindText[chartseries.PatternAscendingTriangle], URL: chartseries.PatternAscendingTriangle},
+		{Name: patKindText[chartseries.PatternDescendingTriangle], URL: chartseries.PatternDescendingTriangle},
+		{Name: patKindText[chartseries.PatternSymmetricalTriangle], URL: chartseries.PatternSymmetricalTriangle},
+		{Name: patKindText[chartseries.PatternRisingWedge], URL: chartseries.PatternRisingWedge},
+		{Name: patKindText[chartseries.PatternFallingWedge], URL: chartseries.PatternFallingWedge},
+		{Name: patKindText[chartseries.PatternRectangle], URL: chartseries.PatternRectangle},
 	}
 }
 
@@ -504,7 +525,7 @@ func newPatternRow(p patternCandidate) patternListRow {
 	if p.DistancePct > 0 {
 		row.Distance = "+" + row.Distance
 	}
-	if p.Pattern.diamond != nil || p.Pattern.headAndShoulders != nil {
+	if p.Pattern.diamond != nil || p.Pattern.headAndShoulders != nil || p.Pattern.lines != nil {
 		row.Levels, row.Flags = p.Pattern.reversalLevels, p.Pattern.reversalFlags
 		if row.Flags == "" {
 			row.Flags = "—"
