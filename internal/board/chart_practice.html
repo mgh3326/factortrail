@@ -102,6 +102,44 @@
     </fieldset>
   </form>
   {{end}}
+  {{if .Practice.CanSave}}
+  {{$plan := .Practice.Fakeout}}
+  <details{{if $plan.Submitted}} open{{end}}>
+    <summary>거짓 돌파 기록</summary>
+    {{if $plan.Boundaries}}
+    <form class="chart-pos-form" method="post" action="{{.Practice.Save}}">
+      <fieldset>
+        <legend>거짓 돌파 계획 · {{.TF}}</legend>
+        <input type="hidden" name="kind" value="fakeout">
+        <label>경계 <select name="boundary" required>
+          <option value="">선택</option>
+          {{range $plan.Boundaries}}<option value="{{.Key}}"{{if eq $plan.Boundary .Key}} selected{{end}}>{{.Label}}</option>{{end}}
+        </select></label>
+        <label>방향 <select name="direction">
+          <option value="bull">하락 함정 · 롱</option>
+          <option value="bear"{{if eq $plan.Direction "bear"}} selected{{end}}>상승 함정 · 숏</option>
+        </select></label>
+        <span class="chart-pos-row">
+          <label>진입 <select name="fakeout_entry">
+            <option value="next_open">다음 봉 시가</option>
+            <option value="retest_limit"{{if eq $plan.Entry "retest_limit"}} selected{{end}}>확인 봉의 경계가에 지정가</option>
+          </select></label>
+          <label>지정가 유효 기간(봉) <input type="number" name="retest_bars" min="1" max="180" value="{{if $plan.RetestBars}}{{$plan.RetestBars}}{{else}}3{{end}}"></label>
+        </span>
+        {{if $plan.Stop}}<p>손절 {{$plan.Stop}} · 기준가 {{$plan.Reference}}</p>{{end}}
+        <span class="chart-pos-row">
+          <label>1차 목표(절반) <input name="tp1" inputmode="decimal" maxlength="64" value="{{$plan.Target}}" placeholder="비우면 인접 구조 제안"></label>
+          <label>2차 목표 <input name="tp2" inputmode="decimal" maxlength="64" value="{{$plan.Target2}}" placeholder="비우면 보유"></label>
+          <label><input type="checkbox" name="break_even" value="1"{{if $plan.BreakEven}} checked{{end}}>1차 익절 다음 봉부터 본전 손절</label>
+        </span>
+        <label>메모 <input name="note" maxlength="500" value="{{$plan.Note}}"></label>
+        <button name="fakeout_preview" value="1">수준 미리보기</button>
+        <button>기록 저장</button>
+      </fieldset>
+    </form>
+    {{else}}<p>이 마감 봉보다 먼저 만들어진 경계가 없습니다.</p>{{end}}
+  </details>
+  {{end}}
   {{template "chart-risk-reward" .}}
   {{with .Practice}}
   <section class="chart-scores" aria-label="연습 기록">
@@ -113,9 +151,19 @@
       <tbody>{{range .Rows}}
       <tr>
         <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .DoubleGuess}}<br>내 분류 {{.}}{{end}}{{with .Note}}<br>{{.}}{{end}}</th>
+        {{if .Fakeout}}
+        <td>{{.Fakeout.Boundary.Label}}<br>손절 {{.Stop}} · 1차 목표 {{.Target}} · 2차 {{if .Fakeout.Target2}}{{.Fakeout.Target2}}{{else}}보유{{end}}</td>
+        <td>{{if .Fakeout.RetestBars}}지정가 {{.Fakeout.RetestBars}}봉{{else}}다음 봉 시가{{end}}</td>
+        {{else}}
         <td>{{.Bottom}} – {{.Top}}<br>{{if .Diamond}}반대 꼭짓점 손절 {{.Stop}}{{else}}손절 {{.Stop}} · 목표 {{.Target}}{{end}}</td>
         <td>{{.Deadline}}봉</td>
+        {{end}}
         <td data-outcome="{{.Outcome.Key}}">{{.Outcome.Label}}{{if .Provisional}} (기한 전){{end}}{{with .Outcome.At}} · {{.}}{{end}}
+          {{with .FakeoutResult}}
+          {{with .Entry}}<div>진입 {{.}}</div>{{end}}
+          {{with .R}}<div>실현 {{.}}R</div>{{end}}
+          {{if .Ambiguous}}<div>같은 봉에서 손절과 목표 도달 · 손절 우선</div>{{end}}
+          {{end}}
           {{range .CupHalves}}<div>{{.Name}} · {{if .Fill.Label}}{{.Fill.Label}}{{else}}대기{{end}}{{with .EntryPrice}} {{.}}{{end}}{{with .Fill.At}} · {{.}}{{end}}
             {{if .Exit.Key}}<br>청산 {{.Exit.Label}} {{.ExitPrice}} · {{.Exit.At}}{{with .R}} · {{.}}R{{end}}{{end}}</div>{{end}}
           {{with .DiamondResult}}{{if .Entry.Key}}<div>돌파 종가 진입 {{.EntryPrice}} · {{.Entry.At}} · 목표 {{.Target}}</div>
