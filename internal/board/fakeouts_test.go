@@ -3,6 +3,7 @@ package board
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -117,4 +118,20 @@ func TestFakeoutListReportsUnreadSymbols(t *testing.T) {
 	body := request(t, h, http.MethodGet, "/fakeouts?market=binance&tf=1h", false, http.StatusOK)
 	// The universe has six symbols; the feed has bars for two.
 	requireText(t, body, `<a href="/fakeouts">거짓 돌파</a>`, "읽지 못한 종목 4건", "SOLUSDT 1h 차트", "마지막 마감 봉 20개")
+}
+
+// The zone and pattern scans read charts too; they must not pay for detection.
+func TestOtherScansSkipFakeoutDetection(t *testing.T) {
+	h, srv, _, _ := binanceZones(t)
+	var reads atomic.Int64
+	srv.fakeouts.cache.Now = func() time.Time { reads.Add(1); return time.Now() }
+	request(t, h, http.MethodGet, "/zones?market=binance&tf=1h", false, http.StatusOK)
+	request(t, h, http.MethodGet, "/patterns?market=binance&tf=1h", false, http.StatusOK)
+	if n := reads.Load(); n != 0 {
+		t.Fatalf("zone and pattern scans reached the detector's cache %d times", n)
+	}
+	request(t, h, http.MethodGet, "/fakeouts?market=binance&tf=1h", false, http.StatusOK)
+	if reads.Load() == 0 {
+		t.Fatal("the candidate list did not reach the detector's cache")
+	}
 }
