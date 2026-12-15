@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 func diamondPracticeFixture(t *testing.T, mirror, flatPrior bool) (http.Handler, *practiceMemory, practiceChartSource) {
@@ -183,6 +184,54 @@ func TestPracticeDiamondPreviewSaveAndReplay(t *testing.T) {
 				"진입 후 2봉 · 최대 역행폭 21 · 경계 복귀 예",
 				"진입 후 1봉 · 최대 역행폭 20 · 경계 복귀 예")
 		})
+	}
+}
+
+func TestRRRecordDiamondIgnoresBarrierBeforeBreakoutEntry(t *testing.T) {
+	h, _, all := diamondPracticeFixture(t, false, false)
+	_ = h
+	bars := all[:21] // through the close-confirmation bar, before any post-entry exit
+	nowFunc = func() time.Time { return bars[len(bars)-1].End }
+	points := func(i int, price string) predictions.PracticeDiamondPoint {
+		return predictions.PracticeDiamondPoint{At: bars[i].At, Price: price}
+	}
+	row := predictions.PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
+		Direction: "bull", RRSide: "long", RREntry: "101", RRStop: "90", RRTarget: "120",
+		Deadline: 4, CursorAt: bars[19].At,
+		Diamond: &predictions.PracticeDiamondAnchors{
+			Start: points(14, "110"), High: points(15, "130"), Low: points(16, "90"),
+			LowerHigh: points(17, "124"), HigherLow: points(18, "100"),
+		},
+	}
+	server := server{chart: bars}
+	status, exit := rrPracticeOutcome(server, httptest.NewRequest(http.MethodGet, "/", nil), row)
+	if status != "진행 중" || exit != "" {
+		t.Fatalf("barrier touched before breakout was treated as a trade: status=%q exit=%q", status, exit)
+	}
+}
+
+func TestRRRecordCupIgnoresStopBeforeBreakoutFill(t *testing.T) {
+	base := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return base.Add(3 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	bar := func(hour int, high, low string) chartseries.Bar {
+		at := base.Add(time.Duration(hour) * time.Hour)
+		return chartseries.Bar{Row: chartseries.Row{At: at, Venue: "upbit", Open: "95", High: high, Low: low, Close: "95"}, End: at.Add(time.Hour), Complete: true}
+	}
+	row := predictions.PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: "cup_handle", Direction: "bull",
+		RRSide: "long", RREntry: "100", RRStop: "90", RRTarget: "120", Deadline: 2, CursorAt: base,
+		Cup: &predictions.PracticeCupAnchors{
+			LeftAt: base.Add(-4 * time.Hour), BottomAt: base.Add(-3 * time.Hour),
+			RightAt: base.Add(-2 * time.Hour), HandleAt: base.Add(-time.Hour),
+			Left: "100", Bottom: "80", Right: "100", Handle: "90",
+		},
+	}
+	s := server{chart: practiceChartSource{bar(0, "99", "95"), bar(1, "99", "80"), bar(2, "99", "95")}}
+	status, exit := rrPracticeOutcome(s, httptest.NewRequest(http.MethodGet, "/", nil), row)
+	if status != "진행 중" || exit != "" {
+		t.Fatalf("stop before breakout fill was treated as a trade: status=%q exit=%q", status, exit)
 	}
 }
 
