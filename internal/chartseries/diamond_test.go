@@ -261,3 +261,34 @@ func TestDiamondExitOrderAndBreakeven(t *testing.T) {
 		})
 	}
 }
+
+func TestDiamondDetectionDoesNotStopOnSwingBeyondEntry(t *testing.T) {
+	bars := diamondBars(false)[:39]
+	bars = patMore(bars,
+		patCandle{"99", "97", "98", ""},
+		patCandle{"101", "97", "99", ""}, // confirmed inner high below the later short entry
+		patCandle{"100", "98", "99", ""},
+		patCandle{"100", "99", "99.5", ""},
+		patCandle{"102", "100", "101", ""},
+		patCandle{"103", "101", "102", ""},
+		patCandle{"104", "102", "103", ""},
+		patCandle{"104", "100", "101.5", ""}, // breaks below the lower boundary
+		patCandle{"103", "70", "72", ""},
+	)
+	bars[47].Open = "101.5"
+	q := Request{From: patT(0), Until: patT(48), AsOf: patT(48), TF: "1h"}
+	p := patOne(t, DetectPatterns(q.AsOf, bars, Detect(q, bars).Pivots), PatternDiamondTop)
+	if !p.BreakAt.Equal(patT(46)) || p.BreakUp || p.DiamondTrades == nil {
+		t.Fatalf("expected short breakout at bar 46, got %+v", p)
+	}
+	wantPatPrice(t, "short entry", p.DiamondEntry, "203/2")
+	wantPatPrice(t, "inner swing", p.Diamond.ShortSwingStop, "101")
+	if p.DiamondTrades[0].Full.State != PatTargetReached {
+		t.Fatalf("valid apex trade = %+v", p.DiamondTrades[0])
+	}
+	for _, exit := range []DiamondExit{p.DiamondTrades[1].Full, p.DiamondTrades[1].Half} {
+		if exit.State != "invalid_risk" || exit.R != nil || !exit.At.IsZero() {
+			t.Fatalf("expected unevaluable inner swing trade, got %+v", exit)
+		}
+	}
+}

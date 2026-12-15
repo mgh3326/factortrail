@@ -191,6 +191,7 @@ type practiceDiamondVariant struct {
 	Name, Stop, Adverse, Retest string
 	Exit                        practiceEventView
 	Full, Half                  string
+	InvalidRisk                 bool
 	Bars                        int
 }
 
@@ -249,6 +250,7 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 			diamond.SecondTarget = exactDecimal(second)
 			for j, stop := range stops {
 				trades[j] = chartseries.NewDiamondTrade(entry, stop, levels.Height, long)
+				diamond.Variants[j].InvalidRisk = trades[j].Full.State == chartseries.DiamondExitInvalidRisk
 				diamond.Variants[j].Full = diamondExitText(trades[j].Full)
 				diamond.Variants[j].Half = diamondExitText(trades[j].Half)
 			}

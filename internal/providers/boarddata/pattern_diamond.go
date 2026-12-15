@@ -3,6 +3,7 @@ package boarddata
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"math/big"
 	"time"
 
@@ -23,11 +24,15 @@ var diamondDailyVolumeSources = map[string]string{
 	"binance": diamondCryptoDailyVolumes,
 }
 
+// The Upbit daily writer and Fillwire's Binance spot adapter stamp these
+// sources. The board reader can use candle provenance and the granted
+// instrument keys without reading crypto_instruments.product.
 const diamondCryptoDailyVolumes = `
 	SELECT c.time, c.base_volume AS volume
 	FROM public.crypto_candles_1d c
 	JOIN public.crypto_instruments i ON i.id = c.instrument_id
-	WHERE i.venue = $6 AND i.product = 'spot' AND i.venue_symbol = e.symbol
+	WHERE i.venue = $6 AND i.venue_symbol = e.symbol
+	  AND c.source = CASE $6 WHEN 'upbit' THEN 'upbit' WHEN 'binance' THEN 'binance_rest_1d' END
 	  AND c.is_closed AND c.time BETWEEN e.start_at AND e.break_at`
 
 const diamondDailyVolumePrefix = `
@@ -52,9 +57,15 @@ const diamondDailyVolumeSuffix = `) AS bars
 // enrichDiamondDailyVolume labels existing daily candidates from stored bars.
 // The optional read leaves the stored page usable when evidence is unavailable.
 func (p *Postgres) enrichDiamondDailyVolume(ctx context.Context, market string, events []board.PatternEvent) {
+	if err := p.readDiamondDailyVolume(ctx, market, events); err != nil {
+		slog.WarnContext(ctx, "stored diamond volume read failed", "market", market, "grant_missing", chartGrantMissing(err))
+	}
+}
+
+func (p *Postgres) readDiamondDailyVolume(ctx context.Context, market string, events []board.PatternEvent) error {
 	source := diamondDailyVolumeSources[market]
 	if source == "" {
-		return
+		return nil
 	}
 	var indices []int32
 	var symbols []string
@@ -69,7 +80,7 @@ func (p *Postgres) enrichDiamondDailyVolume(ctx context.Context, market string, 
 		starts, apexes, breakouts = append(starts, event.StartAt), append(apexes, apex), append(breakouts, *event.BreakoutAt)
 	}
 	if len(indices) == 0 {
-		return
+		return nil
 	}
 	args := []any{indices, symbols, starts, apexes, breakouts}
 	if market == "upbit" || market == "binance" {
@@ -77,7 +88,7 @@ func (p *Postgres) enrichDiamondDailyVolume(ctx context.Context, market string, 
 	}
 	rows, err := p.pool.Query(ctx, diamondDailyVolumePrefix+source+diamondDailyVolumeSuffix, args...)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -85,11 +96,12 @@ func (p *Postgres) enrichDiamondDailyVolume(ctx context.Context, market string, 
 		var expansion, contraction, breakout *string
 		var nExpansion, nContraction int64
 		if err := rows.Scan(&index, &expansion, &nExpansion, &contraction, &nContraction, &breakout); err != nil {
-			return
+			return err
 		}
 		events[index].DiamondVolumeLabel = chartseries.DiamondVolumeLabel(
 			diamondVolumeMean(expansion, nExpansion), diamondVolumeMean(contraction, nContraction), diamondVolumeMean(breakout, 1))
 	}
+	return rows.Err()
 }
 
 func storedDiamondApex(event board.PatternEvent) (time.Time, bool) {

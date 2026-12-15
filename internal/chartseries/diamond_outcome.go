@@ -6,10 +6,11 @@ import (
 )
 
 const (
-	DiamondExitOpen      = "open"
-	DiamondExitHalfOpen  = "half_open"
-	DiamondExitAtEntry   = "runner_stopped"
-	DiamondExitTargetTwo = "second_target"
+	DiamondExitOpen        = "open"
+	DiamondExitHalfOpen    = "half_open"
+	DiamondExitAtEntry     = "runner_stopped"
+	DiamondExitTargetTwo   = "second_target"
+	DiamondExitInvalidRisk = "invalid_risk"
 )
 
 // DiamondExit reports realized R against the full initial risk. An open
@@ -38,7 +39,11 @@ func NewDiamondTrade(entry, stop, height *big.Rat, long bool) DiamondTrade {
 	trade := DiamondTrade{entry: entry, stop: stop, first: first, second: second, long: long}
 	trade.risk = trade.move(stop)
 	trade.risk.Neg(trade.risk)
-	trade.Full.State, trade.Half.State = DiamondExitOpen, DiamondExitOpen
+	state := DiamondExitOpen
+	if trade.risk.Sign() <= 0 {
+		state = DiamondExitInvalidRisk
+	}
+	trade.Full.State, trade.Half.State = state, state
 	return trade
 }
 
@@ -60,9 +65,6 @@ func (t *DiamondTrade) move(price *big.Rat) *big.Rat {
 }
 
 func (t *DiamondTrade) r(price *big.Rat, half bool) *big.Rat {
-	if t.risk.Sign() <= 0 {
-		return nil
-	}
 	r := t.move(price)
 	if half {
 		r.Mul(r, patHalf)
@@ -120,9 +122,7 @@ func (t *DiamondTrade) Observe(at time.Time, open, high, low, close *big.Rat) {
 	}
 	finish := func(state string, price *big.Rat) {
 		t.Half.State, t.Half.At = state, at
-		if leg := t.r(price, true); leg != nil {
-			t.Half.R = new(big.Rat).Add(t.Half.R, leg)
-		}
+		t.Half.R = new(big.Rat).Add(t.Half.R, t.r(price, true))
 	}
 	switch {
 	case startsWithRunner && open != nil && compare(open, t.entry) <= 0:

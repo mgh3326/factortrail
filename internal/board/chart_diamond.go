@@ -21,13 +21,14 @@ var diamondStopNames = [2]string{"반대 꼭짓점", "최근 스윙"}
 
 func diamondExitText(exit chartseries.DiamondExit) string {
 	label := map[string]string{
-		chartseries.DiamondExitOpen:      "보유 중",
-		chartseries.DiamondExitHalfOpen:  "절반 청산 · 잔여 보유 중",
-		chartseries.DiamondExitAtEntry:   "잔여 손절",
-		chartseries.DiamondExitTargetTwo: "2차 목표 도달",
-		chartseries.PatTargetReached:     "1차 목표 도달",
-		chartseries.PatStopped:           "손절 도달",
-		chartseries.PatAmbiguous:         "같은 봉에서 순서 불명",
+		chartseries.DiamondExitOpen:        "보유 중",
+		chartseries.DiamondExitHalfOpen:    "절반 청산 · 잔여 보유 중",
+		chartseries.DiamondExitAtEntry:     "잔여 손절",
+		chartseries.DiamondExitTargetTwo:   "2차 목표 도달",
+		chartseries.DiamondExitInvalidRisk: "평가 불가 (손절이 손실 방향에 없음)",
+		chartseries.PatTargetReached:       "1차 목표 도달",
+		chartseries.PatStopped:             "손절 도달",
+		chartseries.PatAmbiguous:           "같은 봉에서 순서 불명",
 	}[exit.State]
 	if exit.R != nil {
 		label += " · 실현 " + rrText(exit.R) + "R"
