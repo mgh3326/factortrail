@@ -31,7 +31,10 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 		"GRANT SELECT, INSERT ON factortrail.chart_practice TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ",
-		"GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_private TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle_private TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond_private TO ",
+		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ",
 	} {
 		if _, err := owner.pool.Exec(ctx, grant+role); err != nil {
 			t.Fatal(err)
@@ -86,6 +89,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 		Market: "upbit", Symbol: want.Symbol, TF: "1h", Kind: "cup_handle", Direction: "bull",
 		Top: "101", Bottom: "80", Stop: "80", Target: "121",
 		Deadline: 20, Note: "컵", CursorAt: at.Add(5 * time.Hour),
+		OwnerEmail: "owner@example.com", RRSide: "long", RREntry: "101", RRStop: "80", RRTarget: "121",
 		Cup: &PracticeCupAnchors{
 			LeftAt: at, BottomAt: at.Add(2 * time.Hour), RightAt: at.Add(3 * time.Hour), HandleAt: at.Add(4 * time.Hour),
 			Left: "100", Bottom: "80", Right: "101", Handle: "80",
@@ -104,6 +108,12 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	if err != nil || legacyCount != 1 {
 		t.Fatalf("legacy reader count = %d, %v", legacyCount, err)
 	}
+	var exposedOwned int
+	err = owner.pool.QueryRow(ctx, `SELECT count(*) FROM factortrail.chart_practice_cup_handle
+		WHERE market = $1 AND symbol = $2 AND note = '컵'`, cup.Market, cup.Symbol).Scan(&exposedOwned)
+	if err != nil || exposedOwned != 0 {
+		t.Fatalf("owned cup visible to legacy reader = %d, %v", exposedOwned, err)
+	}
 	gotCup := rows[0]
 	if gotCup.Cup == nil || !gotCup.Cup.LeftAt.Equal(cup.Cup.LeftAt) || !gotCup.Cup.BottomAt.Equal(cup.Cup.BottomAt) ||
 		!gotCup.Cup.RightAt.Equal(cup.Cup.RightAt) || !gotCup.Cup.HandleAt.Equal(cup.Cup.HandleAt) ||
@@ -121,6 +131,7 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 		Market: "upbit", Symbol: want.Symbol, TF: "1h", Kind: PracticeDiamond, Direction: "bear",
 		Top: "130.125", Bottom: "90", Stop: "130.125", Target: "0",
 		Deadline: 4, CursorAt: at.Add(5 * time.Hour),
+		OwnerEmail: "owner@example.com", RRSide: "short", RREntry: "110", RRStop: "120", RRTarget: "90",
 		Diamond: &PracticeDiamondAnchors{
 			Start:     PracticeDiamondPoint{At: at, Price: "110"},
 			High:      PracticeDiamondPoint{At: at.Add(2 * time.Hour), Price: "130.125"},
@@ -147,6 +158,10 @@ func TestPracticeStoreRoundTrip(t *testing.T) {
 	}
 	if *gotDiamond != *diamond.Diamond {
 		t.Fatalf("diamond anchors = %+v, want %+v", gotDiamond, diamond.Diamond)
+	}
+	owned, legacy, err := s.ListOwnedPractice(ctx, "owner@example.com")
+	if err != nil || len(owned) != 2 || legacy != 1 {
+		t.Fatalf("owned practice rows=%d legacy=%d err=%v", len(owned), legacy, err)
 	}
 	badDiamond := diamond
 	badDiamond.Diamond = nil

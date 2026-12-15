@@ -63,7 +63,7 @@ func (s server) chartPositionAct(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	f.actor = identity.Email
+	f.actor = auth.PrincipalKey(identity.Email)
 	fail := func(msg string, status int) { s.chartPositionAnswer(w, r, f, "", msg, status) }
 
 	var events []predictions.PositionEvent

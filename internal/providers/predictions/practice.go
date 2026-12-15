@@ -51,14 +51,20 @@ type PracticeRow struct {
 }
 
 func (s *Store) InsertPractice(ctx context.Context, row PracticeRow) error {
+	legacy := row.OwnerEmail == ""
 	if d := row.Diamond; d != nil {
-		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_diamond
+		table := "chart_practice_diamond_private"
+		if legacy {
+			table = "chart_practice_diamond"
+		}
+		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.`+table+`
 			(market, symbol, tf, kind, direction, top, bottom, stop, target, deadline, note, cursor_at, owner_email, rr_side, rr_entry, rr_stop, rr_target,
 			 start_at, start_price, high_at, apex_high, low_at, apex_low, lower_high_at, lower_high, higher_low_at, higher_low)
 			VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7::text::numeric,
-			        $8::text::numeric, $9::text::numeric, $10, $11, $12, $13, $14, $15, $16::text::numeric, $17::text::numeric, $18::text::numeric,
-			        $19, $20::text::numeric, $21, $22::text::numeric, $23, $24::text::numeric,
-			        $25, $26::text::numeric, $27, $28::text::numeric)`,
+			        $8::text::numeric, $9::text::numeric, $10, $11, $12, NULLIF($13, ''), NULLIF($14, ''), NULLIF($15, '')::text::numeric,
+			        NULLIF($16, '')::text::numeric, NULLIF($17, '')::text::numeric,
+			        $18, $19::text::numeric, $20, $21::text::numeric, $22, $23::text::numeric,
+			        $24, $25::text::numeric, $26, $27::text::numeric)`,
 			row.Market, row.Symbol, row.TF, row.Kind, row.Direction, row.Top, row.Bottom,
 			row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget,
 			d.Start.At, d.Start.Price, d.High.At, d.High.Price, d.Low.At, d.Low.Price,
@@ -66,22 +72,32 @@ func (s *Store) InsertPractice(ctx context.Context, row PracticeRow) error {
 		return err
 	}
 	if cup := row.Cup; cup != nil {
-		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_cup_handle
+		table := "chart_practice_cup_handle_private"
+		if legacy {
+			table = "chart_practice_cup_handle"
+		}
+		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.`+table+`
 			(market, symbol, tf, kind, direction, top, bottom, stop, target, deadline, note, cursor_at, owner_email, rr_side, rr_entry, rr_stop, rr_target,
 			 cup_left_at, cup_left, cup_bottom_at, cup_bottom, cup_right_at, cup_right, cup_handle_at, cup_handle)
 			VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7::text::numeric,
-			        $8::text::numeric, $9::text::numeric, $10, $11, $12, $13, $14, $15, $16::text::numeric, $17::text::numeric, $18::text::numeric,
-			        $19, $20::text::numeric, $21, $22::text::numeric,
-			        $23, $24::text::numeric, $25, $26::text::numeric)`,
+			        $8::text::numeric, $9::text::numeric, $10, $11, $12, NULLIF($13, ''), NULLIF($14, ''), NULLIF($15, '')::text::numeric,
+			        NULLIF($16, '')::text::numeric, NULLIF($17, '')::text::numeric,
+			        $18, $19::text::numeric, $20, $21::text::numeric,
+			        $22, $23::text::numeric, $24, $25::text::numeric)`,
 			row.Market, row.Symbol, row.TF, row.Kind, row.Direction, row.Top, row.Bottom,
 			row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget,
 			cup.LeftAt, cup.Left, cup.BottomAt, cup.Bottom, cup.RightAt, cup.Right, cup.HandleAt, cup.Handle)
 		return err
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice
+	table := "chart_practice_private"
+	if legacy {
+		table = "chart_practice"
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.`+table+`
 		(market, symbol, tf, kind, direction, top, bottom, stop, target, deadline, note, cursor_at, owner_email, rr_side, rr_entry, rr_stop, rr_target)
 		VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7::text::numeric,
-		        $8::text::numeric, $9::text::numeric, $10, $11, $12, $13, $14, $15::text::numeric, $16::text::numeric, $17::text::numeric)`,
+		        $8::text::numeric, $9::text::numeric, $10, $11, $12, NULLIF($13, ''), NULLIF($14, ''),
+		        NULLIF($15, '')::text::numeric, NULLIF($16, '')::text::numeric, NULLIF($17, '')::text::numeric)`,
 		row.Market, row.Symbol, row.TF, row.Kind, row.Direction, row.Top, row.Bottom,
 		row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget)
 	return err
@@ -95,20 +111,20 @@ func (s *Store) ListOwnedPractice(ctx context.Context, owner string) ([]Practice
 		stop::text, target::text, deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[]
-		FROM factortrail.chart_practice WHERE owner_email = $1
+		FROM factortrail.chart_practice_private WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text, stop::text, target::text,
 		deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
 		cup_left_at, cup_left::text, cup_bottom_at, cup_bottom::text, cup_right_at, cup_right::text,
 		cup_handle_at, cup_handle::text, NULL::timestamptz[], NULL::text[]
-		FROM factortrail.chart_practice_cup_handle WHERE owner_email = $1
+		FROM factortrail.chart_practice_cup_handle_private WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text, stop::text, target::text,
 		deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
 		NULL::timestamptz, NULL::text, ARRAY[start_at, high_at, low_at, lower_high_at, higher_low_at],
 		ARRAY[start_price::text, apex_high::text, apex_low::text, lower_high::text, higher_low::text]
-		FROM factortrail.chart_practice_diamond WHERE owner_email = $1
+		FROM factortrail.chart_practice_diamond_private WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		ORDER BY id DESC`, owner)
 	if err != nil {
 		return nil, 0, err
@@ -132,7 +148,7 @@ type RRRecordPreference struct {
 func (s *Store) GetRRRecordPreference(ctx context.Context, owner string) (RRRecordPreference, error) {
 	var p RRRecordPreference
 	err := s.pool.QueryRow(ctx, `SELECT risk_percent::text, COALESCE(account_value::text, '')
-		FROM factortrail.rr_record_preferences WHERE owner_email = $1`, owner).Scan(&p.RiskPercent, &p.AccountValue)
+		FROM factortrail.rr_record_preferences WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1`, owner).Scan(&p.RiskPercent, &p.AccountValue)
 	if err == pgx.ErrNoRows {
 		return RRRecordPreference{RiskPercent: "1"}, nil
 	}
@@ -152,20 +168,40 @@ func (s *Store) ListPractice(ctx context.Context, owner, market, symbol string) 
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[]
-		FROM factortrail.chart_practice WHERE (owner_email = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
+		FROM factortrail.chart_practice WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text,
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		cup_left_at, cup_left::text, cup_bottom_at, cup_bottom::text,
 		cup_right_at, cup_right::text, cup_handle_at, cup_handle::text, NULL, NULL
-		FROM factortrail.chart_practice_cup_handle WHERE (owner_email = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
+		FROM factortrail.chart_practice_cup_handle WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text,
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 		ARRAY[start_at, high_at, low_at, lower_high_at, higher_low_at],
 		ARRAY[start_price::text, apex_high::text, apex_low::text, lower_high::text, higher_low::text]
-		FROM factortrail.chart_practice_diamond WHERE (owner_email = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
+		FROM factortrail.chart_practice_diamond WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
+		UNION ALL
+		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text, stop::text, target::text,
+		deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
+		NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[]
+		FROM factortrail.chart_practice_private WHERE owner_email = $1 AND market = $2 AND symbol = $3
+		UNION ALL
+		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text, stop::text, target::text,
+		deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
+		cup_left_at, cup_left::text, cup_bottom_at, cup_bottom::text, cup_right_at, cup_right::text,
+		cup_handle_at, cup_handle::text, NULL::timestamptz[], NULL::text[]
+		FROM factortrail.chart_practice_cup_handle_private WHERE owner_email = $1 AND market = $2 AND symbol = $3
+		UNION ALL
+		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text, stop::text, target::text,
+		deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
+		NULL::timestamptz, NULL::text,
+		ARRAY[start_at, high_at, low_at, lower_high_at, higher_low_at],
+		ARRAY[start_price::text, apex_high::text, apex_low::text, lower_high::text, higher_low::text]
+		FROM factortrail.chart_practice_diamond_private WHERE owner_email = $1 AND market = $2 AND symbol = $3
 		ORDER BY id DESC`, owner, market, symbol)
 	if err != nil {
 		return nil, err

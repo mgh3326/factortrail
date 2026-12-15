@@ -94,7 +94,7 @@ const listPositionsSQL = `SELECT ` + positionColumns + `
 		WHERE type = 'open'
 		  AND ($1::text IS NULL OR symbol = $1::text)
 		  AND ($2::bigint IS NULL OR id = $2::bigint)
-		  AND ($4::text IS NULL OR actor = $4::text)
+		  AND ($4::text IS NULL OR translate(actor, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $4::text)
 		ORDER BY id DESC
 		LIMIT $3::int)
 	ORDER BY position_id DESC, id ASC
@@ -103,7 +103,8 @@ const listPositionsSQL = `SELECT ` + positionColumns + `
 const listPositionsByActorSQL = `SELECT ` + positionColumns + `
 	FROM factortrail.position_events
 	WHERE position_id IN (
-		SELECT id FROM factortrail.position_events WHERE type = 'open' AND actor = $1
+		SELECT id FROM factortrail.position_events WHERE type = 'open'
+		  AND translate(actor, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 	)
 	ORDER BY position_id DESC, id ASC`
 

@@ -1,12 +1,16 @@
 package board
 
 import (
+	"context"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/positionsim"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -16,7 +20,7 @@ func TestRRRecordPageRendersLoginTradesSummariesAndLegacyCount(t *testing.T) {
 	mem.legacy = 2
 	mem.rows = []predictions.PracticeRow{
 		{OwnerEmail: "op@example.com", Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: "fvg", RRSide: "long",
-			RREntry: "11", RRStop: "10", RRTarget: "13", CursorAt: practiceBase},
+			RREntry: "11", RRStop: "10", RRTarget: "13", Deadline: 4, CursorAt: practiceBase},
 		{OwnerEmail: "other@example.com", Market: "kr", Symbol: "005930", TF: "1d", Kind: "order_block", RRSide: "long",
 			RREntry: "100", RRStop: "90", RRTarget: "120", CursorAt: practiceBase},
 	}
@@ -42,6 +46,48 @@ func TestRRRecordEmptySummariesStayEmpty(t *testing.T) {
 	}
 }
 
+func TestRRRecordSummaryUsesExactRBeforeDisplayRounding(t *testing.T) {
+	page := rrRecordPage{Records: []rrRecordItem{{Setup: "수동", Market: "upbit", TF: "1h", Realised: "0", exactRealised: mustRat(t, "1/3000000")}}}
+	page.summarize()
+	if len(page.BySetup) != 1 || page.BySetup[0].Stats.WinRate.Cmp(big.NewRat(1, 1)) != 0 || page.BySetup[0].Stats.Expectancy.Sign() <= 0 {
+		t.Fatalf("small positive exact R was lost: %+v", page.BySetup)
+	}
+}
+
+func TestRRRecordOutcomeHonoursDeadlineAndCandleContinuity(t *testing.T) {
+	base := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return base.Add(10 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	bar := func(hour int, high string) chartseries.Bar {
+		at := base.Add(time.Duration(hour) * time.Hour)
+		return chartseries.Bar{Row: chartseries.Row{At: at, Venue: "upbit", Open: "10", High: high, Low: "9", Close: "10"}, End: at.Add(time.Hour), Complete: true}
+	}
+	row := predictions.PracticeRow{Market: "upbit", Symbol: "KRW-BTC", TF: "1h", RRSide: "long", RREntry: "10", RRStop: "5", RRTarget: "50", Deadline: 2, CursorAt: base}
+	t.Run("after deadline remains open", func(t *testing.T) {
+		s := server{chart: practiceChartSource{bar(0, "11"), bar(1, "12"), bar(2, "13"), bar(3, "60")}}
+		status, _ := rrPracticeOutcome(s, httptest.NewRequest(http.MethodGet, "/", nil), row)
+		if status != "진행 중" {
+			t.Fatalf("outcome after deadline = %q bars=%+v", status, s.practiceHistory(context.Background(), row, nowFunc()))
+		}
+	})
+	t.Run("gap hides later target", func(t *testing.T) {
+		s := server{chart: practiceChartSource{bar(0, "11"), bar(1, "12"), bar(3, "60")}}
+		status, _ := rrPracticeOutcome(s, httptest.NewRequest(http.MethodGet, "/", nil), row)
+		if status != "자료 부족" {
+			t.Fatalf("outcome after gap = %q", status)
+		}
+	})
+}
+
+func mustRat(t *testing.T, value string) *big.Rat {
+	t.Helper()
+	r, ok := new(big.Rat).SetString(value)
+	if !ok {
+		t.Fatalf("invalid rational %q", value)
+	}
+	return r
+}
+
 func TestRRRecordPreferencesAreLoginScopedAndRendered(t *testing.T) {
 	h, mem, _ := practiceHandler(t)
 	form := url.Values{"risk_percent": {"2"}, "account_value": {"1000"}}
@@ -52,6 +98,9 @@ func TestRRRecordPreferencesAreLoginScopedAndRendered(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || mem.preferences["op@example.com"].RiskPercent != "2" || mem.preferences["op@example.com"].AccountValue != "1000" {
 		t.Fatalf("save status=%d preferences=%+v", rec.Code, mem.preferences)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != "same-origin" {
+		t.Fatalf("Referrer-Policy = %q", got)
 	}
 	page := rec.Body.String()
 	if !strings.Contains(page, `name="account_value" inputmode="decimal" value="1000"`) ||

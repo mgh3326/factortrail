@@ -26,6 +26,7 @@ type rrPositionRecordSource interface {
 type rrRecordItem struct {
 	Source, Setup, Market, TF, Symbol, Side, Outcome                                      string
 	Entry, Stop, Target, Planned, NetPlanned, BreakEven, NetBreakEven, Realised, Quantity string
+	exactRealised                                                                         *big.Rat
 }
 
 type rrRecordGroup struct {
@@ -54,13 +55,14 @@ func (s server) rrRecords(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	owner := strings.ToLower(strings.TrimSpace(identity.Email))
+	owner := auth.PrincipalKey(identity.Email)
 	source, ok := s.practice.(rrRecordStore)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
 	page := rrRecordPage{Preference: predictions.RRRecordPreference{RiskPercent: "1"}}
 	if r.Method == http.MethodPost {
 		if !sameOrigin(r) {
@@ -139,6 +141,7 @@ func (p *rrRecordPage) addPractice(s server, r *http.Request, row predictions.Pr
 	if status == "목표" || status == "손절" {
 		if realised, reason := riskreward.RealisedR(entry, stop, exit, side); reason == "" {
 			item.Realised = rrText(realised)
+			item.exactRealised = realised
 		}
 	}
 	p.Records = append(p.Records, item)
@@ -153,26 +156,69 @@ func rrPracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (
 		defer func() { _ = recover() }()
 		bars = s.practiceHistory(r.Context(), row, nowFunc())
 	}()
-	entry := row.RREntry
-	if _, _, ok := plannedRatios(row.Market, row.RRSide, entry, row.RRStop, row.RRTarget); !ok {
+	if _, _, ok := plannedRatios(row.Market, row.RRSide, row.RREntry, row.RRStop, row.RRTarget); !ok {
 		return "계획값 오류", ""
+	}
+	if row.Kind == "cup_handle" || row.Kind == predictions.PracticeDiamond {
+		out := observePractice(row, bars, nowFunc(), false)
+		if out.Result.Key == "unavailable" {
+			return "자료 부족", ""
+		}
+		if out.Result.Key == "unresolved" {
+			return "순서 불명", ""
+		}
+		if out.Result.Key == "pending" || out.Result.Key == "break_unfilled" {
+			return "진행 중", ""
+		}
+		if row.Kind == "cup_handle" && out.Cup != nil {
+			half := out.Cup.Break
+			if half.Fill.Key != "filled" {
+				half = out.Cup.Retest
+			}
+			if half.Exit.Key == "stopped" {
+				return "손절", half.ExitPrice
+			}
+			if half.Exit.Key == "min_target" || half.Exit.Key == "max_target" {
+				return "목표", half.ExitPrice
+			}
+			return "진행 중", ""
+		}
+		if row.Kind == predictions.PracticeDiamond && out.Diamond != nil && out.Diamond.Entry.Key != "" {
+			first, second := out.Diamond.Variants[0].Exit.Key, out.Diamond.Variants[1].Exit.Key
+			if first == "unresolved" || second == "unresolved" || first != second && first != "" && second != "" {
+				return "순서 불명", ""
+			}
+			if first == "stopped" || second == "stopped" {
+				return "손절", row.RRStop
+			}
+			if first == "target_first" || second == "target_first" {
+				return "목표", row.RRTarget
+			}
+		}
+		return "진행 중", ""
+	}
+	start, count, event := practiceWindow(row, bars, nowFunc(), false)
+	if event.Key == "unavailable" {
+		return "자료 부족", ""
+	}
+	if event.Key == "pending" {
+		return "진행 중", ""
 	}
 	stop, _ := riskreward.PositiveDecimal(row.RRStop)
 	target, _ := riskreward.PositiveDecimal(row.RRTarget)
-	for _, bar := range bars {
-		if !bar.At.After(row.CursorAt) || bar.End.After(nowFunc()) {
-			continue
+	for i := start + 1; i <= start+count; i++ {
+		bar := bars[i]
+		if !practiceConsecutive(row, bars[i-1], bar) || !bar.Known || bar.Partial {
+			return "자료 부족", ""
 		}
 		high, hOK := riskreward.PositiveDecimal(bar.HighS)
 		low, lOK := riskreward.PositiveDecimal(bar.LowS)
-		if !hOK || !lOK || !bar.Known || bar.Partial {
+		if !hOK || !lOK {
 			return "자료 부족", ""
 		}
-		var stopHit, targetHit bool
+		stopHit, targetHit := high.Cmp(stop) >= 0 && row.RRSide == "short", low.Cmp(target) <= 0 && row.RRSide == "short"
 		if row.RRSide == "long" {
 			stopHit, targetHit = low.Cmp(stop) <= 0, high.Cmp(target) >= 0
-		} else {
-			stopHit, targetHit = high.Cmp(stop) >= 0, low.Cmp(target) <= 0
 		}
 		switch {
 		case stopHit && targetHit:
@@ -195,6 +241,9 @@ func (p *rrRecordPage) addPosition(res positionsim.Result, events []predictions.
 		Symbol: open.Symbol, Side: rrSideLabel(open.Side), Entry: res.AvgEntry, Stop: res.InitialStop, Outcome: statusText[res.Status]}
 	if realised, ok := new(big.Rat).SetString(res.Realised.R); ok {
 		item.Realised = rrText(realised)
+	}
+	if realised, ok := new(big.Rat).SetString(res.ExactRealisedR); ok {
+		item.exactRealised = realised
 	}
 	for _, ev := range events {
 		if ev.Type == predictions.EventTargetSet {
@@ -271,9 +320,13 @@ func (p *rrRecordPage) summarize() {
 		if item.Realised == "" {
 			continue
 		}
-		r, ok := new(big.Rat).SetString(item.Realised)
-		if !ok {
-			continue
+		r := item.exactRealised
+		if r == nil {
+			var ok bool
+			r, ok = new(big.Rat).SetString(item.Realised)
+			if !ok {
+				continue
+			}
 		}
 		for dimension, label := range map[string]string{"setup": item.Setup, "market": item.Market, "tf": item.TF} {
 			if values[dimension][label] == nil {

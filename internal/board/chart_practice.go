@@ -286,7 +286,7 @@ func practiceOwner(r *http.Request, row *predictions.PracticeRow) bool {
 	if !ok || strings.TrimSpace(identity.Email) == "" {
 		return false
 	}
-	row.OwnerEmail = strings.ToLower(strings.TrimSpace(identity.Email))
+	row.OwnerEmail = auth.PrincipalKey(identity.Email)
 	return true
 }
 
@@ -430,7 +430,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 	if !ok || strings.TrimSpace(identity.Email) == "" {
 		return
 	}
-	rows, err := s.practice.ListPractice(ctx, strings.ToLower(strings.TrimSpace(identity.Email)), v.Market, v.Symbol)
+	rows, err := s.practice.ListPractice(ctx, auth.PrincipalKey(identity.Email), v.Market, v.Symbol)
 	if err != nil {
 		v.Notes = append(v.Notes, "연습 기록을 불러오지 못했습니다.")
 		return

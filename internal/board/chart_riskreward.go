@@ -27,7 +27,7 @@ func (s server) prepareRiskReward(r *http.Request, v *chartView) {
 	}
 	rr := &rrChartView{}
 	if id, ok := auth.IdentityFrom(r.Context()); ok && id.Email != "" {
-		rr.Preference = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ToLower(id.Email))))
+		rr.Preference = fmt.Sprintf("%x", sha256.Sum256([]byte(auth.PrincipalKey(id.Email))))
 	}
 	if v.Practice != nil && v.Practice.CupPreview != nil {
 		p := v.Practice.CupPreview

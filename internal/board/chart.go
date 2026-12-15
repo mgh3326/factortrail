@@ -308,7 +308,7 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	}
 	owner := ""
 	if identity, ok := auth.IdentityFrom(ctx); ok {
-		owner = strings.ToLower(strings.TrimSpace(identity.Email))
+		owner = auth.PrincipalKey(identity.Email)
 	}
 	posResults := s.loadPositions(ctx, &view, market, symbol, owner, now)
 	buildChartData(&view, in)
