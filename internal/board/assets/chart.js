@@ -244,7 +244,7 @@
 
     // Paint the order blocks and FVG segments computed by the server.
     const obLayer = {
-      boxes: [], on: true, fvg: [], fvgOn: true, request: null,
+      doubleBands: [], patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null,
       attached(p) { this.request = p.requestUpdate; },
       detached() { this.request = null; },
       updateAllViews() {},
@@ -256,8 +256,10 @@
         draw(target) {
           const showOB = obLayer.on && obLayer.boxes.length;
           const showFVG = obLayer.fvgOn && obLayer.fvg.length;
-          if (!showOB && !showFVG) return;
+          const showBands = obLayer.patOn && obLayer.doubleBands.length;
+          if (!showOB && !showFVG && !showBands) return;
           target.useBitmapCoordinateSpace((scope) => {
+            if (showBands) paintDoubleBands(scope);
             if (showFVG) paintFairValueGaps(scope, obLayer.fvg);
             if (showOB) paintBoxes(scope, obLayer.boxes);
           });
@@ -265,6 +267,21 @@
       }),
     };
     candles.attachPrimitive(obLayer);
+
+    function paintDoubleBands({context: ctx, horizontalPixelRatio: px, verticalPixelRatio: py}) {
+      ctx.save();
+      ctx.fillStyle = alpha(c.accent, 0.2);
+      const scale = chart.timeScale();
+      for (const band of obLayer.doubleBands) {
+        const from = scale.timeToCoordinate(band.from);
+        const to = scale.timeToCoordinate(band.to);
+        const a = candles.priceToCoordinate(band.extreme);
+        const b = candles.priceToCoordinate(band.edge);
+        if ([from, to, a, b].some((v) => v == null)) continue;
+        ctx.fillRect(from * px, Math.min(a, b) * py, Math.max((to - from) * px, px), Math.abs(a - b) * py);
+      }
+      ctx.restore();
+    }
 
     function paintBoxes(scope, boxes) {
       const ctx = scope.context;
@@ -709,6 +726,7 @@
       // Chart patterns (pattern-v1): a dotted sketch through the anchors, the
       // neckline, the cup's dashed stop and dotted targets, and a state badge.
       patSeries = [];
+      obLayer.doubleBands = [];
       (d.patterns || []).forEach((p) => {
         const bottom = p.continuation_down || p.kind === 'double_bottom' || p.kind === 'diamond_bottom' || p.kind === 'inverse_head_and_shoulders' ||
           p.kind === 'descending_triangle' || p.kind === 'rising_wedge';
@@ -745,11 +763,12 @@
           }));
         });
         const above = !bottom;
-        const anchor = (t, up) => {
-          if (t) markers.push({ time: t, position: up ? 'aboveBar' : 'belowBar', shape: 'circle', color: col, size: 1, pat: true });
+        const anchor = (t, up, text) => {
+          if (t) markers.push({ time: t, position: up ? 'aboveBar' : 'belowBar', shape: 'circle', color: col, size: 1, text, pat: true });
         };
-        anchor(p.first_t, above);
-        anchor(p.second_t, above);
+        if (p.double_bands) obLayer.doubleBands.push(...p.double_bands);
+        anchor(p.first_t, above, p.double_bands?.[0]?.label);
+        anchor(p.second_t, above, p.double_bands?.[1]?.label);
         anchor(p.mid_t, !above);
         anchor(p.handle_t, false);
         if (p.badge_t) {
@@ -815,6 +834,8 @@
     function applyPat() {
       const on = !patToggle || patToggle.checked;
       patSeries.forEach((s) => s.applyOptions({ visible: on }));
+      obLayer.patOn = on;
+      if (obLayer.request) obLayer.request();
       candles.setMarkers(allMarkers.filter((m) => on || !m.pat));
     }
     if (patToggle) patToggle.addEventListener('change', applyPat);
