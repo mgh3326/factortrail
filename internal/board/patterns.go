@@ -465,6 +465,10 @@ func (patternsPage) Kinds() []link {
 }
 
 func (s server) patternsPage(w http.ResponseWriter, r *http.Request) {
+	if s.patternStore != nil {
+		s.patternScreenerPage(w, r)
+		return
+	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	filter, ok := parsePatternFilter(query)
 	if err != nil || !ok {

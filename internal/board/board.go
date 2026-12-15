@@ -95,6 +95,9 @@ type server struct {
 	// WithPatternUniverse enabled the KR/US daily universes.
 	patterns        *patternState
 	patternUniverse PatternUniverseReader
+	// patternStore is nil unless WithPatternStore enabled the stored preset
+	// screener; without it /patterns keeps the live pattern-v1 scan.
+	patternStore PatternStoreReader
 	// strategies is nil unless WithStrategies enabled the page.
 	strategies StrategySource
 	// orders is nil unless WithOrderBoard enabled the order approval pages.
