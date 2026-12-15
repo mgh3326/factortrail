@@ -11,6 +11,7 @@ type fakeoutOutcome struct {
 	Event     practiceEvent
 	Entry, R  string
 	Ambiguous bool
+	TP1       bool // TP1 was taken
 }
 
 func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Time) *fakeoutOutcome {
@@ -96,7 +97,7 @@ func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 				}
 				realized.Quo(multiple(exit), big.NewRat(2, 1))
 				out.R = realized.FloatString(2)
-				firstTaken = true
+				firstTaken, out.TP1 = true, true
 			}
 			if firstTaken && tp2 != nil && cmp(reached, tp2) >= 0 {
 				exit := tp2

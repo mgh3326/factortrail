@@ -65,6 +65,8 @@ type chartView struct {
 	FVGWideRows []chartFVGRow
 	// PatternRows lists every pattern-v1 candidate, newest first.
 	PatternRows []chartPatternRow
+	// FakeoutRows are the false-breakout signals, newest first.
+	FakeoutRows []fakeoutRow
 	Practice    *practiceView
 	PracticeURL string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
@@ -312,6 +314,7 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	}
 	posResults := s.loadPositions(ctx, &view, market, symbol, owner, now)
 	buildChartData(&view, in)
+	s.addFakeouts(ctx, &view, in)
 	addPositionOverlay(view.Data, posResults)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view

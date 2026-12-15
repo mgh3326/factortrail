@@ -82,7 +82,6 @@ func completedBar(b chartBar, now time.Time) bool {
 type fakeoutScanner struct {
 	in       chartInput
 	slots    chartSlots
-	lines    []predictions.LineRow
 	blocks   []orderBlock
 	gaps     []fairValueGap
 	series   []chartseries.Bar
@@ -91,8 +90,8 @@ type fakeoutScanner struct {
 	decimals int
 }
 
-func newFakeoutScanner(d *chartData, in chartInput, lines []predictions.LineRow) *fakeoutScanner {
-	s := &fakeoutScanner{in: in, slots: *d.slots, lines: lines, decimals: d.Decimals}
+func newFakeoutScanner(d *chartData, in chartInput) *fakeoutScanner {
+	s := &fakeoutScanner{in: in, slots: *d.slots, decimals: d.Decimals}
 	s.blocks = orderBlocksV1(obInput{bars: s.slots.ob, pivots: s.slots.obPivots, times: s.slots.slotTime,
 		step: in.step, tick: obTick(d.Decimals), maxKeep: math.MaxInt})
 	s.gaps = fairValueGapsV1(s.slots.fvg, s.slots.fvgPivots)
@@ -261,15 +260,16 @@ func (s *fakeoutScanner) channelLevels(at time.Time, slot int) []structLevel {
 	}
 }
 
-// drawnLevels are the saved lines that existed at at, a line retired later
-// included. They are placed only on a continuous chart.
+// drawnLevels are the saved lines that existed at at. A retired line is judged
+// nowhere on the board, here included. They are placed only on a continuous
+// chart.
 func (s *fakeoutScanner) drawnLevels(at time.Time, slot int) []structLevel {
 	if !s.slots.continuous {
 		return nil
 	}
 	var out []structLevel
-	for _, row := range s.lines {
-		if row.CreatedAt.IsZero() || row.CreatedAt.After(at) || row.RetiredAt != nil && !row.RetiredAt.After(at) {
+	for _, row := range s.in.lines {
+		if row.CreatedAt.IsZero() || row.CreatedAt.After(at) || row.RetiredAt != nil {
 			continue
 		}
 		shape, ok := placeDrawn(row, slotAxis{First: s.slots.slotTime(0), Step: s.in.step})
@@ -300,12 +300,11 @@ func nearestTarget(levels []structLevel, direction string, ref *big.Rat) (*big.R
 }
 
 // detectFakeouts tests every completed bar from index from on, oldest first.
-// lines holds every saved line of the chart, retired ones included.
-func detectFakeouts(d *chartData, in chartInput, lines []predictions.LineRow, from int) []fakeoutCandidate {
+func detectFakeouts(d *chartData, in chartInput, from int) []fakeoutCandidate {
 	if d == nil || d.slots == nil {
 		return nil
 	}
-	s := newFakeoutScanner(d, in, lines)
+	s := newFakeoutScanner(d, in)
 	tick := obTick(s.decimals)
 	var out []fakeoutCandidate
 	for i := max(from, 0); i < len(in.bars); i++ {

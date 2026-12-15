@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"math/big"
 	"math/rand"
+	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,7 +44,7 @@ func testPivot(kind, price string, slot, confirmSlot int) autotrader.PivotRow {
 
 // fakeoutChart runs the chart builder and the detector over bars as of the
 // close of the last one, unless in.now is set.
-func fakeoutChart(t *testing.T, in chartInput, lines []predictions.LineRow) []fakeoutCandidate {
+func fakeoutChart(t *testing.T, in chartInput) []fakeoutCandidate {
 	t.Helper()
 	in.continuous, in.step, in.tf = true, time.Hour, "1h"
 	if in.now.IsZero() {
@@ -50,7 +52,7 @@ func fakeoutChart(t *testing.T, in chartInput, lines []predictions.LineRow) []fa
 	}
 	v := &chartView{Market: "upbit", Symbol: "KRW-BTC", TF: "1h"}
 	buildChartData(v, in)
-	return detectFakeouts(v.Data, in, lines, 0)
+	return detectFakeouts(v.Data, in, 0)
 }
 
 // onBar picks the candidates of one structure type on the bar at slot.
@@ -99,7 +101,7 @@ func TestFakeoutPivotLevelBothDirections(t *testing.T) {
 	bars[6] = ohlc(6, "105", "106", "99", "102")  // bear trap under the 100 low
 	bars[8] = ohlc(8, "105", "111", "104", "108") // bull trap over the 110 high
 	pivots := []autotrader.PivotRow{testPivot("low", "100", 1, 4), testPivot("high", "110", 2, 5), testPivot("high", "120", 3, 6)}
-	got := fakeoutChart(t, chartInput{bars: bars, pivots: pivots}, nil)
+	got := fakeoutChart(t, chartInput{bars: bars, pivots: pivots})
 
 	long := wantCandidate(t, got, 6, structPivot, "bull", "100", "98")
 	if exactDecimal(long.Target) != "110" {
@@ -125,11 +127,11 @@ func TestFakeoutNeedsACompletedBar(t *testing.T) {
 	bars := quietBars(8)
 	bars[7] = ohlc(7, "105", "106", "99", "102")
 	pivots := []autotrader.PivotRow{testPivot("low", "100", 1, 4)}
-	closed := fakeoutChart(t, chartInput{bars: bars, pivots: pivots}, nil)
+	closed := fakeoutChart(t, chartInput{bars: bars, pivots: pivots})
 	wantCandidate(t, closed, 7, structPivot, "bull", "100", "98")
 
 	// The same prices while the bar is still open, partly covered or unknown.
-	open := fakeoutChart(t, chartInput{bars: bars, pivots: pivots, now: bars[7].End.Add(-time.Second)}, nil)
+	open := fakeoutChart(t, chartInput{bars: bars, pivots: pivots, now: bars[7].End.Add(-time.Second)})
 	noLevel(t, open, 7, structPivot, "candidate on an unclosed bar")
 	for name, edit := range map[string]func(*chartBar){
 		"partial":     func(b *chartBar) { b.Partial = true },
@@ -139,7 +141,7 @@ func TestFakeoutNeedsACompletedBar(t *testing.T) {
 		changed := slices.Clone(bars)
 		edit(&changed[7])
 		in := chartInput{bars: changed, pivots: pivots, now: bars[7].End}
-		noLevel(t, fakeoutChart(t, in, nil), 7, structPivot, "candidate on a "+name+" bar")
+		noLevel(t, fakeoutChart(t, in), 7, structPivot, "candidate on a "+name+" bar")
 	}
 }
 
@@ -147,13 +149,13 @@ func TestFakeoutIgnoresLaterPivot(t *testing.T) {
 	bars := quietBars(10)
 	bars[6] = ohlc(6, "105", "106", "99", "102")
 	// Confirmed as bar 6 opens: known before it. One hour later: not.
-	known := fakeoutChart(t, chartInput{bars: bars, pivots: []autotrader.PivotRow{testPivot("low", "100", 1, 6)}}, nil)
+	known := fakeoutChart(t, chartInput{bars: bars, pivots: []autotrader.PivotRow{testPivot("low", "100", 1, 6)}})
 	wantCandidate(t, known, 6, structPivot, "bull", "100", "98")
-	later := fakeoutChart(t, chartInput{bars: bars, pivots: []autotrader.PivotRow{testPivot("low", "100", 1, 7)}}, nil)
+	later := fakeoutChart(t, chartInput{bars: bars, pivots: []autotrader.PivotRow{testPivot("low", "100", 1, 7)}})
 	noLevel(t, later, 6, structPivot, "pivot confirmed after the bar opened")
 	provisional := testPivot("low", "100", 1, 4)
 	provisional.Provisional = true
-	noLevel(t, fakeoutChart(t, chartInput{bars: bars, pivots: []autotrader.PivotRow{provisional}}, nil), 6, structPivot, "provisional pivot")
+	noLevel(t, fakeoutChart(t, chartInput{bars: bars, pivots: []autotrader.PivotRow{provisional}}), 6, structPivot, "provisional pivot")
 }
 
 func TestFakeoutOrderBlockEdges(t *testing.T) {
@@ -164,7 +166,7 @@ func TestFakeoutOrderBlockEdges(t *testing.T) {
 		bars[i] = ohlc(i, "107", "108", "106", "107")
 	}
 	bars[8] = ohlc(8, "107", "108", "99.5", "101") // under the box bottom 100
-	got := fakeoutChart(t, chartInput{bars: bars}, nil)
+	got := fakeoutChart(t, chartInput{bars: bars})
 	c := wantCandidate(t, got, 8, structOB, "bull", "100", "99.4")
 	if c.Target != nil || c.Outcome.Event.Key != "no_target" || c.Outcome.Entry != "107" {
 		t.Errorf("no opposite structure: target %v outcome %+v", c.Target, c.Outcome)
@@ -182,7 +184,7 @@ func TestFakeoutFairValueGapEdges(t *testing.T) {
 		bars[i] = ohlc(i, "109", "110", "108", "109")
 	}
 	bars[8] = ohlc(8, "109", "110", "100.5", "103") // under the bottom 101
-	got := fakeoutChart(t, chartInput{bars: bars}, nil)
+	got := fakeoutChart(t, chartInput{bars: bars})
 	wantCandidate(t, got, 8, structFVG, "bull", "101", "100.4")
 	noLevel(t, got, 4, structFVG, "gap confirmed by the bar itself")
 }
@@ -196,14 +198,14 @@ func TestFakeoutChannelLine(t *testing.T) {
 	// the lower line is 108 and the upper 118 at slot 10.
 	pivots := []autotrader.PivotRow{testPivot("low", "100", 2, 4), testPivot("high", "112", 4, 6), testPivot("low", "104", 6, 8)}
 	bars[10] = ohlc(10, "113", "114", "107", "109")
-	got := fakeoutChart(t, chartInput{bars: bars, pivots: pivots}, nil)
+	got := fakeoutChart(t, chartInput{bars: bars, pivots: pivots})
 	c := wantCandidate(t, got, 10, structChannel, "bull", "108", "106")
 	if exactDecimal(c.Target) != "112" {
 		t.Errorf("TP1 %s, want the pivot high 112 below the upper line 118", exactDecimal(c.Target))
 	}
 	// Before the second low is confirmed there is no channel.
 	bars[7] = ohlc(7, "113", "114", "104", "106")
-	noLevel(t, fakeoutChart(t, chartInput{bars: bars, pivots: pivots}, nil), 7, structChannel, "channel from a later pivot")
+	noLevel(t, fakeoutChart(t, chartInput{bars: bars, pivots: pivots}), 7, structChannel, "channel from a later pivot")
 }
 
 func TestFakeoutDrawnTrendLine(t *testing.T) {
@@ -212,7 +214,7 @@ func TestFakeoutDrawnTrendLine(t *testing.T) {
 	line := savedLine(1, practiceBase.Add(3*time.Hour), predictions.KindTrend, "",
 		fixtureAnchorAt(practiceBase, "100"), fixtureAnchorAt(practiceBase.Add(2*time.Hour), "102"))
 	run := func(row predictions.LineRow) []fakeoutCandidate {
-		return fakeoutChart(t, chartInput{bars: bars}, []predictions.LineRow{row})
+		return fakeoutChart(t, chartInput{bars: bars, lines: []predictions.LineRow{row}})
 	}
 	wantCandidate(t, run(line), 8, structDrawn, "bull", "108", "106")
 
@@ -224,13 +226,11 @@ func TestFakeoutDrawnTrendLine(t *testing.T) {
 	later.CreatedAt = bars[8].At.Add(time.Second)
 	noLevel(t, run(later), 8, structDrawn, "line saved after the bar opened")
 
-	// A line retired later still existed for this bar; one retired by the open did not.
+	// A retired line is judged nowhere on the board.
 	retired := line
-	after, before := bars[8].At.Add(time.Second), bars[8].At
-	retired.RetiredAt = &after
-	wantCandidate(t, run(retired), 8, structDrawn, "bull", "108", "106")
-	retired.RetiredAt = &before
-	noLevel(t, run(retired), 8, structDrawn, "line retired before the bar opened")
+	when := bars[8].End.Add(time.Hour)
+	retired.RetiredAt = &when
+	noLevel(t, run(retired), 8, structDrawn, "retired line")
 }
 
 func fixtureAnchorAt(at time.Time, price string) predictions.Anchor {
@@ -317,7 +317,7 @@ func TestFakeoutDetectedNeckline(t *testing.T) {
 	} {
 		bars = append(bars, ohlc(i, c[2], c[0], c[1], c[2]))
 	}
-	got := fakeoutChart(t, chartInput{bars: bars}, nil)
+	got := fakeoutChart(t, chartInput{bars: bars})
 	wantCandidate(t, got, 22, structNeckline, "bull", "88", "86")
 	for _, c := range got {
 		if c.Kind == structNeckline && c.At.Before(bars[21].At) {
@@ -366,7 +366,7 @@ func TestFakeoutCandidatesDoNotRepaint(t *testing.T) {
 		build := func(bars []chartBar) []fakeoutCandidate {
 			q, series := practiceSeries("upbit", "1h", bars)
 			pivots := chartPivotRows(chartseries.Detect(q, series).Pivots, "KRW")
-			return fakeoutChart(t, chartInput{bars: bars, pivots: pivots}, nil)
+			return fakeoutChart(t, chartInput{bars: bars, pivots: pivots})
 		}
 		full, short := build(bars), build(bars[:cut])
 		for _, c := range full {
@@ -382,4 +382,91 @@ func TestFakeoutCandidatesDoNotRepaint(t *testing.T) {
 			t.Errorf("the walk gave no %s candidate: %v", kind, kinds)
 		}
 	}
+}
+
+// fakeoutBars make a confirmed pivot low at 100 and a bear trap under it at
+// slot 5. Slot 7 does the same while it is still open.
+func fakeoutBars() practiceChartSource {
+	var source practiceChartSource
+	for i, c := range [][4]string{ // open, high, low, close
+		{"105", "106", "104", "105"}, {"105", "106", "103", "104"}, {"104", "104", "100", "101"},
+		{"103", "106", "103", "105"}, {"105", "107", "104", "106"}, {"106", "106", "99", "102"},
+		{"103", "105", "102", "104"}, {"104", "106", "99", "103"},
+	} {
+		at := practiceBase.Add(time.Duration(i) * time.Hour)
+		source = append(source, chartseries.Bar{
+			Row: chartseries.Row{At: at, Venue: "upbit", Open: c[0], High: c[1], Low: c[2], Close: c[3]},
+			End: at.Add(time.Hour), Complete: true,
+		})
+	}
+	return source
+}
+
+// fakeoutServer serves fakeoutBars as of a quarter into slot 7.
+func fakeoutServer(t *testing.T, opts ...Option) http.Handler {
+	t.Helper()
+	nowFunc = func() time.Time { return practiceBase.Add(7*time.Hour + 15*time.Minute) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	h, err := New(&fixture{}, append([]Option{WithChart(fakeoutBars())}, opts...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return withOperator(h, "op@example.com")
+}
+
+func TestFakeoutChartPage(t *testing.T) {
+	lines := &memLines{}
+	h := fakeoutServer(t, WithChartLines(lines))
+	page := request(t, h, http.MethodGet, chartPath+"1h", false, http.StatusOK)
+	// Slot 5 takes back the pivot low and both edges of the order block; the
+	// open slot 7 is not marked.
+	d := chartJSON(t, page)
+	if len(d.Fakeouts) != 2 {
+		t.Fatalf("markers = %+v", d.Fakeouts)
+	}
+	for i, want := range []struct {
+		bull bool
+		n    int
+	}{{true, 2}, {false, 1}} {
+		if m := d.Fakeouts[i]; m.T != practiceSlot(5) || m.Bull != want.bull || m.N != want.n {
+			t.Errorf("marker %d = %+v", i, m)
+		}
+	}
+	requireText(t, page, `class="chart-fakeout-toggle"`)
+	rows := fakeoutSection(t, page)
+	// Long: entry at slot 6's open, stop a tick under the wick, no level above.
+	long := tableRow(t, rows, `data-fakeout="bull"`)
+	requireText(t, long, "하락 함정 · 롱", "저점 피벗", "상승 OB", "<td>103</td><td>98</td>", "목표 구조 없음 · 판정 안 함")
+	// Short: TP1 is the pivot low below the close; (103−100)/(107−103).
+	short := tableRow(t, rows, `data-fakeout="bear"`)
+	requireText(t, short, "상승 함정 · 숏", "상승 OB", "<td>103</td><td>107</td>", "<td>0.75</td>", "관찰 중")
+	rejectText(t, rows, "%", "승률", "적중률", "확률")
+	requireText(t, request(t, h, http.MethodGet, "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h", false, http.StatusOK), `"fakeouts":[{"t":`)
+
+	// A line saved before slot 5 opened changes the answer at once.
+	lines.rows = append(lines.rows, savedLine(1, practiceBase.Add(time.Hour), predictions.KindHorizontal, "지지",
+		fixtureAnchorAt(practiceBase, "101")))
+	rows = fakeoutSection(t, request(t, h, http.MethodGet, chartPath+"1h", false, http.StatusOK))
+	requireText(t, rows, "지지")
+}
+
+func fakeoutSection(t *testing.T, body string) string {
+	t.Helper()
+	_, after, found := strings.Cut(body, `aria-label="거짓 돌파 후보">`)
+	if !found {
+		t.Fatalf("no candidate section")
+	}
+	out, _, _ := strings.Cut(after, `<p class="muted chart-note">`)
+	return out
+}
+
+// tableRow cuts the table row that carries marker.
+func tableRow(t *testing.T, section, marker string) string {
+	t.Helper()
+	_, after, found := strings.Cut(section, marker)
+	if !found {
+		t.Fatalf("no row %s", marker)
+	}
+	out, _, _ := strings.Cut(after, "</tr>")
+	return out
 }

@@ -27,13 +27,13 @@ function stub(calls, path = []) {
 
 // runChart starts the chart on one fixture and returns what it did: the calls
 // it made on the chart library, and the listeners it put on the chart holder.
-function runChart({pattern = null, phone = false, practice = false} = {}) {
+function runChart({pattern = null, phone = false, practice = false, fakeouts = [], toggles = {}} = {}) {
   const calls = [];
   const LW = stub(calls, ["LW"]);
   const data = {
     tf: "1h", decimals: 2, last_t: 200, source: "test",
     bars: [{t: 100, o: 1, h: 2, l: 0.5, c: 1.5, s: "final"}, {t: 200, o: 1.5, h: 2.5, l: 1, c: 2, s: "final"}],
-    pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], patterns: pattern ? [pattern] : [],
+    pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], patterns: pattern ? [pattern] : [], fakeouts,
   };
   const listeners = {};
   const holder = {
@@ -54,7 +54,7 @@ function runChart({pattern = null, phone = false, practice = false} = {}) {
   };
   const root = {
     querySelector: (sel) => ({
-      ".chart-canvas": holder, ".chart-data": seed,
+      ".chart-canvas": holder, ".chart-data": seed, ...toggles,
       ".chart-practice-form": practice ? practiceForm : null,
     })[sel] ?? null,
     querySelectorAll: () => [],
@@ -136,4 +136,20 @@ test("a tap the chart already clicked is handled once", async () => {
   listeners.pointerup({pointerType: "touch", clientX: 10, clientY: 10});
   await new Promise((resolve) => setTimeout(resolve, 120));
   assert.equal(calls.some((call) => call.path[call.path.length - 1] === "coordinateToTime"), false, "tap was handled twice");
+});
+
+test("false-breakout markers sit on their bars and the legend toggle hides only them", () => {
+  let change;
+  const toggle = {checked: true, addEventListener(type, fn) { if (type === "change") change = fn; }};
+  const {calls} = runChart({
+    fakeouts: [{t: 100, bull: true, n: 2, title: "a"}, {t: 200, bull: false, n: 1, title: "b"}],
+    toggles: {".chart-fakeout-toggle": toggle},
+  });
+  const shown = () => calls.filter((c) => c.path.at(-1) === "setMarkers").at(-1).args[0]
+    .map((m) => [m.time, m.position, m.shape, m.text]);
+  assert.deepEqual(JSON.parse(JSON.stringify(shown())),
+    [[100, "belowBar", "arrowUp", "함정 2"], [200, "aboveBar", "arrowDown", "함정"]]);
+  toggle.checked = false;
+  change();
+  assert.equal(shown().length, 0);
 });

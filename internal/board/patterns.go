@@ -130,7 +130,7 @@ func (s server) readPatterns(ctx context.Context, group patternGroup) (patternSc
 	scan := patternScan{ReadAt: now}
 	var symbols []scanSymbol
 	chart := s
-	chart.predictions, chart.lines, chart.positions, chart.collectionUsage = nil, nil, nil, nil
+	chart.predictions, chart.lines, chart.positions, chart.collectionUsage, chart.fakeouts = nil, nil, nil, nil, nil
 	switch group.Market {
 	case "binance":
 		if s.binance == nil {
