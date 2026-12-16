@@ -32,6 +32,7 @@
   {{$cup := eq $form.Kind "cup_handle"}}
   {{$diamond := eq $form.Kind "diamond"}}
   {{$double := or (eq $form.Kind "double_bottom") (eq $form.Kind "double_top")}}
+  {{$ladder := or (eq $form.Kind "order_block") (eq $form.Kind "fvg")}}
   {{$anchors := or $cup $diamond $double}}
   <form class="chart-pos-form chart-practice-form" method="post" action="{{.Practice.Save}}">
     <fieldset>
@@ -94,6 +95,7 @@
         <label>손익비 기준 손절가 <input name="rr_stop" inputmode="decimal" value="{{$form.RRStop}}" required{{if $double}} disabled{{end}}></label>
         <label>손익비 기준 목표가 <input name="rr_target" inputmode="decimal" value="{{$form.RRTarget}}" required{{if $double}} disabled{{end}}></label>
       </span>
+      <label class="chart-practice-ladder-target"{{if not $ladder}} hidden{{end}}>2차 목표 (선택) <input name="ladder_target2" inputmode="decimal" value="{{$form.LadderTarget2}}"{{if not $ladder}} disabled{{end}}></label>
       <span class="chart-pos-row">
         <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="{{if $form.Deadline}}{{$form.Deadline}}{{end}}" required></label>
         <label>메모 <input name="note" maxlength="500" value="{{$form.Note}}"></label>
@@ -156,7 +158,7 @@
         <td>{{.Fakeout.Boundary.Label}}<br>손절 {{.Stop}} · 1차 목표 {{.Target}} · 2차 {{if .Fakeout.Target2}}{{.Fakeout.Target2}}{{else}}보유{{end}}</td>
         <td>{{if .Fakeout.RetestBars}}지정가 {{.Fakeout.RetestBars}}봉{{else}}다음 봉 시가{{end}}<br>평가 {{.Deadline}}봉</td>
         {{else}}
-        <td>{{.Bottom}} – {{.Top}}<br>{{if .Diamond}}반대 꼭짓점 손절 {{.Stop}}{{else}}손절 {{.Stop}} · 목표 {{.Target}}{{end}}</td>
+        <td>{{.Bottom}} – {{.Top}}<br>{{if .Diamond}}반대 꼭짓점 손절 {{.Stop}}{{else}}손절 {{.Stop}} · 목표 {{.Target}}{{end}}{{with .LadderTarget2}} · 2차 목표 {{.}}{{end}}</td>
         <td>{{.Deadline}}봉</td>
         {{end}}
         <td data-outcome="{{.Outcome.Key}}">{{.Outcome.Label}}{{if .Provisional}} (기한 전){{end}}{{with .Outcome.At}} · {{.}}{{end}}
@@ -164,6 +166,11 @@
           {{with .Entry}}<div>진입 {{.}}</div>{{end}}
           {{with .R}}<div>실현 {{.}}R</div>{{end}}
           {{if .Ambiguous}}<div>같은 봉에서 손절과 목표 도달 · 손절 우선</div>{{end}}
+          {{end}}
+          {{with .Ladder}}
+          <div>분할 판정 · {{.Event.Label}}{{with .Average}} · 평균 진입가 {{.}}{{end}}{{with .R}} · 실현 합계 {{.}}R{{end}}</div>
+          {{range .Fills}}<div>{{.Event.Label}} 체결 {{.Percent}}% · {{.Price}} · {{.Event.At}}</div>{{end}}
+          {{range .Legs}}{{$exit := .Event}}<div>{{$exit.Label}} {{.Percent}}% · {{.Price}} · {{.R}}R · {{$exit.At}}</div>{{end}}
           {{end}}
           {{range .CupHalves}}<div>{{.Name}} · {{if .Fill.Label}}{{.Fill.Label}}{{else}}대기{{end}}{{with .EntryPrice}} {{.}}{{end}}{{with .Fill.At}} · {{.}}{{end}}
             {{if .Exit.Key}}<br>청산 {{.Exit.Label}} {{.ExitPrice}} · {{.Exit.At}}{{with .R}} · {{.}}R{{end}}{{end}}</div>{{end}}

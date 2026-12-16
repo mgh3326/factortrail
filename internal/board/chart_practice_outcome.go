@@ -20,6 +20,7 @@ type practiceOutcome struct {
 	Provisional bool
 	Cup         *practiceCupOutcome
 	Diamond     *practiceDiamondOutcome
+	Ladder      *practiceLadderOutcome
 }
 
 type practiceCupHalf struct {
@@ -89,11 +90,19 @@ func practiceLevels(row predictions.PracticeRow) (fairValueGap, *big.Rat, bool) 
 	return g, target, g.Top.Cmp(g.Bottom) > 0 && g.compare(g.Stop, far) <= 0 && g.compare(target, near) > 0
 }
 
-// observePractice uses the first Deadline bars after the saved cursor. A
+func observePractice(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) practiceOutcome {
+	result := observePracticeContacts(row, bars, cutoff, onDemand)
+	if practiceUsesLadder(row.Kind) {
+		result.Ladder = observePracticeLadder(row, bars, cutoff, onDemand)
+	}
+	return result
+}
+
+// observePracticeContacts uses the first Deadline bars after the saved cursor. A
 // missing observation can conceal the first touch or stop, so evidence after
 // a gap cannot resolve the row. On demand, terminal outcomes can be known
 // before the deadline. A touch alone is provisional until that deadline.
-func observePractice(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) practiceOutcome {
+func observePracticeContacts(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) practiceOutcome {
 	result := practiceOutcome{Result: practiceEvent{Key: "pending"}}
 	if row.Kind == chartseries.PatternCup {
 		return observePracticeCup(row, bars, cutoff, onDemand)

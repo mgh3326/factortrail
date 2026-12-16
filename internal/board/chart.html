@@ -228,8 +228,8 @@
   <h3>FVG <small class="muted">최근 {{len .}}개 · fvg-v1</small></h3>
   <p class="muted chart-note">파랑 상승 · 보라 하락 · 가운데 점선은 중간값 · 종가 이탈 후 파선은 반대편 재접촉까지 표시</p>
   <div class="chart-scores-table"><table>
-    <thead><tr><th scope="col">방향</th><th scope="col">확정</th><th scope="col">상단</th><th scope="col">중간</th><th scope="col">하단</th><th scope="col">폭</th><th scope="col">손절</th><th scope="col">현재 상태</th><th scope="col">최초 상태 시각</th></tr></thead>
-    <tbody>{{range .}}<tr data-fvg="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Confirmed}}</td><td>{{.Top}}</td><td>{{.Mid}}</td><td>{{.Bottom}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.State}}</td><td>{{range .History}}<div>{{.State}} · {{.At}}</div>{{end}}</td></tr>{{end}}</tbody>
+    <thead><tr><th scope="col">방향</th><th scope="col">확정</th><th scope="col">상단</th><th scope="col">중간</th><th scope="col">하단</th><th scope="col">폭</th><th scope="col">손절</th><th scope="col">현재 상태</th><th scope="col">최초 상태 시각</th><th scope="col">T1</th></tr></thead>
+    <tbody>{{range .}}<tr data-fvg="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Confirmed}}</td><td>{{.Top}}</td><td>{{.Mid}}</td><td>{{.Bottom}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.State}}</td><td>{{range .History}}<div>{{.State}} · {{.At}}</div>{{end}}</td><td>{{.T1}}</td></tr>{{end}}</tbody>
   </table></div>
 </div>
 {{end}}{{end}}

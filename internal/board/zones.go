@@ -345,7 +345,7 @@ func openZones(d *chartData, base zone, from *reference) []zone {
 		z := base
 		z.FVG, z.Bull, z.Formed = &gap, gap.Bull, time.Unix(gap.ConfirmedT, 0)
 		z.State, z.StateText = gap.State, text
-		z.Top, z.Bottom, z.Stop = gap.Top, gap.Bottom, gap.Stop
+		z.Top, z.Bottom, z.Stop, z.T1 = gap.Top, gap.Bottom, gap.Stop, gap.T1
 		var edges zoneEdges
 		if i < len(d.fvgEdges) {
 			edges = d.fvgEdges[i]

@@ -19,6 +19,8 @@ type jFVG struct {
 	Mid        string             `json:"mid"`
 	Bottom     string             `json:"bottom"`
 	Stop       string             `json:"stop"`
+	T1         string             `json:"t1"`
+	T1Y        float64            `json:"t1_y"`
 	TopY       float64            `json:"top_y"`
 	MidY       float64            `json:"mid_y"`
 	BottomY    float64            `json:"bottom_y"`
@@ -29,8 +31,8 @@ type jFVG struct {
 }
 
 type chartFVGRow struct {
-	Kind, Side, Confirmed, Top, Mid, Bottom, Width, Stop, State string
-	History                                                     []chartFVGEvent
+	Kind, Side, Confirmed, Top, Mid, Bottom, Width, Stop, State, T1 string
+	History                                                         []chartFVGEvent
 }
 
 type chartFVGEvent struct {
@@ -48,10 +50,11 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 			Rule: fvgRule, Bull: g.Bull, T: g.From.Unix(), ConfirmedT: g.Confirmed.Unix(), ToT: d.LastT,
 			Top: show(g.Top), Mid: show(g.Mid), Bottom: show(g.Bottom), Stop: show(g.Stop),
 			TopY: ratFloat(g.Top), MidY: ratFloat(g.Mid), BottomY: ratFloat(g.Bottom),
+			T1: show(g.T1), T1Y: ratFloat(g.T1),
 			State: fvgStateKeys[g.State], First: make(map[string]int64),
 		}
 		if v.Practice != nil {
-			j.Practice = boxPrices(g.Top, g.Bottom, g.Stop, nil)
+			j.Practice = boxPrices(g.Top, g.Bottom, g.Stop, g.T1)
 		}
 		if g.WidthPct != nil {
 			width := ratFloat(g.WidthPct)
@@ -94,7 +97,7 @@ func fvgRow(g fairValueGap, j jFVG) chartFVGRow {
 	}
 	row := chartFVGRow{
 		Kind: kind, Side: side, Confirmed: atKST(g.Confirmed),
-		Top: j.Top, Mid: j.Mid, Bottom: j.Bottom, Stop: j.Stop, Width: "—", State: labels[g.State],
+		Top: j.Top, Mid: j.Mid, Bottom: j.Bottom, Stop: j.Stop, T1: j.T1, Width: "—", State: labels[g.State],
 	}
 	if g.WidthPct != nil {
 		pct := new(big.Rat).Mul(g.WidthPct, big.NewRat(100, 1))
