@@ -3,11 +3,15 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -200,5 +204,158 @@ func TestTopDownRiskPreviewKeepsValidFirstTargetDuringEditing(t *testing.T) {
 	}
 	if rows := topDownRiskPreview("binance", "", "101", "99", "103", ""); len(rows) != 0 {
 		t.Fatalf("preview assumed an unselected direction: %+v", rows)
+	}
+}
+
+func TestTopDownPracticeAtPhoneWidth(t *testing.T) {
+	chrome := os.Getenv("BOARD_TEST_CHROME")
+	if chrome == "" {
+		t.Skip("set BOARD_TEST_CHROME to a headless browser command that dumps the DOM")
+	}
+	raw, _, _ := topDownTestHandler(t)
+	h := withOperator(raw, "op@example.com")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/top-down-probe.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = w.Write([]byte(topDownBrowserProbe))
+		case "/probe-zone", "/probe-trigger":
+			stage := "trend"
+			if r.URL.Path == "/probe-trigger" {
+				stage = "zone"
+			}
+			q := url.Values{"td": {stage}, "tf": {"1h"}, "market": {"binance"}, "symbol": {"BTCUSDT"},
+				"td_htf": {"1d"}, "td_zone_tf": {"4h"}, "td_trigger_tf": {"1h"},
+				"cutoff": {strconv.FormatInt(topDownTriggerBar().End.Unix(), 10)}}
+			values := validTopDownValues()
+			values.Del("td_evidence")
+			post := httptest.NewRequest("POST", "http://"+r.Host+"/symbol/chart/practice?"+q.Encode(),
+				strings.NewReader(values.Encode()))
+			post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			post.Header.Set("Origin", "http://"+r.Host)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, post)
+			for key, values := range rec.Header() {
+				w.Header()[key] = values
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write([]byte(strings.Replace(rec.Body.String(), "<head>", `<head><script src="/top-down-probe.js"></script>`, 1)))
+		default:
+			h.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+
+	for _, stage := range []string{"zone", "trigger"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu",
+				"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size=390,844",
+				"--virtual-time-budget=4000", "--dump-dom", server.URL+"/probe-"+stage)
+			dom, err := cmd.Output()
+			if err != nil {
+				var exit *exec.ExitError
+				if errors.As(err, &exit) {
+					t.Logf("browser stderr: %s", exit.Stderr)
+				}
+				t.Fatalf("headless browser: %v", err)
+			}
+			const result = `data-top-down-probe="`
+			match := regexp.MustCompile(result + `([^"]+)"`).FindSubmatch(dom)
+			if len(match) != 2 || string(match[1]) != stage+" verified" {
+				t.Fatalf("browser probe %s: %q; DOM %.1200s", stage, match, dom)
+			}
+			t.Log(string(match[1]) + " at phone width")
+		})
+	}
+}
+
+const topDownBrowserProbe = `
+const report = (message) => { document.documentElement.dataset.topDownProbe = message; };
+window.addEventListener('error', ({message}) => report(message));
+let chart, candleSeries;
+Object.defineProperty(window, 'LightweightCharts', {configurable: true, set(library) {
+  const instrumented = {...library, createChart(holder, options) {
+    chart = library.createChart(holder, options);
+    const add = chart.addCandlestickSeries.bind(chart);
+    chart.addCandlestickSeries = (opts) => (candleSeries = add(opts));
+    return chart;
+  }};
+  Object.defineProperty(window, 'LightweightCharts', {value: instrumented});
+}});
+window.addEventListener('load', async () => {
+  const root = document.querySelector('.chart-top-down');
+  const form = root?.querySelector('form');
+  const canvas = root?.querySelector('.chart-canvas');
+  const stage = form?.dataset.stage;
+  const expect = (condition, message) => { if (!condition) throw new Error(message); };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    await sleep(80);
+    expect(innerWidth <= 400 && document.documentElement.scrollWidth <= innerWidth,
+      'horizontal overflow or viewport too wide: ' + innerWidth + '/' + document.documentElement.scrollWidth);
+    expect(canvas?.querySelector('canvas') && chart && candleSeries, 'missing candlestick canvas');
+    const bars = JSON.parse(root.querySelector('.chart-data').textContent).bars;
+    const tap = async (bar, price) => {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = rect.left + chart.timeScale().timeToCoordinate(bar.t);
+      const clientY = rect.top + candleSeries.priceToCoordinate(price);
+      const event = {pointerType: 'touch', clientX, clientY};
+      canvas.dispatchEvent(new PointerEvent('pointerdown', event));
+      canvas.dispatchEvent(new PointerEvent('pointerup', event));
+      await sleep(80);
+    };
+    const field = (name) => form.elements.namedItem('td_' + name);
+    if (stage === 'zone') {
+      const first = bars.at(-4), last = bars.at(-2);
+      await tap(first, 102);
+      await tap(last, 100);
+      expect(field('zone_start_t').value === String(first.t) && field('zone_end_t').value === String(last.t),
+        'zone taps were not recorded');
+      expect(Number(field('zone_start_p').value) > Number(field('zone_end_p').value), 'box prices were not captured');
+    } else {
+      expect(stage === 'trigger', 'missing trigger form');
+      await tap(bars.at(-1), 101);
+      expect(field('trigger_mark').checked, 'trigger tap was not recorded');
+      field('entry').focus();
+      await tap(bars.at(-2), 101);
+      expect(Number(field('entry').value) === 101, 'entry was not drawn from the chart');
+      for (const [key, value] of Object.entries({direction: 'bull', stop: '99', target: '103', target2: '105'})) {
+        field(key).value = value;
+        field(key).dispatchEvent(new Event('input', {bubbles: true}));
+      }
+      form.querySelector('[value="htf_trend_agrees"]').click();
+      form.querySelector('[value="order_block"]').click();
+      expect(form.querySelector('output').value === '2', 'wrong live evidence count');
+      for (let retry = 0; retry < 20 && !form.querySelector('.top-down-risk').textContent.includes('1.5R 미만'); retry++) {
+        await sleep(80);
+      }
+      const risk = form.querySelector('.top-down-risk');
+      expect(risk.querySelector('.chart-line-err')?.textContent.includes('50%') && risk.textContent.includes('2R'),
+        'live risk preview did not show both targets and the warning');
+    }
+    report(stage + ' verified');
+  } catch (error) {
+    report(error.message);
+  }
+});
+`
+
+func TestTopDownSavesFullLengthKoreanNotes(t *testing.T) {
+	raw, mem, _ := topDownTestHandler(t)
+	h := withOperator(raw, "op@example.com")
+	trigger := topDownTriggerBar()
+	q := url.Values{"td": {"trigger"}, "tf": {"1h"}, "market": {"binance"}, "symbol": {"BTCUSDT"},
+		"td_htf": {"1d"}, "td_zone_tf": {"4h"}, "td_trigger_tf": {"1h"},
+		"cutoff": {strconv.FormatInt(trigger.End.Unix(), 10)}}
+	values := validTopDownValues()
+	values.Set("td_trigger_mark", practiceBarTime(trigger))
+	values.Set("td_note", strings.Repeat("메", 500))
+	values.Add("td_evidence", "other")
+	values.Set("td_evidence_other", strings.Repeat("근", 200))
+	postTopDown(t, h, "/symbol/chart/practice?"+q.Encode(), values, http.StatusSeeOther)
+	if len(mem.plans) != 1 || mem.plans[0].Note != values.Get("td_note") || mem.plans[0].EvidenceOther != values.Get("td_evidence_other") {
+		t.Fatal("full-length text did not round-trip")
 	}
 }

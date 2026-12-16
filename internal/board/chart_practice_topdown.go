@@ -68,7 +68,7 @@ func topDownIntervals(market string) (all, highs []string) {
 		return chartMarketStep(market, all[i]) > chartMarketStep(market, all[j])
 	})
 	for _, tf := range all {
-		if chartMarketStep(market, tf) >= 24*time.Hour {
+		if tf == "1d" || tf == "1w" {
 			highs = append(highs, tf)
 		}
 	}
@@ -119,7 +119,7 @@ func (s server) chartTopDown(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if post {
-		r.Body = http.MaxBytesReader(w, r.Body, maxLineForm)
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 			return
