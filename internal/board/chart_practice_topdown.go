@@ -242,6 +242,11 @@ func (s server) topDownReplay(w http.ResponseWriter, r *http.Request, v chartVie
 		s.renderTopDownReplay(w, r, &v, in, zone, status, trigger.End)
 	case "trigger":
 		p.Evidence = topDownEvidenceChoices(r.PostForm["td_evidence"])
+		for _, item := range p.Evidence {
+			if item.Checked {
+				p.EvidenceCount++
+			}
+		}
 		s.renderTopDownReplay(w, r, &v, lower, low, status, trigger.End)
 	}
 }
@@ -290,7 +295,6 @@ func (s server) saveTopDown(w http.ResponseWriter, r *http.Request, store topDow
 	}
 	row, valid := parseTopDownForm(r, market, symbol, p.Plan.TriggerTF, trigger, zone)
 	p.Plan, p.TriggerMark, p.Deadline = row, form(r, "td_trigger_mark"), form(r, "td_deadline")
-	p.EvidenceCount = len(row.Evidence)
 	p.Risk = topDownRiskPreview(market, row.Direction, row.Entry, row.Stop, row.Target, row.Target2)
 	row.OwnerEmail = owner
 	switch {

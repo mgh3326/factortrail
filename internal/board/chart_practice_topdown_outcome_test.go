@@ -151,3 +151,32 @@ func TestTopDownTrendState(t *testing.T) {
 		t.Fatalf("unconfirmed pivot visible before cutoff: %q", got)
 	}
 }
+
+func TestTopDownOutcomeMovesStopWhenOpenHitsFirstTarget(t *testing.T) {
+	row := tdTestRow()
+	bars := []chartBar{
+		tdTestBar(0, "102", "104", "100", "103"),
+		tdTestBar(1, "103", "104", "100", "102"),
+		tdTestBar(2, "105", "108", "100", "106"),
+	}
+	out := observeTopDown(row, bars, bars[2].End, true)
+	if !out.Target1Hit || out.Target2Hit || !out.StopHit || !out.Ambiguous || out.R != "1.00" {
+		t.Fatalf("T1 at open moves the stop before either wick: %+v", out)
+	}
+}
+
+func TestTopDownOutcomeOpeningStopCancelsUnfilledEntry(t *testing.T) {
+	row := tdTestRow()
+	for _, open := range []string{"99", "98"} {
+		t.Run(open, func(t *testing.T) {
+			bars := []chartBar{
+				tdTestBar(0, "102", "104", "100", "103"),
+				tdTestBar(1, open, "108", "97", "106"),
+			}
+			out := observeTopDown(row, bars, bars[1].End, true)
+			if out.Event.Key != "stopped" || out.EntryFilled || !out.StopHit || out.Ambiguous || out.R != "0.00" {
+				t.Fatalf("stop at open cancels the unfilled entry: %+v", out)
+			}
+		})
+	}
+}

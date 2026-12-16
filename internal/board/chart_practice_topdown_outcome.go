@@ -51,7 +51,6 @@ func observeTopDown(row predictions.TopDownPracticeRow, bars []chartBar, cutoff 
 	var entry, risk *big.Rat
 	realized := new(big.Rat)
 	firstTaken := false
-	tp1Bar := -1
 	setR := func() {
 		out.exactR = new(big.Rat).Set(realized)
 		out.R = realized.FloatString(2)
@@ -78,6 +77,11 @@ func observeTopDown(row predictions.TopDownPracticeRow, bars []chartBar, cutoff 
 		atOpen := true
 		if entry == nil {
 			switch {
+			case cmp(open, stopPlan) <= 0:
+				// The stop invalidates the resting entry before the opening fill.
+				out.Event, out.StopHit = practiceEvent{Key: "stopped", At: bar.At}, true
+				setR()
+				return out
 			case cmp(open, entryPlan) <= 0:
 				entry = open
 			case cmp(adverse, entryPlan) <= 0:
@@ -116,7 +120,6 @@ func observeTopDown(row predictions.TopDownPracticeRow, bars []chartBar, cutoff 
 				}
 				realized.Add(realized, half(multiple(exit)))
 				firstTaken, out.Target1Hit = true, true
-				tp1Bar = i
 				setR()
 			}
 			if firstTaken && tp2 != nil && cmp(reached, tp2) >= 0 {
@@ -141,7 +144,7 @@ func observeTopDown(row predictions.TopDownPracticeRow, bars []chartBar, cutoff 
 		}
 		targetTouched := activeTarget != nil && cmp(favorable, activeTarget) >= 0
 		stop := stopPlan
-		if firstTaken && tp1Bar >= 0 && i > tp1Bar {
+		if firstTaken {
 			stop = entry
 		}
 		if cmp(adverse, stop) <= 0 {

@@ -148,23 +148,25 @@ func topDownEvidenceValid(r *http.Request, row *predictions.TopDownPracticeRow) 
 }
 
 func topDownRiskPreview(market, direction, entry, stop, target, target2 string) []topDownRiskPreviewRow {
+	if direction != "bull" && direction != "bear" {
+		return nil
+	}
 	side := "long"
 	if direction == "bear" {
 		side = "short"
 	}
-	targets := []string{target}
-	if target2 != "" {
-		targets = append(targets, target2)
-	}
-	out, reason := riskreward.Calculate(riskreward.Input{Market: market, Side: side, Entry: entry, Stop: stop, Targets: targets})
-	if reason != "" {
-		return nil
-	}
 	low := big.NewRat(3, 2)
-	rows := make([]topDownRiskPreviewRow, 0, len(out.Targets))
-	for i, result := range out.Targets {
+	var rows []topDownRiskPreviewRow
+	for i, price := range []string{target, target2} {
+		out, reason := riskreward.Calculate(riskreward.Input{
+			Market: market, Side: side, Entry: entry, Stop: stop, Targets: []string{price},
+		})
+		if reason != "" {
+			continue
+		}
+		result := out.Targets[0]
 		rows = append(rows, topDownRiskPreviewRow{
-			Number: i + 1, Price: targets[i], R: rrRounded(result.Ratio),
+			Number: i + 1, Price: price, R: rrRounded(result.Ratio),
 			BE:  rrRounded(new(big.Rat).Mul(result.BreakEven, big.NewRat(100, 1))) + "%",
 			Low: result.Ratio.Cmp(low) < 0,
 		})

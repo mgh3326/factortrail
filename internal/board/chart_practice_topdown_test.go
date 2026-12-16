@@ -192,3 +192,13 @@ func TestTopDownLiveRiskRewardPreview(t *testing.T) {
 	requireText(t, page, `class="chart-note chart-line-err">1차 목표 · 1R · 손익분기 승률 50% · 1.5R 미만`,
 		`class="chart-note">2차 목표 · 2R · 손익분기 승률 33.333333%`)
 }
+
+func TestTopDownRiskPreviewKeepsValidFirstTargetDuringEditing(t *testing.T) {
+	rows := topDownRiskPreview("binance", "bull", "101", "99", "103", ".")
+	if len(rows) != 1 || rows[0].Number != 1 || !rows[0].Low {
+		t.Fatalf("expected first target while second is incomplete: %+v", rows)
+	}
+	if rows := topDownRiskPreview("binance", "", "101", "99", "103", ""); len(rows) != 0 {
+		t.Fatalf("preview assumed an unselected direction: %+v", rows)
+	}
+}
