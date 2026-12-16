@@ -39,8 +39,9 @@ The web route table is defined in `internal/board`.
 
 `tools/call` and `tools/list` are checked against the active profile on every
 request, so a handler that exists on the server but is not in the profile is
-neither listed nor callable. The `retro` profile has exactly the eleven tools
-listed under [Retro tools](#retro-tools) and no other.
+neither listed nor callable. The `retro` profile includes the base tools
+listed under [Retro tools](#retro-tools). The write-pool DSN enables additional
+Factortrail tools, including [trading criteria](#내-매매-기준-hk-9196).
 
 Adding a tool is one row in the profile's table plus its handler.
 
@@ -188,17 +189,16 @@ All three Access settings are required, including with `--dev`.
 | `/assets/latest-refresh.js` | Latest-run refresh status client |
 | `/assets/app.css` | Embedded stylesheet |
 | `/assets/htmx.min.js` | Embedded htmx |
-| `/mcp` | MCP over Streamable HTTP with one tool, `board_page`; operator Access identity only, see [Board page tool](#board-page-tool) |
+| `/criteria` | Latest saved trading criteria, available with the Factortrail write-pool DSN |
+| `/mcp` | Streamable HTTP for `board_page` and DSN-gated criteria tools. Requires an operator Access identity. |
 | `/healthz` | Empty health response, including direct reader availability when configured |
 
 ### Board page tool
 
-The board process also serves `/mcp` with exactly one tool, `board_page`, so
-an MCP client without a shell or a browser (Claude Duet) can read the board.
-This is a different endpoint from the `retro` profile's `/mcp`: the connector
-for it is registered separately, with the board's public host and the path
-`/mcp`, and it lists only `board_page`. The `retro` process is unchanged and
-has no `board_page`.
+The board process serves `board_page` on `/mcp` so an MCP client without a
+shell or a browser (Claude Duet) can read the board. Register the connector
+with the board's public host and the path `/mcp`. The same endpoint offers the
+[criteria tools](#내-매매-기준-hk-9196) when the write-pool DSN is configured.
 
 | Tool | Input | Result |
 | --- | --- | --- |
@@ -239,7 +239,7 @@ How it works:
   and `factortrail_mcp_tool_duration_seconds`, and the `/mcp` request has its
   own route label `/mcp` and, with tracing on, its own transaction.
 
-보드 프로세스는 `/mcp` 에 `board_page` 도구 하나만 서빙합니다. 셸이 없는 MCP
+보드 프로세스는 `/mcp`에서 `board_page` 도구를 제공합니다. 셸이 없는 MCP
 클라이언트(Claude Duet)가 보드 페이지를 텍스트로 읽는 용도이며, `retro` 프로세스의
 `/mcp` 와는 별개 엔드포인트라 커넥터를 board 공개 호스트의 `/mcp` 로 따로 등록해야
 합니다. 허용 경로 12개만 읽을 수 있고, `*/confirm` 등 나머지는 핸들러 호출 전에
@@ -634,6 +634,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.quiz_answers TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_reveals TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_grades TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
@@ -744,7 +745,7 @@ Claude가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 �
 
 #### 도구가 커넥터에 나타나는 조건
 
-`quiz_*` 도구는 `chart_prediction_record`·`chart_bars_until`과 조건이 같습니다. **`retro` 프로필**(`--profile retro` 또는 `FACTORTRAIL_PROFILE=retro`)이고 **`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`이 비어 있지 않으면** 등록됩니다. 새 환경 변수·플래그·프로필 표 항목은 없습니다. `board` 프로필의 `/mcp`는 `board_page`만 있습니다.
+`quiz_*` 도구는 `chart_prediction_record`·`chart_bars_until`과 조건이 같습니다. **`retro` 프로필**(`--profile retro` 또는 `FACTORTRAIL_PROFILE=retro`)이고 **`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`이 비어 있지 않으면** 등록됩니다. 새 환경 변수·플래그·프로필 표 항목은 없습니다. `board` 프로필에서는 이 차트 문제 도구를 제공하지 않습니다.
 
 이 두 조건을 갖춘 인스턴스인데 claude.ai 커넥터 목록에 위 도구가 없으면 서버 설정이 숨기는 것이 아닙니다. 커넥터가 그 인스턴스의 `retro` `/mcp`를 가리키는지 확인하고, 커넥터를 다시 연결하거나 새 대화를 여세요(클라이언트가 이전 도구 목록을 들고 있는 경우). 커넥터 설정에서 도구를 꺼 두지 않았는지도 확인합니다.
 
@@ -762,6 +763,86 @@ Claude가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 �
    ```
 
 3. `quiz_ready`가 `true`인지 확인한 뒤 이미지를 승격하고 커넥터를 다시 연결합니다. 1·2를 빠뜨리면 도구는 목록에 보이지만 호출이 `store_unavailable`로 답합니다.
+
+### 내 매매 기준 (hk 9196)
+
+`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`을 설정하면 `board`와 `retro`의
+`/mcp`에 `criterion_save`, `criterion_get`, `criterion_list`,
+`criterion_set_state`가 등록됩니다. Board의 `/criteria`는 최신 버전의
+개념·시장·모의 계좌·상태를 보여 줍니다. 이 기준에는 봉을 평가하거나
+주문을 실행하는 기능이 없습니다.
+
+승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행해
+`0013_criteria`를 적용하고, 서비스 DSN의 역할에 아래 권한을 부여하세요.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
+GRANT USAGE ON SEQUENCE factortrail.criteria_id_seq TO ft_serve;
+```
+
+같은 키로 저장하면 다음 버전이 추가되고, 저장 시각과
+`criterion.<key>.v<version>` 전략 ID는 DB에서 정합니다. 상태 변경도
+새 버전을 추가합니다. `criterion_get`에 `key`와 선택 항목 `version`을
+주면 해당 버전을 조회합니다. 버전을 생략하면 최신 버전을 반환합니다.
+`criterion_list`는 키별 최신 버전을, `criterion_set_state`는
+`key`와 새 `state`를 받습니다. 상태는 `draft`, `active`, `paused`입니다.
+
+각 기준은 하나의 모의 계좌를 사용합니다. 시장과 계좌의 조합은
+`kr` → `kiwoom_mock`, `us` → `kiwoom_mock_us` 또는 `alpaca_paper`,
+`binance` → `binance_spot_demo`입니다. `watched_symbols`에 해당 시장의
+종목을 하나 이상 넣습니다. 시간봉은 `15m`, `1h`, `4h`, `12h`, `1d`입니다.
+선택 조건은 `allowed_structures`(문자열 목록), `min_r`(양수),
+`max_bars_between`(양의 정수), `min_box_height_pct`(0 초과 100 이하),
+`direction`(`long`, `short`, `both`)입니다. 목표는 양수 목록을 담은
+`r_multiple` 또는 `opposite_level`입니다. 위험 예산은 `fraction`
+(0 초과 1 이하, 0.01 = 1%) 또는 계좌 통화 기준의 양수 `fixed_amount`입니다.
+
+기준은 자동 생성되지 않습니다. Board에서는 로그인 후 연습 기록의
+“이 기록으로 기준 만들기”를 눌러 개념·종목·시간봉을 가져오고, 모의 계좌와
+나머지 규칙을 입력해 저장하세요. MCP에서는 다음 두 예시를 각각
+`criterion_save`에 전달할 수 있습니다.
+
+국내 거짓 돌파:
+
+```json
+{
+  "key": "kr-fakeout",
+  "concept": "fakeout",
+  "markets": ["kr"],
+  "watched_symbols": {"kr": ["005930"]},
+  "timeframes": ["1h"],
+  "conditions": {"min_r": 1.5, "direction": "both"},
+  "entry_rule": "close_back_inside",
+  "stop_rule": "beyond_extreme",
+  "targets": {"kind": "r_multiple", "r_multiples": [1, 2]},
+  "risk_per_trade": {"kind": "fraction", "value": 0.01},
+  "mock_account": "kiwoom_mock",
+  "state": "draft"
+}
+```
+
+바이낸스 현물 거짓 돌파:
+
+```json
+{
+  "key": "binance-fakeout",
+  "concept": "fakeout",
+  "markets": ["binance"],
+  "watched_symbols": {"binance": ["BTCUSDT"]},
+  "timeframes": ["1h", "4h"],
+  "conditions": {"direction": "long", "max_bars_between": 8},
+  "entry_rule": "retest",
+  "stop_rule": "box_edge",
+  "targets": {"kind": "opposite_level"},
+  "risk_per_trade": {"kind": "fixed_amount", "value": 20},
+  "mock_account": "binance_spot_demo",
+  "state": "draft"
+}
+```
+
+되돌리려면 `ft_owner`의 DSN으로 `factortrail migrate --down 0013_criteria`를
+실행하세요. 이 명령은 마지막으로 적용한 마이그레이션이며 두 기준 테이블이
+모두 비어 있을 때만 적용됩니다.
 
 ### Run-stored events
 
