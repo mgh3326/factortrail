@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -34,10 +35,9 @@ type chartScoreRow struct {
 	HitRate, AvgProbability, Brier        string
 }
 
-// scoredPredictions reads and scores the predictions of one symbol whose
-// target bar lies at or after from. It returns nil, with a note on the view
-// when needed, if the chart shows none.
-func (s server) scoredPredictions(ctx context.Context, v *chartView, market, symbol string, bars []chartBar, from, now time.Time) []predictionscore.Scored {
+// listPredictions reads the stored predictions of one symbol; nil, with a note
+// on the view when needed, if the chart shows none.
+func (s server) listPredictions(ctx context.Context, v *chartView, market, symbol string) []predictions.Row {
 	if s.predictions == nil || v.TF != predictionChartTF {
 		return nil
 	}
@@ -45,9 +45,20 @@ func (s server) scoredPredictions(ctx context.Context, v *chartView, market, sym
 	if sym == "" {
 		return nil
 	}
+	ctx, stage := observe.Start(ctx, observe.StageChartPredictions)
+	defer stage.End()
 	rows, err := s.predictions.List(ctx, predictions.Filter{Symbol: sym, Limit: predictions.MaxListLimit})
 	if err != nil {
 		v.Notes = append(v.Notes, "예측을 불러오지 못했습니다")
+		return nil
+	}
+	return rows
+}
+
+// scorePredictions scores the predictions whose target bar lies at or after
+// from and adds the panel's aggregates to the view.
+func (s server) scorePredictions(ctx context.Context, v *chartView, market, symbol string, rows []predictions.Row, bars []chartBar, from, now time.Time) []predictionscore.Scored {
+	if len(rows) == 0 {
 		return nil
 	}
 	inView := rows[:0:0]

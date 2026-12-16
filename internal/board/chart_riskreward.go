@@ -61,7 +61,11 @@ func (s server) prepareRiskReward(r *http.Request, v *chartView) {
 	v.RiskReward = rr
 	if v.Practice == nil && s.plans != nil {
 		if sym := positionSymbol(v.Market, v.Symbol); sym != "" {
-			rr.Plans = s.planOptions(r.Context(), sym, lineCurrency(sym))
+			if v.plansRead {
+				rr.Plans = v.plans
+			} else {
+				rr.Plans = s.planOptions(r.Context(), sym, lineCurrency(sym))
+			}
 			if v.PosOn {
 				for _, plan := range rr.Plans {
 					if plan.Position {

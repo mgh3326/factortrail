@@ -408,7 +408,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			return nil, err
 		}
 	}
-	chartReaders := chartseries.Readers{API: chartClient}
+	// A chart waits this long for the chart API before it draws the stored bars.
+	chartReaders := chartseries.Readers{API: chartClient, Patience: 1500 * time.Millisecond}
 	if boardRSI != nil {
 		chartReaders.Stored, chartReaders.Listing = boardRSI, boardRSI
 		opts = append(opts, board.WithBinancePositioning(boardRSI), board.WithPatternUniverse(boardRSI), board.WithPatternStore(boardRSI))

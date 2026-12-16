@@ -22,6 +22,10 @@ type Result struct {
 	Source string
 	// Reasons describe evidence missing from the stored read.
 	Reasons []string
+	// Later is set when stored bars were served because the chart API had not
+	// answered in time. It yields the series the API went on to serve, and is
+	// closed without one when it served nothing.
+	Later <-chan Result
 }
 
 const (

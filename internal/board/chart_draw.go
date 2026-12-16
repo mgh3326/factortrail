@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -59,6 +60,8 @@ func (s server) activeLines(ctx context.Context, v *chartView, market, symbol, t
 	if s.lines == nil || sym == "" {
 		return nil
 	}
+	ctx, stage := observe.Start(ctx, observe.StageChartLines)
+	defer stage.End()
 	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: sym, TF: tf, Limit: predictions.MaxListLimit})
 	if err != nil {
 		v.Notes = append(v.Notes, "그린 선을 불러오지 못했습니다")

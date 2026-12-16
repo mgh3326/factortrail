@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -82,8 +81,15 @@ type chartView struct {
 	PosSym, PosHide string
 	Positions       []chartPosition
 	PosPlans        []planOption
-	RiskReward      *rrChartView
-	PosMsg, PosErr  string
+	// PosPending counts the positions still replaying when the panel was drawn;
+	// PosRetry reads the panel again once they are done.
+	PosPending int
+	PosRetry   string
+	// plans are the calculator's plans when they were read beside the bars.
+	plans          []planOption
+	plansRead      bool
+	RiskReward     *rrChartView
+	PosMsg, PosErr string
 }
 
 func (v chartView) FilterFVG() bool { return v.Market == "binance" && v.Practice == nil }
@@ -154,7 +160,21 @@ func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
 	// The drawing form posts plain when htmx is absent; under the board's
 	// no-referrer policy that post would carry "Origin: null".
 	w.Header().Set("Referrer-Policy", "same-origin")
-	view := s.chartFor(r.Context(), market, symbol, tf, nowFunc())
+	// The first paint of the panel waits only so long for what is drawn beside
+	// the bars; a plain page has no script to fill it in later.
+	var wait chartWait
+	if r.Header.Get("HX-Request") == "true" {
+		wait = chartPaintWait
+		if r.URL.Query().Get("positions") == "wait" {
+			wait.positions = 0
+		}
+	}
+	view := s.readChart(r.Context(), market, symbol, tf, nowFunc(), false, wait)
+	if view.PosPending > 0 {
+		query := r.URL.Query()
+		query.Set("positions", "wait")
+		view.PosRetry = "/symbol/chart?" + query.Encode()
+	}
 	s.renderChart(w, r, view, http.StatusOK)
 }
 
@@ -270,6 +290,12 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 }
 
 func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
+	return s.readChart(ctx, market, symbol, tf, now, panelsOnly, chartWait{})
+}
+
+// readChart reads one chart. What is drawn beside the bars is read at the same
+// time as they are.
+func (s server) readChart(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool, wait chartWait) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
 	if tf != "4h" {
 		view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
@@ -285,6 +311,11 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	}
 	days := chartDays(tf)
 	from, until := chartDateWindow(now, days)
+	var extras *chartExtras
+	if !panelsOnly {
+		extras = s.startChartExtras(ctx, market, symbol, tf, now, wait)
+		defer extras.close()
+	}
 	var in chartInput
 	var unknowns []chartUnknown
 	var ok bool
@@ -302,15 +333,13 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 		buildChartData(&view, in)
 		return view
 	}
-	in.scored = s.scoredPredictions(ctx, &view, market, symbol, in.bars, from, now)
-	if chartStep(tf) != 0 {
-		in.lines = s.activeLines(ctx, &view, market, symbol, tf)
-	}
-	owner := ""
-	if identity, ok := auth.IdentityFrom(ctx); ok {
-		owner = auth.PrincipalKey(identity.Email)
-	}
-	posResults := s.loadPositions(ctx, &view, market, symbol, owner, now)
+	extras.group.Wait()
+	view.Notes = append(view.Notes, extras.predictions.Notes...)
+	scoreCtx, cancel := within(ctx, wait.extras)
+	defer cancel()
+	in.scored = s.scorePredictions(scoreCtx, &view, market, symbol, extras.rows, in.bars, from, now)
+	in.lines = extras.lines
+	posResults := extras.addTo(&view)
 	buildChartData(&view, in)
 	addPositionOverlay(view.Data, posResults)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
@@ -365,6 +394,8 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		read.From, read.Until = q.From.Add(-margin), q.Until.Add(margin)
 		result, err := s.chart.ReadChart(ctx, read)
+		s.keepLater(chartKey{mk, symbol, tf, from}, result.Later)
+		result.Later = nil
 		stage.Query(len(result.Bars))
 		return result, err
 	}
@@ -431,6 +462,19 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		unknowns = append(unknowns, chartUnknown{"calendar", "unavailable"})
 	}
 	return in, unknowns, true
+}
+
+// keepLater caches the series the chart API serves after stored bars were
+// already answered, so the next poll draws it.
+func (s server) keepLater(key chartKey, later <-chan chartseries.Result) {
+	if later == nil || s.reads == nil {
+		return
+	}
+	go func() {
+		if result, ok := <-later; ok {
+			s.reads.charts.Put(key, result)
+		}
+	}()
 }
 
 func chartPivotRows(pivots []chartseries.Pivot, currency string) []autotrader.PivotRow {

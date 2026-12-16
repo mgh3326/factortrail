@@ -14,12 +14,19 @@ import (
 // child operation of a request or background trace: an auth check, one read of
 // a data source, or the template render.
 const (
-	StageAuth              = "auth"
-	StageScoringRuns       = "scoring.runs"
-	StageScoringRun        = "scoring.run"
-	StageScoringSymbol     = "scoring.symbol"
-	StageChartBars         = "chart.bars"
-	StageChartPivots       = "chart.pivots"
+	StageAuth          = "auth"
+	StageScoringRuns   = "scoring.runs"
+	StageScoringRun    = "scoring.run"
+	StageScoringSymbol = "scoring.symbol"
+	StageChartBars     = "chart.bars"
+	StageChartPivots   = "chart.pivots"
+	// The waits of one chart read beside and behind its bars (hk 9184).
+	StageChartFillwire     = "chart.fillwire"
+	StageChartStored       = "chart.stored"
+	StageChartPredictions  = "chart.predictions"
+	StageChartLines        = "chart.lines"
+	StageChartPositions    = "chart.positions"
+	StageChartPlans        = "chart.plans"
 	StageRender            = "render"
 	StageDBQuery           = "db.query"
 	StageRedisRead         = "redis.read"
@@ -28,7 +35,8 @@ const (
 
 var stageNames = map[string]bool{
 	StageAuth: true, StageScoringRuns: true, StageScoringRun: true, StageScoringSymbol: true,
-	StageChartBars: true, StageChartPivots: true,
+	StageChartBars: true, StageChartPivots: true, StageChartFillwire: true, StageChartStored: true,
+	StageChartPredictions: true, StageChartLines: true, StageChartPositions: true, StageChartPlans: true,
 	StageRender: true, StageDBQuery: true, StageRedisRead: true,
 }
 
