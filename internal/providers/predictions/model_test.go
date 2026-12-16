@@ -129,6 +129,36 @@ func TestCupPracticeMigrationIsEmbedded(t *testing.T) {
 	}
 }
 
+func TestTopDownPracticeMigrationIsEmbedded(t *testing.T) {
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sql string
+	for _, m := range all {
+		if m.Version == "0015_chart_practice_top_down" {
+			sql = m.SQL
+		}
+	}
+	if sql == "" {
+		t.Fatal("0015_chart_practice_top_down migration missing")
+	}
+	for _, want := range []string{
+		"CREATE TABLE factortrail.chart_practice_top_down",
+		"htf_trend text NOT NULL CHECK (htf_trend IN ('up', 'down', 'range'))",
+		"zone_start_at timestamptz NOT NULL", "trigger_at timestamptz NOT NULL",
+		"evidence text[] NOT NULL", "'htf_trend_agrees'", "'pattern'", "'other'",
+		"target2 numeric", "chart_practice_append_only",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("0015 migration lacks %q", want)
+		}
+	}
+	if strings.Contains(sql, "ALTER TABLE factortrail.chart_practice\n") {
+		t.Error("0015 migration mutates legacy practice storage")
+	}
+}
+
 func TestMigrationsAreOrderedAndStayInTheirSchema(t *testing.T) {
 	all, err := Migrations()
 	if err != nil || len(all) == 0 {
