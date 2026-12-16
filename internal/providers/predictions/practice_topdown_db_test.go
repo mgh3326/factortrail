@@ -69,6 +69,7 @@ func TestTopDownPracticeStoreRoundTrip(t *testing.T) {
 func TestTopDownPracticePageBeforeID(t *testing.T) {
 	s := practiceServeStore(t, migrated(t))
 	ctx := context.Background()
+	const owner = "owner@example.com"
 	row := validTopDownPracticeRow()
 	for _, note := range []string{"first", "second", "third"} {
 		row.Note = note
@@ -76,11 +77,11 @@ func TestTopDownPracticePageBeforeID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	page, err := s.ListTopDownPractice(ctx, row.OwnerEmail, row.Market, row.Symbol, 0, 2)
+	page, err := s.ListTopDownPractice(ctx, owner, row.Market, row.Symbol, 0, 2)
 	if err != nil || len(page) != 2 || page[0].Note != "third" || page[1].Note != "second" {
 		t.Fatalf("first page = %+v, %v", page, err)
 	}
-	older, err := s.ListTopDownPractice(ctx, row.OwnerEmail, row.Market, row.Symbol, page[1].ID, 2)
+	older, err := s.ListTopDownPractice(ctx, owner, row.Market, row.Symbol, page[1].ID, 2)
 	if err != nil || len(older) != 1 || older[0].Note != "first" {
 		t.Fatalf("older page = %+v, %v", older, err)
 	}
