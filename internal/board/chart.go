@@ -349,6 +349,8 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 	in.scored = s.scorePredictions(scoreCtx, &view, market, symbol, extras.rows, in.bars, from, now)
 	in.lines = extras.lines
 	posResults := extras.addTo(&view)
+	_, compute := observe.Start(ctx, observe.StageChartCompute)
+	defer compute.End()
 	buildChartData(&view, in)
 	s.addFakeouts(ctx, &view, in)
 	addPositionOverlay(view.Data, posResults)

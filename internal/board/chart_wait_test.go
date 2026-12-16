@@ -84,7 +84,7 @@ func TestChartFirstPaintBoundsAndTimesTheReadsBesideTheBars(t *testing.T) {
 	}
 	requireText(t, w.Body.String(), `class="chart-data"`, "예측을 불러오지 못했습니다", "그린 선을 불러오지 못했습니다")
 	timing := w.Header().Get("Server-Timing")
-	for _, stage := range []string{"chart.bars", "chart.predictions", "chart.lines", "chart.positions"} {
+	for _, stage := range []string{"chart.bars", "chart.predictions", "chart.lines", "chart.positions", "chart.compute"} {
 		if !strings.Contains(timing, stage+";dur=") {
 			t.Errorf("Server-Timing %q lacks %s", timing, stage)
 		}

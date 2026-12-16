@@ -26,6 +26,7 @@ const (
 	StageChartPredictions  = "chart.predictions"
 	StageChartLines        = "chart.lines"
 	StageChartPositions    = "chart.positions"
+	StageChartCompute      = "chart.compute"
 	StageChartPlans        = "chart.plans"
 	StageRender            = "render"
 	StageDBQuery           = "db.query"
@@ -36,7 +37,7 @@ const (
 var stageNames = map[string]bool{
 	StageAuth: true, StageScoringRuns: true, StageScoringRun: true, StageScoringSymbol: true,
 	StageChartBars: true, StageChartPivots: true, StageChartFillwire: true, StageChartStored: true,
-	StageChartPredictions: true, StageChartLines: true, StageChartPositions: true, StageChartPlans: true,
+	StageChartPredictions: true, StageChartLines: true, StageChartCompute: true, StageChartPositions: true, StageChartPlans: true,
 	StageRender: true, StageDBQuery: true, StageRedisRead: true,
 }
 
