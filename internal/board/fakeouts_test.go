@@ -109,6 +109,19 @@ func TestFakeoutListFilters(t *testing.T) {
 			t.Errorf("%s read again for another market", key)
 		}
 	}
+	// The sources table names each scanned group.
+	scanned := func(query string) string {
+		return section(t, request(t, h, http.MethodGet, "/fakeouts"+query, false, http.StatusOK), "대상과 조회 시각")
+	}
+	daily := scanned("?tf=1d")
+	requireText(t, daily, "<td>1d</td>", "바이낸스 현물", "국내 주식")
+	rejectText(t, daily, "<td>1h</td>")
+	for _, row := range bodyRows(listRows(t, h, "?tf=1d")) {
+		rejectText(t, row, "1h 차트")
+	}
+	hourly := scanned("?market=binance&tf=1h")
+	requireText(t, hourly, "<td>1h</td>")
+	rejectText(t, hourly, "<td>1d</td>", "국내 주식", "미국 주식")
 	for _, bad := range []string{"?market=upbit", "?tf=4h", "?direction=up", "?type=cup", "?state=active"} {
 		request(t, h, http.MethodGet, "/fakeouts"+bad, false, http.StatusNotFound)
 	}
