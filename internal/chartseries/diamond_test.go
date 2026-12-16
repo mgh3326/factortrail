@@ -1,6 +1,7 @@
 package chartseries
 
 import (
+	"math/big"
 	"strconv"
 	"testing"
 )
@@ -144,4 +145,150 @@ func TestDiamondSwingStopUsesLatestInsideSwingKnownAtBreakout(t *testing.T) {
 	}
 	wantPatPrice(t, "latest lower swing stop", p.Diamond.ShortSwingStop, "112")
 	wantPatPrice(t, "original right anchor", p.Diamond.UpperRight[1].Price, "116")
+}
+
+func TestDiamondVolumeLabelsOnBreakout(t *testing.T) {
+	for _, tc := range []struct {
+		name, expansion, contraction, breakout, want string
+	}{
+		{"sequence", "30", "10", "25", DiamondVolumeSequence},
+		{"no spike on tie", "30", "10", "10", DiamondVolumeHeavy},
+		{"spike alone", "10", "10", "25", DiamondVolumeSpike},
+		{"neither", "10", "20", "19", DiamondVolumeOther},
+		{"missing expansion", "", "10", "25", DiamondVolumeUnknown},
+		{"missing contraction", "30", "", "25", DiamondVolumeUnknown},
+		{"missing breakout", "30", "10", "", DiamondVolumeUnknown},
+		{"zero is observed", "30", "0", "25", DiamondVolumeSequence},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bars := diamondBars(false)
+			for i := 18; i < 42; i++ {
+				bars[i].Volume = tc.expansion
+				if i > 30 {
+					bars[i].Volume = tc.contraction
+				}
+			}
+			bars[42].Volume = tc.breakout
+			q := Request{From: patT(0), Until: patT(45), AsOf: patT(43), TF: "1h"}
+			p := patOne(t, DetectPatterns(q.AsOf, bars, Detect(q, bars).Pivots), PatternDiamondTop)
+			if p.DiamondVolume != tc.want || p.State != PatBrokenDown {
+				t.Fatalf("volume = %s, state = %s, want %s and unchanged breakout", p.DiamondVolume, p.State, tc.want)
+			}
+			q.AsOf = patT(42)
+			p = patOne(t, DetectPatterns(q.AsOf, bars, Detect(q, bars).Pivots), PatternDiamondTop)
+			if p.DiamondVolume != DiamondVolumePending {
+				t.Fatalf("used future breakout volume: %s", p.DiamondVolume)
+			}
+		})
+	}
+}
+
+func TestDiamondDetectionComparesExitsForBothStops(t *testing.T) {
+	bars := diamondBars(false)
+	bars[42].Open = "107" // neither wick of the entry bar is a post-entry exit
+	bars[43].Open = "98"
+	bars[44].Open = "96"
+	bars = patMore(bars, patCandle{"72", "33", "38", ""})
+	bars[45].Open = "70"
+	q := Request{From: patT(0), Until: patT(46), AsOf: patT(45), TF: "1h"}
+	p := patOne(t, DetectPatterns(q.AsOf, bars, Detect(q, bars).Pivots), PatternDiamondTop)
+	for i, want := range []string{"15/11", "5/3"} {
+		trade := p.DiamondTrades[i]
+		if trade.Full.State != PatTargetReached || trade.Half.State != DiamondExitHalfOpen {
+			t.Fatalf("after T1, trade %d = %+v", i, trade)
+		}
+		wantPatPrice(t, "full exit", trade.Full.R, want)
+		wantPatPrice(t, "realized half while open", trade.Half.R, []string{"15/22", "5/6"}[i])
+	}
+
+	q.AsOf = patT(46)
+	p = patOne(t, DetectPatterns(q.AsOf, bars, Detect(q, bars).Pivots), PatternDiamondTop)
+	for i, want := range []string{"45/22", "5/2"} {
+		trade := p.DiamondTrades[i]
+		if trade.Half.State != DiamondExitTargetTwo {
+			t.Fatalf("after T2, trade %d = %+v", i, trade)
+		}
+		wantPatPrice(t, "both halves", trade.Half.R, want)
+	}
+}
+
+func TestDiamondExitOrderAndBreakeven(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		bars               [][4]string
+		full, half, fR, hR string
+	}{
+		{"original stop", [][4]string{{"100", "105", "90", "95"}}, PatStopped, PatStopped, "-1", "-1"},
+		{"original stop tie", [][4]string{{"100", "120", "90", "100"}}, PatAmbiguous, PatAmbiguous, "", ""},
+		{"breakeven", [][4]string{{"105", "120", "104", "110"}, {"110", "118", "98", "100"}}, PatTargetReached, DiamondExitAtEntry, "2", "1"},
+		{"gap through breakeven", [][4]string{{"105", "120", "104", "110"}, {"95", "144", "94", "142"}}, PatTargetReached, DiamondExitAtEntry, "2", "3/4"},
+		{"breakeven and T2 tie", [][4]string{{"103", "120", "102", "110"}, {"111", "141", "99", "120"}}, PatTargetReached, PatAmbiguous, "2", "1"},
+		{"new stop can follow T1", [][4]string{{"105", "120", "95", "100"}}, PatTargetReached, DiamondExitAtEntry, "2", "1"},
+		{"new stop order unclear", [][4]string{{"105", "120", "95", "110"}}, PatTargetReached, PatAmbiguous, "2", "1"},
+		{"both targets at open", [][4]string{{"145", "146", "89", "92"}}, PatTargetReached, DiamondExitTargetTwo, "9/2", "9/2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, long := range []bool{true, false} {
+				price := func(raw string) *big.Rat {
+					p := patRat(raw)
+					if !long {
+						p.Sub(big.NewRat(200, 1), p)
+					}
+					return p
+				}
+				trade := NewDiamondTrade(price("100"), price("90"), patRat("20"), long)
+				for i, bar := range tc.bars {
+					o, h, l, c := price(bar[0]), price(bar[1]), price(bar[2]), price(bar[3])
+					if !long {
+						h, l = l, h
+					}
+					trade.Observe(patT(i), o, h, l, c)
+				}
+				for _, want := range []struct {
+					got    DiamondExit
+					key, r string
+				}{{trade.Full, tc.full, tc.fR}, {trade.Half, tc.half, tc.hR}} {
+					if want.got.State != want.key {
+						t.Fatalf("long=%v exit %+v, want %s", long, want.got, want.key)
+					}
+					if want.r != "" {
+						wantPatPrice(t, "R", want.got.R, want.r)
+					} else if want.got.R != nil {
+						t.Fatalf("ambiguous outcome has R %v", want.got.R)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestDiamondDetectionDoesNotStopOnSwingBeyondEntry(t *testing.T) {
+	bars := diamondBars(false)[:39]
+	bars = patMore(bars,
+		patCandle{"99", "97", "98", ""},
+		patCandle{"101", "97", "99", ""}, // confirmed inner high below the later short entry
+		patCandle{"100", "98", "99", ""},
+		patCandle{"100", "99", "99.5", ""},
+		patCandle{"102", "100", "101", ""},
+		patCandle{"103", "101", "102", ""},
+		patCandle{"104", "102", "103", ""},
+		patCandle{"104", "100", "101.5", ""}, // breaks below the lower boundary
+		patCandle{"103", "70", "72", ""},
+	)
+	bars[47].Open = "101.5"
+	q := Request{From: patT(0), Until: patT(48), AsOf: patT(48), TF: "1h"}
+	p := patOne(t, DetectPatterns(q.AsOf, bars, Detect(q, bars).Pivots), PatternDiamondTop)
+	if !p.BreakAt.Equal(patT(46)) || p.BreakUp || p.DiamondTrades == nil {
+		t.Fatalf("expected short breakout at bar 46, got %+v", p)
+	}
+	wantPatPrice(t, "short entry", p.DiamondEntry, "203/2")
+	wantPatPrice(t, "inner swing", p.Diamond.ShortSwingStop, "101")
+	if p.DiamondTrades[0].Full.State != PatTargetReached {
+		t.Fatalf("valid apex trade = %+v", p.DiamondTrades[0])
+	}
+	for _, exit := range []DiamondExit{p.DiamondTrades[1].Full, p.DiamondTrades[1].Half} {
+		if exit.State != "invalid_risk" || exit.R != nil || !exit.At.IsZero() {
+			t.Fatalf("expected unevaluable inner swing trade, got %+v", exit)
+		}
+	}
 }

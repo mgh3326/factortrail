@@ -190,7 +190,7 @@ func practicePatterns(market, tf string, bars []chartBar) (chartseries.Detection
 	series := make([]chartseries.Bar, len(bars))
 	for i, b := range bars {
 		series[i] = chartseries.Bar{
-			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
+			Row: chartseries.Row{At: b.At, Open: b.OpenS, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
 			End: b.End, Complete: b.Known && !b.Partial,
 			EndsSeries: i+1 < len(bars) && !bars[i+1].Follows,
 		}

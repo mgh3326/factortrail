@@ -35,7 +35,7 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 		b := &bars[i]
 		b.Received = received
 		series[i] = chartseries.Bar{
-			Row: chartseries.Row{At: b.At, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
+			Row: chartseries.Row{At: b.At, Open: b.OpenS, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
 			End: b.End, Complete: b.Known,
 		}
 	}
