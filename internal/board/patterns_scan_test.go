@@ -101,3 +101,17 @@ func TestPatternScanUnreadSymbolReason(t *testing.T) {
 		t.Errorf("out of time: %q", reason)
 	}
 }
+
+// A universe without a daily reader never falls back to the interactive chart
+// reader.
+func TestPatternScanDoesNotReadInteractively(t *testing.T) {
+	zoneClock(t, zoneStart.Add(14*time.Hour+30*time.Minute))
+	interactive := &patternInteractiveReader{}
+	universe := fakePatternUniverse{"kr": {{Symbol: "005930", AverageValue: "3000000000", Bars: 20}}}
+	srv := scanServer(t, WithChart(interactive), WithPatternUniverse(universe))
+	scan, err := srv.readPatterns(context.Background(), patternGroup{Market: "kr", TF: "1d"})
+	want := []scanFailure{{"kr", "005930", "1d", "미수집/불명 · 이 구간의 저장 봉이 없습니다"}}
+	if err != nil || !slices.Equal(scan.Failures, want) || interactive.calls.Load() != 0 {
+		t.Errorf("failures %+v, err %v, interactive reads %d", scan.Failures, err, interactive.calls.Load())
+	}
+}
