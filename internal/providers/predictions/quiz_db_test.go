@@ -450,8 +450,9 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 	role := "ft_serve_" + hex.EncodeToString(buf)
-	grants := []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA factortrail TO " + role,
-		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO " + role}
+	// No sequence grant: the new ids are identity columns, which PostgreSQL
+	// fills without a privilege check on their sequence.
+	grants := []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA factortrail TO " + role}
 	for _, table := range quizTables {
 		grants = append(grants, "GRANT SELECT, INSERT ON factortrail."+table+" TO "+role)
 	}
