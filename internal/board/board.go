@@ -49,7 +49,9 @@ func WithLatestRunRefreshObserver(start func(context.Context) (context.Context, 
 }
 
 type server struct {
-	criteria       CriteriaStore
+	criteria CriteriaStore
+	// deferred keeps scoring reads off page requests (WithDeferredScoring).
+	deferred       bool
 	source         Source
 	dataUse        DataUseReader
 	latestMinutes  *autotrader.MinuteRequests
