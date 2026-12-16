@@ -123,6 +123,12 @@ func (s server) chartRiskReward(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 		return
 	}
+	if form(r, "kind") == predictions.PracticeTopDown {
+		rows := topDownRiskPreview(form(r, "market"), form(r, "td_direction"), form(r, "td_entry"),
+			form(r, "td_stop"), form(r, "td_target"), form(r, "td_target2"))
+		s.render(w, r, "chart-top-down-risk", rows, http.StatusOK)
+		return
+	}
 	view := riskRewardPreview(r)
 	s.attachPlannedPatternEV(r, &view)
 	s.render(w, r, "rr-preview", view, http.StatusOK)

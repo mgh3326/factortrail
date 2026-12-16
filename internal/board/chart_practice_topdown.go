@@ -1,0 +1,381 @@
+package board
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+type topDownPracticeStore interface {
+	InsertTopDownPractice(context.Context, predictions.TopDownPracticeRow) error
+	ListTopDownPractice(context.Context, string, string, string) ([]predictions.TopDownPracticeRow, error)
+}
+
+type topDownEvidenceChoice struct {
+	Key, Label string
+	Checked    bool
+}
+
+var topDownEvidenceLabels = map[string]string{
+	"htf_trend_agrees": "상위 추세 일치", "htf_zone": "상위 구간", "order_block": "오더블록",
+	"fvg": "FVG", "fakeout": "거짓 돌파", "sweep": "유동성 스윕", "level": "가격 수준",
+	"channel": "채널", "pattern": "패턴", "other": "기타",
+}
+
+var topDownTrendLabels = map[string]string{"up": "상승", "down": "하락", "range": "횡보"}
+
+type topDownBarChoice struct{ Value, Label string }
+
+type topDownView struct {
+	Stage, Exit, Setup, Journal, Action, Message string
+	Start, Cutoff, Trigger, TriggerMark          string
+	Highs, Middles, Lows                         []string
+	Plan                                         predictions.TopDownPracticeRow
+	ZoneStart, ZoneEnd, ZoneA, ZoneB, Deadline   string
+	Evidence                                     []topDownEvidenceChoice
+	EvidenceCount                                int
+	Risk                                         []topDownRiskPreviewRow
+	Records                                      []topDownRecord
+	ZoneBars                                     []topDownBarChoice
+}
+
+type topDownRecord struct {
+	predictions.TopDownPracticeRow
+	URL, TriggerText, CalledTrend, DetectedTrend, TrendGrade string
+	EvidenceText                                             string
+	Risk                                                     []topDownRiskPreviewRow
+	Outcome                                                  topDownOutcome
+	Result                                                   practiceEventView
+}
+
+func topDownIntervals(market string) (all, highs []string) {
+	for _, tf := range chartTimeframes {
+		all = append(all, tf.TF)
+	}
+	// Binance's 4h interval is exposed independently of the shared chart list.
+	if market == "binance" && chartStep("4h") == 0 {
+		all = append(all, "4h")
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return chartMarketStep(market, all[i]) > chartMarketStep(market, all[j])
+	})
+	for _, tf := range all {
+		if chartMarketStep(market, tf) >= 24*time.Hour {
+			highs = append(highs, tf)
+		}
+	}
+	return all, highs
+}
+
+func topDownURL(market, symbol, tf, stage string) string {
+	return chartLink(market, symbol, tf) + "&td=" + stage
+}
+
+func (s server) topDownEntry(market, symbol, tf string) string {
+	if _, ok := s.practice.(topDownPracticeStore); !ok {
+		return ""
+	}
+	all, highs := topDownIntervals(market)
+	if len(highs) == 0 || len(all) < 3 {
+		return ""
+	}
+	return topDownURL(market, symbol, tf, "setup")
+}
+
+func topDownStartOptions(p *topDownView, market string, all, highs []string) {
+	for _, high := range highs {
+		if chartMarketStep(market, high) > chartMarketStep(market, all[len(all)-2]) {
+			p.Highs = append(p.Highs, high)
+		}
+	}
+	p.Middles = all[1 : len(all)-1]
+	p.Lows = all[2:]
+	p.Plan.HTF, p.Plan.ZoneTF, p.Plan.TriggerTF = p.Highs[0], p.Middles[0], p.Lows[0]
+}
+
+func (s server) chartTopDown(w http.ResponseWriter, r *http.Request) {
+	market, symbol, tf, ok := s.chartRequest(r)
+	store, stored := s.practice.(topDownPracticeStore)
+	if !ok || !stored || s.topDownEntry(market, symbol, tf) == "" {
+		http.NotFound(w, r)
+		return
+	}
+	post := r.Method == http.MethodPost
+	if post && !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	identity, ok := auth.IdentityFrom(r.Context())
+	if !ok || strings.TrimSpace(identity.Email) == "" {
+		http.Error(w, "로그인이 필요합니다.", http.StatusUnauthorized)
+		return
+	}
+	if post {
+		r.Body = http.MaxBytesReader(w, r.Body, maxLineForm)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+			return
+		}
+	}
+	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Set("Cache-Control", "no-store")
+	now := nowFunc()
+	owner := auth.PrincipalKey(identity.Email)
+	q := r.URL.Query()
+	p := &topDownView{
+		Stage: q.Get("td"), Exit: chartLink(market, symbol, tf),
+		Setup: topDownURL(market, symbol, tf, "setup"), Journal: topDownURL(market, symbol, tf, "journal"),
+	}
+	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 하향식 연습", TopDown: p}
+	switch {
+	case !post && p.Stage == "setup":
+		all, highs := topDownIntervals(market)
+		topDownStartOptions(p, market, all, highs)
+		p.Start = now.Add(-48 * time.Hour).In(kst).Format(practiceDateTime)
+		s.renderChart(w, r, v, http.StatusOK)
+	case !post && p.Stage == "journal":
+		s.loadTopDownJournal(r.Context(), store, &v, owner, now, q.Get("record"))
+		s.renderChart(w, r, v, http.StatusOK)
+	case !post && p.Stage == "start", post && (p.Stage == "trend" || p.Stage == "zone" || p.Stage == "trigger"):
+		s.topDownReplay(w, r, v, store, owner, now)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s server) topDownReplay(w http.ResponseWriter, r *http.Request, v chartView, store topDownPracticeStore, owner string, now time.Time) {
+	p := v.TopDown
+	q := r.URL.Query()
+	market, symbol := v.Market, v.Symbol
+	high, zone, low := q.Get("td_htf"), q.Get("td_zone_tf"), q.Get("td_trigger_tf")
+	all, highs := topDownIntervals(market)
+	if !slices.Contains(highs, high) || !slices.Contains(all, zone) || !slices.Contains(all, low) ||
+		!topDownTimeframesOrdered(market, high, zone, low) {
+		p.Stage, p.Message = "", "일봉 이상, 중간, 하위 시간 단위를 큰 순서대로 고르세요."
+		s.renderChart(w, r, v, http.StatusUnprocessableEntity)
+		return
+	}
+
+	start := p.Stage == "start"
+	var cutoff time.Time
+	var err error
+	if start {
+		cutoff, err = time.ParseInLocation(practiceDateTime, q.Get("start"), kst)
+	} else {
+		var secs int64
+		secs, err = strconv.ParseInt(q.Get("cutoff"), 10, 64)
+		cutoff = time.Unix(secs, 0)
+	}
+	if err != nil || cutoff.After(now) {
+		p.Stage, p.Message = "", "현재 시각 이전의 재생 종료 시각을 입력하세요."
+		s.renderChart(w, r, v, http.StatusUnprocessableEntity)
+		return
+	}
+	ctx := r.Context()
+	lower := s.topDownInput(ctx, market, symbol, low, cutoff)
+	if len(lower.bars) == 0 {
+		p.Stage, p.Message = "", "기준 시각에 마감된 하위 봉을 불러오지 못했습니다."
+		s.renderChart(w, r, v, http.StatusServiceUnavailable)
+		return
+	}
+	trigger := lower.bars[len(lower.bars)-1]
+	if !trigger.Known || trigger.Partial || (!start && !trigger.End.Equal(cutoff)) {
+		p.Stage, p.Message = "", "확인 가능한 하위 마감 봉을 고르세요."
+		s.renderChart(w, r, v, http.StatusUnprocessableEntity)
+		return
+	}
+
+	p.Cutoff, p.Trigger = practiceTime(trigger.End), practiceBarTime(trigger)
+	p.Plan = predictions.TopDownPracticeRow{HTF: high, ZoneTF: zone, TriggerTF: low, HTFTrend: form(r, "td_htf_trend")}
+	p.ZoneStart, p.ZoneEnd = form(r, "td_zone_start_t"), form(r, "td_zone_end_t")
+	p.ZoneA, p.ZoneB = form(r, "td_zone_start_p"), form(r, "td_zone_end_p")
+	status := http.StatusOK
+	switch {
+	case start:
+		p.Stage = "trend"
+	case topDownTrendLabels[p.Plan.HTFTrend] == "":
+		p.Stage, p.Message, status = "trend", "상위 추세를 고르세요.", http.StatusUnprocessableEntity
+	case p.Stage == "trend":
+		p.Stage = "zone"
+	default:
+		middle := s.topDownInput(ctx, market, symbol, zone, trigger.At)
+		if len(middle.bars) == 0 {
+			p.Stage, p.Message = "", "중간 시간 단위의 마감 봉을 불러오지 못했습니다."
+			s.renderChart(w, r, v, http.StatusServiceUnavailable)
+			return
+		}
+		switch {
+		case !parseTopDownZone(r, &p.Plan, middle.bars, trigger):
+			p.Stage, p.Message, status = "zone", "서로 다른 마감 봉의 두 꼭짓점과 가격을 확인하세요.", http.StatusUnprocessableEntity
+		case p.Stage == "zone":
+			p.Stage = "trigger"
+		case p.Stage == "trigger":
+			if saved, saveStatus := s.saveTopDown(w, r, store, p, market, symbol, owner, trigger, middle.bars); saved {
+				return
+			} else {
+				status = saveStatus
+			}
+		}
+		if p.Stage == "zone" {
+			s.renderTopDownReplay(w, r, &v, middle, zone, status, trigger.End)
+			return
+		}
+	}
+
+	if p.Deadline == "" {
+		p.Deadline = "24"
+	}
+	switch p.Stage {
+	case "trend":
+		in := s.topDownInput(ctx, market, symbol, high, trigger.End)
+		s.renderTopDownReplay(w, r, &v, in, high, status, trigger.End)
+	case "zone":
+		in := s.topDownInput(ctx, market, symbol, zone, trigger.At)
+		s.renderTopDownReplay(w, r, &v, in, zone, status, trigger.End)
+	case "trigger":
+		p.Evidence = topDownEvidenceChoices(r.PostForm["td_evidence"])
+		s.renderTopDownReplay(w, r, &v, lower, low, status, trigger.End)
+	}
+}
+
+func (s server) topDownInput(ctx context.Context, market, symbol, tf string, cutoff time.Time) chartInput {
+	v := chartView{Market: market, Symbol: symbol, TF: tf, Practice: &practiceView{}}
+	return s.practiceInput(ctx, &v, cutoff)
+}
+
+func (s server) renderTopDownReplay(w http.ResponseWriter, r *http.Request, v *chartView, in chartInput, tf string, status int, cutoff time.Time) {
+	p := v.TopDown
+	if len(in.bars) == 0 {
+		p.Stage, p.Message = "", "선택한 시간 단위의 마감 봉을 불러오지 못했습니다."
+		s.renderChart(w, r, *v, http.StatusServiceUnavailable)
+		return
+	}
+	q := url.Values{
+		"market": {v.Market}, "symbol": {v.Symbol}, "tf": {v.TF}, "td": {p.Stage},
+		"td_htf": {p.Plan.HTF}, "td_zone_tf": {p.Plan.ZoneTF}, "td_trigger_tf": {p.Plan.TriggerTF},
+		"cutoff": {strconv.FormatInt(cutoff.Unix(), 10)},
+	}
+	p.Action = "/symbol/chart/practice?" + q.Encode()
+	v.TF = tf
+	if p.Stage == "zone" {
+		for i := len(in.bars) - 1; i >= 0; i-- {
+			bar := in.bars[i]
+			if bar.Known && !bar.Partial {
+				p.ZoneBars = append(p.ZoneBars, topDownBarChoice{practiceBarTime(bar), practiceTime(bar.At)})
+			}
+		}
+	}
+	s.buildTopDownChart(r.Context(), v, in)
+	s.renderChart(w, r, *v, status)
+}
+
+func (s server) buildTopDownChart(ctx context.Context, v *chartView, in chartInput) {
+	v.Practice = &practiceView{}
+	last := len(in.bars) - 1
+	in.lines = s.practiceLines(ctx, v, in.bars[last])
+	buildPracticeChart(v, in, last)
+}
+
+func (s server) saveTopDown(w http.ResponseWriter, r *http.Request, store topDownPracticeStore, p *topDownView, market, symbol, owner string, trigger chartBar, zone []chartBar) (bool, int) {
+	for key, value := range map[string]string{"td_htf": p.Plan.HTF, "td_zone_tf": p.Plan.ZoneTF, "td_trigger_tf": p.Plan.TriggerTF} {
+		r.PostForm.Set(key, value)
+	}
+	row, valid := parseTopDownForm(r, market, symbol, p.Plan.TriggerTF, trigger, zone)
+	p.Plan, p.TriggerMark, p.Deadline = row, form(r, "td_trigger_mark"), form(r, "td_deadline")
+	p.EvidenceCount = len(row.Evidence)
+	p.Risk = topDownRiskPreview(market, row.Direction, row.Entry, row.Stop, row.Target, row.Target2)
+	row.OwnerEmail = owner
+	switch {
+	case !valid || p.TriggerMark != p.Trigger:
+		p.Message = "기준 봉을 표시하고 진입·손절·목표가, 관찰 기한과 근거를 확인하세요."
+		return false, http.StatusUnprocessableEntity
+	case store.InsertTopDownPractice(r.Context(), row) != nil:
+		p.Message = "연습 기록을 저장하지 못했습니다."
+		return false, http.StatusServiceUnavailable
+	default:
+		http.Redirect(w, r, p.Journal, http.StatusSeeOther)
+		return true, http.StatusSeeOther
+	}
+}
+
+func topDownEvidenceChoices(selected []string) []topDownEvidenceChoice {
+	var choices []topDownEvidenceChoice
+	for _, key := range predictions.TopDownEvidenceKeys {
+		choices = append(choices, topDownEvidenceChoice{key, topDownEvidenceLabels[key], slices.Contains(selected, key)})
+	}
+	return choices
+}
+
+func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeStore, v *chartView, owner string, now time.Time, recordID string) {
+	p := v.TopDown
+	rows, err := store.ListTopDownPractice(ctx, owner, v.Market, v.Symbol)
+	if err != nil {
+		p.Message = "연습 기록을 불러오지 못했습니다."
+		return
+	}
+	type seriesKey struct {
+		tf     string
+		cutoff time.Time
+	}
+	inputs := map[seriesKey]chartInput{}
+	read := func(tf string, cutoff time.Time) chartInput {
+		key := seriesKey{tf, cutoff}
+		if in, ok := inputs[key]; ok {
+			return in
+		}
+		in := s.topDownInput(ctx, v.Market, v.Symbol, tf, cutoff)
+		inputs[key] = in
+		return in
+	}
+	for i, row := range rows {
+		record := topDownRecord{
+			TopDownPracticeRow: row, TriggerText: practiceTime(row.TriggerAt),
+			CalledTrend: topDownTrendLabels[row.HTFTrend], DetectedTrend: "—", TrendGrade: "자료 부족",
+			URL:  p.Journal + "&record=" + strconv.FormatInt(row.ID, 10),
+			Risk: topDownRiskPreview(row.Market, row.Direction, row.Entry, row.Stop, row.Target, row.Target2),
+		}
+		var labels []string
+		for _, evidence := range row.Evidence {
+			labels = append(labels, topDownEvidenceLabels[evidence])
+		}
+		record.EvidenceText = strings.Join(labels, " · ")
+
+		in := read(row.TriggerTF, now)
+		trigger, ok := topDownZoneBarAt(in.bars, row.TriggerAt)
+		if !ok {
+			history := s.practiceHistory(ctx, predictions.PracticeRow{Market: row.Market, Symbol: row.Symbol,
+				TF: row.TriggerTF, CursorAt: row.TriggerAt, Deadline: row.Deadline}, now)
+			in.bars = history
+			trigger, ok = topDownZoneBarAt(history, row.TriggerAt)
+		}
+		if ok {
+			higher := read(row.HTF, trigger.End)
+			if len(higher.bars) > 0 {
+				detection, _ := practicePatterns(row.Market, row.HTF, higher.bars)
+				trend := topDownTrendState(detection.Pivots, trigger.End)
+				record.DetectedTrend, record.TrendGrade = topDownTrendLabels[trend], "불일치"
+				if trend == row.HTFTrend {
+					record.TrendGrade = "일치"
+				}
+			}
+			if (recordID == "" && i == 0) || recordID == strconv.FormatInt(row.ID, 10) {
+				start := practiceIndex(in.bars, trigger.At)
+				inForChart := in
+				inForChart.bars = in.bars[max(0, start-50):min(len(in.bars), start+row.Deadline+1)]
+				v.TF, p.Trigger = row.TriggerTF, practiceBarTime(trigger)
+				s.buildTopDownChart(ctx, v, inForChart)
+			}
+		}
+		record.Outcome = observeTopDown(row, in.bars, now, true)
+		record.Result = practiceEventText(record.Outcome.Event)
+		p.Records = append(p.Records, record)
+	}
+}

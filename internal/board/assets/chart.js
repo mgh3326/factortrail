@@ -280,7 +280,7 @@
 
     // Paint the order blocks and FVG segments computed by the server.
     const obLayer = {
-      doubleBands: [], patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null,
+      doubleBands: [], zone: null, patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null,
       attached(p) { this.request = p.requestUpdate; },
       detached() { this.request = null; },
       updateAllViews() {},
@@ -293,11 +293,12 @@
           const showOB = obLayer.on && obLayer.boxes.length;
           const showFVG = obLayer.fvgOn && obLayer.fvg.length;
           const showBands = obLayer.patOn && obLayer.doubleBands.length;
-          if (!showOB && !showFVG && !showBands) return;
+          if (!showOB && !showFVG && !showBands && !obLayer.zone) return;
           target.useBitmapCoordinateSpace((scope) => {
             if (showBands) paintDoubleBands(scope);
             if (showFVG) paintFairValueGaps(scope, obLayer.fvg);
             if (showOB) paintBoxes(scope, obLayer.boxes);
+            if (obLayer.zone) paintBoxes(scope, [obLayer.zone]);
           });
         },
       }),
@@ -901,7 +902,12 @@
     function applyMarkers() {
       const pat = !patToggle || patToggle.checked;
       const fakeout = !fakeoutToggle || fakeoutToggle.checked;
-      candles.setMarkers(allMarkers.filter((m) => (pat || !m.pat) && (fakeout || !m.fakeout)));
+      const markers = allMarkers.filter((m) => (pat || !m.pat) && (fakeout || !m.fakeout));
+      if (topDownMark != null) {
+        markers.push({ time: topDownMark, position: 'aboveBar', color: c.accent, shape: 'arrowDown', text: phoneWidth() ? '' : '신호' });
+        markers.sort((a, b) => a.time - b.time);
+      }
+      candles.setMarkers(markers);
     }
     if (fakeoutToggle) fakeoutToggle.addEventListener('change', applyMarkers);
 
@@ -925,7 +931,130 @@
       else showLegend(param.time);
     });
 
+    let topDownMark = null;
     draw(data);
+    const topDownForm = root.querySelector('.top-down-form');
+    if (topDownForm?.dataset.stage === 'zone') {
+      const field = (key) => topDownForm.elements.namedItem('td_zone_' + key);
+      const start = field('start_t'), end = field('end_t');
+      const first = field('start_p'), last = field('end_p');
+      function drawZone() {
+        obLayer.zone = null;
+        if (start.value && end.value && +first.value > 0 && +last.value > 0) {
+          obLayer.zone = {
+            t: +start.value, to_t: +end.value, bull: true, ladder: [],
+            top_y: Math.max(+first.value, +last.value), bottom_y: Math.min(+first.value, +last.value),
+          };
+        }
+        obLayer.request?.();
+      }
+      topDownForm.addEventListener('input', drawZone);
+      subscribeTaps(holder, chart, ({ point, time }) => {
+        const price = topDownPrice(point, time);
+        if (!price || (!end.value && +start.value === time)) return;
+        if (!start.value || end.value) {
+          start.value = String(time);
+          first.value = price;
+          end.value = last.value = '';
+        } else if (time < +start.value) {
+          end.value = start.value;
+          last.value = first.value;
+          start.value = String(time);
+          first.value = price;
+        } else {
+          end.value = String(time);
+          last.value = price;
+        }
+        drawZone();
+      });
+      drawZone();
+    }
+    if (topDownForm?.dataset.stage === 'trigger') {
+      const mark = topDownForm.elements.namedItem('td_trigger_mark');
+      const trigger = Number(mark.value);
+      const prices = [...topDownForm.querySelectorAll('[data-plan-price]')];
+      const lineColors = [c.accent, c.miss, c.hit, c.hit];
+      const lineLabels = ['진입', '손절', '1차 목표', '2차 목표'];
+      const evidence = [...topDownForm.querySelectorAll('[name="td_evidence"]')];
+      const count = topDownForm.querySelector('.top-down-evidence-count');
+      const preview = topDownForm.querySelector('.top-down-risk');
+      let activePrice, timer, pending;
+      let lines = [];
+      prices.forEach((input) => input.addEventListener('focus', () => { activePrice = input; }));
+      function drawTrigger() {
+        topDownMark = mark.checked ? trigger : null;
+        applyMarkers();
+      }
+      function drawPlan() {
+        lines.forEach((line) => candles.removePriceLine(line));
+        lines = prices.flatMap((input, index) => {
+          const price = Number(input.value);
+          if (!Number.isFinite(price) || price <= 0) return [];
+          return [candles.createPriceLine({
+            price, color: lineColors[index], title: phoneWidth() ? '' : lineLabels[index],
+            lineWidth: 1, lineStyle: 2, axisLabelVisible: true,
+          })];
+        });
+      }
+      function previewPlan() {
+        drawPlan();
+        clearTimeout(timer);
+        pending?.abort();
+        preview.replaceChildren();
+        timer = setTimeout(async () => {
+          const request = new AbortController();
+          pending = request;
+          const body = new URLSearchParams();
+          body.set('market', root.dataset.market);
+          for (const field of ['kind', 'td_direction', ...prices.map((input) => input.name)]) {
+            body.set(field, topDownForm.elements.namedItem(field).value);
+          }
+          try {
+            const response = await fetch('/symbol/chart/risk-reward', { method: 'POST', body, signal: request.signal });
+            if (!response.ok) throw new Error();
+            const html = await response.text();
+            if (!request.signal.aborted && root.isConnected) preview.innerHTML = html;
+          } catch (_) {
+            if (!request.signal.aborted && root.isConnected) preview.textContent = '손익비를 계산하지 못했습니다.';
+          }
+        }, 180);
+      }
+      topDownForm.addEventListener('input', (event) => {
+        if (event.target === mark) {
+          activePrice = null;
+          drawTrigger();
+        } else if (evidence.includes(event.target)) {
+          count.textContent = String(evidence.filter((item) => item.checked).length);
+        } else if (prices.includes(event.target) || event.target.name === 'td_direction') {
+          previewPlan();
+        }
+      });
+      subscribeTaps(holder, chart, ({ point, time }) => {
+        if (!mark.checked && time === trigger) {
+          mark.checked = true;
+          drawTrigger();
+          return;
+        }
+        if (!activePrice) return;
+        const price = topDownPrice(point, time);
+        if (!price) return;
+        activePrice.value = price;
+        activePrice = prices[prices.indexOf(activePrice) + 1];
+        previewPlan();
+      });
+      drawTrigger();
+      drawPlan();
+    } else if (root.dataset.topDownTrigger) {
+      topDownMark = Number(root.dataset.topDownTrigger);
+      applyMarkers();
+    }
+
+    function topDownPrice(point, time) {
+      const bar = byTime.get(time);
+      if (!point || !bar || bar.s === 'unknown' || bar.s === 'partial') return '';
+      const price = candles.coordinateToPrice(point.y);
+      return price > 0 ? price.toFixed(Math.min(Math.max(data.decimals, 0), 12)) : '';
+    }
 
     // Drawing (hk 8843): click to place the anchors of the chosen kind, then the
     // form posts them. The browser only collects points; the server validates,

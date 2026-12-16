@@ -73,6 +73,8 @@ type chartView struct {
 	FakeoutErr  string
 	Practice    *practiceView
 	PracticeURL string
+	TopDown     *topDownView
+	TopDownURL  string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
 	// lines are off for it. CanDraw shows the drawing form, Lines the active
 	// saved lines with their retire buttons, LineMsg and LineErr the answer to
@@ -157,7 +159,7 @@ func (s server) chartRequest(r *http.Request) (market, symbol, tf string, ok boo
 }
 
 func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("practice") == "1" {
+	if r.URL.Query().Has("td") || r.URL.Query().Get("practice") == "1" {
 		s.chartPractice(w, r)
 		return
 	}
@@ -319,6 +321,7 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 // time as they are.
 func (s server) readChart(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool, wait chartWait) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
+	view.TopDownURL = s.topDownEntry(market, symbol, tf)
 	if tf != "4h" {
 		view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
 	}

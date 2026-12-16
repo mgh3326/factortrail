@@ -120,12 +120,7 @@ func practiceBarTime(bar chartBar) string {
 }
 
 func (s server) practiceInput(ctx context.Context, v *chartView, now time.Time) chartInput {
-	days := 0
-	for _, t := range chartTimeframes {
-		if t.TF == v.TF {
-			days = t.Days
-		}
-	}
+	days := chartDays(v.TF)
 	var in chartInput
 	if v.Market == "binance" {
 		in, _ = s.binanceBars(ctx, v, v.Symbol, v.TF, days, now)
@@ -134,7 +129,7 @@ func (s server) practiceInput(ctx context.Context, v *chartView, now time.Time) 
 		day := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, kst)
 		in, _, _ = s.marketBars(ctx, v, v.Market, v.Symbol, v.TF, day.AddDate(0, 0, -(days-1)), day.AddDate(0, 0, 1), now, true)
 	}
-	in.step, in.tf = chartStep(v.TF), v.TF
+	in.step, in.tf = chartMarketStep(v.Market, v.TF), v.TF
 	in.bars = closedPracticeBars(in.bars, now)
 	return in
 }
@@ -208,6 +203,10 @@ func practiceSeries(market, tf string, bars []chartBar) (chartseries.Request, []
 }
 
 func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("td") {
+		s.chartTopDown(w, r)
+		return
+	}
 	market, symbol, tf, ok := s.chartRequest(r)
 	if !ok || tf == "4h" {
 		http.NotFound(w, r)
@@ -593,7 +592,7 @@ func practiceSavedCursorVisible(row predictions.PracticeRow, bars []chartBar, cu
 
 func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow, now time.Time) []chartBar {
 	v := chartView{Market: row.Market, Symbol: row.Symbol, TF: row.TF, Practice: &practiceView{}}
-	step := chartStep(row.TF)
+	step := chartMarketStep(row.Market, row.TF)
 	anchor := practiceObservationAnchor(row)
 	deadline := row.Deadline
 	if row.Double != nil {

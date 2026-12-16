@@ -1,9 +1,10 @@
 {{define "chart-panel"}}
-{{if .Practice}}{{template "chart-practice" .}}{{else}}
+{{if .TopDown}}{{template "chart-top-down" .}}{{else if .Practice}}{{template "chart-practice" .}}{{else}}
 <section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}"{{if .HasPlot}} data-data-url="{{.DataURL}}"{{end}} aria-label="가격 차트">
   <div class="chart-head">
     <h2>{{.Title}} · {{.TF}}</h2>
     {{with .PracticeURL}}<a href="{{.}}">연습 모드</a>{{end}}
+    {{with .TopDownURL}}<a href="{{.}}">하향식 연습</a>{{end}}
     <nav class="chart-tf" aria-label="시간 단위">{{range .Switch}}<a href="{{.URL}}" hx-get="{{.URL}}" hx-target="#symbol-chart" hx-swap="outerHTML"{{if .Active}} class="active" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
   </div>
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
@@ -121,7 +122,7 @@
   </div>
   {{end}}
   {{if .Notes}}<details class="chart-notes"><summary>참고 {{len .Notes}}건</summary>{{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}</details>{{end}}
-  {{if .HasPlot}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
+  {{if .HasPlot}}{{template "chart-attribution"}}{{end}}
 </section>
 {{end}}
 
@@ -264,3 +265,5 @@
 {{template "chart-panel" .}}
 {{template "end"}}
 {{end}}
+
+{{define "chart-attribution"}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
