@@ -50,6 +50,7 @@ type Options struct {
 	// prediction tools are listed only when it is non-nil, so a process without
 	// FACTORTRAIL_PREDICTIONS_POSTGRES_DSN does not offer them.
 	Predictions PredictionStore
+	Criteria    CriteriaStore
 	// Lines is the operator's saved chart lines (hk 8843). The three chart line
 	// tools are listed only when it is non-nil.
 	Lines LineStore
@@ -97,7 +98,7 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.PublicHost != "" && !publicHostRE.MatchString(o.PublicHost) {
 		return nil, fmt.Errorf("public host %q must be a bare host name with an optional port", o.PublicHost)
 	}
-	if o.Latest != nil || o.Retro != nil || o.Board != nil || o.Predictions != nil {
+	if o.Latest != nil || o.Retro != nil || o.Board != nil || o.Predictions != nil || o.Criteria != nil {
 		tools = append([]tool(nil), tools...)
 		if o.Latest != nil {
 			tools = append(tools, tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }})
@@ -134,6 +135,9 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_line_list", func(s *gmcp.Server, _ Retro) { registerChartLineList(s, o.Lines) }},
 			tool{"chart_line_retire", func(s *gmcp.Server, _ Retro) { registerChartLineRetire(s, o.Lines) }},
 		)
+	}
+	if o.Criteria != nil {
+		tools = append(tools, criteriaTools(o.Criteria)...)
 	}
 	if o.Quiz != nil {
 		tools = append(tools, quizTools(o.Quiz)...)

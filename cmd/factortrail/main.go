@@ -291,6 +291,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		go func() { <-ctx.Done(); store.Close() }()
 		opts.Predictions = store
+		opts.Criteria = store
 		opts.Lines = store
 		opts.TradePlans = store
 		opts.Positions = store
@@ -427,13 +428,15 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 	}
 	var chartStore *predictions.Store
+	var criteriaStore mcp.CriteriaStore
 	if cfg.PredictionsDSN != "" {
 		chartStore, err = predictions.Open(ctx, cfg.PredictionsDSN)
 		if err != nil {
 			return nil, err
 		}
 		go func() { <-ctx.Done(); chartStore.Close() }()
-		opts = append(opts, board.WithChartPractice(chartStore))
+		criteriaStore = chartStore
+		opts = append(opts, board.WithChartPractice(chartStore), board.WithCriteria(chartStore))
 	}
 	if cfg.Upstream.Configured() {
 		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
@@ -525,6 +528,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		Logger:     log,
 		OnToolCall: metrics.ObserveTool,
 		Board:      board.NewPageReader(handler),
+		Criteria:   criteriaStore,
 	})
 	if err != nil {
 		return nil, err

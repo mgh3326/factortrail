@@ -1,0 +1,135 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+type criteriaMemory struct {
+	rows      []predictions.CriterionVersion
+	listError error
+}
+
+func (m *criteriaMemory) SaveCriterion(_ context.Context, draft predictions.CriterionDraft) (predictions.CriterionVersion, error) {
+	if err := draft.Validate(); err != nil {
+		return predictions.CriterionVersion{}, err
+	}
+	version := len(m.rows) + 1
+	item := predictions.CriterionVersion{CriterionDraft: draft, CriterionID: 1, Version: version,
+		StrategyID: fmt.Sprintf("criterion.%s.v%d", draft.Key, version)}
+	m.rows = append(m.rows, item)
+	return item, nil
+}
+
+func (m *criteriaMemory) GetCriterion(_ context.Context, key string, version int) (predictions.CriterionVersion, error) {
+	for i := len(m.rows) - 1; i >= 0; i-- {
+		item := m.rows[i]
+		if item.Key == key && (version == 0 || version == item.Version) {
+			return item, nil
+		}
+	}
+	return predictions.CriterionVersion{}, predictions.CriterionNotFound
+}
+
+func (m *criteriaMemory) ListCriteria(context.Context) ([]predictions.CriterionVersion, error) {
+	if len(m.rows) == 0 || m.listError != nil {
+		return nil, m.listError
+	}
+	return m.rows[len(m.rows)-1:], nil
+}
+
+func (m *criteriaMemory) SetCriterionState(ctx context.Context, key, state string) (predictions.CriterionVersion, error) {
+	item, err := m.GetCriterion(ctx, key, 0)
+	if err != nil {
+		return item, err
+	}
+	item.State = state
+	return m.SaveCriterion(ctx, item.CriterionDraft)
+}
+
+func criterionArgs() map[string]any {
+	return map[string]any{
+		"key": "kr-fakeout", "concept": "fakeout", "markets": []string{"kr"},
+		"watched_symbols": map[string][]string{"kr": {"005930"}}, "timeframes": []string{"1h"},
+		"conditions": map[string]any{"direction": "both", "min_r": 1.5},
+		"entry_rule": "retest", "stop_rule": "beyond_extreme",
+		"targets":        map[string]any{"kind": "r_multiple", "r_multiples": []float64{1, 2}},
+		"risk_per_trade": map[string]any{"kind": "fraction", "value": 0.01},
+		"mock_account":   "kiwoom_mock", "state": "draft", "note": "Practice",
+	}
+}
+
+func TestCriteriaToolsAppendAndReadVersions(t *testing.T) {
+	store := &criteriaMemory{}
+	off := toolNamesOf(t, predServer(t, Options{}))
+	s := predServer(t, Options{Criteria: store})
+	on := toolNamesOf(t, s)
+	for _, name := range []string{"criterion_save", "criterion_get", "criterion_list", "criterion_set_state"} {
+		if slices.Contains(off, name) || !slices.Contains(on, name) {
+			t.Errorf("%s registration with/without store = %v/%v", name, on, off)
+		}
+	}
+	if tr := s.call(t, "criterion_list", map[string]any{}); tr.IsError || compact(t, tr.StructuredContent) != `{"criteria":[]}` {
+		t.Fatalf("empty list = %+v", tr)
+	}
+	assertVersion := func(tr toolResult, number int, state string) predictions.CriterionVersion {
+		t.Helper()
+		var v predictions.CriterionVersion
+		if err := json.Unmarshal(tr.StructuredContent, &v); err != nil || tr.IsError || v.Version != number ||
+			v.State != state || v.StrategyID != fmt.Sprintf("criterion.kr-fakeout.v%d", number) {
+			t.Fatalf("version content %s, want version %d and state %s (decode: %v)", tr.StructuredContent, number, state, err)
+		}
+		return v
+	}
+	key := map[string]any{"key": "kr-fakeout"}
+	assertVersion(s.call(t, "criterion_save", criterionArgs()), 1, "draft")
+	assertVersion(s.call(t, "criterion_get", key), 1, "draft")
+	assertVersion(s.call(t, "criterion_set_state", map[string]any{"key": "kr-fakeout", "state": "active"}), 2, "active")
+	historical := assertVersion(s.call(t, "criterion_get", map[string]any{"key": "kr-fakeout", "version": 1}), 1, "draft")
+	latest := assertVersion(s.call(t, "criterion_get", key), 2, "active")
+	if latest.Note != historical.Note || latest.MockAccount != historical.MockAccount {
+		t.Fatalf("state change lost configuration: %+v vs %+v", latest, historical)
+	}
+	list := s.call(t, "criterion_list", map[string]any{})
+	var items criteriaListOut
+	if err := json.Unmarshal(list.StructuredContent, &items); err != nil || list.IsError || len(items.Criteria) != 1 || items.Criteria[0].Version != 2 {
+		t.Fatalf("criteria_list = %s, %v", list.StructuredContent, err)
+	}
+}
+
+func TestCriteriaToolsReturnClosedErrors(t *testing.T) {
+	store := &criteriaMemory{listError: errors.New("internal connection details")}
+	s := predServer(t, Options{Criteria: store})
+	for _, tc := range []struct {
+		field string
+		value any
+		code  predictions.CriterionError
+	}{
+		{"concept", "invalid", predictions.CriterionInvalidConcept},
+		{"mock_account", "alpaca_paper", predictions.CriterionInvalidMarketAccount},
+		{"conditions", map[string]any{"unknown": "key"}, predictions.CriterionInvalidConditions},
+		{"conditions", map[string]any{"min_r": "wrong type"}, predictions.CriterionInvalidConditions},
+		{"strategy_id", "client-id", predictions.CriterionInvalidArgument},
+	} {
+		a := criterionArgs()
+		a[tc.field] = tc.value
+		if tr := s.call(t, "criterion_save", a); !tr.IsError || tr.text() != tc.code.Error() {
+			t.Errorf("%s returned %q, want %q", tc.field, tr.text(), tc.code)
+		}
+	}
+	if tr := s.call(t, "criterion_get", map[string]any{"key": "missing"}); !tr.IsError || tr.text() != "not_found" {
+		t.Errorf("missing key result = %q", tr.text())
+	}
+	if tr := s.call(t, "criterion_list", map[string]any{}); !tr.IsError || tr.text() != "store_unavailable" {
+		t.Errorf("store failure result = %q", tr.text())
+	}
+	if len(store.rows) != 0 {
+		t.Fatal("invalid writes reached persistence")
+	}
+}

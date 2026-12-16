@@ -49,8 +49,7 @@ func WithLatestRunRefreshObserver(start func(context.Context) (context.Context, 
 }
 
 type server struct {
-	// deferred keeps scoring reads off page requests (WithDeferredScoring).
-	deferred       bool
+	criteria       CriteriaStore
 	source         Source
 	dataUse        DataUseReader
 	latestMinutes  *autotrader.MinuteRequests
@@ -201,16 +200,19 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		s.latest.committed = s.reads.commit
 	}
 	views, err := template.New("").Funcs(template.FuncMap{
-		"hasStrategies":     func() bool { return s.strategies != nil },
-		"hasPlans":          func() bool { return s.plans != nil },
-		"hasRRRecords":      func() bool { _, ok := s.practice.(rrRecordStore); return ok },
-		"pivotChartURL":     s.pivotChartURL,
-		"asset":             assetURL,
-		"drawnRule":         func() string { return drawnRule },
-		"hasOrderBoard":     func() bool { return s.orders != nil },
-		"levelPlansEnabled": func() bool { return s.orders != nil && s.orders.LevelPlansEnabled() },
-		"orderPlansURL":     orderPlansURL,
-		"priceTime":         priceTime, "rawPrice": rawPrice,
+		"hasStrategies":         func() bool { return s.strategies != nil },
+		"hasCriteria":           func() bool { return s.criteria != nil },
+		"practiceCriterionURL":  practiceCriterionURL,
+		"splitCriterionOptions": strings.Fields,
+		"hasPlans":              func() bool { return s.plans != nil },
+		"hasRRRecords":          func() bool { _, ok := s.practice.(rrRecordStore); return ok },
+		"pivotChartURL":         s.pivotChartURL,
+		"asset":                 assetURL,
+		"drawnRule":             func() string { return drawnRule },
+		"hasOrderBoard":         func() bool { return s.orders != nil },
+		"levelPlansEnabled":     func() bool { return s.orders != nil && s.orders.LevelPlansEnabled() },
+		"orderPlansURL":         orderPlansURL,
+		"priceTime":             priceTime, "rawPrice": rawPrice,
 		"displayPlanPrice": displayPlanPrice, "displayPlanPriceForMarket": displayPlanPriceForMarket, "displayPlanQuantity": displayPlanQuantity,
 		"displayPlanAmount": displayPlanAmount, "displayPlanAmountForMarket": displayPlanAmountForMarket,
 		"displayRawPrice": displayRawPrice, "displayStoredPrice": displayStoredPrice, "displayNumber": displayNumber,
@@ -258,6 +260,11 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /symbol/chart", s.trackRoute("symbol.chart", s.symbolChart))
 	mux.HandleFunc("GET /symbol/chart/data", s.trackRoute("symbol.chart.data", s.symbolChartData))
 	mux.HandleFunc("POST /symbol/chart/risk-reward", s.trackRoute("symbol.chart.risk_reward", s.chartRiskReward))
+	if s.criteria != nil {
+		mux.HandleFunc("GET /criteria", s.trackRoute("criteria", s.criteriaPage))
+		mux.HandleFunc("GET /criteria/new", s.trackRoute("criteria.new", s.criterionForm))
+		mux.HandleFunc("POST /criteria/new", s.trackRoute("criteria.save", s.criterionForm))
+	}
 	mux.HandleFunc("GET /risk-reward-record", s.trackRoute("risk_reward_record", s.rrRecords))
 	mux.HandleFunc("POST /risk-reward-record", s.trackRoute("risk_reward_record.save", s.rrRecords))
 	mux.HandleFunc("POST /symbol/chart/practice", s.trackRoute("symbol.chart.practice", s.chartPractice))

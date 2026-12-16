@@ -1,0 +1,85 @@
+{{define "criteria"}}
+{{template "start" "내 매매 기준"}}
+<h1>내 매매 기준</h1>
+<section class="movers" aria-label="매매 기준 최신 버전">
+  {{if .}}
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">기준 키</th><th scope="col">버전</th><th scope="col">개념</th><th scope="col">시장</th><th scope="col">모의 계좌</th><th scope="col">상태</th></tr></thead>
+    <tbody>{{range .}}
+    <tr><th scope="row">{{.Key}}</th><td>{{.Version}}</td><td>{{.Concept}}</td>
+      <td>{{range .Markets}}<div>{{.}}</div>{{end}}</td><td>{{.MockAccount}}</td><td>{{.State}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">저장된 매매 기준이 없습니다.</p>{{end}}
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "criterion-form"}}
+{{template "start" "매매 기준 만들기"}}
+<h1>매매 기준 만들기</h1>
+<p><a href="/criteria">내 매매 기준</a></p>
+{{with .Error}}<p role="alert" class="empty">{{.}}</p>{{end}}
+{{$v := .Values}}
+<form class="chart-pos-form" method="post" action="/criteria/new">
+  <fieldset>
+    <legend>기준과 관찰 대상</legend>
+    <label>기준 키 <input name="key" required maxlength="64" pattern="[a-z][a-z0-9_\-]{0,63}" value="{{$v.Get "key"}}" placeholder="kr-fakeout"></label>
+    <p class="muted">같은 키로 저장하면 새 버전이 추가됩니다.</p>
+    <label>개념 <select name="concept" required>
+      <option value="">선택</option>
+      {{range .Concepts}}<option{{if eq . ($v.Get "concept")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    <label>시장 <select name="market" required>
+      <option value="">선택</option>
+      {{range (splitCriterionOptions "kr us binance")}}<option{{if eq . ($v.Get "market")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    {{if eq ($v.Get "market") "upbit"}}<p class="muted">Upbit 연습 기록입니다. 모의 계좌를 지원하는 시장과 해당 시장의 종목을 입력하세요.</p>{{end}}
+    <label>모의 계좌 <select name="mock_account" required>
+      <option value="">선택</option>
+      {{range (splitCriterionOptions "kiwoom_mock kiwoom_mock_us binance_spot_demo alpaca_paper")}}<option{{if eq . ($v.Get "mock_account")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    <label>종목 (쉼표로 구분) <input name="symbols" required value="{{$v.Get "symbols"}}" placeholder="005930, 000660"></label>
+    <label>시간봉 (쉼표로 구분) <input name="tf" required value="{{$v.Get "tf"}}" placeholder="1h, 1d"></label>
+    <p class="muted">{{range .Timeframes}}<code>{{.}}</code> {{end}}</p>
+  </fieldset>
+  <fieldset>
+    <legend>조건</legend>
+    <label>허용 구조 (쉼표로 구분) <input name="allowed_structures" value="{{$v.Get "allowed_structures"}}"></label>
+    <label>최소 R <input name="min_r" inputmode="decimal" value="{{$v.Get "min_r"}}"></label>
+    <label>최대 간격 (봉 수) <input name="max_bars_between" inputmode="numeric" value="{{$v.Get "max_bars_between"}}"></label>
+    <label>최소 박스 높이 (%) <input name="min_box_height_pct" inputmode="decimal" value="{{$v.Get "min_box_height_pct"}}"></label>
+    <label>방향 <select name="direction">
+      <option value="">제한 없음</option>
+      {{range (splitCriterionOptions "long short both")}}<option{{if eq . ($v.Get "direction")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+  </fieldset>
+  <fieldset>
+    <legend>진입·청산과 위험 예산</legend>
+    <label>진입 <select name="entry_rule" required>
+      <option value="">선택</option>
+      {{range (splitCriterionOptions "retest close_back_inside limit_at_level")}}<option{{if eq . ($v.Get "entry_rule")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    <label>손절 <select name="stop_rule" required>
+      <option value="">선택</option>
+      {{range (splitCriterionOptions "beyond_extreme box_edge")}}<option{{if eq . ($v.Get "stop_rule")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    <label>목표 <select name="target_kind" required>
+      <option value="">선택</option>
+      {{range (splitCriterionOptions "r_multiple opposite_level")}}<option{{if eq . ($v.Get "target_kind")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    <label>R 배수 (R 배수 목표인 경우) <input name="r_multiples" value="{{$v.Get "r_multiples"}}" placeholder="1, 2"></label>
+    <label>위험 예산 단위 <select name="risk_kind" required>
+      <option value="">선택</option>
+      {{range (splitCriterionOptions "fraction fixed_amount")}}<option{{if eq . ($v.Get "risk_kind")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    <label>거래당 위험 (비율 0.01 = 1%) <input name="risk_value" inputmode="decimal" required value="{{$v.Get "risk_value"}}"></label>
+  </fieldset>
+  <label>상태 <select name="state" required>
+    {{range (splitCriterionOptions "draft active paused")}}<option{{if eq . ($v.Get "state")}} selected{{end}}>{{.}}</option>{{end}}
+  </select></label>
+  <label>메모 <textarea name="note" maxlength="4000">{{$v.Get "note"}}</textarea></label>
+  <button type="submit">기준 저장</button>
+</form>
+{{template "end"}}
+{{end}}
