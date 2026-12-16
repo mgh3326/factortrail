@@ -138,3 +138,25 @@ func TestChartKeepsTheSeriesThatArrivedLate(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// Only the panel's first paint gives up on the chart API early: the poll and
+// the board's own scans wait for the whole series.
+func TestOnlyFirstPaintIsImpatientWithTheChartAPI(t *testing.T) {
+	upstream := newChartUpstream(t)
+	var mu sync.Mutex
+	var waited []time.Duration
+	src := testChartSource(func(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
+		mu.Lock()
+		waited = append(waited, q.Patience)
+		mu.Unlock()
+		return upstream.ReadChart(ctx, q)
+	})
+	h := chartHandler(t, upstream, WithChart(src))
+	request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	request(t, h, http.MethodGet, "/symbol/chart/data?market=upbit&symbol=KRW-ETH&tf=1h", false, http.StatusOK)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(waited) != 2 || waited[0] != chartPaintWait.bars || waited[1] != 0 {
+		t.Errorf("patience of the reads = %v, want %v then 0", waited, chartPaintWait.bars)
+	}
+}

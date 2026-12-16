@@ -13,6 +13,8 @@ import (
 // chartWait bounds how long a chart read waits for what is drawn beside its
 // bars (hk 9184). A zero bound waits for the read to finish.
 type chartWait struct {
+	// bars bounds the wait for the chart API before stored bars are drawn.
+	bars time.Duration
 	// extras bounds the store reads of predictions, lines and plans; positions
 	// bounds the replay of the virtual positions, which goes on behind.
 	extras, positions time.Duration
@@ -21,7 +23,7 @@ type chartWait struct {
 }
 
 // chartPaintWait is the bound of the panel's first paint.
-var chartPaintWait = chartWait{extras: 2 * time.Second, positions: time.Second, plans: true}
+var chartPaintWait = chartWait{bars: 1500 * time.Millisecond, extras: 2 * time.Second, positions: time.Second, plans: true}
 
 func within(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	if bound <= 0 {

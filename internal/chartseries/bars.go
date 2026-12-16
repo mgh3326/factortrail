@@ -11,6 +11,10 @@ import (
 type Request struct {
 	Market, Symbol, TF string
 	From, Until, AsOf  time.Time
+	// Patience is how long the reader waits for the chart API before a stored
+	// series that has bars is served instead; the stored read starts halfway
+	// through it. Zero waits for the API to finish.
+	Patience time.Duration
 }
 
 type Source interface {

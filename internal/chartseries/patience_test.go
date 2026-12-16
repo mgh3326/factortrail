@@ -12,7 +12,7 @@ import (
 
 func patientQuery() Request {
 	start := at("2026-12-10T01:00:00Z")
-	return Request{Market: "crypto", Symbol: "KRW-BTC", TF: "1h", From: start, Until: start.Add(2 * time.Hour), AsOf: start.Add(2 * time.Hour)}
+	return Request{Market: "crypto", Symbol: "KRW-BTC", TF: "1h", From: start, Until: start.Add(2 * time.Hour), AsOf: start.Add(2 * time.Hour), Patience: 40 * time.Millisecond}
 }
 
 // hourAPI answers one confirmed minute per hour once gate is closed.
@@ -41,7 +41,7 @@ func storedBars(q Request) Result {
 
 func TestPatientReadServesStoredBarsWhileTheAPIIsSlow(t *testing.T) {
 	q, gate := patientQuery(), make(chan struct{})
-	src := Readers{Patience: 40 * time.Millisecond, API: hourAPI(gate),
+	src := Readers{API: hourAPI(gate),
 		Stored: storedFunc(func(context.Context, Request) (Result, error) { return storedBars(q), nil })}
 	start := time.Now()
 	out, err := src.ReadChart(context.Background(), q)
@@ -67,12 +67,14 @@ func TestPatientReadPrefersAQuickAPIAndReadsNothingElse(t *testing.T) {
 	gate := make(chan struct{})
 	close(gate)
 	var stored atomic.Int32
-	src := Readers{Patience: time.Minute, API: hourAPI(gate),
+	src := Readers{API: hourAPI(gate),
 		Stored: storedFunc(func(context.Context, Request) (Result, error) {
 			stored.Add(1)
 			return Result{}, errors.New("unexpected")
 		})}
-	out, err := src.ReadChart(context.Background(), patientQuery())
+	q := patientQuery()
+	q.Patience = time.Minute
+	out, err := src.ReadChart(context.Background(), q)
 	if err != nil || out.Source != Fillwire || out.Later != nil || stored.Load() != 0 {
 		t.Fatalf("source=%s later=%v stored reads=%d err=%v", out.Source, out.Later != nil, stored.Load(), err)
 	}
@@ -82,7 +84,7 @@ func TestPatientReadPrefersAQuickAPIAndReadsNothingElse(t *testing.T) {
 // is only ever one with bars.
 func TestPatientReadWaitsForTheAPIWhenNothingIsStored(t *testing.T) {
 	gate := make(chan struct{})
-	src := Readers{Patience: 10 * time.Millisecond, API: hourAPI(gate),
+	src := Readers{API: hourAPI(gate),
 		Stored: storedFunc(func(context.Context, Request) (Result, error) { return Result{Source: Database}, nil })}
 	time.AfterFunc(60*time.Millisecond, func() { close(gate) })
 	out, err := src.ReadChart(context.Background(), patientQuery())

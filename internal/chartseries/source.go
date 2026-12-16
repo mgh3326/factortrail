@@ -22,10 +22,6 @@ type Readers struct {
 	API     chartapi.Source
 	Stored  Source
 	Listing ListingVenue
-	// Patience is how long a read waits for the chart API before a stored
-	// series that has bars is served instead; the stored read starts halfway
-	// through it. Zero waits for the API to finish.
-	Patience time.Duration
 }
 
 // apiBudget bounds one whole chart-api read.
@@ -51,7 +47,7 @@ func (r Readers) ReadChart(ctx context.Context, q Request) (Result, error) {
 	if r.API == nil {
 		return r.timedStored(ctx, q)
 	}
-	if r.Patience > 0 && r.Stored != nil {
+	if q.Patience > 0 && r.Stored != nil {
 		return r.readPatiently(ctx, q)
 	}
 	// The service can wait up to 3s for a fill. Bound the whole read
@@ -104,7 +100,7 @@ type storedAnswer struct {
 }
 
 // readPatiently reads the chart API and, once it is slow, the stored series
-// beside it. Past Patience the stored bars are served if there are any, and the
+// beside it. Past q.Patience the stored bars are served if there are any, and the
 // API read carries on to fill Result.Later.
 func (r Readers) readPatiently(ctx context.Context, q Request) (Result, error) {
 	// Both reads may outlive the answer, so neither is cut off with it.
@@ -138,9 +134,9 @@ func (r Readers) readPatiently(ctx context.Context, q Request) (Result, error) {
 		return held.result, held.err
 	}
 
-	half := time.NewTimer(r.Patience / 2)
+	half := time.NewTimer(q.Patience / 2)
 	defer half.Stop()
-	limit := time.NewTimer(r.Patience)
+	limit := time.NewTimer(q.Patience)
 	defer limit.Stop()
 	patient := true
 	for {

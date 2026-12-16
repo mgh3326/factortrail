@@ -92,6 +92,8 @@ type chartView struct {
 	PosPending int
 	PosRetry   string
 	// plans are the calculator's plans when they were read beside the bars.
+	// patience is how long this read waits for the chart API; zero waits.
+	patience       time.Duration
 	plans          []planOption
 	plansRead      bool
 	RiskReward     *rrChartView
@@ -322,6 +324,7 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 		extras = s.startChartExtras(ctx, market, symbol, tf, now, wait)
 		defer extras.close()
 	}
+	view.patience = wait.bars
 	var in chartInput
 	var unknowns []chartUnknown
 	var ok bool
@@ -390,7 +393,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		symbol = strings.NewReplacer("-", ".", "/", ".").Replace(symbol)
 		currency = "USD"
 	}
-	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, From: from, Until: until, AsOf: now}
+	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, From: from, Until: until, AsOf: now, Patience: view.patience}
 	load := func(ctx context.Context) (chartseries.Result, error) {
 		ctx, stage := observe.Start(ctx, observe.StageChartBars)
 		defer stage.End()
