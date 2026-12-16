@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -19,20 +20,29 @@ func (s server) searchSymbol(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	choices := s.findSymbols(r.Context(), selected, term)
-	if exact := exactChoices(choices, term); len(exact) > 0 && (!cryptoMarket(selected.Market) || len(exact) == 1) {
+	choices, notice := s.findSymbols(r.Context(), selected, term)
+	// A notice means the run rows are missing from choices: only what they
+	// cannot change may redirect.
+	crypto := cryptoMarket(selected.Market)
+	if exact := exactChoices(choices, term); len(exact) > 0 && (!crypto || len(exact) == 1 && notice == "") {
 		http.Redirect(w, r, exact[0].URL, http.StatusSeeOther)
 		return
 	}
-	if len(choices) == 1 {
+	if len(choices) == 1 && notice == "" {
 		http.Redirect(w, r, choices[0].URL, http.StatusSeeOther)
 		return
 	}
+	page := symbolSearchPage{Market: selected.Market, Query: term, Choices: choices, Notice: notice}
 	if len(choices) == 0 && looksLikeMarketCode(selected.Market, term) {
-		http.Redirect(w, r, selected.url("/symbol", autotrader.NormalizeResearchSymbol(selected.Market, term)), http.StatusSeeOther)
-		return
+		code := autotrader.NormalizeResearchSymbol(selected.Market, term)
+		// A kr code is digits, so it cannot be an unread name.
+		if notice == "" || selected.Market == "kr" {
+			http.Redirect(w, r, selected.url("/symbol", code), http.StatusSeeOther)
+			return
+		}
+		page.Direct = &link{Name: code, URL: selected.url("/symbol", code)}
 	}
-	s.render(w, r, "symbol-search", symbolSearchPage{Market: selected.Market, Query: term, Choices: choices}, http.StatusOK)
+	s.render(w, r, "symbol-search", page, http.StatusOK)
 }
 
 // exactChoices are the choices whose code (or pair, for crypto) is the query.
@@ -60,16 +70,37 @@ func looksLikeMarketCode(market, value string) bool {
 	return true
 }
 
-func (s server) findSymbols(ctx context.Context, selected selection, term string) []symbolChoice {
+// searchRun is the market's newest run for a name lookup. A request that must
+// not wait on scoring takes the cached run, however old, and leaves a refresh
+// running behind it; the notice says when there is nothing cached yet.
+func (s server) searchRun(ctx context.Context, market string) (autotrader.ScoringRun, string) {
+	if !s.defers(ctx) {
+		run, _ := s.newestRun(ctx, market)
+		return run, ""
+	}
+	s.latest.refreshIfDue(ctx, market)
+	cached := s.latest.snapshot(market)
+	observe.CacheUsed(ctx, cached.fetched)
+	switch {
+	case !cached.fetched.IsZero():
+		return cached.run, ""
+	case cached.lastErr != nil:
+		return cached.run, "점수 회차를 불러올 수 없어 일부 종목이 검색에서 빠졌습니다."
+	}
+	return cached.run, "점수 회차를 불러오는 중이라 일부 종목이 검색에서 빠졌습니다. 잠시 후 다시 검색해 주세요."
+}
+
+// findSymbols returns the matches and, when the run rows could not be searched,
+// the reason.
+func (s server) findSymbols(ctx context.Context, selected selection, term string) ([]symbolChoice, string) {
 	if cryptoMarket(selected.Market) {
 		return s.findCryptoSymbols(ctx, term)
 	}
 	bySymbol := make(map[string][]string)
-	if run, ok := s.newestRun(ctx, selected.Market); ok {
-		for _, rows := range run.Boards {
-			for _, row := range rows {
-				addSymbolName(bySymbol, row.Symbol, row.Name)
-			}
+	run, notice := s.searchRun(ctx, selected.Market)
+	for _, rows := range run.Boards {
+		for _, row := range rows {
+			addSymbolName(bySymbol, row.Symbol, row.Name)
 		}
 	}
 	if s.movers != nil && selected.Market == "kr" {
@@ -116,7 +147,7 @@ func (s server) findSymbols(ctx context.Context, selected selection, term string
 		}
 		return choices[i].Name < choices[j].Name
 	})
-	return choices
+	return choices, notice
 }
 
 func addSymbolName(names map[string][]string, symbol, name string) {

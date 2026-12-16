@@ -2,17 +2,20 @@ package board
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/positionsim"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	"github.com/mgh3326/factortrail/internal/riskreward"
+	"golang.org/x/sync/singleflight"
 )
 
 // Virtual positions on the symbol chart (hk 8872). The operator opens a
@@ -44,8 +47,10 @@ type positionState struct {
 	src  PositionSource
 	bars chartapi.Source
 	mu   sync.Mutex
-	done map[positionKey]positionsim.Result
-	live map[positionKey]positionsim.Input
+	// flights joins the reads of one position that run at the same time.
+	flights singleflight.Group
+	done    map[positionKey]positionsim.Result
+	live    map[positionKey]positionsim.Input
 }
 
 type positionKey struct{ position, lastEvent int64 }
@@ -100,6 +105,70 @@ func (p *positionState) replay(ctx context.Context, rows []predictions.PositionE
 	}
 	p.live[key] = in
 	return res
+}
+
+const (
+	// replayParallel is how many positions of one chart read bars at once.
+	replayParallel = 4
+	// replayTimeout bounds one position's replay, however many days it reads.
+	replayTimeout = 30 * time.Second
+)
+
+// replayAll decides the fills of every position, a few at a time. With a wait
+// it returns what is decided by then and how many are still reading; those go
+// on and fill the caches for the next read.
+func (p *positionState) replayAll(ctx context.Context, groups [][]predictions.PositionEventRow, now time.Time, wait time.Duration) (results []positionsim.Result, pending int) {
+	slots := make(chan struct{}, replayParallel)
+	flights := make([]<-chan singleflight.Result, len(groups))
+	for i, rows := range groups {
+		key := strconv.FormatInt(rows[0].ID, 10) + "/" + strconv.FormatInt(rows[len(rows)-1].ID, 10)
+		flights[i] = p.flights.DoChan(key, func() (value any, err error) {
+			// DoChan re-panics where nothing recovers it.
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("position replay panic: %v", r)
+				}
+			}()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), replayTimeout)
+			defer cancel()
+			return p.replay(bounded, rows, now), nil
+		})
+	}
+	var expired <-chan time.Time
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		expired = timer.C
+	}
+	late := false
+	for _, flight := range flights {
+		var answer singleflight.Result
+		ready := false
+		if !late {
+			select {
+			case answer = <-flight:
+				ready = true
+			case <-expired:
+				late = true
+			}
+		}
+		if late && !ready {
+			select {
+			case answer = <-flight:
+				ready = true
+			default:
+			}
+		}
+		switch {
+		case !ready:
+			pending++
+		case answer.Err == nil:
+			results = append(results, answer.Val.(positionsim.Result))
+		}
+	}
+	return results, pending
 }
 
 // groupPositions splits rows (newest position first, each position's events in
@@ -169,7 +238,7 @@ func (s server) positionRows(ctx context.Context, sym, owner string) ([]predicti
 
 // loadPositions fills the panel of a chart and returns the replays for the
 // chart overlay. It is a no-op when positions are off.
-func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol, owner string, now time.Time) []positionsim.Result {
+func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol, owner string, now time.Time, wait chartWait) []positionsim.Result {
 	if s.positions == nil {
 		return nil
 	}
@@ -183,6 +252,8 @@ func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol,
 		v.PosHide = "로그인해야 가상 포지션을 볼 수 있습니다."
 		return nil
 	}
+	ctx, stage := observe.Start(ctx, observe.StageChartPositions)
+	defer stage.End()
 	rows, err := s.positionRows(ctx, sym, owner)
 	if err != nil {
 		v.Notes = append(v.Notes, "가상 포지션을 불러오지 못했습니다")
@@ -190,11 +261,10 @@ func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol,
 		v.PosHide = "가상 포지션을 불러오지 못해 버튼을 숨겼습니다. 잠시 후 다시 열어 주세요."
 		return nil
 	}
-	var results []positionsim.Result
+	results, pending := s.positions.replayAll(ctx, groupPositions(rows), now, wait.positions)
+	v.PosPending = pending
 	currency := lineCurrency(sym)
-	for _, group := range groupPositions(rows) {
-		res := s.positions.replay(ctx, group, now)
-		results = append(results, res)
+	for _, res := range results {
 		v.Positions = append(v.Positions, buildChartPosition(res, currency))
 	}
 	return results
@@ -202,6 +272,8 @@ func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol,
 
 // planOptions lists the plans of a symbol and flags those that can start a position.
 func (s server) planOptions(ctx context.Context, sym, currency string) []planOption {
+	ctx, stage := observe.Start(ctx, observe.StageChartPlans)
+	defer stage.End()
 	plans, err := s.plans.ListPlans(ctx, predictions.PlanFilter{Symbol: sym, Limit: 20})
 	if err != nil {
 		return nil

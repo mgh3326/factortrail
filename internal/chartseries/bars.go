@@ -11,6 +11,14 @@ import (
 type Request struct {
 	Market, Symbol, TF string
 	From, Until, AsOf  time.Time
+	// Patience is how long the reader waits for the chart API before a stored
+	// series that has bars is served instead; the stored read starts halfway
+	// through it. Zero waits for the API to finish.
+	Patience time.Duration
+	// Usable reports whether a stored series is worth serving early, such as
+	// one with a bar the caller will plot. Nil accepts any series with bars.
+	// It is a pointer so that Request stays comparable.
+	Usable *func(Result) bool
 }
 
 type Source interface {
@@ -22,6 +30,10 @@ type Result struct {
 	Source string
 	// Reasons describe evidence missing from the stored read.
 	Reasons []string
+	// Later is set when stored bars were served because the chart API had not
+	// answered in time. It yields the series the API went on to serve, and is
+	// closed without one when it served nothing.
+	Later <-chan Result
 }
 
 const (

@@ -68,7 +68,7 @@
     {{with .PosErr}}<p class="chart-note chart-pos-err" role="alert">{{.}}</p>{{end}}
     {{with .PosHide}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}
     {{if .PosOn}}
-    <details class="chart-pos-new"{{if not .Positions}} open{{end}}>
+    <details class="chart-pos-new"{{if not (or .Positions .PosPending)}} open{{end}}>
       <summary>새 포지션 시작</summary>
       <form class="chart-pos-form" method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="포지션 시작">
         <input type="hidden" name="action" value="open"><input type="hidden" name="market" value="{{.Market}}"><input type="hidden" name="symbol" value="{{.Symbol}}"><input type="hidden" name="tf" value="{{.TF}}">
@@ -106,6 +106,30 @@
         </fieldset>
       </form>
     </details>
+    {{template "chart-pos-list" .}}
+    {{end}}
+  </div>
+  {{end}}
+  {{if .Scores}}
+  <div class="chart-scores" role="group" aria-label="예측 채점">
+    <h3>예측 채점 <small class="muted">이 차트 구간 · 라이브와 블라인드는 합치지 않습니다</small></h3>
+    <div class="chart-scores-table"><table>
+      <thead><tr><th scope="col">구분</th><th scope="col">작성자</th><th scope="col">건수</th><th scope="col">적중</th><th scope="col">실패</th><th scope="col">진행 중</th><th scope="col">불명</th><th scope="col">적중률</th><th scope="col">평균 확률</th><th scope="col">Brier</th></tr></thead>
+      <tbody>{{range .Scores}}<tr{{if .Blind}} class="blind" data-mode="blind"{{else}} data-mode="live"{{end}}><th scope="row">{{.Label}}</th><td>{{.Author}}</td><td>{{.Count}}</td><td>{{.Hits}}</td><td>{{.Misses}}</td><td>{{.Pending}}</td><td>{{.Unknown}}</td><td>{{.HitRate}}</td><td>{{.AvgProbability}}</td><td>{{.Brier}}</td></tr>{{end}}</tbody>
+    </table></div>
+    <p class="muted chart-note">적중률은 적중÷(적중+실패), Brier는 채점된 예측만 · 대상 봉이 없거나 가격을 모르면 불명이며 실패로 세지 않습니다</p>
+  </div>
+  {{end}}
+  {{if .Notes}}<details class="chart-notes"><summary>참고 {{len .Notes}}건</summary>{{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}</details>{{end}}
+  {{if .HasPlot}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
+</section>
+{{end}}
+
+{{end}}
+
+{{define "chart-pos-list"}}<div id="chart-pos-list"{{with .PosRetry}} hx-get="{{.}}" hx-trigger="load delay:2s" hx-target="this" hx-swap="outerHTML"{{end}}>
+    {{if .PosPending}}<p class="muted chart-note" role="status" data-pos-pending>가상 포지션 {{.PosPending}}개의 체결을 계산하고 있습니다</p>
+    {{else if .PosOn}}
     {{range .Positions}}
     <article class="chart-pos" data-position="{{.ID}}" data-status="{{.StatusKey}}">
       <div class="chart-pos-live" data-pos-live="{{.ID}}">{{template "chart-pos-live" .}}</div>
@@ -140,25 +164,8 @@
       {{end}}
     </article>
     {{else}}<p class="muted chart-note">이 심볼의 가상 포지션이 없습니다.</p>{{end}}
-    {{end}}
-  </div>
-  {{end}}
-  {{if .Scores}}
-  <div class="chart-scores" role="group" aria-label="예측 채점">
-    <h3>예측 채점 <small class="muted">이 차트 구간 · 라이브와 블라인드는 합치지 않습니다</small></h3>
-    <div class="chart-scores-table"><table>
-      <thead><tr><th scope="col">구분</th><th scope="col">작성자</th><th scope="col">건수</th><th scope="col">적중</th><th scope="col">실패</th><th scope="col">진행 중</th><th scope="col">불명</th><th scope="col">적중률</th><th scope="col">평균 확률</th><th scope="col">Brier</th></tr></thead>
-      <tbody>{{range .Scores}}<tr{{if .Blind}} class="blind" data-mode="blind"{{else}} data-mode="live"{{end}}><th scope="row">{{.Label}}</th><td>{{.Author}}</td><td>{{.Count}}</td><td>{{.Hits}}</td><td>{{.Misses}}</td><td>{{.Pending}}</td><td>{{.Unknown}}</td><td>{{.HitRate}}</td><td>{{.AvgProbability}}</td><td>{{.Brier}}</td></tr>{{end}}</tbody>
-    </table></div>
-    <p class="muted chart-note">적중률은 적중÷(적중+실패), Brier는 채점된 예측만 · 대상 봉이 없거나 가격을 모르면 불명이며 실패로 세지 않습니다</p>
-  </div>
-  {{end}}
-  {{if .Notes}}<details class="chart-notes"><summary>참고 {{len .Notes}}건</summary>{{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}</details>{{end}}
-  {{if .HasPlot}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
-</section>
-{{end}}
-
-{{end}}
+    {{else}}{{with .PosHide}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}{{end}}
+  </div>{{end}}
 
 {{define "chart-fakeout-table"}}<div class="chart-scores-table"><table>
     <thead><tr><th scope="col">봉(KST)</th><th scope="col">방향</th><th scope="col">구조 · 봉에서의 가격</th><th scope="col">진입(다음 봉 시가)</th><th scope="col">손절</th><th scope="col">1차 목표</th><th scope="col">1차 목표까지 R</th><th scope="col">결과</th></tr></thead>

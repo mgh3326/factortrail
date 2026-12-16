@@ -34,6 +34,10 @@ type entry[V any] struct {
 	err    error
 	at     time.Time
 	flight *flight[V]
+	// checked is when the last Revalidate of value ended; revalidating marks
+	// one in progress.
+	checked      time.Time
+	revalidating bool
 }
 
 // flight is one load in progress. Its outcome is handed to every Get that
@@ -108,6 +112,74 @@ func (c *Cache[K, V]) Get(ctx context.Context, key K, load func(context.Context)
 
 		return c.finish(key, e, f, load, ctx)
 	}
+}
+
+// Put holds value for key, as a load that just succeeded would. A load already
+// running for key publishes its own outcome instead.
+func (c *Cache[K, V]) Put(key K, value V) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[K]*entry[V])
+	}
+	e := c.entries[key]
+	if e == nil {
+		e = &entry[V]{}
+		c.entries[key] = e
+		c.order = append(c.order, key)
+		c.evict(key)
+	}
+	if e.flight == nil {
+		e.value, e.err, e.at = value, nil, c.now()
+	}
+}
+
+// DeleteFunc drops the held values drop reports true for. Loads in progress are
+// left alone.
+func (c *Cache[K, V]) DeleteFunc(drop func(K, V) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, e := range c.entries {
+		if e.flight == nil && e.err == nil && drop(key, e.value) {
+			delete(c.entries, key)
+			c.forget(key)
+		}
+	}
+}
+
+// Revalidate reloads a held value in the background once it was last loaded or
+// checked at least after ago. The caller never waits: Get keeps answering the
+// held value, a successful load replaces it and a failed one keeps it. One
+// reload runs per key; a key with no held value is left alone.
+func (c *Cache[K, V]) Revalidate(ctx context.Context, key K, after time.Duration, load func(context.Context) (V, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	if e == nil || e.flight != nil || e.err != nil || e.revalidating {
+		return
+	}
+	now := c.now()
+	if now.Sub(e.at) < after || now.Sub(e.checked) < after {
+		return
+	}
+	e.revalidating = true
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		var value V
+		ok := false
+		defer func() {
+			// This goroutine has no request to recover a panic for it.
+			_ = recover()
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			e.revalidating, e.checked = false, c.now()
+			if ok && c.entries[key] == e && e.flight == nil {
+				e.value, e.at = value, e.checked
+			}
+		}()
+		loaded, err := load(ctx)
+		value, ok = loaded, err == nil
+	}()
 }
 
 // finish runs the load for the entry this Get owns and publishes its outcome.

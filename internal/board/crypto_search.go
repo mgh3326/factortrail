@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"strings"
@@ -95,20 +96,12 @@ func binancePair(symbol string) (base, quote string, ok bool) {
 	return base, binanceQuote, ok && base != ""
 }
 
-// cryptoRunEntries adds the pairs of a market's cached latest run. The cache
-// is the board's own; it falls back to one read of the run only when this
-// market has never been opened.
-func (s server) cryptoRunEntries(ctx context.Context, market string, add func(cryptoEntry)) {
-	run := s.latest.snapshot(market).run
-	if run.ID == "" {
-		summaries, err := s.source.LatestRun(ctx, market)
-		if err != nil || len(summaries) == 0 {
-			return
-		}
-		if run, err = s.source.Run(ctx, market, summaries[0].ID); err != nil {
-			return
-		}
-	}
+// cryptoRunEntries adds the pairs of a market's cached latest run and returns
+// a notice when that run could not be searched. The cache is the board's own;
+// searchRun reads it, or in the legacy mode reads the run once when this market
+// has never been opened.
+func (s server) cryptoRunEntries(ctx context.Context, market string, add func(cryptoEntry)) string {
+	run, notice := s.searchRun(ctx, market)
 	for board, rows := range run.Boards {
 		// A futures board lists USD-M contracts; the chart reads spot only
 		// (futures charts are out of scope), so they are not offered here.
@@ -129,11 +122,13 @@ func (s server) cryptoRunEntries(ctx context.Context, market string, add func(cr
 			}
 		}
 	}
+	return notice
 }
 
 // cryptoEntries is the search index of both venues: the cached latest runs
-// plus the Binance spot list.
-func (s server) cryptoEntries(ctx context.Context) []cryptoEntry {
+// plus the Binance spot list, with the notice of a venue whose run was not
+// searched.
+func (s server) cryptoEntries(ctx context.Context) ([]cryptoEntry, string) {
 	byKey := make(map[string]*cryptoEntry)
 	var order []string
 	add := func(e cryptoEntry) {
@@ -150,8 +145,8 @@ func (s server) cryptoEntries(ctx context.Context) []cryptoEntry {
 			}
 		}
 	}
-	s.cryptoRunEntries(ctx, "upbit", add)
-	s.cryptoRunEntries(ctx, "binance", add)
+	upbitNotice := s.cryptoRunEntries(ctx, "upbit", add)
+	binanceNotice := s.cryptoRunEntries(ctx, "binance", add)
 	for _, in := range s.catalog.instruments(ctx, nowFunc()) {
 		add(cryptoEntry{Market: "binance", Symbol: in.Symbol, Base: in.Base, Quote: in.Quote})
 	}
@@ -159,7 +154,7 @@ func (s server) cryptoEntries(ctx context.Context) []cryptoEntry {
 	for _, key := range order {
 		out = append(out, *byKey[key])
 	}
-	return out
+	return out, cmp.Or(upbitNotice, binanceNotice)
 }
 
 func containsFold(list []string, value string) bool {
@@ -176,7 +171,7 @@ const maxCryptoChoices = 30
 // findCryptoSymbols answers one crypto query across both venues. A pair is
 // listed per venue with its quote and venue in the label, exact base or code
 // matches first.
-func (s server) findCryptoSymbols(ctx context.Context, term string) []symbolChoice {
+func (s server) findCryptoSymbols(ctx context.Context, term string) ([]symbolChoice, string) {
 	needle := strings.ToLower(strings.TrimSpace(term))
 	type ranked struct {
 		rank   int
@@ -184,7 +179,8 @@ func (s server) findCryptoSymbols(ctx context.Context, term string) []symbolChoi
 		base   string
 	}
 	var found []ranked
-	for _, e := range s.cryptoEntries(ctx) {
+	entries, notice := s.cryptoEntries(ctx)
+	for _, e := range entries {
 		rank, name := cryptoMatch(e, needle)
 		if rank < 0 {
 			continue
@@ -215,7 +211,7 @@ func (s server) findCryptoSymbols(ctx context.Context, term string) []symbolChoi
 	for i, f := range found {
 		out[i] = f.choice
 	}
-	return out
+	return out, notice
 }
 
 // cryptoMatch ranks e against a lowercase needle: 0 for an exact code, pair or

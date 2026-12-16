@@ -140,7 +140,7 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				runs[i], errs[i] = s.symbolRun(ctx, market, summary.ID, symbol)
+				runs[i], errs[i] = s.symbolRows(ctx, market, summary.ID, symbol)
 			}()
 		}
 		wg.Wait()
@@ -824,16 +824,7 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 		latestItemLine(research, "first-news", "뉴스"),
 		latestItemLine(research, "first-disclosure", "공시"),
 	}
-	var own planView
-	var ownPlan *autotrader.DerivedLevelPlan
-	if history.current != nil {
-		ownPlan, _ = attachPlan(history.current.row, history.current.board, history.current.run.ID)
-		evidence := planEvidence{OrdersReason: "회고 상세에서 조회", StrategyReason: "회고 상세에서 조회"}
-		if detail {
-			evidence = s.planEvidenceFor(ctx, market, ownPlan)
-		}
-		own = planAsOf(history.current, nowFunc(), evidence)
-	}
+	own, ownPlan := s.rowPlan(ctx, market, history.current, detail)
 	view.Plan = own
 	view.Judgement = []firstLine{decision, storedPlanLine(history, own)}
 	if market == "upbit" {
@@ -855,6 +846,19 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 		view.RetroOpen = prices != nil && prices.Retro
 	}
 	return view
+}
+
+// rowPlan is the current row's own plan with the stage evidence read for it.
+func (s server) rowPlan(ctx context.Context, market string, current *symbolRun, detail bool) (planView, *autotrader.DerivedLevelPlan) {
+	if current == nil {
+		return planView{}, nil
+	}
+	plan, _ := attachPlan(current.row, current.board, current.run.ID)
+	evidence := planEvidence{OrdersReason: "회고 상세에서 조회", StrategyReason: "회고 상세에서 조회"}
+	if detail {
+		evidence = s.planEvidenceFor(ctx, market, plan)
+	}
+	return planAsOf(current, nowFunc(), evidence), plan
 }
 
 // withSince carries the first screen's baseline to a later fragment read.

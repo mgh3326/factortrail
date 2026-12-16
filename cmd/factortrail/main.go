@@ -483,7 +483,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		opts = append(opts, board.WithOrderBoard(orders))
 	}
-	opts = append(opts, board.WithSwing(source), board.WithSignals(source))
+	opts = append(opts, board.WithSwing(source), board.WithSignals(source), board.WithDeferredScoring())
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err
@@ -515,6 +515,11 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if tape != nil {
 			go tape.Run(ctx)
 		}
+	}
+	// Read each market's newest run once in the background, so the first
+	// symbol search has rows to search without waiting.
+	if warm, ok := handler.(interface{ WarmScoring() }); ok {
+		warm.WarmScoring()
 	}
 	mcpHandler, err := mcp.NewHandler(mcp.Options{
 		Profile:    cfg.Profile,
