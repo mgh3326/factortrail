@@ -32,12 +32,12 @@ type fvgBar struct {
 }
 
 type fairValueGap struct {
-	Bull                   bool
-	From, Confirmed        time.Time
-	Bottom, Mid, Top, Stop *big.Rat
-	WidthPct               *big.Rat // fraction of mid
-	State                  fvgState
-	First                  [fvgStateCount]time.Time // contact times are bar opens
+	Bull                       bool
+	From, Confirmed            time.Time
+	Bottom, Mid, Top, Stop, T1 *big.Rat
+	WidthPct                   *big.Rat // fraction of mid
+	State                      fvgState
+	First                      [fvgStateCount]time.Time // contact times are bar opens
 }
 
 func fairValueGapsV1(bars []fvgBar, pivots []obPivot) []fairValueGap {
@@ -63,11 +63,41 @@ func fairValueGapsV1(bars []fvgBar, pivots []obPivot) []fairValueGap {
 			gap.WidthPct.Quo(gap.WidthPct, gap.Mid)
 		}
 		gap.Stop = fvgStop(bars, pivots, i, gap)
+		gap.T1 = fvgImpulseTarget(gap, bars[i:])
 		gap.First[fvgUntouched] = gap.Confirmed
 		gap.walk(bars[i+3:])
 		gaps = append(gaps, gap)
 	}
 	return gaps
+}
+
+// fvgImpulseTarget uses the formation extreme and its consecutive extension
+// before the first stall or retest. The replay chart supplies only visible bars.
+func fvgImpulseTarget(g fairValueGap, bars []fvgBar) *big.Rat {
+	extreme := func(b fvgBar) *big.Rat {
+		if g.Bull {
+			return b.High
+		}
+		return b.Low
+	}
+	target := extreme(bars[0])
+	for _, bar := range bars[1:3] {
+		if price := extreme(bar); g.compare(price, target) > 0 {
+			target = price
+		}
+	}
+	near := g.Top
+	if !g.Bull {
+		near = g.Bottom
+	}
+	for _, bar := range bars[3:] {
+		if !bar.OK || !bar.Closed || !bar.Follows || g.compare(g.wick(bar), near) <= 0 ||
+			g.compare(extreme(bar), target) <= 0 {
+			break
+		}
+		target = extreme(bar)
+	}
+	return target
 }
 
 // compare orders prices from the near edge toward the far edge in both directions.

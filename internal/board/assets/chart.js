@@ -425,6 +425,15 @@
           ctx.stroke();
         }
 
+        const target = gap.t1_y ? candles.priceToCoordinate(gap.t1_y) : null;
+        if (target != null) {
+          ctx.strokeStyle = color;
+          ctx.setLineDash([2 * px, 3 * px]);
+          ctx.beginPath();
+          ctx.moveTo(start * px, target * py);
+          ctx.lineTo(flip * px, target * py);
+          ctx.stroke();
+        }
         segment(start, flip, false);
         if (gap.flip_t != null) segment(flip, end, true);
       }
