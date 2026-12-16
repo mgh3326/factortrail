@@ -64,6 +64,12 @@ type chartView struct {
 	FVGWideRows []chartFVGRow
 	// PatternRows lists every pattern-v1 candidate, newest first.
 	PatternRows []chartPatternRow
+	// FakeoutOn says the chart takes false-breakout signals, found or not.
+	FakeoutOn bool
+	// FakeoutRows are the false-breakout signals, newest first.
+	FakeoutRows []fakeoutRow
+	// FakeoutErr says why the signals could not be computed.
+	FakeoutErr  string
 	Practice    *practiceView
 	PracticeURL string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
@@ -341,6 +347,7 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 	in.lines = extras.lines
 	posResults := extras.addTo(&view)
 	buildChartData(&view, in)
+	s.addFakeouts(ctx, &view, in)
 	addPositionOverlay(view.Data, posResults)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
@@ -452,6 +459,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	detection := chartseries.Detect(q, bars)
 	in.pivots = chartPivotRows(detection.Pivots, currency)
 	in.patterns = chartseries.DetectPatterns(q.AsOf, bars, detection.Pivots)
+	in.series, in.swings = bars, detection.Pivots
 	if detection.Incomplete {
 		unknowns = append(unknowns, chartUnknown{"data", "incomplete_evidence"})
 	}

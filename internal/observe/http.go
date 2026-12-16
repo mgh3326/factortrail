@@ -54,7 +54,7 @@ var boardRoutes = map[string]bool{
 	"/live-rsi": true, "/live-rsi/request": true,
 	"/movers": true, "/movers/market-snapshot": true, "/movers/upbit-snapshot": true,
 	"/kr-analysis": true, "/kr-analysis/run": true, "/kr-analysis/benchmark": true, "/kr-analysis/status": true,
-	"/plans": true, "/signals": true, "/zones": true, "/patterns": true, "/industry": true, "/events": true,
+	"/plans": true, "/signals": true, "/zones": true, "/patterns": true, "/fakeouts": true, "/industry": true, "/events": true,
 	"/strategies": true, "/strategies/confirm": true, "/strategies/approve": true, "/strategies/pause": true,
 	"/orders": true, "/collection-status": true,
 	"/order-approvals": true, "/order-approvals/proposal": true, "/order-approvals/confirm": true,

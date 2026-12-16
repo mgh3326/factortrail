@@ -629,6 +629,11 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_questions TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_items TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_answers TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_reveals TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_grades TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
@@ -714,6 +719,49 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'SE
 `practice_fakeout_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
 
 결과는 저장하지 않고 읽을 때마다 커서 다음 봉부터 기한까지 계산합니다. 자동 판정은 재생 커서까지의 봉으로 제한하며, **현재까지 결과 확인**은 해당 기록만 최신 마감 봉까지 확인합니다. 긴 구간과 오래된 기록은 이 동작으로 다시 조회할 수 있습니다. 상승은 고가로 목표, 저가로 접촉·손절을 보고 하락은 반대로 판단합니다. 첫 접촉과 목표의 순서를 같은 봉에서 알 수 없거나 같은 봉에 손절과 목표가 있으면 순서 불명입니다. 미접촉 시각은 기한의 마지막 봉이며 접촉·종가 이탈 시각은 각 수준에 처음 도달한 봉의 시작입니다. 집계율은 판정 완료 건을 분모로 쓰고 진행 중·자료 부족·순서 불명은 분모에서 뺍니다.
+
+### 차트 문제 (hk 9182)
+
+Claude가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 후 문항별로 채점합니다. 저장 위치는 같은 쓰기 DSN의 `factortrail` 스키마이며 마이그레이션 `0012_chart_quiz`가 표 다섯 개(`quiz_questions`, `quiz_items`, `quiz_answers`, `quiz_reveals`, `quiz_grades`)를 만듭니다. 다섯 표는 모두 **추가만** 됩니다: UPDATE·DELETE·TRUNCATE는 `serve` 역할에 GRANT가 없고 트리거(`ENABLE ALWAYS`)가 소유 역할에게도 거부합니다(소유자가 트리거를 끄는 경우는 위 예측 표와 같은 예외). `created_at`은 DB 시계가 찍고 클라이언트 값은 덮어씁니다.
+
+- 문제: `symbol`(`EXCHANGE:TICKER`), `tf`(`15m`·`1h`·`4h`·`12h`·`1d`), `cutoff_at`(운영자가 보는 데이터의 끝, 기록 시각 이전), `outcome_until`(정답을 판단하는 구간의 끝), `mode`(`resolved`는 `outcome_until`이 이미 지나야 함, `live`), `prompt`, 선택 `source_ref`·`round_key`, 문항 1–20개. 정답 전 봉은 `chart_bars_until`에 `cutoff_at`을 주어 읽습니다(`chart_bars_until`에는 `12h`가 없으므로 `12h` 문제는 `4h` 봉으로 봅니다).
+- 문항: `concept`(일반 기술적 분석 용어의 소문자 키), `lecture_tags`(번호, 비어 있어도 됨), `kind`, `answer_key`, `evidence`(근거 봉 시각·가격 1개 이상), `explanation`.
+
+| `kind` | `answer_key` | 자동 채점(`grader=auto`) |
+| --- | --- | --- |
+| `identify` | `{concept, anchors:[{bar_open_at, price?}], tolerance_pct?}` | 개념이 같고 키의 모든 지점이 같은 `tf` 2봉 이내·가격 허용 오차(기본 0.5%) 안이면 `correct`, 개념만 맞으면 `partial`, 아니면 `incorrect` |
+| `level` | `{field, price, tolerance_pct?}` — `field`는 `entry`·`stop`·`target`·`invalidation`·`box_top`·`box_bottom`·`neckline`·`tp1`·`tp2` | 허용 오차 안이면 `correct`, 아니면 `incorrect` |
+| `yes_no` | `{value}` | 일치 |
+| `choice` | `{options:[…], correct:[번호…]}` (0부터) | 고른 집합이 정확히 일치 |
+| `plan` | `{entry, stop, tp1, tp2?, r?, decision: enter\|wait\|pass, tolerance_pct?:{entry,stop,tp1,tp2}}` | `decision`이 다르면 `incorrect`; 같고 모든 가격이 가격별 허용 오차 안이며 R이 맞으면 `correct`, 아니면 `partial`. R은 `\|tp1−entry\| ÷ \|entry−stop\|`이며 키나 답 자체의 계획에서 계산한 값과 0.1 안이어야 합니다 |
+| `free` | `{text?}` | 없음. `claude` 채점만 |
+| `outcome_guess` | `{direction: up\|down\|range, first_hit?: target\|stop\|none}` | `resolved`만. 방향(키에 `first_hit`이 있으면 함께)이 맞으면 `correct`, 일부만 맞으면 `partial`. 서버는 봉을 읽지 않으며 키는 출제자가 `outcome_until` 구간을 보고 적은 판단입니다. `live`는 `direction`을 생략할 수 있고 자동 채점하지 않습니다 |
+
+- 답: `answered_by`(`operator`·`claude_for_operator`), 키와 같은 모양의 `answer`, `rationale`(`identify`는 필수). 근거 서술은 자동 채점하지 않고 `quiz_grade_record`의 `claude` 채점으로 남깁니다. 답 하나에 채점이 여러 개면 가장 나중 것이 현재 값입니다.
+- 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다.
+- 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다.
+- MCP 도구: `quiz_question_save`, `quiz_answer_record`, `quiz_reveal`, `quiz_grade_record`, `quiz_list`(`round_key`, `concept`, `lecture_tag`, `status`=`answered`\|`revealed`, `limit`), `quiz_get`. 오류는 `invalid_argument`, `not_found`, `rejected`, `store_unavailable`입니다.
+
+#### 도구가 커넥터에 나타나는 조건
+
+`quiz_*` 도구는 `chart_prediction_record`·`chart_bars_until`과 조건이 같습니다. **`retro` 프로필**(`--profile retro` 또는 `FACTORTRAIL_PROFILE=retro`)이고 **`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`이 비어 있지 않으면** 등록됩니다. 새 환경 변수·플래그·프로필 표 항목은 없습니다. `board` 프로필의 `/mcp`는 `board_page`만 있습니다.
+
+이 두 조건을 갖춘 인스턴스인데 claude.ai 커넥터 목록에 위 도구가 없으면 서버 설정이 숨기는 것이 아닙니다. 커넥터가 그 인스턴스의 `retro` `/mcp`를 가리키는지 확인하고, 커넥터를 다시 연결하거나 새 대화를 여세요(클라이언트가 이전 도구 목록을 들고 있는 경우). 커넥터 설정에서 도구를 꺼 두지 않았는지도 확인합니다.
+
+배포 순서:
+
+1. `0012_chart_quiz`가 든 이미지를 준비하고, 승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행합니다(아직 적용하지 않은 앞 마이그레이션도 함께 적용됩니다).
+2. 실제 serve DSN의 역할(`ft_serve`가 기본 예시)에 아래 권한을 부여합니다. 새 ID는 identity 열이라 시퀀스 GRANT는 필요 없습니다.
+
+   ```sql
+   GRANT SELECT, INSERT ON factortrail.quiz_questions, factortrail.quiz_items, factortrail.quiz_answers,
+       factortrail.quiz_reveals, factortrail.quiz_grades TO ft_serve;
+   SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AS quiz_ready
+   FROM unnest(ARRAY['quiz_questions', 'quiz_items', 'quiz_answers', 'quiz_reveals', 'quiz_grades']) AS t,
+        unnest(ARRAY['SELECT', 'INSERT']) AS p;
+   ```
+
+3. `quiz_ready`가 `true`인지 확인한 뒤 이미지를 승격하고 커넥터를 다시 연결합니다. 1·2를 빠뜨리면 도구는 목록에 보이지만 호출이 `store_unavailable`로 답합니다.
 
 ### Run-stored events
 

@@ -13,7 +13,7 @@
   <div class="chart-panes"></div>
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>
-  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-toggle" checked> FVG</label>{{if $.FilterFVG}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-width" checked> 폭 ≥ 0.1%</label>{{end}}{{if .Patterns}}<label class="chart-toggle"><input type="checkbox" class="chart-pat-toggle" checked> 차트 패턴</label>{{end}}</div>
+  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-toggle" checked> FVG</label>{{if $.FilterFVG}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-width" checked> 폭 ≥ 0.1%</label>{{end}}{{if .Patterns}}<label class="chart-toggle"><input type="checkbox" class="chart-pat-toggle" checked> 차트 패턴</label>{{end}}{{if $.FakeoutOn}}<label class="chart-toggle"><input type="checkbox" class="chart-fakeout-toggle" checked> 거짓 돌파</label>{{end}}</div>
   {{if $.FilterFVG}}<p class="muted chart-legend">FVG 목록과 박스는 기본으로 폭 ≥ 0.1%만 표시합니다</p>{{end}}
   {{if $.CanDraw}}
   <form class="chart-draw" hidden method="post" action="/symbol/chart/lines" hx-post="/symbol/chart/lines" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="선 그리기">
@@ -37,6 +37,7 @@
   {{if .Fib}}<div class="muted chart-legend">{{range .Fib}}<p>{{.Summary}}</p>{{end}}<p>0=구간 끝, 1=구간 시작, 1 초과는 시작을 넘어선 연장(파선) · 수준은 구간이 확정된 봉부터만 그립니다</p></div>{{end}}
   {{if .OB}}<p class="muted chart-legend">오더블록 후보 · {{(index .OB 0).Rule}} · 초록 지지(하락 봉이 다음 상승 봉에 감싸임)·빨강 저항(반대), 박스 = 감싸인 봉의 몸통, 파선 = 손절(꼬리 끝), 눈금 = 진입 25%(상단)·25%(중간)·50%(하단), 점선 = 1차 목표(형성 시점까지 확정된 직전 스윙) · 1차 목표 도달 시 절반 청산, 손절을 체결 평균가로 이동 · 감싸는 봉이 마감될 때 박스가 고정되며 다시 그리지 않습니다 · 흐린 박스는 실패(손절·무효) · 최근 {{len .OB}}개(최대 20개)</p>{{end}}
   {{if .Patterns}}<p class="muted chart-legend">차트 패턴 · {{(index .Patterns 0).Rule}} · 실선은 넥라인과 다이아몬드 경계선 · 점선은 앵커를 잇는 형태선 · 긴 파선 손절(손잡이 저점) · 짧은 파선 목표 1차/2차 · 사각 배지는 상태가 정해진 봉 · 흐린 선은 무효·손절·반려 · 규칙 상수(우리가 정한 값): 극값·림 오차 ≤ 0.2×깊이, 컵 각 다리 ≥ 5봉, 바닥 ¼ 구간 ≥ 3봉, 손잡이 비율 ≤ 0.5(참고 0.3) · 마감 봉과 확정 피벗만 사용</p>{{end}}
+  {{if $.FakeoutOn}}<p class="muted chart-legend">거짓 돌파 표시 · ▲ 하락 함정(롱) ▼ 상승 함정(숏) · 마감한 봉의 꼬리가 구조를 넘고 종가가 되돌아온 봉 · 되돌린 구조는 아래 후보 표</p>{{end}}
   {{if .Drawn}}<p class="muted chart-legend">그린 선 · 황색 실선은 저장한 수평선·추세선·채널(오른쪽 끝까지 연장), 작은 점은 앵커 · 저장한 시각이 속한 봉 이후에 마감한 {{$.TF}} 봉의 종가로 판단합니다({{drawnRule}})</p>{{end}}
   {{if .Marks}}<p class="muted chart-legend">예측 표시 · ▲ 위쪽 예측 ▼ 아래쪽 예측 · 초록 적중 · 주황 실패 · 회색 진행 중/불명 · 점선 선분은 블라인드(과거 시점 재현) · ✓ 적중 ✗ 실패 ? 불명</p>{{end}}
   {{end}}
@@ -161,6 +162,11 @@
 
 {{end}}
 
+{{define "chart-fakeout-table"}}<div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">봉(KST)</th><th scope="col">방향</th><th scope="col">구조 · 봉에서의 가격</th><th scope="col">진입(다음 봉 시가)</th><th scope="col">손절</th><th scope="col">1차 목표</th><th scope="col">1차 목표까지 R</th><th scope="col">결과</th></tr></thead>
+    <tbody>{{range .}}<tr data-fakeout="{{.DirectionKey}}"><th scope="row">{{.Time}}</th><td>{{.Direction}}</td><td>{{range .Structures}}<div>{{.KindLabel}} · {{.Name}} · {{.Price}}</div>{{end}}</td><td>{{.Entry}}</td><td>{{.Stop}}</td><td>{{.Target}}{{with .TargetName}} <span class="muted">{{.}}</span>{{end}}</td><td>{{.R}}</td><td>{{.Outcome}}</td></tr>{{end}}</tbody>
+  </table></div>{{end}}
+
 {{define "chart-status-table"}}<div class="chart-scores-table"><table>
     <thead><tr><th scope="col">선</th><th scope="col">선 가격(기준 봉)</th><th scope="col">마지막 마감</th><th scope="col">돌파</th><th scope="col">형성 중 봉</th></tr></thead>
     <tbody>{{range .}}<tr data-line="{{.Kind}}"><th scope="row">{{.Name}}</th><td>{{.Price}}</td><td>{{.Close}}</td><td>{{.Cross}}</td><td>{{.Forming}}</td></tr>{{end}}</tbody>
@@ -190,6 +196,16 @@
 <div class="chart-fvg-wide-list">{{template "chart-fvg-list" .FVGWideRows}}</div>
 <div class="chart-fvg-all-list" hidden>{{template "chart-fvg-list" .FVGRows}}</div>
 {{else}}{{template "chart-fvg-list" .FVGRows}}{{end}}
+{{if .FakeoutRows}}
+<div class="chart-scores chart-fakeouts" role="group" aria-label="거짓 돌파 후보">
+  <h3>거짓 돌파 후보 <small class="muted">이 구간 {{len .FakeoutRows}}건 · 최신순 · 마감 봉만 · <a href="/fakeouts">전체 종목 목록</a></small></h3>
+  {{template "chart-fakeout-table" .RecentFakeouts}}
+  {{if .OlderFakeouts}}<details class="chart-fakeout-more"><summary>나머지 {{len .OlderFakeouts}}건 펼치기</summary>
+  {{template "chart-fakeout-table" .OlderFakeouts}}
+  </details>{{end}}
+  <p class="muted chart-note">봉이 열리기 전에 있던 구조만 판정 · 손절은 꼬리 끝에서 1틱 · 1차 목표는 신호 종가 너머의 가장 가까운 반대편 구조 · 결과는 다음 봉 시가 진입, 1차 목표에서 절반 청산, 나머지는 손절까지 보유</p>
+</div>
+{{end}}
 {{if .PatternRows}}
 <div class="chart-scores chart-patterns" role="group" aria-label="차트 패턴">
   <h3>차트 패턴 <small class="muted">{{len .PatternRows}}개 · pattern-v1 · 최신 순 · 마감 봉과 확정 피벗만 사용</small></h3>

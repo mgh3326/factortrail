@@ -1,0 +1,496 @@
+package predictions
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var quizTables = []string{"quiz_questions", "quiz_items", "quiz_answers", "quiz_reveals", "quiz_grades"}
+
+// dbQuiz is a resolved question whose window is over: identify (concept
+// order_block), level, free and outcome_guess.
+func dbQuiz() QuizQuestion {
+	cutoff := time.Now().UTC().Truncate(time.Hour).Add(-72 * time.Hour)
+	anchor := cutoff.Add(-10 * time.Hour).Format(time.RFC3339)
+	evidence := json.RawMessage(`{"anchors":[{"bar_open_at":"` + anchor + `"}]}`)
+	item := func(concept, kind, key string, tags ...int32) QuizItem {
+		return QuizItem{Concept: concept, Kind: kind, AnswerKey: json.RawMessage(key), Evidence: evidence, LectureTags: tags, Explanation: "x"}
+	}
+	return QuizQuestion{
+		Author: "claude", Symbol: "UPBIT:BTCKRW", TF: "1h", CutoffAt: cutoff, OutcomeUntil: cutoff.Add(48 * time.Hour),
+		Mode: QuizResolved, Prompt: "q1", RoundKey: "r1", SourceRef: "s1",
+		Items: []QuizItem{
+			item("order_block", QuizIdentify, `{"concept":"order_block","anchors":[{"bar_open_at":"`+anchor+`","price":"200"}]}`, 3, 4),
+			item("risk_reward", QuizLevel, `{"field":"stop","price":"100"}`),
+			item("support_resistance", QuizFree, `{}`),
+			item("fakeout", QuizOutcomeGuess, `{"direction":"up"}`, 9),
+		},
+	}
+}
+
+func saveQuiz(t *testing.T, s *Store, q QuizQuestion) QuizDetail {
+	t.Helper()
+	d, err := s.SaveQuizQuestion(t.Context(), q)
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	return d
+}
+
+// dbAnswer records an answer to item seq of the dbQuiz question d: right for
+// items 1 and 4, wrong for item 2, text for item 3.
+func dbAnswer(t *testing.T, s *Store, d QuizDetail, seq int) QuizAnswerRow {
+	t.Helper()
+	anchor := d.Question.CutoffAt.Add(-10 * time.Hour).Format(time.RFC3339)
+	answers := map[int]string{
+		1: `{"concept":"order_block","anchors":[{"bar_open_at":"` + anchor + `","price":"200"}]}`,
+		2: `{"field":"stop","price":"150"}`,
+		3: `{"text":"t"}`,
+		4: `{"direction":"up"}`,
+	}
+	row, err := s.InsertQuizAnswer(t.Context(), QuizAnswer{
+		QuestionID: d.Question.ID, ItemSeq: seq, AnsweredBy: AnsweredByClaudeForOperator, Answer: json.RawMessage(answers[seq]), Rationale: "why",
+	})
+	if err != nil {
+		t.Fatalf("answer item %d: %v", seq, err)
+	}
+	return row
+}
+
+func constraintOf(err error) string {
+	var rej *Rejected
+	if errors.As(err, &rej) {
+		return rej.Constraint
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.ConstraintName
+	}
+	return ""
+}
+
+func countRows(t *testing.T, s *Store, table string) int {
+	t.Helper()
+	var n int
+	if err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM factortrail."+table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// quizFlow runs a question from save to a claude grade on s and checks every
+// step; it is used for the owner and for the serve role.
+func quizFlow(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	saved := saveQuiz(t, s, dbQuiz())
+	id := saved.Question.ID
+	if saved.RevealedAt != nil || saved.Status() != QuizOpen || len(saved.Items) != 4 {
+		t.Fatalf("saved = %+v", saved)
+	}
+	if d := time.Since(saved.Question.CreatedAt); d < -time.Minute || d > time.Minute {
+		t.Errorf("created_at = %v, want the server clock", saved.Question.CreatedAt)
+	}
+	if !slices.Equal(saved.Items[0].LectureTags, []int32{3, 4}) || len(saved.Items[1].LectureTags) != 0 {
+		t.Errorf("lecture_tags = %v %v", saved.Items[0].LectureTags, saved.Items[1].LectureTags)
+	}
+	view, err := json.Marshal(saved.View())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"order_block", `"answer_key"`, `"evidence"`, `"explanation"`, `"source_ref"`} {
+		if strings.Contains(string(view), secret) {
+			t.Errorf("the saved view holds %s: %s", secret, view)
+		}
+	}
+
+	if _, err := s.InsertQuizAnswer(ctx, QuizAnswer{QuestionID: id, ItemSeq: 1, AnsweredBy: AnsweredByOperator,
+		Answer: json.RawMessage(`{"concept":"order_block","anchors":[]}`)}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("identify without a rationale: %v", err)
+	}
+	if _, err := s.InsertQuizAnswer(ctx, QuizAnswer{QuestionID: id, ItemSeq: 9, AnsweredBy: AnsweredByOperator,
+		Answer: json.RawMessage(`{"value":true}`)}); !errors.Is(err, ErrQuizNotFound) {
+		t.Errorf("unknown item: %v", err)
+	}
+	var answers []QuizAnswerRow
+	for seq := 1; seq <= 4; seq++ {
+		row := dbAnswer(t, s, saved, seq)
+		if row.AfterReveal || time.Since(row.CreatedAt) > time.Minute {
+			t.Errorf("answer %d = %+v", seq, row)
+		}
+		answers = append(answers, row)
+	}
+	_, err = s.InsertQuizGrade(ctx, QuizGrade{AnswerID: answers[2].ID, Grader: GraderClaude, Result: ResultCorrect})
+	if constraintOf(err) != "quiz_grades_not_revealed" {
+		t.Errorf("grade before the reveal: %v", err)
+	}
+	if d, err := s.QuizQuestionByID(ctx, id); err != nil || d.Status() != QuizAnswered || len(d.Answers) != 4 || len(d.Grades) != 0 {
+		t.Fatalf("answered = %+v, %v", d, err)
+	}
+
+	revealed, now, err := s.RevealQuizQuestion(ctx, id)
+	if err != nil || !now || revealed.RevealedAt == nil {
+		t.Fatalf("reveal = %v %v", now, err)
+	}
+	results := map[int]string{}
+	for _, g := range revealed.Grades {
+		if g.Grader != GraderAuto || g.Reason == nil {
+			t.Errorf("grade = %+v", g)
+		}
+		results[g.ItemSeq] = g.Result
+	}
+	want := map[int]string{1: ResultCorrect, 2: ResultIncorrect, 4: ResultCorrect}
+	if fmt.Sprint(results) != fmt.Sprint(want) || len(revealed.Grades) != 3 {
+		t.Errorf("auto grades = %v, want %v and none for the free item", results, want)
+	}
+	again, now, err := s.RevealQuizQuestion(ctx, id)
+	if err != nil || now || len(again.Grades) != 3 || !again.RevealedAt.Equal(*revealed.RevealedAt) {
+		t.Errorf("second reveal = %v %v %d grades", now, err, len(again.Grades))
+	}
+
+	// After the reveal an answer is kept and never scored.
+	late := dbAnswer(t, s, saved, 2)
+	if !late.AfterReveal {
+		t.Errorf("late answer = %+v", late)
+	}
+	_, err = s.InsertQuizGrade(ctx, QuizGrade{AnswerID: late.ID, Grader: GraderClaude, Result: ResultCorrect})
+	if constraintOf(err) != "quiz_grades_after_reveal" {
+		t.Errorf("score of a late answer: %v", err)
+	}
+	if _, err := s.InsertQuizGrade(ctx, QuizGrade{AnswerID: late.ID, Grader: GraderClaude, Result: ResultUngraded}); err != nil {
+		t.Errorf("ungraded note on a late answer: %v", err)
+	}
+
+	// The free item takes claude's grade only; a claude grade over an auto one
+	// becomes current.
+	_, err = s.InsertQuizGrade(ctx, QuizGrade{AnswerID: answers[2].ID, Grader: GraderOperator, Result: ResultCorrect})
+	if constraintOf(err) != "quiz_grades_free_grader" {
+		t.Errorf("operator grade of a free item: %v", err)
+	}
+	for _, g := range []QuizGrade{
+		{AnswerID: answers[2].ID, Grader: GraderClaude, Result: ResultPartial, Reason: "r"},
+		{AnswerID: answers[0].ID, Grader: GraderClaude, Result: ResultPartial},
+	} {
+		if _, err := s.InsertQuizGrade(ctx, g); err != nil {
+			t.Fatalf("grade %+v: %v", g, err)
+		}
+	}
+	if _, err := s.InsertQuizGrade(ctx, QuizGrade{AnswerID: 999999, Grader: GraderClaude, Result: ResultCorrect}); !errors.Is(err, ErrQuizNotFound) {
+		t.Errorf("grade of no answer: %v", err)
+	}
+	final, err := s.QuizQuestionByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := final.View().Items
+	if got := items[0].Answers[0]; got.Result != ResultPartial || len(got.Grades) != 2 {
+		t.Errorf("item 1 = %+v, want claude's later grade current", got)
+	}
+	if got := items[2].Answers[0]; got.Result != ResultPartial {
+		t.Errorf("free item = %+v", got)
+	}
+	if got := items[1].Answers[1]; !got.AfterReveal || got.Result != ResultUngraded {
+		t.Errorf("late answer in the view = %+v", got)
+	}
+}
+
+func TestQuizFromSaveToGrade(t *testing.T) {
+	quizFlow(t, migrated(t))
+}
+
+func TestQuizLookupsAndListFilters(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	if _, err := s.QuizQuestionByID(ctx, 1); !errors.Is(err, ErrQuizNotFound) {
+		t.Errorf("get: %v", err)
+	}
+	if _, _, err := s.RevealQuizQuestion(ctx, 1); !errors.Is(err, ErrQuizNotFound) {
+		t.Errorf("reveal: %v", err)
+	}
+	open := saveQuiz(t, s, dbQuiz())
+	answered := saveQuiz(t, s, dbQuiz())
+	dbAnswer(t, s, answered, 1)
+	dbAnswer(t, s, answered, 1)
+	other := dbQuiz()
+	other.RoundKey, other.Items = "r2", other.Items[1:2]
+	revealed := saveQuiz(t, s, other)
+	if _, _, err := s.RevealQuizQuestion(ctx, revealed.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(f QuizFilter) []int64 {
+		t.Helper()
+		rows, err := s.ListQuizQuestions(ctx, f)
+		if err != nil {
+			t.Fatalf("list %+v: %v", f, err)
+		}
+		out := []int64{}
+		for _, r := range rows {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	o, a, r := open.Question.ID, answered.Question.ID, revealed.Question.ID
+	for name, tc := range map[string]struct {
+		filter QuizFilter
+		want   []int64
+	}{
+		"all, newest first":          {QuizFilter{}, []int64{r, a, o}},
+		"round":                      {QuizFilter{RoundKey: "r1"}, []int64{a, o}},
+		"concept":                    {QuizFilter{Concept: "order_block"}, []int64{a, o}},
+		"lecture tag":                {QuizFilter{LectureTag: 9}, []int64{a, o}},
+		"concept and tag, one item":  {QuizFilter{Concept: "order_block", LectureTag: 3}, []int64{a, o}},
+		"concept and tag, two items": {QuizFilter{Concept: "order_block", LectureTag: 9}, []int64{}},
+		"answered":                   {QuizFilter{Status: QuizAnswered}, []int64{a}},
+		"revealed":                   {QuizFilter{Status: QuizRevealed}, []int64{r}},
+		"limit":                      {QuizFilter{Limit: 1}, []int64{r}},
+	} {
+		if got := ids(tc.filter); !slices.Equal(got, tc.want) {
+			t.Errorf("%s = %v, want %v", name, got, tc.want)
+		}
+	}
+	rows, err := s.ListQuizQuestions(ctx, QuizFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[0].Status != QuizRevealed || rows[1].Status != QuizAnswered || rows[1].AnsweredItems != 1 || rows[1].ItemCount != 4 || rows[2].Status != QuizOpen {
+		t.Errorf("rows = %+v", rows)
+	}
+}
+
+func TestQuizSaveIsOneTransaction(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	// The window of a resolved question must be over: the database's rule.
+	q := dbQuiz()
+	q.OutcomeUntil = time.Now().Add(time.Hour)
+	if _, err := s.SaveQuizQuestion(ctx, q); constraintOf(err) != "quiz_questions_resolved" {
+		t.Errorf("resolved with an open window: %v", err)
+	}
+	q.Mode = QuizLive
+	q.Items = q.Items[:1]
+	if _, err := s.SaveQuizQuestion(ctx, q); err != nil {
+		t.Errorf("live with an open window: %v", err)
+	}
+	q = dbQuiz()
+	q.CutoffAt, q.OutcomeUntil, q.Mode = time.Now().Add(time.Hour), time.Now().Add(2*time.Hour), QuizLive
+	q.Items = q.Items[1:2]
+	if _, err := s.SaveQuizQuestion(ctx, q); constraintOf(err) != "quiz_questions_cutoff" {
+		t.Errorf("cutoff in the future: %v", err)
+	}
+	// The last item fails in the database after the question and three items
+	// went in: nothing of them stays.
+	questions, items := countRows(t, s, "quiz_questions"), countRows(t, s, "quiz_items")
+	q = dbQuiz()
+	q.Items[3].Explanation = "a\x00b"
+	if _, err := s.SaveQuizQuestion(ctx, q); err == nil {
+		t.Fatal("a NUL byte was stored")
+	}
+	if got, gotItems := countRows(t, s, "quiz_questions"), countRows(t, s, "quiz_items"); got != questions || gotItems != items {
+		t.Errorf("after a failed save: %d questions %d items, want %d %d", got, gotItems, questions, items)
+	}
+}
+
+func TestQuizTablesAreAppendOnly(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	d := saveQuiz(t, s, dbQuiz())
+	dbAnswer(t, s, d, 1)
+	if _, _, err := s.RevealQuizQuestion(ctx, d.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	column := map[string]string{"quiz_questions": "prompt", "quiz_items": "explanation", "quiz_answers": "rationale",
+		"quiz_reveals": "created_at", "quiz_grades": "reason"}
+	for _, table := range quizTables {
+		before := countRows(t, s, table)
+		if before == 0 {
+			t.Fatalf("%s has no row to protect", table)
+		}
+		for name, sql := range map[string]string{
+			"update": "UPDATE factortrail." + table + " SET " + column[table] + " = " + column[table],
+			"delete": "DELETE FROM factortrail." + table,
+			// CASCADE gets past the foreign keys to the triggers.
+			"truncate": "TRUNCATE factortrail." + table + " CASCADE",
+			"replica":  "BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM factortrail." + table + "; COMMIT",
+		} {
+			if _, err := s.pool.Exec(ctx, sql); err == nil || !strings.Contains(err.Error(), "append-only") {
+				t.Errorf("%s %s: err = %v, want append-only refusal", table, name, err)
+			}
+		}
+		if got := countRows(t, s, table); got != before {
+			t.Errorf("%s rows = %d, want %d", table, got, before)
+		}
+	}
+}
+
+func TestQuizRawWritesAreStampedAndConstrained(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	d := saveQuiz(t, s, dbQuiz())
+	id := d.Question.ID
+	const old = "'2000-01-01T00:00:00Z'"
+	near := func(what, sql string, args ...any) {
+		t.Helper()
+		var at time.Time
+		if err := s.pool.QueryRow(ctx, sql, args...).Scan(&at); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if since := time.Since(at); since < -time.Minute || since > time.Minute {
+			t.Errorf("%s: client created_at survived: %v", what, at)
+		}
+	}
+	near("question", `INSERT INTO factortrail.quiz_questions (created_at, author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
+		VALUES (`+old+`, 'a', 'UPBIT:BTCKRW', '12h', now() - interval '2 days', now() - interval '1 day', 'resolved', 'q2') RETURNING created_at`)
+	var answerID int64
+	if err := s.pool.QueryRow(ctx, `INSERT INTO factortrail.quiz_answers (created_at, question_id, item_seq, answered_by, answer)
+		VALUES (`+old+`, $1, 2, 'operator', '{}') RETURNING id`, id).Scan(&answerID); err != nil {
+		t.Fatal(err)
+	}
+	near("answer", `SELECT created_at FROM factortrail.quiz_answers WHERE id = $1`, answerID)
+
+	refused := func(what, constraint, sql string, args ...any) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, sql, args...); constraintOf(err) != constraint {
+			t.Errorf("%s: err = %v, want %s", what, err, constraint)
+		}
+	}
+	question := `INSERT INTO factortrail.quiz_questions (author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
+		VALUES ('a', 'UPBIT:BTCKRW', $1, now() + $2::interval, now() + $3::interval, $4, 'q')`
+	refused("tf", "quiz_questions_tf", question, "2h", "-2 days", "-1 day", "resolved")
+	refused("mode", "quiz_questions_mode", question, "1h", "-2 days", "-1 day", "blind")
+	refused("cutoff ahead", "quiz_questions_cutoff", question, "1h", "1 hour", "2 hours", "live")
+	refused("outcome before cutoff", "quiz_questions_outcome", question, "1h", "-1 day", "-2 days", "live")
+	refused("resolved window open", "quiz_questions_resolved", question, "1h", "-1 day", "1 day", "resolved")
+	item := `INSERT INTO factortrail.quiz_items (question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation)
+		VALUES ($1, $2, $3, '{}', $4, '{}', '{}', '')`
+	refused("concept", "quiz_items_concept", item, id, 9, "Order Block", "free")
+	refused("kind", "quiz_items_kind", item, id, 9, "fvg", "essay")
+	refused("identify without rationale", "quiz_answers_rationale",
+		`INSERT INTO factortrail.quiz_answers (question_id, item_seq, answered_by, answer, rationale) VALUES ($1, 1, 'operator', '{}', ' ')`, id)
+	refused("answered_by", "quiz_answers_answered_by",
+		`INSERT INTO factortrail.quiz_answers (question_id, item_seq, answered_by, answer) VALUES ($1, 2, 'claude', '{}')`, id)
+	refused("answer to no item", "quiz_answers_item",
+		`INSERT INTO factortrail.quiz_answers (question_id, item_seq, answered_by, answer) VALUES ($1, 9, 'operator', '{}')`, id)
+
+	grade := `INSERT INTO factortrail.quiz_grades (created_at, question_id, item_seq, answer_id, grader, result)
+		VALUES (` + old + `, $1, $2, $3, $4, $5)`
+	refused("grade before the reveal", "quiz_grades_not_revealed", grade, id, 2, answerID, "claude", "correct")
+	near("reveal", `INSERT INTO factortrail.quiz_reveals (question_id, created_at) VALUES ($1, `+old+`) RETURNING created_at`, id)
+	refused("second reveal", "quiz_reveals_pkey", `INSERT INTO factortrail.quiz_reveals (question_id) VALUES ($1)`, id)
+	refused("grade of another item", "quiz_grades_answer", grade, id, 4, answerID, "claude", "correct")
+	refused("grader", "quiz_grades_grader", grade, id, 2, answerID, "rule", "correct")
+	refused("result", "quiz_grades_result", grade, id, 2, answerID, "claude", "good")
+	near("grade", grade+" RETURNING created_at", id, 2, answerID, "claude", "correct")
+}
+
+// The reveal and an answer of one question are serialised: an answer written
+// but not yet committed when the reveal starts is waited for and scored.
+func TestQuizRevealWaitsForAnAnswerInFlight(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	d := saveQuiz(t, s, dbQuiz())
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `INSERT INTO factortrail.quiz_answers (question_id, item_seq, answered_by, answer)
+		VALUES ($1, 2, 'operator', '{"field":"stop","price":"100"}')`, d.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		d   QuizDetail
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		got, _, err := s.RevealQuizQuestion(ctx, d.Question.ID)
+		done <- outcome{got, err}
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for waiting := 0; waiting == 0; time.Sleep(20 * time.Millisecond) {
+		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_database db ON db.oid = l.database
+			WHERE l.locktype = 'advisory' AND NOT l.granted AND db.datname = current_database()`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 0 && time.Now().After(deadline) {
+			t.Fatal("the reveal did not wait for the answer's lock")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if len(got.d.Answers) != 1 || got.d.Answers[0].AfterReveal || len(got.d.Grades) != 1 || got.d.Grades[0].Result != ResultCorrect {
+		t.Errorf("answers %+v grades %+v, want the answer scored", got.d.Answers, got.d.Grades)
+	}
+}
+
+// The GRANTs of docs/service.md (SELECT and INSERT on the five tables) are
+// enough for the whole flow, and give no way to change a row.
+func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	role := "ft_serve_" + hex.EncodeToString(buf)
+	// No sequence grant: the new ids are identity columns, which PostgreSQL
+	// fills without a privilege check on their sequence.
+	grants := []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA factortrail TO " + role}
+	for _, table := range quizTables {
+		grants = append(grants, "GRANT SELECT, INSERT ON factortrail."+table+" TO "+role)
+	}
+	t.Cleanup(func() {
+		// Roles are cluster-wide: drop it before the database goes away.
+		_, _ = s.pool.Exec(ctx, "DROP OWNED BY "+role)
+		_, _ = s.pool.Exec(ctx, "DROP ROLE IF EXISTS "+role)
+	})
+	for _, sql := range grants {
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	cfg := s.pool.Config()
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	serve := &Store{pool: pool}
+	var user string
+	if err := pool.QueryRow(ctx, "SELECT current_user").Scan(&user); err != nil || user != role {
+		t.Fatalf("current_user = %q, %v", user, err)
+	}
+	quizFlow(t, serve)
+	if _, err := serve.ListQuizQuestions(ctx, QuizFilter{Status: QuizRevealed}); err != nil {
+		t.Errorf("list as the serve role: %v", err)
+	}
+	for _, table := range quizTables {
+		for _, sql := range []string{"DELETE FROM factortrail." + table, "TRUNCATE factortrail." + table + " CASCADE",
+			"ALTER TABLE factortrail." + table + " DISABLE TRIGGER ALL"} {
+			if _, err := pool.Exec(ctx, sql); err == nil {
+				t.Errorf("serve role: %s succeeded", sql)
+			}
+		}
+	}
+}
