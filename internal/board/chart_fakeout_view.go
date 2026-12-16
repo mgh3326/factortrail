@@ -15,7 +15,8 @@ import (
 // confirmation bars, rows under the chart and a cache of the detector's answer.
 
 const (
-	// fakeoutChartRows is how many of the newest signals the chart page lists.
+	// fakeoutChartRows is how many of the newest signals the chart page shows
+	// before the expander.
 	fakeoutChartRows = 10
 	// fakeoutCacheEntries holds one answer per symbol of the candidate list's
 	// universes and the charts being viewed.
@@ -65,6 +66,11 @@ type fakeoutRow struct {
 // RecentFakeouts is the part of the signals the chart page lists.
 func (v chartView) RecentFakeouts() []fakeoutRow {
 	return v.FakeoutRows[:min(len(v.FakeoutRows), fakeoutChartRows)]
+}
+
+// OlderFakeouts are the rest, behind an expander: every marked bar has a row.
+func (v chartView) OlderFakeouts() []fakeoutRow {
+	return v.FakeoutRows[len(v.RecentFakeouts()):]
 }
 
 var fakeoutDirectionText = map[string]string{"bull": "하락 함정 · 롱", "bear": "상승 함정 · 숏"}

@@ -480,6 +480,38 @@ func TestFakeoutChartPage(t *testing.T) {
 	requireText(t, rows, "지지")
 }
 
+// Every marked bar has its details on the chart page: the newest ten in the
+// table, the rest behind an expander.
+func TestFakeoutChartPageListsEveryMarkedCandidate(t *testing.T) {
+	source := fakeoutBars()[:5]
+	for i := 5; i < 20; i++ {
+		at := practiceBase.Add(time.Duration(i) * time.Hour)
+		source = append(source, chartseries.Bar{
+			Row: chartseries.Row{At: at, Venue: "upbit", Open: "102", High: "103", Low: "99", Close: "102"},
+			End: at.Add(time.Hour), Complete: true,
+		})
+	}
+	nowFunc = func() time.Time { return practiceBase.Add(20*time.Hour + 15*time.Minute) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	h, err := New(&fixture{}, WithChart(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := request(t, h, http.MethodGet, chartPath+"1h", false, http.StatusOK)
+	marked := len(chartJSON(t, page).Fakeouts)
+	if marked <= fakeoutChartRows {
+		t.Fatalf("fixture marks only %d", marked)
+	}
+	rows := fakeoutSection(t, page)
+	newest, older, found := strings.Cut(rows, `<details class="chart-more"><summary>`)
+	if !found || !strings.HasPrefix(older, "나머지 "+strconv.Itoa(marked-fakeoutChartRows)+"건 펼치기</summary>") {
+		t.Fatalf("no expander for %d older candidates", marked-fakeoutChartRows)
+	}
+	if a, b := strings.Count(newest, `data-fakeout="`), strings.Count(older, `data-fakeout="`); a != fakeoutChartRows || a+b != marked {
+		t.Errorf("rows %d + %d for %d markers", a, b, marked)
+	}
+}
+
 func fakeoutSection(t *testing.T, body string) string {
 	t.Helper()
 	_, after, found := strings.Cut(body, `aria-label="거짓 돌파 후보">`)
