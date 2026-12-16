@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/big"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
@@ -80,34 +81,56 @@ func completedBar(b chartBar, now time.Time) bool {
 }
 
 type fakeoutScanner struct {
-	in       chartInput
-	slots    chartSlots
-	blocks   []orderBlock
-	gaps     []fairValueGap
-	series   []chartseries.Bar
-	request  chartseries.Request
-	swings   []chartseries.Pivot
-	decimals int
+	in     chartInput
+	slots  chartSlots
+	blocks []orderBlock
+	gaps   []fairValueGap
+	series []chartseries.Bar
+	swings []chartseries.Pivot
+	// decimals[i] is the price precision known when bar i closed.
+	decimals []int
 }
 
 func newFakeoutScanner(d *chartData, in chartInput) *fakeoutScanner {
-	s := &fakeoutScanner{in: in, slots: *d.slots, decimals: d.Decimals}
+	s := &fakeoutScanner{in: in, slots: *d.slots, decimals: precisionByBar(in.bars)}
 	s.blocks = orderBlocksV1(obInput{bars: s.slots.ob, pivots: s.slots.obPivots, times: s.slots.slotTime,
-		step: in.step, tick: obTick(d.Decimals), maxKeep: math.MaxInt})
+		step: in.step, maxKeep: math.MaxInt, tickAt: func(slot int) *big.Rat {
+			return obTick(s.decimals[min(sort.SearchInts(s.slots.slots, slot), len(s.decimals)-1)])
+		}})
 	s.gaps = fairValueGapsV1(s.slots.fvg, s.slots.fvgPivots)
-	s.request, s.series = practiceSeries(d.Market, in.tf, in.bars)
-	s.swings = chartseries.Detect(s.request, s.series).Pivots
+	s.series, s.swings = in.series, in.swings
+	if s.series == nil { // an input built from bars alone
+		q, series := practiceSeries(d.Market, in.tf, in.bars)
+		s.series, s.swings = series, chartseries.Detect(q, series).Pivots
+	}
 	return s
+}
+
+// precisionByBar is, for each bar, the most decimals quoted up to it, as a
+// chart that ends on that bar reads its tick. A later bar quoted more finely
+// changes neither a stop nor a block's tolerance before it.
+func precisionByBar(bars []chartBar) []int {
+	out := make([]int, len(bars))
+	most := 0
+	for i, b := range bars {
+		if b.Known {
+			most = max(most, min(fracDigits(b.OpenS, b.HighS, b.LowS, b.CloseS), 8))
+		}
+		out[i] = most
+	}
+	return out
 }
 
 // patterns detects pattern-v1 on the bars before bar i, as of its open. A
 // later bar can change which patterns the whole series keeps, so the series is
 // never read past the bar being tested.
 func (s *fakeoutScanner) patterns(i int) []chartseries.Pattern {
-	if i == 0 {
+	at := s.in.bars[i].At
+	n := sort.Search(len(s.series), func(k int) bool { return !s.series[k].At.Before(at) })
+	if n == 0 {
 		return nil
 	}
-	return chartseries.DetectPatterns(s.in.bars[i].At, s.series[:i], s.swings)
+	return chartseries.DetectPatterns(at, s.series[:n], s.swings)
 }
 
 // levels are the structures known at the open of bar i.
@@ -305,14 +328,13 @@ func detectFakeouts(d *chartData, in chartInput, from int) []fakeoutCandidate {
 		return nil
 	}
 	s := newFakeoutScanner(d, in)
-	tick := obTick(s.decimals)
 	var out []fakeoutCandidate
 	for i := max(from, 0); i < len(in.bars); i++ {
 		bar := in.bars[i]
 		if !completedBar(bar, in.now) {
 			continue
 		}
-		levels := s.levels(i)
+		levels, tick := s.levels(i), obTick(s.decimals[i])
 		for _, direction := range []string{"bull", "bear"} {
 			seen := map[string]bool{}
 			for _, level := range levels {
@@ -334,10 +356,12 @@ func detectFakeouts(d *chartData, in chartInput, from int) []fakeoutCandidate {
 }
 
 // followFakeout reads the bars after the signal with the practice evaluator:
-// entry at the next open, half out at TP1, no TP2.
+// entry at the next open, half out at TP1, no TP2. A saved practice record is
+// graded over a fixed number of bars; a candidate is followed through every
+// later bar there is.
 func followFakeout(market string, in chartInput, signal int, c fakeoutCandidate) fakeoutOutcome {
 	row := predictions.PracticeRow{Kind: predictions.PracticeFakeout, Market: market, TF: in.tf,
-		CursorAt: c.At, Direction: c.Direction, Deadline: predictions.PracticeMaxDeadline,
+		CursorAt: c.At, Direction: c.Direction, Deadline: len(in.bars),
 		Stop: exactDecimal(c.Stop), Target: exactDecimal(c.Target),
 		Fakeout: &predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: c.Level.RatString()}}}
 	if c.Target != nil {

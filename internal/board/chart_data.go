@@ -135,10 +135,14 @@ type jMark struct {
 }
 
 type chartInput struct {
-	bars       []chartBar
-	pivots     []autotrader.PivotRow
-	patterns   []chartseries.Pattern
-	fvgSwings  []chartseries.Pivot // chart sources without displayed pivots
+	bars      []chartBar
+	pivots    []autotrader.PivotRow
+	patterns  []chartseries.Pattern
+	fvgSwings []chartseries.Pivot // chart sources without displayed pivots
+	// series and swings are what patterns was detected from: the plotted bars
+	// and the neighbours before the window that confirm pivots at its left edge.
+	series     []chartseries.Bar
+	swings     []chartseries.Pivot
 	continuous bool
 	step       time.Duration
 	tf         string

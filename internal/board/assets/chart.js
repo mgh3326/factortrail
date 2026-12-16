@@ -1133,15 +1133,15 @@
         if (!poll.data) return;
         draw(poll.data);
         if (status && poll.status_html) {
-          // The poll redraws the status panel; keep the collapsed level list open if the operator opened it.
-          const more = status.querySelector('details.chart-more');
-          const wasOpen = !!(more && more.open);
+          // The poll redraws the status panel; keep open each list the operator opened.
+          const opened = ['details.chart-more', 'details.chart-fakeout-more']
+            .filter((list) => status.querySelector(list)?.open);
           status.innerHTML = poll.status_html;
           if (fvgWidth) applyOb();
-          if (wasOpen) {
-            const next = status.querySelector('details.chart-more');
+          opened.forEach((list) => {
+            const next = status.querySelector(list);
             if (next) next.open = true;
-          }
+          });
         }
         // Only the live part of each position is swapped; its forms are left alone.
         Object.keys(poll.positions || {}).forEach((id) => {

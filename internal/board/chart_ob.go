@@ -71,13 +71,16 @@ type obPivot struct {
 }
 
 type obInput struct {
-	bars    []obBar // by slot
-	pivots  []obPivot
-	times   func(slot int) time.Time // open time of a slot
-	step    time.Duration
-	tick    *big.Rat // one price tick of the chart; zero or nil adds no tick floor
-	expiry  int      // bars; obExpireBars when 0
-	maxKeep int      // boxes; obMaxBoxes when 0
+	bars   []obBar // by slot
+	pivots []obPivot
+	times  func(slot int) time.Time // open time of a slot
+	step   time.Duration
+	tick   *big.Rat // one price tick of the chart; zero or nil adds no tick floor
+	// tickAt, when set, replaces tick with the one known when the block whose
+	// engulfing bar is at that slot formed.
+	tickAt  func(slot int) *big.Rat
+	expiry  int // bars; obExpireBars when 0
+	maxKeep int // boxes; obMaxBoxes when 0
 }
 
 // obLevel is one rung of the entry ladder.
@@ -120,7 +123,11 @@ func orderBlocksV1(in obInput) []orderBlock {
 		if !a.OK || !b.OK || !a.Closed || !b.Closed {
 			continue
 		}
-		bull, ok := engulfs(a, b, in.tick)
+		tick := in.tick
+		if in.tickAt != nil {
+			tick = in.tickAt(i + 1)
+		}
+		bull, ok := engulfs(a, b, tick)
 		if !ok {
 			continue
 		}

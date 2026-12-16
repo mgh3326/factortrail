@@ -104,7 +104,13 @@ func windowStart(bars []chartBar, now time.Time, n int) int {
 // left out: it cannot be a signal or part of an outcome.
 func fakeoutInputs(d *chartData, in chartInput) (sum [sha256.Size]byte) {
 	h := sha256.New()
-	fmt.Fprintln(h, d.Decimals, in.continuous, len(in.bars) > 0 && d.slots != nil && d.slots.continuous)
+	fmt.Fprintln(h, in.continuous, len(in.bars) > 0 && d.slots != nil && d.slots.continuous)
+	for _, b := range in.series { // the bars before the window
+		if len(in.bars) == 0 || !b.At.Before(in.bars[0].At) {
+			break
+		}
+		fmt.Fprintln(h, b.At.Unix(), b.High, b.Low, b.Close, b.Complete)
+	}
 	for _, b := range in.bars {
 		if b.End.After(in.now) {
 			continue
@@ -137,6 +143,7 @@ func (s server) addFakeouts(ctx context.Context, v *chartView, in chartInput) {
 	if s.fakeouts == nil || v.Data == nil || v.Practice != nil {
 		return
 	}
+	v.FakeoutOn = true
 	d := v.Data
 	key := fakeoutKey{market: v.Market, symbol: v.Symbol, tf: v.TF, window: s.fakeoutWindow, inputs: fakeoutInputs(d, in)}
 	candidates, err := s.fakeouts.cache.Get(ctx, key, func(context.Context) ([]fakeoutCandidate, error) {

@@ -65,6 +65,8 @@ type chartView struct {
 	FVGWideRows []chartFVGRow
 	// PatternRows lists every pattern-v1 candidate, newest first.
 	PatternRows []chartPatternRow
+	// FakeoutOn says the chart takes false-breakout signals, found or not.
+	FakeoutOn bool
 	// FakeoutRows are the false-breakout signals, newest first.
 	FakeoutRows []fakeoutRow
 	// FakeoutErr says why the signals could not be computed.
@@ -426,6 +428,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	detection := chartseries.Detect(q, bars)
 	in.pivots = chartPivotRows(detection.Pivots, currency)
 	in.patterns = chartseries.DetectPatterns(q.AsOf, bars, detection.Pivots)
+	in.series, in.swings = bars, detection.Pivots
 	if detection.Incomplete {
 		unknowns = append(unknowns, chartUnknown{"data", "incomplete_evidence"})
 	}

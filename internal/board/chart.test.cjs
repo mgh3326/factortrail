@@ -27,7 +27,8 @@ function stub(calls, path = []) {
 
 // runChart starts the chart on one fixture and returns what it did: the calls
 // it made on the chart library, and the listeners it put on the chart holder.
-function runChart({pattern = null, phone = false, practice = false, fakeouts = [], toggles = {}} = {}) {
+function runChart({pattern = null, phone = false, practice = false, fakeouts = [], toggles = {}, status = null} = {}) {
+  const timers = [];
   const calls = [];
   const LW = stub(calls, ["LW"]);
   const data = {
@@ -54,12 +55,14 @@ function runChart({pattern = null, phone = false, practice = false, fakeouts = [
   };
   const root = {
     querySelector: (sel) => ({
-      ".chart-canvas": holder, ".chart-data": seed, ...toggles,
+      ".chart-canvas": holder, ".chart-data": seed, ".chart-status-slot": status, ...toggles,
       ".chart-practice-form": practice ? practiceForm : null,
     })[sel] ?? null,
     querySelectorAll: () => [],
     addEventListener() {},
-    dataset: {},
+    // A status panel makes the chart live: it polls.
+    isConnected: true,
+    dataset: status ? {dataUrl: "/data"} : {},
   };
   const document = {
     readyState: "complete",
@@ -72,12 +75,13 @@ function runChart({pattern = null, phone = false, practice = false, fakeouts = [
     window: {LightweightCharts: LW, matchMedia},
     LightweightCharts: LW,
     getComputedStyle: () => ({getPropertyValue: () => ""}),
-    setInterval: () => 0,
+    setInterval: (fn) => { timers.push(fn); return 0; },
+    fetch: async () => ({ok: true, json: async () => ({data, status_html: "<p></p>", read_at: ""})}),
     setTimeout,
     clearInterval() {},
     Intl,
   });
-  return {calls, listeners};
+  return {calls, listeners, poll: () => Promise.all(timers.map((fn) => fn()))};
 }
 
 // lineTitles returns the titles of the price lines the chart added.
@@ -151,4 +155,28 @@ test("false-breakout markers sit on their bars and the legend toggle hides only 
   toggle.checked = false;
   change();
   assert.equal(shown().length, 0);
+});
+
+// statusPanel holds the chart page's two expanders; a redraw renders them closed.
+function statusPanel() {
+  const build = () => ({"details.chart-more": {open: false}, "details.chart-fakeout-more": {open: false}});
+  let lists = build();
+  return {
+    set innerHTML(_) { lists = build(); },
+    querySelector: (sel) => lists[sel] ?? null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+}
+
+test("a poll keeps each expander the operator opened", async () => {
+  const lines = "details.chart-more";
+  const fakeouts = "details.chart-fakeout-more";
+  for (const opened of [[fakeouts], [lines], [lines, fakeouts], []]) {
+    const status = statusPanel();
+    const {poll} = runChart({status});
+    opened.forEach((list) => { status.querySelector(list).open = true; });
+    await poll();
+    assert.deepEqual([lines, fakeouts].filter((list) => status.querySelector(list).open), opened);
+  }
 });

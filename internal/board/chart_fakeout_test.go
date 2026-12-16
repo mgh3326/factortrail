@@ -359,6 +359,115 @@ func TestFakeoutDetectedPatternEdge(t *testing.T) {
 	}
 }
 
+// The tick of a signal is what its own bar could know: a later bar quoted in
+// cents does not move the stop, and an earlier one does set it.
+func TestFakeoutLaterPrecisionKeepsStop(t *testing.T) {
+	bars := quietBars(6)
+	bars[5] = ohlc(5, "102", "103", "99", "102")
+	pivots := []autotrader.PivotRow{testPivot("low", "100", 1, 3)}
+	wantCandidate(t, fakeoutChart(t, chartInput{bars: bars, pivots: pivots}), 5, structPivot, "bull", "100", "98")
+
+	later := append(slices.Clone(bars), ohlc(6, "105", "106", "104.25", "105"))
+	wantCandidate(t, fakeoutChart(t, chartInput{bars: later, pivots: pivots}), 5, structPivot, "bull", "100", "98")
+
+	earlier := slices.Clone(bars)
+	earlier[2] = ohlc(2, "105", "106", "104.25", "105")
+	wantCandidate(t, fakeoutChart(t, chartInput{bars: earlier, pivots: pivots}), 5, structPivot, "bull", "100", "98.99")
+}
+
+// An order block's engulfing tolerance is fixed when it forms.
+func TestFakeoutLaterPrecisionKeepsOrderBlock(t *testing.T) {
+	// 105→100 then 101→106: engulfing while the tick is 1, not while it is 0.01.
+	bars := []chartBar{
+		ohlc(0, "105", "106", "104", "105"),
+		ohlc(1, "105", "106", "99", "100"),
+		ohlc(2, "101", "107", "100", "106"),
+		ohlc(3, "106", "108", "105", "107"),
+		ohlc(4, "102", "103", "99", "102"),
+	}
+	wantCandidate(t, fakeoutChart(t, chartInput{bars: bars}), 4, structOB, "bull", "100", "98")
+
+	later := append(slices.Clone(bars), ohlc(5, "105", "106", "104.25", "105"))
+	wantCandidate(t, fakeoutChart(t, chartInput{bars: later}), 4, structOB, "bull", "100", "98")
+
+	// Cents already quoted when it would form: no block.
+	earlier := slices.Clone(bars)
+	earlier[0] = ohlc(0, "105", "106", "104.25", "105")
+	noLevel(t, fakeoutChart(t, chartInput{bars: earlier}), 4, structOB, "block formed on the finer tick")
+}
+
+// The chart's patterns use the two bars before the window to confirm pivots at
+// its left edge; the signals use the same series.
+func TestFakeoutChartUsesPivotsConfirmedBeforeTheWindow(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, kst)
+	from, _ := chartDateWindow(now, chartDays("1h"))
+	// A range between 100 and 110 whose first high is the window's first bar.
+	mids := []int{105, 107}
+	for i := range 20 {
+		mids = append(mids, []int{109, 107, 105, 103, 101, 103, 105, 107}[i%8])
+	}
+	var source practiceChartSource
+	add := func(high, low, closePrice int) {
+		at := from.Add(time.Duration(len(source)-2) * time.Hour)
+		text := strconv.Itoa(closePrice)
+		source = append(source, chartseries.Bar{
+			Row: chartseries.Row{At: at, Venue: "upbit", Open: text, High: strconv.Itoa(high), Low: strconv.Itoa(low), Close: text},
+			End: at.Add(time.Hour), Complete: true,
+		})
+	}
+	for _, mid := range mids {
+		add(mid+1, mid-1, mid)
+	}
+	add(103, 99, 101) // under the lower line, closing back above it
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	h, err := New(&fixture{}, WithChart(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := request(t, h, http.MethodGet, chartPath+"1h", false, http.StatusOK)
+	// The chart itself draws the range.
+	if d := chartJSON(t, page); len(d.Patterns) == 0 {
+		t.Fatal("fixture draws no pattern")
+	}
+	requireText(t, fakeoutSection(t, page), "패턴 경계선 · 박스 ")
+}
+
+// A candidate is followed through every later bar, past the 180 bars a saved
+// practice record is graded over.
+func TestFakeoutOutcomeFollowsEveryLaterBar(t *testing.T) {
+	bars := quietBars(208)
+	bars[5] = ohlc(5, "102", "103", "99", "102")
+	bars[207] = ohlc(207, "105", "106", "97", "105")
+	got := fakeoutChart(t, chartInput{bars: bars, pivots: []autotrader.PivotRow{
+		testPivot("low", "100", 1, 3), testPivot("high", "110", 2, 4)}})
+	c := wantCandidate(t, got, 5, structPivot, "bull", "100", "98")
+	if text := fakeoutOutcomeText(c.Outcome); text != "손절 · -1.00R" {
+		t.Errorf("outcome %q from %+v", text, c.Outcome)
+	}
+}
+
+// The first candidate can arrive with a poll, so its toggle is on the page
+// before there is any.
+func TestFakeoutToggleWithoutCandidates(t *testing.T) {
+	at := practiceBase
+	source := practiceChartSource{{
+		Row: chartseries.Row{At: at, Venue: "upbit", Open: "105", High: "106", Low: "104", Close: "105"},
+		End: at.Add(time.Hour), Complete: true,
+	}}
+	nowFunc = func() time.Time { return at.Add(2 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	h, err := New(&fixture{}, WithChart(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := request(t, h, http.MethodGet, chartPath+"1h", false, http.StatusOK)
+	if len(chartJSON(t, page).Fakeouts) != 0 || strings.Contains(page, `aria-label="거짓 돌파 후보"`) {
+		t.Fatal("fixture has a candidate")
+	}
+	requireText(t, page, `class="chart-fakeout-toggle"`)
+}
+
 // randomWalk is a reproducible series that gives pivots, boxes, gaps and
 // patterns.
 func randomWalk(seed int64, n int) []chartBar {
@@ -503,7 +612,8 @@ func TestFakeoutChartPageListsEveryMarkedCandidate(t *testing.T) {
 		t.Fatalf("fixture marks only %d", marked)
 	}
 	rows := fakeoutSection(t, page)
-	newest, older, found := strings.Cut(rows, `<details class="chart-more"><summary>`)
+	// Its own class: the poll tells it apart from the line list's expander.
+	newest, older, found := strings.Cut(rows, `<details class="chart-fakeout-more"><summary>`)
 	if !found || !strings.HasPrefix(older, "나머지 "+strconv.Itoa(marked-fakeoutChartRows)+"건 펼치기</summary>") {
 		t.Fatalf("no expander for %d older candidates", marked-fakeoutChartRows)
 	}
