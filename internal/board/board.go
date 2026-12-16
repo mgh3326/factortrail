@@ -95,6 +95,10 @@ type server struct {
 	// WithPatternUniverse enabled the KR/US daily universes.
 	patterns        *patternState
 	patternUniverse PatternUniverseReader
+	// fakeouts is nil on a server copy that scans charts for something else;
+	// fakeoutWindow bounds detection to the last completed bars (0 is all).
+	fakeouts      *fakeoutState
+	fakeoutWindow int
 	// patternStore is nil unless WithPatternStore enabled the stored preset
 	// screener; without it /patterns keeps the live pattern-v1 scan.
 	patternStore PatternStoreReader
@@ -186,7 +190,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), atReads: newATMemo(), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache(), zones: newZoneState(), patterns: newPatternState()}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), atReads: newATMemo(), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache(), zones: newZoneState(), patterns: newPatternState(), fakeouts: newFakeoutState()}
 	for _, opt := range opts {
 		opt(&s)
 	}
@@ -274,6 +278,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /zones", s.trackRoute("zones", s.zonesPage))
+	mux.HandleFunc("GET /fakeouts", s.trackRoute("fakeouts", s.fakeoutsPage))
 	mux.HandleFunc("GET /patterns", s.patternsPage)
 	mux.HandleFunc("POST /patterns", s.patternsPage)
 	mux.HandleFunc("POST /zones", s.zonesPage)

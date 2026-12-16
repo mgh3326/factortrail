@@ -1,0 +1,53 @@
+{{define "fakeouts-page"}}
+{{template "start" "거짓 돌파"}}
+<h1>거짓 돌파 후보</h1>
+<p class="muted">봉이 열리기 전에 있던 구조를 마감한 봉의 꼬리가 넘고 종가가 되돌아온 봉입니다. 종목마다 마지막 마감 봉 {{.Window}}개를 보고 최신 순으로 표시합니다. 더 앞의 봉은 종목 차트에서 볼 수 있습니다.</p>
+<form action="/fakeouts" method="get">
+  <label>시장 <select name="market">
+    <option value="">전체</option>
+    {{range .Markets}}<option value="{{.URL}}"{{if eq .URL $.Market}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select></label>
+  <label>시간 단위 <select name="tf">
+    <option value="">전체</option>
+    <option value="1h"{{if eq .TF "1h"}} selected{{end}}>1h</option>
+    <option value="1d"{{if eq .TF "1d"}} selected{{end}}>1d</option>
+  </select></label>
+  <label>방향 <select name="direction">
+    <option value="">전체</option>
+    <option value="bull"{{if eq .Direction "bull"}} selected{{end}}>하락 함정 · 롱</option>
+    <option value="bear"{{if eq .Direction "bear"}} selected{{end}}>상승 함정 · 숏</option>
+  </select></label>
+  <label>구조 종류 <select name="type">
+    <option value="">전체</option>
+    {{range .Types}}<option value="{{.URL}}"{{if eq .URL $.Type}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select></label>
+  <button type="submit">조회</button>
+</form>
+<section aria-label="대상과 조회 시각">
+  <h2>대상</h2>
+  <div class="order-table"><table>
+    <thead><tr><th scope="col">시장</th><th scope="col">시간 단위</th><th scope="col">종목 수</th><th scope="col">후보 수</th><th scope="col">조회 시각</th><th scope="col">참고</th></tr></thead>
+    <tbody>{{range .Sources}}<tr><th scope="row">{{.Name}}</th><td>{{.TF}}</td><td>{{.Symbols}}</td><td>{{.Signals}}</td><td>{{.ReadAt}}</td><td>{{.Note}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+<section aria-label="거짓 돌파 후보">
+  <h2>후보 {{.Total}}건{{if lt (len .Rows) .Total}} · 최근 {{len .Rows}}건 표시{{end}}</h2>
+  {{if .Rows}}
+  <div class="order-table zone-table"><table>
+    <thead><tr><th scope="col">종목</th><th scope="col">봉(KST)</th><th scope="col">시간 단위</th><th scope="col">방향</th><th scope="col">구조 · 봉에서의 가격</th><th scope="col">진입(다음 봉 시가)</th><th scope="col">손절</th><th scope="col">1차 목표</th><th scope="col">1차 목표까지 R</th><th scope="col">결과</th></tr></thead>
+    <tbody>{{range .Rows}}<tr data-fakeout="{{.DirectionKey}}"><th scope="row"><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a>{{if .Name}}<small>{{.Name}}</small>{{end}}<small>{{.Market}}</small></th><td>{{.Time}}</td><td>{{.TF}}</td><td>{{.Direction}}</td><td>{{range .Structures}}<div>{{.KindLabel}} · {{.Name}} · {{.Price}}</div>{{end}}</td><td>{{.Entry}}</td><td>{{.Stop}}</td><td>{{.Target}}{{with .TargetName}} <small>{{.}}</small>{{end}}</td><td>{{.R}}</td><td>{{.Outcome}}</td></tr>{{end}}</tbody>
+  </table></div>
+  <p class="muted chart-note">손절은 꼬리 끝에서 1틱 · 1차 목표는 신호 종가 너머의 가장 가까운 반대편 구조 · 결과는 다음 봉 시가 진입, 1차 목표에서 절반 청산, 나머지는 손절까지 보유 · 같은 봉에서 손절과 목표가 모두 닿으면 손절</p>
+  {{else}}<div class="empty" role="status">조건에 맞는 거짓 돌파 후보가 없습니다.</div>{{end}}
+</section>
+{{if .Failures}}
+<section aria-label="읽지 못한 종목">
+  <h2>읽지 못한 종목 {{len .Failures}}건</h2>
+  <div class="order-table"><table>
+    <thead><tr><th scope="col">종목</th><th scope="col">시간 단위</th><th scope="col">사유</th><th scope="col">차트</th></tr></thead>
+    <tbody>{{range .Failures}}<tr><th scope="row">{{.Symbol}}<small>{{.Market}}</small></th><td>{{.TF}}</td><td>{{.Reason}}</td><td><a href="{{.URL}}">{{.Symbol}} {{.TF}} 차트</a></td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+{{template "end"}}
+{{end}}

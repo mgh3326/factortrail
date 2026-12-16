@@ -225,6 +225,7 @@
     const fvgToggle = root.querySelector('.chart-fvg-toggle');
     const fvgWidth = root.querySelector('.chart-fvg-width');
     const patToggle = root.querySelector('.chart-pat-toggle');
+    const fakeoutToggle = root.querySelector('.chart-fakeout-toggle');
     const seed = root.querySelector('.chart-data');
     if (!LW || !holder || !seed) {
       initRiskReward(root)(seed ? JSON.parse(seed.textContent).bars : []);
@@ -850,6 +851,14 @@
           color: m.ambiguous || m.kind === 'stop' ? c.miss : c.accent, text: m.text,
         });
       });
+      // False breakouts (hk 9145): the server marks confirmation bars only. No
+      // label: many bars qualify and text would cover the chart.
+      (d.fakeouts || []).forEach((f) => {
+        markers.push({
+          time: f.t, position: f.bull ? 'belowBar' : 'aboveBar', shape: f.bull ? 'arrowUp' : 'arrowDown',
+          color: c.miss, size: 1, fakeout: true,
+        });
+      });
       markers.sort((a, b) => a.time - b.time);
       allMarkers = markers;
       candles.setMarkers(markers);
@@ -875,9 +884,17 @@
       patSeries.forEach((s) => s.applyOptions({ visible: on }));
       obLayer.patOn = on;
       if (obLayer.request) obLayer.request();
-      candles.setMarkers(allMarkers.filter((m) => on || !m.pat));
+      applyMarkers();
     }
     if (patToggle) patToggle.addEventListener('change', applyPat);
+
+    // Each legend toggle hides only its own markers.
+    function applyMarkers() {
+      const pat = !patToggle || patToggle.checked;
+      const fakeout = !fakeoutToggle || fakeoutToggle.checked;
+      candles.setMarkers(allMarkers.filter((m) => (pat || !m.pat) && (fakeout || !m.fakeout)));
+    }
+    if (fakeoutToggle) fakeoutToggle.addEventListener('change', applyMarkers);
 
     function showLegend(t) {
       if (!legend) return;
@@ -1116,15 +1133,15 @@
         if (!poll.data) return;
         draw(poll.data);
         if (status && poll.status_html) {
-          // The poll redraws the status panel; keep the collapsed level list open if the operator opened it.
-          const more = status.querySelector('details.chart-more');
-          const wasOpen = !!(more && more.open);
+          // The poll redraws the status panel; keep open each list the operator opened.
+          const opened = ['details.chart-more', 'details.chart-fakeout-more']
+            .filter((list) => status.querySelector(list)?.open);
           status.innerHTML = poll.status_html;
           if (fvgWidth) applyOb();
-          if (wasOpen) {
-            const next = status.querySelector('details.chart-more');
+          opened.forEach((list) => {
+            const next = status.querySelector(list);
             if (next) next.open = true;
-          }
+          });
         }
         // Only the live part of each position is swapped; its forms are left alone.
         Object.keys(poll.positions || {}).forEach((id) => {
