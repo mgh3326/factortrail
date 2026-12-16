@@ -61,7 +61,7 @@ func parseTopDownZone(r *http.Request, row *predictions.TopDownPracticeRow, bars
 	}
 	start, startFound := topDownZoneBarAt(bars, startAt)
 	end, endFound := topDownZoneBarAt(bars, endAt)
-	if !startFound || !endFound || !start.At.Before(end.At) || end.End.After(trigger.At) {
+	if !startFound || !endFound || !start.At.Before(end.At) || end.End.After(trigger.End) {
 		return false
 	}
 	a, aOK := topDownDecimal(startPrice)

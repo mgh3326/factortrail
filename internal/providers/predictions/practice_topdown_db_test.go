@@ -27,7 +27,7 @@ func TestTopDownPracticeStoreRoundTrip(t *testing.T) {
 	if err := s.InsertTopDownPractice(ctx, want); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.ListTopDownPractice(ctx, "owner@example.com", want.Market, want.Symbol)
+	rows, err := s.ListTopDownPractice(ctx, "owner@example.com", want.Market, want.Symbol, 0, 10)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("ListTopDownPractice = %+v, %v", rows, err)
 	}
@@ -44,7 +44,7 @@ func TestTopDownPracticeStoreRoundTrip(t *testing.T) {
 	if err != nil || len(owned) != 1 || owned[0].ID != got.ID {
 		t.Fatalf("ListOwnedTopDownPractice = %+v, %v", owned, err)
 	}
-	if other, err := s.ListTopDownPractice(ctx, "other@example.com", want.Market, want.Symbol); err != nil || len(other) != 0 {
+	if other, err := s.ListTopDownPractice(ctx, "other@example.com", want.Market, want.Symbol, 0, 10); err != nil || len(other) != 0 {
 		t.Fatalf("record exposed to another principal: %+v, %v", other, err)
 	}
 	if _, err := owner.pool.Exec(ctx, "UPDATE factortrail.chart_practice_top_down SET note = 'changed' WHERE id = $1", got.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
@@ -63,6 +63,26 @@ func TestTopDownPracticeStoreRoundTrip(t *testing.T) {
 	bad.EvidenceOther = ""
 	if err := s.InsertTopDownPractice(ctx, bad); err == nil {
 		t.Fatal("accepted other evidence without text")
+	}
+}
+
+func TestTopDownPracticePageBeforeID(t *testing.T) {
+	s := practiceServeStore(t, migrated(t))
+	ctx := context.Background()
+	row := validTopDownPracticeRow()
+	for _, note := range []string{"first", "second", "third"} {
+		row.Note = note
+		if err := s.InsertTopDownPractice(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.ListTopDownPractice(ctx, row.OwnerEmail, row.Market, row.Symbol, 0, 2)
+	if err != nil || len(page) != 2 || page[0].Note != "third" || page[1].Note != "second" {
+		t.Fatalf("first page = %+v, %v", page, err)
+	}
+	older, err := s.ListTopDownPractice(ctx, row.OwnerEmail, row.Market, row.Symbol, page[1].ID, 2)
+	if err != nil || len(older) != 1 || older[0].Note != "first" {
+		t.Fatalf("older page = %+v, %v", older, err)
 	}
 }
 

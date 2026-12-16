@@ -136,5 +136,9 @@
     {{end}}</tbody>
   </table></div>
   {{else}}<p class="muted chart-note">저장한 하향식 연습이 없습니다.</p>{{end}}
+  {{if or .JournalBefore .OlderJournal}}<nav class="chart-tf" aria-label="연습 기록 페이지">
+    {{if .JournalBefore}}<a href="{{.Journal}}">최신 기록</a>{{end}}
+    {{with .OlderJournal}}<a href="{{.}}">이전 기록</a>{{end}}
+  </nav>{{end}}
 </div>
 {{end}}

@@ -16,8 +16,10 @@ import (
 
 type topDownPracticeStore interface {
 	InsertTopDownPractice(context.Context, predictions.TopDownPracticeRow) error
-	ListTopDownPractice(context.Context, string, string, string) ([]predictions.TopDownPracticeRow, error)
+	ListTopDownPractice(context.Context, string, string, string, int64, int) ([]predictions.TopDownPracticeRow, error)
 }
+
+const topDownJournalPageSize = 10
 
 type topDownEvidenceChoice struct {
 	Key, Label string
@@ -36,6 +38,8 @@ type topDownBarChoice struct{ Value, Label string }
 
 type topDownView struct {
 	Stage, Exit, Setup, Journal, Action, Message string
+	OlderJournal                                 string
+	JournalBefore                                int64
 	Start, Cutoff, Trigger, TriggerMark          string
 	Highs, Middles, Lows                         []string
 	Plan                                         predictions.TopDownPracticeRow
@@ -142,6 +146,9 @@ func (s server) chartTopDown(w http.ResponseWriter, r *http.Request) {
 		p.Start = now.Add(-48 * time.Hour).In(kst).Format(practiceDateTime)
 		s.renderChart(w, r, v, http.StatusOK)
 	case !post && p.Stage == "journal":
+		if before, err := strconv.ParseInt(q.Get("before"), 10, 64); err == nil && before > 0 {
+			p.JournalBefore = before
+		}
 		s.loadTopDownJournal(r.Context(), store, &v, owner, now, q.Get("record"))
 		s.renderChart(w, r, v, http.StatusOK)
 	case !post && p.Stage == "start", post && (p.Stage == "trend" || p.Stage == "zone" || p.Stage == "trigger"):
@@ -206,7 +213,7 @@ func (s server) topDownReplay(w http.ResponseWriter, r *http.Request, v chartVie
 	case p.Stage == "trend":
 		p.Stage = "zone"
 	default:
-		middle := s.topDownInput(ctx, market, symbol, zone, trigger.At)
+		middle := s.topDownInput(ctx, market, symbol, zone, trigger.End)
 		if len(middle.bars) == 0 {
 			p.Stage, p.Message = "", "중간 시간 단위의 마감 봉을 불러오지 못했습니다."
 			s.renderChart(w, r, v, http.StatusServiceUnavailable)
@@ -238,7 +245,7 @@ func (s server) topDownReplay(w http.ResponseWriter, r *http.Request, v chartVie
 		in := s.topDownInput(ctx, market, symbol, high, trigger.End)
 		s.renderTopDownReplay(w, r, &v, in, high, status, trigger.End)
 	case "zone":
-		in := s.topDownInput(ctx, market, symbol, zone, trigger.At)
+		in := s.topDownInput(ctx, market, symbol, zone, trigger.End)
 		s.renderTopDownReplay(w, r, &v, in, zone, status, trigger.End)
 	case "trigger":
 		p.Evidence = topDownEvidenceChoices(r.PostForm["td_evidence"])
@@ -320,10 +327,18 @@ func topDownEvidenceChoices(selected []string) []topDownEvidenceChoice {
 
 func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeStore, v *chartView, owner string, now time.Time, recordID string) {
 	p := v.TopDown
-	rows, err := store.ListTopDownPractice(ctx, owner, v.Market, v.Symbol)
+	rows, err := store.ListTopDownPractice(ctx, owner, v.Market, v.Symbol, p.JournalBefore, topDownJournalPageSize+1)
 	if err != nil {
 		p.Message = "연습 기록을 불러오지 못했습니다."
 		return
+	}
+	pageURL := p.Journal
+	if p.JournalBefore > 0 {
+		pageURL += "&before=" + strconv.FormatInt(p.JournalBefore, 10)
+	}
+	if len(rows) > topDownJournalPageSize {
+		rows = rows[:topDownJournalPageSize]
+		p.OlderJournal = p.Journal + "&before=" + strconv.FormatInt(rows[len(rows)-1].ID, 10)
 	}
 	type seriesKey struct {
 		tf     string
@@ -343,7 +358,7 @@ func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeSto
 		record := topDownRecord{
 			TopDownPracticeRow: row, TriggerText: practiceTime(row.TriggerAt),
 			CalledTrend: topDownTrendLabels[row.HTFTrend], DetectedTrend: "—", TrendGrade: "자료 부족",
-			URL:  p.Journal + "&record=" + strconv.FormatInt(row.ID, 10),
+			URL:  pageURL + "&record=" + strconv.FormatInt(row.ID, 10),
 			Risk: topDownRiskPreview(row.Market, row.Direction, row.Entry, row.Stop, row.Target, row.Target2),
 		}
 		var labels []string
@@ -361,9 +376,18 @@ func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeSto
 			trigger, ok = topDownZoneBarAt(history, row.TriggerAt)
 		}
 		if ok {
-			higher := read(row.HTF, trigger.End)
-			if len(higher.bars) > 0 {
-				detection, _ := practicePatterns(row.Market, row.HTF, higher.bars)
+			cutoff := trigger.End
+			if row.Market == "binance" && row.HTF == "1d" {
+				// Binance daily candles close at midnight UTC. Every trigger
+				// before the next close shares the same completed candles.
+				cutoff = cutoff.UTC().Truncate(24 * time.Hour)
+			}
+			higher := read(row.HTF, cutoff)
+			end := sort.Search(len(higher.bars), func(i int) bool {
+				return higher.bars[i].End.After(trigger.End)
+			})
+			if end > 0 {
+				detection, _ := practicePatterns(row.Market, row.HTF, higher.bars[:end])
 				trend := topDownTrendState(detection.Pivots, trigger.End)
 				record.DetectedTrend, record.TrendGrade = topDownTrendLabels[trend], "불일치"
 				if trend == row.HTFTrend {

@@ -383,7 +383,7 @@
         ctx.setLineDash([]);
         // State label above (support) or below (resistance) the box, for the
         // last five boxes (the ones the list names) so older boxes do not crowd the chart.
-        if (i < boxes.length - 5) return;
+        if (!b.label || i < boxes.length - 5) return;
         ctx.globalAlpha = Math.max(fade, 0.6);
         ctx.fillStyle = color;
         ctx.textBaseline = b.bull ? 'top' : 'bottom';

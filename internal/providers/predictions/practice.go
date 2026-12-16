@@ -177,12 +177,13 @@ const topDownPracticeColumns = `id, market, symbol, htf, htf_trend, zone_tf, tri
 	direction, entry::text, stop::text, target::text, COALESCE(target2::text, ''),
 	deadline, evidence, evidence_other, note, owner_email, saved_at`
 
-func (s *Store) ListTopDownPractice(ctx context.Context, owner, market, symbol string) ([]TopDownPracticeRow, error) {
+func (s *Store) ListTopDownPractice(ctx context.Context, owner, market, symbol string, beforeID int64, limit int) ([]TopDownPracticeRow, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+topDownPracticeColumns+`
 		FROM factortrail.chart_practice_top_down
 		WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		  AND market = $2 AND symbol = $3
-		ORDER BY id DESC`, owner, market, symbol)
+		  AND ($4::bigint = 0 OR id < $4)
+		ORDER BY id DESC LIMIT $5`, owner, market, symbol, beforeID, limit)
 	if err != nil {
 		return nil, err
 	}

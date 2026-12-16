@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -24,7 +25,8 @@ import (
 
 type topDownMemory struct {
 	practiceMemory
-	plans []predictions.TopDownPracticeRow
+	plans      []predictions.TopDownPracticeRow
+	dailyReads int
 }
 
 func (m *topDownMemory) InsertTopDownPractice(_ context.Context, row predictions.TopDownPracticeRow) error {
@@ -33,11 +35,11 @@ func (m *topDownMemory) InsertTopDownPractice(_ context.Context, row predictions
 	return nil
 }
 
-func (m *topDownMemory) ListTopDownPractice(_ context.Context, owner, market, symbol string) ([]predictions.TopDownPracticeRow, error) {
+func (m *topDownMemory) ListTopDownPractice(_ context.Context, owner, market, symbol string, beforeID int64, limit int) ([]predictions.TopDownPracticeRow, error) {
 	var rows []predictions.TopDownPracticeRow
-	for i := len(m.plans) - 1; i >= 0; i-- {
+	for i := len(m.plans) - 1; i >= 0 && len(rows) < limit; i-- {
 		row := m.plans[i]
-		if row.OwnerEmail == owner && row.Market == market && row.Symbol == symbol {
+		if row.OwnerEmail == owner && row.Market == market && row.Symbol == symbol && (beforeID == 0 || row.ID < beforeID) {
 			rows = append(rows, row)
 		}
 	}
@@ -63,8 +65,13 @@ func topDownTestHandler(t *testing.T) (http.Handler, *topDownMemory, string) {
 			candles[tf] = append(candles[tf], []any{start.UnixMilli(), o, h, l, c, "12", start.Add(step).UnixMilli() - 1})
 		}
 	}
+	mem := &topDownMemory{}
 	reader := binancepublic.NewWithTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
-		raw, err := json.Marshal(candles[r.URL.Query().Get("interval")])
+		interval := r.URL.Query().Get("interval")
+		if interval == "1d" {
+			mem.dailyReads++
+		}
+		raw, err := json.Marshal(candles[interval])
 		if err != nil {
 			return nil, err
 		}
@@ -72,7 +79,6 @@ func topDownTestHandler(t *testing.T) (http.Handler, *topDownMemory, string) {
 	}))
 	nowFunc = func() time.Time { return trigger.End.Add(3 * time.Hour) }
 	t.Cleanup(func() { nowFunc = time.Now })
-	mem := &topDownMemory{}
 	h, err := New(&fixture{}, WithBinance(&fakeBinance{klines: reader}), WithChartPractice(mem))
 	if err != nil {
 		t.Fatal(err)
@@ -275,6 +281,17 @@ const topDownBrowserProbe = `
 const report = (message) => { document.documentElement.dataset.topDownProbe = message; };
 window.addEventListener('error', ({message}) => report(message));
 let chart, candleSeries;
+let paintedBox = false, undefinedLabel = false;
+const originalFillText = CanvasRenderingContext2D.prototype.fillText;
+const originalStrokeRect = CanvasRenderingContext2D.prototype.strokeRect;
+CanvasRenderingContext2D.prototype.fillText = function(text, ...args) {
+  if (String(text) === 'undefined') undefinedLabel = true;
+  return originalFillText.call(this, text, ...args);
+};
+CanvasRenderingContext2D.prototype.strokeRect = function(...args) {
+  paintedBox = true;
+  return originalStrokeRect.apply(this, args);
+};
 Object.defineProperty(window, 'LightweightCharts', {configurable: true, set(library) {
   const instrumented = {...library, createChart(holder, options) {
     chart = library.createChart(holder, options);
@@ -314,6 +331,7 @@ window.addEventListener('load', async () => {
       expect(field('zone_start_t').value === String(first.t) && field('zone_end_t').value === String(last.t),
         'zone taps were not recorded');
       expect(Number(field('zone_start_p').value) > Number(field('zone_end_p').value), 'box prices were not captured');
+      expect(paintedBox && !undefinedLabel, 'zone must render a box without an undefined canvas label');
     } else {
       expect(stage === 'trigger', 'missing trigger form');
       await tap(bars.at(-1), 101);
@@ -357,5 +375,63 @@ func TestTopDownSavesFullLengthKoreanNotes(t *testing.T) {
 	postTopDown(t, h, "/symbol/chart/practice?"+q.Encode(), values, http.StatusSeeOther)
 	if len(mem.plans) != 1 || mem.plans[0].Note != values.Get("td_note") || mem.plans[0].EvidenceOther != values.Get("td_evidence_other") {
 		t.Fatal("full-length text did not round-trip")
+	}
+}
+
+func TestTopDownJournalPagesAndReusesClosedDailyCandles(t *testing.T) {
+	raw, mem, _ := topDownTestHandler(t)
+	h := withOperator(raw, "op@example.com")
+	for i := 1; i <= 25; i++ {
+		row := tdTestRow()
+		row.TriggerAt = topDownTriggerBar().At.Add(-time.Duration(i%12) * time.Hour)
+		row.HTFTrend, row.OwnerEmail, row.Note = "range", "op@example.com", fmt.Sprintf("stored-plan-%03d", i)
+		if err := mem.InsertTopDownPractice(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	journal := topDownURL("binance", "BTCUSDT", "1h", "journal")
+	first := request(t, h, "GET", journal, false, http.StatusOK)
+	if got := strings.Count(first, "stored-plan-"); got != 10 || mem.dailyReads != 1 {
+		t.Fatalf("first page listed %d plans and made %d daily requests, want 10 and 1", got, mem.dailyReads)
+	}
+	requireText(t, first, "stored-plan-025", "stored-plan-016")
+	rejectText(t, first, "stored-plan-015")
+	second := request(t, h, "GET", practicePageLink(t, first, "이전 기록"), false, http.StatusOK)
+	requireText(t, second, "stored-plan-015", "stored-plan-006", "before=16&amp;record=8")
+	rejectText(t, second, "stored-plan-016", "stored-plan-005")
+	if mem.dailyReads != 2 {
+		t.Fatalf("second page repeated daily reads: %d total", mem.dailyReads)
+	}
+	third := request(t, h, "GET", practicePageLink(t, second, "이전 기록"), false, http.StatusOK)
+	requireText(t, third, "stored-plan-001")
+	rejectText(t, third, "이전 기록")
+	id := mem.plans[7].ID
+	selected := request(t, h, "GET", journal+"&before=16&record="+strconv.FormatInt(id, 10), false, http.StatusOK)
+	requireText(t, selected, `data-top-down-trigger="`+practiceBarTime(chartBar{At: mem.plans[7].TriggerAt})+`"`)
+}
+
+func TestTopDownZoneCanEndAtTriggerClose(t *testing.T) {
+	raw, _, start := topDownTestHandler(t)
+	h := withOperator(raw, "op@example.com")
+	address, err := url.Parse(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := address.Query()
+	cutoff := topDownTriggerBar().At
+	q.Set("start", cutoff.In(kst).Format(practiceDateTime))
+	address.RawQuery = q.Encode()
+	trend := request(t, h, "GET", address.String(), false, http.StatusOK)
+	values := validTopDownValues()
+	zone := postTopDown(t, h, topDownFormAction(t, trend), values, http.StatusOK).Body.String()
+	end := cutoff.Add(-4 * time.Hour).Unix()
+	if data := chartJSON(t, zone); data.LastT != end {
+		t.Fatalf("last zone bar = %d, want %d for the bar closing at %s", data.LastT, end, cutoff)
+	}
+	values.Set("td_zone_end_t", strconv.FormatInt(end, 10))
+	triggerPage := postTopDown(t, h, topDownFormAction(t, zone), values, http.StatusOK).Body.String()
+	requireText(t, triggerPage, "3. 하위 신호와 계획")
+	if data := chartJSON(t, triggerPage); data.LastT != cutoff.Add(-time.Hour).Unix() {
+		t.Fatalf("lower chart last bar = %d", data.LastT)
 	}
 }

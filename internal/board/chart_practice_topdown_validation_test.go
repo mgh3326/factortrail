@@ -68,7 +68,7 @@ func TestTopDownFormValidation(t *testing.T) {
 			v.Set("td_zone_end_t", "1767571200")
 		},
 		"step2 zone not a bar":      func(v url.Values) { v.Set("td_zone_start_t", "1767571201") },
-		"step2 zone overlaps":       func(v url.Values) { v.Set("td_zone_end_t", "1767609600") }, // 12:00 4h bar overlaps trigger
+		"step2 zone overlaps":       func(v url.Values) { v.Set("td_zone_end_t", practiceBarTime(topDownTriggerBar())) }, // 12:00 4h bar overlaps trigger
 		"step2 equal zone prices":   func(v url.Values) { v.Set("td_zone_end_p", v.Get("td_zone_start_p")) },
 		"step3 bad direction":       func(v url.Values) { v.Set("td_direction", "long") },
 		"step3 stop wrong side":     func(v url.Values) { v.Set("td_stop", "102") },
