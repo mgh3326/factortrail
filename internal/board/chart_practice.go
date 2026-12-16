@@ -57,6 +57,7 @@ type practiceRecord struct {
 	CursorText, SavedText, KindText, DirectionText string
 	Outcome                                        practiceEventView
 	CupHalves                                      []practiceCupHalfView
+	Ladder                                         *practiceLadderOutcome
 	DiamondResult                                  *practiceDiamondOutcome
 	DoubleAnswer, DoubleGuess                      string
 	DoubleTrades                                   []practiceCupHalfView
@@ -91,6 +92,7 @@ var practiceLabels = map[string]string{
 	"stopped": "손절", "target_first": "목표 먼저 도달", "closed_through": "종가 이탈",
 	"unresolved": "같은 봉에서 순서 불명",
 	"filled":     "체결", "break_unfilled": "돌파 미체결", "retest_unfilled": "리테스트 미체결",
+	"ladder_t1": "1차 익절", "ladder_t2": "2차 익절",
 	"min_target": "최소 목표", "max_target": "최대 목표", "deadline_exit": "관찰 기한 종료",
 }
 
@@ -532,6 +534,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		}
 		outcome := observePractice(row, bars, until, onDemand)
 		record.Outcome = practiceEventText(outcome.Result)
+		record.Ladder = outcome.Ladder
 		record.Provisional, record.DiamondResult = outcome.Provisional, outcome.Diamond
 		for _, event := range outcome.Touches {
 			record.Contacts = append(record.Contacts, practiceEventText(event))

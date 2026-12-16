@@ -94,6 +94,7 @@
         <label>손익비 기준 손절가 <input name="rr_stop" inputmode="decimal" value="{{$form.RRStop}}" required{{if $double}} disabled{{end}}></label>
         <label>손익비 기준 목표가 <input name="rr_target" inputmode="decimal" value="{{$form.RRTarget}}" required{{if $double}} disabled{{end}}></label>
       </span>
+      <p class="muted chart-note">오더블록·FVG는 손익비 기준 목표가가 1차 목표보다 멀면 2차 목표로 사용합니다.</p>
       <span class="chart-pos-row">
         <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="{{if $form.Deadline}}{{$form.Deadline}}{{end}}" required></label>
         <label>메모 <input name="note" maxlength="500" value="{{$form.Note}}"></label>
@@ -164,6 +165,11 @@
           {{with .Entry}}<div>진입 {{.}}</div>{{end}}
           {{with .R}}<div>실현 {{.}}R</div>{{end}}
           {{if .Ambiguous}}<div>같은 봉에서 손절과 목표 도달 · 손절 우선</div>{{end}}
+          {{end}}
+          {{with .Ladder}}
+          <div>분할 판정 · {{.Event.Label}}{{with .Average}} · 평균 진입가 {{.}}{{end}}{{with .R}} · 실현 합계 {{.}}R{{end}}</div>
+          {{range .Fills}}<div>{{.Event.Label}} 체결 {{.Percent}}% · {{.Price}} · {{.Event.At}}</div>{{end}}
+          {{range .Legs}}{{$exit := .Event}}<div>{{$exit.Label}} {{.Percent}}% · {{.Price}} · {{.R}}R · {{$exit.At}}</div>{{end}}
           {{end}}
           {{range .CupHalves}}<div>{{.Name}} · {{if .Fill.Label}}{{.Fill.Label}}{{else}}대기{{end}}{{with .EntryPrice}} {{.}}{{end}}{{with .Fill.At}} · {{.}}{{end}}
             {{if .Exit.Key}}<br>청산 {{.Exit.Label}} {{.ExitPrice}} · {{.Exit.At}}{{with .R}} · {{.}}R{{end}}{{end}}</div>{{end}}
