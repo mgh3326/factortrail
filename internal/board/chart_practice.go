@@ -455,7 +455,15 @@ func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars
 				return row, nil, false
 			}
 		}
-		_, _, valid = practiceLevels(row)
+		gap, t1, levelsValid := practiceLevels(row)
+		valid = levelsValid
+		if practiceUsesLadder(row.Kind) {
+			row.LadderTarget2 = value("ladder_target2")
+			if raw := row.LadderTarget2; raw != "" {
+				t2, ok := exactPrice(raw)
+				valid = valid && len(raw) <= 64 && strings.Trim(raw, "0123456789.") == "" && ok && t2.Sign() > 0 && gap.compare(t2, t1) > 0
+			}
+		}
 		valid = valid && (row.Kind == "order_block" || row.Kind == "fvg" || row.Kind == "other")
 	}
 	return row, diamond, valid && row.Deadline >= 1 && row.Deadline <= predictions.PracticeMaxDeadline &&

@@ -90,12 +90,24 @@ func fvgImpulseTarget(g fairValueGap, bars []fvgBar) *big.Rat {
 	if !g.Bull {
 		near = g.Bottom
 	}
+	previous := bars[2]
 	for _, bar := range bars[3:] {
-		if !bar.OK || !bar.Closed || !bar.Follows || g.compare(g.wick(bar), near) <= 0 ||
-			g.compare(extreme(bar), target) <= 0 {
+		if !bar.OK || !bar.Closed || !bar.Follows || g.compare(g.wick(bar), near) <= 0 {
 			break
 		}
-		target = extreme(bar)
+		price := extreme(bar)
+		switch g.compare(price, target) {
+		case -1:
+			return target
+		case 0:
+			// A flat extreme can still extend the impulse through improving range and close.
+			if g.compare(g.wick(bar), g.wick(previous)) <= 0 || g.compare(bar.Close, previous.Close) <= 0 {
+				return target
+			}
+		case 1:
+			target = price
+		}
+		previous = bar
 	}
 	return target
 }

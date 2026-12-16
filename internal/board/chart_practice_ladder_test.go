@@ -18,6 +18,25 @@ func TestPracticeLadder(t *testing.T) {
 		average, result, r        string
 		legs                      []practiceLadderLeg
 	}{
+		{name: "T1 at open before first fill", kind: "fvg", direction: "bull",
+			candles: []candle{{"21", "22", "10", "18"}}, result: "target_first"},
+		{name: "T1 at open cancels deeper orders before same bar break even", kind: "fvg", direction: "bull",
+			candles: []candle{{"14", "19", "12", "14"}, {"21", "22", "10", "18"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "break_even", r: "1.333333333333",
+			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "12", R: "0", Percent: "12.5"}}},
+		{name: "gap beyond average stop exits at open", kind: "order_block", direction: "bull",
+			candles: []candle{{"14", "20", "12", "19"}, {"10", "11", "9", "10"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "stopped", r: "1",
+			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "10", R: "-0.333333333333", Percent: "12.5"}}},
+		{name: "provider exponent prices", kind: "order_block", direction: "bull",
+			candles: []candle{{"1.4e1", "1.5e1", "1.2e1", "1.4e1"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "deadline_exit", r: "0.666666666667",
+			legs: []practiceLadderLeg{{Price: "14", R: "0.666666666667", Percent: "25"}}},
+		{name: "independent legacy RR target is not T2", kind: "fvg", direction: "bull", t2: "24",
+			candles: []candle{{"14", "20", "12", "19"}, {"19", "25", "13", "18"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "deadline_exit", r: "2.333333333333",
+			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "18", R: "1", Percent: "12.5"}}},
+
 		{name: "partial long deadline", kind: "order_block", direction: "bull",
 			candles: []candle{{"14", "15", "12", "14"}, {"14", "15", "11", "14"}},
 			fills:   []string{"touched_top:25", "touched_mid:25"}, average: "11.5", result: "deadline_exit", r: "1",
@@ -51,6 +70,9 @@ func TestPracticeLadder(t *testing.T) {
 			row := predictions.PracticeRow{Market: "upbit", Kind: tc.kind, Direction: tc.direction, Top: "12", Bottom: "10", Stop: "9", Target: "20", RRTarget: tc.t2, Deadline: len(tc.candles), CursorAt: practiceBase}
 			if tc.direction == "bear" {
 				row.Stop, row.Target = "13", "2"
+			}
+			if tc.name != "independent legacy RR target is not T2" && tc.name != "T1 then deadline with legacy RR target" {
+				row.LadderTarget2, row.RRTarget = row.RRTarget, ""
 			}
 			bars := []chartBar{practiceTestBar(0, "22", "1", "10")}
 			for i, c := range tc.candles {

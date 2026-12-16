@@ -13,8 +13,25 @@ import (
 
 func TestCriteriaMigrationDownAndUp(t *testing.T) {
 	const version = "0013_criteria"
-	s := migrated(t)
+	s := newTestStore(t)
 	ctx := context.Background()
+	migrations, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var criteria Migration
+	for _, migration := range migrations {
+		if migration.Version > version {
+			break
+		}
+		if _, err := s.applyOne(ctx, migration); err != nil {
+			t.Fatal(err)
+		}
+		criteria = migration
+	}
+	if criteria.Version != version {
+		t.Fatalf("missing migration %s", version)
+	}
 	rows, err := s.ListCriteria(ctx)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("fresh list = %v, %v", rows, err)
@@ -29,8 +46,8 @@ func TestCriteriaMigrationDownAndUp(t *testing.T) {
 	if err != nil || !removed {
 		t.Fatalf("criteria tables and ledger entry removed = %v, %v", removed, err)
 	}
-	applied, err := s.Migrate(ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{version}) {
+	applied, err := s.applyOne(ctx, criteria)
+	if err != nil || !applied {
 		t.Fatalf("reapply = %v, %v", applied, err)
 	}
 	saved, err := s.SaveCriterion(ctx, fakeoutCriterion())
@@ -38,8 +55,8 @@ func TestCriteriaMigrationDownAndUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertCriterionDBCode(t, s.MigrateDown(ctx, version), "23001")
-	applied, err = s.Migrate(ctx)
-	if err != nil || len(applied) != 0 {
+	applied, err = s.applyOne(ctx, criteria)
+	if err != nil || applied {
 		t.Fatalf("refused down altered ledger: %v, %v", applied, err)
 	}
 	if got, err := s.GetCriterion(ctx, saved.Key, 0); err != nil || !reflect.DeepEqual(got, saved) {

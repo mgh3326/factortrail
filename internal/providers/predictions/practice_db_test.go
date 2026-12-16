@@ -255,3 +255,35 @@ func TestPracticeFakeoutStoreRoundTrip(t *testing.T) {
 		t.Fatal("fakeout record accepted an update")
 	}
 }
+
+func TestPracticeLadderTargetRoundTrip(t *testing.T) {
+	s := practiceServeStore(t, migrated(t))
+	ctx := context.Background()
+	const owner = "owner@example.com"
+	row := PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: "fvg", Direction: "bull",
+		Top: "12", Bottom: "10", Stop: "9", Target: "20",
+		RRSide: "long", RREntry: "12", RRStop: "9", RRTarget: "26",
+		Deadline: 4, CursorAt: time.Date(2026, 1, 5, 3, 0, 0, 0, time.UTC), OwnerEmail: owner,
+	}
+	if err := s.InsertPractice(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	row.LadderTarget2 = "24"
+	if err := s.InsertPractice(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	check := func(rows []PracticeRow, err error) {
+		t.Helper()
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("rows = %+v, %v", rows, err)
+		}
+		if rows[0].LadderTarget2 != "24" || rows[1].LadderTarget2 != "" ||
+			rows[0].RRTarget != "26" || rows[1].RRTarget != "26" {
+			t.Fatalf("independent targets did not round trip: %+v", rows)
+		}
+	}
+	check(s.ListPractice(ctx, owner, row.Market, row.Symbol))
+	rows, _, err := s.ListOwnedPractice(ctx, owner)
+	check(rows, err)
+}

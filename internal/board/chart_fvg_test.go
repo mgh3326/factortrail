@@ -151,6 +151,9 @@ func TestFVGImpulseTarget(t *testing.T) {
 		{"bull extension before retest", "17", append(append([]obCandle{}, fvgA...),
 			obCandle{"14.5", "17", "14", "16"}, obCandle{"16", "19", "12", "13"},
 			obCandle{"13", "22", "13", "21"})},
+		{"bull extension after equal high", "17", append(append([]obCandle{}, fvgA...),
+			obCandle{"14.5", "15", "14", "14.8"}, obCandle{"14.8", "17", "14.7", "16"})},
+
 		{"bull middle wick", "18", []obCandle{fvgA[0], {"10.5", "18", "10.4", "13.8"}, fvgA[2]}},
 		{"bear extension before stall", "12", []obCandle{
 			{"20", "21", "19", "19.5"}, {"19.5", "19.6", "15", "15.2"}, {"15.2", "17", "14", "16"},

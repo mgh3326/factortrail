@@ -956,6 +956,8 @@
       const doubleBottom = { inputs: doubleFields, labels: ['왼쪽 저점', '넥라인 고점', '오른쪽 저점'] };
       const doubleTop = { inputs: doubleFields, labels: ['왼쪽 고점', '넥라인 저점', '오른쪽 고점'] };
       const doubleGroup = practiceForm.querySelector('.chart-practice-double');
+      const ladderTarget = practiceForm.elements.namedItem('ladder_target2');
+      const ladderTargetGroup = practiceForm.querySelector('.chart-practice-ladder-target');
       const rrGroup = practiceForm.querySelector('.chart-practice-rr');
       const selection = () => ({ cup_handle: cup, diamond, double_bottom: doubleBottom, double_top: doubleTop })[kind.value];
       const firstEmpty = (plan) => plan.inputs.findIndex((input) => !input.value);
@@ -973,6 +975,7 @@
         directionGroup.hidden = direction.disabled = plan === cup || isDouble;
         doubleGroup.hidden = !isDouble;
         rrGroup.hidden = isDouble;
+        ladderTargetGroup.hidden = ladderTarget.disabled = kind.value !== 'order_block' && kind.value !== 'fvg';
         for (const input of rrGroup.querySelectorAll('input')) input.disabled = isDouble;
         for (const select of doubleGroup.querySelectorAll('select')) select.disabled = !isDouble;
         direction.options[0].textContent = plan === diamond ? '롱' : '상승';
@@ -1029,6 +1032,8 @@
         const box = block || gap;
         if (!box) return;
         kind.value = gap ? 'fvg' : 'order_block';
+        ladderTarget.value = '';
+        updatePracticeForm();
         practiceForm.elements.namedItem('direction').value = box.bull ? 'bull' : 'bear';
         for (const [name, value] of Object.entries(box.practice)) {
           practiceForm.elements.namedItem(name).value = value;

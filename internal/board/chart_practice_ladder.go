@@ -62,7 +62,7 @@ func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff 
 		price   *big.Rat
 		percent int
 	}{{nearKey, near, 25}, {"touched_mid", g.Mid, 25}, {farKey, far, 50}}
-	t2, ok := exactPrice(row.RRTarget)
+	t2, ok := exactPrice(row.LadderTarget2)
 	if !ok || t2.Sign() <= 0 || g.compare(t2, t1) <= 0 {
 		t2 = nil
 	}
@@ -94,12 +94,29 @@ func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff 
 		remaining -= percent
 	}
 
+	applyTargets := func(price *big.Rat, at time.Time) bool {
+		if !atT1 && g.compare(price, t1) >= 0 {
+			if total == 0 {
+				out.Result = practiceEvent{"target_first", at}
+				return true
+			}
+			exit("ladder_t1", at, t1, total)
+			atT1 = true
+			stop = average
+		}
+		if atT1 && t2 != nil && g.compare(price, t2) >= 0 {
+			exit("ladder_t2", at, t2, remaining)
+			return true
+		}
+		return false
+	}
+
 	for i := start + 1; i <= start+n; i++ {
 		bar := bars[i]
-		open, oOK := exactPrice(bar.OpenS)
-		high, hOK := exactPrice(bar.HighS)
-		low, lOK := exactPrice(bar.LowS)
-		closePrice, cOK := exactPrice(bar.CloseS)
+		open, oOK := new(big.Rat).SetString(bar.OpenS)
+		high, hOK := new(big.Rat).SetString(bar.HighS)
+		low, lOK := new(big.Rat).SetString(bar.LowS)
+		closePrice, cOK := new(big.Rat).SetString(bar.CloseS)
 		if !practiceConsecutive(row, bars[i-1], bar) || !bar.Known || bar.Partial || !oOK || !hOK || !lOK || !cOK {
 			out.Result = practiceEvent{"unavailable", bar.At}
 			return out
@@ -108,15 +125,20 @@ func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff 
 		if !g.Bull {
 			adverse, favorable = high, low
 		}
-		stopKey := "stopped"
-		if atT1 {
-			stopKey = "break_even"
-		}
-		// An open at or past the stop invalidates unfilled orders before any sweep.
+		// The open has a known position before either wick. A gapped stop
+		// exits held quantity at the open and invalidates unfilled orders.
 		if g.compare(open, stop) <= 0 {
-			exit(stopKey, bar.At, stop, remaining)
+			stopKey := "stopped"
+			if atT1 && open.Cmp(stop) == 0 {
+				stopKey = "break_even"
+			}
+			exit(stopKey, bar.At, open, remaining)
 			return out
 		}
+		if applyTargets(open, bar.At) {
+			return out
+		}
+
 		if !atT1 {
 			for _, level := range levels[len(out.Fills):] {
 				if g.compare(adverse, level.price) > 0 {
@@ -132,24 +154,20 @@ func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff 
 				remaining = total * 2
 			}
 		}
-		// The adverse sweep takes priority over any target on the same bar.
+		// Once the open is handled, the adverse sweep wins against targets
+		// whose order within the candle is unknown.
 		if g.compare(adverse, stop) <= 0 {
+			stopKey := "stopped"
+			if atT1 {
+				stopKey = "break_even"
+			}
 			exit(stopKey, bar.At, stop, remaining)
 			return out
 		}
-		if !atT1 && g.compare(favorable, t1) >= 0 {
-			if total == 0 {
-				out.Result = practiceEvent{"target_first", bar.At}
-				return out
-			}
-			exit("ladder_t1", bar.At, t1, total)
-			atT1 = true
-			stop = average // Active on the next bar; the adverse sweep already ran.
-		}
-		if atT1 && t2 != nil && g.compare(favorable, t2) >= 0 {
-			exit("ladder_t2", bar.At, t2, remaining)
+		if applyTargets(favorable, bar.At) {
 			return out
 		}
+
 		if i == start+row.Deadline {
 			if remaining == 0 {
 				out.Result = practiceEvent{"not_entered", bar.At}
@@ -159,8 +177,6 @@ func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff 
 			return out
 		}
 	}
-	if atT1 {
-		out.Result = practiceEvent{Key: "pending"}
-	}
+	out.Result = practiceEvent{Key: "pending"}
 	return out
 }
