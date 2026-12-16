@@ -397,3 +397,64 @@ func TestStoredPatternsCheckBudgetBeforeStoreReads(t *testing.T) {
 		t.Fatalf("same-origin POST read runs %d times, want 1", store.runsCalls)
 	}
 }
+
+func TestStoredDiamondPullbacksUseKnownSampleAndMinimum(t *testing.T) {
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	storedTestClock(t, now)
+	for _, tc := range []struct {
+		name          string
+		count, sample int64
+		want          string
+	}{
+		{"missing", 0, 0, ""},
+		{"below minimum", 7, 19, ""},
+		{"minimum", 7, 20, "35% (7건 / 표본 20건)"},
+		{"known zero", 0, 20, "0% (0건 / 표본 20건)"},
+		{"invalid", 21, 20, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storedTestStore(t)
+			snapshot := store.snapshots["kr|1d"]
+			snapshot.DiamondPullbacks = PatternDiamondPullbacks{Count: tc.count, Sample: tc.sample}
+			store.snapshots["kr|1d"] = snapshot
+			h, err := New(&fixture{}, WithPatternStore(store))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := request(t, h, "GET", "/patterns?market=kr&tf=1d&preset=verified", false, 200)
+			const label = "다이아몬드 목표 전 경계 복귀"
+			if tc.want == "" {
+				if strings.Contains(body, label) {
+					t.Fatalf("unexpected rate with sample %d and count %d", tc.sample, tc.count)
+				}
+			} else {
+				requireText(t, body, label+" "+tc.want)
+			}
+		})
+	}
+}
+
+func TestStoredDiamondVolumeLabelsReachCandidateRows(t *testing.T) {
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	storedTestClock(t, now)
+	store := storedTestStore(t)
+	snapshot := store.snapshots["kr|1d"]
+	snapshot.Events = []PatternEvent{
+		{Symbol: "KNOWN", Kind: "diamond_bottom", Direction: "up", State: "squeeze",
+			DiamondVolumeLabel: "expansion_heavy_contraction_dry_breakout_spike"},
+		{Symbol: "MISSING", Kind: "diamond_top", Direction: "down", State: "squeeze"},
+		{Symbol: "OTHER", Kind: "cup_handle", Direction: "up", State: "squeeze",
+			DiamondVolumeLabel: "expansion_heavy_contraction_dry_breakout_spike"},
+	}
+	store.snapshots["kr|1d"] = snapshot
+	h, err := New(&fixture{}, WithPatternStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/patterns?market=kr&tf=1d&preset=squeeze", false, 200)
+	rows := section(t, body, "패턴 후보")
+	requireText(t, rows, "거래량 확산기 많음 · 수렴기 감소 · 돌파 급증", "거래량 미확인")
+	if strings.Count(rows, "거래량 확산기 많음") != 1 || strings.Count(rows, "거래량 미확인") != 1 {
+		t.Fatalf("volume label leaked to another pattern: %s", rows)
+	}
+}

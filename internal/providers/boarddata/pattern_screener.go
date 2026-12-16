@@ -58,6 +58,20 @@ const patternStatsQuery = `
 	WHERE run_id = $1 AND COALESCE(reasons ->> 'signal_kind', '') = ''
 	ORDER BY kind, direction, id`
 
+// Keep only explicit boolean outcomes. A generic retest event or a NULL
+// outcome cannot establish whether the broken boundary preceded the target.
+const patternDiamondPullbacksQuery = `
+	SELECT count(*) FILTER (WHERE pulled_back = 'true'::jsonb), count(*)
+	FROM (
+	    SELECT DISTINCT ON (symbol, venue, kind, start_at, breakout_at)
+	           anchors -> 'pullback_before_target' AS pulled_back
+	    FROM public.chart_pattern_events
+	    WHERE market = $1 AND timeframe = $2 AND definition_version = $3
+	      AND kind IN ('diamond_top', 'diamond_bottom') AND breakout_at IS NOT NULL
+	      AND jsonb_typeof(anchors -> 'pullback_before_target') = 'boolean'
+	    ORDER BY symbol, venue, kind, start_at, breakout_at, first_captured_at DESC, id DESC
+	) AS diamond_outcomes`
+
 // The newest stored episode of one symbol, kind and direction: its stop widths
 // are compared with a planned stop (hk 9123).
 const patternChartEventQuery = `
@@ -155,8 +169,16 @@ func (p *Postgres) ReadPatternStore(ctx context.Context, market, tf string) (boa
 	if err := statRows.Err(); err != nil {
 		return snapshot, err
 	}
+	if err := tx.QueryRow(ctx, patternDiamondPullbacksQuery, market, tf, snapshot.Run.DefinitionVersion).Scan(
+		&snapshot.DiamondPullbacks.Count, &snapshot.DiamondPullbacks.Sample,
+	); err != nil {
+		return snapshot, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return snapshot, err
+	}
+	if tf == "1d" {
+		p.enrichDiamondDailyVolume(ctx, market, snapshot.Events)
 	}
 	return snapshot, nil
 }

@@ -140,6 +140,9 @@ type Pattern struct {
 
 	BreakUp          bool                // direction of a breakout, including terminal states
 	Diamond          *DiamondPriceLevels // diamond only
+	DiamondVolume    string
+	DiamondEntry     *big.Rat
+	DiamondTrades    *[2]DiamondTrade // apex and inner swing
 	HeadAndShoulders *HeadAndShouldersLevels
 	Continuation     *ContinuationLevels
 	Lines            *LinePatternLevels // triangle, wedge or rectangle only
@@ -191,9 +194,9 @@ func cupHandleLevels(rim1, rim2, bottom *big.Rat, useLowerRimForTargets bool) (C
 
 // patBar is one closed, fully covered bar of a series.
 type patBar struct {
-	at, end          time.Time
-	high, low, close *big.Rat
-	vol              *big.Rat // nil when the bar has no volume
+	at, end                time.Time
+	open, high, low, close *big.Rat
+	vol                    *big.Rat // nil when the bar has no volume
 }
 
 // patPivot is a confirmed pivot placed on the usable bar list.
@@ -233,8 +236,12 @@ func detectPatterns(asOf time.Time, bars []Bar, pivots []Pivot, includeRejected 
 		if h == nil || l == nil || c == nil {
 			continue
 		}
+		open := patRat(b.Open)
+		if open != nil && (open.Cmp(l) < 0 || open.Cmp(h) > 0) {
+			open = nil
+		}
 		key := seriesKey{b.Venue, b.Segment}
-		series[key] = append(series[key], patBar{at: b.At, end: b.End, high: h, low: l, close: c, vol: patRat(b.Volume)})
+		series[key] = append(series[key], patBar{at: b.At, end: b.End, open: open, high: h, low: l, close: c, vol: patRat(b.Volume)})
 	}
 	index := make(map[seriesKey]map[time.Time]int, len(series))
 	for key, rows := range series {

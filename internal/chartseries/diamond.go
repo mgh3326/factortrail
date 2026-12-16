@@ -131,7 +131,7 @@ func diamondPatterns(bars []patBar, highs, lows []patPivot) []Pattern {
 			FormedAt: latestTime(formed, latestTime(highConfirmed, lowConfirmed)),
 			State:    PatForming,
 		}
-		p.walkDiamond(bars[last.idx+1:])
+		breakout := p.walkDiamond(bars[last.idx+1:])
 		// Leave the original lines fixed while tracking subsequent inside
 		// swings for the tighter stop. On entry only use swings known at
 		// that bar's close.
@@ -147,6 +147,28 @@ func diamondPatterns(bars []patBar, highs, lows []patPivot) []Pattern {
 				continue
 			}
 			levels.recordSwing(DiamondPoint{swing.at, swing.price}, swing.high)
+		}
+		p.DiamondVolume = DiamondVolumePending
+		if breakout >= 0 {
+			breakout += last.idx + 1
+			p.DiamondVolume = diamondVolume(bars, first.idx, window[3].idx, breakout)
+			p.DiamondEntry = bars[breakout].close
+			apex, swing := levels.ShortApexStop, levels.ShortSwingStop
+			if p.BreakUp {
+				apex, swing = levels.LongApexStop, levels.LongSwingStop
+			}
+			p.DiamondTrades = &[2]DiamondTrade{
+				NewDiamondTrade(p.DiamondEntry, apex, levels.Height, p.BreakUp),
+				NewDiamondTrade(p.DiamondEntry, swing, levels.Height, p.BreakUp),
+			}
+			for _, bar := range bars[breakout+1:] {
+				for i := range p.DiamondTrades {
+					p.DiamondTrades[i].Observe(bar.at, bar.open, bar.high, bar.low, bar.close)
+				}
+				if p.DiamondTrades[0].Half.Done() && p.DiamondTrades[1].Half.Done() {
+					break
+				}
+			}
 		}
 		out = append(out, p)
 	}
@@ -181,12 +203,12 @@ func diamondTrend(pivots []patPivot, before int) (int, time.Time) {
 	return b.price.Cmp(a.price), latestTime(a.confirmed, b.confirmed)
 }
 
-func (p *Pattern) walkDiamond(bars []patBar) {
+func (p *Pattern) walkDiamond(bars []patBar) int {
 	l := p.Diamond
 	var boundary DiamondLine
 	var stop, target *big.Rat
-	long := false
-	for _, bar := range bars {
+	long, breakout := false, -1
+	for i, bar := range bars {
 		if !bar.end.After(p.FormedAt) {
 			continue
 		}
@@ -206,6 +228,7 @@ func (p *Pattern) walkDiamond(bars []patBar) {
 				stop, target = l.LongApexStop, l.LongTarget
 			}
 			p.BreakAt, p.StateAt, p.ConfirmedAt, p.BreakUp = bar.at, bar.at, bar.end, long
+			breakout = i
 			continue // entry is at the close, after this bar's wicks
 		}
 
@@ -217,7 +240,7 @@ func (p *Pattern) walkDiamond(bars []patBar) {
 		}
 		if p.State == PatStopped || p.State == PatTargetReached {
 			if !p.PullbackAt.IsZero() {
-				return
+				return breakout
 			}
 			continue
 		}
@@ -234,4 +257,5 @@ func (p *Pattern) walkDiamond(bars []patBar) {
 			p.State, p.StateAt = PatTargetReached, bar.at
 		}
 	}
+	return breakout
 }

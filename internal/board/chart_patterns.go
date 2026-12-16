@@ -60,6 +60,9 @@ type jPattern struct {
 	Boundaries       [][2]jDiamondPoint `json:"boundaries,omitempty"`
 	BreakT           int64              `json:"break_t,omitempty"`
 
+	VolumeLabel string              `json:"volume_label,omitempty"`
+	Congestion  *jDiamondCongestion `json:"congestion,omitempty"`
+
 	rr               rrLevels
 	listLevels       rrLevels
 	listBroken       bool
@@ -179,7 +182,7 @@ var patTerminal = map[string]bool{
 
 // addPatterns fills d.Patterns and the list rows of v.
 func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
-	slotOf map[int64]int, slotTime func(int) time.Time, confirmSlot func(time.Time) int, n int, currency, tf string) {
+	slotOf map[int64]int, slotTime func(int) time.Time, confirmSlot func(time.Time) int, n int, currency, tf string, pivots ...obPivot) {
 	if len(pats) == 0 {
 		return
 	}
@@ -235,6 +238,7 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 					j.reversalFlags += " · 경계선 되돌림 " + chartTime(p.PullbackAt, tf) + " KST"
 				}
 			}
+			addDiamondDetails(&j, d, p, pivots, show)
 		}
 		if l := p.Lines; l != nil {
 			j.lines = l
@@ -458,6 +462,14 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 		}
 		if p.VolUnknown {
 			title.WriteString(" · 거래량 미확인")
+		}
+		if volume := diamondVolumeText[j.VolumeLabel]; volume != "" {
+			title.WriteString(" · " + volume)
+			j.Badge += " · " + volume
+		}
+		if j.Congestion != nil {
+			price, _ := exactPrice(j.Congestion.Price)
+			title.WriteString(" · 목표 전 선행 매물대 " + show(price) + " (" + diamondCongestionText[j.Congestion.Source] + ")")
 		}
 		j.Title = title.String()
 		d.Patterns = append(d.Patterns, j)

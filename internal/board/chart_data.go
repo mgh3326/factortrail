@@ -472,7 +472,7 @@ func buildChartData(v *chartView, in chartInput) {
 	d.slots = &chartSlots{continuous: continuous, slots: slots, slotTime: slotTime,
 		ob: obBars, obPivots: obPivots, fvg: fvgBars, fvgPivots: fvgPivots}
 
-	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf)
+	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf, obPivots...)
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
 	d.PanelKey = strconv.FormatUint(panelKey.Sum64(), 16)

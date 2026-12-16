@@ -167,9 +167,9 @@
           {{end}}
           {{range .CupHalves}}<div>{{.Name}} · {{if .Fill.Label}}{{.Fill.Label}}{{else}}대기{{end}}{{with .EntryPrice}} {{.}}{{end}}{{with .Fill.At}} · {{.}}{{end}}
             {{if .Exit.Key}}<br>청산 {{.Exit.Label}} {{.ExitPrice}} · {{.Exit.At}}{{with .R}} · {{.}}R{{end}}{{end}}</div>{{end}}
-          {{with .DiamondResult}}{{if .Entry.Key}}<div>돌파 종가 진입 {{.EntryPrice}} · {{.Entry.At}} · 목표 {{.Target}}</div>
-          {{range .Variants}}<div>{{.Name}} 손절 {{.Stop}} · {{if .Exit.Key}}{{.Exit.Label}} · {{.Exit.At}}{{else}}청산 미확인{{end}}
-            · 진입 후 {{.Bars}}봉 · 최대 역행폭 {{if .Adverse}}{{.Adverse}}{{else}}0{{end}} · 경계 복귀 {{if .Retest}}{{.Retest}}{{else}}없음{{end}}</div>{{end}}
+          {{with .DiamondResult}}{{if .Entry.Key}}<div>돌파 종가 진입 {{.EntryPrice}} · {{.Entry.At}} · 1차 목표 {{.Target}} · 2차 목표 {{.SecondTarget}}</div>
+          {{range .Variants}}<div>{{.Name}} 손절 {{.Stop}}{{if not .InvalidRisk}} · {{if .Exit.Key}}{{.Exit.Label}} · {{.Exit.At}}{{else}}청산 미확인{{end}}
+            · 진입 후 {{.Bars}}봉 · 최대 역행폭 {{if .Adverse}}{{.Adverse}}{{else}}0{{end}} · 경계 복귀 {{if .Retest}}{{.Retest}}{{else}}없음{{end}}{{end}}<br>전량 {{.Full}}<br>절반 후 본전 손절 {{.Half}}</div>{{end}}
           {{end}}{{end}}
           {{with .DoubleAnswer}}<div>{{.}}</div>{{end}}
           {{range .DoubleTrades}}<div>{{.Name}} · {{if .Fill.Label}}{{.Fill.Label}}{{else}}대기{{end}}{{with .EntryPrice}} {{.}}{{end}}

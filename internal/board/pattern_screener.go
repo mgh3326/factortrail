@@ -38,6 +38,7 @@ type PatternEvent struct {
 	BreakoutLevel, Target           *string
 	StopTight, StopWide, Height     *string
 	Anchors                         json.RawMessage
+	DiamondVolumeLabel              string
 	FirstCapturedAt                 time.Time
 }
 
@@ -57,9 +58,23 @@ type PatternStat struct {
 
 // PatternStoreSnapshot is the latest run, its stored events and statistics.
 type PatternStoreSnapshot struct {
-	Run    PatternRunInfo
-	Events []PatternEvent
-	Stats  []PatternStat
+	Run              PatternRunInfo
+	Events           []PatternEvent
+	Stats            []PatternStat
+	DiamondPullbacks PatternDiamondPullbacks
+}
+
+// PatternDiamondPullbacks counts stored, resolved boundary-before-target
+// outcomes in the selected market, timeframe and definition version.
+type PatternDiamondPullbacks struct {
+	Count, Sample int64
+}
+
+func (p PatternDiamondPullbacks) share() string {
+	if p.Sample < 20 || p.Count < 0 || p.Count > p.Sample {
+		return ""
+	}
+	return rrPercent(big.NewRat(p.Count, p.Sample))
 }
 
 // PatternChartEvidence is the stored evidence behind a chart's planned-trade
@@ -151,6 +166,7 @@ type patternAnchors struct {
 	SignalAt     jsonDecimal `json:"signal_at"`
 	EntryClose   jsonDecimal `json:"entry_close"`
 	VolumeRatio  jsonDecimal `json:"volume_ratio"`
+	VolumeLabel  string      `json:"volume_label"`
 	DecisionDate jsonDecimal `json:"decision_date"`
 	BreakoutDate jsonDecimal `json:"breakout_date"`
 	Confluence   struct {
@@ -264,6 +280,7 @@ type patternScreenerRow struct {
 	Symbol, Name, Market, TF, Kind, State, Age string
 	Boundary, Distance, Target, Stops, URL     string
 	TargetRate, Expectancy, Sample             string
+	VolumeLabel                                string
 	// EV and Kelly are the per-stop expected value and 1/4 Kelly size; StatNote
 	// is their tooltip (hk 9123).
 	EV, Kelly, StatNote string
@@ -272,13 +289,15 @@ type patternScreenerRow struct {
 
 type patternScreenerPage struct {
 	storedPatternFilter
-	Budget              rrListBudget
-	Markets, Timeframes []link
-	Presets             []link
-	RunTime, InputBasis string
-	Stale, NoRun        bool
-	Error               string
-	Rows                []patternScreenerRow
+	Budget               rrListBudget
+	Markets, Timeframes  []link
+	Presets              []link
+	RunTime, InputBasis  string
+	Stale, NoRun         bool
+	Error                string
+	DiamondPullbacks     PatternDiamondPullbacks
+	DiamondPullbackShare string
+	Rows                 []patternScreenerRow
 }
 
 func patternStoredURL(query url.Values, market, tf, preset string) string {
@@ -440,6 +459,8 @@ func (s server) buildPatternScreenerPage(filter storedPatternFilter, query url.V
 		page.NoRun = true
 		return page
 	}
+	page.DiamondPullbacks = snapshot.DiamondPullbacks
+	page.DiamondPullbackShare = snapshot.DiamondPullbacks.share()
 	preset, _ := patternPresetByID(filter.Preset)
 	stats := patternStatMap(snapshot.Stats)
 	basis := snapshot.Run.ComputedAt
@@ -712,6 +733,15 @@ func newPatternScreenerRow(market, tf string, candidate patternScreenerCandidate
 	}
 	if row.Kind == "" {
 		row.Kind = event.Kind
+	}
+	if event.Kind == chartseries.PatternDiamondTop || event.Kind == chartseries.PatternDiamondBottom {
+		row.VolumeLabel = diamondVolumeText[candidate.anchors.VolumeLabel]
+		if row.VolumeLabel == "" {
+			row.VolumeLabel = diamondVolumeText[event.DiamondVolumeLabel]
+		}
+		if row.VolumeLabel == "" {
+			row.VolumeLabel = diamondVolumeText[chartseries.DiamondVolumeUnknown]
+		}
 	}
 	if row.State == "" {
 		row.State = event.State
