@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -133,5 +134,26 @@ func TestOtherScansSkipFakeoutDetection(t *testing.T) {
 	request(t, h, http.MethodGet, "/fakeouts?market=binance&tf=1h", false, http.StatusOK)
 	if reads.Load() == 0 {
 		t.Fatal("the candidate list did not reach the detector's cache")
+	}
+}
+
+// The time budget comes first, then the view's error, then its first note.
+func TestUnreadChartReasonOrder(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	both := chartView{Err: "err", Notes: []string{"first", "second"}}
+	for _, tc := range []struct {
+		ctx  context.Context
+		view chartView
+		want string
+	}{
+		{cancelled, both, "시간 초과로 읽지 못했습니다"},
+		{context.Background(), both, "err"},
+		{context.Background(), chartView{Notes: both.Notes}, "first"},
+		{context.Background(), chartView{}, "봉을 읽지 못했습니다"},
+	} {
+		if got := unreadChartReason(tc.ctx, tc.view); got != tc.want {
+			t.Errorf("reason %q, want %q", got, tc.want)
+		}
 	}
 }
