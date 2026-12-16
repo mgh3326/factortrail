@@ -59,6 +59,9 @@ type Options struct {
 	// Positions is the Factortrail-owned virtual position record (hk 8872),
 	// read only here. The position_list tool is listed only when it is non-nil.
 	Positions PositionStore
+	// Quiz is the Factortrail-owned chart quiz (hk 9182). The six quiz_ tools
+	// are listed only when it is non-nil.
+	Quiz QuizStore
 	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
 	// not_configured for them; UPBIT symbols read Retro.
 	Klines KlineReader
@@ -131,6 +134,9 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_line_list", func(s *gmcp.Server, _ Retro) { registerChartLineList(s, o.Lines) }},
 			tool{"chart_line_retire", func(s *gmcp.Server, _ Retro) { registerChartLineRetire(s, o.Lines) }},
 		)
+	}
+	if o.Quiz != nil {
+		tools = append(tools, quizTools(o.Quiz)...)
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(*http.Request) *gmcp.Server { return srv }, &gmcp.StreamableHTTPOptions{
