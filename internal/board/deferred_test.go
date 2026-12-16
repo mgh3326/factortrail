@@ -199,6 +199,7 @@ func TestDeferredFragmentsShareReads(t *testing.T) {
 	src := newGatedSource()
 	h := newDeferred(t, src)
 	query := "?market=kr&run=" + src.runs[0].ID + "&symbol=SYN1"
+	released := false
 	load := func() map[string]int {
 		var wg sync.WaitGroup
 		for _, path := range []string{"/symbol/first-screen", "/symbol/run", "/symbol/evidence"} {
@@ -210,7 +211,8 @@ func TestDeferredFragmentsShareReads(t *testing.T) {
 				}
 			}()
 		}
-		if src.entered.Load() == 0 {
+		if !released {
+			released = true
 			time.Sleep(100 * time.Millisecond) // let every fragment join the flight
 			src.release()
 		}
@@ -349,4 +351,15 @@ func TestCachedRunAwaitingPlansIsReadAgainBehind(t *testing.T) {
 	if v := src.take(); total(v) != 0 {
 		t.Errorf("a run with its plans was read again: %s", describe(v))
 	}
+}
+
+// The chart asks for its fragment as soon as the page loads; the scoring
+// sections ask a moment later, so the chart's request goes first.
+func TestDeferredShellStartsTheChartFirst(t *testing.T) {
+	src := newSpeedSource()
+	h := newDeferred(t, src, WithChart(newChartUpstream(t)))
+	body := serve(t, h, "GET", "/symbol?market=kr&run="+src.runs[0].ID+"&symbol=SYN1").Body.String()
+	requireText(t, body, `hx-get="/symbol/chart?market=kr&amp;symbol=SYN1&amp;tf=1h" hx-trigger="load" hx-swap="outerHTML"`,
+		`hx-trigger="load delay:10ms"`)
+	rejectText(t, body, `/symbol/run?market=kr&amp;run=`+src.runs[0].ID+`&amp;symbol=SYN1" hx-trigger="load" `)
 }
