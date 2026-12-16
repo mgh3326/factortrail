@@ -75,7 +75,8 @@ func (p *PageReader) Read(ctx context.Context, path, rawQuery string) (Page, err
 	if _, err := url.ParseQuery(rawQuery); err != nil {
 		return Page{}, errors.New("query is not a valid query string")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://board.invalid"+path, nil)
+	// This reader runs no scripts, so it takes the page whole.
+	req, err := http.NewRequestWithContext(wholePage(ctx), http.MethodGet, "http://board.invalid"+path, nil)
 	if err != nil {
 		return Page{}, err
 	}

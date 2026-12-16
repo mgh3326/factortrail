@@ -218,3 +218,66 @@ func TestWaitersOfAFailingLoadShareItsError(t *testing.T) {
 		t.Fatalf("the failure was kept: %q, %v, %d loads", v, err, again.Load())
 	}
 }
+
+// eventually waits for a background reload to reach the cache.
+func eventually(t *testing.T, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Second); !ok(); {
+		if time.Now().After(deadline) {
+			t.Fatal("condition never held")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestPutHoldsAValueWithoutALoad(t *testing.T) {
+	c := &Cache[string, string]{}
+	c.Put("k", "put")
+	var calls atomic.Int32
+	if v, err := c.Get(context.Background(), "k", counting(&calls, "loaded", nil)); err != nil || v != "put" || calls.Load() != 0 {
+		t.Fatalf("Get after Put = %q, %v, loads %d", v, err, calls.Load())
+	}
+}
+
+func TestRevalidateNeverBlocksAndKeepsTheValueOnFailure(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Unix(1000, 0)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); defer mu.Unlock(); now = now.Add(d) }
+	c := &Cache[string, string]{Now: clock}
+	get := func() string {
+		v, _ := c.Get(context.Background(), "k", func(context.Context) (string, error) { return "first", nil })
+		return v
+	}
+	get()
+
+	var calls atomic.Int32
+	release := make(chan struct{})
+	slow := func(context.Context) (string, error) {
+		calls.Add(1)
+		<-release
+		return "second", nil
+	}
+	c.Revalidate(context.Background(), "k", time.Minute, slow)
+	if calls.Load() != 0 {
+		t.Fatal("a value younger than the interval was reloaded")
+	}
+	advance(time.Minute)
+	c.Revalidate(context.Background(), "k", time.Minute, slow)
+	c.Revalidate(context.Background(), "k", time.Minute, slow)
+	if got := get(); got != "first" {
+		t.Fatalf("value during the reload = %q", got)
+	}
+	close(release)
+	eventually(t, func() bool { return get() == "second" })
+	if calls.Load() != 1 {
+		t.Fatalf("reloads = %d, want one for concurrent calls", calls.Load())
+	}
+
+	advance(time.Minute)
+	c.Revalidate(context.Background(), "k", time.Minute, counting(&calls, "", errors.New("offline")))
+	eventually(t, func() bool { return calls.Load() == 2 })
+	if got := get(); got != "second" {
+		t.Fatalf("a failed reload replaced the value with %q", got)
+	}
+}

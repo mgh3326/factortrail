@@ -1,17 +1,40 @@
 {{define "symbol"}}
-{{template "start" .Row.Symbol}}
+{{template "start" .Symbol}}
 <a class="back" href="{{.Back}}">‹ 점수표</a>
-<h1>{{if .Name}}{{.Name}}{{else}}{{.Row.Symbol}}{{end}}</h1>
-{{if .Name}}<p class="symbol-code">{{.Row.Symbol}}</p>{{end}}
-{{with chartURL .Market .Board .Row.Symbol}}<p class="symbol-actions"><a href="{{.}}" target="_blank" rel="noopener noreferrer">차트 열기</a></p>{{end}}
+{{template "symbol-title" .}}
+{{with chartURL .Market .Board .Symbol}}<p class="symbol-actions"><a href="{{.}}" target="_blank" rel="noopener noreferrer">차트 열기</a></p>{{end}}
 <script defer src="{{asset "run-notice.js"}}"></script>
-{{template "first-screen" .First}}
-{{with pivotChartURL .Market .Row.Symbol}}<script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
+{{with .FirstSlot}}{{template "symbol-slot" .}}{{else}}{{template "first-screen" .First}}{{end}}
+{{with pivotChartURL .Market .Symbol}}<script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
 <script defer src="{{asset "chart.js"}}"></script>
 <section id="symbol-chart" class="panel chart" hx-get="{{.}}" hx-trigger="load" hx-swap="outerHTML"><p class="muted" role="status">차트 불러오는 중</p></section>{{end}}
 <p><a href="{{.DetailURL}}">회고 상세 열기</a></p>
 <details class="symbol-more"{{if .Detail}} open{{end}}>
 <summary>상세 자료 · 점수·시세·리서치·계획 표</summary>
+{{with .SummarySlot}}{{template "symbol-slot" .}}{{else}}{{template "symbol-summary" .}}{{end}}
+{{with .PricesSlot}}{{template "symbol-wait" .}}{{else}}{{with .Prices}}{{template "price-minutes" .}}{{end}}{{end}}
+{{with .ResearchSlot}}{{template "symbol-wait" .}}{{else}}{{template "research-context" .Context}}{{end}}
+{{if .LiveRSI}}{{template "live-rsi" .}}{{end}}
+{{with .TimelineSlot}}{{template "symbol-slot" .}}{{else}}{{template "symbol-timeline-blocks" .}}{{end}}
+{{with .EvidenceSlot}}{{template "symbol-slot" .}}{{else}}{{template "symbol-evidence" .}}{{end}}
+</details>
+{{template "end"}}
+{{end}}
+
+{{define "symbol-title"}}<div id="symbol-title">
+<h1>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</h1>
+{{if .Name}}<p class="symbol-code">{{.Symbol}}</p>{{end}}
+</div>{{end}}
+
+{{/* A slot loads its section after the page, a moment behind the chart. */}}
+{{define "symbol-slot"}}<div id="{{.ID}}" class="panel" data-fragment="loading" hx-get="{{.URL}}" hx-trigger="load delay:10ms" hx-swap="outerHTML"><p class="muted" role="status">{{.Label}} 불러오는 중</p></div>{{end}}
+
+{{/* A wait slot is filled out of band by the first screen's fragment. */}}
+{{define "symbol-wait"}}<section id="{{.ID}}" class="panel" data-fragment="loading"><p class="muted" role="status">{{.Label}} 불러오는 중</p></section>{{end}}
+
+{{define "symbol-fragment-failed"}}<div id="{{.ID}}" class="empty" data-fragment="unavailable" role="status"><strong>{{.Label}} 불러올 수 없음</strong><p class="muted">{{.Message}}</p></div>{{end}}
+
+{{define "symbol-summary"}}
 {{template "headline" .Run}}
 <section class="panel summary" aria-label="후보 요약">
   <div>
@@ -22,9 +45,16 @@
   {{with .Row.ExclusionReason}}<p class="summary-reason">순위 제외 · {{label .}}</p>{{end}}
   {{with rowReason .Row}}<p class="summary-reason">{{label .}}</p>{{end}}
 </section>
-{{with .Prices}}{{template "price-minutes" .}}{{end}}
-{{template "research-context" .Context}}
-{{if or (not .Prices) (and (not .Prices.Retro) (or .RSI .RSIError))}}{{template "live-rsi" .}}{{end}}
+{{end}}
+
+{{define "symbol-summary-fragment"}}<div id="symbol-summary">{{template "symbol-summary" .}}</div>
+<div id="symbol-title" hx-swap-oob="true">
+<h1>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</h1>
+{{if .Name}}<p class="symbol-code">{{.Symbol}}</p>{{end}}
+</div>
+{{end}}
+
+{{define "symbol-timeline-blocks"}}
 {{with .Swing}}
 <section class="panel swing-marker" aria-label="스윙 신호 표시 · 읽기 전용" data-date="{{.Date}}">
   <h2>스윙 신호 · 읽기 전용 · {{.Date}}</h2>
@@ -62,6 +92,9 @@
   {{end}}
 </section>
 {{end}}
+{{end}}
+
+{{define "symbol-evidence"}}
 <section>
   <h2>데이터 사용</h2>
   <div class="panel data-use-panel">
@@ -148,14 +181,17 @@
   <div class="empty" role="status">선택한 후보에 저장된 요인이 없습니다.</div>
   {{end}}
 </section>
-</details>
-{{template "end"}}
+{{end}}
+
+{{define "symbol-first-fragment"}}{{with .Failure}}{{template "symbol-fragment-failed" .}}{{else}}{{template "first-screen" .First}}{{end}}
+{{with .Prices}}{{if .SectionOOB}}{{template "price-minutes" .}}{{else if .ButtonOOB}}{{template "price-refresh" .}}{{end}}{{end}}
+{{with .Context}}{{if .SectionOOB}}{{template "research-context" .}}{{else if .ButtonOOB}}{{template "research-refresh" .}}{{end}}{{end}}
 {{end}}
 
 {{define "research-context"}}
-<section id="research-context" class="panel research-context" aria-label="최신 종목 리서치 컨텍스트"{{if .ShouldRead}} hx-post="{{.ReadURL}}" hx-trigger="load" hx-swap="outerHTML"{{end}}>
+<section id="research-context" class="panel research-context" aria-label="최신 종목 리서치 컨텍스트"{{if .ShouldRead}} hx-post="{{.ReadURL}}" hx-trigger="load" hx-swap="outerHTML"{{end}}{{if .SectionOOB}} hx-swap-oob="true"{{end}}>
   <h2>최신 리서치 컨텍스트 · 점수 미반영</h2>
-  {{if .Supported}}<button type="button" hx-post="{{.RefreshURL}}" hx-target="#research-context" hx-swap="outerHTML">리서치 자료 새로고침</button>{{end}}
+  {{if .Supported}}{{template "research-refresh" .}}{{end}}
   {{range .Parts}}
   <section class="research-context-part" data-state="{{.Status}}">
     <h3>{{.Name}}</h3>
@@ -189,13 +225,13 @@
 {{end}}
 
 {{define "price-minutes"}}
-<section id="symbol-prices" class="panel" aria-label="종목 가격 및 분봉"{{if and .Pending .AutoRead}} hx-post="{{.ReadURL}}" hx-trigger="load" hx-swap="outerHTML"{{end}}>
+<section id="symbol-prices" class="panel" aria-label="종목 가격 및 분봉"{{if and .Pending .AutoRead}} hx-post="{{.ReadURL}}" hx-trigger="load" hx-swap="outerHTML"{{end}}{{if .SectionOOB}} hx-swap-oob="true"{{end}}>
   {{if .Retro}}
   <h2>회차 컷오프 기준 분봉</h2>
   <a href="{{.LatestURL}}">최신 조회</a>
   {{else}}
   <h2>최신 시세 및 분봉 · 점수 미반영</h2>
-  {{if .CanRefresh}}<button type="button" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML">최신 시세 새로고침</button>{{end}}{{if .HasRun}} · <a href="{{.RetroURL}}">회차 컷오프 기준 분봉</a>{{end}}
+  {{if .CanRefresh}}{{template "price-refresh" .}}{{end}}{{if .HasRun}} · <a href="{{.RetroURL}}">회차 컷오프 기준 분봉</a>{{end}}
   {{end}}
   {{with .Status}}<p role="status">{{.Label}}</p>{{end}}
   {{range .Results}}
@@ -238,3 +274,7 @@
 {{define "stored-price-bar"}}
 <li>{{displayStoredPrice .Market .Row.Currency .Row.Venue .Row.ClosePrice}} · {{with .Row.Venue}}{{.}}{{else}}거래소 미확인{{end}} · {{with .Row.SessionSegment}}{{.}}{{else}}세션 미확인{{end}} · {{.Basis}} · {{with .Row.Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .Row.Time}} · 최초 수신 {{with .Row.FirstReceivedAt}}{{priceTime .}}{{else}}미확인{{end}}{{with .Row.RevisedAt}} · 수정 수신 {{priceTime .}}{{end}}</li>
 {{end}}
+
+{{define "research-refresh"}}{{if .Supported}}<button type="button" id="research-context-refresh" hx-post="{{.RefreshURL}}" hx-target="#research-context" hx-swap="outerHTML"{{if .ButtonOOB}} hx-swap-oob="true"{{end}}>리서치 자료 새로고침</button>{{end}}{{end}}
+
+{{define "price-refresh"}}{{if .CanRefresh}}<button type="button" id="symbol-prices-refresh" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML"{{if .ButtonOOB}} hx-swap-oob="true"{{end}}>최신 시세 새로고침</button>{{end}}{{end}}

@@ -45,6 +45,8 @@ type latestContextView struct {
 	Parts                               []contextPartView
 	ShouldRead                          bool
 	Supported                           bool
+	// SectionOOB and ButtonOOB mark what a scoring fragment replaces out of band.
+	SectionOOB, ButtonOOB bool
 }
 
 type contextSnapshot struct {

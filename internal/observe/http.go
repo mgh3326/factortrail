@@ -49,6 +49,7 @@ var boardRoutes = map[string]bool{
 	"/symbol/chart/risk-reward": true, "/symbol/chart/practice": true, "/symbol/chart/lines": true,
 	"/symbol/chart/lines/retire": true, "/symbol/chart/positions": true,
 	"/symbol/search": true, "/symbol/prices": true, "/symbol/context": true,
+	"/symbol/first-screen": true, "/symbol/run": true, "/symbol/evidence": true, "/symbol/timeline": true,
 	"/risk-reward-record": true, "/run-notice": true, "/latest-status": true,
 	"/live-rsi": true, "/live-rsi/request": true,
 	"/movers": true, "/movers/market-snapshot": true, "/movers/upbit-snapshot": true,

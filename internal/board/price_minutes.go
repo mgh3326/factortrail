@@ -22,6 +22,9 @@ type priceMinutes struct {
 	LatestRSIError                        string
 	Stored                                *autotrader.RetrospectiveMinutes
 	Status                                autotrader.LatestStatus
+	// SectionOOB and ButtonOOB mark what a scoring fragment replaces out of
+	// band: the whole section, or only its refresh button (hk 9184).
+	SectionOOB, ButtonOOB bool
 }
 
 type storedPriceView struct {
@@ -121,7 +124,7 @@ func (s server) latestSymbolPrices(w http.ResponseWriter, r *http.Request) {
 		s.renderPrices(w, r, view, symbol, parseSince(query))
 		return
 	}
-	run, err := s.symbolRun(r.Context(), selected.Market, selected.RunID, symbol)
+	run, err := s.symbolRows(r.Context(), selected.Market, selected.RunID, symbol)
 	if err != nil || !applies(run, selected.Board) {
 		http.NotFound(w, r)
 		return

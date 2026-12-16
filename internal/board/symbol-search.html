@@ -8,11 +8,13 @@
   <input type="search" id="symbol-q" name="q" value="{{.Query}}" maxlength="256" required>
   <button type="submit">검색</button>
 </form>
+{{with .Notice}}<p class="muted" role="status" data-state="unavailable">{{.}}</p>{{end}}
+{{with .Direct}}<p><a href="{{.URL}}">{{.Name}} 종목 화면 열기</a></p>{{end}}
 {{if .Choices}}
 <ul class="panel">
   {{range .Choices}}<li><a href="{{.URL}}">{{if .Label}}<strong>{{.Label}}</strong> · {{.Symbol}}{{if .Name}} · {{.Name}}{{end}}{{else}}<strong>{{.Name}}</strong> · {{.Symbol}}{{end}}</a></li>{{end}}
 </ul>
-{{else}}
+{{else if not .Notice}}
 <p class="empty" role="status">일치하는 종목이 없습니다.</p>
 {{end}}
 {{template "end"}}
