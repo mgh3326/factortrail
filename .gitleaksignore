@@ -3,3 +3,5 @@
 367fe01eaa3c6e0e4ac72d87bf6320df84e39d5d:internal/providers/chartapi/client_test.go:generic-api-key:15
 367fe01eaa3c6e0e4ac72d87bf6320df84e39d5d:internal/config/chart_api_test.go:generic-api-key:8
 367fe01eaa3c6e0e4ac72d87bf6320df84e39d5d:internal/mcp/chart_api_test.go:generic-api-key:17
+# KLineChart 10.1.1 scrollLeft hotkey (Shift+ArrowLeft) in the upstream UMD bundle.
+52a48cdd23be0de16bbf7b6493c42c354f2dab41:internal/board/assets/klinecharts.min.js:generic-api-key:7
