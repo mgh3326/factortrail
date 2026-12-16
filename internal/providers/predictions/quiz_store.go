@@ -1,0 +1,357 @@
+package predictions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const insertQuizQuestionSQL = `INSERT INTO factortrail.quiz_questions
+	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key)
+	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text)
+	RETURNING id`
+
+const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
+	(question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation)
+	VALUES ($1::bigint, $2::integer, $3::text, $4::integer[], $5::text, $6::text::jsonb, $7::text::jsonb, $8::text)`
+
+// SaveQuizQuestion validates q and writes it with its items in one
+// transaction, then returns it as stored.
+func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetail, error) {
+	q, err := q.Normalized()
+	if err != nil {
+		return QuizDetail{}, err
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tx, err := s.pool.Begin(writeCtx)
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var id int64
+	if err := tx.QueryRow(writeCtx, insertQuizQuestionSQL, q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode,
+		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey)).Scan(&id); err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	for i, item := range q.Items {
+		if _, err := tx.Exec(writeCtx, insertQuizItemSQL, id, i+1, item.Concept, item.LectureTags, item.Kind,
+			string(item.AnswerKey), string(item.Evidence), item.Explanation); err != nil {
+			return QuizDetail{}, mapError(err)
+		}
+	}
+	if err := tx.Commit(writeCtx); err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	return s.QuizQuestionByID(ctx, id)
+}
+
+const quizQuestionSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.outcome_until, q.mode,
+		q.prompt, q.source_ref, q.round_key, r.created_at
+	FROM factortrail.quiz_questions q
+	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
+	WHERE q.id = $1::bigint`
+
+const quizItemsSQL = `SELECT seq, concept, lecture_tags, kind, answer_key::text, evidence::text, explanation
+	FROM factortrail.quiz_items WHERE question_id = $1::bigint ORDER BY seq`
+
+const quizAnswerColumns = `id, question_id, item_seq, created_at, answered_by, answer::text, rationale`
+
+const quizAnswersSQL = `SELECT ` + quizAnswerColumns + `
+	FROM factortrail.quiz_answers WHERE question_id = $1::bigint ORDER BY created_at, id`
+
+const quizGradeColumns = `id, question_id, item_seq, answer_id, created_at, grader, result, reason`
+
+const quizGradesSQL = `SELECT ` + quizGradeColumns + `
+	FROM factortrail.quiz_grades WHERE question_id = $1::bigint ORDER BY created_at, id`
+
+// QuizQuestionByID returns everything stored about one question, read in one
+// snapshot so a reveal is seen with all its grades or not at all.
+func (s *Store) QuizQuestionByID(ctx context.Context, id int64) (QuizDetail, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	var d QuizDetail
+	q := &d.Question
+	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt,
+		&q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &d.RevealedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return QuizDetail{}, ErrQuizNotFound
+	}
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	q.CreatedAt, q.CutoffAt, q.OutcomeUntil = q.CreatedAt.UTC(), q.CutoffAt.UTC(), q.OutcomeUntil.UTC()
+	if d.RevealedAt != nil {
+		at := d.RevealedAt.UTC()
+		d.RevealedAt = &at
+	}
+
+	rows, err := tx.Query(ctx, quizItemsSQL, id)
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	d.Items, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (item QuizItemRow, err error) {
+		var key, evidence string
+		err = r.Scan(&item.Seq, &item.Concept, &item.LectureTags, &item.Kind, &key, &evidence, &item.Explanation)
+		item.AnswerKey, item.Evidence = json.RawMessage(key), json.RawMessage(evidence)
+		return item, err
+	})
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+
+	rows, err = tx.Query(ctx, quizAnswersSQL, id)
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	d.Answers, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (QuizAnswerRow, error) { return scanQuizAnswer(r) })
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	for i := range d.Answers {
+		d.Answers[i].AfterReveal = d.RevealedAt != nil && d.Answers[i].CreatedAt.After(*d.RevealedAt)
+	}
+
+	rows, err = tx.Query(ctx, quizGradesSQL, id)
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	d.Grades, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (QuizGradeRow, error) { return scanQuizGrade(r) })
+	if err != nil {
+		return QuizDetail{}, mapError(err)
+	}
+	return d, nil
+}
+
+const insertQuizAnswerSQL = `INSERT INTO factortrail.quiz_answers
+	(question_id, item_seq, answered_by, answer, rationale)
+	VALUES ($1::bigint, $2::integer, $3::text, $4::text::jsonb, $5::text)
+	RETURNING ` + quizAnswerColumns
+
+// InsertQuizAnswer writes one answer. An answer to a revealed question is
+// stored and marked AfterReveal; it is never scored.
+func (s *Store) InsertQuizAnswer(ctx context.Context, a QuizAnswer) (QuizAnswerRow, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var kind, key string
+	err := s.pool.QueryRow(ctx, `SELECT kind, answer_key::text FROM factortrail.quiz_items
+		WHERE question_id = $1::bigint AND seq = $2::integer`, a.QuestionID, a.ItemSeq).Scan(&kind, &key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return QuizAnswerRow{}, ErrQuizNotFound
+	}
+	if err != nil {
+		return QuizAnswerRow{}, mapError(err)
+	}
+	if err := a.Validate(kind); err != nil {
+		return QuizAnswerRow{}, err
+	}
+	answer, err := NormalizedQuizAnswer(kind, json.RawMessage(key), a.Answer)
+	if err != nil {
+		return QuizAnswerRow{}, err
+	}
+	row, err := scanQuizAnswer(s.pool.QueryRow(ctx, insertQuizAnswerSQL,
+		a.QuestionID, a.ItemSeq, a.AnsweredBy, string(answer), nullable(a.Rationale)))
+	if err != nil {
+		return QuizAnswerRow{}, mapError(err)
+	}
+	// A second statement: the insert's own snapshot may predate a reveal it
+	// waited for. Both times are stamped under the same lock.
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM factortrail.quiz_reveals
+		WHERE question_id = $1::bigint AND created_at < $2::timestamptz)`, row.QuestionID, row.CreatedAt).Scan(&row.AfterReveal); err != nil {
+		return QuizAnswerRow{}, mapError(err)
+	}
+	return row, nil
+}
+
+// gradableSQL reads the answers made before the reveal, with their items.
+const gradableSQL = `SELECT a.id, a.item_seq, i.kind, i.answer_key::text, a.answer::text
+	FROM factortrail.quiz_answers a
+	JOIN factortrail.quiz_items i ON i.question_id = a.question_id AND i.seq = a.item_seq
+	JOIN factortrail.quiz_reveals r ON r.question_id = a.question_id
+	WHERE a.question_id = $1::bigint AND a.created_at <= r.created_at
+	ORDER BY a.id`
+
+type gradable struct {
+	answerID          int64
+	itemSeq           int
+	kind, key, answer string
+}
+
+const insertAutoGradeSQL = `INSERT INTO factortrail.quiz_grades
+	(question_id, item_seq, answer_id, grader, result, reason)
+	VALUES ($1::bigint, $2::integer, $3::bigint, 'auto', $4::text, $5::text)`
+
+// RevealQuizQuestion writes the question's reveal and, in the same
+// transaction, the automatic grade of every answer made before it. A question
+// already revealed is returned as it is, with revealedNow false.
+func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail, revealedNow bool, err error) {
+	revealedNow, err = s.reveal(ctx, id)
+	if err != nil {
+		return QuizDetail{}, false, err
+	}
+	d, err = s.QuizQuestionByID(ctx, id)
+	return d, revealedNow, err
+}
+
+func (s *Store) reveal(ctx context.Context, id int64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	// Read committed: each statement after the reveal's insert, which waits for
+	// the question's lock, sees the answers committed during the wait.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var tf, mode string
+	err = tx.QueryRow(ctx, `SELECT tf, mode FROM factortrail.quiz_questions WHERE id = $1::bigint`, id).Scan(&tf, &mode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrQuizNotFound
+	}
+	if err != nil {
+		return false, mapError(err)
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO factortrail.quiz_reveals (question_id) VALUES ($1::bigint)
+		ON CONFLICT (question_id) DO NOTHING`, id)
+	if err != nil {
+		return false, mapError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	rows, err := tx.Query(ctx, gradableSQL, id)
+	if err != nil {
+		return false, mapError(err)
+	}
+	answers, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (g gradable, err error) {
+		err = r.Scan(&g.answerID, &g.itemSeq, &g.kind, &g.key, &g.answer)
+		return g, err
+	})
+	if err != nil {
+		return false, mapError(err)
+	}
+	for _, g := range answers {
+		result, reason, ok := GradeQuizAnswer(g.kind, tf, mode, json.RawMessage(g.key), json.RawMessage(g.answer))
+		if !ok {
+			continue
+		}
+		if _, err := tx.Exec(ctx, insertAutoGradeSQL, id, g.itemSeq, g.answerID, result, reason); err != nil {
+			return false, mapError(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, mapError(err)
+	}
+	return true, nil
+}
+
+const insertQuizGradeSQL = `INSERT INTO factortrail.quiz_grades
+	(question_id, item_seq, answer_id, grader, result, reason)
+	SELECT a.question_id, a.item_seq, a.id, $2::text, $3::text, $4::text
+	FROM factortrail.quiz_answers a WHERE a.id = $1::bigint
+	RETURNING ` + quizGradeColumns
+
+// InsertQuizGrade adds a caller's grade of one answer; the latest grade is the
+// current one. The database refuses a grade before the reveal, a score for an
+// answer made after it, and another grader than claude on a free item.
+func (s *Store) InsertQuizGrade(ctx context.Context, g QuizGrade) (QuizGradeRow, error) {
+	if err := g.Validate(); err != nil {
+		return QuizGradeRow{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	row, err := scanQuizGrade(s.pool.QueryRow(ctx, insertQuizGradeSQL, g.AnswerID, g.Grader, g.Result, nullable(g.Reason)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return QuizGradeRow{}, ErrQuizNotFound
+	}
+	if err != nil {
+		return QuizGradeRow{}, mapError(err)
+	}
+	return row, nil
+}
+
+const listQuizSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.mode, q.prompt, q.round_key,
+		(SELECT count(*) FROM factortrail.quiz_items i WHERE i.question_id = q.id),
+		(SELECT count(DISTINCT a.item_seq) FROM factortrail.quiz_answers a
+			WHERE a.question_id = q.id AND (r.created_at IS NULL OR a.created_at <= r.created_at)),
+		r.created_at
+	FROM factortrail.quiz_questions q
+	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
+	WHERE ($1::text IS NULL OR q.round_key = $1::text)
+	  AND (($2::text IS NULL AND $3::integer IS NULL) OR EXISTS (
+		SELECT 1 FROM factortrail.quiz_items i WHERE i.question_id = q.id
+		  AND ($2::text IS NULL OR i.concept = $2::text)
+		  AND ($3::integer IS NULL OR $3::integer = ANY (i.lecture_tags))))
+	  AND ($4::text IS NULL
+		OR ($4::text = 'revealed' AND r.created_at IS NOT NULL)
+		OR ($4::text = 'answered' AND r.created_at IS NULL
+			AND EXISTS (SELECT 1 FROM factortrail.quiz_answers a WHERE a.question_id = q.id)))
+	ORDER BY q.created_at DESC, q.id DESC
+	LIMIT $5::int`
+
+// ListQuizQuestions returns question summaries, newest first.
+func (s *Store) ListQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSummary, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	limit := f.Limit
+	if limit == 0 {
+		limit = DefaultListLimit
+	}
+	var tag *int
+	if f.LectureTag != 0 {
+		tag = &f.LectureTag
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (q QuizSummary, err error) {
+		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt, &q.RoundKey,
+			&q.ItemCount, &q.AnsweredItems, &q.RevealedAt)
+		q.CreatedAt, q.CutoffAt = q.CreatedAt.UTC(), q.CutoffAt.UTC()
+		switch {
+		case q.RevealedAt != nil:
+			at := q.RevealedAt.UTC()
+			q.RevealedAt, q.Status = &at, QuizRevealed
+		case q.AnsweredItems > 0:
+			q.Status = QuizAnswered
+		default:
+			q.Status = QuizOpen
+		}
+		return q, err
+	})
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return out, nil
+}
+
+func scanQuizAnswer(r pgx.Row) (QuizAnswerRow, error) {
+	var row QuizAnswerRow
+	var answer string
+	if err := r.Scan(&row.ID, &row.QuestionID, &row.ItemSeq, &row.CreatedAt, &row.AnsweredBy, &answer, &row.Rationale); err != nil {
+		return QuizAnswerRow{}, err
+	}
+	row.CreatedAt, row.Answer = row.CreatedAt.UTC(), json.RawMessage(answer)
+	return row, nil
+}
+
+func scanQuizGrade(r pgx.Row) (QuizGradeRow, error) {
+	var row QuizGradeRow
+	if err := r.Scan(&row.ID, &row.QuestionID, &row.ItemSeq, &row.AnswerID, &row.CreatedAt, &row.Grader, &row.Result, &row.Reason); err != nil {
+		return QuizGradeRow{}, err
+	}
+	row.CreatedAt = row.CreatedAt.UTC()
+	return row, nil
+}

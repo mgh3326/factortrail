@@ -1,0 +1,900 @@
+package predictions
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"math/big"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The chart quiz (hk 9182) lives in the same factortrail schema, on the same
+// write pool and migrations as the predictions: a question with its items, the
+// answers, at most one reveal and the grades, all append-only.
+
+// Quiz vocabularies. The same values are CHECK constraints in the schema.
+const (
+	QuizResolved = "resolved"
+	QuizLive     = "live"
+
+	QuizIdentify     = "identify"
+	QuizLevel        = "level"
+	QuizYesNo        = "yes_no"
+	QuizChoice       = "choice"
+	QuizPlan         = "plan"
+	QuizFree         = "free"
+	QuizOutcomeGuess = "outcome_guess"
+
+	AnsweredByOperator          = "operator"
+	AnsweredByClaudeForOperator = "claude_for_operator"
+
+	GraderAuto     = "auto"
+	GraderClaude   = "claude"
+	GraderOperator = "operator"
+
+	ResultCorrect   = "correct"
+	ResultPartial   = "partial"
+	ResultIncorrect = "incorrect"
+	ResultUngraded  = "ungraded"
+
+	// A question's status: no answer yet, answered and not revealed, revealed.
+	QuizOpen     = "open"
+	QuizAnswered = "answered"
+	QuizRevealed = "revealed"
+)
+
+// QuizTimeframes maps each quiz timeframe to its bar length.
+var QuizTimeframes = map[string]time.Duration{
+	"15m": 15 * time.Minute,
+	"1h":  time.Hour,
+	"4h":  4 * time.Hour,
+	"12h": 12 * time.Hour,
+	"1d":  24 * time.Hour,
+}
+
+var (
+	// QuizKinds are the item kinds.
+	QuizKinds = []string{QuizIdentify, QuizLevel, QuizYesNo, QuizChoice, QuizPlan, QuizFree, QuizOutcomeGuess}
+	// QuizLevelFields are the prices a level item may ask for.
+	QuizLevelFields = []string{"entry", "stop", "target", "invalidation", "box_top", "box_bottom", "neckline", "tp1", "tp2"}
+
+	quizDirections = []string{"up", "down", "range"}
+	quizFirstHits  = []string{"target", "stop", "none"}
+	quizDecisions  = []string{"enter", "wait", "pass"}
+	quizPlanPrices = []string{"entry", "stop", "tp1", "tp2"}
+)
+
+// Limits, so one question stays small.
+const (
+	MaxQuizItems      = 20
+	MaxQuizAnchors    = 20
+	MaxQuizOptions    = 10
+	MaxQuizOption     = 200
+	MaxQuizText       = 4000 // prompt, explanation, rationale, free text, grade reason
+	MaxRoundKey       = 64
+	MaxQuizTags       = 20
+	MaxQuizLectureTag = 100000
+
+	// DefaultTolerancePct is the price tolerance of a key that names none.
+	DefaultTolerancePct = "0.5"
+)
+
+var (
+	// ErrQuizNotFound answers a question, item or answer that is not stored.
+	ErrQuizNotFound = errors.New("quiz record not found")
+
+	conceptRE = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
+)
+
+// QuizAnchor is a point on the chart: a bar open time and, where it matters, a
+// price as an exact decimal string.
+type QuizAnchor struct {
+	BarOpenAt time.Time `json:"bar_open_at"`
+	Price     string    `json:"price,omitempty"`
+}
+
+// The keys and answers, one shape per kind. An answer has the fields of its key
+// without the grading parameters.
+type (
+	identifyKey struct {
+		Concept      string       `json:"concept"`
+		Anchors      []QuizAnchor `json:"anchors"`
+		TolerancePct string       `json:"tolerance_pct"`
+	}
+	identifyAnswer struct {
+		Concept string       `json:"concept"`
+		Anchors []QuizAnchor `json:"anchors"`
+	}
+	levelKey struct {
+		Field        string `json:"field"`
+		Price        string `json:"price"`
+		TolerancePct string `json:"tolerance_pct"`
+	}
+	levelAnswer struct {
+		Field string `json:"field"`
+		Price string `json:"price"`
+	}
+	yesNoValue struct {
+		Value *bool `json:"value"`
+	}
+	choiceKey struct {
+		Options []string `json:"options"`
+		Correct []int    `json:"correct"`
+	}
+	choiceAnswer struct {
+		Correct []int `json:"correct"`
+	}
+	planValue struct {
+		Entry    string `json:"entry"`
+		Stop     string `json:"stop"`
+		TP1      string `json:"tp1"`
+		TP2      string `json:"tp2,omitempty"`
+		R        string `json:"r,omitempty"`
+		Decision string `json:"decision"`
+	}
+	planKey struct {
+		planValue
+		// TolerancePct is per price: entry, stop, tp1 and tp2.
+		TolerancePct map[string]string `json:"tolerance_pct"`
+	}
+	freeValue struct {
+		Text string `json:"text,omitempty"`
+	}
+	outcomeValue struct {
+		Direction string `json:"direction,omitempty"`
+		FirstHit  string `json:"first_hit,omitempty"`
+	}
+	quizEvidence struct {
+		Anchors []QuizAnchor `json:"anchors"`
+	}
+)
+
+// price returns the plan price of one of quizPlanPrices.
+func (p planValue) price(name string) string {
+	switch name {
+	case "entry":
+		return p.Entry
+	case "stop":
+		return p.Stop
+	case "tp1":
+		return p.TP1
+	case "tp2":
+		return p.TP2
+	}
+	return ""
+}
+
+// QuizItem is one concept asked about. Its seq is its position in the question,
+// from 1.
+type QuizItem struct {
+	Concept     string
+	LectureTags []int32
+	Kind        string
+	AnswerKey   json.RawMessage
+	Evidence    json.RawMessage
+	Explanation string
+}
+
+// QuizQuestion is what a caller saves. There is no created_at: the database
+// stamps it.
+type QuizQuestion struct {
+	Author       string
+	Symbol       string
+	TF           string
+	CutoffAt     time.Time
+	OutcomeUntil time.Time
+	Mode         string
+	Prompt       string
+	SourceRef    string
+	RoundKey     string
+	Items        []QuizItem
+}
+
+// Normalized validates q and returns it with canonical keys and evidence, the
+// default tolerances filled in. The rules that compare with created_at
+// (cutoff_at not in the future, a resolved window already over) are the
+// database's alone.
+func (q QuizQuestion) Normalized() (QuizQuestion, error) {
+	if strings.TrimSpace(q.Author) == "" || len(q.Author) > MaxAuthor {
+		return q, invalid("author is required, at most %d bytes", MaxAuthor)
+	}
+	if !symbolRE.MatchString(q.Symbol) {
+		return q, invalid("symbol must look like EXCHANGE:TICKER")
+	}
+	if _, ok := QuizTimeframes[q.TF]; !ok {
+		return q, invalid("tf must be 15m, 1h, 4h, 12h or 1d")
+	}
+	if q.Mode != QuizResolved && q.Mode != QuizLive {
+		return q, invalid("mode must be resolved or live")
+	}
+	if q.CutoffAt.IsZero() || q.OutcomeUntil.IsZero() {
+		return q, invalid("cutoff_at and outcome_until are required")
+	}
+	if q.OutcomeUntil.Before(q.CutoffAt) {
+		return q, invalid("outcome_until must not be before cutoff_at")
+	}
+	if strings.TrimSpace(q.Prompt) == "" || len(q.Prompt) > MaxQuizText {
+		return q, invalid("prompt is required, at most %d bytes", MaxQuizText)
+	}
+	if len(q.SourceRef) > MaxSourceRef {
+		return q, invalid("source_ref is at most %d bytes", MaxSourceRef)
+	}
+	if len(q.RoundKey) > MaxRoundKey {
+		return q, invalid("round_key is at most %d bytes", MaxRoundKey)
+	}
+	if len(q.Items) < 1 || len(q.Items) > MaxQuizItems {
+		return q, invalid("a question takes 1 to %d items", MaxQuizItems)
+	}
+	q.CutoffAt, q.OutcomeUntil = q.CutoffAt.UTC(), q.OutcomeUntil.UTC()
+	items := make([]QuizItem, len(q.Items))
+	for i, item := range q.Items {
+		normalized, err := q.normalizedItem(item)
+		if err != nil {
+			return q, invalid("item %d: %s", i+1, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
+		}
+		items[i] = normalized
+	}
+	q.Items = items
+	return q, nil
+}
+
+func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
+	if !conceptRE.MatchString(item.Concept) {
+		return item, invalid("concept must match %s", conceptRE)
+	}
+	if !slices.Contains(QuizKinds, item.Kind) {
+		return item, invalid("kind must be one of %s", strings.Join(QuizKinds, ", "))
+	}
+	if len(item.LectureTags) > MaxQuizTags {
+		return item, invalid("at most %d lecture_tags", MaxQuizTags)
+	}
+	tags := []int32{}
+	for _, tag := range item.LectureTags {
+		if tag < 1 || tag > MaxQuizLectureTag || slices.Contains(tags, tag) {
+			return item, invalid("lecture_tags are distinct numbers from 1 to %d", MaxQuizLectureTag)
+		}
+		tags = append(tags, tag)
+	}
+	item.LectureTags = tags
+	if len(item.Explanation) > MaxQuizText {
+		return item, invalid("explanation is at most %d bytes", MaxQuizText)
+	}
+	var evidence quizEvidence
+	if err := decodeObject(item.Evidence, &evidence); err != nil {
+		return item, invalid("evidence is {anchors:[{bar_open_at, price?}]}")
+	}
+	if len(evidence.Anchors) == 0 {
+		return item, invalid("evidence needs at least one anchor")
+	}
+	if err := normalizeAnchors(evidence.Anchors); err != nil {
+		return item, err
+	}
+	var err error
+	if item.Evidence, err = json.Marshal(evidence); err != nil {
+		return item, err
+	}
+	item.AnswerKey, err = q.normalizedKey(item)
+	return item, err
+}
+
+// normalizedKey validates the answer key for the item's kind.
+func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
+	switch item.Kind {
+	case QuizIdentify:
+		var k identifyKey
+		if err := decodeObject(item.AnswerKey, &k); err != nil {
+			return nil, invalid("an identify key is {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}")
+		}
+		if k.Concept != item.Concept {
+			return nil, invalid("the key's concept must be the item's concept")
+		}
+		if len(k.Anchors) == 0 {
+			return nil, invalid("an identify key needs at least one anchor")
+		}
+		if err := normalizeAnchors(k.Anchors); err != nil {
+			return nil, err
+		}
+		for _, a := range k.Anchors {
+			// A bar that opens at or after the cutoff is hidden from the operator.
+			if !a.BarOpenAt.Before(q.CutoffAt) {
+				return nil, invalid("identify anchors must be on bars that open before cutoff_at")
+			}
+		}
+		var err error
+		if k.TolerancePct, err = tolerance(k.TolerancePct); err != nil {
+			return nil, err
+		}
+		return json.Marshal(k)
+
+	case QuizLevel:
+		var k levelKey
+		if err := decodeObject(item.AnswerKey, &k); err != nil {
+			return nil, invalid("a level key is {field, price, tolerance_pct?}")
+		}
+		if !slices.Contains(QuizLevelFields, k.Field) {
+			return nil, invalid("field must be one of %s", strings.Join(QuizLevelFields, ", "))
+		}
+		if _, ok := positiveDecimal(k.Price); !ok {
+			return nil, invalid("price must be a positive decimal string")
+		}
+		var err error
+		if k.TolerancePct, err = tolerance(k.TolerancePct); err != nil {
+			return nil, err
+		}
+		return json.Marshal(k)
+
+	case QuizYesNo:
+		var k yesNoValue
+		if err := decodeObject(item.AnswerKey, &k); err != nil || k.Value == nil {
+			return nil, invalid("a yes_no key is {value: true or false}")
+		}
+		return json.Marshal(k)
+
+	case QuizChoice:
+		var k choiceKey
+		if err := decodeObject(item.AnswerKey, &k); err != nil {
+			return nil, invalid("a choice key is {options:[...], correct:[index,...]}")
+		}
+		if len(k.Options) < 2 || len(k.Options) > MaxQuizOptions {
+			return nil, invalid("a choice takes 2 to %d options", MaxQuizOptions)
+		}
+		for i, option := range k.Options {
+			if strings.TrimSpace(option) == "" || len(option) > MaxQuizOption || slices.Contains(k.Options[:i], option) {
+				return nil, invalid("options are distinct texts of at most %d bytes", MaxQuizOption)
+			}
+		}
+		if err := normalizeChoice(k.Correct, len(k.Options)); err != nil {
+			return nil, err
+		}
+		return json.Marshal(k)
+
+	case QuizPlan:
+		var k planKey
+		if err := decodeObject(item.AnswerKey, &k); err != nil {
+			return nil, invalid("a plan key is {entry, stop, tp1, tp2?, r?, decision, tolerance_pct?:{entry?, stop?, tp1?, tp2?}}")
+		}
+		return normalizePlanKey(k)
+
+	case QuizFree:
+		var k freeValue
+		if err := decodeObject(item.AnswerKey, &k); err != nil || len(k.Text) > MaxQuizText {
+			return nil, invalid("a free key is {} or {text}, text at most %d bytes", MaxQuizText)
+		}
+		return json.Marshal(k)
+
+	case QuizOutcomeGuess:
+		var k outcomeValue
+		if err := decodeObject(item.AnswerKey, &k); err != nil {
+			return nil, invalid("an outcome_guess key is {direction, first_hit?}")
+		}
+		// A live window is not over, so its direction may be left out.
+		if k.Direction == "" && q.Mode == QuizLive {
+			return json.Marshal(k)
+		}
+		if err := checkOutcome(k); err != nil {
+			return nil, err
+		}
+		return json.Marshal(k)
+	}
+	return nil, invalid("unknown kind")
+}
+
+func normalizePlanKey(k planKey) (json.RawMessage, error) {
+	if !slices.Contains(quizDecisions, k.Decision) {
+		return nil, invalid("decision must be enter, wait or pass")
+	}
+	prices := map[string]*big.Rat{}
+	tolerances := map[string]string{}
+	for _, name := range quizPlanPrices {
+		value, given := k.price(name), k.TolerancePct[name]
+		if value == "" && name == "tp2" && given == "" {
+			continue
+		}
+		price, ok := positiveDecimal(value)
+		if !ok {
+			return nil, invalid("%s must be a positive decimal string", name)
+		}
+		var err error
+		if tolerances[name], err = tolerance(given); err != nil {
+			return nil, err
+		}
+		prices[name] = price
+	}
+	for name := range k.TolerancePct {
+		if _, ok := tolerances[name]; !ok {
+			return nil, invalid("tolerance_pct names a price the key does not have")
+		}
+	}
+	// A long has its stop below the entry and its targets rising above it; a
+	// short is the mirror.
+	side := prices["tp1"].Cmp(prices["entry"])
+	if side == 0 || prices["entry"].Cmp(prices["stop"]) != side ||
+		(prices["tp2"] != nil && prices["tp2"].Cmp(prices["tp1"]) != side) {
+		return nil, invalid("entry, stop and targets must be ordered as a long or a short plan")
+	}
+	if k.R != "" {
+		stated, ok := positiveDecimal(k.R)
+		computed, _ := planR(k.planValue)
+		if !ok || !closeR(stated, computed) {
+			return nil, invalid("r must be the key's reward to risk, |tp1-entry|/|entry-stop|, within 0.1")
+		}
+	}
+	k.TolerancePct = tolerances
+	return json.Marshal(k)
+}
+
+func checkOutcome(v outcomeValue) error {
+	if !slices.Contains(quizDirections, v.Direction) {
+		return invalid("direction must be up, down or range")
+	}
+	if v.FirstHit != "" && !slices.Contains(quizFirstHits, v.FirstHit) {
+		return invalid("first_hit must be target, stop or none")
+	}
+	return nil
+}
+
+// normalizeChoice checks and sorts the chosen option indexes, counted from 0.
+func normalizeChoice(picked []int, options int) error {
+	slices.Sort(picked)
+	if len(picked) == 0 {
+		return invalid("correct needs at least one option index")
+	}
+	for i, p := range picked {
+		if p < 0 || p >= options || (i > 0 && picked[i-1] == p) {
+			return invalid("correct holds distinct option indexes from 0 to %d", options-1)
+		}
+	}
+	return nil
+}
+
+func normalizeAnchors(anchors []QuizAnchor) error {
+	if len(anchors) > MaxQuizAnchors {
+		return invalid("at most %d anchors", MaxQuizAnchors)
+	}
+	for i := range anchors {
+		a := &anchors[i]
+		if a.BarOpenAt.IsZero() || a.BarOpenAt.Nanosecond() != 0 {
+			return invalid("an anchor needs bar_open_at, a bar open time in whole seconds")
+		}
+		a.BarOpenAt = a.BarOpenAt.UTC()
+		if a.Price == "" {
+			continue
+		}
+		if _, ok := positiveDecimal(a.Price); !ok {
+			return invalid("an anchor price must be a positive decimal string")
+		}
+	}
+	return nil
+}
+
+func tolerance(pct string) (string, error) {
+	if pct == "" {
+		return DefaultTolerancePct, nil
+	}
+	value, ok := new(big.Rat).SetString(pct)
+	if !decimalRE.MatchString(pct) || !ok || value.Cmp(big.NewRat(100, 1)) > 0 || len(pct) > 20 {
+		return "", invalid("tolerance_pct must be a decimal string from 0 to 100")
+	}
+	return pct, nil
+}
+
+// decodeObject reads exactly one JSON object with no unknown field.
+func decodeObject(raw json.RawMessage, v any) error {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("not a JSON object")
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return errors.New("data after the object")
+	}
+	return nil
+}
+
+// NormalizedQuizAnswer validates an answer against its item's kind and key and
+// returns its canonical JSON. It never compares the answer with the key.
+func NormalizedQuizAnswer(kind string, key, answer json.RawMessage) (json.RawMessage, error) {
+	switch kind {
+	case QuizIdentify:
+		var a identifyAnswer
+		if err := decodeObject(answer, &a); err != nil || !conceptRE.MatchString(a.Concept) {
+			return nil, invalid("an identify answer is {concept, anchors:[{bar_open_at, price?}]}, concept matching %s", conceptRE)
+		}
+		if a.Anchors == nil {
+			a.Anchors = []QuizAnchor{}
+		}
+		if err := normalizeAnchors(a.Anchors); err != nil {
+			return nil, err
+		}
+		return json.Marshal(a)
+
+	case QuizLevel:
+		var k levelKey
+		if err := json.Unmarshal(key, &k); err != nil {
+			return nil, err
+		}
+		var a levelAnswer
+		if err := decodeObject(answer, &a); err != nil || a.Field != k.Field {
+			return nil, invalid("a level answer is {field, price} with field %s", k.Field)
+		}
+		if _, ok := positiveDecimal(a.Price); !ok {
+			return nil, invalid("price must be a positive decimal string")
+		}
+		return json.Marshal(a)
+
+	case QuizYesNo:
+		var a yesNoValue
+		if err := decodeObject(answer, &a); err != nil || a.Value == nil {
+			return nil, invalid("a yes_no answer is {value: true or false}")
+		}
+		return json.Marshal(a)
+
+	case QuizChoice:
+		var k choiceKey
+		if err := json.Unmarshal(key, &k); err != nil {
+			return nil, err
+		}
+		var a choiceAnswer
+		if err := decodeObject(answer, &a); err != nil {
+			return nil, invalid("a choice answer is {correct:[index,...]}")
+		}
+		if err := normalizeChoice(a.Correct, len(k.Options)); err != nil {
+			return nil, err
+		}
+		return json.Marshal(a)
+
+	case QuizPlan:
+		var a planValue
+		if err := decodeObject(answer, &a); err != nil || !slices.Contains(quizDecisions, a.Decision) {
+			return nil, invalid("a plan answer is {entry, stop, tp1, tp2?, r?, decision}, decision enter, wait or pass")
+		}
+		for _, value := range []string{a.Entry, a.Stop, a.TP1, a.TP2, a.R} {
+			if value == "" {
+				continue
+			}
+			if _, ok := positiveDecimal(value); !ok {
+				return nil, invalid("plan prices and r are positive decimal strings")
+			}
+		}
+		return json.Marshal(a)
+
+	case QuizFree:
+		var a freeValue
+		if err := decodeObject(answer, &a); err != nil || strings.TrimSpace(a.Text) == "" || len(a.Text) > MaxQuizText {
+			return nil, invalid("a free answer is {text}, at most %d bytes", MaxQuizText)
+		}
+		return json.Marshal(a)
+
+	case QuizOutcomeGuess:
+		var a outcomeValue
+		if err := decodeObject(answer, &a); err != nil {
+			return nil, invalid("an outcome_guess answer is {direction, first_hit?}")
+		}
+		if err := checkOutcome(a); err != nil {
+			return nil, err
+		}
+		return json.Marshal(a)
+	}
+	return nil, invalid("unknown kind")
+}
+
+// QuizAnswer is what a caller records.
+type QuizAnswer struct {
+	QuestionID int64
+	ItemSeq    int
+	AnsweredBy string
+	Answer     json.RawMessage
+	Rationale  string
+}
+
+// Validate applies the rules that do not need the item. A rationale is required
+// for an identify item, which the database also enforces.
+func (a QuizAnswer) Validate(kind string) error {
+	if a.AnsweredBy != AnsweredByOperator && a.AnsweredBy != AnsweredByClaudeForOperator {
+		return invalid("answered_by must be operator or claude_for_operator")
+	}
+	if len(a.Rationale) > MaxQuizText {
+		return invalid("rationale is at most %d bytes", MaxQuizText)
+	}
+	if kind == QuizIdentify && strings.TrimSpace(a.Rationale) == "" {
+		return invalid("an identify answer needs a rationale, the reason")
+	}
+	return nil
+}
+
+// QuizGrade is a grade a caller records. The server alone writes auto grades.
+type QuizGrade struct {
+	AnswerID int64
+	Grader   string
+	Result   string
+	Reason   string
+}
+
+// Validate checks a caller's grade.
+func (g QuizGrade) Validate() error {
+	if g.Grader != GraderClaude && g.Grader != GraderOperator {
+		return invalid("grader must be claude or operator")
+	}
+	switch g.Result {
+	case ResultCorrect, ResultPartial, ResultIncorrect, ResultUngraded:
+	default:
+		return invalid("result must be correct, partial, incorrect or ungraded")
+	}
+	if len(g.Reason) > MaxQuizText {
+		return invalid("reason is at most %d bytes", MaxQuizText)
+	}
+	return nil
+}
+
+// QuizFilter selects questions for ListQuizQuestions. Empty fields do not
+// filter. Concept and LectureTag together must be met by one item.
+type QuizFilter struct {
+	RoundKey   string
+	Concept    string
+	LectureTag int
+	Status     string // answered or revealed
+	Limit      int
+}
+
+// Validate checks a list filter.
+func (f QuizFilter) Validate() error {
+	if len(f.RoundKey) > MaxRoundKey {
+		return invalid("round_key is at most %d bytes", MaxRoundKey)
+	}
+	if f.Concept != "" && !conceptRE.MatchString(f.Concept) {
+		return invalid("concept must match %s", conceptRE)
+	}
+	if f.LectureTag < 0 || f.LectureTag > MaxQuizLectureTag {
+		return invalid("lecture_tag is a number from 1 to %d", MaxQuizLectureTag)
+	}
+	if f.Status != "" && f.Status != QuizAnswered && f.Status != QuizRevealed {
+		return invalid("status must be answered or revealed")
+	}
+	if f.Limit < 0 || f.Limit > MaxListLimit {
+		return invalid("limit is 1 to %d", MaxListLimit)
+	}
+	return nil
+}
+
+// QuizSummary is one question of a list. It holds nothing of the items but
+// their count.
+type QuizSummary struct {
+	ID            int64      `json:"id"`
+	CreatedAt     time.Time  `json:"created_at"`
+	Author        string     `json:"author"`
+	Symbol        string     `json:"symbol"`
+	TF            string     `json:"tf"`
+	CutoffAt      time.Time  `json:"cutoff_at"`
+	Mode          string     `json:"mode"`
+	Prompt        string     `json:"prompt"`
+	RoundKey      *string    `json:"round_key"`
+	Status        string     `json:"status"`
+	ItemCount     int        `json:"item_count"`
+	AnsweredItems int        `json:"answered_items"`
+	RevealedAt    *time.Time `json:"revealed_at"`
+}
+
+// QuizQuestionRow is a stored question.
+type QuizQuestionRow struct {
+	ID           int64
+	CreatedAt    time.Time
+	Author       string
+	Symbol       string
+	TF           string
+	CutoffAt     time.Time
+	OutcomeUntil time.Time
+	Mode         string
+	Prompt       string
+	SourceRef    *string
+	RoundKey     *string
+}
+
+// QuizItemRow is a stored item.
+type QuizItemRow struct {
+	Seq         int
+	Concept     string
+	LectureTags []int32
+	Kind        string
+	AnswerKey   json.RawMessage
+	Evidence    json.RawMessage
+	Explanation string
+}
+
+// QuizAnswerRow is a stored answer.
+type QuizAnswerRow struct {
+	ID         int64           `json:"id"`
+	QuestionID int64           `json:"question_id"`
+	ItemSeq    int             `json:"item_seq"`
+	CreatedAt  time.Time       `json:"created_at"`
+	AnsweredBy string          `json:"answered_by"`
+	Answer     json.RawMessage `json:"answer"`
+	Rationale  *string         `json:"rationale"`
+	// AfterReveal marks an answer made after the reveal: kept, never scored.
+	AfterReveal bool `json:"after_reveal"`
+}
+
+// QuizGradeRow is a stored grade.
+type QuizGradeRow struct {
+	ID         int64     `json:"id"`
+	QuestionID int64     `json:"question_id"`
+	ItemSeq    int       `json:"item_seq"`
+	AnswerID   int64     `json:"answer_id"`
+	CreatedAt  time.Time `json:"created_at"`
+	Grader     string    `json:"grader"`
+	Result     string    `json:"result"`
+	Reason     *string   `json:"reason"`
+}
+
+// QuizDetail is everything stored about one question, the answer keys included.
+// Show it to a caller only through View. Grades are oldest first.
+type QuizDetail struct {
+	Question   QuizQuestionRow
+	Items      []QuizItemRow
+	Answers    []QuizAnswerRow
+	Grades     []QuizGradeRow
+	RevealedAt *time.Time
+}
+
+// Status is open, answered or revealed.
+func (d QuizDetail) Status() string {
+	switch {
+	case d.RevealedAt != nil:
+		return QuizRevealed
+	case len(d.Answers) > 0:
+		return QuizAnswered
+	}
+	return QuizOpen
+}
+
+// UnguessedOutcomes lists the outcome_guess items with no answer made before
+// the reveal.
+func (d QuizDetail) UnguessedOutcomes() []int {
+	var out []int
+	for _, item := range d.Items {
+		if item.Kind != QuizOutcomeGuess {
+			continue
+		}
+		guessed := slices.ContainsFunc(d.Answers, func(a QuizAnswerRow) bool { return a.ItemSeq == item.Seq && !a.AfterReveal })
+		if !guessed {
+			out = append(out, item.Seq)
+		}
+	}
+	return out
+}
+
+// QuizView is a question as a caller sees it. Before the reveal it is built
+// from the question side only: no answer key, evidence or explanation, and not
+// the concept, lecture tags or source_ref either, which would give the answer
+// away.
+type QuizView struct {
+	ID           int64          `json:"id"`
+	CreatedAt    time.Time      `json:"created_at"`
+	Author       string         `json:"author"`
+	Symbol       string         `json:"symbol"`
+	TF           string         `json:"tf"`
+	CutoffAt     time.Time      `json:"cutoff_at"`
+	OutcomeUntil time.Time      `json:"outcome_until"`
+	Mode         string         `json:"mode"`
+	Prompt       string         `json:"prompt"`
+	RoundKey     *string        `json:"round_key"`
+	Status       string         `json:"status"`
+	RevealedAt   *time.Time     `json:"revealed_at"`
+	SourceRef    *string        `json:"source_ref,omitempty"`
+	Items        []QuizItemView `json:"items"`
+}
+
+// QuizAsk is what an answer to an item holds: the question side of its key.
+type QuizAsk struct {
+	Fields  []string `json:"fields"`
+	Field   string   `json:"field,omitempty"`   // level: which price
+	Options []string `json:"options,omitempty"` // choice
+}
+
+// QuizItemView is one item of a QuizView. The fields after Answers are set only
+// after the reveal.
+type QuizItemView struct {
+	Seq         int              `json:"seq"`
+	Kind        string           `json:"kind"`
+	Ask         QuizAsk          `json:"ask"`
+	Answers     []QuizAnswerView `json:"answers"`
+	Concept     string           `json:"concept,omitempty"`
+	LectureTags []int32          `json:"lecture_tags,omitempty"`
+	AnswerKey   json.RawMessage  `json:"answer_key,omitempty"`
+	Evidence    json.RawMessage  `json:"evidence,omitempty"`
+	Explanation *string          `json:"explanation,omitempty"`
+}
+
+// QuizAnswerView is a recorded answer. Result, the current grade, and Grades
+// appear only after the reveal.
+type QuizAnswerView struct {
+	QuizAnswerRow
+	Result string         `json:"result,omitempty"`
+	Grades []QuizGradeRow `json:"grades,omitempty"`
+}
+
+// View is the only form of a question that leaves the service.
+func (d QuizDetail) View() QuizView {
+	q := d.Question
+	view := QuizView{
+		ID: q.ID, CreatedAt: q.CreatedAt, Author: q.Author, Symbol: q.Symbol, TF: q.TF,
+		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt, RoundKey: q.RoundKey,
+		Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
+	}
+	revealed := d.RevealedAt != nil
+	if revealed {
+		view.SourceRef = q.SourceRef
+	}
+	for _, item := range d.Items {
+		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Ask: quizAsk(item), Answers: []QuizAnswerView{}}
+		if revealed {
+			explanation := item.Explanation
+			out.Concept, out.LectureTags = item.Concept, item.LectureTags
+			out.AnswerKey, out.Evidence, out.Explanation = item.AnswerKey, item.Evidence, &explanation
+		}
+		for _, answer := range d.Answers {
+			if answer.ItemSeq != item.Seq {
+				continue
+			}
+			av := QuizAnswerView{QuizAnswerRow: answer}
+			if revealed {
+				av.Result = ResultUngraded
+				// Grades are oldest first, so the last one is current.
+				for _, g := range d.Grades {
+					if g.AnswerID == answer.ID {
+						av.Grades, av.Result = append(av.Grades, g), g.Result
+					}
+				}
+			}
+			out.Answers = append(out.Answers, av)
+		}
+		view.Items = append(view.Items, out)
+	}
+	return view
+}
+
+// quizAsk copies out of a key only what the question asks.
+func quizAsk(item QuizItemRow) QuizAsk {
+	switch item.Kind {
+	case QuizIdentify:
+		return QuizAsk{Fields: []string{"concept", "anchors"}}
+	case QuizLevel:
+		var k levelKey
+		_ = json.Unmarshal(item.AnswerKey, &k)
+		return QuizAsk{Fields: []string{"field", "price"}, Field: k.Field}
+	case QuizYesNo:
+		return QuizAsk{Fields: []string{"value"}}
+	case QuizChoice:
+		var k choiceKey
+		_ = json.Unmarshal(item.AnswerKey, &k)
+		return QuizAsk{Fields: []string{"correct"}, Options: k.Options}
+	case QuizPlan:
+		var k planKey
+		_ = json.Unmarshal(item.AnswerKey, &k)
+		fields := []string{"entry", "stop", "tp1"}
+		if k.TP2 != "" {
+			fields = append(fields, "tp2")
+		}
+		if k.R != "" {
+			fields = append(fields, "r")
+		}
+		return QuizAsk{Fields: append(fields, "decision")}
+	case QuizFree:
+		return QuizAsk{Fields: []string{"text"}}
+	case QuizOutcomeGuess:
+		var k outcomeValue
+		_ = json.Unmarshal(item.AnswerKey, &k)
+		fields := []string{"direction"}
+		if k.FirstHit != "" {
+			fields = append(fields, "first_hit")
+		}
+		return QuizAsk{Fields: fields}
+	}
+	return QuizAsk{Fields: []string{}}
+}

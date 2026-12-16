@@ -1,0 +1,333 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+// QuizStore is the Factortrail-owned chart quiz (hk 9182). The six quiz_ tools
+// are listed only when Options.Quiz is set. Questions leave these tools only as
+// QuizDetail.View, which holds no answer before the reveal.
+type QuizStore interface {
+	SaveQuizQuestion(context.Context, predictions.QuizQuestion) (predictions.QuizDetail, error)
+	QuizQuestionByID(context.Context, int64) (predictions.QuizDetail, error)
+	ListQuizQuestions(context.Context, predictions.QuizFilter) ([]predictions.QuizSummary, error)
+	InsertQuizAnswer(context.Context, predictions.QuizAnswer) (predictions.QuizAnswerRow, error)
+	RevealQuizQuestion(context.Context, int64) (predictions.QuizDetail, bool, error)
+	InsertQuizGrade(context.Context, predictions.QuizGrade) (predictions.QuizGradeRow, error)
+}
+
+func quizTools(store QuizStore) []tool {
+	return []tool{
+		{"quiz_question_save", func(s *gmcp.Server, _ Retro) { registerQuizQuestionSave(s, store) }},
+		{"quiz_answer_record", func(s *gmcp.Server, _ Retro) { registerQuizAnswerRecord(s, store) }},
+		{"quiz_reveal", func(s *gmcp.Server, _ Retro) { registerQuizReveal(s, store) }},
+		{"quiz_grade_record", func(s *gmcp.Server, _ Retro) { registerQuizGradeRecord(s, store) }},
+		{"quiz_list", func(s *gmcp.Server, _ Retro) { registerQuizList(s, store) }},
+		{"quiz_get", func(s *gmcp.Server, _ Retro) { registerQuizGet(s, store) }},
+	}
+}
+
+func quizStoreError(err error) error {
+	var rejected *predictions.Rejected
+	switch {
+	case errors.As(err, &rejected):
+		name := rejected.Constraint
+		for _, prefix := range []string{"quiz_questions_", "quiz_items_", "quiz_answers_", "quiz_grades_"} {
+			name = strings.TrimPrefix(name, prefix)
+		}
+		return toolErr(codeRejected, name)
+	case errors.Is(err, predictions.ErrQuizNotFound):
+		return toolErr(codeNotFound, "no such quiz question, item or answer")
+	case errors.Is(err, predictions.ErrInvalid):
+		return toolErr(codeInvalidArgument, strings.TrimPrefix(err.Error(), predictions.ErrInvalid.Error()+": "))
+	default:
+		return toolErr(codeStoreUnavailable, "the quiz store did not answer")
+	}
+}
+
+type quizItemIn struct {
+	Concept     string          `json:"concept"`
+	LectureTags []int32         `json:"lecture_tags,omitempty"`
+	Kind        string          `json:"kind"`
+	AnswerKey   json.RawMessage `json:"answer_key"`
+	Evidence    json.RawMessage `json:"evidence"`
+	Explanation string          `json:"explanation,omitempty"`
+}
+
+type quizSaveIn struct {
+	Author       string       `json:"author"`
+	Symbol       string       `json:"symbol"`
+	TF           string       `json:"tf"`
+	CutoffAt     string       `json:"cutoff_at"`
+	OutcomeUntil string       `json:"outcome_until"`
+	Mode         string       `json:"mode"`
+	Prompt       string       `json:"prompt"`
+	SourceRef    string       `json:"source_ref,omitempty"`
+	RoundKey     string       `json:"round_key,omitempty"`
+	Items        []quizItemIn `json:"items"`
+}
+
+const conceptPattern = `^[a-z][a-z0-9_]{1,40}$`
+
+func conceptProp(desc string) *jsonschema.Schema {
+	return &jsonschema.Schema{Type: "string", Pattern: conceptPattern, Description: desc}
+}
+
+func textProp(max int, desc string) *jsonschema.Schema {
+	return &jsonschema.Schema{Type: "string", MaxLength: intPtr(max), Description: desc}
+}
+
+func quizIDProp(desc string) *jsonschema.Schema {
+	min := 1.0
+	return &jsonschema.Schema{Type: "integer", Minimum: &min, Description: desc}
+}
+
+const quizShapes = "answer_key by kind, and the answer the operator gives (prices and r are decimal strings, bar_open_at is RFC3339): " +
+	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that open before cutoff_at; answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct (default 0.5) of it; partial when only the concept matches; else incorrect. " +
+	"level {field, price, tolerance_pct?}, field entry, stop, target, invalidation, box_top, box_bottom, neckline, tp1 or tp2; answer {field, price}; correct within tolerance. " +
+	"yes_no {value}; answer {value}. " +
+	"choice {options:[text,...], correct:[index,...]}, indexes from 0; answer {correct}; exact. " +
+	"plan {entry, stop, tp1, tp2?, r?, decision, tolerance_pct?:{entry?, stop?, tp1?, tp2?}}, decision enter, wait or pass, prices ordered as a long or a short; answer {entry, stop, tp1, tp2?, r?, decision}. Auto grade: incorrect when the decision differs; correct when every price of the key is within its tolerance and a stated r is within 0.1 of |tp1-entry|/|entry-stop| of the key's plan or of the answer's own; else partial. A key with r asks for it. " +
+	"free {} or {text} (a model answer), for reasons for and against and the like; answer {text}; never auto-graded, only a claude grade. " +
+	"outcome_guess {direction, first_hit?}, direction up, down or range, first_hit target, stop or none; answer the same shape, asked before the reveal. Auto-graded for mode resolved only; for live leave direction out when it is not known yet and grade later with quiz_grade_record."
+
+func registerQuizQuestionSave(s *gmcp.Server, store QuizStore) {
+	no := false
+	anchor := closedObject([]string{"bar_open_at"}, map[string]*jsonschema.Schema{
+		"bar_open_at": rfc3339Prop("Open time of the bar."),
+		"price":       decimalProp("Price on that bar, where the price matters."),
+	})
+	item := closedObject([]string{"concept", "kind", "answer_key", "evidence"}, map[string]*jsonschema.Schema{
+		"concept": conceptProp("One technical-analysis concept, for example order_block, fvg, liquidity_sweep, trendline, channel, fakeout, diamond, adam_eve, cup_handle, head_shoulders, support_resistance or risk_reward."),
+		"lecture_tags": {Type: "array", MaxItems: intPtr(predictions.MaxQuizTags), Description: "Lecture numbers the item belongs to; may be empty.",
+			Items: intProp("Lecture number.", 1, predictions.MaxQuizLectureTag)},
+		"kind":       enumProp("Item kind.", predictions.QuizKinds...),
+		"answer_key": {Type: "object", Description: "The key, shaped by kind."},
+		"evidence": closedObject([]string{"anchors"}, map[string]*jsonschema.Schema{
+			"anchors": {Type: "array", MinItems: intPtr(1), MaxItems: intPtr(predictions.MaxQuizAnchors), Items: anchor,
+				Description: "Where on the chart the key is justified."},
+		}),
+		"explanation": textProp(predictions.MaxQuizText, "Why the key is right; shown after the reveal."),
+	})
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "quiz_question_save",
+		Description: "Save one quiz question built from a real chart, with its items, in one transaction, and return it as the operator may see it. " +
+			"Each item names one concept and the evidence for it; items are numbered from 1 in the order given (item_seq). The operator answers, then quiz_reveal shows the key. " +
+			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +
+			"cutoff_at ends the data the operator may see: read it with chart_bars_until(cutoff=cutoff_at); it must not be in the future. outcome_until ends the window the key is judged on, at or after cutoff_at; for mode resolved it must not be in the future (read those bars to write the key). chart_bars_until has no 12h; use 4h bars for a 12h question. " +
+			"Rows are append-only. " + quizShapes,
+		InputSchema: closedObject(
+			[]string{"author", "symbol", "tf", "cutoff_at", "outcome_until", "mode", "prompt", "items"},
+			map[string]*jsonschema.Schema{
+				"author":        {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "Who wrote the question, for example claude."},
+				"symbol":        strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
+				"tf":            enumProp("Bar timeframe of the question.", "15m", "1h", "4h", "12h", "1d"),
+				"cutoff_at":     rfc3339Prop("The data the operator may see ends here."),
+				"outcome_until": rfc3339Prop("End of the window the key is judged on."),
+				"mode":          enumProp("resolved: the outcome window is over. live: it is not.", predictions.QuizResolved, predictions.QuizLive),
+				"prompt":        {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxQuizText), Description: "What the operator is asked."},
+				"source_ref":    textProp(predictions.MaxSourceRef, "Where the question came from, for example a pattern event or practice record id."),
+				"round_key":     textProp(predictions.MaxRoundKey, "Groups the questions of one session."),
+				"items":         {Type: "array", MinItems: intPtr(1), MaxItems: intPtr(predictions.MaxQuizItems), Items: item, Description: "The items asked."},
+			}),
+		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizSaveIn) (*gmcp.CallToolResult, any, error) {
+		cutoff, err := time.Parse(time.RFC3339, in.CutoffAt)
+		if err != nil {
+			return nil, nil, toolErr(codeInvalidArgument, "cutoff_at must be RFC3339")
+		}
+		until, err := time.Parse(time.RFC3339, in.OutcomeUntil)
+		if err != nil {
+			return nil, nil, toolErr(codeInvalidArgument, "outcome_until must be RFC3339")
+		}
+		q := predictions.QuizQuestion{
+			Author: in.Author, Symbol: in.Symbol, TF: in.TF, CutoffAt: cutoff, OutcomeUntil: until,
+			Mode: in.Mode, Prompt: in.Prompt, SourceRef: in.SourceRef, RoundKey: in.RoundKey,
+		}
+		for _, item := range in.Items {
+			q.Items = append(q.Items, predictions.QuizItem{
+				Concept: item.Concept, LectureTags: item.LectureTags, Kind: item.Kind,
+				AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation,
+			})
+		}
+		detail, err := store.SaveQuizQuestion(ctx, q)
+		if err != nil {
+			return nil, nil, quizStoreError(err)
+		}
+		return nil, detail.View(), nil
+	})
+}
+
+type quizAnswerIn struct {
+	QuestionID int64           `json:"question_id"`
+	ItemSeq    int             `json:"item_seq"`
+	AnsweredBy string          `json:"answered_by"`
+	Answer     json.RawMessage `json:"answer"`
+	Rationale  string          `json:"rationale,omitempty"`
+}
+
+func registerQuizAnswerRecord(s *gmcp.Server, store QuizStore) {
+	no := false
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "quiz_answer_record",
+		Description: "Record the operator's answer to one item. answer has the shape quiz_get's ask.fields names for the item: identify {concept, anchors:[{bar_open_at, price?}]}, level {field, price}, yes_no {value}, choice {correct:[index,...]}, plan {entry, stop, tp1, tp2?, r?, decision}, free {text}, outcome_guess {direction, first_hit?}. " +
+			"rationale is the operator's reason, in their words; an identify answer needs one. An item may be answered again; every answer is kept and every one made before the reveal is graded. " +
+			"An answer made after the reveal is kept with after_reveal true and never scored. The reply says nothing about whether the answer is right.",
+		InputSchema: closedObject(
+			[]string{"question_id", "item_seq", "answered_by", "answer"},
+			map[string]*jsonschema.Schema{
+				"question_id": quizIDProp("The question."),
+				"item_seq":    intProp("The item's seq.", 1, predictions.MaxQuizItems),
+				"answered_by": enumProp("operator, or claude_for_operator when claude records what the operator said.", predictions.AnsweredByOperator, predictions.AnsweredByClaudeForOperator),
+				"answer":      {Type: "object", Description: "The answer, shaped by the item's kind."},
+				"rationale":   textProp(predictions.MaxQuizText, "The operator's reason."),
+			}),
+		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizAnswerIn) (*gmcp.CallToolResult, any, error) {
+		row, err := store.InsertQuizAnswer(ctx, predictions.QuizAnswer{
+			QuestionID: in.QuestionID, ItemSeq: in.ItemSeq, AnsweredBy: in.AnsweredBy, Answer: in.Answer, Rationale: in.Rationale,
+		})
+		if err != nil {
+			return nil, nil, quizStoreError(err)
+		}
+		return nil, row, nil
+	})
+}
+
+type quizIDIn struct {
+	QuestionID int64 `json:"question_id"`
+}
+
+func quizIDSchema() *jsonschema.Schema {
+	return closedObject([]string{"question_id"}, map[string]*jsonschema.Schema{"question_id": quizIDProp("The question.")})
+}
+
+type quizRevealOut struct {
+	AlreadyRevealed bool                 `json:"already_revealed"`
+	Warnings        []string             `json:"warnings"`
+	Question        predictions.QuizView `json:"question"`
+}
+
+func registerQuizReveal(s *gmcp.Server, store QuizStore) {
+	no := false
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "quiz_reveal",
+		Description: "Reveal one question, for good: write its reveal, grade every answer made before it and return the keys, evidence, explanations and grades. " +
+			"Call it only when the operator has finished answering: a later answer is never scored. A missing outcome_guess answer is reported in warnings and does not stop the reveal. " +
+			"Free items are not auto-graded, and rationale text never is: record a claude grade for them with quiz_grade_record. Calling it again changes nothing.",
+		InputSchema: quizIDSchema(),
+		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true, OpenWorldHint: &no},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizIDIn) (*gmcp.CallToolResult, any, error) {
+		detail, revealedNow, err := store.RevealQuizQuestion(ctx, in.QuestionID)
+		if err != nil {
+			return nil, nil, quizStoreError(err)
+		}
+		out := quizRevealOut{AlreadyRevealed: !revealedNow, Warnings: []string{}, Question: detail.View()}
+		for _, seq := range detail.UnguessedOutcomes() {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%d번 문항(outcome_guess)에는 공개 전에 받은 예상이 없습니다", seq))
+		}
+		return nil, out, nil
+	})
+}
+
+type quizGradeIn struct {
+	AnswerID int64  `json:"answer_id"`
+	Grader   string `json:"grader"`
+	Result   string `json:"result"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+func registerQuizGradeRecord(s *gmcp.Server, store QuizStore) {
+	no := false
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "quiz_grade_record",
+		Description: "Add a grade to one answer of a revealed question, for example claude's judgement of the rationale or of a free item. " +
+			"Grades are never edited: the latest one of an answer is current, over the automatic one. " +
+			"Refused before the reveal, for an answer made after it (except ungraded), and on a free item for any grader but claude.",
+		InputSchema: closedObject(
+			[]string{"answer_id", "grader", "result"},
+			map[string]*jsonschema.Schema{
+				"answer_id": quizIDProp("The answer's id."),
+				"grader":    enumProp("Who judged.", predictions.GraderClaude, predictions.GraderOperator),
+				"result":    enumProp("The grade.", predictions.ResultCorrect, predictions.ResultPartial, predictions.ResultIncorrect, predictions.ResultUngraded),
+				"reason":    textProp(predictions.MaxQuizText, "Why, in Korean: the operator reads it."),
+			}),
+		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizGradeIn) (*gmcp.CallToolResult, any, error) {
+		row, err := store.InsertQuizGrade(ctx, predictions.QuizGrade{AnswerID: in.AnswerID, Grader: in.Grader, Result: in.Result, Reason: in.Reason})
+		if err != nil {
+			return nil, nil, quizStoreError(err)
+		}
+		return nil, row, nil
+	})
+}
+
+type quizListIn struct {
+	RoundKey   string `json:"round_key,omitempty"`
+	Concept    string `json:"concept,omitempty"`
+	LectureTag *int   `json:"lecture_tag,omitempty"`
+	Status     string `json:"status,omitempty"`
+	Limit      *int   `json:"limit,omitempty"`
+}
+
+type quizListOut struct {
+	Count     int                       `json:"count"`
+	Questions []predictions.QuizSummary `json:"questions"`
+}
+
+func registerQuizList(s *gmcp.Server, store QuizStore) {
+	no := false
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "quiz_list",
+		Description: "List quiz questions, newest first, with their status (open, answered, revealed) and item counts; the items themselves come from quiz_get. " +
+			"status answered means answered and not revealed yet. concept and lecture_tag match questions with such an item, revealed or not, so the filter itself tells what an unrevealed question holds: do not tell the operator which filter found it.",
+		InputSchema: closedObject(nil, map[string]*jsonschema.Schema{
+			"round_key":   textProp(predictions.MaxRoundKey, "Questions of one session."),
+			"concept":     conceptProp("Questions with an item of this concept."),
+			"lecture_tag": intProp("Questions with an item of this lecture number.", 1, predictions.MaxQuizLectureTag),
+			"status":      enumProp("Status filter.", predictions.QuizAnswered, predictions.QuizRevealed),
+			"limit":       intProp("Questions to return, 1 to 200. Default 50.", 1, predictions.MaxListLimit),
+		}),
+		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizListIn) (*gmcp.CallToolResult, any, error) {
+		f := predictions.QuizFilter{RoundKey: in.RoundKey, Concept: in.Concept, Status: in.Status}
+		if in.LectureTag != nil {
+			f.LectureTag = *in.LectureTag
+		}
+		if in.Limit != nil {
+			f.Limit = *in.Limit
+		}
+		questions, err := store.ListQuizQuestions(ctx, f)
+		if err != nil {
+			return nil, nil, quizStoreError(err)
+		}
+		return nil, quizListOut{Count: len(questions), Questions: questions}, nil
+	})
+}
+
+func registerQuizGet(s *gmcp.Server, store QuizStore) {
+	no := false
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name: "quiz_get",
+		Description: "One quiz question with its items and recorded answers. Before the reveal an item shows only its seq, kind and ask (what an answer holds): no concept, lecture_tags, answer_key, evidence or explanation, and no source_ref. " +
+			"After quiz_reveal it shows everything, with each answer's grades and current result.",
+		InputSchema: quizIDSchema(),
+		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
+	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizIDIn) (*gmcp.CallToolResult, any, error) {
+		detail, err := store.QuizQuestionByID(ctx, in.QuestionID)
+		if err != nil {
+			return nil, nil, quizStoreError(err)
+		}
+		return nil, detail.View(), nil
+	})
+}

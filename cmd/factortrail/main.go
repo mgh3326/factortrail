@@ -294,6 +294,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.Lines = store
 		opts.TradePlans = store
 		opts.Positions = store
+		opts.Quiz = store
 		opts.Klines = binancepublic.New()
 	}
 	if cfg.ChartAPI.URL != "" {
