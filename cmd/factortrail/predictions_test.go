@@ -119,3 +119,15 @@ func TestServeRefusesAnInvalidPredictionsDSN(t *testing.T) {
 		t.Errorf("exit code %d, stderr %q", code, errb.String())
 	}
 }
+
+func TestCriterionToolsFollowTheDSNSetting(t *testing.T) {
+	if got := listTools(t, nopEnv); strings.Contains(got, "criterion_") {
+		t.Fatalf("criteria tools listed without the DSN: %s", got)
+	}
+	got := listTools(t, envMap(config.EnvPredictionsPostgresDSN+"="+predictionsDSN))
+	for _, name := range []string{"criterion_save", "criterion_get", "criterion_list", "criterion_set_state"} {
+		if !strings.Contains(got, `"`+name+`"`) {
+			t.Errorf("%s is not listed with the DSN set", name)
+		}
+	}
+}

@@ -26,6 +26,7 @@ type rrPositionRecordSource interface {
 type rrRecordItem struct {
 	Source, Setup, Market, TF, Symbol, Side, Outcome                                      string
 	Entry, Stop, Target, Planned, NetPlanned, BreakEven, NetBreakEven, Realised, Quantity string
+	CriterionURL                                                                          string
 	exactRealised                                                                         *big.Rat
 }
 
@@ -130,6 +131,9 @@ func (p *rrRecordPage) addPractice(s server, r *http.Request, row predictions.Pr
 	entry, stop, target, side := row.RREntry, row.RRStop, row.RRTarget, row.RRSide
 	item := rrRecordItem{Source: "연습", Setup: rrSetupLabel(row.Kind), Market: row.Market, TF: row.TF,
 		Symbol: row.Symbol, Side: rrSideLabel(side), Entry: entry, Stop: stop, Target: target}
+	if s.criteria != nil {
+		item.CriterionURL = practiceCriterionURL(row.Kind, row.Market, row.Symbol, row.TF)
+	}
 	planned, net, grossBE, netBE, ok := plannedMetrics(row.Market, side, entry, stop, target)
 	if ok {
 		item.Planned, item.NetPlanned = rrText(planned), rrText(net)

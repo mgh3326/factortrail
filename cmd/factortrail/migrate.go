@@ -10,11 +10,12 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
-const migrateUsage = `usage: factortrail migrate
+const migrateUsage = `usage: factortrail migrate [--down VERSION]
 
 Applies the pending factortrail schema migrations, each in its own
 transaction, and records them in factortrail.schema_migrations. A rerun with
-nothing pending applies 0. The schema and its owner role must already exist;
+nothing pending applies 0. --down reverses the latest applied version if it
+ships with a down script. The schema and its owner role must already exist;
 migrate creates neither, and it must run as that schema owner (serve runs as a
 non-owner role). It reads ` + config.EnvPredictionsPostgresDSN + ` (never a flag).
 `
@@ -26,7 +27,8 @@ func migrate(ctx context.Context, args []string, getenv func(string) string, std
 		fmt.Fprint(stdout, migrateUsage)
 		return 0
 	}
-	if len(args) != 0 {
+	down := len(args) == 2 && args[0] == "--down"
+	if len(args) != 0 && !down {
 		fmt.Fprint(stderr, migrateUsage)
 		return 2
 	}
@@ -41,6 +43,14 @@ func migrate(ctx context.Context, args []string, getenv func(string) string, std
 		return 2
 	}
 	defer store.Close()
+	if down {
+		if err := store.MigrateDown(ctx, args[1]); err != nil {
+			fmt.Fprintf(stderr, "factortrail: migrate: %s\n", redact(err.Error(), dsn))
+			return 1
+		}
+		fmt.Fprintf(stdout, "reversed %s\n", args[1])
+		return 0
+	}
 	applied, err := store.Migrate(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "factortrail: migrate: %s\n", redact(err.Error(), dsn))

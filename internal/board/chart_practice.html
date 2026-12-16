@@ -151,7 +151,7 @@
       <thead><tr><th scope="col">계획</th><th scope="col">가격</th><th scope="col">기한</th><th scope="col">결과</th></tr></thead>
       <tbody>{{range .Rows}}
       <tr>
-        <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .DoubleGuess}}<br>내 분류 {{.}}{{end}}{{with .Note}}<br>{{.}}{{end}}</th>
+        <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .DoubleGuess}}<br>내 분류 {{.}}{{end}}{{with .Note}}<br>{{.}}{{end}}{{if hasCriteria}}<br><a href="{{practiceCriterionURL .Kind .Market .Symbol .TF}}">이 기록으로 기준 만들기</a>{{end}}</th>
         {{if .Fakeout}}
         <td>{{.Fakeout.Boundary.Label}}<br>손절 {{.Stop}} · 1차 목표 {{.Target}} · 2차 {{if .Fakeout.Target2}}{{.Fakeout.Target2}}{{else}}보유{{end}}</td>
         <td>{{if .Fakeout.RetestBars}}지정가 {{.Fakeout.RetestBars}}봉{{else}}다음 봉 시가{{end}}<br>평가 {{.Deadline}}봉</td>
