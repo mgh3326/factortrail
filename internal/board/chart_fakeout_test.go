@@ -114,7 +114,14 @@ func TestFakeoutPivotLevelBothDirections(t *testing.T) {
 	if r, fromClose, ok := fakeoutReward(long); !ok || fromClose || r != "0.71" {
 		t.Errorf("R to TP1 = %s (from close %t, ok %t)", r, fromClose, ok)
 	}
+	// Bar 8 reaches 110: half is out, the rest runs, (110−105)/7/2.
+	if text := fakeoutOutcomeText(long.Outcome); text != "1차 익절 · 나머지 관찰 중 · 0.36R" {
+		t.Errorf("outcome %q from %+v", text, long.Outcome)
+	}
 	short := wantCandidate(t, got, 8, structPivot, "bear", "110", "112")
+	if text := fakeoutOutcomeText(short.Outcome); text != "관찰 중" {
+		t.Errorf("unresolved outcome %q", text)
+	}
 	if exactDecimal(short.Target) != "100" {
 		t.Errorf("TP1 %s, want the pivot low 100", exactDecimal(short.Target))
 	}
@@ -332,6 +339,26 @@ func TestFakeoutDetectedNeckline(t *testing.T) {
 	noLevel(t, after, 24, structNeckline, "neckline of a voided pattern")
 }
 
+// A range between 100 and 110, detected from the bars alone as a rectangle,
+// gives its boundary lines to a later bar.
+func TestFakeoutDetectedPatternEdge(t *testing.T) {
+	var bars []chartBar
+	add := func(high, low, closePrice int) {
+		bars = append(bars, ohlc(len(bars), strconv.Itoa(closePrice), strconv.Itoa(high), strconv.Itoa(low), strconv.Itoa(closePrice)))
+	}
+	for range 4 {
+		for _, mid := range []int{105, 107, 109, 107, 105, 103, 101, 103} {
+			add(mid+1, mid-1, mid)
+		}
+	}
+	add(103, 99, 101) // under the lower line, closing back above it
+	got := fakeoutChart(t, chartInput{bars: bars})
+	c := wantCandidate(t, got, 32, structEdge, "bull", "100", "98")
+	if !strings.HasPrefix(c.Structure, "박스 ") || !strings.HasSuffix(c.Structure, " 하단") {
+		t.Errorf("structure %q", c.Structure)
+	}
+}
+
 // randomWalk is a reproducible series that gives pivots, boxes, gaps and
 // patterns.
 func randomWalk(seed int64, n int) []chartBar {
@@ -383,7 +410,7 @@ func TestFakeoutCandidatesDoNotRepaint(t *testing.T) {
 			t.Fatalf("seed %d: %d candidates from %d bars, %d from %d bars", seed, len(got), cut, len(want), n)
 		}
 	}
-	for _, kind := range []string{structPivot, structOB, structFVG, structNeckline, structChannel} {
+	for _, kind := range []string{structPivot, structOB, structFVG, structNeckline, structEdge, structChannel} {
 		if kinds[kind] == 0 {
 			t.Errorf("the walk gave no %s candidate: %v", kind, kinds)
 		}
