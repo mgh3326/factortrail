@@ -40,6 +40,31 @@ type PracticeDoubleAnchors struct {
 }
 
 const PracticeFakeout = "fakeout"
+const PracticeTopDown = "top_down"
+
+// TopDownEvidenceKeys is the closed evidence checklist stored on a top_down
+// practice row. "other" is valid only with EvidenceOther text.
+var TopDownEvidenceKeys = []string{
+	"htf_trend_agrees", "htf_zone", "order_block", "fvg", "fakeout",
+	"sweep", "level", "channel", "pattern", "other",
+}
+
+// TopDownPracticeRow records one three-timeframe practice plan. Prices are
+// exact decimal strings. Outcomes are read-time observations and are never
+// written here.
+type TopDownPracticeRow struct {
+	ID                                int64
+	Market, Symbol                    string
+	HTF, HTFTrend, ZoneTF, TriggerTF  string
+	ZoneStartAt, ZoneEndAt, TriggerAt time.Time
+	ZoneTop, ZoneBottom               string
+	Direction                         string
+	Entry, Stop, Target, Target2      string
+	Deadline                          int
+	Evidence                          []string
+	EvidenceOther, Note, OwnerEmail   string
+	SavedAt                           time.Time
+}
 
 // PracticeBoundary snapshots the selected source and its exact price at the
 // confirmation bar. Price is a rational string because lines can interpolate
@@ -130,6 +155,58 @@ func (s *Store) InsertPractice(ctx context.Context, row PracticeRow) error {
 		row.Market, row.Symbol, row.TF, row.Kind, row.Direction, row.Top, row.Bottom,
 		row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget, row.LadderTarget2)
 	return err
+}
+
+func (s *Store) InsertTopDownPractice(ctx context.Context, row TopDownPracticeRow) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_top_down
+		(market, symbol, htf, htf_trend, zone_tf, trigger_tf, zone_start_at, zone_end_at,
+		 zone_top, zone_bottom, trigger_at, direction, entry, stop, target, target2,
+		 deadline, evidence, evidence_other, note, owner_email)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+		        $9::text::numeric, $10::text::numeric, $11, $12,
+		        $13::text::numeric, $14::text::numeric, $15::text::numeric, NULLIF($16, '')::text::numeric,
+		        $17, $18, $19, $20, $21)`,
+		row.Market, row.Symbol, row.HTF, row.HTFTrend, row.ZoneTF, row.TriggerTF, row.ZoneStartAt, row.ZoneEndAt,
+		row.ZoneTop, row.ZoneBottom, row.TriggerAt, row.Direction, row.Entry, row.Stop, row.Target, row.Target2,
+		row.Deadline, row.Evidence, row.EvidenceOther, row.Note, row.OwnerEmail)
+	return err
+}
+
+const topDownPracticeColumns = `id, market, symbol, htf, htf_trend, zone_tf, trigger_tf,
+	zone_start_at, zone_end_at, zone_top::text, zone_bottom::text, trigger_at,
+	direction, entry::text, stop::text, target::text, COALESCE(target2::text, ''),
+	deadline, evidence, evidence_other, note, owner_email, saved_at`
+
+func (s *Store) ListTopDownPractice(ctx context.Context, owner, market, symbol string, beforeID int64, limit int) ([]TopDownPracticeRow, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+topDownPracticeColumns+`
+		FROM factortrail.chart_practice_top_down
+		WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
+		  AND market = $2 AND symbol = $3
+		  AND ($4::bigint = 0 OR id < $4)
+		ORDER BY id DESC LIMIT $5`, owner, market, symbol, beforeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, collectTopDownPracticeRow)
+}
+
+func (s *Store) ListOwnedTopDownPractice(ctx context.Context, owner string) ([]TopDownPracticeRow, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+topDownPracticeColumns+`
+		FROM factortrail.chart_practice_top_down
+		WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
+		ORDER BY id DESC`, owner)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, collectTopDownPracticeRow)
+}
+
+func collectTopDownPracticeRow(r pgx.CollectableRow) (row TopDownPracticeRow, err error) {
+	err = r.Scan(&row.ID, &row.Market, &row.Symbol, &row.HTF, &row.HTFTrend, &row.ZoneTF, &row.TriggerTF,
+		&row.ZoneStartAt, &row.ZoneEndAt, &row.ZoneTop, &row.ZoneBottom, &row.TriggerAt,
+		&row.Direction, &row.Entry, &row.Stop, &row.Target, &row.Target2,
+		&row.Deadline, &row.Evidence, &row.EvidenceOther, &row.Note, &row.OwnerEmail, &row.SavedAt)
+	return row, err
 }
 
 // ListOwnedPractice returns this login's practice records and counts rows that
