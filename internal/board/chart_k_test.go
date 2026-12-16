@@ -120,7 +120,9 @@ const poll = setInterval(() => {
     assert([64400000, 64200000, 64800000].every(y =>
       levels.some(o => o.points.every(p => p.value === y) && o.lock)) && levels.length > 3, 'levels');
     assert(chart.getOverlays({name: 'practiceOB'}).length === 1, 'practice OB');
-    assert(rect.height >= 300 && rect.height <= 640 && getComputedStyle(plot.firstElementChild).touchAction === 'pan-y', 'phone layout');
+    const gestureStyle = getComputedStyle(plot.firstElementChild);
+    assert(rect.height >= 300 && rect.height <= 640 && gestureStyle.touchAction === 'pan-y' &&
+      gestureStyle.overscrollBehaviorY === 'auto', 'phone layout and vertical scroll chain');
     const quote = document.querySelector('.chart-k-quote');
     const initial = quote.textContent;
     const bounds = main.getBoundingClientRect();

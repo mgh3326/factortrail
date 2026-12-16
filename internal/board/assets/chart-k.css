@@ -18,6 +18,7 @@
 /* Override KLineChart's inline touch policy so the browser can pan the page. */
 .chart-k-plot > div {
   touch-action: pan-y !important;
+  overscroll-behavior-y: auto !important;
 }
 
 #chart-k-points {
