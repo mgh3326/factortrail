@@ -10,6 +10,10 @@ import (
 // content types. A page links each one through the asset template func, which
 // adds the content hash as ?v=, so a changed file gets a new URL.
 var assetTypes = map[string]string{
+	"chart-k.css":         "text/css; charset=utf-8",
+	"chart-k.js":          "text/javascript; charset=utf-8",
+	"klinecharts.min.js":  "text/javascript; charset=utf-8",
+	"klinecharts-rect.js": "text/javascript; charset=utf-8",
 	"app.css":             "text/css; charset=utf-8",
 	"run-notice.js":       "text/javascript; charset=utf-8",
 	"latest-refresh.js":   "text/javascript; charset=utf-8",

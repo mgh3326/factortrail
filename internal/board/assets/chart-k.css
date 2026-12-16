@@ -1,0 +1,27 @@
+#chart-k nav,
+.chart-k-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+}
+
+#chart-k [aria-current="page"] {
+  font-weight: 700;
+}
+
+.chart-k-plot {
+  height: clamp(300px, 65dvh, 640px);
+  background: #fff;
+}
+
+/* Override KLineChart's inline touch policy so the browser can pan the page. */
+.chart-k-plot > div {
+  touch-action: pan-y !important;
+}
+
+#chart-k-points {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+}

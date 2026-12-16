@@ -26,6 +26,7 @@ import (
 const pageSize = 20
 const maxFilterLength = 256
 
+//go:embed assets/chart-k.css assets/chart-k.js assets/klinecharts.min.js assets/klinecharts-rect.js
 //go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/lightweight-charts.standalone.production.js
 var files embed.FS
 
@@ -250,6 +251,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /{$}", s.trackRoute("root", s.board))
 	mux.HandleFunc("GET /symbol", s.trackRoute("symbol", s.symbol))
 	mux.HandleFunc("GET /symbol/chart", s.trackRoute("symbol.chart", s.symbolChart))
+	mux.HandleFunc("GET /symbol/chart-k", s.trackRoute("symbol.chart-k", s.symbolChartK))
 	mux.HandleFunc("GET /symbol/chart/data", s.trackRoute("symbol.chart.data", s.symbolChartData))
 	mux.HandleFunc("POST /symbol/chart/risk-reward", s.trackRoute("symbol.chart.risk_reward", s.chartRiskReward))
 	mux.HandleFunc("GET /risk-reward-record", s.trackRoute("risk_reward_record", s.rrRecords))
