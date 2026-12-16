@@ -134,6 +134,19 @@ func (c *Cache[K, V]) Put(key K, value V) {
 	}
 }
 
+// DeleteFunc drops the held values drop reports true for. Loads in progress are
+// left alone.
+func (c *Cache[K, V]) DeleteFunc(drop func(K, V) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, e := range c.entries {
+		if e.flight == nil && e.err == nil && drop(key, e.value) {
+			delete(c.entries, key)
+			c.forget(key)
+		}
+	}
+}
+
 // Revalidate reloads a held value in the background once it was last loaded or
 // checked at least after ago. The caller never waits: Get keeps answering the
 // held value, a successful load replaces it and a failed one keeps it. One

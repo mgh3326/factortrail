@@ -198,7 +198,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	if s.deferred {
 		s.reads.shareRuns()
-		s.latest.committed = s.reads.putRun
+		s.latest.committed = s.reads.commit
 	}
 	views, err := template.New("").Funcs(template.FuncMap{
 		"hasStrategies":     func() bool { return s.strategies != nil },

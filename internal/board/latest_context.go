@@ -47,6 +47,9 @@ type latestContextView struct {
 	Supported                           bool
 	// SectionOOB and ButtonOOB mark what a scoring fragment replaces out of band.
 	SectionOOB, ButtonOOB bool
+	// AwaitBaseline holds the refresh button until the first screen has sent
+	// its baseline.
+	AwaitBaseline bool
 }
 
 type contextSnapshot struct {

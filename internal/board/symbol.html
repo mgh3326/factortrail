@@ -275,6 +275,6 @@
 <li>{{displayStoredPrice .Market .Row.Currency .Row.Venue .Row.ClosePrice}} · {{with .Row.Venue}}{{.}}{{else}}거래소 미확인{{end}} · {{with .Row.SessionSegment}}{{.}}{{else}}세션 미확인{{end}} · {{.Basis}} · {{with .Row.Source}}{{.}}{{else}}출처 미확인{{end}} · 시장 {{priceTime .Row.Time}} · 최초 수신 {{with .Row.FirstReceivedAt}}{{priceTime .}}{{else}}미확인{{end}}{{with .Row.RevisedAt}} · 수정 수신 {{priceTime .}}{{end}}</li>
 {{end}}
 
-{{define "research-refresh"}}{{if .Supported}}<button type="button" id="research-context-refresh" hx-post="{{.RefreshURL}}" hx-target="#research-context" hx-swap="outerHTML"{{if .ButtonOOB}} hx-swap-oob="true"{{end}}>리서치 자료 새로고침</button>{{end}}{{end}}
+{{define "research-refresh"}}{{if .Supported}}<button type="button" id="research-context-refresh" hx-post="{{.RefreshURL}}" hx-target="#research-context" hx-swap="outerHTML"{{if .ButtonOOB}} hx-swap-oob="true"{{end}}{{if .AwaitBaseline}} disabled{{end}}>리서치 자료 새로고침</button>{{end}}{{end}}
 
-{{define "price-refresh"}}{{if .CanRefresh}}<button type="button" id="symbol-prices-refresh" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML"{{if .ButtonOOB}} hx-swap-oob="true"{{end}}>최신 시세 새로고침</button>{{end}}{{end}}
+{{define "price-refresh"}}{{if .CanRefresh}}<button type="button" id="symbol-prices-refresh" hx-post="{{.ReadURL}}" hx-target="#symbol-prices" hx-swap="outerHTML"{{if .ButtonOOB}} hx-swap-oob="true"{{end}}{{if .AwaitBaseline}} disabled{{end}}>최신 시세 새로고침</button>{{end}}{{end}}

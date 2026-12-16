@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,8 +21,8 @@ type pageKey struct{}
 // gatedSource is speedSource behind a gate: every scoring call waits for it.
 type gatedSource struct {
 	*speedSource
+	gmu     sync.Mutex
 	gate    chan struct{}
-	open    sync.Once
 	onPage  atomic.Int32
 	entered atomic.Int32
 }
@@ -30,15 +31,33 @@ func newGatedSource() *gatedSource {
 	return &gatedSource{speedSource: newSpeedSource(), gate: make(chan struct{})}
 }
 
-func (s *gatedSource) release() { s.open.Do(func() { close(s.gate) }) }
+func (s *gatedSource) release() {
+	s.gmu.Lock()
+	defer s.gmu.Unlock()
+	select {
+	case <-s.gate:
+	default:
+		close(s.gate)
+	}
+}
+
+// hold closes the gate again for the reads that start from now on.
+func (s *gatedSource) hold() {
+	s.gmu.Lock()
+	defer s.gmu.Unlock()
+	s.gate = make(chan struct{})
+}
 
 func (s *gatedSource) wait(ctx context.Context) {
 	if ctx.Value(pageKey{}) != nil {
 		s.onPage.Add(1)
 	}
 	s.entered.Add(1)
+	s.gmu.Lock()
+	gate := s.gate
+	s.gmu.Unlock()
 	select {
-	case <-s.gate:
+	case <-gate:
 	case <-ctx.Done():
 	}
 }
@@ -69,7 +88,37 @@ func newDeferred(t *testing.T, src Source, opts ...Option) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Deferred calls, which open the gates, run before this.
+	t.Cleanup(func() { joinRefreshes(t, h.(boardHandler).board.latest) })
 	return h
+}
+
+// joinRefreshes waits for the background reads of the latest-run cache, which
+// would otherwise run on into the next test and its clock.
+func joinRefreshes(t *testing.T, c *latestRunCache) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		var busy chan struct{}
+		c.mu.Lock()
+		for _, entry := range c.markets {
+			if entry.refresh != nil {
+				busy = entry.refresh
+			} else if entry.verifying != nil {
+				busy = entry.verifying
+			}
+		}
+		c.mu.Unlock()
+		if busy == nil {
+			return
+		}
+		select {
+		case <-busy:
+		case <-deadline:
+			t.Error("a background scoring read never finished")
+			return
+		}
+	}
 }
 
 // servePage serves a page request within a bound: a handler that waits on a
@@ -160,33 +209,31 @@ func TestDeferredSearchUsesCachedRunWhileItRefreshes(t *testing.T) {
 	src.release()
 	h := newDeferred(t, src)
 	board := h.(boardHandler).board
-	h.(boardHandler).WarmScoring()
 	const target = "/symbol/search?market=kr&q=%EA%B0%80%EC%83%81"
-	deadline := time.Now().Add(2 * time.Second)
-	for board.latest.snapshot("kr").fetched.IsZero() {
-		if time.Now().After(deadline) {
-			t.Fatal("the warm-up never filled the cache")
-		}
-		time.Sleep(time.Millisecond)
+	board.latest.refreshIfDue(context.Background(), "kr")
+	joinRefreshes(t, board.latest)
+	if board.latest.snapshot("kr").fetched.IsZero() {
+		t.Fatal("the warm-up never filled the cache")
 	}
 	// Hold the next refresh and make it due: the request serves the old run.
-	blocked := newGatedSource()
-	defer blocked.release()
+	src.hold()
+	defer src.release()
+	src.entered.Store(0)
 	board.latest.mu.Lock()
-	board.latest.source = blocked
 	board.latest.market("kr").attempt = time.Time{}
 	board.latest.mu.Unlock()
 	w := servePage(t, h, target)
 	if w.Code != http.StatusSeeOther || !strings.Contains(w.Header().Get("Location"), "symbol=SYN1") {
 		t.Fatalf("search over the cached run = %d %q", w.Code, w.Header().Get("Location"))
 	}
-	for blocked.entered.Load() == 0 {
+	deadline := time.Now().Add(2 * time.Second)
+	for src.entered.Load() == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("no refresh was started behind the stale answer")
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if n := blocked.onPage.Load() + src.onPage.Load(); n != 0 {
+	if n := src.onPage.Load(); n != 0 {
 		t.Errorf("search made %d scoring calls on the request path", n)
 	}
 }
@@ -195,9 +242,14 @@ func TestDeferredSearchUsesCachedRunWhileItRefreshes(t *testing.T) {
 // share each upstream read; a run payload is never read twice, the run list is
 // read again after 60 s, and history costs no symbol read.
 func TestDeferredFragmentsShareReads(t *testing.T) {
-	advance := frozenClock(t)
+	clock := frozenClock(t)
 	src := newGatedSource()
 	h := newDeferred(t, src)
+	// The clock moves only between background reads, which look at it.
+	advance := func(d time.Duration) {
+		joinRefreshes(t, h.(boardHandler).board.latest)
+		clock(d)
+	}
 	query := "?market=kr&run=" + src.runs[0].ID + "&symbol=SYN1"
 	released := false
 	load := func() map[string]int {
@@ -278,6 +330,7 @@ func TestDeferredFragmentsShowUnavailable(t *testing.T) {
 	requireText(t, body, `id="research-context"`)
 	rejectText(t, body, "/symbol/context?")
 
+	joinRefreshes(t, h.(boardHandler).board.latest)
 	src.failAll = false
 	missing := serve(t, h, "GET", "/symbol/run?market=kr&run="+id+"&symbol=NOPE")
 	if missing.Code != http.StatusNotFound {
@@ -299,57 +352,124 @@ func TestPageTextReadsTheWholePage(t *testing.T) {
 	rejectText(t, page.Text, "저장 점수 불러오는 중", "요약 근거 불러오는 중")
 }
 
-// planSource answers a run whose rows have no level plan yet, then one built.
+// planSource answers a board where one row has a plan and another waits for
+// one, then a newer build of both.
 type planSource struct {
 	*speedSource
-	built atomic.Bool
+	rebuilt atomic.Bool
 }
 
 func (s *planSource) Run(ctx context.Context, m, id string) (at.ScoringRun, error) {
 	run, err := s.speedSource.Run(ctx, m, id)
-	for i := range run.Boards["buy"] {
-		row := &run.Boards["buy"][i]
-		if s.built.Load() {
-			row.DerivedLevelPlan = &at.DerivedLevelPlan{Symbol: row.Symbol, PlanVersion: 1}
-		} else {
-			row.DerivedLevelPlanReason = "no_plan_for_run"
-		}
+	built := at.ScoringRow{Symbol: "SYN1", DerivedLevelPlan: &at.DerivedLevelPlan{Symbol: "SYN1", PlanVersion: 1}}
+	other := at.ScoringRow{Symbol: "SYN2", DerivedLevelPlanReason: "no_plan_for_run"}
+	if s.rebuilt.Load() {
+		built.DerivedLevelPlan.PlanVersion = 2
+		other = at.ScoringRow{Symbol: "SYN2", DerivedLevelPlan: &at.DerivedLevelPlan{Symbol: "SYN2", PlanVersion: 2}}
 	}
+	run.Boards = map[string][]at.ScoringRow{"buy": {built, other}}
 	return run, err
 }
 
-func TestCachedRunAwaitingPlansIsReadAgainBehind(t *testing.T) {
+func TestCachedRunPlansAreRefreshedBehind(t *testing.T) {
 	advance := frozenClock(t)
 	src := &planSource{speedSource: newSpeedSource()}
 	h := newDeferred(t, src)
 	s := h.(boardHandler).board
 	ctx, id := context.Background(), src.runs[0].ID
-	read := func() bool {
+	versions := func() [2]int {
 		run, err := s.storedRun(ctx, "kr", id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return run.Boards["buy"][0].DerivedLevelPlan != nil
+		var out [2]int
+		for i, row := range run.Boards["buy"] {
+			if row.DerivedLevelPlan != nil {
+				out[i] = int(row.DerivedLevelPlan.PlanVersion)
+			}
+		}
+		return out
 	}
-	if read() {
-		t.Fatal("no plan is built yet")
+	if v := versions(); v != [2]int{1, 0} {
+		t.Fatalf("first read: plan versions %v", v)
 	}
-	src.built.Store(true)
+	src.rebuilt.Store(true)
 	advance(symbolReadTTL + time.Second)
-	read() // answers the held run and reads it again behind
+	versions() // answers the held run and reads it again behind
 	deadline := time.Now().Add(2 * time.Second)
-	for !read() {
+	for versions() != [2]int{2, 2} {
 		if time.Now().After(deadline) {
-			t.Fatal("the plan built later never reached the cached run")
+			t.Fatalf("plan versions stayed %v", versions())
 		}
 		time.Sleep(time.Millisecond)
 	}
-	src.take()
-	advance(24 * time.Hour)
-	read()
-	time.Sleep(20 * time.Millisecond)
-	if v := src.take(); total(v) != 0 {
-		t.Errorf("a run with its plans was read again: %s", describe(v))
+}
+
+// A run AT withdraws leaves the run cache with the latest-run cache's snapshot.
+func TestWithdrawnRunLeavesTheRunCache(t *testing.T) {
+	src := newSpeedSource()
+	h := newDeferred(t, src)
+	s := h.(boardHandler).board
+	newest, older := src.runs[0], src.runs[1]
+	reads := func(id string) int {
+		src.take()
+		if _, err := s.storedRun(context.Background(), "kr", id); err != nil {
+			t.Fatal(err)
+		}
+		return src.take()["Run"]
+	}
+	s.latest.store("kr", src.runs[:2], src.body(newest.ID))
+	if n := reads(older.ID); n != 1 {
+		t.Fatalf("older run: %d reads", n)
+	}
+	if n := reads(newest.ID); n != 0 {
+		t.Fatalf("published run: %d reads", n)
+	}
+	s.latest.store("kr", src.runs[1:3], src.body(older.ID))
+	if n := reads(older.ID); n != 0 {
+		t.Errorf("run still listed: %d reads", n)
+	}
+	if n := reads(newest.ID); n != 1 {
+		t.Errorf("withdrawn run: %d reads, want it gone from the cache", n)
+	}
+	s.latest.store("kr", nil, at.ScoringRun{})
+	if n := reads(older.ID); n != 1 {
+		t.Errorf("run of an emptied list: %d reads, want it gone from the cache", n)
+	}
+}
+
+// The price and research refresh buttons compare against the first screen's
+// baseline, so they cannot be pressed before it has arrived.
+func TestDeferredShellHoldsRefreshUntilTheBaseline(t *testing.T) {
+	client, err := at.NewMinuteRequests("http://127.0.0.1:1", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := newSpeedSource()
+	h := newDeferred(t, src, WithPriceMinutes(client, nil, nil))
+	button := func(body, id string) string {
+		tag := regexp.MustCompile(`<button type="button" id="` + id + `"[^>]*>`).FindString(body)
+		if tag == "" {
+			t.Fatalf("no button %s", id)
+		}
+		return tag
+	}
+	latest := "?market=kr&symbol=SYN1"
+	pinned := "?market=kr&run=" + src.runs[0].ID + "&symbol=SYN1"
+	for query, ids := range map[string][]string{
+		latest: {"symbol-prices-refresh", "research-context-refresh"},
+		pinned: {"symbol-prices-refresh"},
+	} {
+		shell := serve(t, h, "GET", "/symbol"+query).Body.String()
+		first := serve(t, h, "GET", "/symbol/first-screen"+query).Body.String()
+		for _, id := range ids {
+			if tag := button(shell, id); !strings.Contains(tag, " disabled") {
+				t.Errorf("%s: %s can be pressed before the baseline", query, id)
+			}
+			if tag := button(first, id); strings.Contains(tag, " disabled") || !strings.Contains(tag, "hx-swap-oob") {
+				t.Errorf("%s: the first screen does not enable %s: %s", query, id, tag)
+			}
+		}
 	}
 }
 

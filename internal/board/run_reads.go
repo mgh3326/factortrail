@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/memo"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -42,7 +41,7 @@ type runReads struct {
 	symbols memo.Cache[symbolKey, autotrader.ScoringRun]
 	factors memo.Cache[runKey, map[string]autotrader.FactorValidation]
 	lists   memo.Cache[string, []autotrader.ScoringRunSummary]
-	charts  memo.Cache[chartKey, chartseries.Result]
+	charts  memo.Cache[chartKey, chartRead]
 	// runs holds whole run payloads by id until evicted. It is nil unless
 	// WithDeferredScoring made every per-symbol lookup derive from them.
 	runs *memo.Cache[runKey, autotrader.ScoringRun]
@@ -55,7 +54,7 @@ func newRunReads() *runReads {
 		symbols: memo.Cache[symbolKey, autotrader.ScoringRun]{TTL: symbolReadTTL, ErrTTL: symbolReadTTL, Max: symbolReadsMax, KeepErr: isSymbolMiss, Now: readClock},
 		factors: memo.Cache[runKey, map[string]autotrader.FactorValidation]{Max: factorReadsMax, Now: readClock},
 		lists:   memo.Cache[string, []autotrader.ScoringRunSummary]{TTL: runListTTL, Max: runListReadsMax, Now: readClock},
-		charts:  memo.Cache[chartKey, chartseries.Result]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
+		charts:  memo.Cache[chartKey, chartRead]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
 	}
 }
 
@@ -66,9 +65,17 @@ func (r *runReads) shareRuns() {
 	r.runs = &memo.Cache[runKey, autotrader.ScoringRun]{Max: storedRunsMax, Now: readClock}
 }
 
-// putRun keeps a run payload the latest-run cache has just read.
-func (r *runReads) putRun(market string, run autotrader.ScoringRun) {
-	if r.runs != nil && run.ID != "" {
+// commit follows what the latest-run cache has just committed: it drops the
+// runs AT has withdrawn (newer than its newest, or all when it lists none) and
+// keeps the payload that was read.
+func (r *runReads) commit(market string, runs []autotrader.ScoringRunSummary, run autotrader.ScoringRun) {
+	if r.runs == nil {
+		return
+	}
+	r.runs.DeleteFunc(func(key runKey, held autotrader.ScoringRun) bool {
+		return key.market == market && (len(runs) == 0 || olderRun(runs[0], held.ScoringRunSummary))
+	})
+	if len(runs) > 0 && run.ID != "" {
 		r.runs.Put(normalRun(market, run.ID), run)
 	}
 }
@@ -76,36 +83,29 @@ func (r *runReads) putRun(market string, run autotrader.ScoringRun) {
 func (s server) sharesRuns() bool { return s.reads != nil && s.reads.runs != nil }
 
 // storedRun reads run id whole, once while it stays in the cache: a stored
-// run's scores never change. Only the level plan AT attaches at read time can
-// arrive later, so a run still waiting for one is reloaded in the background,
-// at most once per symbolReadTTL, while the held payload answers.
+// run's scores never change. The level plan AT attaches at read time does, so a
+// run carrying plan fields is reloaded in the background, at most once per
+// symbolReadTTL, while the held payload answers.
 func (s server) storedRun(ctx context.Context, market, id string) (autotrader.ScoringRun, error) {
 	key := normalRun(market, id)
 	load := func(ctx context.Context) (autotrader.ScoringRun, error) {
 		return s.source.Run(ctx, market, id)
 	}
 	run, err := s.reads.runs.Get(ctx, key, load)
-	if err == nil && awaitsPlans(run) {
+	if err == nil && carriesPlans(run) {
 		s.reads.runs.Revalidate(observe.DetachAT(ctx), key, symbolReadTTL, load)
 	}
 	return run, err
 }
 
-// awaitsPlans reports a board whose rows wait for a level plan build: none has
-// a plan yet and AT gave a reason that a later build would change.
-func awaitsPlans(run autotrader.ScoringRun) bool {
+// carriesPlans reports a run whose rows have level plan fields. AT attaches the
+// newest plan build at read time, so a later read can differ.
+func carriesPlans(run autotrader.ScoringRun) bool {
 	for _, name := range []string{"buy", "sell"} {
-		waiting, built := false, false
 		for _, row := range run.Boards[name] {
-			switch {
-			case row.DerivedLevelPlan != nil:
-				built = true
-			case row.DerivedLevelPlanReason == "no_plan_for_run" || row.DerivedLevelPlanReason == "no_reduce_plan" || row.DerivedLevelPlanReason == "source_unavailable":
-				waiting = true
+			if row.DerivedLevelPlan != nil || row.DerivedLevelPlanReason != "" {
+				return true
 			}
-		}
-		if waiting && !built {
-			return true
 		}
 	}
 	return false

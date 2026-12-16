@@ -15,15 +15,16 @@ import (
 type chartWait struct {
 	// bars bounds the wait for the chart API before stored bars are drawn.
 	bars time.Duration
-	// extras bounds the store reads of predictions, lines and plans; positions
-	// bounds the replay of the virtual positions, which goes on behind.
-	extras, positions time.Duration
+	// predictions bounds reading and scoring the predictions, which only fill
+	// a table and marks. Reads that decide which controls the panel has (lines,
+	// plans, the position list) are waited for. positions bounds the replay of the virtual positions, which goes on behind.
+	predictions, positions time.Duration
 	// plans reads the calculator's plans beside the bars.
 	plans bool
 }
 
 // chartPaintWait is the bound of the panel's first paint.
-var chartPaintWait = chartWait{bars: 1500 * time.Millisecond, extras: 2 * time.Second, positions: time.Second, plans: true}
+var chartPaintWait = chartWait{bars: 1500 * time.Millisecond, predictions: 2 * time.Second, positions: time.Second, plans: true}
 
 func within(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	if bound <= 0 {
@@ -61,7 +62,7 @@ func (e *chartExtras) close() {
 }
 
 func (s server) startChartExtras(ctx context.Context, market, symbol, tf string, now time.Time, wait chartWait) *chartExtras {
-	bounded, cancel := within(ctx, wait.extras)
+	bounded, cancel := within(ctx, wait.predictions)
 	e := &chartExtras{cancel: cancel}
 	e.predictions = chartView{Market: market, Symbol: symbol, TF: tf}
 	e.drawn, e.held = e.predictions, e.predictions
@@ -71,12 +72,12 @@ func (s server) startChartExtras(ctx context.Context, market, symbol, tf string,
 	}
 	e.run(func() { e.rows = s.listPredictions(bounded, &e.predictions, market, symbol) })
 	if chartStep(tf) != 0 {
-		e.run(func() { e.lines = s.activeLines(bounded, &e.drawn, market, symbol, tf) })
+		e.run(func() { e.lines = s.activeLines(ctx, &e.drawn, market, symbol, tf) })
 	}
 	e.run(func() { e.positions = s.loadPositions(ctx, &e.held, market, symbol, owner, now, wait) })
 	if sym := positionSymbol(market, symbol); wait.plans && s.plans != nil && sym != "" {
 		e.plansRead = true
-		e.run(func() { e.plans = s.planOptions(bounded, sym, lineCurrency(sym)) })
+		e.run(func() { e.plans = s.planOptions(ctx, sym, lineCurrency(sym)) })
 	}
 	return e
 }

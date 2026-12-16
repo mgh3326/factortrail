@@ -25,6 +25,9 @@ type priceMinutes struct {
 	// SectionOOB and ButtonOOB mark what a scoring fragment replaces out of
 	// band: the whole section, or only its refresh button (hk 9184).
 	SectionOOB, ButtonOOB bool
+	// AwaitBaseline holds the refresh button until the first screen has sent
+	// the baseline its comparisons need.
+	AwaitBaseline bool
 }
 
 type storedPriceView struct {

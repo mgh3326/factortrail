@@ -153,7 +153,8 @@ func (r Readers) readPatiently(ctx context.Context, q Request) (Result, error) {
 		case answer := <-beside:
 			held = &answer
 		}
-		if !patient && held != nil && held.err == nil && len(held.result.Bars) != 0 {
+		if !patient && held != nil && held.err == nil && len(held.result.Bars) != 0 &&
+			(q.Usable == nil || (*q.Usable)(held.result)) {
 			result := held.result
 			result.Later = r.later(api, cancel, held.result)
 			return result, nil

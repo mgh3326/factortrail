@@ -222,6 +222,7 @@ func (s server) symbolShell(w http.ResponseWriter, r *http.Request, req symbolRe
 			data.Prices = s.latestPrices(req)
 			data.Context = s.latestContextFor(r.Context(), market, symbol, time.Time{})
 			data.Context.ShouldRead = false
+			data.Prices.AwaitBaseline, data.Context.AwaitBaseline = true, true
 		}
 		s.render(w, r, "symbol-latest", data, http.StatusOK)
 		return
@@ -233,6 +234,7 @@ func (s server) symbolShell(w http.ResponseWriter, r *http.Request, req symbolRe
 			data.PricesSlot = pricesSlot
 		} else {
 			data.Prices = s.symbolPrices(r.Context(), req.selected, autotrader.ScoringRun{}, symbol, req.query)
+			data.Prices.AwaitBaseline = true
 		}
 	}
 	// The research context is cut off at the run's own cutoff, so it waits for

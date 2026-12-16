@@ -92,3 +92,17 @@ func TestPatientReadWaitsForTheAPIWhenNothingIsStored(t *testing.T) {
 		t.Fatalf("source=%s bars=%d err=%v", out.Source, len(out.Bars), err)
 	}
 }
+
+// Stored bars the caller cannot draw are not served early.
+func TestPatientReadWaitsWhenTheStoredBarsAreNotUsable(t *testing.T) {
+	q, gate := patientQuery(), make(chan struct{})
+	unusable := func(Result) bool { return false }
+	q.Usable = &unusable
+	src := Readers{API: hourAPI(gate),
+		Stored: storedFunc(func(context.Context, Request) (Result, error) { return storedBars(q), nil })}
+	time.AfterFunc(120*time.Millisecond, func() { close(gate) })
+	out, err := src.ReadChart(context.Background(), q)
+	if err != nil || out.Source != Fillwire || out.Later != nil {
+		t.Fatalf("source=%s later=%v err=%v", out.Source, out.Later != nil, err)
+	}
+}

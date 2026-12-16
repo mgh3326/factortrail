@@ -254,9 +254,7 @@ func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol,
 	}
 	ctx, stage := observe.Start(ctx, observe.StageChartPositions)
 	defer stage.End()
-	listCtx, cancel := within(ctx, wait.extras)
-	defer cancel()
-	rows, err := s.positionRows(listCtx, sym, owner)
+	rows, err := s.positionRows(ctx, sym, owner)
 	if err != nil {
 		v.Notes = append(v.Notes, "가상 포지션을 불러오지 못했습니다")
 		v.PosOn = false

@@ -15,6 +15,10 @@ type Request struct {
 	// series that has bars is served instead; the stored read starts halfway
 	// through it. Zero waits for the API to finish.
 	Patience time.Duration
+	// Usable reports whether a stored series is worth serving early, such as
+	// one with a bar the caller will plot. Nil accepts any series with bars.
+	// It is a pointer so that Request stays comparable.
+	Usable *func(Result) bool
 }
 
 type Source interface {

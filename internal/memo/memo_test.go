@@ -281,3 +281,16 @@ func TestRevalidateNeverBlocksAndKeepsTheValueOnFailure(t *testing.T) {
 		t.Fatalf("a failed reload replaced the value with %q", got)
 	}
 }
+
+func TestDeleteFuncDropsOnlyWhatItNames(t *testing.T) {
+	var c Cache[int, int]
+	c.Put(1, 1)
+	c.Put(2, 2)
+	c.DeleteFunc(func(k, _ int) bool { return k == 1 })
+	load := func(context.Context) (int, error) { return 9, nil }
+	one, _ := c.Get(context.Background(), 1, load)
+	two, _ := c.Get(context.Background(), 2, load)
+	if one != 9 || two != 2 {
+		t.Errorf("after DeleteFunc: 1=%d 2=%d, want 9 and 2", one, two)
+	}
+}

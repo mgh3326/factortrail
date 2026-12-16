@@ -81,8 +81,8 @@ type latestRunCache struct {
 	markets    map[string]*cachedRun
 	source     Source
 	observe    func(context.Context) (context.Context, func())
-	// committed, when set, takes each run payload the cache commits.
-	committed func(market string, run autotrader.ScoringRun)
+	// committed, when set, takes each run list and payload the cache commits.
+	committed func(market string, runs []autotrader.ScoringRunSummary, run autotrader.ScoringRun)
 }
 
 func newLatestRunCache(source Source) *latestRunCache {
@@ -281,8 +281,8 @@ func (c *latestRunCache) publish(market string, ticket uint64, runs []autotrader
 		entry.run = run
 	}
 	entry.fetched = time.Now()
-	if len(runs) > 0 && c.committed != nil {
-		c.committed(market, run)
+	if c.committed != nil {
+		c.committed(market, entry.runs, run)
 	}
 	entry.payloadTicket = max(entry.payloadTicket, ticket)
 	entry.verifyFailAt = time.Time{}
