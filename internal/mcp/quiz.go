@@ -197,6 +197,10 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			barCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			if err := checkQuizStoredBars(barCtx, q, retro, chart); err != nil {
+				var unsupported *quizUnsupportedSymbol
+				if errors.As(err, &unsupported) {
+					return refuse(err)
+				}
 				if errors.Is(err, predictions.ErrInvalid) {
 					return refuse(quizStoreError(err))
 				}

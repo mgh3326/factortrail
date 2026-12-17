@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestQuizWriterComparisonPostgres(t *testing.T) {
@@ -159,5 +161,65 @@ func TestQuizRequestRejectsDatabaseStampedDeadline(t *testing.T) {
 	rows, err := s.ListQuizQuestions(ctx, QuizFilter{})
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("late submission left a question: %+v, %v", rows, err)
+	}
+}
+
+func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
+	const version = "0025_quiz_writers"
+	for _, kind := range []string{"empty comparison", "request and link", "refusal", "rating"} {
+		t.Run(kind, func(t *testing.T) {
+			s, migration := migratedThrough(t, version)
+			ctx := t.Context()
+			q := dbQuiz()
+			cutoff := time.Date(2025, 1, 1, 4, 0, 0, 0, time.UTC)
+			q.CutoffAt, q.OutcomeUntil = cutoff, cutoff
+			q.Author, q.Symbol, q.TF = "writer-a", "BINANCE:BTCUSDT", "4h"
+			q.Items = []QuizItem{{Concept: "fakeout", Kind: QuizYesNo, AnswerKey: json.RawMessage(`{"value":true}`),
+				Evidence: json.RawMessage(`{"anchors":[{"bar_open_at":"2025-01-01T00:00:00Z"}]}`)}}
+			if kind == "request and link" {
+				request, err := s.CreateQuizRequest(ctx, QuizRequestSpec{
+					Concepts: []string{"fakeout"}, Market: "binance", Count: 1,
+					DateFrom: cutoff, DateTo: cutoff.Add(time.Hour), Deadline: time.Now().Add(time.Hour),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				q.RequestID = &request.ID
+			}
+			saved := saveQuiz(t, s, q)
+			switch kind {
+			case "refusal":
+				if err := s.RecordQuizSaveRefusal(ctx, q.Author, nil); err != nil {
+					t.Fatal(err)
+				}
+			case "rating":
+				if _, _, err := s.RevealQuizQuestion(ctx, saved.Question.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.RateQuizQuestion(ctx, QuizRating{QuestionID: saved.Question.ID, Rater: "operator",
+					Clarity: 5, Usefulness: 5, KeyCorrect: "yes", Difficulty: "right"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := s.MigrateDown(ctx, version)
+			if kind == "empty comparison" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if reapplied, err := s.applyOne(ctx, migration); err != nil || !reapplied {
+					t.Fatalf("reapply = %v, %v", reapplied, err)
+				}
+			} else {
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "23001" {
+					t.Fatalf("down migration must refuse to drop %s data: %v", kind, err)
+				}
+			}
+			after, err := s.QuizQuestionByID(ctx, saved.Question.ID)
+			if err != nil || after.Question.Author != q.Author ||
+				(kind == "request and link" && (after.Question.RequestID == nil || *after.Question.RequestID != *q.RequestID)) {
+				t.Fatalf("question or request link lost: %+v, %v", after.Question, err)
+			}
+		})
 	}
 }

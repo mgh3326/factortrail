@@ -266,3 +266,96 @@ func TestQuizQuestionSaveSchemaShowsLectureMapInBothFields(t *testing.T) {
 	}
 	t.Fatal("quiz_question_save is missing")
 }
+
+func TestChartBarsUntil12hReturnsFullChartHistory(t *testing.T) {
+	s := predServer(t, Options{Predictions: &memStore{}, Chart: structureChartSource{}})
+	cutoff := time.Date(2026, 6, 30, 12, 0, 0, 0, time.UTC)
+	bars := decode[barsUntilOut](t, s.call(t, "chart_bars_until", map[string]any{
+		"symbol": "BINANCE:BTCUSDT", "tf": "12h", "cutoff": cutoff.Format(time.RFC3339), "count": 500,
+	}))
+	if len(bars.Bars) != 500 || !bars.Bars[0].OpenAt.Equal(cutoff.Add(-500*12*time.Hour)) ||
+		!bars.Bars[499].CloseAt.Equal(cutoff) || bars.SkippedUnknown != 0 {
+		t.Fatalf("complete chart returned %d bars and %d skipped", len(bars.Bars), bars.SkippedUnknown)
+	}
+}
+
+func TestChartBarsUntil12hRetroSkipsIncompleteNewestBucket(t *testing.T) {
+	latest := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	cutoff := latest.Add(12 * time.Hour)
+	for _, tc := range []struct {
+		name    string
+		start   time.Time
+		skipped int
+	}{
+		{"same window", latest.Add(-12 * time.Hour), 1},
+		{"older window", latest.Add(-60 * time.Hour), 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retro := &fakeRetro{get: func(q *autotrader.GetBarsParams) autotrader.Result {
+				var rows []map[string]any
+				for _, open := range []time.Time{tc.start, tc.start.Add(4 * time.Hour), tc.start.Add(8 * time.Hour),
+					latest, latest.Add(4 * time.Hour), latest.Add(8 * time.Hour)} {
+					day := kstDate(open)
+					if !day.Before(q.From.Time) && !day.After(q.To.Time) {
+						rows = append(rows, upbitRow(open, "100", open.Equal(latest.Add(4*time.Hour))))
+					}
+				}
+				return page(rows...)
+			}}
+			s := predServer(t, Options{Predictions: &memStore{}, Retro: retro})
+			bars := decode[barsUntilOut](t, s.call(t, "chart_bars_until", map[string]any{
+				"symbol": "UPBIT:BTCKRW", "tf": "12h", "cutoff": cutoff.Format(time.RFC3339), "count": 1,
+			}))
+			if len(bars.Bars) != 1 || !bars.Bars[0].OpenAt.Equal(tc.start) || !bars.Bars[0].CloseAt.Equal(tc.start.Add(12*time.Hour)) ||
+				bars.SkippedUnknown != tc.skipped {
+				t.Fatalf("history with newest half-day incomplete: %+v", bars)
+			}
+		})
+	}
+}
+
+type unavailableQuizChart struct{}
+
+func (unavailableQuizChart) Bars(context.Context, chartapi.Query) (chartapi.Response, error) {
+	return chartapi.Response{}, chartapi.ErrUnavailable
+}
+
+func TestMCPQuizSaveCountsUnsupportedSymbolsButNotReaderFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, symbol, code string
+		chart              chartapi.Source
+		refused            bool
+	}{
+		{"unsupported market", "NYSE:ABC", codeUnsupportedSymbol, structureChartSource{}, true},
+		{"unsupported quote", "BINANCE:ETHBTC", codeUnsupportedSymbol, structureChartSource{}, true},
+		{"no stored reader", "BINANCE:BTCUSDT", codeNotConfigured, nil, false},
+		{"reader unavailable", "BINANCE:BTCUSDT", codeUpstream, unavailableQuizChart{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &comparisonQuizFixture{}
+			h, err := NewHandler(Options{Profile: "retro", Quiz: store, Chart: tc.chart})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{QuizWriter: "writer-a"})))
+			}))
+			t.Cleanup(srv.Close)
+			s := &retroServer{mcp: srv, logs: &bytes.Buffer{}}
+			args := syntheticQuizSave()
+			args["symbol"], args["request_id"] = tc.symbol, 7
+			tr := s.call(t, "quiz_question_save", args)
+			if !tr.IsError || !strings.HasPrefix(tr.text(), tc.code+" · ") {
+				t.Fatalf("save returned %q, want %s", tr.text(), tc.code)
+			}
+			if tc.refused {
+				if !slices.Equal(store.refused, []string{"writer-a"}) || len(store.refusedRequestIDs) != 1 ||
+					store.refusedRequestIDs[0] == nil || *store.refusedRequestIDs[0] != 7 {
+					t.Fatalf("refusals = %v, request IDs = %v", store.refused, store.refusedRequestIDs)
+				}
+			} else if len(store.refused) != 0 {
+				t.Fatalf("reader failure was counted as refusal: %v", store.refused)
+			}
+		})
+	}
+}

@@ -779,7 +779,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'SE
 
 배포 순서:
 
-1. `0025_quiz_writers`가 든 이미지를 준비하고, 승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행합니다(아직 적용하지 않은 앞 마이그레이션도 함께 적용됩니다).
+1. `0025_quiz_writers`가 든 이미지를 준비하고, 승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행합니다(아직 적용하지 않은 앞 마이그레이션도 함께 적용됩니다). 요청, 요청에 연결된 문제, 평가, 저장 거절 중 하나라도 남아 있으면 이 마이그레이션의 롤백은 거부됩니다.
 2. 실제 serve DSN의 역할(`ft_serve`가 기본 예시)에 아래 권한을 부여합니다. 새 ID는 identity 열이라 시퀀스 GRANT는 필요 없습니다.
 
    ```sql

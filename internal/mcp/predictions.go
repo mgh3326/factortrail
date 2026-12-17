@@ -361,11 +361,7 @@ func loadBarsUntil(ctx context.Context, retro Retro, klines KlineReader, chart c
 		if retro == nil {
 			return "", nil, 0, toolErr(codeNotConfigured, "the AT retro upstream is not configured")
 		}
-		if tf == "12h" {
-			bars, skipped, err = upbit12hBarsUntil(ctx, retro, sym.ATSymbol, cutoff, count)
-		} else {
-			bars, skipped, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, tf, step, cutoff, count)
-		}
+		bars, skipped, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, tf, step, cutoff, count)
 		if err != nil {
 			return "", nil, 0, err
 		}
@@ -425,18 +421,27 @@ const (
 	barsMaxWindows = 4
 )
 
-// upbitBarsUntil reads AT's stored crypto bars in date windows of at most 360
-// days (sized to the bars still missing), walking back from the cutoff's KST date until count closed bars are
-// found. A bar is closed when open + step is at or before cutoff.
+// upbitBarsUntil walks backward through bounded KST date windows. A stored
+// bar is closed when open plus its length is at or before cutoff. For 12h,
+// the walk counts only complete half-days folded from stored 4h bars.
 func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) ([]chartBarOut, int, error) {
 	market := autotrader.GetBarsParamsMarket("crypto")
+	sourceTF, sourceStep := tf, step
+	foldHalfDays := tf == "12h"
+	if foldHalfDays {
+		sourceTF, sourceStep = "4h", 4*time.Hour
+		cutoff = cutoff.Truncate(step)
+	}
 	toDay := kstDate(cutoff)
 	found := map[time.Time]chartBarOut{}
 	skipped := map[time.Time]bool{}
-	for window := 0; window < barsMaxWindows && len(found) < count; window++ {
+	var halfDays []chartBarOut
+	var skippedHalfDays int
+	complete := 0
+	for window := 0; window < barsMaxWindows && complete < count; window++ {
 		// Read only the days the missing bars can span, plus margin; a gap in
 		// the stored bars makes the next window reach further back.
-		days := int(math.Ceil(float64(count-len(found))*step.Hours()/24)) + 2
+		days := int(math.Ceil(float64(count-complete)*step.Hours()/24)) + 2
 		if days > barsWindowDays {
 			days = barsWindowDays
 		}
@@ -445,7 +450,7 @@ func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step 
 		for page := 0; page < barsMaxPages; page++ {
 			limit := barsPageLimit
 			res, err := retro.GetBars(ctx, &autotrader.GetBarsParams{
-				Symbol: atSymbol, Market: &market, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
+				Symbol: atSymbol, Market: &market, Tf: autotrader.GetBarsParamsTf(sourceTF), Limit: &limit, Cursor: cursor,
 				From: openapi_types.Date{Time: fromDay}, To: openapi_types.Date{Time: toDay},
 			})
 			if err != nil {
@@ -464,14 +469,14 @@ func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step 
 			}
 			for _, row := range decoded.Data {
 				open := row.Time.UTC()
-				if open.Add(step).After(cutoff) {
+				if open.Add(sourceStep).After(cutoff) {
 					continue // not closed at cutoff
 				}
 				if row.OpenPrice == nil || row.HighPrice == nil || row.LowPrice == nil || row.ClosePrice == nil || row.MissingReason != nil {
 					skipped[open] = true
 					continue
 				}
-				bar := chartBarOut{OpenAt: open, CloseAt: open.Add(step), Open: *row.OpenPrice, High: *row.HighPrice, Low: *row.LowPrice, Close: *row.ClosePrice}
+				bar := chartBarOut{OpenAt: open, CloseAt: open.Add(sourceStep), Open: *row.OpenPrice, High: *row.HighPrice, Low: *row.LowPrice, Close: *row.ClosePrice}
 				if row.Quantity != nil {
 					bar.Volume = *row.Quantity
 				}
@@ -486,7 +491,15 @@ func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step 
 				return nil, 0, toolErr(codeUpstream, "AT returned more pages than one read follows")
 			}
 		}
+		complete = len(found)
+		if foldHalfDays {
+			halfDays, skippedHalfDays = upbit12hFrom4h(found, cutoff, count)
+			complete = len(halfDays)
+		}
 		toDay = fromDay.AddDate(0, 0, -1)
+	}
+	if foldHalfDays {
+		return halfDays, skippedHalfDays, nil
 	}
 	bars := make([]chartBarOut, 0, len(found))
 	for _, b := range found {

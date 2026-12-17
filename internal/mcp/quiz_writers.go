@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,17 +80,20 @@ func countQuizSchemaRefusals(store quizComparisonStore) gmcp.Middleware {
 	}
 }
 
+// quizUnsupportedSymbol is a submission error, unlike a reader outage.
+type quizUnsupportedSymbol struct{ error }
+
 func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro Retro, chart chartapi.Source) error {
 	sym, err := parseChartSymbol(q.Symbol)
 	if err != nil {
-		return err
+		return &quizUnsupportedSymbol{err}
 	}
 	step := predictions.QuizTimeframes[q.TF]
 	var series chartapi.Series
 	if chart != nil {
 		series, err = chartapi.Route(sym.Exchange, sym.Ticker)
 		if err != nil {
-			return toolErr(codeUnsupportedSymbol, "the chart API does not store this series")
+			return &quizUnsupportedSymbol{toolErr(codeUnsupportedSymbol, "the chart API does not store this series")}
 		}
 	} else if sym.Exchange != "UPBIT" || retro == nil {
 		return toolErr(codeNotConfigured, "a stored chart reader is required to verify quiz bars")
@@ -124,27 +128,19 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 	})
 }
 
-// upbit12hBarsUntil folds complete UTC half-days from stored 4h bars.
-func upbit12hBarsUntil(ctx context.Context, retro Retro, symbol string, cutoff time.Time, count int) ([]chartBarOut, int, error) {
-	const step = 4 * time.Hour
-	const span = 3 * step
-	cutoff = cutoff.Truncate(span)
-	// The 4h feed can skip missing candles. Check all three expected opens
-	// explicitly before using a half-day.
-	rows, _, err := upbitBarsUntil(ctx, retro, symbol, "4h", step, cutoff, 3*count)
-	if err != nil {
-		return nil, 0, err
+// upbit12hFrom4h selects the newest complete UTC half-days from the candles
+// read so far. The caller keeps reading older windows to fill the request.
+func upbit12hFrom4h(byOpen map[time.Time]chartBarOut, cutoff time.Time, count int) ([]chartBarOut, int) {
+	const span = 12 * time.Hour
+	oldest := cutoff
+	for open := range byOpen {
+		if start := open.Truncate(span); start.Before(oldest) {
+			oldest = start
+		}
 	}
 	bars := make([]chartBarOut, 0, count)
 	skipped := 0
-	if len(rows) == 0 {
-		return bars, 0, nil
-	}
-	byOpen := make(map[time.Time]chartBarOut, len(rows))
-	for _, row := range rows {
-		byOpen[row.OpenAt] = row
-	}
-	for start := cutoff.Add(-time.Duration(count) * span); start.Before(cutoff); start = start.Add(span) {
+	for start := cutoff.Add(-span); !start.Before(oldest) && len(bars) < count; start = start.Add(-span) {
 		bar, ok := foldUpbit12h(byOpen, start)
 		if !ok {
 			skipped++
@@ -152,7 +148,8 @@ func upbit12hBarsUntil(ctx context.Context, retro Retro, symbol string, cutoff t
 		}
 		bars = append(bars, bar)
 	}
-	return bars, skipped, nil
+	slices.Reverse(bars)
+	return bars, skipped
 }
 
 func foldUpbit12h(byOpen map[time.Time]chartBarOut, start time.Time) (chartBarOut, bool) {
