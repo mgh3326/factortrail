@@ -1,0 +1,140 @@
+package board
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+func TestPracticeChannelFourthTouchWaitsForInsideCloseAndUsesTouchStop(t *testing.T) {
+	row := predictions.PracticeRow{Kind: predictions.PracticeChannelTouch, Market: "upbit",
+		Direction: "bear", CursorAt: practiceBase, Deadline: 5,
+		Channel: &predictions.PracticeChannelPlan{Upper: "100", Lower: "80", Slope: "1"},
+	}
+	bars := []chartBar{
+		practiceTestBar(0, "98", "90", "97"),
+		practiceTestBar(1, "105", "99", "103"),  // fourth touch closes outside
+		practiceTestBar(2, "107", "100", "102"), // closes exactly at the boundary
+		practiceTestBar(3, "106", "97", "101"),  // strictly inside, risk 107-101
+		practiceTestBar(4, "107", "90", "100"),  // wick stops both halves
+	}
+	got := observePracticeChannel(row, bars, bars[2].End)
+	if got.Entry != "" || got.Event.Key != "pending" {
+		t.Fatalf("early entry: %+v", got)
+	}
+	got = observePracticeChannel(row, bars, bars[3].End)
+	if got.Entry != "101" || got.Risk != "6" || got.Target != "83" || got.First.Price != "" {
+		t.Fatalf("close entry: %+v", got)
+	}
+	got = observePracticeChannel(row, bars, bars[4].End)
+	if got.Event.Key != "stopped" || got.First.Price != "107" || got.Second.Price != "107" ||
+		got.First.R != "-0.50" || got.Second.R != "-0.50" || got.R != "-1.00" {
+		t.Fatalf("touch stop: %+v", got)
+	}
+}
+
+func TestPracticeChannelRetestRequiresBreakCloseAndStopsOnClose(t *testing.T) {
+	row := predictions.PracticeRow{Kind: predictions.PracticeChannelRetest, Market: "upbit",
+		Direction: "bull", CursorAt: practiceBase, Deadline: 6,
+		Channel: &predictions.PracticeChannelPlan{Upper: "100", Lower: "90", Slope: "1", Liquidity: []string{"105", "130", "120"}},
+	}
+	bars := []chartBar{
+		practiceTestBar(0, "99", "93", "98"),
+		practiceTestBar(1, "103", "98", "100"),  // wick alone is no break
+		practiceTestBar(2, "106", "101", "105"), // breakout takes out liquidity at 105
+		practiceTestBar(3, "112", "102", "108"), // retest fills at 103
+		practiceTestBar(4, "111", "100", "104"), // wick inside, close at the boundary
+		practiceTestBar(5, "111", "100", "102"), // close inside, fill at the close
+	}
+	if got := observePracticeChannel(row, bars, bars[2].End); got.Entry != "" {
+		t.Fatalf("break candle cannot be its own retest: %+v", got)
+	}
+	if got := observePracticeChannel(row, bars, bars[4].End); got.Entry != "103" || got.Risk != "10" ||
+		got.Target != "120" || got.Event.Key != "pending" || got.First.Price != "" {
+		t.Fatalf("wick and boundary close must not stop out: %+v", got)
+	}
+	got := observePracticeChannel(row, bars, bars[5].End)
+	if got.Event.Key != "stopped" || got.First.Price != "102" || got.Second.Price != "102" ||
+		got.First.R != "-0.05" || got.Second.R != "-0.05" || got.R != "-0.10" {
+		t.Fatalf("close stop: %+v", got)
+	}
+	bars[3].CloseS = "102" // stop on the retest candle itself after its fill
+	if got := observePracticeChannel(row, bars, bars[3].End); got.Event.Key != "stopped" || !got.Event.At.Equal(bars[3].At) {
+		t.Fatalf("retest-bar stop: %+v", got)
+	}
+	if got := observePracticeChannel(row, append(bars[:2:2], bars[3:]...), bars[5].End); got.Event.Key != "unavailable" {
+		t.Fatalf("missing breakout candle: %+v", got)
+	}
+}
+
+func TestPracticeChannelSavesAndRendersBothOutcomes(t *testing.T) {
+	cases := []struct {
+		name, kind, direction, target, firstR, entry string
+		future                                       [][4]string
+	}{
+		{"fourth touch", predictions.PracticeChannelTouch, "bull", "102", "1.17", "88", [][4]string{
+			{"88", "90", "82", "88"}, {"94", "103", "90", "101"}, {"99", "100", "88", "91"},
+		}},
+		{"break retest", predictions.PracticeChannelRetest, "bear", "70", "0.39", "84", [][4]string{
+			{"87", "88", "83", "84"}, {"83", "85", "81", "82"}, {"81", "83", "69", "74"}, {"78", "84", "76", "78"},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			candles := [][4]string{
+				{"100", "105", "96", "100"}, {"100", "106", "95", "100"}, {"100", "107", "70", "100"},
+				{"100", "107", "97", "100"}, {"100", "108", "98", "100"}, {"100", "109", "92", "100"},
+				{"100", "110", "95", "100"}, {"100", "108", "94", "100"}, {"100", "105", "90", "100"},
+				{"99", "104", "93", "99"}, {"98", "106", "94", "98"}, {"98", "103", "93", "98"},
+				{"98", "102", "91", "98"},
+			}
+			source := practiceChartSource{}
+			for i, c := range append(candles, tc.future...) {
+				at := time.Unix(practiceSlot(i), 0)
+				source = append(source, chartseries.Bar{Row: chartseries.Row{At: at, Venue: "upbit", Open: c[0], High: c[1], Low: c[2], Close: c[3]},
+					End: at.Add(time.Hour), Complete: true})
+			}
+			nowFunc = func() time.Time { return source[len(source)-1].End }
+			t.Cleanup(func() { nowFunc = time.Now })
+			mem := &practiceMemory{}
+			handler, err := New(&fixture{}, WithChart(source), WithChartPractice(mem), WithCriteria(&boardCriteriaMemory{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := withOperator(handler, "op@example.com")
+			replay := practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(12), 10), 0)
+			page := request(t, h, http.MethodGet, replay, false, http.StatusOK)
+			if d := chartJSON(t, page); d.Chan == nil || d.Chan.Validity != channelValid {
+				t.Fatalf("valid channel not rendered: %+v", d.Chan)
+			}
+			requireText(t, page, `name="kind" value="`+tc.kind+`"`)
+			save := strings.Replace(replay, "/symbol/chart?", "/symbol/chart/practice?", 1)
+			form := url.Values{"kind": {tc.kind}, "direction": {tc.direction}, "deadline": {"8"}}
+			r := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", "http://example.com")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].Channel == nil {
+				t.Fatalf("save = %d, rows = %+v", rec.Code, mem.rows)
+			}
+			plan := mem.rows[0].Channel
+			if plan.Slope != "-1" || plan.Upper != "104" || plan.Lower != "86" {
+				t.Fatalf("frozen channel: %+v", plan)
+			}
+			page = request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
+			requireText(t, page, `data-outcome="pending"`, "concept=channel")
+			rejectText(t, page, "실현 합계")
+			result := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+			requireText(t, result, `data-outcome="tp1_then_stop"`, "첫 절반 청산 "+tc.target+" · "+tc.firstR+"R",
+				"둘째 절반 청산 "+tc.entry+" · 0.00R", "실현 합계 "+tc.firstR+"R")
+		})
+	}
+}

@@ -56,6 +56,7 @@ func (l priceLine) At(idx int) *big.Rat {
 type channel struct {
 	Upper, Lower priceLine
 	Rising       bool
+	LastHigh     bool
 	First, Last  int
 	Basis        string // "고점 2·저점 1" or "저점 2·고점 1"
 }
@@ -95,7 +96,7 @@ func channelV1(pivots []pivotPoint) (channel, bool) {
 				cands = append(cands, channel{
 					Upper:  priceLine{h1.Idx, h1.Price, slope},
 					Lower:  priceLine{low.Idx, low.Price, slope},
-					Rising: slope.Sign() > 0, First: h1.Idx, Last: h2.Idx, Basis: "고점 2·저점 1",
+					Rising: slope.Sign() > 0, LastHigh: true, First: h1.Idx, Last: h2.Idx, Basis: "고점 2·저점 1",
 				})
 			}
 		}

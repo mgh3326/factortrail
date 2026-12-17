@@ -40,6 +40,16 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 			t.Fatal(err)
 		}
 	}
+	// Historical migration tests may start before channel storage exists.
+	var hasChannelTable bool
+	if err := owner.pool.QueryRow(ctx, "SELECT to_regclass('factortrail.chart_practice_channel') IS NOT NULL").Scan(&hasChannelTable); err != nil {
+		t.Fatal(err)
+	}
+	if hasChannelTable {
+		if _, err := owner.pool.Exec(ctx, "GRANT SELECT, INSERT ON factortrail.chart_practice_channel TO "+role); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg := owner.pool.Config()
 	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, "SET ROLE "+role)
@@ -287,4 +297,42 @@ func TestPracticeLadderTargetRoundTrip(t *testing.T) {
 	check(s.ListPractice(ctx, owner, row.Market, row.Symbol))
 	rows, _, err := s.ListOwnedPractice(ctx, owner)
 	check(rows, err)
+}
+
+func TestPracticeChannelStoreRoundTrip(t *testing.T) {
+	owner := migrated(t)
+	store := practiceServeStore(t, owner)
+	ctx := context.Background()
+	const email = "owner@example.com"
+	signal := time.Date(2026, 1, 5, 3, 0, 0, 0, time.UTC)
+	for _, kind := range []string{PracticeChannelTouch, PracticeChannelRetest} {
+		plan := &PracticeChannelPlan{Upper: "301/3", Lower: "271/3", Slope: "-1/3"}
+		if kind == PracticeChannelRetest {
+			plan.Liquidity = []string{"85", "80"}
+		}
+		want := PracticeRow{Kind: kind, Market: "upbit", Symbol: "KRW-BTC", TF: "4h", Direction: "bear",
+			CursorAt: signal, OwnerEmail: email, Channel: plan, Deadline: 7}
+		if err := store.InsertPractice(ctx, want); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.ListPractice(ctx, email, want.Market, want.Symbol)
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("ListPractice = %+v, %v", rows, err)
+		}
+		got := rows[0]
+		if got.ID <= 0 || !got.SavedAt.After(signal) {
+			t.Fatalf("missing server stamp: %+v", got)
+		}
+		want.ID, want.SavedAt = got.ID, got.SavedAt
+		got.CursorAt = got.CursorAt.UTC()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+		if rows, err := store.ListPractice(ctx, "other@example.com", want.Market, want.Symbol); err != nil || len(rows) != 0 {
+			t.Fatalf("another owner saw %+v (%v)", rows, err)
+		}
+	}
+	if _, err := owner.pool.Exec(ctx, "TRUNCATE factortrail.chart_practice_channel"); err == nil {
+		t.Fatal("channel practice must be append-only")
+	}
 }

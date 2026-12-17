@@ -191,7 +191,7 @@
   </table></div>{{end}}
 
 {{define "chart-status"}}
-  {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="none">{{.}}</p>{{end}}
+  {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="{{with $.Data.Chan}}{{.Validity}}{{else}}none{{end}}">{{.}}</p>{{end}}
 {{if .StatusRows}}
 <div class="chart-scores chart-lines" role="group" aria-label="선 상태">
   <h3>선 상태 <small class="muted">{{.StatusHead}}</small></h3>

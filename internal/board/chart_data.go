@@ -92,6 +92,7 @@ type jPivot struct {
 }
 
 type jChannel struct {
+	geometry *channel
 	Validity string      `json:"validity"`
 	Rule     string      `json:"rule"`
 	Title    string      `json:"title"`
@@ -378,6 +379,16 @@ func buildChartData(v *chartView, in chartInput) {
 		v.StatusMore = append(v.StatusMore, r.row)
 	}
 
+	// Binance replay uses local pivots without showing their horizontal lines.
+	if v.Practice != nil && v.Market == "binance" {
+		for _, p := range in.fvgSwings {
+			slot, visible := slotOf[p.At.Unix()]
+			price, parsed := exactPrice(p.Price)
+			if visible && parsed && !p.ConfirmedAt.IsZero() && !p.ConfirmedAt.After(now) {
+				points = append(points, pivotPoint{Idx: slot, High: p.Kind == "high", Price: price})
+			}
+		}
+	}
 	// Channel channel-v1 and its status rows.
 	if ch, ok := channelV1(points); ok {
 		dir := "하락"
@@ -386,6 +397,10 @@ func buildChartData(v *chartView, in chartInput) {
 		}
 		jc := &jChannel{Rule: channelRule, Title: dir + " 채널 · " + channelRule + " · " + ch.Basis, Validity: ch.validity(slotBars)}
 		switch jc.Validity {
+		case channelValid:
+			if v.Practice != nil {
+				jc.geometry = &ch
+			}
 		case channelInvalid:
 			v.ChannelNote = "무효 채널 · 세 접점 사이에 경계를 벗어난 봉이 있습니다."
 		case channelUnverified:

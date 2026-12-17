@@ -41,6 +41,7 @@ type practiceView struct {
 	CupPreview                              *practiceCupPreview
 	DiamondPreview                          *practiceDiamondPreview
 	Fakeout                                 fakeoutView
+	ChannelChoices                          practiceChannelChoices
 	Rows                                    []practiceRecord
 	Count, Graded                           int
 	ReachedRate, StoppedRate, TargetRate    string
@@ -62,6 +63,7 @@ type practiceRecord struct {
 	DoubleAnswer, DoubleGuess                      string
 	DoubleTrades                                   []practiceCupHalfView
 	FakeoutResult                                  *fakeoutOutcome
+	ChannelResult                                  *practiceChannelOutcome
 	Contacts                                       []practiceEventView
 	Evaluate                                       string
 }
@@ -85,6 +87,9 @@ type practiceEventView struct {
 var practiceLabels = map[string]string{
 	"order_block": "오더블록", "fvg": "FVG", "other": "기타", "cup_handle": "컵앤핸들", "bull": "상승", "bear": "하락",
 	"diamond": "다이아몬드", "evaluation_complete": "평가 완료", "fakeout": "거짓 돌파",
+	predictions.PracticeChannelTouch:  "채널 네 번째 접점",
+	predictions.PracticeChannelRetest: "채널 돌파 리테스트",
+	"channel_hold":                    "관찰 종료 · 잔량 보유", "channel_no_target": "확인된 목표 없음",
 	"not_entered": "미진입", "tp1_then_stop": "1차 익절 후 손절", "tp1_then_tp2": "1·2차 익절",
 	"double_bottom": "이중 바닥", "double_top": "이중 천장", "evaluated": "평가 완료", "break_even": "본전 손절",
 	"pending": "관찰 중", "unavailable": "봉 자료 부족", "not_reached": "미접촉",
@@ -268,6 +273,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	// at the replay cursor can enter its chart or be selected as a boundary.
 	in.lines = s.practiceLines(ctx, &v, cursor)
 	pivots := buildPracticeChart(&v, in, index)
+	p.ChannelChoices = channelPracticeChoices(v.Data, pivots, cursor.End)
 	status := http.StatusOK
 	if save {
 		r.Body = http.MaxBytesReader(w, r.Body, maxLineForm)
@@ -276,7 +282,13 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if save && form(r, "kind") == predictions.PracticeFakeout {
+	kind := form(r, "kind")
+	if save && (kind == predictions.PracticeChannelTouch || kind == predictions.PracticeChannelRetest) {
+		status = s.savePracticeChannel(w, r, &v, cursor)
+		if status == http.StatusSeeOther || status == http.StatusUnauthorized {
+			return
+		}
+	} else if save && kind == predictions.PracticeFakeout {
 		status = s.saveFakeout(w, r, &v, cursor, pivots)
 		if status == http.StatusSeeOther || status == http.StatusUnauthorized {
 			return
@@ -521,6 +533,12 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
 			Evaluate: practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
+		}
+		if row.Channel != nil {
+			record.ChannelResult = observePracticeChannel(row, bars, until)
+			record.Outcome = practiceEventText(record.ChannelResult.Event)
+			p.Rows = append(p.Rows, record)
+			continue
 		}
 		if row.Fakeout != nil {
 			record.FakeoutResult = observeFakeout(row, bars, until)
