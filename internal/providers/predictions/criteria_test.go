@@ -142,3 +142,85 @@ func TestCriterionExecutionRuleDefaultsAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func projectionTargets(anchor string, multiples ...float64) CriterionTargets {
+	return CriterionTargets{Kind: "projection", Multiples: multiples, Anchor: anchor}
+}
+
+func TestCriterionLearningVocabulary(t *testing.T) {
+	type vocabularyCase struct {
+		name   string
+		change func(*CriterionDraft)
+		want   error
+	}
+	var cases []vocabularyCase
+	add := func(name string, want error, change func(*CriterionDraft)) {
+		cases = append(cases, vocabularyCase{name, change, want})
+	}
+	for _, concept := range []string{"channel", "double", "trap"} {
+		add("concept "+concept, nil, func(d *CriterionDraft) { d.Concept = concept })
+	}
+	ladder := []CriterionEntryLevel{{"top", .5}, {"bottom", .5}}
+	for _, rule := range []string{"breakout_touch", "close_beyond"} {
+		add("entry "+rule, nil, func(d *CriterionDraft) { d.EntryRule = rule })
+		add(rule+" refuses a ladder", CriterionInvalidRules, func(d *CriterionDraft) {
+			d.EntryRule, d.EntryLadder = rule, ladder
+		})
+		add(rule+" refuses an empty ladder", CriterionInvalidRules, func(d *CriterionDraft) {
+			d.EntryRule, d.EntryLadder = rule, []CriterionEntryLevel{}
+		})
+	}
+	add("limit_at_level keeps its ladder", nil, func(d *CriterionDraft) {
+		d.EntryRule, d.EntryLadder = "limit_at_level", ladder
+	})
+	targets := func(name string, want error, target CriterionTargets) {
+		add(name, want, func(d *CriterionDraft) { d.Targets = target })
+	}
+	for _, anchor := range []string{"neckline", "breakout_level", "pattern_low", "pattern_high"} {
+		targets("anchor "+anchor, nil, projectionTargets(anchor, .5, 1))
+	}
+	targets("one multiple at the limit", nil, projectionTargets("neckline", 5))
+	targets("four multiples", nil, projectionTargets("neckline", .001, 1, 2, 5))
+	for name, target := range map[string]CriterionTargets{
+		"no multiples":                  projectionTargets("neckline"),
+		"five multiples":                projectionTargets("neckline", .5, 1, 2, 3, 4),
+		"zero multiple":                 projectionTargets("neckline", 0),
+		"negative multiple":             projectionTargets("neckline", -1),
+		"multiple over 5":               projectionTargets("neckline", 1, 5.01),
+		"NaN multiple":                  projectionTargets("neckline", math.NaN()),
+		"infinite multiple":             projectionTargets("neckline", math.Inf(1)),
+		"repeated multiple":             projectionTargets("neckline", 1, 1),
+		"no anchor":                     projectionTargets("", 1),
+		"unknown anchor":                projectionTargets("handle", 1),
+		"projection with R multiples":   {Kind: "projection", Multiples: []float64{1}, Anchor: "neckline", RMultiples: []float64{1}},
+		"R multiple with anchor":        {Kind: "r_multiple", RMultiples: []float64{1}, Anchor: "neckline"},
+		"R multiple with multiples":     {Kind: "r_multiple", RMultiples: []float64{1}, Multiples: []float64{1}},
+		"opposite level with anchor":    {Kind: "opposite_level", Anchor: "neckline"},
+		"opposite level with multiples": {Kind: "opposite_level", Multiples: []float64{1}},
+	} {
+		targets(name, CriterionInvalidRules, target)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := fakeoutCriterion()
+			tc.change(&d)
+			if err := d.Validate(); !errors.Is(err, tc.want) {
+				t.Fatalf("Validate = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// The database compares targets as JSONB, so kinds must not gain empty keys.
+func TestCriterionTargetsJSONShape(t *testing.T) {
+	for want, target := range map[string]CriterionTargets{
+		`{"kind":"opposite_level"}`:                                     {Kind: "opposite_level"},
+		`{"kind":"r_multiple","r_multiples":[1,2]}`:                     {Kind: "r_multiple", RMultiples: []float64{1, 2}},
+		`{"kind":"projection","multiples":[0.5,1],"anchor":"neckline"}`: projectionTargets("neckline", .5, 1),
+	} {
+		got, err := json.Marshal(target)
+		if err != nil || string(got) != want {
+			t.Errorf("marshal = %s, %v; want %s", got, err, want)
+		}
+	}
+}

@@ -137,6 +137,14 @@ func criterionFromForm(values url.Values) (predictions.CriterionDraft, error) {
 		}
 		draft.Targets.RMultiples = append(draft.Targets.RMultiples, n)
 	}
+	for _, raw := range criterionFormList(values.Get("projection_multiples")) {
+		n, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return draft, predictions.CriterionInvalidRules
+		}
+		draft.Targets.Multiples = append(draft.Targets.Multiples, n)
+	}
+	draft.Targets.Anchor = values.Get("projection_anchor")
 	if raw := strings.TrimSpace(values.Get("stop_buffer_value")); raw != "" {
 		n, err := strconv.ParseFloat(raw, 64)
 		if err != nil {
@@ -188,7 +196,7 @@ func criterionFormMessage(code predictions.CriterionError) string {
 	case predictions.CriterionInvalidConditions:
 		return "조건의 숫자와 구조를 확인하세요."
 	case predictions.CriterionInvalidRules:
-		return "진입·손절·목표 규칙을 확인하세요. 반대편 수준을 선택할 때는 R 배수를 비워 두세요."
+		return "진입·손절·목표 규칙을 확인하세요. 반대편 수준을 선택할 때는 R 배수를 비워 두세요. 투영 배수와 기준점은 projection 목표에서만 입력하고, 분할 진입은 limit_at_level에서만 사용합니다."
 	case predictions.CriterionInvalidRisk:
 		return "위험 예산은 0보다 커야 하며, 계좌 비율은 1 이하여야 합니다."
 	case predictions.CriterionInvalidState:
