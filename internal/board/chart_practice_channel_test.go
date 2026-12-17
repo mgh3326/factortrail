@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -297,4 +298,97 @@ func TestPracticeChannelOffersOnlyPlansReadableAtCursor(t *testing.T) {
 	if got := observePracticeChannel(row, []chartBar{bar}, bar.End); got.Event.Key != "pending" {
 		t.Fatalf("grader rejected offered plan: %+v", got)
 	}
+}
+
+func TestPracticeChannelChoicesRequireCompleteSessionsAfterThirdTouch(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		missingDay  int
+		wantChoices bool
+	}{
+		{"scheduled weekend", 0, true},
+		{"missing session after confirmation", 15, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, swings, cutoff := practiceEquityChannel(t, tc.missingDay)
+			got := channelPracticeChoices(data, swings, cutoff)
+			if (got.Touch != nil) != tc.wantChoices || (got.BullRetest != nil) != tc.wantChoices ||
+				(got.BearRetest != nil) != tc.wantChoices {
+				t.Fatalf("choices across the formation-to-cursor interval: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPracticeChannelLiquidityRequiresCompleteSessionsAfterEachPivot(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		missingDay int
+		wantLevels string
+	}{
+		{"scheduled weekend", 0, "130,110"},
+		{"missing session after older swing but before formation", 6, "110"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, swings, cutoff := practiceEquityChannel(t, tc.missingDay)
+			choices := channelPracticeChoices(data, swings, cutoff)
+			if choices.BullRetest == nil {
+				t.Fatal("later confirmed swing should still allow a bull retest")
+			}
+			if got := strings.Join(choices.BullRetest.Liquidity, ","); got != tc.wantLevels {
+				t.Fatalf("frozen liquidity = %q, want %q", got, tc.wantLevels)
+			}
+		})
+	}
+}
+
+// The old swing precedes the three channel anchors. The third anchor is
+// confirmed by January 13, before the January 16 replay cursor.
+func practiceEquityChannel(t *testing.T, missingDay int) (*chartData, []chartseries.Pivot, time.Time) {
+	t.Helper()
+	at := func(day int) time.Time { return time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC) }
+	candles := []struct {
+		day        int
+		high, low  string
+		closePrice string
+	}{
+		{2, "130", "60", "100"}, {5, "115", "96", "100"}, {6, "114", "96", "100"},
+		{7, "110", "95", "100"}, {8, "107", "91", "100"}, {9, "106", "92", "100"},
+		{12, "103", "90", "100"}, {13, "101", "89", "98"}, {14, "99", "88", "96"},
+		{15, "97", "87", "94"}, {16, "95", "86", "92"},
+	}
+	var bars []chartBar
+	q := chartseries.Request{Market: "us", TF: "1d"}
+	for _, candle := range candles {
+		if candle.day == missingDay {
+			continue
+		}
+		b := practiceTestBar(0, candle.high, candle.low, candle.closePrice)
+		b.At, b.End = at(candle.day), at(candle.day+1)
+		if n := len(bars); n > 0 {
+			previous := chartseries.Bar{Row: chartseries.Row{At: bars[n-1].At}}
+			current := chartseries.Bar{Row: chartseries.Row{At: b.At}}
+			b.Follows = chartseries.Consecutive(q, previous, current)
+		}
+		bars = append(bars, b)
+	}
+	early, middle, late := at(10), at(13), at(14)
+	top, low, lastTop := "110", "91", "106"
+	pivots := []autotrader.PivotRow{
+		{Kind: "high", BarTime: at(7), Price: &top, ConfirmedAt: &early, Currency: "USD"},
+		{Kind: "low", BarTime: at(8), Price: &low, ConfirmedAt: &middle, Currency: "USD"},
+		{Kind: "high", BarTime: at(9), Price: &lastTop, ConfirmedAt: &late, Currency: "USD"},
+	}
+	swings := []chartseries.Pivot{
+		{Kind: "high", Price: "130", At: at(2), ConfirmedAt: at(6)},
+		{Kind: "low", Price: "60", At: at(2), ConfirmedAt: at(6)},
+		{Kind: "high", Price: top, At: at(7), ConfirmedAt: early},
+	}
+	view := &chartView{Market: "us", Symbol: "XYZ", TF: "1d", Practice: &practiceView{}}
+	cutoff := bars[len(bars)-1].End
+	buildChartData(view, chartInput{bars: bars, pivots: pivots, now: cutoff, step: 24 * time.Hour, tf: "1d"})
+	if ch := view.Data.Chan; ch == nil || ch.Validity != channelValid {
+		t.Fatalf("three anchors need a valid formation independently of the gap: %+v", ch)
+	}
+	return view.Data, swings, cutoff
 }

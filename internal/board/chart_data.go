@@ -75,8 +75,9 @@ type jBar struct {
 	C   string `json:"c,omitempty"`
 	Why string `json:"why,omitempty"`
 
-	end     time.Time
-	follows bool
+	end       time.Time
+	follows   bool
+	gapBefore bool // a scheduled bar is missing before this slot on a compact equity chart
 }
 
 type jPivot struct {
@@ -270,14 +271,14 @@ func buildChartData(v *chartView, in chartInput) {
 			d.Bars = append(d.Bars, jBar{T: at.Unix(), S: "unknown", Why: "미수집/불명" + reasonSuffix(b.UnknownReason), end: b.End, follows: b.Follows})
 		default:
 			jb := jBar{T: at.Unix(), S: "ok", O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS, end: b.End, follows: b.Follows}
+			jb.gapBefore = slot > 0 && (v.Market == "kr" || v.Market == "us") &&
+				!topdown.Consecutive(v.Market, tf, byslot[slot-1], b)
 			if b.Partial {
 				partialBars++
 				jb.S, jb.Why = "partial", "분봉 수집 범위 미확인"
 			} else if hi, ok1 := exactPrice(b.HighS); ok1 {
 				if lo, ok2 := exactPrice(b.LowS); ok2 {
-					gap := slot > 0 && (v.Market == "kr" || v.Market == "us") &&
-						!topdown.Consecutive(v.Market, tf, byslot[slot-1], b)
-					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now), GapBefore: gap}
+					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now), GapBefore: jb.gapBefore}
 				}
 				if o, okO := exactPrice(b.OpenS); okO && slotBars[slot].Known {
 					if c, okC := exactPrice(b.CloseS); okC {

@@ -35,7 +35,7 @@ func channelPracticeChoices(d *chartData, pivots []chartseries.Pivot, cutoff tim
 		high, highOK := exactPrice(bar.H)
 		low, lowOK := exactPrice(bar.L)
 		closePrice, closeOK := exactPrice(bar.C)
-		if bar.S != "ok" || !highOK || !lowOK || !closeOK {
+		if bar.S != "ok" || bar.gapBefore || !highOK || !lowOK || !closeOK {
 			return choices
 		}
 		upper, lower := ch.Upper.At(i), ch.Lower.At(i)
@@ -75,8 +75,8 @@ func channelPracticeChoices(d *chartData, pivots []chartseries.Pivot, cutoff tim
 	return choices
 }
 
-// Only confirmed swing levels still available at the cursor can supply a
-// retest target. Equal later wicks consume the level too.
+// A retest target needs a confirmed swing and an uninterrupted record
+// of later wicks below a swing high or above a swing low.
 func channelLiquidity(bars []jBar, pivots []chartseries.Pivot, cutoff time.Time, direction string) []string {
 	var levels []string
 	for _, pivot := range pivots {
@@ -88,15 +88,19 @@ func channelLiquidity(bars []jBar, pivots []chartseries.Pivot, cutoff time.Time,
 		if !ok || level.Sign() <= 0 {
 			continue
 		}
+		pivotTime := pivot.At.Unix()
+		at := sort.Search(len(bars), func(i int) bool { return bars[i].T >= pivotTime })
+		if at == len(bars) || bars[at].T != pivotTime || bars[at].S != "ok" {
+			continue
+		}
 		available := true
-		after := sort.Search(len(bars), func(i int) bool { return bars[i].T > pivot.At.Unix() })
-		for _, bar := range bars[after:] {
+		for _, bar := range bars[at+1:] {
 			wick := bar.H
 			if direction == "bear" {
 				wick = bar.L
 			}
 			price, ok := exactPrice(wick)
-			if bar.S != "ok" || !ok || fakeoutCompare(direction, price, level) >= 0 {
+			if bar.S != "ok" || bar.gapBefore || !ok || fakeoutCompare(direction, price, level) >= 0 {
 				available = false
 				break
 			}
