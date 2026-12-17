@@ -92,9 +92,10 @@ type jPivot struct {
 }
 
 type jChannel struct {
-	Rule  string      `json:"rule"`
-	Title string      `json:"title"`
-	Lines []jChanLine `json:"lines"`
+	Validity string      `json:"validity"`
+	Rule     string      `json:"rule"`
+	Title    string      `json:"title"`
+	Lines    []jChanLine `json:"lines"`
 }
 
 type jChanLine struct {
@@ -272,7 +273,7 @@ func buildChartData(v *chartView, in chartInput) {
 				jb.S, jb.Why = "partial", "분봉 수집 범위 미확인"
 			} else if hi, ok1 := exactPrice(b.HighS); ok1 {
 				if lo, ok2 := exactPrice(b.LowS); ok2 {
-					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now)}
+					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !panelBarClose(b.At, b.End, step).After(now)}
 				}
 				if o, okO := exactPrice(b.OpenS); okO && slotBars[slot].Known {
 					if c, okC := exactPrice(b.CloseS); okC {
@@ -383,7 +384,16 @@ func buildChartData(v *chartView, in chartInput) {
 		if ch.Rising {
 			dir = "상승"
 		}
-		jc := &jChannel{Rule: channelRule, Title: dir + " 채널 · " + channelRule + " · " + ch.Basis}
+		jc := &jChannel{Rule: channelRule, Title: dir + " 채널 · " + channelRule + " · " + ch.Basis, Validity: ch.validity(slotBars)}
+		switch jc.Validity {
+		case channelInvalid:
+			v.ChannelNote = "무효 채널 · 세 접점 사이에 경계를 벗어난 봉이 있습니다."
+		case channelUnverified:
+			v.ChannelNote = "채널 유효성 미확인 · 세 접점 사이에 확인할 수 없는 봉이 있습니다."
+		}
+		if v.ChannelNote != "" {
+			jc.Title = v.ChannelNote
+		}
 		for _, l := range []struct {
 			kind, name string
 			line       priceLine

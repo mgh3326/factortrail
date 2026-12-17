@@ -304,3 +304,19 @@ func httptestGet(h http.Handler, path string) *httptest.ResponseRecorder {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 	return w
 }
+
+func TestChartRendersBreachedChannelAsInvalid(t *testing.T) {
+	h := chartHandler(t, levelChartUpstream(t))
+	body := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	d := chartJSON(t, body)
+	if d.Chan == nil || d.Chan.Validity != channelInvalid {
+		t.Fatalf("channel validity = %+v", d.Chan)
+	}
+	requireText(t, body, "무효 채널")
+	poll := httptestGet(h, "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h")
+	var out chartPoll
+	if err := json.Unmarshal(poll.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	requireText(t, out.StatusHTML, "무효 채널")
+}

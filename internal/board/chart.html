@@ -45,7 +45,6 @@
   {{with .LineMsg}}<p class="chart-note chart-line-msg" role="status">{{.}}</p>{{end}}
   {{with .LineErr}}<p class="chart-note chart-line-err" role="alert">{{.}}</p>{{end}}
   {{with .Source}}<p class="muted chart-note chart-source" data-source="bars">봉 출처 · {{.}}</p>{{end}}
-  {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="none">{{.}}</p>{{end}}
   <div class="chart-status-slot">{{template "chart-status" .}}</div>
   {{if .CanDraw}}
   <div class="chart-scores chart-drawn" role="group" aria-label="그린 선">
@@ -191,7 +190,9 @@
     <tbody>{{range .}}<tr data-line="{{.Kind}}"><th scope="row">{{.Name}}</th><td>{{.Price}}</td><td>{{.Close}}</td><td>{{.Cross}}</td><td>{{.Forming}}</td></tr>{{end}}</tbody>
   </table></div>{{end}}
 
-{{define "chart-status"}}{{if .StatusRows}}
+{{define "chart-status"}}
+  {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="none">{{.}}</p>{{end}}
+{{if .StatusRows}}
 <div class="chart-scores chart-lines" role="group" aria-label="선 상태">
   <h3>선 상태 <small class="muted">{{.StatusHead}}</small></h3>
   {{template "chart-status-table" .StatusRows}}
