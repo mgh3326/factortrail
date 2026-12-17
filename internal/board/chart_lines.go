@@ -136,6 +136,9 @@ func (c channel) validity(bars []slotBar) string {
 	state := channelValid
 	for i := c.First; i <= c.Last; i++ {
 		bar := bars[i]
+		if i > c.First && bar.GapBefore {
+			state = channelUnverified
+		}
 		if !bar.Known || !bar.Closed {
 			state = channelUnverified
 			continue

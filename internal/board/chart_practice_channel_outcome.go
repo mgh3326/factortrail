@@ -84,7 +84,8 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 		}
 		upper.Add(upper, slope)
 		lower.Add(lower, slope)
-		if lower.Sign() <= 0 {
+		// A filled T1 leaves a fixed stop even if the channel projects below zero.
+		if lower.Sign() <= 0 && out.First.Price == "" {
 			out.Event = practiceEvent{Key: "unavailable", At: bar.At}
 			return out
 		}
@@ -186,13 +187,20 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 				exit = open
 			}
 			out.First = exitHalf(exit)
-			if cmp(closePrice, entry) <= 0 || (targetAtOpen && cmp(adverse, entry) <= 0) {
+			switch {
+			case cmp(exit, entry) <= 0:
+				// A moving target can fill beyond the new stop at activation.
+				out.Second = exitHalf(exit)
+			case cmp(closePrice, entry) <= 0 || (targetAtOpen && cmp(adverse, entry) <= 0):
 				out.Second = exitHalf(entry)
+			case cmp(adverse, entry) <= 0:
+				out.Event = practiceEvent{Key: "unresolved", At: bar.At}
+				return out
+			}
+			if out.Second.Price != "" {
 				out.Event = practiceEvent{Key: "tp1_then_stop", At: bar.At}
 				return out
 			}
-			// When the order of the wicks is unknown, activate the new
-			// stop for the next candle.
 		} else if ret && cmp(closePrice, far) < 0 {
 			out.First, out.Second = exitHalf(closePrice), exitHalf(closePrice)
 			out.Event = practiceEvent{Key: "stopped", At: bar.At}

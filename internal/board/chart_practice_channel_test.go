@@ -175,3 +175,59 @@ func TestPracticeChannelRetestResolvesEntryBarLiquidityOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestPracticeChannelRemainderDoesNotDependOnProjectedBoundaries(t *testing.T) {
+	row := predictions.PracticeRow{Kind: predictions.PracticeChannelRetest, Market: "upbit",
+		Direction: "bull", CursorAt: practiceBase, Deadline: 5,
+		Channel: &predictions.PracticeChannelPlan{Upper: "30", Lower: "10", Slope: "-3", Liquidity: []string{"32"}},
+	}
+	bars := []chartBar{
+		practiceTestBar(0, "29", "11", "27"),
+		practiceTestBar(1, "29", "22", "28"),
+		practiceTestBar(2, "28", "24", "26"),
+		practiceTestBar(3, "33", "25", "31"),
+		practiceTestBar(4, "26", "24", "25"),
+	}
+	got := observePracticeChannel(row, bars, bars[4].End)
+	if got.Event.Key != "tp1_then_stop" || got.First.Price != "32" || got.Second.Price != "24" || got.R != "0.20" {
+		t.Fatalf("fixed stop after the projected channel crosses zero: %+v", got)
+	}
+}
+
+func TestPracticeChannelRemainderUsesActivationPriceBeyondEntry(t *testing.T) {
+	row := predictions.PracticeRow{Kind: predictions.PracticeChannelTouch, Market: "upbit",
+		Direction: "bull", CursorAt: practiceBase, Deadline: 5,
+		Channel: &predictions.PracticeChannelPlan{Upper: "106", Lower: "96", Slope: "-5"},
+	}
+	bars := []chartBar{
+		practiceTestBar(0, "104", "97", "101"),
+		practiceTestBar(1, "100", "90", "100"),
+		practiceTestBar(2, "99", "95", "98"),
+	}
+	bars[2].OpenS = "97"
+	got := observePracticeChannel(row, bars, bars[2].End)
+	if got.Event.Key != "tp1_then_stop" || got.First.Price != "97" || got.Second.Price != "97" || got.R != "-0.30" {
+		t.Fatalf("stop breached at activation: %+v", got)
+	}
+}
+
+func TestPracticeChannelPreservesFirstHalfWhenRemainderOrderIsUnknown(t *testing.T) {
+	row := predictions.PracticeRow{Kind: predictions.PracticeChannelTouch, Market: "upbit",
+		Direction: "bull", CursorAt: practiceBase, Deadline: 5,
+		Channel: &predictions.PracticeChannelPlan{Upper: "124", Lower: "94", Slope: "-2"},
+	}
+	bars := []chartBar{
+		practiceTestBar(0, "110", "95", "100"),
+		practiceTestBar(1, "112", "90", "100"),
+		practiceTestBar(2, "125", "95", "115"),
+		practiceTestBar(3, "97", "85", "85"),
+	}
+	bars[2].OpenS = "110"
+	for _, cutoff := range []time.Time{bars[2].End, bars[3].End} {
+		got := observePracticeChannel(row, bars, cutoff)
+		if got.Event.Key != "unresolved" || !got.Event.At.Equal(bars[2].At) || got.First.Price != "120" || got.First.R != "1.00" ||
+			got.Second.Price != "" || got.R != "1.00" {
+			t.Fatalf("known first half and unresolved remainder at %s: %+v", cutoff, got)
+		}
+	}
+}

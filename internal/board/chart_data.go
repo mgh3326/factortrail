@@ -13,6 +13,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 // chartData is everything the browser draws, all computed here (hk 8842):
@@ -274,7 +275,9 @@ func buildChartData(v *chartView, in chartInput) {
 				jb.S, jb.Why = "partial", "분봉 수집 범위 미확인"
 			} else if hi, ok1 := exactPrice(b.HighS); ok1 {
 				if lo, ok2 := exactPrice(b.LowS); ok2 {
-					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now)}
+					gap := slot > 0 && (v.Market == "kr" || v.Market == "us") &&
+						!topdown.Consecutive(v.Market, tf, byslot[slot-1], b)
+					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now), GapBefore: gap}
 				}
 				if o, okO := exactPrice(b.OpenS); okO && slotBars[slot].Known {
 					if c, okC := exactPrice(b.CloseS); okC {

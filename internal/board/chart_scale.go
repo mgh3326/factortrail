@@ -23,6 +23,7 @@ const majorHalfWindow = 5
 type slotBar struct {
 	High, Low     *big.Rat
 	Known, Closed bool
+	GapBefore     bool // a scheduled bar is missing before this slot on a compact equity chart
 }
 
 // isMajor reports whether the pivot at slot idx is the extreme of its 5/5
