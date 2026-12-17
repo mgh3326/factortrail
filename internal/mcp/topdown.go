@@ -51,10 +51,6 @@ func topDownTools(store TopDownStore, klines KlineReader, owner string) []tool {
 	}
 }
 
-// The round trip cost the list takes off every filled practice, as a share of
-// the entry notional.
-var topDownRoundTripCost = big.NewRat(1, 400)
-
 // A trigger in [sealedFrom, sealedTo) on Binance lies inside a sealed test
 // window.
 var (
@@ -467,23 +463,13 @@ func listTopDown(ctx context.Context, store TopDownStore, klines KlineReader, ow
 	return out, nil
 }
 
-// evaluateTopDown scores one row with the board's rules and takes the round
-// trip cost off a filled plan that has ended.
+// evaluateTopDown writes the shared evaluation of one row.
 func evaluateTopDown(ctx context.Context, klines KlineReader, row predictions.TopDownPracticeRow, now time.Time) topDownOutcomeOut {
-	unknown := func(reason string) topDownOutcomeOut { return topDownOutcomeOut{Event: "unknown", Reason: reason} }
-	if row.Market != "binance" {
-		return unknown("no bar source for this market")
-	}
-	if klines == nil {
-		return unknown("the Binance kline reader is not configured")
-	}
-	bars, err := topdown.Observation(ctx, klines, row, now)
-	if err != nil {
-		return unknown("Binance klines could not be read")
-	}
-	o := topdown.Observe(row, bars, now)
-	out := topDownOutcomeOut{Event: o.Event.Key, EntryFilled: o.EntryFilled, EntryPrice: o.EntryPrice,
-		Target1Hit: o.Target1Hit, Target2Hit: o.Target2Hit, StopHit: o.StopHit, Ambiguous: o.Ambiguous}
+	e := topdown.Evaluate(ctx, klines, row, now)
+	o := e.Outcome
+	out := topDownOutcomeOut{Event: e.Event, Reason: e.Reason, EntryFilled: o.EntryFilled, EntryPrice: o.EntryPrice,
+		Target1Hit: o.Target1Hit, Target2Hit: o.Target2Hit, StopHit: o.StopHit, Ambiguous: o.Ambiguous,
+		RAfterCost: e.RAfterCost, netR: e.NetR}
 	if !o.Event.At.IsZero() {
 		at := o.Event.At.UTC()
 		out.At = &at
@@ -491,31 +477,6 @@ func evaluateTopDown(ctx context.Context, klines KlineReader, row predictions.To
 	if !o.EntryAt.IsZero() {
 		at := o.EntryAt.UTC()
 		out.EntryAt = &at
-	}
-	switch o.Event.Key {
-	case "unavailable":
-		out.Event, out.Reason = "unknown", "a bar in the observation window is missing or incomplete"
-		if o.Event.At.IsZero() {
-			out.Reason = "the trigger bar is missing from the exchange's bars"
-		}
-	case "pending":
-		if !topdown.ObservationEnd(row).After(now) {
-			out.Event, out.Reason = "unknown", "bars of the observation window are missing"
-		}
-	case "not_entered", "stopped", "tp1_then_stop", "tp1_then_tp2", "deadline_exit":
-		if !o.EntryFilled {
-			out.RAfterCost = "0.00"
-			break
-		}
-		entry, entryOK := topdown.ExactPrice(o.EntryPrice)
-		stop, stopOK := topdown.ExactPrice(row.Stop)
-		if !entryOK || !stopOK || o.ExactR == nil || entry.Cmp(stop) == 0 {
-			return unknown("the stored prices cannot be scored")
-		}
-		risk := new(big.Rat).Abs(new(big.Rat).Sub(entry, stop))
-		cost := new(big.Rat).Quo(new(big.Rat).Mul(entry, topDownRoundTripCost), risk)
-		out.netR = new(big.Rat).Sub(o.ExactR, cost)
-		out.RAfterCost = out.netR.FloatString(2)
 	}
 	return out
 }
