@@ -22,6 +22,7 @@ const (
 	EnvAccessTeamDomain        = "FACTORTRAIL_ACCESS_TEAM_DOMAIN"
 	EnvAccessAUD               = "FACTORTRAIL_ACCESS_AUD"
 	EnvAccessAllowedEmails     = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
+	EnvQuizWriterAUDs          = "FACTORTRAIL_QUIZ_WRITER_AUDS"
 	EnvBoardReaderClientIDs    = "FACTORTRAIL_BOARD_READER_CLIENT_IDS"
 	EnvBoardPostgresDSN        = "FACTORTRAIL_BOARD_POSTGRES_DSN"
 	EnvBoardRedisDSN           = "FACTORTRAIL_BOARD_REDIS_DSN"
@@ -73,6 +74,7 @@ environment only:
   ` + EnvAccessTeamDomain + `   Cloudflare Access team domain
   ` + EnvAccessAUD + `           Access application audience tag
   ` + EnvAccessAllowedEmails + `  comma-separated operator email allowlist
+  ` + EnvQuizWriterAUDs + `  optional, retro quiz: comma-separated writer=aud pairs
   ` + EnvBoardReaderClientIDs + `  optional, board only: comma-separated Cloudflare service-token
                        Client IDs admitted for read-only GET and HEAD requests
 
@@ -251,6 +253,7 @@ type Config struct {
 	PredictionsDSN string
 	// StoredChartDSN is the optional read-only stock chart database for retro.
 	StoredChartDSN string
+	QuizWriterAUDs map[string]string
 	// ChartAPI is the fillwire chart API. Empty means the AT and Binance readers
 	// serve the prediction tools.
 	ChartAPI   ChartAPI
@@ -306,6 +309,18 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			Environment: strings.TrimSpace(getenv(EnvSentryEnvironment)),
 		},
 	}
+	for _, entry := range splitList(getenv(EnvQuizWriterAUDs)) {
+		writer, aud, ok := strings.Cut(entry, "=")
+		writer, aud = strings.TrimSpace(writer), strings.TrimSpace(aud)
+		if !ok || writer == "" || len(writer) > 64 || aud == "" || aud == cfg.Access.AUD || cfg.QuizWriterAUDs[aud] != "" {
+			return Config{}, fmt.Errorf("%s requires writer=aud pairs with unique, non-operator audiences and writer names of at most 64 bytes", EnvQuizWriterAUDs)
+		}
+		if cfg.QuizWriterAUDs == nil {
+			cfg.QuizWriterAUDs = make(map[string]string)
+		}
+		cfg.QuizWriterAUDs[aud] = writer
+	}
+
 	if cfg.Addr == "" {
 		cfg.Addr = DefaultAddr
 		if cfg.Profile == BoardProfile {

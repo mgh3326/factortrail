@@ -191,6 +191,7 @@ type QuizQuestion struct {
 	Prompt       string
 	SourceRef    string
 	RoundKey     string
+	RequestID    *int64
 	Items        []QuizItem
 }
 
@@ -668,17 +669,30 @@ func (f QuizFilter) Validate() error {
 type QuizSummary struct {
 	ID            int64      `json:"id"`
 	CreatedAt     time.Time  `json:"created_at"`
-	Author        string     `json:"author"`
+	Author        string     `json:"author,omitempty"`
 	Symbol        string     `json:"symbol"`
 	TF            string     `json:"tf"`
 	CutoffAt      time.Time  `json:"cutoff_at"`
 	Mode          string     `json:"mode"`
 	Prompt        string     `json:"prompt"`
-	RoundKey      *string    `json:"round_key"`
+	RoundKey      *string    `json:"round_key,omitempty"`
 	Status        string     `json:"status"`
+	SealedWindow  bool       `json:"sealed_window"`
+	SealedNote    string     `json:"sealed_note,omitempty"`
 	ItemCount     int        `json:"item_count"`
 	AnsweredItems int        `json:"answered_items"`
 	RevealedAt    *time.Time `json:"revealed_at"`
+}
+
+// Blind removes writer metadata until the question is revealed.
+func (q QuizSummary) Blind() QuizSummary {
+	if q.SealedWindow {
+		q.SealedNote = QuizSealedNote
+	}
+	if q.RevealedAt == nil {
+		q.Author, q.RoundKey = "", nil
+	}
+	return q
 }
 
 // QuizQuestionRow is a stored question.
@@ -694,6 +708,8 @@ type QuizQuestionRow struct {
 	Prompt       string
 	SourceRef    *string
 	RoundKey     *string
+	RequestID    *int64
+	SealedWindow bool
 }
 
 // QuizItemRow is a stored item.
@@ -776,17 +792,20 @@ func (d QuizDetail) UnguessedOutcomes() []int {
 type QuizView struct {
 	ID           int64          `json:"id"`
 	CreatedAt    time.Time      `json:"created_at"`
-	Author       string         `json:"author"`
+	Author       string         `json:"author,omitempty"`
 	Symbol       string         `json:"symbol"`
 	TF           string         `json:"tf"`
 	CutoffAt     time.Time      `json:"cutoff_at"`
 	OutcomeUntil time.Time      `json:"outcome_until"`
 	Mode         string         `json:"mode"`
 	Prompt       string         `json:"prompt"`
-	RoundKey     *string        `json:"round_key"`
+	RoundKey     *string        `json:"round_key,omitempty"`
 	Status       string         `json:"status"`
 	RevealedAt   *time.Time     `json:"revealed_at"`
 	SourceRef    *string        `json:"source_ref,omitempty"`
+	RequestID    *int64         `json:"request_id,omitempty"`
+	SealedWindow bool           `json:"sealed_window"`
+	SealedNote   string         `json:"sealed_note,omitempty"`
 	Items        []QuizItemView `json:"items"`
 }
 
@@ -823,13 +842,17 @@ type QuizAnswerView struct {
 func (d QuizDetail) View() QuizView {
 	q := d.Question
 	view := QuizView{
-		ID: q.ID, CreatedAt: q.CreatedAt, Author: q.Author, Symbol: q.Symbol, TF: q.TF,
-		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt, RoundKey: q.RoundKey,
+		ID: q.ID, CreatedAt: q.CreatedAt, Symbol: q.Symbol, TF: q.TF,
+		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
 		Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
+	}
+	view.SealedWindow = q.SealedWindow
+	if q.SealedWindow {
+		view.SealedNote = QuizSealedNote
 	}
 	revealed := d.RevealedAt != nil
 	if revealed {
-		view.SourceRef = q.SourceRef
+		view.Author, view.RoundKey, view.SourceRef, view.RequestID = q.Author, q.RoundKey, q.SourceRef, q.RequestID
 	}
 	for _, item := range d.Items {
 		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Ask: quizAsk(item), Answers: []QuizAnswerView{}}

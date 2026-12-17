@@ -36,6 +36,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -93,6 +94,8 @@ type Config struct {
 	TeamDomain string
 	// AUD is the Access application audience tag.
 	AUD string
+	// QuizWriterAUDs maps separate Access application audiences to writer names.
+	QuizWriterAUDs map[string]string
 	// AllowedEmails is the exact, case-insensitive allowlist of operators.
 	AllowedEmails []string
 	// ReaderClientIDs is the exact-match allowlist of Cloudflare service-token
@@ -111,9 +114,10 @@ type Config struct {
 // An operator has Email set. A service-token identity has Service set to the
 // token's Client ID and Email empty; only RequireRead lets it through.
 type Identity struct {
-	Email     string
-	Service   string
-	ExpiresAt time.Time
+	Email      string
+	Service    string
+	QuizWriter string
+	ExpiresAt  time.Time
 }
 
 type identityKey struct{}
@@ -135,6 +139,7 @@ func WithIdentity(ctx context.Context, id Identity) context.Context {
 type Verifier struct {
 	issuer  string
 	aud     string
+	writers map[string]string
 	certs   string
 	allowed map[string]struct{}
 	readers map[string]struct{}
@@ -195,9 +200,20 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 		}
 	}
 
+	audiences := []string{aud}
+	writers := make(map[string]string, len(cfg.QuizWriterAUDs))
+	for writerAUD, writer := range cfg.QuizWriterAUDs {
+		if writerAUD == "" || writerAUD == aud || strings.TrimSpace(writer) == "" {
+			return nil, errors.New("invalid quiz writer audience configuration")
+		}
+		writers[writerAUD] = writer
+		audiences = append(audiences, writerAUD)
+	}
+
 	v := &Verifier{
 		issuer:  "https://" + team,
 		aud:     aud,
+		writers: writers,
 		certs:   "https://" + team + "/cdn-cgi/access/certs",
 		allowed: allowed,
 		readers: readers,
@@ -217,7 +233,7 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 	v.parser = jwt.NewParser(
 		jwt.WithValidMethods([]string{"RS256"}),
 		jwt.WithIssuer(v.issuer),
-		jwt.WithAudience(v.aud),
+		jwt.WithAudience(audiences...),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
 		jwt.WithLeeway(leeway),
@@ -257,6 +273,27 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, erro
 	if err != nil {
 		return Identity{}, fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	}
+	expiration, err := claims.GetExpirationTime()
+	if err != nil || expiration == nil {
+		return Identity{}, fmt.Errorf("%w: assertion has no valid expiration", ErrUnauthorized)
+	}
+	audiences, err := claims.GetAudience()
+	if err != nil {
+		return Identity{}, fmt.Errorf("%w: invalid audience", ErrUnauthorized)
+	}
+	var matchedWriterAUD string
+	for _, aud := range audiences {
+		if v.writers[aud] == "" {
+			continue
+		}
+		if (matchedWriterAUD != "" && matchedWriterAUD != aud) || slices.Contains(audiences, v.aud) {
+			return Identity{}, fmt.Errorf("%w: ambiguous quiz writer audience", ErrForbidden)
+		}
+		matchedWriterAUD = aud
+	}
+	if matchedWriterAUD != "" {
+		return Identity{QuizWriter: v.writers[matchedWriterAUD], ExpiresAt: expiration.Time}, nil
+	}
 	email, _ := claims["email"].(string)
 	email = strings.TrimSpace(email)
 	if email == "" {
@@ -267,18 +304,10 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, erro
 		if _, ok := v.readers[cn]; !ok || cn == "" {
 			return Identity{}, fmt.Errorf("%w: assertion has no email claim", ErrForbidden)
 		}
-		expiration, err := claims.GetExpirationTime()
-		if err != nil || expiration == nil {
-			return Identity{}, fmt.Errorf("%w: assertion has no valid expiration", ErrUnauthorized)
-		}
 		return Identity{Service: cn, ExpiresAt: expiration.Time}, nil
 	}
 	if _, ok := v.allowed[asciiLower(email)]; !ok {
 		return Identity{}, fmt.Errorf("%w: email is not on the allowlist", ErrForbidden)
-	}
-	expiration, err := claims.GetExpirationTime()
-	if err != nil || expiration == nil {
-		return Identity{}, fmt.Errorf("%w: assertion has no valid expiration", ErrUnauthorized)
 	}
 	return Identity{Email: email, ExpiresAt: expiration.Time}, nil
 }
@@ -289,17 +318,22 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, erro
 // next sees: the assertion is the only credential, and no bearer value may be
 // mistaken for one downstream.
 func (v *Verifier) Require(next http.Handler) http.Handler {
-	return v.require(next, false)
+	return v.require(next, false, false)
 }
 
 // RequireRead is Require plus one admission: an allowlisted service-token
-// identity passes for GET and HEAD only. Any other method from it is
-// forbidden before next runs. Operators pass for every method.
+// identity passes for GET and HEAD only.
 func (v *Verifier) RequireRead(next http.Handler) http.Handler {
-	return v.require(next, true)
+	return v.require(next, true, false)
 }
 
-func (v *Verifier) require(next http.Handler, readOnlyService bool) http.Handler {
+// RequireQuizMCP allows a verified writer audience to reach the restricted
+// quiz-writer tool set over MCP POST requests.
+func (v *Verifier) RequireQuizMCP(next http.Handler) http.Handler {
+	return v.require(next, false, true)
+}
+
+func (v *Verifier) require(next http.Handler, readService, quizWriter bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		values := r.Header.Values(assertionHeader)
 		if len(values) != 1 {
@@ -311,8 +345,12 @@ func (v *Verifier) require(next http.Handler, readOnlyService bool) http.Handler
 			v.reject(w, r, err)
 			return
 		}
+		if id.QuizWriter != "" && (!quizWriter || r.Method != http.MethodPost) {
+			v.reject(w, r, fmt.Errorf("%w: quiz writer identity is not allowed here", ErrForbidden))
+			return
+		}
 		if id.Service != "" {
-			if !readOnlyService || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			if !readService || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 				v.reject(w, r, fmt.Errorf("%w: service identity is not allowed here", ErrForbidden))
 				return
 			}
