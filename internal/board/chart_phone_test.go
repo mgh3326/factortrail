@@ -136,11 +136,11 @@ func TestPhoneChartMarkupAndStyles(t *testing.T) {
 		".chart-toggle.chart-zoom { display: none; }",
 	)
 	requireText(t, phone,
-		".chart-toggle.chart-zoom { display: inline-flex; }",
+		".chart-toggle.chart-zoom { display: inline-flex; margin-right: .75rem; }",
 		".chart-ohlc { height: 4.2em;",
 		"white-space: pre-line;",
 		".chart-toggle { min-width: 36px; }",
-		`.chart label:has(> input[type="checkbox"]), .chart label:has(> input[type="radio"]) { display: inline-flex; align-items: center; gap: .4rem; min-height: 36px; min-width: 36px; }`,
+		`.chart label:not(.chart-toggle, [hidden]):has(> input[type="checkbox"]), .chart label:not(.chart-toggle, [hidden]):has(> input[type="radio"]) { display: inline-flex; align-items: center; gap: .4rem; min-height: 36px; min-width: 36px; }`,
 	)
 	requireText(t, read("assets/chart.js"), "const PHONE = '(max-width: 599.98px)';")
 

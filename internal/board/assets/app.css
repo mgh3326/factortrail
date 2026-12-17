@@ -322,10 +322,10 @@ header nav { display: flex; gap: 1rem; }
 /* Phone chart (hk 9185); chart.js uses the same width. The readout keeps three
    lines so choosing a bar never moves the chart. */
 @media (max-width: 599.98px) {
-  .chart-toggle.chart-zoom { display: inline-flex; }
+  .chart-toggle.chart-zoom { display: inline-flex; margin-right: .75rem; }
   .chart-ohlc { height: 4.2em; margin: 0 0 .25rem; line-height: 1.4; overflow-y: auto; white-space: pre-line; }
   .chart-toggle { min-width: 36px; }
-  .chart label:has(> input[type="checkbox"]), .chart label:has(> input[type="radio"]) { display: inline-flex; align-items: center; gap: .4rem; min-height: 36px; min-width: 36px; }
+  .chart label:not(.chart-toggle, [hidden]):has(> input[type="checkbox"]), .chart label:not(.chart-toggle, [hidden]):has(> input[type="radio"]) { display: inline-flex; align-items: center; gap: .4rem; min-height: 36px; min-width: 36px; }
 }
 .chart-attribution a { color: var(--accent); }
 .chart-scores { margin-top: .5rem; }

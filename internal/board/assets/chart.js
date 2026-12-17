@@ -464,7 +464,8 @@
       const scale = chart.timeScale();
       const x = scale.timeToCoordinate(obLayer.selected);
       if (x == null) return;
-      const width = Math.max(scale.options().barSpacing, 2);
+      // Wide enough to see when many bars share the screen.
+      const width = Math.max(scale.options().barSpacing, 6);
       ctx.save();
       ctx.fillStyle = alpha(c.accent, 0.22);
       ctx.fillRect(Math.round((x - width / 2) * px), 0, Math.round(width * px), bitmapSize.height);
