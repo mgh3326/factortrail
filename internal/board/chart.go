@@ -481,14 +481,15 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	return in, unknowns, true
 }
 
-// chartSpanPiece is the longest stretch of 4h or 12h bars read at once; the
-// stored and chart API reads are both bounded per call.
+// chartSpanPiece is how far a long 4h or 12h read advances per call. A call
+// covers at most a day more, which stays under the stored reader's
+// 60,000-minute limit.
 const chartSpanPiece = 40 * 24 * time.Hour
 
 // readChartSpan reads q. A 4h or 12h span longer than a chart window, such as
 // an old practice plan's observation, is read in pieces and joined.
 func (s server) readChartSpan(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
-	if step := chartStep(q.TF); step != 4*time.Hour && step != 12*time.Hour || q.Until.Sub(q.From) <= chartSpanPiece+48*time.Hour {
+	if step := chartStep(q.TF); step != 4*time.Hour && step != 12*time.Hour || q.Until.Sub(q.From) <= chartSpanPiece+24*time.Hour {
 		return s.chart.ReadChart(ctx, q)
 	}
 	var out chartseries.Result

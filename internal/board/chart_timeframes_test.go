@@ -346,7 +346,8 @@ func TestOldPracticeRecordReadsALongSpanInPieces(t *testing.T) {
 				}
 			}
 			for _, span := range source.spans {
-				if span.Until.Sub(span.From) > chartSpanPiece+48*time.Hour {
+				// The stored reader stops at 60,000 minutes and loads an hour past Until.
+				if span.Until.Sub(span.From)+time.Hour >= 60000*time.Minute {
 					t.Errorf("one read spans %s", span.Until.Sub(span.From))
 				}
 			}
