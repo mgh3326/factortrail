@@ -223,6 +223,10 @@ func TestTopDownRecordAppliesTheSaveRules(t *testing.T) {
 	if len(mem.rows) != 0 {
 		t.Fatalf("a refused plan was stored: %+v", mem.rows)
 	}
+	broken := topDownServer(t, mem, madeKlines{until: tdNow, set: map[time.Time][4]string{trigger: {"x", "102", "100", "101"}}})
+	if tr := broken.call(t, "chart_practice_topdown_record", topDownArgs(trigger)); !tr.IsError || len(mem.rows) != 0 {
+		t.Errorf("a trigger bar without prices was accepted: %+v", tr)
+	}
 	failing := topDownServer(t, mem, madeKlines{err: errors.New("secret upstream text")})
 	tr := failing.call(t, "chart_practice_topdown_record", topDownArgs(trigger))
 	if !tr.IsError || !strings.HasPrefix(tr.Content[0].Text, codeUpstream) || strings.Contains(tr.Content[0].Text, "secret") {
@@ -271,6 +275,9 @@ func TestTopDownListScoresAndAggregates(t *testing.T) {
 			win.Add(2 * time.Hour): {"101", "104.5", "100.5", "104"}, // half at 104
 			win.Add(3 * time.Hour): {"104", "108.5", "103", "108"},   // half at 108
 			loss.Add(time.Hour):    {"101", "102", "97.5", "98"},     // fills and stops
+			// Across the gap the row would read as stopped.
+			gap.Add(time.Hour):     {"101", "102", "99.5", "101"},
+			gap.Add(3 * time.Hour): {"101", "102", "97.5", "98"},
 		},
 		missing: map[time.Time]bool{gap.Add(2 * time.Hour): true},
 	}
