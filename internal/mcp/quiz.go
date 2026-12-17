@@ -50,7 +50,7 @@ func quizStoreError(err error) error {
 	switch {
 	case errors.As(err, &rejected):
 		name := rejected.Constraint
-		for _, prefix := range []string{"quiz_questions_", "quiz_items_", "quiz_answers_", "quiz_grades_"} {
+		for _, prefix := range []string{"quiz_questions_", "quiz_items_", "quiz_answers_", "quiz_grades_", "quiz_author_corrections_"} {
 			name = strings.TrimPrefix(name, prefix)
 		}
 		return toolErr(codeRejected, name)

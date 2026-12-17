@@ -412,3 +412,65 @@ func TestQuizViewAfterRevealShowsCurrentGradesAndLeavesLateAnswersUngraded(t *te
 		t.Errorf("unguessed outcomes after a late guess = %v, want [7]", got)
 	}
 }
+
+// The author of a quiz question is the writer's own lowercase service name. A
+// placeholder (any case) and anything else are refused before the database.
+func TestQuizAuthorIsTheWritersServiceName(t *testing.T) {
+	for _, author := range []string{"muse", "dots", "gemini-2", "duet_v1", "claude", "ab", strings.Repeat("a", 31)} {
+		q := testQuiz(quizItem("fvg", QuizYesNo, `{"value":true}`))
+		q.Author = author
+		if _, err := q.Normalized(); err != nil {
+			t.Errorf("author %q: %v, want it accepted", author, err)
+		}
+	}
+	placeholders := []string{"author", "AUTHOR", "Writer", "name", "Unknown"}
+	others := []string{"Claude", "a", "1dots", "dots service", "dots.v1", "-dots", "", " ", strings.Repeat("a", 32)}
+	for _, author := range append(append([]string{}, placeholders...), others...) {
+		q := testQuiz(quizItem("fvg", QuizYesNo, `{"value":true}`))
+		q.Author = author
+		_, err := q.Normalized()
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("author %q: err = %v, want ErrInvalid", author, err)
+		}
+	}
+	for _, author := range placeholders {
+		q := testQuiz(quizItem("fvg", QuizYesNo, `{"value":true}`))
+		q.Author = author
+		if _, err := q.Normalized(); err == nil || !strings.Contains(err.Error(), "placeholder") || !strings.Contains(err.Error(), "dots") {
+			t.Errorf("author %q: err = %v, want the placeholder refusal naming a service", author, err)
+		}
+	}
+}
+
+// Migration 0027 adds the author rule for new rows without rewriting stored ones,
+// and seeds the operator's eight corrections as append-only rows.
+func TestQuizAuthorCorrectionMigration(t *testing.T) {
+	up, err := migrationFiles.ReadFile("migrations/0027_quiz_author_corrections.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(up)
+	for _, want := range []string{
+		"quiz_questions_author_name",
+		"NOT VALID",
+		"'author', 'writer', 'name', 'unknown'",
+		"CREATE TABLE factortrail.quiz_author_corrections",
+		"quiz_author_corrections_append_only BEFORE UPDATE OR DELETE OR TRUNCATE",
+		"ENABLE ALWAYS TRIGGER quiz_author_corrections_append_only",
+		"(6, 'muse', '2026-12-17 08:38:10.473026+00'::timestamptz",
+		"(23, 'dots', '2026-12-17 09:38:59.073946+00'::timestamptz",
+		"q.author = 'AUTHOR'",
+		"q.created_at = v.created_at",
+		"q.cutoff_at = v.cutoff_at",
+		"'operator', 'placeholder author, operator confirmed 2026-12-17'",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("0027 migration lacks %q", want)
+		}
+	}
+	down, err := migrationFiles.ReadFile("migrations/down/0027_quiz_author_corrections.sql")
+	if err != nil || !strings.Contains(string(down), "DROP TABLE factortrail.quiz_author_corrections") ||
+		!strings.Contains(string(down), "DROP CONSTRAINT quiz_questions_author_name") {
+		t.Fatalf("0027 down migration = %q, %v", down, err)
+	}
+}

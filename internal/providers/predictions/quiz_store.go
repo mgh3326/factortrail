@@ -60,16 +60,30 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 			return QuizDetail{}, mapError(err)
 		}
 	}
+	// The saved question is read inside the transaction: a failed read rolls the
+	// insert back, so a failed call never leaves a committed question behind.
+	d, err := quizDetailIn(writeCtx, tx, id)
+	if err != nil {
+		return QuizDetail{}, err
+	}
 	if err := tx.Commit(writeCtx); err != nil {
 		return QuizDetail{}, mapError(err)
 	}
-	return s.QuizQuestionByID(ctx, id)
+	return d, nil
 }
 
-const quizQuestionSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.outcome_until, q.mode,
-		q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at
+// quizAuthorCorrectionJoin brings the latest correction of the question's
+// author as c.author, when there is one (migration 0027). Every read that shows
+// an author uses it, and keeps the stored author beside it.
+const quizAuthorCorrectionJoin = `LEFT JOIN LATERAL (
+		SELECT k.author FROM factortrail.quiz_author_corrections k
+		WHERE k.question_id = q.id ORDER BY k.created_at DESC, k.id DESC LIMIT 1) c ON true`
+
+const quizQuestionSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf,
+		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
+	` + quizAuthorCorrectionJoin + `
 	WHERE q.id = $1::bigint`
 
 const quizItemsSQL = `SELECT seq, concept, lecture_tags, kind, answer_key::text, evidence::text, explanation
@@ -95,11 +109,17 @@ func (s *Store) QuizQuestionByID(ctx context.Context, id int64) (QuizDetail, err
 		return QuizDetail{}, mapError(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	return quizDetailIn(ctx, tx, id)
+}
 
+// quizDetailIn reads everything stored about one question inside tx, so the
+// caller's snapshot decides what it sees.
+func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) {
 	var d QuizDetail
+	var err error
 	q := &d.Question
-	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt,
-		&q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt)
+	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF,
+		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}
@@ -297,13 +317,15 @@ func (s *Store) InsertQuizGrade(ctx context.Context, g QuizGrade) (QuizGradeRow,
 	return row, nil
 }
 
-const listQuizSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.mode, q.prompt, q.round_key,
+const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf, q.cutoff_at, q.mode,
+		q.prompt, q.round_key,
 		(SELECT count(*) FROM factortrail.quiz_items i WHERE i.question_id = q.id),
 		(SELECT count(DISTINCT a.item_seq) FROM factortrail.quiz_answers a
 			WHERE a.question_id = q.id AND (r.created_at IS NULL OR a.created_at <= r.created_at)),
 		r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
+	` + quizAuthorCorrectionJoin + `
 	WHERE ($1::text IS NULL OR (q.round_key = $1::text AND (NOT $6::boolean OR r.created_at IS NOT NULL)))
 	  AND (($2::text IS NULL AND $3::integer IS NULL) OR EXISTS (
 		SELECT 1 FROM factortrail.quiz_items i WHERE i.question_id = q.id
@@ -345,8 +367,8 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind bool)
 		return nil, mapError(err)
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (q QuizSummary, err error) {
-		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt, &q.RoundKey,
-			&q.ItemCount, &q.AnsweredItems, &q.RevealedAt)
+		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt,
+			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt)
 		q.CreatedAt, q.CutoffAt = q.CreatedAt.UTC(), q.CutoffAt.UTC()
 		q.SealedWindow = QuizSealed(q.Symbol, q.CutoffAt)
 		switch {
