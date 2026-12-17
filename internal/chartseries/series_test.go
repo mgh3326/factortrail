@@ -190,3 +190,35 @@ func TestATDailyUSHoliday(t *testing.T) {
 		t.Fatalf("missing Friday = %+v", got)
 	}
 }
+
+func TestStockAggregationCountsOnlyProvenEmptyMinutes(t *testing.T) {
+	open := at("2026-11-18T14:30:00Z")
+	close := open.Add(time.Hour)
+	quiet := open.Add(23 * time.Minute)
+	q := Request{Market: "us", From: open, Until: close, AsOf: close}
+	var rows []Row
+	for minute := open; minute.Before(close); minute = minute.Add(time.Minute) {
+		if !minute.Equal(quiet) {
+			rows = append(rows, Row{At: minute, Venue: "NYSE", Segment: "US_REGULAR",
+				Open: "1", High: "2", Low: "1", Close: "1", Volume: "1"})
+		}
+	}
+	for _, proven := range []bool{false, true} {
+		var spans []Span
+		if proven {
+			spans = []Span{{From: quiet, Until: quiet.Add(time.Minute)}}
+		}
+		bars, _ := Aggregate(q, rows, time.Hour, spans, time.Time{})
+		if len(bars) != 1 || bars[0].Complete != proven || bars[0].Present != 59 || bars[0].Volume != "59" {
+			t.Fatalf("proven=%v aggregated %+v", proven, bars)
+		}
+	}
+}
+
+func TestKRXFirstSessionOf2026OpensLate(t *testing.T) {
+	lateOpen := at("2026-01-02T01:00:00Z")
+	open, _, _ := Align("kr", "KRX_REGULAR", lateOpen.Add(time.Minute), 4*time.Hour)
+	if !open.Equal(lateOpen) || !RegularSessionRollover("kr", at("2025-12-30T06:00:00Z"), at("2025-12-30T06:30:00Z"), lateOpen) {
+		t.Fatalf("year-open bucket = %v, want %v with scheduled rollover", open, lateOpen)
+	}
+}

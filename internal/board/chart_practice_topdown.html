@@ -121,7 +121,7 @@
     <thead><tr><th scope="col">신호 봉</th><th scope="col">근거</th><th scope="col">상위 추세</th><th scope="col">계획</th><th scope="col">결과</th><th scope="col">실현 R</th><th scope="col">메모</th></tr></thead>
     <tbody>{{range .Records}}
       <tr>
-        <th scope="row"><a href="{{.URL}}">{{.TriggerText}}</a><br>{{.HTF}} / {{.ZoneTF}} / {{.TriggerTF}}</th>
+        <th scope="row"><a href="{{.URL}}">{{.TriggerText}}</a><br>{{.HTF}} / {{.ZoneTF}} / {{.TriggerTF}}{{with .Platform}}<br>플랫폼 {{.}}{{end}}</th>
         <td>{{len .Evidence}}개<br>{{.EvidenceText}}{{with .EvidenceOther}}<br>{{.}}{{end}}</td>
         <td>판단 {{.CalledTrend}} · 감지 {{.DetectedTrend}}<br>{{.TrendGrade}}</td>
         <td>{{if eq .Direction "bull"}}롱{{else}}숏{{end}} · 진입 {{.Entry}} · 손절 {{.Stop}}<br>

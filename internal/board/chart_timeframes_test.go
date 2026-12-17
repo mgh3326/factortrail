@@ -124,15 +124,24 @@ func TestFourHourBarsFollowEachMarketsGrid(t *testing.T) {
 			if d.TF != "4h" || d.StepSec != 14400 {
 				t.Fatalf("tf %s step %d", d.TF, d.StepSec)
 			}
-			drawn := 0
+			drawn, shifted := 0, 0
 			for _, bar := range d.Bars {
 				if bar.S != "ok" {
 					continue
 				}
 				drawn++
-				if at := time.Unix(bar.T, 0).UTC().Format("15:04"); !slices.Contains(opens, at) {
-					t.Fatalf("4h bar opens at %s UTC, want one of %v", at, opens)
+				at := time.Unix(bar.T, 0).UTC()
+				want := opens
+				if market == "kr" && at.Format(time.DateOnly) == "2026-11-19" {
+					want = []string{"01:00", "05:00"} // KRX shifted this session one hour later.
+					shifted++
 				}
+				if !slices.Contains(want, at.Format("15:04")) {
+					t.Fatalf("4h bar opens at %s UTC, want one of %v", at, want)
+				}
+			}
+			if market == "kr" && shifted != 2 {
+				t.Fatalf("drew %d shifted-session bars, want 2", shifted)
 			}
 			// 40 days hold at least 27 sessions of two bars.
 			if drawn < 50 {
