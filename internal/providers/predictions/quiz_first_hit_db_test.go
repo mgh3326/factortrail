@@ -79,8 +79,10 @@ func TestQuizFirstHitRevealGradesFromStoredBars(t *testing.T) {
 	if results[1] != ResultCorrect || results[2] != ResultPartial {
 		t.Errorf("grades = %v, want stop correct and target partial (direction only)", results)
 	}
-	if view := revealed.View(); string(view.Items[0].FirstHit) != `{"entry":"100","stop":"98","target":"106"}` {
-		t.Errorf("revealed first_hit_levels = %s", view.Items[0].FirstHit)
+	// Postgres stores jsonb with its own key order, so compare the decoded levels.
+	var levels firstHitDecl
+	if err := json.Unmarshal(revealed.View().Items[0].FirstHit, &levels); err != nil || levels != (firstHitDecl{Entry: "100", Stop: "98", Target: "106"}) {
+		t.Errorf("revealed first_hit_levels = %s, %v", revealed.View().Items[0].FirstHit, err)
 	}
 }
 
