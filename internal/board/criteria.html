@@ -43,6 +43,9 @@
       <option value="">선택</option>
       {{range .Concepts}}<option{{if eq . ($v.Get "concept")}} selected{{end}}>{{.}}</option>{{end}}
     </select></label>
+    <p class="muted"><code>channel</code>: 평행한 두 선 사이에서 움직이는 채널입니다.</p>
+    <p class="muted"><code>double</code>: 쌍바닥 또는 쌍봉입니다.</p>
+    <p class="muted"><code>trap</code>: 돌파처럼 보인 움직임에 올라탄 쪽이 갇히는 함정입니다.</p>
     <label>시장 <select name="market" required>
       <option value="">선택</option>
       {{range (splitCriterionOptions "kr us binance")}}<option{{if eq . ($v.Get "market")}} selected{{end}}>{{.}}</option>{{end}}
@@ -72,8 +75,10 @@
     <legend>진입·청산과 위험 예산</legend>
     <label>진입 <select name="entry_rule" required>
       <option value="">선택</option>
-      {{range (splitCriterionOptions "retest close_back_inside limit_at_level")}}<option{{if eq . ($v.Get "entry_rule")}} selected{{end}}>{{.}}</option>{{end}}
+      {{range (splitCriterionOptions "retest close_back_inside limit_at_level breakout_touch close_beyond")}}<option{{if eq . ($v.Get "entry_rule")}} selected{{end}}>{{.}}</option>{{end}}
     </select></label>
+    <p class="muted"><code>breakout_touch</code>: 가격이 기준선을 뚫고 거래되는 즉시 진입합니다.</p>
+    <p class="muted"><code>close_beyond</code>: 봉이 기준선 너머에서 마감하면 진입합니다.</p>
     <label>손절 <select name="stop_rule" required>
       <option value="">선택</option>
       {{range (splitCriterionOptions "beyond_extreme box_edge")}}<option{{if eq . ($v.Get "stop_rule")}} selected{{end}}>{{.}}</option>{{end}}
@@ -106,9 +111,19 @@
     </fieldset>
     <label>목표 <select name="target_kind" required>
       <option value="">선택</option>
-      {{range (splitCriterionOptions "r_multiple opposite_level")}}<option{{if eq . ($v.Get "target_kind")}} selected{{end}}>{{.}}</option>{{end}}
+      {{range (splitCriterionOptions "r_multiple opposite_level projection")}}<option{{if eq . ($v.Get "target_kind")}} selected{{end}}>{{.}}</option>{{end}}
     </select></label>
+    <p class="muted"><code>projection</code>: 잰 높이(컵 깊이, 패턴 높이 등)의 배수만큼 떨어진 곳을 목표로 합니다.</p>
     <label>R 배수 (R 배수 목표인 경우) <input name="r_multiples" value="{{$v.Get "r_multiples"}}" placeholder="1, 2"></label>
+    <label>투영 배수 (projection 목표인 경우, 1~4개, 각 0 초과 5 이하) <input name="projection_multiples" value="{{$v.Get "projection_multiples"}}" placeholder="0.5, 1"></label>
+    <label>투영 기준점 (projection 목표인 경우) <select name="projection_anchor">
+      <option value="">선택</option>
+      {{range (splitCriterionOptions "neckline breakout_level pattern_low pattern_high")}}<option{{if eq . ($v.Get "projection_anchor")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    <p class="muted"><code>neckline</code>: 패턴의 목선에서부터 잽니다.</p>
+    <p class="muted"><code>breakout_level</code>: 돌파한 가격에서부터 잽니다.</p>
+    <p class="muted"><code>pattern_low</code>: 패턴의 최저점에서부터 잽니다.</p>
+    <p class="muted"><code>pattern_high</code>: 패턴의 최고점에서부터 잽니다.</p>
     <label>위험 예산 단위 <select name="risk_kind" required>
       <option value="">선택</option>
       {{range (splitCriterionOptions "fraction fixed_amount")}}<option{{if eq . ($v.Get "risk_kind")}} selected{{end}}>{{.}}</option>{{end}}
