@@ -459,7 +459,13 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 	// fills without a privilege check on their sequence.
 	grants := []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA factortrail TO " + role}
 	for _, table := range quizTables {
-		grants = append(grants, "GRANT SELECT, INSERT ON factortrail."+table+" TO "+role)
+		privileges := "SELECT, INSERT"
+		if table == "quiz_author_corrections" {
+			// Corrections come from the migration seed and operator DB work only:
+			// the serve role reads them and never writes them (docs/service.md).
+			privileges = "SELECT"
+		}
+		grants = append(grants, "GRANT "+privileges+" ON factortrail."+table+" TO "+role)
 	}
 	t.Cleanup(func() {
 		// Roles are cluster-wide: drop it before the database goes away.
@@ -489,6 +495,13 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 	quizFlow(t, serve)
 	if _, err := serve.ListQuizQuestions(ctx, QuizFilter{Status: QuizRevealed}); err != nil {
 		t.Errorf("list as the serve role: %v", err)
+	}
+	// Permission is checked before the foreign key, so an unknown question id
+	// still reports the missing privilege.
+	var pgErr *pgconn.PgError
+	if _, err := pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+		VALUES (1, 'muse', 'serve', 'test')`); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Errorf("serve role insert into quiz_author_corrections = %v, want insufficient privilege", err)
 	}
 	for _, table := range quizTables {
 		for _, sql := range []string{"DELETE FROM factortrail." + table, "TRUNCATE factortrail." + table + " CASCADE",

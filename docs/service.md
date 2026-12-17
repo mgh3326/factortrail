@@ -637,7 +637,8 @@ this read.
   GRANT SELECT, INSERT ON factortrail.quiz_answers TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_reveals TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_grades TO ft_serve;
-  GRANT SELECT, INSERT ON factortrail.quiz_author_corrections TO ft_serve;
+  -- 정정은 마이그레이션 시드와 운영자 DB 작업으로만 들어가므로 serve에는 SELECT만 줍니다. 정정 도구를 넣는 PR이 INSERT를 다시 줍니다.
+  GRANT SELECT ON factortrail.quiz_author_corrections TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
@@ -787,10 +788,13 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'SE
    ```sql
    GRANT SELECT, INSERT ON factortrail.quiz_questions, factortrail.quiz_items, factortrail.quiz_answers,
        factortrail.quiz_reveals, factortrail.quiz_grades, factortrail.quiz_requests,
-       factortrail.quiz_ratings, factortrail.quiz_save_refusals, factortrail.quiz_author_corrections TO ft_serve;
-   SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AS quiz_ready
+       factortrail.quiz_ratings, factortrail.quiz_save_refusals TO ft_serve;
+   -- 정정은 마이그레이션 시드와 운영자 DB 작업으로만 들어가므로 serve에는 SELECT만 줍니다.
+   GRANT SELECT ON factortrail.quiz_author_corrections TO ft_serve;
+   SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p))
+          AND has_table_privilege('ft_serve', 'factortrail.quiz_author_corrections', 'SELECT') AS quiz_ready
    FROM unnest(ARRAY['quiz_questions', 'quiz_items', 'quiz_answers', 'quiz_reveals', 'quiz_grades',
-                     'quiz_requests', 'quiz_ratings', 'quiz_save_refusals', 'quiz_author_corrections']) AS t,
+                     'quiz_requests', 'quiz_ratings', 'quiz_save_refusals']) AS t,
         unnest(ARRAY['SELECT', 'INSERT']) AS p;
    ```
 
