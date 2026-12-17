@@ -12,11 +12,24 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 type topDownPracticeStore interface {
 	InsertTopDownPractice(context.Context, predictions.TopDownPracticeRow) error
 	ListTopDownPractice(context.Context, string, string, string, int64, int) ([]predictions.TopDownPracticeRow, error)
+}
+
+// topDownReviewReader is a practice store that also holds reviews of plans.
+type topDownReviewReader interface {
+	LatestTopDownReviews(context.Context, []int64) (map[int64]predictions.TopDownReview, error)
+}
+
+type topDownReviewLine struct{ Reason, Lesson, Reentry string }
+
+var topDownStopReasonLabels = map[string]string{
+	"grounds_broken": "근거 무효", "stop_too_tight": "좁은 손절폭", "against_htf_trend": "상위 추세 역행",
+	"entered_early": "이른 진입", "volatility": "변동성", "other": "기타",
 }
 
 const topDownJournalPageSize = 10
@@ -55,28 +68,10 @@ type topDownRecord struct {
 	predictions.TopDownPracticeRow
 	URL, TriggerText, CalledTrend, DetectedTrend, TrendGrade string
 	EvidenceText                                             string
+	Review                                                   *topDownReviewLine
 	Risk                                                     []topDownRiskPreviewRow
 	Outcome                                                  topDownOutcome
 	Result                                                   practiceEventView
-}
-
-func topDownIntervals(market string) (all, highs []string) {
-	for _, tf := range chartTimeframes {
-		all = append(all, tf.TF)
-	}
-	// Binance's 4h interval is exposed independently of the shared chart list.
-	if market == "binance" && chartStep("4h") == 0 {
-		all = append(all, "4h")
-	}
-	sort.Slice(all, func(i, j int) bool {
-		return chartMarketStep(market, all[i]) > chartMarketStep(market, all[j])
-	})
-	for _, tf := range all {
-		if tf == "1d" || tf == "1w" {
-			highs = append(highs, tf)
-		}
-	}
-	return all, highs
 }
 
 func topDownURL(market, symbol, tf, stage string) string {
@@ -87,7 +82,7 @@ func (s server) topDownEntry(market, symbol, tf string) string {
 	if _, ok := s.practice.(topDownPracticeStore); !ok {
 		return ""
 	}
-	all, highs := topDownIntervals(market)
+	all, highs := topdown.Intervals(market)
 	if len(highs) == 0 || len(all) < 3 {
 		return ""
 	}
@@ -141,7 +136,7 @@ func (s server) chartTopDown(w http.ResponseWriter, r *http.Request) {
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 하향식 연습", TopDown: p}
 	switch {
 	case !post && p.Stage == "setup":
-		all, highs := topDownIntervals(market)
+		all, highs := topdown.Intervals(market)
 		topDownStartOptions(p, market, all, highs)
 		p.Start = now.Add(-48 * time.Hour).In(kst).Format(practiceDateTime)
 		s.renderChart(w, r, v, http.StatusOK)
@@ -163,9 +158,7 @@ func (s server) topDownReplay(w http.ResponseWriter, r *http.Request, v chartVie
 	q := r.URL.Query()
 	market, symbol := v.Market, v.Symbol
 	high, zone, low := q.Get("td_htf"), q.Get("td_zone_tf"), q.Get("td_trigger_tf")
-	all, highs := topDownIntervals(market)
-	if !slices.Contains(highs, high) || !slices.Contains(all, zone) || !slices.Contains(all, low) ||
-		!topDownTimeframesOrdered(market, high, zone, low) {
+	if !topdown.ValidTimeframes(market, high, zone, low) {
 		p.Stage, p.Message = "", "일봉 이상, 중간, 하위 시간 단위를 큰 순서대로 고르세요."
 		s.renderChart(w, r, v, http.StatusUnprocessableEntity)
 		return
@@ -368,12 +361,12 @@ func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeSto
 		record.EvidenceText = strings.Join(labels, " · ")
 
 		in := read(row.TriggerTF, now)
-		trigger, ok := topDownZoneBarAt(in.bars, row.TriggerAt)
+		trigger, ok := topdown.BarAt(in.bars, row.TriggerAt)
 		if !ok {
 			history := s.practiceHistory(ctx, predictions.PracticeRow{Market: row.Market, Symbol: row.Symbol,
 				TF: row.TriggerTF, CursorAt: row.TriggerAt, Deadline: row.Deadline}, now)
 			in.bars = history
-			trigger, ok = topDownZoneBarAt(history, row.TriggerAt)
+			trigger, ok = topdown.BarAt(history, row.TriggerAt)
 		}
 		if ok {
 			cutoff := trigger.End
@@ -405,5 +398,38 @@ func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeSto
 		record.Outcome = observeTopDown(row, in.bars, now, true)
 		record.Result = practiceEventText(record.Outcome.Event)
 		p.Records = append(p.Records, record)
+	}
+	addTopDownReviews(ctx, store, p)
+}
+
+// addTopDownReviews puts each listed plan's newest review on its row. The
+// journal stays readable when they cannot be read.
+func addTopDownReviews(ctx context.Context, store topDownPracticeStore, p *topDownView) {
+	reader, ok := store.(topDownReviewReader)
+	if !ok || len(p.Records) == 0 {
+		return
+	}
+	ids := make([]int64, len(p.Records))
+	for i, record := range p.Records {
+		ids[i] = record.ID
+	}
+	reviews, err := reader.LatestTopDownReviews(ctx, ids)
+	if err != nil {
+		p.Message = "손절 검토를 불러오지 못했습니다."
+		return
+	}
+	for i := range p.Records {
+		review, ok := reviews[p.Records[i].ID]
+		if !ok {
+			continue
+		}
+		var grounds []string
+		for _, key := range review.ReentryEvidence {
+			grounds = append(grounds, topDownEvidenceLabels[key])
+		}
+		p.Records[i].Review = &topDownReviewLine{
+			Reason: topDownStopReasonLabels[review.StopReason], Lesson: review.Lesson,
+			Reentry: strings.Join(grounds, " · "),
+		}
 	}
 }

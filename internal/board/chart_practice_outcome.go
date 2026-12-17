@@ -2,11 +2,11 @@ package board
 
 import (
 	"math/big"
-	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 type practiceEvent struct {
@@ -34,20 +34,7 @@ type practiceCupOutcome struct {
 	Break, Retest practiceCupHalf
 }
 
-func exactDecimal(price *big.Rat) string {
-	if price == nil {
-		return ""
-	}
-	digits, exact := price.FloatPrec()
-	if !exact {
-		digits = 12
-	}
-	text := price.FloatString(digits)
-	if strings.Contains(text, ".") {
-		text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
-	}
-	return text
-}
+func exactDecimal(price *big.Rat) string { return topdown.ExactDecimal(price) }
 
 func boxPrices(top, bottom, stop, target *big.Rat) *practiceBoxPrices {
 	decimal := func(price *big.Rat) string {
@@ -379,11 +366,5 @@ func observeCupBar(cup *practiceCupOutcome, levels chartseries.CupLevels, stop, 
 }
 
 func practiceConsecutive(row predictions.PracticeRow, previous, bar chartBar) bool {
-	if row.Market == "upbit" || row.Market == "binance" {
-		return bar.At.Equal(previous.End)
-	}
-	if row.TF == "1d" {
-		return bar.Follows
-	}
-	return bar.Follows || chartseries.RegularSessionRollover(row.Market, previous.At, previous.End, bar.At)
+	return topdown.Consecutive(row.Market, row.TF, previous, bar)
 }

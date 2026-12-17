@@ -66,6 +66,11 @@ type Options struct {
 	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
 	// not_configured for them; UPBIT symbols read Retro.
 	Klines KlineReader
+	// TopDown is the top-down practice record (hk 9272). Its three tools are
+	// listed only when it is non-nil and OperatorEmails holds one address.
+	TopDown TopDownStore
+	// OperatorEmails is the configured operator allowlist.
+	OperatorEmails []string
 	// Chart is the fillwire chart API. When set, the bars of chart_bars_until
 	// and chart_prediction_scores come from it (UPBIT KRW and BINANCE USDT
 	// symbols), and Retro and Klines are not read for them. Nil keeps the
@@ -142,6 +147,13 @@ func NewHandler(o Options) (http.Handler, error) {
 	}
 	if o.Quiz != nil {
 		tools = append(tools, quizTools(o.Quiz)...)
+	}
+	if o.TopDown != nil {
+		if owner, ok := soleOperator(o.OperatorEmails); ok {
+			tools = append(tools, topDownTools(o.TopDown, o.Klines, owner)...)
+		} else if o.Logger != nil {
+			o.Logger.Warn("top-down practice tools are not listed: they need exactly one operator address")
+		}
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(*http.Request) *gmcp.Server { return srv }, &gmcp.StreamableHTTPOptions{

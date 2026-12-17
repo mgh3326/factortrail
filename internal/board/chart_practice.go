@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	"github.com/mgh3326/factortrail/internal/riskreward"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 type PracticeStore interface {
@@ -107,9 +107,7 @@ func practiceURL(market, symbol, tf, cursor string, evaluate int64) string {
 	return "/symbol/chart?" + q.Encode()
 }
 
-func practiceIndex(bars []chartBar, at time.Time) int {
-	return sort.Search(len(bars), func(i int) bool { return bars[i].At.After(at) }) - 1
-}
+func practiceIndex(bars []chartBar, at time.Time) int { return topdown.BarIndex(bars, at) }
 
 func practiceStep(index, count, delta int) int {
 	return min(index+delta, count-1)
