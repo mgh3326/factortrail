@@ -292,7 +292,7 @@ func registerQuizList(s *gmcp.Server, store QuizStore) {
 		Description: "List quiz questions, newest first, with their status (open, answered, revealed) and item counts; the items themselves come from quiz_get. " +
 			"status answered means answered and not revealed yet. concept and lecture_tag match questions with such an item, revealed or not, so the filter itself tells what an unrevealed question holds: do not tell the operator which filter found it.",
 		InputSchema: closedObject(nil, map[string]*jsonschema.Schema{
-			"round_key":   textProp(predictions.MaxRoundKey, "Questions of one session."),
+			"round_key":   textProp(predictions.MaxRoundKey, "Revealed questions of one session."),
 			"concept":     conceptProp("Questions with an item of this concept."),
 			"lecture_tag": intProp("Questions with an item of this lecture number.", 1, predictions.MaxQuizLectureTag),
 			"status":      enumProp("Status filter.", predictions.QuizAnswered, predictions.QuizRevealed),
@@ -310,6 +310,9 @@ func registerQuizList(s *gmcp.Server, store QuizStore) {
 		questions, err := store.ListQuizQuestions(ctx, f)
 		if err != nil {
 			return nil, nil, quizStoreError(err)
+		}
+		for i := range questions {
+			questions[i] = questions[i].Blind()
 		}
 		return nil, quizListOut{Count: len(questions), Questions: questions}, nil
 	})

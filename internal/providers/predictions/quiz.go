@@ -668,17 +668,25 @@ func (f QuizFilter) Validate() error {
 type QuizSummary struct {
 	ID            int64      `json:"id"`
 	CreatedAt     time.Time  `json:"created_at"`
-	Author        string     `json:"author"`
+	Author        string     `json:"author,omitempty"`
 	Symbol        string     `json:"symbol"`
 	TF            string     `json:"tf"`
 	CutoffAt      time.Time  `json:"cutoff_at"`
 	Mode          string     `json:"mode"`
 	Prompt        string     `json:"prompt"`
-	RoundKey      *string    `json:"round_key"`
+	RoundKey      *string    `json:"round_key,omitempty"`
 	Status        string     `json:"status"`
 	ItemCount     int        `json:"item_count"`
 	AnsweredItems int        `json:"answered_items"`
 	RevealedAt    *time.Time `json:"revealed_at"`
+}
+
+// Blind removes writer metadata until the question is revealed.
+func (q QuizSummary) Blind() QuizSummary {
+	if q.RevealedAt == nil {
+		q.Author, q.RoundKey = "", nil
+	}
+	return q
 }
 
 // QuizQuestionRow is a stored question.
@@ -776,14 +784,14 @@ func (d QuizDetail) UnguessedOutcomes() []int {
 type QuizView struct {
 	ID           int64          `json:"id"`
 	CreatedAt    time.Time      `json:"created_at"`
-	Author       string         `json:"author"`
+	Author       string         `json:"author,omitempty"`
 	Symbol       string         `json:"symbol"`
 	TF           string         `json:"tf"`
 	CutoffAt     time.Time      `json:"cutoff_at"`
 	OutcomeUntil time.Time      `json:"outcome_until"`
 	Mode         string         `json:"mode"`
 	Prompt       string         `json:"prompt"`
-	RoundKey     *string        `json:"round_key"`
+	RoundKey     *string        `json:"round_key,omitempty"`
 	Status       string         `json:"status"`
 	RevealedAt   *time.Time     `json:"revealed_at"`
 	SourceRef    *string        `json:"source_ref,omitempty"`
@@ -823,13 +831,13 @@ type QuizAnswerView struct {
 func (d QuizDetail) View() QuizView {
 	q := d.Question
 	view := QuizView{
-		ID: q.ID, CreatedAt: q.CreatedAt, Author: q.Author, Symbol: q.Symbol, TF: q.TF,
-		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt, RoundKey: q.RoundKey,
+		ID: q.ID, CreatedAt: q.CreatedAt, Symbol: q.Symbol, TF: q.TF,
+		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
 		Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
 	}
 	revealed := d.RevealedAt != nil
 	if revealed {
-		view.SourceRef = q.SourceRef
+		view.Author, view.RoundKey, view.SourceRef = q.Author, q.RoundKey, q.SourceRef
 	}
 	for _, item := range d.Items {
 		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Ask: quizAsk(item), Answers: []QuizAnswerView{}}

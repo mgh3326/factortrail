@@ -285,7 +285,7 @@ const listQuizSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cuto
 		r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
-	WHERE ($1::text IS NULL OR q.round_key = $1::text)
+	WHERE ($1::text IS NULL OR (r.created_at IS NOT NULL AND q.round_key = $1::text))
 	  AND (($2::text IS NULL AND $3::integer IS NULL) OR EXISTS (
 		SELECT 1 FROM factortrail.quiz_items i WHERE i.question_id = q.id
 		  AND ($2::text IS NULL OR i.concept = $2::text)
@@ -329,7 +329,7 @@ func (s *Store) ListQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSumm
 		default:
 			q.Status = QuizOpen
 		}
-		return q, err
+		return q.Blind(), err
 	})
 	if err != nil {
 		return nil, mapError(err)
