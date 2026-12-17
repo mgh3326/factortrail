@@ -46,7 +46,7 @@ func klinesOf(start time.Time, step time.Duration, rows ...[4]string) []binancep
 
 func mainStructureRows() [][4]string {
 	return [][4]string{
-		barRow("1", "2", "1", "1"),
+		barRow("1", "2", "0.9", "1"),
 		barRow("1", "3", "1.2", "2"),
 		barRow("1", "10.50", "1", "2"),
 		barRow("1", "4", "1.3", "3"),
@@ -77,6 +77,7 @@ func TestChartStructureUntilReturnsStructureFromClosedBars(t *testing.T) {
 	fake := &structureKlines{rows: map[string][]binancepublic.Kline{
 		"1h": klinesOf(mainStart, time.Hour, mainStructureRows()...),
 		"1d": klinesOf(structStart, 24*time.Hour, dailyTrendRows()...),
+		"1w": klinesOf(structStart, structureWeek, barRow("1", "2", "1", "1")),
 	}}
 	s := predServer(t, Options{Predictions: &memStore{}, Klines: fake})
 	tr := s.call(t, "chart_structure_until", map[string]any{

@@ -29,6 +29,7 @@ const (
 	structureHTFBars           = 500
 	structureFakeoutLimit      = 20
 	structureZonesPerSide      = 5
+	structureWeek              = 7 * 24 * time.Hour
 )
 
 // structureBar is one closed bar with its exact decimal prices parsed once.
@@ -37,6 +38,7 @@ type structureBar struct {
 	openText, highText     string
 	lowText, closeText     string
 	open, high, low, close *big.Rat
+	partial                bool
 }
 
 func structureBarsFrom(bars []chartBarOut) ([]structureBar, error) {
@@ -58,6 +60,7 @@ func structureBarsFrom(bars []chartBarOut) ([]structureBar, error) {
 			openAt: b.OpenAt.UTC(), closeAt: b.CloseAt.UTC(),
 			openText: b.Open, highText: b.High, lowText: b.Low, closeText: b.Close,
 			open: parsed[0], high: parsed[1], low: parsed[2], close: parsed[3],
+			partial: b.Partial,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].openAt.Before(out[j].openAt) })
@@ -75,6 +78,15 @@ func closedStructureBars(bars []structureBar, cutoff time.Time, step time.Durati
 		out = append(out, b)
 	}
 	return out
+}
+
+func hasPartialBar(bars []structureBar) bool {
+	for _, b := range bars {
+		if b.partial {
+			return true
+		}
+	}
+	return false
 }
 
 type structureLevelOut struct {
@@ -199,36 +211,69 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		}
 
 		// Enough history for the chart timeframe plus the 1d/1w higher-timeframe
-		// series. For 1d the loaded daily bars serve both as the chart series
-		// and as the input to weekly aggregation.
-		var mainSource, dailySource []chartBarOut
+		// series. Binance reads its native 1w klines; other readers aggregate
+		// complete weeks from daily bars and must establish the last closed week.
+		var mainSource, dailySource, weeklySource []chartBarOut
+		var skippedMain, skippedDaily, skippedWeekly int
 		if in.TF == "1d" {
-			_, dailySource, _, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			_, dailySource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
 			if err != nil {
 				return nil, nil, err
 			}
 			mainSource = dailySource
 		} else {
-			_, mainSource, _, err = loadBarsUntil(ctx, retro, klines, chart, sym, in.TF, step, cutoff, structureMainBars)
+			_, mainSource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, sym, in.TF, step, cutoff, structureMainBars)
 			if err != nil {
 				return nil, nil, err
 			}
-			_, dailySource, _, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			_, dailySource, skippedDaily, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
 			if err != nil {
 				return nil, nil, err
 			}
+		}
+		if skippedMain > 0 || skippedDaily > 0 {
+			return nil, nil, toolErr(codeIncompleteHistory, "the closed bar history is incomplete")
 		}
 		allMain, err := structureBarsFrom(mainSource)
 		if err != nil {
 			return nil, nil, err
 		}
 		mainBars := closedStructureBars(allMain, cutoff, step)
+		if hasPartialBar(mainBars) {
+			return nil, nil, toolErr(codeIncompleteHistory, "a closed bar is partially covered")
+		}
 		allDaily, err := structureBarsFrom(dailySource)
 		if err != nil {
 			return nil, nil, err
 		}
 		dailyBars := closedStructureBars(allDaily, cutoff, predictions.Timeframes["1d"])
-		weeklyBars := aggregateWeekly(dailyBars, cutoff)
+		if hasPartialBar(dailyBars) {
+			return nil, nil, toolErr(codeIncompleteHistory, "a closed daily bar is partially covered")
+		}
+		weeklyBars := []structureBar{}
+		if chart == nil && sym.Exchange == "BINANCE" && klines != nil {
+			_, weeklySource, skippedWeekly, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1w", structureWeek, cutoff, structureHTFBars)
+			if err != nil {
+				return nil, nil, err
+			}
+			if skippedWeekly > 0 {
+				return nil, nil, toolErr(codeIncompleteHistory, "the weekly closed bar history is incomplete")
+			}
+			allWeekly, err := structureBarsFrom(weeklySource)
+			if err != nil {
+				return nil, nil, err
+			}
+			weeklyBars = closedStructureBars(allWeekly, cutoff, structureWeek)
+			if hasPartialBar(weeklyBars) {
+				return nil, nil, toolErr(codeIncompleteHistory, "a closed weekly bar is partially covered")
+			}
+		} else {
+			var established bool
+			weeklyBars, established = aggregateWeekly(dailyBars, cutoff)
+			if !established {
+				return nil, nil, toolErr(codeIncompleteHistory, "weekly coverage cannot establish the last closed week")
+			}
+		}
 
 		levels, fakeouts := computeLevelsAndFakeouts(mainBars, pivotLen, maxLevels)
 		meta := structureMetaOut{BarsUsed: len(mainBars), DefinitionVersion: structureDefinitionVersion}
@@ -271,7 +316,12 @@ func isPivotHigh(bars []structureBar, center, pivotLen int) bool {
 		if j == center {
 			continue
 		}
-		if bars[j].high.Cmp(v) >= 0 {
+		cmp := bars[j].high.Cmp(v)
+		if j < center {
+			if cmp > 0 {
+				return false
+			}
+		} else if cmp >= 0 {
 			return false
 		}
 	}
@@ -287,7 +337,12 @@ func isPivotLow(bars []structureBar, center, pivotLen int) bool {
 		if j == center {
 			continue
 		}
-		if bars[j].low.Cmp(v) <= 0 {
+		cmp := bars[j].low.Cmp(v)
+		if j < center {
+			if cmp < 0 {
+				return false
+			}
+		} else if cmp <= 0 {
 			return false
 		}
 	}
@@ -313,6 +368,13 @@ type activeLevel struct {
 	price *big.Rat
 }
 
+type fakeoutKey struct {
+	bar   int
+	side  string
+	kind  string
+	level string
+}
+
 func fakeoutMatches(prevClose, high, low, close, level *big.Rat, side string) (oneBar, twoBar bool) {
 	switch side {
 	case "resistance":
@@ -333,6 +395,7 @@ func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (str
 		byConfirmed[p.confirmed] = append(byConfirmed[p.confirmed], p)
 	}
 	var res, sup []*activeLevel
+	seen := map[fakeoutKey]bool{}
 
 	truncate := func(list []*activeLevel) []*activeLevel {
 		for len(list) > maxLevels {
@@ -350,11 +413,20 @@ func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (str
 			check := func(side string, list []*activeLevel) {
 				for _, lv := range list {
 					oneBar, twoBar := fakeoutMatches(prev.close, cur.high, cur.low, cur.close, lv.price, side)
+					level := lv.price.RatString()
 					if oneBar {
-						fakeouts = append(fakeouts, structureFakeoutOut{BarTime: cur.openAt, Level: lv.out.Price, Side: side, Kind: "one_bar"})
+						key := fakeoutKey{bar: i, side: side, kind: "one_bar", level: level}
+						if !seen[key] {
+							seen[key] = true
+							fakeouts = append(fakeouts, structureFakeoutOut{BarTime: cur.openAt, Level: lv.out.Price, Side: side, Kind: "one_bar"})
+						}
 					}
 					if twoBar {
-						fakeouts = append(fakeouts, structureFakeoutOut{BarTime: cur.openAt, Level: lv.out.Price, Side: side, Kind: "two_bar"})
+						key := fakeoutKey{bar: i, side: side, kind: "two_bar", level: level}
+						if !seen[key] {
+							seen[key] = true
+							fakeouts = append(fakeouts, structureFakeoutOut{BarTime: cur.openAt, Level: lv.out.Price, Side: side, Kind: "two_bar"})
+						}
 					}
 				}
 			}
@@ -530,7 +602,7 @@ func mondayUTC(t time.Time) time.Time {
 // aggregateWeekly builds complete Monday-to-Monday UTC weekly bars from daily
 // bars. A week is emitted only when all seven daily bars exist and the week
 // closes at or before cutoff, so a partial first or last week is never a bar.
-func aggregateWeekly(daily []structureBar, cutoff time.Time) []structureBar {
+func aggregateWeekly(daily []structureBar, cutoff time.Time) ([]structureBar, bool) {
 	groups := map[time.Time][]structureBar{}
 	var starts []time.Time
 	for _, b := range daily {
@@ -548,15 +620,13 @@ func aggregateWeekly(daily []structureBar, cutoff time.Time) []structureBar {
 	}
 	sort.Slice(starts, func(i, j int) bool { return starts[i].Before(starts[j]) })
 	out := make([]structureBar, 0, len(starts))
-	week := 7 * 24 * time.Hour
 	for _, ws := range starts {
-		if ws.Add(week).After(cutoff) {
+		if ws.Add(structureWeek).After(cutoff) {
 			continue
 		}
 		g := groups[ws]
 		if len(g) != 7 {
 			continue
-
 		}
 		sort.SliceStable(g, func(i, j int) bool { return g[i].openAt.Before(g[j].openAt) })
 		complete := true
@@ -580,12 +650,20 @@ func aggregateWeekly(daily []structureBar, cutoff time.Time) []structureBar {
 			}
 		}
 		out = append(out, structureBar{
-			openAt: ws, closeAt: ws.Add(week),
+			openAt: ws, closeAt: ws.Add(structureWeek),
 			openText: g[0].openText, highText: hiText, lowText: loText, closeText: g[6].closeText,
 			open: g[0].open, high: hi, low: lo, close: g[6].close,
 		})
 	}
-	return out
+	lastClosedStart := mondayUTC(cutoff).Add(-structureWeek)
+	established := false
+	for _, w := range out {
+		if w.openAt.Equal(lastClosedStart) {
+			established = true
+			break
+		}
+	}
+	return out, established
 }
 
 func htfTrendLabel(bars []structureBar, pivotLen int) string {

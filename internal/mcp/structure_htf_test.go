@@ -84,7 +84,10 @@ func TestAggregateWeeklyBuildsOnlyCompleteWeeks(t *testing.T) {
 	}
 	cutoff := structStart.Add(9 * 24 * time.Hour)
 	daily := mustStructureBars(t, structStart, 24*time.Hour, rows[:9]...)
-	weekly := aggregateWeekly(daily, cutoff)
+	weekly, established := aggregateWeekly(daily, cutoff)
+	if !established {
+		t.Fatal("last closed week was not established")
+	}
 	if len(weekly) != 1 {
 		t.Fatalf("weekly bars = %d, want only the complete first week", len(weekly))
 	}

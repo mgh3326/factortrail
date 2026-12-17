@@ -42,6 +42,7 @@ const (
 	codeUpstream          = "upstream_unavailable"
 	codeRejected          = "rejected"
 	codeStoreUnavailable  = "store_unavailable"
+	codeIncompleteHistory = "incomplete_history"
 )
 
 func toolErr(code, reason string) error { return errors.New(code + " · " + reason) }
