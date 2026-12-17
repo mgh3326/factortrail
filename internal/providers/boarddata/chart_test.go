@@ -228,3 +228,52 @@ func TestStoredChartAggregatesJournalTimeframes(t *testing.T) {
 		})
 	}
 }
+
+func TestBinanceJournalStoredQueriesUseSpotProvenance(t *testing.T) {
+	for _, tc := range []struct{ query, writer string }{
+		{binanceChartMinuteQuery, "binance_rest_1m"},
+		{binanceChartDailyQuery, "binance_rest_1d"},
+	} {
+		if !strings.Contains(tc.query, "c.source = '"+tc.writer+"'") {
+			t.Errorf("stored query does not filter to %s", tc.writer)
+		}
+	}
+}
+
+func TestBinanceJournalStoredReadsExcludeFuturesPostgres(t *testing.T) {
+	admin, dsn := publicMinuteFixtureDB(t)
+	ctx := context.Background()
+	if _, err := admin.Exec(ctx, `
+		CREATE TABLE public.crypto_instruments (id int, venue text, venue_symbol text, product text);
+		CREATE TABLE public.crypto_candles_1m (instrument_id int, time timestamptz, open numeric,
+		 high numeric, low numeric, close numeric, base_volume numeric, source text, is_closed boolean);
+		CREATE TABLE public.crypto_candles_1d (LIKE public.crypto_candles_1m);
+		INSERT INTO public.crypto_instruments VALUES
+		  (1,'binance','BTCUSDT','spot'), (2,'binance','BTCUSDT','futures');
+		INSERT INTO public.crypto_candles_1m VALUES
+		  (1,'2026-12-04 00:00Z',10,12,9,11,1,'binance_rest_1m',true),
+		  (2,'2026-12-04 00:01Z',100,120,90,110,1,'futures_fixture',true);
+		INSERT INTO public.crypto_candles_1d VALUES
+		  (1,'2026-12-04 00:00Z',10,12,9,11,1,'binance_rest_1d',true),
+		  (2,'2026-12-04 00:00Z',100,120,90,110,1,'futures_fixture',true);`); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := postgresConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	db := &Postgres{pool: pool}
+	from := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	until := from.AddDate(0, 0, 1)
+	for _, tf := range []string{"15m", "1d"} {
+		out, err := db.ReadChart(ctx, chartseries.Request{Market: "binance", Symbol: "BTCUSDT", TF: tf, From: from, Until: until, AsOf: until})
+		if err != nil || len(out.Bars) != 1 || out.Bars[0].High != "12" || out.Bars[0].Close != "11" {
+			t.Errorf("%s: expected only spot prices, got %+v, %v", tf, out.Bars, err)
+		}
+	}
+}

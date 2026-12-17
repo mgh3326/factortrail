@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -175,4 +176,102 @@ type chartAPINeverCalled struct{ t *testing.T }
 func (api *chartAPINeverCalled) Bars(context.Context, chartapi.Query) (chartapi.Response, error) {
 	api.t.Fatal("journal chart called the chart API")
 	return chartapi.Response{}, nil
+}
+
+func TestJournalEquityFifteenMinuteWindowSpansWeekend(t *testing.T) {
+	for _, market := range []string{"us", "kr"} {
+		t.Run(market, func(t *testing.T) {
+			entry := handlerJournalEntry(1, "SYNTH")
+			entry.Market = market
+			zone := kst
+			hour, minute := 15, 30
+			if market == "us" {
+				var err error
+				zone, err = time.LoadLocation("America/New_York")
+				if err != nil {
+					t.Fatal(err)
+				}
+				hour, minute = 16, 0
+			}
+			close := time.Date(2026, 12, 4, hour, minute, 0, 0, zone)
+			entry.OpenedAt = close.Add(-30 * time.Minute)
+			entry.ClosedAt = &close
+			q, _ := journalChartWindow(entry, "15m", close.AddDate(0, 0, 14))
+			want := time.Date(2026, 12, 7, 14, 30, 0, 0, zone)
+			if market == "kr" {
+				want = want.Add(-30 * time.Minute)
+			}
+			if !q.Until.Equal(want) {
+				t.Fatalf("20th post-close bar ends %v; request ends %v", want, q.Until)
+			}
+			if !q.From.Before(close.AddDate(0, 0, -1)) {
+				t.Fatalf("pre-entry window starts too late: %v", q.From)
+			}
+		})
+	}
+}
+
+func TestJournalChartKeepsKRXAfterHoursCandles(t *testing.T) {
+	entry := handlerJournalEntry(1, "SYNTH")
+	entry.OpenedAt = time.Date(2026, 12, 4, 16, 5, 0, 0, kst)
+	closed := entry.OpenedAt.Add(40 * time.Minute)
+	entry.ClosedAt = &closed
+	s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+		bars := journalFixtureBars(entry.OpenedAt.Add(-5*time.Minute), closed, 15*time.Minute, "KRX")
+		for i := range bars {
+			bars[i].Segment = "KRX_AFTER"
+		}
+		return chartseries.Result{Bars: bars}, nil
+	})}
+	chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "15m", closed.Add(time.Hour))
+	if chart.Plot == nil || len(chart.Plot.Candles) != 3 || strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") {
+		t.Fatalf("after-hours chart = %+v", chart)
+	}
+}
+
+func TestJournalChartReportsMissingEntryAndExitBuckets(t *testing.T) {
+	entry := handlerJournalEntry(1, "BTCUSDT")
+	entry.Market = "binance"
+	base := entry.OpenedAt
+	entry.OpenedAt = base.Add(5 * time.Minute)
+	closed := base.Add(52 * time.Minute)
+	entry.ClosedAt = &closed
+	for _, missing := range []time.Time{base, base.Add(45 * time.Minute)} {
+		t.Run(missing.Format("15:04"), func(t *testing.T) {
+			s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+				bars := journalFixtureBars(base.Add(-time.Hour), closed.Add(time.Hour), 15*time.Minute, "binance")
+				return chartseries.Result{Bars: slices.DeleteFunc(bars, func(b chartseries.Bar) bool {
+					return b.At.Equal(missing)
+				})}, nil
+			})}
+			chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "15m", closed.Add(time.Hour))
+			if chart.Plot == nil || !strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") {
+				t.Fatalf("missing trade bucket at %v: %v", missing, chart.Notes)
+			}
+		})
+	}
+}
+
+func TestJournalDailyChartCountsOnlyClosedUSSessions(t *testing.T) {
+	entry := handlerJournalEntry(1, "SYNTH")
+	entry.Market = "us"
+	friday := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	monday := friday.AddDate(0, 0, 3)
+	entry.OpenedAt = friday.Add(15 * time.Hour)
+	closed := friday.Add(21 * time.Hour)
+	entry.ClosedAt = &closed
+	s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+		bars := journalFixtureBars(friday, friday.AddDate(0, 0, 1), 24*time.Hour, "NASD")
+		bars[0].End = closed
+		return chartseries.Result{Bars: bars}, nil
+	})}
+	for _, tc := range []struct {
+		hour    int
+		missing bool
+	}{{16, false}, {21, true}} {
+		chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "1d", monday.Add(time.Duration(tc.hour)*time.Hour))
+		if got := strings.Contains(strings.Join(chart.Notes, " "), "청산 후 봉 자료가 부족합니다."); got != tc.missing {
+			t.Fatalf("Monday %02d UTC: missing post-close = %v, notes %v", tc.hour, got, chart.Notes)
+		}
+	}
 }
