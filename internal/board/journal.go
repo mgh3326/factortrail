@@ -37,6 +37,18 @@ func WithTradeJournal(store TradeJournalStore) Option {
 	return func(s *server) { s.journal = store }
 }
 
+// TradeJournalAssessmentReader reads the assistant assessments of journal
+// entries. The board only shows them; the MCP server writes them.
+type TradeJournalAssessmentReader interface {
+	LatestTradeJournalAssessments(context.Context, string, []int64) (map[int64]predictions.TradeJournalAssessment, error)
+}
+
+// WithTradeJournalAssessments shows the latest assessment on the journal
+// detail page.
+func WithTradeJournalAssessments(reader TradeJournalAssessmentReader) Option {
+	return func(s *server) { s.assessments = reader }
+}
+
 var (
 	journalSideLabels    = map[string]string{"long": "롱", "short": "숏"}
 	journalEmotionLabels = map[string]string{
@@ -45,6 +57,7 @@ var (
 	journalStyleLabels       = map[string]string{"scalp": "단기", "swing": "중기", "position": "장기"}
 	journalReviewStateLabels = map[string]string{"draft": "초안", "written": "작성함", "reviewed": "복기 완료"}
 	journalResultLabels      = map[string]string{"win": "이익", "draw": "본전", "loss": "손실"}
+	journalGradeLabels       = map[string]string{"met": "충족", "not_met": "미충족", "unknown": "알 수 없음"}
 )
 
 type journalChoice struct {
@@ -606,6 +619,52 @@ type journalDetailPage struct {
 	journalFacts
 	TargetsText, TPText, TagsText string
 	ShowReviewButton              bool
+	Assessment                    *journalAssessmentView
+	AssessmentError               string
+}
+
+type journalGradeView struct {
+	Label, Value string
+}
+
+type journalAssessmentView struct {
+	Author, CreatedText  string
+	EntryVersion         int
+	CurrentVersion       int
+	Older                bool
+	Grades               []journalGradeView
+	Findings, NextAction string
+}
+
+func newJournalAssessmentView(a predictions.TradeJournalAssessment, currentVersion int) *journalAssessmentView {
+	view := &journalAssessmentView{
+		Author: a.Author, CreatedText: practiceTime(a.CreatedAt),
+		EntryVersion: a.EntryVersion, CurrentVersion: currentVersion, Older: a.EntryVersion < currentVersion,
+		Findings: a.Findings, NextAction: a.NextAction,
+	}
+	for _, g := range []struct{ label, value string }{
+		{"진입 전 계획", a.PlanBeforeEntry}, {"손절 준수", a.StopRespected}, {"손익비 1.5 이상", a.RRAtLeast15},
+		{"상위 추세 방향", a.WithHTFTrend}, {"근거 개수 충족", a.GroundsCountOK},
+	} {
+		view.Grades = append(view.Grades, journalGradeView{Label: g.label, Value: journalLabelLookup(journalGradeLabels)(g.value)})
+	}
+	return view
+}
+
+// addJournalAssessment fills the latest assessment of the shown entry. A read
+// failure leaves the rest of the page as it is.
+func (s server) addJournalAssessment(ctx context.Context, owner string, page *journalDetailPage) {
+	if s.assessments == nil {
+		return
+	}
+	latest, err := s.assessments.LatestTradeJournalAssessments(ctx, owner, []int64{page.Entry.EntryID})
+	if err != nil {
+		page.AssessmentError = "어시스턴트 평가를 불러오지 못했습니다."
+		return
+	}
+	if a, ok := latest[page.Entry.EntryID]; ok {
+		page.Assessment = newJournalAssessmentView(a, page.Entry.Version)
+	}
 }
 
 func journalTPText(levels []predictions.TradeJournalTPLevel) string {
@@ -765,6 +824,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 		tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
 		form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", current, journalInputFromEntry(current), tags)
 		page := journalDetailFrom(current, form)
+		s.addJournalAssessment(ctx, owner, &page)
 		status := http.StatusOK
 		if tagErr != nil {
 			page.Error = "태그를 불러오지 못했습니다."
@@ -806,6 +866,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
 	form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", entry, in, tags)
 	page := journalDetailFrom(current, form)
+	s.addJournalAssessment(ctx, owner, &page)
 	page.EditOpen = true
 	if parseErr != nil {
 		page.Error = "진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다."

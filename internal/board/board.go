@@ -79,6 +79,8 @@ type server struct {
 	practice PracticeStore
 	// journal is nil unless WithTradeJournal enabled the trade journal pages.
 	journal TradeJournalStore
+	// assessments is nil unless WithTradeJournalAssessments was given.
+	assessments TradeJournalAssessmentReader
 	// liveTrades is nil unless WithLiveTrades gave the pending queue AT's trades.
 	liveTrades LiveTradeSource
 	// positions is nil unless WithPositions enabled virtual positions.
