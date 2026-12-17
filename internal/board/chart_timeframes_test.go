@@ -400,3 +400,19 @@ func TestTopDownPracticeStaysBinanceOnlyAndTakesTwelveHours(t *testing.T) {
 	requireText(t, page, `<select name="td_zone_tf"><option>12h</option><option selected>4h</option></select>`,
 		`<select name="td_trigger_tf"><option>4h</option><option selected>1h</option></select>`)
 }
+
+// The same candles make the same structures whatever their length: the Binance
+// fixture serves one series for 1h and 12h.
+func TestTwelveHourChartDrawsTheSameStructuresAsOneHour(t *testing.T) {
+	h, _ := binanceGapFixture(t)
+	read := func(tf string) chartData {
+		return chartJSON(t, request(t, h, http.MethodGet, chartLink("binance", "BTCUSDT", tf), true, http.StatusOK))
+	}
+	one, twelve := read("1h"), read("12h")
+	t.Logf("OB %d/%d FVG %d/%d patterns %d/%d pivots %d/%d", len(one.OB), len(twelve.OB), len(one.FVG), len(twelve.FVG),
+		len(one.Patterns), len(twelve.Patterns), len(one.Pivots), len(twelve.Pivots))
+	if len(twelve.OB) == 0 || len(twelve.OB) != len(one.OB) || len(twelve.FVG) == 0 || len(twelve.FVG) != len(one.FVG) ||
+		len(twelve.Patterns) != len(one.Patterns) || len(twelve.Pivots) != len(one.Pivots) {
+		t.Fatal("12h draws different structures from 1h")
+	}
+}
