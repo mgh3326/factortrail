@@ -9,7 +9,7 @@ import (
 )
 
 func TestTradeJournalAssessmentStore(t *testing.T) {
-	s := migrated(t)
+	s, _ := migratedThrough(t, "0019_trade_journal_assessments")
 	ctx := context.Background()
 	entry, err := s.SaveTradeJournalEntry(ctx, journalDBRow())
 	if err != nil {
@@ -113,12 +113,12 @@ func TestTradeJournalAssessmentStore(t *testing.T) {
 }
 
 func TestTradeJournalAssessmentMigrationDownWhenEmpty(t *testing.T) {
-	s := migrated(t)
+	s, assessments := migratedThrough(t, "0019_trade_journal_assessments")
 	ctx := context.Background()
 	if err := s.MigrateDown(ctx, "0019_trade_journal_assessments"); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := s.Migrate(ctx); err != nil || len(applied) != 1 {
+	if applied, err := s.applyOne(ctx, assessments); err != nil || !applied {
 		t.Fatalf("up again = %v, %v", applied, err)
 	}
 }

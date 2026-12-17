@@ -8,8 +8,29 @@ import (
 	"testing"
 )
 
+// migratedThrough applies the migrations up to and including version, so that
+// MigrateDown(version) still finds it the latest after later ones are added.
+func migratedThrough(t *testing.T, version string) (*Store, Migration) {
+	t.Helper()
+	s := newTestStore(t)
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all {
+		if _, err := s.applyOne(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Version == version {
+			return s, m
+		}
+	}
+	t.Fatalf("missing migration %s", version)
+	return nil, Migration{}
+}
+
 func TestTradeJournalSkipAndUndoAreAppendOnly(t *testing.T) {
-	s := migrated(t)
+	s, _ := migratedThrough(t, "0020_trade_journal_skips")
 	ctx := context.Background()
 	const owner = "owner@example.com"
 	a, b := TradeJournalRef{"live", "trade-a"}, TradeJournalRef{"practice", "7"}
@@ -69,7 +90,7 @@ func TestTradeJournalSkipAndUndoAreAppendOnly(t *testing.T) {
 			t.Errorf("%q error = %v, want append-only refusal", sql, err)
 		}
 	}
-	if err := s.MigrateDown(ctx, "0019_trade_journal_skips"); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
+	if err := s.MigrateDown(ctx, "0020_trade_journal_skips"); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
 		t.Fatalf("down with skip rows = %v", err)
 	}
 }
@@ -127,7 +148,7 @@ func TestTradeJournalNumbersOnlyRowsAndOneEntryPerItem(t *testing.T) {
 func TestTradeJournalSkipMigrationKeepsEntriesAndReverses(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
-	const version = "0019_trade_journal_skips"
+	const version = "0020_trade_journal_skips"
 	all, err := Migrations()
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +163,7 @@ func TestTradeJournalSkipMigrationKeepsEntriesAndReverses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A row stored before 0019 keeps its stop and quantity.
+	// A row stored before 0020 keeps its stop and quantity.
 	if err := insertJournalDirect(ctx, s, validJournalSQLValues(900001)); err != nil {
 		t.Fatal(err)
 	}

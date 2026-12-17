@@ -935,7 +935,7 @@ GRANT SELECT, INSERT ON factortrail.trade_journal_assessments TO ft_serve;
   않습니다.
 
 승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행해
-`0019_trade_journal_skips`를 적용하고 아래 권한을 부여하세요.
+`0020_trade_journal_skips`를 적용하고 아래 권한을 부여하세요.
 
 ```sql
 GRANT SELECT, INSERT ON factortrail.trade_journal_skips TO ft_serve;
@@ -943,9 +943,9 @@ SELECT has_table_privilege('ft_serve', 'factortrail.trade_journal_skips', 'SELEC
        has_table_privilege('ft_serve', 'factortrail.trade_journal_skips', 'INSERT') AS skips_ready;
 ```
 
-**되돌리기 제한.** 0019 이전 코드의 이미지는 `initial_stop`이나 `quantity`가
+**되돌리기 제한.** 이 변경 이전의 이미지(hk 9277 이미지 포함)는 `initial_stop`이나 `quantity`가
 NULL인 일지를 읽지 못합니다. 어떤 일지의 최신 버전이 그런 상태면 `/journal`
-목록 전체(직접 작성한 일지 포함)가 열리지 않습니다. “기록만”·“전체 기록하기”나
+목록 전체(직접 작성한 일지 포함)와 MCP `journal_list`가 실패합니다. “기록만”·“전체 기록하기”나
 수량 없는 연습 일지 저장이 이 상태를 만듭니다. 이전 이미지로 되돌리기 전에
 `ft_owner`로 확인합니다.
 
@@ -962,9 +962,10 @@ SELECT count(*) AS unreadable_by_old_image FROM (
   코드에서 고친 이미지를 올리는 것(forward fix)뿐입니다. 일지 표는 추가
   전용이고 화면에 삭제가 없습니다. 빈 값을 임의의 숫자로 채우지 않습니다.
 
-스키마까지 되돌리는 `factortrail migrate --down 0019_trade_journal_skips`는
+스키마까지 되돌리는 `factortrail migrate --down 0020_trade_journal_skips`는
 새 보드를 멈춘 뒤에만 실행하며, 건너뛰기 행이 하나도 없고 모든 버전에
-손절가·수량이 있을 때만 적용됩니다.
+손절가·수량이 있을 때만 적용됩니다. `0019_trade_journal_assessments`를
+되돌리려면 이 마이그레이션을 먼저 되돌려야 합니다.
 
 ### Run-stored events
 

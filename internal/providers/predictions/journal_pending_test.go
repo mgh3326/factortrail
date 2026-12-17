@@ -12,7 +12,7 @@ func TestTradeJournalSkipMigrationIsEmbedded(t *testing.T) {
 	}
 	var sql string
 	for _, migration := range all {
-		if migration.Version == "0019_trade_journal_skips" {
+		if migration.Version == "0020_trade_journal_skips" {
 			sql = migration.SQL
 		}
 	}
@@ -24,12 +24,12 @@ func TestTradeJournalSkipMigrationIsEmbedded(t *testing.T) {
 		"ALTER COLUMN quantity DROP NOT NULL", "quantity IS NOT NULL OR source = 'practice'",
 	} {
 		if !strings.Contains(sql, want) {
-			t.Errorf("0019 migration lacks %q", want)
+			t.Errorf("0020 migration lacks %q", want)
 		}
 	}
-	down, err := migrationFiles.ReadFile("migrations/down/0019_trade_journal_skips.sql")
+	down, err := migrationFiles.ReadFile("migrations/down/0020_trade_journal_skips.sql")
 	if err != nil || !strings.Contains(string(down), "DROP TABLE factortrail.trade_journal_skips") {
-		t.Fatalf("0019 down migration = %q, %v", down, err)
+		t.Fatalf("0020 down migration = %q, %v", down, err)
 	}
 }
 
