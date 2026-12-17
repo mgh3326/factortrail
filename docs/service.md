@@ -898,6 +898,22 @@ FROM unnest(ARRAY['trade_journal_entries', 'trade_journal_tags']) AS t,
 두 표가 모두 비어 있을 때만 적용됩니다. DB 테스트(`internal/providers/predictions/journal_db_test.go`)는
 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며 CI에서 실행됩니다.
 
+#### 어시스턴트 평가 (hk 9277)
+
+`0019_trade_journal_assessments`는 일지 항목의 어시스턴트 평가를 추가만
+되는 표에 저장합니다. MCP 도구 `journal_list`(읽기)와
+`journal_assessment_save`(추가)는 운영자 주소가 정확히 하나일 때만
+등록됩니다. 평가는 일지를 고치지 않으며, `/journal/{id}`는 최신 평가를
+보여줍니다. 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를
+실행하고 아래 권한을 부여하세요.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.trade_journal_assessments TO ft_serve;
+```
+
+되돌리기(`factortrail migrate --down 0019_trade_journal_assessments`)는 표가
+비어 있을 때만 적용됩니다.
+
 ### Run-stored events
 
 Each market with connected SSE clients gets one shared tail of the

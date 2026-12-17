@@ -78,6 +78,17 @@
   </dl>
   {{if .ShowReviewButton}}<form method="post" action="/journal/{{.Entry.EntryID}}/review" class="chart-pos-form"><button type="submit">복기 완료</button></form>{{end}}
 </section>
+{{with .AssessmentError}}<p class="empty" role="alert">{{.}}</p>{{end}}
+{{with .Assessment}}<section class="movers" aria-labelledby="journal-assessment-title">
+  <h2 id="journal-assessment-title">어시스턴트 평가</h2>
+  <p class="muted">어시스턴트가 남긴 평가입니다. 작성자 {{.Author}} · 작성 시각 {{.CreatedText}}</p>
+  {{if .Older}}<p class="muted" role="note">이 평가는 일지의 이전 버전(버전 {{.EntryVersion}})을 보고 작성했습니다. 지금 일지는 버전 {{.CurrentVersion}}입니다.</p>{{end}}
+  <dl class="strategy-facts">
+    {{range .Grades}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>
+    {{end}}<dt>확인한 점</dt><dd>{{.Findings}}</dd>
+    <dt>다음에 할 일</dt><dd>{{.NextAction}}</dd>
+  </dl>
+</section>{{end}}
 <section class="movers" aria-labelledby="journal-edit-title">
   <h2 id="journal-edit-title">수정</h2>
   <p class="muted">수정하면 새 버전이 추가되고 이전 버전은 남습니다.</p>
