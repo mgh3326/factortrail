@@ -45,7 +45,7 @@ func TestJournalChartWindow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := predictions.TradeJournalEntry{Market: "upbit", Symbol: "BTC", OpenedAt: opened, ClosedAt: tc.closedAt}
 			q, end := journalChartWindow(entry, tc.tf, tc.now)
-			if q.TF != tc.tf || !q.From.Equal(tc.from) || !q.Until.Equal(tc.until) || !q.AsOf.Equal(tc.until) || !end.Equal(tc.end) {
+			if q.TF != tc.tf || !q.From.Equal(tc.from) || !q.Until.Equal(tc.until) || !q.AsOf.Equal(tc.now) || !end.Equal(tc.end) {
 				t.Fatalf("window %+v, trade end %v", q, end)
 			}
 		})
@@ -272,6 +272,118 @@ func TestJournalDailyChartCountsOnlyClosedUSSessions(t *testing.T) {
 		chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "1d", monday.Add(time.Duration(tc.hour)*time.Hour))
 		if got := strings.Contains(strings.Join(chart.Notes, " "), "청산 후 봉 자료가 부족합니다."); got != tc.missing {
 			t.Fatalf("Monday %02d UTC: missing post-close = %v, notes %v", tc.hour, got, chart.Notes)
+		}
+	}
+}
+
+func TestJournalChartKeepsCandlesAcrossEquitySessions(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := func(day, hour, minute int, zone *time.Location) time.Time {
+		return time.Date(2026, 12, day, hour, minute, 0, 0, zone)
+	}
+	type series struct {
+		start, end time.Time
+		segment    string
+	}
+	for _, tc := range []struct {
+		name, market, venue string
+		opened, closed      time.Time
+		series              []series
+		want                int
+	}{
+		{"US pre to regular", "us", "NASD", date(4, 9, 0, ny), date(4, 11, 0, ny), []series{
+			{date(4, 9, 0, ny), date(4, 9, 30, ny), "US_PRE"},
+			{date(4, 9, 30, ny), date(4, 11, 0, ny), "US_REGULAR"},
+		}, 8},
+		{"KR regular to after", "kr", "KRX", date(4, 15, 15, kst), date(4, 17, 0, kst), []series{
+			{date(4, 15, 15, kst), date(4, 15, 30, kst), "KRX_REGULAR"},
+			{date(4, 16, 0, kst), date(4, 17, 0, kst), "KRX_AFTER"},
+		}, 5},
+		{"KR after to next regular", "kr", "KRX", date(4, 16, 5, kst), date(7, 9, 30, kst), []series{
+			{date(4, 16, 0, kst), date(4, 20, 0, kst), "KRX_AFTER"},
+			{date(7, 9, 0, kst), date(7, 9, 30, kst), "KRX_REGULAR"},
+		}, 18},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := handlerJournalEntry(1, "SYNTH")
+			entry.Market, entry.OpenedAt, entry.ClosedAt = tc.market, tc.opened, &tc.closed
+			var rows []chartseries.Bar
+			for _, series := range tc.series {
+				group := journalFixtureBars(series.start, series.end, 15*time.Minute, tc.venue)
+				for i := range group {
+					group[i].Segment = series.segment
+				}
+				rows = append(rows, group...)
+			}
+			s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+				return chartseries.Result{Bars: rows}, nil
+			})}
+			chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "15m", tc.closed.Add(time.Hour))
+			if chart.Plot == nil || len(chart.Plot.Candles) != tc.want {
+				t.Fatalf("want %d candles across sessions; chart %+v", tc.want, chart)
+			}
+			if strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") {
+				t.Fatalf("complete trade: %v", chart.Notes)
+			}
+			rows = rows[:len(rows)-1]
+			chart = s.journalChart(context.Background(), entry.OwnerEmail, entry, "15m", tc.closed.Add(time.Hour))
+			if !strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") {
+				t.Fatalf("missing candle in closing session: %v", chart.Notes)
+			}
+		})
+	}
+}
+
+func TestJournalDailyKRCoverageMatchesTradingDate(t *testing.T) {
+	date := time.Date(2026, 12, 4, 0, 0, 0, 0, kst)
+	entry := handlerJournalEntry(1, "SYNTH")
+	entry.OpenedAt = date.Add(10 * time.Hour)
+	close := date.Add(15 * time.Hour)
+	entry.ClosedAt = &close
+	for _, hour := range []int{0, 9} {
+		at := date.Add(time.Duration(hour) * time.Hour)
+		s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+			bars := journalFixtureBars(at, at.Add(time.Hour), 24*time.Hour, "KRX")
+			bars[0].End = date.Add(20 * time.Hour)
+			return chartseries.Result{Bars: bars}, nil
+		})}
+		chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "1d", date.Add(22*time.Hour))
+		if chart.Plot == nil || strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") {
+			t.Errorf("stored timestamp %v: %+v", at, chart)
+		}
+	}
+}
+
+func TestJournalUpbitCoverageUsesReadTimeAndKeepsCandleCutoff(t *testing.T) {
+	entry := handlerJournalEntry(1, "KRW-BTC")
+	entry.Market = "upbit"
+	closed := entry.OpenedAt.Add(time.Hour)
+	entry.ClosedAt = &closed
+	windowEnd := closed.Add(21 * time.Hour)
+	receipt := windowEnd.Add(2 * time.Hour)
+	source := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		bars := journalFixtureBars(entry.OpenedAt, closed, time.Hour, "upbit")
+		bars[0].Expected, bars[0].Present, bars[0].Complete = 60, 20, false
+		if !q.AsOf.Before(receipt) {
+			chartseries.ApplyUpbitCoverage(bars, []chartseries.Span{{From: entry.OpenedAt, Until: closed}})
+		}
+		// Even if the reader returns a bar that starts in the request window,
+		// the chart must exclude it if it did not close inside that window.
+		extra := journalFixtureBars(windowEnd.Add(-time.Minute), windowEnd, time.Hour, "upbit")
+		return chartseries.Result{Bars: append(bars, extra...)}, nil
+	})
+	s := server{chart: source}
+	for _, tc := range []struct {
+		now     time.Time
+		missing bool
+	}{{receipt.Add(-time.Minute), true}, {receipt, false}} {
+		chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "1h", tc.now)
+		if chart.Plot == nil || len(chart.Plot.Candles) != 1 ||
+			strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") != tc.missing {
+			t.Errorf("read at %v: %+v", tc.now, chart)
 		}
 	}
 }

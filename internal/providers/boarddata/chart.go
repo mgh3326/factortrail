@@ -46,11 +46,16 @@ const cryptoChartMinuteQuery = `
 	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'upbit' AND c.is_closed
 	ORDER BY c.time LIMIT 60000`
 
+// The Binance spot websocket and REST writers stamp these sources. Futures
+// use separate tags, and the board grant does not include instrument product.
+const binanceSpotMinuteSources = "'binance_sdk_ws', 'binance_rest_1m'"
+const binanceSpotDailySource = "'binance_rest_1d'"
+
 const binanceChartMinuteQuery = `
 	SELECT c.time, i.venue, NULL, c.source, c.open::text, c.high::text, c.low::text, c.close::text,
 	       c.base_volume::text, NULL
 	FROM public.crypto_candles_1m c JOIN public.crypto_instruments i ON i.id = c.instrument_id
-	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'binance' AND c.source = 'binance_rest_1m' AND c.is_closed
+	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'binance' AND c.source IN (` + binanceSpotMinuteSources + `) AND c.is_closed
 	ORDER BY c.time LIMIT 60000`
 
 const chartCryptoCoverageQuery = `
@@ -99,7 +104,7 @@ const binanceChartDailyQuery = `
 	SELECT c.time, i.venue, NULL, c.source, c.open::text, c.high::text, c.low::text, c.close::text,
 	       c.base_volume::text, NULL
 	FROM public.crypto_candles_1d c JOIN public.crypto_instruments i ON i.id = c.instrument_id
-	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'binance' AND c.source = 'binance_rest_1d' AND c.is_closed
+	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'binance' AND c.source = ` + binanceSpotDailySource + ` AND c.is_closed
 	ORDER BY c.time`
 
 type chartQuerier interface {

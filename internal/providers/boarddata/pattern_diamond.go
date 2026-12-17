@@ -32,7 +32,7 @@ const diamondCryptoDailyVolumes = `
 	FROM public.crypto_candles_1d c
 	JOIN public.crypto_instruments i ON i.id = c.instrument_id
 	WHERE i.venue = $6 AND i.venue_symbol = e.symbol
-	  AND c.source = CASE $6 WHEN 'upbit' THEN 'upbit' WHEN 'binance' THEN 'binance_rest_1d' END
+	  AND c.source = CASE $6 WHEN 'upbit' THEN 'upbit' WHEN 'binance' THEN ` + binanceSpotDailySource + ` END
 	  AND c.is_closed AND c.time BETWEEN e.start_at AND e.break_at`
 
 const diamondDailyVolumePrefix = `

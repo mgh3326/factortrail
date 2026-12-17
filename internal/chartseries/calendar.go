@@ -262,3 +262,8 @@ func EquityChartSlots(market, segment string, step time.Duration, at time.Time) 
 	}
 	return slots
 }
+
+// EquityChartDate identifies the local trading date of a stored daily candle.
+func EquityChartDate(market string, at time.Time) int64 {
+	return dayOf(market, at).Unix()
+}

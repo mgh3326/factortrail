@@ -69,12 +69,51 @@ func journalEquitySegment(market string, at time.Time) string {
 	return segments[0]
 }
 
+type journalSlot struct {
+	chartseries.Span
+	segment string
+}
+
+func journalEquitySegments(market string, opened, end time.Time) []string {
+	regular := "KRX_REGULAR"
+	if market == "us" {
+		regular = "US_REGULAR"
+	}
+	entry, exit := journalEquitySegment(market, opened), journalEquitySegment(market, end.Add(-time.Nanosecond))
+	var segments []string
+	priority := []string{regular, "KRX_AFTER", "US_PRE", "US_POST", "US_DAY", "NXT_PRE", "NXT_OVERLAP", "NXT_POST"}
+	for _, segment := range priority {
+		if segment == regular || segment == entry || segment == exit {
+			segments = append(segments, segment)
+		}
+	}
+	return segments
+}
+
+func journalEquityDay(market string, segments []string, step time.Duration, at time.Time) []journalSlot {
+	if step == 24*time.Hour {
+		segments = []string{""}
+	}
+	var slots []journalSlot
+	for _, segment := range segments {
+		for _, span := range chartseries.EquityChartSlots(market, segment, step, at) {
+			if !slices.ContainsFunc(slots, func(slot journalSlot) bool {
+				return span.From.Before(slot.Until) && slot.From.Before(span.Until)
+			}) {
+				slots = append(slots, journalSlot{span, segment})
+			}
+		}
+	}
+	slices.SortFunc(slots, func(a, b journalSlot) int { return a.From.Compare(b.From) })
+	return slots
+}
+
 // Search the exchange calendar for the requested number of actual slots.
 // Starting one day on the other side of at covers local dates near UTC midnight.
-func journalEquityBound(market, segment string, step time.Duration, at time.Time, count, direction int) time.Time {
+func journalEquityBound(market string, segments []string, step time.Duration, at time.Time, count, direction int) time.Time {
 	anchor := at.UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
 	for i := -1; i < 180; i++ {
-		slots := chartseries.EquityChartSlots(market, segment, step, anchor.AddDate(0, 0, direction*i))
+		slots := journalEquityDay(market, segments, step, anchor.AddDate(0, 0, direction*i))
 		if direction < 0 {
 			slices.Reverse(slots)
 		}
@@ -99,7 +138,11 @@ func journalChartWindow(entry predictions.TradeJournalEntry, tf string, now time
 	market := retroMarket(entry.Market)
 	symbol := strings.ToUpper(strings.TrimSpace(entry.Symbol))
 	from := entry.OpenedAt.UTC().Truncate(step).Add(-(journalChartBefore + 1) * step)
-	segment := ""
+	until, tradeEnd := now, now
+	if entry.ClosedAt != nil && entry.ClosedAt.Before(now) {
+		tradeEnd = *entry.ClosedAt
+	}
+	var segments []string
 	equity := market == "kr" || market == "us"
 	switch entry.Market {
 	case "binance":
@@ -109,25 +152,23 @@ func journalChartWindow(entry predictions.TradeJournalEntry, tf string, now time
 			symbol = "KRW-" + symbol
 		}
 	case "kr", "us":
-		segment = journalEquitySegment(market, entry.OpenedAt)
-		from = journalEquityBound(market, segment, step, entry.OpenedAt, journalChartBefore, -1)
+		segments = journalEquitySegments(market, entry.OpenedAt, tradeEnd)
+		from = journalEquityBound(market, segments, step, entry.OpenedAt, journalChartBefore, -1)
 		if entry.Market == "us" {
 			symbol = strings.NewReplacer("-", ".", "/", ".").Replace(symbol)
 		}
 	}
-	until, tradeEnd := now, now
-	if entry.ClosedAt != nil && entry.ClosedAt.Before(now) {
-		tradeEnd = *entry.ClosedAt
+	if tradeEnd.Before(now) {
 		end := tradeEnd.Add((journalChartAfter + 1) * step)
 		if equity {
-			end = journalEquityBound(market, segment, step, tradeEnd, journalChartAfter, 1)
+			end = journalEquityBound(market, segments, step, tradeEnd, journalChartAfter, 1)
 		}
 		if end.Before(until) {
 			until = end
 		}
 	}
 	return chartseries.Request{Market: market, Symbol: symbol, TF: tf,
-		From: from, Until: until, AsOf: until}, tradeEnd
+		From: from, Until: until, AsOf: now}, tradeEnd
 }
 
 func (s server) journalStoredBars(ctx context.Context, q chartseries.Request) ([]chartseries.Bar, error) {
@@ -160,7 +201,7 @@ func (s server) journalStoredBars(ctx context.Context, q chartseries.Request) ([
 		}
 		for _, b := range result.Bars {
 			if !b.At.Before(request.From) && b.At.Before(request.Until) &&
-				b.End.After(b.At) && !b.End.After(q.AsOf) {
+				b.End.After(b.At) && !b.End.After(q.Until) {
 				bars = append(bars, b)
 			}
 		}
@@ -169,43 +210,68 @@ func (s server) journalStoredBars(ctx context.Context, q chartseries.Request) ([
 	return bars, nil
 }
 
-func journalPlotBars(q chartseries.Request, bars []chartseries.Bar, opened time.Time) ([]chartseries.Bar, string) {
+func journalPlotBars(q chartseries.Request, bars []chartseries.Bar, segments []string, opened, end time.Time) []chartseries.Bar {
 	if q.Market != "kr" && q.Market != "us" || q.TF == "1d" {
-		return chartPlotBars(q, bars, true), ""
+		plot := chartPlotBars(q, bars, true)
+		if q.Market == "kr" && q.TF == "1d" {
+			plot = slices.CompactFunc(plot, func(a, b chartseries.Bar) bool {
+				return chartseries.EquityChartDate(q.Market, a.At) == chartseries.EquityChartDate(q.Market, b.At)
+			})
+		}
+		return plot
 	}
-	segment := journalEquitySegment(q.Market, opened)
 	slices.SortFunc(bars, func(a, b chartseries.Bar) int {
 		if n := a.At.Compare(b.At); n != 0 {
 			return n
 		}
 		return strings.Compare(a.Venue, b.Venue)
 	})
-	venue := ""
+	if len(bars) == 0 {
+		return nil
+	}
+	type key struct {
+		start   int64
+		segment string
+	}
+	starts := map[key]bool{}
+	journalSlots(q.Market, segments, journalChartStep(q.TF), bars[0].At, bars[len(bars)-1].End, q.Until, func(slot journalSlot) bool {
+		starts[key{slot.From.Unix(), slot.segment}] = true
+		return true
+	})
+	bars = slices.DeleteFunc(bars, func(b chartseries.Bar) bool {
+		return !starts[key{b.At.Unix(), b.Segment}]
+	})
+	type venueChoice struct {
+		venue string
+		rank  int
+	}
+	venues := map[string]venueChoice{}
 	for _, b := range bars {
-		if b.Segment != segment || !b.HasPrices() {
+		if !b.HasPrices() {
 			continue
 		}
-		if venue == "" {
-			venue = b.Venue
+		rank := 1
+		switch {
+		case !opened.Before(b.At) && opened.Before(b.End):
+			rank = 3
+		case end.After(b.At) && !end.After(b.End):
+			rank = 2
 		}
-		if !opened.Before(b.At) && opened.Before(b.End) {
-			venue = b.Venue
-			break
+		if rank > venues[b.Segment].rank {
+			venues[b.Segment] = venueChoice{b.Venue, rank}
 		}
 	}
-	bars = slices.DeleteFunc(bars, func(b chartseries.Bar) bool {
-		return b.Venue != venue || b.Segment != segment
-	})
-	return slices.CompactFunc(bars, func(a, b chartseries.Bar) bool { return a.At.Equal(b.At) }), segment
+	bars = slices.DeleteFunc(bars, func(b chartseries.Bar) bool { return b.Venue != venues[b.Segment].venue })
+	return slices.CompactFunc(bars, func(a, b chartseries.Bar) bool { return a.At.Equal(b.At) })
 }
 
 // journalSlots visits scheduled candles intersecting the interval that are
 // closed by cutoff. Return false from visit to stop at the first missing slot.
-func journalSlots(market, segment string, step time.Duration, from, until, cutoff time.Time, visit func(chartseries.Span) bool) {
+func journalSlots(market string, segments []string, step time.Duration, from, until, cutoff time.Time, visit func(journalSlot) bool) {
 	if market == "crypto" {
 		for start := from.UTC().Truncate(step); start.Before(until); start = start.Add(step) {
 			end := start.Add(step)
-			if end.After(cutoff) || !visit(chartseries.Span{From: start, Until: end}) {
+			if end.After(cutoff) || !visit(journalSlot{Span: chartseries.Span{From: start, Until: end}}) {
 				return
 			}
 		}
@@ -213,7 +279,7 @@ func journalSlots(market, segment string, step time.Duration, from, until, cutof
 	}
 	day := from.UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
 	for ; day.Before(until.Add(24 * time.Hour)); day = day.AddDate(0, 0, 1) {
-		for _, slot := range chartseries.EquityChartSlots(market, segment, step, day) {
+		for _, slot := range journalEquityDay(market, segments, step, day) {
 			if slot.From.Before(until) && slot.Until.After(from) && !slot.Until.After(cutoff) && !visit(slot) {
 				return
 			}
@@ -245,13 +311,26 @@ func (s server) journalChart(ctx context.Context, owner string, entry prediction
 	if err != nil {
 		view.Notes = append(view.Notes, "선택한 봉 단위의 저장 자료를 모두 불러오지 못했습니다.")
 	}
-	bars, segment := journalPlotBars(q, bars, entry.OpenedAt)
+	chartMarket := retroMarket(entry.Market)
+	var segments []string
+	equity := chartMarket == "kr" || chartMarket == "us"
+	if equity {
+		segments = journalEquitySegments(chartMarket, entry.OpenedAt, tradeEnd)
+	}
+	bars = journalPlotBars(q, bars, segments, entry.OpenedAt, tradeEnd)
 	var before, during, after []chartseries.Bar
 	for _, b := range bars {
+		start := b.At
+		if equity && tf == "1d" {
+			slot := chartseries.EquityChartSlots(chartMarket, "", 24*time.Hour, b.At)
+			if len(slot) != 0 {
+				start = slot[0].From
+			}
+		}
 		switch {
 		case !b.End.After(entry.OpenedAt):
 			before = append(before, b)
-		case entry.ClosedAt != nil && !b.At.Before(tradeEnd):
+		case entry.ClosedAt != nil && !start.Before(tradeEnd):
 			after = append(after, b)
 		default:
 			during = append(during, b)
@@ -260,24 +339,29 @@ func (s server) journalChart(ctx context.Context, owner string, entry prediction
 	before = before[max(0, len(before)-journalChartBefore):]
 	after = after[:min(len(after), journalChartAfter)]
 	bars = slices.Concat(before, during, after)
-	chartMarket := retroMarket(entry.Market)
 	step := journalChartStep(tf)
 	usable := func(b chartseries.Bar) bool {
 		return b.HasPrices() && (b.Expected == 0 || b.Complete)
 	}
+	slotKey := func(at time.Time) int64 {
+		if equity && tf == "1d" {
+			return chartseries.EquityChartDate(chartMarket, at)
+		}
+		return at.Unix()
+	}
 	missingSlots := func(group []chartseries.Bar, from, until, cutoff time.Time, afterClose bool) bool {
 		seen := make(map[int64]bool, len(group))
 		for _, b := range group {
-			seen[b.At.Unix()] = usable(b)
+			seen[slotKey(b.At)] = usable(b)
 		}
 		missing := false
 		expected := 0
-		journalSlots(chartMarket, segment, step, from, until, cutoff, func(slot chartseries.Span) bool {
+		journalSlots(chartMarket, segments, step, from, until, cutoff, func(slot journalSlot) bool {
 			if afterClose && slot.From.Before(from) {
 				return true
 			}
 			expected++
-			missing = !seen[slot.From.Unix()]
+			missing = !seen[slotKey(slot.From)]
 			return !missing && (!afterClose || expected < journalChartAfter)
 		})
 		return missing
@@ -286,11 +370,11 @@ func (s server) journalChart(ctx context.Context, owner string, entry prediction
 		view.Notes = append(view.Notes, "진입 전 봉 자료가 부족합니다.")
 	}
 	// The entry candle belongs to the trade, even when it starts before entry.
-	duringMissing := missingSlots(during, entry.OpenedAt, tradeEnd, q.AsOf, false)
+	duringMissing := missingSlots(during, entry.OpenedAt, tradeEnd, q.Until, false)
 	if len(bars) == 0 || duringMissing {
 		view.Notes = append(view.Notes, "진입부터 청산 또는 현재까지 봉 자료가 일부 또는 전부 없습니다.")
 	}
-	if entry.ClosedAt != nil && tradeEnd.Before(now) && missingSlots(after, tradeEnd, q.Until, q.AsOf, true) {
+	if entry.ClosedAt != nil && tradeEnd.Before(now) && missingSlots(after, tradeEnd, q.Until, q.Until, true) {
 		view.Notes = append(view.Notes, "청산 후 봉 자료가 부족합니다.")
 	}
 	bars = slices.DeleteFunc(bars, func(b chartseries.Bar) bool {
@@ -311,7 +395,7 @@ func (s server) journalChart(ctx context.Context, owner string, entry prediction
 			view.Notes = append(view.Notes, "원본 연습 기록의 구간을 불러오지 못했습니다.")
 		}
 	}
-	view.Plot = buildJournalChart(bars, entry, tradeEnd, zone, q.AsOf)
+	view.Plot = buildJournalChart(bars, entry, tradeEnd, zone, q.Until)
 	return view
 }
 
