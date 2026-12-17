@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -131,5 +132,63 @@ func TestCriteriaToolsReturnClosedErrors(t *testing.T) {
 	}
 	if len(store.rows) != 0 {
 		t.Fatal("invalid writes reached persistence")
+	}
+}
+
+func TestCriteriaToolsExecutionRulesAndStateMeaning(t *testing.T) {
+	store := &criteriaMemory{}
+	s := predServer(t, Options{Criteria: store})
+	result, rpcErr := s.rpc(t, "tools/list", map[string]any{})
+	var list struct {
+		Tools []struct {
+			Name, Description string
+			InputSchema       struct {
+				Properties map[string]json.RawMessage
+				Required   []string
+			}
+		}
+	}
+	if err := json.Unmarshal(result, &list); err != nil || rpcErr != nil {
+		t.Fatalf("tools/list = %s, %v, %v", result, rpcErr, err)
+	}
+	count := 0
+	for _, tool := range list.Tools {
+		if !strings.HasPrefix(tool.Name, "criterion_") {
+			continue
+		}
+		count++
+		for _, meaning := range []string{"Draft and paused do nothing", "future mock runner may use this version",
+			"No runner reads it today", "only to this version's mock_account, never to a live account"} {
+			if !strings.Contains(tool.Description, meaning) {
+				t.Errorf("%s description missing %q", tool.Name, meaning)
+			}
+		}
+		if tool.Name == "criterion_save" {
+			for _, field := range []string{"stop_trigger", "stop_buffer", "partial", "entry_ladder"} {
+				if tool.InputSchema.Properties[field] == nil || slices.Contains(tool.InputSchema.Required, field) {
+					t.Errorf("save schema should expose %s as optional", field)
+				}
+			}
+		}
+	}
+	if count != 4 {
+		t.Fatalf("listed %d criteria tools, want 4", count)
+	}
+	args := criterionArgs()
+	args["entry_rule"] = "limit_at_level"
+	args["stop_trigger"] = "close"
+	args["stop_buffer"] = map[string]any{"kind": "pct", "value": 2}
+	args["partial"] = "half_at_t1_then_stop_to_entry"
+	args["entry_ladder"] = []map[string]any{{"position": "top", "weight": .5}, {"position": "bottom", "weight": .5}}
+	save := s.call(t, "criterion_save", args)
+	state := s.call(t, "criterion_set_state", map[string]any{"key": "kr-fakeout", "state": "active"})
+	for _, response := range []toolResult{save, state} {
+		var v predictions.CriterionVersion
+		if err := json.Unmarshal(response.StructuredContent, &v); err != nil || response.IsError ||
+			v.StopTrigger != "close" || v.Partial != "half_at_t1_then_stop_to_entry" ||
+			v.StopBuffer != (predictions.CriterionStopBuffer{Kind: "pct", Value: 2}) ||
+			!slices.Equal(v.EntryLadder, []predictions.CriterionEntryLevel{{Position: "top", Weight: .5}, {Position: "bottom", Weight: .5}}) {
+			t.Fatalf("rules round trip = %s, %v", response.StructuredContent, err)
+		}
 	}
 }
