@@ -130,7 +130,7 @@ func TestTopDownMigrationDownAndUp(t *testing.T) {
 }
 
 func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
-	const version = "0023_chart_practice_top_down_platform"
+	const version = "0024_chart_practice_top_down_platform"
 	owner := newTestStore(t)
 	ctx := context.Background()
 	migrations, err := Migrations()
@@ -138,7 +138,7 @@ func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
 		t.Fatalf("migrations: %v", err)
 	}
 	var platform Migration
-	criteriaApplied := false
+	criteriaApplied, vocabularyApplied := false, false
 	for _, m := range migrations {
 		if m.Version == version {
 			platform = m
@@ -148,9 +148,10 @@ func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		criteriaApplied = criteriaApplied || m.Version == "0022_criterion_execution_rules"
+		vocabularyApplied = vocabularyApplied || m.Version == "0023_criterion_learning_vocabulary"
 	}
-	if !criteriaApplied {
-		t.Fatal("criteria migration must precede the platform migration")
+	if !criteriaApplied || !vocabularyApplied {
+		t.Fatal("both criteria migrations must precede the platform migration")
 	}
 	s := practiceServeStore(t, owner)
 	row := validTopDownPracticeRow()
