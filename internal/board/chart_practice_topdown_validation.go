@@ -21,9 +21,6 @@ type topDownRiskPreviewRow struct {
 func parseTopDownForm(r *http.Request, market, symbol, currentTF string, trigger chartBar, zoneBars []chartBar) (predictions.TopDownPracticeRow, bool) {
 	value := func(name string) string { return strings.TrimSpace(r.PostFormValue(name)) }
 	deadline, deadlineErr := strconv.Atoi(value("td_deadline"))
-	if deadlineErr != nil {
-		deadline = 0 // no rule accepts it
-	}
 	row := predictions.TopDownPracticeRow{
 		Market: market, Symbol: symbol,
 		HTF: value("td_htf"), HTFTrend: value("td_htf_trend"), ZoneTF: value("td_zone_tf"), TriggerTF: value("td_trigger_tf"),
@@ -31,7 +28,7 @@ func parseTopDownForm(r *http.Request, market, symbol, currentTF string, trigger
 		Target: value("td_target"), Target2: value("td_target2"), Deadline: deadline,
 		EvidenceOther: value("td_evidence_other"), Note: value("td_note"),
 	}
-	valid := value("kind") == predictions.PracticeTopDown && row.TriggerTF == currentTF &&
+	valid := deadlineErr == nil && value("kind") == predictions.PracticeTopDown && row.TriggerTF == currentTF &&
 		topdown.Check(&row, topDownCorners(r), r.PostForm["td_evidence"], trigger, zoneBars) == ""
 	return row, valid
 }
