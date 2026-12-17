@@ -160,7 +160,7 @@ func registerTopDownRecord(s *gmcp.Server, store TopDownStore, klines KlineReade
 		Description: "Store one three-timeframe (top-down) practice plan from a chart replay and return the stored row. It appears in the board's practice journal. " +
 			"The checks are those of the board's own practice form. The chart timeframes allow one combination today: market binance, htf 1d, zone_tf 4h, trigger_tf 1h. " +
 			"trigger_at is the replay cutoff: the instant the replay was stopped. The trigger bar is the last trigger_tf bar closed at or before it, " +
-			"and the stored trigger_at is that bar's open time (trigger_closed_at says when it closed). " +
+			"and the stored trigger_at is that bar's open time (trigger_closed_at says when it closed). The row is refused when that bar is missing. " +
 			"zone_start_at and zone_end_at are the open times of two different closed zone_tf bars, ending by the trigger close; zone_top and zone_bottom are the box prices. " +
 			"Prices are exact decimal strings. Rows are append-only. The outcome is not stored; chart_practice_topdown_list computes it.",
 		InputSchema: closedObject(
@@ -243,6 +243,11 @@ func recordTopDown(ctx context.Context, store TopDownStore, klines KlineReader, 
 		return none, err
 	}
 	trigger := lower[len(lower)-1]
+	// The newest bar returned is the trigger only if it is the one that closed
+	// last: a gap at the cutoff would move the trigger to an older bar.
+	if !trigger.End.Equal(cutoff.Truncate(topdown.Step(row.Market, row.TriggerTF))) {
+		return none, toolErr(codeIncompleteHistory, "the last "+row.TriggerTF+" bar closed at or before the cutoff is missing; nothing was stored")
+	}
 	middle, err := window(row.ZoneTF, trigger.End)
 	if err != nil {
 		return none, err

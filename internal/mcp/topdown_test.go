@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -185,6 +186,25 @@ func TestTopDownRecordStoresTheBoardShapedRow(t *testing.T) {
 	}
 	if out.SealedWindow || out.SealedWindowNote != "" {
 		t.Errorf("sealed outside the window: %+v", out)
+	}
+}
+
+// A bar missing at the cutoff must not move the trigger back to an older bar.
+func TestTopDownRecordRefusesAGapAtTheCutoff(t *testing.T) {
+	fixTopDownClock(t)
+	trigger := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	mem := &memTopDown{}
+	gapped := topDownServer(t, mem, madeKlines{until: tdNow, missing: map[time.Time]bool{trigger: true}})
+	tr := gapped.call(t, "chart_practice_topdown_record", topDownArgs(trigger))
+	if !tr.IsError || !strings.Contains(fmt.Sprintf("%s", tr.Content), codeIncompleteHistory) || len(mem.rows) != 0 {
+		t.Fatalf("result = %+v, stored %d rows", tr, len(mem.rows))
+	}
+	// A cutoff on the bar's close takes that bar.
+	args := topDownArgs(trigger)
+	args["trigger_at"] = trigger.Add(time.Hour).Format(time.RFC3339)
+	out := decodeContent[topDownRecordOut](t, topDownServer(t, mem, madeKlines{until: tdNow}).call(t, "chart_practice_topdown_record", args))
+	if !out.Row.TriggerAt.Equal(trigger) {
+		t.Errorf("trigger = %v", out.Row.TriggerAt)
 	}
 }
 
