@@ -132,6 +132,25 @@ func TestMCPQuizSaveCountsSchemaAndDomainRefusalsOnce(t *testing.T) {
 	}
 }
 
+func TestMCPQuizMalformedArgumentsCountForVerifiedWriter(t *testing.T) {
+	store := &comparisonQuizFixture{}
+	h, err := NewHandler(Options{Profile: "retro", Quiz: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{QuizWriter: "writer-a"})))
+	}))
+	t.Cleanup(srv.Close)
+	s := &retroServer{mcp: srv, logs: &bytes.Buffer{}}
+	result, wireErr := s.rpc(t, "tools/call", map[string]any{"name": "quiz_question_save", "arguments": []any{}})
+	var tr toolResult
+	if wireErr != nil || json.Unmarshal(result, &tr) != nil || !tr.IsError ||
+		!slices.Equal(store.refused, []string{"writer-a"}) || len(store.refusedRequestIDs) != 1 || store.refusedRequestIDs[0] != nil {
+		t.Fatalf("result = %s, wire error = %s, refusals = %v", result, wireErr, store.refused)
+	}
+}
+
 func TestQuiz12hBarAlignmentMatchesChartAndRetro(t *testing.T) {
 	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	cutoff := start.Add(24 * time.Hour)
@@ -167,12 +186,10 @@ func TestQuiz12hBarAlignmentMatchesChartAndRetro(t *testing.T) {
 					t.Errorf("anchor at hour %d: %s", hour, result.text())
 				}
 			}
-			bars := decode[barsUntilOut](t, s.call(t, "chart_bars_until", map[string]any{
+			if tr := s.call(t, "chart_bars_until", map[string]any{
 				"symbol": "UPBIT:BTCKRW", "tf": "12h", "cutoff": cutoff.Format(time.RFC3339), "count": 2,
-			}))
-			if len(bars.Bars) != 2 || !bars.Bars[0].OpenAt.Equal(start) || !bars.Bars[1].OpenAt.Equal(start.Add(12*time.Hour)) ||
-				!bars.Bars[1].CloseAt.Equal(cutoff) || bars.Bars[0].Low != "9" || bars.Bars[0].High != "11" {
-				t.Fatalf("12h bars = %+v", bars)
+			}); !tr.IsError {
+				t.Fatal("chart_bars_until must retain main's timeframe contract")
 			}
 		})
 	}
@@ -213,7 +230,7 @@ func TestMCPQuizRequestRateAndStatsTools(t *testing.T) {
 	}))
 	list := decode[struct{ Requests []predictions.QuizRequest }](t, s.call(t, "quiz_request_list", map[string]any{}))
 	rated := decode[quizCreatedID](t, s.call(t, "quiz_question_rate", map[string]any{
-		"question_id": 2, "rater": "operator", "clarity": 4, "usefulness": 5, "key_correct": "partly", "difficulty": "hard", "note": "검토",
+		"question_id": 2, "rater": "assistant-a", "clarity": 4, "usefulness": 5, "key_correct": "partly", "difficulty": "hard", "note": "검토",
 	}))
 	stats := decode[struct{ Writers []predictions.QuizWriterStats }](t, s.call(t, "quiz_writer_stats", map[string]any{
 		"from": "2026-04-01T00:00:00Z", "to": "2026-04-03T00:00:00Z", "request_id": created.ID,
@@ -267,57 +284,10 @@ func TestQuizQuestionSaveSchemaShowsLectureMapInBothFields(t *testing.T) {
 	t.Fatal("quiz_question_save is missing")
 }
 
-func TestChartBarsUntil12hReturnsFullChartHistory(t *testing.T) {
-	s := predServer(t, Options{Predictions: &memStore{}, Chart: structureChartSource{}})
-	cutoff := time.Date(2026, 6, 30, 12, 0, 0, 0, time.UTC)
-	bars := decode[barsUntilOut](t, s.call(t, "chart_bars_until", map[string]any{
-		"symbol": "BINANCE:BTCUSDT", "tf": "12h", "cutoff": cutoff.Format(time.RFC3339), "count": 500,
-	}))
-	if len(bars.Bars) != 500 || !bars.Bars[0].OpenAt.Equal(cutoff.Add(-500*12*time.Hour)) ||
-		!bars.Bars[499].CloseAt.Equal(cutoff) || bars.SkippedUnknown != 0 {
-		t.Fatalf("complete chart returned %d bars and %d skipped", len(bars.Bars), bars.SkippedUnknown)
-	}
-}
+type unavailableQuizChart struct{ err error }
 
-func TestChartBarsUntil12hRetroSkipsIncompleteNewestBucket(t *testing.T) {
-	latest := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-	cutoff := latest.Add(12 * time.Hour)
-	for _, tc := range []struct {
-		name    string
-		start   time.Time
-		skipped int
-	}{
-		{"same window", latest.Add(-12 * time.Hour), 1},
-		{"older window", latest.Add(-60 * time.Hour), 5},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			retro := &fakeRetro{get: func(q *autotrader.GetBarsParams) autotrader.Result {
-				var rows []map[string]any
-				for _, open := range []time.Time{tc.start, tc.start.Add(4 * time.Hour), tc.start.Add(8 * time.Hour),
-					latest, latest.Add(4 * time.Hour), latest.Add(8 * time.Hour)} {
-					day := kstDate(open)
-					if !day.Before(q.From.Time) && !day.After(q.To.Time) {
-						rows = append(rows, upbitRow(open, "100", open.Equal(latest.Add(4*time.Hour))))
-					}
-				}
-				return page(rows...)
-			}}
-			s := predServer(t, Options{Predictions: &memStore{}, Retro: retro})
-			bars := decode[barsUntilOut](t, s.call(t, "chart_bars_until", map[string]any{
-				"symbol": "UPBIT:BTCKRW", "tf": "12h", "cutoff": cutoff.Format(time.RFC3339), "count": 1,
-			}))
-			if len(bars.Bars) != 1 || !bars.Bars[0].OpenAt.Equal(tc.start) || !bars.Bars[0].CloseAt.Equal(tc.start.Add(12*time.Hour)) ||
-				bars.SkippedUnknown != tc.skipped {
-				t.Fatalf("history with newest half-day incomplete: %+v", bars)
-			}
-		})
-	}
-}
-
-type unavailableQuizChart struct{}
-
-func (unavailableQuizChart) Bars(context.Context, chartapi.Query) (chartapi.Response, error) {
-	return chartapi.Response{}, chartapi.ErrUnavailable
+func (c unavailableQuizChart) Bars(context.Context, chartapi.Query) (chartapi.Response, error) {
+	return chartapi.Response{}, c.err
 }
 
 func TestMCPQuizSaveCountsUnsupportedSymbolsButNotReaderFailures(t *testing.T) {
@@ -328,8 +298,9 @@ func TestMCPQuizSaveCountsUnsupportedSymbolsButNotReaderFailures(t *testing.T) {
 	}{
 		{"unsupported market", "NYSE:ABC", codeUnsupportedSymbol, structureChartSource{}, true},
 		{"unsupported quote", "BINANCE:ETHBTC", codeUnsupportedSymbol, structureChartSource{}, true},
+		{"chart series not found", "BINANCE:BTCUSDT", codeUnsupportedSymbol, unavailableQuizChart{chartapi.ErrUnsupported}, true},
 		{"no stored reader", "BINANCE:BTCUSDT", codeNotConfigured, nil, false},
-		{"reader unavailable", "BINANCE:BTCUSDT", codeUpstream, unavailableQuizChart{}, false},
+		{"reader unavailable", "BINANCE:BTCUSDT", codeUpstream, unavailableQuizChart{chartapi.ErrUnavailable}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &comparisonQuizFixture{}
@@ -355,6 +326,76 @@ func TestMCPQuizSaveCountsUnsupportedSymbolsButNotReaderFailures(t *testing.T) {
 				}
 			} else if len(store.refused) != 0 {
 				t.Fatalf("reader failure was counted as refusal: %v", store.refused)
+			}
+		})
+	}
+}
+
+func TestQuizMCPRatingUsesBoardOperatorKey(t *testing.T) {
+	store := &comparisonQuizFixture{}
+	h, err := NewHandler(Options{Profile: "retro", Quiz: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const email = "Operator@example.com"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: email})))
+	}))
+	t.Cleanup(srv.Close)
+	s := &retroServer{mcp: srv, logs: &bytes.Buffer{}}
+	args := map[string]any{"question_id": 2, "rater": "operator", "clarity": 5, "key_correct": "yes", "usefulness": 5, "difficulty": "right"}
+	decode[quizCreatedID](t, s.call(t, "quiz_question_rate", args))
+	if got, want := store.rating.Rater, predictions.QuizOperatorRaterKey(email); got != want {
+		t.Fatalf("rater = %q, board key = %q", got, want)
+	}
+	args["rater"] = store.rating.Rater
+	if tr := s.call(t, "quiz_question_rate", args); !tr.IsError {
+		t.Fatal("accepted a caller-supplied operator key")
+	}
+	args["rater"] = "assistant-a"
+	decode[quizCreatedID](t, s.call(t, "quiz_question_rate", args))
+	if store.rating.Rater != "assistant-a" {
+		t.Fatalf("assistant rater = %q", store.rating.Rater)
+	}
+}
+
+func TestQuizRequestAndStatsRejectSubMicrosecondBounds(t *testing.T) {
+	s := predServer(t, Options{Quiz: &comparisonQuizFixture{}})
+	in := map[string]any{"market": "upbit", "concepts": []string{"fakeout"}, "count": 1, "deadline": "2099-04-04T00:00:00Z",
+		"date_from": "2026-04-01T00:00:00.000000001Z", "date_to": "2026-04-02T00:00:00Z"}
+	if tr := s.call(t, "quiz_request_create", in); !tr.IsError {
+		t.Fatal("request accepted a sub-microsecond bound")
+	}
+	filter := map[string]any{"from": "2026-04-01T00:00:00.000000001Z", "to": "2026-04-02T00:00:00Z"}
+	if tr := s.call(t, "quiz_writer_stats", filter); !tr.IsError {
+		t.Fatal("stats accepted a sub-microsecond bound")
+	}
+}
+
+func TestQuiz12hRejectsMissingOrPartialStoredConstituent(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		chart chartapi.Source
+		retro Retro
+	}{
+		{name: "chart missing minute", chart: structureChartSource{incomplete: start.Add(4 * time.Hour)}},
+		{name: "retro partial candle", retro: &fakeRetro{get: func(_ *autotrader.GetBarsParams) autotrader.Result {
+			middle := upbitRow(start.Add(4*time.Hour), "100", false)
+			middle["coverage_reason"] = autotrader.CollectionUnproven
+			return page(upbitRow(start, "100", false), middle, upbitRow(start.Add(8*time.Hour), "100", false))
+		}}},
+		{name: "retro missing candle", retro: &fakeRetro{get: func(_ *autotrader.GetBarsParams) autotrader.Result {
+			return page(upbitRow(start, "100", false), upbitRow(start.Add(8*time.Hour), "100", false))
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &comparisonQuizFixture{}
+			s := predServer(t, Options{Quiz: store, Chart: tc.chart, Retro: tc.retro})
+			args := syntheticQuizSave()
+			args["author"], args["symbol"], args["tf"], args["cutoff_at"] = "writer-a", "UPBIT:BTCKRW", "12h", start.Add(12*time.Hour).Format(time.RFC3339)
+			if tr := s.call(t, "quiz_question_save", args); !tr.IsError || !strings.Contains(tr.text(), "no stored closed bar") {
+				t.Fatalf("incomplete 12h save: %s", tr.text())
 			}
 		})
 	}

@@ -67,14 +67,14 @@ func TestQuizBoardRatesOnlyRevealedQuestionsAndShowsWriterStats(t *testing.T) {
 		t.Fatalf("open rating status = %d", w.Code)
 	}
 	store.revealed = true
-	if w := do("GET", "/quiz/9", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "/quiz/9/rate") || !strings.Contains(w.Body.String(), "writer-a") || !strings.Contains(w.Body.String(), "봉인 검증 기간") {
+	if w := do("GET", "/quiz/9", "", ""); w.Code != 200 || w.Header().Get("Referrer-Policy") != "same-origin" || !strings.Contains(w.Body.String(), "/quiz/9/rate") || !strings.Contains(w.Body.String(), "writer-a") || !strings.Contains(w.Body.String(), "봉인 검증 기간") {
 		t.Fatalf("revealed detail = %d %s", w.Code, w.Body.String())
 	}
 	if w := do("POST", "/quiz/9/rate", form, "https://elsewhere.example"); w.Code != 403 {
 		t.Fatalf("cross-origin rating status = %d", w.Code)
 	}
 	if w := do("POST", "/quiz/9/rate", form, "https://board.example"); w.Code != 303 || w.Header().Get("Location") != "/quiz/9?rated=1" ||
-		store.rating != (predictions.QuizRating{QuestionID: 9, Rater: store.rating.Rater, Clarity: 4, Usefulness: 5, KeyCorrect: "yes", Difficulty: "right"}) {
+		store.rating != (predictions.QuizRating{QuestionID: 9, Rater: predictions.QuizOperatorRaterKey(operatorEmail), Clarity: 4, Usefulness: 5, KeyCorrect: "yes", Difficulty: "right"}) {
 		t.Fatalf("rated = %d %s, rating = %+v", w.Code, w.Header().Get("Location"), store.rating)
 	}
 	firstRater := store.rating.Rater

@@ -3,8 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
-	"slices"
 	"strings"
 	"time"
 
@@ -38,62 +38,71 @@ func quizWriterAuthor(ctx context.Context, supplied *string) (string, error) {
 	return *supplied, nil
 }
 
-type quizSaveEnteredKey struct{}
-
-// The SDK returns schema and decoding errors before entering the typed
-// handler. That handler counts its own domain refusals.
-func countQuizSchemaRefusals(store quizComparisonStore) gmcp.Middleware {
+// Count both SDK rejections and save validation errors at the call boundary.
+func countQuizSaveRefusals(store quizComparisonStore) gmcp.Middleware {
 	return func(next gmcp.MethodHandler) gmcp.MethodHandler {
 		return func(ctx context.Context, method string, req gmcp.Request) (gmcp.Result, error) {
 			call, ok := req.(*gmcp.CallToolRequest)
 			if method != "tools/call" || !ok || call.Params == nil || call.Params.Name != "quiz_question_save" {
 				return next(ctx, method, req)
 			}
-			entered := false
-			result, err := next(context.WithValue(ctx, quizSaveEnteredKey{}, &entered), method, req)
+			result, err := next(ctx, method, req)
 			out, ok := result.(*gmcp.CallToolResult)
-			if entered || err != nil || !ok || !out.IsError {
+			if err != nil || !ok || !out.IsError {
 				return result, err
 			}
+			if len(out.Content) > 0 {
+				if msg, ok := out.Content[0].(*gmcp.TextContent); ok {
+					code, _, _ := strings.Cut(msg.Text, " · ")
+					switch code {
+					case codeNotConfigured, codeUpstream, codeStoreUnavailable:
+						return result, err
+					}
+				}
+			}
+			identity, _ := auth.IdentityFrom(ctx)
+			author := identity.QuizWriter
 			var args struct {
 				Author    json.RawMessage `json:"author"`
 				RequestID json.RawMessage `json:"request_id"`
 			}
-			if json.Unmarshal(call.Params.Arguments, &args) != nil && len(call.Params.Arguments) != 0 {
-				return result, err
+			var requestID *int64
+			if json.Unmarshal(call.Params.Arguments, &args) == nil {
+				if author == "" {
+					_ = json.Unmarshal(args.Author, &author)
+				}
+				if json.Unmarshal(args.RequestID, &requestID) != nil || (requestID != nil && *requestID < 1) {
+					requestID = nil
+				}
 			}
-			var supplied *string
-			_ = json.Unmarshal(args.Author, &supplied)
-			author, _ := quizWriterAuthor(ctx, supplied)
 			if strings.TrimSpace(author) == "" || len(author) > predictions.MaxAuthor {
 				return result, err
 			}
-			var requestID *int64
-			if json.Unmarshal(args.RequestID, &requestID) != nil || (requestID != nil && *requestID < 1) {
-				requestID = nil
-			}
 			if err := store.RecordQuizSaveRefusal(ctx, author, requestID); err != nil {
-				return nil, quizStoreError(err)
+				var failed gmcp.CallToolResult
+				failed.SetError(quizStoreError(err))
+				return &failed, nil
 			}
 			return result, err
 		}
 	}
 }
 
-// quizUnsupportedSymbol is a submission error, unlike a reader outage.
-type quizUnsupportedSymbol struct{ error }
-
 func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro Retro, chart chartapi.Source) error {
 	sym, err := parseChartSymbol(q.Symbol)
 	if err != nil {
-		return &quizUnsupportedSymbol{err}
+		return err
 	}
 	step := predictions.QuizTimeframes[q.TF]
+	sourceTF, sourceStep := q.TF, step
+	if q.TF == "12h" {
+		sourceTF, sourceStep = "4h", 4*time.Hour
+	}
 	var series chartapi.Series
 	if chart != nil {
 		series, err = chartapi.Route(sym.Exchange, sym.Ticker)
 		if err != nil {
-			return &quizUnsupportedSymbol{toolErr(codeUnsupportedSymbol, "the chart API does not store this series")}
+			return toolErr(codeUnsupportedSymbol, "the chart API does not store this series")
 		}
 	} else if sym.Exchange != "UPBIT" || retro == nil {
 		return toolErr(codeNotConfigured, "a stored chart reader is required to verify quiz bars")
@@ -101,94 +110,52 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 
 	return q.CheckQuizBars(ctx, func(ctx context.Context, open time.Time) (predictions.QuizBar, error) {
 		end := open.Add(step)
-		if end.After(q.CutoffAt) || (q.TF == "12h" && !open.Truncate(step).Equal(open)) {
+		if end.After(q.CutoffAt) || ((chart != nil || q.TF == "12h") && !open.Truncate(step).Equal(open)) {
 			return predictions.QuizBar{}, nil
 		}
+		count := int(step / sourceStep)
 		if chart != nil {
-			if !open.Truncate(step).Equal(open) {
-				return predictions.QuizBar{}, nil
+			bars, err := chartapi.Window(ctx, chart, series, sourceStep, open, end)
+			if errors.Is(err, chartapi.ErrUnsupported) {
+				return predictions.QuizBar{}, toolErr(codeUnsupportedSymbol, "the chart API does not store this series")
 			}
-			bars, err := chartapi.Window(ctx, chart, series, step, open, end)
 			if err != nil {
 				return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
 			}
-			if answer := bars[open]; answer.Outcome == chartapi.Confirmed {
-				return predictions.QuizBar{Low: answer.Bar.Low, High: answer.Bar.High}, nil
-			}
-			return predictions.QuizBar{}, nil
+			return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
+				answer := bars[at]
+				return answer.Bar.Low, answer.Bar.High, answer.Outcome == chartapi.Confirmed
+			}), nil
 		}
-		_, rows, _, err := loadBarsUntil(ctx, retro, nil, nil, nil, sym, q.TF, step, end, 1)
+		bars, _, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, end, count)
 		if err != nil {
 			return predictions.QuizBar{}, err
 		}
-		if len(rows) == 1 && rows[0].OpenAt.Equal(open) && !rows[0].CloseAt.After(end) && !rows[0].Partial {
-			return predictions.QuizBar{Low: rows[0].Low, High: rows[0].High}, nil
-		}
-		return predictions.QuizBar{}, nil
+		return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
+			bar, ok := bars[at]
+			return bar.Low, bar.High, ok && !bar.Partial && bar.MissingReason == ""
+		}), nil
 	})
 }
 
-// upbit12hFrom4h selects the newest complete UTC half-days from the candles
-// read so far. The caller keeps reading older windows to fill the request.
-func upbit12hFrom4h(byOpen map[time.Time]chartBarOut, cutoff time.Time, count int) ([]chartBarOut, int) {
-	const span = 12 * time.Hour
-	oldest := cutoff
-	for open := range byOpen {
-		if start := open.Truncate(span); start.Before(oldest) {
-			oldest = start
-		}
-	}
-	bars := make([]chartBarOut, 0, count)
-	skipped := 0
-	for start := cutoff.Add(-span); !start.Before(oldest) && len(bars) < count; start = start.Add(-span) {
-		bar, ok := foldUpbit12h(byOpen, start)
-		if !ok {
-			skipped++
-			continue
-		}
-		bars = append(bars, bar)
-	}
-	slices.Reverse(bars)
-	return bars, skipped
-}
-
-func foldUpbit12h(byOpen map[time.Time]chartBarOut, start time.Time) (chartBarOut, bool) {
-	const step = 4 * time.Hour
+func quizCitedRange(open, end time.Time, step time.Duration, lookup func(time.Time) (string, string, bool)) predictions.QuizBar {
+	var out predictions.QuizBar
 	var low, high *big.Rat
-	out := chartBarOut{OpenAt: start, CloseAt: start.Add(3 * step)}
-	volume := new(big.Rat)
-	haveVolume := true
-	volumeScale := 0
-	for i := range 3 {
-		row, ok := byOpen[start.Add(time.Duration(i)*step)]
-		l, haveLow := new(big.Rat).SetString(row.Low)
-		h, haveHigh := new(big.Rat).SetString(row.High)
-		if !ok || row.Partial || !haveLow || !haveHigh || l.Cmp(h) > 0 {
-			return chartBarOut{}, false
+	for at := open; at.Before(end); at = at.Add(step) {
+		lowText, highText, ok := lookup(at)
+		l, haveLow := new(big.Rat).SetString(lowText)
+		h, haveHigh := new(big.Rat).SetString(highText)
+		if !ok || !haveLow || !haveHigh || l.Cmp(h) > 0 {
+			return predictions.QuizBar{}
 		}
-		if i == 0 {
-			out.Open = row.Open
-		}
-		out.Close = row.Close
 		if low == nil || l.Cmp(low) < 0 {
-			low, out.Low = l, row.Low
+			low, out.Low = l, lowText
 		}
 		if high == nil || h.Cmp(high) > 0 {
-			high, out.High = h, row.High
-		}
-		if v, ok := new(big.Rat).SetString(row.Volume); ok {
-			volume.Add(volume, v)
-			if _, fraction, ok := strings.Cut(row.Volume, "."); ok {
-				volumeScale = max(volumeScale, len(fraction))
-			}
-		} else {
-			haveVolume = false
+			high, out.High = h, highText
 		}
 	}
-	if haveVolume {
-		out.Volume = volume.FloatString(volumeScale)
-	}
-	return out, true
+	return out
 }
 
 func quizComparisonTools(store quizComparisonStore) []tool {
@@ -219,6 +186,17 @@ func registerQuizRate(s *gmcp.Server, store quizComparisonStore) {
 		}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictions.QuizRating) (*gmcp.CallToolResult, quizCreatedID, error) {
+		in.Rater = strings.TrimSpace(in.Rater)
+		switch key := strings.ToLower(in.Rater); {
+		case key == predictions.GraderOperator:
+			identity, _ := auth.IdentityFrom(ctx)
+			if identity.Email == "" {
+				return nil, quizCreatedID{}, toolErr(codeRejected, "an operator rating needs a verified operator email")
+			}
+			in.Rater = predictions.QuizOperatorRaterKey(identity.Email)
+		case strings.HasPrefix(key, "operator"):
+			return nil, quizCreatedID{}, toolErr(codeInvalidArgument, "operator rater names are reserved")
+		}
 		id, err := store.RateQuizQuestion(ctx, in)
 		if err != nil {
 			return nil, quizCreatedID{}, quizStoreError(err)
@@ -236,6 +214,14 @@ type quizRequestIn struct {
 	Deadline string   `json:"deadline"`
 }
 
+func parseQuizInstant(value string) (time.Time, error) {
+	at, err := time.Parse(time.RFC3339, value)
+	if err == nil && !at.Equal(at.Truncate(time.Microsecond)) {
+		return time.Time{}, errors.New("timestamp must be representable at microsecond precision")
+	}
+	return at, err
+}
+
 func registerQuizRequestCreate(s *gmcp.Server, store quizComparisonStore) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
@@ -250,11 +236,11 @@ func registerQuizRequestCreate(s *gmcp.Server, store quizComparisonStore) {
 		}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizRequestIn) (*gmcp.CallToolResult, predictions.QuizRequest, error) {
-		from, e1 := time.Parse(time.RFC3339, in.DateFrom)
-		to, e2 := time.Parse(time.RFC3339, in.DateTo)
-		deadline, e3 := time.Parse(time.RFC3339, in.Deadline)
+		from, e1 := parseQuizInstant(in.DateFrom)
+		to, e2 := parseQuizInstant(in.DateTo)
+		deadline, e3 := parseQuizInstant(in.Deadline)
 		if e1 != nil || e2 != nil || e3 != nil {
-			return nil, predictions.QuizRequest{}, toolErr(codeInvalidArgument, "date_from, date_to and deadline must be RFC3339")
+			return nil, predictions.QuizRequest{}, toolErr(codeInvalidArgument, "date_from, date_to and deadline must be RFC3339 at microsecond precision")
 		}
 		row, err := store.CreateQuizRequest(ctx, predictions.QuizRequestSpec{
 			Concepts: in.Concepts, Market: in.Market, DateFrom: from, DateTo: to, Count: in.Count, Deadline: deadline,
@@ -308,10 +294,10 @@ func registerQuizWriterStats(s *gmcp.Server, store quizComparisonStore) {
 		}),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in input) (*gmcp.CallToolResult, output, error) {
-		from, e1 := time.Parse(time.RFC3339, in.From)
-		to, e2 := time.Parse(time.RFC3339, in.To)
+		from, e1 := parseQuizInstant(in.From)
+		to, e2 := parseQuizInstant(in.To)
 		if e1 != nil || e2 != nil {
-			return nil, output{}, toolErr(codeInvalidArgument, "from and to must be RFC3339")
+			return nil, output{}, toolErr(codeInvalidArgument, "from and to must be RFC3339 at microsecond precision")
 		}
 		rows, err := store.QuizWriterStats(ctx, predictions.QuizWriterFilter{From: from, To: to, RequestID: in.RequestID})
 		if err != nil {

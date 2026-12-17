@@ -2,7 +2,9 @@ package predictions
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +14,11 @@ import (
 )
 
 const MaxQuizRatingNote = 500
+
+func QuizOperatorRaterKey(email string) string {
+	hash := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return fmt.Sprintf("operator-%x", hash[:16])
+}
 
 type QuizRating struct {
 	QuestionID int64  `json:"question_id"`
@@ -68,6 +75,12 @@ var quizSealedFrom = time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
 var quizSealedTo = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func quizCrypto(market string) bool { return market == "binance" || market == "upbit" }
+
+// QuizSealed marks crypto cutoffs inside the half-open sealed window.
+func QuizSealed(symbol string, cutoff time.Time) bool {
+	market, _, _ := strings.Cut(strings.ToLower(symbol), ":")
+	return quizCrypto(market) && !cutoff.Before(quizSealedFrom) && cutoff.Before(quizSealedTo)
+}
 
 const QuizSealedNote = "This date is inside a sealed test window (2026-07-01 to 2026-12-31 UTC). The row is stored."
 
@@ -220,7 +233,9 @@ WITH cohort AS (
 	FROM factortrail.quiz_questions q JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	WHERE q.created_at >= $1 AND q.created_at < $2 AND ($3::bigint IS NULL OR q.request_id = $3)
 ), written AS (
-	SELECT author, count(*) AS written, count(revealed_at) AS revealed, count(*) FILTER (WHERE sealed_window) AS sealed, avg(duplicate::int) AS duplicate_share
+	SELECT author, count(*) AS written, count(revealed_at) AS revealed, count(*) FILTER (WHERE split_part(symbol, ':', 1) IN ('BINANCE','UPBIT')
+			AND cutoff_at >= $4::timestamptz AND cutoff_at < $5::timestamptz) AS sealed,
+		avg(duplicate::int) AS duplicate_share
 	FROM cohort GROUP BY author
 ), refused AS (
 	SELECT author, count(*) AS refused FROM factortrail.quiz_save_refusals
@@ -266,7 +281,7 @@ func (s *Store) QuizWriterStats(ctx context.Context, f QuizWriterFilter) ([]Quiz
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, quizWriterStatsSQL, f.From, f.To, f.RequestID)
+	rows, err := s.pool.Query(ctx, quizWriterStatsSQL, f.From, f.To, f.RequestID, quizSealedFrom, quizSealedTo)
 	if err != nil {
 		return nil, mapError(err)
 	}

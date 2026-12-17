@@ -1,6 +1,8 @@
 package predictions
 
 import (
+	"context"
+
 	"encoding/json"
 	"errors"
 	"slices"
@@ -165,7 +167,7 @@ func TestQuizRequestRejectsDatabaseStampedDeadline(t *testing.T) {
 }
 
 func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
-	const version = "0025_quiz_writers"
+	const version = "0026_quiz_writers"
 	for _, kind := range []string{"empty comparison", "request and link", "refusal", "rating"} {
 		t.Run(kind, func(t *testing.T) {
 			s, migration := migratedThrough(t, version)
@@ -221,5 +223,60 @@ func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
 				t.Fatalf("question or request link lost: %+v, %v", after.Question, err)
 			}
 		})
+	}
+}
+
+func TestQuizWriterMigrationPreservesQuestionsHeapAndMarksLegacySealedRow(t *testing.T) {
+	s, _ := migratedThrough(t, "0025_criterion_references")
+	ctx := t.Context()
+	var id int64
+	if err := s.pool.QueryRow(ctx, `INSERT INTO factortrail.quiz_questions
+		(author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
+		VALUES ('writer-a','BINANCE:BTCUSDT','4h',$1,$1,'resolved','q') RETURNING id`, quizSealedFrom).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	heap := func() uint32 {
+		t.Helper()
+		var oid uint32
+		if err := s.pool.QueryRow(ctx, `SELECT pg_relation_filenode('factortrail.quiz_questions'::regclass)`).Scan(&oid); err != nil {
+			t.Fatal(err)
+		}
+		return oid
+	}
+	before := heap()
+	applied, err := s.Migrate(ctx)
+	if err != nil || !slices.Contains(applied, "0026_quiz_writers") {
+		t.Fatalf("apply = %v, %v", applied, err)
+	}
+	if after := heap(); after != before {
+		t.Fatalf("migration rewrote quiz_questions: %d -> %d", before, after)
+	}
+	result, err := s.QuizQuestionByID(ctx, id)
+	if err != nil || !result.View().SealedWindow {
+		t.Fatalf("old sealed question = %+v, %v", result.View(), err)
+	}
+}
+
+func TestQuizWriterMigrationDownFailsFastWhileRequestTableInUse(t *testing.T) {
+	const version = "0026_quiz_writers"
+	s, _ := migratedThrough(t, version)
+	ctx := t.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "SELECT id FROM factortrail.quiz_requests LIMIT 1"); err != nil {
+		t.Fatal(err)
+	}
+	var pgErr *pgconn.PgError
+	if err := s.MigrateDown(ctx, version); !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("busy rollback should return lock_not_available: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateDown(ctx, version); err != nil {
+		t.Fatalf("retry after the reader exits: %v", err)
 	}
 }

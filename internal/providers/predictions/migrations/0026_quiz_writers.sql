@@ -10,12 +10,7 @@ CREATE TABLE factortrail.quiz_requests (
 );
 
 ALTER TABLE factortrail.quiz_questions
-    ADD COLUMN request_id bigint REFERENCES factortrail.quiz_requests (id),
-    ADD COLUMN sealed_window boolean GENERATED ALWAYS AS (
-        split_part(symbol, ':', 1) IN ('BINANCE', 'UPBIT')
-        AND cutoff_at >= timestamptz '2026-07-01 00:00:00+00'
-        AND cutoff_at < timestamptz '2027-01-01 00:00:00+00'
-    ) STORED;
+    ADD COLUMN request_id bigint REFERENCES factortrail.quiz_requests (id);
 CREATE INDEX quiz_questions_request_idx ON factortrail.quiz_questions (request_id, created_at);
 CREATE INDEX quiz_questions_duplicate_idx ON factortrail.quiz_questions (symbol, tf, cutoff_at);
 

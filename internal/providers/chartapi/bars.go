@@ -19,8 +19,8 @@ type Series struct {
 	Symbol string
 }
 
-// MaxWalkWindows is the default request cap for a backward walk. A wider
-// timeframe can require more windows to cover the requested count.
+// MaxWalkWindows caps the requests one backward walk makes. A 4h walk of 500
+// bars needs about 83 day-long windows, so the cap covers the largest count.
 const MaxWalkWindows = 90
 
 // Route maps a Factortrail symbol (exchange and ticker, as in UPBIT:BTCKRW or
@@ -60,7 +60,7 @@ func plan(step time.Duration) (Interval, time.Duration, bool) {
 	switch step {
 	case 24 * time.Hour:
 		return Interval1d, 1000 * 24 * time.Hour, true
-	case 15 * time.Minute, time.Hour, 4 * time.Hour, 12 * time.Hour:
+	case 15 * time.Minute, time.Hour, 4 * time.Hour:
 		return Interval1m, 1440 * time.Minute, true
 	}
 	return "", 0, false
@@ -271,7 +271,7 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 
 // Walk reads the closed buckets of one timeframe that end at or before cutoff,
 // newest first, a span at a time, until count buckets with prices are found
-// or the request budget is exhausted. It returns those bars oldest first
+// or MaxWalkWindows requests were made. It returns those bars oldest first
 // and the number of incomplete buckets at or after the oldest bar returned
 // (all incomplete buckets when none is returned). A no_trade bucket has no
 // prices and is left out without being counted.
@@ -285,9 +285,7 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 		bars       []Bucket
 		incomplete []time.Time
 	)
-	bucketsPerWindow := int(maxSpan / step)
-	maxWindows := max(MaxWalkWindows, (count+bucketsPerWindow-1)/bucketsPerWindow)
-	for w := 0; w < maxWindows && len(bars) < count; w++ {
+	for w := 0; w < MaxWalkWindows && len(bars) < count; w++ {
 		from := end.Add(-maxSpan)
 		m, err := Window(ctx, src, s, step, from, end)
 		if err != nil {

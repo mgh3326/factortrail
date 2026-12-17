@@ -137,7 +137,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		Description: "Save one quiz question built from a real chart, with its items, in one transaction, and return it as the operator may see it. " +
 			"Each item names one concept and the evidence for it; items are numbered from 1 in the order given (item_seq). The operator answers, then quiz_reveal shows the key. " +
 			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +
-			"cutoff_at ends the data the operator may see: read it with chart_bars_until(cutoff=cutoff_at); all cited bars must have closed by cutoff_at, which must not be in the future. outcome_until ends the window the key is judged on, at or after cutoff_at; for mode resolved it must not be in the future (read those bars to write the key). For 12h questions use chart_bars_until with tf=12h and cite the 00:00 or 12:00 UTC bar opens. " +
+			"cutoff_at ends the data the operator may see: read it with chart_bars_until(cutoff=cutoff_at); all cited bars must have closed by cutoff_at, which must not be in the future. outcome_until ends the window the key is judged on, at or after cutoff_at; for mode resolved it must not be in the future (read those bars to write the key). For 12h questions read chart_bars_until with tf=4h. Cite the 00:00 or 12:00 UTC open; it is verified from its three stored 4h bars. " +
 			"Crypto cutoffs in the sealed test window are saved with sealed_window and a note. Rows are append-only. " + quizShapes,
 		InputSchema: closedObject(
 			[]string{"symbol", "tf", "cutoff_at", "outcome_until", "mode", "prompt", "items"},
@@ -156,28 +156,17 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizSaveIn) (*gmcp.CallToolResult, any, error) {
-		if entered, ok := ctx.Value(quizSaveEnteredKey{}).(*bool); ok {
-			*entered = true
-		}
 		author, err := quizWriterAuthor(ctx, in.Author)
-		refuse := func(err error) (*gmcp.CallToolResult, any, error) {
-			if comparison != nil && strings.TrimSpace(author) != "" && len(author) <= predictions.MaxAuthor {
-				if recordErr := comparison.RecordQuizSaveRefusal(ctx, author, in.RequestID); recordErr != nil {
-					return nil, nil, quizStoreError(recordErr)
-				}
-			}
-			return nil, nil, err
-		}
 		if err != nil {
-			return refuse(err)
+			return nil, nil, err
 		}
 		cutoff, err := time.Parse(time.RFC3339, in.CutoffAt)
 		if err != nil {
-			return refuse(toolErr(codeInvalidArgument, "cutoff_at must be RFC3339"))
+			return nil, nil, toolErr(codeInvalidArgument, "cutoff_at must be RFC3339")
 		}
 		until, err := time.Parse(time.RFC3339, in.OutcomeUntil)
 		if err != nil {
-			return refuse(toolErr(codeInvalidArgument, "outcome_until must be RFC3339"))
+			return nil, nil, toolErr(codeInvalidArgument, "outcome_until must be RFC3339")
 		}
 		q := predictions.QuizQuestion{
 			Author: author, RequestID: in.RequestID, Symbol: in.Symbol, TF: in.TF, CutoffAt: cutoff, OutcomeUntil: until,
@@ -192,33 +181,25 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		if comparison != nil {
 			q, err = q.Normalized()
 			if err != nil {
-				return refuse(quizStoreError(err))
+				return nil, nil, quizStoreError(err)
 			}
 			barCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			if err := checkQuizStoredBars(barCtx, q, retro, chart); err != nil {
-				var unsupported *quizUnsupportedSymbol
-				if errors.As(err, &unsupported) {
-					return refuse(err)
-				}
 				if errors.Is(err, predictions.ErrInvalid) {
-					return refuse(quizStoreError(err))
+					return nil, nil, quizStoreError(err)
 				}
 				return nil, nil, err
 			}
 		}
 		detail, err := store.SaveQuizQuestion(ctx, q)
 		if err != nil {
-			var rejected *predictions.Rejected
-			if errors.Is(err, predictions.ErrInvalid) || errors.As(err, &rejected) {
-				return refuse(quizStoreError(err))
-			}
 			return nil, nil, quizStoreError(err)
 		}
 		return nil, detail.View(), nil
 	})
 	if comparison != nil {
-		s.AddReceivingMiddleware(countQuizSchemaRefusals(comparison))
+		s.AddReceivingMiddleware(countQuizSaveRefusals(comparison))
 	}
 }
 

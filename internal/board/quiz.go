@@ -2,12 +2,10 @@ package board
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
@@ -67,6 +65,9 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "문제를 불러오지 못했습니다.", http.StatusServiceUnavailable)
 		return
 	}
+	if detail.RevealedAt != nil {
+		w.Header().Set("Referrer-Policy", "same-origin")
+	}
 	s.render(w, r, "quiz-detail", struct {
 		predictions.QuizView
 		Rated bool
@@ -91,9 +92,8 @@ func (s server) quizRate(w http.ResponseWriter, r *http.Request) {
 	clarity, _ := strconv.Atoi(r.PostForm.Get("clarity"))
 	usefulness, _ := strconv.Atoi(r.PostForm.Get("usefulness"))
 	identity, _ := auth.IdentityFrom(r.Context())
-	rater := sha256.Sum256([]byte(strings.ToLower(identity.Email)))
 	rating := predictions.QuizRating{
-		QuestionID: id, Rater: fmt.Sprintf("operator-%x", rater[:16]), Clarity: clarity, Usefulness: usefulness,
+		QuestionID: id, Rater: predictions.QuizOperatorRaterKey(identity.Email), Clarity: clarity, Usefulness: usefulness,
 		KeyCorrect: r.PostForm.Get("key_correct"), Difficulty: r.PostForm.Get("difficulty"), Note: r.PostForm.Get("note"),
 	}
 	if err := rating.Validate(); err != nil {

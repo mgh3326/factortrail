@@ -1,5 +1,5 @@
-LOCK TABLE factortrail.quiz_questions, factortrail.quiz_ratings,
-    factortrail.quiz_save_refusals, factortrail.quiz_requests IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE factortrail.quiz_requests, factortrail.quiz_questions,
+    factortrail.quiz_ratings, factortrail.quiz_save_refusals IN ACCESS EXCLUSIVE MODE NOWAIT;
 
 DO $$
 BEGIN
@@ -17,5 +17,5 @@ DROP TABLE factortrail.quiz_save_refusals;
 DROP TABLE factortrail.quiz_ratings;
 DROP INDEX factortrail.quiz_questions_duplicate_idx;
 DROP INDEX factortrail.quiz_questions_request_idx;
-ALTER TABLE factortrail.quiz_questions DROP COLUMN request_id, DROP COLUMN sealed_window;
+ALTER TABLE factortrail.quiz_questions DROP COLUMN request_id;
 DROP TABLE factortrail.quiz_requests;
