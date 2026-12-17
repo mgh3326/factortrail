@@ -26,7 +26,7 @@ import (
 const pageSize = 20
 const maxFilterLength = 256
 
-//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/lightweight-charts.standalone.production.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/journal.js assets/lightweight-charts.standalone.production.js
 var files embed.FS
 
 type Source interface {
@@ -77,6 +77,8 @@ type server struct {
 	// lines is nil unless WithChartLines let the operator draw on the chart.
 	lines    LineSource
 	practice PracticeStore
+	// journal is nil unless WithTradeJournal enabled the trade journal pages.
+	journal TradeJournalStore
 	// positions is nil unless WithPositions enabled virtual positions.
 	positions *positionState
 	rsi       MinuteBarSource
@@ -208,6 +210,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"splitCriterionOptions": strings.Fields,
 		"hasPlans":              func() bool { return s.plans != nil },
 		"hasRRRecords":          func() bool { _, ok := s.practice.(rrRecordStore); return ok },
+		"hasTradeJournal":       func() bool { return s.journal != nil },
 		"pivotChartURL":         s.pivotChartURL,
 		"asset":                 assetURL,
 		"drawnRule":             func() string { return drawnRule },
@@ -269,6 +272,17 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	mux.HandleFunc("GET /risk-reward-record", s.trackRoute("risk_reward_record", s.rrRecords))
 	mux.HandleFunc("POST /risk-reward-record", s.trackRoute("risk_reward_record.save", s.rrRecords))
+	if s.journal != nil {
+		mux.HandleFunc("GET /journal", s.trackRoute("journal", s.journalList))
+		mux.HandleFunc("POST /journal/tags", s.trackRoute("journal.tags.add", s.journalTagAdd))
+		mux.HandleFunc("POST /journal/tags/retire", s.trackRoute("journal.tags.retire", s.journalTagRetire))
+		mux.HandleFunc("GET /journal/new", s.trackRoute("journal.new", s.journalNew))
+		mux.HandleFunc("POST /journal/new", s.trackRoute("journal.new.save", s.journalNew))
+		mux.HandleFunc("POST /journal/risk-preview", s.trackRoute("journal.risk_preview", s.journalRiskPreview))
+		mux.HandleFunc("GET /journal/{id}", s.trackRoute("journal.detail", s.journalDetail))
+		mux.HandleFunc("POST /journal/{id}", s.trackRoute("journal.detail.save", s.journalDetail))
+		mux.HandleFunc("POST /journal/{id}/review", s.trackRoute("journal.detail.review", s.journalReview))
+	}
 	mux.HandleFunc("POST /symbol/chart/practice", s.trackRoute("symbol.chart.practice", s.chartPractice))
 	mux.HandleFunc("POST /symbol/chart/lines", s.trackRoute("symbol.chart.lines", s.chartLineSave))
 	mux.HandleFunc("POST /symbol/chart/lines/retire", s.trackRoute("symbol.chart.lines.retire", s.chartLineRetire))

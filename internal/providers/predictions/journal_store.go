@@ -1,0 +1,413 @@
+package predictions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// journalOwnerExpr matches an owner email case-insensitively, the same way
+// the practice tables do. The right side is normalised once by translate, so
+// the expression index on the left still applies.
+const journalOwnerExpr = "translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
+
+// journalLockBase keeps an entry's version append serialised apart from every
+// other advisory key this schema uses.
+const journalLockBase int64 = 0x7b_0000_0000_0000
+
+const tradeJournalColumns = `entry_id, version, owner_email, source, COALESCE(source_ref, ''),
+	market, symbol, side, opened_at, closed_at, entry_price::text, COALESCE(exit_price::text, ''),
+	initial_stop::text, COALESCE(array_to_json(targets)::text, '[]'), COALESCE(tp_levels::text, '[]'),
+	quantity::text, fee::text, COALESCE(pnl::text, ''), currency, COALESCE(emotion, ''), COALESCE(style, ''),
+	setup_tags, entry_reason, exit_reason, lesson, review_state, reviewed_at, saved_at, deleted`
+
+const insertTradeJournalVersionSQL = `INSERT INTO factortrail.trade_journal_entries
+	(entry_id, version, owner_email, source, source_ref, market, symbol, side, opened_at, closed_at,
+	 entry_price, exit_price, initial_stop, targets, tp_levels, quantity, fee, pnl, currency, emotion, style,
+	 setup_tags, entry_reason, exit_reason, lesson, review_state)
+	VALUES ($1::bigint, $2::int, $3::text, $4::text, NULLIF($5::text, ''), $6::text, $7::text, $8::text,
+	 $9::timestamptz, $10::timestamptz, $11::text::numeric, NULLIF($12::text, '')::numeric, $13::text::numeric,
+	 ARRAY(SELECT x::numeric FROM unnest($14::text[]) WITH ORDINALITY AS t(x, n) ORDER BY n),
+	 $15::text::jsonb, $16::text::numeric, $17::text::numeric, NULLIF($18::text, '')::numeric, $19::text,
+	 NULLIF($20::text, ''), NULLIF($21::text, ''), $22::text[], $23::text, $24::text, $25::text, $26::text)
+	RETURNING ` + tradeJournalColumns
+
+type tradeJournalScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTradeJournalEntry(r tradeJournalScanner) (TradeJournalEntry, error) {
+	var e TradeJournalEntry
+	var targetJSON, tpJSON string
+	var closedAt, reviewedAt *time.Time
+	err := r.Scan(&e.EntryID, &e.Version, &e.OwnerEmail, &e.Source, &e.SourceRef,
+		&e.Market, &e.Symbol, &e.Side, &e.OpenedAt, &closedAt, &e.EntryPrice, &e.ExitPrice,
+		&e.InitialStop, &targetJSON, &tpJSON, &e.Quantity, &e.Fee, &e.PnL, &e.Currency,
+		&e.Emotion, &e.Style, &e.SetupTags, &e.EntryReason, &e.ExitReason, &e.Lesson,
+		&e.ReviewState, &reviewedAt, &e.SavedAt, &e.Deleted)
+	if err != nil {
+		return TradeJournalEntry{}, err
+	}
+	var targets []json.Number
+	if err := json.Unmarshal([]byte(targetJSON), &targets); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	for _, target := range targets {
+		e.Targets = append(e.Targets, target.String())
+	}
+	if err := json.Unmarshal([]byte(tpJSON), &e.TPLevels); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	e.OpenedAt = e.OpenedAt.UTC()
+	e.SavedAt = e.SavedAt.UTC()
+	if closedAt != nil {
+		c := closedAt.UTC()
+		e.ClosedAt = &c
+	}
+	if reviewedAt != nil {
+		r := reviewedAt.UTC()
+		e.ReviewedAt = &r
+	}
+	return e, nil
+}
+
+func scanTradeJournalTag(r tradeJournalScanner) (TradeJournalTag, error) {
+	var t TradeJournalTag
+	err := r.Scan(&t.ID, &t.OwnerEmail, &t.Label, &t.SavedAt, &t.RetiredAt)
+	if err != nil {
+		return TradeJournalTag{}, err
+	}
+	t.SavedAt = t.SavedAt.UTC()
+	if t.RetiredAt != nil {
+		r := t.RetiredAt.UTC()
+		t.RetiredAt = &r
+	}
+	return t, nil
+}
+
+func insertTradeJournalVersion(ctx context.Context, tx pgx.Tx, entry TradeJournalEntry) (TradeJournalEntry, error) {
+	if entry.SetupTags == nil {
+		entry.SetupTags = []string{}
+	}
+	if entry.Targets == nil {
+		entry.Targets = []string{}
+	}
+	levels := entry.TPLevels
+	if levels == nil {
+		levels = []TradeJournalTPLevel{}
+	}
+	tpJSON, err := json.Marshal(levels)
+	if err != nil {
+		return TradeJournalEntry{}, err
+	}
+	var closedAt *time.Time
+	if entry.ClosedAt != nil {
+		c := entry.ClosedAt.UTC()
+		closedAt = &c
+	}
+	stored, err := scanTradeJournalEntry(tx.QueryRow(ctx, insertTradeJournalVersionSQL,
+		entry.EntryID, entry.Version, entry.OwnerEmail, entry.Source, entry.SourceRef, entry.Market, entry.Symbol,
+		entry.Side, entry.OpenedAt.UTC(), closedAt, entry.EntryPrice, entry.ExitPrice, entry.InitialStop,
+		entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
+		entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState))
+	if err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	return stored, nil
+}
+
+// tradeJournalOwnerLabels returns every owner-defined label, active or
+// retired, for validating setup_tags.
+func (s *Store) tradeJournalOwnerLabels(ctx context.Context, owner string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT label FROM factortrail.trade_journal_tags
+		WHERE `+journalOwnerExpr+` = translate($1::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+		ORDER BY id`, owner)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (string, error) {
+		var label string
+		err := r.Scan(&label)
+		return label, err
+	})
+}
+
+func latestTradeJournalTx(ctx context.Context, tx pgx.Tx, owner string, entryID int64) (TradeJournalEntry, error) {
+	entry, err := scanTradeJournalEntry(tx.QueryRow(ctx, `SELECT `+tradeJournalColumns+`
+		FROM factortrail.trade_journal_entries
+		WHERE entry_id = $1
+		  AND `+journalOwnerExpr+` = translate($2::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+		ORDER BY version DESC LIMIT 1`, entryID, owner))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TradeJournalEntry{}, ErrTradeJournalNotFound
+	}
+	if err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	return entry, nil
+}
+
+// SaveTradeJournalEntry appends a version row. A zero EntryID creates a new
+// entry id and version 1; a known EntryID appends version+1 under the entry's
+// advisory lock, requiring the same owner and a non-deleted current row.
+func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEntry) (TradeJournalEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var ownerTags []string
+	if len(entry.SetupTags) > 0 {
+		var err error
+		ownerTags, err = s.tradeJournalOwnerLabels(ctx, entry.OwnerEmail)
+		if err != nil {
+			return TradeJournalEntry{}, err
+		}
+	}
+	if err := entry.Validate(ownerTags); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if entry.EntryID == 0 {
+		if err := tx.QueryRow(ctx, "SELECT nextval('factortrail.trade_journal_entry_id_seq'::regclass)").Scan(&entry.EntryID); err != nil {
+			return TradeJournalEntry{}, mapError(err)
+		}
+		entry.Version = 1
+	} else {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", journalLockBase+entry.EntryID); err != nil {
+			return TradeJournalEntry{}, mapError(err)
+		}
+		current, err := latestTradeJournalTx(ctx, tx, entry.OwnerEmail, entry.EntryID)
+		if err != nil {
+			return TradeJournalEntry{}, err
+		}
+		if current.Deleted {
+			return TradeJournalEntry{}, ErrTradeJournalNotFound
+		}
+		entry.OwnerEmail = current.OwnerEmail
+		entry.Version = current.Version + 1
+	}
+	stored, err := insertTradeJournalVersion(ctx, tx, entry)
+	if err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	return stored, nil
+}
+
+// GetTradeJournalEntry returns the current version, or ErrTradeJournalNotFound
+// when the entry is missing, belongs to another owner, or is a tombstone.
+func (s *Store) GetTradeJournalEntry(ctx context.Context, owner string, entryID int64) (TradeJournalEntry, error) {
+	if entryID <= 0 {
+		return TradeJournalEntry{}, ErrTradeJournalNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	entry, err := scanTradeJournalEntry(s.pool.QueryRow(ctx, `SELECT `+tradeJournalColumns+`
+		FROM factortrail.trade_journal_entries
+		WHERE entry_id = $1
+		  AND `+journalOwnerExpr+` = translate($2::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+		ORDER BY version DESC LIMIT 1`, entryID, owner))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TradeJournalEntry{}, ErrTradeJournalNotFound
+	}
+	if err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	if entry.Deleted {
+		return TradeJournalEntry{}, ErrTradeJournalNotFound
+	}
+	return entry, nil
+}
+
+// ListTradeJournalEntries returns the current version of every non-deleted
+// entry for owner, newest entry id first.
+func (s *Store) ListTradeJournalEntries(ctx context.Context, owner string) ([]TradeJournalEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `SELECT `+tradeJournalColumns+` FROM (
+		SELECT DISTINCT ON (entry_id) `+tradeJournalColumns+`
+		FROM factortrail.trade_journal_entries
+		WHERE `+journalOwnerExpr+` = translate($1::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+		ORDER BY entry_id, version DESC
+	) e WHERE NOT deleted ORDER BY entry_id DESC`, owner)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TradeJournalEntry, error) {
+		return scanTradeJournalEntry(r)
+	})
+}
+
+// ReviewTradeJournalEntry appends a version with review_state reviewed. A
+// current version that is already reviewed is returned without a new row.
+func (s *Store) ReviewTradeJournalEntry(ctx context.Context, owner string, entryID int64) (TradeJournalEntry, error) {
+	if entryID <= 0 {
+		return TradeJournalEntry{}, ErrTradeJournalNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", journalLockBase+entryID); err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	current, err := latestTradeJournalTx(ctx, tx, owner, entryID)
+	if err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if current.Deleted {
+		return TradeJournalEntry{}, ErrTradeJournalNotFound
+	}
+	if current.ReviewState == "reviewed" {
+		return current, nil
+	}
+	current.Version++
+	current.ReviewState = "reviewed"
+	current.ReviewedAt = nil
+	stored, err := insertTradeJournalVersion(ctx, tx, current)
+	if err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	return stored, nil
+}
+
+// DeleteTradeJournalEntry appends a tombstone version. A deleted entry is
+// absent from Get and List and its chain cannot be appended to again.
+func (s *Store) DeleteTradeJournalEntry(ctx context.Context, owner string, entryID int64) (TradeJournalEntry, error) {
+	if entryID <= 0 {
+		return TradeJournalEntry{}, ErrTradeJournalNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", journalLockBase+entryID); err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	current, err := latestTradeJournalTx(ctx, tx, owner, entryID)
+	if err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if current.Deleted {
+		return TradeJournalEntry{}, ErrTradeJournalNotFound
+	}
+	current.Version++
+	current.Deleted = true
+	stored, err := insertTradeJournalVersion(ctx, tx, current)
+	if err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return TradeJournalEntry{}, mapError(err)
+	}
+	return stored, nil
+}
+
+// ListTradeJournalTags returns the owner's active tags in insertion order.
+func (s *Store) ListTradeJournalTags(ctx context.Context, owner string) ([]TradeJournalTag, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, `SELECT id, owner_email, label, saved_at, retired_at
+		FROM factortrail.trade_journal_tags
+		WHERE `+journalOwnerExpr+` = translate($1::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+		  AND retired_at IS NULL
+		ORDER BY id`, owner)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TradeJournalTag, error) {
+		return scanTradeJournalTag(r)
+	})
+}
+
+// AddTradeJournalTag appends an active owner tag. One owner may hold at most
+// TradeJournalTagLimit active tags and an active label is unique per owner.
+func (s *Store) AddTradeJournalTag(ctx context.Context, owner, label string) (TradeJournalTag, error) {
+	if err := validateTradeJournalOwner(owner); err != nil {
+		return TradeJournalTag{}, err
+	}
+	if err := ValidateTradeJournalTagLabel(label); err != nil {
+		return TradeJournalTag{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return TradeJournalTag{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1718895476, hashtext(lower(btrim($1::text))))",
+		strings.TrimSpace(owner)); err != nil {
+		return TradeJournalTag{}, mapError(err)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM factortrail.trade_journal_tags
+		WHERE `+journalOwnerExpr+` = translate($1::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+		  AND retired_at IS NULL`, strings.TrimSpace(owner)).Scan(&count); err != nil {
+		return TradeJournalTag{}, mapError(err)
+	}
+	if count >= TradeJournalTagLimit {
+		return TradeJournalTag{}, invalid("at most %d active tags per owner", TradeJournalTagLimit)
+	}
+	var duplicate bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM factortrail.trade_journal_tags
+		WHERE `+journalOwnerExpr+` = translate($1::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+		  AND retired_at IS NULL AND lower(label) = lower($2::text))`,
+		strings.TrimSpace(owner), label).Scan(&duplicate); err != nil {
+		return TradeJournalTag{}, mapError(err)
+	}
+	if duplicate {
+		return TradeJournalTag{}, invalid("an active tag with that label already exists")
+	}
+	tag, err := scanTradeJournalTag(tx.QueryRow(ctx, `INSERT INTO factortrail.trade_journal_tags (owner_email, label)
+		VALUES ($1::text, $2::text)
+		RETURNING id, owner_email, label, saved_at, retired_at`, strings.TrimSpace(owner), label))
+	if err != nil {
+		return TradeJournalTag{}, mapError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return TradeJournalTag{}, mapError(err)
+	}
+	return tag, nil
+}
+
+// RetireTradeJournalTag retires one active tag of owner. The row stays in the
+// append-only table and is hidden from ListTradeJournalTags.
+func (s *Store) RetireTradeJournalTag(ctx context.Context, owner string, id int64) (TradeJournalTag, error) {
+	if id <= 0 {
+		return TradeJournalTag{}, ErrTradeJournalNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tag, err := scanTradeJournalTag(s.pool.QueryRow(ctx, `UPDATE factortrail.trade_journal_tags
+		SET retired_at = clock_timestamp()
+		WHERE id = $1
+		  AND `+journalOwnerExpr+` = translate($2::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+		  AND retired_at IS NULL
+		RETURNING id, owner_email, label, saved_at, retired_at`, id, owner))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TradeJournalTag{}, ErrTradeJournalNotFound
+	}
+	if err != nil {
+		return TradeJournalTag{}, mapError(err)
+	}
+	return tag, nil
+}
