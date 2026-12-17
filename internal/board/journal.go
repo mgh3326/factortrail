@@ -528,6 +528,7 @@ func journalEntryFromValues(values url.Values) (predictions.TradeJournalEntry, j
 		PnL: strings.TrimSpace(values.Get("pnl")), Currency: strings.TrimSpace(values.Get("currency")),
 		EntryReason: strings.TrimSpace(values.Get("entry_reason")), ExitReason: strings.TrimSpace(values.Get("exit_reason")),
 		Lesson: strings.TrimSpace(values.Get("lesson")), ReviewState: strings.TrimSpace(values.Get("review_state")),
+		Criterion: parseCriterionChoice(values.Get("criterion")),
 	}
 	for _, tag := range values["setup_tags"] {
 		entry.SetupTags = append(entry.SetupTags, strings.TrimSpace(tag))
@@ -579,6 +580,8 @@ type journalFormView struct {
 	Risk                             []topDownRiskPreviewRow
 	// Pending is the key of the pending item the form was filled from.
 	Pending string
+	// Criteria is empty when there is no criterion to choose or keep.
+	Criteria []journalChoice
 }
 
 func buildJournalFormView(action, submit string, entry predictions.TradeJournalEntry, in journalFormInput, tags []predictions.TradeJournalTag) journalFormView {
@@ -598,6 +601,57 @@ func buildJournalFormView(action, submit string, entry predictions.TradeJournalE
 	}
 	for i := range len(in.TPLevels) {
 		form.TPLevels = append(form.TPLevels, journalTPField{Index: i + 1, Price: in.TPLevels[i].Price, Weight: in.TPLevels[i].Weight})
+	}
+	return form
+}
+
+// criterionVersionLister is the part of the criteria store the journal form
+// offers choices from.
+type criterionVersionLister interface {
+	ListCriterionVersions(context.Context, string) ([]predictions.CriterionVersion, error)
+}
+
+func criterionChoiceValue(ref predictions.CriterionRef) string {
+	if ref.IsZero() {
+		return ""
+	}
+	return ref.Key + "@" + strconv.Itoa(ref.Version)
+}
+
+// parseCriterionChoice reads a form value written by criterionChoiceValue. A
+// malformed value becomes a reference that validation refuses.
+func parseCriterionChoice(value string) predictions.CriterionRef {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return predictions.CriterionRef{}
+	}
+	key, raw, _ := strings.Cut(value, "@")
+	version, err := strconv.Atoi(raw)
+	if err != nil || version < 1 {
+		return predictions.CriterionRef{Key: value}
+	}
+	return predictions.CriterionRef{Key: key, Version: version}
+}
+
+// journalForm builds the entry form and its criterion choices: every saved
+// version, so an entry can name the one it followed. The entry's own choice
+// stays offered when the list cannot be read.
+func (s server) journalForm(ctx context.Context, action, submit string, entry predictions.TradeJournalEntry, in journalFormInput, tags []predictions.TradeJournalTag) journalFormView {
+	form := buildJournalFormView(action, submit, entry, in, tags)
+	var versions []predictions.CriterionVersion
+	if lister, ok := s.criteria.(criterionVersionLister); ok {
+		versions, _ = lister.ListCriterionVersions(ctx, "")
+	}
+	selected := criterionChoiceValue(entry.Criterion)
+	var values []string
+	for _, v := range versions {
+		values = append(values, criterionChoiceValue(predictions.CriterionRef{Key: v.Key, Version: v.Version}))
+	}
+	if selected != "" && !slices.Contains(values, selected) {
+		values = append(values, selected)
+	}
+	if len(values) > 0 {
+		form.Criteria = journalOptions(values, func(value string) string { return strings.Replace(value, "@", " v", 1) }, selected, "기록 안 함")
 	}
 	return form
 }
@@ -731,7 +785,7 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 		tags, err := s.journal.ListTradeJournalTags(r.Context(), owner)
 		entry := journalNewEntry(owner)
 		page := journalFormPage{Title: "거래 일지 작성",
-			Form: buildJournalFormView("/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
+			Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
 		status := http.StatusOK
 		if err != nil {
 			page.Error = "태그를 불러오지 못했습니다."
@@ -762,7 +816,7 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 	}
 	tags, tagErr := s.journal.ListTradeJournalTags(r.Context(), owner)
 	page := journalFormPage{Title: "거래 일지 작성",
-		Form: buildJournalFormView("/journal/new", "저장", entry, in, tags)}
+		Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, in, tags)}
 	page.Form.Pending = pending
 	if parseErr != nil {
 		page.Error = "진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다."
@@ -822,7 +876,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
-		form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", current, journalInputFromEntry(current), tags)
+		form := s.journalForm(ctx, "/journal/"+strconv.FormatInt(id, 10), "수정 저장", current, journalInputFromEntry(current), tags)
 		page := journalDetailFrom(current, form)
 		s.addJournalAssessment(ctx, owner, &page)
 		status := http.StatusOK
@@ -854,6 +908,10 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	entry, in, parseErr := journalEntryFromValues(r.PostForm)
 	entry.EntryID, entry.OwnerEmail = id, owner
 	entry.Source, entry.SourceRef = current.Source, current.SourceRef
+	// A form without the criterion field keeps the recorded one.
+	if !r.PostForm.Has("criterion") {
+		entry.Criterion = current.Criterion
+	}
 	var versionErr error
 	if raw := strings.TrimSpace(r.PostForm.Get("base_version")); raw != "" {
 		version, err := strconv.Atoi(raw)
@@ -864,7 +922,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
-	form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", entry, in, tags)
+	form := s.journalForm(ctx, "/journal/"+strconv.FormatInt(id, 10), "수정 저장", entry, in, tags)
 	page := journalDetailFrom(current, form)
 	s.addJournalAssessment(ctx, owner, &page)
 	page.EditOpen = true

@@ -27,11 +27,7 @@ func (m *journalMetrics) add(d predictions.TradeJournalDerived) {
 		m.knownReturn++
 		m.sumReturn.Add(&m.sumReturn, d.ReturnPct)
 	}
-	result := d.Result
-	if result == "" && d.PnL != nil {
-		result = [...]string{"loss", "draw", "win"}[d.PnL.Sign()+1]
-	}
-	if result != "" {
+	if result := d.Outcome(); result != "" {
 		m.results++
 		if result == "win" {
 			m.wins++

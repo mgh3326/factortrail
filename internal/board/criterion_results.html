@@ -1,0 +1,32 @@
+{{define "criterion-results"}}
+{{template "start" "매매 기준 결과"}}
+<h1>매매 기준 결과 <code>{{.Key}}</code></h1>
+<p><a href="/criteria">내 매매 기준</a></p>
+<form method="get" action="/criteria/{{.Key}}" class="chart-pos-form" aria-label="기간">
+  <label>기간 <select name="period">{{range .Periods}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  <button type="submit">조회</button>
+</form>
+<p class="muted">{{with .From}}{{.}}(KST)부터. {{end}}연습은 저장 시각, 일지와 모의 주문은 청산 시각(보유 중이면 진입 시각)으로 기간을 나눕니다. 결과는 각 기록이 가리키는 버전에만 셉니다. 값을 알 수 없는 기록은 0으로 세지 않고 따로 셉니다.</p>
+<section class="movers" aria-labelledby="criterion-results-title">
+  <h2 id="criterion-results-title">버전별 결과</h2>
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">항목</th>{{range .Versions}}<th scope="col">v{{.}}</th>{{end}}</tr></thead>
+    <tbody>{{range .Rows}}
+    <tr><th scope="row">{{.Label}}</th>{{range .Cells}}<td>{{.}}</td>{{end}}</tr>{{end}}
+    </tbody>
+  </table></div>
+</section>
+<section class="movers" aria-labelledby="criterion-changes-title">
+  <h2 id="criterion-changes-title">바뀐 규칙</h2>
+  {{if .Changes}}
+  <p class="muted">앞 버전과 다른 값은 굵게 표시하고 <span>(변경)</span>을 붙입니다.</p>
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">필드</th>{{range .Versions}}<th scope="col">v{{.}}</th>{{end}}</tr></thead>
+    <tbody>{{range .Changes}}
+    <tr><th scope="row"><code>{{.Field}}</code></th>{{range .Cells}}<td>{{if .Changed}}<strong>{{.Value}} (변경)</strong>{{else}}{{.Value}}{{end}}</td>{{end}}</tr>{{end}}
+    </tbody>
+  </table></div>
+  {{else}}<p class="muted">버전 사이에 바뀐 규칙이 없습니다.</p>{{end}}
+</section>
+{{template "end"}}
+{{end}}

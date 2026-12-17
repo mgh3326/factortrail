@@ -17,7 +17,13 @@ const (
 	chartContextCapacity = 4096
 	chartContextTTL      = 6 * time.Hour
 	chartContextRetry    = time.Minute
+	// chartContextLoadLimit bounds the background load of one chart's bars.
+	chartContextLoadLimit = 2 * time.Minute
 )
+
+// chartContextWait is how long a request for all bars waits for them; it stays
+// under the server's shutdown timeout. The load goes on after it.
+var chartContextWait = 3 * time.Second
 
 type panelSlot struct {
 	at       int64
@@ -42,11 +48,16 @@ type chartContextCache struct {
 	entries  map[chartContextKey]chartContextEntry
 	inFlight map[chartContextKey]bool
 	missing  time.Time
+	// loaded is closed and replaced when a load ends. limited holds back the
+	// load of further bars after the AT API said it is rate limiting.
+	loaded  chan struct{}
+	limited time.Time
 }
 
 func newChartContextCache() *chartContextCache {
 	return &chartContextCache{
 		entries: make(map[chartContextKey]chartContextEntry), inFlight: make(map[chartContextKey]bool),
+		loaded: make(chan struct{}),
 	}
 }
 
@@ -79,6 +90,73 @@ func (s server) loadChartContext(ctx context.Context, data *chartData, now time.
 		return chartContextResponse{Panes: data.Panes[1:]}
 	}
 	return s.chartContexts.read(ctx, s.latestMinutes, s.chartCalendar, data, now)
+}
+
+// loadAllChartContext loads every missing bar of the chart for one request, so
+// the page does not have to poll to move the load along (hk 9185). It waits up
+// to chartContextWait. Binance history is already one stored read.
+func (s server) loadAllChartContext(ctx context.Context, data *chartData, now time.Time) {
+	market := retroMarket(data.Market)
+	if data.Market == "binance" && s.binancePositioning != nil || s.latestMinutes == nil || market != "kr" && market != "crypto" {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		load, cancel := context.WithTimeout(context.WithoutCancel(ctx), chartContextLoadLimit)
+		defer cancel()
+		s.chartContexts.loadAll(load, s.latestMinutes, s.chartCalendar, market, data.Symbol, data.panelSlots, now)
+	}()
+	wait := time.NewTimer(chartContextWait)
+	defer wait.Stop()
+	select {
+	case <-done:
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+}
+
+// loadAll keeps up to chartContextParallel loads going, newest first, until no
+// bar is missing, the API is missing or rate limiting, or ctx ends.
+func (cache *chartContextCache) loadAll(ctx context.Context, reader chartContextReader, calendar chartSessionReader, market, symbol string, slots []panelSlot, now time.Time) {
+	for ctx.Err() == nil {
+		cache.mu.Lock()
+		wall := time.Now()
+		if wall.Before(cache.missing) || wall.Before(cache.limited) {
+			cache.mu.Unlock()
+			return
+		}
+		waiting := cache.schedule(ctx, reader, calendar, market, symbol, slots, now)
+		loaded := cache.loaded
+		cache.mu.Unlock()
+		if !waiting {
+			return
+		}
+		select {
+		case <-loaded:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// schedule starts loads for missing bars up to the shared limit and reports
+// whether any bar is still missing. The caller holds cache.mu.
+func (cache *chartContextCache) schedule(ctx context.Context, reader chartContextReader, calendar chartSessionReader, market, symbol string, slots []panelSlot, now time.Time) bool {
+	wall := time.Now()
+	missing := false
+	for i := len(slots) - 1; i >= 0; i-- {
+		key := chartContextKey{market: market, symbol: symbol, slot: slots[i]}
+		if wall.Before(cache.entries[key].expires) {
+			continue
+		}
+		missing = true
+		if cache.inFlight[key] || len(cache.inFlight) >= chartContextParallel {
+			continue
+		}
+		cache.inFlight[key] = true
+		go cache.load(context.WithoutCancel(ctx), reader, calendar, key, now)
+	}
+	return missing
 }
 
 // Each poll schedules a bounded batch, newest first. It returns the cache
@@ -117,14 +195,7 @@ func (cache *chartContextCache) read(ctx context.Context, reader chartContextRea
 		}
 		data.addContext(slot.at, entry.close, entry.value)
 	}
-	for i := len(data.panelSlots) - 1; i >= 0 && len(cache.inFlight) < chartContextParallel; i-- {
-		key := chartContextKey{market: market, symbol: data.Symbol, slot: data.panelSlots[i]}
-		if cache.inFlight[key] || wall.Before(cache.entries[key].expires) {
-			continue
-		}
-		cache.inFlight[key] = true
-		go cache.load(context.WithoutCancel(ctx), reader, calendar, key, now)
-	}
+	cache.schedule(ctx, reader, calendar, market, data.Symbol, data.panelSlots, now)
 	response.Panes = data.Panes[1:]
 	return response
 }
@@ -173,12 +244,19 @@ func (cache *chartContextCache) load(ctx context.Context, reader chartContextRea
 		case retryContextPart(value):
 			ttl = chartContextRetry
 		}
+		if rateLimited(value, err) {
+			cache.mu.Lock()
+			cache.limited = time.Now().Add(chartContextRetry)
+			cache.mu.Unlock()
+		}
 	}
 	wall := time.Now()
 	entry.expires = wall.Add(ttl)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	delete(cache.inFlight, key)
+	close(cache.loaded)
+	cache.loaded = make(chan struct{})
 	if len(cache.entries) >= chartContextCapacity {
 		for k, v := range cache.entries {
 			if !wall.Before(v.expires) {
@@ -203,6 +281,21 @@ func retryContextPart(value autotrader.MarketContext) bool {
 		value.FundingRate, value.OpenInterest, value.SymbolInvestorFlow, value.MarketInvestorFlow, value.ProgramTrading,
 	} {
 		if part.Status == "not_available" && part.Reason != "no_data_at_as_of" {
+			return true
+		}
+	}
+	return false
+}
+
+func rateLimited(value autotrader.MarketContext, err error) bool {
+	var call *autotrader.CallError
+	if errors.As(err, &call) && call.Status == http.StatusTooManyRequests {
+		return true
+	}
+	for _, part := range []autotrader.MarketContextPart{
+		value.FundingRate, value.OpenInterest, value.SymbolInvestorFlow, value.MarketInvestorFlow, value.ProgramTrading,
+	} {
+		if part.Status == "not_available" && part.Reason == "rate_limited" {
 			return true
 		}
 	}

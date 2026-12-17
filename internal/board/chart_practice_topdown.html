@@ -35,6 +35,7 @@
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{$.Symbol}} {{$.TF}} 봉 차트"></div>
   <p class="chart-ohlc muted"></p>
+  <div class="chart-tools"><label class="chart-toggle chart-zoom"><input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label></div>
   <div class="chart-data" hidden>{{.SeedJSON}}</div>
   {{if ne $p.Stage "journal"}}
   <div class="chart-tools">
