@@ -211,24 +211,6 @@ func TestJournalEquityFifteenMinuteWindowSpansWeekend(t *testing.T) {
 	}
 }
 
-func TestJournalChartKeepsKRXAfterHoursCandles(t *testing.T) {
-	entry := handlerJournalEntry(1, "SYNTH")
-	entry.OpenedAt = time.Date(2026, 12, 4, 16, 5, 0, 0, kst)
-	closed := entry.OpenedAt.Add(40 * time.Minute)
-	entry.ClosedAt = &closed
-	s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
-		bars := journalFixtureBars(entry.OpenedAt.Add(-5*time.Minute), closed, 15*time.Minute, "KRX")
-		for i := range bars {
-			bars[i].Segment = "KRX_AFTER"
-		}
-		return chartseries.Result{Bars: bars}, nil
-	})}
-	chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "15m", closed.Add(time.Hour))
-	if chart.Plot == nil || len(chart.Plot.Candles) != 3 || strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") {
-		t.Fatalf("after-hours chart = %+v", chart)
-	}
-}
-
 func TestJournalChartReportsMissingEntryAndExitBuckets(t *testing.T) {
 	entry := handlerJournalEntry(1, "BTCUSDT")
 	entry.Market = "binance"
@@ -298,14 +280,6 @@ func TestJournalChartKeepsCandlesAcrossEquitySessions(t *testing.T) {
 			{date(4, 9, 0, ny), date(4, 9, 30, ny), "US_PRE"},
 			{date(4, 9, 30, ny), date(4, 11, 0, ny), "US_REGULAR"},
 		}, 8},
-		{"KR regular to after", "kr", "KRX", date(4, 15, 15, kst), date(4, 17, 0, kst), []series{
-			{date(4, 15, 15, kst), date(4, 15, 30, kst), "KRX_REGULAR"},
-			{date(4, 16, 0, kst), date(4, 17, 0, kst), "KRX_AFTER"},
-		}, 5},
-		{"KR after to next regular", "kr", "KRX", date(4, 16, 5, kst), date(7, 9, 30, kst), []series{
-			{date(4, 16, 0, kst), date(4, 20, 0, kst), "KRX_AFTER"},
-			{date(7, 9, 0, kst), date(7, 9, 30, kst), "KRX_REGULAR"},
-		}, 18},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := handlerJournalEntry(1, "SYNTH")
@@ -388,91 +362,64 @@ func TestJournalUpbitCoverageUsesReadTimeAndKeepsCandleCutoff(t *testing.T) {
 	}
 }
 
-func TestJournalChartPrefersStoredNXTEntryOverOverlappingKRXAfter(t *testing.T) {
-	date := time.Date(2026, 12, 4, 0, 0, 0, 0, kst)
-	entry := handlerJournalEntry(1, "SYNTH")
-	entry.OpenedAt = date.Add(15*time.Hour + 45*time.Minute)
-	nxtStart := date.Add(15*time.Hour + 40*time.Minute)
-	krxStart := date.Add(16 * time.Hour)
+func TestJournalKRChartUsesRegularSessionOnly(t *testing.T) {
+	day := time.Date(2026, 12, 4, 0, 0, 0, 0, kst)
+	at := func(h, m int) time.Time { return day.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute) }
+	const note = "정규장 밖 체결은 이 차트에 표시하지 않음"
 	for _, tc := range []struct {
-		name        string
-		closeMinute int
-		nxt, krx    bool
-		want        time.Time
-		missing     bool
+		name                                  string
+		opened, closed                        time.Time
+		entryMark, exitMark, outside, missing bool
 	}{
-		{"NXT only", 15, true, false, nxtStart, false},
-		{"both at early exit", 15, true, true, nxtStart, false},
-		{"both at late exit", 60, true, true, nxtStart, false},
-		{"KRX fallback", 60, false, true, krxStart, true},
+		{"regular", at(15, 5), at(15, 25), true, true, false, false},
+		{"outside", at(15, 45), at(16, 50), false, false, true, false},
+		{"regular entry and outside exit", at(15, 5), at(16, 50), true, false, true, false},
+		{"regular gap and outside exit", at(14, 45), at(16, 50), true, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			closed := krxStart.Add(time.Duration(tc.closeMinute) * time.Minute)
-			entry.ClosedAt = &closed
-			var bars []chartseries.Bar
-			add := func(at time.Time, segment, venue string) {
-				b := journalFixtureBars(at, at.Add(time.Minute), 4*time.Hour, venue)[0]
-				b.Segment = segment
-				bars = append(bars, b)
-			}
-			if tc.nxt {
-				add(nxtStart, "NXT_POST", "NTX")
-			}
-			if tc.krx {
-				add(krxStart, "KRX_AFTER", "KRX")
-			}
-			s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+			entry := handlerJournalEntry(1, "SYNTH")
+			entry.OpenedAt, entry.ClosedAt = tc.opened, &tc.closed
+			nowFunc = func() time.Time { return at(22, 0) }
+			t.Cleanup(func() { nowFunc = time.Now })
+			source := testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+				bars := journalFixtureBars(at(15, 0), at(15, 30), 15*time.Minute, "KRX")
+				for i := range bars {
+					bars[i].Segment = "KRX_REGULAR"
+				}
+				for _, sample := range []struct {
+					start          time.Time
+					venue, segment string
+				}{
+					{at(15, 40), "NTX", "NXT_POST"}, {at(16, 0), "KRX", "KRX_AFTER"},
+				} {
+					b := journalFixtureBars(sample.start, sample.start.Add(time.Minute), 15*time.Minute, sample.venue)[0]
+					b.Segment, b.High = sample.segment, "9999"
+					b.Complete, b.Expected = false, 15
+					bars = append(bars, b)
+				}
 				return chartseries.Result{Bars: bars}, nil
-			})}
-			chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "4h", date.Add(22*time.Hour))
-			if chart.Plot == nil || len(chart.Plot.Candles) != 1 || !strings.Contains(chart.Plot.Candles[0].Label, practiceTime(tc.want)) {
-				t.Fatalf("expected the candle at %v: %+v", tc.want, chart)
+			})
+			h, err := New(&fixture{}, WithTradeJournal(newMemJournal(entry)), WithChart(source))
+			if err != nil {
+				t.Fatal(err)
 			}
-			if got := strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산"); got != tc.missing {
-				t.Fatalf("missing entry = %v; want %v: %v", got, tc.missing, chart.Notes)
+			body := request(t, withOperator(h, entry.OwnerEmail), http.MethodGet, "/journal/1?tf=15m", false, http.StatusOK)
+			if got := strings.Count(body, `class="journal-candle `); got != 2 || strings.Contains(body, "9999") {
+				t.Fatalf("expected two KRX regular candles and no other venue or session, got %d candles", got)
 			}
-		})
-	}
-}
-
-func TestJournalChartKeepsOverlappingEntryAndExitCandles(t *testing.T) {
-	date := time.Date(2026, 12, 4, 0, 0, 0, 0, kst)
-	entry := handlerJournalEntry(1, "SYNTH")
-	entry.OpenedAt = date.Add(15*time.Hour + 45*time.Minute)
-	closed := date.Add(16*time.Hour + 50*time.Minute)
-	entry.ClosedAt = &closed
-	nxt := date.Add(15*time.Hour + 40*time.Minute)
-	krx := date.Add(16 * time.Hour)
-	for _, tc := range []struct {
-		name, segment, venue string
-		exit                 time.Time
-		missing              bool
-	}{
-		{"overlapping KRX exit", "KRX_AFTER", "KRX", krx, false},
-		{"fallback NXT exit", "NXT_POST", "NTX", nxt.Add(time.Hour), false},
-		{"missing closed exit", "", "", time.Time{}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bars := journalFixtureBars(nxt, nxt.Add(time.Minute), time.Hour, "NTX")
-			bars[0].Segment = "NXT_POST"
-			if !tc.exit.IsZero() {
-				exitBar := journalFixtureBars(tc.exit, tc.exit.Add(time.Minute), time.Hour, tc.venue)[0]
-				exitBar.Segment = tc.segment
-				bars = append(bars, exitBar)
+			for _, expectation := range []struct {
+				marker  string
+				present bool
+			}{
+				{"journal-marker entry", tc.entryMark}, {"journal-marker exit", tc.exitMark},
+				{note, tc.outside}, {"진입부터 청산 또는 현재까지 봉 자료가 일부 또는 전부 없습니다.", tc.missing},
+			} {
+				if strings.Contains(body, expectation.marker) != expectation.present {
+					t.Errorf("%q present = %v, want %v", expectation.marker, !expectation.present, expectation.present)
+				}
 			}
-			s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
-				return chartseries.Result{Bars: bars}, nil
-			})}
-			chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "1h", date.Add(22*time.Hour))
-			want := len(bars)
-			if chart.Plot == nil || len(chart.Plot.Candles) != want || !strings.Contains(chart.Plot.Candles[0].Label, practiceTime(nxt)) {
-				t.Fatalf("expected %d candles starting with the NXT entry: %+v", want, chart)
-			}
-			if want == 2 && !strings.Contains(chart.Plot.Candles[1].Label, practiceTime(tc.exit)) {
-				t.Fatalf("exit candle at %v was not plotted", tc.exit)
-			}
-			if got := strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산"); got != tc.missing {
-				t.Fatalf("missing trade data = %v; want %v: %v", got, tc.missing, chart.Notes)
+			if tc.outside && strings.Index(body, note) < strings.Index(body, "</svg>") {
+				t.Error("session note must follow the chart")
 			}
 		})
 	}
