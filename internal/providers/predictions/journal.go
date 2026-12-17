@@ -47,6 +47,10 @@ var ErrTradeJournalNotFound = errors.New("trade journal not found")
 // the caller must reload the current version before saving again.
 var ErrTradeJournalConflict = errors.New("trade journal version conflict")
 
+// ErrTradeJournalDuplicate reports a new entry for an upstream item that
+// already has a non-deleted entry.
+var ErrTradeJournalDuplicate = errors.New("trade journal entry already exists for this item")
+
 const (
 	tradeJournalMaxIntegerDigits  = 131072
 	tradeJournalMaxFractionDigits = 16383
@@ -161,6 +165,29 @@ func validateTradeJournalOwner(owner string) error {
 	return nil
 }
 
+// TradeJournalRef names one upstream item a journal entry or a skip is about:
+// Source is live or practice and Ref is the upstream's stable id.
+type TradeJournalRef struct {
+	Source, Ref string
+}
+
+// Validate checks that a ref can be stored with a skip.
+func (r TradeJournalRef) Validate() error {
+	if r.Source != "live" && r.Source != "practice" {
+		return invalid("source must be live or practice")
+	}
+	if r.Ref == "" || !utf8.ValidString(r.Ref) || utf8.RuneCountInString(r.Ref) > TradeJournalSourceRefMax || strings.ContainsRune(r.Ref, 0) {
+		return invalid("source_ref is 1 to %d characters", TradeJournalSourceRefMax)
+	}
+	return nil
+}
+
+// TradeJournalSkip is an item that is skipped now, with when it was skipped.
+type TradeJournalSkip struct {
+	TradeJournalRef
+	SavedAt time.Time
+}
+
 // Validate applies every rule that does not need the database. ownerTags is
 // the owner's owner-defined label list, including retired labels, because an
 // edit of an old entry may keep a tag added before it was retired.
@@ -193,12 +220,15 @@ func (e TradeJournalEntry) Validate(ownerTags []string) error {
 	if !ok || entry.Sign() <= 0 {
 		return invalid("entry_price must be a positive decimal")
 	}
-	stop, ok := tradeJournalUnsigned(e.InitialStop)
-	if !ok || stop.Sign() <= 0 {
-		return invalid("initial_stop must be a positive decimal")
-	}
-	if (e.Side == "long" && stop.Cmp(entry) >= 0) || (e.Side == "short" && stop.Cmp(entry) <= 0) {
-		return invalid("initial_stop must be below entry_price for a long and above it for a short")
+	// Only a numbers-only live draft may leave the stop unknown.
+	if e.InitialStop != "" || e.Source != "live" || e.ReviewState != "draft" {
+		stop, ok := tradeJournalUnsigned(e.InitialStop)
+		if !ok || stop.Sign() <= 0 {
+			return invalid("initial_stop must be a positive decimal")
+		}
+		if (e.Side == "long" && stop.Cmp(entry) >= 0) || (e.Side == "short" && stop.Cmp(entry) <= 0) {
+			return invalid("initial_stop must be below entry_price for a long and above it for a short")
+		}
 	}
 	if e.ExitPrice != "" {
 		exit, ok := tradeJournalUnsigned(e.ExitPrice)
@@ -231,8 +261,11 @@ func (e TradeJournalEntry) Validate(ownerTags []string) error {
 			return invalid("tp_levels weights must sum to 1")
 		}
 	}
-	if quantity, ok := tradeJournalUnsigned(e.Quantity); !ok || quantity.Sign() <= 0 {
-		return invalid("quantity must be a positive decimal")
+	// A practice plan records no quantity.
+	if e.Quantity != "" || e.Source != "practice" {
+		if quantity, ok := tradeJournalUnsigned(e.Quantity); !ok || quantity.Sign() <= 0 {
+			return invalid("quantity must be a positive decimal")
+		}
 	}
 	if fee, ok := tradeJournalUnsigned(e.Fee); !ok || fee.Sign() < 0 {
 		return invalid("fee must be a zero or positive decimal")

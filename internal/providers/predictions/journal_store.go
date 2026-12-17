@@ -21,8 +21,8 @@ const journalLockBase int64 = 0x7b_0000_0000_0000
 
 const tradeJournalColumns = `entry_id, version, owner_email, source, COALESCE(source_ref, ''),
 	market, symbol, side, opened_at, closed_at, entry_price::text, COALESCE(exit_price::text, ''),
-	initial_stop::text, COALESCE(array_to_json(targets)::text, '[]'), COALESCE(tp_levels::text, '[]'),
-	quantity::text, fee::text, COALESCE(pnl::text, ''), currency, COALESCE(emotion, ''), COALESCE(style, ''),
+	COALESCE(initial_stop::text, ''), COALESCE(array_to_json(targets)::text, '[]'), COALESCE(tp_levels::text, '[]'),
+	COALESCE(quantity::text, ''), fee::text, COALESCE(pnl::text, ''), currency, COALESCE(emotion, ''), COALESCE(style, ''),
 	setup_tags, entry_reason, exit_reason, lesson, review_state, reviewed_at, saved_at, deleted`
 
 const insertTradeJournalVersionSQL = `INSERT INTO factortrail.trade_journal_entries
@@ -30,9 +30,9 @@ const insertTradeJournalVersionSQL = `INSERT INTO factortrail.trade_journal_entr
 	 entry_price, exit_price, initial_stop, targets, tp_levels, quantity, fee, pnl, currency, emotion, style,
 	 setup_tags, entry_reason, exit_reason, lesson, review_state, deleted)
 	VALUES ($1::bigint, $2::int, $3::text, $4::text, NULLIF($5::text, ''), $6::text, $7::text, $8::text,
-	 $9::timestamptz, $10::timestamptz, $11::text::numeric, NULLIF($12::text, '')::numeric, $13::text::numeric,
+	 $9::timestamptz, $10::timestamptz, $11::text::numeric, NULLIF($12::text, '')::numeric, NULLIF($13::text, '')::numeric,
 	 ARRAY(SELECT x::numeric FROM unnest($14::text[]) WITH ORDINALITY AS t(x, n) ORDER BY n),
-	 $15::text::jsonb, $16::text::numeric, $17::text::numeric, NULLIF($18::text, '')::numeric, $19::text,
+	 $15::text::jsonb, NULLIF($16::text, '')::numeric, $17::text::numeric, NULLIF($18::text, '')::numeric, $19::text,
 	 NULLIF($20::text, ''), NULLIF($21::text, ''), $22::text[], $23::text, $24::text, $25::text, $26::text, $27::boolean)
 	RETURNING ` + tradeJournalColumns
 
@@ -155,7 +155,8 @@ func latestTradeJournalTx(ctx context.Context, tx pgx.Tx, owner string, entryID 
 // entry id and version 1; a known EntryID appends version+1 under the entry's
 // advisory lock, requiring the same owner, a non-deleted current row, and
 // entry.Version equal to the current version (ErrTradeJournalConflict when
-// the edit was based on an older version).
+// the edit was based on an older version). A new live or practice entry is
+// refused with ErrTradeJournalDuplicate while its item still has one.
 func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEntry) (TradeJournalEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -177,6 +178,11 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	if entry.EntryID == 0 {
+		if entry.Source != "manual" && entry.SourceRef != "" {
+			if err := checkNewTradeJournalItem(ctx, tx, entry); err != nil {
+				return TradeJournalEntry{}, err
+			}
+		}
 		if err := tx.QueryRow(ctx, "SELECT nextval('factortrail.trade_journal_entry_id_seq'::regclass)").Scan(&entry.EntryID); err != nil {
 			return TradeJournalEntry{}, mapError(err)
 		}
@@ -277,6 +283,9 @@ func (s *Store) ReviewTradeJournalEntry(ctx context.Context, owner string, entry
 	}
 	if current.ReviewState == "reviewed" {
 		return current, nil
+	}
+	if current.InitialStop == "" {
+		return TradeJournalEntry{}, invalid("initial_stop is required before review")
 	}
 	current.Version++
 	current.ReviewState = "reviewed"

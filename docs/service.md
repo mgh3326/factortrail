@@ -872,8 +872,8 @@ GRANT USAGE ON SEQUENCE factortrail.criteria_id_seq TO ft_serve;
 생기고 `/journal`, `/journal/new`, `/journal/{id}`를 쓸 수 있습니다. 기록은
 `factortrail.trade_journal_entries`에 버전 단위로 추가만 되며 최신 버전이
 현재 값이고 삭제는 `deleted=true`인 무덤 버전입니다. 저장할 때마다 같은
-`entry_id`에 다음 `version`이 추가됩니다. `source`는 지금 `manual`만 쓰고
-`live`·`practice`는 가져오기 작업용으로 비워 둡니다. R배수, 결과(`win`,
+`entry_id`에 다음 `version`이 추가됩니다. `source`는 직접 작성하면 `manual`,
+작성 대기 화면에서 가져오면 `live`·`practice`입니다(아래). R배수, 결과(`win`,
 `draw`, `loss`; `|R| < 0.05`는 `draw`), 손익(`pnl`이 비면 가격·수량·수수료로
 계산), 수익률은 저장하지 않고 Go에서 계산합니다. 복기 상태는 `draft`,
 `written`, `reviewed`이며 “복기 완료”는 `reviewed` 새 버전을 추가합니다.
@@ -919,6 +919,59 @@ GRANT SELECT, INSERT ON factortrail.trade_journal_assessments TO ft_serve;
 
 되돌리기(`factortrail migrate --down 0019_trade_journal_assessments`)는 표가
 비어 있을 때만 적용됩니다.
+
+### 거래 일지 작성 대기 (hk 9275)
+
+`/journal/pending`은 일지가 없는 청산 실거래와 결과가 정해진 하향식 연습을
+보여줍니다. 실거래는 AT `retro_trades`에서 최근 30일(“더 불러오기”로 30일씩,
+최대 365일)을 읽고, 연습은 `chart_practice_top_down`의 본인 기록 전부를 봉으로
+판정합니다. 항목의 키는 `source_ref`(실거래 `trade_ref`, 연습 기록 id)이며,
+삭제되지 않은 일지나 건너뛰기가 있으면 대기에서 빠집니다.
+
+- “건너뛰기”와 “되돌리기”는 `trade_journal_skips`에 행을 추가만 하며 최신
+  행이 현재 상태입니다. 건너뛴 항목은 일지가 아니므로 통계에 들어가지
+  않습니다.
+- “기록만”은 숫자만 담은 `draft` 일지를 만듭니다. 원본에 최초 손절가가 없는
+  실거래는 `initial_stop`을 NULL로 두어 R을 알 수 없음으로 남기고, 작성하거나
+  복기하려면 손절가를 입력해야 합니다. 연습 일지는 수량이 없습니다(NULL).
+  두 번에 나눠 청산한 연습은 같은 R이 되는 평균 청산가를 저장합니다.
+- 고정된 retro/v1 계약에는 손절가 필드가 없어, 지금은 실거래의 손절가를 늘
+  직접 입력합니다.
+- 조회가 실패하거나 결과가 불완전하면 화면에 알리고 “대기 없음”으로 표시하지
+  않습니다.
+
+승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행해
+`0020_trade_journal_skips`를 적용하고 아래 권한을 부여하세요.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.trade_journal_skips TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.trade_journal_skips', 'SELECT') AND
+       has_table_privilege('ft_serve', 'factortrail.trade_journal_skips', 'INSERT') AS skips_ready;
+```
+
+**되돌리기 제한.** 이 변경 이전의 이미지(hk 9277 이미지 포함)는 `initial_stop`이나 `quantity`가
+NULL인 일지를 읽지 못합니다. 어떤 일지의 최신 버전이 그런 상태면 `/journal`
+목록 전체(직접 작성한 일지 포함)와 MCP `journal_list`가 실패합니다. “기록만”·“전체 기록하기”나
+수량 없는 연습 일지 저장이 이 상태를 만듭니다. 이전 이미지로 되돌리기 전에
+`ft_owner`로 확인합니다.
+
+```sql
+SELECT count(*) AS unreadable_by_old_image FROM (
+  SELECT DISTINCT ON (entry_id) initial_stop, quantity, deleted
+  FROM factortrail.trade_journal_entries
+  ORDER BY entry_id, version DESC
+) e WHERE NOT deleted AND (initial_stop IS NULL OR quantity IS NULL);
+```
+
+- `0`이면 이미지만 이전 것으로 되돌립니다. down 마이그레이션은 필요 없습니다.
+- `0`보다 크면 **이전 이미지로 되돌리지 않습니다.** 복구는 이 변경 이후의
+  코드에서 고친 이미지를 올리는 것(forward fix)뿐입니다. 일지 표는 추가
+  전용이고 화면에 삭제가 없습니다. 빈 값을 임의의 숫자로 채우지 않습니다.
+
+스키마까지 되돌리는 `factortrail migrate --down 0020_trade_journal_skips`는
+새 보드를 멈춘 뒤에만 실행하며, 건너뛰기 행이 하나도 없고 모든 버전에
+손절가·수량이 있을 때만 적용됩니다. `0019_trade_journal_assessments`를
+되돌리려면 이 마이그레이션을 먼저 되돌려야 합니다.
 
 ### Run-stored events
 

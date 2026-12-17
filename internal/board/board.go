@@ -81,6 +81,8 @@ type server struct {
 	journal TradeJournalStore
 	// assessments is nil unless WithTradeJournalAssessments was given.
 	assessments TradeJournalAssessmentReader
+	// liveTrades is nil unless WithLiveTrades gave the pending queue AT's trades.
+	liveTrades LiveTradeSource
 	// positions is nil unless WithPositions enabled virtual positions.
 	positions *positionState
 	rsi       MinuteBarSource
@@ -284,6 +286,10 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		mux.HandleFunc("GET /journal/{id}", s.trackRoute("journal.detail", s.journalDetail))
 		mux.HandleFunc("POST /journal/{id}", s.trackRoute("journal.detail.save", s.journalDetail))
 		mux.HandleFunc("POST /journal/{id}/review", s.trackRoute("journal.detail.review", s.journalReview))
+		if _, ok := s.journal.(journalPendingStore); ok {
+			mux.HandleFunc("GET /journal/pending", s.trackRoute("journal.pending", s.journalPending))
+			mux.HandleFunc("POST /journal/pending/act", s.trackRoute("journal.pending.act", s.journalPendingAct))
+		}
 	}
 	mux.HandleFunc("POST /symbol/chart/practice", s.trackRoute("symbol.chart.practice", s.chartPractice))
 	mux.HandleFunc("POST /symbol/chart/lines", s.trackRoute("symbol.chart.lines", s.chartLineSave))
