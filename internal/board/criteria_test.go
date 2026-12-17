@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -107,4 +109,140 @@ func TestCriterionFormRequiresOperatorAndSameOrigin(t *testing.T) {
 		t.Fatalf("mismatched account POST = %d, drafts=%d", w.Code, len(mem.drafts))
 	}
 	requireText(t, w.Body.String(), "시장에 맞는 모의 계좌를 선택하세요.", `value="kr-fakeout"`)
+}
+
+func TestCriterionFormExecutionRulesRoundTrip(t *testing.T) {
+	mem := &boardCriteriaMemory{}
+	h, err := New(nil, WithCriteria(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := withOperator(h, "op@example.com")
+	form := request(t, op, http.MethodGet, "/criteria/new", false, http.StatusOK)
+	requireText(t, form, "롱 전용", "숏 주문을 지원하지 않습니다", "손절가 첫 체결", "손절가 너머에서 봉 마감", "ATR(14)")
+	values := url.Values{
+		"key": {"kr-fakeout"}, "concept": {"fakeout"}, "market": {"kr"}, "symbols": {"005930"}, "tf": {"1h"},
+		"entry_rule": {"limit_at_level"}, "stop_rule": {"box_edge"}, "target_kind": {"opposite_level"},
+		"risk_kind": {"fraction"}, "risk_value": {"0.01"}, "mock_account": {"kiwoom_mock"}, "state": {"active"},
+		"stop_trigger": {"close"}, "stop_buffer_kind": {"atr"}, "stop_buffer_value": {"1.5"},
+		"partial":           {"half_at_t1_then_stop_to_entry"},
+		"ladder_position_1": {"top"}, "ladder_weight_1": {"0.25"},
+		"ladder_position_2": {"mid"}, "ladder_weight_2": {"0.25"},
+		"ladder_position_3": {"bottom"}, "ladder_weight_3": {"0.5"},
+	}
+	values.Set("allowed_structures", "  박스 상단 , box edge, descending  triangle  ")
+	note := strings.Repeat("한", 1333)
+	values.Set("note", note)
+	for i := 0; i < 40; i++ {
+		values.Set("allowed_structures", values.Get("allowed_structures")+", "+strings.Repeat("구", 23)+strconv.Itoa(i))
+	}
+	if len(values.Encode()) <= 16<<10 {
+		t.Fatal("fixture must exceed the old wire limit")
+	}
+	w := postChart(op, "/criteria/new", values, false, sameOriginHeader)
+	if w.Code != http.StatusSeeOther || len(mem.drafts) != 1 {
+		t.Fatalf("valid form POST = %d, drafts=%d", w.Code, len(mem.drafts))
+	}
+	d := mem.drafts[0]
+	if d.Note != note || len(d.Conditions.AllowedStructures) != 43 ||
+		!slices.Equal(d.Conditions.AllowedStructures[:3], []string{"박스 상단", "box edge", "descending  triangle"}) ||
+		d.StopTrigger != "close" || d.StopBuffer != (predictions.CriterionStopBuffer{Kind: "atr", Value: 1.5}) ||
+		d.Partial != "half_at_t1_then_stop_to_entry" || !slices.Equal(d.EntryLadder, []predictions.CriterionEntryLevel{
+		{Position: "top", Weight: .25}, {Position: "mid", Weight: .25}, {Position: "bottom", Weight: .5},
+	}) {
+		t.Fatalf("saved form fields = %+v", d)
+	}
+	mem.latest = []predictions.CriterionVersion{{CriterionDraft: d, Version: 1}}
+	page := request(t, op, http.MethodGet, "/criteria", false, http.StatusOK)
+	requireText(t, page, "아무 작업도 하지 않습니다", "향후 모의 실행기가 이 버전을 사용할 수", "현재 이 기준을 읽는 실행기는 없습니다",
+		"에만 전송되며 실계좌에는 전송되지 않습니다", "close", "atr 1.5", "half_at_t1_then_stop_to_entry", "bottom · 0.5")
+	values.Set("note", note+"한")
+	w = postChart(op, "/criteria/new", values, false, sameOriginHeader)
+	if w.Code != http.StatusUnprocessableEntity || len(mem.drafts) != 1 {
+		t.Fatalf("oversized decoded note POST = %d, drafts=%d", w.Code, len(mem.drafts))
+	}
+	requireText(t, w.Body.String(), `value="close" selected`, `<option selected>atr</option>`,
+		`name="stop_buffer_value" inputmode="decimal" value="1.5"`,
+		`value="half_at_t1_then_stop_to_entry" selected`, `<option selected>bottom</option>`, `name="ladder_weight_3" inputmode="decimal" value="0.5"`)
+	values.Set("note", strings.Repeat("한", 7500))
+	w = postChart(op, "/criteria/new", values, false, sameOriginHeader)
+	if w.Code != http.StatusBadRequest || len(mem.drafts) != 1 {
+		t.Fatalf("oversized encoded request POST = %d, drafts=%d", w.Code, len(mem.drafts))
+	}
+}
+
+func TestCriterionFormLearningVocabulary(t *testing.T) {
+	mem := &boardCriteriaMemory{}
+	h, err := New(nil, WithCriteria(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := withOperator(h, "op@example.com")
+	form := request(t, op, http.MethodGet, "/criteria/new", false, http.StatusOK)
+	anchors := []string{"neckline", "breakout_level", "pattern_low", "pattern_high"}
+	for _, value := range append([]string{"channel", "double", "trap", "breakout_touch", "close_beyond", "projection"}, anchors...) {
+		// One option to pick and one Korean help line for each new value.
+		requireText(t, form, "<option>"+value+"</option>", `<p class="muted"><code>`+value+`</code>: `)
+	}
+
+	values := url.Values{
+		"key": {"kr-cup"}, "concept": {"cup_handle"}, "market": {"kr"}, "symbols": {"005930"}, "tf": {"1d"},
+		"entry_rule": {"breakout_touch"}, "stop_rule": {"box_edge"}, "target_kind": {"projection"},
+		"projection_multiples": {"0.5, 1"}, "projection_anchor": {"neckline"},
+		"risk_kind": {"fraction"}, "risk_value": {"0.01"}, "mock_account": {"kiwoom_mock"}, "state": {"draft"},
+	}
+	post := func(change url.Values, want int) string {
+		t.Helper()
+		sent := url.Values{}
+		for _, source := range []url.Values{values, change} {
+			for key, value := range source {
+				sent[key] = value
+			}
+		}
+		saved := len(mem.drafts)
+		w := postChart(op, "/criteria/new", sent, false, sameOriginHeader)
+		if w.Code != want {
+			t.Fatalf("POST %v = %d, want %d: %s", change, w.Code, want, w.Body.String())
+		}
+		if added := len(mem.drafts) - saved; (want == http.StatusSeeOther) != (added == 1) {
+			t.Fatalf("POST %v saved %d drafts", change, added)
+		}
+		return w.Body.String()
+	}
+	for _, concept := range []string{"channel", "double", "trap"} {
+		post(url.Values{"concept": {concept}}, http.StatusSeeOther)
+		if got := mem.drafts[len(mem.drafts)-1].Concept; got != concept {
+			t.Fatalf("saved concept %q, want %q", got, concept)
+		}
+	}
+	for _, rule := range []string{"breakout_touch", "close_beyond"} {
+		post(url.Values{"entry_rule": {rule}}, http.StatusSeeOther)
+		if got := mem.drafts[len(mem.drafts)-1].EntryRule; got != rule {
+			t.Fatalf("saved entry rule %q, want %q", got, rule)
+		}
+		body := post(url.Values{"entry_rule": {rule}, "ladder_position_1": {"top"}, "ladder_weight_1": {"1"}},
+			http.StatusUnprocessableEntity)
+		requireText(t, body, "분할 진입은 limit_at_level에서만 사용합니다.", "<option selected>"+rule+"</option>")
+	}
+	for _, anchor := range anchors {
+		post(url.Values{"projection_anchor": {anchor}}, http.StatusSeeOther)
+		got := mem.drafts[len(mem.drafts)-1].Targets
+		if got.Kind != "projection" || got.Anchor != anchor || !slices.Equal(got.Multiples, []float64{.5, 1}) || got.RMultiples != nil {
+			t.Fatalf("saved targets %+v", got)
+		}
+	}
+	for _, change := range []url.Values{
+		{"projection_anchor": {""}},
+		{"projection_multiples": {""}},
+		{"projection_multiples": {"half"}},
+		{"projection_multiples": {"6"}},
+		{"projection_multiples": {"1, 2, 3, 4, 5"}},
+		{"target_kind": {"r_multiple"}, "r_multiples": {"1"}},
+	} {
+		body := post(change, http.StatusUnprocessableEntity)
+		requireText(t, body, "진입·손절·목표 규칙을 확인하세요.")
+	}
+	body := post(url.Values{"projection_multiples": {"9"}}, http.StatusUnprocessableEntity)
+	requireText(t, body, "<option selected>projection</option>", "<option selected>neckline</option>",
+		`name="projection_multiples" value="9"`)
 }

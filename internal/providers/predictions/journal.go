@@ -113,6 +113,8 @@ type TradeJournalEntry struct {
 	ReviewedAt  *time.Time
 	SavedAt     time.Time
 	Deleted     bool
+	// Criterion is the criterion version the trade followed, if recorded.
+	Criterion CriterionRef
 }
 
 // TradeJournalTag is one owner-defined setup tag. A retired tag keeps its row
@@ -139,6 +141,15 @@ type TradeJournalDerived struct {
 	// ReturnPct is the percentage return against entry_price*quantity, for
 	// example 19.5 means +19.5%. It is nil when PnL is unavailable.
 	ReturnPct *big.Rat
+}
+
+// Outcome is the win, draw or loss a summary counts: Result, or the sign of PnL
+// when R is unavailable. Empty when neither is known.
+func (d TradeJournalDerived) Outcome() string {
+	if d.Result == "" && d.PnL != nil {
+		return [...]string{"loss", "draw", "win"}[d.PnL.Sign()+1]
+	}
+	return d.Result
 }
 
 func tradeJournalUnsigned(s string) (*big.Rat, bool) {
@@ -193,6 +204,9 @@ type TradeJournalSkip struct {
 // edit of an old entry may keep a tag added before it was retired.
 func (e TradeJournalEntry) Validate(ownerTags []string) error {
 	if err := validateTradeJournalOwner(e.OwnerEmail); err != nil {
+		return err
+	}
+	if err := e.Criterion.Validate(); err != nil {
 		return err
 	}
 	if !slices.Contains(TradeJournalSources, e.Source) {

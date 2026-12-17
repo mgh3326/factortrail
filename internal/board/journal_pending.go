@@ -315,6 +315,7 @@ func practicePendingItem(owner string, row predictions.TopDownPracticeRow, out t
 		OwnerEmail: owner, Source: ref.Source, SourceRef: ref.Ref, ReviewState: "draft", Fee: "0",
 		Market: row.Market, Symbol: row.Symbol, Side: map[string]string{"bull": "long", "bear": "short"}[row.Direction],
 		EntryPrice: row.Entry, InitialStop: row.Stop, Currency: storedPatternCurrency(row.Market, row.Symbol),
+		Criterion: row.Criterion,
 	}
 	for _, target := range []string{row.Target, row.Target2} {
 		if target != "" {
@@ -645,7 +646,7 @@ func (s server) journalPrefill(w http.ResponseWriter, r *http.Request, owner, ke
 	tags, tagErr := s.journal.ListTradeJournalTags(r.Context(), owner)
 	entry := item.Entry
 	page := journalFormPage{Title: "거래 일지 작성",
-		Form: buildJournalFormView("/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
+		Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
 	page.Form.Pending = key
 	chart := s.journalChart(r.Context(), owner, entry, r.URL.Query().Get("tf"), nowFunc())
 	page.Chart = &chart

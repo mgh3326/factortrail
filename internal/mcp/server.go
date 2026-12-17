@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
@@ -51,6 +52,10 @@ type Options struct {
 	// FACTORTRAIL_PREDICTIONS_POSTGRES_DSN does not offer them.
 	Predictions PredictionStore
 	Criteria    CriteriaStore
+	// CriterionResults computes per-version criterion results (hk 9289).
+	// criterion_results is listed only when it is non-nil and OperatorEmails
+	// holds one address.
+	CriterionResults CriterionResultsReader
 	// Lines is the operator's saved chart lines (hk 8843). The three chart line
 	// tools are listed only when it is non-nil.
 	Lines LineStore
@@ -78,8 +83,10 @@ type Options struct {
 	// and chart_prediction_scores come from it (UPBIT KRW and BINANCE USDT
 	// symbols), and Retro and Klines are not read for them. Nil keeps the
 	// readers above.
-	Chart  chartapi.Source
-	Logger *slog.Logger
+	Chart chartapi.Source
+	// StoredChart supplies the board’s stored KR and US chart bars.
+	StoredChart chartseries.Source
+	Logger      *slog.Logger
 	// OnToolCall, when set, is told about every call to a tool of the
 	// profile: its name, duration and whether it failed (a protocol error or
 	// a tool result with isError). Calls to any other name are not reported.
@@ -106,7 +113,7 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.PublicHost != "" && !publicHostRE.MatchString(o.PublicHost) {
 		return nil, fmt.Errorf("public host %q must be a bare host name with an optional port", o.PublicHost)
 	}
-	if o.Latest != nil || o.Retro != nil || o.Board != nil || o.Predictions != nil || o.Criteria != nil {
+	if o.Latest != nil || o.Retro != nil || o.Board != nil || o.Predictions != nil || o.Criteria != nil || o.CriterionResults != nil {
 		tools = append([]tool(nil), tools...)
 		if o.Latest != nil {
 			tools = append(tools, tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }})
@@ -123,8 +130,8 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_prediction_record", func(s *gmcp.Server, _ Retro) { registerChartPredictionRecord(s, o.Predictions) }},
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
 			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines, o.Chart) }},
-			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart) }},
-			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) { registerChartStructureUntil(s, r, o.Klines, o.Chart) }},
+			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart, o.StoredChart) }},
+			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) { registerChartStructureUntil(s, r, o.Klines, o.Chart, o.StoredChart) }},
 		)
 	}
 	if o.TradePlans != nil {
@@ -147,6 +154,13 @@ func NewHandler(o Options) (http.Handler, error) {
 	}
 	if o.Criteria != nil {
 		tools = append(tools, criteriaTools(o.Criteria)...)
+	}
+	if o.CriterionResults != nil {
+		if owner, ok := soleOperator(o.OperatorEmails); ok {
+			tools = append(tools, criterionResultsTool(o.CriterionResults, owner))
+		} else if o.Logger != nil {
+			o.Logger.Warn("criterion_results is not listed: it needs exactly one operator address")
+		}
 	}
 	if o.Quiz != nil {
 		tools = append(tools, quizTools(o.Quiz)...)

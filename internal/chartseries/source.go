@@ -217,6 +217,9 @@ func storedSegment(market, venue string, at time.Time) string {
 	switch market {
 	case "kr":
 		prefix := "KRX_"
+		if venue != "NTX" {
+			candidates = append(candidates, "KRX_REGULAR")
+		}
 		if venue == "NTX" {
 			prefix = "NXT_"
 		}
@@ -405,7 +408,7 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 							coverage[vr.plan.venue] = append(coverage[vr.plan.venue], Span{b.Time, b.Time.Add(time.Minute)})
 						}
 					}
-				case b.Status == chartapi.StatusNoTrade && interval == chartapi.Interval1m && vr.plan.venue == "upbit":
+				case b.Status == chartapi.StatusNoTrade && interval == chartapi.Interval1m:
 					coverage[vr.plan.venue] = append(coverage[vr.plan.venue], Span{b.Time, b.Time.Add(time.Minute)})
 				}
 			}

@@ -223,6 +223,9 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 		view := s.chartForMode(r.Context(), market, symbol, tf, now, true)
 		var response chartContextResponse
 		if view.Data != nil {
+			if r.URL.Query().Get("all") == "1" {
+				s.loadAllChartContext(r.Context(), view.Data, now)
+			}
 			response = s.loadChartContext(r.Context(), view.Data, now)
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")

@@ -82,6 +82,18 @@ func (u *ObservedUpstream) RetroTimeline(ctx context.Context, q *autotrader.Retr
 	return u.call("retro_timeline", func() (autotrader.Result, error) { return u.next.RetroTimeline(ctx, q) })
 }
 
+// MockRoundTrips serves criterion results rather than a retro tool, so it is
+// not part of Upstream.
+func (u *ObservedUpstream) MockRoundTrips(ctx context.Context, q *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	next, ok := u.next.(interface {
+		MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error)
+	})
+	if !ok {
+		return nil, errors.New("the upstream does not read mock round trips")
+	}
+	return u.call("mock_round_trips", func() (autotrader.Result, error) { return next.MockRoundTrips(ctx, q) })
+}
+
 func (u *ObservedUpstream) call(op string, do func() (autotrader.Result, error)) (autotrader.Result, error) {
 	start := time.Now()
 	res, err := do()

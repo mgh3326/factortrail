@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"math"
 	"math/big"
 	"strings"
 	"time"
@@ -51,10 +52,6 @@ func topDownTools(store TopDownStore, klines KlineReader, owner string) []tool {
 	}
 }
 
-// The round trip cost the list takes off every filled practice, as a share of
-// the entry notional.
-var topDownRoundTripCost = big.NewRat(1, 400)
-
 // A trigger in [sealedFrom, sealedTo) on Binance lies inside a sealed test
 // window.
 var (
@@ -62,7 +59,8 @@ var (
 	sealedTo   = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
-const sealedNote = "This date is inside a sealed test window (2026-07-01 to 2026-12-31 UTC). The row is stored."
+const sealedDateNote = "This date is inside a sealed test window (2026-07-01 to 2026-12-31 UTC)."
+const sealedNote = sealedDateNote + " The row is stored."
 
 func sealed(market string, times ...time.Time) bool {
 	if market != "binance" {
@@ -102,6 +100,10 @@ type topDownRowOut struct {
 	SavedAt       time.Time `json:"saved_at"`
 	Source        string    `json:"source"`
 	SessionRef    string    `json:"session_ref,omitempty"`
+	Platform      *string   `json:"platform,omitempty"`
+	// The criterion version the plan followed, absent when none was recorded.
+	CriterionKey     string `json:"criterion_key,omitempty"`
+	CriterionVersion int    `json:"criterion_version,omitempty"`
 }
 
 func topDownOut(r predictions.TopDownRecord) topDownRowOut {
@@ -110,7 +112,8 @@ func topDownOut(r predictions.TopDownRecord) topDownRowOut {
 		ZoneStartAt: r.ZoneStartAt.UTC(), ZoneEndAt: r.ZoneEndAt.UTC(), ZoneTop: r.ZoneTop, ZoneBottom: r.ZoneBottom,
 		TriggerAt: r.TriggerAt.UTC(), Direction: r.Direction, Entry: r.Entry, Stop: r.Stop, Target: r.Target, Target2: r.Target2,
 		Deadline: r.Deadline, Evidence: r.Evidence, EvidenceOther: r.EvidenceOther, Note: r.Note, OwnerEmail: r.OwnerEmail,
-		SavedAt: r.SavedAt.UTC(), Source: r.Source, SessionRef: r.SessionRef,
+		SavedAt: r.SavedAt.UTC(), Source: r.Source, SessionRef: r.SessionRef, Platform: r.Platform,
+		CriterionKey: r.Criterion.Key, CriterionVersion: r.Criterion.Version,
 	}
 }
 
@@ -136,6 +139,10 @@ type topDownRecordIn struct {
 	EvidenceOther string   `json:"evidence_other,omitempty"`
 	Note          string   `json:"note,omitempty"`
 	SessionRef    string   `json:"session_ref,omitempty"`
+	Platform      *string  `json:"platform,omitempty"`
+
+	CriterionKey     string `json:"criterion_key,omitempty"`
+	CriterionVersion int    `json:"criterion_version,omitempty"`
 }
 
 type topDownRecordOut struct {
@@ -162,32 +169,36 @@ func registerTopDownRecord(s *gmcp.Server, store TopDownStore, klines KlineReade
 			"trigger_at is the replay cutoff: the instant the replay was stopped. The trigger bar is the last trigger_tf bar closed at or before it, " +
 			"and the stored trigger_at is that bar's open time (trigger_closed_at says when it closed). The row is refused when that bar is missing. " +
 			"zone_start_at and zone_end_at are the open times of two different closed zone_tf bars, ending by the trigger close; zone_top and zone_bottom are the box prices. " +
+			"criterion_key and criterion_version, given together or not at all, record the saved criterion version the plan followed. " +
 			"Prices are exact decimal strings. Rows are append-only. The outcome is not stored; chart_practice_topdown_list computes it.",
 		InputSchema: closedObject(
 			[]string{"market", "symbol", "htf", "htf_trend", "zone_tf", "trigger_tf", "zone_start_at", "zone_end_at",
 				"zone_top", "zone_bottom", "trigger_at", "direction", "entry", "stop", "target", "deadline", "evidence"},
 			map[string]*jsonschema.Schema{
-				"market":         enumProp("Market of the chart.", "upbit", "binance", "kr", "us"),
-				"symbol":         strProp("The board's symbol for the market, for example BTCUSDT on binance."),
-				"htf":            strProp("Higher timeframe, for example 1d."),
-				"htf_trend":      enumProp("Trend read on the higher timeframe.", topdown.Trends...),
-				"zone_tf":        strProp("Middle timeframe the zone is drawn on, for example 4h."),
-				"trigger_tf":     strProp("Lower timeframe of the trigger bar, for example 1h."),
-				"zone_start_at":  rfc3339Prop("Open time of the first zone bar."),
-				"zone_end_at":    rfc3339Prop("Open time of the last zone bar."),
-				"zone_top":       decimalProp("Upper price of the zone."),
-				"zone_bottom":    decimalProp("Lower price of the zone."),
-				"trigger_at":     rfc3339Prop("Replay cutoff, not in the future."),
-				"direction":      enumProp("bull is long, bear is short.", topdown.Directions...),
-				"entry":          decimalProp("Limit entry price."),
-				"stop":           decimalProp("Stop price."),
-				"target":         decimalProp("First target; half exits here."),
-				"target2":        decimalProp("Optional second target, beyond target."),
-				"deadline":       intProp("Bars after the trigger bar the plan is observed for.", 1, predictions.PracticeMaxDeadline),
-				"evidence":       evidenceProp("Grounds that agreed at this entry, each once."),
-				"evidence_other": {Type: "string", MaxLength: intPtr(topdown.MaxEvidenceOther), Description: "Required with the ground other, and only with it."},
-				"note":           {Type: "string", MaxLength: intPtr(topdown.MaxNote), Description: "Free note."},
-				"session_ref":    {Type: "string", Pattern: predictions.SessionRefPattern, MaxLength: intPtr(predictions.MaxSessionRef), Description: "Optional label of the replay session, to list its rows together."},
+				"market":            enumProp("Market of the chart.", "upbit", "binance", "kr", "us"),
+				"symbol":            strProp("The board's symbol for the market, for example BTCUSDT on binance."),
+				"htf":               strProp("Higher timeframe, for example 1d."),
+				"htf_trend":         enumProp("Trend read on the higher timeframe.", topdown.Trends...),
+				"zone_tf":           strProp("Middle timeframe the zone is drawn on, for example 4h."),
+				"trigger_tf":        strProp("Lower timeframe of the trigger bar, for example 1h."),
+				"zone_start_at":     rfc3339Prop("Open time of the first zone bar."),
+				"zone_end_at":       rfc3339Prop("Open time of the last zone bar."),
+				"zone_top":          decimalProp("Upper price of the zone."),
+				"zone_bottom":       decimalProp("Lower price of the zone."),
+				"trigger_at":        rfc3339Prop("Replay cutoff, not in the future."),
+				"direction":         enumProp("bull is long, bear is short.", topdown.Directions...),
+				"entry":             decimalProp("Limit entry price."),
+				"stop":              decimalProp("Stop price."),
+				"target":            decimalProp("First target; half exits here."),
+				"target2":           decimalProp("Optional second target, beyond target."),
+				"deadline":          intProp("Bars after the trigger bar the plan is observed for.", 1, predictions.PracticeMaxDeadline),
+				"evidence":          evidenceProp("Grounds that agreed at this entry, each once."),
+				"evidence_other":    {Type: "string", MaxLength: intPtr(topdown.MaxEvidenceOther), Description: "Required with the ground other, and only with it."},
+				"note":              {Type: "string", MaxLength: intPtr(topdown.MaxNote), Description: "Free note."},
+				"platform":          enumProp("Optional platform used for practice.", "tradingview_replay", "tradingview_paper", "board", "other"),
+				"session_ref":       {Type: "string", Pattern: predictions.SessionRefPattern, MaxLength: intPtr(predictions.MaxSessionRef), Description: "Optional label of the replay session, to list its rows together."},
+				"criterion_key":     strProp("Optional key of the saved criterion the plan followed; give criterion_version with it."),
+				"criterion_version": intProp("Version of that criterion; it must be saved.", 1, math.MaxInt32),
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &yes},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in topDownRecordIn) (*gmcp.CallToolResult, any, error) {
@@ -203,10 +214,14 @@ func recordTopDown(ctx context.Context, store TopDownStore, klines KlineReader, 
 	var none topDownRecordOut
 	trim := strings.TrimSpace
 	row := predictions.TopDownPracticeRow{
-		Market: in.Market, Symbol: in.Symbol, HTF: trim(in.HTF), HTFTrend: trim(in.HTFTrend),
+		Market: in.Market, Symbol: in.Symbol, Platform: in.Platform, HTF: trim(in.HTF), HTFTrend: trim(in.HTFTrend),
 		ZoneTF: trim(in.ZoneTF), TriggerTF: trim(in.TriggerTF), Direction: trim(in.Direction),
 		Entry: trim(in.Entry), Stop: trim(in.Stop), Target: trim(in.Target), Target2: trim(in.Target2),
 		Deadline: in.Deadline, EvidenceOther: trim(in.EvidenceOther), Note: trim(in.Note),
+		Criterion: predictions.CriterionRef{Key: in.CriterionKey, Version: in.CriterionVersion},
+	}
+	if row.Criterion.Validate() != nil {
+		return none, toolErr(codeInvalidArgument, "criterion_key and criterion_version go together: a saved criterion key and a version from 1")
 	}
 	if !topdown.ValidTimeframes(row.Market, row.HTF, row.ZoneTF, row.TriggerTF) {
 		return none, toolErr(codeInvalidArgument, "htf, zone_tf and trigger_tf must be chart timeframes of the market, longest first: binance 1d, then two of 12h, 4h, 1h")
@@ -263,7 +278,7 @@ func recordTopDown(ctx context.Context, store TopDownStore, klines KlineReader, 
 		return none, predictionStoreError(err)
 	}
 	out := topDownRecordOut{Row: topDownOut(stored), TriggerClosedAt: trigger.End.UTC()}
-	if sealed(row.Market, cutoff, trigger.At) {
+	if sealed(row.Market, cutoff, times[1], times[2], stored.ZoneStartAt, stored.ZoneEndAt, stored.TriggerAt, trigger.End) {
 		out.SealedWindow, out.SealedWindowNote = true, sealedNote
 	}
 	return out, nil
@@ -467,23 +482,13 @@ func listTopDown(ctx context.Context, store TopDownStore, klines KlineReader, ow
 	return out, nil
 }
 
-// evaluateTopDown scores one row with the board's rules and takes the round
-// trip cost off a filled plan that has ended.
+// evaluateTopDown writes the shared evaluation of one row.
 func evaluateTopDown(ctx context.Context, klines KlineReader, row predictions.TopDownPracticeRow, now time.Time) topDownOutcomeOut {
-	unknown := func(reason string) topDownOutcomeOut { return topDownOutcomeOut{Event: "unknown", Reason: reason} }
-	if row.Market != "binance" {
-		return unknown("no bar source for this market")
-	}
-	if klines == nil {
-		return unknown("the Binance kline reader is not configured")
-	}
-	bars, err := topdown.Observation(ctx, klines, row, now)
-	if err != nil {
-		return unknown("Binance klines could not be read")
-	}
-	o := topdown.Observe(row, bars, now)
-	out := topDownOutcomeOut{Event: o.Event.Key, EntryFilled: o.EntryFilled, EntryPrice: o.EntryPrice,
-		Target1Hit: o.Target1Hit, Target2Hit: o.Target2Hit, StopHit: o.StopHit, Ambiguous: o.Ambiguous}
+	e := topdown.Evaluate(ctx, klines, row, now)
+	o := e.Outcome
+	out := topDownOutcomeOut{Event: e.Event, Reason: e.Reason, EntryFilled: o.EntryFilled, EntryPrice: o.EntryPrice,
+		Target1Hit: o.Target1Hit, Target2Hit: o.Target2Hit, StopHit: o.StopHit, Ambiguous: o.Ambiguous,
+		RAfterCost: e.RAfterCost, netR: e.NetR}
 	if !o.Event.At.IsZero() {
 		at := o.Event.At.UTC()
 		out.At = &at
@@ -491,31 +496,6 @@ func evaluateTopDown(ctx context.Context, klines KlineReader, row predictions.To
 	if !o.EntryAt.IsZero() {
 		at := o.EntryAt.UTC()
 		out.EntryAt = &at
-	}
-	switch o.Event.Key {
-	case "unavailable":
-		out.Event, out.Reason = "unknown", "a bar in the observation window is missing or incomplete"
-		if o.Event.At.IsZero() {
-			out.Reason = "the trigger bar is missing from the exchange's bars"
-		}
-	case "pending":
-		if !topdown.ObservationEnd(row).After(now) {
-			out.Event, out.Reason = "unknown", "bars of the observation window are missing"
-		}
-	case "not_entered", "stopped", "tp1_then_stop", "tp1_then_tp2", "deadline_exit":
-		if !o.EntryFilled {
-			out.RAfterCost = "0.00"
-			break
-		}
-		entry, entryOK := topdown.ExactPrice(o.EntryPrice)
-		stop, stopOK := topdown.ExactPrice(row.Stop)
-		if !entryOK || !stopOK || o.ExactR == nil || entry.Cmp(stop) == 0 {
-			return unknown("the stored prices cannot be scored")
-		}
-		risk := new(big.Rat).Abs(new(big.Rat).Sub(entry, stop))
-		cost := new(big.Rat).Quo(new(big.Rat).Mul(entry, topDownRoundTripCost), risk)
-		out.netR = new(big.Rat).Sub(o.ExactR, cost)
-		out.RAfterCost = out.netR.FloatString(2)
 	}
 	return out
 }

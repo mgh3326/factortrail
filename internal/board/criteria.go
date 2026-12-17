@@ -70,7 +70,8 @@ func (s server) criterionForm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	// Percent encoding can triple the byte count. Validation still limits decoded fields.
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 		return
@@ -101,10 +102,12 @@ func criterionFromForm(values url.Values) (predictions.CriterionDraft, error) {
 		Markets: []string{market}, WatchedSymbols: map[string][]string{market: criterionFormList(values.Get("symbols"))},
 		Timeframes: criterionFormList(values.Get("tf")), EntryRule: values.Get("entry_rule"), StopRule: values.Get("stop_rule"),
 		MockAccount: values.Get("mock_account"), State: values.Get("state"), Note: strings.TrimSpace(values.Get("note")),
-		Targets: predictions.CriterionTargets{Kind: values.Get("target_kind")},
-		Risk:    predictions.CriterionRisk{Kind: values.Get("risk_kind")},
+		StopTrigger: values.Get("stop_trigger"), Partial: values.Get("partial"),
+		StopBuffer: predictions.CriterionStopBuffer{Kind: values.Get("stop_buffer_kind")},
+		Targets:    predictions.CriterionTargets{Kind: values.Get("target_kind")},
+		Risk:       predictions.CriterionRisk{Kind: values.Get("risk_kind")},
 		Conditions: predictions.CriterionConditions{
-			AllowedStructures: criterionFormList(values.Get("allowed_structures")),
+			AllowedStructures: criterionStructureList(values.Get("allowed_structures")),
 			Direction:         values.Get("direction"),
 		},
 	}
@@ -134,12 +137,50 @@ func criterionFromForm(values url.Values) (predictions.CriterionDraft, error) {
 		}
 		draft.Targets.RMultiples = append(draft.Targets.RMultiples, n)
 	}
+	for _, raw := range criterionFormList(values.Get("projection_multiples")) {
+		n, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return draft, predictions.CriterionInvalidRules
+		}
+		draft.Targets.Multiples = append(draft.Targets.Multiples, n)
+	}
+	draft.Targets.Anchor = values.Get("projection_anchor")
+	if raw := strings.TrimSpace(values.Get("stop_buffer_value")); raw != "" {
+		n, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return draft, predictions.CriterionInvalidRules
+		}
+		draft.StopBuffer.Value = n
+	}
+	for i := 1; i <= 5; i++ {
+		suffix := strconv.Itoa(i)
+		position := values.Get("ladder_position_" + suffix)
+		raw := strings.TrimSpace(values.Get("ladder_weight_" + suffix))
+		if position == "" && raw == "" {
+			continue
+		}
+		weight, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return draft, predictions.CriterionInvalidRules
+		}
+		draft.EntryLadder = append(draft.EntryLadder, predictions.CriterionEntryLevel{Position: position, Weight: weight})
+	}
 	risk, err := strconv.ParseFloat(strings.TrimSpace(values.Get("risk_value")), 64)
 	if err != nil {
 		return draft, predictions.CriterionInvalidRisk
 	}
 	draft.Risk.Value = risk
-	return draft, nil
+	return draft.WithRuleDefaults(), nil
+}
+
+func criterionStructureList(raw string) []string {
+	var structures []string
+	for item := range strings.SplitSeq(raw, ",") {
+		if item := strings.TrimSpace(item); item != "" {
+			structures = append(structures, item)
+		}
+	}
+	return structures
 }
 
 func criterionFormList(raw string) []string {
@@ -155,7 +196,7 @@ func criterionFormMessage(code predictions.CriterionError) string {
 	case predictions.CriterionInvalidConditions:
 		return "조건의 숫자와 구조를 확인하세요."
 	case predictions.CriterionInvalidRules:
-		return "진입·손절·목표 규칙을 확인하세요. 반대편 수준을 선택할 때는 R 배수를 비워 두세요."
+		return "진입·손절·목표 규칙을 확인하세요. 반대편 수준을 선택할 때는 R 배수를 비워 두세요. 투영 배수와 기준점은 projection 목표에서만 입력하고, 분할 진입은 limit_at_level에서만 사용합니다."
 	case predictions.CriterionInvalidRisk:
 		return "위험 예산은 0보다 커야 하며, 계좌 비율은 1 이하여야 합니다."
 	case predictions.CriterionInvalidState:

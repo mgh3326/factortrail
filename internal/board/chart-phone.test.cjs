@@ -1,0 +1,497 @@
+// Phone chart behaviour (hk 9185) on synthetic bars: a recording chart library,
+// a small DOM and a hand-moved clock. No browser and no network.
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
+const {test} = require("node:test");
+const {runInNewContext} = require("node:vm");
+
+const script = readFileSync(join(__dirname, "assets/chart.js"), "utf8");
+
+// Values made inside the script's realm have its prototypes.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function emitter(extra = {}) {
+  const listeners = {};
+  return Object.assign({
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter((each) => each !== fn); },
+    emit(type, event = {}) { for (const fn of listeners[type] || []) fn(event); },
+  }, extra);
+}
+
+function element() {
+  const self = emitter({
+    children: [], style: {}, dataset: {}, className: "", textContent: "", hidden: false, clientWidth: 300,
+    append(...nodes) { self.children.push(...nodes); },
+    replaceChildren() { self.children = []; },
+    setAttribute() {},
+    querySelector: () => null,
+    remove() {},
+  });
+  return self;
+}
+
+// Prices map to pixels as y = 200 - price * 2 and bar times to x = time.
+function fakeLibrary() {
+  const charts = [];
+  const lib = {
+    CrosshairMode: {Normal: 0},
+    LineStyle: {Solid: 0, Dotted: 1, Dashed: 2, LargeDashed: 3},
+    createChart(holder, options) {
+      const chart = {
+        holder, options, applied: [], sizes: [], series: [], priceLines: [], primitive: null, removed: false,
+        applyOptions(next) { chart.applied.push(next); },
+        resize(w, h) { chart.sizes.push([w, h]); },
+        remove() { chart.removed = true; },
+        removeSeries(series) { chart.series.splice(chart.series.indexOf(series), 1); },
+        priceScale: () => ({applyOptions() {}, width: () => 60}),
+        timeScale: () => ({
+          fitContent() {}, subscribeVisibleLogicalRangeChange() {}, getVisibleLogicalRange: () => null,
+          setVisibleLogicalRange() {}, options: () => ({barSpacing: 8}),
+          timeToCoordinate: (t) => t, coordinateToTime: (x) => x, coordinateToLogical: () => 0,
+        }),
+        subscribeClick(fn) { chart.click = fn; },
+        subscribeCrosshairMove(fn) { chart.crosshair = fn; },
+        setCrosshairPosition() {}, clearCrosshairPosition() {},
+      };
+      const add = (type) => (seriesOptions = {}) => {
+        const series = {
+          type, options: {...seriesOptions}, data: [],
+          setData(points) { series.data = points; },
+          setMarkers() {},
+          applyOptions(next) { Object.assign(series.options, next); },
+          attachPrimitive(primitive) { chart.primitive = primitive; primitive.attached({requestUpdate() {}}); },
+          priceToCoordinate: (price) => 200 - price * 2,
+          coordinateToPrice: (y) => (200 - y) / 2,
+          createPriceLine(lineOptions) {
+            const handle = {options: {...lineOptions}, applyOptions(next) { Object.assign(handle.options, next); }};
+            chart.priceLines.push(handle);
+            return handle;
+          },
+          removePriceLine(handle) { chart.priceLines.splice(chart.priceLines.indexOf(handle), 1); },
+        };
+        chart.series.push(series);
+        return series;
+      };
+      chart.addCandlestickSeries = add("candles");
+      chart.addLineSeries = add("line");
+      chart.addHistogramSeries = add("histogram");
+      charts.push(chart);
+      return chart;
+    },
+  };
+  return {lib, charts};
+}
+
+const bars = [
+  {t: 100, o: "10", h: "12", l: "9", c: "11", s: "final"},
+  {t: 200, o: "11", h: "1234.5", l: "8", c: "12", s: "final"},
+];
+
+function chartData(overrides = {}) {
+  return {
+    market: "upbit", tf: "1h", decimals: 1, last_t: 200, first_t: 100, source: "test", bars,
+    pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], patterns: [], fakeouts: [], ...overrides,
+  };
+}
+
+function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null} = {}) {
+  const {lib, charts} = fakeLibrary();
+  let now = 1000000;
+  let nextID = 1;
+  const timeouts = new Map();
+  const intervals = new Map();
+  const fetches = [];
+  const storage = new Map(Object.entries(stored));
+  const media = emitter({matches: phone});
+  const resizers = [];
+
+  const toggle = (checked = true) => {
+    const box = emitter({checked});
+    box.set = (value) => { box.checked = value; box.emit("change"); };
+    return box;
+  };
+  const toggles = {
+    fib: toggle(), ob: toggle(), fvg: toggle(), pat: toggle(), zoom: toggle(false), pane: panes ? toggle() : null,
+  };
+  const legend = {textContent: ""};
+  const parent = {order: ["holder", "tools", "legend"]};
+  const holder = emitter({clientWidth: width, style: {}, getBoundingClientRect: () => ({left: 0, top: 0})});
+  const names = new Map([[holder, "holder"], [legend, "legend"]]);
+  parent.insertBefore = (node, before) => {
+    parent.order.splice(parent.order.indexOf(names.get(node)), 1);
+    const at = before ? parent.order.indexOf(names.get(before)) : parent.order.length;
+    parent.order.splice(at, 0, names.get(node));
+  };
+  holder.parentNode = parent;
+  legend.parentNode = parent;
+  legend.nextSibling = null;
+  const paneHolder = element();
+  const found = {
+    ".chart-canvas": holder, ".chart-data": {textContent: JSON.stringify(data)}, ".chart-ohlc": legend,
+    ".chart-fib-toggle": toggles.fib, ".chart-ob-toggle": toggles.ob, ".chart-fvg-toggle": toggles.fvg,
+    ".chart-pat-toggle": toggles.pat, ".chart-zoom-toggle": toggles.zoom, ".chart-pane-toggle": toggles.pane,
+    ".chart-panes": panes ? paneHolder : null,
+  };
+  const root = {
+    querySelector: (sel) => found[sel] ?? null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    isConnected: true,
+    dataset: live ? {dataUrl: "/symbol/chart/data?market=upbit"} : {},
+  };
+  const document = emitter({
+    readyState: "complete", hidden: false, querySelectorAll: () => [root], createElement: element,
+  });
+  const window = {
+    LightweightCharts: lib,
+    matchMedia: () => media,
+    ResizeObserver: true,
+  };
+  class Clock extends Date { static now() { return now; } }
+  runInNewContext(script, {
+    document, window, Date: Clock, Intl, URL, URLSearchParams, AbortController,
+    location: {href: "https://board.test/symbol"},
+    ResizeObserver: class { constructor(fn) { resizers.push(fn); } observe() {} disconnect() {} },
+    localStorage: {getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
+    getComputedStyle: () => ({getPropertyValue: () => ""}),
+    setTimeout: (fn, ms) => { timeouts.set(nextID, {fn, at: now + ms, ms}); return nextID++; },
+    clearTimeout: (id) => timeouts.delete(id),
+    setInterval: (fn, ms) => { intervals.set(nextID, {fn, ms}); return nextID++; },
+    clearInterval: (id) => intervals.delete(id),
+    fetch: async (url, options) => {
+      const href = String(url);
+      fetches.push({url: href, at: now, signal: options.signal});
+      const body = respond ? respond(href) : (href.includes("panels=context")
+        ? {panes: [], pending: false, retry: false}
+        : {data, read_at: ""});
+      return {ok: true, json: async () => body};
+    },
+  });
+  const main = charts[0];
+  return {
+    api: window.boardChart, charts, main, holder, legend, parent, toggles, storage, fetches, intervals, timeouts,
+    document, media, root, paneHolder,
+    resize(next) { holder.clientWidth = next; resizers.forEach((fn) => fn()); },
+    // advance runs due timeouts in order, letting each one's promises finish.
+    async advance(ms) {
+      const until = now + ms;
+      for (;;) {
+        const due = [...timeouts].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timeouts.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+        await settle();
+      }
+      now = until;
+    },
+    async tickIntervals() {
+      for (const {fn} of intervals.values()) await fn();
+      await settle();
+    },
+    hide(hidden) { document.hidden = hidden; document.emit("visibilitychange"); },
+    tap(time, y) { main.click({point: {x: time, y}, time}); },
+    // axisLabels draws the price-axis labels and returns their boxes and texts.
+    axisLabels() {
+      const boxes = [];
+      const context = {
+        save() {}, restore() {},
+        fillRect(x, y, w, h) { boxes.push({top: y, height: h, centre: y + h / 2, color: this.fillStyle, text: []}); },
+        fillText(text) { boxes.at(-1).text.push(text); },
+      };
+      for (const view of main.primitive.priceAxisPaneViews()) {
+        view.renderer().draw({useBitmapCoordinateSpace: (paint) => paint({
+          context, mediaSize: {width: 60, height: 240}, horizontalPixelRatio: 1, verticalPixelRatio: 1,
+        })});
+      }
+      return boxes;
+    },
+    // columns draws the pane layer and returns the rectangles it filled.
+    columns() {
+      const rects = [];
+      const context = {save() {}, restore() {}, fillRect: (...rect) => rects.push(rect)};
+      for (const view of main.primitive.paneViews()) {
+        view.renderer().draw({useBitmapCoordinateSpace: (paint) => paint({
+          context, bitmapSize: {width: 300, height: 240}, horizontalPixelRatio: 1, verticalPixelRatio: 1,
+        })});
+      }
+      return rects;
+    },
+  };
+}
+
+test("chart height follows the width between 240 and 380 at every width", () => {
+  const {api} = run();
+  assert.deepEqual([0, 358, 429, 500, 600, 678, 679, 1200].map(api.chartHeight), [240, 240, 240, 280, 336, 380, 380, 380]);
+  for (const phone of [true, false]) {
+    const page = run({phone, width: 600});
+    assert.equal(page.main.options.height, 336);
+    assert.equal(page.holder.style.height, "336px");
+    page.resize(358);
+    assert.deepEqual(page.main.sizes.at(-1), [358, 240]);
+    assert.equal(page.holder.style.height, "240px");
+  }
+});
+
+test("on a phone vertical swipes and pinches are left to the page until 확대/이동 is on", () => {
+  const page = run();
+  assert.deepEqual(plain(page.main.options.handleScroll),
+    {mouseWheel: false, pressedMouseMove: false, horzTouchDrag: true, vertTouchDrag: false});
+  assert.deepEqual(plain(page.main.options.handleScale),
+    {mouseWheel: false, pinch: false, axisPressedMouseMove: {time: false, price: false}});
+  page.toggles.zoom.set(true);
+  const on = plain(page.main.applied.at(-1));
+  assert.deepEqual(on.handleScroll, {mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true});
+  assert.equal(on.handleScale.pinch, true);
+  page.toggles.zoom.set(false);
+  assert.equal(page.main.applied.at(-1).handleScroll.vertTouchDrag, false);
+});
+
+test("a wide screen keeps the library's drag and zoom and its 106 px price axis", () => {
+  const page = run({phone: false, width: 900});
+  assert.equal("handleScroll" in page.main.options, false);
+  assert.equal("handleScale" in page.main.options, false);
+  assert.equal(page.main.options.rightPriceScale.minimumWidth, 106);
+  assert.equal(run().main.options.rightPriceScale.minimumWidth, 60);
+});
+
+test("readout formatter: one line wide, three short lines on a phone", () => {
+  const {api} = run();
+  const bar = {t: 0, o: "1000", h: "2000.50", l: "900", c: "1500", s: "final"};
+  const common = {bar, tf: "1h", market: "upbit", decimals: 2};
+  assert.equal(api.readout(common), "01-01 09:00 KST · 시 1,000 고 2,000.50 저 900 종 1,500");
+  assert.equal(api.readout({...common, extra: ["대 고점"]}), "01-01 09:00 KST · 시 1,000 고 2,000.50 저 900 종 1,500 · 대 고점");
+  assert.equal(api.readout({...common, phone: true, price: 1234.567, extra: ["대 고점"]}),
+    "01-01 09:00 KST · 가격 1,234.57\n시 1,000 고 2,000.50 저 900 종 1,500\n대 고점");
+  assert.equal(api.readout({...common, phone: true, price: null}),
+    "01-01 09:00 KST\n시 1,000 고 2,000.50 저 900 종 1,500");
+  assert.equal(api.readout({...common, market: "binance", bar: {...bar, s: "partial", h: "2000.5000"}}),
+    "01-01 09:00 KST · 시 1,000 고 2,000.5 저 900 종 1,500 · 분봉 수집 범위 미확인");
+  assert.match(api.readout({...common, bar: {t: 0, s: "unknown"}, phone: true, price: 5}), /가격 5\.00\n미수집\/불명/);
+});
+
+test("a tap shows the bar and the finger's price above the chart and marks its column", () => {
+  const page = run();
+  assert.deepEqual(page.parent.order, ["legend", "holder", "tools"], "the readout sits above the chart");
+  assert.equal(page.columns().length, 0);
+  page.tap(100, 40);
+  assert.equal(page.legend.textContent, "01-01 09:01 KST · 가격 80.0\n시 10 고 12 저 9 종 11");
+  assert.deepEqual(page.columns(), [[96, 0, 8, 240]]);
+  assert.deepEqual(page.main.priceLines.map((line) => [line.options.price, line.options.axisLabelVisible]), [[80, false]]);
+  assert.deepEqual(page.axisLabels().map((label) => label.text), [["80.0"]]);
+  // A second tap moves the one line; a crosshair that leaves keeps the choice.
+  page.tap(200, 100);
+  page.main.crosshair({});
+  assert.equal(page.legend.textContent, "01-01 09:03 KST · 가격 50.0\n시 11 고 1,234.5 저 8 종 12");
+  assert.deepEqual(page.main.priceLines.map((line) => line.options.price), [50]);
+  assert.deepEqual(page.columns(), [[196, 0, 8, 240]]);
+  // The crosshair of a long press reads the same way.
+  page.main.crosshair({time: 100, point: {x: 100, y: 0}});
+  assert.match(page.legend.textContent, /가격 100\.0\n시 10 /);
+});
+
+test("a touch the chart does not click still chooses the bar", async () => {
+  const page = run();
+  page.holder.emit("pointerdown", {pointerType: "touch", clientX: 100, clientY: 40});
+  page.holder.emit("pointerup", {pointerType: "touch", clientX: 100, clientY: 40});
+  await page.advance(60);
+  assert.match(page.legend.textContent, /가격 80\.0/);
+});
+
+test("a wide screen keeps its readout below the chart and marks no column", () => {
+  const page = run({phone: false, width: 900});
+  page.tap(100, 40);
+  page.main.crosshair({time: 100, point: {x: 100, y: 40}});
+  assert.equal(page.legend.textContent, "01-01 09:01 KST · 시 10 고 12 저 9 종 11");
+  assert.deepEqual(page.parent.order, ["holder", "tools", "legend"]);
+  assert.equal(page.columns().length, 0);
+  assert.equal(page.main.priceLines.length, 0);
+  page.main.crosshair({});
+  assert.match(page.legend.textContent, /^01-01 09:03 KST/);
+});
+
+test("label spacing keeps labels the gap apart and inside the axis", () => {
+  const {api} = run();
+  const centres = (ys, height = 240) => plain(api.spreadLabels(ys.map((y) => ({y, rank: 1})), 24, height).map((item) => item.y));
+  assert.deepEqual(centres([50, 100]), [50, 100], "labels with room stay where their price is");
+  assert.deepEqual(centres([100, 102, 101]), [100, 124, 148]);
+  assert.deepEqual(centres([0, 1]), [12, 36]);
+  assert.deepEqual(centres([239, 238, 240]), [180, 204, 228]);
+  for (const ys of [[5, 5, 5, 5, 5, 5, 5, 5, 5, 5], [230, 10, 200, 201, 202, 10, 11, 120, 121, 239]]) {
+    const out = centres(ys);
+    assert.equal(out.length, 10);
+    out.forEach((y, i) => {
+      assert.ok(y >= 12 && y <= 228, `${y} leaves the axis`);
+      if (i) assert.ok(y - out[i - 1] >= 24, `${out}`);
+    });
+  }
+  const crowded = api.spreadLabels([{y: 10, rank: 3, id: "pattern"}, {y: 10, rank: 0, id: "tap"}, {y: 10, rank: 1, id: "plan"}], 24, 48);
+  assert.deepEqual(plain(crowded.map((item) => item.id)), ["tap", "plan"], "the last ranks are left out first");
+});
+
+const pattern = {
+  kind: "cup_handle", first_t: 100, first_y: 50, second_t: 200, second_y: 55, neck_t: 100, neck_y: 52, to_t: 300,
+  handle_t: 100, stop_y: 40, stop: "40", min_y: 41, min_target: "41", max_y: 42, max_target: "42", title: "컵",
+};
+const overlays = () => chartData({
+  pivots: [{t: 100, y: 70, kind: "high", scale: "major", title: "대 고점", in_window: false}],
+  fib: [{scale: "major", from_t: 100, levels: [{y: 30, ratio: "0.5", title: "0.5 30"}]}],
+  channel: {lines: [{t1: 100, y1: 60, t2: 200, y2: 61, kind: "upper", label: "채널 상단"}]},
+  drawn: [{segs: [{t1: 100, y1: 20, t2: 200, y2: 21, label: "내 선"}]}],
+  patterns: [pattern],
+  pos: {lines: [{kind: "stop", y: 39, label: "#1 손절"}, {kind: "avg", y: 40.5, label: "#1 평균"}], marks: []},
+});
+
+test("on a phone only traded lines are named on the axis, never overlapping", () => {
+  const page = run({data: overlays()});
+  const lines = page.main.series.filter((series) => series.type === "line");
+  assert.ok(lines.length >= 9, "every overlay is still drawn");
+  assert.equal(lines.some((series) => series.options.lastValueVisible || series.options.title), false);
+  const labels = page.axisLabels();
+  assert.deepEqual(labels.map((label) => label.text[0]).sort(), ["#1 손절", "#1 평균", "1차 목표", "2차 목표", "손절"]);
+  const centres = labels.map((label) => label.centre).sort((a, b) => a - b);
+  centres.slice(1).forEach((y, i) => assert.ok(y - centres[i] >= 24, `${centres}`));
+  page.toggles.pat.set(false);
+  assert.deepEqual(page.axisLabels().map((label) => label.text[0]).sort(), ["#1 손절", "#1 평균"]);
+});
+
+test("a wide screen keeps the series labels and draws none of its own", () => {
+  const page = run({data: overlays(), phone: false, width: 900});
+  const titles = page.main.series.map((series) => series.options.title).filter(Boolean);
+  for (const title of ["대 고점", "0.5 30", "채널 상단", "내 선", "손절 40", "1차 목표 41", "#1 손절"]) assert.ok(titles.includes(title), title);
+  assert.equal(page.axisLabels().length, 0);
+});
+
+test("crossing the phone width changes the labels, the axis and the readout's place", () => {
+  const page = run({data: overlays(), phone: false, width: 900});
+  const stop = page.main.series.find((series) => series.options.title === "#1 손절");
+  page.media.matches = true;
+  page.media.emit("change");
+  assert.deepEqual([stop.options.title, stop.options.lastValueVisible], ["", false]);
+  assert.equal(page.main.applied.at(-1).rightPriceScale.minimumWidth, 60);
+  assert.deepEqual(page.parent.order, ["legend", "holder", "tools"]);
+  page.media.matches = false;
+  page.media.emit("change");
+  assert.deepEqual([stop.options.title, stop.options.lastValueVisible], ["#1 손절", true]);
+  assert.deepEqual(page.parent.order, ["holder", "tools", "legend"]);
+});
+
+test("phone defaults are Fibonacci and panes off, the rest on", () => {
+  const page = run({panes: true});
+  const {fib, pane, ob, fvg, pat, zoom} = page.toggles;
+  assert.deepEqual([fib.checked, pane.checked, ob.checked, fvg.checked, pat.checked, zoom.checked],
+    [false, false, true, true, true, false]);
+  assert.equal(page.paneHolder.hidden, true);
+  assert.equal(page.storage.size, 0, "a default is not a choice");
+});
+
+test("a phone remembers the reader's toggles", () => {
+  const page = run({panes: true});
+  page.toggles.fib.set(true);
+  page.toggles.ob.set(false);
+  page.toggles.pane.set(true);
+  assert.deepEqual(plain(Object.fromEntries(page.storage)),
+    {"board.chart.toggle.fib": "1", "board.chart.toggle.ob": "0", "board.chart.toggle.pane": "1"});
+  const again = run({panes: true, stored: Object.fromEntries(page.storage)});
+  assert.deepEqual([again.toggles.fib.checked, again.toggles.ob.checked, again.toggles.pane.checked], [true, false, true]);
+  assert.equal(again.paneHolder.hidden, false);
+});
+
+test("a wide screen neither reads nor stores the phone choices", () => {
+  const page = run({phone: false, width: 900, panes: true, stored: {"board.chart.toggle.ob": "0"}});
+  assert.deepEqual([page.toggles.fib.checked, page.toggles.pane.checked, page.toggles.ob.checked], [true, true, true]);
+  page.toggles.fvg.set(false);
+  assert.equal(page.storage.size, 1);
+});
+
+const paneData = () => chartData({
+  panel_key: "a",
+  panes: [{id: "volume", name: "거래량"}, {id: "funding", name: "펀딩", source: "s"}],
+});
+const context = (fetches) => fetches.filter((call) => call.url.includes("panels=context"));
+const prices = (fetches) => fetches.filter((call) => !call.url.includes("panels=context"));
+
+test("a hidden page stops polling and reads once when it is shown again", async () => {
+  const page = run({data: paneData(), live: true, panes: true, phone: false, width: 900});
+  await settle();
+  assert.deepEqual([...page.intervals.values()].map((i) => i.ms), [30000]);
+  await page.tickIntervals();
+  assert.equal(prices(page.fetches).length, 1);
+  page.hide(true);
+  assert.equal(page.intervals.size, 0);
+  await page.advance(300000);
+  assert.equal(page.fetches.length, 2, "nothing is read while hidden");
+  page.hide(false);
+  await settle();
+  assert.equal(prices(page.fetches).length, 2, "one immediate refresh");
+  assert.equal(page.intervals.size, 1);
+});
+
+test("a tick that fires while hidden reads nothing", async () => {
+  const page = run({live: true});
+  page.document.hidden = true;
+  await page.tickIntervals();
+  assert.equal(page.fetches.length, 0);
+});
+
+test("pane loader waits 2.1, 4, 8 s and on to 30 s, then stops at two minutes", () => {
+  const {api} = run();
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map((attempt) => api.loaderDelay(attempt, 0)), [2100, 4000, 8000, 16000, 30000, 30000]);
+  assert.equal(api.loaderDelay(6, 110000), 10000);
+  assert.equal(api.loaderDelay(7, 120000), null);
+});
+
+test("pane loader asks for every bar at once, backs off and gives up", async () => {
+  const data = paneData();
+  const page = run({data, live: true, panes: true, phone: false, width: 900, respond: (url) =>
+    url.includes("panels=context") ? {panes: [], pending: true} : {data, read_at: ""}});
+  await settle();
+  assert.match(context(page.fetches)[0].url, /panels=context&all=1$/);
+  await page.advance(200000);
+  const at = context(page.fetches).map((call) => call.at - context(page.fetches)[0].at);
+  assert.deepEqual(at, [0, 2100, 6100, 14100, 30100, 60100, 90100, 120000]);
+  // The 30 s poll does not start the loader again for the same bars.
+  await page.tickIntervals();
+  assert.equal(context(page.fetches).length, 8);
+  // Turning the panes off and on does.
+  page.toggles.pane.set(false);
+  page.toggles.pane.set(true);
+  await settle();
+  assert.equal(context(page.fetches).length, 9);
+});
+
+test("hiding the page aborts the pane loader and showing it reads at once", async () => {
+  const data = paneData();
+  const page = run({data, live: true, panes: true, phone: false, width: 900, respond: (url) =>
+    url.includes("panels=context") ? {panes: [], pending: true} : {data, read_at: ""}});
+  await settle();
+  page.hide(true);
+  assert.equal(page.timeouts.size, 0, "the pending wait is cancelled");
+  await page.advance(600000);
+  assert.equal(context(page.fetches).length, 1);
+  page.hide(false);
+  await settle();
+  assert.equal(context(page.fetches).length, 2);
+  assert.equal([...page.timeouts.values()].at(-1).ms, 2100, "a new two minutes");
+});
+
+test("a phone with panes off asks for no context", async () => {
+  const page = run({data: paneData(), live: true, panes: true});
+  await page.tickIntervals();
+  assert.equal(context(page.fetches).length, 0);
+});
+
+test("a swapped-out chart drops its timer and listener", async () => {
+  const page = run({live: true});
+  page.root.isConnected = false;
+  await page.tickIntervals();
+  assert.equal(page.intervals.size, 0);
+  assert.equal(page.main.removed, true);
+  page.hide(true);
+  page.hide(false);
+  assert.equal(page.intervals.size, 0);
+  assert.equal(page.fetches.length, 0);
+});

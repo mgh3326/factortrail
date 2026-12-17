@@ -7,9 +7,52 @@
   const KST = 9 * 3600;
   const POLL_MS = 30000;
   const pad = (n) => String(n).padStart(2, '0');
-  // On a phone the chart's text labels cover the candles, so they are left off
-  // and the lines stay (hk 9126). Read on every draw: a rotation changes it.
-  const phoneWidth = () => Boolean(window.matchMedia && window.matchMedia('(max-width: 480px)').matches);
+  // A phone is a viewport under 600 px (app.css uses the same width). Its
+  // chart labels cover the candles, so they are left off and the lines stay
+  // (hk 9126). Read on every draw: a rotation changes it.
+  const PHONE = '(max-width: 599.98px)';
+  const phoneWidth = () => Boolean(window.matchMedia && window.matchMedia(PHONE).matches);
+  const LABEL_GAP = 24;
+  const LOADER_LIMIT_MS = 120000;
+
+  // chartHeight follows the chart's width (hk 9185).
+  const chartHeight = (width) => Math.round(Math.min(380, Math.max(240, 0.56 * width)));
+
+  // spreadLabels moves the centres of equal labels at least gap apart inside
+  // [0, height]. When they cannot all fit, the highest ranks are left out.
+  function spreadLabels(items, gap, height) {
+    const room = Math.max(Math.floor(height / gap), 0);
+    const kept = items.map((item) => ({ ...item })).sort((a, b) => a.rank - b.rank).slice(0, room).sort((a, b) => a.y - b.y);
+    let floor = gap / 2;
+    for (const item of kept) {
+      item.y = Math.max(item.y, floor);
+      floor = item.y + gap;
+    }
+    let ceiling = height - gap / 2;
+    for (let i = kept.length - 1; i >= 0; i--) {
+      kept[i].y = Math.min(kept[i].y, ceiling);
+      ceiling = kept[i].y - gap;
+    }
+    return kept;
+  }
+
+  // loaderDelay is the wait after pending pane read number attempt (from 0):
+  // 2.1 s, 4 s, 8 s and on to 30 s. Null stops the loader after two minutes.
+  function loaderDelay(attempt, elapsed) {
+    if (elapsed >= LOADER_LIMIT_MS) return null;
+    const delay = [2100, 4000, 8000][attempt] ?? Math.min(8000 * 2 ** (attempt - 2), 30000);
+    return Math.min(delay, LOADER_LIMIT_MS - elapsed);
+  }
+
+  // interaction is what a drag, pinch or wheel does to the chart. On a phone the
+  // page keeps vertical swipes until the reader turns 확대/이동 on.
+  function interaction(phone, zoom) {
+    const all = !phone || Boolean(zoom);
+    return {
+      handleScroll: { mouseWheel: all, pressedMouseMove: all, horzTouchDrag: true, vertTouchDrag: all },
+      handleScale: { mouseWheel: all, pinch: all, axisPressedMouseMove: { time: all, price: all } },
+    };
+  }
 
   // A tap on a touch screen reaches the handler as the chart's click. Where the
   // chart does not raise one for a touch, the tap is handed to the same handler
@@ -52,6 +95,19 @@
     if (!m) return s || '';
     return m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (m[3] || '');
   }
+
+  // readout is the bar line: one line on a wide screen; on a phone the time and
+  // the price at the finger, the bar's prices, then any notes on the bar.
+  function readout({ bar, tf, market, price, decimals, extra = [], phone = false }) {
+    const amount = (value) => group(market === 'binance' && value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value);
+    const when = kst(bar.t, tf) + ' KST';
+    const body = bar.s === 'unknown' ? '미수집/불명' : '시 ' + amount(bar.o) + ' 고 ' + amount(bar.h) + ' 저 ' + amount(bar.l) + ' 종 ' + amount(bar.c) + (bar.s === 'partial' ? ' · 분봉 수집 범위 미확인' : '');
+    if (!phone) return [when, body, ...extra].join(' · ');
+    const at = price > 0 ? ' · 가격 ' + amount(price.toFixed(Math.min(Math.max(decimals, 0), 12))) : '';
+    return [when + at, body, extra.join(' · ')].filter(Boolean).join('\n');
+  }
+
+  window.boardChart = { chartHeight, spreadLabels, loaderDelay, readout };
 
   function css(el, name, fallback) {
     return getComputedStyle(el).getPropertyValue(name).trim() || fallback;
@@ -227,9 +283,51 @@
     const patToggle = root.querySelector('.chart-pat-toggle');
     const fakeoutToggle = root.querySelector('.chart-fakeout-toggle');
     const seed = root.querySelector('.chart-data');
+    const paneToggle = root.querySelector('.chart-pane-toggle');
+    const paneHolder = root.querySelector('.chart-panes');
+    const zoomToggle = root.querySelector('.chart-zoom-toggle');
     if (!LW || !holder || !seed) {
       initRiskReward(root)(seed ? JSON.parse(seed.textContent).bars : []);
       return;
+    }
+    // On a phone the toggles start from what this browser last chose, else from
+    // the phone defaults (Fibonacci, panes and 확대/이동 off). These listeners
+    // come first so a choice is stored before anything redraws.
+    for (const [name, box, fallback] of [['fib', fibToggle, false], ['pane', paneToggle, false], ['zoom', zoomToggle, false],
+      ['ob', obToggle], ['fvg', fvgToggle], ['fvg-width', fvgWidth], ['pat', patToggle], ['fakeout', fakeoutToggle]]) {
+      if (!box) continue;
+      const key = 'board.chart.toggle.' + name;
+      if (phoneWidth()) {
+        let saved = null;
+        try { saved = localStorage.getItem(key); } catch (_) {}
+        if (saved === '1' || saved === '0') box.checked = saved === '1';
+        else if (fallback !== undefined) box.checked = fallback;
+      }
+      box.addEventListener('change', () => {
+        if (!phoneWidth()) return;
+        try { localStorage.setItem(key, box.checked ? '1' : '0'); } catch (_) {}
+      });
+    }
+    if (paneHolder && paneToggle && phoneWidth()) paneHolder.hidden = !paneToggle.checked;
+    // The bar line sits above the chart on a phone and below it elsewhere.
+    const legendHome = legend?.parentNode;
+    const legendNext = legend?.nextSibling;
+    let legendMoved = false;
+    function placeReadout() {
+      if (!legend || !legendHome) return;
+      if (phoneWidth()) {
+        holder.parentNode.insertBefore(legend, holder);
+        legendMoved = true;
+      } else if (legendMoved) {
+        legendHome.insertBefore(legend, legendNext);
+        legendMoved = false;
+      }
+    }
+    placeReadout();
+    function fitHeight() {
+      const height = chartHeight(holder.clientWidth);
+      if (holder.style) holder.style.height = height + 'px';
+      return height;
     }
     let data = JSON.parse(seed.textContent);
     const tf = data.tf;
@@ -239,40 +337,94 @@
       miss: css(root, '--miss', '#ff9800'), accent: css(root, '--accent', '#9cb8ff'), drawn: css(root, '--drawn', '#ffd24d'),
     };
 
+    const axisWidth = () => (phoneWidth() ? 60 : 106);
     const chartOptions = {
-      width: holder.clientWidth, height: 380,
+      width: holder.clientWidth, height: fitHeight(),
       // The corner logo needs an inline <style>, which the board's CSP forbids; the
       // required TradingView notice and link are in the page text under the chart.
       layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize: 11, attributionLogo: false },
       grid: { vertLines: { color: alpha(c.border, 0.5) }, horzLines: { color: alpha(c.border, 0.5) } },
-      rightPriceScale: { borderColor: c.border, minimumWidth: 106 },
+      rightPriceScale: { borderColor: c.border, minimumWidth: axisWidth() },
       timeScale: {
         borderColor: c.border, timeVisible: tf !== '1d', secondsVisible: false, rightOffset: 4,
         tickMarkFormatter: (t) => kst(t, tf),
       },
       localization: { timeFormatter: (t) => kst(t, tf) + ' KST' },
       crosshair: { mode: LW.CrosshairMode.Normal },
+      ...(phoneWidth() ? interaction(true, zoomToggle?.checked) : {}),
     };
     const chart = LW.createChart(holder, chartOptions);
     const candles = chart.addCandlestickSeries({
       upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
       lastValueVisible: false, priceLineVisible: false,
     });
+    // On a phone only the lines the reader trades on (entry, stop, target and
+    // position) are named on the price axis, and the board draws those labels so
+    // they keep their distance (hk 9185).
+    const priceLines = new Map();
+    const seriesTags = [];
+    let selected = null;
+    let selectedLine = null;
     let rrLines = [];
+    function addPriceLine(options, name) {
+      const handle = candles.createPriceLine(phoneWidth() ? { ...options, title: '', axisLabelVisible: false } : options);
+      priceLines.set(handle, { options, name });
+      return handle;
+    }
+    function removePriceLine(handle) {
+      priceLines.delete(handle);
+      candles.removePriceLine(handle);
+    }
+    function axisTags() {
+      const tags = [];
+      if (selected?.price != null) tags.push({ price: selected.price, name: '', color: c.muted, rank: 0 });
+      priceLines.forEach(({ options, name }) => tags.push({ price: options.price, name, color: options.color, rank: 1 }));
+      for (const tag of seriesTags) {
+        if (!tag.pat || obLayer.patOn) tags.push({ ...tag, rank: tag.pat ? 3 : 2 });
+      }
+      return tags;
+    }
+    const tagView = {
+      zOrder: () => 'top',
+      renderer: () => ({
+        draw(target) {
+          if (!phoneWidth()) return;
+          target.useBitmapCoordinateSpace(({ context: ctx, mediaSize, horizontalPixelRatio: px, verticalPixelRatio: py }) => {
+            const placed = axisTags()
+              .map((tag) => ({ ...tag, y: candles.priceToCoordinate(tag.price) }))
+              .filter((tag) => tag.y != null && tag.y >= 0 && tag.y <= mediaSize.height);
+            const width = mediaSize.width * px;
+            ctx.save();
+            ctx.font = Math.round(10 * py) + 'px sans-serif';
+            ctx.textBaseline = 'middle';
+            for (const tag of spreadLabels(placed, LABEL_GAP, mediaSize.height)) {
+              const y = tag.y * py;
+              ctx.fillStyle = tag.color;
+              ctx.fillRect(0, y - 11 * py, width, 22 * py);
+              ctx.fillStyle = c.panel;
+              const price = group(tag.price.toFixed(Math.min(Math.max(data.decimals, 0), 12)));
+              if (tag.name) ctx.fillText(tag.name, 3 * px, y - 5 * py, width - 4 * px);
+              ctx.fillText(price, 3 * px, tag.name ? y + 5.5 * py : y, width - 4 * px);
+            }
+            ctx.restore();
+          });
+        },
+      }),
+    };
     const updateRiskReward = initRiskReward(root, (result) => {
-      for (const priceLine of rrLines) candles.removePriceLine(priceLine);
+      for (const priceLine of rrLines) removePriceLine(priceLine);
       rrLines = [];
       if (!result?.dataset.entry) return;
-      const add = (raw, title, color) => {
+      const add = (raw, name, color) => {
         const price = Number(raw);
         if (price > 0 && Number.isFinite(price)) {
-          rrLines.push(candles.createPriceLine({price, title, color, lineWidth: 1, lineStyle: LW.LineStyle.Dashed}));
+          rrLines.push(addPriceLine({price, title: '손익비 ' + name, color, lineWidth: 1, lineStyle: LW.LineStyle.Dashed}, name));
         }
       };
-      add(result.dataset.entry, '손익비 진입', c.accent);
-      add(result.dataset.stop, '손익비 손절', c.miss);
+      add(result.dataset.entry, '진입', c.accent);
+      add(result.dataset.stop, '손절', c.miss);
       for (const target of result.querySelectorAll('[data-rr-target]')) {
-        add(target.dataset.rrTarget, '손익비 목표 ' + target.dataset.rrNumber, c.hit);
+        add(target.dataset.rrTarget, '목표 ' + target.dataset.rrNumber, c.hit);
       }
     });
     const gaps = chart.addHistogramSeries({ priceScaleId: 'gap', priceLineVisible: false, lastValueVisible: false });
@@ -280,11 +432,12 @@
 
     // Paint the order blocks and FVG segments computed by the server.
     const obLayer = {
-      doubleBands: [], zone: null, patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null,
+      doubleBands: [], zone: null, patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null, selected: null,
       attached(p) { this.request = p.requestUpdate; },
       detached() { this.request = null; },
       updateAllViews() {},
       paneViews() { return [obView]; },
+      priceAxisPaneViews() { return [tagView]; },
     };
     const obView = {
       zOrder: () => 'bottom',
@@ -293,8 +446,9 @@
           const showOB = obLayer.on && obLayer.boxes.length;
           const showFVG = obLayer.fvgOn && obLayer.fvg.length;
           const showBands = obLayer.patOn && obLayer.doubleBands.length;
-          if (!showOB && !showFVG && !showBands && !obLayer.zone) return;
+          if (!showOB && !showFVG && !showBands && !obLayer.zone && obLayer.selected == null) return;
           target.useBitmapCoordinateSpace((scope) => {
+            if (obLayer.selected != null) paintColumn(scope);
             if (showBands) paintDoubleBands(scope);
             if (showFVG) paintFairValueGaps(scope, obLayer.fvg);
             if (showOB) paintBoxes(scope, obLayer.boxes);
@@ -304,6 +458,19 @@
       }),
     };
     candles.attachPrimitive(obLayer);
+
+    // The tapped bar's column.
+    function paintColumn({ context: ctx, bitmapSize, horizontalPixelRatio: px }) {
+      const scale = chart.timeScale();
+      const x = scale.timeToCoordinate(obLayer.selected);
+      if (x == null) return;
+      // Wide enough to see when many bars share the screen.
+      const width = Math.max(scale.options().barSpacing, 6);
+      ctx.save();
+      ctx.fillStyle = alpha(c.accent, 0.22);
+      ctx.fillRect(Math.round((x - width / 2) * px), 0, Math.round(width * px), bitmapSize.height);
+      ctx.restore();
+    }
 
     function paintDoubleBands({context: ctx, horizontalPixelRatio: px, verticalPixelRatio: py}) {
       ctx.save();
@@ -464,13 +631,20 @@
 
     // Times must strictly increase: a leg whose two ends share a time (a Fib leg
     // that starts on the last bar) makes setData throw, so it is skipped alone.
-    function line(points, opts) {
+    // What a series shows beside its line: nothing on a phone.
+    const named = (opts) => (phoneWidth()
+      ? { lastValueVisible: false, title: '' }
+      : { lastValueVisible: opts.lastValueVisible, title: opts.title || '' });
+
+    // tag names a traded line's price label on a phone.
+    function line(points, opts, tag) {
       for (let i = 1; i < points.length; i++) {
         if (!(points[i].time > points[i - 1].time)) return null;
       }
-      const s = chart.addLineSeries(Object.assign({
+      const options = Object.assign({
         lastValueVisible: true, priceLineVisible: false, crosshairMarkerVisible: false, lineWidth: 1,
-      }, opts));
+      }, opts);
+      const s = chart.addLineSeries({ ...options, ...named(options) });
       try {
         s.setData(points);
       } catch (e) {
@@ -478,14 +652,15 @@
         return null;
       }
       overlays.push(s);
+      overlayOptions.set(s, options);
+      if (tag && points.length) seriesTags.push({ ...tag, price: points[points.length - 1].value });
       return s;
     }
+    const overlayOptions = new Map();
 
-    const paneToggle = root.querySelector('.chart-pane-toggle');
-    const paneHolder = root.querySelector('.chart-panes');
     const paneCharts = new Map();
     const sizeObserver = window.ResizeObserver ? new ResizeObserver(() => {
-      chart.resize(holder.clientWidth, 380);
+      chart.resize(holder.clientWidth, fitHeight());
       resizePanes();
     }) : null;
     if (sizeObserver) sizeObserver.observe(holder);
@@ -499,6 +674,10 @@
     let contextRetry = false;
     let contextPending = false;
     let contextTimer;
+    let contextGaveUp = false;
+    let loadKey;
+    let loadSince = 0;
+    let loadAttempt = 0;
     let linkingCrosshair = false;
     let updatingPanes = false;
 
@@ -655,28 +834,60 @@
       }
       if (support) paneHolder.append(support);
       updatingPanes = false;
+      if (phoneWidth() && window.requestAnimationFrame) window.requestAnimationFrame(alignPaneAxes);
+    }
+
+    // A narrow axis lets a long price widen one chart alone, which would move its
+    // bars out of line with the others; every chart takes the widest.
+    function alignPaneAxes() {
+      if (!root.isConnected || !phoneWidth() || !paneToggle.checked) return;
+      const charts = [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean)];
+      const width = Math.max(axisWidth(), ...charts.map((each) => each.priceScale('right').width()));
+      for (const each of charts) each.applyOptions({ rightPriceScale: { minimumWidth: width } });
     }
 
     async function readContext() {
-      if (!root.isConnected || !paneToggle || !paneToggle.checked || contextRequest ||
+      if (!root.isConnected || document.hidden || !paneToggle || !paneToggle.checked || contextRequest ||
           !(data.panes || []).some((p) => p.id !== 'volume' && !p.hidden_reason)) return;
       const key = data.panel_key;
       if (contextKey === key && (!contextRetry || Date.now() < contextReadAt)) return;
       clearTimeout(contextTimer);
+      if (loadKey !== key) {
+        loadKey = key;
+        loadAttempt = 0;
+      }
+      if (loadAttempt === 0) loadSince = Date.now();
+      contextGaveUp = false;
       const request = new AbortController();
       contextRequest = request;
       const url = new URL(root.dataset.dataUrl, location.href);
       url.searchParams.set('panels', 'context');
+      // The server then loads every missing bar for this one request.
+      url.searchParams.set('all', '1');
       try {
         const res = await fetch(url, { signal: request.signal, cache: 'no-store' });
         if (!res.ok) throw new Error('context');
         const response = await res.json();
+        if (contextRequest !== request) return;
         contextResult = response.panes || [];
         contextKey = key;
         contextPending = !!response.pending;
         contextRetry = response.pending || response.retry;
-        contextReadAt = Date.now() + (response.pending ? 2000 : 60000);
-        if (response.pending) contextTimer = setTimeout(readContext, 2100);
+        contextReadAt = Date.now() + 60000;
+        if (response.pending) {
+          const delay = loaderDelay(loadAttempt, Date.now() - loadSince);
+          if (delay == null) {
+            contextGaveUp = true;
+            contextPending = contextRetry = false;
+            loadAttempt = 0;
+          } else {
+            loadAttempt++;
+            contextReadAt = Date.now() + delay - 100;
+            contextTimer = setTimeout(readContext, delay);
+          }
+        } else {
+          loadAttempt = 0;
+        }
       } catch (error) {
         if (error.name !== 'AbortError') {
           contextResult ||= [];
@@ -684,6 +895,7 @@
           contextRetry = true;
           contextReadAt = Date.now() + 60000;
           contextKey = key;
+          loadAttempt = 0;
         }
       } finally {
         if (contextRequest === request) contextRequest = null;
@@ -691,17 +903,28 @@
       }
     }
 
+    function pauseContext() {
+      clearTimeout(contextTimer);
+      contextRequest?.abort();
+      contextRequest = null;
+    }
+
+    // A loader that was waiting reads at once, with a new two minutes.
+    function resumeContext() {
+      loadAttempt = 0;
+      if (contextPending) contextReadAt = 0;
+      readContext();
+    }
+
     if (paneToggle) {
       paneToggle.addEventListener('change', () => {
         paneHolder.hidden = !paneToggle.checked;
-        if (!paneToggle.checked) {
-          clearTimeout(contextTimer);
-          contextRequest?.abort();
-        }
+        if (!paneToggle.checked) pauseContext();
         else {
+          if (contextGaveUp) contextKey = undefined;
           resizePanes();
           drawPanes();
-          readContext();
+          resumeContext();
         }
       });
       chart.timeScale().subscribeVisibleLogicalRangeChange((range) => linkRange(chart, range));
@@ -715,6 +938,8 @@
       if (source && d.source) source.textContent = '봉 출처 · ' + d.source;
       overlays.forEach((s) => chart.removeSeries(s));
       overlays = [];
+      overlayOptions.clear();
+      seriesTags.length = 0;
       fibSeries = [];
       byTime = new Map(d.bars.map((b) => [b.t, b]));
       const priceFormat = { type: 'custom', minMove: Math.pow(10, -d.decimals), formatter: (p) => group(p.toFixed(d.decimals)) };
@@ -738,7 +963,7 @@
         const pts = p.t === to ? [] : [{ time: p.t, value: p.y }, { time: to, value: p.y }];
         line(pts, {
           color: p.dim ? alpha(color, 0.4) : color, lineWidth: p.scale === 'major' ? 2 : 1,
-          lineStyle: p.provisional ? LW.LineStyle.Dashed : LW.LineStyle.Solid, title: compact ? '' : p.title,
+          lineStyle: p.provisional ? LW.LineStyle.Dashed : LW.LineStyle.Solid, title: p.title,
         });
         if (p.in_window && !p.provisional) {
           markers.push({
@@ -783,7 +1008,7 @@
         const add = (s) => { if (s) patSeries.push(s); };
         if (p.boundaries) {
           p.boundaries.forEach((points) => {
-            add(line(points, { color: col, lineWidth: 2, lastValueVisible: false, title: compact ? '' : p.title }));
+            add(line(points, { color: col, lineWidth: 2, lastValueVisible: false, title: p.title }));
           });
           if (p.badge_t) {
             markers.push({ time: p.badge_t, position: bottom ? 'belowBar' : 'aboveBar', shape: 'square', color: col, size: 1, text: compact ? '' : p.badge, pat: true });
@@ -794,14 +1019,14 @@
         if (p.first_t) pts.push({ time: p.first_t, value: p.first_y });
         if (p.mid_t && p.mid_t !== p.first_t && p.mid_t !== p.second_t) pts.push({ time: p.mid_t, value: p.mid_y });
         if (p.second_t) pts.push({ time: p.second_t, value: p.second_y });
-        add(line(pts, { color: col, lineWidth: 1, lineStyle: LW.LineStyle.Dotted, lastValueVisible: false, title: compact ? '' : p.title }));
+        add(line(pts, { color: col, lineWidth: 1, lineStyle: LW.LineStyle.Dotted, lastValueVisible: false, title: p.title }));
         if (p.neck_t !== p.to_t) {
-          add(line([{ time: p.neck_t, value: p.neck_y }, { time: p.to_t, value: p.neck_y }], { color: col, lineWidth: 2, title: compact ? '' : p.title }));
+          add(line([{ time: p.neck_t, value: p.neck_y }, { time: p.to_t, value: p.neck_y }], { color: col, lineWidth: 2, title: p.title }));
         }
         if (p.stop_y != null) {
           add(line([{ time: p.handle_t || p.second_t, value: p.stop_y }, { time: p.to_t, value: p.stop_y }], {
             color: alpha(c.miss, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.LargeDashed, title: '손절 ' + p.stop,
-          }));
+          }, { name: '손절', color: alpha(c.miss, p.faded ? 0.4 : 0.9), pat: true }));
         }
         // A target with no value is not drawn, and its label never names a
         // missing price (a 1h crypto chart has no second target, hk 9126).
@@ -809,8 +1034,8 @@
         [['1차 목표', p.min_y, p.min_target], ['2차 목표', p.max_y, p.max_target]].forEach(([name, y, ptxt]) => {
           if (y == null) return;
           add(line([{ time: p.second_t, value: y }, { time: p.to_t, value: y }], {
-            color: alpha(c.hit, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.Dashed, title: compact ? '' : (ptxt == null || ptxt === '' ? name : name + ' ' + ptxt),
-          }));
+            color: alpha(c.hit, p.faded ? 0.4 : 0.9), lineStyle: LW.LineStyle.Dashed, title: ptxt == null || ptxt === '' ? name : name + ' ' + ptxt,
+          }, { name, color: alpha(c.hit, p.faded ? 0.4 : 0.9), pat: true }));
         });
         const above = !bottom;
         const anchor = (t, up, text) => {
@@ -853,7 +1078,7 @@
         if (!(d.first_t < d.last_t)) return;
         const color = l.kind === 'stop' ? c.miss : (l.kind === 'target' ? c.hit : (l.kind === 'avg' ? c.accent : c.muted));
         const style = l.kind === 'stop' ? LW.LineStyle.LargeDashed : (l.kind === 'level' ? LW.LineStyle.Dashed : LW.LineStyle.Dotted);
-        line([{ time: d.first_t, value: l.y }, { time: d.last_t, value: l.y }], { color, lineWidth: 2, lineStyle: style, title: l.label });
+        line([{ time: d.first_t, value: l.y }, { time: d.last_t, value: l.y }], { color, lineWidth: 2, lineStyle: style, title: l.label }, { name: l.label, color });
       });
       (pos.marks || []).forEach((m) => {
         markers.push({
@@ -877,6 +1102,10 @@
       if (!rangeSet) {
         chart.timeScale().fitContent();
         rangeSet = true;
+      }
+      if (selected && !byTime.has(selected.time)) {
+        selected = null;
+        markSelection();
       }
       showLegend(null);
       drawPanes();
@@ -913,22 +1142,58 @@
 
     function showLegend(t) {
       if (!legend) return;
+      if (t == null && selected) t = selected.time;
       const b = (t != null && byTime.get(t)) || data.bars.slice().reverse().find((x) => x.s !== 'unknown');
       if (!b) { legend.textContent = ''; return; }
-      let text = kst(b.t, tf) + ' KST · ';
-      const price = (value) => group(data.market === 'binance' && value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value);
-      text += b.s === 'unknown' ? '미수집/불명' : '시 ' + price(b.o) + ' 고 ' + price(b.h) + ' 저 ' + price(b.l) + ' 종 ' + price(b.c) + (b.s === 'partial' ? ' · 분봉 수집 범위 미확인' : '');
+      const extra = [];
       if (t != null) {
-        const extra = [];
         data.pivots.forEach((p) => { if (p.in_window && p.t === t) extra.push(p.label); });
         (data.marks || []).forEach((m) => { if (m.t === t) extra.push(m.tip); });
-        if (extra.length) text += ' · ' + extra.join(' · ');
       }
-      legend.textContent = text;
+      legend.textContent = readout({
+        bar: b, tf, market: data.market, decimals: data.decimals, extra, phone: phoneWidth(),
+        price: selected && selected.time === t ? selected.price : null,
+      });
     }
+
+    // Phone only: the tapped bar keeps its column, its readout and a line at the
+    // finger's price until another is chosen.
+    function markSelection() {
+      obLayer.selected = selected ? selected.time : null;
+      if (selected?.price == null) {
+        if (selectedLine) candles.removePriceLine(selectedLine);
+        selectedLine = null;
+      } else if (selectedLine) {
+        selectedLine.applyOptions({ price: selected.price });
+      } else {
+        selectedLine = candles.createPriceLine({
+          price: selected.price, color: c.muted, lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: false, title: '',
+        });
+      }
+      obLayer.request?.();
+    }
+
+    function select(time, point) {
+      if (!byTime.has(time)) return;
+      const price = point ? candles.coordinateToPrice(point.y) : null;
+      selected = { time, price: price > 0 ? price : null };
+      markSelection();
+      showLegend(time);
+    }
+
+    // One click and pointer listener pair serves every tap handler.
+    const taps = [];
+    function onTap(handler) {
+      if (!taps.length) subscribeTaps(holder, chart, (param) => taps.forEach((each) => each(param)));
+      taps.push(handler);
+    }
+
     chart.subscribeCrosshairMove((param) => {
+      const phone = phoneWidth();
+      // On a phone a crosshair that leaves keeps the last bar chosen.
+      if (phone && param.time != null) select(param.time, param.point);
       if (paneToggle?.checked) linkCrosshair(chart, param.time);
-      else showLegend(param.time);
+      else if (!phone) showLegend(param.time);
     });
 
     let topDownMark = null;
@@ -949,7 +1214,7 @@
         obLayer.request?.();
       }
       topDownForm.addEventListener('input', drawZone);
-      subscribeTaps(holder, chart, ({ point, time }) => {
+      onTap(({ point, time }) => {
         const price = topDownPrice(point, time);
         if (!price || (!end.value && +start.value === time)) return;
         if (!start.value || end.value) {
@@ -986,14 +1251,14 @@
         applyMarkers();
       }
       function drawPlan() {
-        lines.forEach((line) => candles.removePriceLine(line));
+        lines.forEach(removePriceLine);
         lines = prices.flatMap((input, index) => {
           const price = Number(input.value);
           if (!Number.isFinite(price) || price <= 0) return [];
-          return [candles.createPriceLine({
-            price, color: lineColors[index], title: phoneWidth() ? '' : lineLabels[index],
+          return [addPriceLine({
+            price, color: lineColors[index], title: lineLabels[index],
             lineWidth: 1, lineStyle: 2, axisLabelVisible: true,
-          })];
+          }, lineLabels[index])];
         });
       }
       function previewPlan() {
@@ -1029,7 +1294,7 @@
           previewPlan();
         }
       });
-      subscribeTaps(holder, chart, ({ point, time }) => {
+      onTap(({ point, time }) => {
         if (!mark.checked && time === trigger) {
           mark.checked = true;
           drawTrigger();
@@ -1137,7 +1402,7 @@
       clear.addEventListener('click', resetPracticeAnchors);
       updatePracticeForm();
 
-      subscribeTaps(holder, chart, ({ point, time }) => {
+      onTap(({ point, time }) => {
         if (!point || time == null) return;
         const plan = selection();
         if (plan) {
@@ -1236,7 +1501,7 @@
       }));
       cancel.addEventListener('click', reset);
 
-      subscribeTaps(holder, chart, (param) => {
+      onTap((param) => {
         const need = NEED[kind] || 0;
         if (!need || pts.length >= need || !param.point) return;
         const logical = chart.timeScale().coordinateToLogical(param.point.x);
@@ -1258,17 +1523,52 @@
       fields();
     }
 
-    if (!root.dataset.dataUrl) return;
-    const timer = setInterval(async () => {
-      if (!root.isConnected) {
-        clearInterval(timer);
-        sizeObserver?.disconnect();
-        contextRequest?.abort();
-        clearTimeout(contextTimer);
-        paneCharts.forEach((p) => p.chart?.remove());
-        chart.remove();
-        return;
+    onTap(({ point, time }) => {
+      if (phoneWidth()) select(time, point);
+    });
+
+    // A rotation or a resized window crosses the phone width.
+    function relayout() {
+      if (!root.isConnected) { stop(); return; }
+      const phone = phoneWidth();
+      if (!phone && selected) {
+        selected = null;
+        markSelection();
       }
+      placeReadout();
+      for (const each of [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean)]) {
+        each.applyOptions({ rightPriceScale: { minimumWidth: axisWidth() }, ...interaction(phone, zoomToggle?.checked) });
+      }
+      overlayOptions.forEach((options, series) => series.applyOptions(named(options)));
+      priceLines.forEach(({ options }, handle) => handle.applyOptions({
+        title: phone ? '' : options.title, axisLabelVisible: !phone,
+      }));
+      obLayer.request?.();
+      showLegend(null);
+    }
+    const media = window.matchMedia?.(PHONE);
+    media?.addEventListener?.('change', relayout);
+    zoomToggle?.addEventListener('change', relayout);
+
+    let timer;
+    let stopped = false;
+    let polling = false;
+    function stop() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener?.('visibilitychange', onVisibility);
+      media?.removeEventListener?.('change', relayout);
+      sizeObserver?.disconnect();
+      pauseContext();
+      paneCharts.forEach((p) => p.chart?.remove());
+      chart.remove();
+    }
+
+    async function tick() {
+      if (!root.isConnected) { stop(); return; }
+      if (document.hidden || polling) return;
+      polling = true;
       try {
         const res = await fetch(root.dataset.dataUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
         if (!res.ok) return;
@@ -1282,8 +1582,8 @@
           status.innerHTML = poll.status_html;
           if (fvgWidth) applyOb();
           opened.forEach((list) => {
-            const next = status.querySelector(list);
-            if (next) next.open = true;
+            const details = status.querySelector(list);
+            if (details) details.open = true;
           });
         }
         // Only the live part of each position is swapped; its forms are left alone.
@@ -1293,8 +1593,28 @@
         });
         const read = root.querySelector('.chart-read-at');
         if (read && poll.read_at) read.textContent = poll.read_at;
-      } catch (e) { /* keep the last drawing; the next poll retries */ }
-    }, POLL_MS);
+      } catch (e) { /* keep the last drawing; the next poll retries */ } finally {
+        polling = false;
+      }
+    }
+
+    // A hidden page reads nothing; on return it refreshes once and the 30 s
+    // count starts again.
+    function onVisibility() {
+      if (!root.isConnected) { stop(); return; }
+      clearInterval(timer);
+      if (document.hidden) {
+        pauseContext();
+        return;
+      }
+      timer = setInterval(tick, POLL_MS);
+      resumeContext();
+      tick();
+    }
+
+    if (!root.dataset.dataUrl) return;
+    timer = setInterval(tick, POLL_MS);
+    document.addEventListener('visibilitychange', onVisibility);
   }
 
   document.addEventListener('keydown', (event) => {

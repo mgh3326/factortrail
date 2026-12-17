@@ -25,6 +25,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/config"
+	"github.com/mgh3326/factortrail/internal/criterionresults"
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/memo"
 	"github.com/mgh3326/factortrail/internal/observe"
@@ -231,6 +232,7 @@ func redactions(cfg config.Config) []string {
 		cfg.Strategies.ApprovalToken,
 		cfg.BoardData.PostgresDSN,
 		cfg.PredictionsDSN,
+		cfg.StoredChartDSN,
 		cfg.BoardData.RedisDSN,
 		cfg.PublicHost,
 		cfg.Access.TeamDomain,
@@ -267,13 +269,17 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		OnToolCall:       m.ObserveTool,
 		OnCollectionRead: onCollectionRead,
 	}
+	// mock stays nil without an upstream: criterion results then show mock
+	// fills as unavailable.
+	var mock criterionresults.MockSource
 	if cfg.Upstream.Configured() {
 		// New reads the token file once; its errors name the setting only.
 		prov, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
 		if err != nil {
 			return nil, err
 		}
-		opts.Retro = observe.NewObservedUpstream(prov, m, e)
+		upstream := observe.NewObservedUpstream(prov, m, e)
+		opts.Retro, mock = upstream, upstream
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
@@ -299,7 +305,17 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.TopDown, opts.OperatorEmails = store, cfg.Access.AllowedEmails
 		opts.Journal = store
 		opts.Klines = binancepublic.New()
+		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: mock}
 	}
+	if cfg.StoredChartDSN != "" {
+		stored, err := boarddata.OpenPostgres(ctx, cfg.StoredChartDSN)
+		if err != nil {
+			return nil, err
+		}
+		go func() { <-ctx.Done(); stored.Close() }()
+		opts.StoredChart = stored
+	}
+
 	if cfg.ChartAPI.URL != "" {
 		chart, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
 		if err != nil {
@@ -431,6 +447,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	}
 	var chartStore *predictions.Store
 	var criteriaStore mcp.CriteriaStore
+	var mock criterionresults.MockSource
 	if cfg.PredictionsDSN != "" {
 		chartStore, err = predictions.Open(ctx, cfg.PredictionsDSN)
 		if err != nil {
@@ -448,6 +465,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		calendar = minuteSessionAdapter{provider: provider, latest: true}
 		rsiCalendar = minuteSessionAdapter{provider: provider}
 		stored = provider
+		mock = observe.NewObservedUpstream(provider, metrics, errs)
 		krxCalendar := newKRXSessionCalendar(provider)
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
@@ -468,6 +486,13 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxCalendar)
 		}
+	}
+	// The criterion page and criterion_results read through one reader.
+	var criterionResults mcp.CriterionResultsReader
+	if chartStore != nil {
+		reader := criterionresults.Reader{Store: chartStore, Klines: binancepublic.New(), Mock: mock}
+		criterionResults = reader
+		opts = append(opts, board.WithCriterionResults(reader))
 	}
 	if latest != nil || stored != nil {
 		opts = append(opts, board.WithPriceMinutes(latest, calendar, stored))
@@ -532,6 +557,9 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		OnToolCall: metrics.ObserveTool,
 		Board:      board.NewPageReader(handler),
 		Criteria:   criteriaStore,
+
+		CriterionResults: criterionResults,
+		OperatorEmails:   cfg.Access.AllowedEmails,
 	})
 	if err != nil {
 		return nil, err

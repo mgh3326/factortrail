@@ -14,19 +14,29 @@ var eastern, _ = time.LoadLocation("America/New_York")
 //go:embed sessions.txt
 var sessionExceptions string
 
-// Weekday exceptions from the XKRX and XNYS snapshots used by AT. A time of
-// zero marks a closure; other values are US close times (minutes since midnight).
-var exceptions = func() map[string]int {
-	out := make(map[string]int)
+// Weekday exceptions from the XKRX and XNYS snapshots used by AT plus
+// published KRX schedule changes. A zero close marks a closure.
+type sessionHours struct {
+	open, close int
+}
+
+var exceptions = func() map[string]sessionHours {
+	out := make(map[string]sessionHours)
 	for line := range strings.SplitSeq(sessionExceptions, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
 		for _, entry := range fields[1:] {
-			day, close, _ := strings.Cut(entry, "=")
-			minutes, _ := strconv.Atoi(close)
-			out[fields[0]+day] = minutes
+			day, hours, _ := strings.Cut(entry, "=")
+			open, close := 0, 0
+			if openText, closeText, ok := strings.Cut(hours, "-"); ok {
+				open, _ = strconv.Atoi(openText)
+				close, _ = strconv.Atoi(closeText)
+			} else {
+				close, _ = strconv.Atoi(hours)
+			}
+			out[fields[0]+day] = sessionHours{open: open, close: close}
 		}
 	}
 	return out
@@ -55,7 +65,7 @@ func regularClose(market string, day time.Time) int {
 		return 0
 	}
 	if close, ok := exceptions[market+day.Format("20060102")]; ok {
-		return close
+		return close.close
 	}
 	if market == "kr" {
 		return 15*60 + 30
@@ -142,6 +152,9 @@ func regularSessionBounds(market string, day time.Time) (time.Time, time.Time) {
 		openMin = 9 * 60
 		zone = seoul
 	}
+	if exception := exceptions[market+day.Format("20060102")]; exception.open != 0 {
+		openMin = exception.open
+	}
 	return clock(day, openMin, zone), clock(day, closeMin, zone)
 }
 
@@ -162,7 +175,6 @@ func dailyFollows(market string, a, b time.Time) bool {
 }
 
 var krSegments = map[string][2]int{
-	"KRX_REGULAR": {9 * 60, 15*60 + 30},
 	"KRX_AFTER":   {16 * 60, 20 * 60},
 	"NXT_PRE":     {8 * 60, 8*60 + 50},
 	"NXT_OVERLAP": {9 * 60, 15*60 + 20},
@@ -171,6 +183,9 @@ var krSegments = map[string][2]int{
 
 func segmentBounds(market, segment string, at time.Time) (time.Time, time.Time) {
 	if market == "kr" {
+		if segment == "KRX_REGULAR" {
+			return regularSessionBounds(market, at.In(seoul))
+		}
 		bounds, ok := krSegments[segment]
 		if ok {
 			day := at.In(seoul)
