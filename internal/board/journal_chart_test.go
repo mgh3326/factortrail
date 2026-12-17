@@ -258,59 +258,6 @@ func TestJournalDailyChartCountsOnlyClosedUSSessions(t *testing.T) {
 	}
 }
 
-func TestJournalChartKeepsCandlesAcrossEquitySessions(t *testing.T) {
-	ny, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Fatal(err)
-	}
-	date := func(day, hour, minute int, zone *time.Location) time.Time {
-		return time.Date(2026, 12, day, hour, minute, 0, 0, zone)
-	}
-	type series struct {
-		start, end time.Time
-		segment    string
-	}
-	for _, tc := range []struct {
-		name, market, venue string
-		opened, closed      time.Time
-		series              []series
-		want                int
-	}{
-		{"US pre to regular", "us", "NASD", date(4, 9, 0, ny), date(4, 11, 0, ny), []series{
-			{date(4, 9, 0, ny), date(4, 9, 30, ny), "US_PRE"},
-			{date(4, 9, 30, ny), date(4, 11, 0, ny), "US_REGULAR"},
-		}, 8},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			entry := handlerJournalEntry(1, "SYNTH")
-			entry.Market, entry.OpenedAt, entry.ClosedAt = tc.market, tc.opened, &tc.closed
-			var rows []chartseries.Bar
-			for _, series := range tc.series {
-				group := journalFixtureBars(series.start, series.end, 15*time.Minute, tc.venue)
-				for i := range group {
-					group[i].Segment = series.segment
-				}
-				rows = append(rows, group...)
-			}
-			s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
-				return chartseries.Result{Bars: rows}, nil
-			})}
-			chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "15m", tc.closed.Add(time.Hour))
-			if chart.Plot == nil || len(chart.Plot.Candles) != tc.want {
-				t.Fatalf("want %d candles across sessions; chart %+v", tc.want, chart)
-			}
-			if strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") {
-				t.Fatalf("complete trade: %v", chart.Notes)
-			}
-			rows = rows[:len(rows)-1]
-			chart = s.journalChart(context.Background(), entry.OwnerEmail, entry, "15m", tc.closed.Add(time.Hour))
-			if !strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산") {
-				t.Fatalf("missing candle in closing session: %v", chart.Notes)
-			}
-		})
-	}
-}
-
 func TestJournalDailyKRCoverageMatchesTradingDate(t *testing.T) {
 	date := time.Date(2026, 12, 4, 0, 0, 0, 0, kst)
 	entry := handlerJournalEntry(1, "SYNTH")
@@ -372,6 +319,9 @@ func TestJournalKRChartUsesRegularSessionOnly(t *testing.T) {
 		entryMark, exitMark, outside, missing bool
 	}{
 		{"regular", at(15, 5), at(15, 25), true, true, false, false},
+		{"closing auction exit", at(15, 5), at(15, 30), true, true, false, false},
+		{"closing auction entry", at(15, 30), at(15, 45), true, false, true, false},
+		{"after closing auction", at(15, 30).Add(time.Second), at(15, 45), false, false, true, false},
 		{"outside", at(15, 45), at(16, 50), false, false, true, false},
 		{"regular entry and outside exit", at(15, 5), at(16, 50), true, false, true, false},
 		{"regular gap and outside exit", at(14, 45), at(16, 50), true, false, true, true},
@@ -422,5 +372,58 @@ func TestJournalKRChartUsesRegularSessionOnly(t *testing.T) {
 				t.Error("session note must follow the chart")
 			}
 		})
+	}
+}
+
+func TestJournalUSChartUsesRegularSessionOnly(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(day, hour, min int) time.Time {
+		return time.Date(2026, 12, day, hour, min, 0, 0, ny)
+	}
+	entry := handlerJournalEntry(1, "SYNTH")
+	entry.Market, entry.OpenedAt = "us", at(7, 9, 0)
+	closed := at(9, 9, 0)
+	entry.ClosedAt = &closed
+	nowFunc = func() time.Time { return at(9, 12, 0) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	source := testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+		var bars []chartseries.Bar
+		for day := 7; day <= 8; day++ {
+			for _, segment := range []struct {
+				name        string
+				from, until time.Time
+			}{
+				{"US_PRE", at(day, 9, 0), at(day, 9, 30)},
+				{"US_REGULAR", at(day, 9, 30), at(day, 16, 0)},
+				{"US_POST", at(day, 16, 0), at(day, 20, 0)},
+			} {
+				group := journalFixtureBars(segment.from, segment.until, 15*time.Minute, "NASD")
+				for i := range group {
+					group[i].Segment = segment.name
+					if segment.name != "US_REGULAR" {
+						group[i].High = "9999"
+					}
+				}
+				bars = append(bars, group...)
+			}
+		}
+		return chartseries.Result{Bars: bars}, nil
+	})
+	h, err := New(&fixture{}, WithTradeJournal(newMemJournal(entry)), WithChart(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, withOperator(h, entry.OwnerEmail), http.MethodGet, "/journal/1?tf=15m", false, http.StatusOK)
+	if got := strings.Count(body, `class="journal-candle `); got != 52 || strings.Contains(body, "9999") {
+		t.Fatalf("expected 52 regular-session candles and no pre/post candles, got %d", got)
+	}
+	requireText(t, body, "정규장 밖 체결은 이 차트에 표시하지 않음")
+	for _, unwanted := range []string{"journal-marker entry", "journal-marker exit", "진입부터 청산 또는 현재까지 봉 자료가 일부 또는 전부 없습니다."} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("unexpected %q", unwanted)
+		}
 	}
 }
