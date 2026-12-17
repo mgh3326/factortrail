@@ -14,6 +14,11 @@ type chartStatusRow struct {
 
 const noChannelNote = "채널 없음: 확정 고점 2개·저점 1개 필요"
 
+// sessionFourHourNote is why a KR or US 4h chart has none of these: a regular
+// session holds two 4h bars, and a run of bars never crosses a session, while a
+// pivot takes five bars and an FVG three.
+const sessionFourHourNote = "이 주기에서는 제공하지 않음: 피벗·채널·FVG와 피벗으로 만드는 선·패턴. 4시간 봉은 정규장 하루 2개라 계산에 필요한 이어진 봉(3~5개)이 없습니다."
+
 // levelsEachSide is how many confirmed levels above and below the last close the
 // status panel shows by default; the rest sit in a collapsed list.
 const levelsEachSide = 3

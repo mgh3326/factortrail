@@ -433,6 +433,9 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	}
 	bars := chartPlotBars(q, result.Bars, view.Practice != nil)
 	in := chartInput{continuous: mk == "crypto", currency: currency}
+	if tf == "4h" && mk != "crypto" {
+		in.pivotNote = sessionFourHourNote
+	}
 	var unknowns []chartUnknown
 	for _, reason := range result.Reasons {
 		unknowns = append(unknowns, chartUnknown{"data", reason})

@@ -7,6 +7,7 @@
   {{with .Err}}<p role="status">{{.}}</p>{{end}}
   {{with .Practice.Message}}<p role="alert">{{.}}</p>{{end}}
   {{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}
+  {{if and (eq .TF "4h") (or (eq .Market "kr") (eq .Market "us"))}}{{with .ChannelNote}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}{{end}}
   {{if .Practice.Cursor}}
   <form class="chart-tools" method="get" action="/symbol/chart">
     <input type="hidden" name="practice" value="1">
