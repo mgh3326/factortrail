@@ -1,0 +1,117 @@
+package predictions
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestQuizWriterComparisonPostgres(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	cutoff := time.Date(2025, 1, 1, 4, 0, 0, 0, time.UTC)
+	spec := QuizRequestSpec{
+		Concepts: []string{"fakeout"}, Market: "binance", Count: 2, Deadline: now.Add(time.Hour),
+		DateFrom: cutoff, DateTo: cutoff.Add(48 * time.Hour),
+	}
+	request, err := s.CreateQuizRequest(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListQuizRequests(ctx, 1)
+	if err != nil || len(list) != 1 || list[0].ID != request.ID || list[0].Count != 2 {
+		t.Fatalf("request list = %+v, %v", list, err)
+	}
+	question := func(author string, at time.Time, requestID *int64) QuizQuestion {
+		return QuizQuestion{
+			Author: author, Symbol: "BINANCE:BTCUSDT", TF: "4h", CutoffAt: at, OutcomeUntil: at,
+			Mode: QuizResolved, Prompt: "q", RoundKey: author + "-round", RequestID: requestID,
+			Items: []QuizItem{{Concept: "fakeout", Kind: QuizYesNo, LectureTags: []int32{4, 9},
+				AnswerKey: json.RawMessage(`{"value":true}`),
+				Evidence:  json.RawMessage(`{"anchors":[{"bar_open_at":"` + at.Add(-4*time.Hour).Format(time.RFC3339) + `"}]}`),
+			}},
+		}
+	}
+	first := saveQuiz(t, s, question("writer-a", cutoff, &request.ID))
+	second := saveQuiz(t, s, question("writer-b", cutoff.Add(24*time.Hour), &request.ID))
+	bad := question("writer-a", spec.DateTo, &request.ID)
+	if _, err := s.SaveQuizQuestion(ctx, bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("out-of-request save = %v", err)
+	}
+	if rows, err := s.ListBlindQuizQuestions(ctx, QuizFilter{RoundKey: "writer-a-round"}); err != nil || len(rows) != 0 {
+		t.Fatalf("blind round filter returned %+v, %v", rows, err)
+	}
+	r := QuizRating{QuestionID: first.Question.ID, Rater: "operator", Clarity: 1, Usefulness: 1, KeyCorrect: "no", Difficulty: "hard"}
+	if _, err := s.RateQuizQuestion(ctx, r); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unrevealed rating = %v", err)
+	}
+	record := func(id int64, value string) {
+		t.Helper()
+		if _, err := s.InsertQuizAnswer(ctx, QuizAnswer{QuestionID: id, ItemSeq: 1, AnsweredBy: AnsweredByOperator,
+			Answer: json.RawMessage(value)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(first.Question.ID, `{"value":false}`)
+	record(first.Question.ID, `{"value":true}`)
+	if _, _, err := s.RevealQuizQuestion(ctx, first.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	record(first.Question.ID, `{"value":false}`)
+	if rows, err := s.ListBlindQuizQuestions(ctx, QuizFilter{RoundKey: "writer-a-round"}); err != nil || len(rows) != 1 || rows[0].Author != "writer-a" {
+		t.Fatalf("revealed round filter returned %+v, %v", rows, err)
+	}
+	rate := func(r QuizRating) {
+		t.Helper()
+		if _, err := s.RateQuizQuestion(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rate(r)
+	r.Clarity, r.Usefulness, r.KeyCorrect, r.Difficulty = 5, 4, "yes", "right"
+	rate(r)
+	r.Rater, r.Clarity, r.Usefulness, r.KeyCorrect, r.Difficulty = "assistant-a", 3, 2, "partly", "easy"
+	rate(r)
+	if _, err := s.pool.Exec(ctx, "UPDATE factortrail.quiz_ratings SET clarity = 2"); err == nil {
+		t.Fatal("rating table allowed UPDATE")
+	}
+	for _, author := range []string{"writer-a", "writer-c"} {
+		if err := s.RecordQuizSaveRefusal(ctx, author, &request.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sealed := saveQuiz(t, s, question("writer-a", quizSealedFrom, nil))
+	if !sealed.View().SealedWindow || sealed.View().SealedNote != QuizSealedNote {
+		t.Fatalf("sealed row = %+v", sealed.View())
+	}
+	rows, err := s.ListBlindQuizQuestions(ctx, QuizFilter{})
+	if err != nil || len(rows) != 3 || rows[0].ID != sealed.Question.ID || !rows[0].SealedWindow || rows[0].SealedNote != QuizSealedNote ||
+		rows[1].ID != second.Question.ID || rows[1].SealedWindow {
+		t.Fatalf("list with sealed flag = %+v, %v", rows, err)
+	}
+	f := QuizWriterFilter{From: now.Add(-time.Minute), To: now.Add(time.Hour), RequestID: &request.ID}
+	stats, err := s.QuizWriterStats(ctx, f)
+	if err != nil || len(stats) != 3 {
+		t.Fatalf("request stats = %+v, %v", stats, err)
+	}
+	a, b, c := stats[0], stats[1], stats[2]
+	value := func(p *float64, want float64) bool { return p != nil && *p == want }
+	if a.Author != "writer-a" || a.Written != 1 || a.Refused != 1 || a.Revealed != 1 || a.Sealed != 0 ||
+		!value(a.SolveRate, 1) || !value(a.DuplicateShare, 1) || !value(a.KeyCorrectShare, .5) ||
+		!value(a.AverageClarity, 4) || !value(a.AverageUsefulness, 3) || a.DifficultyEasy != 1 ||
+		a.DifficultyRight != 1 || a.DifficultyHard != 0 || !slices.Equal(a.LectureTags, []int32{4, 9}) {
+		t.Errorf("writer-a = %+v", a)
+	}
+	if b.Author != "writer-b" || b.Written != 1 || b.Revealed != 0 || b.AverageClarity != nil || !value(b.DuplicateShare, 1) ||
+		c.Author != "writer-c" || c.Refused != 1 || c.Written != 0 || c.DuplicateShare != nil {
+		t.Errorf("writer-b = %+v, writer-c = %+v", b, c)
+	}
+	f.RequestID = nil
+	stats, err = s.QuizWriterStats(ctx, f)
+	if err != nil || len(stats) != 3 || stats[0].Written != 2 || stats[0].Sealed != 1 || !value(stats[0].DuplicateShare, .5) {
+		t.Fatalf("all stats = %+v, %v", stats, err)
+	}
+}

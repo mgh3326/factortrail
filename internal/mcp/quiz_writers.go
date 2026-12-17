@@ -23,9 +23,9 @@ type quizComparisonStore interface {
 	RecordQuizSaveRefusal(context.Context, string, *int64) error
 }
 
-func quizWriterAuthor(ctx context.Context, writers map[string]string, supplied *string) (string, error) {
+func quizWriterAuthor(ctx context.Context, supplied *string) (string, error) {
 	identity, _ := auth.IdentityFrom(ctx)
-	if writer := writers[identity.Service]; identity.Service != "" && writer != "" {
+	if writer := identity.QuizWriter; writer != "" {
 		if supplied != nil && *supplied != writer {
 			return writer, toolErr(codeRejected, "author does not match the verified writer")
 		}

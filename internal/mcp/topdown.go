@@ -62,7 +62,7 @@ var (
 	sealedTo   = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
-const sealedNote = "This date is inside a sealed test window (2026-07-01 to 2026-12-31 UTC). The row is stored."
+const sealedNote = predictions.QuizSealedNote
 
 func sealed(market string, times ...time.Time) bool {
 	if market != "binance" {

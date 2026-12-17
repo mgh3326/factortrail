@@ -64,8 +64,8 @@ type Options struct {
 	Positions PositionStore
 	// Quiz is the Factortrail-owned chart quiz (hk 9182). The six quiz_ tools
 	// are listed only when it is non-nil.
-	Quiz        QuizStore
-	QuizWriters map[string]string
+	Quiz QuizStore
+
 	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
 	// not_configured for them; UPBIT symbols read Retro.
 	Klines KlineReader
@@ -152,7 +152,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		tools = append(tools, criteriaTools(o.Criteria)...)
 	}
 	if o.Quiz != nil {
-		tools = append(tools, quizTools(o.Quiz, o.QuizWriters, o.Chart)...)
+		tools = append(tools, quizTools(o.Quiz, o.Chart)...)
 	}
 	if o.TopDown != nil {
 		if owner, ok := soleOperator(o.OperatorEmails); ok {
@@ -170,7 +170,7 @@ func NewHandler(o Options) (http.Handler, error) {
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
 	writerSrv := srv
-	if len(o.QuizWriters) > 0 {
+	if o.Quiz != nil {
 		writerTools := slices.DeleteFunc(slices.Clone(tools), func(t tool) bool {
 			switch t.name {
 			case "quiz_question_save", "quiz_request_create", "quiz_request_list", "chart_bars_until", "chart_structure_until":
@@ -183,7 +183,7 @@ func NewHandler(o Options) (http.Handler, error) {
 	}
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(r *http.Request) *gmcp.Server {
 		id, _ := auth.IdentityFrom(r.Context())
-		if id.Service != "" && o.QuizWriters[id.Service] != "" {
+		if id.QuizWriter != "" {
 			return writerSrv
 		}
 		return srv

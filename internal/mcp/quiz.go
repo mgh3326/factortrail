@@ -27,11 +27,11 @@ type QuizStore interface {
 	InsertQuizGrade(context.Context, predictions.QuizGrade) (predictions.QuizGradeRow, error)
 }
 
-func quizTools(store QuizStore, writers map[string]string, chart chartapi.Source) []tool {
+func quizTools(store QuizStore, chart chartapi.Source) []tool {
 	comparison, _ := store.(quizComparisonStore)
 	tools := []tool{
 		{"quiz_question_save", func(s *gmcp.Server, retro Retro) {
-			registerQuizQuestionSave(s, store, comparison, writers, retro, chart)
+			registerQuizQuestionSave(s, store, comparison, retro, chart)
 		}},
 		{"quiz_answer_record", func(s *gmcp.Server, _ Retro) { registerQuizAnswerRecord(s, store) }},
 		{"quiz_reveal", func(s *gmcp.Server, _ Retro) { registerQuizReveal(s, store) }},
@@ -110,7 +110,7 @@ const quizShapes = "answer_key by kind, and the answer the operator gives (price
 	"free {} or {text} (a model answer), for reasons for and against and the like; answer {text}; never auto-graded, only a claude grade. " +
 	"outcome_guess {direction, first_hit?}, direction up, down or range, first_hit target, stop or none; answer the same shape, asked before the reveal. Auto-graded for mode resolved only; for live leave direction out when it is not known yet and grade later with quiz_grade_record."
 
-func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizComparisonStore, writers map[string]string, retro Retro, chart chartapi.Source) {
+func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizComparisonStore, retro Retro, chart chartapi.Source) {
 	no := false
 	anchor := closedObject([]string{"bar_open_at"}, map[string]*jsonschema.Schema{
 		"bar_open_at": rfc3339Prop("Open time of the bar."),
@@ -134,7 +134,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			"Each item names one concept and the evidence for it; items are numbered from 1 in the order given (item_seq). The operator answers, then quiz_reveal shows the key. " +
 			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +
 			"cutoff_at ends the data the operator may see: read it with chart_bars_until(cutoff=cutoff_at); it must not be in the future. outcome_until ends the window the key is judged on, at or after cutoff_at; for mode resolved it must not be in the future (read those bars to write the key). chart_bars_until has no 12h; use 4h bars for a 12h question. " +
-			"Rows are append-only. " + quizShapes,
+			"Crypto cutoffs in the sealed test window are saved with sealed_window and a note. Rows are append-only. " + quizShapes,
 		InputSchema: closedObject(
 			[]string{"symbol", "tf", "cutoff_at", "outcome_until", "mode", "prompt", "items"},
 			map[string]*jsonschema.Schema{
@@ -152,7 +152,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizSaveIn) (*gmcp.CallToolResult, any, error) {
-		author, err := quizWriterAuthor(ctx, writers, in.Author)
+		author, err := quizWriterAuthor(ctx, in.Author)
 		refuse := func(err error) (*gmcp.CallToolResult, any, error) {
 			if comparison != nil && strings.TrimSpace(author) != "" && len(author) <= predictions.MaxAuthor {
 				if recordErr := comparison.RecordQuizSaveRefusal(ctx, author, in.RequestID); recordErr != nil {
@@ -181,9 +181,6 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 				Concept: item.Concept, LectureTags: item.LectureTags, Kind: item.Kind,
 				AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation,
 			})
-		}
-		if err := q.ValidateQuizCutoff(); err != nil {
-			return refuse(quizStoreError(err))
 		}
 		if comparison != nil {
 			q, err = q.Normalized()

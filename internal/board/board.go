@@ -79,6 +79,7 @@ type server struct {
 	practice PracticeStore
 	// journal is nil unless WithTradeJournal enabled the trade journal pages.
 	journal TradeJournalStore
+	quiz    QuizStore
 	// assessments is nil unless WithTradeJournalAssessments was given.
 	assessments TradeJournalAssessmentReader
 	// liveTrades is nil unless WithLiveTrades gave the pending queue AT's trades.
@@ -214,6 +215,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"splitCriterionOptions": strings.Fields,
 		"hasPlans":              func() bool { return s.plans != nil },
 		"hasRRRecords":          func() bool { _, ok := s.practice.(rrRecordStore); return ok },
+		"hasQuiz":               func() bool { return s.quiz != nil },
 		"hasTradeJournal":       func() bool { return s.journal != nil },
 		"pivotChartURL":         s.pivotChartURL,
 		"asset":                 assetURL,
@@ -276,6 +278,9 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	mux.HandleFunc("GET /risk-reward-record", s.trackRoute("risk_reward_record", s.rrRecords))
 	mux.HandleFunc("POST /risk-reward-record", s.trackRoute("risk_reward_record.save", s.rrRecords))
+	if s.quiz != nil {
+		s.quizRoutes(mux)
+	}
 	if s.journal != nil {
 		mux.HandleFunc("GET /journal", s.trackRoute("journal", s.journalList))
 		mux.HandleFunc("GET /journal/dashboard", s.trackRoute("journal.dashboard", s.journalDashboardPage))

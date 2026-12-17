@@ -63,7 +63,7 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 }
 
 const quizQuestionSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.outcome_until, q.mode,
-		q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at
+		q.prompt, q.source_ref, q.round_key, q.request_id, q.sealed_window, r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	WHERE q.id = $1::bigint`
@@ -95,7 +95,7 @@ func (s *Store) QuizQuestionByID(ctx context.Context, id int64) (QuizDetail, err
 	var d QuizDetail
 	q := &d.Question
 	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt,
-		&q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt)
+		&q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &q.SealedWindow, &d.RevealedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}
@@ -292,7 +292,7 @@ func (s *Store) InsertQuizGrade(ctx context.Context, g QuizGrade) (QuizGradeRow,
 	return row, nil
 }
 
-const listQuizSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.mode, q.prompt, q.round_key,
+const listQuizSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.mode, q.prompt, q.round_key, q.sealed_window,
 		(SELECT count(*) FROM factortrail.quiz_items i WHERE i.question_id = q.id),
 		(SELECT count(DISTINCT a.item_seq) FROM factortrail.quiz_answers a
 			WHERE a.question_id = q.id AND (r.created_at IS NULL OR a.created_at <= r.created_at)),
@@ -340,7 +340,7 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind bool)
 		return nil, mapError(err)
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (q QuizSummary, err error) {
-		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt, &q.RoundKey,
+		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt, &q.RoundKey, &q.SealedWindow,
 			&q.ItemCount, &q.AnsweredItems, &q.RevealedAt)
 		q.CreatedAt, q.CutoffAt = q.CreatedAt.UTC(), q.CutoffAt.UTC()
 		switch {

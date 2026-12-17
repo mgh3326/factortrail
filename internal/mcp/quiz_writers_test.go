@@ -1,0 +1,145 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+type comparisonQuizFixture struct {
+	memQuiz
+	saved   predictions.QuizQuestion
+	refused []string
+	request predictions.QuizRequestSpec
+	rating  predictions.QuizRating
+	stats   predictions.QuizWriterFilter
+}
+
+func (m *comparisonQuizFixture) SaveQuizQuestion(ctx context.Context, q predictions.QuizQuestion) (predictions.QuizDetail, error) {
+	m.saved = q
+	return m.memQuiz.SaveQuizQuestion(ctx, q)
+}
+
+func (m *comparisonQuizFixture) RecordQuizSaveRefusal(_ context.Context, author string, _ *int64) error {
+	m.refused = append(m.refused, author)
+	return nil
+}
+
+func (m *comparisonQuizFixture) RateQuizQuestion(_ context.Context, r predictions.QuizRating) (int64, error) {
+	m.rating = r
+	return 8, r.Validate()
+}
+
+func (m *comparisonQuizFixture) CreateQuizRequest(_ context.Context, in predictions.QuizRequestSpec) (predictions.QuizRequest, error) {
+	m.request = in
+	return predictions.QuizRequest{ID: 7, QuizRequestSpec: in}, nil
+}
+
+func (m *comparisonQuizFixture) ListQuizRequests(context.Context, int) ([]predictions.QuizRequest, error) {
+	return []predictions.QuizRequest{{ID: 7, QuizRequestSpec: m.request}}, nil
+}
+
+func (m *comparisonQuizFixture) QuizWriterStats(_ context.Context, f predictions.QuizWriterFilter) ([]predictions.QuizWriterStats, error) {
+	m.stats = f
+	return []predictions.QuizWriterStats{{Author: "writer-a", Written: 1}}, f.Validate()
+}
+
+func syntheticQuizSave() map[string]any {
+	return map[string]any{
+		"symbol": "BINANCE:BTCUSDT", "tf": "4h", "mode": "resolved", "prompt": "q1",
+		"cutoff_at": "2026-03-01T04:00:00Z", "outcome_until": "2026-03-02T00:00:00Z",
+		"items": []map[string]any{{
+			"concept": "support_resistance", "kind": "level", "answer_key": map[string]any{"field": "entry", "price": "11"},
+			"evidence": map[string]any{"anchors": []map[string]any{{"bar_open_at": "2026-03-01T00:00:00Z", "price": "9"}}},
+		}},
+	}
+}
+
+func TestMCPMappedQuizWriterCanSaveAndCannotUseOperatorTools(t *testing.T) {
+	store := &comparisonQuizFixture{}
+	h, err := NewHandler(Options{Profile: "retro", Quiz: store, Chart: structureChartSource{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := auth.WithIdentity(r.Context(), auth.Identity{QuizWriter: "writer-a"})
+		h.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	t.Cleanup(srv.Close)
+	s := &retroServer{mcp: srv, logs: &bytes.Buffer{}}
+	names := toolNamesOf(t, s)
+	if !slices.Equal(names, []string{"quiz_question_save", "quiz_request_create", "quiz_request_list"}) {
+		t.Fatalf("writer tools = %v", names)
+	}
+	if _, rpcErr := s.rpc(t, "tools/call", map[string]any{"name": "quiz_reveal", "arguments": idArgs}); rpcErr == nil {
+		t.Fatal("writer reached quiz_reveal")
+	}
+	args := syntheticQuizSave()
+	args["request_id"] = 7
+	out := decode[predictions.QuizView](t, s.call(t, "quiz_question_save", args))
+	if out.ID != 1 || out.Author != "" || store.saved.Author != "writer-a" || store.saved.RequestID == nil || *store.saved.RequestID != 7 {
+		t.Fatalf("view = %+v, saved = %+v", out, store.saved)
+	}
+	args["author"] = "writer-b"
+	if tr := s.call(t, "quiz_question_save", args); !tr.IsError || !strings.HasPrefix(tr.text(), codeRejected+" · ") {
+		t.Fatalf("mismatched author accepted: %s", tr.text())
+	}
+	if !slices.Equal(store.refused, []string{"writer-a"}) || len(store.questions) != 1 {
+		t.Fatalf("refusals = %v, questions = %d", store.refused, len(store.questions))
+	}
+}
+
+func TestMCPQuizSaveRefusesUnverifiedBars(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		edit       func(map[string]any)
+		chart      structureChartSource
+	}{
+		{"level outside range", "level price", func(a map[string]any) {
+			a["items"].([]map[string]any)[0]["answer_key"] = map[string]any{"field": "entry", "price": "11.01"}
+		}, structureChartSource{}},
+		{"anchor without complete bar", "no stored closed bar", func(_ map[string]any) {}, structureChartSource{incomplete: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}},
+		{"bar that has not closed", "no stored closed bar", func(a map[string]any) { a["cutoff_at"] = "2026-03-01T03:59:59Z" }, structureChartSource{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &comparisonQuizFixture{}
+			s := predServer(t, Options{Quiz: store, Chart: tc.chart})
+			args := syntheticQuizSave()
+			args["author"] = "writer-b"
+			tc.edit(args)
+			result := s.call(t, "quiz_question_save", args)
+			if !result.IsError || !strings.Contains(result.text(), tc.want) || !slices.Equal(store.refused, []string{"writer-b"}) || len(store.questions) != 0 {
+				t.Fatalf("result = %q, refusals = %v, questions = %d", result.text(), store.refused, len(store.questions))
+			}
+		})
+	}
+}
+
+func TestMCPQuizRequestRateAndStatsTools(t *testing.T) {
+	store := &comparisonQuizFixture{}
+	s := predServer(t, Options{Quiz: store})
+	created := decode[predictions.QuizRequest](t, s.call(t, "quiz_request_create", map[string]any{
+		"market": "upbit", "concepts": []string{"fakeout"}, "count": 3, "deadline": "2099-04-04T00:00:00Z",
+		"date_from": "2026-04-01T00:00:00Z", "date_to": "2026-04-02T00:00:00Z",
+	}))
+	list := decode[struct{ Requests []predictions.QuizRequest }](t, s.call(t, "quiz_request_list", map[string]any{}))
+	rated := decode[quizCreatedID](t, s.call(t, "quiz_question_rate", map[string]any{
+		"question_id": 2, "rater": "operator", "clarity": 4, "usefulness": 5, "key_correct": "partly", "difficulty": "hard", "note": "검토",
+	}))
+	stats := decode[struct{ Writers []predictions.QuizWriterStats }](t, s.call(t, "quiz_writer_stats", map[string]any{
+		"from": "2026-04-01T00:00:00Z", "to": "2026-04-03T00:00:00Z", "request_id": created.ID,
+	}))
+	if created.ID != 7 || created.Count != 3 || len(list.Requests) != 1 || list.Requests[0].ID != 7 ||
+		rated.ID != 8 || store.rating.Note != "검토" || len(stats.Writers) != 1 || stats.Writers[0].Written != 1 ||
+		store.stats.RequestID == nil || *store.stats.RequestID != created.ID {
+		t.Fatalf("request = %+v, list = %+v, rating = %+v, stats = %+v", created, list, store.rating, stats)
+	}
+}

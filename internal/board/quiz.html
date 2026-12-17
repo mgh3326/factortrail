@@ -1,0 +1,84 @@
+{{define "quiz-nav"}}
+<nav class="switch" aria-label="퀴즈 메뉴">
+  <a href="/quiz">공개된 문제</a>
+  <a href="/quiz/writers">작성자 통계</a>
+</nav>
+{{end}}
+
+{{define "quiz-list"}}
+{{template "start" "공개된 퀴즈"}}
+<h1>공개된 퀴즈</h1>
+{{template "quiz-nav"}}
+<ul>
+  {{range .}}<li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}} · {{.Author}}</li>{{else}}<li>공개된 문제가 없습니다.</li>{{end}}
+</ul>
+{{template "end"}}
+{{end}}
+
+{{define "quiz-detail"}}
+{{template "start" "퀴즈 문제"}}
+<h1>퀴즈 문제 {{.ID}}</h1>
+{{template "quiz-nav"}}
+<p>{{.Symbol}} · {{.TF}} · {{.CutoffAt.UTC.Format "2006-01-02 15:04"}} UTC{{if .Author}} · {{.Author}}{{end}}</p>
+<p>{{.Prompt}}</p>
+{{if .SealedWindow}}<p>봉인 검증 기간의 암호화폐 문제입니다 (2026-07-01~2026-12-31 UTC).</p>{{end}}
+{{if .RevealedAt}}
+<section>
+  <h2>정답과 근거</h2>
+  <ol>
+    {{range .Items}}
+    <li><strong>{{.Concept}}</strong>
+      <pre>{{printf "%s" .AnswerKey}}</pre>
+      {{with .Explanation}}<p>{{.}}</p>{{end}}
+      <details><summary>근거 봉</summary><pre>{{printf "%s" .Evidence}}</pre></details>
+    </li>
+    {{end}}
+  </ol>
+</section>
+<section>
+  <h2>문제 평가</h2>
+  {{if .Rated}}<p role="status">평가를 저장했습니다.</p>{{end}}
+  <form method="post" action="/quiz/{{.ID}}/rate" class="journal-form">
+    <label>명확성 (1–5) <input type="number" name="clarity" min="1" max="5" required></label>
+    <label>정답의 정확성 <select name="key_correct" required>
+      <option value="">선택</option><option value="yes">정확함</option><option value="partly">일부 정확함</option><option value="no">부정확함</option>
+    </select></label>
+    <label>유용성 (1–5) <input type="number" name="usefulness" min="1" max="5" required></label>
+    <label>난이도 <select name="difficulty" required>
+      <option value="">선택</option><option value="easy">쉬움</option><option value="right">적절함</option><option value="hard">어려움</option>
+    </select></label>
+    <label>메모 (선택, 최대 500자) <textarea name="note" maxlength="500"></textarea></label>
+    <button type="submit">평가 저장</button>
+  </form>
+</section>
+{{else}}<p>문제가 아직 공개되지 않았습니다.</p>{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "quiz-writers"}}
+{{template "start" "퀴즈 작성자 통계"}}
+<h1>퀴즈 작성자 통계</h1>
+{{template "quiz-nav"}}
+<form method="get" action="/quiz/writers" class="switch">
+  <label>시작일 (UTC) <input type="date" name="from" value="{{.From}}" required></label>
+  <label>종료일 (UTC) <input type="date" name="through" value="{{.Through}}" required></label>
+  <label>요청 번호 <input type="number" name="request_id" min="1" value="{{.Request}}"></label>
+  <button type="submit">조회</button>
+</form>
+{{if .Rows}}
+<div class="movers-scroll">
+<table>
+  <thead><tr><th scope="col">작성자</th><th scope="col">저장</th><th scope="col">저장 거절</th><th scope="col">공개</th><th scope="col">봉인 기간</th><th scope="col">운영자 정답률</th><th scope="col">평균 명확성</th><th scope="col">평균 유용성</th><th scope="col">정확한 키 비율</th><th scope="col">난이도 (쉬움 / 적절 / 어려움)</th><th scope="col">강의 태그</th><th scope="col">중복 비율</th></tr></thead>
+  <tbody>
+  {{range .Rows}}<tr>
+    <th scope="row">{{.Author}}</th><td>{{.Written}}</td><td>{{.Refused}}</td><td>{{.Revealed}}</td><td>{{.Sealed}}</td>
+    <td>{{.Solve}}</td><td>{{.Clarity}}</td><td>{{.Usefulness}}</td><td>{{.KeyCorrect}}</td>
+    <td>{{.DifficultyEasy}} / {{.DifficultyRight}} / {{.DifficultyHard}}</td>
+    <td>{{range .LectureTags}}{{.}} {{else}}—{{end}}</td><td>{{.Duplicates}}</td>
+  </tr>{{end}}
+  </tbody>
+</table>
+</div>
+{{else}}<p>선택한 기간에 저장되거나 거절된 문제가 없습니다.</p>{{end}}
+{{template "end"}}
+{{end}}

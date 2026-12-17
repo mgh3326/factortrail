@@ -677,6 +677,8 @@ type QuizSummary struct {
 	Prompt        string     `json:"prompt"`
 	RoundKey      *string    `json:"round_key,omitempty"`
 	Status        string     `json:"status"`
+	SealedWindow  bool       `json:"sealed_window"`
+	SealedNote    string     `json:"sealed_note,omitempty"`
 	ItemCount     int        `json:"item_count"`
 	AnsweredItems int        `json:"answered_items"`
 	RevealedAt    *time.Time `json:"revealed_at"`
@@ -684,6 +686,9 @@ type QuizSummary struct {
 
 // Blind removes writer metadata until the question is revealed.
 func (q QuizSummary) Blind() QuizSummary {
+	if q.SealedWindow {
+		q.SealedNote = QuizSealedNote
+	}
 	if q.RevealedAt == nil {
 		q.Author, q.RoundKey = "", nil
 	}
@@ -704,6 +709,7 @@ type QuizQuestionRow struct {
 	SourceRef    *string
 	RoundKey     *string
 	RequestID    *int64
+	SealedWindow bool
 }
 
 // QuizItemRow is a stored item.
@@ -798,6 +804,8 @@ type QuizView struct {
 	RevealedAt   *time.Time     `json:"revealed_at"`
 	SourceRef    *string        `json:"source_ref,omitempty"`
 	RequestID    *int64         `json:"request_id,omitempty"`
+	SealedWindow bool           `json:"sealed_window"`
+	SealedNote   string         `json:"sealed_note,omitempty"`
 	Items        []QuizItemView `json:"items"`
 }
 
@@ -837,6 +845,10 @@ func (d QuizDetail) View() QuizView {
 		ID: q.ID, CreatedAt: q.CreatedAt, Symbol: q.Symbol, TF: q.TF,
 		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
 		Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
+	}
+	view.SealedWindow = q.SealedWindow
+	if q.SealedWindow {
+		view.SealedNote = QuizSealedNote
 	}
 	revealed := d.RevealedAt != nil
 	if revealed {

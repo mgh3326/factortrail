@@ -69,13 +69,7 @@ var quizSealedTo = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func quizCrypto(market string) bool { return market == "binance" || market == "upbit" }
 
-func (q QuizQuestion) ValidateQuizCutoff() error {
-	market, _, _ := strings.Cut(strings.ToLower(q.Symbol), ":")
-	if quizCrypto(market) && !q.CutoffAt.Before(quizSealedFrom) && q.CutoffAt.Before(quizSealedTo) {
-		return invalid("cutoff_at falls in the sealed crypto window (2026-07-01 through 2026-12-31 UTC)")
-	}
-	return nil
-}
+const QuizSealedNote = "This date is inside a sealed test window (2026-07-01 to 2026-12-31 UTC). The row is stored."
 
 type QuizRequestSpec struct {
 	Concepts []string  `json:"concepts"`
@@ -201,6 +195,7 @@ type QuizWriterStats struct {
 	Written           int      `json:"written"`
 	Refused           int      `json:"refused"`
 	Revealed          int      `json:"revealed"`
+	Sealed            int      `json:"sealed"`
 	SolveRate         *float64 `json:"operator_solve_rate"`
 	AverageClarity    *float64 `json:"average_clarity"`
 	AverageUsefulness *float64 `json:"average_usefulness"`
@@ -224,7 +219,7 @@ WITH cohort AS (
 	FROM factortrail.quiz_questions q LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	WHERE q.created_at >= $1 AND q.created_at < $2 AND ($3::bigint IS NULL OR q.request_id = $3)
 ), written AS (
-	SELECT author, count(*) AS written, count(revealed_at) AS revealed, avg(duplicate::int) AS duplicate_share
+	SELECT author, count(*) AS written, count(revealed_at) AS revealed, count(*) FILTER (WHERE sealed_window) AS sealed, avg(duplicate::int) AS duplicate_share
 	FROM cohort GROUP BY author
 ), refused AS (
 	SELECT author, count(*) AS refused FROM factortrail.quiz_save_refusals
@@ -256,7 +251,7 @@ WITH cohort AS (
 	FROM cohort c JOIN factortrail.quiz_items i ON i.question_id = c.id
 	CROSS JOIN LATERAL unnest(i.lecture_tags) AS t(tag) GROUP BY c.author
 )
-SELECT author, coalesce(w.written, 0), coalesce(f.refused, 0), coalesce(w.revealed, 0),
+SELECT author, coalesce(w.written, 0), coalesce(f.refused, 0), coalesce(w.revealed, 0), coalesce(w.sealed, 0),
 	s.solve_rate::float8, r.clarity::float8, r.usefulness::float8, r.key_correct::float8,
 	coalesce(r.easy, 0), coalesce(r.right_count, 0), coalesce(r.hard, 0),
 	coalesce(c.tags, '{}'::integer[]), w.duplicate_share::float8
@@ -275,7 +270,7 @@ func (s *Store) QuizWriterStats(ctx context.Context, f QuizWriterFilter) ([]Quiz
 		return nil, mapError(err)
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (v QuizWriterStats, err error) {
-		err = r.Scan(&v.Author, &v.Written, &v.Refused, &v.Revealed, &v.SolveRate, &v.AverageClarity, &v.AverageUsefulness,
+		err = r.Scan(&v.Author, &v.Written, &v.Refused, &v.Revealed, &v.Sealed, &v.SolveRate, &v.AverageClarity, &v.AverageUsefulness,
 			&v.KeyCorrectShare, &v.DifficultyEasy, &v.DifficultyRight, &v.DifficultyHard, &v.LectureTags, &v.DuplicateShare)
 		return v, err
 	})
