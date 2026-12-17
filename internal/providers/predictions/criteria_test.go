@@ -79,3 +79,66 @@ func TestCriterionConditionsRejectUnknownKeysAndTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestCriterionConditionsDecodeIntegralJSONBNumbers(t *testing.T) {
+	for raw, want := range map[string]int{"3.0": 3, "30e-1": 3, "2147483647.000": math.MaxInt32} {
+		var got CriterionConditions
+		if err := json.Unmarshal([]byte(`{"max_bars_between":`+raw+`}`), &got); err != nil ||
+			got.MaxBarsBetween == nil || *got.MaxBarsBetween != want {
+			t.Fatalf("%s decoded as %+v, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"3.00000000000000000001", "2147483648.0", "0", `"3"`} {
+		var got CriterionConditions
+		if err := json.Unmarshal([]byte(`{"max_bars_between":`+raw+`}`), &got); !errors.Is(err, CriterionInvalidConditions) {
+			t.Errorf("%s returned %v", raw, err)
+		}
+	}
+}
+
+func TestCriterionExecutionRuleDefaultsAndValidation(t *testing.T) {
+	draft := fakeoutCriterion().WithRuleDefaults()
+	if draft.StopTrigger != "touch" || draft.StopBuffer != (CriterionStopBuffer{Kind: "none"}) ||
+		draft.Partial != "none" || draft.EntryLadder != nil {
+		t.Fatalf("defaults = %+v", draft)
+	}
+	draft.EntryRule = "limit_at_level"
+	draft.StopTrigger = "close"
+	draft.StopBuffer = CriterionStopBuffer{Kind: "atr", Value: 3}
+	draft.Partial = "half_at_t1_then_stop_to_entry"
+	draft.EntryLadder = []CriterionEntryLevel{{"top", .25}, {"mid", .25}, {"bottom", .5}}
+	for _, tc := range []struct {
+		name   string
+		change func(*CriterionDraft)
+		want   error
+	}{
+		{"all rules", func(*CriterionDraft) {}, nil},
+		{"pct boundary", func(d *CriterionDraft) { d.StopBuffer = CriterionStopBuffer{"pct", 5} }, nil},
+		{"five levels", func(d *CriterionDraft) {
+			d.EntryLadder = []CriterionEntryLevel{{"top", .2}, {"top", .2}, {"mid", .2}, {"bottom", .2}, {"bottom", .2}}
+		}, nil},
+		{"bad trigger", func(d *CriterionDraft) { d.StopTrigger = "price" }, CriterionInvalidRules},
+		{"bad buffer kind", func(d *CriterionDraft) { d.StopBuffer.Kind = "fixed" }, CriterionInvalidRules},
+		{"none with value", func(d *CriterionDraft) { d.StopBuffer.Kind = "none" }, CriterionInvalidRules},
+		{"zero atr", func(d *CriterionDraft) { d.StopBuffer.Value = 0 }, CriterionInvalidRules},
+		{"infinite atr", func(d *CriterionDraft) { d.StopBuffer.Value = math.Inf(1) }, CriterionInvalidRules},
+		{"atr over limit", func(d *CriterionDraft) { d.StopBuffer.Value = 3.01 }, CriterionInvalidRules},
+		{"pct over limit", func(d *CriterionDraft) { d.StopBuffer = CriterionStopBuffer{"pct", 5.01} }, CriterionInvalidRules},
+		{"bad partial", func(d *CriterionDraft) { d.Partial = "all" }, CriterionInvalidRules},
+		{"ladder without limit", func(d *CriterionDraft) { d.EntryRule = "retest" }, CriterionInvalidRules},
+		{"empty ladder", func(d *CriterionDraft) { d.EntryLadder = []CriterionEntryLevel{} }, CriterionInvalidRules},
+		{"six levels", func(d *CriterionDraft) { d.EntryLadder = make([]CriterionEntryLevel, 6) }, CriterionInvalidRules},
+		{"bad position", func(d *CriterionDraft) { d.EntryLadder[0].Position = "center" }, CriterionInvalidRules},
+		{"nonpositive weight", func(d *CriterionDraft) { d.EntryLadder[0].Weight = 0; d.EntryLadder[2].Weight = .75 }, CriterionInvalidRules},
+		{"wrong total", func(d *CriterionDraft) { d.EntryLadder[0].Weight = .1 }, CriterionInvalidRules},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := draft
+			d.EntryLadder = append([]CriterionEntryLevel(nil), draft.EntryLadder...)
+			tc.change(&d)
+			if err := d.Validate(); !errors.Is(err, tc.want) {
+				t.Fatalf("Validate = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
