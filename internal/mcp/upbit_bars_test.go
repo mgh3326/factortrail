@@ -1,0 +1,231 @@
+package mcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+)
+
+func TestUpbitKeepsStoredOHLCWithMissingReason(t *testing.T) {
+	open := time.Date(2026, 4, 15, 8, 0, 0, 0, time.UTC)
+	for _, reason := range []string{"source_mixed", "unavailable"} {
+		t.Run(reason, func(t *testing.T) {
+			row := upbitRow(open, "101", false)
+			row["missing_reason"] = reason
+			row["quantity"] = nil
+			retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result { return page(row) }}
+			s := predServer(t, Options{Retro: retro, Predictions: &memStore{}})
+			result := s.call(t, "chart_bars_until", map[string]any{
+				"symbol": "UPBIT:BTCKRW", "tf": "1h", "cutoff": "2026-04-15T09:00:00Z", "count": 1,
+			})
+			var out struct {
+				Bars []struct {
+					Close         string `json:"close"`
+					MissingReason string `json:"missing_reason"`
+				} `json:"bars"`
+				SkippedUnknown int `json:"skipped_unknown"`
+			}
+			if err := json.Unmarshal(result.StructuredContent, &out); result.IsError || err != nil {
+				t.Fatalf("tool response: %s (%v)", result.text(), err)
+			}
+			if len(out.Bars) != 1 || out.Bars[0].Close != "101" || out.Bars[0].MissingReason != reason || out.SkippedUnknown != 0 {
+				t.Fatalf("stored bar or reason lost: %+v", out)
+			}
+		})
+	}
+}
+
+// Synthetic values in the documented Upbit minute candle response shape.
+// https://docs.upbit.com/kr/reference/list-candles-minutes
+const upbitHourFixture = `[
+  {"market":"KRW-BTC","candle_date_time_utc":"2026-04-15T10:00:00","candle_date_time_kst":"2026-04-15T19:00:00","opening_price":900,"high_price":920,"low_price":890,"trade_price":910,"timestamp":1776247200000,"candle_acc_trade_price":9100,"candle_acc_trade_volume":10,"unit":60},
+  {"market":"KRW-BTC","candle_date_time_utc":"2026-04-15T08:00:00","candle_date_time_kst":"2026-04-15T17:00:00","opening_price":800,"high_price":820,"low_price":790,"trade_price":810,"timestamp":1776240000000,"candle_acc_trade_price":8100,"candle_acc_trade_volume":10,"unit":60},
+  {"market":"KRW-BTC","candle_date_time_utc":"2026-04-15T07:00:00","candle_date_time_kst":"2026-04-15T16:00:00","opening_price":70.123456789012345678,"high_price":72,"low_price":69,"trade_price":71,"timestamp":1776236400000,"candle_acc_trade_price":710,"candle_acc_trade_volume":0.123456789012345678,"unit":60},
+  {"market":"KRW-BTC","candle_date_time_utc":"2026-04-15T06:00:00","candle_date_time_kst":"2026-04-15T15:00:00","opening_price":60,"high_price":62,"low_price":59,"trade_price":61,"timestamp":1776232800000,"candle_acc_trade_price":610,"candle_acc_trade_volume":10,"unit":60}
+]`
+
+func upbitHTTPResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestUpbitReadThroughFillsEarlierBarsAndGaps(t *testing.T) {
+	start := time.Date(2026, 4, 15, 6, 0, 0, 0, time.UTC)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		return page(upbitRow(start.Add(2*time.Hour), "101", false), upbitRow(start.Add(time.Hour), "", true))
+	}}
+	requests := 0
+	upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		q := req.URL.Query()
+		if req.Method != http.MethodGet || req.URL.Scheme != "https" || req.URL.Host != "api.upbit.com" ||
+			req.URL.Path != "/v1/candles/minutes/60" || q.Get("market") != "KRW-BTC" ||
+			q.Get("to") != "2026-04-15T10:00:00Z" || q.Get("count") != "4" || req.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected public candle request: %s %s", req.Method, req.URL)
+		}
+		return upbitHTTPResponse(http.StatusOK, upbitHourFixture), nil
+	}))
+	s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+	out := callUpbitBars(t, s, "1h", start.Add(4*time.Hour+30*time.Minute), 4)
+	if requests != 1 || out.SkippedUnknown != 1 || out.Note != "" || len(out.Bars) != 3 {
+		t.Fatalf("requests=%d chart=%+v", requests, out)
+	}
+	for i, bar := range out.Bars {
+		open := start.Add(time.Duration(i) * time.Hour)
+		if !bar.OpenAt.Equal(open) || !bar.CloseAt.Equal(open.Add(time.Hour)) {
+			t.Errorf("bar %d: %+v", i, bar)
+		}
+	}
+	if b := out.Bars[1]; b.Open != "70.123456789012345678" || b.Volume != "0.123456789012345678" || b.Source != "upbit_api" {
+		t.Errorf("fetched bar: %+v", b)
+	}
+	if b := out.Bars[2]; b.Close != "101" || b.Source == "upbit_api" {
+		t.Errorf("stored bar did not win: %+v", b)
+	}
+}
+
+func TestUpbitReadThroughKeepsStoredBarsOnFailureAndRefusesRedirect(t *testing.T) {
+	open := time.Date(2026, 4, 15, 8, 0, 0, 0, time.UTC)
+	for _, failure := range []string{"transport", "redirect", "empty"} {
+		t.Run(failure, func(t *testing.T) {
+			stored := true
+			retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+				if stored {
+					return page(upbitRow(open, "101", false))
+				}
+				return page()
+			}}
+			requests := 0
+			upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if req.URL.Host != "api.upbit.com" {
+					t.Errorf("followed redirect to %s", req.URL.Host)
+					return nil, io.ErrUnexpectedEOF
+				}
+				switch failure {
+				case "redirect":
+					resp := upbitHTTPResponse(http.StatusFound, "")
+					resp.Header = http.Header{"Location": {"https://example.invalid/redirect"}}
+					return resp, nil
+				case "empty":
+					return upbitHTTPResponse(http.StatusOK, "[]"), nil
+				default:
+					return nil, io.ErrUnexpectedEOF
+				}
+			}))
+			s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+			cutoff := open.Add(time.Hour)
+			out := callUpbitBars(t, s, "1h", cutoff, 2)
+			if len(out.Bars) != 1 || out.Bars[0].Close != "101" || requests != 1 {
+				t.Fatalf("requests=%d chart=%+v", requests, out)
+			}
+			if failure == "empty" && (out.Note != "" || out.SkippedUnknown != 1) {
+				t.Errorf("successful empty upstream response: %+v", out)
+			}
+			if failure != "empty" && !strings.Contains(out.Note, "Upbit public candles could not be read") {
+				t.Errorf("missing failure note: %+v", out)
+			}
+			stored = false
+			result := s.call(t, "chart_bars_until", map[string]any{
+				"symbol": "UPBIT:BTCKRW", "tf": "1h", "cutoff": cutoff.Format(time.RFC3339), "count": 2,
+			})
+			if !result.IsError || !strings.HasPrefix(result.text(), codeUpstream+" · ") || requests != 2 {
+				t.Errorf("requests=%d empty history: %s", requests, result.text())
+			}
+		})
+	}
+}
+
+func TestUpbitReadThroughTimeframesAndPaging(t *testing.T) {
+	// The daily fixture uses the documented daily candle shape with UTC opens.
+	// https://docs.upbit.com/kr/reference/list-candles-days
+	cutoff := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		tf, path string
+		step     time.Duration
+	}{
+		{"15m", "minutes/15", 15 * time.Minute},
+		{"4h", "minutes/240", 4 * time.Hour},
+		{"1d", "days", 24 * time.Hour},
+	} {
+		t.Run(tc.tf, func(t *testing.T) {
+			requests := 0
+			upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				to, count := cutoff, 200
+				if requests == 2 {
+					to, count = cutoff.Add(-200*tc.step), 1
+				}
+				if req.URL.Path != "/v1/candles/"+tc.path || req.URL.Query().Get("to") != to.Format(time.RFC3339) ||
+					req.URL.Query().Get("count") != strconv.Itoa(count) {
+					t.Errorf("page %d: %s", requests, req.URL)
+				}
+				return upbitHTTPResponse(http.StatusOK, fmt.Sprintf("[%s]", syntheticUpbitCandle(to.Add(-tc.step)))), nil
+			}))
+			retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result { return page() }}
+			s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+			out := callUpbitBars(t, s, tc.tf, cutoff, 201)
+			if requests != 2 || out.SkippedUnknown != 199 || len(out.Bars) != 2 ||
+				!out.Bars[0].OpenAt.Equal(cutoff.Add(-201*tc.step)) || !out.Bars[1].CloseAt.Equal(cutoff) {
+				t.Fatalf("requests=%d chart=%+v", requests, out)
+			}
+		})
+	}
+}
+
+func TestUpbitStructureUsesReadThrough(t *testing.T) {
+	cutoff := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result { return page() }}
+	upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/v1/candles/days" {
+			t.Errorf("unexpected route: %s", req.URL)
+		}
+		end, err := time.Parse(time.RFC3339, req.URL.Query().Get("to"))
+		if err != nil {
+			return nil, err
+		}
+		count, err := strconv.Atoi(req.URL.Query().Get("count"))
+		if err != nil || count < 1 || count > 200 {
+			return nil, fmt.Errorf("invalid page count: %d", count)
+		}
+		rows := make([]string, 0, count)
+		for i := 1; i <= count; i++ {
+			rows = append(rows, syntheticUpbitCandle(end.AddDate(0, 0, -i)))
+		}
+		return upbitHTTPResponse(http.StatusOK, "["+strings.Join(rows, ",")+"]"), nil
+	}))
+	s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+	result := s.call(t, "chart_structure_until", map[string]any{
+		"symbol": "UPBIT:BTCKRW", "tf": "1d", "cutoff": cutoff.Format(time.RFC3339),
+	})
+	var out structureUntilOut
+	if err := json.Unmarshal(result.StructuredContent, &out); result.IsError || err != nil {
+		t.Fatalf("tool response: %s (%v)", result.text(), err)
+	}
+	if out.Meta.BarsUsed != structureHTFBars || out.Meta.LastBarTime == nil || !out.Meta.LastBarTime.Equal(cutoff.AddDate(0, 0, -1)) {
+		t.Fatalf("structure coverage: %+v", out.Meta)
+	}
+}
+
+func syntheticUpbitCandle(open time.Time) string {
+	return fmt.Sprintf(`{"market":"KRW-BTC","candle_date_time_utc":%q,"candle_date_time_kst":%q,"opening_price":10,"high_price":12,"low_price":9,"trade_price":11,"timestamp":%d,"candle_acc_trade_price":22,"candle_acc_trade_volume":2}`,
+		open.Format("2006-01-02T15:04:05"), open.In(kst).Format("2006-01-02T15:04:05"), open.UnixMilli())
+}
+
+func callUpbitBars(t *testing.T, s *retroServer, tf string, cutoff time.Time, count int) barsUntilOut {
+	t.Helper()
+	result := s.call(t, "chart_bars_until", map[string]any{
+		"symbol": "UPBIT:BTCKRW", "tf": tf, "cutoff": cutoff.Format(time.RFC3339), "count": count,
+	})
+	var out barsUntilOut
+	if err := json.Unmarshal(result.StructuredContent, &out); result.IsError || err != nil {
+		t.Fatalf("tool response: %s (%v)", result.text(), err)
+	}
+	return out
+}

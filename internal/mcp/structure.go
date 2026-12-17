@@ -146,6 +146,7 @@ type structureUntilOut struct {
 	OrderBlocks structureZonesOut     `json:"order_blocks"`
 	Gaps        structureZonesOut     `json:"gaps"`
 	HTFTrend    structureHTFTrendsOut `json:"htf_trend"`
+	Note        string                `json:"note,omitempty"`
 	Meta        structureMetaOut      `json:"meta"`
 }
 
@@ -157,7 +158,7 @@ type structureUntilIn struct {
 	MaxLevels *int   `json:"max_levels,omitempty"`
 }
 
-func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source) {
+func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source, upbit *upbitCandles) {
 	yes := true
 	pivotLenProp := intProp("Pivot bars each side for swing confirmation, 1 to 10. Default 2.", minPivotLen, maxPivotLen)
 	pivotLenProp.Default = json.RawMessage("2")
@@ -215,23 +216,20 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		// complete weeks from daily bars and must establish the last closed week.
 		var mainSource, dailySource, weeklySource []chartBarOut
 		var skippedMain, skippedDaily, skippedWeekly int
+		var mainNote, dailyNote string
 		if in.TF == "1d" {
-			_, dailySource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			_, dailySource, skippedMain, mainNote, err = loadBarsUntil(ctx, retro, klines, chart, upbit, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
 			if err != nil {
 				return nil, nil, err
 			}
 			mainSource = dailySource
 		} else {
-			_, mainSource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, sym, in.TF, step, cutoff, structureMainBars)
-			if err != nil {
-				return nil, nil, err
-			}
-			_, dailySource, skippedDaily, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			_, mainSource, skippedMain, mainNote, err = loadBarsUntil(ctx, retro, klines, chart, upbit, sym, in.TF, step, cutoff, structureMainBars)
 			if err != nil {
 				return nil, nil, err
 			}
 		}
-		if skippedMain > 0 || skippedDaily > 0 {
+		if skippedMain > 0 {
 			return nil, nil, toolErr(codeIncompleteHistory, "the closed bar history is incomplete")
 		}
 		allMain, err := structureBarsFrom(mainSource)
@@ -241,6 +239,15 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		mainBars := closedStructureBars(allMain, cutoff, step)
 		if hasPartialBar(mainBars) {
 			return nil, nil, toolErr(codeIncompleteHistory, "a closed bar is partially covered")
+		}
+		if in.TF != "1d" {
+			_, dailySource, skippedDaily, dailyNote, err = loadBarsUntil(ctx, retro, klines, chart, upbit, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		if skippedDaily > 0 {
+			return nil, nil, toolErr(codeIncompleteHistory, "the closed bar history is incomplete")
 		}
 		allDaily, err := structureBarsFrom(dailySource)
 		if err != nil {
@@ -252,7 +259,7 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		}
 		weeklyBars := []structureBar{}
 		if chart == nil && sym.Exchange == "BINANCE" && klines != nil {
-			_, weeklySource, skippedWeekly, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1w", structureWeek, cutoff, structureHTFBars)
+			_, weeklySource, skippedWeekly, _, err = loadBarsUntil(ctx, retro, klines, chart, upbit, sym, "1w", structureWeek, cutoff, structureHTFBars)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -282,6 +289,7 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 			meta.LastBarTime = new(mainBars[len(mainBars)-1].openAt)
 		}
 		out := structureUntilOut{
+			Note:   mainNote,
 			Symbol: in.Symbol, TF: in.TF, Cutoff: cutoff,
 			Levels:      levels,
 			Fakeouts:    fakeouts,
@@ -292,6 +300,9 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 				Weekly: htfTrendAtCutoff(weeklyBars, cutoff, pivotLen),
 			},
 			Meta: meta,
+		}
+		if out.Note == "" {
+			out.Note = dailyNote
 		}
 		return nil, out, nil
 	})
