@@ -137,7 +137,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		)
 	}
 	if o.TradePlans != nil {
-		builder := plancontext.Builder{Bars: planBars(o.Retro, o.Klines, o.upbit), Context: marketContextOf(o.Latest)}
+		builder := plancontext.Builder{Bars: planBars(o.Retro, o.Klines), Context: marketContextOf(o.Latest)}
 		tools = append(tools,
 			tool{"trade_plan_record", func(s *gmcp.Server, _ Retro) { registerTradePlanRecord(s, o.TradePlans, builder) }},
 			tool{"trade_plan_list", func(s *gmcp.Server, _ Retro) { registerTradePlanList(s, o.TradePlans) }},

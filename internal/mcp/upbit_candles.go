@@ -39,51 +39,69 @@ type upbitCandle struct {
 	Volume  json.Number `json:"candle_acc_trade_volume"`
 }
 
-// fill requests the span between the first and last missing slots. Count is
-// measured in slots so a page covers its full span even if Upbit omits candles
-// for slots without trades. Older candles returned in that case are ignored.
-func (u *upbitCandles) fill(ctx context.Context, market, tf string, step time.Duration, start, end time.Time, stored map[time.Time]chartBarOut) (map[time.Time]chartBarOut, error) {
-	for start.Before(end) {
-		if _, exists := stored[start]; !exists {
+// fill merges successive pages of actual candles into bars. Each completed
+// page establishes coverage down to its oldest candle, or exhausts the
+// requested window when the exchange returns fewer candles than requested.
+func (u *upbitCandles) fill(ctx context.Context, market, tf string, step time.Duration, start, end time.Time, count int, bars map[time.Time]chartBarOut) (time.Time, error) {
+	cursor := end
+	for cursor.After(start) {
+		open := cursor.Add(-step)
+		if _, exists := bars[open]; !exists {
 			break
 		}
-		start = start.Add(step)
+		cursor = open
 	}
-	for start.Before(end) {
-		open := end.Add(-step)
-		if _, exists := stored[open]; !exists {
-			break
-		}
-		end = open
+	if cursor.Equal(start) {
+		return start, nil
 	}
-	fetched := make(map[time.Time]chartBarOut)
-	for start.Before(end) {
-		count := min(upbitPageLimit, int(end.Sub(start)/step))
-		pageStart := end.Add(-time.Duration(count) * step)
-		rows, err := u.page(ctx, market, tf, step, end, count)
+
+	var coveredFrom time.Time
+	for remaining := count; remaining > 0; {
+		limit := min(upbitPageLimit, remaining)
+		rows, err := u.page(ctx, market, tf, step, cursor, limit)
 		if err != nil {
-			return nil, err
+			return coveredFrom, err
 		}
+		page := make(map[time.Time]chartBarOut, len(rows))
+		oldest := cursor
 		for _, row := range rows {
 			open, err := time.Parse("2006-01-02T15:04:05", row.OpenUTC)
 			if err != nil || row.Open == "" || row.High == "" || row.Low == "" || row.Close == "" {
-				return nil, errors.New("invalid Upbit candle")
+				return coveredFrom, errors.New("invalid Upbit candle")
 			}
 			closeAt := open.Add(step)
-			if open.Before(pageStart) || closeAt.After(end) || !open.Equal(open.Truncate(step)) {
+			if closeAt.After(cursor) || !open.Equal(open.Truncate(step)) {
 				continue
 			}
-			if _, exists := stored[open]; exists {
-				continue
+			if open.Before(oldest) {
+				oldest = open
 			}
-			fetched[open] = chartBarOut{
+			page[open] = chartBarOut{
 				OpenAt: open, CloseAt: closeAt, Open: row.Open.String(), High: row.High.String(),
 				Low: row.Low.String(), Close: row.Close.String(), Volume: row.Volume.String(), Source: "upbit_api",
 			}
 		}
-		end = pageStart
+		for open, bar := range page {
+			if _, exists := bars[open]; !exists {
+				bars[open] = bar
+			}
+		}
+		if len(rows) < limit {
+			return start, nil
+		}
+		if oldest.Equal(cursor) {
+			return coveredFrom, errors.New("Upbit candle page did not advance")
+		}
+		cursor = oldest
+		coveredFrom = cursor
+		remaining = count
+		for open := range bars {
+			if !open.Before(cursor) {
+				remaining--
+			}
+		}
 	}
-	return fetched, nil
+	return coveredFrom, nil
 }
 
 func (u *upbitCandles) page(ctx context.Context, market, tf string, step time.Duration, end time.Time, count int) ([]upbitCandle, error) {
@@ -120,20 +138,25 @@ func (u *upbitCandles) page(ctx context.Context, market, tf string, step time.Du
 
 // Share the request budget across timeframes, symbols and MCP handlers.
 func (u *upbitCandles) get(req *http.Request) (*http.Response, error) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if wait := time.Until(u.lastRequest.Add(time.Second / 10)); wait > 0 {
+	for {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		u.mu.Lock()
+		wait := time.Until(u.lastRequest.Add(time.Second / 10))
+		if wait <= 0 {
+			u.lastRequest = time.Now()
+			u.mu.Unlock()
+			return u.client.Do(req)
+		}
+		u.mu.Unlock()
+
 		timer := time.NewTimer(wait)
-		defer timer.Stop()
 		select {
 		case <-timer.C:
 		case <-req.Context().Done():
+			timer.Stop()
 			return nil, req.Context().Err()
 		}
 	}
-	if err := req.Context().Err(); err != nil {
-		return nil, err
-	}
-	u.lastRequest = time.Now()
-	return u.client.Do(req)
 }

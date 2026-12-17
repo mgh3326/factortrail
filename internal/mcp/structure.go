@@ -239,17 +239,17 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		var skippedMain, skippedDaily, skippedWeekly int
 		var mainNote, dailyNote string
 		if in.TF == "1d" {
-			_, dailySource, skippedMain, mainNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			_, dailySource, skippedMain, mainNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars, false)
 			if err != nil {
 				return nil, nil, err
 			}
 			mainSource = dailySource
 		} else {
-			_, mainSource, skippedMain, mainNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, in.TF, step, cutoff, structureMainBars)
+			_, mainSource, skippedMain, mainNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, in.TF, step, cutoff, structureMainBars, false)
 			if err != nil {
 				return nil, nil, err
 			}
-			_, dailySource, skippedDaily, dailyNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			_, dailySource, skippedDaily, dailyNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars, false)
 			if err != nil && !errors.Is(err, errNoUpbitBars) && !(market != "" && errors.Is(err, errNoStoredBars)) {
 				return nil, nil, err
 			}
@@ -288,7 +288,7 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 			}
 			weeklyBars = aggregateStockWeeks(market, dailyBars, cutoff)
 		} else if chart == nil && sym.Exchange == "BINANCE" && klines != nil {
-			_, weeklySource, skippedWeekly, _, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1w", structureWeek, cutoff, structureHTFBars)
+			_, weeklySource, skippedWeekly, _, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1w", structureWeek, cutoff, structureHTFBars, false)
 			if err != nil {
 				return nil, nil, err
 			}

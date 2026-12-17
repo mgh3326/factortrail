@@ -22,8 +22,8 @@ type TradePlanStore interface {
 }
 
 // planBars reads closed bars with their volume for the context snapshot:
-// UPBIT from stored bars and Upbit public candles, BINANCE from the public klines.
-func planBars(retro Retro, klines KlineReader, upbit *upbitCandles) plancontext.Bars {
+// UPBIT from stored bars, BINANCE from the public klines.
+func planBars(retro Retro, klines KlineReader) plancontext.Bars {
 	return func(ctx context.Context, sym predictionscore.Symbol, tf string, cutoff time.Time, count int) ([]plancontext.Bar, error) {
 		var rows []chartBarOut
 		var source string
@@ -34,7 +34,14 @@ func planBars(retro Retro, klines KlineReader, upbit *upbitCandles) plancontext.
 				return nil, toolErr(codeNotConfigured, "the AT retro upstream is not configured")
 			}
 			source = "auto_trader"
-			rows, _, _, err = upbitBarsUntil(ctx, retro, upbit, sym.ATSymbol, tf, predictions.Timeframes[tf], cutoff, count)
+			closedThrough := cutoff
+			if now := nowFunc(); now.Before(closedThrough) {
+				closedThrough = now
+			}
+			// Public candles lack receipt evidence for the point-in-time snapshot.
+			var stored map[time.Time]chartBarOut
+			stored, _, err = storedUpbitBars(ctx, retro, sym.ATSymbol, tf, predictions.Timeframes[tf], closedThrough, count)
+			rows = newestChartBars(stored, count)
 		case "BINANCE":
 			if klines == nil {
 				return nil, toolErr(codeNotConfigured, "the Binance kline reader is not configured")
@@ -49,11 +56,7 @@ func planBars(retro Retro, klines KlineReader, upbit *upbitCandles) plancontext.
 		}
 		out := make([]plancontext.Bar, 0, len(rows))
 		for _, r := range rows {
-			barSource := source
-			if r.Source != "" {
-				barSource = r.Source
-			}
-			out = append(out, plancontext.Bar{OpenAt: r.OpenAt, CloseAt: r.CloseAt, Volume: r.Volume, Partial: r.Partial, Source: barSource})
+			out = append(out, plancontext.Bar{OpenAt: r.OpenAt, CloseAt: r.CloseAt, Volume: r.Volume, Partial: r.Partial, Source: source})
 		}
 		return out, nil
 	}
