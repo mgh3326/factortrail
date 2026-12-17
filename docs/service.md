@@ -702,7 +702,7 @@ GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
 
 **되돌리기 주의:** 바이낸스 12시간 연습 기록이 하나라도 저장되면, 이전 이미지는 그 심볼에서 재생 시점이 그 기록보다 뒤인 연습 화면(1시간·1일)마다 `integer divide by zero`로 500을 냅니다. 연습 기록은 지울 수 없고 `0019_chart_timeframes` 되돌리기도 그 행이 있으면 거부하므로, 복구 방법은 새 이미지를 다시 올리는 것(roll-forward)뿐입니다. 그 밖의 새 주기 연습 기록은 이전 이미지에서 오류를 내지 않지만, 12시간 기록과 바이낸스 밖의 4시간 기록은 결과를 제대로 계산하지 못합니다.
 
-이전 이미지로 되돌릴 때 스키마는 그대로 두어도 됩니다. `factortrail migrate --down 0019_chart_timeframes`는 새 주기를 쓴 연습 기록·선·가상 포지션이 하나도 없고, 마지막으로 적용된 마이그레이션일 때만 적용됩니다. `0019_trade_journal_assessments`가 적용돼 있으면 이름순으로 그것이 뒤라서 먼저 되돌려야 합니다.
+이미지를 되돌릴 때는 down 마이그레이션을 실행하지 말고 스키마를 그대로 둡니다. 넓어진 CHECK 제약은 이전 이미지에 영향이 없습니다. `factortrail migrate --down 0019_chart_timeframes`는 이 스키마 변경 자체를 없애야 할 때만 쓰며, 새 주기를 쓴 연습 기록·선·가상 포지션이 하나도 없고 마지막으로 적용된 마이그레이션일 때만 적용됩니다. 거래 일지 마이그레이션(`0019_trade_journal_assessments`, `0020_trade_journal_skips`)은 이름순으로 뒤라서 그보다 먼저 되돌려야 하는데, 그러면 거래 일지 평가·대기열이 쓰는 표가 지워지거나 바뀝니다. 그 기능이 든 이미지를 돌리는 동안에는 실행하지 않습니다. 해당 기록이 있으면 그 되돌리기는 거부됩니다.
 
 컵앤핸들 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0007_chart_practice_cup_handle`을 적용하고, 아래 권한을 부여합니다. 새 버전은 박스와 컵앤핸들 테이블을 함께 조회합니다. 컵앤핸들은 기존 연습 기록의 ID 시퀀스를 사용합니다.
 
