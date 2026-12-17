@@ -55,7 +55,7 @@ type ownedTopDownReader interface {
 }
 
 // pendingItem is one upstream item with the numbers a journal entry takes from
-// it. Key is empty when the upstream gave no stable id; Blocked says why the
+// it. Key is empty when the upstream gave no usable stable id; Blocked says why the
 // numbers alone cannot be recorded.
 type pendingItem struct {
 	Ref                                         predictions.TradeJournalRef
@@ -98,7 +98,7 @@ func (d pendingDone) has(ref predictions.TradeJournalRef) bool {
 }
 
 func pendingKey(ref predictions.TradeJournalRef) string {
-	if ref.Ref == "" {
+	if ref.Validate() != nil {
 		return ""
 	}
 	return ref.Source + ":" + ref.Ref

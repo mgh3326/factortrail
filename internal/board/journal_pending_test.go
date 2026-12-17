@@ -585,11 +585,14 @@ func TestPendingReadsEveryLivePage(t *testing.T) {
 	wantKeys(t, body, "live:trade-a", "live:trade-b")
 	rejectText(t, body, "완전하지 않습니다")
 
+	// A row without a storable id has no actions and stays out of bulk ones.
 	noRef := liveRow("", "ZZZ")
 	noRef["trade_ref"] = nil
-	rig = newPendingRig(t, &fakeLive{pages: map[string]autotrader.Result{"": livePage(noRef)}})
+	long := liveRow(strings.Repeat("a", predictions.TradeJournalSourceRefMax+1), "LNG")
+	rig = newPendingRig(t, &fakeLive{pages: map[string]autotrader.Result{"": livePage(noRef, long)}})
 	body = rig.page(t, "", http.StatusOK)
-	requireText(t, body, "ZZZ", "식별자가 없어 처리할 수 없습니다.")
+	requireText(t, body, "ZZZ", "LNG", "식별자가 없어 처리할 수 없습니다.")
+	rejectText(t, body, `name="item"`, "전체 건너뛰기")
 	wantKeys(t, body)
 }
 
