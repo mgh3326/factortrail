@@ -64,6 +64,7 @@ type TopDownPracticeRow struct {
 	Evidence                          []string
 	EvidenceOther, Note, OwnerEmail   string
 	SavedAt                           time.Time
+	Platform                          *string
 }
 
 // PracticeBoundary snapshots the selected source and its exact price at the
@@ -175,7 +176,7 @@ func (s *Store) InsertTopDownPractice(ctx context.Context, row TopDownPracticeRo
 const topDownPracticeColumns = `id, market, symbol, htf, htf_trend, zone_tf, trigger_tf,
 	zone_start_at, zone_end_at, zone_top::text, zone_bottom::text, trigger_at,
 	direction, entry::text, stop::text, target::text, COALESCE(target2::text, ''),
-	deadline, evidence, evidence_other, note, owner_email, saved_at`
+	deadline, evidence, evidence_other, note, owner_email, saved_at, platform`
 
 func (s *Store) ListTopDownPractice(ctx context.Context, owner, market, symbol string, beforeID int64, limit int) ([]TopDownPracticeRow, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+topDownPracticeColumns+`
@@ -205,7 +206,7 @@ func collectTopDownPracticeRow(r pgx.CollectableRow) (row TopDownPracticeRow, er
 	err = r.Scan(&row.ID, &row.Market, &row.Symbol, &row.HTF, &row.HTFTrend, &row.ZoneTF, &row.TriggerTF,
 		&row.ZoneStartAt, &row.ZoneEndAt, &row.ZoneTop, &row.ZoneBottom, &row.TriggerAt,
 		&row.Direction, &row.Entry, &row.Stop, &row.Target, &row.Target2,
-		&row.Deadline, &row.Evidence, &row.EvidenceOther, &row.Note, &row.OwnerEmail, &row.SavedAt)
+		&row.Deadline, &row.Evidence, &row.EvidenceOther, &row.Note, &row.OwnerEmail, &row.SavedAt, &row.Platform)
 	return row, err
 }
 

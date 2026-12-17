@@ -102,7 +102,7 @@ func collectTopDownRecord(r pgx.CollectableRow) (rec TopDownRecord, err error) {
 		&rec.ZoneStartAt, &rec.ZoneEndAt, &rec.ZoneTop, &rec.ZoneBottom, &rec.TriggerAt,
 		&rec.Direction, &rec.Entry, &rec.Stop, &rec.Target, &rec.Target2,
 		&rec.Deadline, &rec.Evidence, &rec.EvidenceOther, &rec.Note, &rec.OwnerEmail, &rec.SavedAt,
-		&rec.Source, &rec.SessionRef)
+		&rec.Platform, &rec.Source, &rec.SessionRef)
 	return rec, err
 }
 
@@ -117,15 +117,15 @@ func (s *Store) InsertAssistantTopDownPractice(ctx context.Context, row TopDownP
 	rows, err := s.pool.Query(ctx, `INSERT INTO factortrail.chart_practice_top_down
 		(market, symbol, htf, htf_trend, zone_tf, trigger_tf, zone_start_at, zone_end_at,
 		 zone_top, zone_bottom, trigger_at, direction, entry, stop, target, target2,
-		 deadline, evidence, evidence_other, note, owner_email, source, session_ref)
+		 deadline, evidence, evidence_other, note, owner_email, source, session_ref, platform)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
 		        $9::text::numeric, $10::text::numeric, $11, $12,
 		        $13::text::numeric, $14::text::numeric, $15::text::numeric, NULLIF($16, '')::text::numeric,
-		        $17, $18, $19, $20, $21, $22, $23)
+		        $17, $18, $19, $20, $21, $22, $23, $24)
 		RETURNING `+topDownRecordColumns,
 		row.Market, row.Symbol, row.HTF, row.HTFTrend, row.ZoneTF, row.TriggerTF, row.ZoneStartAt, row.ZoneEndAt,
 		row.ZoneTop, row.ZoneBottom, row.TriggerAt, row.Direction, row.Entry, row.Stop, row.Target, row.Target2,
-		row.Deadline, row.Evidence, row.EvidenceOther, row.Note, row.OwnerEmail, TopDownSourceAssistant, sessionRef)
+		row.Deadline, row.Evidence, row.EvidenceOther, row.Note, row.OwnerEmail, TopDownSourceAssistant, sessionRef, row.Platform)
 	if err != nil {
 		return TopDownRecord{}, mapError(err)
 	}

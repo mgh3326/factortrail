@@ -128,3 +128,50 @@ func TestTopDownMigrationDownAndUp(t *testing.T) {
 		t.Fatalf("down with rows = %v", err)
 	}
 }
+
+func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
+	const version = "0022_chart_practice_top_down_platform"
+	owner := newTestStore(t)
+	ctx := context.Background()
+	migrations, err := Migrations()
+	if err != nil || len(migrations) == 0 {
+		t.Fatalf("migrations: %v", err)
+	}
+	var platform Migration
+	for _, m := range migrations {
+		if m.Version == version {
+			platform = m
+			break
+		}
+		if _, err := owner.applyOne(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := practiceServeStore(t, owner)
+	row := validTopDownPracticeRow()
+	if err := s.InsertTopDownPractice(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := owner.applyOne(ctx, platform); err != nil || !applied {
+		t.Fatalf("platform migration applied = %v, err = %v", applied, err)
+	}
+	row.Platform = new("tradingview_paper")
+	stored, err := s.InsertAssistantTopDownPractice(ctx, row, "")
+	if err != nil || stored.Platform == nil || *stored.Platform != *row.Platform {
+		t.Fatalf("assistant insert: platform %v, err %v", stored.Platform, err)
+	}
+	records, err := s.ListTopDownRecords(ctx, TopDownFilter{Owner: "owner@example.com", Limit: 2})
+	if err != nil || len(records) != 2 || records[0].Platform == nil ||
+		*records[0].Platform != *row.Platform || records[1].Platform != nil {
+		t.Fatalf("assistant list: %+v, %v", records, err)
+	}
+	plans, err := s.ListTopDownPractice(ctx, "owner@example.com", row.Market, row.Symbol, 0, 2)
+	if err != nil || len(plans) != 2 || plans[0].Platform == nil ||
+		*plans[0].Platform != *row.Platform || plans[1].Platform != nil {
+		t.Fatalf("board list: %+v, %v", plans, err)
+	}
+	row.Platform = new("unknown")
+	if _, err := s.InsertAssistantTopDownPractice(ctx, row, ""); err == nil {
+		t.Fatal("database accepted an unknown platform")
+	}
+}
