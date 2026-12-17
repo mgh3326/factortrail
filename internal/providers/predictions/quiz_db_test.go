@@ -542,6 +542,20 @@ func TestQuizAuthorCorrectionsOverrideTheReads(t *testing.T) {
 			t.Errorf("%s: list author %q / stored %q; want %q and stored claude", what, r.Author, r.StoredAuthor, author)
 		}
 	}
+	// Before the reveal the view and the list are blind: no writer metadata.
+	if got, err := s.QuizQuestionByID(ctx, id); err != nil {
+		t.Fatal(err)
+	} else if v := got.View(); v.Author != "" || v.StoredAuthor != "" {
+		t.Errorf("unrevealed view shows author %q / stored %q", v.Author, v.StoredAuthor)
+	}
+	if r := listed(id); r.Author != "" || r.StoredAuthor != "" {
+		t.Errorf("unrevealed list shows author %q / stored %q", r.Author, r.StoredAuthor)
+	}
+	for _, q := range []int64{id, plain.Question.ID} {
+		if _, _, err := s.RevealQuizQuestion(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	check("no correction yet", "claude")
 	correct("muse")
 	check("one correction", "muse")
