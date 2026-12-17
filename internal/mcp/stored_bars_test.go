@@ -281,3 +281,44 @@ func TestStockPracticeRecognizesMissingSessionBucket(t *testing.T) {
 		})
 	}
 }
+
+func TestStockPracticeKRXClosingAuctionAndDelayedSession(t *testing.T) {
+	previousClose := time.Date(2026, 11, 18, 6, 30, 0, 0, time.UTC)
+	delayedOpen := previousClose.Add(18*time.Hour + 30*time.Minute)
+	cutoff := delayedOpen.Add(6*time.Hour + 30*time.Minute)
+	for _, step := range []time.Duration{time.Hour, 4 * time.Hour} {
+		t.Run(step.String(), func(t *testing.T) {
+			var rows []chartseries.Row
+			addSession := func(from, close time.Time) {
+				for at := from; at.Before(close.Add(-10 * time.Minute)); at = at.Add(time.Minute) {
+					rows = append(rows, chartseries.Row{At: at, Venue: "KRX", Segment: "KRX_REGULAR",
+						Open: "1", High: "2", Low: "1", Close: "1", Volume: "1"})
+				}
+			}
+			addSession(previousClose.Add(-2*time.Hour-30*time.Minute), previousClose)
+			addSession(delayedOpen, cutoff)
+			stored := storedChartFunc(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+				if q.TF == "1d" {
+					return chartseries.Result{}, nil
+				}
+				bars, _ := chartseries.Aggregate(q, rows, step, nil, time.Time{})
+				return chartseries.Result{Bars: bars}, nil
+			})
+			s := predServer(t, Options{Predictions: &memStore{}, StoredChart: stored})
+			args := map[string]any{"symbol": "KRX:005930", "tf": "1h", "cutoff": cutoff.Format(time.RFC3339)}
+			wantBars := 10
+			if step == 4*time.Hour {
+				args["tf"], wantBars = "4h", 3
+			}
+			bars := decodeContent[barsUntilOut](t, s.call(t, "chart_bars_until", args))
+			if len(bars.Bars) != wantBars || bars.SkippedUnknown != 0 ||
+				!bars.Bars[len(bars.Bars)-1].CloseAt.Equal(cutoff) {
+				t.Fatalf("auction and shifted closing bars: %+v", bars)
+			}
+			out := decodeContent[structureUntilOut](t, s.call(t, "chart_structure_until", args))
+			if out.Meta.BarsUsed != wantBars {
+				t.Fatalf("structure across delayed open: %+v", out)
+			}
+		})
+	}
+}
