@@ -471,3 +471,15 @@ func TestRetroStoredChartConfig(t *testing.T) {
 		t.Fatalf("retro stock reader enabled without the practice tools: %v", err)
 	}
 }
+
+func TestQuizWriterAUDConfig(t *testing.T) {
+	cfg, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvQuizWriterAUDs, "writer-a=aud-a, writer-b=aud-b")))
+	if err != nil || len(cfg.QuizWriterAUDs) != 2 || cfg.QuizWriterAUDs["aud-a"] != "writer-a" || cfg.QuizWriterAUDs["aud-b"] != "writer-b" {
+		t.Fatalf("writer map = %v, err = %v", cfg.QuizWriterAUDs, err)
+	}
+	for _, bad := range []string{"writer-a", "=foo", "writer-a=foo,writer-b=foo", "writer-a=" + fullAccess[EnvAccessAUD]} {
+		if _, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvQuizWriterAUDs, bad))); err == nil {
+			t.Errorf("accepted invalid config: %q", bad)
+		}
+	}
+}

@@ -88,7 +88,29 @@ var (
 	ErrQuizNotFound = errors.New("quiz record not found")
 
 	conceptRE = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
+
+	// quizAuthorRE is the writer's own service name, for example dots, muse or
+	// writer-a. Migration 0027's CHECK on quiz_questions.author says the same.
+	quizAuthorRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,30}$`)
 )
+
+// quizPlaceholderAuthors are the words a prompt template leaves behind when the
+// writer's name was never filled in (hk 9299). They are refused in any case.
+var quizPlaceholderAuthors = []string{"author", "writer", "name", "unknown"}
+
+// ValidQuizAuthor accepts a quiz author only when it is the writer's own
+// lowercase service name. It refuses the placeholders a template can leave.
+func ValidQuizAuthor(author string) error {
+	for _, p := range quizPlaceholderAuthors {
+		if strings.EqualFold(author, p) {
+			return invalid("author %q is a placeholder: use the writer's own service name in lowercase, for example dots, duet, muse, pickle or gemini", author)
+		}
+	}
+	if !quizAuthorRE.MatchString(author) {
+		return invalid("author must be the writer's own service name: lowercase letters, digits, _ or -, 2 to 31 characters, starting with a letter")
+	}
+	return nil
+}
 
 // QuizAnchor is a point on the chart: a bar open time and, where it matters, a
 // price as an exact decimal string.
@@ -104,6 +126,13 @@ type (
 		Concept      string       `json:"concept"`
 		Anchors      []QuizAnchor `json:"anchors"`
 		TolerancePct string       `json:"tolerance_pct"`
+	}
+	// identifyKeyIn is an identify key as written: tolerance_pct is a JSON
+	// number or a decimal string, read by identifyTolerance.
+	identifyKeyIn struct {
+		Concept      string          `json:"concept"`
+		Anchors      []QuizAnchor    `json:"anchors"`
+		TolerancePct json.RawMessage `json:"tolerance_pct"`
 	}
 	identifyAnswer struct {
 		Concept string       `json:"concept"`
@@ -150,6 +179,9 @@ type (
 	}
 	quizEvidence struct {
 		Anchors []QuizAnchor `json:"anchors"`
+		// FirstHit is an outcome_guess item's declared first_hit part, stored with
+		// the item's evidence; a caller never writes it in the evidence it sends.
+		FirstHit json.RawMessage `json:"first_hit,omitempty"`
 	}
 )
 
@@ -177,6 +209,9 @@ type QuizItem struct {
 	AnswerKey   json.RawMessage
 	Evidence    json.RawMessage
 	Explanation string
+	// FirstHit declares, on an outcome_guess item, the entry, stop and target
+	// whose first touch the answer's first_hit names. Empty for none.
+	FirstHit json.RawMessage
 }
 
 // QuizQuestion is what a caller saves. There is no created_at: the database
@@ -191,6 +226,7 @@ type QuizQuestion struct {
 	Prompt       string
 	SourceRef    string
 	RoundKey     string
+	RequestID    *int64
 	Items        []QuizItem
 }
 
@@ -199,8 +235,8 @@ type QuizQuestion struct {
 // (cutoff_at not in the future, a resolved window already over) are the
 // database's alone.
 func (q QuizQuestion) Normalized() (QuizQuestion, error) {
-	if strings.TrimSpace(q.Author) == "" || len(q.Author) > MaxAuthor {
-		return q, invalid("author is required, at most %d bytes", MaxAuthor)
+	if err := ValidQuizAuthor(q.Author); err != nil {
+		return q, err
 	}
 	if !symbolRE.MatchString(q.Symbol) {
 		return q, invalid("symbol must look like EXCHANGE:TICKER")
@@ -267,6 +303,9 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if err := decodeObject(item.Evidence, &evidence); err != nil {
 		return item, invalid("evidence is {anchors:[{bar_open_at, price?}]}")
 	}
+	if evidence.FirstHit != nil {
+		return item, invalid("first_hit is declared on the item, not in its evidence")
+	}
 	if len(evidence.Anchors) == 0 {
 		return item, invalid("evidence needs at least one anchor")
 	}
@@ -277,18 +316,32 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if item.Evidence, err = json.Marshal(evidence); err != nil {
 		return item, err
 	}
-	item.AnswerKey, err = q.normalizedKey(item)
-	return item, err
+	if item.AnswerKey, err = q.normalizedKey(item); err != nil {
+		return item, err
+	}
+	if item.FirstHit, err = normalizeFirstHit(item); err != nil {
+		return item, err
+	}
+	// A declared first_hit is stored in the item's evidence, the item's own JSON
+	// column, so the quiz tables keep their schema.
+	if item.FirstHit != nil {
+		evidence.FirstHit = item.FirstHit
+		if item.Evidence, err = json.Marshal(evidence); err != nil {
+			return item, err
+		}
+	}
+	return item, nil
 }
 
 // normalizedKey validates the answer key for the item's kind.
 func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 	switch item.Kind {
 	case QuizIdentify:
-		var k identifyKey
-		if err := decodeObject(item.AnswerKey, &k); err != nil {
+		var in identifyKeyIn
+		if err := decodeObject(item.AnswerKey, &in); err != nil {
 			return nil, invalid("an identify key is {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}")
 		}
+		k := identifyKey{Concept: in.Concept, Anchors: in.Anchors}
 		if k.Concept != item.Concept {
 			return nil, invalid("the key's concept must be the item's concept")
 		}
@@ -305,7 +358,7 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 			}
 		}
 		var err error
-		if k.TolerancePct, err = tolerance(k.TolerancePct); err != nil {
+		if k.TolerancePct, err = identifyTolerance(in.TolerancePct); err != nil {
 			return nil, err
 		}
 		return json.Marshal(k)
@@ -370,6 +423,9 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 		var k outcomeValue
 		if err := decodeObject(item.AnswerKey, &k); err != nil {
 			return nil, invalid("an outcome_guess key is {direction, first_hit?}")
+		}
+		if k.FirstHit != "" && declaresFirstHit(item.FirstHit) {
+			return nil, invalid("an outcome_guess key holds no first_hit when the item declares one")
 		}
 		// A live window is not over, so its direction may be left out.
 		if k.Direction == "" && q.Mode == QuizLive {
@@ -469,6 +525,25 @@ func normalizeAnchors(anchors []QuizAnchor) error {
 		}
 	}
 	return nil
+}
+
+// identifyTolerance reads an identify key's tolerance_pct: a JSON number or a
+// decimal string, from above 0 to 5. Absent or null is the default.
+func identifyTolerance(raw json.RawMessage) (string, error) {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return DefaultTolerancePct, nil
+	}
+	if strings.HasPrefix(text, `"`) {
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return "", invalid("tolerance_pct is a number from above 0 to 5")
+		}
+	}
+	value, ok := new(big.Rat).SetString(text)
+	if !decimalRE.MatchString(text) || !ok || value.Sign() <= 0 || value.Cmp(big.NewRat(5, 1)) > 0 || len(text) > 20 {
+		return "", invalid("tolerance_pct is a number from above 0 to 5")
+	}
+	return text, nil
 }
 
 func tolerance(pct string) (string, error) {
@@ -668,21 +743,38 @@ func (f QuizFilter) Validate() error {
 type QuizSummary struct {
 	ID            int64      `json:"id"`
 	CreatedAt     time.Time  `json:"created_at"`
-	Author        string     `json:"author"`
+	Author        string     `json:"author,omitempty"`
+	StoredAuthor  string     `json:"stored_author,omitempty"`
 	Symbol        string     `json:"symbol"`
 	TF            string     `json:"tf"`
 	CutoffAt      time.Time  `json:"cutoff_at"`
 	Mode          string     `json:"mode"`
 	Prompt        string     `json:"prompt"`
-	RoundKey      *string    `json:"round_key"`
+	RoundKey      *string    `json:"round_key,omitempty"`
 	Status        string     `json:"status"`
+	SealedWindow  bool       `json:"sealed_window"`
+	SealedNote    string     `json:"sealed_note,omitempty"`
 	ItemCount     int        `json:"item_count"`
 	AnsweredItems int        `json:"answered_items"`
 	RevealedAt    *time.Time `json:"revealed_at"`
 }
 
+// Blind removes writer metadata until the question is revealed.
+func (q QuizSummary) Blind() QuizSummary {
+	if q.SealedWindow {
+		q.SealedNote = QuizSealedNote
+	}
+	if q.RevealedAt == nil {
+		q.Author, q.StoredAuthor, q.RoundKey = "", "", nil
+	}
+	return q
+}
+
 // QuizQuestionRow is a stored question.
 type QuizQuestionRow struct {
+	// StoredAuthor is the author the writer saved; Author is the latest
+	// correction's author when one exists, else the same value.
+	StoredAuthor string
 	ID           int64
 	CreatedAt    time.Time
 	Author       string
@@ -694,6 +786,8 @@ type QuizQuestionRow struct {
 	Prompt       string
 	SourceRef    *string
 	RoundKey     *string
+	RequestID    *int64
+	SealedWindow bool
 }
 
 // QuizItemRow is a stored item.
@@ -705,6 +799,7 @@ type QuizItemRow struct {
 	AnswerKey   json.RawMessage
 	Evidence    json.RawMessage
 	Explanation string
+	FirstHit    json.RawMessage
 }
 
 // QuizAnswerRow is a stored answer.
@@ -776,17 +871,21 @@ func (d QuizDetail) UnguessedOutcomes() []int {
 type QuizView struct {
 	ID           int64          `json:"id"`
 	CreatedAt    time.Time      `json:"created_at"`
-	Author       string         `json:"author"`
+	Author       string         `json:"author,omitempty"`
+	StoredAuthor string         `json:"stored_author,omitempty"`
 	Symbol       string         `json:"symbol"`
 	TF           string         `json:"tf"`
 	CutoffAt     time.Time      `json:"cutoff_at"`
 	OutcomeUntil time.Time      `json:"outcome_until"`
 	Mode         string         `json:"mode"`
 	Prompt       string         `json:"prompt"`
-	RoundKey     *string        `json:"round_key"`
+	RoundKey     *string        `json:"round_key,omitempty"`
 	Status       string         `json:"status"`
 	RevealedAt   *time.Time     `json:"revealed_at"`
 	SourceRef    *string        `json:"source_ref,omitempty"`
+	RequestID    *int64         `json:"request_id,omitempty"`
+	SealedWindow bool           `json:"sealed_window"`
+	SealedNote   string         `json:"sealed_note,omitempty"`
 	Items        []QuizItemView `json:"items"`
 }
 
@@ -808,6 +907,7 @@ type QuizItemView struct {
 	LectureTags []int32          `json:"lecture_tags,omitempty"`
 	AnswerKey   json.RawMessage  `json:"answer_key,omitempty"`
 	Evidence    json.RawMessage  `json:"evidence,omitempty"`
+	FirstHit    json.RawMessage  `json:"first_hit_levels,omitempty"`
 	Explanation *string          `json:"explanation,omitempty"`
 }
 
@@ -823,13 +923,17 @@ type QuizAnswerView struct {
 func (d QuizDetail) View() QuizView {
 	q := d.Question
 	view := QuizView{
-		ID: q.ID, CreatedAt: q.CreatedAt, Author: q.Author, Symbol: q.Symbol, TF: q.TF,
-		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt, RoundKey: q.RoundKey,
+		ID: q.ID, CreatedAt: q.CreatedAt, Symbol: q.Symbol, TF: q.TF,
+		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
 		Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
+	}
+	view.SealedWindow = q.SealedWindow
+	if q.SealedWindow {
+		view.SealedNote = QuizSealedNote
 	}
 	revealed := d.RevealedAt != nil
 	if revealed {
-		view.SourceRef = q.SourceRef
+		view.Author, view.StoredAuthor, view.RoundKey, view.SourceRef, view.RequestID = q.Author, q.StoredAuthor, q.RoundKey, q.SourceRef, q.RequestID
 	}
 	for _, item := range d.Items {
 		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Ask: quizAsk(item), Answers: []QuizAnswerView{}}
@@ -837,6 +941,7 @@ func (d QuizDetail) View() QuizView {
 			explanation := item.Explanation
 			out.Concept, out.LectureTags = item.Concept, item.LectureTags
 			out.AnswerKey, out.Evidence, out.Explanation = item.AnswerKey, item.Evidence, &explanation
+			out.FirstHit = item.FirstHit
 		}
 		for _, answer := range d.Answers {
 			if answer.ItemSeq != item.Seq {
@@ -891,7 +996,7 @@ func quizAsk(item QuizItemRow) QuizAsk {
 		var k outcomeValue
 		_ = json.Unmarshal(item.AnswerKey, &k)
 		fields := []string{"direction"}
-		if k.FirstHit != "" {
+		if k.FirstHit != "" || declaresFirstHit(item.FirstHit) {
 			fields = append(fields, "first_hit")
 		}
 		return QuizAsk{Fields: fields}

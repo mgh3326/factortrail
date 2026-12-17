@@ -12,11 +12,13 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -68,6 +70,7 @@ type Options struct {
 	// Quiz is the Factortrail-owned chart quiz (hk 9182). The six quiz_ tools
 	// are listed only when it is non-nil.
 	Quiz QuizStore
+
 	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
 	// not_configured for them; UPBIT symbols read Retro.
 	Klines KlineReader
@@ -87,6 +90,7 @@ type Options struct {
 	// StoredChart supplies the board’s stored KR and US chart bars.
 	StoredChart chartseries.Source
 	Logger      *slog.Logger
+	upbit       *upbitCandles
 	// OnToolCall, when set, is told about every call to a tool of the
 	// profile: its name, duration and whether it failed (a protocol error or
 	// a tool result with isError). Calls to any other name are not reported.
@@ -106,6 +110,9 @@ var publicHostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(
 // admits exactly that Host and refuses every other. Cross-origin browser
 // requests are refused in both cases.
 func NewHandler(o Options) (http.Handler, error) {
+	if o.upbit == nil {
+		o.upbit = publicUpbitCandles
+	}
 	tools, err := lookupProfile(o.Profile)
 	if err != nil {
 		return nil, err
@@ -130,8 +137,10 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_prediction_record", func(s *gmcp.Server, _ Retro) { registerChartPredictionRecord(s, o.Predictions) }},
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
 			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines, o.Chart) }},
-			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart, o.StoredChart) }},
-			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) { registerChartStructureUntil(s, r, o.Klines, o.Chart, o.StoredChart) }},
+			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart, o.StoredChart, o.upbit) }},
+			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) {
+				registerChartStructureUntil(s, r, o.Klines, o.Chart, o.StoredChart, o.upbit)
+			}},
 		)
 	}
 	if o.TradePlans != nil {
@@ -163,7 +172,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		}
 	}
 	if o.Quiz != nil {
-		tools = append(tools, quizTools(o.Quiz)...)
+		tools = append(tools, quizTools(o.Quiz, o.Chart)...)
 	}
 	if o.TopDown != nil {
 		if owner, ok := soleOperator(o.OperatorEmails); ok {
@@ -180,7 +189,25 @@ func NewHandler(o Options) (http.Handler, error) {
 		}
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
-	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(*http.Request) *gmcp.Server { return srv }, &gmcp.StreamableHTTPOptions{
+	writerSrv := srv
+	if o.Quiz != nil {
+		writerTools := slices.DeleteFunc(slices.Clone(tools), func(t tool) bool {
+			switch t.name {
+			case "quiz_question_save", "quiz_request_create", "quiz_request_list", "chart_bars_until", "chart_structure_until":
+				return false
+			default:
+				return true
+			}
+		})
+		writerSrv = newServer(o.Version, writerTools, o.Retro, o.OnToolCall, o.OnCollectionRead)
+	}
+	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(r *http.Request) *gmcp.Server {
+		id, _ := auth.IdentityFrom(r.Context())
+		if id.QuizWriter != "" {
+			return writerSrv
+		}
+		return srv
+	}, &gmcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		JSONResponse:               true,
 		MaxRequestBodyBytes:        maxRequestBody,

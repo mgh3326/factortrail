@@ -637,6 +637,8 @@ this read.
   GRANT SELECT, INSERT ON factortrail.quiz_answers TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_reveals TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_grades TO ft_serve;
+  -- 정정은 마이그레이션 시드와 운영자 DB 작업으로만 들어가므로 serve에는 SELECT만 줍니다. 정정 도구를 넣는 PR이 INSERT를 다시 줍니다.
+  GRANT SELECT ON factortrail.quiz_author_corrections TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
@@ -743,44 +745,56 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'SE
 
 결과는 저장하지 않고 읽을 때마다 커서 다음 봉부터 기한까지 계산합니다. 자동 판정은 재생 커서까지의 봉으로 제한하며, **현재까지 결과 확인**은 해당 기록만 최신 마감 봉까지 확인합니다. 긴 구간과 오래된 기록은 이 동작으로 다시 조회할 수 있습니다. 상승은 고가로 목표, 저가로 접촉·손절을 보고 하락은 반대로 판단합니다. 첫 접촉과 목표의 순서를 같은 봉에서 알 수 없거나 같은 봉에 손절과 목표가 있으면 순서 불명입니다. 미접촉 시각은 기한의 마지막 봉이며 접촉·종가 이탈 시각은 각 수준에 처음 도달한 봉의 시작입니다. 집계율은 판정 완료 건을 분모로 쓰고 진행 중·자료 부족·순서 불명은 분모에서 뺍니다.
 
-### 차트 문제 (hk 9182)
+### 차트 문제 (hk 9182, hk 9290)
 
-Claude가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 후 문항별로 채점합니다. 저장 위치는 같은 쓰기 DSN의 `factortrail` 스키마이며 마이그레이션 `0012_chart_quiz`가 표 다섯 개(`quiz_questions`, `quiz_items`, `quiz_answers`, `quiz_reveals`, `quiz_grades`)를 만듭니다. 다섯 표는 모두 **추가만** 됩니다: UPDATE·DELETE·TRUNCATE는 `serve` 역할에 GRANT가 없고 트리거(`ENABLE ALWAYS`)가 소유 역할에게도 거부합니다(소유자가 트리거를 끄는 경우는 위 예측 표와 같은 예외). `created_at`은 DB 시계가 찍고 클라이언트 값은 덮어씁니다.
+작성자가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 후 문항별로 채점합니다. 저장 위치는 같은 쓰기 DSN의 `factortrail` 스키마이며 마이그레이션 `0012_chart_quiz`가 표 다섯 개(`quiz_questions`, `quiz_items`, `quiz_answers`, `quiz_reveals`, `quiz_grades`)를 만듭니다. 다섯 표는 모두 **추가만** 됩니다: UPDATE·DELETE·TRUNCATE는 `serve` 역할에 GRANT가 없고 트리거(`ENABLE ALWAYS`)가 소유 역할에게도 거부합니다(소유자가 트리거를 끄는 경우는 위 예측 표와 같은 예외). `created_at`은 DB 시계가 찍고 클라이언트 값은 덮어씁니다.
 
-- 문제: `symbol`(`EXCHANGE:TICKER`), `tf`(`15m`·`1h`·`4h`·`12h`·`1d`), `cutoff_at`(운영자가 보는 데이터의 끝, 기록 시각 이전), `outcome_until`(정답을 판단하는 구간의 끝), `mode`(`resolved`는 `outcome_until`이 이미 지나야 함, `live`), `prompt`, 선택 `source_ref`·`round_key`, 문항 1–20개. 정답 전 봉은 `chart_bars_until`에 `cutoff_at`을 주어 읽습니다(`chart_bars_until`에는 `12h`가 없으므로 `12h` 문제는 `4h` 봉으로 봅니다).
+- 문제: `symbol`(`EXCHANGE:TICKER`), `tf`(`15m`·`1h`·`4h`·`12h`·`1d`), `cutoff_at`(운영자가 보는 데이터의 끝, 기록 시각 이전), `outcome_until`(정답을 판단하는 구간의 끝), `mode`(`resolved`는 `outcome_until`이 이미 지나야 함, `live`), `prompt`, 선택 `source_ref`·`round_key`·`request_id`, 문항 1–20개. 정답 전 봉은 `chart_bars_until`에 `cutoff_at`을 주어 읽습니다(`12h` 문제는 `4h` 봉으로 조회합니다. UTC 00:00 또는 12:00 기준의 근거를 인용하면 서버가 연속된 `4h` 봉 세 개를 확인합니다).
 - 문항: `concept`(일반 기술적 분석 용어의 소문자 키), `lecture_tags`(번호, 비어 있어도 됨), `kind`, `answer_key`, `evidence`(근거 봉 시각·가격 1개 이상), `explanation`.
 
 | `kind` | `answer_key` | 자동 채점(`grader=auto`) |
 | --- | --- | --- |
-| `identify` | `{concept, anchors:[{bar_open_at, price?}], tolerance_pct?}` | 개념이 같고 키의 모든 지점이 같은 `tf` 2봉 이내·가격 허용 오차(기본 0.5%) 안이면 `correct`, 개념만 맞으면 `partial`, 아니면 `incorrect` |
+| `identify` | `{concept, anchors:[{bar_open_at, price?}], tolerance_pct?}` — `tolerance_pct`는 0 초과 5 이하 숫자(JSON 숫자 또는 소수 문자열), 기본 0.5 | 개념이 같고 키의 모든 지점이 같은 `tf` 2봉 이내·가격 허용 오차(기본 0.5%) 안이면 `correct`, 개념만 맞으면 `partial`, 아니면 `incorrect` |
 | `level` | `{field, price, tolerance_pct?}` — `field`는 `entry`·`stop`·`target`·`invalidation`·`box_top`·`box_bottom`·`neckline`·`tp1`·`tp2` | 허용 오차 안이면 `correct`, 아니면 `incorrect` |
 | `yes_no` | `{value}` | 일치 |
 | `choice` | `{options:[…], correct:[번호…]}` (0부터) | 고른 집합이 정확히 일치 |
 | `plan` | `{entry, stop, tp1, tp2?, r?, decision: enter\|wait\|pass, tolerance_pct?:{entry,stop,tp1,tp2}}` | `decision`이 다르면 `incorrect`; 같고 모든 가격이 가격별 허용 오차 안이며 R이 맞으면 `correct`, 아니면 `partial`. R은 `\|tp1−entry\| ÷ \|entry−stop\|`이며 키나 답 자체의 계획에서 계산한 값과 0.1 안이어야 합니다 |
 | `free` | `{text?}` | 없음. `claude` 채점만 |
-| `outcome_guess` | `{direction: up\|down\|range, first_hit?: target\|stop\|none}` | `resolved`만. 방향(키에 `first_hit`이 있으면 함께)이 맞으면 `correct`, 일부만 맞으면 `partial`. 서버는 봉을 읽지 않으며 키는 출제자가 `outcome_until` 구간을 보고 적은 판단입니다. `live`는 `direction`을 생략할 수 있고 자동 채점하지 않습니다 |
+| `outcome_guess` | `{direction: up\|down\|range, first_hit?: target\|stop\|none}`, 항목 수준 `first_hit: {entry, stop, target}` 선언(키가 아니라 항목에 적습니다) | `resolved`만. 방향(키에 `first_hit`이 있으면 함께)이 맞으면 `correct`, 일부만 맞으면 `partial`. 키의 `first_hit`은 작성자가 `outcome_until` 구간을 보고 적은 판단입니다. 항목에 `first_hit`을 선언하면 공개 때 저장된 봉으로 판정합니다: 진입가가 먼저 체결되고, 그다음 봉이 먼저 닿은 손절·목표 중 하나(같은 봉이 둘 다 닿으면 손절), 어느 쪽도 닿지 않으면 `none`입니다. 구간에 저장된 봉이 빠져 있으면 그 부분은 `ungraded`입니다. `live`는 `direction`을 생략할 수 있고 자동 채점하지 않습니다 |
 
 - 답: `answered_by`(`operator`·`claude_for_operator`), 키와 같은 모양의 `answer`, `rationale`(`identify`는 필수). 근거 서술은 자동 채점하지 않고 `quiz_grade_record`의 `claude` 채점으로 남깁니다. 답 하나에 채점이 여러 개면 가장 나중 것이 현재 값입니다.
 - 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다.
-- 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다.
+- 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다. `quiz_get`과 `quiz_list`의 `author`와 `round_key`는 공개 후 표시되며, `round_key` 검색은 공개된 문제에만 적용됩니다. 공개 전 문제 문구나 보기에는 작성자명을 적지 마세요.
+- 작성자(`author`)는 쓰는 쪽 서비스 이름을 소문자로 적습니다(`^[a-z][a-z0-9_-]{1,30}$`, 예: `claude`·`dots`·`muse`). `author`·`writer`·`name`·`unknown`은 자리표시자라 어떤 대소문자로도 거부합니다. 같은 규칙이 새 행의 DB CHECK `quiz_questions_author_name`입니다(`NOT VALID`라 이미 저장된 행은 그대로 둡니다). 마이그레이션 `0027_quiz_author_corrections`는 운영자가 확인한 여덟 문제(6–9는 `muse`, 20–23은 `dots`)의 정정을 `quiz_author_corrections`에 추가 전용으로 넣습니다. 한 행은 id, 저장된 `AUTHOR`, `created_at`, `symbol`, `tf`, `cutoff_at`이 모두 맞을 때만 정정됩니다. 맞지 않는 설치본에서는 아무것도 쓰지 않습니다. `quiz_get`·`quiz_list`의 `author`와 작성자 비교 `quiz_writer_stats`·`/quiz/writers`의 작성자는 가장 나중 정정 값이고, 공개 뒤에만 저장된 값을 `stored_author`로 함께 돌려줍니다. 요청 저장 거절 집계(`quiz_save_refusals`)는 정정 대상이 아니라 거절 당시 입력 값 그대로입니다.
 - MCP 도구: `quiz_question_save`, `quiz_answer_record`, `quiz_reveal`, `quiz_grade_record`, `quiz_list`(`round_key`, `concept`, `lecture_tag`, `status`=`answered`\|`revealed`, `limit`), `quiz_get`. 오류는 `invalid_argument`, `not_found`, `rejected`, `store_unavailable`입니다.
 
 #### 도구가 커넥터에 나타나는 조건
 
-`quiz_*` 도구는 `chart_prediction_record`·`chart_bars_until`과 조건이 같습니다. **`retro` 프로필**(`--profile retro` 또는 `FACTORTRAIL_PROFILE=retro`)이고 **`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`이 비어 있지 않으면** 등록됩니다. 새 환경 변수·플래그·프로필 표 항목은 없습니다. `board` 프로필에서는 이 차트 문제 도구를 제공하지 않습니다.
+`quiz_*` 도구는 `chart_prediction_record`·`chart_bars_until`과 조건이 같습니다. **`retro` 프로필**(`--profile retro` 또는 `FACTORTRAIL_PROFILE=retro`)이고 **`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`이 비어 있지 않으면** 등록됩니다. `board` 프로필에서는 같은 쓰기 DSN을 설정하면 퀴즈 평가와 통계 페이지가 열립니다.
 
-이 두 조건을 갖춘 인스턴스인데 claude.ai 커넥터 목록에 위 도구가 없으면 서버 설정이 숨기는 것이 아닙니다. 커넥터가 그 인스턴스의 `retro` `/mcp`를 가리키는지 확인하고, 커넥터를 다시 연결하거나 새 대화를 여세요(클라이언트가 이전 도구 목록을 들고 있는 경우). 커넥터 설정에서 도구를 꺼 두지 않았는지도 확인합니다.
+#### 작성자 인증과 비교
+
+- `FACTORTRAIL_QUIZ_WRITER_AUDS`는 선택 설정입니다. 쉼표로 구분한 `이름=aud` 목록을 작성합니다. 예제는 `writer-a=example-aud-a,writer-b=example-aud-b`입니다. 각 작성자용 Cloudflare Access 애플리케이션에는 해당 작성자만 통과할 정책을 구성합니다. 서버는 동일 팀이 서명한 assertion의 `aud`가 일치할 때 이름을 설정합니다. `author`를 생략할 수 있고 일치하지 않는 값을 보내면 거절합니다. 작성자용 `aud`는 기존 `FACTORTRAIL_ACCESS_AUD`와 달라야 하며, 기존 운영자 경로의 `author`는 자유 입력입니다. 작성자는 문제 저장, 요청 작성·조회, 근거 차트 조회 도구를 사용할 수 있습니다.
+- 저장은 해당 시간 단위의 근거 봉과 `identify` 키의 앵커가 실제 마감 봉인지 확인합니다. 앵커에 가격이 있으면 그 봉의 저가와 고가 사이여야 합니다. `level` 키는 문항이 인용한 봉의 최저가와 최고가 사이여야 합니다. Binance 검증에는 저장 차트 API가 필요하고 Upbit는 차트 API 또는 설정된 retro 저장 봉을 사용합니다. Binance와 Upbit의 2026-07-01~2026-12-31 UTC 기준 시각은 저장하며 `sealed_window: true`와 `sealed_note`를 표시합니다.
+- 공개한 문제의 품질 평가는 `quiz_question_rate` 또는 보드 `/quiz`의 문제 페이지에서 저장합니다. 명확성과 유용성은 1~5, 키의 정확성은 `yes|no|partly`, 난이도는 `easy|right|hard`입니다. 메모는 500자까지 적을 수 있습니다. 평가는 추가 기록으로 남으며, 문제와 평가자가 같은 경우 최신 평가만 집계합니다. 보드와 MCP에서 `operator`로 남긴 평가는 동일한 인증 계정의 기록으로 집계합니다.
+- `quiz_request_create`에 `concepts`, `market`(`binance` 또는 `upbit`), `date_from`(포함), `date_to`(제외), 작성자별 목표 `count`, `deadline`을 지정합니다. 시각은 마이크로초 단위까지의 RFC3339입니다. 요청 구간은 봉인 기간과 겹칠 수 없습니다. `quiz_request_list`에서 요청 번호를 확인한 뒤 `quiz_question_save`의 `request_id`로 제출합니다. 연결된 문제는 요청의 시장, 기간, 개념, 마감 시각을 충족해야 합니다.
+- 보드 `/quiz/writers` 또는 `quiz_writer_stats`에서 UTC 저장 기간과 선택 `request_id`로 비교합니다. 공개된 문제만 작성자별 저장 수, 강의 태그, 중복 비율에 반영합니다. 공개된 문제 중 봉인 기간 건수는 별도로 표시합니다. 검증이 거절된 제출은 작성자를 식별할 수 있을 때 집계합니다. 정답률은 공개 전 문항별 마지막 운영자 답변의 최신 등급 중 채점한 답변을 분모로 합니다. 키 정확도는 최신 평가 중 `yes`의 비율입니다. 중복 비율은 같은 종목과 시간 단위의 다른 문제와 기준 시각 간격이 24시간 이내인 문제의 비율입니다. 비교 기간은 제출 시점에 적용하며 이후의 공개, 답변 등급, 평가도 반영합니다.
 
 배포 순서:
 
-1. `0012_chart_quiz`가 든 이미지를 준비하고, 승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행합니다(아직 적용하지 않은 앞 마이그레이션도 함께 적용됩니다).
+1. `0026_quiz_writers`와 `0027_quiz_author_corrections`가 든 이미지를 준비하고, 승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행합니다(아직 적용하지 않은 앞 마이그레이션도 함께 적용됩니다). 요청, 요청에 연결된 문제, 평가, 저장 거절 중 하나라도 남아 있으면 이 마이그레이션의 롤백은 거부됩니다.
 2. 실제 serve DSN의 역할(`ft_serve`가 기본 예시)에 아래 권한을 부여합니다. 새 ID는 identity 열이라 시퀀스 GRANT는 필요 없습니다.
 
    ```sql
    GRANT SELECT, INSERT ON factortrail.quiz_questions, factortrail.quiz_items, factortrail.quiz_answers,
-       factortrail.quiz_reveals, factortrail.quiz_grades TO ft_serve;
-   SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AS quiz_ready
-   FROM unnest(ARRAY['quiz_questions', 'quiz_items', 'quiz_answers', 'quiz_reveals', 'quiz_grades']) AS t,
+       factortrail.quiz_reveals, factortrail.quiz_grades, factortrail.quiz_requests,
+       factortrail.quiz_ratings, factortrail.quiz_save_refusals TO ft_serve;
+   -- 정정은 마이그레이션 시드와 운영자 DB 작업으로만 들어가므로 serve에는 SELECT만 줍니다.
+   GRANT SELECT ON factortrail.quiz_author_corrections TO ft_serve;
+   SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p))
+          AND has_table_privilege('ft_serve', 'factortrail.quiz_author_corrections', 'SELECT') AS quiz_ready
+   FROM unnest(ARRAY['quiz_questions', 'quiz_items', 'quiz_answers', 'quiz_reveals', 'quiz_grades',
+                     'quiz_requests', 'quiz_ratings', 'quiz_save_refusals']) AS t,
         unnest(ARRAY['SELECT', 'INSERT']) AS p;
    ```
 

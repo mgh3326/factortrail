@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var quizTables = []string{"quiz_questions", "quiz_items", "quiz_answers", "quiz_reveals", "quiz_grades"}
+var quizTables = []string{"quiz_questions", "quiz_items", "quiz_answers", "quiz_reveals", "quiz_grades", "quiz_author_corrections"}
 
 // dbQuiz is a resolved question whose window is over: identify (concept
 // order_block), level, free and outcome_guess.
@@ -310,8 +311,12 @@ func TestQuizTablesAreAppendOnly(t *testing.T) {
 	if _, _, err := s.RevealQuizQuestion(ctx, d.Question.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+		VALUES ($1, 'muse', 'operator', 'test')`, d.Question.ID); err != nil {
+		t.Fatal(err)
+	}
 	column := map[string]string{"quiz_questions": "prompt", "quiz_items": "explanation", "quiz_answers": "rationale",
-		"quiz_reveals": "created_at", "quiz_grades": "reason"}
+		"quiz_reveals": "created_at", "quiz_grades": "reason", "quiz_author_corrections": "reason"}
 	for _, table := range quizTables {
 		before := countRows(t, s, table)
 		if before == 0 {
@@ -351,7 +356,7 @@ func TestQuizRawWritesAreStampedAndConstrained(t *testing.T) {
 		}
 	}
 	near("question", `INSERT INTO factortrail.quiz_questions (created_at, author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
-		VALUES (`+old+`, 'a', 'UPBIT:BTCKRW', '12h', now() - interval '2 days', now() - interval '1 day', 'resolved', 'q2') RETURNING created_at`)
+		VALUES (`+old+`, 'ab', 'UPBIT:BTCKRW', '12h', now() - interval '2 days', now() - interval '1 day', 'resolved', 'q2') RETURNING created_at`)
 	var answerID int64
 	if err := s.pool.QueryRow(ctx, `INSERT INTO factortrail.quiz_answers (created_at, question_id, item_seq, answered_by, answer)
 		VALUES (`+old+`, $1, 2, 'operator', '{}') RETURNING id`, id).Scan(&answerID); err != nil {
@@ -366,7 +371,7 @@ func TestQuizRawWritesAreStampedAndConstrained(t *testing.T) {
 		}
 	}
 	question := `INSERT INTO factortrail.quiz_questions (author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
-		VALUES ('a', 'UPBIT:BTCKRW', $1, now() + $2::interval, now() + $3::interval, $4, 'q')`
+		VALUES ('ab', 'UPBIT:BTCKRW', $1, now() + $2::interval, now() + $3::interval, $4, 'q')`
 	refused("tf", "quiz_questions_tf", question, "2h", "-2 days", "-1 day", "resolved")
 	refused("mode", "quiz_questions_mode", question, "1h", "-2 days", "-1 day", "blind")
 	refused("cutoff ahead", "quiz_questions_cutoff", question, "1h", "1 hour", "2 hours", "live")
@@ -454,7 +459,13 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 	// fills without a privilege check on their sequence.
 	grants := []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA factortrail TO " + role}
 	for _, table := range quizTables {
-		grants = append(grants, "GRANT SELECT, INSERT ON factortrail."+table+" TO "+role)
+		privileges := "SELECT, INSERT"
+		if table == "quiz_author_corrections" {
+			// Corrections come from the migration seed and operator DB work only:
+			// the serve role reads them and never writes them (docs/service.md).
+			privileges = "SELECT"
+		}
+		grants = append(grants, "GRANT "+privileges+" ON factortrail."+table+" TO "+role)
 	}
 	t.Cleanup(func() {
 		// Roles are cluster-wide: drop it before the database goes away.
@@ -485,6 +496,13 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 	if _, err := serve.ListQuizQuestions(ctx, QuizFilter{Status: QuizRevealed}); err != nil {
 		t.Errorf("list as the serve role: %v", err)
 	}
+	// Permission is checked before the foreign key, so an unknown question id
+	// still reports the missing privilege.
+	var pgErr *pgconn.PgError
+	if _, err := pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+		VALUES (1, 'muse', 'serve', 'test')`); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Errorf("serve role insert into quiz_author_corrections = %v, want insufficient privilege", err)
+	}
 	for _, table := range quizTables {
 		for _, sql := range []string{"DELETE FROM factortrail." + table, "TRUNCATE factortrail." + table + " CASCADE",
 			"ALTER TABLE factortrail." + table + " DISABLE TRIGGER ALL"} {
@@ -492,5 +510,275 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 				t.Errorf("serve role: %s succeeded", sql)
 			}
 		}
+	}
+}
+
+// Every read that shows an author uses the latest correction and keeps the
+// stored author beside it; a question without one shows its stored author.
+func TestQuizAuthorCorrectionsOverrideTheReads(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	corrected := saveQuiz(t, s, dbQuiz())
+	plain := saveQuiz(t, s, dbQuiz())
+	id := corrected.Question.ID
+	correct := func(author string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+			VALUES ($1, $2, 'operator', 'test')`, id, author); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func(want int64) QuizSummary {
+		t.Helper()
+		rows, err := s.ListQuizQuestions(ctx, QuizFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.ID == want {
+				return r
+			}
+		}
+		t.Fatalf("question %d is not listed", want)
+		return QuizSummary{}
+	}
+	check := func(what, author string) {
+		t.Helper()
+		got, err := s.QuizQuestionByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := got.View(); got.Question.Author != author || v.Author != author || v.StoredAuthor != "claude" {
+			t.Errorf("%s: get author %q, view %q / stored %q; want %q and stored claude", what, got.Question.Author, v.Author, v.StoredAuthor, author)
+		}
+		if r := listed(id); r.Author != author || r.StoredAuthor != "claude" {
+			t.Errorf("%s: list author %q / stored %q; want %q and stored claude", what, r.Author, r.StoredAuthor, author)
+		}
+	}
+	// Before the reveal the view and the list are blind: no writer metadata.
+	if got, err := s.QuizQuestionByID(ctx, id); err != nil {
+		t.Fatal(err)
+	} else if v := got.View(); v.Author != "" || v.StoredAuthor != "" {
+		t.Errorf("unrevealed view shows author %q / stored %q", v.Author, v.StoredAuthor)
+	}
+	if r := listed(id); r.Author != "" || r.StoredAuthor != "" {
+		t.Errorf("unrevealed list shows author %q / stored %q", r.Author, r.StoredAuthor)
+	}
+	for _, q := range []int64{id, plain.Question.ID} {
+		if _, _, err := s.RevealQuizQuestion(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("no correction yet", "claude")
+	correct("muse")
+	check("one correction", "muse")
+	correct("dots")
+	check("the latest correction wins", "dots")
+	if r := listed(plain.Question.ID); r.Author != "claude" || r.StoredAuthor != "claude" {
+		t.Errorf("uncorrected question: list author %q / stored %q", r.Author, r.StoredAuthor)
+	}
+}
+
+// The database refuses a placeholder or a non-name author on a new question, even
+// when it is written without the Go checks.
+func TestQuizAuthorRuleIsEnforcedForNewRows(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	question := `INSERT INTO factortrail.quiz_questions (author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
+		VALUES ($1, 'UPBIT:BTCKRW', '1h', now() - interval '2 days', now() - interval '1 day', 'resolved', 'q')`
+	for _, author := range []string{"author", "AUTHOR", "Writer", "unknown", "Claude", "a", "dots service"} {
+		if _, err := s.pool.Exec(ctx, question, author); constraintOf(err) != "quiz_questions_author_name" {
+			t.Errorf("author %q: err = %v, want quiz_questions_author_name", author, err)
+		}
+	}
+	if _, err := s.pool.Exec(ctx, question, "muse"); err != nil {
+		t.Errorf("author muse: %v", err)
+	}
+}
+
+// Migration 0027 reverses only while no correction exists: the corrections are
+// the operator's record, so a down run with rows is refused.
+func TestQuizAuthorCorrectionsMigrationDown(t *testing.T) {
+	s, corrections := migratedThrough(t, "0027_quiz_author_corrections")
+	ctx := t.Context()
+	if err := s.MigrateDown(ctx, "0027_quiz_author_corrections"); err != nil {
+		t.Fatalf("down when empty: %v", err)
+	}
+	if applied, err := s.applyOne(ctx, corrections); err != nil || !applied {
+		t.Fatalf("up again = %v, %v", applied, err)
+	}
+
+	s = migrated(t)
+	d := saveQuiz(t, s, dbQuiz())
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+		VALUES ($1, 'muse', 'operator', 'test')`, d.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateDown(ctx, "0027_quiz_author_corrections"); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
+		t.Errorf("down with corrections = %v", err)
+	}
+}
+
+// A save whose read-back fails rolls the whole save back: the role below may
+// write the question and its items but cannot read the corrections, so the save
+// is refused and no question is left behind.
+func TestQuizSaveRollsBackWhenTheSavedReadFails(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	role := "ft_nocorr_" + hex.EncodeToString(buf)
+	grants := []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA factortrail TO " + role}
+	for _, table := range quizTables {
+		if table == "quiz_author_corrections" {
+			continue
+		}
+		grants = append(grants, "GRANT SELECT, INSERT ON factortrail."+table+" TO "+role)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(ctx, "DROP OWNED BY "+role)
+		_, _ = s.pool.Exec(ctx, "DROP ROLE IF EXISTS "+role)
+	})
+	for _, sql := range grants {
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	cfg := s.pool.Config()
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	serve := &Store{pool: pool}
+	before := countRows(t, s, "quiz_questions")
+	if _, err := serve.SaveQuizQuestion(ctx, dbQuiz()); err == nil {
+		t.Fatal("save with an unreadable corrections table succeeded")
+	}
+	if got := countRows(t, s, "quiz_questions"); got != before {
+		t.Errorf("failed save left %d questions, want %d", got, before)
+	}
+	if got := countRows(t, s, "quiz_items"); got != 0 {
+		t.Errorf("failed save left %d items", got)
+	}
+}
+
+// Migration 0027 seeds the operator's eight corrections only onto rows that match
+// every fact the operator read: id, stored placeholder author, created_at, symbol,
+// tf and cutoff_at. A row that differs in any fact, an already attributed row and
+// an unrelated placeholder are left alone, and no stored author changes.
+func TestQuizAuthorCorrectionSeedMapsOnlyMatchingRows(t *testing.T) {
+	s, _ := migratedThrough(t, "0026_quiz_writers")
+	ctx := t.Context()
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seed Migration
+	for _, m := range all {
+		if m.Version == "0027_quiz_author_corrections" {
+			seed = m
+		}
+	}
+	type legacy struct {
+		author, symbol, tf string
+		createdAt, cutoff  string
+	}
+	// created_at is stamped by the server clock, so the test writes it with the
+	// stamp trigger disabled for the owner, then restores it.
+	rows := map[int64]legacy{
+		6:  {"AUTHOR", "BINANCE:BTCUSDT", "4h", "2026-12-17 08:38:10.473026+00", "2026-06-10 00:00:00+00"},
+		7:  {"AUTHOR", "BINANCE:ETHUSDT", "4h", "2026-12-17 08:38:13.760728+00", "2026-05-20 00:00:00+00"},
+		8:  {"AUTHOR", "BINANCE:BNBUSDT", "1h", "2026-12-17 08:38:16.693193+00", "2026-12-17 08:00:00+00"}, // symbol differs: not this deployment's row
+		9:  {"AUTHOR", "UPBIT:BTCKRW", "1h", "2026-12-17 08:38:19.757714+00", "2026-12-17 08:00:00+00"},
+		20: {"AUTHOR", "BINANCE:BTCUSDT", "4h", "2026-12-17 09:38:56.471487+00", "2026-06-10 00:00:00+00"},
+		21: {"AUTHOR", "BINANCE:ETHUSDT", "4h", "2026-12-17 09:38:57.567373+00", "2026-05-20 00:00:00+00"},
+		22: {"AUTHOR", "BINANCE:SOLUSDT", "1h", "2026-12-17 09:38:58.377995+00", "2026-12-17 09:00:00+00"},
+		23: {"AUTHOR", "UPBIT:BTCKRW", "1h", "2026-12-17 09:38:59.073946+00", "2026-12-17 09:00:00+00"},
+		30: {"author", "UPBIT:BTCKRW", "1h", "2026-12-17 09:40:00+00", "2026-12-17 09:00:00+00"}, // unrelated placeholder
+	}
+	if _, err := s.pool.Exec(ctx, "ALTER TABLE factortrail.quiz_questions DISABLE TRIGGER quiz_questions_stamp"); err != nil {
+		t.Fatal(err)
+	}
+	for id, r := range rows {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_questions (id, created_at, author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
+			OVERRIDING SYSTEM VALUE VALUES ($1, $2::timestamptz, $3, $4, $5, $6::timestamptz, $6::timestamptz + interval '1 day', 'live', 'q')`,
+			id, r.createdAt, r.author, r.symbol, r.tf, r.cutoff); err != nil {
+			t.Fatalf("legacy row %d: %v", id, err)
+		}
+	}
+	if _, err := s.pool.Exec(ctx, "ALTER TABLE factortrail.quiz_questions ENABLE TRIGGER quiz_questions_stamp"); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := s.applyOne(ctx, seed); err != nil || !applied {
+		t.Fatalf("apply 0027 = %v, %v", applied, err)
+	}
+	got := map[int64]string{}
+	corrRows, err := s.pool.Query(ctx, `SELECT question_id, author FROM factortrail.quiz_author_corrections ORDER BY question_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for corrRows.Next() {
+		var id int64
+		var author string
+		if err := corrRows.Scan(&id, &author); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = author
+	}
+	corrRows.Close()
+	if err := corrRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]string{6: "muse", 7: "muse", 9: "muse", 20: "dots", 21: "dots", 22: "dots", 23: "dots"}
+	if !maps.Equal(got, want) {
+		t.Errorf("corrections = %v, want %v", got, want)
+	}
+	stored, err := s.pool.Query(ctx, `SELECT id, author FROM factortrail.quiz_questions ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stored.Next() {
+		var id int64
+		var author string
+		if err := stored.Scan(&id, &author); err != nil {
+			t.Fatal(err)
+		}
+		if author != rows[id].author {
+			t.Errorf("stored author of %d = %q, want %q unchanged", id, author, rows[id].author)
+		}
+	}
+	stored.Close()
+}
+
+// The writer comparison groups by the corrected author: a revealed question
+// stored under claude and corrected to muse is counted under muse only.
+func TestQuizWriterStatsGroupByTheCorrectedAuthor(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	d := saveQuiz(t, s, dbQuiz())
+	if _, _, err := s.RevealQuizQuestion(ctx, d.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+		VALUES ($1, 'muse', 'operator', 'test')`, d.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.QuizWriterStats(ctx, QuizWriterFilter{From: time.Now().Add(-time.Hour), To: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	for _, st := range stats {
+		seen[st.Author] = st.Written
+	}
+	if seen["muse"] != 1 || seen["claude"] != 0 {
+		t.Errorf("writer stats = %v, want muse written 1 and no claude row", seen)
 	}
 }
