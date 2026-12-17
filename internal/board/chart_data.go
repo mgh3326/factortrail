@@ -274,7 +274,7 @@ func buildChartData(v *chartView, in chartInput) {
 				jb.S, jb.Why = "partial", "분봉 수집 범위 미확인"
 			} else if hi, ok1 := exactPrice(b.HighS); ok1 {
 				if lo, ok2 := exactPrice(b.LowS); ok2 {
-					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !panelBarClose(b.At, b.End, step).After(now)}
+					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now)}
 				}
 				if o, okO := exactPrice(b.OpenS); okO && slotBars[slot].Known {
 					if c, okC := exactPrice(b.CloseS); okC {
