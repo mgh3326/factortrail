@@ -40,6 +40,16 @@ func declaresFirstHit(raw json.RawMessage) bool {
 	return len(trimmed) > 0 && string(trimmed) != "null"
 }
 
+// storedFirstHit reads the declared first_hit out of an item's stored evidence,
+// nil when the item declares none.
+func storedFirstHit(evidence json.RawMessage) json.RawMessage {
+	var e quizEvidence
+	if json.Unmarshal(evidence, &e) != nil || !declaresFirstHit(e.FirstHit) {
+		return nil
+	}
+	return e.FirstHit
+}
+
 // normalizeFirstHit validates an item's first_hit declaration and returns its
 // canonical JSON, or nil when the item declares none.
 func normalizeFirstHit(item QuizItem) (json.RawMessage, error) {

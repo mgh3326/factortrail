@@ -157,6 +157,9 @@ type (
 	}
 	quizEvidence struct {
 		Anchors []QuizAnchor `json:"anchors"`
+		// FirstHit is an outcome_guess item's declared first_hit part, stored with
+		// the item's evidence; a caller never writes it in the evidence it sends.
+		FirstHit json.RawMessage `json:"first_hit,omitempty"`
 	}
 )
 
@@ -278,6 +281,9 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if err := decodeObject(item.Evidence, &evidence); err != nil {
 		return item, invalid("evidence is {anchors:[{bar_open_at, price?}]}")
 	}
+	if evidence.FirstHit != nil {
+		return item, invalid("first_hit is declared on the item, not in its evidence")
+	}
 	if len(evidence.Anchors) == 0 {
 		return item, invalid("evidence needs at least one anchor")
 	}
@@ -291,8 +297,18 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if item.AnswerKey, err = q.normalizedKey(item); err != nil {
 		return item, err
 	}
-	item.FirstHit, err = normalizeFirstHit(item)
-	return item, err
+	if item.FirstHit, err = normalizeFirstHit(item); err != nil {
+		return item, err
+	}
+	// A declared first_hit is stored in the item's evidence, the item's own JSON
+	// column, so the quiz tables keep their schema.
+	if item.FirstHit != nil {
+		evidence.FirstHit = item.FirstHit
+		if item.Evidence, err = json.Marshal(evidence); err != nil {
+			return item, err
+		}
+	}
+	return item, nil
 }
 
 // normalizedKey validates the answer key for the item's kind.

@@ -43,7 +43,7 @@ func firstHitBars(cutoff time.Time) BarLookup {
 // part from the stored bars of the window and grades the answers against it.
 // Without a bar lookup the reveal fails and writes nothing.
 func TestQuizFirstHitRevealGradesFromStoredBars(t *testing.T) {
-	s := newTestStore(t)
+	s := migrated(t)
 	ctx := t.Context()
 	cutoff := time.Now().UTC().Truncate(time.Hour).Add(-72 * time.Hour)
 	saved := saveQuiz(t, s, firstHitQuiz(cutoff))
@@ -88,7 +88,7 @@ func TestQuizFirstHitRevealGradesFromStoredBars(t *testing.T) {
 // does not hold reveals, and grades its first_hit parts ungraded rather than
 // none.
 func TestQuizFirstHitMissingBarsStayUngraded(t *testing.T) {
-	s := newTestStore(t)
+	s := migrated(t)
 	ctx := t.Context()
 	cutoff := time.Now().UTC().Truncate(time.Hour).Add(-72 * time.Hour)
 	saved := saveQuiz(t, s, firstHitQuiz(cutoff))

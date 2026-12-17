@@ -105,6 +105,21 @@ func TestFirstHitDeclaration(t *testing.T) {
 	if got := string(out.Items[0].FirstHit); got != `{"entry":"100","stop":"98","target":"106"}` {
 		t.Errorf("first_hit stored as %s", got)
 	}
+	// The declaration is stored in the item's evidence and read back from it.
+	if got := string(storedFirstHit(out.Items[0].Evidence)); got != `{"entry":"100","stop":"98","target":"106"}` {
+		t.Errorf("stored evidence reads first_hit as %s", got)
+	}
+	if storedFirstHit(json.RawMessage(quizEvidenceJSON)) != nil {
+		t.Error("an item without a declaration reads one")
+	}
+	// A caller cannot write the declaration into evidence directly.
+	smuggled := quizItem("channel", QuizOutcomeGuess, `{}`)
+	smuggled.Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"2026-03-01T00:00:00Z"}],"first_hit":{"entry":"100","stop":"98","target":"106"}}`)
+	liveSmuggled := testQuiz(smuggled)
+	liveSmuggled.Mode = QuizLive
+	if _, err := liveSmuggled.Normalized(); !errors.Is(err, ErrInvalid) {
+		t.Errorf("evidence carrying first_hit accepted: %v", err)
+	}
 
 	short := liveFirstHitItem(`{"entry":"100","stop":"102","target":"94"}`)
 	shortQ := testQuiz(short)
