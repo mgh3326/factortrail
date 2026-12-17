@@ -95,14 +95,15 @@ func (r TopDownReview) CheckNewGround(original []string) error {
 // ValidSessionRef reports whether ref can be stored.
 func ValidSessionRef(ref string) bool { return sessionRefRE.MatchString(ref) }
 
-const topDownRecordColumns = topDownPracticeColumns + `, source, session_ref`
+var topDownRecordColumns = topDownPracticeColumns + `, source, session_ref`
 
 func collectTopDownRecord(r pgx.CollectableRow) (rec TopDownRecord, err error) {
 	err = r.Scan(&rec.ID, &rec.Market, &rec.Symbol, &rec.HTF, &rec.HTFTrend, &rec.ZoneTF, &rec.TriggerTF,
 		&rec.ZoneStartAt, &rec.ZoneEndAt, &rec.ZoneTop, &rec.ZoneBottom, &rec.TriggerAt,
 		&rec.Direction, &rec.Entry, &rec.Stop, &rec.Target, &rec.Target2,
 		&rec.Deadline, &rec.Evidence, &rec.EvidenceOther, &rec.Note, &rec.OwnerEmail, &rec.SavedAt,
-		&rec.Platform, &rec.Source, &rec.SessionRef)
+		&rec.Platform, &rec.Criterion.Key, &rec.Criterion.Version,
+		&rec.Source, &rec.SessionRef)
 	return rec, err
 }
 
@@ -111,6 +112,9 @@ func collectTopDownRecord(r pgx.CollectableRow) (rec TopDownRecord, err error) {
 func (s *Store) InsertAssistantTopDownPractice(ctx context.Context, row TopDownPracticeRow, sessionRef string) (TopDownRecord, error) {
 	if !ValidSessionRef(sessionRef) {
 		return TopDownRecord{}, fmt.Errorf("%w: session_ref is at most 64 characters of A-Z a-z 0-9 _ . : -", ErrInvalid)
+	}
+	if err := row.Criterion.Validate(); err != nil {
+		return TopDownRecord{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -124,6 +128,8 @@ func (s *Store) InsertAssistantTopDownPractice(ctx context.Context, row TopDownP
 		columns, values = ", platform", ", $24"
 		args = append(args, row.Platform)
 	}
+	refNames, refValues, refArgs := row.Criterion.columns(len(args))
+	columns, values, args = columns+refNames, values+refValues, append(args, refArgs...)
 	rows, err := s.pool.Query(ctx, `INSERT INTO factortrail.chart_practice_top_down
 		(market, symbol, htf, htf_trend, zone_tf, trigger_tf, zone_start_at, zone_end_at,
 		 zone_top, zone_bottom, trigger_at, direction, entry, stop, target, target2,

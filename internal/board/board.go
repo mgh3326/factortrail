@@ -50,6 +50,9 @@ func WithLatestRunRefreshObserver(start func(context.Context) (context.Context, 
 
 type server struct {
 	criteria CriteriaStore
+	// criterionResults is nil unless WithCriterionResults enabled the page of
+	// per-version results.
+	criterionResults CriterionResultsReader
 	// deferred keeps scoring reads off page requests (WithDeferredScoring).
 	deferred       bool
 	source         Source
@@ -210,6 +213,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	views, err := template.New("").Funcs(template.FuncMap{
 		"hasStrategies":         func() bool { return s.strategies != nil },
 		"hasCriteria":           func() bool { return s.criteria != nil },
+		"hasCriterionResults":   func() bool { return s.criteria != nil && s.criterionResults != nil },
 		"practiceCriterionURL":  practiceCriterionURL,
 		"splitCriterionOptions": strings.Fields,
 		"hasPlans":              func() bool { return s.plans != nil },
@@ -273,6 +277,9 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		mux.HandleFunc("GET /criteria", s.trackRoute("criteria", s.criteriaPage))
 		mux.HandleFunc("GET /criteria/new", s.trackRoute("criteria.new", s.criterionForm))
 		mux.HandleFunc("POST /criteria/new", s.trackRoute("criteria.save", s.criterionForm))
+		if s.criterionResults != nil {
+			mux.HandleFunc("GET /criteria/{key}", s.trackRoute("criteria.results", s.criterionResultsPage))
+		}
 	}
 	mux.HandleFunc("GET /risk-reward-record", s.trackRoute("risk_reward_record", s.rrRecords))
 	mux.HandleFunc("POST /risk-reward-record", s.trackRoute("risk_reward_record.save", s.rrRecords))

@@ -315,6 +315,7 @@ func practicePendingItem(owner string, row predictions.TopDownPracticeRow, out t
 		OwnerEmail: owner, Source: ref.Source, SourceRef: ref.Ref, ReviewState: "draft", Fee: "0",
 		Market: row.Market, Symbol: row.Symbol, Side: map[string]string{"bull": "long", "bear": "short"}[row.Direction],
 		EntryPrice: row.Entry, InitialStop: row.Stop, Currency: storedPatternCurrency(row.Market, row.Symbol),
+		Criterion: row.Criterion,
 	}
 	for _, target := range []string{row.Target, row.Target2} {
 		if target != "" {
@@ -645,7 +646,7 @@ func (s server) journalPrefill(w http.ResponseWriter, r *http.Request, owner, ke
 	tags, tagErr := s.journal.ListTradeJournalTags(r.Context(), owner)
 	entry := item.Entry
 	page := journalFormPage{Title: "거래 일지 작성",
-		Form: buildJournalFormView("/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
+		Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
 	page.Form.Pending = key
 	if entry.InitialStop == "" {
 		page.Note = "원본 기록에 최초 손절가가 없습니다. R 계산에 필요하므로 직접 입력하세요."

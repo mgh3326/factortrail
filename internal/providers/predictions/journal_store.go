@@ -19,22 +19,25 @@ const journalOwnerExpr = "translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '
 // other advisory key this schema uses.
 const journalLockBase int64 = 0x7b_0000_0000_0000
 
-const tradeJournalColumns = `entry_id, version, owner_email, source, COALESCE(source_ref, ''),
+var tradeJournalColumns = `entry_id, version, owner_email, source, COALESCE(source_ref, ''),
 	market, symbol, side, opened_at, closed_at, entry_price::text, COALESCE(exit_price::text, ''),
 	COALESCE(initial_stop::text, ''), COALESCE(array_to_json(targets)::text, '[]'), COALESCE(tp_levels::text, '[]'),
 	COALESCE(quantity::text, ''), fee::text, COALESCE(pnl::text, ''), currency, COALESCE(emotion, ''), COALESCE(style, ''),
-	setup_tags, entry_reason, exit_reason, lesson, review_state, reviewed_at, saved_at, deleted`
+	setup_tags, entry_reason, exit_reason, lesson, review_state, reviewed_at, saved_at, deleted,
+	` + criterionRefColumns("trade_journal_entries")
 
-const insertTradeJournalVersionSQL = `INSERT INTO factortrail.trade_journal_entries
+func insertTradeJournalVersionSQL(refNames, refValues string) string {
+	return `INSERT INTO factortrail.trade_journal_entries
 	(entry_id, version, owner_email, source, source_ref, market, symbol, side, opened_at, closed_at,
 	 entry_price, exit_price, initial_stop, targets, tp_levels, quantity, fee, pnl, currency, emotion, style,
-	 setup_tags, entry_reason, exit_reason, lesson, review_state, deleted)
+	 setup_tags, entry_reason, exit_reason, lesson, review_state, deleted` + refNames + `)
 	VALUES ($1::bigint, $2::int, $3::text, $4::text, NULLIF($5::text, ''), $6::text, $7::text, $8::text,
 	 $9::timestamptz, $10::timestamptz, $11::text::numeric, NULLIF($12::text, '')::numeric, NULLIF($13::text, '')::numeric,
 	 ARRAY(SELECT x::numeric FROM unnest($14::text[]) WITH ORDINALITY AS t(x, n) ORDER BY n),
 	 $15::text::jsonb, NULLIF($16::text, '')::numeric, $17::text::numeric, NULLIF($18::text, '')::numeric, $19::text,
-	 NULLIF($20::text, ''), NULLIF($21::text, ''), $22::text[], $23::text, $24::text, $25::text, $26::text, $27::boolean)
+	 NULLIF($20::text, ''), NULLIF($21::text, ''), $22::text[], $23::text, $24::text, $25::text, $26::text, $27::boolean` + refValues + `)
 	RETURNING ` + tradeJournalColumns
+}
 
 type tradeJournalScanner interface {
 	Scan(dest ...any) error
@@ -48,7 +51,8 @@ func scanTradeJournalEntry(r tradeJournalScanner) (TradeJournalEntry, error) {
 		&e.Market, &e.Symbol, &e.Side, &e.OpenedAt, &closedAt, &e.EntryPrice, &e.ExitPrice,
 		&e.InitialStop, &targetJSON, &tpJSON, &e.Quantity, &e.Fee, &e.PnL, &e.Currency,
 		&e.Emotion, &e.Style, &e.SetupTags, &e.EntryReason, &e.ExitReason, &e.Lesson,
-		&e.ReviewState, &reviewedAt, &e.SavedAt, &e.Deleted)
+		&e.ReviewState, &reviewedAt, &e.SavedAt, &e.Deleted,
+		&e.Criterion.Key, &e.Criterion.Version)
 	if err != nil {
 		return TradeJournalEntry{}, err
 	}
@@ -109,11 +113,12 @@ func insertTradeJournalVersion(ctx context.Context, tx pgx.Tx, entry TradeJourna
 		c := entry.ClosedAt.UTC()
 		closedAt = &c
 	}
-	stored, err := scanTradeJournalEntry(tx.QueryRow(ctx, insertTradeJournalVersionSQL,
-		entry.EntryID, entry.Version, entry.OwnerEmail, entry.Source, entry.SourceRef, entry.Market, entry.Symbol,
-		entry.Side, entry.OpenedAt.UTC(), closedAt, entry.EntryPrice, entry.ExitPrice, entry.InitialStop,
-		entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
-		entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState, entry.Deleted))
+	refNames, refValues, refArgs := entry.Criterion.columns(27)
+	stored, err := scanTradeJournalEntry(tx.QueryRow(ctx, insertTradeJournalVersionSQL(refNames, refValues),
+		append([]any{entry.EntryID, entry.Version, entry.OwnerEmail, entry.Source, entry.SourceRef, entry.Market, entry.Symbol,
+			entry.Side, entry.OpenedAt.UTC(), closedAt, entry.EntryPrice, entry.ExitPrice, entry.InitialStop,
+			entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
+			entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState, entry.Deleted}, refArgs...)...))
 	if err != nil {
 		return TradeJournalEntry{}, mapError(err)
 	}
