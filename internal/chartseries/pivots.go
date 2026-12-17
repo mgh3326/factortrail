@@ -109,7 +109,9 @@ func Detect(q Request, bars []Bar) Detection {
 			continue
 		}
 		last, prev := rows[len(rows)-1], rows[len(rows)-2]
-		live := q.TF == "1d" || !last.EndsSeries && q.AsOf.Sub(last.End) < 2*time.Hour
+		// The candidate stays while the bar after the last one is still forming:
+		// two hours for 1h bars, and a whole bar for longer ones.
+		live := q.TF == "1d" || !last.EndsSeries && q.AsOf.Sub(last.End) < max(2*time.Hour, last.End.Sub(last.At))
 		if live && follows(prev, last) && prev.usable() && last.usable() {
 			switch prev.high.Cmp(last.high) {
 			case -1:
