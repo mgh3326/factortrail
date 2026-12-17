@@ -2,7 +2,7 @@
 {{template "start" "거래 일지"}}
 <h1>거래 일지</h1>
 <p class="muted">실제 매매와 연습 매매의 진입·청산 근거와 배운 점을 기록합니다.</p>
-<p><a href="/journal/new">거래 일지 작성</a></p>
+<p><a href="/journal/new">거래 일지 작성</a>{{if .ShowPending}} · <a href="/journal/pending">작성 대기</a>{{end}}</p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
 <form method="get" action="/journal" class="chart-pos-form journal-filter" aria-label="거래 일지 필터">
   <div class="chart-pos-row">
@@ -47,6 +47,7 @@
 <h1>{{.Title}}</h1>
 <p><a href="/journal">거래 일지 목록</a></p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
+{{with .Note}}<p class="empty">{{.}}</p>{{end}}
 {{template "journal-entry-form" .Form}}
 <script defer src="{{asset "journal.js"}}"></script>
 {{template "end"}}
@@ -62,10 +63,10 @@
   <dl class="strategy-facts">
     <dt>진입 시각</dt><dd>{{.OpenedText}}</dd>
     <dt>청산 시각</dt><dd>{{.ClosedAtText}}</dd>
-    <dt>진입가 · 청산가 · 최초 손절가</dt><dd>{{.Entry.EntryPrice}} · {{with .Entry.ExitPrice}}{{.}}{{else}}—{{end}} · {{.Entry.InitialStop}}</dd>
+    <dt>진입가 · 청산가 · 최초 손절가</dt><dd>{{.Entry.EntryPrice}} · {{with .Entry.ExitPrice}}{{.}}{{else}}—{{end}} · {{with .Entry.InitialStop}}{{.}}{{else}}알 수 없음{{end}}</dd>
     <dt>목표가</dt><dd>{{.TargetsText}}</dd>
     <dt>청산 분할 계획</dt><dd>{{.TPText}}</dd>
-    <dt>수량 · 수수료 · 통화</dt><dd>{{.Entry.Quantity}} · {{.Entry.Fee}} · {{.Entry.Currency}}</dd>
+    <dt>수량 · 수수료 · 통화</dt><dd>{{with .Entry.Quantity}}{{.}}{{else}}—{{end}} · {{.Entry.Fee}} · {{.Entry.Currency}}</dd>
     <dt>손익</dt><dd>{{.PnL}}</dd>
     <dt>수익률</dt><dd>{{.ReturnPct}}</dd>
     <dt>R</dt><dd>{{.R}}</dd>
@@ -94,6 +95,7 @@
 {{$e := .Entry}}
 <form class="chart-pos-form journal-entry-form" method="post" action="{{.Action}}" data-journal-form data-journal-risk-url="/journal/risk-preview">
   <input type="hidden" name="base_version" value="{{$e.Version}}">
+  {{with .Pending}}<input type="hidden" name="pending" value="{{.}}">{{end}}
   <fieldset class="top-down-fields">
     <legend>종목과 방향</legend>
     <label>시장 <select name="market" required>{{range .Markets}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
@@ -121,7 +123,7 @@
   </fieldset>
   <fieldset class="top-down-fields">
     <legend>수량과 손익</legend>
-    <label>수량 <input name="quantity" inputmode="decimal" value="{{$e.Quantity}}" required></label>
+    <label>수량{{if eq $e.Source "practice"}}(연습은 비워 둘 수 있음){{end}} <input name="quantity" inputmode="decimal" value="{{$e.Quantity}}"{{if ne $e.Source "practice"}} required{{end}}></label>
     <label>수수료 <input name="fee" inputmode="decimal" value="{{$e.Fee}}" required></label>
     <label>손익(비우면 계산) <input name="pnl" inputmode="decimal" value="{{$e.PnL}}"></label>
     <p class="muted chart-note">손익을 비우면 청산가·진입가·수량·수수료로 계산합니다. 수익률은 손익 ÷ (진입가 × 수량)입니다.</p>
@@ -139,4 +141,57 @@
   </fieldset>
   <button type="submit">{{.SubmitLabel}}</button>
 </form>
+{{end}}
+
+{{define "journal-pending"}}
+{{template "start" "일지 작성 대기"}}
+<h1>일지 작성 대기</h1>
+<p><a href="/journal">거래 일지 목록</a></p>
+<p class="muted">청산된 실거래(최근 {{.Days}}일)와 결과가 정해진 연습 기록 중 일지가 없는 항목입니다. 건너뛴 항목은 일지 통계에 들어가지 않습니다. 두 번에 나눠 청산한 연습은 같은 R이 되는 평균 청산가로 보여줍니다.</p>
+{{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
+{{if .Loaded}}
+{{if .SkipKeys}}<form method="post" action="/journal/pending/act" class="chart-pos-form">
+  <input type="hidden" name="days" value="{{.Days}}">{{range .SkipKeys}}<input type="hidden" name="item" value="{{.}}">{{end}}
+  <button type="submit" name="action" value="skip">전체 건너뛰기</button>
+</form>{{end}}
+{{if .RecordKeys}}<form method="post" action="/journal/pending/act" class="chart-pos-form">
+  <input type="hidden" name="days" value="{{.Days}}">{{range .RecordKeys}}<input type="hidden" name="item" value="{{.}}">{{end}}
+  <button type="submit" name="action" value="record">전체 기록하기</button>
+</form>{{end}}
+{{range .Sections}}{{$section := .}}<section class="movers">
+  <h2>{{.Title}}</h2>
+  {{range .Notes}}<p class="empty" role="alert">{{.}}</p>{{end}}
+  {{if .Items}}<div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">종목</th><th scope="col">방향</th><th scope="col">진입 시각</th><th scope="col">청산 시각</th><th scope="col">진입가</th><th scope="col">청산가</th><th scope="col">수량</th><th scope="col">{{.ResultHeading}}</th><th scope="col">출처</th><th scope="col">처리</th></tr></thead>
+    <tbody>{{range .Items}}<tr>
+      <th scope="row">{{.Symbol}}</th>
+      <td>{{.SideLabel}}</td><td>{{.OpenedText}}</td><td>{{.ClosedText}}</td><td>{{.EntryText}}</td><td>{{.ExitText}}</td><td>{{.QuantityText}}</td><td>{{.ResultText}}</td><td>{{.SourceLabel}}</td>
+      <td>{{if .Key}}<form method="post" action="/journal/pending/act">
+        <input type="hidden" name="days" value="{{$section.Days}}"><input type="hidden" name="item" value="{{.Key}}">
+        <button type="submit" name="action" value="skip">건너뛰기</button>
+        <button type="submit" name="action" value="record"{{if .Blocked}} disabled{{end}}>기록만</button>
+      </form><a href="{{.WriteURL}}">일지 작성</a>{{end}}{{with .Blocked}}<small class="muted">{{.}}</small>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else if not .Notes}}<p class="muted">대기 중인 항목이 없습니다.</p>{{end}}
+</section>{{end}}
+{{if .MoreDays}}<form method="get" action="/journal/pending" class="chart-pos-form">
+  <input type="hidden" name="days" value="{{.MoreDays}}">
+  <button type="submit">더 불러오기</button>
+</form>{{end}}
+{{if .Skipped}}<section class="movers">
+  <h2>건너뛴 항목</h2>
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">종목</th><th scope="col">진입 시각</th><th scope="col">출처</th><th scope="col">건너뛴 시각</th><th scope="col">처리</th></tr></thead>
+    <tbody>{{range .Skipped}}<tr>
+      <th scope="row">{{.Symbol}}</th><td>{{.OpenedText}}</td><td>{{.SourceLabel}}</td><td>{{.SkippedText}}</td>
+      <td><form method="post" action="/journal/pending/act">
+        <input type="hidden" name="days" value="{{$.Days}}"><input type="hidden" name="item" value="{{.Key}}">
+        <button type="submit" name="action" value="undo">되돌리기</button>
+      </form></td>
+    </tr>{{end}}</tbody>
+  </table></div>
+</section>{{end}}
+{{end}}
+{{template "end"}}
 {{end}}

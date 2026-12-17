@@ -866,8 +866,8 @@ GRANT USAGE ON SEQUENCE factortrail.criteria_id_seq TO ft_serve;
 생기고 `/journal`, `/journal/new`, `/journal/{id}`를 쓸 수 있습니다. 기록은
 `factortrail.trade_journal_entries`에 버전 단위로 추가만 되며 최신 버전이
 현재 값이고 삭제는 `deleted=true`인 무덤 버전입니다. 저장할 때마다 같은
-`entry_id`에 다음 `version`이 추가됩니다. `source`는 지금 `manual`만 쓰고
-`live`·`practice`는 가져오기 작업용으로 비워 둡니다. R배수, 결과(`win`,
+`entry_id`에 다음 `version`이 추가됩니다. `source`는 직접 작성하면 `manual`,
+작성 대기 화면에서 가져오면 `live`·`practice`입니다(아래). R배수, 결과(`win`,
 `draw`, `loss`; `|R| < 0.05`는 `draw`), 손익(`pnl`이 비면 가격·수량·수수료로
 계산), 수익률은 저장하지 않고 Go에서 계산합니다. 복기 상태는 `draft`,
 `written`, `reviewed`이며 “복기 완료”는 `reviewed` 새 버전을 추가합니다.
@@ -897,6 +897,39 @@ FROM unnest(ARRAY['trade_journal_entries', 'trade_journal_tags']) AS t,
 `factortrail migrate --down 0018_trade_journal`을 실행합니다. 이 되돌리기는
 두 표가 모두 비어 있을 때만 적용됩니다. DB 테스트(`internal/providers/predictions/journal_db_test.go`)는
 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며 CI에서 실행됩니다.
+
+### 거래 일지 작성 대기 (hk 9275)
+
+`/journal/pending`은 일지가 없는 청산 실거래와 결과가 정해진 하향식 연습을
+보여줍니다. 실거래는 AT `retro_trades`에서 최근 30일(“더 불러오기”로 30일씩,
+최대 365일)을 읽고, 연습은 `chart_practice_top_down`의 본인 기록 전부를 봉으로
+판정합니다. 항목의 키는 `source_ref`(실거래 `trade_ref`, 연습 기록 id)이며,
+삭제되지 않은 일지나 건너뛰기가 있으면 대기에서 빠집니다.
+
+- “건너뛰기”와 “되돌리기”는 `trade_journal_skips`에 행을 추가만 하며 최신
+  행이 현재 상태입니다. 건너뛴 항목은 일지가 아니므로 통계에 들어가지
+  않습니다.
+- “기록만”은 숫자만 담은 `draft` 일지를 만듭니다. 원본에 최초 손절가가 없는
+  실거래는 `initial_stop`을 NULL로 두어 R을 알 수 없음으로 남기고, 작성하거나
+  복기하려면 손절가를 입력해야 합니다. 연습 일지는 수량이 없습니다(NULL).
+  두 번에 나눠 청산한 연습은 같은 R이 되는 평균 청산가를 저장합니다.
+- 고정된 retro/v1 계약에는 손절가 필드가 없어, 지금은 실거래의 손절가를 늘
+  직접 입력합니다.
+- 조회가 실패하거나 결과가 불완전하면 화면에 알리고 “대기 없음”으로 표시하지
+  않습니다.
+
+승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행해
+`0019_trade_journal_skips`를 적용하고 아래 권한을 부여하세요.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.trade_journal_skips TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.trade_journal_skips', 'SELECT') AND
+       has_table_privilege('ft_serve', 'factortrail.trade_journal_skips', 'INSERT') AS skips_ready;
+```
+
+되돌리려면 새 보드를 멈추거나 이전 이미지로 되돌린 뒤
+`factortrail migrate --down 0019_trade_journal_skips`를 실행합니다. 건너뛰기
+행이나 손절가·수량이 빈 일지가 있으면 거부합니다.
 
 ### Run-stored events
 

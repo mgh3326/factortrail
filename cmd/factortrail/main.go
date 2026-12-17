@@ -450,6 +450,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		krxCalendar := newKRXSessionCalendar(provider)
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
+		opts = append(opts, board.WithLiveTrades(provider))
 		opts = append(opts, board.WithChartContextCalendar(provider))
 		if chartStore != nil {
 			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}
