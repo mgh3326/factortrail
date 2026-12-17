@@ -250,6 +250,12 @@ func TestTradeJournalValidateVocabularyRefusals(t *testing.T) {
 		}, nil},
 		{"zero quantity", func(e *TradeJournalEntry) { e.Quantity = "0" }, nil},
 		{"bad quantity", func(e *TradeJournalEntry) { e.Quantity = "ten" }, nil},
+		{"quantity beyond numeric precision", func(e *TradeJournalEntry) {
+			e.Quantity = "0." + strings.Repeat("0", tradeJournalMaxFractionDigits) + "1"
+		}, nil},
+		{"pnl beyond numeric precision", func(e *TradeJournalEntry) {
+			e.PnL = "-0." + strings.Repeat("0", tradeJournalMaxFractionDigits) + "1"
+		}, nil},
 		{"negative fee", func(e *TradeJournalEntry) { e.Fee = "-1" }, nil},
 		{"empty fee", func(e *TradeJournalEntry) { e.Fee = "" }, nil},
 		{"bad pnl", func(e *TradeJournalEntry) { e.PnL = "abc" }, nil},

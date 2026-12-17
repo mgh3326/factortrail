@@ -2,6 +2,7 @@
 {{template "start" "거래 일지"}}
 <h1>거래 일지</h1>
 <p class="muted">실제 매매와 연습 매매의 진입·청산 근거와 배운 점을 기록합니다.</p>
+<p><a href="/journal/new">거래 일지 작성</a></p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
 <form method="get" action="/journal" class="chart-pos-form journal-filter" aria-label="거래 일지 필터">
   <div class="chart-pos-row">
@@ -35,7 +36,7 @@
     <label>새 태그 <input name="label" maxlength="20" required></label>
     <button type="submit">태그 추가</button>
   </form>
-  {{if .OwnerTags}}<ul class="journal-tags">{{range .OwnerTags}}<li>{{.Label}} <form method="post" action="/journal/tags/retire"><input type="hidden" name="id" value="{{.ID}}"><button type="submit">숨기기</button></form></li>{{end}}</ul>
+  {{if .OwnerTags}}<div class="journal-tags">{{range .OwnerTags}}<span class="journal-tag">{{.Label}} <form method="post" action="/journal/tags/retire"><input type="hidden" name="id" value="{{.ID}}"><button type="submit">숨기기</button></form></span>{{end}}</div>
   {{else}}<p class="muted">내 태그가 없습니다.</p>{{end}}
 </section>
 {{template "end"}}
@@ -55,7 +56,7 @@
 {{template "start" .Heading}}
 <h1>{{.Heading}}</h1>
 <p><a href="/journal">거래 일지 목록</a></p>
-{{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
+{{$entry := .Entry}}{{with .Error}}<p class="empty" role="alert">{{.}}{{if $entry.EntryID}} <a href="/journal/{{$entry.EntryID}}">최신 내용 새로고침</a>{{end}}</p>{{end}}
 <section class="movers" aria-labelledby="journal-detail-title">
   <h2 id="journal-detail-title">{{.Entry.Symbol}} · {{.SideLabel}} <small class="muted">{{.MarketLabel}}{{with .StyleLabel}} · {{.}}{{end}}{{with .EmotionLabel}} · {{.}}{{end}}</small></h2>
   <dl class="strategy-facts">
@@ -92,6 +93,7 @@
 {{define "journal-entry-form"}}
 {{$e := .Entry}}
 <form class="chart-pos-form journal-entry-form" method="post" action="{{.Action}}" data-journal-form data-journal-risk-url="/journal/risk-preview">
+  <input type="hidden" name="base_version" value="{{$e.Version}}">
   <fieldset class="top-down-fields">
     <legend>종목과 방향</legend>
     <label>시장 <select name="market" required>{{range .Markets}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>

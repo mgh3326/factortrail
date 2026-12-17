@@ -60,6 +60,7 @@ func TestTradeJournalStoreRoundTripAndVersioning(t *testing.T) {
 
 	edited := journalDBRow()
 	edited.EntryID = first.EntryID
+	edited.Version = first.Version
 	edited.Lesson = "revised synthetic lesson"
 	secondVersion, err := s.SaveTradeJournalEntry(ctx, edited)
 	if err != nil {
@@ -71,6 +72,17 @@ func TestTradeJournalStoreRoundTripAndVersioning(t *testing.T) {
 	got, err = s.GetTradeJournalEntry(ctx, "owner@example.com", first.EntryID)
 	if err != nil || got.Version != 2 || got.Lesson != edited.Lesson {
 		t.Fatalf("Get after edit = %+v, %v", got, err)
+	}
+	stale := journalDBRow()
+	stale.EntryID = first.EntryID
+	stale.Version = first.Version
+	stale.Lesson = "stale synthetic lesson"
+	if _, err := s.SaveTradeJournalEntry(ctx, stale); !errors.Is(err, ErrTradeJournalConflict) {
+		t.Fatalf("stale edit error = %v, want ErrTradeJournalConflict", err)
+	}
+	got, err = s.GetTradeJournalEntry(ctx, "owner@example.com", first.EntryID)
+	if err != nil || got.Version != 2 || got.Lesson != edited.Lesson {
+		t.Fatalf("stale edit changed current entry = %+v, %v", got, err)
 	}
 
 	otherEntry := journalDBRow()

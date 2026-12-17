@@ -110,6 +110,9 @@ func (m *memJournal) SaveTradeJournalEntry(_ context.Context, entry predictions.
 		if !ok || current.Deleted || !journalOwnerMatch(current.OwnerEmail, entry.OwnerEmail) {
 			return predictions.TradeJournalEntry{}, predictions.ErrTradeJournalNotFound
 		}
+		if entry.Version != current.Version {
+			return predictions.TradeJournalEntry{}, predictions.ErrTradeJournalConflict
+		}
 		entry.Version = current.Version + 1
 		entry.OwnerEmail = current.OwnerEmail
 	}
@@ -251,7 +254,7 @@ func TestJournalListFiltersPaginationAndTags(t *testing.T) {
 
 	body := request(t, h, http.MethodGet, "/journal", false, http.StatusOK)
 	requireText(t, body, "거래 일지", `<a href="/journal">거래 일지</a>`, `<a href="/journal/25">S25</a>`,
-		"이익", "2R", "78 USDT", "19.5%", "복기 완료", `href="/journal?page=2"`, "내 설정 태그", "my setup",
+		`<a href="/journal/new">거래 일지 작성</a>`, "이익", "2R", "78 USDT", "19.5%", "복기 완료", `href="/journal?page=2"`, "내 설정 태그", "my setup",
 		`action="/journal/tags"`, `action="/journal/tags/retire"`, `name="id" value="1"`)
 	rejectText(t, body, "old tag")
 	if strings.Index(body, "<a href=\"/journal/25\">S25</a>") > strings.Index(body, "<a href=\"/journal/6\">S06</a>") {
@@ -421,11 +424,12 @@ func TestJournalDetailEditReviewAndPreview(t *testing.T) {
 
 	detail := request(t, h, http.MethodGet, "/journal/7", false, http.StatusOK)
 	requireText(t, detail, "거래 일지 상세", "SYNTH", "롱", "국내", "2R", "이익", "195 KRW", "19.5%",
-		"first lesson", `action="/journal/7"`, `action="/journal/7/review"`, "복기 완료")
+		"first lesson", `action="/journal/7"`, `action="/journal/7/review"`, "복기 완료", `name="base_version" value="1"`)
 	request(t, h, http.MethodGet, "/journal/999", false, http.StatusNotFound)
 	request(t, h, http.MethodGet, "/journal/abc", false, http.StatusNotFound)
 
 	edit := validJournalPostForm()
+	edit.Set("base_version", "1")
 	edit.Set("exit_price", "85")
 	edit.Set("lesson", "edited lesson")
 	rec := journalPost(t, h, "/journal/7", edit, "http://example.com")
@@ -439,7 +443,21 @@ func TestJournalDetailEditReviewAndPreview(t *testing.T) {
 	requireText(t, detail, "edited lesson", "-1.5R", "손실", "-155 KRW", "-15.5%")
 	rejectText(t, detail, "first lesson")
 
+	stale := validJournalPostForm()
+	stale.Set("base_version", "1")
+	stale.Set("exit_price", "85")
+	stale.Set("lesson", "stale draft lesson")
+	rec = journalPost(t, h, "/journal/7", stale, "http://example.com")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "다른 화면에서 이 일지가 먼저 바뀌었습니다") ||
+		!strings.Contains(rec.Body.String(), "stale draft lesson") || !strings.Contains(rec.Body.String(), `<details open>`) {
+		t.Fatalf("stale edit = %d %.800s", rec.Code, rec.Body.String())
+	}
+	if current := mem.entries[7]; current.Version != 2 || current.Lesson != "edited lesson" {
+		t.Fatalf("stale edit changed entry = %+v", current)
+	}
+
 	bad := validJournalPostForm()
+	bad.Set("base_version", "2")
 	bad.Set("initial_stop", "110")
 	rec = journalPost(t, h, "/journal/7", bad, "http://example.com")
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "입력값을 확인하세요") ||
@@ -494,6 +512,15 @@ func TestJournalDetailEditReviewAndPreview(t *testing.T) {
 		"market": {"binance"}, "side": {"short"}, "entry_price": {"100"}, "initial_stop": {"110"}, "target_1": {"90"},
 	}, "http://example.com")
 	requireText(t, shortPreview.Body.String(), "1차 목표 · 1R", "1.5R 미만")
+	slotPreview := journalPost(t, h, "/journal/risk-preview", url.Values{
+		"market": {"kr"}, "side": {"long"}, "entry_price": {"100"}, "initial_stop": {"90"},
+		"target_1": {""}, "target_2": {"103"}, "target_3": {""},
+	}, "http://example.com")
+	if slotPreview.Code != http.StatusOK {
+		t.Fatalf("slot preview = %d %s", slotPreview.Code, slotPreview.Body.String())
+	}
+	requireText(t, slotPreview.Body.String(), "2차 목표 · 0.3R", "1.5R 미만")
+	rejectText(t, slotPreview.Body.String(), "1차 목표")
 	emptyPreview := journalPost(t, h, "/journal/risk-preview", url.Values{"market": {"kr"}}, "http://example.com")
 	if emptyPreview.Code != http.StatusOK || strings.TrimSpace(emptyPreview.Body.String()) != "" {
 		t.Fatalf("incomplete preview = %d %q", emptyPreview.Code, emptyPreview.Body.String())

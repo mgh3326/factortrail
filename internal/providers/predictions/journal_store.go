@@ -28,12 +28,12 @@ const tradeJournalColumns = `entry_id, version, owner_email, source, COALESCE(so
 const insertTradeJournalVersionSQL = `INSERT INTO factortrail.trade_journal_entries
 	(entry_id, version, owner_email, source, source_ref, market, symbol, side, opened_at, closed_at,
 	 entry_price, exit_price, initial_stop, targets, tp_levels, quantity, fee, pnl, currency, emotion, style,
-	 setup_tags, entry_reason, exit_reason, lesson, review_state)
+	 setup_tags, entry_reason, exit_reason, lesson, review_state, deleted)
 	VALUES ($1::bigint, $2::int, $3::text, $4::text, NULLIF($5::text, ''), $6::text, $7::text, $8::text,
 	 $9::timestamptz, $10::timestamptz, $11::text::numeric, NULLIF($12::text, '')::numeric, $13::text::numeric,
 	 ARRAY(SELECT x::numeric FROM unnest($14::text[]) WITH ORDINALITY AS t(x, n) ORDER BY n),
 	 $15::text::jsonb, $16::text::numeric, $17::text::numeric, NULLIF($18::text, '')::numeric, $19::text,
-	 NULLIF($20::text, ''), NULLIF($21::text, ''), $22::text[], $23::text, $24::text, $25::text, $26::text)
+	 NULLIF($20::text, ''), NULLIF($21::text, ''), $22::text[], $23::text, $24::text, $25::text, $26::text, $27::boolean)
 	RETURNING ` + tradeJournalColumns
 
 type tradeJournalScanner interface {
@@ -113,7 +113,7 @@ func insertTradeJournalVersion(ctx context.Context, tx pgx.Tx, entry TradeJourna
 		entry.EntryID, entry.Version, entry.OwnerEmail, entry.Source, entry.SourceRef, entry.Market, entry.Symbol,
 		entry.Side, entry.OpenedAt.UTC(), closedAt, entry.EntryPrice, entry.ExitPrice, entry.InitialStop,
 		entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
-		entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState))
+		entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState, entry.Deleted))
 	if err != nil {
 		return TradeJournalEntry{}, mapError(err)
 	}
@@ -153,7 +153,9 @@ func latestTradeJournalTx(ctx context.Context, tx pgx.Tx, owner string, entryID 
 
 // SaveTradeJournalEntry appends a version row. A zero EntryID creates a new
 // entry id and version 1; a known EntryID appends version+1 under the entry's
-// advisory lock, requiring the same owner and a non-deleted current row.
+// advisory lock, requiring the same owner, a non-deleted current row, and
+// entry.Version equal to the current version (ErrTradeJournalConflict when
+// the edit was based on an older version).
 func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEntry) (TradeJournalEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -168,6 +170,7 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 	if err := entry.Validate(ownerTags); err != nil {
 		return TradeJournalEntry{}, err
 	}
+	entry.Deleted = false
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return TradeJournalEntry{}, mapError(err)
@@ -188,6 +191,9 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 		}
 		if current.Deleted {
 			return TradeJournalEntry{}, ErrTradeJournalNotFound
+		}
+		if entry.Version != current.Version {
+			return TradeJournalEntry{}, ErrTradeJournalConflict
 		}
 		entry.OwnerEmail = current.OwnerEmail
 		entry.Version = current.Version + 1
@@ -232,7 +238,7 @@ func (s *Store) GetTradeJournalEntry(ctx context.Context, owner string, entryID 
 func (s *Store) ListTradeJournalEntries(ctx context.Context, owner string) ([]TradeJournalEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, `SELECT `+tradeJournalColumns+` FROM (
+	rows, err := s.pool.Query(ctx, `SELECT * FROM (
 		SELECT DISTINCT ON (entry_id) `+tradeJournalColumns+`
 		FROM factortrail.trade_journal_entries
 		WHERE `+journalOwnerExpr+` = translate($1::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')

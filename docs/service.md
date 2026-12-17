@@ -884,14 +884,18 @@ GRANT SELECT, INSERT ON factortrail.trade_journal_entries TO ft_serve;
 GRANT SELECT, INSERT ON factortrail.trade_journal_tags TO ft_serve;
 GRANT UPDATE (retired_at) ON factortrail.trade_journal_tags TO ft_serve;
 GRANT USAGE ON SEQUENCE factortrail.trade_journal_entry_id_seq TO ft_serve;
-SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AS journal_ready
+SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AND
+       has_column_privilege('ft_serve', 'factortrail.trade_journal_tags', 'retired_at', 'UPDATE') AND
+       has_sequence_privilege('ft_serve', 'factortrail.trade_journal_entry_id_seq', 'USAGE')
+       AS journal_ready
 FROM unnest(ARRAY['trade_journal_entries', 'trade_journal_tags']) AS t,
      unnest(ARRAY['SELECT', 'INSERT']) AS p;
 ```
 
-`journal_ready`가 `true`인지 확인한 뒤 승격합니다. 되돌리기는
-`factortrail migrate --down 0018_trade_journal`이며 두 표가 모두 비어 있을
-때만 적용됩니다. DB 테스트(`internal/providers/predictions/journal_db_test.go`)는
+`journal_ready`가 `true`인지 확인한 뒤 승격합니다. 되돌리기 전에 거래 일지를
+켠 보드를 멈추거나 이전 이미지로 되돌린 뒤
+`factortrail migrate --down 0018_trade_journal`을 실행합니다. 이 되돌리기는
+두 표가 모두 비어 있을 때만 적용됩니다. DB 테스트(`internal/providers/predictions/journal_db_test.go`)는
 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며 CI에서 실행됩니다.
 
 ### Run-stored events

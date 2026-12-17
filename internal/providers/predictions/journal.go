@@ -43,10 +43,31 @@ const (
 // another owner, or a missing or retired owner tag.
 var ErrTradeJournalNotFound = errors.New("trade journal not found")
 
+// ErrTradeJournalConflict reports an edit based on an older entry version;
+// the caller must reload the current version before saving again.
+var ErrTradeJournalConflict = errors.New("trade journal version conflict")
+
+const (
+	tradeJournalMaxIntegerDigits  = 131072
+	tradeJournalMaxFractionDigits = 16383
+)
+
 var (
 	tradeJournalUnsignedRE = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 	tradeJournalSignedRE   = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 )
+
+// tradeJournalDigitsInRange rejects decimals PostgreSQL numeric cannot store
+// before SetString allocates a large number.
+func tradeJournalDigitsInRange(s string) bool {
+	if len(s) > tradeJournalMaxIntegerDigits+tradeJournalMaxFractionDigits+2 {
+		return false
+	}
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		return dot <= tradeJournalMaxIntegerDigits && len(s)-dot-1 <= tradeJournalMaxFractionDigits
+	}
+	return len(s) <= tradeJournalMaxIntegerDigits
+}
 
 // TradeJournalTPLevel is one take-profit level: an exact decimal price and
 // weight. Weights of a non-empty list sum to exactly one.
@@ -117,7 +138,7 @@ type TradeJournalDerived struct {
 }
 
 func tradeJournalUnsigned(s string) (*big.Rat, bool) {
-	if !tradeJournalUnsignedRE.MatchString(s) {
+	if !tradeJournalDigitsInRange(s) || !tradeJournalUnsignedRE.MatchString(s) {
 		return nil, false
 	}
 	r, ok := new(big.Rat).SetString(s)
@@ -125,7 +146,8 @@ func tradeJournalUnsigned(s string) (*big.Rat, bool) {
 }
 
 func tradeJournalSigned(s string) (*big.Rat, bool) {
-	if !tradeJournalSignedRE.MatchString(s) {
+	digits := strings.TrimPrefix(s, "-")
+	if !tradeJournalDigitsInRange(digits) || !tradeJournalSignedRE.MatchString(s) {
 		return nil, false
 	}
 	r, ok := new(big.Rat).SetString(s)

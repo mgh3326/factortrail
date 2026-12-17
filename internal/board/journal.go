@@ -370,6 +370,8 @@ func journalErrorStatus(err error) (string, int) {
 	switch {
 	case errors.Is(err, predictions.ErrTradeJournalNotFound):
 		return "거래 일지를 찾을 수 없습니다.", http.StatusNotFound
+	case errors.Is(err, predictions.ErrTradeJournalConflict):
+		return "다른 화면에서 이 일지가 먼저 바뀌었습니다. 새로고침 후 다시 수정하세요.", http.StatusConflict
 	case errors.Is(err, predictions.ErrInvalid):
 		return "입력값을 확인하세요. 가격·수량, 방향과 손절가, 목표·익절 비중, 태그와 글 길이를 확인합니다.", http.StatusUnprocessableEntity
 	default:
@@ -569,7 +571,7 @@ func buildJournalFormView(action, submit string, entry predictions.TradeJournalE
 		ReviewStates: journalOptions(predictions.TradeJournalReviewStates, journalLabelLookup(journalReviewStateLabels), entry.ReviewState, "선택"),
 		Currencies:   journalOptions(rrCurrencies, func(value string) string { return value }, entry.Currency, "선택"),
 		TagChoices:   journalTagChoices(entry.SetupTags, tags),
-		Risk:         journalRiskRows(entry.Market, entry.Side, entry.EntryPrice, entry.InitialStop, entry.Targets),
+		Risk:         journalRiskRows(entry.Market, entry.Side, entry.EntryPrice, entry.InitialStop, in.Targets[:]),
 	}
 	for i := range len(in.Targets) {
 		form.Targets = append(form.Targets, journalTargetField{Index: i + 1, Value: in.Targets[i]})
@@ -653,7 +655,7 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		tags, err := s.journal.ListTradeJournalTags(r.Context(), owner)
 		entry := journalNewEntry(owner)
 		page := journalFormPage{Title: "거래 일지 작성",
@@ -722,7 +724,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	ctx := r.Context()
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		current, err := s.journal.GetTradeJournalEntry(ctx, owner, id)
 		if err != nil {
 			if errors.Is(err, predictions.ErrTradeJournalNotFound) {
@@ -764,12 +766,26 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	entry, in, parseErr := journalEntryFromValues(r.PostForm)
 	entry.EntryID, entry.OwnerEmail = id, owner
 	entry.Source, entry.SourceRef = current.Source, current.SourceRef
+	var versionErr error
+	if raw := strings.TrimSpace(r.PostForm.Get("base_version")); raw != "" {
+		version, err := strconv.Atoi(raw)
+		if err != nil || version < 0 {
+			versionErr = errors.New("invalid base_version")
+		} else {
+			entry.Version = version
+		}
+	}
 	tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
 	form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", entry, in, tags)
 	page := journalDetailFrom(current, form)
 	page.EditOpen = true
 	if parseErr != nil {
 		page.Error = "진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다."
+		s.render(w, r, "journal-detail", page, http.StatusUnprocessableEntity)
+		return
+	}
+	if versionErr != nil {
+		page.Error = "입력값을 확인하세요."
 		s.render(w, r, "journal-detail", page, http.StatusUnprocessableEntity)
 		return
 	}
@@ -865,12 +881,10 @@ func (s server) journalRiskPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 		return
 	}
-	var targets []string
+	slots := make([]string, 0, predictions.TradeJournalTargetsMax)
 	for i := range predictions.TradeJournalTargetsMax {
-		if target := form(r, "target_"+strconv.Itoa(i+1)); target != "" {
-			targets = append(targets, target)
-		}
+		slots = append(slots, form(r, "target_"+strconv.Itoa(i+1)))
 	}
-	rows := journalRiskRows(form(r, "market"), form(r, "side"), form(r, "entry_price"), form(r, "initial_stop"), targets)
+	rows := journalRiskRows(form(r, "market"), form(r, "side"), form(r, "entry_price"), form(r, "initial_stop"), slots)
 	s.render(w, r, "chart-top-down-risk", rows, http.StatusOK)
 }
