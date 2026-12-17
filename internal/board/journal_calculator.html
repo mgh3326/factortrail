@@ -1,0 +1,35 @@
+{{define "journal-calculator"}}
+{{template "start" "손실 한도 계산기"}}
+<h1>손실 한도 계산기</h1>
+{{template "journal-navigation"}}
+<form id="journal-calculator" method="post" action="/journal/calculator" class="chart-pos-form">
+  <div class="chart-pos-row">
+    <label>계좌 규모 <input name="account" value="{{.Input.Account}}" inputmode="decimal" maxlength="48" required></label>
+    <label>위험 비율 (%) <input name="risk" value="{{.Input.Risk}}" inputmode="decimal" maxlength="48" placeholder="1"></label>
+    <label>진입가 <input name="entry" value="{{.Input.Entry}}" inputmode="decimal" maxlength="48" required></label>
+    <label>손절가 <input name="stop" value="{{.Input.Stop}}" inputmode="decimal" maxlength="48" required></label>
+  </div>
+  <fieldset>
+    <legend>목표가 및 비중</legend>
+    <p class="muted">목표가를 입력할 경우 비중 합계를 100%로 맞춰 주세요.</p>
+    {{range $i,$target := .Input.Targets}}<div class="chart-pos-row">
+      <label>목표가 <input name="target_{{$i}}" value="{{$target.Price}}" inputmode="decimal" maxlength="48"></label>
+      <label>비중 (%) <input name="weight_{{$i}}" value="{{$target.Weight}}" inputmode="decimal" maxlength="48"></label>
+    </div>{{end}}
+  </fieldset>
+  <button type="submit">계산</button>
+</form>
+<p id="journal-calculator-error" role="alert">{{.Error}}</p>
+<div id="journal-calculator-output" aria-live="polite"{{if not .Result}} hidden{{end}}>
+  <dl class="journal-metrics">
+    <div><dt>손실 한도</dt><dd data-sizing="Loss">{{with .Result}}{{.Loss}}{{end}}</dd></div>
+    <div><dt>수량</dt><dd data-sizing="Quantity">{{with .Result}}{{.Quantity}}{{end}}</dd></div>
+    <div><dt>포지션 금액</dt><dd data-sizing="Position">{{with .Result}}{{.Position}}{{end}}</dd></div>
+    <div><dt>목표별 R</dt><dd data-sizing="TargetR">{{with .Result}}{{range .TargetR}}{{.}}R {{else}}—{{end}}{{end}}</dd></div>
+    <div><dt>가중 평균 R</dt><dd data-sizing="Blended">{{with .Result}}{{if .Blended}}{{.Blended}}R{{else}}—{{end}}{{end}}</dd></div>
+  </dl>
+  <p id="journal-calculator-warning"{{if not (and .Result .Result.Warn)}} hidden{{end}}>가중 평균 R이 1.5보다 낮습니다.</p>
+</div>
+<script defer src="{{asset "journal-calculator.js"}}"></script>
+{{template "end"}}
+{{end}}
