@@ -108,13 +108,13 @@ func TestPredictionToolsAreListedOnlyWithAStore(t *testing.T) {
 	for _, n := range with {
 		have[n] = true
 	}
-	for _, n := range []string{"chart_prediction_record", "chart_prediction_list", "chart_prediction_scores", "chart_bars_until"} {
+	for _, n := range []string{"chart_prediction_record", "chart_prediction_list", "chart_prediction_scores", "chart_bars_until", "chart_structure_until"} {
 		if !have[n] {
 			t.Errorf("tool %s is not listed with a prediction store (got %v)", n, with)
 		}
 	}
-	if len(with) != len(without)+4 {
-		t.Errorf("tools with store = %d, without = %d; want exactly four more", len(with), len(without))
+	if len(with) != len(without)+5 {
+		t.Errorf("tools with store = %d, without = %d; want exactly five more", len(with), len(without))
 	}
 	// A call to the absent tool is refused.
 	s := predServer(t, Options{Retro: &fakeRetro{}})
