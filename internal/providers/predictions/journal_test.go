@@ -23,6 +23,48 @@ func journalRat(r *big.Rat) string {
 	return r.RatString()
 }
 
+func TestTradeJournalMigrationIsEmbedded(t *testing.T) {
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sql string
+	for _, migration := range all {
+		if migration.Version == "0018_trade_journal" {
+			sql = migration.SQL
+		}
+	}
+	if sql == "" {
+		t.Fatal("0018_trade_journal migration missing")
+	}
+	for _, want := range []string{
+		"CREATE TABLE factortrail.trade_journal_entries",
+		"CREATE TABLE factortrail.trade_journal_tags",
+		"entry_id      bigint NOT NULL DEFAULT nextval('factortrail.trade_journal_entry_id_seq'::regclass)",
+		"source_ref    text", "opened_at     timestamptz NOT NULL", "closed_at     timestamptz",
+		"targets       numeric[] NOT NULL DEFAULT '{}'", "tp_levels     jsonb NOT NULL DEFAULT '[]'::jsonb",
+		"setup_tags    text[] NOT NULL DEFAULT '{}'", "review_state  text NOT NULL DEFAULT 'draft'",
+		"reviewed_at   timestamptz", "deleted       boolean NOT NULL DEFAULT false",
+		"trade_journal_entries_source CHECK (source IN ('manual', 'live', 'practice'))",
+		"trade_journal_entries_emotion CHECK (emotion IS NULL OR emotion IN ('calm', 'confident', 'impatient', 'anxious'))",
+		"trade_journal_entries_style CHECK (style IS NULL OR style IN ('scalp', 'swing', 'position'))",
+		"trade_journal_entries_stop_side CHECK", "trade_journal_entries_append_only",
+		"trade_journal_tags_retire_only", "trade_journal_tags_no_delete",
+		"trade_journal_entries ENABLE ALWAYS TRIGGER trade_journal_entries_setup_tags_ok",
+		"trade_journal_tags_label CHECK (char_length(label) BETWEEN 1 AND 20",
+		"at most 30 active tags per owner",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("0018 migration lacks %q", want)
+		}
+	}
+	down, err := migrationFiles.ReadFile("migrations/down/0018_trade_journal.sql")
+	if err != nil || !strings.Contains(string(down), "DROP TABLE factortrail.trade_journal_entries") ||
+		!strings.Contains(string(down), "DROP FUNCTION factortrail.trade_journal_tp_levels_ok(jsonb)") {
+		t.Fatalf("0018 down migration = %q, %v", down, err)
+	}
+}
+
 func TestDeriveTradeJournalTable(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
