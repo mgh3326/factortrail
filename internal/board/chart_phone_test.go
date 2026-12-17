@@ -83,12 +83,16 @@ func TestChartContextAllGoesOnAfterTheWait(t *testing.T) {
 	chartContextWait = 20 * time.Millisecond
 	t.Cleanup(func() { chartContextWait = wait })
 	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
 	h, counts := phoneContextHandler(t, gate, at.MarketContextPart{Status: "ok"})
+	// Registered after the upstream, so it runs first: a failed assertion must not
+	// leave reads blocked while the server closes.
+	t.Cleanup(release)
 	body := request(t, h, "GET", phoneContextPath+"&all=1", false, 200)
 	if !strings.Contains(body, `"pending":true`) || counts.reads.Load() > chartContextParallel {
 		t.Fatalf("a slow load must answer pending with one batch in flight: %d reads, %.200s", counts.reads.Load(), body)
 	}
-	close(gate)
+	release()
 	// No further request: the reads rise past the first batch and then settle.
 	deadline, last := time.Now().Add(3*time.Second), int32(0)
 	for last <= 2*chartContextParallel || last != counts.reads.Load() {
