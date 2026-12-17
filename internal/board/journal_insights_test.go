@@ -254,3 +254,33 @@ func TestJournalInsightsHandlers(t *testing.T) {
 		t.Fatalf("calculator accepted invalid stop: %d", rec.Code)
 	}
 }
+
+func TestJournalSizingQuantityRespectsLossCap(t *testing.T) {
+	for _, tc := range []struct {
+		account, entry, stop, cap, quantity, position string
+	}{
+		{"10000", "200000000", "50000000", "100", "0", "0"},
+		{"100", "2000000", "200000", "1", "0", "0"},
+		{"100", "3", "1.5", "1", "0.666666", "1.999998"},
+	} {
+		out, err := calculateJournalSizing(journalSizingInput{Account: tc.account, Entry: tc.entry, Stop: tc.stop})
+		if err != nil || out.Loss != tc.cap || out.Quantity != tc.quantity || out.Position != tc.position {
+			t.Errorf("sizing %s at %s / %s = %+v, %v", tc.account, tc.entry, tc.stop, out, err)
+		}
+	}
+}
+
+func TestJournalDashboardPlotsLargeRealizedPnL(t *testing.T) {
+	entry := handlerJournalEntry(1, "SYNTH")
+	entry.PnL = "1" + strings.Repeat("0", 309)
+	loss := entry
+	loss.EntryID, loss.PnL = 2, "-"+entry.PnL
+	rows := journalDashboard([]predictions.TradeJournalEntry{loss, entry}, entry.OpenedAt, entry.OpenedAt)
+	if len(rows) != 1 || rows[0].Points != "5.00,115.00 250.00,5.00 495.00,115.00" {
+		var points string
+		if len(rows) == 1 {
+			points = rows[0].Points
+		}
+		t.Fatalf("SVG points = %q", points)
+	}
+}

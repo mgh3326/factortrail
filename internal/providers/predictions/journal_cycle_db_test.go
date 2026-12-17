@@ -78,3 +78,42 @@ func TestTradeJournalCycleDatabaseAppendOnly(t *testing.T) {
 		t.Fatalf("down with cycle history = %v", err)
 	}
 }
+
+func TestTradeJournalCycleDatabaseKeepsDistinctNonASCIIOwners(t *testing.T) {
+	s, _ := migratedThrough(t, journalCycleMigration)
+	ctx := context.Background()
+	const upper = "Ä@EXAMPLE.COM"
+	const lower = "ä@example.com"
+	if err := s.AppendTradeJournalCycle(ctx, upper, TradeJournalCycleAction{Rules: []string{"첫 소유자의 규칙"}}); err != nil {
+		t.Fatal(err)
+	}
+	cycle, err := s.ReadTradeJournalCycle(ctx, lower)
+	if err != nil || cycle.Revision != 0 || len(cycle.Rules) != 0 {
+		t.Fatalf("second owner can see first owner's draft: %+v, %v", cycle, err)
+	}
+	if err := s.AppendTradeJournalCycle(ctx, lower, TradeJournalCycleAction{Rules: []string{"다른 소유자의 규칙"}}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for range TradeJournalCycleSize {
+		row := journalDBRow()
+		row.OwnerEmail = upper
+		entry, err := s.SaveTradeJournalEntry(ctx, row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, entry.EntryID)
+	}
+	cycle, err = s.ReadTradeJournalCycle(ctx, "Ä@example.com")
+	if err != nil || !slices.Equal(cycle.Rules, []string{"첫 소유자의 규칙"}) {
+		t.Fatalf("first owner draft = %+v, %v", cycle, err)
+	}
+	closeAction := TradeJournalCycleAction{Revision: cycle.Revision, Close: true, EntryIDs: ids, Met: []bool{true}, Summary: "첫 소유자의 복기"}
+	if err := s.AppendTradeJournalCycle(ctx, upper, closeAction); err != nil {
+		t.Fatalf("first owner could not close cycle using their journal entries: %v", err)
+	}
+	cycle, err = s.ReadTradeJournalCycle(ctx, lower)
+	if err != nil || !slices.Equal(cycle.Rules, []string{"다른 소유자의 규칙"}) || len(cycle.Past) != 0 {
+		t.Fatalf("second owner cycle was affected: %+v, %v", cycle, err)
+	}
+}

@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mgh3326/factortrail/internal/auth"
 )
 
 const TradeJournalCycleSize = 10
@@ -97,7 +99,7 @@ func readTradeJournalCycle(ctx context.Context, q journalCycleReader, owner stri
 func (s *Store) ReadTradeJournalCycle(ctx context.Context, owner string) (TradeJournalCycle, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	return readTradeJournalCycle(ctx, s.pool, strings.ToLower(strings.TrimSpace(owner)))
+	return readTradeJournalCycle(ctx, s.pool, auth.PrincipalKey(owner))
 }
 
 func journalCycleLine(s string, limit int) bool {
@@ -128,7 +130,7 @@ func validateTradeJournalCycle(cycle TradeJournalCycle, action TradeJournalCycle
 func (s *Store) AppendTradeJournalCycle(ctx context.Context, owner string, action TradeJournalCycleAction) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	owner = strings.ToLower(strings.TrimSpace(owner))
+	owner = auth.PrincipalKey(owner)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return mapError(err)

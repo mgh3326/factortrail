@@ -184,7 +184,7 @@ func journalCurrency(currency string, trades []journalRealization) journalCurren
 		}
 		group[key].Add(group[key], pnl)
 	}
-	points := []float64{0}
+	points := []*big.Rat{new(big.Rat)}
 	for _, trade := range trades {
 		entry := trade.entry
 		d := predictions.DeriveTradeJournal(entry)
@@ -205,8 +205,7 @@ func journalCurrency(currency string, trades []journalRealization) journalCurren
 		} else {
 			losses.Sub(&losses, d.PnL)
 		}
-		point, _ := total.Float64()
-		points = append(points, point)
+		points = append(points, new(big.Rat).Set(&total))
 		add(daily, trade.at.In(kst).Format(time.DateOnly), d.PnL)
 		add(symbols, entry.Symbol, d.PnL)
 		add(styles, journalOptionalLabel(journalStyleLabels, entry.Style, entry.Style), d.PnL)
@@ -283,13 +282,18 @@ func journalHeatmap(values map[string]*big.Rat) []journalHeatmapMonth {
 	return months
 }
 
-func journalChartPoints(points []float64) string {
-	low, high := slices.Min(points), slices.Max(points)
+func journalChartPoints(points []*big.Rat) string {
+	low := slices.MinFunc(points, (*big.Rat).Cmp)
+	high := slices.MaxFunc(points, (*big.Rat).Cmp)
+	span := new(big.Rat).Sub(high, low)
 	var coordinates strings.Builder
 	for i, value := range points {
 		y := 60.0
-		if high != low {
-			y = 115 - (value-low)/(high-low)*110
+		if span.Sign() > 0 {
+			relative := new(big.Rat).Sub(value, low)
+			relative.Quo(relative, span)
+			fraction, _ := relative.Float64()
+			y = 115 - fraction*110
 		}
 		fmt.Fprintf(&coordinates, "%.2f,%.2f ", 5+float64(i)*490/float64(len(points)-1), y)
 	}

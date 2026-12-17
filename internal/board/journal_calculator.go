@@ -51,7 +51,12 @@ func calculateJournalSizing(in journalSizingInput) (journalSizingResult, error) 
 	}
 	distance := new(big.Rat).Sub(entry, stop)
 	loss := new(big.Rat).Quo(new(big.Rat).Mul(account, percent), hundred)
-	quantity := new(big.Rat).Quo(loss, new(big.Rat).Abs(distance))
+	// Use the displayed quantity for position value and keep its stop loss within the cap.
+	const quantityScale = 1_000_000
+	scaled := new(big.Rat).Quo(loss, new(big.Rat).Abs(distance))
+	scaled.Mul(scaled, big.NewRat(quantityScale, 1))
+	units := new(big.Int).Quo(scaled.Num(), scaled.Denom())
+	quantity := new(big.Rat).SetFrac(units, big.NewInt(quantityScale))
 	position := new(big.Rat).Mul(quantity, entry)
 	out := journalSizingResult{Loss: rrText(loss), Quantity: rrText(quantity), Position: rrText(position)}
 	var weights, blended big.Rat

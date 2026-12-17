@@ -23,7 +23,7 @@
 <div id="journal-calculator-output" aria-live="polite"{{if not .Result}} hidden{{end}}>
   <dl class="journal-metrics">
     <div><dt>손실 한도</dt><dd data-sizing="Loss">{{with .Result}}{{.Loss}}{{end}}</dd></div>
-    <div><dt>수량</dt><dd data-sizing="Quantity">{{with .Result}}{{.Quantity}}{{end}}</dd></div>
+    <div><dt>수량 (소수점 아래 6자리, 이후 버림)</dt><dd data-sizing="Quantity">{{with .Result}}{{.Quantity}}{{end}}</dd></div>
     <div><dt>포지션 금액</dt><dd data-sizing="Position">{{with .Result}}{{.Position}}{{end}}</dd></div>
     <div><dt>목표별 R</dt><dd data-sizing="TargetR">{{with .Result}}{{range .TargetR}}{{.}}R {{else}}—{{end}}{{end}}</dd></div>
     <div><dt>가중 평균 R</dt><dd data-sizing="Blended">{{with .Result}}{{if .Blended}}{{.Blended}}R{{else}}—{{end}}{{end}}</dd></div>
