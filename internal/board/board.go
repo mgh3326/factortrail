@@ -79,6 +79,8 @@ type server struct {
 	practice PracticeStore
 	// journal is nil unless WithTradeJournal enabled the trade journal pages.
 	journal TradeJournalStore
+	// assessments is nil unless WithTradeJournalAssessments was given.
+	assessments TradeJournalAssessmentReader
 	// positions is nil unless WithPositions enabled virtual positions.
 	positions *positionState
 	rsi       MinuteBarSource
