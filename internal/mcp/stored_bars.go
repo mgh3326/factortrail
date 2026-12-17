@@ -53,21 +53,23 @@ func parseChartUntilSymbol(value string) (chartSymbol, error) {
 	return chartSymbol{}, toolErr(codeUnsupportedSymbol, chartUntilSymbols)
 }
 
-func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSymbol, market, venue, tf string, cutoff time.Time, count int) ([]chartBarOut, error) {
+func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSymbol, market, venue, tf string, cutoff time.Time, count int) ([]chartBarOut, int, error) {
 	if stored == nil {
-		return nil, toolErr(codeNotConfigured, "the stored stock chart reader is not configured")
+		return nil, 0, toolErr(codeNotConfigured, "the stored stock chart reader is not configured")
 	}
 	days := 14 // Bound each intraday read below the reader's minute row cap.
+	segment := ""
 	switch tf {
 	case "1d":
 		days = min(360, 2*count+7)
 	case "1h", "4h":
+		segment = map[string]string{"kr": "KRX_REGULAR", "us": "US_REGULAR"}[market]
 	default:
-		return nil, toolErr(codeInvalidArgument, "stock chart timeframes are 1h, 4h and 1d")
+		return nil, 0, toolErr(codeInvalidArgument, "stock chart timeframes are 1h, 4h and 1d")
 	}
 	bars := make([]chartBarOut, 0, count)
 	until := cutoff
-	empty := 0
+	empty, skipped := 0, 0
 	for window := 0; window < 32 && empty < 4 && len(bars) < count; window++ {
 		from := until.AddDate(0, 0, -days)
 		// Read past the page boundary to close session buckets that start on
@@ -80,13 +82,17 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 			Market: market, Symbol: sym.Ticker, TF: tf, From: from, Until: readUntil, AsOf: cutoff,
 		})
 		if err != nil {
-			return nil, toolErr(codeUpstream, "stored stock bars could not be read")
+			return nil, 0, toolErr(codeUpstream, "stored stock bars could not be read")
 		}
 		before := len(bars)
 		for i := len(result.Bars) - 1; i >= 0 && len(bars) < count; i-- {
 			b := result.Bars[i]
-			if !b.Complete || b.Venue != venue || b.At.Before(from) || !b.At.Before(until) ||
+			if b.Venue != venue || b.Segment != segment || b.At.Before(from) || !b.At.Before(until) ||
 				!b.End.After(b.At) || b.End.After(cutoff) {
+				continue
+			}
+			if !b.Complete {
+				skipped++
 				continue
 			}
 			bars = append(bars, chartBarOut{OpenAt: b.At.UTC(), CloseAt: b.End.UTC(),
@@ -100,10 +106,10 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 		until = from
 	}
 	if len(bars) == 0 {
-		return nil, fmt.Errorf("%w for %s:%s (%s) at or before cutoff", errNoStoredBars, sym.Exchange, sym.Ticker, tf)
+		return nil, skipped, fmt.Errorf("%w for %s:%s (%s) at or before cutoff", errNoStoredBars, sym.Exchange, sym.Ticker, tf)
 	}
 	slices.Reverse(bars)
-	return bars, nil
+	return bars, skipped, nil
 }
 
 func kstTime(t time.Time) string {

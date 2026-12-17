@@ -130,7 +130,7 @@ func TestTopDownMigrationDownAndUp(t *testing.T) {
 }
 
 func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
-	const version = "0022_chart_practice_top_down_platform"
+	const version = "0023_chart_practice_top_down_platform"
 	owner := newTestStore(t)
 	ctx := context.Background()
 	migrations, err := Migrations()
@@ -138,6 +138,7 @@ func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
 		t.Fatalf("migrations: %v", err)
 	}
 	var platform Migration
+	criteriaApplied := false
 	for _, m := range migrations {
 		if m.Version == version {
 			platform = m
@@ -146,6 +147,10 @@ func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
 		if _, err := owner.applyOne(ctx, m); err != nil {
 			t.Fatal(err)
 		}
+		criteriaApplied = criteriaApplied || m.Version == "0022_criterion_execution_rules"
+	}
+	if !criteriaApplied {
+		t.Fatal("criteria migration must precede the platform migration")
 	}
 	s := practiceServeStore(t, owner)
 	row := validTopDownPracticeRow()
@@ -154,6 +159,12 @@ func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
 	}
 	if applied, err := owner.applyOne(ctx, platform); err != nil || !applied {
 		t.Fatalf("platform migration applied = %v, err = %v", applied, err)
+	}
+	if err := owner.MigrateDown(ctx, version); err != nil {
+		t.Fatalf("rollback with only untagged rows: %v", err)
+	}
+	if applied, err := owner.applyOne(ctx, platform); err != nil || !applied {
+		t.Fatalf("platform migration reapplied = %v, err = %v", applied, err)
 	}
 	row.Platform = new("tradingview_paper")
 	stored, err := s.InsertAssistantTopDownPractice(ctx, row, "")
@@ -169,6 +180,13 @@ func TestTopDownPlatformMigrationAndStoreRoundTrip(t *testing.T) {
 	if err != nil || len(plans) != 2 || plans[0].Platform == nil ||
 		*plans[0].Platform != *row.Platform || plans[1].Platform != nil {
 		t.Fatalf("board list: %+v, %v", plans, err)
+	}
+	if err := owner.MigrateDown(ctx, version); err == nil || !strings.Contains(err.Error(), "cannot be reversed with tagged practice history") {
+		t.Fatalf("rollback with tagged history: %v", err)
+	}
+	records, err = s.ListTopDownRecords(ctx, TopDownFilter{Owner: "owner@example.com", Limit: 1})
+	if err != nil || len(records) != 1 || records[0].Platform == nil || *records[0].Platform != *row.Platform {
+		t.Fatalf("tagged history after refused rollback: %+v, %v", records, err)
 	}
 	row.Platform = new("unknown")
 	if _, err := s.InsertAssistantTopDownPractice(ctx, row, ""); err == nil {

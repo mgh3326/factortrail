@@ -28,10 +28,10 @@ func TestChartUntilStoredStockBars(t *testing.T) {
 		{"AMEX:SPY", "us", "SPY", "AMEX", "US_REGULAR", time.Date(2026, 11, 9, 14, 30, 0, 0, time.UTC)},
 	} {
 		t.Run(tc.symbol, func(t *testing.T) {
-			// The second 4h session bucket ends 2.5h after it opens.
-			cutoff := tc.open.Add(24*time.Hour + 6*time.Hour + 30*time.Minute)
-			firstClose := tc.open.Add(4 * time.Hour)
-			secondOpen := tc.open.Add(28 * time.Hour)
+			firstOpen := tc.open.Add(4 * time.Hour)
+			firstClose := tc.open.Add(6*time.Hour + 30*time.Minute)
+			secondOpen := tc.open.Add(24 * time.Hour)
+			cutoff := secondOpen.Add(4 * time.Hour)
 			stored := storedChartFunc(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
 				if !q.AsOf.Equal(cutoff) || q.Until.After(cutoff) {
 					t.Fatalf("read exceeded cutoff: %+v", q)
@@ -49,7 +49,7 @@ func TestChartUntilStoredStockBars(t *testing.T) {
 				}
 				switch q.TF {
 				case "4h":
-					for at := tc.open; at.Before(firstClose); at = at.Add(time.Minute) {
+					for at := firstOpen; at.Before(firstClose); at = at.Add(time.Minute) {
 						add(at, tc.venue)
 						add(at, "OTHER")
 					}
@@ -57,15 +57,10 @@ func TestChartUntilStoredStockBars(t *testing.T) {
 						add(at, tc.venue)
 					}
 					bars, _ := chartseries.Aggregate(q, rows, 4*time.Hour, nil, time.Time{})
-					if q.From.Before(secondOpen) && q.Until.After(secondOpen) {
-						// Simulate a reader that returns an unclosed and a partial bar anyway.
-						bars = append(bars,
-							chartseries.Bar{Row: chartseries.Row{At: secondOpen, Venue: tc.venue}, End: cutoff.Add(time.Minute), Complete: true},
-							chartseries.Bar{Row: chartseries.Row{At: firstClose, Venue: tc.venue}, End: firstClose.Add(time.Hour)})
-					}
 					return chartseries.Result{Bars: bars}, nil
 				case "1d":
 					add(time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), tc.venue)
+					rows[0].Segment = ""
 					return chartseries.Result{Bars: chartseries.Daily(q, rows)}, nil
 				default:
 					t.Fatalf("unexpected timeframe %s", q.TF)
@@ -75,9 +70,9 @@ func TestChartUntilStoredStockBars(t *testing.T) {
 			s := predServer(t, Options{Predictions: &memStore{}, StoredChart: stored})
 			args := map[string]any{"symbol": tc.symbol, "tf": "4h", "cutoff": cutoff.Format(time.RFC3339), "count": 2}
 			bars := decodeContent[barsUntilOut](t, s.call(t, "chart_bars_until", args))
-			if bars.SealedWindow || bars.Source != "stored" || len(bars.Bars) != 2 || !bars.Bars[0].OpenAt.Equal(tc.open) ||
+			if bars.SealedWindow || bars.Source != "stored" || len(bars.Bars) != 2 || !bars.Bars[0].OpenAt.Equal(firstOpen) ||
 				!bars.Bars[0].CloseAt.Equal(firstClose) || !bars.Bars[1].OpenAt.Equal(secondOpen) || !bars.Bars[1].CloseAt.Equal(cutoff) ||
-				bars.Bars[0].Open != "1.25" || bars.Bars[0].Volume != "240" {
+				bars.Bars[0].Open != "1.25" || bars.Bars[0].Volume != "150" {
 				t.Fatalf("unexpected stock bars: %+v", bars)
 			}
 			for _, b := range bars.Bars {
@@ -215,5 +210,74 @@ func TestStockPracticeWeekUsesTradingSessions(t *testing.T) {
 			assertPracticeKST(t, weekly.OpenAtKST, monday)
 			assertPracticeKST(t, weekly.CloseAtKST, fridayClose)
 		}
+	}
+}
+
+func TestStockPracticeFiltersExtendedHoursAndFuture(t *testing.T) {
+	open := time.Date(2026, 11, 9, 5, 30, 0, 0, time.UTC)
+	cutoff := open.Add(3 * time.Hour)
+	bar := func(start, end time.Time, segment string) chartseries.Bar {
+		return chartseries.Bar{Row: chartseries.Row{At: start, Venue: "KRX", Segment: segment,
+			Open: "1", High: "2", Low: "1", Close: "1"}, End: end, Complete: true}
+	}
+	stored := storedChartFunc(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		if q.TF == "1d" {
+			return chartseries.Result{}, nil
+		}
+		return chartseries.Result{Bars: []chartseries.Bar{
+			bar(open, open.Add(time.Hour), "KRX_REGULAR"),
+			bar(open.Add(90*time.Minute), open.Add(150*time.Minute), "KRX_AFTER"),
+			bar(open.Add(3*time.Hour), open.Add(4*time.Hour), "KRX_REGULAR"),
+		}}, nil
+	})
+	s := predServer(t, Options{Predictions: &memStore{}, StoredChart: stored})
+	args := map[string]any{"symbol": "KRX:005930", "tf": "1h", "cutoff": cutoff.Format(time.RFC3339), "count": 1}
+	bars := decodeContent[barsUntilOut](t, s.call(t, "chart_bars_until", args))
+	if len(bars.Bars) != 1 || !bars.Bars[0].OpenAt.Equal(open) {
+		t.Fatalf("latest regular bar: %+v", bars)
+	}
+	delete(args, "count")
+	structure := decodeContent[structureUntilOut](t, s.call(t, "chart_structure_until", args))
+	if structure.Meta.BarsUsed != 1 || !structure.Meta.LastBarTime.Equal(open) {
+		t.Fatalf("regular structure: %+v", structure)
+	}
+}
+
+func TestStockPracticeRecognizesMissingSessionBucket(t *testing.T) {
+	open := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	cutoff := open.Add(3 * time.Hour)
+	for _, partial := range []bool{true, false} {
+		name := "missing bucket"
+		if partial {
+			name = "partial bucket"
+		}
+		t.Run(name, func(t *testing.T) {
+			bar := func(offset time.Duration, complete bool) chartseries.Bar {
+				return chartseries.Bar{Row: chartseries.Row{At: open.Add(offset), Venue: "KRX", Segment: "KRX_REGULAR",
+					Open: "1", High: "2", Low: "1", Close: "1"}, End: open.Add(offset + time.Hour), Complete: complete}
+			}
+			stored := storedChartFunc(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+				if q.TF == "1d" {
+					daily := bar(0, true)
+					daily.Segment = ""
+					return chartseries.Result{Bars: []chartseries.Bar{daily}}, nil
+				}
+				rows := []chartseries.Bar{bar(0, true), bar(2*time.Hour, true)}
+				if partial {
+					rows = []chartseries.Bar{bar(0, true), bar(time.Hour, false), bar(2*time.Hour, true)}
+				}
+				return chartseries.Result{Bars: rows}, nil
+			})
+			s := predServer(t, Options{Predictions: &memStore{}, StoredChart: stored})
+			args := map[string]any{"symbol": "KRX:005930", "tf": "1h", "cutoff": cutoff.Format(time.RFC3339)}
+			bars := decodeContent[barsUntilOut](t, s.call(t, "chart_bars_until", args))
+			if len(bars.Bars) != 2 || (bars.SkippedUnknown == 1) != partial {
+				t.Errorf("closed bars and coverage: %+v", bars)
+			}
+			structure := s.call(t, "chart_structure_until", args)
+			if !structure.IsError || !strings.Contains(structure.text(), codeIncompleteHistory) {
+				t.Fatalf("structure across a coverage hole: %s", structure.text())
+			}
+		})
 	}
 }

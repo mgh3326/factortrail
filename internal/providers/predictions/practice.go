@@ -173,10 +173,14 @@ func (s *Store) InsertTopDownPractice(ctx context.Context, row TopDownPracticeRo
 	return err
 }
 
+// The row lookup also supports reading practice rows on schemas before the
+// optional platform migration or after a rollback.
+const topDownPlatformColumn = `to_jsonb(chart_practice_top_down)->>'platform'`
+
 const topDownPracticeColumns = `id, market, symbol, htf, htf_trend, zone_tf, trigger_tf,
 	zone_start_at, zone_end_at, zone_top::text, zone_bottom::text, trigger_at,
 	direction, entry::text, stop::text, target::text, COALESCE(target2::text, ''),
-	deadline, evidence, evidence_other, note, owner_email, saved_at, platform`
+	deadline, evidence, evidence_other, note, owner_email, saved_at, ` + topDownPlatformColumn
 
 func (s *Store) ListTopDownPractice(ctx context.Context, owner, market, symbol string, beforeID int64, limit int) ([]TopDownPracticeRow, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+topDownPracticeColumns+`

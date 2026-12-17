@@ -281,6 +281,9 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		}
 		weeklyBars := []structureBar{}
 		if market != "" {
+			if !stockBarsConsecutive(market, in.TF, mainBars) || !stockBarsConsecutive(market, "1d", dailyBars) {
+				return nil, nil, toolErr(codeIncompleteHistory, "a stock session bar is missing from the closed history")
+			}
 			weeklyBars = aggregateStockWeeks(market, dailyBars, cutoff)
 		} else if chart == nil && sym.Exchange == "BINANCE" && klines != nil {
 			_, weeklySource, skippedWeekly, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, "1w", structureWeek, cutoff, structureHTFBars)
@@ -777,6 +780,25 @@ func htfTrendAtCutoff(bars []structureBar, cutoff time.Time, pivotLen int) htfTr
 		OpenAt: new(bar.openAt), OpenAtKST: kstTime(bar.openAt),
 		CloseAt: new(bar.closeAt), CloseAtKST: kstTime(bar.closeAt),
 	}
+}
+
+// stockBarsConsecutive admits scheduled session closures between consecutive
+// bars and rejects holes inside or between trading days.
+func stockBarsConsecutive(market, tf string, bars []structureBar) bool {
+	q := chartseries.Request{Market: market, TF: tf}
+	for i := 1; i < len(bars); i++ {
+		prev, next := bars[i-1], bars[i]
+		a := chartseries.Bar{Row: chartseries.Row{At: prev.openAt}, End: prev.closeAt}
+		b := chartseries.Bar{Row: chartseries.Row{At: next.openAt}, End: next.closeAt}
+		if chartseries.Consecutive(q, a, b) {
+			continue
+		}
+		if tf != "1d" && chartseries.RegularSessionRollover(market, prev.openAt, prev.closeAt, next.openAt) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // aggregateStockWeeks uses the board calendar to require each trading session

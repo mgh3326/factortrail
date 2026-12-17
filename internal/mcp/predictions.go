@@ -345,8 +345,8 @@ func loadBarsUntil(ctx context.Context, retro Retro, klines KlineReader, chart c
 	market, venue := stockRoute(sym.Exchange)
 	switch {
 	case market != "":
-		bars, err = storedBarsUntil(ctx, stored, sym, market, venue, tf, cutoff, count)
-		return "stored", bars, 0, err
+		bars, skipped, err = storedBarsUntil(ctx, stored, sym, market, venue, tf, cutoff, count)
+		return "stored", bars, skipped, err
 	case chart != nil:
 		series, routeErr := chartapi.Route(sym.Exchange, sym.Ticker)
 		if routeErr != nil {
