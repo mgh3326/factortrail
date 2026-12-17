@@ -608,7 +608,6 @@ func TestQuizAuthorCorrectionsMigrationDown(t *testing.T) {
 		t.Fatalf("up again = %v, %v", applied, err)
 	}
 
-	s = migrated(t)
 	d := saveQuiz(t, s, dbQuiz())
 	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
 		VALUES ($1, 'muse', 'operator', 'test')`, d.Question.ID); err != nil {

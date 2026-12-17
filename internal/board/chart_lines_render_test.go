@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -303,4 +304,59 @@ func httptestGet(h http.Handler, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 	return w
+}
+
+func TestChartRendersBreachedChannelAsInvalid(t *testing.T) {
+	h := chartHandler(t, levelChartUpstream(t))
+	body := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	d := chartJSON(t, body)
+	if d.Chan == nil || d.Chan.Validity != channelInvalid {
+		t.Fatalf("channel validity = %+v", d.Chan)
+	}
+	requireText(t, body, "무효 채널")
+	_, legend, found := strings.Cut(body, `class="muted chart-legend">긴 점선`)
+	legend, _, _ = strings.Cut(legend, "</p>")
+	if !found || !strings.Contains(legend, "channel-v1") || strings.Contains(legend, "무효 채널") {
+		t.Fatalf("channel legend must keep its structural title: %q", legend)
+	}
+	poll := httptestGet(h, "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h")
+	var out chartPoll
+	if err := json.Unmarshal(poll.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	requireText(t, out.StatusHTML, "무효 채널")
+}
+
+func TestChartChannelValidityRequiresEveryScheduledEquityBar(t *testing.T) {
+	for _, day := range []int{13, 14} {
+		bars := []chartBar{
+			practiceTestBar(0, "110", "95", "100"),
+			practiceTestBar(1, "107", "91", "100"),
+			practiceTestBar(2, "106", "92", "100"),
+		}
+		var pivots []autotrader.PivotRow
+		for i, date := range []int{9, 12, day} { // Friday, Monday, then Tuesday or Wednesday
+			bars[i].At = time.Date(2026, 1, date, 0, 0, 0, 0, time.UTC)
+			bars[i].End = bars[i].At.Add(24 * time.Hour)
+			if i > 0 {
+				q := chartseries.Request{Market: "us", TF: "1d"}
+				bars[i].Follows = chartseries.Consecutive(q, chartseries.Bar{Row: chartseries.Row{At: bars[i-1].At}},
+					chartseries.Bar{Row: chartseries.Row{At: bars[i].At}})
+			}
+			price, kind := bars[i].HighS, "high"
+			if i == 1 {
+				price, kind = bars[i].LowS, "low"
+			}
+			pivots = append(pivots, autotrader.PivotRow{Kind: autotrader.PivotRowKind(kind), BarTime: bars[i].At, Price: &price, Currency: "USD"})
+		}
+		v := &chartView{Market: "us", Symbol: "XYZ", TF: "1d", Practice: &practiceView{}}
+		buildChartData(v, chartInput{bars: bars, pivots: pivots, step: 24 * time.Hour, tf: "1d", now: bars[2].End})
+		want := channelValid
+		if day == 14 {
+			want = channelUnverified
+		}
+		if got := v.Data.Chan; got == nil || got.Validity != want || (got.geometry != nil) != (want == channelValid) {
+			t.Errorf("last session January %d: got %+v, want %s", day, got, want)
+		}
+	}
 }

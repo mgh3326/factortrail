@@ -630,6 +630,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_channel TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_top_down TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_questions TO ft_serve;
@@ -744,6 +745,18 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'SE
 `practice_fakeout_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
 
 결과는 저장하지 않고 읽을 때마다 커서 다음 봉부터 기한까지 계산합니다. 자동 판정은 재생 커서까지의 봉으로 제한하며, **현재까지 결과 확인**은 해당 기록만 최신 마감 봉까지 확인합니다. 긴 구간과 오래된 기록은 이 동작으로 다시 조회할 수 있습니다. 상승은 고가로 목표, 저가로 접촉·손절을 보고 하락은 반대로 판단합니다. 첫 접촉과 목표의 순서를 같은 봉에서 알 수 없거나 같은 봉에 손절과 목표가 있으면 순서 불명입니다. 미접촉 시각은 기한의 마지막 봉이며 접촉·종가 이탈 시각은 각 수준에 처음 도달한 봉의 시작입니다. 집계율은 판정 완료 건을 분모로 쓰고 진행 중·자료 부족·순서 불명은 분모에서 뺍니다.
+
+### 채널 연습 배포
+
+채널 연습 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0028_chart_practice_channel`을 적용합니다. 기존 차트 연습 기록 조회에도 새 테이블 권한이 필요합니다. 실제 serve DSN의 역할에 아래 권한을 부여하고 `practice_channel_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다. 예시 역할은 `ft_serve`입니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_channel TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_channel', 'SELECT')
+   AND has_table_privilege('ft_serve', 'factortrail.chart_practice_channel', 'INSERT')
+   AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
+   AS practice_channel_ready;
+```
 
 ### 차트 문제 (hk 9182, hk 9290)
 
@@ -1305,6 +1318,8 @@ the event JSON and the log output.
   confirm the new version is listed in `factortrail.schema_migrations`.
   For `0021_trade_journal_cycles`, also follow the [journal cycle grant and
   service-role check](#거래-일지-복기-주기-hk-9276) before approving promotion.
+  For `0028_chart_practice_channel`, complete the [channel practice grant and
+  service-role check](#채널-연습-배포) before approving promotion.
 - Promotion: successful main push CI and successful main image publication
   each trigger `promote-deploy.yml`. Once both have succeeded for the same full
   SHA, the workflow reads the digest recorded by the successful publish

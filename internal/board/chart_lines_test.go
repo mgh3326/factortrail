@@ -254,3 +254,31 @@ func TestLineStatusUsesTheChannelPriceAtEachBar(t *testing.T) {
 	}
 	wantPrice(t, "line at the latest bar", st.Price, "80")
 }
+
+func TestChannelValidityChecksBothWicksBeforeThirdTouch(t *testing.T) {
+	ch, ok := channelV1([]pivotPoint{pp(t, 1, true, "10"), pp(t, 3, false, "8"), pp(t, 5, true, "14")})
+	if !ok {
+		t.Fatal("missing candidate")
+	}
+	bars := make([]slotBar, 7)
+	for i := ch.First; i <= ch.Last; i++ {
+		bars[i] = slotBar{High: ch.Upper.At(i), Low: ch.Lower.At(i), Known: true, Closed: true}
+	}
+	bars[6] = slotBar{High: rat(t, "20"), Low: rat(t, "1"), Known: true, Closed: true}
+	if got := ch.validity(bars); got != channelValid {
+		t.Errorf("touches and post-formation breach: %s", got)
+	}
+	bars[2].Known = false
+	if got := ch.validity(bars); got != channelUnverified {
+		t.Errorf("missing candle: %s", got)
+	}
+	for _, breach := range []slotBar{
+		{High: rat(t, "11.01"), Low: ch.Lower.At(2), Known: true, Closed: true},
+		{High: ch.Upper.At(2), Low: rat(t, "6.99"), Known: true, Closed: true},
+	} {
+		bars[2] = breach
+		if got := ch.validity(bars); got != channelInvalid {
+			t.Errorf("wick breach: %s", got)
+		}
+	}
+}

@@ -32,6 +32,9 @@ func (s server) criteriaPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func practiceCriterionURL(kind, market, symbol, tf string) string {
+	if kind == predictions.PracticeChannelTouch || kind == predictions.PracticeChannelRetest {
+		kind = "channel"
+	}
 	// Legacy practice kinds may have no exact match in the criteria vocabulary.
 	if !predictions.ValidCriterionConcept(kind) {
 		kind = ""

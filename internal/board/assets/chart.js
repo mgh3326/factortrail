@@ -976,7 +976,8 @@
       if (d.channel) {
         d.channel.lines.forEach((l) => {
           line([{ time: l.t1, value: l.y1 }, { time: l.t2, value: l.y2 }], {
-            color: l.kind === 'upper' ? c.up : c.down, lineStyle: LW.LineStyle.LargeDashed, lineWidth: 2, title: l.label,
+            color: d.channel.validity === 'valid' ? (l.kind === 'upper' ? c.up : c.down) : c.muted,
+            lineStyle: LW.LineStyle.LargeDashed, lineWidth: d.channel.validity === 'valid' ? 2 : 1, title: l.label,
           });
         });
       }

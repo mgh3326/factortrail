@@ -14,6 +14,12 @@ import (
 
 const channelRule = "channel-v1"
 
+const (
+	channelValid      = "valid"
+	channelInvalid    = "invalid"
+	channelUnverified = "unverified"
+)
+
 // exactPrice parses a provider decimal string without float conversion.
 func exactPrice(s string) (*big.Rat, bool) { return topdown.ExactPrice(s) }
 
@@ -50,6 +56,7 @@ func (l priceLine) At(idx int) *big.Rat {
 type channel struct {
 	Upper, Lower priceLine
 	Rising       bool
+	LastHigh     bool
 	First, Last  int
 	Basis        string // "고점 2·저점 1" or "저점 2·고점 1"
 }
@@ -89,7 +96,7 @@ func channelV1(pivots []pivotPoint) (channel, bool) {
 				cands = append(cands, channel{
 					Upper:  priceLine{h1.Idx, h1.Price, slope},
 					Lower:  priceLine{low.Idx, low.Price, slope},
-					Rising: slope.Sign() > 0, First: h1.Idx, Last: h2.Idx, Basis: "고점 2·저점 1",
+					Rising: slope.Sign() > 0, LastHigh: true, First: h1.Idx, Last: h2.Idx, Basis: "고점 2·저점 1",
 				})
 			}
 		}
@@ -118,6 +125,29 @@ func channelV1(pivots []pivotPoint) (channel, bool) {
 		return b, true
 	}
 	return a, true
+}
+
+// validity checks wick extremes from the first through the third touch.
+// A missing bar prevents confirmation, but a known breach proves invalidity.
+func (c channel) validity(bars []slotBar) string {
+	if c.Upper.At(c.First).Cmp(c.Lower.At(c.First)) <= 0 {
+		return channelInvalid
+	}
+	state := channelValid
+	for i := c.First; i <= c.Last; i++ {
+		bar := bars[i]
+		if i > c.First && bar.GapBefore {
+			state = channelUnverified
+		}
+		if !bar.Known || !bar.Closed {
+			state = channelUnverified
+			continue
+		}
+		if bar.High.Cmp(c.Upper.At(i)) > 0 || bar.Low.Cmp(c.Lower.At(i)) < 0 {
+			return channelInvalid
+		}
+	}
+	return state
 }
 
 func insertByIdx(list []pivotPoint, p pivotPoint) []pivotPoint {

@@ -7,7 +7,7 @@
   {{with .Err}}<p role="status">{{.}}</p>{{end}}
   {{with .Practice.Message}}<p role="alert">{{.}}</p>{{end}}
   {{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}
-  {{if and (eq .TF "4h") (or (eq .Market "kr") (eq .Market "us"))}}{{with .ChannelNote}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}{{end}}
+  {{if or (and .Data .Data.Chan) (and (eq .TF "4h") (or (eq .Market "kr") (eq .Market "us")))}}{{with .ChannelNote}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}{{end}}
   {{if .Practice.Cursor}}
   <form class="chart-tools" method="get" action="/symbol/chart">
     <input type="hidden" name="practice" value="1">
@@ -145,6 +145,44 @@
     {{else}}<p>이 마감 봉보다 먼저 만들어진 경계가 없습니다.</p>{{end}}
   </details>
   {{end}}
+  {{if .Practice.CanSave}}
+  {{$choices := .Practice.ChannelChoices}}
+  {{if or $choices.Touch $choices.BullRetest $choices.BearRetest}}
+  <details>
+    <summary>채널 연습 기록</summary>
+    {{if $choices.Touch}}
+    <form class="chart-pos-form" method="post" action="{{.Practice.Save}}">
+      <fieldset>
+        <legend>채널 네 번째 접점 · {{if eq $choices.TouchDirection "bull"}}롱{{else}}숏{{end}}</legend>
+        <input type="hidden" name="kind" value="channel_fourth_touch">
+        <input type="hidden" name="direction" value="{{$choices.TouchDirection}}">
+        <p>경계 접촉 후 채널 안쪽 종가에 진입합니다. 접점 극점에서 손절하고 반대 경계에서 절반을 익절합니다.</p>
+        <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="180" required></label>
+        <label>메모 <input name="note" maxlength="500"></label>
+        <button>기록 저장</button>
+      </fieldset>
+    </form>
+    {{end}}
+    {{if or $choices.BullRetest $choices.BearRetest}}
+    <form class="chart-pos-form" method="post" action="{{.Practice.Save}}">
+      <fieldset>
+        <legend>채널 돌파 리테스트</legend>
+        <input type="hidden" name="kind" value="channel_break_retest">
+        <label>방향 <select name="direction">
+          {{if $choices.BullRetest}}<option value="bull">상단 돌파 · 롱</option>{{end}}
+          {{if $choices.BearRetest}}<option value="bear">하단 돌파 · 숏</option>{{end}}
+        </select></label>
+        <p>종가 돌파 후 경계 리테스트에 진입합니다. 경계 안쪽에서 마감하면 손절하고, 다음 미접촉 스윙에서 절반을 익절합니다. 1R은 진입 봉의 채널 폭입니다.</p>
+        <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="180" required></label>
+        <label>메모 <input name="note" maxlength="500"></label>
+        <button>기록 저장</button>
+      </fieldset>
+    </form>
+    {{end}}
+    <p class="muted chart-note">절반 익절 후 잔량 손절을 진입가로 옮깁니다.</p>
+  </details>
+  {{end}}
+  {{end}}
   {{template "chart-risk-reward" .}}
   {{with .Practice}}
   <section class="chart-scores" aria-label="연습 기록">
@@ -156,7 +194,10 @@
       <tbody>{{range .Rows}}
       <tr>
         <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .DoubleGuess}}<br>내 분류 {{.}}{{end}}{{with .Note}}<br>{{.}}{{end}}{{if hasCriteria}}<br><a href="{{practiceCriterionURL .Kind .Market .Symbol .TF}}">이 기록으로 기준 만들기</a>{{end}}</th>
-        {{if .Fakeout}}
+        {{if .Channel}}
+        <td>{{if eq .Kind "channel_fourth_touch"}}첫 목표: 반대 경계{{else}}첫 목표: 다음 미접촉 스윙{{end}}</td>
+        <td>{{.Deadline}}봉</td>
+        {{else if .Fakeout}}
         <td>{{.Fakeout.Boundary.Label}}<br>손절 {{.Stop}} · 1차 목표 {{.Target}} · 2차 {{if .Fakeout.Target2}}{{.Fakeout.Target2}}{{else}}보유{{end}}</td>
         <td>{{if .Fakeout.RetestBars}}지정가 {{.Fakeout.RetestBars}}봉{{else}}다음 봉 시가{{end}}<br>평가 {{.Deadline}}봉</td>
         {{else}}
@@ -164,6 +205,14 @@
         <td>{{.Deadline}}봉</td>
         {{end}}
         <td data-outcome="{{.Outcome.Key}}">{{.Outcome.Label}}{{if .Provisional}} (기한 전){{end}}{{with .Outcome.At}} · {{.}}{{end}}
+          {{with .ChannelResult}}
+          {{if .Entry}}<div>진입 {{.Entry}} · 1R 가격폭 {{.Risk}}</div>{{end}}
+          {{with .Target}}<div>1차 목표 {{.}}</div>{{end}}
+          {{with .First}}{{if .Price}}<div>첫 절반 청산 {{.Price}} · {{.R}}R</div>{{end}}{{end}}
+          {{with .Second}}{{if .Price}}<div>둘째 절반 청산 {{.Price}} · {{.R}}R</div>{{end}}{{end}}
+          {{with .R}}<div>실현 합계 {{.}}R</div>{{end}}
+          {{if .Ambiguous}}<div>같은 봉에서 손절과 목표 도달 · 손절 우선</div>{{end}}
+          {{end}}
           {{with .FakeoutResult}}
           {{with .Entry}}<div>진입 {{.}}</div>{{end}}
           {{with .R}}<div>실현 {{.}}R</div>{{end}}

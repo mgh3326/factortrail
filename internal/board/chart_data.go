@@ -13,6 +13,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 // chartData is everything the browser draws, all computed here (hk 8842):
@@ -74,8 +75,9 @@ type jBar struct {
 	C   string `json:"c,omitempty"`
 	Why string `json:"why,omitempty"`
 
-	end     time.Time
-	follows bool
+	end       time.Time
+	follows   bool
+	gapBefore bool // a scheduled bar is missing before this slot on a compact equity chart
 }
 
 type jPivot struct {
@@ -92,9 +94,11 @@ type jPivot struct {
 }
 
 type jChannel struct {
-	Rule  string      `json:"rule"`
-	Title string      `json:"title"`
-	Lines []jChanLine `json:"lines"`
+	geometry *channel
+	Validity string      `json:"validity"`
+	Rule     string      `json:"rule"`
+	Title    string      `json:"title"`
+	Lines    []jChanLine `json:"lines"`
 }
 
 type jChanLine struct {
@@ -267,12 +271,14 @@ func buildChartData(v *chartView, in chartInput) {
 			d.Bars = append(d.Bars, jBar{T: at.Unix(), S: "unknown", Why: "미수집/불명" + reasonSuffix(b.UnknownReason), end: b.End, follows: b.Follows})
 		default:
 			jb := jBar{T: at.Unix(), S: "ok", O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS, end: b.End, follows: b.Follows}
+			jb.gapBefore = slot > 0 && (v.Market == "kr" || v.Market == "us") &&
+				!topdown.Consecutive(v.Market, tf, byslot[slot-1], b)
 			if b.Partial {
 				partialBars++
 				jb.S, jb.Why = "partial", "분봉 수집 범위 미확인"
 			} else if hi, ok1 := exactPrice(b.HighS); ok1 {
 				if lo, ok2 := exactPrice(b.LowS); ok2 {
-					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now)}
+					slotBars[slot] = slotBar{High: hi, Low: lo, Known: true, Closed: !b.At.Add(step).After(now), GapBefore: jb.gapBefore}
 				}
 				if o, okO := exactPrice(b.OpenS); okO && slotBars[slot].Known {
 					if c, okC := exactPrice(b.CloseS); okC {
@@ -377,13 +383,33 @@ func buildChartData(v *chartView, in chartInput) {
 		v.StatusMore = append(v.StatusMore, r.row)
 	}
 
+	// Binance replay uses local pivots without showing their horizontal lines.
+	if v.Practice != nil && v.Market == "binance" {
+		for _, p := range in.fvgSwings {
+			slot, visible := slotOf[p.At.Unix()]
+			price, parsed := exactPrice(p.Price)
+			if visible && parsed && !p.ConfirmedAt.IsZero() && !p.ConfirmedAt.After(now) {
+				points = append(points, pivotPoint{Idx: slot, High: p.Kind == "high", Price: price})
+			}
+		}
+	}
 	// Channel channel-v1 and its status rows.
 	if ch, ok := channelV1(points); ok {
 		dir := "하락"
 		if ch.Rising {
 			dir = "상승"
 		}
-		jc := &jChannel{Rule: channelRule, Title: dir + " 채널 · " + channelRule + " · " + ch.Basis}
+		jc := &jChannel{Rule: channelRule, Title: dir + " 채널 · " + channelRule + " · " + ch.Basis, Validity: ch.validity(slotBars)}
+		switch jc.Validity {
+		case channelValid:
+			if v.Practice != nil {
+				jc.geometry = &ch
+			}
+		case channelInvalid:
+			v.ChannelNote = "무효 채널 · 세 접점 사이에 경계를 벗어난 봉이 있습니다."
+		case channelUnverified:
+			v.ChannelNote = "채널 유효성 미확인 · 세 접점 사이에 확인할 수 없는 봉이 있습니다."
+		}
 		for _, l := range []struct {
 			kind, name string
 			line       priceLine

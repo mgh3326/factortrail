@@ -27,14 +27,14 @@ function stub(calls, path = []) {
 
 // runChart starts the chart on one fixture and returns what it did: the calls
 // it made on the chart library, and the listeners it put on the chart holder.
-function runChart({pattern = null, phone = false, practice = false, fakeouts = [], toggles = {}, status = null} = {}) {
+function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], toggles = {}, status = null} = {}) {
   const timers = [];
   const calls = [];
   const LW = stub(calls, ["LW"]);
   const data = {
     tf: "1h", decimals: 2, last_t: 200, source: "test",
     bars: [{t: 100, o: 1, h: 2, l: 0.5, c: 1.5, s: "final"}, {t: 200, o: 1.5, h: 2.5, l: 1, c: 2, s: "final"}],
-    pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], patterns: pattern ? [pattern] : [], fakeouts,
+    pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], channel, patterns: pattern ? [pattern] : [], fakeouts,
   };
   const listeners = {};
   const holder = {
@@ -178,5 +178,21 @@ test("a poll keeps each expander the operator opened", async () => {
     opened.forEach((list) => { status.querySelector(list).open = true; });
     await poll();
     assert.deepEqual([lines, fakeouts].filter((list) => status.querySelector(list).open), opened);
+  }
+});
+
+
+test("only a validated channel uses normal boundary styling", () => {
+  const lines = [{kind: "upper", t1: 100, t2: 200, y1: 3, y2: 4, label: "upper"}];
+  const style = (validity) => {
+    const {calls} = runChart({channel: {validity, lines}});
+    return calls.find((call) => call.path.at(-1) === "addLineSeries" && call.args[0].title === "upper").args[0];
+  };
+  const valid = style("valid");
+  assert.equal(valid.lineWidth, 2);
+  for (const state of ["invalid", "unverified"]) {
+    const candidate = style(state);
+    assert.equal(candidate.lineWidth, 1);
+    assert.notEqual(candidate.color, valid.color);
   }
 });
