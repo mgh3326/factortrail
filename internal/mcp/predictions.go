@@ -291,7 +291,7 @@ func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, cha
 			source + " Prices are exact decimal strings.",
 		InputSchema: closedObject([]string{"symbol", "tf", "cutoff"}, map[string]*jsonschema.Schema{
 			"symbol": strProp("UPBIT:BTCKRW or BINANCE:BTCUSDT."),
-			"tf":     enumProp("Bar timeframe.", timeframes...),
+			"tf":     enumProp("Bar timeframe. 12h bars start at 00:00 or 12:00 UTC.", "15m", "1h", "4h", "12h", "1d"),
 			"cutoff": rfc3339Prop("Only bars closed at or before this instant."),
 			"count":  intProp("Closed bars to return, 1 to 500. Default 100.", 1, maxBarsUntil),
 		}),
@@ -301,9 +301,9 @@ func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, cha
 		if err != nil {
 			return nil, nil, err
 		}
-		step, ok := predictions.Timeframes[in.TF]
+		step, ok := predictions.QuizTimeframes[in.TF]
 		if !ok {
-			return nil, nil, toolErr(codeInvalidArgument, "tf must be 15m, 1h, 4h or 1d")
+			return nil, nil, toolErr(codeInvalidArgument, "tf must be 15m, 1h, 4h, 12h or 1d")
 		}
 		cutoff, err := time.Parse(time.RFC3339, in.Cutoff)
 		if err != nil {
@@ -345,7 +345,11 @@ func loadBarsUntil(ctx context.Context, retro Retro, klines KlineReader, chart c
 		if retro == nil {
 			return "", nil, 0, toolErr(codeNotConfigured, "the AT retro upstream is not configured")
 		}
-		bars, skipped, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, tf, step, cutoff, count)
+		if tf == "12h" {
+			bars, skipped, err = upbit12hBarsUntil(ctx, retro, sym.ATSymbol, cutoff, count)
+		} else {
+			bars, skipped, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, tf, step, cutoff, count)
+		}
 		if err != nil {
 			return "", nil, 0, err
 		}

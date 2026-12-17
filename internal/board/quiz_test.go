@@ -49,9 +49,10 @@ func TestQuizBoardRatesOnlyRevealedQuestionsAndShowsWriterStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	operatorEmail := "operator@example.com"
 	do := func(method, path, body, origin string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "https://board.example"+path, strings.NewReader(body))
-		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com"}))
+		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: operatorEmail}))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		r.Header.Set("Origin", origin)
 		w := httptest.NewRecorder()
@@ -73,9 +74,20 @@ func TestQuizBoardRatesOnlyRevealedQuestionsAndShowsWriterStats(t *testing.T) {
 		t.Fatalf("cross-origin rating status = %d", w.Code)
 	}
 	if w := do("POST", "/quiz/9/rate", form, "https://board.example"); w.Code != 303 || w.Header().Get("Location") != "/quiz/9?rated=1" ||
-		store.rating != (predictions.QuizRating{QuestionID: 9, Rater: "operator", Clarity: 4, Usefulness: 5, KeyCorrect: "yes", Difficulty: "right"}) {
+		store.rating != (predictions.QuizRating{QuestionID: 9, Rater: store.rating.Rater, Clarity: 4, Usefulness: 5, KeyCorrect: "yes", Difficulty: "right"}) {
 		t.Fatalf("rated = %d %s, rating = %+v", w.Code, w.Header().Get("Location"), store.rating)
 	}
+	firstRater := store.rating.Rater
+	for _, email := range []string{"second@example.com", "OPERATOR@example.com"} {
+		operatorEmail = email
+		if w := do("POST", "/quiz/9/rate", form, "https://board.example"); w.Code != 303 {
+			t.Fatalf("rating for %s: %d", email, w.Code)
+		}
+		if (store.rating.Rater == firstRater) != strings.EqualFold(email, "operator@example.com") || firstRater == "" {
+			t.Fatalf("unexpected rater identity %q for %s, first key %q", store.rating.Rater, email, firstRater)
+		}
+	}
+
 	w := do("GET", "/quiz/writers?from=2026-12-01&through=2026-12-17&request_id=33", "", "")
 	for _, want := range []string{"writer-a", "50.0%", ">21 ", ">2</td>"} {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {

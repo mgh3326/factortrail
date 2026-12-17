@@ -93,6 +93,16 @@ func TestQuizWriterComparisonPostgres(t *testing.T) {
 		t.Fatalf("list with sealed flag = %+v, %v", rows, err)
 	}
 	f := QuizWriterFilter{From: now.Add(-time.Minute), To: now.Add(time.Hour), RequestID: &request.ID}
+	blind, err := s.QuizWriterStats(ctx, f)
+	if err != nil || len(blind) != 2 || blind[0].Author != "writer-a" || blind[0].DuplicateShare == nil || *blind[0].DuplicateShare != 0 ||
+		blind[1].Author != "writer-c" {
+		t.Fatalf("before revealing writer-b: %+v, %v", blind, err)
+	}
+	for _, id := range []int64{second.Question.ID, sealed.Question.ID} {
+		if _, _, err := s.RevealQuizQuestion(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stats, err := s.QuizWriterStats(ctx, f)
 	if err != nil || len(stats) != 3 {
 		t.Fatalf("request stats = %+v, %v", stats, err)
@@ -105,7 +115,7 @@ func TestQuizWriterComparisonPostgres(t *testing.T) {
 		a.DifficultyRight != 1 || a.DifficultyHard != 0 || !slices.Equal(a.LectureTags, []int32{4, 9}) {
 		t.Errorf("writer-a = %+v", a)
 	}
-	if b.Author != "writer-b" || b.Written != 1 || b.Revealed != 0 || b.AverageClarity != nil || !value(b.DuplicateShare, 1) ||
+	if b.Author != "writer-b" || b.Written != 1 || b.Revealed != 1 || b.AverageClarity != nil || !value(b.DuplicateShare, 1) ||
 		c.Author != "writer-c" || c.Refused != 1 || c.Written != 0 || c.DuplicateShare != nil {
 		t.Errorf("writer-b = %+v, writer-c = %+v", b, c)
 	}
@@ -113,5 +123,41 @@ func TestQuizWriterComparisonPostgres(t *testing.T) {
 	stats, err = s.QuizWriterStats(ctx, f)
 	if err != nil || len(stats) != 3 || stats[0].Written != 2 || stats[0].Sealed != 1 || !value(stats[0].DuplicateShare, .5) {
 		t.Fatalf("all stats = %+v, %v", stats, err)
+	}
+}
+
+func TestQuizRequestRejectsDatabaseStampedDeadline(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	cutoff := time.Date(2025, 1, 1, 4, 0, 0, 0, time.UTC)
+	q := QuizQuestion{
+		Author: "writer-a", Symbol: "BINANCE:BTCUSDT", TF: "4h", CutoffAt: cutoff, OutcomeUntil: cutoff,
+		Mode: QuizResolved, Prompt: "q",
+		Items: []QuizItem{{Concept: "fakeout", Kind: QuizYesNo, AnswerKey: json.RawMessage(`{"value":true}`),
+			Evidence: json.RawMessage(`{"anchors":[{"bar_open_at":"2025-01-01T00:00:00Z"}]}`)}},
+	}
+	request, err := s.CreateQuizRequest(ctx, QuizRequestSpec{
+		Concepts: []string{"fakeout"}, Market: "binance", Count: 1,
+		DateFrom: cutoff, DateTo: cutoff.Add(time.Hour), Deadline: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.RequestID = &request.ID
+	// Simulate a write that started before the deadline and was stamped at
+	// the deadline, without sleeping or depending on wall-clock scheduling.
+	if _, err := s.pool.Exec(ctx, `CREATE OR REPLACE FUNCTION factortrail.quiz_questions_stamp() RETURNS trigger
+		LANGUAGE plpgsql AS $$ BEGIN
+			SELECT deadline INTO NEW.created_at FROM factortrail.quiz_requests WHERE id = NEW.request_id;
+			RETURN NEW;
+		END; $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveQuizQuestion(ctx, q); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("database-stamped late submission = %v", err)
+	}
+	rows, err := s.ListQuizQuestions(ctx, QuizFilter{})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("late submission left a question: %+v, %v", rows, err)
 	}
 }

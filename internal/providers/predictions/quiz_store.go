@@ -12,7 +12,7 @@ import (
 const insertQuizQuestionSQL = `INSERT INTO factortrail.quiz_questions
 	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id)
 	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint)
-	RETURNING id`
+	RETURNING id, created_at`
 
 const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
 	(question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation)
@@ -32,8 +32,9 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 		return QuizDetail{}, mapError(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	var request QuizRequest
 	if q.RequestID != nil {
-		request, err := scanQuizRequest(tx.QueryRow(writeCtx, `SELECT `+quizRequestColumns+`
+		request, err = scanQuizRequest(tx.QueryRow(writeCtx, `SELECT `+quizRequestColumns+`
 			FROM factortrail.quiz_requests WHERE id = $1`, *q.RequestID))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return QuizDetail{}, invalid("request_id does not exist")
@@ -41,14 +42,17 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 		if err != nil {
 			return QuizDetail{}, mapError(err)
 		}
-		if err := request.accepts(q, time.Now()); err != nil {
-			return QuizDetail{}, err
-		}
 	}
 	var id int64
+	var createdAt time.Time
 	if err := tx.QueryRow(writeCtx, insertQuizQuestionSQL, q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode,
-		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID).Scan(&id); err != nil {
+		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID).Scan(&id, &createdAt); err != nil {
 		return QuizDetail{}, mapError(err)
+	}
+	if q.RequestID != nil {
+		if err := request.accepts(q, createdAt); err != nil {
+			return QuizDetail{}, err
+		}
 	}
 	for i, item := range q.Items {
 		if _, err := tx.Exec(writeCtx, insertQuizItemSQL, id, i+1, item.Concept, item.LectureTags, item.Kind,

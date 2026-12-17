@@ -13,16 +13,19 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 type comparisonQuizFixture struct {
 	memQuiz
-	saved   predictions.QuizQuestion
-	refused []string
-	request predictions.QuizRequestSpec
-	rating  predictions.QuizRating
-	stats   predictions.QuizWriterFilter
+	saved             predictions.QuizQuestion
+	refused           []string
+	refusedRequestIDs []*int64
+	request           predictions.QuizRequestSpec
+	rating            predictions.QuizRating
+	stats             predictions.QuizWriterFilter
 }
 
 func (m *comparisonQuizFixture) SaveQuizQuestion(ctx context.Context, q predictions.QuizQuestion) (predictions.QuizDetail, error) {
@@ -30,8 +33,9 @@ func (m *comparisonQuizFixture) SaveQuizQuestion(ctx context.Context, q predicti
 	return m.memQuiz.SaveQuizQuestion(ctx, q)
 }
 
-func (m *comparisonQuizFixture) RecordQuizSaveRefusal(_ context.Context, author string, _ *int64) error {
+func (m *comparisonQuizFixture) RecordQuizSaveRefusal(_ context.Context, author string, requestID *int64) error {
 	m.refused = append(m.refused, author)
+	m.refusedRequestIDs = append(m.refusedRequestIDs, requestID)
 	return nil
 }
 
@@ -96,6 +100,81 @@ func TestMCPMappedQuizWriterCanSaveAndCannotUseOperatorTools(t *testing.T) {
 	}
 	if !slices.Equal(store.refused, []string{"writer-a"}) || len(store.questions) != 1 {
 		t.Fatalf("refusals = %v, questions = %d", store.refused, len(store.questions))
+	}
+}
+
+func TestMCPQuizSaveCountsSchemaAndDomainRefusalsOnce(t *testing.T) {
+	store := &comparisonQuizFixture{}
+	h, err := NewHandler(Options{Profile: "retro", Quiz: store, Chart: structureChartSource{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{QuizWriter: "writer-a"})))
+	}))
+	t.Cleanup(srv.Close)
+	s := &retroServer{mcp: srv, logs: &bytes.Buffer{}}
+	bad := syntheticQuizSave()
+	bad["request_id"] = 7
+	bad["items"] = []any{}
+	if tr := s.call(t, "quiz_question_save", bad); !tr.IsError {
+		t.Fatal("schema accepted an empty item list")
+	}
+	mismatch := syntheticQuizSave()
+	mismatch["request_id"], mismatch["author"] = 7, "writer-b"
+	if tr := s.call(t, "quiz_question_save", mismatch); !tr.IsError {
+		t.Fatal("accepted a mismatched author")
+	}
+	if !slices.Equal(store.refused, []string{"writer-a", "writer-a"}) ||
+		len(store.refusedRequestIDs) != 2 || store.refusedRequestIDs[0] == nil || *store.refusedRequestIDs[0] != 7 ||
+		store.refusedRequestIDs[1] == nil || *store.refusedRequestIDs[1] != 7 {
+		t.Fatalf("refusals = %v, request IDs = %v", store.refused, store.refusedRequestIDs)
+	}
+}
+
+func TestQuiz12hBarAlignmentMatchesChartAndRetro(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	cutoff := start.Add(24 * time.Hour)
+	var data []map[string]any
+	for i := range 6 {
+		row := upbitRow(start.Add(time.Duration(i)*4*time.Hour), "10", false)
+		row["open_price"], row["high_price"], row["low_price"] = "10", "11", "9"
+		data = append(data, row)
+	}
+	for _, tc := range []struct {
+		name  string
+		chart chartapi.Source
+		retro Retro
+	}{
+		{name: "chart", chart: structureChartSource{}},
+		{name: "retro", retro: &fakeRetro{get: func(q *autotrader.GetBarsParams) autotrader.Result {
+			if string(q.Tf) != "4h" {
+				t.Errorf("unexpected retro interval %s", q.Tf)
+			}
+			return page(data...)
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &comparisonQuizFixture{}
+			s := predServer(t, Options{Quiz: store, Predictions: &memStore{}, Chart: tc.chart, Retro: tc.retro})
+			for _, hour := range []int{0, 4, 8, 12} {
+				args := syntheticQuizSave()
+				args["author"], args["symbol"], args["tf"], args["cutoff_at"] = "writer-a", "UPBIT:BTCKRW", "12h", cutoff.Format(time.RFC3339)
+				item := args["items"].([]map[string]any)[0]
+				item["evidence"].(map[string]any)["anchors"].([]map[string]any)[0]["bar_open_at"] = start.Add(time.Duration(hour) * time.Hour).Format(time.RFC3339)
+				result := s.call(t, "quiz_question_save", args)
+				if result.IsError != (hour == 4 || hour == 8) {
+					t.Errorf("anchor at hour %d: %s", hour, result.text())
+				}
+			}
+			bars := decode[barsUntilOut](t, s.call(t, "chart_bars_until", map[string]any{
+				"symbol": "UPBIT:BTCKRW", "tf": "12h", "cutoff": cutoff.Format(time.RFC3339), "count": 2,
+			}))
+			if len(bars.Bars) != 2 || !bars.Bars[0].OpenAt.Equal(start) || !bars.Bars[1].OpenAt.Equal(start.Add(12*time.Hour)) ||
+				!bars.Bars[1].CloseAt.Equal(cutoff) || bars.Bars[0].Low != "9" || bars.Bars[0].High != "11" {
+				t.Fatalf("12h bars = %+v", bars)
+			}
+		})
 	}
 }
 

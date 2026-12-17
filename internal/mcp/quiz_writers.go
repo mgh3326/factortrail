@@ -2,8 +2,8 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"math/big"
-
 	"strings"
 	"time"
 
@@ -37,6 +37,48 @@ func quizWriterAuthor(ctx context.Context, supplied *string) (string, error) {
 	return *supplied, nil
 }
 
+type quizSaveEnteredKey struct{}
+
+// The SDK returns schema and decoding errors before entering the typed
+// handler. That handler counts its own domain refusals.
+func countQuizSchemaRefusals(store quizComparisonStore) gmcp.Middleware {
+	return func(next gmcp.MethodHandler) gmcp.MethodHandler {
+		return func(ctx context.Context, method string, req gmcp.Request) (gmcp.Result, error) {
+			call, ok := req.(*gmcp.CallToolRequest)
+			if method != "tools/call" || !ok || call.Params == nil || call.Params.Name != "quiz_question_save" {
+				return next(ctx, method, req)
+			}
+			entered := false
+			result, err := next(context.WithValue(ctx, quizSaveEnteredKey{}, &entered), method, req)
+			out, ok := result.(*gmcp.CallToolResult)
+			if entered || err != nil || !ok || !out.IsError {
+				return result, err
+			}
+			var args struct {
+				Author    json.RawMessage `json:"author"`
+				RequestID json.RawMessage `json:"request_id"`
+			}
+			if json.Unmarshal(call.Params.Arguments, &args) != nil && len(call.Params.Arguments) != 0 {
+				return result, err
+			}
+			var supplied *string
+			_ = json.Unmarshal(args.Author, &supplied)
+			author, _ := quizWriterAuthor(ctx, supplied)
+			if strings.TrimSpace(author) == "" || len(author) > predictions.MaxAuthor {
+				return result, err
+			}
+			var requestID *int64
+			if json.Unmarshal(args.RequestID, &requestID) != nil || (requestID != nil && *requestID < 1) {
+				requestID = nil
+			}
+			if err := store.RecordQuizSaveRefusal(ctx, author, requestID); err != nil {
+				return nil, quizStoreError(err)
+			}
+			return result, err
+		}
+	}
+}
+
 func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro Retro, chart chartapi.Source) error {
 	sym, err := parseChartSymbol(q.Symbol)
 	if err != nil {
@@ -55,7 +97,7 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 
 	return q.CheckQuizBars(ctx, func(ctx context.Context, open time.Time) (predictions.QuizBar, error) {
 		end := open.Add(step)
-		if end.After(q.CutoffAt) {
+		if end.After(q.CutoffAt) || (q.TF == "12h" && !open.Truncate(step).Equal(open)) {
 			return predictions.QuizBar{}, nil
 		}
 		if chart != nil {
@@ -71,11 +113,7 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 			}
 			return predictions.QuizBar{}, nil
 		}
-		// The retro reader folds 4h stored bars into a 12h quiz bar.
-		if q.TF == "12h" {
-			return quiz12hRetroBar(ctx, retro, sym, open)
-		}
-		rows, _, err := upbitBarsUntil(ctx, retro, sym.ATSymbol, q.TF, step, end, 1)
+		_, rows, _, err := loadBarsUntil(ctx, retro, nil, nil, sym, q.TF, step, end, 1)
 		if err != nil {
 			return predictions.QuizBar{}, err
 		}
@@ -86,28 +124,74 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 	})
 }
 
-func quiz12hRetroBar(ctx context.Context, retro Retro, sym chartSymbol, open time.Time) (predictions.QuizBar, error) {
+// upbit12hBarsUntil folds complete UTC half-days from stored 4h bars.
+func upbit12hBarsUntil(ctx context.Context, retro Retro, symbol string, cutoff time.Time, count int) ([]chartBarOut, int, error) {
 	const step = 4 * time.Hour
-	rows, _, err := upbitBarsUntil(ctx, retro, sym.ATSymbol, "4h", step, open.Add(3*step), 3)
-	if err != nil || len(rows) != 3 {
-		return predictions.QuizBar{}, err
+	const span = 3 * step
+	cutoff = cutoff.Truncate(span)
+	// The 4h feed can skip missing candles. Check all three expected opens
+	// explicitly before using a half-day.
+	rows, _, err := upbitBarsUntil(ctx, retro, symbol, "4h", step, cutoff, 3*count)
+	if err != nil {
+		return nil, 0, err
 	}
-	var out predictions.QuizBar
+	bars := make([]chartBarOut, 0, count)
+	skipped := 0
+	if len(rows) == 0 {
+		return bars, 0, nil
+	}
+	byOpen := make(map[time.Time]chartBarOut, len(rows))
+	for _, row := range rows {
+		byOpen[row.OpenAt] = row
+	}
+	for start := cutoff.Add(-time.Duration(count) * span); start.Before(cutoff); start = start.Add(span) {
+		bar, ok := foldUpbit12h(byOpen, start)
+		if !ok {
+			skipped++
+			continue
+		}
+		bars = append(bars, bar)
+	}
+	return bars, skipped, nil
+}
+
+func foldUpbit12h(byOpen map[time.Time]chartBarOut, start time.Time) (chartBarOut, bool) {
+	const step = 4 * time.Hour
 	var low, high *big.Rat
-	for i, row := range rows {
+	out := chartBarOut{OpenAt: start, CloseAt: start.Add(3 * step)}
+	volume := new(big.Rat)
+	haveVolume := true
+	volumeScale := 0
+	for i := range 3 {
+		row, ok := byOpen[start.Add(time.Duration(i)*step)]
 		l, haveLow := new(big.Rat).SetString(row.Low)
 		h, haveHigh := new(big.Rat).SetString(row.High)
-		if row.Partial || !row.OpenAt.Equal(open.Add(time.Duration(i)*step)) || !haveLow || !haveHigh || l.Cmp(h) > 0 {
-			return predictions.QuizBar{}, nil
+		if !ok || row.Partial || !haveLow || !haveHigh || l.Cmp(h) > 0 {
+			return chartBarOut{}, false
 		}
+		if i == 0 {
+			out.Open = row.Open
+		}
+		out.Close = row.Close
 		if low == nil || l.Cmp(low) < 0 {
 			low, out.Low = l, row.Low
 		}
 		if high == nil || h.Cmp(high) > 0 {
 			high, out.High = h, row.High
 		}
+		if v, ok := new(big.Rat).SetString(row.Volume); ok {
+			volume.Add(volume, v)
+			if _, fraction, ok := strings.Cut(row.Volume, "."); ok {
+				volumeScale = max(volumeScale, len(fraction))
+			}
+		} else {
+			haveVolume = false
+		}
 	}
-	return out, nil
+	if haveVolume {
+		out.Volume = volume.FloatString(volumeScale)
+	}
+	return out, true
 }
 
 func quizComparisonTools(store quizComparisonStore) []tool {
@@ -219,7 +303,7 @@ func registerQuizWriterStats(s *gmcp.Server, store quizComparisonStore) {
 		Writers []predictions.QuizWriterStats `json:"writers"`
 	}
 	gmcp.AddTool(s, &gmcp.Tool{
-		Name: "quiz_writer_stats", Description: "Compare quiz writers by save/refusal time in [from, to), optionally for one shared request.",
+		Name: "quiz_writer_stats", Description: "Compare revealed quiz questions and attributable refusals by save/refusal time in [from, to), optionally for one shared request.",
 		InputSchema: closedObject([]string{"from", "to"}, map[string]*jsonschema.Schema{
 			"from":       rfc3339Prop("Inclusive start."),
 			"to":         rfc3339Prop("Exclusive end."),

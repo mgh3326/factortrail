@@ -2,10 +2,12 @@ package board
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
@@ -88,8 +90,10 @@ func (s server) quizRate(w http.ResponseWriter, r *http.Request) {
 	}
 	clarity, _ := strconv.Atoi(r.PostForm.Get("clarity"))
 	usefulness, _ := strconv.Atoi(r.PostForm.Get("usefulness"))
+	identity, _ := auth.IdentityFrom(r.Context())
+	rater := sha256.Sum256([]byte(strings.ToLower(identity.Email)))
 	rating := predictions.QuizRating{
-		QuestionID: id, Rater: predictions.GraderOperator, Clarity: clarity, Usefulness: usefulness,
+		QuestionID: id, Rater: fmt.Sprintf("operator-%x", rater[:16]), Clarity: clarity, Usefulness: usefulness,
 		KeyCorrect: r.PostForm.Get("key_correct"), Difficulty: r.PostForm.Get("difficulty"), Note: r.PostForm.Get("note"),
 	}
 	if err := rating.Validate(); err != nil {
