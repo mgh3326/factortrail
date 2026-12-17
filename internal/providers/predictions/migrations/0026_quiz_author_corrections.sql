@@ -56,6 +56,6 @@ ALTER TABLE factortrail.quiz_author_corrections ENABLE ALWAYS TRIGGER quiz_autho
 INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
 SELECT q.id, v.author, 'operator', 'placeholder author, operator confirmed 2026-12-17'
 FROM (VALUES (6, 'muse'), (7, 'muse'), (8, 'muse'), (9, 'muse'),
-             (20, 'dots'), (21, 'dots'), (22, 'dots'), (23, 'dots')) AS v(question_id, author)
-JOIN factortrail.quiz_questions q ON q.id = v.question_id
-WHERE lower(q.author) IN ('author', 'writer', 'name', 'unknown');
+             (20, 'dots'), (21, 'dots'), (22, 'dots'), (23, 'dots')) AS v(question_id, author),
+     factortrail.quiz_questions q
+WHERE q.id = v.question_id AND lower(q.author) IN ('author', 'writer', 'name', 'unknown');
