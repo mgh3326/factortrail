@@ -238,6 +238,18 @@ func TestFakeoutDrawnTrendLine(t *testing.T) {
 	when := bars[8].End.Add(time.Hour)
 	retired.RetiredAt = &when
 	noLevel(t, run(retired), 8, structDrawn, "retired line")
+
+	// A replay line saved after the bars is judged from replay_as_of, not from
+	// the server save time.
+	replay := line
+	replay.CreatedAt = practiceBase.Add(9 * time.Hour)
+	asOf := bars[8].At
+	replay.ReplayAsOf = &asOf
+	wantCandidate(t, run(replay), 8, structDrawn, "bull", "108", "106")
+	replayLater := replay
+	laterAsOf := bars[8].At.Add(time.Second)
+	replayLater.ReplayAsOf = &laterAsOf
+	noLevel(t, run(replayLater), 8, structDrawn, "replay line after the bar opened")
 }
 
 func fixtureAnchorAt(at time.Time, price string) predictions.Anchor {

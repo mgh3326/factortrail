@@ -123,7 +123,7 @@ func fakeoutInputs(d *chartData, in chartInput) (sum [sha256.Size]byte) {
 		}
 	}
 	for _, row := range in.lines {
-		fmt.Fprint(h, row.ID, " ", row.CreatedAt.UnixNano(), row.Kind)
+		fmt.Fprint(h, row.ID, " ", drawnAt(row).UnixNano(), row.Kind)
 		if row.Label != nil {
 			fmt.Fprint(h, " ", strconv.Quote(*row.Label))
 		}

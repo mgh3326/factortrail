@@ -117,12 +117,41 @@ func TestNormalizedOrdersTheBaseAnchorsAndLeavesTheCallerAlone(t *testing.T) {
 	}
 }
 
+func TestReplayLineValidateRequiresPastPointAndAnchorsAtOrBeforeIt(t *testing.T) {
+	at := anchorAt(4, "108").At
+	l := validTrend()
+	l.ReplayAsOf = &at
+	if err := l.Validate(); err != nil {
+		t.Errorf("anchor at as_of refused: %v", err)
+	}
+	before := at.Add(-time.Second)
+	l.ReplayAsOf = &before
+	if err := l.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Errorf("anchor after as_of: err = %v, want ErrInvalid", err)
+	}
+	floor := time.Date(2017, 1, 1, 0, 0, 0, 0, time.UTC)
+	l = Line{Symbol: "UPBIT:BTCKRW", TF: "1d", Kind: KindHorizontal, Anchors: []Anchor{{At: floor.Add(-24 * time.Hour), Price: "1"}}, ReplayAsOf: &floor}
+	if err := l.Validate(); err != nil {
+		t.Errorf("as_of at floor refused: %v", err)
+	}
+	old := floor.Add(-time.Second)
+	l.ReplayAsOf = &old
+	if err := l.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Errorf("as_of before 2017-01-01: err = %v, want ErrInvalid", err)
+	}
+}
+
 func TestLineFilterValidate(t *testing.T) {
 	if err := (LineFilter{Symbol: "UPBIT:BTCKRW", TF: "1h", Limit: 5}).Validate(); err != nil {
 		t.Errorf("valid filter refused: %v", err)
 	}
+	for _, mode := range []string{"", LineModeLive, LineModeReplay, LineModeAll} {
+		if err := (LineFilter{Mode: mode}).Validate(); err != nil {
+			t.Errorf("mode %q refused: %v", mode, err)
+		}
+	}
 	for name, f := range map[string]LineFilter{
-		"symbol": {Symbol: "x"}, "tf": {TF: "5m"}, "negative limit": {Limit: -1}, "big limit": {Limit: MaxListLimit + 1},
+		"symbol": {Symbol: "x"}, "tf": {TF: "5m"}, "mode": {Mode: "both"}, "negative limit": {Limit: -1}, "big limit": {Limit: MaxListLimit + 1},
 	} {
 		if err := f.Validate(); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
@@ -143,7 +172,14 @@ func TestLinesMigrationIsEmbedded(t *testing.T) {
 			found = true
 			for _, want := range []string{"chart_lines_anchors", "chart_lines_aligned", "chart_lines_channel_width", "chart_lines_retire_only", "chart_lines_no_delete"} {
 				if !strings.Contains(m.SQL, want) {
-					t.Errorf("0002 does not define %s", want)
+					t.Errorf("0003 does not define %s", want)
+				}
+			}
+		}
+		if m.Version == "0016_chart_lines_replay_as_of" {
+			for _, want := range []string{"ADD COLUMN replay_as_of", "chart_lines_replay_as_of", "NEW.replay_as_of", "OLD.replay_as_of"} {
+				if !strings.Contains(m.SQL, want) {
+					t.Errorf("0016 does not define %s", want)
 				}
 			}
 		}

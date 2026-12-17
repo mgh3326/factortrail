@@ -78,11 +78,20 @@ func (a slotAxis) SlotOf(t time.Time) int {
 	return k
 }
 
+// drawnAt is the time a line starts being judged: replay_as_of when the line
+// is a replay line, otherwise its saved created_at.
+func drawnAt(row predictions.LineRow) time.Time {
+	if row.ReplayAsOf != nil {
+		return *row.ReplayAsOf
+	}
+	return row.CreatedAt
+}
+
 // placeDrawn places one saved line on the axis. ok is false when an anchor
 // does not fall on a bar open of this chart or a price is not an exact
 // decimal; such a line is not judged.
 func placeDrawn(row predictions.LineRow, axis slotAxis) (drawnShape, bool) {
-	shape := drawnShape{Row: row, Start: axis.SlotOf(row.CreatedAt)}
+	shape := drawnShape{Row: row, Start: axis.SlotOf(drawnAt(row))}
 	if len(row.Anchors) != predictions.AnchorCount(row.Kind) {
 		return shape, false
 	}

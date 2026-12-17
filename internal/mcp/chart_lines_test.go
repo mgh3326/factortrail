@@ -29,6 +29,10 @@ func (m *memLines) InsertLine(_ context.Context, l predictions.Line) (prediction
 		return predictions.LineRow{}, err
 	}
 	row := predictions.LineRow{ID: int64(len(m.rows) + 1), CreatedAt: time.Date(2026, 12, 13, 9, 30, 0, 0, time.UTC), Symbol: l.Symbol, TF: l.TF, Kind: l.Kind, Anchors: l.Anchors}
+	if l.ReplayAsOf != nil {
+		at := l.ReplayAsOf.UTC()
+		row.ReplayAsOf = &at
+	}
 	if l.Label != "" {
 		label := l.Label
 		row.Label = &label
@@ -43,7 +47,17 @@ func (m *memLines) ListLines(_ context.Context, f predictions.LineFilter) ([]pre
 		return nil, m.failure
 	}
 	out := []predictions.LineRow{}
+	mode := f.Mode
+	if mode == "" {
+		mode = predictions.LineModeLive
+	}
 	for _, r := range m.rows {
+		if mode == predictions.LineModeLive && r.ReplayAsOf != nil {
+			continue
+		}
+		if mode == predictions.LineModeReplay && r.ReplayAsOf == nil {
+			continue
+		}
 		if f.IncludeRetired || r.RetiredAt == nil {
 			out = append(out, r)
 		}
@@ -277,5 +291,154 @@ func TestRetireReturnsTheLineAndRefusesASecondRetire(t *testing.T) {
 		if strings.HasPrefix(n, "chart_line_") && n != "chart_line_save" && n != "chart_line_list" && n != "chart_line_retire" {
 			t.Errorf("unexpected line tool %s", n)
 		}
+	}
+}
+
+func replayTrendArgs() map[string]any {
+	return map[string]any{
+		"symbol": "UPBIT:BTCKRW", "tf": "1h", "kind": "trend", "label": "리플레이",
+		"as_of": "2025-06-21T12:00:00Z",
+		"anchors": []any{
+			map[string]any{"time": "2025-06-21T08:00:00Z", "price": "150"},
+			map[string]any{"time": "2025-06-21T04:00:00Z", "price": "148"},
+		},
+	}
+}
+
+func TestSaveWithoutAsOfKeepsTheStoredLineJSON(t *testing.T) {
+	s := predServer(t, Options{Lines: &memLines{}})
+	tr := s.call(t, "chart_line_save", trendArgs())
+	if tr.IsError {
+		t.Fatalf("error: %s", tr.text())
+	}
+	want := `{"id":1,"created_at":"2026-12-13T09:30:00Z","symbol":"UPBIT:BTCKRW","tf":"1h","kind":"trend","anchors":[{"time":"2026-12-13T00:00:00Z","price":"149000000"},{"time":"2026-12-13T04:00:00Z","price":"150000000.50"}],"label":"상승 추세","retired_at":null}`
+	if got := compact(t, tr.StructuredContent); got != want {
+		t.Errorf("live save JSON changed:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestSaveAsOfStoresReplayLineAndKeepsCreatedAt(t *testing.T) {
+	store := &memLines{}
+	s := predServer(t, Options{Lines: store})
+	tr := s.call(t, "chart_line_save", replayTrendArgs())
+	if tr.IsError {
+		t.Fatalf("error: %s", tr.text())
+	}
+	var row struct {
+		ID         int64   `json:"id"`
+		CreatedAt  string  `json:"created_at"`
+		ReplayAsOf *string `json:"replay_as_of"`
+		Anchors    []struct {
+			Time string `json:"time"`
+		} `json:"anchors"`
+	}
+	if err := json.Unmarshal(tr.StructuredContent, &row); err != nil {
+		t.Fatal(err)
+	}
+	if row.CreatedAt != "2026-12-13T09:30:00Z" || row.ReplayAsOf == nil || *row.ReplayAsOf != "2025-06-21T12:00:00Z" ||
+		len(row.Anchors) != 2 || row.Anchors[0].Time != "2025-06-21T04:00:00Z" {
+		t.Errorf("replay row = %+v", row)
+	}
+	if len(store.inserts) != 1 || store.inserts[0].ReplayAsOf == nil || !store.inserts[0].ReplayAsOf.Equal(time.Date(2025, 6, 21, 12, 0, 0, 0, time.UTC)) {
+		t.Errorf("insert = %+v", store.inserts)
+	}
+}
+
+func TestSaveAsOfRefusesFutureBefore2017AndAnchorsAfterIt(t *testing.T) {
+	oldNow := nowFunc
+	nowFunc = func() time.Time { return time.Date(2026, 12, 13, 9, 30, 0, 0, time.UTC) }
+	t.Cleanup(func() { nowFunc = oldNow })
+	store := &memLines{}
+	s := predServer(t, Options{Lines: store})
+	for name, tc := range map[string]struct {
+		args map[string]any
+		want string
+	}{
+		"future": {func() map[string]any {
+			a := trendArgs()
+			a["as_of"] = "2026-12-13T10:00:00Z"
+			return a
+		}(), "as_of must be in the past"},
+		"now is not past": {func() map[string]any {
+			a := trendArgs()
+			a["as_of"] = "2026-12-13T09:30:00Z"
+			return a
+		}(), "as_of must be in the past"},
+		"before 2017": {func() map[string]any {
+			a := trendArgs()
+			a["as_of"] = "2016-12-31T23:59:59Z"
+			return a
+		}(), "2017-01-01"},
+		"anchor after as_of": {func() map[string]any {
+			a := replayTrendArgs()
+			a["as_of"] = "2025-06-21T05:00:00Z"
+			return a
+		}(), "at or before as_of"},
+		"bad as_of": {func() map[string]any {
+			a := trendArgs()
+			a["as_of"] = "yesterday"
+			return a
+		}(), "as_of must be RFC3339"},
+	} {
+		tr := s.call(t, "chart_line_save", tc.args)
+		if !tr.IsError || !strings.HasPrefix(tr.text(), codeInvalidArgument+" · ") || !strings.Contains(tr.text(), tc.want) {
+			t.Errorf("%s: isError=%v text=%q, want %s containing %q", name, tr.IsError, tr.text(), codeInvalidArgument, tc.want)
+		}
+	}
+	if len(store.rows) != 0 {
+		t.Errorf("refused replay saves stored %d rows", len(store.rows))
+	}
+}
+
+func TestListModeDefaultsToLiveAndRowsCarryReplayAsOf(t *testing.T) {
+	store := &memLines{}
+	s := predServer(t, Options{Lines: store})
+	if tr := s.call(t, "chart_line_save", trendArgs()); tr.IsError {
+		t.Fatal(tr.text())
+	}
+	if tr := s.call(t, "chart_line_save", replayTrendArgs()); tr.IsError {
+		t.Fatal(tr.text())
+	}
+	list := func(args map[string]any) (int, []map[string]json.RawMessage) {
+		t.Helper()
+		tr := s.call(t, "chart_line_list", args)
+		if tr.IsError {
+			t.Fatalf("list %v: %s", args, tr.text())
+		}
+		var out struct {
+			Count int                          `json:"count"`
+			Lines []map[string]json.RawMessage `json:"lines"`
+		}
+		if err := json.Unmarshal(tr.StructuredContent, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Count, out.Lines
+	}
+	count, rows := list(map[string]any{})
+	if count != 1 || len(rows) != 1 {
+		t.Fatalf("default list = %d rows: %v", count, rows)
+	}
+	if raw, ok := rows[0]["replay_as_of"]; !ok || string(raw) != "null" {
+		t.Errorf("live row replay_as_of = %q, present=%v; want null", raw, ok)
+	}
+	if store.filters[len(store.filters)-1].Mode != predictions.LineModeLive {
+		t.Errorf("default mode filter = %+v", store.filters[len(store.filters)-1])
+	}
+	count, rows = list(map[string]any{"mode": "replay"})
+	if count != 1 || len(rows) != 1 || string(rows[0]["replay_as_of"]) != `"2025-06-21T12:00:00Z"` {
+		t.Errorf("replay list = %d %v", count, rows)
+	}
+	count, rows = list(map[string]any{"mode": "all"})
+	if count != 2 || len(rows) != 2 {
+		t.Errorf("all list = %d %v", count, rows)
+	}
+	if len(rows) == 2 && string(rows[0]["replay_as_of"]) == "null" && string(rows[1]["replay_as_of"]) == "null" {
+		t.Errorf("all list lost replay_as_of: %v", rows)
+	}
+	result, rpcErr := s.rpc(t, "tools/call", map[string]any{"name": "chart_line_list", "arguments": map[string]any{"mode": "both"}})
+	var bad toolResult
+	_ = json.Unmarshal(result, &bad)
+	if rpcErr == nil && !bad.IsError {
+		t.Error("invalid mode accepted")
 	}
 }

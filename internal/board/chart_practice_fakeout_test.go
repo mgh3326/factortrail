@@ -83,6 +83,23 @@ func TestFakeoutReplaySavesTrendBoundaryAndDisplaysR(t *testing.T) {
 	requireText(t, atExit, `data-outcome="stopped"`, "진입 13", "-1.00R", "같은 봉에서 손절과 목표 도달", "판정 0건")
 }
 
+func TestPracticeLineBoundaryUsesReplayAsOfNotSavedAt(t *testing.T) {
+	_, mem, source := practiceHandler(t)
+	// Saved at 09:00Z, after the practice cursor's cutoff, but replayed at
+	// 03:15Z: the line exists at the cursor and is a boundary option.
+	asOf := fixtureOpen.Add(3*time.Hour + 15*time.Minute)
+	row := replaySavedLine(savedLine(1, fixtureOpen.Add(9*time.Hour), predictions.KindHorizontal, "", fixtureAnchor(0, "12")), asOf)
+	lines := &memLines{rows: []predictions.LineRow{row}}
+	h, err := New(&fixture{}, WithChart(source), WithChartPractice(mem), WithChartLines(lines))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := withOperator(h, "op@example.com")
+	urlFor := practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(4), 10), 0)
+	body := request(t, handler, http.MethodGet, urlFor, false, http.StatusOK)
+	requireText(t, body, "line:1:line", "그린 선 #1")
+}
+
 func TestFakeoutBoundaryFromPatternNeckline(t *testing.T) {
 	cursor := practiceTestBar(4, "15", "10", "12")
 	pattern := chartseries.Pattern{Kind: chartseries.PatternCup, Neckline: testFakeoutPrice(t, "11"),

@@ -292,7 +292,8 @@ func (s *fakeoutScanner) drawnLevels(at time.Time, slot int) []structLevel {
 	}
 	var out []structLevel
 	for _, row := range s.in.lines {
-		if row.CreatedAt.IsZero() || row.CreatedAt.After(at) || row.RetiredAt != nil {
+		when := drawnAt(row)
+		if when.IsZero() || when.After(at) || row.RetiredAt != nil {
 			continue
 		}
 		shape, ok := placeDrawn(row, slotAxis{First: s.slots.slotTime(0), Step: s.in.step})

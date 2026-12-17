@@ -58,7 +58,7 @@ func (v *fakeoutView) addLine(row predictions.LineRow, line drawnLine, signalSlo
 		label += " 하단"
 	}
 	v.addBoundary(fmt.Sprintf("line:%d:%s", row.ID, line.Role), row.Kind, line.Role,
-		label+" · "+exactDecimal(price), row.CreatedAt, cutoff, price)
+		label+" · "+exactDecimal(price), drawnAt(row), cutoff, price)
 }
 
 func fakeoutCompare(direction string, price, ref *big.Rat) int {
@@ -199,7 +199,7 @@ func (s server) practiceLines(ctx context.Context, v *chartView, cursor chartBar
 	if s.lines == nil || symbol == "" {
 		return nil
 	}
-	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: symbol, TF: v.TF, AsOf: &cursor.End, AnchorsThrough: &cursor.At, Limit: predictions.MaxListLimit})
+	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: symbol, TF: v.TF, Mode: predictions.LineModeAll, AsOf: &cursor.End, AnchorsThrough: &cursor.At, Limit: predictions.MaxListLimit})
 	if err != nil {
 		v.Notes = append(v.Notes, "그린 선을 불러오지 못했습니다.")
 		return nil
