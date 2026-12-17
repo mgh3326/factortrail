@@ -138,6 +138,52 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 	})
 }
 
+// storedQuizBar is the stored bar of symbol and tf that opens at open, as its
+// price range. It reads the same stored bars as checkQuizStoredBars: the chart
+// API when one is configured, else the UPBIT bars of the AT store; 12h is cited
+// from 4h bars. A symbol or series the stored readers do not serve, and a bar
+// they do not hold, give an empty range; only a failed read is an error.
+func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
+	sym, err := parseChartSymbol(symbol)
+	if err != nil {
+		return predictions.QuizBar{}, nil
+	}
+	step := predictions.QuizTimeframes[tf]
+	sourceTF, sourceStep := tf, step
+	if tf == "12h" {
+		sourceTF, sourceStep = "4h", 4*time.Hour
+	}
+	end := open.Add(step)
+	if chart != nil {
+		series, err := chartapi.Route(sym.Exchange, sym.Ticker)
+		if err != nil {
+			return predictions.QuizBar{}, nil
+		}
+		bars, err := chartapi.Window(ctx, chart, series, sourceStep, open, end)
+		if errors.Is(err, chartapi.ErrUnsupported) {
+			return predictions.QuizBar{}, nil
+		}
+		if err != nil {
+			return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
+		}
+		return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
+			answer := bars[at]
+			return answer.Bar.Low, answer.Bar.High, answer.Outcome == chartapi.Confirmed
+		}), nil
+	}
+	if sym.Exchange != "UPBIT" || retro == nil {
+		return predictions.QuizBar{}, nil
+	}
+	bars, _, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, end, int(step/sourceStep))
+	if err != nil {
+		return predictions.QuizBar{}, err
+	}
+	return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
+		bar, ok := bars[at]
+		return bar.Low, bar.High, ok && !bar.Partial && bar.MissingReason == ""
+	}), nil
+}
+
 func quizCitedRange(open, end time.Time, step time.Duration, lookup func(time.Time) (string, string, bool)) predictions.QuizBar {
 	var out predictions.QuizBar
 	var low, high *big.Rat

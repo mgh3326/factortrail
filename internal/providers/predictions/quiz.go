@@ -105,6 +105,13 @@ type (
 		Anchors      []QuizAnchor `json:"anchors"`
 		TolerancePct string       `json:"tolerance_pct"`
 	}
+	// identifyKeyIn is an identify key as written: tolerance_pct is a JSON
+	// number or a decimal string, read by identifyTolerance.
+	identifyKeyIn struct {
+		Concept      string          `json:"concept"`
+		Anchors      []QuizAnchor    `json:"anchors"`
+		TolerancePct json.RawMessage `json:"tolerance_pct"`
+	}
 	identifyAnswer struct {
 		Concept string       `json:"concept"`
 		Anchors []QuizAnchor `json:"anchors"`
@@ -150,6 +157,9 @@ type (
 	}
 	quizEvidence struct {
 		Anchors []QuizAnchor `json:"anchors"`
+		// FirstHit is an outcome_guess item's declared first_hit part, stored with
+		// the item's evidence; a caller never writes it in the evidence it sends.
+		FirstHit json.RawMessage `json:"first_hit,omitempty"`
 	}
 )
 
@@ -177,6 +187,9 @@ type QuizItem struct {
 	AnswerKey   json.RawMessage
 	Evidence    json.RawMessage
 	Explanation string
+	// FirstHit declares, on an outcome_guess item, the entry, stop and target
+	// whose first touch the answer's first_hit names. Empty for none.
+	FirstHit json.RawMessage
 }
 
 // QuizQuestion is what a caller saves. There is no created_at: the database
@@ -268,6 +281,9 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if err := decodeObject(item.Evidence, &evidence); err != nil {
 		return item, invalid("evidence is {anchors:[{bar_open_at, price?}]}")
 	}
+	if evidence.FirstHit != nil {
+		return item, invalid("first_hit is declared on the item, not in its evidence")
+	}
 	if len(evidence.Anchors) == 0 {
 		return item, invalid("evidence needs at least one anchor")
 	}
@@ -278,18 +294,32 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if item.Evidence, err = json.Marshal(evidence); err != nil {
 		return item, err
 	}
-	item.AnswerKey, err = q.normalizedKey(item)
-	return item, err
+	if item.AnswerKey, err = q.normalizedKey(item); err != nil {
+		return item, err
+	}
+	if item.FirstHit, err = normalizeFirstHit(item); err != nil {
+		return item, err
+	}
+	// A declared first_hit is stored in the item's evidence, the item's own JSON
+	// column, so the quiz tables keep their schema.
+	if item.FirstHit != nil {
+		evidence.FirstHit = item.FirstHit
+		if item.Evidence, err = json.Marshal(evidence); err != nil {
+			return item, err
+		}
+	}
+	return item, nil
 }
 
 // normalizedKey validates the answer key for the item's kind.
 func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 	switch item.Kind {
 	case QuizIdentify:
-		var k identifyKey
-		if err := decodeObject(item.AnswerKey, &k); err != nil {
+		var in identifyKeyIn
+		if err := decodeObject(item.AnswerKey, &in); err != nil {
 			return nil, invalid("an identify key is {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}")
 		}
+		k := identifyKey{Concept: in.Concept, Anchors: in.Anchors}
 		if k.Concept != item.Concept {
 			return nil, invalid("the key's concept must be the item's concept")
 		}
@@ -306,7 +336,7 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 			}
 		}
 		var err error
-		if k.TolerancePct, err = tolerance(k.TolerancePct); err != nil {
+		if k.TolerancePct, err = identifyTolerance(in.TolerancePct); err != nil {
 			return nil, err
 		}
 		return json.Marshal(k)
@@ -371,6 +401,9 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 		var k outcomeValue
 		if err := decodeObject(item.AnswerKey, &k); err != nil {
 			return nil, invalid("an outcome_guess key is {direction, first_hit?}")
+		}
+		if k.FirstHit != "" && declaresFirstHit(item.FirstHit) {
+			return nil, invalid("an outcome_guess key holds no first_hit when the item declares one")
 		}
 		// A live window is not over, so its direction may be left out.
 		if k.Direction == "" && q.Mode == QuizLive {
@@ -470,6 +503,25 @@ func normalizeAnchors(anchors []QuizAnchor) error {
 		}
 	}
 	return nil
+}
+
+// identifyTolerance reads an identify key's tolerance_pct: a JSON number or a
+// decimal string, from above 0 to 5. Absent or null is the default.
+func identifyTolerance(raw json.RawMessage) (string, error) {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return DefaultTolerancePct, nil
+	}
+	if strings.HasPrefix(text, `"`) {
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return "", invalid("tolerance_pct is a number from above 0 to 5")
+		}
+	}
+	value, ok := new(big.Rat).SetString(text)
+	if !decimalRE.MatchString(text) || !ok || value.Sign() <= 0 || value.Cmp(big.NewRat(5, 1)) > 0 || len(text) > 20 {
+		return "", invalid("tolerance_pct is a number from above 0 to 5")
+	}
+	return text, nil
 }
 
 func tolerance(pct string) (string, error) {
@@ -721,6 +773,7 @@ type QuizItemRow struct {
 	AnswerKey   json.RawMessage
 	Evidence    json.RawMessage
 	Explanation string
+	FirstHit    json.RawMessage
 }
 
 // QuizAnswerRow is a stored answer.
@@ -827,6 +880,7 @@ type QuizItemView struct {
 	LectureTags []int32          `json:"lecture_tags,omitempty"`
 	AnswerKey   json.RawMessage  `json:"answer_key,omitempty"`
 	Evidence    json.RawMessage  `json:"evidence,omitempty"`
+	FirstHit    json.RawMessage  `json:"first_hit_levels,omitempty"`
 	Explanation *string          `json:"explanation,omitempty"`
 }
 
@@ -860,6 +914,7 @@ func (d QuizDetail) View() QuizView {
 			explanation := item.Explanation
 			out.Concept, out.LectureTags = item.Concept, item.LectureTags
 			out.AnswerKey, out.Evidence, out.Explanation = item.AnswerKey, item.Evidence, &explanation
+			out.FirstHit = item.FirstHit
 		}
 		for _, answer := range d.Answers {
 			if answer.ItemSeq != item.Seq {
@@ -914,7 +969,7 @@ func quizAsk(item QuizItemRow) QuizAsk {
 		var k outcomeValue
 		_ = json.Unmarshal(item.AnswerKey, &k)
 		fields := []string{"direction"}
-		if k.FirstHit != "" {
+		if k.FirstHit != "" || declaresFirstHit(item.FirstHit) {
 			fields = append(fields, "first_hit")
 		}
 		return QuizAsk{Fields: fields}

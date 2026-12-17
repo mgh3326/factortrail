@@ -752,13 +752,13 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'SE
 
 | `kind` | `answer_key` | 자동 채점(`grader=auto`) |
 | --- | --- | --- |
-| `identify` | `{concept, anchors:[{bar_open_at, price?}], tolerance_pct?}` | 개념이 같고 키의 모든 지점이 같은 `tf` 2봉 이내·가격 허용 오차(기본 0.5%) 안이면 `correct`, 개념만 맞으면 `partial`, 아니면 `incorrect` |
+| `identify` | `{concept, anchors:[{bar_open_at, price?}], tolerance_pct?}` — `tolerance_pct`는 0 초과 5 이하 숫자(JSON 숫자 또는 소수 문자열), 기본 0.5 | 개념이 같고 키의 모든 지점이 같은 `tf` 2봉 이내·가격 허용 오차(기본 0.5%) 안이면 `correct`, 개념만 맞으면 `partial`, 아니면 `incorrect` |
 | `level` | `{field, price, tolerance_pct?}` — `field`는 `entry`·`stop`·`target`·`invalidation`·`box_top`·`box_bottom`·`neckline`·`tp1`·`tp2` | 허용 오차 안이면 `correct`, 아니면 `incorrect` |
 | `yes_no` | `{value}` | 일치 |
 | `choice` | `{options:[…], correct:[번호…]}` (0부터) | 고른 집합이 정확히 일치 |
 | `plan` | `{entry, stop, tp1, tp2?, r?, decision: enter\|wait\|pass, tolerance_pct?:{entry,stop,tp1,tp2}}` | `decision`이 다르면 `incorrect`; 같고 모든 가격이 가격별 허용 오차 안이며 R이 맞으면 `correct`, 아니면 `partial`. R은 `\|tp1−entry\| ÷ \|entry−stop\|`이며 키나 답 자체의 계획에서 계산한 값과 0.1 안이어야 합니다 |
 | `free` | `{text?}` | 없음. `claude` 채점만 |
-| `outcome_guess` | `{direction: up\|down\|range, first_hit?: target\|stop\|none}` | `resolved`만. 방향(키에 `first_hit`이 있으면 함께)이 맞으면 `correct`, 일부만 맞으면 `partial`. 서버는 결과 구간의 봉을 읽지 않으며 키는 작성자가 `outcome_until` 구간을 보고 적은 판단입니다. `live`는 `direction`을 생략할 수 있고 자동 채점하지 않습니다 |
+| `outcome_guess` | `{direction: up\|down\|range, first_hit?: target\|stop\|none}`, 항목 수준 `first_hit: {entry, stop, target}` 선언(키가 아니라 항목에 적습니다) | `resolved`만. 방향(키에 `first_hit`이 있으면 함께)이 맞으면 `correct`, 일부만 맞으면 `partial`. 키의 `first_hit`은 작성자가 `outcome_until` 구간을 보고 적은 판단입니다. 항목에 `first_hit`을 선언하면 공개 때 저장된 봉으로 판정합니다: 진입가가 먼저 체결되고, 그다음 봉이 먼저 닿은 손절·목표 중 하나(같은 봉이 둘 다 닿으면 손절), 어느 쪽도 닿지 않으면 `none`입니다. 구간에 저장된 봉이 빠져 있으면 그 부분은 `ungraded`입니다. `live`는 `direction`을 생략할 수 있고 자동 채점하지 않습니다 |
 
 - 답: `answered_by`(`operator`·`claude_for_operator`), 키와 같은 모양의 `answer`, `rationale`(`identify`는 필수). 근거 서술은 자동 채점하지 않고 `quiz_grade_record`의 `claude` 채점으로 남깁니다. 답 하나에 채점이 여러 개면 가장 나중 것이 현재 값입니다.
 - 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다.

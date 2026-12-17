@@ -34,7 +34,7 @@ func quizTools(store QuizStore, chart chartapi.Source) []tool {
 			registerQuizQuestionSave(s, store, comparison, retro, chart)
 		}},
 		{"quiz_answer_record", func(s *gmcp.Server, _ Retro) { registerQuizAnswerRecord(s, store) }},
-		{"quiz_reveal", func(s *gmcp.Server, _ Retro) { registerQuizReveal(s, store) }},
+		{"quiz_reveal", func(s *gmcp.Server, retro Retro) { registerQuizReveal(s, store, retro, chart) }},
 		{"quiz_grade_record", func(s *gmcp.Server, _ Retro) { registerQuizGradeRecord(s, store) }},
 		{"quiz_list", func(s *gmcp.Server, _ Retro) { registerQuizList(s, store) }},
 		{"quiz_get", func(s *gmcp.Server, _ Retro) { registerQuizGet(s, store) }},
@@ -70,6 +70,7 @@ type quizItemIn struct {
 	AnswerKey   json.RawMessage `json:"answer_key"`
 	Evidence    json.RawMessage `json:"evidence"`
 	Explanation string          `json:"explanation,omitempty"`
+	FirstHit    json.RawMessage `json:"first_hit,omitempty"`
 }
 
 type quizSaveIn struct {
@@ -102,13 +103,13 @@ func quizIDProp(desc string) *jsonschema.Schema {
 }
 
 const quizShapes = "answer_key by kind, and the answer the operator gives (prices and r are decimal strings, bar_open_at is RFC3339): " +
-	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that open before cutoff_at; answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct (default 0.5) of it; partial when only the concept matches; else incorrect. " +
+	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that open before cutoff_at, tolerance_pct a number from above 0 to 5 (default 0.5); answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct of it; partial when only the concept matches; else incorrect. " +
 	"level {field, price, tolerance_pct?}, field entry, stop, target, invalidation, box_top, box_bottom, neckline, tp1 or tp2; answer {field, price}; correct within tolerance. " +
 	"yes_no {value}; answer {value}. " +
 	"choice {options:[text,...], correct:[index,...]}, indexes from 0; answer {correct}; exact. " +
 	"plan {entry, stop, tp1, tp2?, r?, decision, tolerance_pct?:{entry?, stop?, tp1?, tp2?}}, decision enter, wait or pass, prices ordered as a long or a short; answer {entry, stop, tp1, tp2?, r?, decision}. Auto grade: incorrect when the decision differs; correct when every price of the key is within its tolerance and a stated r is within 0.1 of |tp1-entry|/|entry-stop| of the key's plan or of the answer's own; else partial. A key with r asks for it. " +
 	"free {} or {text} (a model answer), for reasons for and against and the like; answer {text}; never auto-graded, only a claude grade. " +
-	"outcome_guess {direction, first_hit?}, direction up, down or range, first_hit target, stop or none; answer the same shape, asked before the reveal. Auto-graded for mode resolved only; for live leave direction out when it is not known yet and grade later with quiz_grade_record."
+	"outcome_guess {direction, first_hit?}, direction up, down or range, first_hit target, stop or none; answer the same shape, asked before the reveal. An item may declare first_hit {entry, stop, target} (prices, ordered as a long or a short, stop first): then the answer's first_hit is asked, and the key holds no first_hit. At the reveal the stored bars of the window decide it: the entry fills first, then whichever of stop or target the bars reach first, a bar reaching both is stop, neither is none; a window with a missing bar leaves the part ungraded. Auto-graded for mode resolved only; for live leave direction out when it is not known yet and grade later with quiz_grade_record."
 
 const quizLectureMap = "Concept to lecture numbers: liquidity_sweep 4; trendline 5,6; channel 5,6; " +
 	"order_block 7,8; fvg 9,10; general chart patterns 11; cup_handle 12; diamond 13; " +
@@ -119,6 +120,11 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 	anchor := closedObject([]string{"bar_open_at"}, map[string]*jsonschema.Schema{
 		"bar_open_at": rfc3339Prop("Open time of the bar."),
 		"price":       decimalProp("Price on that bar, where the price matters."),
+	})
+	firstHit := closedObject([]string{"entry", "stop", "target"}, map[string]*jsonschema.Schema{
+		"entry":  decimalProp("Entry price: the position fills when a bar's range reaches it."),
+		"stop":   decimalProp("Stop price."),
+		"target": decimalProp("Target price."),
 	})
 	item := closedObject([]string{"concept", "kind", "answer_key", "evidence"}, map[string]*jsonschema.Schema{
 		"concept": conceptProp("One technical-analysis concept, for example order_block, fvg, liquidity_sweep, trendline, channel, fakeout, diamond, adam_eve, cup_handle, head_shoulders, support_resistance or risk_reward. " + quizLectureMap),
@@ -131,6 +137,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 				Description: "Where on the chart the key is justified."},
 		}),
 		"explanation": textProp(predictions.MaxQuizText, "Why the key is right; shown after the reveal."),
+		"first_hit":   firstHit,
 	})
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "quiz_question_save",
@@ -175,7 +182,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		for _, item := range in.Items {
 			q.Items = append(q.Items, predictions.QuizItem{
 				Concept: item.Concept, LectureTags: item.LectureTags, Kind: item.Kind,
-				AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation,
+				AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation, FirstHit: item.FirstHit,
 			})
 		}
 		if comparison != nil {
@@ -253,7 +260,7 @@ type quizRevealOut struct {
 	Question        predictions.QuizView `json:"question"`
 }
 
-func registerQuizReveal(s *gmcp.Server, store QuizStore) {
+func registerQuizReveal(s *gmcp.Server, store QuizStore, retro Retro, chart chartapi.Source) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "quiz_reveal",
@@ -263,7 +270,14 @@ func registerQuizReveal(s *gmcp.Server, store QuizStore) {
 		InputSchema: quizIDSchema(),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizIDIn) (*gmcp.CallToolResult, any, error) {
-		detail, revealedNow, err := store.RevealQuizQuestion(ctx, in.QuestionID)
+		// The stored bars that decide first_hit parts come from the same readers
+		// as the save-time bar check, read within one bounded window.
+		barCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		barCtx = predictions.WithBarLookup(barCtx, func(ctx context.Context, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
+			return storedQuizBar(ctx, retro, chart, symbol, tf, open)
+		})
+		detail, revealedNow, err := store.RevealQuizQuestion(barCtx, in.QuestionID)
 		if err != nil {
 			return nil, nil, quizStoreError(err)
 		}

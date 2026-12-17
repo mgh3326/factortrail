@@ -121,6 +121,7 @@ func (s *Store) QuizQuestionByID(ctx context.Context, id int64) (QuizDetail, err
 		var key, evidence string
 		err = r.Scan(&item.Seq, &item.Concept, &item.LectureTags, &item.Kind, &key, &evidence, &item.Explanation)
 		item.AnswerKey, item.Evidence = json.RawMessage(key), json.RawMessage(evidence)
+		item.FirstHit = storedFirstHit(item.Evidence)
 		return item, err
 	})
 	if err != nil {
@@ -212,7 +213,12 @@ const insertAutoGradeSQL = `INSERT INTO factortrail.quiz_grades
 // transaction, the automatic grade of every answer made before it. A question
 // already revealed is returned as it is, with revealedNow false.
 func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail, revealedNow bool, err error) {
-	revealedNow, err = s.reveal(ctx, id)
+	// The bars are read before the reveal's transaction, which only grades.
+	hits, err := s.firstHits(ctx, id)
+	if err != nil {
+		return QuizDetail{}, false, err
+	}
+	revealedNow, err = s.reveal(ctx, id, hits)
 	if err != nil {
 		return QuizDetail{}, false, err
 	}
@@ -220,7 +226,9 @@ func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail,
 	return d, revealedNow, err
 }
 
-func (s *Store) reveal(ctx context.Context, id int64) (bool, error) {
+// reveal writes the reveal and grades the answers made before it. hits holds
+// the decided first_hit parts of the question's items, by seq.
+func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResult) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// Read committed: each statement after the reveal's insert, which waits for
@@ -258,7 +266,14 @@ func (s *Store) reveal(ctx context.Context, id int64) (bool, error) {
 		return false, mapError(err)
 	}
 	for _, g := range answers {
-		result, reason, ok := GradeQuizAnswer(g.kind, tf, mode, json.RawMessage(g.key), json.RawMessage(g.answer))
+		var result, reason string
+		var ok bool
+		if hit, declared := hits[g.itemSeq]; declared {
+			result, reason = gradeDeclaredOutcome(json.RawMessage(g.key), json.RawMessage(g.answer), hit)
+			ok = true
+		} else {
+			result, reason, ok = GradeQuizAnswer(g.kind, tf, mode, json.RawMessage(g.key), json.RawMessage(g.answer))
+		}
 		if !ok {
 			continue
 		}
