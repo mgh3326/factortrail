@@ -158,7 +158,7 @@ func registerTopDownRecord(s *gmcp.Server, store TopDownStore, klines KlineReade
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "chart_practice_topdown_record",
 		Description: "Store one three-timeframe (top-down) practice plan from a chart replay and return the stored row. It appears in the board's practice journal. " +
-			"The checks are those of the board's own practice form. The chart timeframes allow one combination today: market binance, htf 1d, zone_tf 4h, trigger_tf 1h. " +
+			"The checks are those of the board's own practice form. Only market binance takes a practice: htf 1d, then zone_tf and trigger_tf from 12h, 4h and 1h with the zone longer than the trigger. " +
 			"trigger_at is the replay cutoff: the instant the replay was stopped. The trigger bar is the last trigger_tf bar closed at or before it, " +
 			"and the stored trigger_at is that bar's open time (trigger_closed_at says when it closed). The row is refused when that bar is missing. " +
 			"zone_start_at and zone_end_at are the open times of two different closed zone_tf bars, ending by the trigger close; zone_top and zone_bottom are the box prices. " +
@@ -209,7 +209,7 @@ func recordTopDown(ctx context.Context, store TopDownStore, klines KlineReader, 
 		Deadline: in.Deadline, EvidenceOther: trim(in.EvidenceOther), Note: trim(in.Note),
 	}
 	if !topdown.ValidTimeframes(row.Market, row.HTF, row.ZoneTF, row.TriggerTF) {
-		return none, toolErr(codeInvalidArgument, "htf, zone_tf and trigger_tf must be chart timeframes of the market, longest first: binance 1d, 4h, 1h")
+		return none, toolErr(codeInvalidArgument, "htf, zone_tf and trigger_tf must be chart timeframes of the market, longest first: binance 1d, then two of 12h, 4h, 1h")
 	}
 	times := [3]time.Time{}
 	for i, p := range []struct{ name, value string }{{"trigger_at", in.TriggerAt}, {"zone_start_at", in.ZoneStartAt}, {"zone_end_at", in.ZoneEndAt}} {

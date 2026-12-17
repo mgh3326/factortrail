@@ -103,8 +103,8 @@ func (f LineFilter) Validate() error {
 		return invalid("symbol must look like EXCHANGE:TICKER")
 	}
 	if f.TF != "" {
-		if _, ok := Timeframes[f.TF]; !ok {
-			return invalid("tf must be 15m, 1h, 4h or 1d")
+		if _, ok := chartTimeframes[f.TF]; !ok {
+			return invalid("tf must be 15m, 1h, 4h, 12h or 1d")
 		}
 	}
 	switch f.Mode {
@@ -150,9 +150,9 @@ func (l Line) Validate() error {
 	if !symbolRE.MatchString(l.Symbol) {
 		return invalid("symbol must look like EXCHANGE:TICKER")
 	}
-	step, ok := Timeframes[l.TF]
+	step, ok := chartTimeframes[l.TF]
 	if !ok {
-		return invalid("tf must be 15m, 1h, 4h or 1d")
+		return invalid("tf must be 15m, 1h, 4h, 12h or 1d")
 	}
 	want := AnchorCount(l.Kind)
 	if want == 0 {

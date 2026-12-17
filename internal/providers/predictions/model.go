@@ -32,6 +32,17 @@ var Timeframes = map[string]time.Duration{
 	"1d":  24 * time.Hour,
 }
 
+// chartTimeframes are the timeframes of a saved line and a virtual position:
+// every chart timeframe, 12h included. Predictions and trade plans are scored
+// on Timeframes only.
+var chartTimeframes = map[string]time.Duration{
+	"15m": 15 * time.Minute,
+	"1h":  time.Hour,
+	"4h":  4 * time.Hour,
+	"12h": 12 * time.Hour,
+	"1d":  24 * time.Hour,
+}
+
 // Limits on free text, so one row stays small.
 const (
 	MaxAuthor       = 64

@@ -300,19 +300,17 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 func (s server) readChart(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool, wait chartWait) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
 	view.TopDownURL = s.topDownEntry(market, symbol, tf)
-	if tf != "4h" {
-		view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
-	}
+	view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
 	if cryptoMarket(market) {
 		view.Title = symbol + " · " + venueLabel(market) + " 차트"
 	}
 	for _, t := range chartTimeframes {
-		if market == "binance" && t.TF == "1d" {
-			view.Switch = append(view.Switch, chartSwitch{Label: "4h", URL: chartLink(market, symbol, "4h"), Active: tf == "4h"})
+		if chartMarketStep(market, t.TF) == 0 {
+			continue
 		}
 		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartLink(market, symbol, t.TF), Active: t.TF == tf})
 	}
-	days := chartDays(tf)
+	days := topdown.MarketDays(market, tf)
 	from, until := chartDateWindow(now, days)
 	var extras *chartExtras
 	if !panelsOnly {
@@ -398,12 +396,14 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		ctx, stage := observe.Start(ctx, observe.StageChartBars)
 		defer stage.End()
 		read := q
-		margin := 2 * time.Hour
+		// At least one whole bar, so a bucket that straddles the window's end
+		// is read in full.
+		margin := max(2*time.Hour, chartStep(tf))
 		if tf == "1d" {
 			margin = 14 * 24 * time.Hour
 		}
 		read.From, read.Until = q.From.Add(-margin), q.Until.Add(margin)
-		result, err := s.chart.ReadChart(ctx, read)
+		result, err := s.readChartSpan(ctx, read)
 		out := chartRead{result: result}
 		if result.Later != nil {
 			out.late, out.result.Later = followLate(result.Later), nil
@@ -426,13 +426,16 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	view.Source = result.Source
 	if result.Source == chartseries.Database && len(result.Bars) != 0 {
 		step := tf
-		if step == "1h" {
-			step = "1m"
+		if step != "1d" {
+			step = "1m" // every intraday bar is built from stored minutes
 		}
 		s.markCollectionRead("board", "public."+mk+"_candles_"+step)
 	}
 	bars := chartPlotBars(q, result.Bars, view.Practice != nil)
 	in := chartInput{continuous: mk == "crypto", currency: currency}
+	if tf == "4h" && mk != "crypto" {
+		in.pivotNote = sessionFourHourNote
+	}
 	var unknowns []chartUnknown
 	for _, reason := range result.Reasons {
 		unknowns = append(unknowns, chartUnknown{"data", reason})
@@ -476,6 +479,45 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		unknowns = append(unknowns, chartUnknown{"calendar", "unavailable"})
 	}
 	return in, unknowns, true
+}
+
+// chartSpanPiece is how far a long 4h or 12h read advances per call. A call
+// covers at most a day more, which stays under the stored reader's
+// 60,000-minute limit.
+const chartSpanPiece = 40 * 24 * time.Hour
+
+// readChartSpan reads q. A 4h or 12h span longer than a chart window, such as
+// an old practice plan's observation, is read in pieces and joined.
+func (s server) readChartSpan(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
+	if step := chartStep(q.TF); step != 4*time.Hour && step != 12*time.Hour || q.Until.Sub(q.From) <= chartSpanPiece+24*time.Hour {
+		return s.chart.ReadChart(ctx, q)
+	}
+	var out chartseries.Result
+	for from := q.From; from.Before(q.Until); from = from.Add(chartSpanPiece) {
+		piece, next := q, from.Add(chartSpanPiece)
+		piece.From = from
+		// A day past the next piece's start completes a bucket that straddles
+		// it; only bars that open before that start are kept from this piece.
+		if end := next.Add(24 * time.Hour); end.Before(q.Until) {
+			piece.Until = end
+		}
+		read, err := s.chart.ReadChart(ctx, piece)
+		if err != nil {
+			return chartseries.Result{}, err
+		}
+		for _, b := range read.Bars {
+			if b.At.Before(next) || !next.Before(q.Until) {
+				out.Bars = append(out.Bars, b)
+			}
+		}
+		out.Source = read.Source
+		for _, reason := range read.Reasons {
+			if !slices.Contains(out.Reasons, reason) {
+				out.Reasons = append(out.Reasons, reason)
+			}
+		}
+	}
+	return out, nil
 }
 
 // chartRead is one cached series. late is set when stored bars were answered
@@ -561,11 +603,11 @@ func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool)
 		venue = "upbit"
 	case "kr":
 		venue = "KRX"
-		if q.TF == "1h" {
+		if q.TF != "1d" {
 			segment = "KRX_REGULAR"
 		}
 	case "us":
-		if q.TF == "1h" {
+		if q.TF != "1d" {
 			segment = "US_REGULAR"
 		}
 		// Stored evidence may have multiple venue codes. Choose one even

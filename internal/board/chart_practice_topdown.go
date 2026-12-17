@@ -97,7 +97,7 @@ func topDownStartOptions(p *topDownView, market string, all, highs []string) {
 	}
 	p.Middles = all[1 : len(all)-1]
 	p.Lows = all[2:]
-	p.Plan.HTF, p.Plan.ZoneTF, p.Plan.TriggerTF = p.Highs[0], p.Middles[0], p.Lows[0]
+	p.Plan.HTF, p.Plan.ZoneTF, p.Plan.TriggerTF = p.Highs[0], "4h", "1h"
 }
 
 func (s server) chartTopDown(w http.ResponseWriter, r *http.Request) {
