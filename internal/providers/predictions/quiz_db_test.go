@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var quizTables = []string{"quiz_questions", "quiz_items", "quiz_answers", "quiz_reveals", "quiz_grades"}
+var quizTables = []string{"quiz_questions", "quiz_items", "quiz_answers", "quiz_reveals", "quiz_grades", "quiz_author_corrections"}
 
 // dbQuiz is a resolved question whose window is over: identify (concept
 // order_block), level, free and outcome_guess.
@@ -310,8 +310,12 @@ func TestQuizTablesAreAppendOnly(t *testing.T) {
 	if _, _, err := s.RevealQuizQuestion(ctx, d.Question.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+		VALUES ($1, 'muse', 'operator', 'test')`, d.Question.ID); err != nil {
+		t.Fatal(err)
+	}
 	column := map[string]string{"quiz_questions": "prompt", "quiz_items": "explanation", "quiz_answers": "rationale",
-		"quiz_reveals": "created_at", "quiz_grades": "reason"}
+		"quiz_reveals": "created_at", "quiz_grades": "reason", "quiz_author_corrections": "reason"}
 	for _, table := range quizTables {
 		before := countRows(t, s, table)
 		if before == 0 {
@@ -351,7 +355,7 @@ func TestQuizRawWritesAreStampedAndConstrained(t *testing.T) {
 		}
 	}
 	near("question", `INSERT INTO factortrail.quiz_questions (created_at, author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
-		VALUES (`+old+`, 'a', 'UPBIT:BTCKRW', '12h', now() - interval '2 days', now() - interval '1 day', 'resolved', 'q2') RETURNING created_at`)
+		VALUES (`+old+`, 'ab', 'UPBIT:BTCKRW', '12h', now() - interval '2 days', now() - interval '1 day', 'resolved', 'q2') RETURNING created_at`)
 	var answerID int64
 	if err := s.pool.QueryRow(ctx, `INSERT INTO factortrail.quiz_answers (created_at, question_id, item_seq, answered_by, answer)
 		VALUES (`+old+`, $1, 2, 'operator', '{}') RETURNING id`, id).Scan(&answerID); err != nil {
@@ -366,7 +370,7 @@ func TestQuizRawWritesAreStampedAndConstrained(t *testing.T) {
 		}
 	}
 	question := `INSERT INTO factortrail.quiz_questions (author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
-		VALUES ('a', 'UPBIT:BTCKRW', $1, now() + $2::interval, now() + $3::interval, $4, 'q')`
+		VALUES ('ab', 'UPBIT:BTCKRW', $1, now() + $2::interval, now() + $3::interval, $4, 'q')`
 	refused("tf", "quiz_questions_tf", question, "2h", "-2 days", "-1 day", "resolved")
 	refused("mode", "quiz_questions_mode", question, "1h", "-2 days", "-1 day", "blind")
 	refused("cutoff ahead", "quiz_questions_cutoff", question, "1h", "1 hour", "2 hours", "live")
@@ -492,5 +496,97 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 				t.Errorf("serve role: %s succeeded", sql)
 			}
 		}
+	}
+}
+
+// Every read that shows an author uses the latest correction and keeps the
+// stored author beside it; a question without one shows its stored author.
+func TestQuizAuthorCorrectionsOverrideTheReads(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	corrected := saveQuiz(t, s, dbQuiz())
+	plain := saveQuiz(t, s, dbQuiz())
+	id := corrected.Question.ID
+	correct := func(author string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+			VALUES ($1, $2, 'operator', 'test')`, id, author); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := func(want int64) QuizSummary {
+		t.Helper()
+		rows, err := s.ListQuizQuestions(ctx, QuizFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.ID == want {
+				return r
+			}
+		}
+		t.Fatalf("question %d is not listed", want)
+		return QuizSummary{}
+	}
+	check := func(what, author string) {
+		t.Helper()
+		got, err := s.QuizQuestionByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := got.View(); got.Question.Author != author || v.Author != author || v.StoredAuthor != "claude" {
+			t.Errorf("%s: get author %q, view %q / stored %q; want %q and stored claude", what, got.Question.Author, v.Author, v.StoredAuthor, author)
+		}
+		if r := listed(id); r.Author != author || r.StoredAuthor != "claude" {
+			t.Errorf("%s: list author %q / stored %q; want %q and stored claude", what, r.Author, r.StoredAuthor, author)
+		}
+	}
+	check("no correction yet", "claude")
+	correct("muse")
+	check("one correction", "muse")
+	correct("dots")
+	check("the latest correction wins", "dots")
+	if r := listed(plain.Question.ID); r.Author != "claude" || r.StoredAuthor != "claude" {
+		t.Errorf("uncorrected question: list author %q / stored %q", r.Author, r.StoredAuthor)
+	}
+}
+
+// The database refuses a placeholder or a non-name author on a new question, even
+// when it is written without the Go checks.
+func TestQuizAuthorRuleIsEnforcedForNewRows(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	question := `INSERT INTO factortrail.quiz_questions (author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
+		VALUES ($1, 'UPBIT:BTCKRW', '1h', now() - interval '2 days', now() - interval '1 day', 'resolved', 'q')`
+	for _, author := range []string{"author", "AUTHOR", "Writer", "unknown", "Claude", "a", "dots service"} {
+		if _, err := s.pool.Exec(ctx, question, author); constraintOf(err) != "quiz_questions_author_name" {
+			t.Errorf("author %q: err = %v, want quiz_questions_author_name", author, err)
+		}
+	}
+	if _, err := s.pool.Exec(ctx, question, "muse"); err != nil {
+		t.Errorf("author muse: %v", err)
+	}
+}
+
+// Migration 0026 reverses only while no correction exists: the corrections are
+// the operator's record, so a down run with rows is refused.
+func TestQuizAuthorCorrectionsMigrationDown(t *testing.T) {
+	s, corrections := migratedThrough(t, "0026_quiz_author_corrections")
+	ctx := t.Context()
+	if err := s.MigrateDown(ctx, "0026_quiz_author_corrections"); err != nil {
+		t.Fatalf("down when empty: %v", err)
+	}
+	if applied, err := s.applyOne(ctx, corrections); err != nil || !applied {
+		t.Fatalf("up again = %v, %v", applied, err)
+	}
+
+	s = migrated(t)
+	d := saveQuiz(t, s, dbQuiz())
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
+		VALUES ($1, 'muse', 'operator', 'test')`, d.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateDown(ctx, "0026_quiz_author_corrections"); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
+		t.Errorf("down with corrections = %v", err)
 	}
 }

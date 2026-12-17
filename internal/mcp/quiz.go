@@ -42,7 +42,7 @@ func quizStoreError(err error) error {
 	switch {
 	case errors.As(err, &rejected):
 		name := rejected.Constraint
-		for _, prefix := range []string{"quiz_questions_", "quiz_items_", "quiz_answers_", "quiz_grades_"} {
+		for _, prefix := range []string{"quiz_questions_", "quiz_items_", "quiz_answers_", "quiz_grades_", "quiz_author_corrections_"} {
 			name = strings.TrimPrefix(name, prefix)
 		}
 		return toolErr(codeRejected, name)
@@ -129,7 +129,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore) {
 		InputSchema: closedObject(
 			[]string{"author", "symbol", "tf", "cutoff_at", "outcome_until", "mode", "prompt", "items"},
 			map[string]*jsonschema.Schema{
-				"author":        {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "Who wrote the question, for example claude."},
+				"author":        {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "Your own service name in lowercase, for example claude, dots, duet or muse. Placeholders such as author, writer, name or unknown are refused."},
 				"symbol":        strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
 				"tf":            enumProp("Bar timeframe of the question.", "15m", "1h", "4h", "12h", "1d"),
 				"cutoff_at":     rfc3339Prop("The data the operator may see ends here."),

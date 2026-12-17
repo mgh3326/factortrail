@@ -637,6 +637,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.quiz_answers TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_reveals TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_grades TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_author_corrections TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
@@ -763,6 +764,7 @@ Claude가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 �
 - 답: `answered_by`(`operator`·`claude_for_operator`), 키와 같은 모양의 `answer`, `rationale`(`identify`는 필수). 근거 서술은 자동 채점하지 않고 `quiz_grade_record`의 `claude` 채점으로 남깁니다. 답 하나에 채점이 여러 개면 가장 나중 것이 현재 값입니다.
 - 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다.
 - 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다.
+- 작성자(`author`)는 쓰는 쪽 서비스 이름을 소문자로 적습니다(`^[a-z][a-z0-9_-]{1,30}$`, 예: `claude`·`dots`·`muse`). `author`·`writer`·`name`·`unknown`은 자리표시자라 어떤 대소문자로도 거부합니다. 같은 규칙이 새 행의 DB CHECK `quiz_questions_author_name`입니다(`NOT VALID`라 이미 저장된 행은 그대로 둡니다). 마이그레이션 `0026_quiz_author_corrections`가 자리표시자로 저장된 문제 여덟 개(6–9는 `muse`, 20–23은 `dots`)의 운영자 정정을 `quiz_author_corrections`에 추가 전용으로 넣습니다. `quiz_get`·`quiz_list`의 `author`는 가장 나중 정정 값이고, 저장된 값은 `stored_author`로 함께 돌려줍니다.
 - MCP 도구: `quiz_question_save`, `quiz_answer_record`, `quiz_reveal`, `quiz_grade_record`, `quiz_list`(`round_key`, `concept`, `lecture_tag`, `status`=`answered`\|`revealed`, `limit`), `quiz_get`. 오류는 `invalid_argument`, `not_found`, `rejected`, `store_unavailable`입니다.
 
 #### 도구가 커넥터에 나타나는 조건
@@ -778,9 +780,9 @@ Claude가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 �
 
    ```sql
    GRANT SELECT, INSERT ON factortrail.quiz_questions, factortrail.quiz_items, factortrail.quiz_answers,
-       factortrail.quiz_reveals, factortrail.quiz_grades TO ft_serve;
+       factortrail.quiz_reveals, factortrail.quiz_grades, factortrail.quiz_author_corrections TO ft_serve;
    SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AS quiz_ready
-   FROM unnest(ARRAY['quiz_questions', 'quiz_items', 'quiz_answers', 'quiz_reveals', 'quiz_grades']) AS t,
+   FROM unnest(ARRAY['quiz_questions', 'quiz_items', 'quiz_answers', 'quiz_reveals', 'quiz_grades', 'quiz_author_corrections']) AS t,
         unnest(ARRAY['SELECT', 'INSERT']) AS p;
    ```
 
