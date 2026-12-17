@@ -559,13 +559,15 @@ func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool)
 	switch q.Market {
 	case "crypto":
 		venue = "upbit"
+	case "binance":
+		venue = "binance"
 	case "kr":
 		venue = "KRX"
-		if q.TF == "1h" {
+		if q.TF != "1d" {
 			segment = "KRX_REGULAR"
 		}
 	case "us":
-		if q.TF == "1h" {
+		if q.TF != "1d" {
 			segment = "US_REGULAR"
 		}
 		// Stored evidence may have multiple venue codes. Choose one even

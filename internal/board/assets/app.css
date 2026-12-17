@@ -426,3 +426,21 @@ header nav { display: flex; gap: 1rem; }
 .top-down-fields input[type="number"] { width: 5rem; }
 .top-down-fields > .chart-note, .top-down-risk { flex: 1 0 100%; }
 .chart-top-down .chart-scores td:last-child { white-space: normal; min-width: 9rem; overflow-wrap: anywhere; }
+
+.journal-chart { margin-block: 1rem; }
+.journal-chart nav a { margin-inline-end: .6rem; }
+.journal-chart [aria-current] { font-weight: bold; text-decoration: underline; }
+.journal-plot { display: block; width: 100%; }
+.journal-plot text { fill: currentColor; font-size: 11px; text-anchor: middle; }
+.journal-plot .journal-price { text-anchor: start; }
+.journal-grid { stroke: currentColor; stroke-opacity: .16; }
+.journal-candle { fill: currentColor; stroke: currentColor; }
+.journal-candle.up, .journal-chart .entry, .journal-chart .target, .journal-chart .reward { color: #168575; }
+.journal-candle.down, .journal-chart .stop, .journal-chart .risk { color: #c04456; }
+.journal-chart .exit, .journal-chart .tp { color: #8864c0; }
+.journal-chart .zone { color: #4979c6; }
+.journal-level { stroke: currentColor; stroke-dasharray: 5 3; }
+.journal-marker, .journal-band { fill: currentColor; }
+.journal-marker { stroke: white; stroke-width: 1.5px; }
+.journal-band { fill-opacity: .18; }
+.journal-chart-legend { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; padding-inline-start: 1.2rem; font-size: .875rem; }

@@ -647,6 +647,8 @@ func (s server) journalPrefill(w http.ResponseWriter, r *http.Request, owner, ke
 	page := journalFormPage{Title: "거래 일지 작성",
 		Form: buildJournalFormView("/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
 	page.Form.Pending = key
+	chart := s.journalChart(r.Context(), owner, entry, r.URL.Query().Get("tf"), nowFunc())
+	page.Chart = &chart
 	if entry.InitialStop == "" {
 		page.Note = "원본 기록에 최초 손절가가 없습니다. R 계산에 필요하므로 직접 입력하세요."
 	}

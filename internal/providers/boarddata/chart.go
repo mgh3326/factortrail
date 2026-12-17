@@ -46,6 +46,13 @@ const cryptoChartMinuteQuery = `
 	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'upbit' AND c.is_closed
 	ORDER BY c.time LIMIT 60000`
 
+const binanceChartMinuteQuery = `
+	SELECT c.time, i.venue, NULL, c.source, c.open::text, c.high::text, c.low::text, c.close::text,
+	       c.base_volume::text, NULL
+	FROM public.crypto_candles_1m c JOIN public.crypto_instruments i ON i.id = c.instrument_id
+	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'binance' AND c.is_closed
+	ORDER BY c.time LIMIT 60000`
+
 const chartCryptoCoverageQuery = `
 	SELECT covered_from, covered_until
 	FROM public.upbit_minute_collection_coverage
@@ -86,6 +93,13 @@ const cryptoChartDailyQuery = `
 	SELECT c.time, i.venue, NULL, c.source, c.open::text, c.high::text, c.low::text, c.close::text, c.base_volume::text, NULL
 	FROM public.crypto_candles_1d c JOIN public.crypto_instruments i ON i.id = c.instrument_id
 	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'upbit' AND c.is_closed
+	ORDER BY c.time`
+
+const binanceChartDailyQuery = `
+	SELECT c.time, i.venue, NULL, c.source, c.open::text, c.high::text, c.low::text, c.close::text,
+	       c.base_volume::text, NULL
+	FROM public.crypto_candles_1d c JOIN public.crypto_instruments i ON i.id = c.instrument_id
+	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND i.venue = 'binance' AND c.is_closed
 	ORDER BY c.time`
 
 type chartQuerier interface {
@@ -140,8 +154,15 @@ func (p *Postgres) ReadChart(ctx context.Context, q chartseries.Request) (charts
 
 func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
 	out := chartseries.Result{Source: chartseries.Database}
+	binance := q.Market == "binance"
+	if binance {
+		q.Market = "crypto"
+	}
 	if q.TF == "1d" {
 		query := map[string]string{"kr": krChartDailyQuery, "us": usChartDailyQuery, "crypto": cryptoChartDailyQuery}[q.Market]
+		if binance {
+			query = binanceChartDailyQuery
+		}
 		if query == "" {
 			return out, errors.New("unsupported chart market")
 		}
@@ -151,13 +172,21 @@ func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (charts
 		}
 		return out, err
 	}
-	if q.TF != "1h" {
+	step := storedChartStep(q.TF)
+	if step == 0 {
 		return out, errors.New("unsupported chart timeframe")
 	}
 	// Load through the end of the last possible bucket. A KST date boundary
 	// can fall inside a US session-aligned hour.
 	load := q
-	load.Until = q.Until.Add(time.Hour)
+	load.Until = q.Until.Add(step)
+	if binance {
+		rows, err := chartRows(ctx, p.pool, binanceChartMinuteQuery, load)
+		if err == nil {
+			out = aggregateStored(q, out, rows)
+		}
+		return out, err
+	}
 	switch q.Market {
 	case "kr":
 		rows, err := chartRows(ctx, p.pool, krChartMinuteRevised, load)
@@ -182,13 +211,26 @@ func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (charts
 	}
 }
 
+func storedChartStep(tf string) time.Duration {
+	switch tf {
+	case "15m":
+		return 15 * time.Minute
+	case "1h":
+		return time.Hour
+	case "4h":
+		return 4 * time.Hour
+	default:
+		return 0
+	}
+}
+
 func aggregateStored(q chartseries.Request, out chartseries.Result, rows []chartseries.Row) chartseries.Result {
 	var cutoff time.Time
 	if len(rows) >= chartMinuteLimit {
 		cutoff = rows[len(rows)-1].At
 		out.Reasons = append(out.Reasons, "incomplete_evidence")
 	}
-	bars, unaligned := chartseries.Aggregate(q, rows, time.Hour, nil, cutoff)
+	bars, unaligned := chartseries.Aggregate(q, rows, storedChartStep(q.TF), nil, cutoff)
 	if unaligned > 0 {
 		out.Reasons = append(out.Reasons, "unsupported")
 	}

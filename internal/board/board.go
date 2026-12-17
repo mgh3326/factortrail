@@ -282,6 +282,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		mux.HandleFunc("POST /journal/tags/retire", s.trackRoute("journal.tags.retire", s.journalTagRetire))
 		mux.HandleFunc("GET /journal/new", s.trackRoute("journal.new", s.journalNew))
 		mux.HandleFunc("POST /journal/new", s.trackRoute("journal.new.save", s.journalNew))
+		mux.HandleFunc("POST /journal/chart-preview", s.trackRoute("journal.chart_preview", s.journalChartPreview))
 		mux.HandleFunc("POST /journal/risk-preview", s.trackRoute("journal.risk_preview", s.journalRiskPreview))
 		mux.HandleFunc("GET /journal/{id}", s.trackRoute("journal.detail", s.journalDetail))
 		mux.HandleFunc("POST /journal/{id}", s.trackRoute("journal.detail.save", s.journalDetail))

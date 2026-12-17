@@ -603,12 +603,14 @@ func buildJournalFormView(action, submit string, entry predictions.TradeJournalE
 }
 
 type journalFormPage struct {
+	Chart       *journalChartView
 	Title       string
 	Form        journalFormView
 	Error, Note string
 }
 
 type journalDetailPage struct {
+	Chart                                                      journalChartView
 	Heading                                                    string
 	Entry                                                      predictions.TradeJournalEntry
 	Form                                                       journalFormView
@@ -764,19 +766,24 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 	page := journalFormPage{Title: "거래 일지 작성",
 		Form: buildJournalFormView("/journal/new", "저장", entry, in, tags)}
 	page.Form.Pending = pending
+	renderError := func(message string, status int) {
+		if pending != "" {
+			chart := s.journalChart(r.Context(), owner, entry, r.PostForm.Get("tf"), nowFunc())
+			page.Chart = &chart
+		}
+		page.Error = message
+		s.render(w, r, "journal-form", page, status)
+	}
 	if parseErr != nil {
-		page.Error = "진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다."
-		s.render(w, r, "journal-form", page, http.StatusUnprocessableEntity)
+		renderError("진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다.", http.StatusUnprocessableEntity)
 		return
 	}
 	if tagErr != nil {
-		page.Error = "태그를 불러오지 못했습니다."
-		s.render(w, r, "journal-form", page, http.StatusServiceUnavailable)
+		renderError("태그를 불러오지 못했습니다.", http.StatusServiceUnavailable)
 		return
 	}
 	if entry.Source != "manual" && entry.InitialStop == "" {
-		page.Error = journalStopRequired
-		s.render(w, r, "journal-form", page, http.StatusUnprocessableEntity)
+		renderError(journalStopRequired, http.StatusUnprocessableEntity)
 		return
 	}
 	saved, err := s.journal.SaveTradeJournalEntry(r.Context(), entry)
@@ -786,8 +793,7 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		page.Error = msg
-		s.render(w, r, "journal-form", page, status)
+		renderError(msg, status)
 		return
 	}
 	http.Redirect(w, r, "/journal/"+strconv.FormatInt(saved.EntryID, 10), http.StatusSeeOther)
@@ -824,6 +830,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 		tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
 		form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", current, journalInputFromEntry(current), tags)
 		page := journalDetailFrom(current, form)
+		page.Chart = s.journalChart(ctx, owner, current, r.URL.Query().Get("tf"), nowFunc())
 		s.addJournalAssessment(ctx, owner, &page)
 		status := http.StatusOK
 		if tagErr != nil {
@@ -865,27 +872,28 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
 	form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", entry, in, tags)
-	page := journalDetailFrom(current, form)
-	s.addJournalAssessment(ctx, owner, &page)
-	page.EditOpen = true
+	renderError := func(message string, status int) {
+		page := journalDetailFrom(current, form)
+		page.Chart = s.journalChart(ctx, owner, current, r.URL.Query().Get("tf"), nowFunc())
+		s.addJournalAssessment(ctx, owner, &page)
+		page.EditOpen = true
+		page.Error = message
+		s.render(w, r, "journal-detail", page, status)
+	}
 	if parseErr != nil {
-		page.Error = "진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다."
-		s.render(w, r, "journal-detail", page, http.StatusUnprocessableEntity)
+		renderError("진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다.", http.StatusUnprocessableEntity)
 		return
 	}
 	if versionErr != nil {
-		page.Error = "입력값을 확인하세요."
-		s.render(w, r, "journal-detail", page, http.StatusUnprocessableEntity)
+		renderError("입력값을 확인하세요.", http.StatusUnprocessableEntity)
 		return
 	}
 	if tagErr != nil {
-		page.Error = "태그를 불러오지 못했습니다."
-		s.render(w, r, "journal-detail", page, http.StatusServiceUnavailable)
+		renderError("태그를 불러오지 못했습니다.", http.StatusServiceUnavailable)
 		return
 	}
 	if entry.Source != "manual" && entry.InitialStop == "" {
-		page.Error = journalStopRequired
-		s.render(w, r, "journal-detail", page, http.StatusUnprocessableEntity)
+		renderError(journalStopRequired, http.StatusUnprocessableEntity)
 		return
 	}
 	if _, err := s.journal.SaveTradeJournalEntry(ctx, entry); err != nil {
@@ -894,8 +902,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		page.Error = msg
-		s.render(w, r, "journal-detail", page, status)
+		renderError(msg, status)
 		return
 	}
 	http.Redirect(w, r, "/journal/"+strconv.FormatInt(id, 10), http.StatusSeeOther)

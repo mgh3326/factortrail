@@ -31,3 +31,38 @@
     if (names.includes(event.target.name)) preview();
   });
 })();
+
+(() => {
+  'use strict';
+  const chart = document.querySelector('[data-journal-chart]');
+  if (!chart) return;
+  const frame = chart.querySelector('[data-journal-chart-tf]');
+  const output = chart.querySelector('[data-journal-chart-output]');
+  const form = frame.form;
+  const fields = /^(market|symbol|opened_at|closed_at|entry_price|exit_price|initial_stop|target_\d+|tp_(price|weight)_\d+)$/;
+  let timer, pending;
+  function preview() {
+    clearTimeout(timer);
+    pending?.abort();
+    timer = setTimeout(async () => {
+      const request = new AbortController();
+      pending = request;
+      const body = new URLSearchParams({ tf: frame.value, pending: form.elements.namedItem('pending').value });
+      for (const [name, value] of new FormData(form)) {
+        if (fields.test(name)) body.set(name, value);
+      }
+      try {
+        const response = await fetch(chart.dataset.previewUrl, { method: 'POST', body, signal: request.signal });
+        if (!response.ok) throw new Error();
+        const html = await response.text();
+        if (!request.signal.aborted) output.innerHTML = html;
+      } catch (_) {
+        if (!request.signal.aborted) output.textContent = '차트를 불러오지 못했습니다.';
+      }
+    }, 250);
+  }
+  frame.addEventListener('change', preview);
+  form.addEventListener('input', (event) => {
+    if (fields.test(event.target.name)) preview();
+  });
+})();

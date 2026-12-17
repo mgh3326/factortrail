@@ -204,3 +204,27 @@ WHERE symbol = 'BTCUSDT' AND provider = 'binance_usdm' AND value = 1234;
 		t.Fatalf("unexpected cutoff-safe USD-M observations: %+v", points)
 	}
 }
+
+func TestStoredChartAggregatesJournalTimeframes(t *testing.T) {
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	var rows []chartseries.Row
+	for i := range 5 * 60 {
+		rows = append(rows, chartseries.Row{At: start.Add(time.Duration(i) * time.Minute),
+			Venue: "binance", Open: "10", High: "12", Low: "9", Close: "11"})
+	}
+	for _, tc := range []struct {
+		tf   string
+		step time.Duration
+		want int
+	}{{"15m", 15 * time.Minute, 17}, {"1h", time.Hour, 4}, {"4h", 4 * time.Hour, 1}} {
+		t.Run(tc.tf, func(t *testing.T) {
+			cutoff := start.Add(4*time.Hour + 20*time.Minute)
+			q := chartseries.Request{Market: "crypto", TF: tc.tf, From: start, Until: cutoff, AsOf: cutoff}
+			bars := aggregateStored(q, chartseries.Result{}, rows).Bars
+			if len(bars) != tc.want || !bars[0].End.Equal(start.Add(tc.step)) || !bars[0].Complete ||
+				bars[len(bars)-1].End.After(cutoff) {
+				t.Fatalf("expected %d complete %s bars before %s, got %+v", tc.want, tc.tf, cutoff, bars)
+			}
+		})
+	}
+}
