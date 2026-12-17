@@ -320,11 +320,11 @@ func TestTopDownListScoresAndAggregates(t *testing.T) {
 		event, r, reason string
 		count            int
 	}{
-		1: {"tp1_then_tp2", "2.88", "", 4}, // 3R less 0.125R
-		2: {"stopped", "-1.13", "", 1},     // -1R less 0.125R
-		3: {"not_entered", "0.00", "", 2},  // no fill, no cost
-		4: {"unknown", "", "missing", 2},   // a bar is missing
-		5: {"pending", "", "", 1},          // its window is still open
+		1: {"tp1_then_tp2", "2.88", "", 4},             // 3R less 0.125R
+		2: {"stopped", "-1.13", "", 1},                 // -1R less 0.125R
+		3: {"not_entered", "0.00", "", 2},              // no fill, no cost
+		4: {"unknown", "", "missing or incomplete", 2}, // a bar is missing
+		5: {"pending", "", "", 1},                      // its window is still open
 	} {
 		got := byID[id]
 		if got.Outcome.Event != want.event || got.Outcome.RAfterCost != want.r || got.EvidenceCount != want.count ||
