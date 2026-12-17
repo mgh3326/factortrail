@@ -253,6 +253,7 @@ type Config struct {
 	PredictionsDSN string
 	// StoredChartDSN is the optional read-only stock chart database for retro.
 	StoredChartDSN string
+	QuizWriterAUDs map[string]string
 	// ChartAPI is the fillwire chart API. Empty means the AT and Binance readers
 	// serve the prediction tools.
 	ChartAPI   ChartAPI

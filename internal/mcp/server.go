@@ -18,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"

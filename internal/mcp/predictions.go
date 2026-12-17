@@ -296,7 +296,7 @@ func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, cha
 			source + " " + chartUntilSymbols + " Prices are exact decimal strings.",
 		InputSchema: closedObject([]string{"symbol", "tf", "cutoff"}, map[string]*jsonschema.Schema{
 			"symbol": strProp(chartUntilSymbols),
-			"tf":     enumProp("Bar timeframe.", timeframes...),
+			"tf":     enumProp("Bar timeframe. Crypto 12h bars start at 00:00 or 12:00 UTC.", "15m", "1h", "4h", "12h", "1d"),
 			"cutoff": rfc3339Prop("Only bars closed at or before this instant."),
 			"count":  intProp("Closed bars to return, 1 to 500. Default 100.", 1, maxBarsUntil),
 		}),

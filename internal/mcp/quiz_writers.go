@@ -113,7 +113,7 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 			}
 			return predictions.QuizBar{}, nil
 		}
-		_, rows, _, err := loadBarsUntil(ctx, retro, nil, nil, sym, q.TF, step, end, 1)
+		_, rows, _, err := loadBarsUntil(ctx, retro, nil, nil, nil, sym, q.TF, step, end, 1)
 		if err != nil {
 			return predictions.QuizBar{}, err
 		}
