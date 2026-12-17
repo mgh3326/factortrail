@@ -13,5 +13,7 @@ $$;
 DROP TRIGGER criterion_reference ON factortrail.chart_practice_top_down;
 DROP TRIGGER criterion_reference ON factortrail.trade_journal_entries;
 DROP FUNCTION factortrail.criterion_reference_ok();
-ALTER TABLE factortrail.chart_practice_top_down DROP COLUMN criterion_key, DROP COLUMN criterion_version;
-ALTER TABLE factortrail.trade_journal_entries DROP COLUMN criterion_key, DROP COLUMN criterion_version;
+ALTER TABLE factortrail.chart_practice_top_down DROP CONSTRAINT chart_practice_top_down_criterion_pair,
+    DROP COLUMN criterion_key, DROP COLUMN criterion_version;
+ALTER TABLE factortrail.trade_journal_entries DROP CONSTRAINT trade_journal_entries_criterion_pair,
+    DROP COLUMN criterion_key, DROP COLUMN criterion_version;
