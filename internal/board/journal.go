@@ -20,6 +20,7 @@ import (
 const (
 	tradeJournalPageSize = 20
 	maxJournalForm       = 128 << 10
+	journalStopRequired  = "최초 손절가를 입력하세요. R 계산에 필요합니다."
 )
 
 type TradeJournalStore interface {
@@ -226,6 +227,7 @@ type journalListPage struct {
 	OwnerTags        []predictions.TradeJournalTag
 	PrevURL, NextURL string
 	Error            string
+	ShowPending      bool
 }
 
 type journalFilter struct {
@@ -296,6 +298,7 @@ func (s server) journalOwner(w http.ResponseWriter, r *http.Request) (string, bo
 // never stored. The store returns current entries newest entry id first.
 func (s server) journalListData(ctx context.Context, owner string, f journalFilter) (journalListPage, bool) {
 	page := journalListPage{Filters: journalFilterOptions(f, nil)}
+	_, page.ShowPending = s.journal.(journalPendingStore)
 	loadFailed := false
 	tags, err := s.journal.ListTradeJournalTags(ctx, owner)
 	if err != nil {
@@ -383,6 +386,8 @@ func journalErrorStatus(err error) (string, int) {
 	switch {
 	case errors.Is(err, predictions.ErrTradeJournalNotFound):
 		return "거래 일지를 찾을 수 없습니다.", http.StatusNotFound
+	case errors.Is(err, predictions.ErrTradeJournalDuplicate):
+		return "이미 일지가 있는 항목입니다.", http.StatusConflict
 	case errors.Is(err, predictions.ErrTradeJournalConflict):
 		return "다른 화면에서 이 일지가 먼저 바뀌었습니다. 새로고침 후 다시 수정하세요.", http.StatusConflict
 	case errors.Is(err, predictions.ErrInvalid):
@@ -572,6 +577,8 @@ type journalFormView struct {
 	ReviewStates, Currencies         []journalChoice
 	TagChoices                       []journalTagChoice
 	Risk                             []topDownRiskPreviewRow
+	// Pending is the key of the pending item the form was filled from.
+	Pending string
 }
 
 func buildJournalFormView(action, submit string, entry predictions.TradeJournalEntry, in journalFormInput, tags []predictions.TradeJournalTag) journalFormView {
@@ -596,9 +603,9 @@ func buildJournalFormView(action, submit string, entry predictions.TradeJournalE
 }
 
 type journalFormPage struct {
-	Title string
-	Form  journalFormView
-	Error string
+	Title       string
+	Form        journalFormView
+	Error, Note string
 }
 
 type journalDetailPage struct {
@@ -692,7 +699,9 @@ func journalDetailFrom(entry predictions.TradeJournalEntry, form journalFormView
 		ReviewStateLabel: journalReviewStateLabels[entry.ReviewState],
 		OpenedText:       practiceTime(entry.OpenedAt), ClosedAtText: "보유 중",
 		TargetsText: journalTargetsText(entry.Targets), TPText: journalTPText(entry.TPLevels),
-		TagsText: journalTagText(entry.SetupTags), ShowReviewButton: entry.ReviewState != "reviewed",
+		TagsText: journalTagText(entry.SetupTags),
+		// A review needs R, so an entry without a stop is written first.
+		ShowReviewButton: entry.ReviewState != "reviewed" && entry.InitialStop != "",
 	}
 	if entry.ClosedAt != nil {
 		page.ClosedAtText = practiceTime(*entry.ClosedAt)
@@ -715,6 +724,10 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if key := r.URL.Query().Get("pending"); key != "" {
+			s.journalPrefill(w, r, owner, key)
+			return
+		}
 		tags, err := s.journal.ListTradeJournalTags(r.Context(), owner)
 		entry := journalNewEntry(owner)
 		page := journalFormPage{Title: "거래 일지 작성",
@@ -738,9 +751,19 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 	}
 	entry, in, parseErr := journalEntryFromValues(r.PostForm)
 	entry.OwnerEmail, entry.Source = owner, "manual"
+	pending := r.PostForm.Get("pending")
+	if pending != "" {
+		ref, ok := parsePendingKey(pending)
+		if !ok {
+			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+			return
+		}
+		entry.Source, entry.SourceRef = ref.Source, ref.Ref
+	}
 	tags, tagErr := s.journal.ListTradeJournalTags(r.Context(), owner)
 	page := journalFormPage{Title: "거래 일지 작성",
 		Form: buildJournalFormView("/journal/new", "저장", entry, in, tags)}
+	page.Form.Pending = pending
 	if parseErr != nil {
 		page.Error = "진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다."
 		s.render(w, r, "journal-form", page, http.StatusUnprocessableEntity)
@@ -749,6 +772,11 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 	if tagErr != nil {
 		page.Error = "태그를 불러오지 못했습니다."
 		s.render(w, r, "journal-form", page, http.StatusServiceUnavailable)
+		return
+	}
+	if entry.Source != "manual" && entry.InitialStop == "" {
+		page.Error = journalStopRequired
+		s.render(w, r, "journal-form", page, http.StatusUnprocessableEntity)
 		return
 	}
 	saved, err := s.journal.SaveTradeJournalEntry(r.Context(), entry)
@@ -853,6 +881,11 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	if tagErr != nil {
 		page.Error = "태그를 불러오지 못했습니다."
 		s.render(w, r, "journal-detail", page, http.StatusServiceUnavailable)
+		return
+	}
+	if entry.Source != "manual" && entry.InitialStop == "" {
+		page.Error = journalStopRequired
+		s.render(w, r, "journal-detail", page, http.StatusUnprocessableEntity)
 		return
 	}
 	if _, err := s.journal.SaveTradeJournalEntry(ctx, entry); err != nil {
