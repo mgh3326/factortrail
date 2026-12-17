@@ -68,6 +68,11 @@ func (f *fakeRetro) GetBars(_ context.Context, q *autotrader.GetBarsParams) (aut
 func predServer(t *testing.T, o Options) *retroServer {
 	t.Helper()
 	o.Profile, o.Version = "retro", "test"
+	if o.upbit == nil {
+		o.upbit = newUpbitCandles(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, io.ErrUnexpectedEOF
+		}))
+	}
 	h, err := NewHandler(o)
 	if err != nil {
 		t.Fatal(err)

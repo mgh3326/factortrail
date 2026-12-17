@@ -250,15 +250,17 @@ type barsUntilIn struct {
 
 // chartBarOut is one closed bar. Prices are exact decimal strings.
 type chartBarOut struct {
-	OpenAt     time.Time `json:"open_at"`
-	CloseAt    time.Time `json:"close_at"`
-	OpenAtKST  string    `json:"open_at_kst"`
-	CloseAtKST string    `json:"close_at_kst"`
-	Open       string    `json:"open"`
-	High       string    `json:"high"`
-	Low        string    `json:"low"`
-	Close      string    `json:"close"`
-	Volume     string    `json:"volume,omitempty"`
+	OpenAt        time.Time `json:"open_at"`
+	CloseAt       time.Time `json:"close_at"`
+	OpenAtKST     string    `json:"open_at_kst"`
+	CloseAtKST    string    `json:"close_at_kst"`
+	Open          string    `json:"open"`
+	High          string    `json:"high"`
+	Low           string    `json:"low"`
+	Close         string    `json:"close"`
+	Volume        string    `json:"volume,omitempty"`
+	Source        string    `json:"source,omitempty"`
+	MissingReason string    `json:"missing_reason,omitempty"`
 	// Partial is set on a bar AT aggregated from fewer stored minutes than the
 	// bucket holds, without proof that the exchange simply had no trades.
 	Partial bool `json:"partial,omitempty"`
@@ -271,11 +273,10 @@ type barsUntilOut struct {
 	TF               string    `json:"tf"`
 	Cutoff           time.Time `json:"cutoff"`
 	Source           string    `json:"source"`
-	// SkippedUnknown counts bars in range that are left out because their
-	// prices are not known: AT holds no full OHLC for them, or the chart API
-	// has a minute of them that is not final. A gap in open_at that is not
-	// counted here is a bar the exchange had no trade in.
+	// SkippedUnknown counts unresolved slots after Upbit read-through, or
+	// known incomplete bars when the upstream cannot establish coverage.
 	SkippedUnknown int           `json:"skipped_unknown"`
+	Note           string        `json:"note,omitempty"`
 	Bars           []chartBarOut `json:"bars"`
 }
 
@@ -284,9 +285,9 @@ const (
 	maxBarsUntil     = 500
 )
 
-func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source) {
+func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles) {
 	yes := true
-	source := "UPBIT symbols read AT's stored bars; BINANCE spot symbols read Binance's public klines."
+	source := "UPBIT symbols read AT's stored bars and fill gaps from Upbit public candles; BINANCE spot symbols read Binance's public klines."
 	if chart != nil {
 		source = "Crypto bars come from the fillwire chart API, and source is chart_api."
 	}
@@ -323,7 +324,7 @@ func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, cha
 			return nil, nil, toolErr(codeInvalidArgument, "count is 1 to 500")
 		}
 		out := barsUntilOut{Symbol: in.Symbol, TF: in.TF, Cutoff: cutoff, Bars: []chartBarOut{}}
-		out.Source, out.Bars, out.SkippedUnknown, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, in.TF, step, cutoff, count)
+		out.Source, out.Bars, out.SkippedUnknown, out.Note, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, in.TF, step, cutoff, count, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -341,42 +342,42 @@ func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, cha
 // loadBarsUntil is the single closed-bar loader behind chart_bars_until and
 // chart_structure_until. It picks the configured reader for the symbol and
 // returns closed bars whose close time is at or before cutoff.
-func loadBarsUntil(ctx context.Context, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source, sym chartSymbol, tf string, step time.Duration, cutoff time.Time, count int) (source string, bars []chartBarOut, skipped int, err error) {
+func loadBarsUntil(ctx context.Context, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles, sym chartSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) (source string, bars []chartBarOut, skipped int, note string, err error) {
 	market, venue := stockRoute(sym.Exchange)
 	switch {
 	case market != "":
 		bars, skipped, err = storedBarsUntil(ctx, stored, sym, market, venue, tf, cutoff, count)
-		return "stored", bars, skipped, err
+		return "stored", bars, skipped, "", err
 	case chart != nil:
 		series, routeErr := chartapi.Route(sym.Exchange, sym.Ticker)
 		if routeErr != nil {
-			return "", nil, 0, toolErr(codeUnsupportedSymbol, "the chart API serves UPBIT:<BASE>KRW and BINANCE:<BASE>USDT")
+			return "", nil, 0, "", toolErr(codeUnsupportedSymbol, "the chart API serves UPBIT:<BASE>KRW and BINANCE:<BASE>USDT")
 		}
 		bars, skipped, err = chartBarsUntil(ctx, chart, series, step, cutoff, count)
 		if err != nil {
-			return "", nil, 0, err
+			return "", nil, 0, "", err
 		}
-		return "chart_api", bars, skipped, nil
+		return "chart_api", bars, skipped, "", nil
 	case sym.Exchange == "UPBIT":
 		if retro == nil {
-			return "", nil, 0, toolErr(codeNotConfigured, "the AT retro upstream is not configured")
+			return "", nil, 0, "", toolErr(codeNotConfigured, "the AT retro upstream is not configured")
 		}
-		bars, skipped, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, tf, step, cutoff, count)
+		bars, skipped, note, err = upbitBarsUntil(ctx, retro, upbit, sym.ATSymbol, tf, step, cutoff, count, countOmitted)
 		if err != nil {
-			return "", nil, 0, err
+			return "", nil, 0, "", err
 		}
-		return "auto_trader", bars, skipped, nil
+		return "auto_trader", bars, skipped, note, nil
 	case sym.Exchange == "BINANCE":
 		if klines == nil {
-			return "", nil, 0, toolErr(codeNotConfigured, "the Binance kline reader is not configured")
+			return "", nil, 0, "", toolErr(codeNotConfigured, "the Binance kline reader is not configured")
 		}
 		bars, err = binanceBarsUntil(ctx, klines, sym.Ticker, tf, cutoff, count)
 		if err != nil {
-			return "", nil, 0, err
+			return "", nil, 0, "", err
 		}
-		return "binance_public", bars, 0, nil
+		return "binance_public", bars, 0, "", nil
 	default:
-		return "", nil, 0, toolErr(codeUnsupportedSymbol, "symbols are UPBIT:<BASE><KRW|BTC|USDT> or BINANCE:<spot symbol>")
+		return "", nil, 0, "", toolErr(codeUnsupportedSymbol, "symbols are UPBIT:<BASE><KRW|BTC|USDT> or BINANCE:<spot symbol>")
 	}
 }
 
@@ -421,10 +422,58 @@ const (
 	barsMaxWindows = 4
 )
 
-// upbitBarsUntil reads AT's stored crypto bars in date windows of at most 360
-// days (sized to the bars still missing), walking back from the cutoff's KST date until count closed bars are
-// found. A bar is closed when open + step is at or before cutoff.
-func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) ([]chartBarOut, int, error) {
+var errNoUpbitBars = toolErr(codeUpstream, "no closed Upbit bars could be read")
+
+// upbitBarsUntil reads AT's stored crypto bars backwards from the cutoff's KST
+// date, then fills missing slots in the requested window from Upbit.
+func upbitBarsUntil(ctx context.Context, retro Retro, upbit *upbitCandles, atSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) ([]chartBarOut, int, string, error) {
+	cutoff = cutoff.UTC()
+	if now := nowFunc().UTC(); now.Before(cutoff) {
+		cutoff = now
+	}
+	found, missingOHLC, err := storedUpbitBars(ctx, retro, atSymbol, tf, step, cutoff, count)
+	if err != nil {
+		return nil, 0, "", err
+	}
+
+	end := cutoff.Truncate(step)
+	start := end.Add(-time.Duration(count) * step)
+	coveredFrom, fillErr := upbit.fill(ctx, atSymbol, tf, step, start, end, count, found)
+	bars := newestChartBars(found, count)
+	if len(bars) == 0 {
+		return nil, 0, "", errNoUpbitBars
+	}
+
+	note := ""
+	if fillErr != nil {
+		note = "Upbit public candles could not be read; some candle history may be missing"
+		if coveredFrom.IsZero() {
+			note = "Upbit public candles could not be read; only stored bars are available"
+			unknown := 0
+			for open := range missingOHLC {
+				if _, known := found[open]; !known && !open.Before(bars[0].OpenAt) {
+					unknown++
+				}
+			}
+			return bars, unknown, note, nil
+		}
+	}
+
+	// Chart bars report omitted slots in the requested window. Structure
+	// rejects only slots whose absence the successful pages could not prove.
+	unknown := 0
+	for open := start; open.Before(end); open = open.Add(step) {
+		if _, known := found[open]; !known && (countOmitted || open.Before(coveredFrom)) {
+			unknown++
+		}
+	}
+	if fillErr != nil && !countOmitted {
+		unknown = max(1, unknown)
+	}
+	return bars, unknown, note, nil
+}
+
+func storedUpbitBars(ctx context.Context, retro Retro, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, map[time.Time]bool, error) {
 	market := autotrader.GetBarsParamsMarket("crypto")
 	toDay := kstDate(cutoff)
 	found := map[time.Time]chartBarOut{}
@@ -445,29 +494,32 @@ func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step 
 				From: openapi_types.Date{Time: fromDay}, To: openapi_types.Date{Time: toDay},
 			})
 			if err != nil {
-				return nil, 0, toolErr(codeUpstream, "AT bars could not be read")
+				return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
 			}
 			raw, err := json.Marshal(res)
 			if err != nil {
-				return nil, 0, toolErr(codeUpstream, "AT bars could not be read")
+				return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
 			}
 			var decoded struct {
 				Data       []autotrader.BarRow `json:"data"`
 				NextCursor *string             `json:"next_cursor"`
 			}
 			if err := json.Unmarshal(raw, &decoded); err != nil {
-				return nil, 0, toolErr(codeUpstream, "AT bars could not be read")
+				return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
 			}
 			for _, row := range decoded.Data {
 				open := row.Time.UTC()
 				if open.Add(step).After(cutoff) {
 					continue // not closed at cutoff
 				}
-				if row.OpenPrice == nil || row.HighPrice == nil || row.LowPrice == nil || row.ClosePrice == nil || row.MissingReason != nil {
+				if row.OpenPrice == nil || row.HighPrice == nil || row.LowPrice == nil || row.ClosePrice == nil {
 					skipped[open] = true
 					continue
 				}
 				bar := chartBarOut{OpenAt: open, CloseAt: open.Add(step), Open: *row.OpenPrice, High: *row.HighPrice, Low: *row.LowPrice, Close: *row.ClosePrice}
+				if row.MissingReason != nil {
+					bar.MissingReason = string(*row.MissingReason)
+				}
 				if row.Quantity != nil {
 					bar.Volume = *row.Quantity
 				}
@@ -479,30 +531,24 @@ func upbitBarsUntil(ctx context.Context, retro Retro, atSymbol, tf string, step 
 			}
 			cursor = decoded.NextCursor
 			if page == barsMaxPages-1 {
-				return nil, 0, toolErr(codeUpstream, "AT returned more pages than one read follows")
+				return nil, nil, toolErr(codeUpstream, "AT returned more pages than one read follows")
 			}
 		}
 		toDay = fromDay.AddDate(0, 0, -1)
 	}
+	return found, skipped, nil
+}
+
+func newestChartBars(found map[time.Time]chartBarOut, count int) []chartBarOut {
 	bars := make([]chartBarOut, 0, len(found))
-	for _, b := range found {
-		bars = append(bars, b)
+	for _, bar := range found {
+		bars = append(bars, bar)
 	}
 	sort.Slice(bars, func(i, j int) bool { return bars[i].OpenAt.Before(bars[j].OpenAt) })
 	if len(bars) > count {
 		bars = bars[len(bars)-count:]
 	}
-	unknown := 0
-	if len(bars) > 0 {
-		for open := range skipped {
-			if !open.Before(bars[0].OpenAt) {
-				unknown++
-			}
-		}
-	} else {
-		unknown = len(skipped)
-	}
-	return bars, unknown, nil
+	return bars
 }
 
 // kstDate is t's KST calendar date as a UTC-midnight time, the form the
