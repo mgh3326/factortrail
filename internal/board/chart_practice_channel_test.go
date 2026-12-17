@@ -231,3 +231,70 @@ func TestPracticeChannelPreservesFirstHalfWhenRemainderOrderIsUnknown(t *testing
 		}
 	}
 }
+
+func TestPracticeChannelRetestUsesOnlyTheBoundaryItTrades(t *testing.T) {
+	t.Run("bull can take target after lower projection crosses zero", func(t *testing.T) {
+		row := predictions.PracticeRow{Kind: predictions.PracticeChannelRetest, Market: "upbit",
+			Direction: "bull", CursorAt: practiceBase, Deadline: 6,
+			Channel: &predictions.PracticeChannelPlan{Upper: "30", Lower: "10", Slope: "-3", Liquidity: []string{"32"}},
+		}
+		bars := []chartBar{
+			practiceTestBar(0, "29", "11", "27"),
+			practiceTestBar(1, "29", "22", "28"),
+			practiceTestBar(2, "26", "24", "25"),
+			practiceTestBar(3, "28", "25", "27"),
+			practiceTestBar(4, "30", "25", "29"),
+			practiceTestBar(5, "33", "26", "31"),
+		}
+		if got := observePracticeChannel(row, bars, bars[4].End); got.Event.Key != "pending" || got.Entry != "24" || got.First.Price != "" {
+			t.Fatalf("entered position before T1: %+v", got)
+		}
+		if got := observePracticeChannel(row, bars, bars[5].End); got.Event.Key != "pending" || got.First.Price != "32" || got.First.R != "0.20" {
+			t.Fatalf("T1 on the positive side of the channel: %+v", got)
+		}
+	})
+	t.Run("bear close stop still needs the lower boundary", func(t *testing.T) {
+		row := predictions.PracticeRow{Kind: predictions.PracticeChannelRetest, Market: "upbit",
+			Direction: "bear", CursorAt: practiceBase, Deadline: 6,
+			Channel: &predictions.PracticeChannelPlan{Upper: "30", Lower: "10", Slope: "-3", Liquidity: []string{"0.5"}},
+		}
+		bars := []chartBar{
+			practiceTestBar(0, "20", "11", "15"),
+			practiceTestBar(1, "9", "5", "6"),
+			practiceTestBar(2, "5", "2", "3"),
+			practiceTestBar(3, "2", "0.7", "0.8"),
+			practiceTestBar(4, "0.9", "0.4", "0.6"),
+		}
+		if got := observePracticeChannel(row, bars, bars[4].End); got.Event.Key != "unavailable" || !got.Event.At.Equal(bars[4].At) ||
+			got.Entry != "4" || got.First.Price != "" {
+			t.Fatalf("unreadable close-stop boundary: %+v", got)
+		}
+	})
+}
+
+func TestPracticeChannelOffersOnlyPlansReadableAtCursor(t *testing.T) {
+	slope := rat(t, "-3")
+	ch := channel{
+		Upper: priceLine{Idx0: 0, P0: rat(t, "30"), Slope: slope},
+		Lower: priceLine{Idx0: 0, P0: rat(t, "10"), Slope: slope},
+		Last:  3, LastHigh: true,
+	}
+	data := chartData{Chan: &jChannel{geometry: &ch}}
+	for i := range 5 {
+		data.Bars = append(data.Bars, jBar{T: practiceSlot(i), S: "ok", H: "15", L: "5", C: "12"})
+	}
+	bar := practiceTestBar(4, "15", "5", "12")
+	pivots := []chartseries.Pivot{
+		{Kind: "high", Price: "35", At: practiceBase, ConfirmedAt: practiceBase.Add(time.Hour)},
+		{Kind: "low", Price: "0.5", At: practiceBase, ConfirmedAt: practiceBase.Add(time.Hour)},
+	}
+	choices := channelPracticeChoices(&data, pivots, bar.End)
+	if choices.Touch != nil || choices.BearRetest != nil || choices.BullRetest == nil {
+		t.Fatalf("cursor choices: %+v", choices)
+	}
+	row := predictions.PracticeRow{Kind: predictions.PracticeChannelRetest, Market: "upbit",
+		Direction: "bull", CursorAt: bar.At, Deadline: 6, Channel: choices.BullRetest}
+	if got := observePracticeChannel(row, []chartBar{bar}, bar.End); got.Event.Key != "pending" {
+		t.Fatalf("grader rejected offered plan: %+v", got)
+	}
+}

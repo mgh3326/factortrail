@@ -19,6 +19,20 @@ type practiceChannelExit struct {
 	Price, R string
 }
 
+// channelBoundsReadable reports whether every boundary the plan still
+// reads is a positive price. Until T1 fills, both setups read far. Until
+// entry, a fourth touch also reads near. After T1 only the fixed stop remains.
+func channelBoundsReadable(kind, direction string, upper, lower *big.Rat, entered, t1 bool) bool {
+	if t1 {
+		return true
+	}
+	near, far := lower, upper
+	if direction == "bear" {
+		near, far = upper, lower
+	}
+	return far.Sign() > 0 && (entered || kind == predictions.PracticeChannelRetest || near.Sign() > 0)
+}
+
 func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff time.Time) *practiceChannelOutcome {
 	out := &practiceChannelOutcome{Event: practiceEvent{Key: "pending"}}
 	start := practiceIndex(bars, row.CursorAt)
@@ -40,8 +54,9 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 	upper, upperOK := new(big.Rat).SetString(plan.Upper)
 	lower, lowerOK := new(big.Rat).SetString(plan.Lower)
 	slope, slopeOK := new(big.Rat).SetString(plan.Slope)
-	if !upperOK || !lowerOK || !slopeOK || lower.Sign() <= 0 || upper.Cmp(lower) <= 0 ||
-		(row.Direction != "bull" && row.Direction != "bear") {
+	if !upperOK || !lowerOK || !slopeOK || upper.Cmp(lower) <= 0 ||
+		(row.Direction != "bull" && row.Direction != "bear") ||
+		!channelBoundsReadable(row.Kind, row.Direction, upper, lower, false, false) {
 		out.Event.Key = "unavailable"
 		return out
 	}
@@ -84,8 +99,7 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 		}
 		upper.Add(upper, slope)
 		lower.Add(lower, slope)
-		// A filled T1 leaves a fixed stop even if the channel projects below zero.
-		if lower.Sign() <= 0 && out.First.Price == "" {
+		if !channelBoundsReadable(row.Kind, row.Direction, upper, lower, entry != nil, out.First.Price != "") {
 			out.Event = practiceEvent{Key: "unavailable", At: bar.At}
 			return out
 		}

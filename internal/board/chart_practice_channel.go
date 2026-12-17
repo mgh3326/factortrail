@@ -25,8 +25,9 @@ func channelPracticeChoices(d *chartData, pivots []chartseries.Pivot, cutoff tim
 	}
 	ch := d.Chan.geometry
 	last := len(d.Bars) - 1
+	upper, lower := ch.Upper.At(last), ch.Lower.At(last)
 	plan := predictions.PracticeChannelPlan{
-		Upper: ch.Upper.At(last).RatString(), Lower: ch.Lower.At(last).RatString(), Slope: ch.Upper.Slope.RatString(),
+		Upper: upper.RatString(), Lower: lower.RatString(), Slope: ch.Upper.Slope.RatString(),
 	}
 	bullOpen, bearOpen, touchOpen := true, true, true
 	for i := ch.Last + 1; i <= last; i++ {
@@ -49,19 +50,22 @@ func channelPracticeChoices(d *chartData, pivots []chartseries.Pivot, cutoff tim
 	// A fourth touch is on the side opposite the third pivot and fades
 	// the channel's trend: upper in a rising channel, lower in a falling one.
 	if touchOpen && ch.Rising != ch.LastHigh {
-		choices.Touch, choices.TouchDirection = &plan, "bull"
+		direction := "bull"
 		if ch.Rising {
-			choices.TouchDirection = "bear"
+			direction = "bear"
+		}
+		if channelBoundsReadable(predictions.PracticeChannelTouch, direction, upper, lower, false, false) {
+			choices.Touch, choices.TouchDirection = &plan, direction
 		}
 	}
-	if bullOpen {
+	if bullOpen && channelBoundsReadable(predictions.PracticeChannelRetest, "bull", upper, lower, false, false) {
 		bull := plan
 		bull.Liquidity = channelLiquidity(d.Bars, pivots, cutoff, "bull")
 		if len(bull.Liquidity) != 0 {
 			choices.BullRetest = &bull
 		}
 	}
-	if bearOpen {
+	if bearOpen && channelBoundsReadable(predictions.PracticeChannelRetest, "bear", upper, lower, false, false) {
 		bear := plan
 		bear.Liquidity = channelLiquidity(d.Bars, pivots, cutoff, "bear")
 		if len(bear.Liquidity) != 0 {

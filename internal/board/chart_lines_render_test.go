@@ -314,6 +314,11 @@ func TestChartRendersBreachedChannelAsInvalid(t *testing.T) {
 		t.Fatalf("channel validity = %+v", d.Chan)
 	}
 	requireText(t, body, "무효 채널")
+	_, legend, found := strings.Cut(body, `class="muted chart-legend">긴 점선`)
+	legend, _, _ = strings.Cut(legend, "</p>")
+	if !found || !strings.Contains(legend, "channel-v1") || strings.Contains(legend, "무효 채널") {
+		t.Fatalf("channel legend must keep its structural title: %q", legend)
+	}
 	poll := httptestGet(h, "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h")
 	var out chartPoll
 	if err := json.Unmarshal(poll.Body.Bytes(), &out); err != nil {

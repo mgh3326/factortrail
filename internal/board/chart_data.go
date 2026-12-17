@@ -409,9 +409,6 @@ func buildChartData(v *chartView, in chartInput) {
 		case channelUnverified:
 			v.ChannelNote = "채널 유효성 미확인 · 세 접점 사이에 확인할 수 없는 봉이 있습니다."
 		}
-		if v.ChannelNote != "" {
-			jc.Title = v.ChannelNote
-		}
 		for _, l := range []struct {
 			kind, name string
 			line       priceLine
