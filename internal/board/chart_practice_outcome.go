@@ -2,11 +2,11 @@ package board
 
 import (
 	"math/big"
-	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 type practiceEvent struct {
@@ -20,6 +20,7 @@ type practiceOutcome struct {
 	Provisional bool
 	Cup         *practiceCupOutcome
 	Diamond     *practiceDiamondOutcome
+	Ladder      *practiceLadderOutcome
 }
 
 type practiceCupHalf struct {
@@ -33,20 +34,7 @@ type practiceCupOutcome struct {
 	Break, Retest practiceCupHalf
 }
 
-func exactDecimal(price *big.Rat) string {
-	if price == nil {
-		return ""
-	}
-	digits, exact := price.FloatPrec()
-	if !exact {
-		digits = 12
-	}
-	text := price.FloatString(digits)
-	if strings.Contains(text, ".") {
-		text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
-	}
-	return text
-}
+func exactDecimal(price *big.Rat) string { return topdown.ExactDecimal(price) }
 
 func boxPrices(top, bottom, stop, target *big.Rat) *practiceBoxPrices {
 	decimal := func(price *big.Rat) string {
@@ -89,11 +77,19 @@ func practiceLevels(row predictions.PracticeRow) (fairValueGap, *big.Rat, bool) 
 	return g, target, g.Top.Cmp(g.Bottom) > 0 && g.compare(g.Stop, far) <= 0 && g.compare(target, near) > 0
 }
 
-// observePractice uses the first Deadline bars after the saved cursor. A
+func observePractice(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) practiceOutcome {
+	result := observePracticeContacts(row, bars, cutoff, onDemand)
+	if practiceUsesLadder(row.Kind) {
+		result.Ladder = observePracticeLadder(row, bars, cutoff, onDemand)
+	}
+	return result
+}
+
+// observePracticeContacts uses the first Deadline bars after the saved cursor. A
 // missing observation can conceal the first touch or stop, so evidence after
 // a gap cannot resolve the row. On demand, terminal outcomes can be known
 // before the deadline. A touch alone is provisional until that deadline.
-func observePractice(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) practiceOutcome {
+func observePracticeContacts(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) practiceOutcome {
 	result := practiceOutcome{Result: practiceEvent{Key: "pending"}}
 	if row.Kind == chartseries.PatternCup {
 		return observePracticeCup(row, bars, cutoff, onDemand)
@@ -370,11 +366,5 @@ func observeCupBar(cup *practiceCupOutcome, levels chartseries.CupLevels, stop, 
 }
 
 func practiceConsecutive(row predictions.PracticeRow, previous, bar chartBar) bool {
-	if row.Market == "upbit" || row.Market == "binance" {
-		return bar.At.Equal(previous.End)
-	}
-	if row.TF == "1d" {
-		return bar.Follows
-	}
-	return bar.Follows || chartseries.RegularSessionRollover(row.Market, previous.At, previous.End, bar.At)
+	return topdown.Consecutive(row.Market, row.TF, previous, bar)
 }

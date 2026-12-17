@@ -1,0 +1,890 @@
+package board
+
+import (
+	"context"
+	"errors"
+	"math/big"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/riskreward"
+)
+
+const (
+	tradeJournalPageSize = 20
+	maxJournalForm       = 128 << 10
+)
+
+type TradeJournalStore interface {
+	ListTradeJournalEntries(context.Context, string) ([]predictions.TradeJournalEntry, error)
+	GetTradeJournalEntry(context.Context, string, int64) (predictions.TradeJournalEntry, error)
+	SaveTradeJournalEntry(context.Context, predictions.TradeJournalEntry) (predictions.TradeJournalEntry, error)
+	ReviewTradeJournalEntry(context.Context, string, int64) (predictions.TradeJournalEntry, error)
+	ListTradeJournalTags(context.Context, string) ([]predictions.TradeJournalTag, error)
+	AddTradeJournalTag(context.Context, string, string) (predictions.TradeJournalTag, error)
+	RetireTradeJournalTag(context.Context, string, int64) (predictions.TradeJournalTag, error)
+}
+
+func WithTradeJournal(store TradeJournalStore) Option {
+	return func(s *server) { s.journal = store }
+}
+
+var (
+	journalSideLabels    = map[string]string{"long": "롱", "short": "숏"}
+	journalEmotionLabels = map[string]string{
+		"calm": "차분", "confident": "자신감", "impatient": "성급함", "anxious": "긴장",
+	}
+	journalStyleLabels       = map[string]string{"scalp": "단기", "swing": "중기", "position": "장기"}
+	journalReviewStateLabels = map[string]string{"draft": "초안", "written": "작성함", "reviewed": "복기 완료"}
+	journalResultLabels      = map[string]string{"win": "이익", "draw": "본전", "loss": "손실"}
+)
+
+type journalChoice struct {
+	Value, Label string
+	Selected     bool
+}
+
+func journalLabelLookup(labels map[string]string) func(string) string {
+	return func(value string) string {
+		if label := labels[value]; label != "" {
+			return label
+		}
+		return value
+	}
+}
+
+func journalOptions(values []string, labelFor func(string) string, selected, emptyLabel string) []journalChoice {
+	var out []journalChoice
+	if emptyLabel != "" {
+		out = append(out, journalChoice{Label: emptyLabel, Selected: selected == ""})
+	}
+	for _, value := range values {
+		out = append(out, journalChoice{Value: value, Label: labelFor(value), Selected: selected == value})
+	}
+	return out
+}
+
+type journalTagChoice struct {
+	Value, Label string
+	Checked      bool
+}
+
+// journalTagChoices lists the fixed evidence vocabulary first, then this
+// owner's active tags, then any selected tag no longer offered so an edit can
+// keep or clear it.
+func journalTagChoices(selected []string, tags []predictions.TradeJournalTag) []journalTagChoice {
+	chosen := make(map[string]bool, len(selected))
+	for _, tag := range selected {
+		chosen[tag] = true
+	}
+	seen := make(map[string]bool, len(predictions.TopDownEvidenceKeys)+len(tags))
+	var out []journalTagChoice
+	for _, key := range predictions.TopDownEvidenceKeys {
+		out = append(out, journalTagChoice{Value: key, Label: topDownEvidenceLabels[key], Checked: chosen[key]})
+		seen[key] = true
+	}
+	for _, tag := range tags {
+		if seen[tag.Label] {
+			continue
+		}
+		out = append(out, journalTagChoice{Value: tag.Label, Label: tag.Label, Checked: chosen[tag.Label]})
+		seen[tag.Label] = true
+	}
+	for _, tag := range selected {
+		if seen[tag] {
+			continue
+		}
+		out = append(out, journalTagChoice{Value: tag, Label: tag, Checked: true})
+		seen[tag] = true
+	}
+	return out
+}
+
+func journalTagText(tags []string) string {
+	if len(tags) == 0 {
+		return "—"
+	}
+	labels := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if text := topDownEvidenceLabels[tag]; text != "" && slices.Contains(predictions.TopDownEvidenceKeys, tag) {
+			labels = append(labels, text)
+		} else {
+			labels = append(labels, tag)
+		}
+	}
+	return strings.Join(labels, " · ")
+}
+
+type journalFacts struct {
+	R, ResultLabel, PnL, ReturnPct string
+}
+
+func newJournalFacts(entry predictions.TradeJournalEntry) journalFacts {
+	d := predictions.DeriveTradeJournal(entry)
+	facts := journalFacts{R: "—", ResultLabel: "—", PnL: "—", ReturnPct: "—"}
+	if d.R != nil {
+		facts.R = rrRounded(d.R) + "R"
+	}
+	if d.Result != "" {
+		facts.ResultLabel = journalResultLabels[d.Result]
+	}
+	if d.PnL != nil {
+		facts.PnL = rrText(d.PnL) + " " + entry.Currency
+	}
+	if d.ReturnPct != nil {
+		facts.ReturnPct = rrText(d.ReturnPct) + "%"
+	}
+	return facts
+}
+
+type journalRowView struct {
+	EntryID                                    int64
+	Symbol, MarketLabel, SideLabel, StyleLabel string
+	OpenedText                                 string
+	journalFacts
+	TagsText, ReviewStateLabel string
+}
+
+func journalOptionalLabel(labels map[string]string, key, fallback string) string {
+	if key == "" {
+		return "—"
+	}
+	if label := labels[key]; label != "" {
+		return label
+	}
+	return fallback
+}
+
+func newJournalRowView(entry predictions.TradeJournalEntry) journalRowView {
+	return journalRowView{
+		EntryID: entry.EntryID, Symbol: entry.Symbol, MarketLabel: label(entry.Market),
+		SideLabel: journalSideLabels[entry.Side], StyleLabel: journalOptionalLabel(journalStyleLabels, entry.Style, entry.Style),
+		OpenedText: practiceTime(entry.OpenedAt), journalFacts: newJournalFacts(entry),
+		TagsText:         journalTagText(entry.SetupTags),
+		ReviewStateLabel: journalReviewStateLabels[entry.ReviewState],
+	}
+}
+
+type journalFilterView struct {
+	Result, ReviewState, Style, Tag, Market      string
+	Results, ReviewStates, Styles, Tags, Markets []journalChoice
+}
+
+func journalFilterOptions(f journalFilter, tags []predictions.TradeJournalTag) journalFilterView {
+	view := journalFilterView{
+		Result: f.result, ReviewState: f.reviewState, Style: f.style, Tag: f.tag, Market: f.market,
+		Results:      journalOptions(predictions.TradeJournalResults, journalLabelLookup(journalResultLabels), f.result, "전체"),
+		ReviewStates: journalOptions(predictions.TradeJournalReviewStates, journalLabelLookup(journalReviewStateLabels), f.reviewState, "전체"),
+		Styles:       journalOptions(predictions.TradeJournalStyles, journalLabelLookup(journalStyleLabels), f.style, "전체"),
+		Markets:      journalOptions(predictions.TradeJournalMarkets, label, f.market, "전체"),
+	}
+	seen := make(map[string]bool)
+	view.Tags = append(view.Tags, journalChoice{Label: "전체", Selected: f.tag == ""})
+	for _, key := range predictions.TopDownEvidenceKeys {
+		if seen[key] {
+			continue
+		}
+		view.Tags = append(view.Tags, journalChoice{Value: key, Label: topDownEvidenceLabels[key], Selected: f.tag == key})
+		seen[key] = true
+	}
+	for _, tag := range tags {
+		if seen[tag.Label] {
+			continue
+		}
+		view.Tags = append(view.Tags, journalChoice{Value: tag.Label, Label: tag.Label, Selected: f.tag == tag.Label})
+		seen[tag.Label] = true
+	}
+	if f.tag != "" && !seen[f.tag] {
+		view.Tags = append(view.Tags, journalChoice{Value: f.tag, Label: f.tag, Selected: true})
+	}
+	return view
+}
+
+type journalListPage struct {
+	Rows             []journalRowView
+	Filters          journalFilterView
+	OwnerTags        []predictions.TradeJournalTag
+	PrevURL, NextURL string
+	Error            string
+}
+
+type journalFilter struct {
+	result, reviewState, style, tag, market string
+	page                                    int
+}
+
+func parseJournalFilter(q url.Values) (journalFilter, bool) {
+	f := journalFilter{result: q.Get("result"), reviewState: q.Get("review_state"), style: q.Get("style"),
+		tag: q.Get("tag"), market: q.Get("market"), page: 1}
+	if f.result != "" && !slices.Contains(predictions.TradeJournalResults, f.result) {
+		return f, false
+	}
+	if f.reviewState != "" && !slices.Contains(predictions.TradeJournalReviewStates, f.reviewState) {
+		return f, false
+	}
+	if f.style != "" && !slices.Contains(predictions.TradeJournalStyles, f.style) {
+		return f, false
+	}
+	if f.market != "" && !slices.Contains(predictions.TradeJournalMarkets, f.market) {
+		return f, false
+	}
+	if f.tag != "" && utf8.RuneCountInString(f.tag) > predictions.TradeJournalTagMaxLength {
+		return f, false
+	}
+	if raw := q.Get("page"); raw != "" {
+		page, err := strconv.Atoi(raw)
+		if err != nil || page < 1 {
+			return f, false
+		}
+		f.page = page
+	}
+	return f, true
+}
+
+func journalListURL(f journalFilter, page int) string {
+	q := url.Values{}
+	for key, value := range map[string]string{
+		"result": f.result, "review_state": f.reviewState, "style": f.style, "tag": f.tag, "market": f.market,
+	} {
+		if value != "" {
+			q.Set(key, value)
+		}
+	}
+	if page > 1 {
+		q.Set("page", strconv.Itoa(page))
+	}
+	if len(q) == 0 {
+		return "/journal"
+	}
+	return "/journal?" + q.Encode()
+}
+
+func (s server) journalOwner(w http.ResponseWriter, r *http.Request) (string, bool) {
+	identity, ok := auth.IdentityFrom(r.Context())
+	if !ok || strings.TrimSpace(identity.Email) == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return "", false
+	}
+	if s.journal == nil {
+		http.NotFound(w, r)
+		return "", false
+	}
+	return auth.PrincipalKey(identity.Email), true
+}
+
+// journalListData applies the filters in Go because result is derived from R,
+// never stored. The store returns current entries newest entry id first.
+func (s server) journalListData(ctx context.Context, owner string, f journalFilter) (journalListPage, bool) {
+	page := journalListPage{Filters: journalFilterOptions(f, nil)}
+	loadFailed := false
+	tags, err := s.journal.ListTradeJournalTags(ctx, owner)
+	if err != nil {
+		page.Error = "태그를 불러오지 못했습니다."
+		loadFailed = true
+	} else {
+		page.OwnerTags = tags
+		page.Filters = journalFilterOptions(f, tags)
+	}
+	entries, err := s.journal.ListTradeJournalEntries(ctx, owner)
+	if err != nil {
+		if page.Error == "" {
+			page.Error = "거래 일지를 불러오지 못했습니다."
+		}
+		return page, true
+	}
+	filtered := make([]predictions.TradeJournalEntry, 0, len(entries))
+	for _, entry := range entries {
+		derived := predictions.DeriveTradeJournal(entry)
+		if f.result != "" && derived.Result != f.result {
+			continue
+		}
+		if f.reviewState != "" && entry.ReviewState != f.reviewState {
+			continue
+		}
+		if f.style != "" && entry.Style != f.style {
+			continue
+		}
+		if f.market != "" && entry.Market != f.market {
+			continue
+		}
+		if f.tag != "" && !slices.Contains(entry.SetupTags, f.tag) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	start := 0
+	if f.page > 1 {
+		if f.page-1 > len(filtered)/tradeJournalPageSize+1 {
+			start = len(filtered)
+		} else {
+			start = (f.page - 1) * tradeJournalPageSize
+		}
+	}
+	if start > len(filtered) {
+		start = len(filtered)
+	}
+	end := start + tradeJournalPageSize
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	for _, entry := range filtered[start:end] {
+		page.Rows = append(page.Rows, newJournalRowView(entry))
+	}
+	if f.page > 1 {
+		page.PrevURL = journalListURL(f, f.page-1)
+	}
+	if end < len(filtered) {
+		page.NextURL = journalListURL(f, f.page+1)
+	}
+	return page, loadFailed
+}
+
+func (s server) journalList(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.journalOwner(w, r)
+	if !ok {
+		return
+	}
+	f, valid := parseJournalFilter(r.URL.Query())
+	if !valid {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	page, loadFailed := s.journalListData(r.Context(), owner, f)
+	status := http.StatusOK
+	if loadFailed {
+		status = http.StatusServiceUnavailable
+	}
+	s.render(w, r, "journal-list", page, status)
+}
+
+func journalErrorStatus(err error) (string, int) {
+	switch {
+	case errors.Is(err, predictions.ErrTradeJournalNotFound):
+		return "거래 일지를 찾을 수 없습니다.", http.StatusNotFound
+	case errors.Is(err, predictions.ErrTradeJournalConflict):
+		return "다른 화면에서 이 일지가 먼저 바뀌었습니다. 새로고침 후 다시 수정하세요.", http.StatusConflict
+	case errors.Is(err, predictions.ErrInvalid):
+		return "입력값을 확인하세요. 가격·수량, 방향과 손절가, 목표·익절 비중, 태그와 글 길이를 확인합니다.", http.StatusUnprocessableEntity
+	default:
+		var rejected *predictions.Rejected
+		if errors.As(err, &rejected) {
+			return "입력값이 규칙에 맞지 않습니다.", http.StatusUnprocessableEntity
+		}
+		return "거래 일지를 저장하지 못했습니다.", http.StatusServiceUnavailable
+	}
+}
+
+func journalTagErrorStatus(err error) (string, int) {
+	switch {
+	case errors.Is(err, predictions.ErrTradeJournalNotFound):
+		return "태그를 찾을 수 없습니다.", http.StatusNotFound
+	case errors.Is(err, predictions.ErrInvalid):
+		return "태그는 1–20자로 입력하고, 고정 근거 이름과 겹치지 않게 하며, 한 사람당 30개 이하로 유지하세요.", http.StatusUnprocessableEntity
+	default:
+		var rejected *predictions.Rejected
+		if errors.As(err, &rejected) {
+			return "태그를 저장할 수 없습니다.", http.StatusUnprocessableEntity
+		}
+		return "태그를 저장하지 못했습니다.", http.StatusServiceUnavailable
+	}
+}
+
+func (s server) journalTagAdd(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.journalOwner(w, r)
+	if !ok {
+		return
+	}
+	if !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	r.Body = http.MaxBytesReader(w, r.Body, maxPositionForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	if _, err := s.journal.AddTradeJournalTag(r.Context(), owner, strings.TrimSpace(form(r, "label"))); err != nil {
+		msg, status := journalTagErrorStatus(err)
+		if status == http.StatusNotFound {
+			http.NotFound(w, r)
+			return
+		}
+		page, _ := s.journalListData(r.Context(), owner, journalFilter{page: 1})
+		page.Error = msg
+		s.render(w, r, "journal-list", page, status)
+		return
+	}
+	http.Redirect(w, r, "/journal", http.StatusSeeOther)
+}
+
+func (s server) journalTagRetire(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.journalOwner(w, r)
+	if !ok {
+		return
+	}
+	if !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	r.Body = http.MaxBytesReader(w, r.Body, maxPositionForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	id, err := strconv.ParseInt(form(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := s.journal.RetireTradeJournalTag(r.Context(), owner, id); err != nil {
+		msg, status := journalTagErrorStatus(err)
+		if status == http.StatusNotFound {
+			http.NotFound(w, r)
+			return
+		}
+		page, _ := s.journalListData(r.Context(), owner, journalFilter{page: 1})
+		page.Error = msg
+		s.render(w, r, "journal-list", page, status)
+		return
+	}
+	http.Redirect(w, r, "/journal", http.StatusSeeOther)
+}
+
+type journalTargetField struct {
+	Index int
+	Value string
+}
+
+type journalTPField struct {
+	Index         int
+	Price, Weight string
+}
+
+type journalFormInput struct {
+	OpenedText, ClosedText string
+	Targets                [predictions.TradeJournalTargetsMax]string
+	TPLevels               [predictions.TradeJournalTPLevelsMax]predictions.TradeJournalTPLevel
+}
+
+func journalInputFromEntry(entry predictions.TradeJournalEntry) journalFormInput {
+	var in journalFormInput
+	if !entry.OpenedAt.IsZero() {
+		in.OpenedText = entry.OpenedAt.In(kst).Format(practiceDateTime)
+	}
+	if entry.ClosedAt != nil {
+		in.ClosedText = entry.ClosedAt.In(kst).Format(practiceDateTime)
+	}
+	for i := range len(in.Targets) {
+		if i < len(entry.Targets) {
+			in.Targets[i] = entry.Targets[i]
+		}
+	}
+	for i := range len(in.TPLevels) {
+		if i < len(entry.TPLevels) {
+			in.TPLevels[i] = entry.TPLevels[i]
+		}
+	}
+	return in
+}
+
+func journalEntryFromValues(values url.Values) (predictions.TradeJournalEntry, journalFormInput, error) {
+	entry := predictions.TradeJournalEntry{
+		Source: "manual", Market: strings.TrimSpace(values.Get("market")), Symbol: strings.TrimSpace(values.Get("symbol")),
+		Side: strings.TrimSpace(values.Get("side")), Style: strings.TrimSpace(values.Get("style")),
+		Emotion: strings.TrimSpace(values.Get("emotion")), EntryPrice: strings.TrimSpace(values.Get("entry_price")),
+		ExitPrice: strings.TrimSpace(values.Get("exit_price")), InitialStop: strings.TrimSpace(values.Get("initial_stop")),
+		Quantity: strings.TrimSpace(values.Get("quantity")), Fee: strings.TrimSpace(values.Get("fee")),
+		PnL: strings.TrimSpace(values.Get("pnl")), Currency: strings.TrimSpace(values.Get("currency")),
+		EntryReason: strings.TrimSpace(values.Get("entry_reason")), ExitReason: strings.TrimSpace(values.Get("exit_reason")),
+		Lesson: strings.TrimSpace(values.Get("lesson")), ReviewState: strings.TrimSpace(values.Get("review_state")),
+	}
+	for _, tag := range values["setup_tags"] {
+		entry.SetupTags = append(entry.SetupTags, strings.TrimSpace(tag))
+	}
+	var in journalFormInput
+	for i := range len(in.Targets) {
+		value := strings.TrimSpace(values.Get("target_" + strconv.Itoa(i+1)))
+		in.Targets[i] = value
+		if value != "" {
+			entry.Targets = append(entry.Targets, value)
+		}
+	}
+	for i := range len(in.TPLevels) {
+		price := strings.TrimSpace(values.Get("tp_price_" + strconv.Itoa(i+1)))
+		weight := strings.TrimSpace(values.Get("tp_weight_" + strconv.Itoa(i+1)))
+		in.TPLevels[i] = predictions.TradeJournalTPLevel{Price: price, Weight: weight}
+		if price != "" || weight != "" {
+			entry.TPLevels = append(entry.TPLevels, predictions.TradeJournalTPLevel{Price: price, Weight: weight})
+		}
+	}
+	in.OpenedText = strings.TrimSpace(values.Get("opened_at"))
+	in.ClosedText = strings.TrimSpace(values.Get("closed_at"))
+	if in.OpenedText != "" {
+		opened, err := time.ParseInLocation(practiceDateTime, in.OpenedText, kst)
+		if err != nil {
+			return entry, in, err
+		}
+		entry.OpenedAt = opened
+	}
+	if in.ClosedText != "" {
+		closed, err := time.ParseInLocation(practiceDateTime, in.ClosedText, kst)
+		if err != nil {
+			return entry, in, err
+		}
+		entry.ClosedAt = &closed
+	}
+	return entry, in, nil
+}
+
+type journalFormView struct {
+	Action, SubmitLabel              string
+	Entry                            predictions.TradeJournalEntry
+	OpenedText, ClosedText           string
+	Targets                          []journalTargetField
+	TPLevels                         []journalTPField
+	Markets, Sides, Styles, Emotions []journalChoice
+	ReviewStates, Currencies         []journalChoice
+	TagChoices                       []journalTagChoice
+	Risk                             []topDownRiskPreviewRow
+}
+
+func buildJournalFormView(action, submit string, entry predictions.TradeJournalEntry, in journalFormInput, tags []predictions.TradeJournalTag) journalFormView {
+	form := journalFormView{
+		Action: action, SubmitLabel: submit, Entry: entry, OpenedText: in.OpenedText, ClosedText: in.ClosedText,
+		Markets:      journalOptions(predictions.TradeJournalMarkets, label, entry.Market, "선택"),
+		Sides:        journalOptions(predictions.TradeJournalSides, journalLabelLookup(journalSideLabels), entry.Side, "선택"),
+		Styles:       journalOptions(predictions.TradeJournalStyles, journalLabelLookup(journalStyleLabels), entry.Style, "선택"),
+		Emotions:     journalOptions(predictions.TradeJournalEmotions, journalLabelLookup(journalEmotionLabels), entry.Emotion, "선택"),
+		ReviewStates: journalOptions(predictions.TradeJournalReviewStates, journalLabelLookup(journalReviewStateLabels), entry.ReviewState, "선택"),
+		Currencies:   journalOptions(rrCurrencies, func(value string) string { return value }, entry.Currency, "선택"),
+		TagChoices:   journalTagChoices(entry.SetupTags, tags),
+		Risk:         journalRiskRows(entry.Market, entry.Side, entry.EntryPrice, entry.InitialStop, in.Targets[:]),
+	}
+	for i := range len(in.Targets) {
+		form.Targets = append(form.Targets, journalTargetField{Index: i + 1, Value: in.Targets[i]})
+	}
+	for i := range len(in.TPLevels) {
+		form.TPLevels = append(form.TPLevels, journalTPField{Index: i + 1, Price: in.TPLevels[i].Price, Weight: in.TPLevels[i].Weight})
+	}
+	return form
+}
+
+type journalFormPage struct {
+	Title string
+	Form  journalFormView
+	Error string
+}
+
+type journalDetailPage struct {
+	Heading                                                    string
+	Entry                                                      predictions.TradeJournalEntry
+	Form                                                       journalFormView
+	Error                                                      string
+	EditOpen                                                   bool
+	MarketLabel, SideLabel, StyleLabel, EmotionLabel           string
+	ReviewStateLabel, OpenedText, ClosedAtText, ReviewedAtText string
+	journalFacts
+	TargetsText, TPText, TagsText string
+	ShowReviewButton              bool
+}
+
+func journalTPText(levels []predictions.TradeJournalTPLevel) string {
+	if len(levels) == 0 {
+		return "—"
+	}
+	parts := make([]string, 0, len(levels))
+	for _, level := range levels {
+		if weight, ok := new(big.Rat).SetString(level.Weight); ok {
+			percent := new(big.Rat).Mul(weight, big.NewRat(100, 1))
+			parts = append(parts, level.Price+" ("+rrText(percent)+"%)")
+		} else {
+			parts = append(parts, level.Price)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func journalTargetsText(targets []string) string {
+	if len(targets) == 0 {
+		return "—"
+	}
+	return strings.Join(targets, " · ")
+}
+
+func journalDetailFrom(entry predictions.TradeJournalEntry, form journalFormView) journalDetailPage {
+	page := journalDetailPage{
+		Heading: "거래 일지 상세", Entry: entry, Form: form, journalFacts: newJournalFacts(entry),
+		MarketLabel: label(entry.Market), SideLabel: journalSideLabels[entry.Side],
+		StyleLabel:       journalOptionalLabel(journalStyleLabels, entry.Style, entry.Style),
+		EmotionLabel:     journalOptionalLabel(journalEmotionLabels, entry.Emotion, entry.Emotion),
+		ReviewStateLabel: journalReviewStateLabels[entry.ReviewState],
+		OpenedText:       practiceTime(entry.OpenedAt), ClosedAtText: "보유 중",
+		TargetsText: journalTargetsText(entry.Targets), TPText: journalTPText(entry.TPLevels),
+		TagsText: journalTagText(entry.SetupTags), ShowReviewButton: entry.ReviewState != "reviewed",
+	}
+	if entry.ClosedAt != nil {
+		page.ClosedAtText = practiceTime(*entry.ClosedAt)
+	}
+	if entry.ReviewedAt != nil {
+		page.ReviewedAtText = practiceTime(*entry.ReviewedAt)
+	}
+	return page
+}
+
+func journalNewEntry(owner string) predictions.TradeJournalEntry {
+	return predictions.TradeJournalEntry{OwnerEmail: owner, Source: "manual", ReviewState: "draft", Fee: "0"}
+}
+
+func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.journalOwner(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		tags, err := s.journal.ListTradeJournalTags(r.Context(), owner)
+		entry := journalNewEntry(owner)
+		page := journalFormPage{Title: "거래 일지 작성",
+			Form: buildJournalFormView("/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
+		status := http.StatusOK
+		if err != nil {
+			page.Error = "태그를 불러오지 못했습니다."
+			status = http.StatusServiceUnavailable
+		}
+		s.render(w, r, "journal-form", page, status)
+		return
+	}
+	if !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJournalForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	entry, in, parseErr := journalEntryFromValues(r.PostForm)
+	entry.OwnerEmail, entry.Source = owner, "manual"
+	tags, tagErr := s.journal.ListTradeJournalTags(r.Context(), owner)
+	page := journalFormPage{Title: "거래 일지 작성",
+		Form: buildJournalFormView("/journal/new", "저장", entry, in, tags)}
+	if parseErr != nil {
+		page.Error = "진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다."
+		s.render(w, r, "journal-form", page, http.StatusUnprocessableEntity)
+		return
+	}
+	if tagErr != nil {
+		page.Error = "태그를 불러오지 못했습니다."
+		s.render(w, r, "journal-form", page, http.StatusServiceUnavailable)
+		return
+	}
+	saved, err := s.journal.SaveTradeJournalEntry(r.Context(), entry)
+	if err != nil {
+		msg, status := journalErrorStatus(err)
+		if status == http.StatusNotFound {
+			http.NotFound(w, r)
+			return
+		}
+		page.Error = msg
+		s.render(w, r, "journal-form", page, status)
+		return
+	}
+	http.Redirect(w, r, "/journal/"+strconv.FormatInt(saved.EntryID, 10), http.StatusSeeOther)
+}
+
+func journalEntryID(r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id, err == nil && id > 0
+}
+
+func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.journalOwner(w, r)
+	if !ok {
+		return
+	}
+	id, ok := journalEntryID(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	ctx := r.Context()
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		current, err := s.journal.GetTradeJournalEntry(ctx, owner, id)
+		if err != nil {
+			if errors.Is(err, predictions.ErrTradeJournalNotFound) {
+				http.NotFound(w, r)
+				return
+			}
+			s.render(w, r, "error", "거래 일지를 불러오지 못했습니다.", http.StatusServiceUnavailable)
+			return
+		}
+		tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
+		form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", current, journalInputFromEntry(current), tags)
+		page := journalDetailFrom(current, form)
+		status := http.StatusOK
+		if tagErr != nil {
+			page.Error = "태그를 불러오지 못했습니다."
+			status = http.StatusServiceUnavailable
+		}
+		s.render(w, r, "journal-detail", page, status)
+		return
+	}
+	if !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	current, err := s.journal.GetTradeJournalEntry(ctx, owner, id)
+	if err != nil {
+		if errors.Is(err, predictions.ErrTradeJournalNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		s.render(w, r, "error", "거래 일지를 불러오지 못했습니다.", http.StatusServiceUnavailable)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJournalForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	entry, in, parseErr := journalEntryFromValues(r.PostForm)
+	entry.EntryID, entry.OwnerEmail = id, owner
+	entry.Source, entry.SourceRef = current.Source, current.SourceRef
+	var versionErr error
+	if raw := strings.TrimSpace(r.PostForm.Get("base_version")); raw != "" {
+		version, err := strconv.Atoi(raw)
+		if err != nil || version < 0 {
+			versionErr = errors.New("invalid base_version")
+		} else {
+			entry.Version = version
+		}
+	}
+	tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
+	form := buildJournalFormView("/journal/"+strconv.FormatInt(id, 10), "수정 저장", entry, in, tags)
+	page := journalDetailFrom(current, form)
+	page.EditOpen = true
+	if parseErr != nil {
+		page.Error = "진입·청산 시각은 KST로 YYYY-MM-DDTHH:MM 형식이어야 합니다."
+		s.render(w, r, "journal-detail", page, http.StatusUnprocessableEntity)
+		return
+	}
+	if versionErr != nil {
+		page.Error = "입력값을 확인하세요."
+		s.render(w, r, "journal-detail", page, http.StatusUnprocessableEntity)
+		return
+	}
+	if tagErr != nil {
+		page.Error = "태그를 불러오지 못했습니다."
+		s.render(w, r, "journal-detail", page, http.StatusServiceUnavailable)
+		return
+	}
+	if _, err := s.journal.SaveTradeJournalEntry(ctx, entry); err != nil {
+		msg, status := journalErrorStatus(err)
+		if status == http.StatusNotFound {
+			http.NotFound(w, r)
+			return
+		}
+		page.Error = msg
+		s.render(w, r, "journal-detail", page, status)
+		return
+	}
+	http.Redirect(w, r, "/journal/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+}
+
+func (s server) journalReview(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.journalOwner(w, r)
+	if !ok {
+		return
+	}
+	id, ok := journalEntryID(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	r.Body = http.MaxBytesReader(w, r.Body, maxPositionForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	if _, err := s.journal.ReviewTradeJournalEntry(r.Context(), owner, id); err != nil {
+		msg, status := journalErrorStatus(err)
+		if status == http.StatusNotFound {
+			http.NotFound(w, r)
+			return
+		}
+		s.render(w, r, "error", msg, status)
+		return
+	}
+	http.Redirect(w, r, "/journal/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+}
+
+func journalRiskRows(market, side, entry, stop string, targets []string) []topDownRiskPreviewRow {
+	if side != "long" && side != "short" {
+		return nil
+	}
+	low := big.NewRat(3, 2)
+	var rows []topDownRiskPreviewRow
+	for i, price := range targets {
+		if price == "" {
+			continue
+		}
+		out, reason := riskreward.Calculate(riskreward.Input{
+			Market: market, Side: side, Entry: entry, Stop: stop, Targets: []string{price},
+		})
+		if reason != "" {
+			continue
+		}
+		result := out.Targets[0]
+		rows = append(rows, topDownRiskPreviewRow{
+			Number: i + 1, Price: price, R: rrRounded(result.Ratio),
+			BE:  rrRounded(new(big.Rat).Mul(result.BreakEven, big.NewRat(100, 1))) + "%",
+			Low: result.Ratio.Cmp(low) < 0,
+		})
+	}
+	return rows
+}
+
+func (s server) journalRiskPreview(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.journalOwner(w, r); !ok {
+		return
+	}
+	if !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	r.Body = http.MaxBytesReader(w, r.Body, maxPositionForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	slots := make([]string, 0, predictions.TradeJournalTargetsMax)
+	for i := range predictions.TradeJournalTargetsMax {
+		slots = append(slots, form(r, "target_"+strconv.Itoa(i+1)))
+	}
+	rows := journalRiskRows(form(r, "market"), form(r, "side"), form(r, "entry_price"), form(r, "initial_stop"), slots)
+	s.render(w, r, "chart-top-down-risk", rows, http.StatusOK)
+}

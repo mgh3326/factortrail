@@ -1,9 +1,10 @@
 {{define "chart-panel"}}
-{{if .Practice}}{{template "chart-practice" .}}{{else}}
+{{if .TopDown}}{{template "chart-top-down" .}}{{else if .Practice}}{{template "chart-practice" .}}{{else}}
 <section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}"{{if .HasPlot}} data-data-url="{{.DataURL}}"{{end}} aria-label="가격 차트">
   <div class="chart-head">
     <h2>{{.Title}} · {{.TF}}</h2>
     {{with .PracticeURL}}<a href="{{.}}">연습 모드</a>{{end}}
+    {{with .TopDownURL}}<a href="{{.}}">하향식 연습</a>{{end}}
     <nav class="chart-tf" aria-label="시간 단위">{{range .Switch}}<a href="{{.URL}}" hx-get="{{.URL}}" hx-target="#symbol-chart" hx-swap="outerHTML"{{if .Active}} class="active" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
   </div>
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
@@ -13,7 +14,7 @@
   <div class="chart-panes"></div>
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>
-  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-toggle" checked> FVG</label>{{if $.FilterFVG}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-width" checked> 폭 ≥ 0.1%</label>{{end}}{{if .Patterns}}<label class="chart-toggle"><input type="checkbox" class="chart-pat-toggle" checked> 차트 패턴</label>{{end}}</div>
+  <div class="chart-tools">{{if .Fib}}<label class="chart-toggle"><input type="checkbox" class="chart-fib-toggle" checked> 피보나치 수준 표시</label>{{end}}{{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록 표시</label>{{end}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-toggle" checked> FVG</label>{{if $.FilterFVG}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-width" checked> 폭 ≥ 0.1%</label>{{end}}{{if .Patterns}}<label class="chart-toggle"><input type="checkbox" class="chart-pat-toggle" checked> 차트 패턴</label>{{end}}{{if $.FakeoutOn}}<label class="chart-toggle"><input type="checkbox" class="chart-fakeout-toggle" checked> 거짓 돌파</label>{{end}}</div>
   {{if $.FilterFVG}}<p class="muted chart-legend">FVG 목록과 박스는 기본으로 폭 ≥ 0.1%만 표시합니다</p>{{end}}
   {{if $.CanDraw}}
   <form class="chart-draw" hidden method="post" action="/symbol/chart/lines" hx-post="/symbol/chart/lines" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="선 그리기">
@@ -37,7 +38,8 @@
   {{if .Fib}}<div class="muted chart-legend">{{range .Fib}}<p>{{.Summary}}</p>{{end}}<p>0=구간 끝, 1=구간 시작, 1 초과는 시작을 넘어선 연장(파선) · 수준은 구간이 확정된 봉부터만 그립니다</p></div>{{end}}
   {{if .OB}}<p class="muted chart-legend">오더블록 후보 · {{(index .OB 0).Rule}} · 초록 지지(하락 봉이 다음 상승 봉에 감싸임)·빨강 저항(반대), 박스 = 감싸인 봉의 몸통, 파선 = 손절(꼬리 끝), 눈금 = 진입 25%(상단)·25%(중간)·50%(하단), 점선 = 1차 목표(형성 시점까지 확정된 직전 스윙) · 1차 목표 도달 시 절반 청산, 손절을 체결 평균가로 이동 · 감싸는 봉이 마감될 때 박스가 고정되며 다시 그리지 않습니다 · 흐린 박스는 실패(손절·무효) · 최근 {{len .OB}}개(최대 20개)</p>{{end}}
   {{if .Patterns}}<p class="muted chart-legend">차트 패턴 · {{(index .Patterns 0).Rule}} · 실선은 넥라인과 다이아몬드 경계선 · 점선은 앵커를 잇는 형태선 · 긴 파선 손절(손잡이 저점) · 짧은 파선 목표 1차/2차 · 사각 배지는 상태가 정해진 봉 · 흐린 선은 무효·손절·반려 · 규칙 상수(우리가 정한 값): 극값·림 오차 ≤ 0.2×깊이, 컵 각 다리 ≥ 5봉, 바닥 ¼ 구간 ≥ 3봉, 손잡이 비율 ≤ 0.5(참고 0.3) · 마감 봉과 확정 피벗만 사용</p>{{end}}
-  {{if .Drawn}}<p class="muted chart-legend">그린 선 · 황색 실선은 저장한 수평선·추세선·채널(오른쪽 끝까지 연장), 작은 점은 앵커 · 저장한 시각이 속한 봉 이후에 마감한 {{$.TF}} 봉의 종가로 판단합니다({{drawnRule}})</p>{{end}}
+  {{if $.FakeoutOn}}<p class="muted chart-legend">거짓 돌파 표시 · ▲ 하락 함정(롱) ▼ 상승 함정(숏) · 마감한 봉의 꼬리가 구조를 넘고 종가가 되돌아온 봉 · 되돌린 구조는 아래 후보 표</p>{{end}}
+  {{if .Drawn}}<p class="muted chart-legend">그린 선 · 황색 실선은 저장한 수평선·추세선·채널(오른쪽 끝까지 연장), 작은 점은 앵커 · 저장한 시각이 속한 봉 이후에 마감한 {{$.TF}} 봉의 종가로 판단합니다({{drawnRule}}) · 리플레이 선은 as_of 이후에 마감한 봉</p>{{end}}
   {{if .Marks}}<p class="muted chart-legend">예측 표시 · ▲ 위쪽 예측 ▼ 아래쪽 예측 · 초록 적중 · 주황 실패 · 회색 진행 중/불명 · 점선 선분은 블라인드(과거 시점 재현) · ✓ 적중 ✗ 실패 ? 불명</p>{{end}}
   {{end}}
   {{with .LineMsg}}<p class="chart-note chart-line-msg" role="status">{{.}}</p>{{end}}
@@ -56,7 +58,20 @@
           <button type="submit">해제</button>
         </form></td></tr>{{end}}</tbody>
     </table></div>
-    {{else}}<p class="muted chart-note">저장한 선이 없습니다. 차트 위에서 종류를 고르고 클릭해 그린 뒤 저장합니다.</p>{{end}}
+    {{else}}{{if not .ReplayLines}}<p class="muted chart-note">저장한 선이 없습니다. 차트 위에서 종류를 고르고 클릭해 그린 뒤 저장합니다.</p>{{end}}{{end}}
+    {{if .ReplayLines}}
+    <details class="chart-replay-lines" aria-label="리플레이 선">
+      <summary>리플레이 선 {{len .ReplayLines}}개 · as_of 기준으로 이후 마감 봉부터 판단</summary>
+      <div class="chart-scores-table"><table>
+        <thead><tr><th scope="col">선</th><th scope="col">점</th><th scope="col">as_of</th><th scope="col"><span class="sr-only">해제</span></th></tr></thead>
+        <tbody>{{range .ReplayLines}}<tr data-replay-line-id="{{.ID}}"><th scope="row">{{.Title}}</th><td>{{range .Anchors}}<span>{{.}}</span><br>{{end}}</td><td>{{.AsOf}}</td><td>
+          <form method="post" action="/symbol/chart/lines/retire" hx-post="/symbol/chart/lines/retire" hx-target="#symbol-chart" hx-swap="outerHTML">
+            <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="id" value="{{.ID}}">
+            <button type="submit">해제</button>
+          </form></td></tr>{{end}}</tbody>
+      </table></div>
+    </details>
+    {{end}}
   </div>
   {{end}}
   {{template "chart-risk-reward" .}}
@@ -67,7 +82,7 @@
     {{with .PosErr}}<p class="chart-note chart-pos-err" role="alert">{{.}}</p>{{end}}
     {{with .PosHide}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}
     {{if .PosOn}}
-    <details class="chart-pos-new"{{if not .Positions}} open{{end}}>
+    <details class="chart-pos-new"{{if not (or .Positions .PosPending)}} open{{end}}>
       <summary>새 포지션 시작</summary>
       <form class="chart-pos-form" method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="포지션 시작">
         <input type="hidden" name="action" value="open"><input type="hidden" name="market" value="{{.Market}}"><input type="hidden" name="symbol" value="{{.Symbol}}"><input type="hidden" name="tf" value="{{.TF}}">
@@ -105,6 +120,30 @@
         </fieldset>
       </form>
     </details>
+    {{template "chart-pos-list" .}}
+    {{end}}
+  </div>
+  {{end}}
+  {{if .Scores}}
+  <div class="chart-scores" role="group" aria-label="예측 채점">
+    <h3>예측 채점 <small class="muted">이 차트 구간 · 라이브와 블라인드는 합치지 않습니다</small></h3>
+    <div class="chart-scores-table"><table>
+      <thead><tr><th scope="col">구분</th><th scope="col">작성자</th><th scope="col">건수</th><th scope="col">적중</th><th scope="col">실패</th><th scope="col">진행 중</th><th scope="col">불명</th><th scope="col">적중률</th><th scope="col">평균 확률</th><th scope="col">Brier</th></tr></thead>
+      <tbody>{{range .Scores}}<tr{{if .Blind}} class="blind" data-mode="blind"{{else}} data-mode="live"{{end}}><th scope="row">{{.Label}}</th><td>{{.Author}}</td><td>{{.Count}}</td><td>{{.Hits}}</td><td>{{.Misses}}</td><td>{{.Pending}}</td><td>{{.Unknown}}</td><td>{{.HitRate}}</td><td>{{.AvgProbability}}</td><td>{{.Brier}}</td></tr>{{end}}</tbody>
+    </table></div>
+    <p class="muted chart-note">적중률은 적중÷(적중+실패), Brier는 채점된 예측만 · 대상 봉이 없거나 가격을 모르면 불명이며 실패로 세지 않습니다</p>
+  </div>
+  {{end}}
+  {{if .Notes}}<details class="chart-notes"><summary>참고 {{len .Notes}}건</summary>{{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}</details>{{end}}
+  {{if .HasPlot}}{{template "chart-attribution"}}{{end}}
+</section>
+{{end}}
+
+{{end}}
+
+{{define "chart-pos-list"}}<div id="chart-pos-list"{{with .PosRetry}} hx-get="{{.}}" hx-trigger="load delay:2s" hx-target="this" hx-swap="outerHTML"{{end}}>
+    {{if .PosPending}}<p class="muted chart-note" role="status" data-pos-pending>가상 포지션 {{.PosPending}}개의 체결을 계산하고 있습니다</p>
+    {{else if .PosOn}}
     {{range .Positions}}
     <article class="chart-pos" data-position="{{.ID}}" data-status="{{.StatusKey}}">
       <div class="chart-pos-live" data-pos-live="{{.ID}}">{{template "chart-pos-live" .}}</div>
@@ -139,25 +178,13 @@
       {{end}}
     </article>
     {{else}}<p class="muted chart-note">이 심볼의 가상 포지션이 없습니다.</p>{{end}}
-    {{end}}
-  </div>
-  {{end}}
-  {{if .Scores}}
-  <div class="chart-scores" role="group" aria-label="예측 채점">
-    <h3>예측 채점 <small class="muted">이 차트 구간 · 라이브와 블라인드는 합치지 않습니다</small></h3>
-    <div class="chart-scores-table"><table>
-      <thead><tr><th scope="col">구분</th><th scope="col">작성자</th><th scope="col">건수</th><th scope="col">적중</th><th scope="col">실패</th><th scope="col">진행 중</th><th scope="col">불명</th><th scope="col">적중률</th><th scope="col">평균 확률</th><th scope="col">Brier</th></tr></thead>
-      <tbody>{{range .Scores}}<tr{{if .Blind}} class="blind" data-mode="blind"{{else}} data-mode="live"{{end}}><th scope="row">{{.Label}}</th><td>{{.Author}}</td><td>{{.Count}}</td><td>{{.Hits}}</td><td>{{.Misses}}</td><td>{{.Pending}}</td><td>{{.Unknown}}</td><td>{{.HitRate}}</td><td>{{.AvgProbability}}</td><td>{{.Brier}}</td></tr>{{end}}</tbody>
-    </table></div>
-    <p class="muted chart-note">적중률은 적중÷(적중+실패), Brier는 채점된 예측만 · 대상 봉이 없거나 가격을 모르면 불명이며 실패로 세지 않습니다</p>
-  </div>
-  {{end}}
-  {{if .Notes}}<details class="chart-notes"><summary>참고 {{len .Notes}}건</summary>{{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}</details>{{end}}
-  {{if .HasPlot}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
-</section>
-{{end}}
+    {{else}}{{with .PosHide}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}{{end}}
+  </div>{{end}}
 
-{{end}}
+{{define "chart-fakeout-table"}}<div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">봉(KST)</th><th scope="col">방향</th><th scope="col">구조 · 봉에서의 가격</th><th scope="col">진입(다음 봉 시가)</th><th scope="col">손절</th><th scope="col">1차 목표</th><th scope="col">1차 목표까지 R</th><th scope="col">결과</th></tr></thead>
+    <tbody>{{range .}}<tr data-fakeout="{{.DirectionKey}}"><th scope="row">{{.Time}}</th><td>{{.Direction}}</td><td>{{range .Structures}}<div>{{.KindLabel}} · {{.Name}} · {{.Price}}</div>{{end}}</td><td>{{.Entry}}</td><td>{{.Stop}}</td><td>{{.Target}}{{with .TargetName}} <span class="muted">{{.}}</span>{{end}}</td><td>{{.R}}</td><td>{{.Outcome}}</td></tr>{{end}}</tbody>
+  </table></div>{{end}}
 
 {{define "chart-status-table"}}<div class="chart-scores-table"><table>
     <thead><tr><th scope="col">선</th><th scope="col">선 가격(기준 봉)</th><th scope="col">마지막 마감</th><th scope="col">돌파</th><th scope="col">형성 중 봉</th></tr></thead>
@@ -188,6 +215,16 @@
 <div class="chart-fvg-wide-list">{{template "chart-fvg-list" .FVGWideRows}}</div>
 <div class="chart-fvg-all-list" hidden>{{template "chart-fvg-list" .FVGRows}}</div>
 {{else}}{{template "chart-fvg-list" .FVGRows}}{{end}}
+{{if .FakeoutRows}}
+<div class="chart-scores chart-fakeouts" role="group" aria-label="거짓 돌파 후보">
+  <h3>거짓 돌파 후보 <small class="muted">이 구간 {{len .FakeoutRows}}건 · 최신순 · 마감 봉만 · <a href="/fakeouts">전체 종목 목록</a></small></h3>
+  {{template "chart-fakeout-table" .RecentFakeouts}}
+  {{if .OlderFakeouts}}<details class="chart-fakeout-more"><summary>나머지 {{len .OlderFakeouts}}건 펼치기</summary>
+  {{template "chart-fakeout-table" .OlderFakeouts}}
+  </details>{{end}}
+  <p class="muted chart-note">봉이 열리기 전에 있던 구조만 판정 · 손절은 꼬리 끝에서 1틱 · 1차 목표는 신호 종가 너머의 가장 가까운 반대편 구조 · 결과는 다음 봉 시가 진입, 1차 목표에서 절반 청산, 나머지는 손절까지 보유</p>
+</div>
+{{end}}
 {{if .PatternRows}}
 <div class="chart-scores chart-patterns" role="group" aria-label="차트 패턴">
   <h3>차트 패턴 <small class="muted">{{len .PatternRows}}개 · pattern-v1 · 최신 순 · 마감 봉과 확정 피벗만 사용</small></h3>
@@ -205,8 +242,8 @@
   <h3>FVG <small class="muted">최근 {{len .}}개 · fvg-v1</small></h3>
   <p class="muted chart-note">파랑 상승 · 보라 하락 · 가운데 점선은 중간값 · 종가 이탈 후 파선은 반대편 재접촉까지 표시</p>
   <div class="chart-scores-table"><table>
-    <thead><tr><th scope="col">방향</th><th scope="col">확정</th><th scope="col">상단</th><th scope="col">중간</th><th scope="col">하단</th><th scope="col">폭</th><th scope="col">손절</th><th scope="col">현재 상태</th><th scope="col">최초 상태 시각</th></tr></thead>
-    <tbody>{{range .}}<tr data-fvg="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Confirmed}}</td><td>{{.Top}}</td><td>{{.Mid}}</td><td>{{.Bottom}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.State}}</td><td>{{range .History}}<div>{{.State}} · {{.At}}</div>{{end}}</td></tr>{{end}}</tbody>
+    <thead><tr><th scope="col">방향</th><th scope="col">확정</th><th scope="col">상단</th><th scope="col">중간</th><th scope="col">하단</th><th scope="col">폭</th><th scope="col">손절</th><th scope="col">현재 상태</th><th scope="col">최초 상태 시각</th><th scope="col">T1</th></tr></thead>
+    <tbody>{{range .}}<tr data-fvg="{{.Kind}}"><th scope="row">{{.Side}}</th><td>{{.Confirmed}}</td><td>{{.Top}}</td><td>{{.Mid}}</td><td>{{.Bottom}}</td><td>{{.Width}}</td><td>{{.Stop}}</td><td>{{.State}}</td><td>{{range .History}}<div>{{.State}} · {{.At}}</div>{{end}}</td><td>{{.T1}}</td></tr>{{end}}</tbody>
   </table></div>
 </div>
 {{end}}{{end}}
@@ -241,3 +278,5 @@
 {{template "chart-panel" .}}
 {{template "end"}}
 {{end}}
+
+{{define "chart-attribution"}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}

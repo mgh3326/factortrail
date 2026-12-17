@@ -25,7 +25,7 @@
 <section class="movers" aria-labelledby="rr-trades-title">
   <h2 id="rr-trades-title">거래 기록</h2>
   {{if .Records}}<div class="movers-scroll"><table class="movers-table"><thead><tr><th>유형</th><th>설정</th><th>시장·종목</th><th>시간봉</th><th>방향</th><th>진입</th><th>손절</th><th>목표</th><th>계획 R:R</th><th>비용 차감 R:R</th><th>손익분기 승률</th><th>비용 차감 손익분기 승률</th><th>결과</th><th>실현 R</th><th>위험 예산 수량</th></tr></thead><tbody>
-    {{range .Records}}<tr><td>{{.Source}}</td><td>{{.Setup}}</td><td>{{.Market}} · {{.Symbol}}</td><td>{{.TF}}</td><td>{{.Side}}</td><td>{{.Entry}}</td><td>{{.Stop}}</td><td>{{.Target}}</td><td>{{.Planned}}</td><td>{{.NetPlanned}}</td><td>{{.BreakEven}}</td><td>{{.NetBreakEven}}</td><td>{{.Outcome}}</td><td>{{.Realised}}</td><td>{{.Quantity}}</td></tr>{{end}}
+    {{range .Records}}<tr><td>{{.Source}}</td><td>{{.Setup}}{{with .CriterionURL}}<br><a href="{{.}}">이 기록으로 기준 만들기</a>{{end}}</td><td>{{.Market}} · {{.Symbol}}</td><td>{{.TF}}</td><td>{{.Side}}</td><td>{{.Entry}}</td><td>{{.Stop}}</td><td>{{.Target}}</td><td>{{.Planned}}</td><td>{{.NetPlanned}}</td><td>{{.BreakEven}}</td><td>{{.NetBreakEven}}</td><td>{{.Outcome}}</td><td>{{.Realised}}</td><td>{{.Quantity}}</td></tr>{{end}}
   </tbody></table></div>{{else}}<p class="muted">표시할 거래가 없습니다.</p>{{end}}
 </section>
 {{template "end"}}

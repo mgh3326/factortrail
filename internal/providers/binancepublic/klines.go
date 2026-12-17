@@ -36,6 +36,7 @@ var Intervals = map[string]time.Duration{
 	"1h":  time.Hour,
 	"4h":  4 * time.Hour,
 	"1d":  24 * time.Hour,
+	"1w":  7 * 24 * time.Hour,
 }
 
 var (

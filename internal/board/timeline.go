@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -113,7 +115,26 @@ func (s server) timeline(ctx context.Context, market, symbol string, selected au
 		return nil
 	}
 	day := selected.CutoffAt.In(kst).Format("2006-01-02")
-	summaries, err := s.source.Runs(ctx, market)
+	// The run list and the capture are independent reads.
+	var summaries []autotrader.ScoringRunSummary
+	var capture *MoverCapture
+	var err, captureErr error
+	var reads errgroup.Group
+	reads.Go(func() error {
+		if s.sharesRuns() {
+			summaries, err = s.recentRuns(ctx, market)
+		} else {
+			summaries, err = s.source.Runs(ctx, market)
+		}
+		return nil
+	})
+	reads.Go(func() error {
+		if source, ok := s.movers.(CaptureSource); ok {
+			capture, captureErr = source.ReadCapture(ctx, day, symbol)
+		}
+		return nil
+	})
+	_ = reads.Wait()
 	if err != nil {
 		return &timelineSection{Date: day, Reason: "회차 목록을 불러올 수 없습니다."}
 	}
@@ -127,12 +148,9 @@ func (s server) timeline(ctx context.Context, market, symbol string, selected au
 	if len(today) > timelineRunLimit {
 		today = today[:timelineRunLimit]
 	}
-	var capture *MoverCapture
-	captureFailed := false
-	if source, ok := s.movers.(CaptureSource); ok {
-		if capture, err = source.ReadCapture(ctx, day, symbol); err != nil {
-			capture, captureFailed = nil, true
-		}
+	captureFailed := captureErr != nil
+	if captureFailed {
+		capture = nil
 	}
 	runs := make([]autotrader.ScoringRun, len(today))
 	ok := make([]bool, len(today))
@@ -141,7 +159,13 @@ func (s server) timeline(ctx context.Context, market, symbol string, selected au
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			run, err := s.source.Symbol(ctx, market, summary.ID, symbol)
+			var run autotrader.ScoringRun
+			var err error
+			if s.sharesRuns() {
+				run, err = s.symbolRows(ctx, market, summary.ID, symbol)
+			} else {
+				run, err = s.source.Symbol(ctx, market, summary.ID, symbol)
+			}
 			runs[i], ok[i] = run, err == nil
 		}()
 	}

@@ -1,0 +1,144 @@
+{{define "chart-top-down"}}
+{{$p := .TopDown}}
+<section id="symbol-chart" class="panel chart chart-top-down" data-practice data-tf="{{.TF}}" data-market="{{.Market}}"{{if and (eq $p.Stage "journal") $p.Trigger}} data-top-down-trigger="{{$p.Trigger}}"{{end}} aria-label="하향식 차트 연습">
+  <header class="chart-head">
+    <h2>{{.Title}}</h2>
+    <nav class="chart-tf" aria-label="하향식 연습">
+      {{if ne $p.Stage "setup"}}<a href="{{$p.Setup}}">새 연습</a>{{end}}
+      {{if eq $p.Stage "setup"}}<a href="{{$p.Journal}}">연습 기록</a>{{end}}
+      <a href="{{$p.Exit}}">실시간 차트</a>
+    </nav>
+  </header>
+  {{with $p.Message}}<p role="alert">{{.}}</p>{{end}}
+  {{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}
+  {{if eq $p.Stage "setup"}}
+  <form class="chart-pos-form" method="get" action="/symbol/chart">
+    <input type="hidden" name="td" value="start">
+    <input type="hidden" name="market" value="{{.Market}}">
+    <input type="hidden" name="symbol" value="{{.Symbol}}">
+    <input type="hidden" name="tf" value="{{.TF}}">
+    <fieldset class="top-down-fields">
+      <legend>재생 설정</legend>
+      <label>상위 <select name="td_htf">{{range $p.Highs}}<option{{if eq . $p.Plan.HTF}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+      <label>중간 <select name="td_zone_tf">{{range $p.Middles}}<option{{if eq . $p.Plan.ZoneTF}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+      <label>하위 <select name="td_trigger_tf">{{range $p.Lows}}<option{{if eq . $p.Plan.TriggerTF}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+      <label>재생 종료 시각(KST) <input type="datetime-local" name="start" value="{{$p.Start}}" required></label>
+      <button type="submit">연습 시작</button>
+      <p class="muted chart-note">선택 시각까지 마감한 마지막 하위 봉을 신호 봉으로 사용합니다.</p>
+    </fieldset>
+  </form>
+  {{else if eq $p.Stage "journal"}}
+  {{template "chart-top-down-journal" $p}}
+  {{else if $p.Action}}
+  <p class="muted chart-note">신호 봉 마감 · {{$p.Cutoff}}</p>
+  {{end}}
+  {{with .Data}}
+  <div class="chart-canvas" role="img" aria-label="{{$.Symbol}} {{$.TF}} 봉 차트"></div>
+  <p class="chart-ohlc muted"></p>
+  <div class="chart-data" hidden>{{.SeedJSON}}</div>
+  {{if ne $p.Stage "journal"}}
+  <div class="chart-tools">
+    {{if .OB}}<label class="chart-toggle"><input type="checkbox" class="chart-ob-toggle" checked> 오더블록</label>{{end}}
+    {{if .FVG}}<label class="chart-toggle"><input type="checkbox" class="chart-fvg-toggle" checked> FVG</label>{{end}}
+    {{if .Patterns}}<label class="chart-toggle"><input type="checkbox" class="chart-pat-toggle" checked> 패턴</label>{{end}}
+  </div>
+  {{end}}
+  {{template "chart-attribution"}}
+  {{end}}
+  {{if $p.Action}}
+  <form class="chart-pos-form top-down-form" method="post" action="{{$p.Action}}" data-stage="{{$p.Stage}}" data-trigger="{{$p.Trigger}}">
+    <input type="hidden" name="kind" value="top_down">
+    {{if eq $p.Stage "trend"}}
+    <fieldset class="top-down-fields">
+      <legend>1. 상위 추세 · {{.TF}}</legend>
+      <label>추세 <select name="td_htf_trend" required>
+        <option value="">선택</option>
+        <option value="up"{{if eq $p.Plan.HTFTrend "up"}} selected{{end}}>상승</option>
+        <option value="down"{{if eq $p.Plan.HTFTrend "down"}} selected{{end}}>하락</option>
+        <option value="range"{{if eq $p.Plan.HTFTrend "range"}} selected{{end}}>횡보</option>
+      </select></label>
+      <button type="submit">구간 그리기</button>
+    </fieldset>
+    {{else}}
+    <input type="hidden" name="td_htf_trend" value="{{$p.Plan.HTFTrend}}">
+    {{if eq $p.Stage "zone"}}
+    <fieldset class="top-down-fields">
+      <legend>2. 중간 구간 · {{.TF}}</legend>
+      <p class="muted chart-note">차트에서 박스의 두 꼭짓점을 찍거나 봉과 가격을 고르세요.</p>
+      <label>첫 봉 <select name="td_zone_start_t" required><option value="">선택</option>{{range $p.ZoneBars}}<option value="{{.Value}}"{{if eq .Value $p.ZoneStart}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+      <label>첫 가격 <input name="td_zone_start_p" inputmode="decimal" value="{{$p.ZoneA}}" maxlength="64" required></label>
+      <label>끝 봉 <select name="td_zone_end_t" required><option value="">선택</option>{{range $p.ZoneBars}}<option value="{{.Value}}"{{if eq .Value $p.ZoneEnd}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+      <label>끝 가격 <input name="td_zone_end_p" inputmode="decimal" value="{{$p.ZoneB}}" maxlength="64" required></label>
+      <button type="submit">신호 표시하기</button>
+    </fieldset>
+    {{else}}
+    <input type="hidden" name="td_zone_start_t" value="{{$p.ZoneStart}}">
+    <input type="hidden" name="td_zone_end_t" value="{{$p.ZoneEnd}}">
+    <input type="hidden" name="td_zone_start_p" value="{{$p.ZoneA}}">
+    <input type="hidden" name="td_zone_end_p" value="{{$p.ZoneB}}">
+    <fieldset class="top-down-fields">
+      <legend>3. 하위 신호와 계획 · {{.TF}}</legend>
+      <p class="muted chart-note">마지막 봉을 신호로 표시하세요. 가격 입력을 선택하고 차트를 누르면 가격이 채워집니다.</p>
+      <p class="muted chart-note">중간 구간 · {{$p.Plan.ZoneBottom}}–{{$p.Plan.ZoneTop}}</p>
+      <label class="chart-toggle"><input type="checkbox" name="td_trigger_mark" value="{{$p.Trigger}}"{{if eq $p.TriggerMark $p.Trigger}} checked{{end}} required> 신호 봉 표시</label>
+      <label>방향 <select name="td_direction" required>
+        <option value="">선택</option>
+        <option value="bull"{{if eq $p.Plan.Direction "bull"}} selected{{end}}>롱</option>
+        <option value="bear"{{if eq $p.Plan.Direction "bear"}} selected{{end}}>숏</option>
+      </select></label>
+      <label>지정 진입가 <input name="td_entry" inputmode="decimal" value="{{$p.Plan.Entry}}" data-plan-price maxlength="64" required></label>
+      <label>손절가 <input name="td_stop" inputmode="decimal" value="{{$p.Plan.Stop}}" data-plan-price maxlength="64" required></label>
+      <label>1차 목표 <input name="td_target" inputmode="decimal" value="{{$p.Plan.Target}}" data-plan-price maxlength="64" required></label>
+      <label>2차 목표(선택) <input name="td_target2" inputmode="decimal" value="{{$p.Plan.Target2}}" data-plan-price maxlength="64"></label>
+      <label>관찰 기한(봉) <input name="td_deadline" type="number" min="1" max="180" value="{{$p.Deadline}}" required></label>
+      <div class="top-down-risk" aria-live="polite">{{template "chart-top-down-risk" $p.Risk}}</div>
+    </fieldset>
+    <fieldset class="top-down-fields">
+      <legend>겹친 근거 <output class="top-down-evidence-count">{{$p.EvidenceCount}}</output>개</legend>
+      {{range $p.Evidence}}<label class="chart-toggle"><input type="checkbox" name="td_evidence" value="{{.Key}}"{{if .Checked}} checked{{end}}> {{.Label}}</label>{{end}}
+      <label>기타 설명 <input name="td_evidence_other" maxlength="200" value="{{$p.Plan.EvidenceOther}}"></label>
+    </fieldset>
+    <div class="top-down-fields">
+      <label>메모 <textarea name="td_note" maxlength="500">{{$p.Plan.Note}}</textarea></label>
+      <button type="submit">계획 저장 및 결과 보기</button>
+    </div>
+    {{end}}
+    {{end}}
+  </form>
+  {{end}}
+</section>
+{{end}}
+
+{{define "chart-top-down-risk"}}
+{{range .}}<p class="chart-note{{if .Low}} chart-line-err{{end}}">{{.Number}}차 목표 · {{.R}}R · 손익분기 승률 {{.BE}}{{if .Low}} · 1.5R 미만{{end}}</p>{{end}}
+{{end}}
+
+{{define "chart-top-down-journal"}}
+<div class="chart-scores">
+  <h3>연습 기록</h3>
+  {{if .Records}}
+  <div class="chart-scores-table"><table>
+    <thead><tr><th scope="col">신호 봉</th><th scope="col">근거</th><th scope="col">상위 추세</th><th scope="col">계획</th><th scope="col">결과</th><th scope="col">실현 R</th><th scope="col">메모</th></tr></thead>
+    <tbody>{{range .Records}}
+      <tr>
+        <th scope="row"><a href="{{.URL}}">{{.TriggerText}}</a><br>{{.HTF}} / {{.ZoneTF}} / {{.TriggerTF}}</th>
+        <td>{{len .Evidence}}개<br>{{.EvidenceText}}{{with .EvidenceOther}}<br>{{.}}{{end}}</td>
+        <td>판단 {{.CalledTrend}} · 감지 {{.DetectedTrend}}<br>{{.TrendGrade}}</td>
+        <td>{{if eq .Direction "bull"}}롱{{else}}숏{{end}} · 진입 {{.Entry}} · 손절 {{.Stop}}<br>
+          {{range .Risk}}{{.Number}}차 {{.Price}} ({{.R}}R)<br>{{end}}기한 {{.Deadline}}봉</td>
+        <td>{{.Result.Label}}{{if .Outcome.Ambiguous}} · 같은 봉에서 순서 불명{{end}}<br>
+          {{if .Outcome.EntryFilled}}체결 {{.Outcome.EntryPrice}}{{else if eq .Result.Key "unavailable"}}체결 확인 불가{{else}}미체결{{end}}
+          {{if .Outcome.Target1Hit}} · 1차 목표{{end}}{{if .Outcome.Target2Hit}} · 2차 목표{{end}}{{if .Outcome.StopHit}} · 손절{{end}}
+        </td>
+        <td>{{if and .Outcome.R (or .Outcome.Target1Hit (ne .Result.Key "pending"))}}{{.Outcome.R}}R{{else}}—{{end}}</td>
+        <td>{{.Note}}{{with .Review}}<p class="chart-note">손절 검토 · {{.Reason}} · {{.Lesson}}{{with .Reentry}} · 재진입 근거 {{.}}{{end}}</p>{{end}}</td>
+      </tr>
+    {{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted chart-note">저장한 하향식 연습이 없습니다.</p>{{end}}
+  {{if or .JournalBefore .OlderJournal}}<nav class="chart-tf" aria-label="연습 기록 페이지">
+    {{if .JournalBefore}}<a href="{{.Journal}}">최신 기록</a>{{end}}
+    {{with .OlderJournal}}<a href="{{.}}">이전 기록</a>{{end}}
+  </nav>{{end}}
+</div>
+{{end}}

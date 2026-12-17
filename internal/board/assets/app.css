@@ -417,3 +417,12 @@ header nav { display: flex; gap: 1rem; }
 .chart-pos-actions form { display: flex; align-items: center; gap: .35rem; }
 .chart-pos-history summary { cursor: pointer; font-size: .8125rem; color: var(--muted); }
 .chart-pos-err { color: var(--miss, #ff9800); }
+
+.top-down-fields { display: flex; flex-wrap: wrap; gap: .5rem .75rem; align-items: end; min-inline-size: 0; }
+.top-down-fields label { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; min-width: 0; }
+.top-down-fields input:not([type="checkbox"]), .top-down-fields select, .top-down-fields textarea,
+.top-down-fields button { min-height: 44px; max-width: 100%; font: inherit; }
+.top-down-fields input[inputmode="decimal"] { width: 9rem; }
+.top-down-fields input[type="number"] { width: 5rem; }
+.top-down-fields > .chart-note, .top-down-risk { flex: 1 0 100%; }
+.chart-top-down .chart-scores td:last-child { white-space: normal; min-width: 9rem; overflow-wrap: anywhere; }

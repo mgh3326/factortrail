@@ -16,6 +16,7 @@ var assetTypes = map[string]string{
 	"kr-research.js":      "text/javascript; charset=utf-8",
 	"htmx.min.js":         "text/javascript; charset=utf-8",
 	"list-risk-reward.js": "text/javascript; charset=utf-8",
+	"journal.js":          "text/javascript; charset=utf-8",
 	"chart.js":            "text/javascript; charset=utf-8",
 	"lightweight-charts.standalone.production.js": "text/javascript; charset=utf-8",
 }

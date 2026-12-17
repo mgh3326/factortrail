@@ -289,6 +289,14 @@ func TestServeRoleCanDrawAndRetireOnly(t *testing.T) {
 	if err := conn.QueryRow(ctx, `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1) VALUES ('UPBIT:BTCKRW', '1h', 'horizontal', $1, 5) RETURNING id`, lineBase).Scan(&id); err != nil {
 		t.Fatalf("serve role insert: %v", err)
 	}
+	// The table-level SELECT, INSERT grant also covers the new replay_as_of
+	// column: no extra GRANT is needed to store a replay line.
+	var replayID int64
+	replayAsOf := lineBase.Add(2 * time.Hour)
+	if err := conn.QueryRow(ctx, `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1, replay_as_of)
+		VALUES ('UPBIT:BTCKRW', '1h', 'horizontal', $1, 5, $2) RETURNING id`, lineBase, replayAsOf).Scan(&replayID); err != nil {
+		t.Fatalf("serve role replay insert: %v", err)
+	}
 	for name, sql := range map[string]string{
 		"update label":    "UPDATE factortrail.chart_lines SET label = 'x'",
 		"update price":    "UPDATE factortrail.chart_lines SET p1 = 6",
@@ -308,5 +316,113 @@ func TestServeRoleCanDrawAndRetireOnly(t *testing.T) {
 	var n int
 	if err := conn.QueryRow(ctx, "SELECT count(*) FROM factortrail.chart_lines WHERE retired_at IS NOT NULL").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("retired rows = %d, %v; want 1", n, err)
+	}
+	if _, err := conn.Exec(ctx, "UPDATE factortrail.chart_lines SET retired_at = clock_timestamp() WHERE id = $1", replayID); err != nil {
+		t.Fatalf("serve role replay retire: %v", err)
+	}
+	var replayAt *time.Time
+	if err := conn.QueryRow(ctx, "SELECT replay_as_of FROM factortrail.chart_lines WHERE id = $1", replayID).Scan(&replayAt); err != nil || replayAt == nil || !replayAt.Equal(replayAsOf) {
+		t.Fatalf("serve role replay_as_of = %v, %v; want %v", replayAt, err, replayAsOf)
+	}
+}
+
+func TestLineReplayFiltersBeforeLimit(t *testing.T) {
+	store := migrated(t)
+	ctx := context.Background()
+	line := Line{Symbol: "UPBIT:BTCKRW", TF: "1h", Kind: KindHorizontal, Anchors: []Anchor{anchorAt(0, "100")}}
+	historical, err := store.InsertLine(ctx, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired, err := store.InsertLine(ctx, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RetireLine(ctx, retired.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InsertLine(ctx, channelLine()); err != nil {
+		t.Fatal(err)
+	}
+	var cutoff time.Time
+	if err := store.pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&cutoff); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RetireLine(ctx, historical.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1)
+		SELECT $1, '1h', 'horizontal', $2, 100 FROM generate_series(1, $3::int)`,
+		line.Symbol, line.Anchors[0].At, MaxListLimit); err != nil {
+		t.Fatal(err)
+	}
+	through := anchorAt(1, "").At
+	rows, err := store.ListLines(ctx, LineFilter{
+		Symbol: line.Symbol, TF: line.TF, Limit: MaxListLimit, AsOf: &cutoff, AnchorsThrough: &through,
+	})
+	if err != nil || len(rows) != 1 || rows[0].ID != historical.ID {
+		t.Fatalf("historical lines = %+v, %v; want #%d only", rows, err, historical.ID)
+	}
+}
+
+func TestLineReplayModeAsOfAndJudgingTime(t *testing.T) {
+	store := migrated(t)
+	ctx := context.Background()
+	liveLine := Line{Symbol: "UPBIT:BTCKRW", TF: "1h", Kind: KindHorizontal, Anchors: []Anchor{anchorAt(1, "100")}}
+	live, err := store.InsertLine(ctx, liveLine)
+	if err != nil || live.ReplayAsOf != nil {
+		t.Fatalf("live insert = %+v, %v", live, err)
+	}
+	asOf := lineBase.Add(2 * time.Hour)
+	replayLine := Line{Symbol: "UPBIT:BTCKRW", TF: "1h", Kind: KindHorizontal, Anchors: []Anchor{anchorAt(1, "101")}, ReplayAsOf: &asOf}
+	replay, err := store.InsertLine(ctx, replayLine)
+	if err != nil || replay.ReplayAsOf == nil || !replay.ReplayAsOf.Equal(asOf) || !replay.CreatedAt.After(asOf) {
+		t.Fatalf("replay insert = %+v, %v", replay, err)
+	}
+	for name, tc := range map[string]struct {
+		filter LineFilter
+		want   []int64
+	}{
+		"default live": {LineFilter{}, []int64{live.ID}},
+		"live":         {LineFilter{Mode: LineModeLive}, []int64{live.ID}},
+		"replay":       {LineFilter{Mode: LineModeReplay}, []int64{replay.ID}},
+		"all":          {LineFilter{Mode: LineModeAll}, []int64{replay.ID, live.ID}},
+	} {
+		rows, err := store.ListLines(ctx, tc.filter)
+		if err != nil || len(rows) != len(tc.want) {
+			t.Errorf("%s = %+v, %v; want ids %v", name, rows, err, tc.want)
+		}
+		for i, id := range tc.want {
+			if i < len(rows) && rows[i].ID != id {
+				t.Errorf("%s row %d id = %d, want %d", name, i, rows[i].ID, id)
+			}
+		}
+	}
+	// The list's AsOf cutoff uses replay_as_of for a replay line: the cutoff
+	// after as_of but before the server save time selects only the replay line.
+	cutoff := asOf.Add(time.Hour)
+	rows, err := store.ListLines(ctx, LineFilter{Mode: LineModeAll, AsOf: &cutoff})
+	if err != nil || len(rows) != 1 || rows[0].ID != replay.ID {
+		t.Fatalf("as_of list = %+v, %v; want replay #%d only", rows, err, replay.ID)
+	}
+	// replay_as_of is immutable: a change paired with a retire is refused.
+	if _, err := store.pool.Exec(ctx, `UPDATE factortrail.chart_lines SET replay_as_of = replay_as_of - interval '1 minute', retired_at = clock_timestamp() WHERE id = $1`, replay.ID); err == nil || !strings.Contains(err.Error(), "insert and retire only") {
+		t.Fatalf("update replay_as_of: err = %v, want refusal", err)
+	}
+	// Raw inserts outside the past or with anchors after as_of fail the check.
+	future := time.Now().Add(24 * time.Hour)
+	for name, args := range map[string]struct {
+		replayAt *time.Time
+		t1       time.Time
+	}{
+		"before 2017":        {func() *time.Time { v := time.Date(2016, 12, 31, 23, 59, 59, 0, time.UTC); return &v }(), lineBase},
+		"future":             {&future, lineBase},
+		"anchor after as_of": {&asOf, lineBase.Add(3 * time.Hour)},
+	} {
+		_, err := store.pool.Exec(ctx, `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1, replay_as_of)
+			VALUES ('UPBIT:BTCKRW', '1h', 'horizontal', $1, 5, $2)`, args.t1, args.replayAt)
+		if err == nil || !strings.Contains(err.Error(), "chart_lines_replay_as_of") {
+			t.Errorf("%s: err = %v, want chart_lines_replay_as_of", name, err)
+		}
 	}
 }

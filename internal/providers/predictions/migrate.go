@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-//go:embed migrations/*.sql
+//go:embed migrations/*.sql migrations/down/*.sql
 var migrationFiles embed.FS
 
 // migrationLockKey is the advisory-lock key that serialises concurrent
@@ -34,6 +34,9 @@ func Migrations() ([]Migration, error) {
 	}
 	var out []Migration
 	for _, e := range entries {
+		if e.IsDir() && e.Name() == "down" {
+			continue
+		}
 		if !migrationNameRE.MatchString(e.Name()) {
 			return nil, fmt.Errorf("migration file %q does not match NNNN_name.sql", e.Name())
 		}
@@ -105,4 +108,40 @@ func (s *Store) applyOne(ctx context.Context, m Migration) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// MigrateDown rolls back the named migration only if it is the latest applied
+// version and ships with a down script. The script and ledger change are atomic.
+func (s *Store) MigrateDown(ctx context.Context, version string) error {
+	if !migrationNameRE.MatchString(version + ".sql") {
+		return fmt.Errorf("invalid migration version %q", version)
+	}
+	body, err := migrationFiles.ReadFile("migrations/down/" + version + ".sql")
+	if err != nil {
+		return fmt.Errorf("migration %q has no down script", version)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", migrationLockKey); err != nil {
+		return err
+	}
+	var latest string
+	if err := tx.QueryRow(ctx, "SELECT COALESCE(MAX(version), '') FROM factortrail.schema_migrations").Scan(&latest); err != nil {
+		return err
+	}
+	if latest != version {
+		return fmt.Errorf("migration %q is not the latest applied migration", version)
+	}
+	if _, err := tx.Exec(ctx, string(body)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM factortrail.schema_migrations WHERE version = $1", version); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

@@ -191,10 +191,10 @@ func (s server) readZones(ctx context.Context, group zoneGroup) zoneScan {
 func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol string, now time.Time) ([]zone, string) {
 	ctx, cancel := context.WithTimeout(ctx, zoneSymbolBudget)
 	defer cancel()
-	// The chart path without its overlays: predictions, drawn lines and
-	// positions do not move a zone.
+	// The chart path without its overlays: predictions, drawn lines,
+	// positions and false breakouts do not move a zone.
 	chart := s
-	chart.predictions, chart.lines, chart.positions = nil, nil, nil
+	chart.predictions, chart.lines, chart.positions, chart.fakeouts = nil, nil, nil, nil
 	view := chart.chartFor(ctx, group.Market, symbol, group.TF, now)
 	if view.Data == nil {
 		switch {
@@ -345,7 +345,7 @@ func openZones(d *chartData, base zone, from *reference) []zone {
 		z := base
 		z.FVG, z.Bull, z.Formed = &gap, gap.Bull, time.Unix(gap.ConfirmedT, 0)
 		z.State, z.StateText = gap.State, text
-		z.Top, z.Bottom, z.Stop = gap.Top, gap.Bottom, gap.Stop
+		z.Top, z.Bottom, z.Stop, z.T1 = gap.Top, gap.Bottom, gap.Stop, gap.T1
 		var edges zoneEdges
 		if i < len(d.fvgEdges) {
 			edges = d.fvgEdges[i]

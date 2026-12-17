@@ -56,6 +56,7 @@ type lineSaveIn struct {
 	Kind    string         `json:"kind"`
 	Anchors []lineAnchorIn `json:"anchors"`
 	Label   string         `json:"label,omitempty"`
+	AsOf    string         `json:"as_of,omitempty"`
 }
 
 func registerChartLineSave(s *gmcp.Server, store LineStore) {
@@ -69,7 +70,9 @@ func registerChartLineSave(s *gmcp.Server, store LineStore) {
 		Description: "Draw one line on the operator's board chart for a symbol and timeframe, and return the stored line. " +
 			"kind horizontal takes 1 anchor, trend 2 (a line through them), channel 3 (the first two make the base line, the third gives the parallel one). " +
 			"Anchor times are bar open times aligned to tf in UTC; the first two anchors of a trend or channel may come in either order. " +
-			"The server clock sets created_at, and the board judges the line with the closed bars that close after it. " +
+			"The server clock sets created_at, and the board judges a live line with the closed bars that close after it. " +
+			"as_of makes a replay line: it is a RFC3339 past instant not before 2017-01-01, every anchor must be at or before it, " +
+			"and the line is judged with closed bars that close after as_of instead of created_at. " +
 			"Lines are inserted and retired, never edited: this server's database role can change nothing else.",
 		InputSchema: closedObject(
 			[]string{"symbol", "tf", "kind", "anchors"},
@@ -80,6 +83,7 @@ func registerChartLineSave(s *gmcp.Server, store LineStore) {
 				"anchors": {Type: "array", MinItems: intPtr(1), MaxItems: intPtr(3), Items: anchor,
 					Description: "The anchor points, in the order the kind describes."},
 				"label": {Type: "string", MaxLength: intPtr(predictions.MaxLabel), Description: "Optional name shown beside the line."},
+				"as_of": rfc3339Prop("Optional replay point (UTC, in the past, not before 2017-01-01). Every anchor is at or before it."),
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in lineSaveIn) (*gmcp.CallToolResult, any, error) {
@@ -94,6 +98,17 @@ func registerChartLineSave(s *gmcp.Server, store LineStore) {
 			}
 			line.Anchors = append(line.Anchors, predictions.Anchor{At: at.UTC(), Price: a.Price})
 		}
+		if in.AsOf != "" {
+			asOf, err := time.Parse(time.RFC3339, in.AsOf)
+			if err != nil {
+				return nil, nil, toolErr(codeInvalidArgument, "as_of must be RFC3339")
+			}
+			asOf = asOf.UTC()
+			if !asOf.Before(nowFunc().UTC()) {
+				return nil, nil, toolErr(codeInvalidArgument, "as_of must be in the past")
+			}
+			line.ReplayAsOf = &asOf
+		}
 		row, err := store.InsertLine(ctx, line)
 		if err != nil {
 			return nil, nil, lineStoreError(err)
@@ -105,29 +120,46 @@ func registerChartLineSave(s *gmcp.Server, store LineStore) {
 type lineListIn struct {
 	Symbol         string `json:"symbol,omitempty"`
 	TF             string `json:"tf,omitempty"`
+	Mode           string `json:"mode,omitempty"`
 	IncludeRetired bool   `json:"include_retired,omitempty"`
 	Limit          *int   `json:"limit,omitempty"`
 }
 
+// lineListRow keeps replay_as_of on every listed row, null for a live line.
+type lineListRow struct {
+	predictions.LineRow
+	ReplayAsOf *time.Time `json:"replay_as_of"`
+}
+
 type lineListOut struct {
-	Count int                   `json:"count"`
-	Lines []predictions.LineRow `json:"lines"`
+	Count int           `json:"count"`
+	Lines []lineListRow `json:"lines"`
 }
 
 func registerChartLineList(s *gmcp.Server, store LineStore) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "chart_line_list",
-		Description: "List the operator's saved chart lines, newest first by created_at. Retired lines are left out unless include_retired is true. Prices are exact decimal strings.",
+		Description: "List the operator's saved chart lines, newest first by created_at. mode live (default) lists live lines only, replay lists replay lines only, all lists both. Retired lines are left out unless include_retired is true. Every row carries replay_as_of (null for a live line). Prices are exact decimal strings.",
 		InputSchema: closedObject(nil, map[string]*jsonschema.Schema{
 			"symbol":          strProp("EXCHANGE:TICKER filter."),
 			"tf":              enumProp("Timeframe filter.", timeframes...),
+			"mode":            enumProp("live: live lines only. replay: replay lines only. all: both. Default live.", predictions.LineModeLive, predictions.LineModeReplay, predictions.LineModeAll),
 			"include_retired": {Type: "boolean", Description: "Also list retired lines. Default false."},
 			"limit":           intProp("Rows to return, 1 to 200. Default 50.", 1, predictions.MaxListLimit),
 		}),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in lineListIn) (*gmcp.CallToolResult, any, error) {
-		f := predictions.LineFilter{Symbol: in.Symbol, TF: in.TF, IncludeRetired: in.IncludeRetired}
+		mode := in.Mode
+		if mode == "" {
+			mode = predictions.LineModeLive
+		}
+		switch mode {
+		case predictions.LineModeLive, predictions.LineModeReplay, predictions.LineModeAll:
+		default:
+			return nil, nil, toolErr(codeInvalidArgument, "mode must be live, replay or all")
+		}
+		f := predictions.LineFilter{Symbol: in.Symbol, TF: in.TF, Mode: mode, IncludeRetired: in.IncludeRetired}
 		if in.Limit != nil {
 			if *in.Limit < 1 {
 				return nil, nil, toolErr(codeInvalidArgument, "limit is 1 to 200")
@@ -138,7 +170,11 @@ func registerChartLineList(s *gmcp.Server, store LineStore) {
 		if err != nil {
 			return nil, nil, lineStoreError(err)
 		}
-		return nil, lineListOut{Count: len(rows), Lines: rows}, nil
+		lines := make([]lineListRow, len(rows))
+		for i, row := range rows {
+			lines[i] = lineListRow{LineRow: row, ReplayAsOf: row.ReplayAsOf}
+		}
+		return nil, lineListOut{Count: len(rows), Lines: lines}, nil
 	})
 }
 

@@ -50,6 +50,7 @@ type Options struct {
 	// prediction tools are listed only when it is non-nil, so a process without
 	// FACTORTRAIL_PREDICTIONS_POSTGRES_DSN does not offer them.
 	Predictions PredictionStore
+	Criteria    CriteriaStore
 	// Lines is the operator's saved chart lines (hk 8843). The three chart line
 	// tools are listed only when it is non-nil.
 	Lines LineStore
@@ -59,9 +60,17 @@ type Options struct {
 	// Positions is the Factortrail-owned virtual position record (hk 8872),
 	// read only here. The position_list tool is listed only when it is non-nil.
 	Positions PositionStore
+	// Quiz is the Factortrail-owned chart quiz (hk 9182). The six quiz_ tools
+	// are listed only when it is non-nil.
+	Quiz QuizStore
 	// Klines serves BINANCE symbols of chart_bars_until. Nil answers
 	// not_configured for them; UPBIT symbols read Retro.
 	Klines KlineReader
+	// TopDown is the top-down practice record (hk 9272). Its three tools are
+	// listed only when it is non-nil and OperatorEmails holds one address.
+	TopDown TopDownStore
+	// OperatorEmails is the configured operator allowlist.
+	OperatorEmails []string
 	// Chart is the fillwire chart API. When set, the bars of chart_bars_until
 	// and chart_prediction_scores come from it (UPBIT KRW and BINANCE USDT
 	// symbols), and Retro and Klines are not read for them. Nil keeps the
@@ -94,7 +103,7 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.PublicHost != "" && !publicHostRE.MatchString(o.PublicHost) {
 		return nil, fmt.Errorf("public host %q must be a bare host name with an optional port", o.PublicHost)
 	}
-	if o.Latest != nil || o.Retro != nil || o.Board != nil || o.Predictions != nil {
+	if o.Latest != nil || o.Retro != nil || o.Board != nil || o.Predictions != nil || o.Criteria != nil {
 		tools = append([]tool(nil), tools...)
 		if o.Latest != nil {
 			tools = append(tools, tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }})
@@ -112,6 +121,7 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
 			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines, o.Chart) }},
 			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart) }},
+			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) { registerChartStructureUntil(s, r, o.Klines, o.Chart) }},
 		)
 	}
 	if o.TradePlans != nil {
@@ -131,6 +141,19 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_line_list", func(s *gmcp.Server, _ Retro) { registerChartLineList(s, o.Lines) }},
 			tool{"chart_line_retire", func(s *gmcp.Server, _ Retro) { registerChartLineRetire(s, o.Lines) }},
 		)
+	}
+	if o.Criteria != nil {
+		tools = append(tools, criteriaTools(o.Criteria)...)
+	}
+	if o.Quiz != nil {
+		tools = append(tools, quizTools(o.Quiz)...)
+	}
+	if o.TopDown != nil {
+		if owner, ok := soleOperator(o.OperatorEmails); ok {
+			tools = append(tools, topDownTools(o.TopDown, o.Klines, owner)...)
+		} else if o.Logger != nil {
+			o.Logger.Warn("top-down practice tools are not listed: they need exactly one operator address")
+		}
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(*http.Request) *gmcp.Server { return srv }, &gmcp.StreamableHTTPOptions{

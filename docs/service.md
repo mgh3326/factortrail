@@ -39,8 +39,9 @@ The web route table is defined in `internal/board`.
 
 `tools/call` and `tools/list` are checked against the active profile on every
 request, so a handler that exists on the server but is not in the profile is
-neither listed nor callable. The `retro` profile has exactly the eleven tools
-listed under [Retro tools](#retro-tools) and no other.
+neither listed nor callable. The `retro` profile includes the base tools
+listed under [Retro tools](#retro-tools). The write-pool DSN enables additional
+Factortrail tools, including [trading criteria](#내-매매-기준-hk-9196).
 
 Adding a tool is one row in the profile's table plus its handler.
 
@@ -188,17 +189,16 @@ All three Access settings are required, including with `--dev`.
 | `/assets/latest-refresh.js` | Latest-run refresh status client |
 | `/assets/app.css` | Embedded stylesheet |
 | `/assets/htmx.min.js` | Embedded htmx |
-| `/mcp` | MCP over Streamable HTTP with one tool, `board_page`; operator Access identity only, see [Board page tool](#board-page-tool) |
+| `/criteria` | Latest saved trading criteria, available with the Factortrail write-pool DSN |
+| `/mcp` | Streamable HTTP for `board_page` and DSN-gated criteria tools. Requires an operator Access identity. |
 | `/healthz` | Empty health response, including direct reader availability when configured |
 
 ### Board page tool
 
-The board process also serves `/mcp` with exactly one tool, `board_page`, so
-an MCP client without a shell or a browser (Claude Duet) can read the board.
-This is a different endpoint from the `retro` profile's `/mcp`: the connector
-for it is registered separately, with the board's public host and the path
-`/mcp`, and it lists only `board_page`. The `retro` process is unchanged and
-has no `board_page`.
+The board process serves `board_page` on `/mcp` so an MCP client without a
+shell or a browser (Claude Duet) can read the board. Register the connector
+with the board's public host and the path `/mcp`. The same endpoint offers the
+[criteria tools](#내-매매-기준-hk-9196) when the write-pool DSN is configured.
 
 | Tool | Input | Result |
 | --- | --- | --- |
@@ -239,7 +239,7 @@ How it works:
   and `factortrail_mcp_tool_duration_seconds`, and the `/mcp` request has its
   own route label `/mcp` and, with tracing on, its own transaction.
 
-보드 프로세스는 `/mcp` 에 `board_page` 도구 하나만 서빙합니다. 셸이 없는 MCP
+보드 프로세스는 `/mcp`에서 `board_page` 도구를 제공합니다. 셸이 없는 MCP
 클라이언트(Claude Duet)가 보드 페이지를 텍스트로 읽는 용도이며, `retro` 프로세스의
 `/mcp` 와는 별개 엔드포인트라 커넥터를 board 공개 호스트의 `/mcp` 로 따로 등록해야
 합니다. 허용 경로 12개만 읽을 수 있고, `*/confirm` 등 나머지는 핸들러 호출 전에
@@ -605,14 +605,15 @@ this read.
 
 - `factortrail migrate`: 내장된 순서 있는 SQL을 파일마다 한 트랜잭션으로 적용하고 `factortrail.schema_migrations`에 기록합니다. 다시 실행하면 0건을 적용합니다. 종료 코드 0 완료, 1 DB 실패, 2 설정 거부.
 - `factortrail.chart_predictions`는 추가만 가능합니다. UPDATE·DELETE·TRUNCATE는 `serve` 역할에게 권한이 없고, 트리거도 막습니다(`ENABLE ALWAYS`라 `session_replication_role = replica`에서도 동작). 단 스키마 소유자는 `ALTER TABLE ... DISABLE TRIGGER`로 트리거를 끌 수 있으므로, 이 보장은 **소유자를 제외한 모든 역할**에 대해서만 성립합니다. `created_at`은 DB 시계가 찍으며(같은 예외) 클라이언트 값은 덮어씁니다. `live`는 `cutoff_at = created_at`이고 대상 봉이 닫히기 전에만 기록되며, `blind`는 `cutoff_at <= target_bar_open_at`이고 `cutoff_at < created_at`입니다. `target_bar_open_at`은 UTC 기준으로 `tf`에 정렬되어야 합니다.
-- retro 프로필에서 DSN이 설정되면 `chart_prediction_record`, `chart_prediction_list`, `chart_prediction_scores`, `chart_bars_until`이 등록됩니다. DSN이 없으면 네 도구는 목록에도 호출에도 없습니다. 오류는 닫힌 코드(`invalid_argument`, `unsupported_symbol`, `not_configured`, `upstream_unavailable`, `rejected`, `store_unavailable`)로 답합니다.
+- retro 프로필에서 DSN이 설정되면 `chart_prediction_record`, `chart_prediction_list`, `chart_prediction_scores`, `chart_bars_until`, `chart_structure_until`이 등록됩니다. DSN이 없으면 다섯 도구는 목록에도 호출에도 없습니다. 오류는 닫힌 코드(`invalid_argument`, `unsupported_symbol`, `not_configured`, `upstream_unavailable`, `rejected`, `store_unavailable`, `incomplete_history`)로 답합니다.
 - `chart_bars_until`은 닫힌 봉(종료 시각 ≤ cutoff)만 돌려줍니다. `UPBIT:BTCKRW`는 AT `get_bars`(crypto `KRW-BTC`), `BINANCE:BTCUSDT`는 `https://api.binance.com/api/v3/klines`(GET만, 고정 호스트, 리다이렉트 없음, 키 없음)에서 읽습니다.
+- `chart_structure_until`은 cutoff까지 닫힌 봉(open+duration ≤ cutoff)만으로 구조를 계산합니다: `pivot_len`(기본 2, 1..10)으로 확인된 저항·지지 swing level(방향별 최근 `max_levels`개, 기본 5, 1..5개; `pivot_time`·`confirmed_at`·`broken`·`broken_at`), 마지막 20개 fakeout(한 봉·두 봉, level), 미완화 order block·fair-value gap(방향별 최대 5개; `formed_at`·`zone_lo`·`zone_hi`), 1d·1w trend(마지막으로 닫힌 HTF 봉의 `close_at`), `meta`(`bars_used`·`first_bar_time`·`last_bar_time`·`definition_version` `ft-structure-v1`)를 돌려줍니다. 가격은 정확한 10진 문자열이며 cutoff가 미래면 거부하며, 불완전하거나 부분적인 봉은 `incomplete_history`로 거부합니다. `BINANCE`의 1w는 네이티브 주봉 klines로 읽습니다.
 - 채점(hk 8836)은 저장하지 않고 읽을 때마다 봉에서 계산합니다. `close_above`는 대상 봉 종가 > level, `close_below`는 종가 < level(같으면 실패), `touch_above`는 고가 ≥ level, `touch_below`는 저가 ≤ level이면 적중입니다. 결과는 `hit`·`miss`·`pending`(대상 봉이 아직 닫히지 않음)·`unknown`(봉이 없거나 가격이 비었거나 AT 분봉 수집 범위가 확인되지 않음)이며 모두 닫힌 사유(`reason`)가 붙습니다. `unknown`은 실패로 세지 않습니다. 분봉 일부만 모인 AT 봉에서는 이미 닿은 `touch`만 적중으로 확정하고 나머지는 `unknown`입니다.
 - `chart_prediction_scores`는 `chart_prediction_list`와 같은 필터로 행별 결과와 (mode, symbol, tf, author)별 집계(건수·적중·실패·진행·불명, 적중률 = 적중÷(적중+실패), 전체 행의 평균 확률, 채점된 행의 Brier)를 돌려줍니다. 라이브와 블라인드는 합산하지 않고 항상 별도 행입니다. UPBIT 봉은 AT, BINANCE 봉은 Binance 공개 klines에서 읽습니다.
 - board의 1h 심볼 차트(업비트·바이낸스)는 DSN이 있으면 이 차트 구간의 예측을 대상 봉 위치에 ▲/▼와 수준 선분으로 표시하고(초록 적중 ✓, 주황 실패 ✗, 속 빈 도형 진행 중, 점선 도형 불명 ?, 점선 선분 블라인드) 아래에 집계 패널을 둡니다. 툴팁에 확률·근거·작성 시각(KST)·구분이 나옵니다. board 프로세스도 같은 변수를 쓰며 예측은 읽기만(`List`) 합니다(그린 선은 아래처럼 추가·해제도 합니다). DSN이 없으면 예측은 아예 그려지지 않습니다.
-- 그린 선(hk 8843): `factortrail.chart_lines`(마이그레이션 `0003_chart_lines`)는 운영자가 board 차트에 그린 수평선·추세선·채널을 저장합니다. 점(앵커)은 수평선 1개, 추세선 2개, 채널 3개(앞의 두 점이 기준선, 세 번째 점이 평행선)이며, 시각은 UTC 기준으로 `tf`에 정렬된 봉 시작 시각, 가격은 정확한 10진 문자열입니다. **추가와 해제만** 됩니다: 해제는 새 행이 아니라 `retired_at` 한 열만 바꾸는 UPDATE이며(`serve` 역할의 UPDATE 권한도 그 열뿐), 행 트리거가 그 밖의 모든 변경(다른 열 수정, 두 번째 해제, 해제 취소)을, 문 트리거가 DELETE·TRUNCATE를 막습니다(`ENABLE ALWAYS`). `created_at`·`retired_at`은 DB 시계가 찍고 클라이언트 값은 덮어씁니다. 위 예측 표와 같은 예외로, 스키마 소유자는 트리거를 끌 수 있습니다.
-- 그린 선 쓰기 경로: board(업비트·바이낸스 1h·1d 차트, `board.WithChartLines`)와 MCP 도구 `chart_line_save`, `chart_line_list`, `chart_line_retire`(DSN이 있을 때만 등록; 없으면 목록에도 호출에도 없음). 점 찍기는 `chart.js`가 하고(JS가 없으면 그리기 양식이 숨겨진 채 남음), 저장은 `POST /symbol/chart/lines`, 해제는 `POST /symbol/chart/lines/retire`입니다. 두 경로는 board의 기존 규칙을 따릅니다: Cloudflare Access 운영자 신원(서비스 토큰은 GET·HEAD만), 같은 출처 `Origin` 검사, `Referrer-Policy: same-origin`. 폼에는 시각·가격만 있고 작성자·시계는 서버가 정합니다. 오류 코드는 `invalid_argument`, `unsupported_symbol`, `rejected`, `store_unavailable`, `not_found`, `already_retired`입니다.
-- 그린 선 판단(`drawn-v1`): 선의 가격은 앵커 두 점의 시간·가격에서 정확한 유리수로 계산하며(봉 번호에 대해 일차식, channel-v1과 같은 방식), **저장한 시각이 속한 봉 이후에 마감된 봉**의 종가만 셉니다. 저장 전에 이미 마감한 봉은 운영자가 보고 그린 것이므로 돌파로 세지 않습니다. 마감 종가만 보고(형성 중 봉은 따로 표시, 같으면 "같음"), 봉이 없거나 가격·분봉 수집 범위를 모르면 불명으로 두고 판단에서 제외합니다. 수평선과 추세선은 방향이 없으므로 위로 마감한 첫 봉과 아래로 마감한 첫 봉을 모두 보이고, 채널은 상단은 위로, 하단은 아래로 마감하는 쪽만 봅니다. 앵커 시각이 이 차트의 봉 시작과 맞지 않는 선은 판단하지 않고 안내만 합니다. 봉이 끊기는 시장(국내·미국)에는 그리기를 열지 않습니다.
+- 그린 선(hk 8843): `factortrail.chart_lines`(마이그레이션 `0003_chart_lines`)는 운영자가 board 차트에 그린 수평선·추세선·채널을 저장합니다. 점(앵커)은 수평선 1개, 추세선 2개, 채널 3개(앞의 두 점이 기준선, 세 번째 점이 평행선)이며, 시각은 UTC 기준으로 `tf`에 정렬된 봉 시작 시각, 가격은 정확한 10진 문자열입니다. **추가와 해제만** 됩니다: 해제는 새 행이 아니라 `retired_at` 한 열만 바꾸는 UPDATE이며(`serve` 역할의 UPDATE 권한도 그 열뿐), 행 트리거가 그 밖의 모든 변경(다른 열 수정, 두 번째 해제, 해제 취소)을, 문 트리거가 DELETE·TRUNCATE를 막습니다(`ENABLE ALWAYS`). `created_at`·`retired_at`은 DB 시계가 찍고 클라이언트 값은 덮어씁니다. 마이그레이션 `0016_chart_lines_replay_as_of`는 리플레이 선의 기준 시각을 담는 널 허용 열 `replay_as_of`를 더합니다: 2017-01-01 이상, `created_at`보다 이전, 모든 앵커 시각 이하일 때만 값이 있으며 없으면 라이브 선입니다. 리플레이 선도 `created_at`은 서버 시계가 찍습니다. 위 예측 표와 같은 예외로, 스키마 소유자는 트리거를 끌 수 있습니다.
+- 그린 선 쓰기 경로: board(업비트·바이낸스 1h·1d 차트, `board.WithChartLines`)와 MCP 도구 `chart_line_save`, `chart_line_list`, `chart_line_retire`(DSN이 있을 때만 등록; 없으면 목록에도 호출에도 없음). 점 찍기는 `chart.js`가 하고(JS가 없으면 그리기 양식이 숨겨진 채 남음), 저장은 `POST /symbol/chart/lines`, 해제는 `POST /symbol/chart/lines/retire`입니다. 두 경로는 board의 기존 규칙을 따릅니다: Cloudflare Access 운영자 신원(서비스 토큰은 GET·HEAD만), 같은 출처 `Origin` 검사, `Referrer-Policy: same-origin`. 폼에는 시각·가격만 있고 작성자·시계는 서버가 정합니다. 오류 코드는 `invalid_argument`, `unsupported_symbol`, `rejected`, `store_unavailable`, `not_found`, `already_retired`입니다. `chart_line_save`의 선택 입력 `as_of`(RFC3339 UTC, 과거, 2017-01-01 이상)는 그 시각 이후에 마감한 봉부터 판단하는 리플레이 선을 만들며, `as_of`보다 뒤의 앵커나 미래·2017-01-01 이전의 `as_of`는 `invalid_argument`로 거부합니다. `chart_line_list`의 선택 필터 `mode=live|replay|all`은 기본 `live`이고(기존 호출자는 리플레이 선을 보지 않음), 각 행은 라이브 선이면 null인 `replay_as_of`를 가집니다. board 그린 선 목록은 리플레이 선을 별도 “리플레이 선” 접이식 구역에 `as_of`를 붙여 보여 줍니다.
+- 그린 선 판단(`drawn-v1`): 선의 가격은 앵커 두 점의 시간·가격에서 정확한 유리수로 계산하며(봉 번호에 대해 일차식, channel-v1과 같은 방식), **판단 기준 시각(라이브 선은 `created_at`, 리플레이 선은 `replay_as_of`)이 속한 봉 이후에 마감된 봉**의 종가만 셉니다. 저장 전에 이미 마감한 봉은 운영자가 보고 그린 것이므로 돌파로 세지 않습니다. 리플레이 선을 판단하는 board·연습 차트·거짓 돌파 판정과 목록 필터는 이 기준 시각을 쓰고 실제 저장 시각으로 판단하지 않습니다. 마감 종가만 보고(형성 중 봉은 따로 표시, 같으면 "같음"), 봉이 없거나 가격·분봉 수집 범위를 모르면 불명으로 두고 판단에서 제외합니다. 수평선과 추세선은 방향이 없으므로 위로 마감한 첫 봉과 아래로 마감한 첫 봉을 모두 보이고, 채널은 상단은 위로, 하단은 아래로 마감하는 쪽만 봅니다. 앵커 시각이 이 차트의 봉 시작과 맞지 않는 선은 판단하지 않고 안내만 합니다. 봉이 끊기는 시장(국내·미국)에는 그리기를 열지 않습니다.
 - 역할 준비(한 번, 관리자가 실행; 이름과 비밀번호는 자리표시자). 소유 역할은 스키마를 갖고 `migrate`만 쓰며, `serve` 역할은 아래 권한만 가집니다:
 
   ```sql
@@ -628,12 +629,21 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_top_down TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_questions TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_items TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_answers TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_reveals TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_grades TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
 
-  이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 새 마이그레이션을 적용한 뒤 필요한 GRANT만 추가하세요. `0003_chart_lines`에는 위 `chart_lines` GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)을, `0009_practice_rr_preferences`에는 `GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;`를 한 번 실행합니다. 권한이 없으면 board는 해당 기능을 사용할 수 없습니다.
+  이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 새 마이그레이션을 적용한 뒤 필요한 GRANT만 추가하세요. `0003_chart_lines`에는 위 `chart_lines` GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)을, `0009_practice_rr_preferences`에는 `GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;`를 한 번 실행합니다. `0016_chart_lines_replay_as_of`는 기존 테이블 단위 `GRANT SELECT, INSERT ON factortrail.chart_lines`가 새 열 `replay_as_of`까지 덮으므로 새 GRANT가 필요 없고, `factortrail migrate`로 적용하기만 하면 됩니다(`ft_serve`의 INSERT 가능 여부는 DB 테스트 `TestServeRoleCanDrawAndRetireOnly`가 확인). 권한이 없으면 board는 해당 기능을 사용할 수 없습니다.
 
   `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`은 `migrate`에는 `ft_owner`, `serve`에는 `ft_serve`의 URL을 줍니다. `ft_serve`에는 DELETE·TRUNCATE·TRIGGER·CREATE 권한을 주지 않고, UPDATE는 `chart_lines.retired_at` 한 열에만 줍니다.
 - 가격과 확률은 정확한 10진 문자열이며, `context`의 가격도 문자열로 적어야 숫자 손실이 없습니다.
@@ -675,6 +685,19 @@ board 차트에서 연습하는 가상 포지션(hk 8872)은 실제 주문이 �
 
 `0006_chart_practice`는 기존 Factortrail 쓰기 DSN의 `factortrail.chart_practice`에 계획을 추가합니다. 기준 시각은 커서 봉의 시작 시각이며 저장 시각은 DB가 찍습니다. 마이그레이션 뒤 위의 SELECT·INSERT 및 시퀀스 권한을 부여합니다. AT 데이터는 읽기 전용입니다. `0009_practice_rr_preferences`는 로그인별 연습 거래의 손익비 입력값과 `rr_record_preferences`의 위험 비율·계좌 금액을 저장합니다. `ft_serve`에 위 preferences GRANT도 부여합니다.
 
+하향식 연습을 배포하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0015_chart_practice_top_down`을 적용하고 아래 권한을 부여합니다. 기록은 공용 연습 ID 시퀀스를 사용합니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_top_down TO ft_serve;
+GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ft_serve;
+```
+
+`0017_chart_practice_top_down_review`(hk 9272)는 하향식 연습에 `source`·`session_ref` 열과 추가만 가능한 손절 검토 테이블을 더합니다. 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를 실행하고 아래 권한을 부여합니다. 새 열은 기존 테이블 권한이 덮고, 검토 id는 같은 공용 연습 ID 시퀀스를 씁니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
+```
+
 컵앤핸들 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0007_chart_practice_cup_handle`을 적용하고, 아래 권한을 부여합니다. 새 버전은 박스와 컵앤핸들 테이블을 함께 조회합니다. 컵앤핸들은 기존 연습 기록의 ID 시퀀스를 사용합니다.
 
 ```sql
@@ -698,10 +721,182 @@ GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ft_serve;
 ```
 
 
-
 `practice_cup_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
 
+거짓 돌파 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0011_chart_practice_fakeout`을 적용합니다. 아래 GRANT는 실제 serve DSN의 역할에 부여합니다(`ft_serve`가 기본 예시). 새 버전은 기존 기록을 조회할 때도 새 테이블을 함께 읽습니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'SELECT')
+   AND has_table_privilege('ft_serve', 'factortrail.chart_practice_fakeout', 'INSERT')
+   AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
+   AS practice_fakeout_ready;
+```
+
+`practice_fakeout_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
+
 결과는 저장하지 않고 읽을 때마다 커서 다음 봉부터 기한까지 계산합니다. 자동 판정은 재생 커서까지의 봉으로 제한하며, **현재까지 결과 확인**은 해당 기록만 최신 마감 봉까지 확인합니다. 긴 구간과 오래된 기록은 이 동작으로 다시 조회할 수 있습니다. 상승은 고가로 목표, 저가로 접촉·손절을 보고 하락은 반대로 판단합니다. 첫 접촉과 목표의 순서를 같은 봉에서 알 수 없거나 같은 봉에 손절과 목표가 있으면 순서 불명입니다. 미접촉 시각은 기한의 마지막 봉이며 접촉·종가 이탈 시각은 각 수준에 처음 도달한 봉의 시작입니다. 집계율은 판정 완료 건을 분모로 쓰고 진행 중·자료 부족·순서 불명은 분모에서 뺍니다.
+
+### 차트 문제 (hk 9182)
+
+Claude가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 후 문항별로 채점합니다. 저장 위치는 같은 쓰기 DSN의 `factortrail` 스키마이며 마이그레이션 `0012_chart_quiz`가 표 다섯 개(`quiz_questions`, `quiz_items`, `quiz_answers`, `quiz_reveals`, `quiz_grades`)를 만듭니다. 다섯 표는 모두 **추가만** 됩니다: UPDATE·DELETE·TRUNCATE는 `serve` 역할에 GRANT가 없고 트리거(`ENABLE ALWAYS`)가 소유 역할에게도 거부합니다(소유자가 트리거를 끄는 경우는 위 예측 표와 같은 예외). `created_at`은 DB 시계가 찍고 클라이언트 값은 덮어씁니다.
+
+- 문제: `symbol`(`EXCHANGE:TICKER`), `tf`(`15m`·`1h`·`4h`·`12h`·`1d`), `cutoff_at`(운영자가 보는 데이터의 끝, 기록 시각 이전), `outcome_until`(정답을 판단하는 구간의 끝), `mode`(`resolved`는 `outcome_until`이 이미 지나야 함, `live`), `prompt`, 선택 `source_ref`·`round_key`, 문항 1–20개. 정답 전 봉은 `chart_bars_until`에 `cutoff_at`을 주어 읽습니다(`chart_bars_until`에는 `12h`가 없으므로 `12h` 문제는 `4h` 봉으로 봅니다).
+- 문항: `concept`(일반 기술적 분석 용어의 소문자 키), `lecture_tags`(번호, 비어 있어도 됨), `kind`, `answer_key`, `evidence`(근거 봉 시각·가격 1개 이상), `explanation`.
+
+| `kind` | `answer_key` | 자동 채점(`grader=auto`) |
+| --- | --- | --- |
+| `identify` | `{concept, anchors:[{bar_open_at, price?}], tolerance_pct?}` | 개념이 같고 키의 모든 지점이 같은 `tf` 2봉 이내·가격 허용 오차(기본 0.5%) 안이면 `correct`, 개념만 맞으면 `partial`, 아니면 `incorrect` |
+| `level` | `{field, price, tolerance_pct?}` — `field`는 `entry`·`stop`·`target`·`invalidation`·`box_top`·`box_bottom`·`neckline`·`tp1`·`tp2` | 허용 오차 안이면 `correct`, 아니면 `incorrect` |
+| `yes_no` | `{value}` | 일치 |
+| `choice` | `{options:[…], correct:[번호…]}` (0부터) | 고른 집합이 정확히 일치 |
+| `plan` | `{entry, stop, tp1, tp2?, r?, decision: enter\|wait\|pass, tolerance_pct?:{entry,stop,tp1,tp2}}` | `decision`이 다르면 `incorrect`; 같고 모든 가격이 가격별 허용 오차 안이며 R이 맞으면 `correct`, 아니면 `partial`. R은 `\|tp1−entry\| ÷ \|entry−stop\|`이며 키나 답 자체의 계획에서 계산한 값과 0.1 안이어야 합니다 |
+| `free` | `{text?}` | 없음. `claude` 채점만 |
+| `outcome_guess` | `{direction: up\|down\|range, first_hit?: target\|stop\|none}` | `resolved`만. 방향(키에 `first_hit`이 있으면 함께)이 맞으면 `correct`, 일부만 맞으면 `partial`. 서버는 봉을 읽지 않으며 키는 출제자가 `outcome_until` 구간을 보고 적은 판단입니다. `live`는 `direction`을 생략할 수 있고 자동 채점하지 않습니다 |
+
+- 답: `answered_by`(`operator`·`claude_for_operator`), 키와 같은 모양의 `answer`, `rationale`(`identify`는 필수). 근거 서술은 자동 채점하지 않고 `quiz_grade_record`의 `claude` 채점으로 남깁니다. 답 하나에 채점이 여러 개면 가장 나중 것이 현재 값입니다.
+- 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다.
+- 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다.
+- MCP 도구: `quiz_question_save`, `quiz_answer_record`, `quiz_reveal`, `quiz_grade_record`, `quiz_list`(`round_key`, `concept`, `lecture_tag`, `status`=`answered`\|`revealed`, `limit`), `quiz_get`. 오류는 `invalid_argument`, `not_found`, `rejected`, `store_unavailable`입니다.
+
+#### 도구가 커넥터에 나타나는 조건
+
+`quiz_*` 도구는 `chart_prediction_record`·`chart_bars_until`과 조건이 같습니다. **`retro` 프로필**(`--profile retro` 또는 `FACTORTRAIL_PROFILE=retro`)이고 **`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`이 비어 있지 않으면** 등록됩니다. 새 환경 변수·플래그·프로필 표 항목은 없습니다. `board` 프로필에서는 이 차트 문제 도구를 제공하지 않습니다.
+
+이 두 조건을 갖춘 인스턴스인데 claude.ai 커넥터 목록에 위 도구가 없으면 서버 설정이 숨기는 것이 아닙니다. 커넥터가 그 인스턴스의 `retro` `/mcp`를 가리키는지 확인하고, 커넥터를 다시 연결하거나 새 대화를 여세요(클라이언트가 이전 도구 목록을 들고 있는 경우). 커넥터 설정에서 도구를 꺼 두지 않았는지도 확인합니다.
+
+배포 순서:
+
+1. `0012_chart_quiz`가 든 이미지를 준비하고, 승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행합니다(아직 적용하지 않은 앞 마이그레이션도 함께 적용됩니다).
+2. 실제 serve DSN의 역할(`ft_serve`가 기본 예시)에 아래 권한을 부여합니다. 새 ID는 identity 열이라 시퀀스 GRANT는 필요 없습니다.
+
+   ```sql
+   GRANT SELECT, INSERT ON factortrail.quiz_questions, factortrail.quiz_items, factortrail.quiz_answers,
+       factortrail.quiz_reveals, factortrail.quiz_grades TO ft_serve;
+   SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AS quiz_ready
+   FROM unnest(ARRAY['quiz_questions', 'quiz_items', 'quiz_answers', 'quiz_reveals', 'quiz_grades']) AS t,
+        unnest(ARRAY['SELECT', 'INSERT']) AS p;
+   ```
+
+3. `quiz_ready`가 `true`인지 확인한 뒤 이미지를 승격하고 커넥터를 다시 연결합니다. 1·2를 빠뜨리면 도구는 목록에 보이지만 호출이 `store_unavailable`로 답합니다.
+
+### 내 매매 기준 (hk 9196)
+
+`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`을 설정하면 `board`와 `retro`의
+`/mcp`에 `criterion_save`, `criterion_get`, `criterion_list`,
+`criterion_set_state`가 등록됩니다. Board의 `/criteria`는 최신 버전의
+개념·시장·모의 계좌·상태를 보여 줍니다. 이 기준에는 봉을 평가하거나
+주문을 실행하는 기능이 없습니다.
+
+승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행해
+`0013_criteria`를 적용하고, 서비스 DSN의 역할에 아래 권한을 부여하세요.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
+GRANT USAGE ON SEQUENCE factortrail.criteria_id_seq TO ft_serve;
+```
+
+같은 키로 저장하면 다음 버전이 추가되고, 저장 시각과
+`criterion.<key>.v<version>` 전략 ID는 DB에서 정합니다. 상태 변경도
+새 버전을 추가합니다. `criterion_get`에 `key`와 선택 항목 `version`을
+주면 해당 버전을 조회합니다. 버전을 생략하면 최신 버전을 반환합니다.
+`criterion_list`는 키별 최신 버전을, `criterion_set_state`는
+`key`와 새 `state`를 받습니다. 상태는 `draft`, `active`, `paused`입니다.
+
+각 기준은 하나의 모의 계좌를 사용합니다. 시장과 계좌의 조합은
+`kr` → `kiwoom_mock`, `us` → `kiwoom_mock_us` 또는 `alpaca_paper`,
+`binance` → `binance_spot_demo`입니다. `watched_symbols`에 해당 시장의
+종목을 하나 이상 넣습니다. 시간봉은 `15m`, `1h`, `4h`, `12h`, `1d`입니다.
+선택 조건은 `allowed_structures`(문자열 목록), `min_r`(양수),
+`max_bars_between`(양의 정수), `min_box_height_pct`(0 초과 100 이하),
+`direction`(`long`, `short`, `both`)입니다. 목표는 양수 목록을 담은
+`r_multiple` 또는 `opposite_level`입니다. 위험 예산은 `fraction`
+(0 초과 1 이하, 0.01 = 1%) 또는 계좌 통화 기준의 양수 `fixed_amount`입니다.
+
+기준은 자동 생성되지 않습니다. Board에서는 로그인 후 연습 기록의
+“이 기록으로 기준 만들기”를 눌러 개념·종목·시간봉을 가져오고, 모의 계좌와
+나머지 규칙을 입력해 저장하세요. MCP에서는 다음 두 예시를 각각
+`criterion_save`에 전달할 수 있습니다.
+
+국내 거짓 돌파:
+
+```json
+{
+  "key": "kr-fakeout",
+  "concept": "fakeout",
+  "markets": ["kr"],
+  "watched_symbols": {"kr": ["005930"]},
+  "timeframes": ["1h"],
+  "conditions": {"min_r": 1.5, "direction": "both"},
+  "entry_rule": "close_back_inside",
+  "stop_rule": "beyond_extreme",
+  "targets": {"kind": "r_multiple", "r_multiples": [1, 2]},
+  "risk_per_trade": {"kind": "fraction", "value": 0.01},
+  "mock_account": "kiwoom_mock",
+  "state": "draft"
+}
+```
+
+바이낸스 현물 거짓 돌파:
+
+```json
+{
+  "key": "binance-fakeout",
+  "concept": "fakeout",
+  "markets": ["binance"],
+  "watched_symbols": {"binance": ["BTCUSDT"]},
+  "timeframes": ["1h", "4h"],
+  "conditions": {"direction": "long", "max_bars_between": 8},
+  "entry_rule": "retest",
+  "stop_rule": "box_edge",
+  "targets": {"kind": "opposite_level"},
+  "risk_per_trade": {"kind": "fixed_amount", "value": 20},
+  "mock_account": "binance_spot_demo",
+  "state": "draft"
+}
+```
+
+되돌리려면 `ft_owner`의 DSN으로 `factortrail migrate --down 0013_criteria`를
+실행하세요. 이 명령은 마지막으로 적용한 마이그레이션이며 두 기준 테이블이
+모두 비어 있을 때만 적용됩니다.
+
+### 거래 일지 (hk 9274)
+
+`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`을 설정하면 board 메뉴에 “거래 일지”가
+생기고 `/journal`, `/journal/new`, `/journal/{id}`를 쓸 수 있습니다. 기록은
+`factortrail.trade_journal_entries`에 버전 단위로 추가만 되며 최신 버전이
+현재 값이고 삭제는 `deleted=true`인 무덤 버전입니다. 저장할 때마다 같은
+`entry_id`에 다음 `version`이 추가됩니다. `source`는 지금 `manual`만 쓰고
+`live`·`practice`는 가져오기 작업용으로 비워 둡니다. R배수, 결과(`win`,
+`draw`, `loss`; `|R| < 0.05`는 `draw`), 손익(`pnl`이 비면 가격·수량·수수료로
+계산), 수익률은 저장하지 않고 Go에서 계산합니다. 복기 상태는 `draft`,
+`written`, `reviewed`이며 “복기 완료”는 `reviewed` 새 버전을 추가합니다.
+설정 태그는 `trade_journal_tags`에 소유자별 최대 30개 활성 라벨로 두며,
+1–20자이고 `0015`의 고정 근거 키 10개와 겹칠 수 없으며 `retired_at`만
+갱신하는 은퇴만 허용합니다.
+
+승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행해
+`0018_trade_journal`을 적용하고, 서비스 DSN의 역할에 아래 권한을
+부여하세요.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.trade_journal_entries TO ft_serve;
+GRANT SELECT, INSERT ON factortrail.trade_journal_tags TO ft_serve;
+GRANT UPDATE (retired_at) ON factortrail.trade_journal_tags TO ft_serve;
+GRANT USAGE ON SEQUENCE factortrail.trade_journal_entry_id_seq TO ft_serve;
+SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AND
+       has_column_privilege('ft_serve', 'factortrail.trade_journal_tags', 'retired_at', 'UPDATE') AND
+       has_sequence_privilege('ft_serve', 'factortrail.trade_journal_entry_id_seq', 'USAGE')
+       AS journal_ready
+FROM unnest(ARRAY['trade_journal_entries', 'trade_journal_tags']) AS t,
+     unnest(ARRAY['SELECT', 'INSERT']) AS p;
+```
+
+`journal_ready`가 `true`인지 확인한 뒤 승격합니다. 되돌리기 전에 거래 일지를
+켠 보드를 멈추거나 이전 이미지로 되돌린 뒤
+`factortrail migrate --down 0018_trade_journal`을 실행합니다. 이 되돌리기는
+두 표가 모두 비어 있을 때만 적용됩니다. DB 테스트(`internal/providers/predictions/journal_db_test.go`)는
+`FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며 CI에서 실행됩니다.
 
 ### Run-stored events
 

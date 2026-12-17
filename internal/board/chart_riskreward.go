@@ -61,7 +61,11 @@ func (s server) prepareRiskReward(r *http.Request, v *chartView) {
 	v.RiskReward = rr
 	if v.Practice == nil && s.plans != nil {
 		if sym := positionSymbol(v.Market, v.Symbol); sym != "" {
-			rr.Plans = s.planOptions(r.Context(), sym, lineCurrency(sym))
+			if v.plansRead {
+				rr.Plans = v.plans
+			} else {
+				rr.Plans = s.planOptions(r.Context(), sym, lineCurrency(sym))
+			}
 			if v.PosOn {
 				for _, plan := range rr.Plans {
 					if plan.Position {
@@ -117,6 +121,12 @@ func (s server) chartRiskReward(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPositionForm)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+		return
+	}
+	if form(r, "kind") == predictions.PracticeTopDown {
+		rows := topDownRiskPreview(form(r, "market"), form(r, "td_direction"), form(r, "td_entry"),
+			form(r, "td_stop"), form(r, "td_target"), form(r, "td_target2"))
+		s.render(w, r, "chart-top-down-risk", rows, http.StatusOK)
 		return
 	}
 	view := riskRewardPreview(r)

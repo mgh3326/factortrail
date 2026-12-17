@@ -35,10 +35,11 @@ type chartData struct {
 	Panes      []chartPane `json:"panes,omitempty"`
 	PanelKey   string      `json:"panel_key,omitempty"`
 	panelSlots []panelSlot
-	Pivots     []jPivot  `json:"pivots"`
-	Chan       *jChannel `json:"channel,omitempty"`
-	Fib        []jFib    `json:"fib,omitempty"`
-	Marks      []jMark   `json:"marks,omitempty"`
+	slots      *chartSlots // read by the fake-out detector
+	Pivots     []jPivot    `json:"pivots"`
+	Chan       *jChannel   `json:"channel,omitempty"`
+	Fib        []jFib      `json:"fib,omitempty"`
+	Marks      []jMark     `json:"marks,omitempty"`
 	// OB are the order block candidates, rule ob-v1 (hk 8861), at most the
 	// last 20, oldest first.
 	OB                []jOB  `json:"ob,omitempty"`
@@ -49,6 +50,8 @@ type chartData struct {
 	Patterns []jPattern `json:"patterns,omitempty"`
 	// Drawn are the operator's saved lines (hk 8843).
 	Drawn []jDrawn `json:"drawn,omitempty"`
+	// Fakeouts mark the confirmation bars of false breakouts (hk 9145).
+	Fakeouts []jFakeout `json:"fakeouts,omitempty"`
 	// Pos is the virtual position overlay: fills and live levels (hk 8872).
 	Pos *jPos `json:"pos,omitempty"`
 }
@@ -132,10 +135,14 @@ type jMark struct {
 }
 
 type chartInput struct {
-	bars       []chartBar
-	pivots     []autotrader.PivotRow
-	patterns   []chartseries.Pattern
-	fvgSwings  []chartseries.Pivot // chart sources without displayed pivots
+	bars      []chartBar
+	pivots    []autotrader.PivotRow
+	patterns  []chartseries.Pattern
+	fvgSwings []chartseries.Pivot // chart sources without displayed pivots
+	// series and swings are what patterns was detected from: the plotted bars
+	// and the neighbours before the window that confirm pivots at its left edge.
+	series     []chartseries.Bar
+	swings     []chartseries.Pivot
 	continuous bool
 	step       time.Duration
 	tf         string
@@ -466,8 +473,10 @@ func buildChartData(v *chartView, in chartInput) {
 		}
 	}
 	addFairValueGaps(v, d, fvgBars, fvgPivots)
+	d.slots = &chartSlots{continuous: continuous, slots: slots, slotTime: slotTime,
+		ob: obBars, obPivots: obPivots, fvg: fvgBars, fvgPivots: fvgPivots}
 
-	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf)
+	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf, obPivots...)
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
 	d.PanelKey = strconv.FormatUint(panelKey.Sum64(), 16)

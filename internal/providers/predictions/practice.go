@@ -39,6 +39,48 @@ type PracticeDoubleAnchors struct {
 	FirstShape, SecondShape, EntryStyle string
 }
 
+const PracticeFakeout = "fakeout"
+const PracticeTopDown = "top_down"
+
+// TopDownEvidenceKeys is the closed evidence checklist stored on a top_down
+// practice row. "other" is valid only with EvidenceOther text.
+var TopDownEvidenceKeys = []string{
+	"htf_trend_agrees", "htf_zone", "order_block", "fvg", "fakeout",
+	"sweep", "level", "channel", "pattern", "other",
+}
+
+// TopDownPracticeRow records one three-timeframe practice plan. Prices are
+// exact decimal strings. Outcomes are read-time observations and are never
+// written here.
+type TopDownPracticeRow struct {
+	ID                                int64
+	Market, Symbol                    string
+	HTF, HTFTrend, ZoneTF, TriggerTF  string
+	ZoneStartAt, ZoneEndAt, TriggerAt time.Time
+	ZoneTop, ZoneBottom               string
+	Direction                         string
+	Entry, Stop, Target, Target2      string
+	Deadline                          int
+	Evidence                          []string
+	EvidenceOther, Note, OwnerEmail   string
+	SavedAt                           time.Time
+}
+
+// PracticeBoundary snapshots the selected source and its exact price at the
+// confirmation bar. Price is a rational string because lines can interpolate
+// to a nonterminating decimal.
+type PracticeBoundary struct {
+	Key, Kind, Edge, Label, Price string
+	CreatedAt                     time.Time
+}
+
+type PracticeFakeoutPlan struct {
+	Boundary   PracticeBoundary
+	RetestBars int    // zero uses the next open
+	Target2    string // empty holds the second half
+	BreakEven  bool
+}
+
 // PracticeRow records the plan at a chart bar open. Prices are exact decimal
 // strings. Outcomes are read-time observations and are never written here.
 // Cup is nil except for a cup_handle row.
@@ -46,7 +88,7 @@ type PracticeRow struct {
 	ID                              int64
 	Market, Symbol, TF              string
 	OwnerEmail, RRSide, RREntry     string
-	RRStop, RRTarget                string
+	RRStop, RRTarget, LadderTarget2 string
 	Kind, Direction                 string
 	Top, Bottom, Stop, Target, Note string
 	Deadline                        int
@@ -54,9 +96,18 @@ type PracticeRow struct {
 	Cup                             *PracticeCupAnchors
 	Diamond                         *PracticeDiamondAnchors
 	Double                          *PracticeDoubleAnchors
+	Fakeout                         *PracticeFakeoutPlan
 }
 
 func (s *Store) InsertPractice(ctx context.Context, row PracticeRow) error {
+	if row.Kind == PracticeFakeout {
+		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_fakeout
+			(market, symbol, tf, direction, stop, target, deadline, note, cursor_at, owner_email, plan)
+			VALUES ($1, $2, $3, $4, $5::text::numeric, $6::text::numeric, $7, $8, $9, $10, $11::jsonb)`,
+			row.Market, row.Symbol, row.TF, row.Direction, row.Stop, row.Target,
+			row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.Fakeout)
+		return err
+	}
 	if d := row.Diamond; d != nil {
 		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_diamond
 			(market, symbol, tf, kind, direction, top, bottom, stop, target, deadline, note, cursor_at, owner_email, rr_side, rr_entry, rr_stop, rr_target,
@@ -97,13 +148,65 @@ func (s *Store) InsertPractice(ctx context.Context, row PracticeRow) error {
 		return err
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice
-		(market, symbol, tf, kind, direction, top, bottom, stop, target, deadline, note, cursor_at, owner_email, rr_side, rr_entry, rr_stop, rr_target)
+		(market, symbol, tf, kind, direction, top, bottom, stop, target, deadline, note, cursor_at, owner_email, rr_side, rr_entry, rr_stop, rr_target, ladder_target2)
 		VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7::text::numeric,
 		        $8::text::numeric, $9::text::numeric, $10, $11, $12, NULLIF($13, ''), NULLIF($14, ''),
-		        NULLIF($15, '')::text::numeric, NULLIF($16, '')::text::numeric, NULLIF($17, '')::text::numeric)`,
+		        NULLIF($15, '')::text::numeric, NULLIF($16, '')::text::numeric, NULLIF($17, '')::text::numeric, NULLIF($18, '')::text::numeric)`,
 		row.Market, row.Symbol, row.TF, row.Kind, row.Direction, row.Top, row.Bottom,
-		row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget)
+		row.Stop, row.Target, row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.RRSide, row.RREntry, row.RRStop, row.RRTarget, row.LadderTarget2)
 	return err
+}
+
+func (s *Store) InsertTopDownPractice(ctx context.Context, row TopDownPracticeRow) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_top_down
+		(market, symbol, htf, htf_trend, zone_tf, trigger_tf, zone_start_at, zone_end_at,
+		 zone_top, zone_bottom, trigger_at, direction, entry, stop, target, target2,
+		 deadline, evidence, evidence_other, note, owner_email)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+		        $9::text::numeric, $10::text::numeric, $11, $12,
+		        $13::text::numeric, $14::text::numeric, $15::text::numeric, NULLIF($16, '')::text::numeric,
+		        $17, $18, $19, $20, $21)`,
+		row.Market, row.Symbol, row.HTF, row.HTFTrend, row.ZoneTF, row.TriggerTF, row.ZoneStartAt, row.ZoneEndAt,
+		row.ZoneTop, row.ZoneBottom, row.TriggerAt, row.Direction, row.Entry, row.Stop, row.Target, row.Target2,
+		row.Deadline, row.Evidence, row.EvidenceOther, row.Note, row.OwnerEmail)
+	return err
+}
+
+const topDownPracticeColumns = `id, market, symbol, htf, htf_trend, zone_tf, trigger_tf,
+	zone_start_at, zone_end_at, zone_top::text, zone_bottom::text, trigger_at,
+	direction, entry::text, stop::text, target::text, COALESCE(target2::text, ''),
+	deadline, evidence, evidence_other, note, owner_email, saved_at`
+
+func (s *Store) ListTopDownPractice(ctx context.Context, owner, market, symbol string, beforeID int64, limit int) ([]TopDownPracticeRow, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+topDownPracticeColumns+`
+		FROM factortrail.chart_practice_top_down
+		WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
+		  AND market = $2 AND symbol = $3
+		  AND ($4::bigint = 0 OR id < $4)
+		ORDER BY id DESC LIMIT $5`, owner, market, symbol, beforeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, collectTopDownPracticeRow)
+}
+
+func (s *Store) ListOwnedTopDownPractice(ctx context.Context, owner string) ([]TopDownPracticeRow, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+topDownPracticeColumns+`
+		FROM factortrail.chart_practice_top_down
+		WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
+		ORDER BY id DESC`, owner)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, collectTopDownPracticeRow)
+}
+
+func collectTopDownPracticeRow(r pgx.CollectableRow) (row TopDownPracticeRow, err error) {
+	err = r.Scan(&row.ID, &row.Market, &row.Symbol, &row.HTF, &row.HTFTrend, &row.ZoneTF, &row.TriggerTF,
+		&row.ZoneStartAt, &row.ZoneEndAt, &row.ZoneTop, &row.ZoneBottom, &row.TriggerAt,
+		&row.Direction, &row.Entry, &row.Stop, &row.Target, &row.Target2,
+		&row.Deadline, &row.Evidence, &row.EvidenceOther, &row.Note, &row.OwnerEmail, &row.SavedAt)
+	return row, err
 }
 
 // ListOwnedPractice returns this login's practice records and counts rows that
@@ -113,26 +216,26 @@ func (s *Store) ListOwnedPractice(ctx context.Context, owner string) ([]Practice
 	rows, err := s.pool.Query(ctx, `SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text,
 		stop::text, target::text, deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
-		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], NULL::jsonb
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], NULL::jsonb, NULL::jsonb, COALESCE(ladder_target2::text, '')
 		FROM factortrail.chart_practice WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text,
 		stop::text, target::text, deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
-		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], double_anchors
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], double_anchors, NULL::jsonb, ''::text
 		FROM factortrail.chart_practice_double WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text, stop::text, target::text,
 		deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
 		cup_left_at, cup_left::text, cup_bottom_at, cup_bottom::text, cup_right_at, cup_right::text,
-		cup_handle_at, cup_handle::text, NULL::timestamptz[], NULL::text[], NULL::jsonb
+		cup_handle_at, cup_handle::text, NULL::timestamptz[], NULL::text[], NULL::jsonb, NULL::jsonb, ''::text
 		FROM factortrail.chart_practice_cup_handle WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text, bottom::text, stop::text, target::text,
 		deadline, note, cursor_at, saved_at, owner_email, rr_side, rr_entry::text, rr_stop::text, rr_target::text,
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
 		NULL::timestamptz, NULL::text, ARRAY[start_at, high_at, low_at, lower_high_at, higher_low_at],
-		ARRAY[start_price::text, apex_high::text, apex_low::text, lower_high::text, higher_low::text], NULL::jsonb
+		ARRAY[start_price::text, apex_high::text, apex_low::text, lower_high::text, higher_low::text], NULL::jsonb, NULL::jsonb, ''::text
 		FROM factortrail.chart_practice_diamond WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1
 		ORDER BY id DESC`, owner)
 	if err != nil {
@@ -176,27 +279,32 @@ func (s *Store) ListPractice(ctx context.Context, owner, market, symbol string) 
 	rows, err := s.pool.Query(ctx, `SELECT id, market, symbol, tf, kind, direction, top::text,
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
-		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], NULL::jsonb
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], NULL::jsonb, NULL::jsonb, COALESCE(ladder_target2::text, '')
 		FROM factortrail.chart_practice WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text,
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text,
-		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], double_anchors
+		NULL::timestamptz, NULL::text, NULL::timestamptz, NULL::text, NULL::timestamptz[], NULL::text[], double_anchors, NULL::jsonb, ''::text
 		FROM factortrail.chart_practice_double WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1) AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text,
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		cup_left_at, cup_left::text, cup_bottom_at, cup_bottom::text,
-		cup_right_at, cup_right::text, cup_handle_at, cup_handle::text, NULL, NULL, NULL::jsonb
+		cup_right_at, cup_right::text, cup_handle_at, cup_handle::text, NULL, NULL, NULL::jsonb, NULL::jsonb, ''::text
 		FROM factortrail.chart_practice_cup_handle WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, top::text,
 		bottom::text, stop::text, target::text, deadline, note, cursor_at, saved_at, COALESCE(owner_email, ''), COALESCE(rr_side, ''), COALESCE(rr_entry::text, ''), COALESCE(rr_stop::text, ''), COALESCE(rr_target::text, ''),
 		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 		ARRAY[start_at, high_at, low_at, lower_high_at, higher_low_at],
-		ARRAY[start_price::text, apex_high::text, apex_low::text, lower_high::text, higher_low::text], NULL::jsonb
+		ARRAY[start_price::text, apex_high::text, apex_low::text, lower_high::text, higher_low::text], NULL::jsonb, NULL::jsonb, ''::text
 		FROM factortrail.chart_practice_diamond WHERE (translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 OR owner_email IS NULL) AND market = $2 AND symbol = $3
+		UNION ALL
+		SELECT id, market, symbol, tf, 'fakeout', direction, '', '', stop::text, target::text,
+		deadline, note, cursor_at, saved_at, owner_email, '', '', '', '',
+		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL::jsonb, plan, ''::text
+		FROM factortrail.chart_practice_fakeout WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 AND market = $2 AND symbol = $3
 		ORDER BY id DESC`, owner, market, symbol)
 	if err != nil {
 		return nil, err
@@ -214,7 +322,7 @@ func collectPracticeRow(r pgx.CollectableRow) (p PracticeRow, err error) {
 	err = r.Scan(&p.ID, &p.Market, &p.Symbol, &p.TF, &p.Kind, &p.Direction, &p.Top,
 		&p.Bottom, &p.Stop, &p.Target, &p.Deadline, &p.Note, &p.CursorAt, &p.SavedAt,
 		&p.OwnerEmail, &p.RRSide, &p.RREntry, &p.RRStop, &p.RRTarget,
-		&leftAt, &left, &bottomAt, &bottom, &rightAt, &right, &handleAt, &handle, &times, &prices, &p.Double)
+		&leftAt, &left, &bottomAt, &bottom, &rightAt, &right, &handleAt, &handle, &times, &prices, &p.Double, &p.Fakeout, &p.LadderTarget2)
 	if err != nil {
 		return
 	}

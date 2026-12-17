@@ -69,6 +69,11 @@ func TestChartFVGBoxAndHistoryRender(t *testing.T) {
 		"상단 접촉 · 01-02 17:00 KST", "중간 접촉 · 01-02 18:00 KST",
 		"하단 접촉 · 01-02 19:00 KST", "종가 이탈 · 01-02 19:00 KST",
 		"반대편 재접촉 · 01-02 20:00 KST")
+	if gap.T1 != "150" || gap.T1Y != 150 {
+		t.Fatalf("FVG T1 = %q / %v", gap.T1, gap.T1Y)
+	}
+	requireText(t, body, "<th scope=\"col\">T1</th>", "반대편 재접촉 · 01-02 20:00 KST</div></td><td>150</td>")
+
 	r := httptestGet(h, "/symbol/chart/data?market=upbit&symbol=KRW-BTC&tf=1h")
 	requireText(t, r.Body.String(), `data-fvg=\"bull\"`, `"fvg":[{"rule":"fvg-v1"`)
 }

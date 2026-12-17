@@ -32,6 +32,8 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ",
 		"GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ",
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_top_down TO ",
 		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ",
 	} {
 		if _, err := owner.pool.Exec(ctx, grant+role); err != nil {
@@ -219,4 +221,70 @@ func TestDoublePracticeUsesOwnedRiskColumns(t *testing.T) {
 			t.Fatalf("owned double round trip: %+v, anchors %+v", got, got.Double)
 		}
 	}
+}
+
+func TestPracticeFakeoutStoreRoundTrip(t *testing.T) {
+	owner := migrated(t)
+	store := practiceServeStore(t, owner)
+	ctx := context.Background()
+	cursor := time.Date(2026, 1, 5, 3, 0, 0, 0, time.UTC)
+	plan := PracticeFakeoutPlan{Boundary: PracticeBoundary{
+		Key: "line:7:upper", Kind: KindChannel, Edge: "upper", Label: "채널 상단",
+		Price: "100/3", CreatedAt: cursor.Add(-time.Hour),
+	}, RetestBars: 3, Target2: "55", BreakEven: true}
+	want := PracticeRow{
+		Kind: PracticeFakeout, Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Direction: "bull",
+		Stop: "30", Target: "40", Deadline: 180, CursorAt: cursor, Note: "거짓 돌파",
+		OwnerEmail: "Owner@example.com", Fakeout: &plan,
+	}
+	if err := store.InsertPractice(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.ListPractice(ctx, "owner@example.com", want.Market, want.Symbol)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("read fakeout: %+v, %v", rows, err)
+	}
+	got := rows[0]
+	if !reflect.DeepEqual(got.Fakeout, &plan) || got.Kind != want.Kind || got.Direction != want.Direction ||
+		got.Stop != want.Stop || got.Target != want.Target || !got.CursorAt.Equal(want.CursorAt) || got.ID <= 0 || got.SavedAt.IsZero() {
+		t.Fatalf("saved fakeout: %+v, plan %+v", got, got.Fakeout)
+	}
+	if other, err := store.ListPractice(ctx, "other@example.com", want.Market, want.Symbol); err != nil || len(other) != 0 {
+		t.Fatalf("record exposed to another principal: %+v, %v", other, err)
+	}
+	if _, err := owner.pool.Exec(ctx, "UPDATE factortrail.chart_practice_fakeout SET note = 'changed' WHERE id = $1", got.ID); err == nil {
+		t.Fatal("fakeout record accepted an update")
+	}
+}
+
+func TestPracticeLadderTargetRoundTrip(t *testing.T) {
+	s := practiceServeStore(t, migrated(t))
+	ctx := context.Background()
+	const owner = "owner@example.com"
+	row := PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: "fvg", Direction: "bull",
+		Top: "12", Bottom: "10", Stop: "9", Target: "20",
+		RRSide: "long", RREntry: "12", RRStop: "9", RRTarget: "26",
+		Deadline: 4, CursorAt: time.Date(2026, 1, 5, 3, 0, 0, 0, time.UTC), OwnerEmail: owner,
+	}
+	if err := s.InsertPractice(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	row.LadderTarget2 = "24"
+	if err := s.InsertPractice(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	check := func(rows []PracticeRow, err error) {
+		t.Helper()
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("rows = %+v, %v", rows, err)
+		}
+		if rows[0].LadderTarget2 != "24" || rows[1].LadderTarget2 != "" ||
+			rows[0].RRTarget != "26" || rows[1].RRTarget != "26" {
+			t.Fatalf("independent targets did not round trip: %+v", rows)
+		}
+	}
+	check(s.ListPractice(ctx, owner, row.Market, row.Symbol))
+	rows, _, err := s.ListOwnedPractice(ctx, owner)
+	check(rows, err)
 }

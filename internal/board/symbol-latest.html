@@ -1,9 +1,8 @@
 {{define "symbol-latest"}}
 {{template "start" .Symbol}}
 <a class="back" href="{{.Back}}">‹ 후보 점수표</a>
-<h1>{{if .Name}}{{.Name}}{{else}}{{.Symbol}}{{end}}</h1>
-{{if .Name}}<p class="symbol-code">{{.Symbol}}</p>{{end}}
-{{template "first-screen" .First}}
+{{template "symbol-title" .}}
+{{with .FirstSlot}}{{template "symbol-slot" .}}{{else}}{{template "first-screen" .First}}{{end}}
 {{with pivotChartURL .Market .Symbol}}<script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
 <script defer src="{{asset "chart.js"}}"></script>
 <section id="symbol-chart" class="panel chart" hx-get="{{.}}" hx-trigger="load" hx-swap="outerHTML"><p class="muted" role="status">차트 불러오는 중</p></section>{{end}}
@@ -11,8 +10,8 @@
 <details class="symbol-more">
 <summary>상세 자료 · 시세·분봉·리서치</summary>
 <p class="muted">최신 시세와 분봉 · 저장 점수 없음</p>
-{{template "price-minutes" .Prices}}
-{{template "research-context" .Context}}
+{{with .PricesSlot}}{{template "symbol-wait" .}}{{else}}{{template "price-minutes" .Prices}}{{end}}
+{{with .ResearchSlot}}{{template "symbol-wait" .}}{{else}}{{template "research-context" .Context}}{{end}}
 </details>
 {{template "end"}}
 {{end}}

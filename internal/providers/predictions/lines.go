@@ -24,6 +24,17 @@ const (
 // MaxLabel is the longest line label, in characters.
 const MaxLabel = 200
 
+// Line mode filters for ListLines: live lines have no replay_as_of, replay
+// lines carry one, and all returns both.
+const (
+	LineModeLive   = "live"
+	LineModeReplay = "replay"
+	LineModeAll    = "all"
+)
+
+// replayAsOfFloor is the earliest replay point a line may carry.
+var replayAsOfFloor = time.Date(2017, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // Anchor is one point of a line: a bar open time, aligned to the line's
 // timeframe in UTC, and an exact decimal price.
 type Anchor struct {
@@ -46,35 +57,44 @@ func AnchorCount(kind string) int {
 }
 
 // Line is what a caller saves. There is no created_at: the database stamps it.
-// For a trend or channel the first two anchors are the base line; for a
-// channel the third is a point on the parallel line.
+// ReplayAsOf, when set, is the past replay point the line belongs to; it must
+// not be before 2017-01-01 and every anchor must be at or before it. For a
+// trend or channel the first two anchors are the base line; for a channel the
+// third is a point on the parallel line.
 type Line struct {
-	Symbol  string
-	TF      string
-	Kind    string
-	Anchors []Anchor
-	Label   string
+	Symbol     string
+	TF         string
+	Kind       string
+	Anchors    []Anchor
+	Label      string
+	ReplayAsOf *time.Time
 }
 
 // LineRow is a stored line. Prices are the stored decimal text.
 type LineRow struct {
-	ID        int64      `json:"id"`
-	CreatedAt time.Time  `json:"created_at"`
-	Symbol    string     `json:"symbol"`
-	TF        string     `json:"tf"`
-	Kind      string     `json:"kind"`
-	Anchors   []Anchor   `json:"anchors"`
-	Label     *string    `json:"label"`
-	RetiredAt *time.Time `json:"retired_at"`
+	ID         int64      `json:"id"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ReplayAsOf *time.Time `json:"replay_as_of,omitempty"`
+	Symbol     string     `json:"symbol"`
+	TF         string     `json:"tf"`
+	Kind       string     `json:"kind"`
+	Anchors    []Anchor   `json:"anchors"`
+	Label      *string    `json:"label"`
+	RetiredAt  *time.Time `json:"retired_at"`
 }
 
 // LineFilter selects lines for ListLines. Empty fields do not filter; retired
-// lines are left out unless IncludeRetired is set.
+// lines are left out unless IncludeRetired is set. Mode empty means live.
 type LineFilter struct {
 	Symbol         string
 	TF             string
 	IncludeRetired bool
+	Mode           string
 	Limit          int
+	// AsOf selects lines active before this cutoff, including lines since
+	// retired; a replay line's active-from time is its replay_as_of.
+	AsOf           *time.Time
+	AnchorsThrough *time.Time
 }
 
 // Validate checks a list filter.
@@ -86,6 +106,11 @@ func (f LineFilter) Validate() error {
 		if _, ok := Timeframes[f.TF]; !ok {
 			return invalid("tf must be 15m, 1h, 4h or 1d")
 		}
+	}
+	switch f.Mode {
+	case "", LineModeLive, LineModeReplay, LineModeAll:
+	default:
+		return invalid("mode must be live, replay or all")
 	}
 	if f.Limit < 0 || f.Limit > MaxListLimit {
 		return invalid("limit is 1 to %d", MaxListLimit)
@@ -136,12 +161,23 @@ func (l Line) Validate() error {
 	if len(l.Anchors) != want {
 		return invalid("a %s line takes %d anchor(s)", l.Kind, want)
 	}
+	if l.ReplayAsOf != nil {
+		if l.ReplayAsOf.IsZero() {
+			return invalid("as_of must be set")
+		}
+		if l.ReplayAsOf.Before(replayAsOfFloor) {
+			return invalid("as_of must not be before 2017-01-01")
+		}
+	}
 	secs := int64(step / time.Second)
 	times := make([]int64, want)
 	prices := make([]*big.Rat, want)
 	for i, a := range l.Anchors {
 		if a.At.IsZero() || a.At.Nanosecond() != 0 || a.At.Unix()%secs != 0 {
 			return invalid("anchor %d time must be aligned to %s in UTC", i+1, l.TF)
+		}
+		if l.ReplayAsOf != nil && a.At.After(*l.ReplayAsOf) {
+			return invalid("anchor %d time must be at or before as_of", i+1)
 		}
 		p, ok := positiveDecimal(a.Price)
 		if !ok {
@@ -168,11 +204,11 @@ func (l Line) Validate() error {
 	return nil
 }
 
-const lineColumns = `id, created_at, symbol, tf, kind, t1, p1::text, t2, p2::text, t3, p3::text, label, retired_at`
+const lineColumns = `id, created_at, replay_as_of, symbol, tf, kind, t1, p1::text, t2, p2::text, t3, p3::text, label, retired_at`
 
-const insertLineSQL = `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1, t2, p2, t3, p3, label)
+const insertLineSQL = `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1, t2, p2, t3, p3, label, replay_as_of)
 	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::text::numeric,
-		$6::timestamptz, $7::text::numeric, $8::timestamptz, $9::text::numeric, $10::text)
+		$6::timestamptz, $7::text::numeric, $8::timestamptz, $9::text::numeric, $10::text, $11::timestamptz)
 	RETURNING ` + lineColumns
 
 // InsertLine validates l, writes it and returns the stored row. created_at
@@ -190,7 +226,12 @@ func (s *Store) InsertLine(ctx context.Context, l Line) (LineRow, error) {
 		at, price := a.At.UTC(), a.Price
 		t[i], p[i] = &at, &price
 	}
-	row, err := scanLine(s.pool.QueryRow(ctx, insertLineSQL, l.Symbol, l.TF, l.Kind, t[0], p[0], t[1], p[1], t[2], p[2], nullable(l.Label)))
+	var replay *time.Time
+	if l.ReplayAsOf != nil {
+		at := l.ReplayAsOf.UTC()
+		replay = &at
+	}
+	row, err := scanLine(s.pool.QueryRow(ctx, insertLineSQL, l.Symbol, l.TF, l.Kind, t[0], p[0], t[1], p[1], t[2], p[2], nullable(l.Label), replay))
 	if err != nil {
 		return LineRow{}, mapError(err)
 	}
@@ -201,14 +242,23 @@ const listLinesSQL = `SELECT ` + lineColumns + `
 	FROM factortrail.chart_lines
 	WHERE ($1::text IS NULL OR symbol = $1::text)
 	  AND ($2::text IS NULL OR tf = $2::text)
-	  AND ($3::boolean OR retired_at IS NULL)
+	  AND ($7::text = 'all'
+	       OR ($7::text = 'live' AND replay_as_of IS NULL)
+	       OR ($7::text = 'replay' AND replay_as_of IS NOT NULL))
+	  AND (($5::timestamptz IS NULL AND ($3::boolean OR retired_at IS NULL))
+	       OR (COALESCE(replay_as_of, created_at) < $5 AND (retired_at IS NULL OR retired_at > $5)))
+	  AND ($6::timestamptz IS NULL OR GREATEST(t1, t2, t3) <= $6)
 	ORDER BY created_at DESC, id DESC
 	LIMIT $4::int`
 
-// ListLines returns lines newest first.
+// ListLines returns lines newest first. Mode empty lists live lines only.
 func (s *Store) ListLines(ctx context.Context, f LineFilter) ([]LineRow, error) {
 	if err := f.Validate(); err != nil {
 		return nil, err
+	}
+	mode := f.Mode
+	if mode == "" {
+		mode = LineModeLive
 	}
 	limit := f.Limit
 	if limit == 0 {
@@ -216,7 +266,7 @@ func (s *Store) ListLines(ctx context.Context, f LineFilter) ([]LineRow, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listLinesSQL, nullable(f.Symbol), nullable(f.TF), f.IncludeRetired, limit)
+	rows, err := s.pool.Query(ctx, listLinesSQL, nullable(f.Symbol), nullable(f.TF), f.IncludeRetired, limit, f.AsOf, f.AnchorsThrough, mode)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -273,11 +323,15 @@ func scanLine(r pgx.Row) (LineRow, error) {
 	var row LineRow
 	var t [3]*time.Time
 	var p [3]*string
-	err := r.Scan(&row.ID, &row.CreatedAt, &row.Symbol, &row.TF, &row.Kind, &t[0], &p[0], &t[1], &p[1], &t[2], &p[2], &row.Label, &row.RetiredAt)
+	err := r.Scan(&row.ID, &row.CreatedAt, &row.ReplayAsOf, &row.Symbol, &row.TF, &row.Kind, &t[0], &p[0], &t[1], &p[1], &t[2], &p[2], &row.Label, &row.RetiredAt)
 	if err != nil {
 		return LineRow{}, err
 	}
 	row.CreatedAt = row.CreatedAt.UTC()
+	if row.ReplayAsOf != nil {
+		at := row.ReplayAsOf.UTC()
+		row.ReplayAsOf = &at
+	}
 	if row.RetiredAt != nil {
 		at := row.RetiredAt.UTC()
 		row.RetiredAt = &at

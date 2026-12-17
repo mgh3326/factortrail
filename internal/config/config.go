@@ -104,7 +104,7 @@ Chart predictions (Factortrail's own factortrail schema; AT tables stay read-onl
   ` + EnvPredictionsPostgresDSN + `
                        write pool URL of the factortrail schema, same rules as the board
                        DSN. Set: the retro profile lists chart_prediction_record,
-                       chart_prediction_list, chart_prediction_scores and chart_bars_until
+                       chart_prediction_list, chart_prediction_scores, chart_bars_until and chart_structure_until
                        and trade_plan_record, trade_plan_list and trade_plan_scores,
                        and the board lists trade plans on /plans and marks predictions on its 1h symbol chart. Unset:
                        those tools are not registered and the chart shows no predictions. ` + "`factortrail migrate`" + ` must run with the schema owner's

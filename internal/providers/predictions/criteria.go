@@ -1,0 +1,183 @@
+package predictions
+
+import (
+	"encoding/json"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+var (
+	criterionConcepts = []string{"fakeout", "order_block", "fvg", "liquidity_sweep", "adam_eve", "diamond", "cup_handle", "head_shoulders", "trendline"}
+	criterionTFs      = []string{"15m", "1h", "4h", "12h", "1d"}
+	criterionAccounts = map[string]string{
+		"kiwoom_mock": "kr", "kiwoom_mock_us": "us", "binance_spot_demo": "binance", "alpaca_paper": "us",
+	}
+	criterionKeyPattern    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	criterionSymbolPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9._:-]{0,39}$`)
+)
+
+// CriterionError is the closed set of errors returned to callers for criteria.
+type CriterionError string
+
+const (
+	CriterionInvalidArgument      CriterionError = "invalid_argument"
+	CriterionInvalidConcept       CriterionError = "invalid_concept"
+	CriterionInvalidMarketAccount CriterionError = "invalid_market_account"
+	CriterionInvalidConditions    CriterionError = "invalid_conditions"
+	CriterionInvalidRules         CriterionError = "invalid_rules"
+	CriterionInvalidRisk          CriterionError = "invalid_risk"
+	CriterionInvalidState         CriterionError = "invalid_state"
+	CriterionNotFound             CriterionError = "not_found"
+	CriterionStoreUnavailable     CriterionError = "store_unavailable"
+)
+
+func (e CriterionError) Error() string { return string(e) }
+
+func CriterionConcepts() []string   { return slices.Clone(criterionConcepts) }
+func CriterionTimeframes() []string { return slices.Clone(criterionTFs) }
+
+func ValidCriterionConcept(concept string) bool { return slices.Contains(criterionConcepts, concept) }
+
+type CriterionConditions struct {
+	AllowedStructures []string `json:"allowed_structures,omitempty"`
+	MinR              *float64 `json:"min_r,omitempty"`
+	MaxBarsBetween    *int     `json:"max_bars_between,omitempty"`
+	MinBoxHeightPct   *float64 `json:"min_box_height_pct,omitempty"`
+	Direction         string   `json:"direction,omitempty"`
+}
+
+func (c *CriterionConditions) UnmarshalJSON(data []byte) error {
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(data, &keys) != nil || keys == nil {
+		return CriterionInvalidConditions
+	}
+	for key, value := range keys {
+		switch key {
+		case "allowed_structures", "min_r", "max_bars_between", "min_box_height_pct", "direction":
+			if string(value) != "null" {
+				continue
+			}
+		}
+		return CriterionInvalidConditions
+	}
+	type fields CriterionConditions
+	var decoded fields
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return CriterionInvalidConditions
+	}
+	if _, present := keys["direction"]; present && decoded.Direction == "" {
+		return CriterionInvalidConditions
+	}
+	*c = CriterionConditions(decoded)
+	return nil
+}
+
+type CriterionTargets struct {
+	Kind       string    `json:"kind" jsonschema:"r_multiple or opposite_level."`
+	RMultiples []float64 `json:"r_multiples,omitempty" jsonschema:"Positive R multiples in target order. Supply for r_multiple only."`
+}
+
+type CriterionRisk struct {
+	Kind  string  `json:"kind" jsonschema:"fraction or fixed_amount."`
+	Value float64 `json:"value"`
+}
+
+// CriterionDraft is a complete snapshot. The store derives all version metadata.
+type CriterionDraft struct {
+	Key            string              `json:"key" jsonschema:"Lowercase key beginning with a letter. Reuse the key to append a version."`
+	Concept        string              `json:"concept" jsonschema:"fakeout, order_block, fvg, liquidity_sweep, adam_eve, diamond, cup_handle, head_shoulders or trendline."`
+	Markets        []string            `json:"markets" jsonschema:"One market served by the mock account: kr, us, or binance."`
+	WatchedSymbols map[string][]string `json:"watched_symbols" jsonschema:"Map from market to watched symbols, for example {\"kr\":[\"005930\"]}."`
+	Timeframes     []string            `json:"timeframes" jsonschema:"One or more of 15m, 1h, 4h, 12h, and 1d."`
+	Conditions     CriterionConditions `json:"conditions"`
+	EntryRule      string              `json:"entry_rule" jsonschema:"retest, close_back_inside, or limit_at_level."`
+	StopRule       string              `json:"stop_rule" jsonschema:"beyond_extreme or box_edge."`
+	Targets        CriterionTargets    `json:"targets"`
+	Risk           CriterionRisk       `json:"risk_per_trade"`
+	MockAccount    string              `json:"mock_account"`
+	State          string              `json:"state" jsonschema:"draft, active, or paused."`
+	Note           string              `json:"note,omitempty"`
+}
+
+type CriterionVersion struct {
+	CriterionDraft
+	CriterionID int64     `json:"criterion_id"`
+	Version     int       `json:"version"`
+	CreatedAt   time.Time `json:"created_at"`
+	StrategyID  string    `json:"strategy_id"`
+}
+
+func ValidCriterionState(state string) bool {
+	return state == "draft" || state == "active" || state == "paused"
+}
+
+func (d CriterionDraft) Validate() error {
+	if !criterionKeyPattern.MatchString(d.Key) || len(d.Note) > 4000 || strings.ContainsRune(d.Note, 0) {
+		return CriterionInvalidArgument
+	}
+	if !ValidCriterionConcept(d.Concept) {
+		return CriterionInvalidConcept
+	}
+	market, validAccount := criterionAccounts[d.MockAccount]
+	// Each currently supported mock account serves exactly one market.
+	if !validAccount || len(d.Markets) != 1 || d.Markets[0] != market {
+		return CriterionInvalidMarketAccount
+	}
+	symbols := d.WatchedSymbols[market]
+	if len(d.WatchedSymbols) != 1 || len(symbols) == 0 || len(symbols) > 100 ||
+		!criterionUnique(symbols, criterionSymbolPattern.MatchString) ||
+		len(d.Timeframes) == 0 || !criterionUnique(d.Timeframes, func(tf string) bool { return slices.Contains(criterionTFs, tf) }) {
+		return CriterionInvalidArgument
+	}
+	c := d.Conditions
+	if len(c.AllowedStructures) > 100 ||
+		!criterionUnique(c.AllowedStructures, func(s string) bool {
+			return strings.TrimSpace(s) != "" && !strings.ContainsRune(s, 0) && len(s) <= 80
+		}) ||
+		(c.MinR != nil && !criterionPositive(*c.MinR)) ||
+		(c.MaxBarsBetween != nil && (*c.MaxBarsBetween <= 0 || *c.MaxBarsBetween > math.MaxInt32)) ||
+		(c.MinBoxHeightPct != nil && (!criterionPositive(*c.MinBoxHeightPct) || *c.MinBoxHeightPct > 100)) ||
+		(c.Direction != "" && c.Direction != "long" && c.Direction != "short" && c.Direction != "both") {
+		return CriterionInvalidConditions
+	}
+	if !slices.Contains([]string{"retest", "close_back_inside", "limit_at_level"}, d.EntryRule) ||
+		!slices.Contains([]string{"beyond_extreme", "box_edge"}, d.StopRule) || !d.Targets.valid() {
+		return CriterionInvalidRules
+	}
+	if !criterionPositive(d.Risk.Value) ||
+		!((d.Risk.Kind == "fraction" && d.Risk.Value <= 1) || d.Risk.Kind == "fixed_amount") {
+		return CriterionInvalidRisk
+	}
+	if !ValidCriterionState(d.State) {
+		return CriterionInvalidState
+	}
+	return nil
+}
+
+func (t CriterionTargets) valid() bool {
+	switch t.Kind {
+	case "opposite_level":
+		return len(t.RMultiples) == 0
+	case "r_multiple":
+		return len(t.RMultiples) > 0 && len(t.RMultiples) <= 20 &&
+			criterionUnique(t.RMultiples, criterionPositive)
+	default:
+		return false
+	}
+}
+
+func criterionPositive(n float64) bool { return n > 0 && !math.IsInf(n, 0) }
+
+func criterionUnique[T comparable](values []T, valid func(T) bool) bool {
+	seen := make(map[T]bool, len(values))
+	for _, value := range values {
+		if seen[value] || !valid(value) {
+			return false
+		}
+		seen[value] = true
+	}
+	return true
+}

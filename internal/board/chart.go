@@ -17,6 +17,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 // WithChart enables charts from fillwire or stored PostgreSQL bars.
@@ -28,14 +29,7 @@ const chartMaxPage = 4
 
 const chartMaxSlot = 1500
 
-var chartTimeframes = []struct {
-	TF, Label string
-	Days      int
-	Step      time.Duration
-}{
-	{"1h", "1h", 14, time.Hour},
-	{"1d", "1d", 180, 24 * time.Hour},
-}
+var chartTimeframes = topdown.Timeframes
 
 type chartSwitch struct {
 	Label, URL string
@@ -65,15 +59,25 @@ type chartView struct {
 	FVGWideRows []chartFVGRow
 	// PatternRows lists every pattern-v1 candidate, newest first.
 	PatternRows []chartPatternRow
+	// FakeoutOn says the chart takes false-breakout signals, found or not.
+	FakeoutOn bool
+	// FakeoutRows are the false-breakout signals, newest first.
+	FakeoutRows []fakeoutRow
+	// FakeoutErr says why the signals could not be computed.
+	FakeoutErr  string
 	Practice    *practiceView
 	PracticeURL string
+	TopDown     *topDownView
+	TopDownURL  string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
 	// lines are off for it. CanDraw shows the drawing form, Lines the active
-	// saved lines with their retire buttons, LineMsg and LineErr the answer to
-	// the last save or retire.
+	// live saved lines with their retire buttons, ReplayLines the replay lines
+	// in their own section, LineMsg and LineErr the answer to the last save or
+	// retire.
 	LineSym          string
 	CanDraw          bool
 	Lines            []chartLineItem
+	ReplayLines      []chartLineItem
 	LineMsg, LineErr string
 	// Virtual positions (hk 8872): PosOn shows the panel and its forms for
 	// PosSym; PosHide is why they are hidden when positions are configured but
@@ -82,8 +86,17 @@ type chartView struct {
 	PosSym, PosHide string
 	Positions       []chartPosition
 	PosPlans        []planOption
-	RiskReward      *rrChartView
-	PosMsg, PosErr  string
+	// PosPending counts the positions still replaying when the panel was drawn;
+	// PosRetry reads the panel again once they are done.
+	PosPending int
+	PosRetry   string
+	// plans are the calculator's plans when they were read beside the bars.
+	// patience is how long this read waits for the chart API; zero waits.
+	patience       time.Duration
+	plans          []planOption
+	plansRead      bool
+	RiskReward     *rrChartView
+	PosMsg, PosErr string
 }
 
 func (v chartView) FilterFVG() bool { return v.Market == "binance" && v.Practice == nil }
@@ -142,7 +155,7 @@ func (s server) chartRequest(r *http.Request) (market, symbol, tf string, ok boo
 }
 
 func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("practice") == "1" {
+	if r.URL.Query().Has("td") || r.URL.Query().Get("practice") == "1" {
 		s.chartPractice(w, r)
 		return
 	}
@@ -154,8 +167,35 @@ func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
 	// The drawing form posts plain when htmx is absent; under the board's
 	// no-referrer policy that post would carry "Origin: null".
 	w.Header().Set("Referrer-Policy", "same-origin")
-	view := s.chartFor(r.Context(), market, symbol, tf, nowFunc())
+	// The first paint of the panel waits only so long for what is drawn beside
+	// the bars; a plain page has no script to fill it in later.
+	var wait chartWait
+	if r.Header.Get("HX-Request") == "true" {
+		if r.URL.Query().Get("positions") == "wait" {
+			s.chartPositionList(w, r, market, symbol, tf)
+			return
+		}
+		wait = chartPaintWait
+	}
+	view := s.readChart(r.Context(), market, symbol, tf, nowFunc(), false, wait)
+	if view.PosPending > 0 {
+		query := r.URL.Query()
+		query.Set("positions", "wait")
+		view.PosRetry = "/symbol/chart?" + query.Encode()
+	}
 	s.renderChart(w, r, view, http.StatusOK)
+}
+
+// chartPositionList answers the panel's re-read after a slow replay. It swaps
+// the list alone, so the forms the operator may be typing in stay.
+func (s server) chartPositionList(w http.ResponseWriter, r *http.Request, market, symbol, tf string) {
+	view := chartView{Market: market, Symbol: symbol, TF: tf}
+	owner := ""
+	if identity, ok := auth.IdentityFrom(r.Context()); ok {
+		owner = auth.PrincipalKey(identity.Email)
+	}
+	s.loadPositions(r.Context(), &view, market, symbol, owner, nowFunc(), chartWait{})
+	s.render(w, r, "chart-pos-list", view, http.StatusOK)
 }
 
 // renderChart answers with the chart panel for an htmx request and the whole
@@ -232,12 +272,7 @@ type chartPoll struct {
 	Positions map[string]string `json:"positions,omitempty"`
 }
 
-func chartMarketStep(market, tf string) time.Duration {
-	if market == "binance" && tf == "4h" {
-		return 4 * time.Hour
-	}
-	return chartStep(tf)
-}
+func chartMarketStep(market, tf string) time.Duration { return topdown.Step(market, tf) }
 
 func chartStep(tf string) time.Duration {
 	for _, t := range chartTimeframes {
@@ -248,20 +283,7 @@ func chartStep(tf string) time.Duration {
 	return 0
 }
 
-type chartBar struct {
-	At              time.Time
-	End, Received   time.Time
-	Volume          *float64
-	Open, High      float64
-	Low, Close      float64
-	OpenS, HighS    string
-	LowS, CloseS    string
-	VolumeS         string // exact source volume, for the pattern volume labels
-	Known, Partial  bool
-	UnknownReason   string
-	CoverageMissing bool
-	Follows         bool // consecutive with the preceding plotted bar
-}
+type chartBar = topdown.Bar
 
 type chartUnknown struct{ Field, Reason string }
 
@@ -270,7 +292,14 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 }
 
 func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
+	return s.readChart(ctx, market, symbol, tf, now, panelsOnly, chartWait{})
+}
+
+// readChart reads one chart. What is drawn beside the bars is read at the same
+// time as they are.
+func (s server) readChart(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool, wait chartWait) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
+	view.TopDownURL = s.topDownEntry(market, symbol, tf)
 	if tf != "4h" {
 		view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
 	}
@@ -285,6 +314,12 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 	}
 	days := chartDays(tf)
 	from, until := chartDateWindow(now, days)
+	var extras *chartExtras
+	if !panelsOnly {
+		extras = s.startChartExtras(ctx, market, symbol, tf, now, wait)
+		defer extras.close()
+	}
+	view.patience = wait.bars
 	var in chartInput
 	var unknowns []chartUnknown
 	var ok bool
@@ -302,29 +337,23 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 		buildChartData(&view, in)
 		return view
 	}
-	in.scored = s.scoredPredictions(ctx, &view, market, symbol, in.bars, from, now)
-	if chartStep(tf) != 0 {
-		in.lines = s.activeLines(ctx, &view, market, symbol, tf)
-	}
-	owner := ""
-	if identity, ok := auth.IdentityFrom(ctx); ok {
-		owner = auth.PrincipalKey(identity.Email)
-	}
-	posResults := s.loadPositions(ctx, &view, market, symbol, owner, now)
+	extras.group.Wait()
+	view.Notes = append(view.Notes, extras.predictions.Notes...)
+	scoreCtx, cancel := within(ctx, wait.predictions)
+	defer cancel()
+	in.scored = s.scorePredictions(scoreCtx, &view, market, symbol, extras.rows, in.bars, from, now)
+	in.lines = extras.lines
+	posResults := extras.addTo(&view)
+	_, compute := observe.Start(ctx, observe.StageChartCompute)
+	defer compute.End()
 	buildChartData(&view, in)
+	s.addFakeouts(ctx, &view, in)
 	addPositionOverlay(view.Data, posResults)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
 }
 
-func chartDays(tf string) int {
-	for _, t := range chartTimeframes {
-		if t.TF == tf {
-			return t.Days
-		}
-	}
-	return 14
-}
+func chartDays(tf string) int { return topdown.Days(tf) }
 
 func chartDateWindow(now time.Time, days int) (time.Time, time.Time) {
 	today := now.In(kst)
@@ -354,8 +383,18 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		symbol = strings.NewReplacer("-", ".", "/", ".").Replace(symbol)
 		currency = "USD"
 	}
-	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, From: from, Until: until, AsOf: now}
-	load := func(ctx context.Context) (chartseries.Result, error) {
+	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, From: from, Until: until, AsOf: now, Patience: view.patience}
+	if q.Patience > 0 {
+		// Stored bars are drawn early only if the chart would plot one of them.
+		shown := q
+		plottable := func(r chartseries.Result) bool {
+			return slices.ContainsFunc(chartPlotBars(shown, r.Bars, false), func(b chartseries.Bar) bool {
+				return !b.At.Before(from) && b.At.Before(until) && b.HasPrices()
+			})
+		}
+		q.Usable = &plottable
+	}
+	load := func(ctx context.Context) (chartRead, error) {
 		ctx, stage := observe.Start(ctx, observe.StageChartBars)
 		defer stage.End()
 		read := q
@@ -365,16 +404,21 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		read.From, read.Until = q.From.Add(-margin), q.Until.Add(margin)
 		result, err := s.chart.ReadChart(ctx, read)
+		out := chartRead{result: result}
+		if result.Later != nil {
+			out.late, out.result.Later = followLate(result.Later), nil
+		}
 		stage.Query(len(result.Bars))
-		return result, err
+		return out, err
 	}
-	var result chartseries.Result
+	var held chartRead
 	var err error
 	if s.reads == nil {
-		result, err = load(ctx)
+		held, err = load(ctx)
 	} else {
-		result, err = s.reads.charts.Get(ctx, chartKey{mk, symbol, tf, from}, load)
+		held, err = s.reads.charts.Get(ctx, chartKey{mk, symbol, tf, from}, load)
 	}
+	result := held.series(ctx, q.Patience > 0)
 	if err != nil {
 		view.Err = "차트 봉을 불러오지 못했습니다 · " + chartErrorText(err)
 		return chartInput{}, nil, false
@@ -421,6 +465,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	detection := chartseries.Detect(q, bars)
 	in.pivots = chartPivotRows(detection.Pivots, currency)
 	in.patterns = chartseries.DetectPatterns(q.AsOf, bars, detection.Pivots)
+	in.series, in.swings = bars, detection.Pivots
 	if detection.Incomplete {
 		unknowns = append(unknowns, chartUnknown{"data", "incomplete_evidence"})
 	}
@@ -431,6 +476,67 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		unknowns = append(unknowns, chartUnknown{"calendar", "unavailable"})
 	}
 	return in, unknowns, true
+}
+
+// chartRead is one cached series. late is set when stored bars were answered
+// before the chart API had finished.
+type chartRead struct {
+	result chartseries.Result
+	late   *lateSeries
+}
+
+// lateSeries is what the chart API goes on to serve: once done is closed, result
+// holds it if ok.
+type lateSeries struct {
+	done   chan struct{}
+	result chartseries.Result
+	ok     bool
+}
+
+func followLate(later <-chan chartseries.Result) *lateSeries {
+	late := &lateSeries{done: make(chan struct{})}
+	take := func(result chartseries.Result, ok bool) {
+		late.result, late.ok = result, ok
+		close(late.done)
+	}
+	select {
+	case result, ok := <-later:
+		take(result, ok)
+	default:
+		go func() {
+			result, ok := <-later
+			take(result, ok)
+		}()
+	}
+	return late
+}
+
+// series is the chart API's answer once it has one. Until then a patient first
+// paint takes the stored bars, and every other reader waits for the API.
+func (r chartRead) series(ctx context.Context, patient bool) chartseries.Result {
+	if r.late == nil {
+		return r.result
+	}
+	if !patient {
+		select {
+		case <-r.late.done:
+		default:
+			_, waiting := observe.Start(ctx, observe.StageChartFillwire)
+			defer waiting.End()
+			select {
+			case <-r.late.done:
+			case <-ctx.Done():
+			}
+		}
+	}
+	select {
+	case <-r.late.done:
+		if r.late.ok {
+			return r.late.result
+		}
+	default:
+	}
+	return r.result
 }
 
 func chartPivotRows(pivots []chartseries.Pivot, currency string) []autotrader.PivotRow {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"golang.org/x/sync/errgroup"
 )
@@ -22,6 +23,9 @@ type Readers struct {
 	Stored  Source
 	Listing ListingVenue
 }
+
+// apiBudget bounds one whole chart-api read.
+const apiBudget = 8 * time.Second
 
 // venuePlan is one chart-api venue of a read and the session_segment the
 // stored reader would set on each of its bars (nil leaves Segment empty).
@@ -41,15 +45,25 @@ func usPrePostVenues(listing string) []string { return nil }
 
 func (r Readers) ReadChart(ctx context.Context, q Request) (Result, error) {
 	if r.API == nil {
-		return r.storedChart(ctx, q)
+		return r.timedStored(ctx, q)
+	}
+	if q.Patience > 0 && r.Stored != nil {
+		return r.readPatiently(ctx, q)
 	}
 	// The service can wait up to 3s for a fill. Bound the whole read
 	// separately so a multi-window request leaves time for the fallback.
-	apiCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	apiCtx, cancel := context.WithTimeout(ctx, apiBudget)
+	_, waiting := observe.Start(ctx, observe.StageChartFillwire)
 	read := r.readFillwire(apiCtx, q)
+	waiting.End()
 	cancel()
+	return r.answer(read, func() (Result, error) { return r.timedStored(ctx, q) })
+}
+
+// answer joins what the chart API served with the stored series it still owes.
+func (r Readers) answer(read fillwireRead, storedSeries func() (Result, error)) (Result, error) {
 	if read.err != nil {
-		return r.storedChart(ctx, q)
+		return storedSeries()
 	}
 	if read.full() {
 		return Result{Source: Fillwire, Bars: read.bars}, nil
@@ -60,7 +74,7 @@ func (r Readers) ReadChart(ctx context.Context, q Request) (Result, error) {
 		}
 		return Result{Source: Fillwire, Bars: read.bars}, nil
 	}
-	stored, err := r.Stored.ReadChart(ctx, q)
+	stored, err := storedSeries()
 	if err != nil {
 		if len(read.bars) == 0 {
 			return Result{}, err
@@ -78,6 +92,98 @@ func (r Readers) ReadChart(ctx context.Context, q Request) (Result, error) {
 	}
 	orderBars(merged)
 	return Result{Source: Fillwire, Bars: merged, Reasons: stored.Reasons}, nil
+}
+
+type storedAnswer struct {
+	result Result
+	err    error
+}
+
+// readPatiently reads the chart API and, once it is slow, the stored series
+// beside it. Past q.Patience the stored bars are served if there are any, and the
+// API read carries on to fill Result.Later.
+func (r Readers) readPatiently(ctx context.Context, q Request) (Result, error) {
+	// Both reads may outlive the answer, so neither is cut off with it.
+	detached := context.WithoutCancel(ctx)
+	apiCtx, cancel := context.WithTimeout(detached, apiBudget)
+	api := make(chan fillwireRead, 1)
+	go func() { api <- r.readFillwire(apiCtx, q) }()
+
+	_, waiting := observe.Start(ctx, observe.StageChartFillwire)
+	defer waiting.End()
+
+	beside := make(chan storedAnswer, 1)
+	var held *storedAnswer
+	started := false
+	start := func() {
+		if started {
+			return
+		}
+		started = true
+		go func() {
+			result, err := r.timedStored(detached, q)
+			beside <- storedAnswer{result, err}
+		}()
+	}
+	storedSeries := func() (Result, error) {
+		start()
+		if held == nil {
+			answer := <-beside
+			held = &answer
+		}
+		return held.result, held.err
+	}
+
+	half := time.NewTimer(q.Patience / 2)
+	defer half.Stop()
+	limit := time.NewTimer(q.Patience)
+	defer limit.Stop()
+	patient := true
+	for {
+		select {
+		case read := <-api:
+			cancel()
+			waiting.End()
+			return r.answer(read, storedSeries)
+		case <-half.C:
+			start()
+		case <-limit.C:
+			patient = false
+			start()
+		case answer := <-beside:
+			held = &answer
+		}
+		if !patient && held != nil && held.err == nil && len(held.result.Bars) != 0 &&
+			(q.Usable == nil || (*q.Usable)(held.result)) {
+			result := held.result
+			result.Later = r.later(api, cancel, held.result)
+			return result, nil
+		}
+	}
+}
+
+// later waits for the API read an early stored answer left behind.
+func (r Readers) later(api <-chan fillwireRead, cancel context.CancelFunc, stored Result) <-chan Result {
+	out := make(chan Result, 1)
+	go func() {
+		defer close(out)
+		defer cancel()
+		read := <-api
+		if read.err != nil || len(read.served) == 0 {
+			return
+		}
+		if result, err := r.answer(read, func() (Result, error) { return stored, nil }); err == nil {
+			out <- result
+		}
+	}()
+	return out
+}
+
+// timedStored is storedChart as a stage of its own.
+func (r Readers) timedStored(ctx context.Context, q Request) (Result, error) {
+	ctx, stage := observe.Start(ctx, observe.StageChartStored)
+	defer stage.End()
+	return r.storedChart(ctx, q)
 }
 
 func (r Readers) storedChart(ctx context.Context, q Request) (Result, error) {
