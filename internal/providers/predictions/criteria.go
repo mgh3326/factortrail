@@ -11,8 +11,12 @@ import (
 )
 
 var (
-	criterionConcepts = []string{"fakeout", "order_block", "fvg", "liquidity_sweep", "adam_eve", "diamond", "cup_handle", "head_shoulders", "trendline"}
+	criterionConcepts = []string{"fakeout", "order_block", "fvg", "liquidity_sweep", "adam_eve", "diamond", "cup_handle", "head_shoulders", "trendline", "channel", "double", "trap"}
 	criterionTFs      = []string{"15m", "1h", "4h", "12h", "1d"}
+	// criterionEntryRules: only limit_at_level takes an entry ladder.
+	criterionEntryRules = []string{"retest", "close_back_inside", "limit_at_level", "breakout_touch", "close_beyond"}
+	// criterionAnchors are the levels a projection target measures its height from.
+	criterionAnchors  = []string{"neckline", "breakout_level", "pattern_low", "pattern_high"}
 	criterionAccounts = map[string]string{
 		"kiwoom_mock": "kr", "kiwoom_mock_us": "us", "binance_spot_demo": "binance", "alpaca_paper": "us",
 	}
@@ -98,8 +102,10 @@ func (c *CriterionConditions) UnmarshalJSON(data []byte) error {
 }
 
 type CriterionTargets struct {
-	Kind       string    `json:"kind" jsonschema:"r_multiple or opposite_level."`
+	Kind       string    `json:"kind" jsonschema:"r_multiple, opposite_level, or projection (multiples of a measured pattern height, such as cup depth)."`
 	RMultiples []float64 `json:"r_multiples,omitempty" jsonschema:"Positive R multiples in target order. Supply for r_multiple only."`
+	Multiples  []float64 `json:"multiples,omitempty" jsonschema:"1 to 4 distinct multiples of the pattern height, each greater than 0 and at most 5, in target order, for example [0.5, 1]. Supply for projection only."`
+	Anchor     string    `json:"anchor,omitempty" jsonschema:"Level the height is measured from: neckline, breakout_level, pattern_low, or pattern_high. Supply for projection only."`
 }
 
 type CriterionRisk struct {
@@ -134,12 +140,12 @@ func (d CriterionDraft) WithRuleDefaults() CriterionDraft {
 // CriterionDraft is a complete snapshot. The store derives all version metadata.
 type CriterionDraft struct {
 	Key            string                `json:"key" jsonschema:"Lowercase key beginning with a letter. Reuse the key to append a version."`
-	Concept        string                `json:"concept" jsonschema:"fakeout, order_block, fvg, liquidity_sweep, adam_eve, diamond, cup_handle, head_shoulders or trendline."`
+	Concept        string                `json:"concept" jsonschema:"fakeout, order_block, fvg, liquidity_sweep, adam_eve, diamond, cup_handle, head_shoulders, trendline, channel, double (double bottom or top), or trap."`
 	Markets        []string              `json:"markets" jsonschema:"One market served by the mock account: kr, us, or binance."`
 	WatchedSymbols map[string][]string   `json:"watched_symbols" jsonschema:"Map from market to watched symbols, for example {\"kr\":[\"005930\"]}."`
 	Timeframes     []string              `json:"timeframes" jsonschema:"One or more of 15m, 1h, 4h, 12h, and 1d."`
 	Conditions     CriterionConditions   `json:"conditions"`
-	EntryRule      string                `json:"entry_rule" jsonschema:"retest, close_back_inside, or limit_at_level."`
+	EntryRule      string                `json:"entry_rule" jsonschema:"retest, close_back_inside, limit_at_level, breakout_touch (enter as price trades through the level), or close_beyond (enter on a bar close beyond the level)."`
 	StopRule       string                `json:"stop_rule" jsonschema:"beyond_extreme or box_edge."`
 	StopTrigger    string                `json:"stop_trigger,omitempty" jsonschema:"touch (default): first trade at the stop price. close: bar closes beyond the stop price."`
 	StopBuffer     CriterionStopBuffer   `json:"stop_buffer,omitempty" jsonschema:"Optional stop buffer. Defaults to none."`
@@ -193,7 +199,7 @@ func (d CriterionDraft) Validate() error {
 		(c.Direction != "" && c.Direction != "long" && c.Direction != "short" && c.Direction != "both") {
 		return CriterionInvalidConditions
 	}
-	if !slices.Contains([]string{"retest", "close_back_inside", "limit_at_level"}, d.EntryRule) ||
+	if !slices.Contains(criterionEntryRules, d.EntryRule) ||
 		!slices.Contains([]string{"beyond_extreme", "box_edge"}, d.StopRule) || !d.Targets.valid() || !d.WithRuleDefaults().executionRulesValid() {
 		return CriterionInvalidRules
 	}
@@ -247,12 +253,17 @@ func (d CriterionDraft) executionRulesValid() bool {
 }
 
 func (t CriterionTargets) valid() bool {
+	noProjection := len(t.Multiples) == 0 && t.Anchor == ""
 	switch t.Kind {
 	case "opposite_level":
-		return len(t.RMultiples) == 0
+		return len(t.RMultiples) == 0 && noProjection
 	case "r_multiple":
-		return len(t.RMultiples) > 0 && len(t.RMultiples) <= 20 &&
+		return noProjection && len(t.RMultiples) > 0 && len(t.RMultiples) <= 20 &&
 			criterionUnique(t.RMultiples, criterionPositive)
+	case "projection":
+		return len(t.RMultiples) == 0 && len(t.Multiples) > 0 && len(t.Multiples) <= 4 &&
+			criterionUnique(t.Multiples, func(m float64) bool { return m > 0 && m <= 5 }) &&
+			slices.Contains(criterionAnchors, t.Anchor)
 	default:
 		return false
 	}
