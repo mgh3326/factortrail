@@ -102,7 +102,8 @@ func collectTopDownRecord(r pgx.CollectableRow) (rec TopDownRecord, err error) {
 		&rec.ZoneStartAt, &rec.ZoneEndAt, &rec.ZoneTop, &rec.ZoneBottom, &rec.TriggerAt,
 		&rec.Direction, &rec.Entry, &rec.Stop, &rec.Target, &rec.Target2,
 		&rec.Deadline, &rec.Evidence, &rec.EvidenceOther, &rec.Note, &rec.OwnerEmail, &rec.SavedAt,
-		&rec.Platform, &rec.Source, &rec.SessionRef)
+		&rec.Platform, &rec.Criterion.Key, &rec.Criterion.Version,
+		&rec.Source, &rec.SessionRef)
 	return rec, err
 }
 
@@ -115,7 +116,6 @@ func (s *Store) InsertAssistantTopDownPractice(ctx context.Context, row TopDownP
 	if err := row.Criterion.Validate(); err != nil {
 		return TopDownRecord{}, err
 	}
-	refNames, refValues, refArgs := row.Criterion.columns(23)
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	columns, values := "", ""
@@ -128,6 +128,8 @@ func (s *Store) InsertAssistantTopDownPractice(ctx context.Context, row TopDownP
 		columns, values = ", platform", ", $24"
 		args = append(args, row.Platform)
 	}
+	refNames, refValues, refArgs := row.Criterion.columns(len(args))
+	columns, values, args = columns+refNames, values+refValues, append(args, refArgs...)
 	rows, err := s.pool.Query(ctx, `INSERT INTO factortrail.chart_practice_top_down
 		(market, symbol, htf, htf_trend, zone_tf, trigger_tf, zone_start_at, zone_end_at,
 		 zone_top, zone_bottom, trigger_at, direction, entry, stop, target, target2,

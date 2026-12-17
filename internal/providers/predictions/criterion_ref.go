@@ -28,7 +28,7 @@ func (r CriterionRef) Validate() error {
 
 // columns are the insert columns, placeholders and arguments of a reference,
 // after n arguments already used. No reference adds nothing, so a row without
-// one is written the same on a schema that has not run 0024.
+// one is written the same on a schema that has not run 0025.
 func (r CriterionRef) columns(n int) (names, values string, args []any) {
 	if r.IsZero() {
 		return "", "", nil
@@ -37,7 +37,7 @@ func (r CriterionRef) columns(n int) (names, values string, args []any) {
 }
 
 // criterionRefColumns reads a row's reference through to_jsonb, so a schema
-// that has not run 0024 still serves its rows.
+// that has not run 0025 still serves its rows.
 func criterionRefColumns(table string) string {
 	return `COALESCE(to_jsonb(` + table + `)->>'criterion_key', ''), COALESCE((to_jsonb(` + table + `)->>'criterion_version')::int, 0)`
 }

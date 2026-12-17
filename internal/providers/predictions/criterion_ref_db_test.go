@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const criterionReferencesMigration = "0024_criterion_references"
+const criterionReferencesMigration = "0025_criterion_references"
 
 func referencedPractice(ref CriterionRef) TopDownPracticeRow {
 	row := validTopDownPracticeRow()
@@ -30,17 +30,17 @@ func assertRefusedReference(t *testing.T, err error) {
 }
 
 func TestCriterionReferenceLinking(t *testing.T) {
-	// Rows written before 0024 stay readable and name no criterion.
-	s, _ := migratedThrough(t, "0023_criterion_learning_vocabulary")
+	// Rows written before 0025 stay readable and name no criterion.
+	s, _ := migratedThrough(t, "0024_chart_practice_top_down_platform")
 	ctx := context.Background()
 	if _, err := s.InsertAssistantTopDownPractice(ctx, referencedPractice(CriterionRef{}), ""); err != nil {
-		t.Fatalf("practice before 0024: %v", err)
+		t.Fatalf("practice before 0025: %v", err)
 	}
 	old, err := s.SaveTradeJournalEntry(ctx, referencedEntry(CriterionRef{}))
 	if err != nil || !old.Criterion.IsZero() {
-		t.Fatalf("journal before 0024 = %+v, %v", old.Criterion, err)
+		t.Fatalf("journal before 0025 = %+v, %v", old.Criterion, err)
 	}
-	// Only 0024, so reversing it below stays possible when later ones exist.
+	// Only 0025, so reversing it below stays possible when later ones exist.
 	all, err := Migrations()
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +100,14 @@ func TestCriterionReferenceLinking(t *testing.T) {
 	versions, err := s.ListCriterionVersions(ctx, draft.Key)
 	if err != nil || len(versions) != 2 || versions[0].Version != 1 || versions[1].Note != "revised" || versions[0].Key != draft.Key {
 		t.Fatalf("versions = %+v, %v", versions, err)
+	}
+
+	// A platform tag and a criterion reference share one insert.
+	both := referencedPractice(v1)
+	both.Platform = new("board")
+	tagged, err := s.InsertAssistantTopDownPractice(ctx, both, "")
+	if err != nil || tagged.Criterion != v1 || tagged.Platform == nil || *tagged.Platform != "board" {
+		t.Fatalf("tagged and referenced = %+v, %v", tagged, err)
 	}
 
 	// A role with no access to the criteria tables still saves rows naming none.

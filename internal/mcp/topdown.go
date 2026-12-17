@@ -101,6 +101,9 @@ type topDownRowOut struct {
 	Source        string    `json:"source"`
 	SessionRef    string    `json:"session_ref,omitempty"`
 	Platform      *string   `json:"platform,omitempty"`
+	// The criterion version the plan followed, absent when none was recorded.
+	CriterionKey     string `json:"criterion_key,omitempty"`
+	CriterionVersion int    `json:"criterion_version,omitempty"`
 }
 
 func topDownOut(r predictions.TopDownRecord) topDownRowOut {
@@ -110,6 +113,7 @@ func topDownOut(r predictions.TopDownRecord) topDownRowOut {
 		TriggerAt: r.TriggerAt.UTC(), Direction: r.Direction, Entry: r.Entry, Stop: r.Stop, Target: r.Target, Target2: r.Target2,
 		Deadline: r.Deadline, Evidence: r.Evidence, EvidenceOther: r.EvidenceOther, Note: r.Note, OwnerEmail: r.OwnerEmail,
 		SavedAt: r.SavedAt.UTC(), Source: r.Source, SessionRef: r.SessionRef, Platform: r.Platform,
+		CriterionKey: r.Criterion.Key, CriterionVersion: r.Criterion.Version,
 	}
 }
 
@@ -136,6 +140,9 @@ type topDownRecordIn struct {
 	Note          string   `json:"note,omitempty"`
 	SessionRef    string   `json:"session_ref,omitempty"`
 	Platform      *string  `json:"platform,omitempty"`
+
+	CriterionKey     string `json:"criterion_key,omitempty"`
+	CriterionVersion int    `json:"criterion_version,omitempty"`
 }
 
 type topDownRecordOut struct {
@@ -168,28 +175,30 @@ func registerTopDownRecord(s *gmcp.Server, store TopDownStore, klines KlineReade
 			[]string{"market", "symbol", "htf", "htf_trend", "zone_tf", "trigger_tf", "zone_start_at", "zone_end_at",
 				"zone_top", "zone_bottom", "trigger_at", "direction", "entry", "stop", "target", "deadline", "evidence"},
 			map[string]*jsonschema.Schema{
-				"market":         enumProp("Market of the chart.", "upbit", "binance", "kr", "us"),
-				"symbol":         strProp("The board's symbol for the market, for example BTCUSDT on binance."),
-				"htf":            strProp("Higher timeframe, for example 1d."),
-				"htf_trend":      enumProp("Trend read on the higher timeframe.", topdown.Trends...),
-				"zone_tf":        strProp("Middle timeframe the zone is drawn on, for example 4h."),
-				"trigger_tf":     strProp("Lower timeframe of the trigger bar, for example 1h."),
-				"zone_start_at":  rfc3339Prop("Open time of the first zone bar."),
-				"zone_end_at":    rfc3339Prop("Open time of the last zone bar."),
-				"zone_top":       decimalProp("Upper price of the zone."),
-				"zone_bottom":    decimalProp("Lower price of the zone."),
-				"trigger_at":     rfc3339Prop("Replay cutoff, not in the future."),
-				"direction":      enumProp("bull is long, bear is short.", topdown.Directions...),
-				"entry":          decimalProp("Limit entry price."),
-				"stop":           decimalProp("Stop price."),
-				"target":         decimalProp("First target; half exits here."),
-				"target2":        decimalProp("Optional second target, beyond target."),
-				"deadline":       intProp("Bars after the trigger bar the plan is observed for.", 1, predictions.PracticeMaxDeadline),
-				"evidence":       evidenceProp("Grounds that agreed at this entry, each once."),
-				"evidence_other": {Type: "string", MaxLength: intPtr(topdown.MaxEvidenceOther), Description: "Required with the ground other, and only with it."},
-				"note":           {Type: "string", MaxLength: intPtr(topdown.MaxNote), Description: "Free note."},
-				"platform":       enumProp("Optional platform used for practice.", "tradingview_replay", "tradingview_paper", "board", "other"),
-				"session_ref":    {Type: "string", Pattern: predictions.SessionRefPattern, MaxLength: intPtr(predictions.MaxSessionRef), Description: "Optional label of the replay session, to list its rows together."},
+				"market":            enumProp("Market of the chart.", "upbit", "binance", "kr", "us"),
+				"symbol":            strProp("The board's symbol for the market, for example BTCUSDT on binance."),
+				"htf":               strProp("Higher timeframe, for example 1d."),
+				"htf_trend":         enumProp("Trend read on the higher timeframe.", topdown.Trends...),
+				"zone_tf":           strProp("Middle timeframe the zone is drawn on, for example 4h."),
+				"trigger_tf":        strProp("Lower timeframe of the trigger bar, for example 1h."),
+				"zone_start_at":     rfc3339Prop("Open time of the first zone bar."),
+				"zone_end_at":       rfc3339Prop("Open time of the last zone bar."),
+				"zone_top":          decimalProp("Upper price of the zone."),
+				"zone_bottom":       decimalProp("Lower price of the zone."),
+				"trigger_at":        rfc3339Prop("Replay cutoff, not in the future."),
+				"direction":         enumProp("bull is long, bear is short.", topdown.Directions...),
+				"entry":             decimalProp("Limit entry price."),
+				"stop":              decimalProp("Stop price."),
+				"target":            decimalProp("First target; half exits here."),
+				"target2":           decimalProp("Optional second target, beyond target."),
+				"deadline":          intProp("Bars after the trigger bar the plan is observed for.", 1, predictions.PracticeMaxDeadline),
+				"evidence":          evidenceProp("Grounds that agreed at this entry, each once."),
+				"evidence_other":    {Type: "string", MaxLength: intPtr(topdown.MaxEvidenceOther), Description: "Required with the ground other, and only with it."},
+				"note":              {Type: "string", MaxLength: intPtr(topdown.MaxNote), Description: "Free note."},
+				"platform":          enumProp("Optional platform used for practice.", "tradingview_replay", "tradingview_paper", "board", "other"),
+				"session_ref":       {Type: "string", Pattern: predictions.SessionRefPattern, MaxLength: intPtr(predictions.MaxSessionRef), Description: "Optional label of the replay session, to list its rows together."},
+				"criterion_key":     strProp("Optional key of the saved criterion the plan followed; give criterion_version with it."),
+				"criterion_version": intProp("Version of that criterion; it must be saved.", 1, math.MaxInt32),
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &yes},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in topDownRecordIn) (*gmcp.CallToolResult, any, error) {
