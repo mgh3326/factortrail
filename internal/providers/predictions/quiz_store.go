@@ -42,10 +42,16 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 			return QuizDetail{}, mapError(err)
 		}
 	}
+	// The saved question is read inside the transaction: a failed read rolls the
+	// insert back, so a failed call never leaves a committed question behind.
+	d, err := quizDetailIn(writeCtx, tx, id)
+	if err != nil {
+		return QuizDetail{}, err
+	}
 	if err := tx.Commit(writeCtx); err != nil {
 		return QuizDetail{}, mapError(err)
 	}
-	return s.QuizQuestionByID(ctx, id)
+	return d, nil
 }
 
 // quizAuthorCorrectionJoin brings the latest correction of the question's
@@ -85,8 +91,14 @@ func (s *Store) QuizQuestionByID(ctx context.Context, id int64) (QuizDetail, err
 		return QuizDetail{}, mapError(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	return quizDetailIn(ctx, tx, id)
+}
 
+// quizDetailIn reads everything stored about one question inside tx, so the
+// caller's snapshot decides what it sees.
+func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) {
 	var d QuizDetail
+	var err error
 	q := &d.Question
 	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF,
 		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &d.RevealedAt)

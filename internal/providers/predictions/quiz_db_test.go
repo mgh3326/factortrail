@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -589,4 +590,119 @@ func TestQuizAuthorCorrectionsMigrationDown(t *testing.T) {
 	if err := s.MigrateDown(ctx, "0026_quiz_author_corrections"); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
 		t.Errorf("down with corrections = %v", err)
 	}
+}
+
+// A save whose read-back fails rolls the whole save back: the role below may
+// write the question and its items but cannot read the corrections, so the save
+// is refused and no question is left behind.
+func TestQuizSaveRollsBackWhenTheSavedReadFails(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	role := "ft_nocorr_" + hex.EncodeToString(buf)
+	grants := []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA factortrail TO " + role}
+	for _, table := range quizTables {
+		if table == "quiz_author_corrections" {
+			continue
+		}
+		grants = append(grants, "GRANT SELECT, INSERT ON factortrail."+table+" TO "+role)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(ctx, "DROP OWNED BY "+role)
+		_, _ = s.pool.Exec(ctx, "DROP ROLE IF EXISTS "+role)
+	})
+	for _, sql := range grants {
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	cfg := s.pool.Config()
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	serve := &Store{pool: pool}
+	before := countRows(t, s, "quiz_questions")
+	if _, err := serve.SaveQuizQuestion(ctx, dbQuiz()); err == nil {
+		t.Fatal("save with an unreadable corrections table succeeded")
+	}
+	if got := countRows(t, s, "quiz_questions"); got != before {
+		t.Errorf("failed save left %d questions, want %d", got, before)
+	}
+	if got := countRows(t, s, "quiz_items"); got != 0 {
+		t.Errorf("failed save left %d items", got)
+	}
+}
+
+// Migration 0026 seeds only the operator's mapping, and only onto rows that are
+// still placeholders: an already attributed id and an unrelated placeholder are
+// left alone, and no stored author changes.
+func TestQuizAuthorCorrectionSeedMapsOnlyPlaceholderRows(t *testing.T) {
+	s, _ := migratedThrough(t, "0025_criterion_references")
+	ctx := t.Context()
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seed Migration
+	for _, m := range all {
+		if m.Version == "0026_quiz_author_corrections" {
+			seed = m
+		}
+	}
+	legacy := map[int64]string{6: "AUTHOR", 7: "AUTHOR", 8: "AUTHOR", 9: "AUTHOR", 20: "dots", 21: "AUTHOR",
+		22: "AUTHOR", 23: "AUTHOR", 30: "author"}
+	for id, author := range legacy {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_questions (id, author, symbol, tf, cutoff_at, outcome_until, mode, prompt)
+			OVERRIDING SYSTEM VALUE VALUES ($1, $2, 'UPBIT:BTCKRW', '1h', now() - interval '2 days', now() - interval '1 day', 'resolved', 'q')`,
+			id, author); err != nil {
+			t.Fatalf("legacy row %d: %v", id, err)
+		}
+	}
+	if applied, err := s.applyOne(ctx, seed); err != nil || !applied {
+		t.Fatalf("apply 0026 = %v, %v", applied, err)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT question_id, author FROM factortrail.quiz_author_corrections ORDER BY question_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var author string
+		if err := rows.Scan(&id, &author); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = author
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]string{6: "muse", 7: "muse", 8: "muse", 9: "muse", 21: "dots", 22: "dots", 23: "dots"}
+	if !maps.Equal(got, want) {
+		t.Errorf("corrections = %v, want %v", got, want)
+	}
+	stored, err := s.pool.Query(ctx, `SELECT id, author FROM factortrail.quiz_questions ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stored.Next() {
+		var id int64
+		var author string
+		if err := stored.Scan(&id, &author); err != nil {
+			t.Fatal(err)
+		}
+		if author != legacy[id] {
+			t.Errorf("stored author of %d = %q, want %q unchanged", id, author, legacy[id])
+		}
+	}
+	stored.Close()
 }
