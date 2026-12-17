@@ -6,8 +6,28 @@ import (
 	"time"
 )
 
+// migratedThroughTimeframes applies the migrations up to 0019_chart_timeframes
+// only, so that it stays the latest one and can be reversed.
+func migratedThroughTimeframes(t *testing.T) *Store {
+	t.Helper()
+	s := newTestStore(t)
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all {
+		if m.Version > "0019_chart_timeframes" {
+			break
+		}
+		if _, err := s.applyOne(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
 func TestChartTimeframeMigrationPostgres(t *testing.T) {
-	owner := migrated(t)
+	owner := migratedThroughTimeframes(t)
 	ctx := context.Background()
 	widened := func(want int) {
 		t.Helper()
@@ -41,7 +61,7 @@ func TestChartTimeframeMigrationPostgres(t *testing.T) {
 	}
 	widened(1)
 
-	drawn := migrated(t)
+	drawn := migratedThroughTimeframes(t)
 	line, err := drawn.InsertLine(ctx, Line{Symbol: "UPBIT:BTCKRW", TF: "12h", Kind: KindHorizontal,
 		Anchors: []Anchor{{At: at.Add(12 * time.Hour), Price: "1"}}})
 	if err != nil || line.TF != "12h" {
@@ -51,7 +71,7 @@ func TestChartTimeframeMigrationPostgres(t *testing.T) {
 		t.Fatal("reversed while a 12h line is stored")
 	}
 
-	empty := migrated(t)
+	empty := migratedThroughTimeframes(t)
 	if err := empty.MigrateDown(ctx, "0019_chart_timeframes"); err != nil {
 		t.Fatal(err)
 	}
