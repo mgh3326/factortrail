@@ -20,6 +20,18 @@ type topDownPracticeStore interface {
 	ListTopDownPractice(context.Context, string, string, string, int64, int) ([]predictions.TopDownPracticeRow, error)
 }
 
+// topDownReviewReader is a practice store that also holds reviews of plans.
+type topDownReviewReader interface {
+	LatestTopDownReviews(context.Context, []int64) (map[int64]predictions.TopDownReview, error)
+}
+
+type topDownReviewLine struct{ Reason, Lesson, Reentry string }
+
+var topDownStopReasonLabels = map[string]string{
+	"grounds_broken": "근거 무효", "stop_too_tight": "좁은 손절폭", "against_htf_trend": "상위 추세 역행",
+	"entered_early": "이른 진입", "volatility": "변동성", "other": "기타",
+}
+
 const topDownJournalPageSize = 10
 
 type topDownEvidenceChoice struct {
@@ -56,6 +68,7 @@ type topDownRecord struct {
 	predictions.TopDownPracticeRow
 	URL, TriggerText, CalledTrend, DetectedTrend, TrendGrade string
 	EvidenceText                                             string
+	Review                                                   *topDownReviewLine
 	Risk                                                     []topDownRiskPreviewRow
 	Outcome                                                  topDownOutcome
 	Result                                                   practiceEventView
@@ -385,5 +398,38 @@ func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeSto
 		record.Outcome = observeTopDown(row, in.bars, now, true)
 		record.Result = practiceEventText(record.Outcome.Event)
 		p.Records = append(p.Records, record)
+	}
+	addTopDownReviews(ctx, store, p)
+}
+
+// addTopDownReviews puts each listed plan's newest review on its row. The
+// journal stays readable when they cannot be read.
+func addTopDownReviews(ctx context.Context, store topDownPracticeStore, p *topDownView) {
+	reader, ok := store.(topDownReviewReader)
+	if !ok || len(p.Records) == 0 {
+		return
+	}
+	ids := make([]int64, len(p.Records))
+	for i, record := range p.Records {
+		ids[i] = record.ID
+	}
+	reviews, err := reader.LatestTopDownReviews(ctx, ids)
+	if err != nil {
+		p.Message = "손절 검토를 불러오지 못했습니다."
+		return
+	}
+	for i := range p.Records {
+		review, ok := reviews[p.Records[i].ID]
+		if !ok {
+			continue
+		}
+		var grounds []string
+		for _, key := range review.ReentryEvidence {
+			grounds = append(grounds, topDownEvidenceLabels[key])
+		}
+		p.Records[i].Review = &topDownReviewLine{
+			Reason: topDownStopReasonLabels[review.StopReason], Lesson: review.Lesson,
+			Reentry: strings.Join(grounds, " · "),
+		}
 	}
 }

@@ -131,7 +131,7 @@
           {{if .Outcome.Target1Hit}} · 1차 목표{{end}}{{if .Outcome.Target2Hit}} · 2차 목표{{end}}{{if .Outcome.StopHit}} · 손절{{end}}
         </td>
         <td>{{if and .Outcome.R (or .Outcome.Target1Hit (ne .Result.Key "pending"))}}{{.Outcome.R}}R{{else}}—{{end}}</td>
-        <td>{{.Note}}</td>
+        <td>{{.Note}}{{with .Review}}<p class="chart-note">손절 검토 · {{.Reason}} · {{.Lesson}}{{with .Reentry}} · 재진입 근거 {{.}}{{end}}</p>{{end}}</td>
       </tr>
     {{end}}</tbody>
   </table></div>
