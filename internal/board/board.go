@@ -26,7 +26,7 @@ import (
 const pageSize = 20
 const maxFilterLength = 256
 
-//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/journal.js assets/lightweight-charts.standalone.production.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/journal.js assets/journal-calculator.js assets/lightweight-charts.standalone.production.js
 var files embed.FS
 
 type Source interface {
@@ -278,6 +278,11 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("POST /risk-reward-record", s.trackRoute("risk_reward_record.save", s.rrRecords))
 	if s.journal != nil {
 		mux.HandleFunc("GET /journal", s.trackRoute("journal", s.journalList))
+		mux.HandleFunc("GET /journal/dashboard", s.trackRoute("journal.dashboard", s.journalDashboardPage))
+		mux.HandleFunc("GET /journal/analysis", s.trackRoute("journal.analysis", s.journalAnalysisPage))
+		mux.HandleFunc("POST /journal/analysis/cycle", s.trackRoute("journal.analysis.cycle", s.journalCycleAct))
+		mux.HandleFunc("GET /journal/calculator", s.trackRoute("journal.calculator", s.journalCalculatorPage))
+		mux.HandleFunc("POST /journal/calculator", s.trackRoute("journal.calculator.calculate", s.journalCalculatorPage))
 		mux.HandleFunc("POST /journal/tags", s.trackRoute("journal.tags.add", s.journalTagAdd))
 		mux.HandleFunc("POST /journal/tags/retire", s.trackRoute("journal.tags.retire", s.journalTagRetire))
 		mux.HandleFunc("GET /journal/new", s.trackRoute("journal.new", s.journalNew))

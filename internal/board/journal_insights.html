@@ -1,0 +1,106 @@
+{{define "journal-navigation"}}
+<nav class="switch" aria-label="거래 일지 메뉴">
+  <a href="/journal">일지 목록</a>
+  <a href="/journal/dashboard">성과 대시보드</a>
+  <a href="/journal/analysis">거래 분석</a>
+  <a href="/journal/calculator">손실 한도 계산기</a>
+</nav>
+{{end}}
+
+{{define "journal-dashboard"}}
+{{template "start" "성과 대시보드"}}
+<h1>성과 대시보드</h1>
+{{template "journal-navigation"}}
+<nav class="switch" aria-label="조회 기간">
+  <a href="?period=month"{{if eq .Period "month"}} aria-current="page"{{end}}>이번 달</a>
+  <a href="?period=quarter"{{if eq .Period "quarter"}} aria-current="page"{{end}}>최근 3개월</a>
+  <a href="?period=all"{{if eq .Period "all"}} aria-current="page"{{end}}>전체</a>
+</nav>
+{{range .Currencies}}
+<section class="movers">
+  <h2>{{.Currency}}</h2>
+  <dl class="journal-metrics">
+    <div><dt>실현 손익</dt><dd>{{.PnL}}</dd></div>
+    <div><dt>거래 수</dt><dd>{{.Count}}</dd></div>
+    <div><dt>승률</dt><dd>{{.WinRate}}</dd></div>
+    <div><dt>수익 팩터</dt><dd>{{.ProfitFactor}}</dd></div>
+    <div><dt>평균 R</dt><dd>{{.AvgR}} <small>(R 미확인 {{.UnknownR}}건)</small></dd></div>
+    <div><dt>최대 낙폭</dt><dd>{{.Drawdown}}</dd></div>
+  </dl>
+  {{if .Points}}
+  <h3>누적 손익</h3>
+  <svg class="journal-pnl-line" viewBox="0 0 500 120" role="img" aria-label="{{.Currency}} 누적 손익 추이">
+    <polyline points="{{.Points}}" fill="none" stroke="currentColor" stroke-width="2"/>
+  </svg>
+  <h3>일별 손익</h3>
+  {{range .Months}}<h4>{{.Label}}</h4>
+  <ol class="journal-heatmap" aria-label="{{.Label}} 일별 손익 달력">
+    {{range .Days}}<li class="journal-day-{{.Weekday}} journal-tone-{{.Tone}}" title="{{.Label}} · {{.PnL}}"><time datetime="{{.Label}}">{{.Label}}</time><span>{{.PnL}}</span></li>{{end}}
+  </ol>{{end}}
+  {{end}}
+  <div class="journal-pnl-groups">
+    <section><h3>종목별 손익</h3>{{template "journal-pnl-breakdown" .Symbols}}</section>
+    <section><h3>매매 유형별 손익</h3>{{template "journal-pnl-breakdown" .Styles}}</section>
+    <section><h3>감정별 손익</h3>{{template "journal-pnl-breakdown" .Emotions}}</section>
+  </div>
+</section>
+{{else}}<p class="muted">선택한 기간에 청산된 거래가 없습니다.</p>{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "journal-pnl-breakdown"}}
+{{if .}}<dl class="journal-breakdown">{{range .}}<div><dt>{{.Label}}</dt><dd>{{.PnL}}</dd></div>{{end}}</dl>
+{{else}}<p class="muted">손익 기록 없음</p>{{end}}
+{{end}}
+
+{{define "journal-analysis"}}
+{{template "start" "거래 분석"}}
+<h1>거래 분석</h1>
+{{template "journal-navigation"}}
+<section class="movers">
+  <h2>설정 태그 조합</h2>
+  {{if .Setups}}<div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">태그</th><th scope="col">거래 수</th><th scope="col">승률</th><th scope="col">평균 R</th><th scope="col">평균 수익률</th><th scope="col">신뢰도</th></tr></thead>
+    <tbody>{{range .Setups}}<tr><th scope="row">{{.Tags}}</th><td>{{.Count}}</td><td>{{.WinRate}}</td><td>{{.AvgR}}</td><td>{{.AvgReturn}}</td><td>{{.Reliability}}</td></tr>{{end}}</tbody>
+  </table></div>{{else}}<p class="muted">거래가 5건 이상인 태그 조합이 없습니다.</p>{{end}}
+</section>
+{{if .ShowCycle}}
+<section class="movers">
+  <h2>현재 복기 주기</h2>
+  <p>복기 기록 {{len .Pending}} / 10건</p>
+  {{if .Pending}}{{template "journal-cycle-entries" .Pending}}{{end}}
+  <form method="post" action="/journal/analysis/cycle" class="chart-pos-form">
+    <input type="hidden" name="action" value="rules"><input type="hidden" name="revision" value="{{.Revision}}">
+    {{range .Rules}}<label>규칙 {{.Index}} <input name="rule_{{.Index}}" value="{{.Text}}" maxlength="250"></label>{{end}}
+    <button type="submit">규칙 저장</button>
+  </form>
+  {{if .CanClose}}
+  <form method="post" action="/journal/analysis/cycle" class="chart-pos-form">
+    <input type="hidden" name="action" value="close"><input type="hidden" name="revision" value="{{.Revision}}">
+    {{range .Pending}}<input type="hidden" name="entry_id" value="{{.}}">{{end}}
+    {{range .Rules}}{{if .Text}}
+    <label>{{.Text}} <select name="met_{{.Index}}" required><option value="">달성 여부 선택</option><option value="yes">✓ 달성</option><option value="no">✕ 미달성</option></select></label>
+    {{end}}{{end}}
+    <label>한 줄 요약 <input name="summary" maxlength="500" required></label>
+    <button type="submit">주기 마감</button>
+  </form>
+  {{end}}
+</section>
+<section class="movers">
+  <h2>지난 복기 주기</h2>
+  {{range .Past}}<article>
+    <h3>{{.Closed}}</h3>
+    <p>{{.Summary}}</p>
+    {{if .Rules}}<ul>{{range .Rules}}<li>{{.Mark}} {{.Text}}</li>{{end}}</ul>{{end}}
+    {{template "journal-cycle-entries" .EntryIDs}}
+  </article>{{else}}<p class="muted">마감한 복기 주기가 없습니다.</p>{{end}}
+</section>
+{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "journal-cycle-entries"}}
+<ul class="journal-cycle-entries" aria-label="주기에 포함된 거래 일지">
+  {{range .}}<li><a href="/journal/{{.}}">일지 {{.}}</a></li>{{end}}
+</ul>
+{{end}}

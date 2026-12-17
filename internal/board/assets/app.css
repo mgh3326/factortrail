@@ -427,20 +427,37 @@ header nav { display: flex; gap: 1rem; }
 .top-down-fields > .chart-note, .top-down-risk { flex: 1 0 100%; }
 .chart-top-down .chart-scores td:last-child { white-space: normal; min-width: 9rem; overflow-wrap: anywhere; }
 
-.journal-chart { margin-block: 1rem; }
-.journal-chart nav a { margin-inline-end: .6rem; }
-.journal-chart [aria-current] { font-weight: bold; text-decoration: underline; }
-.journal-plot { display: block; width: 100%; }
-.journal-plot text { fill: currentColor; font-size: 11px; text-anchor: middle; }
-.journal-plot .journal-price { text-anchor: start; }
-.journal-grid { stroke: currentColor; stroke-opacity: .16; }
-.journal-candle { fill: currentColor; stroke: currentColor; }
-.journal-candle.up, .journal-chart .entry, .journal-chart .target, .journal-chart .reward { color: #168575; }
-.journal-candle.down, .journal-chart .stop, .journal-chart .risk { color: #c04456; }
-.journal-chart .exit, .journal-chart .tp { color: #8864c0; }
-.journal-chart .zone { color: #4979c6; }
-.journal-level { stroke: currentColor; stroke-dasharray: 5 3; }
-.journal-marker, .journal-band { fill: currentColor; }
-.journal-marker { stroke: white; stroke-width: 1.5px; }
-.journal-band { fill-opacity: .18; }
-.journal-chart-legend { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; padding-inline-start: 1.2rem; font-size: .875rem; }
+.journal-metrics, .journal-pnl-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 1rem;
+}
+.journal-metrics dd, .journal-breakdown dd { margin: 0; font-variant-numeric: tabular-nums; }
+.journal-metrics dd { font-size: 1.2rem; }
+.journal-breakdown div { display: flex; justify-content: space-between; gap: 1rem; }
+.journal-pnl-line { display: block; width: 100%; max-width: 48rem; }
+.journal-heatmap {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(5.5rem, 1fr));
+  gap: .25rem;
+  list-style: none;
+  padding: 0;
+  overflow-x: auto;
+}
+.journal-heatmap li { padding: .25rem; font-size: .75rem; border: 1px solid currentColor; border-radius: .2rem; }
+.journal-heatmap span { display: block; font-variant-numeric: tabular-nums; }
+.journal-day-1 { grid-column: 1; }
+.journal-day-2 { grid-column: 2; }
+.journal-day-3 { grid-column: 3; }
+.journal-day-4 { grid-column: 4; }
+.journal-day-5 { grid-column: 5; }
+.journal-day-6 { grid-column: 6; }
+.journal-day-7 { grid-column: 7; }
+.journal-tone-none { opacity: .55; }
+.journal-tone-gain-1 { background: #16804b24; }
+.journal-tone-gain-2 { background: #16804b50; }
+.journal-tone-gain-3 { background: #16804b85; }
+.journal-tone-loss-1 { background: #cd403924; }
+.journal-tone-loss-2 { background: #cd403950; }
+.journal-tone-loss-3 { background: #cd403985; }
+.journal-cycle-entries { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: 0; list-style: none; }

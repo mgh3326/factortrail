@@ -973,6 +973,26 @@ SELECT count(*) AS unreadable_by_old_image FROM (
 손절가·수량이 있을 때만 적용됩니다. `0019_trade_journal_assessments`를
 되돌리려면 이 마이그레이션을 먼저 되돌려야 합니다.
 
+### 거래 일지 복기 주기 (hk 9276)
+
+후보 이미지로 `factortrail migrate`를 실행해 `0021_trade_journal_cycles`가
+적용되었는지 확인한 뒤, 승격 전에 아래 권한을 서비스 DSN의 실제 역할에
+부여합니다. 역할 이름이 다르면 `ft_serve`를 해당 이름으로 바꿉니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.trade_journal_cycles TO ft_serve;
+```
+
+서비스 DSN으로 접속해 다음 조회의 `journal_cycles_ready`가 `true`인지
+확인한 뒤 승격합니다. 이 권한으로 `/journal/analysis`가 복기 주기를 읽고
+규칙 변경과 마감을 추가합니다.
+
+```sql
+SELECT has_table_privilege(current_user, 'factortrail.trade_journal_cycles', 'SELECT')
+   AND has_table_privilege(current_user, 'factortrail.trade_journal_cycles', 'INSERT')
+   AS journal_cycles_ready;
+```
+
 ### Run-stored events
 
 Each market with connected SSE clients gets one shared tail of the
@@ -1269,6 +1289,8 @@ the event JSON and the log output.
   digest named in the hold summary (each binary embeds its own migrations, so
   the deployed image would report success without applying the new one), then
   confirm the new version is listed in `factortrail.schema_migrations`.
+  For `0021_trade_journal_cycles`, also follow the [journal cycle grant and
+  service-role check](#거래-일지-복기-주기-hk-9276) before approving promotion.
 - Promotion: successful main push CI and successful main image publication
   each trigger `promote-deploy.yml`. Once both have succeeded for the same full
   SHA, the workflow reads the digest recorded by the successful publish

@@ -1,6 +1,7 @@
 {{define "journal-list"}}
 {{template "start" "거래 일지"}}
 <h1>거래 일지</h1>
+{{template "journal-navigation"}}
 <p class="muted">실제 매매와 연습 매매의 진입·청산 근거와 배운 점을 기록합니다.</p>
 <p><a href="/journal/new">거래 일지 작성</a>{{if .ShowPending}} · <a href="/journal/pending">작성 대기</a>{{end}}</p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}

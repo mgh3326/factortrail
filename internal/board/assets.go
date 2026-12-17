@@ -10,14 +10,15 @@ import (
 // content types. A page links each one through the asset template func, which
 // adds the content hash as ?v=, so a changed file gets a new URL.
 var assetTypes = map[string]string{
-	"app.css":             "text/css; charset=utf-8",
-	"run-notice.js":       "text/javascript; charset=utf-8",
-	"latest-refresh.js":   "text/javascript; charset=utf-8",
-	"kr-research.js":      "text/javascript; charset=utf-8",
-	"htmx.min.js":         "text/javascript; charset=utf-8",
-	"list-risk-reward.js": "text/javascript; charset=utf-8",
-	"journal.js":          "text/javascript; charset=utf-8",
-	"chart.js":            "text/javascript; charset=utf-8",
+	"app.css":               "text/css; charset=utf-8",
+	"run-notice.js":         "text/javascript; charset=utf-8",
+	"latest-refresh.js":     "text/javascript; charset=utf-8",
+	"kr-research.js":        "text/javascript; charset=utf-8",
+	"htmx.min.js":           "text/javascript; charset=utf-8",
+	"list-risk-reward.js":   "text/javascript; charset=utf-8",
+	"journal-calculator.js": "text/javascript; charset=utf-8",
+	"journal.js":            "text/javascript; charset=utf-8",
+	"chart.js":              "text/javascript; charset=utf-8",
 	"lightweight-charts.standalone.production.js": "text/javascript; charset=utf-8",
 }
 
