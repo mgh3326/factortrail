@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"math"
 	"math/big"
 	"strings"
 	"time"
@@ -98,6 +99,9 @@ type topDownRowOut struct {
 	SavedAt       time.Time `json:"saved_at"`
 	Source        string    `json:"source"`
 	SessionRef    string    `json:"session_ref,omitempty"`
+	// The criterion version the plan followed, absent when none was recorded.
+	CriterionKey     string `json:"criterion_key,omitempty"`
+	CriterionVersion int    `json:"criterion_version,omitempty"`
 }
 
 func topDownOut(r predictions.TopDownRecord) topDownRowOut {
@@ -107,6 +111,7 @@ func topDownOut(r predictions.TopDownRecord) topDownRowOut {
 		TriggerAt: r.TriggerAt.UTC(), Direction: r.Direction, Entry: r.Entry, Stop: r.Stop, Target: r.Target, Target2: r.Target2,
 		Deadline: r.Deadline, Evidence: r.Evidence, EvidenceOther: r.EvidenceOther, Note: r.Note, OwnerEmail: r.OwnerEmail,
 		SavedAt: r.SavedAt.UTC(), Source: r.Source, SessionRef: r.SessionRef,
+		CriterionKey: r.Criterion.Key, CriterionVersion: r.Criterion.Version,
 	}
 }
 
@@ -132,6 +137,9 @@ type topDownRecordIn struct {
 	EvidenceOther string   `json:"evidence_other,omitempty"`
 	Note          string   `json:"note,omitempty"`
 	SessionRef    string   `json:"session_ref,omitempty"`
+
+	CriterionKey     string `json:"criterion_key,omitempty"`
+	CriterionVersion int    `json:"criterion_version,omitempty"`
 }
 
 type topDownRecordOut struct {
@@ -158,32 +166,35 @@ func registerTopDownRecord(s *gmcp.Server, store TopDownStore, klines KlineReade
 			"trigger_at is the replay cutoff: the instant the replay was stopped. The trigger bar is the last trigger_tf bar closed at or before it, " +
 			"and the stored trigger_at is that bar's open time (trigger_closed_at says when it closed). The row is refused when that bar is missing. " +
 			"zone_start_at and zone_end_at are the open times of two different closed zone_tf bars, ending by the trigger close; zone_top and zone_bottom are the box prices. " +
+			"criterion_key and criterion_version, given together or not at all, record the saved criterion version the plan followed. " +
 			"Prices are exact decimal strings. Rows are append-only. The outcome is not stored; chart_practice_topdown_list computes it.",
 		InputSchema: closedObject(
 			[]string{"market", "symbol", "htf", "htf_trend", "zone_tf", "trigger_tf", "zone_start_at", "zone_end_at",
 				"zone_top", "zone_bottom", "trigger_at", "direction", "entry", "stop", "target", "deadline", "evidence"},
 			map[string]*jsonschema.Schema{
-				"market":         enumProp("Market of the chart.", "upbit", "binance", "kr", "us"),
-				"symbol":         strProp("The board's symbol for the market, for example BTCUSDT on binance."),
-				"htf":            strProp("Higher timeframe, for example 1d."),
-				"htf_trend":      enumProp("Trend read on the higher timeframe.", topdown.Trends...),
-				"zone_tf":        strProp("Middle timeframe the zone is drawn on, for example 4h."),
-				"trigger_tf":     strProp("Lower timeframe of the trigger bar, for example 1h."),
-				"zone_start_at":  rfc3339Prop("Open time of the first zone bar."),
-				"zone_end_at":    rfc3339Prop("Open time of the last zone bar."),
-				"zone_top":       decimalProp("Upper price of the zone."),
-				"zone_bottom":    decimalProp("Lower price of the zone."),
-				"trigger_at":     rfc3339Prop("Replay cutoff, not in the future."),
-				"direction":      enumProp("bull is long, bear is short.", topdown.Directions...),
-				"entry":          decimalProp("Limit entry price."),
-				"stop":           decimalProp("Stop price."),
-				"target":         decimalProp("First target; half exits here."),
-				"target2":        decimalProp("Optional second target, beyond target."),
-				"deadline":       intProp("Bars after the trigger bar the plan is observed for.", 1, predictions.PracticeMaxDeadline),
-				"evidence":       evidenceProp("Grounds that agreed at this entry, each once."),
-				"evidence_other": {Type: "string", MaxLength: intPtr(topdown.MaxEvidenceOther), Description: "Required with the ground other, and only with it."},
-				"note":           {Type: "string", MaxLength: intPtr(topdown.MaxNote), Description: "Free note."},
-				"session_ref":    {Type: "string", Pattern: predictions.SessionRefPattern, MaxLength: intPtr(predictions.MaxSessionRef), Description: "Optional label of the replay session, to list its rows together."},
+				"market":            enumProp("Market of the chart.", "upbit", "binance", "kr", "us"),
+				"symbol":            strProp("The board's symbol for the market, for example BTCUSDT on binance."),
+				"htf":               strProp("Higher timeframe, for example 1d."),
+				"htf_trend":         enumProp("Trend read on the higher timeframe.", topdown.Trends...),
+				"zone_tf":           strProp("Middle timeframe the zone is drawn on, for example 4h."),
+				"trigger_tf":        strProp("Lower timeframe of the trigger bar, for example 1h."),
+				"zone_start_at":     rfc3339Prop("Open time of the first zone bar."),
+				"zone_end_at":       rfc3339Prop("Open time of the last zone bar."),
+				"zone_top":          decimalProp("Upper price of the zone."),
+				"zone_bottom":       decimalProp("Lower price of the zone."),
+				"trigger_at":        rfc3339Prop("Replay cutoff, not in the future."),
+				"direction":         enumProp("bull is long, bear is short.", topdown.Directions...),
+				"entry":             decimalProp("Limit entry price."),
+				"stop":              decimalProp("Stop price."),
+				"target":            decimalProp("First target; half exits here."),
+				"target2":           decimalProp("Optional second target, beyond target."),
+				"deadline":          intProp("Bars after the trigger bar the plan is observed for.", 1, predictions.PracticeMaxDeadline),
+				"evidence":          evidenceProp("Grounds that agreed at this entry, each once."),
+				"evidence_other":    {Type: "string", MaxLength: intPtr(topdown.MaxEvidenceOther), Description: "Required with the ground other, and only with it."},
+				"note":              {Type: "string", MaxLength: intPtr(topdown.MaxNote), Description: "Free note."},
+				"session_ref":       {Type: "string", Pattern: predictions.SessionRefPattern, MaxLength: intPtr(predictions.MaxSessionRef), Description: "Optional label of the replay session, to list its rows together."},
+				"criterion_key":     strProp("Optional key of the saved criterion the plan followed; give criterion_version with it."),
+				"criterion_version": intProp("Version of that criterion; it must be saved.", 1, math.MaxInt32),
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &yes},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in topDownRecordIn) (*gmcp.CallToolResult, any, error) {
@@ -203,6 +214,10 @@ func recordTopDown(ctx context.Context, store TopDownStore, klines KlineReader, 
 		ZoneTF: trim(in.ZoneTF), TriggerTF: trim(in.TriggerTF), Direction: trim(in.Direction),
 		Entry: trim(in.Entry), Stop: trim(in.Stop), Target: trim(in.Target), Target2: trim(in.Target2),
 		Deadline: in.Deadline, EvidenceOther: trim(in.EvidenceOther), Note: trim(in.Note),
+		Criterion: predictions.CriterionRef{Key: in.CriterionKey, Version: in.CriterionVersion},
+	}
+	if row.Criterion.Validate() != nil {
+		return none, toolErr(codeInvalidArgument, "criterion_key and criterion_version go together: a saved criterion key and a version from 1")
 	}
 	if !topdown.ValidTimeframes(row.Market, row.HTF, row.ZoneTF, row.TriggerTF) {
 		return none, toolErr(codeInvalidArgument, "htf, zone_tf and trigger_tf must be chart timeframes of the market, longest first: binance 1d, then two of 12h, 4h, 1h")

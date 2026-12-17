@@ -40,6 +40,7 @@ var toolNames = map[string]bool{
 	// the six chart quiz tools (hk 9182)
 	"quiz_question_save": true, "quiz_answer_record": true, "quiz_reveal": true,
 	"quiz_grade_record": true, "quiz_list": true, "quiz_get": true,
+	"criterion_results": true,
 }
 
 // outcomeOK labels a successful upstream call. Failures are labelled with the
