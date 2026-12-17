@@ -1,0 +1,225 @@
+package predictions
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"time"
+)
+
+// First-hit parts of outcome_guess items (hk 9308). The writer declares the
+// entry, stop and target on the item, not in the key, so a live item can
+// declare the part before its outcome exists. Once the question is revealed,
+// the stored bars of its window decide which level the price reaches first:
+// the entry fills first, then the stop or the target, whichever the bars reach
+// first; a bar that reaches both counts as the stop; a level never reached, or
+// an entry never filled, is none.
+
+const (
+	firstHitStop   = "stop"
+	firstHitTarget = "target"
+	firstHitNone   = "none"
+
+	// maxFirstHitBars bounds the window a reveal reads bar by bar.
+	maxFirstHitBars = 2000
+)
+
+// firstHitDecl is an item's first_hit declaration: decimal price strings.
+type firstHitDecl struct {
+	Entry  string `json:"entry"`
+	Stop   string `json:"stop"`
+	Target string `json:"target"`
+}
+
+// declaresFirstHit reports whether an item's raw first_hit names a declaration.
+func declaresFirstHit(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && string(trimmed) != "null"
+}
+
+// normalizeFirstHit validates an item's first_hit declaration and returns its
+// canonical JSON, or nil when the item declares none.
+func normalizeFirstHit(item QuizItem) (json.RawMessage, error) {
+	if !declaresFirstHit(item.FirstHit) {
+		return nil, nil
+	}
+	if item.Kind != QuizOutcomeGuess {
+		return nil, invalid("first_hit is declared on outcome_guess items only")
+	}
+	var d firstHitDecl
+	if err := decodeObject(item.FirstHit, &d); err != nil {
+		return nil, invalid("a first_hit declaration is {entry, stop, target}, each a positive decimal string")
+	}
+	entry, ok1 := positiveDecimal(d.Entry)
+	stop, ok2 := positiveDecimal(d.Stop)
+	target, ok3 := positiveDecimal(d.Target)
+	if !ok1 || !ok2 || !ok3 {
+		return nil, invalid("first_hit entry, stop and target are positive decimal strings")
+	}
+	// A long has its stop below the entry and its target above it; a short is
+	// the mirror.
+	side := entry.Cmp(stop)
+	if side == 0 || target.Cmp(entry) != side {
+		return nil, invalid("first_hit must be ordered as a long or a short: stop, entry, target")
+	}
+	return json.Marshal(d)
+}
+
+// firstHitOf returns the level the bars reach first, bars oldest first.
+func firstHitOf(d firstHitDecl, bars []QuizBar) string {
+	entry, stop, target := ratOf(d.Entry), ratOf(d.Stop), ratOf(d.Target)
+	long := stop.Cmp(entry) < 0
+	filled := false
+	for _, bar := range bars {
+		low, high := ratOf(bar.Low), ratOf(bar.High)
+		if !filled {
+			if low.Cmp(entry) > 0 || high.Cmp(entry) < 0 {
+				continue
+			}
+			filled = true
+		}
+		// The fill bar counts too: the bar's own path is unknown, so the stop
+		// wins a bar that reaches both levels.
+		if long {
+			if low.Cmp(stop) <= 0 {
+				return firstHitStop
+			}
+			if high.Cmp(target) >= 0 {
+				return firstHitTarget
+			}
+		} else {
+			if high.Cmp(stop) >= 0 {
+				return firstHitStop
+			}
+			if low.Cmp(target) <= 0 {
+				return firstHitTarget
+			}
+		}
+	}
+	return firstHitNone
+}
+
+// ratOf reads a decimal string that normalization has already checked.
+func ratOf(s string) *big.Rat {
+	r, _ := new(big.Rat).SetString(s)
+	return r
+}
+
+// BarLookup returns the stored closed bar of symbol and tf that opens at open,
+// as its price range. An empty range means the stored chart holds no such bar.
+type BarLookup func(ctx context.Context, symbol, tf string, open time.Time) (QuizBar, error)
+
+type barLookupKey struct{}
+
+// WithBarLookup returns ctx carrying the lookup that a reveal grades first_hit
+// parts with. A reveal that needs the lookup and finds none fails before it
+// writes anything.
+func WithBarLookup(ctx context.Context, lookup BarLookup) context.Context {
+	return context.WithValue(ctx, barLookupKey{}, lookup)
+}
+
+// firstHitResult is the decision for one declared part: a level, or the reason
+// the stored bars did not decide it, which makes its grade ungraded.
+type firstHitResult struct {
+	hit    string
+	reason string
+}
+
+// firstHits decides the declared first_hit parts of a resolved question that
+// is not revealed yet, from its stored bars over [cutoff_at, outcome_until).
+// It returns nil when there is nothing to decide. A bar error fails the call;
+// missing bars only leave their parts ungraded.
+func (s *Store) firstHits(ctx context.Context, id int64) (map[int]firstHitResult, error) {
+	detail, err := s.QuizQuestionByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if detail.RevealedAt != nil || detail.Question.Mode != QuizResolved {
+		return nil, nil
+	}
+	declared := map[int]firstHitDecl{}
+	for _, item := range detail.Items {
+		if !declaresFirstHit(item.FirstHit) {
+			continue
+		}
+		var d firstHitDecl
+		if err := json.Unmarshal(item.FirstHit, &d); err != nil {
+			return nil, err
+		}
+		declared[item.Seq] = d
+	}
+	if len(declared) == 0 {
+		return nil, nil
+	}
+	lookup, _ := ctx.Value(barLookupKey{}).(BarLookup)
+	if lookup == nil {
+		return nil, errors.New("first_hit bars are not configured")
+	}
+	bars, reason, err := windowBars(ctx, lookup, detail.Question)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int]firstHitResult, len(declared))
+	for seq, d := range declared {
+		if reason != "" {
+			out[seq] = firstHitResult{reason: reason}
+			continue
+		}
+		out[seq] = firstHitResult{hit: firstHitOf(d, bars)}
+	}
+	return out, nil
+}
+
+// windowBars reads the whole bars of a question's outcome window, oldest first.
+// A non-empty reason means the stored bars do not decide the window.
+func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]QuizBar, string, error) {
+	step := QuizTimeframes[q.TF]
+	if step <= 0 {
+		return nil, "the timeframe has no bar length", nil
+	}
+	// Bars sit on the timeframe's grid: the window starts at the first grid
+	// bar at or after cutoff_at and takes only whole bars before outcome_until.
+	first := q.CutoffAt.Truncate(step)
+	if first.Before(q.CutoffAt) {
+		first = first.Add(step)
+	}
+	var bars []QuizBar
+	for open := first; !open.Add(step).After(q.OutcomeUntil); open = open.Add(step) {
+		if len(bars) == maxFirstHitBars {
+			return nil, fmt.Sprintf("the outcome window holds more than %d bars", maxFirstHitBars), nil
+		}
+		bar, err := lookup(ctx, q.Symbol, q.TF, open)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, ok := new(big.Rat).SetString(bar.Low); !ok {
+			return nil, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", nil
+		}
+		if _, ok := new(big.Rat).SetString(bar.High); !ok {
+			return nil, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", nil
+		}
+		bars = append(bars, bar)
+	}
+	if len(bars) == 0 {
+		return nil, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함", nil
+	}
+	return bars, "", nil
+}
+
+// gradeDeclaredOutcome grades an outcome_guess answer whose item declares a
+// first_hit part: the direction against the key, and the first_hit against the
+// level the stored bars decided.
+func gradeDeclaredOutcome(key, answer json.RawMessage, hit firstHitResult) (string, string) {
+	if hit.reason != "" {
+		return ResultUngraded, hit.reason
+	}
+	var k, a outcomeValue
+	if !readPair(key, answer, &k, &a) {
+		return ResultUngraded, reasonUnreadable
+	}
+	k.FirstHit = hit.hit
+	return gradeOutcome(k, a)
+}

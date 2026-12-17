@@ -15,8 +15,18 @@ const insertQuizQuestionSQL = `INSERT INTO factortrail.quiz_questions
 	RETURNING id, created_at`
 
 const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
-	(question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation)
-	VALUES ($1::bigint, $2::integer, $3::text, $4::integer[], $5::text, $6::text::jsonb, $7::text::jsonb, $8::text)`
+	(question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation, first_hit)
+	VALUES ($1::bigint, $2::integer, $3::text, $4::integer[], $5::text, $6::text::jsonb, $7::text::jsonb, $8::text, $9::text::jsonb)`
+
+// quizFirstHitColumn is an item's first_hit declaration for its column: NULL
+// when the item declares none.
+func quizFirstHitColumn(raw json.RawMessage) *string {
+	if !declaresFirstHit(raw) {
+		return nil
+	}
+	s := string(raw)
+	return &s
+}
 
 // SaveQuizQuestion validates q and writes it with its items in one
 // transaction, then returns it as stored.
@@ -56,7 +66,7 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 	}
 	for i, item := range q.Items {
 		if _, err := tx.Exec(writeCtx, insertQuizItemSQL, id, i+1, item.Concept, item.LectureTags, item.Kind,
-			string(item.AnswerKey), string(item.Evidence), item.Explanation); err != nil {
+			string(item.AnswerKey), string(item.Evidence), item.Explanation, quizFirstHitColumn(item.FirstHit)); err != nil {
 			return QuizDetail{}, mapError(err)
 		}
 	}
@@ -72,7 +82,7 @@ const quizQuestionSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	WHERE q.id = $1::bigint`
 
-const quizItemsSQL = `SELECT seq, concept, lecture_tags, kind, answer_key::text, evidence::text, explanation
+const quizItemsSQL = `SELECT seq, concept, lecture_tags, kind, answer_key::text, evidence::text, explanation, first_hit::text
 	FROM factortrail.quiz_items WHERE question_id = $1::bigint ORDER BY seq`
 
 const quizAnswerColumns = `id, question_id, item_seq, created_at, answered_by, answer::text, rationale`
@@ -119,8 +129,12 @@ func (s *Store) QuizQuestionByID(ctx context.Context, id int64) (QuizDetail, err
 	}
 	d.Items, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (item QuizItemRow, err error) {
 		var key, evidence string
-		err = r.Scan(&item.Seq, &item.Concept, &item.LectureTags, &item.Kind, &key, &evidence, &item.Explanation)
+		var firstHit *string
+		err = r.Scan(&item.Seq, &item.Concept, &item.LectureTags, &item.Kind, &key, &evidence, &item.Explanation, &firstHit)
 		item.AnswerKey, item.Evidence = json.RawMessage(key), json.RawMessage(evidence)
+		if firstHit != nil {
+			item.FirstHit = json.RawMessage(*firstHit)
+		}
 		return item, err
 	})
 	if err != nil {
@@ -212,7 +226,12 @@ const insertAutoGradeSQL = `INSERT INTO factortrail.quiz_grades
 // transaction, the automatic grade of every answer made before it. A question
 // already revealed is returned as it is, with revealedNow false.
 func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail, revealedNow bool, err error) {
-	revealedNow, err = s.reveal(ctx, id)
+	// The bars are read before the reveal's transaction, which only grades.
+	hits, err := s.firstHits(ctx, id)
+	if err != nil {
+		return QuizDetail{}, false, err
+	}
+	revealedNow, err = s.reveal(ctx, id, hits)
 	if err != nil {
 		return QuizDetail{}, false, err
 	}
@@ -220,7 +239,9 @@ func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail,
 	return d, revealedNow, err
 }
 
-func (s *Store) reveal(ctx context.Context, id int64) (bool, error) {
+// reveal writes the reveal and grades the answers made before it. hits holds
+// the decided first_hit parts of the question's items, by seq.
+func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResult) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// Read committed: each statement after the reveal's insert, which waits for
@@ -258,7 +279,14 @@ func (s *Store) reveal(ctx context.Context, id int64) (bool, error) {
 		return false, mapError(err)
 	}
 	for _, g := range answers {
-		result, reason, ok := GradeQuizAnswer(g.kind, tf, mode, json.RawMessage(g.key), json.RawMessage(g.answer))
+		var result, reason string
+		var ok bool
+		if hit, declared := hits[g.itemSeq]; declared {
+			result, reason = gradeDeclaredOutcome(json.RawMessage(g.key), json.RawMessage(g.answer), hit)
+			ok = true
+		} else {
+			result, reason, ok = GradeQuizAnswer(g.kind, tf, mode, json.RawMessage(g.key), json.RawMessage(g.answer))
+		}
 		if !ok {
 			continue
 		}
