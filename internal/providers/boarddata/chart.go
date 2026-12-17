@@ -173,15 +173,15 @@ func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (charts
 		return out, err
 	}
 	switch {
-	case q.TF == "1h" || q.TF == "4h":
-	case q.TF == "12h" && q.Market == "crypto":
+	case q.TF == "15m" || q.TF == "1h" || q.TF == "4h":
+	case q.TF == "12h" && q.Market == "crypto" && !binance:
 	default:
 		return out, errors.New("unsupported chart timeframe")
 	}
 	// Load through the end of the last possible bucket. A KST date boundary
 	// can fall inside a US session-aligned hour.
 	load := q
-	load.Until = q.Until.Add(time.Hour)
+	load.Until = q.Until.Add(storedChartStep(q.TF))
 	if binance {
 		rows, err := chartRows(ctx, p.pool, binanceChartMinuteQuery, load)
 		if err == nil {
@@ -217,18 +217,25 @@ func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (charts
 	}
 }
 
+// Intraday buckets follow the session grid; 12h bars are folded from 1h bars.
+func storedChartStep(tf string) time.Duration {
+	switch tf {
+	case "15m":
+		return 15 * time.Minute
+	case "4h":
+		return 4 * time.Hour
+	default:
+		return time.Hour
+	}
+}
+
 func aggregateStored(q chartseries.Request, out chartseries.Result, rows []chartseries.Row) chartseries.Result {
 	var cutoff time.Time
 	if len(rows) >= chartMinuteLimit {
 		cutoff = rows[len(rows)-1].At
 		out.Reasons = append(out.Reasons, "incomplete_evidence")
 	}
-	// 4h buckets follow the session grid; 12h bars are folded from 1h bars.
-	step := time.Hour
-	if q.TF == "4h" {
-		step = 4 * time.Hour
-	}
-	bars, unaligned := chartseries.Aggregate(q, rows, step, nil, cutoff)
+	bars, unaligned := chartseries.Aggregate(q, rows, storedChartStep(q.TF), nil, cutoff)
 	if unaligned > 0 {
 		out.Reasons = append(out.Reasons, "unsupported")
 	}
