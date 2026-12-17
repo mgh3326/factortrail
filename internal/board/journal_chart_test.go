@@ -434,3 +434,46 @@ func TestJournalChartPrefersStoredNXTEntryOverOverlappingKRXAfter(t *testing.T) 
 		})
 	}
 }
+
+func TestJournalChartKeepsOverlappingEntryAndExitCandles(t *testing.T) {
+	date := time.Date(2026, 12, 4, 0, 0, 0, 0, kst)
+	entry := handlerJournalEntry(1, "SYNTH")
+	entry.OpenedAt = date.Add(15*time.Hour + 45*time.Minute)
+	closed := date.Add(16*time.Hour + 50*time.Minute)
+	entry.ClosedAt = &closed
+	nxt := date.Add(15*time.Hour + 40*time.Minute)
+	krx := date.Add(16 * time.Hour)
+	for _, tc := range []struct {
+		name, segment, venue string
+		exit                 time.Time
+		missing              bool
+	}{
+		{"overlapping KRX exit", "KRX_AFTER", "KRX", krx, false},
+		{"fallback NXT exit", "NXT_POST", "NTX", nxt.Add(time.Hour), false},
+		{"missing closed exit", "", "", time.Time{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bars := journalFixtureBars(nxt, nxt.Add(time.Minute), time.Hour, "NTX")
+			bars[0].Segment = "NXT_POST"
+			if !tc.exit.IsZero() {
+				exitBar := journalFixtureBars(tc.exit, tc.exit.Add(time.Minute), time.Hour, tc.venue)[0]
+				exitBar.Segment = tc.segment
+				bars = append(bars, exitBar)
+			}
+			s := server{chart: testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+				return chartseries.Result{Bars: bars}, nil
+			})}
+			chart := s.journalChart(context.Background(), entry.OwnerEmail, entry, "1h", date.Add(22*time.Hour))
+			want := len(bars)
+			if chart.Plot == nil || len(chart.Plot.Candles) != want || !strings.Contains(chart.Plot.Candles[0].Label, practiceTime(nxt)) {
+				t.Fatalf("expected %d candles starting with the NXT entry: %+v", want, chart)
+			}
+			if want == 2 && !strings.Contains(chart.Plot.Candles[1].Label, practiceTime(tc.exit)) {
+				t.Fatalf("exit candle at %v was not plotted", tc.exit)
+			}
+			if got := strings.Contains(strings.Join(chart.Notes, " "), "진입부터 청산"); got != tc.missing {
+				t.Fatalf("missing trade data = %v; want %v: %v", got, tc.missing, chart.Notes)
+			}
+		})
+	}
+}
