@@ -12,6 +12,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 type topDownPracticeStore interface {
@@ -60,25 +61,6 @@ type topDownRecord struct {
 	Result                                                   practiceEventView
 }
 
-func topDownIntervals(market string) (all, highs []string) {
-	for _, tf := range chartTimeframes {
-		all = append(all, tf.TF)
-	}
-	// Binance's 4h interval is exposed independently of the shared chart list.
-	if market == "binance" && chartStep("4h") == 0 {
-		all = append(all, "4h")
-	}
-	sort.Slice(all, func(i, j int) bool {
-		return chartMarketStep(market, all[i]) > chartMarketStep(market, all[j])
-	})
-	for _, tf := range all {
-		if tf == "1d" || tf == "1w" {
-			highs = append(highs, tf)
-		}
-	}
-	return all, highs
-}
-
 func topDownURL(market, symbol, tf, stage string) string {
 	return chartLink(market, symbol, tf) + "&td=" + stage
 }
@@ -87,7 +69,7 @@ func (s server) topDownEntry(market, symbol, tf string) string {
 	if _, ok := s.practice.(topDownPracticeStore); !ok {
 		return ""
 	}
-	all, highs := topDownIntervals(market)
+	all, highs := topdown.Intervals(market)
 	if len(highs) == 0 || len(all) < 3 {
 		return ""
 	}
@@ -141,7 +123,7 @@ func (s server) chartTopDown(w http.ResponseWriter, r *http.Request) {
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 하향식 연습", TopDown: p}
 	switch {
 	case !post && p.Stage == "setup":
-		all, highs := topDownIntervals(market)
+		all, highs := topdown.Intervals(market)
 		topDownStartOptions(p, market, all, highs)
 		p.Start = now.Add(-48 * time.Hour).In(kst).Format(practiceDateTime)
 		s.renderChart(w, r, v, http.StatusOK)
@@ -163,9 +145,7 @@ func (s server) topDownReplay(w http.ResponseWriter, r *http.Request, v chartVie
 	q := r.URL.Query()
 	market, symbol := v.Market, v.Symbol
 	high, zone, low := q.Get("td_htf"), q.Get("td_zone_tf"), q.Get("td_trigger_tf")
-	all, highs := topDownIntervals(market)
-	if !slices.Contains(highs, high) || !slices.Contains(all, zone) || !slices.Contains(all, low) ||
-		!topDownTimeframesOrdered(market, high, zone, low) {
+	if !topdown.ValidTimeframes(market, high, zone, low) {
 		p.Stage, p.Message = "", "일봉 이상, 중간, 하위 시간 단위를 큰 순서대로 고르세요."
 		s.renderChart(w, r, v, http.StatusUnprocessableEntity)
 		return
@@ -368,12 +348,12 @@ func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeSto
 		record.EvidenceText = strings.Join(labels, " · ")
 
 		in := read(row.TriggerTF, now)
-		trigger, ok := topDownZoneBarAt(in.bars, row.TriggerAt)
+		trigger, ok := topdown.BarAt(in.bars, row.TriggerAt)
 		if !ok {
 			history := s.practiceHistory(ctx, predictions.PracticeRow{Market: row.Market, Symbol: row.Symbol,
 				TF: row.TriggerTF, CursorAt: row.TriggerAt, Deadline: row.Deadline}, now)
 			in.bars = history
-			trigger, ok = topDownZoneBarAt(history, row.TriggerAt)
+			trigger, ok = topdown.BarAt(history, row.TriggerAt)
 		}
 		if ok {
 			cutoff := trigger.End

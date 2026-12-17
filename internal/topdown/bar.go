@@ -1,0 +1,235 @@
+// Package topdown holds the rules of the three-timeframe (top-down) practice
+// that the board and the MCP server share: the chart bars it reads, the checks
+// a plan must pass before it is stored and the scoring of a stored plan.
+package topdown
+
+import (
+	"context"
+	"math/big"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+// Bar is one chart bar. Prices are exact decimal strings beside their float
+// values, which are only for drawing.
+type Bar struct {
+	At              time.Time
+	End, Received   time.Time
+	Volume          *float64
+	Open, High      float64
+	Low, Close      float64
+	OpenS, HighS    string
+	LowS, CloseS    string
+	VolumeS         string // exact source volume, for the pattern volume labels
+	Known, Partial  bool
+	UnknownReason   string
+	CoverageMissing bool
+	Follows         bool // consecutive with the preceding plotted bar
+}
+
+// Timeframe is one chart timeframe and the days of bars one read of it covers.
+type Timeframe struct {
+	TF, Label string
+	Days      int
+	Step      time.Duration
+}
+
+// Timeframes are the timeframes every chart offers, shortest first. Binance
+// charts also offer 4h.
+var Timeframes = []Timeframe{
+	{"1h", "1h", 14, time.Hour},
+	{"1d", "1d", 180, 24 * time.Hour},
+}
+
+// Step is the bar length of tf on a market's chart, or zero when the chart does
+// not offer it.
+func Step(market, tf string) time.Duration {
+	if market == "binance" && tf == "4h" {
+		return 4 * time.Hour
+	}
+	for _, t := range Timeframes {
+		if t.TF == tf {
+			return t.Step
+		}
+	}
+	return 0
+}
+
+// Days is how many days of tf bars one chart read covers.
+func Days(tf string) int {
+	for _, t := range Timeframes {
+		if t.TF == tf {
+			return t.Days
+		}
+	}
+	return 14
+}
+
+// Intervals lists a market's chart timeframes, longest first, and those that
+// can be the higher timeframe of a practice.
+func Intervals(market string) (all, highs []string) {
+	for _, tf := range Timeframes {
+		all = append(all, tf.TF)
+	}
+	// Binance's 4h interval is exposed independently of the shared chart list.
+	if market == "binance" && !slices.Contains(all, "4h") {
+		all = append(all, "4h")
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return Step(market, all[i]) > Step(market, all[j])
+	})
+	for _, tf := range all {
+		if tf == "1d" || tf == "1w" {
+			highs = append(highs, tf)
+		}
+	}
+	return all, highs
+}
+
+// TimeframesOrdered reports whether the three timeframes run from long to short.
+func TimeframesOrdered(market, htf, zoneTF, triggerTF string) bool {
+	high := Step(market, htf)
+	zone := Step(market, zoneTF)
+	trigger := Step(market, triggerTF)
+	return high > zone && zone > trigger && trigger > 0
+}
+
+// ValidTimeframes reports whether a market's chart can replay these three.
+func ValidTimeframes(market, htf, zoneTF, triggerTF string) bool {
+	all, highs := Intervals(market)
+	return slices.Contains(highs, htf) && slices.Contains(all, zoneTF) && slices.Contains(all, triggerTF) &&
+		TimeframesOrdered(market, htf, zoneTF, triggerTF)
+}
+
+// ExactPrice parses a provider decimal string without float conversion.
+func ExactPrice(s string) (*big.Rat, bool) {
+	if s == "" || strings.ContainsAny(s, "/eE") {
+		return nil, false
+	}
+	r, ok := new(big.Rat).SetString(s)
+	return r, ok
+}
+
+// ExactDecimal prints price exactly, or with 12 decimals when it does not end.
+func ExactDecimal(price *big.Rat) string {
+	if price == nil {
+		return ""
+	}
+	digits, exact := price.FloatPrec()
+	if !exact {
+		digits = 12
+	}
+	text := price.FloatString(digits)
+	if strings.Contains(text, ".") {
+		text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
+	}
+	return text
+}
+
+// BarIndex is the index of the last bar that opens at or before at, or -1.
+func BarIndex(bars []Bar, at time.Time) int {
+	return sort.Search(len(bars), func(i int) bool { return bars[i].At.After(at) }) - 1
+}
+
+// BarAt is the complete bar that opens exactly at at.
+func BarAt(bars []Bar, at time.Time) (Bar, bool) {
+	i := BarIndex(bars, at)
+	if i < 0 || i >= len(bars) || !bars[i].At.Equal(at) || !bars[i].Known || bars[i].Partial {
+		return Bar{}, false
+	}
+	return bars[i], true
+}
+
+// Consecutive reports whether no bar is missing between previous and bar.
+func Consecutive(market, tf string, previous, bar Bar) bool {
+	if market == "upbit" || market == "binance" {
+		return bar.At.Equal(previous.End)
+	}
+	if tf == "1d" {
+		return bar.Follows
+	}
+	return bar.Follows || chartseries.RegularSessionRollover(market, previous.At, previous.End, bar.At)
+}
+
+// BinanceBars turns closed klines into chart bars. Prices keep the exact
+// decimal strings the API sent; a bar whose price does not parse is unknown.
+// Volume is left to the caller that draws it.
+func BinanceBars(klines []binancepublic.Kline) []Bar {
+	bars := make([]Bar, 0, len(klines))
+	parse := func(s string) (float64, bool) {
+		n, err := strconv.ParseFloat(s, 64)
+		return n, err == nil
+	}
+	for i, k := range klines {
+		bar := Bar{At: k.Open, End: k.Close, OpenS: k.O, HighS: k.H, LowS: k.L, CloseS: k.C, VolumeS: k.BaseVolume}
+		bar.Follows = i > 0 && klines[i-1].Close.Equal(k.Open)
+		var okO, okH, okL, okC bool
+		bar.Open, okO = parse(k.O)
+		bar.High, okH = parse(k.H)
+		bar.Low, okL = parse(k.L)
+		bar.Close, okC = parse(k.C)
+		bar.Known = okO && okH && okL && okC
+		if !bar.Known {
+			bar.OpenS, bar.HighS, bar.LowS, bar.CloseS = "", "", "", ""
+			bar.UnknownReason = "missing_data"
+		}
+		bars = append(bars, bar)
+	}
+	return bars
+}
+
+// Klines reads closed Binance spot klines.
+type Klines interface {
+	ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error)
+}
+
+// BinanceCount is how many closed tf bars a read of days of them asks for.
+func BinanceCount(tf string, days int) int {
+	return min(days*int(24*time.Hour/Step("binance", tf)), binancepublic.MaxCount)
+}
+
+// Window reads the bars the replay of a Binance symbol shows at cutoff: those
+// closed by then, oldest first.
+func Window(ctx context.Context, klines Klines, symbol, tf string, cutoff time.Time) ([]Bar, error) {
+	rows, err := klines.ClosedUntil(ctx, symbol, tf, cutoff, BinanceCount(tf, Days(tf)))
+	if err != nil {
+		return nil, err
+	}
+	return closedBy(BinanceBars(rows), cutoff), nil
+}
+
+// ObservationEnd is when the last bar a plan is observed over closes.
+func ObservationEnd(row predictions.TopDownPracticeRow) time.Time {
+	return row.TriggerAt.Add(time.Duration(row.Deadline+1) * Step(row.Market, row.TriggerTF))
+}
+
+// Observation reads the bars a Binance plan is scored over: the trigger bar
+// and the Deadline bars after it, as far as they have closed by now.
+func Observation(ctx context.Context, klines Klines, row predictions.TopDownPracticeRow, now time.Time) ([]Bar, error) {
+	until := ObservationEnd(row)
+	if now.Before(until) {
+		until = now
+	}
+	rows, err := klines.ClosedUntil(ctx, row.Symbol, row.TriggerTF, until, min(row.Deadline+1, binancepublic.MaxCount))
+	if err != nil {
+		return nil, err
+	}
+	return closedBy(BinanceBars(rows), now), nil
+}
+
+func closedBy(bars []Bar, at time.Time) []Bar {
+	closed := make([]Bar, 0, len(bars))
+	for _, b := range bars {
+		if !b.End.IsZero() && !b.End.After(at) {
+			closed = append(closed, b)
+		}
+	}
+	return closed
+}
