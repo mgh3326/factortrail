@@ -60,7 +60,7 @@ func plan(step time.Duration) (Interval, time.Duration, bool) {
 	switch step {
 	case 24 * time.Hour:
 		return Interval1d, 1000 * 24 * time.Hour, true
-	case 15 * time.Minute, time.Hour, 4 * time.Hour:
+	case 15 * time.Minute, time.Hour, 4 * time.Hour, 12 * time.Hour:
 		return Interval1m, 1440 * time.Minute, true
 	}
 	return "", 0, false

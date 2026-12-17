@@ -22,6 +22,7 @@ const (
 	EnvAccessTeamDomain        = "FACTORTRAIL_ACCESS_TEAM_DOMAIN"
 	EnvAccessAUD               = "FACTORTRAIL_ACCESS_AUD"
 	EnvAccessAllowedEmails     = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
+	EnvQuizWriters             = "FACTORTRAIL_QUIZ_WRITERS"
 	EnvBoardReaderClientIDs    = "FACTORTRAIL_BOARD_READER_CLIENT_IDS"
 	EnvBoardPostgresDSN        = "FACTORTRAIL_BOARD_POSTGRES_DSN"
 	EnvBoardRedisDSN           = "FACTORTRAIL_BOARD_REDIS_DSN"
@@ -248,6 +249,7 @@ type Config struct {
 	// means no prediction tools. Its URL rules are checked where the pool is
 	// opened (internal/providers/predictions).
 	PredictionsDSN string
+	QuizWriters    map[string]string
 	// ChartAPI is the fillwire chart API. Empty means the AT and Binance readers
 	// serve the prediction tools.
 	ChartAPI   ChartAPI
@@ -303,6 +305,18 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			Environment: strings.TrimSpace(getenv(EnvSentryEnvironment)),
 		},
 	}
+	for _, entry := range splitList(getenv(EnvQuizWriters)) {
+		id, writer, ok := strings.Cut(entry, "=")
+		id, writer = strings.TrimSpace(id), strings.TrimSpace(writer)
+		if !ok || id == "" || writer == "" || len(writer) > 64 || cfg.QuizWriters[id] != "" {
+			return Config{}, fmt.Errorf("%s requires unique client-id=writer pairs with writer names of at most 64 bytes", EnvQuizWriters)
+		}
+		if cfg.QuizWriters == nil {
+			cfg.QuizWriters = make(map[string]string)
+		}
+		cfg.QuizWriters[id] = writer
+	}
+
 	if cfg.Addr == "" {
 		cfg.Addr = DefaultAddr
 		if cfg.Profile == BoardProfile {

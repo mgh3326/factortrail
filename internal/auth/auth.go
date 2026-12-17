@@ -289,17 +289,27 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, erro
 // next sees: the assertion is the only credential, and no bearer value may be
 // mistaken for one downstream.
 func (v *Verifier) Require(next http.Handler) http.Handler {
-	return v.require(next, false)
+	return v.require(next, nil)
 }
 
 // RequireRead is Require plus one admission: an allowlisted service-token
 // identity passes for GET and HEAD only. Any other method from it is
 // forbidden before next runs. Operators pass for every method.
 func (v *Verifier) RequireRead(next http.Handler) http.Handler {
-	return v.require(next, true)
+	return v.require(next, func(_ string, method string) bool {
+		return method == http.MethodGet || method == http.MethodHead
+	})
 }
 
-func (v *Verifier) require(next http.Handler, readOnlyService bool) http.Handler {
+// RequireQuizMCP admits mapped, verified service identities to the MCP
+// transport, where they receive a restricted quiz-writer tool set.
+func (v *Verifier) RequireQuizMCP(next http.Handler, writers map[string]string) http.Handler {
+	return v.require(next, func(id, method string) bool {
+		return writers[id] != "" && method == http.MethodPost
+	})
+}
+
+func (v *Verifier) require(next http.Handler, allowService func(string, string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		values := r.Header.Values(assertionHeader)
 		if len(values) != 1 {
@@ -312,7 +322,7 @@ func (v *Verifier) require(next http.Handler, readOnlyService bool) http.Handler
 			return
 		}
 		if id.Service != "" {
-			if !readOnlyService || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			if allowService == nil || !allowService(id.Service, r.Method) {
 				v.reject(w, r, fmt.Errorf("%w: service identity is not allowed here", ErrForbidden))
 				return
 			}

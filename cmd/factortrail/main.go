@@ -296,6 +296,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.TradePlans = store
 		opts.Positions = store
 		opts.Quiz = store
+		opts.QuizWriters = cfg.QuizWriters
 		opts.TopDown, opts.OperatorEmails = store, cfg.Access.AllowedEmails
 		opts.Journal = store
 		opts.Klines = binancepublic.New()
@@ -323,6 +324,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// Prefetch the signing keys before serving: a slow first fetch must not
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
+	if opts.Quiz != nil && len(opts.QuizWriters) > 0 {
+		return assemble(verifier.RequireQuizMCP(mcpHandler, opts.QuizWriters), nil), nil
+	}
 	return assemble(mcpHandler, verifier), nil
 }
 
@@ -358,11 +362,18 @@ func mcpReadCollections(tool string, args map[string]any) []string {
 }
 
 func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error) {
+	serviceIDs := cfg.Access.BoardReaderClientIDs
+	if cfg.Profile != config.BoardProfile && len(cfg.QuizWriters) > 0 {
+		serviceIDs = append([]string(nil), serviceIDs...)
+		for id := range cfg.QuizWriters {
+			serviceIDs = append(serviceIDs, id)
+		}
+	}
 	return auth.NewVerifier(auth.Config{
 		TeamDomain:      cfg.Access.TeamDomain,
 		AUD:             cfg.Access.AUD,
 		AllowedEmails:   cfg.Access.AllowedEmails,
-		ReaderClientIDs: cfg.Access.BoardReaderClientIDs,
+		ReaderClientIDs: serviceIDs,
 		Logger:          log,
 	})
 }
