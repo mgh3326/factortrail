@@ -110,6 +110,10 @@ const quizShapes = "answer_key by kind, and the answer the operator gives (price
 	"free {} or {text} (a model answer), for reasons for and against and the like; answer {text}; never auto-graded, only a claude grade. " +
 	"outcome_guess {direction, first_hit?}, direction up, down or range, first_hit target, stop or none; answer the same shape, asked before the reveal. Auto-graded for mode resolved only; for live leave direction out when it is not known yet and grade later with quiz_grade_record."
 
+const quizLectureMap = "Concept to lecture numbers: liquidity_sweep 4; trendline 5,6; channel 5,6; " +
+	"order_block 7,8; fvg 9,10; general chart patterns 11; cup_handle 12; diamond 13; " +
+	"adam_eve/double 14; fakeout 15; trap 16; top-down 17; chart hygiene 18; risk_reward 19; stop and 1% risk 20."
+
 func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizComparisonStore, retro Retro, chart chartapi.Source) {
 	no := false
 	anchor := closedObject([]string{"bar_open_at"}, map[string]*jsonschema.Schema{
@@ -117,8 +121,8 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		"price":       decimalProp("Price on that bar, where the price matters."),
 	})
 	item := closedObject([]string{"concept", "kind", "answer_key", "evidence"}, map[string]*jsonschema.Schema{
-		"concept": conceptProp("One technical-analysis concept, for example order_block, fvg, liquidity_sweep, trendline, channel, fakeout, diamond, adam_eve, cup_handle, head_shoulders, support_resistance or risk_reward."),
-		"lecture_tags": {Type: "array", MaxItems: intPtr(predictions.MaxQuizTags), Description: "Lecture numbers the item belongs to; may be empty.",
+		"concept": conceptProp("One technical-analysis concept, for example order_block, fvg, liquidity_sweep, trendline, channel, fakeout, diamond, adam_eve, cup_handle, head_shoulders, support_resistance or risk_reward. " + quizLectureMap),
+		"lecture_tags": {Type: "array", MaxItems: intPtr(predictions.MaxQuizTags), Description: "Lecture numbers the item belongs to; may be empty. " + quizLectureMap,
 			Items: intProp("Lecture number.", 1, predictions.MaxQuizLectureTag)},
 		"kind":       enumProp("Item kind.", predictions.QuizKinds...),
 		"answer_key": {Type: "object", Description: "The key, shaped by kind."},

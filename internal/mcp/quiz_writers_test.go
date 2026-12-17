@@ -3,6 +3,8 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -142,4 +144,46 @@ func TestMCPQuizRequestRateAndStatsTools(t *testing.T) {
 		store.stats.RequestID == nil || *store.stats.RequestID != created.ID {
 		t.Fatalf("request = %+v, list = %+v, rating = %+v, stats = %+v", created, list, store.rating, stats)
 	}
+}
+
+func TestQuizQuestionSaveSchemaShowsLectureMapInBothFields(t *testing.T) {
+	s := predServer(t, Options{Quiz: &comparisonQuizFixture{}})
+	result, rpcErr := s.rpc(t, "tools/list", map[string]any{})
+	if rpcErr != nil {
+		t.Fatal(string(rpcErr))
+	}
+	var list struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]struct {
+					Items struct {
+						Properties map[string]struct {
+							Description string `json:"description"`
+						} `json:"properties"`
+					} `json:"items"`
+				} `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(result, &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name != "quiz_question_save" {
+			continue
+		}
+		fields := tool.InputSchema.Properties["items"].Items.Properties
+		for _, field := range []string{"concept", "lecture_tags"} {
+			for _, entry := range []string{"liquidity_sweep 4", "trendline 5,6", "channel 5,6", "order_block 7,8",
+				"fvg 9,10", "general chart patterns 11", "cup_handle 12", "diamond 13", "adam_eve/double 14",
+				"fakeout 15", "trap 16", "top-down 17", "chart hygiene 18", "risk_reward 19", "stop and 1% risk 20"} {
+				if !strings.Contains(fields[field].Description, entry) {
+					t.Errorf("%s description is missing %q", field, entry)
+				}
+			}
+		}
+		return
+	}
+	t.Fatal("quiz_question_save is missing")
 }
