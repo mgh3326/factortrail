@@ -204,3 +204,108 @@ WHERE symbol = 'BTCUSDT' AND provider = 'binance_usdm' AND value = 1234;
 		t.Fatalf("unexpected cutoff-safe USD-M observations: %+v", points)
 	}
 }
+
+func TestStoredChartAggregatesJournalTimeframes(t *testing.T) {
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	var rows []chartseries.Row
+	for i := range 5 * 60 {
+		rows = append(rows, chartseries.Row{At: start.Add(time.Duration(i) * time.Minute),
+			Venue: "binance", Open: "10", High: "12", Low: "9", Close: "11"})
+	}
+	for _, tc := range []struct {
+		tf   string
+		step time.Duration
+		want int
+	}{{"15m", 15 * time.Minute, 17}, {"1h", time.Hour, 4}, {"4h", 4 * time.Hour, 1}} {
+		t.Run(tc.tf, func(t *testing.T) {
+			cutoff := start.Add(4*time.Hour + 20*time.Minute)
+			q := chartseries.Request{Market: "crypto", TF: tc.tf, From: start, Until: cutoff, AsOf: cutoff}
+			bars := aggregateStored(q, chartseries.Result{}, rows).Bars
+			if len(bars) != tc.want || !bars[0].End.Equal(start.Add(tc.step)) || !bars[0].Complete ||
+				bars[len(bars)-1].End.After(cutoff) {
+				t.Fatalf("expected %d complete %s bars before %s, got %+v", tc.want, tc.tf, cutoff, bars)
+			}
+		})
+	}
+}
+
+func TestBinanceJournalStoredQueriesUseSpotProvenance(t *testing.T) {
+	for _, tc := range []struct{ query, writer string }{
+		{binanceChartMinuteQuery, "binance_rest_1m"},
+		{binanceChartDailyQuery, "binance_rest_1d"},
+	} {
+		if !strings.Contains(tc.query, "'"+tc.writer+"'") {
+			t.Errorf("stored query does not filter to %s", tc.writer)
+		}
+	}
+}
+
+func TestBinanceJournalStoredMinuteKeepsBothSpotWriters(t *testing.T) {
+	if !strings.Contains(binanceChartMinuteQuery, "c.source IN ('binance_sdk_ws', 'binance_rest_1m')") {
+		t.Fatal("minute query must select both spot candle writers")
+	}
+}
+
+func TestBinanceJournalStoredReadsExcludeFuturesPostgres(t *testing.T) {
+	admin, dsn := publicMinuteFixtureDB(t)
+	ctx := context.Background()
+	if _, err := admin.Exec(ctx, `
+		CREATE TABLE public.crypto_instruments (id int, venue text, venue_symbol text, product text);
+		CREATE TABLE public.crypto_candles_1m (instrument_id int, time timestamptz, open numeric,
+		 high numeric, low numeric, close numeric, base_volume numeric, source text, is_closed boolean);
+		CREATE TABLE public.crypto_candles_1d (LIKE public.crypto_candles_1m);
+		INSERT INTO public.crypto_instruments VALUES
+		  (1,'binance','BTCUSDT','spot'), (2,'binance','BTCUSDT','futures');
+		INSERT INTO public.crypto_candles_1m VALUES
+		  (2,'2026-12-04 00:00Z',100,120,90,110,1,'binance_usdm_ws',true);
+		INSERT INTO public.crypto_candles_1m
+		  SELECT 1, stamp, 10, CASE WHEN stamp < '2026-12-04 00:07Z' THEN 13 ELSE 12 END, 9, 11, 1,
+		         CASE WHEN stamp < '2026-12-04 00:07Z' THEN 'binance_sdk_ws' ELSE 'binance_rest_1m' END, true
+		  FROM generate_series('2026-12-04 00:00Z'::timestamptz, '2026-12-04 00:14Z', interval '1 minute') stamp;
+		INSERT INTO public.crypto_candles_1d VALUES
+		  (1,'2026-12-04 00:00Z',10,12,9,11,1,'binance_rest_1d',true),
+		  (2,'2026-12-04 00:00Z',100,120,90,110,1,'futures_fixture',true);`); err != nil {
+		t.Fatal(err)
+	}
+	role := pgx.Identifier{strings.TrimPrefix(admin.Config().Database, "ft_minutes_") + "_binance_chart_reader"}.Sanitize()
+	for _, sql := range []string{
+		"CREATE ROLE " + role,
+		"GRANT USAGE ON SCHEMA public TO " + role,
+		"GRANT SELECT (id, venue, venue_symbol) ON public.crypto_instruments TO " + role,
+		"GRANT SELECT ON public.crypto_candles_1m, public.crypto_candles_1d TO " + role,
+	} {
+		if _, err := admin.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(ctx, "DROP OWNED BY "+role)
+		_, _ = admin.Exec(ctx, "DROP ROLE "+role)
+	})
+	cfg, err := postgresConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	db := &Postgres{pool: pool}
+	from := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	until := from.AddDate(0, 0, 1)
+	for _, tf := range []string{"15m", "1d"} {
+		out, err := db.ReadChart(ctx, chartseries.Request{Market: "binance", Symbol: "BTCUSDT", TF: tf, From: from, Until: until, AsOf: until})
+		high := "12"
+		if tf == "15m" {
+			high = "13"
+		}
+		if err != nil || len(out.Bars) != 1 || out.Bars[0].High != high || out.Bars[0].Close != "11" || !out.Bars[0].Complete {
+			t.Errorf("%s: expected only spot prices, got %+v, %v", tf, out.Bars, err)
+		}
+	}
+}

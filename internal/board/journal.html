@@ -49,6 +49,13 @@
 <p><a href="/journal">거래 일지 목록</a></p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
 {{with .Note}}<p class="empty">{{.}}</p>{{end}}
+{{with .Chart}}
+<section class="journal-chart" data-journal-chart data-preview-url="/journal/chart-preview">
+  <h2>거래 차트</h2>
+  <label>봉 단위 <select name="tf" form="journal-entry-form" data-journal-chart-tf>{{range .Frames}}<option{{if eq . $.Chart.TF}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <div data-journal-chart-output aria-live="polite">{{template "journal-chart" .}}</div>
+</section>
+{{end}}
 {{template "journal-entry-form" .Form}}
 <script defer src="{{asset "journal.js"}}"></script>
 {{template "end"}}
@@ -58,6 +65,11 @@
 {{template "start" .Heading}}
 <h1>{{.Heading}}</h1>
 <p><a href="/journal">거래 일지 목록</a></p>
+<section class="journal-chart">
+  <h2>거래 차트</h2>
+  <nav aria-label="봉 단위">{{range .Chart.Frames}}<a href="?tf={{.}}"{{if eq . $.Chart.TF}} aria-current="true"{{end}}>{{.}}</a> {{end}}</nav>
+  {{template "journal-chart" .Chart}}
+</section>
 {{$entry := .Entry}}{{with .Error}}<p class="empty" role="alert">{{.}}{{if $entry.EntryID}} <a href="/journal/{{$entry.EntryID}}">최신 내용 새로고침</a>{{end}}</p>{{end}}
 <section class="movers" aria-labelledby="journal-detail-title">
   <h2 id="journal-detail-title">{{.Entry.Symbol}} · {{.SideLabel}} <small class="muted">{{.MarketLabel}}{{with .StyleLabel}} · {{.}}{{end}}{{with .EmotionLabel}} · {{.}}{{end}}</small></h2>
@@ -106,7 +118,7 @@
 
 {{define "journal-entry-form"}}
 {{$e := .Entry}}
-<form class="chart-pos-form journal-entry-form" method="post" action="{{.Action}}" data-journal-form data-journal-risk-url="/journal/risk-preview">
+<form id="journal-entry-form" class="chart-pos-form journal-entry-form" method="post" action="{{.Action}}" data-journal-form data-journal-risk-url="/journal/risk-preview">
   <input type="hidden" name="base_version" value="{{$e.Version}}">
   {{with .Pending}}<input type="hidden" name="pending" value="{{.}}">{{end}}
   <fieldset class="top-down-fields">
@@ -208,4 +220,29 @@
 </section>{{end}}
 {{end}}
 {{template "end"}}
+{{end}}
+
+{{define "journal-chart"}}
+{{range .Notes}}<p class="muted">{{.}}</p>{{end}}
+{{with .Plot}}
+<svg class="journal-plot" viewBox="0 0 800 310" role="img" aria-label="거래 가격 차트 (KST)">
+  {{range .Prices}}<line class="journal-grid" x1="20" x2="732" y1="{{.Y}}" y2="{{.Y}}"/><text class="journal-price" x="738" y="{{.Y}}" dy=".33em">{{.Label}}</text>{{end}}
+  {{range .Bands}}<rect class="journal-band {{.Class}}" x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}"><title>{{.Label}}</title></rect>{{end}}
+  {{range .Candles}}
+  <g class="journal-candle {{.Class}}" transform="translate({{.X}} 0)">
+    <title>{{.Label}}</title><line x1="0" x2="0" y1="{{.High}}" y2="{{.Low}}"/>
+    <rect x="{{.Left}}" y="{{.Body}}" width="{{.Width}}" height="{{.Height}}"/>
+  </g>
+  {{end}}
+  {{range .Levels}}<line class="journal-level {{.Class}}" x1="20" x2="732" y1="{{.Y}}" y2="{{.Y}}"><title>{{.Label}}</title></line>{{end}}
+  {{range .Markers}}<circle class="journal-marker {{.Class}}" cx="{{.X}}" cy="{{.Y}}" r="5"><title>{{.Label}}</title></circle>{{end}}
+  {{range .Ticks}}<text class="journal-time" x="{{.X}}" y="300">{{.Label}}</text>{{end}}
+</svg>
+<ul class="journal-chart-legend">
+  {{range .Markers}}<li class="{{.Class}}">{{.Label}}</li>{{end}}
+  {{range .Levels}}<li class="{{.Class}}">{{.Label}}</li>{{end}}
+  {{range .Bands}}<li class="{{.Class}}">{{.Label}}</li>{{end}}
+</ul>
+{{end}}
+{{if .OutsideRegular}}<p class="muted">정규장 밖 체결은 이 차트에 표시하지 않음</p>{{end}}
 {{end}}

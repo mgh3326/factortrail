@@ -179,6 +179,11 @@ func (r Readers) later(api <-chan fillwireRead, cancel context.CancelFunc, store
 	return out
 }
 
+// ReadStoredChart reads historical evidence without requesting a fill.
+func (r Readers) ReadStoredChart(ctx context.Context, q Request) (Result, error) {
+	return r.timedStored(ctx, q)
+}
+
 // timedStored is storedChart as a stage of its own.
 func (r Readers) timedStored(ctx context.Context, q Request) (Result, error) {
 	ctx, stage := observe.Start(ctx, observe.StageChartStored)

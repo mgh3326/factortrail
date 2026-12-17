@@ -604,6 +604,8 @@ func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool)
 	switch q.Market {
 	case "crypto":
 		venue = "upbit"
+	case "binance":
+		venue = "binance"
 	case "kr":
 		venue = "KRX"
 		if q.TF != "1d" {
