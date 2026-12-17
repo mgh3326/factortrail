@@ -339,6 +339,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// Prefetch the signing keys before serving: a slow first fetch must not
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
+	if opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0 {
+		return assemble(verifier.RequireQuizMCP(mcpHandler), nil), nil
+	}
 	return assemble(mcpHandler, verifier), nil
 }
 
@@ -374,11 +377,16 @@ func mcpReadCollections(tool string, args map[string]any) []string {
 }
 
 func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error) {
+	var writerAUDs map[string]string
+	if cfg.Profile != config.BoardProfile && cfg.PredictionsDSN != "" {
+		writerAUDs = cfg.QuizWriterAUDs
+	}
 	return auth.NewVerifier(auth.Config{
 		TeamDomain:      cfg.Access.TeamDomain,
 		AUD:             cfg.Access.AUD,
 		AllowedEmails:   cfg.Access.AllowedEmails,
 		ReaderClientIDs: cfg.Access.BoardReaderClientIDs,
+		QuizWriterAUDs:  writerAUDs,
 		Logger:          log,
 	})
 }
@@ -455,7 +463,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		go func() { <-ctx.Done(); chartStore.Close() }()
 		criteriaStore = chartStore
-		opts = append(opts, board.WithChartPractice(chartStore), board.WithCriteria(chartStore), board.WithTradeJournal(chartStore), board.WithTradeJournalAssessments(chartStore))
+		opts = append(opts, board.WithChartPractice(chartStore), board.WithCriteria(chartStore), board.WithTradeJournal(chartStore), board.WithTradeJournalAssessments(chartStore), board.WithQuiz(chartStore))
 	}
 	if cfg.Upstream.Configured() {
 		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})

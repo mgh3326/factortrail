@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const insertQuizQuestionSQL = `INSERT INTO factortrail.quiz_questions
-	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key)
-	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text)
-	RETURNING id`
+	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id)
+	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint)
+	RETURNING id, created_at`
 
 const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
 	(question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation)
@@ -31,10 +32,27 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 		return QuizDetail{}, mapError(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	var request QuizRequest
+	if q.RequestID != nil {
+		request, err = scanQuizRequest(tx.QueryRow(writeCtx, `SELECT `+quizRequestColumns+`
+			FROM factortrail.quiz_requests WHERE id = $1`, *q.RequestID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return QuizDetail{}, invalid("request_id does not exist")
+		}
+		if err != nil {
+			return QuizDetail{}, mapError(err)
+		}
+	}
 	var id int64
+	var createdAt time.Time
 	if err := tx.QueryRow(writeCtx, insertQuizQuestionSQL, q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode,
-		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey)).Scan(&id); err != nil {
+		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID).Scan(&id, &createdAt); err != nil {
 		return QuizDetail{}, mapError(err)
+	}
+	if q.RequestID != nil {
+		if err := request.accepts(q, createdAt); err != nil {
+			return QuizDetail{}, err
+		}
 	}
 	for i, item := range q.Items {
 		if _, err := tx.Exec(writeCtx, insertQuizItemSQL, id, i+1, item.Concept, item.LectureTags, item.Kind,
@@ -42,30 +60,16 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 			return QuizDetail{}, mapError(err)
 		}
 	}
-	// The saved question is read inside the transaction: a failed read rolls the
-	// insert back, so a failed call never leaves a committed question behind.
-	d, err := quizDetailIn(writeCtx, tx, id)
-	if err != nil {
-		return QuizDetail{}, err
-	}
 	if err := tx.Commit(writeCtx); err != nil {
 		return QuizDetail{}, mapError(err)
 	}
-	return d, nil
+	return s.QuizQuestionByID(ctx, id)
 }
 
-// quizAuthorCorrectionJoin brings the latest correction of the question's
-// author as c.author, when there is one (migration 0026). Every read that shows
-// an author uses it, and keeps the stored author beside it.
-const quizAuthorCorrectionJoin = `LEFT JOIN LATERAL (
-		SELECT k.author FROM factortrail.quiz_author_corrections k
-		WHERE k.question_id = q.id ORDER BY k.created_at DESC, k.id DESC LIMIT 1) c ON true`
-
-const quizQuestionSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf,
-		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, r.created_at
+const quizQuestionSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.outcome_until, q.mode,
+		q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
-	` + quizAuthorCorrectionJoin + `
 	WHERE q.id = $1::bigint`
 
 const quizItemsSQL = `SELECT seq, concept, lecture_tags, kind, answer_key::text, evidence::text, explanation
@@ -91,17 +95,11 @@ func (s *Store) QuizQuestionByID(ctx context.Context, id int64) (QuizDetail, err
 		return QuizDetail{}, mapError(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	return quizDetailIn(ctx, tx, id)
-}
 
-// quizDetailIn reads everything stored about one question inside tx, so the
-// caller's snapshot decides what it sees.
-func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) {
 	var d QuizDetail
-	var err error
 	q := &d.Question
-	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF,
-		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &d.RevealedAt)
+	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt,
+		&q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}
@@ -109,6 +107,7 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 		return QuizDetail{}, mapError(err)
 	}
 	q.CreatedAt, q.CutoffAt, q.OutcomeUntil = q.CreatedAt.UTC(), q.CutoffAt.UTC(), q.OutcomeUntil.UTC()
+	q.SealedWindow = QuizSealed(q.Symbol, q.CutoffAt)
 	if d.RevealedAt != nil {
 		at := d.RevealedAt.UTC()
 		d.RevealedAt = &at
@@ -298,16 +297,14 @@ func (s *Store) InsertQuizGrade(ctx context.Context, g QuizGrade) (QuizGradeRow,
 	return row, nil
 }
 
-const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf, q.cutoff_at, q.mode,
-		q.prompt, q.round_key,
+const listQuizSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.mode, q.prompt, q.round_key,
 		(SELECT count(*) FROM factortrail.quiz_items i WHERE i.question_id = q.id),
 		(SELECT count(DISTINCT a.item_seq) FROM factortrail.quiz_answers a
 			WHERE a.question_id = q.id AND (r.created_at IS NULL OR a.created_at <= r.created_at)),
 		r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
-	` + quizAuthorCorrectionJoin + `
-	WHERE ($1::text IS NULL OR q.round_key = $1::text)
+	WHERE ($1::text IS NULL OR (q.round_key = $1::text AND (NOT $6::boolean OR r.created_at IS NOT NULL)))
 	  AND (($2::text IS NULL AND $3::integer IS NULL) OR EXISTS (
 		SELECT 1 FROM factortrail.quiz_items i WHERE i.question_id = q.id
 		  AND ($2::text IS NULL OR i.concept = $2::text)
@@ -321,6 +318,15 @@ const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.
 
 // ListQuizQuestions returns question summaries, newest first.
 func (s *Store) ListQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSummary, error) {
+	return s.listQuizQuestions(ctx, f, false)
+}
+
+// ListBlindQuizQuestions also prevents a round filter from identifying an unrevealed question.
+func (s *Store) ListBlindQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSummary, error) {
+	return s.listQuizQuestions(ctx, f, true)
+}
+
+func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind bool) ([]QuizSummary, error) {
 	if err := f.Validate(); err != nil {
 		return nil, err
 	}
@@ -334,14 +340,15 @@ func (s *Store) ListQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSumm
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit)
+	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit, blind)
 	if err != nil {
 		return nil, mapError(err)
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (q QuizSummary, err error) {
-		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt,
-			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt)
+		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt, &q.RoundKey,
+			&q.ItemCount, &q.AnsweredItems, &q.RevealedAt)
 		q.CreatedAt, q.CutoffAt = q.CreatedAt.UTC(), q.CutoffAt.UTC()
+		q.SealedWindow = QuizSealed(q.Symbol, q.CutoffAt)
 		switch {
 		case q.RevealedAt != nil:
 			at := q.RevealedAt.UTC()
@@ -351,7 +358,7 @@ func (s *Store) ListQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSumm
 		default:
 			q.Status = QuizOpen
 		}
-		return q, err
+		return q.Blind(), err
 	})
 	if err != nil {
 		return nil, mapError(err)

@@ -50,12 +50,28 @@ CREATE TRIGGER quiz_author_corrections_append_only BEFORE UPDATE OR DELETE OR TR
     FOR EACH STATEMENT EXECUTE FUNCTION factortrail.quiz_append_only();
 ALTER TABLE factortrail.quiz_author_corrections ENABLE ALWAYS TRIGGER quiz_author_corrections_append_only;
 
--- The operator's confirmed corrections (hk 9299). Each row is written only for a
--- question whose stored author is still a placeholder, so a fresh database, where
--- none of these ids exists, gets no rows and no error.
+-- The operator's confirmed corrections (hk 9299, operator answer on the seed
+-- scope). A correction is written only for a row that matches every fact the
+-- operator read from the deployment: the id, the stored placeholder author, the
+-- stored created_at, symbol, tf and cutoff_at. An installation where none of
+-- these match gets no rows and no error, and a row that differs in any fact is
+-- left alone.
 INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
 SELECT q.id, v.author, 'operator', 'placeholder author, operator confirmed 2026-12-17'
-FROM (VALUES (6, 'muse'), (7, 'muse'), (8, 'muse'), (9, 'muse'),
-             (20, 'dots'), (21, 'dots'), (22, 'dots'), (23, 'dots')) AS v(question_id, author),
-     factortrail.quiz_questions q
-WHERE q.id = v.question_id AND lower(q.author) IN ('author', 'writer', 'name', 'unknown');
+FROM (VALUES
+    (6, 'muse', '2026-12-17 08:38:10.473026+00'::timestamptz, 'BINANCE:BTCUSDT', '4h', '2026-06-10 00:00:00+00'::timestamptz),
+    (7, 'muse', '2026-12-17 08:38:13.760728+00'::timestamptz, 'BINANCE:ETHUSDT', '4h', '2026-05-20 00:00:00+00'::timestamptz),
+    (8, 'muse', '2026-12-17 08:38:16.693193+00'::timestamptz, 'BINANCE:SOLUSDT', '1h', '2026-12-17 08:00:00+00'::timestamptz),
+    (9, 'muse', '2026-12-17 08:38:19.757714+00'::timestamptz, 'UPBIT:BTCKRW', '1h', '2026-12-17 08:00:00+00'::timestamptz),
+    (20, 'dots', '2026-12-17 09:38:56.471487+00'::timestamptz, 'BINANCE:BTCUSDT', '4h', '2026-06-10 00:00:00+00'::timestamptz),
+    (21, 'dots', '2026-12-17 09:38:57.567373+00'::timestamptz, 'BINANCE:ETHUSDT', '4h', '2026-05-20 00:00:00+00'::timestamptz),
+    (22, 'dots', '2026-12-17 09:38:58.377995+00'::timestamptz, 'BINANCE:SOLUSDT', '1h', '2026-12-17 09:00:00+00'::timestamptz),
+    (23, 'dots', '2026-12-17 09:38:59.073946+00'::timestamptz, 'UPBIT:BTCKRW', '1h', '2026-12-17 09:00:00+00'::timestamptz)
+) AS v(question_id, author, created_at, symbol, tf, cutoff_at),
+    factortrail.quiz_questions q
+WHERE q.id = v.question_id
+  AND q.author = 'AUTHOR'
+  AND q.created_at = v.created_at
+  AND q.symbol = v.symbol
+  AND q.tf = v.tf
+  AND q.cutoff_at = v.cutoff_at;

@@ -88,29 +88,7 @@ var (
 	ErrQuizNotFound = errors.New("quiz record not found")
 
 	conceptRE = regexp.MustCompile(`^[a-z][a-z0-9_]{1,40}$`)
-
-	// quizAuthorRE is the writer's own service name (dots, muse, gemini...). The
-	// migration 0026 CHECK on quiz_questions.author says the same.
-	quizAuthorRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,30}$`)
 )
-
-// quizPlaceholderAuthors are the words a prompt template leaves behind when the
-// writer's name was never filled in (hk 9299). They are refused in any case.
-var quizPlaceholderAuthors = []string{"author", "writer", "name", "unknown"}
-
-// ValidQuizAuthor accepts a quiz author only when it is the writer's own
-// lowercase service name. It refuses the placeholders a template can leave.
-func ValidQuizAuthor(author string) error {
-	for _, p := range quizPlaceholderAuthors {
-		if strings.EqualFold(author, p) {
-			return invalid("author %q is a placeholder: use the writer's own service name in lowercase, for example dots, duet, muse, pickle or gemini", author)
-		}
-	}
-	if !quizAuthorRE.MatchString(author) {
-		return invalid("author must be the writer's own service name: lowercase letters, digits, _ or -, 2 to 31 characters, starting with a letter")
-	}
-	return nil
-}
 
 // QuizAnchor is a point on the chart: a bar open time and, where it matters, a
 // price as an exact decimal string.
@@ -213,6 +191,7 @@ type QuizQuestion struct {
 	Prompt       string
 	SourceRef    string
 	RoundKey     string
+	RequestID    *int64
 	Items        []QuizItem
 }
 
@@ -221,8 +200,8 @@ type QuizQuestion struct {
 // (cutoff_at not in the future, a resolved window already over) are the
 // database's alone.
 func (q QuizQuestion) Normalized() (QuizQuestion, error) {
-	if err := ValidQuizAuthor(q.Author); err != nil {
-		return q, err
+	if strings.TrimSpace(q.Author) == "" || len(q.Author) > MaxAuthor {
+		return q, invalid("author is required, at most %d bytes", MaxAuthor)
 	}
 	if !symbolRE.MatchString(q.Symbol) {
 		return q, invalid("symbol must look like EXCHANGE:TICKER")
@@ -690,28 +669,37 @@ func (f QuizFilter) Validate() error {
 type QuizSummary struct {
 	ID            int64      `json:"id"`
 	CreatedAt     time.Time  `json:"created_at"`
-	Author        string     `json:"author"`
-	StoredAuthor  string     `json:"stored_author"`
+	Author        string     `json:"author,omitempty"`
 	Symbol        string     `json:"symbol"`
 	TF            string     `json:"tf"`
 	CutoffAt      time.Time  `json:"cutoff_at"`
 	Mode          string     `json:"mode"`
 	Prompt        string     `json:"prompt"`
-	RoundKey      *string    `json:"round_key"`
+	RoundKey      *string    `json:"round_key,omitempty"`
 	Status        string     `json:"status"`
+	SealedWindow  bool       `json:"sealed_window"`
+	SealedNote    string     `json:"sealed_note,omitempty"`
 	ItemCount     int        `json:"item_count"`
 	AnsweredItems int        `json:"answered_items"`
 	RevealedAt    *time.Time `json:"revealed_at"`
 }
 
+// Blind removes writer metadata until the question is revealed.
+func (q QuizSummary) Blind() QuizSummary {
+	if q.SealedWindow {
+		q.SealedNote = QuizSealedNote
+	}
+	if q.RevealedAt == nil {
+		q.Author, q.RoundKey = "", nil
+	}
+	return q
+}
+
 // QuizQuestionRow is a stored question.
 type QuizQuestionRow struct {
-	ID        int64
-	CreatedAt time.Time
-	// Author is the latest correction's author when one exists, else the stored
-	// author; StoredAuthor is always the author the writer saved.
+	ID           int64
+	CreatedAt    time.Time
 	Author       string
-	StoredAuthor string
 	Symbol       string
 	TF           string
 	CutoffAt     time.Time
@@ -720,6 +708,8 @@ type QuizQuestionRow struct {
 	Prompt       string
 	SourceRef    *string
 	RoundKey     *string
+	RequestID    *int64
+	SealedWindow bool
 }
 
 // QuizItemRow is a stored item.
@@ -802,18 +792,20 @@ func (d QuizDetail) UnguessedOutcomes() []int {
 type QuizView struct {
 	ID           int64          `json:"id"`
 	CreatedAt    time.Time      `json:"created_at"`
-	Author       string         `json:"author"`
-	StoredAuthor string         `json:"stored_author"`
+	Author       string         `json:"author,omitempty"`
 	Symbol       string         `json:"symbol"`
 	TF           string         `json:"tf"`
 	CutoffAt     time.Time      `json:"cutoff_at"`
 	OutcomeUntil time.Time      `json:"outcome_until"`
 	Mode         string         `json:"mode"`
 	Prompt       string         `json:"prompt"`
-	RoundKey     *string        `json:"round_key"`
+	RoundKey     *string        `json:"round_key,omitempty"`
 	Status       string         `json:"status"`
 	RevealedAt   *time.Time     `json:"revealed_at"`
 	SourceRef    *string        `json:"source_ref,omitempty"`
+	RequestID    *int64         `json:"request_id,omitempty"`
+	SealedWindow bool           `json:"sealed_window"`
+	SealedNote   string         `json:"sealed_note,omitempty"`
 	Items        []QuizItemView `json:"items"`
 }
 
@@ -850,13 +842,17 @@ type QuizAnswerView struct {
 func (d QuizDetail) View() QuizView {
 	q := d.Question
 	view := QuizView{
-		ID: q.ID, CreatedAt: q.CreatedAt, Author: q.Author, StoredAuthor: q.StoredAuthor, Symbol: q.Symbol, TF: q.TF,
-		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt, RoundKey: q.RoundKey,
+		ID: q.ID, CreatedAt: q.CreatedAt, Symbol: q.Symbol, TF: q.TF,
+		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
 		Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
+	}
+	view.SealedWindow = q.SealedWindow
+	if q.SealedWindow {
+		view.SealedNote = QuizSealedNote
 	}
 	revealed := d.RevealedAt != nil
 	if revealed {
-		view.SourceRef = q.SourceRef
+		view.Author, view.RoundKey, view.SourceRef, view.RequestID = q.Author, q.RoundKey, q.SourceRef, q.RequestID
 	}
 	for _, item := range d.Items {
 		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Ask: quizAsk(item), Answers: []QuizAnswerView{}}
