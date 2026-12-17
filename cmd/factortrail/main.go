@@ -232,6 +232,7 @@ func redactions(cfg config.Config) []string {
 		cfg.Strategies.ApprovalToken,
 		cfg.BoardData.PostgresDSN,
 		cfg.PredictionsDSN,
+		cfg.StoredChartDSN,
 		cfg.BoardData.RedisDSN,
 		cfg.PublicHost,
 		cfg.Access.TeamDomain,
@@ -306,6 +307,15 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.Klines = binancepublic.New()
 		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: mock}
 	}
+	if cfg.StoredChartDSN != "" {
+		stored, err := boarddata.OpenPostgres(ctx, cfg.StoredChartDSN)
+		if err != nil {
+			return nil, err
+		}
+		go func() { <-ctx.Done(); stored.Close() }()
+		opts.StoredChart = stored
+	}
+
 	if cfg.ChartAPI.URL != "" {
 		chart, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
 		if err != nil {

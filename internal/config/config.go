@@ -28,6 +28,7 @@ const (
 	EnvBoardStreamPrefix       = "FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX"
 	EnvBoardKeyPrefix          = "FACTORTRAIL_BOARD_REDIS_KEY_PREFIX"
 	EnvBoardLiveTape           = "FACTORTRAIL_BOARD_LIVE_TAPE"
+	EnvStoredChartPostgresDSN  = "FACTORTRAIL_STORED_CHART_POSTGRES_DSN"
 	EnvPredictionsPostgresDSN  = "FACTORTRAIL_PREDICTIONS_POSTGRES_DSN"
 	EnvChartAPIURL             = "FACTORTRAIL_CHART_API_URL"
 	EnvChartAPIToken           = "FACTORTRAIL_CHART_API_TOKEN"
@@ -248,6 +249,8 @@ type Config struct {
 	// means no prediction tools. Its URL rules are checked where the pool is
 	// opened (internal/providers/predictions).
 	PredictionsDSN string
+	// StoredChartDSN is the optional read-only stock chart database for retro.
+	StoredChartDSN string
 	// ChartAPI is the fillwire chart API. Empty means the AT and Binance readers
 	// serve the prediction tools.
 	ChartAPI   ChartAPI
@@ -331,6 +334,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
 	cfg.PredictionsDSN = strings.TrimSpace(getenv(EnvPredictionsPostgresDSN))
+	if cfg.Profile == "retro" && cfg.PredictionsDSN != "" {
+		cfg.StoredChartDSN = strings.TrimSpace(getenv(EnvStoredChartPostgresDSN))
+	}
 	cfg.ChartAPI = ChartAPI{URL: strings.TrimSpace(getenv(EnvChartAPIURL)), Token: strings.TrimSpace(getenv(EnvChartAPIToken))}
 	if (cfg.ChartAPI.URL == "") != (cfg.ChartAPI.Token == "") {
 		return Config{}, fmt.Errorf("incomplete chart API configuration: set both %s and %s or neither",

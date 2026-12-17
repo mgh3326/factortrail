@@ -435,3 +435,25 @@ func TestTopDownZoneCanEndAtTriggerClose(t *testing.T) {
 		t.Fatalf("lower chart last bar = %d", data.LastT)
 	}
 }
+
+func TestTopDownJournalShowsPracticePlatform(t *testing.T) {
+	raw, mem, _ := topDownTestHandler(t)
+	h := withOperator(raw, "op@example.com")
+	row := tdTestRow()
+	row.TriggerAt = topDownTriggerBar().At
+	row.OwnerEmail = "op@example.com"
+	row.Note = "older row"
+	if err := mem.InsertTopDownPractice(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	row.Platform = new("tradingview_paper")
+	row.Note = "tagged row"
+	if err := mem.InsertTopDownPractice(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	page := request(t, h, "GET", topDownURL("binance", "BTCUSDT", "1h", "journal"), false, http.StatusOK)
+	requireText(t, page, "플랫폼 tradingview_paper", "older row", "tagged row")
+	if got := strings.Count(page, "플랫폼 "); got != 1 {
+		t.Fatalf("platform labels = %d, want one for the tagged row", got)
+	}
+}

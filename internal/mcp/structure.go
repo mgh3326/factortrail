@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"sort"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -90,11 +92,16 @@ func hasPartialBar(bars []structureBar) bool {
 }
 
 type structureLevelOut struct {
-	Price       string     `json:"price"`
-	PivotTime   time.Time  `json:"pivot_time"`
-	ConfirmedAt time.Time  `json:"confirmed_at"`
-	Broken      bool       `json:"broken"`
-	BrokenAt    *time.Time `json:"broken_at,omitempty"`
+	PivotCloseAt    time.Time  `json:"pivot_close_at"`
+	PivotCloseAtKST string     `json:"pivot_close_at_kst"`
+	Price           string     `json:"price"`
+	PivotTime       time.Time  `json:"pivot_time"`
+	PivotTimeKST    string     `json:"pivot_time_kst"`
+	ConfirmedAt     time.Time  `json:"confirmed_at"`
+	ConfirmedAtKST  string     `json:"confirmed_at_kst"`
+	Broken          bool       `json:"broken"`
+	BrokenAt        *time.Time `json:"broken_at,omitempty"`
+	BrokenAtKST     string     `json:"broken_at_kst,omitempty"`
 }
 
 type structureLevelsOut struct {
@@ -103,16 +110,22 @@ type structureLevelsOut struct {
 }
 
 type structureFakeoutOut struct {
-	BarTime time.Time `json:"bar_time"`
-	Level   string    `json:"level"`
-	Side    string    `json:"side"`
-	Kind    string    `json:"kind"`
+	BarCloseAt    time.Time `json:"bar_close_at"`
+	BarCloseAtKST string    `json:"bar_close_at_kst"`
+	BarTime       time.Time `json:"bar_time"`
+	BarTimeKST    string    `json:"bar_time_kst"`
+	Level         string    `json:"level"`
+	Side          string    `json:"side"`
+	Kind          string    `json:"kind"`
 }
 
 type structureZoneOut struct {
-	FormedAt time.Time `json:"formed_at"`
-	ZoneLo   string    `json:"zone_lo"`
-	ZoneHi   string    `json:"zone_hi"`
+	FormedBarOpenAt    time.Time `json:"formed_bar_open_at"`
+	FormedBarOpenAtKST string    `json:"formed_bar_open_at_kst"`
+	FormedAt           time.Time `json:"formed_at"`
+	FormedAtKST        string    `json:"formed_at_kst"`
+	ZoneLo             string    `json:"zone_lo"`
+	ZoneHi             string    `json:"zone_hi"`
 }
 
 type structureZonesOut struct {
@@ -121,8 +134,11 @@ type structureZonesOut struct {
 }
 
 type htfTrendOut struct {
-	Trend   string     `json:"trend"`
-	CloseAt *time.Time `json:"close_at"`
+	OpenAt     *time.Time `json:"open_at,omitempty"`
+	OpenAtKST  string     `json:"open_at_kst,omitempty"`
+	Trend      string     `json:"trend"`
+	CloseAt    *time.Time `json:"close_at"`
+	CloseAtKST string     `json:"close_at_kst,omitempty"`
 }
 
 type structureHTFTrendsOut struct {
@@ -133,20 +149,24 @@ type structureHTFTrendsOut struct {
 type structureMetaOut struct {
 	BarsUsed          int        `json:"bars_used"`
 	FirstBarTime      *time.Time `json:"first_bar_time,omitempty"`
+	FirstBarTimeKST   string     `json:"first_bar_time_kst,omitempty"`
 	LastBarTime       *time.Time `json:"last_bar_time,omitempty"`
+	LastBarTimeKST    string     `json:"last_bar_time_kst,omitempty"`
 	DefinitionVersion string     `json:"definition_version"`
 }
 
 type structureUntilOut struct {
-	Symbol      string                `json:"symbol"`
-	TF          string                `json:"tf"`
-	Cutoff      time.Time             `json:"cutoff"`
-	Levels      structureLevelsOut    `json:"levels"`
-	Fakeouts    []structureFakeoutOut `json:"fakeouts"`
-	OrderBlocks structureZonesOut     `json:"order_blocks"`
-	Gaps        structureZonesOut     `json:"gaps"`
-	HTFTrend    structureHTFTrendsOut `json:"htf_trend"`
-	Meta        structureMetaOut      `json:"meta"`
+	SealedWindow     bool                  `json:"sealed_window"`
+	SealedWindowNote string                `json:"sealed_window_note,omitempty"`
+	Symbol           string                `json:"symbol"`
+	TF               string                `json:"tf"`
+	Cutoff           time.Time             `json:"cutoff"`
+	Levels           structureLevelsOut    `json:"levels"`
+	Fakeouts         []structureFakeoutOut `json:"fakeouts"`
+	OrderBlocks      structureZonesOut     `json:"order_blocks"`
+	Gaps             structureZonesOut     `json:"gaps"`
+	HTFTrend         structureHTFTrendsOut `json:"htf_trend"`
+	Meta             structureMetaOut      `json:"meta"`
 }
 
 type structureUntilIn struct {
@@ -157,7 +177,7 @@ type structureUntilIn struct {
 	MaxLevels *int   `json:"max_levels,omitempty"`
 }
 
-func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source) {
+func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source) {
 	yes := true
 	pivotLenProp := intProp("Pivot bars each side for swing confirmation, 1 to 10. Default 2.", minPivotLen, maxPivotLen)
 	pivotLenProp.Default = json.RawMessage("2")
@@ -166,12 +186,12 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "chart_structure_until",
 		Description: "Read-only chart structure at cutoff: swing resistance/support levels, fakeouts, unmitigated order blocks and fair-value gaps, and the 1d/1w trend, " +
-			"computed only from closed bars whose open plus duration is at or before cutoff (ft-structure-v1, mirroring the practice overlay definitions). " +
+			"computed only from closed bars at or before cutoff (ft-structure-v1, mirroring the practice overlay definitions). " +
 			"Prices are exact decimal strings; never a bar that closes after cutoff. " +
 			"Levels and zones are oldest first; fakeouts are chronological and at most the last 20. " +
-			"cutoff is RFC3339 and must not be in the future.",
+			"cutoff is RFC3339 and must not be in the future. " + chartUntilSymbols,
 		InputSchema: closedObject([]string{"symbol", "tf", "cutoff"}, map[string]*jsonschema.Schema{
-			"symbol":     strProp("UPBIT:BTCKRW or BINANCE:BTCUSDT."),
+			"symbol":     strProp(chartUntilSymbols),
 			"tf":         enumProp("Bar timeframe. 15m, 1h, 4h or 1d.", timeframes...),
 			"cutoff":     rfc3339Prop("Only bars closed at or before this instant are used; must not be in the future."),
 			"pivot_len":  pivotLenProp,
@@ -179,7 +199,7 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		}),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &yes},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in structureUntilIn) (*gmcp.CallToolResult, any, error) {
-		sym, err := parseChartSymbol(in.Symbol)
+		sym, err := parseChartUntilSymbol(in.Symbol)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -211,23 +231,24 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		}
 
 		// Enough history for the chart timeframe plus the 1d/1w higher-timeframe
-		// series. Binance reads its native 1w klines; other readers aggregate
-		// complete weeks from daily bars and must establish the last closed week.
+		// series. The Binance reader can supply native weekly bars. Other
+		// readers build weeks from daily bars using the market's calendar.
+		market, _ := stockRoute(sym.Exchange)
 		var mainSource, dailySource, weeklySource []chartBarOut
 		var skippedMain, skippedDaily, skippedWeekly int
 		if in.TF == "1d" {
-			_, dailySource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			_, dailySource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
 			if err != nil {
 				return nil, nil, err
 			}
 			mainSource = dailySource
 		} else {
-			_, mainSource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, sym, in.TF, step, cutoff, structureMainBars)
+			_, mainSource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, in.TF, step, cutoff, structureMainBars)
 			if err != nil {
 				return nil, nil, err
 			}
-			_, dailySource, skippedDaily, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
-			if err != nil {
+			_, dailySource, skippedDaily, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			if err != nil && !(market != "" && errors.Is(err, errNoStoredBars)) {
 				return nil, nil, err
 			}
 		}
@@ -238,6 +259,10 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		if err != nil {
 			return nil, nil, err
 		}
+		// Board session bars may end before open plus the nominal duration.
+		if market != "" {
+			step = 0
+		}
 		mainBars := closedStructureBars(allMain, cutoff, step)
 		if hasPartialBar(mainBars) {
 			return nil, nil, toolErr(codeIncompleteHistory, "a closed bar is partially covered")
@@ -246,13 +271,22 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		if err != nil {
 			return nil, nil, err
 		}
-		dailyBars := closedStructureBars(allDaily, cutoff, predictions.Timeframes["1d"])
+		dailyStep := predictions.Timeframes["1d"]
+		if market != "" {
+			dailyStep = 0
+		}
+		dailyBars := closedStructureBars(allDaily, cutoff, dailyStep)
 		if hasPartialBar(dailyBars) {
 			return nil, nil, toolErr(codeIncompleteHistory, "a closed daily bar is partially covered")
 		}
 		weeklyBars := []structureBar{}
-		if chart == nil && sym.Exchange == "BINANCE" && klines != nil {
-			_, weeklySource, skippedWeekly, err = loadBarsUntil(ctx, retro, klines, chart, sym, "1w", structureWeek, cutoff, structureHTFBars)
+		if market != "" {
+			if !stockBarsConsecutive(market, in.TF, mainBars) || !stockBarsConsecutive(market, "1d", dailyBars) {
+				return nil, nil, toolErr(codeIncompleteHistory, "a stock session bar is missing from the closed history")
+			}
+			weeklyBars = aggregateStockWeeks(market, dailyBars, cutoff)
+		} else if chart == nil && sym.Exchange == "BINANCE" && klines != nil {
+			_, weeklySource, skippedWeekly, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, "1w", structureWeek, cutoff, structureHTFBars)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -280,18 +314,27 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		if len(mainBars) > 0 {
 			meta.FirstBarTime = new(mainBars[0].openAt)
 			meta.LastBarTime = new(mainBars[len(mainBars)-1].openAt)
+			meta.FirstBarTimeKST = kstTime(*meta.FirstBarTime)
+			meta.LastBarTimeKST = kstTime(*meta.LastBarTime)
+		}
+		openByClose := make(map[time.Time]time.Time, len(mainBars))
+		for _, bar := range mainBars {
+			openByClose[bar.closeAt] = bar.openAt
 		}
 		out := structureUntilOut{
 			Symbol: in.Symbol, TF: in.TF, Cutoff: cutoff,
 			Levels:      levels,
 			Fakeouts:    fakeouts,
-			OrderBlocks: computeOrderBlocks(mainBars, structureZonesPerSide),
-			Gaps:        computeGaps(mainBars, structureZonesPerSide),
+			OrderBlocks: withZoneTimes(computeOrderBlocks(mainBars, structureZonesPerSide), openByClose),
+			Gaps:        withZoneTimes(computeGaps(mainBars, structureZonesPerSide), openByClose),
 			HTFTrend: structureHTFTrendsOut{
 				Daily:  htfTrendAtCutoff(dailyBars, cutoff, pivotLen),
 				Weekly: htfTrendAtCutoff(weeklyBars, cutoff, pivotLen),
 			},
 			Meta: meta,
+		}
+		if sealedBars(sym, cutoff, mainSource, dailySource, weeklySource) {
+			out.SealedWindow, out.SealedWindowNote = true, sealedDateNote
 		}
 		return nil, out, nil
 	})
@@ -418,14 +461,22 @@ func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (str
 						key := fakeoutKey{bar: i, side: side, kind: "one_bar", level: level}
 						if !seen[key] {
 							seen[key] = true
-							fakeouts = append(fakeouts, structureFakeoutOut{BarTime: cur.openAt, Level: lv.out.Price, Side: side, Kind: "one_bar"})
+							fakeouts = append(fakeouts, structureFakeoutOut{
+								BarTime: cur.openAt, BarTimeKST: kstTime(cur.openAt),
+								BarCloseAt: cur.closeAt, BarCloseAtKST: kstTime(cur.closeAt),
+								Level: lv.out.Price, Side: side, Kind: "one_bar",
+							})
 						}
 					}
 					if twoBar {
 						key := fakeoutKey{bar: i, side: side, kind: "two_bar", level: level}
 						if !seen[key] {
 							seen[key] = true
-							fakeouts = append(fakeouts, structureFakeoutOut{BarTime: cur.openAt, Level: lv.out.Price, Side: side, Kind: "two_bar"})
+							fakeouts = append(fakeouts, structureFakeoutOut{
+								BarTime: cur.openAt, BarTimeKST: kstTime(cur.openAt),
+								BarCloseAt: cur.closeAt, BarCloseAtKST: kstTime(cur.closeAt),
+								Level: lv.out.Price, Side: side, Kind: "two_bar",
+							})
 						}
 					}
 				}
@@ -439,17 +490,22 @@ func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (str
 			if !lv.out.Broken && cur.close.Cmp(lv.price) > 0 {
 				lv.out.Broken = true
 				lv.out.BrokenAt = new(cur.closeAt)
+				lv.out.BrokenAtKST = kstTime(cur.closeAt)
 			}
 		}
 		for _, lv := range sup {
 			if !lv.out.Broken && cur.close.Cmp(lv.price) < 0 {
 				lv.out.Broken = true
 				lv.out.BrokenAt = new(cur.closeAt)
+				lv.out.BrokenAtKST = kstTime(cur.closeAt)
 			}
 		}
 		for _, p := range byConfirmed[i] {
 			lv := &activeLevel{price: p.price, out: structureLevelOut{
-				Price: p.priceText, PivotTime: bars[p.center].openAt, ConfirmedAt: cur.closeAt,
+				Price:     p.priceText,
+				PivotTime: bars[p.center].openAt, PivotTimeKST: kstTime(bars[p.center].openAt),
+				PivotCloseAt: bars[p.center].closeAt, PivotCloseAtKST: kstTime(bars[p.center].closeAt),
+				ConfirmedAt: cur.closeAt, ConfirmedAtKST: kstTime(cur.closeAt),
 			}}
 			for k := p.center + 1; k <= i; k++ {
 				breach := false
@@ -461,6 +517,7 @@ func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (str
 				if breach {
 					lv.out.Broken = true
 					lv.out.BrokenAt = new(bars[k].closeAt)
+					lv.out.BrokenAtKST = kstTime(bars[k].closeAt)
 					break
 				}
 			}
@@ -530,6 +587,18 @@ func zonesOut(bull, bear []activeZone) structureZonesOut {
 		out.Bearish = append(out.Bearish, z.out)
 	}
 	return out
+}
+
+func withZoneTimes(zones structureZonesOut, openByClose map[time.Time]time.Time) structureZonesOut {
+	for _, side := range [][]structureZoneOut{zones.Bullish, zones.Bearish} {
+		for i := range side {
+			z := &side[i]
+			z.FormedBarOpenAt = openByClose[z.FormedAt]
+			z.FormedBarOpenAtKST = kstTime(z.FormedBarOpenAt)
+			z.FormedAtKST = kstTime(z.FormedAt)
+		}
+	}
+	return zones
 }
 
 func computeOrderBlocks(bars []structureBar, maxPerSide int) structureZonesOut {
@@ -705,5 +774,68 @@ func htfTrendAtCutoff(bars []structureBar, cutoff time.Time, pivotLen int) htfTr
 	if end < 0 {
 		return htfTrendOut{Trend: "range"}
 	}
-	return htfTrendOut{Trend: htfTrendLabel(bars[:end+1], pivotLen), CloseAt: new(bars[end].closeAt)}
+	bar := bars[end]
+	return htfTrendOut{
+		Trend:  htfTrendLabel(bars[:end+1], pivotLen),
+		OpenAt: new(bar.openAt), OpenAtKST: kstTime(bar.openAt),
+		CloseAt: new(bar.closeAt), CloseAtKST: kstTime(bar.closeAt),
+	}
+}
+
+// stockBarsConsecutive admits scheduled session closures between consecutive
+// bars and rejects holes inside or between trading days.
+func stockBarsConsecutive(market, tf string, bars []structureBar) bool {
+	q := chartseries.Request{Market: market, TF: tf}
+	for i := 1; i < len(bars); i++ {
+		prev, next := bars[i-1], bars[i]
+		a := chartseries.Bar{Row: chartseries.Row{At: prev.openAt}, End: prev.closeAt}
+		b := chartseries.Bar{Row: chartseries.Row{At: next.openAt}, End: next.closeAt}
+		if chartseries.Consecutive(q, a, b) {
+			continue
+		}
+		if tf != "1d" && chartseries.RegularSessionRollover(market, prev.openAt, prev.closeAt, next.openAt) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// aggregateStockWeeks uses the board calendar to require each trading session
+// in a week. Weekends and holidays do not count as missing bars.
+func aggregateStockWeeks(market string, daily []structureBar, cutoff time.Time) []structureBar {
+	if len(daily) == 0 {
+		return nil
+	}
+	byClose := make(map[time.Time]structureBar, len(daily))
+	for _, b := range daily {
+		byClose[b.closeAt] = b
+	}
+	var weeks []structureBar
+	for week := mondayUTC(daily[0].closeAt); !week.After(cutoff); week = week.Add(structureWeek) {
+		nextWeek := week.Add(structureWeek)
+		var bar structureBar
+		complete := true
+		for end := chartseries.DailyEndAfter(market, week); !end.IsZero() && end.Before(nextWeek); end = chartseries.DailyEndAfter(market, end) {
+			day, ok := byClose[end]
+			if !ok || end.After(cutoff) {
+				complete = false
+				break
+			}
+			if bar.openAt.IsZero() {
+				bar = day
+			}
+			if day.high.Cmp(bar.high) > 0 {
+				bar.high, bar.highText = day.high, day.highText
+			}
+			if day.low.Cmp(bar.low) < 0 {
+				bar.low, bar.lowText = day.low, day.lowText
+			}
+			bar.closeAt, bar.close, bar.closeText = end, day.close, day.closeText
+		}
+		if complete && !bar.openAt.IsZero() {
+			weeks = append(weeks, bar)
+		}
+	}
+	return weeks
 }
