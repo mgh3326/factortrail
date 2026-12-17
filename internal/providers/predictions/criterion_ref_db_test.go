@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const criterionReferencesMigration = "0023_criterion_references"
+const criterionReferencesMigration = "0024_criterion_references"
 
 func referencedPractice(ref CriterionRef) TopDownPracticeRow {
 	row := validTopDownPracticeRow()
@@ -30,17 +30,17 @@ func assertRefusedReference(t *testing.T, err error) {
 }
 
 func TestCriterionReferenceLinking(t *testing.T) {
-	// Rows written before 0023 stay readable and name no criterion.
-	s, _ := migratedThrough(t, "0022_criterion_execution_rules")
+	// Rows written before 0024 stay readable and name no criterion.
+	s, _ := migratedThrough(t, "0023_criterion_learning_vocabulary")
 	ctx := context.Background()
 	if _, err := s.InsertAssistantTopDownPractice(ctx, referencedPractice(CriterionRef{}), ""); err != nil {
-		t.Fatalf("practice before 0023: %v", err)
+		t.Fatalf("practice before 0024: %v", err)
 	}
 	old, err := s.SaveTradeJournalEntry(ctx, referencedEntry(CriterionRef{}))
 	if err != nil || !old.Criterion.IsZero() {
-		t.Fatalf("journal before 0023 = %+v, %v", old.Criterion, err)
+		t.Fatalf("journal before 0024 = %+v, %v", old.Criterion, err)
 	}
-	// Only 0023, so reversing it below stays possible when later ones exist.
+	// Only 0024, so reversing it below stays possible when later ones exist.
 	all, err := Migrations()
 	if err != nil {
 		t.Fatal(err)
