@@ -631,6 +631,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_top_down TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_questions TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_items TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_answers TO ft_serve;
@@ -689,6 +690,12 @@ board 차트에서 연습하는 가상 포지션(hk 8872)은 실제 주문이 �
 ```sql
 GRANT SELECT, INSERT ON factortrail.chart_practice_top_down TO ft_serve;
 GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ft_serve;
+```
+
+`0017_chart_practice_top_down_review`(hk 9272)는 하향식 연습에 `source`·`session_ref` 열과 추가만 가능한 손절 검토 테이블을 더합니다. 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를 실행하고 아래 권한을 부여합니다. 새 열은 기존 테이블 권한이 덮고, 검토 id는 같은 공용 연습 ID 시퀀스를 씁니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
 ```
 
 컵앤핸들 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0007_chart_practice_cup_handle`을 적용하고, 아래 권한을 부여합니다. 새 버전은 박스와 컵앤핸들 테이블을 함께 조회합니다. 컵앤핸들은 기존 연습 기록의 ID 시퀀스를 사용합니다.

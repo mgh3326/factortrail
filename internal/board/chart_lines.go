@@ -4,6 +4,8 @@ import (
 	"math/big"
 	"strings"
 	"time"
+
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 // Everything here is pure: prices are exact decimals (big.Rat), never floats,
@@ -13,13 +15,7 @@ import (
 const channelRule = "channel-v1"
 
 // exactPrice parses a provider decimal string without float conversion.
-func exactPrice(s string) (*big.Rat, bool) {
-	if s == "" || strings.ContainsAny(s, "/eE") {
-		return nil, false
-	}
-	r, ok := new(big.Rat).SetString(s)
-	return r, ok
-}
+func exactPrice(s string) (*big.Rat, bool) { return topdown.ExactPrice(s) }
 
 // ratString prints r with at most 8 decimals and no trailing zeros.
 func ratString(r *big.Rat) string {

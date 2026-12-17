@@ -7,6 +7,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 // binanceSourceLabel names the bars of a Binance spot chart.
@@ -18,7 +19,7 @@ const binanceNoPivotNote = "바이낸스 현물 마감 봉에서 계산한 확�
 // It reports false, with the reason on the view, when no bar could be read.
 func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf string, days int, now time.Time) (chartInput, bool) {
 	view.Source = binanceSourceLabel
-	count := min(days*int(24*time.Hour/chartMarketStep("binance", tf)), binancepublic.MaxCount)
+	count := topdown.BinanceCount(tf, days)
 	klines, err := s.binance.ClosedUntil(ctx, symbol, tf, now, count)
 	if err != nil {
 		view.Err = "바이낸스 현물 봉을 불러오지 못했습니다"
@@ -54,24 +55,11 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 	return in, true
 }
 
-// binanceChartBars turns closed klines into chart bars. Prices keep the exact
-// decimal strings the API sent; a bar whose price does not parse is unknown.
+// binanceChartBars is topdown.BinanceBars with the volumes the panes draw.
 func binanceChartBars(klines []binancepublic.Kline) []chartBar {
-	bars := make([]chartBar, 0, len(klines))
-	for i, k := range klines {
-		bar := chartBar{At: k.Open, End: k.Close, Volume: paneNumber(&k.BaseVolume), OpenS: k.O, HighS: k.H, LowS: k.L, CloseS: k.C, VolumeS: k.BaseVolume}
-		bar.Follows = i > 0 && klines[i-1].Close.Equal(k.Open)
-		var okO, okH, okL, okC bool
-		bar.Open, okO = parseFloat(k.O)
-		bar.High, okH = parseFloat(k.H)
-		bar.Low, okL = parseFloat(k.L)
-		bar.Close, okC = parseFloat(k.C)
-		bar.Known = okO && okH && okL && okC
-		if !bar.Known {
-			bar.OpenS, bar.HighS, bar.LowS, bar.CloseS = "", "", "", ""
-			bar.UnknownReason = "missing_data"
-		}
-		bars = append(bars, bar)
+	bars := topdown.BinanceBars(klines)
+	for i := range bars {
+		bars[i].Volume = paneNumber(&klines[i].BaseVolume)
 	}
 	return bars
 }

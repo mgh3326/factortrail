@@ -17,6 +17,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 // WithChart enables charts from fillwire or stored PostgreSQL bars.
@@ -28,14 +29,7 @@ const chartMaxPage = 4
 
 const chartMaxSlot = 1500
 
-var chartTimeframes = []struct {
-	TF, Label string
-	Days      int
-	Step      time.Duration
-}{
-	{"1h", "1h", 14, time.Hour},
-	{"1d", "1d", 180, 24 * time.Hour},
-}
+var chartTimeframes = topdown.Timeframes
 
 type chartSwitch struct {
 	Label, URL string
@@ -278,12 +272,7 @@ type chartPoll struct {
 	Positions map[string]string `json:"positions,omitempty"`
 }
 
-func chartMarketStep(market, tf string) time.Duration {
-	if market == "binance" && tf == "4h" {
-		return 4 * time.Hour
-	}
-	return chartStep(tf)
-}
+func chartMarketStep(market, tf string) time.Duration { return topdown.Step(market, tf) }
 
 func chartStep(tf string) time.Duration {
 	for _, t := range chartTimeframes {
@@ -294,20 +283,7 @@ func chartStep(tf string) time.Duration {
 	return 0
 }
 
-type chartBar struct {
-	At              time.Time
-	End, Received   time.Time
-	Volume          *float64
-	Open, High      float64
-	Low, Close      float64
-	OpenS, HighS    string
-	LowS, CloseS    string
-	VolumeS         string // exact source volume, for the pattern volume labels
-	Known, Partial  bool
-	UnknownReason   string
-	CoverageMissing bool
-	Follows         bool // consecutive with the preceding plotted bar
-}
+type chartBar = topdown.Bar
 
 type chartUnknown struct{ Field, Reason string }
 
@@ -377,14 +353,7 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 	return view
 }
 
-func chartDays(tf string) int {
-	for _, t := range chartTimeframes {
-		if t.TF == tf {
-			return t.Days
-		}
-	}
-	return 14
-}
+func chartDays(tf string) int { return topdown.Days(tf) }
 
 func chartDateWindow(now time.Time, days int) (time.Time, time.Time) {
 	today := now.In(kst)
