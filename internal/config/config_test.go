@@ -456,3 +456,18 @@ func TestPredictionsDSNIsReadForBothProfilesAndTrimmed(t *testing.T) {
 		t.Error("Usage does not list the setting")
 	}
 }
+
+func TestRetroStoredChartConfig(t *testing.T) {
+	const reader = "postgres://reader@db.example.test/board"
+	const writer = "postgres://writer@db.example.test/predictions"
+	input := with(fullAccess, EnvStoredChartPostgresDSN, reader, EnvPredictionsPostgresDSN, writer)
+	cfg, err := Load([]string{"--profile", "retro"}, env(input))
+	if err != nil || cfg.StoredChartDSN != reader || cfg.BoardData.Configured() {
+		t.Fatalf("retro stock reader configuration was not loaded independently: %v", err)
+	}
+	delete(input, EnvPredictionsPostgresDSN)
+	cfg, err = Load([]string{"--profile", "retro"}, env(input))
+	if err != nil || cfg.StoredChartDSN != "" {
+		t.Fatalf("retro stock reader enabled without the practice tools: %v", err)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
@@ -30,7 +31,6 @@ const maxRequestBody = 1 << 20
 
 // Options configures NewHandler.
 type Options struct {
-	upbit *upbitCandles
 	// Profile names the tool profile to serve. It is required.
 	Profile string
 	// Version is the build revision reported to clients.
@@ -79,8 +79,10 @@ type Options struct {
 	// and chart_prediction_scores come from it (UPBIT KRW and BINANCE USDT
 	// symbols), and Retro and Klines are not read for them. Nil keeps the
 	// readers above.
-	Chart  chartapi.Source
-	Logger *slog.Logger
+	Chart chartapi.Source
+	// StoredChart supplies the board’s stored KR and US chart bars.
+	StoredChart chartseries.Source
+	Logger      *slog.Logger
 	// OnToolCall, when set, is told about every call to a tool of the
 	// profile: its name, duration and whether it failed (a protocol error or
 	// a tool result with isError). Calls to any other name are not reported.
@@ -100,9 +102,6 @@ var publicHostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(
 // admits exactly that Host and refuses every other. Cross-origin browser
 // requests are refused in both cases.
 func NewHandler(o Options) (http.Handler, error) {
-	if o.upbit == nil {
-		o.upbit = publicUpbitCandles
-	}
 	tools, err := lookupProfile(o.Profile)
 	if err != nil {
 		return nil, err
@@ -127,12 +126,12 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_prediction_record", func(s *gmcp.Server, _ Retro) { registerChartPredictionRecord(s, o.Predictions) }},
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
 			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines, o.Chart) }},
-			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart, o.upbit) }},
-			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) { registerChartStructureUntil(s, r, o.Klines, o.Chart, o.upbit) }},
+			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart, o.StoredChart) }},
+			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) { registerChartStructureUntil(s, r, o.Klines, o.Chart, o.StoredChart) }},
 		)
 	}
 	if o.TradePlans != nil {
-		builder := plancontext.Builder{Bars: planBars(o.Retro, o.Klines, o.upbit), Context: marketContextOf(o.Latest)}
+		builder := plancontext.Builder{Bars: planBars(o.Retro, o.Klines), Context: marketContextOf(o.Latest)}
 		tools = append(tools,
 			tool{"trade_plan_record", func(s *gmcp.Server, _ Retro) { registerTradePlanRecord(s, o.TradePlans, builder) }},
 			tool{"trade_plan_list", func(s *gmcp.Server, _ Retro) { registerTradePlanList(s, o.TradePlans) }},

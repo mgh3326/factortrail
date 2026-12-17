@@ -111,6 +111,8 @@ type bucket struct {
 	high, low     *big.Rat
 	volume, value decimalSum
 	last          time.Time
+	coverageEnd   time.Time
+	uncovered     bool
 }
 
 type decimalSum struct {
@@ -162,6 +164,10 @@ func (b *bucket) add(row Row) {
 func Aggregate(q Request, rows []Row, step time.Duration, covered []Span, loadedUntil time.Time) ([]Bar, int) {
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].At.Before(rows[j].At) })
 	groups := make(map[bucketKey]*bucket)
+	stock := q.Market == "kr" || q.Market == "us"
+	if stock {
+		covered = Union(append([]Span(nil), covered...))
+	}
 	unaligned := 0
 	for _, row := range rows {
 		if !prices(row) {
@@ -180,7 +186,16 @@ func Aggregate(q Request, rows []Row, step time.Duration, covered []Span, loaded
 		if b == nil {
 			b = &bucket{Bar: Bar{Row: Row{At: start, Open: row.Open, Venue: row.Venue, Segment: row.Segment, Source: row.Source}, End: end,
 				EndsSeries: ends, Expected: int(end.Sub(start) / time.Minute)}}
+			b.coverageEnd = end
+			// The closing auction accepts orders for the last 10 minutes.
+			// Its uncross is at the session boundary, outside this bucket.
+			if row.Venue == "KRX" && row.Segment == "KRX_REGULAR" && ends {
+				b.coverageEnd = end.Add(-10 * time.Minute)
+			}
 			groups[key] = b
+		}
+		if stock && !b.uncovered && !row.At.Equal(b.last) {
+			b.uncovered = !stockGapCovered(b, covered, row.At)
 		}
 		b.add(row)
 	}
@@ -194,11 +209,27 @@ func Aggregate(q Request, rows []Row, step time.Duration, covered []Span, loaded
 			b.Source = ""
 		}
 		b.Complete = b.Present >= b.Expected
+		if stock {
+			b.Complete = !b.uncovered && stockGapCovered(b, covered, b.End)
+		}
 		out = append(out, b.Bar)
 	}
 	orderBars(out)
-	ApplyUpbitCoverage(out, covered)
+	if !stock {
+		ApplyUpbitCoverage(out, covered)
+	}
 	return out, unaligned
+}
+
+func stockGapCovered(b *bucket, covered []Span, next time.Time) bool {
+	start := b.At
+	if !b.last.IsZero() {
+		start = b.last.Add(time.Minute)
+	}
+	if next.After(b.coverageEnd) {
+		next = b.coverageEnd
+	}
+	return !start.Before(next) || covers(covered, start, next)
 }
 
 // FoldCompleteHours folds aligned, complete one-hour bars into UTC 00:00/12:00
