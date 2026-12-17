@@ -170,7 +170,23 @@ func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
 	const version = "0026_quiz_writers"
 	for _, kind := range []string{"empty comparison", "request and link", "refusal", "rating"} {
 		t.Run(kind, func(t *testing.T) {
-			s, migration := migratedThrough(t, version)
+			// Saves read the corrections table (migration 0027), so the database
+			// is migrated through 0027 and 0027 is taken down again before the
+			// 0026 guard runs; 0027 holds no corrections in this test.
+			s, _ := migratedThrough(t, "0027_quiz_author_corrections")
+			all, err := Migrations()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var migration, corrections Migration
+			for _, m := range all {
+				switch m.Version {
+				case version:
+					migration = m
+				case "0027_quiz_author_corrections":
+					corrections = m
+				}
+			}
 			ctx := t.Context()
 			q := dbQuiz()
 			cutoff := time.Date(2025, 1, 1, 4, 0, 0, 0, time.UTC)
@@ -203,7 +219,10 @@ func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := s.MigrateDown(ctx, version)
+			if err := s.MigrateDown(ctx, "0027_quiz_author_corrections"); err != nil {
+				t.Fatalf("down 0027 with no corrections: %v", err)
+			}
+			err = s.MigrateDown(ctx, version)
 			if kind == "empty comparison" {
 				if err != nil {
 					t.Fatal(err)
@@ -216,6 +235,10 @@ func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
 				if !errors.As(err, &pgErr) || pgErr.Code != "23001" {
 					t.Fatalf("down migration must refuse to drop %s data: %v", kind, err)
 				}
+			}
+			// The read joins the corrections table, which the step above took down.
+			if reapplied, err := s.applyOne(ctx, corrections); err != nil || !reapplied {
+				t.Fatalf("reapply 0027 = %v, %v", reapplied, err)
 			}
 			after, err := s.QuizQuestionByID(ctx, saved.Question.ID)
 			if err != nil || after.Question.Author != q.Author ||

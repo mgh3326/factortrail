@@ -225,12 +225,17 @@ type QuizWriterStats struct {
 // the latest pre-reveal operator answer per item, among graded items.
 const quizWriterStatsSQL = `
 WITH cohort AS (
-	SELECT q.*, r.created_at AS revealed_at,
+	-- author is the latest correction's author when one exists (migration 0027).
+	SELECT q.id, q.created_at, COALESCE(c.author, q.author) AS author, q.symbol, q.tf, q.cutoff_at, q.outcome_until,
+		q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at AS revealed_at,
 		EXISTS (SELECT 1 FROM factortrail.quiz_questions other
 			JOIN factortrail.quiz_reveals other_reveal ON other_reveal.question_id = other.id
 			WHERE other.symbol = q.symbol AND other.tf = q.tf AND other.id <> q.id
 			  AND other.cutoff_at BETWEEN q.cutoff_at - interval '24 hours' AND q.cutoff_at + interval '24 hours') AS duplicate
 	FROM factortrail.quiz_questions q JOIN factortrail.quiz_reveals r ON r.question_id = q.id
+	LEFT JOIN LATERAL (
+		SELECT k.author FROM factortrail.quiz_author_corrections k
+		WHERE k.question_id = q.id ORDER BY k.created_at DESC, k.id DESC LIMIT 1) c ON true
 	WHERE q.created_at >= $1 AND q.created_at < $2 AND ($3::bigint IS NULL OR q.request_id = $3)
 ), written AS (
 	SELECT author, count(*) AS written, count(revealed_at) AS revealed, count(*) FILTER (WHERE split_part(symbol, ':', 1) IN ('BINANCE','UPBIT')
