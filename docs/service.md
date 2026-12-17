@@ -698,6 +698,8 @@ GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ft_serve;
 GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
 ```
 
+차트는 모든 시장에서 4시간 봉을, 업비트·바이낸스에서 12시간 봉(UTC 00:00·12:00)을 보여 주며 두 주기에서도 연습 모드를 씁니다(hk 9143). 업비트 12시간 봉은 12개의 1시간 봉이 모두 완전할 때만 그립니다. KR·US 4시간 봉은 정규장 하루 2개라 피벗·채널·FVG를 만들 수 없어 화면에 그렇게 표시합니다. 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0019_chart_timeframes`를 적용합니다. CHECK 제약과 `tf_seconds` 함수만 넓히므로 새 GRANT는 없습니다. 되돌리기 `factortrail migrate --down 0019_chart_timeframes`는 새 주기를 쓴 연습 기록·선·가상 포지션이 하나도 없을 때만 적용됩니다. 기록이 생긴 뒤에 이전 이미지로 되돌리면 12시간 연습 기록과 바이낸스 밖의 4시간 연습 기록은 결과를 제대로 계산하지 못합니다.
+
 컵앤핸들 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0007_chart_practice_cup_handle`을 적용하고, 아래 권한을 부여합니다. 새 버전은 박스와 컵앤핸들 테이블을 함께 조회합니다. 컵앤핸들은 기존 연습 기록의 ID 시퀀스를 사용합니다.
 
 ```sql
