@@ -21,13 +21,17 @@ CREATE FUNCTION factortrail.criterion_reference_ok() RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    IF NEW.criterion_key IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM factortrail.criteria c
-        JOIN factortrail.criterion_versions v ON v.criterion_id = c.id
-        WHERE c.key = NEW.criterion_key AND v.version = NEW.criterion_version
-    ) THEN
-        RAISE EXCEPTION 'criterion % version % is not saved', NEW.criterion_key, NEW.criterion_version
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'criterion_reference';
+    -- Nested so that a row naming no criterion reads no criteria table: a
+    -- single condition is permission-checked as a whole.
+    IF NEW.criterion_key IS NOT NULL THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM factortrail.criteria c
+            JOIN factortrail.criterion_versions v ON v.criterion_id = c.id
+            WHERE c.key = NEW.criterion_key AND v.version = NEW.criterion_version
+        ) THEN
+            RAISE EXCEPTION 'criterion % version % is not saved', NEW.criterion_key, NEW.criterion_version
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'criterion_reference';
+        END IF;
     END IF;
     RETURN NEW;
 END

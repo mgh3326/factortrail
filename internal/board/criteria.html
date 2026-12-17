@@ -9,7 +9,7 @@
   <div class="movers-scroll"><table class="movers-table">
     <thead><tr><th scope="col">기준 키</th><th scope="col">버전</th><th scope="col">개념</th><th scope="col">시장</th><th scope="col">모의 계좌</th><th scope="col">상태</th><th scope="col">실행 규칙</th></tr></thead>
     <tbody>{{range .}}
-    <tr><th scope="row">{{.Key}}</th><td>{{.Version}}</td><td>{{.Concept}}</td>
+    <tr><th scope="row">{{if hasCriterionResults}}<a href="/criteria/{{.Key}}">{{.Key}}</a>{{else}}{{.Key}}{{end}}</th><td>{{.Version}}</td><td>{{.Concept}}</td>
       <td>{{range .Markets}}<div>{{.}}</div>{{end}}</td><td>{{.MockAccount}}</td><td>{{.State}}</td></tr>
       {{$rules := .WithRuleDefaults}}
       <td><details><summary>실행 규칙 보기</summary>

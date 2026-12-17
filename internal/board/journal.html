@@ -73,6 +73,7 @@
     <dt>R</dt><dd>{{.R}}</dd>
     <dt>결과</dt><dd>{{.ResultLabel}}</dd>
     <dt>설정 태그</dt><dd>{{.TagsText}}</dd>
+    {{with .Entry.Criterion}}{{if .Version}}<dt>따른 매매 기준</dt><dd>{{if hasCriterionResults}}<a href="/criteria/{{.Key}}">{{.Key}} v{{.Version}}</a>{{else}}{{.Key}} v{{.Version}}{{end}}</dd>{{end}}{{end}}
     <dt>진입 근거</dt><dd>{{if .Entry.EntryReason}}{{.Entry.EntryReason}}{{else}}—{{end}}</dd>
     <dt>청산 근거</dt><dd>{{if .Entry.ExitReason}}{{.Entry.ExitReason}}{{else}}—{{end}}</dd>
     <dt>배운 점</dt><dd>{{if .Entry.Lesson}}{{.Entry.Lesson}}{{else}}—{{end}}</dd>
@@ -142,6 +143,7 @@
   </fieldset>
   <fieldset class="top-down-fields">
     <legend>근거와 복기</legend>
+    {{if .Criteria}}<label>따른 매매 기준 <select name="criterion">{{range .Criteria}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>{{end}}
     <label>진입 근거 <textarea name="entry_reason" maxlength="2000">{{$e.EntryReason}}</textarea></label>
     <label>청산 근거 <textarea name="exit_reason" maxlength="2000">{{$e.ExitReason}}</textarea></label>
     <label>배운 점 <textarea name="lesson" maxlength="2000">{{$e.Lesson}}</textarea></label>
