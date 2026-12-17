@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -156,8 +158,14 @@ func TestUpbitReadThroughTimeframesAndPaging(t *testing.T) {
 	} {
 		t.Run(tc.tf, func(t *testing.T) {
 			requests := 0
-			upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var previous time.Time
+			var upbit *upbitCandles
+			upbit = newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				requests++
+				if upbit.lastRequest.Sub(previous) < time.Second/10 {
+					t.Error("requests exceeded the candle rate limit")
+				}
+				previous = upbit.lastRequest
 				to, count := cutoff, 200
 				if requests == 2 {
 					to, count = cutoff.Add(-200*tc.step), 1
@@ -210,6 +218,20 @@ func TestUpbitStructureUsesReadThrough(t *testing.T) {
 	}
 	if out.Meta.BarsUsed != structureHTFBars || out.Meta.LastBarTime == nil || !out.Meta.LastBarTime.Equal(cutoff.AddDate(0, 0, -1)) {
 		t.Fatalf("structure coverage: %+v", out.Meta)
+	}
+}
+
+func TestPlanBarsUsesUpbitReadThroughSource(t *testing.T) {
+	open := time.Date(2026, 4, 15, 7, 0, 0, 0, time.UTC)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result { return page() }}
+	upbit := newUpbitCandles(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return upbitHTTPResponse(http.StatusOK, upbitHourFixture), nil
+	}))
+	symbol := predictionscore.Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
+	bars, err := planBars(retro, nil, upbit)(context.Background(), symbol, "1h", open.Add(time.Hour), 1)
+	if err != nil || len(bars) != 1 || !bars[0].OpenAt.Equal(open) || bars[0].Source != "upbit_api" ||
+		bars[0].Volume != "0.123456789012345678" {
+		t.Fatalf("plan bars=%+v error=%v", bars, err)
 	}
 }
 

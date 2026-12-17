@@ -166,6 +166,7 @@ type structureUntilOut struct {
 	OrderBlocks      structureZonesOut     `json:"order_blocks"`
 	Gaps             structureZonesOut     `json:"gaps"`
 	HTFTrend         structureHTFTrendsOut `json:"htf_trend"`
+	Note             string                `json:"note,omitempty"`
 	Meta             structureMetaOut      `json:"meta"`
 }
 
@@ -177,7 +178,7 @@ type structureUntilIn struct {
 	MaxLevels *int   `json:"max_levels,omitempty"`
 }
 
-func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source) {
+func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles) {
 	yes := true
 	pivotLenProp := intProp("Pivot bars each side for swing confirmation, 1 to 10. Default 2.", minPivotLen, maxPivotLen)
 	pivotLenProp.Default = json.RawMessage("2")
@@ -236,19 +237,20 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 		market, _ := stockRoute(sym.Exchange)
 		var mainSource, dailySource, weeklySource []chartBarOut
 		var skippedMain, skippedDaily, skippedWeekly int
+		var mainNote, dailyNote string
 		if in.TF == "1d" {
-			_, dailySource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			_, dailySource, skippedMain, mainNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
 			if err != nil {
 				return nil, nil, err
 			}
 			mainSource = dailySource
 		} else {
-			_, mainSource, skippedMain, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, in.TF, step, cutoff, structureMainBars)
+			_, mainSource, skippedMain, mainNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, in.TF, step, cutoff, structureMainBars)
 			if err != nil {
 				return nil, nil, err
 			}
-			_, dailySource, skippedDaily, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
-			if err != nil && !(market != "" && errors.Is(err, errNoStoredBars)) {
+			_, dailySource, skippedDaily, dailyNote, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1d", predictions.Timeframes["1d"], cutoff, structureHTFBars)
+			if err != nil && !errors.Is(err, errNoUpbitBars) && !(market != "" && errors.Is(err, errNoStoredBars)) {
 				return nil, nil, err
 			}
 		}
@@ -286,7 +288,7 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 			}
 			weeklyBars = aggregateStockWeeks(market, dailyBars, cutoff)
 		} else if chart == nil && sym.Exchange == "BINANCE" && klines != nil {
-			_, weeklySource, skippedWeekly, err = loadBarsUntil(ctx, retro, klines, chart, stored, sym, "1w", structureWeek, cutoff, structureHTFBars)
+			_, weeklySource, skippedWeekly, _, err = loadBarsUntil(ctx, retro, klines, chart, stored, upbit, sym, "1w", structureWeek, cutoff, structureHTFBars)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -322,6 +324,7 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 			openByClose[bar.closeAt] = bar.openAt
 		}
 		out := structureUntilOut{
+			Note:   mainNote,
 			Symbol: in.Symbol, TF: in.TF, Cutoff: cutoff,
 			Levels:      levels,
 			Fakeouts:    fakeouts,
@@ -332,6 +335,9 @@ func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader
 				Weekly: htfTrendAtCutoff(weeklyBars, cutoff, pivotLen),
 			},
 			Meta: meta,
+		}
+		if out.Note == "" {
+			out.Note = dailyNote
 		}
 		if sealedBars(sym, cutoff, mainSource, dailySource, weeklySource) {
 			out.SealedWindow, out.SealedWindowNote = true, sealedDateNote
