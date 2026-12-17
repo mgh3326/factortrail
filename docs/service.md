@@ -698,7 +698,11 @@ GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ft_serve;
 GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
 ```
 
-차트는 모든 시장에서 4시간 봉을, 업비트·바이낸스에서 12시간 봉(UTC 00:00·12:00)을 보여 주며 두 주기에서도 연습 모드를 씁니다(hk 9143). 업비트 12시간 봉은 12개의 1시간 봉이 모두 완전할 때만 그립니다. KR·US 4시간 봉은 정규장 하루 2개라 피벗·채널·FVG를 만들 수 없어 화면에 그렇게 표시합니다. 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0019_chart_timeframes`를 적용합니다. CHECK 제약과 `tf_seconds` 함수만 넓히므로 새 GRANT는 없습니다. 되돌리기 `factortrail migrate --down 0019_chart_timeframes`는 새 주기를 쓴 연습 기록·선·가상 포지션이 하나도 없을 때만 적용됩니다. 기록이 생긴 뒤에 이전 이미지로 되돌리면 12시간 연습 기록과 바이낸스 밖의 4시간 연습 기록은 결과를 제대로 계산하지 못합니다.
+차트는 모든 시장에서 4시간 봉을, 업비트·바이낸스에서 12시간 봉(UTC 00:00·12:00)을 보여 주며 두 주기에서도 연습 모드를 씁니다(hk 9143). 업비트 12시간 봉은 12개의 1시간 봉이 모두 완전할 때만 그립니다. KR·US 4시간 봉은 정규장 하루 2개라 피벗·채널·FVG를 만들 수 없어 화면에 그렇게 표시합니다. 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0019_chart_timeframes`를 적용합니다. CHECK 제약과 `tf_seconds` 함수만 넓히므로 새 GRANT는 없습니다.
+
+**되돌리기 주의:** 바이낸스 12시간 연습 기록이 하나라도 저장되면, 이전 이미지는 그 심볼에서 재생 시점이 그 기록보다 뒤인 연습 화면(1시간·1일)마다 `integer divide by zero`로 500을 냅니다. 연습 기록은 지울 수 없고 `0019_chart_timeframes` 되돌리기도 그 행이 있으면 거부하므로, 복구 방법은 새 이미지를 다시 올리는 것(roll-forward)뿐입니다. 그 밖의 새 주기 연습 기록은 이전 이미지에서 오류를 내지 않지만, 12시간 기록과 바이낸스 밖의 4시간 기록은 결과를 제대로 계산하지 못합니다.
+
+이전 이미지로 되돌릴 때 스키마는 그대로 두어도 됩니다. `factortrail migrate --down 0019_chart_timeframes`는 새 주기를 쓴 연습 기록·선·가상 포지션이 하나도 없고, 마지막으로 적용된 마이그레이션일 때만 적용됩니다. `0019_trade_journal_assessments`가 적용돼 있으면 이름순으로 그것이 뒤라서 먼저 되돌려야 합니다.
 
 컵앤핸들 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0007_chart_practice_cup_handle`을 적용하고, 아래 권한을 부여합니다. 새 버전은 박스와 컵앤핸들 테이블을 함께 조회합니다. 컵앤핸들은 기존 연습 기록의 ID 시퀀스를 사용합니다.
 
