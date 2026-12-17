@@ -95,13 +95,14 @@ func (r TopDownReview) CheckNewGround(original []string) error {
 // ValidSessionRef reports whether ref can be stored.
 func ValidSessionRef(ref string) bool { return sessionRefRE.MatchString(ref) }
 
-const topDownRecordColumns = topDownPracticeColumns + `, source, session_ref`
+var topDownRecordColumns = topDownPracticeColumns + `, source, session_ref`
 
 func collectTopDownRecord(r pgx.CollectableRow) (rec TopDownRecord, err error) {
 	err = r.Scan(&rec.ID, &rec.Market, &rec.Symbol, &rec.HTF, &rec.HTFTrend, &rec.ZoneTF, &rec.TriggerTF,
 		&rec.ZoneStartAt, &rec.ZoneEndAt, &rec.ZoneTop, &rec.ZoneBottom, &rec.TriggerAt,
 		&rec.Direction, &rec.Entry, &rec.Stop, &rec.Target, &rec.Target2,
 		&rec.Deadline, &rec.Evidence, &rec.EvidenceOther, &rec.Note, &rec.OwnerEmail, &rec.SavedAt,
+		&rec.Criterion.Key, &rec.Criterion.Version,
 		&rec.Source, &rec.SessionRef)
 	return rec, err
 }
@@ -112,20 +113,24 @@ func (s *Store) InsertAssistantTopDownPractice(ctx context.Context, row TopDownP
 	if !ValidSessionRef(sessionRef) {
 		return TopDownRecord{}, fmt.Errorf("%w: session_ref is at most 64 characters of A-Z a-z 0-9 _ . : -", ErrInvalid)
 	}
+	if err := row.Criterion.Validate(); err != nil {
+		return TopDownRecord{}, err
+	}
+	refNames, refValues, refArgs := row.Criterion.columns(23)
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	rows, err := s.pool.Query(ctx, `INSERT INTO factortrail.chart_practice_top_down
 		(market, symbol, htf, htf_trend, zone_tf, trigger_tf, zone_start_at, zone_end_at,
 		 zone_top, zone_bottom, trigger_at, direction, entry, stop, target, target2,
-		 deadline, evidence, evidence_other, note, owner_email, source, session_ref)
+		 deadline, evidence, evidence_other, note, owner_email, source, session_ref`+refNames+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
 		        $9::text::numeric, $10::text::numeric, $11, $12,
 		        $13::text::numeric, $14::text::numeric, $15::text::numeric, NULLIF($16, '')::text::numeric,
-		        $17, $18, $19, $20, $21, $22, $23)
+		        $17, $18, $19, $20, $21, $22, $23`+refValues+`)
 		RETURNING `+topDownRecordColumns,
-		row.Market, row.Symbol, row.HTF, row.HTFTrend, row.ZoneTF, row.TriggerTF, row.ZoneStartAt, row.ZoneEndAt,
-		row.ZoneTop, row.ZoneBottom, row.TriggerAt, row.Direction, row.Entry, row.Stop, row.Target, row.Target2,
-		row.Deadline, row.Evidence, row.EvidenceOther, row.Note, row.OwnerEmail, TopDownSourceAssistant, sessionRef)
+		append([]any{row.Market, row.Symbol, row.HTF, row.HTFTrend, row.ZoneTF, row.TriggerTF, row.ZoneStartAt, row.ZoneEndAt,
+			row.ZoneTop, row.ZoneBottom, row.TriggerAt, row.Direction, row.Entry, row.Stop, row.Target, row.Target2,
+			row.Deadline, row.Evidence, row.EvidenceOther, row.Note, row.OwnerEmail, TopDownSourceAssistant, sessionRef}, refArgs...)...)
 	if err != nil {
 		return TopDownRecord{}, mapError(err)
 	}
