@@ -116,6 +116,7 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
 			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines, o.Chart) }},
 			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart) }},
+			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) { registerChartStructureUntil(s, r, o.Klines, o.Chart) }},
 		)
 	}
 	if o.TradePlans != nil {

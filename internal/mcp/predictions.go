@@ -317,32 +317,50 @@ func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, cha
 			return nil, nil, toolErr(codeInvalidArgument, "count is 1 to 500")
 		}
 		out := barsUntilOut{Symbol: in.Symbol, TF: in.TF, Cutoff: cutoff, Bars: []chartBarOut{}}
-		switch {
-		case chart != nil:
-			series, routeErr := chartapi.Route(sym.Exchange, sym.Ticker)
-			if routeErr != nil {
-				return nil, nil, toolErr(codeUnsupportedSymbol, "the chart API serves UPBIT:<BASE>KRW and BINANCE:<BASE>USDT")
-			}
-			out.Source = "chart_api"
-			out.Bars, out.SkippedUnknown, err = chartBarsUntil(ctx, chart, series, step, cutoff, count)
-		case sym.Exchange == "UPBIT":
-			if retro == nil {
-				return nil, nil, toolErr(codeNotConfigured, "the AT retro upstream is not configured")
-			}
-			out.Source = "auto_trader"
-			out.Bars, out.SkippedUnknown, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, in.TF, step, cutoff, count)
-		case sym.Exchange == "BINANCE":
-			if klines == nil {
-				return nil, nil, toolErr(codeNotConfigured, "the Binance kline reader is not configured")
-			}
-			out.Source = "binance_public"
-			out.Bars, err = binanceBarsUntil(ctx, klines, sym.Ticker, in.TF, cutoff, count)
-		}
+		out.Source, out.Bars, out.SkippedUnknown, err = loadBarsUntil(ctx, retro, klines, chart, sym, in.TF, step, cutoff, count)
 		if err != nil {
 			return nil, nil, err
 		}
 		return nil, out, nil
 	})
+}
+
+// loadBarsUntil is the single closed-bar loader behind chart_bars_until and
+// chart_structure_until. It picks the configured reader for the symbol and
+// returns closed bars whose close time is at or before cutoff.
+func loadBarsUntil(ctx context.Context, retro Retro, klines KlineReader, chart chartapi.Source, sym chartSymbol, tf string, step time.Duration, cutoff time.Time, count int) (source string, bars []chartBarOut, skipped int, err error) {
+	switch {
+	case chart != nil:
+		series, routeErr := chartapi.Route(sym.Exchange, sym.Ticker)
+		if routeErr != nil {
+			return "", nil, 0, toolErr(codeUnsupportedSymbol, "the chart API serves UPBIT:<BASE>KRW and BINANCE:<BASE>USDT")
+		}
+		bars, skipped, err = chartBarsUntil(ctx, chart, series, step, cutoff, count)
+		if err != nil {
+			return "", nil, 0, err
+		}
+		return "chart_api", bars, skipped, nil
+	case sym.Exchange == "UPBIT":
+		if retro == nil {
+			return "", nil, 0, toolErr(codeNotConfigured, "the AT retro upstream is not configured")
+		}
+		bars, skipped, err = upbitBarsUntil(ctx, retro, sym.ATSymbol, tf, step, cutoff, count)
+		if err != nil {
+			return "", nil, 0, err
+		}
+		return "auto_trader", bars, skipped, nil
+	case sym.Exchange == "BINANCE":
+		if klines == nil {
+			return "", nil, 0, toolErr(codeNotConfigured, "the Binance kline reader is not configured")
+		}
+		bars, err = binanceBarsUntil(ctx, klines, sym.Ticker, tf, cutoff, count)
+		if err != nil {
+			return "", nil, 0, err
+		}
+		return "binance_public", bars, 0, nil
+	default:
+		return "", nil, 0, toolErr(codeUnsupportedSymbol, "symbols are UPBIT:<BASE><KRW|BTC|USDT> or BINANCE:<spot symbol>")
+	}
 }
 
 func binanceBarsUntil(ctx context.Context, klines KlineReader, ticker, tf string, cutoff time.Time, count int) ([]chartBarOut, error) {
