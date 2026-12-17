@@ -178,10 +178,13 @@ func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var migration Migration
+			var migration, corrections Migration
 			for _, m := range all {
-				if m.Version == version {
+				switch m.Version {
+				case version:
 					migration = m
+				case "0027_quiz_author_corrections":
+					corrections = m
 				}
 			}
 			ctx := t.Context()
@@ -232,6 +235,10 @@ func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
 				if !errors.As(err, &pgErr) || pgErr.Code != "23001" {
 					t.Fatalf("down migration must refuse to drop %s data: %v", kind, err)
 				}
+			}
+			// The read joins the corrections table, which the step above took down.
+			if reapplied, err := s.applyOne(ctx, corrections); err != nil || !reapplied {
+				t.Fatalf("reapply 0027 = %v, %v", reapplied, err)
 			}
 			after, err := s.QuizQuestionByID(ctx, saved.Question.ID)
 			if err != nil || after.Question.Author != q.Author ||
