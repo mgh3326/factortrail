@@ -100,8 +100,9 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 				broken = cmp(closePrice, far) > 0
 			case ret && cmp(open, far) >= 0 && cmp(adverse, far) <= 0 && cmp(favorable, far) >= 0:
 				entry, risk, intrabarEntry = new(big.Rat).Set(far), width, cmp(open, far) != 0
+				// The open precedes the retest and can consume a level.
 				for _, level := range liquidity {
-					if cmp(level, entry) > 0 && (target == nil || cmp(level, target) < 0) {
+					if cmp(level, open) > 0 && (target == nil || cmp(level, target) < 0) {
 						target = level
 					}
 				}
@@ -148,17 +149,17 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 		if !ret {
 			target = far
 		}
+		// If the entry and target were both touched after the open, an
+		// earlier target touch may already have consumed the level.
+		if intrabarEntry && cmp(favorable, target) >= 0 {
+			out.Event = practiceEvent{Key: "unresolved", At: bar.At}
+			return out
+		}
 		if out.First.Price == "" {
 			out.Target = exactDecimal(target)
 		}
-		// A retest filled inside an OHLC bar can only prove a later target
-		// from the close. An executable opening target precedes later wicks.
-		targetAtOpen := !intrabarEntry && cmp(open, target) >= 0
-		reached := favorable
-		if intrabarEntry {
-			reached = closePrice
-		}
-		targetTouched := out.First.Price == "" && cmp(reached, target) >= 0
+		targetAtOpen := cmp(open, target) >= 0
+		targetTouched := out.First.Price == "" && cmp(favorable, target) >= 0
 		if out.First.Price == "" && !ret && cmp(adverse, stop) <= 0 && (!targetAtOpen || cmp(open, stop) <= 0) {
 			exit := stop
 			if cmp(open, stop) <= 0 {

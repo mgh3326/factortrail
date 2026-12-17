@@ -138,3 +138,40 @@ func TestPracticeChannelSavesAndRendersBothOutcomes(t *testing.T) {
 		})
 	}
 }
+
+func TestPracticeChannelRetestResolvesEntryBarLiquidityOrder(t *testing.T) {
+	row := predictions.PracticeRow{Kind: predictions.PracticeChannelRetest, Market: "upbit",
+		Direction: "bull", CursorAt: practiceBase, Deadline: 6,
+		Channel: &predictions.PracticeChannelPlan{Upper: "100", Lower: "90", Slope: "1", Liquidity: []string{"120", "130"}},
+	}
+	for _, closePrice := range []string{"108", "101.5"} {
+		t.Run("unknown touch order at close "+closePrice, func(t *testing.T) {
+			bars := []chartBar{
+				practiceTestBar(0, "99", "93", "98"),
+				practiceTestBar(1, "107", "99", "105"),
+				practiceTestBar(2, "121", "101", closePrice),
+				practiceTestBar(3, "122", "107", "117"),
+			}
+			bars[2].OpenS = "108"
+			for _, cutoff := range []time.Time{bars[2].End, bars[3].End} {
+				got := observePracticeChannel(row, bars, cutoff)
+				if got.Event.Key != "unresolved" || !got.Event.At.Equal(bars[2].At) || got.Entry != "102" ||
+					got.Target != "" || got.First.Price != "" || got.Second.Price != "" || got.R != "" {
+					t.Fatalf("same-bar liquidity order at %s: %+v", cutoff, got)
+				}
+			}
+		})
+	}
+	t.Run("opening price consumes the first level before entry", func(t *testing.T) {
+		bars := []chartBar{
+			practiceTestBar(0, "99", "93", "98"),
+			practiceTestBar(1, "107", "99", "105"),
+			practiceTestBar(2, "122", "101", "108"),
+		}
+		bars[2].OpenS = "120"
+		got := observePracticeChannel(row, bars, bars[2].End)
+		if got.Event.Key != "pending" || got.Entry != "102" || got.Target != "130" || got.First.Price != "" {
+			t.Fatalf("opening liquidity touch: %+v", got)
+		}
+	})
+}
