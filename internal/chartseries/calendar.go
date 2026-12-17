@@ -238,3 +238,47 @@ func RegularSessionRollover(market string, firstOpen, firstEnd, nextOpen time.Ti
 	return !close.IsZero() && firstEnd.Equal(close) && nextOpen.Equal(open) &&
 		dailyFollows(market, firstOpen, nextOpen)
 }
+
+// EquityChartSlots returns the session's candle intervals on the calendar date
+// containing at. The caller decides which intervals were closed at its cutoff.
+func EquityChartSlots(market, segment string, step time.Duration, at time.Time) []Span {
+	day := dayOf(market, at)
+	if step == 24*time.Hour {
+		end := dailyEnd(market, day)
+		if end.IsZero() {
+			return nil
+		}
+		start := day
+		if market == "kr" {
+			start = clock(day, 0, seoul)
+		}
+		return []Span{{From: start, Until: end}}
+	}
+	zone := eastern
+	if market == "kr" || segment == "US_DAY" {
+		zone = seoul
+	}
+	local := at.In(zone)
+	if regularClose(market, clock(local, 0, time.UTC)) <= 0 {
+		return nil
+	}
+	start, end := segmentBounds(market, segment, local)
+	if segment == "KRX_REGULAR" || segment == "US_REGULAR" {
+		start, end = regularSessionBounds(market, local)
+	}
+	var slots []Span
+	for !start.IsZero() && start.Before(end) {
+		next := start.Add(step)
+		if next.After(end) {
+			next = end
+		}
+		slots = append(slots, Span{From: start, Until: next})
+		start = next
+	}
+	return slots
+}
+
+// EquityChartDate identifies the local trading date of a stored daily candle.
+func EquityChartDate(market string, at time.Time) int64 {
+	return dayOf(market, at).Unix()
+}
