@@ -176,8 +176,8 @@ func (e PositionEvent) Validate() error {
 	if want := chartMarketOf(e.Symbol); want == "" || want != e.ChartMarket {
 		return invalid("chart_market must be upbit for UPBIT symbols and binance for BINANCE symbols")
 	}
-	if _, ok := Timeframes[e.TF]; !ok {
-		return invalid("tf must be 15m, 1h, 4h or 1d")
+	if _, ok := chartTimeframes[e.TF]; !ok {
+		return invalid("tf must be 15m, 1h, 4h, 12h or 1d")
 	}
 	if len(e.Note) > MaxPositionNote {
 		return invalid("note is at most %d bytes", MaxPositionNote)

@@ -411,7 +411,14 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 		if interval == chartapi.Interval1d {
 			bars = Daily(q, rows)
 		} else {
-			bars, _ = Aggregate(q, rows, time.Hour, coverage[venue], time.Time{})
+			step := time.Hour
+			if q.TF == "4h" {
+				step = 4 * time.Hour
+			}
+			bars, _ = Aggregate(q, rows, step, coverage[venue], time.Time{})
+			if q.TF == "12h" {
+				bars = FoldCompleteHours(q, bars)
+			}
 		}
 		if len(bars) != 0 {
 			read.bars = append(read.bars, bars...)

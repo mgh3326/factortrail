@@ -41,18 +41,23 @@ type Timeframe struct {
 	Step      time.Duration
 }
 
-// Timeframes are the timeframes every chart offers, shortest first. Binance
-// charts also offer 4h.
+// Timeframes are the chart timeframes, shortest first. Every market's chart
+// offers them all except 12h, which only the round-the-clock markets have.
+//
+// 40 days is the most a stored Upbit read of 4h and 12h bars can cover: they
+// are built from 1m rows and one read takes 60,000 of them (57,600 in 40 days).
 var Timeframes = []Timeframe{
 	{"1h", "1h", 14, time.Hour},
+	{"4h", "4h", 40, 4 * time.Hour},
+	{"12h", "12h", 40, 12 * time.Hour},
 	{"1d", "1d", 180, 24 * time.Hour},
 }
 
 // Step is the bar length of tf on a market's chart, or zero when the chart does
 // not offer it.
 func Step(market, tf string) time.Duration {
-	if market == "binance" && tf == "4h" {
-		return 4 * time.Hour
+	if tf == "12h" && market != "upbit" && market != "binance" {
+		return 0
 	}
 	for _, t := range Timeframes {
 		if t.TF == tf {
@@ -60,6 +65,15 @@ func Step(market, tf string) time.Duration {
 		}
 	}
 	return 0
+}
+
+// MarketDays is how many days of tf bars one chart read of a market covers:
+// Days, except that Binance serves 4h itself and keeps 14 days of it.
+func MarketDays(market, tf string) int {
+	if market == "binance" && tf == "4h" {
+		return 14
+	}
+	return Days(tf)
 }
 
 // Days is how many days of tf bars one chart read covers.
@@ -72,25 +86,16 @@ func Days(tf string) int {
 	return 14
 }
 
-// Intervals lists a market's chart timeframes, longest first, and those that
-// can be the higher timeframe of a practice.
+// Intervals lists a market's top-down practice timeframes, longest first, and
+// those that can be the higher timeframe of a practice. A practice takes three
+// and only Binance has them: its plans are also recorded and scored outside the
+// board, from Binance klines.
 func Intervals(market string) (all, highs []string) {
-	for _, tf := range Timeframes {
-		all = append(all, tf.TF)
+	all = []string{"1d", "1h"}
+	if market == "binance" {
+		all = []string{"1d", "12h", "4h", "1h"}
 	}
-	// Binance's 4h interval is exposed independently of the shared chart list.
-	if market == "binance" && !slices.Contains(all, "4h") {
-		all = append(all, "4h")
-	}
-	sort.Slice(all, func(i, j int) bool {
-		return Step(market, all[i]) > Step(market, all[j])
-	})
-	for _, tf := range all {
-		if tf == "1d" || tf == "1w" {
-			highs = append(highs, tf)
-		}
-	}
-	return all, highs
+	return all, []string{"1d"}
 }
 
 // TimeframesOrdered reports whether the three timeframes run from long to short.
@@ -198,7 +203,7 @@ func BinanceCount(tf string, days int) int {
 // Window reads the bars the replay of a Binance symbol shows at cutoff: those
 // closed by then, oldest first.
 func Window(ctx context.Context, klines Klines, symbol, tf string, cutoff time.Time) ([]Bar, error) {
-	rows, err := klines.ClosedUntil(ctx, symbol, tf, cutoff, BinanceCount(tf, Days(tf)))
+	rows, err := klines.ClosedUntil(ctx, symbol, tf, cutoff, BinanceCount(tf, MarketDays("binance", tf)))
 	if err != nil {
 		return nil, err
 	}

@@ -313,8 +313,9 @@ func TestBinanceFourHourChartUsesOnlyClosedFourHourKlines(t *testing.T) {
 	h, now := binanceGapFixture(t)
 	body := request(t, h, "GET", "/symbol/chart"+binanceChartQuery+"4h", true, 200)
 	requireText(t, body, `data-tf="4h"`, `aria-current="true">4h`)
-	request(t, h, "GET", "/symbol/chart?market=upbit&symbol=KRW-BTC&tf=4h", true, 404)
-	request(t, h, "GET", "/symbol/chart"+binanceChartQuery+"4h&practice=1", true, 404)
+	// 12h is for crypto only; 4h practice is offered since hk 9143.
+	request(t, h, "GET", "/symbol/chart?market=kr&symbol=005930&tf=12h", true, 404)
+	request(t, h, "GET", "/symbol/chart"+binanceChartQuery+"4h&practice=1", true, 200)
 	d := chartJSON(t, body)
 	if d.StepSec != 14400 || len(d.Bars) != 2 || d.LastT != now.Truncate(4*time.Hour).Add(-4*time.Hour).Unix() {
 		t.Fatalf("unexpected 4h bars: %+v", d.Bars)
