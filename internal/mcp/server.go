@@ -69,6 +69,9 @@ type Options struct {
 	// TopDown is the top-down practice record (hk 9272). Its three tools are
 	// listed only when it is non-nil and OperatorEmails holds one address.
 	TopDown TopDownStore
+	// Journal is the trade journal (hk 9277). Its two tools are listed only
+	// when it is non-nil and OperatorEmails holds one address.
+	Journal JournalStore
 	// OperatorEmails is the configured operator allowlist.
 	OperatorEmails []string
 	// Chart is the fillwire chart API. When set, the bars of chart_bars_until
@@ -153,6 +156,13 @@ func NewHandler(o Options) (http.Handler, error) {
 			tools = append(tools, topDownTools(o.TopDown, o.Klines, owner)...)
 		} else if o.Logger != nil {
 			o.Logger.Warn("top-down practice tools are not listed: they need exactly one operator address")
+		}
+	}
+	if o.Journal != nil {
+		if owner, ok := soleOperator(o.OperatorEmails); ok {
+			tools = append(tools, journalTools(o.Journal, owner)...)
+		} else if o.Logger != nil {
+			o.Logger.Warn("trade journal tools are not listed: they need exactly one operator address")
 		}
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)

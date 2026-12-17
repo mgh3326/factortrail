@@ -297,6 +297,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.Positions = store
 		opts.Quiz = store
 		opts.TopDown, opts.OperatorEmails = store, cfg.Access.AllowedEmails
+		opts.Journal = store
 		opts.Klines = binancepublic.New()
 	}
 	if cfg.ChartAPI.URL != "" {
@@ -437,7 +438,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		go func() { <-ctx.Done(); chartStore.Close() }()
 		criteriaStore = chartStore
-		opts = append(opts, board.WithChartPractice(chartStore), board.WithCriteria(chartStore), board.WithTradeJournal(chartStore))
+		opts = append(opts, board.WithChartPractice(chartStore), board.WithCriteria(chartStore), board.WithTradeJournal(chartStore), board.WithTradeJournalAssessments(chartStore))
 	}
 	if cfg.Upstream.Configured() {
 		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
