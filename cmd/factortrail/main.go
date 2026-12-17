@@ -437,7 +437,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		go func() { <-ctx.Done(); chartStore.Close() }()
 		criteriaStore = chartStore
-		opts = append(opts, board.WithChartPractice(chartStore), board.WithCriteria(chartStore))
+		opts = append(opts, board.WithChartPractice(chartStore), board.WithCriteria(chartStore), board.WithTradeJournal(chartStore))
 	}
 	if cfg.Upstream.Configured() {
 		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})

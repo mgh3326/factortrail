@@ -1,0 +1,142 @@
+{{define "journal-list"}}
+{{template "start" "거래 일지"}}
+<h1>거래 일지</h1>
+<p class="muted">실제 매매와 연습 매매의 진입·청산 근거와 배운 점을 기록합니다.</p>
+<p><a href="/journal/new">거래 일지 작성</a></p>
+{{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
+<form method="get" action="/journal" class="chart-pos-form journal-filter" aria-label="거래 일지 필터">
+  <div class="chart-pos-row">
+    <label>결과 <select name="result">{{range .Filters.Results}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>복기 상태 <select name="review_state">{{range .Filters.ReviewStates}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>매매 유형 <select name="style">{{range .Filters.Styles}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>태그 <select name="tag">{{range .Filters.Tags}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>시장 <select name="market">{{range .Filters.Markets}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  </div>
+  <button type="submit">조회</button>
+</form>
+<section class="movers" aria-labelledby="journal-list-title">
+  <h2 id="journal-list-title">기록</h2>
+  {{if .Rows}}<div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">종목</th><th scope="col">시장</th><th scope="col">방향</th><th scope="col">유형</th><th scope="col">진입 시각</th><th scope="col">결과</th><th scope="col">R</th><th scope="col">손익</th><th scope="col">수익률</th><th scope="col">태그</th><th scope="col">복기</th></tr></thead>
+    <tbody>{{range .Rows}}<tr>
+      <th scope="row"><a href="/journal/{{.EntryID}}">{{.Symbol}}</a></th>
+      <td>{{.MarketLabel}}</td><td>{{.SideLabel}}</td><td>{{.StyleLabel}}</td><td>{{.OpenedText}}</td>
+      <td>{{.ResultLabel}}</td><td>{{.R}}</td><td>{{.PnL}}</td><td>{{.ReturnPct}}</td><td>{{.TagsText}}</td><td>{{.ReviewStateLabel}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">조건에 맞는 거래 일지가 없습니다.</p>{{end}}
+  {{if or .PrevURL .NextURL}}<nav class="switch journal-pages" aria-label="거래 일지 페이지">
+    {{with .PrevURL}}<a href="{{.}}">이전</a>{{end}}{{with .NextURL}}<a href="{{.}}">다음</a>{{end}}
+  </nav>{{end}}
+</section>
+<section class="movers" aria-labelledby="journal-tags-title">
+  <h2 id="journal-tags-title">내 설정 태그</h2>
+  <p class="muted">고정 근거 외에 내 태그를 최대 30개까지 추가합니다. 태그는 한 번 숨겨도 지난 기록에는 남습니다.</p>
+  <form method="post" action="/journal/tags" class="chart-pos-form">
+    <label>새 태그 <input name="label" maxlength="20" required></label>
+    <button type="submit">태그 추가</button>
+  </form>
+  {{if .OwnerTags}}<div class="journal-tags">{{range .OwnerTags}}<span class="journal-tag">{{.Label}} <form method="post" action="/journal/tags/retire"><input type="hidden" name="id" value="{{.ID}}"><button type="submit">숨기기</button></form></span>{{end}}</div>
+  {{else}}<p class="muted">내 태그가 없습니다.</p>{{end}}
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "journal-form"}}
+{{template "start" .Title}}
+<h1>{{.Title}}</h1>
+<p><a href="/journal">거래 일지 목록</a></p>
+{{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
+{{template "journal-entry-form" .Form}}
+<script defer src="{{asset "journal.js"}}"></script>
+{{template "end"}}
+{{end}}
+
+{{define "journal-detail"}}
+{{template "start" .Heading}}
+<h1>{{.Heading}}</h1>
+<p><a href="/journal">거래 일지 목록</a></p>
+{{$entry := .Entry}}{{with .Error}}<p class="empty" role="alert">{{.}}{{if $entry.EntryID}} <a href="/journal/{{$entry.EntryID}}">최신 내용 새로고침</a>{{end}}</p>{{end}}
+<section class="movers" aria-labelledby="journal-detail-title">
+  <h2 id="journal-detail-title">{{.Entry.Symbol}} · {{.SideLabel}} <small class="muted">{{.MarketLabel}}{{with .StyleLabel}} · {{.}}{{end}}{{with .EmotionLabel}} · {{.}}{{end}}</small></h2>
+  <dl class="strategy-facts">
+    <dt>진입 시각</dt><dd>{{.OpenedText}}</dd>
+    <dt>청산 시각</dt><dd>{{.ClosedAtText}}</dd>
+    <dt>진입가 · 청산가 · 최초 손절가</dt><dd>{{.Entry.EntryPrice}} · {{with .Entry.ExitPrice}}{{.}}{{else}}—{{end}} · {{.Entry.InitialStop}}</dd>
+    <dt>목표가</dt><dd>{{.TargetsText}}</dd>
+    <dt>청산 분할 계획</dt><dd>{{.TPText}}</dd>
+    <dt>수량 · 수수료 · 통화</dt><dd>{{.Entry.Quantity}} · {{.Entry.Fee}} · {{.Entry.Currency}}</dd>
+    <dt>손익</dt><dd>{{.PnL}}</dd>
+    <dt>수익률</dt><dd>{{.ReturnPct}}</dd>
+    <dt>R</dt><dd>{{.R}}</dd>
+    <dt>결과</dt><dd>{{.ResultLabel}}</dd>
+    <dt>설정 태그</dt><dd>{{.TagsText}}</dd>
+    <dt>진입 근거</dt><dd>{{if .Entry.EntryReason}}{{.Entry.EntryReason}}{{else}}—{{end}}</dd>
+    <dt>청산 근거</dt><dd>{{if .Entry.ExitReason}}{{.Entry.ExitReason}}{{else}}—{{end}}</dd>
+    <dt>배운 점</dt><dd>{{if .Entry.Lesson}}{{.Entry.Lesson}}{{else}}—{{end}}</dd>
+    <dt>복기 상태</dt><dd>{{.ReviewStateLabel}}{{with .ReviewedAtText}} · {{.}}{{end}}</dd>
+  </dl>
+  {{if .ShowReviewButton}}<form method="post" action="/journal/{{.Entry.EntryID}}/review" class="chart-pos-form"><button type="submit">복기 완료</button></form>{{end}}
+</section>
+<section class="movers" aria-labelledby="journal-edit-title">
+  <h2 id="journal-edit-title">수정</h2>
+  <p class="muted">수정하면 새 버전이 추가되고 이전 버전은 남습니다.</p>
+  <details{{if .EditOpen}} open{{end}}>
+    <summary>수정 폼 열기</summary>
+    {{template "journal-entry-form" .Form}}
+  </details>
+</section>
+<script defer src="{{asset "journal.js"}}"></script>
+{{template "end"}}
+{{end}}
+
+{{define "journal-entry-form"}}
+{{$e := .Entry}}
+<form class="chart-pos-form journal-entry-form" method="post" action="{{.Action}}" data-journal-form data-journal-risk-url="/journal/risk-preview">
+  <input type="hidden" name="base_version" value="{{$e.Version}}">
+  <fieldset class="top-down-fields">
+    <legend>종목과 방향</legend>
+    <label>시장 <select name="market" required>{{range .Markets}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>종목 <input name="symbol" maxlength="64" value="{{$e.Symbol}}" required></label>
+    <label>방향 <select name="side" required>{{range .Sides}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>매매 유형 <select name="style">{{range .Styles}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>감정 <select name="emotion">{{range .Emotions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>통화 <select name="currency" required>{{range .Currencies}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  </fieldset>
+  <fieldset class="top-down-fields">
+    <legend>가격과 계획</legend>
+    <label>진입 시각(KST) <input type="datetime-local" name="opened_at" value="{{.OpenedText}}" step="60" required></label>
+    <label>청산 시각(KST, 비우면 보유 중) <input type="datetime-local" name="closed_at" value="{{.ClosedText}}" step="60"></label>
+    <label>진입가 <input name="entry_price" inputmode="decimal" value="{{$e.EntryPrice}}" required></label>
+    <label>청산가(비우면 보유 중) <input name="exit_price" inputmode="decimal" value="{{$e.ExitPrice}}"></label>
+    <label>최초 손절가 <input name="initial_stop" inputmode="decimal" value="{{$e.InitialStop}}" required></label>
+    {{range .Targets}}<label>목표 {{.Index}} <input name="target_{{.Index}}" inputmode="decimal" value="{{.Value}}"></label>{{end}}
+    <div class="journal-risk" aria-live="polite">{{template "chart-top-down-risk" .Risk}}</div>
+    <p class="muted chart-note">목표가의 R과 손익분기 승률을 입력하는 대로 보여줍니다. 1.5R 미만 목표는 경고합니다.</p>
+  </fieldset>
+  <fieldset class="top-down-fields">
+    <legend>청산 분할 계획</legend>
+    {{range .TPLevels}}<div class="chart-pos-row"><label>{{.Index}}차 가격 <input name="tp_price_{{.Index}}" inputmode="decimal" value="{{.Price}}"></label><label>비중(합 1) <input name="tp_weight_{{.Index}}" inputmode="decimal" value="{{.Weight}}"></label></div>{{end}}
+    <p class="muted chart-note">비어 있는 행은 무시합니다. 적은 행의 비중 합은 정확히 1이어야 합니다.</p>
+  </fieldset>
+  <fieldset class="top-down-fields">
+    <legend>수량과 손익</legend>
+    <label>수량 <input name="quantity" inputmode="decimal" value="{{$e.Quantity}}" required></label>
+    <label>수수료 <input name="fee" inputmode="decimal" value="{{$e.Fee}}" required></label>
+    <label>손익(비우면 계산) <input name="pnl" inputmode="decimal" value="{{$e.PnL}}"></label>
+    <p class="muted chart-note">손익을 비우면 청산가·진입가·수량·수수료로 계산합니다. 수익률은 손익 ÷ (진입가 × 수량)입니다.</p>
+  </fieldset>
+  <fieldset class="top-down-fields">
+    <legend>근거와 복기</legend>
+    <label>진입 근거 <textarea name="entry_reason" maxlength="2000">{{$e.EntryReason}}</textarea></label>
+    <label>청산 근거 <textarea name="exit_reason" maxlength="2000">{{$e.ExitReason}}</textarea></label>
+    <label>배운 점 <textarea name="lesson" maxlength="2000">{{$e.Lesson}}</textarea></label>
+    <label>복기 상태 <select name="review_state" required>{{range .ReviewStates}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  </fieldset>
+  <fieldset class="top-down-fields">
+    <legend>설정 태그 <small class="muted">최대 10개</small></legend>
+    {{range .TagChoices}}<label class="chart-toggle"><input type="checkbox" name="setup_tags" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Label}}</label>{{end}}
+  </fieldset>
+  <button type="submit">{{.SubmitLabel}}</button>
+</form>
+{{end}}

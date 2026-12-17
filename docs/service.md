@@ -860,6 +860,44 @@ GRANT USAGE ON SEQUENCE factortrail.criteria_id_seq TO ft_serve;
 실행하세요. 이 명령은 마지막으로 적용한 마이그레이션이며 두 기준 테이블이
 모두 비어 있을 때만 적용됩니다.
 
+### 거래 일지 (hk 9274)
+
+`FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`을 설정하면 board 메뉴에 “거래 일지”가
+생기고 `/journal`, `/journal/new`, `/journal/{id}`를 쓸 수 있습니다. 기록은
+`factortrail.trade_journal_entries`에 버전 단위로 추가만 되며 최신 버전이
+현재 값이고 삭제는 `deleted=true`인 무덤 버전입니다. 저장할 때마다 같은
+`entry_id`에 다음 `version`이 추가됩니다. `source`는 지금 `manual`만 쓰고
+`live`·`practice`는 가져오기 작업용으로 비워 둡니다. R배수, 결과(`win`,
+`draw`, `loss`; `|R| < 0.05`는 `draw`), 손익(`pnl`이 비면 가격·수량·수수료로
+계산), 수익률은 저장하지 않고 Go에서 계산합니다. 복기 상태는 `draft`,
+`written`, `reviewed`이며 “복기 완료”는 `reviewed` 새 버전을 추가합니다.
+설정 태그는 `trade_journal_tags`에 소유자별 최대 30개 활성 라벨로 두며,
+1–20자이고 `0015`의 고정 근거 키 10개와 겹칠 수 없으며 `retired_at`만
+갱신하는 은퇴만 허용합니다.
+
+승격 전에 `ft_owner`의 DSN으로 `factortrail migrate`를 실행해
+`0018_trade_journal`을 적용하고, 서비스 DSN의 역할에 아래 권한을
+부여하세요.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.trade_journal_entries TO ft_serve;
+GRANT SELECT, INSERT ON factortrail.trade_journal_tags TO ft_serve;
+GRANT UPDATE (retired_at) ON factortrail.trade_journal_tags TO ft_serve;
+GRANT USAGE ON SEQUENCE factortrail.trade_journal_entry_id_seq TO ft_serve;
+SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p)) AND
+       has_column_privilege('ft_serve', 'factortrail.trade_journal_tags', 'retired_at', 'UPDATE') AND
+       has_sequence_privilege('ft_serve', 'factortrail.trade_journal_entry_id_seq', 'USAGE')
+       AS journal_ready
+FROM unnest(ARRAY['trade_journal_entries', 'trade_journal_tags']) AS t,
+     unnest(ARRAY['SELECT', 'INSERT']) AS p;
+```
+
+`journal_ready`가 `true`인지 확인한 뒤 승격합니다. 되돌리기 전에 거래 일지를
+켠 보드를 멈추거나 이전 이미지로 되돌린 뒤
+`factortrail migrate --down 0018_trade_journal`을 실행합니다. 이 되돌리기는
+두 표가 모두 비어 있을 때만 적용됩니다. DB 테스트(`internal/providers/predictions/journal_db_test.go`)는
+`FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며 CI에서 실행됩니다.
+
 ### Run-stored events
 
 Each market with connected SSE clients gets one shared tail of the
