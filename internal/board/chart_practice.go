@@ -118,7 +118,7 @@ func practiceBarTime(bar chartBar) string {
 }
 
 func (s server) practiceInput(ctx context.Context, v *chartView, now time.Time) chartInput {
-	days := chartDays(v.TF)
+	days := topdown.MarketDays(v.Market, v.TF)
 	var in chartInput
 	if v.Market == "binance" {
 		in, _ = s.binanceBars(ctx, v, v.Symbol, v.TF, days, now)
@@ -206,7 +206,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	market, symbol, tf, ok := s.chartRequest(r)
-	if !ok || tf == "4h" {
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -604,11 +604,16 @@ func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow
 		}
 		return closedPracticeBars(binanceChartBars(klines), now)
 	}
-	days := deadline/24 + 2
+	// Upbit trades round the clock; kr and us have seven 1h bars or two 4h
+	// bars a session.
+	days := deadline*int(step/time.Hour)/24 + 2
 	if row.TF == "1d" || row.Market != "upbit" {
 		days = 2*deadline + 14
-		if row.TF == "1h" {
+		switch row.TF {
+		case "1h":
 			days = deadline/2 + 14
+		case "4h":
+			days = deadline + 14
 		}
 	}
 	until := practiceEarlier(anchor.AddDate(0, 0, days), now)

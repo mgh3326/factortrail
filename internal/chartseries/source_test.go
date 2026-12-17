@@ -264,3 +264,47 @@ func TestFillwireCryptoAsksUpbitOnly(t *testing.T) {
 		t.Errorf("no upbit bar: %+v", out.Bars)
 	}
 }
+
+func TestFillwireFourAndTwelveHourAggregateMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		tf   string
+		span time.Duration
+	}{
+		{"4h", 4 * time.Hour},
+		{"12h", 12 * time.Hour},
+	} {
+		t.Run(tc.tf, func(t *testing.T) {
+			start := at("2026-12-10T00:00:00Z")
+			q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: tc.tf,
+				From: start, Until: start.Add(tc.span), AsOf: start.Add(tc.span)}
+			src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
+				if query.Interval != chartapi.Interval1m {
+					t.Errorf("%s read used interval %s, want 1m", tc.tf, query.Interval)
+				}
+				var rows []chartapi.BarStatus
+				for m := query.From; m.Before(query.To); m = m.Add(time.Minute) {
+					if m.Minute() == 0 {
+						rows = append(rows, minuteBar(m, "100"))
+					} else {
+						rows = append(rows, chartapi.BarStatus{Time: m, Status: chartapi.StatusNoTrade})
+					}
+				}
+				return chartapi.Response{Bars: rows}, nil
+			}), Stored: storedFunc(func(context.Context, Request) (Result, error) {
+				t.Error("stored source called while upbit answered")
+				return Result{}, errors.New("unexpected stored read")
+			})}
+			out, err := src.ReadChart(context.Background(), q)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if len(out.Bars) != 1 {
+				t.Fatalf("%s folded into %d bars, want 1: %+v", tc.tf, len(out.Bars), out.Bars)
+			}
+			bar := out.Bars[0]
+			if !bar.At.Equal(start) || !bar.End.Equal(start.Add(tc.span)) || !bar.Complete || bar.Open != "100" || bar.Close != "100" {
+				t.Errorf("%s bar = %+v", tc.tf, bar)
+			}
+		})
+	}
+}

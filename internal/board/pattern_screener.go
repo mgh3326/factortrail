@@ -710,7 +710,7 @@ func newPatternScreenerRow(market, tf string, candidate patternScreenerCandidate
 	event := candidate.event
 	currency := storedPatternCurrency(market, event.Symbol)
 	chartTF := tf
-	if chartMarketStep(market, chartTF) == 0 {
+	if chartMarketStep(market, chartTF) == 0 || !storedPatternTFSupported(market, chartTF) {
 		chartTF = "1h"
 	}
 	showPrice := func(price *big.Rat, raw *string) string {

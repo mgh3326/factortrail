@@ -201,6 +201,52 @@ func Aggregate(q Request, rows []Row, step time.Duration, covered []Span, loaded
 	return out, unaligned
 }
 
+// FoldCompleteHours folds aligned, complete one-hour bars into UTC 00:00/12:00
+// buckets. A bucket exists only when all twelve hours are present and complete;
+// anything less is dropped rather than drawn as a partial 12h bar.
+func FoldCompleteHours(q Request, hours []Bar) []Bar {
+	const step = 12 * time.Hour
+	ordered := append([]Bar(nil), hours...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].At.Before(ordered[j].At) })
+	groups := make(map[bucketKey]*bucket)
+	for _, hour := range ordered {
+		if !hour.Complete || hour.At.Minute() != 0 || hour.At.Second() != 0 || hour.At.Nanosecond() != 0 ||
+			!hour.End.Equal(hour.At.Add(time.Hour)) || !prices(hour.Row) {
+			continue
+		}
+		start := hour.At.UTC().Truncate(step)
+		end := start.Add(step)
+		if start.Before(q.From) || !start.Before(q.Until) || end.After(q.AsOf) {
+			continue
+		}
+		key := bucketKey{seriesKey{hour.Venue, hour.Segment}, start}
+		b := groups[key]
+		if b == nil {
+			b = &bucket{Bar: Bar{Row: Row{At: start, Open: hour.Open, Venue: hour.Venue, Segment: hour.Segment, Source: hour.Source},
+				End: end, Expected: 12}}
+			groups[key] = b
+		}
+		b.add(hour.Row)
+	}
+	out := make([]Bar, 0, len(groups))
+	for _, b := range groups {
+		if b.Present != 12 {
+			continue
+		}
+		b.Volume = b.volume.text()
+		if q.Market != "crypto" {
+			b.Value = b.value.text()
+		}
+		if b.Mixed {
+			b.Source = ""
+		}
+		b.Complete = true
+		out = append(out, b.Bar)
+	}
+	orderBars(out)
+	return out
+}
+
 // Union sorts and coalesces overlapping or adjoining collection receipts.
 func Union(spans []Span) []Span {
 	sort.Slice(spans, func(i, j int) bool { return spans[i].From.Before(spans[j].From) })

@@ -172,14 +172,16 @@ func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (charts
 		}
 		return out, err
 	}
-	step := storedChartStep(q.TF)
-	if step == 0 {
+	switch {
+	case q.TF == "1h" || q.TF == "4h":
+	case q.TF == "12h" && q.Market == "crypto":
+	default:
 		return out, errors.New("unsupported chart timeframe")
 	}
 	// Load through the end of the last possible bucket. A KST date boundary
 	// can fall inside a US session-aligned hour.
 	load := q
-	load.Until = q.Until.Add(step)
+	load.Until = q.Until.Add(time.Hour)
 	if binance {
 		rows, err := chartRows(ctx, p.pool, binanceChartMinuteQuery, load)
 		if err == nil {
@@ -205,22 +207,13 @@ func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (charts
 		}
 		return out, err
 	case "crypto":
-		return p.readUpbitChart(ctx, q, load, out)
+		out, err := p.readUpbitChart(ctx, q, load, out)
+		if err != nil {
+			return out, err
+		}
+		return foldStored(q, out), nil
 	default:
 		return out, errors.New("unsupported chart market")
-	}
-}
-
-func storedChartStep(tf string) time.Duration {
-	switch tf {
-	case "15m":
-		return 15 * time.Minute
-	case "1h":
-		return time.Hour
-	case "4h":
-		return 4 * time.Hour
-	default:
-		return 0
 	}
 }
 
@@ -230,11 +223,25 @@ func aggregateStored(q chartseries.Request, out chartseries.Result, rows []chart
 		cutoff = rows[len(rows)-1].At
 		out.Reasons = append(out.Reasons, "incomplete_evidence")
 	}
-	bars, unaligned := chartseries.Aggregate(q, rows, storedChartStep(q.TF), nil, cutoff)
+	// 4h buckets follow the session grid; 12h bars are folded from 1h bars.
+	step := time.Hour
+	if q.TF == "4h" {
+		step = 4 * time.Hour
+	}
+	bars, unaligned := chartseries.Aggregate(q, rows, step, nil, cutoff)
 	if unaligned > 0 {
 		out.Reasons = append(out.Reasons, "unsupported")
 	}
 	out.Bars = bars
+	return out
+}
+
+// foldStored turns stored 1h bars into 12h bars when 12h was asked for. It
+// runs after collection coverage has said which hours are complete.
+func foldStored(q chartseries.Request, out chartseries.Result) chartseries.Result {
+	if q.TF == "12h" {
+		out.Bars = chartseries.FoldCompleteHours(q, out.Bars)
+	}
 	return out
 }
 
