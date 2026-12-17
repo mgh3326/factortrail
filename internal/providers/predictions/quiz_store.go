@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const insertQuizQuestionSQL = `INSERT INTO factortrail.quiz_questions
-	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key)
-	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text)
+	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id)
+	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint)
 	RETURNING id`
 
 const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
@@ -31,9 +32,22 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 		return QuizDetail{}, mapError(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if q.RequestID != nil {
+		request, err := scanQuizRequest(tx.QueryRow(writeCtx, `SELECT `+quizRequestColumns+`
+			FROM factortrail.quiz_requests WHERE id = $1`, *q.RequestID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return QuizDetail{}, invalid("request_id does not exist")
+		}
+		if err != nil {
+			return QuizDetail{}, mapError(err)
+		}
+		if err := request.accepts(q, time.Now()); err != nil {
+			return QuizDetail{}, err
+		}
+	}
 	var id int64
 	if err := tx.QueryRow(writeCtx, insertQuizQuestionSQL, q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode,
-		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey)).Scan(&id); err != nil {
+		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID).Scan(&id); err != nil {
 		return QuizDetail{}, mapError(err)
 	}
 	for i, item := range q.Items {
@@ -49,7 +63,7 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 }
 
 const quizQuestionSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cutoff_at, q.outcome_until, q.mode,
-		q.prompt, q.source_ref, q.round_key, r.created_at
+		q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	WHERE q.id = $1::bigint`
@@ -81,7 +95,7 @@ func (s *Store) QuizQuestionByID(ctx context.Context, id int64) (QuizDetail, err
 	var d QuizDetail
 	q := &d.Question
 	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.Symbol, &q.TF, &q.CutoffAt,
-		&q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &d.RevealedAt)
+		&q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}
@@ -285,7 +299,7 @@ const listQuizSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cuto
 		r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
-	WHERE ($1::text IS NULL OR (r.created_at IS NOT NULL AND q.round_key = $1::text))
+	WHERE ($1::text IS NULL OR (q.round_key = $1::text AND (NOT $6::boolean OR r.created_at IS NOT NULL)))
 	  AND (($2::text IS NULL AND $3::integer IS NULL) OR EXISTS (
 		SELECT 1 FROM factortrail.quiz_items i WHERE i.question_id = q.id
 		  AND ($2::text IS NULL OR i.concept = $2::text)
@@ -299,6 +313,15 @@ const listQuizSQL = `SELECT q.id, q.created_at, q.author, q.symbol, q.tf, q.cuto
 
 // ListQuizQuestions returns question summaries, newest first.
 func (s *Store) ListQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSummary, error) {
+	return s.listQuizQuestions(ctx, f, false)
+}
+
+// ListBlindQuizQuestions also prevents a round filter from identifying an unrevealed question.
+func (s *Store) ListBlindQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSummary, error) {
+	return s.listQuizQuestions(ctx, f, true)
+}
+
+func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind bool) ([]QuizSummary, error) {
 	if err := f.Validate(); err != nil {
 		return nil, err
 	}
@@ -312,7 +335,7 @@ func (s *Store) ListQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSumm
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit)
+	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit, blind)
 	if err != nil {
 		return nil, mapError(err)
 	}

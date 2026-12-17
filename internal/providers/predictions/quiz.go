@@ -191,6 +191,7 @@ type QuizQuestion struct {
 	Prompt       string
 	SourceRef    string
 	RoundKey     string
+	RequestID    *int64
 	Items        []QuizItem
 }
 
@@ -702,6 +703,7 @@ type QuizQuestionRow struct {
 	Prompt       string
 	SourceRef    *string
 	RoundKey     *string
+	RequestID    *int64
 }
 
 // QuizItemRow is a stored item.
@@ -795,6 +797,7 @@ type QuizView struct {
 	Status       string         `json:"status"`
 	RevealedAt   *time.Time     `json:"revealed_at"`
 	SourceRef    *string        `json:"source_ref,omitempty"`
+	RequestID    *int64         `json:"request_id,omitempty"`
 	Items        []QuizItemView `json:"items"`
 }
 
@@ -837,7 +840,7 @@ func (d QuizDetail) View() QuizView {
 	}
 	revealed := d.RevealedAt != nil
 	if revealed {
-		view.Author, view.RoundKey, view.SourceRef = q.Author, q.RoundKey, q.SourceRef
+		view.Author, view.RoundKey, view.SourceRef, view.RequestID = q.Author, q.RoundKey, q.SourceRef, q.RequestID
 	}
 	for _, item := range d.Items {
 		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Ask: quizAsk(item), Answers: []QuizAnswerView{}}
