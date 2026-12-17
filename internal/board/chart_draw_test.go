@@ -46,11 +46,22 @@ func (m *memLines) ListLines(_ context.Context, f predictions.LineFilter) ([]pre
 		return nil, m.failure
 	}
 	out := []predictions.LineRow{}
+	mode := f.Mode
+	if mode == "" {
+		mode = predictions.LineModeLive
+	}
 	for i := len(m.rows) - 1; i >= 0; i-- {
 		r := m.rows[i]
+		if mode == predictions.LineModeLive && r.ReplayAsOf != nil {
+			continue
+		}
+		if mode == predictions.LineModeReplay && r.ReplayAsOf == nil {
+			continue
+		}
 		active := f.IncludeRetired || r.RetiredAt == nil
 		if f.AsOf != nil {
-			active = r.CreatedAt.Before(*f.AsOf) && (r.RetiredAt == nil || r.RetiredAt.After(*f.AsOf))
+			when := drawnAt(r)
+			active = !when.IsZero() && when.Before(*f.AsOf) && (r.RetiredAt == nil || r.RetiredAt.After(*f.AsOf))
 		}
 		if f.AnchorsThrough != nil && slices.ContainsFunc(r.Anchors, func(a predictions.Anchor) bool {
 			return a.At.After(*f.AnchorsThrough)
@@ -567,4 +578,57 @@ func TestRetireStillWorksWhenManyNewerRetiredLinesExist(t *testing.T) {
 	if w.Code != http.StatusOK || lines.rows[0].RetiredAt == nil {
 		t.Errorf("retire = %d, retired %v", w.Code, lines.rows[0].RetiredAt)
 	}
+}
+
+// --- replay lines (hk 9263) -------------------------------------------------
+
+func replaySavedLine(row predictions.LineRow, asOf time.Time) predictions.LineRow {
+	row.ReplayAsOf = &asOf
+	return row
+}
+
+func TestChartJudgesReplayLineFromAsOfNotSavedAt(t *testing.T) {
+	// Saved 12:10Z (after the last bar) but replayed at 04:30Z: the 05:00Z bar
+	// between as_of and now closes above 64.6M and is the first breakout. Held
+	// to created_at instead, the line would judge no bar at all.
+	asOf := fixtureOpen.Add(4*time.Hour + 30*time.Minute)
+	row := replaySavedLine(savedLine(9, fixtureOpen.Add(12*time.Hour+10*time.Minute), "horizontal", "", fixtureAnchor(2, "64600000")), asOf)
+	lines := &memLines{rows: []predictions.LineRow{row}}
+	body := request(t, linesHandler(t, lines), http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	requireText(t, body,
+		`<th scope="row">그린 선 #9 수평선 (drawn-v1)</th><td>64,600,000</td><td>마감 위 · 종가 64,700,000</td><td>첫 돌파 01-02 14:00 KST 봉 (위로 마감) · 불명 봉 3개는 판단에서 제외</td>`,
+		`data-replay-line-id="9"`,
+		`aria-label="리플레이 선"`,
+		`as_of 01-02 13:30 KST`,
+		`name="id" value="9"`,
+	)
+	rejectText(t, body, `data-line-id="9"`, `그린 선 #9 수평선 (drawn-v1)</th><td>64,600,000</td><td>마감 위 · 종가 64,700,000</td><td>돌파 없음`)
+	if len(lines.filters) == 0 || lines.filters[0].Mode != predictions.LineModeAll {
+		t.Errorf("line list filter = %+v, want mode all", lines.filters)
+	}
+}
+
+func TestBoardLineListSeparatesReplayLinesAndRetiresThem(t *testing.T) {
+	asOf := fixtureOpen.Add(3 * time.Hour)
+	lines := &memLines{rows: []predictions.LineRow{
+		savedLine(7, fixtureOpen.Add(4*time.Hour), "horizontal", "지지", fixtureAnchor(2, "64000000")),
+		replaySavedLine(savedLine(8, fixtureOpen.Add(9*time.Hour), "horizontal", "리플레이 지지", fixtureAnchor(2, "64600000")), asOf),
+	}}
+	h := linesHandler(t, lines)
+	body := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
+	requireText(t, body,
+		`aria-label="그린 선"`,
+		`<tr data-line-id="7"><th scope="row">그린 선 #7 수평선 · 지지</th>`,
+		`<details class="chart-replay-lines" aria-label="리플레이 선">`,
+		`리플레이 선 1개`,
+		`<tr data-replay-line-id="8"><th scope="row">그린 선 #8 수평선 · 리플레이 지지</th>`,
+		`as_of 01-02 12:00 KST`,
+	)
+	rejectText(t, body, `data-line-id="8"`, `<tr data-replay-line-id="7"`)
+	form := url.Values{"market": {"upbit"}, "symbol": {"KRW-BTC"}, "tf": {"1h"}, "id": {"8"}}
+	w := postChart(h, "/symbol/chart/lines/retire", form, true, sameOriginHeader)
+	if w.Code != http.StatusOK || lines.rows[1].RetiredAt == nil {
+		t.Fatalf("retire replay line = %d, retired %v: %s", w.Code, lines.rows[1].RetiredAt, w.Body.String())
+	}
+	rejectText(t, w.Body.String(), `data-replay-line-id="8"`)
 }

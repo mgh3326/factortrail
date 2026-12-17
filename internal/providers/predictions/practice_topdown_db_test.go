@@ -89,27 +89,35 @@ func TestTopDownPracticePageBeforeID(t *testing.T) {
 
 func TestTopDownMigrationDownAndUp(t *testing.T) {
 	const version = "0015_chart_practice_top_down"
-	s := migrated(t)
+	s := newTestStore(t)
 	ctx := context.Background()
+	migrations, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var topDown Migration
+	for _, migration := range migrations {
+		if migration.Version > version {
+			break
+		}
+		if _, err := s.applyOne(ctx, migration); err != nil {
+			t.Fatal(err)
+		}
+		topDown = migration
+	}
+	if topDown.Version != version {
+		t.Fatalf("missing migration %s", version)
+	}
 	if err := s.MigrateDown(ctx, version); err != nil {
 		t.Fatal(err)
 	}
 	var removed bool
-	err := s.pool.QueryRow(ctx, `SELECT to_regclass('factortrail.chart_practice_top_down') IS NULL
+	err = s.pool.QueryRow(ctx, `SELECT to_regclass('factortrail.chart_practice_top_down') IS NULL
 		AND NOT EXISTS (SELECT 1 FROM factortrail.schema_migrations WHERE version = $1)`, version).Scan(&removed)
 	if err != nil || !removed {
 		t.Fatalf("table and ledger entry removed = %v, %v", removed, err)
 	}
-	var migration Migration
-	for _, m := range mustMigrations(t) {
-		if m.Version == version {
-			migration = m
-		}
-	}
-	if migration.Version == "" {
-		t.Fatalf("missing migration %s", version)
-	}
-	applied, err := s.applyOne(ctx, migration)
+	applied, err := s.applyOne(ctx, topDown)
 	if err != nil || !applied {
 		t.Fatalf("reapply = %v, %v", applied, err)
 	}
@@ -119,13 +127,4 @@ func TestTopDownMigrationDownAndUp(t *testing.T) {
 	if err := s.MigrateDown(ctx, version); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
 		t.Fatalf("down with rows = %v", err)
 	}
-}
-
-func mustMigrations(t *testing.T) []Migration {
-	t.Helper()
-	all, err := Migrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return all
 }

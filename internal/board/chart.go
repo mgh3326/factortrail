@@ -77,11 +77,13 @@ type chartView struct {
 	TopDownURL  string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
 	// lines are off for it. CanDraw shows the drawing form, Lines the active
-	// saved lines with their retire buttons, LineMsg and LineErr the answer to
-	// the last save or retire.
+	// live saved lines with their retire buttons, ReplayLines the replay lines
+	// in their own section, LineMsg and LineErr the answer to the last save or
+	// retire.
 	LineSym          string
 	CanDraw          bool
 	Lines            []chartLineItem
+	ReplayLines      []chartLineItem
 	LineMsg, LineErr string
 	// Virtual positions (hk 8872): PosOn shows the panel and its forms for
 	// PosSym; PosHide is why they are hidden when positions are configured but

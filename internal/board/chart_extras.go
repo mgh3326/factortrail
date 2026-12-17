@@ -85,7 +85,7 @@ func (s server) startChartExtras(ctx context.Context, market, symbol, tf string,
 // addTo puts the line and position panels on the view and returns the replays.
 func (e *chartExtras) addTo(v *chartView) []positionsim.Result {
 	v.Notes = append(append(v.Notes, e.drawn.Notes...), e.held.Notes...)
-	v.LineSym, v.CanDraw, v.Lines = e.drawn.LineSym, e.drawn.CanDraw, e.drawn.Lines
+	v.LineSym, v.CanDraw, v.Lines, v.ReplayLines = e.drawn.LineSym, e.drawn.CanDraw, e.drawn.Lines, e.drawn.ReplayLines
 	v.PosOn, v.PosSym, v.PosHide = e.held.PosOn, e.held.PosSym, e.held.PosHide
 	v.Positions, v.PosPending = e.held.Positions, e.held.PosPending
 	v.plans, v.plansRead = e.plans, e.plansRead

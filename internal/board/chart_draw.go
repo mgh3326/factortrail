@@ -35,6 +35,7 @@ type chartLineItem struct {
 	Title   string
 	Anchors []string
 	Saved   string
+	AsOf    string
 }
 
 // chartLineSymbol is the saved-line symbol of a board market and symbol; empty
@@ -62,7 +63,7 @@ func (s server) activeLines(ctx context.Context, v *chartView, market, symbol, t
 	}
 	ctx, stage := observe.Start(ctx, observe.StageChartLines)
 	defer stage.End()
-	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: sym, TF: tf, Limit: predictions.MaxListLimit})
+	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: sym, TF: tf, Mode: predictions.LineModeAll, Limit: predictions.MaxListLimit})
 	if err != nil {
 		v.Notes = append(v.Notes, "그린 선을 불러오지 못했습니다")
 		return nil
@@ -76,6 +77,11 @@ func (s server) activeLines(ctx context.Context, v *chartView, market, symbol, t
 		item := chartLineItem{ID: row.ID, Title: drawnTitle(row), Saved: chartTime(row.CreatedAt, "1h") + " KST 저장"}
 		for _, a := range row.Anchors {
 			item.Anchors = append(item.Anchors, chartTime(a.At, tf)+" KST · "+displayNumber(a.Price, currency, displayPrice))
+		}
+		if row.ReplayAsOf != nil {
+			item.AsOf = "as_of " + chartTime(*row.ReplayAsOf, "1h") + " KST"
+			v.ReplayLines = append(v.ReplayLines, item)
+			continue
 		}
 		v.Lines = append(v.Lines, item)
 	}
@@ -186,7 +192,7 @@ func (s server) chartLineRetire(w http.ResponseWriter, r *http.Request) {
 	// only for telling "already retired" from "not here".
 	sym := chartLineSymbol(market, symbol)
 	owns := func(includeRetired bool) (bool, error) {
-		rows, err := s.lines.ListLines(r.Context(), predictions.LineFilter{Symbol: sym, TF: tf, IncludeRetired: includeRetired, Limit: predictions.MaxListLimit})
+		rows, err := s.lines.ListLines(r.Context(), predictions.LineFilter{Symbol: sym, TF: tf, Mode: predictions.LineModeAll, IncludeRetired: includeRetired, Limit: predictions.MaxListLimit})
 		for _, row := range rows {
 			if row.ID == id {
 				return true, err
