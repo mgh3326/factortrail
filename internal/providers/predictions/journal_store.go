@@ -244,7 +244,11 @@ func (s *Store) GetTradeJournalEntry(ctx context.Context, owner string, entryID 
 func (s *Store) ListTradeJournalEntries(ctx context.Context, owner string) ([]TradeJournalEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, `SELECT * FROM (
+	return listTradeJournalEntries(ctx, s.pool, owner)
+}
+
+func listTradeJournalEntries(ctx context.Context, q journalCycleReader, owner string) ([]TradeJournalEntry, error) {
+	rows, err := q.Query(ctx, `SELECT * FROM (
 		SELECT DISTINCT ON (entry_id) `+tradeJournalColumns+`
 		FROM factortrail.trade_journal_entries
 		WHERE `+journalOwnerExpr+` = translate($1::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
