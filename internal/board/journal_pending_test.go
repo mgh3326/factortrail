@@ -344,6 +344,36 @@ func TestPendingSkipUndoAndBulkSkip(t *testing.T) {
 	requireText(t, rig.act(t, "skip", http.StatusServiceUnavailable, "live:trade-a").Body.String(), "건너뛰기 기록을 저장하지 못했습니다.")
 }
 
+func TestPendingKeepsRecordedTaxWhenTheFeeIsZeroOrAbsent(t *testing.T) {
+	cases := []struct {
+		ref      string
+		fee, tax any
+		included bool
+		want     string
+	}{
+		{"zero-fee", "0", "3", false, "3"},
+		{"no-fee", nil, "3", false, "3"},
+		{"zero-tax", "2", "0", false, "2"},
+		{"included", "0", "3", true, "0"},
+		{"negative-tax", "2", "-3", false, "2"},
+	}
+	var rows []map[string]any
+	var keys []string
+	for _, c := range cases {
+		row := liveRow(c.ref, "AAA")
+		row["costs"] = map[string]any{"recorded": map[string]any{"fee": c.fee, "tax": c.tax, "currency": "KRW", "fee_includes_tax": c.included}}
+		rows = append(rows, row)
+		keys = append(keys, "live:"+c.ref)
+	}
+	rig := newPendingRig(t, &fakeLive{pages: map[string]autotrader.Result{"": livePage(rows...)}})
+	rig.act(t, "record", http.StatusSeeOther, keys...)
+	for _, c := range cases {
+		if got, ok := rig.journal.bySource("live", c.ref); !ok || got.Fee != c.want {
+			t.Errorf("%s: fee = %q, want %q", c.ref, got.Fee, c.want)
+		}
+	}
+}
+
 func TestPendingRecordsNumbersOnly(t *testing.T) {
 	stopped := liveRow("trade-stop", "STP")
 	stopped["initial_stop"] = "95"

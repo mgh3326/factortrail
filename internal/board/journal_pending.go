@@ -271,12 +271,17 @@ func livePendingItem(owner string, row liveTradeRow) pendingItem {
 	}
 	if row.Costs != nil && row.Costs.Recorded != nil && deref(row.Costs.Recorded.Currency) == entry.Currency {
 		cost := row.Costs.Recorded
-		if fee, ok := riskreward.PositiveDecimal(deref(cost.Fee)); ok {
-			if tax, ok := riskreward.PositiveDecimal(deref(cost.Tax)); ok && cost.FeeIncludesTax != nil && !*cost.FeeIncludesTax {
-				fee.Add(fee, tax)
-			}
-			entry.Fee = topdown.ExactDecimal(fee)
+		// A tax outside the fee counts even when the fee is zero or absent.
+		total := new(big.Rat)
+		if fee, ok := topdown.ExactPrice(deref(cost.Fee)); ok && fee.Sign() >= 0 {
+			total.Add(total, fee)
 		}
+		if cost.FeeIncludesTax != nil && !*cost.FeeIncludesTax {
+			if tax, ok := topdown.ExactPrice(deref(cost.Tax)); ok && tax.Sign() >= 0 {
+				total.Add(total, tax)
+			}
+		}
+		entry.Fee = topdown.ExactDecimal(total)
 	}
 	item := pendingItem{
 		Ref: ref, Entry: entry, Key: pendingKey(ref), Symbol: orUnknown(entry.Symbol), SourceLabel: pendingSourceLabels["live"],
