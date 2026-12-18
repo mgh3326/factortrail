@@ -11,11 +11,11 @@ import (
 type practiceChannelOutcome struct {
 	Event                  practiceEvent
 	Entry, Risk, Target, R string
-	First, Second          practiceChannelExit
+	First, Second          practiceHalfExit
 	Ambiguous              bool
 }
 
-type practiceChannelExit struct {
+type practiceHalfExit struct {
 	Price, R string
 }
 
@@ -72,7 +72,7 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 
 	var entry, risk, stop, target, touchExtreme *big.Rat
 	realized := new(big.Rat)
-	exitHalf := func(price *big.Rat) practiceChannelExit {
+	exitHalf := func(price *big.Rat) practiceHalfExit {
 		move := new(big.Rat).Sub(price, entry)
 		if row.Direction == "bear" {
 			move.Neg(move)
@@ -80,7 +80,7 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 		halfR := move.Quo(move, new(big.Rat).Mul(risk, big.NewRat(2, 1)))
 		realized.Add(realized, halfR)
 		out.R = realized.FloatString(2)
-		return practiceChannelExit{Price: exactDecimal(price), R: halfR.FloatString(2)}
+		return practiceHalfExit{Price: exactDecimal(price), R: halfR.FloatString(2)}
 	}
 	broken := false
 	for i := start + 1; i < len(bars) && i-start <= row.Deadline; i++ {
@@ -201,13 +201,14 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 				exit = open
 			}
 			out.First = exitHalf(exit)
+			hit, uncertain := breakEvenOnTargetBar(row.Direction, entry, adverse, closePrice, targetAtOpen)
 			switch {
 			case cmp(exit, entry) <= 0:
 				// A moving target can fill beyond the new stop at activation.
 				out.Second = exitHalf(exit)
-			case cmp(closePrice, entry) <= 0 || (targetAtOpen && cmp(adverse, entry) <= 0):
+			case hit:
 				out.Second = exitHalf(entry)
-			case cmp(adverse, entry) <= 0:
+			case uncertain:
 				out.Event = practiceEvent{Key: "unresolved", At: bar.At}
 				return out
 			}
@@ -225,4 +226,12 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 		}
 	}
 	return out
+}
+
+// breakEvenOnTargetBar uses the known opening and closing order before
+// attributing an adverse wick to a stop that was activated during the bar.
+func breakEvenOnTargetBar(direction string, entry, adverse, closePrice *big.Rat, targetAtOpen bool) (hit, uncertain bool) {
+	touched := fakeoutCompare(direction, adverse, entry) <= 0
+	hit = fakeoutCompare(direction, closePrice, entry) <= 0 || (targetAtOpen && touched)
+	return hit, touched && !hit
 }

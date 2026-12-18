@@ -41,6 +41,15 @@ func practiceServeStore(t *testing.T, owner *Store) *Store {
 		}
 	}
 	// Historical migration tests may start before channel storage exists.
+	var hasLiquidityTable bool
+	if err := owner.pool.QueryRow(ctx, "SELECT to_regclass('factortrail.chart_practice_liquidity_sweep') IS NOT NULL").Scan(&hasLiquidityTable); err != nil {
+		t.Fatal(err)
+	}
+	if hasLiquidityTable {
+		if _, err := owner.pool.Exec(ctx, "GRANT SELECT, INSERT ON factortrail.chart_practice_liquidity_sweep TO "+role); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var hasChannelTable bool
 	if err := owner.pool.QueryRow(ctx, "SELECT to_regclass('factortrail.chart_practice_channel') IS NOT NULL").Scan(&hasChannelTable); err != nil {
 		t.Fatal(err)
@@ -334,5 +343,34 @@ func TestPracticeChannelStoreRoundTrip(t *testing.T) {
 	}
 	if _, err := owner.pool.Exec(ctx, "TRUNCATE factortrail.chart_practice_channel"); err == nil {
 		t.Fatal("channel practice must be append-only")
+	}
+}
+
+func TestPracticeLiquiditySweepStoreRoundTrip(t *testing.T) {
+	owner := migrated(t)
+	store := practiceServeStore(t, owner)
+	ctx := context.Background()
+	cursor := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	plan := &PracticeFakeoutPlan{
+		Boundary: PracticeBoundary{Kind: PracticeLiquiditySweep, Label: "동일 저점", Price: "92", CreatedAt: cursor.Add(-time.Hour)},
+		Entry:    "95", BreakEven: true,
+	}
+	row := PracticeRow{
+		Kind: PracticeLiquiditySweep, Market: "upbit", Symbol: "KRW-BTC", TF: "12h", Direction: "bull",
+		Stop: "90", Target: "105", Deadline: 5, CursorAt: cursor, OwnerEmail: "Owner@example.com", Fakeout: plan,
+	}
+	if err := store.InsertPractice(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.ListPractice(ctx, "owner@example.com", row.Market, row.Symbol)
+	if err != nil || len(rows) != 1 || rows[0].Kind != row.Kind || rows[0].TF != row.TF ||
+		rows[0].Stop != row.Stop || rows[0].Target != row.Target || !reflect.DeepEqual(rows[0].Fakeout, plan) {
+		t.Fatalf("liquidity practice round trip: %+v, %v", rows, err)
+	}
+	if other, err := store.ListPractice(ctx, "other@example.com", row.Market, row.Symbol); err != nil || len(other) != 0 {
+		t.Fatalf("record exposed to another principal: %+v, %v", other, err)
+	}
+	if _, err := owner.pool.Exec(ctx, "UPDATE factortrail.chart_practice_liquidity_sweep SET note = 'changed'"); err == nil {
+		t.Fatal("liquidity sweep record accepted an update")
 	}
 }

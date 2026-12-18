@@ -27,14 +27,14 @@ function stub(calls, path = []) {
 
 // runChart starts the chart on one fixture and returns what it did: the calls
 // it made on the chart library, and the listeners it put on the chart holder.
-function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], toggles = {}, status = null} = {}) {
+function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], liquidity = [], sweeps = [], toggles = {}, status = null} = {}) {
   const timers = [];
   const calls = [];
   const LW = stub(calls, ["LW"]);
   const data = {
     tf: "1h", decimals: 2, last_t: 200, source: "test",
     bars: [{t: 100, o: 1, h: 2, l: 0.5, c: 1.5, s: "final"}, {t: 200, o: 1.5, h: 2.5, l: 1, c: 2, s: "final"}],
-    pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], channel, patterns: pattern ? [pattern] : [], fakeouts,
+    pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], channel, patterns: pattern ? [pattern] : [], fakeouts, liquidity, sweeps,
   };
   const listeners = {};
   const holder = {
@@ -155,6 +155,32 @@ test("false-breakout markers sit on their bars and the legend toggle hides only 
   toggle.checked = false;
   change();
   assert.equal(shown().length, 0);
+});
+
+test("liquidity draws faint levels and compact sweep markers on a phone", () => {
+  let change;
+  const toggle = {checked: true, addEventListener(type, fn) { if (type === "change") change = fn; }};
+  const {calls} = runChart({
+    phone: true,
+    liquidity: [{from_t: 100, y: 1.25, high: false, equal: true}, {from_t: 200, y: 2.5, high: true, equal: false}],
+    sweeps: [{t: 100, bull: true}, {t: 200, bull: false}],
+    fakeouts: [{t: 200, bull: false}],
+    toggles: {".chart-liquidity-toggle": toggle},
+  });
+  const lines = calls.filter((c) => c.path.at(-1) === "addLineSeries");
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every(({args: [options]}) => !options.lastValueVisible && options.title === "" && options.color.endsWith(",0.34)")));
+  assert.ok(calls.some(({path, args}) => path.at(-1) === "setData" &&
+    args[0]?.length === 2 && args[0].every((p) => p.value === 1.25) && args[0][1].time === 200));
+  const shown = () => Array.from(calls.filter((c) => c.path.at(-1) === "setMarkers").at(-1).args[0]);
+  assert.deepEqual(shown().filter((m) => m.liquidity).map((m) => [m.time, m.shape, m.text]),
+    [[100, "arrowUp", undefined], [200, "arrowDown", undefined]]);
+  const before = calls.length;
+  toggle.checked = false;
+  change();
+  assert.equal(shown().length, 1);
+  assert.equal(shown()[0].fakeout, true);
+  assert.equal(calls.slice(before).filter((c) => c.path.at(-1) === "applyOptions" && c.args[0]?.visible === false).length, 2);
 });
 
 // statusPanel holds the chart page's two expanders; a redraw renders them closed.

@@ -52,7 +52,9 @@ type chartData struct {
 	// Drawn are the operator's saved lines (hk 8843).
 	Drawn []jDrawn `json:"drawn,omitempty"`
 	// Fakeouts mark the confirmation bars of false breakouts (hk 9145).
-	Fakeouts []jFakeout `json:"fakeouts,omitempty"`
+	Fakeouts  []jFakeout        `json:"fakeouts,omitempty"`
+	Liquidity []jLiquidityLevel `json:"liquidity,omitempty"`
+	Sweeps    []jLiquidityMark  `json:"sweeps,omitempty"`
 	// Pos is the virtual position overlay: fills and live levels (hk 8872).
 	Pos *jPos `json:"pos,omitempty"`
 }

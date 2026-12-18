@@ -26,7 +26,8 @@
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 연습 봉 차트"></div>
   <p class="chart-ohlc muted"></p>
-  <div class="chart-tools"><label class="chart-toggle chart-zoom"><input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label></div>
+  <div class="chart-tools"><label class="chart-toggle chart-zoom"><input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label> {{template "chart-liquidity-toggle"}}</div>
+  {{template "chart-liquidity-legend"}}
   <div class="chart-data" hidden>{{.SeedJSON}}</div>
   {{end}}
   {{if .Practice.CanSave}}
@@ -183,6 +184,26 @@
   </details>
   {{end}}
   {{end}}
+  {{if .Practice.CanSave}}
+  {{range .Practice.LiquidityChoices}}
+  {{if .Target}}
+  <form class="chart-pos-form" method="post" action="{{$.Practice.Save}}">
+    <fieldset>
+      <legend>유동성 스윕 · {{.Side}}</legend>
+      <input type="hidden" name="kind" value="liquidity_sweep">
+      <input type="hidden" name="direction" value="{{.Direction}}">
+      <p>{{.Level}} · 종가 진입 {{.Entry}} · 손절 {{.Stop}} · 1차 목표 {{.Target}}</p>
+      <p>1차 목표에서 절반 익절 후 손절가를 진입가로 이동합니다. 기한이 되면 잔량을 종가에 청산합니다.</p>
+      <label>관찰 기한(봉) <input type="number" name="deadline" min="1" max="180" value="180" required></label>
+      <label>메모 <input name="note" maxlength="500"></label>
+      <button>기록 저장</button>
+    </fieldset>
+  </form>
+  {{else}}
+  <p class="muted chart-note">유동성 스윕 · {{.Side}} · 맞은편 목표 없음</p>
+  {{end}}
+  {{end}}
+  {{end}}
   {{template "chart-risk-reward" .}}
   {{with .Practice}}
   <section class="chart-scores" aria-label="연습 기록">
@@ -196,6 +217,9 @@
         <th scope="row">{{.TF}} · {{.KindText}} · {{.DirectionText}}<br>{{.CursorText}} 기준<br>{{.SavedText}} 저장{{with .DoubleGuess}}<br>내 분류 {{.}}{{end}}{{with .Note}}<br>{{.}}{{end}}{{if hasCriteria}}<br><a href="{{practiceCriterionURL .Kind .Market .Symbol .TF}}">이 기록으로 기준 만들기</a>{{end}}</th>
         {{if .Channel}}
         <td>{{if eq .Kind "channel_fourth_touch"}}첫 목표: 반대 경계{{else}}첫 목표: 다음 미접촉 스윙{{end}}</td>
+        <td>{{.Deadline}}봉</td>
+        {{else if eq .Kind "liquidity_sweep"}}
+        <td>{{.Fakeout.Boundary.Label}}<br>종가 진입 {{.Fakeout.Entry}} · 손절 {{.Stop}} · 1차 목표 {{.Target}}</td>
         <td>{{.Deadline}}봉</td>
         {{else if .Fakeout}}
         <td>{{.Fakeout.Boundary.Label}}<br>손절 {{.Stop}} · 1차 목표 {{.Target}} · 2차 {{if .Fakeout.Target2}}{{.Fakeout.Target2}}{{else}}보유{{end}}</td>
@@ -215,6 +239,8 @@
           {{end}}
           {{with .FakeoutResult}}
           {{with .Entry}}<div>진입 {{.}}</div>{{end}}
+          {{with .First}}{{if .Price}}<div>첫 절반 청산 {{.Price}} · {{.R}}R</div>{{end}}{{end}}
+          {{with .Second}}{{if .Price}}<div>둘째 절반 청산 {{.Price}} · {{.R}}R</div>{{end}}{{end}}
           {{with .R}}<div>실현 {{.}}R</div>{{end}}
           {{if .Ambiguous}}<div>같은 봉에서 손절과 목표 도달 · 손절 우선</div>{{end}}
           {{end}}
