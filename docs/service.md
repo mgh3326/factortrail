@@ -631,6 +631,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_practice_double TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_channel TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_liquidity_sweep TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_top_down TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_questions TO ft_serve;
@@ -756,6 +757,18 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_channel', 'SE
    AND has_table_privilege('ft_serve', 'factortrail.chart_practice_channel', 'INSERT')
    AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
    AS practice_channel_ready;
+```
+
+### 유동성 스윕 연습 배포
+
+후보 이미지의 `factortrail migrate`를 소유 역할로 실행해 `0029_chart_practice_liquidity_sweep`을 적용합니다. 기존 차트 연습 기록 조회에도 새 테이블 권한이 필요합니다. 아래 SQL의 `ft_serve`를 실제 보드 serve DSN 역할로 바꿔 권한을 부여하고, `practice_liquidity_sweep_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_liquidity_sweep TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_liquidity_sweep', 'SELECT')
+   AND has_table_privilege('ft_serve', 'factortrail.chart_practice_liquidity_sweep', 'INSERT')
+   AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
+   AS practice_liquidity_sweep_ready;
 ```
 
 ### 차트 문제 (hk 9182, hk 9290)
@@ -1320,6 +1333,8 @@ the event JSON and the log output.
   service-role check](#거래-일지-복기-주기-hk-9276) before approving promotion.
   For `0028_chart_practice_channel`, complete the [channel practice grant and
   service-role check](#채널-연습-배포) before approving promotion.
+  For `0029_chart_practice_liquidity_sweep`, complete the [liquidity sweep grant
+  and service-role check](#유동성-스윕-연습-배포) before approving promotion.
 - Promotion: successful main push CI and successful main image publication
   each trigger `promote-deploy.yml`. Once both have succeeded for the same full
   SHA, the workflow reads the digest recorded by the successful publish

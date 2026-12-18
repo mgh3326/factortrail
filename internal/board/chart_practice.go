@@ -276,7 +276,15 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	// at the replay cursor can enter its chart or be selected as a boundary.
 	in.lines = s.practiceLines(ctx, &v, cursor)
 	pivots := buildPracticeChart(&v, in, index)
-	liquidity := scanLiquidity(in.bars[:index+1], pivots, cursor.End)
+	liquidityPivots := pivots
+	if len(in.series) > 0 {
+		// Retain the same left-hand pivot neighbors used by the stored
+		// chart. Detect ignores any candle that closes after the cursor.
+		from, until := chartDateWindow(now, topdown.MarketDays(market, tf))
+		q := chartseries.Request{Market: retroMarket(market), TF: tf, From: from, Until: until, AsOf: cursor.End}
+		liquidityPivots = chartseries.Detect(q, in.series).Pivots
+	}
+	liquidity := scanLiquidity(market, tf, in.bars[:index+1], liquidityPivots, cursor.End)
 	addLiquidity(v.Data, in.bars[:index+1], liquidity)
 	for _, sweep := range liquidity.sweeps {
 		if sweep.at.Equal(cursor.At) {

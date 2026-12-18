@@ -88,7 +88,7 @@ func TestLiquiditySweepDetection(t *testing.T) {
 			case "partial":
 				bars[2].Partial = true
 			}
-			got := scanLiquidity(bars, pivots, now).sweeps
+			got := scanLiquidity("upbit", "1h", bars, pivots, now).sweeps
 			if tc.side == "" {
 				if len(got) != 0 {
 					t.Fatalf("unexpected sweep: %+v", got)
@@ -245,7 +245,7 @@ func TestLiquidityRetiresABreachedOrExpiredSwing(t *testing.T) {
 		{"95", "105", "89", "96"},  // cannot sweep the already breached level
 	})
 	pivot := chartseries.Pivot{Kind: "low", Price: "90", At: bars[0].At, ConfirmedAt: bars[1].At}
-	if got := scanLiquidity(bars, []chartseries.Pivot{pivot}, bars[2].End); len(got.sweeps) != 0 || len(got.levels) != 0 {
+	if got := scanLiquidity("upbit", "1h", bars, []chartseries.Pivot{pivot}, bars[2].End); len(got.sweeps) != 0 || len(got.levels) != 0 {
 		t.Fatalf("breached swing still active: %+v", got)
 	}
 
@@ -253,10 +253,124 @@ func TestLiquidityRetiresABreachedOrExpiredSwing(t *testing.T) {
 	for i := 1; i <= liquidityLookback; i++ {
 		bars = append(bars, practiceTestBar(i, "105", "95", "100"))
 	}
-	if got := scanLiquidity(bars, []chartseries.Pivot{pivot}, bars[liquidityLookback-1].End); len(got.levels) != 1 {
+	if got := scanLiquidity("upbit", "1h", bars, []chartseries.Pivot{pivot}, bars[liquidityLookback-1].End); len(got.levels) != 1 {
 		t.Fatalf("recent swing is missing: %+v", got)
 	}
-	if got := scanLiquidity(bars, []chartseries.Pivot{pivot}, bars[liquidityLookback].End); len(got.levels) != 0 {
+	if got := scanLiquidity("upbit", "1h", bars, []chartseries.Pivot{pivot}, bars[liquidityLookback].End); len(got.levels) != 0 {
 		t.Fatalf("expired swing remains: %+v", got)
+	}
+}
+
+func TestLiquidityCoverageBreakRetiresUnverifiedLevels(t *testing.T) {
+	for _, name := range []string{"closed partial breach", "closed partial without breach", "missing row", "missing interval"} {
+		t.Run(name, func(t *testing.T) {
+			bars := []chartBar{
+				practiceTestBar(0, "105", "90", "100"),
+				practiceTestBar(1, "105", "94", "100"),
+				practiceTestBar(2, "105", "89", "95"),
+			}
+			pivot := chartseries.Pivot{Kind: "low", Price: "90", At: bars[0].At, ConfirmedAt: bars[1].At}
+			switch name {
+			case "closed partial breach":
+				bars[1].Partial, bars[1].LowS = true, "88"
+			case "closed partial without breach":
+				bars[1].Partial = true
+			case "missing row":
+				bars[1].Known, bars[1].LowS = false, ""
+			case "missing interval":
+				bars = []chartBar{bars[0], bars[2]}
+			}
+			got := scanLiquidity("upbit", "1h", bars, []chartseries.Pivot{pivot}, bars[len(bars)-1].End)
+			if len(got.sweeps) != 0 || len(got.levels) != 0 {
+				t.Fatalf("coverage break left an eligible level: %+v", got)
+			}
+		})
+	}
+}
+
+func TestLiquidityExactTouchRetiresOnlyTargetEligibility(t *testing.T) {
+	bars := []chartBar{
+		practiceTestBar(0, "110", "90", "100"),
+		practiceTestBar(1, "110", "94", "100"), // touches the high exactly
+		practiceTestBar(2, "105", "89", "95"),  // low sweep cannot target the touched high
+		practiceTestBar(3, "111", "95", "105"), // strict high sweep is still eligible
+	}
+	pivots := []chartseries.Pivot{
+		{Kind: "low", Price: "90", At: bars[0].At, ConfirmedAt: bars[1].At},
+		{Kind: "high", Price: "110", At: bars[0].At, ConfirmedAt: bars[1].At},
+		{Kind: "high", Price: "120", At: bars[0].At, ConfirmedAt: bars[1].At},
+	}
+	got := scanLiquidity("upbit", "1h", bars, pivots, bars[3].End).sweeps
+	if len(got) != 2 || got[0].direction() != "bull" || exactDecimal(got[0].target) != "120" ||
+		got[1].direction() != "bear" || exactDecimal(got[1].level.price) != "110" {
+		if len(got) > 0 {
+			t.Fatalf("first target = %q, all sweeps = %+v", exactDecimal(got[0].target), got)
+		}
+		t.Fatal("no sweeps")
+	}
+}
+
+func TestLiquidityReplayUsesPivotsConfirmedAtWindowEdge(t *testing.T) {
+	now := time.Date(2026, 3, 20, 5, 0, 0, 0, time.UTC)
+	from, _ := chartDateWindow(now, 14)
+	source := practiceChartSource{}
+	for i, c := range [][2]string{
+		{"108", "96"}, {"109", "95"}, {"107", "90"}, {"108", "94"},
+		{"110", "95"}, {"108", "94"}, {"107", "95"}, {"105", "89"},
+	} {
+		at := from.Add(time.Duration(i-2) * time.Hour)
+		source = append(source, chartseries.Bar{Row: chartseries.Row{At: at, Venue: "upbit",
+			Open: "100", High: c[0], Low: c[1], Close: "100"}, End: at.Add(time.Hour), Complete: true})
+	}
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	mem := &practiceMemory{}
+	handler, err := New(&fixture{}, WithChart(source), WithChartPractice(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := withOperator(handler, "op@example.com")
+	live := request(t, h, http.MethodGet, chartLink("upbit", "KRW-BTC", "1h"), false, http.StatusOK)
+	signal := source[7]
+	expected := []jLiquidityMark{{T: signal.At.Unix(), Bull: true}}
+	if got := chartJSON(t, live).Sweeps; !slices.Equal(got, expected) {
+		t.Fatalf("live marks: %+v", got)
+	}
+	replayAt := func(at time.Time) string {
+		return practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(at.Unix(), 10), 0)
+	}
+	early := chartJSON(t, request(t, h, http.MethodGet, replayAt(source[3].At), false, http.StatusOK))
+	if len(early.Sweeps) != 0 || len(early.Liquidity) != 0 {
+		t.Fatalf("left-edge pivot became visible before confirmation: %+v / %+v", early.Sweeps, early.Liquidity)
+	}
+	replay := request(t, h, http.MethodGet, replayAt(signal.At), false, http.StatusOK)
+	if got := chartJSON(t, replay).Sweeps; !slices.Equal(got, expected) {
+		t.Fatalf("replay marks: %+v, want %+v", got, expected)
+	}
+	requireText(t, replay, `name="kind" value="liquidity_sweep"`, "종가 진입 100 · 손절 89 · 1차 목표 110")
+	save := strings.Replace(replayAt(signal.At), "/symbol/chart?", "/symbol/chart/practice?", 1)
+	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}}
+	req := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://example.com")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].Target != "110" {
+		t.Fatalf("save at left edge: %d, %+v", rec.Code, mem.rows)
+	}
+}
+
+func TestLiquidityPreservesSwingAcrossScheduledSessionRollover(t *testing.T) {
+	before := practiceTestBar(0, "105", "90", "100")
+	before.At = time.Date(2025, 12, 30, 6, 0, 0, 0, time.UTC)
+	before.End = before.At.Add(30 * time.Minute)
+	after := practiceTestBar(1, "105", "89", "95")
+	after.At = time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC)
+	after.End, after.Follows = after.At.Add(time.Hour), false
+
+	pivot := chartseries.Pivot{Kind: "low", Price: "90", At: before.At, ConfirmedAt: before.End}
+	got := scanLiquidity("kr", "1h", []chartBar{before, after}, []chartseries.Pivot{pivot}, after.End).sweeps
+	if len(got) != 1 || got[0].at != after.At || got[0].direction() != "bull" {
+		t.Fatalf("scheduled rollover lost the eligible low: %+v", got)
 	}
 }

@@ -348,7 +348,7 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 	_, compute := observe.Start(ctx, observe.StageChartCompute)
 	defer compute.End()
 	buildChartData(&view, in)
-	addLiquidity(view.Data, in.bars, scanLiquidity(in.bars, in.swings, in.now))
+	addLiquidity(view.Data, in.bars, scanLiquidity(market, tf, in.bars, in.swings, in.now))
 	s.addFakeouts(ctx, &view, in)
 	addPositionOverlay(view.Data, posResults)
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
@@ -465,6 +465,9 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		in.bars = append(in.bars, bar)
 	}
 	if panelsOnly {
+		if view.Practice != nil {
+			in.series = bars
+		}
 		return in, unknowns, true
 	}
 	_, stage := observe.Start(ctx, observe.StageChartPivots)

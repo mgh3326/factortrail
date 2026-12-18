@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 const (
@@ -21,12 +22,14 @@ type liquiditySwing struct {
 	confirmed time.Time
 	index     int
 	breached  bool
+	touched   bool
 }
 
 type liquidityLevel struct {
 	price       *big.Rat
 	from        time.Time
 	high, equal bool
+	touched     bool
 }
 
 func (l liquidityLevel) label() string {
@@ -85,7 +88,7 @@ func liquidityLevels(swings []liquiditySwing, high bool) []liquidityLevel {
 		if outer.breached {
 			continue
 		}
-		level := liquidityLevel{price: outer.price, from: outer.confirmed, high: high}
+		level := liquidityLevel{price: outer.price, from: outer.confirmed, high: high, touched: outer.touched}
 		for i < len(ordered) {
 			inner := ordered[i]
 			low, upper := outer.price, inner.price
@@ -109,10 +112,11 @@ func liquidityLevels(swings []liquiditySwing, high bool) []liquidityLevel {
 
 // scanLiquidity uses pivots known at each candle's open. A breach retires a
 // level even when the candle closes outside and no sweep is marked.
-func scanLiquidity(bars []chartBar, pivots []chartseries.Pivot, now time.Time) liquidityScan {
+func scanLiquidity(market, tf string, bars []chartBar, pivots []chartseries.Pivot, now time.Time) liquidityScan {
 	pivots = slices.Clone(pivots)
 	slices.SortStableFunc(pivots, func(a, b chartseries.Pivot) int { return a.ConfirmedAt.Compare(b.ConfirmedAt) })
 	var highs, lows []liquiditySwing
+	firstCovered := 0
 	advance := func(at time.Time, index int) {
 		expired := func(s liquiditySwing) bool { return s.index < index-liquidityLookback }
 		highs, lows = slices.DeleteFunc(highs, expired), slices.DeleteFunc(lows, expired)
@@ -124,7 +128,7 @@ func scanLiquidity(bars []chartBar, pivots []chartseries.Pivot, now time.Time) l
 				continue
 			}
 			pivotIndex := sort.Search(len(bars), func(i int) bool { return !bars[i].At.Before(p.At) })
-			if pivotIndex == len(bars) || !bars[pivotIndex].At.Equal(p.At) || pivotIndex < index-liquidityLookback {
+			if pivotIndex == len(bars) || !bars[pivotIndex].At.Equal(p.At) || pivotIndex < max(firstCovered, index-liquidityLookback) {
 				continue
 			}
 			swing := liquiditySwing{price: price, confirmed: p.ConfirmedAt, index: pivotIndex}
@@ -141,17 +145,24 @@ func scanLiquidity(bars []chartBar, pivots []chartseries.Pivot, now time.Time) l
 	var out liquidityScan
 	last := -1
 	for i, bar := range bars {
-		if !completedBar(bar, now) {
-			continue
+		if bar.End.After(now) || !bar.At.Before(now) {
+			break
 		}
-		advance(bar.At, i)
 		last = i
+		if i > 0 && !topdown.Consecutive(market, tf, bars[i-1], bar) {
+			highs, lows, firstCovered = nil, nil, i
+		}
 		high, highOK := exactPrice(bar.HighS)
 		low, lowOK := exactPrice(bar.LowS)
 		closePrice, closeOK := exactPrice(bar.CloseS)
-		if !highOK || !lowOK || !closeOK || low.Sign() <= 0 || low.Cmp(closePrice) > 0 || high.Cmp(closePrice) < 0 {
+		if !completedBar(bar, now) || !highOK || !lowOK || !closeOK ||
+			low.Sign() <= 0 || low.Cmp(closePrice) > 0 || high.Cmp(closePrice) < 0 {
+			// A partial candle can prove a breach but cannot prove that
+			// other levels survived. Restart from fully covered swings.
+			highs, lows, firstCovered = nil, nil, i+1
 			continue
 		}
+		advance(bar.At, i)
 		upper, lower := liquidityLevels(highs, true), liquidityLevels(lows, false)
 		if sweep, ok := liquidityReclaim(bar.At, lower, upper, low, high, closePrice, "bull"); ok {
 			out.sweeps = append(out.sweeps, sweep)
@@ -160,10 +171,14 @@ func scanLiquidity(bars []chartBar, pivots []chartseries.Pivot, now time.Time) l
 			out.sweeps = append(out.sweeps, sweep)
 		}
 		for i := range highs {
-			highs[i].breached = highs[i].breached || high.Cmp(highs[i].price) > 0
+			cmp := high.Cmp(highs[i].price)
+			highs[i].breached = highs[i].breached || cmp > 0
+			highs[i].touched = highs[i].touched || cmp >= 0
 		}
 		for i := range lows {
-			lows[i].breached = lows[i].breached || low.Cmp(lows[i].price) < 0
+			cmp := low.Cmp(lows[i].price)
+			lows[i].breached = lows[i].breached || cmp < 0
+			lows[i].touched = lows[i].touched || cmp <= 0
 		}
 	}
 	if last >= 0 {
@@ -184,7 +199,7 @@ func liquidityReclaim(at time.Time, levels, opposite []liquidityLevel, wick, oth
 		}
 		sweep := liquiditySweep{at: at, level: level, entry: closePrice, stop: wick}
 		for _, target := range opposite {
-			if cmp(target.price, otherWick) > 0 && (sweep.target == nil || cmp(target.price, sweep.target) < 0) {
+			if !target.touched && cmp(target.price, otherWick) > 0 && (sweep.target == nil || cmp(target.price, sweep.target) < 0) {
 				sweep.target = target.price
 			}
 		}
