@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The chart quiz (hk 9182) lives in the same factortrail schema, on the same
@@ -66,6 +67,10 @@ var (
 	quizFirstHits  = []string{"target", "stop", "none"}
 	quizDecisions  = []string{"enter", "wait", "pass"}
 	quizPlanPrices = []string{"entry", "stop", "tp1", "tp2"}
+
+	// QuizAnchorKinds say what an evidence anchor marks on the chart. They
+	// live in the item's evidence JSON, so the schema has no CHECK for them.
+	QuizAnchorKinds = []string{"bar", "wick", "level", "zone", "entry", "stop", "target"}
 )
 
 // Limits, so one question stays small.
@@ -78,6 +83,7 @@ const (
 	MaxRoundKey       = 64
 	MaxQuizTags       = 20
 	MaxQuizLectureTag = 100000
+	MaxQuizLabel      = 60 // evidence anchor label, in characters
 
 	// DefaultTolerancePct is the price tolerance of a key that names none.
 	DefaultTolerancePct = "0.5"
@@ -119,6 +125,16 @@ type QuizAnchor struct {
 	Price     string    `json:"price,omitempty"`
 }
 
+// QuizEvidenceAnchor is an anchor of an item's evidence, which can also say
+// what its spot is. Keys, answers and grading use QuizAnchor alone.
+type QuizEvidenceAnchor struct {
+	QuizAnchor
+	// PriceHigh, when set, makes a zone from Price up to PriceHigh.
+	PriceHigh string `json:"price_high,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Label     string `json:"label,omitempty"`
+}
+
 // The keys and answers, one shape per kind. An answer has the fields of its key
 // without the grading parameters.
 type (
@@ -137,6 +153,17 @@ type (
 	identifyAnswer struct {
 		Concept string       `json:"concept"`
 		Anchors []QuizAnchor `json:"anchors"`
+	}
+	// identifyAnswerIn is an identify answer as written. The evidence-only
+	// anchor fields are read, whatever they hold, and dropped.
+	identifyAnswerIn struct {
+		Concept string `json:"concept"`
+		Anchors []struct {
+			QuizAnchor
+			PriceHigh json.RawMessage `json:"price_high"`
+			Kind      json.RawMessage `json:"kind"`
+			Label     json.RawMessage `json:"label"`
+		} `json:"anchors"`
 	}
 	levelKey struct {
 		Field        string `json:"field"`
@@ -178,7 +205,7 @@ type (
 		FirstHit  string `json:"first_hit,omitempty"`
 	}
 	quizEvidence struct {
-		Anchors []QuizAnchor `json:"anchors"`
+		Anchors []QuizEvidenceAnchor `json:"anchors"`
 		// FirstHit is an outcome_guess item's declared first_hit part, stored with
 		// the item's evidence; a caller never writes it in the evidence it sends.
 		FirstHit json.RawMessage `json:"first_hit,omitempty"`
@@ -301,7 +328,7 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	}
 	var evidence quizEvidence
 	if err := decodeObject(item.Evidence, &evidence); err != nil {
-		return item, invalid("evidence is {anchors:[{bar_open_at, price?}]}")
+		return item, invalid("evidence is {anchors:[{bar_open_at, price?, price_high?, kind?, label?}]}")
 	}
 	if evidence.FirstHit != nil {
 		return item, invalid("first_hit is declared on the item, not in its evidence")
@@ -309,7 +336,7 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if len(evidence.Anchors) == 0 {
 		return item, invalid("evidence needs at least one anchor")
 	}
-	if err := normalizeAnchors(evidence.Anchors); err != nil {
+	if err := normalizeEvidenceAnchors(evidence.Anchors); err != nil {
 		return item, err
 	}
 	var err error
@@ -512,16 +539,66 @@ func normalizeAnchors(anchors []QuizAnchor) error {
 		return invalid("at most %d anchors", MaxQuizAnchors)
 	}
 	for i := range anchors {
+		if err := normalizeAnchor(&anchors[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeAnchor(a *QuizAnchor) error {
+	if a.BarOpenAt.IsZero() || a.BarOpenAt.Nanosecond() != 0 {
+		return invalid("an anchor needs bar_open_at, a bar open time in whole seconds")
+	}
+	a.BarOpenAt = a.BarOpenAt.UTC()
+	if a.Price == "" {
+		return nil
+	}
+	if _, ok := positiveDecimal(a.Price); !ok {
+		return invalid("an anchor price must be a positive decimal string")
+	}
+	return nil
+}
+
+// normalizeEvidenceAnchors applies the anchor rules and those of the fields
+// only evidence has.
+func normalizeEvidenceAnchors(anchors []QuizEvidenceAnchor) error {
+	if len(anchors) > MaxQuizAnchors {
+		return invalid("at most %d anchors", MaxQuizAnchors)
+	}
+	for i := range anchors {
 		a := &anchors[i]
-		if a.BarOpenAt.IsZero() || a.BarOpenAt.Nanosecond() != 0 {
-			return invalid("an anchor needs bar_open_at, a bar open time in whole seconds")
+		if err := normalizeAnchor(&a.QuizAnchor); err != nil {
+			return err
 		}
-		a.BarOpenAt = a.BarOpenAt.UTC()
-		if a.Price == "" {
-			continue
+		if a.PriceHigh != "" {
+			high, ok := positiveDecimal(a.PriceHigh)
+			if !ok {
+				return invalid("an anchor price_high must be a positive decimal string")
+			}
+			price, ok := positiveDecimal(a.Price)
+			if !ok {
+				return invalid("an anchor price_high needs a price, the bottom of the zone")
+			}
+			if high.Cmp(price) < 0 {
+				return invalid("an anchor price_high must not be below its price")
+			}
 		}
-		if _, ok := positiveDecimal(a.Price); !ok {
-			return invalid("an anchor price must be a positive decimal string")
+		switch a.Kind {
+		case "", "bar":
+		case "zone":
+			if a.Price == "" || a.PriceHigh == "" {
+				return invalid("an anchor of kind zone needs price and price_high")
+			}
+		case "wick", "level", "entry", "stop", "target":
+			if a.Price == "" {
+				return invalid("an anchor of kind %s needs a price", a.Kind)
+			}
+		default:
+			return invalid("an anchor kind must be one of %s", strings.Join(QuizAnchorKinds, ", "))
+		}
+		if utf8.RuneCountInString(a.Label) > MaxQuizLabel || strings.ContainsAny(a.Label, "\n\v\f\r\u0085\u2028\u2029") {
+			return invalid("an anchor label is one line of at most %d characters", MaxQuizLabel)
 		}
 	}
 	return nil
@@ -578,12 +655,13 @@ func decodeObject(raw json.RawMessage, v any) error {
 func NormalizedQuizAnswer(kind string, key, answer json.RawMessage) (json.RawMessage, error) {
 	switch kind {
 	case QuizIdentify:
-		var a identifyAnswer
-		if err := decodeObject(answer, &a); err != nil || !conceptRE.MatchString(a.Concept) {
+		var in identifyAnswerIn
+		if err := decodeObject(answer, &in); err != nil || !conceptRE.MatchString(in.Concept) {
 			return nil, invalid("an identify answer is {concept, anchors:[{bar_open_at, price?}]}, concept matching %s", conceptRE)
 		}
-		if a.Anchors == nil {
-			a.Anchors = []QuizAnchor{}
+		a := identifyAnswer{Concept: in.Concept, Anchors: []QuizAnchor{}}
+		for _, anchor := range in.Anchors {
+			a.Anchors = append(a.Anchors, anchor.QuizAnchor)
 		}
 		if err := normalizeAnchors(a.Anchors); err != nil {
 			return nil, err

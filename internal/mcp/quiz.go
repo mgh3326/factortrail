@@ -119,7 +119,10 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 	no := false
 	anchor := closedObject([]string{"bar_open_at"}, map[string]*jsonschema.Schema{
 		"bar_open_at": rfc3339Prop("Open time of the bar."),
-		"price":       decimalProp("Price on that bar, where the price matters."),
+		"price":       decimalProp("Price on that bar, where the price matters. For a zone, its bottom."),
+		"price_high":  decimalProp("Top of a zone that starts at price: at least price, and refused without it."),
+		"kind":        enumProp("What the spot is; give one on every anchor. zone needs price and price_high; level, entry, stop, target and wick need price.", predictions.QuizAnchorKinds...),
+		"label":       textProp(predictions.MaxQuizLabel, "Short Korean name of the spot, shown to the operator; give one on every anchor. One line."),
 	})
 	firstHit := closedObject([]string{"entry", "stop", "target"}, map[string]*jsonschema.Schema{
 		"entry":  decimalProp("Entry price: the position fills when a bar's range reaches it."),
@@ -134,7 +137,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		"answer_key": {Type: "object", Description: "The key, shaped by kind."},
 		"evidence": closedObject([]string{"anchors"}, map[string]*jsonschema.Schema{
 			"anchors": {Type: "array", MinItems: intPtr(1), MaxItems: intPtr(predictions.MaxQuizAnchors), Items: anchor,
-				Description: "Where on the chart the key is justified."},
+				Description: "Where on the chart the key is justified. Give every anchor a kind and a short Korean label; mark an order block or FVG box as kind zone, from price to price_high."},
 		}),
 		"explanation": textProp(predictions.MaxQuizText, "Why the key is right; shown after the reveal."),
 		"first_hit":   firstHit,
@@ -143,6 +146,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		Name: "quiz_question_save",
 		Description: "Save one quiz question built from a real chart, with its items, in one transaction, and return it as the operator may see it. " +
 			"Each item names one concept and the evidence for it; items are numbered from 1 in the order given (item_seq). The operator answers, then quiz_reveal shows the key. " +
+			"Give every evidence anchor a kind (bar, wick, level, zone, entry, stop or target) and a short Korean label (at most 60 characters, one line), so each spot on the chart can be numbered and explained. Use kind zone, price to price_high, for an order block or FVG box. These fields belong to evidence anchors, not to identify key anchors. " +
 			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +
 			"cutoff_at ends the data the operator may see: read it with chart_bars_until(cutoff=cutoff_at); all cited bars must have closed by cutoff_at, which must not be in the future. outcome_until ends the window the key is judged on, at or after cutoff_at; for mode resolved it must not be in the future (read those bars to write the key). For 12h questions read chart_bars_until with tf=4h. Cite the 00:00 or 12:00 UTC open; it is verified from its three stored 4h bars. " +
 			"Crypto cutoffs in the sealed test window are saved with sealed_window and a note. Rows are append-only. " + quizShapes,

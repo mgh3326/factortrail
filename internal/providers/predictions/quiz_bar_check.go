@@ -46,7 +46,7 @@ func (q QuizQuestion) CheckQuizBars(ctx context.Context, lookup func(context.Con
 		}
 		var low, high *big.Rat
 		for _, a := range evidence.Anchors {
-			b, err := check(a)
+			b, err := check(a.QuizAnchor)
 			if err != nil {
 				return err
 			}
