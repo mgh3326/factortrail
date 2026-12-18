@@ -1,7 +1,6 @@
 package board
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"math/big"
@@ -23,13 +22,9 @@ func WithQuizBars(src chartapi.Source) Option {
 	return func(s *server) { s.quizBars = src }
 }
 
-// quizBaseBars is how many bars up to the cutoff a quiz chart reads. It does not
-// depend on the question's keys or evidence unless an anchor lies further back,
-// and then grows by whole multiples, so the page of an unrevealed question does
-// not tell where an anchor is.
-var quizBaseBars = map[string]int{"15m": 240, "1h": 240, "4h": 180, "12h": 80, "1d": 240}
-
 const (
+	// quizWriterBars is the most bars one chart_bars_until call gives a writer.
+	quizWriterBars  = 500
 	quizContextBars = 20   // bars kept before the earliest anchor
 	quizMinBars     = 60   // stored bars before the cutoff worth reading further back for
 	quizMaxHistory  = 1500 // most bars up to the cutoff
@@ -90,10 +85,9 @@ func quizAnchors(evidence json.RawMessage) []predictions.QuizEvidenceAnchor {
 	return v.Anchors
 }
 
-// quizEarliestAnchor is the oldest bar the question's evidence or identify keys
-// point at, zero when none. Only the number of bars read depends on it, in whole
-// multiples of quizBaseBars.
-func quizEarliestAnchor(items []predictions.QuizItemRow) time.Time {
+// quizEarliestAnchor is the oldest bar the evidence or identify keys point at,
+// zero when none. An unrevealed view holds neither, so it is always zero there.
+func quizEarliestAnchor(items []predictions.QuizItemView) time.Time {
 	var first time.Time
 	see := func(at time.Time) {
 		if !at.IsZero() && (first.IsZero() || at.Before(first)) {
@@ -118,15 +112,23 @@ func quizEarliestAnchor(items []predictions.QuizItemRow) time.Time {
 	return first
 }
 
-// quizHistory is how many bar slots before end the chart reads.
+// quizBaseHistory is how many bar slots up to the cutoff every chart of tf
+// reads: all that a writer can have read with chart_bars_until at the cutoff,
+// and context. It depends on nothing else, so an unrevealed page does not tell
+// where an anchor is. A 12h writer reads 4h bars, three to a bar.
+func quizBaseHistory(tf string) int {
+	if tf == "12h" {
+		return (quizWriterBars+2)/3 + quizContextBars
+	}
+	return quizWriterBars + quizContextBars
+}
+
+// quizHistory is the base history, reaching back further only for an anchor,
+// which only a revealed view has.
 func quizHistory(tf string, step time.Duration, end, earliest time.Time) int {
-	// A timeframe without its own size still grows the loop below.
-	base := cmp.Or(quizBaseBars[tf], 240)
-	n := base
+	n := quizBaseHistory(tf)
 	if !earliest.IsZero() && earliest.Before(end) {
-		for need := int(end.Sub(earliest)/step) + quizContextBars; n < need && n < quizMaxHistory; {
-			n += base
-		}
+		n = max(n, int(end.Sub(earliest)/step)+quizContextBars)
 	}
 	return min(n, quizMaxHistory)
 }
@@ -223,10 +225,10 @@ func quizTraded(slots []jBar) int {
 	return n
 }
 
-// quizChartFor builds the chart of one question and the notes under it. view is
-// the question as the operator may see it; earliest only sizes the history.
-// The chart is nil when there is no bar to draw.
-func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, earliest, now time.Time) (*quizChart, []string) {
+// quizChartFor builds the chart of one question and the notes under it, from the
+// question as the operator may see it. The chart is nil when there is no bar to
+// draw.
+func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now time.Time) (*quizChart, []string) {
 	step, ok := predictions.QuizTimeframes[view.TF]
 	sym, symErr := predictionscore.ParseSymbol(view.Symbol)
 	if s.quizBars == nil {
@@ -244,11 +246,12 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, ear
 	if t := now.UTC().Truncate(step); t.Before(cut) {
 		cut = t
 	}
+	earliest := quizEarliestAnchor(view.Items)
 	history := quizHistory(view.TF, step, cut, earliest)
 	from := cut.Add(-time.Duration(history) * step)
 	slots, failed := readQuizSlots(ctx, s.quizBars, series, step, from, cut)
 	for more := 0; more < 3 && !failed && quizTraded(slots) < quizMinBars; more++ {
-		earlier := from.Add(-time.Duration(quizBaseBars[view.TF]) * step)
+		earlier := from.Add(-time.Duration(quizBaseHistory(view.TF)) * step)
 		older, olderFailed := readQuizSlots(ctx, s.quizBars, series, step, earlier, from)
 		slots, from, failed = append(older, slots...), earlier, olderFailed
 	}

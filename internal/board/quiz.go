@@ -70,15 +70,15 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	view := detail.View()
 	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil}
-	page.Chart, page.ChartNotes = s.quizChartFor(r.Context(), view, quizEarliestAnchor(detail.Items), nowFunc())
+	page.Chart, page.ChartNotes = s.quizChartFor(r.Context(), view, nowFunc())
 	if view.RevealedAt != nil {
 		page.Cards, page.Keys = quizCards(view.Items), quizKeys(view.Items)
 	}
 	s.render(w, r, "quiz-detail", page, http.StatusOK)
 }
 
-// quizPage is one question's page. All but the history size of Chart is built
-// from QuizView, the only form of a question that leaves the service.
+// quizPage is one question's page, all of it built from QuizView, the only form
+// of a question that leaves the service.
 type quizPage struct {
 	predictions.QuizView
 	Rated      bool

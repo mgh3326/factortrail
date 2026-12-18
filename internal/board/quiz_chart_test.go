@@ -172,8 +172,9 @@ func TestQuizChartStopsAtTheCutoffBeforeTheReveal(t *testing.T) {
 	if last.Add(time.Hour) != quizCutoff {
 		t.Fatalf("last bar opens %s, want the one closing at the cutoff %s", last, quizCutoff)
 	}
-	if len(chart.Bars) != 240 || first != quizCutoff.Add(-240*time.Hour) {
-		t.Fatalf("history = %d bars from %s, want 240", len(chart.Bars), first)
+	// The 500 bars a writer can read at the cutoff, and 20 of context.
+	if len(chart.Bars) != 520 || first != quizCutoff.Add(-520*time.Hour) {
+		t.Fatalf("history = %d bars from %s, want 520", len(chart.Bars), first)
 	}
 	if src.latest().After(quizCutoff) {
 		t.Fatalf("bars up to %s were read before the reveal", src.latest())
@@ -186,27 +187,36 @@ func TestQuizChartStopsAtTheCutoffBeforeTheReveal(t *testing.T) {
 	}
 }
 
-func TestQuizChartReachesBackToTheEarliestAnchor(t *testing.T) {
-	d := quizAllKinds()
-	d.Items = d.Items[:1]
-	d.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + quizAt(400) + `","kind":"bar"}]}`)
-	chart := quizSeed(t, quizPageBody(t, d, &quizBarSource{}))
-	// Whole multiples of the base history, so the count does not place the anchor.
-	if len(chart.Bars) != 480 || !barTime(chart.Bars[0]).Before(quizCutoff.Add(-(400+quizContextBars)*time.Hour+time.Hour)) {
-		t.Fatalf("history = %d bars from %s", len(chart.Bars), barTime(chart.Bars[0]))
+func TestQuizChartCoversTheEarliestAnchorWithContext(t *testing.T) {
+	with := func(evidenceHours, keyHours int) predictions.QuizDetail {
+		d := quizAllKinds()
+		d.Items = d.Items[:1]
+		d.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + quizAt(evidenceHours) + `","kind":"bar"}]}`)
+		d.Items[0].AnswerKey = json.RawMessage(`{"concept":"order_block","anchors":[{"bar_open_at":"` + quizAt(keyHours) + `"}],"tolerance_pct":"0.5"}`)
+		return d
 	}
-	// An identify key anchor is what the operator has to find: it is on the chart too.
-	d = quizAllKinds()
-	d.Items = d.Items[:1]
-	d.Items[0].AnswerKey = json.RawMessage(`{"concept":"order_block","anchors":[{"bar_open_at":"` + quizAt(500) + `"}],"tolerance_pct":"0.5"}`)
-	if chart := quizSeed(t, quizPageBody(t, d, &quizBarSource{})); len(chart.Bars) != 720 {
-		t.Fatalf("history for an identify anchor 500 bars back = %d", len(chart.Bars))
+	covered := func(name string, d predictions.QuizDetail, hours int) {
+		chart := quizSeed(t, quizPageBody(t, d, &quizBarSource{}))
+		if want := quizCutoff.Add(-time.Duration(hours+quizContextBars) * time.Hour); barTime(chart.Bars[0]).After(want) {
+			t.Errorf("%s: chart starts %s, want %s or earlier", name, barTime(chart.Bars[0]), want)
+		}
 	}
+	// The oldest bar one chart_bars_until read at the cutoff can cite.
+	covered("unrevealed, oldest readable bar", with(500, 500), 500)
+	// Further back than that the revealed chart still reaches the spot, and the
+	// identify key's anchor.
+	covered("revealed, older evidence", revealed(with(700, 30)), 700)
+	covered("revealed, older key anchor", revealed(with(30, 900)), 900)
+
+	d := with(500, 500)
+	d.Question.TF = "12h"
+	d.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + quizCutoff.Add(-167*12*time.Hour).Format(time.RFC3339) + `","kind":"bar"}]}`)
+	covered("unrevealed 12h", d, 167*12)
 }
 
 func TestQuizChartReadsFurtherBackUntilSixtyStoredBars(t *testing.T) {
 	// Only one bar in ten of the last ten days is stored.
-	recent := quizCutoff.Add(-240 * time.Hour)
+	recent := quizCutoff.Add(-520 * time.Hour)
 	src := &quizBarSource{gone: func(at time.Time) bool { return !at.Before(recent) && (at.Unix()/3600)%10 != 0 }}
 	chart := quizSeed(t, quizPageBody(t, quizAllKinds(), src))
 	stored := 0
@@ -215,7 +225,7 @@ func TestQuizChartReadsFurtherBackUntilSixtyStoredBars(t *testing.T) {
 			stored++
 		}
 	}
-	if stored < quizMinBars || len(chart.Bars) <= 240 {
+	if stored < quizMinBars || len(chart.Bars) <= 520 {
 		t.Fatalf("stored = %d of %d slots, want at least %d", stored, len(chart.Bars), quizMinBars)
 	}
 }
@@ -248,13 +258,14 @@ func TestQuizPageBeforeRevealHoldsNothingFromTheKeys(t *testing.T) {
 		}
 	}
 
-	// The page is the same whatever the keys, evidence and explanations say.
+	// The page is the same whatever the keys, evidence and explanations say, and
+	// however far back their anchors lie.
 	other := quizAllKinds()
 	for i := range other.Items {
 		other.Items[i].Concept, other.Items[i].Explanation = "other_concept", "다른 설명"
-		other.Items[i].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + quizAt(150) + `","price":"100","kind":"level","label":"다른 이름"}]}`)
+		other.Items[i].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + quizAt(900) + `","price":"100","kind":"level","label":"다른 이름"}]}`)
 	}
-	other.Items[0].AnswerKey = json.RawMessage(`{"concept":"other_concept","anchors":[{"bar_open_at":"` + quizAt(200) + `"}],"tolerance_pct":"1"}`)
+	other.Items[0].AnswerKey = json.RawMessage(`{"concept":"other_concept","anchors":[{"bar_open_at":"` + quizAt(1200) + `"}],"tolerance_pct":"1"}`)
 	other.Items[1].AnswerKey = json.RawMessage(`{"field":"stop","price":"1","tolerance_pct":"0.5"}`)
 	other.Items[2].AnswerKey = json.RawMessage(`{"entry":"1","stop":"2","tp1":"0.5","decision":"pass"}`)
 	if second := quizPageBody(t, other, &quizBarSource{}); second != body {
@@ -375,7 +386,7 @@ func TestQuizChartFoldsTwelveHourBarsFromFourHourBars(t *testing.T) {
 	body := quizPageBody(t, d, src)
 	chart := quizSeed(t, body)
 	last := chart.Bars[len(chart.Bars)-1]
-	if len(chart.Bars) != 80 || !barTime(last).Equal(quizCutoff.Add(-12*time.Hour)) {
+	if len(chart.Bars) != 187 || !barTime(last).Equal(quizCutoff.Add(-12*time.Hour)) {
 		t.Fatalf("12h bars = %d, last %s", len(chart.Bars), barTime(last))
 	}
 	// 100 is the first 4h open; the high and low span the three parts.
@@ -422,7 +433,7 @@ func TestQuizPageKeepsItsTextWhenBarsAreMissing(t *testing.T) {
 	// Some bars missing: the chart is drawn and the page says so.
 	gap := quizCutoff.Add(-5 * time.Hour)
 	body := quizPageBody(t, quizAllKinds(), &quizBarSource{gone: func(at time.Time) bool { return at.Truncate(time.Hour).Equal(gap) }})
-	if !strings.Contains(body, "저장 봉 1개가 비어 있습니다.") || quizSeed(t, body).Bars[235].S != "unknown" {
+	if !strings.Contains(body, "저장 봉 1개가 비어 있습니다.") || quizSeed(t, body).Bars[515].S != "unknown" {
 		t.Errorf("a missing bar is not shown as a gap: %s", body)
 	}
 }
