@@ -282,6 +282,7 @@
     const fvgWidth = root.querySelector('.chart-fvg-width');
     const patToggle = root.querySelector('.chart-pat-toggle');
     const fakeoutToggle = root.querySelector('.chart-fakeout-toggle');
+    const liquidityToggle = root.querySelector('.chart-liquidity-toggle');
     const seed = root.querySelector('.chart-data');
     const paneToggle = root.querySelector('.chart-pane-toggle');
     const paneHolder = root.querySelector('.chart-panes');
@@ -294,7 +295,7 @@
     // the phone defaults (Fibonacci, panes and 확대/이동 off). These listeners
     // come first so a choice is stored before anything redraws.
     for (const [name, box, fallback] of [['fib', fibToggle, false], ['pane', paneToggle, false], ['zoom', zoomToggle, false],
-      ['ob', obToggle], ['fvg', fvgToggle], ['fvg-width', fvgWidth], ['pat', patToggle], ['fakeout', fakeoutToggle]]) {
+      ['ob', obToggle], ['fvg', fvgToggle], ['fvg-width', fvgWidth], ['pat', patToggle], ['fakeout', fakeoutToggle], ['liquidity', liquidityToggle]]) {
       if (!box) continue;
       const key = 'board.chart.toggle.' + name;
       if (phoneWidth()) {
@@ -625,6 +626,7 @@
     let overlays = [];
     let fibSeries = [];
     let patSeries = [];
+    let liquiditySeries = [];
     let allMarkers = [];
     let byTime = new Map();
     let rangeSet = false;
@@ -1095,6 +1097,24 @@
           color: c.miss, size: 1, fakeout: true,
         });
       });
+      liquiditySeries = [];
+      (d.liquidity || []).forEach((level) => {
+        const points = [{ time: level.from_t, value: level.y }];
+        if (level.from_t < d.last_t) points.push({ time: d.last_t, value: level.y });
+        const s = line(points, {
+          color: alpha(level.high ? c.down : c.up, 0.34),
+          lineStyle: level.equal ? LW.LineStyle.Dashed : LW.LineStyle.Dotted,
+          lastValueVisible: false, visible: !liquidityToggle || liquidityToggle.checked,
+          pointMarkersVisible: points.length === 1, pointMarkersRadius: 2,
+        });
+        if (s) liquiditySeries.push(s);
+      });
+      (d.sweeps || []).forEach((sweep) => {
+        markers.push({
+          time: sweep.t, position: sweep.bull ? 'belowBar' : 'aboveBar', shape: sweep.bull ? 'arrowUp' : 'arrowDown',
+          color: c.accent, size: 1, liquidity: true,
+        });
+      });
       markers.sort((a, b) => a.time - b.time);
       allMarkers = markers;
       candles.setMarkers(markers);
@@ -1132,7 +1152,8 @@
     function applyMarkers() {
       const pat = !patToggle || patToggle.checked;
       const fakeout = !fakeoutToggle || fakeoutToggle.checked;
-      const markers = allMarkers.filter((m) => (pat || !m.pat) && (fakeout || !m.fakeout));
+      const liquidity = !liquidityToggle || liquidityToggle.checked;
+      const markers = allMarkers.filter((m) => (pat || !m.pat) && (fakeout || !m.fakeout) && (liquidity || !m.liquidity));
       if (topDownMark != null) {
         markers.push({ time: topDownMark, position: 'aboveBar', color: c.accent, shape: 'arrowDown', text: phoneWidth() ? '' : '신호' });
         markers.sort((a, b) => a.time - b.time);
@@ -1140,6 +1161,10 @@
       candles.setMarkers(markers);
     }
     if (fakeoutToggle) fakeoutToggle.addEventListener('change', applyMarkers);
+    if (liquidityToggle) liquidityToggle.addEventListener('change', () => {
+      liquiditySeries.forEach((s) => s.applyOptions({ visible: liquidityToggle.checked }));
+      applyMarkers();
+    });
 
     function showLegend(t) {
       if (!legend) return;

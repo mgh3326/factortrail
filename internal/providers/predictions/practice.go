@@ -40,6 +40,7 @@ type PracticeDoubleAnchors struct {
 }
 
 const PracticeFakeout = "fakeout"
+const PracticeLiquiditySweep = "liquidity_sweep"
 const PracticeChannelTouch = "channel_fourth_touch"
 const PracticeChannelRetest = "channel_break_retest"
 
@@ -89,6 +90,7 @@ type PracticeBoundary struct {
 
 type PracticeFakeoutPlan struct {
 	Boundary   PracticeBoundary
+	Entry      string `json:",omitempty"` // sweep confirmation close, fixed at save time
 	RetestBars int    // zero uses the next open
 	Target2    string // empty holds the second half
 	BreakEven  bool
@@ -120,6 +122,14 @@ func (s *Store) InsertPractice(ctx context.Context, row PracticeRow) error {
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
 			row.Market, row.Symbol, row.TF, row.Kind, row.Direction, row.Deadline,
 			row.Note, row.CursorAt, row.OwnerEmail, row.Channel)
+		return err
+	}
+	if row.Kind == PracticeLiquiditySweep {
+		_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_liquidity_sweep
+			(market, symbol, tf, direction, stop, target, deadline, note, cursor_at, owner_email, plan)
+			VALUES ($1, $2, $3, $4, $5::text::numeric, $6::text::numeric, $7, $8, $9, $10, $11::jsonb)`,
+			row.Market, row.Symbol, row.TF, row.Direction, row.Stop, row.Target,
+			row.Deadline, row.Note, row.CursorAt, row.OwnerEmail, row.Fakeout)
 		return err
 	}
 	if row.Kind == PracticeFakeout {
@@ -337,6 +347,11 @@ func (s *Store) ListPractice(ctx context.Context, owner, market, symbol string) 
 		deadline, note, cursor_at, saved_at, owner_email, '', '', '', '',
 		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL::jsonb, plan, ''::text, NULL::jsonb
 		FROM factortrail.chart_practice_fakeout WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 AND market = $2 AND symbol = $3
+		UNION ALL
+		SELECT id, market, symbol, tf, 'liquidity_sweep', direction, '', '', stop::text, target::text,
+		deadline, note, cursor_at, saved_at, owner_email, '', '', '', '',
+		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL::jsonb, plan, ''::text, NULL::jsonb
+		FROM factortrail.chart_practice_liquidity_sweep WHERE translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = $1 AND market = $2 AND symbol = $3
 		UNION ALL
 		SELECT id, market, symbol, tf, kind, direction, '', '', '', '',
 		deadline, note, cursor_at, saved_at, owner_email, '', '', '', '',
