@@ -130,7 +130,12 @@
       ctx.font = '11px sans-serif';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
+      // The outline keeps a label readable over the bars.
+      ctx.strokeStyle = c.panel;
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
       const label = (text, y, color) => {
+        ctx.strokeText(text, view.width - 4, y);
         ctx.fillStyle = color;
         ctx.fillText(text, view.width - 4, y);
       };
@@ -240,8 +245,9 @@
     const phone = Boolean(window.matchMedia && window.matchMedia('(max-width: 599.98px)').matches);
     const prices = [...spots.flatMap((s) => [s.price, s.high]), ...plans.flatMap((p) => [p.entry, p.stop, p.tp1, p.tp2])]
       .filter(Boolean);
+    // The digits the prices need; stored decimals may carry trailing zeros.
     const decimals = Math.min(8, Math.max(0, ...[...data.bars.flatMap((b) => [b.o, b.h, b.l, b.c]), ...prices]
-      .map((s) => (s && s.includes('.') ? s.split('.')[1].length : 0))));
+      .map((s) => (s && s.includes('.') ? s.split('.')[1].replace(/0+$/, '').length : 0))));
 
     const chart = LW.createChart(holder, {
       width: holder.clientWidth, height: holder.clientHeight,

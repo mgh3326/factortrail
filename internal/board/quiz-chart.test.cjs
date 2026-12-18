@@ -212,6 +212,12 @@ test("spot and plan prices stay on the price scale", () => {
   assert.deepEqual({...info.priceRange}, {minValue: 92, maxValue: 115});
 });
 
+test("the price axis takes the digits the prices need, not their trailing zeros", () => {
+  const stored = run({tf: "1h", bars: [{t: 0, s: "ok", o: "140000000.00000000", h: "140000000.50000000", l: "1.00000000", c: "2.00000000"}]});
+  assert.equal(stored.made.series.priceFormat.minMove, 0.1);
+  assert.equal(stored.made.series.priceFormat.formatter(140000000.5), "140,000,000.5");
+});
+
 test("on a phone a vertical swipe stays with the page", () => {
   assert.equal(run(revealed, {phone: true}).made.options.handleScroll.vertTouchDrag, false);
   assert.equal(run(revealed).made.options.handleScroll, undefined);

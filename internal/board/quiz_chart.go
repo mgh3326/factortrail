@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"math/big"
@@ -119,7 +120,8 @@ func quizEarliestAnchor(items []predictions.QuizItemRow) time.Time {
 
 // quizHistory is how many bar slots before end the chart reads.
 func quizHistory(tf string, step time.Duration, end, earliest time.Time) int {
-	base := quizBaseBars[tf]
+	// A timeframe without its own size still grows the loop below.
+	base := cmp.Or(quizBaseBars[tf], 240)
 	n := base
 	if !earliest.IsZero() && earliest.Before(end) {
 		for need := int(end.Sub(earliest)/step) + quizContextBars; n < need && n < quizMaxHistory; {
@@ -246,7 +248,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, ear
 	from := cut.Add(-time.Duration(history) * step)
 	slots, failed := readQuizSlots(ctx, s.quizBars, series, step, from, cut)
 	for more := 0; more < 3 && !failed && quizTraded(slots) < quizMinBars; more++ {
-		earlier := from.Add(-time.Duration(quizBaseBars[view.TF]) * step)
+		earlier := from.Add(-time.Duration(history) * step)
 		older, olderFailed := readQuizSlots(ctx, s.quizBars, series, step, earlier, from)
 		slots, from, failed = append(older, slots...), earlier, olderFailed
 	}
