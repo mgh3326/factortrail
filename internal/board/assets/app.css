@@ -488,3 +488,23 @@ header nav { display: flex; gap: 1rem; }
 .journal-marker { stroke: white; stroke-width: 1.5px; }
 .journal-band { fill-opacity: .18; }
 .journal-chart-legend { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; padding-inline-start: 1.2rem; font-size: .875rem; }
+
+/* Quiz chart and numbered spots (hk 9317). */
+.quiz-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.quiz-chart { padding: .25rem; }
+.quiz-chart-canvas { width: 100%; height: clamp(280px, 62vw, 420px); }
+.quiz-cards { list-style: none; margin: .5rem 0; padding: 0; display: grid; gap: .4rem; }
+.quiz-card { display: grid; gap: .2rem; width: 100%; min-height: 44px; padding: .55rem .65rem; text-align: left; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--border); cursor: pointer; overflow-wrap: anywhere; }
+.quiz-card[aria-pressed="true"] { border: 2px solid var(--accent); }
+.quiz-cards.has-selection .quiz-card:not([aria-pressed="true"]) { opacity: .45; }
+.quiz-card-number { display: inline-block; min-width: 1.4em; text-align: center; border-radius: 1em; background: var(--accent); color: var(--panel); font-weight: 700; }
+.quiz-card-label { font-weight: 600; }
+.quiz-card-explanation, .quiz-explanation { white-space: pre-wrap; font-size: .875rem; }
+.quiz-key { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .75rem; margin: .4rem 0; }
+.quiz-key dd { margin: 0; overflow-wrap: anywhere; }
+.quiz-evidence { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
+/* On a phone the chart stays in view while its cards are read and tapped. */
+@media (max-width: 599.98px) and (min-height: 600px) {
+  .quiz-chart { position: sticky; top: 0; z-index: 2; }
+  .quiz-chart-canvas { height: min(300px, 40vh); }
+}

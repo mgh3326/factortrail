@@ -21,12 +21,13 @@ import (
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 )
 
 const pageSize = 20
 const maxFilterLength = 256
 
-//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/journal.js assets/journal-calculator.js assets/lightweight-charts.standalone.production.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/journal.js assets/journal-calculator.js assets/quiz-chart.js assets/lightweight-charts.standalone.production.js
 var files embed.FS
 
 type Source interface {
@@ -83,6 +84,8 @@ type server struct {
 	// journal is nil unless WithTradeJournal enabled the trade journal pages.
 	journal TradeJournalStore
 	quiz    QuizStore
+	// quizBars is nil unless WithQuizBars gave the quiz page its chart.
+	quizBars chartapi.Source
 	// assessments is nil unless WithTradeJournalAssessments was given.
 	assessments TradeJournalAssessmentReader
 	// liveTrades is nil unless WithLiveTrades gave the pending queue AT's trades.

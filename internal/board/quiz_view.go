@@ -1,0 +1,236 @@
+package board
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+// The Korean text of a revealed quiz question (hk 9317). Everything here is
+// built from predictions.QuizView, which holds no answer before the reveal.
+
+// quizConceptText names the usual concepts; another concept is shown as stored.
+var quizConceptText = map[string]string{
+	"order_block": "오더블록", "fvg": "FVG(공정가치 갭)", "liquidity_sweep": "유동성 스윕",
+	"trendline": "추세선", "channel": "채널", "fakeout": "거짓 돌파", "trap": "트랩(함정)",
+	"diamond": "다이아몬드", "adam_eve": "아담 앤 이브", "double": "이중 바닥·천장",
+	"double_bottom": "이중 바닥", "double_top": "이중 천장", "cup_handle": "컵앤핸들",
+	"head_shoulders": "헤드앤숄더", "inverse_head_and_shoulders": "역헤드앤숄더",
+	"support_resistance": "지지와 저항", "support": "지지", "resistance": "저항",
+	"risk_reward": "손익비", "stop": "손절", "stop_loss": "손절", "stop_and_risk": "손절과 위험 관리",
+	"top_down": "하향식 분석", "chart_hygiene": "차트 정리", "pattern": "차트 패턴", "chart_pattern": "차트 패턴",
+	"triangle": "삼각수렴", "wedge": "쐐기형", "flag": "깃발형", "rectangle": "박스권",
+	"breakout": "돌파", "retest": "리테스트", "market_structure": "시장 구조", "pivot": "피벗",
+	"fibonacci": "피보나치", "volume": "거래량", "trend": "추세",
+}
+
+var quizKindText = map[string]string{
+	predictions.QuizIdentify: "찾기", predictions.QuizLevel: "가격", predictions.QuizYesNo: "예·아니요",
+	predictions.QuizChoice: "선택", predictions.QuizPlan: "매매 계획", predictions.QuizFree: "서술",
+	predictions.QuizOutcomeGuess: "결과 예상",
+}
+
+var quizFieldText = map[string]string{
+	"entry": "진입가", "stop": "손절가", "target": "목표가", "invalidation": "무효화 가격",
+	"box_top": "박스 상단", "box_bottom": "박스 하단", "neckline": "넥라인", "tp1": "1차 목표", "tp2": "2차 목표",
+}
+
+var (
+	quizDecisionText  = map[string]string{"enter": "진입", "wait": "대기", "pass": "패스"}
+	quizDirectionText = map[string]string{"up": "상승", "down": "하락", "range": "횡보"}
+	quizFirstHitText  = map[string]string{"target": "목표 먼저", "stop": "손절 먼저", "none": "둘 다 닿지 않음"}
+)
+
+func quizText(table map[string]string, key string) string {
+	if text, ok := table[key]; ok {
+		return text
+	}
+	return key
+}
+
+// quizCard explains one numbered spot.
+type quizCard struct {
+	N                           int
+	Concept, Label, Explanation string
+}
+
+// quizRow is one line of a readable answer key.
+type quizRow struct{ Name, Value string }
+
+// quizKeyView is one revealed item. Evidence stays as stored, collapsed.
+type quizKeyView struct {
+	Seq                        int
+	Concept, Kind, Explanation string
+	Rows                       []quizRow
+	Evidence                   json.RawMessage
+}
+
+func quizPrice(value string) string { return grouped(trimDecimal(value)) }
+
+var quizZone = time.FixedZone("KST", 9*60*60)
+
+func quizBarTime(at time.Time) string { return at.In(quizZone).Format("2006-01-02 15:04") + " KST" }
+
+// quizCards is one card per spot, numbered as quizSpots numbers the anchors.
+func quizCards(items []predictions.QuizItemView) []quizCard {
+	var cards []quizCard
+	for _, item := range items {
+		for _, a := range quizAnchors(item.Evidence) {
+			card := quizCard{N: len(cards) + 1, Concept: quizText(quizConceptText, item.Concept), Label: a.Label}
+			if card.Label == "" {
+				card.Label = "근거 봉 " + quizBarTime(a.BarOpenAt)
+			}
+			if item.Explanation != nil {
+				card.Explanation = *item.Explanation
+			}
+			cards = append(cards, card)
+		}
+	}
+	return cards
+}
+
+func quizKeys(items []predictions.QuizItemView) []quizKeyView {
+	out := make([]quizKeyView, 0, len(items))
+	for _, item := range items {
+		v := quizKeyView{Seq: item.Seq, Concept: quizText(quizConceptText, item.Concept), Kind: quizText(quizKindText, item.Kind),
+			Rows: quizKeyRows(item), Evidence: item.Evidence}
+		if item.Explanation != nil {
+			v.Explanation = *item.Explanation
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// quizKeyRows reads an item's answer key as Korean lines.
+func quizKeyRows(item predictions.QuizItemView) []quizRow {
+	var rows []quizRow
+	add := func(name, value string) { rows = append(rows, quizRow{name, value}) }
+	switch item.Kind {
+	case predictions.QuizIdentify:
+		var k struct {
+			Concept      string                   `json:"concept"`
+			Anchors      []predictions.QuizAnchor `json:"anchors"`
+			TolerancePct string                   `json:"tolerance_pct"`
+		}
+		if json.Unmarshal(item.AnswerKey, &k) != nil {
+			break
+		}
+		add("개념", quizText(quizConceptText, k.Concept))
+		for i, a := range k.Anchors {
+			value := quizBarTime(a.BarOpenAt)
+			if a.Price != "" {
+				value += " · " + quizPrice(a.Price)
+			}
+			add(fmt.Sprintf("위치 %d", i+1), value)
+		}
+		if k.TolerancePct != "" {
+			add("허용 오차", "2봉 이내 · 가격 "+k.TolerancePct+"%")
+		}
+	case predictions.QuizLevel:
+		var k struct {
+			Field        string `json:"field"`
+			Price        string `json:"price"`
+			TolerancePct string `json:"tolerance_pct"`
+		}
+		if json.Unmarshal(item.AnswerKey, &k) != nil {
+			break
+		}
+		add(quizText(quizFieldText, k.Field), quizPrice(k.Price))
+		if k.TolerancePct != "" {
+			add("허용 오차", k.TolerancePct+"%")
+		}
+	case predictions.QuizYesNo:
+		var k struct {
+			Value *bool `json:"value"`
+		}
+		if json.Unmarshal(item.AnswerKey, &k) != nil || k.Value == nil {
+			break
+		}
+		if *k.Value {
+			add("정답", "예")
+		} else {
+			add("정답", "아니요")
+		}
+	case predictions.QuizChoice:
+		var k struct {
+			Options []string `json:"options"`
+			Correct []int    `json:"correct"`
+		}
+		if json.Unmarshal(item.AnswerKey, &k) != nil {
+			break
+		}
+		for i, option := range k.Options {
+			if slices.Contains(k.Correct, i) {
+				add(fmt.Sprintf("정답 · %d번", i+1), option)
+			}
+		}
+		var others []string
+		for i, option := range k.Options {
+			if !slices.Contains(k.Correct, i) {
+				others = append(others, fmt.Sprintf("%d번 %s", i+1, option))
+			}
+		}
+		if len(others) > 0 {
+			add("다른 보기", strings.Join(others, " / "))
+		}
+	case predictions.QuizPlan:
+		var k quizPlanKey
+		if json.Unmarshal(item.AnswerKey, &k) != nil {
+			break
+		}
+		add("결정", quizText(quizDecisionText, k.Decision))
+		add("진입", quizPrice(k.Entry))
+		add("손절", quizPrice(k.Stop))
+		add("1차 목표", quizPrice(k.TP1))
+		if k.TP2 != "" {
+			add("2차 목표", quizPrice(k.TP2))
+		}
+		if r := k.reward(); r != "" {
+			add("손익비(R)", r)
+		}
+	case predictions.QuizFree:
+		var k struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(item.AnswerKey, &k) != nil {
+			break
+		}
+		if k.Text == "" {
+			k.Text = "정해진 모범 답안이 없습니다."
+		}
+		add("모범 답안", k.Text)
+	case predictions.QuizOutcomeGuess:
+		var k struct {
+			Direction string `json:"direction"`
+			FirstHit  string `json:"first_hit"`
+		}
+		if json.Unmarshal(item.AnswerKey, &k) != nil {
+			break
+		}
+		if k.Direction == "" {
+			add("방향", "아직 정해지지 않음")
+		} else {
+			add("방향", quizText(quizDirectionText, k.Direction))
+		}
+		if k.FirstHit != "" {
+			add("먼저 닿는 곳", quizText(quizFirstHitText, k.FirstHit))
+		}
+		var levels struct {
+			Entry  string `json:"entry"`
+			Stop   string `json:"stop"`
+			Target string `json:"target"`
+		}
+		if len(item.FirstHit) != 0 && json.Unmarshal(item.FirstHit, &levels) == nil {
+			add("판정 가격", "진입 "+quizPrice(levels.Entry)+" · 손절 "+quizPrice(levels.Stop)+" · 목표 "+quizPrice(levels.Target))
+			if k.FirstHit == "" {
+				add("먼저 닿는 곳", "공개 때 저장 봉으로 판정합니다.")
+			}
+		}
+	}
+	return rows
+}
