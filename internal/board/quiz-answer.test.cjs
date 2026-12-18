@@ -1,0 +1,337 @@
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const {join} = require("node:path");
+const {test} = require("node:test");
+const {createContext, runInContext} = require("node:vm");
+
+const chartScript = readFileSync(join(__dirname, "assets/quiz-chart.js"), "utf8");
+const answerScript = readFileSync(join(__dirname, "assets/quiz-answer.js"), "utf8");
+
+const HOUR = 3600;
+
+// matches reads the selectors the scripts use: a tag, .class and [attr="v"].
+function matches(el, selector) {
+  const [, tag, classes, attrs] = /^([a-z]*)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)$/.exec(selector);
+  if (tag && el.tagName !== tag) return false;
+  if (classes.split(".").slice(1).some((c) => !el.className.split(" ").includes(c))) return false;
+  return [...attrs.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].every(([, name, value]) => {
+    const have = name.startsWith("data-") ? el.dataset[name.slice(5)] : el[name] ?? el.attributes[name];
+    return value === undefined ? have !== undefined : have === value;
+  });
+}
+
+// Element is just enough of a DOM element for the two scripts.
+class Element {
+  constructor(tagName, props = {}, ...children) {
+    Object.assign(this, {tagName, className: "", children: [], attributes: {}, dataset: {}, listeners: {},
+      hidden: false, textContent: "", value: "", parentElement: null}, props);
+    this.append(...children);
+  }
+  append(...children) {
+    for (const child of children) { child.parentElement = this; this.children.push(child); }
+  }
+  remove() {
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 1);
+  }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  // fire runs the listeners of this element and its ancestors, as bubbling does.
+  fire(type) {
+    const event = {target: this, prevented: false, preventDefault() { this.prevented = true; }};
+    for (let at = this; at; at = at.parentElement) for (const fn of at.listeners[type] ?? []) fn(event);
+    return event;
+  }
+  all() { return this.children.flatMap((c) => [c, ...c.all()]); }
+  querySelectorAll(selector) {
+    return this.all().filter((el) => selector.split(",").some((part) => {
+      const chain = part.trim().split(" ");
+      if (!matches(el, chain.pop())) return false;
+      let up = el.parentElement;
+      for (let want = chain.pop(); want; want = chain.pop()) {
+        while (up && !matches(up, want)) up = up.parentElement;
+        if (!up) return false;
+      }
+      return true;
+    }));
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+}
+
+const el = (tag, props, ...children) => new Element(tag, props, ...children);
+
+// itemForm is one item's form as quiz.html renders it.
+function itemForm(seq, kind, controls, {saved = false} = {}) {
+  return el("form", {
+    className: "quiz-answer", attributes: {action: "/quiz/9/answer"},
+    dataset: {kind, seq: String(seq), ...(saved ? {saved: ""} : {})},
+  },
+  el("input", {type: "hidden", name: "item", value: String(seq)}),
+  ...controls,
+  el("p", {className: "quiz-save"}),
+  el("button", {type: "button", hidden: true, dataset: {retry: ""}}));
+}
+
+const radio = (name, value, checked = false) => el("input", {type: "radio", name, value, checked});
+const text = (name, value = "") => el("input", {type: "text", name, value});
+
+const yesNo = () => itemForm(4, "yes_no", [radio("value", "true"), radio("value", "false")]);
+const plan = () => itemForm(3, "plan", [
+  text("entry"), text("stop"), text("tp1"), text("tp2"), el("output", {className: "quiz-r", textContent: "—"}),
+  radio("decision", "enter"), radio("decision", "wait"),
+]);
+const identify = (concept = "") => itemForm(1, "identify", [
+  el("select", {name: "concept", dataset: {value: concept}}, el("option", {value: ""})),
+  el("label", {className: "quiz-other", hidden: true}, text("concept_other")),
+  el("button", {type: "button", dataset: {pick: ""}}),
+  el("ul", {className: "quiz-bars"}),
+  el("textarea", {name: "rationale"}),
+]);
+
+const bars = Array.from({length: 10}, (_, i) => ({t: i * HOUR, s: i === 7 ? "unknown" : "ok", o: "100", h: "110", l: "90", c: "105"}));
+
+// page runs both scripts over the forms. Each post waits for answer().
+function page(forms, {chart = true} = {}) {
+  const reveal = el("form", {className: "quiz-reveal", attributes: {action: "/quiz/9/reveal"}});
+  const warning = el("p", {className: "quiz-reveal-warning", hidden: true});
+  const sheet = el("section", {className: "quiz-answers"}, ...forms, reveal, warning);
+  const holder = el("div", {className: "quiz-chart-canvas", clientWidth: 360, clientHeight: 420,
+    getBoundingClientRect: () => ({left: 0, top: 0})});
+  const spots = el("section", {className: "quiz-spots"}, sheet);
+  if (chart) spots.append(holder, el("div", {className: "quiz-chart-data", textContent: JSON.stringify({tf: "1h", bars})}));
+  const document = el("body", {readyState: "complete"}, spots);
+  document.createElement = (tag) => el(tag);
+
+  const posts = [];
+  const fetch = (url, options) => new Promise((resolve, reject) => {
+    posts.push({
+      url, body: options.body, options,
+      answer: async (reply, status = 200) => {
+        resolve({ok: status < 300, status, json: async () => (reply === null ? JSON.parse("<html>") : reply)});
+        await settle();
+      },
+      fail: async () => { reject(new TypeError("offline")); await settle(); },
+    });
+  });
+
+  let primitive;
+  const timeScale = {
+    timeToCoordinate: (t) => (bars.some((b) => b.t === t) ? (t / HOUR) * 30 + 10 : null),
+    width: () => 300, height: () => 20, options: () => ({barSpacing: 30}), setVisibleLogicalRange() {},
+  };
+  const LightweightCharts = {createChart: () => ({
+    timeScale: () => timeScale, resize() {},
+    addCandlestickSeries: () => ({
+      setData() {}, priceToCoordinate: (p) => 400 - 2 * p,
+      attachPrimitive: (p) => { primitive = p; p.attached({requestUpdate() {}}); },
+    }),
+  })};
+  const gone = [];
+  const context = createContext({
+    window: {LightweightCharts, location: {assign: (to) => gone.push(to)}},
+    document, fetch, URLSearchParams, getComputedStyle: () => ({getPropertyValue: () => ""}),
+  });
+  runInContext(chartScript, context);
+  runInContext(answerScript, context);
+
+  const tap = (x, y = 100) => {
+    for (const type of ["pointerdown", "pointerup"]) {
+      for (const fn of holder.listeners[type]) fn({clientX: x, clientY: y, isPrimary: true});
+    }
+  };
+  // drawn are the numbers the chart writes on the next paint.
+  const drawn = () => {
+    const written = [];
+    const ctx = new Proxy({}, {get: (_, name) => (name === "fillText" ? (s) => written.push(s) : () => {}), set: () => true});
+    primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace: (fn) => fn({context: ctx})});
+    return written;
+  };
+  return {posts, reveal, warning, gone, tap, drawn, spots};
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const status = (form) => form.querySelector(".quiz-save");
+const retry = (form) => form.querySelector("[data-retry]");
+const set = (form, name, value) => {
+  const controls = form.querySelectorAll(`input[name="${name}"], select[name="${name}"], textarea[name="${name}"]`);
+  let target = controls[0];
+  if (target.type === "radio") {
+    for (const c of controls) c.checked = c.value === value;
+    target = controls.find((c) => c.value === value);
+  } else {
+    target.value = value;
+  }
+  target.fire("input");
+  target.fire("change");
+};
+const sent = (post) => Object.fromEntries(new URLSearchParams(post.body));
+const ok = {saved: true, message: "저장됨 12:00:00 KST"};
+
+test("a change is posted without leaving the page and the item says so", async () => {
+  const form = yesNo();
+  const {posts} = page([form]);
+  assert.equal(posts.length, 0);
+  set(form, "value", "true");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "/quiz/9/answer");
+  assert.equal(posts[0].options.method, "POST");
+  assert.equal(posts[0].options.headers["Content-Type"], "application/x-www-form-urlencoded");
+  assert.deepEqual(sent(posts[0]), {item: "4", value: "true"});
+  assert.equal(status(form).textContent, "저장 중…");
+  await posts[0].answer(ok);
+  assert.equal(status(form).textContent, ok.message);
+  assert.equal(status(form).dataset.state, "saved");
+
+  // The same value again is not sent; a new one is.
+  set(form, "value", "true");
+  assert.equal(posts.length, 1);
+  set(form, "value", "false");
+  assert.equal(posts.length, 2);
+  assert.equal(sent(posts[1]).value, "false");
+
+  assert.ok(form.fire("submit").prevented);
+});
+
+test("a failed save is shown and can be sent again", async () => {
+  const form = yesNo();
+  const {posts} = page([form]);
+  set(form, "value", "true");
+  await posts[0].answer({saved: false, message: "답을 저장하지 못했습니다."}, 503);
+  assert.equal(status(form).textContent, "저장 실패 · 답을 저장하지 못했습니다.");
+  assert.equal(retry(form).hidden, false);
+
+  retry(form).fire("click");
+  assert.equal(posts[1].body, posts[0].body);
+  await posts[1].answer(null, 200); // a login page is not a saved answer
+  assert.match(status(form).textContent, /^저장 실패 · HTTP 200/);
+
+  retry(form).fire("click");
+  await posts[2].fail();
+  assert.match(status(form).textContent, /^저장 실패 · 연결하지 못했습니다/);
+
+  retry(form).fire("click");
+  await posts[3].answer(ok);
+  assert.equal(retry(form).hidden, true);
+  assert.equal(status(form).textContent, ok.message);
+});
+
+test("one save runs at a time and the newest answer is sent last", async () => {
+  const form = yesNo();
+  const {posts} = page([form]);
+  set(form, "value", "true");
+  set(form, "value", "false");
+  set(form, "value", "true");
+  set(form, "value", "false");
+  assert.equal(posts.length, 1);
+  await posts[0].answer(ok);
+  assert.equal(posts.length, 2);
+  assert.equal(sent(posts[1]).value, "false");
+  await posts[1].answer(ok);
+  assert.equal(posts.length, 2);
+});
+
+test("an unfinished answer is not sent and the plan's R follows the prices", async () => {
+  const form = plan();
+  const {posts} = page([form]);
+  const r = form.querySelector(".quiz-r");
+  set(form, "entry", "1,000");
+  set(form, "stop", "950");
+  assert.equal(r.textContent, "—");
+  set(form, "tp1", "1,125");
+  assert.equal(r.textContent, "2.5");
+  set(form, "stop", "1000");
+  assert.equal(r.textContent, "—");
+  set(form, "stop", "900");
+  assert.equal(r.textContent, "1.25");
+  assert.equal(posts.length, 0);
+  assert.match(status(form).textContent, /^아직 저장 안 됨 · 결정/);
+  set(form, "decision", "wait");
+  assert.deepEqual(sent(posts[0]), {item: "3", entry: "1,000", stop: "900", tp1: "1,125", tp2: "", decision: "wait"});
+});
+
+test("bars are picked by tapping the chart and posted with their prices", async () => {
+  const form = identify();
+  const {posts, tap, drawn} = page([form]);
+  const select = form.querySelector('select[name="concept"]');
+  const options = select.children.map((o) => [o.value, o.textContent]);
+  assert.ok(options.some(([v, t]) => v === "order_block" && t === "오더블록"));
+  assert.ok(options.some(([v, t]) => v === "stop_loss" && t === "손절 (stop_loss)"));
+  assert.deepEqual(options.at(-1), ["other", "기타 (직접 입력)"]);
+  const rows = () => form.querySelectorAll(".quiz-bars li");
+  const pick = form.querySelector("[data-pick]");
+
+  tap(100); // not picking yet
+  assert.equal(rows().length, 0);
+  pick.fire("click");
+  tap(102); // the bar at x = 100 is the fourth
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].dataset.t, String(3 * HOUR));
+  assert.match(rows()[0].querySelector("span").textContent, /^1970-01-01 12:00 KST · 고 110 \/ 저 90$/);
+  assert.deepEqual(drawn(), ["1"]);
+  assert.equal(posts.length, 0); // no concept or reason yet
+  tap(215); // on a missing bar: the nearest stored one is picked
+  assert.equal(rows()[1].dataset.t, String(6 * HOUR));
+  tap(100); // again: put back
+  assert.equal(rows().length, 1);
+  tap(350); // the price scale
+  tap(100, 410); // the time axis
+  assert.equal(rows().length, 1);
+
+  set(form, "concept", "order_block");
+  set(form, "rationale", "꼬리");
+  assert.deepEqual([...new URLSearchParams(posts[0].body)], [
+    ["item", "1"], ["concept", "order_block"], ["concept_other", ""],
+    ["bar", String(6 * HOUR)], ["bar_price", ""], ["rationale", "꼬리"],
+  ]);
+  await posts[0].answer(ok);
+  set(form, "bar_price", "101.5");
+  assert.equal(sent(posts[1]).bar_price, "101.5");
+  await posts[1].answer(ok);
+
+  rows()[0].querySelector("[data-remove]").fire("click");
+  assert.equal(rows().length, 0);
+  assert.equal(new URLSearchParams(posts[2].body).has("bar"), false);
+  assert.deepEqual(drawn(), []);
+  pick.fire("click");
+  tap(100);
+  assert.equal(rows().length, 0);
+});
+
+test("a stored concept of its own is kept, and no chart means no picking", () => {
+  const form = identify("my_idea");
+  const {posts} = page([form], {chart: false});
+  assert.equal(form.querySelector('select[name="concept"]').value, "other");
+  assert.equal(form.querySelector('input[name="concept_other"]').value, "my_idea");
+  assert.equal(form.querySelector(".quiz-other").hidden, false);
+  assert.equal(form.querySelector("[data-pick]").disabled, true);
+  assert.equal(posts.length, 0);
+});
+
+test("reveal waits for the saves and warns once about what is not saved", async () => {
+  const answered = yesNo();
+  const untouched = plan();
+  const clean = page([answered, untouched]);
+  set(answered, "value", "true");
+  assert.ok(clean.reveal.fire("submit").prevented);
+  await settle();
+  assert.deepEqual(clean.gone, []); // the save has not landed
+  await clean.posts[0].answer(ok);
+  assert.deepEqual(clean.gone, ["/quiz/9/reveal"]);
+  assert.equal(clean.posts.length, 1); // the untouched item is left alone
+
+  const form = yesNo();
+  const failed = page([form]);
+  set(form, "value", "true");
+  await failed.posts[0].fail();
+  failed.reveal.fire("submit");
+  await settle();
+  await failed.posts[1].fail(); // it is tried once more
+  assert.deepEqual(failed.gone, []);
+  assert.equal(failed.warning.hidden, false);
+  assert.match(failed.warning.textContent, /4번/);
+  failed.reveal.fire("submit");
+  await settle();
+  await failed.posts[2].fail();
+  assert.deepEqual(failed.gone, ["/quiz/9/reveal"]);
+});

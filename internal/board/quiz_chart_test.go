@@ -110,7 +110,7 @@ func quizAllKinds() predictions.QuizDetail {
 					anchor(14, `,"price":"110","kind":"target","label":"secret 목표"`)), "secret 셋째 설명"),
 			item(4, "fakeout", predictions.QuizYesNo, `{"value":false}`,
 				evidence(anchor(10, `,"price":"119","kind":"wick","label":"secret 꼬리"`), anchor(9, `,"kind":"bar","label":"secret 봉"`)), "secret 넷째 설명"),
-			item(5, "trendline", predictions.QuizChoice, `{"options":["secret 보기 가","secret 보기 나","secret 보기 다"],"correct":[1]}`,
+			item(5, "trendline", predictions.QuizChoice, `{"options":["공개 보기 가","공개 보기 나","공개 보기 다"],"correct":[1]}`,
 				evidence(anchor(8, "")), "secret 다섯째 설명"),
 			item(6, "custom_idea", predictions.QuizFree, `{"text":"secret 모범 답"}`,
 				evidence(anchor(7, `,"price":"100"`)), ""),
@@ -359,7 +359,7 @@ func TestQuizPageShowsAnswerKeysInKorean(t *testing.T) {
 		"level":    rows("손절가", "92.222", "허용 오차", "0.5%"),
 		"plan":     rows("결정", "진입", "진입", "100", "손절", "95", "1차 목표", "110", "2차 목표", "120", "손익비(R)", "2"),
 		"yes_no":   rows("정답", "아니요"),
-		"choice":   rows("정답 · 2번", "secret 보기 나", "다른 보기", "1번 secret 보기 가 / 3번 secret 보기 다"),
+		"choice":   rows("정답 · 2번", "공개 보기 나", "다른 보기", "1번 공개 보기 가 / 3번 공개 보기 다"),
 		"free":     rows("모범 답안", "secret 모범 답"),
 		"outcome":  rows("방향", "하락", "판정 가격", "진입 101.5 · 손절 103 · 목표 97", "먼저 닿는 곳", "공개 때 저장 봉으로 판정합니다."),
 	} {

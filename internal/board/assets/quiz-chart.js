@@ -26,6 +26,17 @@
     return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
   }
 
+  // barAt is the stored bar nearest to x, or null when none is close.
+  function barAt(bars, view, x) {
+    let best = null;
+    let near = Math.max(view.half * 2, 12);
+    for (const bar of bars) {
+      const at = bar.s === 'ok' ? view.x(bar.t) : null;
+      if (at != null && Math.abs(at - x) <= near) { best = bar; near = Math.abs(at - x); }
+    }
+    return best;
+  }
+
   // shapesOf places every spot on the screen. view gives the chart's
   // coordinates: x(t) and y(price) in pane pixels (null when unknown), the
   // pane's width and height and half a bar's width.
@@ -301,6 +312,8 @@
             paintPlans(ctx, plans, chosen ? chosen.item : null, at, c);
             if (data.cutoff_t) paintCutoff(ctx, data.cutoff_t, at, c);
             paintSpots(ctx, shapesOf(spots, data.bars, at), selected, c);
+            // Before the reveal, the bars the answer sheet has picked.
+            paintSpots(ctx, shapesOf(root.quizMarks || [], data.bars, at), null, c);
           });
         },
       }),
@@ -311,6 +324,8 @@
       updateAllViews() {},
       paneViews: () => [layer],
     });
+
+    root.quizRedraw = () => redraw();
 
     const list = root.querySelector('.quiz-cards');
     const cards = Array.from(root.querySelectorAll('.quiz-card'));
@@ -332,7 +347,16 @@
       press = null;
       if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) return;
       const rect = holder.getBoundingClientRect();
-      const n = spotAt(shapesOf(spots, data.bars, view()), e.clientX - rect.left, e.clientY - rect.top);
+      const at = view();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      // While the answer sheet (quiz-answer.js) picks bars, a tap picks one.
+      if (root.onQuizTap) {
+        const bar = x <= at.width && y <= at.height ? barAt(data.bars, at, x) : null;
+        if (bar) root.onQuizTap(bar);
+        return;
+      }
+      const n = spotAt(shapesOf(spots, data.bars, at), x, y);
       if (n != null) toggle(n);
     });
 
