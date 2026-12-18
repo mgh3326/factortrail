@@ -444,6 +444,9 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	if chartReaders.API != nil || chartReaders.Stored != nil {
 		opts = append(opts, board.WithChart(chartReaders))
 	}
+	if chartClient != nil {
+		opts = append(opts, board.WithQuizBars(chartClient))
+	}
 	var latest *autotrader.MinuteRequests
 	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader

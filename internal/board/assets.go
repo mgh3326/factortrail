@@ -19,6 +19,7 @@ var assetTypes = map[string]string{
 	"journal-calculator.js": "text/javascript; charset=utf-8",
 	"journal.js":            "text/javascript; charset=utf-8",
 	"chart.js":              "text/javascript; charset=utf-8",
+	"quiz-chart.js":         "text/javascript; charset=utf-8",
 	"lightweight-charts.standalone.production.js": "text/javascript; charset=utf-8",
 }
 

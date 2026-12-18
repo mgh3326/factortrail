@@ -66,6 +66,13 @@ func plan(step time.Duration) (Interval, time.Duration, bool) {
 	return "", 0, false
 }
 
+// MaxSpan is the longest range one Window read of step bars may cover, or zero
+// for a bar length Window does not read.
+func MaxSpan(step time.Duration) time.Duration {
+	_, span, _ := plan(step)
+	return span
+}
+
 // Outcome is what one bar of a timeframe comes to.
 type Outcome int
 
