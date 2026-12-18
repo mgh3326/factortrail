@@ -248,7 +248,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, ear
 	from := cut.Add(-time.Duration(history) * step)
 	slots, failed := readQuizSlots(ctx, s.quizBars, series, step, from, cut)
 	for more := 0; more < 3 && !failed && quizTraded(slots) < quizMinBars; more++ {
-		earlier := from.Add(-time.Duration(history) * step)
+		earlier := from.Add(-time.Duration(quizBaseBars[view.TF]) * step)
 		older, olderFailed := readQuizSlots(ctx, s.quizBars, series, step, earlier, from)
 		slots, from, failed = append(older, slots...), earlier, olderFailed
 	}
