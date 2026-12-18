@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -270,6 +271,27 @@ func TestQuizPageBeforeRevealHoldsNothingFromTheKeys(t *testing.T) {
 	other.Items[2].AnswerKey = json.RawMessage(`{"entry":"1","stop":"2","tp1":"0.5","decision":"pass"}`)
 	if second := quizPageBody(t, other, &quizBarSource{}); second != body {
 		t.Error("the unrevealed page depends on the answer keys or evidence")
+	}
+
+	// The what-if panel's candidates (hk 9320) are read from the bars alone:
+	// no key, evidence or first_hit price is among them.
+	body = quizPageBody(t, quizAllKinds(), quizShapeSource())
+	panels := quizPanels(t, body)
+	if len(panels) != 1 || len(panels[0].Levels) == 0 || panels[0].Stop != "" || panels[0].TP1 != "" {
+		t.Fatalf("unrevealed panels = %+v", panels)
+	}
+	for _, l := range panels[0].Levels {
+		if l.Spot || strings.Contains(l.Name, "secret") || slices.Contains([]string{"111.111", "92.222", "101.5", "103", "97", "120", "119"}, l.Price) {
+			t.Errorf("unrevealed candidate %+v", l)
+		}
+	}
+	for _, secret := range []string{"secret", "111.111", "92.222", "101.5", "근거", "정답"} {
+		if strings.Contains(html.UnescapeString(body), secret) {
+			t.Errorf("unrevealed panel page holds %q", secret)
+		}
+	}
+	if second := quizPageBody(t, other, quizShapeSource()); second != body {
+		t.Error("the unrevealed panel depends on the answer keys or evidence")
 	}
 }
 

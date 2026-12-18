@@ -43,12 +43,14 @@
     {{end}}
   </ol>
   {{end}}
+  {{range .WhatIfs}}{{template "quiz-whatif" .}}{{end}}
   {{if not .RevealedAt}}{{template "quiz-answers" .}}{{end}}
 </section>
 {{with .Chart}}<p class="muted chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>
 <script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
 <script defer src="{{asset "quiz-chart.js"}}"></script>{{end}}
 {{if not .RevealedAt}}<script defer src="{{asset "quiz-answer.js"}}"></script>{{end}}
+{{if .HasWhatIf}}<script defer src="{{asset "quiz-whatif.js"}}"></script>{{end}}
 {{if .RevealedAt}}
 <section>
   <h2>정답과 근거</h2>
@@ -161,12 +163,38 @@
     <p class="quiz-save muted" role="status">{{if .Saved}}저장된 답이 있습니다.{{else}}아직 답하지 않았습니다.{{end}}</p>
     <button type="button" class="quiz-retry" data-retry hidden>다시 저장</button>
   </form>
+  {{with .WhatIf}}{{template "quiz-whatif" .}}{{end}}
   {{end}}
   <form method="get" action="/quiz/{{.ID}}/reveal" class="quiz-reveal">
     <button type="submit">공개하기</button>
   </form>
   <p class="quiz-reveal-warning" role="alert" hidden></p>
 </section>
+{{end}}
+
+{{define "quiz-whatif"}}
+<div class="quiz-whatif panel" data-item="{{.Item}}" hidden>
+  <div class="quiz-whatif-data" hidden>{{.SeedJSON}}</div>
+  <h3>{{.Item}}번 · R 가정해 보기</h3>
+  <p class="quiz-whatif-side">
+    <label><input type="radio" name="whatif-side-{{.Item}}" value="long"> 롱</label>
+    <label><input type="radio" name="whatif-side-{{.Item}}" value="short"> 숏</label>
+  </p>
+  <p class="quiz-verdict" role="status"></p>
+  <div class="quiz-rbar" aria-hidden="true"><span class="quiz-rbar-risk"></span><span class="quiz-rbar-reward"></span></div>
+  <p class="quiz-rbar-text"></p>
+  <p class="quiz-whatif-warning" role="alert" hidden></p>
+  {{range .Rows}}
+  <div class="quiz-whatif-row" data-price="{{.Name}}">
+    <label>{{.Label}} <input type="text" inputmode="decimal" autocomplete="off"></label>
+    <input type="range" aria-label="{{.Label}} 슬라이더" autocomplete="off">
+    <div class="quiz-chips" role="group" aria-label="{{.Label}} 후보"></div>
+  </div>
+  {{end}}
+  <label class="quiz-account">계좌 금액 ({{.Quote}}) <input type="text" data-account inputmode="decimal" autocomplete="off" maxlength="80" value="10000"></label>
+  <p class="quiz-size" role="status"></p>
+  {{if .Draft}}<button type="button" data-answer>이 값으로 답하기</button>{{end}}
+</div>
 {{end}}
 
 {{define "quiz-reveal"}}

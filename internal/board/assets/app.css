@@ -522,6 +522,25 @@ header nav { display: flex; gap: 1rem; }
 .quiz-bars li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .quiz-save[data-state="failed"], .quiz-save[data-state="incomplete"], .quiz-reveal-warning { color: var(--miss); }
 .quiz-save[data-state="saved"] { color: var(--hit); }
+/* What-if panel of a plan item (hk 9320). */
+.quiz-whatif { margin: .75rem 0; padding: .6rem; display: grid; gap: .5rem; min-width: 0; }
+.quiz-whatif[hidden], .quiz-whatif [hidden] { display: none; }
+.quiz-whatif h3, .quiz-whatif p { margin: 0; overflow-wrap: anywhere; }
+.quiz-whatif-side { display: flex; gap: 1rem; }
+.quiz-whatif label { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-height: 44px; }
+.quiz-whatif input[type="text"] { flex: 1 1 8rem; min-width: 0; font-size: 1rem; min-height: 44px; }
+.quiz-whatif input[type="range"] { width: 100%; min-height: 44px; margin: 0; }
+.quiz-whatif button { min-height: 44px; }
+.quiz-whatif-row { display: grid; gap: .25rem; min-width: 0; }
+.quiz-chips { display: flex; gap: .35rem; overflow-x: auto; padding-bottom: .2rem; }
+.quiz-chip { flex: 0 0 auto; padding: .3rem .6rem; font: inherit; font-size: .875rem; color: var(--ink); background: var(--panel); border: 1px solid var(--border); border-radius: 1.4rem; white-space: nowrap; cursor: pointer; }
+.quiz-chip[aria-pressed="true"] { border: 2px solid var(--accent); }
+.quiz-chip-rule { margin-left: .35rem; color: var(--drawn); font-weight: 700; }
+.quiz-verdict { font-size: 1.15rem; font-weight: 700; }
+.quiz-rbar { display: flex; height: .9rem; background: var(--border); }
+.quiz-rbar-risk { background: var(--up); flex: 0 0 0; }
+.quiz-rbar-reward { background: var(--hit); flex: 0 0 0; }
+.quiz-whatif-warning { color: var(--miss); font-weight: 600; }
 /* On a phone the chart stays in view while its cards are read and tapped. */
 @media (max-width: 599.98px) and (min-height: 600px) {
   .quiz-chart { position: sticky; top: 0; z-index: 2; }

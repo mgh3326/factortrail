@@ -50,7 +50,8 @@ type quizForm struct {
 	Concept    string // identify
 	Rationale  string
 	Bars       []quizPickedBar
-	AnswerText string // free
+	AnswerText string      // free
+	WhatIf     *quizWhatIf // plan, on the question page
 }
 
 // quizStoredAnswer reads any stored answer; each kind fills its own fields.

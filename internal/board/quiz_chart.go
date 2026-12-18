@@ -43,6 +43,8 @@ type quizChart struct {
 	Cutoff int64      `json:"cutoff_t,omitempty"`
 	Spots  []quizSpot `json:"spots,omitempty"`
 	Plans  []quizPlan `json:"plans,omitempty"`
+	// history is the slots up to the cutoff, which the what-if panel reads.
+	history []jBar
 }
 
 // SeedJSON is embedded as escaped HTML text, like the symbol chart's.
@@ -306,7 +308,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	if failed {
 		notes = append(notes, "일부 저장 봉을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.")
 	}
-	chart := &quizChart{TF: view.TF, Bars: slots}
+	chart := &quizChart{TF: view.TF, Bars: slots, history: slots[:before]}
 	if revealed {
 		if len(slots) > before {
 			chart.Cutoff = slots[before].T
