@@ -67,6 +67,9 @@ type quizKeyView struct {
 	Concept, Kind, Explanation string
 	Rows                       []quizRow
 	Evidence                   json.RawMessage
+	// Mine is the operator's answer in Korean lines; Grade is nil without one.
+	Mine  []quizRow
+	Grade *quizGradeView
 }
 
 func quizPrice(value string) string { return grouped(trimDecimal(value)) }
@@ -100,6 +103,9 @@ func quizKeys(items []predictions.QuizItemView) []quizKeyView {
 			Rows: quizKeyRows(item), Evidence: item.Evidence}
 		if item.Explanation != nil {
 			v.Explanation = *item.Explanation
+		}
+		if answer, ok := quizLatestAnswer(item); ok {
+			v.Mine, v.Grade = quizAnswerRows(item, answer), quizGrade(answer)
 		}
 		out = append(out, v)
 	}

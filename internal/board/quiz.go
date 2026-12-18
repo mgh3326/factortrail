@@ -10,17 +10,32 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"golang.org/x/sync/errgroup"
 )
 
 type QuizStore interface {
 	ListQuizQuestions(context.Context, predictions.QuizFilter) ([]predictions.QuizSummary, error)
 	QuizQuestionByID(context.Context, int64) (predictions.QuizDetail, error)
 	RateQuizQuestion(context.Context, predictions.QuizRating) (int64, error)
+	InsertQuizAnswer(context.Context, predictions.QuizAnswer) (predictions.QuizAnswerRow, error)
+	RevealQuizQuestion(context.Context, int64) (predictions.QuizDetail, bool, error)
 	QuizWriterStats(context.Context, predictions.QuizWriterFilter) ([]predictions.QuizWriterStats, error)
 }
 
 func WithQuiz(store QuizStore) Option {
 	return func(s *server) { s.quiz = store }
+}
+
+// QuizRevealer reveals one question, as predictions.Store.RevealQuizQuestion
+// does.
+type QuizRevealer func(context.Context, int64) (predictions.QuizDetail, bool, error)
+
+// WithQuizReveal makes the reveal button call reveal, which the board process
+// binds to quiz_reveal's path so first_hit parts are decided from stored bars.
+// Without it the store is called directly, and a question that needs those bars
+// is refused before anything is written.
+func WithQuizReveal(reveal QuizRevealer) Option {
+	return func(s *server) { s.quizReveal = reveal }
 }
 
 func (s server) quizRoutes(mux *http.ServeMux) {
@@ -39,42 +54,83 @@ func (s server) quizRoutes(mux *http.ServeMux) {
 	route("GET /quiz/writers", "quiz.writers", s.quizWriters)
 	route("GET /quiz/{id}", "quiz.detail", s.quizDetail)
 	route("POST /quiz/{id}/rate", "quiz.rate", s.quizRate)
+	route("POST /quiz/{id}/answer", "quiz.answer", s.quizAnswer)
+	route("GET /quiz/{id}/reveal", "quiz.reveal.confirm", s.quizRevealConfirm)
+	route("POST /quiz/{id}/reveal", "quiz.reveal", s.quizRevealAct)
 }
 
+// quizListReads bounds the question reads the list makes at once for scores.
+const quizListReads = 4
+
+type quizListRow struct {
+	ID                             int64
+	Prompt, Symbol, Author, Status string
+}
+
+// quizList shows every question with where the operator stands on it.
 func (s server) quizList(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.quiz.ListQuizQuestions(r.Context(), predictions.QuizFilter{Status: predictions.QuizRevealed})
+	questions, err := s.quiz.ListQuizQuestions(r.Context(), predictions.QuizFilter{Limit: predictions.MaxListLimit})
 	if err != nil {
 		http.Error(w, "문제 목록을 불러오지 못했습니다.", http.StatusServiceUnavailable)
 		return
 	}
+	rows := make([]quizListRow, len(questions))
+	var group errgroup.Group
+	group.SetLimit(quizListReads)
+	for i, q := range questions {
+		rows[i] = quizListRow{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, Author: q.Author, Status: "답하지 않음"}
+		switch {
+		case q.RevealedAt != nil:
+			group.Go(func() error {
+				rows[i].Status = "공개됨 · 점수를 불러오지 못했습니다."
+				if detail, err := s.quiz.QuizQuestionByID(r.Context(), q.ID); err == nil {
+					rows[i].Status = "공개됨 · " + quizScore(detail.View().Items)
+				}
+				return nil
+			})
+		case q.AnsweredItems > 0:
+			rows[i].Status = fmt.Sprintf("답함 (%d/%d문항)", q.AnsweredItems, q.ItemCount)
+		}
+	}
+	_ = group.Wait()
 	s.render(w, r, "quiz-list", rows, http.StatusOK)
 }
 
 func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id < 1 {
-		http.NotFound(w, r)
+	detail, ok := s.quizQuestion(w, r)
+	if !ok {
 		return
 	}
-	detail, err := s.quiz.QuizQuestionByID(r.Context(), id)
-	if errors.Is(err, predictions.ErrQuizNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, "문제를 불러오지 못했습니다.", http.StatusServiceUnavailable)
-		return
-	}
-	if detail.RevealedAt != nil {
-		w.Header().Set("Referrer-Policy", "same-origin")
-	}
+	// The page's forms post back, and a no-referrer page sends "Origin: null".
+	w.Header().Set("Referrer-Policy", "same-origin")
 	view := detail.View()
 	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil}
 	page.Chart, page.ChartNotes = s.quizChartFor(r.Context(), view, nowFunc())
 	if view.RevealedAt != nil {
 		page.Cards, page.Keys = quizCards(view.Items), quizKeys(view.Items)
+	} else {
+		page.Forms = quizForms(view.Items)
 	}
 	s.render(w, r, "quiz-detail", page, http.StatusOK)
+}
+
+// quizQuestion reads the question the path names, or answers why it cannot.
+func (s server) quizQuestion(w http.ResponseWriter, r *http.Request) (predictions.QuizDetail, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		http.NotFound(w, r)
+		return predictions.QuizDetail{}, false
+	}
+	detail, err := s.quiz.QuizQuestionByID(r.Context(), id)
+	if errors.Is(err, predictions.ErrQuizNotFound) {
+		http.NotFound(w, r)
+		return predictions.QuizDetail{}, false
+	}
+	if err != nil {
+		http.Error(w, "문제를 불러오지 못했습니다.", http.StatusServiceUnavailable)
+		return predictions.QuizDetail{}, false
+	}
+	return detail, true
 }
 
 // quizPage is one question's page, all of it built from QuizView, the only form
@@ -86,6 +142,7 @@ type quizPage struct {
 	ChartNotes []string
 	Cards      []quizCard
 	Keys       []quizKeyView
+	Forms      []quizForm
 }
 
 func (s server) quizRate(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,447 @@
+package board
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
+)
+
+// The answer sheet of an unrevealed question (hk 9318). Forms are built from
+// predictions.QuizView, which holds no key before the reveal, and an answer is
+// saved with the store call quiz_answer_record makes.
+
+// quizAnswerBytes bounds one posted answer: two texts of MaxQuizText bytes,
+// percent-encoded, and the picked bars.
+const quizAnswerBytes = 64 << 10
+
+type quizValue struct {
+	Value, Text string
+	Checked     bool
+}
+
+type quizPickedBar struct {
+	T           int64
+	Time, Price string
+}
+
+// quizForm is one item's form, filled with the operator's current answer.
+type quizForm struct {
+	Seq            int
+	Kind, KindText string
+	Saved          bool
+
+	Values     []quizValue // yes_no and choice options, plan decisions, outcome directions
+	FirstHits  []quizValue // outcome_guess, when the item asks
+	FieldText  string      // level
+	Price      string      // level
+	Entry      string      // plan
+	Stop       string
+	TP1, TP2   string
+	R          string
+	Concept    string // identify
+	Rationale  string
+	Bars       []quizPickedBar
+	AnswerText string // free
+}
+
+// quizStoredAnswer reads any stored answer; each kind fills its own fields.
+type quizStoredAnswer struct {
+	Concept   string                   `json:"concept"`
+	Anchors   []predictions.QuizAnchor `json:"anchors"`
+	Field     string                   `json:"field"`
+	Price     string                   `json:"price"`
+	Value     *bool                    `json:"value"`
+	Correct   []int                    `json:"correct"`
+	Entry     string                   `json:"entry"`
+	Stop      string                   `json:"stop"`
+	TP1       string                   `json:"tp1"`
+	TP2       string                   `json:"tp2"`
+	R         string                   `json:"r"`
+	Decision  string                   `json:"decision"`
+	Text      string                   `json:"text"`
+	Direction string                   `json:"direction"`
+	FirstHit  string                   `json:"first_hit"`
+}
+
+// quizLatestAnswer is the item's current answer: the last one made before the
+// reveal.
+func quizLatestAnswer(item predictions.QuizItemView) (predictions.QuizAnswerView, bool) {
+	for i := len(item.Answers) - 1; i >= 0; i-- {
+		if !item.Answers[i].AfterReveal {
+			return item.Answers[i], true
+		}
+	}
+	return predictions.QuizAnswerView{}, false
+}
+
+func quizValues(table map[string]string, chosen string, keys ...string) []quizValue {
+	out := make([]quizValue, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, quizValue{Value: k, Text: quizText(table, k), Checked: k == chosen})
+	}
+	return out
+}
+
+func quizForms(items []predictions.QuizItemView) []quizForm {
+	out := make([]quizForm, 0, len(items))
+	for _, item := range items {
+		f := quizForm{Seq: item.Seq, Kind: item.Kind, KindText: quizText(quizKindText, item.Kind)}
+		var a quizStoredAnswer
+		answer, saved := quizLatestAnswer(item)
+		if saved && json.Unmarshal(answer.Answer, &a) == nil {
+			f.Saved = true
+			if answer.Rationale != nil {
+				f.Rationale = *answer.Rationale
+			}
+		}
+		switch item.Kind {
+		case predictions.QuizYesNo:
+			chosen := ""
+			if a.Value != nil {
+				chosen = strconv.FormatBool(*a.Value)
+			}
+			f.Values = quizValues(map[string]string{"true": "예", "false": "아니요"}, chosen, "true", "false")
+		case predictions.QuizChoice:
+			for i, option := range item.Ask.Options {
+				f.Values = append(f.Values, quizValue{Value: strconv.Itoa(i),
+					Text: fmt.Sprintf("%d번 %s", i+1, option), Checked: slices.Contains(a.Correct, i)})
+			}
+		case predictions.QuizLevel:
+			f.FieldText, f.Price = quizText(quizFieldText, item.Ask.Field), a.Price
+		case predictions.QuizPlan:
+			f.Entry, f.Stop, f.TP1, f.TP2 = a.Entry, a.Stop, a.TP1, a.TP2
+			f.R = quizPlanKey{Entry: a.Entry, Stop: a.Stop, TP1: a.TP1}.reward()
+			f.Values = quizValues(quizDecisionText, a.Decision, "enter", "wait", "pass")
+		case predictions.QuizIdentify:
+			f.Concept = a.Concept
+			for _, anchor := range a.Anchors {
+				f.Bars = append(f.Bars, quizPickedBar{T: anchor.BarOpenAt.Unix(), Time: quizBarTime(anchor.BarOpenAt), Price: anchor.Price})
+			}
+		case predictions.QuizFree:
+			f.AnswerText = a.Text
+		case predictions.QuizOutcomeGuess:
+			f.Values = quizValues(quizDirectionText, a.Direction, "up", "down", "range")
+			if slices.Contains(item.Ask.Fields, "first_hit") {
+				f.FirstHits = quizValues(quizFirstHitText, a.FirstHit, "target", "stop", "none")
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// quizNumber drops the separators a phone user may type into a price.
+func quizNumber(s string) string {
+	return strings.NewReplacer(",", "", " ", "").Replace(strings.TrimSpace(s))
+}
+
+// quizFormAnswer is the posted form as the answer JSON of the item's kind. The
+// store validates it.
+func quizFormAnswer(item predictions.QuizItemView, form url.Values) (json.RawMessage, error) {
+	set := func(m map[string]any, name, value string) {
+		if value != "" {
+			m[name] = value
+		}
+	}
+	answer := map[string]any{}
+	switch item.Kind {
+	case predictions.QuizYesNo:
+		if v, err := strconv.ParseBool(form.Get("value")); err == nil {
+			answer["value"] = v
+		}
+	case predictions.QuizChoice:
+		picked := []int{}
+		for _, text := range form["correct"] {
+			n, err := strconv.Atoi(text)
+			if err != nil {
+				return nil, predictions.ErrInvalid
+			}
+			picked = append(picked, n)
+		}
+		answer["correct"] = picked
+	case predictions.QuizLevel:
+		answer["field"], answer["price"] = item.Ask.Field, quizNumber(form.Get("price"))
+	case predictions.QuizPlan:
+		for _, name := range []string{"entry", "stop", "tp1", "tp2"} {
+			set(answer, name, quizNumber(form.Get(name)))
+		}
+		set(answer, "decision", form.Get("decision"))
+		if !slices.Contains(item.Ask.Fields, "r") {
+			break
+		}
+		// The key asks for R: it is the one the page shows, from these prices.
+		// The prices are checked first, so only plain decimals are divided.
+		raw, err := json.Marshal(answer)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := predictions.NormalizedQuizAnswer(item.Kind, nil, raw); err != nil {
+			return nil, err
+		}
+		text := func(name string) string { s, _ := answer[name].(string); return s }
+		if r := (quizPlanKey{Entry: text("entry"), Stop: text("stop"), TP1: text("tp1")}).reward(); r != "0" {
+			set(answer, "r", r)
+		}
+	case predictions.QuizIdentify:
+		concept := form.Get("concept")
+		if concept == "other" {
+			concept = strings.TrimSpace(form.Get("concept_other"))
+		}
+		prices := form["bar_price"]
+		anchors := []predictions.QuizAnchor{}
+		for i, text := range form["bar"] {
+			t, err := strconv.ParseInt(text, 10, 64)
+			if err != nil || t <= 0 || len(prices) != len(form["bar"]) {
+				return nil, predictions.ErrInvalid
+			}
+			anchors = append(anchors, predictions.QuizAnchor{BarOpenAt: time.Unix(t, 0).UTC(), Price: quizNumber(prices[i])})
+		}
+		if len(anchors) > predictions.MaxQuizAnchors {
+			return nil, predictions.ErrInvalid
+		}
+		answer["concept"], answer["anchors"] = concept, anchors
+	case predictions.QuizFree:
+		answer["text"] = form.Get("text")
+	case predictions.QuizOutcomeGuess:
+		set(answer, "direction", form.Get("direction"))
+		set(answer, "first_hit", form.Get("first_hit"))
+	}
+	return json.Marshal(answer)
+}
+
+// quizInvalidText says in Korean what the store refused, by kind.
+var quizInvalidText = map[string]string{
+	predictions.QuizYesNo:        "예 또는 아니요를 고르세요.",
+	predictions.QuizChoice:       "보기를 하나 이상 고르세요.",
+	predictions.QuizLevel:        "가격은 0보다 큰 숫자로 입력하세요.",
+	predictions.QuizPlan:         "가격은 0보다 큰 숫자로, 결정은 진입·대기·패스 중 하나로 입력하세요.",
+	predictions.QuizIdentify:     "개념(영문 소문자·숫자·_), 고른 이유(4000바이트까지), 봉(20개까지)과 가격을 확인하세요.",
+	predictions.QuizFree:         "답을 4000바이트까지 입력하세요.",
+	predictions.QuizOutcomeGuess: "방향을 고르세요.",
+}
+
+const quizRevealedText = "이미 공개한 문제라 답을 바꿀 수 없습니다."
+
+// quizSaved answers one save: saved or not, with the line the page shows.
+func quizSaved(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Saved   bool   `json:"saved"`
+		Message string `json:"message"`
+	}{status == http.StatusOK, message})
+}
+
+func (s server) quizAnswer(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		quizSaved(w, http.StatusForbidden, "다른 사이트에서 답을 저장할 수 없습니다.")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, quizAnswerBytes)
+	if err := r.ParseForm(); err != nil {
+		quizSaved(w, http.StatusBadRequest, "답 양식을 읽을 수 없습니다.")
+		return
+	}
+	detail, ok := s.quizQuestion(w, r)
+	if !ok {
+		return
+	}
+	view := detail.View()
+	if view.RevealedAt != nil {
+		quizSaved(w, http.StatusConflict, quizRevealedText)
+		return
+	}
+	seq, _ := strconv.Atoi(r.PostForm.Get("item"))
+	i := slices.IndexFunc(view.Items, func(item predictions.QuizItemView) bool { return item.Seq == seq })
+	if i < 0 {
+		quizSaved(w, http.StatusNotFound, "없는 문항입니다.")
+		return
+	}
+	item := view.Items[i]
+	answer := predictions.QuizAnswer{QuestionID: view.ID, ItemSeq: seq, AnsweredBy: predictions.AnsweredByOperator}
+	if item.Kind == predictions.QuizIdentify {
+		answer.Rationale = strings.TrimSpace(r.PostForm.Get("rationale"))
+	}
+	var err error
+	var row predictions.QuizAnswerRow
+	if answer.Answer, err = quizFormAnswer(item, r.PostForm); err == nil {
+		row, err = s.quiz.InsertQuizAnswer(r.Context(), answer)
+	}
+	var rejected *predictions.Rejected
+	switch {
+	case errors.Is(err, predictions.ErrInvalid) || errors.As(err, &rejected):
+		quizSaved(w, http.StatusBadRequest, quizInvalidText[item.Kind])
+	case err != nil:
+		quizSaved(w, http.StatusServiceUnavailable, "답을 저장하지 못했습니다. 잠시 뒤 다시 저장하세요.")
+	case row.AfterReveal:
+		// A reveal landed between the read above and the insert.
+		quizSaved(w, http.StatusConflict, quizRevealedText)
+	default:
+		quizSaved(w, http.StatusOK, "저장됨 "+row.CreatedAt.In(quizZone).Format("15:04:05")+" KST")
+	}
+}
+
+type quizRevealPage struct {
+	ID     int64
+	Prompt string
+	Items  []quizForm
+	// Unguessed are the outcome_guess items with no answer, as quiz_reveal warns.
+	Unguessed []int
+}
+
+// quizRevealConfirm asks before the reveal, showing what is stored so far.
+func (s server) quizRevealConfirm(w http.ResponseWriter, r *http.Request) {
+	detail, ok := s.quizQuestion(w, r)
+	if !ok {
+		return
+	}
+	view := detail.View()
+	if view.RevealedAt != nil {
+		http.Redirect(w, r, fmt.Sprintf("/quiz/%d", view.ID), http.StatusSeeOther)
+		return
+	}
+	w.Header().Set("Referrer-Policy", "same-origin")
+	s.render(w, r, "quiz-reveal", quizRevealPage{
+		ID: view.ID, Prompt: view.Prompt, Items: quizForms(view.Items), Unguessed: detail.UnguessedOutcomes(),
+	}, http.StatusOK)
+}
+
+func (s server) quizRevealAct(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		http.Error(w, "다른 사이트에서 문제를 공개할 수 없습니다.", http.StatusForbidden)
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		http.NotFound(w, r)
+		return
+	}
+	reveal := s.quizReveal
+	if reveal == nil {
+		reveal = s.quiz.RevealQuizQuestion
+	}
+	// A closed tab must not cancel a reveal the operator has confirmed.
+	_, _, err = reveal(context.WithoutCancel(r.Context()), id)
+	switch {
+	case errors.Is(err, predictions.ErrQuizNotFound):
+		http.NotFound(w, r)
+	case err != nil:
+		http.Error(w, "문제를 공개하지 못했습니다. 잠시 뒤 문제 화면에서 다시 시도하세요.", http.StatusServiceUnavailable)
+	default:
+		http.Redirect(w, r, fmt.Sprintf("/quiz/%d", id), http.StatusSeeOther)
+	}
+}
+
+var (
+	quizResultText = map[string]string{
+		predictions.ResultCorrect: "맞음", predictions.ResultPartial: "부분 정답",
+		predictions.ResultIncorrect: "틀림", predictions.ResultUngraded: "채점 안 됨",
+	}
+	quizGraderText = map[string]string{
+		predictions.GraderAuto: "자동 채점", predictions.GraderClaude: "Claude 채점", predictions.GraderOperator: "운영자 채점",
+	}
+)
+
+type quizGradeView struct{ Result, Class, Reason, Grader string }
+
+// quizGrade is the current grade of an answer of a revealed question.
+func quizGrade(a predictions.QuizAnswerView) *quizGradeView {
+	g := &quizGradeView{Result: quizText(quizResultText, a.Result), Class: a.Result}
+	if n := len(a.Grades); n > 0 {
+		last := a.Grades[n-1]
+		g.Grader = quizText(quizGraderText, last.Grader)
+		if last.Reason != nil {
+			g.Reason = *last.Reason
+		}
+	}
+	return g
+}
+
+// quizAnswerRows reads the operator's answer as Korean lines.
+func quizAnswerRows(item predictions.QuizItemView, answer predictions.QuizAnswerView) []quizRow {
+	var a quizStoredAnswer
+	if json.Unmarshal(answer.Answer, &a) != nil {
+		return []quizRow{{"답", "저장된 답을 읽을 수 없습니다."}}
+	}
+	var rows []quizRow
+	add := func(name, value string) {
+		if value != "" {
+			rows = append(rows, quizRow{name, value})
+		}
+	}
+	price := func(name, value string) {
+		if value != "" {
+			add(name, quizPrice(value))
+		}
+	}
+	switch item.Kind {
+	case predictions.QuizIdentify:
+		add("개념", quizText(quizConceptText, a.Concept))
+		for i, anchor := range a.Anchors {
+			value := quizBarTime(anchor.BarOpenAt)
+			if anchor.Price != "" {
+				value += " · " + quizPrice(anchor.Price)
+			}
+			add(fmt.Sprintf("위치 %d", i+1), value)
+		}
+	case predictions.QuizLevel:
+		price(quizText(quizFieldText, a.Field), a.Price)
+	case predictions.QuizYesNo:
+		if a.Value != nil {
+			add("답", map[bool]string{true: "예", false: "아니요"}[*a.Value])
+		}
+	case predictions.QuizChoice:
+		for _, i := range a.Correct {
+			if i >= 0 && i < len(item.Ask.Options) {
+				add(fmt.Sprintf("고른 %d번", i+1), item.Ask.Options[i])
+			}
+		}
+	case predictions.QuizPlan:
+		add("결정", quizText(quizDecisionText, a.Decision))
+		price("진입", a.Entry)
+		price("손절", a.Stop)
+		price("1차 목표", a.TP1)
+		price("2차 목표", a.TP2)
+		add("손익비(R)", a.R)
+	case predictions.QuizFree:
+		add("서술", a.Text)
+	case predictions.QuizOutcomeGuess:
+		add("방향", quizText(quizDirectionText, a.Direction))
+		add("먼저 닿는 곳", quizText(quizFirstHitText, a.FirstHit))
+	}
+	if answer.Rationale != nil {
+		add("이유", *answer.Rationale)
+	}
+	return rows
+}
+
+// quizScore counts the current grade of each item's answer.
+func quizScore(items []predictions.QuizItemView) string {
+	counts := map[string]int{}
+	for _, item := range items {
+		result := ""
+		if answer, ok := quizLatestAnswer(item); ok {
+			result = answer.Result
+		}
+		counts[result]++
+	}
+	parts := []string{fmt.Sprintf("맞음 %d/%d", counts[predictions.ResultCorrect], len(items))}
+	for _, p := range []struct{ result, name string }{
+		{predictions.ResultPartial, "부분 정답"}, {predictions.ResultIncorrect, "틀림"},
+		{predictions.ResultUngraded, "채점 안 됨"}, {"", "답 없음"},
+	} {
+		if n := counts[p.result]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", p.name, n))
+		}
+	}
+	return strings.Join(parts, " · ")
+}

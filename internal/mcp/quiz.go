@@ -258,6 +258,23 @@ func quizIDSchema() *jsonschema.Schema {
 	return closedObject([]string{"question_id"}, map[string]*jsonschema.Schema{"question_id": quizIDProp("The question.")})
 }
 
+// QuizRevealStore writes a question's one reveal and its automatic grades.
+type QuizRevealStore interface {
+	RevealQuizQuestion(context.Context, int64) (predictions.QuizDetail, bool, error)
+}
+
+// RevealQuiz is the one reveal path: quiz_reveal and the board's reveal button
+// both call it. The stored bars that decide first_hit parts come from the same
+// readers as the save-time bar check, read within one bounded window.
+func RevealQuiz(ctx context.Context, store QuizRevealStore, retro Retro, chart chartapi.Source, id int64) (predictions.QuizDetail, bool, error) {
+	barCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	barCtx = predictions.WithBarLookup(barCtx, func(ctx context.Context, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
+		return storedQuizBar(ctx, retro, chart, symbol, tf, open)
+	})
+	return store.RevealQuizQuestion(barCtx, id)
+}
+
 type quizRevealOut struct {
 	AlreadyRevealed bool                 `json:"already_revealed"`
 	Warnings        []string             `json:"warnings"`
@@ -274,14 +291,7 @@ func registerQuizReveal(s *gmcp.Server, store QuizStore, retro Retro, chart char
 		InputSchema: quizIDSchema(),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizIDIn) (*gmcp.CallToolResult, any, error) {
-		// The stored bars that decide first_hit parts come from the same readers
-		// as the save-time bar check, read within one bounded window.
-		barCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
-		barCtx = predictions.WithBarLookup(barCtx, func(ctx context.Context, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
-			return storedQuizBar(ctx, retro, chart, symbol, tf, open)
-		})
-		detail, revealedNow, err := store.RevealQuizQuestion(barCtx, in.QuestionID)
+		detail, revealedNow, err := RevealQuiz(ctx, store, retro, chart, in.QuestionID)
 		if err != nil {
 			return nil, nil, quizStoreError(err)
 		}

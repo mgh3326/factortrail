@@ -503,6 +503,24 @@ header nav { display: flex; gap: 1rem; }
 .quiz-key { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .75rem; margin: .4rem 0; }
 .quiz-key dd { margin: 0; overflow-wrap: anywhere; }
 .quiz-evidence { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
+.quiz-compare { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+.quiz-compare h3 { margin: .4rem 0 0; font-size: .875rem; }
+.quiz-mine { display: grid; grid-template-columns: max-content 1fr; gap: .2rem .75rem; margin: .4rem 0; }
+.quiz-mine dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.quiz-grade { overflow-wrap: anywhere; }
+.quiz-grade-correct strong { color: var(--hit); }
+.quiz-grade-partial strong { color: var(--drawn); }
+.quiz-grade-incorrect strong { color: var(--miss); }
+.quiz-answer { margin: .75rem 0; }
+.quiz-answer fieldset { display: grid; gap: .5rem; border: 1px solid var(--border); padding: .6rem; min-width: 0; }
+.quiz-answer label { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-height: 44px; overflow-wrap: anywhere; }
+.quiz-answer input:not([type="radio"]):not([type="checkbox"]), .quiz-answer select, .quiz-answer textarea { flex: 1 1 10rem; min-width: 0; font-size: 1rem; min-height: 44px; }
+.quiz-answer input, .quiz-answer textarea, .quiz-answer select { scroll-margin-top: 45vh; }
+.quiz-answer button, .quiz-reveal button { min-height: 44px; }
+.quiz-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
+.quiz-bars li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.quiz-save[data-state="failed"], .quiz-save[data-state="incomplete"], .quiz-reveal-warning { color: var(--miss); }
+.quiz-save[data-state="saved"] { color: var(--hit); }
 /* On a phone the chart stays in view while its cards are read and tapped. */
 @media (max-width: 599.98px) and (min-height: 600px) {
   .quiz-chart { position: sticky; top: 0; z-index: 2; }

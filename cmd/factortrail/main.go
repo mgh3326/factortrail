@@ -391,6 +391,18 @@ func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error)
 	})
 }
 
+// quizRevealOptions binds the board's reveal button to quiz_reveal's path.
+// With no stored-bar reader it stays unbound: that path would leave first_hit
+// parts ungraded for good, while the store alone refuses such a question.
+func quizRevealOptions(store mcp.QuizRevealStore, retro mcp.Retro, chart chartapi.Source) []board.Option {
+	if retro == nil && chart == nil {
+		return nil
+	}
+	return []board.Option{board.WithQuizReveal(func(ctx context.Context, id int64) (predictions.QuizDetail, bool, error) {
+		return mcp.RevealQuiz(ctx, store, retro, chart, id)
+	})}
+}
+
 func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, metrics *observe.Metrics, errs *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres, usages ...*collectionusage.Usage) (http.Handler, error) {
 	usage := collectionusage.Default
 	if len(usages) > 0 && usages[0] != nil {
@@ -459,6 +471,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	var chartStore *predictions.Store
 	var criteriaStore mcp.CriteriaStore
 	var mock criterionresults.MockSource
+	var quizRetro mcp.Retro
 	if cfg.PredictionsDSN != "" {
 		chartStore, err = predictions.Open(ctx, cfg.PredictionsDSN)
 		if err != nil {
@@ -476,7 +489,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		calendar = minuteSessionAdapter{provider: provider, latest: true}
 		rsiCalendar = minuteSessionAdapter{provider: provider}
 		stored = provider
-		mock = observe.NewObservedUpstream(provider, metrics, errs)
+		upstream := observe.NewObservedUpstream(provider, metrics, errs)
+		mock, quizRetro = upstream, upstream
 		krxCalendar := newKRXSessionCalendar(provider)
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
@@ -497,6 +511,9 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxCalendar)
 		}
+	}
+	if chartStore != nil {
+		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient)...)
 	}
 	// The criterion page and criterion_results read through one reader.
 	var criterionResults mcp.CriterionResultsReader

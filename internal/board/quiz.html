@@ -1,16 +1,16 @@
 {{define "quiz-nav"}}
 <nav class="switch" aria-label="퀴즈 메뉴">
-  <a href="/quiz">공개된 문제</a>
+  <a href="/quiz">문제 목록</a>
   <a href="/quiz/writers">작성자 통계</a>
 </nav>
 {{end}}
 
 {{define "quiz-list"}}
-{{template "start" "공개된 퀴즈"}}
-<h1>공개된 퀴즈</h1>
+{{template "start" "퀴즈"}}
+<h1>퀴즈</h1>
 {{template "quiz-nav"}}
 <ul>
-  {{range .}}<li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}} · {{.Author}}</li>{{else}}<li>공개된 문제가 없습니다.</li>{{end}}
+  {{range .}}<li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}}{{with .Author}} · {{.}}{{end}} · <strong>{{.Status}}</strong></li>{{else}}<li>저장된 문제가 없습니다.</li>{{end}}
 </ul>
 {{template "end"}}
 {{end}}
@@ -43,17 +43,27 @@
     {{end}}
   </ol>
   {{end}}
+  {{if not .RevealedAt}}{{template "quiz-answers" .}}{{end}}
 </section>
 {{with .Chart}}<p class="muted chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>
 <script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
 <script defer src="{{asset "quiz-chart.js"}}"></script>{{end}}
+{{if not .RevealedAt}}<script defer src="{{asset "quiz-answer.js"}}"></script>{{end}}
 {{if .RevealedAt}}
 <section>
   <h2>정답과 근거</h2>
   <ol>
     {{range .Keys}}
     <li><strong>{{.Concept}}</strong> <span class="muted">{{.Kind}}</span>
-      <dl class="quiz-key">{{range .Rows}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
+      <div class="quiz-compare">
+        <div><h3>정답</h3>
+          <dl class="quiz-key">{{range .Rows}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
+        </div>
+        <div><h3>내 답</h3>
+          {{if .Mine}}<dl class="quiz-mine">{{range .Mine}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>{{else}}<p class="muted">답하지 않았습니다.</p>{{end}}
+        </div>
+      </div>
+      {{with .Grade}}<p class="quiz-grade quiz-grade-{{.Class}}"><strong>채점: {{.Result}}</strong>{{with .Reason}} · {{.}}{{end}}{{with .Grader}} <span class="muted">({{.}})</span>{{end}}</p>{{end}}
       {{with .Explanation}}<p class="quiz-explanation">{{.}}</p>{{end}}
       <details><summary>근거 봉 (저장 원문)</summary><pre class="quiz-evidence">{{printf "%s" .Evidence}}</pre></details>
     </li>
@@ -76,7 +86,7 @@
     <button type="submit">평가 저장</button>
   </form>
 </section>
-{{else}}<p>문제가 아직 공개되지 않았습니다.</p>{{end}}
+{{end}}
 {{template "end"}}
 {{end}}
 
@@ -105,5 +115,73 @@
 </table>
 </div>
 {{else}}<p>선택한 기간에 저장되거나 거절된 문제가 없습니다.</p>{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "quiz-answers"}}
+<section class="quiz-answers">
+  <h2>답 작성</h2>
+  <p class="muted">바꾸면 바로 저장됩니다. 공개하기 전까지는 다시 고칠 수 있습니다.</p>
+  <noscript><p class="muted">답을 저장하려면 JavaScript가 필요합니다.</p></noscript>
+  {{range .Forms}}
+  <form method="post" action="/quiz/{{$.ID}}/answer" class="journal-form quiz-answer" data-kind="{{.Kind}}" data-seq="{{.Seq}}"{{if .Saved}} data-saved{{end}} autocomplete="off">
+    <input type="hidden" name="item" value="{{.Seq}}">
+    <fieldset>
+      <legend>{{.Seq}}번 · {{.KindText}}</legend>
+      {{if eq .Kind "yes_no"}}
+        {{range .Values}}<label><input type="radio" name="value" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
+      {{else if eq .Kind "choice"}}
+        {{range .Values}}<label><input type="checkbox" name="correct" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
+      {{else if eq .Kind "level"}}
+        <label>{{.FieldText}} <input type="text" name="price" inputmode="decimal" value="{{.Price}}"></label>
+      {{else if eq .Kind "plan"}}
+        <label>진입가 <input type="text" name="entry" inputmode="decimal" value="{{.Entry}}"></label>
+        <label>손절가 <input type="text" name="stop" inputmode="decimal" value="{{.Stop}}"></label>
+        <label>1차 목표 <input type="text" name="tp1" inputmode="decimal" value="{{.TP1}}"></label>
+        <label>2차 목표 <input type="text" name="tp2" inputmode="decimal" value="{{.TP2}}"></label>
+        <p>R (1차 목표까지의 보상 ÷ 위험): <output class="quiz-r">{{if .R}}{{.R}}{{else}}—{{end}}</output></p>
+        {{range .Values}}<label><input type="radio" name="decision" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
+      {{else if eq .Kind "identify"}}
+        <label>개념 <select name="concept" data-value="{{.Concept}}"><option value="">개념 선택</option>{{with .Concept}}<option value="{{.}}" selected>{{.}}</option>{{end}}</select></label>
+        <label class="quiz-other" hidden>직접 입력 <input type="text" name="concept_other" maxlength="41" autocapitalize="none" spellcheck="false" placeholder="english_name"></label>
+        <button type="button" class="quiz-pick" data-pick aria-pressed="false">차트에서 봉 고르기</button>
+        <ul class="quiz-bars">
+          {{range .Bars}}<li data-t="{{.T}}"><input type="hidden" name="bar" value="{{.T}}"><span>{{.Time}}</span> <input type="text" name="bar_price" inputmode="decimal" placeholder="가격(선택)" value="{{.Price}}"> <button type="button" data-remove>빼기</button></li>{{end}}
+        </ul>
+        <label>고른 이유 <textarea name="rationale" maxlength="1300">{{.Rationale}}</textarea></label>
+      {{else if eq .Kind "free"}}
+        <label>서술 <textarea name="text" maxlength="1300">{{.AnswerText}}</textarea></label>
+      {{else if eq .Kind "outcome_guess"}}
+        <p>방향</p>
+        {{range .Values}}<label><input type="radio" name="direction" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
+        {{with .FirstHits}}<p>먼저 닿는 곳</p>
+        {{range .}}<label><input type="radio" name="first_hit" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}{{end}}
+      {{end}}
+    </fieldset>
+    <p class="quiz-save muted" role="status">{{if .Saved}}저장된 답이 있습니다.{{else}}아직 답하지 않았습니다.{{end}}</p>
+    <button type="button" class="quiz-retry" data-retry hidden>다시 저장</button>
+  </form>
+  {{end}}
+  <form method="get" action="/quiz/{{.ID}}/reveal" class="quiz-reveal">
+    <button type="submit">공개하기</button>
+  </form>
+  <p class="quiz-reveal-warning" role="alert" hidden></p>
+</section>
+{{end}}
+
+{{define "quiz-reveal"}}
+{{template "start" "퀴즈 공개"}}
+<h1>퀴즈 문제 {{.ID}} 공개</h1>
+{{template "quiz-nav"}}
+<p class="quiz-prompt">{{.Prompt}}</p>
+<ul>
+  {{range .Items}}<li>{{.Seq}}번 · {{.KindText}} — {{if .Saved}}답 저장됨{{else}}답 없음{{end}}</li>{{end}}
+</ul>
+{{range .Unguessed}}<p role="status">{{.}}번 문항(결과 예상)에는 저장된 예상이 없습니다.</p>{{end}}
+<p role="alert"><strong>공개하면 답을 더 이상 바꿀 수 없습니다. 공개할까요?</strong></p>
+<form method="post" action="/quiz/{{.ID}}/reveal" class="quiz-reveal">
+  <button type="submit">네, 공개합니다</button>
+</form>
+<p><a href="/quiz/{{.ID}}">돌아가서 답 고치기</a></p>
 {{template "end"}}
 {{end}}
