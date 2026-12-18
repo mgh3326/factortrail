@@ -142,3 +142,44 @@ func TestIdentifyAnswerIgnoresEvidenceFields(t *testing.T) {
 		t.Errorf("key anchor with kind: err = %v", err)
 	}
 }
+
+// The bar, price and count rules hold wherever an anchor is read: evidence, an
+// identify key and an identify answer.
+func TestQuizAnchorRulesOnEveryPath(t *testing.T) {
+	key := normalizedKey(t, QuizResolved, QuizIdentify, identifyKeyJSON)
+	paths := map[string]func(anchors string) (json.RawMessage, error){
+		"evidence": func(anchors string) (json.RawMessage, error) {
+			out, err := evidenceQuiz(anchors).Normalized()
+			if err != nil {
+				return nil, err
+			}
+			return out.Items[0].Evidence, nil
+		},
+		"identify key": func(anchors string) (json.RawMessage, error) {
+			out, err := testQuiz(quizItem("order_block", QuizIdentify, `{"concept":"order_block","anchors":[`+anchors+`]}`)).Normalized()
+			if err != nil {
+				return nil, err
+			}
+			return out.Items[0].AnswerKey, nil
+		},
+		"identify answer": func(anchors string) (json.RawMessage, error) {
+			return NormalizedQuizAnswer(QuizIdentify, key, json.RawMessage(`{"concept":"order_block","anchors":[`+anchors+`]}`))
+		},
+	}
+	for path, normalize := range paths {
+		for name, tc := range map[string]struct{ anchors, want string }{
+			"no bar_open_at":     {`{"price":"100"}`, "needs bar_open_at"},
+			"fraction of second": {`{"bar_open_at":"2026-03-01T00:00:00.5Z"}`, "whole seconds"},
+			"negative price":     {anchorJSON(`,"price":"-1"`), "price must be a positive decimal string"},
+			"too many":           {strings.TrimSuffix(strings.Repeat(anchorJSON("")+",", MaxQuizAnchors+1), ","), "at most 20 anchors"},
+		} {
+			if _, err := normalize(tc.anchors); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s, %s: err = %v, want %q", path, name, err, tc.want)
+			}
+		}
+		out, err := normalize(`{"bar_open_at":"2026-03-01T09:00:00+09:00"}`)
+		if err != nil || !strings.Contains(string(out), `"2026-03-01T00:00:00Z"`) {
+			t.Errorf("%s, zoned time = %s, %v", path, out, err)
+		}
+	}
+}
