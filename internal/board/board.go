@@ -27,7 +27,7 @@ import (
 const pageSize = 20
 const maxFilterLength = 256
 
-//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/journal.js assets/journal-calculator.js assets/quiz-chart.js assets/quiz-answer.js assets/lightweight-charts.standalone.production.js
+//go:embed *.html assets/app.css assets/htmx.min.js assets/run-notice.js assets/latest-refresh.js assets/kr-research.js assets/chart.js assets/list-risk-reward.js assets/journal.js assets/journal-calculator.js assets/quiz-chart.js assets/quiz-answer.js assets/quiz-whatif.js assets/lightweight-charts.standalone.production.js
 var files embed.FS
 
 type Source interface {

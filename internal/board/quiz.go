@@ -57,6 +57,7 @@ func (s server) quizRoutes(mux *http.ServeMux) {
 	route("POST /quiz/{id}/answer", "quiz.answer", s.quizAnswer)
 	route("GET /quiz/{id}/reveal", "quiz.reveal.confirm", s.quizRevealConfirm)
 	route("POST /quiz/{id}/reveal", "quiz.reveal", s.quizRevealAct)
+	route("POST /quiz/size", "quiz.size", s.quizSize)
 }
 
 // quizListReads bounds the question reads the list makes at once for scores.
@@ -106,10 +107,20 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 	view := detail.View()
 	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil}
 	page.Chart, page.ChartNotes = s.quizChartFor(r.Context(), view, nowFunc())
+	panels := quizWhatIfs(view, page.Chart)
+	page.HasWhatIf = len(panels) > 0
 	if view.RevealedAt != nil {
 		page.Cards, page.Keys = quizCards(view.Items), quizKeys(view.Items)
+		for _, item := range view.Items {
+			if panel := panels[item.Seq]; panel != nil {
+				page.WhatIfs = append(page.WhatIfs, panel)
+			}
+		}
 	} else {
 		page.Forms = quizForms(view.Items)
+		for i := range page.Forms {
+			page.Forms[i].WhatIf = panels[page.Forms[i].Seq]
+		}
 	}
 	s.render(w, r, "quiz-detail", page, http.StatusOK)
 }
@@ -143,6 +154,8 @@ type quizPage struct {
 	Cards      []quizCard
 	Keys       []quizKeyView
 	Forms      []quizForm
+	WhatIfs    []*quizWhatIf // after the reveal; before it each form has its own
+	HasWhatIf  bool
 }
 
 func (s server) quizRate(w http.ResponseWriter, r *http.Request) {

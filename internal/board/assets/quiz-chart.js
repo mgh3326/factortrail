@@ -1,7 +1,8 @@
 // Draws the chart of one quiz question (hk 9317) with TradingView Lightweight
 // Charts (vendored, Apache-2.0). The server decides what there is to draw:
 // before the reveal the seed holds bars only; after it, also the cutoff, the
-// numbered spots of the evidence anchors and the plan boxes.
+// numbered spots of the evidence anchors and the plan boxes. The what-if
+// panels (quiz-whatif.js) draw their own box in place of an item's.
 (() => {
   'use strict';
   const KST = 9 * 3600;
@@ -254,8 +255,15 @@
       ink: css('--ink', '#f0f4fa'),
     };
     const phone = Boolean(window.matchMedia && window.matchMedia('(max-width: 599.98px)').matches);
-    const prices = [...spots.flatMap((s) => [s.price, s.high]), ...plans.flatMap((p) => [p.entry, p.stop, p.tp1, p.tp2])]
+    // root.quizWhatIf maps an item to the box its what-if panel draws, or to
+    // null while the panel's values make no position.
+    const drawn = () => {
+      const own = root.quizWhatIf || {};
+      return [...plans.filter((p) => !(p.item in own)), ...Object.values(own).filter(Boolean)];
+    };
+    const pricesOf = () => [...spots.flatMap((s) => [s.price, s.high]), ...drawn().flatMap((p) => [p.entry, p.stop, p.tp1, p.tp2])]
       .filter(Boolean);
+    const prices = pricesOf();
     // The digits the prices need; stored decimals may carry trailing zeros.
     const decimals = Math.min(8, Math.max(0, ...[...data.bars.flatMap((b) => [b.o, b.h, b.l, b.c]), ...prices]
       .map((s) => (s && s.includes('.') ? s.split('.')[1].replace(/0+$/, '').length : 0))));
@@ -273,20 +281,21 @@
       // On a phone a vertical swipe stays the page's; a pinch zooms the chart.
       ...(phone ? { handleScroll: { horzTouchDrag: true, vertTouchDrag: false } } : {}),
     });
-    const values = prices.map(Number);
+    // Every spot and plan price stays on screen, reached by a bar or not.
+    const autoscale = (original) => {
+      const info = original();
+      const values = pricesOf().map(Number);
+      if (info?.priceRange && values.length) {
+        info.priceRange.minValue = Math.min(info.priceRange.minValue, ...values);
+        info.priceRange.maxValue = Math.max(info.priceRange.maxValue, ...values);
+      }
+      return info;
+    };
     const candles = chart.addCandlestickSeries({
       upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
       lastValueVisible: false, priceLineVisible: false,
       priceFormat: { type: 'custom', minMove: Math.pow(10, -decimals), formatter: (p) => group(p.toFixed(decimals)) },
-      // Every spot and plan price stays on screen, reached by a bar or not.
-      autoscaleInfoProvider: (original) => {
-        const info = original();
-        if (info?.priceRange && values.length) {
-          info.priceRange.minValue = Math.min(info.priceRange.minValue, ...values);
-          info.priceRange.maxValue = Math.max(info.priceRange.maxValue, ...values);
-        }
-        return info;
-      },
+      autoscaleInfoProvider: autoscale,
     });
     candles.setData(data.bars.map((b) => (b.s === 'ok' ? { time: b.t, open: +b.o, high: +b.h, low: +b.l, close: +b.c } : { time: b.t })));
 
@@ -309,7 +318,7 @@
           target.useMediaCoordinateSpace(({ context: ctx }) => {
             const at = view();
             const chosen = spots.find((s) => s.n === selected);
-            paintPlans(ctx, plans, chosen ? chosen.item : null, at, c);
+            paintPlans(ctx, drawn(), chosen ? chosen.item : null, at, c);
             if (data.cutoff_t) paintCutoff(ctx, data.cutoff_t, at, c);
             paintSpots(ctx, shapesOf(spots, data.bars, at), selected, c);
             // Before the reveal, the bars the answer sheet has picked.
@@ -325,7 +334,10 @@
       paneViews: () => [layer],
     });
 
-    root.quizRedraw = () => redraw();
+    root.quizRedraw = () => {
+      candles.applyOptions?.({ autoscaleInfoProvider: autoscale }); // rescale to the new prices
+      redraw();
+    };
 
     const list = root.querySelector('.quiz-cards');
     const cards = Array.from(root.querySelectorAll('.quiz-card'));
