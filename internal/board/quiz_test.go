@@ -98,3 +98,33 @@ func TestQuizBoardRatesOnlyRevealedQuestionsAndShowsWriterStats(t *testing.T) {
 		t.Fatalf("filter = %+v", store.filter)
 	}
 }
+
+type boardEvidenceFixture struct{ QuizStore }
+
+func (boardEvidenceFixture) QuizQuestionByID(_ context.Context, id int64) (predictions.QuizDetail, error) {
+	now := time.Now()
+	return predictions.QuizDetail{
+		Question:   predictions.QuizQuestionRow{ID: id, Prompt: "문제"},
+		RevealedAt: &now,
+		Items: []predictions.QuizItemRow{{Seq: 1, Concept: "fvg", Kind: predictions.QuizYesNo,
+			AnswerKey: []byte(`{"value":true}`),
+			Evidence:  []byte(`{"anchors":[{"bar_open_at":"2026-03-01T00:00:00Z","price":"100","price_high":"105","kind":"zone","label":"상승 <FVG> 박스"}]}`)}},
+	}, nil
+}
+
+func TestQuizBoardRevealShowsEvidenceFields(t *testing.T) {
+	h, err := New(&fixture{}, WithQuiz(boardEvidenceFixture{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "https://board.example/quiz/9", nil)
+	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com"}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	// The label is shown, escaped, with the rest of the anchor.
+	for _, want := range []string{"price_high", "105", "zone", "상승 &lt;FVG&gt; 박스"} {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("revealed detail lacks %q: %d %s", want, w.Code, w.Body.String())
+		}
+	}
+}
