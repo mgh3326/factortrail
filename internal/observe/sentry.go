@@ -1,11 +1,16 @@
 package observe
 
 import (
+	"container/list"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/getsentry/sentry-go"
@@ -39,6 +44,74 @@ type Errors struct {
 	client *sentry.Client
 	redact []string
 	traces bool
+	issues *issueLimiter
+}
+
+// Issue bound: one issue key sends at most issueBound error events in any
+// issueWindow, and at most maxIssues keys are tracked at once. The first
+// failure of a key is always sent. Errors held back are counted, and the next
+// event sent for that key carries the count in the suppressed_since_last tag.
+const (
+	issueBound  = 5
+	issueWindow = time.Hour
+	maxIssues   = 256
+)
+
+// issueLimiter applies the issue bound. Each tracked key keeps the send times
+// that fall inside the window, so any issueWindow holds at most issueBound
+// sends. Past maxIssues the least recently seen key is evicted.
+type issueLimiter struct {
+	mu    sync.Mutex
+	now   func() time.Time
+	order *list.List // front: most recently seen; values are *issue
+	byKey map[string]*list.Element
+}
+
+type issue struct {
+	key        string
+	sent       []time.Time // send times inside the window, oldest first
+	suppressed int         // errors held back since the last send
+}
+
+func newIssueLimiter(now func() time.Time) *issueLimiter {
+	return &issueLimiter{now: now, order: list.New(), byKey: make(map[string]*list.Element)}
+}
+
+// admit reports whether an error with this key is sent now. When it is, it
+// also returns how many errors with the key were held back since the last
+// send.
+func (l *issueLimiter) admit(key string) (send bool, suppressed int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	el, ok := l.byKey[key]
+	if ok {
+		l.order.MoveToFront(el)
+	} else {
+		if l.order.Len() >= maxIssues {
+			oldest := l.order.Back()
+			l.order.Remove(oldest)
+			delete(l.byKey, oldest.Value.(*issue).key)
+		}
+		el = l.order.PushFront(&issue{key: key})
+		l.byKey[key] = el
+	}
+	is := el.Value.(*issue)
+	inWindow := is.sent[:0]
+	for _, t := range is.sent {
+		if now.Sub(t) < issueWindow {
+			inWindow = append(inWindow, t)
+		}
+	}
+	is.sent = inWindow
+	if len(is.sent) >= issueBound {
+		is.suppressed++
+		return false, 0
+	}
+	is.sent = append(is.sent, now)
+	suppressed = is.suppressed
+	is.suppressed = 0
+	return true, suppressed
 }
 
 // NewErrors returns nil and no error when opts.DSN is empty. Otherwise it
@@ -48,6 +121,10 @@ type Errors struct {
 // literal in any text. Transactions get the same scrub, and their span names
 // are fixed stage names, route templates and integer counts.
 func NewErrors(opts SentryOptions) (*Errors, error) {
+	return newErrors(opts, time.Now)
+}
+
+func newErrors(opts SentryOptions, now func() time.Time) (*Errors, error) {
 	if opts.DSN == "" {
 		return nil, nil
 	}
@@ -75,7 +152,7 @@ func NewErrors(opts SentryOptions) (*Errors, error) {
 	if err != nil {
 		return nil, ErrInvalidDSN
 	}
-	return &Errors{client: client, redact: redact, traces: rate > 0}, nil
+	return &Errors{client: client, redact: redact, traces: rate > 0, issues: newIssueLimiter(now)}, nil
 }
 
 // tracing reports whether requests are sent as transactions. A nil *Errors
@@ -94,15 +171,38 @@ func (e *Errors) startTransaction(ctx context.Context, name string) (context.Con
 	return tx.Context(), tx
 }
 
-// CaptureError reports err with fixed tags. r, when non-nil, adds the request
-// shape, which scrubEvent then cleans. Nothing is sent when e is nil.
+// issueKey names the issue an error belongs to: its tags and its message as
+// they would be sent. Failures with the same route, class and text share a key
+// whatever request caused them.
+func (e *Errors) issueKey(err error, tags map[string]string) string {
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(tags)) {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(tags[k])
+		b.WriteByte(0)
+	}
+	b.WriteString(scrubText(err.Error(), e.redact))
+	return b.String()
+}
+
+// CaptureError reports err with fixed tags, subject to the issue bound. r, when
+// non-nil, adds the request shape, which scrubEvent then cleans. Nothing is sent
+// when e is nil.
 func (e *Errors) CaptureError(r *http.Request, err error, tags map[string]string) {
 	if e == nil || err == nil {
+		return
+	}
+	send, suppressed := e.issues.admit(e.issueKey(err, tags))
+	if !send {
 		return
 	}
 	scope := sentry.NewScope()
 	for k, v := range tags {
 		scope.SetTag(k, v)
+	}
+	if suppressed > 0 {
+		scope.SetTag("suppressed_since_last", strconv.Itoa(suppressed))
 	}
 	if r != nil {
 		scope.SetRequest(r)
