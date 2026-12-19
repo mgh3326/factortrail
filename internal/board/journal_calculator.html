@@ -2,6 +2,7 @@
 {{template "start" "손실 한도 계산기"}}
 <h1>손실 한도 계산기</h1>
 {{template "journal-navigation"}}
+{{template "journal-pause" .Pause}}
 <form id="journal-calculator" method="post" action="/journal/calculator" class="chart-pos-form">
   <div class="chart-pos-row">
     <label>계좌 규모 <input name="account" value="{{.Input.Account}}" inputmode="decimal" maxlength="48" required></label>

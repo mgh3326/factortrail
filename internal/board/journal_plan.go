@@ -133,3 +133,89 @@ func journalPlanComparisonRows(e predictions.TradeJournalEntry) []journalPlanCom
 		{"R", p.PlannedR, actualRText, rDifferent},
 	}
 }
+
+var journalFlagLabels = map[predictions.TradeJournalFlagKey]string{
+	predictions.JournalChase:        "추격 진입",
+	predictions.JournalLateStop:     "손절 지연",
+	predictions.JournalOversize:     "위험 한도 초과",
+	predictions.JournalUnplannedAdd: "계획 없는 추가 진입",
+}
+
+var journalFlagChecklistKeys = map[predictions.TradeJournalFlagKey]string{
+	predictions.JournalChase:        "no_chase",
+	predictions.JournalLateStop:     "stop_not_delayed",
+	predictions.JournalOversize:     "size_within_budget",
+	predictions.JournalUnplannedAdd: "no_unplanned_add",
+}
+
+var journalFlagStateLabels = map[predictions.TradeJournalFlagState]string{
+	predictions.JournalFlagRaised:  "기준 위반",
+	predictions.JournalFlagClear:   "위반 없음",
+	predictions.JournalFlagUnknown: "판단할 수 없음",
+}
+
+var journalFlagReasons = map[string]string{
+	"no_plan":                  "계획 없음",
+	"late_plan":                "계획이 진입 뒤에 기록됨",
+	"missing_fields":           "비교에 필요한 기록이 없음",
+	"open_trade":               "아직 청산되지 않음",
+	"covered_by_unplanned_add": "수량 초과분은 계획 없는 추가 진입에 반영됨",
+}
+
+var journalFlagNumbers = []struct{ key, label string }{
+	{"entry_price", "실제 진입가"},
+	{"planned_entry_edge", "계획 진입가 경계"},
+	{"planned_reference", "계획 기준 진입가"},
+	{"price_tolerance", "가격 허용 오차"},
+	{"exit_price", "실제 청산가"},
+	{"planned_stop", "계획 최초 손절가"},
+	{"quantity", "실제 수량"},
+	{"quantity_limit", "허용 수량"},
+	{"actual_loss", "실제 기록 기준 손절 시 손실액"},
+	{"loss_at_planned_quantity", "계획 수량 기준 손절 시 손실액"},
+	{"loss_limit", "허용 손실액"},
+	{"planned_risk_pct", "계획 위험 비율 (%)"},
+	{"risk_pct_limit", "허용 위험 비율 (%)"},
+}
+
+type journalFlagView struct {
+	Label, State, Reason, Numbers string
+	Disagrees                     bool
+}
+
+func journalFlagViews(entry predictions.TradeJournalEntry) []journalFlagView {
+	var views []journalFlagView
+	for _, flag := range predictions.EvaluateTradeJournalFlags(entry) {
+		view := journalFlagView{
+			Label: journalFlagLabels[flag.Key], State: journalFlagStateLabels[flag.State], Reason: journalFlagReasons[flag.Reason],
+		}
+		if review := entry.OperatorReview; review != nil {
+			view.Disagrees = flag.State == predictions.JournalFlagRaised && review.Checklist[journalFlagChecklistKeys[flag.Key]].State == "kept"
+		}
+		var numbers []string
+		for _, number := range journalFlagNumbers {
+			if value, ok := flag.Numbers[number.key]; ok {
+				numbers = append(numbers, number.label+" "+value)
+			}
+		}
+		view.Numbers = strings.Join(numbers, " · ")
+		views = append(views, view)
+	}
+	return views
+}
+
+func journalPauseLabels(entries []predictions.TradeJournalEntry) []string {
+	var labels []string
+	for _, key := range predictions.TradeJournalPauseFlags(entries) {
+		labels = append(labels, journalFlagLabels[key])
+	}
+	return labels
+}
+
+func (s server) loadJournalPause(ctx context.Context, owner string) []string {
+	entries, err := s.journal.ListTradeJournalEntries(ctx, owner)
+	if err != nil {
+		return nil
+	}
+	return journalPauseLabels(entries)
+}
