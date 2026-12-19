@@ -338,15 +338,20 @@ func quizMoney(v *big.Rat, quote string) string {
 	return grouped(trimDecimal(v.FloatString(digits)))
 }
 
-// quizSize answers the panel's 1% size in one sentence, from the chart's
-// risk/reward calculation. It reads and writes nothing stored.
+// quizSize uses the chart's cost and lot rules and the board's risk limits.
 func (s server) quizSize(w http.ResponseWriter, r *http.Request) {
+	type sizeResponse struct {
+		Text            string `json:"text"`
+		ExposurePercent string `json:"exposurePercent,omitempty"`
+		LossPercent     string `json:"lossPercent,omitempty"`
+		RiskWarning     string `json:"riskWarning,omitempty"`
+	}
+	var response sizeResponse
 	answer := func(status int, text string) {
+		response.Text = text
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(struct {
-			Text string `json:"text"`
-		}{text})
+		_ = json.NewEncoder(w).Encode(response)
 	}
 	if !sameOrigin(r) {
 		answer(http.StatusForbidden, "다른 사이트에서 수량을 계산할 수 없습니다.")
@@ -374,20 +379,29 @@ func (s server) quizSize(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusBadRequest, rrReasonText[riskreward.InvalidAccount])
 		return
 	}
+	risk := strings.TrimSpace(r.PostForm.Get("risk"))
+	percent, err := boardRiskPercent(risk)
+	if err != nil {
+		answer(http.StatusBadRequest, err.Error())
+		return
+	}
 	out, reason := riskreward.Calculate(riskreward.Input{Market: market, Side: r.PostForm.Get("side"),
-		Entry: entry, Stop: stop, Targets: []string{target}, Account: account, RiskPercent: "1"})
+		Entry: entry, Stop: stop, Targets: []string{target}, Account: account, RiskPercent: risk})
 	if reason != "" {
 		answer(http.StatusBadRequest, rrReasonText[reason])
 		return
 	}
 	balance, _ := riskreward.PositiveDecimal(account)
 	price, _ := riskreward.PositiveDecimal(entry)
-	head := "계좌 " + quizMoney(balance, quote) + " " + quote + "의 1%인 " + quizMoney(out.Budget, quote) + " " + quote + "까지만 잃으려면 "
+	head := "계좌 " + quizMoney(balance, quote) + " " + quote + "의 " + rrText(percent) + "%인 " + quizMoney(out.Budget, quote) + " " + quote + "까지만 잃으려면 "
+	notional := new(big.Rat).Mul(out.Quantity, price)
+	response.ExposurePercent = sizingPercent(notional, balance)
+	response.LossPercent = sizingPercent(out.Loss, balance)
+	response.RiskWarning = boardRiskNote(percent)
 	if out.Quantity.Sign() == 0 {
 		answer(http.StatusOK, head+"살 수 있는 최소 수량이 없습니다.")
 		return
 	}
-	notional := new(big.Rat).Mul(out.Quantity, price)
 	answer(http.StatusOK, head+"수량은 최대 "+grouped(ratString(out.Quantity))+" "+base+
 		", 포지션 금액은 "+quizMoney(notional, quote)+" "+quote+"입니다(왕복 비용 포함).")
 }

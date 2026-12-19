@@ -313,3 +313,48 @@ func TestQuizWhatIfScript(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+func TestQuizSizingRiskLimits(t *testing.T) {
+	h, err := New(&fixture{}, WithQuiz(&boardQuizFixture{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		risk, exposure, loss, warning string
+		code                          int
+	}{
+		{"2", "38.834951%", "2%", "", 200},
+		{"2.5", "48.543689%", "2.5%", "근거가 여러 개 겹칠 때만", 200},
+		{"5", "97.087379%", "5%", "근거가 여러 개 겹칠 때만", 200},
+		{"5.000000000000000001", "", "", "", 400},
+	} {
+		form := url.Values{"symbol": {"UPBIT:BTCKRW"}, "side": {"long"}, "entry": {"100"},
+			"stop": {"95"}, "target": {"110"}, "account": {"10000"}, "risk": {tc.risk}}
+		r := httptest.NewRequest(http.MethodPost, "https://board.example/quiz/size", strings.NewReader(form.Encode()))
+		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com"}))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "https://board.example")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var out struct {
+			Text, ExposurePercent, LossPercent, RiskWarning string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != tc.code ||
+			out.ExposurePercent != tc.exposure || out.LossPercent != tc.loss || out.RiskWarning != tc.warning {
+			t.Fatalf("risk %s = %d %s (%v)", tc.risk, w.Code, w.Body, err)
+		}
+		if tc.code == 400 && out.Text != "위험 비율은 5%를 초과할 수 없습니다." {
+			t.Fatalf("refusal = %q", out.Text)
+		}
+	}
+}
+
+func TestQuizSizingPresetsOnPage(t *testing.T) {
+	body := quizPageBody(t, quizAllKinds(), quizShapeSource())
+	requireText(t, body, `data-risk list="board-risk-presets"`,
+		`<datalist id="board-risk-presets"><option value="1"><option value="2"><option value="3"></datalist>`,
+		`class="quiz-size-percentages" hidden`, `class="quiz-size-warning" hidden`)
+	if strings.Count(body, `id="board-risk-presets"`) != 1 {
+		t.Fatal("quiz needs exactly one preset list")
+	}
+}

@@ -1,5 +1,5 @@
 // The what-if panel of a quiz plan item (hk 9320): candidate chips and a slider
-// for each price, R with its bar and verdict, the boxes on the chart and the 1%
+// for each price, R with its bar and verdict, the boxes on the chart and the
 // size from the server. It saves nothing: "이 값으로 답하기" fills the answer
 // form, which quiz-answer.js saves as if typed.
 (() => {
@@ -153,6 +153,20 @@
     const radios = Array.from(panel.querySelectorAll('input[type="radio"]'));
     const balance = find('input[data-account]');
     const size = find('.quiz-size');
+    const risk = find('input[data-risk]');
+    const percentages = find('.quiz-size-percentages');
+    const riskWarning = find('.quiz-size-warning');
+
+    function showSize(text, result = {}) {
+      size.textContent = text;
+      percentages.hidden = !result.exposurePercent;
+      percentages.textContent = result.exposurePercent
+        ? '계좌 노출률 (포지션 금액 ÷ 계좌 규모) ' + result.exposurePercent +
+          ' · 계좌 손실률 (예상 손실 ÷ 계좌 규모) ' + result.lossPercent
+        : '';
+      riskWarning.hidden = !result.riskWarning;
+      riskWarning.textContent = result.riskWarning || '';
+    }
     const answer = find('button[data-answer]');
     let side = sideOf(seed);
     for (const radio of radios) radio.checked = radio.value === side;
@@ -164,26 +178,30 @@
     let sized = null; // the request the size line answers
     function sizeUp(position) {
       const v = values();
+      const riskValue = risk.value.trim() || '1';
       const body = position.error ? '' : new URLSearchParams({
         symbol: seed.symbol, side, entry: clean(v.entry), stop: clean(v.stop), target: clean(v.tp1),
-        account: clean(balance.value),
+        account: clean(balance.value), ...(riskValue !== '1' && { risk: riskValue }),
       }).toString();
       if (body === sized) return;
       sized = body;
       clearTimeout(timer);
       const turn = ++asked;
-      if (!body) { size.textContent = '진입·손절·1차 목표를 정하면 1% 수량을 계산합니다.'; return; }
-      size.textContent = '계산 중…';
+      if (!body) {
+        showSize('진입·손절·1차 목표를 정하면 ' + (riskValue === '1' ? '1% ' : '') + '수량을 계산합니다.');
+        return;
+      }
+      showSize('계산 중…');
       timer = setTimeout(() => {
         fetch('/quiz/size', {
           method: 'POST', body, credentials: 'same-origin',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         }).then((r) => r.json()).then((j) => {
-          if (turn === asked) size.textContent = j.text;
+          if (turn === asked) showSize(j.text, j);
         }).catch(() => {
           if (turn !== asked) return;
           sized = null;
-          size.textContent = '수량을 계산하지 못했습니다. 값을 바꾸거나 새로 고치세요.';
+          showSize('수량을 계산하지 못했습니다. 값을 바꾸거나 새로 고치세요.');
         });
       }, 250);
     }
@@ -236,6 +254,10 @@
     }
 
     panel.addEventListener('input', (e) => {
+      if (e.target === risk) {
+        sizeUp(judge(side, values()));
+        return;
+      }
       const row = rows.find((r) => r.slider === e.target);
       if (row) row.input.value = trim(Number(row.slider.value).toFixed(seed.decimals));
       if (radios.includes(e.target)) side = e.target.value;
