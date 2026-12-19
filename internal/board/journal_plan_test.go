@@ -201,3 +201,53 @@ func TestJournalPlanUsesEntryFieldsWithoutConfirmation(t *testing.T) {
 	requireText(t, body, `name="capture_plan"`, `name="entry_price"`, "<td>99</td><td>100</td><td>다름</td>")
 	rejectText(t, body, `name="confirm_entry_price"`, "예상 진입가")
 }
+
+func TestJournalRuleFlagsAndPauseBanner(t *testing.T) {
+	entry := func(id int64, entryPrice string) predictions.TradeJournalEntry {
+		e := handlerJournalEntry(id, "SYNTH")
+		closed := e.OpenedAt.Add(time.Duration(id) * time.Hour)
+		e.ClosedAt, e.EntryPrice = &closed, entryPrice
+		e.Plan = &predictions.TradeJournalPlan{
+			Side: e.Side, RecordedAt: e.OpenedAt.Add(-time.Minute), EntryPrice: "100", InitialStop: "90", Quantity: "10",
+		}
+		return e
+	}
+	first, second := entry(7, "100.2"), entry(8, "100.2")
+	second.OperatorReview = &predictions.TradeJournalOperatorReview{Checklist: map[string]predictions.TradeJournalRuleCheck{
+		"no_chase": {State: "kept"}, "stop_not_delayed": {State: "kept"},
+	}}
+	unknown := entry(9, "101")
+	unknown.Plan = nil
+	clear := entry(10, "100")
+	newHandler := func(entries ...predictions.TradeJournalEntry) http.Handler {
+		t.Helper()
+		store := &journalProcessFixture{memJournal: newMemJournal(entries...)}
+		h, err := New(&fixture{}, WithTradeJournal(store))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return withOperator(h, "owner@example.com")
+	}
+
+	h := newHandler(first, second, unknown)
+	body := request(t, h, http.MethodGet, "/journal/8", false, http.StatusOK)
+	requireText(t, body, "운영자 기준 복기", "기록으로 확인한 기준", "<dt>추격 진입</dt><dd>기준 위반",
+		"<mark>복기에서 지킴으로 표시했으나 기록에서는 위반</mark>", "실제 진입가 100.2",
+		"가격 허용 오차 0.1", "<dt>손절 지연</dt><dd>위반 없음",
+		"<dt>위험 한도 초과</dt>", "<dt>계획 없는 추가 진입</dt>")
+	if strings.Count(body, "<mark>복기에서 지킴으로 표시했으나 기록에서는 위반</mark>") != 1 {
+		t.Fatal("expected only the raised chase rule to disagree")
+	}
+	requireText(t, request(t, h, http.MethodGet, "/journal/9", false, http.StatusOK), "판단할 수 없음 · 계획 없음")
+
+	const banner = "잠시 멈춤: 추격 진입 2회 연속"
+	cleared := newHandler(first, second, unknown, clear)
+	for _, path := range []string{"/journal", "/journal?market=us", "/journal/new", "/journal/calculator"} {
+		t.Run(path, func(t *testing.T) {
+			requireText(t, request(t, h, http.MethodGet, path, false, http.StatusOK), banner)
+			if body := request(t, cleared, http.MethodGet, path, false, http.StatusOK); strings.Contains(body, banner) {
+				t.Fatalf("pause remains on %s after an evaluated clear", path)
+			}
+		})
+	}
+}
