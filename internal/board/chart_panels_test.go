@@ -216,3 +216,62 @@ func TestChartPanelsKeyChangesWhenHistoricalBarArrives(t *testing.T) {
 		t.Fatalf("historical slot must change the context key with the same last bar: %v -> %v", first, new)
 	}
 }
+
+func TestChartVolumeUsesTwentyCompletedObservations(t *testing.T) {
+	bars := quietBars(25)
+	regular, spike, below, large := 9.0, 19.0, 20.0, 1000.0
+	for i := range bars {
+		bars[i].Volume = &regular
+	}
+	bars[1].Partial, bars[1].Volume = true, &large
+	bars[2].Known, bars[2].Volume = false, &large
+	bars[3].Volume = nil
+	bars[22].Volume = &spike
+	bars[23].Volume = &below
+	bars[24].Volume = &large
+	// The actual close is later than the nominal one-hour step.
+	bars[24].End = bars[24].At.Add(2 * time.Hour)
+	v := &chartView{Market: "upbit"}
+	buildChartData(v, chartInput{bars: bars, step: time.Hour, tf: "1h", now: bars[24].At.Add(time.Hour)})
+
+	raw, avg := v.Data.Panes[0].Series[0].Points, v.Data.Panes[0].Series[1].Points
+	for i := 0; i < 22; i++ {
+		if avg[i].Value != nil || raw[i].Badge != "" {
+			t.Fatalf("slot %d has an average before 20 completed observations", i)
+		}
+	}
+	if avg[22].Value == nil || *avg[22].Value != 9.5 || raw[22].Badge != "평균 대비 2.00배" {
+		t.Fatalf("exactly twice the average must be marked: %+v / %+v", avg[22], raw[22])
+	}
+	if avg[23].Value == nil || *avg[23].Value != 10.05 || raw[23].Badge != "" {
+		t.Fatalf("the next average must evict the oldest observation and skip a below-threshold bar: %+v / %+v", avg[23], raw[23])
+	}
+	if avg[24].Value != nil || !raw[24].Forming || raw[24].Value != &large || raw[24].Badge != "" {
+		t.Fatalf("forming volume must remain visible and excluded: %+v / %+v", avg[24], raw[24])
+	}
+	if raw[2].Value != nil || raw[3].Value != nil || v.Data.Bars[2].S != "unknown" {
+		t.Fatalf("missing observations must stay blank: %+v / %+v", raw[2], raw[3])
+	}
+}
+
+func TestChartSwingConfirmationUsesTheClosingBar(t *testing.T) {
+	bars := quietBars(7)
+	pivots := []at.PivotRow{
+		testPivot("high", "110", 0, 3),
+		testPivot("low", "100", 2, 7),
+		testPivot("high", "115", 5, 8),
+	}
+	pivots[2].Provisional, pivots[2].ConfirmedAt = true, nil
+	v := &chartView{Market: "upbit"}
+	buildChartData(v, chartInput{bars: bars, pivots: pivots, step: time.Hour, tf: "1h", now: bars[6].End})
+	for i, slot := range []int{2, 6} {
+		p := v.Data.Pivots[i]
+		if p.ConfirmT == nil || *p.ConfirmT != bars[slot].At.Unix() || *p.ConfirmT == p.T {
+			t.Fatalf("swing %d must mark the bar that closed at confirmation: %+v", i, p)
+		}
+	}
+	p := v.Data.Pivots[2]
+	if p.ConfirmT != nil || !strings.Contains(p.Label, "미확정") {
+		t.Fatalf("provisional swing must have only its provisional label: %+v", p)
+	}
+}

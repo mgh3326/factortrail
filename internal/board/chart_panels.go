@@ -12,9 +12,10 @@ import (
 )
 
 type panePoint struct {
-	Time  int64    `json:"time"`
-	Value *float64 `json:"value,omitempty"`
-	Badge string   `json:"badge,omitempty"`
+	Time    int64    `json:"time"`
+	Value   *float64 `json:"value,omitempty"`
+	Badge   string   `json:"badge,omitempty"`
+	Forming bool     `json:"forming,omitempty"`
 }
 
 type paneLive struct {
