@@ -55,6 +55,12 @@ function run(data, {phone = false} = {}) {
   };
   const cards = (data.spots || []).map((s) => ({
     dataset: {spot: String(s.n)}, pressed: "false",
+    querySelector: () => ({textContent: "근거 " + s.n}),
+    setAttribute(_, value) { this.pressed = value; },
+    addEventListener(_, fn) { this.click = fn; },
+  }));
+  const buttons = (data.items || []).map((item) => ({
+    dataset: {item: String(item.seq)}, pressed: "false",
     setAttribute(_, value) { this.pressed = value; },
     addEventListener(_, fn) { this.click = fn; },
   }));
@@ -63,7 +69,7 @@ function run(data, {phone = false} = {}) {
     querySelector: (sel) => ({
       ".quiz-chart-canvas": holder, ".quiz-chart-data": {textContent: JSON.stringify(data)}, ".quiz-cards": list,
     })[sel] ?? null,
-    querySelectorAll: (sel) => (sel === ".quiz-card" ? cards : []),
+    querySelectorAll: (sel) => (sel === ".quiz-card" ? cards : sel === ".quiz-focus-item" ? buttons : []),
   };
   const window = {LightweightCharts, matchMedia: () => ({matches: phone})};
   runInNewContext(script, {
@@ -77,7 +83,7 @@ function run(data, {phone = false} = {}) {
     listeners.pointerup({clientX: to[0], clientY: to[1]});
   };
   const pressed = () => cards.filter((card) => card.pressed === "true").map((card) => card.dataset.spot);
-  return {made, cards, list, listeners, tap, pressed, quiz: window.quizChart};
+  return {made, cards, buttons, list, listeners, tap, pressed, quiz: window.quizChart};
 }
 
 // paint draws the primitive on a recording canvas: each call with the style it
@@ -221,4 +227,39 @@ test("the price axis takes the digits the prices need, not their trailing zeros"
 test("on a phone a vertical swipe stays with the page", () => {
   assert.equal(run(revealed, {phone: true}).made.options.handleScroll.vertTouchDrag, false);
   assert.equal(run(revealed).made.options.handleScroll, undefined);
+});
+
+test("item controls zoom to the public window and draw only public hints before reveal", () => {
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["96.5"]}}, {seq: 2}];
+  const page = run({tf: "1h", bars: bars(10), items});
+  page.buttons[0].click();
+  assert.deepEqual({...page.made.range}, {from: 1, to: 5});
+  assert.deepEqual(page.buttons.map((b) => b.pressed), ["true", "false"]);
+  const ops = paint(page.made);
+  assert.ok(has(ops, "fillRect", 40, 0, 60, 400), "time band");
+  assert.ok(has(ops, "moveTo", 0, 207) && has(ops, "lineTo", 300, 207), "neutral reference line");
+  assert.deepEqual(ops.filter((o) => o.op === "fillText").map((o) => o.args[0]), ["기준가 96.5"]);
+  const info = page.made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 100, maxValue: 101}}));
+  assert.equal(info.priceRange.minValue, 96.5);
+  page.buttons[1].click();
+  assert.deepEqual({...page.made.range}, {from: -1, to: 10});
+  assert.deepEqual(page.buttons.map((b) => b.pressed), ["false", "true"]);
+  assert.deepEqual(paint(page.made), []);
+});
+
+test("after reveal each item shows its zones, levels or bars with their evidence labels", () => {
+  const items = [{seq: 1, focus: {first: 3 * HOUR, last: 4 * HOUR}}, {seq: 2}, {seq: 3}];
+  const page = run({...revealed, items});
+  for (const [index, numbers, mark] of [
+    [0, [1], (ops) => has(ops, "strokeRect", 40, 190, 260, 20)],
+    [1, [2], (ops) => has(ops, "moveTo", 80, 216) && has(ops, "lineTo", 300, 216)],
+    [2, [3, 4], (ops) => has(ops, "moveTo", 130, 177)],
+  ]) {
+    page.buttons[index].click();
+    const ops = paint(page.made);
+    assert.ok(mark(ops), "evidence shape for item " + (index + 1));
+    assert.deepEqual([1, 2, 3, 4].filter((n) => number(ops, n)), numbers);
+    assert.deepEqual(ops.filter((o) => o.op === "fillText" && o.args[0].startsWith("근거")).map((o) => o.args[0]),
+      numbers.map((n) => "근거 " + n));
+  }
 });

@@ -249,9 +249,45 @@ func (p planValue) price(name string) string {
 	return ""
 }
 
+// QuizFocus is the public chart window [From, Until) and its reference prices.
+type QuizFocus struct {
+	From            time.Time `json:"from"`
+	Until           time.Time `json:"until"`
+	ReferencePrices []string  `json:"reference_prices,omitempty"`
+}
+
+const (
+	MaxQuizFocusPrices = 8
+	MaxQuizHistoryBars = 1500
+)
+
+func (q QuizQuestion) normalizedFocus(f *QuizFocus) (*QuizFocus, error) {
+	if f == nil {
+		return nil, nil
+	}
+	step := QuizTimeframes[q.TF]
+	end := q.CutoffAt.Truncate(step)
+	if f.From.IsZero() || !f.From.Before(f.Until) || f.Until.After(end) {
+		return nil, invalid("focus needs from < until within the bars closed by cutoff_at")
+	}
+	if f.From.Before(end.Add(-MaxQuizHistoryBars * step)) {
+		return nil, invalid("focus must start within %d bars of cutoff_at", MaxQuizHistoryBars)
+	}
+	if len(f.ReferencePrices) > MaxQuizFocusPrices {
+		return nil, invalid("focus takes at most %d reference_prices", MaxQuizFocusPrices)
+	}
+	for _, price := range f.ReferencePrices {
+		if _, ok := positiveDecimal(price); !ok {
+			return nil, invalid("focus reference_prices must be positive decimal strings")
+		}
+	}
+	return &QuizFocus{From: f.From.UTC(), Until: f.Until.UTC(), ReferencePrices: slices.Clone(f.ReferencePrices)}, nil
+}
+
 // QuizItem is one concept asked about. Its seq is its position in the question,
 // from 1.
 type QuizItem struct {
+	Focus       *QuizFocus
 	Concept     string
 	LectureTags []int32
 	Kind        string
@@ -377,6 +413,10 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if len(item.Explanation) > MaxQuizText {
 		return item, invalid("explanation is at most %d bytes", MaxQuizText)
 	}
+	var err error
+	if item.Focus, err = q.normalizedFocus(item.Focus); err != nil {
+		return item, err
+	}
 	var evidence quizEvidence
 	if err := decodeObject(item.Evidence, &evidence); err != nil {
 		return item, invalid("evidence is {anchors:[{bar_open_at, price?, price_high?, kind?, label?}]}")
@@ -390,7 +430,6 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if err := normalizeEvidenceAnchors(evidence.Anchors); err != nil {
 		return item, err
 	}
-	var err error
 	if item.Evidence, err = json.Marshal(evidence); err != nil {
 		return item, err
 	}
@@ -965,6 +1004,7 @@ type QuizQuestionRow struct {
 
 // QuizItemRow is a stored item.
 type QuizItemRow struct {
+	Focus       *QuizFocus
 	Seq         int
 	Concept     string
 	LectureTags []int32
@@ -1076,6 +1116,7 @@ type QuizItemView struct {
 	Seq         int              `json:"seq"`
 	Kind        string           `json:"kind"`
 	Ask         QuizAsk          `json:"ask"`
+	Focus       *QuizFocus       `json:"focus,omitempty"`
 	Answers     []QuizAnswerView `json:"answers"`
 	Concept     string           `json:"concept,omitempty"`
 	LectureTags []int32          `json:"lecture_tags,omitempty"`
@@ -1110,7 +1151,7 @@ func (d QuizDetail) View() QuizView {
 		view.Author, view.StoredAuthor, view.RoundKey, view.SourceRef, view.RequestID = q.Author, q.StoredAuthor, q.RoundKey, q.SourceRef, q.RequestID
 	}
 	for _, item := range d.Items {
-		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Ask: quizAsk(item), Answers: []QuizAnswerView{}}
+		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Focus: item.Focus, Ask: quizAsk(item), Answers: []QuizAnswerView{}}
 		if revealed {
 			explanation := item.Explanation
 			out.Concept, out.LectureTags = item.Concept, item.LectureTags

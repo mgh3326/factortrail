@@ -578,3 +578,34 @@ func TestQuizChartScript(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+func TestQuizPageFocusUsesPublicWindowAndKeepsEvidencePrivate(t *testing.T) {
+	detail := quizAllKinds()
+	from := quizCutoff.Add(-525*time.Hour + 15*time.Minute)
+	until := from.Add(3 * time.Hour)
+	detail.Items[0].Focus = &predictions.QuizFocus{From: from, Until: until, ReferencePrices: []string{"123.4567"}}
+	body := quizPageBody(t, detail, &quizBarSource{})
+	before := quizSeed(t, body)
+	if len(before.Items) != len(detail.Items) || before.Items[0].Seq != 1 ||
+		before.Items[0].Focus == nil || before.Items[1].Focus != nil {
+		t.Fatalf("chart items = %+v", before.Items)
+	}
+	focus := before.Items[0].Focus
+	if focus.First != from.Truncate(time.Hour).Unix() ||
+		focus.Last != until.Truncate(time.Hour).Unix() || !slices.Equal(focus.Prices, []string{"123.4567"}) {
+		t.Fatalf("chart focus = %+v", focus)
+	}
+	if before.Bars[0].T > focus.First || len(before.Spots) != 0 || len(before.Plans) != 0 {
+		t.Fatal("expected public bars and no answer annotations")
+	}
+	if !strings.Contains(body, `class="quiz-focus-item" data-item="1" aria-pressed="false">1번</button>`) ||
+		!strings.Contains(body, `class="quiz-focus-item" data-item="2" aria-pressed="false">2번</button>`) ||
+		strings.Contains(body, "quiz-card-label") {
+		t.Fatal("expected item controls and no evidence labels")
+	}
+	revealBody := quizPageBody(t, revealed(detail), &quizBarSource{})
+	after := quizSeed(t, revealBody)
+	if len(after.Spots) == 0 || after.Spots[0].Item != 1 || !strings.Contains(revealBody, "quiz-card-label") {
+		t.Fatal("the revealed view must pair the item's chart spots with evidence labels")
+	}
+}

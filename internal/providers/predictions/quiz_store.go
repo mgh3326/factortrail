@@ -21,9 +21,11 @@ func quizQuestionInsert(q QuizQuestion) (string, []any) {
 	return prefix + ") VALUES (" + values + returning, args
 }
 
+// Store the public focus alongside the evidence in the existing JSON column.
 const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
 	(question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation)
-	VALUES ($1::bigint, $2::integer, $3::text, $4::integer[], $5::text, $6::text::jsonb, $7::text::jsonb, $8::text)`
+	VALUES ($1::bigint, $2::integer, $3::text, $4::integer[], $5::text, $6::text::jsonb, $7::text::jsonb || CASE WHEN $9::text::jsonb = 'null'::jsonb
+		THEN '{}'::jsonb ELSE jsonb_build_object('focus', $9::text::jsonb) END, $8::text)`
 
 // SaveQuizQuestion validates q and writes it with its items in one
 // transaction, then returns it as stored.
@@ -62,8 +64,12 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 		}
 	}
 	for i, item := range q.Items {
+		focus, err := json.Marshal(item.Focus)
+		if err != nil {
+			return QuizDetail{}, err
+		}
 		if _, err := tx.Exec(writeCtx, insertQuizItemSQL, id, i+1, item.Concept, item.LectureTags, item.Kind,
-			string(item.AnswerKey), string(item.Evidence), item.Explanation); err != nil {
+			string(item.AnswerKey), string(item.Evidence), item.Explanation, string(focus)); err != nil {
 			return QuizDetail{}, mapError(err)
 		}
 	}
@@ -93,7 +99,7 @@ const quizQuestionSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author)
 	` + quizAuthorCorrectionJoin + `
 	WHERE q.id = $1::bigint`
 
-const quizItemsSQL = `SELECT seq, concept, lecture_tags, kind, answer_key::text, evidence::text, explanation
+const quizItemsSQL = `SELECT seq, concept, lecture_tags, kind, answer_key::text, (evidence - 'focus')::text, explanation, COALESCE(evidence->'focus', 'null'::jsonb)::text
 	FROM factortrail.quiz_items WHERE question_id = $1::bigint ORDER BY seq`
 
 const quizAnswerColumns = `id, question_id, item_seq, created_at, answered_by, answer::text, rationale`
@@ -145,11 +151,17 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 		return QuizDetail{}, mapError(err)
 	}
 	d.Items, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (item QuizItemRow, err error) {
-		var key, evidence string
-		err = r.Scan(&item.Seq, &item.Concept, &item.LectureTags, &item.Kind, &key, &evidence, &item.Explanation)
+		var key, evidence, focus string
+		err = r.Scan(&item.Seq, &item.Concept, &item.LectureTags, &item.Kind, &key, &evidence, &item.Explanation, &focus)
+		if err != nil {
+			return item, err
+		}
+		if err := json.Unmarshal([]byte(focus), &item.Focus); err != nil {
+			return item, err
+		}
 		item.AnswerKey, item.Evidence = json.RawMessage(key), json.RawMessage(evidence)
 		item.FirstHit = storedFirstHit(item.Evidence)
-		return item, err
+		return item, nil
 	})
 	if err != nil {
 		return QuizDetail{}, mapError(err)
