@@ -98,6 +98,30 @@ func TestPracticeLineMigrationIsEmbedded(t *testing.T) {
 	}
 }
 
+func TestPracticeLineDownMigrationGuardsDrawings(t *testing.T) {
+	body, err := migrationFiles.ReadFile("migrations/down/0035_chart_lines_practice.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(body)
+	lock := strings.Index(sql, "LOCK TABLE factortrail.chart_practice_lines IN ACCESS EXCLUSIVE MODE")
+	check := strings.Index(sql, "SELECT 1 FROM factortrail.chart_practice_lines")
+	refuse := strings.Index(sql, "RAISE EXCEPTION")
+	drop := strings.Index(sql, "DROP TABLE factortrail.chart_practice_lines")
+	if lock < 0 || check <= lock || refuse <= check || drop <= refuse {
+		t.Fatal("expected an exclusive lock, a saved drawing check, a refusal and the table drop")
+	}
+	for _, fn := range []string{
+		"DROP FUNCTION factortrail.chart_practice_lines_stamp();",
+		"DROP FUNCTION factortrail.chart_practice_lines_retire_only();",
+		"DROP FUNCTION factortrail.chart_practice_lines_no_delete();",
+	} {
+		if !strings.Contains(sql, fn) {
+			t.Errorf("down migration does not remove its trigger function: %s", fn)
+		}
+	}
+}
+
 func TestServiceDocGrantsPracticeLinesToServe(t *testing.T) {
 	doc, err := os.ReadFile("../../../docs/service.md")
 	if err != nil {

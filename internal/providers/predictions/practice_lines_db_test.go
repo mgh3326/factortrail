@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,4 +82,84 @@ func TestServeRoleCanDrawAndRetirePracticeLines(t *testing.T) {
 	if err := conn.QueryRow(ctx, "SELECT retired_at FROM factortrail.chart_practice_lines WHERE id = $1", id).Scan(&retiredAt); err != nil || retiredAt == nil {
 		t.Fatalf("serve role practice retired_at = %v, %v", retiredAt, err)
 	}
+}
+
+func TestPracticeLinesMigrationUpDown(t *testing.T) {
+	const version = "0035_chart_lines_practice"
+	s, _ := migratedThrough(t, "0034_quiz_drill_step")
+	ctx := context.Background()
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var migration Migration
+	for _, m := range all {
+		if m.Version == version {
+			migration = m
+		}
+	}
+	if migration.Version == "" {
+		t.Fatalf("missing migration %s", version)
+	}
+	if applied, err := s.applyOne(ctx, migration); err != nil || !applied {
+		t.Fatalf("apply %s = %v, %v", version, applied, err)
+	}
+	exists := func() bool {
+		t.Helper()
+		var ok bool
+		if err := s.pool.QueryRow(ctx, "SELECT to_regclass('factortrail.chart_practice_lines') IS NOT NULL").Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !exists() {
+		t.Fatal("chart_practice_lines missing after migrate")
+	}
+	if err := s.MigrateDown(ctx, version); err != nil {
+		t.Fatal(err)
+	}
+	if exists() {
+		t.Fatal("chart_practice_lines still present after down")
+	}
+	if applied, err := s.applyOne(ctx, migration); err != nil || !applied {
+		t.Fatalf("reapply %s = %v, %v", version, applied, err)
+	}
+	if !exists() {
+		t.Fatal("chart_practice_lines missing after re-migrate")
+	}
+	cursor := lineBase.Add(6 * time.Hour)
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_lines
+		(practice_cursor_at, symbol, tf, kind, t1, p1) VALUES ($1, 'UPBIT:BTCKRW', '1h', 'horizontal', $2, 5)`, cursor, lineBase); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateDown(ctx, version); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
+		t.Fatalf("down with drawings = %v", err)
+	}
+	if !exists() {
+		t.Fatal("refused down removed chart_practice_lines")
+	}
+	if !slices.Contains(appliedVersions(t, s), version) {
+		t.Fatal("refused down removed the version record")
+	}
+}
+
+func appliedVersions(t *testing.T, s *Store) []string {
+	t.Helper()
+	rows, err := s.pool.Query(context.Background(), "SELECT version FROM factortrail.schema_migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var version string
+		if err := rows.Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, version)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
