@@ -383,6 +383,7 @@ type chartWarmupKey struct {
 	from               time.Time
 	span               time.Duration
 	venue, segment     string
+	displayFirst       int64
 }
 
 type indicatorWarmup struct {
@@ -447,6 +448,31 @@ func readWarmupRange(ctx context.Context, read func(context.Context, chartseries
 	return out, complete, nil
 }
 
+func warmupBarUsable(b chartseries.Bar) bool {
+	return b.HasPrices() && !(b.Expected > 0 && !b.Complete)
+}
+
+func warmupLeadingRun(q chartseries.Request, bars []chartseries.Bar, displayFirst *chartseries.Bar) int {
+	run := 0
+	next := displayFirst
+	for i := len(bars) - 1; i >= 0; i-- {
+		b := bars[i]
+		if !warmupBarUsable(b) {
+			break
+		}
+		if next != nil {
+			prevBar := chartBarFromSeries(q, nil, b)
+			curBar := chartBarFromSeries(q, &b, *next)
+			if !topdown.Consecutive(q.Market, q.TF, prevBar, curBar) {
+				break
+			}
+		}
+		run++
+		next = &bars[i]
+	}
+	return run
+}
+
 func mergeWarmupBars(preferred, fallback []chartseries.Bar) []chartseries.Bar {
 	if len(fallback) == 0 {
 		return preferred
@@ -459,7 +485,11 @@ func mergeWarmupBars(preferred, fallback []chartseries.Bar) []chartseries.Bar {
 	out := merged[:0]
 	for _, b := range merged {
 		if len(out) > 0 && out[len(out)-1].At.Equal(b.At) {
-			continue // the stored-first copy wins at an overlap
+			last := &out[len(out)-1]
+			if warmupBarUsable(b) && !warmupBarUsable(*last) {
+				*last = b // a complete Fillwire copy repairs a partial stored bucket
+			}
+			continue // otherwise the stored-first copy wins at an overlap
 		}
 		out = append(out, b)
 	}
@@ -468,10 +498,15 @@ func mergeWarmupBars(preferred, fallback []chartseries.Bar) []chartseries.Bar {
 
 // readIndicatorWarmup reads bars older than the displayed window, newest
 // chunks first. Stored history is tried first; when the selected venue and
-// segment are unavailable or too short, a bounded Fillwire read fills it.
-func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string) ([]chartseries.Bar, bool, error) {
+// segment do not have a contiguous usable run leading into the display, a
+// bounded Fillwire read fills or repairs it.
+func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string, firstArgs ...*chartseries.Bar) ([]chartseries.Bar, bool, error) {
 	if span <= 0 {
 		return nil, true, nil
+	}
+	var displayFirst *chartseries.Bar
+	if len(firstArgs) > 0 {
+		displayFirst = firstArgs[0]
 	}
 	ctx, cancel := within(ctx, indicatorWarmupWait)
 	defer cancel()
@@ -479,16 +514,21 @@ func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, 
 	if stored == nil {
 		return readWarmupRange(ctx, fallback, q, from, span, venue, segment)
 	}
+	need := indicatorMaxMAPeriod - 1
 	bars, complete, err := readWarmupRange(ctx, stored, q, from, span, venue, segment)
-	if err == nil && complete && len(bars) >= indicatorMaxMAPeriod {
+	if err == nil && complete && warmupLeadingRun(q, bars, displayFirst) >= need {
 		return bars, true, nil
 	}
 	fbBars, fbComplete, fbErr := readWarmupRange(ctx, fallback, q, from, span, venue, segment)
-	if fbErr == nil && (len(fbBars) > len(bars) || !complete && len(fbBars) >= indicatorMaxMAPeriod) {
-		return mergeWarmupBars(bars, fbBars), fbComplete, nil
+	if fbErr == nil && len(fbBars) > 0 {
+		merged := mergeWarmupBars(bars, fbBars)
+		if warmupLeadingRun(q, merged, displayFirst) >= need {
+			return merged, fbComplete, nil
+		}
+		return merged, false, nil
 	}
 	if err == nil && len(bars) > 0 {
-		return mergeWarmupBars(bars, fbBars), false, nil
+		return bars, false, nil
 	}
 	if fbErr == nil && len(fbBars) > 0 {
 		return fbBars, fbComplete, nil
@@ -499,15 +539,19 @@ func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, 
 	if fbErr != nil {
 		return nil, false, fbErr
 	}
-	return bars, complete && len(bars) >= indicatorMaxMAPeriod, nil
+	return bars, false, nil
 }
 
-func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string) []chartseries.Bar {
+func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string, firstArgs ...*chartseries.Bar) []chartseries.Bar {
 	if span <= 0 {
 		return nil
 	}
+	var displayFirst *chartseries.Bar
+	if len(firstArgs) > 0 {
+		displayFirst = firstArgs[0]
+	}
 	load := func(ctx context.Context) (indicatorWarmup, error) {
-		bars, complete, err := s.readIndicatorWarmup(ctx, q, from, span, venue, segment)
+		bars, complete, err := s.readIndicatorWarmup(ctx, q, from, span, venue, segment, displayFirst)
 		if err != nil && len(bars) == 0 {
 			return indicatorWarmup{}, err
 		}
@@ -520,7 +564,7 @@ func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, 
 		}
 		return value.bars
 	}
-	key := chartWarmupKey{q.Market, q.Symbol, q.TF, from, span, venue, segment}
+	key := chartWarmupKey{q.Market, q.Symbol, q.TF, from, span, venue, segment, displayFirstUnix(displayFirst)}
 	value, err := s.reads.warmups.Get(ctx, key, load)
 	if err != nil {
 		return nil
@@ -531,6 +575,13 @@ func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, 
 		})
 	}
 	return value.bars
+}
+
+func displayFirstUnix(b *chartseries.Bar) int64 {
+	if b == nil {
+		return 0
+	}
+	return b.At.Unix()
 }
 
 func chartBarFromSeries(q chartseries.Request, previous *chartseries.Bar, b chartseries.Bar) chartBar {
@@ -594,11 +645,24 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		read.From, read.Until = q.From.Add(-margin-span), q.Until.Add(margin)
 		result, err := s.readChartSpan(ctx, read)
-		if err != nil && span > 0 {
-			// Indicator history is optional: keep the displayed-window read
-			// when only the warmup range failed.
-			read.From, read.Until = q.From.Add(-margin), q.Until.Add(margin)
-			result, err = s.readChartSpan(ctx, read)
+		if span > 0 {
+			hasDisplay := func(r chartseries.Result) bool {
+				return slices.ContainsFunc(chartPlotBars(q, r.Bars, false), func(b chartseries.Bar) bool {
+					return !b.At.Before(from) && b.At.Before(until) && b.HasPrices()
+				})
+			}
+			if err != nil || !hasDisplay(result) {
+				// Indicator history is optional: keep the displayed-window read
+				// when the combined range failed or lost the displayed candles.
+				displayRead := q
+				displayRead.From, displayRead.Until = q.From.Add(-margin), q.Until.Add(margin)
+				displayResult, displayErr := s.readChartSpan(ctx, displayRead)
+				if displayErr == nil {
+					result, err = displayResult, nil
+				} else if err != nil {
+					result, err = displayResult, displayErr
+				}
+			}
 		}
 		out := chartRead{result: result}
 		if result.Later != nil {
@@ -645,11 +709,18 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		unknowns = append(unknowns, chartUnknown{"data", reason})
 	}
 	plotVenue, plotSegment := chartPlotSelection(q, result.Bars, view.Practice != nil)
+	var displayFirst *chartseries.Bar
+	for i := range allBars {
+		if !allBars[i].At.Before(from) && allBars[i].At.Before(until) {
+			displayFirst = &allBars[i]
+			break
+		}
+	}
 	var uniq []chartseries.Bar
 	if !panelsOnly && warmupSpan > 0 {
 		var raw []chartseries.Bar
-		if !continuous {
-			for _, b := range s.indicatorWarmupBars(ctx, q, from, warmupSpan, plotVenue, plotSegment) {
+		if !continuous && displayFirst != nil {
+			for _, b := range s.indicatorWarmupBars(ctx, q, from, warmupSpan, plotVenue, plotSegment, displayFirst) {
 				if b.Venue == plotVenue && b.Segment == plotSegment {
 					raw = append(raw, b)
 				}
@@ -666,8 +737,10 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		uniq = raw[:0]
 		for _, b := range raw {
 			if len(uniq) > 0 && uniq[len(uniq)-1].At.Equal(b.At) {
-				// The display-margin copy of an overlap wins over history.
-				uniq[len(uniq)-1] = b
+				// A usable display-margin copy wins over history.
+				if warmupBarUsable(b) || !warmupBarUsable(uniq[len(uniq)-1]) {
+					uniq[len(uniq)-1] = b
+				}
 				continue
 			}
 			uniq = append(uniq, b)

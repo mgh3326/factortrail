@@ -1124,6 +1124,118 @@ func TestEquityWarmupFallsBackToFillwireWhenStoredIsEmpty(t *testing.T) {
 	}
 }
 
+func TestChartWarmupEmptyResultKeepsDisplayRead(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	from, _ := chartDateWindow(now, 180)
+	displayFrom := from.Add(-14 * 24 * time.Hour)
+	src := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		if q.From.Before(displayFrom) {
+			return chartseries.Result{Source: chartseries.Database, Reasons: []string{"stored_unavailable"}}, nil
+		}
+		out := chartseries.Result{Source: chartseries.Database}
+		for at, i := q.From, 0; at.Before(q.Until); at, i = at.Add(24*time.Hour), i+1 {
+			s := strconv.FormatFloat(100+float64(i)*0.2, 'f', 4, 64)
+			out.Bars = append(out.Bars, chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "upbit", Open: s, High: s, Low: s, Close: s, Volume: "1"},
+				End: at.Add(24 * time.Hour), Complete: true, Expected: 1440, Present: 1440,
+			})
+		}
+		return out, nil
+	})
+	h := chartHandler(t, newChartUpstream(t), WithChart(src))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	d := chartJSON(t, request(t, h, "GET", chartPath+"1d", true, 200))
+	if len(d.Bars) == 0 {
+		t.Fatalf("displayed bars dropped after empty warmup read without error: %+v", d)
+	}
+}
+
+func require200OverlaysAtFirst(t *testing.T, d chartData) {
+	t.Helper()
+	found := map[string]bool{}
+	for _, entry := range d.MA {
+		if entry.Period != indicatorMaxMAPeriod {
+			continue
+		}
+		for _, pt := range entry.Points {
+			if pt.T == d.FirstT && pt.V != nil {
+				found[entry.Kind] = true
+			}
+		}
+	}
+	if !found["sma"] || !found["ema"] {
+		t.Errorf("200-period overlays missing at first displayed bar: sma=%v ema=%v; %+v", found["sma"], found["ema"], d.MA)
+	}
+}
+
+func krGapDay(from time.Time, days int) time.Time {
+	day := from.In(kst).AddDate(0, 0, -days)
+	for !isKRTradingDay(day) {
+		day = day.AddDate(0, 0, -1)
+	}
+	return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func krDailyStoredSource(skip, partial time.Time, latestFrom time.Time) testChartSource {
+	return func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		out := chartseries.Result{Source: chartseries.Database}
+		at := q.From.UTC().Truncate(24 * time.Hour)
+		if at.Before(q.From) {
+			at = at.Add(24 * time.Hour)
+		}
+		for ; at.Before(q.Until); at = at.Add(24 * time.Hour) {
+			local := at.In(kst)
+			day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kst)
+			if !isKRTradingDay(day) || (!skip.IsZero() && at.Equal(skip)) || (!latestFrom.IsZero() && at.Before(latestFrom)) {
+				continue
+			}
+			s := strconv.FormatFloat(100+float64(at.Unix()/86400)*0.1, 'f', 4, 64)
+			bar := chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "KRX", Open: s, High: s, Low: s, Close: s, Volume: "1"},
+				End: at.Add(24 * time.Hour), Complete: true, Expected: 1, Present: 1,
+			}
+			if !partial.IsZero() && at.Equal(partial) {
+				bar.Complete, bar.Expected, bar.Present = false, 1, 0
+			}
+			out.Bars = append(out.Bars, bar)
+		}
+		return out, nil
+	}
+}
+
+func TestEquityWarmupFallsBackWhenStoredRunHasGap(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	from, _ := chartDateWindow(now, 180)
+	gap := krGapDay(from, 30)
+	stored := krDailyStoredSource(gap, time.Time{}, time.Time{})
+	api := &dailyFillwireAPI{}
+	h := chartHandler(t, newChartUpstream(t), WithChart(chartseries.Readers{API: api, Stored: stored}))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	d := chartJSON(t, request(t, h, "GET", chartLink("kr", "005930", "1d"), true, 200))
+	if len(d.Bars) == 0 {
+		t.Fatalf("chart has no bars: %+v", d)
+	}
+	require200OverlaysAtFirst(t, d)
+}
+
+func TestEquityWarmupMergeReplacesPartialStoredOverlap(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	from, _ := chartDateWindow(now, 180)
+	partial := krGapDay(from, 30)
+	stored := krDailyStoredSource(time.Time{}, partial, from.AddDate(0, 0, -50))
+	api := &dailyFillwireAPI{}
+	h := chartHandler(t, newChartUpstream(t), WithChart(chartseries.Readers{API: api, Stored: stored}))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	d := chartJSON(t, request(t, h, "GET", chartLink("kr", "005930", "1d"), true, 200))
+	if len(d.Bars) == 0 {
+		t.Fatalf("chart has no bars: %+v", d)
+	}
+	require200OverlaysAtFirst(t, d)
+}
+
 func TestWarmupOlderChunkFailureKeepsSuffixAndRetries(t *testing.T) {
 	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
 	from := now.Truncate(time.Hour).Add(-2 * time.Hour)
