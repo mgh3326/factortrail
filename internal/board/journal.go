@@ -544,7 +544,8 @@ func journalEntryFromValues(values url.Values) (predictions.TradeJournalEntry, j
 		Emotion: strings.TrimSpace(values.Get("emotion")), EntryPrice: strings.TrimSpace(values.Get("entry_price")),
 		ExitPrice: strings.TrimSpace(values.Get("exit_price")), InitialStop: strings.TrimSpace(values.Get("initial_stop")),
 		Quantity: strings.TrimSpace(values.Get("quantity")), Fee: strings.TrimSpace(values.Get("fee")),
-		PnL: strings.TrimSpace(values.Get("pnl")), Currency: strings.TrimSpace(values.Get("currency")),
+		Regime: values.Get("regime"),
+		PnL:    strings.TrimSpace(values.Get("pnl")), Currency: strings.TrimSpace(values.Get("currency")),
 		EntryReason: strings.TrimSpace(values.Get("entry_reason")), ExitReason: strings.TrimSpace(values.Get("exit_reason")),
 		Lesson: strings.TrimSpace(values.Get("lesson")), ReviewState: strings.TrimSpace(values.Get("review_state")),
 		Criterion:  parseCriterionChoice(values.Get("criterion")),
@@ -588,7 +589,14 @@ func journalEntryFromValues(values url.Values) (predictions.TradeJournalEntry, j
 	return entry, in, nil
 }
 
+var journalRegimeLabels = map[string]string{"trend": "추세", "range": "횡보", "unknown": "미지정"}
+
+func journalRegimeOptions(selected string) []journalChoice {
+	return journalOptions(predictions.TradeJournalRegimes(), journalLabelLookup(journalRegimeLabels), selected, "")
+}
+
 type journalFormView struct {
+	Regimes                          []journalChoice
 	Action, SubmitLabel              string
 	Entry                            predictions.TradeJournalEntry
 	OpenedText, ClosedText           string
@@ -617,6 +625,7 @@ func buildJournalFormView(action, submit string, entry predictions.TradeJournalE
 		ReviewStates: journalOptions(predictions.TradeJournalReviewStates, journalLabelLookup(journalReviewStateLabels), entry.ReviewState, "선택"),
 		Currencies:   journalOptions(rrCurrencies, func(value string) string { return value }, entry.Currency, "선택"),
 		TagChoices:   journalTagChoices(entry.SetupTags, tags),
+		Regimes:      journalRegimeOptions(predictions.TradeJournalRegimeOrUnknown(entry.Regime)),
 		Risk:         journalRiskRows(entry.Market, entry.Side, entry.EntryPrice, entry.InitialStop, in.Targets[:]),
 	}
 	for i := range len(in.Targets) {
@@ -967,6 +976,9 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	entry.EntryID, entry.OwnerEmail = id, owner
 	entry.Source, entry.SourceRef = current.Source, current.SourceRef
 	entry.Plan, entry.PlanLockedAt = current.Plan, current.PlanLockedAt
+	if !r.PostForm.Has("regime") {
+		entry.Regime = current.Regime
+	}
 	// The form uses minutes. Preserve the original timestamp when unchanged.
 	if in.OpenedText == current.OpenedAt.In(kst).Format(practiceDateTime) {
 		entry.OpenedAt = current.OpenedAt

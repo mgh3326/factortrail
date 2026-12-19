@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,19 +70,36 @@ func (s server) journalAnalysisPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	regime := r.URL.Query().Get("regime")
+	if regime != "" && !slices.Contains(predictions.TradeJournalRegimes(), regime) {
+		http.NotFound(w, r)
+		return
+	}
 	entries, err := s.journal.ListTradeJournalEntries(r.Context(), owner)
 	if err != nil {
 		http.Error(w, "거래 일지를 불러오지 못했습니다.", http.StatusServiceUnavailable)
 		return
 	}
+	var nonEntries []predictions.TradeJournalNonEntry
+	if store, ok := s.journal.(journalNonEntryStore); ok {
+		nonEntries, err = store.ListTradeJournalNonEntries(r.Context(), owner)
+		if err != nil {
+			http.Error(w, "미진입 기록을 불러오지 못했습니다.", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	page := struct {
-		Setups              []journalSetupRow
+		Setups              []journalSetupAnalysisRow
+		Regimes             []journalChoice
 		ShowCycle, CanClose bool
 		Revision            int64
 		Rules               []journalCycleRuleView
 		Pending             []int64
 		Past                []journalPastCycleView
-	}{Setups: journalSetups(entries)}
+	}{
+		Setups:  journalSetupAnalysis(entries, nonEntries, regime),
+		Regimes: journalOptions(predictions.TradeJournalRegimes(), journalLabelLookup(journalRegimeLabels), regime, "전체"),
+	}
 	if store, ok := s.journal.(journalCycleStore); ok {
 		cycle, err := store.ReadTradeJournalCycle(r.Context(), owner)
 		if err != nil {

@@ -20,6 +20,7 @@ type TradeJournalNonEntry struct {
 	ConsideredAt time.Time `json:"considered_at"`
 	SetupTags    []string  `json:"setup_tags"`
 	Reason       string    `json:"reason"`
+	Regime       string    `json:"regime"`
 	Note         string    `json:"note"`
 	SavedAt      time.Time `json:"saved_at"`
 }
@@ -37,17 +38,20 @@ func (e TradeJournalNonEntry) validate(ownerTags []string) error {
 		utf8.RuneCountInString(e.Note) > TradeJournalTextMax || strings.ContainsRune(e.Note, 0) {
 		return invalid("invalid non-entry record")
 	}
+	if !slices.Contains(TradeJournalRegimes(), TradeJournalRegimeOrUnknown(e.Regime)) {
+		return invalid("invalid journal regime")
+	}
 	if _, ok := chartTimeframes[e.TF]; !ok {
 		return invalid("invalid non-entry timeframe")
 	}
 	return validateTradeJournalSetupTags(e.SetupTags, ownerTags)
 }
 
-const tradeJournalNonEntryColumns = "id, owner_email, symbol, tf, considered_at, setup_tags, reason, note, saved_at"
+const tradeJournalNonEntryColumns = "id, owner_email, symbol, tf, considered_at, setup_tags, reason, note, saved_at, regime"
 
 func scanTradeJournalNonEntry(row tradeJournalScanner) (TradeJournalNonEntry, error) {
 	var e TradeJournalNonEntry
-	err := row.Scan(&e.ID, &e.OwnerEmail, &e.Symbol, &e.TF, &e.ConsideredAt, &e.SetupTags, &e.Reason, &e.Note, &e.SavedAt)
+	err := row.Scan(&e.ID, &e.OwnerEmail, &e.Symbol, &e.TF, &e.ConsideredAt, &e.SetupTags, &e.Reason, &e.Note, &e.SavedAt, &e.Regime)
 	e.ConsideredAt, e.SavedAt = e.ConsideredAt.UTC(), e.SavedAt.UTC()
 	return e, err
 }
@@ -67,9 +71,9 @@ func (s *Store) AppendTradeJournalNonEntry(ctx context.Context, e TradeJournalNo
 		return TradeJournalNonEntry{}, err
 	}
 	stored, err := scanTradeJournalNonEntry(s.pool.QueryRow(ctx, `INSERT INTO factortrail.trade_journal_non_entries
-		(owner_email, symbol, tf, considered_at, setup_tags, reason, note)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+tradeJournalNonEntryColumns,
-		e.OwnerEmail, e.Symbol, e.TF, e.ConsideredAt, append([]string{}, e.SetupTags...), e.Reason, e.Note))
+		(owner_email, symbol, tf, considered_at, setup_tags, reason, note, regime)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+tradeJournalNonEntryColumns,
+		e.OwnerEmail, e.Symbol, e.TF, e.ConsideredAt, append([]string{}, e.SetupTags...), e.Reason, e.Note, TradeJournalRegimeOrUnknown(e.Regime)))
 	if err != nil {
 		return TradeJournalNonEntry{}, mapError(err)
 	}

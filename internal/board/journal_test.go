@@ -609,3 +609,60 @@ func TestJournalLiveRiskPreviewInBrowser(t *testing.T) {
 	}
 	t.Log(string(match[1]) + " at phone width")
 }
+
+func TestJournalSetupAnalysisAtPhoneWidth(t *testing.T) {
+	chrome := os.Getenv("BOARD_TEST_CHROME")
+	if chrome == "" {
+		t.Skip("set BOARD_TEST_CHROME to a headless browser command that dumps the DOM")
+	}
+	var entries []predictions.TradeJournalEntry
+	for i := range 5 {
+		entries = append(entries, handlerJournalEntry(int64(i+1), "SYNTH"))
+	}
+	h := journalHandlerFor(t, newMemJournal(entries...))
+	const probe = `
+window.addEventListener('load', () => {
+  const region = document.querySelector('.journal-setup-scroll');
+  const root = document.documentElement;
+  const headings = Array.from(region.querySelectorAll('th[scope="col"]'));
+  region.scrollLeft = region.scrollWidth;
+  const visibleRightEdge = headings.at(-1).getBoundingClientRect().right <= region.getBoundingClientRect().right + 1;
+  const ok = window.innerWidth <= 500 && root.scrollWidth === root.clientWidth &&
+    region.scrollWidth > region.clientWidth && region.scrollLeft > 0 && visibleRightEdge &&
+    document.querySelector('select[name="regime"]').getBoundingClientRect().right <= root.clientWidth;
+  root.dataset.journalPhone = ok ? 'verified' :
+    [window.innerWidth, root.scrollWidth, root.clientWidth, region.scrollWidth, region.clientWidth, region.scrollLeft, visibleRightEdge].join(',');
+});`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/setup-probe.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = w.Write([]byte(probe))
+		case "/journal/analysis":
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			for key, values := range rec.Header() {
+				w.Header()[key] = values
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write([]byte(strings.Replace(rec.Body.String(), "<head>", `<head><script src="/setup-probe.js"></script>`, 1)))
+		default:
+			h.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu",
+		"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size=390,844",
+		"--virtual-time-budget=6000", "--dump-dom", server.URL+"/journal/analysis")
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("headless browser: %v", err)
+	}
+	match := regexp.MustCompile(`data-journal-phone="([^"]+)"`).FindSubmatch(dom)
+	if len(match) != 2 || string(match[1]) != "verified" {
+		t.Fatalf("phone-width probe: %q; DOM %.900s", match, dom)
+	}
+	t.Log("analysis filter and scrollable setup columns verified at phone width")
+}

@@ -173,6 +173,7 @@ func (p TradeJournalPlan) ReferenceEntryPrice() *big.Rat {
 }
 
 type tradeJournalMetadata struct {
+	Regime         string                      `json:"regime,omitempty"`
 	Plan           *TradeJournalPlan           `json:"plan,omitempty"`
 	PlanLockedAt   *time.Time                  `json:"plan_locked_at,omitempty"`
 	OperatorReview *TradeJournalOperatorReview `json:"operator_review,omitempty"`

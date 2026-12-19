@@ -84,6 +84,7 @@ type TradeJournalTPLevel struct {
 // (Version, ReviewedAt, SavedAt, Deleted) is written by the store; EntryID is
 // zero when SaveTradeJournalEntry creates a new entry.
 type TradeJournalEntry struct {
+	Regime      string
 	EntryID     int64
 	Version     int
 	OwnerEmail  string
@@ -139,6 +140,8 @@ type TradeJournalDerived struct {
 	// R is the realized multiple from the initial stop, nil while exit_price
 	// is missing and not a valid exit.
 	R *big.Rat
+	// NetR is PnL after costs divided by the initial monetary risk.
+	NetR *big.Rat
 	// Result is win, draw, loss, or empty when R is unavailable.
 	Result string
 	// PnL is the supplied pnl, or the price/quantity/fee calculation when pnl
@@ -208,6 +211,19 @@ type TradeJournalSkip struct {
 // Validate applies every rule that does not need the database. ownerTags is
 // the owner's owner-defined label list, including retired labels, because an
 // edit of an old entry may keep a tag added before it was retired.
+const TradeJournalUnknownRegime = "unknown"
+
+func TradeJournalRegimes() []string {
+	return []string{"trend", "range", TradeJournalUnknownRegime}
+}
+
+func TradeJournalRegimeOrUnknown(regime string) string {
+	if regime == "" {
+		return TradeJournalUnknownRegime
+	}
+	return regime
+}
+
 func (e TradeJournalEntry) Validate(ownerTags []string) error {
 	if err := validateTradeJournalOwner(e.OwnerEmail); err != nil {
 		return err
@@ -304,6 +320,9 @@ func (e TradeJournalEntry) Validate(ownerTags []string) error {
 	if e.Style != "" && !slices.Contains(TradeJournalStyles, e.Style) {
 		return invalid("style must be scalp, swing, position or empty")
 	}
+	if !slices.Contains(TradeJournalRegimes(), TradeJournalRegimeOrUnknown(e.Regime)) {
+		return invalid("invalid journal regime")
+	}
 	if err := validateTradeJournalSetupTags(e.SetupTags, ownerTags); err != nil {
 		return err
 	}
@@ -384,6 +403,10 @@ func DeriveTradeJournal(e TradeJournalEntry) TradeJournalDerived {
 		if ok1 && ok2 && entry.Sign() > 0 && quantity.Sign() > 0 {
 			cost := new(big.Rat).Mul(entry, quantity)
 			d.ReturnPct = new(big.Rat).Mul(new(big.Rat).Quo(d.PnL, cost), big.NewRat(100, 1))
+			if stop, ok := tradeJournalUnsigned(e.InitialStop); ok && stop.Sign() > 0 && stop.Cmp(entry) != 0 {
+				risk := new(big.Rat).Abs(new(big.Rat).Sub(entry, stop))
+				d.NetR = new(big.Rat).Quo(d.PnL, risk.Mul(risk, quantity))
+			}
 		}
 	}
 	return d

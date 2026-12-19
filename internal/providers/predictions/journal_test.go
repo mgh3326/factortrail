@@ -308,3 +308,40 @@ func TestValidateTradeJournalTagLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestTradeJournalNetR(t *testing.T) {
+	for _, tc := range []struct {
+		name, side, stop, exit, qty, pnl, want string
+	}{
+		{"long", "long", "90", "120", "10", "", "39/20"},
+		{"short", "short", "110", "80", "10", "", "39/20"},
+		{"supplied net pnl", "long", "90", "", "10", "-15", "-3/20"},
+		{"zero net pnl", "long", "90", "100.5", "10", "", "0"},
+		{"no stop", "long", "", "120", "10", "", ""},
+		{"no quantity", "long", "90", "120", "", "195", ""},
+		{"zero risk", "long", "100", "120", "10", "", ""},
+		{"open", "long", "90", "", "10", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := journalTestEntry()
+			e.Side, e.InitialStop, e.ExitPrice, e.Quantity, e.PnL = tc.side, tc.stop, tc.exit, tc.qty, tc.pnl
+			if got := journalRat(DeriveTradeJournal(e).NetR); got != tc.want {
+				t.Errorf("net R = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTradeJournalRegimeValidation(t *testing.T) {
+	for _, regime := range []string{"", "unknown", "trend", "range", "volatile"} {
+		e := journalTestEntry()
+		e.Regime = regime
+		nonEntry := TradeJournalNonEntry{OwnerEmail: e.OwnerEmail, Symbol: e.Symbol, TF: "1h",
+			ConsideredAt: e.OpenedAt, Reason: "missed", Regime: regime}
+		for _, err := range []error{e.Validate(nil), nonEntry.validate(nil)} {
+			if regime == "volatile" && !errors.Is(err, ErrInvalid) || regime != "volatile" && err != nil {
+				t.Errorf("validate regime %q: %v", regime, err)
+			}
+		}
+	}
+}
