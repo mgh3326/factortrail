@@ -199,7 +199,7 @@
     <label>계획 위험 비율(%) <input name="plan_risk_pct" inputmode="decimal" value="{{.PlanRiskPct}}"></label>
     <label>계획 R <input name="planned_r" inputmode="decimal" value="{{.PlannedR}}"></label>
   </fieldset>{{end}}
-  {{if .StartAvailable}}<label class="chart-toggle"><input type="checkbox" name="mark_started" value="1"> 진입 시작으로 표시하고 계획 잠그기</label>{{end}}
+  {{if .StartAvailable}}<label class="chart-toggle"><input type="checkbox" name="mark_started" value="1"{{if $e.MarkStarted}} checked{{end}}> 진입 시작으로 표시하고 계획 잠그기</label>{{end}}
   <button type="submit">{{.SubmitLabel}}</button>
 </form>
 {{end}}

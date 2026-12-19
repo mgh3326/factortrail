@@ -128,3 +128,47 @@ func TestJournalPlanComparesWeightedPriceWithConfirmedFill(t *testing.T) {
 		}
 	}
 }
+
+func TestJournalPlanComparesOnlyComparableQuantitiesAndExactR(t *testing.T) {
+	e := handlerJournalEntry(7, "SYNTH")
+	e.ExitPrice = "120.000001"
+	e.Plan = &predictions.TradeJournalPlan{TradeJournalPlanSizing: predictions.TradeJournalPlanSizing{
+		RiskPct: "1", PlannedR: "2.0000001",
+	}}
+	for _, row := range journalPlanComparisonRows(e) {
+		switch row.Label {
+		case "수량·위험 비율":
+			if row.Plan != "1%" || row.Actual != e.Quantity || row.Different {
+				t.Errorf("quantity and risk percentage comparison: %+v", row)
+			}
+		case "R":
+			if row.Actual != "2R" || row.Different {
+				t.Errorf("exact R equality with rounded display: %+v", row)
+			}
+		}
+	}
+	e.Plan.RiskPct, e.Plan.Quantity, e.Plan.PlannedR = "", "9", "2"
+	for _, row := range journalPlanComparisonRows(e) {
+		if (row.Label == "수량·위험 비율" || row.Label == "R") && !row.Different {
+			t.Errorf("comparable numeric difference missing: %+v", row)
+		}
+	}
+}
+
+func TestJournalStartSelectionSurvivesRejectedSave(t *testing.T) {
+	entry := handlerJournalEntry(7, "SYNTH")
+	entry.OpenedAt = nowFunc().Add(time.Hour)
+	mem := newMemJournal(entry)
+	h := journalHandlerFor(t, mem)
+	form := validJournalPostForm()
+	form.Set("opened_at", entry.OpenedAt.In(kst).Format(practiceDateTime))
+	form.Del("closed_at")
+	form.Set("base_version", "1")
+	form.Set("mark_started", "1")
+	form.Set("fee", "invalid")
+	rec := journalPost(t, h, "/journal/7", form, "http://example.com")
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `name="mark_started" value="1" checked`) {
+		t.Fatalf("rejected save status %d, start selection restored: %v", rec.Code,
+			strings.Contains(rec.Body.String(), `name="mark_started" value="1" checked`))
+	}
+}

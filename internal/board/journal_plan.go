@@ -97,7 +97,13 @@ func journalPlanComparisonRows(e predictions.TradeJournalEntry) []journalPlanCom
 	if p.RiskPct != "" {
 		quantity = p.RiskPct + "%"
 	}
-	actualR := newJournalFacts(e).R
+	actualR := predictions.DeriveTradeJournal(e).R
+	actualRText := "—"
+	if actualR != nil {
+		actualRText = rrRounded(actualR) + "R"
+	}
+	plannedR, hasPlannedR := new(big.Rat).SetString(p.PlannedR)
+	rDifferent := hasPlannedR && actualR != nil && plannedR.Cmp(actualR) != 0
 	decimalEqual := func(a, b string) bool {
 		if a == b {
 			return true
@@ -106,6 +112,7 @@ func journalPlanComparisonRows(e predictions.TradeJournalEntry) []journalPlanCom
 		bv, bOK := new(big.Rat).SetString(b)
 		return aOK && bOK && av.Cmp(bv) == 0
 	}
+	quantityDifferent := p.Quantity != "" && e.Quantity != "" && !decimalEqual(p.Quantity, e.Quantity)
 	levelsEqual := func(a, b predictions.TradeJournalTPLevel) bool {
 		return decimalEqual(a.Price, b.Price) && decimalEqual(a.Weight, b.Weight)
 	}
@@ -122,7 +129,7 @@ func journalPlanComparisonRows(e predictions.TradeJournalEntry) []journalPlanCom
 		{"최초 손절가", p.InitialStop, e.InitialStop, !decimalEqual(p.InitialStop, e.InitialStop)},
 		{"목표가", journalTargetsText(p.Targets), journalTargetsText(e.Targets), !slices.EqualFunc(p.Targets, e.Targets, decimalEqual)},
 		{"청산 분할", journalTPText(p.TPLevels), journalTPText(e.TPLevels), !slices.EqualFunc(p.TPLevels, e.TPLevels, levelsEqual)},
-		{"수량·위험 비율", quantity, e.Quantity, !decimalEqual(quantity, e.Quantity)},
-		{"R", p.PlannedR, actualR, p.PlannedR != "" && actualR != "—" && !decimalEqual(p.PlannedR, strings.TrimSuffix(actualR, "R"))},
+		{"수량·위험 비율", quantity, e.Quantity, quantityDifferent},
+		{"R", p.PlannedR, actualRText, rDifferent},
 	}
 }

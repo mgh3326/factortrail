@@ -88,7 +88,7 @@ func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
 			t.Fatalf("append-only guard accepted %s", sql)
 		}
 	}
-	if err := s.MigrateDown(ctx, "0030_trade_journal_plans"); err == nil {
+	if err := s.MigrateDown(ctx, "0031_trade_journal_plans"); err == nil {
 		t.Fatal("rollback accepted an entry with operator metadata")
 	}
 	rows, err = s.ListTradeJournalNonEntries(ctx, e.OwnerEmail)
@@ -99,13 +99,13 @@ func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
 }
 
 func TestJournalPlanMigrationPreservesLegacyEntry(t *testing.T) {
-	s, _ := migratedThrough(t, "0029_chart_practice_liquidity_sweep")
+	s, _ := migratedThrough(t, "0030_quiz_number_kind")
 	ctx := context.Background()
 	legacy, err := s.SaveTradeJournalEntry(ctx, journalDBRow())
 	if err != nil {
 		t.Fatal(err)
 	}
-	const version = "0030_trade_journal_plans"
+	const version = "0031_trade_journal_plans"
 	applied, err := s.Migrate(ctx)
 	if err != nil || !reflect.DeepEqual(applied, []string{version}) {
 		t.Fatalf("migrate = %v, %v", applied, err)
@@ -124,7 +124,7 @@ func TestJournalPlanMigrationPreservesLegacyEntry(t *testing.T) {
 }
 
 func TestJournalPlanRollbackRefusesEachOperatorRecord(t *testing.T) {
-	const version = "0030_trade_journal_plans"
+	const version = "0031_trade_journal_plans"
 	for _, kind := range []string{"plan", "lock", "review", "non-entry"} {
 		t.Run(kind, func(t *testing.T) {
 			s := migrated(t)
@@ -272,4 +272,52 @@ func TestJournalNonEntryPromotionForCustomServeRole(t *testing.T) {
 		RETURNING id`).Scan(&id); err != nil || id <= 0 {
 		t.Fatalf("insert with documented grants: id %d, %v", id, err)
 	}
+}
+
+func TestJournalImageRollbackGuardCountsOnlyLatestVisibleMissingFills(t *testing.T) {
+	doc, err := os.ReadFile("../../../docs/service.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(doc), "### 거래 일지 계획 되돌리기\n")
+	if !ok {
+		t.Fatal("missing journal image rollback guard")
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	_, sql, ok := strings.Cut(section, "```sql\n")
+	if !ok {
+		t.Fatal("missing journal image rollback query")
+	}
+	sql, _, _ = strings.Cut(sql, "```")
+	s := migrated(t)
+	ctx := context.Background()
+	entry := journalDBRow()
+	entry.EntryPrice = ""
+	entry.PlanUpdate = &TradeJournalPlanSizing{EntryLevels: []TradeJournalTPLevel{{Price: "100", Weight: "1"}}}
+	count := func(want int) {
+		t.Helper()
+		var got int
+		if err := s.pool.QueryRow(ctx, sql).Scan(&got); err != nil || got != want {
+			t.Fatalf("image rollback guard counted %d, want %d: %v", got, want, err)
+		}
+	}
+	count(0)
+	first, err := s.SaveTradeJournalEntry(ctx, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.SaveTradeJournalEntry(ctx, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count(2)
+	first.EntryPrice = "101"
+	if _, err := s.SaveTradeJournalEntry(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	count(1)
+	if _, err := s.DeleteTradeJournalEntry(ctx, second.OwnerEmail, second.EntryID); err != nil {
+		t.Fatal(err)
+	}
+	count(0)
 }
