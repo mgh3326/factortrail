@@ -316,6 +316,8 @@ header nav { display: flex; gap: 1rem; }
 .chart-pane-badge { border: 1px solid var(--border); border-radius: .25rem; padding: 0 .25rem; }
 .chart-canvas { width: 100%; height: clamp(240px, 56vw, 380px); }
 .chart-ohlc { min-height: 1.2em; margin: .3rem 0 0; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.chart-practice-replay { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem; }
+.chart-practice-replay input, .chart-practice-replay button { box-sizing: border-box; min-height: 44px; max-width: 100%; font: inherit; }
 .chart-tools { margin-top: .25rem; font-size: .8125rem; }
 .chart-toggle { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; }
 .chart-toggle.chart-zoom { display: none; }

@@ -303,12 +303,17 @@
     // defaults (Fibonacci, panes and 확대/이동 off). These listeners come first
     // so a choice is stored before anything redraws.
     const practiceOverlays = root.dataset?.practiceOverlays !== undefined;
+    const hideToggle = root.querySelector('.chart-hide-overlays-toggle');
+    const magnetToggle = root.querySelector('.chart-magnet-toggle');
+    const overlaysHidden = () => hideToggle?.checked === true;
+    const overlayControls = [];
     const overlayNames = new Set(['fib', 'ob', 'fvg', 'fvg-width', 'pat', 'fakeout', 'liquidity', 'pivots', 'channel']);
     for (const [name, box, fallback] of [['fib', fibToggle, false], ['pane', paneToggle, false], ['zoom', zoomToggle, false],
       ['ob', obToggle], ['fvg', fvgToggle], ['fvg-width', fvgWidth], ['pat', patToggle], ['fakeout', fakeoutToggle], ['liquidity', liquidityToggle],
-      ['pivots', pivotToggle], ['channel', channelToggle]]) {
+      ['pivots', pivotToggle], ['channel', channelToggle], ['hide-all', hideToggle], ['magnet', magnetToggle]]) {
       if (!box) continue;
-      if (practiceOverlays && overlayNames.has(name)) {
+      if (practiceOverlays && (overlayNames.has(name) || box === hideToggle || box === magnetToggle)) {
+        if (overlayNames.has(name)) overlayControls.push(box);
         const practiceKey = 'board.chart.practice.toggle.' + name;
         let saved = null;
         try { saved = localStorage.getItem(practiceKey); } catch (_) {}
@@ -389,8 +394,12 @@
     let selectedLine = null;
     let legendTime = null;
     let rrLines = [];
+    function priceLineDisplay(title) {
+      const labels = !phoneWidth() && !overlaysHidden();
+      return { title: labels ? title : '', axisLabelVisible: labels, lineVisible: !overlaysHidden() };
+    }
     function addPriceLine(options, name) {
-      const handle = candles.createPriceLine(phoneWidth() ? { ...options, title: '', axisLabelVisible: false } : options);
+      const handle = candles.createPriceLine({ ...options, ...priceLineDisplay(options.title) });
       priceLines.set(handle, { options, name });
       return handle;
     }
@@ -411,7 +420,7 @@
       zOrder: () => 'top',
       renderer: () => ({
         draw(target) {
-          if (!phoneWidth()) return;
+          if (!phoneWidth() || overlaysHidden()) return;
           target.useBitmapCoordinateSpace(({ context: ctx, mediaSize, horizontalPixelRatio: px, verticalPixelRatio: py }) => {
             const placed = axisTags()
               .map((tag) => ({ ...tag, y: candles.priceToCoordinate(tag.price) }))
@@ -455,7 +464,7 @@
 
     // Paint the order blocks and FVG segments computed by the server.
     const obLayer = {
-      doubleBands: [], zone: null, patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null, selected: null, drawnBoxes: [],
+      doubleBands: [], zone: null, patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null, selected: null, drawnBoxes: [], drawnPoints: [], draftPoints: [], draftBox: null,
       attached(p) { this.request = p.requestUpdate; },
       detached() { this.request = null; },
       updateAllViews() {},
@@ -466,17 +475,22 @@
       zOrder: () => 'bottom',
       renderer: () => ({
         draw(target) {
+          if (overlaysHidden()) return;
           const showOB = obLayer.on && obLayer.boxes.length;
           const showFVG = obLayer.fvgOn && obLayer.fvg.length;
           const showBands = obLayer.patOn && obLayer.doubleBands.length;
           const showDrawn = obLayer.drawnBoxes.length;
-          if (!showOB && !showFVG && !showBands && !showDrawn && !obLayer.zone && obLayer.selected == null) return;
+          if (!showOB && !showFVG && !showBands && !showDrawn && !obLayer.zone && obLayer.selected == null &&
+              !obLayer.drawnPoints.length && !obLayer.draftPoints.length && !obLayer.draftBox) return;
           target.useBitmapCoordinateSpace((scope) => {
             if (obLayer.selected != null) paintColumn(scope);
             if (showBands) paintDoubleBands(scope);
             if (showFVG) paintFairValueGaps(scope, obLayer.fvg);
             if (showOB) paintBoxes(scope, obLayer.boxes);
             if (showDrawn) paintDrawnBoxes(scope, obLayer.drawnBoxes);
+            if (obLayer.draftBox) paintDrawnBoxes(scope, [obLayer.draftBox]);
+            paintDrawnPoints(scope, obLayer.drawnPoints);
+            paintDrawnPoints(scope, obLayer.draftPoints);
             if (obLayer.zone) paintBoxes(scope, [obLayer.zone]);
           });
         },
@@ -512,17 +526,44 @@
       ctx.restore();
     }
 
+    // Interpolate within the displayed bar spacing, including across a session gap.
+    function drawingX(time) {
+      const scale = chart.timeScale();
+      if (byTime.has(time)) return scale.timeToCoordinate(time);
+      const bars = data.bars;
+      let lo = 0, hi = bars.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (bars[mid].t < time) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo === 0 || lo === bars.length) return null;
+      const left = bars[lo - 1].t, right = bars[lo].t;
+      const x1 = scale.timeToCoordinate(left), x2 = scale.timeToCoordinate(right);
+      return x1 == null || x2 == null ? null : x1 + (x2 - x1) * (time - left) / (right - left);
+    }
+
+    function paintDrawnPoints({ context: ctx, horizontalPixelRatio: px, verticalPixelRatio: py }, points) {
+      if (!points.length) return;
+      ctx.save();
+      ctx.fillStyle = c.drawn;
+      for (const p of points) {
+        const x = drawingX(p.t), y = candles.priceToCoordinate(p.y);
+        if (x != null && y != null) ctx.fillRect((x - 2) * px, (y - 2) * py, 4 * px, 4 * py);
+      }
+      ctx.restore();
+    }
+
     function paintDrawnBoxes(scope, boxes) {
       const ctx = scope.context;
       const px = scope.horizontalPixelRatio;
       const py = scope.verticalPixelRatio;
-      const ts = chart.timeScale();
       ctx.save();
       ctx.lineWidth = px;
       ctx.setLineDash([]);
       for (const box of boxes) {
-        const x1 = ts.timeToCoordinate(box.t1);
-        const x2 = ts.timeToCoordinate(box.t2);
+        const x1 = drawingX(box.t1);
+        const x2 = drawingX(box.t2);
         const top = candles.priceToCoordinate(box.top);
         const bottom = candles.priceToCoordinate(box.bottom);
         if ([x1, x2, top, bottom].some((v) => v == null)) continue;
@@ -699,7 +740,7 @@
       const options = Object.assign({
         lastValueVisible: true, priceLineVisible: false, crosshairMarkerVisible: false, lineWidth: 1,
       }, opts);
-      const s = chart.addLineSeries({ ...options, ...named(options) });
+      const s = chart.addLineSeries({ ...options, ...named(options), visible: !overlaysHidden() && options.visible !== false });
       try {
         s.setData(points);
       } catch (e) {
@@ -712,6 +753,18 @@
       return s;
     }
     const overlayOptions = new Map();
+    function setOverlayVisible(series, visible) {
+      overlayOptions.get(series).visible = visible;
+      series.applyOptions({ visible: visible && !overlaysHidden() });
+    }
+    function applyOverlayVisibility() {
+      overlayOptions.forEach((options, series) => setOverlayVisible(series, options.visible !== false));
+      priceLines.forEach(({ options }, handle) => handle.applyOptions(priceLineDisplay(options.title)));
+      drawnPriceLines.forEach(({ handle, title }) => handle.applyOptions(priceLineDisplay(title)));
+      markSelection();
+      applyMarkers();
+      showLegend(legendTime);
+    }
 
     const paneCharts = new Map();
     const sizeObserver = window.ResizeObserver ? new ResizeObserver(() => {
@@ -1388,6 +1441,7 @@
       });
 
       obLayer.drawnBoxes = [];
+      obLayer.drawnPoints = [];
       (d.drawn || []).forEach((ln) => {
         if (ln.box) obLayer.drawnBoxes.push(ln.box);
         (ln.segs || []).forEach((g) => {
@@ -1396,15 +1450,20 @@
             // line series; a price line still spans the pane.
             const handle = candles.createPriceLine({
               price: g.y1, color: c.drawn, lineWidth: 2, lineStyle: LW.LineStyle.Solid,
-              title: phoneWidth() ? '' : g.label, axisLabelVisible: !phoneWidth(),
+              ...priceLineDisplay(g.label),
             });
             drawnPriceLines.push({ handle, title: g.label });
             return;
           }
           line([{ time: g.t1, value: g.y1 }, { time: g.t2, value: g.y2 }], { color: c.drawn, lineWidth: 2, title: g.label });
         });
-        if (ln.anchors && ln.anchors.length) {
-          line(ln.anchors.slice().sort((a, b) => a.t - b.t).map((a) => ({ time: a.t, value: a.y })), {
+        const anchors = (ln.anchors || []).filter((a) => {
+          if (byTime.has(a.t)) return true;
+          obLayer.drawnPoints.push(a);
+          return false;
+        });
+        if (anchors.length) {
+          line(anchors.sort((a, b) => a.t - b.t).map((a) => ({ time: a.t, value: a.y })), {
             color: c.drawn, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 3, lastValueVisible: false,
           });
         }
@@ -1484,13 +1543,13 @@
 
     function applyFib() {
       const on = !fibToggle || fibToggle.checked;
-      fibSeries.forEach((s) => s.applyOptions({ visible: on }));
+      fibSeries.forEach((s) => setOverlayVisible(s, on));
     }
     if (fibToggle) fibToggle.addEventListener('change', applyFib);
 
     function applyPivots() {
       const on = !pivotToggle || pivotToggle.checked;
-      pivotSeries.forEach((s) => s.applyOptions({ visible: on }));
+      pivotSeries.forEach((s) => setOverlayVisible(s, on));
       applyMarkers();
       showLegend(legendTime);
     }
@@ -1498,13 +1557,13 @@
 
     function applyChannel() {
       const on = !channelToggle || channelToggle.checked;
-      channelSeries.forEach((s) => s.applyOptions({ visible: on }));
+      channelSeries.forEach((s) => setOverlayVisible(s, on));
     }
     if (channelToggle) channelToggle.addEventListener('change', applyChannel);
 
     function applyPat() {
       const on = !patToggle || patToggle.checked;
-      patSeries.forEach((s) => s.applyOptions({ visible: on }));
+      patSeries.forEach((s) => setOverlayVisible(s, on));
       obLayer.patOn = on;
       if (obLayer.request) obLayer.request();
       applyMarkers();
@@ -1513,6 +1572,10 @@
 
     // Each legend toggle hides only its own markers.
     function applyMarkers() {
+      if (overlaysHidden()) {
+        candles.setMarkers([]);
+        return;
+      }
       const pat = !patToggle || patToggle.checked;
       const fakeout = !fakeoutToggle || fakeoutToggle.checked;
       const liquidity = !liquidityToggle || liquidityToggle.checked;
@@ -1534,7 +1597,7 @@
     }
     if (fakeoutToggle) fakeoutToggle.addEventListener('change', applyMarkers);
     if (liquidityToggle) liquidityToggle.addEventListener('change', () => {
-      liquiditySeries.forEach((s) => s.applyOptions({ visible: liquidityToggle.checked }));
+      liquiditySeries.forEach((s) => setOverlayVisible(s, liquidityToggle.checked));
       applyMarkers();
     });
 
@@ -1545,7 +1608,7 @@
       const b = (t != null && byTime.get(t)) || data.bars.slice().reverse().find((x) => x.s !== 'unknown');
       if (!b) { legend.textContent = ''; return; }
       const extra = [];
-      if (t != null) {
+      if (t != null && !overlaysHidden()) {
         if (!pivotToggle || pivotToggle.checked) {
           data.pivots.forEach((p) => { if ((p.in_window && p.t === t) || p.confirm_t === t) extra.push(p.label); });
         }
@@ -1554,7 +1617,7 @@
       }
       legend.textContent = readout({
         bar: b, tf, market: data.market, decimals: data.decimals, extra, phone: phoneWidth(),
-        price: selected && selected.time === t ? selected.price : null,
+        price: !overlaysHidden() && selected && selected.time === t ? selected.price : null,
       });
     }
 
@@ -1562,7 +1625,7 @@
     // finger's price until another is chosen.
     function markSelection() {
       obLayer.selected = selected ? selected.time : null;
-      if (selected?.price == null) {
+      if (overlaysHidden() || selected?.price == null) {
         if (selectedLine) candles.removePriceLine(selectedLine);
         selectedLine = null;
       } else if (selectedLine) {
@@ -1728,6 +1791,22 @@
     // stamps and judges them.
     const form = root.querySelector('.chart-draw');
     if (form) initDraw(form);
+    if (hideToggle) {
+      const retireForms = root.querySelectorAll('.chart-drawn form');
+      const syncControls = () => {
+        const hidden = overlaysHidden();
+        for (const box of overlayControls) box.disabled = hidden;
+        for (const retire of retireForms) retire.querySelector('button').disabled = hidden;
+      };
+      for (const retire of retireForms) retire.addEventListener('submit', (event) => {
+        if (overlaysHidden()) event.preventDefault();
+      });
+      hideToggle.addEventListener('change', () => {
+        syncControls();
+        applyOverlayVisibility();
+      });
+      syncControls();
+    }
 
     const practiceForm = root.querySelector('.chart-practice-form');
     if (practiceForm) {
@@ -1785,7 +1864,7 @@
         submit.disabled = next >= 0;
         submit.textContent = plan && !isDouble && !confirmed ? '수준 미리보기' : '기록 저장';
         if (preview) preview.hidden = !confirmed;
-        for (const series of previewLines) series.applyOptions({ visible: confirmed });
+        for (const series of previewLines) setOverlayVisible(series, confirmed);
         hint.textContent = !plan ? '차트의 박스를 클릭하면 가격을 가져옵니다.'
           : next < 0 ? plan.labels.join(' → ') + ' 선택 완료'
           : plan.labels[next] + ' 봉을 선택하세요.';
@@ -1805,7 +1884,7 @@
       updatePracticeForm();
 
       onTap(({ point, time }) => {
-        if (!point || time == null) return;
+        if (overlaysHidden() || !point || time == null) return;
         // While a practice line kind is chosen, taps belong to the line form.
         if (root.querySelector?.('.chart-draw input[name="kind"]:checked')) return;
         const plan = selection();
@@ -1845,6 +1924,7 @@
       const save = f.querySelector('.chart-draw-save');
       const cancel = f.querySelector('.chart-draw-cancel');
       const kinds = f.querySelectorAll('input[name="kind"]');
+      const fieldset = f.querySelector('fieldset');
       const draft = [];
       let pts = [];
       let kind = '';
@@ -1858,6 +1938,10 @@
 
       function preview() {
         draft.splice(0).forEach((s) => chart.removeSeries(s));
+        obLayer.draftPoints = [];
+        obLayer.draftBox = null;
+        obLayer.request?.();
+        if (overlaysHidden()) return;
         const add = (points, opts) => {
           const s = chart.addLineSeries(Object.assign({
             color: c.drawn, lineWidth: 2, lineStyle: LW.LineStyle.Dashed, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
@@ -1866,13 +1950,19 @@
           draft.push(s);
         };
         const P = pts.map((p) => ({ t: p.t, y: +p.p }));
-        if (P.length) add(P.slice().sort((a, b) => a.t - b.t).map((a) => ({ time: a.t, value: a.y })), { lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 4 });
-        if (kind === 'horizontal' && P.length === 1) add([{ time: data.first_t, value: P[0].y }, { time: data.last_t, value: P[0].y }]);
+        const onBar = P.filter((p) => byTime.has(p.t));
+        obLayer.draftPoints = P.filter((p) => !byTime.has(p.t));
+        if (onBar.length) add(onBar.sort((a, b) => a.t - b.t).map((a) => ({ time: a.t, value: a.y })), { lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 4 });
+        if (kind === 'horizontal' && P.length === 1 && data.first_t < data.last_t) add([{ time: data.first_t, value: P[0].y }, { time: data.last_t, value: P[0].y }]);
         if (kind === 'box' && P.length === 2) {
           const S = P.slice().sort((a, b) => a.t - b.t);
           const top = Math.max(S[0].y, S[1].y), bottom = Math.min(S[0].y, S[1].y);
-          add([{ time: S[0].t, value: top }, { time: S[1].t, value: top }]);
-          add([{ time: S[0].t, value: bottom }, { time: S[1].t, value: bottom }]);
+          if (obLayer.draftPoints.length) {
+            obLayer.draftBox = { t1: S[0].t, t2: S[1].t, top, bottom };
+          } else {
+            add([{ time: S[0].t, value: top }, { time: S[1].t, value: top }]);
+            add([{ time: S[0].t, value: bottom }, { time: S[1].t, value: bottom }]);
+          }
         }
         if (kind !== 'horizontal' && kind !== 'box' && P.length >= 2) add(line2(P[0], P[1], data.last_t));
         if (kind === 'channel' && P.length === 3) {
@@ -1889,8 +1979,9 @@
           f.elements['p' + i].value = p ? p.p : '';
         });
         const need = NEED[kind] || 0;
-        save.disabled = !need || pts.length !== need;
-        holder.classList.toggle('drawing', need > 0 && pts.length < need);
+        if (hideToggle) fieldset.disabled = overlaysHidden();
+        save.disabled = overlaysHidden() || !need || pts.length !== need;
+        holder.classList.toggle('drawing', !overlaysHidden() && need > 0 && pts.length < need);
         if (!need) hint.textContent = '종류를 고른 뒤 차트를 클릭해 점을 찍습니다';
         else if (pts.length < need) hint.textContent = (pts.length + 1) + '번째 점을 차트에서 클릭하세요 (' + pts.length + '/' + need + ')';
         else hint.textContent = '점을 모두 찍었습니다. 이름을 적고 저장하세요 (점을 바꾸려면 취소)';
@@ -1910,18 +2001,41 @@
         fields();
       }));
       cancel.addEventListener('click', reset);
+      hideToggle?.addEventListener('change', fields);
+
+      function practicePoint(x, index, price) {
+        const bar = data.bars[index];
+        if (magnetToggle.checked) {
+          if (bar.s === 'unknown') return null;
+          const levels = [bar.o, bar.h, bar.l, bar.c].filter((level) => Number.isFinite(+level) && +level > 0);
+          if (!levels.length) return null;
+          const nearest = levels.reduce((a, b) => Math.abs(b - price) < Math.abs(a - price) ? b : a);
+          return { t: bar.t, p: String(nearest) };
+        }
+        const scale = chart.timeScale();
+        const centre = scale.timeToCoordinate(bar.t);
+        const neighbour = data.bars[index + Math.sign(x - centre)];
+        const edge = neighbour && scale.timeToCoordinate(neighbour.t);
+        let time = bar.t;
+        if (centre != null && edge != null && edge !== centre) {
+          const fraction = Math.min(1, Math.max(0, (x - centre) / (edge - centre)));
+          time = Math.round(bar.t + fraction * (neighbour.t - bar.t));
+        }
+        return { t: time, p: price.toFixed(Math.min(Math.max(data.decimals, 8), 12)) };
+      }
 
       onTap((param) => {
         const need = NEED[kind] || 0;
-        if (!need || pts.length >= need || !param.point) return;
+        if (overlaysHidden() || !need || pts.length >= need || !param.point) return;
         const logical = chart.timeScale().coordinateToLogical(param.point.x);
         const price = candles.coordinateToPrice(param.point.y);
         if (logical == null || price == null || !(price > 0)) return;
-        const bar = data.bars[Math.min(Math.max(Math.round(logical), 0), data.bars.length - 1)];
-        const p = { t: bar.t, p: price.toFixed(Math.min(Math.max(data.decimals, 0), 8)) };
-        if (!(+p.p > 0)) return;
-        if (need >= 2 && pts.length === 1 && p.t === pts[0].t) { hint.textContent = '두 번째 점은 첫 점과 다른 봉에 찍어 주세요'; return; }
-        if (kind === 'box' && pts.length === 1 && p.p === pts[0].p) { hint.textContent = '두 번째 점은 첫 점과 다른 가격에 찍어 주세요'; return; }
+        const index = Math.min(Math.max(Math.round(logical), 0), data.bars.length - 1);
+        const p = magnetToggle ? practicePoint(param.point.x, index, price)
+          : { t: data.bars[index].t, p: price.toFixed(Math.min(Math.max(data.decimals, 0), 8)) };
+        if (!p || !(+p.p > 0)) return;
+        if (need >= 2 && pts.length === 1 && p.t === pts[0].t) { hint.textContent = '두 번째 점은 첫 점과 다른 시각에 찍어 주세요'; return; }
+        if (kind === 'box' && pts.length === 1 && +p.p === +pts[0].p) { hint.textContent = '두 번째 점은 첫 점과 다른 가격에 찍어 주세요'; return; }
         pts.push(p);
         // The first two points are the base line, in time order.
         if (need >= 2 && pts.length === 2 && pts[1].t < pts[0].t) pts.reverse();
@@ -1953,12 +2067,8 @@
       overlayOptions.forEach((options, series) => series.applyOptions(named(options)));
       maSeries.forEach((item) => item.series.applyOptions({ title: phone ? '' : item.label }));
       rsiPane?.series.forEach((series, i) => series.applyOptions({ title: phone ? '' : rsiPane.titles[i] || '' }));
-      priceLines.forEach(({ options }, handle) => handle.applyOptions({
-        title: phone ? '' : options.title, axisLabelVisible: !phone,
-      }));
-      drawnPriceLines.forEach(({ handle, title }) => handle.applyOptions({
-        title: phone ? '' : title, axisLabelVisible: !phone,
-      }));
+      priceLines.forEach(({ options }, handle) => handle.applyOptions(priceLineDisplay(options.title)));
+      drawnPriceLines.forEach(({ handle, title }) => handle.applyOptions(priceLineDisplay(title)));
       obLayer.request?.();
       showLegend(null);
     }

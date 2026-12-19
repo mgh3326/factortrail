@@ -100,7 +100,7 @@ function chartData(overrides = {}) {
   };
 }
 
-function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null, practice = false, drawForm = null} = {}) {
+function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null, practice = false, drawForm = null, practiceControls = false, retireForm = null} = {}) {
   const {lib, charts} = fakeLibrary();
   let now = 1000000;
   let nextID = 1;
@@ -120,6 +120,7 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
   const toggles = {
     fib: overlay(), ob: overlay(), fvg: overlay(), pat: overlay(), fakeout: overlay(), liquidity: overlay(),
     pivots: overlay(), channel: overlay(), zoom: toggle(false), pane: panes ? toggle() : null,
+    hideAll: practiceControls ? toggle(false) : null, magnet: practiceControls ? toggle() : null,
   };
   const legend = {textContent: ""};
   const parent = {order: ["holder", "tools", "legend"]};
@@ -141,10 +142,11 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
     ".chart-pivots-toggle": toggles.pivots, ".chart-channel-toggle": toggles.channel,
     ".chart-zoom-toggle": toggles.zoom, ".chart-pane-toggle": toggles.pane,
     ".chart-panes": panes ? paneHolder : null, ".chart-draw": drawForm,
+    ".chart-hide-overlays-toggle": toggles.hideAll, ".chart-magnet-toggle": toggles.magnet,
   };
   const root = {
     querySelector: (sel) => found[sel] ?? null,
-    querySelectorAll: () => [],
+    querySelectorAll: (sel) => sel === ".chart-drawn form" && retireForm ? [retireForm] : [],
     addEventListener() {},
     isConnected: true,
     dataset: practice ? {practiceOverlays: ""} : (live ? {dataUrl: "/symbol/chart/data?market=upbit"} : {}),
@@ -617,12 +619,13 @@ function practiceDrawForm() {
   const save = {disabled: true};
   const hint = {textContent: ""};
   const cancel = emitter();
+  const fieldset = {disabled: false};
   const form = emitter({
     hidden: true, elements: fields,
-    querySelector: (sel) => ({".chart-draw-hint": hint, ".chart-draw-save": save, ".chart-draw-cancel": cancel})[sel] ?? null,
+    querySelector: (sel) => ({".chart-draw-hint": hint, ".chart-draw-save": save, ".chart-draw-cancel": cancel, fieldset})[sel] ?? null,
     querySelectorAll: (sel) => sel === 'input[name="kind"]' ? radios : [],
   });
-  return {form, radios, fields, save, hint, cancel};
+  return {form, fieldset, radios, fields, save, hint, cancel};
 }
 
 test("a practice box draws two corners, previews its zone and fills the anchors", () => {
@@ -686,4 +689,95 @@ test("pivot toggle also hides and restores pivot labels in the readout", () => {
   assert.equal(page.legend.textContent.includes("고점 70 · 대"), true);
   page.toggles.pivots.set(false);
   assert.equal(page.legend.textContent.includes("고점 70 · 대"), false);
+});
+
+test("practice hide-all restores the overlay mix and locks drawing and retiring", () => {
+  const draw = practiceDrawForm();
+  const retire = {disabled: false};
+  const retireForm = emitter({querySelector: () => retire});
+  const data = overlays();
+  data.drawn.push({
+    box: {t1: 100, t2: 200, top: 60, bottom: 40},
+    segs: [{t1: 100, t2: 100, y1: 60, label: "저장한 수평선"}],
+  });
+  data.fakeouts = [{t: 100, bull: true}];
+  const page = run({practice: true, practiceControls: true, drawForm: draw.form, retireForm, data});
+  const {ob, fib, fakeout, hideAll} = page.toggles;
+  ob.set(true);
+  fakeout.set(true);
+  const candles = page.main.series.find(({type}) => type === "candles");
+  const saved = page.main.series.filter(({type}) => type === "line");
+  const visibility = saved.map(({options}) => options.visible);
+  const drawings = page.columns();
+  const tags = page.axisLabels();
+  assert.ok(visibility.includes(true) && visibility.includes(false));
+  assert.ok(drawings.length && tags.length);
+  assert.equal(candles.markers.length, 1);
+
+  draw.radios[1].checked = true;
+  draw.radios[1].emit("change");
+  page.main.click({point: {x: 0, y: 180}, time: 100});
+  assert.equal(draw.fields.t1.value, "100");
+  hideAll.set(true);
+  assert.ok(saved.every(({options}) => options.visible === false));
+  assert.deepEqual(page.columns(), []);
+  assert.deepEqual(page.axisLabels(), []);
+  assert.equal(candles.markers.length, 0);
+  assert.equal(page.main.priceLines[0].options.lineVisible, false);
+  assert.deepEqual([ob.checked, fib.checked, fakeout.checked], [true, false, true]);
+  assert.ok(ob.disabled && fib.disabled && fakeout.disabled && draw.fieldset.disabled && retire.disabled);
+  page.main.click({point: {x: 100, y: 176}, time: 200});
+  assert.equal(draw.fields.t2.value, "");
+  for (const form of [draw.form, retireForm]) {
+    let blocked = false;
+    form.emit("submit", {preventDefault() { blocked = true; }});
+    assert.equal(blocked, true);
+  }
+
+  hideAll.set(false);
+  assert.deepEqual(saved.map(({options}) => options.visible), visibility);
+  assert.deepEqual(page.columns().filter(([, , width]) => width === 100), drawings);
+  assert.deepEqual(page.axisLabels().filter(({text}) => text.length === 2).map(({text}) => text[0]), tags.map(({text}) => text[0]));
+  assert.equal(candles.markers.length, 1);
+  assert.equal(page.main.priceLines[0].options.lineVisible, true);
+  assert.equal(draw.fieldset.disabled || retire.disabled || ob.disabled, false);
+  assert.equal(draw.fields.t1.value, "100");
+  page.main.click({point: {x: 100, y: 176}, time: 200});
+  assert.equal(draw.save.disabled, false);
+  assert.equal(page.storage.get("board.chart.practice.toggle.ob"), "1");
+});
+
+test("practice magnet snaps a tap to nearest OHLC and allows free time and price when off", async () => {
+  const draw = practiceDrawForm();
+  const page = run({practice: true, practiceControls: true, drawForm: draw.form});
+  const tap = async (x, price) => {
+    const y = 200 - 2 * price;
+    page.holder.emit("pointerdown", {pointerType: "touch", clientX: x, clientY: y});
+    page.holder.emit("pointerup", {pointerType: "touch", clientX: x, clientY: y});
+    await page.advance(60);
+  };
+  assert.equal(page.toggles.magnet.checked, true);
+  for (const [price, level] of [[9.1, "9"], [10.1, "10"], [11.1, "11"], [11.9, "12"]]) {
+    draw.radios[0].checked = true;
+    draw.radios[0].emit("change");
+    await tap(99, price);
+    assert.equal(draw.fields.t1.value, "100");
+    assert.equal(draw.fields.p1.value, level);
+    draw.cancel.emit("click");
+  }
+  draw.radios[1].checked = true;
+  draw.radios[1].emit("change");
+  await tap(99, 9.1);
+  await tap(201, 11.8);
+  assert.deepEqual([draw.fields.p1.value, draw.fields.p2.value], ["9", "12"]);
+  assert.equal(draw.save.disabled, false);
+
+  page.toggles.magnet.set(false);
+  draw.radios[1].emit("change");
+  await tap(125, 9.25);
+  await tap(150, 11.75);
+  assert.deepEqual([draw.fields.t1.value, draw.fields.t2.value], ["125", "150"]);
+  assert.deepEqual([Number(draw.fields.p1.value), Number(draw.fields.p2.value)], [9.25, 11.75]);
+  assert.equal(draw.save.disabled, false);
+  assert.ok(page.columns().some(([x, , width]) => x === 125.5 && width === 25));
 });
