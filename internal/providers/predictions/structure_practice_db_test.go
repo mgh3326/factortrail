@@ -129,6 +129,9 @@ func TestStructurePracticeMigrationUpDown(t *testing.T) {
 		VALUES ('upbit', 'KRW-BTC', '1h', 'owner@example.com', $1, $2, 'kept', 'kept', 'structure-v1')`, at, at); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.MigrateDown(ctx, quizDrillMigration); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.MigrateDown(ctx, structurePracticeMigration); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
 		t.Fatalf("down with records = %v", err)
 	}

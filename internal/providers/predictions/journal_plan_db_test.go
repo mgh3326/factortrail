@@ -331,6 +331,9 @@ func TestJournalRegimeStorage(t *testing.T) {
 	if err != nil || len(rows) != 2 || rows[0].Regime != "range" || rows[1].Regime != "unknown" {
 		t.Fatalf("non-entry regimes = %+v, %v", rows, err)
 	}
+	if err := s.MigrateDown(ctx, quizDrillMigration); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
 		t.Fatal(err)
 	}
