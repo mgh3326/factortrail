@@ -177,9 +177,8 @@ func TestJournalSplitDisplayedQuantitiesRespectLossCap(t *testing.T) {
 	for _, filledOnly := range []bool{false, true} {
 		in.FilledOnly = filledOnly
 		got, err := calculateJournalSizing(in)
-		if err != nil || got.Loss != "5" || got.PlannedLoss != "0" || got.Quantity != "0" ||
-			got.Position != "0" || got.LossPercent != "0%" || got.Levels[0].Quantity != "0" ||
-			(!filledOnly && got.Levels[1].Quantity != "0") {
+		if err == nil || err.Error() != "손실 한도 안에서 계산할 수 있는 분할 진입 수량이 없습니다." ||
+			got.Loss != "" || got.Quantity != "" || got.Levels[0].Quantity != "" || got.Levels[1].Quantity != "" {
 			t.Errorf("filled only = %t: sizing = %+v, %v", filledOnly, got, err)
 		}
 	}
@@ -199,5 +198,31 @@ func TestJournalSplitTotalsUseDisplayedQuantities(t *testing.T) {
 			!slices.Equal(got.TargetR, []string{"2"}) {
 			t.Errorf("filled only = %t: sizing = %+v, %v", filledOnly, got, err)
 		}
+	}
+}
+
+func TestJournalSplitZeroQuantityValidatesTargetsAndRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name, price, weight, reason string
+	}{
+		{"missing weight", "5000000", "", "목표가와 비중을 함께 양수로 입력하세요."},
+		{"missing price", "", "100", "목표가와 비중을 함께 양수로 입력하세요."},
+		{"invalid total", "5000000", "99", "목표 비중의 합계를 100%로 입력하세요."},
+		{"valid target", "5000000", "100", "손실 한도 안에서 계산할 수 있는 분할 진입 수량이 없습니다."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := journalSizingInput{
+				Account: "100", Risk: "5", Stop: "1",
+				Levels:  [3]journalSizingLevel{{Price: "4500001", Filled: true}, {Price: "4500002"}},
+				Targets: [3]journalSizingTarget{{tc.price, tc.weight}},
+			}
+			for _, filledOnly := range []bool{false, true} {
+				in.FilledOnly = filledOnly
+				got, err := calculateJournalSizing(in)
+				if err == nil || err.Error() != tc.reason || got.Quantity != "" || len(got.TargetR) != 0 {
+					t.Errorf("filled only = %t: got %+v, %v; want no result and %q", filledOnly, got, err, tc.reason)
+				}
+			}
+		})
 	}
 }
