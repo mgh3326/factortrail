@@ -65,14 +65,14 @@ function fakeLibrary() {
           coordinateToTime: (x) => x, coordinateToLogical: () => 0,
         }),
         subscribeClick() {},
-        subscribeCrosshairMove() {},
+        subscribeCrosshairMove(fn) { chart.moveCrosshair = fn; },
         setCrosshairPosition() {}, clearCrosshairPosition() {},
       };
       const add = (type) => (seriesOptions = {}) => {
         const series = {
           type, options: {...seriesOptions}, data: [],
           setData(points) { series.data = points; },
-          setMarkers() {},
+          setMarkers(markers) { series.markers = markers; },
           applyOptions(next) { Object.assign(series.options, next); },
           attachPrimitive(primitive) { chart.primitive = primitive; primitive.attached({requestUpdate() {}}); },
           createPriceLine(lineOptions) {
@@ -287,4 +287,38 @@ test("a poll refreshes the RSI pane time axis with the new bar window", async ()
   assert.deepEqual(plain(axis.data), [
     {time: 200, value: 50}, {time: 300, value: 50}, {time: 400, value: 50}, {time: 500, value: 50},
   ]);
+});
+
+test("divergence connects swing values in both panes and shows its readout on the confirmation bar", async () => {
+  const data = fixture();
+  const tip = "하락 다이버전스 · 가격 12 → 13 · RSI 70.00 → 60.00 · 모멘텀 둔화 (구조 전환 아님)";
+  data.rsi.periods[1].divergences = [{
+    t: 400, kind: "high", label: "하락 다이버전스", tip,
+    points: [{t: 200, price: 12, rsi: 70}, {t: 300, price: 13, rsi: 60}],
+  }];
+  const page = run({data, phone: false, stored: {"board.chart.toggle.pane": "1"}});
+  const [price, rsi] = page.charts;
+  const candles = price.series.find((series) => series.type === "candles");
+  const segments = (chart) => chart.series.filter((series) => series.type === "line" && series.options.lineWidth === 2);
+  assert.deepEqual(plain(segments(price).map((s) => s.data)), [[{time: 200, value: 12}, {time: 300, value: 13}]]);
+  assert.deepEqual(plain(segments(rsi).map((s) => s.data)), [[{time: 200, value: 70}, {time: 300, value: 60}]]);
+  assert.deepEqual(plain(candles.markers.map(({time, text}) => ({time, text}))), [{time: 400, text: "하락 다이버전스"}]);
+  price.moveCrosshair({time: 300});
+  assert.ok(!page.legend.textContent.includes(tip));
+  price.moveCrosshair({time: 400});
+  assert.ok(page.legend.textContent.includes(tip));
+  page.rsiSelect.set("7");
+  assert.equal(segments(price).length, 0);
+  assert.equal(segments(rsi).length, 0);
+  assert.equal(candles.markers.length, 0);
+  page.rsiSelect.set("14");
+  assert.equal(candles.markers.length, 1);
+  const earlier = fixture();
+  earlier.bars = earlier.bars.slice(0, -1);
+  earlier.last_t = 300;
+  page.setPollData(earlier);
+  await page.tick();
+  assert.equal(segments(price).length, 0);
+  assert.equal(segments(rsi).length, 0);
+  assert.equal(candles.markers.length, 0);
 });

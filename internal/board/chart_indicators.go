@@ -56,9 +56,10 @@ type jIndicatorPoint struct {
 }
 
 type jRSIPeriod struct {
-	Period  int               `json:"period"`
-	Points  []jIndicatorPoint `json:"points"`
-	Forming *jIndicatorPoint  `json:"forming,omitempty"`
+	Period      int               `json:"period"`
+	Divergences []jDivergence     `json:"divergences,omitempty"`
+	Points      []jIndicatorPoint `json:"points"`
+	Forming     *jIndicatorPoint  `json:"forming,omitempty"`
 }
 
 type jRSI struct {

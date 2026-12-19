@@ -549,6 +549,7 @@ func buildChartData(v *chartView, in chartInput) {
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
 	d.RSI, d.MA = buildChartIndicators(bars, in.warmup, slots, slotTime, n, continuous, v.Market, tf, step, now)
+	addRSIDivergences(d, in.swings, now)
 	d.PanelKey = strconv.FormatUint(panelKey.Sum64(), 16)
 	d.Panes = append([]chartPane{volume}, contextPanes(v.Market)...)
 	v.Data = d
