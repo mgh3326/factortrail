@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,5 +157,51 @@ func TestBoardQuizRevealReadsBinanceFirstHitBarsWithoutChartAPI(t *testing.T) {
 		store.bars[0].Low != "99" || store.bars[0].High != "103" ||
 		store.bars[1].Low != "101" || store.bars[1].High != "106.5" || store.hit != "target" {
 		t.Fatalf("lookup = %v, bars = %+v, hit = %q", store.lookup != nil, store.bars, store.hit)
+	}
+}
+
+// upbitRevealStore stands in for the predictions store's reveal of an existing
+// resolved UPBIT:BTCKRW 1h quiz with a declared first_hit: like the store it
+// reads the outcome window's bars through the lookup before its reveal
+// transaction, and writes nothing when the read fails.
+type upbitRevealStore struct {
+	board.QuizStore
+	committed bool
+	barErr    error
+}
+
+func (s *upbitRevealStore) RevealQuizQuestion(ctx context.Context, id int64) (predictions.QuizDetail, bool, error) {
+	lookup := predictions.BarLookupFromContext(ctx)
+	if lookup == nil {
+		return predictions.QuizDetail{}, false, errors.New("first_hit bars are not configured")
+	}
+	if _, s.barErr = lookup(ctx, "UPBIT:BTCKRW", "1h", boardRevealOpen); s.barErr != nil {
+		return predictions.QuizDetail{}, false, s.barErr
+	}
+	s.committed = true
+	return predictions.QuizDetail{}, true, nil
+}
+
+// TestBoardQuizRevealRefusesUnconfiguredUpbitReaderBeforeWriting: a board with
+// only the Binance reader binds the reveal path, but an existing UPBIT quiz
+// whose first_hit needs bars must not commit a reveal with an ungraded result.
+// The lookup reports the missing reader and the store writes nothing.
+func TestBoardQuizRevealRefusesUnconfiguredUpbitReaderBeforeWriting(t *testing.T) {
+	klines := quizKlines{rows: []binancepublic.Kline{
+		{Open: boardRevealOpen, Close: boardRevealOpen.Add(time.Hour), O: "100", H: "103", L: "99", C: "102"},
+	}}
+	store := &upbitRevealStore{}
+	opts := append([]board.Option{board.WithQuiz(store)}, quizRevealOptions(store, nil, nil, klines)...)
+	h, err := board.New((*autotrader.Scoring)(nil), opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "https://board.example/quiz/9/reveal", nil)
+	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com"}))
+	r.Header.Set("Origin", "https://board.example")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || store.barErr == nil || !strings.Contains(store.barErr.Error(), "UPBIT") || store.committed {
+		t.Fatalf("reveal = %d, barErr = %v, committed = %v", w.Code, store.barErr, store.committed)
 	}
 }

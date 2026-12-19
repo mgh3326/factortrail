@@ -85,8 +85,9 @@ func TestQuizSaveStillRefusesSymbolsNoReaderServes(t *testing.T) {
 }
 
 // TestStoredQuizBarReadsBinanceKlines: the reveal's bar lookup reads BINANCE
-// from the same klines reader, with 12h cited from three 4h bars and a bar the
-// reader does not hold giving an empty range.
+// from the same klines reader, with 12h cited from three 4h bars. A bar a
+// configured reader does not hold gives an empty range; a reader that is not
+// configured for the symbol's exchange is an error.
 func TestStoredQuizBarReadsBinanceKlines(t *testing.T) {
 	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	klines := &structureKlines{rows: map[string][]binancepublic.Kline{
@@ -105,8 +106,11 @@ func TestStoredQuizBarReadsBinanceKlines(t *testing.T) {
 	if err != nil || missing.Low != "" || missing.High != "" {
 		t.Fatalf("missing bar = %+v, %v", missing, err)
 	}
-	if _, err := storedQuizBar(context.Background(), nil, nil, nil, "BINANCE:BTCUSDT", "4h", start); err != nil {
-		t.Fatalf("no reader = %v", err)
+	if _, err := storedQuizBar(context.Background(), nil, nil, nil, "BINANCE:BTCUSDT", "4h", start); err == nil || !strings.HasPrefix(err.Error(), codeNotConfigured+" · ") {
+		t.Fatalf("missing Binance reader = %v", err)
+	}
+	if _, err := storedQuizBar(context.Background(), nil, nil, klines, "UPBIT:BTCKRW", "4h", start); err == nil || !strings.HasPrefix(err.Error(), codeNotConfigured+" · ") {
+		t.Fatalf("missing Upbit reader = %v", err)
 	}
 }
 

@@ -163,8 +163,9 @@ func storedQuizBars(ctx context.Context, retro Retro, klines KlineReader, sym ch
 // price range. It reads the same stored bars as checkQuizStoredBars: the chart
 // API when one is configured, else the AT stored bars for UPBIT and the
 // Binance public klines for BINANCE; 12h is cited from 4h bars. A symbol or
-// series the stored readers do not serve, and a bar they do not hold, give an
-// empty range; only a failed read is an error.
+// series the stored readers do not serve, and a bar a configured reader does
+// not hold, give an empty range; a reader that is not configured for the
+// symbol's exchange and a failed read are errors.
 func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, klines KlineReader, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
 	sym, err := parseChartSymbol(symbol)
 	if err != nil {
@@ -194,7 +195,7 @@ func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, klin
 		}), nil
 	}
 	if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
-		return predictions.QuizBar{}, nil
+		return predictions.QuizBar{}, toolErr(codeNotConfigured, "the stored bar reader for "+sym.Exchange+" is not configured")
 	}
 	bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, int(step/sourceStep))
 	if err != nil {
