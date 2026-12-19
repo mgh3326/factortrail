@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"slices"
@@ -41,8 +42,10 @@ type quizForm struct {
 
 	Values     []quizValue // yes_no and choice options, plan decisions, outcome directions
 	FirstHits  []quizValue // outcome_guess, when the item asks
-	FieldText  string      // level
+	FieldText  string      // level and number
 	Price      string      // level
+	Unit       string      // number
+	Value      string      // number
 	Entry      string      // plan
 	Stop       string
 	TP1, TP2   string
@@ -60,7 +63,7 @@ type quizStoredAnswer struct {
 	Anchors   []predictions.QuizAnchor `json:"anchors"`
 	Field     string                   `json:"field"`
 	Price     string                   `json:"price"`
-	Value     *bool                    `json:"value"`
+	Value     json.RawMessage          `json:"value"`
 	Correct   []int                    `json:"correct"`
 	Entry     string                   `json:"entry"`
 	Stop      string                   `json:"stop"`
@@ -107,8 +110,9 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 		switch item.Kind {
 		case predictions.QuizYesNo:
 			chosen := ""
-			if a.Value != nil {
-				chosen = strconv.FormatBool(*a.Value)
+			var yes bool
+			if len(a.Value) > 0 && json.Unmarshal(a.Value, &yes) == nil {
+				chosen = strconv.FormatBool(yes)
 			}
 			f.Values = quizValues(map[string]string{"true": "예", "false": "아니요"}, chosen, "true", "false")
 		case predictions.QuizChoice:
@@ -118,6 +122,9 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 			}
 		case predictions.QuizLevel:
 			f.FieldText, f.Price = quizText(quizFieldText, item.Ask.Field), a.Price
+		case predictions.QuizNumber:
+			f.FieldText, f.Unit = quizText(quizFieldText, item.Ask.Field), item.Ask.Unit
+			_ = json.Unmarshal(a.Value, &f.Value)
 		case predictions.QuizPlan:
 			f.Entry, f.Stop, f.TP1, f.TP2 = a.Entry, a.Stop, a.TP1, a.TP2
 			f.R = quizPlanKey{Entry: a.Entry, Stop: a.Stop, TP1: a.TP1}.reward()
@@ -171,6 +178,8 @@ func quizFormAnswer(item predictions.QuizItemView, form url.Values) (json.RawMes
 		answer["correct"] = picked
 	case predictions.QuizLevel:
 		answer["field"], answer["price"] = item.Ask.Field, quizNumber(form.Get("price"))
+	case predictions.QuizNumber:
+		answer["field"], answer["value"] = item.Ask.Field, quizNumber(form.Get("value"))
 	case predictions.QuizPlan:
 		for _, name := range []string{"entry", "stop", "tp1", "tp2"} {
 			set(answer, name, quizNumber(form.Get(name)))
@@ -224,6 +233,7 @@ var quizInvalidText = map[string]string{
 	predictions.QuizYesNo:        "예 또는 아니요를 고르세요.",
 	predictions.QuizChoice:       "보기를 하나 이상 고르세요.",
 	predictions.QuizLevel:        "가격은 0보다 큰 숫자로 입력하세요.",
+	predictions.QuizNumber:       "숫자는 0 이상의 소수(예: 12.5)로 입력하세요.",
 	predictions.QuizPlan:         "가격은 0보다 큰 숫자로, 결정은 진입·대기·패스 중 하나로 입력하세요.",
 	predictions.QuizIdentify:     "개념(영문 소문자·숫자·_), 고른 이유(4000바이트까지), 봉(20개까지)과 가격을 확인하세요.",
 	predictions.QuizFree:         "답을 4000바이트까지 입력하세요.",
@@ -396,9 +406,25 @@ func quizAnswerRows(item predictions.QuizItemView, answer predictions.QuizAnswer
 		}
 	case predictions.QuizLevel:
 		price(quizText(quizFieldText, a.Field), a.Price)
+	case predictions.QuizNumber:
+		var got string
+		_ = json.Unmarshal(a.Value, &got)
+		add(quizText(quizFieldText, a.Field), quizUnitValue(got, item.Ask.Unit))
+		var k struct {
+			Value string `json:"value"`
+		}
+		if json.Unmarshal(item.AnswerKey, &k) == nil && k.Value != "" && got != "" {
+			if diff, pct := quizNumberDiff(got, k.Value); diff != "" {
+				if pct != "" {
+					pct = " (" + pct + ")"
+				}
+				add("차이", diff+pct)
+			}
+		}
 	case predictions.QuizYesNo:
-		if a.Value != nil {
-			add("답", map[bool]string{true: "예", false: "아니요"}[*a.Value])
+		var yes bool
+		if len(a.Value) > 0 && json.Unmarshal(a.Value, &yes) == nil {
+			add("답", map[bool]string{true: "예", false: "아니요"}[yes])
 		}
 	case predictions.QuizChoice:
 		for _, i := range a.Correct {
@@ -423,6 +449,38 @@ func quizAnswerRows(item predictions.QuizItemView, answer predictions.QuizAnswer
 		add("이유", *answer.Rationale)
 	}
 	return rows
+}
+
+// quizNumberDiff is got minus want and, when want is not zero, the difference
+// as a percentage of want. Both are signed decimals to two places; empty when
+// a value cannot be read.
+func quizNumberDiff(got, want string) (diff, pct string) {
+	g, ok1 := new(big.Rat).SetString(got)
+	w, ok2 := new(big.Rat).SetString(want)
+	if !ok1 || !ok2 || strings.ContainsAny(got+want, "eE") {
+		return "", ""
+	}
+	signed := func(r *big.Rat, prec int) string {
+		text := trimDecimal(r.FloatString(prec))
+		if r.Sign() > 0 {
+			return "+" + text
+		}
+		return text
+	}
+	// The exact difference has as many places as the values with the most.
+	places := func(s string) int {
+		if _, fraction, ok := strings.Cut(s, "."); ok {
+			return len(fraction)
+		}
+		return 0
+	}
+	d := new(big.Rat).Sub(g, w)
+	diff = signed(d, max(2, places(got), places(want)))
+	if w.Sign() == 0 {
+		return diff, ""
+	}
+	p := new(big.Rat).Quo(new(big.Rat).Mul(d, big.NewRat(100, 1)), w)
+	return diff, signed(p, 2) + "%"
 }
 
 // quizScore counts the current grade of each item's answer.

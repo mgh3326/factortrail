@@ -335,3 +335,16 @@ test("reveal waits for the saves and warns once about what is not saved", async 
   await failed.posts[2].fail();
   assert.deepEqual(failed.gone, ["/quiz/9/reveal"]);
 });
+
+test("a number answer needs a value and is posted with it", async () => {
+  const form = itemForm(8, "number", [text("value")]);
+  const {posts} = page([form]);
+  set(form, "value", "");
+  assert.match(status(form).textContent, /^아직 저장 안 됨 · 숫자를 입력하세요/);
+  assert.equal(posts.length, 0);
+  set(form, "value", "1,005");
+  assert.equal(posts.length, 1);
+  assert.deepEqual(sent(posts[0]), {item: "8", value: "1,005"});
+  await posts[0].answer(ok);
+  assert.equal(status(form).dataset.state, "saved");
+});
