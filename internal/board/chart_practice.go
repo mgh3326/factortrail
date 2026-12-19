@@ -165,14 +165,28 @@ func practiceBarTime(bar chartBar) string {
 }
 
 func (s server) practiceInput(ctx context.Context, v *chartView, now time.Time) chartInput {
+	return s.practiceInputUntil(ctx, v, now, time.Time{})
+}
+
+// practiceInputUntil reads the practice window ending at until when it is set
+// (a timeframe link's replay cutoff), otherwise the window ending now.
+func (s server) practiceInputUntil(ctx context.Context, v *chartView, now, until time.Time) chartInput {
 	days := topdown.MarketDays(v.Market, v.TF)
+	readUntil := now
+	if !until.IsZero() {
+		readUntil = until
+	}
 	var in chartInput
 	if v.Market == "binance" {
-		in, _ = s.binanceBars(ctx, v, v.Symbol, v.TF, days, now, false)
+		in, _ = s.binanceBars(ctx, v, v.Symbol, v.TF, days, readUntil, false)
 	} else {
-		today := now.In(kst)
+		today := readUntil.In(kst)
 		day := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, kst)
-		in, _, _ = s.marketBars(ctx, v, v.Market, v.Symbol, v.TF, day.AddDate(0, 0, -(days-1)), day.AddDate(0, 0, 1), now, true)
+		to := day.AddDate(0, 0, 1)
+		if !until.IsZero() {
+			to = until
+		}
+		in, _, _ = s.marketBars(ctx, v, v.Market, v.Symbol, v.TF, day.AddDate(0, 0, -(days-1)), to, now, true)
 	}
 	in.step, in.tf = chartMarketStep(v.Market, v.TF), v.TF
 	in.bars = closedPracticeBars(in.bars, now)
@@ -318,16 +332,27 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 
 	now := nowFunc()
 	ctx := r.Context()
-	if r.URL.Query().Get("structure") == "1" {
+	q := r.URL.Query()
+	if q.Get("structure") == "1" {
 		s.chartStructurePractice(w, r, market, symbol, tf)
 		return
 	}
+	var readUntil time.Time
+	if q.Get("start") == "" && q.Get("cutoff") != "" {
+		if seconds, err := strconv.ParseInt(q.Get("cutoff"), 10, 64); err == nil {
+			readUntil = time.Unix(seconds, 0)
+		}
+	}
 	p := &practiceView{Exit: chartLink(market, symbol, tf)}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p}
-	in := s.practiceInput(ctx, &v, now)
+	in := s.practiceInputUntil(ctx, &v, now, readUntil)
 	if len(in.bars) == 0 {
 		if v.Err == "" {
-			v.Err = "연습할 마감 봉이 없습니다."
+			if !readUntil.IsZero() {
+				p.Message = "이 시간단위에는 선택한 시점 이전에 마감한 봉이 없습니다."
+			} else {
+				v.Err = "연습할 마감 봉이 없습니다."
+			}
 		}
 		status := http.StatusOK
 		if save {
@@ -336,7 +361,6 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		s.renderChart(w, r, v, status)
 		return
 	}
-	q := r.URL.Query()
 	first, last := in.bars[0], in.bars[len(in.bars)-1]
 	p.FirstText, p.LastText = first.At.In(kst).Format(practiceDateTime), last.At.In(kst).Format(practiceDateTime)
 	index := practiceStartIndex(len(in.bars))

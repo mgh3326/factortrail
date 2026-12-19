@@ -99,7 +99,11 @@ type practiceTFSignal struct{ now time.Time }
 
 func (s practiceTFSignal) ReadChart(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
 	step := chartStep(q.TF)
-	end := s.now.UTC().Truncate(step)
+	end := q.Until.UTC()
+	if end.IsZero() {
+		end = s.now.UTC()
+	}
+	end = end.Truncate(step)
 	var bars []chartseries.Bar
 	for i := 400; i >= 1; i-- {
 		at := end.Add(-time.Duration(i) * step)
@@ -174,6 +178,35 @@ func (s practiceLate4h) ReadChart(_ context.Context, q chartseries.Request) (cha
 		Row: chartseries.Row{At: at, Venue: "upbit", Open: "100", High: "102", Low: "98", Close: "101"},
 		End: at.Add(4 * time.Hour), Complete: true,
 	}}}, nil
+}
+
+func TestPracticeDailyDefaultCursorSwitchesToOneHourWindow(t *testing.T) {
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	h, err := New(&fixture{}, WithChart(practiceTFSignal{now: now}), WithChartPractice(&practiceMemory{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	daily := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1d", "", 0), false, http.StatusOK)
+	d := chartJSON(t, daily)
+	cutoff := time.Unix(d.LastT, 0).UTC().Add(24 * time.Hour)
+	link := practicePageLink(t, daily, "1h")
+	parsed, err := url.Parse(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Query().Get("cutoff") != strconv.FormatInt(cutoff.Unix(), 10) {
+		t.Fatalf("1h link = %q, want cutoff %d", link, cutoff.Unix())
+	}
+	hourPage := request(t, h, http.MethodGet, link, false, http.StatusOK)
+	hd := chartJSON(t, hourPage)
+	if hd.TF != "1h" || hd.LastT != cutoff.Add(-time.Hour).Unix() {
+		t.Fatalf("1h switch last=%d, want %d (cutoff %d)", hd.LastT, cutoff.Add(-time.Hour).Unix(), cutoff.Unix())
+	}
+	if hd.LastT >= now.Add(-24*time.Hour).Unix() {
+		t.Fatalf("1h switch jumped forward to %s", time.Unix(hd.LastT, 0).UTC())
+	}
 }
 
 func TestPracticeTimeframeLinkWithoutEarlierTargetBarIsUnavailable(t *testing.T) {
@@ -385,6 +418,35 @@ func TestPracticeHorizontalLineOnFirstCandle(t *testing.T) {
 		t.Fatalf("first-candle horizontal = %+v", d.Drawn)
 	}
 	requireText(t, page, `data-practice-line-id="1"`, "그린 선 #1 수평선 · 첫 봉 지지")
+}
+
+func TestPracticeLineIsFakeoutBoundaryOnlyAfterItsCursorCandle(t *testing.T) {
+	h, _ := practiceLinesHandler(t)
+	line := url.Values{
+		"draw": {"line"}, "kind": {"horizontal"}, "label": {"수평 지지"},
+		"t1": {strconv.FormatInt(practiceSlot(4), 10)}, "p1": {"12"},
+	}
+	if rec := postPracticeDraw(t, h, 4, line); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save line = %d: %s", rec.Code, rec.Body.String())
+	}
+	at := func(slot int) string {
+		return request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(slot), 10), 0), false, http.StatusOK)
+	}
+	rejectText(t, at(4), "line:1:line")
+	requireText(t, at(5), "line:1:line", "그린 선 #1 수평선")
+}
+
+func TestLiveRetireCannotRetirePracticeLine(t *testing.T) {
+	h, lines := practiceLinesHandler(t)
+	lines.rows = append(lines.rows, savedLine(1, practiceBase.Add(2*time.Hour), predictions.KindHorizontal, "라이브", fixtureAnchor(1, "12")))
+	lines.practiceRows = append(lines.practiceRows, practiceLineRow(1, 4, predictions.KindHorizontal, "연습", practiceAnchor(3, "12")))
+	form := url.Values{"market": {"upbit"}, "symbol": {"KRW-BTC"}, "tf": {"1h"}, "id": {"1"}}
+	if w := postChart(h, "/symbol/chart/lines/retire", form, true, sameOriginHeader); w.Code != http.StatusOK {
+		t.Fatalf("live retire = %d: %.300s", w.Code, w.Body.String())
+	}
+	if lines.rows[0].RetiredAt == nil || lines.practiceRows[0].RetiredAt != nil {
+		t.Fatalf("live retire touched the wrong table: live=%+v practice=%+v", lines.rows[0].RetiredAt, lines.practiceRows[0].RetiredAt)
+	}
 }
 
 func TestPracticePageOverlayTogglesDefaultOffAndDrawForm(t *testing.T) {

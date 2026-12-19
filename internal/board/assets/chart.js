@@ -387,6 +387,7 @@
     const seriesTags = [];
     let selected = null;
     let selectedLine = null;
+    let legendTime = null;
     let rrLines = [];
     function addPriceLine(options, name) {
       const handle = candles.createPriceLine(phoneWidth() ? { ...options, title: '', axisLabelVisible: false } : options);
@@ -1491,6 +1492,7 @@
       const on = !pivotToggle || pivotToggle.checked;
       pivotSeries.forEach((s) => s.applyOptions({ visible: on }));
       applyMarkers();
+      showLegend(legendTime);
     }
     if (pivotToggle) pivotToggle.addEventListener('change', applyPivots);
 
@@ -1539,11 +1541,14 @@
     function showLegend(t) {
       if (!legend) return;
       if (t == null && selected) t = selected.time;
+      legendTime = t;
       const b = (t != null && byTime.get(t)) || data.bars.slice().reverse().find((x) => x.s !== 'unknown');
       if (!b) { legend.textContent = ''; return; }
       const extra = [];
       if (t != null) {
-        data.pivots.forEach((p) => { if ((p.in_window && p.t === t) || p.confirm_t === t) extra.push(p.label); });
+        if (!pivotToggle || pivotToggle.checked) {
+          data.pivots.forEach((p) => { if ((p.in_window && p.t === t) || p.confirm_t === t) extra.push(p.label); });
+        }
         (data.marks || []).forEach((m) => { if (m.t === t) extra.push(m.tip); });
         divergences().forEach((mark) => { if (mark.t === t) extra.push(mark.tip); });
       }

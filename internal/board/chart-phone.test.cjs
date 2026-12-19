@@ -673,3 +673,17 @@ test("a one-candle horizontal drawn line renders as a price line", () => {
   assert.equal(line.options.title, "그린 선 #1 수평선");
   assert.equal(line.options.color, "#ffd24d");
 });
+
+
+test("pivot toggle also hides and restores pivot labels in the readout", () => {
+  const data = chartData({
+    pivots: [{t: 100, y: 70, kind: "high", scale: "major", title: "대 고점", label: "고점 70 · 대", in_window: true}],
+  });
+  const page = run({data, practice: true, phone: true});
+  page.main.crosshair({time: 100, point: {x: 100, y: 40}});
+  assert.equal(page.legend.textContent.includes("고점 70 · 대"), false);
+  page.toggles.pivots.set(true);
+  assert.equal(page.legend.textContent.includes("고점 70 · 대"), true);
+  page.toggles.pivots.set(false);
+  assert.equal(page.legend.textContent.includes("고점 70 · 대"), false);
+});

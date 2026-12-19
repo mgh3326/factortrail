@@ -293,6 +293,9 @@ func (s *fakeoutScanner) drawnLevels(at time.Time, slot int) []structLevel {
 	var out []structLevel
 	for _, row := range s.in.lines {
 		when := drawnAt(row)
+		if row.PracticeCursorAt != nil {
+			when = row.PracticeCursorAt.Add(s.in.step)
+		}
 		if when.IsZero() || when.After(at) || row.RetiredAt != nil {
 			continue
 		}

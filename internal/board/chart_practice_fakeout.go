@@ -48,7 +48,7 @@ func (v *fakeoutView) addBox(kind, label string, at, formed int64, prices zoneEd
 	}
 }
 
-func (v *fakeoutView) addLine(row predictions.LineRow, line drawnLine, signalSlot int, cutoff time.Time) {
+func (v *fakeoutView) addLine(row predictions.LineRow, line drawnLine, signalSlot int, cutoff, created time.Time) {
 	price := line.Line.At(signalSlot)
 	label := drawnTitle(row)
 	switch line.Role {
@@ -58,7 +58,7 @@ func (v *fakeoutView) addLine(row predictions.LineRow, line drawnLine, signalSlo
 		label += " 하단"
 	}
 	v.addBoundary(fmt.Sprintf("line:%d:%s", row.ID, line.Role), row.Kind, line.Role,
-		label+" · "+exactDecimal(price), drawnAt(row), cutoff, price)
+		label+" · "+exactDecimal(price), created, cutoff, price)
 }
 
 func fakeoutCompare(direction string, price, ref *big.Rat) int {
