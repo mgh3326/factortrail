@@ -20,6 +20,8 @@ type structurePracticeStore interface {
 	ListStructurePractice(context.Context, string, string, string, string, time.Time) ([]predictions.StructurePracticeRow, error)
 }
 
+const structureRuleVersion = "structure-v1"
+
 const (
 	structureStateKept      = "kept"
 	structureStateReview    = "review"
@@ -64,6 +66,7 @@ type structureGradeRow struct {
 	Expected, ExpectedText    string
 	ResultText                string
 	ReferencePrice, SavedText string
+	RuleVersion               string
 }
 
 type structureGrade struct {
@@ -217,6 +220,7 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 			row := predictions.StructurePracticeRow{
 				Market: market, Symbol: symbol, TF: tf, OwnerEmail: owner,
 				SessionStart: sessionAt, BarAt: cursor.At, State: state, ReferencePrice: reference,
+				ExpectedState: structureExpectedAtBars(market, tf, in.bars, cursor.At), RuleVersion: structureRuleVersion,
 			}
 			if err := store.InsertStructurePractice(ctx, row); err != nil {
 				p.Message, status = "구조 연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
@@ -254,12 +258,16 @@ func (s server) loadStructurePractice(ctx context.Context, v *chartView, store s
 	}
 	grade := &structureGrade{}
 	for _, row := range rows {
-		expected := structureExpectedAtBars(market, tf, bars, row.BarAt)
+		expected := row.ExpectedState
+		if _, known := structureStateLabels[expected]; !known {
+			expected = structureExpectedAtBars(market, tf, bars, row.BarAt)
+		}
 		item := structureGradeRow{
 			BarKey: strconv.FormatInt(row.BarAt.Unix(), 10), BarText: practiceTime(row.BarAt),
 			State: row.State, StateText: structureStateLabel(row.State),
 			Expected: expected, ExpectedText: structureStateLabel(expected),
 			ReferencePrice: row.ReferencePrice, SavedText: practiceTime(row.SavedAt),
+			RuleVersion: row.RuleVersion,
 		}
 		early := row.State == structureStateOpposite && (expected == structureStateKept || expected == structureStateReview)
 		late := expected == structureStateOpposite && (row.State == structureStateKept || row.State == structureStateReview)
@@ -370,6 +378,7 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 
 	var prevHigh, lastHigh, prevLow, lastLow, refLow, refHigh *big.Rat
 	trend, broken, opposite := "", false, false
+	var breakAt time.Time
 	for _, swing := range swings {
 		if swing.kind == "high" {
 			if lastHigh != nil {
@@ -378,9 +387,9 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 				lastHigh = swing.price
 			}
 			if trend == "down" && !broken && refHigh != nil && lastHigh.Cmp(refHigh) > 0 {
-				broken, opposite = true, false
+				broken, opposite, breakAt = true, false, swing.at
 			}
-			if trend == "up" && broken && !opposite && prevHigh != nil && lastHigh.Cmp(prevHigh) < 0 {
+			if trend == "up" && broken && !opposite && prevHigh != nil && lastHigh.Cmp(prevHigh) < 0 && swing.at.After(breakAt) {
 				opposite = true
 			}
 			if trend == "down" && !broken && prevHigh != nil && lastHigh.Cmp(prevHigh) < 0 {
@@ -393,9 +402,9 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 				lastLow = swing.price
 			}
 			if trend == "up" && !broken && refLow != nil && lastLow.Cmp(refLow) < 0 {
-				broken, opposite = true, false
+				broken, opposite, breakAt = true, false, swing.at
 			}
-			if trend == "down" && broken && !opposite && prevLow != nil && lastLow.Cmp(prevLow) > 0 {
+			if trend == "down" && broken && !opposite && prevLow != nil && lastLow.Cmp(prevLow) > 0 && swing.at.After(breakAt) {
 				opposite = true
 			}
 			if trend == "up" && !broken && prevLow != nil && lastLow.Cmp(prevLow) > 0 {
@@ -413,23 +422,23 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 		switch trend {
 		case "":
 			if upPair {
-				trend, broken, opposite, refLow = "up", false, false, lastLow
+				trend, broken, opposite, refLow, breakAt = "up", false, false, lastLow, time.Time{}
 			} else if downPair {
-				trend, broken, opposite, refHigh = "down", false, false, lastHigh
+				trend, broken, opposite, refHigh, breakAt = "down", false, false, lastHigh, time.Time{}
 			}
 		case "up":
 			if swing.kind == "low" && opposite && downPair {
-				trend, broken, opposite, refHigh = "down", false, false, lastHigh
-			} else if broken && opposite && upPair {
-				broken, opposite, refLow = false, false, lastLow
+				trend, broken, opposite, refHigh, breakAt = "down", false, false, lastHigh, time.Time{}
+			} else if broken && upPair && swing.at.After(breakAt) {
+				broken, opposite, refLow, breakAt = false, false, lastLow, time.Time{}
 			} else if !broken && upPair {
 				refLow = lastLow
 			}
 		case "down":
 			if swing.kind == "high" && opposite && upPair {
-				trend, broken, opposite, refLow = "up", false, false, lastLow
-			} else if broken && opposite && downPair {
-				broken, opposite, refHigh = false, false, lastHigh
+				trend, broken, opposite, refLow, breakAt = "up", false, false, lastLow, time.Time{}
+			} else if broken && downPair && swing.at.After(breakAt) {
+				broken, opposite, refHigh, breakAt = false, false, lastHigh, time.Time{}
 			} else if !broken && downPair {
 				refHigh = lastHigh
 			}

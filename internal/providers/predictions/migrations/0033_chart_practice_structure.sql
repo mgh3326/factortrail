@@ -8,6 +8,8 @@ CREATE TABLE factortrail.chart_practice_structure (
     bar_at timestamptz NOT NULL,
     state text NOT NULL CHECK (state IN ('kept', 'review', 'opposite', 'undecided')),
     reference_price numeric CHECK (reference_price IS NULL OR (reference_price > 0 AND reference_price < 'Infinity'::numeric)),
+    expected_state text NOT NULL CHECK (expected_state IN ('kept', 'review', 'opposite', 'undecided')),
+    rule_version text NOT NULL CHECK (char_length(rule_version) BETWEEN 1 AND 64),
     saved_at timestamptz NOT NULL,
     CHECK (bar_at >= session_start),
     CHECK (bar_at < saved_at)

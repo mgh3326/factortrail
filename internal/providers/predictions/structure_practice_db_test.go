@@ -24,10 +24,12 @@ func TestStructurePracticeStoreAppendOnlyAndServerStamp(t *testing.T) {
 	wantFirst := StructurePracticeRow{
 		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", OwnerEmail: "owner@example.com",
 		SessionStart: session, BarAt: first, State: "kept", ReferencePrice: "100.001",
+		ExpectedState: "kept", RuleVersion: "structure-v1",
 	}
 	wantSecond := StructurePracticeRow{
 		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", OwnerEmail: "owner@example.com",
 		SessionStart: session, BarAt: second, State: "undecided",
+		ExpectedState: "review", RuleVersion: "structure-v1",
 	}
 	if err := s.InsertStructurePractice(ctx, wantFirst); err != nil {
 		t.Fatal(err)
@@ -40,6 +42,12 @@ func TestStructurePracticeStoreAppendOnlyAndServerStamp(t *testing.T) {
 		t.Fatalf("ListStructurePractice = %+v, %v", rows, err)
 	}
 	gotFirst, gotSecond := rows[0], rows[1]
+	for i := range rows {
+		rows[i].SessionStart = rows[i].SessionStart.UTC()
+		rows[i].BarAt = rows[i].BarAt.UTC()
+		rows[i].SavedAt = rows[i].SavedAt.UTC()
+	}
+	gotFirst, gotSecond = rows[0], rows[1]
 	if gotFirst.ID <= 0 || gotSecond.ID <= gotFirst.ID || gotFirst.SavedAt.IsZero() ||
 		!gotFirst.SavedAt.After(first) || gotFirst.SavedAt.Before(before) ||
 		!gotFirst.SessionStart.Equal(session) || !gotFirst.BarAt.Equal(first) {
@@ -114,8 +122,8 @@ func TestStructurePracticeMigrationUpDown(t *testing.T) {
 	}
 	at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Hour)
 	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_structure
-		(market, symbol, tf, owner_email, session_start, bar_at, state)
-		VALUES ('upbit', 'KRW-BTC', '1h', 'owner@example.com', $1, $2, 'kept')`, at, at); err != nil {
+		(market, symbol, tf, owner_email, session_start, bar_at, state, expected_state, rule_version)
+		VALUES ('upbit', 'KRW-BTC', '1h', 'owner@example.com', $1, $2, 'kept', 'kept', 'structure-v1')`, at, at); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MigrateDown(ctx, structurePracticeMigration); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {

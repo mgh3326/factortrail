@@ -43,6 +43,22 @@ func TestStructureExpectedGradingTable(t *testing.T) {
 	lowerHighBeforeBreak := append(append([]chartseries.Pivot(nil), up...), structurePivot("high", "10.5", at(6), confirmed(6)))
 	brokenAfterLowerHigh := append(append([]chartseries.Pivot(nil), lowerHighBeforeBreak...), structurePivot("low", "8.5", at(7), confirmed(7)))
 	oppositeAfterBreak := append(append([]chartseries.Pivot(nil), brokenAfterLowerHigh...), structurePivot("high", "10.2", at(8), confirmed(8)))
+	upBroken := append(append([]chartseries.Pivot(nil), up...),
+		structurePivot("high", "12", at(8), confirmed(8)),
+		structurePivot("low", "8.5", at(9), confirmed(9)))
+	upRecovered := append(append([]chartseries.Pivot(nil), upBroken...),
+		structurePivot("high", "13", at(12), confirmed(12)),
+		structurePivot("low", "10", at(13), confirmed(13)))
+	downBroken := append(append([]chartseries.Pivot(nil), down...), structurePivot("high", "11.5", at(8), confirmed(8)))
+	downRecovered := append(append([]chartseries.Pivot(nil), downBroken...),
+		structurePivot("high", "10.5", at(12), confirmed(12)),
+		structurePivot("low", "7.5", at(13), confirmed(13)))
+	upOutside := append(append([]chartseries.Pivot(nil), up...),
+		structurePivot("high", "11.5", at(8), confirmed(8)),
+		structurePivot("low", "8.5", at(8), confirmed(8)))
+	downOutside := append(append([]chartseries.Pivot(nil), down...),
+		structurePivot("high", "12.5", at(8), confirmed(8)),
+		structurePivot("low", "8.5", at(8), confirmed(8)))
 	cases := []struct {
 		name     string
 		pivots   []chartseries.Pivot
@@ -60,6 +76,12 @@ func TestStructureExpectedGradingTable(t *testing.T) {
 		{"lower high before break is undecided", lowerHighBeforeBreak, asOf, structureStateUndecided},
 		{"break after lower high is review", brokenAfterLowerHigh, asOf, structureStateReview},
 		{"lower high after break is opposite", oppositeAfterBreak, asOf, structureStateOpposite},
+		{"up break is review until fresh pair", upBroken, asOf, structureStateReview},
+		{"up break recovers on fresh HH+HL", upRecovered, asOf, structureStateKept},
+		{"down break is review until fresh pair", downBroken, asOf, structureStateReview},
+		{"down break recovers on fresh LH+LL", downRecovered, asOf, structureStateKept},
+		{"up outside candle break is review", upOutside, asOf, structureStateReview},
+		{"down outside candle break is review", downOutside, asOf, structureStateReview},
 		{"confirmed after the step is ignored", opposite, practiceBase.Add(7 * time.Hour), structureStateKept},
 		{"before the last kept confirmation is undecided", opposite, practiceBase.Add(6 * time.Hour), structureStateUndecided},
 		{"confirmed up to the step only", opposite, confirmed(5), structureStateKept},
@@ -204,7 +226,8 @@ func TestStructurePracticeReplaySavesAndGrades(t *testing.T) {
 	}
 	row := mem.structureRows[0]
 	if !row.SessionStart.Equal(practiceBase.Add(13*time.Hour)) || !row.BarAt.Equal(practiceBase.Add(13*time.Hour)) ||
-		row.State != "opposite" || row.ReferencePrice != "100.5" || row.OwnerEmail != "op@example.com" {
+		row.State != "opposite" || row.ReferencePrice != "100.5" || row.OwnerEmail != "op@example.com" ||
+		row.ExpectedState != "kept" || row.RuleVersion != "structure-v1" {
 		t.Fatalf("row = %+v", row)
 	}
 	if row.SavedAt != nowFunc() || !row.SavedAt.After(row.BarAt) {
@@ -239,6 +262,11 @@ func TestStructurePracticeReplaySavesAndGrades(t *testing.T) {
 	if len(mem.structureRows) != 4 {
 		t.Fatalf("session rows = %d", len(mem.structureRows))
 	}
+	for i, want := range []string{"kept", "review", "review", "opposite"} {
+		if mem.structureRows[i].ExpectedState != want || mem.structureRows[i].RuleVersion != "structure-v1" {
+			t.Fatalf("row %d expected/rule = %q/%q", i, mem.structureRows[i].ExpectedState, mem.structureRows[i].RuleVersion)
+		}
+	}
 
 	// Grading appears after the session ends (finish) and at End.
 	graded := request(t, h, http.MethodGet, structureURL("upbit", "KRW-BTC", "1h", structureSlotUnix(13), structureSlotUnix(21))+"&finish=1", false, http.StatusOK)
@@ -247,12 +275,22 @@ func TestStructurePracticeReplaySavesAndGrades(t *testing.T) {
 		`data-step-bar="`+structureSlotUnix(17)+`" data-state="review" data-expected="review"`,
 		`data-step-bar="`+structureSlotUnix(18)+`" data-state="undecided" data-expected="review"`,
 		`data-step-bar="`+structureSlotUnix(21)+`" data-state="kept" data-expected="opposite"`,
-		"이른 반대 관찰: 2026-", "늦은 반대 관찰: 2026-")
+		"이른 반대 관찰: 2026-", "늦은 반대 관찰: 2026-", `data-rule="structure-v1"`)
 	endPage := request(t, h, http.MethodGet, structureURL("upbit", "KRW-BTC", "1h", structureSlotUnix(13), structureSlotUnix(21)), false, http.StatusOK)
 	endLink := practicePageLink(t, endPage, "끝으로")
 	atEnd := request(t, h, http.MethodGet, endLink, false, http.StatusOK)
 	requireText(t, atEnd, "채점 결과", "마지막 마감 봉", `data-expected="kept"`)
 	rejectText(t, atEnd, "data-data-url")
+
+	// A saved step outside the current replay window keeps its saved expected state.
+	missingAt := practiceBase.Add(30 * time.Hour)
+	mem.structureRows = append(mem.structureRows, predictions.StructurePracticeRow{
+		ID: 5, Market: "upbit", Symbol: "KRW-BTC", TF: "1h", OwnerEmail: "op@example.com",
+		SessionStart: missingAt, BarAt: missingAt, SavedAt: missingAt.Add(time.Minute),
+		State: "kept", ExpectedState: "review", RuleVersion: "structure-v1",
+	})
+	missing := request(t, h, http.MethodGet, structureURL("upbit", "KRW-BTC", "1h", structureSlotUnix(30), structureSlotUnix(21))+"&finish=1", false, http.StatusOK)
+	requireText(t, missing, `data-step-bar="`+strconv.FormatInt(missingAt.Unix(), 10)+`" data-state="kept" data-expected="review" data-rule="structure-v1"`)
 }
 
 func TestStructurePracticeRequiresOwnerForSaving(t *testing.T) {

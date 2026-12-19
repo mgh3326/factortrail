@@ -784,6 +784,8 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
    AS practice_structure_ready;
 ```
 
+각 단계 행은 봉 시각·저장 시각과 함께 그 단계까지 확인된 피벗으로 계산한 기대 상태와 규칙 버전을 저장합니다. 채점은 저장된 기대 상태를 쓰므로 이후 차트 구간이 밀려도 기록의 판정이 바뀌지 않습니다.
+
 ### 차트 문제 (hk 9182, hk 9290)
 
 작성자가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 후 문항별로 채점합니다. 저장 위치는 같은 쓰기 DSN의 `factortrail` 스키마이며 마이그레이션 `0012_chart_quiz`가 표 다섯 개(`quiz_questions`, `quiz_items`, `quiz_answers`, `quiz_reveals`, `quiz_grades`)를 만듭니다. 다섯 표는 모두 **추가만** 됩니다: UPDATE·DELETE·TRUNCATE는 `serve` 역할에 GRANT가 없고 트리거(`ENABLE ALWAYS`)가 소유 역할에게도 거부합니다(소유자가 트리거를 끄는 경우는 위 예측 표와 같은 예외). `created_at`은 DB 시계가 찍고 클라이언트 값은 덮어씁니다.

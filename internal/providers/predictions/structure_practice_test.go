@@ -19,6 +19,8 @@ func TestStructurePracticeMigrationIsEmbedded(t *testing.T) {
 		for _, want := range []string{
 			"CREATE TABLE factortrail.chart_practice_structure",
 			"CREATE UNIQUE INDEX chart_practice_structure_step",
+			"expected_state text NOT NULL",
+			"rule_version text NOT NULL",
 			"chart_practice_stamp",
 			"chart_practice_append_only",
 		} {
