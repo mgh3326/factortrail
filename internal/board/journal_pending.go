@@ -79,6 +79,7 @@ type pendingSkipped struct {
 }
 
 type journalPendingPage struct {
+	ShowNonEntry         bool
 	Days, MoreDays       int
 	Error                string
 	Loaded               bool
@@ -416,6 +417,7 @@ func (s server) readPractice(ctx context.Context, owner string, now time.Time, d
 
 func (s server) pendingPage(ctx context.Context, owner string, days int) (journalPendingPage, int) {
 	page := journalPendingPage{Days: days}
+	_, page.ShowNonEntry = s.journal.(journalNonEntryStore)
 	if days < pendingDaysMax {
 		page.MoreDays = min(days+pendingDaysStep, pendingDaysMax)
 	}

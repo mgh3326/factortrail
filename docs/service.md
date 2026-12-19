@@ -1033,6 +1033,36 @@ SELECT has_table_privilege(current_user, 'factortrail.trade_journal_cycles', 'SE
    AS journal_cycles_ready;
 ```
 
+### 거래 일지 계획 배포
+
+후보 이미지의 `factortrail migrate`로 `0031_trade_journal_plans`를 적용합니다.
+`ft_owner`로 권한을 부여할 때 `ft_serve`를 서비스 DSN에 설정한 실제 역할 이름으로 바꿉니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.trade_journal_non_entries TO ft_serve;
+```
+
+서비스 DSN으로 다음을 조회해 `journal_plans_ready`가 `true`인지 확인한 뒤 승격합니다.
+기존 일지 목록과 MCP `journal_list`도 미진입 표를 읽습니다.
+
+```sql
+SELECT has_table_privilege(current_user, 'factortrail.trade_journal_non_entries', 'SELECT')
+   AND has_table_privilege(current_user, 'factortrail.trade_journal_non_entries', 'INSERT')
+   AS journal_plans_ready;
+```
+
+### 거래 일지 계획 되돌리기
+
+이전 이미지도 `0031_trade_journal_plans` 적용 후 일지 행을 읽을 수 있습니다.
+모든 버전에는 진입가가 필요하며 분할 계획의 가격과 비중은 계획에
+별도로 저장됩니다. 운영자 메타데이터가 있는 일지에 이전 이미지가 새 버전을
+추가하면 DB에서 거절합니다. 해당 일지를 수정하려면 `0031_trade_journal_plans`를
+지원하는 이미지를 사용합니다.
+
+스키마까지 되돌리려면 새 이미지의 읽기와 쓰기가 모두 중지된 상태에서
+`factortrail migrate --down 0031_trade_journal_plans`를 실행합니다.
+계획·잠금·운영자 복기·미진입을 기록한 뒤에는 이 명령이 트랜잭션을 중단합니다.
+
 ### Run-stored events
 
 Each market with connected SSE clients gets one shared tail of the
@@ -1335,6 +1365,8 @@ the event JSON and the log output.
   service-role check](#채널-연습-배포) before approving promotion.
   For `0029_chart_practice_liquidity_sweep`, complete the [liquidity sweep grant
   and service-role check](#유동성-스윕-연습-배포) before approving promotion.
+  For `0031_trade_journal_plans`, complete the [journal plan grant and
+  service-role check](#거래-일지-계획-배포) before approving promotion.
 - Promotion: successful main push CI and successful main image publication
   each trigger `promote-deploy.yml`. Once both have succeeded for the same full
   SHA, the workflow reads the digest recorded by the successful publish

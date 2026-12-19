@@ -114,7 +114,13 @@ type TradeJournalEntry struct {
 	SavedAt     time.Time
 	Deleted     bool
 	// Criterion is the criterion version the trade followed, if recorded.
-	Criterion CriterionRef
+	Criterion      CriterionRef
+	Plan           *TradeJournalPlan
+	PlanLockedAt   *time.Time
+	OperatorReview *TradeJournalOperatorReview
+	// PlanUpdate and MarkStarted are save commands, never returned by reads.
+	PlanUpdate  *TradeJournalPlanSizing
+	MarkStarted bool
 }
 
 // TradeJournalTag is one owner-defined setup tag. A retired tag keeps its row
@@ -275,8 +281,8 @@ func (e TradeJournalEntry) Validate(ownerTags []string) error {
 			return invalid("tp_levels weights must sum to 1")
 		}
 	}
-	// A practice plan records no quantity.
-	if e.Quantity != "" || e.Source != "practice" {
+	// Practice and a risk-percent plan may have no quantity.
+	if e.Quantity != "" || (e.Source != "practice" && (e.Source != "manual" || e.Plan == nil || e.Plan.RiskPct == "")) {
 		if quantity, ok := tradeJournalUnsigned(e.Quantity); !ok || quantity.Sign() <= 0 {
 			return invalid("quantity must be a positive decimal")
 		}
@@ -298,11 +304,26 @@ func (e TradeJournalEntry) Validate(ownerTags []string) error {
 	if e.Style != "" && !slices.Contains(TradeJournalStyles, e.Style) {
 		return invalid("style must be scalp, swing, position or empty")
 	}
-	if len(e.SetupTags) > TradeJournalTagsMax {
+	if err := validateTradeJournalSetupTags(e.SetupTags, ownerTags); err != nil {
+		return err
+	}
+	for _, text := range []string{e.EntryReason, e.ExitReason, e.Lesson} {
+		if utf8.RuneCountInString(text) > TradeJournalTextMax || strings.ContainsRune(text, 0) {
+			return invalid("entry_reason, exit_reason and lesson are at most %d characters", TradeJournalTextMax)
+		}
+	}
+	if !slices.Contains(TradeJournalReviewStates, e.ReviewState) {
+		return invalid("review_state must be draft, written or reviewed")
+	}
+	return nil
+}
+
+func validateTradeJournalSetupTags(tags, ownerTags []string) error {
+	if len(tags) > TradeJournalTagsMax {
 		return invalid("setup_tags holds at most %d tags", TradeJournalTagsMax)
 	}
-	seen := make(map[string]bool, len(e.SetupTags))
-	for _, tag := range e.SetupTags {
+	seen := make(map[string]bool, len(tags))
+	for _, tag := range tags {
 		if tag == "" || utf8.RuneCountInString(tag) > TradeJournalTagMaxLength || strings.ContainsRune(tag, 0) {
 			return invalid("setup_tags must be 1 to %d characters", TradeJournalTagMaxLength)
 		}
@@ -313,14 +334,6 @@ func (e TradeJournalEntry) Validate(ownerTags []string) error {
 		if !slices.Contains(TopDownEvidenceKeys, tag) && !slices.Contains(ownerTags, tag) {
 			return invalid("setup tag %q is not in the evidence vocabulary or owner tags", tag)
 		}
-	}
-	for _, text := range []string{e.EntryReason, e.ExitReason, e.Lesson} {
-		if utf8.RuneCountInString(text) > TradeJournalTextMax || strings.ContainsRune(text, 0) {
-			return invalid("entry_reason, exit_reason and lesson are at most %d characters", TradeJournalTextMax)
-		}
-	}
-	if !slices.Contains(TradeJournalReviewStates, e.ReviewState) {
-		return invalid("review_state must be draft, written or reviewed")
 	}
 	return nil
 }

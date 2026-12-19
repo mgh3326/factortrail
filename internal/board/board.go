@@ -309,6 +309,10 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		mux.HandleFunc("GET /journal/{id}", s.trackRoute("journal.detail", s.journalDetail))
 		mux.HandleFunc("POST /journal/{id}", s.trackRoute("journal.detail.save", s.journalDetail))
 		mux.HandleFunc("POST /journal/{id}/review", s.trackRoute("journal.detail.review", s.journalReview))
+		if _, ok := s.journal.(journalNonEntryStore); ok {
+			mux.HandleFunc("GET /journal/non-entry", s.trackRoute("journal.non_entry", s.journalNonEntry))
+			mux.HandleFunc("POST /journal/non-entry", s.trackRoute("journal.non_entry.save", s.journalNonEntry))
+		}
 		if _, ok := s.journal.(journalPendingStore); ok {
 			mux.HandleFunc("GET /journal/pending", s.trackRoute("journal.pending", s.journalPending))
 			mux.HandleFunc("POST /journal/pending/act", s.trackRoute("journal.pending.act", s.journalPendingAct))
