@@ -35,7 +35,7 @@ func TestQuizBoardAndToolsShareAnswersAndReveal(t *testing.T) {
 	}
 	h, err := board.New(nil, board.WithQuiz(boardMemQuiz{store}),
 		board.WithQuizReveal(func(ctx context.Context, id int64) (predictions.QuizDetail, bool, error) {
-			return RevealQuiz(ctx, store, nil, nil, id)
+			return RevealQuiz(ctx, store, nil, nil, nil, id)
 		}))
 	if err != nil {
 		t.Fatal(err)

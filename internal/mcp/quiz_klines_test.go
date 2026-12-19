@@ -127,6 +127,7 @@ func TestQuizSaveLevelToleranceInKey(t *testing.T) {
 		{"number", 0.5, `"tolerance_pct":"0.5"`, false},
 		{"number 2", 2, `"tolerance_pct":"2"`, false},
 		{"string", "1.5", `"tolerance_pct":"1.5"`, false},
+		{"legacy string zero", "0", `"tolerance_pct":"0"`, false},
 		{"default", nil, `"tolerance_pct":"0.5"`, false},
 		{"zero", 0, "", true},
 		{"above five", 5.01, "", true},

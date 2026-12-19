@@ -801,7 +801,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 | `kind` | `answer_key` | 자동 채점(`grader=auto`) |
 | --- | --- | --- |
 | `identify` | `{concept, anchors:[{bar_open_at, price?}], tolerance_pct?}` — `tolerance_pct`는 0 초과 5 이하 숫자(JSON 숫자 또는 소수 문자열), 기본 0.5 | 개념이 같고 키의 모든 지점이 같은 `tf` 2봉 이내·가격 허용 오차(기본 0.5%) 안이면 `correct`, 개념만 맞으면 `partial`, 아니면 `incorrect` |
-| `level` | `{field, price, tolerance_pct?}` — `field`는 `entry`·`stop`·`target`·`invalidation`·`box_top`·`box_bottom`·`neckline`·`tp1`·`tp2`, `tolerance_pct`는 0 초과 5 이하 숫자(JSON 숫자 또는 소수 문자열), 기본 0.5 | 허용 오차 안이면 `correct`, 아니면 `incorrect` |
+| `level` | `{field, price, tolerance_pct?}` — `field`는 `entry`·`stop`·`target`·`invalidation`·`box_top`·`box_bottom`·`neckline`·`tp1`·`tp2`, `tolerance_pct`는 0 초과 5 이하 숫자(JSON 숫자 또는 소수 문자열), 기본 0.5(예전 키의 문자열 `"0"`은 정확 일치로 유지) | 허용 오차 안이면 `correct`, 아니면 `incorrect` |
 | `yes_no` | `{value}` | 일치 |
 | `choice` | `{options:[…], correct:[번호…]}` (0부터) | 고른 집합이 정확히 일치 |
 | `plan` | `{entry, stop, tp1, tp2?, r?, decision: enter\|wait\|pass, tolerance_pct?:{entry,stop,tp1,tp2}}` | `decision`이 다르면 `incorrect`; 같고 모든 가격이 가격별 허용 오차 안이며 R이 맞으면 `correct`, 아니면 `partial`. R은 `\|tp1−entry\| ÷ \|entry−stop\|`이며 키나 답 자체의 계획에서 계산한 값과 0.1 안이어야 합니다 |

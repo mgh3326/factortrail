@@ -80,10 +80,8 @@ func TestGradeQuizAnswer(t *testing.T) {
 
 		{"level inside", QuizLevel, `{"field":"stop","price":"1000"}`, `{"field":"stop","price":"995"}`, ResultCorrect},
 		{"level outside", QuizLevel, `{"field":"stop","price":"1000"}`, `{"field":"stop","price":"994.99"}`, ResultIncorrect},
-		{"level own tolerance", QuizLevel, `{"field":"neckline","price":"1000","tolerance_pct":"0.0001"}`, `{"field":"neckline","price":"1000.01"}`, ResultIncorrect},
-		{"level tiny tolerance exact", QuizLevel, `{"field":"box_top","price":"1000","tolerance_pct":"0.0001"}`, `{"field":"box_top","price":"1000.0"}`, ResultCorrect},
-		{"level numeric tolerance", QuizLevel, `{"field":"neckline","price":"1000","tolerance_pct":2}`, `{"field":"neckline","price":"1019.99"}`, ResultCorrect},
-		{"level numeric tolerance outside", QuizLevel, `{"field":"neckline","price":"1000","tolerance_pct":2}`, `{"field":"neckline","price":"1020.01"}`, ResultIncorrect},
+		{"level own tolerance", QuizLevel, `{"field":"neckline","price":"1000","tolerance_pct":"0"}`, `{"field":"neckline","price":"1000.01"}`, ResultIncorrect},
+		{"level zero tolerance exact", QuizLevel, `{"field":"box_top","price":"1000","tolerance_pct":"0"}`, `{"field":"box_top","price":"1000.0"}`, ResultCorrect},
 
 		{"number exact", QuizNumber, `{"field":"r","value":"100"}`, `{"field":"r","value":"100"}`, ResultCorrect},
 		{"number within tolerance", QuizNumber, `{"field":"quantity","value":"0.01","unit":"BTC"}`, `{"field":"quantity","value":"0.01005"}`, ResultCorrect},

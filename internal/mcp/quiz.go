@@ -106,7 +106,7 @@ func quizIDProp(desc string) *jsonschema.Schema {
 
 const quizShapes = "answer_key by kind, and the answer the operator gives (prices and r are decimal strings, bar_open_at is RFC3339): " +
 	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that open before cutoff_at, tolerance_pct a number from above 0 to 5 (default 0.5); answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct of it; partial when only the concept matches; else incorrect. " +
-	"level {field, price, tolerance_pct?}, field entry, stop, target, invalidation, box_top, box_bottom, neckline, tp1 or tp2, tolerance_pct a number from above 0 to 5 (default 0.5); answer {field, price}; correct within tolerance. " +
+	"level {field, price, tolerance_pct?}, field entry, stop, target, invalidation, box_top, box_bottom, neckline, tp1 or tp2, tolerance_pct a number from above 0 to 5 (default 0.5; the legacy string \"0\" is exact); answer {field, price}; correct within tolerance. " +
 	"number {field, value, tolerance_pct?, unit?}, field quantity, notional, exposure_pct, loss_pct, avg_price, planned_loss or r, value a decimal string, tolerance_pct a number from above 0 to 5 (default 0.5), unit an optional one-line label; answer {field, value} with the same field; auto grade correct when the field matches and the value is within tolerance_pct of the key's value, incorrect otherwise. " +
 	"yes_no {value}; answer {value}. " +
 	"choice {options:[text,...], correct:[index,...]}, indexes from 0; answer {correct}; exact. " +
@@ -279,13 +279,7 @@ type QuizRevealStore interface {
 // RevealQuiz is the one reveal path: quiz_reveal and the board's reveal button
 // both call it. The stored bars that decide first_hit parts come from the same
 // readers as the save-time bar check, read within one bounded window.
-func RevealQuiz(ctx context.Context, store QuizRevealStore, retro Retro, chart chartapi.Source, id int64) (predictions.QuizDetail, bool, error) {
-	return revealQuiz(ctx, store, retro, chart, nil, id)
-}
-
-// revealQuiz is RevealQuiz with the Binance kline reader chart_bars_until
-// falls back to when no chart API is configured.
-func revealQuiz(ctx context.Context, store QuizRevealStore, retro Retro, chart chartapi.Source, klines KlineReader, id int64) (predictions.QuizDetail, bool, error) {
+func RevealQuiz(ctx context.Context, store QuizRevealStore, retro Retro, chart chartapi.Source, klines KlineReader, id int64) (predictions.QuizDetail, bool, error) {
 	barCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	barCtx = predictions.WithBarLookup(barCtx, func(ctx context.Context, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
@@ -310,7 +304,7 @@ func registerQuizReveal(s *gmcp.Server, store QuizStore, retro Retro, chart char
 		InputSchema: quizIDSchema(),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizIDIn) (*gmcp.CallToolResult, any, error) {
-		detail, revealedNow, err := revealQuiz(ctx, store, retro, chart, klines, in.QuestionID)
+		detail, revealedNow, err := RevealQuiz(ctx, store, retro, chart, klines, in.QuestionID)
 		if err != nil {
 			return nil, nil, quizStoreError(err)
 		}

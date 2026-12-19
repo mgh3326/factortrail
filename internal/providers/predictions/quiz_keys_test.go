@@ -74,7 +74,8 @@ func levelWithTolerance(raw string) QuizItem {
 
 // TestLevelToleranceNumberOrString is the level tolerance_pct rule: the same
 // number or decimal string from above 0 to 5 as identify and number, with the
-// default filled in and the canonical decimal string stored.
+// default filled in and the canonical decimal string stored. The decimal
+// string "0" the previous save path stored stays accepted as exact match.
 func TestLevelToleranceNumberOrString(t *testing.T) {
 	good := map[string]string{
 		`0.5`:     "0.5",
@@ -85,6 +86,8 @@ func TestLevelToleranceNumberOrString(t *testing.T) {
 		``:        DefaultTolerancePct,
 		`null`:    DefaultTolerancePct,
 		`"0.125"`: "0.125",
+		`"0"`:     "0",
+		`"0.0"`:   "0.0",
 	}
 	for raw, want := range good {
 		out, err := testQuiz(levelWithTolerance(raw)).Normalized()
@@ -101,7 +104,7 @@ func TestLevelToleranceNumberOrString(t *testing.T) {
 		}
 	}
 
-	bad := []string{`0`, `"0"`, `-1`, `5.01`, `"6"`, `"1e-1"`, `true`, `[1]`, `"abc"`, `0.5.1`, `101`}
+	bad := []string{`0`, `-1`, `5.01`, `"6"`, `"1e-1"`, `true`, `[1]`, `"abc"`, `0.5.1`, `101`}
 	for _, raw := range bad {
 		if _, err := testQuiz(levelWithTolerance(raw)).Normalized(); !errors.Is(err, ErrInvalid) {
 			t.Errorf("tolerance_pct %q accepted: %v", raw, err)
@@ -110,7 +113,8 @@ func TestLevelToleranceNumberOrString(t *testing.T) {
 }
 
 // TestLevelToleranceGrades: a level key grades within its tolerance_pct,
-// numeric or the default 0.5 percent when absent.
+// numeric, the legacy decimal string "0", or the default 0.5 percent when
+// absent.
 func TestLevelToleranceGrades(t *testing.T) {
 	answer := func(price string) json.RawMessage {
 		return json.RawMessage(`{"field":"stop","price":"` + price + `"}`)
@@ -120,6 +124,8 @@ func TestLevelToleranceGrades(t *testing.T) {
 		{"numeric outside", `2`, "1020.01", ResultIncorrect},
 		{"default inside", ``, "1004.99", ResultCorrect},
 		{"default outside", ``, "1005.01", ResultIncorrect},
+		{"legacy zero exact", `"0"`, "1000.0", ResultCorrect},
+		{"legacy zero outside", `"0"`, "1000.01", ResultIncorrect},
 	} {
 		out, err := testQuiz(levelWithTolerance(c.raw)).Normalized()
 		if err != nil {

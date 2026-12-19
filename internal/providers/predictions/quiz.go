@@ -175,7 +175,7 @@ type (
 		TolerancePct string `json:"tolerance_pct"`
 	}
 	// levelKeyIn is a level key as written: tolerance_pct is a JSON number
-	// or a decimal string, read by identifyTolerance.
+	// or a decimal string, read by levelTolerance.
 	levelKeyIn struct {
 		Field        string          `json:"field"`
 		Price        string          `json:"price"`
@@ -498,7 +498,7 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 		if _, ok := positiveDecimal(in.Price); !ok {
 			return nil, invalid("price must be a positive decimal string")
 		}
-		tol, err := identifyTolerance(in.TolerancePct)
+		tol, err := levelTolerance(in.TolerancePct)
 		if err != nil {
 			return nil, err
 		}
@@ -722,8 +722,24 @@ func normalizeEvidenceAnchors(anchors []QuizEvidenceAnchor) error {
 	return nil
 }
 
-// identifyTolerance reads an identify, level or number key's tolerance_pct: a
-// JSON number or a decimal string, from above 0 to 5. Absent or null is the default.
+// levelTolerance reads a level key's tolerance_pct: identifyTolerance, except
+// that a decimal string equal to zero stays accepted as the exact-match
+// tolerance of the keys the previous save path stored.
+func levelTolerance(raw json.RawMessage) (string, error) {
+	text := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(text, `"`) {
+		var value string
+		if json.Unmarshal(raw, &value) == nil && len(value) <= 20 && decimalRE.MatchString(value) {
+			if r, ok := new(big.Rat).SetString(value); ok && r.Sign() == 0 {
+				return value, nil
+			}
+		}
+	}
+	return identifyTolerance(raw)
+}
+
+// identifyTolerance reads an identify or number key's tolerance_pct: a JSON
+// number or a decimal string, from above 0 to 5. Absent or null is the default.
 func identifyTolerance(raw json.RawMessage) (string, error) {
 	text := strings.TrimSpace(string(raw))
 	if text == "" || text == "null" {
