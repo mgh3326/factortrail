@@ -609,3 +609,84 @@ func TestQuizPageFocusUsesPublicWindowAndKeepsEvidencePrivate(t *testing.T) {
 		t.Fatal("the revealed view must pair the item's chart spots with evidence labels")
 	}
 }
+
+// The notice reads the prompt's bar times (hk 9367): each case names the bars
+// that are not stored and whether the cited ones hold any of them.
+func TestQuizMissingBarsNoteReadsCitedTimes(t *testing.T) {
+	const (
+		inside  = "문제에 명시된 봉 구간에 빈 봉이 있습니다."
+		outside = "문제에 명시된 봉 구간에는 빈 봉이 없습니다."
+		uncited = "차트에 표시된 구간에 해당하는 봉 시각이 문제에 명시되어 있지 않습니다."
+	)
+	kst := func(value string) time.Time {
+		at, err := time.ParseInLocation("2006-01-02 15:04", value, quizZone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at.UTC()
+	}
+	// note is the notice for a chart of n slots from first, with gone missing.
+	note := func(prompt string, cut time.Time, step time.Duration, first time.Time, n int, gone ...time.Time) string {
+		slots := make([]jBar, n)
+		for i := range slots {
+			at := first.Add(time.Duration(i) * step)
+			slots[i] = jBar{T: at.Unix(), S: "ok"}
+			if slices.ContainsFunc(gone, at.Equal) {
+				slots[i].S = "unknown"
+			}
+		}
+		return quizMissingBarsNote(prompt, cut, step, slots)
+	}
+	check := func(name, got, want string) {
+		t.Helper()
+		if !strings.HasSuffix(got, want) {
+			t.Errorf("%s: note = %q, want it to end %q", name, got, want)
+		}
+	}
+	const h = time.Hour
+	// Shown bars open 05-19 09:00 to 05-20 20:00 KST; the cutoff is 21:00.
+	cut, first := kst("2026-05-20 21:00"), kst("2026-05-19 09:00")
+	hourly := func(prompt string, gone ...string) string {
+		var at []time.Time
+		for _, g := range gone {
+			at = append(at, kst(g))
+		}
+		return note(prompt, cut, h, first, 36, at...)
+	}
+
+	check("on-screen format", hourly("2026-05-19 13:00 KST 봉을 보세요.", "2026-05-19 13:00"), inside)
+
+	// A range is intersected with the chart, so an end at or past it still counts.
+	for _, prompt := range []string{
+		"2026-05-20 18:00 KST부터 2026-05-20 21:00 KST까지",
+		"5월 20일 18:00 KST ~ 5월 20일 21:00 KST",
+		"5월 20일 18:00 KST부터 가격이 올라 5월 20일 21:00 KST까지",
+		"5월 20일 18:00 KST와 5월 20일 21:00 KST 사이",
+		"2026-05-20T09:00Z 봉부터 2026-05-20T12:00Z 봉까지",
+	} {
+		check("last shown bar, "+prompt, hourly(prompt, "2026-05-20 20:00"), inside)
+	}
+	check("range around the chart", hourly("2026-05-01 09:00 KST부터 2026-06-01 09:00 KST까지", "2026-05-20 10:00"), inside)
+	check("range before the chart", hourly("2026-05-01 09:00 KST부터 2026-05-02 09:00 KST까지", "2026-05-20 10:00"), uncited)
+	// After the reveal the chart has a slot at the cutoff, which closed after it.
+	check("first bar after the cutoff", note("5월 20일 18:00 KST부터 5월 20일 21:00 KST까지", cut, h, first, 40, cut), outside)
+
+	// Two bars cited apart are not one range.
+	for _, prompt := range []string{
+		"5월 19일 13:00 KST 봉과 5월 20일 13:00 KST 봉을 비교하세요.",
+		"2026-05-19 13:00 KST에서 돌파한 뒤 2026-05-20 13:00 KST에 되돌렸습니다.",
+		"2026-05-19 13:00 KST, 2026-05-20 13:00 KST",
+	} {
+		check("separate bars, "+prompt, hourly(prompt, "2026-05-19 14:00", "2026-05-20 12:00"), outside)
+		check("separate bar missing, "+prompt, hourly(prompt, "2026-05-20 13:00"), inside)
+	}
+
+	// A yearless time on a chart that crosses a new year.
+	cut, first = kst("2027-01-02 09:00"), kst("2026-12-31 09:00")
+	check("December before the new year", note("12월 31일 23:00 KST 봉", cut, h, first, 48, kst("2026-12-31 23:00")), inside)
+	check("range across the new year", note("12월 31일 22:00 KST부터 1월 1일 02:00 KST까지", cut, h, first, 48, kst("2027-01-01 00:00")), inside)
+	// A daily chart over a year long holds two January firsts.
+	daily, old, recent := kst("2025-12-30 09:00"), kst("2026-01-01 09:00"), kst("2027-01-01 09:00")
+	check("January is this year's", note("1월 1일 09:00 KST 봉", cut, 24*h, daily, 368, recent), inside)
+	check("January is not last year's", note("1월 1일 09:00 KST 봉", cut, 24*h, daily, 368, old), outside)
+}

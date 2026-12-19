@@ -353,52 +353,102 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	return chart, notes
 }
 
-// Each paragraph can cite a single bar or a range. Use only explicit
+// Each paragraph can cite single bars and ranges. Use only explicit
 // timestamps in the public prompt, since answer anchors are private.
-var quizCitedTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})|\d{1,2}월 \d{1,2}일 \d{1,2}:\d{2} KST`)
+var quizCitedTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})|\d{4}-\d{2}-\d{2} \d{1,2}:\d{2} KST|\d{1,2}월 \d{1,2}일 \d{1,2}:\d{2} KST`)
 
-func quizMissingBarsNote(prompt string, cut time.Time, step time.Duration, slots []jBar) string {
-	type window struct{ first, last time.Time }
-	var cited []window
+// Two cited times are the ends of one range only when the words say so: a
+// joiner between them, "A부터 … B까지" or "A와 B 사이". Else they are two bars.
+const quizCitedBar = `^\s*(?:봉(?:\s*(?:시작|시가|종가|마감))?\s*)?`
+
+var (
+	quizRangeJoin    = regexp.MustCompile(quizCitedBar + `(?:부터|에서|~|∼|〜|–|—|-|→|to|through)\s*$`)
+	quizRangeFrom    = regexp.MustCompile(quizCitedBar + `(?:부터|이후)`)
+	quizRangeUntil   = regexp.MustCompile(quizCitedBar + `까지`)
+	quizRangeAnd     = regexp.MustCompile(quizCitedBar + `(?:와|과)\s*$`)
+	quizRangeBetween = regexp.MustCompile(quizCitedBar + `사이`)
+)
+
+func quizJoinsRange(between, after string) bool {
+	return quizRangeJoin.MatchString(between) ||
+		quizRangeFrom.MatchString(between) && quizRangeUntil.MatchString(after) ||
+		quizRangeAnd.MatchString(between) && quizRangeBetween.MatchString(after)
+}
+
+// quizCitedAt reads one cited time. One without a year is the latest such time
+// whose bar is not after the cutoff, since a question cites the bars it shows.
+func quizCitedAt(stamp string, cut time.Time, step time.Duration) (time.Time, error) {
+	switch {
+	case !strings.HasSuffix(stamp, " KST"):
+		at, err := time.Parse(time.RFC3339, stamp)
+		if err != nil {
+			at, err = time.Parse("2006-01-02T15:04Z07:00", stamp)
+		}
+		return at, err
+	case !strings.Contains(stamp, "월"):
+		return time.ParseInLocation("2006-01-02 15:04 KST", stamp, quizZone)
+	}
+	in := func(year int) (time.Time, error) {
+		return time.ParseInLocation("2006 1월 2일 15:04 KST", strconv.Itoa(year)+" "+stamp, quizZone)
+	}
+	year := cut.In(quizZone).Year()
+	if at, err := in(year); err == nil && !at.Truncate(step).After(cut) {
+		return at, nil
+	}
+	return in(year - 1)
+}
+
+// quizCitedWindow is a cited bar, or a cited range from its first to its last.
+type quizCitedWindow struct{ first, last time.Time }
+
+// quizCitedWindows reads the prompt's bars and ranges as written, whether or not
+// the chart shows them.
+func quizCitedWindows(prompt string, cut time.Time, step time.Duration) []quizCitedWindow {
+	var cited []quizCitedWindow
 	for _, paragraph := range strings.Split(prompt, "\n\n") {
-		var w window
-		for _, stamp := range quizCitedTime.FindAllString(paragraph, -1) {
-			var at time.Time
-			var err error
-			switch {
-			case strings.HasSuffix(stamp, " KST"):
-				at, err = time.ParseInLocation("2006 1월 2일 15:04 KST", strconv.Itoa(cut.In(quizZone).Year())+" "+stamp, quizZone)
-			default:
-				at, err = time.Parse(time.RFC3339, stamp)
-				if err != nil {
-					at, err = time.Parse("2006-01-02T15:04Z07:00", stamp)
-				}
-			}
+		end := -1 // where the previous cited time of this paragraph ends
+		for _, m := range quizCitedTime.FindAllStringIndex(paragraph, -1) {
+			at, err := quizCitedAt(paragraph[m[0]:m[1]], cut, step)
 			if err != nil {
+				end = -1
 				continue
 			}
 			at = at.UTC().Truncate(step)
-			if at.Unix() < slots[0].T || at.Unix() > slots[len(slots)-1].T {
-				continue
+			if end >= 0 && quizJoinsRange(paragraph[end:m[0]], paragraph[m[1]:]) {
+				w := &cited[len(cited)-1]
+				if at.Before(w.first) {
+					w.first = at
+				}
+				if at.After(w.last) {
+					w.last = at
+				}
+			} else {
+				cited = append(cited, quizCitedWindow{at, at})
 			}
-			if w.first.IsZero() || at.Before(w.first) {
-				w.first = at
-			}
-			if at.After(w.last) {
-				w.last = at
-			}
-		}
-		if !w.first.IsZero() {
-			cited = append(cited, w)
+			end = m[1]
 		}
 	}
+	// A range that ends at the cutoff ends with the last bar closed by then.
+	for i, w := range cited {
+		if w.first.Before(cut) && !w.last.Before(cut) {
+			cited[i].last = cut.Add(-step)
+		}
+	}
+	return cited
+}
+
+func quizMissingBarsNote(prompt string, cut time.Time, step time.Duration, slots []jBar) string {
+	// Only what the chart shows of a cited range counts.
+	cited := slices.DeleteFunc(quizCitedWindows(prompt, cut, step), func(w quizCitedWindow) bool {
+		return w.last.Unix() < slots[0].T || w.first.Unix() > slots[len(slots)-1].T
+	})
 
 	var first, last time.Time
 	missing := 0
 	missingInWindow, unreadInWindow := false, false
 	for _, slot := range slots {
 		at := time.Unix(slot.T, 0)
-		inWindow := slices.ContainsFunc(cited, func(w window) bool {
+		inWindow := slices.ContainsFunc(cited, func(w quizCitedWindow) bool {
 			return !at.Before(w.first) && !at.After(w.last)
 		})
 		switch slot.S {
