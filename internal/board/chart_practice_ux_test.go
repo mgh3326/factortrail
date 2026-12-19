@@ -104,9 +104,12 @@ func (s practiceTFSignal) ReadChart(_ context.Context, q chartseries.Request) (c
 		end = s.now.UTC()
 	}
 	end = end.Truncate(step)
+	start := q.From.UTC().Truncate(step)
+	if start.IsZero() {
+		start = end.Add(-400 * step)
+	}
 	var bars []chartseries.Bar
-	for i := 400; i >= 1; i-- {
-		at := end.Add(-time.Duration(i) * step)
+	for at := start; at.Before(end); at = at.Add(step) {
 		bars = append(bars, chartseries.Bar{
 			Row: chartseries.Row{At: at, Venue: "upbit", Open: "100", High: "102", Low: "98", Close: "101"},
 			End: at.Add(step), Complete: true,
@@ -147,6 +150,20 @@ func TestPracticeTimeframeLinksKeepCursorAndSnap(t *testing.T) {
 		t.Fatalf("4h cursor = tf %s last %d, want %d", d.TF, d.LastT, want.Unix())
 	}
 	requireText(t, fourHour, `class="active" aria-current="true">4h</a>`)
+	// Switching back keeps the incoming cutoff, so the hourly cursor returns
+	// to 10:00 instead of rewinding to 07:00.
+	backLink := practicePageLink(t, fourHour, "1h")
+	parsedBack, err := url.Parse(backLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedBack.Query().Get("cutoff") != strconv.FormatInt(cursor.Add(time.Hour).Unix(), 10) {
+		t.Fatalf("1h back link = %q, want the incoming cutoff", backLink)
+	}
+	back := chartJSON(t, request(t, h, http.MethodGet, backLink, false, http.StatusOK))
+	if back.TF != "1h" || back.LastT != cursor.Unix() {
+		t.Fatalf("round trip last=%d tf=%s, want %d 1h", back.LastT, back.TF, cursor.Unix())
+	}
 	// A candle closing exactly at the target bar's close selects that bar.
 	edge := time.Date(2026, 3, 20, 7, 0, 0, 0, time.UTC)
 	edgePage := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(edge.Unix(), 10), 0), false, http.StatusOK)
@@ -447,6 +464,31 @@ func TestLiveRetireCannotRetirePracticeLine(t *testing.T) {
 	if lines.rows[0].RetiredAt == nil || lines.practiceRows[0].RetiredAt != nil {
 		t.Fatalf("live retire touched the wrong table: live=%+v practice=%+v", lines.rows[0].RetiredAt, lines.practiceRows[0].RetiredAt)
 	}
+}
+
+func TestPracticeLineBoundaryKeyIsNamespacedFromLiveLine(t *testing.T) {
+	h, lines := practiceLinesHandler(t)
+	lines.rows = append(lines.rows, savedLine(1, practiceBase.Add(2*time.Hour), predictions.KindHorizontal, "라이브", fixtureAnchor(1, "14")))
+	line := url.Values{
+		"draw": {"line"}, "kind": {"horizontal"}, "label": {"연습"},
+		"t1": {strconv.FormatInt(practiceSlot(4), 10)}, "p1": {"12"},
+	}
+	if rec := postPracticeDraw(t, h, 4, line); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save practice line = %d: %s", rec.Code, rec.Body.String())
+	}
+	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(5), 10), 0), false, http.StatusOK)
+	requireText(t, page, "line:1:line", "practice-line:1:line")
+	// Selecting the practice boundary resolves the practice price 12 (valid
+	// against the slot 5 close 13), not the live price 14.
+	form := url.Values{
+		"kind": {"fakeout"}, "boundary": {"practice-line:1:line"}, "direction": {"bull"},
+		"tp1": {"15"}, "tp2": {"16"}, "fakeout_preview": {"1"},
+	}
+	rec := postPracticeDraw(t, h, 5, form)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fakeout preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	requireText(t, rec.Body.String(), "손절 10.7 · 기준가 13")
 }
 
 func TestPracticePageOverlayTogglesDefaultOffAndDrawForm(t *testing.T) {

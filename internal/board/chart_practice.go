@@ -394,11 +394,17 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	}
 	cursor := in.bars[index]
 	p.Cursor, p.CursorText = practiceBarTime(cursor), cursor.At.In(kst).Format(practiceDateTime)
+	linkCutoff := cursor.End
+	if q.Get("cutoff") != "" {
+		if seconds, err := strconv.ParseInt(q.Get("cutoff"), 10, 64); err == nil {
+			linkCutoff = time.Unix(seconds, 0)
+		}
+	}
 	for _, t := range chartTimeframes {
 		if chartMarketStep(market, t.TF) == 0 {
 			continue
 		}
-		v.Switch = append(v.Switch, chartSwitch{Label: t.Label, URL: practiceTimeframeURL(market, symbol, t.TF, cursor.At, cursor.End), Active: t.TF == tf})
+		v.Switch = append(v.Switch, chartSwitch{Label: t.Label, URL: practiceTimeframeURL(market, symbol, t.TF, cursor.At, linkCutoff), Active: t.TF == tf})
 	}
 	if _, ok := s.practice.(structurePracticeStore); ok {
 		p.Structure = structureURL(market, symbol, tf, p.Cursor, p.Cursor)

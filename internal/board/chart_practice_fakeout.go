@@ -57,7 +57,11 @@ func (v *fakeoutView) addLine(row predictions.LineRow, line drawnLine, signalSlo
 	case "lower":
 		label += " 하단"
 	}
-	v.addBoundary(fmt.Sprintf("line:%d:%s", row.ID, line.Role), row.Kind, line.Role,
+	prefix := "line"
+	if row.PracticeCursorAt != nil {
+		prefix = "practice-line"
+	}
+	v.addBoundary(fmt.Sprintf("%s:%d:%s", prefix, row.ID, line.Role), row.Kind, line.Role,
 		label+" · "+exactDecimal(price), created, cutoff, price)
 }
 

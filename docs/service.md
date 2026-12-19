@@ -624,6 +624,7 @@ this read.
   -- 아래는 `factortrail migrate` 실행 후(테이블이 생긴 뒤), 소유 역할이 또는 관리자가 실행:
   GRANT SELECT, INSERT ON factortrail.chart_predictions TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_lines TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_lines TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.position_events TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_cup_handle TO ft_serve;
@@ -645,6 +646,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
+  GRANT UPDATE (retired_at) ON factortrail.chart_practice_lines TO ft_serve;
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
 
@@ -652,9 +654,9 @@ this read.
   새 `factortrail.quiz_questions.drill_step` 열에도 적용됩니다. 저장된 단계 표시가 있으면
   스키마 롤백은 거부됩니다. 이전 앱 이미지로 되돌릴 때는 확장된 스키마를 유지합니다.
 
-  이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 새 마이그레이션을 적용한 뒤 필요한 GRANT만 추가하세요. `0003_chart_lines`에는 위 `chart_lines` GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)을, `0009_practice_rr_preferences`에는 `GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;`를 한 번 실행합니다. `0016_chart_lines_replay_as_of`는 기존 테이블 단위 `GRANT SELECT, INSERT ON factortrail.chart_lines`가 새 열 `replay_as_of`까지 덮으므로 새 GRANT가 필요 없고, `factortrail migrate`로 적용하기만 하면 됩니다(`ft_serve`의 INSERT 가능 여부는 DB 테스트 `TestServeRoleCanDrawAndRetireOnly`가 확인). 권한이 없으면 board는 해당 기능을 사용할 수 없습니다.
+  이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 새 마이그레이션을 적용한 뒤 필요한 GRANT만 추가하세요. `0003_chart_lines`에는 위 `chart_lines` GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)을, `0009_practice_rr_preferences`에는 `GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;`를 한 번 실행합니다. `0035_chart_lines_practice`는 새 테이블 `chart_practice_lines`에 대해 `GRANT SELECT, INSERT ON factortrail.chart_practice_lines TO ft_serve;`와 `GRANT UPDATE (retired_at) ON factortrail.chart_practice_lines TO ft_serve;`를 한 번 실행합니다(`TestServeRoleCanDrawAndRetirePracticeLines`가 확인). `0016_chart_lines_replay_as_of`는 기존 테이블 단위 `GRANT SELECT, INSERT ON factortrail.chart_lines`가 새 열 `replay_as_of`까지 덮으므로 새 GRANT가 필요 없고, `factortrail migrate`로 적용하기만 하면 됩니다(`ft_serve`의 INSERT 가능 여부는 DB 테스트 `TestServeRoleCanDrawAndRetireOnly`가 확인). 권한이 없으면 board는 해당 기능을 사용할 수 없습니다.
 
-  `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`은 `migrate`에는 `ft_owner`, `serve`에는 `ft_serve`의 URL을 줍니다. `ft_serve`에는 DELETE·TRUNCATE·TRIGGER·CREATE 권한을 주지 않고, UPDATE는 `chart_lines.retired_at` 한 열에만 줍니다.
+  `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`은 `migrate`에는 `ft_owner`, `serve`에는 `ft_serve`의 URL을 줍니다. `ft_serve`에는 DELETE·TRUNCATE·TRIGGER·CREATE 권한을 주지 않고, UPDATE는 `chart_lines.retired_at`과 `chart_practice_lines.retired_at` 두 열에만 줍니다.
 - 가격과 확률은 정확한 10진 문자열이며, `context`의 가격도 문자열로 적어야 숫자 손실이 없습니다.
 - DB 테스트(`internal/providers/predictions`)는 `FACTORTRAIL_TEST_POSTGRES_DSN`이 있을 때만 돌며, 임시 데이터베이스를 만들어 쓰고 지웁니다. CI의 PostgreSQL 서비스에서 실행됩니다.
 

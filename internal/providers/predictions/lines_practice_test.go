@@ -2,6 +2,7 @@ package predictions
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -94,5 +95,20 @@ func TestPracticeLineMigrationIsEmbedded(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("0035_chart_lines_practice is not embedded")
+	}
+}
+
+func TestServiceDocGrantsPracticeLinesToServe(t *testing.T) {
+	doc, err := os.ReadFile("../../../docs/service.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"GRANT SELECT, INSERT ON factortrail.chart_practice_lines TO ft_serve;",
+		"GRANT UPDATE (retired_at) ON factortrail.chart_practice_lines TO ft_serve;",
+	} {
+		if !strings.Contains(string(doc), want) {
+			t.Errorf("docs/service.md is missing %q", want)
+		}
 	}
 }
