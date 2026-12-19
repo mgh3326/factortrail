@@ -31,7 +31,7 @@ func (m *memLines) InsertLine(_ context.Context, l predictions.Line) (prediction
 	if err := l.Validate(); err != nil {
 		return predictions.LineRow{}, err
 	}
-	row := predictions.LineRow{ID: int64(len(m.rows) + 1), CreatedAt: nowFunc().UTC().Truncate(time.Second), Symbol: l.Symbol, TF: l.TF, Kind: l.Kind, Anchors: l.Anchors}
+	row := predictions.LineRow{ID: int64(len(m.rows) + 1), CreatedAt: nowFunc().UTC().Truncate(time.Second), Symbol: l.Symbol, TF: l.TF, Kind: l.Kind, Anchors: l.Anchors, PracticeCursorAt: l.PracticeCursorAt}
 	if l.Label != "" {
 		label := l.Label
 		row.Label = &label
@@ -52,10 +52,16 @@ func (m *memLines) ListLines(_ context.Context, f predictions.LineFilter) ([]pre
 	}
 	for i := len(m.rows) - 1; i >= 0; i-- {
 		r := m.rows[i]
-		if mode == predictions.LineModeLive && r.ReplayAsOf != nil {
+		if mode == predictions.LineModeLive && (r.ReplayAsOf != nil || r.PracticeCursorAt != nil) {
 			continue
 		}
 		if mode == predictions.LineModeReplay && r.ReplayAsOf == nil {
+			continue
+		}
+		if mode == predictions.LineModePractice && r.PracticeCursorAt == nil {
+			continue
+		}
+		if f.ExcludePractice && r.PracticeCursorAt != nil {
 			continue
 		}
 		active := f.IncludeRetired || r.RetiredAt == nil

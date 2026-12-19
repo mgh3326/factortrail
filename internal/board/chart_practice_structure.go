@@ -127,21 +127,21 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 	q := r.URL.Query()
 	first, last := in.bars[0], in.bars[len(in.bars)-1]
 	p.FirstText, p.LastText = first.At.In(kst).Format(practiceDateTime), last.At.In(kst).Format(practiceDateTime)
-	at, sessionAt := first.At, time.Time{}
+	index := practiceStartIndex(len(in.bars))
+	sessionAt := time.Time{}
 	switch {
 	case q.Get("start") != "":
 		start, err := time.ParseInLocation(practiceDateTime, q.Get("start"), kst)
 		if err != nil || start.Before(first.At) || start.After(last.At) {
 			p.Message = "차트 구간 안의 시작 시각을 입력하세요."
 		} else {
-			at = start
+			index = practiceSnapIndex(in.bars, start)
 		}
 	case q.Get("cursor") != "":
 		if seconds, err := strconv.ParseInt(q.Get("cursor"), 10, 64); err == nil {
-			at = time.Unix(seconds, 0)
+			index = practiceSnapIndex(in.bars, time.Unix(seconds, 0))
 		}
 	}
-	index := max(0, practiceIndex(in.bars, at))
 	cursor := in.bars[index]
 	if q.Get("start") != "" {
 		sessionAt = cursor.At
