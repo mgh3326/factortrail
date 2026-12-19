@@ -649,7 +649,8 @@ this read.
   ```
 
   마이그레이션 `0034_quiz_drill_step` 적용 후 위 테이블 단위 `SELECT, INSERT` 권한은
-  새 `factortrail.quiz_questions.drill_step` 열에도 적용됩니다.
+  새 `factortrail.quiz_questions.drill_step` 열에도 적용됩니다. 저장된 단계 표시가 있으면
+  스키마 롤백은 거부됩니다. 이전 앱 이미지로 되돌릴 때는 확장된 스키마를 유지합니다.
 
   이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 새 마이그레이션을 적용한 뒤 필요한 GRANT만 추가하세요. `0003_chart_lines`에는 위 `chart_lines` GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)을, `0009_practice_rr_preferences`에는 `GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;`를 한 번 실행합니다. `0016_chart_lines_replay_as_of`는 기존 테이블 단위 `GRANT SELECT, INSERT ON factortrail.chart_lines`가 새 열 `replay_as_of`까지 덮으므로 새 GRANT가 필요 없고, `factortrail migrate`로 적용하기만 하면 됩니다(`ft_serve`의 INSERT 가능 여부는 DB 테스트 `TestServeRoleCanDrawAndRetireOnly`가 확인). 권한이 없으면 board는 해당 기능을 사용할 수 없습니다.
 

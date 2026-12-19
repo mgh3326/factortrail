@@ -335,6 +335,9 @@ func (q QuizQuestion) Normalized() (QuizQuestion, error) {
 			return q, invalid("drill_step requires exactly one item")
 		}
 		item := items[0]
+		if !slices.Contains(quizDrillConcepts, item.Concept) {
+			return q, invalid("drill_step concept must be one of %s", strings.Join(quizDrillConcepts, ", "))
+		}
 		switch q.DrillStep {
 		case QuizDrillShape:
 			if item.Kind != QuizIdentify {
@@ -958,7 +961,6 @@ type QuizQuestionRow struct {
 	RoundKey     *string
 	RequestID    *int64
 	SealedWindow bool
-	DrillStep    string
 }
 
 // QuizItemRow is a stored item.

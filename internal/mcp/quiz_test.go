@@ -17,6 +17,7 @@ import (
 // (the database tests of the predictions package prove the database side).
 type memQuiz struct {
 	questions []*predictions.QuizDetail
+	drillStep string
 	filters   []predictions.QuizFilter
 	grades    []predictions.QuizGrade
 	answers   int64
@@ -40,13 +41,14 @@ func (m *memQuiz) SaveQuizQuestion(_ context.Context, q predictions.QuizQuestion
 	d := &predictions.QuizDetail{Question: predictions.QuizQuestionRow{
 		ID: int64(len(m.questions) + 1), CreatedAt: m.now(), Author: q.Author, Symbol: q.Symbol, TF: q.TF,
 		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
-		SourceRef: &q.SourceRef, RoundKey: &q.RoundKey, DrillStep: q.DrillStep,
+		SourceRef: &q.SourceRef, RoundKey: &q.RoundKey,
 	}}
 	for i, item := range q.Items {
 		d.Items = append(d.Items, predictions.QuizItemRow{Seq: i + 1, Concept: item.Concept, LectureTags: item.LectureTags,
 			Kind: item.Kind, AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation, FirstHit: item.FirstHit})
 	}
 	m.questions = append(m.questions, d)
+	m.drillStep = q.DrillStep
 	return *d, nil
 }
 
@@ -406,6 +408,7 @@ func TestQuizSaveDrillSteps(t *testing.T) {
 				args["items"] = items[:1]
 			} else {
 				args["items"] = items[1:2]
+				items[1].(map[string]any)["concept"] = "liquidity_sweep"
 			}
 			if tc.field != "" {
 				if tr := s.call(t, "quiz_question_save", args); !tr.IsError {
@@ -417,9 +420,25 @@ func TestQuizSaveDrillSteps(t *testing.T) {
 				t.Fatalf("save drill step: %s", tr.text())
 			}
 			d := store.questions[len(store.questions)-1]
-			if d.Question.DrillStep != tc.step || len(d.Items) != 1 {
-				t.Errorf("saved step = %q, items = %d", d.Question.DrillStep, len(d.Items))
+			if store.drillStep != tc.step || len(d.Items) != 1 {
+				t.Errorf("saved step = %q, items = %d", store.drillStep, len(d.Items))
 			}
 		})
+	}
+}
+
+func TestQuizSaveDrillRejectsConceptOutsideBoard(t *testing.T) {
+	store := &memQuiz{}
+	s := predServer(t, Options{Quiz: store})
+	args := quizSaveArgs()
+	items := args["items"].([]any)
+	item := items[1].(map[string]any)
+	item["concept"] = "diamond"
+	item["answer_key"].(map[string]any)["field"] = "stop"
+	args["items"] = items[1:2]
+	args["drill_step"] = "stop"
+	tr := s.call(t, "quiz_question_save", args)
+	if !tr.IsError || !strings.Contains(tr.text(), "drill_step concept") || len(store.questions) != 0 {
+		t.Fatalf("unsupported drill save = %q, saved %d questions", tr.text(), len(store.questions))
 	}
 }

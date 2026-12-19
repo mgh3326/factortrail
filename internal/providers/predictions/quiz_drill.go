@@ -2,9 +2,20 @@ package predictions
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// quizDrillConcepts is the learning order and the set of concepts writers can mark.
+var quizDrillConcepts = []string{
+	"basics", "candle_reading", "support_resistance", "market_structure",
+	"trend_reversal", "liquidity_sweep", "trendline", "channel", "order_block",
+	"fvg", "fakeout", "trap", "risk_reward", "position_sizing", "moving_average",
+	"volume", "rsi", "divergence",
+}
+
+func QuizDrillConcepts() []string { return slices.Clone(quizDrillConcepts) }
 
 // QuizDrillQuestion contains only the data shown on the concept drill board.
 type QuizDrillQuestion struct {
@@ -13,6 +24,7 @@ type QuizDrillQuestion struct {
 	Symbol, Step       string
 	Answered, Revealed bool
 	Graded, Correct    bool
+	HasIdentify        bool
 }
 
 const listQuizDrillSQL = `
@@ -25,7 +37,8 @@ const listQuizDrillSQL = `
 	SELECT q.id, c.concept, q.prompt, q.symbol, COALESCE(q.drill_step, ''),
 	       count(a.id) > 0, r.created_at IS NOT NULL,
 	       count(*) FILTER (WHERE g.result IN ('correct', 'partial', 'incorrect')) > 0,
-	       count(*) FILTER (WHERE g.result = 'correct') = count(*)
+	       count(*) FILTER (WHERE g.result = 'correct') = count(*),
+	       bool_or(i.kind = 'identify')
 	FROM single_concept c
 	JOIN factortrail.quiz_questions q ON q.id = c.question_id
 	JOIN factortrail.quiz_items i ON i.question_id = q.id
@@ -55,7 +68,7 @@ func (s *Store) ListQuizDrillQuestions(ctx context.Context, concepts []string) (
 		return nil, mapError(err)
 	}
 	questions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (q QuizDrillQuestion, err error) {
-		err = row.Scan(&q.ID, &q.Concept, &q.Prompt, &q.Symbol, &q.Step, &q.Answered, &q.Revealed, &q.Graded, &q.Correct)
+		err = row.Scan(&q.ID, &q.Concept, &q.Prompt, &q.Symbol, &q.Step, &q.Answered, &q.Revealed, &q.Graded, &q.Correct, &q.HasIdentify)
 		return q, err
 	})
 	if err != nil {

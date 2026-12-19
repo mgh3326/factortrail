@@ -14,7 +14,7 @@ import (
 )
 
 func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
-	s := migrated(t)
+	s, _ := migratedThrough(t, structurePracticeMigration)
 	ctx := context.Background()
 	e := journalDBRow()
 	e.OpenedAt, e.ClosedAt = time.Now().UTC().Add(time.Hour), nil
@@ -117,11 +117,14 @@ func TestJournalPlanMigrationPreservesLegacyEntry(t *testing.T) {
 	}
 	const version = "0031_trade_journal_plans"
 	applied, err := s.Migrate(ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{version, "0032_trade_journal_non_entry_regime", structurePracticeMigration}) {
+	if err != nil || !reflect.DeepEqual(applied, []string{version, "0032_trade_journal_non_entry_regime", structurePracticeMigration, quizDrillMigration}) {
 		t.Fatalf("migrate = %v, %v", applied, err)
 	}
 	for _, down := range []bool{false, true} {
 		if down {
+			if err := s.MigrateDown(ctx, quizDrillMigration); err != nil {
+				t.Fatal(err)
+			}
 			if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +146,7 @@ func TestJournalPlanRollbackRefusesEachOperatorRecord(t *testing.T) {
 	const version = "0031_trade_journal_plans"
 	for _, kind := range []string{"plan", "lock", "review", "non-entry"} {
 		t.Run(kind, func(t *testing.T) {
-			s := migrated(t)
+			s, _ := migratedThrough(t, structurePracticeMigration)
 			ctx := context.Background()
 			e := journalDBRow()
 			e.OpenedAt, e.ClosedAt = time.Now().UTC().Add(time.Hour), nil
@@ -301,7 +304,7 @@ func TestJournalRegimeStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration := "0032_trade_journal_non_entry_regime"
-	if applied, err := s.Migrate(ctx); err != nil || !reflect.DeepEqual(applied, []string{migration, structurePracticeMigration}) {
+	if applied, err := s.Migrate(ctx); err != nil || !reflect.DeepEqual(applied, []string{migration, structurePracticeMigration, quizDrillMigration}) {
 		t.Fatalf("migrate = %v, %v", applied, err)
 	}
 	e.Regime = "trend"

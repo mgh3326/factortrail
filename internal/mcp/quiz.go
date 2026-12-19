@@ -148,7 +148,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "quiz_question_save",
 		Description: "Save one quiz question built from a real chart, with its items, in one transaction, and return it as the operator may see it. " +
-			"To mark a basic concept drill step, save a separate question with exactly one item. Set drill_step=shape for an identify item, stop for a level item with answer_key.field=stop, or tp1 for a level item with answer_key.field=tp1. Use the same item concept for all three separate questions. " +
+			"To mark a basic concept drill step, save a separate question with exactly one item. Set drill_step=shape for an identify item, stop for a level item with answer_key.field=stop, or tp1 for a level item with answer_key.field=tp1. Use the same item concept for all three separate questions. Accepted drill concepts: " + strings.Join(predictions.QuizDrillConcepts(), ", ") + ". " +
 			"Each item names one concept and the evidence for it; items are numbered from 1 in the order given (item_seq). The operator answers, then quiz_reveal shows the key. " +
 			"Give every evidence anchor a kind (bar, wick, level, zone, entry, stop or target) and a short Korean label (at most 60 characters, one line), so each spot on the chart can be numbered and explained. Use kind zone, price to price_high, for an order block or FVG box. These fields belong to evidence anchors, not to identify key anchors. " +
 			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +

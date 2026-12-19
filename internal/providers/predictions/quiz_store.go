@@ -9,10 +9,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const insertQuizQuestionSQL = `INSERT INTO factortrail.quiz_questions
-	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id, drill_step)
-	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint, $11::text)
-	RETURNING id, created_at`
+func quizQuestionInsert(q QuizQuestion) (string, []any) {
+	const columns = "author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id"
+	const values = "$1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint"
+	const prefix = "INSERT INTO factortrail.quiz_questions (" + columns
+	const returning = ") RETURNING id, created_at"
+	args := []any{q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode, q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID}
+	if q.DrillStep != "" {
+		return prefix + ", drill_step) VALUES (" + values + ", $11::text" + returning, append(args, q.DrillStep)
+	}
+	return prefix + ") VALUES (" + values + returning, args
+}
 
 const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
 	(question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation)
@@ -45,8 +52,8 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 	}
 	var id int64
 	var createdAt time.Time
-	if err := tx.QueryRow(writeCtx, insertQuizQuestionSQL, q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode,
-		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID, nullable(q.DrillStep)).Scan(&id, &createdAt); err != nil {
+	insert, args := quizQuestionInsert(q)
+	if err := tx.QueryRow(writeCtx, insert, args...).Scan(&id, &createdAt); err != nil {
 		return QuizDetail{}, mapError(err)
 	}
 	if q.RequestID != nil {
@@ -80,7 +87,7 @@ const quizAuthorCorrectionJoin = `LEFT JOIN LATERAL (
 		WHERE k.question_id = q.id ORDER BY k.created_at DESC, k.id DESC LIMIT 1) c ON true`
 
 const quizQuestionSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf,
-		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at, COALESCE(q.drill_step, '')
+		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	` + quizAuthorCorrectionJoin + `
@@ -119,7 +126,7 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 	var err error
 	q := &d.Question
 	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF,
-		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt, &q.DrillStep)
+		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}

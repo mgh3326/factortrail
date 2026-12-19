@@ -88,3 +88,21 @@ func TestQuizDrillConceptsStreakAndPages(t *testing.T) {
 		}
 	}
 }
+
+func TestQuizDrillKeepsUnmarkedIdentifyQuestionsBlind(t *testing.T) {
+	store := drillFixture{questions: []predictions.QuizDrillQuestion{
+		{ID: 301, Concept: "order_block", Prompt: "미공개 식별 문제", HasIdentify: true},
+		{ID: 302, Concept: "order_block", Prompt: "공개된 식별 문제", HasIdentify: true, Revealed: true},
+		{ID: 303, Concept: "order_block", Prompt: "형태 연습 문제", HasIdentify: true, Step: predictions.QuizDrillShape},
+		{ID: 304, Concept: "order_block", Prompt: "일반 가격 문제"},
+	}}
+	h, err := New(&fixture{}, WithQuiz(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &sheet{t: t, h: h}
+	requireText(t, s.page("/quiz/drill"), "오더 블록</a> · 문제 3개")
+	body := s.page("/quiz/drill?concept=order_block")
+	requireText(t, body, "공개된 식별 문제", "형태 연습 문제", "일반 가격 문제")
+	rejectText(t, body, "미공개 식별 문제", `href="/quiz/301"`, "다음 문제")
+}
