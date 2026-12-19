@@ -174,6 +174,13 @@ type (
 		Price        string `json:"price"`
 		TolerancePct string `json:"tolerance_pct"`
 	}
+	// levelKeyIn is a level key as written: tolerance_pct is a JSON number
+	// or a decimal string, read by identifyTolerance.
+	levelKeyIn struct {
+		Field        string          `json:"field"`
+		Price        string          `json:"price"`
+		TolerancePct json.RawMessage `json:"tolerance_pct"`
+	}
 	levelAnswer struct {
 		Field string `json:"field"`
 		Price string `json:"price"`
@@ -481,21 +488,21 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 		return json.Marshal(k)
 
 	case QuizLevel:
-		var k levelKey
-		if err := decodeObject(item.AnswerKey, &k); err != nil {
+		var in levelKeyIn
+		if err := decodeObject(item.AnswerKey, &in); err != nil {
 			return nil, invalid("a level key is {field, price, tolerance_pct?}")
 		}
-		if !slices.Contains(QuizLevelFields, k.Field) {
+		if !slices.Contains(QuizLevelFields, in.Field) {
 			return nil, invalid("field must be one of %s", strings.Join(QuizLevelFields, ", "))
 		}
-		if _, ok := positiveDecimal(k.Price); !ok {
+		if _, ok := positiveDecimal(in.Price); !ok {
 			return nil, invalid("price must be a positive decimal string")
 		}
-		var err error
-		if k.TolerancePct, err = tolerance(k.TolerancePct); err != nil {
+		tol, err := identifyTolerance(in.TolerancePct)
+		if err != nil {
 			return nil, err
 		}
-		return json.Marshal(k)
+		return json.Marshal(levelKey{Field: in.Field, Price: in.Price, TolerancePct: tol})
 
 	case QuizNumber:
 		var in numberKeyIn
@@ -715,8 +722,8 @@ func normalizeEvidenceAnchors(anchors []QuizEvidenceAnchor) error {
 	return nil
 }
 
-// identifyTolerance reads an identify or number key's tolerance_pct: a JSON
-// number or a decimal string, from above 0 to 5. Absent or null is the default.
+// identifyTolerance reads an identify, level or number key's tolerance_pct: a
+// JSON number or a decimal string, from above 0 to 5. Absent or null is the default.
 func identifyTolerance(raw json.RawMessage) (string, error) {
 	text := strings.TrimSpace(string(raw))
 	if text == "" || text == "null" {
