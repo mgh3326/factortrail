@@ -11,16 +11,18 @@
   {{with .Practice.LineErr}}<p class="chart-note chart-line-err" role="alert">{{.}}</p>{{end}}
   {{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}
   {{if or (and .Data .Data.Chan) (and (eq .TF "4h") (or (eq .Market "kr") (eq .Market "us")))}}{{with .ChannelNote}}<p class="muted chart-note" role="status">{{.}}</p>{{end}}{{end}}
-  {{if .Practice.Cursor}}
-  <form class="chart-tools" method="get" action="/symbol/chart">
+  <form class="chart-tools chart-practice-replay" method="get" action="/symbol/chart">
     <input type="hidden" name="practice" value="1">
     <input type="hidden" name="market" value="{{.Market}}">
     <input type="hidden" name="symbol" value="{{.Symbol}}">
     <input type="hidden" name="tf" value="{{.TF}}">
-    <label>시작 봉(KST) <input type="datetime-local" name="start" value="{{.Practice.CursorText}}" min="{{.Practice.FirstText}}" max="{{.Practice.LastText}}" required></label>
+    <label for="practice-jump">이동 시각 (KST)</label>
+    <input id="practice-jump" type="datetime-local" name="jump" value="{{.Practice.CursorText}}" required>
     <button>이동</button>
   </form>
-  <nav class="chart-tools chart-tf" aria-label="봉 재생">
+  {{if .Practice.Cursor}}
+  <nav class="chart-tools chart-tf chart-practice-replay" aria-label="봉 재생">
+    {{with .Practice.Previous}}<a href="{{.}}">이전 봉</a>{{end}}
     {{with .Practice.Next}}<a class="chart-practice-next" href="{{.}}" title="오른쪽 화살표">다음 봉</a>{{else}}<span>마지막 마감 봉</span>{{end}}
     {{with .Practice.NextFive}}<a href="{{.}}">다음 5봉</a>{{end}}
     {{with .Practice.End}}<a href="{{.}}">끝으로</a>{{end}}

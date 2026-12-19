@@ -803,3 +803,60 @@ func TestBinanceTimeframeSwitchKeepsReplayNavigationPastCutoff(t *testing.T) {
 		t.Fatalf("binance next last=%d, want %d", got, wantNext)
 	}
 }
+
+func TestPracticeJumpAndSingleStepAcrossGap(t *testing.T) {
+	for _, tf := range []string{"1h", "4h"} {
+		t.Run(tf, func(t *testing.T) {
+			step := chartStep(tf)
+			base := practiceBase.Truncate(step)
+			source := practiceChartSource{}
+			for _, slot := range []int{0, 1, 3, 4} {
+				at := base.Add(time.Duration(slot) * step)
+				source = append(source, chartseries.Bar{
+					Row: chartseries.Row{At: at, Venue: "upbit", Open: "100", High: "102", Low: "98", Close: "101"},
+					End: at.Add(step), Complete: true,
+				})
+			}
+			nowFunc = func() time.Time { return base.Add(5 * step) }
+			t.Cleanup(func() { nowFunc = time.Now })
+			h, err := New(&fixture{}, WithChart(source), WithChartPractice(&practiceMemory{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := practiceURL("upbit", "KRW-BTC", tf, "", 0)
+			check := func(page string, slot int) {
+				t.Helper()
+				data := chartJSON(t, page)
+				at := base.Add(time.Duration(slot) * step).Unix()
+				if data.LastT != at {
+					t.Fatalf("cursor = %d, want %d", data.LastT, at)
+				}
+				for _, b := range data.Bars {
+					if b.T > at {
+						t.Fatalf("visible future bar %d after %d", b.T, at)
+					}
+				}
+			}
+			for _, offset := range []time.Duration{2 * step, 3*step + 15*time.Minute} {
+				chosen := base.Add(offset).In(kst).Format(practiceDateTime)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, entry+"&jump="+url.QueryEscape(chosen), nil))
+				if rec.Code != http.StatusSeeOther {
+					t.Fatalf("jump at %s returned %d", chosen, rec.Code)
+				}
+				location := rec.Header().Get("Location")
+				want := practiceWindowURL("upbit", "KRW-BTC", tf, strconv.FormatInt(base.Add(step).Unix(), 10), 0, base.Add(2*step))
+				if location != want {
+					t.Fatalf("jump location = %q, want %q", location, want)
+				}
+				page := request(t, h, http.MethodGet, location, false, http.StatusOK)
+				requireText(t, page, `type="datetime-local" name="jump"`)
+				check(page, 1)
+				next := request(t, h, http.MethodGet, practicePageLink(t, page, "다음 봉"), false, http.StatusOK)
+				check(next, 3)
+				prev := request(t, h, http.MethodGet, practicePageLink(t, next, "이전 봉"), false, http.StatusOK)
+				check(prev, 1)
+			}
+		})
+	}
+}

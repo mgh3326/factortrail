@@ -38,13 +38,13 @@ const practiceDateTime = "2006-01-02T15:04"
 const maxPracticeForm = 16 << 10
 
 type practiceView struct {
-	Exit, Save, Next, NextFive, End         string
-	Structure                               string
-	Cursor, CursorText, FirstText, LastText string
-	CanSave, CanDraw                        bool
-	Message, LineErr                        string
-	Lines                                   []chartLineItem
-	Form                                    predictions.PracticeRow
+	Exit, Save, Previous, Next, NextFive, End string
+	Structure                                 string
+	Cursor, CursorText                        string
+	CanSave, CanDraw                          bool
+	Message, LineErr                          string
+	Lines                                     []chartLineItem
+	Form                                      predictions.PracticeRow
 	// cutoff is the replay window end this page was read at, carried through
 	// its forms and redirects so a POST resolves the same candle as the GET.
 	cutoff                               time.Time
@@ -397,7 +397,17 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			readUntil = time.Unix(seconds, 0)
 		}
 	}
-	p := &practiceView{Exit: chartLink(market, symbol, tf), cutoff: readUntil}
+	jump := !save && q.Get("jump") != ""
+	var jumpErr string
+	if jump {
+		at, err := time.ParseInLocation(practiceDateTime, q.Get("jump"), kst)
+		if err != nil {
+			jumpErr = "이동할 시각을 입력하세요."
+		} else {
+			readUntil = practiceEarlier(at, now)
+		}
+	}
+	p := &practiceView{Exit: chartLink(market, symbol, tf), cutoff: readUntil, Message: jumpErr}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p}
 	in := s.practiceInputUntil(ctx, &v, now, readUntil)
 	if len(in.bars) == 0 {
@@ -416,10 +426,17 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	first, last := in.bars[0], in.bars[len(in.bars)-1]
-	p.FirstText, p.LastText = first.At.In(kst).Format(practiceDateTime), last.At.In(kst).Format(practiceDateTime)
 	index := practiceStartIndex(len(in.bars))
 	unavailable := false
 	switch {
+	case jump && jumpErr == "":
+		i := practiceCutoffIndex(in.bars, readUntil)
+		if i < 0 {
+			unavailable = true
+		} else {
+			http.Redirect(w, r, practiceJumpURL(market, symbol, tf, in.bars[i]), http.StatusSeeOther)
+			return
+		}
 	case q.Get("start") != "":
 		start, err := time.ParseInLocation(practiceDateTime, q.Get("start"), kst)
 		if err != nil || start.Before(first.At) || start.After(last.At) {
@@ -447,7 +464,10 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cursor := in.bars[index]
-	p.Cursor, p.CursorText = practiceBarTime(cursor), cursor.At.In(kst).Format(practiceDateTime)
+	p.Cursor, p.CursorText = practiceBarTime(cursor), cursor.End.In(kst).Format(practiceDateTime)
+	if index > 0 {
+		p.Previous = practiceJumpURL(market, symbol, tf, in.bars[index-1])
+	}
 	linkCutoff := cursor.End
 	if q.Get("cutoff") != "" {
 		if seconds, err := strconv.ParseInt(q.Get("cutoff"), 10, 64); err == nil {
