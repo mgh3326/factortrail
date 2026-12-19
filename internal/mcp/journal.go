@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -77,42 +79,51 @@ type journalAssessmentOut struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
+type journalNonEntryReader interface {
+	ListTradeJournalNonEntries(context.Context, string) ([]predictions.TradeJournalNonEntry, error)
+}
+
 type journalEntryOut struct {
-	EntryID     int64                             `json:"entry_id"`
-	Version     int                               `json:"version"`
-	OwnerEmail  string                            `json:"owner_email"`
-	Source      string                            `json:"source"`
-	SourceRef   string                            `json:"source_ref"`
-	Market      string                            `json:"market"`
-	Symbol      string                            `json:"symbol"`
-	Side        string                            `json:"side"`
-	OpenedAt    time.Time                         `json:"opened_at"`
-	ClosedAt    *time.Time                        `json:"closed_at"`
-	EntryPrice  string                            `json:"entry_price"`
-	ExitPrice   string                            `json:"exit_price"`
-	InitialStop string                            `json:"initial_stop"`
-	Targets     []string                          `json:"targets"`
-	TPLevels    []predictions.TradeJournalTPLevel `json:"tp_levels"`
-	Quantity    string                            `json:"quantity"`
-	Fee         string                            `json:"fee"`
-	PnL         string                            `json:"pnl"`
-	Currency    string                            `json:"currency"`
-	Emotion     string                            `json:"emotion"`
-	Style       string                            `json:"style"`
-	SetupTags   []string                          `json:"setup_tags"`
-	EntryReason string                            `json:"entry_reason"`
-	ExitReason  string                            `json:"exit_reason"`
-	Lesson      string                            `json:"lesson"`
-	ReviewState string                            `json:"review_state"`
-	ReviewedAt  *time.Time                        `json:"reviewed_at"`
-	SavedAt     time.Time                         `json:"saved_at"`
-	Derived     journalDerivedOut                 `json:"derived"`
-	Assessment  *journalAssessmentOut             `json:"assessment"`
+	Plan             *predictions.TradeJournalPlan           `json:"plan,omitempty"`
+	PlanRecordedLate bool                                    `json:"plan_recorded_late,omitempty"`
+	PlanCutoff       *time.Time                              `json:"plan_cutoff,omitempty"`
+	OperatorReview   *predictions.TradeJournalOperatorReview `json:"operator_review,omitempty"`
+	EntryID          int64                                   `json:"entry_id"`
+	Version          int                                     `json:"version"`
+	OwnerEmail       string                                  `json:"owner_email"`
+	Source           string                                  `json:"source"`
+	SourceRef        string                                  `json:"source_ref"`
+	Market           string                                  `json:"market"`
+	Symbol           string                                  `json:"symbol"`
+	Side             string                                  `json:"side"`
+	OpenedAt         time.Time                               `json:"opened_at"`
+	ClosedAt         *time.Time                              `json:"closed_at"`
+	EntryPrice       string                                  `json:"entry_price"`
+	ExitPrice        string                                  `json:"exit_price"`
+	InitialStop      string                                  `json:"initial_stop"`
+	Targets          []string                                `json:"targets"`
+	TPLevels         []predictions.TradeJournalTPLevel       `json:"tp_levels"`
+	Quantity         string                                  `json:"quantity"`
+	Fee              string                                  `json:"fee"`
+	PnL              string                                  `json:"pnl"`
+	Currency         string                                  `json:"currency"`
+	Emotion          string                                  `json:"emotion"`
+	Style            string                                  `json:"style"`
+	SetupTags        []string                                `json:"setup_tags"`
+	EntryReason      string                                  `json:"entry_reason"`
+	ExitReason       string                                  `json:"exit_reason"`
+	Lesson           string                                  `json:"lesson"`
+	ReviewState      string                                  `json:"review_state"`
+	ReviewedAt       *time.Time                              `json:"reviewed_at"`
+	SavedAt          time.Time                               `json:"saved_at"`
+	Derived          journalDerivedOut                       `json:"derived"`
+	Assessment       *journalAssessmentOut                   `json:"assessment"`
 }
 
 type journalListOut struct {
-	Count   int               `json:"count"`
-	Entries []journalEntryOut `json:"entries"`
+	NonEntries []predictions.TradeJournalNonEntry `json:"non_entries"`
+	Count      int                                `json:"count"`
+	Entries    []journalEntryOut                  `json:"entries"`
 	// NextCursor is set when more entries match.
 	NextCursor string `json:"next_cursor,omitempty"`
 }
@@ -159,6 +170,11 @@ func journalEntryOutOf(e predictions.TradeJournalEntry) journalEntryOut {
 		// The board shows R to six decimals, PnL and return exact when they can be.
 		Derived: journalDerivedOut{R: journalDecimal(d.R, 6), PnL: journalDecimal(d.PnL, 0), ReturnPct: journalDecimal(d.ReturnPct, 0)},
 	}
+	out.Plan, out.OperatorReview = e.Plan, e.OperatorReview
+	if e.Plan != nil {
+		cutoff := e.PlanCutoff().UTC()
+		out.PlanCutoff, out.PlanRecordedLate = &cutoff, e.PlanRecordedLate()
+	}
 	if d.Result != "" {
 		out.Derived.Result = &d.Result
 	}
@@ -173,14 +189,15 @@ func registerJournalList(s *gmcp.Server, store JournalStore, owner string) {
 			"Read-only: entries are written on the board. closed_from is inclusive and closed_to exclusive, both on closed_at; either one leaves out open entries. " +
 			"derived holds r (realized multiple of the initial risk), result (win, draw or loss), pnl and return_pct, computed when read; null when they cannot be. " +
 			"assessment is the latest assistant assessment of the entry, or null; its entry_version may be older than the entry's version. " +
-			"When next_cursor is present, pass it as cursor with the same filters for the next page.",
+			"plan and operator_review are operator records. non_entries are considered setups without an entry, including rule_kept_skip. " +
+			"limit and count include both kinds. Trade-only filters exclude non_entries. When next_cursor is present, pass it as cursor with the same filters for the next page.",
 		InputSchema: closedObject(nil, map[string]*jsonschema.Schema{
 			"symbol":       strProp("Symbol filter, matched exactly, for example BTCUSDT."),
 			"market":       enumProp("Market filter.", predictions.TradeJournalMarkets...),
 			"review_state": enumProp("Review state filter.", predictions.TradeJournalReviewStates...),
 			"closed_from":  rfc3339Prop("Earliest closed_at, inclusive."),
 			"closed_to":    rfc3339Prop("Latest closed_at, exclusive."),
-			"limit":        intProp("Entries to return, 1 to 200. Default 50.", 1, maxJournalList),
+			"limit":        intProp("Records to return, 1 to 200. Default 50.", 1, maxJournalList),
 			"cursor":       {Type: "string", Pattern: `^[1-9][0-9]{0,17}$`, Description: "next_cursor of the previous page."},
 		}),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
@@ -229,10 +246,15 @@ func listJournal(ctx context.Context, store JournalStore, owner string, in journ
 	if err != nil {
 		return none, journalStoreError(err)
 	}
-	out := journalListOut{Entries: []journalEntryOut{}}
-	var ids []int64
-	// The store returns current entries newest entry id first.
-	for _, e := range entries {
+	out := journalListOut{Entries: []journalEntryOut{}, NonEntries: []predictions.TradeJournalNonEntry{}}
+	type record struct {
+		id       int64
+		entry    *predictions.TradeJournalEntry
+		nonEntry *predictions.TradeJournalNonEntry
+	}
+	var records []record
+	for i := range entries {
+		e := &entries[i]
 		switch {
 		case before != 0 && e.EntryID >= before,
 			in.Symbol != "" && e.Symbol != in.Symbol,
@@ -243,12 +265,33 @@ func listJournal(ctx context.Context, store JournalStore, owner string, in journ
 			to != nil && !e.ClosedAt.Before(*to):
 			continue
 		}
-		if len(out.Entries) == limit {
-			out.NextCursor = strconv.FormatInt(ids[limit-1], 10)
-			break
+		records = append(records, record{id: e.EntryID, entry: e})
+	}
+	if reader, ok := store.(journalNonEntryReader); ok && in.Market == "" && in.ReviewState == "" && from == nil && to == nil {
+		nonEntries, err := reader.ListTradeJournalNonEntries(ctx, owner)
+		if err != nil {
+			return none, journalStoreError(err)
 		}
-		out.Entries = append(out.Entries, journalEntryOutOf(e))
-		ids = append(ids, e.EntryID)
+		for i := range nonEntries {
+			e := &nonEntries[i]
+			if (before == 0 || e.ID < before) && (in.Symbol == "" || e.Symbol == in.Symbol) {
+				records = append(records, record{id: e.ID, nonEntry: e})
+			}
+		}
+		slices.SortFunc(records, func(a, b record) int { return cmp.Compare(b.id, a.id) })
+	}
+	if len(records) > limit {
+		out.NextCursor = strconv.FormatInt(records[limit-1].id, 10)
+		records = records[:limit]
+	}
+	var ids []int64
+	for _, row := range records {
+		if row.nonEntry != nil {
+			out.NonEntries = append(out.NonEntries, *row.nonEntry)
+		} else {
+			out.Entries = append(out.Entries, journalEntryOutOf(*row.entry))
+			ids = append(ids, row.id)
+		}
 	}
 	if len(ids) > 0 {
 		latest, err := store.LatestTradeJournalAssessments(ctx, owner, ids)
@@ -262,7 +305,7 @@ func listJournal(ctx context.Context, store JournalStore, owner string, in journ
 			}
 		}
 	}
-	out.Count = len(out.Entries)
+	out.Count = len(records)
 	return out, nil
 }
 

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math/big"
@@ -164,6 +165,7 @@ type journalRowView struct {
 	OpenedText                                 string
 	journalFacts
 	TagsText, ReviewStateLabel string
+	NonEntry                   *predictions.TradeJournalNonEntry
 }
 
 func journalOptionalLabel(labels map[string]string, key, fallback string) string {
@@ -228,6 +230,7 @@ type journalListPage struct {
 	PrevURL, NextURL string
 	Error            string
 	ShowPending      bool
+	ShowNonEntry     bool
 }
 
 type journalFilter struct {
@@ -315,7 +318,7 @@ func (s server) journalListData(ctx context.Context, owner string, f journalFilt
 		}
 		return page, true
 	}
-	filtered := make([]predictions.TradeJournalEntry, 0, len(entries))
+	filtered := make([]journalRowView, 0, len(entries))
 	for _, entry := range entries {
 		derived := predictions.DeriveTradeJournal(entry)
 		if f.result != "" && derived.Result != f.result {
@@ -333,7 +336,23 @@ func (s server) journalListData(ctx context.Context, owner string, f journalFilt
 		if f.tag != "" && !slices.Contains(entry.SetupTags, f.tag) {
 			continue
 		}
-		filtered = append(filtered, entry)
+		filtered = append(filtered, newJournalRowView(entry))
+	}
+	if store, ok := s.journal.(journalNonEntryStore); ok {
+		page.ShowNonEntry = true
+		if f.result == "" && f.reviewState == "" && f.style == "" && f.market == "" {
+			nonEntries, err := store.ListTradeJournalNonEntries(ctx, owner)
+			if err != nil {
+				page.Error = "미진입 기록을 불러오지 못했습니다."
+				loadFailed = true
+			}
+			for _, record := range nonEntries {
+				if f.tag == "" || slices.Contains(record.SetupTags, f.tag) {
+					filtered = append(filtered, journalNonEntryRow(record))
+				}
+			}
+			slices.SortFunc(filtered, func(a, b journalRowView) int { return cmp.Compare(b.EntryID, a.EntryID) })
+		}
 	}
 	start := 0
 	if f.page > 1 {
@@ -350,9 +369,7 @@ func (s server) journalListData(ctx context.Context, owner string, f journalFilt
 	if end > len(filtered) {
 		end = len(filtered)
 	}
-	for _, entry := range filtered[start:end] {
-		page.Rows = append(page.Rows, newJournalRowView(entry))
-	}
+	page.Rows = filtered[start:end]
 	if f.page > 1 {
 		page.PrevURL = journalListURL(f, f.page-1)
 	}
@@ -528,7 +545,8 @@ func journalEntryFromValues(values url.Values) (predictions.TradeJournalEntry, j
 		PnL: strings.TrimSpace(values.Get("pnl")), Currency: strings.TrimSpace(values.Get("currency")),
 		EntryReason: strings.TrimSpace(values.Get("entry_reason")), ExitReason: strings.TrimSpace(values.Get("exit_reason")),
 		Lesson: strings.TrimSpace(values.Get("lesson")), ReviewState: strings.TrimSpace(values.Get("review_state")),
-		Criterion: parseCriterionChoice(values.Get("criterion")),
+		Criterion:  parseCriterionChoice(values.Get("criterion")),
+		PlanUpdate: journalPlanUpdateFromForm(values), MarkStarted: values.Get("mark_started") == "1",
 	}
 	for _, tag := range values["setup_tags"] {
 		entry.SetupTags = append(entry.SetupTags, strings.TrimSpace(tag))
@@ -581,7 +599,10 @@ type journalFormView struct {
 	// Pending is the key of the pending item the form was filled from.
 	Pending string
 	// Criteria is empty when there is no criterion to choose or keep.
-	Criteria []journalChoice
+	Criteria                     []journalChoice
+	PlanEditable, StartAvailable bool
+	PlanLevels                   []journalTPField
+	PlanRiskPct, PlannedR        string
 }
 
 func buildJournalFormView(action, submit string, entry predictions.TradeJournalEntry, in journalFormInput, tags []predictions.TradeJournalTag) journalFormView {
@@ -601,6 +622,22 @@ func buildJournalFormView(action, submit string, entry predictions.TradeJournalE
 	}
 	for i := range len(in.TPLevels) {
 		form.TPLevels = append(form.TPLevels, journalTPField{Index: i + 1, Price: in.TPLevels[i].Price, Weight: in.TPLevels[i].Weight})
+	}
+	form.PlanEditable = entry.Plan == nil || nowFunc().Before(entry.PlanCutoff())
+	form.StartAvailable = entry.EntryID != 0 && nowFunc().Before(entry.PlanCutoff())
+	var sizing predictions.TradeJournalPlanSizing
+	if entry.PlanUpdate != nil {
+		sizing = *entry.PlanUpdate
+	} else if entry.Plan != nil {
+		sizing = entry.Plan.TradeJournalPlanSizing
+	}
+	form.PlanRiskPct, form.PlannedR = sizing.RiskPct, sizing.PlannedR
+	for i := range predictions.TradeJournalTPLevelsMax {
+		level := journalTPField{Index: i + 1}
+		if i < len(sizing.EntryLevels) {
+			level.Price, level.Weight = sizing.EntryLevels[i].Price, sizing.EntryLevels[i].Weight
+		}
+		form.PlanLevels = append(form.PlanLevels, level)
 	}
 	return form
 }
@@ -677,6 +714,10 @@ type journalDetailPage struct {
 	ShowReviewButton              bool
 	Assessment                    *journalAssessmentView
 	AssessmentError               string
+	PlanRows                      []journalPlanComparison
+	PlanRecordedText              string
+	PlanLate, PlanLocked          bool
+	OperatorRules                 []journalRuleView
 }
 
 type journalGradeView struct {
@@ -758,6 +799,11 @@ func journalDetailFrom(entry predictions.TradeJournalEntry, form journalFormView
 		TagsText: journalTagText(entry.SetupTags),
 		// A review needs R, so an entry without a stop is written first.
 		ShowReviewButton: entry.ReviewState != "reviewed" && entry.InitialStop != "",
+	}
+	if entry.Plan != nil {
+		page.PlanRows = journalPlanComparisonRows(entry)
+		page.PlanRecordedText = practiceTime(entry.Plan.RecordedAt)
+		page.PlanLate, page.PlanLocked = entry.PlanRecordedLate(), !nowFunc().Before(entry.PlanCutoff())
 	}
 	if entry.ClosedAt != nil {
 		page.ClosedAtText = practiceTime(*entry.ClosedAt)
@@ -886,6 +932,9 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 		page := journalDetailFrom(current, form)
 		page.Chart = s.journalChart(ctx, owner, current, r.URL.Query().Get("tf"), nowFunc())
 		s.addJournalAssessment(ctx, owner, &page)
+		if _, ok := s.journal.(journalOperatorReviewStore); ok {
+			page.OperatorRules = journalRuleViews(current.OperatorReview)
+		}
 		status := http.StatusOK
 		if tagErr != nil {
 			page.Error = "태그를 불러오지 못했습니다."
@@ -915,6 +964,11 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	entry, in, parseErr := journalEntryFromValues(r.PostForm)
 	entry.EntryID, entry.OwnerEmail = id, owner
 	entry.Source, entry.SourceRef = current.Source, current.SourceRef
+	entry.Plan, entry.PlanLockedAt = current.Plan, current.PlanLockedAt
+	// The form uses minutes. Preserve the original timestamp when unchanged.
+	if in.OpenedText == current.OpenedAt.In(kst).Format(practiceDateTime) {
+		entry.OpenedAt = current.OpenedAt
+	}
 	// A form without the criterion field keeps the recorded one.
 	if !r.PostForm.Has("criterion") {
 		entry.Criterion = current.Criterion
@@ -932,6 +986,9 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	form := s.journalForm(ctx, "/journal/"+strconv.FormatInt(id, 10), "수정 저장", entry, in, tags)
 	page := journalDetailFrom(current, form)
 	s.addJournalAssessment(ctx, owner, &page)
+	if _, ok := s.journal.(journalOperatorReviewStore); ok {
+		page.OperatorRules = journalRuleViews(current.OperatorReview)
+	}
 	page.EditOpen = true
 	renderError := func(message string, status int) {
 		page.Chart = s.journalChart(ctx, owner, current, r.URL.Query().Get("tf"), nowFunc())
@@ -982,12 +1039,23 @@ func (s server) journalReview(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "same-origin")
-	r.Body = http.MaxBytesReader(w, r.Body, maxPositionForm)
+	r.Body = http.MaxBytesReader(w, r.Body, maxJournalForm)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 		return
 	}
-	if _, err := s.journal.ReviewTradeJournalEntry(r.Context(), owner, id); err != nil {
+	var err error
+	if store, ok := s.journal.(journalOperatorReviewStore); ok && r.PostForm.Has("operator_review") {
+		version, versionErr := strconv.Atoi(r.PostForm.Get("base_version"))
+		if versionErr != nil || version <= 0 {
+			http.Error(w, "복기할 일지 버전을 확인하세요.", http.StatusUnprocessableEntity)
+			return
+		}
+		_, err = store.SaveTradeJournalReview(r.Context(), owner, id, version, journalOperatorReviewFromForm(r.PostForm))
+	} else {
+		_, err = s.journal.ReviewTradeJournalEntry(r.Context(), owner, id)
+	}
+	if err != nil {
 		msg, status := journalErrorStatus(err)
 		if status == http.StatusNotFound {
 			http.NotFound(w, r)

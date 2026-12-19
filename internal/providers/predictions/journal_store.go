@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ var tradeJournalColumns = `entry_id, version, owner_email, source, COALESCE(sour
 	COALESCE(initial_stop::text, ''), COALESCE(array_to_json(targets)::text, '[]'), COALESCE(tp_levels::text, '[]'),
 	COALESCE(quantity::text, ''), fee::text, COALESCE(pnl::text, ''), currency, COALESCE(emotion, ''), COALESCE(style, ''),
 	setup_tags, entry_reason, exit_reason, lesson, review_state, reviewed_at, saved_at, deleted,
-	` + criterionRefColumns("trade_journal_entries")
+	` + criterionRefColumns("trade_journal_entries") + ", COALESCE(to_jsonb(trade_journal_entries)->>'operator_metadata', '{}')"
 
 func insertTradeJournalVersionSQL(refNames, refValues string) string {
 	return `INSERT INTO factortrail.trade_journal_entries
@@ -45,14 +46,14 @@ type tradeJournalScanner interface {
 
 func scanTradeJournalEntry(r tradeJournalScanner) (TradeJournalEntry, error) {
 	var e TradeJournalEntry
-	var targetJSON, tpJSON string
+	var targetJSON, tpJSON, metadataJSON string
 	var closedAt, reviewedAt *time.Time
 	err := r.Scan(&e.EntryID, &e.Version, &e.OwnerEmail, &e.Source, &e.SourceRef,
 		&e.Market, &e.Symbol, &e.Side, &e.OpenedAt, &closedAt, &e.EntryPrice, &e.ExitPrice,
 		&e.InitialStop, &targetJSON, &tpJSON, &e.Quantity, &e.Fee, &e.PnL, &e.Currency,
 		&e.Emotion, &e.Style, &e.SetupTags, &e.EntryReason, &e.ExitReason, &e.Lesson,
 		&e.ReviewState, &reviewedAt, &e.SavedAt, &e.Deleted,
-		&e.Criterion.Key, &e.Criterion.Version)
+		&e.Criterion.Key, &e.Criterion.Version, &metadataJSON)
 	if err != nil {
 		return TradeJournalEntry{}, err
 	}
@@ -66,6 +67,11 @@ func scanTradeJournalEntry(r tradeJournalScanner) (TradeJournalEntry, error) {
 	if err := json.Unmarshal([]byte(tpJSON), &e.TPLevels); err != nil {
 		return TradeJournalEntry{}, err
 	}
+	var meta tradeJournalMetadata
+	if err := json.Unmarshal([]byte(metadataJSON), &meta); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	e.Plan, e.PlanLockedAt, e.OperatorReview = meta.Plan, meta.PlanLockedAt, meta.OperatorReview
 	e.OpenedAt = e.OpenedAt.UTC()
 	e.SavedAt = e.SavedAt.UTC()
 	if closedAt != nil {
@@ -114,11 +120,21 @@ func insertTradeJournalVersion(ctx context.Context, tx pgx.Tx, entry TradeJourna
 		closedAt = &c
 	}
 	refNames, refValues, refArgs := entry.Criterion.columns(27)
-	stored, err := scanTradeJournalEntry(tx.QueryRow(ctx, insertTradeJournalVersionSQL(refNames, refValues),
-		append([]any{entry.EntryID, entry.Version, entry.OwnerEmail, entry.Source, entry.SourceRef, entry.Market, entry.Symbol,
-			entry.Side, entry.OpenedAt.UTC(), closedAt, entry.EntryPrice, entry.ExitPrice, entry.InitialStop,
-			entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
-			entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState, entry.Deleted}, refArgs...)...))
+	args := append([]any{entry.EntryID, entry.Version, entry.OwnerEmail, entry.Source, entry.SourceRef, entry.Market, entry.Symbol,
+		entry.Side, entry.OpenedAt.UTC(), closedAt, entry.EntryPrice, entry.ExitPrice, entry.InitialStop,
+		entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
+		entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState, entry.Deleted}, refArgs...)
+	meta := tradeJournalMetadata{entry.Plan, entry.PlanLockedAt, entry.OperatorReview}
+	if meta != (tradeJournalMetadata{}) {
+		data, err := json.Marshal(meta)
+		if err != nil {
+			return TradeJournalEntry{}, err
+		}
+		refNames += ", operator_metadata"
+		refValues += fmt.Sprintf(", $%d::text::jsonb", len(args)+1)
+		args = append(args, string(data))
+	}
+	stored, err := scanTradeJournalEntry(tx.QueryRow(ctx, insertTradeJournalVersionSQL(refNames, refValues), args...))
 	if err != nil {
 		return TradeJournalEntry{}, mapError(err)
 	}
@@ -173,7 +189,10 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 			return TradeJournalEntry{}, err
 		}
 	}
-	if err := entry.Validate(ownerTags); err != nil {
+	if err := validateTradeJournalOwner(entry.OwnerEmail); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if err := entry.OperatorReview.validate(); err != nil {
 		return TradeJournalEntry{}, err
 	}
 	entry.Deleted = false
@@ -182,21 +201,12 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 		return TradeJournalEntry{}, mapError(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if entry.EntryID == 0 {
-		if entry.Source != "manual" && entry.SourceRef != "" {
-			if err := checkNewTradeJournalItem(ctx, tx, entry); err != nil {
-				return TradeJournalEntry{}, err
-			}
-		}
-		if err := tx.QueryRow(ctx, "SELECT nextval('factortrail.trade_journal_entry_id_seq'::regclass)").Scan(&entry.EntryID); err != nil {
-			return TradeJournalEntry{}, mapError(err)
-		}
-		entry.Version = 1
-	} else {
+	var current TradeJournalEntry
+	if entry.EntryID != 0 {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", journalLockBase+entry.EntryID); err != nil {
 			return TradeJournalEntry{}, mapError(err)
 		}
-		current, err := latestTradeJournalTx(ctx, tx, entry.OwnerEmail, entry.EntryID)
+		current, err = latestTradeJournalTx(ctx, tx, entry.OwnerEmail, entry.EntryID)
 		if err != nil {
 			return TradeJournalEntry{}, err
 		}
@@ -208,6 +218,25 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 		}
 		entry.OwnerEmail = current.OwnerEmail
 		entry.Version = current.Version + 1
+	}
+	// PostgreSQL stores timestamptz to microsecond precision.
+	entry.OpenedAt = entry.OpenedAt.Truncate(time.Microsecond)
+	if err := applyJournalPlan(&entry, current, time.Now().UTC().Truncate(time.Microsecond)); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if err := entry.Validate(ownerTags); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if entry.EntryID == 0 {
+		if entry.Source != "manual" && entry.SourceRef != "" {
+			if err := checkNewTradeJournalItem(ctx, tx, entry); err != nil {
+				return TradeJournalEntry{}, err
+			}
+		}
+		if err := tx.QueryRow(ctx, "SELECT nextval('factortrail.trade_journal_entry_id_seq'::regclass)").Scan(&entry.EntryID); err != nil {
+			return TradeJournalEntry{}, mapError(err)
+		}
+		entry.Version = 1
 	}
 	stored, err := insertTradeJournalVersion(ctx, tx, entry)
 	if err != nil {
@@ -270,6 +299,22 @@ func listTradeJournalEntries(ctx context.Context, q journalCycleReader, owner st
 // ReviewTradeJournalEntry appends a version with review_state reviewed. A
 // current version that is already reviewed is returned without a new row.
 func (s *Store) ReviewTradeJournalEntry(ctx context.Context, owner string, entryID int64) (TradeJournalEntry, error) {
+	return s.reviewTradeJournalEntry(ctx, owner, entryID, 0, nil)
+}
+
+// SaveTradeJournalReview appends the operator's checklist and one change under
+// the same lock as the transition to reviewed.
+func (s *Store) SaveTradeJournalReview(ctx context.Context, owner string, entryID int64, version int, review TradeJournalOperatorReview) (TradeJournalEntry, error) {
+	if version <= 0 {
+		return TradeJournalEntry{}, invalid("base version is required")
+	}
+	if err := review.validate(); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	return s.reviewTradeJournalEntry(ctx, owner, entryID, version, &review)
+}
+
+func (s *Store) reviewTradeJournalEntry(ctx context.Context, owner string, entryID int64, version int, review *TradeJournalOperatorReview) (TradeJournalEntry, error) {
 	if entryID <= 0 {
 		return TradeJournalEntry{}, ErrTradeJournalNotFound
 	}
@@ -290,7 +335,10 @@ func (s *Store) ReviewTradeJournalEntry(ctx context.Context, owner string, entry
 	if current.Deleted {
 		return TradeJournalEntry{}, ErrTradeJournalNotFound
 	}
-	if current.ReviewState == "reviewed" {
+	if version > 0 && current.Version != version {
+		return TradeJournalEntry{}, ErrTradeJournalConflict
+	}
+	if current.ReviewState == "reviewed" && review == nil {
 		return current, nil
 	}
 	if current.InitialStop == "" {
@@ -299,6 +347,9 @@ func (s *Store) ReviewTradeJournalEntry(ctx context.Context, owner string, entry
 	current.Version++
 	current.ReviewState = "reviewed"
 	current.ReviewedAt = nil
+	if review != nil {
+		current.OperatorReview = review
+	}
 	stored, err := insertTradeJournalVersion(ctx, tx, current)
 	if err != nil {
 		return TradeJournalEntry{}, err

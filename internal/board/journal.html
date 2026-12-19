@@ -3,7 +3,7 @@
 <h1>거래 일지</h1>
 {{template "journal-navigation"}}
 <p class="muted">실제 매매와 연습 매매의 진입·청산 근거와 배운 점을 기록합니다.</p>
-<p><a href="/journal/new">거래 일지 작성</a>{{if .ShowPending}} · <a href="/journal/pending">작성 대기</a>{{end}}</p>
+<p><a href="/journal/new">거래 일지 작성</a>{{if .ShowNonEntry}} · <a href="/journal/non-entry">진입하지 않음</a>{{end}}{{if .ShowPending}} · <a href="/journal/pending">작성 대기</a>{{end}}</p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
 <form method="get" action="/journal" class="chart-pos-form journal-filter" aria-label="거래 일지 필터">
   <div class="chart-pos-row">
@@ -19,11 +19,15 @@
   <h2 id="journal-list-title">기록</h2>
   {{if .Rows}}<div class="movers-scroll"><table class="movers-table">
     <thead><tr><th scope="col">종목</th><th scope="col">시장</th><th scope="col">방향</th><th scope="col">유형</th><th scope="col">진입 시각</th><th scope="col">결과</th><th scope="col">R</th><th scope="col">손익</th><th scope="col">수익률</th><th scope="col">태그</th><th scope="col">복기</th></tr></thead>
-    <tbody>{{range .Rows}}<tr>
+    <tbody>{{range .Rows}}{{if .NonEntry}}<tr>
+      <th scope="row">{{.Symbol}} · {{.NonEntry.TF}}</th>
+      <td colspan="3">미진입</td><td>{{.OpenedText}}</td><td>{{.ResultLabel}}</td>
+      <td colspan="3">{{.NonEntry.Note}}</td><td>{{.TagsText}}</td><td>—</td>
+    </tr>{{else}}<tr>
       <th scope="row"><a href="/journal/{{.EntryID}}">{{.Symbol}}</a></th>
       <td>{{.MarketLabel}}</td><td>{{.SideLabel}}</td><td>{{.StyleLabel}}</td><td>{{.OpenedText}}</td>
       <td>{{.ResultLabel}}</td><td>{{.R}}</td><td>{{.PnL}}</td><td>{{.ReturnPct}}</td><td>{{.TagsText}}</td><td>{{.ReviewStateLabel}}</td>
-    </tr>{{end}}</tbody>
+    </tr>{{end}}{{end}}</tbody>
   </table></div>
   {{else}}<p class="muted">조건에 맞는 거래 일지가 없습니다.</p>{{end}}
   {{if or .PrevURL .NextURL}}<nav class="switch journal-pages" aria-label="거래 일지 페이지">
@@ -91,8 +95,30 @@
     <dt>배운 점</dt><dd>{{if .Entry.Lesson}}{{.Entry.Lesson}}{{else}}—{{end}}</dd>
     <dt>복기 상태</dt><dd>{{.ReviewStateLabel}}{{with .ReviewedAtText}} · {{.}}{{end}}</dd>
   </dl>
-  {{if .ShowReviewButton}}<form method="post" action="/journal/{{.Entry.EntryID}}/review" class="chart-pos-form"><button type="submit">복기 완료</button></form>{{end}}
+  {{if and .ShowReviewButton (not .OperatorRules)}}<form method="post" action="/journal/{{.Entry.EntryID}}/review" class="chart-pos-form"><button type="submit">복기 완료</button></form>{{end}}
 </section>
+{{if .PlanRows}}<section class="movers" aria-labelledby="journal-plan-title">
+  <h2 id="journal-plan-title">진입 계획과 실제 기록</h2>
+  <p>계획 기록 시각 {{.PlanRecordedText}}{{if .PlanLocked}} · 계획 잠김{{end}}</p>
+  {{if .PlanLate}}<p role="note">계획이 진입 뒤에 기록됨</p>{{end}}
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">항목</th><th scope="col">계획</th><th scope="col">실제 기록</th><th scope="col">차이</th></tr></thead>
+    <tbody>{{range .PlanRows}}<tr><th scope="row">{{.Label}}</th><td>{{or .Plan "—"}}</td><td>{{or .Actual "—"}}</td><td>{{if .Different}}다름{{else}}—{{end}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>{{end}}
+{{if .OperatorRules}}<section class="movers" aria-labelledby="journal-operator-review-title">
+  <h2 id="journal-operator-review-title">운영자 기준 복기</h2>
+  {{if .Entry.InitialStop}}<form method="post" action="/journal/{{.Entry.EntryID}}/review" class="chart-pos-form">
+    <input type="hidden" name="operator_review" value="1">
+    <input type="hidden" name="base_version" value="{{.Entry.Version}}">
+    {{range .OperatorRules}}<div class="chart-pos-row">
+      <label>{{.Label}} <select name="rule_{{.Key}}">{{range .States}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+      <label>{{.Label}} 메모 <textarea name="note_{{.Key}}" maxlength="2000">{{.Note}}</textarea></label>
+    </div>{{end}}
+    <label>다음에 바꿀 한 가지 <input name="one_change" maxlength="200" value="{{with .Entry.OperatorReview}}{{.OneChange}}{{end}}"></label>
+    <button type="submit">{{if .ShowReviewButton}}복기 완료{{else}}복기 수정 저장{{end}}</button>
+  </form>{{else}}<p>최초 손절가를 저장한 뒤 복기할 수 있습니다.</p>{{end}}
+</section>{{end}}
 {{with .AssessmentError}}<p class="empty" role="alert">{{.}}</p>{{end}}
 {{with .Assessment}}<section class="movers" aria-labelledby="journal-assessment-title">
   <h2 id="journal-assessment-title">어시스턴트 평가</h2>
@@ -134,7 +160,7 @@
     <legend>가격과 계획</legend>
     <label>진입 시각(KST) <input type="datetime-local" name="opened_at" value="{{.OpenedText}}" step="60" required></label>
     <label>청산 시각(KST, 비우면 보유 중) <input type="datetime-local" name="closed_at" value="{{.ClosedText}}" step="60"></label>
-    <label>진입가 <input name="entry_price" inputmode="decimal" value="{{$e.EntryPrice}}" required></label>
+    <label>진입가 <input name="entry_price" inputmode="decimal" value="{{$e.EntryPrice}}"></label>
     <label>청산가(비우면 보유 중) <input name="exit_price" inputmode="decimal" value="{{$e.ExitPrice}}"></label>
     <label>최초 손절가 <input name="initial_stop" inputmode="decimal" value="{{$e.InitialStop}}" required></label>
     {{range .Targets}}<label>목표 {{.Index}} <input name="target_{{.Index}}" inputmode="decimal" value="{{.Value}}"></label>{{end}}
@@ -148,7 +174,7 @@
   </fieldset>
   <fieldset class="top-down-fields">
     <legend>수량과 손익</legend>
-    <label>수량{{if eq $e.Source "practice"}}(연습은 비워 둘 수 있음){{end}} <input name="quantity" inputmode="decimal" value="{{$e.Quantity}}"{{if ne $e.Source "practice"}} required{{end}}></label>
+    <label>수량{{if eq $e.Source "practice"}}(연습은 비워 둘 수 있음){{end}} <input name="quantity" inputmode="decimal" value="{{$e.Quantity}}"{{if eq $e.Source "live"}} required{{end}}></label>
     <label>수수료 <input name="fee" inputmode="decimal" value="{{$e.Fee}}" required></label>
     <label>손익(비우면 계산) <input name="pnl" inputmode="decimal" value="{{$e.PnL}}"></label>
     <p class="muted chart-note">손익을 비우면 청산가·진입가·수량·수수료로 계산합니다. 수익률은 손익 ÷ (진입가 × 수량)입니다.</p>
@@ -165,6 +191,15 @@
     <legend>설정 태그 <small class="muted">최대 10개</small></legend>
     {{range .TagChoices}}<label class="chart-toggle"><input type="checkbox" name="setup_tags" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Label}}</label>{{end}}
   </fieldset>
+  {{if .PlanEditable}}<fieldset class="top-down-fields">
+    <legend>진입 계획 저장</legend>
+    <label class="chart-toggle"><input type="checkbox" name="capture_plan" value="1"{{if $e.PlanUpdate}} checked{{end}}> 위 방향·태그·가격·손절가·목표가·수량을 계획으로 기록</label>
+    <p class="muted">진입 시각에 계획이 잠깁니다. 분할 진입을 계획했다면 가격과 비중(합 1)을 적으세요. 진입가가 비어 있으면 가중 평균가를 기록합니다. 수량 대신 위험 비율을 적을 수 있습니다.</p>
+    {{range .PlanLevels}}<div class="chart-pos-row"><label>{{.Index}}차 진입 가격 <input name="plan_price_{{.Index}}" inputmode="decimal" value="{{.Price}}"></label><label>{{.Index}}차 진입 비중 <input name="plan_weight_{{.Index}}" inputmode="decimal" value="{{.Weight}}"></label></div>{{end}}
+    <label>계획 위험 비율(%) <input name="plan_risk_pct" inputmode="decimal" value="{{.PlanRiskPct}}"></label>
+    <label>계획 R <input name="planned_r" inputmode="decimal" value="{{.PlannedR}}"></label>
+  </fieldset>{{end}}
+  {{if .StartAvailable}}<label class="chart-toggle"><input type="checkbox" name="mark_started" value="1"> 진입 시작으로 표시하고 계획 잠그기</label>{{end}}
   <button type="submit">{{.SubmitLabel}}</button>
 </form>
 {{end}}
@@ -172,7 +207,7 @@
 {{define "journal-pending"}}
 {{template "start" "일지 작성 대기"}}
 <h1>일지 작성 대기</h1>
-<p><a href="/journal">거래 일지 목록</a></p>
+<p><a href="/journal">거래 일지 목록</a>{{if .ShowNonEntry}} · <a href="/journal/non-entry">진입하지 않음</a>{{end}}</p>
 <p class="muted">청산된 실거래(최근 {{.Days}}일)와 결과가 정해진 연습 기록 중 일지가 없는 항목입니다. 건너뛴 항목은 일지 통계에 들어가지 않습니다. 두 번에 나눠 청산한 연습은 같은 R이 되는 평균 청산가로 보여줍니다.</p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
 {{if .Loaded}}
@@ -245,4 +280,27 @@
 </ul>
 {{end}}
 {{if .OutsideRegular}}<p class="muted">정규장 밖 체결은 이 차트에 표시하지 않음</p>{{end}}
+{{end}}
+
+{{define "journal-non-entry"}}
+{{template "start" "진입하지 않음"}}
+<h1>진입하지 않음</h1>
+<p><a href="/journal">거래 일지 목록</a></p>
+{{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
+<form method="post" action="/journal/non-entry" class="chart-pos-form journal-entry-form">
+  <fieldset class="top-down-fields">
+    <legend>검토한 설정</legend>
+    <label>종목 <input name="symbol" maxlength="64" value="{{.Record.Symbol}}" required></label>
+    <label>봉 단위 <select name="tf" required>{{range .Frames}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>검토 시각(KST) <input type="datetime-local" name="considered_at" value="{{.TimeText}}" step="60" required></label>
+    <label>미진입 이유 <select name="reason" required>{{range .Reasons}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>메모 <textarea name="note" maxlength="2000">{{.Record.Note}}</textarea></label>
+  </fieldset>
+  <fieldset class="top-down-fields">
+    <legend>설정 태그 <small class="muted">최대 10개</small></legend>
+    {{range .Tags}}<label class="chart-toggle"><input type="checkbox" name="setup_tags" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Label}}</label>{{end}}
+  </fieldset>
+  <button type="submit">미진입 기록 저장</button>
+</form>
+{{template "end"}}
 {{end}}
