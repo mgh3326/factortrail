@@ -5,10 +5,20 @@
 <form id="journal-calculator" method="post" action="/journal/calculator" class="chart-pos-form">
   <div class="chart-pos-row">
     <label>계좌 규모 <input name="account" value="{{.Input.Account}}" inputmode="decimal" maxlength="48" required></label>
-    <label>위험 비율 (%) <input name="risk" value="{{.Input.Risk}}" inputmode="decimal" maxlength="48" placeholder="1"></label>
-    <label>진입가 <input name="entry" value="{{.Input.Entry}}" inputmode="decimal" maxlength="48" required></label>
+    <label>위험 비율 (%) <input name="risk" value="{{.Input.Risk}}" list="board-risk-presets" inputmode="decimal" maxlength="48" placeholder="1"></label>
     <label>손절가 <input name="stop" value="{{.Input.Stop}}" inputmode="decimal" maxlength="48" required></label>
   </div>
+  {{template "board-risk-presets"}}
+  <fieldset>
+    <legend>분할 진입</legend>
+    <p class="muted">가격을 입력한 차수에만 비중에 따라 계획 수량을 배분합니다.</p>
+    {{range $i,$level := .Input.Levels}}<div class="chart-pos-row">
+      <label>진입가 {{$level.Label}} <input name="{{if eq $i 0}}entry{{else}}entry_{{$i}}{{end}}" value="{{$level.Price}}" inputmode="decimal" maxlength="48"></label>
+      <label>수량 비중 <input name="entry_weight_{{$i}}" value="{{$level.Weight}}" inputmode="decimal" maxlength="48"></label>
+      <label><input type="checkbox" name="filled_{{$i}}"{{if $level.Filled}} checked{{end}}> 체결됨</label>
+    </div>{{end}}
+    <label><input type="checkbox" name="filled_only"{{if .Input.FilledOnly}} checked{{end}}> 체결분만 계산</label>
+  </fieldset>
   <fieldset>
     <legend>목표가 및 비중</legend>
     <p class="muted">목표가를 입력할 경우 비중 합계를 100%로 맞춰 주세요.</p>
@@ -20,16 +30,52 @@
   <button type="submit">계산</button>
 </form>
 <p id="journal-calculator-error" role="alert">{{.Error}}</p>
+<p id="journal-streak" role="status">{{if ge .Streak 2}}연패 {{.Streak}}회: 기본 비중의 절반 권장{{else}}{{.StreakError}}{{end}}</p>
 <div id="journal-calculator-output" aria-live="polite"{{if not .Result}} hidden{{end}}>
   <dl class="journal-metrics">
     <div><dt>손실 한도</dt><dd data-sizing="Loss">{{with .Result}}{{.Loss}}{{end}}</dd></div>
-    <div><dt>수량 (소수점 아래 6자리, 이후 버림)</dt><dd data-sizing="Quantity">{{with .Result}}{{.Quantity}}{{end}}</dd></div>
-    <div><dt>포지션 금액</dt><dd data-sizing="Position">{{with .Result}}{{.Position}}{{end}}</dd></div>
+    <div><dt>평균 진입가</dt><dd data-sizing="Average">{{with .Result}}{{.Average}}{{end}}</dd></div>
     <div><dt>목표별 R</dt><dd data-sizing="TargetR">{{with .Result}}{{range .TargetR}}{{.}}R {{else}}—{{end}}{{end}}</dd></div>
     <div><dt>가중 평균 R</dt><dd data-sizing="Blended">{{with .Result}}{{if .Blended}}{{.Blended}}R{{else}}—{{end}}{{end}}</dd></div>
   </dl>
+  <p id="journal-risk-warning" role="status">{{with .Result}}{{.RiskWarning}}{{end}}</p>
   <p id="journal-calculator-warning"{{if not (and .Result .Result.Warn)}} hidden{{end}}>가중 평균 R이 1.5보다 낮습니다.</p>
+  <div class="journal-metrics">
+    <section id="journal-sizing-normal">
+      <h2>기본 비중</h2>
+      {{template "journal-sizing-amounts" .NormalAmounts}}
+    </section>
+    <section id="journal-sizing-half"{{if not (and .Result .Result.Half)}} hidden{{end}}>
+      <h2>절반 비중</h2>
+      {{template "journal-sizing-amounts" .HalfAmounts}}
+    </section>
+  </div>
+  <p class="muted">차수별 수량은 소수점 아래 6자리까지 사용하고 이후 자리는 버립니다. 예상 손실과 평균 진입가는 이 수량으로 계산합니다.</p>
 </div>
 <script defer src="{{asset "journal-calculator.js"}}"></script>
 {{template "end"}}
+{{end}}
+
+{{define "board-risk-presets"}}
+<datalist id="board-risk-presets"><option value="1"><option value="2"><option value="3"></datalist>
+{{end}}
+
+{{define "journal-sizing-amounts"}}
+<dl>
+  <dt>수량</dt><dd data-sizing="Quantity">{{with .}}{{.Quantity}}{{end}}</dd>
+  <dt>포지션 금액</dt><dd data-sizing="Position">{{with .}}{{.Position}}{{end}}</dd>
+  <dt>예상 손실</dt><dd data-sizing="PlannedLoss">{{with .}}{{.PlannedLoss}}{{end}}</dd>
+  <dt>계좌 노출률 (포지션 금액 ÷ 계좌 규모)</dt><dd data-sizing="ExposurePercent">{{with .}}{{.ExposurePercent}}{{end}}</dd>
+  <dt>계좌 손실률 (예상 손실 ÷ 계좌 규모)</dt><dd data-sizing="LossPercent">{{with .}}{{.LossPercent}}{{end}}</dd>
+</dl>
+<table>
+  <thead><tr><th scope="col">진입 차수</th><th scope="col">수량</th><th scope="col">포지션 금액</th></tr></thead>
+  <tbody>
+    {{range $i,$level := .Levels}}<tr data-level="{{$i}}"{{if not $level.Quantity}} hidden{{end}}>
+      <th scope="row">{{$level.Label}}</th>
+      <td data-sizing="Quantity">{{$level.Quantity}}</td>
+      <td data-sizing="Position">{{$level.Position}}</td>
+    </tr>{{end}}
+  </tbody>
+</table>
 {{end}}

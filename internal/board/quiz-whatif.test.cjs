@@ -70,7 +70,10 @@ function panelOf(seed) {
     el("p", {className: "quiz-rbar-text"}), el("p", {className: "quiz-whatif-warning", hidden: true}),
     ...["entry", "stop", "tp1", "tp2"].map(row),
     el("label", {}, el("input", {type: "text", value: "10000", dataset: {account: ""}})),
+    el("input", {type: "text", value: "1", dataset: {risk: ""}}),
     el("p", {className: "quiz-size"}),
+    el("p", {className: "quiz-size-percentages", hidden: true}),
+    el("p", {className: "quiz-size-warning", hidden: true}),
     ...(seed.draft ? [el("button", {type: "button", dataset: {answer: ""}})] : []));
 }
 
@@ -145,7 +148,14 @@ function run(seeds, {stored = {}, plans = [], forms = [], throwingStorage = fals
     fetch: (url, options) => {
       const body = new URLSearchParams(options.body.toString());
       posted.push({url, body});
-      const json = url === "/quiz/size" ? {text: "수량 문장 " + body.get("entry") + "/" + body.get("account")} : {saved: true, message: "저장됨"};
+      let json = url === "/quiz/size" ? {text: "수량 문장 " + body.get("entry") + "/" + body.get("account")} : {saved: true, message: "저장됨"};
+      if (url === "/quiz/size" && body.get("risk") === "3") {
+        Object.assign(json, {exposurePercent: "58.252427%", lossPercent: "3%", riskWarning: "근거가 여러 개 겹칠 때만"});
+      }
+      if (url === "/quiz/size" && body.get("risk") === "5.1") {
+        json = {text: "위험 비율은 5%를 초과할 수 없습니다."};
+        return Promise.resolve({ok: false, status: 400, json: () => Promise.resolve(json)});
+      }
       return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve(json)});
     },
   });
@@ -380,4 +390,32 @@ test("a short position is read from the values the panel starts with", () => {
   const p = run([seed({entry: "2200", stop: "2290.4", tp1: "2077.23"})]).panel();
   assert.equal(p.verdict(), "R 1.36 · 건너뛰기");
   assert.equal(p.warning(), "");
+});
+
+
+test("the quiz updates sizing from free risk input and clears the accepted values on refusal", async () => {
+  const page = run([seed({stop: "2186.51", tp1: "2260"})]);
+  const panel = page.panel();
+  const risk = panel.root.querySelector("input[data-risk]");
+  const percentages = panel.root.querySelector(".quiz-size-percentages");
+  const warning = panel.root.querySelector(".quiz-size-warning");
+  await page.settle();
+
+  risk.value = "3";
+  risk.fire("input");
+  await page.settle();
+  assert.equal(page.posted.at(-1).body.get("risk"), "3");
+  assert.equal(percentages.hidden, false);
+  assert.equal(percentages.textContent,
+    "계좌 노출률 (포지션 금액 ÷ 계좌 규모) 58.252427% · 계좌 손실률 (예상 손실 ÷ 계좌 규모) 3%");
+  assert.equal(warning.hidden, false);
+  assert.equal(warning.textContent, "근거가 여러 개 겹칠 때만");
+
+  risk.value = "5.1";
+  risk.fire("input");
+  assert.equal(percentages.hidden, true);
+  await page.settle();
+  assert.equal(panel.size(), "위험 비율은 5%를 초과할 수 없습니다.");
+  assert.equal(percentages.textContent, "");
+  assert.equal(warning.hidden, true);
 });
