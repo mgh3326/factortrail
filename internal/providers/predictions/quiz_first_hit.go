@@ -131,6 +131,12 @@ func WithBarLookup(ctx context.Context, lookup BarLookup) context.Context {
 	return context.WithValue(ctx, barLookupKey{}, lookup)
 }
 
+// BarLookupFromContext returns the bar lookup carried by ctx, nil when none is.
+func BarLookupFromContext(ctx context.Context) BarLookup {
+	lookup, _ := ctx.Value(barLookupKey{}).(BarLookup)
+	return lookup
+}
+
 // firstHitResult is the decision for one declared part: a level, or the reason
 // the stored bars did not decide it, which makes its grade ungraded.
 type firstHitResult struct {
@@ -164,7 +170,7 @@ func (s *Store) firstHits(ctx context.Context, id int64) (map[int]firstHitResult
 	if len(declared) == 0 {
 		return nil, nil
 	}
-	lookup, _ := ctx.Value(barLookupKey{}).(BarLookup)
+	lookup := BarLookupFromContext(ctx)
 	if lookup == nil {
 		return nil, errors.New("first_hit bars are not configured")
 	}
