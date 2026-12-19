@@ -224,6 +224,7 @@ func journalFilterOptions(f journalFilter, tags []predictions.TradeJournalTag) j
 }
 
 type journalListPage struct {
+	Pause            []string
 	Rows             []journalRowView
 	Filters          journalFilterView
 	OwnerTags        []predictions.TradeJournalTag
@@ -318,6 +319,7 @@ func (s server) journalListData(ctx context.Context, owner string, f journalFilt
 		}
 		return page, true
 	}
+	page.Pause = journalPauseLabels(entries)
 	filtered := make([]journalRowView, 0, len(entries))
 	for _, entry := range entries {
 		derived := predictions.DeriveTradeJournal(entry)
@@ -696,6 +698,7 @@ func (s server) journalForm(ctx context.Context, action, submit string, entry pr
 }
 
 type journalFormPage struct {
+	Pause       []string
 	Chart       *journalChartView
 	Title       string
 	Form        journalFormView
@@ -720,6 +723,7 @@ type journalDetailPage struct {
 	PlanRecordedText              string
 	PlanLate, PlanLocked          bool
 	OperatorRules                 []journalRuleView
+	Flags                         []journalFlagView
 }
 
 type journalGradeView struct {
@@ -792,6 +796,7 @@ func journalTargetsText(targets []string) string {
 func journalDetailFrom(entry predictions.TradeJournalEntry, form journalFormView) journalDetailPage {
 	page := journalDetailPage{
 		Heading: "거래 일지 상세", Entry: entry, Form: form, journalFacts: newJournalFacts(entry),
+		Flags:       journalFlagViews(entry),
 		MarketLabel: label(entry.Market), SideLabel: journalSideLabels[entry.Side],
 		StyleLabel:       journalOptionalLabel(journalStyleLabels, entry.Style, entry.Style),
 		EmotionLabel:     journalOptionalLabel(journalEmotionLabels, entry.Emotion, entry.Emotion),
@@ -834,7 +839,7 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 		}
 		tags, err := s.journal.ListTradeJournalTags(r.Context(), owner)
 		entry := journalNewEntry(owner)
-		page := journalFormPage{Title: "거래 일지 작성",
+		page := journalFormPage{Title: "거래 일지 작성", Pause: s.loadJournalPause(r.Context(), owner),
 			Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
 		status := http.StatusOK
 		if err != nil {
@@ -869,6 +874,7 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 		Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, in, tags)}
 	page.Form.Pending = pending
 	renderError := func(message string, status int) {
+		page.Pause = s.loadJournalPause(r.Context(), owner)
 		if pending != "" {
 			chart := s.journalChart(r.Context(), owner, entry, r.PostForm.Get("tf"), nowFunc())
 			page.Chart = &chart

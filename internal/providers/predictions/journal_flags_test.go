@@ -42,6 +42,7 @@ func TestEvaluateTradeJournalFlags(t *testing.T) {
 		{"short unplanned add", "short", func(e *TradeJournalEntry) { e.EntryPrice, e.Quantity = "101", "12" }, JournalUnplannedAdd, JournalFlagRaised},
 		{"quantity exactly 105 percent", "short", func(e *TradeJournalEntry) { e.EntryPrice, e.Quantity = "101", "10.5" }, JournalUnplannedAdd, JournalFlagClear},
 		{"averaging at tolerance", "long", func(e *TradeJournalEntry) { e.EntryPrice, e.Quantity = "99.9", "12" }, JournalUnplannedAdd, JournalFlagClear},
+		{"independent risk cap", "long", func(e *TradeJournalEntry) { e.EntryPrice, e.Quantity, e.Plan.RiskPct = "99", "12", "6" }, JournalOversize, JournalFlagRaised},
 		{"same quantity excess", "long", func(e *TradeJournalEntry) { e.EntryPrice, e.Quantity = "99", "12" }, JournalOversize, JournalFlagClear},
 		{"independent stop distance", "long", func(e *TradeJournalEntry) { e.EntryPrice, e.Quantity, e.InitialStop = "99", "12", "80" }, JournalOversize, JournalFlagRaised},
 		{"missing actual entry", "long", func(e *TradeJournalEntry) { e.EntryPrice = "" }, JournalChase, JournalFlagUnknown},
@@ -113,6 +114,7 @@ func TestTradeJournalPauseFlags(t *testing.T) {
 	unknown := entry(3, now.Add(time.Minute), "100.2")
 	unknown.Plan = nil
 	clear := entry(4, now.Add(2*time.Minute), "100")
+	partial := entry(6, now.Add(3*time.Minute), "")
 	other := entry(5, now.Add(30*time.Minute), "100")
 	other.ExitPrice = "80"
 	for _, tc := range []struct {
@@ -124,6 +126,7 @@ func TestTradeJournalPauseFlags(t *testing.T) {
 		{"two", []TradeJournalEntry{second, first}, []TradeJournalFlagKey{JournalChase}},
 		{"skip unknown", []TradeJournalEntry{unknown, first, second}, []TradeJournalFlagKey{JournalChase}},
 		{"latest clear", []TradeJournalEntry{unknown, first, clear, second}, nil},
+		{"partially evaluated latest", []TradeJournalEntry{first, second, partial}, nil},
 		{"different flag", []TradeJournalEntry{first, other, second}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

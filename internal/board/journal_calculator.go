@@ -278,6 +278,7 @@ func journalLosingStreak(entries []predictions.TradeJournalEntry) int {
 }
 
 type journalCalculatorView struct {
+	Pause       []string `json:"-"`
 	Input       journalSizingInput
 	Result      *journalSizingResult
 	Error       string
@@ -311,6 +312,7 @@ func (s server) journalCalculatorPage(w http.ResponseWriter, r *http.Request) {
 			page.StreakError = "연패 기록을 불러오지 못했습니다."
 			return
 		}
+		page.Pause = journalPauseLabels(entries)
 		page.Streak = journalLosingStreak(entries)
 		page.Input.halfSize = page.Streak >= 2
 	}

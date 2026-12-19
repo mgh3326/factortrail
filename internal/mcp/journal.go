@@ -84,6 +84,7 @@ type journalNonEntryReader interface {
 }
 
 type journalEntryOut struct {
+	Flags            []predictions.TradeJournalFlag          `json:"flags"`
 	Plan             *predictions.TradeJournalPlan           `json:"plan,omitempty"`
 	PlanRecordedLate bool                                    `json:"plan_recorded_late,omitempty"`
 	PlanCutoff       *time.Time                              `json:"plan_cutoff,omitempty"`
@@ -160,6 +161,7 @@ func journalDecimal(v *big.Rat, places int) *string {
 func journalEntryOutOf(e predictions.TradeJournalEntry) journalEntryOut {
 	d := predictions.DeriveTradeJournal(e)
 	out := journalEntryOut{
+		Flags:   predictions.EvaluateTradeJournalFlags(e),
 		EntryID: e.EntryID, Version: e.Version, OwnerEmail: e.OwnerEmail, Source: e.Source, SourceRef: e.SourceRef,
 		Market: e.Market, Symbol: e.Symbol, Side: e.Side, OpenedAt: e.OpenedAt.UTC(), ClosedAt: e.ClosedAt,
 		EntryPrice: e.EntryPrice, ExitPrice: e.ExitPrice, InitialStop: e.InitialStop,
@@ -189,6 +191,7 @@ func registerJournalList(s *gmcp.Server, store JournalStore, owner string) {
 			"Read-only: entries are written on the board. closed_from is inclusive and closed_to exclusive, both on closed_at; either one leaves out open entries. " +
 			"derived holds r (realized multiple of the initial risk), result (win, draw or loss), pnl and return_pct, computed when read; null when they cannot be. " +
 			"assessment is the latest assistant assessment of the entry, or null; its entry_version may be older than the entry's version. " +
+			"flags are journal rule evaluations derived on read, each raised, clear or unknown, with the comparison numbers when available. " +
 			"plan and operator_review are operator records. non_entries are considered setups without an entry, including rule_kept_skip. " +
 			"limit and count include both kinds. Trade-only filters exclude non_entries. When next_cursor is present, pass it as cursor with the same filters for the next page.",
 		InputSchema: closedObject(nil, map[string]*jsonschema.Schema{

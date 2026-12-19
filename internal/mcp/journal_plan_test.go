@@ -46,3 +46,35 @@ func TestJournalListProcessRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestJournalListIncludesDerivedRuleFlags(t *testing.T) {
+	e := journalMCPEntry(2)
+	e.Plan = &predictions.TradeJournalPlan{
+		Side: e.Side, RecordedAt: e.OpenedAt.Add(-time.Minute), EntryPrice: "99", InitialStop: "90", Quantity: "10",
+	}
+	legacy := journalMCPEntry(1)
+	s := journalServer(t, &memJournalStore{entries: []predictions.TradeJournalEntry{e, legacy}})
+	out := decodeContent[journalListOut](t, s.call(t, "journal_list", map[string]any{}))
+	if len(out.Entries) != 2 {
+		t.Fatalf("entries: %+v", out.Entries)
+	}
+	for _, entry := range out.Entries {
+		if len(entry.Flags) != 4 {
+			t.Fatalf("entry %d flags: %+v", entry.EntryID, entry.Flags)
+		}
+		switch entry.EntryID {
+		case e.EntryID:
+			chase := entry.Flags[0]
+			if chase.Key != predictions.JournalChase || chase.State != predictions.JournalFlagRaised ||
+				chase.Numbers["planned_entry_edge"] != "99" || chase.Numbers["entry_price"] != "100" {
+				t.Fatalf("chase: %+v", chase)
+			}
+		case legacy.EntryID:
+			for _, flag := range entry.Flags {
+				if flag.State != predictions.JournalFlagUnknown || flag.Reason != "no_plan" {
+					t.Fatalf("legacy flag: %+v", flag)
+				}
+			}
+		}
+	}
+}

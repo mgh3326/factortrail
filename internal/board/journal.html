@@ -2,6 +2,7 @@
 {{template "start" "거래 일지"}}
 <h1>거래 일지</h1>
 {{template "journal-navigation"}}
+{{template "journal-pause" .Pause}}
 <p class="muted">실제 매매와 연습 매매의 진입·청산 근거와 배운 점을 기록합니다.</p>
 <p><a href="/journal/new">거래 일지 작성</a>{{if .ShowNonEntry}} · <a href="/journal/non-entry">진입하지 않음</a>{{end}}{{if .ShowPending}} · <a href="/journal/pending">작성 대기</a>{{end}}</p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
@@ -50,6 +51,7 @@
 {{define "journal-form"}}
 {{template "start" .Title}}
 <h1>{{.Title}}</h1>
+{{template "journal-pause" .Pause}}
 <p><a href="/journal">거래 일지 목록</a></p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
 {{with .Note}}<p class="empty">{{.}}</p>{{end}}
@@ -119,6 +121,12 @@
     <button type="submit">{{if .ShowReviewButton}}복기 완료{{else}}복기 수정 저장{{end}}</button>
   </form>{{else}}<p>최초 손절가를 저장한 뒤 복기할 수 있습니다.</p>{{end}}
 </section>{{end}}
+<section class="movers" aria-labelledby="journal-flags-title">
+  <h2 id="journal-flags-title">기록으로 확인한 기준</h2>
+  <dl class="strategy-facts">
+    {{range .Flags}}<dt>{{.Label}}</dt><dd>{{.State}}{{with .Reason}} · {{.}}{{end}}{{if .Disagrees}} · <mark>복기에서 지킴으로 표시했으나 기록에서는 위반</mark>{{end}}{{with .Numbers}}<br>{{.}}{{end}}</dd>{{end}}
+  </dl>
+</section>
 {{with .AssessmentError}}<p class="empty" role="alert">{{.}}</p>{{end}}
 {{with .Assessment}}<section class="movers" aria-labelledby="journal-assessment-title">
   <h2 id="journal-assessment-title">어시스턴트 평가</h2>
@@ -303,4 +311,8 @@
   <button type="submit">미진입 기록 저장</button>
 </form>
 {{template "end"}}
+{{end}}
+
+{{define "journal-pause"}}
+{{range .}}<p class="empty" role="alert">잠시 멈춤: {{.}} 2회 연속</p>{{end}}
 {{end}}
