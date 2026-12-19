@@ -7,45 +7,44 @@ import (
 	"time"
 )
 
-func validPracticeBox() Line {
-	cursor := lineBase.Add(6 * time.Hour)
-	return Line{
+func validPracticeBox() PracticeLine {
+	return PracticeLine{
 		Symbol: "UPBIT:BTCKRW", TF: "1h", Kind: KindBox,
-		Anchors:          []Anchor{anchorAt(1, "100"), anchorAt(4, "90")},
-		PracticeCursorAt: &cursor,
+		Anchors:  []Anchor{anchorAt(1, "100"), anchorAt(4, "90")},
+		CursorAt: lineBase.Add(6 * time.Hour),
 	}
 }
 
 func TestPracticeLineValidate(t *testing.T) {
-	if AnchorCount(KindBox) != 2 {
-		t.Fatalf("AnchorCount(box) = %d, want 2", AnchorCount(KindBox))
+	if PracticeLineAnchorCount(KindBox) != 2 || PracticeLineAnchorCount(KindHorizontal) != 1 || PracticeLineAnchorCount(KindTrend) != 0 {
+		t.Fatal("practice line anchor counts are wrong")
 	}
 	if err := validPracticeBox().Validate(); err != nil {
 		t.Errorf("valid practice box refused: %v", err)
 	}
-	// Box anchors are normalized into time order like a trend line.
+	// Box anchors are normalized into time order.
 	reversed := validPracticeBox()
 	reversed.Anchors[0], reversed.Anchors[1] = reversed.Anchors[1], reversed.Anchors[0]
 	if got := reversed.Normalized(); !got.Anchors[0].At.Before(got.Anchors[1].At) || got.Anchors[0].Price != "100" {
 		t.Errorf("normalized box = %+v", got.Anchors)
 	}
-	horizontal := Line{
+	horizontal := PracticeLine{
 		Symbol: "UPBIT:BTCKRW", TF: "1h", Kind: KindHorizontal,
-		Anchors:          []Anchor{anchorAt(2, "100")},
-		PracticeCursorAt: validPracticeBox().PracticeCursorAt,
+		Anchors:  []Anchor{anchorAt(2, "100")},
+		CursorAt: lineBase.Add(6 * time.Hour),
 	}
 	if err := horizontal.Validate(); err != nil {
 		t.Errorf("valid practice horizontal refused: %v", err)
 	}
-	cases := map[string]func(*Line){
-		"flat box":            func(l *Line) { l.Anchors[1].Price = "100" },
-		"practice trend":      func(l *Line) { l.Kind = KindTrend },
-		"practice channel":    func(l *Line) { l.Kind = KindChannel; l.Anchors = append(l.Anchors, anchorAt(2, "110")) },
-		"anchor after cursor": func(l *Line) { l.Anchors[1] = anchorAt(7, "90") },
-		"cursor not aligned":  func(l *Line) { at := l.PracticeCursorAt.Add(30 * time.Minute); l.PracticeCursorAt = &at },
-		"zero cursor":         func(l *Line) { at := time.Time{}; l.PracticeCursorAt = &at },
-		"before floor":        func(l *Line) { at := time.Date(2016, 12, 31, 23, 0, 0, 0, time.UTC); l.PracticeCursorAt = &at },
-		"replay and practice": func(l *Line) { at := anchorAt(5, "90").At; l.ReplayAsOf = &at },
+	cases := map[string]func(*PracticeLine){
+		"flat box":            func(l *PracticeLine) { l.Anchors[1].Price = "100" },
+		"practice trend":      func(l *PracticeLine) { l.Kind = KindTrend },
+		"practice channel":    func(l *PracticeLine) { l.Kind = KindChannel; l.Anchors = append(l.Anchors, anchorAt(2, "110")) },
+		"anchor after cursor": func(l *PracticeLine) { l.Anchors[1] = anchorAt(7, "90") },
+		"cursor not aligned":  func(l *PracticeLine) { l.CursorAt = l.CursorAt.Add(30 * time.Minute) },
+		"zero cursor":         func(l *PracticeLine) { l.CursorAt = time.Time{} },
+		"before floor":        func(l *PracticeLine) { l.CursorAt = time.Date(2016, 12, 31, 23, 0, 0, 0, time.UTC) },
+		"no cursor":           func(l *PracticeLine) { l.CursorAt = time.Time{} },
 	}
 	for name, mutate := range cases {
 		l := validPracticeBox()
@@ -54,6 +53,11 @@ func TestPracticeLineValidate(t *testing.T) {
 		if err := l.Validate(); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
 		}
+	}
+	// Box is not a live chart line kind.
+	live := Line{Symbol: "UPBIT:BTCKRW", TF: "1h", Kind: KindBox, Anchors: []Anchor{anchorAt(1, "100"), anchorAt(4, "90")}}
+	if err := live.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Errorf("live box line: err = %v, want ErrInvalid", err)
 	}
 }
 
@@ -69,11 +73,22 @@ func TestPracticeLineMigrationIsEmbedded(t *testing.T) {
 		}
 		found = true
 		for _, want := range []string{
-			"ADD COLUMN practice_cursor_at", "chart_lines_practice_cursor", "chart_lines_box_width",
-			"NEW.practice_cursor_at", "OLD.practice_cursor_at", "'box'",
+			"CREATE TABLE factortrail.chart_practice_lines",
+			"practice_cursor_at timestamptz NOT NULL",
+			"chart_practice_lines_cursor", "chart_practice_lines_retire_only",
+			"NEW.practice_cursor_at", "OLD.practice_cursor_at",
 		} {
 			if !strings.Contains(m.SQL, want) {
 				t.Errorf("0035 does not define %s", want)
+			}
+		}
+		// Rollback isolation: the live chart_lines table and its readers stay untouched.
+		for _, forbidden := range []string{
+			"ALTER TABLE factortrail.chart_lines", "INSERT INTO factortrail.chart_lines",
+			"chart_lines_practice_cursor", "chart_lines_kind",
+		} {
+			if strings.Contains(m.SQL, forbidden) {
+				t.Errorf("0035 touches the live chart_lines table: %s", forbidden)
 			}
 		}
 	}

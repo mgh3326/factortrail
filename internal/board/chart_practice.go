@@ -135,6 +135,27 @@ func practiceStartIndex(count int) int {
 	return max(0, count-1-practiceDefaultLookback)
 }
 
+// practiceCutoffIndex is the newest closed bar whose End is at or before
+// cutoff, or -1 when every bar closes after it.
+func practiceCutoffIndex(bars []chartBar, cutoff time.Time) int {
+	for i := len(bars) - 1; i >= 0; i-- {
+		if !bars[i].End.After(cutoff) {
+			return i
+		}
+	}
+	return -1
+}
+
+// practiceTimeframeURL links to tf at the same cursor, carrying the source
+// candle's close as the replay cutoff so the target never shows later prices.
+func practiceTimeframeURL(market, symbol, tf string, cursor, cutoff time.Time) string {
+	link := practiceURL(market, symbol, tf, strconv.FormatInt(cursor.Unix(), 10), 0)
+	if !cutoff.IsZero() {
+		link += "&cutoff=" + strconv.FormatInt(cutoff.Unix(), 10)
+	}
+	return link
+}
+
 func practiceStep(index, count, delta int) int {
 	return min(index+delta, count-1)
 }
@@ -182,10 +203,6 @@ func buildPracticeChart(v *chartView, in chartInput, index int) []chartseries.Pi
 		}
 	}
 	for _, p := range detection.Pivots {
-		if v.Market == "binance" {
-			in.fvgSwings = append(in.fvgSwings, p)
-			continue
-		}
 		row := autotrader.PivotRow{Kind: autotrader.PivotRowKind(p.Kind), Price: &p.Price, BarTime: p.At,
 			Currency: in.currency, Provisional: p.ConfirmedAt.IsZero()}
 		if !row.Provisional {
@@ -205,6 +222,44 @@ func buildPracticeChart(v *chartView, in chartInput, index int) []chartseries.Pi
 		}
 	}
 	return detection.Pivots
+}
+
+// addPracticeFakeouts marks the false-breakout candidates of the bars up to
+// the replay cursor; the practice page draws them when its toggle is on.
+func (s server) addPracticeFakeouts(ctx context.Context, v *chartView, in chartInput, index int, pivots []chartseries.Pivot) {
+	if v.Data == nil || v.Practice == nil {
+		return
+	}
+	cut := chartInput{
+		bars: in.bars[:index+1], step: in.step, tf: in.tf, now: in.bars[index].End,
+		continuous: in.continuous, currency: in.currency, pivotNote: in.pivotNote, lines: in.lines,
+	}
+	for _, p := range pivots {
+		row := autotrader.PivotRow{Kind: autotrader.PivotRowKind(p.Kind), Price: &p.Price, BarTime: p.At,
+			Currency: v.Data.Currency, Provisional: p.ConfirmedAt.IsZero()}
+		if !row.Provisional {
+			row.ConfirmedAt = &p.ConfirmedAt
+		}
+		cut.pivots = append(cut.pivots, row)
+	}
+	var candidates []fakeoutCandidate
+	if s.fakeouts != nil {
+		key := fakeoutKey{market: v.Market, symbol: v.Symbol, tf: v.TF, inputs: fakeoutInputs(v.Data, cut)}
+		var err error
+		candidates, err = s.fakeouts.cache.Get(ctx, key, func(context.Context) ([]fakeoutCandidate, error) {
+			return detectFakeouts(v.Data, cut, 0), nil
+		})
+		if err != nil {
+			return
+		}
+	} else {
+		candidates = detectFakeouts(v.Data, cut, 0)
+	}
+	rows := fakeoutRows(candidates, v.Data.Currency, v.TF)
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		v.Data.Fakeouts = append(v.Data.Fakeouts, jFakeout{T: row.At.Unix(), Bull: row.DirectionKey == "bull"})
+	}
 }
 
 func practicePatterns(market, tf string, bars []chartBar) (chartseries.Detection, []chartseries.Pattern) {
@@ -285,6 +340,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	first, last := in.bars[0], in.bars[len(in.bars)-1]
 	p.FirstText, p.LastText = first.At.In(kst).Format(practiceDateTime), last.At.In(kst).Format(practiceDateTime)
 	index := practiceStartIndex(len(in.bars))
+	unavailable := false
 	switch {
 	case q.Get("start") != "":
 		start, err := time.ParseInLocation(practiceDateTime, q.Get("start"), kst)
@@ -293,10 +349,24 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		} else {
 			index = practiceSnapIndex(in.bars, start)
 		}
+	case q.Get("cutoff") != "":
+		cutoff, err := strconv.ParseInt(q.Get("cutoff"), 10, 64)
+		if err != nil {
+			unavailable = true
+		} else if i := practiceCutoffIndex(in.bars, time.Unix(cutoff, 0)); i >= 0 {
+			index = i
+		} else {
+			unavailable = true
+		}
 	case q.Get("cursor") != "":
 		if seconds, err := strconv.ParseInt(q.Get("cursor"), 10, 64); err == nil {
 			index = practiceSnapIndex(in.bars, time.Unix(seconds, 0))
 		}
+	}
+	if unavailable {
+		p.Message = "이 시간단위에는 선택한 시점 이전에 마감한 봉이 없습니다."
+		s.renderChart(w, r, v, http.StatusOK)
+		return
 	}
 	cursor := in.bars[index]
 	p.Cursor, p.CursorText = practiceBarTime(cursor), cursor.At.In(kst).Format(practiceDateTime)
@@ -304,7 +374,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		if chartMarketStep(market, t.TF) == 0 {
 			continue
 		}
-		v.Switch = append(v.Switch, chartSwitch{Label: t.Label, URL: practiceURL(market, symbol, t.TF, p.Cursor, 0), Active: t.TF == tf})
+		v.Switch = append(v.Switch, chartSwitch{Label: t.Label, URL: practiceTimeframeURL(market, symbol, t.TF, cursor.At, cursor.End), Active: t.TF == tf})
 	}
 	if _, ok := s.practice.(structurePracticeStore); ok {
 		p.Structure = structureURL(market, symbol, tf, p.Cursor, p.Cursor)
@@ -325,6 +395,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	in.lines = s.practiceLines(ctx, &v, cursor)
 	p.Lines = practiceLineItems(in.lines, tf)
 	pivots := buildPracticeChart(&v, in, index)
+	s.addPracticeFakeouts(ctx, &v, in, index, pivots)
 	liquidityPivots := pivots
 	if len(in.series) > 0 {
 		// Retain the same left-hand pivot neighbors used by the stored

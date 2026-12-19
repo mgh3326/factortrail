@@ -19,7 +19,6 @@ const (
 	KindHorizontal = "horizontal"
 	KindTrend      = "trend"
 	KindChannel    = "channel"
-	KindBox        = "box"
 )
 
 // MaxLabel is the longest line label, in characters.
@@ -28,10 +27,9 @@ const MaxLabel = 200
 // Line mode filters for ListLines: live lines have no replay_as_of, replay
 // lines carry one, and all returns both.
 const (
-	LineModeLive     = "live"
-	LineModeReplay   = "replay"
-	LineModePractice = "practice"
-	LineModeAll      = "all"
+	LineModeLive   = "live"
+	LineModeReplay = "replay"
+	LineModeAll    = "all"
 )
 
 // replayAsOfFloor is the earliest replay point a line may carry.
@@ -45,12 +43,12 @@ type Anchor struct {
 }
 
 // AnchorCount is the number of anchors a kind takes: 1 for horizontal, 2 for
-// trend and box, 3 for channel; 0 for an unknown kind.
+// trend, 3 for channel; 0 for an unknown kind.
 func AnchorCount(kind string) int {
 	switch kind {
 	case KindHorizontal:
 		return 1
-	case KindTrend, KindBox:
+	case KindTrend:
 		return 2
 	case KindChannel:
 		return 3
@@ -62,25 +60,23 @@ func AnchorCount(kind string) int {
 // ReplayAsOf, when set, is the past replay point the line belongs to; it must
 // not be before 2017-01-01 and every anchor must be at or before it. For a
 // trend or channel the first two anchors are the base line; for a channel the
-// third is a point on the parallel line. PracticeCursorAt, when set, marks a
-// practice line drawn at that cursor bar open time; it is horizontal or box
-// only, and every anchor is at or before it. For a box the two anchors are the
-// left and right bars and their prices are the zone edges.
+// third is a point on the parallel line.
 type Line struct {
-	Symbol           string
-	TF               string
-	Kind             string
-	Anchors          []Anchor
-	Label            string
-	ReplayAsOf       *time.Time
-	PracticeCursorAt *time.Time
+	Symbol     string
+	TF         string
+	Kind       string
+	Anchors    []Anchor
+	Label      string
+	ReplayAsOf *time.Time
 }
 
 // LineRow is a stored line. Prices are the stored decimal text.
 type LineRow struct {
-	ID               int64      `json:"id"`
-	CreatedAt        time.Time  `json:"created_at"`
-	ReplayAsOf       *time.Time `json:"replay_as_of,omitempty"`
+	ID         int64      `json:"id"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ReplayAsOf *time.Time `json:"replay_as_of,omitempty"`
+	// PracticeCursorAt marks a practice line converted into a chart line by
+	// the board; live chart_lines rows never carry it.
 	PracticeCursorAt *time.Time `json:"practice_cursor_at,omitempty"`
 	Symbol           string     `json:"symbol"`
 	TF               string     `json:"tf"`
@@ -99,12 +95,9 @@ type LineFilter struct {
 	Mode           string
 	Limit          int
 	// AsOf selects lines active before this cutoff, including lines since
-	// retired; a replay line's active-from time is its replay_as_of and a
-	// practice line's is its practice_cursor_at.
+	// retired; a replay line's active-from time is its replay_as_of.
 	AsOf           *time.Time
 	AnchorsThrough *time.Time
-	// ExcludePractice leaves practice lines out of the result.
-	ExcludePractice bool
 }
 
 // Validate checks a list filter.
@@ -118,7 +111,7 @@ func (f LineFilter) Validate() error {
 		}
 	}
 	switch f.Mode {
-	case "", LineModeLive, LineModeReplay, LineModePractice, LineModeAll:
+	case "", LineModeLive, LineModeReplay, LineModeAll:
 	default:
 		return invalid("mode must be live, replay or all")
 	}
@@ -134,10 +127,10 @@ var (
 	ErrLineRetired  = errors.New("chart line is already retired")
 )
 
-// Normalized returns l with the first two anchors of a trend, channel or box
-// in time order, so a caller may give them either way round.
+// Normalized returns l with the first two anchors of a trend or channel in
+// time order, so a caller may give them either way round.
 func (l Line) Normalized() Line {
-	if (l.Kind == KindTrend || l.Kind == KindChannel || l.Kind == KindBox) && len(l.Anchors) >= 2 && l.Anchors[1].At.Before(l.Anchors[0].At) {
+	if (l.Kind == KindTrend || l.Kind == KindChannel) && len(l.Anchors) >= 2 && l.Anchors[1].At.Before(l.Anchors[0].At) {
 		anchors := append([]Anchor(nil), l.Anchors...)
 		anchors[0], anchors[1] = anchors[1], anchors[0]
 		l.Anchors = anchors
@@ -166,7 +159,7 @@ func (l Line) Validate() error {
 	}
 	want := AnchorCount(l.Kind)
 	if want == 0 {
-		return invalid("kind must be horizontal, trend, channel or box")
+		return invalid("kind must be horizontal, trend or channel")
 	}
 	if len(l.Anchors) != want {
 		return invalid("a %s line takes %d anchor(s)", l.Kind, want)
@@ -179,20 +172,6 @@ func (l Line) Validate() error {
 			return invalid("as_of must not be before 2017-01-01")
 		}
 	}
-	if l.PracticeCursorAt != nil {
-		if l.ReplayAsOf != nil {
-			return invalid("a practice line cannot also be a replay line")
-		}
-		if l.Kind != KindHorizontal && l.Kind != KindBox {
-			return invalid("practice lines must be horizontal or box")
-		}
-		if l.PracticeCursorAt.IsZero() {
-			return invalid("practice cursor must be set")
-		}
-		if l.PracticeCursorAt.Before(replayAsOfFloor) {
-			return invalid("practice cursor must not be before 2017-01-01")
-		}
-	}
 	secs := int64(step / time.Second)
 	times := make([]int64, want)
 	prices := make([]*big.Rat, want)
@@ -203,23 +182,14 @@ func (l Line) Validate() error {
 		if l.ReplayAsOf != nil && a.At.After(*l.ReplayAsOf) {
 			return invalid("anchor %d time must be at or before as_of", i+1)
 		}
-		if l.PracticeCursorAt != nil && a.At.After(*l.PracticeCursorAt) {
-			return invalid("anchor %d time must be at or before the practice cursor", i+1)
-		}
 		p, ok := positiveDecimal(a.Price)
 		if !ok {
 			return invalid("anchor %d price must be a positive decimal string", i+1)
 		}
 		times[i], prices[i] = a.At.Unix(), p
 	}
-	if l.PracticeCursorAt != nil && l.PracticeCursorAt.Unix()%secs != 0 {
-		return invalid("practice cursor must be aligned to %s in UTC", l.TF)
-	}
 	if want >= 2 && times[0] >= times[1] {
 		return invalid("anchor 1 must be earlier than anchor 2")
-	}
-	if l.Kind == KindBox && prices[0].Cmp(prices[1]) == 0 {
-		return invalid("box anchors must have different prices")
 	}
 	if want == 3 {
 		// Cross product of (a2-a1) and (a3-a1): zero when a3 is on the base line.
@@ -237,11 +207,11 @@ func (l Line) Validate() error {
 	return nil
 }
 
-const lineColumns = `id, created_at, replay_as_of, practice_cursor_at, symbol, tf, kind, t1, p1::text, t2, p2::text, t3, p3::text, label, retired_at`
+const lineColumns = `id, created_at, replay_as_of, symbol, tf, kind, t1, p1::text, t2, p2::text, t3, p3::text, label, retired_at`
 
-const insertLineSQL = `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1, t2, p2, t3, p3, label, replay_as_of, practice_cursor_at)
+const insertLineSQL = `INSERT INTO factortrail.chart_lines (symbol, tf, kind, t1, p1, t2, p2, t3, p3, label, replay_as_of)
 	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::text::numeric,
-		$6::timestamptz, $7::text::numeric, $8::timestamptz, $9::text::numeric, $10::text, $11::timestamptz, $12::timestamptz)
+		$6::timestamptz, $7::text::numeric, $8::timestamptz, $9::text::numeric, $10::text, $11::timestamptz)
 	RETURNING ` + lineColumns
 
 // InsertLine validates l, writes it and returns the stored row. created_at
@@ -259,16 +229,12 @@ func (s *Store) InsertLine(ctx context.Context, l Line) (LineRow, error) {
 		at, price := a.At.UTC(), a.Price
 		t[i], p[i] = &at, &price
 	}
-	var replay, practice *time.Time
+	var replay *time.Time
 	if l.ReplayAsOf != nil {
 		at := l.ReplayAsOf.UTC()
 		replay = &at
 	}
-	if l.PracticeCursorAt != nil {
-		at := l.PracticeCursorAt.UTC()
-		practice = &at
-	}
-	row, err := scanLine(s.pool.QueryRow(ctx, insertLineSQL, l.Symbol, l.TF, l.Kind, t[0], p[0], t[1], p[1], t[2], p[2], nullable(l.Label), replay, practice))
+	row, err := scanLine(s.pool.QueryRow(ctx, insertLineSQL, l.Symbol, l.TF, l.Kind, t[0], p[0], t[1], p[1], t[2], p[2], nullable(l.Label), replay))
 	if err != nil {
 		return LineRow{}, mapError(err)
 	}
@@ -280,12 +246,10 @@ const listLinesSQL = `SELECT ` + lineColumns + `
 	WHERE ($1::text IS NULL OR symbol = $1::text)
 	  AND ($2::text IS NULL OR tf = $2::text)
 	  AND ($7::text = 'all'
-	       OR ($7::text = 'live' AND replay_as_of IS NULL AND practice_cursor_at IS NULL)
-	       OR ($7::text = 'replay' AND replay_as_of IS NOT NULL)
-	       OR ($7::text = 'practice' AND practice_cursor_at IS NOT NULL))
-	  AND (NOT $8::boolean OR practice_cursor_at IS NULL)
+	       OR ($7::text = 'live' AND replay_as_of IS NULL)
+	       OR ($7::text = 'replay' AND replay_as_of IS NOT NULL))
 	  AND (($5::timestamptz IS NULL AND ($3::boolean OR retired_at IS NULL))
-	       OR (COALESCE(replay_as_of, practice_cursor_at, created_at) < $5 AND (retired_at IS NULL OR retired_at > $5)))
+	       OR (COALESCE(replay_as_of, created_at) < $5 AND (retired_at IS NULL OR retired_at > $5)))
 	  AND ($6::timestamptz IS NULL OR GREATEST(t1, t2, t3) <= $6)
 	ORDER BY created_at DESC, id DESC
 	LIMIT $4::int`
@@ -305,7 +269,7 @@ func (s *Store) ListLines(ctx context.Context, f LineFilter) ([]LineRow, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listLinesSQL, nullable(f.Symbol), nullable(f.TF), f.IncludeRetired, limit, f.AsOf, f.AnchorsThrough, mode, f.ExcludePractice)
+	rows, err := s.pool.Query(ctx, listLinesSQL, nullable(f.Symbol), nullable(f.TF), f.IncludeRetired, limit, f.AsOf, f.AnchorsThrough, mode)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -362,7 +326,7 @@ func scanLine(r pgx.Row) (LineRow, error) {
 	var row LineRow
 	var t [3]*time.Time
 	var p [3]*string
-	err := r.Scan(&row.ID, &row.CreatedAt, &row.ReplayAsOf, &row.PracticeCursorAt, &row.Symbol, &row.TF, &row.Kind, &t[0], &p[0], &t[1], &p[1], &t[2], &p[2], &row.Label, &row.RetiredAt)
+	err := r.Scan(&row.ID, &row.CreatedAt, &row.ReplayAsOf, &row.Symbol, &row.TF, &row.Kind, &t[0], &p[0], &t[1], &p[1], &t[2], &p[2], &row.Label, &row.RetiredAt)
 	if err != nil {
 		return LineRow{}, err
 	}
@@ -370,10 +334,6 @@ func scanLine(r pgx.Row) (LineRow, error) {
 	if row.ReplayAsOf != nil {
 		at := row.ReplayAsOf.UTC()
 		row.ReplayAsOf = &at
-	}
-	if row.PracticeCursorAt != nil {
-		at := row.PracticeCursorAt.UTC()
-		row.PracticeCursorAt = &at
 	}
 	if row.RetiredAt != nil {
 		at := row.RetiredAt.UTC()

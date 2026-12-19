@@ -20,6 +20,10 @@ type LineSource interface {
 	ListLines(context.Context, predictions.LineFilter) ([]predictions.LineRow, error)
 	InsertLine(context.Context, predictions.Line) (predictions.LineRow, error)
 	RetireLine(context.Context, int64) (predictions.LineRow, error)
+	ListPracticeLines(context.Context, predictions.PracticeLineFilter) ([]predictions.PracticeLineRow, error)
+	InsertPracticeLine(context.Context, predictions.PracticeLine) (predictions.PracticeLineRow, error)
+	GetPracticeLine(context.Context, int64) (predictions.PracticeLineRow, error)
+	RetirePracticeLine(context.Context, int64) (predictions.PracticeLineRow, error)
 }
 
 // WithChartLines lets the operator draw, save and retire lines on the symbol
@@ -63,20 +67,11 @@ func (s server) activeLines(ctx context.Context, v *chartView, market, symbol, t
 	}
 	ctx, stage := observe.Start(ctx, observe.StageChartLines)
 	defer stage.End()
-	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: sym, TF: tf, Mode: predictions.LineModeAll, ExcludePractice: true, Limit: predictions.MaxListLimit})
+	rows, err := s.lines.ListLines(ctx, predictions.LineFilter{Symbol: sym, TF: tf, Mode: predictions.LineModeAll, Limit: predictions.MaxListLimit})
 	if err != nil {
 		v.Notes = append(v.Notes, "그린 선을 불러오지 못했습니다")
 		return nil
 	}
-	// The live chart never draws or judges practice lines; filter here too so
-	// any LineSource keeps that boundary.
-	live := rows[:0]
-	for _, row := range rows {
-		if row.PracticeCursorAt == nil {
-			live = append(live, row)
-		}
-	}
-	rows = live
 	v.LineSym, v.CanDraw = sym, true
 	if len(rows) == predictions.MaxListLimit {
 		v.Notes = append(v.Notes, "그린 선은 최근 "+strconv.Itoa(predictions.MaxListLimit)+"개까지만 읽었습니다")

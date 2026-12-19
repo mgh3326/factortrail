@@ -10,6 +10,16 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
+// practiceLineAsLineRow converts a stored practice line into the chart line
+// shape the drawer already understands, marking its cursor time.
+func practiceLineAsLineRow(row predictions.PracticeLineRow) predictions.LineRow {
+	cursor := row.CursorAt
+	return predictions.LineRow{
+		ID: row.ID, CreatedAt: row.CreatedAt, PracticeCursorAt: &cursor,
+		Symbol: row.Symbol, TF: row.TF, Kind: row.Kind, Anchors: row.Anchors, Label: row.Label, RetiredAt: row.RetiredAt,
+	}
+}
+
 // practiceLineItems lists the practice lines visible at the cursor for the
 // practice page. Live and replay lines stay chart boundaries only.
 func practiceLineItems(rows []predictions.LineRow, tf string) []chartLineItem {
@@ -39,9 +49,9 @@ func (s server) practiceDraw(w http.ResponseWriter, r *http.Request, v *chartVie
 		return http.StatusUnprocessableEntity
 	}
 	if form(r, "draw") == "retire" {
-		return s.retirePracticeLine(w, r, v)
+		return s.retirePracticeLine(w, r, v, cursor)
 	}
-	line := predictions.Line{
+	line := predictions.PracticeLine{
 		Symbol: chartLineSymbol(v.Market, v.Symbol), TF: v.TF,
 		Kind: form(r, "kind"), Label: strings.TrimSpace(form(r, "label")),
 	}
@@ -49,7 +59,7 @@ func (s server) practiceDraw(w http.ResponseWriter, r *http.Request, v *chartVie
 		p.LineErr = "연습에서는 수평선이나 박스만 그릴 수 있습니다."
 		return http.StatusUnprocessableEntity
 	}
-	count := predictions.AnchorCount(line.Kind)
+	count := predictions.PracticeLineAnchorCount(line.Kind)
 	for i := 1; i <= 3; i++ {
 		ts, ps := strings.TrimSpace(r.PostFormValue("t"+strconv.Itoa(i))), strings.TrimSpace(r.PostFormValue("p"+strconv.Itoa(i)))
 		if i > count {
@@ -71,8 +81,8 @@ func (s server) practiceDraw(w http.ResponseWriter, r *http.Request, v *chartVie
 		p.LineErr = "연습 커서 시각은 지금보다 이전이어야 합니다."
 		return http.StatusUnprocessableEntity
 	}
-	line.PracticeCursorAt = &at
-	_, err := s.lines.InsertLine(r.Context(), line)
+	line.CursorAt = at
+	_, err := s.lines.InsertPracticeLine(r.Context(), line)
 	if err != nil {
 		var rejected *predictions.Rejected
 		switch {
@@ -91,37 +101,33 @@ func (s server) practiceDraw(w http.ResponseWriter, r *http.Request, v *chartVie
 	return http.StatusSeeOther
 }
 
-func (s server) retirePracticeLine(w http.ResponseWriter, r *http.Request, v *chartView) int {
+func (s server) retirePracticeLine(w http.ResponseWriter, r *http.Request, v *chartView, cursor chartBar) int {
 	p := v.Practice
 	id, err := strconv.ParseInt(form(r, "id"), 10, 64)
 	if err != nil || id <= 0 {
 		p.LineErr = "선 번호를 읽을 수 없습니다."
 		return http.StatusNotFound
 	}
-	symbol := chartLineSymbol(v.Market, v.Symbol)
-	rows, err := s.lines.ListLines(r.Context(), predictions.LineFilter{
-		Symbol: symbol, TF: v.TF, Mode: predictions.LineModePractice, IncludeRetired: true, Limit: predictions.MaxListLimit,
-	})
+	row, err := s.lines.GetPracticeLine(r.Context(), id)
 	if err != nil {
+		if errors.Is(err, predictions.ErrLineNotFound) {
+			p.LineErr = "선 #" + strconv.FormatInt(id, 10) + "을 이 연습에서 찾을 수 없습니다."
+			return http.StatusNotFound
+		}
 		p.LineErr = "선을 해제하지 못했습니다. 잠시 후 다시 시도해 주세요."
 		return http.StatusServiceUnavailable
 	}
-	var found *predictions.LineRow
-	for i := range rows {
-		if rows[i].ID == id {
-			found = &rows[i]
-			break
-		}
-	}
-	if found == nil {
+	visible := row.Symbol == chartLineSymbol(v.Market, v.Symbol) && row.TF == v.TF &&
+		row.CursorAt.Before(cursor.End) && anchorsThrough(row.Anchors, cursor.At)
+	if !visible {
 		p.LineErr = "선 #" + strconv.FormatInt(id, 10) + "을 이 연습에서 찾을 수 없습니다."
 		return http.StatusNotFound
 	}
-	if found.RetiredAt != nil {
+	if row.RetiredAt != nil {
 		p.LineErr = "선 #" + strconv.FormatInt(id, 10) + "은 이미 해제되어 있습니다."
 		return http.StatusConflict
 	}
-	switch _, err := s.lines.RetireLine(r.Context(), id); {
+	switch _, err := s.lines.RetirePracticeLine(r.Context(), id); {
 	case err == nil:
 		http.Redirect(w, r, practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
 		return http.StatusSeeOther
@@ -135,4 +141,13 @@ func (s server) retirePracticeLine(w http.ResponseWriter, r *http.Request, v *ch
 		p.LineErr = "선을 해제하지 못했습니다. 잠시 후 다시 시도해 주세요."
 		return http.StatusServiceUnavailable
 	}
+}
+
+func anchorsThrough(anchors []predictions.Anchor, at time.Time) bool {
+	for _, anchor := range anchors {
+		if anchor.At.After(at) {
+			return false
+		}
+	}
+	return true
 }

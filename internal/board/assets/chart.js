@@ -678,6 +678,7 @@
     let pivotSeries = [];
     let channelSeries = [];
     let liquiditySeries = [];
+    let drawnPriceLines = [];
     let allMarkers = [];
     let byTime = new Map();
     let rangeSet = false;
@@ -1258,6 +1259,8 @@
       if (source && d.source) source.textContent = '봉 출처 · ' + d.source;
       overlays.forEach((s) => chart.removeSeries(s));
       overlays = [];
+      drawnPriceLines.forEach(({ handle }) => candles.removePriceLine(handle));
+      drawnPriceLines = [];
       overlayOptions.clear();
       seriesTags.length = 0;
       fibSeries = [];
@@ -1387,6 +1390,16 @@
       (d.drawn || []).forEach((ln) => {
         if (ln.box) obLayer.drawnBoxes.push(ln.box);
         (ln.segs || []).forEach((g) => {
+          if (g.t1 === g.t2) {
+            // A horizontal line on a one-candle chart has no later slot for a
+            // line series; a price line still spans the pane.
+            const handle = candles.createPriceLine({
+              price: g.y1, color: c.drawn, lineWidth: 2, lineStyle: LW.LineStyle.Solid,
+              title: phoneWidth() ? '' : g.label, axisLabelVisible: !phoneWidth(),
+            });
+            drawnPriceLines.push({ handle, title: g.label });
+            return;
+          }
           line([{ time: g.t1, value: g.y1 }, { time: g.t2, value: g.y2 }], { color: c.drawn, lineWidth: 2, title: g.label });
         });
         if (ln.anchors && ln.anchors.length) {
@@ -1937,6 +1950,9 @@
       rsiPane?.series.forEach((series, i) => series.applyOptions({ title: phone ? '' : rsiPane.titles[i] || '' }));
       priceLines.forEach(({ options }, handle) => handle.applyOptions({
         title: phone ? '' : options.title, axisLabelVisible: !phone,
+      }));
+      drawnPriceLines.forEach(({ handle, title }) => handle.applyOptions({
+        title: phone ? '' : title, axisLabelVisible: !phone,
       }));
       obLayer.request?.();
       showLegend(null);

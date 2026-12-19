@@ -26,3 +26,14 @@
 
 ## noticed but not touched
 - none
+
+## review 수정 1차 (head 81edbde 이후)
+- r4988800579, r4988800632 (high): 시간단위 링크에 원본 캔들 종가 `cutoff`를 실어 보내고 `practiceCutoffIndex`로 대상 시간단위에서 종가가 cutoff 이하인 최신 마감 봉만 고른다. 없으면 차트 대신 안내 상태를 표시한다. 스텝/저장 링크는 기존 bar open 커서 유지. `TestPracticeTimeframeLinksKeepCursorAndSnap`, `TestPracticeTimeframeLinkWithoutEarlierTargetBarIsUnavailable`.
+- r4988800580 (high): 연습 차트에서 커서까지 자른 봉과 피벗으로 `addPracticeFakeouts`가 `Data.Fakeouts` 마커를 만든다. `TestPracticeFakeoutMarkersUseOnlyBarsUpToCursor`, JS fakeout 토글 테스트.
+- r4988800626 (high): 연습 선을 `chart_lines`가 아닌 별도 테이블 `chart_practice_lines`에 저장해 롤백 시 옛 릴리스가 읽지 않는다. `chart_lines`/`lines.go` 라이브 경로는 원상 유지. 마이그레이션 임베드 테스트가 `chart_lines` 미변경을 단언.
+- r4988800582 (medium): Binance 연습에서도 `in.pivots` 정상 경로로 피벗·피보나치·오더블록을 생성. `TestBinancePracticeShowsPivotsFibAndOrderBlocks`.
+- r4988800590 (medium): 한 봉 차트의 수평선(t1==t2)을 chart.js가 price line으로 렌더링. `TestPracticeHorizontalLineOnFirstCandle`, JS one-candle price line 테스트.
+- r4988800593 (medium): `ListPracticeLines`가 LIMIT 전에 retired practice 행을 제외(쿼리), 라이브/리플레이 선은 기존 AsOf 은퇴 의미 유지. `TestPracticeLinesExcludeRetiredBeforeLimitAndRetireAtCursor`.
+- r4988800595, r4988800635 (medium): 연습 선 해제는 `GetPracticeLine(id)`로 정확히 조회해 symbol·tf·현재 커서 가시성(커서 종료 이전, 앵커 <= 커서)을 확인 후 해제. `TestPracticeLinesExcludeRetiredBeforeLimitAndRetireAtCursor`.
+- r4988800641 (medium): 박스는 `practice_cursor_at NOT NULL`인 연습 전용 테이블/검증에만 존재하고 라이브 `chart_lines` 저장은 기존 종류만 허용. `TestPracticeLineValidate`, `TestLiveChartLineSaveStillRejectsBox`.
+- 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과(31.334s), predictions 선 테스트 통과, `node --test ...` 44 pass.

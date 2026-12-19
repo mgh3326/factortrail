@@ -105,7 +105,7 @@ func drawnAt(row predictions.LineRow) time.Time {
 // decimal; such a line is not judged.
 func placeDrawn(row predictions.LineRow, axis slotAxis) (drawnShape, bool) {
 	shape := drawnShape{Row: row, Start: axis.SlotOf(drawnAt(row))}
-	if len(row.Anchors) != predictions.AnchorCount(row.Kind) {
+	if len(row.Anchors) != drawnAnchorCount(row.Kind) {
 		return shape, false
 	}
 	slots := make([]int, len(row.Anchors))
@@ -159,6 +159,13 @@ func placeDrawn(row predictions.LineRow, axis slotAxis) (drawnShape, bool) {
 		return shape, false
 	}
 	return shape, true
+}
+
+func drawnAnchorCount(kind string) int {
+	if kind == predictions.KindBox {
+		return 2
+	}
+	return predictions.AnchorCount(kind)
 }
 
 func lineThrough(s0 int, p0 *big.Rat, s1 int, p1 *big.Rat) priceLine {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 func practiceSeriesHandler(t *testing.T, count int) http.Handler {
@@ -78,6 +79,19 @@ func TestPracticeSnapUsesNearestClosedBarAtOrBefore(t *testing.T) {
 			t.Errorf("snap(%s) = %d, want %d", tc.at, got, tc.want)
 		}
 	}
+	for _, tc := range []struct {
+		cutoff time.Time
+		want   int
+	}{
+		{practiceBase.Add(4 * time.Hour), 0},
+		{practiceBase.Add(8 * time.Hour), 1},
+		{practiceBase.Add(20 * time.Hour), 2},
+		{practiceBase.Add(3 * time.Hour), -1},
+	} {
+		if got := practiceCutoffIndex(bars, tc.cutoff); got != tc.want {
+			t.Errorf("cutoff(%s) = %d, want %d", tc.cutoff, got, tc.want)
+		}
+	}
 }
 
 // practiceTFSignal serves bars on the requested timeframe grid.
@@ -115,18 +129,66 @@ func TestPracticeTimeframeLinksKeepCursorAndSnap(t *testing.T) {
 			t.Fatal(err)
 		}
 		q := parsed.Query()
-		if q.Get("tf") != tf || q.Get("cursor") != strconv.FormatInt(cursor.Unix(), 10) || q.Get("practice") != "1" {
+		if q.Get("tf") != tf || q.Get("cursor") != strconv.FormatInt(cursor.Unix(), 10) || q.Get("practice") != "1" ||
+			q.Get("cutoff") != strconv.FormatInt(cursor.Add(time.Hour).Unix(), 10) {
 			t.Errorf("%s link = %q", tf, link)
 		}
 	}
 	fourHour := request(t, h, http.MethodGet, practicePageLink(t, page, "4h"), false, http.StatusOK)
 	d := chartJSON(t, fourHour)
-	// 10:00 UTC snaps to the 4h bar opened at 08:00 UTC, not the 12:00 one.
-	want := time.Date(2026, 3, 20, 8, 0, 0, 0, time.UTC)
+	// The 10:00-11:00 hourly candle closes at 11:00; the newest 4h candle
+	// closed by then is the 04:00-08:00 one, not the 08:00-12:00 one.
+	want := time.Date(2026, 3, 20, 4, 0, 0, 0, time.UTC)
 	if d.TF != "4h" || d.LastT != want.Unix() {
 		t.Fatalf("4h cursor = tf %s last %d, want %d", d.TF, d.LastT, want.Unix())
 	}
 	requireText(t, fourHour, `class="active" aria-current="true">4h</a>`)
+	// A candle closing exactly at the target bar's close selects that bar.
+	edge := time.Date(2026, 3, 20, 7, 0, 0, 0, time.UTC)
+	edgePage := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(edge.Unix(), 10), 0), false, http.StatusOK)
+	edgeFourHour := request(t, h, http.MethodGet, practicePageLink(t, edgePage, "4h"), false, http.StatusOK)
+	if got := chartJSON(t, edgeFourHour).LastT; got != want.Unix() {
+		t.Fatalf("edge 4h last=%d, want %d", got, want.Unix())
+	}
+}
+
+// practiceLate4h serves 1h bars up to now and one 4h bar that opens after the
+// source cutoff.
+type practiceLate4h struct{ now time.Time }
+
+func (s practiceLate4h) ReadChart(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+	if q.TF == "1h" {
+		end := s.now.UTC().Truncate(time.Hour)
+		var bars []chartseries.Bar
+		for i := 10; i >= 1; i-- {
+			at := end.Add(-time.Duration(i) * time.Hour)
+			bars = append(bars, chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "upbit", Open: "100", High: "102", Low: "98", Close: "101"},
+				End: at.Add(time.Hour), Complete: true,
+			})
+		}
+		return chartseries.Result{Bars: bars}, nil
+	}
+	at := s.now.UTC().Truncate(4 * time.Hour).Add(-4 * time.Hour)
+	return chartseries.Result{Bars: []chartseries.Bar{{
+		Row: chartseries.Row{At: at, Venue: "upbit", Open: "100", High: "102", Low: "98", Close: "101"},
+		End: at.Add(4 * time.Hour), Complete: true,
+	}}}, nil
+}
+
+func TestPracticeTimeframeLinkWithoutEarlierTargetBarIsUnavailable(t *testing.T) {
+	now := time.Date(2026, 3, 20, 20, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	h, err := New(&fixture{}, WithChart(practiceLate4h{now: now}), WithChartPractice(&practiceMemory{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor := time.Date(2026, 3, 20, 10, 0, 0, 0, time.UTC)
+	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(cursor.Unix(), 10), 0), false, http.StatusOK)
+	unavailable := request(t, h, http.MethodGet, practicePageLink(t, page, "4h"), false, http.StatusOK)
+	requireText(t, unavailable, "선택한 시점 이전에 마감한 봉이 없습니다")
+	rejectText(t, unavailable, "chart-data", "chart-canvas")
 }
 
 func practiceLinesHandler(t *testing.T) (http.Handler, *memLines) {
@@ -162,13 +224,16 @@ func TestPracticeLineVisibilityFollowsTheCursor(t *testing.T) {
 	if rec := postPracticeDraw(t, h, 4, box); rec.Code != http.StatusSeeOther {
 		t.Fatalf("save box = %d: %s", rec.Code, rec.Body.String())
 	}
-	if len(lines.rows) != 1 {
-		t.Fatalf("stored %d lines", len(lines.rows))
+	if len(lines.practiceRows) != 1 {
+		t.Fatalf("stored %d practice lines", len(lines.practiceRows))
 	}
-	row := lines.rows[0]
-	if row.Kind != "box" || row.PracticeCursorAt == nil || !row.PracticeCursorAt.Equal(practiceBase.Add(4*time.Hour)) ||
+	row := lines.practiceRows[0]
+	if row.Kind != "box" || !row.CursorAt.Equal(practiceBase.Add(4*time.Hour)) ||
 		len(row.Anchors) != 2 || row.Label == nil || *row.Label != "지지 구간" {
 		t.Fatalf("stored practice line = %+v", row)
+	}
+	if len(lines.rows) != 0 {
+		t.Fatalf("practice line entered the live chart_lines table: %+v", lines.rows)
 	}
 	at := func(slot int) string {
 		return request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(slot), 10), 0), false, http.StatusOK)
@@ -198,7 +263,7 @@ func TestPracticeLineVisibilityFollowsTheCursor(t *testing.T) {
 	if rec := postPracticeDraw(t, h, 4, url.Values{"draw": {"retire"}, "id": {"1"}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("retire = %d: %s", rec.Code, rec.Body.String())
 	}
-	if lines.rows[0].RetiredAt == nil {
+	if lines.practiceRows[0].RetiredAt == nil {
 		t.Fatal("retire did not stamp retired_at")
 	}
 	gone := at(4)
@@ -208,14 +273,70 @@ func TestPracticeLineVisibilityFollowsTheCursor(t *testing.T) {
 	}
 }
 
+func practiceAnchor(slot int, price string) predictions.Anchor {
+	return predictions.Anchor{At: practiceBase.Add(time.Duration(slot) * time.Hour), Price: price}
+}
+
+func practiceLineRow(id int64, cursorSlot int, kind, label string, anchors ...predictions.Anchor) predictions.PracticeLineRow {
+	cursor := practiceBase.Add(time.Duration(cursorSlot) * time.Hour)
+	row := predictions.PracticeLineRow{
+		ID: id, CreatedAt: cursor.Add(15 * time.Minute), CursorAt: cursor,
+		Symbol: "UPBIT:BTCKRW", TF: "1h", Kind: kind, Anchors: anchors,
+	}
+	if label != "" {
+		row.Label = &label
+	}
+	return row
+}
+
+func TestPracticeLinesExcludeRetiredBeforeLimitAndRetireAtCursor(t *testing.T) {
+	h, lines := practiceLinesHandler(t)
+	active := practiceLineRow(1, 2, predictions.KindHorizontal, "활성", practiceAnchor(1, "12"))
+	lines.practiceRows = append(lines.practiceRows, active)
+	for i := 0; i < predictions.MaxListLimit; i++ {
+		row := practiceLineRow(int64(100+i), 3, predictions.KindHorizontal, "은퇴", practiceAnchor(1, "13"))
+		retired := practiceBase.Add(4 * time.Hour)
+		row.RetiredAt = &retired
+		lines.practiceRows = append(lines.practiceRows, row)
+	}
+	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(4), 10), 0), false, http.StatusOK)
+	if d := chartJSON(t, page); len(d.Drawn) != 1 || d.Drawn[0].ID != 1 {
+		t.Fatalf("active line hidden by retired rows: %+v", d.Drawn)
+	}
+	requireText(t, page, `data-practice-line-id="1"`)
+	if f := lines.practiceFilter[len(lines.practiceFilter)-1]; f.Limit != predictions.MaxListLimit || f.AsOf == nil || !f.AsOf.Equal(practiceBase.Add(5*time.Hour)) {
+		t.Fatalf("practice line filter = %+v", f)
+	}
+	// Many newer drawings at later cursors do not hide the visible line's
+	// retire lookup, and a later cursor's line cannot be retired from here.
+	lines.practiceRows = append(lines.practiceRows, practiceLineRow(2, 4, predictions.KindHorizontal, "지금", practiceAnchor(3, "12")))
+	for i := 0; i < predictions.MaxListLimit; i++ {
+		lines.practiceRows = append(lines.practiceRows, practiceLineRow(int64(300+i), 5, predictions.KindHorizontal, "나중", practiceAnchor(4, "12")))
+	}
+	early := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(4), 10), 0), false, http.StatusOK)
+	requireText(t, early, `data-practice-line-id="2"`)
+	rejectText(t, early, `data-practice-line-id="300"`)
+	if rec := postPracticeDraw(t, h, 4, url.Values{"draw": {"retire"}, "id": {"2"}}); rec.Code != http.StatusSeeOther {
+		t.Fatalf("retire visible line = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := postPracticeDraw(t, h, 4, url.Values{"draw": {"retire"}, "id": {"300"}}); rec.Code != http.StatusNotFound {
+		t.Fatalf("retire future line = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, row := range lines.practiceRows {
+		if row.ID == 300 && row.RetiredAt != nil {
+			t.Fatal("retired a line drawn after the cursor")
+		}
+	}
+}
+
 func TestPracticeHorizontalLineAndRejectedDraws(t *testing.T) {
 	h, lines := practiceLinesHandler(t)
 	horizontal := url.Values{
 		"draw": {"line"}, "kind": {"horizontal"}, "label": {"수평 지지"},
 		"t1": {strconv.FormatInt(practiceSlot(2), 10)}, "p1": {"12.5"},
 	}
-	if rec := postPracticeDraw(t, h, 4, horizontal); rec.Code != http.StatusSeeOther || len(lines.rows) != 1 {
-		t.Fatalf("save horizontal = %d, rows %d", rec.Code, len(lines.rows))
+	if rec := postPracticeDraw(t, h, 4, horizontal); rec.Code != http.StatusSeeOther || len(lines.practiceRows) != 1 {
+		t.Fatalf("save horizontal = %d, rows %d", rec.Code, len(lines.practiceRows))
 	}
 	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(4), 10), 0), false, http.StatusOK)
 	d := chartJSON(t, page)
@@ -241,11 +362,29 @@ func TestPracticeHorizontalLineAndRejectedDraws(t *testing.T) {
 		},
 	} {
 		rec := postPracticeDraw(t, h, 4, values)
-		if rec.Code != http.StatusUnprocessableEntity || len(lines.rows) != 1 {
-			t.Errorf("%s: status %d, rows %d: %s", name, rec.Code, len(lines.rows), rec.Body.String())
+		if rec.Code != http.StatusUnprocessableEntity || len(lines.practiceRows) != 1 {
+			t.Errorf("%s: status %d, rows %d: %s", name, rec.Code, len(lines.practiceRows), rec.Body.String())
 		}
 		requireText(t, rec.Body.String(), "chart-line-err")
 	}
+}
+
+func TestPracticeHorizontalLineOnFirstCandle(t *testing.T) {
+	h, lines := practiceLinesHandler(t)
+	first := url.Values{
+		"draw": {"line"}, "kind": {"horizontal"}, "label": {"첫 봉 지지"},
+		"t1": {strconv.FormatInt(practiceSlot(0), 10)}, "p1": {"12"},
+	}
+	if rec := postPracticeDraw(t, h, 0, first); rec.Code != http.StatusSeeOther || len(lines.practiceRows) != 1 {
+		t.Fatalf("save first-candle horizontal = %d, rows %d", rec.Code, len(lines.practiceRows))
+	}
+	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(0), 10), 0), false, http.StatusOK)
+	d := chartJSON(t, page)
+	if len(d.Drawn) != 1 || len(d.Drawn[0].Segs) != 1 || d.Drawn[0].Segs[0].T1 != practiceSlot(0) ||
+		d.Drawn[0].Segs[0].T2 != practiceSlot(0) || d.Drawn[0].Segs[0].Y1 != 12 {
+		t.Fatalf("first-candle horizontal = %+v", d.Drawn)
+	}
+	requireText(t, page, `data-practice-line-id="1"`, "그린 선 #1 수평선 · 첫 봉 지지")
 }
 
 func TestPracticePageOverlayTogglesDefaultOffAndDrawForm(t *testing.T) {
@@ -270,4 +409,58 @@ func TestPracticePageOverlayTogglesDefaultOffAndDrawForm(t *testing.T) {
 	plain, _, _ := practiceHandler(t)
 	noLines := request(t, plain, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", "", 0), false, http.StatusOK)
 	rejectText(t, noLines, "chart-draw")
+}
+
+func TestPracticeFakeoutMarkersUseOnlyBarsUpToCursor(t *testing.T) {
+	// A pivot low at slot 2 (confirmed at slot 5's open); slot 5 wicks below
+	// 100 and closes above it: a historical bear-trap candidate at slot 5.
+	prices := [][4]string{
+		{"105", "106", "104", "105"}, {"105", "106", "104", "105"}, {"105", "106", "100", "105"},
+		{"105", "106", "104", "105"}, {"105", "106", "104", "105"}, {"105", "106", "98", "105"},
+	}
+	var source practiceChartSource
+	for i, p := range prices {
+		at := practiceBase.Add(time.Duration(i) * time.Hour)
+		source = append(source, chartseries.Bar{
+			Row: chartseries.Row{At: at, Venue: "upbit", Open: p[0], High: p[1], Low: p[2], Close: p[3]},
+			End: at.Add(time.Hour), Complete: true,
+		})
+	}
+	nowFunc = func() time.Time { return practiceBase.Add(6*time.Hour + 15*time.Minute) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	h, err := New(&fixture{}, WithChart(source), WithChartPractice(&practiceMemory{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(slot int) chartData {
+		body := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(slot), 10), 0), false, http.StatusOK)
+		return chartJSON(t, body)
+	}
+	here := at(5)
+	if len(here.Fakeouts) == 0 || here.Fakeouts[0].T != practiceSlot(5) || !here.Fakeouts[0].Bull {
+		t.Fatalf("fakeout markers at cursor = %+v, want the slot 5 bear trap", here.Fakeouts)
+	}
+	if before := at(4); len(before.Fakeouts) != 0 {
+		t.Fatalf("fakeout marker before its bar closed: %+v", before.Fakeouts)
+	}
+}
+
+func TestBinancePracticeShowsPivotsFibAndOrderBlocks(t *testing.T) {
+	h, _ := binanceGapFixture(t, WithChartPractice(&practiceMemory{}))
+	cursor := time.Date(2026, 12, 13, 19, 0, 0, 0, time.UTC)
+	page := request(t, h, http.MethodGet, practiceURL("binance", "BTCUSDT", "1h", strconv.FormatInt(cursor.Unix(), 10), 0), false, http.StatusOK)
+	d := chartJSON(t, page)
+	if len(d.Pivots) == 0 || len(d.Fib) == 0 || len(d.OB) == 0 {
+		t.Fatalf("binance practice overlays: pivots=%d fib=%d ob=%d", len(d.Pivots), len(d.Fib), len(d.OB))
+	}
+}
+
+func TestLiveChartLineSaveStillRejectsBox(t *testing.T) {
+	lines := &memLines{}
+	h := linesHandler(t, lines)
+	form := lineForm("box", [2]string{unix(1), "100"}, [2]string{unix(2), "90"})
+	w := postChart(h, "/symbol/chart/lines", form, true, sameOriginHeader)
+	if w.Code != http.StatusUnprocessableEntity || len(lines.rows) != 0 || !strings.Contains(w.Body.String(), "선 종류를 고르세요") {
+		t.Fatalf("live box save = %d, rows %d: %.300s", w.Code, len(lines.rows), w.Body.String())
+	}
 }

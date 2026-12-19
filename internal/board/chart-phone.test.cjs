@@ -646,3 +646,30 @@ test("a practice box draws two corners, previews its zone and fills the anchors"
   assert.deepEqual(plain(top.data), [{time: 100, value: 60}, {time: 200, value: 60}]);
   assert.deepEqual(plain(bottom.data), [{time: 100, value: 40}, {time: 200, value: 40}]);
 });
+
+
+test("a practice fakeout toggle shows and hides historical markers", () => {
+  const data = chartData({fakeouts: [{t: 100, bull: true}]});
+  const page = run({data, practice: true, phone: false, width: 900});
+  const candles = page.main.series.find((series) => series.type === "candles");
+  assert.equal(candles.markers.length, 0);
+  page.toggles.fakeout.set(true);
+  assert.equal(candles.markers.length, 1);
+  assert.equal(candles.markers[0].time, 100);
+});
+
+test("a one-candle horizontal drawn line renders as a price line", () => {
+  const data = chartData({
+    bars: [bars[0]], last_t: 100, first_t: 100,
+    drawn: [{
+      id: 1, kind: "horizontal", title: "그린 선 #1 수평선",
+      segs: [{t1: 100, y1: 12, t2: 100, y2: 12, label: "그린 선 #1 수평선"}],
+      anchors: [{t: 100, y: 12}],
+    }],
+  });
+  const page = run({data, practice: true, phone: false, width: 900});
+  const line = page.main.priceLines.find((item) => item.options.price === 12);
+  assert.ok(line, "the horizontal line is a price line");
+  assert.equal(line.options.title, "그린 선 #1 수평선");
+  assert.equal(line.options.color, "#ffd24d");
+});
