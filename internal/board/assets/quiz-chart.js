@@ -9,6 +9,10 @@
   const VISIBLE_BARS = 120; // shown at first; older bars are a swipe away
   const BADGE = 9; // radius of a spot's number
   const DIM = 0.18;
+  const LABEL_ROW = 15; // between two rows of evidence labels
+  const LABEL_MIN = 60; // the least a long label is squeezed to
+  const CONTEXT = 10; // bars kept beside an item's evidence without a focus range
+  const PLAN_MARGIN = 12; // slots kept right of a plan's start, so its box shows
   const pad = (n) => String(n).padStart(2, '0');
 
   function kst(t, tf) {
@@ -190,9 +194,60 @@
     }
   }
 
+  // placeLabel finds room for a label beside its number, on its row or a near
+  // one, that covers no number and no other label. It takes that room.
+  function placeLabel(badge, wanted, pane, taken) {
+    const sides = badge.x < pane.width / 2 ? [1, -1] : [-1, 1];
+    for (const row of [0, 1, -1, 2, -2, 3, -3]) {
+      for (const side of sides) {
+        const x = badge.x + side * (BADGE + 4);
+        const room = side > 0 ? pane.width - x - 4 : x - 4;
+        if (room < Math.min(wanted, LABEL_MIN)) continue;
+        const y = badge.y + row * LABEL_ROW;
+        const width = Math.min(wanted, room);
+        const box = { left: side > 0 ? x : x - width, right: side > 0 ? x + width : x, top: y - 7, bottom: y + 7 };
+        if (box.top < 0 || box.bottom > pane.height) continue;
+        if (taken.some((o) => box.left < o.right && o.left < box.right && box.top < o.bottom && o.top < box.bottom)) continue;
+        taken.push(box);
+        return { x, y, width: room, align: side > 0 ? 'left' : 'right', moved: row !== 0 };
+      }
+    }
+    return null; // no room: the card under the chart still says it
+  }
+
+  // paintLabels writes the evidence labels, the chosen one's first to be placed.
+  function paintLabels(ctx, shapes, selected, c, labels, pane) {
+    const numbered = shapes.filter((s) => s.badge);
+    const radius = (s) => (s.n === selected ? BADGE + 2 : BADGE);
+    const taken = numbered.map((s) => ({
+      left: s.badge.x - radius(s), right: s.badge.x + radius(s), top: s.badge.y - radius(s), bottom: s.badge.y + radius(s),
+    }));
+    for (const s of [...numbered].sort((a, b) => (b.n === selected) - (a.n === selected))) {
+      const label = labels.get(s.n);
+      if (!label) continue;
+      ctx.save();
+      ctx.font = 'bold 11px sans-serif';
+      const wanted = ctx.measureText?.(label)?.width || label.length * 11;
+      const at = placeLabel(s.badge, wanted, pane, taken);
+      if (at) {
+        // A label off its number's row names the number.
+        const text = at.moved ? s.n + '. ' + label : label;
+        ctx.globalAlpha = selected == null || s.n === selected ? 1 : DIM;
+        ctx.textAlign = at.align;
+        ctx.textBaseline = 'middle';
+        ctx.strokeStyle = c.panel;
+        ctx.lineWidth = 3;
+        ctx.fillStyle = c.ink;
+        ctx.strokeText(text, at.x, at.y + 0.5, Math.max(1, at.width));
+        ctx.fillText(text, at.x, at.y + 0.5, Math.max(1, at.width));
+      }
+      ctx.restore();
+    }
+  }
+
   // paintSpots draws the spots and their numbers; the chosen one is on top and
   // the others are dimmed.
-  function paintSpots(ctx, shapes, selected, c, labels, width) {
+  function paintSpots(ctx, shapes, selected, c, labels, pane) {
     const ordered = [...shapes].sort((a, b) => (a.n === selected) - (b.n === selected));
     for (const s of ordered) {
       ctx.save();
@@ -213,21 +268,9 @@
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(s.n), s.badge.x, s.badge.y + 0.5);
-      const label = labels?.get(s.n);
-      if (label) {
-        const right = s.badge.x < width / 2;
-        ctx.textAlign = right ? 'left' : 'right';
-        ctx.strokeStyle = c.panel;
-        ctx.lineWidth = 3;
-        ctx.fillStyle = c.ink;
-        const x = s.badge.x + (right ? BADGE + 4 : -BADGE - 4);
-        const y = s.badge.y + 0.5;
-        const maxWidth = Math.max(1, right ? width - x - 4 : x - 4);
-        ctx.strokeText(label, x, y, maxWidth);
-        ctx.fillText(label, x, y, maxWidth);
-      }
       ctx.restore();
     }
+    if (labels) paintLabels(ctx, ordered, selected, c, labels, pane);
   }
 
   // paintCutoff is the line between the bars the question showed and those after.
@@ -372,7 +415,7 @@
             const positions = drawn().filter((p) => selectedItem == null || p.item === selectedItem);
             paintPlans(ctx, positions, chosen ? chosen.item : null, at, c);
             if (data.cutoff_t) paintCutoff(ctx, data.cutoff_t, at, c);
-            paintSpots(ctx, shapesOf(activeSpots(), data.bars, at), selected, c, selectedItem == null ? null : labels, at.width);
+            paintSpots(ctx, shapesOf(activeSpots(), data.bars, at), selected, c, selectedItem == null ? null : labels, at);
             // Before the reveal, the bars the answer sheet has picked.
             paintSpots(ctx, shapesOf(root.quizMarks || [], data.bars, at), null, c);
           });
@@ -398,11 +441,18 @@
       focusBars = focus ? data.bars.filter((b) => b.t >= focus.first && b.t <= focus.last) : [];
       for (const button of buttons) button.setAttribute('aria-pressed', String(Number(button.dataset.item) === seq));
       if (seq == null) return;
-      const indices = [...focusBars, ...activeSpots()].map((point) => data.bars.findIndex((b) => b.t === point.t))
-        .filter((i) => i >= 0);
-      const range = focus && indices.length
-        ? {from: Math.max(-1, Math.min(...indices) - 1), to: Math.max(...indices) + 1}
-        : {from: -1, to: data.bars.length};
+      root.onQuizFocus?.(seq); // the answer sheet (quiz-answer.js) stops picking
+      const slotsOf = (times) => times.map((t) => data.bars.findIndex((b) => b.t === t)).filter((i) => i >= 0);
+      const starts = slotsOf(plans.filter((p) => p.item === seq).map((p) => p.from_t));
+      const indices = [...slotsOf([...focusBars, ...activeSpots()].map((point) => point.t)), ...starts];
+      let range = {from: -1, to: data.bars.length};
+      if (indices.length) {
+        const beside = focus ? 1 : CONTEXT;
+        range = {
+          from: Math.max(-1, Math.min(...indices) - beside),
+          to: Math.max(Math.max(...indices) + beside, ...starts.map((i) => i + PLAN_MARGIN)),
+        };
+      }
       chart.timeScale().setVisibleLogicalRange(range);
     }
     for (const button of buttons) button.addEventListener('click', () => {
@@ -417,8 +467,10 @@
     }
     function toggle(n) {
       selected = selected === n ? null : n;
-      if (selectedItem != null && spots.find((spot) => spot.n === n)?.item !== selectedItem) {
-        selectItem(null);
+      const item = spots.find((spot) => spot.n === n)?.item;
+      // Another item's card moves the focus, and the chart, to its evidence.
+      if (selectedItem != null && item !== selectedItem) {
+        selectItem(item);
         root.quizRedraw();
       }
       updateCards();

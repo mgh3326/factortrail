@@ -92,14 +92,15 @@ const identify = (concept = "") => itemForm(1, "identify", [
 const bars = Array.from({length: 10}, (_, i) => ({t: i * HOUR, s: i === 7 ? "unknown" : "ok", o: "100", h: "110", l: "90", c: "105"}));
 
 // page runs both scripts over the forms. Each post waits for answer().
-function page(forms, {chart = true} = {}) {
+function page(forms, {chart = true, items = []} = {}) {
   const reveal = el("form", {className: "quiz-reveal", attributes: {action: "/quiz/9/reveal"}});
   const warning = el("p", {className: "quiz-reveal-warning", hidden: true});
   const sheet = el("section", {className: "quiz-answers"}, ...forms, reveal, warning);
   const holder = el("div", {className: "quiz-chart-canvas", clientWidth: 360, clientHeight: 420,
     getBoundingClientRect: () => ({left: 0, top: 0})});
   const spots = el("section", {className: "quiz-spots"}, sheet);
-  if (chart) spots.append(holder, el("div", {className: "quiz-chart-data", textContent: JSON.stringify({tf: "1h", bars})}));
+  const buttons = items.map((item) => el("button", {className: "quiz-focus-item", dataset: {item: String(item.seq)}}));
+  if (chart) spots.append(...buttons, holder, el("div", {className: "quiz-chart-data", textContent: JSON.stringify({tf: "1h", bars, items})}));
   const document = el("body", {readyState: "complete"}, spots);
   document.createElement = (tag) => el(tag);
 
@@ -147,7 +148,7 @@ function page(forms, {chart = true} = {}) {
     primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace: (fn) => fn({context: ctx})});
     return written;
   };
-  return {posts, reveal, warning, gone, tap, drawn, spots};
+  return {posts, reveal, warning, gone, tap, drawn, spots, buttons};
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -347,4 +348,30 @@ test("a number answer needs a value and is posted with it", async () => {
   assert.deepEqual(sent(posts[0]), {item: "8", value: "1,005"});
   await posts[0].answer(ok);
   assert.equal(status(form).dataset.state, "saved");
+});
+
+test("focusing another item on the chart ends the picking of the one before", async () => {
+  const form = identify();
+  const {posts, tap, buttons} = page([form, yesNo()], {items: [{seq: 1}, {seq: 4}]});
+  const pick = form.querySelector("[data-pick]");
+  const picked = () => form.querySelectorAll(".quiz-bars li").map((li) => li.dataset.t);
+  set(form, "concept", "fvg");
+  set(form, "rationale", "갭");
+  pick.fire("click");
+  tap(70);
+  assert.deepEqual(picked(), [String(2 * HOUR)]);
+  await posts.at(-1).answer(ok);
+
+  buttons[0].fire("click"); // the item being picked for
+  tap(100);
+  assert.deepEqual(picked(), [String(2 * HOUR), String(3 * HOUR)]);
+  await posts.at(-1).answer(ok);
+
+  const before = posts.length;
+  buttons[1].fire("click");
+  assert.equal(pick.attributes["aria-pressed"], "false");
+  tap(130);
+  tap(70);
+  assert.deepEqual(picked(), [String(2 * HOUR), String(3 * HOUR)]);
+  assert.equal(posts.length, before);
 });
