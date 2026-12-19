@@ -85,7 +85,12 @@ func TestQuizLevelsFromBars(t *testing.T) {
 	} {
 		levels := quizLevels("upbit", "1h", time.Hour, quizShapeBars(side.mirror))
 		for _, want := range side.want {
-			if got := quizLevelAt(t, levels, want.Price); got != want {
+			got := quizLevelAt(t, levels, want.Price)
+			if got.At == "" {
+				t.Errorf("candidate %s lacks a source bar", got.Price)
+			}
+			want.At = got.At
+			if got != want {
 				t.Errorf("%s: candidate %s = %+v, want %+v", side.name, want.Price, got, want)
 			}
 		}
@@ -171,7 +176,7 @@ func TestQuizWhatIfPanelsOfThePage(t *testing.T) {
 		open.Low != "87" || open.High != "116" || open.From != quizCutoff.Add(-12*time.Hour).Unix() {
 		t.Fatalf("panel before the reveal = %+v", open)
 	}
-	if got := quizLevelAt(t, open.Levels, "92"); !got.Long || got.Name != "OB 아래 끝" {
+	if got := quizLevelAt(t, open.Levels, "92"); !got.Long || got.Name != "" || got.At == "" {
 		t.Errorf("candidate = %+v", got)
 	}
 	if slices.ContainsFunc(open.Levels, func(l quizLevel) bool { return l.Spot }) {
@@ -206,6 +211,17 @@ func TestQuizWhatIfPanelsOfThePage(t *testing.T) {
 	after := panels[0]
 	if after.Draft || after.Entry != "100" || after.Stop != "95" || after.TP1 != "110" || after.TP2 != "120" {
 		t.Errorf("revealed panel = %+v", after)
+	}
+	if got := quizLevelAt(t, after.Levels, "92"); got.Name != "OB 아래 끝" || got.At != quizLevelAt(t, open.Levels, "92").At {
+		t.Errorf("revealed OB candidate = %+v", got)
+	}
+	for _, level := range open.Levels {
+		if level.Name != "" || level.At == "" {
+			t.Errorf("unrevealed level must carry only its bar time as a label: %+v", level)
+		}
+	}
+	if open.LastAt != quizChipTime(quizCutoff.Add(-time.Hour)) {
+		t.Errorf("latest close bar time = %q", open.LastAt)
 	}
 	// The item's own spots are candidates, under their card numbers, merged
 	// into the detected price they share. Another item's are not.

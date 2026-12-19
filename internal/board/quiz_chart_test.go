@@ -460,6 +460,70 @@ func TestQuizPageKeepsItsTextWhenBarsAreMissing(t *testing.T) {
 	}
 }
 
+func TestQuizPageReportsStoredGapTimesAgainstCitedWindow(t *testing.T) {
+	step := 4 * time.Hour
+	cut := quizCutoff.UTC().Truncate(step)
+	first, last := cut.Add(-5*step), cut.Add(-2*step)
+	src := &quizBarSource{gone: func(at time.Time) bool {
+		return at.Truncate(step).Equal(first) || at.Equal(last.Add(time.Minute))
+	}}
+	for _, tc := range []struct {
+		name, prompt, overlap string
+	}{
+		{"inside", first.Add(-step).In(quizZone).Format("1월 2일 15:04") + " KST부터 " +
+			first.Add(step).Format("2006-01-02T15:04Z07:00") + " 봉까지", "문제에 명시된 봉 구간에 빈 봉이 있습니다."},
+		{"outside", cut.Add(-step).Format(time.RFC3339) + " 봉", "문제에 명시된 봉 구간에는 빈 봉이 없습니다."},
+		{"uncited", "차트를 보세요.", "차트에 표시된 구간에 해당하는 봉 시각이 문제에 명시되어 있지 않습니다."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := quizAllKinds()
+			d.Question.TF, d.Question.Prompt = "4h", tc.prompt
+			body := quizPageBody(t, d, src)
+			for _, want := range []string{"저장 봉 2개가 비어 있습니다.", quizBarTime(first), quizBarTime(last), tc.overlap} {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing notice text %q", want)
+				}
+			}
+		})
+	}
+}
+
+func TestQuizPageSeparatesUnreadBarsFromStoredGaps(t *testing.T) {
+	d := quizAllKinds()
+	d.Question.TF = "4h"
+	d = revealed(d)
+	cut := quizCutoff.Truncate(4 * time.Hour)
+	gap := cut.Add(-4 * time.Hour)
+	d.Question.Prompt = cut.Format(time.RFC3339) + " 봉"
+	src := &quizFutureReadFails{cut: cut, quizBarSource: quizBarSource{gone: func(at time.Time) bool {
+		return at.Equal(gap.Add(time.Minute))
+	}}}
+	body := quizPageBody(t, d, src)
+	for _, want := range []string{"저장 봉 1개가 비어 있습니다.", "봉 시작 " + quizBarTime(gap),
+		"문제에 명시된 봉 구간의 일부를 읽지 못해 빈 봉 여부를 확인할 수 없습니다.", "일부 저장 봉을 읽지 못했습니다."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing notice text %q", want)
+		}
+	}
+	for _, b := range quizSeed(t, body).Bars {
+		if b.T >= cut.Unix() && b.S != "unknown" {
+			t.Errorf("unread slot exposed as %+v", b)
+		}
+	}
+}
+
+type quizFutureReadFails struct {
+	quizBarSource
+	cut time.Time
+}
+
+func (f *quizFutureReadFails) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	if !q.From.Before(f.cut) {
+		return chartapi.Response{}, chartapi.ErrUnavailable
+	}
+	return f.quizBarSource.Bars(ctx, q)
+}
+
 // An anchor older than the first stored bar keeps a slot after the reveal, and
 // says nothing about itself before it.
 func TestQuizChartSlotsForAnAnchorBeforeTheStoredBars(t *testing.T) {

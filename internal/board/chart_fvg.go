@@ -33,7 +33,7 @@ type fvgBar struct {
 
 type fairValueGap struct {
 	Bull                       bool
-	From, Confirmed            time.Time
+	From, Confirmed, StopAt    time.Time
 	Bottom, Mid, Top, Stop, T1 *big.Rat
 	WidthPct                   *big.Rat // fraction of mid
 	State                      fvgState
@@ -62,7 +62,7 @@ func fairValueGapsV1(bars []fvgBar, pivots []obPivot) []fairValueGap {
 			gap.WidthPct = new(big.Rat).Sub(gap.Top, gap.Bottom)
 			gap.WidthPct.Quo(gap.WidthPct, gap.Mid)
 		}
-		gap.Stop = fvgStop(bars, pivots, i, gap)
+		gap.Stop, gap.StopAt = fvgStop(bars, pivots, i, gap)
 		gap.T1 = fvgImpulseTarget(gap, bars[i:])
 		gap.First[fvgUntouched] = gap.Confirmed
 		gap.walk(bars[i+3:])
@@ -127,7 +127,7 @@ func (g fairValueGap) wick(b fvgBar) *big.Rat {
 	return b.High
 }
 
-func fvgStop(bars []fvgBar, pivots []obPivot, slot int, gap fairValueGap) *big.Rat {
+func fvgStop(bars []fvgBar, pivots []obPivot, slot int, gap fairValueGap) (*big.Rat, time.Time) {
 	start := -1
 	for _, p := range pivots {
 		if p.High != gap.Bull && p.Idx >= max(0, slot-48) && p.Idx <= slot &&
@@ -138,13 +138,13 @@ func fvgStop(bars []fvgBar, pivots []obPivot, slot int, gap fairValueGap) *big.R
 	if start < 0 {
 		start = slot
 	}
-	stop := gap.wick(bars[slot])
+	stop, at := gap.wick(bars[slot]), bars[slot].OpenAt
 	for _, b := range bars[start : slot+3] {
 		if wick := gap.wick(b); b.Closed && wick != nil && gap.compare(wick, stop) < 0 {
-			stop = wick
+			stop, at = wick, b.OpenAt
 		}
 	}
-	return stop
+	return stop, at
 }
 
 func (g *fairValueGap) walk(bars []fvgBar) {
