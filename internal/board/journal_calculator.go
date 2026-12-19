@@ -209,15 +209,10 @@ func calculateJournalSizing(in journalSizingInput) (journalSizingResult, error) 
 		journalSizingAmounts: amounts,
 		Loss:                 rrText(budget), Average: rrText(entry), RiskWarning: boardRiskNote(percent),
 	}
-	if in.halfSize {
-		half, _ := plan.amounts(new(big.Rat).Quo(budget, big.NewRat(2, 1)), account, in.FilledOnly)
-		out.Half = &half
+	var distance big.Rat
+	if entry != nil {
+		distance.Sub(entry, stop)
 	}
-	if entry == nil {
-		out.Average = "—"
-		return out, nil
-	}
-	distance := new(big.Rat).Sub(entry, stop)
 	var weights, blended big.Rat
 	for _, target := range in.Targets {
 		if target.Price == "" && target.Weight == "" {
@@ -228,21 +223,31 @@ func calculateJournalSizing(in journalSizingInput) (journalSizingResult, error) 
 		if !priceOK || !weightOK {
 			return journalSizingResult{}, errors.New("목표가와 비중을 함께 양수로 입력하세요.")
 		}
-		ratio := new(big.Rat).Quo(new(big.Rat).Sub(price, entry), distance)
+		weights.Add(&weights, weight)
+		if entry == nil {
+			continue
+		}
+		ratio := new(big.Rat).Quo(new(big.Rat).Sub(price, entry), &distance)
 		if ratio.Sign() <= 0 {
 			return journalSizingResult{}, errors.New("목표가는 진입가 기준 손절가 반대편에 있어야 합니다.")
 		}
 		out.TargetR = append(out.TargetR, rrRounded(ratio))
-		weights.Add(&weights, weight)
 		blended.Add(&blended, new(big.Rat).Mul(ratio, weight))
 	}
+	if weights.Sign() > 0 && weights.Cmp(hundred) != 0 {
+		return journalSizingResult{}, errors.New("목표 비중의 합계를 100%로 입력하세요.")
+	}
+	if entry == nil {
+		return journalSizingResult{}, errors.New("손실 한도 안에서 계산할 수 있는 분할 진입 수량이 없습니다.")
+	}
 	if len(out.TargetR) > 0 {
-		if weights.Cmp(hundred) != 0 {
-			return journalSizingResult{}, errors.New("목표 비중의 합계를 100%로 입력하세요.")
-		}
 		blended.Quo(&blended, hundred)
 		out.Blended = rrRounded(&blended)
 		out.Warn = blended.Cmp(big.NewRat(3, 2)) < 0
+	}
+	if in.halfSize {
+		half, _ := plan.amounts(new(big.Rat).Quo(budget, big.NewRat(2, 1)), account, in.FilledOnly)
+		out.Half = &half
 	}
 	return out, nil
 }
