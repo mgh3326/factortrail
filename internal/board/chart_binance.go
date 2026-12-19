@@ -27,7 +27,7 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 	}
 	display := binanceChartBars(klines)
 	var warmupBars []chartBar
-	if warmup && tf != "1h" && len(display) > 0 {
+	if warmup && len(display) >= displayCount && len(display) > 0 {
 		// The chart window is the newest displayCount bars; read enough earlier
 		// closed bars for the 200-period presets without widening that request.
 		older, err := s.binance.ClosedUntil(ctx, symbol, tf, display[0].At, indicatorMaxMAPeriod+1)

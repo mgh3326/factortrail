@@ -815,11 +815,11 @@
         crosshair: { mode: LW.CrosshairMode.Normal, horzLine: { visible: false, labelVisible: false } },
         timeScale: { ...chartOptions.timeScale, visible: false },
       });
-      const axis = chart.addLineSeries({ visible: false });
-      axis.setData(data.bars.map((b) => ({ time: b.t })));
+      const axis = chart.addLineSeries({ visible: false, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+      axis.setData(data.bars.map((b) => ({ time: b.t, value: 50 })));
       chart.timeScale().subscribeVisibleLogicalRangeChange((next) => linkRange(chart, next));
       chart.subscribeCrosshairMove((param) => linkCrosshair(chart, param.time));
-      rsiPane = { section, title, meta, values, canvas, chart, axis, series: [], titles: [] };
+      rsiPane = { section, title, meta, values, canvas, chart, axis, guides: [], series: [], titles: [] };
       return rsiPane;
     }
     function drawRSI() {
@@ -827,7 +827,9 @@
       const rsi = data.rsi;
       if (!rsi || !Array.isArray(rsi.periods) || !rsi.periods.length) { removeRSIPane(); return; }
       const p = ensureRSIPane();
-      p.axis.setData(data.bars.map((b) => ({ time: b.t })));
+      p.axis.setData(data.bars.map((b) => ({ time: b.t, value: 50 })));
+      p.guides.forEach((handle) => p.axis.removePriceLine(handle));
+      p.guides = [];
       p.series.forEach((series) => p.chart.removeSeries(series));
       p.series = [];
       p.titles = [];
@@ -836,7 +838,7 @@
       if (entry) {
         const runs = valuedRuns(entry.points);
         const title = phoneWidth() ? '' : 'RSI(' + entry.period + ')';
-        runs.forEach((run, runIndex) => {
+        runs.forEach((run) => {
           const main = p.chart.addLineSeries({
             color: c.accent, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
             priceFormat: { type: 'custom', minMove: 0.01, formatter: (n) => formatter.format(n) },
@@ -846,15 +848,13 @@
           main.setData(run);
           p.series.push(main);
           p.titles.push('RSI(' + entry.period + ')');
-          if (runIndex === 0) {
-            for (const level of levels) {
-              main.createPriceLine({
-                price: level, color: alpha(c.muted, 0.75), lineWidth: 1, lineStyle: LW.LineStyle.Dashed,
-                axisLabelVisible: true, title: '',
-              });
-            }
-          }
         });
+        // The guides belong to the full timeline axis, so a viewport showing
+        // only a later run still draws all three levels.
+        p.guides = levels.map((level) => p.axis.createPriceLine({
+          price: level, color: alpha(c.muted, 0.75), lineWidth: 1, lineStyle: LW.LineStyle.Dashed,
+          axisLabelVisible: true, title: '',
+        }));
         if (entry.forming && entry.forming.v != null) {
           const forming = p.chart.addLineSeries({
             color: alpha(c.accent, 0.45), lineWidth: 1, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 4,

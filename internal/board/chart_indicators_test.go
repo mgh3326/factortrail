@@ -2,11 +2,13 @@ package board
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -608,6 +610,179 @@ func (f indicatorBinanceSource) ClosedUntil(_ context.Context, _ string, _ strin
 		fit = fit[len(fit)-count:]
 	}
 	return fit, nil
+}
+
+func TestChartWarmupFailureDegradesChart(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	from, _ := chartDateWindow(now, 180)
+	displayFrom := from.Add(-14 * 24 * time.Hour)
+	src := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		if q.From.Before(displayFrom) {
+			return chartseries.Result{}, errors.New("historical read failed")
+		}
+		out := chartseries.Result{Source: chartseries.Database}
+		for at, i := q.From, 0; at.Before(q.Until); at, i = at.Add(24*time.Hour), i+1 {
+			s := strconv.FormatFloat(100+float64(i)*0.2, 'f', 4, 64)
+			out.Bars = append(out.Bars, chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "upbit", Open: s, High: s, Low: s, Close: s, Volume: "1"},
+				End: at.Add(24 * time.Hour), Complete: true, Expected: 1440, Present: 1440,
+			})
+		}
+		return out, nil
+	})
+	h := chartHandler(t, newChartUpstream(t), WithChart(src))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	d := chartJSON(t, request(t, h, "GET", chartPath+"1d", true, 200))
+	if len(d.Bars) == 0 {
+		t.Fatalf("displayed bars dropped after historical read failure: %+v", d)
+	}
+}
+
+func TestEquityWarmupReadsStayChunkedAndKeepRecentBars(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var maxSpan time.Duration
+	src := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		mu.Lock()
+		if span := q.Until.Sub(q.From); span > maxSpan {
+			maxSpan = span
+		}
+		mu.Unlock()
+		// Simulate the stored reader's 60,000-minute row cap: a single long
+		// request only covers its oldest 41 days.
+		end := q.Until
+		if end.Sub(q.From) > 41*24*time.Hour {
+			end = q.From.Add(41 * 24 * time.Hour)
+		}
+		out := chartseries.Result{Source: chartseries.Database}
+		for at, i := q.From, 0; at.Before(end); at, i = at.Add(time.Hour), i+1 {
+			s := strconv.FormatFloat(100+float64(i)*0.1, 'f', 4, 64)
+			out.Bars = append(out.Bars, chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "KRX", Segment: "KRX_REGULAR", Open: s, High: s, Low: s, Close: s, Volume: "1"},
+				End: at.Add(time.Hour), Complete: true, Expected: 60, Present: 60,
+			})
+		}
+		return out, nil
+	})
+	h := chartHandler(t, newChartUpstream(t), WithChart(src))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	d := chartJSON(t, request(t, h, "GET", chartLink("kr", "005930", "1h"), true, 200))
+	if len(d.Bars) == 0 {
+		t.Fatalf("recent displayed bars were pushed out by warmup")
+	}
+	if maxSpan > 32*24*time.Hour {
+		t.Fatalf("warmup/display request span = %v, want bounded chunks", maxSpan)
+	}
+	found := false
+	for _, entry := range d.MA {
+		if entry.Period != 200 {
+			continue
+		}
+		for _, pt := range entry.Points {
+			if pt.T == d.FirstT && pt.V != nil {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("200-period overlay missing after chunked warmup: %+v", d.MA)
+	}
+}
+
+func TestContextFirstCacheStillLoadsDailyWarmup(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var reads []chartseries.Request
+	src := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		mu.Lock()
+		reads = append(reads, q)
+		mu.Unlock()
+		out := chartseries.Result{Source: chartseries.Database}
+		for at, i := q.From, 0; at.Before(q.Until); at, i = at.Add(24*time.Hour), i+1 {
+			s := strconv.FormatFloat(100+float64(i)*0.2, 'f', 4, 64)
+			out.Bars = append(out.Bars, chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "upbit", Open: s, High: s, Low: s, Close: s, Volume: "1"},
+				End: at.Add(24 * time.Hour), Complete: true, Expected: 1440, Present: 1440,
+			})
+		}
+		return out, nil
+	})
+	h := chartHandler(t, newChartUpstream(t), WithChart(src))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	_ = request(t, h, "GET", chartDataLink("upbit", "KRW-BTC", "1d")+"&panels=context", false, 200)
+	d := chartJSON(t, request(t, h, "GET", chartPath+"1d", true, 200))
+	from, _ := chartDateWindow(now, 180)
+	extended := false
+	mu.Lock()
+	for _, q := range reads {
+		if q.From.Before(from.Add(-200 * 24 * time.Hour)) {
+			extended = true
+		}
+	}
+	readCount := len(reads)
+	mu.Unlock()
+	if !extended {
+		t.Fatalf("context/full cache result carried no indicator warmup: reads=%d", readCount)
+	}
+	for _, entry := range d.MA {
+		if entry.Period != 200 {
+			continue
+		}
+		found := false
+		for _, pt := range entry.Points {
+			if pt.T == d.FirstT && pt.V != nil {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s200 missing after context-first request", entry.Kind)
+		}
+	}
+}
+
+func TestBinanceHourlyChart200OverlaysStartAtFirstCandle(t *testing.T) {
+	start := time.Date(2025, 11, 1, 0, 0, 0, 0, time.UTC)
+	now := start.Add(600 * time.Hour)
+	klines := make([]binancepublic.Kline, 600)
+	for i := range klines {
+		open := start.Add(time.Duration(i) * time.Hour)
+		price := strconv.FormatFloat(100+float64(i)*0.2, 'f', 2, 64)
+		klines[i] = binancepublic.Kline{Open: open, Close: open.Add(time.Hour), O: price, H: price, L: price, C: price, BaseVolume: "1"}
+	}
+	s := server{binance: indicatorBinanceSource{klines: klines}}
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	view := chartView{Market: "binance", Symbol: "BTCUSDT", TF: "1h"}
+	in, ok := s.binanceBars(context.Background(), &view, "BTCUSDT", "1h", 14, now, true)
+	if !ok {
+		t.Fatalf("binanceBars failed: %s", view.Err)
+	}
+	if len(in.warmup) < indicatorMaxMAPeriod {
+		t.Fatalf("hourly warmup bars = %d, want at least %d", len(in.warmup), indicatorMaxMAPeriod)
+	}
+	in.step, in.tf, in.now = time.Hour, "1h", now
+	buildView := chartView{Market: "binance", Symbol: "BTCUSDT", TF: "1h"}
+	buildChartData(&buildView, in)
+	if buildView.Data == nil {
+		t.Fatal("chart data missing")
+	}
+	for _, entry := range buildView.Data.MA {
+		if entry.Period != 200 {
+			continue
+		}
+		found := false
+		for _, pt := range entry.Points {
+			if pt.T == buildView.Data.FirstT && pt.V != nil {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s200 does not start at first displayed candle: %+v", entry.Kind, entry.Points[:min(2, len(entry.Points))])
+		}
+	}
 }
 
 func TestBinanceDailyChartLoadsWarmupHistory(t *testing.T) {

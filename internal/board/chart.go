@@ -366,9 +366,93 @@ func chartDateWindow(now time.Time, days int) (time.Time, time.Time) {
 // chartReadTTL shares a series across the HTML, JSON and context views.
 const chartReadTTL = 30 * time.Second
 
+// Indicator warmup reads are bounded in time and split so the stored reader's
+// per-query row limit cannot drop the newest warmup bars.
+const (
+	indicatorWarmupChunk = 30 * 24 * time.Hour
+	indicatorWarmupWait  = 3 * time.Second
+)
+
 type chartKey struct {
 	market, symbol, tf string
 	from               time.Time
+}
+
+// readIndicatorWarmup reads bars older than the displayed window. A failed
+// chunk returns an error, and the caller degrades the indicators rather than
+// failing the price chart.
+func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration) ([]chartseries.Bar, error) {
+	if span <= 0 {
+		return nil, nil
+	}
+	ctx, cancel := within(ctx, indicatorWarmupWait)
+	defer cancel()
+	step := chartStep(q.TF)
+	chunk := min(span, indicatorWarmupChunk)
+	if q.TF == "1d" {
+		chunk = span
+	}
+	var out []chartseries.Bar
+	for start := from.Add(-span); start.Before(from); {
+		end := start.Add(chunk)
+		if end.After(from) {
+			end = from
+		}
+		piece := q
+		piece.From, piece.Until, piece.Patience = start.Add(-step), end.Add(step), 0
+		result, err := s.chart.ReadChart(ctx, piece)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range result.Bars {
+			if b.At.Before(start) || !b.At.Before(end) {
+				continue
+			}
+			out = append(out, b)
+		}
+		start = end
+	}
+	slices.SortStableFunc(out, func(a, b chartseries.Bar) int { return a.At.Compare(b.At) })
+	return out, nil
+}
+
+func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration) []chartseries.Bar {
+	if span <= 0 {
+		return nil
+	}
+	load := func(ctx context.Context) ([]chartseries.Bar, error) {
+		return s.readIndicatorWarmup(ctx, q, from, span)
+	}
+	if s.reads == nil {
+		bars, err := load(ctx)
+		if err != nil {
+			return nil
+		}
+		return bars
+	}
+	bars, err := s.reads.warmups.Get(ctx, chartKey{q.Market, q.Symbol, q.TF, from}, load)
+	if err != nil {
+		return nil
+	}
+	return bars
+}
+
+func chartBarFromSeries(q chartseries.Request, previous *chartseries.Bar, b chartseries.Bar) chartBar {
+	bar := chartBar{At: b.At, End: b.End, Received: b.Received,
+		Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
+		OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close, VolumeS: b.Volume,
+		Follows: previous != nil && chartseries.Consecutive(q, *previous, b)}
+	if !bar.Known {
+		bar.UnknownReason = "missing_data"
+	}
+	bar.Open, _ = parsePrice(&b.Open)
+	bar.High, _ = parsePrice(&b.High)
+	bar.Low, _ = parsePrice(&b.Low)
+	bar.Close, _ = parsePrice(&b.Close)
+	if b.Volume != "" {
+		bar.Volume = paneNumber(&b.Volume)
+	}
+	return bar
 }
 
 func (s server) marketBars(ctx context.Context, view *chartView, market, symbol, tf string, from, until, now time.Time, panelsOnly bool) (chartInput, []chartUnknown, bool) {
@@ -396,10 +480,8 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		q.Usable = &plottable
 	}
+	continuous := mk == "crypto"
 	warmupSpan := indicatorWarmupSpan(market, tf)
-	if panelsOnly {
-		warmupSpan = 0
-	}
 	// At least one whole bar, so a bucket that straddles the window's end
 	// is read in full.
 	margin := max(2*time.Hour, chartStep(tf))
@@ -410,8 +492,18 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		ctx, stage := observe.Start(ctx, observe.StageChartBars)
 		defer stage.End()
 		read := q
-		read.From, read.Until = q.From.Add(-margin-warmupSpan), q.Until.Add(margin)
+		span := time.Duration(0)
+		if continuous {
+			span = indicatorWarmupSpan(market, tf)
+		}
+		read.From, read.Until = q.From.Add(-margin-span), q.Until.Add(margin)
 		result, err := s.readChartSpan(ctx, read)
+		if err != nil && span > 0 {
+			// Indicator history is optional: keep the displayed-window read
+			// when only the warmup range failed.
+			read.From, read.Until = q.From.Add(-margin), q.Until.Add(margin)
+			result, err = s.readChartSpan(ctx, read)
+		}
 		out := chartRead{result: result}
 		if result.Later != nil {
 			out.late, out.result.Later = followLate(result.Later), nil
@@ -456,32 +548,42 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	for _, reason := range result.Reasons {
 		unknowns = append(unknowns, chartUnknown{"data", reason})
 	}
-	warmupFrom := from.Add(-warmupSpan - margin)
-	for i, b := range allBars {
-		if b.At.Before(warmupFrom) || !b.At.Before(until) {
-			continue
+	if !panelsOnly && warmupSpan > 0 {
+		var raw []chartseries.Bar
+		if !continuous {
+			raw = append(raw, s.indicatorWarmupBars(ctx, q, from, warmupSpan)...)
 		}
-		bar := chartBar{At: b.At, End: b.End, Received: b.Received,
-			Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
-			OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close, VolumeS: b.Volume,
-			Follows: i > 0 && chartseries.Consecutive(q, allBars[i-1], b)}
-		if !bar.Known {
-			bar.UnknownReason = "missing_data"
-		}
-		bar.Open, _ = parsePrice(&b.Open)
-		bar.High, _ = parsePrice(&b.High)
-		bar.Low, _ = parsePrice(&b.Low)
-		bar.Close, _ = parsePrice(&b.Close)
-		if b.Volume != "" {
-			bar.Volume = paneNumber(&b.Volume)
-		}
-		if b.At.Before(from) {
-			if !panelsOnly {
-				in.warmup = append(in.warmup, bar)
+		// Continuous markets already carry their warmup in the bounded read;
+		// compact markets keep the margin bars from the display read here.
+		for _, b := range allBars {
+			if b.At.Before(from) {
+				raw = append(raw, b)
 			}
+		}
+		slices.SortStableFunc(raw, func(a, b chartseries.Bar) int { return a.At.Compare(b.At) })
+		uniq := raw[:0]
+		for _, b := range raw {
+			if len(uniq) > 0 && uniq[len(uniq)-1].At.Equal(b.At) {
+				uniq[len(uniq)-1] = b
+				continue
+			}
+			uniq = append(uniq, b)
+		}
+		var prev *chartseries.Bar
+		for i := range uniq {
+			in.warmup = append(in.warmup, chartBarFromSeries(q, prev, uniq[i]))
+			prev = &uniq[i]
+		}
+	}
+	var prevDisplay *chartseries.Bar
+	for i := range allBars {
+		b := allBars[i]
+		if b.At.Before(from) || !b.At.Before(until) {
+			prevDisplay = &allBars[i]
 			continue
 		}
-		in.bars = append(in.bars, bar)
+		in.bars = append(in.bars, chartBarFromSeries(q, prevDisplay, b))
+		prevDisplay = &allBars[i]
 	}
 	if panelsOnly {
 		if view.Practice != nil {

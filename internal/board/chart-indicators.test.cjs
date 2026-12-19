@@ -76,11 +76,14 @@ function fakeLibrary() {
           applyOptions(next) { Object.assign(series.options, next); },
           attachPrimitive(primitive) { chart.primitive = primitive; primitive.attached({requestUpdate() {}}); },
           createPriceLine(lineOptions) {
-            const handle = {options: {...lineOptions}, applyOptions(next) { Object.assign(handle.options, next); }};
+            const handle = {options: {...lineOptions}, owner: series, applyOptions(next) { Object.assign(handle.options, next); }};
             chart.priceLines.push(handle);
             return handle;
           },
-          removePriceLine(handle) { chart.priceLines.splice(chart.priceLines.indexOf(handle), 1); },
+          removePriceLine(handle) {
+            const index = chart.priceLines.indexOf(handle);
+            if (index >= 0) chart.priceLines.splice(index, 1);
+          },
         };
         chart.series.push(series);
         return series;
@@ -191,12 +194,18 @@ test("RSI pane draws the selected period, dashed 30/50/70 lines and a distinct f
   const second = runs.find((series) => series.data.some((pt) => pt.value === 61.2));
   assert.deepEqual(plain(first.data), [{time: 100, value: 55.5}]);
   assert.deepEqual(plain(second.data), [{time: 300, value: 61.2}]);
-  assert.equal(rsiChart.series.some((series) => series.data.some((pt) => !("value" in pt) && pt.time !== undefined)), true,
-    "only the invisible axis carries timestamp-only points");
+  assert.equal(first.data.some((pt) => pt.time >= 300), false, "the first run is off a second-run viewport");
   const valuesOnly = runs.every((series) => series.data.every((pt) => "value" in pt));
   assert.equal(valuesOnly, true, "drawing series never connect across the gap through whitespace");
+  const axis = rsiChart.series.find((series) => series.options.visible === false);
+  assert.deepEqual(plain(axis.data), [
+    {time: 100, value: 50}, {time: 200, value: 50}, {time: 300, value: 50}, {time: 400, value: 50},
+  ], "the guide owner spans the whole pane timeline");
   assert.deepEqual(rsiChart.priceLines.map((line) => line.options.price), [30, 50, 70]);
   assert.ok(rsiChart.priceLines.every((line) => line.options.lineStyle === 2), "30/50/70 lines are dashed");
+  assert.ok(rsiChart.priceLines.every((line) => line.owner === axis), "guides are owned by the full-timeline series");
+  assert.ok(axis.data.some((pt) => pt.time >= 300 && "value" in pt),
+    "a viewport showing only the second run still has a guide anchor to the right");
   const forming = rsiChart.series.find((series) => series.data[0]?.value === 63.4);
   assert.ok(forming, "forming RSI is a separate series");
   assert.equal(forming.options.lineVisible, false);
@@ -259,7 +268,9 @@ test("a poll refreshes the RSI pane time axis with the new bar window", async ()
   const page = run({stored: {"board.chart.toggle.pane": "1"}});
   const rsiChart = page.charts[1];
   const axis = rsiChart.series.find((series) => series.options.visible === false);
-  assert.deepEqual(plain(axis.data), [{time: 100}, {time: 200}, {time: 300}, {time: 400}]);
+  assert.deepEqual(plain(axis.data), [
+    {time: 100, value: 50}, {time: 200, value: 50}, {time: 300, value: 50}, {time: 400, value: 50},
+  ]);
   const next = fixture();
   next.bars = [
     {t: 200, o: "11", h: "12", l: "10", c: "12", s: "ok"},
@@ -269,5 +280,7 @@ test("a poll refreshes the RSI pane time axis with the new bar window", async ()
   ];
   page.setPollData(next);
   await page.tick();
-  assert.deepEqual(plain(axis.data), [{time: 200}, {time: 300}, {time: 400}, {time: 500}]);
+  assert.deepEqual(plain(axis.data), [
+    {time: 200, value: 50}, {time: 300, value: 50}, {time: 400, value: 50}, {time: 500, value: 50},
+  ]);
 });

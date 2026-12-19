@@ -26,3 +26,11 @@
 - `r4985792404` (medium): `drawRSI` 매 호출마다 `p.axis.setData(data.bars...)`로 RSI 시간축 갱신. JS `a poll refreshes the RSI pane time axis with the new bar window`.
 - 추가(같은 리뷰의 gapBefore/whitespace): 비연속 kr/us에서 `topdown.Consecutive`로 미수집 중간 봉 갭을 타임라인에 삽입해 RSI/MA 리셋(정상 세션 넘김은 연속 유지); JS는 whitespace를 넘기지 않고 값이 있는 구간(run)마다 별도 line series로 그려 Lightweight Charts가 갭을 이어 그리지 않게 함. `TestCompactEquityGapsBreakIndicators`, JS RSI/MA 분리 series 단언.
 - 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과(27.344s), `node --test internal/board/chart-indicators.test.cjs internal/board/chart.test.cjs internal/board/chart-phone.test.cjs` 35 pass.
+
+## review 수정 2차 (head 3797172 이후)
+- `r4985873066` (high): 1h equity 워밍업을 표시 창 read와 분리. 비연속 시장은 표시 read를 원래 창 `[from-margin, until+margin]`로 유지하고 `indicatorWarmupBars`가 30일 청크(스텔 stored 60,000행 한도 아래)로 `warmup`을 별도 조회. 연속 시장은 기존 `readChartSpan` 청크(40일<60,000행)로 결합 read. `TestEquityWarmupReadsStayChunkedAndKeepRecentBars`.
+- `r4985873069` (high): 워밍업 read 실패는 무시하고 표시 창 결과를 유지(연속 결합 read 실패 시 표시 창 read로 폴백; 비연속은 별도 워밍업 오류 무시). `TestChartWarmupFailureDegradesChart`.
+- `r4985873074` (medium): RSI 30/50/70 가이드 price line을 첫 run 대신 전체 타임라인 `axis` 시리즈(값 50 스팬)에 부착; 뷰포트가 두 번째 run만 보여도 가이드 유지. JS `RSI pane draws...`에서 owner/axis 스팬 단언.
+- `r4985873063` (medium): 컨텍스트/연습 읽기가 30초 캐시에 짧은(워밍업 없는) 결과를 저장해도 full 요청이 워밍업을 잃지 않게 함: 연속 시장은 컨텍스트 read도 워밍업 포함 combined 캐시 결과를 저장하고, 비연속 시장은 warmup을 별도 캐시(`warmups`)에서 full 요청 시 항상 로드. `TestContextFirstCacheStillLoadsDailyWarmup`.
+- `r4985873071` (medium): Binance 1h도 표시 창이 가득 찬 경우(요청 count와 같은 수신) 이전 컷오프로 201봉 추가 조회해 warmup으로 넣어 200 오버레이가 첫 표시 봉부터 시작. `TestBinanceHourlyChart200OverlaysStartAtFirstCandle`.
+- 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과(28.932s), `node --test internal/board/chart-indicators.test.cjs internal/board/chart.test.cjs internal/board/chart-phone.test.cjs` 35 pass. 기존 테스트 변경 없음.
