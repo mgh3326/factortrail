@@ -3,9 +3,13 @@ package predictions
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
@@ -27,6 +31,10 @@ func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
 	started.EntryPrice = "102"
 	started.OpenedAt = started.OpenedAt.Add(24 * time.Hour)
 	started.PlanUpdate = &TradeJournalPlanSizing{RiskPct: "2", PlannedR: "3"}
+	if _, err := s.SaveTradeJournalEntry(ctx, started); !errors.Is(err, ErrTradeJournalPlanLocked) {
+		t.Fatalf("explicit locked plan update = %v", err)
+	}
+	started.PlanUpdate = nil
 	actual, err := s.SaveTradeJournalEntry(ctx, started)
 	if err != nil || actual.EntryPrice != "102" || !reflect.DeepEqual(actual.Plan, first.Plan) {
 		t.Fatalf("save actual: %+v, %v", actual, err)
@@ -81,7 +89,7 @@ func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
 		}
 	}
 	if err := s.MigrateDown(ctx, "0030_trade_journal_plans"); err == nil {
-		t.Fatal("rollback accepted a risk-only entry that the previous schema cannot represent")
+		t.Fatal("rollback accepted an entry with operator metadata")
 	}
 	rows, err = s.ListTradeJournalNonEntries(ctx, e.OwnerEmail)
 	if err != nil || len(rows) != 1 {
@@ -112,5 +120,156 @@ func TestJournalPlanMigrationPreservesLegacyEntry(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, legacy) {
 			t.Fatalf("legacy entry (down=%v) = %+v, %v", down, got, err)
 		}
+	}
+}
+
+func TestJournalPlanRollbackRefusesEachOperatorRecord(t *testing.T) {
+	const version = "0030_trade_journal_plans"
+	for _, kind := range []string{"plan", "lock", "review", "non-entry"} {
+		t.Run(kind, func(t *testing.T) {
+			s := migrated(t)
+			ctx := context.Background()
+			e := journalDBRow()
+			e.OpenedAt, e.ClosedAt = time.Now().UTC().Add(time.Hour), nil
+			switch kind {
+			case "plan":
+				e.PlanUpdate = &TradeJournalPlanSizing{PlannedR: "2"}
+			case "lock":
+				e.MarkStarted = true
+			case "review":
+				e.OperatorReview = &TradeJournalOperatorReview{OneChange: "계획 확인"}
+			case "non-entry":
+				_, err := s.AppendTradeJournalNonEntry(ctx, TradeJournalNonEntry{
+					OwnerEmail: e.OwnerEmail, Symbol: e.Symbol, TF: "1h", Reason: "rule_kept_skip", ConsideredAt: e.OpenedAt,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			entry, err := s.SaveTradeJournalEntry(ctx, e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.MigrateDown(ctx, version); err == nil {
+				t.Fatal("rollback discarded operator records")
+			}
+			got, err := s.GetTradeJournalEntry(ctx, e.OwnerEmail, entry.EntryID)
+			if err != nil || !reflect.DeepEqual(got, entry) {
+				t.Fatalf("failed rollback changed entry: %+v, %v", got, err)
+			}
+			records, err := s.ListTradeJournalNonEntries(ctx, e.OwnerEmail)
+			if err != nil || (len(records) == 1) != (kind == "non-entry") {
+				t.Fatalf("failed rollback changed non-entries: %+v, %v", records, err)
+			}
+		})
+	}
+}
+
+func TestJournalLegacyAppendCannotDropOperatorMetadata(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	entry := journalDBRow()
+	entry.PlanUpdate = &TradeJournalPlanSizing{PlannedR: "2"}
+	saved, err := s.SaveTradeJournalEntry(ctx, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := validJournalSQLValues(saved.EntryID)
+	legacy.Version, legacy.OwnerEmail = 2, saved.OwnerEmail
+	if err := insertJournalDirect(ctx, s, legacy); !journalRefused(err, "trade_journal_require_operator_metadata") {
+		t.Fatalf("legacy append should be refused: %v", err)
+	}
+	got, err := s.GetTradeJournalEntry(ctx, saved.OwnerEmail, saved.EntryID)
+	if err != nil || !reflect.DeepEqual(got, saved) {
+		t.Fatalf("legacy append changed entry: %+v, %v", got, err)
+	}
+}
+
+func TestJournalPlanWithoutActualFillRoundTrip(t *testing.T) {
+	s := migrated(t)
+	e := journalDBRow()
+	e.EntryPrice = ""
+	e.PlanUpdate = &TradeJournalPlanSizing{EntryLevels: []TradeJournalTPLevel{
+		{Price: "100", Weight: "0.25"}, {Price: "104", Weight: "0.75"},
+	}}
+	ctx := context.Background()
+	saved, err := s.SaveTradeJournalEntry(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := s.GetTradeJournalEntry(ctx, e.OwnerEmail, saved.EntryID)
+	if err != nil || read.EntryPrice != "" || read.Plan == nil || len(read.Plan.EntryLevels) != 2 {
+		t.Fatalf("split plan round trip: %+v, %v", read, err)
+	}
+	d := DeriveTradeJournal(read)
+	if d.R != nil || d.PnL != nil {
+		t.Fatalf("unconfirmed fill yielded realized results: %+v", d)
+	}
+}
+
+func TestJournalNonEntryPromotionForCustomServeRole(t *testing.T) {
+	doc, err := os.ReadFile("../../../docs/service.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(doc), "### 거래 일지 계획 배포\n")
+	if !ok {
+		t.Fatal("missing journal plan promotion procedure")
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	blocks := strings.Split(section, "```")
+	if len(blocks) != 5 {
+		t.Fatal("expected a grant block and a readiness block")
+	}
+	grant := strings.TrimPrefix(blocks[1], "sql\n")
+	readiness := strings.TrimPrefix(blocks[3], "sql\n")
+	s := migrated(t)
+	ctx := context.Background()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var db string
+	if err := tx.QueryRow(ctx, "SELECT current_database()").Scan(&db); err != nil {
+		t.Fatal(err)
+	}
+	role := pgx.Identifier{db + "_journal_serve"}.Sanitize()
+	for _, sql := range []string{
+		"CREATE ROLE " + role + " NOLOGIN",
+		"GRANT USAGE ON SCHEMA factortrail TO " + role,
+		"GRANT SELECT, INSERT ON factortrail.trade_journal_entries TO " + role,
+		"GRANT USAGE ON SEQUENCE factortrail.trade_journal_entry_id_seq TO " + role,
+	} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	for _, applyGrant := range []bool{false, true} {
+		if applyGrant {
+			if _, err := tx.Exec(ctx, strings.ReplaceAll(grant, "ft_serve", role)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+role); err != nil {
+			t.Fatal(err)
+		}
+		var ready bool
+		if err := tx.QueryRow(ctx, readiness).Scan(&ready); err != nil || ready != applyGrant {
+			t.Fatalf("readiness with documented grant=%v: %v, %v", applyGrant, ready, err)
+		}
+		if _, err := tx.Exec(ctx, "RESET ROLE"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+role); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, `INSERT INTO factortrail.trade_journal_non_entries
+		(owner_email, symbol, tf, considered_at, setup_tags, reason, note)
+		VALUES ('owner@example.com', 'SYNTH', '1h', now(), '{}', 'rule_kept_skip', '')
+		RETURNING id`).Scan(&id); err != nil || id <= 0 {
+		t.Fatalf("insert with documented grants: id %d, %v", id, err)
 	}
 }

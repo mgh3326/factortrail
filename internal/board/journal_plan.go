@@ -112,10 +112,13 @@ func journalPlanComparisonRows(e predictions.TradeJournalEntry) []journalPlanCom
 	plannedTags, actualTags := slices.Clone(p.SetupTags), slices.Clone(e.SetupTags)
 	slices.Sort(plannedTags)
 	slices.Sort(actualTags)
+	actualEntry, hasActualEntry := new(big.Rat).SetString(e.EntryPrice)
+	reference := p.ReferenceEntryPrice()
+	entryDifferent := hasActualEntry && reference != nil && reference.Cmp(actualEntry) != 0
 	return []journalPlanComparison{
 		{"설정 태그", journalTagText(p.SetupTags), journalTagText(e.SetupTags), !slices.Equal(plannedTags, actualTags)},
 		{"방향", journalSideLabels[p.Side], journalSideLabels[e.Side], p.Side != e.Side},
-		{"진입가·구간", entry, e.EntryPrice, len(p.EntryLevels) > 0 || !decimalEqual(p.EntryPrice, e.EntryPrice)},
+		{"진입가·구간", entry, e.EntryPrice, entryDifferent},
 		{"최초 손절가", p.InitialStop, e.InitialStop, !decimalEqual(p.InitialStop, e.InitialStop)},
 		{"목표가", journalTargetsText(p.Targets), journalTargetsText(e.Targets), !slices.EqualFunc(p.Targets, e.Targets, decimalEqual)},
 		{"청산 분할", journalTPText(p.TPLevels), journalTPText(e.TPLevels), !slices.EqualFunc(p.TPLevels, e.TPLevels, levelsEqual)},

@@ -1,6 +1,7 @@
 package predictions
 
 import (
+	"errors"
 	"math/big"
 	"slices"
 	"strings"
@@ -9,6 +10,8 @@ import (
 )
 
 const TradeJournalOneChangeMax = 200
+
+var ErrTradeJournalPlanLocked = errors.New("trade journal plan locked")
 
 var TradeJournalRuleKeys = []string{
 	"plan_before_entry", "stop_at_rule_spot", "r_at_least_1_5", "size_within_budget",
@@ -71,10 +74,10 @@ func (e TradeJournalEntry) PlanCutoff() time.Time {
 }
 
 func (e TradeJournalEntry) PlanRecordedLate() bool {
-	return e.Plan != nil && e.Plan.RecordedAt.After(e.PlanCutoff())
+	return e.Plan != nil && !e.Plan.RecordedAt.Before(e.PlanCutoff())
 }
 
-func newTradeJournalPlan(e *TradeJournalEntry, now time.Time) (*TradeJournalPlan, error) {
+func newTradeJournalPlan(e TradeJournalEntry, now time.Time) (*TradeJournalPlan, error) {
 	p := &TradeJournalPlan{
 		TradeJournalPlanSizing: *e.PlanUpdate, RecordedAt: now, Side: e.Side, EntryPrice: e.EntryPrice,
 		InitialStop: e.InitialStop, Quantity: e.Quantity, SetupTags: e.SetupTags, Targets: e.Targets, TPLevels: e.TPLevels,
@@ -87,7 +90,7 @@ func newTradeJournalPlan(e *TradeJournalEntry, now time.Time) (*TradeJournalPlan
 		return nil, invalid("too many planned entry levels")
 	}
 	if len(p.EntryLevels) > 0 {
-		weights, weightedPrice := new(big.Rat), new(big.Rat)
+		weights := new(big.Rat)
 		for _, level := range p.EntryLevels {
 			price, priceOK := tradeJournalUnsigned(level.Price)
 			weight, weightOK := tradeJournalUnsigned(level.Weight)
@@ -96,17 +99,11 @@ func newTradeJournalPlan(e *TradeJournalEntry, now time.Time) (*TradeJournalPlan
 				return nil, invalid("invalid planned entry price or weight")
 			}
 			weights.Add(weights, weight)
-			weightedPrice.Add(weightedPrice, new(big.Rat).Mul(price, weight))
 		}
 		if weights.Cmp(big.NewRat(1, 1)) != 0 {
 			return nil, invalid("planned entry weights must sum to 1")
 		}
 		p.EntryPrice = ""
-		if e.EntryPrice == "" {
-			// The journal needs a reference price before any fill is known.
-			digits, _ := weightedPrice.FloatPrec()
-			e.EntryPrice = weightedPrice.FloatString(min(digits, tradeJournalMaxFractionDigits))
-		}
 	}
 	if p.RiskPct != "" {
 		pct, ok := tradeJournalUnsigned(p.RiskPct)
@@ -146,12 +143,33 @@ func applyJournalPlan(entry *TradeJournalEntry, current TradeJournalEntry, now t
 	if cutoff.Before(entry.OpenedAt) {
 		entry.PlanLockedAt = &cutoff
 	}
-	if entry.PlanUpdate == nil || (entry.Plan != nil && !now.Before(cutoff)) {
+	if entry.PlanUpdate == nil {
 		return nil
 	}
+	if entry.Plan != nil && !now.Before(cutoff) {
+		return ErrTradeJournalPlanLocked
+	}
 	var err error
-	entry.Plan, err = newTradeJournalPlan(entry, now)
+	entry.Plan, err = newTradeJournalPlan(*entry, now)
 	return err
+}
+
+// ReferenceEntryPrice returns the exact planned price or weighted average.
+func (p TradeJournalPlan) ReferenceEntryPrice() *big.Rat {
+	if len(p.EntryLevels) == 0 {
+		price, _ := tradeJournalUnsigned(p.EntryPrice)
+		return price
+	}
+	sum := new(big.Rat)
+	for _, level := range p.EntryLevels {
+		price, priceOK := tradeJournalUnsigned(level.Price)
+		weight, weightOK := tradeJournalUnsigned(level.Weight)
+		if !priceOK || !weightOK {
+			return nil
+		}
+		sum.Add(sum, new(big.Rat).Mul(price, weight))
+	}
+	return sum
 }
 
 type tradeJournalMetadata struct {

@@ -405,6 +405,8 @@ func journalErrorStatus(err error) (string, int) {
 		return "거래 일지를 찾을 수 없습니다.", http.StatusNotFound
 	case errors.Is(err, predictions.ErrTradeJournalDuplicate):
 		return "이미 일지가 있는 항목입니다.", http.StatusConflict
+	case errors.Is(err, predictions.ErrTradeJournalPlanLocked):
+		return "진입 계획이 잠겼습니다. 계획 기록 없이 실제 거래를 다시 저장할 수 있습니다.", http.StatusConflict
 	case errors.Is(err, predictions.ErrTradeJournalConflict):
 		return "다른 화면에서 이 일지가 먼저 바뀌었습니다. 새로고침 후 다시 수정하세요.", http.StatusConflict
 	case errors.Is(err, predictions.ErrInvalid):
@@ -984,6 +986,9 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
 	form := s.journalForm(ctx, "/journal/"+strconv.FormatInt(id, 10), "수정 저장", entry, in, tags)
+	if current.Plan != nil && !nowFunc().Before(current.PlanCutoff()) {
+		form.PlanEditable = false
+	}
 	page := journalDetailFrom(current, form)
 	s.addJournalAssessment(ctx, owner, &page)
 	if _, ok := s.journal.(journalOperatorReviewStore); ok {

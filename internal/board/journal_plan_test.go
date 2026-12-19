@@ -108,3 +108,23 @@ func TestJournalNonEntryFormAndListing(t *testing.T) {
 	body = request(t, h, http.MethodGet, "/journal?result=loss", false, http.StatusOK)
 	rejectText(t, body, "SKIP · 12h")
 }
+
+func TestJournalPlanComparesWeightedPriceWithConfirmedFill(t *testing.T) {
+	e := handlerJournalEntry(7, "SYNTH")
+	e.Plan = &predictions.TradeJournalPlan{TradeJournalPlanSizing: predictions.TradeJournalPlanSizing{
+		EntryLevels: []predictions.TradeJournalTPLevel{{Price: "100", Weight: "0.25"}, {Price: "104", Weight: "0.75"}},
+	}}
+	for _, tc := range []struct {
+		fill      string
+		different bool
+	}{{"103", false}, {"104", true}, {"", false}} {
+		e.EntryPrice = tc.fill
+		for _, row := range journalPlanComparisonRows(e) {
+			if row.Label == "진입가·구간" {
+				if row.Different != tc.different || row.Actual != tc.fill || !strings.Contains(row.Plan, "100") || !strings.Contains(row.Plan, "104") {
+					t.Fatalf("weighted comparison for %q: %+v", tc.fill, row)
+				}
+			}
+		}
+	}
+}
