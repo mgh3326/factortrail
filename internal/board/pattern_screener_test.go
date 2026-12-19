@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type fakePatternStore struct {
@@ -457,4 +459,20 @@ func TestStoredDiamondVolumeLabelsReachCandidateRows(t *testing.T) {
 	if strings.Count(rows, "거래량 확산기 많음") != 1 || strings.Count(rows, "거래량 미확인") != 1 {
 		t.Fatalf("volume label leaked to another pattern: %s", rows)
 	}
+}
+
+func TestStoredPatternsExplainReadTimeout(t *testing.T) {
+	store := storedTestStore(t)
+	store.storeErr = &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
+	h, err := New(&fixture{}, WithPatternStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, "GET", "/patterns", false, 200)
+	requireText(t, body, "저장된 패턴 조회 시간이 초과되었습니다.")
+	rejectText(t, body, "canceling statement due to statement timeout")
+
+	store.runsErr = context.DeadlineExceeded
+	body = request(t, h, "GET", "/patterns", false, 200)
+	requireText(t, body, "저장된 패턴 실행 목록 조회 시간이 초과되었습니다.")
 }

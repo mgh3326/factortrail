@@ -17,6 +17,7 @@ import (
 // (the database tests of the predictions package prove the database side).
 type memQuiz struct {
 	questions []*predictions.QuizDetail
+	drillStep string
 	filters   []predictions.QuizFilter
 	grades    []predictions.QuizGrade
 	answers   int64
@@ -47,6 +48,7 @@ func (m *memQuiz) SaveQuizQuestion(_ context.Context, q predictions.QuizQuestion
 			Kind: item.Kind, AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation, FirstHit: item.FirstHit})
 	}
 	m.questions = append(m.questions, d)
+	m.drillStep = q.DrillStep
 	return *d, nil
 }
 
@@ -359,5 +361,84 @@ func TestQuizToolErrorsAreClosedCodes(t *testing.T) {
 		if !tr.IsError || tr.text() != want {
 			t.Errorf("%v = %q, want %q", err, tr.text(), want)
 		}
+	}
+}
+
+func TestQuizSaveDrillSteps(t *testing.T) {
+	store := &memQuiz{}
+	s := predServer(t, Options{Quiz: store})
+	result, rpcErr := s.rpc(t, "tools/list", map[string]any{})
+	if rpcErr != nil {
+		t.Fatal(string(rpcErr))
+	}
+	var list struct {
+		Tools []struct {
+			Name, Description string
+		}
+	}
+	if err := json.Unmarshal(result, &list); err != nil {
+		t.Fatal(err)
+	}
+	saveTool := slices.IndexFunc(list.Tools, func(tool struct{ Name, Description string }) bool {
+		return tool.Name == "quiz_question_save"
+	})
+	if saveTool < 0 {
+		t.Fatal("missing quiz_question_save tool")
+	}
+	for _, text := range []string{"exactly one item", "drill_step=shape", "answer_key.field=stop", "answer_key.field=tp1"} {
+		if !strings.Contains(list.Tools[saveTool].Description, text) {
+			t.Errorf("quiz_question_save description is missing %q", text)
+		}
+	}
+	for _, tc := range []struct {
+		step, field string
+	}{
+		{step: "shape"},
+		{step: "stop", field: "stop"},
+		{step: "tp1", field: "tp1"},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			args := quizSaveArgs()
+			args["drill_step"] = tc.step
+			if tr := s.call(t, "quiz_question_save", args); !tr.IsError {
+				t.Fatal("a drill step with multiple items was accepted")
+			}
+			items := args["items"].([]any)
+			if tc.field == "" {
+				args["items"] = items[:1]
+			} else {
+				args["items"] = items[1:2]
+				items[1].(map[string]any)["concept"] = "liquidity_sweep"
+			}
+			if tc.field != "" {
+				if tr := s.call(t, "quiz_question_save", args); !tr.IsError {
+					t.Fatal("a drill step with a different level field was accepted")
+				}
+				items[1].(map[string]any)["answer_key"].(map[string]any)["field"] = tc.field
+			}
+			if tr := s.call(t, "quiz_question_save", args); tr.IsError {
+				t.Fatalf("save drill step: %s", tr.text())
+			}
+			d := store.questions[len(store.questions)-1]
+			if store.drillStep != tc.step || len(d.Items) != 1 {
+				t.Errorf("saved step = %q, items = %d", store.drillStep, len(d.Items))
+			}
+		})
+	}
+}
+
+func TestQuizSaveDrillRejectsConceptOutsideBoard(t *testing.T) {
+	store := &memQuiz{}
+	s := predServer(t, Options{Quiz: store})
+	args := quizSaveArgs()
+	items := args["items"].([]any)
+	item := items[1].(map[string]any)
+	item["concept"] = "diamond"
+	item["answer_key"].(map[string]any)["field"] = "stop"
+	args["items"] = items[1:2]
+	args["drill_step"] = "stop"
+	tr := s.call(t, "quiz_question_save", args)
+	if !tr.IsError || !strings.Contains(tr.text(), "drill_step concept") || len(store.questions) != 0 {
+		t.Fatalf("unsupported drill save = %q, saved %d questions", tr.text(), len(store.questions))
 	}
 }

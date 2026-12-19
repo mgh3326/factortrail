@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 )
@@ -341,6 +344,9 @@ func (s server) patternScreenerPage(w http.ResponseWriter, r *http.Request) {
 		}
 		page := s.newPatternScreenerPage(filter, query, nil, nil)
 		page.Error = "저장된 패턴 실행을 읽지 못했습니다."
+		if patternReadTimedOut(err) {
+			page.Error = "저장된 패턴 실행 목록 조회 시간이 초과되었습니다. 잠시 뒤 다시 시도해 주세요."
+		}
 		s.render(w, r, "patterns-screener-page", page, http.StatusOK)
 		return
 	}
@@ -371,6 +377,9 @@ func (s server) patternScreenerPage(w http.ResponseWriter, r *http.Request) {
 			}
 			page := s.newPatternScreenerPage(filter, query, available, &run)
 			page.Error = "저장된 패턴을 읽지 못했습니다."
+			if patternReadTimedOut(err) {
+				page.Error = "저장된 패턴 조회 시간이 초과되었습니다. 선택한 시장과 시간봉의 패턴을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+			}
 			s.render(w, r, "patterns-screener-page", page, http.StatusOK)
 			return
 		}
@@ -392,6 +401,12 @@ func (s server) patternScreenerPage(w http.ResponseWriter, r *http.Request) {
 		page.Rows[i].RR.size(budget)
 	}
 	s.render(w, r, "patterns-screener-page", page, http.StatusOK)
+}
+
+func patternReadTimedOut(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &pgErr) && pgErr.Code == "57014" && pgErr.Message == "canceling statement due to statement timeout")
 }
 
 func storedPatternTFSupported(market, tf string) bool {

@@ -9,10 +9,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const insertQuizQuestionSQL = `INSERT INTO factortrail.quiz_questions
-	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id)
-	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint)
-	RETURNING id, created_at`
+func quizQuestionInsert(q QuizQuestion) (string, []any) {
+	const columns = "author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id"
+	const values = "$1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint"
+	const prefix = "INSERT INTO factortrail.quiz_questions (" + columns
+	const returning = ") RETURNING id, created_at"
+	args := []any{q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode, q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID}
+	if q.DrillStep != "" {
+		return prefix + ", drill_step) VALUES (" + values + ", $11::text" + returning, append(args, q.DrillStep)
+	}
+	return prefix + ") VALUES (" + values + returning, args
+}
 
 const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
 	(question_id, seq, concept, lecture_tags, kind, answer_key, evidence, explanation)
@@ -45,8 +52,8 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 	}
 	var id int64
 	var createdAt time.Time
-	if err := tx.QueryRow(writeCtx, insertQuizQuestionSQL, q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode,
-		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID).Scan(&id, &createdAt); err != nil {
+	insert, args := quizQuestionInsert(q)
+	if err := tx.QueryRow(writeCtx, insert, args...).Scan(&id, &createdAt); err != nil {
 		return QuizDetail{}, mapError(err)
 	}
 	if q.RequestID != nil {

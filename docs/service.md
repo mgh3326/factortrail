@@ -648,6 +648,10 @@ this read.
   GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO ft_serve;
   ```
 
+  마이그레이션 `0034_quiz_drill_step` 적용 후 위 테이블 단위 `SELECT, INSERT` 권한은
+  새 `factortrail.quiz_questions.drill_step` 열에도 적용됩니다. 저장된 단계 표시가 있으면
+  스키마 롤백은 거부됩니다. 이전 앱 이미지로 되돌릴 때는 확장된 스키마를 유지합니다.
+
   이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 새 마이그레이션을 적용한 뒤 필요한 GRANT만 추가하세요. `0003_chart_lines`에는 위 `chart_lines` GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)을, `0009_practice_rr_preferences`에는 `GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;`를 한 번 실행합니다. `0016_chart_lines_replay_as_of`는 기존 테이블 단위 `GRANT SELECT, INSERT ON factortrail.chart_lines`가 새 열 `replay_as_of`까지 덮으므로 새 GRANT가 필요 없고, `factortrail migrate`로 적용하기만 하면 됩니다(`ft_serve`의 INSERT 가능 여부는 DB 테스트 `TestServeRoleCanDrawAndRetireOnly`가 확인). 권한이 없으면 board는 해당 기능을 사용할 수 없습니다.
 
   `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`은 `migrate`에는 `ft_owner`, `serve`에는 `ft_serve`의 URL을 줍니다. `ft_serve`에는 DELETE·TRUNCATE·TRIGGER·CREATE 권한을 주지 않고, UPDATE는 `chart_lines.retired_at` 한 열에만 줍니다.
@@ -791,6 +795,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 작성자가 실제 차트로 문제를 만들고, 운영자가 답하고, 공개 후 문항별로 채점합니다. 저장 위치는 같은 쓰기 DSN의 `factortrail` 스키마이며 마이그레이션 `0012_chart_quiz`가 표 다섯 개(`quiz_questions`, `quiz_items`, `quiz_answers`, `quiz_reveals`, `quiz_grades`)를 만듭니다. 다섯 표는 모두 **추가만** 됩니다: UPDATE·DELETE·TRUNCATE는 `serve` 역할에 GRANT가 없고 트리거(`ENABLE ALWAYS`)가 소유 역할에게도 거부합니다(소유자가 트리거를 끄는 경우는 위 예측 표와 같은 예외). `created_at`은 DB 시계가 찍고 클라이언트 값은 덮어씁니다.
 
 - 문제: `symbol`(`EXCHANGE:TICKER`), `tf`(`15m`·`1h`·`4h`·`12h`·`1d`), `cutoff_at`(운영자가 보는 데이터의 끝, 기록 시각 이전), `outcome_until`(정답을 판단하는 구간의 끝), `mode`(`resolved`는 `outcome_until`이 이미 지나야 함, `live`), `prompt`, 선택 `source_ref`·`round_key`·`request_id`, 문항 1–20개. 정답 전 봉은 `chart_bars_until`에 `cutoff_at`을 주어 읽습니다(`12h` 문제는 `4h` 봉으로 조회합니다. UTC 00:00 또는 12:00 기준의 근거를 인용하면 서버가 연속된 `4h` 봉 세 개를 확인합니다).
+- 개념 연습: `quiz_question_save`에서 `drill_step`을 지정할 때는 문제마다 같은 개념의 문항을 하나씩 저장합니다. 형태 찾기는 `shape`와 `identify` 문항, 손절가는 `stop`과 `level` 문항(`answer_key.field=stop`), 첫 목표가는 `tp1`과 `level` 문항(`answer_key.field=tp1`)을 사용합니다.
 - 문항: `concept`(일반 기술적 분석 용어의 소문자 키), `lecture_tags`(번호, 비어 있어도 됨), `kind`, `answer_key`, `evidence`(근거 봉 시각·가격 1개 이상), `explanation`.
 
 | `kind` | `answer_key` | 자동 채점(`grader=auto`) |
