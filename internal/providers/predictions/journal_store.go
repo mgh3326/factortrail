@@ -72,6 +72,7 @@ func scanTradeJournalEntry(r tradeJournalScanner) (TradeJournalEntry, error) {
 		return TradeJournalEntry{}, err
 	}
 	e.Regime = meta.Regime
+	e.CostUnknown = meta.CostUnknown != nil && *meta.CostUnknown
 	e.Plan, e.PlanLockedAt, e.OperatorReview = meta.Plan, meta.PlanLockedAt, meta.OperatorReview
 	e.OpenedAt = e.OpenedAt.UTC()
 	e.SavedAt = e.SavedAt.UTC()
@@ -126,6 +127,9 @@ func insertTradeJournalVersion(ctx context.Context, tx pgx.Tx, entry TradeJourna
 		entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
 		entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState, entry.Deleted}, refArgs...)
 	meta := tradeJournalMetadata{Plan: entry.Plan, PlanLockedAt: entry.PlanLockedAt, OperatorReview: entry.OperatorReview, Regime: entry.Regime}
+	if entry.Source == "live" {
+		meta.CostUnknown = &entry.CostUnknown
+	}
 	if meta != (tradeJournalMetadata{}) {
 		data, err := json.Marshal(meta)
 		if err != nil {

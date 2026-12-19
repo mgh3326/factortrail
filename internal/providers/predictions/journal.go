@@ -85,6 +85,7 @@ type TradeJournalTPLevel struct {
 // zero when SaveTradeJournalEntry creates a new entry.
 type TradeJournalEntry struct {
 	Regime      string
+	CostUnknown bool
 	EntryID     int64
 	Version     int
 	OwnerEmail  string
@@ -403,7 +404,7 @@ func DeriveTradeJournal(e TradeJournalEntry) TradeJournalDerived {
 		if ok1 && ok2 && entry.Sign() > 0 && quantity.Sign() > 0 {
 			cost := new(big.Rat).Mul(entry, quantity)
 			d.ReturnPct = new(big.Rat).Mul(new(big.Rat).Quo(d.PnL, cost), big.NewRat(100, 1))
-			if stop, ok := tradeJournalUnsigned(e.InitialStop); ok && stop.Sign() > 0 && stop.Cmp(entry) != 0 {
+			if stop, ok := tradeJournalUnsigned(e.InitialStop); ok && stop.Sign() > 0 && stop.Cmp(entry) != 0 && (e.PnL != "" || !e.CostUnknown) {
 				risk := new(big.Rat).Abs(new(big.Rat).Sub(entry, stop))
 				d.NetR = new(big.Rat).Quo(d.PnL, risk.Mul(risk, quantity))
 			}

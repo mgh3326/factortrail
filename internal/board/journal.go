@@ -546,8 +546,8 @@ func journalEntryFromValues(values url.Values) (predictions.TradeJournalEntry, j
 		Emotion: strings.TrimSpace(values.Get("emotion")), EntryPrice: strings.TrimSpace(values.Get("entry_price")),
 		ExitPrice: strings.TrimSpace(values.Get("exit_price")), InitialStop: strings.TrimSpace(values.Get("initial_stop")),
 		Quantity: strings.TrimSpace(values.Get("quantity")), Fee: strings.TrimSpace(values.Get("fee")),
-		Regime: values.Get("regime"),
-		PnL:    strings.TrimSpace(values.Get("pnl")), Currency: strings.TrimSpace(values.Get("currency")),
+		Regime: values.Get("regime"), CostUnknown: values.Get("cost_unknown") == "1",
+		PnL: strings.TrimSpace(values.Get("pnl")), Currency: strings.TrimSpace(values.Get("currency")),
 		EntryReason: strings.TrimSpace(values.Get("entry_reason")), ExitReason: strings.TrimSpace(values.Get("exit_reason")),
 		Lesson: strings.TrimSpace(values.Get("lesson")), ReviewState: strings.TrimSpace(values.Get("review_state")),
 		Criterion:  parseCriterionChoice(values.Get("criterion")),
@@ -982,6 +982,9 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	entry.EntryID, entry.OwnerEmail = id, owner
 	entry.Source, entry.SourceRef = current.Source, current.SourceRef
 	entry.Plan, entry.PlanLockedAt = current.Plan, current.PlanLockedAt
+	if !r.PostForm.Has("cost_status") {
+		entry.CostUnknown = current.CostUnknown
+	}
 	if !r.PostForm.Has("regime") {
 		entry.Regime = current.Regime
 	}

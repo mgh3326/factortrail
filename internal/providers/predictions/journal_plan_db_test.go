@@ -287,8 +287,8 @@ func TestJournalRegimeStorage(t *testing.T) {
 	ctx := context.Background()
 	e := journalDBRow()
 	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.trade_journal_non_entries
-		(owner_email, symbol, tf, considered_at, reason, note)
-		VALUES ($1, $2, '1h', $3, 'missed', '')`, e.OwnerEmail, e.Symbol, e.OpenedAt); err != nil {
+		(owner_email, symbol, tf, considered_at, setup_tags, reason, note)
+		VALUES ($1, $2, '1h', $3, ARRAY[]::text[], 'missed', '')`, e.OwnerEmail, e.Symbol, e.OpenedAt); err != nil {
 		t.Fatal(err)
 	}
 	migration := "0032_trade_journal_non_entry_regime"
@@ -322,5 +322,35 @@ func TestJournalRegimeStorage(t *testing.T) {
 	var pgErr *pgconn.PgError
 	if err := s.MigrateDown(ctx, migration); !errors.As(err, &pgErr) || pgErr.Code != "23001" {
 		t.Fatalf("classified non-entry rollback = %v", err)
+	}
+}
+
+func TestJournalLegacyWriterPreservesRegimeWithPlan(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	e := journalDBRow()
+	e.Regime, e.PlanUpdate = "trend", &TradeJournalPlanSizing{PlannedR: "2"}
+	first, err := s.SaveTradeJournalEntry(ctx, e)
+	if err != nil || first.Plan == nil {
+		t.Fatalf("create classified plan: %+v, %v", first, err)
+	}
+	// The preceding deployed writer serializes the plan but omits regime.
+	_, err = s.pool.Exec(ctx, `INSERT INTO factortrail.trade_journal_entries
+		(entry_id, version, owner_email, source, market, symbol, side, opened_at, closed_at,
+		 entry_price, exit_price, initial_stop, quantity, fee, currency, operator_metadata)
+		SELECT entry_id, version+1, owner_email, source, market, symbol, side, opened_at, closed_at,
+		       entry_price, exit_price, initial_stop, quantity, fee, currency, operator_metadata - 'regime'
+		FROM factortrail.trade_journal_entries WHERE entry_id = $1 AND version = 1`, first.EntryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetTradeJournalEntry(ctx, e.OwnerEmail, first.EntryID)
+	if err != nil || got.Version != 2 || got.Regime != "trend" || !reflect.DeepEqual(got.Plan, first.Plan) {
+		t.Fatalf("legacy write lost plan or regime: %+v, %v", got, err)
+	}
+	got.Regime = "unknown"
+	cleared, err := s.SaveTradeJournalEntry(ctx, got)
+	if err != nil || cleared.Regime != "unknown" {
+		t.Fatalf("explicit clear = %q, %v", cleared.Regime, err)
 	}
 }

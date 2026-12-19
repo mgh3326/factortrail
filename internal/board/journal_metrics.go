@@ -161,7 +161,6 @@ type journalSetupStats struct {
 }
 
 func (s *journalSetupStats) add(d predictions.TradeJournalDerived) {
-	s.price.add(d)
 	period := &s.recent
 	if period.count >= 10 {
 		period = &s.earlier
@@ -183,33 +182,37 @@ func (s *journalSetupStats) add(d predictions.TradeJournalDerived) {
 
 type journalSetupAnalysisRow struct {
 	journalSetupRow
-	RegimeLabel, AvgNetR, RecentR, EarlierR string
-	Candidates, Skips, Missed               int
-	Wins, Losses, Breakeven                 int
-	RecentCount, EarlierCount               int
-	Declining                               bool
-	netR                                    *big.Rat
+	RegimeLabel, AvgNetR, RecentR, EarlierR              string
+	Candidates, Taken, Skips, Missed                     int
+	Wins, Losses, Breakeven                              int
+	RecentCount, EarlierCount, RecentKnown, EarlierKnown int
+	Declining                                            bool
+	netR                                                 *big.Rat
 }
 
 func (s *journalSetupStats) row(price journalSetupRow, regimeLabel string) journalSetupAnalysisRow {
 	recent, earlier := s.recent.average(), s.earlier.average()
 	total := new(big.Rat).Add(&s.recent.sum, &s.earlier.sum)
 	net := journalAverage(total, s.recent.known+s.earlier.known)
-	declining := s.recent.count >= 5 && s.earlier.count >= 5 && recent != nil && earlier != nil &&
+	declining := s.recent.known >= 5 && s.earlier.known >= 5 &&
 		new(big.Rat).Sub(earlier, recent).Cmp(big.NewRat(1, 2)) > 0
 	return journalSetupAnalysisRow{
 		journalSetupRow: price, RegimeLabel: regimeLabel, netR: net, AvgNetR: journalMetricText(net, "R"),
-		Candidates: price.Count + s.skips + s.missed + s.other, Skips: s.skips, Missed: s.missed,
+		Candidates: s.recent.count + s.earlier.count + s.skips + s.missed + s.other, Taken: s.recent.count + s.earlier.count, Skips: s.skips, Missed: s.missed,
 		Wins: s.wins, Losses: s.losses, Breakeven: s.breakeven,
-		RecentCount: s.recent.count, EarlierCount: s.earlier.count, Declining: declining,
+		RecentCount: s.recent.count, EarlierCount: s.earlier.count, RecentKnown: s.recent.known, EarlierKnown: s.earlier.known, Declining: declining,
 		RecentR: journalMetricText(recent, "R"), EarlierR: journalMetricText(earlier, "R"),
 	}
 }
 
 func journalSetupAnalysis(entries []predictions.TradeJournalEntry, nonEntries []predictions.TradeJournalNonEntry, filter string) []journalSetupAnalysisRow {
-	var closed []predictions.TradeJournalEntry
+	var closed, recorded []predictions.TradeJournalEntry
 	for _, e := range entries {
-		if !e.Deleted && (e.ClosedAt != nil || e.ExitPrice != "" || e.PnL != "") {
+		if e.Deleted {
+			continue
+		}
+		recorded = append(recorded, e)
+		if e.ClosedAt != nil || e.ExitPrice != "" || e.PnL != "" {
 			closed = append(closed, e)
 		}
 	}
@@ -238,6 +241,13 @@ func journalSetupAnalysis(entries []predictions.TradeJournalEntry, nonEntries []
 		}
 		return stats[g]
 	}
+	for _, e := range recorded {
+		d := predictions.DeriveTradeJournal(e)
+		regime := predictions.TradeJournalRegimeOrUnknown(e.Regime)
+		for _, key := range journalSetupKeys(e.SetupTags) {
+			get(key, regime).price.add(d)
+		}
+	}
 	for _, e := range closed {
 		d := predictions.DeriveTradeJournal(e)
 		regime := predictions.TradeJournalRegimeOrUnknown(e.Regime)
@@ -264,7 +274,7 @@ func journalSetupAnalysis(entries []predictions.TradeJournalEntry, nonEntries []
 	}
 
 	var rows []journalSetupAnalysisRow
-	for _, price := range journalSetups(closed) {
+	for _, price := range journalSetups(recorded) {
 		if filter == "" {
 			rows = append(rows, get(price.key, "").row(price, "전체"))
 		}

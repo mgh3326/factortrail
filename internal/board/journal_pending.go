@@ -246,7 +246,7 @@ func (s server) readLiveTrades(ctx context.Context, days int, now time.Time) ([]
 func livePendingItem(owner string, row liveTradeRow) pendingItem {
 	ref := predictions.TradeJournalRef{Source: "live", Ref: deref(row.TradeRef)}
 	entry := predictions.TradeJournalEntry{
-		OwnerEmail: owner, Source: ref.Source, SourceRef: ref.Ref, ReviewState: "draft", Fee: "0",
+		OwnerEmail: owner, Source: ref.Source, SourceRef: ref.Ref, ReviewState: "draft", Fee: "0", CostUnknown: true,
 		Symbol: deref(row.Symbol), Market: map[string]string{"kr": "kr", "us": "us", "crypto": "upbit"}[deref(row.Market)],
 		Side:       map[string]string{"buy": "long", "long": "long", "sell": "short", "short": "short"}[deref(row.Side)],
 		EntryPrice: deref(row.EntryPrice), ExitPrice: deref(row.ExitPrice),
@@ -270,19 +270,24 @@ func livePendingItem(owner string, row liveTradeRow) pendingItem {
 	if entry.Currency != "" && deref(row.RealizedCurrency) == entry.Currency {
 		entry.PnL = deref(row.RealizedAmount)
 	}
-	if row.Costs != nil && row.Costs.Recorded != nil && deref(row.Costs.Recorded.Currency) == entry.Currency {
+	if entry.Currency != "" && row.Costs != nil && row.Costs.Recorded != nil && deref(row.Costs.Recorded.Currency) == entry.Currency {
 		cost := row.Costs.Recorded
 		// A tax outside the fee counts even when the fee is zero or absent.
 		total := new(big.Rat)
-		if fee, ok := topdown.ExactPrice(deref(cost.Fee)); ok && fee.Sign() >= 0 {
+		fee, feeOK := topdown.ExactPrice(deref(cost.Fee))
+		feeOK = feeOK && fee.Sign() >= 0
+		taxKnown := cost.FeeIncludesTax != nil && *cost.FeeIncludesTax
+		if feeOK {
 			total.Add(total, fee)
 		}
 		if cost.FeeIncludesTax != nil && !*cost.FeeIncludesTax {
 			if tax, ok := topdown.ExactPrice(deref(cost.Tax)); ok && tax.Sign() >= 0 {
 				total.Add(total, tax)
+				taxKnown = true
 			}
 		}
 		entry.Fee = topdown.ExactDecimal(total)
+		entry.CostUnknown = !feeOK || !taxKnown
 	}
 	item := pendingItem{
 		Ref: ref, Entry: entry, Key: pendingKey(ref), Symbol: orUnknown(entry.Symbol), SourceLabel: pendingSourceLabels["live"],

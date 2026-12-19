@@ -320,10 +320,10 @@ func TestJournalSetupNetOutcomesAndCandidates(t *testing.T) {
 		if row.Tags != "A · B" {
 			continue
 		}
-		if got := [4]int{row.Candidates, row.Count, row.Skips, row.Missed}; got != want[row.RegimeLabel] {
+		if got := [4]int{row.Candidates, row.Taken, row.Skips, row.Missed}; got != want[row.RegimeLabel] {
 			t.Errorf("candidate totals in %q = %v", row.RegimeLabel, got)
 		}
-		if row.Count > 0 && (row.Wins != 1 || row.Losses != 1 || row.Breakeven != 3 || row.AvgNetR != "0R") {
+		if row.Taken > 0 && (row.Wins != 1 || row.Losses != 1 || row.Breakeven != 3 || row.AvgNetR != "0R") {
 			t.Errorf("net outcomes: %+v", row)
 		}
 		delete(want, row.RegimeLabel)
@@ -373,5 +373,50 @@ func TestJournalSetupPeriodDecline(t *testing.T) {
 				t.Errorf("period split: %+v", row)
 			}
 		})
+	}
+}
+
+func TestJournalSetupDeclineRequiresMeasuredSamples(t *testing.T) {
+	for _, tc := range []struct{ recent, earlier int }{{4, 5}, {5, 4}, {5, 5}} {
+		var entries []predictions.TradeJournalEntry
+		for i := range 15 {
+			e := handlerJournalEntry(int64(i+1), "SYNTH")
+			if i < 5 {
+				e.PnL = "100"
+				if i >= tc.earlier {
+					e.Quantity = ""
+				}
+			} else {
+				e.PnL = "0"
+				if i >= 5+tc.recent {
+					e.Quantity = ""
+				}
+			}
+			entries = append(entries, e)
+		}
+		rows := journalSetupAnalysis(entries, nil, "unknown")
+		if len(rows) != 1 || rows[0].RecentKnown != tc.recent || rows[0].EarlierKnown != tc.earlier ||
+			rows[0].Declining != (tc.recent >= 5 && tc.earlier >= 5) {
+			t.Fatalf("decline for measured counts %+v: %+v", tc, rows)
+		}
+	}
+}
+
+func TestJournalSetupRetainsOpenEntriesForEligibility(t *testing.T) {
+	var entries []predictions.TradeJournalEntry
+	for i := range 5 {
+		e := handlerJournalEntry(int64(i+1), "SYNTH")
+		e.SetupTags = []string{"setup"}
+		if i == 4 {
+			e.ExitPrice = ""
+		}
+		entries = append(entries, e)
+	}
+	rows := journalSetupAnalysis(entries, []predictions.TradeJournalNonEntry{
+		{SetupTags: []string{"setup"}, Reason: "rule_kept_skip"},
+	}, "unknown")
+	if len(rows) != 1 || rows[0].Count != 5 || rows[0].Taken != 4 || rows[0].Candidates != 5 ||
+		rows[0].RecentCount != 4 || rows[0].Skips != 1 {
+		t.Fatalf("open entry eligibility with closed-only candidate arithmetic: %+v", rows)
 	}
 }

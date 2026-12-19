@@ -72,13 +72,13 @@
     </tr></thead>
     <tbody>{{range .Setups}}<tr>
       <th scope="row">{{.Tags}}</th><td>{{.RegimeLabel}}</td>
-      <td>{{.Candidates}}</td><td>{{.Count}}</td><td>{{.Skips}}</td><td>{{.Missed}}</td>
+      <td>{{.Candidates}}</td><td>{{.Taken}}</td><td>{{.Skips}}</td><td>{{.Missed}}</td>
       <td>{{.Wins}}</td><td>{{.Losses}}</td><td>{{.Breakeven}}</td><td>{{.WinRate}}</td>
       <td>{{.AvgR}}</td><td>{{.AvgNetR}}</td><td>{{.AvgReturn}}</td><td>{{.Reliability}}</td>
-      <td>{{.RecentR}} <small>{{.RecentCount}}건</small></td><td>{{.EarlierR}} <small>{{.EarlierCount}}건</small></td>
+      <td>{{.RecentR}} <small>순 R {{.RecentKnown}} / {{.RecentCount}}건</small></td><td>{{.EarlierR}} <small>순 R {{.EarlierKnown}} / {{.EarlierCount}}건</small></td>
       <td>{{if .Declining}}최근 하락{{else}}—{{end}}</td>
     </tr>{{end}}</tbody>
-  </table></div>{{else}}<p class="muted">표시할 태그 조합이 없습니다. 전체 청산 거래가 5건 이상인 조합을 집계합니다.</p>{{end}}
+  </table></div>{{else}}<p class="muted">표시할 태그 조합이 없습니다. 전체 거래 기록이 5건 이상인 조합을 집계합니다.</p>{{end}}
 </section>
 {{if .ShowCycle}}
 <section class="movers">
