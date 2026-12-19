@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -163,6 +164,9 @@ func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Ser
 			defer mu.Unlock()
 			if err != nil {
 				failed = true
+				for open := a; open.Before(b); open = open.Add(sourceStep) {
+					answers[open] = chartapi.Answer{Err: err}
+				}
 				return nil
 			}
 			for open, answer := range read {
@@ -181,7 +185,7 @@ func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Ser
 }
 
 // foldQuizSlot is the bar of [open, open+step). It is unknown when a part is
-// missing, and "no_trade" when no part traded.
+// missing, "unread" when the request failed, and "no_trade" when no part traded.
 func foldQuizSlot(open time.Time, step, sourceStep time.Duration, answers map[time.Time]chartapi.Answer) jBar {
 	out := jBar{T: open.Unix(), S: "unknown"}
 	var high, low *big.Rat
@@ -189,6 +193,9 @@ func foldQuizSlot(open time.Time, step, sourceStep time.Duration, answers map[ti
 	for at := open; at.Before(open.Add(step)); at = at.Add(sourceStep) {
 		answer, ok := answers[at]
 		switch {
+		case answer.Err != nil:
+			out.S = "unread"
+			return out
 		case !ok || answer.Outcome == chartapi.Incomplete:
 			return out
 		case answer.Outcome == chartapi.NoTrade:
@@ -293,17 +300,13 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	}
 	slots, before = slots[first:], max(before-first, 0)
 
-	missing := 0
-	for i := range slots {
-		switch slots[i].S {
-		case "unknown":
-			missing++
-		case "no_trade":
-			slots[i].S = "unknown" // drawn as a gap, but not missing
-		}
+	if note := quizMissingBarsNote(view.Prompt, cut, step, slots); note != "" {
+		notes = append(notes, note)
 	}
-	if missing > 0 {
-		notes = append(notes, "저장 봉 "+strconv.Itoa(missing)+"개가 비어 있습니다.")
+	for i := range slots {
+		if slots[i].S == "no_trade" || slots[i].S == "unread" {
+			slots[i].S = "unknown"
+		}
 	}
 	if failed {
 		notes = append(notes, "일부 저장 봉을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.")
@@ -319,6 +322,87 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		chart.Plans = quizPlans(view.Items, slots, before)
 	}
 	return chart, notes
+}
+
+// Each paragraph can cite a single bar or a range. Use only explicit
+// timestamps in the public prompt, since answer anchors are private.
+var quizCitedTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})|\d{1,2}월 \d{1,2}일 \d{1,2}:\d{2} KST`)
+
+func quizMissingBarsNote(prompt string, cut time.Time, step time.Duration, slots []jBar) string {
+	type window struct{ first, last time.Time }
+	var cited []window
+	for _, paragraph := range strings.Split(prompt, "\n\n") {
+		var w window
+		for _, stamp := range quizCitedTime.FindAllString(paragraph, -1) {
+			var at time.Time
+			var err error
+			switch {
+			case strings.HasSuffix(stamp, " KST"):
+				at, err = time.ParseInLocation("2006 1월 2일 15:04 KST", strconv.Itoa(cut.In(quizZone).Year())+" "+stamp, quizZone)
+			default:
+				at, err = time.Parse(time.RFC3339, stamp)
+				if err != nil {
+					at, err = time.Parse("2006-01-02T15:04Z07:00", stamp)
+				}
+			}
+			if err != nil {
+				continue
+			}
+			at = at.UTC().Truncate(step)
+			if at.Unix() < slots[0].T || at.Unix() > slots[len(slots)-1].T {
+				continue
+			}
+			if w.first.IsZero() || at.Before(w.first) {
+				w.first = at
+			}
+			if at.After(w.last) {
+				w.last = at
+			}
+		}
+		if !w.first.IsZero() {
+			cited = append(cited, w)
+		}
+	}
+
+	var first, last time.Time
+	missing := 0
+	missingInWindow, unreadInWindow := false, false
+	for _, slot := range slots {
+		at := time.Unix(slot.T, 0)
+		inWindow := slices.ContainsFunc(cited, func(w window) bool {
+			return !at.Before(w.first) && !at.After(w.last)
+		})
+		switch slot.S {
+		case "unknown":
+			if missing == 0 {
+				first = at
+			}
+			last = at
+			missing++
+			missingInWindow = missingInWindow || inWindow
+		case "unread":
+			unreadInWindow = unreadInWindow || inWindow
+		}
+	}
+	if missing == 0 {
+		return ""
+	}
+	note := "저장 봉 " + strconv.Itoa(missing) + "개가 비어 있습니다. "
+	if first.Equal(last) {
+		note += "봉 시작 " + quizBarTime(first) + ". "
+	} else {
+		note += "첫 빈 봉 " + quizBarTime(first) + ", 마지막 빈 봉 " + quizBarTime(last) + ". "
+	}
+	switch {
+	case len(cited) == 0:
+		return note + "차트에 표시된 구간에 해당하는 봉 시각이 문제에 명시되어 있지 않습니다."
+	case missingInWindow:
+		return note + "문제에 명시된 봉 구간에 빈 봉이 있습니다."
+	case unreadInWindow:
+		return note + "문제에 명시된 봉 구간의 일부를 읽지 못해 빈 봉 여부를 확인할 수 없습니다."
+	default:
+		return note + "문제에 명시된 봉 구간에는 빈 봉이 없습니다."
+	}
 }
 
 // quizSpots numbers every evidence anchor of every item, in item order.
