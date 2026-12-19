@@ -1056,6 +1056,74 @@ func TestEquityWarmupUsesStoredHistoryWhenFillwireIsSlow(t *testing.T) {
 	}
 }
 
+type dailyFillwireAPI struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (a *dailyFillwireAPI) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+	a.mu.Lock()
+	a.calls++
+	a.mu.Unlock()
+	if q.Interval != chartapi.Interval1d {
+		return chartapi.Response{}, chartapi.ErrUnsupported
+	}
+	out := chartapi.Response{}
+	at := q.From.UTC().Truncate(24 * time.Hour)
+	if at.Before(q.From) {
+		at = at.Add(24 * time.Hour)
+	}
+	for ; at.Before(q.To); at = at.Add(24 * time.Hour) {
+		local := at.In(kst)
+		day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kst)
+		if !isKRTradingDay(day) {
+			continue
+		}
+		price := strconv.FormatFloat(100+float64(at.Unix()/86400)*0.1, 'f', 4, 64)
+		bar := chartapi.Bar{Open: price, High: price, Low: price, Close: price, Volume: "1"}
+		out.Bars = append(out.Bars, chartapi.BarStatus{Time: at, Status: chartapi.StatusConfirmed, Bar: &bar})
+	}
+	return out, nil
+}
+
+func TestEquityWarmupFallsBackToFillwireWhenStoredIsEmpty(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	storedCalls := 0
+	stored := testChartSource(func(_ context.Context, _ chartseries.Request) (chartseries.Result, error) {
+		storedCalls++
+		return chartseries.Result{Source: chartseries.Database, Reasons: []string{"stored_unavailable"}}, nil
+	})
+	api := &dailyFillwireAPI{}
+	readers := chartseries.Readers{API: api, Stored: stored}
+	h := chartHandler(t, newChartUpstream(t), WithChart(readers))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	d := chartJSON(t, request(t, h, "GET", chartLink("kr", "005930", "1d"), true, 200))
+	if len(d.Bars) == 0 {
+		t.Fatalf("chart has no bars: %+v", d)
+	}
+	found := map[string]bool{}
+	for _, entry := range d.MA {
+		if entry.Period != indicatorMaxMAPeriod {
+			continue
+		}
+		for _, pt := range entry.Points {
+			if pt.T == d.FirstT && pt.V != nil {
+				found[entry.Kind] = true
+			}
+		}
+	}
+	if !found["sma"] || !found["ema"] {
+		t.Errorf("Fillwire fallback did not seed 200-period overlays after stored_unavailable: %+v", d.MA)
+	}
+	api.mu.Lock()
+	apiCalls := api.calls
+	api.mu.Unlock()
+	if storedCalls == 0 || apiCalls == 0 {
+		t.Errorf("storedCalls=%d apiCalls=%d, want stored-first then Fillwire fallback", storedCalls, apiCalls)
+	}
+}
+
 func TestWarmupOlderChunkFailureKeepsSuffixAndRetries(t *testing.T) {
 	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
 	from := now.Truncate(time.Hour).Add(-2 * time.Hour)
@@ -1086,7 +1154,7 @@ func TestWarmupOlderChunkFailureKeepsSuffixAndRetries(t *testing.T) {
 	})
 	s := server{chart: src, reads: newRunReads()}
 	q := chartseries.Request{Market: "kr", Symbol: "005930", TF: "1h", From: from, Until: from.Add(14 * 24 * time.Hour), AsOf: now}
-	first := s.indicatorWarmupBars(context.Background(), q, from, span)
+	first := s.indicatorWarmupBars(context.Background(), q, from, span, "KRX", "KRX_REGULAR")
 	if len(first) == 0 {
 		t.Fatal("newer suffix was discarded after an older chunk failed")
 	}
@@ -1099,7 +1167,7 @@ func TestWarmupOlderChunkFailureKeepsSuffixAndRetries(t *testing.T) {
 	failOld = false
 	callsBefore := calls
 	mu.Unlock()
-	second := s.indicatorWarmupBars(context.Background(), q, from, span)
+	second := s.indicatorWarmupBars(context.Background(), q, from, span, "KRX", "KRX_REGULAR")
 	mu.Lock()
 	callsAfter := calls
 	mu.Unlock()

@@ -382,6 +382,7 @@ type chartWarmupKey struct {
 	market, symbol, tf string
 	from               time.Time
 	span               time.Duration
+	venue, segment     string
 }
 
 type indicatorWarmup struct {
@@ -393,37 +394,28 @@ type storedChartReader interface {
 	ReadStoredChart(context.Context, chartseries.Request) (chartseries.Result, error)
 }
 
-func historyChartReader(src chartseries.Source) func(context.Context, chartseries.Request) (chartseries.Result, error) {
+func historyChartReaders(src chartseries.Source) (stored, fallback func(context.Context, chartseries.Request) (chartseries.Result, error)) {
 	switch r := src.(type) {
 	case chartseries.Readers:
 		if r.Stored != nil {
-			return r.ReadStoredChart
+			return r.ReadStoredChart, r.ReadChart
 		}
 	case *chartseries.Readers:
 		if r != nil && r.Stored != nil {
-			return r.ReadStoredChart
+			return r.ReadStoredChart, r.ReadChart
 		}
 	case storedChartReader:
-		return r.ReadStoredChart
+		return r.ReadStoredChart, src.ReadChart
 	}
-	return src.ReadChart
+	return nil, src.ReadChart
 }
 
-// readIndicatorWarmup reads bars older than the displayed window, newest
-// chunks first. A failed older chunk keeps the already-loaded newer suffix
-// and reports the coverage incomplete so the caller retries it later.
-func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration) ([]chartseries.Bar, bool, error) {
-	if span <= 0 {
-		return nil, true, nil
-	}
-	ctx, cancel := within(ctx, indicatorWarmupWait)
-	defer cancel()
+func readWarmupRange(ctx context.Context, read func(context.Context, chartseries.Request) (chartseries.Result, error), q chartseries.Request, from time.Time, span time.Duration, venue, segment string) ([]chartseries.Bar, bool, error) {
 	step := chartStep(q.TF)
 	chunk := min(span, indicatorWarmupChunk)
 	if q.TF == "1d" {
 		chunk = span
 	}
-	read := historyChartReader(s.chart)
 	floor := from.Add(-span)
 	var out []chartseries.Bar
 	complete := true
@@ -444,7 +436,7 @@ func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, 
 			break
 		}
 		for _, b := range result.Bars {
-			if b.At.Before(start) || !b.At.Before(end) {
+			if b.At.Before(start) || !b.At.Before(end) || b.Venue != venue || b.Segment != segment {
 				continue
 			}
 			out = append(out, b)
@@ -455,12 +447,67 @@ func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, 
 	return out, complete, nil
 }
 
-func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration) []chartseries.Bar {
+func mergeWarmupBars(preferred, fallback []chartseries.Bar) []chartseries.Bar {
+	if len(fallback) == 0 {
+		return preferred
+	}
+	if len(preferred) == 0 {
+		return fallback
+	}
+	merged := append(append([]chartseries.Bar(nil), preferred...), fallback...)
+	slices.SortStableFunc(merged, func(a, b chartseries.Bar) int { return a.At.Compare(b.At) })
+	out := merged[:0]
+	for _, b := range merged {
+		if len(out) > 0 && out[len(out)-1].At.Equal(b.At) {
+			continue // the stored-first copy wins at an overlap
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// readIndicatorWarmup reads bars older than the displayed window, newest
+// chunks first. Stored history is tried first; when the selected venue and
+// segment are unavailable or too short, a bounded Fillwire read fills it.
+func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string) ([]chartseries.Bar, bool, error) {
+	if span <= 0 {
+		return nil, true, nil
+	}
+	ctx, cancel := within(ctx, indicatorWarmupWait)
+	defer cancel()
+	stored, fallback := historyChartReaders(s.chart)
+	if stored == nil {
+		return readWarmupRange(ctx, fallback, q, from, span, venue, segment)
+	}
+	bars, complete, err := readWarmupRange(ctx, stored, q, from, span, venue, segment)
+	if err == nil && complete && len(bars) >= indicatorMaxMAPeriod {
+		return bars, true, nil
+	}
+	fbBars, fbComplete, fbErr := readWarmupRange(ctx, fallback, q, from, span, venue, segment)
+	if fbErr == nil && (len(fbBars) > len(bars) || !complete && len(fbBars) >= indicatorMaxMAPeriod) {
+		return mergeWarmupBars(bars, fbBars), fbComplete, nil
+	}
+	if err == nil && len(bars) > 0 {
+		return mergeWarmupBars(bars, fbBars), false, nil
+	}
+	if fbErr == nil && len(fbBars) > 0 {
+		return fbBars, fbComplete, nil
+	}
+	if err != nil {
+		return bars, false, err
+	}
+	if fbErr != nil {
+		return nil, false, fbErr
+	}
+	return bars, complete && len(bars) >= indicatorMaxMAPeriod, nil
+}
+
+func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string) []chartseries.Bar {
 	if span <= 0 {
 		return nil
 	}
 	load := func(ctx context.Context) (indicatorWarmup, error) {
-		bars, complete, err := s.readIndicatorWarmup(ctx, q, from, span)
+		bars, complete, err := s.readIndicatorWarmup(ctx, q, from, span, venue, segment)
 		if err != nil && len(bars) == 0 {
 			return indicatorWarmup{}, err
 		}
@@ -473,7 +520,7 @@ func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, 
 		}
 		return value.bars
 	}
-	key := chartWarmupKey{q.Market, q.Symbol, q.TF, from, span}
+	key := chartWarmupKey{q.Market, q.Symbol, q.TF, from, span, venue, segment}
 	value, err := s.reads.warmups.Get(ctx, key, load)
 	if err != nil {
 		return nil
@@ -602,7 +649,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	if !panelsOnly && warmupSpan > 0 {
 		var raw []chartseries.Bar
 		if !continuous {
-			for _, b := range s.indicatorWarmupBars(ctx, q, from, warmupSpan) {
+			for _, b := range s.indicatorWarmupBars(ctx, q, from, warmupSpan, plotVenue, plotSegment) {
 				if b.Venue == plotVenue && b.Segment == plotSegment {
 					raw = append(raw, b)
 				}

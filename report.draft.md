@@ -41,3 +41,7 @@
 - `r4985938880` (medium): RSI 가이드 소유 `axis` 시리즈를 visible 유지(lineVisible/pointMarkersVisible/lastValueVisible/priceLineVisible/crosshairMarkerVisible false, 0–100 autoscale)로 변경. 실제 번들 Lightweight Charts+headless Chrome 테스트 `TestChartIndicatorRendererGuides`로 한 run·두 번째 run 뷰포트·poll shift 후 가이드 선과 30/50/70 축 라벨 확인.
 - `r4985938886` (medium): equity warmup은 stored source 구성 시 `ReadStoredChart`로 3초 예산을 즉시 사용(Slow Fillwire가 예산을 소모해 stored fallback이 만료되는 문제 제거). `TestEquityWarmupUsesStoredHistoryWhenFillwireIsSlow`, `TestWarmupOlderChunkFailureKeepsSuffixAndRetries`.
 - 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과, JS 35 pass, `BOARD_TEST_CHROME=... go test -run TestChartIndicatorRendererGuides` one/second/poll 통과.
+
+## review 수정 4차 (head ded18c5 이후)
+- `r4986050335` (high): stored-first를 유지하되 stored 결과가 선택 venue/segment에 대해 비었거나 `indicatorMaxMAPeriod`(200) 미만이거나 실패한 경우 bounded Fillwire fallback(`s.chart.ReadChart`, 같은 warmup 예산)으로 읽고 병합(중복은 stored 우선)하도록 수정. stored가 비어도 완전한 결과로 캐시하지 않고 fallback 결과가 없으면 incomplete로 표시해 재시도. warmup 캐시 키에 venue/segment 포함. `TestEquityWarmupFallsBackToFillwireWhenStoredIsEmpty` (stored_unavailable + KRX daily Fillwire history) 추가, 기존 slow Fillwire healthy storage 테스트 유지.
+- 검증: full board 29.421s PASS, JS 35 pass, renderer test PASS. reviewer subagent는 API 인증 오류로 실패해 변경 라인 전체 self-review 수행.
