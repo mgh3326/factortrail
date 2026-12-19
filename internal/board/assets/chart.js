@@ -681,6 +681,7 @@
     let rsiPeriod = 14;
     let maSeries = [];
     let rsiPane = null;
+    let divergencePriceSeries = [];
     const readSaved = (key) => { try { return localStorage.getItem(key); } catch (_) { return null; } };
     const saveValue = (key, value) => { try { localStorage.setItem(key, value); } catch (_) {} };
     if (rsiPeriodSelect) {
@@ -692,7 +693,10 @@
         if (!RSI_PERIODS.includes(next)) return;
         rsiPeriod = next;
         saveValue(RSI_STORAGE_KEY, String(rsiPeriod));
+        drawPriceDivergences();
         drawRSI();
+        applyMarkers();
+        showLegend(selected?.time);
       });
     }
     try {
@@ -826,6 +830,35 @@
       rsiPane = { section, title, meta, values, canvas, chart, axis, guides: [], series: [], titles: [] };
       return rsiPane;
     }
+    function activeRSI() {
+      const periods = data.rsi?.periods || [];
+      return periods.find((item) => item.period === rsiPeriod) || periods[0];
+    }
+
+    function divergences() {
+      return activeRSI()?.divergences || [];
+    }
+
+    function divergenceColor(mark) {
+      return mark.kind === 'low' ? c.up : c.down;
+    }
+
+    function drawDivergenceSegments(target, field) {
+      return divergences().map((mark) => {
+        const series = target.addLineSeries({
+          color: divergenceColor(mark), lineWidth: 2,
+          lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+        });
+        series.setData(mark.points.map((point) => ({ time: point.t, value: point[field] })));
+        return series;
+      });
+    }
+
+    function drawPriceDivergences() {
+      divergencePriceSeries.forEach((series) => chart.removeSeries(series));
+      divergencePriceSeries = drawDivergenceSegments(chart, 'price');
+    }
+
     function drawRSI() {
       if (!paneHolder || !paneToggle || !paneToggle.checked) return;
       const rsi = data.rsi;
@@ -837,7 +870,7 @@
       p.series.forEach((series) => p.chart.removeSeries(series));
       p.series = [];
       p.titles = [];
-      const entry = rsi.periods.find((item) => item.period === rsiPeriod) || rsi.periods[0];
+      const entry = activeRSI();
       const levels = Array.isArray(rsi.levels) && rsi.levels.length ? rsi.levels : [30, 50, 70];
       if (entry) {
         const runs = valuedRuns(entry.points);
@@ -869,6 +902,9 @@
           p.series.push(forming);
           p.titles.push('진행 중');
         }
+        const segments = drawDivergenceSegments(p.chart, 'rsi');
+        p.series.push(...segments);
+        p.titles.push(...segments.map(() => ''));
         const last = [...(entry.points || [])].reverse().find((pt) => pt.v != null);
         const running = entry.forming && entry.forming.v != null ? entry.forming.v : null;
         p.title.textContent = 'RSI (' + entry.period + ')';
@@ -1331,6 +1367,7 @@
       markers.sort((a, b) => a.time - b.time);
       allMarkers = markers;
       candles.setMarkers(markers);
+      drawPriceDivergences();
       applyPat();
       drawMA();
 
@@ -1368,10 +1405,18 @@
       const fakeout = !fakeoutToggle || fakeoutToggle.checked;
       const liquidity = !liquidityToggle || liquidityToggle.checked;
       const markers = allMarkers.filter((m) => (pat || !m.pat) && (fakeout || !m.fakeout) && (liquidity || !m.liquidity));
+      divergences().forEach((mark) => {
+        const up = mark.kind === 'low';
+        markers.push({
+          time: mark.t, position: up ? 'belowBar' : 'aboveBar',
+          shape: up ? 'arrowUp' : 'arrowDown', color: divergenceColor(mark),
+          text: phoneWidth() ? '' : mark.label,
+        });
+      });
       if (topDownMark != null) {
         markers.push({ time: topDownMark, position: 'aboveBar', color: c.accent, shape: 'arrowDown', text: phoneWidth() ? '' : '신호' });
-        markers.sort((a, b) => a.time - b.time);
       }
+      markers.sort((a, b) => a.time - b.time);
       candles.setMarkers(markers);
     }
     if (fakeoutToggle) fakeoutToggle.addEventListener('change', applyMarkers);
@@ -1389,6 +1434,7 @@
       if (t != null) {
         data.pivots.forEach((p) => { if (p.in_window && p.t === t) extra.push(p.label); });
         (data.marks || []).forEach((m) => { if (m.t === t) extra.push(m.tip); });
+        divergences().forEach((mark) => { if (mark.t === t) extra.push(mark.tip); });
       }
       legend.textContent = readout({
         bar: b, tf, market: data.market, decimals: data.decimals, extra, phone: phoneWidth(),

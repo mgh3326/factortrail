@@ -158,6 +158,7 @@ func buildPracticeChart(v *chartView, in chartInput, index int) []chartseries.Pi
 	in = chartInput{bars: bars, step: in.step, tf: in.tf, now: bars[index].End,
 		continuous: in.continuous, currency: in.currency, pivotNote: in.pivotNote, lines: in.lines}
 	detection, patterns := practicePatterns(v.Market, in.tf, bars)
+	in.swings = detection.Pivots
 	for _, pattern := range patterns {
 		if pattern.Kind != chartseries.PatternDoubleBottom && pattern.Kind != chartseries.PatternDoubleTop {
 			in.patterns = append(in.patterns, pattern)
