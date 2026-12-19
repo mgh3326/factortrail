@@ -1,0 +1,79 @@
+{{define "chart-structure"}}
+{{$p := .Structure}}
+<section id="symbol-chart" class="panel chart chart-practice" data-practice data-structure aria-label="구조 연습">
+  <div class="chart-head">
+    <h2>{{.Title}} · {{.TF}}</h2>
+    {{with $p.PlanURL}}<a href="{{.}}">계획 기록</a>{{end}}
+    <a href="{{$p.Exit}}">실시간 차트</a>
+  </div>
+  {{with .Err}}<p role="status">{{.}}</p>{{end}}
+  {{with $p.Message}}<p role="alert">{{.}}</p>{{end}}
+  {{range .Notes}}<p class="muted chart-note">{{.}}</p>{{end}}
+  {{with .Data}}
+  <div class="chart-canvas" role="img" aria-label="{{$.Symbol}} {{$.TF}} 연습 봉 차트"></div>
+  <p class="chart-ohlc muted"></p>
+  <div class="chart-data" hidden>{{.SeedJSON}}</div>
+  {{end}}
+  {{if $p.Cursor}}
+  <form class="chart-tools" method="get" action="/symbol/chart">
+    <input type="hidden" name="practice" value="1">
+    <input type="hidden" name="structure" value="1">
+    <input type="hidden" name="market" value="{{.Market}}">
+    <input type="hidden" name="symbol" value="{{.Symbol}}">
+    <input type="hidden" name="tf" value="{{.TF}}">
+    <label>시작 봉(KST) <input type="datetime-local" name="start" value="{{$p.CursorText}}" min="{{$p.FirstText}}" max="{{$p.LastText}}" required></label>
+    <button>이동</button>
+  </form>
+  <p class="muted chart-note">세션 시작 {{$p.SessionText}} · 봉마다 상태 하나를 기록합니다.</p>
+  <nav class="chart-tools chart-tf" aria-label="봉 재생">
+    {{with $p.Next}}<a class="chart-practice-next" href="{{.}}" title="오른쪽 화살표">다음 봉</a>{{else}}<span>마지막 마감 봉</span>{{end}}
+    {{with $p.NextFive}}<a href="{{.}}">다음 5봉</a>{{end}}
+    {{with $p.End}}<a href="{{.}}">끝으로</a>{{end}}
+    {{if not $p.AtEnd}}<a href="{{$p.Finish}}">세션 종료 · 채점</a>{{end}}
+  </nav>
+  {{end}}
+  {{$form := $p.Form}}
+  {{if $p.CanSave}}
+  <form class="chart-pos-form" method="post" action="{{$p.Save}}">
+    <fieldset>
+      <legend>이 봉의 상태 · {{.TF}} · {{$p.CursorText}}</legend>
+      <label><input type="radio" name="state" value="kept" required{{if eq $form.State "kept"}} checked{{end}}> 유지</label>
+      <label><input type="radio" name="state" value="review"{{if eq $form.State "review"}} checked{{end}}> 기존 추세 점검</label>
+      <label><input type="radio" name="state" value="opposite"{{if eq $form.State "opposite"}} checked{{end}}> 반대 구조 관찰</label>
+      <label><input type="radio" name="state" value="undecided"{{if eq $form.State "undecided"}} checked{{end}}> 보류</label>
+      <label>기준 가격 (선택) <input name="reference_price" inputmode="decimal" maxlength="64" value="{{$form.ReferencePrice}}"></label>
+      <button>상태 기록</button>
+    </fieldset>
+  </form>
+  {{end}}
+  {{if $p.Steps}}
+  <section class="chart-scores" aria-label="이번 세션 기록">
+    <h3>이번 세션 기록</h3>
+    <div class="chart-scores-table"><table>
+      <thead><tr><th scope="col">봉</th><th scope="col">선택</th><th scope="col">기준 가격</th><th scope="col">저장</th></tr></thead>
+      <tbody>{{range $p.Steps}}
+        <tr><th scope="row">{{.BarText}}</th><td>{{.StateText}}</td><td>{{.ReferencePrice}}</td><td>{{.SavedText}}</td></tr>{{end}}
+      </tbody>
+    </table></div>
+  </section>
+  {{end}}
+  {{with $p.Grade}}
+  <section class="chart-scores chart-structure-grade" aria-label="채점 결과">
+    <h3>채점 결과</h3>
+    <p>단계 {{.Steps}}개 · 일치 {{.Matches}}개 · 보류 {{.Undecided}}개 (별도, 오답 아님) · 불일치 {{.Wrong}}개</p>
+    <p>이른 반대 관찰: {{.EarlyText}}</p>
+    <p>늦은 반대 관찰: {{.LateText}}</p>
+    <div class="chart-scores-table"><table>
+      <thead><tr><th scope="col">봉</th><th scope="col">내 선택</th><th scope="col">기대 상태</th><th scope="col">기준 가격</th><th scope="col">결과</th><th scope="col">저장</th></tr></thead>
+      <tbody>{{range .Rows}}
+        <tr data-step-bar="{{.BarKey}}" data-state="{{.State}}" data-expected="{{.Expected}}" data-rule="{{.RuleVersion}}">
+          <th scope="row">{{.BarText}}</th><td>{{.StateText}}</td><td>{{.ExpectedText}}</td><td>{{.ReferencePrice}}</td><td>{{.ResultText}}</td><td>{{.SavedText}}</td>
+        </tr>{{end}}
+      </tbody>
+    </table></div>
+    <p class="muted chart-note">규칙: 고점·저점 상승(유지), 마지막 고저점 붕괴(기존 추세 점검), 붕괴 뒤 확인된 반대 피벗(반대 구조 관찰), 그 밖은 보류. 그 단계 봉까지 확인된 피벗만 씁니다.</p>
+  </section>
+  {{end}}
+  {{if .HasPlot}}<p class="muted chart-note chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>{{end}}
+</section>
+{{end}}

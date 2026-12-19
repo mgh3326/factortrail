@@ -2,6 +2,7 @@
 <section id="symbol-chart" class="panel chart" data-practice aria-label="차트 연습">
   <div class="chart-head">
     <h2>{{.Title}} · {{.TF}}</h2>
+    {{with .Practice.Structure}}<a href="{{.}}">구조 연습</a>{{end}}
     <a href="{{.Practice.Exit}}">실시간 차트</a>
   </div>
   {{with .Err}}<p role="status">{{.}}</p>{{end}}
