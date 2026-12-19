@@ -78,6 +78,7 @@
       case 'yes_no': return has('value') ? '' : '예 또는 아니요를 고르세요';
       case 'choice': return has('correct') ? '' : '보기를 하나 이상 고르세요';
       case 'level': return has('price') ? '' : '가격을 입력하세요';
+      case 'number': return has('value') ? '' : '숫자를 입력하세요';
       case 'plan': return has('decision') ? '' : '결정(진입·대기·패스)을 고르세요';
       case 'identify':
         if (!has('concept') || (v.get('concept') === 'other' && !has('concept_other'))) return '개념을 고르세요';

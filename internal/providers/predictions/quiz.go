@@ -29,6 +29,7 @@ const (
 	QuizPlan         = "plan"
 	QuizFree         = "free"
 	QuizOutcomeGuess = "outcome_guess"
+	QuizNumber       = "number"
 
 	AnsweredByOperator          = "operator"
 	AnsweredByClaudeForOperator = "claude_for_operator"
@@ -59,9 +60,11 @@ var QuizTimeframes = map[string]time.Duration{
 
 var (
 	// QuizKinds are the item kinds.
-	QuizKinds = []string{QuizIdentify, QuizLevel, QuizYesNo, QuizChoice, QuizPlan, QuizFree, QuizOutcomeGuess}
+	QuizKinds = []string{QuizIdentify, QuizLevel, QuizYesNo, QuizChoice, QuizPlan, QuizFree, QuizOutcomeGuess, QuizNumber}
 	// QuizLevelFields are the prices a level item may ask for.
 	QuizLevelFields = []string{"entry", "stop", "target", "invalidation", "box_top", "box_bottom", "neckline", "tp1", "tp2"}
+	// QuizNumberFields are the quantities a number item may ask for.
+	QuizNumberFields = []string{"quantity", "notional", "exposure_pct", "loss_pct", "avg_price", "planned_loss", "r"}
 
 	quizDirections = []string{"up", "down", "range"}
 	quizFirstHits  = []string{"target", "stop", "none"}
@@ -84,6 +87,7 @@ const (
 	MaxQuizTags       = 20
 	MaxQuizLectureTag = 100000
 	MaxQuizLabel      = 60 // evidence anchor label, in characters
+	MaxQuizUnit       = 20 // number key unit, in characters
 
 	// DefaultTolerancePct is the price tolerance of a key that names none.
 	DefaultTolerancePct = "0.5"
@@ -173,6 +177,24 @@ type (
 	levelAnswer struct {
 		Field string `json:"field"`
 		Price string `json:"price"`
+	}
+	// numberKeyIn is a number key as written: tolerance_pct is a JSON number
+	// or a decimal string, read by identifyTolerance.
+	numberKeyIn struct {
+		Field        string          `json:"field"`
+		Value        string          `json:"value"`
+		TolerancePct json.RawMessage `json:"tolerance_pct"`
+		Unit         string          `json:"unit,omitempty"`
+	}
+	numberKey struct {
+		Field        string `json:"field"`
+		Value        string `json:"value"`
+		TolerancePct string `json:"tolerance_pct"`
+		Unit         string `json:"unit,omitempty"`
+	}
+	numberAnswer struct {
+		Field string `json:"field"`
+		Value string `json:"value"`
 	}
 	yesNoValue struct {
 		Value *bool `json:"value"`
@@ -407,6 +429,27 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 		}
 		return json.Marshal(k)
 
+	case QuizNumber:
+		var in numberKeyIn
+		if err := decodeObject(item.AnswerKey, &in); err != nil {
+			return nil, invalid("a number key is {field, value, tolerance_pct?, unit?}")
+		}
+		if !slices.Contains(QuizNumberFields, in.Field) {
+			return nil, invalid("field must be one of %s", strings.Join(QuizNumberFields, ", "))
+		}
+		if _, ok := numberDecimal(in.Value); !ok {
+			return nil, invalid("value must be a decimal string")
+		}
+		tol, err := identifyTolerance(in.TolerancePct)
+		if err != nil {
+			return nil, err
+		}
+		unit := strings.TrimSpace(in.Unit)
+		if len([]rune(unit)) > MaxQuizUnit || strings.ContainsAny(unit, "\n\v\f\r\u0085\u2028\u2029") {
+			return nil, invalid("unit is one line of at most %d characters", MaxQuizUnit)
+		}
+		return json.Marshal(numberKey{Field: in.Field, Value: in.Value, TolerancePct: tol, Unit: unit})
+
 	case QuizYesNo:
 		var k yesNoValue
 		if err := decodeObject(item.AnswerKey, &k); err != nil || k.Value == nil {
@@ -604,8 +647,8 @@ func normalizeEvidenceAnchors(anchors []QuizEvidenceAnchor) error {
 	return nil
 }
 
-// identifyTolerance reads an identify key's tolerance_pct: a JSON number or a
-// decimal string, from above 0 to 5. Absent or null is the default.
+// identifyTolerance reads an identify or number key's tolerance_pct: a JSON
+// number or a decimal string, from above 0 to 5. Absent or null is the default.
 func identifyTolerance(raw json.RawMessage) (string, error) {
 	text := strings.TrimSpace(string(raw))
 	if text == "" || text == "null" {
@@ -621,6 +664,15 @@ func identifyTolerance(raw json.RawMessage) (string, error) {
 		return "", invalid("tolerance_pct is a number from above 0 to 5")
 	}
 	return text, nil
+}
+
+// numberDecimal reads a number item's value: a non-negative decimal string.
+func numberDecimal(text string) (*big.Rat, bool) {
+	value, ok := new(big.Rat).SetString(text)
+	if !decimalRE.MatchString(text) || !ok || len(text) > 40 {
+		return nil, false
+	}
+	return value, true
 }
 
 func tolerance(pct string) (string, error) {
@@ -679,6 +731,20 @@ func NormalizedQuizAnswer(kind string, key, answer json.RawMessage) (json.RawMes
 		}
 		if _, ok := positiveDecimal(a.Price); !ok {
 			return nil, invalid("price must be a positive decimal string")
+		}
+		return json.Marshal(a)
+
+	case QuizNumber:
+		var k numberKey
+		if err := json.Unmarshal(key, &k); err != nil {
+			return nil, err
+		}
+		var a numberAnswer
+		if err := decodeObject(answer, &a); err != nil || a.Field != k.Field {
+			return nil, invalid("a number answer is {field, value} with field %s", k.Field)
+		}
+		if _, ok := numberDecimal(a.Value); !ok {
+			return nil, invalid("value must be a decimal string")
 		}
 		return json.Marshal(a)
 
@@ -970,7 +1036,8 @@ type QuizView struct {
 // QuizAsk is what an answer to an item holds: the question side of its key.
 type QuizAsk struct {
 	Fields  []string `json:"fields"`
-	Field   string   `json:"field,omitempty"`   // level: which price
+	Field   string   `json:"field,omitempty"`   // level: which price; number: which quantity
+	Unit    string   `json:"unit,omitempty"`    // number: the key's unit
 	Options []string `json:"options,omitempty"` // choice
 }
 
@@ -1051,6 +1118,10 @@ func quizAsk(item QuizItemRow) QuizAsk {
 		var k levelKey
 		_ = json.Unmarshal(item.AnswerKey, &k)
 		return QuizAsk{Fields: []string{"field", "price"}, Field: k.Field}
+	case QuizNumber:
+		var k numberKey
+		_ = json.Unmarshal(item.AnswerKey, &k)
+		return QuizAsk{Fields: []string{"field", "value"}, Field: k.Field, Unit: k.Unit}
 	case QuizYesNo:
 		return QuizAsk{Fields: []string{"value"}}
 	case QuizChoice:
