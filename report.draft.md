@@ -42,6 +42,12 @@
 - `r4985938886` (medium): equity warmup은 stored source 구성 시 `ReadStoredChart`로 3초 예산을 즉시 사용(Slow Fillwire가 예산을 소모해 stored fallback이 만료되는 문제 제거). `TestEquityWarmupUsesStoredHistoryWhenFillwireIsSlow`, `TestWarmupOlderChunkFailureKeepsSuffixAndRetries`.
 - 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과, JS 35 pass, `BOARD_TEST_CHROME=... go test -run TestChartIndicatorRendererGuides` one/second/poll 통과.
 
+## review 수정 5차 (head 5bc2e97 이후)
+- `r4986074249` (high): stored-first 종료/캐시 완료 판정을 전체 행 수에서 표시 첫 봉으로 이어지는 연속 usable·confirmed warmup run 기준으로 변경(200-period에는 199개 선행 봉 필요). run이 짧으면 bounded Fillwire fallback 후 병합해 부족 구간을 보완하고, 여전히 부족하면 incomplete로 캐시 재시도. `TestEquityWarmupFallsBackWhenStoredRunHasGap` (stored >200행 + -30일 갭, Fillwire가 갭 복구). 이전 head `5bc2e97`에서 실패, 새 head에서 통과.
+- `r4986074253` (high): 동일 timestamp에서 저장 partial/무가격 봉보다 Fillwire usable complete 봉 우선; 양쪽 usable이면 stored 우선 유지. display margin 중복도 same usable 기준. `TestEquityWarmupMergeReplacesPartialStoredOverlap` (stored partial + complete Fillwire warmup overlap). 이전 head에서 실패, 새 head에서 통과.
+- `r4986103292` (major): continuous combined read가 error 없이 표시 봉을 잃어도 원래 표시 범위를 재시도해 차트 봉 보존; warmup은 optional indicator 입력 유지. `TestChartWarmupEmptyResultKeepsDisplayRead` (empty nil warmup 결과 + 성공 display-only). 이전 head에서 실패, 새 head에서 통과.
+- 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과(29.419s). 기존 테스트 변경 없음.
+
 ## review 수정 4차 (head ded18c5 이후)
 - `r4986050335` (high): stored-first를 유지하되 stored 결과가 선택 venue/segment에 대해 비었거나 `indicatorMaxMAPeriod`(200) 미만이거나 실패한 경우 bounded Fillwire fallback(`s.chart.ReadChart`, 같은 warmup 예산)으로 읽고 병합(중복은 stored 우선)하도록 수정. stored가 비어도 완전한 결과로 캐시하지 않고 fallback 결과가 없으면 incomplete로 표시해 재시도. warmup 캐시 키에 venue/segment 포함. `TestEquityWarmupFallsBackToFillwireWhenStoredIsEmpty` (stored_unavailable + KRX daily Fillwire history) 추가, 기존 slow Fillwire healthy storage 테스트 유지.
 - 검증: full board 29.421s PASS, JS 35 pass, renderer test PASS. reviewer subagent는 API 인증 오류로 실패해 변경 라인 전체 self-review 수행.
