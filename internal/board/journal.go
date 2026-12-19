@@ -405,8 +405,6 @@ func journalErrorStatus(err error) (string, int) {
 		return "거래 일지를 찾을 수 없습니다.", http.StatusNotFound
 	case errors.Is(err, predictions.ErrTradeJournalDuplicate):
 		return "이미 일지가 있는 항목입니다.", http.StatusConflict
-	case errors.Is(err, predictions.ErrTradeJournalFillUnconfirmed):
-		return "청산 또는 복기를 저장하려면 실제 진입 체결가를 입력하고 확인하세요.", http.StatusUnprocessableEntity
 	case errors.Is(err, predictions.ErrTradeJournalPlanLocked):
 		return "진입 계획이 잠겼습니다. 계획 기록 없이 실제 거래를 다시 저장할 수 있습니다.", http.StatusConflict
 	case errors.Is(err, predictions.ErrTradeJournalConflict):
@@ -551,7 +549,6 @@ func journalEntryFromValues(values url.Values) (predictions.TradeJournalEntry, j
 		Lesson: strings.TrimSpace(values.Get("lesson")), ReviewState: strings.TrimSpace(values.Get("review_state")),
 		Criterion:  parseCriterionChoice(values.Get("criterion")),
 		PlanUpdate: journalPlanUpdateFromForm(values), MarkStarted: values.Get("mark_started") == "1",
-		ConfirmEntryPrice: values.Get("confirm_entry_price") == "1",
 	}
 	for _, tag := range values["setup_tags"] {
 		entry.SetupTags = append(entry.SetupTags, strings.TrimSpace(tag))
@@ -803,7 +800,7 @@ func journalDetailFrom(entry predictions.TradeJournalEntry, form journalFormView
 		TargetsText: journalTargetsText(entry.Targets), TPText: journalTPText(entry.TPLevels),
 		TagsText: journalTagText(entry.SetupTags),
 		// A review needs R, so an entry without a stop is written first.
-		ShowReviewButton: entry.ReviewState != "reviewed" && entry.InitialStop != "" && !entry.EntryPriceProvisional,
+		ShowReviewButton: entry.ReviewState != "reviewed" && entry.InitialStop != "",
 	}
 	if entry.Plan != nil {
 		page.PlanRows = journalPlanComparisonRows(entry)
@@ -970,7 +967,6 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	entry.EntryID, entry.OwnerEmail = id, owner
 	entry.Source, entry.SourceRef = current.Source, current.SourceRef
 	entry.Plan, entry.PlanLockedAt = current.Plan, current.PlanLockedAt
-	entry.EntryPriceProvisional = current.EntryPriceProvisional
 	// The form uses minutes. Preserve the original timestamp when unchanged.
 	if in.OpenedText == current.OpenedAt.In(kst).Format(practiceDateTime) {
 		entry.OpenedAt = current.OpenedAt

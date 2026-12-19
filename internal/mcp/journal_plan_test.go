@@ -46,14 +46,3 @@ func TestJournalListProcessRecords(t *testing.T) {
 		}
 	}
 }
-
-func TestJournalListLabelsUnconfirmedPriceAndOmitsRealizedMetrics(t *testing.T) {
-	e := journalMCPEntry(2)
-	e.EntryPriceProvisional = true
-	s := journalServer(t, &memJournalStore{entries: []predictions.TradeJournalEntry{e}})
-	got := decodeContent[journalListOut](t, s.call(t, "journal_list", map[string]any{})).Entries[0]
-	if got.EntryPrice != "" || got.ExpectedEntryPrice != e.EntryPrice || !got.EntryPriceProvisional ||
-		got.Derived.R != nil || got.Derived.Result != nil || got.Derived.PnL != nil {
-		t.Fatalf("unconfirmed MCP row: %+v", got)
-	}
-}

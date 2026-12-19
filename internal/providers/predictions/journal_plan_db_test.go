@@ -17,7 +17,7 @@ func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
 	s := migrated(t)
 	ctx := context.Background()
 	e := journalDBRow()
-	e.OpenedAt, e.ClosedAt, e.ExitPrice = time.Now().UTC().Add(time.Hour), nil, ""
+	e.OpenedAt, e.ClosedAt = time.Now().UTC().Add(time.Hour), nil
 	e.PlanUpdate = &TradeJournalPlanSizing{RiskPct: "1", PlannedR: "2"}
 	e.Quantity = ""
 	first, err := s.SaveTradeJournalEntry(ctx, e)
@@ -36,7 +36,6 @@ func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
 		t.Fatalf("explicit locked plan update = %v", err)
 	}
 	started.PlanUpdate = nil
-	started.ConfirmEntryPrice = true
 	actual, err := s.SaveTradeJournalEntry(ctx, started)
 	if err != nil || actual.EntryPrice != "102" || !reflect.DeepEqual(actual.Plan, first.Plan) {
 		t.Fatalf("save actual: %+v, %v", actual, err)
@@ -132,7 +131,7 @@ func TestJournalPlanRollbackRefusesEachOperatorRecord(t *testing.T) {
 			s := migrated(t)
 			ctx := context.Background()
 			e := journalDBRow()
-			e.OpenedAt, e.ClosedAt, e.ExitPrice = time.Now().UTC().Add(time.Hour), nil, ""
+			e.OpenedAt, e.ClosedAt = time.Now().UTC().Add(time.Hour), nil
 			switch kind {
 			case "plan":
 				e.PlanUpdate = &TradeJournalPlanSizing{PlannedR: "2"}
@@ -172,7 +171,6 @@ func TestJournalLegacyAppendCannotDropOperatorMetadata(t *testing.T) {
 	ctx := context.Background()
 	entry := journalDBRow()
 	entry.PlanUpdate = &TradeJournalPlanSizing{PlannedR: "2"}
-	entry.ConfirmEntryPrice = true
 	saved, err := s.SaveTradeJournalEntry(ctx, entry)
 	if err != nil {
 		t.Fatal(err)
@@ -266,25 +264,5 @@ func TestJournalSchemaRejectsNullEntryPriceWithSplitPlan(t *testing.T) {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "23502" || pgErr.ColumnName != "entry_price" {
 		t.Fatalf("NULL entry price with split plan: %v", err)
-	}
-}
-
-func TestJournalStoreRejectsUnconfirmedPlanClose(t *testing.T) {
-	s := migrated(t)
-	ctx := context.Background()
-	e := journalDBRow()
-	e.OpenedAt, e.ClosedAt, e.ExitPrice = time.Now().UTC().Add(time.Hour), nil, ""
-	e.PlanUpdate = &TradeJournalPlanSizing{}
-	first, err := s.SaveTradeJournalEntry(ctx, e)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edit, err := s.GetTradeJournalEntry(ctx, e.OwnerEmail, first.EntryID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edit.ExitPrice = "105"
-	if _, err := s.SaveTradeJournalEntry(ctx, edit); err == nil {
-		t.Fatal("unconfirmed price accepted an exit")
 	}
 }

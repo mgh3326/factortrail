@@ -188,18 +188,16 @@ func TestJournalPlanQuantityDiffersWhenActualQuantityIsMissing(t *testing.T) {
 	t.Fatal("comparison has no quantity row")
 }
 
-func TestJournalPlanHidesUnconfirmedPriceFromActualColumn(t *testing.T) {
-	e := handlerJournalEntry(7, "SYNTH")
-	e.EntryPriceProvisional = true
-	e.Plan = &predictions.TradeJournalPlan{TradeJournalPlanSizing: predictions.TradeJournalPlanSizing{
-		EntryLevels: []predictions.TradeJournalTPLevel{{Price: "100", Weight: "0.25"}, {Price: "104", Weight: "0.75"}},
-	}}
-	h := journalHandlerFor(t, newMemJournal(e))
-	body := request(t, h, http.MethodGet, "/journal/7", false, http.StatusOK)
-	requireText(t, body, "실제 체결가 미확인", `name="confirm_entry_price"`, "<td>—</td><td>—</td>")
-	for _, row := range journalPlanComparisonRows(e) {
-		if row.Label == "진입가·구간" && (row.Actual != "" || row.Different) {
-			t.Fatalf("unconfirmed comparison: %+v", row)
-		}
+func TestJournalPlanUsesEntryFieldsWithoutConfirmation(t *testing.T) {
+	entry := handlerJournalEntry(7, "SYNTH")
+	entry.OpenedAt = nowFunc().Add(time.Hour)
+	entry.ExitPrice = ""
+	entry.Plan = &predictions.TradeJournalPlan{
+		RecordedAt: entry.OpenedAt.Add(-time.Hour),
+		EntryPrice: "99", Side: entry.Side, InitialStop: entry.InitialStop, Quantity: entry.Quantity,
 	}
+	h := journalHandlerFor(t, newMemJournal(entry))
+	body := request(t, h, http.MethodGet, "/journal/7", false, http.StatusOK)
+	requireText(t, body, `name="capture_plan"`, `name="entry_price"`, "<td>99</td><td>100</td><td>다름</td>")
+	rejectText(t, body, `name="confirm_entry_price"`, "예상 진입가")
 }

@@ -14,7 +14,6 @@ DROP TRIGGER trade_journal_require_operator_metadata ON factortrail.trade_journa
 DROP FUNCTION factortrail.trade_journal_require_operator_metadata();
 ALTER TABLE factortrail.trade_journal_entries
     DROP CONSTRAINT trade_journal_entries_quantity_required,
-    DROP CONSTRAINT trade_journal_provisional_price_no_result,
     DROP COLUMN operator_metadata,
     ADD CONSTRAINT trade_journal_entries_quantity_required
         CHECK (quantity IS NOT NULL OR source = 'practice');

@@ -173,32 +173,3 @@ func TestJournalSplitPlanRequiresOperatorEntryPrice(t *testing.T) {
 		t.Fatalf("operator price %q, weighted plan price %v", e.EntryPrice, price)
 	}
 }
-
-func TestJournalExpectedEntryRequiresFillConfirmationBeforeClose(t *testing.T) {
-	now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
-	e := journalTestEntry()
-	e.OpenedAt = now.Add(time.Hour)
-	e.PlanUpdate = &TradeJournalPlanSizing{}
-	if err := applyJournalPlan(&e, TradeJournalEntry{}, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := applyJournalFill(&e, TradeJournalEntry{}, now); err != nil || !e.EntryPriceProvisional {
-		t.Fatalf("expected price state: %v, %v", e.EntryPriceProvisional, err)
-	}
-	edit := e
-	edit.EntryPriceProvisional = false // only the persisted state and explicit confirmation count
-	edit.ExitPrice = "105"
-	if err := applyJournalFill(&edit, e, now.Add(2*time.Hour)); !errors.Is(err, ErrTradeJournalFillUnconfirmed) {
-		t.Fatalf("exit without confirmation: %v", err)
-	}
-	if d := DeriveTradeJournal(edit); d.R != nil || d.PnL != nil || d.Result != "" {
-		t.Fatalf("unconfirmed realized metrics: %+v", d)
-	}
-	edit.EntryPrice, edit.ConfirmEntryPrice = "110", true
-	if err := applyJournalFill(&edit, e, now.Add(2*time.Hour)); err != nil || edit.EntryPriceProvisional {
-		t.Fatalf("confirmed fill: %v, %v", edit.EntryPriceProvisional, err)
-	}
-	if d := DeriveTradeJournal(edit); d.R == nil || d.R.RatString() != "-1/4" || d.Result != "loss" {
-		t.Fatalf("confirmed realized metrics: %+v", d)
-	}
-}

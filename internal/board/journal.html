@@ -80,8 +80,7 @@
   <dl class="strategy-facts">
     <dt>진입 시각</dt><dd>{{.OpenedText}}</dd>
     <dt>청산 시각</dt><dd>{{.ClosedAtText}}</dd>
-    {{if .Entry.EntryPriceProvisional}}<dt>예상 진입가</dt><dd>{{.Entry.EntryPrice}} · 실제 체결가 미확인</dd>{{end}}
-    <dt>진입가 · 청산가 · 최초 손절가</dt><dd>{{if .Entry.EntryPriceProvisional}}—{{else}}{{.Entry.EntryPrice}}{{end}} · {{with .Entry.ExitPrice}}{{.}}{{else}}—{{end}} · {{with .Entry.InitialStop}}{{.}}{{else}}알 수 없음{{end}}</dd>
+    <dt>진입가 · 청산가 · 최초 손절가</dt><dd>{{.Entry.EntryPrice}} · {{with .Entry.ExitPrice}}{{.}}{{else}}—{{end}} · {{with .Entry.InitialStop}}{{.}}{{else}}알 수 없음{{end}}</dd>
     <dt>목표가</dt><dd>{{.TargetsText}}</dd>
     <dt>청산 분할 계획</dt><dd>{{.TPText}}</dd>
     <dt>수량 · 수수료 · 통화</dt><dd>{{with .Entry.Quantity}}{{.}}{{else}}—{{end}} · {{.Entry.Fee}} · {{.Entry.Currency}}</dd>
@@ -109,7 +108,7 @@
 </section>{{end}}
 {{if .OperatorRules}}<section class="movers" aria-labelledby="journal-operator-review-title">
   <h2 id="journal-operator-review-title">운영자 기준 복기</h2>
-  {{if .Entry.EntryPriceProvisional}}<p>실제 체결가를 확인한 뒤 복기할 수 있습니다.</p>{{else if .Entry.InitialStop}}<form method="post" action="/journal/{{.Entry.EntryID}}/review" class="chart-pos-form">
+  {{if .Entry.InitialStop}}<form method="post" action="/journal/{{.Entry.EntryID}}/review" class="chart-pos-form">
     <input type="hidden" name="operator_review" value="1">
     <input type="hidden" name="base_version" value="{{.Entry.Version}}">
     {{range .OperatorRules}}<div class="chart-pos-row">
@@ -161,8 +160,7 @@
     <legend>가격과 계획</legend>
     <label>진입 시각(KST) <input type="datetime-local" name="opened_at" value="{{.OpenedText}}" step="60" required></label>
     <label>청산 시각(KST, 비우면 보유 중) <input type="datetime-local" name="closed_at" value="{{.ClosedText}}" step="60"></label>
-    <label>{{if $e.EntryPriceProvisional}}예상 진입가 또는 실제 체결가{{else}}진입가{{end}} <input name="entry_price" inputmode="decimal" value="{{$e.EntryPrice}}" required></label>
-    {{if or $e.EntryPriceProvisional (and .PlanEditable (eq $e.Source "manual"))}}<label class="chart-toggle"><input type="checkbox" name="confirm_entry_price" value="1"{{if $e.ConfirmEntryPrice}} checked{{end}}> 위 가격을 실제 체결가로 확인</label>{{end}}
+    <label>진입가 <input name="entry_price" inputmode="decimal" value="{{$e.EntryPrice}}" required></label>
     <label>청산가(비우면 보유 중) <input name="exit_price" inputmode="decimal" value="{{$e.ExitPrice}}"></label>
     <label>최초 손절가 <input name="initial_stop" inputmode="decimal" value="{{$e.InitialStop}}" required></label>
     {{range .Targets}}<label>목표 {{.Index}} <input name="target_{{.Index}}" inputmode="decimal" value="{{.Value}}"></label>{{end}}
@@ -196,7 +194,7 @@
   {{if .PlanEditable}}<fieldset class="top-down-fields">
     <legend>진입 계획 저장</legend>
     <label class="chart-toggle"><input type="checkbox" name="capture_plan" value="1"{{if $e.PlanUpdate}} checked{{end}}> 위 방향·태그·가격·손절가·목표가·수량을 계획으로 기록</label>
-    <p class="muted">진입 시각에 계획이 잠깁니다. 분할 진입을 계획했다면 가격과 비중(합 1)을 적으세요. 진입 전에는 예상 진입가를 입력하고, 체결 후에는 실제 체결가를 입력하고 확인하세요. 수량 대신 위험 비율을 적을 수 있습니다.</p>
+    <p class="muted">진입 시각과 진입 시작 표시 중 먼저 도달한 시각에 계획이 잠깁니다. 분할 진입을 계획했다면 가격과 비중(합 1)을 적으세요. 수량 대신 위험 비율을 적을 수 있습니다.</p>
     {{range .PlanLevels}}<div class="chart-pos-row"><label>{{.Index}}차 진입 가격 <input name="plan_price_{{.Index}}" inputmode="decimal" value="{{.Price}}"></label><label>{{.Index}}차 진입 비중 <input name="plan_weight_{{.Index}}" inputmode="decimal" value="{{.Weight}}"></label></div>{{end}}
     <label>계획 위험 비율(%) <input name="plan_risk_pct" inputmode="decimal" value="{{.PlanRiskPct}}"></label>
     <label>계획 R <input name="planned_r" inputmode="decimal" value="{{.PlannedR}}"></label>

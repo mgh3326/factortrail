@@ -215,10 +215,6 @@ func (s server) journalChart(ctx context.Context, owner string, entry prediction
 		tf = "1h"
 	}
 	view := journalChartView{TF: tf, Frames: journalChartFrames}
-	if entry.EntryPriceProvisional {
-		view.Notes = []string{"실제 체결가를 확인하면 거래 차트가 표시됩니다."}
-		return view
-	}
 	if _, ok := journalBandPrice(entry.EntryPrice); !ok || entry.OpenedAt.IsZero() ||
 		entry.Symbol == "" || !slices.Contains(predictions.TradeJournalMarkets, entry.Market) {
 		view.Notes = []string{"시장·종목·진입 시각·진입가를 입력하면 차트가 표시됩니다."}

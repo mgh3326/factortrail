@@ -118,12 +118,9 @@ type TradeJournalEntry struct {
 	Plan           *TradeJournalPlan
 	PlanLockedAt   *time.Time
 	OperatorReview *TradeJournalOperatorReview
-	// EntryPriceProvisional distinguishes an expected price from a recorded fill.
-	EntryPriceProvisional bool
-	// These save commands are never returned by reads.
-	ConfirmEntryPrice bool
-	PlanUpdate        *TradeJournalPlanSizing
-	MarkStarted       bool
+	// PlanUpdate and MarkStarted are save commands, never returned by reads.
+	PlanUpdate  *TradeJournalPlanSizing
+	MarkStarted bool
 }
 
 // TradeJournalTag is one owner-defined setup tag. A retired tag keeps its row
@@ -359,9 +356,6 @@ func ValidateTradeJournalTagLabel(label string) error {
 // is kept even then and still yields a return percentage.
 func DeriveTradeJournal(e TradeJournalEntry) TradeJournalDerived {
 	var d TradeJournalDerived
-	if e.EntryPriceProvisional {
-		return d
-	}
 	if e.ExitPrice != "" {
 		if r, reason := riskreward.RealisedR(e.EntryPrice, e.InitialStop, e.ExitPrice, e.Side); reason == "" {
 			d.R = r
