@@ -22,31 +22,37 @@ func TestJournalSplitSizing(t *testing.T) {
 	// The weighted distance is 27.5. Each level's quantity comes from the
 	// same 240 budget, including when only a subset of the plan is filled.
 	got, err := calculateJournalSizing(in)
-	if err != nil || got.Loss != "240" || got.PlannedLoss != "240" || got.Quantity != "8.727273" ||
-		got.Position != "938.181818" || got.Average != "107.5" || got.ExposurePercent != "11.727273%" || got.LossPercent != "3%" ||
+	if err != nil || got.Loss != "240" || got.PlannedLoss != "239.99998" || got.Quantity != "8.727272" ||
+		got.Position != "938.18174" || got.Average != "107.5" || got.ExposurePercent != "11.727272%" || got.LossPercent != "3%" ||
 		!slices.Equal(got.TargetR, []string{"0.818182", "1.909091"}) || got.Blended != "1.472727" || !got.Warn ||
 		got.RiskWarning != "근거가 여러 개 겹칠 때만" {
 		t.Fatalf("full sizing = %+v, %v", got, err)
 	}
 	wantLevels := [3]journalSizingLevelAmounts{
-		{"1", "2.181818", "196.363636"}, {"2", "2.181818", "261.818182"}, {"3", "4.363636", "480"},
+		{"1", "2.181818", "196.36362"}, {"2", "2.181818", "261.81816"}, {"3", "4.363636", "479.99996"},
 	}
-	if got.Levels != wantLevels || got.Half == nil || got.Half.PlannedLoss != "120" ||
-		got.Half.Quantity != "4.363636" || got.Half.Position != "469.090909" ||
+	if got.Levels != wantLevels || got.Half == nil || got.Half.PlannedLoss != "119.99999" ||
+		got.Half.Quantity != "4.363636" || got.Half.Position != "469.09087" ||
 		got.Half.LossPercent != "1.5%" || got.Half.ExposurePercent != "5.863636%" {
 		t.Fatalf("levels = %+v, half = %+v", got.Levels, got.Half)
 	}
 
 	in.FilledOnly = true
 	filled, err := calculateJournalSizing(in)
-	if err != nil || filled.Loss != "240" || filled.PlannedLoss != "152.727273" || filled.Quantity != "6.545455" ||
-		filled.Position != "676.363636" || filled.Average != "103.333333" ||
+	if err != nil || filled.Loss != "240" || filled.PlannedLoss != "152.72726" || filled.Quantity != "6.545454" ||
+		filled.Position != "676.36358" || filled.Average != "103.333333" ||
 		filled.ExposurePercent != "8.454545%" || filled.LossPercent != "1.909091%" ||
 		!slices.Equal(filled.TargetR, []string{"1.142857", "2.428571"}) || filled.Blended != "1.914286" || filled.Warn ||
 		filled.Levels[0] != got.Levels[0] || filled.Levels[1].Quantity != "" || filled.Levels[2] != got.Levels[2] ||
-		filled.Half == nil || filled.Half.PlannedLoss != "76.363636" || filled.Half.Position != "338.181818" {
+		filled.Half == nil || filled.Half.PlannedLoss != "76.36363" || filled.Half.Position != "338.18179" {
 		t.Fatalf("filled sizing = %+v, %v", filled, err)
 	}
+	in.Account, in.FilledOnly = "11000", false
+	exact, err := calculateJournalSizing(in)
+	if err != nil || exact.Loss != "330" || exact.PlannedLoss != exact.Loss {
+		t.Fatalf("exact lot plan = %+v, %v", exact, err)
+	}
+	in.FilledOnly = true
 	in.Levels[0].Filled, in.Levels[2].Filled = false, false
 	if _, err := calculateJournalSizing(in); err == nil {
 		t.Fatal("accepted filled-only sizing without any fill")
@@ -60,8 +66,8 @@ func TestJournalSplitSizingShortDecimals(t *testing.T) {
 		Targets: [3]journalSizingTarget{{"0.01", "100"}},
 	}
 	got, err := calculateJournalSizing(in)
-	if err != nil || got.Average != "0.27" || got.Quantity != "7.692308" || got.Position != "2.076923" ||
-		got.PlannedLoss != "1" || !slices.Equal(got.TargetR, []string{"2"}) {
+	if err != nil || got.Average != "0.27" || got.Quantity != "7.692307" || got.Position != "2.0769229" ||
+		got.PlannedLoss != "0.9999999" || !slices.Equal(got.TargetR, []string{"2"}) {
 		t.Fatalf("short sizing = %+v, %v", got, err)
 	}
 	in.Levels[0].Price = "0.41"
@@ -152,7 +158,7 @@ func TestJournalCalculatorSplitPage(t *testing.T) {
 		t.Fatalf("calculator HTML = %d %s", html.Code, html.Body)
 	}
 	requireText(t, html.Body.String(), "계좌 노출률 (포지션 금액 ÷ 계좌 규모)", "계좌 손실률 (예상 손실 ÷ 계좌 규모)",
-		"8.454545%", "1.909091%", "103.333333", "76.363636", "<h2>절반 비중</h2>",
+		"8.454545%", "1.909091%", "103.333333", "76.36363", "<h2>절반 비중</h2>",
 		`data-level="1" hidden`, "근거가 여러 개 겹칠 때만")
 	form.Set("risk", "5.1")
 	rec := post("application/json")
@@ -160,5 +166,38 @@ func TestJournalCalculatorSplitPage(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != 422 || page.Result != nil ||
 		page.Error != "위험 비율은 5%를 초과할 수 없습니다." {
 		t.Fatalf("calculator refused result = %d %s (%v)", rec.Code, rec.Body, err)
+	}
+}
+
+func TestJournalSplitDisplayedQuantitiesRespectLossCap(t *testing.T) {
+	in := journalSizingInput{
+		Account: "100", Risk: "5", Stop: "1",
+		Levels: [3]journalSizingLevel{{Price: "4500001", Filled: true}, {Price: "4500002"}},
+	}
+	for _, filledOnly := range []bool{false, true} {
+		in.FilledOnly = filledOnly
+		got, err := calculateJournalSizing(in)
+		if err != nil || got.Loss != "5" || got.PlannedLoss != "0" || got.Quantity != "0" ||
+			got.Position != "0" || got.LossPercent != "0%" || got.Levels[0].Quantity != "0" ||
+			(!filledOnly && got.Levels[1].Quantity != "0") {
+			t.Errorf("filled only = %t: sizing = %+v, %v", filledOnly, got, err)
+		}
+	}
+}
+
+func TestJournalSplitTotalsUseDisplayedQuantities(t *testing.T) {
+	in := journalSizingInput{
+		Account: "100", Risk: "4", Stop: "1",
+		Levels:  [3]journalSizingLevel{{Price: "1000001", Weight: "1"}, {Price: "2000001", Weight: "2", Filled: true}},
+		Targets: [3]journalSizingTarget{{"6000001", "100"}},
+	}
+	for _, filledOnly := range []bool{false, true} {
+		in.FilledOnly = filledOnly
+		got, err := calculateJournalSizing(in)
+		if err != nil || got.Loss != "4" || got.PlannedLoss != "2" || got.Quantity != "0.000001" ||
+			got.Position != "2.000001" || got.Average != "2000001" || got.LossPercent != "2%" ||
+			!slices.Equal(got.TargetR, []string{"2"}) {
+			t.Errorf("filled only = %t: sizing = %+v, %v", filledOnly, got, err)
+		}
 	}
 }

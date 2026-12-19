@@ -146,6 +146,7 @@ func journalEntryPlan(in journalSizingInput, stop *big.Rat) (sizingPlan, error) 
 func (p sizingPlan) amounts(budget, account *big.Rat, filledOnly bool) (journalSizingAmounts, *big.Rat) {
 	// Allocate the entire budget before selecting the filled levels.
 	perWeight := new(big.Rat).Quo(budget, &p.weightedDistance)
+	scale := big.NewRat(1_000_000, 1)
 	out := emptySizingAmounts()
 	var quantity, position, loss big.Rat
 	var included bool
@@ -154,13 +155,10 @@ func (p sizingPlan) amounts(budget, account *big.Rat, filledOnly bool) (journalS
 			continue
 		}
 		qty := new(big.Rat).Mul(perWeight, level.weight)
-		if len(p.levels) == 1 {
-			// Preserve the calculator's existing six-decimal single-entry lot.
-			scale := big.NewRat(1_000_000, 1)
-			qty.Mul(qty, scale)
-			qty.SetInt(new(big.Int).Quo(qty.Num(), qty.Denom()))
-			qty.Quo(qty, scale)
-		}
+		// Use the same six-decimal executable quantity for display and all totals.
+		qty.Mul(qty, scale)
+		qty.SetInt(new(big.Int).Quo(qty.Num(), qty.Denom()))
+		qty.Quo(qty, scale)
 		notional := new(big.Rat).Mul(qty, level.price)
 		out.Levels[level.index].Quantity = rrText(qty)
 		out.Levels[level.index].Position = rrText(notional)
@@ -178,7 +176,10 @@ func (p sizingPlan) amounts(budget, account *big.Rat, filledOnly bool) (journalS
 		return out, new(big.Rat).Quo(&position, &quantity)
 	}
 	// The single-entry lot can round to zero while its planned price still has an R.
-	return out, p.levels[0].price
+	if len(p.levels) == 1 {
+		return out, p.levels[0].price
+	}
+	return out, nil
 }
 
 func calculateJournalSizing(in journalSizingInput) (journalSizingResult, error) {
@@ -201,10 +202,9 @@ func calculateJournalSizing(in journalSizingInput) (journalSizingResult, error) 
 	hundred := big.NewRat(100, 1)
 	budget := new(big.Rat).Quo(new(big.Rat).Mul(account, percent), hundred)
 	amounts, entry := plan.amounts(budget, account, in.FilledOnly)
-	if entry == nil {
+	if amounts.Quantity == "" {
 		return journalSizingResult{}, errors.New("체결된 진입 차수를 한 개 이상 선택하세요.")
 	}
-	distance := new(big.Rat).Sub(entry, stop)
 	out := journalSizingResult{
 		journalSizingAmounts: amounts,
 		Loss:                 rrText(budget), Average: rrText(entry), RiskWarning: boardRiskNote(percent),
@@ -213,6 +213,11 @@ func calculateJournalSizing(in journalSizingInput) (journalSizingResult, error) 
 		half, _ := plan.amounts(new(big.Rat).Quo(budget, big.NewRat(2, 1)), account, in.FilledOnly)
 		out.Half = &half
 	}
+	if entry == nil {
+		out.Average = "—"
+		return out, nil
+	}
+	distance := new(big.Rat).Sub(entry, stop)
 	var weights, blended big.Rat
 	for _, target := range in.Targets {
 		if target.Price == "" && target.Weight == "" {

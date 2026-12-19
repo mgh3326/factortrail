@@ -50,7 +50,7 @@
       {{template "journal-sizing-amounts" .HalfAmounts}}
     </section>
   </div>
-  <p class="muted">단일 진입 수량은 소수점 아래 6자리까지 사용합니다. 분할 진입의 순환소수는 6자리로 반올림해 표시하며, 계산에는 원래 값을 사용합니다.</p>
+  <p class="muted">차수별 수량은 소수점 아래 6자리까지 사용하고 이후 자리는 버립니다. 예상 손실과 평균 진입가는 이 수량으로 계산합니다.</p>
 </div>
 <script defer src="{{asset "journal-calculator.js"}}"></script>
 {{template "end"}}
