@@ -34,6 +34,7 @@ const practiceDateTime = "2006-01-02T15:04"
 
 type practiceView struct {
 	Exit, Save, Next, NextFive, End         string
+	Structure                               string
 	Cursor, CursorText, FirstText, LastText string
 	CanSave                                 bool
 	Message                                 string
@@ -228,6 +229,10 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 
 	now := nowFunc()
 	ctx := r.Context()
+	if r.URL.Query().Get("structure") == "1" {
+		s.chartStructurePractice(w, r, market, symbol, tf)
+		return
+	}
 	p := &practiceView{Exit: chartLink(market, symbol, tf)}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p}
 	in := s.practiceInput(ctx, &v, now)
@@ -262,6 +267,9 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	index := max(0, practiceIndex(in.bars, at))
 	cursor := in.bars[index]
 	p.Cursor, p.CursorText = practiceBarTime(cursor), cursor.At.In(kst).Format(practiceDateTime)
+	if _, ok := s.practice.(structurePracticeStore); ok {
+		p.Structure = structureURL(market, symbol, tf, p.Cursor, p.Cursor)
+	}
 	p.Save = strings.Replace(practiceURL(market, symbol, tf, p.Cursor, 0), "/symbol/chart?", "/symbol/chart/practice?", 1)
 	p.CanSave = s.practice != nil && cursor.Known && !cursor.Partial
 	if index < len(in.bars)-1 {

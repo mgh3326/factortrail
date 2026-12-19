@@ -89,6 +89,9 @@ func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
 			t.Fatalf("append-only guard accepted %s", sql)
 		}
 	}
+	if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.MigrateDown(ctx, "0032_trade_journal_non_entry_regime"); err != nil {
 		t.Fatal(err)
 	}
@@ -114,11 +117,14 @@ func TestJournalPlanMigrationPreservesLegacyEntry(t *testing.T) {
 	}
 	const version = "0031_trade_journal_plans"
 	applied, err := s.Migrate(ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{version, "0032_trade_journal_non_entry_regime"}) {
+	if err != nil || !reflect.DeepEqual(applied, []string{version, "0032_trade_journal_non_entry_regime", structurePracticeMigration}) {
 		t.Fatalf("migrate = %v, %v", applied, err)
 	}
 	for _, down := range []bool{false, true} {
 		if down {
+			if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
+				t.Fatal(err)
+			}
 			if err := s.MigrateDown(ctx, "0032_trade_journal_non_entry_regime"); err != nil {
 				t.Fatal(err)
 			}
@@ -158,6 +164,9 @@ func TestJournalPlanRollbackRefusesEachOperatorRecord(t *testing.T) {
 			}
 			entry, err := s.SaveTradeJournalEntry(ctx, e)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.MigrateDown(ctx, "0032_trade_journal_non_entry_regime"); err != nil {
@@ -292,7 +301,7 @@ func TestJournalRegimeStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration := "0032_trade_journal_non_entry_regime"
-	if applied, err := s.Migrate(ctx); err != nil || !reflect.DeepEqual(applied, []string{migration}) {
+	if applied, err := s.Migrate(ctx); err != nil || !reflect.DeepEqual(applied, []string{migration, structurePracticeMigration}) {
 		t.Fatalf("migrate = %v, %v", applied, err)
 	}
 	e.Regime = "trend"
@@ -318,6 +327,9 @@ func TestJournalRegimeStorage(t *testing.T) {
 	rows, err := s.ListTradeJournalNonEntries(ctx, e.OwnerEmail)
 	if err != nil || len(rows) != 2 || rows[0].Regime != "range" || rows[1].Regime != "unknown" {
 		t.Fatalf("non-entry regimes = %+v, %v", rows, err)
+	}
+	if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
+		t.Fatal(err)
 	}
 	var pgErr *pgconn.PgError
 	if err := s.MigrateDown(ctx, migration); !errors.As(err, &pgErr) || pgErr.Code != "23001" {

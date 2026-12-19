@@ -66,6 +66,7 @@ type chartView struct {
 	// FakeoutErr says why the signals could not be computed.
 	FakeoutErr  string
 	Practice    *practiceView
+	Structure   *structureView
 	PracticeURL string
 	TopDown     *topDownView
 	TopDownURL  string

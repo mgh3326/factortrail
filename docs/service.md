@@ -632,6 +632,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.chart_practice_fakeout TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_channel TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_liquidity_sweep TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.chart_practice_structure TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_top_down TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.quiz_questions TO ft_serve;
@@ -769,6 +770,18 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_liquidity_swe
    AND has_table_privilege('ft_serve', 'factortrail.chart_practice_liquidity_sweep', 'INSERT')
    AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
    AS practice_liquidity_sweep_ready;
+```
+
+### 구조 연습 배포
+
+구조 연습 지원 이미지로 승격하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0033_chart_practice_structure`을 적용합니다. 실제 serve DSN의 역할에 아래 권한을 부여하고 `practice_structure_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다. 예시 역할은 `ft_serve`입니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.chart_practice_structure TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', 'SELECT')
+   AND has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', 'INSERT')
+   AND has_sequence_privilege('ft_serve', 'factortrail.chart_practice_id_seq', 'USAGE')
+   AS practice_structure_ready;
 ```
 
 ### 차트 문제 (hk 9182, hk 9290)
