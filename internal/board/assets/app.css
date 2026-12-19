@@ -546,3 +546,5 @@ header nav { display: flex; gap: 1rem; }
   .quiz-chart { position: sticky; top: 0; z-index: 2; }
   .quiz-chart-canvas { height: min(300px, 40vh); }
 }
+
+.journal-setup-scroll .movers-table { min-width: 76rem; }

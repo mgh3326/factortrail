@@ -59,10 +59,26 @@
 {{template "journal-navigation"}}
 <section class="movers">
   <h2>설정 태그 조합</h2>
-  {{if .Setups}}<div class="movers-scroll"><table class="movers-table">
-    <thead><tr><th scope="col">태그</th><th scope="col">거래 수</th><th scope="col">승률</th><th scope="col">평균 R</th><th scope="col">평균 수익률</th><th scope="col">신뢰도</th></tr></thead>
-    <tbody>{{range .Setups}}<tr><th scope="row">{{.Tags}}</th><td>{{.Count}}</td><td>{{.WinRate}}</td><td>{{.AvgR}}</td><td>{{.AvgReturn}}</td><td>{{.Reliability}}</td></tr>{{end}}</tbody>
-  </table></div>{{else}}<p class="muted">거래가 5건 이상인 태그 조합이 없습니다.</p>{{end}}
+  <form method="get" action="/journal/analysis" class="chart-pos-form">
+    {{template "journal-regime-field" .Regimes}} <button type="submit">적용</button>
+  </form>
+  {{if .Setups}}<div class="movers-scroll journal-setup-scroll" tabindex="0" role="region" aria-label="설정 태그 조합"><table class="movers-table">
+    <thead><tr>
+      <th scope="col">태그</th><th scope="col">시장 국면</th>
+      <th scope="col">후보</th><th scope="col">진입</th><th scope="col">기준 준수 미진입</th><th scope="col">놓친 진입</th>
+      <th scope="col">승</th><th scope="col">패</th><th scope="col">본전</th><th scope="col">가격 기준 승률</th>
+      <th scope="col">평균 가격 R</th><th scope="col">평균 순 R</th><th scope="col">평균 수익률</th><th scope="col">신뢰도</th>
+      <th scope="col">최근 10건</th><th scope="col">이전</th><th scope="col">성과 변화</th>
+    </tr></thead>
+    <tbody>{{range .Setups}}<tr>
+      <th scope="row">{{.Tags}}</th><td>{{.RegimeLabel}}</td>
+      <td>{{.Candidates}}</td><td>{{.Taken}}</td><td>{{.Skips}}</td><td>{{.Missed}}</td>
+      <td>{{.Wins}}</td><td>{{.Losses}}</td><td>{{.Breakeven}}</td><td>{{.WinRate}}</td>
+      <td>{{.AvgR}}</td><td>{{.AvgNetR}}</td><td>{{.AvgReturn}}</td><td>{{.Reliability}}</td>
+      <td>{{.RecentR}} <small>순 R {{.RecentKnown}} / {{.RecentCount}}건</small></td><td>{{.EarlierR}} <small>순 R {{.EarlierKnown}} / {{.EarlierCount}}건</small></td>
+      <td>{{if .Declining}}최근 하락{{else}}—{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<p class="muted">표시할 태그 조합이 없습니다. 전체 거래 기록이 5건 이상인 조합을 집계합니다.</p>{{end}}
 </section>
 {{if .ShowCycle}}
 <section class="movers">

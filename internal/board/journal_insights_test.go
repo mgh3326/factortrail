@@ -284,3 +284,139 @@ func TestJournalDashboardPlotsLargeRealizedPnL(t *testing.T) {
 		t.Fatalf("SVG points = %q", points)
 	}
 }
+
+func TestJournalSetupNetOutcomesAndCandidates(t *testing.T) {
+	var entries []predictions.TradeJournalEntry
+	for i, pnl := range []string{"10", "-10", "9", "-9", "0", "500"} {
+		e := handlerJournalEntry(int64(i+1), "SYNTH")
+		e.SetupTags, e.Regime, e.PnL = []string{"B", "A", "A"}, "trend", pnl
+		if i == 5 {
+			e.Quantity = ""
+		}
+		entries = append(entries, e)
+	}
+	open := entries[0]
+	open.ExitPrice, open.PnL = "", ""
+	deleted := entries[1]
+	deleted.Deleted = true
+	entries = append(entries, open, deleted)
+	for i := range 5 {
+		e := handlerJournalEntry(int64(i+20), "SYNTH")
+		e.SetupTags, e.Regime, e.PnL, e.ExitPrice = []string{"C"}, "range", "100", "90"
+		entries = append(entries, e)
+	}
+	nonEntries := []predictions.TradeJournalNonEntry{
+		{SetupTags: []string{"B", "A", "extra"}, Regime: "trend", Reason: "rule_kept_skip"},
+		{SetupTags: []string{"A", "B"}, Regime: "trend", Reason: "missed"},
+		{SetupTags: []string{"A", "B"}, Regime: "range", Reason: "other"},
+		{SetupTags: []string{"A"}, Reason: "missed"},
+	}
+	all := journalSetupAnalysis(entries, nonEntries, "")
+	if len(all) == 0 || all[0].Tags != "C" || all[0].AvgNetR != "1R" || all[0].AvgR != "-1R" {
+		t.Fatalf("expected net R ranking ahead of price R ranking: %+v", all)
+	}
+	want := map[string][4]int{"전체": {9, 6, 1, 1}, "추세": {8, 6, 1, 1}, "횡보": {1, 0, 0, 0}}
+	for _, row := range all {
+		if row.Tags != "A · B" {
+			continue
+		}
+		if got := [4]int{row.Candidates, row.Taken, row.Skips, row.Missed}; got != want[row.RegimeLabel] {
+			t.Errorf("candidate totals in %q = %v", row.RegimeLabel, got)
+		}
+		if row.Taken > 0 && (row.Wins != 1 || row.Losses != 1 || row.Breakeven != 3 || row.AvgNetR != "0R") {
+			t.Errorf("net outcomes: %+v", row)
+		}
+		delete(want, row.RegimeLabel)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing regime rows: %v", want)
+	}
+	rows := journalSetupAnalysis(entries, nonEntries, "unknown")
+	if len(rows) != 1 || rows[0].Tags != "A" || rows[0].Candidates != 1 || rows[0].Missed != 1 || rows[0].AvgNetR != "—" {
+		t.Fatalf("unknown regime filter: %+v", rows)
+	}
+}
+
+func TestJournalSetupPeriodDecline(t *testing.T) {
+	for _, tc := range []struct {
+		name, recentPnL, recentR string
+		earlier                  int
+		declining                bool
+	}{
+		{"more than half R", "49", "0.49R", 5, true},
+		{"exactly half R", "50", "0.5R", 5, false},
+		{"earlier sample too small", "0", "0R", 4, false},
+		{"net R unavailable", "", "—", 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var entries []predictions.TradeJournalEntry
+			for i := range 10 + tc.earlier {
+				e := handlerJournalEntry(int64(30-i), "SYNTH")
+				at := e.OpenedAt.Add(time.Duration(i) * time.Hour)
+				e.ClosedAt, e.PnL = &at, "100"
+				e.Regime = "range"
+				if i >= tc.earlier {
+					e.PnL = tc.recentPnL
+					if e.PnL == "" {
+						e.Quantity = ""
+					}
+				}
+				entries = append(entries, e)
+			}
+			rows := journalSetupAnalysis(entries, nil, "range")
+			if len(rows) != 1 {
+				t.Fatalf("rows: %+v", rows)
+			}
+			row := rows[0]
+			if row.RecentR != tc.recentR || row.EarlierR != "1R" || row.RecentCount != 10 ||
+				row.EarlierCount != tc.earlier || row.Declining != tc.declining {
+				t.Errorf("period split: %+v", row)
+			}
+		})
+	}
+}
+
+func TestJournalSetupDeclineRequiresMeasuredSamples(t *testing.T) {
+	for _, tc := range []struct{ recent, earlier int }{{4, 5}, {5, 4}, {5, 5}} {
+		var entries []predictions.TradeJournalEntry
+		for i := range 15 {
+			e := handlerJournalEntry(int64(i+1), "SYNTH")
+			if i < 5 {
+				e.PnL = "100"
+				if i >= tc.earlier {
+					e.Quantity = ""
+				}
+			} else {
+				e.PnL = "0"
+				if i >= 5+tc.recent {
+					e.Quantity = ""
+				}
+			}
+			entries = append(entries, e)
+		}
+		rows := journalSetupAnalysis(entries, nil, "unknown")
+		if len(rows) != 1 || rows[0].RecentKnown != tc.recent || rows[0].EarlierKnown != tc.earlier ||
+			rows[0].Declining != (tc.recent >= 5 && tc.earlier >= 5) {
+			t.Fatalf("decline for measured counts %+v: %+v", tc, rows)
+		}
+	}
+}
+
+func TestJournalSetupRetainsOpenEntriesForEligibility(t *testing.T) {
+	var entries []predictions.TradeJournalEntry
+	for i := range 5 {
+		e := handlerJournalEntry(int64(i+1), "SYNTH")
+		e.SetupTags = []string{"setup"}
+		if i == 4 {
+			e.ExitPrice = ""
+		}
+		entries = append(entries, e)
+	}
+	rows := journalSetupAnalysis(entries, []predictions.TradeJournalNonEntry{
+		{SetupTags: []string{"setup"}, Reason: "rule_kept_skip"},
+	}, "unknown")
+	if len(rows) != 1 || rows[0].Count != 5 || rows[0].Taken != 4 || rows[0].Candidates != 5 ||
+		rows[0].RecentCount != 4 || rows[0].Skips != 1 {
+		t.Fatalf("open entry eligibility with closed-only candidate arithmetic: %+v", rows)
+	}
+}

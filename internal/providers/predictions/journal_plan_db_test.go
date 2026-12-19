@@ -89,8 +89,14 @@ func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
 			t.Fatalf("append-only guard accepted %s", sql)
 		}
 	}
+	if err := s.MigrateDown(ctx, "0032_trade_journal_non_entry_regime"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.MigrateDown(ctx, "0031_trade_journal_plans"); err == nil {
 		t.Fatal("rollback accepted an entry with operator metadata")
+	}
+	if _, err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
 	}
 	rows, err = s.ListTradeJournalNonEntries(ctx, e.OwnerEmail)
 	if err != nil || len(rows) != 1 {
@@ -108,11 +114,14 @@ func TestJournalPlanMigrationPreservesLegacyEntry(t *testing.T) {
 	}
 	const version = "0031_trade_journal_plans"
 	applied, err := s.Migrate(ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{version}) {
+	if err != nil || !reflect.DeepEqual(applied, []string{version, "0032_trade_journal_non_entry_regime"}) {
 		t.Fatalf("migrate = %v, %v", applied, err)
 	}
 	for _, down := range []bool{false, true} {
 		if down {
+			if err := s.MigrateDown(ctx, "0032_trade_journal_non_entry_regime"); err != nil {
+				t.Fatal(err)
+			}
 			if err := s.MigrateDown(ctx, version); err != nil {
 				t.Fatal(err)
 			}
@@ -151,12 +160,18 @@ func TestJournalPlanRollbackRefusesEachOperatorRecord(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := s.MigrateDown(ctx, "0032_trade_journal_non_entry_regime"); err != nil {
+				t.Fatal(err)
+			}
 			if err := s.MigrateDown(ctx, version); err == nil {
 				t.Fatal("rollback discarded operator records")
 			}
 			got, err := s.GetTradeJournalEntry(ctx, e.OwnerEmail, entry.EntryID)
 			if err != nil || !reflect.DeepEqual(got, entry) {
 				t.Fatalf("failed rollback changed entry: %+v, %v", got, err)
+			}
+			if _, err := s.Migrate(ctx); err != nil {
+				t.Fatal(err)
 			}
 			records, err := s.ListTradeJournalNonEntries(ctx, e.OwnerEmail)
 			if err != nil || (len(records) == 1) != (kind == "non-entry") {
@@ -264,5 +279,78 @@ func TestJournalSchemaRejectsNullEntryPriceWithSplitPlan(t *testing.T) {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "23502" || pgErr.ColumnName != "entry_price" {
 		t.Fatalf("NULL entry price with split plan: %v", err)
+	}
+}
+
+func TestJournalRegimeStorage(t *testing.T) {
+	s, _ := migratedThrough(t, "0031_trade_journal_plans")
+	ctx := context.Background()
+	e := journalDBRow()
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.trade_journal_non_entries
+		(owner_email, symbol, tf, considered_at, setup_tags, reason, note)
+		VALUES ($1, $2, '1h', $3, ARRAY[]::text[], 'missed', '')`, e.OwnerEmail, e.Symbol, e.OpenedAt); err != nil {
+		t.Fatal(err)
+	}
+	migration := "0032_trade_journal_non_entry_regime"
+	if applied, err := s.Migrate(ctx); err != nil || !reflect.DeepEqual(applied, []string{migration}) {
+		t.Fatalf("migrate = %v, %v", applied, err)
+	}
+	e.Regime = "trend"
+	first, err := s.SaveTradeJournalEntry(ctx, e)
+	if err != nil || first.Regime != "trend" {
+		t.Fatalf("create regime = %q, %v", first.Regime, err)
+	}
+	first.Regime = "unknown"
+	current, err := s.SaveTradeJournalEntry(ctx, first)
+	if err != nil || current.Regime != "unknown" {
+		t.Fatalf("clear regime = %q, %v", current.Regime, err)
+	}
+	var original string
+	if err := s.pool.QueryRow(ctx, `SELECT operator_metadata->>'regime' FROM factortrail.trade_journal_entries
+		WHERE entry_id = $1 AND version = 1`, first.EntryID).Scan(&original); err != nil || original != "trend" {
+		t.Fatalf("original regime = %q, %v", original, err)
+	}
+	skip, err := s.AppendTradeJournalNonEntry(ctx, TradeJournalNonEntry{OwnerEmail: e.OwnerEmail,
+		Symbol: e.Symbol, TF: "1h", ConsideredAt: e.OpenedAt, Reason: "rule_kept_skip", Regime: "range"})
+	if err != nil || skip.Regime != "range" {
+		t.Fatalf("non-entry regime = %q, %v", skip.Regime, err)
+	}
+	rows, err := s.ListTradeJournalNonEntries(ctx, e.OwnerEmail)
+	if err != nil || len(rows) != 2 || rows[0].Regime != "range" || rows[1].Regime != "unknown" {
+		t.Fatalf("non-entry regimes = %+v, %v", rows, err)
+	}
+	var pgErr *pgconn.PgError
+	if err := s.MigrateDown(ctx, migration); !errors.As(err, &pgErr) || pgErr.Code != "23001" {
+		t.Fatalf("classified non-entry rollback = %v", err)
+	}
+}
+
+func TestJournalLegacyWriterPreservesRegimeWithPlan(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	e := journalDBRow()
+	e.Regime, e.PlanUpdate = "trend", &TradeJournalPlanSizing{PlannedR: "2"}
+	first, err := s.SaveTradeJournalEntry(ctx, e)
+	if err != nil || first.Plan == nil {
+		t.Fatalf("create classified plan: %+v, %v", first, err)
+	}
+	// The preceding deployed writer serializes the plan but omits regime.
+	_, err = s.pool.Exec(ctx, `INSERT INTO factortrail.trade_journal_entries
+		(entry_id, version, owner_email, source, market, symbol, side, opened_at, closed_at,
+		 entry_price, exit_price, initial_stop, quantity, fee, currency, operator_metadata)
+		SELECT entry_id, version+1, owner_email, source, market, symbol, side, opened_at, closed_at,
+		       entry_price, exit_price, initial_stop, quantity, fee, currency, operator_metadata - 'regime'
+		FROM factortrail.trade_journal_entries WHERE entry_id = $1 AND version = 1`, first.EntryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetTradeJournalEntry(ctx, e.OwnerEmail, first.EntryID)
+	if err != nil || got.Version != 2 || got.Regime != "trend" || !reflect.DeepEqual(got.Plan, first.Plan) {
+		t.Fatalf("legacy write lost plan or regime: %+v, %v", got, err)
+	}
+	got.Regime = "unknown"
+	cleared, err := s.SaveTradeJournalEntry(ctx, got)
+	if err != nil || cleared.Regime != "unknown" {
+		t.Fatalf("explicit clear = %q, %v", cleared.Regime, err)
 	}
 }

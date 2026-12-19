@@ -53,68 +53,246 @@ func (m *journalMetrics) WinRate() string {
 	return journalMetricText(journalAverage(big.NewRat(int64(m.wins)*100, 1), m.results), "%")
 }
 
+type journalSetupKey [3]string
+
+func journalSetupKeys(labels []string) []journalSetupKey {
+	tags := slices.Clone(labels)
+	slices.Sort(tags)
+	tags = slices.Compact(tags)
+	var keys []journalSetupKey
+	for i, a := range tags {
+		keys = append(keys, journalSetupKey{a})
+		for j, b := range tags[i+1:] {
+			keys = append(keys, journalSetupKey{a, b})
+			for _, c := range tags[i+j+2:] {
+				keys = append(keys, journalSetupKey{a, b, c})
+			}
+		}
+	}
+	return keys
+}
+
 type journalSetupRow struct {
 	Tags, Reliability, AvgR, AvgReturn string
 	Count                              int
 	WinRate                            string
+	key                                journalSetupKey
 	r                                  *big.Rat
 }
 
+func journalSetupPriceRow(key journalSetupKey, m *journalMetrics) journalSetupRow {
+	reliability := "참고"
+	switch {
+	case m.count >= 20:
+		reliability = "높음"
+	case m.count >= 10:
+		reliability = "보통"
+	}
+	r := journalAverage(&m.sumR, m.knownR)
+	tags := strings.TrimRight(strings.Join(key[:], "\x00"), "\x00")
+	return journalSetupRow{
+		key: key, Tags: journalTagText(strings.Split(tags, "\x00")), Reliability: reliability,
+		Count: m.count, WinRate: m.WinRate(), r: r, AvgR: journalMetricText(r, "R"),
+		AvgReturn: journalMetricText(journalAverage(&m.sumReturn, m.knownReturn), "%"),
+	}
+}
+
 func journalSetups(entries []predictions.TradeJournalEntry) []journalSetupRow {
-	combinations := make(map[[3]string]*journalMetrics)
+	combinations := make(map[journalSetupKey]*journalMetrics)
 	for _, entry := range entries {
-		tags := slices.Clone(entry.SetupTags)
-		slices.Sort(tags)
-		tags = slices.Compact(tags)
 		d := predictions.DeriveTradeJournal(entry)
-		add := func(key [3]string) {
+		for _, key := range journalSetupKeys(entry.SetupTags) {
 			if combinations[key] == nil {
 				combinations[key] = new(journalMetrics)
 			}
 			combinations[key].add(d)
 		}
-		for i, a := range tags {
-			add([3]string{a})
-			for j, b := range tags[i+1:] {
-				add([3]string{a, b})
-				for _, c := range tags[i+j+2:] {
-					add([3]string{a, b, c})
+	}
+	var rows []journalSetupRow
+	for key, m := range combinations {
+		if m.count >= 5 {
+			rows = append(rows, journalSetupPriceRow(key, m))
+		}
+	}
+	slices.SortFunc(rows, func(a, b journalSetupRow) int {
+		if ranking := journalRankR(a.r, b.r); ranking != 0 {
+			return ranking
+		}
+		return cmp.Compare(a.Tags, b.Tags)
+	})
+	return rows
+}
+
+func journalRankR(a, b *big.Rat) int {
+	switch {
+	case a != nil && b != nil:
+		return b.Cmp(a)
+	case a != nil:
+		return -1
+	case b != nil:
+		return 1
+	default:
+		return 0
+	}
+}
+
+type journalSetupPeriod struct {
+	count, known int
+	sum          big.Rat
+}
+
+func (p *journalSetupPeriod) add(r *big.Rat) {
+	p.count++
+	if r != nil {
+		p.known++
+		p.sum.Add(&p.sum, r)
+	}
+}
+
+func (p *journalSetupPeriod) average() *big.Rat {
+	return journalAverage(&p.sum, p.known)
+}
+
+type journalSetupStats struct {
+	price                   journalMetrics
+	recent, earlier         journalSetupPeriod
+	wins, losses, breakeven int
+	skips, missed, other    int
+}
+
+func (s *journalSetupStats) add(d predictions.TradeJournalDerived) {
+	period := &s.recent
+	if period.count >= 10 {
+		period = &s.earlier
+	}
+	period.add(d.NetR)
+	if d.NetR == nil {
+		return
+	}
+	band := big.NewRat(1, 10)
+	switch {
+	case d.NetR.Cmp(band) >= 0:
+		s.wins++
+	case d.NetR.Cmp(band.Neg(band)) <= 0:
+		s.losses++
+	default:
+		s.breakeven++
+	}
+}
+
+type journalSetupAnalysisRow struct {
+	journalSetupRow
+	RegimeLabel, AvgNetR, RecentR, EarlierR              string
+	Candidates, Taken, Skips, Missed                     int
+	Wins, Losses, Breakeven                              int
+	RecentCount, EarlierCount, RecentKnown, EarlierKnown int
+	Declining                                            bool
+	netR                                                 *big.Rat
+}
+
+func (s *journalSetupStats) row(price journalSetupRow, regimeLabel string) journalSetupAnalysisRow {
+	recent, earlier := s.recent.average(), s.earlier.average()
+	total := new(big.Rat).Add(&s.recent.sum, &s.earlier.sum)
+	net := journalAverage(total, s.recent.known+s.earlier.known)
+	declining := s.recent.known >= 5 && s.earlier.known >= 5 &&
+		new(big.Rat).Sub(earlier, recent).Cmp(big.NewRat(1, 2)) > 0
+	return journalSetupAnalysisRow{
+		journalSetupRow: price, RegimeLabel: regimeLabel, netR: net, AvgNetR: journalMetricText(net, "R"),
+		Candidates: s.recent.count + s.earlier.count + s.skips + s.missed + s.other, Taken: s.recent.count + s.earlier.count, Skips: s.skips, Missed: s.missed,
+		Wins: s.wins, Losses: s.losses, Breakeven: s.breakeven,
+		RecentCount: s.recent.count, EarlierCount: s.earlier.count, RecentKnown: s.recent.known, EarlierKnown: s.earlier.known, Declining: declining,
+		RecentR: journalMetricText(recent, "R"), EarlierR: journalMetricText(earlier, "R"),
+	}
+}
+
+func journalSetupAnalysis(entries []predictions.TradeJournalEntry, nonEntries []predictions.TradeJournalNonEntry, filter string) []journalSetupAnalysisRow {
+	var closed, recorded []predictions.TradeJournalEntry
+	for _, e := range entries {
+		if e.Deleted {
+			continue
+		}
+		recorded = append(recorded, e)
+		if e.ClosedAt != nil || e.ExitPrice != "" || e.PnL != "" {
+			closed = append(closed, e)
+		}
+	}
+	realizedAt := func(e predictions.TradeJournalEntry) time.Time {
+		if e.ClosedAt != nil {
+			return *e.ClosedAt
+		}
+		return e.OpenedAt
+	}
+	slices.SortFunc(closed, func(a, b predictions.TradeJournalEntry) int {
+		if order := realizedAt(b).Compare(realizedAt(a)); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.EntryID, a.EntryID)
+	})
+
+	type group struct {
+		key    journalSetupKey
+		regime string
+	}
+	stats := make(map[group]*journalSetupStats)
+	get := func(key journalSetupKey, regime string) *journalSetupStats {
+		g := group{key, regime}
+		if stats[g] == nil {
+			stats[g] = new(journalSetupStats)
+		}
+		return stats[g]
+	}
+	for _, e := range recorded {
+		d := predictions.DeriveTradeJournal(e)
+		regime := predictions.TradeJournalRegimeOrUnknown(e.Regime)
+		for _, key := range journalSetupKeys(e.SetupTags) {
+			get(key, regime).price.add(d)
+		}
+	}
+	for _, e := range closed {
+		d := predictions.DeriveTradeJournal(e)
+		regime := predictions.TradeJournalRegimeOrUnknown(e.Regime)
+		for _, key := range journalSetupKeys(e.SetupTags) {
+			get(key, "").add(d)
+			get(key, regime).add(d)
+		}
+	}
+	for _, e := range nonEntries {
+		regime := predictions.TradeJournalRegimeOrUnknown(e.Regime)
+		for _, key := range journalSetupKeys(e.SetupTags) {
+			for _, bucket := range []string{"", regime} {
+				s := get(key, bucket)
+				switch e.Reason {
+				case "rule_kept_skip":
+					s.skips++
+				case "missed":
+					s.missed++
+				default:
+					s.other++
 				}
 			}
 		}
 	}
-	var rows []journalSetupRow
-	for key, m := range combinations {
-		if m.count < 5 {
-			continue
+
+	var rows []journalSetupAnalysisRow
+	for _, price := range journalSetups(recorded) {
+		if filter == "" {
+			rows = append(rows, get(price.key, "").row(price, "전체"))
 		}
-		reliability := "참고"
-		switch {
-		case m.count >= 20:
-			reliability = "높음"
-		case m.count >= 10:
-			reliability = "보통"
-		}
-		r := journalAverage(&m.sumR, m.knownR)
-		tags := strings.TrimRight(strings.Join(key[:], "\x00"), "\x00")
-		rows = append(rows, journalSetupRow{
-			Tags: journalTagText(strings.Split(tags, "\x00")), Reliability: reliability,
-			Count: m.count, WinRate: m.WinRate(), r: r, AvgR: journalMetricText(r, "R"),
-			AvgReturn: journalMetricText(journalAverage(&m.sumReturn, m.knownReturn), "%"),
-		})
-	}
-	slices.SortFunc(rows, func(a, b journalSetupRow) int {
-		switch {
-		case a.r != nil && b.r != nil:
-			if ranking := b.r.Cmp(a.r); ranking != 0 {
-				return ranking
+		for _, regime := range predictions.TradeJournalRegimes() {
+			s := stats[group{price.key, regime}]
+			if s != nil && (filter == "" || filter == regime) {
+				rows = append(rows, s.row(journalSetupPriceRow(price.key, &s.price), journalRegimeLabels[regime]))
 			}
-		case a.r != nil:
-			return -1
-		case b.r != nil:
-			return 1
 		}
-		return cmp.Compare(a.Tags, b.Tags)
+	}
+	slices.SortFunc(rows, func(a, b journalSetupAnalysisRow) int {
+		if ranking := journalRankR(a.netR, b.netR); ranking != 0 {
+			return ranking
+		}
+		if tags := cmp.Compare(a.Tags, b.Tags); tags != 0 {
+			return tags
+		}
+		return cmp.Compare(a.RegimeLabel, b.RegimeLabel)
 	})
 	return rows
 }

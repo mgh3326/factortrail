@@ -26,10 +26,10 @@ func journalNonEntryRow(e predictions.TradeJournalNonEntry) journalRowView {
 }
 
 type journalNonEntryPage struct {
-	Record          predictions.TradeJournalNonEntry
-	TimeText, Error string
-	Frames, Reasons []journalChoice
-	Tags            []journalTagChoice
+	Record                   predictions.TradeJournalNonEntry
+	TimeText, Error          string
+	Frames, Reasons, Regimes []journalChoice
+	Tags                     []journalTagChoice
 }
 
 func (s server) journalNonEntry(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +59,7 @@ func (s server) journalNonEntry(w http.ResponseWriter, r *http.Request) {
 		page.Record.Symbol = strings.TrimSpace(r.PostForm.Get("symbol"))
 		page.Record.TF = r.PostForm.Get("tf")
 		page.Record.Reason = r.PostForm.Get("reason")
+		page.Record.Regime = r.PostForm.Get("regime")
 		page.Record.Note = strings.TrimSpace(r.PostForm.Get("note"))
 		page.Record.SetupTags = r.PostForm["setup_tags"]
 		if err != nil {
@@ -79,6 +80,7 @@ func (s server) journalNonEntry(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		page.Error, status = "태그를 불러오지 못했습니다.", http.StatusServiceUnavailable
 	}
+	page.Regimes = journalRegimeOptions(predictions.TradeJournalRegimeOrUnknown(page.Record.Regime))
 	page.Tags = journalTagChoices(page.Record.SetupTags, tags)
 	page.Frames = journalOptions(predictions.TradeJournalNonEntryTimeframes(), func(tf string) string { return tf }, page.Record.TF, "선택")
 	page.Reasons = journalOptions(predictions.TradeJournalNonEntryReasons, journalLabelLookup(journalNonEntryReasonLabels), page.Record.Reason, "선택")

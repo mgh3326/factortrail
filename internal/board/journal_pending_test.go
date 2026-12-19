@@ -636,3 +636,29 @@ func TestPendingRouteAndLink(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestLivePendingNetRRequiresCompleteCostsOrNetPnL(t *testing.T) {
+	for _, tc := range []struct {
+		name, realized, costs string
+		wantNet               bool
+	}{
+		{"missing costs", "null", "null", false},
+		{"partial costs", "null", `{"recorded":{"currency":"KRW","fee":"0","fee_includes_tax":false}}`, false},
+		{"complete zero", "null", `{"recorded":{"currency":"KRW","fee":"0","tax":"0","fee_includes_tax":false}}`, true},
+		{"supplied net pnl", `"10"`, "null", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var row liveTradeRow
+			payload := `{"entry_price":"100","exit_price":"110","quantity":"1","initial_stop":"90",
+				"market":"kr","side":"buy","currency":"KRW","realized_currency":"KRW","realized_amount":` + tc.realized + `,"costs":` + tc.costs + `}`
+			if err := json.Unmarshal([]byte(payload), &row); err != nil {
+				t.Fatal(err)
+			}
+			entry := livePendingItem("owner@example.com", row).Entry
+			d := predictions.DeriveTradeJournal(entry)
+			if (d.NetR != nil) != tc.wantNet || d.PnL == nil {
+				t.Fatalf("cost unknown = %t, net R = %v, PnL = %v", entry.CostUnknown, d.NetR, d.PnL)
+			}
+		})
+	}
+}

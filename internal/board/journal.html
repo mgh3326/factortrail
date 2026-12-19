@@ -183,8 +183,11 @@
   <fieldset class="top-down-fields">
     <legend>수량과 손익</legend>
     <label>수량{{if eq $e.Source "practice"}}(연습은 비워 둘 수 있음){{end}} <input name="quantity" inputmode="decimal" value="{{$e.Quantity}}"{{if eq $e.Source "live"}} required{{end}}></label>
+    {{template "journal-regime-field" .Regimes}}
     <label>수수료 <input name="fee" inputmode="decimal" value="{{$e.Fee}}" required></label>
-    <label>손익(비우면 계산) <input name="pnl" inputmode="decimal" value="{{$e.PnL}}"></label>
+    {{if eq $e.Source "live"}}<input type="hidden" name="cost_status" value="1">
+    <label class="chart-toggle"><input type="checkbox" name="cost_unknown" value="1" {{if $e.CostUnknown}}checked{{end}}> 수수료·세금 일부 미확인</label>{{end}}
+    <label>수수료 차감 후 손익(비우면 계산) <input name="pnl" inputmode="decimal" value="{{$e.PnL}}"></label>
     <p class="muted chart-note">손익을 비우면 청산가·진입가·수량·수수료로 계산합니다. 수익률은 손익 ÷ (진입가 × 수량)입니다.</p>
   </fieldset>
   <fieldset class="top-down-fields">
@@ -301,6 +304,7 @@
     <label>종목 <input name="symbol" maxlength="64" value="{{.Record.Symbol}}" required></label>
     <label>봉 단위 <select name="tf" required>{{range .Frames}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
     <label>검토 시각(KST) <input type="datetime-local" name="considered_at" value="{{.TimeText}}" step="60" required></label>
+    {{template "journal-regime-field" .Regimes}}
     <label>미진입 이유 <select name="reason" required>{{range .Reasons}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
     <label>메모 <textarea name="note" maxlength="2000">{{.Record.Note}}</textarea></label>
   </fieldset>
@@ -315,4 +319,8 @@
 
 {{define "journal-pause"}}
 {{range .}}<p class="empty" role="alert">잠시 멈춤: {{.}} 2회 연속</p>{{end}}
+{{end}}
+
+{{define "journal-regime-field"}}
+<label>시장 국면 <select name="regime">{{range .}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
 {{end}}

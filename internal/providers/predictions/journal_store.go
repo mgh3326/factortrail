@@ -71,6 +71,8 @@ func scanTradeJournalEntry(r tradeJournalScanner) (TradeJournalEntry, error) {
 	if err := json.Unmarshal([]byte(metadataJSON), &meta); err != nil {
 		return TradeJournalEntry{}, err
 	}
+	e.Regime = meta.Regime
+	e.CostUnknown = meta.CostUnknown != nil && *meta.CostUnknown
 	e.Plan, e.PlanLockedAt, e.OperatorReview = meta.Plan, meta.PlanLockedAt, meta.OperatorReview
 	e.OpenedAt = e.OpenedAt.UTC()
 	e.SavedAt = e.SavedAt.UTC()
@@ -124,7 +126,10 @@ func insertTradeJournalVersion(ctx context.Context, tx pgx.Tx, entry TradeJourna
 		entry.Side, entry.OpenedAt.UTC(), closedAt, entry.EntryPrice, entry.ExitPrice, entry.InitialStop,
 		entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
 		entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState, entry.Deleted}, refArgs...)
-	meta := tradeJournalMetadata{entry.Plan, entry.PlanLockedAt, entry.OperatorReview}
+	meta := tradeJournalMetadata{Plan: entry.Plan, PlanLockedAt: entry.PlanLockedAt, OperatorReview: entry.OperatorReview, Regime: entry.Regime}
+	if entry.Source == "live" {
+		meta.CostUnknown = &entry.CostUnknown
+	}
 	if meta != (tradeJournalMetadata{}) {
 		data, err := json.Marshal(meta)
 		if err != nil {
@@ -217,7 +222,15 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 			return TradeJournalEntry{}, ErrTradeJournalConflict
 		}
 		entry.OwnerEmail = current.OwnerEmail
+		if entry.Regime == "" {
+			entry.Regime = current.Regime
+		}
 		entry.Version = current.Version + 1
+	}
+	// Keep default metadata empty for legacy entries. An explicitly cleared
+	// regime on a classified entry still needs a nonempty metadata snapshot.
+	if entry.Regime == TradeJournalUnknownRegime && current.Regime == "" {
+		entry.Regime = ""
 	}
 	// PostgreSQL stores timestamptz to microsecond precision.
 	entry.OpenedAt = entry.OpenedAt.Truncate(time.Microsecond)

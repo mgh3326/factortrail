@@ -251,3 +251,47 @@ func TestJournalRuleFlagsAndPauseBanner(t *testing.T) {
 		})
 	}
 }
+
+func TestJournalRegimeFormsAndAnalysis(t *testing.T) {
+	store := &journalProcessFixture{memJournal: newMemJournal()}
+	for i := range 15 {
+		e := handlerJournalEntry(int64(i+1), "TRADE")
+		e.Regime, e.PnL = "trend", "0"
+		if i < 5 {
+			e.PnL = "100"
+		}
+		store.entries[e.EntryID] = e
+	}
+	raw, err := New(&fixture{}, WithTradeJournal(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := withOperator(raw, "owner@example.com")
+	for _, path := range []string{"/journal/new", "/journal/non-entry"} {
+		body := request(t, h, http.MethodGet, path, false, http.StatusOK)
+		requireText(t, body, `name="regime"`, `value="unknown" selected`, `value="trend"`, `value="range"`)
+	}
+	form := validJournalPostForm()
+	form.Set("regime", "range")
+	form.Set("setup_tags", "order_block")
+	form.Set("base_version", "1")
+	rec := journalPost(t, h, "/journal/15", form, "http://example.com")
+	if rec.Code != http.StatusSeeOther || store.entries[15].Regime != "range" {
+		t.Fatalf("save entry regime = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := request(t, h, http.MethodGet, "/journal/15", false, http.StatusOK)
+	requireText(t, body, `value="range" selected`)
+	rec = journalPost(t, h, "/journal/non-entry", url.Values{
+		"symbol": {"SYNTH"}, "tf": {"1h"}, "reason": {"rule_kept_skip"}, "regime": {"trend"},
+		"considered_at": {"2026-01-05T11:00"}, "setup_tags": {"order_block"},
+	}, "http://example.com")
+	if rec.Code != http.StatusSeeOther || len(store.nonEntries) != 1 || store.nonEntries[0].Regime != "trend" {
+		t.Fatalf("save non-entry regime = %d: %s", rec.Code, rec.Body.String())
+	}
+	body = request(t, h, http.MethodGet, "/journal/analysis", false, http.StatusOK)
+	requireText(t, body, "최근 하락", "평균 순 R", "평균 가격 R", "본전")
+	body = request(t, h, http.MethodGet, "/journal/analysis?regime=trend", false, http.StatusOK)
+	requireText(t, body, `value="trend" selected`, "<td>추세</td>", "<td>15</td><td>14</td><td>1</td><td>0</td>")
+	rejectText(t, body, "<td>횡보</td>", "<td>전체</td>")
+	request(t, h, http.MethodGet, "/journal/analysis?regime=invalid", false, http.StatusNotFound)
+}
