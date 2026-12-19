@@ -12,6 +12,7 @@ import (
 const TradeJournalOneChangeMax = 200
 
 var ErrTradeJournalPlanLocked = errors.New("trade journal plan locked")
+var ErrTradeJournalFillUnconfirmed = errors.New("trade journal entry price must be confirmed before recording a result")
 
 var TradeJournalRuleKeys = []string{
 	"plan_before_entry", "stop_at_rule_spot", "r_at_least_1_5", "size_within_budget",
@@ -154,6 +155,24 @@ func applyJournalPlan(entry *TradeJournalEntry, current TradeJournalEntry, now t
 	return err
 }
 
+// applyJournalFill tracks prices entered for pre-entry manual plans until
+// the operator explicitly confirms the fill. The database price stays numeric
+// for previous images and the pending state is versioned with the plan.
+func applyJournalFill(entry *TradeJournalEntry, current TradeJournalEntry, now time.Time) error {
+	entry.EntryPriceProvisional = current.EntryPriceProvisional
+	if entry.Source == "manual" && current.Plan == nil && entry.Plan != nil &&
+		(current.OpenedAt.IsZero() || (now.Before(current.PlanCutoff()) && now.Before(entry.OpenedAt))) {
+		entry.EntryPriceProvisional = true
+	}
+	if entry.ConfirmEntryPrice {
+		entry.EntryPriceProvisional = false
+	}
+	if entry.EntryPriceProvisional && (entry.ClosedAt != nil || entry.ExitPrice != "" || entry.PnL != "" || entry.ReviewState == "reviewed") {
+		return ErrTradeJournalFillUnconfirmed
+	}
+	return nil
+}
+
 // ReferenceEntryPrice returns the exact planned price or weighted average.
 func (p TradeJournalPlan) ReferenceEntryPrice() *big.Rat {
 	if len(p.EntryLevels) == 0 {
@@ -173,7 +192,8 @@ func (p TradeJournalPlan) ReferenceEntryPrice() *big.Rat {
 }
 
 type tradeJournalMetadata struct {
-	Plan           *TradeJournalPlan           `json:"plan,omitempty"`
-	PlanLockedAt   *time.Time                  `json:"plan_locked_at,omitempty"`
-	OperatorReview *TradeJournalOperatorReview `json:"operator_review,omitempty"`
+	EntryPriceProvisional bool                        `json:"entry_price_provisional,omitempty"`
+	Plan                  *TradeJournalPlan           `json:"plan,omitempty"`
+	PlanLockedAt          *time.Time                  `json:"plan_locked_at,omitempty"`
+	OperatorReview        *TradeJournalOperatorReview `json:"operator_review,omitempty"`
 }

@@ -72,6 +72,7 @@ func scanTradeJournalEntry(r tradeJournalScanner) (TradeJournalEntry, error) {
 		return TradeJournalEntry{}, err
 	}
 	e.Plan, e.PlanLockedAt, e.OperatorReview = meta.Plan, meta.PlanLockedAt, meta.OperatorReview
+	e.EntryPriceProvisional = meta.EntryPriceProvisional
 	e.OpenedAt = e.OpenedAt.UTC()
 	e.SavedAt = e.SavedAt.UTC()
 	if closedAt != nil {
@@ -124,7 +125,8 @@ func insertTradeJournalVersion(ctx context.Context, tx pgx.Tx, entry TradeJourna
 		entry.Side, entry.OpenedAt.UTC(), closedAt, entry.EntryPrice, entry.ExitPrice, entry.InitialStop,
 		entry.Targets, string(tpJSON), entry.Quantity, entry.Fee, entry.PnL, entry.Currency, entry.Emotion,
 		entry.Style, entry.SetupTags, entry.EntryReason, entry.ExitReason, entry.Lesson, entry.ReviewState, entry.Deleted}, refArgs...)
-	meta := tradeJournalMetadata{entry.Plan, entry.PlanLockedAt, entry.OperatorReview}
+	meta := tradeJournalMetadata{Plan: entry.Plan, PlanLockedAt: entry.PlanLockedAt,
+		OperatorReview: entry.OperatorReview, EntryPriceProvisional: entry.EntryPriceProvisional}
 	if meta != (tradeJournalMetadata{}) {
 		data, err := json.Marshal(meta)
 		if err != nil {
@@ -221,7 +223,11 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 	}
 	// PostgreSQL stores timestamptz to microsecond precision.
 	entry.OpenedAt = entry.OpenedAt.Truncate(time.Microsecond)
-	if err := applyJournalPlan(&entry, current, time.Now().UTC().Truncate(time.Microsecond)); err != nil {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if err := applyJournalPlan(&entry, current, now); err != nil {
+		return TradeJournalEntry{}, err
+	}
+	if err := applyJournalFill(&entry, current, now); err != nil {
 		return TradeJournalEntry{}, err
 	}
 	if err := entry.Validate(ownerTags); err != nil {
@@ -340,6 +346,9 @@ func (s *Store) reviewTradeJournalEntry(ctx context.Context, owner string, entry
 	}
 	if current.ReviewState == "reviewed" && review == nil {
 		return current, nil
+	}
+	if current.EntryPriceProvisional {
+		return TradeJournalEntry{}, ErrTradeJournalFillUnconfirmed
 	}
 	if current.InitialStop == "" {
 		return TradeJournalEntry{}, invalid("initial_stop is required before review")

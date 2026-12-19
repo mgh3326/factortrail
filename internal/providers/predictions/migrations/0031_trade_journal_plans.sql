@@ -1,6 +1,10 @@
 ALTER TABLE factortrail.trade_journal_entries
     ADD COLUMN operator_metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
-    ADD CONSTRAINT trade_journal_operator_metadata_object CHECK (jsonb_typeof(operator_metadata) = 'object');
+    ADD CONSTRAINT trade_journal_operator_metadata_object CHECK (jsonb_typeof(operator_metadata) = 'object'),
+    ADD CONSTRAINT trade_journal_provisional_price_no_result CHECK (
+        operator_metadata->'entry_price_provisional' IS DISTINCT FROM 'true'::jsonb
+        OR (closed_at IS NULL AND exit_price IS NULL AND pnl IS NULL AND review_state <> 'reviewed')
+    );
 
 ALTER TABLE factortrail.trade_journal_entries
     DROP CONSTRAINT trade_journal_entries_quantity_required,
