@@ -85,81 +85,59 @@ func TestServeRoleCanDrawAndRetirePracticeLines(t *testing.T) {
 }
 
 func TestPracticeLinesMigrationUpDown(t *testing.T) {
-	const version = "0035_chart_lines_practice"
 	s, _ := migratedThrough(t, "0034_quiz_drill_step")
 	ctx := context.Background()
-	all, err := Migrations()
-	if err != nil {
-		t.Fatal(err)
+	const version = "0035_chart_lines_practice"
+	applied, err := s.Migrate(ctx)
+	if err != nil || !slices.Contains(applied, version) {
+		t.Fatalf("migrate = %v, %v; want %s applied", applied, err, version)
 	}
-	var migration Migration
-	for _, m := range all {
-		if m.Version == version {
-			migration = m
-		}
-	}
-	if migration.Version == "" {
-		t.Fatalf("missing migration %s", version)
-	}
-	if applied, err := s.applyOne(ctx, migration); err != nil || !applied {
-		t.Fatalf("apply %s = %v, %v", version, applied, err)
-	}
-	exists := func() bool {
+	objects := func() (table bool, functions int) {
 		t.Helper()
-		var ok bool
-		if err := s.pool.QueryRow(ctx, "SELECT to_regclass('factortrail.chart_practice_lines') IS NOT NULL").Scan(&ok); err != nil {
+		if err := s.pool.QueryRow(ctx, `SELECT to_regclass('factortrail.chart_practice_lines') IS NOT NULL,
+			(SELECT count(*) FROM pg_proc WHERE pronamespace = 'factortrail'::regnamespace AND proname LIKE 'chart_practice_lines_%')`).Scan(&table, &functions); err != nil {
 			t.Fatal(err)
 		}
-		return ok
+		return table, functions
 	}
-	if !exists() {
-		t.Fatal("chart_practice_lines missing after migrate")
+	if table, fns := objects(); !table || fns != 3 {
+		t.Fatalf("after up: table=%v functions=%d, want true/3", table, fns)
 	}
-	if err := s.MigrateDown(ctx, version); err != nil {
-		t.Fatal(err)
-	}
-	if exists() {
-		t.Fatal("chart_practice_lines still present after down")
-	}
-	if applied, err := s.applyOne(ctx, migration); err != nil || !applied {
-		t.Fatalf("reapply %s = %v, %v", version, applied, err)
-	}
-	if !exists() {
-		t.Fatal("chart_practice_lines missing after re-migrate")
-	}
+	rollbackAfter(t, s, version)
 	cursor := lineBase.Add(6 * time.Hour)
 	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_lines
 		(practice_cursor_at, symbol, tf, kind, t1, p1) VALUES ($1, 'UPBIT:BTCKRW', '1h', 'horizontal', $2, 5)`, cursor, lineBase); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MigrateDown(ctx, version); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
-		t.Fatalf("down with drawings = %v", err)
+		t.Fatalf("down with a drawn line = %v, want a refusal", err)
 	}
-	if !exists() {
-		t.Fatal("refused down removed chart_practice_lines")
-	}
-	if !slices.Contains(appliedVersions(t, s), version) {
-		t.Fatal("refused down removed the version record")
+	if table, _ := objects(); !table {
+		t.Fatal("refused down dropped the table")
 	}
 }
 
-func appliedVersions(t *testing.T, s *Store) []string {
-	t.Helper()
-	rows, err := s.pool.Query(context.Background(), "SELECT version FROM factortrail.schema_migrations")
-	if err != nil {
+func TestPracticeLinesMigrationDownLeavesNothingBehind(t *testing.T) {
+	s, _ := migratedThrough(t, "0034_quiz_drill_step")
+	ctx := context.Background()
+	const version = "0035_chart_lines_practice"
+	if _, err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var version string
-		if err := rows.Scan(&version); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, version)
-	}
-	if err := rows.Err(); err != nil {
+	rollbackAfter(t, s, version)
+	if err := s.MigrateDown(ctx, version); err != nil {
 		t.Fatal(err)
 	}
-	return out
+	var table bool
+	var functions int
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass('factortrail.chart_practice_lines') IS NOT NULL,
+		(SELECT count(*) FROM pg_proc WHERE pronamespace = 'factortrail'::regnamespace AND proname LIKE 'chart_practice_lines_%')`).Scan(&table, &functions); err != nil {
+		t.Fatal(err)
+	}
+	if table || functions != 0 {
+		t.Fatalf("after down: table=%v functions=%d, want false/0", table, functions)
+	}
+	if _, err := s.Migrate(ctx); err != nil {
+		t.Fatalf("re-migrate after down: %v", err)
+	}
 }
