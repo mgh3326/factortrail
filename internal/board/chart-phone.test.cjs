@@ -53,7 +53,7 @@ function fakeLibrary() {
         timeScale: () => ({
           fitContent() {}, subscribeVisibleLogicalRangeChange() {}, getVisibleLogicalRange: () => null,
           setVisibleLogicalRange() {}, options: () => ({barSpacing: 8}),
-          timeToCoordinate: (t) => t, coordinateToTime: (x) => x, coordinateToLogical: () => 0,
+          timeToCoordinate: (t) => t, coordinateToTime: (x) => x, coordinateToLogical: (x) => Math.floor(x / 100),
         }),
         subscribeClick(fn) { chart.click = fn; },
         subscribeCrosshairMove(fn) { chart.crosshair = fn; },
@@ -100,7 +100,7 @@ function chartData(overrides = {}) {
   };
 }
 
-function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null} = {}) {
+function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null, practice = false, drawForm = null} = {}) {
   const {lib, charts} = fakeLibrary();
   let now = 1000000;
   let nextID = 1;
@@ -116,12 +116,14 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
     box.set = (value) => { box.checked = value; box.emit("change"); };
     return box;
   };
+  const overlay = () => toggle(!practice);
   const toggles = {
-    fib: toggle(), ob: toggle(), fvg: toggle(), pat: toggle(), zoom: toggle(false), pane: panes ? toggle() : null,
+    fib: overlay(), ob: overlay(), fvg: overlay(), pat: overlay(), fakeout: overlay(), liquidity: overlay(),
+    pivots: overlay(), channel: overlay(), zoom: toggle(false), pane: panes ? toggle() : null,
   };
   const legend = {textContent: ""};
   const parent = {order: ["holder", "tools", "legend"]};
-  const holder = emitter({clientWidth: width, style: {}, getBoundingClientRect: () => ({left: 0, top: 0})});
+  const holder = emitter({clientWidth: width, style: {}, classList: {toggle() {}}, getBoundingClientRect: () => ({left: 0, top: 0})});
   const names = new Map([[holder, "holder"], [legend, "legend"]]);
   parent.insertBefore = (node, before) => {
     parent.order.splice(parent.order.indexOf(names.get(node)), 1);
@@ -135,15 +137,17 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
   const found = {
     ".chart-canvas": holder, ".chart-data": {textContent: JSON.stringify(data)}, ".chart-ohlc": legend,
     ".chart-fib-toggle": toggles.fib, ".chart-ob-toggle": toggles.ob, ".chart-fvg-toggle": toggles.fvg,
-    ".chart-pat-toggle": toggles.pat, ".chart-zoom-toggle": toggles.zoom, ".chart-pane-toggle": toggles.pane,
-    ".chart-panes": panes ? paneHolder : null,
+    ".chart-pat-toggle": toggles.pat, ".chart-fakeout-toggle": toggles.fakeout, ".chart-liquidity-toggle": toggles.liquidity,
+    ".chart-pivots-toggle": toggles.pivots, ".chart-channel-toggle": toggles.channel,
+    ".chart-zoom-toggle": toggles.zoom, ".chart-pane-toggle": toggles.pane,
+    ".chart-panes": panes ? paneHolder : null, ".chart-draw": drawForm,
   };
   const root = {
     querySelector: (sel) => found[sel] ?? null,
     querySelectorAll: () => [],
     addEventListener() {},
     isConnected: true,
-    dataset: live ? {dataUrl: "/symbol/chart/data?market=upbit"} : {},
+    dataset: practice ? {practiceOverlays: ""} : (live ? {dataUrl: "/symbol/chart/data?market=upbit"} : {}),
   };
   const document = emitter({
     readyState: "complete", hidden: false, querySelectorAll: () => [root], createElement: element,
@@ -215,7 +219,7 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
     // columns draws the pane layer and returns the rectangles it filled.
     columns() {
       const rects = [];
-      const context = {save() {}, restore() {}, fillRect: (...rect) => rects.push(rect)};
+      const context = {save() {}, restore() {}, fillRect: (...rect) => rects.push(rect), strokeRect() {}, setLineDash() {}};
       for (const view of main.primitive.paneViews()) {
         view.renderer().draw({useBitmapCoordinateSpace: (paint) => paint({
           context, bitmapSize: {width: 300, height: 240}, horizontalPixelRatio: 1, verticalPixelRatio: 1,
@@ -552,4 +556,93 @@ test("swing markers distinguish the pivot and confirmation and keep the provisio
   const provisional = page.main.series.find((s) => s.options.title === "저점 미확정");
   assert.equal(provisional.options.lineStyle, 2);
   assert.equal(provisional.data.length, 2);
+});
+
+
+test("practice overlays default off and are remembered per browser at every width", () => {
+  for (const phone of [true, false]) {
+    const page = run({practice: true, phone, width: phone ? 358 : 900, stored: {"board.chart.practice.toggle.ob": "1"}});
+    const names = ["fib", "ob", "fvg", "pat", "fakeout", "liquidity", "pivots", "channel"];
+    assert.deepEqual(names.map((name) => page.toggles[name].checked),
+      [false, true, false, false, false, false, false, false]);
+    page.toggles.fib.set(true);
+    page.toggles.pivots.set(true);
+    assert.equal(page.storage.get("board.chart.practice.toggle.fib"), "1");
+    assert.equal(page.storage.get("board.chart.practice.toggle.pivots"), "1");
+    assert.equal(page.storage.get("board.chart.practice.toggle.ob"), "1");
+    assert.equal([...page.storage.keys()].some((key) => key.startsWith("board.chart.toggle.")), false);
+  }
+  const again = run({practice: true, phone: false, width: 900, stored: {
+    "board.chart.practice.toggle.fib": "1", "board.chart.practice.toggle.channel": "1",
+  }});
+  assert.equal(again.toggles.fib.checked, true);
+  assert.equal(again.toggles.channel.checked, true);
+  assert.equal(again.toggles.ob.checked, false);
+});
+
+test("practice pivot and channel toggles hide their lines and markers until chosen", () => {
+  const data = chartData({
+    pivots: [{t: 100, y: 70, kind: "high", scale: "major", title: "대 고점", in_window: true}],
+    channel: {lines: [{t1: 100, y1: 60, t2: 200, y2: 61, kind: "upper", label: "채널 상단"}]},
+  });
+  const page = run({data, practice: true, phone: false, width: 900});
+  const series = (title) => page.main.series.find((item) => item.options.title === title);
+  const candles = page.main.series.find((item) => item.type === "candles");
+  assert.equal(series("대 고점").options.visible, false);
+  assert.equal(series("채널 상단").options.visible, false);
+  assert.equal(candles.markers.length, 0);
+  page.toggles.pivots.set(true);
+  assert.equal(series("대 고점").options.visible, true);
+  assert.equal(candles.markers.length, 1);
+  page.toggles.channel.set(true);
+  assert.equal(series("채널 상단").options.visible, true);
+});
+
+test("a practice box is drawn as a filled rectangle from its two anchors", () => {
+  const data = chartData({
+    drawn: [{
+      id: 1, kind: "box", title: "그린 선 #1 박스",
+      segs: [], anchors: [{t: 100, y: 60}, {t: 200, y: 40}],
+      box: {t1: 100, t2: 200, top: 60, bottom: 40},
+    }],
+  });
+  const page = run({data, practice: true, phone: false, width: 900});
+  assert.deepEqual(page.columns(), [[100.5, 80.5, 100, 40]]);
+});
+
+
+function practiceDrawForm() {
+  const radios = ["horizontal", "box"].map((value) => emitter({value, checked: false}));
+  const fields = Object.fromEntries(["t1", "p1", "t2", "p2", "t3", "p3"].map((name) => [name, {value: ""}]));
+  const save = {disabled: true};
+  const hint = {textContent: ""};
+  const cancel = emitter();
+  const form = emitter({
+    hidden: true, elements: fields,
+    querySelector: (sel) => ({".chart-draw-hint": hint, ".chart-draw-save": save, ".chart-draw-cancel": cancel})[sel] ?? null,
+    querySelectorAll: (sel) => sel === 'input[name="kind"]' ? radios : [],
+  });
+  return {form, radios, fields, save, hint, cancel};
+}
+
+test("a practice box draws two corners, previews its zone and fills the anchors", () => {
+  const draw = practiceDrawForm();
+  const page = run({practice: true, drawForm: draw.form});
+  assert.equal(draw.form.hidden, false);
+  assert.equal(draw.save.disabled, true);
+  draw.radios[1].checked = true;
+  draw.radios[1].emit("change");
+  page.main.click({point: {x: 0, y: 80}, time: 100});   // bar 100, price 60
+  assert.equal(draw.fields.t1.value, "100");
+  assert.equal(draw.fields.p1.value, "60.0");
+  assert.equal(draw.save.disabled, true);
+  page.main.click({point: {x: 100, y: 120}, time: 200}); // bar 200, price 40
+  assert.equal(draw.fields.t2.value, "200");
+  assert.equal(draw.fields.p2.value, "40.0");
+  assert.equal(draw.save.disabled, false);
+  const lines = page.main.series.filter((series) => series.type === "line");
+  const top = lines.find((series) => series.data.length === 2 && series.data.every((point) => point.value === 60));
+  const bottom = lines.find((series) => series.data.length === 2 && series.data.every((point) => point.value === 40));
+  assert.deepEqual(plain(top.data), [{time: 100, value: 60}, {time: 200, value: 60}]);
+  assert.deepEqual(plain(bottom.data), [{time: 100, value: 40}, {time: 200, value: 40}]);
 });

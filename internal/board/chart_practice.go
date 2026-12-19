@@ -36,8 +36,9 @@ type practiceView struct {
 	Exit, Save, Next, NextFive, End         string
 	Structure                               string
 	Cursor, CursorText, FirstText, LastText string
-	CanSave                                 bool
-	Message                                 string
+	CanSave, CanDraw                        bool
+	Message, LineErr                        string
+	Lines                                   []chartLineItem
 	Form                                    predictions.PracticeRow
 	CupPreview                              *practiceCupPreview
 	DiamondPreview                          *practiceDiamondPreview
@@ -117,6 +118,22 @@ func practiceURL(market, symbol, tf, cursor string, evaluate int64) string {
 }
 
 func practiceIndex(bars []chartBar, at time.Time) int { return topdown.BarIndex(bars, at) }
+
+// practiceDefaultLookback is how many bars before the end of the available
+// data the default practice cursor starts, so a beginner sees enough history.
+const practiceDefaultLookback = 60
+
+// practiceSnapIndex is the nearest closed bar at or before at, or the first
+// bar when every bar opens after at.
+func practiceSnapIndex(bars []chartBar, at time.Time) int {
+	return max(0, practiceIndex(bars, at))
+}
+
+// practiceStartIndex is the default cursor index: the end of the available
+// data minus practiceDefaultLookback bars, clamped to the first bar.
+func practiceStartIndex(count int) int {
+	return max(0, count-1-practiceDefaultLookback)
+}
 
 func practiceStep(index, count, delta int) int {
 	return min(index+delta, count-1)
@@ -223,7 +240,23 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Cache-Control", "no-store")
 	save := r.Method == http.MethodPost
-	if save && (s.practice == nil || !sameOrigin(r)) {
+	if save && !sameOrigin(r) {
+		http.NotFound(w, r)
+		return
+	}
+	if save {
+		r.Body = http.MaxBytesReader(w, r.Body, maxLineForm)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+			return
+		}
+	}
+	drawing := save && (form(r, "draw") == "line" || form(r, "draw") == "retire")
+	if save && drawing && s.lines == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if save && !drawing && s.practice == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -251,28 +284,34 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	first, last := in.bars[0], in.bars[len(in.bars)-1]
 	p.FirstText, p.LastText = first.At.In(kst).Format(practiceDateTime), last.At.In(kst).Format(practiceDateTime)
-	at := first.At
+	index := practiceStartIndex(len(in.bars))
 	switch {
 	case q.Get("start") != "":
 		start, err := time.ParseInLocation(practiceDateTime, q.Get("start"), kst)
 		if err != nil || start.Before(first.At) || start.After(last.At) {
 			p.Message = "차트 구간 안의 시작 시각을 입력하세요."
 		} else {
-			at = start
+			index = practiceSnapIndex(in.bars, start)
 		}
 	case q.Get("cursor") != "":
 		if seconds, err := strconv.ParseInt(q.Get("cursor"), 10, 64); err == nil {
-			at = time.Unix(seconds, 0)
+			index = practiceSnapIndex(in.bars, time.Unix(seconds, 0))
 		}
 	}
-	index := max(0, practiceIndex(in.bars, at))
 	cursor := in.bars[index]
 	p.Cursor, p.CursorText = practiceBarTime(cursor), cursor.At.In(kst).Format(practiceDateTime)
+	for _, t := range chartTimeframes {
+		if chartMarketStep(market, t.TF) == 0 {
+			continue
+		}
+		v.Switch = append(v.Switch, chartSwitch{Label: t.Label, URL: practiceURL(market, symbol, t.TF, p.Cursor, 0), Active: t.TF == tf})
+	}
 	if _, ok := s.practice.(structurePracticeStore); ok {
 		p.Structure = structureURL(market, symbol, tf, p.Cursor, p.Cursor)
 	}
 	p.Save = strings.Replace(practiceURL(market, symbol, tf, p.Cursor, 0), "/symbol/chart?", "/symbol/chart/practice?", 1)
 	p.CanSave = s.practice != nil && cursor.Known && !cursor.Partial
+	p.CanDraw = s.lines != nil && chartLineSymbol(market, symbol) != "" && cursor.Known && !cursor.Partial
 	if index < len(in.bars)-1 {
 		link := func(delta int) string {
 			next := in.bars[practiceStep(index, len(in.bars), delta)]
@@ -284,6 +323,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	// Saved lines can be listed now, but only lines that already existed
 	// at the replay cursor can enter its chart or be selected as a boundary.
 	in.lines = s.practiceLines(ctx, &v, cursor)
+	p.Lines = practiceLineItems(in.lines, tf)
 	pivots := buildPracticeChart(&v, in, index)
 	liquidityPivots := pivots
 	if len(in.series) > 0 {
@@ -303,15 +343,16 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	}
 	p.ChannelChoices = channelPracticeChoices(v.Data, pivots, cursor.End)
 	status := http.StatusOK
-	if save {
-		r.Body = http.MaxBytesReader(w, r.Body, maxLineForm)
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
+	if drawing {
+		status = s.practiceDraw(w, r, &v, cursor)
+		if status == http.StatusSeeOther {
 			return
 		}
 	}
 	kind := form(r, "kind")
-	if save && (kind == predictions.PracticeChannelTouch || kind == predictions.PracticeChannelRetest) {
+	if drawing {
+		// The practice line answer is already on the view.
+	} else if save && (kind == predictions.PracticeChannelTouch || kind == predictions.PracticeChannelRetest) {
 		status = s.savePracticeChannel(w, r, &v, cursor)
 		if status == http.StatusSeeOther || status == http.StatusUnauthorized {
 			return

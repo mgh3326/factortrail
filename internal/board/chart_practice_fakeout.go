@@ -204,7 +204,16 @@ func (s server) practiceLines(ctx context.Context, v *chartView, cursor chartBar
 		v.Notes = append(v.Notes, "그린 선을 불러오지 못했습니다.")
 		return nil
 	}
-	return rows
+	// A retired practice line is gone at every cursor; the AsOf read keeps a
+	// line retired after the cursor for live and replay lines only.
+	kept := rows[:0]
+	for _, row := range rows {
+		if row.PracticeCursorAt != nil && row.RetiredAt != nil {
+			continue
+		}
+		kept = append(kept, row)
+	}
+	return kept
 }
 
 func (s server) saveFakeout(w http.ResponseWriter, r *http.Request, v *chartView, cursor chartBar, pivots []chartseries.Pivot) int {
