@@ -237,8 +237,7 @@ func (e TradeJournalEntry) Validate(ownerTags []string) error {
 		return invalid("closed_at must not be before opened_at")
 	}
 	entry, ok := tradeJournalUnsigned(e.EntryPrice)
-	if !(e.EntryPrice == "" && e.Source == "manual" && e.Plan != nil && len(e.Plan.EntryLevels) > 0) &&
-		(!ok || entry.Sign() <= 0) {
+	if !ok || entry.Sign() <= 0 {
 		return invalid("entry_price must be a positive decimal")
 	}
 	// Only a numbers-only live draft may leave the stop unknown.
@@ -247,7 +246,7 @@ func (e TradeJournalEntry) Validate(ownerTags []string) error {
 		if !ok || stop.Sign() <= 0 {
 			return invalid("initial_stop must be a positive decimal")
 		}
-		if entry != nil && ((e.Side == "long" && stop.Cmp(entry) >= 0) || (e.Side == "short" && stop.Cmp(entry) <= 0)) {
+		if (e.Side == "long" && stop.Cmp(entry) >= 0) || (e.Side == "short" && stop.Cmp(entry) <= 0) {
 			return invalid("initial_stop must be below entry_price for a long and above it for a short")
 		}
 	}

@@ -77,7 +77,7 @@ func TestJournalPlanCutoff(t *testing.T) {
 func TestJournalPlanWeightedEntryAndRiskBudget(t *testing.T) {
 	e := journalTestEntry()
 	e.OpenedAt = time.Now().UTC().Add(time.Hour)
-	e.EntryPrice, e.Quantity = "", ""
+	e.EntryPrice, e.Quantity = "104", ""
 	e.PlanUpdate = &TradeJournalPlanSizing{
 		EntryLevels: []TradeJournalTPLevel{{Price: "100", Weight: "0.25"}, {Price: "104", Weight: "0.75"}},
 		RiskPct:     "1", PlannedR: "2.5",
@@ -88,22 +88,13 @@ func TestJournalPlanWeightedEntryAndRiskBudget(t *testing.T) {
 	if err := e.Validate(nil); err != nil {
 		t.Fatal(err)
 	}
-	if e.EntryPrice != "" || e.Plan.EntryPrice != "" || e.Plan.Quantity != "" ||
+	if e.EntryPrice != "104" || e.Plan.EntryPrice != "" || e.Plan.Quantity != "" ||
 		e.Plan.RiskPct != "1" || e.Plan.PlannedR != "2.5" || len(e.Plan.EntryLevels) != 2 {
 		t.Fatalf("plan = %+v, entry price %s", e.Plan, e.EntryPrice)
 	}
 	if p := e.Plan.ReferenceEntryPrice(); p == nil || p.RatString() != "103" {
 		t.Fatalf("weighted plan reference = %s", p)
 	}
-	e.Quantity, e.ExitPrice = "10", "120"
-	if d := DeriveTradeJournal(e); d.R != nil || d.Result != "" || d.PnL != nil || d.ReturnPct != nil {
-		t.Fatalf("derived results from unconfirmed fill: %+v", d)
-	}
-	e.EntryPrice = "104"
-	if d := DeriveTradeJournal(e); d.R == nil || d.PnL == nil {
-		t.Fatalf("expected results after actual fill confirmation: %+v", d)
-	}
-
 	e.PlanUpdate.EntryLevels[1].Weight = "0.5"
 	if _, err := newTradeJournalPlan(e, e.OpenedAt); err == nil {
 		t.Fatal("accepted entry levels whose weights do not sum to 1")
@@ -157,19 +148,28 @@ func TestJournalExplicitPlanEditAtCutoffIsRejected(t *testing.T) {
 	}
 }
 
-func TestJournalSplitPlanDoesNotFillActualPrice(t *testing.T) {
+func TestJournalSplitPlanRequiresOperatorEntryPrice(t *testing.T) {
 	now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
 	e := journalTestEntry()
 	e.OpenedAt = now.Add(time.Hour)
-	e.EntryPrice, e.ExitPrice = "", "120"
+	e.EntryPrice = ""
 	e.PlanUpdate = &TradeJournalPlanSizing{EntryLevels: []TradeJournalTPLevel{
 		{Price: "100", Weight: "0.25"}, {Price: "104", Weight: "0.75"},
 	}}
 	if err := applyJournalPlan(&e, TradeJournalEntry{}, now); err != nil {
 		t.Fatal(err)
 	}
-	d := DeriveTradeJournal(e)
-	if e.EntryPrice != "" || d.R != nil || d.PnL != nil {
-		t.Fatalf("unconfirmed fill: entry_price=%q, realized R=%v, price-derived PnL=%v", e.EntryPrice, d.R, d.PnL)
+	if err := e.Validate(nil); err == nil {
+		t.Fatal("split plan accepted without an operator-entered entry price")
+	}
+	e.EntryPrice = "104"
+	if err := applyJournalPlan(&e, TradeJournalEntry{}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	if price := e.Plan.ReferenceEntryPrice(); e.EntryPrice != "104" || price == nil || price.RatString() != "103" {
+		t.Fatalf("operator price %q, weighted plan price %v", e.EntryPrice, price)
 	}
 }

@@ -21,7 +21,7 @@ const journalOwnerExpr = "translate(owner_email, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '
 const journalLockBase int64 = 0x7b_0000_0000_0000
 
 var tradeJournalColumns = `entry_id, version, owner_email, source, COALESCE(source_ref, ''),
-	market, symbol, side, opened_at, closed_at, COALESCE(entry_price::text, ''), COALESCE(exit_price::text, ''),
+	market, symbol, side, opened_at, closed_at, entry_price::text, COALESCE(exit_price::text, ''),
 	COALESCE(initial_stop::text, ''), COALESCE(array_to_json(targets)::text, '[]'), COALESCE(tp_levels::text, '[]'),
 	COALESCE(quantity::text, ''), fee::text, COALESCE(pnl::text, ''), currency, COALESCE(emotion, ''), COALESCE(style, ''),
 	setup_tags, entry_reason, exit_reason, lesson, review_state, reviewed_at, saved_at, deleted,
@@ -33,7 +33,7 @@ func insertTradeJournalVersionSQL(refNames, refValues string) string {
 	 entry_price, exit_price, initial_stop, targets, tp_levels, quantity, fee, pnl, currency, emotion, style,
 	 setup_tags, entry_reason, exit_reason, lesson, review_state, deleted` + refNames + `)
 	VALUES ($1::bigint, $2::int, $3::text, $4::text, NULLIF($5::text, ''), $6::text, $7::text, $8::text,
-	 $9::timestamptz, $10::timestamptz, NULLIF($11::text, '')::numeric, NULLIF($12::text, '')::numeric, NULLIF($13::text, '')::numeric,
+	 $9::timestamptz, $10::timestamptz, $11::text::numeric, NULLIF($12::text, '')::numeric, NULLIF($13::text, '')::numeric,
 	 ARRAY(SELECT x::numeric FROM unnest($14::text[]) WITH ORDINALITY AS t(x, n) ORDER BY n),
 	 $15::text::jsonb, NULLIF($16::text, '')::numeric, $17::text::numeric, NULLIF($18::text, '')::numeric, $19::text,
 	 NULLIF($20::text, ''), NULLIF($21::text, ''), $22::text[], $23::text, $24::text, $25::text, $26::text, $27::boolean` + refValues + `)

@@ -112,7 +112,7 @@ func journalPlanComparisonRows(e predictions.TradeJournalEntry) []journalPlanCom
 		bv, bOK := new(big.Rat).SetString(b)
 		return aOK && bOK && av.Cmp(bv) == 0
 	}
-	quantityDifferent := p.Quantity != "" && e.Quantity != "" && !decimalEqual(p.Quantity, e.Quantity)
+	quantityDifferent := p.Quantity != "" && !decimalEqual(p.Quantity, e.Quantity)
 	levelsEqual := func(a, b predictions.TradeJournalTPLevel) bool {
 		return decimalEqual(a.Price, b.Price) && decimalEqual(a.Weight, b.Weight)
 	}

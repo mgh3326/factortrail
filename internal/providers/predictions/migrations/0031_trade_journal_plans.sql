@@ -9,13 +9,6 @@ ALTER TABLE factortrail.trade_journal_entries
         OR (source = 'manual' AND COALESCE(operator_metadata #>> '{plan,risk_pct}', '') <> '')
     );
 
-ALTER TABLE factortrail.trade_journal_entries
-    ALTER COLUMN entry_price DROP NOT NULL,
-    ADD CONSTRAINT trade_journal_entries_entry_price_required CHECK (
-        entry_price IS NOT NULL OR (source = 'manual' AND
-            jsonb_typeof(operator_metadata #> '{plan,entry_levels}') IS NOT DISTINCT FROM 'array')
-    );
-
 -- Previous images omit operator_metadata when they append journal versions.
 CREATE FUNCTION factortrail.trade_journal_require_operator_metadata() RETURNS trigger
 LANGUAGE plpgsql

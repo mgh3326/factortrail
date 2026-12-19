@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestJournalPlanReviewAndNonEntryStorage(t *testing.T) {
@@ -185,28 +186,6 @@ func TestJournalLegacyAppendCannotDropOperatorMetadata(t *testing.T) {
 	}
 }
 
-func TestJournalPlanWithoutActualFillRoundTrip(t *testing.T) {
-	s := migrated(t)
-	e := journalDBRow()
-	e.EntryPrice = ""
-	e.PlanUpdate = &TradeJournalPlanSizing{EntryLevels: []TradeJournalTPLevel{
-		{Price: "100", Weight: "0.25"}, {Price: "104", Weight: "0.75"},
-	}}
-	ctx := context.Background()
-	saved, err := s.SaveTradeJournalEntry(ctx, e)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := s.GetTradeJournalEntry(ctx, e.OwnerEmail, saved.EntryID)
-	if err != nil || read.EntryPrice != "" || read.Plan == nil || len(read.Plan.EntryLevels) != 2 {
-		t.Fatalf("split plan round trip: %+v, %v", read, err)
-	}
-	d := DeriveTradeJournal(read)
-	if d.R != nil || d.PnL != nil {
-		t.Fatalf("unconfirmed fill yielded realized results: %+v", d)
-	}
-}
-
 func TestJournalNonEntryPromotionForCustomServeRole(t *testing.T) {
 	doc, err := os.ReadFile("../../../docs/service.md")
 	if err != nil {
@@ -274,50 +253,16 @@ func TestJournalNonEntryPromotionForCustomServeRole(t *testing.T) {
 	}
 }
 
-func TestJournalImageRollbackGuardCountsOnlyLatestVisibleMissingFills(t *testing.T) {
-	doc, err := os.ReadFile("../../../docs/service.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, section, ok := strings.Cut(string(doc), "### 거래 일지 계획 되돌리기\n")
-	if !ok {
-		t.Fatal("missing journal image rollback guard")
-	}
-	section, _, _ = strings.Cut(section, "\n### ")
-	_, sql, ok := strings.Cut(section, "```sql\n")
-	if !ok {
-		t.Fatal("missing journal image rollback query")
-	}
-	sql, _, _ = strings.Cut(sql, "```")
+func TestJournalSchemaRejectsNullEntryPriceWithSplitPlan(t *testing.T) {
 	s := migrated(t)
 	ctx := context.Background()
-	entry := journalDBRow()
-	entry.EntryPrice = ""
-	entry.PlanUpdate = &TradeJournalPlanSizing{EntryLevels: []TradeJournalTPLevel{{Price: "100", Weight: "1"}}}
-	count := func(want int) {
-		t.Helper()
-		var got int
-		if err := s.pool.QueryRow(ctx, sql).Scan(&got); err != nil || got != want {
-			t.Fatalf("image rollback guard counted %d, want %d: %v", got, want, err)
-		}
+	_, err := s.pool.Exec(ctx, `INSERT INTO factortrail.trade_journal_entries
+		(version, owner_email, source, market, symbol, side, opened_at, entry_price,
+		 initial_stop, quantity, fee, currency, operator_metadata)
+		VALUES (1, 'owner@example.com', 'manual', 'kr', 'SYNTH', 'long', now(), NULL,
+		 90, 2, 0, 'KRW', '{"plan":{"entry_levels":[{"price":"103","weight":"1"}]}}')`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23502" || pgErr.ColumnName != "entry_price" {
+		t.Fatalf("NULL entry price with split plan: %v", err)
 	}
-	count(0)
-	first, err := s.SaveTradeJournalEntry(ctx, entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := s.SaveTradeJournalEntry(ctx, entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	count(2)
-	first.EntryPrice = "101"
-	if _, err := s.SaveTradeJournalEntry(ctx, first); err != nil {
-		t.Fatal(err)
-	}
-	count(1)
-	if _, err := s.DeleteTradeJournalEntry(ctx, second.OwnerEmail, second.EntryID); err != nil {
-		t.Fatal(err)
-	}
-	count(0)
 }

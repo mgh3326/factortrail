@@ -172,3 +172,18 @@ func TestJournalStartSelectionSurvivesRejectedSave(t *testing.T) {
 			strings.Contains(rec.Body.String(), `name="mark_started" value="1" checked`))
 	}
 }
+
+func TestJournalPlanQuantityDiffersWhenActualQuantityIsMissing(t *testing.T) {
+	e := handlerJournalEntry(7, "SYNTH")
+	e.Source, e.Quantity = "practice", ""
+	e.Plan = &predictions.TradeJournalPlan{Quantity: "10"}
+	for _, row := range journalPlanComparisonRows(e) {
+		if row.Label == "수량·위험 비율" {
+			if row.Plan != "10" || row.Actual != "" || !row.Different {
+				t.Fatalf("missing actual quantity comparison: %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatal("comparison has no quantity row")
+}

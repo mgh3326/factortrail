@@ -989,9 +989,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.trade_journal_skips', 'SELEC
        has_table_privilege('ft_serve', 'factortrail.trade_journal_skips', 'INSERT') AS skips_ready;
 ```
 
-**되돌리기 제한.** `0031_trade_journal_plans`를 사용하는 배포의 이미지 되돌리기는
-[거래 일지 계획 되돌리기](#거래-일지-계획-되돌리기)의 검사를 먼저 실행합니다.
-`0020_trade_journal_skips` 이전의 이미지(hk 9277 이미지 포함)는 `initial_stop`이나 `quantity`가
+**되돌리기 제한.** 이 변경 이전의 이미지(hk 9277 이미지 포함)는 `initial_stop`이나 `quantity`가
 NULL인 일지를 읽지 못합니다. 어떤 일지의 최신 버전이 그런 상태면 `/journal`
 목록 전체(직접 작성한 일지 포함)와 MCP `journal_list`가 실패합니다. “기록만”·“전체 기록하기”나
 수량 없는 연습 일지 저장이 이 상태를 만듭니다. 이전 이미지로 되돌리기 전에
@@ -1055,25 +1053,11 @@ SELECT has_table_privilege(current_user, 'factortrail.trade_journal_non_entries'
 
 ### 거래 일지 계획 되돌리기
 
-이미지를 되돌리기 전에 `0031_trade_journal_plans`를 사용하는 서비스 인스턴스를
-모두 중지합니다. 정지한 상태에서 `ft_owner`로 아래 확인 쿼리를 실행합니다.
-
-```sql
-SELECT count(*) AS unreadable_by_previous_image
-FROM (
-  SELECT DISTINCT ON (entry_id) entry_price, deleted
-  FROM factortrail.trade_journal_entries
-  ORDER BY entry_id, version DESC
-) AS latest
-WHERE NOT deleted AND entry_price IS NULL;
-```
-
-- 결과가 `0`보다 크면 이전 이미지를 시작하지 않습니다. 진입가가 없는 최신 일지는
-  이전 이미지에서 읽을 수 없으므로 `0031_trade_journal_plans`를 지원하는 이미지로 복구합니다.
-  두 버전의 이미지를 동시에 실행하는 배포에도 같은 확인이 필요합니다.
-- 결과가 `0`이면 이전 이미지로 전환할 수 있습니다. 운영자 메타데이터가 있는 일지에
-  이전 이미지가 새 버전을 추가하면 DB에서 거절합니다. 해당 일지의 쓰기가 필요하면
-  `0031_trade_journal_plans`를 지원하는 이미지로 복구합니다.
+이전 이미지도 `0031_trade_journal_plans` 적용 후 일지 행을 읽을 수 있습니다.
+모든 버전에는 진입가가 필요하며 분할 계획의 가격과 비중은 계획에
+별도로 저장됩니다. 운영자 메타데이터가 있는 일지에 이전 이미지가 새 버전을
+추가하면 DB에서 거절합니다. 해당 일지를 수정하려면 `0031_trade_journal_plans`를
+지원하는 이미지를 사용합니다.
 
 스키마까지 되돌리려면 새 이미지의 읽기와 쓰기가 모두 중지된 상태에서
 `factortrail migrate --down 0031_trade_journal_plans`를 실행합니다.
