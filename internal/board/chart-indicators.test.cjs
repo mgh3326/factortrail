@@ -197,7 +197,9 @@ test("RSI pane draws the selected period, dashed 30/50/70 lines and a distinct f
   assert.equal(first.data.some((pt) => pt.time >= 300), false, "the first run is off a second-run viewport");
   const valuesOnly = runs.every((series) => series.data.every((pt) => "value" in pt));
   assert.equal(valuesOnly, true, "drawing series never connect across the gap through whitespace");
-  const axis = rsiChart.series.find((series) => series.options.visible === false);
+  const axis = rsiChart.series.find((series) => series.options.lineVisible === false && series.options.pointMarkersVisible === false && series.options.lastValueVisible === false);
+  assert.ok(axis, "guide owner exists");
+  assert.equal(axis.options.visible, undefined, "the guide owner stays visible so price lines render");
   assert.deepEqual(plain(axis.data), [
     {time: 100, value: 50}, {time: 200, value: 50}, {time: 300, value: 50}, {time: 400, value: 50},
   ], "the guide owner spans the whole pane timeline");
@@ -267,7 +269,9 @@ test("pane toggle and RSI period changes do not reload chart data", () => {
 test("a poll refreshes the RSI pane time axis with the new bar window", async () => {
   const page = run({stored: {"board.chart.toggle.pane": "1"}});
   const rsiChart = page.charts[1];
-  const axis = rsiChart.series.find((series) => series.options.visible === false);
+  const axis = rsiChart.series.find((series) => series.options.lineVisible === false && series.options.pointMarkersVisible === false && series.options.lastValueVisible === false);
+  assert.ok(axis, "guide owner exists");
+  assert.equal(axis.options.visible, undefined, "the guide owner stays visible so price lines render");
   assert.deepEqual(plain(axis.data), [
     {time: 100, value: 50}, {time: 200, value: 50}, {time: 300, value: 50}, {time: 400, value: 50},
   ]);

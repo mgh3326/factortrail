@@ -815,7 +815,11 @@
         crosshair: { mode: LW.CrosshairMode.Normal, horzLine: { visible: false, labelVisible: false } },
         timeScale: { ...chartOptions.timeScale, visible: false },
       });
-      const axis = chart.addLineSeries({ visible: false, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+      const axis = chart.addLineSeries({
+        color: c.muted, lineVisible: false, pointMarkersVisible: false, lastValueVisible: false,
+        priceLineVisible: false, crosshairMarkerVisible: false,
+        autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+      });
       axis.setData(data.bars.map((b) => ({ time: b.t, value: 50 })));
       chart.timeScale().subscribeVisibleLogicalRangeChange((next) => linkRange(chart, next));
       chart.subscribeCrosshairMove((param) => linkCrosshair(chart, param.time));

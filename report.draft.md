@@ -34,3 +34,10 @@
 - `r4985873063` (medium): 컨텍스트/연습 읽기가 30초 캐시에 짧은(워밍업 없는) 결과를 저장해도 full 요청이 워밍업을 잃지 않게 함: 연속 시장은 컨텍스트 read도 워밍업 포함 combined 캐시 결과를 저장하고, 비연속 시장은 warmup을 별도 캐시(`warmups`)에서 full 요청 시 항상 로드. `TestContextFirstCacheStillLoadsDailyWarmup`.
 - `r4985873071` (medium): Binance 1h도 표시 창이 가득 찬 경우(요청 count와 같은 수신) 이전 컷오프로 201봉 추가 조회해 warmup으로 넣어 200 오버레이가 첫 표시 봉부터 시작. `TestBinanceHourlyChart200OverlaysStartAtFirstCandle`.
 - 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과(28.932s), `node --test internal/board/chart-indicators.test.cjs internal/board/chart.test.cjs internal/board/chart-phone.test.cjs` 35 pass. 기존 테스트 변경 없음.
+
+## review 수정 3차 (head afcffcb 이후, consult-9349-70206adc 적용)
+- consult 반영: 표시 결과로 `chartPlotSelection`을 한 번 계산해 그 venue/segment를 워밍업에도 필터링(중복 시 표시 margin 복사 우선, history/display join 인접성 재계산). 비연속 equity 워밍업은 `ReadStoredChart`를 우선 사용하고, stored가 없을 때만 일반 reader를 사용. 30일 청크를 최신-first로 읽어 오래된 청크 실패 시 이미 읽은 최신 suffix를 유지하고, 불완전 캐시는 `DeleteFunc`로 제거해 재시도 가능하게 함. History 캐시 키는 `chartWarmupKey{market,symbol,tf,from,span}`로 coverage를 명시.
+- `r4985938882` (high): warmup raw bars를 display 선택 venue/segment로 필터링 후 정렬·dedupe. `TestEquityWarmupSelectsDisplayVenueAndJoinGapResets` (KRX/NTX 같은 날짜 다른 종가, KRX 기준 SMA200/EMA200 값 확인, join 봉 제거 시 200 오버레이 리셋).
+- `r4985938880` (medium): RSI 가이드 소유 `axis` 시리즈를 visible 유지(lineVisible/pointMarkersVisible/lastValueVisible/priceLineVisible/crosshairMarkerVisible false, 0–100 autoscale)로 변경. 실제 번들 Lightweight Charts+headless Chrome 테스트 `TestChartIndicatorRendererGuides`로 한 run·두 번째 run 뷰포트·poll shift 후 가이드 선과 30/50/70 축 라벨 확인.
+- `r4985938886` (medium): equity warmup은 stored source 구성 시 `ReadStoredChart`로 3초 예산을 즉시 사용(Slow Fillwire가 예산을 소모해 stored fallback이 만료되는 문제 제거). `TestEquityWarmupUsesStoredHistoryWhenFillwireIsSlow`, `TestWarmupOlderChunkFailureKeepsSuffixAndRetries`.
+- 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과, JS 35 pass, `BOARD_TEST_CHROME=... go test -run TestChartIndicatorRendererGuides` one/second/poll 통과.

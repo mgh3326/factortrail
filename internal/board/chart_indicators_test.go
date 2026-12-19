@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
@@ -876,6 +878,236 @@ func TestCompactEquityGapsBreakIndicators(t *testing.T) {
 	roll := indicatorTimelineAll([]chartBar{prev, next}, nil, []int{0, 1}, func(i int) time.Time { return []time.Time{prev.At, next.At}[i] }, 2, false, "kr", "1h", time.Hour, next.End.Add(time.Hour))
 	if len(roll) != 2 {
 		t.Fatalf("normal session rollover inserted a gap: %+v", roll)
+	}
+}
+
+func isKRTradingDay(day time.Time) bool {
+	return chartseries.RegularBarsBetween("kr", day.AddDate(0, 0, -1), day, 24*time.Hour) == 1
+}
+
+func TestEquityWarmupSelectsDisplayVenueAndJoinGapResets(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	from, _ := chartDateWindow(now, 180)
+	closeFor := func(day time.Time, venue string) string {
+		n := float64(day.Unix() / 86400)
+		if venue == "KRX" {
+			return strconv.FormatFloat(100+n*0.1, 'f', 4, 64)
+		}
+		return strconv.FormatFloat(1000+n*7, 'f', 4, 64)
+	}
+	source := func(skip time.Time) testChartSource {
+		return func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+			out := chartseries.Result{Source: chartseries.Database}
+			for at := q.From; at.Before(q.Until); at = at.AddDate(0, 0, 1) {
+				local := at.In(kst)
+				day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kst)
+				if !isKRTradingDay(day) {
+					continue
+				}
+				if !skip.IsZero() && day.Equal(skip) {
+					continue
+				}
+				for _, venue := range []string{"KRX", "NTX"} {
+					s := closeFor(day, venue)
+					out.Bars = append(out.Bars, chartseries.Bar{
+						Row: chartseries.Row{At: day, Venue: venue, Open: s, High: s, Low: s, Close: s, Volume: "1"},
+						End: day.Add(24 * time.Hour), Complete: true, Expected: 1, Present: 1,
+					})
+				}
+			}
+			return out, nil
+		}
+	}
+	handler := func(src testChartSource) http.Handler {
+		h := chartHandler(t, newChartUpstream(t), WithChart(src))
+		nowFunc = func() time.Time { return now }
+		t.Cleanup(func() { nowFunc = time.Now })
+		return h
+	}
+	d := chartJSON(t, request(t, handler(source(time.Time{})), "GET", chartLink("kr", "005930", "1d"), true, 200))
+	firstDisplay := time.Unix(d.FirstT, 0).In(kst)
+	firstDisplay = time.Date(firstDisplay.Year(), firstDisplay.Month(), firstDisplay.Day(), 0, 0, 0, 0, kst)
+	start := from.Add(-indicatorWarmupSpan("kr", "1d"))
+	var closes []float64
+	for day := start.In(kst); !day.After(firstDisplay); day = day.AddDate(0, 0, 1) {
+		day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, kst)
+		if !isKRTradingDay(day) {
+			continue
+		}
+		v, _ := strconv.ParseFloat(closeFor(day, "KRX"), 64)
+		closes = append(closes, v)
+	}
+	if len(closes) < indicatorMaxMAPeriod {
+		t.Fatalf("fixture closes = %d, want at least %d", len(closes), indicatorMaxMAPeriod)
+	}
+	sma := refSMA(closes, indicatorMaxMAPeriod)
+	ema := refEMA(closes, indicatorMaxMAPeriod)
+	wantSMA, wantEMA := sma[len(closes)-1], ema[len(closes)-1]
+	check200 := func(t *testing.T, d chartData, wantSMA, wantEMA float64) {
+		t.Helper()
+		found := map[string]float64{}
+		for _, entry := range d.MA {
+			if entry.Period != indicatorMaxMAPeriod {
+				continue
+			}
+			for _, pt := range entry.Points {
+				if pt.T == d.FirstT && pt.V != nil {
+					found[entry.Kind] = *pt.V
+				}
+			}
+		}
+		for kind, want := range map[string]float64{"sma": wantSMA, "ema": wantEMA} {
+			got, ok := found[kind]
+			if !ok {
+				t.Errorf("%s200 missing at first displayed bar (KRX venue selected): %+v", kind, d.MA)
+				continue
+			}
+			if math.Abs(got-want) > 1e-6 {
+				t.Errorf("%s200 = %v, want KRX reference %v", kind, got, want)
+			}
+		}
+	}
+	check200(t, d, wantSMA, wantEMA)
+
+	// Remove the candle at the history/display join: both indicator windows
+	// reset, so the 200-period overlays cannot appear inside the short display.
+	join := firstDisplay.AddDate(0, 0, -1)
+	for !isKRTradingDay(join) {
+		join = join.AddDate(0, 0, -1)
+	}
+	d2 := chartJSON(t, request(t, handler(source(join)), "GET", chartLink("kr", "005930", "1d"), true, 200))
+	for _, entry := range d2.MA {
+		if entry.Period != indicatorMaxMAPeriod {
+			continue
+		}
+		for _, pt := range entry.Points {
+			if pt.T >= d2.FirstT && pt.V != nil {
+				t.Errorf("join gap did not reset %s200: %+v", entry.Kind, pt)
+			}
+		}
+	}
+}
+
+type slowHistoryAPI struct {
+	mu      sync.Mutex
+	calls   int
+	slowCut time.Time
+}
+
+func (a *slowHistoryAPI) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	a.mu.Lock()
+	a.calls++
+	slow := q.From.Before(a.slowCut)
+	a.mu.Unlock()
+	if slow {
+		<-ctx.Done()
+		return chartapi.Response{}, ctx.Err()
+	}
+	return chartapi.Response{}, chartapi.ErrUnsupported
+}
+
+func TestEquityWarmupUsesStoredHistoryWhenFillwireIsSlow(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	from, _ := chartDateWindow(now, 180)
+	stored := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		out := chartseries.Result{Source: chartseries.Database}
+		for at, i := q.From, 0; at.Before(q.Until); at, i = at.Add(24*time.Hour), i+1 {
+			local := at.In(kst)
+			day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kst)
+			if !isKRTradingDay(day) {
+				continue
+			}
+			s := strconv.FormatFloat(100+float64(i)*0.1, 'f', 4, 64)
+			out.Bars = append(out.Bars, chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "KRX", Open: s, High: s, Low: s, Close: s, Volume: "1"},
+				End: at.Add(24 * time.Hour), Complete: true, Expected: 1, Present: 1,
+			})
+		}
+		return out, nil
+	})
+	api := &slowHistoryAPI{slowCut: from.Add(-30 * 24 * time.Hour)}
+	readers := chartseries.Readers{API: api, Stored: stored}
+	h := chartHandler(t, newChartUpstream(t), WithChart(readers))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	d := chartJSON(t, request(t, h, "GET", chartLink("kr", "005930", "1d"), true, 200))
+	if len(d.Bars) == 0 {
+		t.Fatalf("chart failed when history Fillwire was slow: %+v", d)
+	}
+	found := false
+	for _, entry := range d.MA {
+		if entry.Period != indicatorMaxMAPeriod {
+			continue
+		}
+		for _, pt := range entry.Points {
+			if pt.T == d.FirstT && pt.V != nil {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("healthy stored history did not seed the 200-period overlays")
+	}
+	api.mu.Lock()
+	calls := api.calls
+	api.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("warmup called slow Fillwire (%d API calls); want display read only (1)", calls)
+	}
+}
+
+func TestWarmupOlderChunkFailureKeepsSuffixAndRetries(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	from := now.Truncate(time.Hour).Add(-2 * time.Hour)
+	span := indicatorWarmupSpan("kr", "1h")
+	var mu sync.Mutex
+	failOld := true
+	calls := 0
+	olderErrors := 0
+	src := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		mu.Lock()
+		calls++
+		older := q.From.Before(from.Add(-indicatorWarmupChunk - 2*time.Hour))
+		if older && failOld {
+			olderErrors++
+			mu.Unlock()
+			return chartseries.Result{}, errors.New("older chunk failed")
+		}
+		mu.Unlock()
+		out := chartseries.Result{Source: chartseries.Database}
+		for at := q.From.Truncate(time.Hour); at.Before(q.Until); at = at.Add(time.Hour) {
+			s := strconv.FormatFloat(100+float64(at.Unix()/3600%97)*0.1, 'f', 4, 64)
+			out.Bars = append(out.Bars, chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "KRX", Segment: "KRX_REGULAR", Open: s, High: s, Low: s, Close: s, Volume: "1"},
+				End: at.Add(time.Hour), Complete: true, Expected: 60, Present: 60,
+			})
+		}
+		return out, nil
+	})
+	s := server{chart: src, reads: newRunReads()}
+	q := chartseries.Request{Market: "kr", Symbol: "005930", TF: "1h", From: from, Until: from.Add(14 * 24 * time.Hour), AsOf: now}
+	first := s.indicatorWarmupBars(context.Background(), q, from, span)
+	if len(first) == 0 {
+		t.Fatal("newer suffix was discarded after an older chunk failed")
+	}
+	for _, b := range first {
+		if b.At.Before(from.Add(-indicatorWarmupChunk)) {
+			t.Errorf("older failed chunk leaked into suffix: %s", b.At)
+		}
+	}
+	mu.Lock()
+	failOld = false
+	callsBefore := calls
+	mu.Unlock()
+	second := s.indicatorWarmupBars(context.Background(), q, from, span)
+	mu.Lock()
+	callsAfter := calls
+	mu.Unlock()
+	if callsAfter == callsBefore {
+		t.Errorf("incomplete warmup coverage stayed cached instead of retrying (older errors=%d)", olderErrors)
+	}
+	if len(second) <= len(first) {
+		t.Errorf("retry did not load the older chunk: %d -> %d bars", len(first), len(second))
 	}
 }
 

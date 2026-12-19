@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/memo"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -43,7 +42,7 @@ type runReads struct {
 	factors memo.Cache[runKey, map[string]autotrader.FactorValidation]
 	lists   memo.Cache[string, []autotrader.ScoringRunSummary]
 	charts  memo.Cache[chartKey, chartRead]
-	warmups memo.Cache[chartKey, []chartseries.Bar]
+	warmups memo.Cache[chartWarmupKey, indicatorWarmup]
 	// runs holds whole run payloads by id until evicted. It is nil unless
 	// WithDeferredScoring made every per-symbol lookup derive from them.
 	runs *memo.Cache[runKey, autotrader.ScoringRun]
@@ -57,7 +56,7 @@ func newRunReads() *runReads {
 		factors: memo.Cache[runKey, map[string]autotrader.FactorValidation]{Max: factorReadsMax, Now: readClock},
 		lists:   memo.Cache[string, []autotrader.ScoringRunSummary]{TTL: runListTTL, Max: runListReadsMax, Now: readClock},
 		charts:  memo.Cache[chartKey, chartRead]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
-		warmups: memo.Cache[chartKey, []chartseries.Bar]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
+		warmups: memo.Cache[chartWarmupKey, indicatorWarmup]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
 	}
 }
 
