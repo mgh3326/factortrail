@@ -18,11 +18,16 @@ const patternRunsQuery = `
 	FROM public.chart_pattern_runs
 	ORDER BY market, timeframe, computed_at DESC, id DESC`
 
+// The newest run of one market and timeframe. The table's only index is its
+// primary key, so this walks ids downward and stops at the first match instead
+// of scanning and sorting every run. barlab inserts the run row first in its
+// transaction and leaves computed_at to the column default, so id order follows
+// computed_at (hk 9369).
 const patternLatestRunQuery = `
 	SELECT id, market, timeframe, computed_at, input_basis_at, definition_version
 	FROM public.chart_pattern_runs
 	WHERE market = $1 AND timeframe = $2
-	ORDER BY computed_at DESC, id DESC
+	ORDER BY id DESC
 	LIMIT 1`
 
 // Latest stored state of every pattern episode for the selected run's
