@@ -319,6 +319,13 @@ header nav { display: flex; gap: 1rem; }
 .chart-tools { margin-top: .25rem; font-size: .8125rem; }
 .chart-toggle { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; }
 .chart-toggle.chart-zoom { display: none; }
+.chart-indicators { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; }
+.chart-rsi-period { display: inline-flex; align-items: center; gap: .35rem; min-height: 44px; }
+.chart-overlays { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
+.chart-ma-slot { display: inline-flex; align-items: center; gap: .25rem; min-height: 44px; }
+.chart-indicators select { min-height: 44px; padding: 0 .3rem; border: 1px solid var(--border); background: var(--panel); color: var(--ink); font: inherit; font-size: .8125rem; }
+.chart-ma-labels { display: inline-flex; flex-wrap: wrap; gap: .25rem .5rem; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.chart-rsi-values { margin: .25rem 0; font-size: .8125rem; font-variant-numeric: tabular-nums; }
 /* Phone chart (hk 9185); chart.js uses the same width. The readout keeps three
    lines so choosing a bar never moves the chart. */
 @media (max-width: 599.98px) {
@@ -326,6 +333,8 @@ header nav { display: flex; gap: 1rem; }
   .chart-ohlc { height: 4.2em; margin: 0 0 .25rem; line-height: 1.4; overflow-y: auto; white-space: pre-line; }
   .chart-toggle { min-width: 36px; }
   .chart label:not(.chart-toggle, [hidden]):has(> input[type="checkbox"]), .chart label:not(.chart-toggle, [hidden]):has(> input[type="radio"]) { display: inline-flex; align-items: center; gap: .4rem; min-height: 36px; min-width: 36px; }
+  .chart-rsi-period, .chart-ma-slot { min-height: 36px; }
+  .chart-indicators select { min-height: 36px; max-width: 7.5rem; }
 }
 .chart-attribution a { color: var(--accent); }
 .chart-scores { margin-top: .5rem; }

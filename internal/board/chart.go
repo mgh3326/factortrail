@@ -326,7 +326,7 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 	var unknowns []chartUnknown
 	var ok bool
 	if market == "binance" {
-		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now)
+		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now, !panelsOnly)
 	} else {
 		in, unknowns, ok = s.marketBars(ctx, &view, market, symbol, tf, from, until, now, panelsOnly)
 	}
@@ -367,9 +367,240 @@ func chartDateWindow(now time.Time, days int) (time.Time, time.Time) {
 // chartReadTTL shares a series across the HTML, JSON and context views.
 const chartReadTTL = 30 * time.Second
 
+// Indicator warmup reads are bounded in time and split so the stored reader's
+// per-query row limit cannot drop the newest warmup bars.
+const (
+	indicatorWarmupChunk = 30 * 24 * time.Hour
+	indicatorWarmupWait  = 3 * time.Second
+)
+
 type chartKey struct {
 	market, symbol, tf string
 	from               time.Time
+}
+
+type chartWarmupKey struct {
+	market, symbol, tf string
+	from               time.Time
+	span               time.Duration
+	venue, segment     string
+	displayFirst       int64
+}
+
+type indicatorWarmup struct {
+	bars     []chartseries.Bar
+	complete bool
+}
+
+type storedChartReader interface {
+	ReadStoredChart(context.Context, chartseries.Request) (chartseries.Result, error)
+}
+
+func historyChartReaders(src chartseries.Source) (stored, fallback func(context.Context, chartseries.Request) (chartseries.Result, error)) {
+	switch r := src.(type) {
+	case chartseries.Readers:
+		if r.Stored != nil {
+			return r.ReadStoredChart, r.ReadChart
+		}
+	case *chartseries.Readers:
+		if r != nil && r.Stored != nil {
+			return r.ReadStoredChart, r.ReadChart
+		}
+	case storedChartReader:
+		return r.ReadStoredChart, src.ReadChart
+	}
+	return nil, src.ReadChart
+}
+
+func readWarmupRange(ctx context.Context, read func(context.Context, chartseries.Request) (chartseries.Result, error), q chartseries.Request, from time.Time, span time.Duration, venue, segment string) ([]chartseries.Bar, bool, error) {
+	step := chartStep(q.TF)
+	chunk := min(span, indicatorWarmupChunk)
+	if q.TF == "1d" {
+		chunk = span
+	}
+	floor := from.Add(-span)
+	var out []chartseries.Bar
+	complete := true
+	for end := from; end.After(floor); {
+		start := end.Add(-chunk)
+		if start.Before(floor) {
+			start = floor
+		}
+		piece := q
+		// Boundary padding completes buckets that straddle a chunk edge.
+		piece.From, piece.Until, piece.Patience = start.Add(-step), end.Add(step), 0
+		result, err := read(ctx, piece)
+		if err != nil {
+			if len(out) == 0 {
+				return nil, false, err
+			}
+			complete = false
+			break
+		}
+		for _, b := range result.Bars {
+			if b.At.Before(start) || !b.At.Before(end) || b.Venue != venue || b.Segment != segment {
+				continue
+			}
+			out = append(out, b)
+		}
+		end = start
+	}
+	slices.SortStableFunc(out, func(a, b chartseries.Bar) int { return a.At.Compare(b.At) })
+	return out, complete, nil
+}
+
+func warmupBarUsable(b chartseries.Bar) bool {
+	return b.HasPrices() && !(b.Expected > 0 && !b.Complete)
+}
+
+func warmupLeadingRun(q chartseries.Request, bars []chartseries.Bar, displayFirst *chartseries.Bar) int {
+	run := 0
+	next := displayFirst
+	for i := len(bars) - 1; i >= 0; i-- {
+		b := bars[i]
+		if !warmupBarUsable(b) {
+			break
+		}
+		if next != nil {
+			prevBar := chartBarFromSeries(q, nil, b)
+			curBar := chartBarFromSeries(q, &b, *next)
+			if !topdown.Consecutive(q.Market, q.TF, prevBar, curBar) {
+				break
+			}
+		}
+		run++
+		next = &bars[i]
+	}
+	return run
+}
+
+func mergeWarmupBars(preferred, fallback []chartseries.Bar) []chartseries.Bar {
+	if len(fallback) == 0 {
+		return preferred
+	}
+	if len(preferred) == 0 {
+		return fallback
+	}
+	merged := append(append([]chartseries.Bar(nil), preferred...), fallback...)
+	slices.SortStableFunc(merged, func(a, b chartseries.Bar) int { return a.At.Compare(b.At) })
+	out := merged[:0]
+	for _, b := range merged {
+		if len(out) > 0 && out[len(out)-1].At.Equal(b.At) {
+			last := &out[len(out)-1]
+			if warmupBarUsable(b) && !warmupBarUsable(*last) {
+				*last = b // a complete Fillwire copy repairs a partial stored bucket
+			}
+			continue // otherwise the stored-first copy wins at an overlap
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// readIndicatorWarmup reads bars older than the displayed window, newest
+// chunks first. Stored history is tried first; when the selected venue and
+// segment do not have a contiguous usable run leading into the display, a
+// bounded Fillwire read fills or repairs it.
+func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string, firstArgs ...*chartseries.Bar) ([]chartseries.Bar, bool, error) {
+	if span <= 0 {
+		return nil, true, nil
+	}
+	var displayFirst *chartseries.Bar
+	if len(firstArgs) > 0 {
+		displayFirst = firstArgs[0]
+	}
+	ctx, cancel := within(ctx, indicatorWarmupWait)
+	defer cancel()
+	stored, fallback := historyChartReaders(s.chart)
+	if stored == nil {
+		return readWarmupRange(ctx, fallback, q, from, span, venue, segment)
+	}
+	need := indicatorMaxMAPeriod - 1
+	bars, complete, err := readWarmupRange(ctx, stored, q, from, span, venue, segment)
+	if err == nil && complete && warmupLeadingRun(q, bars, displayFirst) >= need {
+		return bars, true, nil
+	}
+	fbBars, fbComplete, fbErr := readWarmupRange(ctx, fallback, q, from, span, venue, segment)
+	if fbErr == nil && len(fbBars) > 0 {
+		merged := mergeWarmupBars(bars, fbBars)
+		if warmupLeadingRun(q, merged, displayFirst) >= need {
+			return merged, fbComplete, nil
+		}
+		return merged, false, nil
+	}
+	if err == nil && len(bars) > 0 {
+		return bars, false, nil
+	}
+	if fbErr == nil && len(fbBars) > 0 {
+		return fbBars, fbComplete, nil
+	}
+	if err != nil {
+		return bars, false, err
+	}
+	if fbErr != nil {
+		return nil, false, fbErr
+	}
+	return bars, false, nil
+}
+
+func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string, firstArgs ...*chartseries.Bar) []chartseries.Bar {
+	if span <= 0 {
+		return nil
+	}
+	var displayFirst *chartseries.Bar
+	if len(firstArgs) > 0 {
+		displayFirst = firstArgs[0]
+	}
+	load := func(ctx context.Context) (indicatorWarmup, error) {
+		bars, complete, err := s.readIndicatorWarmup(ctx, q, from, span, venue, segment, displayFirst)
+		if err != nil && len(bars) == 0 {
+			return indicatorWarmup{}, err
+		}
+		return indicatorWarmup{bars: bars, complete: complete}, nil
+	}
+	if s.reads == nil {
+		value, err := load(ctx)
+		if err != nil {
+			return nil
+		}
+		return value.bars
+	}
+	key := chartWarmupKey{q.Market, q.Symbol, q.TF, from, span, venue, segment, displayFirstUnix(displayFirst)}
+	value, err := s.reads.warmups.Get(ctx, key, load)
+	if err != nil {
+		return nil
+	}
+	if !value.complete {
+		s.reads.warmups.DeleteFunc(func(k chartWarmupKey, v indicatorWarmup) bool {
+			return k == key && !v.complete
+		})
+	}
+	return value.bars
+}
+
+func displayFirstUnix(b *chartseries.Bar) int64 {
+	if b == nil {
+		return 0
+	}
+	return b.At.Unix()
+}
+
+func chartBarFromSeries(q chartseries.Request, previous *chartseries.Bar, b chartseries.Bar) chartBar {
+	bar := chartBar{At: b.At, End: b.End, Received: b.Received,
+		Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
+		OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close, VolumeS: b.Volume,
+		Follows: previous != nil && chartseries.Consecutive(q, *previous, b)}
+	if !bar.Known {
+		bar.UnknownReason = "missing_data"
+	}
+	bar.Open, _ = parsePrice(&b.Open)
+	bar.High, _ = parsePrice(&b.High)
+	bar.Low, _ = parsePrice(&b.Low)
+	bar.Close, _ = parsePrice(&b.Close)
+	if b.Volume != "" {
+		bar.Volume = paneNumber(&b.Volume)
+	}
+	return bar
 }
 
 func (s server) marketBars(ctx context.Context, view *chartView, market, symbol, tf string, from, until, now time.Time, panelsOnly bool) (chartInput, []chartUnknown, bool) {
@@ -397,18 +628,43 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		q.Usable = &plottable
 	}
+	continuous := mk == "crypto"
+	warmupSpan := indicatorWarmupSpan(market, tf)
+	// At least one whole bar, so a bucket that straddles the window's end
+	// is read in full.
+	margin := max(2*time.Hour, chartStep(tf))
+	if tf == "1d" {
+		margin = 14 * 24 * time.Hour
+	}
 	load := func(ctx context.Context) (chartRead, error) {
 		ctx, stage := observe.Start(ctx, observe.StageChartBars)
 		defer stage.End()
 		read := q
-		// At least one whole bar, so a bucket that straddles the window's end
-		// is read in full.
-		margin := max(2*time.Hour, chartStep(tf))
-		if tf == "1d" {
-			margin = 14 * 24 * time.Hour
+		span := time.Duration(0)
+		if continuous {
+			span = indicatorWarmupSpan(market, tf)
 		}
-		read.From, read.Until = q.From.Add(-margin), q.Until.Add(margin)
+		read.From, read.Until = q.From.Add(-margin-span), q.Until.Add(margin)
 		result, err := s.readChartSpan(ctx, read)
+		if span > 0 {
+			hasDisplay := func(r chartseries.Result) bool {
+				return slices.ContainsFunc(chartPlotBars(q, r.Bars, false), func(b chartseries.Bar) bool {
+					return !b.At.Before(from) && b.At.Before(until) && b.HasPrices()
+				})
+			}
+			if err != nil || !hasDisplay(result) {
+				// Indicator history is optional: keep the displayed-window read
+				// when the combined range failed or lost the displayed candles.
+				displayRead := q
+				displayRead.From, displayRead.Until = q.From.Add(-margin), q.Until.Add(margin)
+				displayResult, displayErr := s.readChartSpan(ctx, displayRead)
+				if displayErr == nil {
+					result, err = displayResult, nil
+				} else if err != nil {
+					result, err = displayResult, displayErr
+				}
+			}
+		}
 		out := chartRead{result: result}
 		if result.Later != nil {
 			out.late, out.result.Later = followLate(result.Later), nil
@@ -436,7 +692,15 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		s.markCollectionRead("board", "public."+mk+"_candles_"+step)
 	}
-	bars := chartPlotBars(q, result.Bars, view.Practice != nil)
+	allBars := chartPlotBars(q, result.Bars, view.Practice != nil)
+	detectFrom, detectUntil := from.Add(-margin), until.Add(margin)
+	var bars []chartseries.Bar
+	for _, b := range allBars {
+		if b.At.Before(detectFrom) || !b.At.Before(detectUntil) {
+			continue
+		}
+		bars = append(bars, b)
+	}
 	in := chartInput{continuous: mk == "crypto", currency: currency}
 	if tf == "4h" && mk != "crypto" {
 		in.pivotNote = sessionFourHourNote
@@ -445,25 +709,66 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	for _, reason := range result.Reasons {
 		unknowns = append(unknowns, chartUnknown{"data", reason})
 	}
-	for i, b := range bars {
+	plotVenue, plotSegment := chartPlotSelection(q, result.Bars, view.Practice != nil)
+	var displayFirst *chartseries.Bar
+	for i := range allBars {
+		if !allBars[i].At.Before(from) && allBars[i].At.Before(until) {
+			displayFirst = &allBars[i]
+			break
+		}
+	}
+	var uniq []chartseries.Bar
+	if !panelsOnly && warmupSpan > 0 {
+		var raw []chartseries.Bar
+		if !continuous && displayFirst != nil {
+			for _, b := range s.indicatorWarmupBars(ctx, q, from, warmupSpan, plotVenue, plotSegment, displayFirst) {
+				if b.Venue == plotVenue && b.Segment == plotSegment {
+					raw = append(raw, b)
+				}
+			}
+		}
+		// Continuous markets already carry their warmup in the bounded read;
+		// compact markets keep the margin bars from the display read here.
+		for _, b := range allBars {
+			if b.At.Before(from) {
+				raw = append(raw, b)
+			}
+		}
+		slices.SortStableFunc(raw, func(a, b chartseries.Bar) int { return a.At.Compare(b.At) })
+		uniq = raw[:0]
+		for _, b := range raw {
+			if len(uniq) > 0 && uniq[len(uniq)-1].At.Equal(b.At) {
+				// A usable display-margin copy wins over history.
+				if warmupBarUsable(b) || !warmupBarUsable(uniq[len(uniq)-1]) {
+					uniq[len(uniq)-1] = b
+				}
+				continue
+			}
+			uniq = append(uniq, b)
+		}
+		var prev *chartseries.Bar
+		for i := range uniq {
+			in.warmup = append(in.warmup, chartBarFromSeries(q, prev, uniq[i]))
+			prev = &uniq[i]
+		}
+	}
+	var prevSelected *chartseries.Bar
+	if len(uniq) > 0 {
+		prevSelected = &uniq[len(uniq)-1]
+	} else {
+		for i := range allBars {
+			if allBars[i].At.Before(from) {
+				prevSelected = &allBars[i]
+			}
+		}
+	}
+	for i := range allBars {
+		b := allBars[i]
 		if b.At.Before(from) || !b.At.Before(until) {
 			continue
 		}
-		bar := chartBar{At: b.At, End: b.End, Received: b.Received,
-			Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
-			OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close, VolumeS: b.Volume,
-			Follows: i > 0 && chartseries.Consecutive(q, bars[i-1], b)}
-		if !bar.Known {
-			bar.UnknownReason = "missing_data"
-		}
-		bar.Open, _ = parsePrice(&b.Open)
-		bar.High, _ = parsePrice(&b.High)
-		bar.Low, _ = parsePrice(&b.Low)
-		bar.Close, _ = parsePrice(&b.Close)
-		if b.Volume != "" {
-			bar.Volume = paneNumber(&b.Volume)
-		}
-		in.bars = append(in.bars, bar)
+		in.bars = append(in.bars, chartBarFromSeries(q, prevSelected, b))
+		prevSelected = &allBars[i]
 	}
 	if panelsOnly {
 		if view.Practice != nil {
@@ -604,8 +909,7 @@ func chartPivotRows(pivots []chartseries.Pivot, currency string) []autotrader.Pi
 
 // chartPlotBars selects the same series for candles and pivots. Keep the
 // margin bars here for pivot detection, then trim the candles for display.
-func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool) []chartseries.Bar {
-	var venue, segment string
+func chartPlotSelection(q chartseries.Request, bars []chartseries.Bar, practice bool) (venue, segment string) {
 	switch q.Market {
 	case "crypto":
 		venue = "upbit"
@@ -649,6 +953,11 @@ func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool)
 			}
 		}
 	}
+	return venue, segment
+}
+
+func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool) []chartseries.Bar {
+	venue, segment := chartPlotSelection(q, bars, practice)
 	var plot []chartseries.Bar
 	for _, b := range bars {
 		if b.Venue == venue && b.Segment == segment {

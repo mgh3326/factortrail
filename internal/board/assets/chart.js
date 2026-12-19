@@ -287,6 +287,10 @@
     const paneToggle = root.querySelector('.chart-pane-toggle');
     const paneHolder = root.querySelector('.chart-panes');
     const zoomToggle = root.querySelector('.chart-zoom-toggle');
+    const rsiPeriodSelect = root.querySelector('.chart-rsi-period-select');
+    const maKindSelects = Array.from((root.querySelectorAll && root.querySelectorAll('.chart-ma-kind')) || []);
+    const maPeriodSelects = Array.from((root.querySelectorAll && root.querySelectorAll('.chart-ma-period')) || []);
+    const maLabels = root.querySelector('.chart-ma-labels');
     if (!LW || !holder || !seed) {
       initRiskReward(root)(seed ? JSON.parse(seed.textContent).bars : []);
       return;
@@ -669,6 +673,213 @@
 
     const formatter = new Intl.NumberFormat('ko-KR', { maximumSignificantDigits: 6 });
     const seriesColors = [c.accent, c.hit, c.miss, c.down, c.up, c.drawn];
+    const MA_STORAGE_KEY = 'board.chart.ma';
+    const RSI_STORAGE_KEY = 'board.chart.rsi-period';
+    const RSI_PERIODS = [7, 14, 21];
+    const MA_PERIODS = ['20', '50', '200'];
+    const maSlotState = [0, 1, 2].map(() => ({ kind: '', period: '20' }));
+    let rsiPeriod = 14;
+    let maSeries = [];
+    let rsiPane = null;
+    const readSaved = (key) => { try { return localStorage.getItem(key); } catch (_) { return null; } };
+    const saveValue = (key, value) => { try { localStorage.setItem(key, value); } catch (_) {} };
+    if (rsiPeriodSelect) {
+      const saved = Number(readSaved(RSI_STORAGE_KEY));
+      if (RSI_PERIODS.includes(saved)) rsiPeriod = saved;
+      rsiPeriodSelect.value = String(rsiPeriod);
+      rsiPeriodSelect.addEventListener('change', () => {
+        const next = Number(rsiPeriodSelect.value);
+        if (!RSI_PERIODS.includes(next)) return;
+        rsiPeriod = next;
+        saveValue(RSI_STORAGE_KEY, String(rsiPeriod));
+        drawRSI();
+      });
+    }
+    try {
+      const parsed = JSON.parse(readSaved(MA_STORAGE_KEY) || 'null');
+      if (Array.isArray(parsed)) {
+        for (let i = 0; i < maSlotState.length; i++) {
+          const slot = parsed[i];
+          if (!slot) continue;
+          if (slot.kind === '' || slot.kind === 'sma' || slot.kind === 'ema') maSlotState[i].kind = slot.kind;
+          if (MA_PERIODS.includes(String(slot.period))) maSlotState[i].period = String(slot.period);
+        }
+      }
+    } catch (_) {}
+    function syncMASelects() {
+      for (const select of maKindSelects) {
+        const i = Number(select.dataset?.slot || 0) - 1;
+        if (maSlotState[i]) select.value = maSlotState[i].kind;
+      }
+      for (const select of maPeriodSelects) {
+        const i = Number(select.dataset?.slot || 0) - 1;
+        if (maSlotState[i]) select.value = maSlotState[i].period;
+      }
+    }
+    function onMAChange() {
+      for (const select of maKindSelects) {
+        const i = Number(select.dataset?.slot || 0) - 1;
+        if (maSlotState[i]) maSlotState[i].kind = select.value;
+      }
+      for (const select of maPeriodSelects) {
+        const i = Number(select.dataset?.slot || 0) - 1;
+        if (maSlotState[i]) maSlotState[i].period = select.value;
+      }
+      saveValue(MA_STORAGE_KEY, JSON.stringify(maSlotState));
+      drawMA();
+    }
+    for (const select of [...maKindSelects, ...maPeriodSelects]) select.addEventListener('change', onMAChange);
+    syncMASelects();
+
+    function valuedRuns(points) {
+      const runs = [];
+      let run = [];
+      for (const pt of points || []) {
+        if (pt.v == null) {
+          if (run.length) runs.push(run);
+          run = [];
+          continue;
+        }
+        run.push({ time: pt.t, value: pt.v });
+      }
+      if (run.length) runs.push(run);
+      return runs;
+    }
+
+    function drawMA() {
+      maSeries.forEach((item) => chart.removeSeries(item.series));
+      maSeries = [];
+      if (maLabels) maLabels.replaceChildren();
+      const entries = data.ma || [];
+      const seen = new Set();
+      const labels = [];
+      let index = 0;
+      for (const slot of maSlotState) {
+        if (!slot.kind) continue;
+        const key = slot.kind + ':' + slot.period;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const entry = entries.find((item) => item.kind === slot.kind && String(item.period) === slot.period);
+        if (!entry) continue;
+        const runs = valuedRuns(entry.points);
+        if (!runs.length) continue;
+        const color = seriesColors[index % seriesColors.length];
+        const label = entry.kind.toUpperCase() + ' ' + entry.period + (entry.slope ? ' ' + entry.slope : '');
+        for (const run of runs) {
+          const options = {
+            color, lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+            title: phoneWidth() ? '' : label,
+          };
+          const series = chart.addLineSeries(options);
+          series.setData(run);
+          maSeries.push({ series, options, label, color });
+        }
+        labels.push({ label, color });
+        index++;
+      }
+      if (maLabels) {
+        for (const item of labels) {
+          const span = document.createElement('span');
+          span.className = 'chart-ma-label';
+          span.style.color = item.color;
+          span.textContent = item.label;
+          maLabels.append(span);
+        }
+      }
+    }
+
+    function removeRSIPane() {
+      if (!rsiPane) return;
+      rsiPane.chart.remove();
+      rsiPane.section.remove();
+      rsiPane = null;
+    }
+    function ensureRSIPane() {
+      if (rsiPane) return rsiPane;
+      const section = document.createElement('section');
+      section.className = 'chart-pane chart-rsi-pane';
+      const title = document.createElement('strong');
+      title.textContent = 'RSI';
+      const meta = document.createElement('p');
+      meta.className = 'muted';
+      const values = document.createElement('p');
+      values.className = 'chart-rsi-values';
+      const canvas = document.createElement('div');
+      canvas.className = 'chart-pane-canvas';
+      canvas.setAttribute('role', 'img');
+      canvas.setAttribute('aria-label', 'RSI');
+      section.append(title, meta, values, canvas);
+      paneHolder.append(section);
+      const chart = LW.createChart(canvas, {
+        ...chartOptions, width: canvas.clientWidth, height: 125,
+        crosshair: { mode: LW.CrosshairMode.Normal, horzLine: { visible: false, labelVisible: false } },
+        timeScale: { ...chartOptions.timeScale, visible: false },
+      });
+      const axis = chart.addLineSeries({
+        color: c.muted, lineVisible: false, pointMarkersVisible: false, lastValueVisible: false,
+        priceLineVisible: false, crosshairMarkerVisible: false,
+        autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+      });
+      axis.setData(data.bars.map((b) => ({ time: b.t, value: 50 })));
+      chart.timeScale().subscribeVisibleLogicalRangeChange((next) => linkRange(chart, next));
+      chart.subscribeCrosshairMove((param) => linkCrosshair(chart, param.time));
+      rsiPane = { section, title, meta, values, canvas, chart, axis, guides: [], series: [], titles: [] };
+      return rsiPane;
+    }
+    function drawRSI() {
+      if (!paneHolder || !paneToggle || !paneToggle.checked) return;
+      const rsi = data.rsi;
+      if (!rsi || !Array.isArray(rsi.periods) || !rsi.periods.length) { removeRSIPane(); return; }
+      const p = ensureRSIPane();
+      p.axis.setData(data.bars.map((b) => ({ time: b.t, value: 50 })));
+      p.guides.forEach((handle) => p.axis.removePriceLine(handle));
+      p.guides = [];
+      p.series.forEach((series) => p.chart.removeSeries(series));
+      p.series = [];
+      p.titles = [];
+      const entry = rsi.periods.find((item) => item.period === rsiPeriod) || rsi.periods[0];
+      const levels = Array.isArray(rsi.levels) && rsi.levels.length ? rsi.levels : [30, 50, 70];
+      if (entry) {
+        const runs = valuedRuns(entry.points);
+        const title = phoneWidth() ? '' : 'RSI(' + entry.period + ')';
+        runs.forEach((run) => {
+          const main = p.chart.addLineSeries({
+            color: c.accent, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+            priceFormat: { type: 'custom', minMove: 0.01, formatter: (n) => formatter.format(n) },
+            title,
+            autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+          });
+          main.setData(run);
+          p.series.push(main);
+          p.titles.push('RSI(' + entry.period + ')');
+        });
+        // The guides belong to the full timeline axis, so a viewport showing
+        // only a later run still draws all three levels.
+        p.guides = levels.map((level) => p.axis.createPriceLine({
+          price: level, color: alpha(c.muted, 0.75), lineWidth: 1, lineStyle: LW.LineStyle.Dashed,
+          axisLabelVisible: true, title: '',
+        }));
+        if (entry.forming && entry.forming.v != null) {
+          const forming = p.chart.addLineSeries({
+            color: alpha(c.accent, 0.45), lineWidth: 1, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 4,
+            lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+            title: phoneWidth() ? '' : '진행 중',
+          });
+          forming.setData([{ time: entry.forming.t, value: entry.forming.v }]);
+          p.series.push(forming);
+          p.titles.push('진행 중');
+        }
+        const last = [...(entry.points || [])].reverse().find((pt) => pt.v != null);
+        const running = entry.forming && entry.forming.v != null ? entry.forming.v : null;
+        p.title.textContent = 'RSI (' + entry.period + ')';
+        p.values.textContent = 'RSI(' + entry.period + ') ' + (last ? formatter.format(last.v) : '—') +
+          (running != null ? ' · 진행 중 ' + formatter.format(running) : '');
+        p.meta.textContent = 'Wilder 평활 · 기준선 ' + levels.join('/') + ' · 확정 봉만 사용' +
+          (running != null ? ' · 진행 중(형성 봉)' : '');
+      }
+      const range = chart.timeScale().getVisibleLogicalRange();
+      if (range) p.chart.timeScale().setVisibleLogicalRange(range);
+    }
     let contextResult;
     let contextRequest;
     let contextKey;
@@ -686,11 +897,12 @@
     function resizePanes() {
       if (!paneToggle || !paneToggle.checked) return;
       paneCharts.forEach((p) => p.chart?.resize(p.canvas.clientWidth, 125));
+      rsiPane?.chart.resize(rsiPane.canvas.clientWidth, 125);
     }
 
     function linkRange(from, range) {
       if (!range || updatingPanes || !paneToggle.checked) return;
-      const targets = [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean)];
+      const targets = [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean), ...(rsiPane?.chart ? [rsiPane.chart] : [])];
       for (const other of targets) {
         if (other === from) continue;
         const scale = other.timeScale();
@@ -835,6 +1047,7 @@
         if (range) p.chart.timeScale().setVisibleLogicalRange(range);
       }
       if (support) paneHolder.append(support);
+      drawRSI();
       updatingPanes = false;
       if (phoneWidth() && window.requestAnimationFrame) window.requestAnimationFrame(alignPaneAxes);
     }
@@ -843,7 +1056,7 @@
     // bars out of line with the others; every chart takes the widest.
     function alignPaneAxes() {
       if (!root.isConnected || !phoneWidth() || !paneToggle.checked) return;
-      const charts = [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean)];
+      const charts = [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean), ...(rsiPane?.chart ? [rsiPane.chart] : [])];
       const width = Math.max(axisWidth(), ...charts.map((each) => each.priceScale('right').width()));
       for (const each of charts) each.applyOptions({ rightPriceScale: { minimumWidth: width } });
     }
@@ -1119,6 +1332,7 @@
       allMarkers = markers;
       candles.setMarkers(markers);
       applyPat();
+      drawMA();
 
       if (!rangeSet) {
         chart.timeScale().fitContent();
@@ -1562,10 +1776,12 @@
         markSelection();
       }
       placeReadout();
-      for (const each of [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean)]) {
+      for (const each of [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean), ...(rsiPane?.chart ? [rsiPane.chart] : [])]) {
         each.applyOptions({ rightPriceScale: { minimumWidth: axisWidth() }, ...interaction(phone, zoomToggle?.checked) });
       }
       overlayOptions.forEach((options, series) => series.applyOptions(named(options)));
+      maSeries.forEach((item) => item.series.applyOptions({ title: phone ? '' : item.label }));
+      rsiPane?.series.forEach((series, i) => series.applyOptions({ title: phone ? '' : rsiPane.titles[i] || '' }));
       priceLines.forEach(({ options }, handle) => handle.applyOptions({
         title: phone ? '' : options.title, axisLabelVisible: !phone,
       }));
@@ -1588,6 +1804,8 @@
       sizeObserver?.disconnect();
       pauseContext();
       paneCharts.forEach((p) => p.chart?.remove());
+      rsiPane?.chart.remove();
+      rsiPane = null;
       chart.remove();
     }
 
