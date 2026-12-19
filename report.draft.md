@@ -18,3 +18,11 @@
 
 ## noticed but not touched
 - none
+
+## review 수정 (head 2d55d5c 이후)
+- `r4985792398` (high): `computeMA`에서 형성 봉이 `values`를 지우지 않게 분리. 형성 봉은 SMA/EMA 창만 리셋하고 `values`는 유지해 마지막 5개 확정 값 slope 라벨을 보존; 다음 확정 봉이 오면 그때 `values`를 비움. 미수집/불명/부분 봉은 기존대로 즉시 비움. `TestTrailingFormingBarKeepsConfirmedMASlope`.
+- `r4985772775` (major): 지표 계산용으로 차트 창 이전 히스토리를 읽고 표시 output은 `[FirstT, LastT]`로 자름. `marketBars`는 `indicatorWarmupSpan`만큼 이전부터 읽어 `chartInput.warmup`에 분리(표시 봉/피벗/패턴 입력은 기존 범위 유지); Binance는 `1h`(표시 봉 200개 이상)를 제외하고 이전 컷오프로 201봉 추가 조회해 `warmup`으로 넣음(기존 요청 limit 유지). `TestDailyChartLoadsHistoryFor200Presets`, `TestBinanceDailyChartLoadsWarmupHistory`.
+- `r4985792401` (medium): 확정/형성 판정을 `b.End`(0이면 `at+step`) 기준으로 변경해 실제 종료 시각을 따름. `TestIndicatorConfirmationUsesActualBarEnd`.
+- `r4985792404` (medium): `drawRSI` 매 호출마다 `p.axis.setData(data.bars...)`로 RSI 시간축 갱신. JS `a poll refreshes the RSI pane time axis with the new bar window`.
+- 추가(같은 리뷰의 gapBefore/whitespace): 비연속 kr/us에서 `topdown.Consecutive`로 미수집 중간 봉 갭을 타임라인에 삽입해 RSI/MA 리셋(정상 세션 넘김은 연속 유지); JS는 whitespace를 넘기지 않고 값이 있는 구간(run)마다 별도 line series로 그려 Lightweight Charts가 갭을 이어 그리지 않게 함. `TestCompactEquityGapsBreakIndicators`, JS RSI/MA 분리 series 단언.
+- 검증: `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과(27.344s), `node --test internal/board/chart-indicators.test.cjs internal/board/chart.test.cjs internal/board/chart-phone.test.cjs` 35 pass.

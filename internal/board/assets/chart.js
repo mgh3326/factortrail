@@ -731,6 +731,21 @@
     for (const select of [...maKindSelects, ...maPeriodSelects]) select.addEventListener('change', onMAChange);
     syncMASelects();
 
+    function valuedRuns(points) {
+      const runs = [];
+      let run = [];
+      for (const pt of points || []) {
+        if (pt.v == null) {
+          if (run.length) runs.push(run);
+          run = [];
+          continue;
+        }
+        run.push({ time: pt.t, value: pt.v });
+      }
+      if (run.length) runs.push(run);
+      return runs;
+    }
+
     function drawMA() {
       maSeries.forEach((item) => chart.removeSeries(item.series));
       maSeries = [];
@@ -745,17 +760,20 @@
         if (seen.has(key)) continue;
         seen.add(key);
         const entry = entries.find((item) => item.kind === slot.kind && String(item.period) === slot.period);
-        if (!entry || !(entry.points || []).some((pt) => pt.v != null)) continue;
-        const points = entry.points.map((pt) => (pt.v == null ? { time: pt.t } : { time: pt.t, value: pt.v }));
+        if (!entry) continue;
+        const runs = valuedRuns(entry.points);
+        if (!runs.length) continue;
         const color = seriesColors[index % seriesColors.length];
         const label = entry.kind.toUpperCase() + ' ' + entry.period + (entry.slope ? ' ' + entry.slope : '');
-        const options = {
-          color, lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
-          title: phoneWidth() ? '' : label,
-        };
-        const series = chart.addLineSeries(options);
-        series.setData(points);
-        maSeries.push({ series, options, label, color });
+        for (const run of runs) {
+          const options = {
+            color, lineWidth: 2, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+            title: phoneWidth() ? '' : label,
+          };
+          const series = chart.addLineSeries(options);
+          series.setData(run);
+          maSeries.push({ series, options, label, color });
+        }
         labels.push({ label, color });
         index++;
       }
@@ -809,30 +827,34 @@
       const rsi = data.rsi;
       if (!rsi || !Array.isArray(rsi.periods) || !rsi.periods.length) { removeRSIPane(); return; }
       const p = ensureRSIPane();
+      p.axis.setData(data.bars.map((b) => ({ time: b.t })));
       p.series.forEach((series) => p.chart.removeSeries(series));
       p.series = [];
       p.titles = [];
       const entry = rsi.periods.find((item) => item.period === rsiPeriod) || rsi.periods[0];
       const levels = Array.isArray(rsi.levels) && rsi.levels.length ? rsi.levels : [30, 50, 70];
       if (entry) {
-        const confirmed = (entry.points || []).map((pt) => (pt.v == null ? { time: pt.t } : { time: pt.t, value: pt.v }));
-        if (confirmed.some((pt) => pt.value != null)) {
+        const runs = valuedRuns(entry.points);
+        const title = phoneWidth() ? '' : 'RSI(' + entry.period + ')';
+        runs.forEach((run, runIndex) => {
           const main = p.chart.addLineSeries({
             color: c.accent, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
             priceFormat: { type: 'custom', minMove: 0.01, formatter: (n) => formatter.format(n) },
-            title: phoneWidth() ? '' : 'RSI(' + entry.period + ')',
+            title,
             autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
           });
-          main.setData(confirmed);
+          main.setData(run);
           p.series.push(main);
           p.titles.push('RSI(' + entry.period + ')');
-          for (const level of levels) {
-            main.createPriceLine({
-              price: level, color: alpha(c.muted, 0.75), lineWidth: 1, lineStyle: LW.LineStyle.Dashed,
-              axisLabelVisible: true, title: '',
-            });
+          if (runIndex === 0) {
+            for (const level of levels) {
+              main.createPriceLine({
+                price: level, color: alpha(c.muted, 0.75), lineWidth: 1, lineStyle: LW.LineStyle.Dashed,
+                axisLabelVisible: true, title: '',
+              });
+            }
           }
-        }
+        });
         if (entry.forming && entry.forming.v != null) {
           const forming = p.chart.addLineSeries({
             color: alpha(c.accent, 0.45), lineWidth: 1, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 4,

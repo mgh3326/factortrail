@@ -145,6 +145,9 @@ type jMark struct {
 }
 
 type chartInput struct {
+	// warmup holds confirmed bars before the window for indicator calculation;
+	// it is not drawn as candles.
+	warmup    []chartBar
 	bars      []chartBar
 	pivots    []autotrader.PivotRow
 	patterns  []chartseries.Pattern
@@ -511,7 +514,7 @@ func buildChartData(v *chartView, in chartInput) {
 	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf, obPivots...)
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
-	d.RSI, d.MA = buildChartIndicators(bars, slots, slotTime, n, step, now)
+	d.RSI, d.MA = buildChartIndicators(bars, in.warmup, slots, slotTime, n, continuous, v.Market, tf, step, now)
 	d.PanelKey = strconv.FormatUint(panelKey.Sum64(), 16)
 	d.Panes = append([]chartPane{volume}, contextPanes(v.Market)...)
 	v.Data = d

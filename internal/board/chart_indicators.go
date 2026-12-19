@@ -2,7 +2,10 @@ package board
 
 import (
 	"math"
+	"sort"
 	"time"
+
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 // RSI and moving-average overlays (hk 9349). Everything is computed here on
@@ -10,6 +13,9 @@ import (
 // series.
 const (
 	rsiDefaultPeriod = 14
+	// indicatorMaxMAPeriod is the longest preset; the chart reads enough history
+	// before its window to initialize it.
+	indicatorMaxMAPeriod = 200
 	// maSlopeWindow is the number of values the slope label reads.
 	maSlopeWindow = 5
 	// maSlopeThreshold is the relative change across those N=5 values that
@@ -20,10 +26,27 @@ const (
 var (
 	rsiPeriods  = []int{7, 14, 21}
 	rsiLevels   = []float64{30, 50, 70}
-	maPeriods   = []int{20, 50, 200}
+	maPeriods   = []int{20, 50, indicatorMaxMAPeriod}
 	maKinds     = []string{"sma", "ema"}
 	maSlotCount = 3
 )
+
+// indicatorWarmupSpan is how much history before the chart window is read so
+// the 200-period presets can initialize. Equities trade part of the day, so
+// their calendar span is wider than the number of bars times step.
+func indicatorWarmupSpan(market, tf string) time.Duration {
+	if market == "kr" || market == "us" {
+		switch tf {
+		case "1d":
+			return 320 * 24 * time.Hour
+		case "1h":
+			return 60 * 24 * time.Hour
+		case "4h":
+			return 180 * 24 * time.Hour
+		}
+	}
+	return time.Duration(indicatorMaxMAPeriod+2) * chartStep(tf)
+}
 
 // jIndicatorPoint is one drawn value. A point without V is a whitespace point:
 // it keeps the line broken at a gap or warmup slot instead of bridging it.
@@ -72,37 +95,84 @@ type indicatorBar struct {
 	state uint8
 }
 
-// indicatorTimeline places each chart slot: a closed known bar is confirmed,
-// the still-open bar is forming, and an unknown/partial/missing slot is a gap.
-func indicatorTimeline(bars []chartBar, slots []int, slotTime func(int) time.Time, n int, step time.Duration, now time.Time) []indicatorBar {
-	out := make([]indicatorBar, n)
-	for slot := range out {
-		out[slot].at = slotTime(slot)
+func indicatorBarState(b chartBar, at time.Time, step time.Duration, now time.Time) indicatorBar {
+	out := indicatorBar{at: at, state: indicatorGap}
+	if !b.Known || b.Partial {
+		return out
 	}
-	for i, b := range bars {
-		if i >= len(slots) {
-			break
-		}
-		slot := slots[i]
-		if slot < 0 || slot >= n {
-			continue
-		}
-		if !b.Known || b.Partial {
-			continue
-		}
-		close, ok := parseFloat(b.CloseS)
-		if !ok || math.IsNaN(close) || math.IsInf(close, 0) {
-			continue
-		}
-		at := slotTime(slot)
-		switch {
-		case !at.Add(step).After(now):
-			out[slot].state, out[slot].close = indicatorConfirmed, close
-		case !at.After(now):
-			out[slot].state, out[slot].close = indicatorForming, close
-		}
+	close, ok := parseFloat(b.CloseS)
+	if !ok || math.IsNaN(close) || math.IsInf(close, 0) {
+		return out
+	}
+	end := b.End
+	if end.IsZero() {
+		end = at.Add(step)
+	}
+	switch {
+	case !end.After(now):
+		out.state, out.close = indicatorConfirmed, close
+	case !at.After(now):
+		out.state, out.close = indicatorForming, close
 	}
 	return out
+}
+
+// indicatorTimelineAll builds the indicator timeline over the warmup bars
+// before the window and the displayed bars. Continuous charts (crypto) keep a
+// slot per step so missing slots are gaps; compact equity charts keep their
+// bars and insert a gap wherever the bars are not consecutive.
+func indicatorTimelineAll(bars, warmup []chartBar, slots []int, slotTime func(int) time.Time, n int, continuous bool, market, tf string, step time.Duration, now time.Time) []indicatorBar {
+	if continuous {
+		base := slotTime(0)
+		bySlot := map[int]chartBar{}
+		minSlot := 0
+		for _, b := range warmup {
+			delta := b.At.Sub(base)
+			if b.At.IsZero() || delta%step != 0 {
+				continue
+			}
+			slot := int(delta / step)
+			if slot < minSlot {
+				minSlot = slot
+			}
+			bySlot[slot] = b
+		}
+		for i, b := range bars {
+			if i >= len(slots) {
+				break
+			}
+			bySlot[slots[i]] = b
+		}
+		timeline := make([]indicatorBar, 0, n-minSlot)
+		for slot := minSlot; slot < n; slot++ {
+			at := base.Add(time.Duration(slot) * step)
+			if b, ok := bySlot[slot]; ok {
+				timeline = append(timeline, indicatorBarState(b, at, step, now))
+				continue
+			}
+			timeline = append(timeline, indicatorBar{at: at, state: indicatorGap})
+		}
+		return timeline
+	}
+	combined := make([]chartBar, 0, len(warmup)+len(bars))
+	combined = append(combined, warmup...)
+	combined = append(combined, bars...)
+	sort.SliceStable(combined, func(i, j int) bool { return combined[i].At.Before(combined[j].At) })
+	timeline := make([]indicatorBar, 0, len(combined)*2)
+	var prev chartBar
+	havePrev := false
+	for _, b := range combined {
+		if havePrev && !topdown.Consecutive(market, tf, prev, b) {
+			gapAt := prev.At.Add(step)
+			if !gapAt.Before(b.At) {
+				gapAt = b.At.Add(-time.Second)
+			}
+			timeline = append(timeline, indicatorBar{at: gapAt, state: indicatorGap})
+		}
+		timeline = append(timeline, indicatorBarState(b, b.At, step, now))
+		prev, havePrev = b, true
+	}
+	return timeline
 }
 
 func rsiFromAverages(gain, loss float64) float64 {
@@ -228,8 +298,8 @@ func maSlopeLabel(values []float64) string {
 }
 
 // computeMA is the simple or exponential moving average on confirmed bars, with
-// a gap resetting the window. The slope is read from the last five values of
-// the latest contiguous run.
+// a gap resetting the window. A trailing forming bar leaves the confirmed slope
+// samples alone; the slope is read from the last five values of the run.
 func computeMA(timeline []indicatorBar, kind string, period int) ([]jIndicatorPoint, string) {
 	if period < 1 {
 		return nil, "평평"
@@ -240,6 +310,7 @@ func computeMA(timeline []indicatorBar, kind string, period int) ([]jIndicatorPo
 	var values []float64
 	count := 0
 	var seedSum, ema float64
+	pendingBreak := false
 	appendPoint := func(t int64, value *float64) {
 		if value == nil && !started {
 			return
@@ -250,15 +321,30 @@ func computeMA(timeline []indicatorBar, kind string, period int) ([]jIndicatorPo
 			values = append(values, *value)
 		}
 	}
-	reset := func() {
+	resetWindow := func() {
 		closes = nil
-		values = nil
 		count = 0
 		seedSum, ema = 0, 0
 	}
+	reset := func() {
+		resetWindow()
+		values = nil
+		pendingBreak = false
+	}
 	for _, bar := range timeline {
 		t := bar.at.Unix()
-		if bar.state != indicatorConfirmed {
+		switch bar.state {
+		case indicatorForming:
+			appendPoint(t, nil)
+			resetWindow()
+			pendingBreak = true
+			continue
+		case indicatorConfirmed:
+			if pendingBreak {
+				values = nil
+				pendingBreak = false
+			}
+		default:
 			appendPoint(t, nil)
 			reset()
 			continue
@@ -299,19 +385,37 @@ func computeMA(timeline []indicatorBar, kind string, period int) ([]jIndicatorPo
 	return points, maSlopeLabel(values)
 }
 
+func trimIndicatorPoints(points []jIndicatorPoint, firstT, lastT int64) []jIndicatorPoint {
+	var out []jIndicatorPoint
+	for _, pt := range points {
+		if pt.T < firstT || pt.T > lastT {
+			continue
+		}
+		out = append(out, pt)
+	}
+	return out
+}
+
 // buildChartIndicators returns the precomputed RSI panes and moving-average
-// overlays for the chart data. The browser selects among them without reload.
-func buildChartIndicators(bars []chartBar, slots []int, slotTime func(int) time.Time, n int, step time.Duration, now time.Time) (*jRSI, []jMA) {
-	timeline := indicatorTimeline(bars, slots, slotTime, n, step, now)
+// overlays for the chart data. Warmup bars feed the calculation only; output
+// is trimmed to the displayed window [slotTime(0), slotTime(n-1)].
+func buildChartIndicators(bars, warmup []chartBar, slots []int, slotTime func(int) time.Time, n int, continuous bool, market, tf string, step time.Duration, now time.Time) (*jRSI, []jMA) {
+	timeline := indicatorTimelineAll(bars, warmup, slots, slotTime, n, continuous, market, tf, step, now)
+	firstT, lastT := slotTime(0).Unix(), slotTime(max(n-1, 0)).Unix()
 	rsi := &jRSI{Default: rsiDefaultPeriod, Levels: rsiLevels}
 	for _, period := range rsiPeriods {
 		points, forming := computeRSI(timeline, period)
+		points = trimIndicatorPoints(points, firstT, lastT)
+		if forming != nil && (forming.T < firstT || forming.T > lastT) {
+			forming = nil
+		}
 		rsi.Periods = append(rsi.Periods, jRSIPeriod{Period: period, Points: points, Forming: forming})
 	}
 	var ma []jMA
 	for _, period := range maPeriods {
 		for _, kind := range maKinds {
 			points, slope := computeMA(timeline, kind, period)
+			points = trimIndicatorPoints(points, firstT, lastT)
 			ma = append(ma, jMA{Kind: kind, Period: period, Points: points, Slope: slope})
 		}
 	}

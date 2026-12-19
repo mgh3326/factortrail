@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 func indicatorTestBars(closes []string, start time.Time) []chartBar {
@@ -157,7 +161,7 @@ func TestWilderRSIMatchesReference(t *testing.T) {
 	}
 	bars := indicatorTestBars(closesS, start)
 	slots, slotTime, step, now := indicatorTestInput(start, len(bars))
-	rsi, ma := buildChartIndicators(bars, slots, slotTime, len(bars), step, now)
+	rsi, ma := buildChartIndicators(bars, nil, slots, slotTime, len(bars), true, "upbit", "1h", step, now)
 	if rsi == nil || rsi.Default != 14 || len(rsi.Periods) != len(rsiPeriods) {
 		t.Fatalf("rsi = %+v", rsi)
 	}
@@ -185,7 +189,7 @@ func TestWilderRSIMatchesReference(t *testing.T) {
 	}
 	bars = indicatorTestBars(longS, start)
 	slots, slotTime, step, now = indicatorTestInput(start, len(bars))
-	rsi, _ = buildChartIndicators(bars, slots, slotTime, len(bars), step, now)
+	rsi, _ = buildChartIndicators(bars, nil, slots, slotTime, len(bars), true, "upbit", "1h", step, now)
 	for _, entry := range rsi.Periods {
 		assertSeriesValues(t, "rsi"+strconv.Itoa(entry.Period), entry.Points, start, referenceRSI(long, entry.Period))
 	}
@@ -218,7 +222,7 @@ func TestRSIGapsBreakTheLineAndResetSmoothing(t *testing.T) {
 	slots = append(slots, 11)
 	slotTime := func(slot int) time.Time { return start.Add(time.Duration(slot) * time.Hour) }
 	now := start.Add(time.Duration(n)*time.Hour + time.Minute)
-	rsi, _ := buildChartIndicators(bars, slots, slotTime, n, time.Hour, now)
+	rsi, _ := buildChartIndicators(bars, nil, slots, slotTime, n, true, "upbit", "1h", time.Hour, now)
 	var entry jRSIPeriod
 	for _, item := range rsi.Periods {
 		if item.Period == 7 {
@@ -270,7 +274,7 @@ func TestRSIFormingBarIsSeparateAndProvisional(t *testing.T) {
 	bars := indicatorTestBars(closes, start)
 	slots, slotTime, step, _ := indicatorTestInput(start, len(bars))
 	now := start.Add(20*time.Hour + 30*time.Minute) // slot 20 is still forming
-	rsi, _ := buildChartIndicators(bars, slots, slotTime, len(bars), step, now)
+	rsi, _ := buildChartIndicators(bars, nil, slots, slotTime, len(bars), true, "upbit", "1h", step, now)
 	var entry jRSIPeriod
 	for _, item := range rsi.Periods {
 		if item.Period == 14 {
@@ -353,7 +357,7 @@ func TestMovingAverageValuesAndSlopeLabels(t *testing.T) {
 	}
 	bars := indicatorTestBars(closes, start)
 	slots, slotTime, step, now := indicatorTestInput(start, len(bars))
-	_, ma := buildChartIndicators(bars, slots, slotTime, len(bars), step, now)
+	_, ma := buildChartIndicators(bars, nil, slots, slotTime, len(bars), true, "upbit", "1h", step, now)
 	for _, entry := range ma {
 		switch entry.Kind {
 		case "sma":
@@ -471,6 +475,233 @@ func TestChartDataHasIndicatorControlsAndSeries(t *testing.T) {
 		".chart-rsi-period, .chart-ma-slot { min-height: 36px; }",
 		".chart-indicators select { min-height: 36px; max-width: 7.5rem; }",
 	)
+}
+
+func TestTrailingFormingBarKeepsConfirmedMASlope(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	closes := make([]string, 40)
+	for i := range closes {
+		closes[i] = strconv.FormatFloat(100+float64(i)*2, 'f', 0, 64)
+	}
+	bars := indicatorTestBars(closes, start)
+	slots, slotTime, step, _ := indicatorTestInput(start, len(bars))
+	now := start.Add(time.Duration(len(bars)-1)*time.Hour + 30*time.Minute)
+	rsi, ma := buildChartIndicators(bars, nil, slots, slotTime, len(bars), true, "upbit", "1h", step, now)
+	for _, period := range rsi.Periods {
+		if period.Forming == nil || period.Forming.V == nil {
+			t.Errorf("forming RSI(%d) missing: %+v", period.Period, period)
+		}
+	}
+	for _, entry := range ma {
+		if entry.Period == 20 && entry.Slope != "상승" {
+			t.Errorf("trailing forming bar changed %s20 slope to %q, want 상승", entry.Kind, entry.Slope)
+		}
+	}
+
+	// A missing/unknown final bar still clears the slope samples as before.
+	gapped := append([]chartBar(nil), bars...)
+	last := len(gapped) - 1
+	gapped[last].Partial = true
+	_, ma = buildChartIndicators(gapped, nil, slots, slotTime, len(gapped), true, "upbit", "1h", step, now)
+	for _, entry := range ma {
+		if entry.Period == 20 && entry.Slope != "평평" {
+			t.Errorf("partial final bar %s20 slope = %q, want 평평", entry.Kind, entry.Slope)
+		}
+	}
+}
+
+func TestIndicatorConfirmationUsesActualBarEnd(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	closes := make([]string, 22)
+	for i := range closes {
+		closes[i] = strconv.FormatFloat(100+float64(i)*1.5, 'f', 0, 64)
+	}
+	bars := indicatorTestBars(closes, start)
+	for i := range bars {
+		bars[i].End = bars[i].At.Add(30 * time.Minute) // session-length buckets close early
+	}
+	slots, slotTime, step, _ := indicatorTestInput(start, len(bars))
+	now := bars[len(bars)-1].End.Add(15 * time.Minute) // after close, before at+step
+	rsi, _ := buildChartIndicators(bars, nil, slots, slotTime, len(bars), true, "upbit", "1h", step, now)
+	for _, period := range rsi.Periods {
+		if period.Forming != nil {
+			t.Errorf("closed bar with End <= now classified forming: %+v", period.Forming)
+		}
+		if period.Period == 7 {
+			last := period.Points[len(period.Points)-1]
+			if last.V == nil {
+				t.Errorf("closed final bar excluded from RSI(7): %+v", period.Points)
+			}
+		}
+	}
+}
+
+func TestDailyChartLoadsHistoryFor200Presets(t *testing.T) {
+	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	var requested time.Time
+	src := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		requested = q.From
+		out := chartseries.Result{Source: chartseries.Database}
+		for at, i := q.From, 0; at.Before(q.Until); at, i = at.Add(24*time.Hour), i+1 {
+			s := strconv.FormatFloat(100+float64(i)*0.2, 'f', 4, 64)
+			out.Bars = append(out.Bars, chartseries.Bar{
+				Row: chartseries.Row{At: at, Venue: "upbit", Open: s, High: s, Low: s, Close: s, Volume: "1"},
+				End: at.Add(24 * time.Hour), Complete: true, Expected: 1440, Present: 1440,
+			})
+		}
+		return out, nil
+	})
+	h := chartHandler(t, newChartUpstream(t), WithChart(src))
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	d := chartJSON(t, request(t, h, "GET", chartPath+"1d", true, 200))
+	from, _ := chartDateWindow(now, 180)
+	// 14-day read margin plus the indicator warmup before the window.
+	warmupFrom := from.Add(-14*24*time.Hour - indicatorWarmupSpan("upbit", "1d"))
+	if !requested.Equal(warmupFrom) {
+		t.Fatalf("daily read started at %s, want warmup start %s", requested, warmupFrom)
+	}
+	firstT, lastT := d.FirstT, d.LastT
+	foundSMA, foundEMA := false, false
+	for _, entry := range d.MA {
+		if entry.Period != 200 {
+			continue
+		}
+		var firstValue *float64
+		for _, pt := range entry.Points {
+			if pt.T < firstT || pt.T > lastT {
+				t.Errorf("%s200 point %d outside display window %d..%d", entry.Kind, pt.T, firstT, lastT)
+			}
+			if pt.T == firstT && pt.V != nil {
+				firstValue = pt.V
+			}
+		}
+		if firstValue == nil {
+			t.Errorf("%s200 has no value at the first displayed bar: %+v", entry.Kind, entry.Points[:min(2, len(entry.Points))])
+		} else if entry.Kind == "sma" {
+			foundSMA = true
+		} else {
+			foundEMA = true
+		}
+	}
+	if !foundSMA || !foundEMA {
+		t.Errorf("SMA200=%v EMA200=%v at first displayed bar", foundSMA, foundEMA)
+	}
+}
+
+type indicatorBinanceSource struct {
+	klines []binancepublic.Kline
+}
+
+func (f indicatorBinanceSource) SpotInstruments(context.Context, string) ([]binancepublic.Instrument, error) {
+	return nil, nil
+}
+
+func (f indicatorBinanceSource) ClosedUntil(_ context.Context, _ string, _ string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	var fit []binancepublic.Kline
+	for _, k := range f.klines {
+		if !k.Close.After(cutoff) {
+			fit = append(fit, k)
+		}
+	}
+	if len(fit) > count {
+		fit = fit[len(fit)-count:]
+	}
+	return fit, nil
+}
+
+func TestBinanceDailyChartLoadsWarmupHistory(t *testing.T) {
+	start := time.Date(2025, 11, 1, 0, 0, 0, 0, time.UTC)
+	now := start.Add(400 * 24 * time.Hour)
+	klines := make([]binancepublic.Kline, 400)
+	for i := range klines {
+		open := start.Add(time.Duration(i) * 24 * time.Hour)
+		price := strconv.FormatFloat(100+float64(i)*0.5, 'f', 2, 64)
+		klines[i] = binancepublic.Kline{Open: open, Close: open.Add(24 * time.Hour), O: price, H: price, L: price, C: price, BaseVolume: "1"}
+	}
+	s := server{binance: indicatorBinanceSource{klines: klines}}
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	view := chartView{Market: "binance", Symbol: "BTCUSDT", TF: "1d"}
+	in, ok := s.binanceBars(context.Background(), &view, "BTCUSDT", "1d", 180, now, true)
+	if !ok {
+		t.Fatalf("binanceBars failed: %s", view.Err)
+	}
+	if len(in.bars) != topdown.BinanceCount("1d", 180) {
+		t.Fatalf("display bars = %d, want %d", len(in.bars), topdown.BinanceCount("1d", 180))
+	}
+	if len(in.warmup) < indicatorMaxMAPeriod {
+		t.Fatalf("warmup bars = %d, want at least %d", len(in.warmup), indicatorMaxMAPeriod)
+	}
+	if !in.warmup[len(in.warmup)-1].At.Before(in.bars[0].At) {
+		t.Fatalf("warmup tail overlaps display: %s >= %s", in.warmup[len(in.warmup)-1].At, in.bars[0].At)
+	}
+}
+
+func TestCompactEquityGapsBreakIndicators(t *testing.T) {
+	// Ten consecutive 1h bars, a missing mid-session bar, then ten more bars.
+	// Follows is true only inside each contiguous run; the gap between the runs
+	// is detected by topdown.Consecutive, while a normal overnight rollover
+	// (last session bar ending 15:30 KST to 09:00 KST next day) stays continuous.
+	var bars []chartBar
+	var slots []int
+	appendRun := func(day time.Time, firstHour, count int, base float64) {
+		for i := range count {
+			at := day.Add(time.Duration(firstHour+i) * time.Hour)
+			close := strconv.FormatFloat(base+float64(i), 'f', 0, 64)
+			b := chartBar{At: at, End: at.Add(time.Hour), Known: true, CloseS: close}
+			b.Follows = i > 0
+			slots = append(slots, len(bars))
+			bars = append(bars, b)
+		}
+	}
+	day1 := time.Date(2026, 1, 5, 0, 0, 0, 0, kst).Add(9 * time.Hour)
+	appendRun(day1, 0, 10, 100)
+	// Same session: missing one hour between the runs, so Follows on the first
+	// bar of the second run is false and it is not a regular session rollover.
+	appendRun(day1, 12, 10, 200)
+	slotTime := func(slot int) time.Time { return bars[slot].At }
+	now := bars[len(bars)-1].At.Add(2 * time.Hour)
+	timeline := indicatorTimelineAll(bars, nil, slots, slotTime, len(bars), false, "kr", "1h", time.Hour, now)
+	if len(timeline) != len(bars)+1 {
+		t.Fatalf("compact timeline = %d entries, want %d with one synthetic gap", len(timeline), len(bars)+1)
+	}
+	if timeline[10].state != indicatorGap || !timeline[10].at.Equal(bars[9].At.Add(time.Hour)) {
+		t.Fatalf("missing mid-session bar did not insert a gap: %+v", timeline[10])
+	}
+	rsi, _ := buildChartIndicators(bars, nil, slots, slotTime, len(bars), false, "kr", "1h", time.Hour, now)
+	var entry jRSIPeriod
+	for _, item := range rsi.Periods {
+		if item.Period == 7 {
+			entry = item
+		}
+	}
+	points := map[int64]*float64{}
+	present := map[int64]bool{}
+	for _, pt := range entry.Points {
+		points[pt.T], present[pt.T] = pt.V, true
+	}
+	// The gap whitespace separates the two runs, and the second run restarts
+	// from its own closes.
+	gapT := bars[9].At.Add(time.Hour).Unix()
+	if !present[gapT] || points[gapT] != nil {
+		t.Errorf("gap point = present %v value %v", present[gapT], points[gapT])
+	}
+	if points[entry.Points[0].T] == nil {
+		t.Errorf("pre-gap run missing values: %+v", entry.Points)
+	}
+	last := entry.Points[len(entry.Points)-1]
+	if last.V == nil {
+		t.Errorf("post-gap run missing values: %+v", entry.Points)
+	}
+
+	// Normal session rollover must not insert a gap.
+	prev := chartBar{At: time.Date(2026, 1, 2, 15, 0, 0, 0, kst), End: time.Date(2026, 1, 2, 15, 30, 0, 0, kst), Known: true, CloseS: "100"}
+	next := chartBar{At: time.Date(2026, 1, 5, 9, 0, 0, 0, kst), End: time.Date(2026, 1, 5, 10, 0, 0, 0, kst), Known: true, CloseS: "101"}
+	roll := indicatorTimelineAll([]chartBar{prev, next}, nil, []int{0, 1}, func(i int) time.Time { return []time.Time{prev.At, next.At}[i] }, 2, false, "kr", "1h", time.Hour, next.End.Add(time.Hour))
+	if len(roll) != 2 {
+		t.Fatalf("normal session rollover inserted a gap: %+v", roll)
+	}
 }
 
 func TestChartIndicatorScript(t *testing.T) {

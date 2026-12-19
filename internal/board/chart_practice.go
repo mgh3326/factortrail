@@ -129,7 +129,7 @@ func (s server) practiceInput(ctx context.Context, v *chartView, now time.Time) 
 	days := topdown.MarketDays(v.Market, v.TF)
 	var in chartInput
 	if v.Market == "binance" {
-		in, _ = s.binanceBars(ctx, v, v.Symbol, v.TF, days, now)
+		in, _ = s.binanceBars(ctx, v, v.Symbol, v.TF, days, now, false)
 	} else {
 		today := now.In(kst)
 		day := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, kst)

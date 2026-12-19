@@ -148,6 +148,8 @@ function run({data = fixture(), phone = true, panes = true, stored = {}} = {}) {
     ".chart-panes": panes ? paneHolder : null, ".chart-rsi-period-select": rsiSelect, ".chart-ma-labels": maLabels,
   };
   const fetches = [];
+  let pollData = data;
+  const intervals = [];
   const root = {
     querySelector: (sel) => found[sel] ?? null,
     querySelectorAll: (sel) => (sel === ".chart-ma-kind" ? kinds : sel === ".chart-ma-period" ? periods : []),
@@ -166,27 +168,39 @@ function run({data = fixture(), phone = true, panes = true, stored = {}} = {}) {
     localStorage: {getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
     getComputedStyle: () => ({getPropertyValue: () => ""}),
     setTimeout: () => 0, clearTimeout() {},
-    setInterval: () => 0, clearInterval() {},
-    fetch: async (url) => { fetches.push(String(url)); return {ok: true, json: async () => ({})}; },
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; }, clearInterval() {},
+    fetch: async (url) => {
+      fetches.push(String(url));
+      return {ok: true, json: async () => ({data: pollData, read_at: ""})};
+    },
   });
-  return {charts, main: charts[0], paneHolder, maLabels, rsiSelect, kinds, periods, toggles, storage, fetches, legend};
+  return {
+    charts, main: charts[0], paneHolder, maLabels, rsiSelect, kinds, periods, toggles, storage, fetches, legend,
+    setPollData(next) { pollData = next; },
+    async tick() { for (const fn of intervals) await fn(); },
+  };
 }
 
 test("RSI pane draws the selected period, dashed 30/50/70 lines and a distinct forming point", () => {
   const page = run({stored: {"board.chart.toggle.pane": "1"}});
   assert.equal(page.charts.length, 2, "main chart plus RSI pane chart");
   const rsiChart = page.charts[1];
-  const main = rsiChart.series.find((series) => series.data.some((pt) => pt.value === 55.5));
-  assert.ok(main, "RSI(14) confirmed series is drawn");
-  assert.deepEqual(plain(main.data), [
-    {time: 100, value: 55.5}, {time: 200}, {time: 300, value: 61.2},
-  ], "a gap slot stays whitespace so the line breaks");
+  const runs = rsiChart.series.filter((series) => series.data.some((pt) => pt.value === 55.5 || pt.value === 61.2));
+  assert.equal(runs.length, 2, "the gap splits the RSI stroke into separate series");
+  const first = runs.find((series) => series.data.some((pt) => pt.value === 55.5));
+  const second = runs.find((series) => series.data.some((pt) => pt.value === 61.2));
+  assert.deepEqual(plain(first.data), [{time: 100, value: 55.5}]);
+  assert.deepEqual(plain(second.data), [{time: 300, value: 61.2}]);
+  assert.equal(rsiChart.series.some((series) => series.data.some((pt) => !("value" in pt) && pt.time !== undefined)), true,
+    "only the invisible axis carries timestamp-only points");
+  const valuesOnly = runs.every((series) => series.data.every((pt) => "value" in pt));
+  assert.equal(valuesOnly, true, "drawing series never connect across the gap through whitespace");
   assert.deepEqual(rsiChart.priceLines.map((line) => line.options.price), [30, 50, 70]);
   assert.ok(rsiChart.priceLines.every((line) => line.options.lineStyle === 2), "30/50/70 lines are dashed");
-  const forming = rsiChart.series.find((series) => series !== main && series.data[0]?.value === 63.4);
+  const forming = rsiChart.series.find((series) => series.data[0]?.value === 63.4);
   assert.ok(forming, "forming RSI is a separate series");
   assert.equal(forming.options.lineVisible, false);
-  assert.notEqual(forming.options.color, main.options.color, "forming uses a lighter/distinct colour");
+  assert.notEqual(forming.options.color, first.options.color, "forming uses a lighter/distinct colour");
   assert.match(forming.options.color, /rgba\(/);
   const text = collectText(page.paneHolder);
   assert.match(text, /RSI\(14\)/);
@@ -203,10 +217,12 @@ test("RSI pane draws the selected period, dashed 30/50/70 lines and a distinct f
 test("MA overlays toggle per slot, label their slope and are remembered per browser", () => {
   const page = run({phone: false, panes: false});
   page.kinds[0].set("sma");
-  const line = page.main.series.find((series) => series.type === "line" &&
-    series.data.some((pt) => pt.value === 1) && series.data.some((pt) => pt.time === 200 && !("value" in pt)));
-  assert.ok(line, "SMA 20 line has values and a whitespace gap");
-  assert.equal(line.options.title, "SMA 20 상승");
+  const runs = page.main.series.filter((series) => series.type === "line" &&
+    series.data.some((pt) => pt.value === 1 || pt.value === 2 || pt.value === 3));
+  assert.equal(runs.length, 2, "the gap splits the MA line into separate series");
+  assert.ok(runs.some((series) => plain(series.data).length === 1 && series.data[0].value === 1));
+  assert.ok(runs.every((series) => series.data.every((pt) => "value" in pt)), "no whitespace bridges the gap");
+  assert.equal(runs[0].options.title, "SMA 20 상승");
   assert.match(collectText(page.maLabels), /SMA 20 상승/);
   assert.equal(page.storage.get("board.chart.ma"), JSON.stringify([
     {kind: "sma", period: "20"}, {kind: "", period: "20"}, {kind: "", period: "20"},
@@ -237,4 +253,21 @@ test("pane toggle and RSI period changes do not reload chart data", () => {
   assert.equal(page.paneHolder.hidden, false);
   assert.equal(page.fetches.length, 0, "toggling panes fetches no chart data");
   assert.ok(page.charts[1].series.length > 0, "RSI pane is still drawn from the loaded data");
+});
+
+test("a poll refreshes the RSI pane time axis with the new bar window", async () => {
+  const page = run({stored: {"board.chart.toggle.pane": "1"}});
+  const rsiChart = page.charts[1];
+  const axis = rsiChart.series.find((series) => series.options.visible === false);
+  assert.deepEqual(plain(axis.data), [{time: 100}, {time: 200}, {time: 300}, {time: 400}]);
+  const next = fixture();
+  next.bars = [
+    {t: 200, o: "11", h: "12", l: "10", c: "12", s: "ok"},
+    {t: 300, o: "12", h: "13", l: "11", c: "13", s: "ok"},
+    {t: 400, o: "13", h: "14", l: "12", c: "14", s: "ok"},
+    {t: 500, o: "14", h: "15", l: "13", c: "15", s: "ok"},
+  ];
+  page.setPollData(next);
+  await page.tick();
+  assert.deepEqual(plain(axis.data), [{time: 200}, {time: 300}, {time: 400}, {time: 500}]);
 });

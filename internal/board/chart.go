@@ -325,7 +325,7 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 	var unknowns []chartUnknown
 	var ok bool
 	if market == "binance" {
-		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now)
+		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now, !panelsOnly)
 	} else {
 		in, unknowns, ok = s.marketBars(ctx, &view, market, symbol, tf, from, until, now, panelsOnly)
 	}
@@ -396,17 +396,21 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		q.Usable = &plottable
 	}
+	warmupSpan := indicatorWarmupSpan(market, tf)
+	if panelsOnly {
+		warmupSpan = 0
+	}
+	// At least one whole bar, so a bucket that straddles the window's end
+	// is read in full.
+	margin := max(2*time.Hour, chartStep(tf))
+	if tf == "1d" {
+		margin = 14 * 24 * time.Hour
+	}
 	load := func(ctx context.Context) (chartRead, error) {
 		ctx, stage := observe.Start(ctx, observe.StageChartBars)
 		defer stage.End()
 		read := q
-		// At least one whole bar, so a bucket that straddles the window's end
-		// is read in full.
-		margin := max(2*time.Hour, chartStep(tf))
-		if tf == "1d" {
-			margin = 14 * 24 * time.Hour
-		}
-		read.From, read.Until = q.From.Add(-margin), q.Until.Add(margin)
+		read.From, read.Until = q.From.Add(-margin-warmupSpan), q.Until.Add(margin)
 		result, err := s.readChartSpan(ctx, read)
 		out := chartRead{result: result}
 		if result.Later != nil {
@@ -435,7 +439,15 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		s.markCollectionRead("board", "public."+mk+"_candles_"+step)
 	}
-	bars := chartPlotBars(q, result.Bars, view.Practice != nil)
+	allBars := chartPlotBars(q, result.Bars, view.Practice != nil)
+	detectFrom, detectUntil := from.Add(-margin), until.Add(margin)
+	var bars []chartseries.Bar
+	for _, b := range allBars {
+		if b.At.Before(detectFrom) || !b.At.Before(detectUntil) {
+			continue
+		}
+		bars = append(bars, b)
+	}
 	in := chartInput{continuous: mk == "crypto", currency: currency}
 	if tf == "4h" && mk != "crypto" {
 		in.pivotNote = sessionFourHourNote
@@ -444,14 +456,15 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	for _, reason := range result.Reasons {
 		unknowns = append(unknowns, chartUnknown{"data", reason})
 	}
-	for i, b := range bars {
-		if b.At.Before(from) || !b.At.Before(until) {
+	warmupFrom := from.Add(-warmupSpan - margin)
+	for i, b := range allBars {
+		if b.At.Before(warmupFrom) || !b.At.Before(until) {
 			continue
 		}
 		bar := chartBar{At: b.At, End: b.End, Received: b.Received,
 			Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
 			OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close, VolumeS: b.Volume,
-			Follows: i > 0 && chartseries.Consecutive(q, bars[i-1], b)}
+			Follows: i > 0 && chartseries.Consecutive(q, allBars[i-1], b)}
 		if !bar.Known {
 			bar.UnknownReason = "missing_data"
 		}
@@ -461,6 +474,12 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		bar.Close, _ = parsePrice(&b.Close)
 		if b.Volume != "" {
 			bar.Volume = paneNumber(&b.Volume)
+		}
+		if b.At.Before(from) {
+			if !panelsOnly {
+				in.warmup = append(in.warmup, bar)
+			}
+			continue
 		}
 		in.bars = append(in.bars, bar)
 	}
