@@ -24,7 +24,10 @@ function emitter(extra = {}) {
 function element() {
   const self = emitter({
     children: [], style: {}, dataset: {}, className: "", textContent: "", hidden: false, clientWidth: 300,
-    append(...nodes) { self.children.push(...nodes); },
+    append(...nodes) {
+      self.children.push(...nodes);
+      for (const node of nodes) if (typeof node === "object") node.parentNode = self;
+    },
     replaceChildren() { self.children = []; },
     setAttribute() {},
     querySelector: () => null,
@@ -60,7 +63,7 @@ function fakeLibrary() {
         const series = {
           type, options: {...seriesOptions}, data: [],
           setData(points) { series.data = points; },
-          setMarkers() {},
+          setMarkers(markers) { series.markers = markers; },
           applyOptions(next) { Object.assign(series.options, next); },
           attachPrimitive(primitive) { chart.primitive = primitive; primitive.attached({requestUpdate() {}}); },
           priceToCoordinate: (price) => 200 - price * 2,
@@ -494,4 +497,59 @@ test("a swapped-out chart drops its timer and listener", async () => {
   page.hide(false);
   assert.equal(page.intervals.size, 0);
   assert.equal(page.fetches.length, 0);
+});
+
+test("volume pane draws the average, colors spikes and shows only an outline for forming volume", () => {
+  const data = chartData({
+    bars: [...bars, {t: 300, s: "unknown"}, {...bars[1], t: 400}],
+    last_t: 400,
+    panes: [{
+      id: "volume", name: "거래량", source: "test", series: [
+        {name: "거래량", points: [
+          {time: 100, value: 9}, {time: 200, value: 19, badge: "평균 대비 2.00배"},
+          {time: 300}, {time: 400, value: 50, forming: true},
+        ]},
+        {name: "20봉 평균", points: [{time: 100, value: 9}, {time: 200, value: 9.5}, {time: 300}, {time: 400}]},
+      ],
+    }],
+  });
+  const page = run({data, panes: true});
+  page.toggles.pane.set(true);
+  const [axis, forming, volume, average] = page.charts[1].series;
+  assert.equal(axis.options.visible, false);
+  assert.equal(forming.type, "candles");
+  assert.equal(forming.options.upColor, "transparent");
+  assert.equal(forming.options.borderUpColor, volume.options.color);
+  assert.deepEqual(plain(forming.data), [{time: 400, open: 0, low: 0, close: 50, high: 50}]);
+  assert.equal(volume.type, "histogram");
+  assert.deepEqual(plain(volume.data.map(({time}) => time)), [100, 200]);
+  assert.notEqual(volume.data[1].color, volume.options.color);
+  assert.equal(average.type, "line");
+  assert.deepEqual(plain(average.data), data.panes[0].series[1].points);
+  const gap = page.main.series.find((s) => s.options.priceScaleId === "gap");
+  assert.deepEqual(plain(gap.data.map(({time}) => time)), [300]);
+
+  const pane = page.charts[1];
+  pane.crosshair({time: 200});
+  const values = pane.holder.parentNode.children[2];
+  // The pane readout follows the same linked crosshair as the candles.
+  assert.equal(values.children[0].children[0].textContent, "평균 대비 2.00배");
+  pane.crosshair({time: 400});
+  assert.deepEqual(values.children[0].children, []);
+});
+
+test("swing markers distinguish the pivot and confirmation and keep the provisional line dashed", () => {
+  const data = chartData({pivots: [
+    {kind: "high", t: 100, confirm_t: 200, in_window: true, y: 12, scale: "minor"},
+    {kind: "low", t: 200, in_window: true, y: 8, provisional: true, title: "저점 미확정"},
+  ]});
+  const page = run({data, phone: false});
+  const candles = page.main.series.find((s) => s.type === "candles");
+  assert.deepEqual(plain(candles.markers.map(({time, shape}) => ({time, shape}))), [
+    {time: 100, shape: "circle"}, {time: 200, shape: "square"},
+  ]);
+  assert.equal(candles.markers[0].color, candles.markers[1].color);
+  const provisional = page.main.series.find((s) => s.options.title === "저점 미확정");
+  assert.equal(provisional.options.lineStyle, 2);
+  assert.equal(provisional.data.length, 2);
 });

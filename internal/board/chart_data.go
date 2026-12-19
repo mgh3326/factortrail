@@ -93,6 +93,7 @@ type jPivot struct {
 	InWindow    bool    `json:"in_window"`
 	P           string  `json:"p"`
 	Y           float64 `json:"y"`
+	ConfirmT    *int64  `json:"confirm_t,omitempty"`
 	Provisional bool    `json:"provisional"`
 	Dim         bool    `json:"dim"`
 	Title       string  `json:"title"`
@@ -238,6 +239,9 @@ func buildChartData(v *chartView, in chartInput) {
 	// Bars and the slots the 5/5 scale window reads.
 	panelKey := fnv.New64a()
 	volume := chartPane{ID: "volume", Name: "거래량", Source: v.Source}
+	var volumeWindow [20]float64
+	volumeCount := 0
+	confirmBars := make(map[time.Time]int64)
 	byslot := make(map[int]chartBar, len(bars))
 	for i, b := range bars {
 		byslot[slots[i]] = b
@@ -248,8 +252,33 @@ func buildChartData(v *chartView, in chartInput) {
 	for slot := 0; slot < n; slot++ {
 		at := slotTime(slot)
 		b, ok := byslot[slot]
-		point := panePoint{Time: at.Unix(), Value: b.Volume}
+		point := panePoint{Time: at.Unix()}
+		average := panePoint{Time: point.Time}
+		closeAt := panelBarClose(at, b.End, step)
+		if b.Known {
+			point.Value = b.Volume
+			point.Forming = point.Value != nil && closeAt.After(now)
+			if !b.Partial && !closeAt.After(now) {
+				confirmBars[closeAt.UTC()] = point.Time
+				if point.Value != nil {
+					volumeWindow[volumeCount%len(volumeWindow)] = *point.Value
+					volumeCount++
+					if volumeCount >= len(volumeWindow) {
+						var sum float64
+						for _, value := range volumeWindow {
+							sum += value
+						}
+						mean := sum / float64(len(volumeWindow))
+						average.Value = &mean
+						if mean > 0 && *point.Value >= 2*mean {
+							point.Badge = "평균 대비 " + strconv.FormatFloat(*point.Value/mean, 'f', 2, 64) + "배"
+						}
+					}
+				}
+			}
+		}
 		volume.add("거래량", point, b.Received)
+		volume.add("20봉 평균", average, time.Time{})
 		var end time.Time
 		if ok {
 			end = panelBarClose(at, b.End, step)
@@ -361,6 +390,11 @@ func buildChartData(v *chartView, in chartInput) {
 			jp.Label += " · 확정 시각 미확인"
 		default:
 			jp.Label += " · 확정 " + p.ConfirmedAt.In(kst).Format("01-02 15:04") + " KST"
+			// The confirming bar closes at ConfirmedAt. The next bar can
+			// open at that same instant, but it did not confirm the pivot.
+			if t, ok := confirmBars[p.ConfirmedAt.UTC()]; ok && t > p.BarTime.Unix() {
+				jp.ConfirmT = &t
+			}
 		}
 		if jp.Dim {
 			jp.Title += " · 종가 이탈"

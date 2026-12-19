@@ -999,6 +999,7 @@
           p.meta.textContent += ' · 최신 저장값 ' + formatter.format(pane.live.value) + ' · 수신 ' + liveReceipt + ' KST';
         }
         if (pane.note) p.meta.textContent += ' · ' + pane.note;
+        const isVolume = pane.id === 'volume';
         const sourceSeries = (pane.series || []).filter((s) => s.points.some((v) => v.value != null && byTime.has(v.time)));
         if (!sourceSeries.length) {
           if (p.chart) {
@@ -1006,6 +1007,7 @@
             p.values.remove();
             p.canvas.remove();
             p.chart = null;
+            p.forming = null;
           }
           const missing = (pane.statuses || []).some((s) => s.reason === 'api_missing');
           if (!pane.live) p.meta.textContent += missing ? ' · API 미제공' : (pane.id !== 'volume' && pending ? ' · 조회 중' : ' · 표시할 값 없음');
@@ -1025,6 +1027,13 @@
           });
           p.axis = p.chart.addLineSeries({ visible: false });
           p.series = [];
+          if (isVolume) {
+            p.forming = p.chart.addCandlestickSeries({
+              upColor: 'transparent', downColor: 'transparent', wickVisible: false,
+              borderUpColor: seriesColors[0], borderDownColor: seriesColors[0],
+              lastValueVisible: false, priceLineVisible: false,
+            });
+          }
           p.chart.timeScale().subscribeVisibleLogicalRangeChange((next) => linkRange(p.chart, next));
           p.chart.subscribeCrosshairMove((param) => linkCrosshair(p.chart, param.time));
         }
@@ -1036,11 +1045,24 @@
             priceFormat: { type: 'custom', minMove: pane.id === 'funding' ? 0.00001 : 0.001, formatter: (n) => formatter.format(n) },
           };
           const isFlow = pane.id === 'investors' || pane.id === 'market-flow' || pane.id === 'program';
-          const handle = p.series[i]?.handle || (isFlow
+          const isAverage = isVolume && i === 1;
+          const handle = p.series[i]?.handle || (isAverage
+            ? p.chart.addLineSeries({ ...options, lineWidth: 1 })
+            : isFlow
             ? p.chart.addLineSeries({ ...options, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 3 })
             : p.chart.addHistogramSeries(options));
           const points = s.points.filter((v) => v.value != null && byTime.has(v.time));
-          handle.setData(points);
+          if (isVolume && !isAverage) {
+            p.forming.setData(points.filter((v) => v.forming).map((v) => ({
+              time: v.time, open: 0, low: 0, close: v.value, high: v.value,
+            })));
+            handle.setData(points.filter((v) => !v.forming).map((v) => v.badge ? { ...v, color: c.miss } : v));
+          } else if (isAverage) {
+            handle.setData(s.points.filter((v) => byTime.has(v.time)).map((v) =>
+              v.value == null ? { time: v.time } : v));
+          } else {
+            handle.setData(points);
+          }
           p.series[i] = { name: s.name, handle, points, byTime: new Map(points.map((v) => [v.time, v])) };
         }
         showPaneValues(p, null);
@@ -1175,7 +1197,8 @@
       d.pivots.forEach((p) => {
         const color = p.kind === 'high' ? c.up : c.down;
         const to = d.last_t;
-        const pts = p.t === to ? [] : [{ time: p.t, value: p.y }, { time: to, value: p.y }];
+        const from = p.provisional && p.t === to ? d.bars.at(-2)?.t ?? to : p.t;
+        const pts = from === to ? [] : [{ time: from, value: p.y }, { time: to, value: p.y }];
         line(pts, {
           color: p.dim ? alpha(color, 0.4) : color, lineWidth: p.scale === 'major' ? 2 : 1,
           lineStyle: p.provisional ? LW.LineStyle.Dashed : LW.LineStyle.Solid, title: p.title,
@@ -1184,6 +1207,12 @@
           markers.push({
             time: p.t, position: p.kind === 'high' ? 'aboveBar' : 'belowBar', shape: 'circle', color,
             size: p.scale === 'major' ? 2 : 1, text: compact ? '' : (p.scale === 'major' ? '대' : ''),
+          });
+        }
+        if (!p.provisional && p.confirm_t != null) {
+          markers.push({
+            time: p.confirm_t, position: p.kind === 'high' ? 'aboveBar' : 'belowBar',
+            shape: 'square', color, size: 1, text: compact ? '' : '확정',
           });
         }
       });
@@ -1387,7 +1416,7 @@
       if (!b) { legend.textContent = ''; return; }
       const extra = [];
       if (t != null) {
-        data.pivots.forEach((p) => { if (p.in_window && p.t === t) extra.push(p.label); });
+        data.pivots.forEach((p) => { if ((p.in_window && p.t === t) || p.confirm_t === t) extra.push(p.label); });
         (data.marks || []).forEach((m) => { if (m.t === t) extra.push(m.tip); });
       }
       legend.textContent = readout({
