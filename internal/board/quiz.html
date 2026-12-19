@@ -50,7 +50,7 @@
 <script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
 <script defer src="{{asset "quiz-chart.js"}}"></script>{{end}}
 {{if not .RevealedAt}}<script defer src="{{asset "quiz-answer.js"}}"></script>{{end}}
-{{if .HasWhatIf}}<script defer src="{{asset "quiz-whatif.js"}}"></script>{{end}}
+{{if .HasWhatIf}}{{template "board-risk-presets"}}<script defer src="{{asset "quiz-whatif.js"}}"></script>{{end}}
 {{if .RevealedAt}}
 <section>
   <h2>정답과 근거</h2>
@@ -192,7 +192,12 @@
   </div>
   {{end}}
   <label class="quiz-account">계좌 금액 ({{.Quote}}) <input type="text" data-account inputmode="decimal" autocomplete="off" maxlength="80" value="10000"></label>
-  <p class="quiz-size" role="status"></p>
+  <label>위험 비율 (%) <input type="text" data-risk list="board-risk-presets" inputmode="decimal" maxlength="48" value="1"></label>
+  <div role="status">
+    <p class="quiz-size"></p>
+    <p class="quiz-size-percentages" hidden></p>
+    <p class="quiz-size-warning" hidden></p>
+  </div>
   {{if .Draft}}<button type="button" data-answer>이 값으로 답하기</button>{{end}}
 </div>
 {{end}}
