@@ -141,3 +141,24 @@ func TestPracticeLinesMigrationDownLeavesNothingBehind(t *testing.T) {
 		t.Fatalf("re-migrate after down: %v", err)
 	}
 }
+
+func TestPracticeFreeBoxDatabaseRoundTrip(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	line := validPracticeBox()
+	line.Anchors[0].At = line.Anchors[0].At.Add(10 * time.Minute)
+	line.Anchors[1].At = line.Anchors[0].At.Add(time.Second)
+	inserted, err := s.InsertPracticeLine(ctx, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetPracticeLine(ctx, inserted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range line.Anchors {
+		if !got.Anchors[i].At.Equal(want.At) || got.Anchors[i].Price != want.Price {
+			t.Fatalf("anchor %d = %+v, want %+v", i, got.Anchors[i], want)
+		}
+	}
+}

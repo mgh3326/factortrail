@@ -31,7 +31,10 @@
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 연습 봉 차트"></div>
   <p class="chart-ohlc muted"></p>
-  <div class="chart-tools"><label class="chart-toggle chart-zoom"><input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label></div>
+  <div class="chart-tools chart-overlays">
+    <label class="chart-toggle chart-zoom"><input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label>
+    <label class="chart-toggle"><input type="checkbox" class="chart-hide-overlays-toggle"> 모든 오버레이 숨기기</label>
+  </div>
   <div class="chart-tools chart-overlays" role="group" aria-label="오버레이 표시">
     <label class="chart-toggle"><input type="checkbox" class="chart-pivots-toggle"> 피벗</label>
     <label class="chart-toggle"><input type="checkbox" class="chart-channel-toggle"> 채널</label>
@@ -51,6 +54,7 @@
     <input type="hidden" name="t1"><input type="hidden" name="p1"><input type="hidden" name="t2"><input type="hidden" name="p2"><input type="hidden" name="t3"><input type="hidden" name="p3">
     <fieldset>
       <legend>선 그리기</legend>
+      <label class="chart-toggle"><input type="checkbox" class="chart-magnet-toggle" checked> OHLC 자석</label>
       <label class="chart-toggle"><input type="radio" name="kind" value="horizontal"> 수평선(점 1개)</label>
       <label class="chart-toggle"><input type="radio" name="kind" value="box"> 박스(점 2개)</label>
       <label class="chart-toggle">이름 <input type="text" name="label" maxlength="200" autocomplete="off"></label>

@@ -860,3 +860,28 @@ func TestPracticeJumpAndSingleStepAcrossGap(t *testing.T) {
 		})
 	}
 }
+
+func TestPracticeFreeBoxKeepsItsEdgesAfterSaving(t *testing.T) {
+	h, _ := practiceLinesHandler(t)
+	left, right := practiceSlot(1)+600, practiceSlot(1)+1200
+	rec := postPracticeDraw(t, h, 4, url.Values{
+		"draw": {"line"}, "kind": {"box"},
+		"t1": {strconv.FormatInt(left, 10)}, "p1": {"14.125"},
+		"t2": {strconv.FormatInt(right, 10)}, "p2": {"11.875"},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("save free box = %d: %s", rec.Code, rec.Body.String())
+	}
+	page := request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
+	drawn := chartJSON(t, page).Drawn
+	if len(drawn) != 1 || drawn[0].Box == nil {
+		t.Fatalf("saved box missing: %+v", drawn)
+	}
+	want := jDrawnBox{T1: left, T2: right, Top: 14.125, Bottom: 11.875}
+	if *drawn[0].Box != want {
+		t.Fatalf("box = %+v, want %+v", *drawn[0].Box, want)
+	}
+	if len(drawn[0].Pts) != 2 || drawn[0].Pts[0].T != left || drawn[0].Pts[1].T != right {
+		t.Fatalf("box anchors = %+v", drawn[0].Pts)
+	}
+}

@@ -132,3 +132,16 @@ func TestServiceDocGrantsPracticeLinesToServe(t *testing.T) {
 		}
 	}
 }
+
+func TestPracticeLineAllowsWholeSecondsBetweenBars(t *testing.T) {
+	line := validPracticeBox()
+	line.Anchors[0].At = line.Anchors[0].At.Add(10 * time.Minute)
+	line.Anchors[1].At = line.Anchors[0].At.Add(time.Second)
+	if err := line.Validate(); err != nil {
+		t.Fatalf("between-bar anchors refused: %v", err)
+	}
+	line.Anchors[1].At = line.Anchors[1].At.Add(time.Millisecond)
+	if err := line.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("fractional-second anchor = %v, want ErrInvalid", err)
+	}
+}

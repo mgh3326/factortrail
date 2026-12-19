@@ -102,8 +102,8 @@ func (l PracticeLine) Validate() error {
 	times := make([]int64, want)
 	prices := make([]*big.Rat, want)
 	for i, a := range l.Anchors {
-		if a.At.IsZero() || a.At.Nanosecond() != 0 || a.At.Unix()%secs != 0 {
-			return invalid("anchor %d time must be aligned to %s in UTC", i+1, l.TF)
+		if a.At.IsZero() || a.At.Nanosecond() != 0 {
+			return invalid("anchor %d time must be a whole second", i+1)
 		}
 		if a.At.After(l.CursorAt) {
 			return invalid("anchor %d time must be at or before the practice cursor", i+1)

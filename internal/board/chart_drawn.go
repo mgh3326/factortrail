@@ -113,6 +113,9 @@ func placeDrawn(row predictions.LineRow, axis slotAxis) (drawnShape, bool) {
 	for i, a := range row.Anchors {
 		slot, ok := axis.Slot(a.At)
 		price, okP := exactPrice(a.Price)
+		if !ok && row.PracticeCursorAt != nil {
+			slot, ok = axis.SlotOf(a.At), true
+		}
 		if !ok || !okP {
 			return shape, false
 		}
@@ -144,7 +147,7 @@ func placeDrawn(row predictions.LineRow, axis slotAxis) (drawnShape, bool) {
 		from := min(slots[0], slots[1], slots[2])
 		shape.Lines = []drawnLine{{Role: "upper", Line: upper, From: from}, {Role: "lower", Line: lower, From: from}}
 	case predictions.KindBox:
-		if slots[1] <= slots[0] {
+		if !row.Anchors[0].At.Before(row.Anchors[1].At) {
 			return shape, false
 		}
 		top, bottom := prices[0], prices[1]
@@ -261,8 +264,15 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 		if box := shape.Box; box != nil {
 			from, to := max(box.From, 0), min(box.To, n-1)
 			if from <= to {
-				jd.Box = &jDrawnBox{T1: slotTime(from).Unix(), T2: slotTime(to).Unix(), Top: ratFloat(box.Top), Bottom: ratFloat(box.Bottom)}
-				drew = true
+				t1, t2 := slotTime(from).Unix(), slotTime(to).Unix()
+				if row.PracticeCursorAt != nil {
+					t1 = max(slotTime(0).Unix(), row.Anchors[0].At.Unix())
+					t2 = min(slotTime(n-1).Unix(), row.Anchors[1].At.Unix())
+				}
+				if t1 <= t2 {
+					jd.Box = &jDrawnBox{T1: t1, T2: t2, Top: ratFloat(box.Top), Bottom: ratFloat(box.Bottom)}
+					drew = true
+				}
 			}
 		}
 		for _, dl := range shape.Lines {
@@ -291,7 +301,11 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 			offscreen++
 		}
 		for _, a := range row.Anchors {
-			if slot, ok := axis.Slot(a.At); ok && slot >= 0 && slot <= n-1 {
+			if row.PracticeCursorAt != nil {
+				if price, ok := exactPrice(a.Price); ok && !a.At.Before(slotTime(0)) && !a.At.After(slotTime(n-1)) {
+					jd.Pts = append(jd.Pts, jDrawnAnch{T: a.At.Unix(), Y: ratFloat(price)})
+				}
+			} else if slot, ok := axis.Slot(a.At); ok && slot >= 0 && slot <= n-1 {
 				if price, ok := exactPrice(a.Price); ok {
 					jd.Pts = append(jd.Pts, jDrawnAnch{T: slotTime(slot).Unix(), Y: ratFloat(price)})
 				}
