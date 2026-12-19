@@ -62,6 +62,81 @@ func TestIdentifyToleranceNumberOrString(t *testing.T) {
 	}
 }
 
+// levelWithTolerance is a level item whose key carries tolerance_pct as
+// written: a JSON number, a JSON string, or absent when raw is empty.
+func levelWithTolerance(raw string) QuizItem {
+	key := `{"field":"stop","price":"1000"`
+	if raw != "" {
+		key += `,"tolerance_pct":` + raw
+	}
+	return quizItem("support_resistance", QuizLevel, key+`}`)
+}
+
+// TestLevelToleranceNumberOrString is the level tolerance_pct rule: the same
+// number or decimal string from above 0 to 5 as identify and number, with the
+// default filled in and the canonical decimal string stored. The decimal
+// string "0" the previous save path stored stays accepted as exact match.
+func TestLevelToleranceNumberOrString(t *testing.T) {
+	good := map[string]string{
+		`0.5`:     "0.5",
+		`5`:       "5",
+		`0.01`:    "0.01",
+		`"2"`:     "2",
+		`2.25`:    "2.25",
+		``:        DefaultTolerancePct,
+		`null`:    DefaultTolerancePct,
+		`"0.125"`: "0.125",
+		`"0"`:     "0",
+		`"0.0"`:   "0.0",
+	}
+	for raw, want := range good {
+		out, err := testQuiz(levelWithTolerance(raw)).Normalized()
+		if err != nil {
+			t.Errorf("tolerance_pct %q refused: %v", raw, err)
+			continue
+		}
+		var k levelKey
+		if err := json.Unmarshal(out.Items[0].AnswerKey, &k); err != nil {
+			t.Fatal(err)
+		}
+		if k.TolerancePct != want {
+			t.Errorf("tolerance_pct %q stored as %q, want %q", raw, k.TolerancePct, want)
+		}
+	}
+
+	bad := []string{`0`, `-1`, `5.01`, `"6"`, `"1e-1"`, `true`, `[1]`, `"abc"`, `0.5.1`, `101`}
+	for _, raw := range bad {
+		if _, err := testQuiz(levelWithTolerance(raw)).Normalized(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("tolerance_pct %q accepted: %v", raw, err)
+		}
+	}
+}
+
+// TestLevelToleranceGrades: a level key grades within its tolerance_pct,
+// numeric, the legacy decimal string "0", or the default 0.5 percent when
+// absent.
+func TestLevelToleranceGrades(t *testing.T) {
+	answer := func(price string) json.RawMessage {
+		return json.RawMessage(`{"field":"stop","price":"` + price + `"}`)
+	}
+	for _, c := range []struct{ name, raw, price, want string }{
+		{"numeric inside", `2`, "1019.99", ResultCorrect},
+		{"numeric outside", `2`, "1020.01", ResultIncorrect},
+		{"default inside", ``, "1004.99", ResultCorrect},
+		{"default outside", ``, "1005.01", ResultIncorrect},
+		{"legacy zero exact", `"0"`, "1000.0", ResultCorrect},
+		{"legacy zero outside", `"0"`, "1000.01", ResultIncorrect},
+	} {
+		out, err := testQuiz(levelWithTolerance(c.raw)).Normalized()
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got, _, _ := GradeQuizAnswer(QuizLevel, "1h", QuizResolved, out.Items[0].AnswerKey, answer(c.price)); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
 // TestIdentifyToleranceSurvivesTheGrade: a stored identify key with a numeric
 // tolerance grades within it, the same as one written with a string.
 func TestIdentifyToleranceSurvivesTheGrade(t *testing.T) {

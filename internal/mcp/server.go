@@ -172,7 +172,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		}
 	}
 	if o.Quiz != nil {
-		tools = append(tools, quizTools(o.Quiz, o.Chart)...)
+		tools = append(tools, quizTools(o.Quiz, o.Chart, o.Klines)...)
 	}
 	if o.TopDown != nil {
 		if owner, ok := soleOperator(o.OperatorEmails); ok {

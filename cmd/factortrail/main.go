@@ -394,12 +394,12 @@ func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error)
 // quizRevealOptions binds the board's reveal button to quiz_reveal's path.
 // With no stored-bar reader it stays unbound: that path would leave first_hit
 // parts ungraded for good, while the store alone refuses such a question.
-func quizRevealOptions(store mcp.QuizRevealStore, retro mcp.Retro, chart chartapi.Source) []board.Option {
-	if retro == nil && chart == nil {
+func quizRevealOptions(store mcp.QuizRevealStore, retro mcp.Retro, chart chartapi.Source, klines mcp.KlineReader) []board.Option {
+	if retro == nil && chart == nil && klines == nil {
 		return nil
 	}
 	return []board.Option{board.WithQuizReveal(func(ctx context.Context, id int64) (predictions.QuizDetail, bool, error) {
-		return mcp.RevealQuiz(ctx, store, retro, chart, id)
+		return mcp.RevealQuiz(ctx, store, retro, chart, klines, id)
 	})}
 }
 
@@ -440,7 +440,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	opts = append(opts, board.WithCollectionStatus(collectionReader, usage))
 	// Binance spot chart and the crypto symbol search's Binance pairs read the
 	// public market data API only: no key, no account.
-	opts = append(opts, board.WithBinance(binancepublic.New()))
+	binance := binancepublic.New()
+	opts = append(opts, board.WithBinance(binance))
 	var chartClient chartapi.Source
 	if cfg.ChartAPI.URL != "" {
 		chartClient, err = chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
@@ -513,7 +514,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 	}
 	if chartStore != nil {
-		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient)...)
+		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient, binance)...)
 	}
 	// The criterion page and criterion_results read through one reader.
 	var criterionResults mcp.CriterionResultsReader

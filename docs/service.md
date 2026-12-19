@@ -801,7 +801,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 | `kind` | `answer_key` | 자동 채점(`grader=auto`) |
 | --- | --- | --- |
 | `identify` | `{concept, anchors:[{bar_open_at, price?}], tolerance_pct?}` — `tolerance_pct`는 0 초과 5 이하 숫자(JSON 숫자 또는 소수 문자열), 기본 0.5 | 개념이 같고 키의 모든 지점이 같은 `tf` 2봉 이내·가격 허용 오차(기본 0.5%) 안이면 `correct`, 개념만 맞으면 `partial`, 아니면 `incorrect` |
-| `level` | `{field, price, tolerance_pct?}` — `field`는 `entry`·`stop`·`target`·`invalidation`·`box_top`·`box_bottom`·`neckline`·`tp1`·`tp2` | 허용 오차 안이면 `correct`, 아니면 `incorrect` |
+| `level` | `{field, price, tolerance_pct?}` — `field`는 `entry`·`stop`·`target`·`invalidation`·`box_top`·`box_bottom`·`neckline`·`tp1`·`tp2`, `tolerance_pct`는 0 초과 5 이하 숫자(JSON 숫자 또는 소수 문자열), 기본 0.5(예전 키의 문자열 `"0"`은 정확 일치로 유지) | 허용 오차 안이면 `correct`, 아니면 `incorrect` |
 | `yes_no` | `{value}` | 일치 |
 | `choice` | `{options:[…], correct:[번호…]}` (0부터) | 고른 집합이 정확히 일치 |
 | `plan` | `{entry, stop, tp1, tp2?, r?, decision: enter\|wait\|pass, tolerance_pct?:{entry,stop,tp1,tp2}}` | `decision`이 다르면 `incorrect`; 같고 모든 가격이 가격별 허용 오차 안이며 R이 맞으면 `correct`, 아니면 `partial`. R은 `\|tp1−entry\| ÷ \|entry−stop\|`이며 키나 답 자체의 계획에서 계산한 값과 0.1 안이어야 합니다 |
@@ -821,7 +821,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 #### 작성자 인증과 비교
 
 - `FACTORTRAIL_QUIZ_WRITER_AUDS`는 선택 설정입니다. 쉼표로 구분한 `이름=aud` 목록을 작성합니다. 예제는 `writer-a=example-aud-a,writer-b=example-aud-b`입니다. 각 작성자용 Cloudflare Access 애플리케이션에는 해당 작성자만 통과할 정책을 구성합니다. 서버는 동일 팀이 서명한 assertion의 `aud`가 일치할 때 이름을 설정합니다. `author`를 생략할 수 있고 일치하지 않는 값을 보내면 거절합니다. 작성자용 `aud`는 기존 `FACTORTRAIL_ACCESS_AUD`와 달라야 하며, 기존 운영자 경로의 `author`는 자유 입력입니다. 작성자는 문제 저장, 요청 작성·조회, 근거 차트 조회 도구를 사용할 수 있습니다.
-- 저장은 해당 시간 단위의 근거 봉과 `identify` 키의 앵커가 실제 마감 봉인지 확인합니다. 앵커에 가격이 있으면 그 봉의 저가와 고가 사이여야 합니다. `level` 키는 문항이 인용한 봉의 최저가와 최고가 사이여야 합니다. Binance 검증에는 저장 차트 API가 필요하고 Upbit는 차트 API 또는 설정된 retro 저장 봉을 사용합니다. Binance와 Upbit의 2026-07-01~2026-12-31 UTC 기준 시각은 저장하며 `sealed_window: true`와 `sealed_note`를 표시합니다.
+- 저장은 해당 시간 단위의 근거 봉과 `identify` 키의 앵커가 실제 마감 봉인지 확인합니다. 앵커에 가격이 있으면 그 봉의 저가와 고가 사이여야 합니다. `level` 키는 문항이 인용한 봉의 최저가와 최고가 사이여야 합니다. 봉은 차트 API가 설정되어 있으면 차트 API에서, 없으면 `chart_bars_until`과 같은 reader에서 읽습니다: `BINANCE`는 Binance 공개 klines, `UPBIT`는 설정된 retro 저장 봉입니다. 어느 reader도 그 종목을 읽을 수 없으면 `not_configured`입니다. Binance와 Upbit의 2026-07-01~2026-12-31 UTC 기준 시각은 저장하며 `sealed_window: true`와 `sealed_note`를 표시합니다.
 - 공개한 문제의 품질 평가는 `quiz_question_rate` 또는 보드 `/quiz`의 문제 페이지에서 저장합니다. 명확성과 유용성은 1~5, 키의 정확성은 `yes|no|partly`, 난이도는 `easy|right|hard`입니다. 메모는 500자까지 적을 수 있습니다. 평가는 추가 기록으로 남으며, 문제와 평가자가 같은 경우 최신 평가만 집계합니다. 보드와 MCP에서 `operator`로 남긴 평가는 동일한 인증 계정의 기록으로 집계합니다.
 - `quiz_request_create`에 `concepts`, `market`(`binance` 또는 `upbit`), `date_from`(포함), `date_to`(제외), 작성자별 목표 `count`, `deadline`을 지정합니다. 시각은 마이크로초 단위까지의 RFC3339입니다. 요청 구간은 봉인 기간과 겹칠 수 없습니다. `quiz_request_list`에서 요청 번호를 확인한 뒤 `quiz_question_save`의 `request_id`로 제출합니다. 연결된 문제는 요청의 시장, 기간, 개념, 마감 시각을 충족해야 합니다.
 - 보드 `/quiz/writers` 또는 `quiz_writer_stats`에서 UTC 저장 기간과 선택 `request_id`로 비교합니다. 공개된 문제만 작성자별 저장 수, 강의 태그, 중복 비율에 반영합니다. 공개된 문제 중 봉인 기간 건수는 별도로 표시합니다. 검증이 거절된 제출은 작성자를 식별할 수 있을 때 집계합니다. 정답률은 공개 전 문항별 마지막 운영자 답변의 최신 등급 중 채점한 답변을 분모로 합니다. 키 정확도는 최신 평가 중 `yes`의 비율입니다. 중복 비율은 같은 종목과 시간 단위의 다른 문제와 기준 시각 간격이 24시간 이내인 문제의 비율입니다. 비교 기간은 제출 시점에 적용하며 이후의 공개, 답변 등급, 평가도 반영합니다.

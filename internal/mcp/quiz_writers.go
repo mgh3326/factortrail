@@ -88,7 +88,7 @@ func countQuizSaveRefusals(store quizComparisonStore) gmcp.Middleware {
 	}
 }
 
-func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro Retro, chart chartapi.Source) error {
+func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro Retro, chart chartapi.Source, klines KlineReader) error {
 	sym, err := parseChartSymbol(q.Symbol)
 	if err != nil {
 		return err
@@ -104,7 +104,7 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 		if err != nil {
 			return toolErr(codeUnsupportedSymbol, "the chart API does not store this series")
 		}
-	} else if sym.Exchange != "UPBIT" || retro == nil {
+	} else if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
 		return toolErr(codeNotConfigured, "a stored chart reader is required to verify quiz bars")
 	}
 
@@ -127,7 +127,7 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 				return answer.Bar.Low, answer.Bar.High, answer.Outcome == chartapi.Confirmed
 			}), nil
 		}
-		bars, _, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, end, count)
+		bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, count)
 		if err != nil {
 			return predictions.QuizBar{}, err
 		}
@@ -138,12 +138,34 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 	})
 }
 
+// storedQuizBars reads up to count closed bars of sourceStep that closed at or
+// before cutoff from the readers chart_bars_until uses when no chart API is
+// configured: the AT stored bars for UPBIT and the Binance public klines for
+// BINANCE. Its caller has already checked that the symbol's reader is set.
+func storedQuizBars(ctx context.Context, retro Retro, klines KlineReader, sym chartSymbol, sourceTF string, sourceStep time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, error) {
+	if sym.Exchange == "UPBIT" {
+		bars, _, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, cutoff, count)
+		return bars, err
+	}
+	rows, err := klines.ClosedUntil(ctx, sym.Ticker, sourceTF, cutoff, count)
+	if err != nil {
+		return nil, toolErr(codeUpstream, "stored quiz bars could not be read")
+	}
+	bars := make(map[time.Time]chartBarOut, len(rows))
+	for _, k := range rows {
+		open := k.Open.UTC()
+		bars[open] = chartBarOut{OpenAt: open, CloseAt: k.Close.UTC(), Open: k.O, High: k.H, Low: k.L, Close: k.C, Volume: k.BaseVolume}
+	}
+	return bars, nil
+}
+
 // storedQuizBar is the stored bar of symbol and tf that opens at open, as its
 // price range. It reads the same stored bars as checkQuizStoredBars: the chart
-// API when one is configured, else the UPBIT bars of the AT store; 12h is cited
-// from 4h bars. A symbol or series the stored readers do not serve, and a bar
-// they do not hold, give an empty range; only a failed read is an error.
-func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
+// API when one is configured, else the AT stored bars for UPBIT and the
+// Binance public klines for BINANCE; 12h is cited from 4h bars. A symbol or
+// series the stored readers do not serve, and a bar they do not hold, give an
+// empty range; only a failed read is an error.
+func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, klines KlineReader, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
 	sym, err := parseChartSymbol(symbol)
 	if err != nil {
 		return predictions.QuizBar{}, nil
@@ -171,10 +193,10 @@ func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, symb
 			return answer.Bar.Low, answer.Bar.High, answer.Outcome == chartapi.Confirmed
 		}), nil
 	}
-	if sym.Exchange != "UPBIT" || retro == nil {
+	if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
 		return predictions.QuizBar{}, nil
 	}
-	bars, _, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, end, int(step/sourceStep))
+	bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, int(step/sourceStep))
 	if err != nil {
 		return predictions.QuizBar{}, err
 	}
