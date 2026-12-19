@@ -10,8 +10,8 @@ import (
 )
 
 const insertQuizQuestionSQL = `INSERT INTO factortrail.quiz_questions
-	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id)
-	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint)
+	(author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id, drill_step)
+	VALUES ($1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint, $11::text)
 	RETURNING id, created_at`
 
 const insertQuizItemSQL = `INSERT INTO factortrail.quiz_items
@@ -46,7 +46,7 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 	var id int64
 	var createdAt time.Time
 	if err := tx.QueryRow(writeCtx, insertQuizQuestionSQL, q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode,
-		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID).Scan(&id, &createdAt); err != nil {
+		q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID, nullable(q.DrillStep)).Scan(&id, &createdAt); err != nil {
 		return QuizDetail{}, mapError(err)
 	}
 	if q.RequestID != nil {
@@ -80,7 +80,7 @@ const quizAuthorCorrectionJoin = `LEFT JOIN LATERAL (
 		WHERE k.question_id = q.id ORDER BY k.created_at DESC, k.id DESC LIMIT 1) c ON true`
 
 const quizQuestionSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf,
-		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at
+		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at, COALESCE(q.drill_step, '')
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	` + quizAuthorCorrectionJoin + `
@@ -119,7 +119,7 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 	var err error
 	q := &d.Question
 	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF,
-		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt)
+		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt, &q.DrillStep)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}

@@ -40,7 +40,7 @@ func (m *memQuiz) SaveQuizQuestion(_ context.Context, q predictions.QuizQuestion
 	d := &predictions.QuizDetail{Question: predictions.QuizQuestionRow{
 		ID: int64(len(m.questions) + 1), CreatedAt: m.now(), Author: q.Author, Symbol: q.Symbol, TF: q.TF,
 		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
-		SourceRef: &q.SourceRef, RoundKey: &q.RoundKey,
+		SourceRef: &q.SourceRef, RoundKey: &q.RoundKey, DrillStep: q.DrillStep,
 	}}
 	for i, item := range q.Items {
 		d.Items = append(d.Items, predictions.QuizItemRow{Seq: i + 1, Concept: item.Concept, LectureTags: item.LectureTags,
@@ -359,5 +359,67 @@ func TestQuizToolErrorsAreClosedCodes(t *testing.T) {
 		if !tr.IsError || tr.text() != want {
 			t.Errorf("%v = %q, want %q", err, tr.text(), want)
 		}
+	}
+}
+
+func TestQuizSaveDrillSteps(t *testing.T) {
+	store := &memQuiz{}
+	s := predServer(t, Options{Quiz: store})
+	result, rpcErr := s.rpc(t, "tools/list", map[string]any{})
+	if rpcErr != nil {
+		t.Fatal(string(rpcErr))
+	}
+	var list struct {
+		Tools []struct {
+			Name, Description string
+		}
+	}
+	if err := json.Unmarshal(result, &list); err != nil {
+		t.Fatal(err)
+	}
+	saveTool := slices.IndexFunc(list.Tools, func(tool struct{ Name, Description string }) bool {
+		return tool.Name == "quiz_question_save"
+	})
+	if saveTool < 0 {
+		t.Fatal("missing quiz_question_save tool")
+	}
+	for _, text := range []string{"exactly one item", "drill_step=shape", "answer_key.field=stop", "answer_key.field=tp1"} {
+		if !strings.Contains(list.Tools[saveTool].Description, text) {
+			t.Errorf("quiz_question_save description is missing %q", text)
+		}
+	}
+	for _, tc := range []struct {
+		step, field string
+	}{
+		{step: "shape"},
+		{step: "stop", field: "stop"},
+		{step: "tp1", field: "tp1"},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			args := quizSaveArgs()
+			args["drill_step"] = tc.step
+			if tr := s.call(t, "quiz_question_save", args); !tr.IsError {
+				t.Fatal("a drill step with multiple items was accepted")
+			}
+			items := args["items"].([]any)
+			if tc.field == "" {
+				args["items"] = items[:1]
+			} else {
+				args["items"] = items[1:2]
+			}
+			if tc.field != "" {
+				if tr := s.call(t, "quiz_question_save", args); !tr.IsError {
+					t.Fatal("a drill step with a different level field was accepted")
+				}
+				items[1].(map[string]any)["answer_key"].(map[string]any)["field"] = tc.field
+			}
+			if tr := s.call(t, "quiz_question_save", args); tr.IsError {
+				t.Fatalf("save drill step: %s", tr.text())
+			}
+			d := store.questions[len(store.questions)-1]
+			if d.Question.DrillStep != tc.step || len(d.Items) != 1 {
+				t.Errorf("saved step = %q, items = %d", d.Question.DrillStep, len(d.Items))
+			}
+		})
 	}
 }

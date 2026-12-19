@@ -51,6 +51,7 @@ func (s server) quizRoutes(mux *http.ServeMux) {
 		}))
 	}
 	route("GET /quiz", "quiz.list", s.quizList)
+	route("GET /quiz/drill", "quiz.drill", s.quizDrill)
 	route("GET /quiz/writers", "quiz.writers", s.quizWriters)
 	route("GET /quiz/{id}", "quiz.detail", s.quizDetail)
 	route("POST /quiz/{id}/rate", "quiz.rate", s.quizRate)

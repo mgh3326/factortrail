@@ -263,6 +263,12 @@ type QuizItem struct {
 	FirstHit json.RawMessage
 }
 
+const (
+	QuizDrillShape = "shape"
+	QuizDrillStop  = "stop"
+	QuizDrillTP1   = "tp1"
+)
+
 // QuizQuestion is what a caller saves. There is no created_at: the database
 // stamps it.
 type QuizQuestion struct {
@@ -276,6 +282,7 @@ type QuizQuestion struct {
 	SourceRef    string
 	RoundKey     string
 	RequestID    *int64
+	DrillStep    string
 	Items        []QuizItem
 }
 
@@ -322,6 +329,25 @@ func (q QuizQuestion) Normalized() (QuizQuestion, error) {
 			return q, invalid("item %d: %s", i+1, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
 		}
 		items[i] = normalized
+	}
+	if q.DrillStep != "" {
+		if len(items) != 1 {
+			return q, invalid("drill_step requires exactly one item")
+		}
+		item := items[0]
+		switch q.DrillStep {
+		case QuizDrillShape:
+			if item.Kind != QuizIdentify {
+				return q, invalid("drill_step shape requires an identify item")
+			}
+		case QuizDrillStop, QuizDrillTP1:
+			var key levelKey
+			if item.Kind != QuizLevel || json.Unmarshal(item.AnswerKey, &key) != nil || key.Field != q.DrillStep {
+				return q, invalid("drill_step %s requires a level item with that field", q.DrillStep)
+			}
+		default:
+			return q, invalid("drill_step must be shape, stop or tp1")
+		}
 	}
 	q.Items = items
 	return q, nil
@@ -932,6 +958,7 @@ type QuizQuestionRow struct {
 	RoundKey     *string
 	RequestID    *int64
 	SealedWindow bool
+	DrillStep    string
 }
 
 // QuizItemRow is a stored item.

@@ -84,6 +84,7 @@ type quizSaveIn struct {
 	Prompt       string       `json:"prompt"`
 	SourceRef    string       `json:"source_ref,omitempty"`
 	RoundKey     string       `json:"round_key,omitempty"`
+	DrillStep    string       `json:"drill_step,omitempty"`
 	Items        []quizItemIn `json:"items"`
 }
 
@@ -147,6 +148,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "quiz_question_save",
 		Description: "Save one quiz question built from a real chart, with its items, in one transaction, and return it as the operator may see it. " +
+			"To mark a basic concept drill step, save a separate question with exactly one item. Set drill_step=shape for an identify item, stop for a level item with answer_key.field=stop, or tp1 for a level item with answer_key.field=tp1. Use the same item concept for all three separate questions. " +
 			"Each item names one concept and the evidence for it; items are numbered from 1 in the order given (item_seq). The operator answers, then quiz_reveal shows the key. " +
 			"Give every evidence anchor a kind (bar, wick, level, zone, entry, stop or target) and a short Korean label (at most 60 characters, one line), so each spot on the chart can be numbered and explained. Use kind zone, price to price_high, for an order block or FVG box. These fields belong to evidence anchors, not to identify key anchors. " +
 			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +
@@ -165,6 +167,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 				"prompt":        {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxQuizText), Description: "What the operator is asked."},
 				"source_ref":    textProp(predictions.MaxSourceRef, "Where the question came from, for example a pattern event or practice record id."),
 				"round_key":     textProp(predictions.MaxRoundKey, "Groups the questions of one session."),
+				"drill_step":    enumProp("Optional basic drill step. Supply exactly one matching item.", predictions.QuizDrillShape, predictions.QuizDrillStop, predictions.QuizDrillTP1),
 				"items":         {Type: "array", MinItems: intPtr(1), MaxItems: intPtr(predictions.MaxQuizItems), Items: item, Description: "The items asked."},
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
@@ -183,7 +186,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		}
 		q := predictions.QuizQuestion{
 			Author: author, RequestID: in.RequestID, Symbol: in.Symbol, TF: in.TF, CutoffAt: cutoff, OutcomeUntil: until,
-			Mode: in.Mode, Prompt: in.Prompt, SourceRef: in.SourceRef, RoundKey: in.RoundKey,
+			Mode: in.Mode, Prompt: in.Prompt, SourceRef: in.SourceRef, RoundKey: in.RoundKey, DrillStep: in.DrillStep,
 		}
 		for _, item := range in.Items {
 			q.Items = append(q.Items, predictions.QuizItem{

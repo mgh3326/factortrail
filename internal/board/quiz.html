@@ -1,6 +1,7 @@
 {{define "quiz-nav"}}
 <nav class="switch" aria-label="퀴즈 메뉴">
   <a href="/quiz">문제 목록</a>
+  <a href="/quiz/drill">개념 연습</a>
   <a href="/quiz/writers">작성자 통계</a>
 </nav>
 {{end}}
@@ -218,5 +219,36 @@
   <button type="submit">네, 공개합니다</button>
 </form>
 <p><a href="/quiz/{{.ID}}">돌아가서 답 고치기</a></p>
+{{template "end"}}
+{{end}}
+
+{{define "quiz-drill"}}
+{{template "start" "개념 연습"}}
+<h1>개념 연습</h1>
+{{template "quiz-nav"}}
+{{if .Selected}}
+<h2>{{.Selected.Name}}</h2>
+<p><a href="/quiz/drill">개념 목록</a> · 문제 {{.Selected.Total}}개 · 답한 문제 {{.Selected.Answered}}개 · 연속 정답 {{.Selected.Streak}}개</p>
+<ul>
+  {{range .Questions}}
+    <li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}}
+      {{if eq .Step "shape"}} · 형태 찾기{{else if eq .Step "stop"}} · 손절가 정하기{{else if eq .Step "tp1"}} · 첫 목표가 정하기{{end}}
+      · <strong>{{if .Correct}}정답{{else if .Graded}}채점 완료{{else if .Answered}}답함{{else if .Revealed}}공개됨{{else}}답하지 않음{{end}}</strong>
+    </li>
+  {{else}}<li>이 개념에 저장된 문제가 없습니다.</li>{{end}}
+</ul>
+{{if or .Previous .Next}}
+<nav class="switch" aria-label="연습 문제 페이지">
+  {{if .Previous}}<a href="/quiz/drill?concept={{.Selected.ID}}&amp;page={{.Previous}}">이전 문제</a>{{end}}
+  {{if .Next}}<a href="/quiz/drill?concept={{.Selected.ID}}&amp;page={{.Next}}">다음 문제</a>{{end}}
+</nav>
+{{end}}
+{{else}}
+<ol>
+  {{range .Concepts}}
+    <li><a href="/quiz/drill?concept={{.ID}}">{{.Name}}</a> · 문제 {{.Total}}개 · 답한 문제 {{.Answered}}개 · 연속 정답 {{.Streak}}개</li>
+  {{end}}
+</ol>
+{{end}}
 {{template "end"}}
 {{end}}
