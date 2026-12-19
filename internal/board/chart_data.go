@@ -148,11 +148,10 @@ type jMark struct {
 type chartInput struct {
 	// warmup holds confirmed bars before the window for indicator calculation;
 	// it is not drawn as candles.
-	warmup    []chartBar
-	bars      []chartBar
-	pivots    []autotrader.PivotRow
-	patterns  []chartseries.Pattern
-	fvgSwings []chartseries.Pivot // chart sources without displayed pivots
+	warmup   []chartBar
+	bars     []chartBar
+	pivots   []autotrader.PivotRow
+	patterns []chartseries.Pattern
 	// series and swings are what patterns was detected from: the plotted bars
 	// and the neighbours before the window that confirm pivots at its left edge.
 	series     []chartseries.Bar
@@ -426,16 +425,6 @@ func buildChartData(v *chartView, in chartInput) {
 		v.StatusMore = append(v.StatusMore, r.row)
 	}
 
-	// Binance replay uses local pivots without showing their horizontal lines.
-	if v.Practice != nil && v.Market == "binance" {
-		for _, p := range in.fvgSwings {
-			slot, visible := slotOf[p.At.Unix()]
-			price, parsed := exactPrice(p.Price)
-			if visible && parsed && !p.ConfirmedAt.IsZero() && !p.ConfirmedAt.After(now) {
-				points = append(points, pivotPoint{Idx: slot, High: p.Kind == "high", Price: price})
-			}
-		}
-	}
 	// Channel channel-v1 and its status rows.
 	if ch, ok := channelV1(points); ok {
 		dir := "하락"
@@ -535,15 +524,9 @@ func buildChartData(v *chartView, in chartInput) {
 		b.Closed = !end.IsZero() && !end.After(now)
 		fvgBars[slot] = fvgBar{obBar: b, OpenAt: at, CloseAt: end, Follows: source.Follows}
 	}
-	fvgPivots := obPivots
-	for _, p := range in.fvgSwings {
-		if slot, ok := slotOf[p.At.Unix()]; ok {
-			fvgPivots = append(fvgPivots, obPivot{High: p.Kind == "high", Idx: slot, Confirmed: p.ConfirmedAt})
-		}
-	}
-	addFairValueGaps(v, d, fvgBars, fvgPivots)
+	addFairValueGaps(v, d, fvgBars, obPivots)
 	d.slots = &chartSlots{continuous: continuous, slots: slots, slotTime: slotTime,
-		ob: obBars, obPivots: obPivots, fvg: fvgBars, fvgPivots: fvgPivots}
+		ob: obBars, obPivots: obPivots, fvg: fvgBars, fvgPivots: obPivots}
 
 	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf, obPivots...)
 

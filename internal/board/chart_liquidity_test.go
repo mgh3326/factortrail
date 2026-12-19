@@ -360,6 +360,48 @@ func TestLiquidityReplayUsesPivotsConfirmedAtWindowEdge(t *testing.T) {
 	}
 }
 
+// A liquidity save made inside a historical replay window redirects back into
+// that window, not to the current one.
+func TestLiquiditySaveRedirectKeepsReplayCutoff(t *testing.T) {
+	now := time.Date(2026, 3, 20, 5, 0, 0, 0, time.UTC)
+	from, _ := chartDateWindow(now, 14)
+	source := practiceChartSource{}
+	for i, c := range [][2]string{
+		{"108", "96"}, {"109", "95"}, {"107", "90"}, {"108", "94"},
+		{"110", "95"}, {"108", "94"}, {"107", "95"}, {"105", "89"},
+	} {
+		at := from.Add(time.Duration(i-2) * time.Hour)
+		source = append(source, chartseries.Bar{Row: chartseries.Row{At: at, Venue: "upbit",
+			Open: "100", High: c[0], Low: c[1], Close: "100"}, End: at.Add(time.Hour), Complete: true})
+	}
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	mem := &practiceMemory{}
+	handler, err := New(&fixture{}, WithChart(source), WithChartPractice(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := withOperator(handler, "op@example.com")
+	signal := source[7]
+	cursor := strconv.FormatInt(signal.At.Unix(), 10)
+	cutoff := strconv.FormatInt(signal.End.Unix(), 10)
+	save := practiceWindowURL("upbit", "KRW-BTC", "1h", cursor, 0, signal.End)
+	save = strings.Replace(save, "/symbol/chart?", "/symbol/chart/practice?", 1)
+	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}}
+	req := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://example.com")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 {
+		t.Fatalf("save: %d, %+v: %.200s", rec.Code, mem.rows, rec.Body.String())
+	}
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || loc.Query().Get("cutoff") != cutoff || loc.Query().Get("cursor") != cursor {
+		t.Fatalf("redirect = %q, want cursor %s and cutoff %s", rec.Header().Get("Location"), cursor, cutoff)
+	}
+}
+
 func TestLiquidityPreservesSwingAcrossScheduledSessionRollover(t *testing.T) {
 	before := practiceTestBar(0, "105", "90", "100")
 	before.At = time.Date(2025, 12, 30, 6, 0, 0, 0, time.UTC)

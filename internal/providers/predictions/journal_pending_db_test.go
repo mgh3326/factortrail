@@ -29,6 +29,27 @@ func migratedThrough(t *testing.T, version string) (*Store, Migration) {
 	return nil, Migration{}
 }
 
+// rollbackAfter rolls back every newer migration so version is latest again.
+// MigrateDown requires the latest applied version; tests that apply every
+// pending migration then roll back their own should not break when later
+// migrations are added.
+func rollbackAfter(t *testing.T, s *Store, version string) {
+	t.Helper()
+	all, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].Version == version {
+			return
+		}
+		if err := s.MigrateDown(context.Background(), all[i].Version); err != nil {
+			t.Fatalf("rollback later migration %s: %v", all[i].Version, err)
+		}
+	}
+	t.Fatalf("missing migration %s", version)
+}
+
 func TestTradeJournalSkipAndUndoAreAppendOnly(t *testing.T) {
 	s, _ := migratedThrough(t, "0020_trade_journal_skips")
 	ctx := context.Background()

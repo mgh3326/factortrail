@@ -20,6 +20,10 @@ type LineSource interface {
 	ListLines(context.Context, predictions.LineFilter) ([]predictions.LineRow, error)
 	InsertLine(context.Context, predictions.Line) (predictions.LineRow, error)
 	RetireLine(context.Context, int64) (predictions.LineRow, error)
+	ListPracticeLines(context.Context, predictions.PracticeLineFilter) ([]predictions.PracticeLineRow, error)
+	InsertPracticeLine(context.Context, predictions.PracticeLine) (predictions.PracticeLineRow, error)
+	GetPracticeLine(context.Context, int64) (predictions.PracticeLineRow, error)
+	RetirePracticeLine(context.Context, int64) (predictions.PracticeLineRow, error)
 }
 
 // WithChartLines lets the operator draw, save and retire lines on the symbol

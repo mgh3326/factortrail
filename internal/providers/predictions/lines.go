@@ -75,12 +75,15 @@ type LineRow struct {
 	ID         int64      `json:"id"`
 	CreatedAt  time.Time  `json:"created_at"`
 	ReplayAsOf *time.Time `json:"replay_as_of,omitempty"`
-	Symbol     string     `json:"symbol"`
-	TF         string     `json:"tf"`
-	Kind       string     `json:"kind"`
-	Anchors    []Anchor   `json:"anchors"`
-	Label      *string    `json:"label"`
-	RetiredAt  *time.Time `json:"retired_at"`
+	// PracticeCursorAt marks a practice line converted into a chart line by
+	// the board; live chart_lines rows never carry it.
+	PracticeCursorAt *time.Time `json:"practice_cursor_at,omitempty"`
+	Symbol           string     `json:"symbol"`
+	TF               string     `json:"tf"`
+	Kind             string     `json:"kind"`
+	Anchors          []Anchor   `json:"anchors"`
+	Label            *string    `json:"label"`
+	RetiredAt        *time.Time `json:"retired_at"`
 }
 
 // LineFilter selects lines for ListLines. Empty fields do not filter; retired

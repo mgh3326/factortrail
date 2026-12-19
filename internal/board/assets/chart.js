@@ -283,6 +283,8 @@
     const patToggle = root.querySelector('.chart-pat-toggle');
     const fakeoutToggle = root.querySelector('.chart-fakeout-toggle');
     const liquidityToggle = root.querySelector('.chart-liquidity-toggle');
+    const pivotToggle = root.querySelector('.chart-pivots-toggle');
+    const channelToggle = root.querySelector('.chart-channel-toggle');
     const seed = root.querySelector('.chart-data');
     const paneToggle = root.querySelector('.chart-pane-toggle');
     const paneHolder = root.querySelector('.chart-panes');
@@ -295,12 +297,27 @@
       initRiskReward(root)(seed ? JSON.parse(seed.textContent).bars : []);
       return;
     }
-    // On a phone the toggles start from what this browser last chose, else from
-    // the phone defaults (Fibonacci, panes and 확대/이동 off). These listeners
-    // come first so a choice is stored before anything redraws.
+    // Practice mode starts every detection overlay off and remembers the
+    // reader's choice in this browser at any width. On a live phone chart the
+    // toggles start from what this browser last chose, else from the phone
+    // defaults (Fibonacci, panes and 확대/이동 off). These listeners come first
+    // so a choice is stored before anything redraws.
+    const practiceOverlays = root.dataset?.practiceOverlays !== undefined;
+    const overlayNames = new Set(['fib', 'ob', 'fvg', 'fvg-width', 'pat', 'fakeout', 'liquidity', 'pivots', 'channel']);
     for (const [name, box, fallback] of [['fib', fibToggle, false], ['pane', paneToggle, false], ['zoom', zoomToggle, false],
-      ['ob', obToggle], ['fvg', fvgToggle], ['fvg-width', fvgWidth], ['pat', patToggle], ['fakeout', fakeoutToggle], ['liquidity', liquidityToggle]]) {
+      ['ob', obToggle], ['fvg', fvgToggle], ['fvg-width', fvgWidth], ['pat', patToggle], ['fakeout', fakeoutToggle], ['liquidity', liquidityToggle],
+      ['pivots', pivotToggle], ['channel', channelToggle]]) {
       if (!box) continue;
+      if (practiceOverlays && overlayNames.has(name)) {
+        const practiceKey = 'board.chart.practice.toggle.' + name;
+        let saved = null;
+        try { saved = localStorage.getItem(practiceKey); } catch (_) {}
+        if (saved === '1' || saved === '0') box.checked = saved === '1';
+        box.addEventListener('change', () => {
+          try { localStorage.setItem(practiceKey, box.checked ? '1' : '0'); } catch (_) {}
+        });
+        continue;
+      }
       const key = 'board.chart.toggle.' + name;
       if (phoneWidth()) {
         let saved = null;
@@ -370,6 +387,7 @@
     const seriesTags = [];
     let selected = null;
     let selectedLine = null;
+    let legendTime = null;
     let rrLines = [];
     function addPriceLine(options, name) {
       const handle = candles.createPriceLine(phoneWidth() ? { ...options, title: '', axisLabelVisible: false } : options);
@@ -437,7 +455,7 @@
 
     // Paint the order blocks and FVG segments computed by the server.
     const obLayer = {
-      doubleBands: [], zone: null, patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null, selected: null,
+      doubleBands: [], zone: null, patOn: true, boxes: [], on: true, fvg: [], fvgOn: true, request: null, selected: null, drawnBoxes: [],
       attached(p) { this.request = p.requestUpdate; },
       detached() { this.request = null; },
       updateAllViews() {},
@@ -451,12 +469,14 @@
           const showOB = obLayer.on && obLayer.boxes.length;
           const showFVG = obLayer.fvgOn && obLayer.fvg.length;
           const showBands = obLayer.patOn && obLayer.doubleBands.length;
-          if (!showOB && !showFVG && !showBands && !obLayer.zone && obLayer.selected == null) return;
+          const showDrawn = obLayer.drawnBoxes.length;
+          if (!showOB && !showFVG && !showBands && !showDrawn && !obLayer.zone && obLayer.selected == null) return;
           target.useBitmapCoordinateSpace((scope) => {
             if (obLayer.selected != null) paintColumn(scope);
             if (showBands) paintDoubleBands(scope);
             if (showFVG) paintFairValueGaps(scope, obLayer.fvg);
             if (showOB) paintBoxes(scope, obLayer.boxes);
+            if (showDrawn) paintDrawnBoxes(scope, obLayer.drawnBoxes);
             if (obLayer.zone) paintBoxes(scope, [obLayer.zone]);
           });
         },
@@ -488,6 +508,32 @@
         const b = candles.priceToCoordinate(band.edge);
         if ([from, to, a, b].some((v) => v == null)) continue;
         ctx.fillRect(from * px, Math.min(a, b) * py, Math.max((to - from) * px, px), Math.abs(a - b) * py);
+      }
+      ctx.restore();
+    }
+
+    function paintDrawnBoxes(scope, boxes) {
+      const ctx = scope.context;
+      const px = scope.horizontalPixelRatio;
+      const py = scope.verticalPixelRatio;
+      const ts = chart.timeScale();
+      ctx.save();
+      ctx.lineWidth = px;
+      ctx.setLineDash([]);
+      for (const box of boxes) {
+        const x1 = ts.timeToCoordinate(box.t1);
+        const x2 = ts.timeToCoordinate(box.t2);
+        const top = candles.priceToCoordinate(box.top);
+        const bottom = candles.priceToCoordinate(box.bottom);
+        if ([x1, x2, top, bottom].some((v) => v == null)) continue;
+        const left = Math.round(Math.min(x1, x2) * px) + 0.5;
+        const width = Math.max(Math.round(Math.abs(x2 - x1) * px), 2 * px);
+        const y = Math.round(Math.min(top, bottom) * py) + 0.5;
+        const height = Math.max(Math.round(Math.abs(bottom - top) * py), py);
+        ctx.fillStyle = alpha(c.drawn, 0.12);
+        ctx.strokeStyle = c.drawn;
+        ctx.fillRect(left, y, width, height);
+        ctx.strokeRect(left, y, width, height);
       }
       ctx.restore();
     }
@@ -630,7 +676,10 @@
     let overlays = [];
     let fibSeries = [];
     let patSeries = [];
+    let pivotSeries = [];
+    let channelSeries = [];
     let liquiditySeries = [];
+    let drawnPriceLines = [];
     let allMarkers = [];
     let byTime = new Map();
     let rangeSet = false;
@@ -1211,9 +1260,13 @@
       if (source && d.source) source.textContent = '봉 출처 · ' + d.source;
       overlays.forEach((s) => chart.removeSeries(s));
       overlays = [];
+      drawnPriceLines.forEach(({ handle }) => candles.removePriceLine(handle));
+      drawnPriceLines = [];
       overlayOptions.clear();
       seriesTags.length = 0;
       fibSeries = [];
+      pivotSeries = [];
+      channelSeries = [];
       byTime = new Map(d.bars.map((b) => [b.t, b]));
       const priceFormat = { type: 'custom', minMove: Math.pow(10, -d.decimals), formatter: (p) => group(p.toFixed(d.decimals)) };
       candles.applyOptions({ priceFormat });
@@ -1235,30 +1288,32 @@
         const to = d.last_t;
         const from = p.provisional && p.t === to ? d.bars.at(-2)?.t ?? to : p.t;
         const pts = from === to ? [] : [{ time: from, value: p.y }, { time: to, value: p.y }];
-        line(pts, {
+        const pivotLine = line(pts, {
           color: p.dim ? alpha(color, 0.4) : color, lineWidth: p.scale === 'major' ? 2 : 1,
           lineStyle: p.provisional ? LW.LineStyle.Dashed : LW.LineStyle.Solid, title: p.title,
         });
+        if (pivotLine) pivotSeries.push(pivotLine);
         if (p.in_window && !p.provisional) {
           markers.push({
             time: p.t, position: p.kind === 'high' ? 'aboveBar' : 'belowBar', shape: 'circle', color,
-            size: p.scale === 'major' ? 2 : 1, text: compact ? '' : (p.scale === 'major' ? '대' : ''),
+            size: p.scale === 'major' ? 2 : 1, text: compact ? '' : (p.scale === 'major' ? '대' : ''), pivot: true,
           });
         }
         if (!p.provisional && p.confirm_t != null) {
           markers.push({
             time: p.confirm_t, position: p.kind === 'high' ? 'aboveBar' : 'belowBar',
-            shape: 'square', color, size: 1, text: compact ? '' : '확정',
+            shape: 'square', color, size: 1, text: compact ? '' : '확정', pivot: true,
           });
         }
       });
 
       if (d.channel) {
         d.channel.lines.forEach((l) => {
-          line([{ time: l.t1, value: l.y1 }, { time: l.t2, value: l.y2 }], {
+          const channelLine = line([{ time: l.t1, value: l.y1 }, { time: l.t2, value: l.y2 }], {
             color: d.channel.validity === 'valid' ? (l.kind === 'upper' ? c.up : c.down) : c.muted,
             lineStyle: LW.LineStyle.LargeDashed, lineWidth: d.channel.validity === 'valid' ? 2 : 1, title: l.label,
           });
+          if (channelLine) channelSeries.push(channelLine);
         });
       }
 
@@ -1332,8 +1387,20 @@
         }
       });
 
+      obLayer.drawnBoxes = [];
       (d.drawn || []).forEach((ln) => {
+        if (ln.box) obLayer.drawnBoxes.push(ln.box);
         (ln.segs || []).forEach((g) => {
+          if (g.t1 === g.t2) {
+            // A horizontal line on a one-candle chart has no later slot for a
+            // line series; a price line still spans the pane.
+            const handle = candles.createPriceLine({
+              price: g.y1, color: c.drawn, lineWidth: 2, lineStyle: LW.LineStyle.Solid,
+              title: phoneWidth() ? '' : g.label, axisLabelVisible: !phoneWidth(),
+            });
+            drawnPriceLines.push({ handle, title: g.label });
+            return;
+          }
           line([{ time: g.t1, value: g.y1 }, { time: g.t2, value: g.y2 }], { color: c.drawn, lineWidth: 2, title: g.label });
         });
         if (ln.anchors && ln.anchors.length) {
@@ -1398,6 +1465,8 @@
       candles.setMarkers(markers);
       drawPriceDivergences();
       applyPat();
+      applyPivots();
+      applyChannel();
       drawMA();
 
       if (!rangeSet) {
@@ -1419,6 +1488,20 @@
     }
     if (fibToggle) fibToggle.addEventListener('change', applyFib);
 
+    function applyPivots() {
+      const on = !pivotToggle || pivotToggle.checked;
+      pivotSeries.forEach((s) => s.applyOptions({ visible: on }));
+      applyMarkers();
+      showLegend(legendTime);
+    }
+    if (pivotToggle) pivotToggle.addEventListener('change', applyPivots);
+
+    function applyChannel() {
+      const on = !channelToggle || channelToggle.checked;
+      channelSeries.forEach((s) => s.applyOptions({ visible: on }));
+    }
+    if (channelToggle) channelToggle.addEventListener('change', applyChannel);
+
     function applyPat() {
       const on = !patToggle || patToggle.checked;
       patSeries.forEach((s) => s.applyOptions({ visible: on }));
@@ -1433,7 +1516,8 @@
       const pat = !patToggle || patToggle.checked;
       const fakeout = !fakeoutToggle || fakeoutToggle.checked;
       const liquidity = !liquidityToggle || liquidityToggle.checked;
-      const markers = allMarkers.filter((m) => (pat || !m.pat) && (fakeout || !m.fakeout) && (liquidity || !m.liquidity));
+      const pivots = !pivotToggle || pivotToggle.checked;
+      const markers = allMarkers.filter((m) => (pat || !m.pat) && (fakeout || !m.fakeout) && (liquidity || !m.liquidity) && (pivots || !m.pivot));
       divergences().forEach((mark) => {
         const up = mark.kind === 'low';
         markers.push({
@@ -1457,11 +1541,14 @@
     function showLegend(t) {
       if (!legend) return;
       if (t == null && selected) t = selected.time;
+      legendTime = t;
       const b = (t != null && byTime.get(t)) || data.bars.slice().reverse().find((x) => x.s !== 'unknown');
       if (!b) { legend.textContent = ''; return; }
       const extra = [];
       if (t != null) {
-        data.pivots.forEach((p) => { if ((p.in_window && p.t === t) || p.confirm_t === t) extra.push(p.label); });
+        if (!pivotToggle || pivotToggle.checked) {
+          data.pivots.forEach((p) => { if ((p.in_window && p.t === t) || p.confirm_t === t) extra.push(p.label); });
+        }
         (data.marks || []).forEach((m) => { if (m.t === t) extra.push(m.tip); });
         divergences().forEach((mark) => { if (mark.t === t) extra.push(mark.tip); });
       }
@@ -1719,6 +1806,8 @@
 
       onTap(({ point, time }) => {
         if (!point || time == null) return;
+        // While a practice line kind is chosen, taps belong to the line form.
+        if (root.querySelector?.('.chart-draw input[name="kind"]:checked')) return;
         const plan = selection();
         if (plan) {
           const next = firstEmpty(plan);
@@ -1751,7 +1840,7 @@
     }
 
     function initDraw(f) {
-      const NEED = { horizontal: 1, trend: 2, channel: 3 };
+      const NEED = { horizontal: 1, trend: 2, channel: 3, box: 2 };
       const hint = f.querySelector('.chart-draw-hint');
       const save = f.querySelector('.chart-draw-save');
       const cancel = f.querySelector('.chart-draw-cancel');
@@ -1779,7 +1868,13 @@
         const P = pts.map((p) => ({ t: p.t, y: +p.p }));
         if (P.length) add(P.slice().sort((a, b) => a.t - b.t).map((a) => ({ time: a.t, value: a.y })), { lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 4 });
         if (kind === 'horizontal' && P.length === 1) add([{ time: data.first_t, value: P[0].y }, { time: data.last_t, value: P[0].y }]);
-        if (kind !== 'horizontal' && P.length >= 2) add(line2(P[0], P[1], data.last_t));
+        if (kind === 'box' && P.length === 2) {
+          const S = P.slice().sort((a, b) => a.t - b.t);
+          const top = Math.max(S[0].y, S[1].y), bottom = Math.min(S[0].y, S[1].y);
+          add([{ time: S[0].t, value: top }, { time: S[1].t, value: top }]);
+          add([{ time: S[0].t, value: bottom }, { time: S[1].t, value: bottom }]);
+        }
+        if (kind !== 'horizontal' && kind !== 'box' && P.length >= 2) add(line2(P[0], P[1], data.last_t));
         if (kind === 'channel' && P.length === 3) {
           const base = line2(P[0], P[1], data.last_t);
           const slope = (base[1].value - base[0].value) / (base[1].time - base[0].time);
@@ -1826,6 +1921,7 @@
         const p = { t: bar.t, p: price.toFixed(Math.min(Math.max(data.decimals, 0), 8)) };
         if (!(+p.p > 0)) return;
         if (need >= 2 && pts.length === 1 && p.t === pts[0].t) { hint.textContent = '두 번째 점은 첫 점과 다른 봉에 찍어 주세요'; return; }
+        if (kind === 'box' && pts.length === 1 && p.p === pts[0].p) { hint.textContent = '두 번째 점은 첫 점과 다른 가격에 찍어 주세요'; return; }
         pts.push(p);
         // The first two points are the base line, in time order.
         if (need >= 2 && pts.length === 2 && pts[1].t < pts[0].t) pts.reverse();
@@ -1859,6 +1955,9 @@
       rsiPane?.series.forEach((series, i) => series.applyOptions({ title: phone ? '' : rsiPane.titles[i] || '' }));
       priceLines.forEach(({ options }, handle) => handle.applyOptions({
         title: phone ? '' : options.title, axisLabelVisible: !phone,
+      }));
+      drawnPriceLines.forEach(({ handle, title }) => handle.applyOptions({
+        title: phone ? '' : title, axisLabelVisible: !phone,
       }));
       obLayer.request?.();
       showLegend(null);

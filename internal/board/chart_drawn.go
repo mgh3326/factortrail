@@ -28,6 +28,8 @@ func drawnKindLabel(kind string) string {
 		return "추세선"
 	case predictions.KindChannel:
 		return "채널"
+	case predictions.KindBox:
+		return "박스"
 	}
 	return kind
 }
@@ -36,10 +38,17 @@ func drawnKindLabel(kind string) string {
 type drawnShape struct {
 	Row   predictions.LineRow
 	Lines []drawnLine
+	// Box is a support/resistance zone drawn by two corners (a practice line).
+	Box *drawnBox
 	// Start is the slot of the bar the line was saved in: only bars that
 	// closed after it count for a crossing, so a line never claims a breakout
 	// the operator had already seen when drawing it.
 	Start int
+}
+
+type drawnBox struct {
+	From, To    int
+	Top, Bottom *big.Rat
 }
 
 // drawnLine is one price line of a shape. Role is "line" for a horizontal or
@@ -79,10 +88,14 @@ func (a slotAxis) SlotOf(t time.Time) int {
 }
 
 // drawnAt is the time a line starts being judged: replay_as_of when the line
-// is a replay line, otherwise its saved created_at.
+// is a replay line, practice_cursor_at when it is a practice line, otherwise
+// its saved created_at.
 func drawnAt(row predictions.LineRow) time.Time {
 	if row.ReplayAsOf != nil {
 		return *row.ReplayAsOf
+	}
+	if row.PracticeCursorAt != nil {
+		return *row.PracticeCursorAt
 	}
 	return row.CreatedAt
 }
@@ -92,7 +105,7 @@ func drawnAt(row predictions.LineRow) time.Time {
 // decimal; such a line is not judged.
 func placeDrawn(row predictions.LineRow, axis slotAxis) (drawnShape, bool) {
 	shape := drawnShape{Row: row, Start: axis.SlotOf(drawnAt(row))}
-	if len(row.Anchors) != predictions.AnchorCount(row.Kind) {
+	if len(row.Anchors) != drawnAnchorCount(row.Kind) {
 		return shape, false
 	}
 	slots := make([]int, len(row.Anchors))
@@ -130,10 +143,29 @@ func placeDrawn(row predictions.LineRow, axis slotAxis) (drawnShape, bool) {
 		}
 		from := min(slots[0], slots[1], slots[2])
 		shape.Lines = []drawnLine{{Role: "upper", Line: upper, From: from}, {Role: "lower", Line: lower, From: from}}
+	case predictions.KindBox:
+		if slots[1] <= slots[0] {
+			return shape, false
+		}
+		top, bottom := prices[0], prices[1]
+		if top.Cmp(bottom) < 0 {
+			top, bottom = bottom, top
+		}
+		if top.Cmp(bottom) == 0 {
+			return shape, false
+		}
+		shape.Box = &drawnBox{From: slots[0], To: slots[1], Top: top, Bottom: bottom}
 	default:
 		return shape, false
 	}
 	return shape, true
+}
+
+func drawnAnchorCount(kind string) int {
+	if kind == predictions.KindBox {
+		return 2
+	}
+	return predictions.AnchorCount(kind)
 }
 
 func lineThrough(s0 int, p0 *big.Rat, s1 int, p1 *big.Rat) priceLine {
@@ -149,6 +181,14 @@ type jDrawn struct {
 	Title string       `json:"title"`
 	Segs  []jDrawnSeg  `json:"segs"`
 	Pts   []jDrawnAnch `json:"anchors"`
+	Box   *jDrawnBox   `json:"box,omitempty"`
+}
+
+type jDrawnBox struct {
+	T1     int64   `json:"t1"`
+	T2     int64   `json:"t2"`
+	Top    float64 `json:"top"`
+	Bottom float64 `json:"bottom"`
 }
 
 type jDrawnSeg struct {
@@ -218,6 +258,13 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 		}
 		jd := jDrawn{ID: row.ID, Kind: row.Kind, Title: title, Segs: []jDrawnSeg{}}
 		drew := false
+		if box := shape.Box; box != nil {
+			from, to := max(box.From, 0), min(box.To, n-1)
+			if from <= to {
+				jd.Box = &jDrawnBox{T1: slotTime(from).Unix(), T2: slotTime(to).Unix(), Top: ratFloat(box.Top), Bottom: ratFloat(box.Bottom)}
+				drew = true
+			}
+		}
 		for _, dl := range shape.Lines {
 			from := max(dl.From, 0)
 			if from > n-1 {
@@ -232,7 +279,11 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 				Role: dl.Role, T1: slotTime(from).Unix(), Y1: ratFloat(dl.Line.At(from)), T2: slotTime(n - 1).Unix(), Y2: ratFloat(end), Label: label,
 			})
 			if v.Practice != nil {
-				v.Practice.Fakeout.addLine(row, dl, n-1, v.Practice.Fakeout.cutoff)
+				created := drawnAt(row)
+				if row.PracticeCursorAt != nil {
+					created = row.PracticeCursorAt.Add(axis.Step)
+				}
+				v.Practice.Fakeout.addLine(row, dl, n-1, v.Practice.Fakeout.cutoff, created)
 			}
 			drew = true
 		}
@@ -248,6 +299,11 @@ func addDrawnLines(v *chartView, d *chartData, panel statusPanel, rows []predict
 		}
 		if drew || len(jd.Pts) > 0 {
 			d.Drawn = append(d.Drawn, jd)
+		}
+		if box := shape.Box; box != nil {
+			v.StatusRows = append(v.StatusRows,
+				panel.row(title+" 상단 ("+drawnRule+")", "drawn-box-top", func(int) *big.Rat { return box.Top }, true, shape.Start),
+				panel.row(title+" 하단 ("+drawnRule+")", "drawn-box-bottom", func(int) *big.Rat { return box.Bottom }, false, shape.Start))
 		}
 		for _, dl := range shape.Lines {
 			switch dl.Role {

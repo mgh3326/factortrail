@@ -376,7 +376,7 @@ const (
 
 type chartKey struct {
 	market, symbol, tf string
-	from               time.Time
+	from, until        time.Time
 }
 
 type chartWarmupKey struct {
@@ -677,7 +677,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	if s.reads == nil {
 		held, err = load(ctx)
 	} else {
-		held, err = s.reads.charts.Get(ctx, chartKey{mk, symbol, tf, from}, load)
+		held, err = s.reads.charts.Get(ctx, chartKey{mk, symbol, tf, from, until}, load)
 	}
 	result := held.series(ctx, q.Patience > 0)
 	if err != nil {

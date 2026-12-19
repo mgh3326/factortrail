@@ -48,7 +48,7 @@ func (v *fakeoutView) addBox(kind, label string, at, formed int64, prices zoneEd
 	}
 }
 
-func (v *fakeoutView) addLine(row predictions.LineRow, line drawnLine, signalSlot int, cutoff time.Time) {
+func (v *fakeoutView) addLine(row predictions.LineRow, line drawnLine, signalSlot int, cutoff, created time.Time) {
 	price := line.Line.At(signalSlot)
 	label := drawnTitle(row)
 	switch line.Role {
@@ -57,8 +57,12 @@ func (v *fakeoutView) addLine(row predictions.LineRow, line drawnLine, signalSlo
 	case "lower":
 		label += " 하단"
 	}
-	v.addBoundary(fmt.Sprintf("line:%d:%s", row.ID, line.Role), row.Kind, line.Role,
-		label+" · "+exactDecimal(price), drawnAt(row), cutoff, price)
+	prefix := "line"
+	if row.PracticeCursorAt != nil {
+		prefix = "practice-line"
+	}
+	v.addBoundary(fmt.Sprintf("%s:%d:%s", prefix, row.ID, line.Role), row.Kind, line.Role,
+		label+" · "+exactDecimal(price), created, cutoff, price)
 }
 
 func fakeoutCompare(direction string, price, ref *big.Rat) int {
@@ -204,6 +208,14 @@ func (s server) practiceLines(ctx context.Context, v *chartView, cursor chartBar
 		v.Notes = append(v.Notes, "그린 선을 불러오지 못했습니다.")
 		return nil
 	}
+	practice, err := s.lines.ListPracticeLines(ctx, predictions.PracticeLineFilter{Symbol: symbol, TF: v.TF, AsOf: &cursor.End, AnchorsThrough: &cursor.At, Limit: predictions.MaxListLimit})
+	if err != nil {
+		v.Notes = append(v.Notes, "연습에 그린 선을 불러오지 못했습니다.")
+		return rows
+	}
+	for _, row := range practice {
+		rows = append(rows, practiceLineAsLineRow(row))
+	}
 	return rows
 }
 
@@ -226,6 +238,6 @@ func (s server) saveFakeout(w http.ResponseWriter, r *http.Request, v *chartView
 		p.Message = "연습 기록을 저장하지 못했습니다."
 		return http.StatusServiceUnavailable
 	}
-	http.Redirect(w, r, practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
+	http.Redirect(w, r, p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
 	return http.StatusSeeOther
 }

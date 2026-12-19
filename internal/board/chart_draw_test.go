@@ -18,9 +18,11 @@ import (
 // memLines is an in-memory LineSource. It applies the store's own validation
 // and stamps created_at from the fixed board clock, like the database does.
 type memLines struct {
-	rows    []predictions.LineRow
-	filters []predictions.LineFilter
-	failure error
+	rows           []predictions.LineRow
+	practiceRows   []predictions.PracticeLineRow
+	filters        []predictions.LineFilter
+	practiceFilter []predictions.PracticeLineFilter
+	failure        error
 }
 
 func (m *memLines) InsertLine(_ context.Context, l predictions.Line) (predictions.LineRow, error) {
@@ -93,6 +95,84 @@ func (m *memLines) RetireLine(_ context.Context, id int64) (predictions.LineRow,
 		}
 	}
 	return predictions.LineRow{}, predictions.ErrLineNotFound
+}
+
+func (m *memLines) InsertPracticeLine(_ context.Context, l predictions.PracticeLine) (predictions.PracticeLineRow, error) {
+	if m.failure != nil {
+		return predictions.PracticeLineRow{}, m.failure
+	}
+	l = l.Normalized()
+	if err := l.Validate(); err != nil {
+		return predictions.PracticeLineRow{}, err
+	}
+	row := predictions.PracticeLineRow{
+		ID: int64(len(m.practiceRows) + 1), CreatedAt: nowFunc().UTC().Truncate(time.Second),
+		CursorAt: l.CursorAt, Symbol: l.Symbol, TF: l.TF, Kind: l.Kind, Anchors: l.Anchors,
+	}
+	if l.Label != "" {
+		label := l.Label
+		row.Label = &label
+	}
+	m.practiceRows = append(m.practiceRows, row)
+	return row, nil
+}
+
+func (m *memLines) ListPracticeLines(_ context.Context, f predictions.PracticeLineFilter) ([]predictions.PracticeLineRow, error) {
+	m.practiceFilter = append(m.practiceFilter, f)
+	if m.failure != nil {
+		return nil, m.failure
+	}
+	out := []predictions.PracticeLineRow{}
+	for i := len(m.practiceRows) - 1; i >= 0; i-- {
+		r := m.practiceRows[i]
+		if !f.IncludeRetired && r.RetiredAt != nil {
+			continue
+		}
+		if f.AsOf != nil && !r.CursorAt.Before(*f.AsOf) {
+			continue
+		}
+		if f.AnchorsThrough != nil && slices.ContainsFunc(r.Anchors, func(a predictions.Anchor) bool {
+			return a.At.After(*f.AnchorsThrough)
+		}) {
+			continue
+		}
+		if (f.Symbol == "" || r.Symbol == f.Symbol) && (f.TF == "" || r.TF == f.TF) {
+			out = append(out, r)
+		}
+	}
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
+	}
+	return out, nil
+}
+
+func (m *memLines) GetPracticeLine(_ context.Context, id int64) (predictions.PracticeLineRow, error) {
+	if m.failure != nil {
+		return predictions.PracticeLineRow{}, m.failure
+	}
+	for _, row := range m.practiceRows {
+		if row.ID == id {
+			return row, nil
+		}
+	}
+	return predictions.PracticeLineRow{}, predictions.ErrLineNotFound
+}
+
+func (m *memLines) RetirePracticeLine(_ context.Context, id int64) (predictions.PracticeLineRow, error) {
+	if m.failure != nil {
+		return predictions.PracticeLineRow{}, m.failure
+	}
+	for i := range m.practiceRows {
+		if m.practiceRows[i].ID == id {
+			if m.practiceRows[i].RetiredAt != nil {
+				return predictions.PracticeLineRow{}, predictions.ErrLineRetired
+			}
+			at := nowFunc().UTC()
+			m.practiceRows[i].RetiredAt = &at
+			return m.practiceRows[i], nil
+		}
+	}
+	return predictions.PracticeLineRow{}, predictions.ErrLineNotFound
 }
 
 // The chart fixture's hourly bars start 2026-01-02T00:00Z; slot n opens n hours later.

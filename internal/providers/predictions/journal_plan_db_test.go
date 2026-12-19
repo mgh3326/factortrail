@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,20 +118,12 @@ func TestJournalPlanMigrationPreservesLegacyEntry(t *testing.T) {
 	}
 	const version = "0031_trade_journal_plans"
 	applied, err := s.Migrate(ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{version, "0032_trade_journal_non_entry_regime", structurePracticeMigration, quizDrillMigration}) {
-		t.Fatalf("migrate = %v, %v", applied, err)
+	if err != nil || !slices.Contains(applied, version) {
+		t.Fatalf("migrate = %v, %v; want %s applied", applied, err, version)
 	}
 	for _, down := range []bool{false, true} {
 		if down {
-			if err := s.MigrateDown(ctx, quizDrillMigration); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.MigrateDown(ctx, "0032_trade_journal_non_entry_regime"); err != nil {
-				t.Fatal(err)
-			}
+			rollbackAfter(t, s, version)
 			if err := s.MigrateDown(ctx, version); err != nil {
 				t.Fatal(err)
 			}
@@ -304,8 +297,8 @@ func TestJournalRegimeStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration := "0032_trade_journal_non_entry_regime"
-	if applied, err := s.Migrate(ctx); err != nil || !reflect.DeepEqual(applied, []string{migration, structurePracticeMigration, quizDrillMigration}) {
-		t.Fatalf("migrate = %v, %v", applied, err)
+	if applied, err := s.Migrate(ctx); err != nil || !slices.Contains(applied, migration) {
+		t.Fatalf("migrate = %v, %v; want %s applied", applied, err, migration)
 	}
 	e.Regime = "trend"
 	first, err := s.SaveTradeJournalEntry(ctx, e)
@@ -331,12 +324,7 @@ func TestJournalRegimeStorage(t *testing.T) {
 	if err != nil || len(rows) != 2 || rows[0].Regime != "range" || rows[1].Regime != "unknown" {
 		t.Fatalf("non-entry regimes = %+v, %v", rows, err)
 	}
-	if err := s.MigrateDown(ctx, quizDrillMigration); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
-		t.Fatal(err)
-	}
+	rollbackAfter(t, s, migration)
 	var pgErr *pgconn.PgError
 	if err := s.MigrateDown(ctx, migration); !errors.As(err, &pgErr) || pgErr.Code != "23001" {
 		t.Fatalf("classified non-entry rollback = %v", err)
