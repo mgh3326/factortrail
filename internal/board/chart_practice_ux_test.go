@@ -1,16 +1,22 @@
 package board
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -566,5 +572,234 @@ func TestLiveChartLineSaveStillRejectsBox(t *testing.T) {
 	w := postChart(h, "/symbol/chart/lines", form, true, sameOriginHeader)
 	if w.Code != http.StatusUnprocessableEntity || len(lines.rows) != 0 || !strings.Contains(w.Body.String(), "선 종류를 고르세요") {
 		t.Fatalf("live box save = %d, rows %d: %.300s", w.Code, len(lines.rows), w.Body.String())
+	}
+}
+
+func TestPracticeFormAcceptsMaxMultibyteNote(t *testing.T) {
+	h, mem, _ := practiceHandler(t)
+	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(1), 10), 0), false, http.StatusOK)
+	match := regexp.MustCompile(`method="post" action="([^"]+)"`).FindStringSubmatch(page)
+	if len(match) != 2 {
+		t.Fatal("missing practice form")
+	}
+	note := strings.Repeat("가", 500)
+	values := url.Values{
+		"kind": {"order_block"}, "direction": {"bull"}, "top": {"12"}, "bottom": {"11"},
+		"stop": {"10"}, "target": {"20"}, "rr_entry": {"11"}, "rr_stop": {"10"}, "rr_target": {"20"},
+		"deadline": {"5"}, "note": {note},
+	}
+	if len(values.Encode()) <= maxLineForm {
+		t.Fatalf("encoded form is %d bytes, want it to exceed the old line cap %d", len(values.Encode()), maxLineForm)
+	}
+	r := httptest.NewRequest(http.MethodPost, html.UnescapeString(match[1]), strings.NewReader(values.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://example.com")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].Note != note {
+		t.Fatalf("save max note = %d, rows %d, note preserved %v: %.300s", rec.Code, len(mem.rows),
+			len(mem.rows) == 1 && mem.rows[0].Note == note, rec.Body.String())
+	}
+}
+
+func TestPracticeCutoffReadsDoNotPoisonTheChartCache(t *testing.T) {
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	h, err := New(&fixture{}, WithChart(practiceTFSignal{now: now}), WithChartPractice(&practiceMemory{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(cutoff time.Time) int64 {
+		page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", "", 0)+"&cutoff="+strconv.FormatInt(cutoff.Unix(), 10), false, http.StatusOK)
+		return chartJSON(t, page).LastT
+	}
+	// Same KST date, same source From, two different cutoff ends. The first
+	// read fills the cache for that From; the second and the ordinary page
+	// must not reuse its shorter series.
+	morning := time.Date(2026, 3, 20, 0, 0, 0, 0, time.UTC)
+	evening := now
+	if got, want := at(morning), morning.Add(-time.Hour).Unix(); got != want {
+		t.Fatalf("morning cutoff last=%d, want %d", got, want)
+	}
+	if got, want := at(evening), evening.Add(-time.Hour).Unix(); got != want {
+		t.Fatalf("evening cutoff last=%d, want %d", got, want)
+	}
+	ordinary := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(evening.Add(-time.Hour).Unix(), 10), 0), false, http.StatusOK)
+	if got, want := chartJSON(t, ordinary).LastT, evening.Add(-time.Hour).Unix(); got != want {
+		t.Fatalf("ordinary page last=%d, want %d", got, want)
+	}
+}
+
+func practicePostAction(t *testing.T, page string) *url.URL {
+	t.Helper()
+	match := regexp.MustCompile(`method="post" action="([^"]+)"`).FindStringSubmatch(page)
+	if len(match) != 2 {
+		t.Fatal("missing practice form action")
+	}
+	action, err := url.Parse(html.UnescapeString(match[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return action
+}
+
+func TestPracticeHistoricalWindowCarriesThroughNavigationAndForms(t *testing.T) {
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	mem, lines := &practiceMemory{}, &memLines{}
+	h, err := New(&fixture{}, WithChart(practiceTFSignal{now: now}), WithChartPractice(mem), WithChartLines(lines))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = withOperator(h, "op@example.com")
+	daily := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1d", "", 0), false, http.StatusOK)
+	dailyData := chartJSON(t, daily)
+	dailyCutoff := time.Unix(dailyData.LastT, 0).UTC().Add(24 * time.Hour)
+	hourly := request(t, h, http.MethodGet, practicePageLink(t, daily, "1h"), false, http.StatusOK)
+	hourData := chartJSON(t, hourly)
+	cursor := dailyCutoff.Add(-time.Hour)
+	if hourData.TF != "1h" || hourData.LastT != cursor.Unix() {
+		t.Fatalf("hourly switch=%s last=%d, want %d", hourData.TF, hourData.LastT, cursor.Unix())
+	}
+	// Navigation continues past the historical cutoff instead of stopping at
+	// the last bar loaded by the cutoff read.
+	next := request(t, h, http.MethodGet, practicePageLink(t, hourly, "다음 봉"), false, http.StatusOK)
+	if got, want := chartJSON(t, next).LastT, cursor.Add(time.Hour).Unix(); got != want {
+		t.Fatalf("next last=%d, want %d", got, want)
+	}
+	practicePageLink(t, hourly, "다음 5봉")
+	end := request(t, h, http.MethodGet, practicePageLink(t, hourly, "끝으로"), false, http.StatusOK)
+	if got, want := chartJSON(t, end).LastT, now.Add(-time.Hour).Unix(); got != want {
+		t.Fatalf("end last=%d, want %d", got, want)
+	}
+	action := practicePostAction(t, hourly)
+	q := action.Query()
+	if q.Get("cutoff") != strconv.FormatInt(dailyCutoff.Unix(), 10) || q.Get("cursor") != strconv.FormatInt(cursor.Unix(), 10) {
+		t.Fatalf("save action = %q, want historical cutoff and cursor", action.String())
+	}
+	post := func(values url.Values) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, action.String(), strings.NewReader(values.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://example.com")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	line := url.Values{"draw": {"line"}, "kind": {"horizontal"}, "t1": {strconv.FormatInt(cursor.Unix(), 10)}, "p1": {"100"}}
+	rec := post(line)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("save historical line = %d: %s", rec.Code, rec.Body.String())
+	}
+	location, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || location.Query().Get("cutoff") != strconv.FormatInt(dailyCutoff.Unix(), 10) {
+		t.Fatalf("line redirect = %q, err %v", rec.Header().Get("Location"), err)
+	}
+	savedLine := request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
+	requireText(t, savedLine, `data-practice-line-id="1"`)
+	if rec := post(url.Values{"draw": {"retire"}, "id": {"1"}}); rec.Code != http.StatusSeeOther ||
+		func() bool {
+			u, _ := url.Parse(rec.Header().Get("Location"))
+			return u.Query().Get("cutoff") == strconv.FormatInt(dailyCutoff.Unix(), 10)
+		}() == false {
+		t.Fatalf("retire historical line = %d, location %q", rec.Code, rec.Header().Get("Location"))
+	}
+	plan := url.Values{
+		"kind": {"order_block"}, "direction": {"bull"}, "top": {"102"}, "bottom": {"98"},
+		"stop": {"95"}, "target": {"120"}, "rr_entry": {"101"}, "rr_stop": {"95"}, "rr_target": {"120"}, "deadline": {"3"},
+	}
+	rec = post(plan)
+	if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].CursorAt.Unix() != cursor.Unix() {
+		t.Fatalf("save historical plan = %d, rows %+v: %s", rec.Code, mem.rows, rec.Body.String())
+	}
+	location, err = url.Parse(rec.Header().Get("Location"))
+	if err != nil || location.Query().Get("cutoff") != strconv.FormatInt(dailyCutoff.Unix(), 10) ||
+		location.Query().Get("cursor") != strconv.FormatInt(cursor.Unix(), 10) {
+		t.Fatalf("plan redirect = %q, err %v", rec.Header().Get("Location"), err)
+	}
+	saved := request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
+	requireText(t, saved, `data-outcome="pending"`)
+	if got := chartJSON(t, saved).LastT; got != cursor.Unix() {
+		t.Fatalf("reloaded plan page last=%d, want %d", got, cursor.Unix())
+	}
+}
+
+func TestPracticeHistoricalFormActionCarriesCutoff(t *testing.T) {
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	mem := &practiceMemory{}
+	h, err := New(&fixture{}, WithChart(practiceTFSignal{now: now}), WithChartPractice(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = withOperator(h, "op@example.com")
+	daily := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1d", "", 0), false, http.StatusOK)
+	cutoff := time.Unix(chartJSON(t, daily).LastT, 0).UTC().Add(24 * time.Hour)
+	hourly := request(t, h, http.MethodGet, practicePageLink(t, daily, "1h"), false, http.StatusOK)
+	cursor := cutoff.Add(-time.Hour)
+	action := practicePostAction(t, hourly)
+	if action.Query().Get("cutoff") != strconv.FormatInt(cutoff.Unix(), 10) ||
+		action.Query().Get("cursor") != strconv.FormatInt(cursor.Unix(), 10) {
+		t.Fatalf("save action = %q, want cutoff %d and cursor %d", action.String(), cutoff.Unix(), cursor.Unix())
+	}
+	values := url.Values{
+		"kind": {"order_block"}, "direction": {"bull"}, "top": {"102"}, "bottom": {"98"},
+		"stop": {"95"}, "target": {"120"}, "rr_entry": {"101"}, "rr_stop": {"95"}, "rr_target": {"120"}, "deadline": {"3"},
+	}
+	r := httptest.NewRequest(http.MethodPost, action.String(), strings.NewReader(values.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://example.com")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].CursorAt.Unix() != cursor.Unix() {
+		t.Fatalf("historical save = %d, rows %+v: %.300s", rec.Code, mem.rows, rec.Body.String())
+	}
+	saved := request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
+	requireText(t, saved, `data-outcome="pending"`)
+	if got := chartJSON(t, saved).LastT; got != cursor.Unix() {
+		t.Fatalf("reloaded historical page last=%d, want %d", got, cursor.Unix())
+	}
+}
+
+func TestBinanceTimeframeSwitchKeepsReplayNavigationPastCutoff(t *testing.T) {
+	now := time.Date(2026, 3, 20, 16, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	reader := binancepublic.NewWithTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		step := binancepublic.Intervals[q.Get("interval")]
+		endMs, _ := strconv.ParseInt(q.Get("endTime"), 10, 64)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		last := time.UnixMilli(endMs).UTC().Truncate(step)
+		rows := make([][]any, 0, limit)
+		for i := limit - 1; i >= 0; i-- {
+			open := last.Add(-time.Duration(i) * step)
+			rows = append(rows, []any{open.UnixMilli(), "100", "102", "98", "101", "1", open.Add(step).UnixMilli() - 1})
+		}
+		body, err := json.Marshal(rows)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+	}))
+	h, err := New(&fixture{}, WithBinance(&fakeBinance{klines: reader}), WithChartPractice(&practiceMemory{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor := time.Date(2026, 3, 20, 10, 0, 0, 0, time.UTC)
+	page := request(t, h, http.MethodGet, practiceURL("binance", "BTCUSDT", "1h", strconv.FormatInt(cursor.Unix(), 10), 0), false, http.StatusOK)
+	four := request(t, h, http.MethodGet, practicePageLink(t, page, "4h"), false, http.StatusOK)
+	want := time.Date(2026, 3, 20, 4, 0, 0, 0, time.UTC)
+	if d := chartJSON(t, four); d.TF != "4h" || d.LastT != want.Unix() {
+		t.Fatalf("binance switch tf=%s last=%d, want %d", d.TF, d.LastT, want.Unix())
+	}
+	nextLink := practicePageLink(t, four, "다음 봉")
+	practicePageLink(t, four, "다음 5봉")
+	practicePageLink(t, four, "끝으로")
+	next := request(t, h, http.MethodGet, nextLink, false, http.StatusOK)
+	if got, wantNext := chartJSON(t, next).LastT, want.Add(4*time.Hour).Unix(); got != wantNext {
+		t.Fatalf("binance next last=%d, want %d", got, wantNext)
 	}
 }

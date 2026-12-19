@@ -3,6 +3,7 @@ package predictions
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,8 +95,8 @@ func TestStructurePracticeMigrationUpDown(t *testing.T) {
 	s, _ := migratedThrough(t, "0032_trade_journal_non_entry_regime")
 	ctx := context.Background()
 	applied, err := s.Migrate(ctx)
-	if err != nil || !reflect.DeepEqual(applied, []string{structurePracticeMigration, quizDrillMigration}) {
-		t.Fatalf("migrate = %v, %v", applied, err)
+	if err != nil || !slices.Contains(applied, structurePracticeMigration) {
+		t.Fatalf("migrate = %v, %v; want %s applied", applied, err, structurePracticeMigration)
 	}
 	exists := func() bool {
 		t.Helper()
@@ -108,9 +109,7 @@ func TestStructurePracticeMigrationUpDown(t *testing.T) {
 	if !exists() {
 		t.Fatal("chart_practice_structure missing after migrate")
 	}
-	if err := s.MigrateDown(ctx, quizDrillMigration); err != nil {
-		t.Fatal(err)
-	}
+	rollbackAfter(t, s, structurePracticeMigration)
 	if err := s.MigrateDown(ctx, structurePracticeMigration); err != nil {
 		t.Fatal(err)
 	}
@@ -129,9 +128,7 @@ func TestStructurePracticeMigrationUpDown(t *testing.T) {
 		VALUES ('upbit', 'KRW-BTC', '1h', 'owner@example.com', $1, $2, 'kept', 'kept', 'structure-v1')`, at, at); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MigrateDown(ctx, quizDrillMigration); err != nil {
-		t.Fatal(err)
-	}
+	rollbackAfter(t, s, structurePracticeMigration)
 	if err := s.MigrateDown(ctx, structurePracticeMigration); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
 		t.Fatalf("down with records = %v", err)
 	}

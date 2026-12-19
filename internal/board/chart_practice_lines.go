@@ -97,7 +97,7 @@ func (s server) practiceDraw(w http.ResponseWriter, r *http.Request, v *chartVie
 			return http.StatusServiceUnavailable
 		}
 	}
-	http.Redirect(w, r, practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
+	http.Redirect(w, r, p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
 	return http.StatusSeeOther
 }
 
@@ -129,7 +129,7 @@ func (s server) retirePracticeLine(w http.ResponseWriter, r *http.Request, v *ch
 	}
 	switch _, err := s.lines.RetirePracticeLine(r.Context(), id); {
 	case err == nil:
-		http.Redirect(w, r, practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
+		http.Redirect(w, r, p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
 		return http.StatusSeeOther
 	case errors.Is(err, predictions.ErrLineRetired):
 		p.LineErr = "선 #" + strconv.FormatInt(id, 10) + "은 이미 해제되어 있습니다."

@@ -32,6 +32,11 @@ func WithChartPractice(store PracticeStore) Option {
 
 const practiceDateTime = "2006-01-02T15:04"
 
+// maxPracticeForm bounds the whole encoded practice form: 500 Korean
+// syllables alone take 4.5 KiB after URL encoding, and the plan form also
+// carries anchors, prices and notes.
+const maxPracticeForm = 16 << 10
+
 type practiceView struct {
 	Exit, Save, Next, NextFive, End         string
 	Structure                               string
@@ -40,15 +45,18 @@ type practiceView struct {
 	Message, LineErr                        string
 	Lines                                   []chartLineItem
 	Form                                    predictions.PracticeRow
-	CupPreview                              *practiceCupPreview
-	DiamondPreview                          *practiceDiamondPreview
-	Fakeout                                 fakeoutView
-	ChannelChoices                          practiceChannelChoices
-	LiquidityChoices                        []liquidityPracticeChoice
-	liquiditySweeps                         []liquiditySweep
-	Rows                                    []practiceRecord
-	Count, Graded                           int
-	ReachedRate, StoppedRate, TargetRate    string
+	// cutoff is the replay window end this page was read at, carried through
+	// its forms and redirects so a POST resolves the same candle as the GET.
+	cutoff                               time.Time
+	CupPreview                           *practiceCupPreview
+	DiamondPreview                       *practiceDiamondPreview
+	Fakeout                              fakeoutView
+	ChannelChoices                       practiceChannelChoices
+	LiquidityChoices                     []liquidityPracticeChoice
+	liquiditySweeps                      []liquiditySweep
+	Rows                                 []practiceRecord
+	Count, Graded                        int
+	ReachedRate, StoppedRate, TargetRate string
 }
 
 type practiceCupPreview struct {
@@ -115,6 +123,27 @@ func practiceURL(market, symbol, tf, cursor string, evaluate int64) string {
 		q.Set("evaluate", strconv.FormatInt(evaluate, 10))
 	}
 	return "/symbol/chart?" + q.Encode()
+}
+
+// practiceWindowURL is practiceURL carrying the replay window end cutoff, when
+// the page is read inside a historical window.
+func practiceWindowURL(market, symbol, tf, cursor string, evaluate int64, cutoff time.Time) string {
+	link := practiceURL(market, symbol, tf, cursor, evaluate)
+	if !cutoff.IsZero() {
+		link += "&cutoff=" + strconv.FormatInt(cutoff.Unix(), 10)
+	}
+	return link
+}
+
+// practiceJumpURL links to a replay cursor bar. Its close is the cutoff, so
+// the target page reads the window ending at that close and selects the bar
+// itself; a bar-open cursor alone would lose a historical window.
+func practiceJumpURL(market, symbol, tf string, bar chartBar) string {
+	return practiceWindowURL(market, symbol, tf, practiceBarTime(bar), 0, bar.End)
+}
+
+func (p *practiceView) replayURL(market, symbol, tf, cursor string, evaluate int64) string {
+	return practiceWindowURL(market, symbol, tf, cursor, evaluate, p.cutoff)
 }
 
 func practiceIndex(bars []chartBar, at time.Time) int { return topdown.BarIndex(bars, at) }
@@ -187,6 +216,31 @@ func (s server) practiceInputUntil(ctx context.Context, v *chartView, now, until
 			to = until
 		}
 		in, _, _ = s.marketBars(ctx, v, v.Market, v.Symbol, v.TF, day.AddDate(0, 0, -(days-1)), to, now, true)
+	}
+	in.step, in.tf = chartMarketStep(v.Market, v.TF), v.TF
+	in.bars = closedPracticeBars(in.bars, now)
+	return in
+}
+
+// practiceInputRange reads practice bars opening in [from, until) for replay
+// navigation beyond a cutoff. Binance reads the standard window ending at
+// until and trims it to from; the window is sized by the caller so the read
+// stays within the stored reader's range limits.
+func (s server) practiceInputRange(ctx context.Context, v *chartView, from, until, now time.Time) chartInput {
+	days := topdown.MarketDays(v.Market, v.TF)
+	readView := *v
+	var in chartInput
+	if v.Market == "binance" {
+		in, _ = s.binanceBars(ctx, &readView, v.Symbol, v.TF, days, until, false)
+		kept := in.bars[:0]
+		for _, b := range in.bars {
+			if !b.At.Before(from) {
+				kept = append(kept, b)
+			}
+		}
+		in.bars = kept
+	} else {
+		in, _, _ = s.marketBars(ctx, &readView, v.Market, v.Symbol, v.TF, from, until, now, true)
 	}
 	in.step, in.tf = chartMarketStep(v.Market, v.TF), v.TF
 	in.bars = closedPracticeBars(in.bars, now)
@@ -314,7 +368,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if save {
-		r.Body = http.MaxBytesReader(w, r.Body, maxLineForm)
+		r.Body = http.MaxBytesReader(w, r.Body, maxPracticeForm)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 			return
@@ -343,7 +397,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			readUntil = time.Unix(seconds, 0)
 		}
 	}
-	p := &practiceView{Exit: chartLink(market, symbol, tf)}
+	p := &practiceView{Exit: chartLink(market, symbol, tf), cutoff: readUntil}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p}
 	in := s.practiceInputUntil(ctx, &v, now, readUntil)
 	if len(in.bars) == 0 {
@@ -409,15 +463,41 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.practice.(structurePracticeStore); ok {
 		p.Structure = structureURL(market, symbol, tf, p.Cursor, p.Cursor)
 	}
-	p.Save = strings.Replace(practiceURL(market, symbol, tf, p.Cursor, 0), "/symbol/chart?", "/symbol/chart/practice?", 1)
+	p.Save = strings.Replace(p.replayURL(market, symbol, tf, p.Cursor, 0), "/symbol/chart?", "/symbol/chart/practice?", 1)
 	p.CanSave = s.practice != nil && cursor.Known && !cursor.Partial
 	p.CanDraw = s.lines != nil && chartLineSymbol(market, symbol) != "" && cursor.Known && !cursor.Partial
-	if index < len(in.bars)-1 {
-		link := func(delta int) string {
-			next := in.bars[practiceStep(index, len(in.bars), delta)]
-			return practiceURL(market, symbol, tf, practiceBarTime(next), 0)
+
+	// Navigation may step past the replay cutoff. Keep the cutoff for candle
+	// selection and rendering, and read a separate forward window for the
+	// next, next-five and end targets so the replay does not stop at the
+	// cutoff just because later candles closed long ago.
+	navBars, endBars := in.bars, in.bars
+	if !readUntil.IsZero() {
+		span := time.Duration(topdown.MarketDays(market, tf)) * 24 * time.Hour
+		navUntil := cursor.At.Add(span)
+		if navUntil.After(now) {
+			navUntil = now
 		}
-		p.Next, p.NextFive, p.End = link(1), link(5), link(len(in.bars))
+		navBars = s.practiceInputRange(ctx, &v, cursor.At, navUntil, now).bars
+		if navUntil.Before(now) {
+			endView := v
+			endBars = s.practiceInputUntil(ctx, &endView, now, time.Time{}).bars
+		} else {
+			endBars = navBars
+		}
+	}
+	if i := practiceIndex(navBars, cursor.At); i >= 0 && i < len(navBars) && navBars[i].At.Equal(cursor.At) {
+		if i+1 < len(navBars) {
+			p.Next = practiceJumpURL(market, symbol, tf, navBars[i+1])
+		}
+		if i < len(navBars)-1 {
+			p.NextFive = practiceJumpURL(market, symbol, tf, navBars[min(i+5, len(navBars)-1)])
+		}
+	}
+	if len(endBars) > 0 {
+		if last := endBars[len(endBars)-1]; last.At.After(cursor.At) {
+			p.End = practiceJumpURL(market, symbol, tf, last)
+		}
 	}
 
 	// Saved lines can be listed now, but only lines that already existed
@@ -501,7 +581,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		case s.practice.InsertPractice(ctx, p.Form) != nil:
 			p.Message, status = "연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
 		default:
-			http.Redirect(w, r, practiceURL(market, symbol, tf, p.Cursor, 0), http.StatusSeeOther)
+			http.Redirect(w, r, p.replayURL(market, symbol, tf, p.Cursor, 0), http.StatusSeeOther)
 			return
 		}
 	}
@@ -700,14 +780,16 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		until, onDemand := cutoff, row.ID == evaluate
 		if onDemand {
 			until = now
-			if !anchorPresent {
-				bars = s.practiceHistory(ctx, row, now)
+			if !anchorPresent || !p.cutoff.IsZero() {
+				if history := s.practiceHistory(ctx, row, now); len(history) > 0 {
+					bars = history
+				}
 			}
 		}
 		record := practiceRecord{PracticeRow: row,
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
-			Evaluate: practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
+			Evaluate: p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
 		}
 		if row.Channel != nil {
 			record.ChannelResult = observePracticeChannel(row, bars, until)

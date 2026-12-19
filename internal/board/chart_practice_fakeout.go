@@ -238,6 +238,6 @@ func (s server) saveFakeout(w http.ResponseWriter, r *http.Request, v *chartView
 		p.Message = "연습 기록을 저장하지 못했습니다."
 		return http.StatusServiceUnavailable
 	}
-	http.Redirect(w, r, practiceURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
+	http.Redirect(w, r, p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
 	return http.StatusSeeOther
 }
