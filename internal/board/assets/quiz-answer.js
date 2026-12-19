@@ -231,6 +231,10 @@
       }
       if (chart) chart.onQuizTap = picking ? (bar) => toggle(c, bar) : null;
     }
+    // Focusing another item on the chart ends the picking of this one's bars.
+    if (chart) chart.onQuizFocus = (seq) => {
+      if (picking && picking.form.dataset.seq !== String(seq)) pick(picking);
+    };
 
     for (const c of controllers) {
       const form = c.form;

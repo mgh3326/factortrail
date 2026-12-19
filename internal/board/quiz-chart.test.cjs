@@ -55,7 +55,7 @@ function run(data, {phone = false} = {}) {
   };
   const cards = (data.spots || []).map((s) => ({
     dataset: {spot: String(s.n)}, pressed: "false",
-    querySelector: () => ({textContent: "근거 " + s.n}),
+    querySelector: () => ({textContent: s.label ?? "근거 " + s.n}),
     setAttribute(_, value) { this.pressed = value; },
     addEventListener(_, fn) { this.click = fn; },
   }));
@@ -262,4 +262,86 @@ test("after reveal each item shows its zones, levels or bars with their evidence
     assert.deepEqual(ops.filter((o) => o.op === "fillText" && o.args[0].startsWith("근거")).map((o) => o.args[0]),
       numbers.map((n) => "근거 " + n));
   }
+});
+
+// boxes are the areas the numbers and the evidence labels cover on a paint,
+// with text as wide as the script assumes where it cannot measure it.
+function boxes(ops) {
+  const numbers = ops.filter((o) => o.op === "arc" && o.args[2] >= 9).map(({args: [x, y, r]}) =>
+    ({name: "number at " + x + "," + y, left: x - r, right: x + r, top: y - r, bottom: y + r}));
+  const labels = ops.filter((o) => o.op === "fillText" && o.args.length === 4).map(({args: [text, x, y, max], textAlign}) => {
+    const width = Math.min(text.length * 11, max);
+    const left = textAlign === "left" ? x : x - width;
+    return {name: text, left, right: left + width, top: y - 7, bottom: y + 7};
+  });
+  return {numbers, labels};
+}
+
+const covers = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+test("labels on one row cover no number and no other label", () => {
+  for (const [name, spots] of Object.entries({
+    "short labels": [2, 3, 4].map((hour, i) => ({n: i + 1, item: 1, shape: "line", kind: "stop", t: hour * HOUR, price: "92"})),
+    "long labels": [2, 7, 12].map((hour, i) => ({n: i + 1, item: 1, shape: "line", kind: "stop", t: hour * HOUR, price: "92",
+      label: "같은 줄에 놓인 아주 긴 근거 설명 " + (i + 1)})),
+  })) {
+    const page = run({tf: "1h", bars: bars(14), cutoff_t: 13 * HOUR, spots, items: [{seq: 1}]});
+    page.buttons[0].click();
+    for (const chosen of [null, ...page.cards]) {
+      chosen?.click();
+      const {numbers, labels} = boxes(paint(page.made));
+      assert.equal(numbers.length, 3, name);
+      assert.ok(labels.length > 0, name + ": no label");
+      if (name === "short labels") assert.equal(labels.length, 3, name);
+      for (const label of labels) {
+        for (const other of [...numbers, ...labels.filter((o) => o !== label)]) {
+          assert.ok(!covers(label, other), `${name}: ${label.name} covers ${other.name}`);
+        }
+      }
+      chosen?.click();
+    }
+  }
+});
+
+test("an item's range holds its plan start and a margin to the right of it", () => {
+  for (const [focus, from, planAt] of [
+    [{first: 2 * HOUR, last: 3 * HOUR}, 1, 30], // the plan is right of the focus
+    [{first: 20 * HOUR, last: 21 * HOUR}, 4, 5], // and left of it
+  ]) {
+    const page = run({
+      tf: "1h", bars: bars(60), cutoff_t: planAt * HOUR, items: [{seq: 1, focus}],
+      plans: [{item: 1, from_t: planAt * HOUR, entry: "100", stop: "95", tp1: "110", r: "2", decision: "진입"}],
+    });
+    page.buttons[0].click();
+    assert.equal(page.made.range.from, from);
+    assert.ok(page.made.range.to >= planAt + 12, "right margin: " + page.made.range.to);
+  }
+});
+
+// Far more bars than a phone can show at once.
+const long = {
+  tf: "1h", bars: bars(2000), cutoff_t: 1900 * HOUR, items: [{seq: 1}, {seq: 2}],
+  spots: [
+    {n: 1, item: 1, shape: "bar", t: 100 * HOUR},
+    {n: 2, item: 2, shape: "bar", t: 1500 * HOUR},
+    {n: 3, item: 2, shape: "bar", t: 1520 * HOUR},
+  ],
+};
+
+test("after reveal an item without a focus range still brings its evidence into view", () => {
+  const page = run(long);
+  page.buttons[0].click();
+  assert.deepEqual({...page.made.range}, {from: 90, to: 110});
+  page.buttons[1].click();
+  assert.deepEqual({...page.made.range}, {from: 1490, to: 1530});
+});
+
+test("another item's evidence card moves the focus and brings that evidence into view", () => {
+  const page = run(long);
+  page.buttons[0].click();
+  page.cards[2].click();
+  assert.deepEqual({...page.made.range}, {from: 1490, to: 1530});
+  assert.deepEqual(page.buttons.map((b) => b.pressed), ["false", "true"]);
+  assert.deepEqual(page.pressed(), ["3"]);
+  assert.ok(number(paint(page.made), 3) && !number(paint(page.made), 1));
 });

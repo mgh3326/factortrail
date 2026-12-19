@@ -61,6 +61,7 @@
   <ol>
     {{range .Keys}}
     <li><strong>{{.Concept}}</strong> <span class="muted">{{.Kind}}</span>
+      {{with .Focus}}<p class="muted quiz-item-focus">{{.}}</p>{{end}}
       <div class="quiz-compare">
         <div><h3>정답</h3>
           <dl class="quiz-key">{{range .Rows}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
@@ -134,6 +135,7 @@
     <input type="hidden" name="item" value="{{.Seq}}">
     <fieldset>
       <legend>{{.Seq}}번 · {{.KindText}}</legend>
+      {{with .Focus}}<p class="muted quiz-item-focus">{{.}}</p>{{end}}
       {{if eq .Kind "yes_no"}}
         {{range .Values}}<label><input type="radio" name="value" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
       {{else if eq .Kind "choice"}}

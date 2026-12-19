@@ -39,6 +39,7 @@ type quizForm struct {
 	Seq            int
 	Kind, KindText string
 	Saved          bool
+	Focus          string // the public range and reference prices
 
 	Values     []quizValue // yes_no and choice options, plan decisions, outcome directions
 	FirstHits  []quizValue // outcome_guess, when the item asks
@@ -98,7 +99,8 @@ func quizValues(table map[string]string, chosen string, keys ...string) []quizVa
 func quizForms(items []predictions.QuizItemView) []quizForm {
 	out := make([]quizForm, 0, len(items))
 	for _, item := range items {
-		f := quizForm{Seq: item.Seq, Kind: item.Kind, KindText: quizText(quizKindText, item.Kind)}
+		f := quizForm{Seq: item.Seq, Kind: item.Kind, KindText: quizText(quizKindText, item.Kind),
+			Focus: quizFocusText(item.Focus)}
 		var a quizStoredAnswer
 		answer, saved := quizLatestAnswer(item)
 		if saved && json.Unmarshal(answer.Answer, &a) == nil {

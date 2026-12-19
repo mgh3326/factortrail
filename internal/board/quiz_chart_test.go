@@ -690,3 +690,20 @@ func TestQuizMissingBarsNoteReadsCitedTimes(t *testing.T) {
 	check("January is this year's", note("1월 1일 09:00 KST 봉", cut, 24*h, daily, 368, recent), inside)
 	check("January is not last year's", note("1월 1일 09:00 KST 봉", cut, 24*h, daily, 368, old), outside)
 }
+
+// The item carries its public range and reference prices, so they are read
+// with or without a chart.
+func TestQuizPageShowsItemFocusWithoutAChart(t *testing.T) {
+	detail := quizAllKinds()
+	detail.Items[0].Focus = &predictions.QuizFocus{From: quizCutoff.Add(-5 * time.Hour), Until: quizCutoff,
+		ReferencePrices: []string{"1234.5000", "96.5"}}
+	const want = "공개 구간 2026-05-20 16:00 KST ~ 2026-05-20 21:00 KST · 기준가 1,234.5 / 96.5"
+	for name, d := range map[string]predictions.QuizDetail{"unrevealed": detail, "revealed": revealed(detail)} {
+		for chart, src := range map[string]chartapi.Source{"no chart": nil, "chart": &quizBarSource{}} {
+			body := html.UnescapeString(quizPageBody(t, d, src))
+			if strings.Count(body, want) != 1 || strings.Count(body, "quiz-item-focus") != 1 {
+				t.Errorf("%s, %s: the focused item alone should read %q", name, chart, want)
+			}
+		}
+	}
+}

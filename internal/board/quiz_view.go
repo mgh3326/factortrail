@@ -67,6 +67,7 @@ type quizRow struct{ Name, Value string }
 type quizKeyView struct {
 	Seq                        int
 	Concept, Kind, Explanation string
+	Focus                      string // the public range and reference prices
 	Rows                       []quizRow
 	Evidence                   json.RawMessage
 	// Mine is the operator's answer in Korean lines; Grade is nil without one.
@@ -87,6 +88,23 @@ func quizUnitValue(value, unit string) string {
 var quizZone = time.FixedZone("KST", 9*60*60)
 
 func quizBarTime(at time.Time) string { return at.In(quizZone).Format("2006-01-02 15:04") + " KST" }
+
+// quizFocusText is an item's public time range and reference prices, written on
+// the item so they can be read without a chart.
+func quizFocusText(f *predictions.QuizFocus) string {
+	if f == nil {
+		return ""
+	}
+	text := "공개 구간 " + quizBarTime(f.From) + " ~ " + quizBarTime(f.Until)
+	prices := make([]string, len(f.ReferencePrices))
+	for i, price := range f.ReferencePrices {
+		prices[i] = quizPrice(price)
+	}
+	if len(prices) > 0 {
+		text += " · 기준가 " + strings.Join(prices, " / ")
+	}
+	return text
+}
 
 // quizCards is one card per spot, numbered as quizSpots numbers the anchors.
 func quizCards(items []predictions.QuizItemView) []quizCard {
@@ -110,7 +128,7 @@ func quizKeys(items []predictions.QuizItemView) []quizKeyView {
 	out := make([]quizKeyView, 0, len(items))
 	for _, item := range items {
 		v := quizKeyView{Seq: item.Seq, Concept: quizText(quizConceptText, item.Concept), Kind: quizText(quizKindText, item.Kind),
-			Rows: quizKeyRows(item), Evidence: item.Evidence}
+			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item), Evidence: item.Evidence}
 		if item.Explanation != nil {
 			v.Explanation = *item.Explanation
 		}
