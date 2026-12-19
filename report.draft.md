@@ -1,27 +1,20 @@
-# 작업 메모 — hk 9090
+# 작업 메모 — hk 9349
 
-목표: /patterns에 저장된 barlab 패턴 이벤트(chart_pattern_events/stats) 기반 프리셋 스크리너 탭을 추가한다. kr/us/upbit/binance 시장 탭과 1d(1h/4h 존재 시) 시간 단위 탭, 6개 고정 프리셋(돌파 임박, 돌파 후 되돌림, 검증된 패턴 돌파, 거래량 동반 돌파, 실패 돌파 반전, 하락 패턴)과 손익비·이력 컬럼, 차트 링크, 실행 시각·한 세션 초과 경고를 표시한다.
+목표: 보드 차트에 RSI 패널(7/14/21 Wilder, 30/50/70 점선, 확정 봉만, 형성 봉은 별도 표시·"진행 중", 미수집 갭은 선 끊김)과 SMA/EMA 이동평균선(20/50/200 프리셋, 최대 3개, 차트별 토글·브라우저 기억, N=5 기준 상승/하락/평평 라벨)을 추가한다.
 
-구현:
-- `internal/board/pattern_screener.go`: `PatternStoreReader` 인터페이스, `WithPatternStore`, 저장 이벤트 파싱(anchors 원문 유지), 프리셋 필터, 나이 계산(입력 기준 봉 수), 넓은 손절 우선 손익비, 최신 실행 기준 한 세션 초과 판정, 행/페이지 구성.
-- `internal/board/pattern_screener.html`: 시장/시간단위/프리셋 탭과 저장 이벤트 테이블.
-- `internal/providers/boarddata/pattern_screener.go`: 최신 실행, 에피소드별 마지막 상태 이벤트, 최신 실행의 kind/direction 기본 통계를 읽는 고정 SQL.
-- `cmd/factortrail/main.go`: boardRSI가 있을 때 `WithPatternStore`.
-- 기존 `/patterns`는 `WithPatternStore`가 없으면 기존 라이브 스캔 동작 유지(기존 테스트 무변경).
-- 테스트: `internal/board/pattern_screener_test.go`.
+결정/데이터 모양:
+- `internal/board/chart_indicators.go`: 서버가 모든 값을 미리 계산해 `chartData.rsi`(기간 7/14/21, 레벨 30/50/70, 확정 시리즈 + 형성 점), `chartData.ma`(SMA/EMA × 20/50/200, slope)로 내보낸다. 브라우저는 고르고 그리기만 한다.
+- RSI: Wilder 평활. 첫 `period`개 상승/하락 평균은 단순평균으로 초기화하고 이후 `(prev*(n-1)+cur)/n`. 상승·하락 폭이 모두 0이면 50, 하락 평활이 0이고 상승이 있으면 100.
+- 갭(미수집/불명, 부분 봉): 타임라인에서 `gap`으로 두고 선을 끊는다. 또한 RSI 평활과 이동평균 창을 리셋해 갭 사이를 계산으로도 잇지 않는다. 봉 값이 없는 슬롯에는 `{t}`만 있는 빈 점(whitespace)을 보내 Lightweight Charts가 선을 끊게 한다.
+- 형성 봉: 마감되지 않은 마지막 봉. 확정 시리즈에는 넣지 않고, 이전 확정 평활값에 형성 종가 한 스텝을 적용한 별도 점을 `forming`으로 내보낸다. 차트에서는 옅은 색(`alpha(accent, .45)`)의 점 표시 전용 시리즈와 "진행 중" 텍스트로 그린다.
+- slope: 마지막 `N=5` 값의 첫/끝 상대변화 `|last-first|/|first|`가 `maSlopeThreshold=0.001`(0.1%)보다 크면 상승, 작으면 하락, 그 안이면 평평. 코드와 테스트에 명시.
+- UI: `chart.html`에 RSI 주기 select(7/14/21)와 이동평균 3슬롯(kind 없음/SMA/EMA, 기간 20/50/200)을 추가. 선택은 `localStorage` `board.chart.ma`로 모든 폭에서 저장, RSI 주기는 `board.chart.rsi-period`. 패널 토글은 `.chart-panes` 표시만 바꾸고 데이터 재요청 없음. 전화 폭 CSS(36px 터치 높이, select 폭 제한, 줄바꿈)를 먼저 반영.
+- `chart.js`: RSI 패널은 보조 패널 컨테이너 안에 생성, 메인 차트 시간 범위와 동기화, 30/50/70 `createPriceLine` 점선. MA 오버레이는 메인 차트에 선 시리즈로 그리고 라벨 `SMA 20 상승` 등을 `chart-ma-labels`에 표시.
+- 테스트: `chart_indicators_test.go` (고정 2:1 예시 ≈66.7, 7/14/21 레퍼런스 비교, 갭/부분봉 리셋과 whitespace, 형성 봉 별도·잠정값, SMA/EMA 레퍼런스 값·slope 경계, 차트 데이터/HTML/CSS, node 테스트 실행), `chart-indicators.test.cjs` (실제 chart.js로 RSI 패널 점선·형성 표시·주기 변경, MA 토글·저장·기억·slope 라벨, 패널 토글 무재로드).
 
 검증:
-- `GOMAXPROCS=4 go test -p 2 ./internal/board ./internal/providers/boarddata ./cmd/factortrail -count=1` 통과.
+- `GOMAXPROCS=4 go test -p 2 ./internal/board -count=1` 통과(기존 테스트 포함).
+- `node --test internal/board/chart-indicators.test.cjs internal/board/chart.test.cjs internal/board/chart-phone.test.cjs` 통과.
 
 ## noticed but not touched
-- barlab은 현재 1d만 기록하지만 AT 스키마/board 탭은 1h/4h를 지원한다.
-- 암호화폐 이벤트에는 이름 컬럼이 없어 symbol만 표시된다(주식은 symbol universe 이름 사용).
-
-## review 수정 (head 0a26531 이후)
-- `candidate.age`: kr/us는 `chartseries.RegularBarsBetween`으로 거래 세션/정규장 봉 수를 계산(주말·휴장 제외), upbit/binance 연속 봉은 기존 경과 시간 계산 유지.
-- RR 행 `Currency`: `patternEventRiskReward`에서 `storedPatternCurrency(market, event.Symbol)`로 설정해 upbit·비USDT binance 페어 수량 계산이 통화 불일치로 비지 않게 함.
-- 4h 시간 단위: `storedPatternTFSupported`로 binance만 4h를 허용하고 실행/탭 목록에서 비지원 조합 제외; 차트 링크는 `chartMarketStep`이 0이면 1h로 폴백.
-- `readListBudget`을 저장소 읽기(`ReadPatternRuns`/`ReadPatternStore`) 전에 호출해 same-origin 검사와 응답 헤더가 모든 경로에 적용되게 함.
-- `ReadPatternStore`의 실행·이벤트·통계 읽기를 하나의 read-only repeatable-read 트랜잭션으로 묶음.
-- `docs/service.md` reader 목록에 `chart_pattern_runs`/`events`/`stats`와 쓰는 열 추가, AT 쪽 GRANT는 AT 별도 마이그레이션이라고 명시.
-- 테스트: `TestStoredPatternAgeCountsTradingBars`, `TestStoredPatternRiskRewardUsesStoredQuoteCurrency`, `TestStoredPatternsHideUnsupportedTimeframesAndGuardChartLinks`, `TestStoredPatternsCheckBudgetBeforeStoreReads`. 기존 픽스처의 오래된 후보(VEROLD/FAILOLD) 날짜를 거래 세션 기준으로 3세션 초과하게 조정.
+- none

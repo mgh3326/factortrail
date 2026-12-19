@@ -11,6 +11,11 @@
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트"></div>
   <div class="chart-tools"><label class="chart-toggle chart-zoom"><input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label><label class="chart-toggle"><input type="checkbox" class="chart-pane-toggle" checked> 보조 패널 표시</label></div>
+  {{if .RSI}}{{$rsi := .RSI}}
+  <div class="chart-tools chart-indicators">
+    <label class="chart-rsi-period">RSI 주기 <select class="chart-rsi-period-select" aria-label="RSI 주기">{{range $rsi.Periods}}<option value="{{.Period}}"{{if eq .Period $rsi.Default}} selected{{end}}>{{.Period}}</option>{{end}}</select></label>
+    {{if .MA}}<div class="chart-overlays" role="group" aria-label="이동평균선">{{range .MASlots}}<span class="chart-ma-slot"><select class="chart-ma-kind" data-slot="{{.}}" aria-label="이동평균선 {{.}} 종류"><option value="">없음</option><option value="sma">SMA</option><option value="ema">EMA</option></select><select class="chart-ma-period" data-slot="{{.}}" aria-label="이동평균선 {{.}} 기간"><option value="20">20</option><option value="50">50</option><option value="200">200</option></select></span>{{end}}<span class="chart-ma-labels" aria-live="polite"></span></div>{{end}}
+  </div>{{end}}
   <div class="chart-panes"></div>
   <noscript><p class="muted chart-note">차트를 그리려면 JavaScript가 필요합니다. 아래 선 상태 표는 JavaScript 없이도 볼 수 있습니다.</p></noscript>
   <p class="chart-ohlc muted" aria-live="off"></p>

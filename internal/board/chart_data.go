@@ -57,6 +57,10 @@ type chartData struct {
 	Sweeps    []jLiquidityMark  `json:"sweeps,omitempty"`
 	// Pos is the virtual position overlay: fills and live levels (hk 8872).
 	Pos *jPos `json:"pos,omitempty"`
+	// RSI is the RSI pane (hk 9349), one Wilder series per selectable period.
+	RSI *jRSI `json:"rsi,omitempty"`
+	// MA are the precomputed moving-average overlays (hk 9349).
+	MA []jMA `json:"ma,omitempty"`
 }
 
 // SeedJSON is embedded as escaped HTML text so it survives an HTMX swap
@@ -507,6 +511,7 @@ func buildChartData(v *chartView, in chartInput) {
 	addPatterns(v, d, in.patterns, slotOf, slotTime, confirmSlot, n, currency, tf, obPivots...)
 
 	markPredictions(v, d, in, slotOf, n, continuous, slotTime, currency)
+	d.RSI, d.MA = buildChartIndicators(bars, slots, slotTime, n, step, now)
 	d.PanelKey = strconv.FormatUint(panelKey.Sum64(), 16)
 	d.Panes = append([]chartPane{volume}, contextPanes(v.Market)...)
 	v.Data = d
