@@ -58,6 +58,19 @@ func GradeQuizAnswer(kind, tf, mode string, key, answer json.RawMessage) (result
 			return ResultCorrect, fmt.Sprintf("가격이 허용 오차 %s%% 안", k.TolerancePct), true
 		}
 		return ResultIncorrect, fmt.Sprintf("가격이 허용 오차 %s%% 밖", k.TolerancePct), true
+	case QuizNumber:
+		var k numberKey
+		var a numberAnswer
+		if !readPair(key, answer, &k, &a) {
+			break
+		}
+		if a.Field != k.Field {
+			return ResultIncorrect, "항목 불일치", true
+		}
+		if withinPct(a.Value, k.Value, k.TolerancePct) {
+			return ResultCorrect, fmt.Sprintf("숫자가 허용 오차 %s%% 안", k.TolerancePct), true
+		}
+		return ResultIncorrect, fmt.Sprintf("숫자가 허용 오차 %s%% 밖", k.TolerancePct), true
 	case QuizYesNo:
 		var k, a yesNoValue
 		if !readPair(key, answer, &k, &a) || k.Value == nil || a.Value == nil {

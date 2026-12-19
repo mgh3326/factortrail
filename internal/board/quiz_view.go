@@ -31,12 +31,14 @@ var quizConceptText = map[string]string{
 var quizKindText = map[string]string{
 	predictions.QuizIdentify: "찾기", predictions.QuizLevel: "가격", predictions.QuizYesNo: "예·아니요",
 	predictions.QuizChoice: "선택", predictions.QuizPlan: "매매 계획", predictions.QuizFree: "서술",
-	predictions.QuizOutcomeGuess: "결과 예상",
+	predictions.QuizOutcomeGuess: "결과 예상", predictions.QuizNumber: "숫자",
 }
 
 var quizFieldText = map[string]string{
 	"entry": "진입가", "stop": "손절가", "target": "목표가", "invalidation": "무효화 가격",
 	"box_top": "박스 상단", "box_bottom": "박스 하단", "neckline": "넥라인", "tp1": "1차 목표", "tp2": "2차 목표",
+	"quantity": "수량", "notional": "명목 금액", "exposure_pct": "노출 비율", "loss_pct": "손실 비율",
+	"avg_price": "평균 가격", "planned_loss": "계획 손실", "r": "R",
 }
 
 var (
@@ -73,6 +75,14 @@ type quizKeyView struct {
 }
 
 func quizPrice(value string) string { return grouped(trimDecimal(value)) }
+
+// quizUnitValue is a number value with its unit, when it has one.
+func quizUnitValue(value, unit string) string {
+	if unit == "" {
+		return quizPrice(value)
+	}
+	return quizPrice(value) + " " + unit
+}
 
 var quizZone = time.FixedZone("KST", 9*60*60)
 
@@ -147,6 +157,20 @@ func quizKeyRows(item predictions.QuizItemView) []quizRow {
 			break
 		}
 		add(quizText(quizFieldText, k.Field), quizPrice(k.Price))
+		if k.TolerancePct != "" {
+			add("허용 오차", k.TolerancePct+"%")
+		}
+	case predictions.QuizNumber:
+		var k struct {
+			Field        string `json:"field"`
+			Value        string `json:"value"`
+			TolerancePct string `json:"tolerance_pct"`
+			Unit         string `json:"unit"`
+		}
+		if json.Unmarshal(item.AnswerKey, &k) != nil {
+			break
+		}
+		add(quizText(quizFieldText, k.Field), quizUnitValue(k.Value, k.Unit))
 		if k.TolerancePct != "" {
 			add("허용 오차", k.TolerancePct+"%")
 		}

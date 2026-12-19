@@ -105,6 +105,7 @@ func quizIDProp(desc string) *jsonschema.Schema {
 const quizShapes = "answer_key by kind, and the answer the operator gives (prices and r are decimal strings, bar_open_at is RFC3339): " +
 	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that open before cutoff_at, tolerance_pct a number from above 0 to 5 (default 0.5); answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct of it; partial when only the concept matches; else incorrect. " +
 	"level {field, price, tolerance_pct?}, field entry, stop, target, invalidation, box_top, box_bottom, neckline, tp1 or tp2; answer {field, price}; correct within tolerance. " +
+	"number {field, value, tolerance_pct?, unit?}, field quantity, notional, exposure_pct, loss_pct, avg_price, planned_loss or r, value a decimal string, tolerance_pct a number from above 0 to 5 (default 0.5), unit an optional one-line label; answer {field, value} with the same field; auto grade correct when the field matches and the value is within tolerance_pct of the key's value, incorrect otherwise. " +
 	"yes_no {value}; answer {value}. " +
 	"choice {options:[text,...], correct:[index,...]}, indexes from 0; answer {correct}; exact. " +
 	"plan {entry, stop, tp1, tp2?, r?, decision, tolerance_pct?:{entry?, stop?, tp1?, tp2?}}, decision enter, wait or pass, prices ordered as a long or a short; answer {entry, stop, tp1, tp2?, r?, decision}. Auto grade: incorrect when the decision differs; correct when every price of the key is within its tolerance and a stated r is within 0.1 of |tp1-entry|/|entry-stop| of the key's plan or of the answer's own; else partial. A key with r asks for it. " +
@@ -113,7 +114,8 @@ const quizShapes = "answer_key by kind, and the answer the operator gives (price
 
 const quizLectureMap = "Concept to lecture numbers: liquidity_sweep 4; trendline 5,6; channel 5,6; " +
 	"order_block 7,8; fvg 9,10; general chart patterns 11; cup_handle 12; diamond 13; " +
-	"adam_eve/double 14; fakeout 15; trap 16; top-down 17; chart hygiene 18; risk_reward 19; stop and 1% risk 20."
+	"adam_eve/double 14; fakeout 15; trap 16; top-down 17; chart hygiene 18; risk_reward 19; stop and 1% risk 20; " +
+	"position sizing 21; setup selection and journal 22; review and discipline 23."
 
 func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizComparisonStore, retro Retro, chart chartapi.Source) {
 	no := false
@@ -226,7 +228,7 @@ func registerQuizAnswerRecord(s *gmcp.Server, store QuizStore) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "quiz_answer_record",
-		Description: "Record the operator's answer to one item. answer has the shape quiz_get's ask.fields names for the item: identify {concept, anchors:[{bar_open_at, price?}]}, level {field, price}, yes_no {value}, choice {correct:[index,...]}, plan {entry, stop, tp1, tp2?, r?, decision}, free {text}, outcome_guess {direction, first_hit?}. " +
+		Description: "Record the operator's answer to one item. answer has the shape quiz_get's ask.fields names for the item: identify {concept, anchors:[{bar_open_at, price?}]}, level {field, price}, number {field, value}, yes_no {value}, choice {correct:[index,...]}, plan {entry, stop, tp1, tp2?, r?, decision}, free {text}, outcome_guess {direction, first_hit?}. " +
 			"rationale is the operator's reason, in their words; an identify answer needs one. An item may be answered again; every answer is kept and every one made before the reveal is graded. " +
 			"An answer made after the reveal is kept with after_reveal true and never scored. The reply says nothing about whether the answer is right.",
 		InputSchema: closedObject(

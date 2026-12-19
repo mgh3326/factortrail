@@ -136,6 +136,8 @@
         {{range .Values}}<label><input type="checkbox" name="correct" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
       {{else if eq .Kind "level"}}
         <label>{{.FieldText}} <input type="text" name="price" inputmode="decimal" value="{{.Price}}"></label>
+      {{else if eq .Kind "number"}}
+        <label>{{.FieldText}}{{with .Unit}} ({{.}}){{end}} <input type="text" name="value" inputmode="decimal" value="{{.Value}}"></label>
       {{else if eq .Kind "plan"}}
         <label>진입가 <input type="text" name="entry" inputmode="decimal" value="{{.Entry}}"></label>
         <label>손절가 <input type="text" name="stop" inputmode="decimal" value="{{.Stop}}"></label>

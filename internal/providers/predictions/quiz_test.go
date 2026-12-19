@@ -83,6 +83,10 @@ func TestGradeQuizAnswer(t *testing.T) {
 		{"level own tolerance", QuizLevel, `{"field":"neckline","price":"1000","tolerance_pct":"0"}`, `{"field":"neckline","price":"1000.01"}`, ResultIncorrect},
 		{"level zero tolerance exact", QuizLevel, `{"field":"box_top","price":"1000","tolerance_pct":"0"}`, `{"field":"box_top","price":"1000.0"}`, ResultCorrect},
 
+		{"number exact", QuizNumber, `{"field":"r","value":"100"}`, `{"field":"r","value":"100"}`, ResultCorrect},
+		{"number within tolerance", QuizNumber, `{"field":"quantity","value":"0.01","unit":"BTC"}`, `{"field":"quantity","value":"0.01005"}`, ResultCorrect},
+		{"number past tolerance", QuizNumber, `{"field":"quantity","value":"0.01","unit":"BTC"}`, `{"field":"quantity","value":"0.01006"}`, ResultIncorrect},
+
 		{"yes_no right", QuizYesNo, `{"value":false}`, `{"value":false}`, ResultCorrect},
 		{"yes_no wrong", QuizYesNo, `{"value":false}`, `{"value":true}`, ResultIncorrect},
 
