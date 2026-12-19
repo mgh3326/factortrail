@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,5 +81,63 @@ func TestServeRoleCanDrawAndRetirePracticeLines(t *testing.T) {
 	var retiredAt *time.Time
 	if err := conn.QueryRow(ctx, "SELECT retired_at FROM factortrail.chart_practice_lines WHERE id = $1", id).Scan(&retiredAt); err != nil || retiredAt == nil {
 		t.Fatalf("serve role practice retired_at = %v, %v", retiredAt, err)
+	}
+}
+
+func TestPracticeLinesMigrationUpDown(t *testing.T) {
+	s, _ := migratedThrough(t, "0034_quiz_drill_step")
+	ctx := context.Background()
+	const version = "0035_chart_lines_practice"
+	applied, err := s.Migrate(ctx)
+	if err != nil || !slices.Contains(applied, version) {
+		t.Fatalf("migrate = %v, %v; want %s applied", applied, err, version)
+	}
+	objects := func() (table bool, functions int) {
+		t.Helper()
+		if err := s.pool.QueryRow(ctx, `SELECT to_regclass('factortrail.chart_practice_lines') IS NOT NULL,
+			(SELECT count(*) FROM pg_proc WHERE pronamespace = 'factortrail'::regnamespace AND proname LIKE 'chart_practice_lines_%')`).Scan(&table, &functions); err != nil {
+			t.Fatal(err)
+		}
+		return table, functions
+	}
+	if table, fns := objects(); !table || fns != 3 {
+		t.Fatalf("after up: table=%v functions=%d, want true/3", table, fns)
+	}
+	rollbackAfter(t, s, version)
+	cursor := lineBase.Add(6 * time.Hour)
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.chart_practice_lines
+		(practice_cursor_at, symbol, tf, kind, t1, p1) VALUES ($1, 'UPBIT:BTCKRW', '1h', 'horizontal', $2, 5)`, cursor, lineBase); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateDown(ctx, version); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
+		t.Fatalf("down with a drawn line = %v, want a refusal", err)
+	}
+	if table, _ := objects(); !table {
+		t.Fatal("refused down dropped the table")
+	}
+}
+
+func TestPracticeLinesMigrationDownLeavesNothingBehind(t *testing.T) {
+	s, _ := migratedThrough(t, "0034_quiz_drill_step")
+	ctx := context.Background()
+	const version = "0035_chart_lines_practice"
+	if _, err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rollbackAfter(t, s, version)
+	if err := s.MigrateDown(ctx, version); err != nil {
+		t.Fatal(err)
+	}
+	var table bool
+	var functions int
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass('factortrail.chart_practice_lines') IS NOT NULL,
+		(SELECT count(*) FROM pg_proc WHERE pronamespace = 'factortrail'::regnamespace AND proname LIKE 'chart_practice_lines_%')`).Scan(&table, &functions); err != nil {
+		t.Fatal(err)
+	}
+	if table || functions != 0 {
+		t.Fatalf("after down: table=%v functions=%d, want false/0", table, functions)
+	}
+	if _, err := s.Migrate(ctx); err != nil {
+		t.Fatalf("re-migrate after down: %v", err)
 	}
 }

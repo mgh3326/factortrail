@@ -98,6 +98,26 @@ func TestPracticeLineMigrationIsEmbedded(t *testing.T) {
 	}
 }
 
+// Later migrations' tests roll back every newer migration (rollbackAfter), so
+// 0035 must ship a down script that drops its table and every function it adds.
+func TestPracticeLineMigrationShipsDownScript(t *testing.T) {
+	down, err := migrationFiles.ReadFile("migrations/down/0035_chart_lines_practice.sql")
+	if err != nil {
+		t.Fatalf("0035 has no down script: %v", err)
+	}
+	for _, want := range []string{
+		"DROP TABLE factortrail.chart_practice_lines;",
+		"DROP FUNCTION factortrail.chart_practice_lines_stamp();",
+		"DROP FUNCTION factortrail.chart_practice_lines_retire_only();",
+		"DROP FUNCTION factortrail.chart_practice_lines_no_delete();",
+		"cannot be reversed while records exist",
+	} {
+		if !strings.Contains(string(down), want) {
+			t.Errorf("0035 down script lacks %q", want)
+		}
+	}
+}
+
 func TestServiceDocGrantsPracticeLinesToServe(t *testing.T) {
 	doc, err := os.ReadFile("../../../docs/service.md")
 	if err != nil {
