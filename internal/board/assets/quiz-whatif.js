@@ -84,9 +84,9 @@
     const typed = clean(values.entry);
     const ref = Number(valid(typed) ? typed : seed.last);
     const past = name === 'stop' ? (side === 'long' ? -1 : 1) : (side === 'long' ? 1 : -1);
-    let list = seed.levels.map((l) => ({ p: l.p, name: l.name, rule: name === 'stop' && Boolean(l[side]), spot: Boolean(l.spot) }));
+    let list = seed.levels.map((l) => ({ p: l.p, name: l.name, at: l.at, rule: name === 'stop' && Boolean(l[side]), spot: Boolean(l.spot) }));
     if (name === 'entry') {
-      if (seed.last && !list.some((c) => same(c.p, seed.last))) list.push({ p: seed.last, name: '문제 시점 종가' });
+      if (seed.last && !list.some((c) => same(c.p, seed.last))) list.push({ p: seed.last, name: '문제 시점 종가', at: seed.last_at });
     } else if (ref > 0) {
       list = list.filter((c) => (Number(c.p) - ref) * past > 0);
     }
@@ -121,14 +121,15 @@
     return entry > 0 && tp1 > 0 && tp1 < entry ? 'short' : 'long';
   }
 
-  function chipButton(chip, chosen) {
+  function chipButton(chip, chosen, draft) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'quiz-chip';
     button.dataset.chip = chip.p;
-    button.textContent = chip.name + ' ' + group(chip.p);
+    const price = group(chip.p);
+    button.textContent = draft ? price + (chip.at ? ' · ' + chip.at + ' 봉' : '') : chip.name + ' ' + price;
     button.setAttribute('aria-pressed', String(same(chip.p, chosen)));
-    if (chip.rule) {
+    if (chip.rule && !draft) {
       const mark = document.createElement('span');
       mark.className = 'quiz-chip-rule';
       mark.textContent = '기준';
@@ -246,7 +247,7 @@
           const at = clean(row.input.value);
           row.slider.value = valid(at) ? at : (seed.last || range.min);
         }
-        row.list.replaceChildren(...chips(seed, row.name, side, v).map((c) => chipButton(c, clean(row.input.value))));
+        row.list.replaceChildren(...chips(seed, row.name, side, v).map((c) => chipButton(c, clean(row.input.value), seed.draft)));
       }
       if (answer) answer.disabled = Boolean(position.error);
       box(position, touched);

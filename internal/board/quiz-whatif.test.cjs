@@ -253,8 +253,8 @@ test("a stop away from every rule candidate of its side is warned about", () => 
   assert.equal(at("long", ""), "");
 });
 
-test("chips name their level, and only the stop row marks the rule", () => {
-  const p = run([seed()]).panel();
+test("revealed chips name their level, and only the stop row marks the rule", () => {
+  const p = run([seed({draft: false})]).panel();
   assert.deepEqual(p.labels("stop"), ["OB 아래 끝 2,186.51 기준", "스윕 꼬리 끝 2,077.23 기준", "OB 박스 하단 2,190"]);
   assert.deepEqual(p.labels("tp1"), ["스윙 고점 2,260", "FVG 구간 고점 2,290.4"]);
   assert.deepEqual(p.labels("tp2"), p.labels("tp1"));
@@ -264,6 +264,20 @@ test("chips name their level, and only the stop row marks the rule", () => {
   p.side("short");
   assert.deepEqual(p.labels("stop"), ["FVG 구간 고점 2,290.4 기준", "스윙 고점 2,260"]);
   assert.deepEqual(p.labels("tp1"), ["OB 박스 하단 2,190", "OB 아래 끝 2,186.51", "스윕 꼬리 끝 2,077.23"]);
+});
+
+test("unrevealed chips show only a price and its bar time", () => {
+  const before = seed();
+  before.last_at = "4/7 21:00";
+  before.levels = before.levels.map((level) => ({...level, at: "4/7 17:00"}));
+  const p = run([before]).panel();
+  assert.deepEqual(p.labels("stop"), ["2,186.51 · 4/7 17:00 봉", "2,077.23 · 4/7 17:00 봉", "2,190 · 4/7 17:00 봉"]);
+  assert.deepEqual(p.labels("tp1"), ["2,260 · 4/7 17:00 봉", "2,290.4 · 4/7 17:00 봉"]);
+  assert.deepEqual(p.labels("tp2"), p.labels("tp1"));
+  assert.ok(p.labels("entry").includes("2,200.5 · 4/7 21:00 봉"));
+  for (const row of ["entry", "stop", "tp1", "tp2"]) {
+    assert.ok(p.labels(row).every((label) => /^[\d,.]+ · 4\/7 (17|21):00 봉$/.test(label)));
+  }
 });
 
 test("a row keeps a few chips, never cutting a rule stop or an evidence spot", () => {

@@ -30,13 +30,14 @@ const (
 // rule puts the stop of that side.
 type quizLevel struct {
 	Price string `json:"p"`
-	Name  string `json:"name"`
+	Name  string `json:"name,omitempty"`
+	At    string `json:"at,omitempty"`
 	Long  bool   `json:"long,omitempty"`
 	Short bool   `json:"short,omitempty"`
 	Spot  bool   `json:"spot,omitempty"` // an evidence price, after the reveal
 }
 
-// quizLevelSet keeps one candidate a price, under every name it goes by.
+// quizLevelSet keeps the first source bar of each price and all its names.
 type quizLevelSet []quizLevel
 
 func (set *quizLevelSet) add(l quizLevel) {
@@ -92,9 +93,9 @@ func quizLevels(exchange, tf string, step time.Duration, bars []jBar) []quizLeve
 	detected := chartseries.Detect(chartseries.Request{Market: "crypto", TF: tf, From: slotTime(0), Until: cut, AsOf: cut}, series).Pivots
 
 	var set quizLevelSet
-	add := func(price *big.Rat, name string, long, short bool) {
+	add := func(price *big.Rat, at time.Time, name string, long, short bool) {
 		if price != nil && price.Sign() > 0 {
-			set.add(quizLevel{Price: ratString(price), Name: name, Long: long, Short: short})
+			set.add(quizLevel{Price: ratString(price), Name: name, At: quizChipTime(at), Long: long, Short: short})
 		}
 	}
 
@@ -105,7 +106,7 @@ func quizLevels(exchange, tf string, step time.Duration, bars []jBar) []quizLeve
 		bull := !sweeps[i].level.high
 		if taken[bull] < quizEventLevels {
 			taken[bull]++
-			add(sweeps[i].stop, "스윕 꼬리 끝", bull, !bull)
+			add(sweeps[i].stop, sweeps[i].at, "스윕 꼬리 끝", bull, !bull)
 		}
 	}
 
@@ -131,9 +132,9 @@ func quizLevels(exchange, tf string, step time.Duration, bars []jBar) []quizLeve
 		if ob.Bull {
 			wick = "OB 아래 끝"
 		}
-		add(ob.Stop, wick, ob.Bull, !ob.Bull)
-		add(ob.Top, "OB 박스 상단", false, false)
-		add(ob.Bottom, "OB 박스 하단", false, false)
+		add(ob.Stop, slotTime(ob.Slot), wick, ob.Bull, !ob.Bull)
+		add(ob.Top, slotTime(ob.Slot), "OB 박스 상단", false, false)
+		add(ob.Bottom, slotTime(ob.Slot), "OB 박스 하단", false, false)
 	}
 
 	taken = map[bool]int{}
@@ -148,9 +149,13 @@ func quizLevels(exchange, tf string, step time.Duration, bars []jBar) []quizLeve
 		if g.Bull {
 			end = "FVG 구간 저점"
 		}
-		add(g.Stop, end, g.Bull, !g.Bull)
-		add(g.Top, "FVG 박스 상단", false, false)
-		add(g.Bottom, "FVG 박스 하단", false, false)
+		add(g.Stop, g.StopAt, end, g.Bull, !g.Bull)
+		topAt, bottomAt := g.From, g.Confirmed.Add(-step)
+		if g.Bull {
+			topAt, bottomAt = bottomAt, topAt
+		}
+		add(g.Top, topAt, "FVG 박스 상단", false, false)
+		add(g.Bottom, bottomAt, "FVG 박스 하단", false, false)
 	}
 
 	// The newest swings by the time of their bar.
@@ -165,9 +170,13 @@ func quizLevels(exchange, tf string, step time.Duration, bars []jBar) []quizLeve
 		if p.High {
 			name = "스윙 고점"
 		}
-		add(p.Price, name, false, false)
+		add(p.Price, p.BarTime, name, false, false)
 	}
 	return set
+}
+
+func quizChipTime(at time.Time) string {
+	return at.In(quizZone).Format("1/2 15:04")
 }
 
 // quizSpotLevels are one item's evidence prices, named by the spot numbers of
@@ -208,6 +217,7 @@ type quizWhatIf struct {
 	Low      string      `json:"low,omitempty"` // the range of the recent bars
 	High     string      `json:"high,omitempty"`
 	Last     string      `json:"last,omitempty"` // the newest close up to the cutoff
+	LastAt   string      `json:"last_at,omitempty"`
 	Entry    string      `json:"entry,omitempty"`
 	Stop     string      `json:"stop,omitempty"`
 	TP1      string      `json:"tp1,omitempty"`
@@ -273,6 +283,7 @@ func quizWhatIfs(view predictions.QuizView, chart *quizChart) map[int]*quizWhatI
 			shared.Decimals = max(shared.Decimals, fracDigits(b.O, b.H, b.L, b.C))
 			if shared.Last == "" {
 				shared.Last = trimDecimal(b.C)
+				shared.LastAt = quizChipTime(time.Unix(b.T, 0))
 			}
 			if i < len(chart.history)-quizRangeBars {
 				continue
@@ -297,6 +308,9 @@ func quizWhatIfs(view predictions.QuizView, chart *quizChart) map[int]*quizWhatI
 		levels := slices.Clone(quizLevelSet(detected))
 		var a quizStoredAnswer
 		if w.Draft {
+			for i := range levels {
+				levels[i].Name = ""
+			}
 			if answer, saved := quizLatestAnswer(item); saved && json.Unmarshal(answer.Answer, &a) == nil {
 				w.Entry, w.Stop, w.TP1, w.TP2 = a.Entry, a.Stop, a.TP1, a.TP2
 			}
