@@ -26,10 +26,10 @@ func WithQuizBars(src chartapi.Source) Option {
 const (
 	// quizWriterBars is the most bars one chart_bars_until call gives a writer.
 	quizWriterBars  = 500
-	quizContextBars = 20   // bars kept before the earliest anchor
-	quizMinBars     = 60   // stored bars before the cutoff worth reading further back for
-	quizMaxHistory  = 1500 // most bars up to the cutoff
-	quizMaxAfter    = 1500 // most bars after the cutoff
+	quizContextBars = 20                             // bars kept before the earliest anchor
+	quizMinBars     = 60                             // stored bars before the cutoff worth reading further back for
+	quizMaxHistory  = predictions.MaxQuizHistoryBars // most bars up to the cutoff
+	quizMaxAfter    = 1500                           // most bars after the cutoff
 )
 
 // quizReadBudget bounds the bar reads of one page: past it the page is served
@@ -39,11 +39,12 @@ const quizReadBudget = 12 * time.Second
 // quizChart is what the browser draws: the bar slots, and after the reveal the
 // cutoff line, the numbered spots and the plan boxes.
 type quizChart struct {
-	TF     string     `json:"tf"`
-	Bars   []jBar     `json:"bars"`
-	Cutoff int64      `json:"cutoff_t,omitempty"`
-	Spots  []quizSpot `json:"spots,omitempty"`
-	Plans  []quizPlan `json:"plans,omitempty"`
+	TF     string          `json:"tf"`
+	Bars   []jBar          `json:"bars"`
+	Cutoff int64           `json:"cutoff_t,omitempty"`
+	Spots  []quizSpot      `json:"spots,omitempty"`
+	Plans  []quizPlan      `json:"plans,omitempty"`
+	Items  []quizChartItem `json:"items,omitempty"`
 	// history is the slots up to the cutoff, which the what-if panel reads.
 	history []jBar
 }
@@ -52,6 +53,17 @@ type quizChart struct {
 func (c quizChart) SeedJSON() (string, error) {
 	body, err := json.Marshal(c)
 	return string(body), err
+}
+
+type quizChartItem struct {
+	Seq   int             `json:"seq"`
+	Focus *quizChartFocus `json:"focus,omitempty"`
+}
+
+type quizChartFocus struct {
+	First  int64    `json:"first"`
+	Last   int64    `json:"last"`
+	Prices []string `json:"prices,omitempty"`
 }
 
 // quizSpot is one evidence anchor on the chart. N is its number, in item order.
@@ -89,7 +101,7 @@ func quizAnchors(evidence json.RawMessage) []predictions.QuizEvidenceAnchor {
 }
 
 // quizEarliestAnchor is the oldest bar the evidence or identify keys point at,
-// zero when none. An unrevealed view holds neither, so it is always zero there.
+// zero when none. Only called for a revealed question.
 func quizEarliestAnchor(items []predictions.QuizItemView) time.Time {
 	var first time.Time
 	see := func(at time.Time) {
@@ -117,8 +129,7 @@ func quizEarliestAnchor(items []predictions.QuizItemView) time.Time {
 
 // quizBaseHistory is how many bar slots up to the cutoff every chart of tf
 // reads: all that a writer can have read with chart_bars_until at the cutoff,
-// and context. It depends on nothing else, so an unrevealed page does not tell
-// where an anchor is. A 12h writer reads 4h bars, three to a bar.
+// and context. Beyond that, an unrevealed page can extend only for public focus. A 12h writer reads 4h bars, three to a bar.
 func quizBaseHistory(tf string) int {
 	if tf == "12h" {
 		return (quizWriterBars+2)/3 + quizContextBars
@@ -126,8 +137,7 @@ func quizBaseHistory(tf string) int {
 	return quizWriterBars + quizContextBars
 }
 
-// quizHistory is the base history, reaching back further only for an anchor,
-// which only a revealed view has.
+// quizHistory extends the base history for a public focus or revealed anchor.
 func quizHistory(tf string, step time.Duration, end, earliest time.Time) int {
 	n := quizBaseHistory(tf)
 	if !earliest.IsZero() && earliest.Before(end) {
@@ -255,7 +265,28 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	if t := now.UTC().Truncate(step); t.Before(cut) {
 		cut = t
 	}
-	earliest := quizEarliestAnchor(view.Items)
+	revealed := view.RevealedAt != nil
+	var earliestAnchor, earliestFocus time.Time
+	if revealed {
+		earliestAnchor = quizEarliestAnchor(view.Items)
+	}
+	items := make([]quizChartItem, 0, len(view.Items))
+	for _, item := range view.Items {
+		out := quizChartItem{Seq: item.Seq}
+		if f := item.Focus; f != nil {
+			first := f.From.Truncate(step)
+			if earliestFocus.IsZero() || first.Before(earliestFocus) {
+				earliestFocus = first
+			}
+			out.Focus = &quizChartFocus{First: first.Unix(),
+				Last: f.Until.Add(-time.Nanosecond).Truncate(step).Unix(), Prices: f.ReferencePrices}
+		}
+		items = append(items, out)
+	}
+	earliest := earliestAnchor
+	if !earliestFocus.IsZero() && (earliest.IsZero() || earliestFocus.Before(earliest)) {
+		earliest = earliestFocus
+	}
 	history := quizHistory(view.TF, step, cut, earliest)
 	from := cut.Add(-time.Duration(history) * step)
 	slots, failed := readQuizSlots(ctx, s.quizBars, series, step, from, cut)
@@ -267,7 +298,6 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	before := len(slots)
 
 	var notes []string
-	revealed := view.RevealedAt != nil
 	if revealed {
 		until := view.OutcomeUntil.UTC()
 		if now.Before(until) {
@@ -284,8 +314,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 	}
 
-	// Slots before the first stored bar are dropped. After the reveal the slot of
-	// the earliest anchor is kept, so its spot has a place.
+	// Keep slots before the first stored bar only as far back as a focus or anchor needs them.
 	first := slices.IndexFunc(slots, func(b jBar) bool { return b.S == "ok" })
 	if first < 0 {
 		if failed {
@@ -293,7 +322,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 		return nil, []string{"이 구간의 저장 봉이 없어 차트가 없습니다."}
 	}
-	if revealed && !earliest.IsZero() {
+	if !earliest.IsZero() {
 		if at := earliest.UTC().Truncate(step).Unix(); at >= slots[0].T && at < slots[first].T {
 			first = int((at - slots[0].T) / int64(step/time.Second))
 		}
@@ -311,7 +340,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	if failed {
 		notes = append(notes, "일부 저장 봉을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.")
 	}
-	chart := &quizChart{TF: view.TF, Bars: slots, history: slots[:before]}
+	chart := &quizChart{TF: view.TF, Bars: slots, Items: items, history: slots[:before]}
 	if revealed {
 		if len(slots) > before {
 			chart.Cutoff = slots[before].T

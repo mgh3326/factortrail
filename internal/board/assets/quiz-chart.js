@@ -1,6 +1,6 @@
 // Draws the chart of one quiz question (hk 9317) with TradingView Lightweight
 // Charts (vendored, Apache-2.0). The server decides what there is to draw:
-// before the reveal the seed holds bars only; after it, also the cutoff, the
+// before the reveal the seed holds bars and public focus; after it, also the cutoff, the
 // numbered spots of the evidence anchors and the plan boxes. The what-if
 // panels (quiz-whatif.js) draw their own box in place of an item's.
 (() => {
@@ -192,7 +192,7 @@
 
   // paintSpots draws the spots and their numbers; the chosen one is on top and
   // the others are dimmed.
-  function paintSpots(ctx, shapes, selected, c) {
+  function paintSpots(ctx, shapes, selected, c, labels, width) {
     const ordered = [...shapes].sort((a, b) => (a.n === selected) - (b.n === selected));
     for (const s of ordered) {
       ctx.save();
@@ -213,6 +213,19 @@
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(s.n), s.badge.x, s.badge.y + 0.5);
+      const label = labels?.get(s.n);
+      if (label) {
+        const right = s.badge.x < width / 2;
+        ctx.textAlign = right ? 'left' : 'right';
+        ctx.strokeStyle = c.panel;
+        ctx.lineWidth = 3;
+        ctx.fillStyle = c.ink;
+        const x = s.badge.x + (right ? BADGE + 4 : -BADGE - 4);
+        const y = s.badge.y + 0.5;
+        const maxWidth = Math.max(1, right ? width - x - 4 : x - 4);
+        ctx.strokeText(label, x, y, maxWidth);
+        ctx.fillText(label, x, y, maxWidth);
+      }
       ctx.restore();
     }
   }
@@ -238,6 +251,32 @@
     ctx.restore();
   }
 
+  function paintFocus(ctx, focus, bars, view, c) {
+    if (!focus) return;
+    ctx.save();
+    if (bars.length) {
+      const left = view.x(bars[0].t) - view.half;
+      const right = view.x(bars[bars.length - 1].t) + view.half;
+      ctx.fillStyle = alpha(c.muted, 0.15);
+      ctx.fillRect(left, 0, right - left, view.height);
+    }
+    ctx.strokeStyle = c.muted;
+    ctx.fillStyle = c.ink;
+    ctx.setLineDash([3, 4]);
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'right';
+    for (const price of focus.prices || []) {
+      const y = view.y(Number(price));
+      if (y == null) continue;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(view.width, y);
+      ctx.stroke();
+      ctx.fillText('기준가 ' + group(price), view.width - 4, y - 4);
+    }
+    ctx.restore();
+  }
+
   function init(root) {
     const LW = window.LightweightCharts;
     const holder = root.querySelector('.quiz-chart-canvas');
@@ -246,6 +285,11 @@
     const data = JSON.parse(seed.textContent);
     const spots = data.spots || [];
     const plans = data.plans || [];
+    const items = data.items || [];
+    let selectedItem = null;
+    let focus = null;
+    let focusBars = [];
+    const activeSpots = () => selectedItem == null ? spots : spots.filter((s) => s.item === selectedItem);
     const style = getComputedStyle(root);
     const css = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
     const c = {
@@ -261,9 +305,9 @@
       const own = root.quizWhatIf || {};
       return [...plans.filter((p) => !(p.item in own)), ...Object.values(own).filter(Boolean)];
     };
-    const pricesOf = () => [...spots.flatMap((s) => [s.price, s.high]), ...drawn().flatMap((p) => [p.entry, p.stop, p.tp1, p.tp2])]
-      .filter(Boolean);
-    const prices = pricesOf();
+    const pricesOf = (anchors, positions) => [...anchors.flatMap((s) => [s.price, s.high]),
+      ...positions.flatMap((p) => [p.entry, p.stop, p.tp1, p.tp2])].filter(Boolean);
+    const prices = [...pricesOf(spots, drawn()), ...items.flatMap((item) => item.focus?.prices || [])];
     // The digits the prices need; stored decimals may carry trailing zeros.
     const decimals = Math.min(8, Math.max(0, ...[...data.bars.flatMap((b) => [b.o, b.h, b.l, b.c]), ...prices]
       .map((s) => (s && s.includes('.') ? s.split('.')[1].replace(/0+$/, '').length : 0))));
@@ -284,7 +328,8 @@
     // Every spot and plan price stays on screen, reached by a bar or not.
     const autoscale = (original) => {
       const info = original();
-      const values = pricesOf().map(Number);
+      const positions = drawn().filter((p) => selectedItem == null || p.item === selectedItem);
+      const values = [...pricesOf(activeSpots(), positions), ...(focus?.prices || [])].map(Number);
       if (info?.priceRange && values.length) {
         info.priceRange.minValue = Math.min(info.priceRange.minValue, ...values);
         info.priceRange.maxValue = Math.max(info.priceRange.maxValue, ...values);
@@ -311,6 +356,11 @@
         half: Math.max(scale.options().barSpacing, 2) / 2,
       };
     };
+    const list = root.querySelector('.quiz-cards');
+    const cards = Array.from(root.querySelectorAll('.quiz-card'));
+    const labels = new Map(cards.map((card) => [
+      Number(card.dataset.spot), card.querySelector('.quiz-card-label')?.textContent,
+    ]));
     const layer = {
       zOrder: () => 'top',
       renderer: () => ({
@@ -318,9 +368,11 @@
           target.useMediaCoordinateSpace(({ context: ctx }) => {
             const at = view();
             const chosen = spots.find((s) => s.n === selected);
-            paintPlans(ctx, drawn(), chosen ? chosen.item : null, at, c);
+            paintFocus(ctx, focus, focusBars, at, c);
+            const positions = drawn().filter((p) => selectedItem == null || p.item === selectedItem);
+            paintPlans(ctx, positions, chosen ? chosen.item : null, at, c);
             if (data.cutoff_t) paintCutoff(ctx, data.cutoff_t, at, c);
-            paintSpots(ctx, shapesOf(spots, data.bars, at), selected, c);
+            paintSpots(ctx, shapesOf(activeSpots(), data.bars, at), selected, c, selectedItem == null ? null : labels, at.width);
             // Before the reveal, the bars the answer sheet has picked.
             paintSpots(ctx, shapesOf(root.quizMarks || [], data.bars, at), null, c);
           });
@@ -339,12 +391,37 @@
       redraw();
     };
 
-    const list = root.querySelector('.quiz-cards');
-    const cards = Array.from(root.querySelectorAll('.quiz-card'));
-    function toggle(n) {
-      selected = selected === n ? null : n;
+    const buttons = Array.from(root.querySelectorAll('.quiz-focus-item'));
+    function selectItem(seq) {
+      selectedItem = seq;
+      focus = items.find((item) => item.seq === seq)?.focus || null;
+      focusBars = focus ? data.bars.filter((b) => b.t >= focus.first && b.t <= focus.last) : [];
+      for (const button of buttons) button.setAttribute('aria-pressed', String(Number(button.dataset.item) === seq));
+      if (seq == null) return;
+      const indices = [...focusBars, ...activeSpots()].map((point) => data.bars.findIndex((b) => b.t === point.t))
+        .filter((i) => i >= 0);
+      const range = focus && indices.length
+        ? {from: Math.max(-1, Math.min(...indices) - 1), to: Math.max(...indices) + 1}
+        : {from: -1, to: data.bars.length};
+      chart.timeScale().setVisibleLogicalRange(range);
+    }
+    for (const button of buttons) button.addEventListener('click', () => {
+      selectItem(Number(button.dataset.item));
+      selected = null;
+      updateCards();
+      root.quizRedraw();
+    });
+    function updateCards() {
       for (const card of cards) card.setAttribute('aria-pressed', String(Number(card.dataset.spot) === selected));
       list?.classList.toggle('has-selection', selected != null);
+    }
+    function toggle(n) {
+      selected = selected === n ? null : n;
+      if (selectedItem != null && spots.find((spot) => spot.n === n)?.item !== selectedItem) {
+        selectItem(null);
+        root.quizRedraw();
+      }
+      updateCards();
       redraw();
     }
     for (const card of cards) card.addEventListener('click', () => toggle(Number(card.dataset.spot)));
@@ -368,7 +445,7 @@
         if (bar) root.onQuizTap(bar);
         return;
       }
-      const n = spotAt(shapesOf(spots, data.bars, at), x, y);
+      const n = spotAt(shapesOf(activeSpots(), data.bars, at), x, y);
       if (n != null) toggle(n);
     });
 

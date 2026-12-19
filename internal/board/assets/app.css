@@ -501,6 +501,9 @@ header nav { display: flex; gap: 1rem; }
 /* Quiz chart and numbered spots (hk 9317). */
 .quiz-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
 .quiz-chart { padding: .25rem; }
+.quiz-focus-items { display: flex; flex-wrap: wrap; gap: .35rem; padding: .25rem; }
+.quiz-focus-item { min-width: 44px; min-height: 32px; color: var(--ink); background: var(--panel); border: 1px solid var(--border); border-radius: .3rem; cursor: pointer; }
+.quiz-focus-item[aria-pressed="true"] { color: var(--panel); background: var(--accent); }
 .quiz-chart-canvas { width: 100%; height: clamp(280px, 62vw, 420px); }
 .quiz-cards { list-style: none; margin: .5rem 0; padding: 0; display: grid; gap: .4rem; }
 .quiz-card { display: grid; gap: .2rem; width: 100%; min-height: 44px; padding: .55rem .65rem; text-align: left; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--border); cursor: pointer; overflow-wrap: anywhere; }

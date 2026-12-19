@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -81,5 +82,75 @@ func TestQuizSaveRefusesABadEvidenceAnchor(t *testing.T) {
 	}
 	if len(store.questions) != 0 {
 		t.Errorf("a refused question was stored")
+	}
+}
+
+func TestQuizSavePublicFocus(t *testing.T) {
+	store := &memQuiz{}
+	s := predServer(t, Options{Quiz: store})
+	result, _ := s.rpc(t, "tools/list", map[string]any{})
+	for _, want := range []string{"Keep the prompt short", "reference prices in focus", "never put answer locations or prices there"} {
+		if !strings.Contains(string(result), want) {
+			t.Errorf("writer guidance missing %q", want)
+		}
+	}
+	newArgs := func() (map[string]any, map[string]any) {
+		args := quizSaveArgs()
+		focus := map[string]any{"from": "2026-02-24T09:00:00+09:00", "until": "2026-02-26T00:00:00Z", "reference_prices": []string{"6765.125"}}
+		args["items"].([]any)[0].(map[string]any)["focus"] = focus
+		return args, focus
+	}
+	args, _ := newArgs()
+	saved := s.call(t, "quiz_question_save", args)
+	for name, tr := range map[string]toolResult{"save": saved, "get": s.call(t, "quiz_get", idArgs)} {
+		noSecret(t, name, tr)
+		var out struct {
+			Items []struct {
+				Focus json.RawMessage `json:"focus"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(tr.StructuredContent, &out); err != nil || len(out.Items) < 2 {
+			t.Fatalf("%s: %s (%v)", name, tr.StructuredContent, err)
+		}
+		want := `{"from":"2026-02-24T00:00:00Z","until":"2026-02-26T00:00:00Z","reference_prices":["6765.125"]}`
+		var actual, expected map[string]any
+		if err := json.Unmarshal([]byte(want), &expected); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out.Items[0].Focus, &actual); err != nil || !reflect.DeepEqual(actual, expected) || out.Items[1].Focus != nil {
+			t.Errorf("%s focus = %+v: %s", name, out.Items, tr.StructuredContent)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, key string
+		value     any
+	}{
+		{"missing start", "from", nil},
+		{"bad time", "from", "2026-02-24"},
+		{"empty window", "from", "2026-02-26T00:00:00Z"},
+		{"reversed window", "from", "2026-02-27T00:00:00Z"},
+		{"past cutoff", "until", "2026-03-01T00:00:01Z"},
+		{"too old", "from", "2010-02-24T00:00:00Z"},
+		{"zero price", "reference_prices", []string{"0"}},
+		{"nonnumeric price", "reference_prices", []string{"abc"}},
+		{"numeric type", "reference_prices", []int{100}},
+		{"too many prices", "reference_prices", []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}},
+		{"private field", "anchors", []any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad, focus := newArgs()
+			if tc.value == nil {
+				delete(focus, tc.key)
+			} else {
+				focus[tc.key] = tc.value
+			}
+			if tr := s.call(t, "quiz_question_save", bad); !tr.IsError {
+				t.Fatalf("accepted invalid focus: %s", tr.StructuredContent)
+			}
+			if len(store.questions) != 1 {
+				t.Fatal("invalid focus saved a question")
+			}
+		})
 	}
 }

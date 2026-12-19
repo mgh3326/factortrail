@@ -64,13 +64,14 @@ func quizStoreError(err error) error {
 }
 
 type quizItemIn struct {
-	Concept     string          `json:"concept"`
-	LectureTags []int32         `json:"lecture_tags,omitempty"`
-	Kind        string          `json:"kind"`
-	AnswerKey   json.RawMessage `json:"answer_key"`
-	Evidence    json.RawMessage `json:"evidence"`
-	Explanation string          `json:"explanation,omitempty"`
-	FirstHit    json.RawMessage `json:"first_hit,omitempty"`
+	Focus       *predictions.QuizFocus `json:"focus,omitempty"`
+	Concept     string                 `json:"concept"`
+	LectureTags []int32                `json:"lecture_tags,omitempty"`
+	Kind        string                 `json:"kind"`
+	AnswerKey   json.RawMessage        `json:"answer_key"`
+	Evidence    json.RawMessage        `json:"evidence"`
+	Explanation string                 `json:"explanation,omitempty"`
+	FirstHit    json.RawMessage        `json:"first_hit,omitempty"`
 }
 
 type quizSaveIn struct {
@@ -143,6 +144,12 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		}),
 		"explanation": textProp(predictions.MaxQuizText, "Why the key is right; shown after the reveal."),
 		"first_hit":   firstHit,
+		"focus": closedObject([]string{"from", "until"}, map[string]*jsonschema.Schema{
+			"from":  rfc3339Prop("Public chart window start (inclusive)."),
+			"until": rfc3339Prop("Public chart window end (exclusive), within bars closed by cutoff_at."),
+			"reference_prices": {Type: "array", MaxItems: intPtr(predictions.MaxQuizFocusPrices),
+				Items: decimalProp("A positive reference price given to the operator as part of the question.")},
+		}),
 	})
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "quiz_question_save",
@@ -150,6 +157,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			"Each item names one concept and the evidence for it; items are numbered from 1 in the order given (item_seq). The operator answers, then quiz_reveal shows the key. " +
 			"Give every evidence anchor a kind (bar, wick, level, zone, entry, stop or target) and a short Korean label (at most 60 characters, one line), so each spot on the chart can be numbered and explained. Use kind zone, price to price_high, for an order block or FVG box. These fields belong to evidence anchors, not to identify key anchors. " +
 			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +
+			"Keep the prompt short. Put each item's public time range and reference prices in focus instead of listing them in the prompt. Focus is shown before the reveal; never put answer locations or prices there. " +
 			"cutoff_at ends the data the operator may see: read it with chart_bars_until(cutoff=cutoff_at); all cited bars must have closed by cutoff_at, which must not be in the future. outcome_until ends the window the key is judged on, at or after cutoff_at; for mode resolved it must not be in the future (read those bars to write the key). For 12h questions read chart_bars_until with tf=4h. Cite the 00:00 or 12:00 UTC open; it is verified from its three stored 4h bars. " +
 			"Crypto cutoffs in the sealed test window are saved with sealed_window and a note. Rows are append-only. " + quizShapes,
 		InputSchema: closedObject(
@@ -188,7 +196,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		for _, item := range in.Items {
 			q.Items = append(q.Items, predictions.QuizItem{
 				Concept: item.Concept, LectureTags: item.LectureTags, Kind: item.Kind,
-				AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation, FirstHit: item.FirstHit,
+				AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation, FirstHit: item.FirstHit, Focus: item.Focus,
 			})
 		}
 		if comparison != nil {
