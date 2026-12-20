@@ -39,7 +39,7 @@ func TestPracticeLadderReplayProgress(t *testing.T) {
 	}
 	checkFill := func(page string) {
 		t.Helper()
-		requireText(t, page, "체결 비중 25% · 남은 비중 25% · 현재 손절가 9", "평균 진입가 12")
+		requireText(t, page, "체결 비중 25% · 남은 비중 25% · 현재 손절가 9", "평균 진입가 12 · 실현 합계 0R")
 		rejectText(t, page, "1차 익절 12.5%", "2차 익절 12.5%")
 		levels := chartJSON(t, page).PracticeLadder
 		want := []jPracticeLadderLevel{
@@ -89,7 +89,11 @@ func TestPracticeLadderProgressRequiresClosedConsecutiveBars(t *testing.T) {
 		Top: "12", Bottom: "10", Stop: "9", Target: "20", Deadline: 4, CursorAt: practiceBase}
 	bars := []chartBar{practiceTestBar(0, "19", "13", "14"),
 		practiceTestBar(1, "19", "12", "14"), practiceTestBar(2, "20", "13", "19")}
-	got := observePracticeLadderProgress(row, bars, bars[2].End.Add(-time.Nanosecond))
+	cutoff := bars[2].End.Add(-time.Nanosecond)
+	if got := observePracticeLadder(row, bars, cutoff, false); got != nil {
+		t.Fatalf("automatic ladder outcome before deadline: %+v", got)
+	}
+	got := observePracticeLadderProgress(row, bars, cutoff)
 	if got.Final || got.TookHalf || got.FilledPercent != 25 || got.LiveStop != "9" || len(got.Unfilled) != 2 {
 		t.Fatalf("before the target candle closes: %+v", got)
 	}

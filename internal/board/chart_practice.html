@@ -292,7 +292,7 @@
           {{if .Ambiguous}}<div>같은 봉에서 손절과 목표 도달 · 손절 우선</div>{{end}}
           {{end}}
           {{with .Ladder}}
-          <div>분할 판정 · {{.Event.Label}}{{with .Average}} · 평균 진입가 {{.}}{{end}}{{with .R}} · 실현 합계 {{.}}R{{end}}</div>
+          <div>분할 판정 · {{.Event.Label}}{{with .Average}} · 평균 진입가 {{.}}{{end}}{{with .R}} · 실현 합계 {{.}}R{{else}} · 실현 합계 0R{{end}}</div>
           <div>체결 비중 {{.FilledPercent}}% · 남은 비중 {{.RemainingPercent}}%{{if .TookHalf}} · 보유분 50% 익절{{end}}{{with .LiveStop}} · 현재 손절가 {{.}}{{end}}</div>
           {{range .Unfilled}}<div>{{.Event.Label}} 미체결 {{.Percent}}% · {{.Price}}</div>{{end}}
           {{range .Fills}}<div>{{.Event.Label}} 체결 {{.Percent}}% · {{.Price}} · {{.Event.At}}</div>{{end}}
