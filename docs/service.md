@@ -66,7 +66,7 @@ A flag overrides its environment variable. Values never live in Git.
 | `--dev` | flag only | local testing mode, see below |
 
 The two retro upstream settings go together for both profiles: both set, or
-both unset. With neither, the process starts, the eleven retro tools stay
+both unset. With neither, the process starts, the twelve retro tools stay
 listed, and each call answers that the upstream is not configured; the board
 profile runs without retro.
 
@@ -1160,10 +1160,10 @@ fragment endpoint below only serves direct fetches.
 
 ## Retro tools
 
-The `retro` profile serves eleven read-only tools. A tool's name is the
+The `retro` profile serves twelve read-only tools. A tool's name is the
 `operationId` of the pinned contract, its inputs are exactly the query
-parameters of that operation (same names, required set, types, bounds, `tf`
-enum and cursor pattern), and it calls that one operation once.
+parameters of that operation (same names, required set, types, bounds, enums
+and cursor pattern), and it calls that one operation once.
 
 | Tool | Operation |
 | --- | --- |
@@ -1173,6 +1173,7 @@ enum and cursor pattern), and it calls that one operation once.
 | `retro_scoreboard` | `GET /trading/api/retro/v1/retro_scoreboard` |
 | `retro_positions` | `GET /trading/api/retro/v1/retro_positions` |
 | `mock_experiments` | `GET /trading/api/retro/v1/mock_experiments` |
+| `mock_round_trips` | `GET /trading/api/retro/v1/mock_round_trips` |
 | `get_bars` | `GET /trading/api/retro/v1/get_bars` |
 | `data_gaps` | `GET /trading/api/retro/v1/data_gaps` |
 | `retro_trades` | `GET /trading/api/retro/v1/retro_trades` |
@@ -1299,8 +1300,8 @@ listener has no authentication, so the address must be a loopback IP literal:
 Label values come from fixed sets: on the MCP profile `route` is `/mcp`,
 `/healthz` or `other`; on the board profile it is `/`, `/symbol`, `/run-notice`,
 `/events`, `/mcp`, `/healthz`, `/assets` (all static files) or `other`. `stage` is one
-of the five board stages above, or `other`. `class` is the status class (`2xx`, `4xx`, ...); `tool` is one of the eleven retro tools, `board_page` or `other`, and `operation` is one of the
-eleven retro tools or `other`; `outcome` is `ok`, one of the eight contract
+of the five board stages above, or `other`. `class` is the status class (`2xx`, `4xx`, ...); `tool` is one of the twelve retro tools, `board_page` or `other`, and `operation` is one of the
+twelve retro tools or `other`; `outcome` is `ok`, one of the eight contract
 error codes or `other`. No path, token, email or user input is a label. The
 standard Go and process collectors are not registered.
 

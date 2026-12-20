@@ -17,6 +17,7 @@ type Upstream interface {
 	RetroScoreboard(context.Context, *autotrader.RetroScoreboardParams) (autotrader.Result, error)
 	RetroPositions(context.Context, *autotrader.RetroPositionsParams) (autotrader.Result, error)
 	MockExperiments(context.Context, *autotrader.MockExperimentsParams) (autotrader.Result, error)
+	MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error)
 	GetBars(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error)
 	DataGaps(context.Context, *autotrader.DataGapsParams) (autotrader.Result, error)
 	RetroTrades(context.Context, *autotrader.RetroTradesParams) (autotrader.Result, error)
@@ -62,6 +63,11 @@ func (u *ObservedUpstream) MockExperiments(ctx context.Context, q *autotrader.Mo
 	return u.call("mock_experiments", func() (autotrader.Result, error) { return u.next.MockExperiments(ctx, q) })
 }
 
+// MockRoundTrips records calls from both the retro tool and criterion results.
+func (u *ObservedUpstream) MockRoundTrips(ctx context.Context, q *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	return u.call("mock_round_trips", func() (autotrader.Result, error) { return u.next.MockRoundTrips(ctx, q) })
+}
+
 func (u *ObservedUpstream) GetBars(ctx context.Context, q *autotrader.GetBarsParams) (autotrader.Result, error) {
 	return u.call("get_bars", func() (autotrader.Result, error) { return u.next.GetBars(ctx, q) })
 }
@@ -80,18 +86,6 @@ func (u *ObservedUpstream) RetroDecisions(ctx context.Context, q *autotrader.Ret
 
 func (u *ObservedUpstream) RetroTimeline(ctx context.Context, q *autotrader.RetroTimelineParams) (autotrader.Result, error) {
 	return u.call("retro_timeline", func() (autotrader.Result, error) { return u.next.RetroTimeline(ctx, q) })
-}
-
-// MockRoundTrips serves criterion results rather than a retro tool, so it is
-// not part of Upstream.
-func (u *ObservedUpstream) MockRoundTrips(ctx context.Context, q *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
-	next, ok := u.next.(interface {
-		MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error)
-	})
-	if !ok {
-		return nil, errors.New("the upstream does not read mock round trips")
-	}
-	return u.call("mock_round_trips", func() (autotrader.Result, error) { return next.MockRoundTrips(ctx, q) })
 }
 
 func (u *ObservedUpstream) call(op string, do func() (autotrader.Result, error)) (autotrader.Result, error) {

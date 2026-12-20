@@ -123,7 +123,7 @@ func args(q map[string]string) map[string]any {
 	return out
 }
 
-func TestRetroProfileIsExactlyTheElevenContractTools(t *testing.T) {
+func TestRetroProfileIsExactlyTheTwelveContractTools(t *testing.T) {
 	p, err := lookupProfile("retro")
 	if err != nil {
 		t.Fatal(err)
@@ -132,13 +132,10 @@ func TestRetroProfileIsExactlyTheElevenContractTools(t *testing.T) {
 	for _, tl := range p {
 		rows = append(rows, tl.name)
 	}
-	// The profile intentionally exposes the original eleven tools; the pinned
-	// contract has since grown (mock_round_trips, manual_paper_orders,
-	// session_observation, retro_symbol_events, us_mover_causes) for board
-	// consumers, with no new MCP tools in this change.
+	// The pinned contract also has operations for board consumers outside this profile.
 	want := []string{
 		"retro_day", "retro_symbol", "retro_funnel", "retro_scoreboard",
-		"retro_positions", "mock_experiments", "get_bars", "data_gaps",
+		"retro_positions", "mock_experiments", "mock_round_trips", "get_bars", "data_gaps",
 		"retro_trades", "retro_decisions", "retro_timeline",
 	}
 	sort.Strings(want)
@@ -166,6 +163,9 @@ func TestRetroProfileIsExactlyTheElevenContractTools(t *testing.T) {
 		listed = append(listed, tl.Name)
 		if tl.Annotations == nil || !tl.Annotations.ReadOnlyHint {
 			t.Errorf("%s is not annotated read-only", tl.Name)
+		}
+		if tl.Name == "mock_round_trips" && (tl.Annotations == nil || !tl.Annotations.IdempotentHint) {
+			t.Errorf("%s is not annotated idempotent", tl.Name)
 		}
 	}
 	sort.Strings(listed)
@@ -337,10 +337,8 @@ func TestToolInputsEqualTheContractQueryParameters(t *testing.T) {
 	}
 }
 
-// Every profile tool returns its synthetic example as structured content,
-// unchanged, after exactly one upstream request to its own path with the
-// file's token. The five newer contract operations have provider coverage in
-// internal/providers/autotrader and no MCP tool here.
+// Every profile tool returns its synthetic example as structured and text
+// content, unchanged, after one upstream request to its own path.
 func TestEachToolRoundTripsItsExample(t *testing.T) {
 	examples := fake.Load(t)
 	p, err := lookupProfile("retro")
@@ -366,6 +364,9 @@ func TestEachToolRoundTripsItsExample(t *testing.T) {
 			if got, want := compact(t, tr.StructuredContent), string(ex.Body()); got != want {
 				t.Fatalf("structured content differs from the example\n got: %s\nwant: %s", got, want)
 			}
+			if got, want := compact(t, []byte(tr.text())), string(ex.Body()); got != want {
+				t.Fatalf("text content differs from the example\n got: %s\nwant: %s", got, want)
+			}
 			reqs := s.upstream.Requests()
 			if len(reqs) != 1 {
 				t.Fatalf("upstream saw %d requests, want 1", len(reqs))
@@ -389,14 +390,22 @@ func TestEachToolRoundTripsItsExample(t *testing.T) {
 }
 
 func TestPaginationArgumentsReachTheUpstream(t *testing.T) {
-	s := newRetroServer(t)
-	tr := s.call(t, "data_gaps", map[string]any{"limit": 500, "cursor": "synthetic_cursor"})
-	if tr.IsError {
-		t.Fatal(tr.text())
-	}
-	q := s.upstream.Requests()[0].Query
-	if !reflect.DeepEqual(q, map[string][]string{"limit": {"500"}, "cursor": {"synthetic_cursor"}}) {
-		t.Fatalf("query = %v", q)
+	for _, tool := range []string{"data_gaps", "mock_round_trips"} {
+		t.Run(tool, func(t *testing.T) {
+			s := newRetroServer(t)
+			tr := s.call(t, tool, map[string]any{"limit": 500, "cursor": "synthetic_cursor"})
+			if tr.IsError {
+				t.Fatal(tr.text())
+			}
+			reqs := s.upstream.Requests()
+			if len(reqs) != 1 {
+				t.Fatalf("upstream saw %d requests, want 1", len(reqs))
+			}
+			want := map[string][]string{"limit": {"500"}, "cursor": {"synthetic_cursor"}}
+			if q := reqs[0].Query; !reflect.DeepEqual(q, want) {
+				t.Fatalf("query = %v, want %v", q, want)
+			}
+		})
 	}
 }
 
@@ -484,6 +493,11 @@ func TestInvalidArgumentsNeverReachTheUpstream(t *testing.T) {
 		{"cursor too long", "data_gaps", map[string]any{"cursor": strings.Repeat("a", 129)}},
 		{"timeframe outside the enum", "get_bars", map[string]any{"symbol": "S", "market": "kr", "tf": "2h", "from": "2026-01-02", "to": "2026-01-02"}},
 		{"market outside enum", "get_bars", map[string]any{"symbol": "BTC", "market": "xx", "tf": "1d", "from": "2026-01-02", "to": "2026-01-02"}},
+		{"mock round trips unknown venue", "mock_round_trips", map[string]any{"venue": "unknown"}},
+		{"mock round trips limit zero", "mock_round_trips", map[string]any{"limit": 0}},
+		{"mock round trips limit above 500", "mock_round_trips", map[string]any{"limit": 501}},
+		{"mock round trips extra field", "mock_round_trips", map[string]any{"extra": true}},
+		{"mock round trips invalid cursor", "mock_round_trips", map[string]any{"cursor": "a/b"}},
 		{"strategy outside pattern", "retro_trades", map[string]any{"from": "2026-01-02", "to": "2026-01-02", "strategy": "bad/value"}},
 	}
 	for _, tt := range tests {
@@ -518,8 +532,8 @@ func TestUnregisteredToolsAreRefusedWithoutAnUpstreamCall(t *testing.T) {
 // Without upstream settings the tools stay listed, and a call says so.
 func TestToolsAnswerWhenTheUpstreamIsNotConfigured(t *testing.T) {
 	cs := connect(t, newServer("test", retroTools, nil, nil))
-	if got := listNames(t, cs); len(got) != 11 {
-		t.Fatalf("tools/list = %v, want 11 tools", got)
+	if got := listNames(t, cs); len(got) != 12 {
+		t.Fatalf("tools/list = %v, want 12 tools", got)
 	}
 	res, err := cs.CallTool(ctxT(t), &gmcp.CallToolParams{Name: "data_gaps", Arguments: map[string]any{}})
 	if err != nil {

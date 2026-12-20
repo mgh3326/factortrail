@@ -288,7 +288,7 @@ func TestEndToEndThroughAuth(t *testing.T) {
 		t.Fatalf("MCP handler reached %d times by unauthenticated requests", n)
 	}
 
-	// With a valid assertion, a real MCP client lists no tools and cannot
+	// With a valid assertion, a real MCP client lists the retro tools and cannot
 	// call one that is not registered.
 	client := &http.Client{Transport: headerTransport{http.DefaultTransport, map[string]string{"Cf-Access-Jwt-Assertion": assertion}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -305,8 +305,8 @@ func TestEndToEndThroughAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Tools) != 11 {
-		t.Fatalf("tools = %d, want the 11 retro tools", len(list.Tools))
+	if len(list.Tools) != 12 {
+		t.Fatalf("tools = %d, want the 12 retro tools", len(list.Tools))
 	}
 	if _, err := cs.CallTool(ctx, &gmcp.CallToolParams{Name: "place_order", Arguments: map[string]any{}}); err == nil {
 		t.Fatal("call of an unregistered tool succeeded")
