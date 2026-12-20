@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"math/big"
 	"time"
 )
@@ -117,8 +118,15 @@ type orderBlock struct {
 
 // orderBlocksV1 returns the latest boxes in formation order.
 func orderBlocksV1(in obInput) []orderBlock {
+	return orderBlocksV1Context(context.Background(), in)
+}
+
+func orderBlocksV1Context(ctx context.Context, in obInput) []orderBlock {
 	var out []orderBlock
 	for i := 0; i+1 < len(in.bars); i++ {
+		if ctx.Err() != nil {
+			return nil
+		}
 		a, b := in.bars[i], in.bars[i+1]
 		if !a.OK || !b.OK || !a.Closed || !b.Closed {
 			continue

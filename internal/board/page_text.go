@@ -22,7 +22,7 @@ var readablePages = map[string]bool{
 	"/": true, "/symbol": true, "/symbol/search": true, "/movers": true,
 	"/strategies": true, "/orders": true, "/collection-status": true, "/kr-analysis": true,
 	"/order-approvals": true, "/order-approvals/proposal": true,
-	"/order-requests/plans": true, "/latest-status": true, "/run-notice": true,
+	"/order-requests/plans": true, "/latest-status": true, "/run-notice": true, "/review-candidates": true,
 }
 
 // ReadablePages returns the allowlisted paths, for the tool description.
@@ -30,7 +30,7 @@ func ReadablePages() []string {
 	return []string{
 		"/", "/symbol", "/symbol/search", "/movers", "/strategies", "/orders",
 		"/collection-status", "/kr-analysis", "/order-approvals", "/order-approvals/proposal",
-		"/order-requests/plans", "/latest-status", "/run-notice",
+		"/order-requests/plans", "/latest-status", "/run-notice", "/review-candidates",
 	}
 }
 
