@@ -1,6 +1,7 @@
 package topdown
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -32,5 +33,14 @@ func TestChartTimeframesByMarket(t *testing.T) {
 	}
 	if MarketDays("binance", "4h") != 14 || MarketDays("upbit", "4h") != 40 || MarketDays("upbit", "12h") != 40 {
 		t.Error("window days changed")
+	}
+}
+
+func TestBinanceCountRejectsUnknownTimeframe(t *testing.T) {
+	if count := BinanceCount("5m", 14); count != 0 {
+		t.Fatalf("unknown timeframe count = %d", count)
+	}
+	if _, err := Window(context.Background(), nil, "BTCUSDT", "5m", time.Now()); err == nil {
+		t.Fatal("window accepted an unknown timeframe")
 	}
 }

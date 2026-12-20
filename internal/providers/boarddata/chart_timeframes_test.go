@@ -49,7 +49,7 @@ func TestStoredFourAndTwelveHourBars(t *testing.T) {
 	}
 }
 
-func TestStoredFourAndTwelveHourReadsPostgres(t *testing.T) {
+func TestStoredIntradayReadsPostgres(t *testing.T) {
 	admin, dsn := publicMinuteFixtureDB(t)
 	ctx := context.Background()
 	if _, err := admin.Exec(ctx, `
@@ -58,10 +58,14 @@ func TestStoredFourAndTwelveHourReadsPostgres(t *testing.T) {
 		 low numeric, close numeric, base_volume numeric, source text, is_closed boolean);
 		CREATE TABLE public.upbit_minute_collection_coverage
 		 (market text, covered_from timestamptz, covered_until timestamptz, completed_at timestamptz);
-		INSERT INTO public.crypto_instruments VALUES (1,'upbit','KRW-BTC','spot');
+		INSERT INTO public.crypto_instruments VALUES (1,'upbit','KRW-BTC','spot'), (2,'upbit','KRW-ETH','spot');
 		INSERT INTO public.crypto_candles_1m
 		 SELECT 1, t, 1, 3, 1, 2, 1, 'upbit_rest', true
 		 FROM generate_series('2026-12-04 00:00Z'::timestamptz, '2026-12-04 23:00Z', interval '1 hour') t;
+		INSERT INTO public.crypto_candles_1m
+		 SELECT 2, '2026-12-04 00:15Z'::timestamptz + i * interval '1 minute',
+		  2, 4 + i, 1, 3 + i, 0.5, 'upbit_rest', true
+		 FROM generate_series(0, 29) i WHERE i <> 20;
 		INSERT INTO public.upbit_minute_collection_coverage VALUES
 		 ('KRW-BTC','2026-12-04 00:00Z','2026-12-05 00:00Z','2026-12-05 00:01Z')`); err != nil {
 		t.Fatal(err)
@@ -83,6 +87,23 @@ func TestStoredFourAndTwelveHourReadsPostgres(t *testing.T) {
 		if err != nil || len(out.Bars) != want || !out.Bars[0].Complete {
 			t.Fatalf("%s read = %+v, %v", tf, out, err)
 		}
+	}
+	request := chartseries.Request{Market: "crypto", Symbol: "KRW-ETH", TF: "15m",
+		From: from, Until: from.Add(time.Hour), AsOf: from.Add(time.Hour)}
+	// The journal requests stored evidence without the complete-only filter.
+	journal, err := db.ReadChart(ctx, request)
+	if err != nil || len(journal.Bars) != 2 || journal.Bars[1].Complete || journal.Bars[1].Present != 14 {
+		t.Fatalf("journal evidence = %+v, %v", journal, err)
+	}
+	request.CompleteOnly = true
+	fifteen, err := db.ReadChart(ctx, request)
+	if err != nil || len(fifteen.Bars) != 1 {
+		t.Fatalf("15m read = %+v, %v", fifteen, err)
+	}
+	bar := fifteen.Bars[0]
+	if !bar.At.Equal(from.Add(15*time.Minute)) || !bar.End.Equal(from.Add(30*time.Minute)) ||
+		!bar.Complete || bar.Open != "2" || bar.High != "18" || bar.Low != "1" || bar.Close != "17" || bar.Volume != "7.5" {
+		t.Fatalf("stored 15m bar = %+v", bar)
 	}
 	if _, err := db.ReadChart(ctx, chartseries.Request{Market: "kr", Symbol: "005930", TF: "12h",
 		From: from, Until: from.Add(24 * time.Hour), AsOf: from.Add(48 * time.Hour)}); err == nil {

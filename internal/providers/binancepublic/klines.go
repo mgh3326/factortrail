@@ -103,6 +103,31 @@ func (r *Reader) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time
 	// that dropping it still leaves count bars.
 	q.Set("endTime", strconv.FormatInt(cutoff.UnixMilli(), 10))
 	q.Set("limit", strconv.Itoa(count+1))
+	return r.readClosed(ctx, q, step, time.Time{}, cutoff, count)
+}
+
+// ClosedRange returns the closed candles of a page of aligned slots in [from, until).
+// A missing candle does not pull an older candle into the page.
+func (r *Reader) ClosedRange(ctx context.Context, symbol, tf string, from, until time.Time) ([]Kline, error) {
+	step, ok := Intervals[tf]
+	if !ok || !symbolRE.MatchString(symbol) || from.IsZero() ||
+		!from.Equal(from.Truncate(step)) || !until.Equal(until.Truncate(step)) {
+		return nil, ErrInvalid
+	}
+	count := int(until.Sub(from) / step)
+	if count < 1 || count > MaxCount {
+		return nil, ErrInvalid
+	}
+	q := url.Values{
+		"symbol": {symbol}, "interval": {tf},
+		"startTime": {strconv.FormatInt(from.UnixMilli(), 10)},
+		"endTime":   {strconv.FormatInt(until.UnixMilli()-1, 10)},
+		"limit":     {strconv.Itoa(count)},
+	}
+	return r.readClosed(ctx, q, step, from, until, count)
+}
+
+func (r *Reader) readClosed(ctx context.Context, q url.Values, step time.Duration, from, cutoff time.Time, count int) ([]Kline, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+klinesPath+"?"+q.Encode(), nil)
 	if err != nil {
 		return nil, ErrUnavailable
@@ -126,7 +151,7 @@ func (r *Reader) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time
 	}
 	closed := all[:0:0]
 	for _, k := range all {
-		if !k.Close.After(cutoff) {
+		if (from.IsZero() || !k.Open.Before(from)) && !k.Close.After(cutoff) {
 			closed = append(closed, k)
 		}
 	}

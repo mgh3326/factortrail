@@ -617,7 +617,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		symbol = strings.NewReplacer("-", ".", "/", ".").Replace(symbol)
 		currency = "USD"
 	}
-	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, From: from, Until: until, AsOf: now, Patience: view.patience}
+	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, From: from, Until: until, AsOf: now, CompleteOnly: tf == "15m", Patience: view.patience}
 	if q.Patience > 0 {
 		// Stored bars are drawn early only if the chart would plot one of them.
 		shown := q

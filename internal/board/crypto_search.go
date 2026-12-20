@@ -15,6 +15,7 @@ import (
 // closed spot klines for the chart and the spot USDT pair list for search.
 type BinanceSource interface {
 	ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error)
+	ClosedRange(ctx context.Context, symbol, tf string, from, until time.Time) ([]binancepublic.Kline, error)
 	SpotInstruments(ctx context.Context, quote string) ([]binancepublic.Instrument, error)
 }
 

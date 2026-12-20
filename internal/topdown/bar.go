@@ -47,6 +47,7 @@ type Timeframe struct {
 // 40 days is the most a stored Upbit read of 4h and 12h bars can cover: they
 // are built from 1m rows and one read takes 60,000 of them (57,600 in 40 days).
 var Timeframes = []Timeframe{
+	{"15m", "15m", 14, 15 * time.Minute},
 	{"1h", "1h", 14, time.Hour},
 	{"4h", "4h", 40, 4 * time.Hour},
 	{"12h", "12h", 40, 12 * time.Hour},
@@ -197,13 +198,21 @@ type Klines interface {
 
 // BinanceCount is how many closed tf bars a read of days of them asks for.
 func BinanceCount(tf string, days int) int {
-	return min(days*int(24*time.Hour/Step("binance", tf)), binancepublic.MaxCount)
+	step := Step("binance", tf)
+	if step == 0 || days <= 0 {
+		return 0
+	}
+	return min(days*int(24*time.Hour/step), binancepublic.MaxCount)
 }
 
 // Window reads the bars the replay of a Binance symbol shows at cutoff: those
 // closed by then, oldest first.
 func Window(ctx context.Context, klines Klines, symbol, tf string, cutoff time.Time) ([]Bar, error) {
-	rows, err := klines.ClosedUntil(ctx, symbol, tf, cutoff, BinanceCount(tf, MarketDays("binance", tf)))
+	count := BinanceCount(tf, MarketDays("binance", tf))
+	if count == 0 {
+		return nil, binancepublic.ErrInvalid
+	}
+	rows, err := klines.ClosedUntil(ctx, symbol, tf, cutoff, count)
 	if err != nil {
 		return nil, err
 	}

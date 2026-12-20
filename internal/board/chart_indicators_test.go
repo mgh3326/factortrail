@@ -614,6 +614,16 @@ func (f indicatorBinanceSource) ClosedUntil(_ context.Context, _ string, _ strin
 	return fit, nil
 }
 
+func (f indicatorBinanceSource) ClosedRange(_ context.Context, _, _ string, from, until time.Time) ([]binancepublic.Kline, error) {
+	var fit []binancepublic.Kline
+	for _, k := range f.klines {
+		if !k.Open.Before(from) && !k.Close.After(until) {
+			fit = append(fit, k)
+		}
+	}
+	return fit, nil
+}
+
 func TestChartWarmupFailureDegradesChart(t *testing.T) {
 	now := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
 	from, _ := chartDateWindow(now, 180)
