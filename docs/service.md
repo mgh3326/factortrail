@@ -709,6 +709,8 @@ GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ft_serve;
 GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
 ```
 
+15분봉 차트와 연습 모드를 배포할 때는 후보 이미지에서 `ft_owner`로 `factortrail migrate`를 실행해 `0037_chart_practice_15m`을 적용한 뒤 이미지를 승격합니다 (run before promote). 이 마이그레이션은 연습 테이블 여덟 개의 시간 단위 CHECK 제약을 넓힙니다. 새 GRANT는 필요 없습니다. 이미지 롤백 시에는 스키마를 유지합니다. 15분봉 기록이 하나라도 남아 있으면 down 마이그레이션이 거부됩니다.
+
 차트는 모든 시장에서 4시간 봉을, 업비트·바이낸스에서 12시간 봉(UTC 00:00·12:00)을 보여 주며 두 주기에서도 연습 모드를 씁니다(hk 9143). 업비트 12시간 봉은 12개의 1시간 봉이 모두 완전할 때만 그립니다. KR·US 4시간 봉은 정규장 하루 2개라 피벗·채널·FVG를 만들 수 없어 화면에 그렇게 표시합니다. 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0019_chart_timeframes`를 적용합니다. CHECK 제약과 `tf_seconds` 함수만 넓히므로 새 GRANT는 없습니다.
 
 **되돌리기 주의:** 바이낸스 12시간 연습 기록이 하나라도 저장되면, 이전 이미지는 그 기록을 저장한 계정에서, 그 심볼의 재생 시점이 그 기록보다 뒤인 연습 화면(1시간·1일)마다 `integer divide by zero`로 500을 냅니다(다른 계정으로 확인하면 정상으로 보일 수 있습니다). 연습 기록은 지울 수 없고 `0019_chart_timeframes` 되돌리기도 그 행이 있으면 거부하므로, 복구 방법은 새 이미지를 다시 올리는 것(roll-forward)뿐입니다. 그 밖의 새 주기 연습 기록은 이전 이미지에서 오류를 내지 않지만, 12시간 기록과 바이낸스 밖의 4시간 기록은 결과를 제대로 계산하지 못합니다.
