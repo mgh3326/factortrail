@@ -232,7 +232,9 @@ func TestLiquidityBoardAndPracticeRender(t *testing.T) {
 			requireText(t, page, `data-outcome="pending"`, "concept=liquidity_sweep")
 			criteria := request(t, h, http.MethodGet, practicePageLink(t, page, "이 기록으로 기준 만들기"), false, http.StatusOK)
 			requireText(t, criteria, `<option selected>liquidity_sweep</option>`)
-			result := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+			atSave := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+			requireText(t, atSave, `data-outcome="pending"`)
+			result := request(t, h, http.MethodGet, practicePageLink(t, atSave, "끝으로"), false, http.StatusOK)
 			requireText(t, result, `data-outcome="tp1_then_stop"`, "첫 절반 청산 110 · 1.17R", "둘째 절반 청산 96 · 0.00R")
 		})
 	}

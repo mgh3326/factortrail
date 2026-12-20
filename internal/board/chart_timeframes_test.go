@@ -265,7 +265,9 @@ func practiceRoundTrip(t *testing.T, h http.Handler, mem *practiceMemory, market
 	}
 	saved := request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
 	requireText(t, saved, `data-outcome="pending"`)
-	graded := request(t, h, http.MethodGet, practicePageLink(t, saved, "현재까지 결과 확인"), false, http.StatusOK)
+	atSave := request(t, h, http.MethodGet, practicePageLink(t, saved, "현재까지 결과 확인"), false, http.StatusOK)
+	requireText(t, atSave, `data-outcome="pending"`)
+	graded := request(t, h, http.MethodGet, practicePageLink(t, atSave, "다음 5봉"), false, http.StatusOK)
 	rejectText(t, graded, `data-outcome="pending"`, `data-outcome="unavailable"`)
 }
 
