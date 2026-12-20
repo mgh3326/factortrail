@@ -422,12 +422,13 @@ func (s server) approvalAct(action string) http.HandlerFunc {
 		if err != nil {
 			s.orderError(w, r, err, orderFailure{
 				Message:    approvalActionText[action] + " 처리를 하지 못했습니다.",
-				ProposalID: decision.ProposalID, LossCutToken: decision.ConfirmationToken, Write: true,
+				ProposalID: decision.ProposalID, LossCutToken: decision.ConfirmationToken,
+				Write: true, CheckBroker: true,
 			})
 			return
 		}
 		if outcome.Reason == autotrader.ApprovalLossCutRequired {
-			s.lossCutPage(w, r, operator, decision.ProposalID, outcome.ConfirmationToken)
+			s.lossCutPage(w, r, operator, decision.ProposalID, outcome.ConfirmationToken, true)
 			return
 		}
 		headline, note := approvalHeadline(outcome)
@@ -437,9 +438,16 @@ func (s server) approvalAct(action string) http.HandlerFunc {
 
 // lossCutPage is the confirm page of a loss cut's second click. AT published a
 // new binding with the confirmation token, so the proposal is read again. The
-// token travels only in POST bodies.
-func (s server) lossCutPage(w http.ResponseWriter, r *http.Request, operator, id, token string) {
-	failure := orderFailure{Message: "손실 매도 2차 확인 화면을 만들지 못했습니다. 아직 주문은 확정되지 않았습니다.", ProposalID: id, LossCutToken: token}
+// token travels only in POST bodies. Only a read failure right after the first
+// approval proves that no loss sell was sent; a later review may follow a
+// failed confirmation whose nonce is already consumed.
+func (s server) lossCutPage(w http.ResponseWriter, r *http.Request, operator, id, token string, afterFirstApproval bool) {
+	failure := orderFailure{Message: "손실 매도 2차 확인 화면을 만들지 못했습니다.", ProposalID: id, LossCutToken: token}
+	if afterFirstApproval {
+		failure.Message += " 아직 주문은 확정되지 않았습니다."
+	} else {
+		failure.Unknown, failure.Note = true, checkBrokerNote
+	}
 	detail, err := s.orders.Proposal(r.Context(), operator, id)
 	if err != nil {
 		s.orderError(w, r, err, failure)
@@ -447,7 +455,8 @@ func (s server) lossCutPage(w http.ResponseWriter, r *http.Request, operator, id
 	}
 	item := newApprovalView(detail.Item)
 	if item.Nonce == "" || item.ApprovalHash == "" {
-		failure.Note = "AT가 2차 확인에 쓸 승인 요청을 돌려주지 않았습니다. " + item.Block
+		failure.Unknown = true
+		failure.Note = strings.TrimSpace("AT가 2차 확인에 쓸 승인 요청을 돌려주지 않았습니다. " + item.Block + " " + checkBrokerNote)
 		s.orderFailurePage(w, r, failure, http.StatusConflict)
 		return
 	}
@@ -469,7 +478,7 @@ func (s server) lossCutReview(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	s.lossCutPage(w, r, operator, id, token)
+	s.lossCutPage(w, r, operator, id, token, false)
 }
 
 // orderFailure is what a failed order page shows.
@@ -485,6 +494,8 @@ type orderFailure struct {
 	Write, Unknown bool
 	// MayBeSent marks rungs that were accepted, or may have been.
 	MayBeSent bool
+	// CheckBroker adds the broker-order warning when the outcome is unknown.
+	CheckBroker bool
 	// Retry resends an order request with the same request id.
 	Retry *orderRetry
 }
@@ -506,7 +517,7 @@ var unknownOutcome = map[string]bool{
 func (s server) orderError(w http.ResponseWriter, r *http.Request, err error, failure orderFailure) {
 	var refusal *autotrader.OrderRefusal
 	if !errors.As(err, &refusal) {
-		failure.Unknown = failure.Write
+		failure.Unknown = failure.Unknown || failure.Write
 		s.orderFailurePage(w, r, failure, http.StatusBadGateway)
 		return
 	}
@@ -516,7 +527,7 @@ func (s server) orderError(w http.ResponseWriter, r *http.Request, err error, fa
 		failure.Remedies = append(failure.Remedies, autotrader.OrderRemedies[remedy])
 	}
 	failure.Rungs = rungResults(refusal.RungResults)
-	failure.Unknown = failure.Write && unknownOutcome[refusal.Code]
+	failure.Unknown = failure.Unknown || (failure.Write && unknownOutcome[refusal.Code])
 	// A refusal can still carry rungs that were sent, or may have been. Such a
 	// page offers no way to send the decision again.
 	if accepted, unknownRungs := rungTally(refusal.RungResults); accepted+unknownRungs > 0 {
@@ -548,6 +559,12 @@ func (s server) orderError(w http.ResponseWriter, r *http.Request, err error, fa
 }
 
 func (s server) orderFailurePage(w http.ResponseWriter, r *http.Request, failure orderFailure, status int) {
+	if failure.Unknown {
+		failure.Message = "처리 결과를 확인할 수 없습니다"
+		if failure.CheckBroker {
+			failure.Note = strings.TrimSpace(failure.Note + " " + checkBrokerNote)
+		}
+	}
 	// A proxy may replace a gateway error page, which would drop the warning
 	// that an order may be live, or the form that continues the same request or
 	// loss cut.
