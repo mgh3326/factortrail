@@ -12,6 +12,9 @@ function stub(calls, path = []) {
   return new Proxy(function () {}, {
     get(_, key) {
       if (typeof key === "symbol" || key === "then") return undefined;
+      if (key === "timeToCoordinate") return (t) => t;
+      if (key === "priceToCoordinate") return (price) => price;
+      if (key === "options") return () => ({barSpacing: 20});
       return stub(calls, [...path, key]);
     },
     apply(_, __, args) {
@@ -27,12 +30,12 @@ function stub(calls, path = []) {
 
 // runChart starts the chart on one fixture and returns what it did: the calls
 // it made on the chart library, and the listeners it put on the chart holder.
-function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], liquidity = [], sweeps = [], toggles = {}, status = null} = {}) {
+function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], liquidity = [], sweeps = [], higher = null, toggles = {}, status = null} = {}) {
   const timers = [];
   const calls = [];
   const LW = stub(calls, ["LW"]);
   const data = {
-    tf: "1h", decimals: 2, last_t: 200, source: "test",
+    tf: "1h", decimals: 2, last_t: 200, source: "test", htf_boxes: higher,
     bars: [{t: 100, o: 1, h: 2, l: 0.5, c: 1.5, s: "final"}, {t: 200, o: 1.5, h: 2.5, l: 1, c: 2, s: "final"}],
     pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], channel, patterns: pattern ? [pattern] : [], fakeouts, liquidity, sweeps,
   };
@@ -221,4 +224,33 @@ test("only a validated channel uses normal boundary styling", () => {
     assert.equal(candidate.lineWidth, 1);
     assert.notEqual(candidate.color, valid.color);
   }
+});
+
+test("higher timeframe boxes use the practice chart coordinates and hide-all", () => {
+  const hide = {checked: false, addEventListener() {}};
+  const {calls} = runChart({
+    practice: true, toggles: {".chart-hide-overlays-toggle": hide},
+    higher: {tf: "4h", end: 300,
+      fvg: [{t: 150, to_t: 300, top_y: 2, bottom_y: 1, mid_y: 1.5,
+        bull: true, label: "미접촉", top: "2", bottom: "1"}],
+      ob: [{t: 100, to_t: 200, top_y: 2, bottom_y: 1, ladder: [],
+        bull: true, label: "지지 OB · 미진입", top: "2", bottom: "1"}],
+    },
+  });
+  const layer = calls.find(({args}) => args[0]?.boxes && args[0]?.paneViews).args[0];
+  const labels = [], boxes = [];
+  const context = {
+    save() {}, restore() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, strokeRect() {},
+    fillText(...args) { labels.push(args[0]); },
+    fillRect(...args) { boxes.push(args); },
+  };
+  const target = {useBitmapCoordinateSpace: (fn) => fn({context, horizontalPixelRatio: 1, verticalPixelRatio: 1})};
+  const renderer = layer.paneViews()[0].renderer();
+  renderer.draw(target);
+  assert.deepEqual(labels, ["4h FVG · 미접촉 · 1–2", "4h 지지 OB · 미진입 · 1–2"]);
+  assert.deepEqual(boxes.map(([left, , width]) => [left, width]), [[150.5, 60], [100, 100]]);
+
+  hide.checked = true;
+  renderer.draw(target);
+  assert.equal(boxes.length, 2);
 });

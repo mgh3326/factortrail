@@ -478,13 +478,18 @@
           if (overlaysHidden()) return;
           const showOB = obLayer.on && obLayer.boxes.length;
           const showFVG = obLayer.fvgOn && obLayer.fvg.length;
+          const higher = data.htf_boxes;
           const showBands = obLayer.patOn && obLayer.doubleBands.length;
           const showDrawn = obLayer.drawnBoxes.length;
-          if (!showOB && !showFVG && !showBands && !showDrawn && !obLayer.zone && obLayer.selected == null &&
+          if (!showOB && !showFVG && !higher && !showBands && !showDrawn && !obLayer.zone && obLayer.selected == null &&
               !obLayer.drawnPoints.length && !obLayer.draftPoints.length && !obLayer.draftBox) return;
           target.useBitmapCoordinateSpace((scope) => {
             if (obLayer.selected != null) paintColumn(scope);
             if (showBands) paintDoubleBands(scope);
+            if (higher) {
+              paintFairValueGaps(scope, higher.fvg || [], higher);
+              paintBoxes(scope, higher.ob || [], higher);
+            }
             if (showFVG) paintFairValueGaps(scope, obLayer.fvg);
             if (showOB) paintBoxes(scope, obLayer.boxes);
             if (showDrawn) paintDrawnBoxes(scope, obLayer.drawnBoxes);
@@ -579,12 +584,25 @@
       ctx.restore();
     }
 
-    function paintBoxes(scope, boxes) {
+    // The cursor is the last candle's close. Place it at the right edge of
+    // that candle, since the time scale only has slots for candle opens.
+    function higherBoxX(time, end) {
+      if (time <= data.last_t) return drawingX(time);
+      const scale = chart.timeScale();
+      const last = scale.timeToCoordinate(data.last_t);
+      if (last == null) return null;
+      return last + scale.options().barSpacing / 2 * (time - data.last_t) / (end - data.last_t);
+    }
+
+    function paintBoxes(scope, boxes, higher) {
       const ctx = scope.context;
       const px = scope.horizontalPixelRatio;
       const py = scope.verticalPixelRatio;
       const ts = chart.timeScale();
-      const x = (t) => { const v = ts.timeToCoordinate(t); return v == null ? null : Math.round(v * px); };
+      const x = (t) => {
+        const v = higher ? higherBoxX(t, higher.end) : ts.timeToCoordinate(t);
+        return v == null ? null : Math.round(v * px);
+      };
       const y = (p) => { const v = candles.priceToCoordinate(p); return v == null ? null : Math.round(v * py); };
       ctx.save();
       ctx.font = Math.round(10 * py) + 'px sans-serif';
@@ -646,32 +664,35 @@
         ctx.globalAlpha = Math.max(fade, 0.6);
         ctx.fillStyle = color;
         ctx.textBaseline = b.bull ? 'top' : 'bottom';
-        ctx.fillText(b.label, left + 2 * px, b.bull ? Math.max(yt, yb) + 2 * py : Math.min(yt, yb) - 2 * py);
+        const label = higher ? higher.tf + " " + b.label + " · " + b.bottom + "–" + b.top : b.label;
+        ctx.fillText(label, left + 2 * px, b.bull ? Math.max(yt, yb) + 2 * py : Math.min(yt, yb) - 2 * py);
       });
       ctx.restore();
     }
 
-    function paintFairValueGaps(scope, gaps) {
+    function paintFairValueGaps(scope, gaps, higher) {
       const { context: ctx, horizontalPixelRatio: px, verticalPixelRatio: py } = scope;
       const ts = chart.timeScale();
       ctx.save();
       ctx.lineWidth = px;
-      for (const gap of gaps) {
-        const start = ts.timeToCoordinate(gap.t);
-        const end = ts.timeToCoordinate(gap.to_t);
-        const flip = gap.flip_t == null ? end : ts.timeToCoordinate(gap.flip_t);
+      const x = higher ? (time) => higherBoxX(time, higher.end) : (time) => ts.timeToCoordinate(time);
+      for (const [i, gap] of gaps.entries()) {
+        const start = x(gap.t);
+        const end = x(gap.to_t);
+        const flip = gap.flip_t == null ? end : x(gap.flip_t);
         const top = candles.priceToCoordinate(gap.top_y);
         const bottom = candles.priceToCoordinate(gap.bottom_y);
         const mid = candles.priceToCoordinate(gap.mid_y);
         if ([start, end, flip, top, bottom, mid].some((v) => v == null)) continue;
-        const color = gap.bull ? '#3489d1' : '#a05ecf';
+        const color = higher ? (gap.bull ? c.hit : c.accent) : (gap.bull ? '#3489d1' : '#a05ecf');
         const y = Math.round(Math.min(top, bottom) * py) + 0.5;
         const height = Math.max(py, Math.round(Math.abs(bottom - top) * py));
         const middle = Math.round(mid * py) + 0.5;
 
         function segment(from, to, flipped) {
           const left = Math.round(from * px) + 0.5;
-          const width = Math.round(to * px) - Math.round(from * px);
+          const width = (higher && from === to && start === end)
+            ? 2 * px : Math.round(to * px) - Math.round(from * px);
           if (width <= 0) return;
           ctx.fillStyle = alpha(color, flipped ? 0.07 : 0.16);
           ctx.strokeStyle = color;
@@ -696,6 +717,13 @@
         }
         segment(start, flip, false);
         if (gap.flip_t != null) segment(flip, end, true);
+        if (higher && i >= gaps.length - 5) {
+          ctx.font = Math.round(10 * py) + 'px sans-serif';
+          ctx.textBaseline = 'bottom';
+          ctx.fillStyle = color;
+          ctx.fillText(higher.tf + ' FVG · ' + gap.label + ' · ' + gap.bottom + '–' + gap.top,
+            (start + 2) * px, y - 2 * py);
+        }
       }
       ctx.restore();
     }

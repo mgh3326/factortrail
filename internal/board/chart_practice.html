@@ -16,6 +16,8 @@
     <input type="hidden" name="market" value="{{.Market}}">
     <input type="hidden" name="symbol" value="{{.Symbol}}">
     <input type="hidden" name="tf" value="{{.TF}}">
+    {{if or .Practice.HTF.Selected .Practice.HTF.On}}<input type="hidden" name="htf" value="{{.Practice.HTF.TF}}">{{end}}
+    {{if .Practice.HTF.On}}<input type="hidden" name="htf_boxes" value="1">{{end}}
     <label for="practice-jump">이동 시각 (KST)</label>
     <input id="practice-jump" type="datetime-local" name="jump" value="{{.Practice.CursorText}}" required>
     <button>이동</button>
@@ -45,6 +47,23 @@
     <label class="chart-toggle"><input type="checkbox" class="chart-fakeout-toggle"> 거짓 돌파</label>
     <label class="chart-toggle"><input type="checkbox" class="chart-liquidity-toggle"> 유동성</label>
   </div>
+  {{with $.Practice.HTF}}
+  {{if .Choices}}
+  <form class="chart-tools chart-overlays" method="get" action="/symbol/chart" aria-label="상위봉 박스">
+    <input type="hidden" name="practice" value="1">
+    <input type="hidden" name="market" value="{{$.Market}}">
+    <input type="hidden" name="symbol" value="{{$.Symbol}}">
+    <input type="hidden" name="tf" value="{{$.TF}}">
+    <input type="hidden" name="cursor" value="{{$.Practice.Cursor}}">
+    {{with $.Practice.CutoffText}}<input type="hidden" name="cutoff" value="{{.}}">{{end}}
+    <label>상위 시간 단위 <select name="htf">
+      {{range .Choices}}<option value="{{.}}"{{if eq . $.Practice.HTF.TF}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    <label class="chart-toggle"><input type="checkbox" name="htf_boxes" value="1"{{if .On}} checked{{end}}> 상위봉 박스</label>
+    <button>적용</button>
+  </form>
+  {{end}}
+  {{end}}
   {{template "chart-liquidity-legend"}}
   <div class="chart-data" hidden>{{.SeedJSON}}</div>
   {{end}}
