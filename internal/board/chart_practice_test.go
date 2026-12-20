@@ -275,7 +275,7 @@ func TestPracticeChartSavesAtCursorAndGradesOnReplayOrDemand(t *testing.T) {
 	page := request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
 	requireText(t, page, "data-outcome=\"pending\"", "&lt;연습&gt;")
 	demand := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
-	requireText(t, demand, "data-outcome=\"touched_bottom\"", "접촉률 100.0%")
+	requireText(t, demand, `data-outcome="pending"`, "판정 0건")
 	if got := chartJSON(t, demand).LastT; got != practiceSlot(1) {
 		t.Fatalf("on-demand result advanced chart to %d", got)
 	}

@@ -133,7 +133,9 @@ func TestPracticeChannelSavesAndRendersBothOutcomes(t *testing.T) {
 			page = request(t, h, http.MethodGet, rec.Header().Get("Location"), false, http.StatusOK)
 			requireText(t, page, `data-outcome="pending"`, "concept=channel")
 			rejectText(t, page, "실현 합계")
-			result := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+			atSave := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+			requireText(t, atSave, `data-outcome="pending"`)
+			result := request(t, h, http.MethodGet, practicePageLink(t, atSave, "끝으로"), false, http.StatusOK)
 			requireText(t, result, `data-outcome="tp1_then_stop"`, "첫 절반 청산 "+tc.target+" · "+tc.firstR+"R",
 				"둘째 절반 청산 "+tc.entry+" · 0.00R", "실현 합계 "+tc.firstR+"R")
 		})

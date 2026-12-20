@@ -111,7 +111,9 @@ func TestPracticeDoubleSaveAndReveal(t *testing.T) {
 	if strings.Contains(page, "탐지 결과 ·") {
 		t.Fatal("answer shown before reveal")
 	}
-	demand := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+	atSave := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+	requireText(t, atSave, `data-outcome="pending"`)
+	demand := request(t, h, http.MethodGet, practicePageLink(t, atSave, "다음 5봉"), false, http.StatusOK)
 	requireText(t, demand, "탐지 결과 · 일치하는 패턴 없음", "돌파 다음 봉 · 돌파 미체결", "넥라인 되돌림 지정가 (선택) · 리테스트 미체결")
 	for _, contact := range []string{"상단 접촉", "중간 접촉", "하단 접촉", "종가 이탈"} {
 		if strings.Contains(demand, contact) {
