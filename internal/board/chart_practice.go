@@ -897,32 +897,29 @@ func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow
 	if row.Double != nil {
 		deadline += chartseries.DoubleRetestBars
 	}
+	if step <= 0 {
+		return nil
+	}
+	until := practiceEarlier(anchor.AddDate(0, 0, practiceHistoryDays(row.Market, row.TF, deadline)), now)
 	if row.Market == "binance" {
-		until := anchor.Add(time.Duration(deadline+1) * step)
-		klines, err := s.binance.ClosedUntil(ctx, row.Symbol, row.TF, practiceEarlier(until, now), min(deadline+1, binancepublic.MaxCount))
+		until = practiceEarlier(anchor.Add(time.Duration(deadline+1)*step), until)
+		klines, err := s.binance.ClosedUntil(ctx, row.Symbol, row.TF, until, min(deadline+1, binancepublic.MaxCount))
 		if err != nil {
 			return nil
 		}
 		return closedPracticeBars(binanceChartBars(klines), now)
 	}
-	// Upbit trades round the clock; kr and us have seven 1h bars or two 4h
-	// bars a session.
-	days := deadline*int(step/time.Hour)/24 + 2
-	if row.TF == "1d" || row.Market != "upbit" {
-		days = 2*deadline + 14
-		switch row.TF {
-		case "1h":
-			days = deadline/2 + 14
-		case "4h":
-			days = deadline + 14
-		}
-	}
-	until := practiceEarlier(anchor.AddDate(0, 0, days), now)
 	// The chart cache is keyed by chart window start, while this read has a
 	// row-specific end. Keep these reads out of the live chart cache.
 	s.reads = nil
 	in, _, _ := s.marketBars(ctx, &v, row.Market, row.Symbol, row.TF, anchor, until, now, true)
 	return closedPracticeBars(in.bars, now)
+}
+
+func practiceHistoryDays(market, tf string, deadline int) int {
+	const minutesPerDay = 24 * 60
+	minutes := deadline * int(chartMarketStep(market, tf)/time.Minute)
+	return (minutes+minutesPerDay-1)/minutesPerDay + 2
 }
 
 func practiceEarlier(a, b time.Time) time.Time {

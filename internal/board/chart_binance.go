@@ -20,7 +20,10 @@ const binanceNoPivotNote = "바이낸스 현물 마감 봉에서 계산한 확�
 func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf string, days int, now time.Time, warmup bool) (chartInput, bool) {
 	view.Source = binanceSourceLabel
 	displayCount := topdown.BinanceCount(tf, days)
-	klines, err := s.binance.ClosedUntil(ctx, symbol, tf, now, displayCount)
+	if tf == "15m" {
+		displayCount = min(days*int(24*time.Hour/topdown.Step("binance", "15m")), chartMaxSlot)
+	}
+	klines, err := s.binanceChartWindow(ctx, symbol, tf, now, displayCount)
 	if err != nil {
 		view.Err = "바이낸스 현물 봉을 불러오지 못했습니다"
 		return chartInput{}, false
@@ -66,6 +69,29 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 	in.patterns = chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
 	in.series, in.swings = series, detection.Pivots
 	return in, true
+}
+
+// binanceChartWindow fetches disjoint pages by their exclusive end, oldest first.
+func (s server) binanceChartWindow(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	if count <= binancepublic.MaxCount {
+		return s.binance.ClosedUntil(ctx, symbol, tf, cutoff, count)
+	}
+
+	step := topdown.Step("binance", tf)
+	from := cutoff.UTC().Truncate(step).Add(-time.Duration(count) * step)
+	rows := make([]binancepublic.Kline, 0, count)
+	for remaining := count; remaining > 0; {
+		size := min(remaining, binancepublic.MaxCount)
+		end := from.Add(time.Duration(size) * step)
+		page, err := s.binance.ClosedUntil(ctx, symbol, tf, end, size)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page...)
+		from = end
+		remaining -= size
+	}
+	return rows, nil
 }
 
 // binanceChartBars is topdown.BinanceBars with the volumes the panes draw.

@@ -154,6 +154,9 @@ func (p *Postgres) ReadChart(ctx context.Context, q chartseries.Request) (charts
 		}
 		return chartseries.Result{Source: chartseries.Database, Reasons: []string{reason}}, nil
 	}
+	if q.TF == "15m" {
+		out.Bars = slices.DeleteFunc(out.Bars, func(b chartseries.Bar) bool { return !b.Complete })
+	}
 	return out, err
 }
 

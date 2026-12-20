@@ -103,6 +103,16 @@ func (r *Reader) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time
 	// that dropping it still leaves count bars.
 	q.Set("endTime", strconv.FormatInt(cutoff.UnixMilli(), 10))
 	q.Set("limit", strconv.Itoa(count+1))
+	var start, end time.Time
+	if tf == "15m" {
+		// The board pages through fixed, disjoint windows of closed slots.
+		// Bound both ends so a sparse page cannot borrow an older candle.
+		end = cutoff.UTC().Truncate(step)
+		start = end.Add(-time.Duration(count) * step)
+		q.Set("startTime", strconv.FormatInt(start.UnixMilli(), 10))
+		q.Set("endTime", strconv.FormatInt(end.UnixMilli()-1, 10))
+		q.Set("limit", strconv.Itoa(count))
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+klinesPath+"?"+q.Encode(), nil)
 	if err != nil {
 		return nil, ErrUnavailable
@@ -126,7 +136,7 @@ func (r *Reader) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time
 	}
 	closed := all[:0:0]
 	for _, k := range all {
-		if !k.Close.After(cutoff) {
+		if !k.Open.Before(start) && !k.Close.After(cutoff) && (end.IsZero() || k.Open.Before(end)) {
 			closed = append(closed, k)
 		}
 	}

@@ -3,6 +3,7 @@ package chartseries
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/observe"
@@ -420,11 +421,17 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 			bars = Daily(q, rows)
 		} else {
 			step := time.Hour
-			if q.TF == "4h" {
+			switch q.TF {
+			case "15m":
+				step = 15 * time.Minute
+			case "4h":
 				step = 4 * time.Hour
 			}
 			bars, _ = Aggregate(q, rows, step, coverage[venue], time.Time{})
-			if q.TF == "12h" {
+			switch q.TF {
+			case "15m":
+				bars = slices.DeleteFunc(bars, func(b Bar) bool { return !b.Complete })
+			case "12h":
 				bars = FoldCompleteHours(q, bars)
 			}
 		}

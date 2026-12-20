@@ -308,3 +308,33 @@ func TestFillwireFourAndTwelveHourAggregateMinutes(t *testing.T) {
 		})
 	}
 }
+
+func TestFillwireFifteenMinuteBucketsRequireCompleteEvidence(t *testing.T) {
+	start := at("2026-12-10T00:15:00Z")
+	src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
+		if query.Interval != chartapi.Interval1m {
+			t.Fatalf("interval = %s", query.Interval)
+		}
+		var rows []chartapi.BarStatus
+		for i := range 45 {
+			if i == 20 {
+				continue
+			}
+			rows = append(rows, chartapi.BarStatus{Time: start.Add(time.Duration(i) * time.Minute),
+				Status: chartapi.StatusConfirmed, Bar: &chartapi.Bar{Open: "2", High: "4", Low: "1", Close: "3", Volume: "0.5"}})
+		}
+		rows[0].Bar.Open, rows[7].Bar.High, rows[8].Bar.Low, rows[14].Bar.Close = "3", "6", "0.5", "4"
+		return chartapi.Response{Bars: rows}, nil
+	})}
+	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "15m",
+		From: start, Until: start.Add(45 * time.Minute), AsOf: start.Add(44 * time.Minute)}
+	result, err := src.ReadChart(context.Background(), q)
+	if err != nil || len(result.Bars) != 1 {
+		t.Fatalf("bars = %+v, err = %v", result.Bars, err)
+	}
+	bar := result.Bars[0]
+	if !bar.At.Equal(start) || !bar.End.Equal(start.Add(15*time.Minute)) || !bar.Complete || bar.Present != 15 ||
+		bar.Open != "3" || bar.High != "6" || bar.Low != "0.5" || bar.Close != "4" || bar.Volume != "7.5" {
+		t.Fatalf("unexpected 15m bar: %+v", bar)
+	}
+}

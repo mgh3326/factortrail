@@ -805,7 +805,7 @@ func TestBinanceTimeframeSwitchKeepsReplayNavigationPastCutoff(t *testing.T) {
 }
 
 func TestPracticeJumpAndSingleStepAcrossGap(t *testing.T) {
-	for _, tf := range []string{"1h", "4h"} {
+	for _, tf := range []string{"15m", "1h", "4h"} {
 		t.Run(tf, func(t *testing.T) {
 			step := chartStep(tf)
 			base := practiceBase.Truncate(step)
@@ -837,7 +837,7 @@ func TestPracticeJumpAndSingleStepAcrossGap(t *testing.T) {
 					}
 				}
 			}
-			for _, offset := range []time.Duration{2 * step, 3*step + 15*time.Minute} {
+			for _, offset := range []time.Duration{2 * step, 3*step + min(15*time.Minute, step/2)} {
 				chosen := base.Add(offset).In(kst).Format(practiceDateTime)
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, entry+"&jump="+url.QueryEscape(chosen), nil))
@@ -856,6 +856,10 @@ func TestPracticeJumpAndSingleStepAcrossGap(t *testing.T) {
 				check(next, 3)
 				prev := request(t, h, http.MethodGet, practicePageLink(t, next, "이전 봉"), false, http.StatusOK)
 				check(prev, 1)
+				for _, label := range []string{"다음 5봉", "끝으로"} {
+					last := request(t, h, http.MethodGet, practicePageLink(t, page, label), false, http.StatusOK)
+					check(last, 4)
+				}
 			}
 		})
 	}

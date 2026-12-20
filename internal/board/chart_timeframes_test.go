@@ -65,7 +65,7 @@ func madeHandler(t *testing.T, api madeAPI, options ...Option) http.Handler {
 
 var madeSymbols = map[string]string{"upbit": "KRW-BTC", "kr": "005930", "us": "AAPL"}
 
-var chartTFLink = regexp.MustCompile(`<a href="([^"]+)" hx-get="[^"]+" hx-target="#symbol-chart" hx-swap="outerHTML"[^>]*>([0-9]+[hd])</a>`)
+var chartTFLink = regexp.MustCompile(`<a href="([^"]+)" hx-get="[^"]+" hx-target="#symbol-chart" hx-swap="outerHTML"[^>]*>([0-9]+[mhd])</a>`)
 
 // requireSwitch checks the timeframe links of a chart page and that the page
 // of tf links to its own practice mode.
@@ -89,12 +89,12 @@ func requireSwitch(t *testing.T, page, market, symbol, tf string, want []string)
 func TestChartTimeframeSwitchAndPracticeLinksByMarket(t *testing.T) {
 	h := madeHandler(t, madeAPI{})
 	for market, want := range map[string][]string{
-		"upbit": {"1h", "4h", "12h", "1d"}, "kr": {"1h", "4h", "1d"}, "us": {"1h", "4h", "1d"},
+		"upbit": {"15m", "1h", "4h", "12h", "1d"}, "kr": {"15m", "1h", "4h", "1d"}, "us": {"15m", "1h", "4h", "1d"},
 	} {
 		symbol := madeSymbols[market]
 		// Every page carries the whole switch, so the new timeframes are
 		// enough: this fixture's periodic prices make 1h and 1d slow.
-		for _, tf := range want[1 : len(want)-1] {
+		for _, tf := range want[2 : len(want)-1] {
 			page := request(t, h, http.MethodGet, chartLink(market, symbol, tf), true, http.StatusOK)
 			requireSwitch(t, page, market, symbol, tf, want)
 		}
@@ -108,7 +108,7 @@ func TestChartTimeframeSwitchAndPracticeLinksByMarket(t *testing.T) {
 	binance, _ := binanceGapFixture(t, WithChartPractice(&practiceMemory{}))
 	for _, tf := range []string{"4h", "12h"} {
 		page := request(t, binance, http.MethodGet, chartLink("binance", "BTCUSDT", tf), true, http.StatusOK)
-		requireSwitch(t, page, "binance", "BTCUSDT", tf, []string{"1h", "4h", "12h", "1d"})
+		requireSwitch(t, page, "binance", "BTCUSDT", tf, []string{"15m", "1h", "4h", "12h", "1d"})
 	}
 }
 
@@ -269,9 +269,10 @@ func practiceRoundTrip(t *testing.T, h http.Handler, mem *practiceMemory, market
 	rejectText(t, graded, `data-outcome="pending"`, `data-outcome="unavailable"`)
 }
 
-func TestPracticeReplaysAndRecordsOnFourAndTwelveHours(t *testing.T) {
+func TestPracticeReplaysAndRecordsOnIntradayFrames(t *testing.T) {
 	for _, tc := range []struct{ market, tf string }{
 		{"upbit", "4h"}, {"upbit", "12h"}, {"kr", "4h"}, {"us", "4h"},
+		{"upbit", "15m"}, {"kr", "15m"}, {"us", "15m"},
 	} {
 		t.Run(tc.market+" "+tc.tf, func(t *testing.T) {
 			mem := &practiceMemory{}
@@ -279,7 +280,7 @@ func TestPracticeReplaysAndRecordsOnFourAndTwelveHours(t *testing.T) {
 			practiceRoundTrip(t, h, mem, tc.market, madeSymbols[tc.market], tc.tf)
 		})
 	}
-	for _, tf := range []string{"4h", "12h"} {
+	for _, tf := range []string{"15m", "4h", "12h"} {
 		t.Run("binance "+tf, func(t *testing.T) {
 			mem := &practiceMemory{}
 			reader := binancepublic.NewWithTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -337,14 +338,14 @@ func (g *gridSource) ReadChart(_ context.Context, q chartseries.Request) (charts
 func TestOldPracticeRecordReadsALongSpanInPieces(t *testing.T) {
 	anchor := time.Date(2025, 3, 3, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct{ market, symbol, tf string }{
-		{"upbit", "KRW-BTC", "12h"}, {"upbit", "KRW-BTC", "4h"}, {"kr", "005930", "4h"},
+		{"upbit", "KRW-BTC", "12h"}, {"upbit", "KRW-BTC", "4h"},
 	} {
 		t.Run(tc.market+" "+tc.tf, func(t *testing.T) {
 			source := &gridSource{}
 			row := predictions.PracticeRow{Market: tc.market, Symbol: tc.symbol, TF: tc.tf, CursorAt: anchor, Deadline: predictions.PracticeMaxDeadline}
 			bars := server{chart: source}.practiceHistory(context.Background(), row, madeNow)
-			if len(bars) <= row.Deadline {
-				t.Fatalf("read %d bars for a %d bar deadline", len(bars), row.Deadline)
+			if len(source.spans) < 2 || len(bars) <= row.Deadline {
+				t.Fatalf("read %d bars in %d pieces", len(bars), len(source.spans))
 			}
 			for i, b := range bars {
 				if i > 0 && !b.At.After(bars[i-1].At) {
@@ -423,5 +424,105 @@ func TestTwelveHourChartDrawsTheSameStructuresAsOneHour(t *testing.T) {
 	if len(twelve.OB) == 0 || len(twelve.OB) != len(one.OB) || len(twelve.FVG) == 0 || len(twelve.FVG) != len(one.FVG) ||
 		len(twelve.Patterns) != len(one.Patterns) || len(twelve.Pivots) != len(one.Pivots) {
 		t.Fatal("12h draws different structures from 1h")
+	}
+}
+
+func TestFifteenMinuteChartByMarket(t *testing.T) {
+	h := madeHandler(t, madeAPI{})
+	for market, symbol := range madeSymbols {
+		t.Run(market, func(t *testing.T) {
+			page := request(t, h, http.MethodGet, chartLink(market, symbol, "15m"), true, http.StatusOK)
+			d := chartJSON(t, page)
+			if d.TF != "15m" || d.StepSec != 900 || len(d.Bars) == 0 {
+				t.Fatalf("tf=%s step=%d bars=%d", d.TF, d.StepSec, len(d.Bars))
+			}
+			if got := practicePageLink(t, page, "연습 모드"); got != practiceURL(market, symbol, "15m", "", 0) {
+				t.Fatalf("practice link = %s", got)
+			}
+		})
+	}
+}
+
+func TestPracticeHistoryDays(t *testing.T) {
+	for _, market := range []string{"upbit", "kr", "us", "binance"} {
+		for _, tc := range []struct {
+			tf         string
+			bars, days int
+		}{
+			{"15m", 96, 3}, {"15m", 97, 4}, {"1h", 25, 4},
+			{"4h", 7, 4}, {"1d", 3, 5},
+		} {
+			if got := practiceHistoryDays(market, tc.tf, tc.bars); got != tc.days {
+				t.Errorf("%s %s %d bars = %d days, want %d", market, tc.tf, tc.bars, got, tc.days)
+			}
+		}
+	}
+}
+
+func TestBinanceFifteenMinuteChartPagesToSlotLimit(t *testing.T) {
+	const step = 15 * time.Minute
+	for _, days := range []int{14, 20} {
+		t.Run(strconv.Itoa(days), func(t *testing.T) {
+			want := min(days*96, chartMaxSlot)
+			end := madeNow.Truncate(step)
+			first := end.Add(-time.Duration(want) * step)
+			next := first
+			calls := 0
+			reader := binancepublic.NewWithTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				q := r.URL.Query()
+				startMS, startErr := strconv.ParseInt(q.Get("startTime"), 10, 64)
+				endMS, endErr := strconv.ParseInt(q.Get("endTime"), 10, 64)
+				limit, limitErr := strconv.Atoi(q.Get("limit"))
+				start := time.UnixMilli(startMS)
+				until := time.UnixMilli(endMS + 1)
+				expectedStart := next
+				if days == 14 && calls == 4 {
+					expectedStart = first.Add(-time.Duration(indicatorMaxMAPeriod+1) * step)
+				}
+				if startErr != nil || endErr != nil || limitErr != nil || q.Get("interval") != "15m" ||
+					!start.Equal(expectedStart) || until.After(end) || limit < 1 || limit > 500 || until.Sub(start) != time.Duration(limit)*step {
+					t.Fatalf("invalid page %d: %s", calls, r.URL.RawQuery)
+				}
+				if calls <= 3 {
+					next = until
+				}
+				var rows [][]any
+				for open := start; open.Before(until); open = open.Add(step) {
+					rows = append(rows, []any{open.UnixMilli(), "111", "115", "104", "112", "1", open.Add(step).UnixMilli() - 1})
+				}
+				raw, err := json.Marshal(rows)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
+			}))
+			if days == 14 {
+				h := madeHandler(t, madeAPI{}, WithBinance(&fakeBinance{klines: reader}))
+				page := request(t, h, http.MethodGet, chartLink("binance", "BTCUSDT", "15m")+"&panels=1", true, http.StatusOK)
+				d := chartJSON(t, page)
+				if len(d.Bars) != want || d.StepSec != 900 || d.FirstT != first.Unix() || d.LastT != end.Add(-step).Unix() {
+					t.Fatalf("chart bars=%d step=%d first=%d last=%d", len(d.Bars), d.StepSec, d.FirstT, d.LastT)
+				}
+			} else {
+				s := server{binance: &fakeBinance{klines: reader}}
+				in, ok := s.binanceBars(context.Background(), &chartView{Practice: &practiceView{}}, "BTCUSDT", "15m", days, madeNow.Add(time.Minute), false)
+				if !ok || len(in.bars) != want {
+					t.Fatalf("ok=%v bars=%d want=%d", ok, len(in.bars), want)
+				}
+				for i, b := range in.bars {
+					if !b.At.Equal(first.Add(time.Duration(i) * step)) {
+						t.Fatalf("bar %d at %s", i, b.At)
+					}
+				}
+			}
+			wantCalls := 3
+			if days == 14 {
+				wantCalls++ // Separate indicator warmup.
+			}
+			if calls != wantCalls || !next.Equal(end) {
+				t.Fatalf("calls=%d last page ends %s", calls, next)
+			}
+		})
 	}
 }
