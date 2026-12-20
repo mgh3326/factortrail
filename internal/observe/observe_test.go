@@ -262,6 +262,9 @@ func (f fakeUpstream) RetroPositions(context.Context, *autotrader.RetroPositions
 func (f fakeUpstream) MockExperiments(context.Context, *autotrader.MockExperimentsParams) (autotrader.Result, error) {
 	return nil, f.err
 }
+func (f fakeUpstream) MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	return nil, f.err
+}
 func (f fakeUpstream) GetBars(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error) {
 	return nil, f.err
 }
@@ -301,6 +304,9 @@ func TestUpstreamFailuresAreCountedAndOnlyOperatorFaultsReported(t *testing.T) {
 	if _, err := u.RetroTrades(context.Background(), &autotrader.RetroTradesParams{}); err != nil {
 		t.Fatalf("retro_trades success path returned %v", err)
 	}
+	if _, err := u.MockRoundTrips(context.Background(), &autotrader.MockRoundTripsParams{}); err != nil {
+		t.Fatalf("mock_round_trips success path returned %v", err)
+	}
 	e.Flush(time.Second)
 
 	events := rec.sent()
@@ -317,6 +323,7 @@ func TestUpstreamFailuresAreCountedAndOnlyOperatorFaultsReported(t *testing.T) {
 		`factortrail_upstream_requests_total{operation="retro_day",outcome="upstream_unavailable"} 1`,
 		`factortrail_upstream_requests_total{operation="mock_experiments",outcome="validation_error"} 1`,
 		`factortrail_upstream_requests_total{operation="get_bars",outcome="ok"} 1`,
+		`factortrail_upstream_requests_total{operation="mock_round_trips",outcome="ok"} 1`,
 		`factortrail_upstream_requests_total{operation="retro_trades",outcome="ok"} 1`,
 	} {
 		if !strings.Contains(body, want) {
