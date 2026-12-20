@@ -9,6 +9,7 @@ import (
 // each reached state. WidthPct is a fraction, with nil for a zero midpoint.
 type jFVG struct {
 	Practice   *practiceBoxPrices `json:"practice,omitempty"`
+	Label      string             `json:"label,omitempty"`
 	Rule       string             `json:"rule"`
 	Bull       bool               `json:"bull"`
 	T          int64              `json:"t"`
@@ -87,13 +88,20 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 	}
 }
 
+func fvgLabels(bull bool) [fvgStateCount]string {
+	labels := [fvgStateCount]string{"미접촉", "상단 접촉", "중간 접촉", "하단 접촉", "종가 이탈", "손절 도달", "반대편 재접촉"}
+	if !bull {
+		labels[fvgTouchedTop], labels[fvgTouchedBottom] = labels[fvgTouchedBottom], labels[fvgTouchedTop]
+	}
+	return labels
+}
+
 func fvgRow(g fairValueGap, j jFVG) chartFVGRow {
 	atKST := func(at time.Time) string { return at.In(kst).Format("01-02 15:04") + " KST" }
-	labels := [fvgStateCount]string{"미접촉", "상단 접촉", "중간 접촉", "하단 접촉", "종가 이탈", "손절 도달", "반대편 재접촉"}
+	labels := fvgLabels(g.Bull)
 	side, kind := "상승", "bull"
 	if !g.Bull {
 		side, kind = "하락", "bear"
-		labels[fvgTouchedTop], labels[fvgTouchedBottom] = labels[fvgTouchedBottom], labels[fvgTouchedTop]
 	}
 	row := chartFVGRow{
 		Kind: kind, Side: side, Confirmed: atKST(g.Confirmed),

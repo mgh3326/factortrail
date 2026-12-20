@@ -38,6 +38,8 @@ const practiceDateTime = "2006-01-02T15:04"
 const maxPracticeForm = 16 << 10
 
 type practiceView struct {
+	HTF                                       practiceHTF
+	CutoffText                                string
 	Exit, Save, Previous, Next, NextFive, End string
 	Structure                                 string
 	Cursor, CursorText                        string
@@ -143,7 +145,7 @@ func practiceJumpURL(market, symbol, tf string, bar chartBar) string {
 }
 
 func (p *practiceView) replayURL(market, symbol, tf, cursor string, evaluate int64) string {
-	return practiceWindowURL(market, symbol, tf, cursor, evaluate, p.cutoff)
+	return p.HTF.carry(practiceWindowURL(market, symbol, tf, cursor, evaluate, p.cutoff))
 }
 
 func practiceIndex(bars []chartBar, at time.Time) int { return topdown.BarIndex(bars, at) }
@@ -407,7 +409,11 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			readUntil = practiceEarlier(at, now)
 		}
 	}
-	p := &practiceView{Exit: chartLink(market, symbol, tf), cutoff: readUntil, Message: jumpErr}
+	p := &practiceView{Exit: chartLink(market, symbol, tf), cutoff: readUntil, Message: jumpErr,
+		HTF: practiceHigherTimeframe(market, tf, q)}
+	if !readUntil.IsZero() {
+		p.CutoffText = strconv.FormatInt(readUntil.Unix(), 10)
+	}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p}
 	in := s.practiceInputUntil(ctx, &v, now, readUntil)
 	if len(in.bars) == 0 {
@@ -434,7 +440,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		if i < 0 {
 			unavailable = true
 		} else {
-			http.Redirect(w, r, practiceJumpURL(market, symbol, tf, in.bars[i]), http.StatusSeeOther)
+			http.Redirect(w, r, p.HTF.carry(practiceJumpURL(market, symbol, tf, in.bars[i])), http.StatusSeeOther)
 			return
 		}
 	case q.Get("start") != "":
@@ -466,7 +472,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	cursor := in.bars[index]
 	p.Cursor, p.CursorText = practiceBarTime(cursor), cursor.End.In(kst).Format(practiceDateTime)
 	if index > 0 {
-		p.Previous = practiceJumpURL(market, symbol, tf, in.bars[index-1])
+		p.Previous = p.HTF.carry(practiceJumpURL(market, symbol, tf, in.bars[index-1]))
 	}
 	linkCutoff := cursor.End
 	if q.Get("cutoff") != "" {
@@ -478,7 +484,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		if chartMarketStep(market, t.TF) == 0 {
 			continue
 		}
-		v.Switch = append(v.Switch, chartSwitch{Label: t.Label, URL: practiceTimeframeURL(market, symbol, t.TF, cursor.At, linkCutoff), Active: t.TF == tf})
+		v.Switch = append(v.Switch, chartSwitch{Label: t.Label, URL: p.HTF.carry(practiceTimeframeURL(market, symbol, t.TF, cursor.At, linkCutoff)), Active: t.TF == tf})
 	}
 	if _, ok := s.practice.(structurePracticeStore); ok {
 		p.Structure = structureURL(market, symbol, tf, p.Cursor, p.Cursor)
@@ -508,15 +514,15 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	}
 	if i := practiceIndex(navBars, cursor.At); i >= 0 && i < len(navBars) && navBars[i].At.Equal(cursor.At) {
 		if i+1 < len(navBars) {
-			p.Next = practiceJumpURL(market, symbol, tf, navBars[i+1])
+			p.Next = p.HTF.carry(practiceJumpURL(market, symbol, tf, navBars[i+1]))
 		}
 		if i < len(navBars)-1 {
-			p.NextFive = practiceJumpURL(market, symbol, tf, navBars[min(i+5, len(navBars)-1)])
+			p.NextFive = p.HTF.carry(practiceJumpURL(market, symbol, tf, navBars[min(i+5, len(navBars)-1)]))
 		}
 	}
 	if len(endBars) > 0 {
 		if last := endBars[len(endBars)-1]; last.At.After(cursor.At) {
-			p.End = practiceJumpURL(market, symbol, tf, last)
+			p.End = p.HTF.carry(practiceJumpURL(market, symbol, tf, last))
 		}
 	}
 
@@ -608,6 +614,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 
 	evaluate, _ := strconv.ParseInt(q.Get("evaluate"), 10, 64)
 	s.loadPracticeRecords(ctx, &v, in, cursor.End, now, evaluate)
+	s.addPracticeHTF(ctx, &v, cursor.End)
 	s.renderChart(w, r, v, status)
 }
 
@@ -807,7 +814,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		record := practiceRecord{PracticeRow: row,
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
-			Evaluate: practiceWindowURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID, cutoff),
+			Evaluate: p.HTF.carry(practiceWindowURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID, cutoff)),
 		}
 		if row.Channel != nil {
 			record.ChannelResult = observePracticeChannel(row, bars, cutoff)
