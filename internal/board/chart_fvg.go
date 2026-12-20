@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"math/big"
 	"time"
 )
@@ -41,8 +42,15 @@ type fairValueGap struct {
 }
 
 func fairValueGapsV1(bars []fvgBar, pivots []obPivot) []fairValueGap {
+	return fairValueGapsV1Context(context.Background(), bars, pivots)
+}
+
+func fairValueGapsV1Context(ctx context.Context, bars []fvgBar, pivots []obPivot) []fairValueGap {
 	var gaps []fairValueGap
 	for i := 0; i+2 < len(bars); i++ {
+		if ctx.Err() != nil {
+			return nil
+		}
 		a, b, c := bars[i], bars[i+1], bars[i+2]
 		if !a.OK || !b.OK || !c.OK || !a.Closed || !b.Closed || !c.Closed || !b.Follows || !c.Follows {
 			continue
@@ -65,7 +73,10 @@ func fairValueGapsV1(bars []fvgBar, pivots []obPivot) []fairValueGap {
 		gap.Stop, gap.StopAt = fvgStop(bars, pivots, i, gap)
 		gap.T1 = fvgImpulseTarget(gap, bars[i:])
 		gap.First[fvgUntouched] = gap.Confirmed
-		gap.walk(bars[i+3:])
+		gap.walk(ctx, bars[i+3:])
+		if ctx.Err() != nil {
+			return nil
+		}
 		gaps = append(gaps, gap)
 	}
 	return gaps
@@ -147,12 +158,15 @@ func fvgStop(bars []fvgBar, pivots []obPivot, slot int, gap fairValueGap) (*big.
 	return stop, at
 }
 
-func (g *fairValueGap) walk(bars []fvgBar) {
+func (g *fairValueGap) walk(ctx context.Context, bars []fvgBar) {
 	near, far := g.Top, g.Bottom
 	if !g.Bull {
 		near, far = g.Bottom, g.Top
 	}
 	for _, b := range bars {
+		if ctx.Err() != nil {
+			return
+		}
 		if !b.Closed || !b.OK || !b.CloseAt.After(g.Confirmed) {
 			continue
 		}

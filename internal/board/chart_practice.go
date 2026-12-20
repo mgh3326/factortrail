@@ -394,8 +394,9 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var readUntil time.Time
-	if q.Get("start") == "" && q.Get("cutoff") != "" {
-		if seconds, err := strconv.ParseInt(q.Get("cutoff"), 10, 64); err == nil {
+	// The cutoff bounds the read; start can then select a bar in that window.
+	if cutoff := q.Get("cutoff"); cutoff != "" {
+		if seconds, err := strconv.ParseInt(cutoff, 10, 64); err == nil {
 			readUntil = time.Unix(seconds, 0)
 		}
 	}

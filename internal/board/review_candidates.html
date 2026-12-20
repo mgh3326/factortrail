@@ -1,0 +1,46 @@
+{{define "review-candidates-page"}}
+{{template "start" "복기 후보"}}
+<h1>복기 후보</h1>
+<p>바이낸스 현물 · {{.Rule}}. 상위봉 구간의 첫 접촉부터 24시간 안에 하위봉이 같은 방향으로 유동성을 스윕하고 종가가 회복한 자리입니다. 첫 접촉과 스윕은 봉 시작 시각 기준으로 선택 기간에 포함되어야 합니다. 꼬리는 구간 안이나 구간 바깥쪽으로 구간 높이 이내에 닿아야 합니다.</p>
+<p class="muted">조회 시점까지 마감한 봉만 사용합니다. 구간 상태는 선택 기간에 시작한 마지막 마감 상위봉까지 반영합니다. 형성 확인에 필요한 이전 봉을 포함해 시간 단위별로 최대 {{.BarLimit}}개 봉을 조회합니다. 가격 단위는 USDT입니다.</p>
+<form action="/review-candidates" method="get">
+  <label>시작 <input name="from" value="{{.FromText}}"></label>
+  <label>종료 <input name="to" value="{{.ToText}}"></label>
+  <span class="muted">RFC3339 또는 KST 날짜·시각 (YYYY-MM-DDThh:mm)</span>
+  <label>방향 <select name="direction">
+    <option value="both" {{if eq .Direction "both"}}selected{{end}}>롱·숏</option>
+    <option value="long" {{if eq .Direction "long"}}selected{{end}}>롱</option>
+    <option value="short" {{if eq .Direction "short"}}selected{{end}}>숏</option>
+  </select></label>
+  <label>상위봉 <select name="higher">{{range .Timeframes}}
+    <option value="{{.TF}}" {{if eq .TF $.Higher}}selected{{end}}>{{.TF}}</option>
+  {{end}}</select></label>
+  <label>하위봉 <select name="lower">{{range .Timeframes}}
+    <option value="{{.TF}}" {{if eq .TF $.Lower}}selected{{end}}>{{.TF}}</option>
+  {{end}}</select></label>
+  <label>구간 <select name="kind">
+    <option value="both" {{if eq .Kind "both"}}selected{{end}}>FVG·OB</option>
+    <option value="fvg" {{if eq .Kind "fvg"}}selected{{end}}>FVG</option>
+    <option value="ob" {{if eq .Kind "ob"}}selected{{end}}>OB</option>
+  </select></label>
+  <button>조회</button>
+</form>
+<p>{{.FromText}} ~ {{.ToText}} · 상위봉 {{.Higher}} · 하위봉 {{.Lower}}</p>
+{{if .Note}}<p>{{.Note}}</p>{{end}}
+{{if .Rows}}
+<div class="order-table"><table>
+  <thead><tr><th>종목</th><th>구간</th><th>가격 범위</th><th>구간 상태</th><th>첫 접촉</th><th>스윕 시각</th><th>스윕 꼬리</th><th>회복 종가</th><th>방향</th><th>연습</th></tr></thead>
+  <tbody>{{range .Rows}}
+    <tr><td>{{.Symbol}}</td><td>{{.Kind}}</td><td>{{.Bottom}} – {{.Top}}</td><td>{{.State}}</td><td>{{.Touch}}</td><td>{{.Sweep}}</td><td>{{.Wick}}</td><td>{{.Close}}</td><td>{{.Direction}}</td><td><a href="{{.URL}}">스윕 직전부터 연습</a></td></tr>
+  {{end}}</tbody>
+</table></div>
+{{else}}<p>조건에 맞는 복기 후보가 없습니다.</p>{{end}}
+{{if .Failures}}
+<h2>읽지 못한 종목</h2>
+<div class="order-table"><table>
+  <thead><tr><th>종목</th><th>사유</th></tr></thead>
+  <tbody>{{range .Failures}}<tr><td>{{.Symbol}}</td><td>{{.Reason}}</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}
+{{template "end" .}}
+{{end}}
