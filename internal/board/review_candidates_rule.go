@@ -62,8 +62,13 @@ func combineReviewCandidates(window reviewWindow, gaps []fairValueGap, blocks []
 		match(reviewZone{"fvg", fvgStateKeys[gap.State], gap.Bull, gap.Bottom, gap.Top, gap.First[fvgTouchedTop]})
 	}
 	for _, block := range blocks {
-		// The detector orders the ladder from the approach edge to the far edge.
-		match(reviewZone{"ob", block.State, block.Bull, block.Bottom, block.Top, block.Ladder[0].TouchedAt})
+		var first time.Time
+		for _, level := range block.Ladder {
+			if at := level.TouchedAt; !at.IsZero() && (first.IsZero() || at.Before(first)) {
+				first = at
+			}
+		}
+		match(reviewZone{"ob", block.State, block.Bull, block.Bottom, block.Top, first})
 	}
 	return out
 }
