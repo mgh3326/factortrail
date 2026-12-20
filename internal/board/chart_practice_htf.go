@@ -8,9 +8,10 @@ import (
 )
 
 type practiceHTF struct {
-	Choices []string
-	TF      string
-	On      bool
+	Choices  []string
+	TF       string
+	On       bool
+	Selected bool
 }
 
 func practiceHigherTimeframe(market, tf string, q url.Values) practiceHTF {
@@ -30,13 +31,14 @@ func practiceHigherTimeframe(market, tf string, q url.Values) practiceHTF {
 	}
 	if selected := q.Get("htf"); slices.Contains(h.Choices, selected) {
 		h.TF = selected
+		h.Selected = true
 	}
 	h.On = q.Get("htf_boxes") == "1"
 	return h
 }
 
 func (h practiceHTF) carry(link string) string {
-	if h.TF != "" && (h.TF != "4h" || h.On) {
+	if h.Selected || h.On {
 		link += "&htf=" + h.TF
 	}
 	if h.On {
