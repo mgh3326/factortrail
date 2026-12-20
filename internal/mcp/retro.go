@@ -24,6 +24,7 @@ type Retro interface {
 	RetroScoreboard(context.Context, *autotrader.RetroScoreboardParams) (autotrader.Result, error)
 	RetroPositions(context.Context, *autotrader.RetroPositionsParams) (autotrader.Result, error)
 	MockExperiments(context.Context, *autotrader.MockExperimentsParams) (autotrader.Result, error)
+	MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error)
 	GetBars(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error)
 	DataGaps(context.Context, *autotrader.DataGapsParams) (autotrader.Result, error)
 	RetroTrades(context.Context, *autotrader.RetroTradesParams) (autotrader.Result, error)
@@ -80,6 +81,13 @@ type mockExperimentsIn struct {
 	StrategyID *string `json:"strategy_id,omitempty"`
 	Limit      *int    `json:"limit,omitempty"`
 	Cursor     *string `json:"cursor,omitempty"`
+}
+
+type mockRoundTripsIn struct {
+	StrategyID *string                               `json:"strategy_id,omitempty"`
+	Venue      *autotrader.MockRoundTripsParamsVenue `json:"venue,omitempty"`
+	Limit      *int                                  `json:"limit,omitempty"`
+	Cursor     *string                               `json:"cursor,omitempty"`
 }
 
 type getBarsIn struct {
@@ -292,6 +300,27 @@ func registerMockExperiments(s *gmcp.Server, b Retro) {
 		}),
 		func(ctx context.Context, b Retro, in mockExperimentsIn) (autotrader.Result, error) {
 			return b.MockExperiments(ctx, &autotrader.MockExperimentsParams{StrategyId: in.StrategyID, Limit: in.Limit, Cursor: in.Cursor})
+		})
+}
+
+func registerMockRoundTrips(s *gmcp.Server, b Retro) {
+	venue := strProp("Paper or demo venue.")
+	venue.Enum = []any{
+		string(autotrader.MockRoundTripsParamsVenueAlpacaPaper),
+		string(autotrader.MockRoundTripsParamsVenueAlpacaPaperCrypto),
+		string(autotrader.MockRoundTripsParamsVenueBinanceSpotDemo),
+		string(autotrader.MockRoundTripsParamsVenueBinanceFuturesDemo),
+	}
+	addRetroTool(s, b, "mock_round_trips",
+		"Mock strategy round trips on paper or demo venues, with leg details."+retroNote,
+		objectSchema(nil, map[string]*jsonschema.Schema{
+			"strategy_id": strProp("Strategy identifier."),
+			"venue":       venue,
+		}),
+		func(ctx context.Context, b Retro, in mockRoundTripsIn) (autotrader.Result, error) {
+			return b.MockRoundTrips(ctx, &autotrader.MockRoundTripsParams{
+				StrategyId: in.StrategyID, Venue: in.Venue, Limit: in.Limit, Cursor: in.Cursor,
+			})
 		})
 }
 

@@ -21,7 +21,7 @@ type tool struct {
 // profiles is the static profile table. A server starts with exactly one of
 // these; there is no dynamic filtering and no default profile.
 //
-// The retro profile holds eleven tools, each one operation of the pinned
+// The retro profile holds twelve tools, each one operation of the pinned
 // auto_trader retro/v1 contract; a tool's name is its operationId. Newer
 // contract operations for board consumers have no tool here.
 //
@@ -40,6 +40,7 @@ var retroTools = []tool{
 	{"retro_scoreboard", registerRetroScoreboard},
 	{"retro_positions", registerRetroPositions},
 	{"mock_experiments", registerMockExperiments},
+	{"mock_round_trips", registerMockRoundTrips},
 	{"get_bars", registerGetBars},
 	{"data_gaps", registerDataGaps},
 	{"retro_trades", registerRetroTrades},
