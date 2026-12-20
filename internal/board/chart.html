@@ -1,6 +1,6 @@
 {{define "chart-panel"}}
 {{if .TopDown}}{{template "chart-top-down" .}}{{else if .Structure}}{{template "chart-structure" .}}{{else if .Practice}}{{template "chart-practice" .}}{{else}}
-<section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}"{{if .HasPlot}} data-data-url="{{.DataURL}}"{{end}} aria-label="가격 차트">
+<section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}"{{if .HasPlot}} data-data-url="{{.DataURL}}"{{if .HoldingsURL}} data-holdings-url="{{.HoldingsURL}}"{{end}}{{end}} aria-label="가격 차트">
   <div class="chart-head">
     <h2>{{.Title}} · {{.TF}}</h2>
     {{with .PracticeURL}}<a href="{{.}}">연습 모드</a>{{end}}

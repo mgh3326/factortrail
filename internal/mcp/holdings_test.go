@@ -28,7 +28,7 @@ func TestHoldingsTool(t *testing.T) {
 				{"account":"9988776655","status":"error","error_class":"timeout","positions":[]}
 			]}`)
 		case "market=us":
-			fmt.Fprint(w, `{"market":"us","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[]}`)
+			fmt.Fprint(w, `{"market":"us","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":null,"accounts":[{"account":"private-us","status":"ok","positions":[{"symbol":"AAPL","quantity":"1"}]}]}`)
 		case "market=crypto":
 			w.WriteHeader(http.StatusNotFound)
 		default:
@@ -55,7 +55,7 @@ func TestHoldingsTool(t *testing.T) {
 
 	result := s.call(t, "holdings", map[string]any{"market": "kr", "symbol": "005930"})
 	got := decode[holdingsOutput](t, result)
-	if got.Market != "kr" || got.Skipped != 1 || len(got.Accounts) != 3 || got.CacheAgeSeconds != 12 || got.ReadAt.IsZero() {
+	if got.Market != "kr" || got.Skipped != 1 || len(got.Accounts) != 3 || got.CacheAgeSeconds == nil || *got.CacheAgeSeconds != 12 || got.ReadAt.IsZero() {
 		t.Fatalf("result = %+v", got)
 	}
 	first, second, failed := got.Accounts[0], got.Accounts[1], got.Accounts[2]
@@ -64,7 +64,7 @@ func TestHoldingsTool(t *testing.T) {
 		first.Positions[0].AverageCost == nil || *first.Positions[0].AverageCost != "189400.00" ||
 		second.Positions[0].Quantity == nil || *second.Positions[0].Quantity != "9007199254740993.01" ||
 		second.Positions[0].AverageCost != nil ||
-		first.CacheAgeSeconds != got.CacheAgeSeconds || !failed.ReadAt.Equal(got.ReadAt) ||
+		first.CacheAgeSeconds == nil || *first.CacheAgeSeconds != *got.CacheAgeSeconds || !failed.ReadAt.Equal(got.ReadAt) ||
 		failed.Status != "error" || failed.Positions != nil || failed.ErrorClass != "timeout" {
 		t.Fatalf("accounts = %+v", got.Accounts)
 	}
@@ -77,9 +77,10 @@ func TestHoldingsTool(t *testing.T) {
 	if defaults.Market != "kr" || len(defaults.Accounts) == 0 || len(defaults.Accounts[0].Positions) != 2 {
 		t.Fatalf("default result = %+v", defaults)
 	}
-	empty := decode[holdingsOutput](t, s.call(t, "holdings", map[string]any{"market": "us"}))
-	if empty.Accounts == nil || len(empty.Accounts) != 0 || !strings.Contains(empty.Note, "us") {
-		t.Fatalf("empty result = %+v", empty)
+	unknownAge := decode[holdingsOutput](t, s.call(t, "holdings", map[string]any{"market": "us"}))
+	if len(unknownAge.Accounts) != 1 || len(unknownAge.Accounts[0].Positions) != 1 || unknownAge.CacheAgeSeconds != nil ||
+		unknownAge.Accounts[0].CacheAgeSeconds != nil || !strings.Contains(unknownAge.Note, "unknown") {
+		t.Fatalf("result with unknown cache age = %+v", unknownAge)
 	}
 	if off := s.call(t, "holdings", map[string]any{"market": "crypto"}); !off.IsError || !strings.Contains(off.text(), "꺼져") {
 		t.Fatalf("disabled result = %+v", off)

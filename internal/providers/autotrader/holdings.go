@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const holdingsTimeout = 25 * time.Second
+
 // HoldingsReader is shared by the retro tool and the KR chart.
 type HoldingsReader interface {
 	ReadHoldings(context.Context, string) (Holdings, error)
@@ -18,7 +20,7 @@ type HoldingsReader interface {
 type Holdings struct {
 	Market          string           `json:"market"`
 	ReadAt          time.Time        `json:"read_at"`
-	CacheAgeSeconds float64          `json:"cache_age_seconds"`
+	CacheAgeSeconds *float64         `json:"cache_age_seconds"`
 	Accounts        []HoldingAccount `json:"accounts"`
 	Skipped         int              `json:"skipped"`
 }
@@ -56,7 +58,7 @@ func (p *Provider) ReadHoldings(ctx context.Context, market string) (Holdings, e
 	target := base.ResolveReference(&url.URL{
 		Path: "/trading/api/holdings", RawQuery: url.Values{"market": {market}}.Encode(),
 	})
-	body, err := readResponse(ctx, p.timeout, p.maxBody, func(ctx context.Context) (*http.Response, error) {
+	body, err := readResponse(ctx, holdingsTimeout, p.maxBody, func(ctx context.Context) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 		if err != nil {
 			return nil, err
@@ -86,11 +88,12 @@ func decodeHoldings(body []byte, market string) (Holdings, error) {
 	}
 	schemaError := &CallError{Code: ErrorCodeSchemaMismatch, Status: http.StatusOK}
 	if err := json.Unmarshal(body, &payload); err != nil || payload.Market != market ||
-		payload.ReadAt.IsZero() || payload.CacheAgeSeconds == nil || *payload.CacheAgeSeconds < 0 || payload.Accounts == nil {
+		payload.ReadAt.IsZero() || payload.Accounts == nil ||
+		(payload.CacheAgeSeconds != nil && *payload.CacheAgeSeconds < 0) {
 		return Holdings{}, schemaError
 	}
 	result := Holdings{
-		Market: market, ReadAt: payload.ReadAt, CacheAgeSeconds: *payload.CacheAgeSeconds,
+		Market: market, ReadAt: payload.ReadAt, CacheAgeSeconds: payload.CacheAgeSeconds,
 		Accounts: make([]HoldingAccount, 0, len(payload.Accounts)),
 	}
 	for i, row := range payload.Accounts {

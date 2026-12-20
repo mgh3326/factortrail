@@ -281,6 +281,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	mux.HandleFunc("GET /symbol", s.trackRoute("symbol", s.symbol))
 	mux.HandleFunc("GET /symbol/chart", s.trackRoute("symbol.chart", s.symbolChart))
 	mux.HandleFunc("GET /symbol/chart/data", s.trackRoute("symbol.chart.data", s.symbolChartData))
+	mux.HandleFunc("GET /symbol/chart/holdings", s.trackRoute("symbol.chart.holdings", s.symbolChartHoldings))
 	mux.HandleFunc("POST /symbol/chart/risk-reward", s.trackRoute("symbol.chart.risk_reward", s.chartRiskReward))
 	if s.criteria != nil {
 		mux.HandleFunc("GET /criteria", s.trackRoute("criteria", s.criteriaPage))

@@ -2,8 +2,10 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
@@ -19,23 +21,33 @@ type chartHoldingLine struct {
 	Label string  `json:"label"`
 }
 
-func (s server) holdingLines(ctx context.Context, symbol string, now time.Time) []chartHoldingLine {
+func holdingsOperator(ctx context.Context) bool {
 	identity, ok := auth.IdentityFrom(ctx)
-	if !ok || identity.Email == "" {
-		return nil
+	return ok && identity.Email != ""
+}
+
+func (s server) symbolChartHoldings(w http.ResponseWriter, r *http.Request) {
+	symbol := r.URL.Query().Get("symbol")
+	if s.holdings == nil || !holdingsOperator(r.Context()) || !autotrader.ValidSymbol(symbol) {
+		http.NotFound(w, r)
+		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	result, err := s.holdings.ReadHoldings(ctx, "kr")
-	if err != nil {
-		return nil
+	result, err := s.holdings.ReadHoldings(r.Context(), "kr")
+	lines := []chartHoldingLine{}
+	if err == nil {
+		lines = holdingLines(result, symbol, nowFunc())
 	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(lines)
+}
+
+func holdingLines(result autotrader.Holdings, symbol string, now time.Time) []chartHoldingLine {
 	readAt := result.ReadAt.In(kst)
 	layout := "15:04"
 	if readAt.Year() != now.In(kst).Year() || readAt.YearDay() != now.In(kst).YearDay() {
 		layout = "2006-01-02 15:04"
 	}
-	var lines []chartHoldingLine
+	lines := []chartHoldingLine{}
 	for _, account := range result.Accounts {
 		if account.Status != "ok" {
 			continue

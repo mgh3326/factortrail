@@ -20,7 +20,7 @@ type holdingsInput struct {
 
 type holdingsReadTime struct {
 	ReadAt          time.Time `json:"read_at"`
-	CacheAgeSeconds float64   `json:"cache_age_seconds"`
+	CacheAgeSeconds *float64  `json:"cache_age_seconds"`
 }
 
 type holdingsAccountOutput struct {
@@ -70,6 +70,9 @@ func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
 			return nil, holdingsOutput{}, errors.New("보유 종목을 조회하지 못했습니다.")
 		}
 		note := "read_at은 AT 조회 시각이며 이후 거래는 반영되지 않습니다. cache_age_seconds는 AT 캐시 경과 시간이며 average_cost는 브로커가 제공한 평단입니다. status가 error인 계좌는 조회할 수 없습니다."
+		if result.CacheAgeSeconds == nil {
+			note += " 캐시 경과 시간은 알 수 없습니다(unknown)."
+		}
 		if len(result.Accounts) == 0 {
 			note += fmt.Sprintf(" %s 시장에 조회된 계좌가 없습니다.", market)
 		}

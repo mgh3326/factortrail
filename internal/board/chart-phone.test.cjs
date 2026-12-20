@@ -100,7 +100,7 @@ function chartData(overrides = {}) {
   };
 }
 
-function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null, practice = false, drawForm = null, practiceControls = false, retireForm = null} = {}) {
+function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null, holdingsURL = "", practice = false, drawForm = null, practiceControls = false, retireForm = null} = {}) {
   const {lib, charts} = fakeLibrary();
   let now = 1000000;
   let nextID = 1;
@@ -149,7 +149,7 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
     querySelectorAll: (sel) => sel === ".chart-drawn form" && retireForm ? [retireForm] : [],
     addEventListener() {},
     isConnected: true,
-    dataset: practice ? {practiceOverlays: ""} : (live ? {dataUrl: "/symbol/chart/data?market=upbit"} : {}),
+    dataset: practice ? {practiceOverlays: ""} : (live ? {dataUrl: "/symbol/chart/data?market=upbit", holdingsUrl: holdingsURL} : {}),
   };
   const document = emitter({
     readyState: "complete", hidden: false, querySelectorAll: () => [root], createElement: element,
@@ -374,17 +374,36 @@ test("a wide screen keeps the series labels and draws none of its own", () => {
   assert.equal(page.axisLabels().length, 0);
 });
 
-test("broker average cost draws a horizontal line and a missing holding removes it on poll", async () => {
+test("a pending holdings read leaves candles and bar polling live, then draws and clears the average cost", async () => {
   const label = "평단 41 · 12주 · 07:52 기준";
-  const empty = chartData({market: "kr"});
-  const held = chartData({market: "kr", holding_lines: [{price: 41, label}]});
-  const page = run({data: held, live: true, phone: false, width: 900, respond: () => ({data: empty})});
-  const line = page.main.series.find((series) => series.options.title === label);
+  const holdingsURL = "/symbol/chart/holdings?symbol=005930";
+  const data = chartData({market: "kr"});
+  let resolveHoldings;
+  const cold = new Promise((resolve) => { resolveHoldings = resolve; });
+  let holdingsReads = 0;
+  const respond = (url) => url === holdingsURL
+    ? (++holdingsReads === 1 ? cold : [])
+    : {data};
+  const page = run({data, live: true, holdingsURL, respond, phone: false, width: 900});
+
+  assert.equal(page.main.series.find((s) => s.type === "candles").data.length, 2);
+  assert.equal(page.main.series.some((s) => s.options.title === label), false);
+  await page.tickIntervals();
+  assert.equal(holdingsReads, 1, "the slow request is not restarted");
+  assert.ok(page.fetches.some(({url}) => url.startsWith("/symbol/chart/data")), "price polling continues");
+
+  resolveHoldings([{price: 41, label}]);
+  await settle();
+  const line = page.main.series.find((s) => s.options.title === label);
   assert.ok(line);
   assert.deepEqual(plain(line.data), [{time: 100, value: 41}, {time: 200, value: 41}]);
-  assert.ok(run({data: held}).axisLabels().some((item) => item.text.includes(label)));
+  page.media.matches = true;
+  page.media.emit("change");
+  assert.ok(page.axisLabels().some((item) => item.text.includes(label)));
+
   await page.tickIntervals();
-  assert.equal(page.main.series.includes(line), false);
+  assert.equal(holdingsReads, 2);
+  assert.equal(page.main.series.some((s) => s.type === "line" && s.data.some((point) => point.value === 41)), false);
 });
 
 test("crossing the phone width changes the labels, the axis and the readout's place", () => {

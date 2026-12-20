@@ -390,6 +390,7 @@
     // they keep their distance (hk 9185).
     const priceLines = new Map();
     const seriesTags = [];
+    let holdingTags = [];
     let selected = null;
     let selectedLine = null;
     let legendTime = null;
@@ -411,7 +412,7 @@
       const tags = [];
       if (selected?.price != null) tags.push({ price: selected.price, name: '', color: c.muted, rank: 0 });
       priceLines.forEach(({ options, name }) => tags.push({ price: options.price, name, color: options.color, rank: 1 }));
-      for (const tag of seriesTags) {
+      for (const tag of [...seriesTags, ...holdingTags]) {
         if (!tag.pat || obLayer.patOn) tags.push({ ...tag, rank: tag.pat ? 3 : 2 });
       }
       return tags;
@@ -751,6 +752,8 @@
     let drawnPriceLines = [];
     let practiceLadderLines = [];
     let holdingPriceLines = [];
+    let holdingSeries = [];
+    let holdings = [];
     let allMarkers = [];
     let byTime = new Map();
     let rangeSet = false;
@@ -1335,6 +1338,31 @@
       chart.timeScale().subscribeVisibleLogicalRangeChange((range) => linkRange(chart, range));
     }
 
+    function drawHoldings() {
+      holdingPriceLines.forEach(removePriceLine);
+      holdingPriceLines = [];
+      holdingSeries.forEach((series) => {
+        chart.removeSeries(series);
+        overlayOptions.delete(series);
+      });
+      overlays = overlays.filter((series) => !holdingSeries.includes(series));
+      holdingSeries = [];
+      holdingTags = [];
+      for (const holding of holdings) {
+        const options = { color: c.accent, title: holding.label, lineStyle: LW.LineStyle.Dashed };
+        if (data.first_t === data.last_t) {
+          holdingPriceLines.push(addPriceLine({ ...options, price: holding.price, lineWidth: 1 }, holding.label));
+          continue;
+        }
+        const series = line([{ time: data.first_t, value: holding.price }, { time: data.last_t, value: holding.price }], options);
+        if (series) {
+          holdingSeries.push(series);
+          holdingTags.push({ name: holding.label, color: options.color, price: holding.price });
+        }
+      }
+      obLayer.request?.();
+    }
+
     function draw(d) {
       data = d;
       const compact = phoneWidth();
@@ -1347,8 +1375,7 @@
       drawnPriceLines = [];
       practiceLadderLines.forEach(removePriceLine);
       practiceLadderLines = [];
-      holdingPriceLines.forEach(removePriceLine);
-      holdingPriceLines = [];
+      holdingSeries = [];
       overlayOptions.clear();
       seriesTags.length = 0;
       fibSeries = [];
@@ -1520,15 +1547,7 @@
           lineStyle: level.filled ? LW.LineStyle.Solid : LW.LineStyle.Dashed,
         }, level.label));
       });
-      (d.holding_lines || []).forEach((holding) => {
-        const options = { color: c.accent, title: holding.label, lineStyle: LW.LineStyle.Dashed };
-        if (d.first_t === d.last_t) {
-          holdingPriceLines.push(addPriceLine({ ...options, price: holding.price, lineWidth: 1 }, holding.label));
-          return;
-        }
-        line([{ time: d.first_t, value: holding.price }, { time: d.last_t, value: holding.price }],
-          options, { name: holding.label, color: options.color });
-      });
+      drawHoldings();
       // Virtual positions (hk 8872): fills as markers, live levels as lines. The
       // server decided both; the browser only draws them.
       const pos = d.pos || { lines: [], marks: [] };
@@ -2130,6 +2149,7 @@
     let timer;
     let stopped = false;
     let polling = false;
+    let loadingHoldings = false;
     function stop() {
       if (stopped) return;
       stopped = true;
@@ -2144,9 +2164,27 @@
       chart.remove();
     }
 
+    async function refreshHoldings() {
+      if (!root.dataset.holdingsUrl || document.hidden || loadingHoldings) return;
+      loadingHoldings = true;
+      let next = [];
+      try {
+        const res = await fetch(root.dataset.holdingsUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        if (res.ok) next = await res.json();
+      } catch (e) { /* an unavailable read clears the overlay */ } finally {
+        loadingHoldings = false;
+      }
+      if (!stopped && root.isConnected) {
+        holdings = Array.isArray(next) ? next : [];
+        drawHoldings();
+      }
+    }
+
     async function tick() {
       if (!root.isConnected) { stop(); return; }
-      if (document.hidden || polling) return;
+      if (document.hidden) return;
+      refreshHoldings();
+      if (polling) return;
       polling = true;
       try {
         const res = await fetch(root.dataset.dataUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
@@ -2192,6 +2230,7 @@
     }
 
     if (!root.dataset.dataUrl) return;
+    refreshHoldings();
     timer = setInterval(tick, POLL_MS);
     document.addEventListener('visibilitychange', onVisibility);
   }
