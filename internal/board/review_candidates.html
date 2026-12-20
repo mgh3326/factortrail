@@ -28,7 +28,7 @@
 <p>{{.FromText}} ~ {{.ToText}} · 상위봉 {{.Higher}} · 하위봉 {{.Lower}}</p>
 {{if .Note}}<p>{{.Note}}</p>{{end}}
 {{if .Rows}}
-<div class="table-wrap"><table>
+<div class="order-table"><table>
   <thead><tr><th>종목</th><th>구간</th><th>가격 범위</th><th>구간 상태</th><th>첫 접촉</th><th>스윕 시각</th><th>스윕 꼬리</th><th>회복 종가</th><th>방향</th><th>연습</th></tr></thead>
   <tbody>{{range .Rows}}
     <tr><td>{{.Symbol}}</td><td>{{.Kind}}</td><td>{{.Bottom}} – {{.Top}}</td><td>{{.State}}</td><td>{{.Touch}}</td><td>{{.Sweep}}</td><td>{{.Wick}}</td><td>{{.Close}}</td><td>{{.Direction}}</td><td><a href="{{.URL}}">스윕 직전부터 연습</a></td></tr>
@@ -37,7 +37,7 @@
 {{else}}<p>조건에 맞는 복기 후보가 없습니다.</p>{{end}}
 {{if .Failures}}
 <h2>읽지 못한 종목</h2>
-<div class="table-wrap"><table>
+<div class="order-table"><table>
   <thead><tr><th>종목</th><th>사유</th></tr></thead>
   <tbody>{{range .Failures}}<tr><td>{{.Symbol}}</td><td>{{.Reason}}</td></tr>{{end}}</tbody>
 </table></div>
