@@ -338,7 +338,7 @@ func (g *gridSource) ReadChart(_ context.Context, q chartseries.Request) (charts
 func TestOldPracticeRecordReadsALongSpanInPieces(t *testing.T) {
 	anchor := time.Date(2025, 3, 3, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct{ market, symbol, tf string }{
-		{"upbit", "KRW-BTC", "12h"}, {"upbit", "KRW-BTC", "4h"},
+		{"upbit", "KRW-BTC", "12h"}, {"upbit", "KRW-BTC", "4h"}, {"kr", "005930", "4h"},
 	} {
 		t.Run(tc.market+" "+tc.tf, func(t *testing.T) {
 			source := &gridSource{}
@@ -476,12 +476,15 @@ func TestBinanceFifteenMinuteChartPagesToSlotLimit(t *testing.T) {
 				limit, limitErr := strconv.Atoi(q.Get("limit"))
 				start := time.UnixMilli(startMS)
 				until := time.UnixMilli(endMS + 1)
-				expectedStart := next
 				if days == 14 && calls == 4 {
-					expectedStart = first.Add(-time.Duration(indicatorMaxMAPeriod+1) * step)
-				}
-				if startErr != nil || endErr != nil || limitErr != nil || q.Get("interval") != "15m" ||
-					!start.Equal(expectedStart) || until.After(end) || limit < 1 || limit > 500 || until.Sub(start) != time.Duration(limit)*step {
+					if q.Has("startTime") || endErr != nil || limitErr != nil || q.Get("interval") != "15m" ||
+						endMS != first.UnixMilli() || limit != indicatorMaxMAPeriod+2 {
+						t.Fatalf("invalid warmup request: %s", r.URL.RawQuery)
+					}
+					until = first
+					start = first.Add(-time.Duration(limit-1) * step)
+				} else if startErr != nil || endErr != nil || limitErr != nil || q.Get("interval") != "15m" ||
+					!start.Equal(next) || until.After(end) || limit < 1 || limit > 500 || until.Sub(start) != time.Duration(limit)*step {
 					t.Fatalf("invalid page %d: %s", calls, r.URL.RawQuery)
 				}
 				if calls <= 3 {
@@ -522,6 +525,47 @@ func TestBinanceFifteenMinuteChartPagesToSlotLimit(t *testing.T) {
 			}
 			if calls != wantCalls || !next.Equal(end) {
 				t.Fatalf("calls=%d last page ends %s", calls, next)
+			}
+		})
+	}
+}
+
+func TestStockPracticeHistoryCoversDeadlineAcrossWeekend(t *testing.T) {
+	for _, tc := range []struct {
+		market, tf      string
+		anchor, wantEnd time.Time
+		deadline        int
+	}{
+		{"kr", "15m", time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 14, 1, 15, 0, 0, time.UTC), 30},
+		{"us", "15m", time.Date(2026, 12, 11, 14, 30, 0, 0, time.UTC), time.Date(2026, 12, 14, 15, 45, 0, 0, time.UTC), 30},
+		{"kr", "4h", time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 15, 6, 30, 0, 0, time.UTC), 5},
+		{"us", "4h", time.Date(2026, 12, 11, 14, 30, 0, 0, time.UTC), time.Date(2026, 12, 15, 21, 0, 0, 0, time.UTC), 5},
+	} {
+		t.Run(tc.market+"/"+tc.tf, func(t *testing.T) {
+			step := chartMarketStep(tc.market, tc.tf)
+			now := tc.wantEnd.AddDate(0, 0, 2)
+			venue, segment := "KRX", "KRX_REGULAR"
+			if tc.market == "us" {
+				venue, segment = "NASD", "US_REGULAR"
+			}
+			src := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+				var bars []chartseries.Bar
+				for day := tc.anchor; !day.After(tc.wantEnd); day = day.AddDate(0, 0, 1) {
+					for _, slot := range chartseries.EquityChartSlots(tc.market, segment, step, day) {
+						if slot.From.Before(q.From) || !slot.From.Before(q.Until) {
+							continue
+						}
+						bars = append(bars, chartseries.Bar{Row: chartseries.Row{At: slot.From, Venue: venue, Segment: segment,
+							Open: "100", High: "102", Low: "98", Close: "101"}, End: slot.Until, Complete: true})
+					}
+				}
+				return chartseries.Result{Bars: bars}, nil
+			})
+			row := predictions.PracticeRow{Market: tc.market, Symbol: madeSymbols[tc.market], TF: tc.tf,
+				CursorAt: tc.anchor, Deadline: tc.deadline}
+			bars := (server{chart: src}).practiceHistory(context.Background(), row, now)
+			if len(bars) != tc.deadline+1 || !bars[len(bars)-1].End.Equal(tc.wantEnd) {
+				t.Fatalf("got %d bars up to %+v, want %d bars ending %s", len(bars), bars, tc.deadline+1, tc.wantEnd)
 			}
 		})
 	}

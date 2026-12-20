@@ -909,6 +909,14 @@ func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow
 		}
 		return closedPracticeBars(binanceChartBars(klines), now)
 	}
+	if row.Market == "kr" || row.Market == "us" {
+		// The day formula establishes the initial range. A stock deadline counts
+		// actual exchange slots, so extend it if that range ends too early.
+		end := practiceEquityDeadlineEnd(row.Market, anchor, now, step, deadline)
+		if end.After(until) {
+			until = end
+		}
+	}
 	// The chart cache is keyed by chart window start, while this read has a
 	// row-specific end. Keep these reads out of the live chart cache.
 	s.reads = nil
@@ -920,6 +928,27 @@ func practiceHistoryDays(market, tf string, deadline int) int {
 	const minutesPerDay = 24 * 60
 	minutes := deadline * int(chartMarketStep(market, tf)/time.Minute)
 	return (minutes+minutesPerDay-1)/minutesPerDay + 2
+}
+
+// practiceEquityDeadlineEnd includes the anchor slot and the deadline slots
+// after it, capped at now when the deadline has not elapsed.
+func practiceEquityDeadlineEnd(market string, anchor, now time.Time, step time.Duration, deadline int) time.Time {
+	remaining := deadline + 1
+	for day := anchor; !day.After(now); day = day.AddDate(0, 0, 1) {
+		for _, slot := range chartseries.EquityChartSlots(market, journalRegularSegment(market), step, day) {
+			if slot.From.Before(anchor) {
+				continue
+			}
+			if slot.Until.After(now) {
+				return now
+			}
+			remaining--
+			if remaining == 0 {
+				return slot.Until
+			}
+		}
+	}
+	return now
 }
 
 func practiceEarlier(a, b time.Time) time.Time {

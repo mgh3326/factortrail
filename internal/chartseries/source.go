@@ -428,12 +428,12 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 				step = 4 * time.Hour
 			}
 			bars, _ = Aggregate(q, rows, step, coverage[venue], time.Time{})
-			switch q.TF {
-			case "15m":
-				bars = slices.DeleteFunc(bars, func(b Bar) bool { return !b.Complete })
-			case "12h":
+			if q.TF == "12h" {
 				bars = FoldCompleteHours(q, bars)
 			}
+		}
+		if q.CompleteOnly {
+			bars = slices.DeleteFunc(bars, func(b Bar) bool { return !b.Complete })
 		}
 		if len(bars) != 0 {
 			read.bars = append(read.bars, bars...)

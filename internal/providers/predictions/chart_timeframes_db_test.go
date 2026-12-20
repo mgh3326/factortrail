@@ -106,6 +106,7 @@ func TestPracticeFifteenMinuteMigrationPostgres(t *testing.T) {
 	s, _ = migratedThrough(t, version)
 	serve := practiceServeStore(t, s)
 	row := PracticeRow{Market: "upbit", Symbol: "KRW-BTC", TF: "15m", Kind: "order_block", Direction: "bull",
+		OwnerEmail: "op@example.com", RRSide: "long", RREntry: "100", RRStop: "80", RRTarget: "110",
 		Top: "100", Bottom: "90", Stop: "80", Target: "110", Deadline: 5, CursorAt: time.Date(2026, 1, 5, 0, 15, 0, 0, time.UTC)}
 	if err := serve.InsertPractice(ctx, row); err != nil {
 		t.Fatalf("save 15m practice: %v", err)

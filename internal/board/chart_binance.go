@@ -73,7 +73,7 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 
 // binanceChartWindow fetches disjoint pages by their exclusive end, oldest first.
 func (s server) binanceChartWindow(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
-	if count <= binancepublic.MaxCount {
+	if tf != "15m" || count <= 0 {
 		return s.binance.ClosedUntil(ctx, symbol, tf, cutoff, count)
 	}
 
@@ -83,7 +83,7 @@ func (s server) binanceChartWindow(ctx context.Context, symbol, tf string, cutof
 	for remaining := count; remaining > 0; {
 		size := min(remaining, binancepublic.MaxCount)
 		end := from.Add(time.Duration(size) * step)
-		page, err := s.binance.ClosedUntil(ctx, symbol, tf, end, size)
+		page, err := s.binance.ClosedRange(ctx, symbol, tf, from, end)
 		if err != nil {
 			return nil, err
 		}

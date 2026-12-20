@@ -57,6 +57,10 @@ func (f *fakeBinance) ClosedUntil(ctx context.Context, symbol, tf string, cutoff
 	return f.klines.ClosedUntil(ctx, symbol, tf, cutoff, count)
 }
 
+func (f *fakeBinance) ClosedRange(ctx context.Context, symbol, tf string, from, until time.Time) ([]binancepublic.Kline, error) {
+	return f.klines.ClosedRange(ctx, symbol, tf, from, until)
+}
+
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

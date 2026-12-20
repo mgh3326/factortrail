@@ -88,8 +88,15 @@ func TestStoredIntradayReadsPostgres(t *testing.T) {
 			t.Fatalf("%s read = %+v, %v", tf, out, err)
 		}
 	}
-	fifteen, err := db.ReadChart(ctx, chartseries.Request{Market: "crypto", Symbol: "KRW-ETH", TF: "15m",
-		From: from, Until: from.Add(time.Hour), AsOf: from.Add(time.Hour)})
+	request := chartseries.Request{Market: "crypto", Symbol: "KRW-ETH", TF: "15m",
+		From: from, Until: from.Add(time.Hour), AsOf: from.Add(time.Hour)}
+	// The journal requests stored evidence without the complete-only filter.
+	journal, err := db.ReadChart(ctx, request)
+	if err != nil || len(journal.Bars) != 2 || journal.Bars[1].Complete || journal.Bars[1].Present != 14 {
+		t.Fatalf("journal evidence = %+v, %v", journal, err)
+	}
+	request.CompleteOnly = true
+	fifteen, err := db.ReadChart(ctx, request)
 	if err != nil || len(fifteen.Bars) != 1 {
 		t.Fatalf("15m read = %+v, %v", fifteen, err)
 	}

@@ -709,7 +709,7 @@ GRANT USAGE ON SEQUENCE factortrail.chart_practice_id_seq TO ft_serve;
 GRANT SELECT, INSERT ON factortrail.chart_practice_top_down_review TO ft_serve;
 ```
 
-15분봉 차트와 연습 모드를 배포할 때는 후보 이미지에서 `ft_owner`로 `factortrail migrate`를 실행해 `0037_chart_practice_15m`을 적용한 뒤 이미지를 승격합니다 (run before promote). 이 마이그레이션은 연습 테이블 여덟 개의 시간 단위 CHECK 제약을 넓힙니다. 새 GRANT는 필요 없습니다. 이미지 롤백 시에는 스키마를 유지합니다. 15분봉 기록이 하나라도 남아 있으면 down 마이그레이션이 거부됩니다.
+15분봉 차트와 연습 모드를 배포할 때는 후보 이미지에서 `ft_owner`로 `factortrail migrate`를 실행해 `0037_chart_practice_15m`을 적용한 뒤 이미지를 승격합니다 (run before promote). 이 마이그레이션은 연습 테이블 여덟 개의 시간 단위 CHECK 제약을 넓힙니다. 새 GRANT는 필요 없습니다. 스키마를 유지한 채 이전 이미지로 롤백할 수 있는 시점은 첫 15분봉 연습 기록을 저장하기 전까지입니다. 바이낸스 15분봉 기록이 저장된 뒤에는 이전 이미지가 같은 계정과 종목의 연습 페이지를 읽다가 중단될 수 있습니다. 이때는 15분봉 기록을 읽을 수 있는 이미지로 롤포워드합니다. 15분봉 기록이 하나라도 남아 있으면 down 마이그레이션이 거부됩니다.
 
 차트는 모든 시장에서 4시간 봉을, 업비트·바이낸스에서 12시간 봉(UTC 00:00·12:00)을 보여 주며 두 주기에서도 연습 모드를 씁니다(hk 9143). 업비트 12시간 봉은 12개의 1시간 봉이 모두 완전할 때만 그립니다. KR·US 4시간 봉은 정규장 하루 2개라 피벗·채널·FVG를 만들 수 없어 화면에 그렇게 표시합니다. 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0019_chart_timeframes`를 적용합니다. CHECK 제약과 `tf_seconds` 함수만 넓히므로 새 GRANT는 없습니다.
 

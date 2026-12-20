@@ -326,7 +326,7 @@ func TestFillwireFifteenMinuteBucketsRequireCompleteEvidence(t *testing.T) {
 		rows[0].Bar.Open, rows[7].Bar.High, rows[8].Bar.Low, rows[14].Bar.Close = "3", "6", "0.5", "4"
 		return chartapi.Response{Bars: rows}, nil
 	})}
-	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "15m",
+	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "15m", CompleteOnly: true,
 		From: start, Until: start.Add(45 * time.Minute), AsOf: start.Add(44 * time.Minute)}
 	result, err := src.ReadChart(context.Background(), q)
 	if err != nil || len(result.Bars) != 1 {

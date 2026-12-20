@@ -2,6 +2,7 @@ package binancepublic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -204,5 +205,31 @@ func TestSpotInstrumentsRefusesBadQuoteAndFailedAnswers(t *testing.T) {
 	empty := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"symbols":[]}`)) })
 	if _, err := empty.SpotInstruments(context.Background(), "USDT"); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("empty list err = %v", err)
+	}
+}
+
+func TestFifteenMinuteClosedUntilCountsAcrossMissingSlots(t *testing.T) {
+	const step = 15 * time.Minute
+	cutoff := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	r := serve(t, func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		// Model a missing candle two slots back. A count-based request can
+		// still return two candles by reaching back three slots.
+		offsets := []int{3, 1, 0}
+		if q.Has("startTime") {
+			offsets = []int{1}
+		}
+		var rows [][]any
+		for _, offset := range offsets {
+			at := cutoff.Add(-time.Duration(offset) * step)
+			rows = append(rows, []any{at.UnixMilli(), "1", "2", "1", "2", "1", at.Add(step).UnixMilli() - 1})
+		}
+		if err := json.NewEncoder(w).Encode(rows); err != nil {
+			t.Error(err)
+		}
+	})
+	bars, err := r.ClosedUntil(context.Background(), "BTCUSDT", "15m", cutoff, 2)
+	if err != nil || len(bars) != 2 || !bars[0].Open.Equal(cutoff.Add(-3*step)) || !bars[1].Close.Equal(cutoff) {
+		t.Fatalf("count-based read = %+v, %v", bars, err)
 	}
 }
