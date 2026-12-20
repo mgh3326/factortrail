@@ -85,7 +85,7 @@ func (s server) reviewCandidatesPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := reviewCandidatesPage{reviewFilter: filter, Timeframes: topdown.Timeframes,
-		FromText: filter.From.In(kst).Format(time.RFC3339), ToText: filter.To.In(kst).Format(time.RFC3339),
+		FromText: filter.From.In(kst).Format(time.RFC3339Nano), ToText: filter.To.In(kst).Format(time.RFC3339Nano),
 		Rule: reviewRule, Failures: scan.Failures, Note: scan.Note}
 	matches := make([]symbolReviewCandidate, 0, len(scan.Items))
 	for _, candidate := range scan.Items {

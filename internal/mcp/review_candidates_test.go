@@ -2,12 +2,12 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"html"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -98,10 +98,21 @@ func TestBoardPageReadsReviewCandidatesAndReplay(t *testing.T) {
 		t.Fatalf("candidate has no replay link: %s", body)
 	}
 	replay := get(html.UnescapeString(match[1]))
+	data := regexp.MustCompile(`(?s)<div class="chart-data" hidden>(.*?)</div>`).FindStringSubmatch(replay)
+	if len(data) != 2 {
+		t.Fatalf("replay has no chart data: %s", replay)
+	}
+	var chart struct {
+		Last int64 `json:"last_t"`
+		Bars []struct {
+			Open int64 `json:"t"`
+		} `json:"bars"`
+	}
+	if err := json.Unmarshal([]byte(html.UnescapeString(data[1])), &chart); err != nil {
+		t.Fatal(err)
+	}
 	sweep := start.Add(14 * time.Hour)
-	want := `"t":` + strconv.FormatInt(sweep.Add(-time.Hour).Unix(), 10)
-	excluded := `"t":` + strconv.FormatInt(sweep.Unix(), 10)
-	if !strings.Contains(replay, want) || strings.Contains(replay, excluded) {
-		t.Fatalf("replay chart should end with the preceding bar (%s) and hide the sweep (%s)", want, excluded)
+	if want := sweep.Add(-time.Hour).Unix(); chart.Last != want || len(chart.Bars) == 0 || chart.Bars[len(chart.Bars)-1].Open != want {
+		t.Fatalf("replay ends at %d with %d bars, want last open %d", chart.Last, len(chart.Bars), want)
 	}
 }
