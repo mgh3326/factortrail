@@ -665,3 +665,119 @@ func TestOrderPagesShowPricesUnrounded(t *testing.T) {
 	fake.ok(atDetail, approvalDetailJSON(item))
 	wantPage(t, get(h, "/order-approvals/proposal?id="+orderProposalID), 200, "12.345")
 }
+
+// A proxy may replace a gateway error page, so no page that warns of an order
+// which may be live is served with a gateway status.
+func TestUnknownOutcomeWarningsAreNotGatewayErrors(t *testing.T) {
+	const live = "브로커 주문 내역을 확인하기 전에는"
+	const unknown = "처리 여부를 알 수 없습니다"
+	for _, c := range []struct {
+		name  string
+		reply atReply
+		want  string
+	}{
+		{"handled, unknown reason, accepted rung", atReply{body: `{"handled":true,"reason":"a_new_reason","rung_results":[{"rung_index":0,"result":"submitted_acked"}]}`}, live},
+		{"handled, unknown reason, unverified rung", atReply{body: `{"handled":true,"reason":"a_new_reason","rung_results":[{"rung_index":0,"result":"unverified"}]}`}, live},
+		{"refused, unknown reason, unverified rung", atReply{body: `{"handled":false,"reason":"a_new_reason","rung_results":[{"rung_index":0,"result":"unverified"}]}`}, live},
+		{"handled, unknown reason, no rungs", atReply{body: `{"handled":true,"reason":"a_new_reason"}`}, unknown},
+		{"server error", atReply{500, "boom"}, unknown},
+		{"unreadable answer", atReply{200, `{}`}, unknown},
+	} {
+		for action, path := range map[string]string{atApprove: "/order-approvals/approve", atDeny: "/order-approvals/deny", atLossCut: "/order-approvals/loss-cut-confirm"} {
+			h, fake := newOrderBoard(t, "", &fixture{})
+			fake.on(action, c.reply)
+			rec := post(h, path, decisionForm("confirmation_token", "t"))
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), c.want) {
+				t.Errorf("%s %s = %d, want 409 with %q: %s", c.name, path, rec.Code, c.want, rec.Body.String())
+			}
+		}
+	}
+
+	// A failed read decided nothing and stays a gateway error.
+	h, fake := newOrderBoard(t, "", &fixture{})
+	fake.on(atPending, atReply{500, "boom"})
+	wantPage(t, get(h, "/order-approvals"), http.StatusBadGateway, "upstream_unavailable")
+}
+
+func TestLossCutFailurePagesWarnOfUnknownOutcome(t *testing.T) {
+	const notConfirmed = "아직 주문은 확정되지 않았습니다"
+	const unknownTitle = "처리 결과를 확인할 수 없습니다"
+	const unknownText = "처리 여부를 알 수 없습니다"
+	const checkBroker = "브로커 주문 내역을 확인하기 전에는"
+
+	// A failed loss-cut-confirm POST may have consumed the nonce: the page
+	// warns that the order may be live and offers only the read-only re-read.
+	h, fake := newOrderBoard(t, "", &fixture{})
+	fake.on(atLossCut, atReply{status: 500, body: "boom"})
+	body := wantPage(t, post(h, "/order-approvals/loss-cut-confirm", decisionForm("confirmation_token", "t")), 409,
+		unknownTitle, unknownText, checkBroker, `action="/order-approvals/loss-cut-review"`)
+	rejectText(t, body, notConfirmed)
+
+	// The re-read path after that failure cannot claim the order was not
+	// confirmed, whether the read fails or the binding is gone.
+	for name, reply := range map[string]atReply{
+		"read fails":   {status: 500, body: "boom"},
+		"binding gone": {body: approvalDetailJSON(approvalItemJSON("", "hash-2", `"requires_two_step":true,"actionable":false,"block_reason":"nonce_used"`))},
+	} {
+		h, fake := newOrderBoard(t, "", &fixture{})
+		fake.on(atDetail, reply)
+		body := wantPage(t, post(h, "/order-approvals/loss-cut-review", url.Values{"id": {orderProposalID}, "confirmation_token": {"confirm-token-1"}}), 409,
+			unknownTitle, unknownText, checkBroker)
+		rejectText(t, body, notConfirmed)
+		if len(fake.posts()) != 0 {
+			t.Fatalf("%s: re-reading decided something: %+v", name, fake.posts())
+		}
+	}
+
+	// A binding missing right after the first approval is also unknown: AT
+	// could have consumed the nonce without publishing the second binding.
+	h, fake = newOrderBoard(t, "", &fixture{})
+	fake.on(atDetail, atReply{body: approvalDetailJSON(approvalItemJSON("", "hash-2", `"requires_two_step":true,"exit_intent":"loss_cut","card_kind":"loss_cut_confirmation","actionable":false,"block_reason":"not_human_card"`))})
+	fake.ok(atApprove, `{"handled":true,"reason":"loss_cut_confirmation_required","proposal_id":"`+orderProposalID+`","confirmation_token":"confirm-token-1"}`)
+	body = wantPage(t, post(h, "/order-approvals/approve", decisionForm()), 409, unknownTitle, unknownText, checkBroker)
+	rejectText(t, body, notConfirmed)
+
+	// A read failure right after the first approval proves no loss sell was
+	// sent, so that page keeps the not-confirmed wording and has no broker
+	// warning.
+	h, fake = newOrderBoard(t, "", &fixture{})
+	fake.on(atDetail, atReply{status: 500, body: "boom"})
+	fake.ok(atApprove, `{"handled":true,"reason":"loss_cut_confirmation_required","proposal_id":"`+orderProposalID+`","confirmation_token":"confirm-token-1"}`)
+	body = wantPage(t, post(h, "/order-approvals/approve", decisionForm()), 409, notConfirmed, `action="/order-approvals/loss-cut-review"`)
+	rejectText(t, body, unknownTitle, unknownText, checkBroker)
+}
+
+func TestUnknownOutcomeTitlesSayResultUnknown(t *testing.T) {
+	const title = "처리 결과를 확인할 수 없습니다"
+	const unknownText = "처리 여부를 알 수 없습니다"
+	const checkBroker = "브로커 주문 내역을 확인하기 전에는"
+
+	for _, reply := range []atReply{
+		{status: 500, body: "boom"},
+		{body: `{"handled":false,"reason":"web_approval_dead_letter"}`},
+	} {
+		h, fake := newOrderBoard(t, "", &fixture{})
+		fake.on(atApprove, reply)
+		body := wantPage(t, post(h, "/order-approvals/approve", decisionForm()), 409, title, unknownText, checkBroker)
+		rejectText(t, body, "승인 처리를 하지 못했습니다")
+	}
+
+	id := strings.Repeat("a", 32)
+	h, fake := newOrderBoard(t, "", &fixture{})
+	fake.on(atOrderCreate, atReply{status: 500, body: "boom"})
+	form := url.Values{"plan_id": {"101"}, "account": {"kis_live"}, "request_id": {id}}
+	body := wantPage(t, post(h, "/order-requests", form), 409, title, unknownText, "같은 요청 ID로 다시 보내기")
+	rejectText(t, body, "승인 요청을 만들지 못했습니다", checkBroker)
+
+	// A refusal that proves nothing was sent keeps the specific title and no
+	// broker warning.
+	fake.on(atOrderCreate, atReply{status: 409, body: `{"detail":{"error":"plan_not_active","reason":"below_threshold"}}`})
+	body = wantPage(t, post(h, "/order-requests", form), 409, "승인 요청을 만들지 못했습니다", "plan_not_active")
+	rejectText(t, body, title, checkBroker)
+
+	// The same scoping holds on the approval page.
+	h, fake = newOrderBoard(t, "", &fixture{})
+	fake.on(atApprove, atReply{status: 409, body: `{"detail":{"error":"nonce_used"}}`})
+	body = wantPage(t, post(h, "/order-approvals/approve", decisionForm()), 409, "승인 처리를 하지 못했습니다", "nonce_used")
+	rejectText(t, body, title, checkBroker)
+}
