@@ -56,7 +56,8 @@ type chartData struct {
 	Liquidity []jLiquidityLevel `json:"liquidity,omitempty"`
 	Sweeps    []jLiquidityMark  `json:"sweeps,omitempty"`
 	// Pos is the virtual position overlay: fills and live levels (hk 8872).
-	Pos *jPos `json:"pos,omitempty"`
+	Pos            *jPos                  `json:"pos,omitempty"`
+	PracticeLadder []jPracticeLadderLevel `json:"practice_ladder,omitempty"`
 	// RSI is the RSI pane (hk 9349), one Wilder series per selectable period.
 	RSI *jRSI `json:"rsi,omitempty"`
 	// MA are the precomputed moving-average overlays (hk 9349).

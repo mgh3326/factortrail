@@ -70,7 +70,7 @@ type practiceRecord struct {
 	CursorText, SavedText, KindText, DirectionText string
 	Outcome                                        practiceEventView
 	CupHalves                                      []practiceCupHalfView
-	Ladder                                         *practiceLadderOutcome
+	Ladder                                         *practiceLadderProgress
 	DiamondResult                                  *practiceDiamondOutcome
 	DoubleAnswer, DoubleGuess                      string
 	DoubleTrades                                   []practiceCupHalfView
@@ -797,28 +797,26 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		if anchorEnd.After(cutoff) || (!anchor.Equal(row.CursorAt) && !practiceSavedCursorVisible(row, bars, cutoff)) {
 			continue
 		}
-		until, onDemand := cutoff, row.ID == evaluate
-		if onDemand {
-			until = now
-			if !anchorPresent || !p.cutoff.IsZero() {
-				if history := s.practiceHistory(ctx, row, now); len(history) > 0 {
-					bars = history
-				}
+		onDemand := row.ID == evaluate
+		ladder := practiceUsesLadder(row.Kind)
+		if !anchorPresent && (onDemand || ladder) {
+			if history := s.practiceHistory(ctx, row, cutoff); len(history) > 0 {
+				bars = history
 			}
 		}
 		record := practiceRecord{PracticeRow: row,
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
-			Evaluate: p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
+			Evaluate: practiceWindowURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID, cutoff),
 		}
 		if row.Channel != nil {
-			record.ChannelResult = observePracticeChannel(row, bars, until)
+			record.ChannelResult = observePracticeChannel(row, bars, cutoff)
 			record.Outcome = practiceEventText(record.ChannelResult.Event)
 			p.Rows = append(p.Rows, record)
 			continue
 		}
 		if row.Fakeout != nil {
-			record.FakeoutResult = observeFakeout(row, bars, until)
+			record.FakeoutResult = observeFakeout(row, bars, cutoff)
 			record.Outcome = practiceEventText(record.FakeoutResult.Event)
 			record.DirectionText = "하락 함정 · 롱"
 			if row.Direction == "bear" {
@@ -834,13 +832,18 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 			continue
 		}
 		if row.Double != nil {
-			fillPracticeDoubleRecord(&record, bars, until, onDemand)
+			fillPracticeDoubleRecord(&record, bars, cutoff, onDemand)
 			p.Rows = append(p.Rows, record)
 			continue
 		}
-		outcome := observePractice(row, bars, until, onDemand)
+		outcome := observePracticeContacts(row, bars, cutoff, onDemand)
 		record.Outcome = practiceEventText(outcome.Result)
-		record.Ladder = outcome.Ladder
+		if ladder {
+			record.Ladder = observePracticeLadderProgress(row, bars, cutoff)
+			if v.Data != nil && record.Ladder != nil {
+				v.Data.addPracticeLadder(record)
+			}
+		}
 		record.Provisional, record.DiamondResult = outcome.Provisional, outcome.Diamond
 		for _, event := range outcome.Touches {
 			record.Contacts = append(record.Contacts, practiceEventText(event))

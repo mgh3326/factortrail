@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"math/big"
 	"time"
 
@@ -25,6 +26,16 @@ type practiceLadderOutcome struct {
 	Average, R string
 }
 
+type practiceLadderProgress struct {
+	practiceLadderOutcome
+	Unfilled         []practiceLadderFill
+	FilledPercent    int
+	RemainingPercent string
+	LiveStop         string
+	TookHalf         bool
+	Final            bool
+}
+
 func (f practiceLadderFill) Event() practiceEventView {
 	return practiceEventText(practiceEvent{f.Level, f.At})
 }
@@ -42,15 +53,25 @@ func practiceUsesLadder(kind string) bool {
 }
 
 func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) *practiceLadderOutcome {
+	_, n, event := practiceWindow(row, bars, cutoff, onDemand)
+	if event.Key != "" || n == 0 {
+		return nil
+	}
+	progress := observePracticeLadderProgress(row, bars, cutoff)
+	if progress == nil {
+		return nil
+	}
+	return &progress.practiceLadderOutcome
+}
+
+// observePracticeLadderProgress scores only candles closed by cutoff, even
+// when bars includes a later replay window.
+func observePracticeLadderProgress(row predictions.PracticeRow, bars []chartBar, cutoff time.Time) *practiceLadderProgress {
 	g, t1, valid := practiceLevels(row)
 	if !valid || row.Deadline < 1 {
 		return nil
 	}
-	start, n, event := practiceWindow(row, bars, cutoff, onDemand)
-	if event.Key != "" || n == 0 {
-		return nil
-	}
-
+	start, n, event := practiceWindow(row, bars, cutoff, true)
 	near, far := g.Top, g.Bottom
 	nearKey, farKey := "touched_top", "touched_bottom"
 	if !g.Bull {
@@ -67,13 +88,30 @@ func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff 
 		t2 = nil
 	}
 
-	out := &practiceLadderOutcome{Result: practiceEvent{Key: "pending"}}
+	out := &practiceLadderProgress{}
+	out.Result = practiceEvent{Key: "pending"}
 	// Entry weights are whole percentages. Exit quantities use half-percent units
 	// so taking half of a 25% fill keeps the exact 12.5% quantity.
 	total, remaining := 0, 0
 	cost, average, totalR := new(big.Rat), new(big.Rat), new(big.Rat)
 	stop := g.Stop
 	atT1 := false
+	defer func() {
+		out.FilledPercent = total
+		out.RemainingPercent = exactDecimal(big.NewRat(int64(remaining), 2))
+		out.TookHalf = atT1
+		out.Final = out.Result.Key != "pending" && out.Result.Key != "unavailable"
+		if !out.Final {
+			out.LiveStop = exactDecimal(stop)
+		}
+		for _, level := range levels[len(out.Fills):] {
+			out.Unfilled = append(out.Unfilled, practiceLadderFill{Level: level.key, Price: exactDecimal(level.price), Percent: level.percent})
+		}
+	}()
+	if event.Key != "" {
+		out.Result = event
+		return out
+	}
 	exit := func(key string, at time.Time, price *big.Rat, percent int) {
 		out.Result = practiceEvent{key, at}
 		if percent == 0 {
@@ -179,4 +217,26 @@ func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff 
 	}
 	out.Result = practiceEvent{Key: "pending"}
 	return out
+}
+
+type jPracticeLadderLevel struct {
+	Price  string `json:"price"`
+	Label  string `json:"label"`
+	Filled bool   `json:"filled"`
+}
+
+func (d *chartData) addPracticeLadder(record practiceRecord) {
+	add := func(levels []practiceLadderFill, filled bool) {
+		for _, level := range levels {
+			label := fmt.Sprintf("%s #%d · %d%%", record.KindText, record.ID, level.Percent)
+			if filled {
+				label += " 체결"
+			}
+			d.PracticeLadder = append(d.PracticeLadder, jPracticeLadderLevel{
+				Price: level.Price, Label: label, Filled: filled,
+			})
+		}
+	}
+	add(record.Ladder.Fills, true)
+	add(record.Ladder.Unfilled, false)
 }
