@@ -67,6 +67,7 @@ type server struct {
 	// chart is nil unless WithChart enabled the symbol chart.
 	chart         chartseries.Source
 	chartCalendar chartSessionReader
+	holdings      autotrader.HoldingsReader
 	// predictions is nil unless WithPredictions put predictions on the chart.
 	predictions PredictionSource
 	// plans is nil unless WithTradePlans enabled the /plans page.

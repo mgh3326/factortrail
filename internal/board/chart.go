@@ -352,6 +352,9 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 	addLiquidity(view.Data, in.bars, scanLiquidity(market, tf, in.bars, in.swings, in.now))
 	s.addFakeouts(ctx, &view, in)
 	addPositionOverlay(view.Data, posResults)
+	if view.Data != nil {
+		view.Data.HoldingLines = extras.holdingLines
+	}
 	view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 	return view
 }

@@ -750,6 +750,7 @@
     let liquiditySeries = [];
     let drawnPriceLines = [];
     let practiceLadderLines = [];
+    let holdingPriceLines = [];
     let allMarkers = [];
     let byTime = new Map();
     let rangeSet = false;
@@ -1346,6 +1347,8 @@
       drawnPriceLines = [];
       practiceLadderLines.forEach(removePriceLine);
       practiceLadderLines = [];
+      holdingPriceLines.forEach(removePriceLine);
+      holdingPriceLines = [];
       overlayOptions.clear();
       seriesTags.length = 0;
       fibSeries = [];
@@ -1516,6 +1519,15 @@
           price, title: level.label, color: level.filled ? c.hit : c.muted, lineWidth: 1,
           lineStyle: level.filled ? LW.LineStyle.Solid : LW.LineStyle.Dashed,
         }, level.label));
+      });
+      (d.holding_lines || []).forEach((holding) => {
+        const options = { color: c.accent, title: holding.label, lineStyle: LW.LineStyle.Dashed };
+        if (d.first_t === d.last_t) {
+          holdingPriceLines.push(addPriceLine({ ...options, price: holding.price, lineWidth: 1 }, holding.label));
+          return;
+        }
+        line([{ time: d.first_t, value: holding.price }, { time: d.last_t, value: holding.price }],
+          options, { name: holding.label, color: options.color });
       });
       // Virtual positions (hk 8872): fills as markers, live levels as lines. The
       // server decided both; the browser only draws them.

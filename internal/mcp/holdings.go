@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -17,9 +18,22 @@ type holdingsInput struct {
 	Symbol string `json:"symbol,omitempty"`
 }
 
+type holdingsReadTime struct {
+	ReadAt          time.Time `json:"read_at"`
+	CacheAgeSeconds float64   `json:"cache_age_seconds"`
+}
+
+type holdingsAccountOutput struct {
+	autotrader.HoldingAccount
+	holdingsReadTime
+}
+
 type holdingsOutput struct {
-	autotrader.Holdings
-	Note string `json:"note"`
+	holdingsReadTime
+	Market   string                  `json:"market"`
+	Accounts []holdingsAccountOutput `json:"accounts"`
+	Skipped  int                     `json:"skipped"`
+	Note     string                  `json:"note"`
 }
 
 func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
@@ -59,16 +73,20 @@ func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
 		if len(result.Accounts) == 0 {
 			note += fmt.Sprintf(" %s 시장에 조회된 계좌가 없습니다.", market)
 		}
-		if in.Symbol != "" {
-			for i := range result.Accounts {
-				account := &result.Accounts[i]
-				if account.Status == "ok" {
-					account.Positions = slices.DeleteFunc(account.Positions, func(row autotrader.HoldingPosition) bool {
-						return row.Symbol != in.Symbol
-					})
-				}
-			}
+		readTime := holdingsReadTime{ReadAt: result.ReadAt, CacheAgeSeconds: result.CacheAgeSeconds}
+		out := holdingsOutput{
+			holdingsReadTime: readTime,
+			Market:           result.Market, Accounts: make([]holdingsAccountOutput, 0, len(result.Accounts)),
+			Skipped: result.Skipped, Note: note,
 		}
-		return nil, holdingsOutput{Holdings: result, Note: note}, nil
+		for _, account := range result.Accounts {
+			if in.Symbol != "" && account.Status == "ok" {
+				account.Positions = slices.DeleteFunc(account.Positions, func(row autotrader.HoldingPosition) bool {
+					return row.Symbol != in.Symbol
+				})
+			}
+			out.Accounts = append(out.Accounts, holdingsAccountOutput{HoldingAccount: account, holdingsReadTime: readTime})
+		}
+		return nil, out, nil
 	})
 }

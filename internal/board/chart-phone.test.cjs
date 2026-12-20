@@ -374,6 +374,19 @@ test("a wide screen keeps the series labels and draws none of its own", () => {
   assert.equal(page.axisLabels().length, 0);
 });
 
+test("broker average cost draws a horizontal line and a missing holding removes it on poll", async () => {
+  const label = "평단 41 · 12주 · 07:52 기준";
+  const empty = chartData({market: "kr"});
+  const held = chartData({market: "kr", holding_lines: [{price: 41, label}]});
+  const page = run({data: held, live: true, phone: false, width: 900, respond: () => ({data: empty})});
+  const line = page.main.series.find((series) => series.options.title === label);
+  assert.ok(line);
+  assert.deepEqual(plain(line.data), [{time: 100, value: 41}, {time: 200, value: 41}]);
+  assert.ok(run({data: held}).axisLabels().some((item) => item.text.includes(label)));
+  await page.tickIntervals();
+  assert.equal(page.main.series.includes(line), false);
+});
+
 test("crossing the phone width changes the labels, the axis and the readout's place", () => {
   const page = run({data: overlays(), phone: false, width: 900});
   const stop = page.main.series.find((series) => series.options.title === "#1 손절");

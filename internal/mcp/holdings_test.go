@@ -64,6 +64,7 @@ func TestHoldingsTool(t *testing.T) {
 		first.Positions[0].AverageCost == nil || *first.Positions[0].AverageCost != "189400.00" ||
 		second.Positions[0].Quantity == nil || *second.Positions[0].Quantity != "9007199254740993.01" ||
 		second.Positions[0].AverageCost != nil ||
+		first.CacheAgeSeconds != got.CacheAgeSeconds || !failed.ReadAt.Equal(got.ReadAt) ||
 		failed.Status != "error" || failed.Positions != nil || failed.ErrorClass != "timeout" {
 		t.Fatalf("accounts = %+v", got.Accounts)
 	}

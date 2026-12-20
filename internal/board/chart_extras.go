@@ -45,6 +45,7 @@ type chartExtras struct {
 	positions                []positionsim.Result
 	plans                    []planOption
 	plansRead                bool
+	holdingLines             []chartHoldingLine
 }
 
 func (e *chartExtras) run(read func()) {
@@ -75,6 +76,9 @@ func (s server) startChartExtras(ctx context.Context, market, symbol, tf string,
 		e.run(func() { e.lines = s.activeLines(ctx, &e.drawn, market, symbol, tf) })
 	}
 	e.run(func() { e.positions = s.loadPositions(ctx, &e.held, market, symbol, owner, now, wait) })
+	if market == "kr" && s.holdings != nil {
+		e.run(func() { e.holdingLines = s.holdingLines(ctx, symbol, now) })
+	}
 	if sym := positionSymbol(market, symbol); wait.plans && s.plans != nil && sym != "" {
 		e.plansRead = true
 		e.run(func() { e.plans = s.planOptions(ctx, sym, lineCurrency(sym)) })

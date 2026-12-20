@@ -46,7 +46,7 @@ type Options struct {
 	// Retro is the upstream of the retro tools. Nil leaves the tools listed;
 	// each then answers that the upstream is not configured.
 	Retro Retro
-	// Holdings supplies the retro profile’s broker snapshots.
+	// Holdings supplies the retro profile’s live broker positions.
 	Holdings autotrader.HoldingsReader
 	// Board renders board pages for the board_page tool. It is set only by the
 	// board process; the tool is listed only when it is non-nil.

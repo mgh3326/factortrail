@@ -66,7 +66,7 @@ A flag overrides its environment variable. Values never live in Git.
 | `--dev` | flag only | local testing mode, see below |
 
 The two retro upstream settings go together for both profiles: both set, or
-both unset. With neither, the process starts, the twelve retro tools stay
+both unset. With neither, the process starts, the retro profile tools stay
 listed, and each call answers that the upstream is not configured; the board
 profile runs without retro.
 
@@ -1162,10 +1162,9 @@ fragment endpoint below only serves direct fetches.
 
 ## Retro tools
 
-The `retro` profile serves twelve read-only tools. A tool's name is the
-`operationId` of the pinned contract, its inputs are exactly the query
-parameters of that operation (same names, required set, types, bounds, enums
-and cursor pattern), and it calls that one operation once.
+The `retro` profile serves twelve read-only tools from the pinned contract
+and the read-only `holdings` tool. Each contract tool is named after its
+`operationId`, takes that operation’s query parameters and calls it once.
 
 | Tool | Operation |
 | --- | --- |
@@ -1181,13 +1180,32 @@ and cursor pattern), and it calls that one operation once.
 | `retro_trades` | `GET /trading/api/retro/v1/retro_trades` |
 | `retro_decisions` | `GET /trading/api/retro/v1/retro_decisions` |
 | `retro_timeline` | `GET /trading/api/retro/v1/retro_timeline` |
+| `holdings` | `GET /trading/api/holdings` |
 
-Input schemas are closed: an argument that is not a contract parameter (a
+Contract tool schemas are closed: an argument that is not a contract parameter (a
 URL, a path, an operation name) is refused before any upstream request. The
 upstream response is returned as the tool's structured content, and as its
 text content, without change: a decimal string such as `"1.2300"` stays a
 string, an integer above 2^53 is not rounded, a trailing zero in a JSON number
 is kept and `null` stays `null`.
+
+### 실시간 보유 종목
+
+`holdings`는 `FACTORTRAIL_RETRO_BASE_URL`의 호스트에서
+`GET /trading/api/holdings`를 읽습니다. 운영자 인증이 설정된 Retro 프로필에서
+기존 `X-Retro-Read-Token`을 사용합니다. `market`은 `kr`, `us`, `crypto` 중
+하나이며 기본값은 `kr`입니다. `symbol`로 종목 하나를 조회할 수 있습니다.
+
+AT는 브로커 응답을 30초 동안 캐시할 수 있습니다(hk 9531). `read_at`은 조회 시각,
+`cache_age_seconds`는 캐시 경과 시간입니다. 조회 이후의 거래는 반영되지 않으며
+`average_cost`는 브로커가 제공한 평단입니다. 금액과 수량은 십진 문자열로
+반환되고, 미확인 값은 `null`입니다. 계좌는 응답 순서대로 `계좌 1`, `계좌 2`처럼
+표시됩니다. `status: "error"`와 `positions: null`은 해당 계좌를 조회할 수
+없음을 나타냅니다. 형식이 잘못되었거나 종목 코드 또는 수량 필드가 빠진 항목은
+`skipped`로 집계됩니다.
+
+일반 국내 종목 차트는 조회에 성공한 계좌의 평단과 보유 수량, 조회 시각(KST)을
+평단선에 표시합니다. AT 기능이 꺼져 있거나 조회가 실패해도 차트는 표시됩니다.
 
 ### Provider
 
@@ -1302,8 +1320,8 @@ listener has no authentication, so the address must be a loopback IP literal:
 Label values come from fixed sets: on the MCP profile `route` is `/mcp`,
 `/healthz` or `other`; on the board profile it is `/`, `/symbol`, `/run-notice`,
 `/events`, `/mcp`, `/healthz`, `/assets` (all static files) or `other`. `stage` is one
-of the five board stages above, or `other`. `class` is the status class (`2xx`, `4xx`, ...); `tool` is one of the twelve retro tools, `board_page` or `other`, and `operation` is one of the
-twelve retro tools or `other`; `outcome` is `ok`, one of the eight contract
+of the five board stages above, or `other`. `class` is the status class (`2xx`, `4xx`, ...); `tool` is one of the retro tools, `board_page` or `other`, and `operation` is one of the
+retro contract operations or `other`; `outcome` is `ok`, one of the eight contract
 error codes or `other`. No path, token, email or user input is a label. The
 standard Go and process collectors are not registered.
 
