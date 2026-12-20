@@ -2,7 +2,7 @@
 {{template "start" "복기 후보"}}
 <h1>복기 후보</h1>
 <p>바이낸스 현물 · {{.Rule}}. 상위봉 구간의 첫 접촉부터 24시간 안에 하위봉이 같은 방향으로 유동성을 스윕하고 종가가 회복한 자리입니다. 첫 접촉과 스윕은 봉 시작 시각 기준으로 선택 기간에 포함되어야 합니다. 꼬리는 구간 안이나 구간 바깥쪽으로 구간 높이 이내에 닿아야 합니다.</p>
-<p class="muted">조회 시점까지 마감한 봉만 사용합니다. 구간 상태는 선택 기간에 시작한 마지막 마감 상위봉까지 반영합니다. 가격 단위는 USDT입니다.</p>
+<p class="muted">조회 시점까지 마감한 봉만 사용합니다. 구간 상태는 선택 기간에 시작한 마지막 마감 상위봉까지 반영합니다. 형성 확인에 필요한 이전 봉을 포함해 시간 단위별로 최대 {{.BarLimit}}개 봉을 조회합니다. 가격 단위는 USDT입니다.</p>
 <form action="/review-candidates" method="get">
   <label>시작 <input name="from" value="{{.FromText}}"></label>
   <label>종료 <input name="to" value="{{.ToText}}"></label>

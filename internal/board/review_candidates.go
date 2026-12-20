@@ -1,6 +1,7 @@
 package board
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"sort"
@@ -61,6 +62,7 @@ type reviewCandidatesPage struct {
 	reviewFilter
 	FromText, ToText, Rule, Note string
 	Timeframes                   []topdown.Timeframe
+	BarLimit                     int
 	Rows                         []reviewRow
 	Failures                     []scanFailure
 }
@@ -80,13 +82,20 @@ func (s server) reviewCandidatesPage(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() != nil {
 		return
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, errReviewWindowTooWide):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	case errors.Is(err, errReviewBusy):
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	case err != nil:
 		http.Error(w, "복기 후보를 읽지 못했습니다.", http.StatusServiceUnavailable)
 		return
 	}
 	page := reviewCandidatesPage{reviewFilter: filter, Timeframes: topdown.Timeframes,
 		FromText: filter.From.In(kst).Format(time.RFC3339Nano), ToText: filter.To.In(kst).Format(time.RFC3339Nano),
-		Rule: reviewRule, Failures: scan.Failures, Note: scan.Note}
+		Rule: reviewRule, BarLimit: maxReviewBars, Failures: scan.Failures, Note: scan.Note}
 	matches := make([]symbolReviewCandidate, 0, len(scan.Items))
 	for _, candidate := range scan.Items {
 		if (filter.Kind == "both" || filter.Kind == candidate.Kind) &&

@@ -48,6 +48,12 @@ func (f *reviewBoardFeed) ClosedUntil(_ context.Context, symbol, tf string, cuto
 			{"47000", "47200", "46900", "47100"},
 		}
 	}
+	if tf == "1h" {
+		// The sweep must lie outside the ordinary 336-candle chart window.
+		for range 400 {
+			prices = append(prices, [4]string{"48000", "48100", "47900", "48000"})
+		}
+	}
 	var bars []binancepublic.Kline
 	for i, p := range prices {
 		at := start.Add(time.Duration(i) * step)

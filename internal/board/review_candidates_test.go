@@ -2,9 +2,14 @@ package board
 
 import (
 	"context"
+	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,4 +133,94 @@ func TestReviewBarClosingAfterReadIsExcluded(t *testing.T) {
 	if err != nil || len(bars) != 2 || !bars[1].At.Equal(open) {
 		t.Fatalf("read at close returned %v, %v", bars, err)
 	}
+}
+
+type reviewBudgetSource struct {
+	BinanceSource
+	reads   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *reviewBudgetSource) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, _ int) ([]binancepublic.Kline, error) {
+	s.reads.Add(1)
+	if s.started != nil && symbol == "BTCUSDT" && tf == "4h" && cutoff.Hour() == 16 {
+		s.once.Do(func() { close(s.started) })
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+		}
+	}
+	return nil, errors.New("fixture read ended")
+}
+
+func TestReviewRejectsWindowsExceedingBarBudgetBeforeReads(t *testing.T) {
+	feed := &reviewBudgetSource{}
+	h, err := New(nil, WithBinance(feed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest("GET", "/review-candidates?from=2024-01-01T00:00:00Z&to=2025-01-01T00:00:00Z&higher=4h&lower=1h", nil))
+	if response.Code != http.StatusBadRequest || feed.reads.Load() != 0 {
+		t.Fatalf("wide request returned HTTP %d after %d reads", response.Code, feed.reads.Load())
+	}
+}
+
+func TestReviewRejectsAnotherScanWhileOneIsActive(t *testing.T) {
+	feed := &reviewBudgetSource{started: make(chan struct{}), release: make(chan struct{})}
+	h, err := New(nil, WithBinance(feed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/review-candidates?from=2025-12-20T12:00:00Z&higher=4h&lower=1h&to=2025-12-20T"
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path+"15:00:00Z", nil))
+	}()
+	defer func() {
+		close(feed.release)
+		<-done
+	}()
+	select {
+	case <-feed.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first scan did not start")
+	}
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest("GET", path+"19:00:00Z", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("concurrent distinct window returned HTTP %d, want 503", response.Code)
+	}
+}
+
+func TestReviewZoneDetectorsStopOnCancellation(t *testing.T) {
+	t.Run("FVG touch walk", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		bars := fvgBarsOf(t, fvgA...)
+		gap := fairValueGapsV1(bars, nil)[0]
+		touch := fvgBarsOf(t, obCandle{"12", "13", "11", "12"})[0]
+		touch.OpenAt, touch.CloseAt = obTime(3), obTime(4)
+		gap.walk(ctx, []fvgBar{touch})
+		if !gap.First[fvgTouchedTop].IsZero() {
+			t.Fatal("canceled walk recorded a touch")
+		}
+	})
+	t.Run("OB formation loop", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		in := obInputOf(obBarsOf(t, obBox, obEngulf, obBox, obEngulf))
+		reads := 0
+		in.tickAt = func(int) *big.Rat {
+			reads++
+			cancel()
+			return in.tick
+		}
+		if blocks := orderBlocksV1Context(ctx, in); len(blocks) != 0 || reads != 1 {
+			t.Fatalf("got %d partial blocks and %d pairs processed after cancellation", len(blocks), reads)
+		}
+	})
 }

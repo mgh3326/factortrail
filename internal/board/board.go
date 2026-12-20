@@ -18,7 +18,6 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/collectionusage"
-	"github.com/mgh3326/factortrail/internal/memo"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -109,8 +108,8 @@ type server struct {
 	// swingSource is nil unless WithSwing enabled the kr swing marker.
 	swingSource SwingSource
 	// zones is the zone list's cache.
-	zones       *zoneState
-	reviewScans *memo.Cache[reviewScanKey, reviewScan]
+	zones   *zoneState
+	reviews *reviewState
 	// patterns is the pattern list's cache; patternUniverse is nil unless
 	// WithPatternUniverse enabled the KR/US daily universes.
 	patterns        *patternState
@@ -210,7 +209,7 @@ func newHandlerWithDataUseAndRSI(source Source, streams RunStreamSource, reader 
 }
 
 func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, reader DataUseReader, rsi MinuteBarSource, requests *autotrader.MinuteRequests, sessions MinuteSessionSource, block, heartbeat time.Duration, opts ...Option) (http.Handler, error) {
-	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), atReads: newATMemo(), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache(), zones: newZoneState(), reviewScans: newReviewCache(), patterns: newPatternState(), fakeouts: newFakeoutState()}
+	s := server{source: source, dataUse: reader, rsi: rsi, sessions: sessions, requests: newMinuteRequestCoordinator(requests), runs: newRunFeed(streams, block, heartbeat), latest: newLatestRunCache(source), atReads: newATMemo(), reads: newRunReads(), contextCache: newLatestContextCache(nil), chartContexts: newChartContextCache(), zones: newZoneState(), reviews: newReviewState(), patterns: newPatternState(), fakeouts: newFakeoutState()}
 	for _, opt := range opts {
 		opt(&s)
 	}

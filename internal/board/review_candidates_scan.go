@@ -13,7 +13,16 @@ import (
 	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
-const reviewMarket = "binance"
+const (
+	reviewMarket = "binance"
+	// At most two provider pages per timeframe, including the detector lookback.
+	maxReviewBars = 2 * binancepublic.MaxCount
+)
+
+var (
+	errReviewWindowTooWide = errors.New("선택 기간이 봉 조회 한도를 넘었습니다")
+	errReviewBusy          = errors.New("다른 복기 후보를 조회 중입니다. 잠시 후 다시 시도하세요.")
+)
 
 type reviewScanKey struct {
 	reviewWindow
@@ -31,9 +40,29 @@ type reviewScan struct {
 	Note string
 }
 
-func newReviewCache() *memo.Cache[reviewScanKey, reviewScan] {
-	// Keep enough windows for a default view and comparisons across timeframe pairs.
-	return &memo.Cache[reviewScanKey, reviewScan]{TTL: zoneCacheTTL, Max: len(topdown.Timeframes) * len(topdown.Timeframes), Now: readClock}
+type reviewState struct {
+	scans  memo.Cache[reviewScanKey, reviewScan]
+	active chan struct{}
+	reads  chan struct{}
+}
+
+func newReviewState() *reviewState {
+	return &reviewState{
+		scans:  memo.Cache[reviewScanKey, reviewScan]{TTL: zoneCacheTTL, Max: len(topdown.Timeframes) * len(topdown.Timeframes), Now: readClock},
+		active: make(chan struct{}, 1),
+		// Review reads have their own slots so /zones retains its full capacity.
+		reads: make(chan struct{}, 2),
+	}
+}
+
+func reviewFirst(tf string, from time.Time) time.Time {
+	step := topdown.Step(reviewMarket, tf)
+	warmup := topdown.BinanceCount(tf, topdown.MarketDays(reviewMarket, tf))
+	return from.Truncate(step).Add(-time.Duration(warmup) * step)
+}
+
+func reviewTooWide(tf string, from, end time.Time) bool {
+	return end.After(reviewFirst(tf, from).Add(maxReviewBars * topdown.Step(reviewMarket, tf)))
 }
 
 // reviewClose is the last possible close whose bar opens in or before the
@@ -48,21 +77,31 @@ func reviewClose(to, now time.Time, step time.Duration) time.Time {
 }
 
 func (s server) scanReview(ctx context.Context, key reviewScanKey) (reviewScan, error) {
-	return s.reviewScans.Get(ctx, key, func(ctx context.Context) (reviewScan, error) {
+	if s.binance == nil {
+		return reviewScan{Note: "바이낸스 봉 읽기가 설정되지 않았습니다"}, nil
+	}
+	if key.HigherClose.Add(-topdown.Step(reviewMarket, key.Higher)).Before(key.From) ||
+		key.LowerClose.Add(-topdown.Step(reviewMarket, key.Lower)).Before(key.From) {
+		return reviewScan{}, nil
+	}
+	if reviewTooWide(key.Higher, key.From, key.HigherClose) || reviewTooWide(key.Lower, key.From, key.LowerClose) {
+		return reviewScan{}, errReviewWindowTooWide
+	}
+	return s.reviews.scans.Get(ctx, key, func(ctx context.Context) (reviewScan, error) {
+		// Same-key waiters join the cache flight; other windows never queue a load.
+		select {
+		case s.reviews.active <- struct{}{}:
+			defer func() { <-s.reviews.active }()
+		default:
+			return reviewScan{}, errReviewBusy
+		}
 		ctx, cancel := context.WithTimeout(ctx, zoneScanBudget)
 		defer cancel()
-		if s.binance == nil {
-			return reviewScan{Note: "바이낸스 봉 읽기가 설정되지 않았습니다"}, nil
-		}
-		if key.HigherClose.Add(-topdown.Step(reviewMarket, key.Higher)).Before(key.From) ||
-			key.LowerClose.Add(-topdown.Step(reviewMarket, key.Lower)).Before(key.From) {
-			return reviewScan{}, nil
-		}
 		input := make([]scanSymbol, len(zoneBinanceSymbols))
 		for i, symbol := range zoneBinanceSymbols {
 			input[i] = scanSymbol{Symbol: symbol}
 		}
-		out := scanUniverse(ctx, scanGroup{reviewMarket, key.Lower}, input, s.zones.reads,
+		out := scanUniverse(ctx, scanGroup{reviewMarket, key.Lower}, input, s.reviews.reads,
 			func(ctx context.Context, symbol scanSymbol) ([]symbolReviewCandidate, string) {
 				return s.symbolReviews(ctx, key, symbol.Symbol)
 			})
@@ -82,7 +121,10 @@ func (s server) symbolReviews(ctx context.Context, key reviewScanKey, symbol str
 		return nil, key.Lower + " · " + err.Error()
 	}
 
-	gaps, blocks := reviewZones(higher, key.Higher)
+	gaps, blocks := reviewZones(ctx, higher, key.Higher)
+	if ctx.Err() != nil {
+		return nil, "시간 초과로 읽지 못했습니다"
+	}
 	q, series := practiceSeries(reviewMarket, key.Lower, lower)
 	pivots := chartseries.Detect(q, series).Pivots
 	sweeps := scanLiquidity(reviewMarket, key.Lower, lower, pivots, key.LowerClose).sweeps
@@ -101,8 +143,7 @@ func (s server) symbolReviews(ctx context.Context, key reviewScanKey, symbol str
 // lookback before From so zones and swings can form before the selected window.
 func (s server) reviewBars(ctx context.Context, symbol, tf string, from, end time.Time) ([]chartBar, error) {
 	step := topdown.Step(reviewMarket, tf)
-	warmup := topdown.BinanceCount(tf, topdown.MarketDays(reviewMarket, tf))
-	first := from.Truncate(step).Add(-time.Duration(warmup) * step)
+	first := reviewFirst(tf, from)
 	var newestFirst []binancepublic.Kline
 	for cutoff := end; cutoff.After(first); {
 		if ctx.Err() != nil {
@@ -150,7 +191,7 @@ func (s server) reviewBars(ctx context.Context, symbol, tf string, from, end tim
 	return bars, nil
 }
 
-func reviewZones(bars []chartBar, tf string) ([]fairValueGap, []orderBlock) {
+func reviewZones(ctx context.Context, bars []chartBar, tf string) ([]fairValueGap, []orderBlock) {
 	q, series := practiceSeries(reviewMarket, tf, bars)
 	pivots := chartseries.Detect(q, series).Pivots
 	exact := make([]obBar, len(bars))
@@ -172,7 +213,7 @@ func reviewZones(bars []chartBar, tf string) ([]fairValueGap, []orderBlock) {
 		}
 	}
 	precision := precisionByBar(bars)
-	return fairValueGapsV1(gaps, swings), orderBlocksV1(obInput{
+	return fairValueGapsV1Context(ctx, gaps, swings), orderBlocksV1Context(ctx, obInput{
 		bars: exact, pivots: swings, times: func(i int) time.Time { return bars[i].At },
 		step: topdown.Step(reviewMarket, tf), maxKeep: len(bars),
 		tickAt: func(i int) *big.Rat { return obTick(precision[i]) },
