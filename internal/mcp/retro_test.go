@@ -123,7 +123,7 @@ func args(q map[string]string) map[string]any {
 	return out
 }
 
-func TestRetroProfileIsExactlyTheTwelveContractTools(t *testing.T) {
+func TestRetroProfileToolSnapshot(t *testing.T) {
 	p, err := lookupProfile("retro")
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestRetroProfileIsExactlyTheTwelveContractTools(t *testing.T) {
 		}
 	}
 	sort.Strings(listed)
-	want = append(want, "retro_symbol_minutes")
+	want = append(want, "retro_symbol_minutes", "holdings")
 	sort.Strings(want)
 	if !reflect.DeepEqual(listed, want) {
 		t.Fatalf("tools/list = %v, want exactly %v", listed, want)
@@ -275,8 +275,8 @@ func TestToolInputsEqualTheContractQueryParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tl := range list.Tools {
-		if tl.Name == "retro_symbol_minutes" {
-			continue // Consumer projection; the stored API's schema is checked via get_bars.
+		if tl.Name == "retro_symbol_minutes" || tl.Name == "holdings" {
+			continue // Factortrail tools outside the pinned retro contract.
 		}
 		t.Run(tl.Name, func(t *testing.T) {
 			params := ops[tl.Name]

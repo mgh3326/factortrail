@@ -23,7 +23,8 @@ type tool struct {
 //
 // The retro profile holds twelve tools, each one operation of the pinned
 // auto_trader retro/v1 contract; a tool's name is its operationId. Newer
-// contract operations for board consumers have no tool here.
+// contract operations for board consumers have no tool here. NewHandler also
+// registers the broker-backed holdings tool for this profile.
 //
 // The board profile has no static tool: its one tool, board_page, is added
 // by NewHandler when Options.Board is set, because it needs the board process's

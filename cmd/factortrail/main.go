@@ -280,6 +280,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		upstream := observe.NewObservedUpstream(prov, m, e)
 		opts.Retro, mock = upstream, upstream
+		if cfg.Access.Configured() {
+			opts.Holdings = prov
+		}
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
