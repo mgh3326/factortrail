@@ -1,4 +1,4 @@
-package retrodb
+package boarddata
 
 import (
 	"encoding/json"
@@ -663,21 +663,5 @@ func TestSourceFailureAndCapProduceUnknownEnvelope(t *testing.T) {
 		paramsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
 	if exp["total"] != nil || len(exp["data"].([]map[string]any)) != 0 {
 		t.Fatalf("failed experiments source = %+v", exp)
-	}
-}
-
-func TestOpenRejectsUnsafeDSNs(t *testing.T) {
-	for _, dsn := range []string{
-		"",
-		"http://reader:secret@db.example.test/board",
-		"postgres://db.example.test/board",
-		"postgres://reader:secret@db.example.test/",
-		"postgres://reader:secret@db.example.test/board?options=-csearch_path=evil",
-	} {
-		if _, err := Open(t.Context(), dsn); err == nil {
-			t.Errorf("DSN %q accepted", dsn)
-		} else if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "db.example.test") {
-			t.Errorf("DSN error leaks value: %v", err)
-		}
 	}
 }

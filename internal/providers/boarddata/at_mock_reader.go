@@ -1,103 +1,19 @@
-package retrodb
+package boarddata
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"math/big"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
-
-// Reader is the read-only PostgreSQL reader for the two mock retro/v1
-// operations. It is safe for concurrent use.
-type Reader struct {
-	pool *pgxpool.Pool
-}
-
-// Open validates the DSN and creates a bounded read-only pool.
-func Open(ctx context.Context, dsn string) (*Reader, error) {
-	cfg, err := postgresConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return nil, errors.New("retro PostgreSQL pool could not be created")
-	}
-	return &Reader{pool: pool}, nil
-}
-
-func postgresConfig(dsn string) (*pgxpool.Config, error) {
-	invalid := errors.New("FACTORTRAIL_RETRO_POSTGRES_DSN must be a PostgreSQL URL with an explicit user, host and database")
-	u, err := url.Parse(dsn)
-	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
-		u.Hostname() == "" || u.User == nil || u.User.Username() == "" ||
-		strings.Trim(u.Path, "/") == "" || u.Fragment != "" {
-		return nil, invalid
-	}
-	query, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return nil, invalid
-	}
-	for key := range query {
-		switch key {
-		case "sslmode", "sslrootcert", "sslcert", "sslkey":
-		default:
-			return nil, invalid
-		}
-	}
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, invalid
-	}
-	cfg.ConnConfig.RuntimeParams = map[string]string{
-		"default_transaction_read_only": "on",
-		"statement_timeout":             fmt.Sprintf("%d", statementTimeout.Milliseconds()),
-		"search_path":                   "pg_catalog",
-	}
-	cfg.ConnConfig.ConnectTimeout = readTimeout
-	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
-	cfg.MaxConns = 4
-	cfg.MinConns = 0
-	cfg.MinIdleConns = 0
-	return cfg, nil
-}
-
-func (r *Reader) Close() {
-	if r != nil && r.pool != nil {
-		r.pool.Close()
-	}
-}
-
-func (r *Reader) begin(ctx context.Context) (pgx.Tx, context.Context, context.CancelFunc, error) {
-	c, cancel := context.WithTimeout(ctx, readTimeout)
-	tx, err := r.pool.BeginTx(c, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		cancel()
-		return nil, nil, nil, err
-	}
-	return tx, c, cancel, nil
-}
-
-func rootCallError(err error) *autotrader.CallError {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "57014" {
-		return &autotrader.CallError{Code: autotrader.ErrorCodeTimeout}
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return &autotrader.CallError{Code: autotrader.ErrorCodeTimeout}
-	}
-	return &autotrader.CallError{Code: autotrader.ErrorCodeUpstreamUnavailable}
-}
 
 func sourceErrorReason(err error) string {
 	var pgErr *pgconn.PgError
@@ -248,87 +164,86 @@ FROM review.zone_ladder_mock_candidates c`
 	return out, nil
 }
 
-func (r *Reader) loadRoundTrips(ctx context.Context, strategy, venue *string) (*snapshot, *autotrader.CallError) {
+func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string) (*snapshot, error) {
 	candidatesAllowed := (strategy == nil || *strategy == zoneStrategy) &&
 		(venue == nil || *venue == zoneVenue)
-	tx, c, cancel, err := r.begin(ctx)
-	if err != nil {
-		return nil, rootCallError(err)
-	}
-	defer cancel()
-	defer tx.Rollback(c)
-
 	snap := &snapshot{ordersOK: true, candidatesOK: true}
-	orders, err := withSavepoint(c, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
-		return readOrders(c, sp, strategy, venue, true)
+	err := p.readAT(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		orders, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
+			return readOrders(ctx, sp, strategy, venue, true)
+		})
+		if err != nil {
+			snap.ordersOK = false
+			snap.ordersReason = sourceErrorReason(err)
+		} else if len(orders) > maxSourceRows {
+			snap.ordersCap = true
+		} else {
+			snap.orders = orders
+		}
+		if candidatesAllowed {
+			snap.candQueried = true
+			cands, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*zoneCandidate, error) {
+				return readCandidates(ctx, sp, true, false)
+			})
+			if err != nil {
+				snap.candidatesOK = false
+				snap.candReason = sourceErrorReason(err)
+			} else if len(cands) > maxSourceRows {
+				snap.candCap = true
+			} else {
+				snap.candidates = cands
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		snap.ordersOK = false
-		snap.ordersReason = sourceErrorReason(err)
-	} else if len(orders) > maxSourceRows {
-		snap.ordersCap = true
-	} else {
+		return nil, scoringReadError(ctx, err)
+	}
+	return snap, nil
+}
+
+func (p *Postgres) loadExperiments(ctx context.Context, strategy *string) (*snapshot, error) {
+	snap := &snapshot{ordersOK: true, candidatesOK: true}
+	err := p.readAT(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		orders, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
+			return readOrders(ctx, sp, strategy, nil, false)
+		})
+		if err != nil {
+			snap.ordersOK = false
+			snap.ordersReason = sourceErrorReason(err)
+			return nil
+		}
 		snap.orders = orders
-	}
-	if candidatesAllowed {
-		snap.candQueried = true
-		cands, err := withSavepoint(c, tx, func(sp pgx.Tx) ([]*zoneCandidate, error) {
-			return readCandidates(c, sp, true, false)
-		})
-		if err != nil {
-			snap.candidatesOK = false
-			snap.candReason = sourceErrorReason(err)
-		} else if len(cands) > maxSourceRows {
-			snap.candCap = true
-		} else {
-			snap.candidates = cands
+		hasZone := false
+		for _, o := range orders {
+			if isZoneRow(o) {
+				hasZone = true
+				break
+			}
 		}
-	}
-	return snap, nil
-}
-
-func (r *Reader) loadExperiments(ctx context.Context, strategy *string) (*snapshot, *autotrader.CallError) {
-	tx, c, cancel, err := r.begin(ctx)
-	if err != nil {
-		return nil, rootCallError(err)
-	}
-	defer cancel()
-	defer tx.Rollback(c)
-
-	snap := &snapshot{ordersOK: true, candidatesOK: true}
-	orders, err := withSavepoint(c, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
-		return readOrders(c, sp, strategy, nil, false)
+		if hasZone {
+			snap.candQueried = true
+			cands, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*zoneCandidate, error) {
+				return readCandidates(ctx, sp, false, true)
+			})
+			if err != nil {
+				snap.candidatesOK = false
+				snap.candReason = sourceErrorReason(err)
+			} else {
+				snap.candidates = cands
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		snap.ordersOK = false
-		snap.ordersReason = sourceErrorReason(err)
-		return snap, nil
-	}
-	snap.orders = orders
-	hasZone := false
-	for _, o := range orders {
-		if isZoneRow(o) {
-			hasZone = true
-			break
-		}
-	}
-	if hasZone {
-		snap.candQueried = true
-		cands, err := withSavepoint(c, tx, func(sp pgx.Tx) ([]*zoneCandidate, error) {
-			return readCandidates(c, sp, false, true)
-		})
-		if err != nil {
-			snap.candidatesOK = false
-			snap.candReason = sourceErrorReason(err)
-		} else {
-			snap.candidates = cands
-		}
+		return nil, scoringReadError(ctx, err)
 	}
 	return snap, nil
 }
 
-// MockRoundTrips serves GET /trading/api/retro/v1/mock_round_trips.
-func (r *Reader) MockRoundTrips(ctx context.Context, params *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+// MockRoundTrips serves GET /trading/api/retro/v1/mock_round_trips from the
+// shared board read-only PostgreSQL pool.
+func (p *Postgres) MockRoundTrips(ctx context.Context, params *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
 	if params == nil {
 		params = &autotrader.MockRoundTripsParams{}
 	}
@@ -352,15 +267,16 @@ func (r *Reader) MockRoundTrips(ctx context.Context, params *autotrader.MockRoun
 	if callErr != nil {
 		return nil, callErr
 	}
-	snap, callErr := r.loadRoundTrips(ctx, strategy, venue)
-	if callErr != nil {
-		return nil, callErr
+	snap, err := p.loadRoundTrips(ctx, strategy, venue)
+	if err != nil {
+		return nil, err
 	}
 	return renderRoundTrips(snap, limit, params.Cursor, offset, digest, time.Now().UTC()), nil
 }
 
-// MockExperiments serves GET /trading/api/retro/v1/mock_experiments.
-func (r *Reader) MockExperiments(ctx context.Context, params *autotrader.MockExperimentsParams) (autotrader.Result, error) {
+// MockExperiments serves GET /trading/api/retro/v1/mock_experiments from the
+// shared board read-only PostgreSQL pool.
+func (p *Postgres) MockExperiments(ctx context.Context, params *autotrader.MockExperimentsParams) (autotrader.Result, error) {
 	if params == nil {
 		params = &autotrader.MockExperimentsParams{}
 	}
@@ -377,9 +293,9 @@ func (r *Reader) MockExperiments(ctx context.Context, params *autotrader.MockExp
 	if callErr != nil {
 		return nil, callErr
 	}
-	snap, callErr := r.loadExperiments(ctx, strategy)
-	if callErr != nil {
-		return nil, callErr
+	snap, err := p.loadExperiments(ctx, strategy)
+	if err != nil {
+		return nil, err
 	}
 	return renderExperiments(snap, limit, params.Cursor, offset, digest, time.Now().UTC()), nil
 }

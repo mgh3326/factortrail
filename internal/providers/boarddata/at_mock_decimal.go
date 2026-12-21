@@ -1,4 +1,4 @@
-package retrodb
+package boarddata
 
 import (
 	"math/big"

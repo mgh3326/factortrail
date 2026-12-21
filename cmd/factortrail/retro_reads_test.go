@@ -7,14 +7,14 @@ import (
 	"testing"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
-	"github.com/mgh3326/factortrail/internal/providers/retrodb"
+	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
 func TestRetroReadsUsesDBReaderWhenConfigured(t *testing.T) {
 	// Validation runs before the pool is touched, so an empty Reader selects
 	// the DB path and the old upstream is not called.
 	upstream := &failingRetro{}
-	wrapped := &retroReads{upstream: upstream, db: &retrodb.Reader{}}
+	wrapped := &retroReads{upstream: upstream, db: &boarddata.Postgres{}}
 	_, err := wrapped.MockRoundTrips(context.Background(), &autotrader.MockRoundTripsParams{Limit: new(0)})
 	var callErr *autotrader.CallError
 	if !errors.As(err, &callErr) || callErr.Code != autotrader.ErrorCodeValidationError {

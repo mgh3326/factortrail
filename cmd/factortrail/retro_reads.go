@@ -6,7 +6,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
-	"github.com/mgh3326/factortrail/internal/providers/retrodb"
+	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
 var errRetroReadsNoUpstream = errors.New("retro upstream is not configured")
@@ -16,10 +16,10 @@ var errRetroReadsNoUpstream = errors.New("retro upstream is not configured")
 // existing upstream. With no DB reader it is a transparent wrapper.
 type retroReads struct {
 	upstream mcp.Retro
-	db       *retrodb.Reader
+	db       *boarddata.Postgres
 }
 
-func (r *retroReads) pick(upstreamCall func(mcp.Retro) (autotrader.Result, error), dbCall func(*retrodb.Reader) (autotrader.Result, error)) (autotrader.Result, error) {
+func (r *retroReads) pick(upstreamCall func(mcp.Retro) (autotrader.Result, error), dbCall func(*boarddata.Postgres) (autotrader.Result, error)) (autotrader.Result, error) {
 	if r.db != nil {
 		return dbCall(r.db)
 	}
@@ -32,14 +32,14 @@ func (r *retroReads) pick(upstreamCall func(mcp.Retro) (autotrader.Result, error
 func (r *retroReads) MockRoundTrips(ctx context.Context, q *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
 	return r.pick(
 		func(u mcp.Retro) (autotrader.Result, error) { return u.MockRoundTrips(ctx, q) },
-		func(d *retrodb.Reader) (autotrader.Result, error) { return d.MockRoundTrips(ctx, q) },
+		func(d *boarddata.Postgres) (autotrader.Result, error) { return d.MockRoundTrips(ctx, q) },
 	)
 }
 
 func (r *retroReads) MockExperiments(ctx context.Context, q *autotrader.MockExperimentsParams) (autotrader.Result, error) {
 	return r.pick(
 		func(u mcp.Retro) (autotrader.Result, error) { return u.MockExperiments(ctx, q) },
-		func(d *retrodb.Reader) (autotrader.Result, error) { return d.MockExperiments(ctx, q) },
+		func(d *boarddata.Postgres) (autotrader.Result, error) { return d.MockExperiments(ctx, q) },
 	)
 }
 

@@ -36,7 +36,6 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/kistape"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
-	"github.com/mgh3326/factortrail/internal/providers/retrodb"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
@@ -233,7 +232,6 @@ func redactions(cfg config.Config) []string {
 		cfg.Strategies.ReadToken,
 		cfg.Strategies.ApprovalToken,
 		cfg.BoardData.PostgresDSN,
-		cfg.RetroDSN,
 		cfg.PredictionsDSN,
 		cfg.StoredChartDSN,
 		cfg.BoardData.RedisDSN,
@@ -252,17 +250,16 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if len(usages) > 0 && usages[0] != nil {
 		usage = usages[0]
 	}
+	if cfg.AutoTraderReads == "db" {
+		if cfg.BoardData.PostgresDSN == "" {
+			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
+		}
+		if boardRSI == nil {
+			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
+		}
+	}
 	if cfg.Profile == config.BoardProfile {
 		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI, usage)
-	}
-	var retroDB *retrodb.Reader
-	if cfg.AutoTraderReads == "db" && cfg.RetroDSN != "" {
-		opened, err := retrodb.Open(ctx, cfg.RetroDSN)
-		if err != nil {
-			return nil, err
-		}
-		retroDB = opened
-		go func() { <-ctx.Done(); retroDB.Close() }()
 	}
 	var onCollectionRead func(string, map[string]any)
 	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" {
@@ -298,8 +295,8 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
-	if retroDB != nil {
-		wrapped := &retroReads{db: retroDB}
+	if cfg.AutoTraderReads == "db" && boardRSI != nil {
+		wrapped := &retroReads{db: boardRSI}
 		if opts.Retro != nil {
 			wrapped.upstream = opts.Retro
 		}
@@ -433,6 +430,14 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	if len(usages) > 0 && usages[0] != nil {
 		usage = usages[0]
 	}
+	if cfg.AutoTraderReads == "db" {
+		if cfg.BoardData.PostgresDSN == "" {
+			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
+		}
+		if boardRSI == nil {
+			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
+		}
+	}
 	if cfg.PublicHost != "" && !boardPublicHost.MatchString(cfg.PublicHost) {
 		return nil, errors.New("FACTORTRAIL_PUBLIC_HOST must be a bare host name with an optional port")
 	}
@@ -441,9 +446,13 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		return nil, err
 	}
 	verifier.Start(ctx)
-	source, err := autotrader.NewScoring(cfg.ScoringBaseURL, cfg.ScoringReadToken)
+	httpScoring, err := autotrader.NewScoring(cfg.ScoringBaseURL, cfg.ScoringReadToken)
 	if err != nil {
 		return nil, err
+	}
+	source := scoringReads{http: httpScoring}
+	if cfg.AutoTraderReads == "db" {
+		source.db = boardRSI
 	}
 	refreshObserver := board.WithLatestRunRefreshObserver(func(ctx context.Context) (context.Context, func()) {
 		return observe.StartBackground(ctx, metrics, errs, observe.BackgroundBoardRefresh)
@@ -494,15 +503,6 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			return nil, err
 		}
 	}
-	var retroDB *retrodb.Reader
-	if cfg.AutoTraderReads == "db" && cfg.RetroDSN != "" {
-		opened, err := retrodb.Open(ctx, cfg.RetroDSN)
-		if err != nil {
-			return nil, err
-		}
-		retroDB = opened
-		go func() { <-ctx.Done(); retroDB.Close() }()
-	}
 	var chartStore *predictions.Store
 	var criteriaStore mcp.CriteriaStore
 	var mock criterionresults.MockSource
@@ -551,9 +551,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			boardRSI.SetSessionCalendar(krxCalendar)
 		}
 	}
-	if retroDB != nil {
-		wrapped := &retroReads{db: retroDB, upstream: upstreamRetro}
-		mock = wrapped
+	if cfg.AutoTraderReads == "db" && boardRSI != nil {
+		mock = &retroReads{db: boardRSI, upstream: upstreamRetro}
 	}
 	if chartStore != nil {
 		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient, binance)...)
@@ -573,14 +572,22 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if strategyErr != nil {
 			return nil, strategyErr
 		}
-		opts = append(opts, board.WithStrategies(strategies))
+		var strategySource board.StrategySource = strategies
+		if cfg.AutoTraderReads == "db" {
+			strategySource = strategyReads{http: strategies, db: boardRSI}
+		}
+		opts = append(opts, board.WithStrategies(strategySource))
 	}
 	if cfg.OrderBoard.Enabled() {
 		orders, orderErr := autotrader.NewOrderBoard(cfg.OrderBoard.BaseURL, cfg.OrderBoard.ApprovalToken, cfg.OrderBoard.LevelPlansToken)
 		if orderErr != nil {
 			return nil, orderErr
 		}
-		opts = append(opts, board.WithOrderBoard(orders))
+		var orderSource board.OrderBoardSource = orders
+		if cfg.AutoTraderReads == "db" {
+			orderSource = orderBoardReads{http: orders, db: boardRSI}
+		}
+		opts = append(opts, board.WithOrderBoard(orderSource))
 	}
 	opts = append(opts, board.WithSwing(source), board.WithSignals(source), board.WithDeferredScoring())
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)

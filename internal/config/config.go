@@ -25,7 +25,6 @@ const (
 	EnvQuizWriterAUDs          = "FACTORTRAIL_QUIZ_WRITER_AUDS"
 	EnvBoardReaderClientIDs    = "FACTORTRAIL_BOARD_READER_CLIENT_IDS"
 	EnvBoardPostgresDSN        = "FACTORTRAIL_BOARD_POSTGRES_DSN"
-	EnvRetroPostgresDSN        = "FACTORTRAIL_RETRO_POSTGRES_DSN"
 	EnvAutoTraderReads         = "FACTORTRAIL_AUTOTRADER_READS"
 	EnvBoardRedisDSN           = "FACTORTRAIL_BOARD_REDIS_DSN"
 	EnvBoardStreamPrefix       = "FACTORTRAIL_BOARD_REDIS_STREAM_PREFIX"
@@ -104,8 +103,11 @@ Optional direct board readers require all four settings:
   ` + EnvBoardStreamPrefix + `
   ` + EnvBoardKeyPrefix + `
   ` + EnvBoardLiveTape + `   live Fillwire trade tape: on/off (unset runs it only with the kistape: stream prefix)
-  ` + EnvRetroPostgresDSN + `  read-only PostgreSQL URL for the auto_trader review schema (mock retro reads)
-  ` + EnvAutoTraderReads + `  direct read path switch: db (default) or http (rollback)
+
+Direct auto_trader reads for candidate scoring, level plans, strategy registry,
+barlab results and retro mock round trips (default follows board PostgreSQL
+configuration; use http for rollback; retro needs only the Postgres DSN):
+  ` + EnvAutoTraderReads + `  auto_trader read path: db or http (default follows board PostgreSQL configuration)
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token
 
@@ -274,7 +276,6 @@ type Config struct {
 	Sentry          Sentry
 	BoardData       BoardData
 	AutoTraderReads string
-	RetroDSN        string
 	Strategies      Strategies
 	OrderBoard      OrderBoard
 }
@@ -359,13 +360,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 
 	cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 	cfg.AutoTraderReads = strings.ToLower(strings.TrimSpace(getenv(EnvAutoTraderReads)))
-	if cfg.AutoTraderReads == "" {
-		cfg.AutoTraderReads = "db"
-	}
-	if cfg.AutoTraderReads != "db" && cfg.AutoTraderReads != "http" {
+	if cfg.AutoTraderReads != "" && cfg.AutoTraderReads != "db" && cfg.AutoTraderReads != "http" {
 		return Config{}, fmt.Errorf("%s must be db or http", EnvAutoTraderReads)
 	}
-	cfg.RetroDSN = strings.TrimSpace(getenv(EnvRetroPostgresDSN))
 	cfg.BenchmarkCaptureToken = strings.TrimSpace(getenv(EnvBenchmarkCaptureToken))
 	cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
 	cfg.BracketPlansAPIEnabled = strings.EqualFold(strings.TrimSpace(getenv(EnvBracketPlansAPIEnabled)), "true")
@@ -422,6 +419,15 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		if cfg.BoardData != (BoardData{}) && !cfg.BoardData.Configured() {
 			return Config{}, fmt.Errorf("incomplete board data configuration: set all of %s, %s, %s and %s or none",
 				EnvBoardPostgresDSN, EnvBoardRedisDSN, EnvBoardStreamPrefix, EnvBoardKeyPrefix)
+		}
+	}
+	if cfg.Profile == "retro" {
+		cfg.BoardData.PostgresDSN = strings.TrimSpace(getenv(EnvBoardPostgresDSN))
+	}
+	if cfg.AutoTraderReads == "" {
+		cfg.AutoTraderReads = "http"
+		if cfg.BoardData.PostgresDSN != "" {
+			cfg.AutoTraderReads = "db"
 		}
 	}
 	if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {

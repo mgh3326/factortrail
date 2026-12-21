@@ -27,7 +27,9 @@ Every other path is `404`. The process binds `127.0.0.1:8820` unless told
 otherwise. It makes no outbound call except the Access key-set (JWKS) fetch,
 the calls of the auto_trader provider (see [Retro tools](#retro-tools)) and,
 only when a Sentry DSN is set, error reports to that DSN's host (see
-[Observability](#observability)). Direct PostgreSQL and Redis connections are
+[Observability](#observability)). Direct PostgreSQL connections are opened by
+the board profile and, for db-mode mock retro reads, by the retro profile
+through the same `FACTORTRAIL_BOARD_POSTGRES_DSN` pool; Redis connections are
 opened only by the board profile.
 
 ## Profiles
@@ -59,8 +61,6 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_ACCESS_ALLOWED_EMAILS` | env only | comma-separated operator email allowlist |
 | `FACTORTRAIL_RETRO_BASE_URL` | env only | base URL of the auto_trader `retro/v1` API (`http` or `https`, host only, no user info, query or fragment) |
 | `FACTORTRAIL_RETRO_TOKEN_FILE` | env only | path of the file that holds the upstream read token |
-| `FACTORTRAIL_RETRO_POSTGRES_DSN` | env only | optional read-only PostgreSQL URL for the auto_trader `review` schema; with the switch in `db` mode it serves `mock_experiments` and `mock_round_trips` directly (needs SELECT on `review.mock_strategy_orders` and `review.zone_ladder_mock_candidates`) |
-| `FACTORTRAIL_AUTOTRADER_READS` | env only | mock retro read path: `db` (default) or `http` (rollback); `db` without `FACTORTRAIL_RETRO_POSTGRES_DSN` falls back to the configured retro upstream |
 | `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` | env only | optional write-pool URL of the Factortrail-owned `factortrail` schema (same URL rules as the board DSN), see [Chart predictions](#chart-predictions). `migrate` runs it as the schema owner, `serve` as a non-owner role. Unset: the prediction tools are not registered |
 | `FACTORTRAIL_METRICS_ADDR` | env only | optional loopback `IP:PORT` of the metrics listener, see [Observability](#observability) |
 | `FACTORTRAIL_SENTRY_DSN` | env only | optional Sentry DSN; error reporting is off when unset |
@@ -350,7 +350,10 @@ Upstream routes (the contract of hk 8221, in `internal/providers/autotrader/stra
 - `GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` returns the registry stage/history, status, up to 20 signals and fills, why-not-bought details, a nullable next review date, and per-source availability. Two optional keys follow: `planned_orders` (active level plan rows of the strategy's rule versions in the newest live batch, at most 20 per plan market; `sources.planned_orders.truncated_markets` names a market cut at that bound) and `execution_children` (up to 20 E1 intents and child requests for the strategy). More than 120 planned rows or 20 E1 rows is a schema mismatch; an AT that omits them is shown as "not provided yet", never as empty.
 - `POST /trading/api/strategy-registry/strategies/{strategy_id}/approve` and `.../pause`
   with body `{"request_id", "code_sha", "market"}` (exactly these fields) and the headers
-  `X-Strategy-Approval-Token` and `X-Operator-Email`.
+  `X-Strategy-Approval-Token` and `X-Operator-Email`. With
+`FACTORTRAIL_AUTOTRADER_READS=db`, the activity's `planned_orders` and
+`level_plan_watch_reasons` come from PostgreSQL and the remaining activity
+sources stay on this HTTP route (see [Direct auto_trader reads](#direct-auto_trader-reads-hk-9592)).
 
 Approve appears only on a `live_candidate` strategy and Pause only on a `live`
 one. A button opens a confirm page that re-reads the strategy and shows its id,
@@ -447,7 +450,9 @@ body outside the set is shown as `upstream_unavailable`.
 ### Direct board readers
 
 The board can initialize direct readers with the four environment variables below.
-Supply all four or omit all four. The retro profile ignores them.
+Supply all four or omit all four. The retro profile uses only
+`FACTORTRAIL_BOARD_POSTGRES_DSN` for db-mode mock retro reads and ignores the
+Redis, stream and key settings.
 
 | Setting | Meaning |
 | --- | --- |
@@ -462,6 +467,58 @@ over a network that requires TLS. The pool opens connections on demand, caps
 them at four, and sets `default_transaction_read_only=on`,
 `statement_timeout=1500` ms and `search_path=pg_catalog` on every session.
 Table queries added here use schema-qualified names.
+
+### Direct auto_trader reads (hk 9592)
+
+`FACTORTRAIL_AUTOTRADER_READS` picks the read path for the candidate-scoring,
+level-plan, strategy-registry and retro mock reads (the same switch hk 9591 uses
+for barlab result reads): `http` (the existing auto_trader HTTP clients) or `db`
+(read-only PostgreSQL through `FACTORTRAIL_BOARD_POSTGRES_DSN` as
+`factortrail_board_login`). Unset follows the board PostgreSQL configuration:
+`db` when `FACTORTRAIL_BOARD_POSTGRES_DSN` is set, else `http`; set `http`
+explicitly for rollback. The board profile pool needs the complete direct board
+reader configuration (all four settings) as before; the retro profile needs only
+`FACTORTRAIL_BOARD_POSTGRES_DSN`. Each read runs in one `REPEATABLE READ READ
+ONLY` transaction with a 1500 ms statement timeout.
+
+| Read | `db` source |
+| --- | --- |
+| candidate-scoring run list, run detail, symbol detail (with `derived_level_plan` per board/row kind) | `review.candidate_scoring_runs`, `public.level_plan_batches`, `public.level_plans`, and the granted symbol-universe tables for display names |
+| level-plans v2 newest live batch | `public.level_plan_batches`, `public.level_plans` |
+| strategy registry list | `public.strategy_stage_events` |
+| strategy activity `planned_orders` and `why_not_bought.level_plan_watch_reasons` | `public.level_plan_batches`, `public.level_plans` |
+| strategy activity `signals`, `fills`, `execution_children`, `next_review_date`, and the other source-availability flags | auto_trader HTTP `/trading/api/strategy-registry/strategies/{strategy_id}/activity` (merged with the direct parts) |
+| `mock_experiments` and `mock_round_trips` | `review.mock_strategy_orders` and `review.zone_ladder_mock_candidates` (legacy ROB episodes, level-plan executor legs grouped by journal `meta.plan_id`/`plan_version`/`arm` and `meta.leg`, and zone ladder candidates plus journal legs with exact-decimal P&L from proven fills) |
+
+Approve/pause and order approval/request writes stay on auto_trader HTTP, and the
+kr swing/signals reads stay on HTTP until hk 9591 covers them. The activity
+sources that could not be reproduced from the board reader's granted tables
+therefore remain on HTTP: `mock_strategy_orders`, `kis_mock_signal_ledger`,
+`kiwoom_mock_signal_ledger`, `kis_mock_order_ledger`,
+`kiwoom_mock_order_ledger`, `execution_children`, `kis_live_p2_nxt_events`,
+`kis_us_daymarket_pilot_events` and `long_horizon_theses`. The static
+`level_plan_executor_refusals` and `stratrun_shadow_decisions` sources stay
+`not_persisted`. The `crypto_instruments` grant exposes only `id`, `venue` and
+`venue_symbol`, so a Binance USD-M symbol's display name is derived by removing
+its `USDT` suffix from the granted `venue_symbol`.
+
+한국어 요약: `FACTORTRAIL_AUTOTRADER_READS`(hk 9591과 같은 스위치)를 `db`로 두거나
+설정을 비워 두고 보드 PostgreSQL 설정을 모두 채우면(PostgreSQL DSN이 있으면 기본 `db`)
+후보 점수 회차 목록·상세·종목 상세(보드·행 종류별 `derived_level_plan` 포함), 레벨 플랜 v2 최신
+live 배치, 전략 레지스트리 목록과 활동의 `planned_orders`·`level_plan_watch_reasons`를
+`factortrail_board_login`의 읽기 전용 PostgreSQL(`REPEATABLE READ READ ONLY`, 1500ms)로
+읽습니다. `http`로 명시하면 기존 auto_trader HTTP로 되돌립니다. 승인·일시정지·주문 요청 쓰기와
+kr swing/signals, 그리고 위에 나열한 나머지 활동 원천은 auto_trader HTTP에 남습니다. `db`
+모드에서도 보드 PostgreSQL 풀은 기존처럼 네 가지 직접 읽기 설정을 모두 필요로 합니다.
+retro 프로필의 `mock_experiments`·`mock_round_trips`도 같은 스위치와
+`FACTORTRAIL_BOARD_POSTGRES_DSN` 읽기 전용 풀을 쓰며, retro에는 PostgreSQL DSN만
+필요합니다(Redis·stream·key 설정은 board 전용). 레벨 플랜 실행기 episode는 journal
+`meta.plan_id`·`plan_version`·`arm`과 `meta.leg=entry|target|stop`으로, zone ladder는
+`review.zone_ladder_mock_candidates`와 journal leg를 합쳐 묶고, 진입·청산 체결 증거가
+있으면 정확한 십진 실현손익을 계산합니다. 증거가 없을 때만 `unresolved`로 남기며
+`uncertain_leg`(전송·결과 미확정)와 `incomplete_evidence`(체결 수량·가격·청산 증거 누락)를
+구분합니다. `at_factortrail_reader`에는 두 `review` 테이블 SELECT 권한이 필요합니다
+(AT hk 9610).
 
 ### 심볼 차트 데이터 출처
 
@@ -1190,17 +1247,6 @@ upstream response is returned as the tool's structured content, and as its
 text content, without change: a decimal string such as `"1.2300"` stays a
 string, an integer above 2^53 is not rounded, a trailing zero in a JSON number
 is kept and `null` stays `null`.
-
-`mock_experiments`와 `mock_round_trips`는 `FACTORTRAIL_AUTOTRADER_READS=db`(기본값)이고
-`FACTORTRAIL_RETRO_POSTGRES_DSN`이 설정되어 있으면 auto_trader `review` 스키마를
-`REPEATABLE READ READ ONLY` 트랜잭션으로 직접 읽습니다. `db`라도 DSN이 없으면 기존
-retro upstream을 그대로 사용하고, `http`는 롤백 스위치입니다. 레벨 플랜 실행기
-episode(`meta.plan_id`·`meta.plan_version`, `meta.leg=entry|target|stop`)와 zone ladder
-candidate(`review.zone_ladder_mock_candidates` + journal leg)를 하나의 왕복으로 묶고,
-진입·청산 체결 증거가 있으면 정확한 십진 실현손익을 계산합니다. 증거가 없을 때만
-`unresolved`로 남기며 `uncertain_leg`(전송·결과 미확정)와 `incomplete_evidence`
-(체결 수량·가격·청산 증거 누락)를 구분합니다. 이 reader에는 `at_factortrail_reader`의
-`review.mock_strategy_orders`·`review.zone_ladder_mock_candidates` SELECT 권한이 필요합니다.
 
 ### 실시간 보유 종목
 

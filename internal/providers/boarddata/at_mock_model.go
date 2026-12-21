@@ -1,7 +1,8 @@
-// Package retrodb serves the mock_experiments and mock_round_trips retro/v1
-// reads directly from the auto_trader review schema. It only issues SELECTs
-// inside a REPEATABLE READ READ ONLY transaction and owns no writes.
-package retrodb
+// This file serves the mock_experiments and mock_round_trips retro/v1 reads
+// directly from the auto_trader review schema on the shared board read-only
+// PostgreSQL pool. It only issues SELECTs inside a REPEATABLE READ READ ONLY
+// transaction and owns no writes.
+package boarddata
 
 import (
 	"crypto/sha256"
@@ -25,10 +26,6 @@ const (
 	defaultLimit  = 100
 	maxLimit      = 500
 	timezoneName  = "KST"
-
-	// statementTimeout matches the AT reader's own snapshot timeout.
-	statementTimeout = 8 * time.Second
-	readTimeout      = 15 * time.Second
 )
 
 var venueCurrency = map[string]string{

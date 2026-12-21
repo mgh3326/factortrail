@@ -301,14 +301,17 @@ func TestBoardDataSettingsAreAllOrNoneAndBoardOnly(t *testing.T) {
 	}
 	retroOnly := func(name string) string {
 		for i := 0; i < len(settings); i += 2 {
-			if name == settings[i] {
+			// Retro reuses only the shared PostgreSQL pool for mock retro reads;
+			// Redis, stream and key prefixes stay board-only.
+			if name == settings[i] && name != EnvBoardPostgresDSN {
 				t.Errorf("retro looked up board setting %s", name)
 			}
 		}
 		return input[name]
 	}
-	if cfg, err := Load([]string{"--profile", "retro"}, retroOnly); err != nil || cfg.BoardData.Configured() {
-		t.Fatal("retro enabled direct board readers")
+	if cfg, err := Load([]string{"--profile", "retro"}, retroOnly); err != nil ||
+		cfg.BoardData.Configured() || cfg.BoardData.PostgresDSN != "postgres://reader:synthetic@db.example.test/board" {
+		t.Fatalf("retro shared Postgres DSN = %q, err=%v", cfg.BoardData.PostgresDSN, err)
 	}
 }
 
@@ -481,5 +484,32 @@ func TestQuizWriterAUDConfig(t *testing.T) {
 		if _, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvQuizWriterAUDs, bad))); err == nil {
 			t.Errorf("accepted invalid config: %q", bad)
 		}
+	}
+}
+
+func TestAutoTraderReadsSwitchReusesBoardPoolDefault(t *testing.T) {
+	cfg, err := Load([]string{"--profile", "retro"}, env(fullAccess))
+	if err != nil || cfg.AutoTraderReads != "http" {
+		t.Fatalf("retro default = %q, %v", cfg.AutoTraderReads, err)
+	}
+	if _, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvAutoTraderReads, "secret-mode"))); err == nil ||
+		!strings.Contains(err.Error(), EnvAutoTraderReads) || strings.Contains(err.Error(), "secret-mode") {
+		t.Fatalf("invalid switch err = %v", err)
+	}
+	boardData := with(fullAccess,
+		EnvBoardPostgresDSN, "postgres://reader:synthetic@db.example.test/board",
+		EnvBoardRedisDSN, "redis://cache.example.test",
+		EnvBoardStreamPrefix, "streams:", EnvBoardKeyPrefix, "keys:")
+	cfg, err = Load([]string{"--profile", BoardProfile}, env(boardData))
+	if err != nil || cfg.AutoTraderReads != "db" || !cfg.BoardData.Configured() {
+		t.Fatalf("board pool default = %q, %+v, %v", cfg.AutoTraderReads, cfg.BoardData, err)
+	}
+	cfg, err = Load([]string{"--profile", BoardProfile}, env(with(boardData, EnvAutoTraderReads, " http ")))
+	if err != nil || cfg.AutoTraderReads != "http" {
+		t.Fatalf("http rollback = %q, %v", cfg.AutoTraderReads, err)
+	}
+	cfg, err = Load([]string{"--profile", BoardProfile}, env(with(boardData, EnvAutoTraderReads, " DB ")))
+	if err != nil || cfg.AutoTraderReads != "db" {
+		t.Fatalf("explicit db = %q, %v", cfg.AutoTraderReads, err)
 	}
 }
