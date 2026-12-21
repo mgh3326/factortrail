@@ -16,6 +16,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/observe"
+	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
 func TestBoardDBModeKeepsPredictionAndPlanReadersWithoutUpstream(t *testing.T) {
@@ -37,14 +38,20 @@ func TestBoardDBModeKeepsPredictionAndPlanReadersWithoutUpstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.PredictionsDSN = predictionsDSN // nothing listens there
-	cfg.AutotraderReads = config.AutotraderReadsDB
+	cfg.AutoTraderReads = "db"
+	cfg.BoardData.PostgresDSN = "postgres://reader:synthetic@127.0.0.1:1/board"
 	errs, err := observe.NewErrors(observe.SentryOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	handler, err := newBoardHandler(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), observe.NewMetrics(), errs, health, nil)
+	boardRSI, err := boarddata.OpenPostgres(ctx, cfg.BoardData.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer boardRSI.Close()
+	handler, err := newBoardHandler(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), observe.NewMetrics(), errs, health, boardRSI)
 	if err != nil {
 		t.Fatal(err)
 	}

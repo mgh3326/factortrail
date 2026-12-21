@@ -59,7 +59,7 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_ACCESS_ALLOWED_EMAILS` | env only | comma-separated operator email allowlist |
 | `FACTORTRAIL_RETRO_BASE_URL` | env only | base URL of the auto_trader `retro/v1` API (`http` or `https`, host only, no user info, query or fragment) |
 | `FACTORTRAIL_RETRO_TOKEN_FILE` | env only | path of the file that holds the upstream read token |
-| `FACTORTRAIL_AUTOTRADER_READS` | env only | `http`(기본값) 또는 `db`. `db`이면 `get_bars`가 AT HTTP 대신 fillwire chart-api와 읽기 전용 Postgres로 봉을 읽습니다. 자세한 내용은 [get_bars 직접 읽기](#get_bars-직접-읽기-autotrader_reads)를 보세요 |
+| `FACTORTRAIL_AUTOTRADER_READS` | env only | `http` 또는 `db` (보드 프로필에서 보드 PostgreSQL 설정 시 기본 `db`, 그 외 `http`). `db`이면 `get_bars`가 AT HTTP 대신 fillwire chart-api와 읽기 전용 Postgres로 봉을 읽습니다. 자세한 내용은 [get_bars 직접 읽기](#get_bars-직접-읽기-autotrader_reads)를 보세요 |
 | `FACTORTRAIL_STORED_CHART_POSTGRES_DSN` | env only | optional read-only Postgres URL of the `factortrail_board_login` reader for stored chart and retro stock bars (`retro` profile: with `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`, or with `FACTORTRAIL_AUTOTRADER_READS=db`) |
 | `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` | env only | optional write-pool URL of the Factortrail-owned `factortrail` schema (same URL rules as the board DSN), see [Chart predictions](#chart-predictions). `migrate` runs it as the schema owner, `serve` as a non-owner role. Unset: the prediction tools are not registered |
 | `FACTORTRAIL_METRICS_ADDR` | env only | optional loopback `IP:PORT` of the metrics listener, see [Observability](#observability) |
@@ -593,7 +593,7 @@ date-range evidence read with the pinned AT contract.
 
 ### get_bars 직접 읽기 (autotrader_reads)
 
-`FACTORTRAIL_AUTOTRADER_READS=db`는 `retro` 프로필의 MCP `get_bars`와 보드의 `/symbol?price_mode=retro`·예측 차트·퀴즈 경로가 auto_trader HTTP 대신 봉을 직접 읽게 합니다. 기본값 `http`는 기존 AT HTTP 경로를 그대로 씁니다.
+`FACTORTRAIL_AUTOTRADER_READS=db`는 `retro` 프로필의 MCP `get_bars`와 보드의 `/symbol?price_mode=retro`·예측 차트·퀴즈 경로가 auto_trader HTTP 대신 봉을 직접 읽게 합니다. 기본값은 보드 프로필에서 보드 PostgreSQL 설정 시 `db`, 그 외 `http`이며 `http`는 기존 AT HTTP 경로를 그대로 씁니다.
 
 - fillwire chart-api가 응답할 수 있는 `1d`(KR·US·crypto)와 하루 이내 `crypto` `1m`은 chart-api를 먼저 읽고, 같은 요청의 DB 저장 봉과 `(시각, 거래소)` 키로 합칩니다. US `1d`는 `us_symbol_universe`에서 상장 거래소를 고릅니다. DB에만 있는 다른 거래소의 봉은 유지하고, chart-api의 `not_collected` 슬롯은 DB 행으로 채우며, 끝내 채워지지 않거나 DB·chart-api 증거가 불완전하면 `data`/`incomplete_evidence`와 `total: null`로 답합니다. chart-api가 실패하면 `chart`/`unavailable` unknown을 남기고, 응답이 비어 있으면 unknown 없이 DB로 넘어갑니다. 커서는 선택한 bar backend(`fillwire` 또는 `db`)에 묶여 소스가 바뀐 연속 페이지는 `validation_error`로 거부됩니다.
 - 그 밖(KR·US `1m`, `15m`·`1h`·`4h` 집계, `5m`·`60m`)은 `factortrail_board_login`의 읽기 전용 Postgres에서 `public.*_candles_1m_evidence`, `public.*_candles_1d`, `public.crypto_candles_1m`/`_1d`, `public.upbit_minute_collection_coverage`, `research.kr_auction_minute_revisions`를 한 `REPEATABLE READ READ ONLY` 스냅샷으로 읽습니다.

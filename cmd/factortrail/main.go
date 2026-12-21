@@ -335,12 +335,13 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		chart = client
 		opts.Chart = client
 	}
-	if cfg.AutotraderReads == config.AutotraderReadsDB {
+	if cfg.AutoTraderReads == "db" {
+		if stored == nil {
+			return nil, errors.New(config.EnvAutoTraderReads + "=db requires " + config.EnvStoredChartPostgresDSN)
+		}
 		var store getbars.Store
 		var listing getbars.ListingVenue
-		if stored != nil {
-			store, listing = stored, stored
-		}
+		store, listing = stored, stored
 		opts.GetBars = getbars.Reader{Store: store, Chart: chart, Listing: listing}
 	}
 	mcpHandler, err := mcp.NewHandler(opts)
@@ -493,7 +494,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithQuizBars(chartClient))
 	}
 	var getBarsReader *getbars.Reader
-	if cfg.AutotraderReads == config.AutotraderReadsDB {
+	if cfg.AutoTraderReads == "db" {
 		var store getbars.Store
 		var listing getbars.ListingVenue
 		if boardRSI != nil {
