@@ -1,0 +1,114 @@
+{{define "bracket-plans"}}
+{{template "start" "브래킷 계획"}}
+<h1>브래킷 계획</h1>
+<p class="muted">계획은 진입·손절·목표와 유효기간을 한 묶음으로 저장합니다. 저장만으로는 주문이 나가지 않으며, 상세 화면에서 전체 계획을 확인하고 이 버전을 승인해야 합니다. 실행 상태는 fillwire 실행 기록이 연결된 뒤 표시됩니다.</p>
+<p><a href="/bracket-plans/new">새 계획 만들기</a></p>
+<section class="movers" aria-label="브래킷 계획 목록">
+  {{if .}}
+  <div class="movers-scroll"><table class="movers-table">
+    <thead><tr><th scope="col">계획</th><th scope="col">계좌</th><th scope="col">종목</th><th scope="col">수량</th><th scope="col">진입 / 손절 / 목표</th><th scope="col">유효기간</th><th scope="col">상태</th><th scope="col">승인</th><th scope="col">실행 상태</th></tr></thead>
+    <tbody>{{range .}}
+    <tr><th scope="row"><a href="/bracket-plans/{{.Plan.ID}}">상세 · v{{.Plan.Version}}</a></th>
+      <td>{{.Plan.Account}}</td><td>{{.Plan.Symbol}}</td><td>{{.Plan.Quantity}}</td>
+      <td>{{.Plan.Entry.Price}} / {{.Plan.StopPrice}} / {{.Plan.TargetPrice}}</td>
+      <td>{{.ValidUntil}}</td><td>{{.State}}</td><td>{{.Approval}}</td><td>{{.Execution}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">저장된 브래킷 계획이 없습니다.</p>{{end}}
+</section>
+{{template "end"}}
+{{end}}
+
+{{define "bracket-plan-detail"}}
+{{template "start" "브래킷 계획 상세"}}
+<h1>브래킷 계획 상세</h1>
+<p><a href="/bracket-plans">브래킷 계획 목록</a></p>
+{{with .Notice}}<p role="status" class="muted">{{.}}</p>{{end}}
+<dl>
+  <dt>계좌</dt><dd>{{.Row.Plan.Account}}</dd>
+  <dt>시장 · 거래소</dt><dd>{{.Row.Plan.Market}} · {{.Row.Plan.Venue}}</dd>
+  <dt>종목</dt><dd>{{.Row.Plan.Symbol}}</dd>
+  <dt>매수 수량</dt><dd>{{.Row.Plan.Quantity}}</dd>
+  <dt>진입 (지정가)</dt><dd>{{.Row.Plan.Entry.Price}} · 조건 {{.Row.Plan.Entry.Trigger}}</dd>
+  <dt>손절가</dt><dd>{{.Row.Plan.StopPrice}}</dd>
+  <dt>목표가</dt><dd>{{.Row.Plan.TargetPrice}}</dd>
+  <dt>유효기간</dt><dd>{{.Row.ValidUntil}}</dd>
+  <dt>버전 · 상태</dt><dd>v{{.Row.Plan.Version}} · {{.Row.State}}</dd>
+  <dt>승인</dt><dd>{{.Row.Approval}}</dd>
+  <dt>실행 상태</dt><dd>{{.Row.Execution}}</dd>
+</dl>
+<h2>승인 전 확인: 계획 전체</h2>
+<p class="muted">아래 내용이 승인 대상입니다. 승인하면 이 버전과 해시가 기록되며, 내용이 바뀌면 새 버전이 되어 승인이 무효화됩니다.</p>
+<pre><code>{{.Review.CanonicalPlan}}</code></pre>
+<p>해시 <code>{{.Review.SHA256}}</code></p>
+{{if .CanApprove}}
+<form class="chart-pos-form" method="post" action="/bracket-plans/{{.Row.Plan.ID}}/approve">
+  <input type="hidden" name="plan_version" value="{{.Row.Plan.Version}}">
+  <input type="hidden" name="plan_sha256" value="{{.Review.SHA256}}">
+  <button type="submit">이 버전 승인 (보드)</button>
+</form>
+{{end}}
+{{if .CanCancel}}
+<form class="chart-pos-form" method="post" action="/bracket-plans/{{.Row.Plan.ID}}/cancel">
+  <button type="submit">계획 취소</button>
+</form>
+{{end}}
+{{template "end"}}
+{{end}}
+
+{{define "bracket-plan-form"}}
+{{template "start" "새 브래킷 계획"}}
+<h1>새 브래킷 계획</h1>
+<p><a href="/bracket-plans">브래킷 계획 목록</a></p>
+<p class="muted">저장만으로는 주문이 나가지 않습니다. 저장 뒤 상세 화면에서 전체 계획을 확인하고 승인해야 합니다. 실행은 현재 모의 계좌(<code>kis_mock</code>)만 대상입니다.</p>
+{{with .Error}}<p role="alert" class="empty">{{.}}</p>{{end}}
+{{with .Summary}}<ul role="alert" class="empty">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{$v := .Values}}{{$f := .Field}}
+<form class="chart-pos-form" method="post" action="/bracket-plans/new">
+  <input type="hidden" name="plan_id" value="{{.ID}}">
+  <fieldset>
+    <legend>계좌와 종목</legend>
+    <label>계좌 <select name="account" required>
+      {{range (splitCriterionOptions "kis_mock kis_live toss_live upbit_live binance_spot_live")}}<option{{if eq . ($v.Get "account")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    {{with index $f "account"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <label>시장 <select name="market" required>
+      {{range (splitCriterionOptions "kr us crypto")}}<option{{if eq . ($v.Get "market")}} selected{{end}}>{{.}}</option>{{end}}
+    </select></label>
+    {{with index $f "market"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <label>거래소 <input name="venue" required maxlength="64" value="{{$v.Get "venue"}}" placeholder="KRX"></label>
+    {{with index $f "venue"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <label>종목 코드 <input name="symbol" required maxlength="64" value="{{$v.Get "symbol"}}" placeholder="005930"></label>
+    {{with index $f "symbol"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <p class="muted">국내 6자리 코드, 미국 점 표기(예: <code>BRK.B</code>), 코인은 <code>KRW-BTC</code> 형식입니다.</p>
+  </fieldset>
+  <fieldset>
+    <legend>주문 조건</legend>
+    <label>수량 <input name="quantity" required inputmode="decimal" value="{{$v.Get "quantity"}}"></label>
+    {{with index $f "quantity"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <label>진입가 (지정가) <input name="entry_price" required inputmode="decimal" value="{{$v.Get "entry_price"}}"></label>
+    {{with index $f "entry_price"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <label>진입 조건 <select name="entry_trigger" required>
+      <option value="ask_at_or_below"{{if eq ($v.Get "entry_trigger") "ask_at_or_below"}} selected{{end}}>현재가가 진입가 이하일 때</option>
+      <option value="none"{{if eq ($v.Get "entry_trigger") "none"}} selected{{end}}>장이 열리면 바로</option>
+    </select></label>
+    {{with index $f "entry_trigger"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <label>손절가 <input name="stop_price" required inputmode="decimal" value="{{$v.Get "stop_price"}}"></label>
+    {{with index $f "stop_price"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <label>목표가 <input name="target_price" required inputmode="decimal" value="{{$v.Get "target_price"}}"></label>
+    {{with index $f "target_price"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <label>유효기간 (KST) <input name="valid_until" type="datetime-local" required value="{{$v.Get "valid_until"}}"></label>
+    {{with index $f "valid_until"}}<p role="alert" class="empty">{{.}}</p>{{end}}
+    <p class="muted">진입가 &gt; 손절가, 목표가 &gt; 진입가여야 합니다. 유효기간이 지나면 새 진입은 취소됩니다.</p>
+  </fieldset>
+  <button type="submit">계획 저장</button>
+</form>
+{{template "end"}}
+{{end}}
+
+{{define "bracket-plan-message"}}
+{{template "start" "브래킷 계획"}}
+<div class="empty" role="alert">{{.}}</div>
+<p><a href="/bracket-plans">브래킷 계획 목록</a></p>
+{{template "end"}}
+{{end}}

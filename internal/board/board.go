@@ -71,7 +71,9 @@ type server struct {
 	// predictions is nil unless WithPredictions put predictions on the chart.
 	predictions PredictionSource
 	// plans is nil unless WithTradePlans enabled the /plans page.
-	plans          PlanSource
+	plans PlanSource
+	// bracket is nil unless WithBracketPlans enabled the bracket plan pages.
+	bracket        BracketPlanStore
 	planBars       predictionscore.BarReader
 	predictionBars predictionscore.BarReader
 	// binance is nil unless WithBinance enabled the Binance spot chart; catalog
@@ -225,6 +227,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		"practiceCriterionURL":  practiceCriterionURL,
 		"splitCriterionOptions": strings.Fields,
 		"hasPlans":              func() bool { return s.plans != nil },
+		"hasBracketPlans":       func() bool { return s.bracket != nil },
 		"hasRRRecords":          func() bool { _, ok := s.practice.(rrRecordStore); return ok },
 		"hasQuiz":               func() bool { return s.quiz != nil },
 		"hasTradeJournal":       func() bool { return s.journal != nil },
@@ -346,6 +349,14 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	if s.plans != nil {
 		mux.HandleFunc("GET /plans", s.trackRoute("plans", s.plansPage))
 		mux.HandleFunc("POST /plans", s.plansPage)
+	}
+	if s.bracket != nil {
+		mux.HandleFunc("GET /bracket-plans", s.trackRoute("bracket-plans", s.bracketPlansPage))
+		mux.HandleFunc("GET /bracket-plans/new", s.trackRoute("bracket-plans.new", s.bracketPlanForm))
+		mux.HandleFunc("POST /bracket-plans/new", s.trackRoute("bracket-plans.create", s.bracketPlanCreate))
+		mux.HandleFunc("GET /bracket-plans/{id}", s.trackRoute("bracket-plans.detail", s.bracketPlanDetailPage))
+		mux.HandleFunc("POST /bracket-plans/{id}/approve", s.trackRoute("bracket-plans.approve", s.bracketPlanApprove))
+		mux.HandleFunc("POST /bracket-plans/{id}/cancel", s.trackRoute("bracket-plans.cancel", s.bracketPlanCancel))
 	}
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /zones", s.trackRoute("zones", s.zonesPage))
