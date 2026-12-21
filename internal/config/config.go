@@ -104,8 +104,9 @@ Optional direct board readers require all four settings:
   ` + EnvBoardKeyPrefix + `
   ` + EnvBoardLiveTape + `   live Fillwire trade tape: on/off (unset runs it only with the kistape: stream prefix)
 
-Barlab result reads (default follows board PostgreSQL configuration; use http for rollback):
-  ` + EnvAutoTraderReads + `  barlab result read path: db or http (default follows board PostgreSQL configuration)
+Direct auto_trader reads for candidate scoring, level plans, strategy registry and
+barlab results (default follows board PostgreSQL configuration; use http for rollback):
+  ` + EnvAutoTraderReads + `  auto_trader read path: db or http (default follows board PostgreSQL configuration)
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token
 

@@ -90,15 +90,18 @@ type DerivedLevelPlan struct {
 	// hk 8541: the plan row identity, side and row kind, the v2 trigger and
 	// order price (level-plans/v2), the long-horizon block and the held-symbol
 	// basis. Each is null on the plans that predate it.
-	PlanID      *int64           `json:"plan_id"`
-	BatchID     *int64           `json:"batch_id"`
-	Side        *string          `json:"side"`
-	Horizon     *string          `json:"horizon"`
-	RowKind     *string          `json:"row_kind"`
-	Trigger     *PlanTrigger     `json:"trigger"`
-	OrderPrice  *PlanOrderPrice  `json:"order_price"`
-	LongHorizon *PlanLongHorizon `json:"long_horizon"`
-	Held        *PlanHeld        `json:"held"`
+	PlanID         *int64           `json:"plan_id"`
+	BatchID        *int64           `json:"batch_id"`
+	Side           *string          `json:"side"`
+	Horizon        *string          `json:"horizon"`
+	RowKind        *string          `json:"row_kind"`
+	AccountType    *string          `json:"account_type"`
+	ScoringBoard   *string          `json:"scoring_board"`
+	ScoringRowKind *string          `json:"scoring_row_kind"`
+	Trigger        *PlanTrigger     `json:"trigger"`
+	OrderPrice     *PlanOrderPrice  `json:"order_price"`
+	LongHorizon    *PlanLongHorizon `json:"long_horizon"`
+	Held           *PlanHeld        `json:"held"`
 }
 
 // PlanTrigger is what starts an order, stored apart from the order price.
@@ -239,6 +242,22 @@ type ScoringObservation struct {
 	Source          string    `json:"source"`
 	EventAt         time.Time `json:"event_at"`
 	FirstObservedAt time.Time `json:"first_observed_at"`
+}
+
+// ScoringSchemaMismatch returns the scoring client's schema_mismatch error for
+// a DB-built view that cannot be decoded as the HTTP contract requires.
+func ScoringSchemaMismatch() error { return scoringSchemaError() }
+
+// ValidateScoringRunView validates a DB-built run view with the same rules the
+// HTTP client applies to a decoded response.
+func ValidateScoringRunView(run ScoringRun, market, id string) (ScoringRun, error) {
+	return validateScoringRun(run, nil, market, id)
+}
+
+// ValidScoringRunSummaryForMarket reports whether a run-list row is well formed
+// for market, matching the HTTP runs list validation.
+func ValidScoringRunSummaryForMarket(run ScoringRunSummary, market string) bool {
+	return run.valid() && run.Market == market
 }
 
 func validateScoringRun(run ScoringRun, err error, market, id string) (ScoringRun, error) {
