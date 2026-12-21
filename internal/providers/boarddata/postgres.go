@@ -94,6 +94,9 @@ func (p *Postgres) Close() {
 	p.pool.Close()
 }
 
+// Pool exposes the board-owned read pool to other read-only board providers.
+func (p *Postgres) Pool() *pgxpool.Pool { return p.pool }
+
 func (p *Postgres) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
