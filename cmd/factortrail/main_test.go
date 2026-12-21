@@ -30,37 +30,71 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/autotrader/fake"
 )
 
-type barlabReadsFixture struct{ calls int }
+type barlabReadsFixture struct{ calls map[string]int }
 
 func (f *barlabReadsFixture) ScreenerRuns(context.Context, string, string) (autotrader.KRScreenerRuns, error) {
-	f.calls++
+	f.calls["screener"]++
 	return autotrader.KRScreenerRuns{SchemaVersion: "kr-screener/v1", Preset: "fixture", Runs: []json.RawMessage{json.RawMessage(`{"id":"from-db"}`)}}, nil
 }
-func (*barlabReadsFixture) Grades(context.Context, string) (autotrader.KRGrades, error) {
-	return autotrader.KRGrades{}, nil
+func (f *barlabReadsFixture) Grades(context.Context, string) (autotrader.KRGrades, error) {
+	f.calls["grades"]++
+	return autotrader.KRGrades{SchemaVersion: "kr-grades/v1", Run: json.RawMessage(`{"id":"grade-db"}`)}, nil
 }
-func (*barlabReadsFixture) MarketTemperatures(context.Context, string, string) (autotrader.KRMarketTemperatures, error) {
+func (f *barlabReadsFixture) MarketTemperatures(context.Context, string, string) (autotrader.KRMarketTemperatures, error) {
+	f.calls["temperature"]++
 	return autotrader.KRMarketTemperatures{}, nil
 }
-func (*barlabReadsFixture) TechnicalRatings(context.Context, string) (autotrader.KRTechnicalRatings, error) {
+func (f *barlabReadsFixture) TechnicalRatings(context.Context, string) (autotrader.KRTechnicalRatings, error) {
+	f.calls["rating"]++
 	return autotrader.KRTechnicalRatings{}, nil
+}
+func (f *barlabReadsFixture) KRSignals(context.Context, string, string, int) (autotrader.KRSignalPage, error) {
+	f.calls["signals"]++
+	return autotrader.KRSignalPage{SchemaVersion: "kr-signals/v1"}, nil
+}
+func (f *barlabReadsFixture) KRSwingSignals(context.Context, string) (autotrader.KRSwingSignals, error) {
+	f.calls["swing"]++
+	return autotrader.KRSwingSignals{SchemaVersion: "kr-swing-signals/v1"}, nil
+}
+
+type barlabHTTPResults struct{ calls map[string]int }
+
+func (f *barlabHTTPResults) KRSignals(context.Context, string, string, int) (autotrader.KRSignalPage, error) {
+	f.calls["signals"]++
+	return autotrader.KRSignalPage{SchemaVersion: "kr-signals/v1"}, nil
+}
+func (f *barlabHTTPResults) KRSwingSignals(context.Context, string) (autotrader.KRSwingSignals, error) {
+	f.calls["swing"]++
+	return autotrader.KRSwingSignals{SchemaVersion: "kr-swing-signals/v1"}, nil
 }
 
 func TestKRResearchReadSwitchKeepsHTTPRollbackAndSelectsDB(t *testing.T) {
-	var httpCalls atomic.Int32
+	httpCalls := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		httpCalls.Add(1)
-		if r.URL.Path != "/trading/api/kr-screener/runs" {
-			t.Errorf("path=%s", r.URL.Path)
+		httpCalls[r.URL.Path]++
+		switch r.URL.Path {
+		case "/trading/api/kr-screener/runs":
+			_, _ = io.WriteString(w, `{"schema_version":"kr-screener/v1","preset":"fixture","session_date":"2026-12-11","runs":[{"id":"from-http"}],"input_freshness":{"fnguide_latest_observed_date":{"Finance":"2026-12-10","Invest":null},"krx_official_completion":{"kospi":"2026-12-11T06:00:00Z","kosdaq":null}}}`)
+		case "/trading/api/kr-screener/grades":
+			_, _ = io.WriteString(w, `{"schema_version":"kr-grades/v1","session_date":"2026-12-11","run":{"id":"grade-http"},"input_freshness":{"fnguide_latest_observed_date":{"Finance":"2026-12-10","Invest":null},"krx_official_completion":{"kospi":"2026-12-11T06:00:00Z","kosdaq":null}}}`)
+		case "/trading/api/kr-market-temperature":
+			_, _ = io.WriteString(w, `{"schema_version":"kr-market-temperature/v1","sessions":[]}`)
+		case "/trading/api/technical-rating":
+			_, _ = io.WriteString(w, `{"schema_version":"technical-rating/v1","ratings":[]}`)
+		default:
+			t.Errorf("unexpected path=%s", r.URL.Path)
 		}
-		_, _ = io.WriteString(w, `{"schema_version":"kr-screener/v1","preset":"fixture","session_date":"2026-12-11","runs":[{"id":"from-http"}],"input_freshness":{}}`)
 	}))
 	defer server.Close()
 	httpClient, err := autotrader.NewKRResearch(server.URL, "synthetic-read-token", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rollback := &krResearchWithDB{KRResearch: httpClient}
+	httpResults := &barlabHTTPResults{calls: map[string]int{}}
+	rollback, selectedHTTP := selectKRResultReaders("http", httpClient, httpResults, &barlabReadsFixture{calls: map[string]int{}})
+	if selectedHTTP != httpResults {
+		t.Fatal("http mode did not select existing signal and swing source")
+	}
 	got, err := rollback.ScreenerRuns(context.Background(), "fixture", "2026-12-11")
 	if err != nil {
 		t.Fatal(err)
@@ -71,17 +105,47 @@ func TestKRResearchReadSwitchKeepsHTTPRollbackAndSelectsDB(t *testing.T) {
 	if err = json.Unmarshal(got.Runs[0], &run); err != nil || run.ID != "from-http" {
 		t.Fatalf("HTTP fallback run=%q err=%v", run.ID, err)
 	}
-	db := &barlabReadsFixture{}
-	direct := &krResearchWithDB{KRResearch: httpClient, db: db}
+	db := &barlabReadsFixture{calls: map[string]int{}}
+	direct, selectedDB := selectKRResultReaders("db", httpClient, httpResults, db)
+	if selectedDB != db {
+		t.Fatal("db mode did not select direct signal and swing reader")
+	}
 	got, err = direct.ScreenerRuns(context.Background(), "fixture", "2026-12-11")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = json.Unmarshal(got.Runs[0], &run); err != nil || run.ID != "from-db" || db.calls != 1 {
-		t.Fatalf("DB selected run=%q calls=%d err=%v", run.ID, db.calls, err)
+	if err = json.Unmarshal(got.Runs[0], &run); err != nil || run.ID != "from-db" || db.calls["screener"] != 1 {
+		t.Fatalf("DB selected run=%q calls=%v err=%v", run.ID, db.calls, err)
 	}
-	if httpCalls.Load() != 1 {
-		t.Fatalf("HTTP calls=%d; database mode must not call the endpoint", httpCalls.Load())
+	wantFreshness := `{"fnguide_latest_observed_date":{"Finance":"2026-12-10","Invest":null},"krx_official_completion":{"kospi":"2026-12-11T06:00:00Z","kosdaq":null}}`
+	if string(got.InputFreshness) != wantFreshness {
+		t.Fatalf("screener freshness lost: %s", got.InputFreshness)
+	}
+	grades, err := direct.Grades(context.Background(), "2026-12-11")
+	if err != nil || db.calls["grades"] != 1 || string(grades.InputFreshness) != wantFreshness {
+		t.Fatalf("grade freshness=%s db calls=%v err=%v", grades.InputFreshness, db.calls, err)
+	}
+	_, _ = direct.MarketTemperatures(context.Background(), "2026-12-11", "2026-12-11")
+	_, _ = direct.TechnicalRatings(context.Background(), "2026-12-11")
+	if db.calls["temperature"] != 1 || db.calls["rating"] != 1 {
+		t.Fatalf("direct read calls=%v", db.calls)
+	}
+	_, _ = selectedDB.KRSignals(context.Background(), "2026-12-11", "", 0)
+	_, _ = selectedDB.KRSwingSignals(context.Background(), "2026-12-11")
+	if db.calls["signals"] != 1 || db.calls["swing"] != 1 {
+		t.Fatalf("direct board-result calls=%v", db.calls)
+	}
+	_, _ = rollback.ScreenerRuns(context.Background(), "fixture", "2026-12-11")
+	_, _ = rollback.Grades(context.Background(), "2026-12-11")
+	_, _ = rollback.MarketTemperatures(context.Background(), "2026-12-11", "2026-12-11")
+	_, _ = rollback.TechnicalRatings(context.Background(), "2026-12-11")
+	_, _ = selectedHTTP.KRSignals(context.Background(), "2026-12-11", "", 0)
+	_, _ = selectedHTTP.KRSwingSignals(context.Background(), "2026-12-11")
+	if httpCalls["/trading/api/kr-screener/runs"] != 3 || httpCalls["/trading/api/kr-screener/grades"] != 2 || httpCalls["/trading/api/kr-market-temperature"] != 1 || httpCalls["/trading/api/technical-rating"] != 1 {
+		t.Fatalf("HTTP calls=%v", httpCalls)
+	}
+	if httpResults.calls["signals"] != 1 || httpResults.calls["swing"] != 1 {
+		t.Fatalf("HTTP board-result calls=%v", httpResults.calls)
 	}
 }
 

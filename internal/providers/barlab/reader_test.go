@@ -44,6 +44,21 @@ func TestPostgresConfigIsReadOnlyAndBounded(t *testing.T) {
 	}
 }
 
+func TestPoolConfigSelectsFixtureDatabase(t *testing.T) {
+	for _, adminDSN := range []string{
+		"postgres://reader:synthetic@db.example.test/admin?sslmode=require",
+		"postgresql://reader:synthetic@db.example.test/admin?sslmode=verify-full",
+	} {
+		got, err := databaseConfig(adminDSN, "ft_barlab_fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ConnConfig.Database != "ft_barlab_fixture" {
+			t.Fatalf("database = %q", got.ConnConfig.Database)
+		}
+	}
+}
+
 // The repository CI supplies FACTORTRAIL_TEST_POSTGRES_DSN. This test creates
 // an isolated disposable database there; local runs skip instead of starting a
 // PostgreSQL server.
@@ -68,12 +83,12 @@ func TestDatabaseViewsMatchATFixtures(t *testing.T) {
 		t.Fatal("create isolated fixture database")
 	}
 	defer func() { _, _ = admin.Exec(context.Background(), "DROP DATABASE "+safeName+" WITH (FORCE)") }()
-	cfg, err := pgx.ParseConfig(adminDSN)
+	fixtureConnConfig, err := pgx.ParseConfig(adminDSN)
 	if err != nil {
-		t.Fatal("parse test database settings")
+		t.Fatal("parse test database connection")
 	}
-	cfg.Database = dbName
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	fixtureConnConfig.Database = dbName
+	conn, err := pgx.ConnectConfig(ctx, fixtureConnConfig)
 	if err != nil {
 		t.Fatal("connect to isolated fixture database")
 	}
@@ -96,11 +111,14 @@ func TestDatabaseViewsMatchATFixtures(t *testing.T) {
 		`INSERT INTO public.kr_symbol_universe VALUES('005930','Samsung','KOSPI')`,
 		`INSERT INTO review.candidate_scoring_runs VALUES(1,'kr','2026-12-11 06:01Z','2026-12-11 06:02Z','{"buy":[{"symbol":"005930","rank":1}],"sell":[]}')`,
 		`INSERT INTO public.kr_swing_signals VALUES(1,'kr-swing-200d-v1','2026-12-11','005930','A',false,70000.0000,'{"prior_high":"69999.00"}','2026-12-11 06:00Z','krx_official_daily','2026-12-12 00:00Z','fixture')`,
+		`INSERT INTO public.kr_swing_outcomes VALUES(1,'horizon',1,'filled','2026-12-12',70010.00,'2026-12-12',0.0123,0.0300,-0.0100,NULL,NULL)`,
+		`INSERT INTO public.kr_swing_outcomes VALUES(1,'first_touch',20,'filled','2026-12-12',70010.00,NULL,NULL,0.1200,-0.0200,'target','2026-12-17')`,
 		`INSERT INTO public.kr_screener_runs VALUES('00000000-0000-0000-0000-000000000001','fixture',1,'2026-12-11','2026-12-11 06:00Z','2026-12-11 05:59Z','{}','computed',1,1,0,'{}','[]','{}')`,
 		`INSERT INTO public.kr_screener_rows VALUES('00000000-0000-0000-0000-000000000001','005930',1,'{"market_cap":"123456789.0001","per":12.20}')`,
 		`INSERT INTO public.kr_grade_runs VALUES('00000000-0000-0000-0000-000000000002','v1','2026-12-11','2026-12-11 06:00Z','2026-12-11 05:59Z','{}',1)`,
 		`INSERT INTO public.kr_grade_rows VALUES('00000000-0000-0000-0000-000000000002','005930','semiconductor','{"quality":0.7500}','{"quality":"A"}','{}','{}')`,
 		`INSERT INTO public.kr_market_temperature VALUES('2026-12-11',71.25,54.3,51.2,40.1,4,'{}',62.5000,'inferred_equal_weight','v1','2026-12-11 06:00Z','2026-12-11 05:59Z',false)`,
+		`INSERT INTO public.technical_rating VALUES('kr','005930','KRX','2026-12-11','technical-rating/v0','2026-12-11 05:58Z','2026-12-11 05:59Z',0.1000,0.1000,0.1000)`,
 		`INSERT INTO public.technical_rating VALUES('kr','005930','KRX','2026-12-11','technical-rating/v1','2026-12-11 05:59Z','2026-12-11 06:00Z',0.7500,0.5000,1.0000)`,
 	}
 	for _, q := range ddl {
@@ -112,11 +130,18 @@ func TestDatabaseViewsMatchATFixtures(t *testing.T) {
 	if err = conn.Close(ctx); err != nil {
 		t.Fatal("close fixture setup connection")
 	}
-	r, err := Open(ctx, cfg.ConnString())
+	readerConfig, err := databaseConfig(adminDSN, dbName)
+	if err != nil {
+		t.Fatal("parse reader configuration")
+	}
+	r, err := openWithConfig(ctx, readerConfig)
 	if err != nil {
 		t.Fatal("open direct barlab fixture reader")
 	}
 	defer r.Close()
+	if err := r.Check(ctx); err != nil {
+		t.Fatalf("barlab startup readiness check: %v", err)
+	}
 	compare := func(name string, got any, want string) {
 		t.Helper()
 		raw, err := json.Marshal(got)
@@ -131,15 +156,12 @@ func TestDatabaseViewsMatchATFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal("read fixture signals")
 	}
-	compare("signals", struct {
-		Total int                      `json:"total"`
-		Rows  []autotrader.KRSignalRow `json:"signals"`
-	}{page.Total, page.Rows}, `{"total":1,"signals":[{"symbol":"005930","name":"Samsung","signal":"high52","stage":"near","values":{"close":"70000.0000","pct":0.1250},"first_captured_at":"2026-12-11T06:00:00Z","candidate":{"in_latest_run":true}}]}`)
+	compare("signals", page, `{"schema_version":"kr-signals/v1","session_date":"2026-12-11","run":{"input_basis_at":"2026-12-11T05:59:00Z","last_good_receipt_at":"2026-12-11T05:58:00Z","counts":{"high52":{"checked":1,"signaled":{"near":1},"undeterminable":{}},"vol":{"checked":0,"signaled":null,"undeterminable":null},"rs":{"checked":0,"signaled":null,"undeterminable":null}}},"candidate_scoring_run":{"cutoff_at":"2026-12-11T06:01:00Z"},"total":1,"signals":[{"symbol":"005930","name":"Samsung","signal":"high52","stage":"near","values":{"close":"70000.0000","pct":0.1250},"first_captured_at":"2026-12-11T06:00:00Z","candidate":{"in_latest_run":true}}]}`)
 	swing, err := r.KRSwingSignals(ctx, "2026-12-11")
 	if err != nil {
 		t.Fatal("read fixture swing results")
 	}
-	compare("swing", swing, `{"schema_version":"kr-swing-signals/v1","session_date":"2026-12-11","signals":[{"signal_id":1,"rule_version":"kr-swing-200d-v1","session_date":"2026-12-11","symbol":"005930","group":"A","display_only":false,"close":"70000.0000","conditions":{"prior_high":"69999.00"},"capture_time":"2026-12-11T06:00:00Z","capture_source":"krx_official_daily","first_enterable_at":"2026-12-12T00:00:00Z","universe_basis":"fixture","status":"observing","outcomes":[]}]}`)
+	compare("swing", swing, `{"schema_version":"kr-swing-signals/v1","session_date":"2026-12-11","signals":[{"signal_id":1,"rule_version":"kr-swing-200d-v1","session_date":"2026-12-11","symbol":"005930","group":"A","display_only":false,"close":"70000.0000","conditions":{"breakout":null,"aligned":null,"value_ok":null,"prior_high":"69999.00","sma20":null,"sma60":null,"sma120":null,"median_value_krw":null,"relative_strength_20":null},"capture_time":"2026-12-11T06:00:00Z","capture_source":"krx_official_daily","first_enterable_at":"2026-12-12T00:00:00Z","universe_basis":"fixture","status":"completed","outcomes":[{"kind":"first_touch","horizon":20,"fill_status":"filled","entry_session":"2026-12-12","entry_price":"70010.00","exit_session":null,"net_return":null,"mfe":"0.1200","mae":"-0.0200","touch_result":"target","touch_session":"2026-12-17"},{"kind":"horizon","horizon":1,"fill_status":"filled","entry_session":"2026-12-12","entry_price":"70010.00","exit_session":"2026-12-12","net_return":"0.0123","mfe":"0.0300","mae":"-0.0100","touch_result":null,"touch_session":null}]}]}`)
 	screener, err := r.ScreenerRuns(ctx, "fixture", "2026-12-11")
 	if err != nil {
 		t.Fatal("read fixture screener")

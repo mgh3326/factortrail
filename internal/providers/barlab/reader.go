@@ -17,22 +17,41 @@ import (
 
 const timeout = 15 * time.Second
 
-type Reader struct{ pool *pgxpool.Pool }
+type Reader struct {
+	pool     *pgxpool.Pool
+	ownsPool bool
+}
 
 func Open(ctx context.Context, dsn string) (*Reader, error) {
 	cfg, err := postgresConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
+	return openWithConfig(ctx, cfg)
+}
+
+func openWithConfig(ctx context.Context, cfg *pgxpool.Config) (*Reader, error) {
 	p, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, errors.New("barlab PostgreSQL pool could not be created")
 	}
-	return &Reader{pool: p}, nil
+	return &Reader{pool: p, ownsPool: true}, nil
+}
+
+// NewReader shares the board's existing read-only pool.
+func NewReader(pool *pgxpool.Pool) *Reader { return &Reader{pool: pool} }
+
+func databaseConfig(adminDSN, dbName string) (*pgxpool.Config, error) {
+	cfg, err := postgresConfig(adminDSN)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnConfig.Database = dbName
+	return cfg, nil
 }
 
 func postgresConfig(dsn string) (*pgxpool.Config, error) {
-	invalid := errors.New("FACTORTRAIL_BARLAB_POSTGRES_DSN must be a PostgreSQL URL with an explicit user, host and database")
+	invalid := errors.New("board PostgreSQL DSN must be a PostgreSQL URL with an explicit user, host and database")
 	u, err := url.Parse(dsn)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" || u.User == nil || u.User.Username() == "" || strings.Trim(u.Path, "/") == "" || u.Fragment != "" {
 		return nil, invalid
@@ -59,12 +78,57 @@ func postgresConfig(dsn string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
-func (r *Reader) Close() { r.pool.Close() }
+func (r *Reader) Close() {
+	if r.ownsPool {
+		r.pool.Close()
+	}
+}
+
+// Check verifies the connection and SELECT access to every relation used by
+// the switched readers before the board starts serving requests.
+func (r *Reader) Check(ctx context.Context) error {
+	tx, c, cancel, err := r.begin(ctx)
+	if err != nil {
+		return errors.New("barlab PostgreSQL is unavailable")
+	}
+	defer cancel()
+	defer tx.Rollback(c)
+	checks := []string{
+		`SELECT id FROM public.kr_signal_runs LIMIT 0`,
+		`SELECT id,run_id,symbol,signal,stage,definition_version FROM public.kr_signal_events LIMIT 0`,
+		`SELECT symbol,name,exchange FROM public.kr_symbol_universe LIMIT 0`,
+		`SELECT market,payload FROM review.candidate_scoring_runs LIMIT 0`,
+		`SELECT id FROM public.kr_swing_signals LIMIT 0`,
+		`SELECT signal_id,kind,horizon,fill_status FROM public.kr_swing_outcomes LIMIT 0`,
+		`SELECT id,preset_id,session_date FROM public.kr_screener_runs LIMIT 0`,
+		`SELECT run_id,symbol,rank,metric_values FROM public.kr_screener_rows LIMIT 0`,
+		`SELECT id,session_date FROM public.kr_grade_runs LIMIT 0`,
+		`SELECT run_id,symbol,sector,points,letters,missing_inputs,reasons FROM public.kr_grade_rows LIMIT 0`,
+		`SELECT session_date,definition_version FROM public.kr_market_temperature LIMIT 0`,
+		`SELECT market,symbol,listing,session_date,definition_version FROM public.technical_rating LIMIT 0`,
+	}
+	for _, q := range checks {
+		rows, err := tx.Query(c, q)
+		if err != nil {
+			return errors.New("barlab PostgreSQL result-table access is unavailable")
+		}
+		rows.Close()
+		if rows.Err() != nil {
+			return errors.New("barlab PostgreSQL result-table access is unavailable")
+		}
+	}
+	return nil
+}
 
 func (r *Reader) begin(ctx context.Context) (pgx.Tx, context.Context, context.CancelFunc, error) {
 	c, cancel := context.WithTimeout(ctx, timeout)
 	tx, err := r.pool.BeginTx(c, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
+		cancel()
+		return nil, nil, nil, err
+	}
+	if _, err := tx.Exec(c, "SET LOCAL statement_timeout = '14000ms'"); err != nil {
+		_ = tx.Rollback(c)
 		cancel()
 		return nil, nil, nil, err
 	}
@@ -251,6 +315,8 @@ func (r *Reader) MarketTemperatures(ctx context.Context, from, to string) (autot
 	return out, nil
 }
 
+const technicalRatingDefinition = "technical-rating/v1"
+
 func (r *Reader) TechnicalRatings(ctx context.Context, day string) (autotrader.KRTechnicalRatings, error) {
 	var out autotrader.KRTechnicalRatings
 	tx, c, cancel, err := r.begin(ctx)
@@ -259,9 +325,9 @@ func (r *Reader) TechnicalRatings(ctx context.Context, day string) (autotrader.K
 	}
 	defer cancel()
 	defer tx.Rollback(c)
-	const q = `SELECT jsonb_build_object('schema_version','technical-rating/v1','ratings',COALESCE(jsonb_agg(jsonb_build_object('symbol',symbol,'listing',listing,'rating_all',rating_all,'rating_ma',rating_ma,'rating_other',rating_other) ORDER BY symbol),'[]'::jsonb)) FROM public.technical_rating WHERE market='kr' AND session_date=$1::date`
+	const q = `SELECT jsonb_build_object('schema_version','technical-rating/v1','ratings',COALESCE(jsonb_agg(jsonb_build_object('symbol',symbol,'listing',listing,'rating_all',rating_all,'rating_ma',rating_ma,'rating_other',rating_other) ORDER BY symbol),'[]'::jsonb)) FROM public.technical_rating WHERE market='kr' AND session_date=$1::date AND definition_version=$2`
 	var raw []byte
-	err = tx.QueryRow(c, q, day).Scan(&raw)
+	err = tx.QueryRow(c, q, day, technicalRatingDefinition).Scan(&raw)
 	if err == nil {
 		err = decodeJSON(raw, &out)
 	}

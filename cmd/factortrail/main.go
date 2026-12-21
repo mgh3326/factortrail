@@ -252,16 +252,21 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		usage = usages[0]
 	}
 	var barlabReader *barlab.Reader
-	if cfg.Profile == config.BoardProfile && cfg.ScoringBaseURL != "" && cfg.AutoTraderReads == "db" && cfg.BarlabDSN == "" {
-		return nil, errors.New(config.EnvBarlabPostgresDSN + " or the complete board PostgreSQL settings are required when " + config.EnvAutoTraderReads + "=db")
-	}
-	if cfg.AutoTraderReads == "db" && cfg.BarlabDSN != "" {
-		var err error
-		barlabReader, err = barlab.Open(ctx, cfg.BarlabDSN)
+	if cfg.AutoTraderReads == "db" {
+		if cfg.BoardData.PostgresDSN == "" {
+			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
+		}
+		if boardRSI == nil {
+			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
+		}
+		barlabReader = barlab.NewReader(boardRSI.Pool())
+		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := barlabReader.Check(checkCtx)
+		cancel()
 		if err != nil {
+			barlabReader.Close()
 			return nil, err
 		}
-		go func() { <-ctx.Done(); barlabReader.Close() }()
 	}
 	if cfg.Profile == config.BoardProfile {
 		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI, barlabReader, usage)
@@ -449,11 +454,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	if err != nil {
 		return nil, err
 	}
-	var krResearchClient *krResearchWithDB
-	krResearchClient = &krResearchWithDB{KRResearch: krResearch}
-	if barlabReader != nil {
-		krResearchClient.db = barlabReader
-	}
+	krResearchClient, resultSource := selectKRResultReaders(cfg.AutoTraderReads, krResearch, source, barlabReader)
 	opts = append(opts, board.WithKRResearch(krResearchClient), board.WithUpbitResearch(krResearchClient))
 	var collectionReader board.CollectionStatusReader
 	if cfg.CollectionStatusToken != "" {
@@ -567,13 +568,6 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		opts = append(opts, board.WithOrderBoard(orders))
 	}
-	var resultSource interface {
-		board.SignalsSource
-		board.SwingSource
-	} = source
-	if barlabReader != nil {
-		resultSource = barlabReader
-	}
 	opts = append(opts, board.WithSwing(resultSource), board.WithSignals(resultSource), board.WithDeferredScoring())
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {
@@ -649,15 +643,49 @@ type barlabKRReads interface {
 	TechnicalRatings(context.Context, string) (autotrader.KRTechnicalRatings, error)
 }
 
+type barlabBoardResults interface {
+	board.SignalsSource
+	board.SwingSource
+}
+
+func selectKRResultReaders(mode string, httpClient *autotrader.KRResearch, fallback barlabBoardResults, db barlabKRReads) (*krResearchWithDB, barlabBoardResults) {
+	client := &krResearchWithDB{KRResearch: httpClient}
+	if mode == "db" && db != nil {
+		client.db = db
+		if results, ok := db.(barlabBoardResults); ok {
+			return client, results
+		}
+	}
+	return client, fallback
+}
+
 func (c *krResearchWithDB) ScreenerRuns(ctx context.Context, preset, day string) (autotrader.KRScreenerRuns, error) {
 	if c.db != nil {
-		return c.db.ScreenerRuns(ctx, preset, day)
+		out, err := c.db.ScreenerRuns(ctx, preset, day)
+		if err != nil {
+			return out, err
+		}
+		freshness, err := c.KRResearch.ScreenerRuns(ctx, preset, day)
+		if err != nil {
+			return autotrader.KRScreenerRuns{}, err
+		}
+		out.InputFreshness = freshness.InputFreshness
+		return out, nil
 	}
 	return c.KRResearch.ScreenerRuns(ctx, preset, day)
 }
 func (c *krResearchWithDB) Grades(ctx context.Context, day string) (autotrader.KRGrades, error) {
 	if c.db != nil {
-		return c.db.Grades(ctx, day)
+		out, err := c.db.Grades(ctx, day)
+		if err != nil {
+			return out, err
+		}
+		freshness, err := c.KRResearch.Grades(ctx, day)
+		if err != nil {
+			return autotrader.KRGrades{}, err
+		}
+		out.InputFreshness = freshness.InputFreshness
+		return out, nil
 	}
 	return c.KRResearch.Grades(ctx, day)
 }
