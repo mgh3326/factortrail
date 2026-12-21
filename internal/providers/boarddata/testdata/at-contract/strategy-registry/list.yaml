@@ -1,0 +1,70 @@
+# Recorded synthetic view for hk 9592: GET /trading/api/strategy-registry/strategies
+# shape from auto_trader@d0b3d3d4322 app/routers/strategy_registry.py and
+# app/services/strategy_registry.py (ORDER BY strategy_id). The budget keys
+# mirror the HTTP route called without ?market=.
+market: null
+strategies:
+- strategy_id: level_plan.level-plan-v2-rule-1
+  code_sha: 'abcdef0123456789abcdef0123456789abcdef01'
+  markets: [kr, us]
+  price_inputs: [close]
+  non_price_inputs: []
+  stage: live
+  version: 3
+  budget:
+    market_budget_krw: null
+    default_symbol_budget_krw: '1500000'
+  history:
+  - version: 3
+    code_sha: 'abcdef0123456789abcdef0123456789abcdef01'
+    markets: [kr, us]
+    price_inputs: [close]
+    non_price_inputs: []
+    stage: live
+    recorded_at: '2026-12-04T02:00:00Z'
+    evidence_refs:
+    - strategy-approval:00000000-0000-4000-8000-000000000001
+    metrics:
+      profit_factor_after_cost: 1.5
+      trades: 150
+      net_after_costs: '45.0'
+    live_decision_ref: strategy-approval:00000000-0000-4000-8000-000000000001
+- strategy_id: trend_tsmom_v1
+  code_sha: '0123456789abcdef0123456789abcdef01234567'
+  markets: [binance]
+  price_inputs: [close]
+  non_price_inputs: []
+  stage: live_candidate
+  version: 7
+  budget:
+    market_budget_krw: null
+    default_symbol_budget_krw: '1500000'
+  history:
+  - version: 7
+    code_sha: '0123456789abcdef0123456789abcdef01234567'
+    markets: [binance]
+    price_inputs: [close]
+    non_price_inputs: []
+    stage: live_candidate
+    recorded_at: '2026-12-03T01:00:00Z'
+    evidence_refs:
+    - evidence/2026-12-03/tv-backtest-trend-tsmom-v1
+    metrics:
+      profit_factor_after_cost: 1.4
+      trades: 232
+      net_after_costs: '88.8'
+    live_decision_ref: null
+  - version: 6
+    code_sha: '0123456789abcdef0123456789abcdef01234567'
+    markets: [binance]
+    price_inputs: [close]
+    non_price_inputs: []
+    stage: mock_running
+    recorded_at: '2026-12-02T01:00:00Z'
+    evidence_refs:
+    - evidence/2026-12-02/mock-trend-tsmom-v1
+    metrics:
+      profit_factor_after_cost: 1.3
+      trades: 120
+      net_after_costs: '20.1'
+    live_decision_ref: null

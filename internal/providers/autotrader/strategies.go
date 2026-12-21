@@ -291,12 +291,21 @@ func (s *Strategies) List(ctx context.Context) ([]Strategy, error) {
 	if err := json.Unmarshal(body, &page); err != nil || page.Strategies == nil {
 		return nil, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
 	}
-	for _, st := range page.Strategies {
-		if !ValidStrategyID(st.StrategyID) || !codeSHAPattern.MatchString(st.CodeSHA) || st.Stage == "" {
-			return nil, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
-		}
+	if err := ValidateStrategyList(page.Strategies); err != nil {
+		return nil, err
 	}
 	return page.Strategies, nil
+}
+
+// ValidateStrategyList checks the HTTP list validation for strategies decoded
+// from another source (the direct DB reader).
+func ValidateStrategyList(list []Strategy) error {
+	for _, st := range list {
+		if !ValidStrategyID(st.StrategyID) || !codeSHAPattern.MatchString(st.CodeSHA) || st.Stage == "" {
+			return &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
+		}
+	}
+	return nil
 }
 
 // Activity reads the registry history and recent activity for one strategy.
@@ -309,16 +318,28 @@ func (s *Strategies) Activity(ctx context.Context, strategyID string) (StrategyA
 	if err != nil {
 		return activity, err
 	}
-	if err := json.Unmarshal(body, &activity); err != nil || activity.StrategyID != strategyID || activity.Stage == "" ||
+	if err := json.Unmarshal(body, &activity); err != nil {
+		return activity, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
+	}
+	if err := ValidateStrategyActivity(activity, strategyID); err != nil {
+		return StrategyActivity{}, err
+	}
+	return activity, nil
+}
+
+// ValidateStrategyActivity checks the HTTP activity validation for an activity
+// decoded from another source (the direct DB reader).
+func ValidateStrategyActivity(activity StrategyActivity, strategyID string) error {
+	if activity.StrategyID != strategyID || activity.Stage == "" ||
 		(activity.Status != "research" && activity.Status != "mock_running" && activity.Status != "live_running") ||
 		activity.Signals == nil || activity.Fills == nil || activity.WhyNotBought == nil || activity.Sources == nil {
-		return StrategyActivity{}, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
+		return &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
 	}
 	if len(activity.Signals) > maxActivityRows || len(activity.Fills) > maxActivityRows ||
 		len(activity.PlannedOrders) > maxPlannedOrderRows || len(activity.ExecutionChildren) > maxExecutionChildRows {
-		return StrategyActivity{}, &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
+		return &StrategyRefusal{Code: "schema_mismatch", Status: http.StatusOK}
 	}
-	return activity, nil
+	return nil
 }
 
 // Approve asks AT to promote a live_candidate strategy to live.

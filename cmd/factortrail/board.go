@@ -67,25 +67,49 @@ func health(w http.ResponseWriter, _ *http.Request) {
 }
 
 // openBoardReaders gives the board process ownership of its optional readers.
+// A db-mode direct auto_trader read needs only the PostgreSQL pool; the Redis
+// reader stays owned by the full direct board reader configuration.
 func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, func(), *boarddata.Postgres, error) {
-	if cfg.Profile != config.BoardProfile || !cfg.BoardData.Configured() {
+	if cfg.Profile != config.BoardProfile || (cfg.BoardData.PostgresDSN == "" && !cfg.BoardData.Configured()) {
 		return health, func() {}, nil, nil
 	}
 	d := cfg.BoardData
-	cache, err := boarddata.NewRedis(d.RedisDSN, d.StreamPrefix, d.KeyPrefix)
-	if err != nil {
-		return nil, nil, nil, err
+	var cache *boarddata.Redis
+	var db *boarddata.Postgres
+	if d.PostgresDSN != "" {
+		var err error
+		db, err = boarddata.OpenPostgres(ctx, d.PostgresDSN)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 	}
-	db, err := boarddata.OpenPostgres(ctx, d.PostgresDSN)
-	if err != nil {
-		cache.Close()
-		return nil, nil, nil, err
+	if d.Configured() {
+		var err error
+		cache, err = boarddata.NewRedis(d.RedisDSN, d.StreamPrefix, d.KeyPrefix)
+		if err != nil {
+			if db != nil {
+				db.Close()
+			}
+			return nil, nil, nil, err
+		}
 	}
 	closeReaders := func() {
-		db.Close()
-		cache.Close()
+		if db != nil {
+			db.Close()
+		}
+		if cache != nil {
+			cache.Close()
+		}
 	}
-	return boardDataHealth(db.Check, cache.Check), closeReaders, db, nil
+	postgresCheck := func(context.Context) error { return nil }
+	if db != nil {
+		postgresCheck = db.Check
+	}
+	redisCheck := func(context.Context) error { return nil }
+	if cache != nil {
+		redisCheck = cache.Check
+	}
+	return boardDataHealth(postgresCheck, redisCheck), closeReaders, db, nil
 }
 
 func boardDataHealth(postgres, redis func(context.Context) error) http.HandlerFunc {
