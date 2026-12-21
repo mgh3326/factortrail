@@ -94,6 +94,7 @@ func TestRetroDBModeSkipsBoardBarlabCheck(t *testing.T) {
 		Profile:         "retro",
 		AutoTraderReads: "db",
 		BoardData:       config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"},
+		StoredChartDSN:  "postgres://reader:synthetic@db.example.test/chart",
 	}
 	h, err := newHandler(context.Background(), cfg, slog.New(slog.DiscardHandler),
 		observe.NewMetrics(), nil, nil, &boarddata.Postgres{}, &boarddata.Postgres{})
@@ -106,7 +107,8 @@ func TestRetroDBModeSkipsBoardBarlabCheck(t *testing.T) {
 
 	// Explicit db mode without a DSN still reaches the documented HTTP
 	// fallback because retro never enters the board barlab block.
-	cfgNoDSN := config.Config{Profile: "retro", AutoTraderReads: "db"}
+	cfgNoDSN := config.Config{Profile: "retro", AutoTraderReads: "db",
+		StoredChartDSN: "postgres://reader:synthetic@db.example.test/chart"}
 	h, err = newHandler(context.Background(), cfgNoDSN, slog.New(slog.DiscardHandler),
 		observe.NewMetrics(), nil, nil, nil, nil)
 	if err != nil || h == nil {

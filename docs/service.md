@@ -483,10 +483,13 @@ board reader configuration (all four settings) as before. Each read runs in one
 `REPEATABLE READ READ ONLY` transaction with a 1500 ms statement timeout.
 Retro mock round-trip tools use the same switch and pool when `db` is selected
 and a pool exists; the retro profile needs only `FACTORTRAIL_BOARD_POSTGRES_DSN`
-(Redis, stream and key settings stay board-only). `http` or no DSN keeps the
-tools on the AT HTTP upstream. Board `criterion_results` and the criterion page
-always read mock round trips through the AT upstream when configured, never
-through the PostgreSQL mock reader.
+for these mock tools (Redis, stream and key settings stay board-only), while
+the same switch's retro `get_bars` DB read also requires
+`FACTORTRAIL_STORED_CHART_POSTGRES_DSN` (see the `get_bars` direct-read
+section). `http` or no DSN keeps the tools on the AT HTTP upstream. Board
+`criterion_results` and the criterion page always read mock round trips
+through the AT upstream when configured, never through the PostgreSQL mock
+reader.
 
 | Read | `db` source |
 | --- | --- |
@@ -520,7 +523,7 @@ kr swing/signals, 그리고 위에 나열한 나머지 활동 원천은 auto_tra
 모드에서도 보드 PostgreSQL 풀은 기존처럼 네 가지 직접 읽기 설정을 모두 필요로 합니다.
 retro 프로필의 `mock_experiments`·`mock_round_trips`도 같은 스위치와
 `FACTORTRAIL_BOARD_POSTGRES_DSN` 읽기 전용 풀을 쓰며, `http`나 DSN이 없으면
-기존 AT HTTP 업스트림을 유지합니다. retro에는 PostgreSQL DSN만 필요합니다(Redis·stream·key 설정은 board 전용). 레벨 플랜 실행기 episode는 journal
+기존 AT HTTP 업스트림을 유지합니다. mock 도구만 보면 retro에는 board PostgreSQL DSN만 필요하지만(Redis·stream·key 설정은 board 전용), 같은 `db` 스위치가 쓰는 retro `get_bars` 직접 읽기도 `FACTORTRAIL_STORED_CHART_POSTGRES_DSN`을 요구하므로 함께 설정해야 합니다. 레벨 플랜 실행기 episode는 journal
 `meta.plan_id`·`plan_version`·`arm`과 `meta.leg=entry|target|stop`으로, zone ladder는
 `review.zone_ladder_mock_candidates`와 journal leg를 합쳐 묶고, 진입·청산 체결 증거가
 있으면 정확한 십진 실현손익을 계산합니다. 증거가 없을 때만 `unresolved`로 남기며

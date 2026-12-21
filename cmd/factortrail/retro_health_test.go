@@ -19,7 +19,7 @@ func TestRetroHealthDoesNotQueryStoredChartPostgres(t *testing.T) {
 		Profile:        "retro",
 		StoredChartDSN: "postgres://reader:synthetic@127.0.0.1:1/board",
 	}
-	h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler), nil, nil, nil, nil)
+	h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler), nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

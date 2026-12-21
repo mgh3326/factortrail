@@ -323,6 +323,7 @@ func TestBoardDataSettingsAreAllOrNoneAndBoardOnly(t *testing.T) {
 	if cfg, err := Load(board, env(fullAccess)); err != nil || cfg.BoardData.Configured() {
 		t.Fatal("direct readers must be optional")
 	}
+	input[EnvStoredChartPostgresDSN] = "postgres://reader:synthetic@db.example.test/chart"
 	retroOnly := func(name string) string {
 		for i := 0; i < len(settings); i += 2 {
 			// Retro reuses only the shared PostgreSQL pool for mock retro reads;
@@ -334,8 +335,9 @@ func TestBoardDataSettingsAreAllOrNoneAndBoardOnly(t *testing.T) {
 		return input[name]
 	}
 	if cfg, err := Load([]string{"--profile", "retro"}, retroOnly); err != nil ||
-		cfg.BoardData.Configured() || cfg.BoardData.PostgresDSN != "postgres://reader:synthetic@db.example.test/board" {
-		t.Fatalf("retro shared Postgres DSN = %q, err=%v", cfg.BoardData.PostgresDSN, err)
+		cfg.BoardData.Configured() || cfg.BoardData.PostgresDSN != "postgres://reader:synthetic@db.example.test/board" ||
+		cfg.StoredChartDSN != "postgres://reader:synthetic@db.example.test/chart" {
+		t.Fatalf("retro shared Postgres DSN = %q stored chart = %q, err=%v", cfg.BoardData.PostgresDSN, cfg.StoredChartDSN, err)
 	}
 }
 
