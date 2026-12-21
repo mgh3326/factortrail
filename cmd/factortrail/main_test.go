@@ -368,7 +368,7 @@ func TestEndToEndThroughAuth(t *testing.T) {
 		reached.Add(1)
 		inner.ServeHTTP(w, r)
 	})
-	srv := httptest.NewServer(assemble(counted, v))
+	srv := httptest.NewServer(assemble(counted, v, health))
 	defer srv.Close()
 
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{

@@ -51,6 +51,7 @@ const usage = `usage: factortrail <command>
 commands:
   serve     run the MCP or board server (factortrail serve -h for flags)
   migrate   apply pending factortrail schema migrations (needs ` + config.EnvPredictionsPostgresDSN + `)
+  preflight verify the runtime PostgreSQL login can read mock data
   version   print the build revision
 `
 
@@ -75,6 +76,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return 0
 	case "serve":
 		return serve(ctx, args[1:], getenv, stdout, stderr, listen)
+	case "preflight":
+		return preflight(ctx, args[1:], getenv, stdout, stderr)
 	case "migrate":
 		return migrate(ctx, args[1:], getenv, stdout, stderr)
 	case "-h", "--help", "help":
@@ -318,7 +321,11 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
+	retroHealth := health
 	opts.MockRetro = mockBackendFor(cfg, retroMockDB)
+	if opts.MockRetro != nil {
+		retroHealth = mockReadHealth(retroMockDB.CheckMockReads)
+	}
 	if cfg.MinuteRequestToken != "" {
 		client, err := autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
 		if err != nil {
@@ -377,7 +384,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if !cfg.Access.Configured() {
 		// config.Load only lets this through in dev mode, on loopback.
 		log.Warn("dev mode: Cloudflare Access is not configured; /mcp is unauthenticated and bound to loopback")
-		return withBracketPlansAPI(assemble(mcpHandler, nil), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(mcpHandler, nil, retroHealth), cfg, bracketReader), nil
 	}
 	verifier, err := accessVerifier(cfg, log)
 	if err != nil {
@@ -387,9 +394,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
 	if opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0 {
-		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil, retroHealth), cfg, bracketReader), nil
 	}
-	return withBracketPlansAPI(assemble(mcpHandler, verifier), cfg, bracketReader), nil
+	return withBracketPlansAPI(assemble(mcpHandler, verifier, retroHealth), cfg, bracketReader), nil
 }
 
 // mockBackendFor selects the PostgreSQL reader for mock round trips when the
@@ -911,7 +918,7 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
 // the SDK handler sees a request; a nil verifier (dev mode only) leaves it
 // open. /healthz is open and returns no content.
-func assemble(mcpHandler http.Handler, v *auth.Verifier) http.Handler {
+func assemble(mcpHandler http.Handler, v *auth.Verifier, health http.HandlerFunc) http.Handler {
 	if v != nil {
 		mcpHandler = v.Require(mcpHandler)
 	}
