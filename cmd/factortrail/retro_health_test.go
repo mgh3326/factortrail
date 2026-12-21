@@ -11,6 +11,8 @@ import (
 )
 
 func TestRetroHealthDoesNotQueryStoredChartPostgres(t *testing.T) {
+	t.Setenv(config.EnvBoardPostgresDSN, "")
+	t.Setenv(config.EnvAutoTraderReads, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := config.Config{
