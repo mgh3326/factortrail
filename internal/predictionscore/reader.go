@@ -234,9 +234,21 @@ func readBars(ctx context.Context, at Bars, market *autotrader.GetBarsParamsMark
 		var decoded struct {
 			Data       []autotrader.BarRow `json:"data"`
 			NextCursor *string             `json:"next_cursor"`
+			Unknowns   []struct {
+				Field  string `json:"field"`
+				Reason string `json:"reason"`
+			} `json:"unknowns"`
 		}
 		if err := json.Unmarshal(raw, &decoded); err != nil {
 			return nil, errRead
+		}
+		for _, unknown := range decoded.Unknowns {
+			if unknown.Field == "total" && unknown.Reason == "count_unavailable" {
+				return nil, errRead
+			}
+			if unknown.Field == "data" && (unknown.Reason == "upstream_error" || unknown.Reason == "unavailable" || unknown.Reason == "incomplete_evidence") {
+				return nil, errRead
+			}
 		}
 		rows = append(rows, decoded.Data...)
 		if decoded.NextCursor == nil || *decoded.NextCursor == "" {

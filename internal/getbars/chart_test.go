@@ -204,7 +204,7 @@ func TestChartErrorFallsBackToStoreAndNotesChartUnavailable(t *testing.T) {
 }
 
 func TestChartEmptyAndBadResponseFallBackToStore(t *testing.T) {
-	t.Run("empty without chart unknown", func(t *testing.T) {
+	t.Run("only not_collected without DB row is incomplete evidence", func(t *testing.T) {
 		chart := &fakeChart{resp: chartapi.Response{Venue: "upbit", Bars: []chartapi.BarStatus{
 			{Time: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Status: chartapi.StatusNotCollected},
 		}}}
@@ -216,7 +216,20 @@ func TestChartEmptyAndBadResponseFallBackToStore(t *testing.T) {
 		if len(store.calls) != 1 {
 			t.Fatalf("store calls = %d", len(store.calls))
 		}
-		if items := unknownItems(t, result); len(items) != 1 || items[0]["field"] != "data" || items[0]["reason"] != "missing_data" {
+		if result["total"] != nil {
+			t.Fatalf("total = %v, want null", result["total"])
+		}
+		items := unknownItems(t, result)
+		foundIncomplete := false
+		for _, item := range items {
+			if item["field"] == "data" && item["reason"] == "missing_data" {
+				t.Fatalf("unproven collection reported as missing_data: %+v", items)
+			}
+			if item["field"] == "data" && item["reason"] == "incomplete_evidence" {
+				foundIncomplete = true
+			}
+		}
+		if !foundIncomplete {
 			t.Fatalf("unknowns = %+v", items)
 		}
 	})
@@ -344,6 +357,32 @@ func TestChartNotCollectedSlotsRequireDBResolution(t *testing.T) {
 		}
 		if rows := dataRows(t, result); len(rows) != 1 {
 			t.Fatalf("rows = %+v", rows)
+		}
+	})
+	t.Run("only not_collected slot unresolved", func(t *testing.T) {
+		chart := &fakeChart{resp: chartapi.Response{Venue: "upbit", Bars: []chartapi.BarStatus{
+			{Time: day1, Status: chartapi.StatusNotCollected},
+		}}}
+		store := &fakeStore{data: StoreData{Daily: []DailyBar{}}}
+		result, err := (Reader{Chart: chart, Store: store, Now: fixedNow}).GetBars(context.Background(),
+			barParams("KRW-BTC", "crypto", "1d", "2026-01-02", "2026-01-02"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result["total"] != nil || len(dataRows(t, result)) != 0 {
+			t.Fatalf("result = %+v", result)
+		}
+		found := false
+		for _, item := range unknownItems(t, result) {
+			if item["field"] == "data" && item["reason"] == "incomplete_evidence" {
+				found = true
+			}
+			if item["field"] == "data" && item["reason"] == "missing_data" {
+				t.Fatalf("not_collected-only reported missing_data: %+v", unknownItems(t, result))
+			}
+		}
+		if !found {
+			t.Fatalf("unknowns = %+v", unknownItems(t, result))
 		}
 	})
 	t.Run("resolved by stored row", func(t *testing.T) {

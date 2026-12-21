@@ -106,7 +106,7 @@ func (r Reader) chartBars(ctx context.Context, req request, lo, hi time.Time, u 
 			out.missing = append(out.missing, chartKey{at: t.UnixNano(), venue: servedVenue})
 		}
 	}
-	if len(bars) == 0 {
+	if len(bars) == 0 && len(out.missing) == 0 {
 		return chartServed{}, false
 	}
 	order := make([]int, len(bars))

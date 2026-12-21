@@ -398,14 +398,22 @@ func TestBarsUntilUpbitDropsBarsClosingAfterCutoffAndMapsTheSymbol(t *testing.T)
 }
 
 func TestStoredUpbitBarsPropagatesDataReadUnknowns(t *testing.T) {
-	for _, reason := range []string{"upstream_error", "unavailable"} {
-		reason := reason
-		t.Run(reason, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		unknown map[string]any
+	}{
+		{"upstream_error", map[string]any{"field": "data", "reason": "upstream_error"}},
+		{"unavailable", map[string]any{"field": "data", "reason": "unavailable"}},
+		{"incomplete_evidence", map[string]any{"field": "data", "reason": "incomplete_evidence"}},
+		{"total_count_unavailable", map[string]any{"field": "total", "reason": "count_unavailable"}},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
 			retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
 				return autotrader.Result{
 					"data":        []any{},
 					"next_cursor": nil,
-					"unknowns":    []any{map[string]any{"field": "data", "reason": reason}},
+					"unknowns":    []any{tc.unknown},
 				}
 			}}
 			cutoff := time.Date(2026, 12, 13, 10, 30, 0, 0, time.UTC)
