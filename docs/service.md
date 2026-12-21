@@ -59,6 +59,8 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_ACCESS_ALLOWED_EMAILS` | env only | comma-separated operator email allowlist |
 | `FACTORTRAIL_RETRO_BASE_URL` | env only | base URL of the auto_trader `retro/v1` API (`http` or `https`, host only, no user info, query or fragment) |
 | `FACTORTRAIL_RETRO_TOKEN_FILE` | env only | path of the file that holds the upstream read token |
+| `FACTORTRAIL_AUTOTRADER_READS` | env only | `http`(기본값) 또는 `db`. `db`이면 `get_bars`가 AT HTTP 대신 fillwire chart-api와 읽기 전용 Postgres로 봉을 읽습니다. 자세한 내용은 [get_bars 직접 읽기](#get_bars-직접-읽기-autotrader_reads)를 보세요 |
+| `FACTORTRAIL_STORED_CHART_POSTGRES_DSN` | env only | optional read-only Postgres URL of the `factortrail_board_login` reader for stored chart and retro stock bars (`retro` profile: with `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`, or with `FACTORTRAIL_AUTOTRADER_READS=db`) |
 | `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` | env only | optional write-pool URL of the Factortrail-owned `factortrail` schema (same URL rules as the board DSN), see [Chart predictions](#chart-predictions). `migrate` runs it as the schema owner, `serve` as a non-owner role. Unset: the prediction tools are not registered |
 | `FACTORTRAIL_METRICS_ADDR` | env only | optional loopback `IP:PORT` of the metrics listener, see [Observability](#observability) |
 | `FACTORTRAIL_SENTRY_DSN` | env only | optional Sentry DSN; error reporting is off when unset |
@@ -544,6 +546,15 @@ provable receipt time is counted as unproven. Retrospective reads do not call
 the latest API or recompute a stored score or signal. Authentication and
 provider failures are explicit. The original `get_bars` MCP tool remains a
 date-range evidence read with the pinned AT contract.
+
+### get_bars 직접 읽기 (autotrader_reads)
+
+`FACTORTRAIL_AUTOTRADER_READS=db`는 `retro` 프로필의 MCP `get_bars`와 보드의 `/symbol?price_mode=retro`·예측 차트·퀴즈 경로가 auto_trader HTTP 대신 봉을 직접 읽게 합니다. 기본값 `http`는 기존 AT HTTP 경로를 그대로 씁니다.
+
+- fillwire chart-api가 응답할 수 있는 `1d`(KR·US·crypto)와 하루 이내 `crypto` `1m`은 chart-api를 먼저 읽습니다. US `1d`는 `us_symbol_universe`에서 상장 거래소를 고릅니다. chart-api가 실패하면 `chart`/`unavailable` unknown을 남기고, 응답이 비어 있으면 unknown 없이 DB로 넘어갑니다.
+- 그 밖(KR·US `1m`, `15m`·`1h`·`4h` 집계, `5m`·`60m`)은 `factortrail_board_login`의 읽기 전용 Postgres에서 `public.*_candles_1m_evidence`, `public.*_candles_1d`, `public.crypto_candles_1m`/`_1d`, `public.upbit_minute_collection_coverage`, `research.kr_auction_minute_revisions`를 한 `REPEATABLE READ READ ONLY` 스냅샷으로 읽습니다.
+- 응답은 AT `retro/v1 get_bars` 계약과 같은 envelope와 행 필드를 씁니다: `unknowns`, `missing_data`/`unsupported`/`incomplete_evidence`, `minutes_expected`·`minutes_present`, `coverage_reason`(`no_trade_minutes`·`collection_unproven`), `first_received_at`·`revised_at`·`krx_official_close`, 커서(`next_cursor`)와 `limit`. `5m`·`60m`은 계약 enum에는 있지만 자료가 없어 `data`/`unsupported`로 답합니다.
+- retro 프로필은 `FACTORTRAIL_STORED_CHART_POSTGRES_DSN`, 보드 프로필은 `FACTORTRAIL_BOARD_POSTGRES_DSN`(보드 데이터 풀)을 읽기 전용 DB로 씁니다. DB 스냅샷을 열 수 없으면 계약 오류(`timeout`·`upstream_unavailable`)로 답하며, 개별 SELECT 실패는 `data`/`upstream_error`(timeout은 `unavailable`) unknown으로 남깁니다.
 
 회차 없이 GET /symbol?market=kr|us&symbol=<code>를 열면 최신 시세와 해당 세션의 최근 분봉을 표시합니다. 보드의 종목 검색은 코드 또는 이름으로 검색하며, 이름이 여러 종목과 일치하면 선택 목록을 표시합니다. 오늘 움직임 표의 종목명과 코드는 이 최신 상세 화면으로 연결됩니다.
 

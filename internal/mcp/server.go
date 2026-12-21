@@ -46,6 +46,9 @@ type Options struct {
 	// Retro is the upstream of the retro tools. Nil leaves the tools listed;
 	// each then answers that the upstream is not configured.
 	Retro Retro
+	// GetBars, when set, serves get_bars through the autotrader_reads db path
+	// while all other retro tools keep reading Retro.
+	GetBars GetBarsReader
 	// Holdings supplies the retro profile’s live broker positions.
 	Holdings autotrader.HoldingsReader
 	// BracketPlans enables the operator bracket tools on the retro profile.
@@ -117,6 +120,10 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.upbit == nil {
 		o.upbit = publicUpbitCandles
 	}
+	upstream := o.Retro != nil
+	if o.GetBars != nil {
+		o.Retro = WithGetBars(o.Retro, o.GetBars)
+	}
 	tools, err := lookupProfile(o.Profile)
 	if err != nil {
 		return nil, err
@@ -129,7 +136,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		if o.Latest != nil {
 			tools = append(tools, tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }})
 		}
-		if o.Retro != nil {
+		if upstream {
 			tools = append(tools, tool{"retro_symbol_minutes", registerRetrospectiveMinutes})
 		}
 		if o.Board != nil {

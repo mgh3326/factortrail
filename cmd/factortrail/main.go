@@ -26,6 +26,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/criterionresults"
+	"github.com/mgh3326/factortrail/internal/getbars"
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/memo"
 	"github.com/mgh3326/factortrail/internal/observe"
@@ -314,8 +315,10 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.Klines = binancepublic.New()
 		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: mock}
 	}
+	var stored *boarddata.Postgres
 	if cfg.StoredChartDSN != "" {
-		stored, err := boarddata.OpenPostgres(ctx, cfg.StoredChartDSN)
+		var err error
+		stored, err = boarddata.OpenPostgres(ctx, cfg.StoredChartDSN)
 		if err != nil {
 			return nil, err
 		}
@@ -323,12 +326,22 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.StoredChart = stored
 	}
 
+	var chart chartapi.Source
 	if cfg.ChartAPI.URL != "" {
-		chart, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
+		client, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
 		if err != nil {
 			return nil, err
 		}
-		opts.Chart = chart
+		chart = client
+		opts.Chart = client
+	}
+	if cfg.AutotraderReads == config.AutotraderReadsDB {
+		var store getbars.Store
+		var listing getbars.ListingVenue
+		if stored != nil {
+			store, listing = stored, stored
+		}
+		opts.GetBars = getbars.Reader{Store: store, Chart: chart, Listing: listing}
 	}
 	mcpHandler, err := mcp.NewHandler(opts)
 	if err != nil {
@@ -467,6 +480,16 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	if chartClient != nil {
 		opts = append(opts, board.WithQuizBars(chartClient))
 	}
+	var getBarsReader *getbars.Reader
+	if cfg.AutotraderReads == config.AutotraderReadsDB {
+		var store getbars.Store
+		var listing getbars.ListingVenue
+		if boardRSI != nil {
+			store, listing = boardRSI, boardRSI
+		}
+		reader := getbars.Reader{Store: store, Chart: chartClient, Listing: listing}
+		getBarsReader = &reader
+	}
 	var latest *autotrader.MinuteRequests
 	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader
@@ -507,7 +530,11 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithLiveTrades(provider), board.WithHoldings(provider))
 		opts = append(opts, board.WithChartContextCalendar(provider))
 		if chartStore != nil {
-			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}
+			var atBars predictionscore.Bars = provider
+			if getBarsReader != nil {
+				atBars = getBarsReader
+			}
+			reader := predictionscore.Reader{AT: atBars, Klines: binancepublic.New()}
 			if chartClient != nil {
 				reader.Chart = chartClient
 				// Virtual positions (hk 8872) decide their fills from the chart
@@ -521,6 +548,10 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxCalendar)
 		}
+	}
+	if getBarsReader != nil {
+		stored = getBarsReader
+		quizRetro = mcp.WithGetBars(quizRetro, getBarsReader)
 	}
 	if chartStore != nil {
 		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient, binance)...)

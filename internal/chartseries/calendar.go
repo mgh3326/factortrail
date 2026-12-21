@@ -221,6 +221,55 @@ func segmentBounds(market, segment string, at time.Time) (time.Time, time.Time) 
 	return time.Time{}, time.Time{}
 }
 
+// BarSessionWindow returns the stored session_segment window for the retro/v1
+// get_bars aggregation rule: KR sessions keep their stored fixed windows even
+// on a late-opening day, US windows follow the exchange calendar (early closes
+// included), and US day/unknown segments have no window.
+func BarSessionWindow(market, segment string, at time.Time) (start, end time.Time, ok bool) {
+	switch market {
+	case "kr":
+		day := at.In(seoul)
+		var bounds [2]int
+		switch segment {
+		case "KRX_REGULAR":
+			bounds = [2]int{9 * 60, 15*60 + 30}
+		case "KRX_AFTER":
+			bounds = [2]int{16 * 60, 20 * 60}
+		case "NXT_PRE":
+			bounds = [2]int{8 * 60, 8*60 + 50}
+		case "NXT_OVERLAP":
+			bounds = [2]int{9 * 60, 15*60 + 20}
+		case "NXT_POST":
+			bounds = [2]int{15*60 + 40, 20 * 60}
+		default:
+			return time.Time{}, time.Time{}, false
+		}
+		return clock(day, bounds[0], seoul), clock(day, bounds[1], seoul), true
+	case "us":
+		if segment != "US_PRE" && segment != "US_REGULAR" && segment != "US_POST" {
+			return time.Time{}, time.Time{}, false
+		}
+		local := at.In(eastern)
+		regularOpen, regularCloseAt := regularSessionBounds("us", local)
+		if regularOpen.IsZero() || regularCloseAt.IsZero() {
+			return time.Time{}, time.Time{}, false
+		}
+		switch segment {
+		case "US_PRE":
+			return clock(local, 4*60, eastern), regularOpen, true
+		case "US_REGULAR":
+			return regularOpen, regularCloseAt, true
+		default:
+			postClose := 20 * 60
+			if regularCloseAt.Before(clock(local, 16*60, eastern)) {
+				postClose = 17 * 60
+			}
+			return regularCloseAt, clock(local, postClose, eastern), true
+		}
+	}
+	return time.Time{}, time.Time{}, false
+}
+
 // RegularSessionRollover reports whether a regular-session bar ends at the
 // scheduled close and the next bar opens at the next trading day's scheduled open.
 func RegularSessionRollover(market string, firstOpen, firstEnd, nextOpen time.Time) bool {

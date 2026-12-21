@@ -1,0 +1,167 @@
+{
+  "name": "us_aggregated_sessions",
+  "source": {
+    "repo": "auto_trader",
+    "commit": "d0b3d3d4322",
+    "reader": "app/services/retro_v1/get_bars.py"
+  },
+  "request": {
+    "symbol": "AAPL",
+    "market": "us",
+    "tf": "1h",
+    "from": "2026-11-25",
+    "to": "2026-11-25",
+    "limit": 100,
+    "cursor": null
+  },
+  "store": {
+    "earliest": "2026-11-24T02:51:00Z",
+    "minutes": [
+      {
+        "time": "2026-11-24T09:30:00Z",
+        "venue": "NASD",
+        "open": "480.00",
+        "high": "481.00",
+        "low": "479.00",
+        "close": "480.50",
+        "volume": "100.00000000",
+        "source": "YAHOO",
+        "session_segment": "US_PRE",
+        "value": "48012.50000000",
+        "retrieved_at": "2026-11-24T09:30:00Z",
+        "batch_id": "live-us-1"
+      },
+      {
+        "time": "2026-11-24T15:30:00Z",
+        "venue": "NASD",
+        "open": "480.00",
+        "high": "481.00",
+        "low": "479.00",
+        "close": "480.50",
+        "volume": "100.00000000",
+        "source": "YAHOO",
+        "session_segment": "US_REGULAR",
+        "value": "48012.50000000",
+        "retrieved_at": "2026-11-24T15:30:00Z",
+        "batch_id": "live-us-1"
+      },
+      {
+        "time": "2026-11-24T20:59:00Z",
+        "venue": "NASD",
+        "open": "480.00",
+        "high": "481.00",
+        "low": "479.00",
+        "close": "480.50",
+        "volume": "100.00000000",
+        "source": "YAHOO",
+        "session_segment": "US_REGULAR",
+        "value": "48012.50000000",
+        "retrieved_at": "2026-11-24T20:59:00Z",
+        "batch_id": "live-us-1"
+      },
+      {
+        "time": "2026-11-24T21:00:00Z",
+        "venue": "NASD",
+        "open": "480.00",
+        "high": "481.00",
+        "low": "479.00",
+        "close": "480.50",
+        "volume": "100.00000000",
+        "source": "YAHOO",
+        "session_segment": "US_POST",
+        "value": "48012.50000000",
+        "retrieved_at": "2026-11-24T21:00:00Z",
+        "batch_id": "live-us-1"
+      }
+    ]
+  },
+  "response": {
+    "as_of": "2026-12-21T04:00:00Z",
+    "data_as_of": "2026-11-24T21:00:00Z",
+    "timezone": "KST",
+    "total": 3,
+    "truncated": false,
+    "limit": 100,
+    "cursor": null,
+    "next_cursor": null,
+    "unknowns": [
+      {
+        "field": "data.0.missing_reason",
+        "reason": "not_applicable"
+      },
+      {
+        "field": "data.1.missing_reason",
+        "reason": "not_applicable"
+      },
+      {
+        "field": "data.2.missing_reason",
+        "reason": "not_applicable"
+      }
+    ],
+    "data": [
+      {
+        "symbol": "AAPL",
+        "market": "us",
+        "time": "2026-11-24T15:30:00Z",
+        "open_price": "480.00",
+        "high_price": "481.00",
+        "low_price": "479.00",
+        "close_price": "480.50",
+        "quantity": "100.00000000",
+        "currency": "USD",
+        "unit": "shares",
+        "source": "YAHOO",
+        "venue": "NASD",
+        "adjusted": false,
+        "missing_reason": null,
+        "basis": "inference",
+        "minutes_expected": 60,
+        "minutes_present": 1,
+        "session_segment": "US_REGULAR",
+        "value": "48012.50000000"
+      },
+      {
+        "symbol": "AAPL",
+        "market": "us",
+        "time": "2026-11-24T20:30:00Z",
+        "open_price": "480.00",
+        "high_price": "481.00",
+        "low_price": "479.00",
+        "close_price": "480.50",
+        "quantity": "100.00000000",
+        "currency": "USD",
+        "unit": "shares",
+        "source": "YAHOO",
+        "venue": "NASD",
+        "adjusted": false,
+        "missing_reason": null,
+        "basis": "inference",
+        "minutes_expected": 30,
+        "minutes_present": 1,
+        "session_segment": "US_REGULAR",
+        "value": "48012.50000000"
+      },
+      {
+        "symbol": "AAPL",
+        "market": "us",
+        "time": "2026-11-24T21:00:00Z",
+        "open_price": "480.00",
+        "high_price": "481.00",
+        "low_price": "479.00",
+        "close_price": "480.50",
+        "quantity": "100.00000000",
+        "currency": "USD",
+        "unit": "shares",
+        "source": "YAHOO",
+        "venue": "NASD",
+        "adjusted": false,
+        "missing_reason": null,
+        "basis": "inference",
+        "minutes_expected": 60,
+        "minutes_present": 1,
+        "session_segment": "US_POST",
+        "value": "48012.50000000"
+      }
+    ]
+  }
+}

@@ -83,11 +83,13 @@ type BarStatus struct {
 	Time   time.Time
 	Status Status
 	Bar    *Bar
+	Source string
 }
 
 // Response answers one Query.
 type Response struct {
-	Bars []BarStatus
+	Venue string
+	Bars  []BarStatus
 }
 
 // Source is what the bar builders need. *Client satisfies it; tests use a fake.
@@ -179,10 +181,12 @@ type wireBar struct {
 	Low    *string `json:"low"`
 	Close  *string `json:"close"`
 	Volume *string `json:"volume"`
+	Source *string `json:"source"`
 }
 
 type wireResponse struct {
-	Bars []wireBar `json:"bars"`
+	Venue string    `json:"venue"`
+	Bars  []wireBar `json:"bars"`
 }
 
 func decode(body []byte) (Response, error) {
@@ -190,13 +194,16 @@ func decode(body []byte) (Response, error) {
 	if err := json.Unmarshal(body, &w); err != nil {
 		return Response{}, ErrUnavailable
 	}
-	out := Response{Bars: make([]BarStatus, 0, len(w.Bars))}
+	out := Response{Venue: w.Venue, Bars: make([]BarStatus, 0, len(w.Bars))}
 	for _, b := range w.Bars {
 		t, err := time.Parse(time.RFC3339Nano, b.Time)
 		if err != nil {
 			return Response{}, ErrUnavailable
 		}
 		bs := BarStatus{Time: t.UTC(), Status: b.Status}
+		if b.Source != nil {
+			bs.Source = *b.Source
+		}
 		if b.Open != nil && b.High != nil && b.Low != nil && b.Close != nil {
 			bs.Bar = &Bar{Open: *b.Open, High: *b.High, Low: *b.Low, Close: *b.Close}
 			if b.Volume != nil {

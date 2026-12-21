@@ -32,6 +32,9 @@ const (
 	EnvStoredChartPostgresDSN  = "FACTORTRAIL_STORED_CHART_POSTGRES_DSN"
 	EnvPredictionsPostgresDSN  = "FACTORTRAIL_PREDICTIONS_POSTGRES_DSN"
 	EnvChartAPIURL             = "FACTORTRAIL_CHART_API_URL"
+	EnvAutotraderReads         = "FACTORTRAIL_AUTOTRADER_READS"
+	AutotraderReadsHTTP        = "http"
+	AutotraderReadsDB          = "db"
 	EnvBracketPlansAPIEnabled  = "BRACKET_PLANS_API_ENABLED"
 	EnvBracketPlansToken       = "BRACKET_PLANS_TOKEN"
 	EnvChartAPIToken           = "FACTORTRAIL_CHART_API_TOKEN"
@@ -126,6 +129,10 @@ Chart predictions (Factortrail's own factortrail schema; AT tables stay read-onl
 Chart API (fillwire's chart read-through; unset: the prediction tools read AT and Binance):
   ` + EnvChartAPIURL + `    loopback base URL of the chart API (http or https)
   ` + EnvChartAPIToken + `  its bearer token, at least 16 characters; set both or neither
+
+Auto_trader read switch:
+  ` + EnvAutotraderReads + `  db or http (default http). db serves get_bars from the
+                       chart API and direct read-only Postgres reads without AT HTTP.
 
 브래킷 계획:
   ` + EnvBracketPlansAPIEnabled + `  fillwire 브래킷 계획 조회 API (기본값 false)
@@ -261,7 +268,9 @@ type Config struct {
 	PredictionsDSN string
 	// StoredChartDSN is the optional read-only stock chart database for retro.
 	StoredChartDSN string
-	QuizWriterAUDs map[string]string
+	// AutotraderReads selects the retro read path: http (AT API) or db.
+	AutotraderReads string
+	QuizWriterAUDs  map[string]string
 	// ChartAPI is the fillwire chart API. Empty means the AT and Binance readers
 	// serve the prediction tools.
 	ChartAPI   ChartAPI
@@ -359,7 +368,16 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
 	cfg.PredictionsDSN = strings.TrimSpace(getenv(EnvPredictionsPostgresDSN))
-	if cfg.Profile == "retro" && cfg.PredictionsDSN != "" {
+	cfg.AutotraderReads = strings.ToLower(strings.TrimSpace(getenv(EnvAutotraderReads)))
+	switch cfg.AutotraderReads {
+	case "", AutotraderReadsHTTP:
+		cfg.AutotraderReads = AutotraderReadsHTTP
+	case AutotraderReadsDB:
+	default:
+		return Config{}, fmt.Errorf("invalid %s value: set it to %s or %s or unset it",
+			EnvAutotraderReads, AutotraderReadsDB, AutotraderReadsHTTP)
+	}
+	if cfg.Profile == "retro" && (cfg.PredictionsDSN != "" || cfg.AutotraderReads == AutotraderReadsDB) {
 		cfg.StoredChartDSN = strings.TrimSpace(getenv(EnvStoredChartPostgresDSN))
 	}
 	cfg.ChartAPI = ChartAPI{URL: strings.TrimSpace(getenv(EnvChartAPIURL)), Token: strings.TrimSpace(getenv(EnvChartAPIToken))}

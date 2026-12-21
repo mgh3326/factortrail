@@ -472,6 +472,26 @@ func TestRetroStoredChartConfig(t *testing.T) {
 	}
 }
 
+func TestAutotraderReadsSwitch(t *testing.T) {
+	for _, profile := range []string{"retro", "board"} {
+		cfg, err := Load([]string{"--profile", profile}, env(fullAccess))
+		if err != nil || cfg.AutotraderReads != AutotraderReadsHTTP {
+			t.Fatalf("%s default = %q, err=%v; want http", profile, cfg.AutotraderReads, err)
+		}
+	}
+	const reader = "postgres://reader@db.example.test/board"
+	cfg, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvAutotraderReads, "db", EnvStoredChartPostgresDSN, reader)))
+	if err != nil || cfg.AutotraderReads != AutotraderReadsDB || cfg.StoredChartDSN != reader {
+		t.Fatalf("db switch: %+v, %v", cfg, err)
+	}
+	if _, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvAutotraderReads, "memory"))); err == nil {
+		t.Fatal("accepted an unknown autotrader_reads value")
+	}
+	if !strings.Contains(Usage, EnvAutotraderReads) {
+		t.Error("Usage does not list the setting")
+	}
+}
+
 func TestQuizWriterAUDConfig(t *testing.T) {
 	cfg, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvQuizWriterAUDs, "writer-a=aud-a, writer-b=aud-b")))
 	if err != nil || len(cfg.QuizWriterAUDs) != 2 || cfg.QuizWriterAUDs["aud-a"] != "writer-a" || cfg.QuizWriterAUDs["aud-b"] != "writer-b" {
