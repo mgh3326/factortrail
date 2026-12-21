@@ -290,36 +290,3 @@ func readGetBarsCoverage(ctx context.Context, tx pgx.Tx, q getbars.StoreQuery) (
 	}
 	return out, rows.Err()
 }
-
-// CheckGetBars is the bounded read-only readiness probe for retro DB mode:
-// connectivity plus every query shape get_bars uses, under the configured role.
-func (p *Postgres) CheckGetBars(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	from := time.Unix(0, 0).UTC()
-	until := from.Add(time.Hour)
-	for _, market := range []string{"kr", "us", "crypto"} {
-		daily := getbars.StoreQuery{Market: market, Symbol: "__probe__", TF: "1d", From: from, Until: until, Cap: 1}
-		if _, err := readGetBarsDaily(ctx, tx, daily); err != nil {
-			return err
-		}
-		minute := getbars.StoreQuery{Market: market, Symbol: "__probe__", TF: "1m", From: from, Until: until, Cap: 1}
-		if _, err := readGetBarsMinutes(ctx, tx, minute); err != nil {
-			return err
-		}
-	}
-	for _, market := range []string{"kr", "us"} {
-		if _, err := readGetBarsEarliest(ctx, tx, market, "__probe__"); err != nil {
-			return err
-		}
-	}
-	if _, err := readGetBarsCoverage(ctx, tx, getbars.StoreQuery{Symbol: "__probe__", From: from, Until: until, AsOf: until}); err != nil {
-		return err
-	}
-	return nil
-}

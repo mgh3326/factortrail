@@ -343,14 +343,10 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if err != nil {
 		return nil, err
 	}
-	healthHandler := health
-	if cfg.AutoTraderReads == "db" {
-		healthHandler = retroDBHealth(stored)
-	}
 	if !cfg.Access.Configured() {
 		// config.Load only lets this through in dev mode, on loopback.
 		log.Warn("dev mode: Cloudflare Access is not configured; /mcp is unauthenticated and bound to loopback")
-		return withBracketPlansAPI(assemble(mcpHandler, nil, healthHandler), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(mcpHandler, nil), cfg, bracketReader), nil
 	}
 	verifier, err := accessVerifier(cfg, log)
 	if err != nil {
@@ -360,9 +356,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
 	if opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0 {
-		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil, healthHandler), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil), cfg, bracketReader), nil
 	}
-	return withBracketPlansAPI(assemble(mcpHandler, verifier, healthHandler), cfg, bracketReader), nil
+	return withBracketPlansAPI(assemble(mcpHandler, verifier), cfg, bracketReader), nil
 }
 
 func mcpReadCollections(tool string, args map[string]any) []string {
@@ -785,32 +781,15 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 	return board.NewWithLiveRSIAndDataUseReader(source, streams, reader, reader, opts...)
 }
 
-func retroDBHealth(probe interface{ CheckGetBars(context.Context) error }) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if probe == nil || probe.CheckGetBars(ctx) != nil {
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		health(w, r)
-	}
-}
-
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
 // the SDK handler sees a request; a nil verifier (dev mode only) leaves it
 // open. /healthz is open and returns no content.
-func assemble(mcpHandler http.Handler, v *auth.Verifier, healthHandlers ...http.HandlerFunc) http.Handler {
+func assemble(mcpHandler http.Handler, v *auth.Verifier) http.Handler {
 	if v != nil {
 		mcpHandler = v.Require(mcpHandler)
 	}
-	healthFunc := health
-	if len(healthHandlers) > 0 && healthHandlers[0] != nil {
-		healthFunc = healthHandlers[0]
-	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthFunc)
+	mux.HandleFunc("GET /healthz", health)
 	mux.Handle("/mcp", mcpHandler)
 	return mux
 }
