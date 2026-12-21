@@ -227,6 +227,7 @@ func redactions(cfg config.Config) []string {
 		cfg.Upstream.BaseURL,
 		cfg.ScoringBaseURL,
 		cfg.ScoringReadToken,
+		cfg.BracketPlansToken,
 		cfg.Strategies.BaseURL,
 		cfg.Strategies.ReadToken,
 		cfg.Strategies.ApprovalToken,
@@ -293,6 +294,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		opts.Latest = client
 	}
+	var bracketReader bracketPlanReader
 	if cfg.PredictionsDSN != "" {
 		store, err := predictions.Open(ctx, cfg.PredictionsDSN)
 		if err != nil {
@@ -300,6 +302,8 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		go func() { <-ctx.Done(); store.Close() }()
 		opts.Predictions = store
+		opts.BracketPlans = store
+		bracketReader = store
 		opts.Criteria = store
 		opts.Lines = store
 		opts.TradePlans = store
@@ -333,7 +337,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if !cfg.Access.Configured() {
 		// config.Load only lets this through in dev mode, on loopback.
 		log.Warn("dev mode: Cloudflare Access is not configured; /mcp is unauthenticated and bound to loopback")
-		return assemble(mcpHandler, nil), nil
+		return withBracketPlansAPI(assemble(mcpHandler, nil), cfg, bracketReader), nil
 	}
 	verifier, err := accessVerifier(cfg, log)
 	if err != nil {
@@ -343,9 +347,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
 	if opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0 {
-		return assemble(verifier.RequireQuizMCP(mcpHandler), nil), nil
+		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil), cfg, bracketReader), nil
 	}
-	return assemble(mcpHandler, verifier), nil
+	return withBracketPlansAPI(assemble(mcpHandler, verifier), cfg, bracketReader), nil
 }
 
 func mcpReadCollections(tool string, args map[string]any) []string {
@@ -596,7 +600,12 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	if err != nil {
 		return nil, err
 	}
-	return withBoardMCP(boardRoutes(handler, verifier, cfg.PublicHost, boardHealth), mcpHandler, verifier), nil
+	var reader bracketPlanReader
+	if chartStore != nil {
+		reader = chartStore
+	}
+	routes := boardRoutes(handler, verifier, cfg.PublicHost, boardHealth)
+	return withBracketPlansAPI(withBoardMCP(routes, mcpHandler, verifier), cfg, reader), nil
 }
 
 // tapeGate decides whether the live Fillwire trade tape runs. The explicit

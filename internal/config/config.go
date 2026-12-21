@@ -32,6 +32,8 @@ const (
 	EnvStoredChartPostgresDSN  = "FACTORTRAIL_STORED_CHART_POSTGRES_DSN"
 	EnvPredictionsPostgresDSN  = "FACTORTRAIL_PREDICTIONS_POSTGRES_DSN"
 	EnvChartAPIURL             = "FACTORTRAIL_CHART_API_URL"
+	EnvBracketPlansAPIEnabled  = "BRACKET_PLANS_API_ENABLED"
+	EnvBracketPlansToken       = "BRACKET_PLANS_TOKEN"
 	EnvChartAPIToken           = "FACTORTRAIL_CHART_API_TOKEN"
 	EnvScoringBaseURL          = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken        = "FACTORTRAIL_SCORING_READ_TOKEN"
@@ -124,6 +126,10 @@ Chart predictions (Factortrail's own factortrail schema; AT tables stay read-onl
 Chart API (fillwire's chart read-through; unset: the prediction tools read AT and Binance):
   ` + EnvChartAPIURL + `    loopback base URL of the chart API (http or https)
   ` + EnvChartAPIToken + `  its bearer token, at least 16 characters; set both or neither
+
+브래킷 계획:
+  ` + EnvBracketPlansAPIEnabled + `  fillwire 브래킷 계획 조회 API (기본값 false)
+  ` + EnvBracketPlansToken + `  fillwire 조회 토큰
 
   ` + EnvMetricsAddr + `        loopback IP:port for the Prometheus /metrics listener (off when unset)
   ` + EnvSentryDSN + `          Sentry DSN; error reporting is off when unset
@@ -242,6 +248,8 @@ type Config struct {
 	// means no metrics listener is started.
 	MetricsAddr             string
 	ScoringBaseURL          string
+	BracketPlansAPIEnabled  bool
+	BracketPlansToken       string
 	ScoringReadToken        string
 	BenchmarkCaptureToken   string
 	MinuteRequestToken      string
@@ -346,6 +354,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 	cfg.BenchmarkCaptureToken = strings.TrimSpace(getenv(EnvBenchmarkCaptureToken))
 	cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
+	cfg.BracketPlansAPIEnabled = strings.EqualFold(strings.TrimSpace(getenv(EnvBracketPlansAPIEnabled)), "true")
+	cfg.BracketPlansToken = strings.TrimSpace(getenv(EnvBracketPlansToken))
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
 	cfg.PredictionsDSN = strings.TrimSpace(getenv(EnvPredictionsPostgresDSN))
