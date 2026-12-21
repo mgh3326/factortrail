@@ -43,7 +43,7 @@ func TestCriterionResultsIsServedByTheRetroProfile(t *testing.T) {
 	defer cancel()
 	cfg := config.Config{Profile: "retro", PredictionsDSN: predictionsDSN}
 	cfg.Access.AllowedEmails = []string{"op@example.com"}
-	h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler), nil, nil, nil, nil)
+	h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler), nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

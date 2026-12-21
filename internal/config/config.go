@@ -370,9 +370,6 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
 	cfg.PredictionsDSN = strings.TrimSpace(getenv(EnvPredictionsPostgresDSN))
-	if cfg.Profile == "retro" && (cfg.PredictionsDSN != "" || cfg.AutoTraderReads == "db") {
-		cfg.StoredChartDSN = strings.TrimSpace(getenv(EnvStoredChartPostgresDSN))
-	}
 	cfg.ChartAPI = ChartAPI{URL: strings.TrimSpace(getenv(EnvChartAPIURL)), Token: strings.TrimSpace(getenv(EnvChartAPIToken))}
 	if (cfg.ChartAPI.URL == "") != (cfg.ChartAPI.Token == "") {
 		return Config{}, fmt.Errorf("incomplete chart API configuration: set both %s and %s or neither",
@@ -421,11 +418,17 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 				EnvBoardPostgresDSN, EnvBoardRedisDSN, EnvBoardStreamPrefix, EnvBoardKeyPrefix)
 		}
 	}
+	if cfg.Profile == "retro" {
+		cfg.BoardData.PostgresDSN = strings.TrimSpace(getenv(EnvBoardPostgresDSN))
+	}
 	if cfg.AutoTraderReads == "" {
 		cfg.AutoTraderReads = "http"
 		if cfg.BoardData.PostgresDSN != "" {
 			cfg.AutoTraderReads = "db"
 		}
+	}
+	if cfg.Profile == "retro" && (cfg.PredictionsDSN != "" || cfg.AutoTraderReads == "db") {
+		cfg.StoredChartDSN = strings.TrimSpace(getenv(EnvStoredChartPostgresDSN))
 	}
 	if cfg.AutoTraderReads == "db" {
 		switch cfg.Profile {

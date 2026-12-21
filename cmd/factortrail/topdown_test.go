@@ -26,7 +26,7 @@ func TestTopDownToolsFollowTheOperatorSetting(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cfg := config.Config{Profile: "retro", PredictionsDSN: predictionsDSN}
 		cfg.Access.AllowedEmails = tc.emails
-		h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler), nil, nil, nil, nil)
+		h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler), nil, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

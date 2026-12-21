@@ -46,6 +46,11 @@ type Options struct {
 	// Retro is the upstream of the retro tools. Nil leaves the tools listed;
 	// each then answers that the upstream is not configured.
 	Retro Retro
+	// MockRetro optionally serves only mock_experiments and mock_round_trips
+	// (for example from the DB reader through its two mock methods). It does
+	// not make the upstream configured for retro_symbol_minutes or UPBIT bar
+	// paths.
+	MockRetro MockRetro
 	// GetBars, when set, serves get_bars through the autotrader_reads db path
 	// while all other retro tools keep reading Retro.
 	GetBars GetBarsReader
@@ -211,7 +216,11 @@ func NewHandler(o Options) (http.Handler, error) {
 			}
 		}
 	}
-	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
+	mockRetro := o.MockRetro
+	if mockRetro == nil {
+		mockRetro = o.Retro
+	}
+	srv := newServerWithMock(o.Version, tools, o.Retro, mockRetro, o.OnToolCall, o.OnCollectionRead)
 	writerSrv := srv
 	if o.Quiz != nil {
 		writerTools := slices.DeleteFunc(slices.Clone(tools), func(t tool) bool {
@@ -222,7 +231,7 @@ func NewHandler(o Options) (http.Handler, error) {
 				return true
 			}
 		})
-		writerSrv = newServer(o.Version, writerTools, o.Retro, o.OnToolCall, o.OnCollectionRead)
+		writerSrv = newServerWithMock(o.Version, writerTools, o.Retro, mockRetro, o.OnToolCall, o.OnCollectionRead)
 	}
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(r *http.Request) *gmcp.Server {
 		id, _ := auth.IdentityFrom(r.Context())
@@ -279,13 +288,34 @@ func equalASCIIFold(a, b string) bool {
 // middleware repeats the profile check at call time, so a handler that was
 // registered on the server by mistake is neither listed nor callable.
 func newServer(version string, tools []tool, retro Retro, onToolCall func(string, time.Duration, bool), readObservers ...func(string, map[string]any)) *gmcp.Server {
+	return newServerWithMock(version, tools, retro, retro, onToolCall, readObservers...)
+}
+
+type mockBackend struct {
+	Retro
+	mock MockRetro
+}
+
+func (m mockBackend) MockExperiments(ctx context.Context, p *autotrader.MockExperimentsParams) (autotrader.Result, error) {
+	return m.mock.MockExperiments(ctx, p)
+}
+
+func (m mockBackend) MockRoundTrips(ctx context.Context, p *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	return m.mock.MockRoundTrips(ctx, p)
+}
+
+func newServerWithMock(version string, tools []tool, retro Retro, mockRetro MockRetro, onToolCall func(string, time.Duration, bool), readObservers ...func(string, map[string]any)) *gmcp.Server {
 	s := gmcp.NewServer(&gmcp.Implementation{Name: DisplayName, Version: version}, &gmcp.ServerOptions{
 		// Advertise tools even when a profile has none.
 		Capabilities: &gmcp.ServerCapabilities{Tools: &gmcp.ToolCapabilities{}},
 	})
 	allowed := make(map[string]struct{}, len(tools))
 	for _, t := range tools {
-		t.register(s, retro)
+		backend := retro
+		if (t.name == "mock_experiments" || t.name == "mock_round_trips") && mockRetro != nil {
+			backend = mockBackend{Retro: retro, mock: mockRetro}
+		}
+		t.register(s, backend)
 		allowed[t.name] = struct{}{}
 	}
 	s.AddReceivingMiddleware(profileGuard(allowed))
