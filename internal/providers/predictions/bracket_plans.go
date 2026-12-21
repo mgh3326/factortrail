@@ -136,7 +136,7 @@ func (s *Store) SaveBracketPlan(ctx context.Context, id string, expected int, te
 		INSERT INTO factortrail.bracket_plans (
 		    plan_id, version, created_at, created_by, account, market, venue, symbol, side,
 		    quantity, entry_type, entry_price, entry_trigger, stop_price, target_price, valid_until
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+		) VALUES ($1::text::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 		p.ID, p.Version, p.CreatedAt, p.CreatedBy, p.Account, p.Market, p.Venue, p.Symbol, p.Side,
 		p.Quantity, p.Entry.Type, p.Entry.Price, p.Entry.Trigger, p.StopPrice, p.TargetPrice, p.ValidUntil)
 	if err != nil {
@@ -175,7 +175,7 @@ func (s *Store) ApproveBracketPlan(ctx context.Context, id string, version int, 
 		_, err = tx.Exec(ctx, `
 			INSERT INTO factortrail.bracket_plan_approvals
 			    (approval_id, plan_id, plan_version, plan_sha256, approved_by, channel, approved_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7)`, a.ID, p.ID, version, sha, actor, channel, now)
+			VALUES ($1::text::uuid,$2::text::uuid,$3,$4,$5,$6,$7)`, a.ID, p.ID, version, sha, actor, channel, now)
 		return err
 	})
 	return a, err
@@ -213,7 +213,7 @@ func (s *Store) RecordBracketPlanExpiry(ctx context.Context, id string, version 
 func appendBracketPlanEvent(ctx context.Context, tx pgx.Tx, p bracketplans.Plan, state, actor string, at time.Time) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO factortrail.bracket_plan_events (plan_id, plan_version, event_type, recorded_by, recorded_at)
-		VALUES ($1,$2,$3,$4,$5) ON CONFLICT (plan_id) DO NOTHING`, p.ID, p.Version, state, actor, at)
+		VALUES ($1::text::uuid,$2,$3,$4,$5) ON CONFLICT (plan_id) DO NOTHING`, p.ID, p.Version, state, actor, at)
 	return err
 }
 
