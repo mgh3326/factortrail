@@ -365,6 +365,87 @@ func TestIncompleteFirstVersionDoesNotSupersedeLaterVersion(t *testing.T) {
 	}
 }
 
+type slowIncompleteMock struct {
+	calls int
+	delay time.Duration
+}
+
+func (m *slowIncompleteMock) MockRoundTrips(ctx context.Context, _ *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	m.calls++
+	timer := time.NewTimer(m.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+	}
+	return autotrader.Result{
+		"data": []any{}, "truncated": false, "next_cursor": nil, "total": nil,
+		"unknowns": []any{map[string]any{"field": "source.mock_strategy_orders", "reason": "unavailable"}},
+	}, nil
+}
+
+type slowKlines struct {
+	base  madeKlines
+	delay time.Duration
+}
+
+func (k slowKlines) ClosedUntil(ctx context.Context, market, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(k.delay):
+	}
+	return k.base.ClosedUntil(ctx, market, tf, cutoff, count)
+}
+
+func TestPracticeLatencyDoesNotConsumeMockBudget(t *testing.T) {
+	old := mockReadBudget
+	mockReadBudget = 40 * time.Millisecond
+	t.Cleanup(func() { mockReadBudget = old })
+	store := &memStore{
+		versions: []predictions.CriterionVersion{version(1, "swing low", 2)},
+		practice: []predictions.TopDownPracticeRow{practiceRow(1, winAt)},
+	}
+	mock := &memMock{rows: map[string][]map[string]any{
+		"criterion.learn-a.v1": {trip("criterion.learn-a.v1", "closed", "USD", "3.00")},
+	}}
+	r := Reader{Store: store, Klines: slowKlines{base: klines, delay: 80 * time.Millisecond}, Mock: mock, Now: func() time.Time { return now }}
+	out, err := r.Read(context.Background(), Query{Owner: owner, Key: "learn-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.Versions[0].Mock
+	if got.Status != MockOK || got.Fills == nil || *got.Fills != 1 {
+		t.Fatalf("mock after practice latency = %+v, want ok fills 1", got)
+	}
+}
+
+func TestMockReadBudgetBoundsAcrossVersions(t *testing.T) {
+	old := mockReadBudget
+	mockReadBudget = 100 * time.Millisecond
+	t.Cleanup(func() { mockReadBudget = old })
+	store := &memStore{}
+	for n := 1; n <= 6; n++ {
+		store.versions = append(store.versions, version(n, "swing low", 2))
+	}
+	mock := &slowIncompleteMock{delay: 30 * time.Millisecond}
+	start := time.Now()
+	out := read(t, reader(store, mock), Query{})
+	elapsed := time.Since(start)
+	for _, v := range out.Versions {
+		if v.Mock.Status != MockUnavailable || v.Mock.Fills != nil {
+			t.Fatalf("v%d mock = %+v, want unavailable", v.Version, v.Mock)
+		}
+	}
+	if mock.calls >= len(store.versions) {
+		t.Fatalf("calls = %d across %d versions, want the shared budget to stop calls", mock.calls, len(store.versions))
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("mock reads took %v, want bounded by the shared budget", elapsed)
+	}
+}
+
 func TestMockReadFailureIsNotZeroOrNoRunner(t *testing.T) {
 	mock := &memMock{err: errors.New("down")}
 	out := read(t, reader(twoVersions(), mock), Query{})

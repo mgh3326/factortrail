@@ -160,13 +160,18 @@ func (r Reader) Read(ctx context.Context, q Query) (Results, error) {
 		return Results{}, err
 	}
 	in := func(t time.Time) bool { return out.From == nil || !t.Before(*out.From) }
-	mock := mockReader{source: r.Mock}
 	for i := range out.Versions {
 		v := &out.Versions[i]
 		ref := predictions.CriterionRef{Key: q.Key, Version: v.Version}
 		v.Practice = r.practice(ctx, practice, ref, in, at)
 		v.Journal = journal(entries, ref, in)
-		v.Mock = mock.read(ctx, v.StrategyID, out.From)
+	}
+	mockCtx, cancelMock := context.WithTimeout(ctx, mockReadBudget)
+	defer cancelMock()
+	mock := mockReader{source: r.Mock}
+	for i := range out.Versions {
+		v := &out.Versions[i]
+		v.Mock = mock.read(mockCtx, v.StrategyID, out.From)
 	}
 	return out, ctx.Err()
 }

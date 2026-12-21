@@ -491,6 +491,10 @@ only `FACTORTRAIL_BOARD_POSTGRES_DSN` (Redis, stream and key settings stay board
 | strategy activity `signals`, `fills`, `execution_children`, `next_review_date`, and the other source-availability flags | auto_trader HTTP `/trading/api/strategy-registry/strategies/{strategy_id}/activity` (merged with the direct parts) |
 | `mock_experiments` and `mock_round_trips` | `review.mock_strategy_orders` and `review.zone_ladder_mock_candidates` (legacy ROB episodes, level-plan executor legs grouped by journal `meta.plan_id`/`plan_version`/`arm` and `meta.leg`, and zone ladder candidates plus journal legs with exact-decimal P&L from proven fills) |
 
+Missing SELECT grants on the two mock review tables do not block startup or
+`/healthz`; the mock readers return per-source `source.*` unknowns until the
+AT-owned grants land.
+
 Approve/pause and order approval/request writes stay on auto_trader HTTP, and the
 kr swing/signals reads stay on HTTP until hk 9591 covers them. The activity
 sources that could not be reproduced from the board reader's granted tables
@@ -519,7 +523,8 @@ retro 프로필의 `mock_experiments`·`mock_round_trips`도 같은 스위치와
 있으면 정확한 십진 실현손익을 계산합니다. 증거가 없을 때만 `unresolved`로 남기며
 `uncertain_leg`(전송·결과 미확정)와 `incomplete_evidence`(체결 수량·가격·청산 증거 누락)를
 구분합니다. `at_factortrail_reader`에는 두 `review` 테이블 SELECT 권한이 필요합니다
-(AT hk 9610).
+(AT hk 9610). 권한이 아직 없어도 기동과 `/healthz`는 막지 않으며, 두 mock reader가
+해당 source를 `source.*` unknown으로 반환합니다.
 
 ### 심볼 차트 데이터 출처
 

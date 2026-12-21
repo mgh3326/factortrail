@@ -66,22 +66,6 @@ func health(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// verifyMockReads is a package hook so rollout-check tests can fail the grant
-// probe without a database; production calls Postgres.CheckMockReads.
-var verifyMockReads = func(ctx context.Context, db *boarddata.Postgres) error {
-	return db.CheckMockReads(ctx)
-}
-
-// mockReadsActive reports whether this process has a consumer of the mock
-// round-trip review tables: the retro profile in db mode, or the board profile
-// in db mode when the predictions store enables criterion results.
-func mockReadsActive(cfg config.Config) bool {
-	if cfg.AutoTraderReads != "db" {
-		return false
-	}
-	return cfg.Profile == "retro" || (cfg.Profile == config.BoardProfile && cfg.PredictionsDSN != "")
-}
-
 // openBoardReaders gives the board and retro processes ownership of their
 // optional readers.
 // A db-mode direct auto_trader read needs only the PostgreSQL pool; the Redis
@@ -117,15 +101,6 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 			return nil, nil, nil, err
 		}
 	}
-	if mockReadsActive(cfg) && db != nil {
-		if err := verifyMockReads(ctx, db); err != nil {
-			db.Close()
-			if cache != nil {
-				cache.Close()
-			}
-			return nil, nil, nil, err
-		}
-	}
 	closeReaders := func() {
 		if db != nil {
 			db.Close()
@@ -137,15 +112,6 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 	postgresCheck := func(context.Context) error { return nil }
 	if db != nil {
 		postgresCheck = db.Check
-		if mockReadsActive(cfg) {
-			check := db
-			postgresCheck = func(ctx context.Context) error {
-				if err := check.Check(ctx); err != nil {
-					return err
-				}
-				return verifyMockReads(ctx, check)
-			}
-		}
 	}
 	redisCheck := func(context.Context) error { return nil }
 	if cache != nil {

@@ -89,6 +89,11 @@ type mockReader struct {
 
 var errMockIncomplete = errors.New("mock round trips source could not be read completely")
 
+// mockReadBudget bounds the combined mock-read time across all versions in
+// one criterion result page. A source outage converted to an incomplete
+// envelope by the DB savepoint must not cost one statement timeout per version.
+var mockReadBudget = 3 * time.Second
+
 func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Time) Mock {
 	unavailable := func(message string) Mock { return Mock{Status: MockUnavailable, Message: message} }
 	if m.source == nil {
@@ -97,11 +102,19 @@ func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Tim
 	if m.failed {
 		return unavailable("AT mock round trips could not be read")
 	}
+	if ctx.Err() != nil {
+		m.failed = true
+		return unavailable("AT mock round trips could not be read")
+	}
 	rows, truncated, err := mockRows(ctx, m.source, strategyID)
 	if err != nil {
-		if !errors.Is(err, errMockIncomplete) {
+		if !errors.Is(err, errMockIncomplete) || ctx.Err() != nil {
 			m.failed = true
 		}
+		return unavailable("AT mock round trips could not be read")
+	}
+	if ctx.Err() != nil {
+		m.failed = true
 		return unavailable("AT mock round trips could not be read")
 	}
 	if len(rows) == 0 {

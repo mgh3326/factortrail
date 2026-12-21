@@ -53,50 +53,33 @@ func TestRetroHTTPRollbackSkipsBrokenPostgresDSN(t *testing.T) {
 	}
 }
 
-func TestRetroDBModeVerifiesReviewTableGrants(t *testing.T) {
-	original := verifyMockReads
-	t.Cleanup(func() { verifyMockReads = original })
-	verifyMockReads = func(context.Context, *boarddata.Postgres) error {
-		return errors.New("missing SELECT on review tables")
-	}
-	cfg := config.Config{
-		Profile:         "retro",
-		AutoTraderReads: "db",
-		BoardData:       config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"},
-	}
-	closeReaders, db, err := openBoardReadersForTest(t, cfg)
-	if err == nil {
-		defer closeReaders()
-	}
-	if err == nil || db != nil || !strings.Contains(err.Error(), "missing SELECT") {
-		t.Fatalf("db rollout check = db:%v err:%v, want grant failure", db, err)
-	}
-}
-
-func TestBoardWithoutCriterionResultsSkipsMockGrantProbe(t *testing.T) {
-	original := verifyMockReads
-	t.Cleanup(func() { verifyMockReads = original })
-	verifyMockReads = func(context.Context, *boarddata.Postgres) error {
-		return errors.New("should not probe board without criterion results")
-	}
-	cfg := config.Config{
-		Profile:         config.BoardProfile,
-		AutoTraderReads: "db",
-		BoardData:       config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"},
-	}
-	closeReaders, db, err := openBoardReadersForTest(t, cfg)
-	if err != nil || db == nil {
-		t.Fatalf("board without predictions = db:%v err:%v, want startup without mock probe", db, err)
-	}
-	closeReaders()
-
-	cfg.PredictionsDSN = "postgres://writer:synthetic@db.example.test/predictions"
-	closeReaders, db, err = openBoardReadersForTest(t, cfg)
-	if err == nil {
-		closeReaders()
-	}
-	if err == nil || db != nil || !strings.Contains(err.Error(), "should not probe") {
-		t.Fatalf("board with criterion results = db:%v err:%v, want mock probe failure", db, err)
+func TestDBMockReadersDoNotRequireGrantsAtStartup(t *testing.T) {
+	dsn := config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"}
+	for name, cfg := range map[string]config.Config{
+		"retro db": {
+			Profile:         "retro",
+			AutoTraderReads: "db",
+			BoardData:       dsn,
+		},
+		"board db": {
+			Profile:         config.BoardProfile,
+			AutoTraderReads: "db",
+			BoardData:       dsn,
+		},
+		"board db with criterion results": {
+			Profile:         config.BoardProfile,
+			AutoTraderReads: "db",
+			BoardData:       dsn,
+			PredictionsDSN:  "postgres://writer:synthetic@db.example.test/predictions",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			closeReaders, db, err := openBoardReadersForTest(t, cfg)
+			if err != nil || db == nil {
+				t.Fatalf("startup = db:%v err:%v, want readers without a mock grant probe", db, err)
+			}
+			closeReaders()
+		})
 	}
 }
 

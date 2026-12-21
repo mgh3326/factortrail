@@ -1123,7 +1123,7 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 		remaining := ratSub(held, ratAdd(sellQty, sellFees))
 		terminal := candidateTerminal(cand)
 		dust, dustPrice := candidateDust(cand)
-		hasDust := dust != nil && dustPrice != nil && dust.Cmp(remaining) == 0
+		hasDust := dust != nil && dustPrice != nil && dust.Sign() > 0 && dust.Cmp(remaining) == 0
 		switch {
 		case remaining.Sign() < 0:
 			state, reason = "unresolved", "incomplete_evidence"
@@ -1137,10 +1137,6 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 			state, reason = "unresolved", "incomplete_evidence"
 		default:
 			state, reason = "open", "awaiting_close_evidence"
-		}
-		if state == "closed" && hasDust && sellQty.Sign() == 0 {
-			// A terminal episode with dust but no proven sell fill is not a close.
-			state, reason = "unresolved", "incomplete_evidence"
 		}
 	}
 

@@ -780,6 +780,34 @@ func TestZoneSellBaseFeeOverspendIsUnresolvedNotClosed(t *testing.T) {
 	}
 }
 
+func TestZoneTerminalDustCloseWithoutSellFill(t *testing.T) {
+	buy := fixtureOrder(52)
+	buy.StrategyID = zoneStrategy
+	buy.Venue = zoneVenue
+	buy.AccountRef = "demo"
+	buy.EpisodeID = "ETHUSDT:ob:52"
+	buy.Side = "buy"
+	buy.ClientOrderID = "zl-52"
+	buy.Status = "closed"
+	buy.Qty = strptr("0.02")
+	buy.EntryPrice = strptr("100")
+	buy.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"buy-0","side":"buy","qty":"0.020","price":"100","tif":"GTC"},"zone_evidence":{"order_id":"1","status":"FILLED","trades":[{"id":"1","qty":"0.020","price":"100","time_ms":10000,"base_fee":"0"}]}}`)
+	cand := &zoneCandidate{AccountRef: "demo", CandidateKey: buy.EpisodeID, Symbol: "ETHUSDT", Active: false,
+		Payload: meta(t, `{"status":"stopped","legs":[],"dust":"0.02","dust_price":"95","dust_reason":"min_notional"}`)}
+	ep := buildZoneEpisode([]*mockOrder{buy}, cand)
+	if ep.State != "closed" || ep.Reason != "" || !ep.PnLKnown || ep.RealizedPnL == nil || *ep.RealizedPnL != "-0.1" {
+		t.Fatalf("terminal dust episode = %+v, want closed pnl -0.1 (0.02*95 - 0.02*100)", ep)
+	}
+	if ep.ExitPrice != nil || ep.ClosedAt != nil || ep.FillTime != nil {
+		t.Fatalf("sell-only fields = exit:%v closed:%v fill:%v, want unknown without a sell fill", ep.ExitPrice, ep.ClosedAt, ep.FillTime)
+	}
+	snap := &snapshot{orders: []*mockOrder{buy}, candidates: []*zoneCandidate{cand}, ordersOK: true, candidatesOK: true}
+	exps := buildExperiments(snap)
+	if len(exps) != 1 || exps[0].strategyID != zoneStrategy || exps[0].venue != zoneVenue || exps[0].pnl == nil || *exps[0].pnl != "-0.1" {
+		t.Fatalf("experiments = %+v, want zone episode pnl -0.1", exps)
+	}
+}
+
 func TestCursorOffsetIsBoundedBeforeArithmetic(t *testing.T) {
 	digest := readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
 	for _, raw := range []string{
