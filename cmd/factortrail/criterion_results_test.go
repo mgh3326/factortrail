@@ -78,7 +78,7 @@ func TestCriterionResultsIsServedByTheBoardProfile(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	handler, err := newBoardHandler(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), observe.NewMetrics(), errs, health, nil)
+	handler, err := newBoardHandler(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), observe.NewMetrics(), errs, health, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

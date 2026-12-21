@@ -32,6 +32,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/barlab"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
@@ -251,8 +252,25 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if len(usages) > 0 && usages[0] != nil {
 		usage = usages[0]
 	}
+	var barlabReader *barlab.Reader
+	if cfg.AutoTraderReads == "db" {
+		if cfg.BoardData.PostgresDSN == "" {
+			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
+		}
+		if boardRSI == nil {
+			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
+		}
+		barlabReader = barlab.NewReader(boardRSI.Pool())
+		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := barlabReader.Check(checkCtx)
+		cancel()
+		if err != nil {
+			barlabReader.Close()
+			return nil, err
+		}
+	}
 	if cfg.Profile == config.BoardProfile {
-		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI, usage)
+		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI, barlabReader, usage)
 	}
 	var onCollectionRead func(string, map[string]any)
 	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" || cfg.AutoTraderReads == "db" {
@@ -419,7 +437,7 @@ func quizRevealOptions(store mcp.QuizRevealStore, retro mcp.Retro, chart chartap
 	})}
 }
 
-func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, metrics *observe.Metrics, errs *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres, usages ...*collectionusage.Usage) (http.Handler, error) {
+func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, metrics *observe.Metrics, errs *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres, barlabReader *barlab.Reader, usages ...*collectionusage.Usage) (http.Handler, error) {
 	usage := collectionusage.Default
 	if len(usages) > 0 && usages[0] != nil {
 		usage = usages[0]
@@ -457,7 +475,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	if err != nil {
 		return nil, err
 	}
-	opts = append(opts, board.WithKRResearch(krResearch), board.WithUpbitResearch(krResearch))
+	krResearchClient, resultSource := selectKRResultReaders(cfg.AutoTraderReads, krResearch, source, barlabReader)
+	opts = append(opts, board.WithKRResearch(krResearchClient), board.WithUpbitResearch(krResearchClient))
 	var collectionReader board.CollectionStatusReader
 	if cfg.CollectionStatusToken != "" {
 		collectionReader, err = autotrader.NewCollectionStatusReader(cfg.ScoringBaseURL, cfg.CollectionStatusToken)
@@ -578,7 +597,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		opts = append(opts, board.WithOrderBoard(orderSource))
 	}
-	opts = append(opts, board.WithSwing(source), board.WithSignals(source), board.WithDeferredScoring())
+	opts = append(opts, board.WithSwing(resultSource), board.WithSignals(resultSource), board.WithDeferredScoring())
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err
@@ -637,6 +656,79 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	}
 	routes := boardRoutes(handler, verifier, cfg.PublicHost, boardHealth)
 	return withBracketPlansAPI(withBoardMCP(routes, mcpHandler, verifier), cfg, reader), nil
+}
+
+// krResearchWithDB keeps static catalogs, run requests and benchmark calls on
+// their existing client while selecting stored-result reads by config.
+type krResearchWithDB struct {
+	*autotrader.KRResearch
+	db barlabKRReads
+}
+
+type barlabKRReads interface {
+	ScreenerRuns(context.Context, string, string) (autotrader.KRScreenerRuns, error)
+	Grades(context.Context, string) (autotrader.KRGrades, error)
+	MarketTemperatures(context.Context, string, string) (autotrader.KRMarketTemperatures, error)
+	TechnicalRatings(context.Context, string) (autotrader.KRTechnicalRatings, error)
+}
+
+type barlabBoardResults interface {
+	board.SignalsSource
+	board.SwingSource
+}
+
+func selectKRResultReaders(mode string, httpClient *autotrader.KRResearch, fallback barlabBoardResults, db barlabKRReads) (*krResearchWithDB, barlabBoardResults) {
+	client := &krResearchWithDB{KRResearch: httpClient}
+	if mode == "db" && db != nil {
+		client.db = db
+		if results, ok := db.(barlabBoardResults); ok {
+			return client, results
+		}
+	}
+	return client, fallback
+}
+
+func (c *krResearchWithDB) ScreenerRuns(ctx context.Context, preset, day string) (autotrader.KRScreenerRuns, error) {
+	if c.db != nil {
+		out, err := c.db.ScreenerRuns(ctx, preset, day)
+		if err != nil {
+			return out, err
+		}
+		freshness, err := c.KRResearch.ScreenerRuns(ctx, preset, day)
+		if err != nil {
+			return autotrader.KRScreenerRuns{}, err
+		}
+		out.InputFreshness = freshness.InputFreshness
+		return out, nil
+	}
+	return c.KRResearch.ScreenerRuns(ctx, preset, day)
+}
+func (c *krResearchWithDB) Grades(ctx context.Context, day string) (autotrader.KRGrades, error) {
+	if c.db != nil {
+		out, err := c.db.Grades(ctx, day)
+		if err != nil {
+			return out, err
+		}
+		freshness, err := c.KRResearch.Grades(ctx, day)
+		if err != nil {
+			return autotrader.KRGrades{}, err
+		}
+		out.InputFreshness = freshness.InputFreshness
+		return out, nil
+	}
+	return c.KRResearch.Grades(ctx, day)
+}
+func (c *krResearchWithDB) MarketTemperatures(ctx context.Context, from, to string) (autotrader.KRMarketTemperatures, error) {
+	if c.db != nil {
+		return c.db.MarketTemperatures(ctx, from, to)
+	}
+	return c.KRResearch.MarketTemperatures(ctx, from, to)
+}
+func (c *krResearchWithDB) TechnicalRatings(ctx context.Context, day string) (autotrader.KRTechnicalRatings, error) {
+	if c.db != nil {
+		return c.db.TechnicalRatings(ctx, day)
+	}
+	return c.KRResearch.TechnicalRatings(ctx, day)
 }
 
 // tapeGate decides whether the live Fillwire trade tape runs. The explicit
