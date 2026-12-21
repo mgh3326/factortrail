@@ -410,7 +410,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			readUntil = practiceEarlier(at, now)
 		}
 	}
-	p := &practiceView{Exit: chartLink(market, symbol, tf), cutoff: readUntil, Message: jumpErr,
+	p := &practiceView{Exit: chartProductLink(market, q.Get("product"), symbol, tf), cutoff: readUntil, Message: jumpErr,
 		HTF: practiceHigherTimeframe(market, tf, q)}
 	if !readUntil.IsZero() {
 		p.CutoffText = strconv.FormatInt(readUntil.Unix(), 10)

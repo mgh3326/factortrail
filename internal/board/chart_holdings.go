@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -59,13 +60,11 @@ func (s server) symbolChartHoldings(w http.ResponseWriter, r *http.Request) {
 			case failed > 0 || result.Skipped > 0:
 				out.State = "partial"
 				out.Message = "일부 보유 내역을 확인할 수 없습니다. " + out.Message
+			case hasUnplottableHolding(result, symbol):
+				out.State = "partial"
+				out.Message = "보유 내역에 평단선으로 표시할 수 없는 항목이 있습니다. " + out.Message
 			case len(out.Lines) == 0:
-				if hasUnplottableHolding(result, symbol) {
-					out.State = "partial"
-					out.Message = "보유 내역에 평단선으로 표시할 수 없는 항목이 있습니다. " + out.Message
-				} else {
-					out.Message = "표시할 평단선이 없습니다. " + out.Message
-				}
+				out.Message = "표시할 평단선이 없습니다. " + out.Message
 			}
 		}
 	}
@@ -74,6 +73,10 @@ func (s server) symbolChartHoldings(w http.ResponseWriter, r *http.Request) {
 }
 
 func chartHoldingsMarket(market, product string) string {
+	if market == "" {
+		market = "kr" // Keep already-open KR chart tabs working through a rolling deploy.
+	}
+	product = normalizeChartProduct(market, product)
 	switch market {
 	case "kr":
 		return "kr"
@@ -91,6 +94,21 @@ func chartHoldingsMarket(market, product string) string {
 	}
 }
 
+func normalizeChartProduct(market, product string) string {
+	if market == "binance" && product == "futures" {
+		return "futures"
+	}
+	return ""
+}
+
+func chartHoldingsURL(market, product, symbol string) string {
+	query := url.Values{"market": {market}, "symbol": {symbol}}
+	if product = normalizeChartProduct(market, product); product != "" {
+		query.Set("product", product)
+	}
+	return "/symbol/chart/holdings?" + query.Encode()
+}
+
 func hasUnplottableHolding(result autotrader.Holdings, symbol string) bool {
 	for _, account := range result.Accounts {
 		if account.Status != "ok" {
@@ -100,7 +118,7 @@ func hasUnplottableHolding(result autotrader.Holdings, symbol string) bool {
 			if holdingSymbolMatches(result.Market, position.Symbol, symbol) {
 				price, priceOK := parsePrice(position.AverageCost)
 				quantity, quantityOK := parsePrice(position.Quantity)
-				if !priceOK || !quantityOK || price <= 0 || quantity <= 0 || math.IsInf(price, 0) || math.IsInf(quantity, 0) {
+				if !priceOK || !quantityOK || !(price > 0 && quantity > 0) || math.IsInf(price, 0) || math.IsInf(quantity, 0) {
 					return true
 				}
 			}

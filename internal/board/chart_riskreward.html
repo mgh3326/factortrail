@@ -5,6 +5,7 @@
   <form class="chart-pos-form chart-rr-form" method="post" action="/symbol/chart/risk-reward" data-rr-key="{{.RiskReward.Preference}}"{{if .RiskReward.Prefill}} data-rr-prefilled{{end}}>
     {{$prefill := .RiskReward.Prefill}}
     <input type="hidden" name="market" value="{{.Market}}">
+    <input type="hidden" name="product" value="{{.Product}}">
     {{with .RiskReward.Stat}}<input type="hidden" name="symbol" value="{{.Symbol}}"><input type="hidden" name="tf" value="{{.TF}}"><input type="hidden" name="stat_kind" value="{{.Kind}}"><input type="hidden" name="stat_direction" value="{{.Direction}}">{{end}}
     <div class="chart-pos-row">
       <label>방향 <select name="side"><option value="long">매수</option><option value="short"{{if $prefill}}{{if eq $prefill.Side "short"}} selected{{end}}{{end}}>매도</option></select></label>

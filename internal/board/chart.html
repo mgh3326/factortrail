@@ -24,7 +24,7 @@
   {{if $.FilterFVG}}<p class="muted chart-legend">FVG 목록과 박스는 기본으로 폭 ≥ 0.1%만 표시합니다</p>{{end}}
   {{if $.CanDraw}}
   <form class="chart-draw" hidden method="post" action="/symbol/chart/lines" hx-post="/symbol/chart/lines" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="선 그리기">
-    <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+    <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}">
     <input type="hidden" name="t1"><input type="hidden" name="p1"><input type="hidden" name="t2"><input type="hidden" name="p2"><input type="hidden" name="t3"><input type="hidden" name="p3">
     <fieldset>
       <legend>선 그리기</legend>
@@ -60,7 +60,7 @@
       <thead><tr><th scope="col">선</th><th scope="col">점</th><th scope="col">저장</th><th scope="col"><span class="sr-only">해제</span></th></tr></thead>
       <tbody>{{range .Lines}}<tr data-line-id="{{.ID}}"><th scope="row">{{.Title}}</th><td>{{range .Anchors}}<span>{{.}}</span><br>{{end}}</td><td>{{.Saved}}</td><td>
         <form method="post" action="/symbol/chart/lines/retire" hx-post="/symbol/chart/lines/retire" hx-target="#symbol-chart" hx-swap="outerHTML">
-          <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="id" value="{{.ID}}">
+          <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}"><input type="hidden" name="id" value="{{.ID}}">
           <button type="submit">해제</button>
         </form></td></tr>{{end}}</tbody>
     </table></div>
@@ -72,7 +72,7 @@
         <thead><tr><th scope="col">선</th><th scope="col">점</th><th scope="col">as_of</th><th scope="col"><span class="sr-only">해제</span></th></tr></thead>
         <tbody>{{range .ReplayLines}}<tr data-replay-line-id="{{.ID}}"><th scope="row">{{.Title}}</th><td>{{range .Anchors}}<span>{{.}}</span><br>{{end}}</td><td>{{.AsOf}}</td><td>
           <form method="post" action="/symbol/chart/lines/retire" hx-post="/symbol/chart/lines/retire" hx-target="#symbol-chart" hx-swap="outerHTML">
-            <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="id" value="{{.ID}}">
+            <input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}"><input type="hidden" name="id" value="{{.ID}}">
             <button type="submit">해제</button>
           </form></td></tr>{{end}}</tbody>
       </table></div>
@@ -91,7 +91,7 @@
     <details class="chart-pos-new"{{if not (or .Positions .PosPending)}} open{{end}}>
       <summary>새 포지션 시작</summary>
       <form class="chart-pos-form" method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML" aria-label="포지션 시작">
-        <input type="hidden" name="action" value="open"><input type="hidden" name="market" value="{{.Market}}"><input type="hidden" name="symbol" value="{{.Symbol}}"><input type="hidden" name="tf" value="{{.TF}}">
+        <input type="hidden" name="action" value="open"><input type="hidden" name="market" value="{{.Market}}"><input type="hidden" name="symbol" value="{{.Symbol}}"><input type="hidden" name="tf" value="{{.TF}}"><input type="hidden" name="product" value="{{.Product}}">
         <fieldset>
           <legend>{{.PosSym}}</legend>
           <span class="chart-pos-row">방향
@@ -156,28 +156,28 @@
       {{if .Active}}
       <div class="chart-pos-actions" role="group" aria-label="포지션 #{{.ID}} 동작">
         <form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
-          <input type="hidden" name="action" value="stop"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <input type="hidden" name="action" value="stop"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}">
           <label>손절가 <input type="text" name="price" inputmode="decimal" autocomplete="off" size="12"></label><button type="submit">{{if .HasStop}}손절가 이동{{else}}손절가 설정{{end}}</button>
         </form>
         <form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
-          <input type="hidden" name="action" value="target"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <input type="hidden" name="action" value="target"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}">
           <label>1차 목표 <input type="text" name="price" inputmode="decimal" autocomplete="off" size="12"></label><button type="submit">목표 설정</button>
         </form>
         <form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
-          <input type="hidden" name="action" value="partial"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <input type="hidden" name="action" value="partial"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}">
           <label>비율(%) <input type="text" name="percent" inputmode="decimal" autocomplete="off" size="4" value="50"></label>
           <label>지정가(비우면 시장가) <input type="text" name="price" inputmode="decimal" autocomplete="off" size="12"></label><button type="submit">일부 청산</button>
         </form>
         {{if .CanBreakeven}}<form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
-          <input type="hidden" name="action" value="breakeven"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <input type="hidden" name="action" value="breakeven"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}">
           <button type="submit">손절가를 체결 평균가로</button>
         </form>{{end}}
         {{if .CanCancel}}<form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
-          <input type="hidden" name="action" value="cancel"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <input type="hidden" name="action" value="cancel"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}">
           <button type="submit">미체결 취소</button>
         </form>{{end}}
         <form method="post" action="/symbol/chart/positions" hx-post="/symbol/chart/positions" hx-target="#symbol-chart" hx-swap="outerHTML">
-          <input type="hidden" name="action" value="close"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}">
+          <input type="hidden" name="action" value="close"><input type="hidden" name="position" value="{{.ID}}"><input type="hidden" name="market" value="{{$.Market}}"><input type="hidden" name="symbol" value="{{$.Symbol}}"><input type="hidden" name="tf" value="{{$.TF}}"><input type="hidden" name="product" value="{{$.Product}}">
           <button type="submit">청산(시장가)</button>
         </form>
       </div>

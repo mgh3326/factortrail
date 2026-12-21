@@ -120,11 +120,12 @@ func (s server) chartLineRequest(w http.ResponseWriter, r *http.Request) (market
 // chartLineAnswer re-renders the chart after a save or retire. An htmx post
 // swaps the panel; a plain post goes back to the chart page.
 func (s server) chartLineAnswer(w http.ResponseWriter, r *http.Request, market, symbol, tf, msg, errMsg string, status int) {
+	product := normalizeChartProduct(market, r.PostFormValue("product"))
 	if r.Header.Get("HX-Request") != "true" && errMsg == "" {
-		http.Redirect(w, r, chartLink(market, symbol, tf), http.StatusSeeOther)
+		http.Redirect(w, r, chartProductLink(market, product, symbol, tf), http.StatusSeeOther)
 		return
 	}
-	view := s.chartFor(r.Context(), market, symbol, tf, nowFunc())
+	view := s.chartForProduct(r.Context(), market, symbol, tf, product, nowFunc())
 	view.LineMsg, view.LineErr = msg, errMsg
 	s.renderChart(w, r, view, status)
 }
