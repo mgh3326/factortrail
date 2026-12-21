@@ -305,8 +305,8 @@ func TestEndToEndThroughAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Tools) != 12 {
-		t.Fatalf("tools = %d, want the 12 retro tools", len(list.Tools))
+	if len(list.Tools) != 13 {
+		t.Fatalf("tools = %d, want 13 retro profile tools", len(list.Tools))
 	}
 	if _, err := cs.CallTool(ctx, &gmcp.CallToolParams{Name: "place_order", Arguments: map[string]any{}}); err == nil {
 		t.Fatal("call of an unregistered tool succeeded")

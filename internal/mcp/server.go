@@ -46,6 +46,8 @@ type Options struct {
 	// Retro is the upstream of the retro tools. Nil leaves the tools listed;
 	// each then answers that the upstream is not configured.
 	Retro Retro
+	// Holdings supplies the retro profile’s live broker positions.
+	Holdings autotrader.HoldingsReader
 	// Board renders board pages for the board_page tool. It is set only by the
 	// board process; the tool is listed only when it is non-nil.
 	Board BoardPages
@@ -131,6 +133,9 @@ func NewHandler(o Options) (http.Handler, error) {
 		if o.Board != nil {
 			tools = append(tools, tool{"board_page", func(s *gmcp.Server, _ Retro) { registerBoardPage(s, o.Board) }})
 		}
+	}
+	if o.Profile == "retro" {
+		tools = append(tools, tool{"holdings", func(s *gmcp.Server, _ Retro) { registerHoldings(s, o.Holdings) }})
 	}
 	if o.Predictions != nil {
 		tools = append(tools,

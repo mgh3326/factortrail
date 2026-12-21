@@ -1,6 +1,6 @@
 {{define "chart-panel"}}
 {{if .TopDown}}{{template "chart-top-down" .}}{{else if .Structure}}{{template "chart-structure" .}}{{else if .Practice}}{{template "chart-practice" .}}{{else}}
-<section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}"{{if .HasPlot}} data-data-url="{{.DataURL}}"{{end}} aria-label="가격 차트">
+<section id="symbol-chart" class="panel chart" data-market="{{.Market}}" data-symbol="{{.Symbol}}" data-tf="{{.TF}}"{{if .HasPlot}} data-data-url="{{.DataURL}}"{{if .HoldingsURL}} data-holdings-url="{{.HoldingsURL}}"{{end}}{{end}} aria-label="가격 차트">
   <div class="chart-head">
     <h2>{{.Title}} · {{.TF}}</h2>
     {{with .PracticeURL}}<a href="{{.}}">연습 모드</a>{{end}}
@@ -10,6 +10,7 @@
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트"></div>
+  {{if $.HoldingsURL}}<p class="muted chart-holdings-status" role="status"></p>{{end}}
   <div class="chart-tools"><label class="chart-toggle chart-zoom"><input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label><label class="chart-toggle"><input type="checkbox" class="chart-pane-toggle" checked> 보조 패널 표시</label></div>
   {{if .RSI}}{{$rsi := .RSI}}
   <div class="chart-tools chart-indicators">

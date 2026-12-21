@@ -43,6 +43,7 @@ type chartView struct {
 	// Data is what the browser draws; nil when no bar could be read.
 	Data        *chartData
 	DataURL     string
+	HoldingsURL string
 	Scores      []chartScoreRow
 	Notes       []string
 	ReadAt      string
@@ -303,6 +304,9 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 // time as they are.
 func (s server) readChart(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool, wait chartWait) chartView {
 	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
+	if !panelsOnly && market == "kr" && s.holdings != nil && holdingsOperator(ctx) {
+		view.HoldingsURL = "/symbol/chart/holdings?" + url.Values{"symbol": {symbol}}.Encode()
+	}
 	view.TopDownURL = s.topDownEntry(market, symbol, tf)
 	view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
 	if cryptoMarket(market) {

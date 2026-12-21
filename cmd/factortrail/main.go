@@ -280,6 +280,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		upstream := observe.NewObservedUpstream(prov, m, e)
 		opts.Retro, mock = upstream, upstream
+		if cfg.Access.Configured() {
+			opts.Holdings = prov
+		}
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
@@ -495,7 +498,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		krxCalendar := newKRXSessionCalendar(provider)
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
-		opts = append(opts, board.WithLiveTrades(provider))
+		opts = append(opts, board.WithLiveTrades(provider), board.WithHoldings(provider))
 		opts = append(opts, board.WithChartContextCalendar(provider))
 		if chartStore != nil {
 			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}

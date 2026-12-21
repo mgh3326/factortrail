@@ -45,7 +45,7 @@ func MCPRoute(path string) string {
 // route must not fall into "other", or its latency and AT wait are lost. A new
 // route is added here with its mux pattern.
 var boardRoutes = map[string]bool{
-	"/": true, "/symbol": true, "/symbol/chart": true, "/symbol/chart/data": true,
+	"/": true, "/symbol": true, "/symbol/chart": true, "/symbol/chart/data": true, "/symbol/chart/holdings": true,
 	"/symbol/chart/risk-reward": true, "/symbol/chart/practice": true, "/symbol/chart/lines": true,
 	"/symbol/chart/lines/retire": true, "/symbol/chart/positions": true,
 	"/symbol/search": true, "/symbol/prices": true, "/symbol/context": true,

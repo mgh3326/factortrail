@@ -100,7 +100,7 @@ function chartData(overrides = {}) {
   };
 }
 
-function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null, practice = false, drawForm = null, practiceControls = false, retireForm = null} = {}) {
+function run({data = chartData(), phone = true, width = 358, stored = {}, live = false, panes = false, respond = null, holdingsURL = "", practice = false, drawForm = null, practiceControls = false, retireForm = null} = {}) {
   const {lib, charts} = fakeLibrary();
   let now = 1000000;
   let nextID = 1;
@@ -123,6 +123,7 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
     hideAll: practiceControls ? toggle(false) : null, magnet: practiceControls ? toggle() : null,
   };
   const legend = {textContent: ""};
+  const holdingsStatus = {textContent: ""};
   const parent = {order: ["holder", "tools", "legend"]};
   const holder = emitter({clientWidth: width, style: {}, classList: {toggle() {}}, getBoundingClientRect: () => ({left: 0, top: 0})});
   const names = new Map([[holder, "holder"], [legend, "legend"]]);
@@ -136,7 +137,7 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
   legend.nextSibling = null;
   const paneHolder = element();
   const found = {
-    ".chart-canvas": holder, ".chart-data": {textContent: JSON.stringify(data)}, ".chart-ohlc": legend,
+    ".chart-holdings-status": holdingsStatus, ".chart-canvas": holder, ".chart-data": {textContent: JSON.stringify(data)}, ".chart-ohlc": legend,
     ".chart-fib-toggle": toggles.fib, ".chart-ob-toggle": toggles.ob, ".chart-fvg-toggle": toggles.fvg,
     ".chart-pat-toggle": toggles.pat, ".chart-fakeout-toggle": toggles.fakeout, ".chart-liquidity-toggle": toggles.liquidity,
     ".chart-pivots-toggle": toggles.pivots, ".chart-channel-toggle": toggles.channel,
@@ -149,7 +150,7 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
     querySelectorAll: (sel) => sel === ".chart-drawn form" && retireForm ? [retireForm] : [],
     addEventListener() {},
     isConnected: true,
-    dataset: practice ? {practiceOverlays: ""} : (live ? {dataUrl: "/symbol/chart/data?market=upbit"} : {}),
+    dataset: practice ? {practiceOverlays: ""} : (live ? {dataUrl: "/symbol/chart/data?market=upbit", holdingsUrl: holdingsURL} : {}),
   };
   const document = emitter({
     readyState: "complete", hidden: false, querySelectorAll: () => [root], createElement: element,
@@ -181,7 +182,7 @@ function run({data = chartData(), phone = true, width = 358, stored = {}, live =
   });
   const main = charts[0];
   return {
-    api: window.boardChart, charts, main, holder, legend, parent, toggles, storage, fetches, intervals, timeouts,
+    api: window.boardChart, charts, main, holder, legend, holdingsStatus, parent, toggles, storage, fetches, intervals, timeouts,
     document, media, root, paneHolder,
     resize(next) { holder.clientWidth = next; resizers.forEach((fn) => fn()); },
     // advance runs due timeouts in order, letting each one's promises finish.
@@ -372,6 +373,40 @@ test("a wide screen keeps the series labels and draws none of its own", () => {
   const titles = page.main.series.map((series) => series.options.title).filter(Boolean);
   for (const title of ["대 고점", "0.5 30", "채널 상단", "내 선", "손절 40", "1차 목표 41", "#1 손절"]) assert.ok(titles.includes(title), title);
   assert.equal(page.axisLabels().length, 0);
+});
+
+test("a pending holdings read leaves candles and bar polling live, then draws and clears the average cost", async () => {
+  const label = "평단 41 · 12주 · 07:52 기준";
+  const holdingsURL = "/symbol/chart/holdings?symbol=005930";
+  const data = chartData({market: "kr"});
+  let resolveHoldings;
+  const cold = new Promise((resolve) => { resolveHoldings = resolve; });
+  let holdingsReads = 0;
+  const respond = (url) => url === holdingsURL
+    ? (++holdingsReads === 1 ? cold : {state: "unavailable", lines: [], message: "보유 내역을 조회할 수 없습니다."})
+    : {data};
+  const page = run({data, live: true, holdingsURL, respond, phone: false, width: 900});
+
+  assert.equal(page.main.series.find((s) => s.type === "candles").data.length, 2);
+  assert.equal(page.main.series.some((s) => s.options.title === label), false);
+  await page.tickIntervals();
+  assert.equal(holdingsReads, 1, "the slow request is not restarted");
+  assert.ok(page.fetches.some(({url}) => url.startsWith("/symbol/chart/data")), "price polling continues");
+
+  resolveHoldings({state: "partial", lines: [{price: 41, label}], message: "일부 계좌를 조회할 수 없습니다."});
+  await settle();
+  assert.equal(page.holdingsStatus.textContent, "일부 계좌를 조회할 수 없습니다.");
+  const line = page.main.series.find((s) => s.options.title === label);
+  assert.ok(line);
+  assert.deepEqual(plain(line.data), [{time: 100, value: 41}, {time: 200, value: 41}]);
+  page.media.matches = true;
+  page.media.emit("change");
+  assert.ok(page.axisLabels().some((item) => item.text.includes(label)));
+
+  await page.tickIntervals();
+  assert.equal(holdingsReads, 2);
+  assert.equal(page.holdingsStatus.textContent, "보유 내역을 조회할 수 없습니다.");
+  assert.equal(page.main.series.some((s) => s.type === "line" && s.data.some((point) => point.value === 41)), false);
 });
 
 test("crossing the phone width changes the labels, the axis and the readout's place", () => {
