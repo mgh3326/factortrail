@@ -106,8 +106,6 @@ Optional direct board readers require all four settings:
 
 Direct auto_trader reads for candidate scoring, level plans, strategy registry and
 barlab results (default follows board PostgreSQL configuration; use http for rollback):
-Retro mock round trips require an explicit ` + EnvAutoTraderReads + `=db and use only the board PostgreSQL DSN;
-unset keeps them on the AT HTTP upstream. Run "factortrail preflight" with the service environment before activating db mode.
   ` + EnvAutoTraderReads + `  auto_trader read path: db or http (default follows board PostgreSQL configuration)
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token
@@ -277,11 +275,8 @@ type Config struct {
 	Sentry          Sentry
 	BoardData       BoardData
 	AutoTraderReads string
-	// AutoTraderReadsExplicit records whether FACTORTRAIL_AUTOTRADER_READS was
-	// explicitly set (db or http) instead of following the board DSN default.
-	AutoTraderReadsExplicit bool
-	Strategies              Strategies
-	OrderBoard              OrderBoard
+	Strategies      Strategies
+	OrderBoard      OrderBoard
 }
 
 // Load parses the arguments after "serve" and the environment, and refuses
@@ -363,9 +358,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 
 	cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
-	rawReads := strings.TrimSpace(getenv(EnvAutoTraderReads))
-	cfg.AutoTraderReads = strings.ToLower(rawReads)
-	cfg.AutoTraderReadsExplicit = rawReads != ""
+	cfg.AutoTraderReads = strings.ToLower(strings.TrimSpace(getenv(EnvAutoTraderReads)))
 	if cfg.AutoTraderReads != "" && cfg.AutoTraderReads != "db" && cfg.AutoTraderReads != "http" {
 		return Config{}, fmt.Errorf("%s must be db or http", EnvAutoTraderReads)
 	}

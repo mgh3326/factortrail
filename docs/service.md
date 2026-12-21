@@ -7,10 +7,9 @@ accounts or secrets.
 ## Commands
 
 ```text
-factortrail serve     run the selected MCP or board profile
-factortrail migrate   apply pending factortrail schema migrations
-factortrail preflight check the db-mode mock retro review-table grants before activation
-factortrail version   print the build revision
+factortrail serve    run the selected MCP or board profile
+factortrail migrate  apply pending factortrail schema migrations
+factortrail version  print the build revision
 ```
 
 `version` prints the revision set at build time (`-ldflags "-X main.revision=<sha>"`,
@@ -480,14 +479,12 @@ PostgreSQL through `FACTORTRAIL_BOARD_POSTGRES_DSN` as
 explicitly for rollback. The board PostgreSQL pool needs the complete direct
 board reader configuration (all four settings) as before. Each read runs in one
 `REPEATABLE READ READ ONLY` transaction with a 1500 ms statement timeout.
-Retro mock round-trip tools activate PostgreSQL only when
-`FACTORTRAIL_AUTOTRADER_READS=db` is explicitly set and
-`FACTORTRAIL_BOARD_POSTGRES_DSN` is configured; an unset switch keeps them on
-the AT HTTP upstream even when the DSN is set. The retro profile needs only
-that DSN (Redis, stream and key settings stay board-only). `http` or no DSN
-keeps the tools on the AT HTTP upstream. Board `criterion_results` and the
-criterion page always read mock round trips through the AT upstream when
-configured, never through the PostgreSQL mock reader.
+Retro mock round-trip tools use the same switch and pool when `db` is selected
+and a pool exists; the retro profile needs only `FACTORTRAIL_BOARD_POSTGRES_DSN`
+(Redis, stream and key settings stay board-only). `http` or no DSN keeps the
+tools on the AT HTTP upstream. Board `criterion_results` and the criterion page
+always read mock round trips through the AT upstream when configured, never
+through the PostgreSQL mock reader.
 
 | Read | `db` source |
 | --- | --- |
@@ -498,15 +495,6 @@ configured, never through the PostgreSQL mock reader.
 | strategy activity `signals`, `fills`, `execution_children`, `next_review_date`, and the other source-availability flags | auto_trader HTTP `/trading/api/strategy-registry/strategies/{strategy_id}/activity` (merged with the direct parts) |
 | `mock_experiments` and `mock_round_trips` (retro profile MCP tools only) | `review.mock_strategy_orders` and `review.zone_ladder_mock_candidates` (legacy ROB episodes, level-plan executor legs grouped by journal `meta.plan_id`/`plan_version`/`arm` and `meta.leg`, and zone ladder candidates plus journal legs with exact-decimal P&L from proven fills) |
 
-Before activating db-mode mock retro reads (explicit
-`FACTORTRAIL_AUTOTRADER_READS=db`), run `factortrail preflight` with the
-service environment (or `--profile retro`): whenever the retro DSN is set it
-verifies the runtime login can SELECT from both review tables, even while the
-switch is still unset or `http` (apply the AT hk 9610 grant migration to that
-login first). Missing grants fail preflight. Startup and `/healthz` do not
-probe those grants (retro keeps its static 200 health; board keeps its base
-PostgreSQL check); individual mock SELECT failures surface as per-source
-`source.*` unknowns from the readers.
 
 Approve/pause and order approval/request writes stay on auto_trader HTTP, and the
 kr swing/signals reads stay on HTTP until hk 9591 covers them. The activity
@@ -528,23 +516,17 @@ live 배치, 전략 레지스트리 목록과 활동의 `planned_orders`·`level
 읽습니다. `http`로 명시하면 기존 auto_trader HTTP로 되돌립니다. 승인·일시정지·주문 요청 쓰기와
 kr swing/signals, 그리고 위에 나열한 나머지 활동 원천은 auto_trader HTTP에 남습니다. `db`
 모드에서도 보드 PostgreSQL 풀은 기존처럼 네 가지 직접 읽기 설정을 모두 필요로 합니다.
-retro 프로필의 `mock_experiments`·`mock_round_trips`는
-`FACTORTRAIL_AUTOTRADER_READS=db`를 명시하고 `FACTORTRAIL_BOARD_POSTGRES_DSN`이
-있을 때만 같은 읽기 전용 PostgreSQL 풀을 쓰며, 스위치를 비워 두면 DSN이 있어도 기존
-AT HTTP 업스트림을 유지합니다. retro에는 PostgreSQL DSN만 필요합니다(Redis·stream·key 설정은 board 전용). 레벨 플랜 실행기 episode는 journal
+retro 프로필의 `mock_experiments`·`mock_round_trips`도 같은 스위치와
+`FACTORTRAIL_BOARD_POSTGRES_DSN` 읽기 전용 풀을 쓰며, `http`나 DSN이 없으면
+기존 AT HTTP 업스트림을 유지합니다. retro에는 PostgreSQL DSN만 필요합니다(Redis·stream·key 설정은 board 전용). 레벨 플랜 실행기 episode는 journal
 `meta.plan_id`·`plan_version`·`arm`과 `meta.leg=entry|target|stop`으로, zone ladder는
 `review.zone_ladder_mock_candidates`와 journal leg를 합쳐 묶고, 진입·청산 체결 증거가
 있으면 정확한 십진 실현손익을 계산합니다. 증거가 없을 때만 `unresolved`로 남기며
 `uncertain_leg`(전송·결과 미확정)와 `incomplete_evidence`(체결 수량·가격·청산 증거 누락)를
-구분합니다. 런타임 PostgreSQL 로그인에는 두 `review` 테이블 SELECT 권한이 필요합니다
-(AT hk 9610 마이그레이션을 해당 로그인에 적용). 이 두 mock 도구는 retro 프로필에서만 PostgreSQL 리더를 쓰며, `http`나
+구분합니다. 이 두 mock 도구는 retro 프로필에서만 PostgreSQL 리더를 쓰며, `http`나
 DSN이 없으면 기존 AT HTTP로 폴백합니다. board의 `criterion_results`와 기준 페이지는
-AT HTTP 업스트림만 사용합니다. db 모드(`FACTORTRAIL_AUTOTRADER_READS=db` 명시)를 활성화하기 전에 서비스 환경으로
-`factortrail preflight`(또는 `--profile retro`)를 실행해 런타임 로그인이 두 `review`
-테이블을 SELECT할 수 있는지 확인합니다. retro DSN이 설정되어 있으면 스위치가 아직 비어 있거나 `http`여도
-preflight가 검사합니다. 권한이 없으면 preflight가 실패하며, 기동과
-`/healthz`(retro는 정적 200, board는 기존 PostgreSQL 확인)는 막지 않고 mock reader가
-해당 source를 `source.*` unknown으로 반환합니다.
+AT HTTP 업스트림만 사용합니다. 두 `review` 테이블의 런타임 로그인 SELECT 권한 확인은
+후속 criterion 마이그레이션(hk 9629)에서 다룹니다.
 
 ### 심볼 차트 데이터 출처
 
