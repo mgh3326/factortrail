@@ -15,8 +15,8 @@ import (
 )
 
 type holdingsInput struct {
-	Market string `json:"market,omitempty"`
-	Symbol string `json:"symbol,omitempty"`
+	Market string  `json:"market,omitempty"`
+	Symbol *string `json:"symbol,omitempty"`
 }
 
 type holdingsReadTime struct {
@@ -52,8 +52,12 @@ func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
 			AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
 		},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in holdingsInput) (*gmcp.CallToolResult, holdingsOutput, error) {
-		if in.Symbol != "" && !autotrader.ValidSymbol(in.Symbol) {
-			return nil, holdingsOutput{}, errors.New("종목 코드가 올바르지 않습니다.")
+		var symbol string
+		if in.Symbol != nil {
+			symbol = *in.Symbol
+			if !autotrader.ValidSymbol(symbol) || strings.TrimSpace(symbol) == "" {
+				return nil, holdingsOutput{}, errors.New("종목 코드가 올바르지 않습니다.")
+			}
 		}
 		if reader == nil {
 			return nil, holdingsOutput{}, errors.New("보유 종목 조회가 설정되지 않았습니다.")
@@ -83,7 +87,7 @@ func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
 			Market:           result.Market, Accounts: make([]holdingsAccountOutput, 0, len(result.Accounts)),
 			Skipped: result.Skipped, Note: note,
 		}
-		symbol := autotrader.NormalizeResearchSymbol(market, in.Symbol)
+		symbol = autotrader.NormalizeResearchSymbol(market, symbol)
 		if market == "crypto" && symbol != "" && !strings.Contains(symbol, "-") {
 			symbol = "KRW-" + symbol
 		}

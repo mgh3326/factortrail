@@ -15,7 +15,9 @@ import (
 
 func TestHoldingsTool(t *testing.T) {
 	var disabled atomic.Bool
+	var requests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if r.Method != http.MethodGet || r.URL.Path != "/trading/api/holdings" ||
 			r.Header.Get(autotrader.TokenHeader) != testToken {
 			t.Error("expected an authenticated holdings GET")
@@ -96,6 +98,18 @@ func TestHoldingsTool(t *testing.T) {
 			t.Errorf("%s %s returned %+v", tc.market, tc.input, got.Accounts)
 		}
 	}
+	t.Run("reject explicit blank symbol before reading holdings", func(t *testing.T) {
+		before := requests.Load()
+		for _, symbol := range []string{"", "   ", "\u00a0"} {
+			got := s.call(t, "holdings", map[string]any{"market": "kr", "symbol": symbol})
+			if !got.IsError || !strings.Contains(got.text(), "종목 코드가 올바르지 않습니다.") {
+				t.Errorf("symbol %q: expected invalid input, isError = %t", symbol, got.IsError)
+			}
+		}
+		if got := requests.Load() - before; got != 0 {
+			t.Errorf("blank symbols triggered %d holdings requests", got)
+		}
+	})
 	disabled.Store(true)
 	if off := s.call(t, "holdings", map[string]any{"market": "crypto"}); !off.IsError || !strings.Contains(off.text(), "꺼져") {
 		t.Fatalf("disabled result = %+v", off)
