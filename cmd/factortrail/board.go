@@ -135,10 +135,12 @@ func retroMockDBEnabled(cfg config.Config) bool {
 	return cfg.Profile == "retro" && cfg.AutoTraderReadsExplicit && cfg.AutoTraderReads == "db"
 }
 
-// mockDBReadsActive reports whether the retro profile activates PostgreSQL mock
-// reads. Board criterion consumers stay on auto_trader HTTP.
-func mockDBReadsActive(cfg config.Config) bool {
-	return retroMockDBEnabled(cfg) && cfg.BoardData.PostgresDSN != ""
+// retroMockDBPreflight reports whether the retro profile has a DSN whose
+// runtime login should be checked before explicit activation. It deliberately
+// does not depend on FACTORTRAIL_AUTOTRADER_READS: pre-activation environments
+// still have the switch unset or set to http.
+func retroMockDBPreflight(cfg config.Config) bool {
+	return cfg.Profile == "retro" && cfg.BoardData.PostgresDSN != ""
 }
 
 // verifyMockReads is a package hook so preflight tests can fail without a
@@ -153,7 +155,7 @@ var openPostgresForPreflight = boarddata.OpenPostgres
 // login can read both review tables before the retro db-mode mock routes are
 // activated. Startup and /healthz do not call it.
 func preflightMockReads(ctx context.Context, cfg config.Config) error {
-	if !mockDBReadsActive(cfg) {
+	if !retroMockDBPreflight(cfg) {
 		return nil
 	}
 	db, err := openPostgresForPreflight(ctx, cfg.BoardData.PostgresDSN)

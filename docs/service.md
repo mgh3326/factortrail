@@ -500,8 +500,9 @@ configured, never through the PostgreSQL mock reader.
 
 Before activating db-mode mock retro reads (explicit
 `FACTORTRAIL_AUTOTRADER_READS=db`), run `factortrail preflight` with the
-service environment (or `--profile retro`): it verifies the runtime login can
-SELECT from both review tables (apply the AT hk 9610 grant migration to that
+service environment (or `--profile retro`): whenever the retro DSN is set it
+verifies the runtime login can SELECT from both review tables, even while the
+switch is still unset or `http` (apply the AT hk 9610 grant migration to that
 login first). Missing grants fail preflight. Startup and `/healthz` do not
 probe those grants (retro keeps its static 200 health; board keeps its base
 PostgreSQL check); individual mock SELECT failures surface as per-source
@@ -540,7 +541,8 @@ AT HTTP 업스트림을 유지합니다. retro에는 PostgreSQL DSN만 필요합
 DSN이 없으면 기존 AT HTTP로 폴백합니다. board의 `criterion_results`와 기준 페이지는
 AT HTTP 업스트림만 사용합니다. db 모드(`FACTORTRAIL_AUTOTRADER_READS=db` 명시)를 활성화하기 전에 서비스 환경으로
 `factortrail preflight`(또는 `--profile retro`)를 실행해 런타임 로그인이 두 `review`
-테이블을 SELECT할 수 있는지 확인합니다. 권한이 없으면 preflight가 실패하며, 기동과
+테이블을 SELECT할 수 있는지 확인합니다. retro DSN이 설정되어 있으면 스위치가 아직 비어 있거나 `http`여도
+preflight가 검사합니다. 권한이 없으면 preflight가 실패하며, 기동과
 `/healthz`(retro는 정적 200, board는 기존 PostgreSQL 확인)는 막지 않고 mock reader가
 해당 source를 `source.*` unknown으로 반환합니다.
 

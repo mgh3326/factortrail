@@ -152,17 +152,22 @@ func TestPreflightMockReadsUsesRuntimeGrantCheck(t *testing.T) {
 		return errors.New("missing SELECT on review tables")
 	}
 	dsn := config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"}
-	cfg := config.Config{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true, BoardData: dsn}
-	if err := preflightMockReads(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "missing SELECT") {
-		t.Fatalf("preflight error = %v, want missing SELECT", err)
+	active := []config.Config{
+		{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true, BoardData: dsn},
+		{Profile: "retro", AutoTraderReads: "db", BoardData: dsn},
+		{Profile: "retro", AutoTraderReads: "http", AutoTraderReadsExplicit: true, BoardData: dsn},
 	}
-	if calls != 1 {
-		t.Fatalf("preflight grant checks = %d, want 1", calls)
+	for _, cfg := range active {
+		if err := preflightMockReads(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "missing SELECT") {
+			t.Fatalf("preflight error for %+v = %v, want missing SELECT", cfg, err)
+		}
+	}
+	if calls != len(active) {
+		t.Fatalf("preflight grant checks = %d, want %d", calls, len(active))
 	}
 	inactive := []config.Config{
-		{Profile: "retro", AutoTraderReads: "http", AutoTraderReadsExplicit: true, BoardData: dsn},
 		{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true},
-		{Profile: "retro", AutoTraderReads: "db", BoardData: dsn},
+		{Profile: "retro", AutoTraderReads: "http", AutoTraderReadsExplicit: true},
 		{Profile: config.BoardProfile, AutoTraderReads: "db", AutoTraderReadsExplicit: true, BoardData: dsn},
 	}
 	for _, cfg := range inactive {
@@ -170,7 +175,7 @@ func TestPreflightMockReadsUsesRuntimeGrantCheck(t *testing.T) {
 			t.Fatalf("inactive preflight %+v = %v, want nil", cfg, err)
 		}
 	}
-	if calls != 1 {
+	if calls != len(active) {
 		t.Fatalf("inactive preflight ran the grant check: calls=%d", calls)
 	}
 }
@@ -197,6 +202,32 @@ func TestPreflightCommandFailsOnMissingGrantsAndPassesWhenGranted(t *testing.T) 
 	code = run(context.Background(), []string{"preflight", "--dev", "--profile", "retro"}, env, &out, &errb, nil)
 	if code != 0 || !strings.Contains(out.String(), "preflight ok") {
 		t.Fatalf("preflight granted = code %d stdout %q stderr %q", code, out.String(), errb.String())
+	}
+}
+
+// Running preflight with the pre-activation service environment (switch unset
+// or http) must still verify the retro DSN login grants before the operator
+// sets FACTORTRAIL_AUTOTRADER_READS=db.
+func TestPreflightCommandChecksBeforeSwitchActivation(t *testing.T) {
+	original := verifyMockReads
+	t.Cleanup(func() { verifyMockReads = original })
+	calls := 0
+	verifyMockReads = func(context.Context, *boarddata.Postgres) error {
+		calls++
+		return errors.New("missing SELECT on review tables")
+	}
+	for _, env := range []func(string) string{
+		envMap(config.EnvBoardPostgresDSN + "=postgres://reader:synthetic@db.example.test/board"),
+		envMap(config.EnvBoardPostgresDSN+"=postgres://reader:synthetic@db.example.test/board", config.EnvAutoTraderReads+"=http"),
+	} {
+		var out, errb strings.Builder
+		code := run(context.Background(), []string{"preflight", "--dev", "--profile", "retro"}, env, &out, &errb, nil)
+		if code != 2 || !strings.Contains(errb.String(), "preflight failed") || !strings.Contains(errb.String(), "missing SELECT") {
+			t.Fatalf("pre-activation preflight = code %d stdout %q stderr %q", code, out.String(), errb.String())
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("pre-activation grant checks = %d, want 2", calls)
 	}
 }
 
