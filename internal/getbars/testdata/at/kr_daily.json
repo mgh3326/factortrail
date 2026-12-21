@@ -1,0 +1,61 @@
+{
+  "name": "kr_daily",
+  "source": {
+    "repo": "auto_trader",
+    "commit": "d0b3d3d4322",
+    "reader": "app/services/retro_v1/get_bars.py"
+  },
+  "request": {
+    "symbol": "005930",
+    "market": "kr",
+    "tf": "1d",
+    "from": "2026-11-25",
+    "to": "2026-11-25",
+    "limit": 100,
+    "cursor": null
+  },
+  "store": {
+    "daily": [
+      {
+        "time": "2026-11-25T00:00:00Z",
+        "venue": "KRX",
+        "open": "71000",
+        "high": "71500",
+        "low": "70500",
+        "close": "71200",
+        "volume": "12345",
+        "source": "KIS"
+      }
+    ]
+  },
+  "response": {
+    "as_of": "2026-12-21T04:00:00Z",
+    "data_as_of": "2026-11-25T00:00:00Z",
+    "timezone": "KST",
+    "total": 1,
+    "truncated": false,
+    "limit": 100,
+    "cursor": null,
+    "next_cursor": null,
+    "unknowns": [],
+    "data": [
+      {
+        "symbol": "005930",
+        "market": "kr",
+        "time": "2026-11-25T00:00:00Z",
+        "open_price": "71000",
+        "high_price": "71500",
+        "low_price": "70500",
+        "close_price": "71200",
+        "quantity": "12345",
+        "currency": "KRW",
+        "unit": "shares",
+        "source": "KIS",
+        "venue": "KRX",
+        "adjusted": null,
+        "missing_reason": "unavailable",
+        "basis": "inference"
+      }
+    ]
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "name": "crypto_1m_upstream_error",
+  "source": {
+    "repo": "auto_trader",
+    "commit": "d0b3d3d4322",
+    "reader": "app/services/retro_v1/get_bars.py"
+  },
+  "request": {
+    "symbol": "KRW-BTC",
+    "market": "crypto",
+    "tf": "1m",
+    "from": "2026-01-02",
+    "to": "2026-01-02",
+    "limit": 100,
+    "cursor": null
+  },
+  "store": {
+    "minutes_error": true
+  },
+  "response": {
+    "as_of": "2026-12-21T04:00:00Z",
+    "data_as_of": null,
+    "timezone": "KST",
+    "total": null,
+    "truncated": false,
+    "limit": 100,
+    "cursor": null,
+    "next_cursor": null,
+    "unknowns": [
+      {
+        "field": "data",
+        "reason": "upstream_error"
+      },
+      {
+        "field": "total",
+        "reason": "count_unavailable"
+      }
+    ],
+    "data": []
+  }
+}

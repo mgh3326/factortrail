@@ -26,6 +26,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/collectionusage"
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/criterionresults"
+	"github.com/mgh3326/factortrail/internal/getbars"
 	"github.com/mgh3326/factortrail/internal/mcp"
 	"github.com/mgh3326/factortrail/internal/memo"
 	"github.com/mgh3326/factortrail/internal/observe"
@@ -288,7 +289,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI, barlabReader, usage)
 	}
 	var onCollectionRead func(string, map[string]any)
-	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" {
+	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" || cfg.AutoTraderReads == "db" {
 		onCollectionRead = func(tool string, args map[string]any) {
 			usage.Record("mcp", "endpoint:"+tool, time.Now())
 			for _, table := range mcpReadCollections(tool, args) {
@@ -349,8 +350,10 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.Klines = binancepublic.New()
 		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: mock}
 	}
+	var stored *boarddata.Postgres
 	if cfg.StoredChartDSN != "" {
-		stored, err := boarddata.OpenPostgres(ctx, cfg.StoredChartDSN)
+		var err error
+		stored, err = boarddata.OpenPostgres(ctx, cfg.StoredChartDSN)
 		if err != nil {
 			return nil, err
 		}
@@ -364,6 +367,12 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 			return nil, err
 		}
 		opts.Chart = chart
+	}
+	if cfg.AutoTraderReads == "db" {
+		if stored == nil {
+			return nil, errors.New(config.EnvAutoTraderReads + "=db requires " + config.EnvStoredChartPostgresDSN)
+		}
+		opts.GetBars = getbars.Reader{Store: stored}
 	}
 	mcpHandler, err := mcp.NewHandler(opts)
 	if err != nil {

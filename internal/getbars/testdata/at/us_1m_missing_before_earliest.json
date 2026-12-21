@@ -1,0 +1,116 @@
+{
+  "name": "us_1m_missing_before_earliest",
+  "source": {
+    "repo": "auto_trader",
+    "commit": "d0b3d3d4322",
+    "reader": "app/services/retro_v1/get_bars.py"
+  },
+  "request": {
+    "symbol": "BRK.B",
+    "market": "us",
+    "tf": "1m",
+    "from": "2026-11-25",
+    "to": "2026-11-25",
+    "limit": 100,
+    "cursor": null
+  },
+  "store": {
+    "earliest": "2026-11-25T10:00:00Z",
+    "minutes": [
+      {
+        "time": "2026-11-25T15:00:00Z",
+        "venue": "NYSE",
+        "open": "480.00",
+        "high": "481.00",
+        "low": "479.00",
+        "close": "480.50",
+        "volume": "100.00000000",
+        "source": "YAHOO",
+        "session_segment": "US_REGULAR",
+        "value": "48012.50000000",
+        "retrieved_at": "2026-11-25T15:00:00Z",
+        "batch_id": "live-us-1"
+      },
+      {
+        "time": "2026-11-25T15:01:00Z",
+        "venue": "NYSE",
+        "open": "480.00",
+        "high": "481.00",
+        "low": "479.00",
+        "close": "480.50",
+        "volume": "100.00000000",
+        "source": "YAHOO",
+        "session_segment": "US_REGULAR",
+        "value": null,
+        "retrieved_at": "2026-11-25T15:01:00Z",
+        "batch_id": "us-backfill-1"
+      }
+    ]
+  },
+  "response": {
+    "as_of": "2026-12-21T04:00:00Z",
+    "data_as_of": "2026-11-25T15:01:00Z",
+    "timezone": "KST",
+    "total": 2,
+    "truncated": false,
+    "limit": 100,
+    "cursor": null,
+    "next_cursor": null,
+    "unknowns": [
+      {
+        "field": "data",
+        "reason": "missing_data"
+      },
+      {
+        "field": "data.0.missing_reason",
+        "reason": "not_applicable"
+      },
+      {
+        "field": "data.1.missing_reason",
+        "reason": "not_applicable"
+      }
+    ],
+    "data": [
+      {
+        "symbol": "BRK.B",
+        "market": "us",
+        "time": "2026-11-25T15:00:00Z",
+        "open_price": "480.00",
+        "high_price": "481.00",
+        "low_price": "479.00",
+        "close_price": "480.50",
+        "quantity": "100.00000000",
+        "currency": "USD",
+        "unit": "shares",
+        "source": "YAHOO",
+        "venue": "NYSE",
+        "adjusted": false,
+        "missing_reason": null,
+        "basis": "inference",
+        "session_segment": "US_REGULAR",
+        "value": "48012.50000000",
+        "first_received_at": "2026-11-25T15:00:00Z"
+      },
+      {
+        "symbol": "BRK.B",
+        "market": "us",
+        "time": "2026-11-25T15:01:00Z",
+        "open_price": "480.00",
+        "high_price": "481.00",
+        "low_price": "479.00",
+        "close_price": "480.50",
+        "quantity": "100.00000000",
+        "currency": "USD",
+        "unit": "shares",
+        "source": "YAHOO",
+        "venue": "NYSE",
+        "adjusted": false,
+        "missing_reason": null,
+        "basis": "inference",
+        "session_segment": "US_REGULAR",
+        "value_reason": "unavailable",
+        "first_received_reason": "unavailable"
+      }
+    ]
+  }
+}
