@@ -1243,6 +1243,20 @@ text content, without change: a decimal string such as `"1.2300"` stays a
 string, an integer above 2^53 is not rounded, a trailing zero in a JSON number
 is kept and `null` stays `null`.
 
+### 모의 거래 DB 읽기 활성화 전 점검
+
+1. 전환 전에는 `FACTORTRAIL_AUTOTRADER_READS=http`를 명시합니다. 이 값을
+   비워 두면 `FACTORTRAIL_BOARD_POSTGRES_DSN`이 설정된 경우 DB가 선택됩니다.
+2. retro 서비스가 사용할 `FACTORTRAIL_BOARD_POSTGRES_DSN`으로
+   `factortrail preflight`를 실행합니다. 명령은 소스 스위치와 관계없이
+   해당 로그인으로 `review.mock_strategy_orders`와
+   `review.zone_ladder_mock_candidates`에서 운영 쿼리의 컬럼을 지정한
+   0행 SELECT를 실행합니다. `preflight ok`와 종료 코드 0을 확인합니다.
+   권한 오류에 표시된 테이블과 컬럼은 권한 담당자에게 전달하고 점검을 다시 실행합니다.
+3. 점검이 통과하면 retro 서비스의 소스를 `db`로 전환하고 `GET /healthz`의
+   빈 200 응답을 확인합니다. DB mock reader가 활성화된 동안 점검에 실패하면
+   빈 503을 반환합니다. HTTP로 롤백하면 기존의 빈 200 응답으로 돌아갑니다.
+
 ### 실시간 보유 종목
 
 `holdings`는 `FACTORTRAIL_RETRO_BASE_URL`의 호스트에서

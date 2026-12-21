@@ -43,10 +43,17 @@ func withSavepoint[T any](ctx context.Context, tx pgx.Tx, fn func(pgx.Tx) (T, er
 	return value, nil
 }
 
-const orderColumns = `o.id, o.strategy_id, o.venue, o.account_ref, o.episode_id,
+// These projections include the columns used by the mock queries' filters,
+// grouping and ordering. CheckMockReads uses the same projections.
+const (
+	orderTable       = "review.mock_strategy_orders o"
+	candidateTable   = "review.zone_ladder_mock_candidates c"
+	candidateColumns = "c.account_ref, c.candidate_key, c.symbol, c.active, c.payload::text"
+	orderColumns     = `o.id, o.strategy_id, o.venue, o.account_ref, o.episode_id,
 o.symbol, o.side, o.qty::text, o.notional::text, o.client_order_id,
 o.broker_order_id, o.status, o.opened_at, o.closed_at,
 o.entry_price::text, o.exit_price::text, o.realized_pnl::text, o.meta::text`
+)
 
 func readOrders(ctx context.Context, tx pgx.Tx, strategy, venue *string, capped bool) ([]*mockOrder, error) {
 	var where []string
@@ -59,7 +66,7 @@ func readOrders(ctx context.Context, tx pgx.Tx, strategy, venue *string, capped 
 		args = append(args, *venue)
 		where = append(where, fmt.Sprintf("o.venue = $%d", len(args)))
 	}
-	query := `SELECT ` + orderColumns + ` FROM review.mock_strategy_orders o`
+	query := `SELECT ` + orderColumns + ` FROM ` + orderTable
 	if len(where) > 0 {
 		query += ` WHERE ` + strings.Join(where, ` AND `)
 	}
@@ -133,11 +140,10 @@ func queryOrders(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]*
 }
 
 func readCandidates(ctx context.Context, tx pgx.Tx, onlyReferenced bool) ([]*zoneCandidate, error) {
-	query := `SELECT c.account_ref, c.candidate_key, c.symbol, c.active, c.payload::text
-FROM review.zone_ladder_mock_candidates c`
+	query := `SELECT ` + candidateColumns + ` FROM ` + candidateTable
 	if onlyReferenced {
 		query += ` WHERE EXISTS (
-  SELECT 1 FROM review.mock_strategy_orders o
+  SELECT 1 FROM ` + orderTable + `
   WHERE o.strategy_id = '` + zoneStrategy + `' AND o.venue = '` + zoneVenue + `'
     AND o.account_ref = c.account_ref AND o.episode_id = c.candidate_key)`
 	}
@@ -261,7 +267,7 @@ func readExperimentHeaders(ctx context.Context, tx pgx.Tx, strategy *string) ([]
   count(*) FILTER (WHERE o.status IN ('filled', 'partially_filled', 'closed'))::bigint,
   count(*) FILTER (WHERE o.status IN ('sending', 'uncertain'))::bigint,
   max(coalesce(o.closed_at, o.opened_at)) AS last_at
-FROM review.mock_strategy_orders o`
+FROM ` + orderTable
 	var args []any
 	if strategy != nil {
 		args = append(args, *strategy)
@@ -302,7 +308,7 @@ func readOrdersForGroups(ctx context.Context, tx pgx.Tx, groups []experimentGrou
 		args = append(args, g.strategyID, g.venue)
 		where = append(where, fmt.Sprintf("(o.strategy_id = $%d AND o.venue = $%d)", len(args)-1, len(args)))
 	}
-	query := `SELECT ` + orderColumns + ` FROM review.mock_strategy_orders o WHERE ` +
+	query := `SELECT ` + orderColumns + ` FROM ` + orderTable + ` WHERE ` +
 		strings.Join(where, " OR ") + ` ORDER BY o.id LIMIT ` + fmt.Sprintf("%d", maxExperimentEvidenceRows+1)
 	return queryOrders(ctx, tx, query, args...)
 }
