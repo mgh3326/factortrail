@@ -106,6 +106,15 @@ func openBoardReadersForTest(t *testing.T, cfg config.Config) (func(), *boarddat
 	return closeReaders, db, err
 }
 
+func TestRetroExplicitDBWithoutDSNFallsBackToHTTP(t *testing.T) {
+	cfg := config.Config{Profile: "retro", AutoTraderReads: "db"}
+	h, err := newHandler(context.Background(), cfg, slog.New(slog.DiscardHandler),
+		observe.NewMetrics(), nil, health, nil)
+	if err != nil || h == nil {
+		t.Fatalf("retro db without DSN = %v, %v; want HTTP fallback without refusal", h, err)
+	}
+}
+
 func TestRetroDBModeDoesNotCheckBoardBarlabReader(t *testing.T) {
 	cfg := config.Config{
 		Profile:         "retro",

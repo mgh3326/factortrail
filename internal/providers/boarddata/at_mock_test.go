@@ -164,6 +164,7 @@ func TestZoneLadderCandidateAndJournalTradesProduceClosedPnL(t *testing.T) {
 	sell.ClientOrderID = "zl-sell-synthetic"
 	sell.BrokerOrderID = strptr("SYNTH-ZONE-SELL-2")
 	sell.Status = "closed"
+	sell.ClosedAt = timeptr(time.Date(2026, 1, 2, 15, 31, 5, 0, time.UTC))
 	sell.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"t1","side":"sell","qty":"2.997","price":"110","tif":"GTC"},"zone_evidence":{"order_id":"SYNTH-ZONE-SELL-2","status":"FILLED","trades":[{"id":"TRADE-2","qty":"2.997","price":"110","time_ms":1767367860000,"base_fee":"0"}]}}`)
 	candidate := &zoneCandidate{
 		AccountRef:   buy.AccountRef,
@@ -182,8 +183,9 @@ func TestZoneLadderCandidateAndJournalTradesProduceClosedPnL(t *testing.T) {
 	if row["entry_price"] != "100" || row["exit_price"] != "110" || row["realized_pnl_amount"] != "29.67" {
 		t.Fatalf("zone prices/pnl = %v %v %v, want 100 110 29.67", row["entry_price"], row["exit_price"], row["realized_pnl_amount"])
 	}
-	if row["currency"] != "USDT" || row["opened_at"] != "2026-01-02T14:31:00Z" || row["closed_at"] != "2026-01-02T15:31:00Z" {
-		t.Fatalf("zone times/currency = %v %v %v", row["currency"], row["opened_at"], row["closed_at"])
+	if row["currency"] != "USDT" || row["opened_at"] != "2026-01-02T14:31:00Z" ||
+		row["closed_at"] != "2026-01-02T15:31:05Z" || row["fill_time"] != "2026-01-02T15:31:00Z" {
+		t.Fatalf("zone times/currency = %v %v %v %v", row["currency"], row["opened_at"], row["closed_at"], row["fill_time"])
 	}
 	if row["fill_time_basis"] != "broker_activity_time" {
 		t.Fatalf("fill_time_basis = %v", row["fill_time_basis"])
@@ -535,10 +537,20 @@ func TestMockExperimentsAggregatesLegCountsAndCorrectedEpisodePnL(t *testing.T) 
 	if unpricedRow["episode_pnl_amount"] != nil {
 		t.Fatalf("unpriced pnl = %v, want null", unpricedRow["episode_pnl_amount"])
 	}
-	// The null pnl is explained by an unknown at its dotted path.
+	// The null pnl is explained by an unknown at its exact dotted path.
+	unpricedIndex := -1
+	for i, row := range data {
+		if row["strategy_id"] == "SYN_UNPRICED" {
+			unpricedIndex = i
+		}
+	}
+	if unpricedIndex < 0 {
+		t.Fatalf("SYN_UNPRICED row missing: %+v", data)
+	}
 	raw, _ := json.Marshal(res)
-	if !strings.Contains(string(raw), `"field":"data.2.episode_pnl_amount"`) && !strings.Contains(string(raw), `"field":"data.1.episode_pnl_amount"`) {
-		t.Fatalf("unpriced unknown not explained: %s", raw)
+	wantUnknown := fmt.Sprintf(`"field":"data.%d.episode_pnl_amount","reason":"incomplete_evidence"`, unpricedIndex)
+	if !strings.Contains(string(raw), wantUnknown) {
+		t.Fatalf("unpriced unknown path missing %s: %s", wantUnknown, raw)
 	}
 }
 
@@ -682,6 +694,12 @@ func TestExponentNotationParsesExactlyAndRendersFixedPoint(t *testing.T) {
 	}
 	if _, ok := canonicalDecimal("1E-101"); ok {
 		t.Fatal("exponent beyond bound accepted")
+	}
+	if _, ok := canonicalDecimal(strings.Repeat("1", maxDecimalDigits+1)); ok {
+		t.Fatal("mantissa beyond bound accepted")
+	}
+	if _, ok := canonicalDecimal("1." + strings.Repeat("0", maxDecimalScale) + "1E-101"); ok {
+		t.Fatal("resulting scale beyond bound accepted")
 	}
 	// A level-plan net_qty in exponent form must not fall back to gross qty.
 	t0 := time.Date(2026, 1, 2, 14, 30, 0, 0, time.UTC)

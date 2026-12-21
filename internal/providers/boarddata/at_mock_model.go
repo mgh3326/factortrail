@@ -90,6 +90,10 @@ type snapshot struct {
 	candidatesOK bool
 	candQueried  bool
 	candReason   string
+	paged        bool
+	pageEpisodes []episodeView
+	pageTotal    *int
+	pageHasMore  bool
 }
 
 type legView struct {
@@ -352,14 +356,22 @@ func isZoneRow(r *mockOrder) bool {
 	return object
 }
 
+func identityKey(parts ...string) string {
+	var b strings.Builder
+	for _, part := range parts {
+		fmt.Fprintf(&b, "%d:%s", len(part), part)
+	}
+	return b.String()
+}
+
 func levelPlanKey(r *mockOrder) string {
 	planID, hasPlan := metaString(r.Meta, "plan_id")
 	version, hasVersion := metaString(r.Meta, "plan_version")
 	arm, _ := metaString(r.Meta, "arm")
 	if hasPlan && hasVersion {
-		return strings.Join([]string{"level_plan", r.StrategyID, r.Venue, r.AccountRef, r.Symbol, planID, version, arm}, "|")
+		return identityKey("level_plan", r.StrategyID, r.Venue, r.AccountRef, r.Symbol, planID, version, arm)
 	}
-	return strings.Join([]string{"level_plan", r.StrategyID, r.Venue, r.AccountRef, r.EpisodeID, arm}, "|")
+	return identityKey("level_plan", r.StrategyID, r.Venue, r.AccountRef, r.EpisodeID, arm)
 }
 
 func buildEpisodes(snap *snapshot) []episodeView {
@@ -974,7 +986,7 @@ func timeFromMs(ms int64) *time.Time {
 }
 
 func zoneRefKey(account, episodeID string) string {
-	return zoneStrategy + "|" + zoneVenue + "|" + account + "|" + episodeID
+	return identityKey(zoneStrategy, zoneVenue, account, episodeID)
 }
 
 func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
@@ -1008,7 +1020,7 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 	sellQty := zeroRat()
 	sellFees := zeroRat()
 	sellProceeds := zeroRat()
-	var firstBuyTime, lastBuyTime, lastSellTime *time.Time
+	var firstBuyTime, lastBuyTime, lastSellFillTime, lastSellClosedAt *time.Time
 
 	collect := func(rows []*mockOrder, side string) {
 		for _, r := range rows {
@@ -1024,6 +1036,12 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 			if !ok || len(trades) == 0 {
 				missingEvidence = true
 				continue
+			}
+			if side == "sell" && r.ClosedAt != nil {
+				if lastSellClosedAt == nil || r.ClosedAt.After(*lastSellClosedAt) {
+					t := *r.ClosedAt
+					lastSellClosedAt = &t
+				}
 			}
 			for _, t := range trades {
 				if side == "buy" {
@@ -1044,8 +1062,8 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 						if lastBuyTime == nil || ts.After(*lastBuyTime) {
 							lastBuyTime = ts
 						}
-					} else if lastSellTime == nil || ts.After(*lastSellTime) {
-						lastSellTime = ts
+					} else if lastSellFillTime == nil || ts.After(*lastSellFillTime) {
+						lastSellFillTime = ts
 					}
 				}
 			}
@@ -1153,9 +1171,9 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 			view.RealizedPnL = &out
 			view.PnLKnown = true
 		}
-		view.ClosedAt = lastSellTime
-		if lastSellTime != nil {
-			view.FillTime = lastSellTime
+		view.ClosedAt = lastSellClosedAt
+		if lastSellFillTime != nil {
+			view.FillTime = lastSellFillTime
 			view.FillTimeBasis = "broker_activity_time"
 		}
 	} else if lastBuyTime != nil {

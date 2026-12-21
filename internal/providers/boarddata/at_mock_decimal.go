@@ -9,7 +9,11 @@ import (
 
 var decimalPattern = regexp.MustCompile(`^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 
-const maxDecimalExponent = 100
+const (
+	maxDecimalDigits   = 64
+	maxDecimalExponent = 100
+	maxDecimalScale    = 100
+)
 
 // parseDecimal reads an exact decimal string, including bounded exponent
 // notation emitted by Python str(Decimal), without ever using float64.
@@ -38,7 +42,11 @@ func parseDecimal(value string) (*big.Rat, bool) {
 		intPart, fracPart = s[:dot], s[dot+1:]
 	}
 	digits := intPart + fracPart
-	if digits == "" {
+	if digits == "" || len(digits) > maxDecimalDigits {
+		return nil, false
+	}
+	scale := len(fracPart) - exponent
+	if scale > maxDecimalScale || scale < -maxDecimalExponent {
 		return nil, false
 	}
 	coefficient := new(big.Int)
@@ -48,7 +56,6 @@ func parseDecimal(value string) (*big.Rat, bool) {
 	if negative {
 		coefficient.Neg(coefficient)
 	}
-	scale := len(fracPart) - exponent
 	ten := big.NewInt(10)
 	if scale >= 0 {
 		denominator := new(big.Int).Exp(ten, big.NewInt(int64(scale)), nil)

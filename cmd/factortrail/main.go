@@ -252,22 +252,20 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		usage = usages[0]
 	}
 	var barlabReader *barlab.Reader
-	if cfg.AutoTraderReads == "db" {
+	if cfg.AutoTraderReads == "db" && cfg.Profile == config.BoardProfile {
 		if cfg.BoardData.PostgresDSN == "" {
 			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
 		}
 		if boardRSI == nil {
 			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
 		}
-		if cfg.Profile == config.BoardProfile {
-			barlabReader = barlab.NewReader(boardRSI.Pool())
-			checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			err := barlabReader.Check(checkCtx)
-			cancel()
-			if err != nil {
-				barlabReader.Close()
-				return nil, err
-			}
+		barlabReader = barlab.NewReader(boardRSI.Pool())
+		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := barlabReader.Check(checkCtx)
+		cancel()
+		if err != nil {
+			barlabReader.Close()
+			return nil, err
 		}
 	}
 	if cfg.Profile == config.BoardProfile {

@@ -165,10 +165,52 @@ FROM review.zone_ladder_mock_candidates c`
 	return out, nil
 }
 
-func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string) (*snapshot, error) {
+func candidateOnlySQL(wherePrefix bool) string {
+	query := `FROM review.zone_ladder_mock_candidates c WHERE NOT EXISTS (
+  SELECT 1 FROM review.mock_strategy_orders o
+  WHERE o.strategy_id = '` + zoneStrategy + `' AND o.venue = '` + zoneVenue + `'
+    AND o.account_ref = c.account_ref AND o.episode_id = c.candidate_key)`
+	return query
+}
+
+func readCandidateOnlyCount(ctx context.Context, tx pgx.Tx) (int, error) {
+	var count int64
+	if err := tx.QueryRow(ctx, `SELECT count(*)::bigint `+candidateOnlySQL(false)).Scan(&count); err != nil {
+		return 0, err
+	}
+	return int(count), nil
+}
+
+func readCandidateOnlyPage(ctx context.Context, tx pgx.Tx, limit, offset int) ([]*zoneCandidate, error) {
+	query := `SELECT c.account_ref, c.candidate_key, c.symbol, c.active, c.payload::text ` +
+		candidateOnlySQL(false) + ` ORDER BY c.account_ref, c.candidate_key LIMIT $1 OFFSET $2`
+	rows, err := tx.Query(ctx, query, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*zoneCandidate
+	for rows.Next() {
+		c := &zoneCandidate{}
+		var payloadText pgtype.Text
+		if err := rows.Scan(&c.AccountRef, &c.CandidateKey, &c.Symbol, &c.Active, &payloadText); err != nil {
+			return nil, err
+		}
+		if payloadText.Valid {
+			c.Payload = decodeJSONMap(payloadText.String)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string, offset, limit int) (*snapshot, error) {
 	candidatesAllowed := (strategy == nil || *strategy == zoneStrategy) &&
 		(venue == nil || *venue == zoneVenue)
-	snap := &snapshot{ordersOK: true, candidatesOK: true}
+	snap := &snapshot{ordersOK: true, candidatesOK: true, paged: true}
 	err := p.readAT(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		orders, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
 			return readOrders(ctx, sp, strategy, venue, true)
@@ -176,15 +218,24 @@ func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string) 
 		if err != nil {
 			snap.ordersOK = false
 			snap.ordersReason = sourceErrorReason(err)
-		} else if len(orders) > maxSourceRows {
-			snap.ordersCap = true
-		} else {
-			snap.orders = orders
+			return nil
 		}
-		if candidatesAllowed {
+		if len(orders) > maxSourceRows {
+			snap.ordersCap = true
+			return nil
+		}
+		snap.orders = orders
+		hasZone := false
+		for _, o := range orders {
+			if isZoneRow(o) {
+				hasZone = true
+				break
+			}
+		}
+		if candidatesAllowed && hasZone {
 			snap.candQueried = true
 			cands, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*zoneCandidate, error) {
-				return readCandidates(ctx, sp, false)
+				return readCandidates(ctx, sp, true)
 			})
 			if err != nil {
 				snap.candidatesOK = false
@@ -193,12 +244,84 @@ func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string) 
 				snap.candidates = cands
 			}
 		}
+		journalSnap := &snapshot{orders: orders, candidates: snap.candidates, candidatesOK: snap.candidatesOK}
+		journalEpisodes := buildEpisodes(journalSnap)
+
+		if !candidatesAllowed {
+			total := len(journalEpisodes)
+			start := minInt(offset, total)
+			end := minInt(start+limit, total)
+			snap.pageEpisodes = journalEpisodes[start:end]
+			snap.pageTotal = &total
+			snap.pageHasMore = end < total
+			return nil
+		}
+		if snap.candQueried && !snap.candidatesOK {
+			start := minInt(offset, len(journalEpisodes))
+			end := minInt(start+limit, len(journalEpisodes))
+			snap.pageEpisodes = journalEpisodes[start:end]
+			snap.pageTotal = nil
+			snap.pageHasMore = end < len(journalEpisodes)
+			return nil
+		}
+		snap.candQueried = true
+		candidateOnlyCount, err := withSavepoint(ctx, tx, func(sp pgx.Tx) (int, error) {
+			return readCandidateOnlyCount(ctx, sp)
+		})
+		if err != nil {
+			snap.candidatesOK = false
+			snap.candReason = sourceErrorReason(err)
+			start := minInt(offset, len(journalEpisodes))
+			end := minInt(start+limit, len(journalEpisodes))
+			snap.pageEpisodes = journalEpisodes[start:end]
+			snap.pageTotal = nil
+			snap.pageHasMore = end < len(journalEpisodes)
+			return nil
+		}
+		total := len(journalEpisodes) + candidateOnlyCount
+		start := minInt(offset, len(journalEpisodes))
+		end := minInt(offset+limit, len(journalEpisodes))
+		if start > end {
+			start = end
+		}
+		page := append([]episodeView(nil), journalEpisodes[start:end]...)
+		remaining := limit - len(page)
+		candidateOffset := offset - len(journalEpisodes)
+		if candidateOffset < 0 {
+			candidateOffset = 0
+		}
+		if remaining > 0 && candidateOffset < candidateOnlyCount {
+			cands, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*zoneCandidate, error) {
+				return readCandidateOnlyPage(ctx, sp, remaining, candidateOffset)
+			})
+			if err != nil {
+				snap.candidatesOK = false
+				snap.candReason = sourceErrorReason(err)
+				snap.pageEpisodes = page
+				snap.pageTotal = nil
+				snap.pageHasMore = end < len(journalEpisodes)
+				return nil
+			}
+			for _, cand := range cands {
+				page = append(page, buildCandidateOnlyEpisode(cand))
+			}
+		}
+		snap.pageEpisodes = page
+		snap.pageTotal = &total
+		snap.pageHasMore = offset+len(page) < total
 		return nil
 	})
 	if err != nil {
 		return nil, scoringReadError(ctx, err)
 	}
 	return snap, nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 type experimentGroupHeader struct {
@@ -211,16 +334,20 @@ type experimentGroupHeader struct {
 	lastAt     *time.Time
 }
 
+const maxExperimentEvidenceRows = 5000
+
 type experimentPageSnapshot struct {
-	headers      []experimentGroupHeader
-	orders       []*mockOrder
-	candidates   []*zoneCandidate
-	ordersOK     bool
-	ordersReason string
-	candidatesOK bool
-	candQueried  bool
-	candReason   string
-	dataAsOf     *time.Time
+	headers        []experimentGroupHeader
+	pageHeaders    []experimentGroupHeader
+	evidenceCapped bool
+	orders         []*mockOrder
+	candidates     []*zoneCandidate
+	ordersOK       bool
+	ordersReason   string
+	candidatesOK   bool
+	candQueried    bool
+	candReason     string
+	dataAsOf       *time.Time
 }
 
 func readExperimentHeaders(ctx context.Context, tx pgx.Tx, strategy *string) ([]experimentGroupHeader, error) {
@@ -272,7 +399,7 @@ func readOrdersForGroups(ctx context.Context, tx pgx.Tx, groups []experimentGrou
 		where = append(where, fmt.Sprintf("(o.strategy_id = $%d AND o.venue = $%d)", len(args)-1, len(args)))
 	}
 	query := `SELECT ` + orderColumns + ` FROM review.mock_strategy_orders o WHERE ` +
-		strings.Join(where, " OR ") + ` ORDER BY o.id`
+		strings.Join(where, " OR ") + ` ORDER BY o.id LIMIT ` + fmt.Sprintf("%d", maxExperimentEvidenceRows+1)
 	return queryOrders(ctx, tx, query, args...)
 }
 
@@ -306,6 +433,7 @@ func (p *Postgres) loadExperimentsPage(ctx context.Context, strategy *string, of
 			end = len(headers)
 		}
 		pageGroups := headers[start:end]
+		snap.pageHeaders = pageGroups
 		if len(pageGroups) > 0 {
 			orders, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
 				return readOrdersForGroups(ctx, sp, pageGroups)
@@ -315,7 +443,11 @@ func (p *Postgres) loadExperimentsPage(ctx context.Context, strategy *string, of
 				snap.ordersReason = sourceErrorReason(err)
 				return nil
 			}
-			snap.orders = orders
+			if len(orders) > maxExperimentEvidenceRows {
+				snap.evidenceCapped = true
+			} else {
+				snap.orders = orders
+			}
 		}
 		hasZone := false
 		for _, g := range pageGroups {
@@ -370,7 +502,7 @@ func (p *Postgres) MockRoundTrips(ctx context.Context, params *autotrader.MockRo
 	if callErr != nil {
 		return nil, callErr
 	}
-	snap, err := p.loadRoundTrips(ctx, strategy, venue)
+	snap, err := p.loadRoundTrips(ctx, strategy, venue, offset, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -416,6 +548,10 @@ func renderRoundTrips(snap *snapshot, limit int, cursor *string, offset int, dig
 	if snap.candQueried && !snap.candidatesOK {
 		sources.note("source.zone_ladder_mock_candidates", snap.candReason)
 	}
+	if snap.paged {
+		return buildEpisodeEnvelope(asOf, latestDataTime(snap.orders), snap.pageEpisodes,
+			snap.pageTotal, limit, cursor, digest, offset, snap.pageHasMore, sources)
+	}
 	episodes := buildEpisodes(snap)
 	var total *int
 	if !snap.candQueried || snap.candidatesOK {
@@ -423,6 +559,60 @@ func renderRoundTrips(snap *snapshot, limit int, cursor *string, offset int, dig
 		total = &n
 	}
 	return buildPage(asOf, latestDataTime(snap.orders), episodes, total, limit, cursor, digest, offset, sources)
+}
+
+func buildEpisodeEnvelope(
+	asOf time.Time,
+	dataAsOf *time.Time,
+	page []episodeView,
+	total *int,
+	limit int,
+	cursor *string,
+	digest string,
+	offset int,
+	hasMore bool,
+	sources *unknownList,
+) autotrader.Result {
+	unknowns := newUnknowns()
+	for _, item := range sources.items {
+		unknowns.note(item["field"], item["reason"])
+	}
+	if total == nil {
+		unknowns.note("total", reasonCountUnavail)
+	}
+	data := make([]map[string]any, 0, len(page))
+	for i, ep := range page {
+		row := ep.rowMap()
+		if ep.State == "closed" && ep.Reason == "" {
+			for name, value := range row {
+				if value != nil {
+					continue
+				}
+				reason := reasonMissingData
+				if name == "reason" || name == "missing_reason" {
+					reason = reasonNotApplicable
+				}
+				unknowns.note(fmt.Sprintf("data.%d.%s", i, name), reason)
+			}
+		}
+		data = append(data, row)
+	}
+	var nextCursor any
+	if hasMore && len(page) > 0 {
+		nextCursor = encodeCursor(offset+len(page), digest)
+	}
+	return autotrader.Result{
+		"as_of":       asOf.UTC().Format(time.RFC3339Nano),
+		"data_as_of":  isoTime(dataAsOf),
+		"timezone":    timezoneName,
+		"total":       nullableInt(total),
+		"truncated":   hasMore,
+		"limit":       limit,
+		"cursor":      nullableStringPtr(cursor),
+		"next_cursor": nextCursor,
+		"unknowns":    unknowns.items,
+		"data":        data,
+	}
 }
 
 type experimentAgg struct {
@@ -605,12 +795,29 @@ func renderExperimentPage(snap *experimentPageSnapshot, limit int, cursor *strin
 	if snap.candQueried && !snap.candidatesOK {
 		sources.note("source.zone_ladder_mock_candidates", snap.candReason)
 	}
-	pageSnap := &snapshot{
-		orders: snap.orders, candidates: snap.candidates,
-		ordersOK: true, candidatesOK: snap.candidatesOK,
-		candQueried: snap.candQueried,
+	var exps []experimentView
+	if snap.evidenceCapped {
+		exps = make([]experimentView, 0, len(snap.pageHeaders))
+		for _, h := range snap.pageHeaders {
+			exps = append(exps, experimentView{
+				strategyID: h.strategyID,
+				venue:      h.venue,
+				planned:    int(h.planned),
+				sent:       int(h.sent),
+				filled:     int(h.filled),
+				uncertain:  int(h.uncertain),
+				pnlMissing: reasonIncomplete,
+			})
+		}
+		sortExperiments(exps)
+	} else {
+		pageSnap := &snapshot{
+			orders: snap.orders, candidates: snap.candidates,
+			ordersOK: true, candidatesOK: snap.candidatesOK,
+			candQueried: snap.candQueried,
+		}
+		exps = buildExperiments(pageSnap)
 	}
-	exps := buildExperiments(pageSnap)
 	if snap.candQueried && !snap.candidatesOK {
 		markZonePnlUnknown(exps)
 	}
