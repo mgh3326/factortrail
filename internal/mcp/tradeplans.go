@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -42,8 +43,11 @@ func planBars(retro Retro, klines KlineReader) plancontext.Bars {
 			var stored map[time.Time]chartBarOut
 			var incomplete bool
 			stored, _, incomplete, err = storedUpbitBars(ctx, retro, sym.ATSymbol, tf, predictions.Timeframes[tf], closedThrough, count)
-			if err == nil && incomplete && missingRequiredUpbitOpens(stored, closedThrough, predictions.Timeframes[tf], count) {
-				return nil, toolErr(codeUpstream, "AT bars could not be read")
+			if err != nil {
+				return nil, &plancontext.RetryableBarError{Err: err}
+			}
+			if incomplete && missingRequiredUpbitOpens(stored, closedThrough, predictions.Timeframes[tf], count) {
+				return nil, &plancontext.RetryableBarError{Err: toolErr(codeUpstream, "AT bars could not be read")}
 			}
 			rows = newestChartBars(stored, count)
 		case "BINANCE":
@@ -52,6 +56,9 @@ func planBars(retro Retro, klines KlineReader) plancontext.Bars {
 			}
 			source = "binance_public"
 			rows, err = binanceBarsUntil(ctx, klines, sym.Ticker, tf, cutoff, count)
+			if err != nil {
+				return nil, &plancontext.RetryableBarError{Err: err}
+			}
 		default:
 			return nil, toolErr(codeUnsupportedSymbol, "no bar source for the symbol")
 		}
@@ -176,6 +183,10 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 		}
 		snapshot, err := builder.Build(buildCtx, p)
 		if err != nil {
+			var retry *plancontext.RetryableBarError
+			if errors.As(err, &retry) {
+				return nil, nil, toolErr(codeUpstream, "the context bar read failed; retry")
+			}
 			return nil, nil, toolErr(codeInvalidArgument, "the context snapshot could not be built")
 		}
 		p.Context = snapshot

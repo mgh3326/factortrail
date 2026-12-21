@@ -3,8 +3,15 @@ package autotrader
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 )
+
+// ErrBarWindowIncomplete marks a cutoff read whose get_bars page hit the
+// stored row cap or reported incomplete evidence; the caller must narrow the
+// date window.
+var ErrBarWindowIncomplete = errors.New("get_bars evidence is incomplete; narrow the date window")
 
 type StoredBarReader interface {
 	GetBars(context.Context, *GetBarsParams) (Result, error)
@@ -47,6 +54,10 @@ func ReadRetrospectiveMinutes(ctx context.Context, reader StoredBarReader, param
 	for _, unknown := range envelope.Unknowns {
 		if unknown.Field == "data" && (unknown.Reason == "upstream_error" || unknown.Reason == "unavailable") {
 			return RetrospectiveMinutes{}, &CallError{Code: ErrorCodeUpstreamUnavailable}
+		}
+		if (unknown.Field == "data" && unknown.Reason == "incomplete_evidence") ||
+			(unknown.Field == "total" && unknown.Reason == "count_unavailable") {
+			return RetrospectiveMinutes{}, fmt.Errorf("%w: %w", &CallError{Code: ErrorCodeValidationError}, ErrBarWindowIncomplete)
 		}
 	}
 	cursor, _ := result["next_cursor"].(string)

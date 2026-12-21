@@ -72,6 +72,14 @@ type Snapshot struct {
 	MarketTemperature  Part `json:"market_temperature"`
 }
 
+// RetryableBarError marks a bar-read failure that must escape Build so a
+// mutation boundary (trade_plan_record) refuses to store a degraded snapshot.
+type RetryableBarError struct{ Err error }
+
+func (e *RetryableBarError) Error() string { return e.Err.Error() }
+
+func (e *RetryableBarError) Unwrap() error { return e.Err }
+
 // Bar is one closed bar with its traded volume, a decimal string.
 type Bar struct {
 	OpenAt, CloseAt time.Time
@@ -107,7 +115,11 @@ func (b Builder) Build(ctx context.Context, p predictions.TradePlan) (json.RawMe
 		return nil, err
 	}
 	s := Snapshot{Version: Version, AsOf: p.PublishedAt.UTC(), CapturedAt: now().UTC()}
-	s.Volume = b.volume(ctx, sym, p.TF, p.PublishedAt.UTC())
+	volume, err := b.volume(ctx, sym, p.TF, p.PublishedAt.UTC())
+	if err != nil {
+		return nil, err
+	}
+	s.Volume = volume
 	s.MarketTemperature = Part{Unavailable: ReasonNotInAPI}
 	api := b.apiParts(ctx, sym, p.PublishedAt.UTC())
 	s.FundingRate, s.OpenInterest = api.funding, api.openInterest
@@ -115,34 +127,41 @@ func (b Builder) Build(ctx context.Context, p predictions.TradePlan) (json.RawMe
 	return json.Marshal(s)
 }
 
-func (b Builder) volume(ctx context.Context, sym predictionscore.Symbol, tf string, asOf time.Time) Part {
+func (b Builder) volume(ctx context.Context, sym predictionscore.Symbol, tf string, asOf time.Time) (Part, error) {
 	if b.Bars == nil {
-		return Part{Unavailable: ReasonNoBars}
+		return Part{Unavailable: ReasonNoBars}, nil
 	}
 	bars, err := b.Bars(ctx, sym, tf, asOf, 21)
-	if err != nil || len(bars) == 0 {
-		return Part{Unavailable: ReasonNoBars}
+	if err != nil {
+		var retry *RetryableBarError
+		if errors.As(err, &retry) {
+			return Part{}, retry
+		}
+		return Part{Unavailable: ReasonNoBars}, nil
+	}
+	if len(bars) == 0 {
+		return Part{Unavailable: ReasonNoBars}, nil
 	}
 	if len(bars) < 21 {
-		return Part{Unavailable: ReasonFewBars}
+		return Part{Unavailable: ReasonFewBars}, nil
 	}
 	bars = bars[len(bars)-21:]
 	last := bars[20]
 	step := predictions.Timeframes[tf]
 	if asOf.Sub(last.CloseAt) >= step {
-		return Part{Unavailable: ReasonStaleBar}
+		return Part{Unavailable: ReasonStaleBar}, nil
 	}
 	sum := new(big.Rat)
 	for i, bar := range bars {
 		if bar.Partial {
-			return Part{Unavailable: ReasonPartialBar}
+			return Part{Unavailable: ReasonPartialBar}, nil
 		}
 		if i > 0 && !bar.OpenAt.Equal(bars[i-1].OpenAt.Add(step)) {
-			return Part{Unavailable: ReasonNoBars}
+			return Part{Unavailable: ReasonNoBars}, nil
 		}
 		v, ok := new(big.Rat).SetString(bar.Volume)
 		if !ok || v.Sign() < 0 {
-			return Part{Unavailable: ReasonNoBars}
+			return Part{Unavailable: ReasonNoBars}, nil
 		}
 		if i < 20 {
 			sum.Add(sum, v)
@@ -150,7 +169,7 @@ func (b Builder) volume(ctx context.Context, sym predictionscore.Symbol, tf stri
 	}
 	avg := new(big.Rat).Quo(sum, big.NewRat(20, 1))
 	if avg.Sign() == 0 {
-		return Part{Unavailable: ReasonZeroAverage}
+		return Part{Unavailable: ReasonZeroAverage}, nil
 	}
 	lastV, _ := new(big.Rat).SetString(last.Volume)
 	closeAt := last.CloseAt.UTC()
@@ -161,7 +180,7 @@ func (b Builder) volume(ctx context.Context, sym predictionscore.Symbol, tf stri
 			"last_volume": last.Volume, "avg_20": avg.FloatString(8),
 			"ratio": new(big.Rat).Quo(lastV, avg).FloatString(6), "bar_open_at": last.OpenAt.UTC().Format(time.RFC3339),
 		},
-	}
+	}, nil
 }
 
 type apiResult struct {

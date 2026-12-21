@@ -60,7 +60,7 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_RETRO_BASE_URL` | env only | base URL of the auto_trader `retro/v1` API (`http` or `https`, host only, no user info, query or fragment) |
 | `FACTORTRAIL_RETRO_TOKEN_FILE` | env only | path of the file that holds the upstream read token |
 | `FACTORTRAIL_AUTOTRADER_READS` | env only | `http` 또는 `db` (보드 프로필에서 보드 PostgreSQL 설정 시 기본 `db`, 그 외 `http`). `db`이면 `get_bars`가 AT HTTP 대신 fillwire chart-api와 읽기 전용 Postgres로 봉을 읽습니다. 자세한 내용은 [get_bars 직접 읽기](#get_bars-직접-읽기-autotrader_reads)를 보세요 |
-| `FACTORTRAIL_STORED_CHART_POSTGRES_DSN` | env only | optional read-only Postgres URL of the `factortrail_board_login` reader for stored chart and retro stock bars (`retro` profile: with `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`, or with `FACTORTRAIL_AUTOTRADER_READS=db`) |
+| `FACTORTRAIL_STORED_CHART_POSTGRES_DSN` | env only | read-only Postgres URL of the `factortrail_board_login` reader for stored chart and retro stock bars. Required in the `retro` profile for `FACTORTRAIL_AUTOTRADER_READS=db`; optional in `retro` HTTP mode when `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` is set |
 | `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` | env only | optional write-pool URL of the Factortrail-owned `factortrail` schema (same URL rules as the board DSN), see [Chart predictions](#chart-predictions). `migrate` runs it as the schema owner, `serve` as a non-owner role. Unset: the prediction tools are not registered |
 | `FACTORTRAIL_METRICS_ADDR` | env only | optional loopback `IP:PORT` of the metrics listener, see [Observability](#observability) |
 | `FACTORTRAIL_SENTRY_DSN` | env only | optional Sentry DSN; error reporting is off when unset |

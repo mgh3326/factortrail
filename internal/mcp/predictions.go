@@ -431,7 +431,7 @@ func upbitBarsUntil(ctx context.Context, retro Retro, upbit *upbitCandles, atSym
 	if now := nowFunc().UTC(); now.Before(cutoff) {
 		cutoff = now
 	}
-	found, missingOHLC, _, err := storedUpbitBars(ctx, retro, atSymbol, tf, step, cutoff, count)
+	found, missingOHLC, incomplete, err := storedUpbitBars(ctx, retro, atSymbol, tf, step, cutoff, count)
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -450,9 +450,18 @@ func upbitBarsUntil(ctx context.Context, retro Retro, upbit *upbitCandles, atSym
 		if coveredFrom.IsZero() {
 			note = "Upbit public candles could not be read; only stored bars are available"
 			unknown := 0
+			counted := map[time.Time]bool{}
 			for open := range missingOHLC {
 				if _, known := found[open]; !known && !open.Before(bars[0].OpenAt) {
 					unknown++
+					counted[open] = true
+				}
+			}
+			if incomplete {
+				for open := start; open.Before(end); open = open.Add(step) {
+					if _, known := found[open]; !known && !counted[open] {
+						unknown++
+					}
 				}
 			}
 			return bars, unknown, note, nil
@@ -463,7 +472,7 @@ func upbitBarsUntil(ctx context.Context, retro Retro, upbit *upbitCandles, atSym
 	// rejects only slots whose absence the successful pages could not prove.
 	unknown := 0
 	for open := start; open.Before(end); open = open.Add(step) {
-		if _, known := found[open]; !known && (countOmitted || open.Before(coveredFrom)) {
+		if _, known := found[open]; !known && (incomplete || countOmitted || open.Before(coveredFrom)) {
 			unknown++
 		}
 	}
@@ -522,6 +531,9 @@ func storedUpbitBars(ctx context.Context, retro Retro, atSymbol, tf string, step
 				}
 			}
 			for _, row := range decoded.Data {
+				if row.Venue != nil && !strings.EqualFold(*row.Venue, "upbit") {
+					continue // another venue cannot stand in for a missing Upbit bar
+				}
 				open := row.Time.UTC()
 				if open.Add(step).After(cutoff) {
 					continue // not closed at cutoff

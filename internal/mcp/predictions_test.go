@@ -464,6 +464,19 @@ func TestPlanBarsRejectsIncompleteOnlyWhenRequiredBarsMissing(t *testing.T) {
 			t.Fatalf("err = %v, want %s", err, codeUpstream)
 		}
 	})
+	t.Run("binance row cannot satisfy missing Upbit bar", func(t *testing.T) {
+		retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+			binance := upbitRow(cutoff.Add(-24*time.Hour), "1", false)
+			binance["venue"] = "binance"
+			result := page(upbitRow(cutoff.Add(-48*time.Hour), "1", false), binance)
+			result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+			return result
+		}}
+		_, err := planBars(retro, nil)(context.Background(), sym, "1d", cutoff, 2)
+		if err == nil || !strings.HasPrefix(err.Error(), codeUpstream+" · ") {
+			t.Fatalf("err = %v, want %s", err, codeUpstream)
+		}
+	})
 }
 
 func TestStoredQuizBarsRejectsIncompleteOnlyWhenRequiredBarMissing(t *testing.T) {
@@ -514,6 +527,42 @@ func TestUpbitBarsUntilAcceptsIncompleteStoredPage(t *testing.T) {
 	}
 	if len(bars) != 1 || !bars[0].OpenAt.Equal(base) {
 		t.Fatalf("bars = %+v", bars)
+	}
+}
+
+func TestUpbitBarsUntilIncompleteStoredPageMarksCoverageGap(t *testing.T) {
+	base := time.Date(2026, 12, 13, 6, 0, 0, 0, time.UTC)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		result := page(upbitRow(base, "1", false))
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}}
+	upbit := newUpbitCandles(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, io.ErrUnexpectedEOF
+	}))
+	_, skipped, _, err := upbitBarsUntil(context.Background(), retro, upbit, "KRW-BTC", "1h", time.Hour, base.Add(2*time.Hour), 2, false)
+	if err != nil {
+		t.Fatalf("incomplete stored page failed the read-only chart window: %v", err)
+	}
+	if skipped != 1 {
+		t.Fatalf("skipped = %d, want the unverified open counted as 1", skipped)
+	}
+}
+
+func TestChartStructureUntilRefusesIncompleteStoredHistoryWhenPublicFails(t *testing.T) {
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	cutoff := base.Add(4 * time.Hour)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		result := page(upbitRow(base, "1", false))
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}}
+	s := predServer(t, Options{Predictions: &memStore{}, Retro: retro})
+	tr := s.call(t, "chart_structure_until", map[string]any{
+		"symbol": "UPBIT:BTCKRW", "tf": "4h", "cutoff": cutoff.Format(time.RFC3339),
+	})
+	if !tr.IsError || !strings.HasPrefix(tr.text(), codeIncompleteHistory+" · ") {
+		t.Fatalf("result isError=%v text=%q, want %s", tr.IsError, tr.text(), codeIncompleteHistory)
 	}
 }
 

@@ -255,7 +255,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI, usage)
 	}
 	var onCollectionRead func(string, map[string]any)
-	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" {
+	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" || cfg.AutoTraderReads == "db" {
 		onCollectionRead = func(tool string, args map[string]any) {
 			usage.Record("mcp", "endpoint:"+tool, time.Now())
 			for _, table := range mcpReadCollections(tool, args) {
@@ -348,10 +348,14 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if err != nil {
 		return nil, err
 	}
+	healthHandler := health
+	if cfg.AutoTraderReads == "db" {
+		healthHandler = retroDBHealth(stored)
+	}
 	if !cfg.Access.Configured() {
 		// config.Load only lets this through in dev mode, on loopback.
 		log.Warn("dev mode: Cloudflare Access is not configured; /mcp is unauthenticated and bound to loopback")
-		return withBracketPlansAPI(assemble(mcpHandler, nil), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(mcpHandler, nil, healthHandler), cfg, bracketReader), nil
 	}
 	verifier, err := accessVerifier(cfg, log)
 	if err != nil {
@@ -361,9 +365,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
 	if opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0 {
-		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil, healthHandler), cfg, bracketReader), nil
 	}
-	return withBracketPlansAPI(assemble(mcpHandler, verifier), cfg, bracketReader), nil
+	return withBracketPlansAPI(assemble(mcpHandler, verifier, healthHandler), cfg, bracketReader), nil
 }
 
 func mcpReadCollections(tool string, args map[string]any) []string {
@@ -548,7 +552,15 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 	}
 	if getBarsReader != nil {
-		stored = getBarsReader
+		var cutoffProvider autotrader.StoredBarReader
+		if provider != nil {
+			cutoffProvider = provider
+		}
+		var capability cutoffCapability
+		if boardRSI != nil {
+			capability = boardRSI
+		}
+		stored = selectCutoffReader(ctx, capability, cutoffProvider, getBarsReader)
 		quizRetro = mcp.WithGetBars(quizRetro, getBarsReader)
 	}
 	if chartStore != nil {
@@ -795,6 +807,28 @@ func (c krxSessionCalendar) lookup(ctx context.Context, date string) (bool, erro
 	return false, nil
 }
 
+type cutoffCapability interface {
+	CheckGetBarsCutoff(context.Context) error
+}
+
+func selectCutoffReader(ctx context.Context, capability cutoffCapability, provider, direct autotrader.StoredBarReader) autotrader.StoredBarReader {
+	if direct == nil {
+		return provider
+	}
+	if provider == nil {
+		return direct
+	}
+	if capability == nil {
+		return provider
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if capability.CheckGetBarsCutoff(probeCtx) != nil {
+		return provider
+	}
+	return direct
+}
+
 func newBoardView(source board.Source, streams board.RunStreamSource, reader *boarddata.Postgres, opts ...board.Option) (http.Handler, error) {
 	if reader == nil {
 		if streams == nil {
@@ -810,15 +844,32 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 	return board.NewWithLiveRSIAndDataUseReader(source, streams, reader, reader, opts...)
 }
 
+func retroDBHealth(probe interface{ CheckGetBars(context.Context) error }) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if probe == nil || probe.CheckGetBars(ctx) != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		health(w, r)
+	}
+}
+
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
 // the SDK handler sees a request; a nil verifier (dev mode only) leaves it
 // open. /healthz is open and returns no content.
-func assemble(mcpHandler http.Handler, v *auth.Verifier) http.Handler {
+func assemble(mcpHandler http.Handler, v *auth.Verifier, healthHandlers ...http.HandlerFunc) http.Handler {
 	if v != nil {
 		mcpHandler = v.Require(mcpHandler)
 	}
+	healthFunc := health
+	if len(healthHandlers) > 0 && healthHandlers[0] != nil {
+		healthFunc = healthHandlers[0]
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", health)
+	mux.HandleFunc("GET /healthz", healthFunc)
 	mux.Handle("/mcp", mcpHandler)
 	return mux
 }

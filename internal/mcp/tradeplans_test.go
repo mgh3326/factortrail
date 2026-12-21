@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -96,6 +97,39 @@ func TestTradePlanToolsAreListedOnlyWithAStore(t *testing.T) {
 	}
 }
 
+func TestTradePlanRecordIncompleteBarReadDoesNotInsertAndRetrySucceeds(t *testing.T) {
+	store := &memPlans{now: planOpen.Add(2 * time.Minute)}
+	cutoff := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	opens := make([]time.Time, 21)
+	for i := range 21 {
+		opens[i] = cutoff.Add(-time.Duration(21-i) * 24 * time.Hour)
+	}
+	incomplete := true
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		var data []map[string]any
+		if !incomplete {
+			for _, open := range opens {
+				data = append(data, upbitRow(open, "1", false))
+			}
+		}
+		result := page(data...)
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}}
+	s := predServer(t, Options{Retro: retro, TradePlans: store})
+	args := planArgs()
+	args["symbol"], args["tf"] = "UPBIT:BTCKRW", "1d"
+	args["published_at"] = cutoff.Add(9 * time.Hour).Format(time.RFC3339)
+	args["expires_at"] = cutoff.Add(48 * time.Hour).Format(time.RFC3339)
+	if tr := s.call(t, "trade_plan_record", args); !tr.IsError || !strings.HasPrefix(tr.text(), codeUpstream+" · ") || len(store.inserts) != 0 {
+		t.Fatalf("incomplete read: isError=%v text=%q inserts=%d", tr.IsError, tr.text(), len(store.inserts))
+	}
+	incomplete = false
+	if tr := s.call(t, "trade_plan_record", args); tr.IsError || len(store.inserts) != 1 {
+		t.Fatalf("complete retry: isError=%v text=%q inserts=%d", tr.IsError, tr.text(), len(store.inserts))
+	}
+}
+
 func TestPlanRecordStoresTheServerContextSnapshotAndTheDatabaseModeComesBack(t *testing.T) {
 	store := &memPlans{now: planOpen.Add(2 * time.Minute)}
 	s := predServer(t, Options{TradePlans: store, Klines: planKlines()})
@@ -167,19 +201,11 @@ func TestPlanRecordedInsideTheLiveWindowStopsTheSnapshotBuildBeforeTheWindowClos
 	s := predServer(t, Options{TradePlans: store, Klines: stuckKlines{}})
 	start := time.Now()
 	tr := s.call(t, "trade_plan_record", args)
-	if tr.IsError {
-		t.Fatalf("error: %s", tr.text())
+	if !tr.IsError || !strings.HasPrefix(tr.text(), codeUpstream+" · ") || len(store.inserts) != 0 {
+		t.Fatalf("error: %s inserts=%d", tr.text(), len(store.inserts))
 	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Errorf("record took %s, want the build cut at its live-window deadline", took)
-	}
-	var snap struct {
-		Volume struct {
-			Unavailable string `json:"unavailable"`
-		} `json:"volume"`
-	}
-	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
-		t.Errorf("volume part = %s (%v), want an unavailable reason for the part the deadline cut", store.inserts[0].Context, err)
 	}
 }
 
@@ -311,19 +337,11 @@ func TestPlanRecordedInTheLastSecondsOfTheLiveWindowIsNotLeftToASlowFetch(t *tes
 	s := predServer(t, Options{TradePlans: store, Klines: stuckKlines{}})
 	start := time.Now()
 	tr := s.call(t, "trade_plan_record", args)
-	if tr.IsError {
-		t.Fatalf("error: %s", tr.text())
+	if !tr.IsError || !strings.HasPrefix(tr.text(), codeUpstream+" · ") || len(store.inserts) != 0 {
+		t.Fatalf("error: %s inserts=%d", tr.text(), len(store.inserts))
 	}
 	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("record took %s, want an immediate cut", took)
-	}
-	var snap struct {
-		Volume struct {
-			Unavailable string `json:"unavailable"`
-		} `json:"volume"`
-	}
-	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
-		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
 	}
 }
 

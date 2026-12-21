@@ -11,6 +11,15 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
+func TestStoredQuizBarRejectsIncompleteChartWindow(t *testing.T) {
+	open := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	src := structureChartSource{incomplete: open}
+	_, err := storedQuizBar(context.Background(), nil, src, nil, "BINANCE:BTCUSDT", "4h", open)
+	if err == nil || !strings.Contains(err.Error(), codeUpstream) {
+		t.Fatalf("storedQuizBar err = %v, want %s", err, codeUpstream)
+	}
+}
+
 // TestQuizSaveVerifiesBinanceBarsWithoutChartAPI: with no chart API configured,
 // quiz_question_save verifies BINANCE bars with the Binance klines reader
 // chart_bars_until uses, the reader a retro MCP with the stored and

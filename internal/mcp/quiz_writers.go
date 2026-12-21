@@ -122,10 +122,7 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 			if err != nil {
 				return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
 			}
-			return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
-				answer := bars[at]
-				return answer.Bar.Low, answer.Bar.High, answer.Outcome == chartapi.Confirmed
-			}), nil
+			return quizCitedChartRange(open, end, sourceStep, bars)
 		}
 		bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, count)
 		if err != nil {
@@ -195,10 +192,7 @@ func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, klin
 		if err != nil {
 			return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
 		}
-		return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
-			answer := bars[at]
-			return answer.Bar.Low, answer.Bar.High, answer.Outcome == chartapi.Confirmed
-		}), nil
+		return quizCitedChartRange(open, end, sourceStep, bars)
 	}
 	if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
 		return predictions.QuizBar{}, toolErr(codeNotConfigured, "the stored bar reader for "+sym.Exchange+" is not configured")
@@ -211,6 +205,34 @@ func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, klin
 		bar, ok := bars[at]
 		return bar.Low, bar.High, ok && !bar.Partial && bar.MissingReason == ""
 	}), nil
+}
+
+func quizCitedChartRange(open, end time.Time, step time.Duration, answers map[time.Time]chartapi.Answer) (predictions.QuizBar, error) {
+	var out predictions.QuizBar
+	var low, high *big.Rat
+	lowText, highText := "", ""
+	for at := open; at.Before(end); at = at.Add(step) {
+		answer, ok := answers[at]
+		if !ok || answer.Err != nil || answer.Outcome == chartapi.Incomplete {
+			return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
+		}
+		if answer.Outcome != chartapi.Confirmed {
+			return predictions.QuizBar{}, nil
+		}
+		lowText, highText = answer.Bar.Low, answer.Bar.High
+		l, haveLow := new(big.Rat).SetString(lowText)
+		h, haveHigh := new(big.Rat).SetString(highText)
+		if !haveLow || !haveHigh || l.Cmp(h) > 0 {
+			return predictions.QuizBar{}, nil
+		}
+		if low == nil || l.Cmp(low) < 0 {
+			low, out.Low = l, lowText
+		}
+		if high == nil || h.Cmp(high) > 0 {
+			high, out.High = h, highText
+		}
+	}
+	return out, nil
 }
 
 func quizCitedRange(open, end time.Time, step time.Duration, lookup func(time.Time) (string, string, bool)) predictions.QuizBar {
