@@ -104,6 +104,8 @@ Optional direct board readers require all four settings:
   ` + EnvBoardStreamPrefix + `
   ` + EnvBoardKeyPrefix + `
   ` + EnvBoardLiveTape + `   live Fillwire trade tape: on/off (unset runs it only with the kistape: stream prefix)
+
+Barlab result reads (default mode db; use http for rollback):
   ` + EnvBarlabPostgresDSN + `  barlab result-table read-only PostgreSQL URL
   ` + EnvAutoTraderReads + `  barlab result read path: db (default) or http (rollback)
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
@@ -422,6 +424,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		if cfg.BoardData != (BoardData{}) && !cfg.BoardData.Configured() {
 			return Config{}, fmt.Errorf("incomplete board data configuration: set all of %s, %s, %s and %s or none",
 				EnvBoardPostgresDSN, EnvBoardRedisDSN, EnvBoardStreamPrefix, EnvBoardKeyPrefix)
+		}
+		if cfg.BarlabDSN == "" {
+			cfg.BarlabDSN = strings.TrimSpace(cfg.BoardData.PostgresDSN)
 		}
 	}
 	if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {

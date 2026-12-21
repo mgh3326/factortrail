@@ -26,8 +26,64 @@ import (
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/mcp"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader/fake"
 )
+
+type barlabReadsFixture struct{ calls int }
+
+func (f *barlabReadsFixture) ScreenerRuns(context.Context, string, string) (autotrader.KRScreenerRuns, error) {
+	f.calls++
+	return autotrader.KRScreenerRuns{SchemaVersion: "kr-screener/v1", Preset: "fixture", Runs: []json.RawMessage{json.RawMessage(`{"id":"from-db"}`)}}, nil
+}
+func (*barlabReadsFixture) Grades(context.Context, string) (autotrader.KRGrades, error) {
+	return autotrader.KRGrades{}, nil
+}
+func (*barlabReadsFixture) MarketTemperatures(context.Context, string, string) (autotrader.KRMarketTemperatures, error) {
+	return autotrader.KRMarketTemperatures{}, nil
+}
+func (*barlabReadsFixture) TechnicalRatings(context.Context, string) (autotrader.KRTechnicalRatings, error) {
+	return autotrader.KRTechnicalRatings{}, nil
+}
+
+func TestKRResearchReadSwitchKeepsHTTPRollbackAndSelectsDB(t *testing.T) {
+	var httpCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls.Add(1)
+		if r.URL.Path != "/trading/api/kr-screener/runs" {
+			t.Errorf("path=%s", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"schema_version":"kr-screener/v1","preset":"fixture","session_date":"2026-12-11","runs":[{"id":"from-http"}],"input_freshness":{}}`)
+	}))
+	defer server.Close()
+	httpClient, err := autotrader.NewKRResearch(server.URL, "synthetic-read-token", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollback := &krResearchWithDB{KRResearch: httpClient}
+	got, err := rollback.ScreenerRuns(context.Background(), "fixture", "2026-12-11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run struct {
+		ID string `json:"id"`
+	}
+	if err = json.Unmarshal(got.Runs[0], &run); err != nil || run.ID != "from-http" {
+		t.Fatalf("HTTP fallback run=%q err=%v", run.ID, err)
+	}
+	db := &barlabReadsFixture{}
+	direct := &krResearchWithDB{KRResearch: httpClient, db: db}
+	got, err = direct.ScreenerRuns(context.Background(), "fixture", "2026-12-11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(got.Runs[0], &run); err != nil || run.ID != "from-db" || db.calls != 1 {
+		t.Fatalf("DB selected run=%q calls=%d err=%v", run.ID, db.calls, err)
+	}
+	if httpCalls.Load() != 1 {
+		t.Fatalf("HTTP calls=%d; database mode must not call the endpoint", httpCalls.Load())
+	}
+}
 
 // TestMain lets the tests run the real main() in a child process: with
 // FACTORTRAIL_TEST_MAIN set, the test binary behaves as the factortrail

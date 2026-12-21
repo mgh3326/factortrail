@@ -252,6 +252,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		usage = usages[0]
 	}
 	var barlabReader *barlab.Reader
+	if cfg.Profile == config.BoardProfile && cfg.ScoringBaseURL != "" && cfg.AutoTraderReads == "db" && cfg.BarlabDSN == "" {
+		return nil, errors.New(config.EnvBarlabPostgresDSN + " or the complete board PostgreSQL settings are required when " + config.EnvAutoTraderReads + "=db")
+	}
 	if cfg.AutoTraderReads == "db" && cfg.BarlabDSN != "" {
 		var err error
 		barlabReader, err = barlab.Open(ctx, cfg.BarlabDSN)
@@ -452,9 +455,6 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		krResearchClient.db = barlabReader
 	}
 	opts = append(opts, board.WithKRResearch(krResearchClient), board.WithUpbitResearch(krResearchClient))
-	if barlabReader != nil {
-		opts = append(opts, board.WithSignals(barlabReader), board.WithSwing(barlabReader))
-	}
 	var collectionReader board.CollectionStatusReader
 	if cfg.CollectionStatusToken != "" {
 		collectionReader, err = autotrader.NewCollectionStatusReader(cfg.ScoringBaseURL, cfg.CollectionStatusToken)
@@ -567,7 +567,14 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 		opts = append(opts, board.WithOrderBoard(orders))
 	}
-	opts = append(opts, board.WithSwing(source), board.WithSignals(source), board.WithDeferredScoring())
+	var resultSource interface {
+		board.SignalsSource
+		board.SwingSource
+	} = source
+	if barlabReader != nil {
+		resultSource = barlabReader
+	}
+	opts = append(opts, board.WithSwing(resultSource), board.WithSignals(resultSource), board.WithDeferredScoring())
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)
 	if err != nil {
 		return nil, err
@@ -632,7 +639,14 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 // their existing client while selecting stored-result reads by config.
 type krResearchWithDB struct {
 	*autotrader.KRResearch
-	db *barlab.Reader
+	db barlabKRReads
+}
+
+type barlabKRReads interface {
+	ScreenerRuns(context.Context, string, string) (autotrader.KRScreenerRuns, error)
+	Grades(context.Context, string) (autotrader.KRGrades, error)
+	MarketTemperatures(context.Context, string, string) (autotrader.KRMarketTemperatures, error)
+	TechnicalRatings(context.Context, string) (autotrader.KRTechnicalRatings, error)
 }
 
 func (c *krResearchWithDB) ScreenerRuns(ctx context.Context, preset, day string) (autotrader.KRScreenerRuns, error) {

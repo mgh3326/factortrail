@@ -151,30 +151,33 @@ func (r *Reader) KRSignals(ctx context.Context, day, signal string, offset int) 
 	out.SchemaVersion = "kr-signals/v1"
 	out.SessionDate = day
 	out.Run = &autotrader.KRSignalRun{InputBasisAt: basis, LastGoodReceipt: receipt, Counts: runCounts}
-	const q = `WITH selected AS (SELECT definition_versions FROM public.kr_signal_runs WHERE session_date=$1::date ORDER BY computed_at DESC,id DESC LIMIT 1)
-	SELECT count(*) FROM public.kr_signal_events e CROSS JOIN selected s WHERE e.session_date=$1::date AND ($2::text='' OR e.signal=$2)
-	AND EXISTS (SELECT 1 FROM jsonb_each_text(s.definition_versions) v WHERE v.key=e.signal AND v.value=e.definition_version)`
-	if err = tx.QueryRow(c, q, day, signal, autotrader.KRSignalsPageSize, offset).Scan(&out.Total); err != nil {
-		return autotrader.KRSignalPage{}, err
-	}
-	const rowsQ = `WITH selected AS (SELECT definition_versions FROM public.kr_signal_runs WHERE session_date=$1::date ORDER BY computed_at DESC,id DESC LIMIT 1), latest AS (
- SELECT id,cutoff_at,payload FROM review.candidate_scoring_runs WHERE market='kr' ORDER BY cutoff_at DESC,stored_at DESC,id DESC LIMIT 1
-), page AS (
-	 SELECT e.symbol,COALESCE(u.name,'') AS name,e.signal,e.stage,e.signal_values,e.first_captured_at,e.run_id,r.backfilled,l.cutoff_at,
-	 EXISTS (SELECT 1 FROM latest l2 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l2.payload->'buy')='array' THEN l2.payload->'buy' ELSE '[]'::jsonb END) b WHERE b->>'symbol'=e.symbol)
-	 OR EXISTS (SELECT 1 FROM latest l3 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l3.payload->'sell')='array' THEN l3.payload->'sell' ELSE '[]'::jsonb END) x WHERE x->>'symbol'=e.symbol) AS candidate
-	 FROM public.kr_signal_events e JOIN public.kr_signal_runs r ON r.id=e.run_id LEFT JOIN public.kr_symbol_universe u ON u.symbol=e.symbol CROSS JOIN selected s LEFT JOIN latest l ON true
-	 WHERE e.session_date=$1::date AND ($2::text='' OR e.signal=$2) AND EXISTS (SELECT 1 FROM jsonb_each_text(s.definition_versions) v WHERE v.key=e.signal AND v.value=e.definition_version)
- ORDER BY CASE e.signal WHEN 'high52' THEN 1 WHEN 'vol' THEN 2 ELSE 3 END,e.stage,e.symbol LIMIT $3 OFFSET $4
-)
-	SELECT COALESCE(jsonb_agg(jsonb_build_object('symbol',p.symbol,'name',p.name,'signal',p.signal,'stage',p.stage,'values',p.signal_values,'first_captured_at',p.first_captured_at,'candidate',jsonb_build_object('in_latest_run',p.candidate)) ORDER BY CASE p.signal WHEN 'high52' THEN 1 WHEN 'vol' THEN 2 ELSE 3 END,p.stage,p.symbol),'[]'::jsonb),max(p.cutoff_at) FROM page p`
-	var raw []byte
 	var scoringCutoff *time.Time
-	if err = tx.QueryRow(c, rowsQ, day, signal, autotrader.KRSignalsPageSize, offset).Scan(&raw, &scoringCutoff); err != nil {
-		return autotrader.KRSignalPage{}, err
+	if scoreErr := tx.QueryRow(c, `SELECT cutoff_at FROM review.candidate_scoring_runs WHERE market='kr' ORDER BY cutoff_at DESC,stored_at DESC,id DESC LIMIT 1`).Scan(&scoringCutoff); scoreErr != nil && !errors.Is(scoreErr, pgx.ErrNoRows) {
+		return autotrader.KRSignalPage{}, scoreErr
 	}
 	if scoringCutoff != nil {
 		out.ScoringRun = &autotrader.KRSignalScoringRun{CutoffAt: *scoringCutoff}
+	}
+	const q = `WITH selected AS (SELECT definition_versions FROM public.kr_signal_runs WHERE session_date=$1::date ORDER BY computed_at DESC,id DESC LIMIT 1)
+	SELECT count(*) FROM public.kr_signal_events e CROSS JOIN selected s WHERE e.session_date=$1::date AND ($2::text='' OR e.signal=$2)
+	AND EXISTS (SELECT 1 FROM jsonb_each_text(s.definition_versions) v WHERE v.key=e.signal AND v.value=e.definition_version)`
+	if err = tx.QueryRow(c, q, day, signal).Scan(&out.Total); err != nil {
+		return autotrader.KRSignalPage{}, err
+	}
+	const rowsQ = `WITH selected AS (SELECT definition_versions FROM public.kr_signal_runs WHERE session_date=$1::date ORDER BY computed_at DESC,id DESC LIMIT 1), latest AS (
+	 SELECT id,payload FROM review.candidate_scoring_runs WHERE market='kr' ORDER BY cutoff_at DESC,stored_at DESC,id DESC LIMIT 1
+), page AS (
+		 SELECT e.symbol,COALESCE(u.name,'') AS name,e.signal,e.stage,e.signal_values,e.first_captured_at,e.run_id,r.backfilled,
+	 EXISTS (SELECT 1 FROM latest l2 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l2.payload->'buy')='array' THEN l2.payload->'buy' ELSE '[]'::jsonb END) b WHERE b->>'symbol'=e.symbol)
+	 OR EXISTS (SELECT 1 FROM latest l3 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l3.payload->'sell')='array' THEN l3.payload->'sell' ELSE '[]'::jsonb END) x WHERE x->>'symbol'=e.symbol) AS candidate
+	 FROM public.kr_signal_events e JOIN public.kr_signal_runs r ON r.id=e.run_id LEFT JOIN public.kr_symbol_universe u ON u.symbol=e.symbol CROSS JOIN selected s
+	 WHERE e.session_date=$1::date AND ($2::text='' OR e.signal=$2) AND EXISTS (SELECT 1 FROM jsonb_each_text(s.definition_versions) v WHERE v.key=e.signal AND v.value=e.definition_version)
+ ORDER BY CASE e.signal WHEN 'high52' THEN 1 WHEN 'vol' THEN 2 ELSE 3 END,e.stage,e.symbol LIMIT $3 OFFSET $4
+)
+	SELECT COALESCE(jsonb_agg(jsonb_build_object('symbol',p.symbol,'name',p.name,'signal',p.signal,'stage',p.stage,'values',p.signal_values,'first_captured_at',p.first_captured_at,'candidate',jsonb_build_object('in_latest_run',p.candidate)) ORDER BY CASE p.signal WHEN 'high52' THEN 1 WHEN 'vol' THEN 2 ELSE 3 END,p.stage,p.symbol),'[]'::jsonb) FROM page p`
+	var raw []byte
+	if err = tx.QueryRow(c, rowsQ, day, signal, autotrader.KRSignalsPageSize, offset).Scan(&raw); err != nil {
+		return autotrader.KRSignalPage{}, err
 	}
 	if err = decodeJSON(raw, &out.Rows); err != nil {
 		return autotrader.KRSignalPage{}, err
