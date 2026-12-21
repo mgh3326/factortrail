@@ -47,6 +47,7 @@ const (
 	EnvOrderApprovalBaseURL    = "FACTORTRAIL_ORDER_APPROVAL_BASE_URL"
 	EnvOrderApprovalToken      = "FACTORTRAIL_ORDER_APPROVAL_TOKEN"
 	EnvLevelPlansToken         = "FACTORTRAIL_LEVEL_PLANS_TOKEN"
+	EnvAutotraderReads         = "FACTORTRAIL_AUTOTRADER_READS"
 	BoardProfile               = "board"
 	EnvRetroBaseURL            = "FACTORTRAIL_RETRO_BASE_URL"
 	EnvRetroTokenFile          = "FACTORTRAIL_RETRO_TOKEN_FILE"
@@ -95,6 +96,10 @@ unless --dev is given; a partial set is always refused.
   ` + EnvOrderApprovalBaseURL + `  auto_trader order approval API origin (board only; enables /order-approvals)
   ` + EnvOrderApprovalToken + `     주문 승인·승인 요청 토큰 (required with the base URL)
   ` + EnvLevelPlansToken + `        레벨 플랜 읽기 토큰 (optional; without it 후보 상세 shows 플랜 읽기 꺼져 있음)
+  ` + EnvAutotraderReads + `  auto_trader 읽기 경로: db 또는 http (기본 http).
+                       db 는 후보 점수 회차·파생 레벨 플랜·레벨 플랜 v2·전략 레지스트리 목록/활동의
+                       DB 직접 읽기를 켜고, DB 직접 읽기용 PostgreSQL 설정이 필요하다.
+                       승인·일시정지·주문 요청 쓰기는 계속 auto_trader HTTP 로 간다.
 
 Optional direct board readers require all four settings:
   ` + EnvBoardPostgresDSN + `
@@ -271,7 +276,16 @@ type Config struct {
 	BoardData  BoardData
 	Strategies Strategies
 	OrderBoard OrderBoard
+	// AutotraderReads selects where the moved auto_trader reads go: "http"
+	// (the default) or "db" (direct read-only PostgreSQL reads).
+	AutotraderReads string
 }
+
+// The two values of FACTORTRAIL_AUTOTRADER_READS. Unset means HTTP.
+const (
+	AutotraderReadsHTTP = "http"
+	AutotraderReadsDB   = "db"
+)
 
 // Load parses the arguments after "serve" and the environment, and refuses
 // any combination the service must not start with. Errors name settings, not
@@ -311,7 +325,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			BaseURL:   strings.TrimSpace(getenv(EnvRetroBaseURL)),
 			TokenFile: strings.TrimSpace(getenv(EnvRetroTokenFile)),
 		},
-		MetricsAddr: strings.TrimSpace(getenv(EnvMetricsAddr)),
+		MetricsAddr:     strings.TrimSpace(getenv(EnvMetricsAddr)),
+		AutotraderReads: AutotraderReadsHTTP,
 		Sentry: Sentry{
 			DSN:         strings.TrimSpace(getenv(EnvSentryDSN)),
 			Environment: strings.TrimSpace(getenv(EnvSentryEnvironment)),
@@ -392,6 +407,16 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("incomplete order approval configuration: %s and %s are required together, and %s only with both",
 				EnvOrderApprovalBaseURL, EnvOrderApprovalToken, EnvLevelPlansToken)
 		}
+		cfg.AutotraderReads = AutotraderReadsHTTP
+		switch reads := strings.ToLower(strings.TrimSpace(getenv(EnvAutotraderReads))); reads {
+		case "", AutotraderReadsHTTP:
+			cfg.AutotraderReads = AutotraderReadsHTTP
+		case AutotraderReadsDB:
+			cfg.AutotraderReads = AutotraderReadsDB
+		default:
+			return Config{}, fmt.Errorf("invalid %s value: set %s or %s or unset it",
+				EnvAutotraderReads, AutotraderReadsDB, AutotraderReadsHTTP)
+		}
 		cfg.BoardData = BoardData{
 			PostgresDSN:  getenv(EnvBoardPostgresDSN),
 			RedisDSN:     getenv(EnvBoardRedisDSN),
@@ -405,7 +430,15 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid board live tape value: set %s to on or off or unset it",
 				EnvBoardLiveTape)
 		}
-		if cfg.BoardData != (BoardData{}) && !cfg.BoardData.Configured() {
+		redisSet := cfg.BoardData.RedisDSN != "" || cfg.BoardData.StreamPrefix != "" || cfg.BoardData.KeyPrefix != ""
+		switch {
+		case cfg.AutotraderReads == AutotraderReadsDB && cfg.BoardData.PostgresDSN == "":
+			return Config{}, fmt.Errorf("%s=%s requires %s",
+				EnvAutotraderReads, AutotraderReadsDB, EnvBoardPostgresDSN)
+		case cfg.AutotraderReads == AutotraderReadsDB && redisSet && !cfg.BoardData.Configured():
+			return Config{}, fmt.Errorf("incomplete board data configuration: set all of %s, %s, %s and %s or none of the redis settings",
+				EnvBoardPostgresDSN, EnvBoardRedisDSN, EnvBoardStreamPrefix, EnvBoardKeyPrefix)
+		case cfg.AutotraderReads != AutotraderReadsDB && cfg.BoardData != (BoardData{}) && !cfg.BoardData.Configured():
 			return Config{}, fmt.Errorf("incomplete board data configuration: set all of %s, %s, %s and %s or none",
 				EnvBoardPostgresDSN, EnvBoardRedisDSN, EnvBoardStreamPrefix, EnvBoardKeyPrefix)
 		}

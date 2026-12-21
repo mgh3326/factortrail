@@ -423,9 +423,16 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		return nil, err
 	}
 	verifier.Start(ctx)
-	source, err := autotrader.NewScoring(cfg.ScoringBaseURL, cfg.ScoringReadToken)
+	httpScoring, err := autotrader.NewScoring(cfg.ScoringBaseURL, cfg.ScoringReadToken)
 	if err != nil {
 		return nil, err
+	}
+	source := scoringReads{http: httpScoring}
+	if cfg.AutotraderReads == config.AutotraderReadsDB {
+		if boardRSI == nil {
+			return nil, errors.New("direct auto_trader reads require the board PostgreSQL reader")
+		}
+		source.db = boardRSI
 	}
 	refreshObserver := board.WithLatestRunRefreshObserver(func(ctx context.Context) (context.Context, func()) {
 		return observe.StartBackground(ctx, metrics, errs, observe.BackgroundBoardRefresh)
@@ -540,14 +547,28 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if strategyErr != nil {
 			return nil, strategyErr
 		}
-		opts = append(opts, board.WithStrategies(strategies))
+		var strategySource board.StrategySource = strategies
+		if cfg.AutotraderReads == config.AutotraderReadsDB {
+			if boardRSI == nil {
+				return nil, errors.New("direct auto_trader reads require the board PostgreSQL reader")
+			}
+			strategySource = strategyReads{http: strategies, db: boardRSI}
+		}
+		opts = append(opts, board.WithStrategies(strategySource))
 	}
 	if cfg.OrderBoard.Enabled() {
 		orders, orderErr := autotrader.NewOrderBoard(cfg.OrderBoard.BaseURL, cfg.OrderBoard.ApprovalToken, cfg.OrderBoard.LevelPlansToken)
 		if orderErr != nil {
 			return nil, orderErr
 		}
-		opts = append(opts, board.WithOrderBoard(orders))
+		var orderSource board.OrderBoardSource = orders
+		if cfg.AutotraderReads == config.AutotraderReadsDB {
+			if boardRSI == nil {
+				return nil, errors.New("direct auto_trader reads require the board PostgreSQL reader")
+			}
+			orderSource = orderBoardReads{http: orders, db: boardRSI}
+		}
+		opts = append(opts, board.WithOrderBoard(orderSource))
 	}
 	opts = append(opts, board.WithSwing(source), board.WithSignals(source), board.WithDeferredScoring())
 	handler, err := newBoardView(observedScoring{next: source, usage: usage}, nil, boardRSI, opts...)

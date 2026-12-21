@@ -483,3 +483,37 @@ func TestQuizWriterAUDConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestAutotraderReadsSwitchDefaultsToHTTPAndValidates(t *testing.T) {
+	board := []string{"--profile", BoardProfile}
+	cfg, err := Load(board, env(with(fullAccess, EnvScoringBaseURL, "http://127.0.0.1:1", EnvScoringReadToken, "t")))
+	if err != nil || cfg.AutotraderReads != AutotraderReadsHTTP {
+		t.Fatalf("default = %q, %v", cfg.AutotraderReads, err)
+	}
+	if _, err := Load(board, env(with(fullAccess, EnvAutotraderReads, "secret-mode"))); err == nil ||
+		!strings.Contains(err.Error(), EnvAutotraderReads) || strings.Contains(err.Error(), "secret-mode") {
+		t.Fatalf("invalid switch err = %v", err)
+	}
+	if _, err := Load(board, env(with(fullAccess, EnvAutotraderReads, "db"))); err == nil ||
+		!strings.Contains(err.Error(), EnvAutotraderReads) || !strings.Contains(err.Error(), EnvBoardPostgresDSN) {
+		t.Fatalf("db without DSN err = %v", err)
+	}
+	dsnOnly := with(fullAccess, EnvAutotraderReads, " db ", EnvBoardPostgresDSN, "postgres://reader:synthetic@db.example.test/board")
+	cfg, err = Load(board, env(dsnOnly))
+	if err != nil || cfg.AutotraderReads != AutotraderReadsDB || cfg.BoardData.PostgresDSN == "" || cfg.BoardData.Configured() {
+		t.Fatalf("db with only DSN: %+v, %v", cfg, err)
+	}
+	partialRedis := with(dsnOnly, EnvBoardRedisDSN, "redis://cache.example.test")
+	if _, err := Load(board, env(partialRedis)); err == nil || !strings.Contains(err.Error(), EnvBoardStreamPrefix) {
+		t.Fatalf("db with partial redis err = %v", err)
+	}
+	full := with(dsnOnly, EnvBoardRedisDSN, "redis://cache.example.test", EnvBoardStreamPrefix, "streams:", EnvBoardKeyPrefix, "keys:")
+	cfg, err = Load(board, env(full))
+	if err != nil || cfg.AutotraderReads != AutotraderReadsDB || !cfg.BoardData.Configured() {
+		t.Fatalf("db with full board data: %+v, %v", cfg, err)
+	}
+	cfg, err = Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvAutotraderReads, "http")))
+	if err != nil || cfg.AutotraderReads != AutotraderReadsHTTP {
+		t.Fatalf("retro = %+v, %v", cfg, err)
+	}
+}

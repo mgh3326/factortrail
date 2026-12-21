@@ -348,7 +348,10 @@ Upstream routes (the contract of hk 8221, in `internal/providers/autotrader/stra
 - `GET /trading/api/strategy-registry/strategies/{strategy_id}/activity` returns the registry stage/history, status, up to 20 signals and fills, why-not-bought details, a nullable next review date, and per-source availability. Two optional keys follow: `planned_orders` (active level plan rows of the strategy's rule versions in the newest live batch, at most 20 per plan market; `sources.planned_orders.truncated_markets` names a market cut at that bound) and `execution_children` (up to 20 E1 intents and child requests for the strategy). More than 120 planned rows or 20 E1 rows is a schema mismatch; an AT that omits them is shown as "not provided yet", never as empty.
 - `POST /trading/api/strategy-registry/strategies/{strategy_id}/approve` and `.../pause`
   with body `{"request_id", "code_sha", "market"}` (exactly these fields) and the headers
-  `X-Strategy-Approval-Token` and `X-Operator-Email`.
+  `X-Strategy-Approval-Token` and `X-Operator-Email`. With
+`FACTORTRAIL_AUTOTRADER_READS=db`, the activity's `planned_orders` and
+`level_plan_watch_reasons` come from PostgreSQL and the remaining activity
+sources stay on this HTTP route (see [Direct auto_trader reads](#direct-auto_trader-reads-hk-9592)).
 
 Approve appears only on a `live_candidate` strategy and Pause only on a `live`
 one. A button opens a confirm page that re-reads the strategy and shows its id,
@@ -460,6 +463,44 @@ over a network that requires TLS. The pool opens connections on demand, caps
 them at four, and sets `default_transaction_read_only=on`,
 `statement_timeout=1500` ms and `search_path=pg_catalog` on every session.
 Table queries added here use schema-qualified names.
+
+### Direct auto_trader reads (hk 9592)
+
+`FACTORTRAIL_AUTOTRADER_READS` picks the read path for the candidate-scoring,
+level-plan and strategy-registry reads: `http` (the default, the existing
+auto_trader HTTP clients) or `db` (read-only PostgreSQL through
+`FACTORTRAIL_BOARD_POSTGRES_DSN` as `factortrail_board_login`). In `db` mode the
+PostgreSQL DSN alone is sufficient; the Redis settings stay optional and still
+require all four direct-board-reader settings together. Each read runs in one
+`REPEATABLE READ READ ONLY` transaction with a 1500 ms statement timeout.
+
+| Read | `db` source |
+| --- | --- |
+| candidate-scoring run list, run detail, symbol detail (with `derived_level_plan` per board/row kind) | `review.candidate_scoring_runs`, `public.level_plan_batches`, `public.level_plans`, and the granted symbol-universe tables for display names |
+| level-plans v2 newest live batch | `public.level_plan_batches`, `public.level_plans` |
+| strategy registry list | `public.strategy_stage_events` |
+| strategy activity `planned_orders` and `why_not_bought.level_plan_watch_reasons` | `public.level_plan_batches`, `public.level_plans` |
+| strategy activity `signals`, `fills`, `execution_children`, `next_review_date`, and the other source-availability flags | auto_trader HTTP `/trading/api/strategy-registry/strategies/{strategy_id}/activity` (merged with the direct parts) |
+
+Approve/pause and order approval/request writes stay on auto_trader HTTP, and the
+kr swing/signals reads stay on HTTP until hk 9591 covers them. The activity
+sources that could not be reproduced from the board reader's granted tables
+therefore remain on HTTP: `mock_strategy_orders`, `kis_mock_signal_ledger`,
+`kiwoom_mock_signal_ledger`, `kis_mock_order_ledger`,
+`kiwoom_mock_order_ledger`, `execution_children`, `kis_live_p2_nxt_events`,
+`kis_us_daymarket_pilot_events` and `long_horizon_theses`. The static
+`level_plan_executor_refusals` and `stratrun_shadow_decisions` sources stay
+`not_persisted`. The `crypto_instruments` grant exposes only `id`, `venue` and
+`venue_symbol`, so a Binance USD-M symbol's display name is derived by removing
+its `USDT` suffix from the granted `venue_symbol`.
+
+한국어 요약: `FACTORTRAIL_AUTOTRADER_READS`를 `db`로 두면 후보 점수 회차 목록·상세·종목
+상세(보드·행 종류별 `derived_level_plan` 포함), 레벨 플랜 v2 최신 live 배치, 전략 레지스트리
+목록과 활동의 `planned_orders`·`level_plan_watch_reasons`를 `factortrail_board_login`의
+읽기 전용 PostgreSQL(`REPEATABLE READ READ ONLY`, 1500ms)로 읽습니다. 기본값은 `http`이며
+승인·일시정지·주문 요청 쓰기와 kr swing/signals, 그리고 위에 나열한 나머지 활동 원천은
+auto_trader HTTP에 남습니다. `db` 모드는 `FACTORTRAIL_BOARD_POSTGRES_DSN`만으로 켜지고,
+Redis 설정은 선택입니다.
 
 ### 심볼 차트 데이터 출처
 
