@@ -32,6 +32,8 @@ const (
 	EnvStoredChartPostgresDSN  = "FACTORTRAIL_STORED_CHART_POSTGRES_DSN"
 	EnvPredictionsPostgresDSN  = "FACTORTRAIL_PREDICTIONS_POSTGRES_DSN"
 	EnvChartAPIURL             = "FACTORTRAIL_CHART_API_URL"
+	EnvBracketPlansAPIEnabled  = "BRACKET_PLANS_API_ENABLED"
+	EnvBracketPlansToken       = "BRACKET_PLANS_TOKEN"
 	EnvChartAPIToken           = "FACTORTRAIL_CHART_API_TOKEN"
 	EnvScoringBaseURL          = "FACTORTRAIL_SCORING_BASE_URL"
 	EnvScoringReadToken        = "FACTORTRAIL_SCORING_READ_TOKEN"
@@ -242,6 +244,8 @@ type Config struct {
 	// means no metrics listener is started.
 	MetricsAddr             string
 	ScoringBaseURL          string
+	BracketPlansAPIEnabled  bool
+	BracketPlansToken       string
 	ScoringReadToken        string
 	BenchmarkCaptureToken   string
 	MinuteRequestToken      string
@@ -346,6 +350,8 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	cfg.ScoringBaseURL = getenv(EnvScoringBaseURL)
 	cfg.BenchmarkCaptureToken = strings.TrimSpace(getenv(EnvBenchmarkCaptureToken))
 	cfg.MinuteRequestToken = strings.TrimSpace(getenv(EnvMinuteRequestToken))
+	cfg.BracketPlansAPIEnabled = strings.EqualFold(strings.TrimSpace(getenv(EnvBracketPlansAPIEnabled)), "true")
+	cfg.BracketPlansToken = strings.TrimSpace(getenv(EnvBracketPlansToken))
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
 	cfg.PredictionsDSN = strings.TrimSpace(getenv(EnvPredictionsPostgresDSN))

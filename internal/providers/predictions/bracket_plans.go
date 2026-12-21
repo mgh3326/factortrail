@@ -28,7 +28,7 @@ LEFT JOIN factortrail.bracket_plan_approvals a ON a.plan_id = p.plan_id AND a.pl
 LEFT JOIN factortrail.bracket_plan_events e ON e.plan_id = p.plan_id
 WHERE ($2 = '' OR p.account = $2)`
 
-func scanBracketPlan(row rowScanner, at time.Time) (bracketplans.Plan, error) {
+func scanBracketPlan(row pgx.Row, at time.Time) (bracketplans.Plan, error) {
 	var p bracketplans.Plan
 	var a bracketplans.Approval
 	var approvedAt *time.Time

@@ -48,6 +48,8 @@ type Options struct {
 	Retro Retro
 	// Holdings supplies the retro profile’s live broker positions.
 	Holdings autotrader.HoldingsReader
+	// BracketPlans enables the operator bracket tools on the retro profile.
+	BracketPlans BracketPlanStore
 	// Board renders board pages for the board_page tool. It is set only by the
 	// board process; the tool is listed only when it is non-nil.
 	Board BoardPages
@@ -136,6 +138,9 @@ func NewHandler(o Options) (http.Handler, error) {
 	}
 	if o.Profile == "retro" {
 		tools = append(tools, tool{"holdings", func(s *gmcp.Server, _ Retro) { registerHoldings(s, o.Holdings) }})
+		if o.BracketPlans != nil {
+			tools = append(tools, bracketPlanTools(o.BracketPlans)...)
+		}
 	}
 	if o.Predictions != nil {
 		tools = append(tools,
