@@ -12,13 +12,12 @@ import (
 
 func TestRetroHealthDoesNotQueryStoredChartPostgres(t *testing.T) {
 	t.Setenv(config.EnvBoardPostgresDSN, "")
-	t.Setenv(config.EnvAutoTraderReads, "")
+	t.Setenv(config.EnvAutoTraderReads, "http")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := config.Config{
-		Profile:         "retro",
-		AutoTraderReads: "db",
-		StoredChartDSN:  "postgres://reader:synthetic@127.0.0.1:1/board",
+		Profile:        "retro",
+		StoredChartDSN: "postgres://reader:synthetic@127.0.0.1:1/board",
 	}
 	h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler), nil, nil, nil, nil)
 	if err != nil {
