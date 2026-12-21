@@ -39,6 +39,15 @@ GRANT SELECT, INSERT ON factortrail.bracket_plans, factortrail.bracket_plan_appr
 
 계획 생성과 수정은 승인 없이 완료됩니다. 실계좌 계획을 조회 API에서 제공하려면 최신 버전에 대한 별도 승인이 필요합니다. `kis_mock` 초안은 승인 없이도 조회 대상입니다. fillwire v1의 실행 계좌는 `kis_mock`입니다. 실계좌 개통 전에 Pickle 승인의 운영자 확인을 별도로 적용합니다(hk 9570).
 
+## 보드에서 계획 만들기와 승인
+
+보드의 `/bracket-plans` 화면은 Cloudflare Access로 확인한 운영자만 볼 수 있습니다. 다른 요청에는 `404`를 반환합니다. 같은 저장소를 쓰므로 추가 권한은 필요하지 않습니다.
+
+- `/bracket-plans/new`에서 계획을 저장합니다. 입력 칸마다 검증 메시지를 보여 주며, 유효기간은 KST로 입력하고 UTC로 저장합니다. 저장 폼의 `plan_id`는 한 폼 안에서 고정되므로 같은 값을 다시 보내면 같은 계획으로 처리됩니다.
+- `/bracket-plans/{id}`에서 `canonical_plan` 전체와 해시를 보여 줍니다. `이 버전 승인 (보드)` 버튼은 화면에 보인 `plan_version`과 `plan_sha256`을 그대로 보내며, 최신 버전이나 해시가 다르면 `409`로 거부합니다. 기록 채널은 `board`입니다.
+- `계획 취소`는 취소 이벤트를 기록합니다. 취소되었거나 만료된 계획은 승인할 수 없습니다.
+- 실행 상태 열은 fillwire 실행 기록을 읽는 경로(hk 9560)가 연결되기 전까지 `아직 연결되지 않음`으로 표시합니다.
+
 ## fillwire 조회 API
 
 ```http
