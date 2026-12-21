@@ -2,6 +2,7 @@ package boarddata
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +105,7 @@ func TestLevelPlanEpisodeUsesMetaPlanAndLegsAndExactPnL(t *testing.T) {
 	exit.Meta = meta(t, `{"executor":"level_plan_mock","plan_id":42,"plan_version":3,"leg":"target","seq":1,"filled_qty":"0.999","net_qty":"0.999","fill_observed_at":"2026-01-02T15:01:00Z"}`)
 
 	snap := &snapshot{orders: []*mockOrder{entry, exit}, ordersOK: true, candidatesOK: true}
-	digest := paramsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
+	digest := readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
 	res := renderRoundTrips(snap, 100, nil, 0, digest, t1)
 	row := rowByStrategy(t, res["data"], entry.StrategyID)
 	if row["state"] != "closed" || row["reason"] != nil {
@@ -172,7 +173,7 @@ func TestZoneLadderCandidateAndJournalTradesProduceClosedPnL(t *testing.T) {
 		Payload:      meta(t, `{"zone":{"symbol":"BTCUSDT","arm":"ob","formed":1767352800,"sign":1,"top":"110","mid":"105","bottom":"100","stop":"95","t1":"110","exclusion":null},"status":"t1_t2","cursor":1767352800,"legs":[{"name":"buy-0","side":"buy","qty":"3","price":"100","tif":"GTC"}],"dust":null,"net_r":"1.234"}`),
 	}
 	snap := &snapshot{orders: []*mockOrder{buy, sell}, candidates: []*zoneCandidate{candidate}, ordersOK: true, candidatesOK: true, candQueried: true}
-	digest := paramsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
+	digest := readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
 	res := renderRoundTrips(snap, 100, nil, 0, digest, time.Now().UTC())
 	row := rowByStrategy(t, res["data"], zoneStrategy)
 	if row["state"] != "closed" || row["reason"] != nil {
@@ -499,7 +500,7 @@ func TestMockExperimentsAggregatesLegCountsAndCorrectedEpisodePnL(t *testing.T) 
 		},
 		ordersOK: true, candidatesOK: true,
 	}
-	digest := paramsDigest("mock_experiments", map[string]*string{"strategy_id": nil})
+	digest := readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil})
 	res := renderExperiments(snap, 100, nil, 0, digest, time.Now().UTC())
 	equalInt(t, res["total"], 5)
 	data := res["data"].([]map[string]any)
@@ -567,7 +568,7 @@ func TestMockExperimentsIncludesZoneLadderEpisodePnL(t *testing.T) {
 		Payload: meta(t, `{"status":"t1_t2","legs":[],"dust":null}`),
 	}
 	snap := &snapshot{orders: []*mockOrder{buy, sell}, candidates: []*zoneCandidate{cand}, ordersOK: true, candidatesOK: true, candQueried: true}
-	res := renderExperiments(snap, 100, nil, 0, paramsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
+	res := renderExperiments(snap, 100, nil, 0, readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
 	row := rowByStrategy(t, res["data"], zoneStrategy)
 	if row["episode_pnl_amount"] != "11" || row["currency"] != "USDT" {
 		t.Fatalf("zone experiment = %+v, want pnl 11 (2*55.5 - 2*50)", row)
@@ -593,7 +594,7 @@ func TestRenderRoundTripsPaginationCursorAndValidation(t *testing.T) {
 		exit.Status = "closed"
 		return []*mockOrder{entry, exit}
 	}
-	digest := paramsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
+	digest := readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
 	orders := append(makeClosed(1, "late", time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)), makeClosed(3, "early", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))...)
 	snap := &snapshot{orders: orders, ordersOK: true, candidatesOK: true}
 	first := renderRoundTrips(snap, 1, nil, 0, digest, time.Now().UTC())
@@ -637,7 +638,7 @@ func TestRenderRoundTripsPaginationCursorAndValidation(t *testing.T) {
 func strptrInt(i int) *int { return &i }
 
 func TestSourceFailureAndCapProduceUnknownEnvelope(t *testing.T) {
-	digest := paramsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
+	digest := readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
 	failed := &snapshot{ordersOK: false, ordersReason: reasonUpstreamError, candidatesOK: true}
 	res := renderRoundTrips(failed, 100, nil, 0, digest, time.Now().UTC())
 	if res["total"] != nil || len(res["data"].([]map[string]any)) != 0 {
@@ -660,8 +661,198 @@ func TestSourceFailureAndCapProduceUnknownEnvelope(t *testing.T) {
 	}
 
 	exp := renderExperiments(&snapshot{ordersOK: false, ordersReason: reasonUnavailable}, 100, nil, 0,
-		paramsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
+		readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
 	if exp["total"] != nil || len(exp["data"].([]map[string]any)) != 0 {
 		t.Fatalf("failed experiments source = %+v", exp)
+	}
+}
+
+func TestExponentNotationParsesExactlyAndRendersFixedPoint(t *testing.T) {
+	for input, want := range map[string]string{
+		"1E-8":       "0.00000001",
+		"1.5e+2":     "150",
+		"-2.5E-3":    "-0.0025",
+		"0E-18":      "0",
+		"123456E-18": "0.000000000000123456",
+	} {
+		got, ok := canonicalDecimal(input)
+		if !ok || got != want {
+			t.Errorf("canonicalDecimal(%q) = %q, %v; want %q", input, got, ok, want)
+		}
+	}
+	if _, ok := canonicalDecimal("1E-101"); ok {
+		t.Fatal("exponent beyond bound accepted")
+	}
+	// A level-plan net_qty in exponent form must not fall back to gross qty.
+	t0 := time.Date(2026, 1, 2, 14, 30, 0, 0, time.UTC)
+	entry := fixtureOrder(1)
+	entry.StrategyID = "level_plan.v1"
+	entry.Venue = "binance_spot_demo"
+	entry.EpisodeID = "lp-ETH-v1-p1"
+	entry.Side = "buy"
+	entry.Status = "filled"
+	entry.EntryPrice = strptr("100")
+	entry.OpenedAt = timeptr(t0)
+	entry.Meta = meta(t, `{"executor":"level_plan_mock","plan_id":1,"plan_version":1,"leg":"entry","filled_qty":"1E-8","net_qty":"1E-8","fill_observed_at":"2026-01-02T14:30:01Z"}`)
+	exit := fixtureOrder(2)
+	exit.StrategyID = entry.StrategyID
+	exit.Venue = entry.Venue
+	exit.EpisodeID = entry.EpisodeID
+	exit.Side = "sell"
+	exit.Status = "filled"
+	exit.ExitPrice = strptr("110")
+	exit.Meta = meta(t, `{"executor":"level_plan_mock","plan_id":1,"plan_version":1,"leg":"target","filled_qty":"1E-8","net_qty":"1E-8","fill_observed_at":"2026-01-02T14:30:02Z"}`)
+	ep := buildLevelPlanEpisode([]*mockOrder{entry, exit})
+	if ep.State != "closed" || ep.RealizedPnL == nil || *ep.RealizedPnL != "0.0000001" {
+		t.Fatalf("exponent level episode = %+v", ep)
+	}
+}
+
+func TestZoneSellBaseFeeConsumesInventory(t *testing.T) {
+	buy := fixtureOrder(40)
+	buy.StrategyID = zoneStrategy
+	buy.Venue = zoneVenue
+	buy.AccountRef = "demo"
+	buy.EpisodeID = "ETHUSDT:ob:40"
+	buy.Side = "buy"
+	buy.ClientOrderID = "zl-40"
+	buy.Status = "closed"
+	buy.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"buy-0","side":"buy","qty":"1","price":"100","tif":"GTC"},"zone_evidence":{"order_id":"1","status":"FILLED","trades":[{"id":"1","qty":"1","price":"100","time_ms":10000,"base_fee":"0"}]}}`)
+	sell := fixtureOrder(41)
+	sell.StrategyID = zoneStrategy
+	sell.Venue = zoneVenue
+	sell.AccountRef = "demo"
+	sell.EpisodeID = buy.EpisodeID
+	sell.Side = "sell"
+	sell.ClientOrderID = "zl-41"
+	sell.Status = "closed"
+	sell.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"t1","side":"sell","qty":"0.99","price":"110","tif":"GTC"},"zone_evidence":{"order_id":"2","status":"FILLED","trades":[{"id":"2","qty":"0.99","price":"110","time_ms":20000,"base_fee":"0.01"}]}}`)
+	cand := &zoneCandidate{AccountRef: "demo", CandidateKey: buy.EpisodeID, Symbol: "ETHUSDT", Active: false,
+		Payload: meta(t, `{"status":"t1_t2","legs":[],"dust":null}`)}
+	ep := buildZoneEpisode([]*mockOrder{buy, sell}, cand)
+	if ep.State != "closed" || !ep.PnLKnown || ep.RealizedPnL == nil || *ep.RealizedPnL != "8.9" {
+		t.Fatalf("sell base fee episode = %+v, want closed pnl 8.9 (0.99*110 - 1*100)", ep)
+	}
+}
+
+func TestMoreThanFiveThousandCandidatesDoNotEmptyRoundTrips(t *testing.T) {
+	legacyEntry := fixtureOrder(1)
+	legacyEntry.EpisodeID = "ep1"
+	legacyEntry.ClientOrderID = "ep1"
+	legacyEntry.OpenedAt = timeptr(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	legacyEntry.ClosedAt = timeptr(time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC))
+	legacyEntry.EntryPrice = strptr("1")
+	legacyEntry.ExitPrice = strptr("2")
+	legacyEntry.RealizedPnL = strptr("1")
+	cands := make([]*zoneCandidate, maxSourceRows+1)
+	for i := range cands {
+		cands[i] = &zoneCandidate{
+			AccountRef: "demo", CandidateKey: fmt.Sprintf("SYM:ob:%06d", i), Symbol: "SYM", Active: false,
+			Payload: meta(t, `{"status":"unfilled","legs":[]}`),
+		}
+	}
+	snap := &snapshot{orders: []*mockOrder{legacyEntry}, candidates: cands, ordersOK: true, candidatesOK: true, candQueried: true}
+	res := renderRoundTrips(snap, 100, nil, 0, readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil}), time.Now().UTC())
+	total, ok := res["total"].(int)
+	if !ok || total != maxSourceRows+2 {
+		t.Fatalf("total = %v, want %d candidates + 1 legacy", res["total"], maxSourceRows+1)
+	}
+	if len(res["data"].([]map[string]any)) == 0 {
+		t.Fatal("candidate cap emptied the page")
+	}
+}
+
+func TestExperimentCandidateFailureMarksZonePnLUnknown(t *testing.T) {
+	buy := fixtureOrder(60)
+	buy.StrategyID = zoneStrategy
+	buy.Venue = zoneVenue
+	buy.AccountRef = "demo"
+	buy.EpisodeID = "SOLUSDT:ob:60"
+	buy.Side = "buy"
+	buy.ClientOrderID = "zl-60"
+	buy.Status = "closed"
+	buy.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"buy-0","side":"buy","qty":"1","price":"50","tif":"GTC"},"zone_evidence":{"order_id":"1","status":"FILLED","trades":[{"id":"1","qty":"1","price":"50","time_ms":10000,"base_fee":"0"}]}}`)
+	sell := fixtureOrder(61)
+	sell.StrategyID = zoneStrategy
+	sell.Venue = zoneVenue
+	sell.AccountRef = "demo"
+	sell.EpisodeID = buy.EpisodeID
+	sell.Side = "sell"
+	sell.ClientOrderID = "zl-61"
+	sell.Status = "closed"
+	sell.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"t1","side":"sell","qty":"1","price":"55","tif":"GTC"},"zone_evidence":{"order_id":"2","status":"FILLED","trades":[{"id":"2","qty":"1","price":"55","time_ms":20000,"base_fee":"0"}]}}`)
+	snap := &snapshot{orders: []*mockOrder{buy, sell}, ordersOK: true, candidatesOK: false, candQueried: true, candReason: reasonUpstreamError}
+	res := renderExperiments(snap, 100, nil, 0, readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
+	row := rowByStrategy(t, res["data"], zoneStrategy)
+	if row["episode_pnl_amount"] != nil || row["currency"] != "USDT" {
+		t.Fatalf("zone experiment with candidate failure = %+v", row)
+	}
+	equalInt(t, row["planned_count"], 2)
+	raw, _ := json.Marshal(res)
+	if !strings.Contains(string(raw), `"field":"data.0.episode_pnl_amount","reason":"incomplete_evidence"`) {
+		t.Fatalf("missing incomplete_evidence unknown: %s", raw)
+	}
+}
+
+func TestZoneReferencesIncludeAccountIdentity(t *testing.T) {
+	mk := func(account string) episodeView {
+		o := fixtureOrder(1)
+		o.StrategyID = zoneStrategy
+		o.Venue = zoneVenue
+		o.AccountRef = account
+		o.EpisodeID = "BTCUSDT:ob:1"
+		return buildZoneEpisode([]*mockOrder{o}, nil)
+	}
+	a, b := mk("account-a"), mk("account-b")
+	if a.RefKey == b.RefKey {
+		t.Fatalf("two accounts share RefKey %q", a.RefKey)
+	}
+	if a.rowMap()["round_trip_ref"] == b.rowMap()["round_trip_ref"] {
+		t.Fatal("two accounts share round_trip_ref")
+	}
+}
+
+func TestUndatedEpisodesSortLastAndHTTPCursorIsRejected(t *testing.T) {
+	dated := fixtureOrder(1)
+	dated.EpisodeID = "dated"
+	dated.ClientOrderID = "dated"
+	dated.Status = "closed"
+	dated.OpenedAt = timeptr(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	dated.EntryPrice = strptr("1")
+	dated.ExitPrice = strptr("2")
+	dated.RealizedPnL = strptr("1")
+	undated := fixtureOrder(2)
+	undated.EpisodeID = "undated"
+	undated.ClientOrderID = "undated"
+	undated.Status = "closed"
+	undated.EntryPrice = strptr("1")
+	undated.ExitPrice = strptr("2")
+	undated.RealizedPnL = strptr("1")
+	snap := &snapshot{orders: []*mockOrder{dated, undated}, ordersOK: true, candidatesOK: true}
+	digest := readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
+	res := renderRoundTrips(snap, 1, nil, 0, digest, time.Now().UTC())
+	first := res["data"].([]map[string]any)[0]
+	if first["opened_at"] != "2026-01-02T00:00:00Z" {
+		t.Fatalf("first page row = %+v, want dated episode first", first)
+	}
+	httpDigest := paramsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
+	if httpDigest == digest {
+		t.Fatal("DB reader cursor digest equals HTTP digest")
+	}
+	httpCursor := encodeCursor(1, httpDigest)
+	if _, err := decodeCursor(&httpCursor, digest); err == nil {
+		t.Fatal("HTTP cursor accepted by DB reader")
+	}
+}
+
+func TestEmptyResultUnknownsIsArray(t *testing.T) {
+	snap := &snapshot{ordersOK: true, candidatesOK: true}
+	res := renderRoundTrips(snap, 100, nil, 0, readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil}), time.Now().UTC())
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"unknowns":[]`) {
+		t.Fatalf("empty result unknowns not array: %s", raw)
 	}
 }

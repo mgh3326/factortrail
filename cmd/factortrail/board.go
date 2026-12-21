@@ -72,18 +72,27 @@ var verifyMockReads = func(ctx context.Context, db *boarddata.Postgres) error {
 	return db.CheckMockReads(ctx)
 }
 
-// openBoardReaders gives the board and retro processes ownership of their
-// optional readers. A db-mode direct auto_trader read needs only the shared
-// read-only PostgreSQL pool; the Redis reader stays owned by the full direct
-// board reader configuration.
-func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, func(), *boarddata.Postgres, error) {
-	if cfg.Profile != config.BoardProfile && cfg.Profile != "retro" {
-		return health, func() {}, nil, nil
+// mockReadsActive reports whether this process has a consumer of the mock
+// round-trip review tables: the retro profile in db mode, or the board profile
+// in db mode when the predictions store enables criterion results.
+func mockReadsActive(cfg config.Config) bool {
+	if cfg.AutoTraderReads != "db" {
+		return false
 	}
-	// The HTTP rollback must recover retro even when the DSN is malformed or
-	// unreachable, so retro opens and validates the pool only in db mode.
-	if cfg.Profile == "retro" && cfg.AutoTraderReads != "db" {
-		return health, func() {}, nil, nil
+	return cfg.Profile == "retro" || (cfg.Profile == config.BoardProfile && cfg.PredictionsDSN != "")
+}
+
+// openBoardReaders gives the board and retro processes ownership of their
+// optional readers.
+// A db-mode direct auto_trader read needs only the PostgreSQL pool; the Redis
+// reader stays owned by the full direct board reader configuration.
+// Retro opens the shared pool only in db mode so the HTTP rollback can recover
+// even when the DSN is malformed or unreachable.
+func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, func(), *boarddata.Postgres, error) {
+	if cfg.Profile != config.BoardProfile || (cfg.BoardData.PostgresDSN == "" && !cfg.BoardData.Configured()) {
+		if cfg.Profile != "retro" || cfg.AutoTraderReads != "db" || cfg.BoardData.PostgresDSN == "" {
+			return health, func() {}, nil, nil
+		}
 	}
 	if cfg.BoardData.PostgresDSN == "" && !cfg.BoardData.Configured() {
 		return health, func() {}, nil, nil
@@ -108,7 +117,7 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 			return nil, nil, nil, err
 		}
 	}
-	if cfg.AutoTraderReads == "db" && db != nil {
+	if mockReadsActive(cfg) && db != nil {
 		if err := verifyMockReads(ctx, db); err != nil {
 			db.Close()
 			if cache != nil {
@@ -127,14 +136,15 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 	}
 	postgresCheck := func(context.Context) error { return nil }
 	if db != nil {
-		postgresCheck = func(ctx context.Context) error {
-			if err := db.Check(ctx); err != nil {
-				return err
+		postgresCheck = db.Check
+		if mockReadsActive(cfg) {
+			check := db
+			postgresCheck = func(ctx context.Context) error {
+				if err := check.Check(ctx); err != nil {
+					return err
+				}
+				return verifyMockReads(ctx, check)
 			}
-			if cfg.AutoTraderReads == "db" {
-				return verifyMockReads(ctx, db)
-			}
-			return nil
 		}
 	}
 	redisCheck := func(context.Context) error { return nil }

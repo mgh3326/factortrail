@@ -89,7 +89,6 @@ type snapshot struct {
 	ordersReason string
 	candidatesOK bool
 	candQueried  bool
-	candCap      bool
 	candReason   string
 }
 
@@ -436,7 +435,7 @@ func sortEpisodes(episodes []episodeView) {
 	sort.SliceStable(episodes, func(i, j int) bool {
 		a, b := episodes[i], episodes[j]
 		if (a.OpenedAt == nil) != (b.OpenedAt == nil) {
-			return a.OpenedAt == nil
+			return a.OpenedAt != nil
 		}
 		if a.OpenedAt != nil && b.OpenedAt != nil && !a.OpenedAt.Equal(*b.OpenedAt) {
 			return a.OpenedAt.Before(*b.OpenedAt)
@@ -600,13 +599,12 @@ func buildLevelPlanEpisode(rows []*mockOrder) episodeView {
 		Venue:      rows[0].Venue,
 		AccountRef: rows[0].AccountRef,
 		EpisodeID:  rows[0].EpisodeID,
-		RefKey:     rows[0].StrategyID + "|" + rows[0].Venue + "|" + rows[0].EpisodeID,
+		RefKey:     levelPlanKey(rows[0]),
 	}
 	if view.EpisodeID == "" {
 		planID, _ := metaString(rows[0].Meta, "plan_id")
 		version, _ := metaString(rows[0].Meta, "plan_version")
 		view.EpisodeID = "plan-" + planID + "-v" + version
-		view.RefKey = rows[0].StrategyID + "|" + rows[0].Venue + "|" + view.EpisodeID
 	}
 	if len(entries) > 0 && (entries[0].Side == "buy" || entries[0].Side == "short") {
 		view.Side = entries[0].Side
@@ -975,13 +973,17 @@ func timeFromMs(ms int64) *time.Time {
 	return &t
 }
 
+func zoneRefKey(account, episodeID string) string {
+	return zoneStrategy + "|" + zoneVenue + "|" + account + "|" + episodeID
+}
+
 func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 	view := episodeView{
 		StrategyID: zoneStrategy,
 		Venue:      zoneVenue,
 		AccountRef: rows[0].AccountRef,
 		EpisodeID:  rows[0].EpisodeID,
-		RefKey:     zoneStrategy + "|" + zoneVenue + "|" + rows[0].EpisodeID,
+		RefKey:     zoneRefKey(rows[0].AccountRef, rows[0].EpisodeID),
 	}
 	buys := make([]*mockOrder, 0, len(rows))
 	sells := make([]*mockOrder, 0, len(rows))
@@ -1004,6 +1006,7 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 	buyFees := zeroRat()
 	buySpend := zeroRat()
 	sellQty := zeroRat()
+	sellFees := zeroRat()
 	sellProceeds := zeroRat()
 	var firstBuyTime, lastBuyTime, lastSellTime *time.Time
 
@@ -1029,6 +1032,7 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 					buySpend = ratAdd(buySpend, ratMul(t.qty, t.price))
 				} else {
 					sellQty = ratAdd(sellQty, t.qty)
+					sellFees = ratAdd(sellFees, t.baseFee)
 					sellProceeds = ratAdd(sellProceeds, ratMul(t.qty, t.price))
 				}
 				if t.hasTime {
@@ -1098,7 +1102,7 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 		}
 	default:
 		held := ratSub(buyQty, buyFees)
-		remaining := ratSub(held, sellQty)
+		remaining := ratSub(held, ratAdd(sellQty, sellFees))
 		terminal := candidateTerminal(cand)
 		dust, dustPrice := candidateDust(cand)
 		hasDust := dust != nil && dustPrice != nil && dust.Cmp(remaining) == 0
@@ -1136,7 +1140,7 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 		pnl := ratSub(sellProceeds, buySpend)
 		if d, price := candidateDust(cand); d != nil && price != nil {
 			held := ratSub(buyQty, buyFees)
-			remaining := ratSub(held, sellQty)
+			remaining := ratSub(held, ratAdd(sellQty, sellFees))
 			if remaining.Sign() > 0 && d.Cmp(remaining) == 0 {
 				pnl = ratAdd(pnl, ratMul(d, price))
 			}
@@ -1175,7 +1179,7 @@ func buildCandidateOnlyEpisode(c *zoneCandidate) episodeView {
 		Venue:      zoneVenue,
 		AccountRef: c.AccountRef,
 		EpisodeID:  c.CandidateKey,
-		RefKey:     zoneStrategy + "|" + zoneVenue + "|" + c.CandidateKey,
+		RefKey:     zoneRefKey(c.AccountRef, c.CandidateKey),
 		State:      "not_filled",
 		Reason:     "not_sent",
 	}
@@ -1195,7 +1199,7 @@ type unknownList struct {
 }
 
 func newUnknowns() *unknownList {
-	return &unknownList{seen: map[string]bool{}}
+	return &unknownList{items: []map[string]string{}, seen: map[string]bool{}}
 }
 
 func (u *unknownList) note(field, reason string) {
@@ -1216,6 +1220,18 @@ const (
 	reasonNotApplicable = "not_applicable"
 	reasonIncomplete    = "incomplete_evidence"
 )
+
+const mockCursorVersion = "db-v1"
+
+func readerParamsDigest(op string, params map[string]*string) string {
+	versioned := make(map[string]*string, len(params)+1)
+	for k, v := range params {
+		versioned[k] = v
+	}
+	version := mockCursorVersion
+	versioned["reader"] = &version
+	return paramsDigest(op, versioned)
+}
 
 func paramsDigest(op string, params map[string]*string) string {
 	keys := make([]string, 0, len(params)+1)

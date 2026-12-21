@@ -67,6 +67,10 @@ func readOrders(ctx context.Context, tx pgx.Tx, strategy, venue *string, capped 
 	if capped {
 		query += fmt.Sprintf(` LIMIT %d`, maxSourceRows+1)
 	}
+	return queryOrders(ctx, tx, query, args...)
+}
+
+func queryOrders(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]*mockOrder, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -128,7 +132,7 @@ func readOrders(ctx context.Context, tx pgx.Tx, strategy, venue *string, capped 
 	return out, nil
 }
 
-func readCandidates(ctx context.Context, tx pgx.Tx, capped bool, onlyReferenced bool) ([]*zoneCandidate, error) {
+func readCandidates(ctx context.Context, tx pgx.Tx, onlyReferenced bool) ([]*zoneCandidate, error) {
 	query := `SELECT c.account_ref, c.candidate_key, c.symbol, c.active, c.payload::text
 FROM review.zone_ladder_mock_candidates c`
 	if onlyReferenced {
@@ -138,9 +142,6 @@ FROM review.zone_ladder_mock_candidates c`
     AND o.account_ref = c.account_ref AND o.episode_id = c.candidate_key)`
 	}
 	query += ` ORDER BY c.account_ref, c.candidate_key`
-	if capped {
-		query += fmt.Sprintf(` LIMIT %d`, maxSourceRows+1)
-	}
 	rows, err := tx.Query(ctx, query)
 	if err != nil {
 		return nil, err
@@ -183,13 +184,11 @@ func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string) 
 		if candidatesAllowed {
 			snap.candQueried = true
 			cands, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*zoneCandidate, error) {
-				return readCandidates(ctx, sp, true, false)
+				return readCandidates(ctx, sp, false)
 			})
 			if err != nil {
 				snap.candidatesOK = false
 				snap.candReason = sourceErrorReason(err)
-			} else if len(cands) > maxSourceRows {
-				snap.candCap = true
 			} else {
 				snap.candidates = cands
 			}
@@ -202,21 +201,125 @@ func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string) 
 	return snap, nil
 }
 
-func (p *Postgres) loadExperiments(ctx context.Context, strategy *string) (*snapshot, error) {
-	snap := &snapshot{ordersOK: true, candidatesOK: true}
+type experimentGroupHeader struct {
+	strategyID string
+	venue      string
+	planned    int64
+	sent       int64
+	filled     int64
+	uncertain  int64
+	lastAt     *time.Time
+}
+
+type experimentPageSnapshot struct {
+	headers      []experimentGroupHeader
+	orders       []*mockOrder
+	candidates   []*zoneCandidate
+	ordersOK     bool
+	ordersReason string
+	candidatesOK bool
+	candQueried  bool
+	candReason   string
+	dataAsOf     *time.Time
+}
+
+func readExperimentHeaders(ctx context.Context, tx pgx.Tx, strategy *string) ([]experimentGroupHeader, error) {
+	query := `SELECT o.strategy_id, o.venue,
+  count(*)::bigint,
+  count(*) FILTER (WHERE o.status NOT IN ('planned', 'rejected'))::bigint,
+  count(*) FILTER (WHERE o.status IN ('filled', 'partially_filled', 'closed'))::bigint,
+  count(*) FILTER (WHERE o.status IN ('sending', 'uncertain'))::bigint,
+  max(coalesce(o.closed_at, o.opened_at)) AS last_at
+FROM review.mock_strategy_orders o`
+	var args []any
+	if strategy != nil {
+		args = append(args, *strategy)
+		query += ` WHERE o.strategy_id = $1`
+	}
+	query += ` GROUP BY o.strategy_id, o.venue ORDER BY o.strategy_id, o.venue`
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []experimentGroupHeader
+	for rows.Next() {
+		var h experimentGroupHeader
+		var lastAt pgtype.Timestamptz
+		if err := rows.Scan(&h.strategyID, &h.venue, &h.planned, &h.sent, &h.filled, &h.uncertain, &lastAt); err != nil {
+			return nil, err
+		}
+		if lastAt.Valid && lastAt.InfinityModifier == pgtype.Finite {
+			t := lastAt.Time.UTC()
+			h.lastAt = &t
+		}
+		out = append(out, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func readOrdersForGroups(ctx context.Context, tx pgx.Tx, groups []experimentGroupHeader) ([]*mockOrder, error) {
+	if len(groups) == 0 {
+		return nil, nil
+	}
+	where := make([]string, 0, len(groups))
+	args := make([]any, 0, len(groups)*2)
+	for _, g := range groups {
+		args = append(args, g.strategyID, g.venue)
+		where = append(where, fmt.Sprintf("(o.strategy_id = $%d AND o.venue = $%d)", len(args)-1, len(args)))
+	}
+	query := `SELECT ` + orderColumns + ` FROM review.mock_strategy_orders o WHERE ` +
+		strings.Join(where, " OR ") + ` ORDER BY o.id`
+	return queryOrders(ctx, tx, query, args...)
+}
+
+func (p *Postgres) loadExperimentsPage(ctx context.Context, strategy *string, offset, limit int) (*experimentPageSnapshot, error) {
+	snap := &experimentPageSnapshot{ordersOK: true, candidatesOK: true}
 	err := p.readAT(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		orders, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
-			return readOrders(ctx, sp, strategy, nil, false)
+		headers, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]experimentGroupHeader, error) {
+			return readExperimentHeaders(ctx, sp, strategy)
 		})
 		if err != nil {
 			snap.ordersOK = false
 			snap.ordersReason = sourceErrorReason(err)
 			return nil
 		}
-		snap.orders = orders
+		snap.headers = headers
+		for _, h := range headers {
+			snap.dataAsOf = latestTime(snap.dataAsOf, h.lastAt)
+		}
+		if len(headers) == 0 {
+			return nil
+		}
+		start := offset
+		if start < 0 {
+			start = 0
+		}
+		if start > len(headers) {
+			start = len(headers)
+		}
+		end := start + limit
+		if end > len(headers) {
+			end = len(headers)
+		}
+		pageGroups := headers[start:end]
+		if len(pageGroups) > 0 {
+			orders, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
+				return readOrdersForGroups(ctx, sp, pageGroups)
+			})
+			if err != nil {
+				snap.ordersOK = false
+				snap.ordersReason = sourceErrorReason(err)
+				return nil
+			}
+			snap.orders = orders
+		}
 		hasZone := false
-		for _, o := range orders {
-			if isZoneRow(o) {
+		for _, g := range pageGroups {
+			if g.strategyID == zoneStrategy && g.venue == zoneVenue {
 				hasZone = true
 				break
 			}
@@ -224,7 +327,7 @@ func (p *Postgres) loadExperiments(ctx context.Context, strategy *string) (*snap
 		if hasZone {
 			snap.candQueried = true
 			cands, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*zoneCandidate, error) {
-				return readCandidates(ctx, sp, false, true)
+				return readCandidates(ctx, sp, true)
 			})
 			if err != nil {
 				snap.candidatesOK = false
@@ -259,7 +362,7 @@ func (p *Postgres) MockRoundTrips(ctx context.Context, params *autotrader.MockRo
 	if callErr != nil {
 		return nil, callErr
 	}
-	digest := paramsDigest("mock_round_trips", map[string]*string{
+	digest := readerParamsDigest("mock_round_trips", map[string]*string{
 		"strategy_id": strategy,
 		"venue":       venue,
 	})
@@ -288,16 +391,16 @@ func (p *Postgres) MockExperiments(ctx context.Context, params *autotrader.MockE
 	if callErr != nil {
 		return nil, callErr
 	}
-	digest := paramsDigest("mock_experiments", map[string]*string{"strategy_id": strategy})
+	digest := readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": strategy})
 	offset, callErr := decodeCursor(params.Cursor, digest)
 	if callErr != nil {
 		return nil, callErr
 	}
-	snap, err := p.loadExperiments(ctx, strategy)
+	snap, err := p.loadExperimentsPage(ctx, strategy, offset, limit)
 	if err != nil {
 		return nil, err
 	}
-	return renderExperiments(snap, limit, params.Cursor, offset, digest, time.Now().UTC()), nil
+	return renderExperimentPage(snap, limit, params.Cursor, offset, digest, time.Now().UTC()), nil
 }
 
 func renderRoundTrips(snap *snapshot, limit int, cursor *string, offset int, digest string, asOf time.Time) autotrader.Result {
@@ -308,10 +411,6 @@ func renderRoundTrips(snap *snapshot, limit int, cursor *string, offset int, dig
 	}
 	if snap.ordersCap {
 		sources.note("source.mock_strategy_orders", reasonUnavailable)
-		return buildPage(asOf, nil, nil, nil, limit, cursor, digest, offset, sources)
-	}
-	if snap.candQueried && snap.candCap {
-		sources.note("source.zone_ladder_mock_candidates", reasonUnavailable)
 		return buildPage(asOf, nil, nil, nil, limit, cursor, digest, offset, sources)
 	}
 	if snap.candQueried && !snap.candidatesOK {
@@ -457,16 +556,16 @@ func (e experimentView) rowMap() map[string]any {
 	}
 }
 
-func renderExperiments(snap *snapshot, limit int, cursor *string, offset int, digest string, asOf time.Time) autotrader.Result {
-	sources := newUnknowns()
-	if !snap.ordersOK {
-		sources.note("source.mock_strategy_orders", snap.ordersReason)
-		return buildExperimentPage(asOf, nil, nil, nil, nil, limit, cursor, digest, offset, sources)
+func markZonePnlUnknown(rows []experimentView) {
+	for i := range rows {
+		if rows[i].strategyID == zoneStrategy && rows[i].venue == zoneVenue {
+			rows[i].pnl = nil
+			rows[i].pnlMissing = reasonIncomplete
+		}
 	}
-	if snap.candQueried && !snap.candidatesOK {
-		sources.note("source.zone_ladder_mock_candidates", snap.candReason)
-	}
-	exps := buildExperiments(snap)
+}
+
+func experimentMaps(exps []experimentView) ([]map[string]any, []map[string]string) {
 	maps := make([]map[string]any, len(exps))
 	hints := make([]map[string]string, len(exps))
 	for i, e := range exps {
@@ -475,9 +574,51 @@ func renderExperiments(snap *snapshot, limit int, cursor *string, offset int, di
 			hints[i] = map[string]string{"episode_pnl_amount": e.pnlMissing}
 		}
 	}
+	return maps, hints
+}
+
+func renderExperiments(snap *snapshot, limit int, cursor *string, offset int, digest string, asOf time.Time) autotrader.Result {
+	sources := newUnknowns()
+	if !snap.ordersOK {
+		sources.note("source.mock_strategy_orders", snap.ordersReason)
+		return buildExperimentEnvelope(asOf, nil, nil, nil, nil, limit, cursor, digest, offset, false, sources)
+	}
+	if snap.candQueried && !snap.candidatesOK {
+		sources.note("source.zone_ladder_mock_candidates", snap.candReason)
+	}
+	exps := buildExperiments(snap)
+	if snap.candQueried && !snap.candidatesOK {
+		markZonePnlUnknown(exps)
+	}
+	maps, hints := experimentMaps(exps)
 	n := len(exps)
 	total := &n
 	return buildExperimentPage(asOf, latestDataTime(snap.orders), maps, hints, total, limit, cursor, digest, offset, sources)
+}
+
+func renderExperimentPage(snap *experimentPageSnapshot, limit int, cursor *string, offset int, digest string, asOf time.Time) autotrader.Result {
+	sources := newUnknowns()
+	if !snap.ordersOK {
+		sources.note("source.mock_strategy_orders", snap.ordersReason)
+		return buildExperimentEnvelope(asOf, nil, nil, nil, nil, limit, cursor, digest, offset, false, sources)
+	}
+	if snap.candQueried && !snap.candidatesOK {
+		sources.note("source.zone_ladder_mock_candidates", snap.candReason)
+	}
+	pageSnap := &snapshot{
+		orders: snap.orders, candidates: snap.candidates,
+		ordersOK: true, candidatesOK: snap.candidatesOK,
+		candQueried: snap.candQueried,
+	}
+	exps := buildExperiments(pageSnap)
+	if snap.candQueried && !snap.candidatesOK {
+		markZonePnlUnknown(exps)
+	}
+	maps, hints := experimentMaps(exps)
+	totalGroups := len(snap.headers)
+	total := &totalGroups
+	hasMore := offset+len(exps) < totalGroups
+	return buildExperimentEnvelope(asOf, snap.dataAsOf, maps, hints, total, limit, cursor, digest, offset, hasMore, sources)
 }
 
 func buildExperimentPage(
@@ -502,9 +643,26 @@ func buildExperimentPage(
 	if pageEnd > len(rows) {
 		pageEnd = len(rows)
 	}
-	page := rows[offset:pageEnd]
-	hasMore := pageEnd < len(rows)
+	pageHints := []map[string]string(nil)
+	if offset < len(hints) {
+		pageHints = hints[offset:pageEnd]
+	}
+	return buildExperimentEnvelope(asOf, dataAsOf, rows[offset:pageEnd], pageHints, total, limit, cursor, digest, offset, pageEnd < len(rows), sources)
+}
 
+func buildExperimentEnvelope(
+	asOf time.Time,
+	dataAsOf *time.Time,
+	page []map[string]any,
+	hints []map[string]string,
+	total *int,
+	limit int,
+	cursor *string,
+	digest string,
+	offset int,
+	hasMore bool,
+	sources *unknownList,
+) autotrader.Result {
 	unknowns := newUnknowns()
 	for _, item := range sources.items {
 		unknowns.note(item["field"], item["reason"])
@@ -515,8 +673,8 @@ func buildExperimentPage(
 	data := make([]map[string]any, 0, len(page))
 	for i, row := range page {
 		rowHints := map[string]string{}
-		if offset+i < len(hints) && hints[offset+i] != nil {
-			rowHints = hints[offset+i]
+		if i < len(hints) && hints[i] != nil {
+			rowHints = hints[i]
 		}
 		for name, value := range row {
 			if value != nil {
@@ -535,8 +693,8 @@ func buildExperimentPage(
 		data = append(data, row)
 	}
 	var nextCursor any
-	if hasMore {
-		nextCursor = encodeCursor(pageEnd, digest)
+	if hasMore && len(page) > 0 {
+		nextCursor = encodeCursor(offset+len(page), digest)
 	}
 	return autotrader.Result{
 		"as_of":       asOf.UTC().Format(time.RFC3339Nano),

@@ -104,9 +104,9 @@ Optional direct board readers require all four settings:
   ` + EnvBoardKeyPrefix + `
   ` + EnvBoardLiveTape + `   live Fillwire trade tape: on/off (unset runs it only with the kistape: stream prefix)
 
-Direct auto_trader reads for candidate scoring, level plans, strategy registry,
-barlab results and retro mock round trips (default follows board PostgreSQL
-configuration; use http for rollback; retro needs only the Postgres DSN):
+Direct auto_trader reads for candidate scoring, level plans, strategy registry and
+barlab results (default follows board PostgreSQL configuration; use http for rollback):
+Retro mock round trips reuse this switch and only the board PostgreSQL DSN:
   ` + EnvAutoTraderReads + `  auto_trader read path: db or http (default follows board PostgreSQL configuration)
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token

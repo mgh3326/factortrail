@@ -3,22 +3,59 @@ package boarddata
 import (
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
-var decimalPattern = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$`)
+var decimalPattern = regexp.MustCompile(`^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 
-// parseDecimal reads an exact decimal string without ever using float64.
+const maxDecimalExponent = 100
+
+// parseDecimal reads an exact decimal string, including bounded exponent
+// notation emitted by Python str(Decimal), without ever using float64.
 func parseDecimal(value string) (*big.Rat, bool) {
 	s := strings.TrimSpace(value)
 	if !decimalPattern.MatchString(s) {
 		return nil, false
 	}
-	r, ok := new(big.Rat).SetString(s)
-	if !ok {
+	negative := false
+	if strings.HasPrefix(s, "-") {
+		negative = true
+		s = s[1:]
+	}
+	exponent := 0
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		expPart := s[i+1:]
+		var err error
+		exponent, err = strconv.Atoi(expPart)
+		if err != nil || exponent > maxDecimalExponent || exponent < -maxDecimalExponent {
+			return nil, false
+		}
+		s = s[:i]
+	}
+	intPart, fracPart := s, ""
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		intPart, fracPart = s[:dot], s[dot+1:]
+	}
+	digits := intPart + fracPart
+	if digits == "" {
 		return nil, false
 	}
-	return r, true
+	coefficient := new(big.Int)
+	if _, ok := coefficient.SetString(digits, 10); !ok {
+		return nil, false
+	}
+	if negative {
+		coefficient.Neg(coefficient)
+	}
+	scale := len(fracPart) - exponent
+	ten := big.NewInt(10)
+	if scale >= 0 {
+		denominator := new(big.Int).Exp(ten, big.NewInt(int64(scale)), nil)
+		return new(big.Rat).SetFrac(coefficient, denominator), true
+	}
+	numerator := new(big.Int).Mul(coefficient, new(big.Int).Exp(ten, big.NewInt(int64(-scale)), nil))
+	return new(big.Rat).SetInt(numerator), true
 }
 
 // canonicalDecimal renders an exact finite decimal with no trailing zeros.

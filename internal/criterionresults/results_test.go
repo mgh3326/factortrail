@@ -267,19 +267,30 @@ func trip(strategy, state, currency string, pnl any) map[string]any {
 
 func tripAwaitingFill(strategy string) map[string]any {
 	return map[string]any{"strategy_id": strategy, "mode": "mock", "state": "open", "reason": "awaiting_fill",
-		"currency": "USD", "realized_pnl_amount": nil, "opened_at": "2026-05-04T00:00:00Z", "fill_time": nil, "closed_at": nil}
+		"currency": "USD", "realized_pnl_amount": nil, "opened_at": "2026-05-04T00:00:00Z", "fill_time": nil, "closed_at": nil,
+		"legs": []any{map[string]any{"role": "entry", "status": "accepted"}}}
+}
+
+func tripPartialAwaitingFill(strategy string) map[string]any {
+	return map[string]any{"strategy_id": strategy, "mode": "mock", "state": "open", "reason": "awaiting_fill",
+		"currency": "USD", "realized_pnl_amount": nil, "opened_at": "2026-05-04T00:00:00Z",
+		"fill_time": "2026-05-04T00:02:00Z", "closed_at": nil,
+		"legs": []any{map[string]any{"role": "entry", "status": "partially_filled"}}}
 }
 
 func TestMockFillsMatchTheVersionStrategy(t *testing.T) {
 	v1 := "criterion.learn-a.v1"
 	mock := &memMock{rows: map[string][]map[string]any{v1: {
 		trip(v1, "closed", "USD", "3.00"), trip(v1, "closed", "USD", nil), trip(v1, "open", "USD", nil),
-		tripAwaitingFill(v1), trip(v1, "not_filled", "USD", nil), trip("criterion.learn-a.v2", "closed", "USD", "100"),
+		tripAwaitingFill(v1), tripPartialAwaitingFill(v1), trip(v1, "not_filled", "USD", nil), trip("criterion.learn-a.v2", "closed", "USD", "100"),
 	}}}
 	out := read(t, reader(twoVersions(), mock), Query{})
 	got := out.Versions[0].Mock
-	if got.Status != MockOK || got.Fills == nil || *got.Fills != 3 || got.Truncated || got.States["not_filled"] != 1 {
+	if got.Status != MockOK || got.Fills == nil || *got.Fills != 4 || got.Truncated || got.States["not_filled"] != 1 {
 		t.Fatalf("v1 mock = %+v", got)
+	}
+	if got.States["open"] != 3 {
+		t.Fatalf("v1 open states = %d, want 3", got.States["open"])
 	}
 	if len(got.Currencies) != 1 || got.Currencies[0].Closed != 2 || str(got.Currencies[0].PnL) != "3" || got.Currencies[0].UnknownPnL != 1 {
 		t.Errorf("v1 currencies = %+v", got.Currencies)
@@ -288,6 +299,36 @@ func TestMockFillsMatchTheVersionStrategy(t *testing.T) {
 	none := out.Versions[1].Mock
 	if none.Status != MockNoRunner || none.Message != "no runner yet" || none.Fills != nil {
 		t.Errorf("v2 mock = %+v", none)
+	}
+}
+
+type envelopeMock struct{ result autotrader.Result }
+
+func (m envelopeMock) MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	return m.result, nil
+}
+
+func TestMockIncompleteEnvelopeIsUnavailableNotNoRunner(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result autotrader.Result
+	}{
+		{"orders source failure", autotrader.Result{
+			"data": []any{}, "truncated": false, "next_cursor": nil, "total": nil,
+			"unknowns": []any{map[string]any{"field": "source.mock_strategy_orders", "reason": "upstream_error"}},
+		}},
+		{"candidate source failure with rows", autotrader.Result{
+			"data": []any{trip("criterion.learn-a.v1", "closed", "USD", "3")}, "truncated": false, "next_cursor": nil, "total": nil,
+			"unknowns": []any{map[string]any{"field": "source.zone_ladder_mock_candidates", "reason": "upstream_error"}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := read(t, reader(twoVersions(), envelopeMock{result: tc.result}), Query{})
+			got := out.Versions[0].Mock
+			if got.Status != MockUnavailable || got.Fills != nil {
+				t.Fatalf("mock with incomplete envelope = %+v, want unavailable", got)
+			}
+		})
 	}
 }
 

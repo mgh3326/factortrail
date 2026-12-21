@@ -471,15 +471,16 @@ Table queries added here use schema-qualified names.
 ### Direct auto_trader reads (hk 9592)
 
 `FACTORTRAIL_AUTOTRADER_READS` picks the read path for the candidate-scoring,
-level-plan, strategy-registry and retro mock reads (the same switch hk 9591 uses
-for barlab result reads): `http` (the existing auto_trader HTTP clients) or `db`
-(read-only PostgreSQL through `FACTORTRAIL_BOARD_POSTGRES_DSN` as
+level-plan and strategy-registry reads (the same switch hk 9591 uses for barlab
+result reads): `http` (the existing auto_trader HTTP clients) or `db` (read-only
+PostgreSQL through `FACTORTRAIL_BOARD_POSTGRES_DSN` as
 `factortrail_board_login`). Unset follows the board PostgreSQL configuration:
 `db` when `FACTORTRAIL_BOARD_POSTGRES_DSN` is set, else `http`; set `http`
-explicitly for rollback. The board profile pool needs the complete direct board
-reader configuration (all four settings) as before; the retro profile needs only
-`FACTORTRAIL_BOARD_POSTGRES_DSN`. Each read runs in one `REPEATABLE READ READ
-ONLY` transaction with a 1500 ms statement timeout.
+explicitly for rollback. The board PostgreSQL pool needs the complete direct
+board reader configuration (all four settings) as before. Each read runs in one
+`REPEATABLE READ READ ONLY` transaction with a 1500 ms statement timeout.
+Retro mock round-trip reads use the same switch and pool; the retro profile needs
+only `FACTORTRAIL_BOARD_POSTGRES_DSN` (Redis, stream and key settings stay board-only).
 
 | Read | `db` source |
 | --- | --- |
