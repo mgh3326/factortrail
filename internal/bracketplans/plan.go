@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"math/big"
 	"regexp"
@@ -86,8 +87,12 @@ func (p Plan) ReviewForApproval() (Review, error) {
 	if err != nil {
 		return Review{}, err
 	}
-	sum := sha256.Sum256(canonical)
-	return Review{ID: p.ID, Version: p.Version, SHA256: hex.EncodeToString(sum[:]), CanonicalPlan: string(canonical)}, nil
+	payload := jsontext.Value(canonical)
+	if err := payload.Canonicalize(); err != nil {
+		return Review{}, err
+	}
+	sum := sha256.Sum256(payload)
+	return Review{ID: p.ID, Version: p.Version, SHA256: hex.EncodeToString(sum[:]), CanonicalPlan: string(payload)}, nil
 }
 
 func ValidAccount(account string) bool {
@@ -102,13 +107,12 @@ func ValidAccount(account string) bool {
 var (
 	decimal    = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 	krCode     = regexp.MustCompile(`^[A-Z0-9]{6}$`)
-	usCode     = regexp.MustCompile(`^[A-Z][A-Z0-9]*(\.[A-Z0-9]+)?$`)
-	cryptoCode = regexp.MustCompile(`^[A-Z0-9]+([-_][A-Z0-9]+)*$`)
-	venueCode  = regexp.MustCompile(`^[A-Z0-9_]{1,32}$`)
+	usCode     = regexp.MustCompile(`^[A-Z0-9]+(\.[A-Z0-9]+)*$`)
+	cryptoCode = regexp.MustCompile(`^[A-Z0-9]+-[A-Z0-9]+$`)
 )
 
 func (t Terms) Validate(now time.Time) error {
-	if !ValidAccount(t.Account) || !venueCode.MatchString(t.Venue) ||
+	if !ValidAccount(t.Account) || t.Venue == "" || strings.TrimSpace(t.Venue) != t.Venue ||
 		t.Side != "buy" || t.Entry.Type != "limit" ||
 		(t.Entry.Trigger != "none" && t.Entry.Trigger != "ask_at_or_below") ||
 		!t.ValidUntil.After(now) || t.ValidUntil.Year() > 9999 {

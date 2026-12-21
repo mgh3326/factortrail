@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -65,7 +66,7 @@ func TestBracketPlansAPIContract(t *testing.T) {
 			StopPrice: "99.50", TargetPrice: "101", ValidUntil: time.Now().UTC().Add(time.Hour),
 		},
 		ID: "9717b9d7-c78c-4767-81b8-f9842e7a6c95", Version: 2, CreatedAt: time.Now().UTC(),
-		CreatedBy: "operator:owner@example.com", State: bracketplans.Approved,
+		CreatedBy: "operator:owner&ops@example.com", State: bracketplans.Approved,
 	}
 	review, err := approved.ReviewForApproval()
 	if err != nil {
@@ -135,13 +136,12 @@ func TestBracketPlansAPIContract(t *testing.T) {
 			}
 			requireBracketKeys(t, a, "approval_id", "approved_at", "approved_by", "channel", "plan_sha256", "plan_version")
 			delete(row, "approval")
-			// Sort the nested entry independently of the response's member order.
-			row["entry"], err = json.Marshal(entry)
+			raw, err := json.Marshal(row)
 			if err != nil {
 				t.Fatal(err)
 			}
-			canonical, err := json.Marshal(row)
-			if err != nil {
+			canonical := jsontext.Value(raw)
+			if err := canonical.Canonicalize(); err != nil {
 				t.Fatal(err)
 			}
 			sum := sha256.Sum256(canonical)

@@ -52,4 +52,4 @@ X-Bracket-Plans-Token: <token>
 
 ### 승인 해시
 
-`canonical_plan`은 승인이 기록될 때의 계획을 미리 보여주는 JSON 문자열입니다. 이 문자열의 `state` 값은 `approved`이며 조회 API가 돌려주는 승인된 계획과 일치합니다. `approval` 키를 제외하고, 계획과 중첩된 `entry`의 키를 사전순으로 정렬한 뒤 Go `encoding/json`의 기본 이스케이프 규칙을 적용해 공백 없는 UTF-8 JSON을 만듭니다. 십진 문자열은 입력 표기를 유지합니다. 시각은 UTC `Z` 형식이며, 마이크로초 단위로 저장하고 뒤쪽 소수점 0을 생략합니다. 마지막 개행 없이 이 바이트열에 SHA-256을 적용해 소문자 16진수로 표현합니다. fillwire는 승인된 계획의 `version`과 `approval.plan_version`을 대조하고 동일한 방식으로 해시를 계산합니다.
+`canonical_plan`은 승인이 기록될 때의 계획을 미리 보여주는 JSON 문자열입니다. 이 문자열의 `state` 값은 `approved`이며 조회 API가 돌려주는 승인된 계획과 일치합니다. `approval` 키를 제외하고 RFC 8785(JSON Canonicalization Scheme)로 직렬화합니다. 십진 문자열은 입력 표기를 유지합니다. 시각은 UTC `Z` 형식이며, 마이크로초 단위로 저장하고 뒤쪽 소수점 0을 생략합니다. 마지막 개행 없이 이 바이트열에 SHA-256을 적용해 소문자 16진수로 표현합니다. fillwire는 승인된 계획의 `version`과 `approval.plan_version`을 대조하고 동일한 방식으로 해시를 계산합니다.
