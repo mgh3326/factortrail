@@ -95,8 +95,9 @@ func TestChartServesCryptoDailyWithoutStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(store.calls) != 0 {
-		t.Fatalf("chart-covered request read store: %+v", store.calls)
+	// Chart overlays the stored population; the other stored venues stay.
+	if len(store.calls) != 1 {
+		t.Fatalf("chart-covered request did not read stored venues for merging: %+v", store.calls)
 	}
 	if len(chart.queries) != 1 {
 		t.Fatalf("chart queries = %+v", chart.queries)
@@ -126,7 +127,8 @@ func TestChartServesCryptoMinuteWithUnavailableReceipt(t *testing.T) {
 		Venue: "upbit",
 		Bars:  []chartapi.BarStatus{confirmedStatus(at, "upbit_rest")},
 	}}
-	reader := Reader{Chart: chart, Now: fixedNow}
+	store := &fakeStore{}
+	reader := Reader{Chart: chart, Store: store, Now: fixedNow}
 	result, err := reader.GetBars(context.Background(), barParams("KRW-BTC", "crypto", "1m", "2026-01-02", "2026-01-02"))
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +155,7 @@ func TestChartUsesListingVenueForUSDaily(t *testing.T) {
 		Venue: "NASD",
 		Bars:  []chartapi.BarStatus{confirmedStatus(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), "kis")},
 	}}
-	reader := Reader{Chart: chart, Listing: listing, Now: fixedNow}
+	reader := Reader{Chart: chart, Listing: listing, Store: &fakeStore{}, Now: fixedNow}
 	result, err := reader.GetBars(context.Background(), barParams("AAPL", "us", "1d", "2026-01-02", "2026-01-02"))
 	if err != nil {
 		t.Fatal(err)
@@ -280,6 +282,199 @@ func TestBoardKSTDateParamsAreAccepted(t *testing.T) {
 	}
 	if !reflect.DeepEqual(result["unknowns"], []map[string]any{{"field": "data", "reason": "missing_data"}}) {
 		t.Fatalf("unknowns = %+v", result["unknowns"])
+	}
+}
+
+func TestChartMergePreservesOtherStoredVenues(t *testing.T) {
+	day := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	chart := &fakeChart{resp: chartapi.Response{
+		Venue: "upbit",
+		Bars:  []chartapi.BarStatus{confirmedStatus(day, "upbit_chart")},
+	}}
+	store := &fakeStore{data: StoreData{Daily: []DailyBar{
+		{Time: day, Venue: new("binance"), Open: new("0.1"), High: new("0.2"), Low: new("0.05"), Close: new("0.15"), Volume: new("5"), Source: new("binance")},
+		{Time: day, Venue: new("upbit"), Open: new("1"), High: new("2"), Low: new("0.5"), Close: new("1.1"), Volume: new("3"), Source: new("upbit")},
+	}}}
+	result, err := (Reader{Chart: chart, Store: store, Now: fixedNow}).GetBars(context.Background(),
+		barParams("KRW-BTC", "crypto", "1d", "2026-01-02", "2026-01-02"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := dataRows(t, result)
+	if len(rows) != 2 || result["total"] != 2 {
+		t.Fatalf("rows=%+v total=%v", rows, result["total"])
+	}
+	if rows[0]["venue"] != "binance" || rows[0]["close_price"] != "0.15" {
+		t.Fatalf("other stored venue dropped: %+v", rows[0])
+	}
+	if rows[1]["venue"] != "upbit" || rows[1]["close_price"] != "1.5" || rows[1]["source"] != "upbit_chart" {
+		t.Fatalf("chart row did not overlay stored venue row: %+v", rows[1])
+	}
+}
+
+func TestChartNotCollectedSlotsRequireDBResolution(t *testing.T) {
+	day1 := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	makeChart := func() *fakeChart {
+		return &fakeChart{resp: chartapi.Response{Venue: "upbit", Bars: []chartapi.BarStatus{
+			confirmedStatus(day1, "upbit"),
+			{Time: day2, Status: chartapi.StatusNotCollected},
+		}}}
+	}
+	t.Run("unresolved", func(t *testing.T) {
+		store := &fakeStore{data: StoreData{Daily: []DailyBar{
+			{Time: day1, Venue: new("upbit"), Open: new("1"), High: new("2"), Low: new("0.5"), Close: new("1.5"), Volume: new("3"), Source: new("upbit")},
+		}}}
+		result, err := (Reader{Chart: makeChart(), Store: store, Now: fixedNow}).GetBars(context.Background(),
+			barParams("KRW-BTC", "crypto", "1d", "2026-01-02", "2026-01-03"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result["total"] != nil {
+			t.Fatalf("total = %v, want null for unresolved not_collected slot", result["total"])
+		}
+		found := false
+		for _, item := range unknownItems(t, result) {
+			if item["field"] == "data" && item["reason"] == "incomplete_evidence" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("unknowns = %+v", unknownItems(t, result))
+		}
+		if rows := dataRows(t, result); len(rows) != 1 {
+			t.Fatalf("rows = %+v", rows)
+		}
+	})
+	t.Run("resolved by stored row", func(t *testing.T) {
+		store := &fakeStore{data: StoreData{Daily: []DailyBar{
+			{Time: day1, Venue: new("upbit"), Open: new("1"), High: new("2"), Low: new("0.5"), Close: new("1.5"), Volume: new("3"), Source: new("upbit")},
+			{Time: day2, Venue: new("upbit"), Open: new("1"), High: new("2"), Low: new("0.5"), Close: new("1.6"), Volume: new("4"), Source: new("upbit")},
+		}}}
+		result, err := (Reader{Chart: makeChart(), Store: store, Now: fixedNow}).GetBars(context.Background(),
+			barParams("KRW-BTC", "crypto", "1d", "2026-01-02", "2026-01-03"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result["total"] != 2 || len(dataRows(t, result)) != 2 {
+			t.Fatalf("result = %+v", result)
+		}
+		for _, item := range unknownItems(t, result) {
+			if item["reason"] == "incomplete_evidence" {
+				t.Fatalf("resolved gap still incomplete: %+v", unknownItems(t, result))
+			}
+		}
+	})
+}
+
+func TestChartCryptoMinuteCarriesFirstReceipt(t *testing.T) {
+	at := time.Date(2026, 1, 1, 15, 0, 0, 0, time.UTC)
+	received := time.Date(2026, 1, 1, 15, 1, 2, 0, time.UTC)
+	bs := confirmedStatus(at, "upbit_rest")
+	bs.FirstReceivedAt = &received
+	chart := &fakeChart{resp: chartapi.Response{Venue: "upbit", Bars: []chartapi.BarStatus{bs}}}
+	result, err := (Reader{Chart: chart, Store: &fakeStore{}, Now: fixedNow}).GetBars(context.Background(),
+		barParams("KRW-BTC", "crypto", "1m", "2026-01-02", "2026-01-02"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := dataRows(t, result)
+	if len(rows) != 1 || rows[0]["first_received_at"] != "2026-01-01T15:01:02Z" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if _, reason := rows[0]["first_received_reason"]; reason {
+		t.Fatalf("row has first_received_reason with receipt: %+v", rows[0])
+	}
+}
+
+func TestCursorBindsSourceAndRejectsSourceChange(t *testing.T) {
+	day1 := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	chart := &fakeChart{resp: chartapi.Response{Venue: "upbit", Bars: []chartapi.BarStatus{
+		confirmedStatus(day1, "upbit"), confirmedStatus(day2, "upbit"),
+	}}}
+	store := &fakeStore{data: StoreData{Daily: []DailyBar{
+		{Time: day1, Venue: new("upbit"), Open: new("1"), High: new("2"), Low: new("0.5"), Close: new("1.5"), Volume: new("3"), Source: new("upbit")},
+		{Time: day2, Venue: new("upbit"), Open: new("1"), High: new("2"), Low: new("0.5"), Close: new("1.6"), Volume: new("3"), Source: new("upbit")},
+	}}}
+	reader := Reader{Chart: chart, Store: store, Now: fixedNow}
+	first := barParams("KRW-BTC", "crypto", "1d", "2026-01-02", "2026-01-03")
+	first.Limit = new(1)
+	result, err := reader.GetBars(context.Background(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor, ok := result["next_cursor"].(string)
+	if !ok || cursor == "" {
+		t.Fatalf("next_cursor = %#v", result["next_cursor"])
+	}
+	// Continuing a fillwire page after chart-api failure must be rejected, not
+	// re-sliced over the DB population.
+	chart.err = chartapi.ErrUnavailable
+	second := barParams("KRW-BTC", "crypto", "1d", "2026-01-02", "2026-01-03")
+	second.Limit = new(1)
+	second.Cursor = &cursor
+	_, err = reader.GetBars(context.Background(), second)
+	var callErr *autotrader.CallError
+	if !errors.As(err, &callErr) || callErr.Code != autotrader.ErrorCodeValidationError {
+		t.Fatalf("source-changed continuation err = %v, want validation_error", err)
+	}
+	if len(store.calls) != 1 {
+		t.Fatalf("store calls = %d, want only the first page", len(store.calls))
+	}
+}
+
+func TestDBCursorStaysOnDBWhenChartRecovers(t *testing.T) {
+	day1 := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	chart := &fakeChart{err: chartapi.ErrUnavailable, resp: chartapi.Response{Venue: "upbit", Bars: []chartapi.BarStatus{
+		confirmedStatus(day1, "upbit"), confirmedStatus(day2, "upbit"),
+	}}}
+	store := &fakeStore{data: StoreData{Daily: []DailyBar{
+		{Time: day1, Venue: new("upbit"), Open: new("1"), High: new("2"), Low: new("0.5"), Close: new("1.5"), Volume: new("3"), Source: new("upbit")},
+		{Time: day2, Venue: new("upbit"), Open: new("1"), High: new("2"), Low: new("0.5"), Close: new("1.6"), Volume: new("3"), Source: new("upbit")},
+	}}}
+	reader := Reader{Chart: chart, Store: store, Now: fixedNow}
+	first := barParams("KRW-BTC", "crypto", "1d", "2026-01-02", "2026-01-03")
+	first.Limit = new(1)
+	result, err := reader.GetBars(context.Background(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor, ok := result["next_cursor"].(string)
+	if !ok || cursor == "" {
+		t.Fatalf("next_cursor = %#v", result["next_cursor"])
+	}
+	chart.err = nil
+	queriesBefore := len(chart.queries)
+	second := barParams("KRW-BTC", "crypto", "1d", "2026-01-02", "2026-01-03")
+	second.Limit = new(1)
+	second.Cursor = &cursor
+	result, err = reader.GetBars(context.Background(), second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chart.queries) != queriesBefore {
+		t.Fatalf("DB continuation called chart-api: %+v", chart.queries[queriesBefore:])
+	}
+	if len(store.calls) != 2 || len(dataRows(t, result)) != 1 || dataRows(t, result)[0]["time"] != "2026-01-03T00:00:00Z" {
+		t.Fatalf("second page = %+v, calls=%d", result, len(store.calls))
+	}
+}
+
+func TestInvalidCursorRejectedBeforeChartOrListing(t *testing.T) {
+	chart := &fakeChart{}
+	listing := &fakeListing{venue: "NASDAQ"}
+	store := &fakeStore{}
+	params := barParams("AAPL", "us", "1d", "2026-01-02", "2026-01-02")
+	params.Cursor = new("o0-deadbeef")
+	_, err := (Reader{Chart: chart, Listing: listing, Store: store, Now: fixedNow}).GetBars(context.Background(), params)
+	var callErr *autotrader.CallError
+	if !errors.As(err, &callErr) || callErr.Code != autotrader.ErrorCodeValidationError {
+		t.Fatalf("err = %v, want validation_error", err)
+	}
+	if len(chart.queries) != 0 || len(listing.calls) != 0 || len(store.calls) != 0 {
+		t.Fatalf("invalid cursor reached backends: chart=%d listing=%d store=%d", len(chart.queries), len(listing.calls), len(store.calls))
 	}
 }
 

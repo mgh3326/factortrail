@@ -514,8 +514,9 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		// The bracket plan pages write plans and approvals through the same ft_serve grants as the MCP tools.
 		opts = append(opts, board.WithBracketPlans(chartStore))
 	}
+	var provider *autotrader.Provider
 	if cfg.Upstream.Configured() {
-		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
+		provider, err = autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
 		if err != nil {
 			return nil, err
 		}
@@ -529,11 +530,23 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithOrderHistory(provider))
 		opts = append(opts, board.WithLiveTrades(provider), board.WithHoldings(provider))
 		opts = append(opts, board.WithChartContextCalendar(provider))
-		if chartStore != nil {
-			var atBars predictionscore.Bars = provider
-			if getBarsReader != nil {
-				atBars = getBarsReader
-			}
+		if boardRSI != nil {
+			boardRSI.SetSessionCalendar(krxCalendar)
+		}
+	}
+	if getBarsReader != nil {
+		stored = getBarsReader
+		quizRetro = mcp.WithGetBars(quizRetro, getBarsReader)
+	}
+	if chartStore != nil {
+		var atBars predictionscore.Bars
+		switch {
+		case getBarsReader != nil:
+			atBars = getBarsReader
+		case provider != nil:
+			atBars = provider
+		}
+		if atBars != nil || chartClient != nil {
 			reader := predictionscore.Reader{AT: atBars, Klines: binancepublic.New()}
 			if chartClient != nil {
 				reader.Chart = chartClient
@@ -542,16 +555,9 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 				opts = append(opts, board.WithPositions(chartStore, chartClient))
 			}
 			opts = append(opts, board.WithPredictions(chartStore, reader), board.WithTradePlans(chartStore, reader))
-			// Lines need SELECT, INSERT and UPDATE of retired_at only.
-			opts = append(opts, board.WithChartLines(chartStore))
 		}
-		if boardRSI != nil {
-			boardRSI.SetSessionCalendar(krxCalendar)
-		}
-	}
-	if getBarsReader != nil {
-		stored = getBarsReader
-		quizRetro = mcp.WithGetBars(quizRetro, getBarsReader)
+		// Lines need SELECT, INSERT and UPDATE of retired_at only.
+		opts = append(opts, board.WithChartLines(chartStore))
 	}
 	if chartStore != nil {
 		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient, binance)...)

@@ -428,6 +428,20 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 				EnvBoardPostgresDSN, EnvBoardRedisDSN, EnvBoardStreamPrefix, EnvBoardKeyPrefix)
 		}
 	}
+	if cfg.AutotraderReads == AutotraderReadsDB {
+		switch cfg.Profile {
+		case "retro":
+			if cfg.StoredChartDSN == "" {
+				return Config{}, fmt.Errorf("%s=%s requires the read-only Postgres reader %s",
+					EnvAutotraderReads, AutotraderReadsDB, EnvStoredChartPostgresDSN)
+			}
+		case BoardProfile:
+			if !cfg.BoardData.Configured() {
+				return Config{}, fmt.Errorf("%s=%s requires the board read-only Postgres reader (%s with the board data settings)",
+					EnvAutotraderReads, AutotraderReadsDB, EnvBoardPostgresDSN)
+			}
+		}
+	}
 	if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {
 		return Config{}, fmt.Errorf("incomplete upstream configuration: set both %s and %s or neither",
 			EnvRetroBaseURL, EnvRetroTokenFile)

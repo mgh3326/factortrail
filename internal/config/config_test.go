@@ -484,6 +484,19 @@ func TestAutotraderReadsSwitch(t *testing.T) {
 	if err != nil || cfg.AutotraderReads != AutotraderReadsDB || cfg.StoredChartDSN != reader {
 		t.Fatalf("db switch: %+v, %v", cfg, err)
 	}
+	if _, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvAutotraderReads, "db"))); err == nil {
+		t.Fatal("accepted retro db mode without a Postgres reader")
+	}
+	if _, err := Load([]string{"--profile", "board"}, env(with(fullAccess, EnvAutotraderReads, "db"))); err == nil {
+		t.Fatal("accepted board db mode without the board data pool")
+	}
+	boardDB := with(fullAccess, EnvAutotraderReads, "db",
+		EnvBoardPostgresDSN, "postgres://reader:synthetic@db.example.test/board",
+		EnvBoardRedisDSN, "redis://cache.example.test",
+		EnvBoardStreamPrefix, "streams:", EnvBoardKeyPrefix, "keys:")
+	if cfg, err := Load([]string{"--profile", "board"}, env(boardDB)); err != nil || cfg.AutotraderReads != AutotraderReadsDB || !cfg.BoardData.Configured() {
+		t.Fatalf("board db mode with pool: %+v, %v", cfg, err)
+	}
 	if _, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvAutotraderReads, "memory"))); err == nil {
 		t.Fatal("accepted an unknown autotrader_reads value")
 	}

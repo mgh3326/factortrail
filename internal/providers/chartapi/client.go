@@ -80,10 +80,11 @@ type Bar struct {
 // BarStatus is one expected bar of a response. Bar is set only for a
 // confirmed bar (and for a forming bar the upstream had values for).
 type BarStatus struct {
-	Time   time.Time
-	Status Status
-	Bar    *Bar
-	Source string
+	Time            time.Time
+	Status          Status
+	Bar             *Bar
+	Source          string
+	FirstReceivedAt *time.Time
 }
 
 // Response answers one Query.
@@ -174,14 +175,15 @@ func (c *Client) Bars(ctx context.Context, q Query) (Response, error) {
 const maxBody = 8 << 20
 
 type wireBar struct {
-	Time   string  `json:"time"`
-	Status Status  `json:"status"`
-	Open   *string `json:"open"`
-	High   *string `json:"high"`
-	Low    *string `json:"low"`
-	Close  *string `json:"close"`
-	Volume *string `json:"volume"`
-	Source *string `json:"source"`
+	Time            string  `json:"time"`
+	Status          Status  `json:"status"`
+	Open            *string `json:"open"`
+	High            *string `json:"high"`
+	Low             *string `json:"low"`
+	Close           *string `json:"close"`
+	Volume          *string `json:"volume"`
+	Source          *string `json:"source"`
+	FirstReceivedAt *string `json:"first_received_at"`
 }
 
 type wireResponse struct {
@@ -203,6 +205,14 @@ func decode(body []byte) (Response, error) {
 		bs := BarStatus{Time: t.UTC(), Status: b.Status}
 		if b.Source != nil {
 			bs.Source = *b.Source
+		}
+		if b.FirstReceivedAt != nil {
+			received, err := time.Parse(time.RFC3339Nano, *b.FirstReceivedAt)
+			if err != nil {
+				return Response{}, ErrUnavailable
+			}
+			received = received.UTC()
+			bs.FirstReceivedAt = &received
 		}
 		if b.Open != nil && b.High != nil && b.Low != nil && b.Close != nil {
 			bs.Bar = &Bar{Open: *b.Open, High: *b.High, Low: *b.Low, Close: *b.Close}

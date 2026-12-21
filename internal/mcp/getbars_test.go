@@ -62,7 +62,7 @@ func TestGetBarsOptionServesWithoutRetroUpstream(t *testing.T) {
 	calls := 0
 	bars := barsFunc(func(_ context.Context, _ *autotrader.GetBarsParams) (autotrader.Result, error) {
 		calls++
-		return autotrader.Result{"served_by": "direct"}, nil
+		return autotrader.Result{"served_by": "direct", "data": []any{}}, nil
 	})
 	s := predServer(t, Options{GetBars: bars})
 	out := s.call(t, "get_bars", map[string]any{
@@ -70,6 +70,23 @@ func TestGetBarsOptionServesWithoutRetroUpstream(t *testing.T) {
 	})
 	if out.IsError || calls != 1 {
 		t.Fatalf("get_bars isError=%v calls=%d content=%s", out.IsError, calls, out.text())
+	}
+	names := toolNamesOf(t, s)
+	found := false
+	for _, name := range names {
+		if name == "retro_symbol_minutes" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("retro_symbol_minutes missing with GetBars configured: %v", names)
+	}
+	minutes := s.call(t, "retro_symbol_minutes", map[string]any{
+		"market": "kr", "symbol": "005930", "from": "2026-01-02", "to": "2026-01-02",
+		"cutoff": "2026-01-03T00:00:00Z",
+	})
+	if minutes.IsError || calls != 2 {
+		t.Fatalf("retro_symbol_minutes isError=%v calls=%d content=%s", minutes.IsError, calls, minutes.text())
 	}
 	other := s.call(t, "retro_day", map[string]any{"market": "XSYN", "date": "2026-01-02"})
 	if !other.IsError {

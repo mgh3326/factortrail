@@ -321,16 +321,24 @@ func paramsDigest(v map[string]string) string {
 	return hex.EncodeToString(sum[:])[:8]
 }
 
+func parseCursor(cursor string) (int, string, error) {
+	m := cursorRE.FindStringSubmatch(cursor)
+	if m == nil {
+		return 0, "", validationError()
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n > cursorOffsetMax {
+		return 0, "", validationError()
+	}
+	return n, m[2], nil
+}
+
 func decodeCursor(cursor *string, digest string) (int, error) {
 	if cursor == nil {
 		return 0, nil
 	}
-	m := cursorRE.FindStringSubmatch(*cursor)
-	if m == nil || m[2] != digest {
-		return 0, validationError()
-	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil || n > cursorOffsetMax {
+	n, found, err := parseCursor(*cursor)
+	if err != nil || found != digest {
 		return 0, validationError()
 	}
 	return n, nil

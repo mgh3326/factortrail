@@ -12,6 +12,7 @@ import (
 type chartServed struct {
 	daily   []DailyBar
 	minutes []MinuteBar
+	missing []chartKey
 }
 
 type chartKey struct {
@@ -79,22 +80,31 @@ func (r Reader) chartBars(ctx context.Context, req request, lo, hi time.Time, u 
 	}
 	var bars []chartapi.BarStatus
 	seen := map[chartKey]bool{}
+	out := chartServed{}
 	for _, b := range resp.Bars {
-		if b.Status != chartapi.StatusConfirmed || b.Bar == nil {
-			continue
-		}
 		t := b.Time.UTC()
-		if t.Before(lo) || !t.Before(hi) {
-			u.note("chart", "unavailable")
-			return chartServed{}, false
+		switch b.Status {
+		case chartapi.StatusConfirmed:
+			if b.Bar == nil {
+				continue
+			}
+			if t.Before(lo) || !t.Before(hi) {
+				u.note("chart", "unavailable")
+				return chartServed{}, false
+			}
+			key := chartKey{at: t.UnixNano(), venue: servedVenue}
+			if seen[key] {
+				u.note("chart", "unavailable")
+				return chartServed{}, false
+			}
+			seen[key] = true
+			bars = append(bars, b)
+		case chartapi.StatusNotCollected:
+			if t.Before(lo) || !t.Before(hi) {
+				continue
+			}
+			out.missing = append(out.missing, chartKey{at: t.UnixNano(), venue: servedVenue})
 		}
-		key := chartKey{at: t.UnixNano(), venue: servedVenue}
-		if seen[key] {
-			u.note("chart", "unavailable")
-			return chartServed{}, false
-		}
-		seen[key] = true
-		bars = append(bars, b)
 	}
 	if len(bars) == 0 {
 		return chartServed{}, false
@@ -106,7 +116,6 @@ func (r Reader) chartBars(ctx context.Context, req request, lo, hi time.Time, u 
 	sort.SliceStable(order, func(i, j int) bool {
 		return bars[order[i]].Time.Before(bars[order[j]].Time)
 	})
-	out := chartServed{}
 	if interval == chartapi.Interval1d {
 		out.daily = make([]DailyBar, 0, len(bars))
 		for _, i := range order {
@@ -125,7 +134,7 @@ func (r Reader) chartBars(ctx context.Context, req request, lo, hi time.Time, u 
 		out.minutes = append(out.minutes, MinuteBar{
 			Time: b.Time.UTC(), Venue: optionalVenue(servedVenue), Source: optionalSource(b.Source),
 			Open: new(b.Bar.Open), High: new(b.Bar.High), Low: new(b.Bar.Low), Close: new(b.Bar.Close),
-			Volume: optionalVolume(b.Bar.Volume),
+			Volume: optionalVolume(b.Bar.Volume), SourceEventAt: b.FirstReceivedAt,
 		})
 	}
 	return out, true

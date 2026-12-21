@@ -46,7 +46,7 @@ func TestBarsSendsBearerTokenQueryAndDecodesStatuses(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"venue":"upbit","bars":[`+
 			`{"time":"2026-03-01T00:00:00Z","status":"no_trade"},`+
-			`{"time":"2026-03-01T00:01:00Z","status":"confirmed","open":"1","high":"2","low":"0.5","close":"1.5","volume":"3","source":"upbit_rest"},`+
+			`{"time":"2026-03-01T00:01:00Z","status":"confirmed","open":"1","high":"2","low":"0.5","close":"1.5","volume":"3","source":"upbit_rest","first_received_at":"2026-03-01T00:01:02Z"},`+
 			`{"time":"2026-03-01T00:02:00Z","status":"not_collected"}]}`)
 	}))
 	defer srv.Close()
@@ -76,7 +76,9 @@ func TestBarsSendsBearerTokenQueryAndDecodesStatuses(t *testing.T) {
 	if resp.Bars[0].Status != StatusNoTrade || resp.Bars[0].Bar != nil {
 		t.Fatalf("no_trade bar = %+v", resp.Bars[0])
 	}
-	if b := resp.Bars[1].Bar; resp.Bars[1].Status != StatusConfirmed || b == nil || b.High != "2" || b.Low != "0.5" || b.Volume != "3" || resp.Bars[1].Source != "upbit_rest" {
+	if b := resp.Bars[1].Bar; resp.Bars[1].Status != StatusConfirmed || b == nil || b.High != "2" || b.Low != "0.5" || b.Volume != "3" ||
+		resp.Bars[1].Source != "upbit_rest" || resp.Bars[1].FirstReceivedAt == nil ||
+		resp.Bars[1].FirstReceivedAt.Format(time.RFC3339Nano) != "2026-03-01T00:01:02Z" {
 		t.Fatalf("confirmed bar = %+v", resp.Bars[1])
 	}
 	if resp.Bars[2].Status != StatusNotCollected || resp.Bars[2].Bar != nil {

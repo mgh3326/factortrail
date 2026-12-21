@@ -120,7 +120,6 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.upbit == nil {
 		o.upbit = publicUpbitCandles
 	}
-	upstream := o.Retro != nil
 	if o.GetBars != nil {
 		o.Retro = WithGetBars(o.Retro, o.GetBars)
 	}
@@ -136,7 +135,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		if o.Latest != nil {
 			tools = append(tools, tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, o.Latest) }})
 		}
-		if upstream {
+		if o.Retro != nil {
 			tools = append(tools, tool{"retro_symbol_minutes", registerRetrospectiveMinutes})
 		}
 		if o.Board != nil {
