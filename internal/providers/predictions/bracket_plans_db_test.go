@@ -99,3 +99,32 @@ func TestBracketPlanDBLifecycle(t *testing.T) {
 		t.Fatal("rollback accepted bracket plan history")
 	}
 }
+
+func TestBracketPlanDBRecordExpiry(t *testing.T) {
+	s, _ := migratedThrough(t, bracketPlanMigration)
+	ctx := context.Background()
+	const id = "869a129b-113d-49b6-a640-fc829579c1d0"
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO factortrail.bracket_plans (
+			plan_id, version, account, market, venue, symbol, side, quantity, entry_type,
+			entry_price, entry_trigger, stop_price, target_price, valid_until, created_by, created_at
+		) VALUES ($1::text::uuid, 1, 'kis_mock', 'kr', 'KRX', '005930', 'buy', '1', 'limit',
+			'100', 'none', '99', '101', now() - interval '1 hour', 'operator:owner@example.com', now() - interval '2 hours')`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordBracketPlanExpiry(ctx, id, 2); !errors.Is(err, bracketplans.ErrConflict) {
+		t.Fatalf("stale expiry: %v", err)
+	}
+	for range 2 {
+		if err := s.RecordBracketPlanExpiry(ctx, id, 1); err != nil {
+			t.Fatalf("record expiry: %v", err)
+		}
+	}
+	var count int
+	err = s.pool.QueryRow(ctx, `SELECT count(*) FROM factortrail.bracket_plan_events
+		WHERE plan_id = $1::text::uuid AND event_type = 'expired' AND plan_version = 1`, id).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("expiry rows: %d %v", count, err)
+	}
+}

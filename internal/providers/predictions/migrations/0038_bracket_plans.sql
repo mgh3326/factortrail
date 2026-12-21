@@ -55,3 +55,7 @@ CREATE TRIGGER bracket_plan_approvals_append_only
 CREATE TRIGGER bracket_plan_events_append_only
     BEFORE UPDATE OR DELETE OR TRUNCATE ON factortrail.bracket_plan_events
     FOR EACH STATEMENT EXECUTE FUNCTION factortrail.reject_bracket_plan_mutation();
+
+ALTER TABLE factortrail.bracket_plans ENABLE ALWAYS TRIGGER bracket_plans_append_only;
+ALTER TABLE factortrail.bracket_plan_approvals ENABLE ALWAYS TRIGGER bracket_plan_approvals_append_only;
+ALTER TABLE factortrail.bracket_plan_events ENABLE ALWAYS TRIGGER bracket_plan_events_append_only;

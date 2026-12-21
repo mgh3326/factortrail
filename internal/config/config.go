@@ -126,6 +126,8 @@ Chart predictions (Factortrail's own factortrail schema; AT tables stay read-onl
 Chart API (fillwire's chart read-through; unset: the prediction tools read AT and Binance):
   ` + EnvChartAPIURL + `    loopback base URL of the chart API (http or https)
   ` + EnvChartAPIToken + `  its bearer token, at least 16 characters; set both or neither
+  ` + EnvBracketPlansAPIEnabled + `  fillwire 브래킷 계획 조회 API (기본값 false)
+  ` + EnvBracketPlansToken + `  fillwire 조회 토큰
 
   ` + EnvMetricsAddr + `        loopback IP:port for the Prometheus /metrics listener (off when unset)
   ` + EnvSentryDSN + `          Sentry DSN; error reporting is off when unset

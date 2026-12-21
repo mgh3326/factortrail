@@ -1,6 +1,11 @@
 # 브래킷 계획과 주문별 승인
 
-Factortrail은 `factortrail` 스키마에 계획 버전, 승인, 취소·만료 이벤트를 추가 기록합니다. 실행 주체는 fillwire입니다. `factortrail migrate`로 저장소 스키마를 적용합니다.
+Factortrail은 `factortrail` 스키마에 계획 버전, 승인, 취소·만료 이벤트를 추가 기록합니다. 실행 주체는 fillwire입니다. `factortrail migrate`로 저장소 스키마를 적용합니다. `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN`으로 연결하는 기존 `ft_serve` 역할에는 다음 권한이 필요합니다.
+
+```sql
+GRANT SELECT, INSERT ON factortrail.bracket_plans, factortrail.bracket_plan_approvals,
+    factortrail.bracket_plan_events TO ft_serve;
+```
 
 ## Pickle에서 계획 확인과 승인
 
@@ -9,7 +14,7 @@ Factortrail은 `factortrail` 스키마에 계획 버전, 승인, 취소·만료 
 | 도구 | 입력과 결과 |
 | --- | --- |
 | `bracket_plan_create` | 아래 주문 조건을 저장하고 `plan_id`, `version`, `plan_sha256`, `canonical_plan`을 돌려줍니다. 계획을 수정하려면 바뀐 주문 조건 전체에 기존 `plan_id`와 현재 `plan_version`을 추가합니다. 새 버전은 항상 초안입니다. |
-| `bracket_plan_approve` | 운영자가 `canonical_plan` 전체를 보고 이 주문을 명시적으로 승인하면 반환받은 `plan_id`, `version`을 전달할 `plan_version`, `plan_sha256`으로 별도 호출합니다. 현재 버전과 해시가 모두 일치해야 `pickle` 채널 승인이 기록됩니다. |
+| `bracket_plan_approve` | 운영자가 `canonical_plan` 전체를 보고 이 주문을 명시적으로 승인하면 반환받은 `plan_id`와 `plan_sha256`, 그리고 반환된 `version`을 `plan_version`으로 넣어 별도 호출합니다. 현재 버전과 해시가 모두 일치해야 `pickle` 채널 승인이 기록됩니다. |
 | `bracket_plan_cancel` | `plan_id`에 취소 이벤트를 기록합니다. |
 | `bracket_plan_list` | 각 계획의 최신 버전, 상태와 승인을 반환합니다. `account`를 주면 해당 계좌만 조회합니다. |
 
