@@ -210,13 +210,16 @@ func TestMockToolsAndCriterionReadTheSameJournal(t *testing.T) {
 	// Two closed and the partly filled entry. The two resting entries are open
 	// round trips and not fills.
 	if mock.Fills == nil || *mock.Fills != 3 {
-		t.Errorf("v1 fills = %v", mock.Fills)
+		t.Errorf("v1 mock = %+v", mock)
 	}
 	if none := results.Versions[1].Mock; none.Status != criterionresults.MockNoRunner {
 		t.Errorf("v2 mock = %+v", none)
 	}
 
 	// The board page renders the same reader's numbers.
+	if mock.Fills == nil {
+		t.FailNow()
+	}
 	page, err := board.New(nil, board.WithCriteria(twoCriteria{}), board.WithCriterionResults(reader))
 	if err != nil {
 		t.Fatal(err)
