@@ -144,8 +144,14 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 // BINANCE. Its caller has already checked that the symbol's reader is set.
 func storedQuizBars(ctx context.Context, retro Retro, klines KlineReader, sym chartSymbol, sourceTF string, sourceStep time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, error) {
 	if sym.Exchange == "UPBIT" {
-		bars, _, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, cutoff, count)
-		return bars, err
+		bars, _, incomplete, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, cutoff, count)
+		if err != nil {
+			return nil, err
+		}
+		if incomplete && missingRequiredUpbitOpens(bars, cutoff, sourceStep, count) {
+			return nil, toolErr(codeUpstream, "stored quiz bars could not be read")
+		}
+		return bars, nil
 	}
 	rows, err := klines.ClosedUntil(ctx, sym.Ticker, sourceTF, cutoff, count)
 	if err != nil {

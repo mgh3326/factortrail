@@ -40,7 +40,11 @@ func planBars(retro Retro, klines KlineReader) plancontext.Bars {
 			}
 			// Public candles lack receipt evidence for the point-in-time snapshot.
 			var stored map[time.Time]chartBarOut
-			stored, _, err = storedUpbitBars(ctx, retro, sym.ATSymbol, tf, predictions.Timeframes[tf], closedThrough, count)
+			var incomplete bool
+			stored, _, incomplete, err = storedUpbitBars(ctx, retro, sym.ATSymbol, tf, predictions.Timeframes[tf], closedThrough, count)
+			if err == nil && incomplete && missingRequiredUpbitOpens(stored, closedThrough, predictions.Timeframes[tf], count) {
+				return nil, toolErr(codeUpstream, "AT bars could not be read")
+			}
 			rows = newestChartBars(stored, count)
 		case "BINANCE":
 			if klines == nil {

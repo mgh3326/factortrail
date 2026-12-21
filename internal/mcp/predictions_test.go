@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -397,15 +398,18 @@ func TestBarsUntilUpbitDropsBarsClosingAfterCutoffAndMapsTheSymbol(t *testing.T)
 	}
 }
 
-func TestStoredUpbitBarsPropagatesDataReadUnknowns(t *testing.T) {
+func TestStoredUpbitBarsReadUnknowns(t *testing.T) {
+	cutoff := time.Date(2026, 12, 13, 10, 30, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name    string
-		unknown map[string]any
+		name       string
+		unknown    map[string]any
+		wantErr    bool
+		incomplete bool
 	}{
-		{"upstream_error", map[string]any{"field": "data", "reason": "upstream_error"}},
-		{"unavailable", map[string]any{"field": "data", "reason": "unavailable"}},
-		{"incomplete_evidence", map[string]any{"field": "data", "reason": "incomplete_evidence"}},
-		{"total_count_unavailable", map[string]any{"field": "total", "reason": "count_unavailable"}},
+		{"upstream_error", map[string]any{"field": "data", "reason": "upstream_error"}, true, false},
+		{"unavailable", map[string]any{"field": "data", "reason": "unavailable"}, true, false},
+		{"incomplete_evidence", map[string]any{"field": "data", "reason": "incomplete_evidence"}, false, true},
+		{"total_count_unavailable", map[string]any{"field": "total", "reason": "count_unavailable"}, false, true},
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
@@ -416,12 +420,100 @@ func TestStoredUpbitBarsPropagatesDataReadUnknowns(t *testing.T) {
 					"unknowns":    []any{tc.unknown},
 				}
 			}}
-			cutoff := time.Date(2026, 12, 13, 10, 30, 0, 0, time.UTC)
-			_, _, err := storedUpbitBars(context.Background(), retro, "KRW-BTC", "1h", time.Hour, cutoff, 10)
-			if err == nil || !strings.HasPrefix(err.Error(), codeUpstream+" · ") {
-				t.Fatalf("err = %v, want %s", err, codeUpstream)
+			_, _, incomplete, err := storedUpbitBars(context.Background(), retro, "KRW-BTC", "1h", time.Hour, cutoff, 10)
+			if tc.wantErr {
+				if err == nil || !strings.HasPrefix(err.Error(), codeUpstream+" · ") {
+					t.Fatalf("err = %v, want %s", err, codeUpstream)
+				}
+				return
+			}
+			if err != nil || incomplete != tc.incomplete {
+				t.Fatalf("incomplete = %v, err = %v; want incomplete=%v", incomplete, err, tc.incomplete)
 			}
 		})
+	}
+}
+
+func TestPlanBarsRejectsIncompleteOnlyWhenRequiredBarsMissing(t *testing.T) {
+	cutoff := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	rows := func(opens ...time.Time) autotrader.Result {
+		built := make([]map[string]any, 0, len(opens))
+		for _, open := range opens {
+			built = append(built, upbitRow(open, "1", false))
+		}
+		result := page(built...)
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}
+	sym := predictionscore.Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
+	t.Run("padding unknown with required bars present", func(t *testing.T) {
+		retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+			return rows(cutoff.Add(-48*time.Hour), cutoff.Add(-24*time.Hour))
+		}}
+		bars, err := planBars(retro, nil)(context.Background(), sym, "1d", cutoff, 2)
+		if err != nil || len(bars) != 2 || !bars[0].OpenAt.Equal(cutoff.Add(-48*time.Hour)) || !bars[1].OpenAt.Equal(cutoff.Add(-24*time.Hour)) {
+			t.Fatalf("bars = %+v, err = %v", bars, err)
+		}
+	})
+	t.Run("required bar missing", func(t *testing.T) {
+		retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+			return rows(cutoff.Add(-48 * time.Hour))
+		}}
+		_, err := planBars(retro, nil)(context.Background(), sym, "1d", cutoff, 2)
+		if err == nil || !strings.HasPrefix(err.Error(), codeUpstream+" · ") {
+			t.Fatalf("err = %v, want %s", err, codeUpstream)
+		}
+	})
+}
+
+func TestStoredQuizBarsRejectsIncompleteOnlyWhenRequiredBarMissing(t *testing.T) {
+	open := time.Date(2026, 12, 13, 6, 0, 0, 0, time.UTC)
+	cutoff := open.Add(time.Hour)
+	sym := chartSymbol{Exchange: "UPBIT", Ticker: "BTCKRW", ATSymbol: "KRW-BTC"}
+	for _, tc := range []struct {
+		name    string
+		rows    []map[string]any
+		wantErr bool
+	}{
+		{"present", []map[string]any{upbitRow(open, "1", false)}, false},
+		{"missing", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+				result := page(tc.rows...)
+				result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+				return result
+			}}
+			_, err := storedQuizBars(context.Background(), retro, nil, sym, "1h", time.Hour, cutoff, 1)
+			if tc.wantErr {
+				if err == nil || !strings.HasPrefix(err.Error(), codeUpstream+" · ") {
+					t.Fatalf("err = %v, want %s", err, codeUpstream)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestUpbitBarsUntilAcceptsIncompleteStoredPage(t *testing.T) {
+	base := time.Date(2026, 12, 13, 6, 0, 0, 0, time.UTC)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		result := page(upbitRow(base, "1", false))
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}}
+	upbit := newUpbitCandles(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, io.ErrUnexpectedEOF
+	}))
+	bars, _, _, err := upbitBarsUntil(context.Background(), retro, upbit, "KRW-BTC", "1h", time.Hour, base.Add(2*time.Hour), 2, false)
+	if err != nil {
+		t.Fatalf("incomplete stored page failed the read-only chart window: %v", err)
+	}
+	if len(bars) != 1 || !bars[0].OpenAt.Equal(base) {
+		t.Fatalf("bars = %+v", bars)
 	}
 }
 
