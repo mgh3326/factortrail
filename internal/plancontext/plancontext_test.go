@@ -223,32 +223,6 @@ func TestVolumeIsUnavailableWhenTheBarsCannotSupportIt(t *testing.T) {
 	}
 }
 
-func TestBuildPropagatesTypedBarReadError(t *testing.T) {
-	retry := &RetryableBarError{Err: errors.New("bar read failed")}
-	_, err := (Builder{Bars: barsFn(nil, retry)}).Build(context.Background(), plan())
-	var got *RetryableBarError
-	if !errors.As(err, &got) || got != retry {
-		t.Fatalf("Build err = %v, want RetryableBarError", err)
-	}
-}
-
-func TestBuildTreatsExpiredContextBarReadAsUnavailable(t *testing.T) {
-	retry := &RetryableBarError{Err: errors.New("bar read failed")}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	raw, err := (Builder{Bars: barsFn(nil, retry)}).Build(ctx, plan())
-	if err != nil {
-		t.Fatalf("Build err = %v, want unavailable volume", err)
-	}
-	var snap Snapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		t.Fatal(err)
-	}
-	if snap.Volume.Unavailable != ReasonNoBars || len(snap.Volume.Value) != 0 {
-		t.Fatalf("volume = %+v, want unavailable %s", snap.Volume, ReasonNoBars)
-	}
-}
-
 func TestUnreadableSnapshotBucketsAsNa(t *testing.T) {
 	for _, raw := range []json.RawMessage{nil, json.RawMessage(`not json`), json.RawMessage(`{}`)} {
 		if b := Buckets(raw, "live"); b["funding"] != "na" || b["volume"] != "na" {

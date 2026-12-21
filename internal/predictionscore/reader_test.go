@@ -82,35 +82,6 @@ func TestUpbitTargetBarsReadsOneWindowAndClassifiesRows(t *testing.T) {
 	}
 }
 
-func TestUpbitTargetBarsPropagatesReadUnknowns(t *testing.T) {
-	open := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name    string
-		unknown map[string]any
-	}{
-		{"upstream_error", map[string]any{"field": "data", "reason": "upstream_error"}},
-		{"unavailable", map[string]any{"field": "data", "reason": "unavailable"}},
-		{"incomplete_evidence", map[string]any{"field": "data", "reason": "incomplete_evidence"}},
-		{"total_count_unavailable", map[string]any{"field": "total", "reason": "count_unavailable"}},
-	} {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			at := &fakeBars{pages: func(*autotrader.GetBarsParams) autotrader.Result {
-				return autotrader.Result{
-					"data":        []any{},
-					"next_cursor": nil,
-					"unknowns":    []any{tc.unknown},
-				}
-			}}
-			got := Reader{AT: at}.TargetBars(context.Background(),
-				Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}, "1h", []time.Time{open})
-			if !errors.Is(got[open].Err, errRead) {
-				t.Fatalf("lookup = %+v, want errRead", got[open])
-			}
-		})
-	}
-}
-
 func TestUpbitDateRangeCoversTheUTCAndKSTDayOfTheBar(t *testing.T) {
 	// 20:00Z is 05:00 KST the next day: a reader that filters by either calendar finds the bar.
 	open := time.Date(2026, 12, 13, 20, 0, 0, 0, time.UTC)

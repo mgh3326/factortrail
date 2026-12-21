@@ -197,15 +197,15 @@ func TestQuiz12hBarAlignmentMatchesChartAndRetro(t *testing.T) {
 
 func TestMCPQuizSaveRefusesUnverifiedBars(t *testing.T) {
 	for _, tc := range []struct {
-		name, want, code string
-		edit             func(map[string]any)
-		chart            structureChartSource
+		name, want string
+		edit       func(map[string]any)
+		chart      structureChartSource
 	}{
-		{"level outside range", "level price", "", func(a map[string]any) {
+		{"level outside range", "level price", func(a map[string]any) {
 			a["items"].([]map[string]any)[0]["answer_key"] = map[string]any{"field": "entry", "price": "11.01"}
 		}, structureChartSource{}},
-		{"anchor without complete bar", "stored quiz bars could not be read", codeUpstream, func(_ map[string]any) {}, structureChartSource{incomplete: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}},
-		{"bar that has not closed", "no stored closed bar", "", func(a map[string]any) { a["cutoff_at"] = "2026-03-01T03:59:59Z" }, structureChartSource{}},
+		{"anchor without complete bar", "no stored closed bar", func(_ map[string]any) {}, structureChartSource{incomplete: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}},
+		{"bar that has not closed", "no stored closed bar", func(a map[string]any) { a["cutoff_at"] = "2026-03-01T03:59:59Z" }, structureChartSource{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &comparisonQuizFixture{}
@@ -214,12 +214,7 @@ func TestMCPQuizSaveRefusesUnverifiedBars(t *testing.T) {
 			args["author"] = "writer-b"
 			tc.edit(args)
 			result := s.call(t, "quiz_question_save", args)
-			wantRefusals := []string{"writer-b"}
-			if tc.code != "" {
-				wantRefusals = nil
-			}
-			if !result.IsError || !strings.Contains(result.text(), tc.want) || (tc.code != "" && !strings.HasPrefix(result.text(), tc.code+" · ")) ||
-				!slices.Equal(store.refused, wantRefusals) || len(store.questions) != 0 {
+			if !result.IsError || !strings.Contains(result.text(), tc.want) || !slices.Equal(store.refused, []string{"writer-b"}) || len(store.questions) != 0 {
 				t.Fatalf("result = %q, refusals = %v, questions = %d", result.text(), store.refused, len(store.questions))
 			}
 		})
@@ -380,17 +375,17 @@ func TestQuizRequestAndStatsRejectSubMicrosecondBounds(t *testing.T) {
 func TestQuiz12hRejectsMissingOrPartialStoredConstituent(t *testing.T) {
 	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name, want string
-		chart      chartapi.Source
-		retro      Retro
+		name  string
+		chart chartapi.Source
+		retro Retro
 	}{
-		{name: "chart missing minute", want: codeUpstream, chart: structureChartSource{incomplete: start.Add(4 * time.Hour)}},
-		{name: "retro partial candle", want: "no stored closed bar", retro: &fakeRetro{get: func(_ *autotrader.GetBarsParams) autotrader.Result {
+		{name: "chart missing minute", chart: structureChartSource{incomplete: start.Add(4 * time.Hour)}},
+		{name: "retro partial candle", retro: &fakeRetro{get: func(_ *autotrader.GetBarsParams) autotrader.Result {
 			middle := upbitRow(start.Add(4*time.Hour), "100", false)
 			middle["coverage_reason"] = autotrader.CollectionUnproven
 			return page(upbitRow(start, "100", false), middle, upbitRow(start.Add(8*time.Hour), "100", false))
 		}}},
-		{name: "retro missing candle", want: "no stored closed bar", retro: &fakeRetro{get: func(_ *autotrader.GetBarsParams) autotrader.Result {
+		{name: "retro missing candle", retro: &fakeRetro{get: func(_ *autotrader.GetBarsParams) autotrader.Result {
 			return page(upbitRow(start, "100", false), upbitRow(start.Add(8*time.Hour), "100", false))
 		}}},
 	} {
@@ -399,8 +394,7 @@ func TestQuiz12hRejectsMissingOrPartialStoredConstituent(t *testing.T) {
 			s := predServer(t, Options{Quiz: store, Chart: tc.chart, Retro: tc.retro})
 			args := syntheticQuizSave()
 			args["author"], args["symbol"], args["tf"], args["cutoff_at"] = "writer-a", "UPBIT:BTCKRW", "12h", start.Add(12*time.Hour).Format(time.RFC3339)
-			if tr := s.call(t, "quiz_question_save", args); !tr.IsError || !strings.Contains(tr.text(), tc.want) ||
-				(tc.want == codeUpstream && !strings.HasPrefix(tr.text(), codeUpstream+" · ")) {
+			if tr := s.call(t, "quiz_question_save", args); !tr.IsError || !strings.Contains(tr.text(), "no stored closed bar") {
 				t.Fatalf("incomplete 12h save: %s", tr.text())
 			}
 		})

@@ -14,8 +14,7 @@ import (
 
 func TestStoredQuizBarTreatsIncompleteChartWindowAsUndetermined(t *testing.T) {
 	open := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
-	src := structureChartSource{incomplete: open}
-	bar, err := storedQuizBar(context.Background(), nil, src, nil, "BINANCE:BTCUSDT", "4h", open)
+	bar, err := storedQuizBar(context.Background(), nil, structureChartSource{incomplete: open}, nil, "BINANCE:BTCUSDT", "4h", open)
 	if err != nil || bar != (predictions.QuizBar{}) {
 		t.Fatalf("storedQuizBar = %+v, %v; want empty undetermined range", bar, err)
 	}

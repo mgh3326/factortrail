@@ -97,40 +97,6 @@ func TestTradePlanToolsAreListedOnlyWithAStore(t *testing.T) {
 	}
 }
 
-func TestTradePlanRecordIncompleteBarReadDoesNotInsertAndRetrySucceeds(t *testing.T) {
-	published := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
-	last := published.Add(-time.Hour).Truncate(time.Hour)
-	opens := make([]time.Time, 21)
-	for i := range 21 {
-		opens[i] = last.Add(-time.Duration(20-i) * time.Hour)
-	}
-	incomplete := true
-	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
-		var data []map[string]any
-		if !incomplete {
-			for _, open := range opens {
-				data = append(data, upbitRow(open, "1", false))
-			}
-		}
-		result := page(data...)
-		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
-		return result
-	}}
-	store := &memPlans{now: published}
-	s := predServer(t, Options{Retro: retro, TradePlans: store})
-	args := planArgs()
-	args["symbol"], args["tf"] = "UPBIT:BTCKRW", "1h"
-	args["published_at"] = published.Format(time.RFC3339)
-	args["expires_at"] = published.Add(2 * time.Hour).Format(time.RFC3339)
-	if tr := s.call(t, "trade_plan_record", args); !tr.IsError || !strings.HasPrefix(tr.text(), codeUpstream+" · ") || len(store.inserts) != 0 {
-		t.Fatalf("incomplete read: isError=%v text=%q inserts=%d", tr.IsError, tr.text(), len(store.inserts))
-	}
-	incomplete = false
-	if tr := s.call(t, "trade_plan_record", args); tr.IsError || len(store.inserts) != 1 {
-		t.Fatalf("complete retry: isError=%v text=%q inserts=%d", tr.IsError, tr.text(), len(store.inserts))
-	}
-}
-
 func TestPlanRecordRetroIncompleteStoresUnavailableVolume(t *testing.T) {
 	published := time.Now().UTC().Truncate(time.Second).Add(-(predictions.LiveWindow + time.Minute))
 	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {

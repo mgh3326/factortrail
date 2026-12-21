@@ -513,9 +513,6 @@ func (s server) priceAt(ctx context.Context, market, symbol string, cutoff time.
 	for page := 0; ; page++ {
 		stored, err := autotrader.ReadRetrospectiveMinutes(ctx, s.storedMinutes, params, start, cutoff)
 		if err != nil {
-			if errors.Is(err, autotrader.ErrBarWindowIncomplete) {
-				return firstPrice{}, "저장 분봉 상한을 넘어 조회할 수 없습니다 · 기간을 좁혀 주세요"
-			}
 			return firstPrice{}, "저장 분봉 조회 실패"
 		}
 		s.markCollectionRead("board", "public."+market+"_candles_1m")
