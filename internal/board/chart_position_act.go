@@ -16,17 +16,17 @@ const maxPositionForm = 8 << 10
 
 // positionForm is a validated post to the position endpoint.
 type positionForm struct {
-	market, symbol, tf, sym, actor, action string
+	market, product, symbol, tf, sym, actor, action string
 }
 
 // chartPositionAnswer re-renders the chart after an action, like the line
 // forms do: an htmx post swaps the panel, a plain post goes back to the chart.
 func (s server) chartPositionAnswer(w http.ResponseWriter, r *http.Request, f positionForm, msg, errMsg string, status int) {
 	if r.Header.Get("HX-Request") != "true" && errMsg == "" {
-		http.Redirect(w, r, chartLink(f.market, f.symbol, f.tf), http.StatusSeeOther)
+		http.Redirect(w, r, chartProductLink(f.market, f.product, f.symbol, f.tf), http.StatusSeeOther)
 		return
 	}
-	view := s.chartFor(r.Context(), f.market, f.symbol, f.tf, nowFunc())
+	view := s.chartForProduct(r.Context(), f.market, f.symbol, f.tf, f.product, nowFunc())
 	view.PosMsg, view.PosErr = msg, errMsg
 	s.renderChart(w, r, view, status)
 }
@@ -45,7 +45,8 @@ func (s server) chartPositionAct(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
 		return
 	}
-	f := positionForm{market: r.PostFormValue("market"), symbol: r.PostFormValue("symbol"), tf: r.PostFormValue("tf"), action: r.PostFormValue("action")}
+	f := positionForm{market: r.PostFormValue("market"), product: r.PostFormValue("product"), symbol: r.PostFormValue("symbol"), tf: r.PostFormValue("tf"), action: r.PostFormValue("action")}
+	f.product = normalizeChartProduct(f.market, f.product)
 	if f.tf == "" {
 		f.tf = "1h"
 	}

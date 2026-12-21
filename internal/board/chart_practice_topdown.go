@@ -74,8 +74,13 @@ type topDownRecord struct {
 	Result                                                   practiceEventView
 }
 
-func topDownURL(market, symbol, tf, stage string) string {
-	return chartLink(market, symbol, tf) + "&td=" + stage
+func topDownURL(market, symbol, tf, stage string, products ...string) string {
+	product := ""
+	if len(products) > 0 {
+		product = products[0]
+	}
+	u := chartProductLink(market, product, symbol, tf)
+	return u + "&td=" + stage
 }
 
 func (s server) topDownEntry(market, symbol, tf string) string {
@@ -129,9 +134,10 @@ func (s server) chartTopDown(w http.ResponseWriter, r *http.Request) {
 	now := nowFunc()
 	owner := auth.PrincipalKey(identity.Email)
 	q := r.URL.Query()
+	product := normalizeChartProduct(market, q.Get("product"))
 	p := &topDownView{
-		Stage: q.Get("td"), Exit: chartLink(market, symbol, tf),
-		Setup: topDownURL(market, symbol, tf, "setup"), Journal: topDownURL(market, symbol, tf, "journal"),
+		Stage: q.Get("td"), Exit: chartProductLink(market, product, symbol, tf),
+		Setup: topDownURL(market, symbol, tf, "setup", product), Journal: topDownURL(market, symbol, tf, "journal", product),
 	}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 하향식 연습", TopDown: p}
 	switch {

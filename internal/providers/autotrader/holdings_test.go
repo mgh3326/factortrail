@@ -21,6 +21,7 @@ func TestReadHoldings(t *testing.T) {
 		{"zero age", "us", 200, `{"market":"us","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[]}`, ""},
 		{"disabled", "crypto", 404, `{"detail":"feature disabled"}`, ErrorCodeFeatureOff},
 		{"unknown age", "us", 200, `{"market":"us","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":null,"accounts":[]}`, ""},
+		{"crypto futures", "crypto_futures", 200, `{"market":"crypto_futures","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"binance","status":"ok","positions":[{"symbol":"BTCUSDT","side":"short","quantity":"0.125","average_cost":"98765.432100"}]}]}`, ""},
 		{"missing read time", "kr", 200, `{"market":"kr","cache_age_seconds":null,"accounts":[]}`, ErrorCodeSchemaMismatch},
 		{"missing accounts", "kr", 200, `{"market":"kr","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":null}`, ErrorCodeSchemaMismatch},
 	} {
@@ -49,6 +50,13 @@ func TestReadHoldings(t *testing.T) {
 				t.Fatalf("result = %+v, err = %v", result, err)
 			}
 			if tc.market != "kr" {
+				if tc.market == "crypto_futures" {
+					position := result.Accounts[0].Positions[0]
+					if position.Side == nil || *position.Side != "short" || position.Quantity == nil || *position.Quantity != "0.125" ||
+						position.AverageCost == nil || *position.AverageCost != "98765.432100" {
+						t.Fatalf("futures position lost exact values or side: %+v", position)
+					}
+				}
 				if (tc.name == "unknown age") != (result.CacheAgeSeconds == nil) {
 					t.Fatalf("unexpected cache age: %v", result.CacheAgeSeconds)
 				}

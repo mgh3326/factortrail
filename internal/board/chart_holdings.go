@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
@@ -33,12 +35,13 @@ func holdingsOperator(ctx context.Context) bool {
 }
 
 func (s server) symbolChartHoldings(w http.ResponseWriter, r *http.Request) {
+	market := chartHoldingsMarket(r.URL.Query().Get("market"), r.URL.Query().Get("product"))
 	symbol := r.URL.Query().Get("symbol")
-	if s.holdings == nil || !holdingsOperator(r.Context()) || !autotrader.ValidSymbol(symbol) {
+	if s.holdings == nil || market == "" || !holdingsOperator(r.Context()) || !autotrader.ValidSymbol(symbol) {
 		http.NotFound(w, r)
 		return
 	}
-	result, err := s.holdings.ReadHoldings(r.Context(), "kr")
+	result, err := s.holdings.ReadHoldings(r.Context(), market)
 	out := chartHoldingsResponse{
 		Lines: []chartHoldingLine{}, State: "unavailable", Message: "보유 내역을 조회할 수 없습니다.",
 	}
@@ -57,6 +60,9 @@ func (s server) symbolChartHoldings(w http.ResponseWriter, r *http.Request) {
 			case failed > 0 || result.Skipped > 0:
 				out.State = "partial"
 				out.Message = "일부 보유 내역을 확인할 수 없습니다. " + out.Message
+			case hasUnplottableHolding(result, symbol):
+				out.State = "partial"
+				out.Message = "보유 내역에 평단선으로 표시할 수 없는 항목이 있습니다. " + out.Message
 			case len(out.Lines) == 0:
 				out.Message = "표시할 평단선이 없습니다. " + out.Message
 			}
@@ -64,6 +70,61 @@ func (s server) symbolChartHoldings(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+func chartHoldingsMarket(market, product string) string {
+	if market == "" {
+		market = "kr" // Keep already-open KR chart tabs working through a rolling deploy.
+	}
+	product = normalizeChartProduct(market, product)
+	switch market {
+	case "kr":
+		return "kr"
+	case "us":
+		return "us"
+	case "upbit":
+		return "crypto"
+	case "binance":
+		if product == "futures" {
+			return "crypto_futures"
+		}
+		return "crypto"
+	default:
+		return ""
+	}
+}
+
+func normalizeChartProduct(market, product string) string {
+	if market == "binance" && product == "futures" {
+		return "futures"
+	}
+	return ""
+}
+
+func chartHoldingsURL(market, product, symbol string) string {
+	query := url.Values{"market": {market}, "symbol": {symbol}}
+	if product = normalizeChartProduct(market, product); product != "" {
+		query.Set("product", product)
+	}
+	return "/symbol/chart/holdings?" + query.Encode()
+}
+
+func hasUnplottableHolding(result autotrader.Holdings, symbol string) bool {
+	for _, account := range result.Accounts {
+		if account.Status != "ok" {
+			continue
+		}
+		for _, position := range account.Positions {
+			if holdingSymbolMatches(result.Market, position.Symbol, symbol) {
+				price, priceOK := parsePrice(position.AverageCost)
+				quantity, quantityOK := parsePrice(position.Quantity)
+				if !priceOK || !quantityOK || !(price > 0 && quantity > 0) || math.IsInf(price, 0) || math.IsInf(quantity, 0) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func holdingsFreshness(result autotrader.Holdings, now time.Time) string {
@@ -86,7 +147,7 @@ func holdingLines(result autotrader.Holdings, symbol string) []chartHoldingLine 
 			continue
 		}
 		for _, position := range account.Positions {
-			if position.Symbol != symbol {
+			if !holdingSymbolMatches(result.Market, position.Symbol, symbol) {
 				continue
 			}
 			price, priceOK := parsePrice(position.AverageCost)
@@ -96,6 +157,12 @@ func holdingLines(result autotrader.Holdings, symbol string) []chartHoldingLine 
 			}
 			label := fmt.Sprintf("평단 %s · %s주", grouped(trimDecimal(*position.AverageCost)),
 				grouped(trimDecimal(*position.Quantity)))
+			if result.Market == "crypto_futures" && position.Side != nil {
+				side := map[string]string{"long": "롱", "short": "숏"}[*position.Side]
+				if side != "" {
+					label += " · " + side
+				}
+			}
 			if len(result.Accounts) > 1 {
 				label += " · " + account.Label
 			}
@@ -106,4 +173,13 @@ func holdingLines(result autotrader.Holdings, symbol string) []chartHoldingLine 
 		}
 	}
 	return lines
+}
+
+func holdingSymbolMatches(market, position, chart string) bool {
+	position = autotrader.NormalizeResearchSymbol(market, position)
+	chart = autotrader.NormalizeResearchSymbol(market, chart)
+	if market == "us" {
+		return strings.EqualFold(strings.ReplaceAll(position, "-", "."), strings.ReplaceAll(chart, "-", "."))
+	}
+	return position == chart
 }
