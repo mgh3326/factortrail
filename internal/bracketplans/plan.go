@@ -111,37 +111,86 @@ var (
 	cryptoCode = regexp.MustCompile(`^[A-Z0-9]+-[A-Z0-9]+$`)
 )
 
-func (t Terms) Validate(now time.Time) error {
-	if !ValidAccount(t.Account) || t.Venue == "" || len(t.Venue) > 64 || strings.TrimSpace(t.Venue) != t.Venue || len(t.Symbol) > 64 ||
-		t.Side != "buy" || t.Entry.Type != "limit" ||
-		(t.Entry.Trigger != "none" && t.Entry.Trigger != "ask_at_or_below") ||
-		!t.ValidUntil.After(now) || t.ValidUntil.Year() > 9999 {
-		return ErrInvalid
-	}
-	switch t.Market {
-	case "kr":
-		if !krCode.MatchString(t.Symbol) {
-			return ErrInvalid
-		}
-	case "us":
-		if !usCode.MatchString(t.Symbol) {
-			return ErrInvalid
-		}
-	case "crypto":
-		if !cryptoCode.MatchString(t.Symbol) || (t.Account == "upbit_live" && !strings.HasPrefix(t.Symbol, "KRW-")) {
-			return ErrInvalid
-		}
-	default:
-		return ErrInvalid
-	}
+// FieldProblem is one broken rule of a plan: the form field and the Korean
+// message the operator reads beside it.
+type FieldProblem struct {
+	Field   string
+	Message string
+}
 
+// Problems lists every rule the terms break, in form order. Validate reports
+// the same rules as ErrInvalid.
+func (t Terms) Problems(now time.Time) []FieldProblem {
+	var problems []FieldProblem
+	add := func(field, message string) { problems = append(problems, FieldProblem{Field: field, Message: message}) }
+	if !ValidAccount(t.Account) {
+		add("account", "계좌를 선택하세요.")
+	}
+	if t.Venue == "" || len(t.Venue) > 64 || strings.TrimSpace(t.Venue) != t.Venue {
+		add("venue", "거래소(venue)를 입력하세요. 64자 이하이며 앞뒤 공백이 없어야 합니다.")
+	}
+	if len(t.Symbol) > 64 {
+		add("symbol", "종목 코드가 너무 깁니다.")
+	} else {
+		switch t.Market {
+		case "kr":
+			if !krCode.MatchString(t.Symbol) {
+				add("symbol", "국내 종목은 6자리 코드입니다(예: 005930).")
+			}
+		case "us":
+			if !usCode.MatchString(t.Symbol) {
+				add("symbol", "미국 종목은 대문자와 점 표기입니다(예: BRK.B).")
+			}
+		case "crypto":
+			if !cryptoCode.MatchString(t.Symbol) || (t.Account == "upbit_live" && !strings.HasPrefix(t.Symbol, "KRW-")) {
+				add("symbol", "코인은 기준통화-코인 형식입니다(예: KRW-BTC). 업비트 실계좌는 KRW- 종목만 가능합니다.")
+			}
+		default:
+			add("market", "시장을 선택하세요.")
+		}
+	}
+	if t.Side != "buy" {
+		add("side", "v1은 매수(buy)만 지원합니다.")
+	}
+	if t.Entry.Type != "limit" {
+		add("entry_type", "진입 유형은 지정가(limit)만 지원합니다.")
+	}
+	if t.Entry.Trigger != "none" && t.Entry.Trigger != "ask_at_or_below" {
+		add("entry_trigger", "진입 조건을 선택하세요.")
+	}
+	if !t.ValidUntil.After(now) || t.ValidUntil.Year() > 9999 {
+		add("valid_until", "유효기간은 지금 이후여야 합니다.")
+	}
 	quantity := positiveDecimal(t.Quantity)
 	entry := positiveDecimal(t.Entry.Price)
 	stop := positiveDecimal(t.StopPrice)
 	target := positiveDecimal(t.TargetPrice)
-	if quantity == nil || (t.Market != "crypto" && !quantity.IsInt()) ||
-		entry == nil || stop == nil || target == nil ||
-		target.Cmp(entry) <= 0 || entry.Cmp(stop) <= 0 {
+	switch {
+	case quantity == nil:
+		add("quantity", "수량은 0보다 큰 숫자여야 합니다.")
+	case t.Market != "crypto" && !quantity.IsInt():
+		add("quantity", "국내·미국 주식 수량은 정수여야 합니다.")
+	}
+	if entry == nil {
+		add("entry_price", "진입가는 0보다 큰 숫자여야 합니다.")
+	}
+	if stop == nil {
+		add("stop_price", "손절가는 0보다 큰 숫자여야 합니다.")
+	}
+	if target == nil {
+		add("target_price", "목표가는 0보다 큰 숫자여야 합니다.")
+	}
+	if entry != nil && stop != nil && entry.Cmp(stop) <= 0 {
+		add("stop_price", "손절가는 진입가보다 낮아야 합니다.")
+	}
+	if entry != nil && target != nil && target.Cmp(entry) <= 0 {
+		add("target_price", "목표가는 진입가보다 높아야 합니다.")
+	}
+	return problems
+}
+
+func (t Terms) Validate(now time.Time) error {
+	if len(t.Problems(now)) > 0 {
 		return ErrInvalid
 	}
 	return nil
