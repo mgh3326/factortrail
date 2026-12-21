@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -541,5 +542,48 @@ func TestToolsAnswerWhenTheUpstreamIsNotConfigured(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(fmt.Sprint(res.Content[0].(*gmcp.TextContent).Text), "not configured") {
 		t.Fatalf("result = %+v, want a tool error saying the upstream is not configured", res)
+	}
+}
+
+type mockOnlyBackend struct{ Retro }
+
+func (m *mockOnlyBackend) MockExperiments(context.Context, *autotrader.MockExperimentsParams) (autotrader.Result, error) {
+	return autotrader.Result{"data": []any{}}, nil
+}
+
+func (m *mockOnlyBackend) MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	return autotrader.Result{"data": []any{}}, nil
+}
+
+// MockRetro must not make the upstream look configured: without upstream
+// settings, retro_symbol_minutes stays unregistered and UPBIT paths still
+// answer not_configured, while the two mock tools remain callable.
+func TestMockBackendDoesNotImplyConfiguredUpstream(t *testing.T) {
+	h, err := NewHandler(Options{Profile: "retro", Version: "test", MockRetro: &mockOnlyBackend{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	cs, err := gmcp.NewClient(&gmcp.Implementation{Name: "test-client", Version: "0"}, nil).Connect(ctxT(t),
+		&gmcp.StreamableClientTransport{Endpoint: srv.URL, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	names := listNames(t, cs)
+	seen := map[string]bool{}
+	for _, name := range names {
+		seen[name] = true
+	}
+	if seen["retro_symbol_minutes"] {
+		t.Fatalf("retro_symbol_minutes registered without upstream: %v", names)
+	}
+	if !seen["mock_experiments"] || !seen["mock_round_trips"] {
+		t.Fatalf("mock tools missing from %v", names)
+	}
+	res, err := cs.CallTool(ctxT(t), &gmcp.CallToolParams{Name: "mock_experiments", Arguments: map[string]any{}})
+	if err != nil || res.IsError {
+		t.Fatalf("mock_experiments with mock backend = %+v, %v", res, err)
 	}
 }

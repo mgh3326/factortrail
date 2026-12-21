@@ -265,11 +265,16 @@ func trip(strategy, state, currency string, pnl any) map[string]any {
 		"realized_pnl_amount": pnl, "opened_at": "2026-05-04T00:00:00Z", "fill_time": nil, "closed_at": nil}
 }
 
+func tripAwaitingFill(strategy string) map[string]any {
+	return map[string]any{"strategy_id": strategy, "mode": "mock", "state": "open", "reason": "awaiting_fill",
+		"currency": "USD", "realized_pnl_amount": nil, "opened_at": "2026-05-04T00:00:00Z", "fill_time": nil, "closed_at": nil}
+}
+
 func TestMockFillsMatchTheVersionStrategy(t *testing.T) {
 	v1 := "criterion.learn-a.v1"
 	mock := &memMock{rows: map[string][]map[string]any{v1: {
 		trip(v1, "closed", "USD", "3.00"), trip(v1, "closed", "USD", nil), trip(v1, "open", "USD", nil),
-		trip(v1, "not_filled", "USD", nil), trip("criterion.learn-a.v2", "closed", "USD", "100"),
+		tripAwaitingFill(v1), trip(v1, "not_filled", "USD", nil), trip("criterion.learn-a.v2", "closed", "USD", "100"),
 	}}}
 	out := read(t, reader(twoVersions(), mock), Query{})
 	got := out.Versions[0].Mock

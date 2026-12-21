@@ -35,8 +35,9 @@ const (
 )
 
 // Mock sums the mock round trips whose strategy_id is the version's. Only when
-// Status is ok are there numbers. Fills counts round trips that are open or
-// closed; States counts every round trip in the period by AT's state.
+// Status is ok are there numbers. Fills counts round trips that are closed or
+// open after an entry fill; an open round trip still awaiting its entry fill
+// is not a fill. States counts every round trip in the period by AT's state.
 type Mock struct {
 	Status     string         `json:"status"`
 	Message    string         `json:"message,omitempty"`
@@ -63,6 +64,7 @@ type mockRow struct {
 	StrategyID string     `json:"strategy_id"`
 	Mode       string     `json:"mode"`
 	State      string     `json:"state"`
+	Reason     *string    `json:"reason"`
 	Currency   string     `json:"currency"`
 	PnL        *string    `json:"realized_pnl_amount"`
 	OpenedAt   *time.Time `json:"opened_at"`
@@ -161,7 +163,8 @@ func sumMock(rows []mockRow, from *time.Time, truncated bool) Mock {
 			}
 		}
 		out.States[row.State]++
-		if row.State == "open" || row.State == "closed" {
+		awaitingFill := row.State == "open" && row.Reason != nil && *row.Reason == "awaiting_fill"
+		if row.State == "closed" || (row.State == "open" && !awaitingFill) {
 			fills++
 		}
 		if row.State != "closed" {

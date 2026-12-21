@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/mgh3326/factortrail/internal/config"
+	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
@@ -30,6 +35,79 @@ func TestRetroReadsFallsBackToHTTPSwitch(t *testing.T) {
 	_, err := wrapped.MockRoundTrips(context.Background(), &autotrader.MockRoundTripsParams{Limit: new(0)})
 	if err == nil || !strings.Contains(err.Error(), "http path") {
 		t.Fatalf("http path error = %v, want the upstream call", err)
+	}
+}
+
+func TestRetroHTTPRollbackSkipsBrokenPostgresDSN(t *testing.T) {
+	cfg := config.Config{
+		Profile:         "retro",
+		AutoTraderReads: "http",
+		BoardData:       config.BoardData{PostgresDSN: "invalid://reader:synthetic@db.example.test/board"},
+	}
+	closeReaders, db, err := openBoardReadersForTest(t, cfg)
+	if err == nil {
+		defer closeReaders()
+	}
+	if err != nil || db != nil {
+		t.Fatalf("retro http rollback opened/validated the pool: db=%v err=%v", db, err)
+	}
+}
+
+func TestRetroDBModeVerifiesReviewTableGrants(t *testing.T) {
+	original := verifyMockReads
+	t.Cleanup(func() { verifyMockReads = original })
+	verifyMockReads = func(context.Context, *boarddata.Postgres) error {
+		return errors.New("missing SELECT on review tables")
+	}
+	cfg := config.Config{
+		Profile:         "retro",
+		AutoTraderReads: "db",
+		BoardData:       config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"},
+	}
+	closeReaders, db, err := openBoardReadersForTest(t, cfg)
+	if err == nil {
+		defer closeReaders()
+	}
+	if err == nil || db != nil || !strings.Contains(err.Error(), "missing SELECT") {
+		t.Fatalf("db rollout check = db:%v err:%v, want grant failure", db, err)
+	}
+}
+
+func openBoardReadersForTest(t *testing.T, cfg config.Config) (func(), *boarddata.Postgres, error) {
+	t.Helper()
+	_, closeReaders, db, err := openBoardReaders(context.Background(), cfg)
+	return closeReaders, db, err
+}
+
+func TestRetroDBModeDoesNotCheckBoardBarlabReader(t *testing.T) {
+	cfg := config.Config{
+		Profile:         "retro",
+		AutoTraderReads: "db",
+		BoardData:       config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"},
+	}
+	// A zero-value Postgres would make barlab.NewReader(...).Check panic or
+	// fail; the retro profile must not touch the barlab reader at all.
+	h, err := newHandler(context.Background(), cfg, slog.New(slog.DiscardHandler),
+		observe.NewMetrics(), nil, health, &boarddata.Postgres{})
+	if err != nil || h == nil {
+		t.Fatalf("retro db handler = %v, %v", h, err)
+	}
+}
+
+func TestRetroHealthUsesBoardDataProbe(t *testing.T) {
+	failing := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	cfg := config.Config{Profile: "retro"}
+	h, err := newHandler(context.Background(), cfg, slog.New(slog.DiscardHandler),
+		observe.NewMetrics(), nil, failing, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("retro /healthz status = %d, want the board data probe status 503", rec.Code)
 	}
 }
 

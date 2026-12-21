@@ -259,13 +259,15 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		if boardRSI == nil {
 			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
 		}
-		barlabReader = barlab.NewReader(boardRSI.Pool())
-		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := barlabReader.Check(checkCtx)
-		cancel()
-		if err != nil {
-			barlabReader.Close()
-			return nil, err
+		if cfg.Profile == config.BoardProfile {
+			barlabReader = barlab.NewReader(boardRSI.Pool())
+			checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			err := barlabReader.Check(checkCtx)
+			cancel()
+			if err != nil {
+				barlabReader.Close()
+				return nil, err
+			}
 		}
 	}
 	if cfg.Profile == config.BoardProfile {
@@ -306,11 +308,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
 	if cfg.AutoTraderReads == "db" && boardRSI != nil {
-		wrapped := &retroReads{db: boardRSI}
-		if opts.Retro != nil {
-			wrapped.upstream = opts.Retro
-		}
-		opts.Retro, mock = wrapped, wrapped
+		wrapped := &retroReads{db: boardRSI, upstream: opts.Retro}
+		opts.MockRetro = wrapped
+		mock = wrapped
 	}
 	if cfg.MinuteRequestToken != "" {
 		client, err := autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
@@ -362,7 +362,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if !cfg.Access.Configured() {
 		// config.Load only lets this through in dev mode, on loopback.
 		log.Warn("dev mode: Cloudflare Access is not configured; /mcp is unauthenticated and bound to loopback")
-		return withBracketPlansAPI(assemble(mcpHandler, nil), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(mcpHandler, nil, boardHealth), cfg, bracketReader), nil
 	}
 	verifier, err := accessVerifier(cfg, log)
 	if err != nil {
@@ -372,9 +372,9 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
 	if opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0 {
-		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil, boardHealth), cfg, bracketReader), nil
 	}
-	return withBracketPlansAPI(assemble(mcpHandler, verifier), cfg, bracketReader), nil
+	return withBracketPlansAPI(assemble(mcpHandler, verifier, boardHealth), cfg, bracketReader), nil
 }
 
 func mcpReadCollections(tool string, args map[string]any) []string {
@@ -879,12 +879,16 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
 // the SDK handler sees a request; a nil verifier (dev mode only) leaves it
 // open. /healthz is open and returns no content.
-func assemble(mcpHandler http.Handler, v *auth.Verifier) http.Handler {
+func assemble(mcpHandler http.Handler, v *auth.Verifier, healthz ...http.HandlerFunc) http.Handler {
 	if v != nil {
 		mcpHandler = v.Require(mcpHandler)
 	}
+	check := health
+	if len(healthz) > 0 && healthz[0] != nil {
+		check = healthz[0]
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", health)
+	mux.HandleFunc("GET /healthz", check)
 	mux.Handle("/mcp", mcpHandler)
 	return mux
 }

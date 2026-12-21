@@ -66,12 +66,23 @@ func health(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// verifyMockReads is a package hook so rollout-check tests can fail the grant
+// probe without a database; production calls Postgres.CheckMockReads.
+var verifyMockReads = func(ctx context.Context, db *boarddata.Postgres) error {
+	return db.CheckMockReads(ctx)
+}
+
 // openBoardReaders gives the board and retro processes ownership of their
 // optional readers. A db-mode direct auto_trader read needs only the shared
 // read-only PostgreSQL pool; the Redis reader stays owned by the full direct
 // board reader configuration.
 func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, func(), *boarddata.Postgres, error) {
 	if cfg.Profile != config.BoardProfile && cfg.Profile != "retro" {
+		return health, func() {}, nil, nil
+	}
+	// The HTTP rollback must recover retro even when the DSN is malformed or
+	// unreachable, so retro opens and validates the pool only in db mode.
+	if cfg.Profile == "retro" && cfg.AutoTraderReads != "db" {
 		return health, func() {}, nil, nil
 	}
 	if cfg.BoardData.PostgresDSN == "" && !cfg.BoardData.Configured() {
@@ -97,6 +108,15 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 			return nil, nil, nil, err
 		}
 	}
+	if cfg.AutoTraderReads == "db" && db != nil {
+		if err := verifyMockReads(ctx, db); err != nil {
+			db.Close()
+			if cache != nil {
+				cache.Close()
+			}
+			return nil, nil, nil, err
+		}
+	}
 	closeReaders := func() {
 		if db != nil {
 			db.Close()
@@ -107,7 +127,15 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 	}
 	postgresCheck := func(context.Context) error { return nil }
 	if db != nil {
-		postgresCheck = db.Check
+		postgresCheck = func(ctx context.Context) error {
+			if err := db.Check(ctx); err != nil {
+				return err
+			}
+			if cfg.AutoTraderReads == "db" {
+				return verifyMockReads(ctx, db)
+			}
+			return nil
+		}
 	}
 	redisCheck := func(context.Context) error { return nil }
 	if cache != nil {
