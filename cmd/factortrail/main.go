@@ -259,10 +259,6 @@ func redactions(cfg config.Config) []string {
 // newHandler builds the MCP handler and, unless dev mode runs without Access
 // settings, the verifier that guards it. Tool calls and upstream calls are
 // counted in m; provider failures are reported to e (nil reports nothing).
-var barlabCheck = func(ctx context.Context, reader *barlab.Reader) error {
-	return reader.Check(ctx)
-}
-
 func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc, boardRSI, retroMockDB *boarddata.Postgres, usages ...*collectionusage.Usage) (http.Handler, error) {
 	usage := collectionusage.Default
 	if len(usages) > 0 && usages[0] != nil {
@@ -278,7 +274,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		barlabReader = barlab.NewReader(boardRSI.Pool())
 		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := barlabCheck(checkCtx, barlabReader)
+		err := barlabReader.Check(checkCtx)
 		cancel()
 		if err != nil {
 			barlabReader.Close()

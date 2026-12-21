@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/observe"
-	"github.com/mgh3326/factortrail/internal/providers/barlab"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
@@ -81,41 +79,36 @@ func TestOpenRetroMockPostgresSelectsOnlyRetroDBWithDSN(t *testing.T) {
 
 // A retro db-mode process must not run the board's barlab startup check: its
 // runtime login owns only the mock review tables, and the retro pool must not
-// be passed through the board PostgreSQL parameter.
+// be passed through the board PostgreSQL parameter. The board pool points at
+// a refused port so a barlab.Check call would fail immediately.
 func TestRetroDBModeSkipsBoardBarlabCheck(t *testing.T) {
-	original := barlabCheck
-	t.Cleanup(func() { barlabCheck = original })
-	calls := 0
-	barlabCheck = func(context.Context, *barlab.Reader) error {
-		calls++
-		return errors.New("retro profile ran the board barlab startup check")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	boardPool, err := boarddata.OpenPostgres(ctx, "postgres://reader:synthetic@127.0.0.1:1/board")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer boardPool.Close()
 	cfg := config.Config{
 		Profile:         "retro",
 		AutoTraderReads: "db",
 		BoardData:       config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"},
 		StoredChartDSN:  "postgres://reader:synthetic@db.example.test/chart",
 	}
-	h, err := newHandler(context.Background(), cfg, slog.New(slog.DiscardHandler),
-		observe.NewMetrics(), nil, nil, &boarddata.Postgres{}, &boarddata.Postgres{})
+	h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler),
+		observe.NewMetrics(), nil, nil, boardPool, &boarddata.Postgres{})
 	if err != nil || h == nil {
 		t.Fatalf("retro db-mode handler = %v, %v; want handler without barlab check", h, err)
 	}
-	if calls != 0 {
-		t.Fatalf("barlab startup checks in retro db mode = %d, want 0", calls)
-	}
 
-	// Explicit db mode without a DSN still reaches the documented HTTP
-	// fallback because retro never enters the board barlab block.
+	// Db mode without a board DSN still reaches the HTTP mock fallback because
+	// retro never enters the board barlab block.
 	cfgNoDSN := config.Config{Profile: "retro", AutoTraderReads: "db",
 		StoredChartDSN: "postgres://reader:synthetic@db.example.test/chart"}
-	h, err = newHandler(context.Background(), cfgNoDSN, slog.New(slog.DiscardHandler),
+	h, err = newHandler(ctx, cfgNoDSN, slog.New(slog.DiscardHandler),
 		observe.NewMetrics(), nil, nil, nil, nil)
 	if err != nil || h == nil {
-		t.Fatalf("retro db-mode without DSN = %v, %v; want HTTP fallback handler", h, err)
-	}
-	if calls != 0 {
-		t.Fatalf("barlab startup checks without DSN = %d, want 0", calls)
+		t.Fatalf("retro db-mode without board DSN = %v, %v; want HTTP fallback handler", h, err)
 	}
 }
 

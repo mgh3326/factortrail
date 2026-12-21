@@ -27,9 +27,7 @@ Every other path is `404`. The process binds `127.0.0.1:8820` unless told
 otherwise. It makes no outbound call except the Access key-set (JWKS) fetch,
 the calls of the auto_trader provider (see [Retro tools](#retro-tools)) and,
 only when a Sentry DSN is set, error reports to that DSN's host (see
-[Observability](#observability)). Direct PostgreSQL connections are opened by
-the board profile and, for db-mode mock retro reads, by the retro profile
-through the same `FACTORTRAIL_BOARD_POSTGRES_DSN` pool; Redis connections are
+[Observability](#observability)). Direct PostgreSQL and Redis connections are
 opened only by the board profile.
 
 ## Profiles
@@ -452,9 +450,7 @@ body outside the set is shown as `upstream_unavailable`.
 ### Direct board readers
 
 The board can initialize direct readers with the four environment variables below.
-Supply all four or omit all four. The retro profile uses only
-`FACTORTRAIL_BOARD_POSTGRES_DSN` for db-mode mock retro reads and ignores the
-Redis, stream and key settings.
+Supply all four or omit all four. The retro profile ignores them.
 
 | Setting | Meaning |
 | --- | --- |
@@ -481,15 +477,6 @@ PostgreSQL through `FACTORTRAIL_BOARD_POSTGRES_DSN` as
 explicitly for rollback. The board PostgreSQL pool needs the complete direct
 board reader configuration (all four settings) as before. Each read runs in one
 `REPEATABLE READ READ ONLY` transaction with a 1500 ms statement timeout.
-Retro mock round-trip tools use the same switch and pool when `db` is selected
-and a pool exists; the retro profile needs only `FACTORTRAIL_BOARD_POSTGRES_DSN`
-for these mock tools (Redis, stream and key settings stay board-only), while
-the same switch's retro `get_bars` DB read also requires
-`FACTORTRAIL_STORED_CHART_POSTGRES_DSN` (see the `get_bars` direct-read
-section). `http` or no DSN keeps the tools on the AT HTTP upstream. Board
-`criterion_results` and the criterion page always read mock round trips
-through the AT upstream when configured, never through the PostgreSQL mock
-reader.
 
 | Read | `db` source |
 | --- | --- |
@@ -498,8 +485,6 @@ reader.
 | strategy registry list | `public.strategy_stage_events` |
 | strategy activity `planned_orders` and `why_not_bought.level_plan_watch_reasons` | `public.level_plan_batches`, `public.level_plans` |
 | strategy activity `signals`, `fills`, `execution_children`, `next_review_date`, and the other source-availability flags | auto_trader HTTP `/trading/api/strategy-registry/strategies/{strategy_id}/activity` (merged with the direct parts) |
-| `mock_experiments` and `mock_round_trips` (retro profile MCP tools only) | `review.mock_strategy_orders` and `review.zone_ladder_mock_candidates` (legacy ROB episodes, level-plan executor legs grouped by journal `meta.plan_id`/`plan_version`/`arm` and `meta.leg`, and zone ladder candidates plus journal legs with exact-decimal P&L from proven fills) |
-
 
 Approve/pause and order approval/request writes stay on auto_trader HTTP, and the
 kr swing/signals reads stay on HTTP until hk 9591 covers them. The activity
@@ -521,17 +506,6 @@ live 배치, 전략 레지스트리 목록과 활동의 `planned_orders`·`level
 읽습니다. `http`로 명시하면 기존 auto_trader HTTP로 되돌립니다. 승인·일시정지·주문 요청 쓰기와
 kr swing/signals, 그리고 위에 나열한 나머지 활동 원천은 auto_trader HTTP에 남습니다. `db`
 모드에서도 보드 PostgreSQL 풀은 기존처럼 네 가지 직접 읽기 설정을 모두 필요로 합니다.
-retro 프로필의 `mock_experiments`·`mock_round_trips`도 같은 스위치와
-`FACTORTRAIL_BOARD_POSTGRES_DSN` 읽기 전용 풀을 쓰며, `http`나 DSN이 없으면
-기존 AT HTTP 업스트림을 유지합니다. mock 도구만 보면 retro에는 board PostgreSQL DSN만 필요하지만(Redis·stream·key 설정은 board 전용), 같은 `db` 스위치가 쓰는 retro `get_bars` 직접 읽기도 `FACTORTRAIL_STORED_CHART_POSTGRES_DSN`을 요구하므로 함께 설정해야 합니다. 레벨 플랜 실행기 episode는 journal
-`meta.plan_id`·`plan_version`·`arm`과 `meta.leg=entry|target|stop`으로, zone ladder는
-`review.zone_ladder_mock_candidates`와 journal leg를 합쳐 묶고, 진입·청산 체결 증거가
-있으면 정확한 십진 실현손익을 계산합니다. 증거가 없을 때만 `unresolved`로 남기며
-`uncertain_leg`(전송·결과 미확정)와 `incomplete_evidence`(체결 수량·가격·청산 증거 누락)를
-구분합니다. 이 두 mock 도구는 retro 프로필에서만 PostgreSQL 리더를 쓰며, `http`나
-DSN이 없으면 기존 AT HTTP로 폴백합니다. board의 `criterion_results`와 기준 페이지는
-AT HTTP 업스트림만 사용합니다. 두 `review` 테이블의 런타임 로그인 SELECT 권한 확인은
-후속 criterion 마이그레이션(hk 9629)에서 다룹니다.
 
 ### 심볼 차트 데이터 출처
 
