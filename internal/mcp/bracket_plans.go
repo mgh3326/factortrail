@@ -20,7 +20,7 @@ type BracketPlanStore interface {
 
 type bracketPlanCreateIn struct {
 	bracketplans.Terms
-	ID      string `json:"plan_id,omitempty" jsonschema:"수정할 계획 ID. 새 계획이면 생략합니다."`
+	ID      string `json:"plan_id" jsonschema:"새 계획에 생성한 UUID 또는 수정할 기존 계획 ID. 같은 생성 요청을 재시도할 때는 같은 UUID를 사용하세요."`
 	Version int    `json:"plan_version,omitempty" jsonschema:"수정할 계획의 현재 버전. 새 계획이면 생략합니다."`
 }
 
@@ -46,11 +46,8 @@ func bracketPlanTools(store BracketPlanStore) []tool {
 	return []tool{
 		{"bracket_plan_create", func(s *gmcp.Server, _ Retro) {
 			addBracketPlanTool(s, "bracket_plan_create",
-				"브래킷 계획 초안을 저장합니다. 수정할 때는 plan_id와 현재 plan_version을 함께 넣으세요. 반환된 canonical_plan 전체를 운영자에게 보여 주세요. 저장은 승인을 포함하지 않습니다.",
+				"브래킷 계획 초안을 저장합니다. 새 계획의 plan_id는 UUID이며, 같은 생성 요청의 재시도에는 같은 UUID를 사용하세요. 수정할 때는 현재 plan_version을 함께 넣으세요. 반환된 canonical_plan 전체를 운영자에게 보여 주세요. 저장은 승인을 포함하지 않습니다.",
 				false, func(ctx context.Context, in bracketPlanCreateIn, actor string) (bracketplans.Review, error) {
-					if err := in.Terms.Validate(time.Now()); err != nil {
-						return bracketplans.Review{}, err
-					}
 					return store.SaveBracketPlan(ctx, in.ID, in.Version, in.Terms, actor)
 				})
 		}},

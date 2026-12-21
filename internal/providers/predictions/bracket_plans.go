@@ -21,7 +21,7 @@ SELECT p.plan_id::text, p.version, p.created_at, p.created_by, p.account, p.mark
 FROM (
     SELECT DISTINCT ON (plan_id) *
     FROM factortrail.bracket_plans
-    WHERE ($1 = '' OR plan_id = NULLIF($1, '')::uuid)
+    WHERE ($1 = '' OR plan_id = NULLIF($1, '')::uuid) AND ($3::integer = 0 OR version = $3)
     ORDER BY plan_id, version DESC
 ) p
 LEFT JOIN factortrail.bracket_plan_approvals a ON a.plan_id = p.plan_id AND a.plan_version = p.version
@@ -70,7 +70,7 @@ func bracketPlanID(raw string) (string, error) {
 }
 
 func latestBracketPlan(ctx context.Context, tx pgx.Tx, id string, at time.Time) (bracketplans.Plan, error) {
-	p, err := scanBracketPlan(tx.QueryRow(ctx, bracketPlanSelect, id, ""), at)
+	p, err := scanBracketPlan(tx.QueryRow(ctx, bracketPlanSelect, id, "", 0), at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, bracketplans.ErrNotFound
 	}
@@ -78,19 +78,23 @@ func latestBracketPlan(ctx context.Context, tx pgx.Tx, id string, at time.Time) 
 }
 
 func bracketOperator(actor string) bool {
-	return strings.HasPrefix(actor, "operator:") && strings.TrimSpace(strings.TrimPrefix(actor, "operator:")) != ""
+	return len(actor) <= 320 && strings.HasPrefix(actor, "operator:") && strings.TrimSpace(strings.TrimPrefix(actor, "operator:")) != ""
 }
 
 func activeBracketPlan(p bracketplans.Plan) bool {
 	return p.State == bracketplans.Draft || p.State == bracketplans.Approved
 }
 
-// SaveBracketPlan creates a draft or appends a new version to an active plan.
+// SaveBracketPlan creates a draft at the client-generated ID or appends a new version to an active plan.
 // Edits use the caller's expected version to prevent overwriting concurrent work.
 func (s *Store) SaveBracketPlan(ctx context.Context, id string, expected int, terms bracketplans.Terms, actor string) (bracketplans.Review, error) {
 	var empty bracketplans.Review
-	if !bracketOperator(actor) || (id == "" && expected != 0) || (id != "" && expected < 1) {
+	if !bracketOperator(actor) || expected < 0 {
 		return empty, bracketplans.ErrInvalid
+	}
+	id, err := bracketPlanID(id)
+	if err != nil {
+		return empty, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -99,19 +103,23 @@ func (s *Store) SaveBracketPlan(ctx context.Context, id string, expected int, te
 		return empty, err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if id == "" {
-		id = uuid.NewString()
-	} else {
-		id, err = bracketPlanID(id)
-		if err != nil {
-			return empty, err
-		}
-		if err := lockBracketPlan(ctx, tx, id); err != nil {
-			return empty, err
-		}
+	if err := lockBracketPlan(ctx, tx, id); err != nil {
+		return empty, err
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	terms.ValidUntil = terms.ValidUntil.UTC().Truncate(time.Microsecond)
+	if expected == 0 {
+		original, err := scanBracketPlan(tx.QueryRow(ctx, bracketPlanSelect, id, "", 1), now)
+		switch {
+		case err == nil:
+			if original.CreatedBy != actor || original.Terms != terms {
+				return empty, bracketplans.ErrConflict
+			}
+			return original.ReviewForApproval()
+		case !errors.Is(err, pgx.ErrNoRows):
+			return empty, err
+		}
+	}
 	if err := terms.Validate(now); err != nil {
 		return empty, err
 	}
@@ -244,9 +252,22 @@ func (s *Store) withLatestBracketPlan(ctx context.Context, id string, apply func
 }
 
 func (s *Store) ListBracketPlans(ctx context.Context, account string, at time.Time) ([]bracketplans.Plan, error) {
+	return s.listBracketPlans(ctx, at, bracketPlanSelect+` ORDER BY p.plan_id`, "", account, 0)
+}
+
+// ListExecutableBracketPlans filters for execution eligibility before paging.
+func (s *Store) ListExecutableBracketPlans(ctx context.Context, account, cursor string, limit int, at time.Time) ([]bracketplans.Plan, error) {
+	return s.listBracketPlans(ctx, at, bracketPlanSelect+`
+		AND ($4 = '' OR p.plan_id > NULLIF($4, '')::uuid)
+		AND e.event_type IS NULL AND p.valid_until > $5
+		AND (p.account = 'kis_mock' OR a.approval_id IS NOT NULL)
+		ORDER BY p.plan_id LIMIT $6`, "", account, 0, cursor, at, limit)
+}
+
+func (s *Store) listBracketPlans(ctx context.Context, at time.Time, query string, args ...any) ([]bracketplans.Plan, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, bracketPlanSelect+` ORDER BY p.plan_id`, "", account)
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

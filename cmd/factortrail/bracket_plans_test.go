@@ -17,10 +17,10 @@ import (
 	"github.com/mgh3326/factortrail/internal/config"
 )
 
-type bracketPlanReaderFunc func(context.Context, string, time.Time) ([]bracketplans.Plan, error)
+type bracketPlanReaderFunc func(context.Context, string, string, int, time.Time) ([]bracketplans.Plan, error)
 
-func (f bracketPlanReaderFunc) ListBracketPlans(ctx context.Context, account string, at time.Time) ([]bracketplans.Plan, error) {
-	return f(ctx, account, at)
+func (f bracketPlanReaderFunc) ListExecutableBracketPlans(ctx context.Context, account, cursor string, limit int, at time.Time) ([]bracketplans.Plan, error) {
+	return f(ctx, account, cursor, limit, at)
 }
 
 const bracketPlansTestPath = "/api/bracket-plans?state=approved&account="
@@ -37,7 +37,7 @@ func TestBracketPlansAPIGates(t *testing.T) {
 		{name: "cookie only", enabled: true, configured: "test-token", want: 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reader := bracketPlanReaderFunc(func(context.Context, string, time.Time) ([]bracketplans.Plan, error) {
+			reader := bracketPlanReaderFunc(func(context.Context, string, string, int, time.Time) ([]bracketplans.Plan, error) {
 				t.Fatal("rejected request read storage")
 				return nil, nil
 			})
@@ -80,15 +80,16 @@ func TestBracketPlansAPIContract(t *testing.T) {
 	draft.State, draft.Approval = bracketplans.Draft, nil
 	mockDraft := draft
 	mockDraft.Account = "kis_mock"
-	expired := mockDraft
-	expired.ValidUntil = time.Now().Add(-time.Second)
-	cancelled := mockDraft
-	cancelled.State = bracketplans.Cancelled
-
 	var accountRead string
-	reader := bracketPlanReaderFunc(func(_ context.Context, account string, _ time.Time) ([]bracketplans.Plan, error) {
+	reader := bracketPlanReaderFunc(func(_ context.Context, account, cursor string, limit int, at time.Time) ([]bracketplans.Plan, error) {
 		accountRead = account
-		return []bracketplans.Plan{approved, draft, mockDraft, expired, cancelled}, nil
+		if cursor != "" || limit != 201 || at.IsZero() {
+			t.Fatalf("unexpected read cursor=%q limit=%d time=%v", cursor, limit, at)
+		}
+		if account == "kis_mock" {
+			return []bracketplans.Plan{mockDraft}, nil
+		}
+		return []bracketplans.Plan{approved}, nil
 	})
 	h := withBracketPlansAPI(http.NotFoundHandler(), config.Config{
 		BracketPlansAPIEnabled: true, BracketPlansToken: "test-token",
@@ -106,7 +107,7 @@ func TestBracketPlansAPIContract(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 				t.Fatal(err)
 			}
-			requireBracketKeys(t, envelope, "plans", "read_at", "schema_version")
+			requireBracketKeys(t, envelope, "next_cursor", "plans", "read_at", "schema_version")
 			var out bracketPlansResponse
 			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.SchemaVersion != "bracket-plan/v1" ||
 				out.ReadAt.IsZero() || len(out.Plans) != 1 || out.Plans[0].Account != account {

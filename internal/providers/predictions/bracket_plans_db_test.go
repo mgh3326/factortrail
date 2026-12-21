@@ -22,9 +22,19 @@ func TestBracketPlanDBLifecycle(t *testing.T) {
 		Side: "buy", Quantity: "2", Entry: bracketplans.Entry{Type: "limit", Trigger: "none", Price: "100"},
 		StopPrice: "99", TargetPrice: "101", ValidUntil: time.Now().Add(time.Hour),
 	}
-	first, err := s.SaveBracketPlan(ctx, "", 0, terms, actor)
-	if err != nil || first.Version != 1 || len(first.SHA256) != 64 || first.CanonicalPlan == "" {
+	const createID = "06314777-68a9-4c01-8579-011a1fe82e46"
+	first, err := s.SaveBracketPlan(ctx, createID, 0, terms, actor)
+	if err != nil || first.ID != createID || first.Version != 1 || len(first.SHA256) != 64 || first.CanonicalPlan == "" {
 		t.Fatalf("create: %+v %v", first, err)
+	}
+	creationRetry, err := s.SaveBracketPlan(ctx, createID, 0, terms, actor)
+	if err != nil || creationRetry != first {
+		t.Fatalf("create retry: %+v %v", creationRetry, err)
+	}
+	conflict := terms
+	conflict.Quantity = "3"
+	if _, err := s.SaveBracketPlan(ctx, createID, 0, conflict, actor); !errors.Is(err, bracketplans.ErrConflict) {
+		t.Fatalf("changed retry: %v", err)
 	}
 	current := func() bracketplans.Plan {
 		t.Helper()
@@ -33,6 +43,32 @@ func TestBracketPlanDBLifecycle(t *testing.T) {
 			t.Fatalf("list: %+v %v", plans, err)
 		}
 		return plans[0]
+	}
+	executable := func(account, cursor string, at time.Time) []bracketplans.Plan {
+		t.Helper()
+		plans, err := s.ListExecutableBracketPlans(ctx, account, cursor, 2, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plans
+	}
+	if p := executable("kis_live", "", time.Now()); len(p) != 0 {
+		t.Fatalf("live draft is executable: %+v", p)
+	}
+	mock := terms
+	mock.Account = "kis_mock"
+	const mockID = "06314777-68a9-4c01-8579-011a1fe82e47"
+	if _, err := s.SaveBracketPlan(ctx, mockID, 0, mock, actor); err != nil {
+		t.Fatal(err)
+	}
+	if p := executable(mock.Account, "", time.Now()); len(p) != 1 || p[0].ID != mockID || p[0].Approval != nil {
+		t.Fatalf("mock draft missing: %+v", p)
+	}
+	if p := executable(mock.Account, mockID, time.Now()); len(p) != 0 {
+		t.Fatalf("cursor did not exclude its own ID: %+v", p)
+	}
+	if p := executable(mock.Account, "", terms.ValidUntil); len(p) != 0 {
+		t.Fatalf("expired mock draft is executable: %+v", p)
 	}
 	if p := current(); p.State != bracketplans.Draft || p.Approval != nil {
 		t.Fatalf("new plan: %+v", p)
@@ -47,6 +83,9 @@ func TestBracketPlanDBLifecycle(t *testing.T) {
 	retry, err := s.ApproveBracketPlan(ctx, first.ID, first.Version, first.SHA256, actor, "pickle")
 	if err != nil || retry != approval {
 		t.Fatalf("approval retry: %+v %v", retry, err)
+	}
+	if plans := executable(terms.Account, "", time.Now()); len(plans) != 1 || plans[0].Approval == nil {
+		t.Fatalf("approved live plan missing: %+v", plans)
 	}
 	p := current()
 	reread, err := p.ReviewForApproval()

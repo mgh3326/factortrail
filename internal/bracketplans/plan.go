@@ -112,7 +112,7 @@ var (
 )
 
 func (t Terms) Validate(now time.Time) error {
-	if !ValidAccount(t.Account) || t.Venue == "" || strings.TrimSpace(t.Venue) != t.Venue ||
+	if !ValidAccount(t.Account) || t.Venue == "" || len(t.Venue) > 64 || strings.TrimSpace(t.Venue) != t.Venue || len(t.Symbol) > 64 ||
 		t.Side != "buy" || t.Entry.Type != "limit" ||
 		(t.Entry.Trigger != "none" && t.Entry.Trigger != "ask_at_or_below") ||
 		!t.ValidUntil.After(now) || t.ValidUntil.Year() > 9999 {

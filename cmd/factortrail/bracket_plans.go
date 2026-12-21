@@ -6,20 +6,25 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/mgh3326/factortrail/internal/bracketplans"
 	"github.com/mgh3326/factortrail/internal/config"
 )
 
 type bracketPlanReader interface {
-	ListBracketPlans(context.Context, string, time.Time) ([]bracketplans.Plan, error)
+	ListExecutableBracketPlans(context.Context, string, string, int, time.Time) ([]bracketplans.Plan, error)
 }
 
 type bracketPlansResponse struct {
 	SchemaVersion string              `json:"schema_version"`
 	ReadAt        time.Time           `json:"read_at"`
 	Plans         []bracketplans.Plan `json:"plans"`
+	NextCursor    *string             `json:"next_cursor"`
 }
 
 // withBracketPlansAPI routes machine reads before the operator Access middleware.
@@ -56,35 +61,52 @@ func withBracketPlansAPI(next http.Handler, cfg config.Config, reader bracketPla
 			return
 		}
 
-		query := r.URL.Query()
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		account := query.Get("account")
 		if len(query["account"]) != 1 || len(query["state"]) != 1 ||
 			query.Get("state") != bracketplans.Approved || !bracketplans.ValidAccount(account) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		const defaultLimit, maxLimit = 200, 500
+		limit := defaultLimit
+		if limits, present := query["limit"]; present {
+			var err error
+			limit, err = strconv.Atoi(limits[0])
+			if len(limits) != 1 || err != nil || limit < 1 || limit > maxLimit {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		cursor := query.Get("cursor")
+		if cursors, present := query["cursor"]; present {
+			id, err := uuid.Parse(cursor)
+			if len(cursors) != 1 || err != nil || id == uuid.Nil || id.String() != cursor {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
 		if reader == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		plans, err := reader.ListBracketPlans(r.Context(), account, time.Now().UTC())
+		readAt := time.Now().UTC()
+		plans, err := reader.ListExecutableBracketPlans(r.Context(), account, cursor, limit+1, readAt)
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		out := bracketPlansResponse{
-			SchemaVersion: bracketplans.SchemaVersion, ReadAt: time.Now().UTC(),
-			Plans: make([]bracketplans.Plan, 0, len(plans)),
+		if plans == nil {
+			plans = []bracketplans.Plan{}
 		}
-		for _, p := range plans {
-			if p.Account != account || !out.ReadAt.Before(p.ValidUntil) {
-				continue
-			}
-			if p.State == bracketplans.Approved && p.Approval != nil && p.Approval.PlanVersion == p.Version {
-				out.Plans = append(out.Plans, p)
-			} else if account == bracketplans.MockAccount && p.State == bracketplans.Draft && p.Approval == nil {
-				out.Plans = append(out.Plans, p)
-			}
+		out := bracketPlansResponse{SchemaVersion: bracketplans.SchemaVersion, ReadAt: readAt, Plans: plans}
+		if len(plans) > limit {
+			out.Plans = plans[:limit]
+			out.NextCursor = &out.Plans[limit-1].ID
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(out)

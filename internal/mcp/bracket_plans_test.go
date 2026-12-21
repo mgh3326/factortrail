@@ -18,10 +18,13 @@ type bracketPlanFake struct {
 	plan  bracketplans.Plan
 }
 
-func (f *bracketPlanFake) SaveBracketPlan(_ context.Context, _ string, _ int, terms bracketplans.Terms, actor string) (bracketplans.Review, error) {
+func (f *bracketPlanFake) SaveBracketPlan(_ context.Context, id string, _ int, terms bracketplans.Terms, actor string) (bracketplans.Review, error) {
+	if err := terms.Validate(time.Now()); err != nil {
+		return bracketplans.Review{}, err
+	}
 	f.calls = append(f.calls, "create")
 	f.plan = bracketplans.Plan{
-		Terms: terms, ID: "7a0bc181-5a55-40e6-b895-c4c32a868403", Version: 1,
+		Terms: terms, ID: id, Version: 1,
 		CreatedAt: time.Now().UTC(), CreatedBy: actor, State: bracketplans.Draft,
 	}
 	return f.plan.ReviewForApproval()
@@ -68,7 +71,7 @@ func TestBracketPlanMCP(t *testing.T) {
 		return &retroServer{mcp: srv, logs: &bytes.Buffer{}}
 	}
 	create := map[string]any{
-		"account": "kis_live", "market": "kr", "venue": "KRX", "symbol": "005930",
+		"plan_id": "7a0bc181-5a55-40e6-b895-c4c32a868403", "account": "kis_live", "market": "kr", "venue": "KRX", "symbol": "005930",
 		"side": "buy", "quantity": "3", "entry": map[string]any{"type": "limit", "trigger": "none", "price": "100"},
 		"stop_price": "99", "target_price": "101", "valid_until": time.Now().Add(time.Hour).Format(time.RFC3339),
 	}
