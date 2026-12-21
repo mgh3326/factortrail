@@ -3,6 +3,7 @@ package boarddata
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/factortrail/internal/board"
 )
@@ -105,6 +107,58 @@ func (p *Postgres) Check(ctx context.Context) error {
 		return errors.New("board PostgreSQL unavailable")
 	}
 	return nil
+}
+
+// CheckMockReads verifies the runtime login can select the mock reader projections.
+func (p *Postgres) CheckMockReads(ctx context.Context) error {
+	return checkMockReads(ctx, p.pool.Exec)
+}
+
+func checkMockReads(ctx context.Context, exec func(context.Context, string, ...any) (pgconn.CommandTag, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+
+	var failures []error
+	for _, source := range []struct{ table, columns string }{
+		{orderTable, orderColumns},
+		{candidateTable, candidateColumns},
+	} {
+		probe := func(columns string) error {
+			_, err := exec(ctx, "SELECT "+columns+" FROM "+source.table+" LIMIT 0")
+			return err
+		}
+		err := probe(source.columns)
+		if err == nil {
+			continue
+		}
+		table, _, _ := strings.Cut(source.table, " ")
+		var denied []string
+		if insufficientPrivilege(err) {
+			// PostgreSQL can report the table alone when any projected column is denied.
+			for _, expression := range strings.Split(source.columns, ",") {
+				expression = strings.TrimSpace(expression)
+				if err := probe(expression); insufficientPrivilege(err) {
+					column, _, _ := strings.Cut(expression, "::")
+					_, column, _ = strings.Cut(column, ".")
+					denied = append(denied, column)
+				}
+				if ctx.Err() != nil {
+					break
+				}
+			}
+		}
+		if len(denied) == 0 || ctx.Err() != nil {
+			failures = append(failures, fmt.Errorf("%s: mock read probe failed", table))
+		} else {
+			failures = append(failures, fmt.Errorf("%s: SELECT denied for %s", table, strings.Join(denied, ", ")))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func insufficientPrivilege(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42501"
 }
 
 // LatestStoredTimes reads only fixed, schema-qualified source timestamps. Each

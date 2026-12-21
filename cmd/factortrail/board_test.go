@@ -407,7 +407,7 @@ func TestServiceTokenReadsBoardButNotMCP(t *testing.T) {
 		fmt.Fprintf(w, "service=%s email=%q", identity.Service, identity.Email)
 	})
 	board := boardRoutes(inner, verifier, "board.example.test", health)
-	mcp := assemble(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { mcpHits.Add(1) }), verifier)
+	mcp := assemble(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { mcpHits.Add(1) }), verifier, health)
 
 	do := func(h http.Handler, method, path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
