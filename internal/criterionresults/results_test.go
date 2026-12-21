@@ -265,32 +265,16 @@ func trip(strategy, state, currency string, pnl any) map[string]any {
 		"realized_pnl_amount": pnl, "opened_at": "2026-05-04T00:00:00Z", "fill_time": nil, "closed_at": nil}
 }
 
-func tripAwaitingFill(strategy string) map[string]any {
-	return map[string]any{"strategy_id": strategy, "mode": "mock", "state": "open", "reason": "awaiting_fill",
-		"currency": "USD", "realized_pnl_amount": nil, "opened_at": "2026-05-04T00:00:00Z", "fill_time": nil, "closed_at": nil,
-		"legs": []any{map[string]any{"role": "entry", "status": "accepted"}}}
-}
-
-func tripPartialAwaitingFill(strategy string) map[string]any {
-	return map[string]any{"strategy_id": strategy, "mode": "mock", "state": "open", "reason": "awaiting_fill",
-		"currency": "USD", "realized_pnl_amount": nil, "opened_at": "2026-05-04T00:00:00Z",
-		"fill_time": "2026-05-04T00:02:00Z", "closed_at": nil,
-		"legs": []any{map[string]any{"role": "entry", "status": "partially_filled"}}}
-}
-
 func TestMockFillsMatchTheVersionStrategy(t *testing.T) {
 	v1 := "criterion.learn-a.v1"
 	mock := &memMock{rows: map[string][]map[string]any{v1: {
 		trip(v1, "closed", "USD", "3.00"), trip(v1, "closed", "USD", nil), trip(v1, "open", "USD", nil),
-		tripAwaitingFill(v1), tripPartialAwaitingFill(v1), trip(v1, "not_filled", "USD", nil), trip("criterion.learn-a.v2", "closed", "USD", "100"),
+		trip(v1, "not_filled", "USD", nil), trip("criterion.learn-a.v2", "closed", "USD", "100"),
 	}}}
 	out := read(t, reader(twoVersions(), mock), Query{})
 	got := out.Versions[0].Mock
-	if got.Status != MockOK || got.Fills == nil || *got.Fills != 4 || got.Truncated || got.States["not_filled"] != 1 {
+	if got.Status != MockOK || got.Fills == nil || *got.Fills != 3 || got.Truncated || got.States["not_filled"] != 1 {
 		t.Fatalf("v1 mock = %+v", got)
-	}
-	if got.States["open"] != 3 {
-		t.Fatalf("v1 open states = %d, want 3", got.States["open"])
 	}
 	if len(got.Currencies) != 1 || got.Currencies[0].Closed != 2 || str(got.Currencies[0].PnL) != "3" || got.Currencies[0].UnknownPnL != 1 {
 		t.Errorf("v1 currencies = %+v", got.Currencies)
@@ -299,150 +283,6 @@ func TestMockFillsMatchTheVersionStrategy(t *testing.T) {
 	none := out.Versions[1].Mock
 	if none.Status != MockNoRunner || none.Message != "no runner yet" || none.Fills != nil {
 		t.Errorf("v2 mock = %+v", none)
-	}
-}
-
-type envelopeMock struct{ result autotrader.Result }
-
-func (m envelopeMock) MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
-	return m.result, nil
-}
-
-func TestMockIncompleteEnvelopeIsUnavailableNotNoRunner(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		result autotrader.Result
-	}{
-		{"orders source failure", autotrader.Result{
-			"data": []any{}, "truncated": false, "next_cursor": nil, "total": nil,
-			"unknowns": []any{map[string]any{"field": "source.mock_strategy_orders", "reason": "upstream_error"}},
-		}},
-		{"candidate source failure with rows", autotrader.Result{
-			"data": []any{trip("criterion.learn-a.v1", "closed", "USD", "3")}, "truncated": false, "next_cursor": nil, "total": nil,
-			"unknowns": []any{map[string]any{"field": "source.zone_ladder_mock_candidates", "reason": "upstream_error"}},
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out := read(t, reader(twoVersions(), envelopeMock{result: tc.result}), Query{})
-			got := out.Versions[0].Mock
-			if got.Status != MockUnavailable || got.Fills != nil {
-				t.Fatalf("mock with incomplete envelope = %+v, want unavailable", got)
-			}
-		})
-	}
-}
-
-type incompleteFirstMock struct{ calls int }
-
-func (m *incompleteFirstMock) MockRoundTrips(_ context.Context, p *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
-	m.calls++
-	if *p.StrategyId == "criterion.learn-a.v1" {
-		return autotrader.Result{
-			"data":      []any{trip("criterion.learn-a.v1", "closed", "USD", "3")},
-			"truncated": false, "next_cursor": nil, "total": nil,
-			"unknowns": []any{map[string]any{"field": "source.mock_strategy_orders", "reason": "unavailable"}},
-		}, nil
-	}
-	return autotrader.Result{
-		"data":      []any{trip(*p.StrategyId, "closed", "USD", "3")},
-		"truncated": false, "next_cursor": nil, "total": json.Number("1"),
-	}, nil
-}
-
-func TestIncompleteFirstVersionDoesNotSupersedeLaterVersion(t *testing.T) {
-	mock := &incompleteFirstMock{}
-	out := read(t, reader(twoVersions(), mock), Query{})
-	v1 := out.Versions[0].Mock
-	if v1.Status != MockUnavailable || v1.Fills != nil {
-		t.Fatalf("v1 incomplete = %+v, want unavailable", v1)
-	}
-	v2 := out.Versions[1].Mock
-	if v2.Status != MockOK || v2.Fills == nil || *v2.Fills != 1 || len(v2.Currencies) != 1 || str(v2.Currencies[0].PnL) != "3" {
-		t.Fatalf("v2 healthy = %+v, want ok fills 1 pnl 3", v2)
-	}
-	if mock.calls != 2 {
-		t.Fatalf("calls = %d, want 2", mock.calls)
-	}
-}
-
-type slowIncompleteMock struct {
-	calls int
-	delay time.Duration
-}
-
-func (m *slowIncompleteMock) MockRoundTrips(ctx context.Context, _ *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
-	m.calls++
-	timer := time.NewTimer(m.delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-timer.C:
-	}
-	return autotrader.Result{
-		"data": []any{}, "truncated": false, "next_cursor": nil, "total": nil,
-		"unknowns": []any{map[string]any{"field": "source.mock_strategy_orders", "reason": "unavailable"}},
-	}, nil
-}
-
-type slowKlines struct {
-	base  madeKlines
-	delay time.Duration
-}
-
-func (k slowKlines) ClosedUntil(ctx context.Context, market, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-time.After(k.delay):
-	}
-	return k.base.ClosedUntil(ctx, market, tf, cutoff, count)
-}
-
-func TestPracticeLatencyDoesNotConsumeMockBudget(t *testing.T) {
-	old := mockReadBudget
-	mockReadBudget = 40 * time.Millisecond
-	t.Cleanup(func() { mockReadBudget = old })
-	store := &memStore{
-		versions: []predictions.CriterionVersion{version(1, "swing low", 2)},
-		practice: []predictions.TopDownPracticeRow{practiceRow(1, winAt)},
-	}
-	mock := &memMock{rows: map[string][]map[string]any{
-		"criterion.learn-a.v1": {trip("criterion.learn-a.v1", "closed", "USD", "3.00")},
-	}}
-	r := Reader{Store: store, Klines: slowKlines{base: klines, delay: 80 * time.Millisecond}, Mock: mock, Now: func() time.Time { return now }}
-	out, err := r.Read(context.Background(), Query{Owner: owner, Key: "learn-a"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := out.Versions[0].Mock
-	if got.Status != MockOK || got.Fills == nil || *got.Fills != 1 {
-		t.Fatalf("mock after practice latency = %+v, want ok fills 1", got)
-	}
-}
-
-func TestMockReadBudgetBoundsAcrossVersions(t *testing.T) {
-	old := mockReadBudget
-	mockReadBudget = 100 * time.Millisecond
-	t.Cleanup(func() { mockReadBudget = old })
-	store := &memStore{}
-	for n := 1; n <= 6; n++ {
-		store.versions = append(store.versions, version(n, "swing low", 2))
-	}
-	mock := &slowIncompleteMock{delay: 30 * time.Millisecond}
-	start := time.Now()
-	out := read(t, reader(store, mock), Query{})
-	elapsed := time.Since(start)
-	for _, v := range out.Versions {
-		if v.Mock.Status != MockUnavailable || v.Mock.Fills != nil {
-			t.Fatalf("v%d mock = %+v, want unavailable", v.Version, v.Mock)
-		}
-	}
-	if mock.calls >= len(store.versions) {
-		t.Fatalf("calls = %d across %d versions, want the shared budget to stop calls", mock.calls, len(store.versions))
-	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("mock reads took %v, want bounded by the shared budget", elapsed)
 	}
 }
 

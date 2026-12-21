@@ -419,21 +419,10 @@ func buildEpisodes(snap *snapshot) []episodeView {
 		rows := sortedByID(levelGroups[key])
 		episodes = append(episodes, buildLevelPlanEpisode(rows))
 	}
-	seenZone := map[string]bool{}
 	for _, key := range zoneKeyList {
 		rows := sortedByID(zoneGroups[key])
-		seenZone[key] = true
-		var cand *zoneCandidate
-		if len(rows) > 0 {
-			cand = candidates[rows[0].AccountRef+"\x00"+rows[0].EpisodeID]
-		}
+		cand := candidates[rows[0].AccountRef+"\x00"+rows[0].EpisodeID]
 		episodes = append(episodes, buildZoneEpisode(rows, cand))
-	}
-	for key, cand := range candidates {
-		if seenZone[key] {
-			continue
-		}
-		episodes = append(episodes, buildCandidateOnlyEpisode(cand))
 	}
 	sortEpisodes(episodes)
 	return episodes
@@ -1184,25 +1173,6 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 	}
 	for _, r := range sells {
 		view.Legs = append(view.Legs, newLeg(r, "exit"))
-	}
-	return view
-}
-
-func buildCandidateOnlyEpisode(c *zoneCandidate) episodeView {
-	status := candidateStatus(c)
-	view := episodeView{
-		StrategyID: zoneStrategy,
-		Venue:      zoneVenue,
-		AccountRef: c.AccountRef,
-		EpisodeID:  c.CandidateKey,
-		RefKey:     zoneRefKey(c.AccountRef, c.CandidateKey),
-		State:      "not_filled",
-		Reason:     "not_sent",
-	}
-	legs, _ := c.Payload["legs"].([]any)
-	if !c.Active && status != "" && status != "active" && status != "unfilled" && status != "contact_before_dispatch" && len(legs) > 0 {
-		view.State = "unresolved"
-		view.Reason = "incomplete_evidence"
 	}
 	return view
 }

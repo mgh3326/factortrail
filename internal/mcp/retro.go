@@ -32,6 +32,15 @@ type Retro interface {
 	RetroTimeline(context.Context, *autotrader.RetroTimelineParams) (autotrader.Result, error)
 }
 
+// MockRetro is the narrow source for mock_experiments and mock_round_trips.
+// *autotrader.Provider and *boarddata.Postgres both implement it. The source
+// is chosen at these two tools' registration; it does not make the general
+// upstream configured.
+type MockRetro interface {
+	MockExperiments(context.Context, *autotrader.MockExperimentsParams) (autotrader.Result, error)
+	MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error)
+}
+
 // errNoUpstream is what a retro tool answers when the process started without
 // the upstream settings.
 var errNoUpstream = errors.New("retro upstream is not configured")

@@ -107,6 +107,25 @@ func (p *Postgres) Check(ctx context.Context) error {
 	return nil
 }
 
+// CheckMockReads verifies the runtime login can SELECT from both review tables
+// the retro db-mode mock readers use, without requiring any rows. It is the
+// explicit DB activation preflight; startup and /healthz do not call it, and
+// individual SELECT failures surface as per-source unknowns from the readers.
+func (p *Postgres) CheckMockReads(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	for _, query := range []string{
+		`SELECT EXISTS (SELECT 1 FROM review.mock_strategy_orders LIMIT 1)`,
+		`SELECT EXISTS (SELECT 1 FROM review.zone_ladder_mock_candidates LIMIT 1)`,
+	} {
+		var present bool
+		if err := p.pool.QueryRow(ctx, query).Scan(&present); err != nil {
+			return errors.New("auto_trader mock review tables unavailable")
+		}
+	}
+	return nil
+}
+
 // LatestStoredTimes reads only fixed, schema-qualified source timestamps. Each
 // table is queried independently so a missing SELECT grant yields an unknown
 // timestamp for that input without hiding rows the role can read.

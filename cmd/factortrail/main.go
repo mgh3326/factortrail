@@ -50,6 +50,7 @@ const usage = `usage: factortrail <command>
 commands:
   serve     run the MCP or board server (factortrail serve -h for flags)
   migrate   apply pending factortrail schema migrations (needs ` + config.EnvPredictionsPostgresDSN + `)
+  preflight verify the db-mode mock retro review-table grants before activation
   version   print the build revision
 `
 
@@ -76,6 +77,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return serve(ctx, args[1:], getenv, stdout, stderr, listen)
 	case "migrate":
 		return migrate(ctx, args[1:], getenv, stdout, stderr)
+	case "preflight":
+		return preflight(ctx, args[1:], getenv, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -83,6 +86,24 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		fmt.Fprintf(stderr, "factortrail: unknown command %q\n%s", args[0], usage)
 		return 2
 	}
+}
+
+func preflight(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	cfg, err := config.Load(args, getenv)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(stdout, config.Usage)
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "factortrail: preflight refused: %v\n", err)
+		return 2
+	}
+	if err := preflightMockReads(ctx, cfg); err != nil {
+		fmt.Fprintf(stderr, "factortrail: preflight failed: %v\n", err)
+		return 2
+	}
+	fmt.Fprintln(stdout, "preflight ok")
+	return 0
 }
 
 func serve(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer, listen func(addr string) (net.Listener, error)) int {
@@ -296,11 +317,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
-	if cfg.AutoTraderReads == "db" && boardRSI != nil {
-		wrapped := &retroReads{db: boardRSI, upstream: opts.Retro}
-		opts.MockRetro = wrapped
-		mock = wrapped
-	}
+	opts.MockRetro = mockBackendFor(cfg, boardRSI)
 	if cfg.MinuteRequestToken != "" {
 		client, err := autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
 		if err != nil {
@@ -326,7 +343,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.TopDown, opts.OperatorEmails = store, cfg.Access.AllowedEmails
 		opts.Journal = store
 		opts.Klines = binancepublic.New()
-		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: mock}
+		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: criterionMockSource(mock)}
 	}
 	if cfg.StoredChartDSN != "" {
 		stored, err := boarddata.OpenPostgres(ctx, cfg.StoredChartDSN)
@@ -351,7 +368,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	if !cfg.Access.Configured() {
 		// config.Load only lets this through in dev mode, on loopback.
 		log.Warn("dev mode: Cloudflare Access is not configured; /mcp is unauthenticated and bound to loopback")
-		return withBracketPlansAPI(assemble(mcpHandler, nil, boardHealth), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(mcpHandler, nil), cfg, bracketReader), nil
 	}
 	verifier, err := accessVerifier(cfg, log)
 	if err != nil {
@@ -361,9 +378,26 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
 	if opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0 {
-		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil, boardHealth), cfg, bracketReader), nil
+		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil), cfg, bracketReader), nil
 	}
-	return withBracketPlansAPI(assemble(mcpHandler, verifier, boardHealth), cfg, bracketReader), nil
+	return withBracketPlansAPI(assemble(mcpHandler, verifier), cfg, bracketReader), nil
+}
+
+// criterionMockSource is the wiring seam: criterion results always receive
+// the AT HTTP upstream, never the DB mock reader. Tests replace it to observe
+// the source passed at service wiring.
+var criterionMockSource = func(upstream criterionresults.MockSource) criterionresults.MockSource {
+	return upstream
+}
+
+// mockBackendFor selects the PostgreSQL reader for only the two retro mock
+// tools when retro DB reads are active with a pool. HTTP rollback or no DSN
+// returns nil so the MCP server falls back to the configured AT upstream.
+func mockBackendFor(cfg config.Config, db *boarddata.Postgres) mcp.MockRetro {
+	if cfg.Profile == "retro" && cfg.AutoTraderReads == "db" && db != nil {
+		return db
+	}
+	return nil
 }
 
 func openBarlabReader(ctx context.Context, cfg config.Config, boardRSI *boarddata.Postgres) (*barlab.Reader, error) {
@@ -528,7 +562,6 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	var criteriaStore mcp.CriteriaStore
 	var mock criterionresults.MockSource
 	var quizRetro mcp.Retro
-	var upstreamRetro mcp.Retro
 	if cfg.PredictionsDSN != "" {
 		chartStore, err = predictions.Open(ctx, cfg.PredictionsDSN)
 		if err != nil {
@@ -550,7 +583,6 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		stored = provider
 		upstream := observe.NewObservedUpstream(provider, metrics, errs)
 		mock, quizRetro = upstream, upstream
-		upstreamRetro = upstream
 		krxCalendar := newKRXSessionCalendar(provider)
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
@@ -572,16 +604,13 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			boardRSI.SetSessionCalendar(krxCalendar)
 		}
 	}
-	if cfg.AutoTraderReads == "db" && boardRSI != nil {
-		mock = &retroReads{db: boardRSI, upstream: upstreamRetro}
-	}
 	if chartStore != nil {
 		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient, binance)...)
 	}
 	// The criterion page and criterion_results read through one reader.
 	var criterionResults mcp.CriterionResultsReader
 	if chartStore != nil {
-		reader := criterionresults.Reader{Store: chartStore, Klines: binancepublic.New(), Mock: mock}
+		reader := criterionresults.Reader{Store: chartStore, Klines: binancepublic.New(), Mock: criterionMockSource(mock)}
 		criterionResults = reader
 		opts = append(opts, board.WithCriterionResults(reader))
 	}
@@ -889,16 +918,12 @@ func newBoardView(source board.Source, streams board.RunStreamSource, reader *bo
 // assemble wires the routes. /mcp sits behind the verifier, which runs before
 // the SDK handler sees a request; a nil verifier (dev mode only) leaves it
 // open. /healthz is open and returns no content.
-func assemble(mcpHandler http.Handler, v *auth.Verifier, healthz ...http.HandlerFunc) http.Handler {
+func assemble(mcpHandler http.Handler, v *auth.Verifier) http.Handler {
 	if v != nil {
 		mcpHandler = v.Require(mcpHandler)
 	}
-	check := health
-	if len(healthz) > 0 && healthz[0] != nil {
-		check = healthz[0]
-	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", check)
+	mux.HandleFunc("GET /healthz", health)
 	mux.Handle("/mcp", mcpHandler)
 	return mux
 }

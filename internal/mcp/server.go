@@ -47,9 +47,10 @@ type Options struct {
 	// each then answers that the upstream is not configured.
 	Retro Retro
 	// MockRetro optionally serves only mock_experiments and mock_round_trips
-	// (for example from the DB reader). It does not make the upstream
-	// configured for retro_symbol_minutes or UPBIT bar paths.
-	MockRetro Retro
+	// (for example from the DB reader through its two mock methods). It does
+	// not make the upstream configured for retro_symbol_minutes or UPBIT bar
+	// paths.
+	MockRetro MockRetro
 	// Holdings supplies the retro profile’s live broker positions.
 	Holdings autotrader.HoldingsReader
 	// BracketPlans enables the operator bracket tools on the retro profile.
@@ -277,7 +278,20 @@ func newServer(version string, tools []tool, retro Retro, onToolCall func(string
 	return newServerWithMock(version, tools, retro, retro, onToolCall, readObservers...)
 }
 
-func newServerWithMock(version string, tools []tool, retro, mockRetro Retro, onToolCall func(string, time.Duration, bool), readObservers ...func(string, map[string]any)) *gmcp.Server {
+type mockBackend struct {
+	Retro
+	mock MockRetro
+}
+
+func (m mockBackend) MockExperiments(ctx context.Context, p *autotrader.MockExperimentsParams) (autotrader.Result, error) {
+	return m.mock.MockExperiments(ctx, p)
+}
+
+func (m mockBackend) MockRoundTrips(ctx context.Context, p *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	return m.mock.MockRoundTrips(ctx, p)
+}
+
+func newServerWithMock(version string, tools []tool, retro Retro, mockRetro MockRetro, onToolCall func(string, time.Duration, bool), readObservers ...func(string, map[string]any)) *gmcp.Server {
 	s := gmcp.NewServer(&gmcp.Implementation{Name: DisplayName, Version: version}, &gmcp.ServerOptions{
 		// Advertise tools even when a profile has none.
 		Capabilities: &gmcp.ServerCapabilities{Tools: &gmcp.ToolCapabilities{}},
@@ -286,7 +300,7 @@ func newServerWithMock(version string, tools []tool, retro, mockRetro Retro, onT
 	for _, t := range tools {
 		backend := retro
 		if (t.name == "mock_experiments" || t.name == "mock_round_trips") && mockRetro != nil {
-			backend = mockRetro
+			backend = mockBackend{Retro: retro, mock: mockRetro}
 		}
 		t.register(s, backend)
 		allowed[t.name] = struct{}{}

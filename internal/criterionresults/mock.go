@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math/big"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -36,9 +35,8 @@ const (
 )
 
 // Mock sums the mock round trips whose strategy_id is the version's. Only when
-// Status is ok are there numbers. Fills counts round trips that are closed or
-// open after an entry fill; an open round trip still awaiting its entry fill
-// is not a fill. States counts every round trip in the period by AT's state.
+// Status is ok are there numbers. Fills counts round trips that are open or
+// closed; States counts every round trip in the period by AT's state.
 type Mock struct {
 	Status     string         `json:"status"`
 	Message    string         `json:"message,omitempty"`
@@ -61,38 +59,23 @@ type MockCurrency struct {
 	UnknownPnL int     `json:"unknown_pnl"`
 }
 
-type mockLeg struct {
-	Role   string `json:"role"`
-	Status string `json:"status"`
-}
-
 type mockRow struct {
 	StrategyID string     `json:"strategy_id"`
 	Mode       string     `json:"mode"`
 	State      string     `json:"state"`
-	Reason     *string    `json:"reason"`
 	Currency   string     `json:"currency"`
 	PnL        *string    `json:"realized_pnl_amount"`
 	OpenedAt   *time.Time `json:"opened_at"`
 	FillTime   *time.Time `json:"fill_time"`
 	ClosedAt   *time.Time `json:"closed_at"`
-	Legs       []mockLeg  `json:"legs"`
 }
 
 // mockReader remembers a failed read, so one outage is not waited out again for
-// every version. An incomplete envelope for one strategy is not an outage and
-// must not suppress other strategies' complete reads.
+// every version.
 type mockReader struct {
 	source MockSource
 	failed bool
 }
-
-var errMockIncomplete = errors.New("mock round trips source could not be read completely")
-
-// mockReadBudget bounds the combined mock-read time across all versions in
-// one criterion result page. A source outage converted to an incomplete
-// envelope by the DB savepoint must not cost one statement timeout per version.
-var mockReadBudget = 3 * time.Second
 
 func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Time) Mock {
 	unavailable := func(message string) Mock { return Mock{Status: MockUnavailable, Message: message} }
@@ -102,18 +85,8 @@ func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Tim
 	if m.failed {
 		return unavailable("AT mock round trips could not be read")
 	}
-	if ctx.Err() != nil {
-		m.failed = true
-		return unavailable("AT mock round trips could not be read")
-	}
 	rows, truncated, err := mockRows(ctx, m.source, strategyID)
 	if err != nil {
-		if !errors.Is(err, errMockIncomplete) || ctx.Err() != nil {
-			m.failed = true
-		}
-		return unavailable("AT mock round trips could not be read")
-	}
-	if ctx.Err() != nil {
 		m.failed = true
 		return unavailable("AT mock round trips could not be read")
 	}
@@ -144,22 +117,9 @@ func mockRows(ctx context.Context, source MockSource, strategyID string) ([]mock
 			Data       *[]mockRow `json:"data"`
 			NextCursor *string    `json:"next_cursor"`
 			Truncated  bool       `json:"truncated"`
-			Total      *int       `json:"total"`
-			Unknowns   []struct {
-				Field  string `json:"field"`
-				Reason string `json:"reason"`
-			} `json:"unknowns"`
 		}
 		if err := json.Unmarshal(encoded, &page); err != nil || page.Data == nil {
 			return nil, false, errors.New("mock round trips response could not be decoded")
-		}
-		if page.Total == nil {
-			return nil, false, errMockIncomplete
-		}
-		for _, unknown := range page.Unknowns {
-			if unknown.Field == "total" || strings.HasPrefix(unknown.Field, "source.") {
-				return nil, false, errMockIncomplete
-			}
 		}
 		for _, row := range *page.Data {
 			if row.StrategyID == strategyID && row.Mode == "mock" {
@@ -172,30 +132,6 @@ func mockRows(ctx context.Context, source MockSource, strategyID string) ([]mock
 		cursor = page.NextCursor
 	}
 	return out, true, nil
-}
-
-func mockRowHasFill(row mockRow) bool {
-	switch row.State {
-	case "closed":
-		return true
-	case "open":
-		awaitingFill := row.Reason != nil && *row.Reason == "awaiting_fill"
-		if !awaitingFill {
-			return true
-		}
-		for _, leg := range row.Legs {
-			if leg.Role != "entry" {
-				continue
-			}
-			switch leg.Status {
-			case "filled", "partially_filled", "closed":
-				return true
-			}
-		}
-		return row.FillTime != nil
-	default:
-		return false
-	}
 }
 
 func sumMock(rows []mockRow, from *time.Time, truncated bool) Mock {
@@ -225,7 +161,7 @@ func sumMock(rows []mockRow, from *time.Time, truncated bool) Mock {
 			}
 		}
 		out.States[row.State]++
-		if mockRowHasFill(row) {
+		if row.State == "open" || row.State == "closed" {
 			fills++
 		}
 		if row.State != "closed" {

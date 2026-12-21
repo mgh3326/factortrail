@@ -416,7 +416,7 @@ func TestZoneDustClosesWithRecordedDustPriceAndExactPnL(t *testing.T) {
 	}
 }
 
-func TestCandidateOnlyAndOrphanEpisodes(t *testing.T) {
+func TestCandidateOnlyExcludedAndOrphanEpisodeUnresolved(t *testing.T) {
 	candActive := &zoneCandidate{
 		AccountRef: "demo", CandidateKey: "SOLUSDT:ob:10", Symbol: "SOLUSDT", Active: true,
 		Payload: meta(t, `{"status":"active","legs":[{"name":"buy-0"}]}`),
@@ -437,11 +437,16 @@ func TestCandidateOnlyAndOrphanEpisodes(t *testing.T) {
 	for _, ep := range eps {
 		byID[ep.EpisodeID] = ep
 	}
-	if ep := byID["SOLUSDT:ob:10"]; ep.State != "not_filled" || ep.Reason != "not_sent" {
-		t.Errorf("active candidate-only = %s/%s", ep.State, ep.Reason)
+	// AT HTTP forms its population from journal rows; zone candidates only
+	// enrich journal-backed episodes.
+	if _, ok := byID["SOLUSDT:ob:10"]; ok {
+		t.Errorf("active candidate-only emitted without a journal leg: %+v", byID["SOLUSDT:ob:10"])
 	}
-	if ep := byID["SOLUSDT:ob:11"]; ep.State != "unresolved" || ep.Reason != "incomplete_evidence" {
-		t.Errorf("terminal candidate-only = %s/%s", ep.State, ep.Reason)
+	if _, ok := byID["SOLUSDT:ob:11"]; ok {
+		t.Errorf("terminal candidate-only emitted without a journal leg: %+v", byID["SOLUSDT:ob:11"])
+	}
+	if len(eps) != 1 {
+		t.Fatalf("episodes = %+v, want only the orphan journal episode", eps)
 	}
 	if ep := byID["orphan"]; ep.State != "unresolved" || ep.Reason != "incomplete_evidence" {
 		t.Errorf("orphan = %s/%s", ep.State, ep.Reason)
@@ -503,7 +508,7 @@ func TestMockExperimentsAggregatesLegCountsAndCorrectedEpisodePnL(t *testing.T) 
 		ordersOK: true, candidatesOK: true,
 	}
 	digest := readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil})
-	res := renderExperiments(snap, 100, nil, 0, digest, time.Now().UTC())
+	res := renderExperimentPage(experimentPageFromSnapshot(snap, 0, 100), 100, nil, 0, digest, time.Now().UTC())
 	equalInt(t, res["total"], 5)
 	data := res["data"].([]map[string]any)
 	byStrategy := map[string]map[string]any{}
@@ -554,6 +559,66 @@ func TestMockExperimentsAggregatesLegCountsAndCorrectedEpisodePnL(t *testing.T) 
 	}
 }
 
+// experimentPageFromSnapshot builds the same page snapshot the production
+// loader returns, so tests exercise renderExperimentPage rather than a
+// second renderer.
+func experimentPageFromSnapshot(snap *snapshot, offset, limit int) *experimentPageSnapshot {
+	page := &experimentPageSnapshot{
+		ordersOK: snap.ordersOK, ordersReason: snap.ordersReason,
+		candidatesOK: snap.candidatesOK, candQueried: snap.candQueried, candReason: snap.candReason,
+	}
+	if !snap.ordersOK {
+		return page
+	}
+	if snap.ordersCap {
+		page.evidenceCapped = true
+	}
+	exps := buildExperiments(snap)
+	for _, e := range exps {
+		page.headers = append(page.headers, experimentGroupHeader{
+			strategyID: e.strategyID, venue: e.venue,
+			planned: int64(e.planned), sent: int64(e.sent), filled: int64(e.filled), uncertain: int64(e.uncertain),
+		})
+	}
+	start := offset
+	if start < 0 {
+		start = 0
+	}
+	if start > len(page.headers) {
+		start = len(page.headers)
+	}
+	end := start + limit
+	if end > len(page.headers) {
+		end = len(page.headers)
+	}
+	page.pageHeaders = page.headers[start:end]
+	page.dataAsOf = latestDataTime(snap.orders)
+	pageGroups := map[string]bool{}
+	hasZone := false
+	for _, h := range page.pageHeaders {
+		pageGroups[h.strategyID+"|"+h.venue] = true
+		if h.strategyID == zoneStrategy && h.venue == zoneVenue {
+			hasZone = true
+		}
+	}
+	if !snap.ordersCap {
+		for _, o := range snap.orders {
+			if pageGroups[o.StrategyID+"|"+o.Venue] {
+				page.orders = append(page.orders, o)
+			}
+		}
+	}
+	if hasZone {
+		page.candQueried = true
+		if snap.candidatesOK {
+			page.candidates = snap.candidates
+		}
+	} else {
+		page.candQueried = false
+	}
+	return page
+}
+
 func TestMockExperimentsIncludesZoneLadderEpisodePnL(t *testing.T) {
 	buy := fixtureOrder(60)
 	buy.StrategyID = zoneStrategy
@@ -580,7 +645,7 @@ func TestMockExperimentsIncludesZoneLadderEpisodePnL(t *testing.T) {
 		Payload: meta(t, `{"status":"t1_t2","legs":[],"dust":null}`),
 	}
 	snap := &snapshot{orders: []*mockOrder{buy, sell}, candidates: []*zoneCandidate{cand}, ordersOK: true, candidatesOK: true, candQueried: true}
-	res := renderExperiments(snap, 100, nil, 0, readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
+	res := renderExperimentPage(experimentPageFromSnapshot(snap, 0, 100), 100, nil, 0, readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
 	row := rowByStrategy(t, res["data"], zoneStrategy)
 	if row["episode_pnl_amount"] != "11" || row["currency"] != "USDT" {
 		t.Fatalf("zone experiment = %+v, want pnl 11 (2*55.5 - 2*50)", row)
@@ -672,7 +737,7 @@ func TestSourceFailureAndCapProduceUnknownEnvelope(t *testing.T) {
 		t.Fatalf("capped source = %+v", res)
 	}
 
-	exp := renderExperiments(&snapshot{ordersOK: false, ordersReason: reasonUnavailable}, 100, nil, 0,
+	exp := renderExperimentPage(&experimentPageSnapshot{ordersOK: false, ordersReason: reasonUnavailable}, 100, nil, 0,
 		readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
 	if exp["total"] != nil || len(exp["data"].([]map[string]any)) != 0 {
 		t.Fatalf("failed experiments source = %+v", exp)
@@ -778,6 +843,16 @@ func TestZoneSellBaseFeeOverspendIsUnresolvedNotClosed(t *testing.T) {
 	if ep.State != "unresolved" || ep.Reason != "incomplete_evidence" || ep.PnLKnown || ep.RealizedPnL != nil {
 		t.Fatalf("overspend episode = %+v, want unresolved incomplete_evidence with no pnl", ep)
 	}
+	snap := &snapshot{orders: []*mockOrder{buy, sell}, candidates: []*zoneCandidate{cand}, ordersOK: true, candidatesOK: true, candQueried: true}
+	res := renderRoundTrips(snap, 100, nil, 0, readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil}), time.Now().UTC())
+	row := rowByStrategy(t, res["data"], zoneStrategy)
+	if row["state"] != "unresolved" || row["reason"] != "incomplete_evidence" || row["realized_pnl_amount"] != nil {
+		t.Fatalf("overspend round trip = %+v, want unresolved with no pnl", row)
+	}
+	exps := buildExperiments(snap)
+	if len(exps) != 1 || exps[0].strategyID != zoneStrategy || exps[0].pnl != nil || exps[0].filled != 2 {
+		t.Fatalf("overspend experiments = %+v, want null pnl with counts kept", exps)
+	}
 }
 
 func TestZoneTerminalDustCloseWithoutSellFill(t *testing.T) {
@@ -843,11 +918,78 @@ func TestMoreThanFiveThousandCandidatesDoNotEmptyRoundTrips(t *testing.T) {
 	snap := &snapshot{orders: []*mockOrder{legacyEntry}, candidates: cands, ordersOK: true, candidatesOK: true, candQueried: true}
 	res := renderRoundTrips(snap, 100, nil, 0, readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil}), time.Now().UTC())
 	total, ok := res["total"].(int)
-	if !ok || total != maxSourceRows+2 {
-		t.Fatalf("total = %v, want %d candidates + 1 legacy", res["total"], maxSourceRows+1)
+	if !ok || total != 1 {
+		t.Fatalf("total = %v, want 1 journal episode (candidate-only rows excluded)", res["total"])
 	}
-	if len(res["data"].([]map[string]any)) == 0 {
-		t.Fatal("candidate cap emptied the page")
+	data := res["data"].([]map[string]any)
+	if len(data) != 1 || data[0]["strategy_id"] != legacyEntry.StrategyID {
+		t.Fatalf("page = %+v, want the journal episode", data)
+	}
+}
+
+// A candidate read failure hides a dust-dependent zone close. The zone
+// aggregate P&L must be null even while another priced close exists, while
+// journal counts and another strategy's P&L survive.
+func TestExperimentCandidateFailureKeepsCountsAndUnaffectedGroup(t *testing.T) {
+	pricedBuy := fixtureOrder(70)
+	pricedBuy.StrategyID = zoneStrategy
+	pricedBuy.Venue = zoneVenue
+	pricedBuy.AccountRef = "demo"
+	pricedBuy.EpisodeID = "SOLUSDT:ob:70"
+	pricedBuy.ClientOrderID = "zl-70"
+	pricedBuy.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"buy-0","side":"buy","qty":"1","price":"50","tif":"GTC"},"zone_evidence":{"order_id":"1","status":"FILLED","trades":[{"id":"1","qty":"1","price":"50","time_ms":10000,"base_fee":"0"}]}}`)
+	pricedSell := fixtureOrder(71)
+	pricedSell.StrategyID = zoneStrategy
+	pricedSell.Venue = zoneVenue
+	pricedSell.AccountRef = "demo"
+	pricedSell.EpisodeID = pricedBuy.EpisodeID
+	pricedSell.Side = "sell"
+	pricedSell.ClientOrderID = "zl-71"
+	pricedSell.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"t1","side":"sell","qty":"1","price":"55","tif":"GTC"},"zone_evidence":{"order_id":"2","status":"FILLED","trades":[{"id":"2","qty":"1","price":"55","time_ms":20000,"base_fee":"0"}]}}`)
+	dustBuy := fixtureOrder(72)
+	dustBuy.StrategyID = zoneStrategy
+	dustBuy.Venue = zoneVenue
+	dustBuy.AccountRef = "demo"
+	dustBuy.EpisodeID = "SOLUSDT:ob:72"
+	dustBuy.ClientOrderID = "zl-72"
+	dustBuy.Qty = strptr("0.02")
+	dustBuy.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"buy-0","side":"buy","qty":"0.02","price":"100","tif":"GTC"},"zone_evidence":{"order_id":"3","status":"FILLED","trades":[{"id":"3","qty":"0.02","price":"100","time_ms":30000,"base_fee":"0"}]}}`)
+	otherEntry := fixtureOrder(80)
+	otherEntry.StrategyID = "SYN_PRICED"
+	otherEntry.EpisodeID = "priced"
+	otherEntry.ClientOrderID = "priced"
+	otherEntry.RealizedPnL = strptr("3")
+	otherEntry.EntryPrice = strptr("100")
+	otherEntry.ExitPrice = strptr("103")
+	otherExit := fixtureOrder(81)
+	otherExit.StrategyID = "SYN_PRICED"
+	otherExit.EpisodeID = "priced"
+	otherExit.Side = "sell"
+	otherExit.Status = "closed"
+	snap := &snapshot{
+		orders:       []*mockOrder{pricedBuy, pricedSell, dustBuy, otherEntry, otherExit},
+		ordersOK:     true,
+		candidatesOK: false, candQueried: true, candReason: reasonUpstreamError,
+	}
+	res := renderExperimentPage(experimentPageFromSnapshot(snap, 0, 100), 100, nil, 0, readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
+	n := len(res["data"].([]map[string]any))
+	if n != 2 {
+		t.Fatalf("groups = %d, want 2", n)
+	}
+	zone := rowByStrategy(t, res["data"], zoneStrategy)
+	if zone["episode_pnl_amount"] != nil || zone["currency"] != "USDT" {
+		t.Fatalf("zone experiment with hidden dust close = %+v, want null pnl", zone)
+	}
+	equalInt(t, zone["planned_count"], 3)
+	equalInt(t, zone["sent_count"], 3)
+	equalInt(t, zone["filled_count"], 3)
+	other := rowByStrategy(t, res["data"], "SYN_PRICED")
+	if other["episode_pnl_amount"] != "3" || other["currency"] != "USD" {
+		t.Fatalf("unaffected experiment = %+v, want pnl 3", other)
+	}
+	raw, _ := json.Marshal(res)
+	if !strings.Contains(string(raw), `"field":"data.1.episode_pnl_amount","reason":"incomplete_evidence"`) {
+		t.Fatalf("missing zone incomplete unknown: %s", raw)
 	}
 }
 
@@ -871,7 +1013,7 @@ func TestExperimentCandidateFailureMarksZonePnLUnknown(t *testing.T) {
 	sell.Status = "closed"
 	sell.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"t1","side":"sell","qty":"1","price":"55","tif":"GTC"},"zone_evidence":{"order_id":"2","status":"FILLED","trades":[{"id":"2","qty":"1","price":"55","time_ms":20000,"base_fee":"0"}]}}`)
 	snap := &snapshot{orders: []*mockOrder{buy, sell}, ordersOK: true, candidatesOK: false, candQueried: true, candReason: reasonUpstreamError}
-	res := renderExperiments(snap, 100, nil, 0, readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
+	res := renderExperimentPage(experimentPageFromSnapshot(snap, 0, 100), 100, nil, 0, readerParamsDigest("mock_experiments", map[string]*string{"strategy_id": nil}), time.Now().UTC())
 	row := rowByStrategy(t, res["data"], zoneStrategy)
 	if row["episode_pnl_amount"] != nil || row["currency"] != "USDT" {
 		t.Fatalf("zone experiment with candidate failure = %+v", row)

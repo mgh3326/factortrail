@@ -582,8 +582,17 @@ func TestMockBackendDoesNotImplyConfiguredUpstream(t *testing.T) {
 	if !seen["mock_experiments"] || !seen["mock_round_trips"] {
 		t.Fatalf("mock tools missing from %v", names)
 	}
-	res, err := cs.CallTool(ctxT(t), &gmcp.CallToolParams{Name: "mock_experiments", Arguments: map[string]any{}})
-	if err != nil || res.IsError {
-		t.Fatalf("mock_experiments with mock backend = %+v, %v", res, err)
+	for _, name := range []string{"mock_experiments", "mock_round_trips"} {
+		res, err := cs.CallTool(ctxT(t), &gmcp.CallToolParams{Name: name, Arguments: map[string]any{}})
+		if err != nil || res.IsError {
+			t.Fatalf("%s with mock backend = %+v, %v", name, res, err)
+		}
+	}
+	// Tools that depend on the general upstream keep its nil semantics.
+	res, err := cs.CallTool(ctxT(t), &gmcp.CallToolParams{Name: "get_bars", Arguments: map[string]any{
+		"symbol": "KRW-BTC", "market": "crypto", "tf": "1h", "from": "2026-01-02", "to": "2026-01-03",
+	}})
+	if err != nil || !res.IsError || !strings.Contains(fmt.Sprint(res.Content[0].(*gmcp.TextContent).Text), "not configured") {
+		t.Fatalf("upstream-dependent tool with mock backend = %+v, %v; want not configured", res, err)
 	}
 }
