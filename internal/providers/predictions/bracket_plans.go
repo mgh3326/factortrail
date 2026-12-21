@@ -172,9 +172,6 @@ func (s *Store) ApproveBracketPlan(ctx context.Context, id string, version int, 
 		if !activeBracketPlan(p) {
 			return bracketplans.ErrInactive
 		}
-		if channel == "pickle" && p.Account != bracketplans.MockAccount {
-			return bracketplans.ErrPickleLiveApproval
-		}
 		if p.Approval != nil {
 			a = *p.Approval
 			return nil

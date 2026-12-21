@@ -58,8 +58,7 @@ func TestBracketPlanDBLifecycle(t *testing.T) {
 	mock := terms
 	mock.Account = "kis_mock"
 	const mockID = "06314777-68a9-4c01-8579-011a1fe82e47"
-	mockReview, err := s.SaveBracketPlan(ctx, mockID, 0, mock, actor)
-	if err != nil {
+	if _, err := s.SaveBracketPlan(ctx, mockID, 0, mock, actor); err != nil {
 		t.Fatal(err)
 	}
 	if p := executable(mock.Account, "", time.Now()); len(p) != 1 || p[0].ID != mockID || p[0].Approval != nil {
@@ -77,26 +76,11 @@ func TestBracketPlanDBLifecycle(t *testing.T) {
 	if _, err := s.ApproveBracketPlan(ctx, first.ID, first.Version, "wrong", actor, "pickle"); !errors.Is(err, bracketplans.ErrConflict) {
 		t.Fatalf("wrong hash approval: %v", err)
 	}
-	if _, err := s.ApproveBracketPlan(ctx, first.ID, first.Version, first.SHA256, actor, "pickle"); err == nil ||
-		err.Error() != "pickle_live_approval_requires_confirmation_code" {
-		t.Fatalf("live Pickle approval: %v", err)
-	}
-	if p := current(); p.State != bracketplans.Draft || p.Approval != nil {
-		t.Fatalf("refused approval changed the plan: %+v", p)
-	}
-	mockApproval, err := s.ApproveBracketPlan(ctx, mockID, mockReview.Version, mockReview.SHA256, actor, "pickle")
-	if err != nil || mockApproval.Channel != "pickle" {
-		t.Fatalf("mock Pickle approval: %+v %v", mockApproval, err)
-	}
-	approval, err := s.ApproveBracketPlan(ctx, first.ID, first.Version, first.SHA256, actor, "board")
-	if err != nil || approval.PlanSHA256 != first.SHA256 || approval.By != actor || approval.Channel != "board" {
+	approval, err := s.ApproveBracketPlan(ctx, first.ID, first.Version, first.SHA256, actor, "pickle")
+	if err != nil || approval.PlanSHA256 != first.SHA256 || approval.By != actor || approval.Channel != "pickle" {
 		t.Fatalf("approve: %+v %v", approval, err)
 	}
-	if _, err := s.ApproveBracketPlan(ctx, first.ID, first.Version, first.SHA256, actor, "pickle"); err == nil ||
-		err.Error() != "pickle_live_approval_requires_confirmation_code" {
-		t.Fatalf("live Pickle approval after board approval: %v", err)
-	}
-	retry, err := s.ApproveBracketPlan(ctx, first.ID, first.Version, first.SHA256, actor, "board")
+	retry, err := s.ApproveBracketPlan(ctx, first.ID, first.Version, first.SHA256, actor, "pickle")
 	if err != nil || retry != approval {
 		t.Fatalf("approval retry: %+v %v", retry, err)
 	}

@@ -14,7 +14,7 @@ GRANT SELECT, INSERT ON factortrail.bracket_plans, factortrail.bracket_plan_appr
 | 도구 | 입력과 결과 |
 | --- | --- |
 | `bracket_plan_create` | 아래 주문 조건과 요청자가 생성한 UUID 형식의 `plan_id`를 저장하고 `plan_id`, `version`, `plan_sha256`, `canonical_plan`을 돌려줍니다. 계획을 수정하려면 바뀐 주문 조건 전체에 기존 `plan_id`와 현재 `plan_version`을 추가합니다. 같은 생성 요청을 재시도할 때는 같은 `plan_id`와 주문 조건을 보내면 최초 응답을 다시 받습니다. 수정으로 생긴 새 버전은 항상 초안입니다. |
-| `bracket_plan_approve` | 운영자가 `canonical_plan` 전체를 보고 이 주문을 명시적으로 승인하면 반환받은 `plan_id`와 `plan_sha256`, 그리고 반환된 `version`을 `plan_version`으로 넣어 별도 호출합니다. 모의계좌의 현재 버전과 해시가 모두 일치해야 `pickle` 채널 승인이 기록됩니다. 실계좌 요청은 `pickle_live_approval_requires_confirmation_code`로 거부합니다. |
+| `bracket_plan_approve` | 운영자가 `canonical_plan` 전체를 보고 이 주문을 명시적으로 승인하면 반환받은 `plan_id`와 `plan_sha256`, 그리고 반환된 `version`을 `plan_version`으로 넣어 별도 호출합니다. 현재 버전과 해시가 모두 일치해야 `pickle` 채널 승인이 기록됩니다. |
 | `bracket_plan_cancel` | `plan_id`에 취소 이벤트를 기록합니다. |
 | `bracket_plan_list` | 각 계획의 최신 버전, 상태와 승인을 반환합니다. `account`를 주면 해당 계좌만 조회합니다. |
 
@@ -37,7 +37,7 @@ GRANT SELECT, INSERT ON factortrail.bracket_plans, factortrail.bracket_plan_appr
 
 계좌는 `kis_mock`, `kis_live`, `toss_live`, `upbit_live`, `binance_spot_live` 중 하나입니다. `market`은 `kr`, `us`, `crypto` 중 하나입니다. 한국 종목은 6자리 코드, 미국 종목 클래스는 점 표기(예시 `BRK.B`), 업비트는 `KRW-XXX` 형식을 사용합니다. KR·US 수량은 정수 값이어야 합니다. 가격과 수량은 십진 문자열이며 `target_price > entry.price > stop_price > 0`이어야 합니다. `valid_until`은 미래의 RFC3339 시각입니다. `entry.trigger`가 `none`이면 장이 열릴 때 진입하는 조건입니다.
 
-계획 생성과 수정은 승인 없이 완료됩니다. 실계좌 계획을 조회 API에서 제공하려면 최신 버전에 대한 별도 승인이 필요합니다. `kis_mock` 초안은 승인 없이도 조회 대상입니다. fillwire v1의 실행 계좌는 `kis_mock`입니다. 실계좌 계획은 보드에서만 승인할 수 있습니다(hk 9563). Pickle의 실계좌 승인은 일회용 확인 코드 도입 후에 사용할 수 있습니다(hk 9570).
+계획 생성과 수정은 승인 없이 완료됩니다. 실계좌 계획을 조회 API에서 제공하려면 최신 버전에 대한 별도 승인이 필요합니다. `kis_mock` 초안은 승인 없이도 조회 대상입니다. fillwire v1의 실행 계좌는 `kis_mock`입니다. 실계좌 개통 전에 Pickle 승인의 운영자 확인을 별도로 적용합니다(hk 9570).
 
 ## fillwire 조회 API
 
