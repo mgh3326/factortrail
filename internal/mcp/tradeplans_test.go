@@ -124,6 +124,41 @@ func TestPlanRecordRetroIncompleteStoresUnavailableVolume(t *testing.T) {
 	}
 }
 
+func TestPlanRecordUpbitConfirmedNoTradeDayDoesNotBlockLivePlan(t *testing.T) {
+	published := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
+	last := published.Add(-24 * time.Hour).Truncate(24 * time.Hour)
+	var rows []map[string]any
+	for i := 0; i < 21; i++ {
+		if i == 10 {
+			continue // confirmed no_trade day: no candle row in the 21 required opens
+		}
+		rows = append(rows, upbitRow(last.Add(-time.Duration(20-i)*24*time.Hour), "1", false))
+	}
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		result := page(rows...)
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}}
+	store := &memPlans{now: published}
+	s := predServer(t, Options{Retro: retro, TradePlans: store})
+	args := planArgs()
+	args["symbol"], args["tf"] = "UPBIT:BTCKRW", "1d"
+	args["published_at"] = published.Format(time.RFC3339)
+	args["expires_at"] = published.Add(48 * time.Hour).Format(time.RFC3339)
+	tr := s.call(t, "trade_plan_record", args)
+	if tr.IsError || len(store.inserts) != 1 {
+		t.Fatalf("live incomplete padded read: isError=%v text=%q inserts=%d", tr.IsError, tr.text(), len(store.inserts))
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
+	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
+	}
+}
+
 func TestPlanRecordStoresTheServerContextSnapshotAndTheDatabaseModeComesBack(t *testing.T) {
 	store := &memPlans{now: planOpen.Add(2 * time.Minute)}
 	s := predServer(t, Options{TradePlans: store, Klines: planKlines()})
