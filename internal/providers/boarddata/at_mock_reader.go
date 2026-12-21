@@ -165,9 +165,17 @@ FROM review.zone_ladder_mock_candidates c`
 	return out, nil
 }
 
-func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string, offset, limit int) (*snapshot, error) {
+// mockStore is the at_mock reader over one read-only transaction runner: the
+// pool's readAT, or a fixture in tests.
+type mockStore struct {
+	read func(context.Context, func(context.Context, pgx.Tx) error) error
+}
+
+func (p *Postgres) mocks() mockStore { return mockStore{read: p.readAT} }
+
+func (m mockStore) loadRoundTrips(ctx context.Context, strategy, venue *string, offset, limit int) (*snapshot, error) {
 	snap := &snapshot{ordersOK: true, candidatesOK: true, paged: true}
-	err := p.readAT(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := m.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		orders, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]*mockOrder, error) {
 			return readOrders(ctx, sp, strategy, venue, true)
 		})
@@ -307,9 +315,9 @@ func readOrdersForGroups(ctx context.Context, tx pgx.Tx, groups []experimentGrou
 	return queryOrders(ctx, tx, query, args...)
 }
 
-func (p *Postgres) loadExperimentsPage(ctx context.Context, strategy *string, offset, limit int) (*experimentPageSnapshot, error) {
+func (m mockStore) loadExperimentsPage(ctx context.Context, strategy *string, offset, limit int) (*experimentPageSnapshot, error) {
 	snap := &experimentPageSnapshot{ordersOK: true, candidatesOK: true}
-	err := p.readAT(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := m.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		headers, err := withSavepoint(ctx, tx, func(sp pgx.Tx) ([]experimentGroupHeader, error) {
 			return readExperimentHeaders(ctx, sp, strategy)
 		})
@@ -383,20 +391,31 @@ func (p *Postgres) loadExperimentsPage(ctx context.Context, strategy *string, of
 // MockRoundTrips serves GET /trading/api/retro/v1/mock_round_trips from the
 // shared board read-only PostgreSQL pool.
 func (p *Postgres) MockRoundTrips(ctx context.Context, params *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	return p.mocks().MockRoundTrips(ctx, params)
+}
+
+// MockRoundTrips is the mock_round_trips read over this store.
+func (m mockStore) MockRoundTrips(ctx context.Context, params *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	_, result, err := m.roundTrips(ctx, params)
+	return result, err
+}
+
+// roundTrips loads and renders one page, keeping the snapshot it rendered.
+func (m mockStore) roundTrips(ctx context.Context, params *autotrader.MockRoundTripsParams) (*snapshot, autotrader.Result, error) {
 	if params == nil {
 		params = &autotrader.MockRoundTripsParams{}
 	}
 	limit, callErr := checkLimit(params.Limit)
 	if callErr != nil {
-		return nil, callErr
+		return nil, nil, callErr
 	}
 	strategy, callErr := checkStrategyID(params.StrategyId)
 	if callErr != nil {
-		return nil, callErr
+		return nil, nil, callErr
 	}
 	venue, callErr := checkVenue(params.Venue)
 	if callErr != nil {
-		return nil, callErr
+		return nil, nil, callErr
 	}
 	digest := readerParamsDigest("mock_round_trips", map[string]*string{
 		"strategy_id": strategy,
@@ -404,18 +423,23 @@ func (p *Postgres) MockRoundTrips(ctx context.Context, params *autotrader.MockRo
 	})
 	offset, callErr := decodeCursor(params.Cursor, digest)
 	if callErr != nil {
-		return nil, callErr
+		return nil, nil, callErr
 	}
-	snap, err := p.loadRoundTrips(ctx, strategy, venue, offset, limit)
+	snap, err := m.loadRoundTrips(ctx, strategy, venue, offset, limit)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return renderRoundTrips(snap, limit, params.Cursor, offset, digest, time.Now().UTC()), nil
+	return snap, renderRoundTrips(snap, limit, params.Cursor, offset, digest, time.Now().UTC()), nil
 }
 
 // MockExperiments serves GET /trading/api/retro/v1/mock_experiments from the
 // shared board read-only PostgreSQL pool.
 func (p *Postgres) MockExperiments(ctx context.Context, params *autotrader.MockExperimentsParams) (autotrader.Result, error) {
+	return p.mocks().MockExperiments(ctx, params)
+}
+
+// MockExperiments is the mock_experiments read over this store.
+func (m mockStore) MockExperiments(ctx context.Context, params *autotrader.MockExperimentsParams) (autotrader.Result, error) {
 	if params == nil {
 		params = &autotrader.MockExperimentsParams{}
 	}
@@ -432,7 +456,7 @@ func (p *Postgres) MockExperiments(ctx context.Context, params *autotrader.MockE
 	if callErr != nil {
 		return nil, callErr
 	}
-	snap, err := p.loadExperimentsPage(ctx, strategy, offset, limit)
+	snap, err := m.loadExperimentsPage(ctx, strategy, offset, limit)
 	if err != nil {
 		return nil, err
 	}

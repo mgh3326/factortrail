@@ -8,11 +8,13 @@ import (
 	"testing"
 
 	"github.com/mgh3326/factortrail/internal/config"
+	"github.com/mgh3326/factortrail/internal/criterionresults"
 	"github.com/mgh3326/factortrail/internal/observe"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
-func TestMockBackendForSelectsOnlyRetroDBWithPool(t *testing.T) {
+func TestMockBackendForSelectsDBWithPool(t *testing.T) {
 	db := &boarddata.Postgres{}
 	for name, tc := range map[string]struct {
 		cfg  config.Config
@@ -22,7 +24,8 @@ func TestMockBackendForSelectsOnlyRetroDBWithPool(t *testing.T) {
 		"retro db with pool":    {config.Config{Profile: "retro", AutoTraderReads: "db"}, db, true},
 		"retro http rollback":   {config.Config{Profile: "retro", AutoTraderReads: "http"}, db, false},
 		"retro db without pool": {config.Config{Profile: "retro", AutoTraderReads: "db"}, nil, false},
-		"board db with pool":    {config.Config{Profile: config.BoardProfile, AutoTraderReads: "db"}, db, false},
+		"board db with pool":    {config.Config{Profile: config.BoardProfile, AutoTraderReads: "db"}, db, true},
+		"board http rollback":   {config.Config{Profile: config.BoardProfile, AutoTraderReads: "http"}, db, false},
 		"retro empty switch":    {config.Config{Profile: "retro"}, db, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -126,5 +129,33 @@ func TestRetroHealthUsesStaticHealth(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("retro /healthz status = %d, want the base static 200", rec.Code)
+	}
+}
+
+// criterion_results and the board page take their mock source from the same
+// selection as the two mock tools, in both profiles; otherwise the AT upstream
+// is passed through as it is, nil included.
+func TestCriterionMockFollowsTheMockToolSelection(t *testing.T) {
+	db := &boarddata.Postgres{}
+	upstream := &autotrader.Provider{}
+	for _, profile := range []string{"retro", config.BoardProfile} {
+		for name, tc := range map[string]struct {
+			reads    string
+			db       *boarddata.Postgres
+			upstream criterionresults.MockSource
+			want     criterionresults.MockSource
+		}{
+			"db":                       {"db", db, upstream, db},
+			"db without upstream":      {"db", db, nil, db},
+			"db without pool":          {"db", nil, upstream, upstream},
+			"http":                     {"http", db, upstream, upstream},
+			"unresolved switch":        {"", db, upstream, upstream},
+			"http without an upstream": {"http", db, nil, nil},
+		} {
+			got := criterionMock(config.Config{Profile: profile, AutoTraderReads: tc.reads}, tc.db, tc.upstream)
+			if got != tc.want {
+				t.Errorf("%s %s: criterionMock = %T, want %T", profile, name, got, tc.want)
+			}
+		}
 	}
 }

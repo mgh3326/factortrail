@@ -301,8 +301,8 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		OnToolCall:       m.ObserveTool,
 		OnCollectionRead: onCollectionRead,
 	}
-	// mock stays nil without an upstream: criterion results then show mock
-	// fills as unavailable.
+	// mock is the AT upstream, for criterion results when the DB reader is not
+	// selected. With neither, they show mock fills as unavailable.
 	var mock criterionresults.MockSource
 	if cfg.Upstream.Configured() {
 		// New reads the token file once; its errors name the setting only.
@@ -344,7 +344,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.TopDown, opts.OperatorEmails = store, cfg.Access.AllowedEmails
 		opts.Journal = store
 		opts.Klines = binancepublic.New()
-		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: mock}
+		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: criterionMock(cfg, retroMockDB, mock)}
 	}
 	var stored *boarddata.Postgres
 	if cfg.StoredChartDSN != "" {
@@ -392,12 +392,13 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	return withBracketPlansAPI(assemble(mcpHandler, verifier), cfg, bracketReader), nil
 }
 
-// mockBackendFor selects the PostgreSQL reader for only the two retro mock
-// tools when the auto_trader reads switch selects db and a pool exists. HTTP
-// rollback or no DSN returns nil so the MCP server falls back to the
-// configured AT upstream.
+// mockBackendFor selects the PostgreSQL reader for mock round trips when the
+// auto_trader reads switch selects db and a pool exists: the one selection of
+// the two retro mock tools and of criterion_results in both profiles. HTTP
+// rollback or no DSN returns nil so each falls back to the configured AT
+// upstream.
 func mockBackendFor(cfg config.Config, db *boarddata.Postgres) mcp.MockRetro {
-	if cfg.Profile == "retro" && cfg.AutoTraderReads == "db" && db != nil {
+	if cfg.AutoTraderReads == "db" && db != nil {
 		return db
 	}
 	return nil
@@ -602,7 +603,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	// The criterion page and criterion_results read through one reader.
 	var criterionResults mcp.CriterionResultsReader
 	if chartStore != nil {
-		reader := criterionresults.Reader{Store: chartStore, Klines: binancepublic.New(), Mock: mock}
+		reader := criterionresults.Reader{Store: chartStore, Klines: binancepublic.New(), Mock: criterionMock(cfg, boardRSI, mock)}
 		criterionResults = reader
 		opts = append(opts, board.WithCriterionResults(reader))
 	}

@@ -18,6 +18,36 @@ type MockSource interface {
 	MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error)
 }
 
+// DirectSource is a mock source that reads the mock journal itself: the DB
+// reader. It also says what the retro/v1 envelope cannot, so none of it is
+// guessed here. The AT HTTP upstream is not one.
+type DirectSource interface {
+	MockSource
+	StrategyTrips(context.Context, *autotrader.MockRoundTripsParams) (StrategyPage, error)
+}
+
+// StrategyPage is one mock_round_trips page of one strategy.
+type StrategyPage struct {
+	Result autotrader.Result
+	// Resting holds the data indexes of open round trips whose entry has no
+	// fill yet. They are not fills.
+	Resting map[int]bool
+	Missing Missing
+}
+
+// Missing says why a page does not hold the strategy's round trips.
+type Missing int
+
+const (
+	MissingNothing Missing = iota
+	// MissingStrategy: this strategy's journal is past the read cap.
+	MissingStrategy
+	// MissingSource: a mock source could not be read, for any strategy.
+	MissingSource
+)
+
+var errStrategyIncomplete = errors.New("mock round trips of this strategy are incomplete")
+
 // Mock fill statuses.
 const (
 	MockOK          = "ok"
@@ -36,7 +66,8 @@ const (
 
 // Mock sums the mock round trips whose strategy_id is the version's. Only when
 // Status is ok are there numbers. Fills counts round trips that are open or
-// closed; States counts every round trip in the period by AT's state.
+// closed, less the resting ones a DirectSource names; States counts every round
+// trip in the period by AT's state.
 type Mock struct {
 	Status     string         `json:"status"`
 	Message    string         `json:"message,omitempty"`
@@ -68,6 +99,8 @@ type mockRow struct {
 	OpenedAt   *time.Time `json:"opened_at"`
 	FillTime   *time.Time `json:"fill_time"`
 	ClosedAt   *time.Time `json:"closed_at"`
+
+	resting bool
 }
 
 // mockReader remembers a failed read, so one outage is not waited out again for
@@ -86,6 +119,10 @@ func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Tim
 		return unavailable("AT mock round trips could not be read")
 	}
 	rows, truncated, err := mockRows(ctx, m.source, strategyID)
+	if errors.Is(err, errStrategyIncomplete) {
+		// One strategy's cap says nothing about the next version's.
+		return unavailable("AT returned no complete list of mock round trips")
+	}
 	if err != nil {
 		m.failed = true
 		return unavailable("AT mock round trips could not be read")
@@ -105,11 +142,11 @@ func mockRows(ctx context.Context, source MockSource, strategyID string) ([]mock
 	var cursor *string
 	limit := mockPageSize
 	for range mockMaxPages {
-		result, err := source.MockRoundTrips(ctx, &autotrader.MockRoundTripsParams{StrategyId: &strategyID, Limit: &limit, Cursor: cursor})
+		got, err := mockPage(ctx, source, &autotrader.MockRoundTripsParams{StrategyId: &strategyID, Limit: &limit, Cursor: cursor})
 		if err != nil {
 			return nil, false, err
 		}
-		encoded, err := json.Marshal(result)
+		encoded, err := json.Marshal(got.Result)
 		if err != nil {
 			return nil, false, err
 		}
@@ -121,8 +158,9 @@ func mockRows(ctx context.Context, source MockSource, strategyID string) ([]mock
 		if err := json.Unmarshal(encoded, &page); err != nil || page.Data == nil {
 			return nil, false, errors.New("mock round trips response could not be decoded")
 		}
-		for _, row := range *page.Data {
+		for i, row := range *page.Data {
 			if row.StrategyID == strategyID && row.Mode == "mock" {
+				row.resting = got.Resting[i]
 				out = append(out, row)
 			}
 		}
@@ -132,6 +170,26 @@ func mockRows(ctx context.Context, source MockSource, strategyID string) ([]mock
 		cursor = page.NextCursor
 	}
 	return out, true, nil
+}
+
+// mockPage reads one page. Only a DirectSource says that a page is incomplete;
+// the AT upstream's envelope is read as it always was.
+func mockPage(ctx context.Context, source MockSource, params *autotrader.MockRoundTripsParams) (StrategyPage, error) {
+	direct, ok := source.(DirectSource)
+	if !ok {
+		result, err := source.MockRoundTrips(ctx, params)
+		return StrategyPage{Result: result}, err
+	}
+	page, err := direct.StrategyTrips(ctx, params)
+	switch {
+	case err != nil:
+		return StrategyPage{}, err
+	case page.Missing == MissingStrategy:
+		return StrategyPage{}, errStrategyIncomplete
+	case page.Missing != MissingNothing:
+		return StrategyPage{}, errors.New("a mock source could not be read")
+	}
+	return page, nil
 }
 
 func sumMock(rows []mockRow, from *time.Time, truncated bool) Mock {
@@ -161,7 +219,7 @@ func sumMock(rows []mockRow, from *time.Time, truncated bool) Mock {
 			}
 		}
 		out.States[row.State]++
-		if row.State == "open" || row.State == "closed" {
+		if row.State == "closed" || (row.State == "open" && !row.resting) {
 			fills++
 		}
 		if row.State != "closed" {

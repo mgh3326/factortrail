@@ -9,6 +9,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/config"
+	"github.com/mgh3326/factortrail/internal/criterionresults"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
@@ -110,6 +111,16 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 		redisCheck = cache.Check
 	}
 	return boardDataHealth(postgresCheck, redisCheck), closeReaders, db, nil
+}
+
+// criterionMock is criterion_results' source of mock round trips in both
+// profiles: what mockBackendFor gives the two mock tools, else the AT upstream,
+// which is nil when none is configured.
+func criterionMock(cfg config.Config, db *boarddata.Postgres, upstream criterionresults.MockSource) criterionresults.MockSource {
+	if selected := mockBackendFor(cfg, db); selected != nil {
+		return selected
+	}
+	return upstream
 }
 
 func boardDataHealth(postgres, redis func(context.Context) error) http.HandlerFunc {
