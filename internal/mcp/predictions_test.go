@@ -397,6 +397,26 @@ func TestBarsUntilUpbitDropsBarsClosingAfterCutoffAndMapsTheSymbol(t *testing.T)
 	}
 }
 
+func TestStoredUpbitBarsPropagatesDataReadUnknowns(t *testing.T) {
+	for _, reason := range []string{"upstream_error", "unavailable"} {
+		reason := reason
+		t.Run(reason, func(t *testing.T) {
+			retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+				return autotrader.Result{
+					"data":        []any{},
+					"next_cursor": nil,
+					"unknowns":    []any{map[string]any{"field": "data", "reason": reason}},
+				}
+			}}
+			cutoff := time.Date(2026, 12, 13, 10, 30, 0, 0, time.UTC)
+			_, _, err := storedUpbitBars(context.Background(), retro, "KRW-BTC", "1h", time.Hour, cutoff, 10)
+			if err == nil || !strings.HasPrefix(err.Error(), codeUpstream+" · ") {
+				t.Fatalf("err = %v, want %s", err, codeUpstream)
+			}
+		})
+	}
+}
+
 func TestBarsUntilUpbitFollowsCursorsAndKeepsRangesUnder366Days(t *testing.T) {
 	retro := &fakeRetro{}
 	retro.get = func(q *autotrader.GetBarsParams) autotrader.Result {

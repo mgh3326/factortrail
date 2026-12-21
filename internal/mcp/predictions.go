@@ -503,9 +503,18 @@ func storedUpbitBars(ctx context.Context, retro Retro, atSymbol, tf string, step
 			var decoded struct {
 				Data       []autotrader.BarRow `json:"data"`
 				NextCursor *string             `json:"next_cursor"`
+				Unknowns   []struct {
+					Field  string `json:"field"`
+					Reason string `json:"reason"`
+				} `json:"unknowns"`
 			}
 			if err := json.Unmarshal(raw, &decoded); err != nil {
 				return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
+			}
+			for _, unknown := range decoded.Unknowns {
+				if unknown.Field == "data" && (unknown.Reason == "upstream_error" || unknown.Reason == "unavailable") {
+					return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
+				}
 			}
 			for _, row := range decoded.Data {
 				open := row.Time.UTC()
