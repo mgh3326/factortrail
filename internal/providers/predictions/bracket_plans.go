@@ -256,12 +256,13 @@ func (s *Store) ListBracketPlans(ctx context.Context, account string, at time.Ti
 }
 
 // ListExecutableBracketPlans filters for execution eligibility before paging.
+// A zero limit preserves the original unpaged feed for older consumers.
 func (s *Store) ListExecutableBracketPlans(ctx context.Context, account, cursor string, limit int, at time.Time) ([]bracketplans.Plan, error) {
 	return s.listBracketPlans(ctx, at, bracketPlanSelect+`
 		AND ($4 = '' OR p.plan_id > NULLIF($4, '')::uuid)
 		AND e.event_type IS NULL AND p.valid_until > $5
 		AND (p.account = 'kis_mock' OR a.approval_id IS NOT NULL)
-		ORDER BY p.plan_id LIMIT $6`, "", account, 0, cursor, at, limit)
+		ORDER BY p.plan_id LIMIT NULLIF($6::integer, 0)`, "", account, 0, cursor, at, limit)
 }
 
 func (s *Store) listBracketPlans(ctx context.Context, at time.Time, query string, args ...any) ([]bracketplans.Plan, error) {

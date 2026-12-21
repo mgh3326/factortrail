@@ -83,7 +83,7 @@ func TestBracketPlansAPIContract(t *testing.T) {
 	var accountRead string
 	reader := bracketPlanReaderFunc(func(_ context.Context, account, cursor string, limit int, at time.Time) ([]bracketplans.Plan, error) {
 		accountRead = account
-		if cursor != "" || limit != 201 || at.IsZero() {
+		if cursor != "" || limit != 0 || at.IsZero() {
 			t.Fatalf("unexpected read cursor=%q limit=%d time=%v", cursor, limit, at)
 		}
 		if account == "kis_mock" {
@@ -107,7 +107,7 @@ func TestBracketPlansAPIContract(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 				t.Fatal(err)
 			}
-			requireBracketKeys(t, envelope, "next_cursor", "plans", "read_at", "schema_version")
+			requireBracketKeys(t, envelope, "plans", "read_at", "schema_version")
 			var out bracketPlansResponse
 			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.SchemaVersion != "bracket-plan/v1" ||
 				out.ReadAt.IsZero() || len(out.Plans) != 1 || out.Plans[0].Account != account {

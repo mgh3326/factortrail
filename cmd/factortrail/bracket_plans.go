@@ -24,7 +24,11 @@ type bracketPlansResponse struct {
 	SchemaVersion string              `json:"schema_version"`
 	ReadAt        time.Time           `json:"read_at"`
 	Plans         []bracketplans.Plan `json:"plans"`
-	NextCursor    *string             `json:"next_cursor"`
+}
+
+type pagedBracketPlansResponse struct {
+	bracketPlansResponse
+	NextCursor *string `json:"next_cursor"`
 }
 
 // withBracketPlansAPI routes machine reads before the operator Access middleware.
@@ -73,8 +77,10 @@ func withBracketPlansAPI(next http.Handler, cfg config.Config, reader bracketPla
 			return
 		}
 		const defaultLimit, maxLimit = 200, 500
+		limits, hasLimit := query["limit"]
+		cursors, hasCursor := query["cursor"]
 		limit := defaultLimit
-		if limits, present := query["limit"]; present {
+		if hasLimit {
 			var err error
 			limit, err = strconv.Atoi(limits[0])
 			if len(limits) != 1 || err != nil || limit < 1 || limit > maxLimit {
@@ -83,7 +89,7 @@ func withBracketPlansAPI(next http.Handler, cfg config.Config, reader bracketPla
 			}
 		}
 		cursor := query.Get("cursor")
-		if cursors, present := query["cursor"]; present {
+		if hasCursor {
 			id, err := uuid.Parse(cursor)
 			if len(cursors) != 1 || err != nil || id == uuid.Nil || id.String() != cursor {
 				w.WriteHeader(http.StatusBadRequest)
@@ -95,7 +101,12 @@ func withBracketPlansAPI(next http.Handler, cfg config.Config, reader bracketPla
 			return
 		}
 		readAt := time.Now().UTC()
-		plans, err := reader.ListExecutableBracketPlans(r.Context(), account, cursor, limit+1, readAt)
+		paged := hasLimit || hasCursor
+		readLimit := 0
+		if paged {
+			readLimit = limit + 1
+		}
+		plans, err := reader.ListExecutableBracketPlans(r.Context(), account, cursor, readLimit, readAt)
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -104,11 +115,17 @@ func withBracketPlansAPI(next http.Handler, cfg config.Config, reader bracketPla
 			plans = []bracketplans.Plan{}
 		}
 		out := bracketPlansResponse{SchemaVersion: bracketplans.SchemaVersion, ReadAt: readAt, Plans: plans}
-		if len(plans) > limit {
-			out.Plans = plans[:limit]
-			out.NextCursor = &out.Plans[limit-1].ID
-		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(out)
+		encoder := json.NewEncoder(w)
+		if !paged {
+			_ = encoder.Encode(out)
+			return
+		}
+		page := pagedBracketPlansResponse{bracketPlansResponse: out}
+		if len(plans) > limit {
+			page.Plans = plans[:limit]
+			page.NextCursor = &page.Plans[limit-1].ID
+		}
+		_ = encoder.Encode(page)
 	})
 }

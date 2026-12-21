@@ -48,7 +48,11 @@ X-Bracket-Plans-Token: <token>
 
 `BRACKET_PLANS_API_ENABLED=true`로 켭니다. 끄면 저장소에 접근하기 전에 `404`를 반환합니다. 서버의 `BRACKET_PLANS_TOKEN`이 비어 있으면 `403`, 헤더가 없거나 값이 다르면 `401`입니다. Cloudflare Access 세션 쿠키는 이 인증에 사용되지 않습니다. `state=approved`와 유효한 `account`를 각각 한 번 지정해야 합니다. 조회할 수 없으면 `503`을 반환합니다.
 
-응답은 `schema_version: "bracket-plan/v1"`, UTC RFC3339 `read_at`, `plans` 배열과 `next_cursor`를 반환합니다. 계획은 `plan_id` 오름차순입니다. `limit`은 기본 200, 최대 500입니다. 다음 페이지는 같은 `state`와 `account`에 `next_cursor` 값을 `cursor`로 전달해 조회합니다. 마지막 페이지의 `next_cursor`는 `null`입니다. 각 계획에는 위 주문 조건과 `plan_id`, `version`, `created_at`, `created_by`, `state`, `approval`이 들어 있습니다. 승인 객체는 `approval_id`, `approved_by`, `approved_at`, `channel`, `plan_version`, `plan_sha256`을 포함합니다. `kis_mock`의 미승인 계획은 `state: "draft"`, `approval: null`로 반환합니다. 취소·만료된 계획은 배열에서 제외합니다. 만료는 이벤트 기록 여부와 관계없이 `valid_until`을 기준으로 적용합니다.
+`limit`과 `cursor`를 모두 생략하면 기존 형식인 `schema_version: "bracket-plan/v1"`, UTC RFC3339 `read_at`, 전체 `plans` 배열을 반환합니다. 기존 클라이언트가 이 세 필드를 그대로 읽을 수 있습니다.
+
+페이지 조회는 `limit` 또는 `cursor`를 쿼리에 명시해 선택합니다. 첫 요청은 `&limit=200`을 추가합니다. `limit`을 생략한 후속 요청의 기본값은 200이며 최대값은 500입니다. 이 형식에는 `next_cursor`가 추가됩니다. 계획은 `plan_id` 오름차순이며, 같은 `state`와 `account`에 이전 `next_cursor` 값을 `cursor`로 전달해 마지막 페이지(`next_cursor: null`)까지 읽습니다. 이전 형식의 전체 응답에는 페이지 크기 제한이 없으므로 새 소비자는 페이지 조회를 사용합니다.
+
+각 계획에는 위 주문 조건과 `plan_id`, `version`, `created_at`, `created_by`, `state`, `approval`이 들어 있습니다. 승인 객체는 `approval_id`, `approved_by`, `approved_at`, `channel`, `plan_version`, `plan_sha256`을 포함합니다. `kis_mock`의 미승인 계획은 `state: "draft"`, `approval: null`로 반환합니다. 취소·만료된 계획은 배열에서 제외합니다. 만료는 이벤트 기록 여부와 관계없이 `valid_until`을 기준으로 적용합니다.
 
 ### 승인 해시
 
