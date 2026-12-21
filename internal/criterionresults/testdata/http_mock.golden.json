@@ -1,0 +1,168 @@
+{
+  "a cursor to the cap": {
+    "calls": 20,
+    "mock": [
+      {
+        "status": "ok",
+        "fills": 10,
+        "states": {
+          "closed": 0,
+          "not_filled": 0,
+          "open": 10,
+          "unresolved": 0
+        },
+        "truncated": true
+      },
+      {
+        "status": "unavailable",
+        "message": "AT returned no complete list of mock round trips",
+        "fills": null
+      }
+    ]
+  },
+  "no data": {
+    "calls": 1,
+    "mock": [
+      {
+        "status": "unavailable",
+        "message": "AT mock round trips could not be read",
+        "fills": null
+      },
+      {
+        "status": "unavailable",
+        "message": "AT mock round trips could not be read",
+        "fills": null
+      }
+    ]
+  },
+  "resting and closed": {
+    "calls": 2,
+    "mock": [
+      {
+        "status": "ok",
+        "fills": 2,
+        "states": {
+          "closed": 1,
+          "not_filled": 0,
+          "open": 1,
+          "unresolved": 0
+        },
+        "currencies": [
+          {
+            "currency": "USDT",
+            "closed": 1,
+            "pnl": "1.5",
+            "unknown_pnl": 0
+          }
+        ]
+      },
+      {
+        "status": "no_runner",
+        "message": "no runner yet",
+        "fills": null
+      }
+    ]
+  },
+  "rows with a null total": {
+    "calls": 2,
+    "mock": [
+      {
+        "status": "ok",
+        "fills": 1,
+        "states": {
+          "closed": 1,
+          "not_filled": 0,
+          "open": 0,
+          "unresolved": 0
+        },
+        "currencies": [
+          {
+            "currency": "USDT",
+            "closed": 1,
+            "pnl": "2",
+            "unknown_pnl": 0
+          }
+        ]
+      },
+      {
+        "status": "no_runner",
+        "message": "no runner yet",
+        "fills": null
+      }
+    ]
+  },
+  "source unknown with a null total": {
+    "calls": 2,
+    "mock": [
+      {
+        "status": "no_runner",
+        "message": "no runner yet",
+        "fills": null
+      },
+      {
+        "status": "no_runner",
+        "message": "no runner yet",
+        "fills": null
+      }
+    ]
+  },
+  "truncated and empty": {
+    "calls": 2,
+    "mock": [
+      {
+        "status": "unavailable",
+        "message": "AT returned no complete list of mock round trips",
+        "fills": null
+      },
+      {
+        "status": "unavailable",
+        "message": "AT returned no complete list of mock round trips",
+        "fills": null
+      }
+    ]
+  },
+  "truncated without a cursor": {
+    "calls": 2,
+    "mock": [
+      {
+        "status": "ok",
+        "fills": 1,
+        "states": {
+          "closed": 1,
+          "not_filled": 0,
+          "open": 0,
+          "unresolved": 0
+        },
+        "currencies": [
+          {
+            "currency": "USDT",
+            "closed": 1,
+            "pnl": null,
+            "unknown_pnl": 1
+          }
+        ],
+        "truncated": true
+      },
+      {
+        "status": "unavailable",
+        "message": "AT returned no complete list of mock round trips",
+        "fills": null
+      }
+    ]
+  },
+  "upstream error": {
+    "calls": 1,
+    "mock": [
+      {
+        "status": "unavailable",
+        "message": "AT mock round trips could not be read",
+        "fills": null
+      },
+      {
+        "status": "unavailable",
+        "message": "AT mock round trips could not be read",
+        "fills": null
+      }
+    ]
+  }
+}
