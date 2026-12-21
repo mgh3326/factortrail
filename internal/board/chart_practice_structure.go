@@ -107,9 +107,10 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 	save := r.Method == http.MethodPost
 	now := nowFunc()
 	ctx := r.Context()
+	product := normalizeChartProduct(market, r.URL.Query().Get("product"))
 	p := &structureView{
-		Exit:    chartLink(market, symbol, tf),
-		PlanURL: practiceURL(market, symbol, tf, "", 0),
+		Exit:    chartProductLink(market, product, symbol, tf),
+		PlanURL: addChartProduct(practiceURL(market, symbol, tf, "", 0), market, product),
 	}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 구조 연습", Structure: p, Practice: &practiceView{}}
 	in := s.practiceInput(ctx, &v, now)

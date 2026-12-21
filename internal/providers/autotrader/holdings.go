@@ -39,6 +39,7 @@ type HoldingAccount struct {
 
 type HoldingPosition struct {
 	Symbol           string  `json:"symbol"`
+	Side             *string `json:"side"`
 	Name             *string `json:"name"`
 	Quantity         *string `json:"quantity"`
 	AverageCost      *string `json:"average_cost"`
@@ -52,7 +53,7 @@ type HoldingPosition struct {
 
 func (p *Provider) ReadHoldings(ctx context.Context, market string) (Holdings, error) {
 	switch market {
-	case "kr", "us", "crypto":
+	case "kr", "us", "crypto", "crypto_futures":
 	default:
 		return Holdings{}, &CallError{Code: ErrorCodeValidationError}
 	}

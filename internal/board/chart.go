@@ -38,6 +38,7 @@ type chartSwitch struct {
 
 type chartView struct {
 	Market, Symbol, TF, Title string
+	Product                   string
 	Switch                    []chartSwitch
 	Err                       string
 	// Data is what the browser draws; nil when no bar could be read.
@@ -110,11 +111,41 @@ func (chartView) LadderRows() []int { return []int{1, 2, 3, 4, 5} }
 
 // pivotChartURL is the lazy chart fragment of a symbol page; empty when the
 // chart is off or the symbol cannot be read.
-func (s server) pivotChartURL(market, symbol string) string {
+func (s server) pivotChartURL(market, board, symbol string) string {
 	if !s.chartAvailable(market) || !autotrader.ValidMarket(market) || !autotrader.ValidSymbol(symbol) {
 		return ""
 	}
-	return chartLink(market, symbol, "1h")
+	return chartProductLink(market, chartProductForBoard(market, board), symbol, "1h")
+}
+
+func chartProductForBoard(market, board string) string {
+	if market == "binance" && (board == "futures_close" || board == "futures_short") {
+		return "futures"
+	}
+	return ""
+}
+
+func chartProductLink(market, product, symbol, tf string) string {
+	q := url.Values{"market": {market}, "symbol": {symbol}, "tf": {tf}}
+	if normalizeChartProduct(market, product) != "" {
+		q.Set("product", "futures")
+	}
+	return "/symbol/chart?" + q.Encode()
+}
+
+func addChartProduct(raw, market, product string) string {
+	product = normalizeChartProduct(market, product)
+	if product == "" || raw == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	query := u.Query()
+	query.Set("product", product)
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 func chartLink(market, symbol, tf string) string {
@@ -179,7 +210,7 @@ func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
 		}
 		wait = chartPaintWait
 	}
-	view := s.readChart(r.Context(), market, symbol, tf, nowFunc(), false, wait)
+	view := s.readChartProduct(r.Context(), market, symbol, tf, r.URL.Query().Get("product"), nowFunc(), false, wait)
 	if view.PosPending > 0 {
 		query := r.URL.Query()
 		query.Set("positions", "wait")
@@ -296,6 +327,10 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 	return s.chartForMode(ctx, market, symbol, tf, now, false)
 }
 
+func (s server) chartForProduct(ctx context.Context, market, symbol, tf, product string, now time.Time) chartView {
+	return s.readChartProduct(ctx, market, symbol, tf, product, now, false, chartWait{})
+}
+
 func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
 	return s.readChart(ctx, market, symbol, tf, now, panelsOnly, chartWait{})
 }
@@ -303,12 +338,17 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 // readChart reads one chart. What is drawn beside the bars is read at the same
 // time as they are.
 func (s server) readChart(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool, wait chartWait) chartView {
-	view := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
-	if !panelsOnly && market == "kr" && s.holdings != nil && holdingsOperator(ctx) {
-		view.HoldingsURL = "/symbol/chart/holdings?" + url.Values{"symbol": {symbol}}.Encode()
+	return s.readChartProduct(ctx, market, symbol, tf, "", now, panelsOnly, wait)
+}
+
+func (s server) readChartProduct(ctx context.Context, market, symbol, tf, product string, now time.Time, panelsOnly bool, wait chartWait) chartView {
+	product = normalizeChartProduct(market, product)
+	view := chartView{Market: market, Symbol: symbol, TF: tf, Product: product, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
+	if !panelsOnly && chartHoldingsMarket(market, product) != "" && s.holdings != nil && holdingsOperator(ctx) {
+		view.HoldingsURL = chartHoldingsURL(market, product, symbol)
 	}
-	view.TopDownURL = s.topDownEntry(market, symbol, tf)
-	view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
+	view.TopDownURL = addChartProduct(s.topDownEntry(market, symbol, tf), market, product)
+	view.PracticeURL = addChartProduct(practiceURL(market, symbol, tf, "", 0), market, product)
 	if cryptoMarket(market) {
 		view.Title = symbol + " · " + venueLabel(market) + " 차트"
 	}
@@ -316,7 +356,7 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 		if chartMarketStep(market, t.TF) == 0 {
 			continue
 		}
-		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartLink(market, symbol, t.TF), Active: t.TF == tf})
+		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartProductLink(market, product, symbol, t.TF), Active: t.TF == tf})
 	}
 	days := topdown.MarketDays(market, tf)
 	from, until := chartDateWindow(now, days)

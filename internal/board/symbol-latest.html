@@ -3,7 +3,7 @@
 <a class="back" href="{{.Back}}">‹ 후보 점수표</a>
 {{template "symbol-title" .}}
 {{with .FirstSlot}}{{template "symbol-slot" .}}{{else}}{{template "first-screen" .First}}{{end}}
-{{with pivotChartURL .Market .Symbol}}<script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
+{{with pivotChartURL .Market .Board .Symbol}}<script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
 <script defer src="{{asset "chart.js"}}"></script>
 <section id="symbol-chart" class="panel chart" hx-get="{{.}}" hx-trigger="load" hx-swap="outerHTML"><p class="muted" role="status">차트 불러오는 중</p></section>{{end}}
 <p><a href="{{.DetailURL}}">회고 상세 열기</a></p>

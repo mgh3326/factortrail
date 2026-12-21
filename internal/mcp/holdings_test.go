@@ -39,6 +39,8 @@ func TestHoldingsTool(t *testing.T) {
 			fmt.Fprint(w, `{"market":"us","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":null,"accounts":[{"account":"manual","status":"ok","positions":[{"symbol":"AAPL","quantity":"1"}]}]}`)
 		case "market=crypto":
 			fmt.Fprint(w, `{"market":"crypto","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"upbit","status":"ok","positions":[{"symbol":"KRW-BTC","quantity":"1"},{"symbol":"BTC-ETH","quantity":"2"}]}]}`)
+		case "market=crypto_futures":
+			fmt.Fprint(w, `{"market":"crypto_futures","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"binance","status":"ok","positions":[{"symbol":"BTCUSDT","side":"short","quantity":"0.12500000","average_cost":"98765.432100"}]}]}`)
 		default:
 			t.Errorf("unexpected query %s", r.URL.RawQuery)
 			w.WriteHeader(http.StatusBadRequest)
@@ -97,6 +99,13 @@ func TestHoldingsTool(t *testing.T) {
 		if len(got.Accounts) != 1 || len(got.Accounts[0].Positions) != 1 || got.Accounts[0].Positions[0].Symbol != tc.want {
 			t.Errorf("%s %s returned %+v", tc.market, tc.input, got.Accounts)
 		}
+	}
+	futures := decode[holdingsOutput](t, s.call(t, "holdings", map[string]any{"market": "crypto_futures", "symbol": "btcusdt"}))
+	if futures.Market != "crypto_futures" || len(futures.Accounts) != 1 || len(futures.Accounts[0].Positions) != 1 ||
+		futures.Accounts[0].Positions[0].Quantity == nil || *futures.Accounts[0].Positions[0].Quantity != "0.12500000" ||
+		futures.Accounts[0].Positions[0].AverageCost == nil || *futures.Accounts[0].Positions[0].AverageCost != "98765.432100" ||
+		futures.Accounts[0].Positions[0].Side == nil || *futures.Accounts[0].Positions[0].Side != "short" {
+		t.Fatalf("crypto futures result = %+v", futures)
 	}
 	t.Run("reject explicit blank symbol before reading holdings", func(t *testing.T) {
 		before := requests.Load()
