@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -40,7 +41,7 @@ func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
 	closed := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "holdings",
-		Description: "브로커 계좌별 보유 종목과 평단을 조회합니다.",
+		Description: "계좌별 보유 종목과 평단을 조회합니다.",
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closed},
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
@@ -69,7 +70,7 @@ func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
 			}
 			return nil, holdingsOutput{}, errors.New("보유 종목을 조회하지 못했습니다.")
 		}
-		note := "read_at은 AT 조회 시각이며 이후 거래는 반영되지 않습니다. cache_age_seconds는 AT 캐시 경과 시간이며 average_cost는 브로커가 제공한 평단입니다. status가 error인 계좌는 조회할 수 없습니다."
+		note := "read_at은 AT 조회 시각이며 이후 거래는 반영되지 않습니다. cache_age_seconds는 AT 캐시 경과 시간이며 average_cost는 해당 출처의 평단입니다. source가 manual이면 수동 기록입니다. status가 error인 계좌는 보유 내역을 조회할 수 없습니다. error_class가 price_unavailable이면 현재가를 조회하지 못했습니다."
 		if result.CacheAgeSeconds == nil {
 			note += " 캐시 경과 시간은 알 수 없습니다(unknown)."
 		}
@@ -82,10 +83,14 @@ func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
 			Market:           result.Market, Accounts: make([]holdingsAccountOutput, 0, len(result.Accounts)),
 			Skipped: result.Skipped, Note: note,
 		}
+		symbol := autotrader.NormalizeResearchSymbol(market, in.Symbol)
+		if market == "crypto" && symbol != "" && !strings.Contains(symbol, "-") {
+			symbol = "KRW-" + symbol
+		}
 		for _, account := range result.Accounts {
-			if in.Symbol != "" && account.Status == "ok" {
+			if symbol != "" && account.Status == "ok" {
 				account.Positions = slices.DeleteFunc(account.Positions, func(row autotrader.HoldingPosition) bool {
-					return row.Symbol != in.Symbol
+					return row.Symbol != symbol
 				})
 			}
 			out.Accounts = append(out.Accounts, holdingsAccountOutput{HoldingAccount: account, holdingsReadTime: readTime})

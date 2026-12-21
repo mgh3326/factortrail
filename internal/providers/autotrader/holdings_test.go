@@ -97,3 +97,20 @@ func TestHoldingsTimeoutIsSeparateFromRetro(t *testing.T) {
 		}
 	}
 }
+
+func TestHoldingsKeepsBalancesWhenOnlyQuotesFail(t *testing.T) {
+	result, err := decodeHoldings([]byte(`{"market":"kr","read_at":"2026-01-02T07:52:00+09:00","cache_age_seconds":null,"accounts":[
+  {"account":"kis_live","status":"error","error_class":"price_unavailable","positions":[{"symbol":"005930","quantity":"1","average_cost":"3000"},{"symbol":"000660","quantity":"2","average_cost":"4000","current_price":null}]},
+  {"account":"toss_live","status":"error","error_class":"read_failed","positions":[{"symbol":"005930","quantity":"3"}]},
+  {"account":"unknown","status":"error","error_class":"price_unavailable","positions":null}
+ ]}`), "kr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted, failed, empty := result.Accounts[0], result.Accounts[1], result.Accounts[2]
+	if quoted.Status != "ok" || quoted.ErrorClass != "price_unavailable" || len(quoted.Positions) != 2 ||
+		quoted.Positions[1].CurrentPrice != nil || failed.Status != "error" || failed.Positions != nil ||
+		empty.Status != "error" || empty.Positions != nil {
+		t.Fatalf("accounts = %+v", result.Accounts)
+	}
+}

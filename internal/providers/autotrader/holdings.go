@@ -10,7 +10,11 @@ import (
 	"time"
 )
 
-const holdingsTimeout = 25 * time.Second
+const (
+	holdingsTimeout     = 25 * time.Second
+	HoldingSourceManual = "manual"
+	HoldingSourceBroker = "broker"
+)
 
 // HoldingsReader is shared by the retro tool and the KR chart.
 type HoldingsReader interface {
@@ -26,6 +30,7 @@ type Holdings struct {
 }
 
 type HoldingAccount struct {
+	Source     string            `json:"source"`
 	Label      string            `json:"label"`
 	Status     string            `json:"status"`
 	ErrorClass string            `json:"error_class,omitempty"`
@@ -75,12 +80,13 @@ func (p *Provider) ReadHoldings(ctx context.Context, market string) (Holdings, e
 }
 
 func decodeHoldings(body []byte, market string) (Holdings, error) {
-	// Omit the upstream account identifier from the wire projection entirely.
+	// Read AT account labels only to classify provenance. Never return the raw label.
 	var payload struct {
 		Market          string    `json:"market"`
 		ReadAt          time.Time `json:"read_at"`
 		CacheAgeSeconds *float64  `json:"cache_age_seconds"`
 		Accounts        []struct {
+			Account    string            `json:"account"`
 			Status     string            `json:"status"`
 			ErrorClass string            `json:"error_class"`
 			Positions  []json.RawMessage `json:"positions"`
@@ -97,10 +103,19 @@ func decodeHoldings(body []byte, market string) (Holdings, error) {
 		Accounts: make([]HoldingAccount, 0, len(payload.Accounts)),
 	}
 	for i, row := range payload.Accounts {
-		account := HoldingAccount{Label: fmt.Sprintf("계좌 %d", i+1), Status: row.Status}
-		switch row.Status {
-		case "error":
+		account := HoldingAccount{
+			Label: fmt.Sprintf("계좌 %d", i+1), Status: row.Status, Source: holdingSource(row.Account),
+		}
+		// AT can flag quote enrichment at account level while the balances are usable.
+		// A balance failure takes precedence and never exposes any attached rows.
+		if row.Status == "error" {
 			account.ErrorClass = row.ErrorClass
+			if row.ErrorClass == "price_unavailable" && len(row.Positions) > 0 {
+				account.Status = "ok"
+			}
+		}
+		switch account.Status {
+		case "error":
 		case "ok":
 			if row.Positions == nil {
 				return Holdings{}, schemaError
@@ -124,4 +139,15 @@ func decodeHoldings(body []byte, market string) (Holdings, error) {
 		result.Accounts = append(result.Accounts, account)
 	}
 	return result, nil
+}
+
+func holdingSource(account string) string {
+	switch account {
+	case "kis_live", "toss_live", "upbit":
+		return HoldingSourceBroker
+	case "manual":
+		return HoldingSourceManual
+	default:
+		return "unknown"
+	}
 }

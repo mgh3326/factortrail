@@ -10,6 +10,7 @@
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트"></div>
+  {{if $.HoldingsURL}}<p class="muted chart-holdings-status" role="status"></p>{{end}}
   <div class="chart-tools"><label class="chart-toggle chart-zoom"><input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label><label class="chart-toggle"><input type="checkbox" class="chart-pane-toggle" checked> 보조 패널 표시</label></div>
   {{if .RSI}}{{$rsi := .RSI}}
   <div class="chart-tools chart-indicators">

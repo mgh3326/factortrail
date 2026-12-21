@@ -2150,6 +2150,7 @@
     let stopped = false;
     let polling = false;
     let loadingHoldings = false;
+    const holdingsStatus = root.querySelector('.chart-holdings-status');
     function stop() {
       if (stopped) return;
       stopped = true;
@@ -2167,7 +2168,7 @@
     async function refreshHoldings() {
       if (!root.dataset.holdingsUrl || document.hidden || loadingHoldings) return;
       loadingHoldings = true;
-      let next = [];
+      let next;
       try {
         const res = await fetch(root.dataset.holdingsUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
         if (res.ok) next = await res.json();
@@ -2175,7 +2176,10 @@
         loadingHoldings = false;
       }
       if (!stopped && root.isConnected) {
-        holdings = Array.isArray(next) ? next : [];
+        holdings = Array.isArray(next?.lines) ? next.lines : [];
+        if (holdingsStatus) {
+          holdingsStatus.textContent = next?.message || '보유 내역을 조회할 수 없습니다.';
+        }
         drawHoldings();
       }
     }
