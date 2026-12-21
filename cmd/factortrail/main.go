@@ -252,19 +252,10 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		usage = usages[0]
 	}
 	var barlabReader *barlab.Reader
-	if cfg.AutoTraderReads == "db" && cfg.Profile == config.BoardProfile {
-		if cfg.BoardData.PostgresDSN == "" {
-			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
-		}
-		if boardRSI == nil {
-			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
-		}
-		barlabReader = barlab.NewReader(boardRSI.Pool())
-		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := barlabReader.Check(checkCtx)
-		cancel()
+	if cfg.Profile == config.BoardProfile {
+		var err error
+		barlabReader, err = openBarlabReader(ctx, cfg, boardRSI)
 		if err != nil {
-			barlabReader.Close()
 			return nil, err
 		}
 	}
@@ -373,6 +364,27 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil, boardHealth), cfg, bracketReader), nil
 	}
 	return withBracketPlansAPI(assemble(mcpHandler, verifier, boardHealth), cfg, bracketReader), nil
+}
+
+func openBarlabReader(ctx context.Context, cfg config.Config, boardRSI *boarddata.Postgres) (*barlab.Reader, error) {
+	var barlabReader *barlab.Reader
+	if cfg.AutoTraderReads == "db" {
+		if cfg.BoardData.PostgresDSN == "" {
+			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
+		}
+		if boardRSI == nil {
+			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
+		}
+		barlabReader = barlab.NewReader(boardRSI.Pool())
+		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := barlabReader.Check(checkCtx)
+		cancel()
+		if err != nil {
+			barlabReader.Close()
+			return nil, err
+		}
+	}
+	return barlabReader, nil
 }
 
 func mcpReadCollections(tool string, args map[string]any) []string {
