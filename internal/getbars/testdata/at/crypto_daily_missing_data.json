@@ -1,0 +1,37 @@
+{
+  "name": "crypto_daily_missing_data",
+  "source": {
+    "repo": "auto_trader",
+    "commit": "d0b3d3d4322",
+    "reader": "app/services/retro_v1/get_bars.py"
+  },
+  "request": {
+    "symbol": "KRW-BTC",
+    "market": "crypto",
+    "tf": "1d",
+    "from": "2026-01-02",
+    "to": "2026-01-02",
+    "limit": 100,
+    "cursor": null
+  },
+  "store": {
+    "daily": []
+  },
+  "response": {
+    "as_of": "2026-12-21T04:00:00Z",
+    "data_as_of": null,
+    "timezone": "KST",
+    "total": 0,
+    "truncated": false,
+    "limit": 100,
+    "cursor": null,
+    "next_cursor": null,
+    "unknowns": [
+      {
+        "field": "data",
+        "reason": "missing_data"
+      }
+    ],
+    "data": []
+  }
+}

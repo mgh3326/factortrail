@@ -104,8 +104,9 @@ Optional direct board readers require all four settings:
   ` + EnvBoardKeyPrefix + `
   ` + EnvBoardLiveTape + `   live Fillwire trade tape: on/off (unset runs it only with the kistape: stream prefix)
 
-Direct auto_trader reads for candidate scoring, level plans, strategy registry and
-barlab results (default follows board PostgreSQL configuration; use http for rollback):
+Direct auto_trader reads for candidate scoring, level plans, strategy registry,
+barlab results and get_bars (default follows board PostgreSQL configuration;
+use http for rollback):
   ` + EnvAutoTraderReads + `  auto_trader read path: db or http (default follows board PostgreSQL configuration)
   ` + EnvRetroBaseURL + `       base URL of the auto_trader retro/v1 API
   ` + EnvRetroTokenFile + `     path of the file that holds the read token
@@ -369,7 +370,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	cfg.CollectionStatusToken = strings.TrimSpace(getenv(EnvCollectionStatusToken))
 	cfg.CollectionUsageRedisDSN = strings.TrimSpace(getenv(EnvCollectionUsageRedisDSN))
 	cfg.PredictionsDSN = strings.TrimSpace(getenv(EnvPredictionsPostgresDSN))
-	if cfg.Profile == "retro" && cfg.PredictionsDSN != "" {
+	if cfg.Profile == "retro" && (cfg.PredictionsDSN != "" || cfg.AutoTraderReads == "db") {
 		cfg.StoredChartDSN = strings.TrimSpace(getenv(EnvStoredChartPostgresDSN))
 	}
 	cfg.ChartAPI = ChartAPI{URL: strings.TrimSpace(getenv(EnvChartAPIURL)), Token: strings.TrimSpace(getenv(EnvChartAPIToken))}
@@ -424,6 +425,20 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		cfg.AutoTraderReads = "http"
 		if cfg.BoardData.PostgresDSN != "" {
 			cfg.AutoTraderReads = "db"
+		}
+	}
+	if cfg.AutoTraderReads == "db" {
+		switch cfg.Profile {
+		case "retro":
+			if cfg.StoredChartDSN == "" {
+				return Config{}, fmt.Errorf("%s=db requires the read-only Postgres reader %s",
+					EnvAutoTraderReads, EnvStoredChartPostgresDSN)
+			}
+		case BoardProfile:
+			if !cfg.BoardData.Configured() {
+				return Config{}, fmt.Errorf("%s=db requires the board read-only Postgres reader (%s with the board data settings)",
+					EnvAutoTraderReads, EnvBoardPostgresDSN)
+			}
 		}
 	}
 	if (cfg.Upstream.BaseURL == "") != (cfg.Upstream.TokenFile == "") {

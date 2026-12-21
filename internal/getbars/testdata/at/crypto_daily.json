@@ -1,0 +1,93 @@
+{
+  "name": "crypto_daily",
+  "source": {
+    "repo": "auto_trader",
+    "commit": "d0b3d3d4322",
+    "reader": "app/services/retro_v1/get_bars.py"
+  },
+  "request": {
+    "symbol": "KRW-BTC",
+    "market": "crypto",
+    "tf": "1d",
+    "from": "2026-01-02",
+    "to": "2026-01-02",
+    "limit": 100,
+    "cursor": null
+  },
+  "store": {
+    "daily": [
+      {
+        "time": "2026-01-02T00:00:00Z",
+        "venue": "upbit",
+        "open": "1.2000",
+        "high": "1.3000",
+        "low": "1.1000",
+        "close": "1.2500",
+        "volume": "100.0000",
+        "source": "upbit"
+      },
+      {
+        "time": "2026-01-02T00:00:00Z",
+        "venue": "binance",
+        "open": "0.0010",
+        "high": "0.0020",
+        "low": "0.0005",
+        "close": "0.0015",
+        "volume": "50.0",
+        "source": null
+      }
+    ]
+  },
+  "response": {
+    "as_of": "2026-12-21T04:00:00Z",
+    "data_as_of": "2026-01-02T00:00:00Z",
+    "timezone": "KST",
+    "total": 2,
+    "truncated": false,
+    "limit": 100,
+    "cursor": null,
+    "next_cursor": null,
+    "unknowns": [
+      {
+        "field": "data.0.missing_reason",
+        "reason": "not_applicable"
+      }
+    ],
+    "data": [
+      {
+        "symbol": "KRW-BTC",
+        "market": "crypto",
+        "time": "2026-01-02T00:00:00Z",
+        "open_price": "1.2000",
+        "high_price": "1.3000",
+        "low_price": "1.1000",
+        "close_price": "1.2500",
+        "quantity": "100.0000",
+        "currency": "KRW",
+        "unit": "base_asset",
+        "source": "upbit",
+        "venue": "upbit",
+        "adjusted": false,
+        "missing_reason": null,
+        "basis": "inference"
+      },
+      {
+        "symbol": "KRW-BTC",
+        "market": "crypto",
+        "time": "2026-01-02T00:00:00Z",
+        "open_price": "0.0010",
+        "high_price": "0.0020",
+        "low_price": "0.0005",
+        "close_price": "0.0015",
+        "quantity": "50.0",
+        "currency": "KRW",
+        "unit": "base_asset",
+        "source": null,
+        "venue": "binance",
+        "adjusted": false,
+        "missing_reason": "unavailable",
+        "basis": "inference"
+      }
+    ]
+  }
+}

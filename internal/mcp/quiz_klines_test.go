@@ -8,8 +8,21 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
+
+func TestStoredQuizBarTreatsIncompleteChartWindowAsUndetermined(t *testing.T) {
+	open := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	bar, err := storedQuizBar(context.Background(), nil, structureChartSource{incomplete: open}, nil, "BINANCE:BTCUSDT", "4h", open)
+	if err != nil || bar != (predictions.QuizBar{}) {
+		t.Fatalf("storedQuizBar = %+v, %v; want empty undetermined range", bar, err)
+	}
+	_, err = storedQuizBar(context.Background(), nil, unavailableQuizChart{chartapi.ErrUnavailable}, nil, "BINANCE:BTCUSDT", "4h", open)
+	if err == nil || !strings.Contains(err.Error(), codeUpstream) {
+		t.Fatalf("chart read error = %v, want %s", err, codeUpstream)
+	}
+}
 
 // TestQuizSaveVerifiesBinanceBarsWithoutChartAPI: with no chart API configured,
 // quiz_question_save verifies BINANCE bars with the Binance klines reader

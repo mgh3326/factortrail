@@ -1,0 +1,101 @@
+{
+  "name": "crypto_1m_receipt",
+  "source": {
+    "repo": "auto_trader",
+    "commit": "d0b3d3d4322",
+    "reader": "app/services/retro_v1/get_bars.py"
+  },
+  "request": {
+    "symbol": "KRW-BTC",
+    "market": "crypto",
+    "tf": "1m",
+    "from": "2026-01-02",
+    "to": "2026-01-02",
+    "limit": 100,
+    "cursor": null
+  },
+  "store": {
+    "minutes": [
+      {
+        "time": "2026-01-01T15:00:00Z",
+        "venue": "upbit",
+        "open": "100.50",
+        "high": "100.50",
+        "low": "100.50",
+        "close": "100.50",
+        "volume": "1.00000000",
+        "source": "upbit_rest",
+        "source_event_at": "2026-01-01T15:01:02Z"
+      },
+      {
+        "time": "2026-01-01T15:01:00Z",
+        "venue": "upbit",
+        "open": "101.25",
+        "high": "101.25",
+        "low": "101.25",
+        "close": "101.25",
+        "volume": "1.00000000",
+        "source": "upbit_rest",
+        "source_event_at": null
+      }
+    ]
+  },
+  "response": {
+    "as_of": "2026-12-21T04:00:00Z",
+    "data_as_of": "2026-01-01T15:01:00Z",
+    "timezone": "KST",
+    "total": 2,
+    "truncated": false,
+    "limit": 100,
+    "cursor": null,
+    "next_cursor": null,
+    "unknowns": [
+      {
+        "field": "data.0.missing_reason",
+        "reason": "not_applicable"
+      },
+      {
+        "field": "data.1.missing_reason",
+        "reason": "not_applicable"
+      }
+    ],
+    "data": [
+      {
+        "symbol": "KRW-BTC",
+        "market": "crypto",
+        "time": "2026-01-01T15:00:00Z",
+        "open_price": "100.50",
+        "high_price": "100.50",
+        "low_price": "100.50",
+        "close_price": "100.50",
+        "quantity": "1.00000000",
+        "currency": "KRW",
+        "unit": "base_asset",
+        "source": "upbit_rest",
+        "venue": "upbit",
+        "adjusted": false,
+        "missing_reason": null,
+        "basis": "inference",
+        "first_received_at": "2026-01-01T15:01:02Z"
+      },
+      {
+        "symbol": "KRW-BTC",
+        "market": "crypto",
+        "time": "2026-01-01T15:01:00Z",
+        "open_price": "101.25",
+        "high_price": "101.25",
+        "low_price": "101.25",
+        "close_price": "101.25",
+        "quantity": "1.00000000",
+        "currency": "KRW",
+        "unit": "base_asset",
+        "source": "upbit_rest",
+        "venue": "upbit",
+        "adjusted": false,
+        "missing_reason": null,
+        "basis": "inference",
+        "first_received_reason": "unavailable"
+      }
+    ]
+  }
+}

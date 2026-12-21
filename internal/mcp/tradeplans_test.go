@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -96,6 +97,68 @@ func TestTradePlanToolsAreListedOnlyWithAStore(t *testing.T) {
 	}
 }
 
+func TestPlanRecordRetroIncompleteStoresUnavailableVolume(t *testing.T) {
+	published := time.Now().UTC().Truncate(time.Second).Add(-(predictions.LiveWindow + time.Minute))
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		result := page()
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}}
+	store := &memPlans{now: published.Add(time.Hour)}
+	s := predServer(t, Options{Retro: retro, TradePlans: store})
+	args := planArgs()
+	args["symbol"], args["tf"] = "UPBIT:BTCKRW", "1h"
+	args["published_at"] = published.Format(time.RFC3339)
+	args["expires_at"] = published.Add(2 * time.Hour).Format(time.RFC3339)
+	tr := s.call(t, "trade_plan_record", args)
+	if tr.IsError || len(store.inserts) != 1 {
+		t.Fatalf("retro incomplete: isError=%v text=%q inserts=%d", tr.IsError, tr.text(), len(store.inserts))
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
+	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
+	}
+}
+
+func TestPlanRecordUpbitConfirmedNoTradeDayDoesNotBlockLivePlan(t *testing.T) {
+	published := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
+	last := published.Add(-24 * time.Hour).Truncate(24 * time.Hour)
+	var rows []map[string]any
+	for i := 0; i < 21; i++ {
+		if i == 10 {
+			continue // confirmed no_trade day: no candle row in the 21 required opens
+		}
+		rows = append(rows, upbitRow(last.Add(-time.Duration(20-i)*24*time.Hour), "1", false))
+	}
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		result := page(rows...)
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}}
+	store := &memPlans{now: published}
+	s := predServer(t, Options{Retro: retro, TradePlans: store})
+	args := planArgs()
+	args["symbol"], args["tf"] = "UPBIT:BTCKRW", "1d"
+	args["published_at"] = published.Format(time.RFC3339)
+	args["expires_at"] = published.Add(48 * time.Hour).Format(time.RFC3339)
+	tr := s.call(t, "trade_plan_record", args)
+	if tr.IsError || len(store.inserts) != 1 {
+		t.Fatalf("live incomplete padded read: isError=%v text=%q inserts=%d", tr.IsError, tr.text(), len(store.inserts))
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
+	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
+	}
+}
+
 func TestPlanRecordStoresTheServerContextSnapshotAndTheDatabaseModeComesBack(t *testing.T) {
 	store := &memPlans{now: planOpen.Add(2 * time.Minute)}
 	s := predServer(t, Options{TradePlans: store, Klines: planKlines()})
@@ -178,8 +241,53 @@ func TestPlanRecordedInsideTheLiveWindowStopsTheSnapshotBuildBeforeTheWindowClos
 			Unavailable string `json:"unavailable"`
 		} `json:"volume"`
 	}
+	if len(store.inserts) != 1 || json.Unmarshal(store.inserts[0].Context, &snap) != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("inserts = %d, want one plan with unavailable volume", len(store.inserts))
+	}
+}
+
+func TestPlanRecordBINANCEKlinesUnavailableStoresUnavailableVolume(t *testing.T) {
+	store := &memPlans{now: planOpen.Add(time.Minute)}
+	s := predServer(t, Options{TradePlans: store, Klines: failingKlines{}})
+	tr := s.call(t, "trade_plan_record", planArgs())
+	if tr.IsError || len(store.inserts) != 1 {
+		t.Fatalf("error: %s inserts=%d", tr.text(), len(store.inserts))
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
 	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
-		t.Errorf("volume part = %s (%v), want an unavailable reason for the part the deadline cut", store.inserts[0].Context, err)
+		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
+	}
+}
+
+func TestPlanIncompleteEvidenceWithExpiredBuildDeadlineStoresUnavailableVolume(t *testing.T) {
+	published := time.Now().UTC().Truncate(time.Second).Add(-(predictions.LiveWindow - 4*time.Second))
+	open := published.Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		result := page(upbitRow(open, "1", false))
+		result["unknowns"] = []any{map[string]any{"field": "data", "reason": "incomplete_evidence"}}
+		return result
+	}}
+	store := &memPlans{now: published}
+	s := predServer(t, Options{Retro: retro, TradePlans: store})
+	args := planArgs()
+	args["symbol"], args["tf"] = "UPBIT:BTCKRW", "1d"
+	args["published_at"] = published.Format(time.RFC3339)
+	args["expires_at"] = published.Add(48 * time.Hour).Format(time.RFC3339)
+	tr := s.call(t, "trade_plan_record", args)
+	if tr.IsError || len(store.inserts) != 1 {
+		t.Fatalf("error: %s inserts=%d", tr.text(), len(store.inserts))
+	}
+	var snap struct {
+		Volume struct {
+			Unavailable string `json:"unavailable"`
+		} `json:"volume"`
+	}
+	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
 	}
 }
 
@@ -322,8 +430,8 @@ func TestPlanRecordedInTheLastSecondsOfTheLiveWindowIsNotLeftToASlowFetch(t *tes
 			Unavailable string `json:"unavailable"`
 		} `json:"volume"`
 	}
-	if err := json.Unmarshal(store.inserts[0].Context, &snap); err != nil || snap.Volume.Unavailable == "" {
-		t.Errorf("volume part = %s (%v), want unavailable", store.inserts[0].Context, err)
+	if len(store.inserts) != 1 || json.Unmarshal(store.inserts[0].Context, &snap) != nil || snap.Volume.Unavailable == "" {
+		t.Errorf("inserts = %d, want one plan with unavailable volume", len(store.inserts))
 	}
 }
 

@@ -46,6 +46,9 @@ type Options struct {
 	// Retro is the upstream of the retro tools. Nil leaves the tools listed;
 	// each then answers that the upstream is not configured.
 	Retro Retro
+	// GetBars, when set, serves get_bars through the autotrader_reads db path
+	// while all other retro tools keep reading Retro.
+	GetBars GetBarsReader
 	// Holdings supplies the retro profile’s live broker positions.
 	Holdings autotrader.HoldingsReader
 	// BracketPlans enables the operator bracket tools on the retro profile.
@@ -196,6 +199,16 @@ func NewHandler(o Options) (http.Handler, error) {
 			tools = append(tools, journalTools(o.Journal, owner)...)
 		} else if o.Logger != nil {
 			o.Logger.Warn("trade journal tools are not listed: they need exactly one operator address")
+		}
+	}
+	if o.GetBars != nil {
+		tools = slices.Clone(tools)
+		bars := WithGetBars(o.Retro, o.GetBars)
+		for i := range tools {
+			if tools[i].name == "get_bars" {
+				tools[i].register = func(s *gmcp.Server, _ Retro) { registerGetBars(s, bars) }
+				break
+			}
 		}
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)
