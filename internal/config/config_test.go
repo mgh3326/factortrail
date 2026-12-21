@@ -196,6 +196,30 @@ func TestProfileIsPassedThroughUnvalidated(t *testing.T) {
 	}
 }
 
+func TestAutoTraderReadModeDefaultsFromBoardPoolAndAllowsHTTPRollback(t *testing.T) {
+	cfg, err := Load([]string{"--profile", "retro"}, env(fullAccess))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AutoTraderReads != "http" {
+		t.Fatalf("mode without board PostgreSQL = %q, want http", cfg.AutoTraderReads)
+	}
+	boardDSN := with(fullAccess,
+		EnvBoardPostgresDSN, "postgres://reader:synthetic@db.example.test/board",
+		EnvBoardRedisDSN, "redis://127.0.0.1/0", EnvBoardStreamPrefix, "ft:", EnvBoardKeyPrefix, "ft:")
+	cfg, err = Load([]string{"--profile", BoardProfile}, env(boardDSN))
+	if err != nil || cfg.AutoTraderReads != "db" || cfg.BoardData.PostgresDSN != "postgres://reader:synthetic@db.example.test/board" {
+		t.Fatalf("mode/board pool = %q/%q, err=%v", cfg.AutoTraderReads, cfg.BoardData.PostgresDSN, err)
+	}
+	cfg, err = Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvAutoTraderReads, "http")))
+	if err != nil || cfg.AutoTraderReads != "http" {
+		t.Fatalf("HTTP rollback mode = %q, err=%v", cfg.AutoTraderReads, err)
+	}
+	if _, err = Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvAutoTraderReads, "other"))); err == nil {
+		t.Fatal("accepted unknown mode")
+	}
+}
+
 func TestUpstreamSettingsGoTogether(t *testing.T) {
 	both := with(fullAccess, EnvRetroBaseURL, "http://127.0.0.1:8000", EnvRetroTokenFile, "/run/secrets/retro-token")
 	cfg, err := Load([]string{"--profile", "retro"}, env(both))
