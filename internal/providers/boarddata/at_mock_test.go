@@ -753,6 +753,49 @@ func TestZoneSellBaseFeeConsumesInventory(t *testing.T) {
 	}
 }
 
+func TestZoneSellBaseFeeOverspendIsUnresolvedNotClosed(t *testing.T) {
+	buy := fixtureOrder(42)
+	buy.StrategyID = zoneStrategy
+	buy.Venue = zoneVenue
+	buy.AccountRef = "demo"
+	buy.EpisodeID = "ETHUSDT:ob:42"
+	buy.Side = "buy"
+	buy.ClientOrderID = "zl-42"
+	buy.Status = "closed"
+	buy.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"buy-0","side":"buy","qty":"1","price":"100","tif":"GTC"},"zone_evidence":{"order_id":"1","status":"FILLED","trades":[{"id":"1","qty":"1","price":"100","time_ms":10000,"base_fee":"0"}]}}`)
+	sell := fixtureOrder(43)
+	sell.StrategyID = zoneStrategy
+	sell.Venue = zoneVenue
+	sell.AccountRef = "demo"
+	sell.EpisodeID = buy.EpisodeID
+	sell.Side = "sell"
+	sell.ClientOrderID = "zl-43"
+	sell.Status = "closed"
+	sell.Meta = meta(t, `{"zone_arm":"ob","leg":{"name":"t1","side":"sell","qty":"0.9995","price":"110","tif":"GTC"},"zone_evidence":{"order_id":"2","status":"FILLED","trades":[{"id":"2","qty":"0.9995","price":"110","time_ms":20000,"base_fee":"0.001"}]}}`)
+	cand := &zoneCandidate{AccountRef: "demo", CandidateKey: buy.EpisodeID, Symbol: "ETHUSDT", Active: false,
+		Payload: meta(t, `{"status":"t1_t2","legs":[],"dust":null}`)}
+	ep := buildZoneEpisode([]*mockOrder{buy, sell}, cand)
+	if ep.State != "unresolved" || ep.Reason != "incomplete_evidence" || ep.PnLKnown || ep.RealizedPnL != nil {
+		t.Fatalf("overspend episode = %+v, want unresolved incomplete_evidence with no pnl", ep)
+	}
+}
+
+func TestCursorOffsetIsBoundedBeforeArithmetic(t *testing.T) {
+	digest := readerParamsDigest("mock_round_trips", map[string]*string{"strategy_id": nil, "venue": nil})
+	for _, raw := range []string{
+		fmt.Sprintf("o%d-%s", maxCursorOffset+1, digest),
+		fmt.Sprintf("o%d-%s", int(^uint(0)>>1), digest),
+	} {
+		if _, err := decodeCursor(&raw, digest); err == nil {
+			t.Fatalf("cursor offset beyond bound accepted: %q", raw)
+		}
+	}
+	ok := encodeCursor(maxCursorOffset, digest)
+	if offset, err := decodeCursor(&ok, digest); err != nil || offset != maxCursorOffset {
+		t.Fatalf("bounded cursor decode = %d, %v", offset, err)
+	}
+}
+
 func TestMoreThanFiveThousandCandidatesDoNotEmptyRoundTrips(t *testing.T) {
 	legacyEntry := fixtureOrder(1)
 	legacyEntry.EpisodeID = "ep1"

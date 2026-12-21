@@ -43,7 +43,7 @@ func (m *resultsMemory) ListTradeJournalEntries(context.Context, string) ([]pred
 type noMockTrips struct{}
 
 func (noMockTrips) MockRoundTrips(context.Context, *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
-	return autotrader.Result{"data": []any{}, "next_cursor": nil, "truncated": false}, nil
+	return autotrader.Result{"data": []any{}, "next_cursor": nil, "truncated": false, "total": 0}, nil
 }
 
 func TestCriterionResultsTool(t *testing.T) {

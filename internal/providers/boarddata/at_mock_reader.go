@@ -280,10 +280,7 @@ func (p *Postgres) loadRoundTrips(ctx context.Context, strategy, venue *string, 
 		}
 		total := len(journalEpisodes) + candidateOnlyCount
 		start := minInt(offset, len(journalEpisodes))
-		end := minInt(offset+limit, len(journalEpisodes))
-		if start > end {
-			start = end
-		}
+		end := minInt(start+limit, len(journalEpisodes))
 		page := append([]episodeView(nil), journalEpisodes[start:end]...)
 		remaining := limit - len(page)
 		candidateOffset := offset - len(journalEpisodes)

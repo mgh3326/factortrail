@@ -42,7 +42,7 @@ func (oneTripPerV2) MockRoundTrips(_ context.Context, p *autotrader.MockRoundTri
 	if *p.StrategyId == "criterion.learn-a.v2" {
 		data = append(data, map[string]any{"strategy_id": *p.StrategyId, "mode": "mock", "state": "closed", "currency": "USD", "realized_pnl_amount": "3.00"})
 	}
-	return autotrader.Result{"data": data, "next_cursor": nil, "truncated": false}, nil
+	return autotrader.Result{"data": data, "next_cursor": nil, "truncated": false, "total": len(data)}, nil
 }
 
 func resultsVersion(n int, stop string) predictions.CriterionVersion {

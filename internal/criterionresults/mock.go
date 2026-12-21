@@ -80,11 +80,14 @@ type mockRow struct {
 }
 
 // mockReader remembers a failed read, so one outage is not waited out again for
-// every version.
+// every version. An incomplete envelope for one strategy is not an outage and
+// must not suppress other strategies' complete reads.
 type mockReader struct {
 	source MockSource
 	failed bool
 }
+
+var errMockIncomplete = errors.New("mock round trips source could not be read completely")
 
 func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Time) Mock {
 	unavailable := func(message string) Mock { return Mock{Status: MockUnavailable, Message: message} }
@@ -96,7 +99,9 @@ func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Tim
 	}
 	rows, truncated, err := mockRows(ctx, m.source, strategyID)
 	if err != nil {
-		m.failed = true
+		if !errors.Is(err, errMockIncomplete) {
+			m.failed = true
+		}
 		return unavailable("AT mock round trips could not be read")
 	}
 	if len(rows) == 0 {
@@ -136,11 +141,11 @@ func mockRows(ctx context.Context, source MockSource, strategyID string) ([]mock
 			return nil, false, errors.New("mock round trips response could not be decoded")
 		}
 		if page.Total == nil {
-			return nil, false, errors.New("mock round trips source could not be read completely")
+			return nil, false, errMockIncomplete
 		}
 		for _, unknown := range page.Unknowns {
 			if unknown.Field == "total" || strings.HasPrefix(unknown.Field, "source.") {
-				return nil, false, errors.New("mock round trips source could not be read completely")
+				return nil, false, errMockIncomplete
 			}
 		}
 		for _, row := range *page.Data {

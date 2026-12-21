@@ -332,6 +332,39 @@ func TestMockIncompleteEnvelopeIsUnavailableNotNoRunner(t *testing.T) {
 	}
 }
 
+type incompleteFirstMock struct{ calls int }
+
+func (m *incompleteFirstMock) MockRoundTrips(_ context.Context, p *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	m.calls++
+	if *p.StrategyId == "criterion.learn-a.v1" {
+		return autotrader.Result{
+			"data":      []any{trip("criterion.learn-a.v1", "closed", "USD", "3")},
+			"truncated": false, "next_cursor": nil, "total": nil,
+			"unknowns": []any{map[string]any{"field": "source.mock_strategy_orders", "reason": "unavailable"}},
+		}, nil
+	}
+	return autotrader.Result{
+		"data":      []any{trip(*p.StrategyId, "closed", "USD", "3")},
+		"truncated": false, "next_cursor": nil, "total": json.Number("1"),
+	}, nil
+}
+
+func TestIncompleteFirstVersionDoesNotSupersedeLaterVersion(t *testing.T) {
+	mock := &incompleteFirstMock{}
+	out := read(t, reader(twoVersions(), mock), Query{})
+	v1 := out.Versions[0].Mock
+	if v1.Status != MockUnavailable || v1.Fills != nil {
+		t.Fatalf("v1 incomplete = %+v, want unavailable", v1)
+	}
+	v2 := out.Versions[1].Mock
+	if v2.Status != MockOK || v2.Fills == nil || *v2.Fills != 1 || len(v2.Currencies) != 1 || str(v2.Currencies[0].PnL) != "3" {
+		t.Fatalf("v2 healthy = %+v, want ok fills 1 pnl 3", v2)
+	}
+	if mock.calls != 2 {
+		t.Fatalf("calls = %d, want 2", mock.calls)
+	}
+}
+
 func TestMockReadFailureIsNotZeroOrNoRunner(t *testing.T) {
 	mock := &memMock{err: errors.New("down")}
 	out := read(t, reader(twoVersions(), mock), Query{})

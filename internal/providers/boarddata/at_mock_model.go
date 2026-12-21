@@ -1125,7 +1125,9 @@ func buildZoneEpisode(rows []*mockOrder, cand *zoneCandidate) episodeView {
 		dust, dustPrice := candidateDust(cand)
 		hasDust := dust != nil && dustPrice != nil && dust.Cmp(remaining) == 0
 		switch {
-		case sellQty.Sign() > 0 && remaining.Sign() <= 0:
+		case remaining.Sign() < 0:
+			state, reason = "unresolved", "incomplete_evidence"
+		case sellQty.Sign() > 0 && remaining.Sign() == 0:
 			state, reason = "closed", ""
 		case working || (!terminal && cand != nil):
 			state, reason = "open", "awaiting_close_evidence"
@@ -1278,6 +1280,8 @@ func encodeCursor(offset int, digest string) string {
 	return fmt.Sprintf("o%d-%s", offset, digest)
 }
 
+const maxCursorOffset = 1 << 30
+
 func decodeCursor(cursor *string, digest string) (int, *autotrader.CallError) {
 	if cursor == nil {
 		return 0, nil
@@ -1294,7 +1298,7 @@ func decodeCursor(cursor *string, digest string) (int, *autotrader.CallError) {
 		return 0, validationError()
 	}
 	n, err := strconv.Atoi(s[1:dash])
-	if err != nil || n < 0 {
+	if err != nil || n < 0 || n > maxCursorOffset {
 		return 0, validationError()
 	}
 	return n, nil
