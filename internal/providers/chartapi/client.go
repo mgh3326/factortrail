@@ -80,17 +80,14 @@ type Bar struct {
 // BarStatus is one expected bar of a response. Bar is set only for a
 // confirmed bar (and for a forming bar the upstream had values for).
 type BarStatus struct {
-	Time            time.Time
-	Status          Status
-	Bar             *Bar
-	Source          string
-	FirstReceivedAt *time.Time
+	Time   time.Time
+	Status Status
+	Bar    *Bar
 }
 
 // Response answers one Query.
 type Response struct {
-	Venue string
-	Bars  []BarStatus
+	Bars []BarStatus
 }
 
 // Source is what the bar builders need. *Client satisfies it; tests use a fake.
@@ -175,20 +172,17 @@ func (c *Client) Bars(ctx context.Context, q Query) (Response, error) {
 const maxBody = 8 << 20
 
 type wireBar struct {
-	Time            string  `json:"time"`
-	Status          Status  `json:"status"`
-	Open            *string `json:"open"`
-	High            *string `json:"high"`
-	Low             *string `json:"low"`
-	Close           *string `json:"close"`
-	Volume          *string `json:"volume"`
-	Source          *string `json:"source"`
-	FirstReceivedAt *string `json:"first_received_at"`
+	Time   string  `json:"time"`
+	Status Status  `json:"status"`
+	Open   *string `json:"open"`
+	High   *string `json:"high"`
+	Low    *string `json:"low"`
+	Close  *string `json:"close"`
+	Volume *string `json:"volume"`
 }
 
 type wireResponse struct {
-	Venue string    `json:"venue"`
-	Bars  []wireBar `json:"bars"`
+	Bars []wireBar `json:"bars"`
 }
 
 func decode(body []byte) (Response, error) {
@@ -196,24 +190,13 @@ func decode(body []byte) (Response, error) {
 	if err := json.Unmarshal(body, &w); err != nil {
 		return Response{}, ErrUnavailable
 	}
-	out := Response{Venue: w.Venue, Bars: make([]BarStatus, 0, len(w.Bars))}
+	out := Response{Bars: make([]BarStatus, 0, len(w.Bars))}
 	for _, b := range w.Bars {
 		t, err := time.Parse(time.RFC3339Nano, b.Time)
 		if err != nil {
 			return Response{}, ErrUnavailable
 		}
 		bs := BarStatus{Time: t.UTC(), Status: b.Status}
-		if b.Source != nil {
-			bs.Source = *b.Source
-		}
-		if b.FirstReceivedAt != nil {
-			received, err := time.Parse(time.RFC3339Nano, *b.FirstReceivedAt)
-			if err != nil {
-				return Response{}, ErrUnavailable
-			}
-			received = received.UTC()
-			bs.FirstReceivedAt = &received
-		}
 		if b.Open != nil && b.High != nil && b.Low != nil && b.Close != nil {
 			bs.Bar = &Bar{Open: *b.Open, High: *b.High, Low: *b.Low, Close: *b.Close}
 			if b.Volume != nil {

@@ -120,9 +120,6 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.upbit == nil {
 		o.upbit = publicUpbitCandles
 	}
-	if o.GetBars != nil {
-		o.Retro = WithGetBars(o.Retro, o.GetBars)
-	}
 	tools, err := lookupProfile(o.Profile)
 	if err != nil {
 		return nil, err
@@ -202,6 +199,16 @@ func NewHandler(o Options) (http.Handler, error) {
 			tools = append(tools, journalTools(o.Journal, owner)...)
 		} else if o.Logger != nil {
 			o.Logger.Warn("trade journal tools are not listed: they need exactly one operator address")
+		}
+	}
+	if o.GetBars != nil {
+		tools = slices.Clone(tools)
+		bars := WithGetBars(o.Retro, o.GetBars)
+		for i := range tools {
+			if tools[i].name == "get_bars" {
+				tools[i].register = func(s *gmcp.Server, _ Retro) { registerGetBars(s, bars) }
+				break
+			}
 		}
 	}
 	srv := newServer(o.Version, tools, o.Retro, o.OnToolCall, o.OnCollectionRead)

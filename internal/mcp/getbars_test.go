@@ -72,21 +72,10 @@ func TestGetBarsOptionServesWithoutRetroUpstream(t *testing.T) {
 		t.Fatalf("get_bars isError=%v calls=%d content=%s", out.IsError, calls, out.text())
 	}
 	names := toolNamesOf(t, s)
-	found := false
 	for _, name := range names {
 		if name == "retro_symbol_minutes" {
-			found = true
+			t.Fatalf("retro_symbol_minutes must keep its main upstream-only registration: %v", names)
 		}
-	}
-	if !found {
-		t.Fatalf("retro_symbol_minutes missing with GetBars configured: %v", names)
-	}
-	minutes := s.call(t, "retro_symbol_minutes", map[string]any{
-		"market": "kr", "symbol": "005930", "from": "2026-01-02", "to": "2026-01-02",
-		"cutoff": "2026-01-03T00:00:00Z",
-	})
-	if minutes.IsError || calls != 2 {
-		t.Fatalf("retro_symbol_minutes isError=%v calls=%d content=%s", minutes.IsError, calls, minutes.text())
 	}
 	other := s.call(t, "retro_day", map[string]any{"market": "XSYN", "date": "2026-01-02"})
 	if !other.IsError {

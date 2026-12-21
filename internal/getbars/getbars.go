@@ -1,6 +1,6 @@
-// Package getbars serves retro/v1 get_bars without auto_trader: fillwire's
-// chart API first where it covers the series, else direct Postgres reads and
-// the same response envelope and aggregation rules as the AT reader.
+// Package getbars serves retro/v1 get_bars without auto_trader from direct
+// Postgres reads with the same response envelope and aggregation rules as the
+// AT reader.
 package getbars
 
 import (
@@ -17,7 +17,6 @@ import (
 	_ "time/tzdata"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
-	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 )
 
 const (
@@ -123,18 +122,11 @@ type Store interface {
 	ReadGetBars(context.Context, StoreQuery) (StoreData, error)
 }
 
-// ListingVenue resolves a US listing exchange for chart-api routing.
-type ListingVenue interface {
-	ReadListingVenue(context.Context, string) (string, error)
-}
-
-// Reader serves get_bars from the chart API and Postgres. Store, Chart and
-// Listing may be nil; the reader falls back to the paths that are configured.
+// Reader serves get_bars from direct Postgres. Store may be nil; the reader
+// then answers upstream unavailable.
 type Reader struct {
-	Store   Store
-	Listing ListingVenue
-	Chart   chartapi.Source
-	Now     func() time.Time
+	Store Store
+	Now   func() time.Time
 }
 
 type request struct {

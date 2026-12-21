@@ -44,9 +44,9 @@ func TestBarsSendsBearerTokenQueryAndDecodesStatuses(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"venue":"upbit","bars":[`+
+		_, _ = io.WriteString(w, `{"bars":[`+
 			`{"time":"2026-03-01T00:00:00Z","status":"no_trade"},`+
-			`{"time":"2026-03-01T00:01:00Z","status":"confirmed","open":"1","high":"2","low":"0.5","close":"1.5","volume":"3","source":"upbit_rest","first_received_at":"2026-03-01T00:01:02Z"},`+
+			`{"time":"2026-03-01T00:01:00Z","status":"confirmed","open":"1","high":"2","low":"0.5","close":"1.5","volume":"3"},`+
 			`{"time":"2026-03-01T00:02:00Z","status":"not_collected"}]}`)
 	}))
 	defer srv.Close()
@@ -70,15 +70,13 @@ func TestBarsSendsBearerTokenQueryAndDecodesStatuses(t *testing.T) {
 		gotQuery.Get("interval") != "1m" || gotQuery.Get("from") != "2026-03-01T00:00:00Z" || gotQuery.Get("to") != "2026-03-01T00:03:00Z" {
 		t.Fatalf("query = %v", gotQuery)
 	}
-	if len(resp.Bars) != 3 || resp.Venue != "upbit" {
-		t.Fatalf("bars = %+v venue = %q", resp.Bars, resp.Venue)
+	if len(resp.Bars) != 3 {
+		t.Fatalf("bars = %+v", resp.Bars)
 	}
 	if resp.Bars[0].Status != StatusNoTrade || resp.Bars[0].Bar != nil {
 		t.Fatalf("no_trade bar = %+v", resp.Bars[0])
 	}
-	if b := resp.Bars[1].Bar; resp.Bars[1].Status != StatusConfirmed || b == nil || b.High != "2" || b.Low != "0.5" || b.Volume != "3" ||
-		resp.Bars[1].Source != "upbit_rest" || resp.Bars[1].FirstReceivedAt == nil ||
-		resp.Bars[1].FirstReceivedAt.Format(time.RFC3339Nano) != "2026-03-01T00:01:02Z" {
+	if b := resp.Bars[1].Bar; resp.Bars[1].Status != StatusConfirmed || b == nil || b.High != "2" || b.Low != "0.5" || b.Volume != "3" {
 		t.Fatalf("confirmed bar = %+v", resp.Bars[1])
 	}
 	if resp.Bars[2].Status != StatusNotCollected || resp.Bars[2].Bar != nil {

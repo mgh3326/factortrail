@@ -323,24 +323,3 @@ func (p *Postgres) CheckGetBars(ctx context.Context) error {
 	}
 	return nil
 }
-
-// CheckGetBarsCutoff verifies the KR/US minute evidence query shapes the
-// board's automatic cutoff path needs, including the KR revision join.
-func (p *Postgres) CheckGetBarsCutoff(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	from := time.Unix(0, 0).UTC()
-	until := from.Add(time.Hour)
-	for _, market := range []string{"kr", "us"} {
-		q := getbars.StoreQuery{Market: market, Symbol: "__probe__", TF: "1m", From: from, Until: until, Cap: 1}
-		if _, err := readGetBarsMinutes(ctx, tx, q); err != nil {
-			return err
-		}
-	}
-	return nil
-}

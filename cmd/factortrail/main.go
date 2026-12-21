@@ -326,23 +326,18 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.StoredChart = stored
 	}
 
-	var chart chartapi.Source
 	if cfg.ChartAPI.URL != "" {
-		client, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
+		chart, err := chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)
 		if err != nil {
 			return nil, err
 		}
-		chart = client
-		opts.Chart = client
+		opts.Chart = chart
 	}
 	if cfg.AutoTraderReads == "db" {
 		if stored == nil {
 			return nil, errors.New(config.EnvAutoTraderReads + "=db requires " + config.EnvStoredChartPostgresDSN)
 		}
-		var store getbars.Store
-		var listing getbars.ListingVenue
-		store, listing = stored, stored
-		opts.GetBars = getbars.Reader{Store: store, Chart: chart, Listing: listing}
+		opts.GetBars = getbars.Reader{Store: stored}
 	}
 	mcpHandler, err := mcp.NewHandler(opts)
 	if err != nil {
@@ -497,16 +492,6 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	if chartClient != nil {
 		opts = append(opts, board.WithQuizBars(chartClient))
 	}
-	var getBarsReader *getbars.Reader
-	if cfg.AutoTraderReads == "db" {
-		var store getbars.Store
-		var listing getbars.ListingVenue
-		if boardRSI != nil {
-			store, listing = boardRSI, boardRSI
-		}
-		reader := getbars.Reader{Store: store, Chart: chartClient, Listing: listing}
-		getBarsReader = &reader
-	}
 	var latest *autotrader.MinuteRequests
 	var calendar, rsiCalendar board.MinuteSessionSource
 	var stored autotrader.StoredBarReader
@@ -531,9 +516,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		// The bracket plan pages write plans and approvals through the same ft_serve grants as the MCP tools.
 		opts = append(opts, board.WithBracketPlans(chartStore))
 	}
-	var provider *autotrader.Provider
 	if cfg.Upstream.Configured() {
-		provider, err = autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
+		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})
 		if err != nil {
 			return nil, err
 		}
@@ -547,32 +531,8 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithOrderHistory(provider))
 		opts = append(opts, board.WithLiveTrades(provider), board.WithHoldings(provider))
 		opts = append(opts, board.WithChartContextCalendar(provider))
-		if boardRSI != nil {
-			boardRSI.SetSessionCalendar(krxCalendar)
-		}
-	}
-	if getBarsReader != nil {
-		var cutoffProvider autotrader.StoredBarReader
-		if provider != nil {
-			cutoffProvider = provider
-		}
-		var capability cutoffCapability
-		if boardRSI != nil {
-			capability = boardRSI
-		}
-		stored = selectCutoffReader(ctx, capability, cutoffProvider, getBarsReader)
-		quizRetro = mcp.WithGetBars(quizRetro, getBarsReader)
-	}
-	if chartStore != nil {
-		var atBars predictionscore.Bars
-		switch {
-		case getBarsReader != nil:
-			atBars = getBarsReader
-		case provider != nil:
-			atBars = provider
-		}
-		if atBars != nil || chartClient != nil {
-			reader := predictionscore.Reader{AT: atBars, Klines: binancepublic.New()}
+		if chartStore != nil {
+			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}
 			if chartClient != nil {
 				reader.Chart = chartClient
 				// Virtual positions (hk 8872) decide their fills from the chart
@@ -580,9 +540,12 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 				opts = append(opts, board.WithPositions(chartStore, chartClient))
 			}
 			opts = append(opts, board.WithPredictions(chartStore, reader), board.WithTradePlans(chartStore, reader))
+			// Lines need SELECT, INSERT and UPDATE of retired_at only.
+			opts = append(opts, board.WithChartLines(chartStore))
 		}
-		// Lines need SELECT, INSERT and UPDATE of retired_at only.
-		opts = append(opts, board.WithChartLines(chartStore))
+		if boardRSI != nil {
+			boardRSI.SetSessionCalendar(krxCalendar)
+		}
 	}
 	if chartStore != nil {
 		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient, binance)...)
@@ -805,28 +768,6 @@ func (c krxSessionCalendar) lookup(ctx context.Context, date string) (bool, erro
 		return false, errors.New("session calendar unknown for " + date)
 	}
 	return false, nil
-}
-
-type cutoffCapability interface {
-	CheckGetBarsCutoff(context.Context) error
-}
-
-func selectCutoffReader(ctx context.Context, capability cutoffCapability, provider, direct autotrader.StoredBarReader) autotrader.StoredBarReader {
-	if direct == nil {
-		return provider
-	}
-	if provider == nil {
-		return direct
-	}
-	if capability == nil {
-		return provider
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if capability.CheckGetBarsCutoff(probeCtx) != nil {
-		return provider
-	}
-	return direct
 }
 
 func newBoardView(source board.Source, streams board.RunStreamSource, reader *boarddata.Postgres, opts ...board.Option) (http.Handler, error) {
