@@ -36,6 +36,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/kistape"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/providers/retrodb"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
@@ -232,6 +233,7 @@ func redactions(cfg config.Config) []string {
 		cfg.Strategies.ReadToken,
 		cfg.Strategies.ApprovalToken,
 		cfg.BoardData.PostgresDSN,
+		cfg.RetroDSN,
 		cfg.PredictionsDSN,
 		cfg.StoredChartDSN,
 		cfg.BoardData.RedisDSN,
@@ -252,6 +254,15 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	}
 	if cfg.Profile == config.BoardProfile {
 		return newBoardHandler(ctx, cfg, log, m, e, boardHealth, boardRSI, usage)
+	}
+	var retroDB *retrodb.Reader
+	if cfg.AutoTraderReads == "db" && cfg.RetroDSN != "" {
+		opened, err := retrodb.Open(ctx, cfg.RetroDSN)
+		if err != nil {
+			return nil, err
+		}
+		retroDB = opened
+		go func() { <-ctx.Done(); retroDB.Close() }()
 	}
 	var onCollectionRead func(string, map[string]any)
 	if cfg.Upstream.Configured() || cfg.MinuteRequestToken != "" {
@@ -286,6 +297,13 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
+	}
+	if retroDB != nil {
+		wrapped := &retroReads{db: retroDB}
+		if opts.Retro != nil {
+			wrapped.upstream = opts.Retro
+		}
+		opts.Retro, mock = wrapped, wrapped
 	}
 	if cfg.MinuteRequestToken != "" {
 		client, err := autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
@@ -476,10 +494,20 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			return nil, err
 		}
 	}
+	var retroDB *retrodb.Reader
+	if cfg.AutoTraderReads == "db" && cfg.RetroDSN != "" {
+		opened, err := retrodb.Open(ctx, cfg.RetroDSN)
+		if err != nil {
+			return nil, err
+		}
+		retroDB = opened
+		go func() { <-ctx.Done(); retroDB.Close() }()
+	}
 	var chartStore *predictions.Store
 	var criteriaStore mcp.CriteriaStore
 	var mock criterionresults.MockSource
 	var quizRetro mcp.Retro
+	var upstreamRetro mcp.Retro
 	if cfg.PredictionsDSN != "" {
 		chartStore, err = predictions.Open(ctx, cfg.PredictionsDSN)
 		if err != nil {
@@ -501,6 +529,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		stored = provider
 		upstream := observe.NewObservedUpstream(provider, metrics, errs)
 		mock, quizRetro = upstream, upstream
+		upstreamRetro = upstream
 		krxCalendar := newKRXSessionCalendar(provider)
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
@@ -521,6 +550,10 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if boardRSI != nil {
 			boardRSI.SetSessionCalendar(krxCalendar)
 		}
+	}
+	if retroDB != nil {
+		wrapped := &retroReads{db: retroDB, upstream: upstreamRetro}
+		mock = wrapped
 	}
 	if chartStore != nil {
 		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient, binance)...)

@@ -59,6 +59,8 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_ACCESS_ALLOWED_EMAILS` | env only | comma-separated operator email allowlist |
 | `FACTORTRAIL_RETRO_BASE_URL` | env only | base URL of the auto_trader `retro/v1` API (`http` or `https`, host only, no user info, query or fragment) |
 | `FACTORTRAIL_RETRO_TOKEN_FILE` | env only | path of the file that holds the upstream read token |
+| `FACTORTRAIL_RETRO_POSTGRES_DSN` | env only | optional read-only PostgreSQL URL for the auto_trader `review` schema; with the switch in `db` mode it serves `mock_experiments` and `mock_round_trips` directly (needs SELECT on `review.mock_strategy_orders` and `review.zone_ladder_mock_candidates`) |
+| `FACTORTRAIL_AUTOTRADER_READS` | env only | mock retro read path: `db` (default) or `http` (rollback); `db` without `FACTORTRAIL_RETRO_POSTGRES_DSN` falls back to the configured retro upstream |
 | `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` | env only | optional write-pool URL of the Factortrail-owned `factortrail` schema (same URL rules as the board DSN), see [Chart predictions](#chart-predictions). `migrate` runs it as the schema owner, `serve` as a non-owner role. Unset: the prediction tools are not registered |
 | `FACTORTRAIL_METRICS_ADDR` | env only | optional loopback `IP:PORT` of the metrics listener, see [Observability](#observability) |
 | `FACTORTRAIL_SENTRY_DSN` | env only | optional Sentry DSN; error reporting is off when unset |
@@ -1188,6 +1190,17 @@ upstream response is returned as the tool's structured content, and as its
 text content, without change: a decimal string such as `"1.2300"` stays a
 string, an integer above 2^53 is not rounded, a trailing zero in a JSON number
 is kept and `null` stays `null`.
+
+`mock_experiments`와 `mock_round_trips`는 `FACTORTRAIL_AUTOTRADER_READS=db`(기본값)이고
+`FACTORTRAIL_RETRO_POSTGRES_DSN`이 설정되어 있으면 auto_trader `review` 스키마를
+`REPEATABLE READ READ ONLY` 트랜잭션으로 직접 읽습니다. `db`라도 DSN이 없으면 기존
+retro upstream을 그대로 사용하고, `http`는 롤백 스위치입니다. 레벨 플랜 실행기
+episode(`meta.plan_id`·`meta.plan_version`, `meta.leg=entry|target|stop`)와 zone ladder
+candidate(`review.zone_ladder_mock_candidates` + journal leg)를 하나의 왕복으로 묶고,
+진입·청산 체결 증거가 있으면 정확한 십진 실현손익을 계산합니다. 증거가 없을 때만
+`unresolved`로 남기며 `uncertain_leg`(전송·결과 미확정)와 `incomplete_evidence`
+(체결 수량·가격·청산 증거 누락)를 구분합니다. 이 reader에는 `at_factortrail_reader`의
+`review.mock_strategy_orders`·`review.zone_ladder_mock_candidates` SELECT 권한이 필요합니다.
 
 ### 실시간 보유 종목
 
