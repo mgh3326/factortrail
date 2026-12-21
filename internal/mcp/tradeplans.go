@@ -44,7 +44,7 @@ func planBars(retro Retro, klines KlineReader) plancontext.Bars {
 			var incomplete bool
 			stored, _, incomplete, err = storedUpbitBars(ctx, retro, sym.ATSymbol, tf, predictions.Timeframes[tf], closedThrough, count)
 			if err != nil {
-				return nil, &plancontext.RetryableBarError{Err: err}
+				return nil, err
 			}
 			if incomplete && missingRequiredUpbitOpens(stored, closedThrough, predictions.Timeframes[tf], count) {
 				return nil, &plancontext.RetryableBarError{Err: toolErr(codeUpstream, "AT bars could not be read")}
@@ -57,7 +57,7 @@ func planBars(retro Retro, klines KlineReader) plancontext.Bars {
 			source = "binance_public"
 			rows, err = binanceBarsUntil(ctx, klines, sym.Ticker, tf, cutoff, count)
 			if err != nil {
-				return nil, &plancontext.RetryableBarError{Err: err}
+				return nil, err
 			}
 		default:
 			return nil, toolErr(codeUnsupportedSymbol, "no bar source for the symbol")
@@ -176,12 +176,13 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 		// it did not finish are stored as unavailable.
 		buildCtx := ctx
 		now := time.Now()
-		if closes := p.PublishedAt.Add(predictions.LiveWindow); now.Before(closes) {
+		liveWindow := now.Before(p.PublishedAt.Add(predictions.LiveWindow))
+		if liveWindow {
 			var cancel context.CancelFunc
-			buildCtx, cancel = context.WithDeadline(ctx, closes.Add(-liveReserve))
+			buildCtx, cancel = context.WithDeadline(ctx, p.PublishedAt.Add(predictions.LiveWindow-liveReserve))
 			defer cancel()
 		}
-		snapshot, err := builder.Build(buildCtx, p)
+		snapshot, err := builder.BuildWithBarRetry(buildCtx, p, liveWindow)
 		if err != nil {
 			var retry *plancontext.RetryableBarError
 			if errors.As(err, &retry) {

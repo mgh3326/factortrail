@@ -72,8 +72,11 @@ type Snapshot struct {
 	MarketTemperature  Part `json:"market_temperature"`
 }
 
-// RetryableBarError marks a bar-read failure that must escape Build so a
-// mutation boundary (trade_plan_record) refuses to store a degraded snapshot.
+// RetryableBarError marks incomplete evidence that must escape Build while
+// its context is still live, so a mutation boundary (trade_plan_record) can
+// refuse to store a degraded snapshot when a retry may still be recorded.
+// Once the build deadline has expired the volume part is stored unavailable
+// instead; permanent source errors keep the same unavailable part.
 type RetryableBarError struct{ Err error }
 
 func (e *RetryableBarError) Error() string { return e.Err.Error() }
@@ -106,6 +109,13 @@ type Builder struct {
 
 // Build returns the snapshot of plan p as raw JSON.
 func (b Builder) Build(ctx context.Context, p predictions.TradePlan) (json.RawMessage, error) {
+	return b.BuildWithBarRetry(ctx, p, true)
+}
+
+// BuildWithBarRetry returns the snapshot of plan p; when allowRetry is false
+// (the live record window is already closed), typed bar retry errors become
+// an unavailable volume part so the plan can still be recorded.
+func (b Builder) BuildWithBarRetry(ctx context.Context, p predictions.TradePlan, allowRetry bool) (json.RawMessage, error) {
 	now := time.Now
 	if b.Now != nil {
 		now = b.Now
@@ -115,7 +125,7 @@ func (b Builder) Build(ctx context.Context, p predictions.TradePlan) (json.RawMe
 		return nil, err
 	}
 	s := Snapshot{Version: Version, AsOf: p.PublishedAt.UTC(), CapturedAt: now().UTC()}
-	volume, err := b.volume(ctx, sym, p.TF, p.PublishedAt.UTC())
+	volume, err := b.volume(ctx, sym, p.TF, p.PublishedAt.UTC(), allowRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -127,12 +137,15 @@ func (b Builder) Build(ctx context.Context, p predictions.TradePlan) (json.RawMe
 	return json.Marshal(s)
 }
 
-func (b Builder) volume(ctx context.Context, sym predictionscore.Symbol, tf string, asOf time.Time) (Part, error) {
+func (b Builder) volume(ctx context.Context, sym predictionscore.Symbol, tf string, asOf time.Time, allowRetry bool) (Part, error) {
 	if b.Bars == nil {
 		return Part{Unavailable: ReasonNoBars}, nil
 	}
 	bars, err := b.Bars(ctx, sym, tf, asOf, 21)
 	if err != nil {
+		if ctx.Err() != nil || !allowRetry {
+			return Part{Unavailable: ReasonNoBars}, nil
+		}
 		var retry *RetryableBarError
 		if errors.As(err, &retry) {
 			return Part{}, retry

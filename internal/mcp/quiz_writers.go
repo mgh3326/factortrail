@@ -122,7 +122,7 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 			if err != nil {
 				return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
 			}
-			return quizCitedChartRange(open, end, sourceStep, bars)
+			return quizCitedChartRange(open, end, sourceStep, bars, true)
 		}
 		bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, count)
 		if err != nil {
@@ -192,7 +192,7 @@ func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, klin
 		if err != nil {
 			return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
 		}
-		return quizCitedChartRange(open, end, sourceStep, bars)
+		return quizCitedChartRange(open, end, sourceStep, bars, false)
 	}
 	if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
 		return predictions.QuizBar{}, toolErr(codeNotConfigured, "the stored bar reader for "+sym.Exchange+" is not configured")
@@ -207,14 +207,20 @@ func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, klin
 	}), nil
 }
 
-func quizCitedChartRange(open, end time.Time, step time.Duration, answers map[time.Time]chartapi.Answer) (predictions.QuizBar, error) {
+func quizCitedChartRange(open, end time.Time, step time.Duration, answers map[time.Time]chartapi.Answer, strictIncomplete bool) (predictions.QuizBar, error) {
 	var out predictions.QuizBar
 	var low, high *big.Rat
 	lowText, highText := "", ""
 	for at := open; at.Before(end); at = at.Add(step) {
 		answer, ok := answers[at]
-		if !ok || answer.Err != nil || answer.Outcome == chartapi.Incomplete {
+		if !ok || answer.Err != nil {
 			return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
+		}
+		if answer.Outcome == chartapi.Incomplete {
+			if strictIncomplete {
+				return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
+			}
+			return predictions.QuizBar{}, nil
 		}
 		if answer.Outcome != chartapi.Confirmed {
 			return predictions.QuizBar{}, nil
