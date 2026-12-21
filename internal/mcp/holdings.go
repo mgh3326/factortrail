@@ -46,7 +46,7 @@ func registerHoldings(s *gmcp.Server, reader autotrader.HoldingsReader) {
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
 			Properties: map[string]*jsonschema.Schema{
-				"market": {Type: "string", Enum: []any{"kr", "us", "crypto"}, Default: []byte(`"kr"`)},
+				"market": {Type: "string", Enum: []any{"kr", "us", "crypto", "crypto_futures"}, Default: []byte(`"kr"`)},
 				"symbol": {Type: "string", Description: "조회할 종목 코드. 생략하면 모든 종목을 반환합니다."},
 			},
 			AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},

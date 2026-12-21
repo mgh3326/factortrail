@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
 func TestKRChartLoadsBrokerHoldingsSeparately(t *testing.T) {
@@ -58,7 +59,7 @@ func TestKRChartLoadsBrokerHoldingsSeparately(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	const holdingsPath = "/symbol/chart/holdings?symbol="
+	const holdingsPath = "/symbol/chart/holdings?market=kr&symbol="
 	gotLines := make(chan *httptest.ResponseRecorder, 1)
 	go func() { gotLines <- do(holdingsPath+"005930", operator) }()
 	select {
@@ -70,7 +71,7 @@ func TestKRChartLoadsBrokerHoldingsSeparately(t *testing.T) {
 	go func() { bars <- do("/symbol/chart?market=kr&symbol=005930&tf=1h", operator) }()
 	select {
 	case w := <-bars:
-		requireText(t, w.Body.String(), `data-holdings-url="/symbol/chart/holdings?symbol=005930"`, `class="muted chart-holdings-status"`)
+		requireText(t, w.Body.String(), `data-holdings-url="/symbol/chart/holdings?market=kr&amp;symbol=005930"`, `class="muted chart-holdings-status"`)
 		if w.Code != http.StatusOK || len(chartJSON(t, w.Body.String()).Bars) == 0 || requests.Load() != 1 {
 			t.Fatal("chart did not render independently of the pending AT holdings request")
 		}
@@ -119,5 +120,103 @@ func TestKRChartLoadsBrokerHoldingsSeparately(t *testing.T) {
 	service := do(holdingsPath+"005930", auth.Identity{Service: "board-reader"})
 	if service.Code != http.StatusNotFound || requests.Load() != before {
 		t.Fatal("service identity could access the private holdings endpoint")
+	}
+}
+
+func TestChartHoldingsMarketsSymbolsAndUnavailableState(t *testing.T) {
+	upstream := newChartUpstream(t)
+	var requested []string
+	futuresAvailable := false
+	upstream.Server.Override = func(w http.ResponseWriter, r *http.Request) {
+		market := r.URL.Query().Get("market")
+		requested = append(requested, market)
+		if r.URL.Path != "/trading/api/holdings" {
+			t.Errorf("unexpected AT path %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if market == "crypto_futures" {
+			if !futuresAvailable {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			fmt.Fprint(w, `{"market":"crypto_futures","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"binance","status":"ok","positions":[{"symbol":"BTCUSDT","side":"short","quantity":"0.12500000","average_cost":"98765.432100"}]}]}`)
+			return
+		}
+		body := map[string]string{
+			"us":     `{"market":"us","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"manual","status":"ok","positions":[{"symbol":"BRK.B","quantity":"9007199254740993.0100","average_cost":"1234567.8900"},{"symbol":"MISSING","quantity":"1","average_cost":null}]}]}`,
+			"crypto": `{"market":"crypto","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"upbit","status":"ok","positions":[{"symbol":"KRW-BTC","quantity":"1.00000000","average_cost":"98765.432100"},{"symbol":"BTCUSDT","quantity":"0.5","average_cost":"56789"}]}]}`,
+		}[market]
+		fmt.Fprint(w, body)
+	}
+	h := chartHandler(t, upstream, WithHoldings(chartProvider(t, upstream)))
+	operator := auth.Identity{Email: "operator@example.com"}
+	do := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("HX-Request", "true")
+		r = r.WithContext(auth.WithIdentity(r.Context(), operator))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	parse := func(w *httptest.ResponseRecorder) chartHoldingsResponse {
+		t.Helper()
+		var got chartHoldingsResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("response = %d %s", w.Code, w.Body.String())
+		}
+		return got
+	}
+	for _, tc := range []struct{ path, market, symbol, label string }{
+		{"/symbol/chart/holdings?market=us&symbol=BRK.B", "us", "BRK.B", "평단 1,234,567.89 · 9,007,199,254,740,993.01주 · 수동 기록"},
+		{"/symbol/chart/holdings?market=upbit&symbol=KRW-BTC", "crypto", "KRW-BTC", "평단 98,765.4321 · 1주"},
+	} {
+		got := parse(do(tc.path))
+		if requested[len(requested)-1] != tc.market || got.State != "complete" || len(got.Lines) != 1 || got.Lines[0].Label != tc.label {
+			t.Fatalf("%s requested=%v response=%+v", tc.path, requested, got)
+		}
+	}
+	classShares := parse(do("/symbol/chart/holdings?market=us&symbol=BRK-B"))
+	if classShares.State != "complete" || len(classShares.Lines) != 1 {
+		t.Fatalf("US class-share alias response = %+v", classShares)
+	}
+	binanceSpot := parse(do("/symbol/chart/holdings?market=binance&symbol=BTCUSDT"))
+	if requested[len(requested)-1] != "crypto" || binanceSpot.State != "complete" || len(binanceSpot.Lines) != 1 {
+		t.Fatalf("Binance spot response = %+v, requests=%v", binanceSpot, requested)
+	}
+	missing := parse(do("/symbol/chart/holdings?market=us&symbol=MISSING"))
+	if missing.State != "partial" || len(missing.Lines) != 0 || !strings.Contains(missing.Message, "평단선으로 표시할 수 없는") {
+		t.Fatalf("missing-average response = %+v", missing)
+	}
+	futures := parse(do("/symbol/chart/holdings?market=binance&product=futures&symbol=BTCUSDT"))
+	if requested[len(requested)-1] != "crypto_futures" || futures.State != "unavailable" || len(futures.Lines) != 0 {
+		t.Fatalf("futures 422 response = %+v, requests=%v", futures, requested)
+	}
+	futuresAvailable = true
+	futures = parse(do("/symbol/chart/holdings?market=binance&product=futures&symbol=BTCUSDT"))
+	if requested[len(requested)-1] != "crypto_futures" || futures.State != "complete" || len(futures.Lines) != 1 || !strings.Contains(futures.Lines[0].Label, "숏") {
+		t.Fatalf("futures side response = %+v, requests=%v", futures, requested)
+	}
+	page := do("/symbol/chart?market=us&symbol=BRK.B&tf=1d")
+	requireText(t, page.Body.String(), `data-holdings-url="/symbol/chart/holdings?market=us&amp;symbol=BRK.B"`)
+	page = do("/symbol/chart?market=upbit&symbol=KRW-BTC&tf=1d")
+	requireText(t, page.Body.String(), `data-holdings-url="/symbol/chart/holdings?market=upbit&amp;symbol=KRW-BTC"`)
+	if got := chartProductLink("binance", "futures_short", "BTCUSDT", "1h"); !strings.Contains(got, "product=futures") {
+		t.Fatalf("futures board chart link = %q", got)
+	}
+}
+
+func TestFuturesHoldingLineShowsPositionSideAndMissingAverageIsVisible(t *testing.T) {
+	side := "short"
+	result := autotrader.Holdings{Market: "crypto_futures", Accounts: []autotrader.HoldingAccount{{
+		Status: "ok", Positions: []autotrader.HoldingPosition{{Symbol: "BTCUSDT", Side: &side, Quantity: stringPtr("0.12500000"), AverageCost: stringPtr("98765.432100")}},
+	}}}
+	lines := holdingLines(result, "BTCUSDT")
+	if len(lines) != 1 || lines[0].Label != "평단 98,765.4321 · 0.125주 · 숏" {
+		t.Fatalf("futures lines = %+v", lines)
+	}
+	result.Accounts[0].Positions[0].AverageCost = nil
+	if lines := holdingLines(result, "BTCUSDT"); len(lines) != 0 || !hasUnplottableHolding(result, "BTCUSDT") {
+		t.Fatalf("missing average cost was not identified: lines=%+v", lines)
 	}
 }
