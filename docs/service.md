@@ -467,11 +467,13 @@ Table queries added here use schema-qualified names.
 ### Direct auto_trader reads (hk 9592)
 
 `FACTORTRAIL_AUTOTRADER_READS` picks the read path for the candidate-scoring,
-level-plan and strategy-registry reads: `http` (the default, the existing
-auto_trader HTTP clients) or `db` (read-only PostgreSQL through
-`FACTORTRAIL_BOARD_POSTGRES_DSN` as `factortrail_board_login`). In `db` mode the
-PostgreSQL DSN alone is sufficient; the Redis settings stay optional and still
-require all four direct-board-reader settings together. Each read runs in one
+level-plan and strategy-registry reads (the same switch hk 9591 uses for barlab
+result reads): `http` (the existing auto_trader HTTP clients) or `db` (read-only
+PostgreSQL through `FACTORTRAIL_BOARD_POSTGRES_DSN` as
+`factortrail_board_login`). Unset follows the board PostgreSQL configuration:
+`db` when `FACTORTRAIL_BOARD_POSTGRES_DSN` is set, else `http`; set `http`
+explicitly for rollback. The board PostgreSQL pool needs the complete direct
+board reader configuration (all four settings) as before. Each read runs in one
 `REPEATABLE READ READ ONLY` transaction with a 1500 ms statement timeout.
 
 | Read | `db` source |
@@ -494,13 +496,14 @@ therefore remain on HTTP: `mock_strategy_orders`, `kis_mock_signal_ledger`,
 `venue_symbol`, so a Binance USD-M symbol's display name is derived by removing
 its `USDT` suffix from the granted `venue_symbol`.
 
-한국어 요약: `FACTORTRAIL_AUTOTRADER_READS`를 `db`로 두면 후보 점수 회차 목록·상세·종목
-상세(보드·행 종류별 `derived_level_plan` 포함), 레벨 플랜 v2 최신 live 배치, 전략 레지스트리
-목록과 활동의 `planned_orders`·`level_plan_watch_reasons`를 `factortrail_board_login`의
-읽기 전용 PostgreSQL(`REPEATABLE READ READ ONLY`, 1500ms)로 읽습니다. 기본값은 `http`이며
-승인·일시정지·주문 요청 쓰기와 kr swing/signals, 그리고 위에 나열한 나머지 활동 원천은
-auto_trader HTTP에 남습니다. `db` 모드는 `FACTORTRAIL_BOARD_POSTGRES_DSN`만으로 켜지고,
-Redis 설정은 선택입니다.
+한국어 요약: `FACTORTRAIL_AUTOTRADER_READS`(hk 9591과 같은 스위치)를 `db`로 두거나
+설정을 비워 두고 보드 PostgreSQL 설정을 모두 채우면(PostgreSQL DSN이 있으면 기본 `db`)
+후보 점수 회차 목록·상세·종목 상세(보드·행 종류별 `derived_level_plan` 포함), 레벨 플랜 v2 최신
+live 배치, 전략 레지스트리 목록과 활동의 `planned_orders`·`level_plan_watch_reasons`를
+`factortrail_board_login`의 읽기 전용 PostgreSQL(`REPEATABLE READ READ ONLY`, 1500ms)로
+읽습니다. `http`로 명시하면 기존 auto_trader HTTP로 되돌립니다. 승인·일시정지·주문 요청 쓰기와
+kr swing/signals, 그리고 위에 나열한 나머지 활동 원천은 auto_trader HTTP에 남습니다. `db`
+모드에서도 보드 PostgreSQL 풀은 기존처럼 네 가지 직접 읽기 설정을 모두 필요로 합니다.
 
 ### 심볼 차트 데이터 출처
 

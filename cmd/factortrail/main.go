@@ -415,6 +415,14 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	if len(usages) > 0 && usages[0] != nil {
 		usage = usages[0]
 	}
+	if cfg.AutoTraderReads == "db" {
+		if cfg.BoardData.PostgresDSN == "" {
+			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
+		}
+		if boardRSI == nil {
+			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
+		}
+	}
 	if cfg.PublicHost != "" && !boardPublicHost.MatchString(cfg.PublicHost) {
 		return nil, errors.New("FACTORTRAIL_PUBLIC_HOST must be a bare host name with an optional port")
 	}
@@ -428,10 +436,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		return nil, err
 	}
 	source := scoringReads{http: httpScoring}
-	if cfg.AutotraderReads == config.AutotraderReadsDB {
-		if boardRSI == nil {
-			return nil, errors.New("direct auto_trader reads require the board PostgreSQL reader")
-		}
+	if cfg.AutoTraderReads == "db" {
 		source.db = boardRSI
 	}
 	refreshObserver := board.WithLatestRunRefreshObserver(func(ctx context.Context) (context.Context, func()) {
@@ -548,10 +553,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			return nil, strategyErr
 		}
 		var strategySource board.StrategySource = strategies
-		if cfg.AutotraderReads == config.AutotraderReadsDB {
-			if boardRSI == nil {
-				return nil, errors.New("direct auto_trader reads require the board PostgreSQL reader")
-			}
+		if cfg.AutoTraderReads == "db" {
 			strategySource = strategyReads{http: strategies, db: boardRSI}
 		}
 		opts = append(opts, board.WithStrategies(strategySource))
@@ -562,10 +564,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			return nil, orderErr
 		}
 		var orderSource board.OrderBoardSource = orders
-		if cfg.AutotraderReads == config.AutotraderReadsDB {
-			if boardRSI == nil {
-				return nil, errors.New("direct auto_trader reads require the board PostgreSQL reader")
-			}
+		if cfg.AutoTraderReads == "db" {
 			orderSource = orderBoardReads{http: orders, db: boardRSI}
 		}
 		opts = append(opts, board.WithOrderBoard(orderSource))
