@@ -29,10 +29,11 @@ func TestMockBackendForSelectsOnlyRetroDBWithPool(t *testing.T) {
 		db   *boarddata.Postgres
 		want bool
 	}{
-		"retro db with pool":      {config.Config{Profile: "retro", AutoTraderReads: "db"}, db, true},
-		"retro http rollback":     {config.Config{Profile: "retro", AutoTraderReads: "http"}, db, false},
-		"retro db without pool":   {config.Config{Profile: "retro", AutoTraderReads: "db"}, nil, false},
-		"board db with pool":      {config.Config{Profile: config.BoardProfile, AutoTraderReads: "db"}, db, false},
+		"retro db with pool":      {config.Config{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true}, db, true},
+		"retro implicit db":       {config.Config{Profile: "retro", AutoTraderReads: "db"}, db, false},
+		"retro http rollback":     {config.Config{Profile: "retro", AutoTraderReads: "http", AutoTraderReadsExplicit: true}, db, false},
+		"retro db without pool":   {config.Config{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true}, nil, false},
+		"board db with pool":      {config.Config{Profile: config.BoardProfile, AutoTraderReads: "db", AutoTraderReadsExplicit: true}, db, false},
 		"retro empty switch mode": {config.Config{Profile: "retro"}, db, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -61,14 +62,20 @@ func TestOpenBoardReadersRetroAndBoardStartup(t *testing.T) {
 		t.Fatalf("retro http rollback health = %d, want 200", rec.Code)
 	}
 
-	cfg = config.Config{Profile: "retro", AutoTraderReads: "db"}
+	cfg = config.Config{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true}
 	healthFn, closeReaders, db, err = openBoardReadersForTest(t, cfg)
-	defer closeReaders()
 	if err != nil || db != nil {
 		t.Fatalf("retro db without DSN = db:%v err:%v, want HTTP fallback", db, err)
 	}
 
 	cfg = config.Config{Profile: "retro", AutoTraderReads: "db", BoardData: config.BoardData{PostgresDSN: valid}}
+	healthFn, closeReaders, db, err = openBoardReadersForTest(t, cfg)
+	if err != nil || db != nil {
+		closeReaders()
+		t.Fatalf("retro implicit db default opened pool = db:%v err:%v, want HTTP fallback", db, err)
+	}
+
+	cfg = config.Config{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true, BoardData: config.BoardData{PostgresDSN: valid}}
 	healthFn, closeReaders, db, err = openBoardReadersForTest(t, cfg)
 	if err != nil || db == nil {
 		closeReaders()
@@ -97,6 +104,45 @@ func TestOpenBoardReadersRetroAndBoardStartup(t *testing.T) {
 	}
 }
 
+// An unset FACTORTRAIL_AUTOTRADER_READS still resolves to db for board direct
+// reads when the shared DSN is set, but retro mock tools must stay on AT HTTP
+// until activation is explicit; otherwise a rollout without the hk 9610 grants
+// silently moves both mock tools to source.* unknowns.
+func TestRetroImplicitAutoTraderReadsDoesNotActivateMockDB(t *testing.T) {
+	env := envMap(config.EnvBoardPostgresDSN + "=postgres://reader:synthetic@db.example.test/board")
+	cfg, err := config.Load([]string{"--dev", "--profile", "retro"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AutoTraderReads != "db" {
+		t.Fatalf("default mode = %q, want db for shared DSN resolution", cfg.AutoTraderReads)
+	}
+	_, closeReaders, db, err := openBoardReadersForTest(t, cfg)
+	if err != nil || db != nil {
+		closeReaders()
+		t.Fatalf("implicit mode opened pool = db:%v err:%v, want AT HTTP fallback", db, err)
+	}
+	closeReaders()
+	if got := mockBackendFor(cfg, &boarddata.Postgres{}); got != nil {
+		t.Fatalf("implicit mode selected DB mock backend %T", got)
+	}
+
+	explicit, err := config.Load([]string{"--dev", "--profile", "retro"},
+		envMap(config.EnvBoardPostgresDSN+"=postgres://reader:synthetic@db.example.test/board", config.EnvAutoTraderReads+"=db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, closeReaders, db, err = openBoardReadersForTest(t, explicit)
+	if err != nil || db == nil {
+		closeReaders()
+		t.Fatalf("explicit db mode = db:%v err:%v, want pool", db, err)
+	}
+	closeReaders()
+	if got := mockBackendFor(explicit, &boarddata.Postgres{}); got == nil {
+		t.Fatal("explicit db mode did not select the DB mock backend")
+	}
+}
+
 func TestPreflightMockReadsUsesRuntimeGrantCheck(t *testing.T) {
 	original := verifyMockReads
 	t.Cleanup(func() { verifyMockReads = original })
@@ -106,7 +152,7 @@ func TestPreflightMockReadsUsesRuntimeGrantCheck(t *testing.T) {
 		return errors.New("missing SELECT on review tables")
 	}
 	dsn := config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"}
-	cfg := config.Config{Profile: "retro", AutoTraderReads: "db", BoardData: dsn}
+	cfg := config.Config{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true, BoardData: dsn}
 	if err := preflightMockReads(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "missing SELECT") {
 		t.Fatalf("preflight error = %v, want missing SELECT", err)
 	}
@@ -114,9 +160,10 @@ func TestPreflightMockReadsUsesRuntimeGrantCheck(t *testing.T) {
 		t.Fatalf("preflight grant checks = %d, want 1", calls)
 	}
 	inactive := []config.Config{
-		{Profile: "retro", AutoTraderReads: "http", BoardData: dsn},
-		{Profile: "retro", AutoTraderReads: "db"},
-		{Profile: config.BoardProfile, AutoTraderReads: "db", BoardData: dsn},
+		{Profile: "retro", AutoTraderReads: "http", AutoTraderReadsExplicit: true, BoardData: dsn},
+		{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true},
+		{Profile: "retro", AutoTraderReads: "db", BoardData: dsn},
+		{Profile: config.BoardProfile, AutoTraderReads: "db", AutoTraderReadsExplicit: true, BoardData: dsn},
 	}
 	for _, cfg := range inactive {
 		if err := preflightMockReads(context.Background(), cfg); err != nil {
@@ -171,7 +218,7 @@ func TestRetroHealthUsesStaticHealth(t *testing.T) {
 }
 
 func TestRetroExplicitDBWithoutDSNFallsBackToHTTP(t *testing.T) {
-	cfg := config.Config{Profile: "retro", AutoTraderReads: "db"}
+	cfg := config.Config{Profile: "retro", AutoTraderReads: "db", AutoTraderReadsExplicit: true}
 	h, err := newHandler(context.Background(), cfg, slog.New(slog.DiscardHandler),
 		observe.NewMetrics(), nil, health, nil)
 	if err != nil || h == nil {
@@ -181,9 +228,10 @@ func TestRetroExplicitDBWithoutDSNFallsBackToHTTP(t *testing.T) {
 
 func TestRetroDBModeDoesNotCheckBoardBarlabReader(t *testing.T) {
 	cfg := config.Config{
-		Profile:         "retro",
-		AutoTraderReads: "db",
-		BoardData:       config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"},
+		Profile:                 "retro",
+		AutoTraderReads:         "db",
+		AutoTraderReadsExplicit: true,
+		BoardData:               config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"},
 	}
 	// A zero-value Postgres would make barlab.NewReader(...).Check panic or
 	// fail; the retro profile must not touch the barlab reader at all.
@@ -217,11 +265,12 @@ func TestCriterionResultsStayOnATHTTPWhenDBMockFails(t *testing.T) {
 	defer cancel()
 	dsn := config.BoardData{PostgresDSN: "postgres://reader:synthetic@db.example.test/board"}
 	retroCfg := config.Config{
-		Profile:         "retro",
-		AutoTraderReads: "db",
-		BoardData:       dsn,
-		PredictionsDSN:  predictionsDSN,
-		Upstream:        config.Upstream{BaseURL: upstream.URL, TokenFile: token},
+		Profile:                 "retro",
+		AutoTraderReads:         "db",
+		AutoTraderReadsExplicit: true,
+		BoardData:               dsn,
+		PredictionsDSN:          predictionsDSN,
+		Upstream:                config.Upstream{BaseURL: upstream.URL, TokenFile: token},
 	}
 	h, err := newHandler(ctx, retroCfg, slog.New(slog.DiscardHandler), observe.NewMetrics(), nil, health, &boarddata.Postgres{})
 	if err != nil || h == nil {

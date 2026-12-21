@@ -391,10 +391,11 @@ var criterionMockSource = func(upstream criterionresults.MockSource) criterionre
 }
 
 // mockBackendFor selects the PostgreSQL reader for only the two retro mock
-// tools when retro DB reads are active with a pool. HTTP rollback or no DSN
-// returns nil so the MCP server falls back to the configured AT upstream.
+// tools when retro DB reads are explicitly activated with a pool. HTTP
+// rollback, an unset switch or no DSN returns nil so the MCP server falls back
+// to the configured AT upstream.
 func mockBackendFor(cfg config.Config, db *boarddata.Postgres) mcp.MockRetro {
-	if cfg.Profile == "retro" && cfg.AutoTraderReads == "db" && db != nil {
+	if retroMockDBEnabled(cfg) && db != nil {
 		return db
 	}
 	return nil

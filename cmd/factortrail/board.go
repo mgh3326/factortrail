@@ -76,7 +76,7 @@ func health(w http.ResponseWriter, _ *http.Request) {
 // health.
 func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, func(), *boarddata.Postgres, error) {
 	if cfg.Profile != config.BoardProfile {
-		if cfg.Profile != "retro" || cfg.AutoTraderReads != "db" || cfg.BoardData.PostgresDSN == "" {
+		if !retroMockDBEnabled(cfg) || cfg.BoardData.PostgresDSN == "" {
 			return health, func() {}, nil, nil
 		}
 		db, err := boarddata.OpenPostgres(ctx, cfg.BoardData.PostgresDSN)
@@ -127,10 +127,18 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 	return boardDataHealth(postgresCheck, redisCheck), closeReaders, db, nil
 }
 
+// retroMockDBEnabled reports whether retro mock tools were explicitly
+// activated on PostgreSQL with FACTORTRAIL_AUTOTRADER_READS=db. An unset
+// switch follows the board PostgreSQL default for direct board reads but keeps
+// retro mock tools on the AT HTTP upstream until activation is deliberate.
+func retroMockDBEnabled(cfg config.Config) bool {
+	return cfg.Profile == "retro" && cfg.AutoTraderReadsExplicit && cfg.AutoTraderReads == "db"
+}
+
 // mockDBReadsActive reports whether the retro profile activates PostgreSQL mock
 // reads. Board criterion consumers stay on auto_trader HTTP.
 func mockDBReadsActive(cfg config.Config) bool {
-	return cfg.Profile == "retro" && cfg.AutoTraderReads == "db" && cfg.BoardData.PostgresDSN != ""
+	return retroMockDBEnabled(cfg) && cfg.BoardData.PostgresDSN != ""
 }
 
 // verifyMockReads is a package hook so preflight tests can fail without a
