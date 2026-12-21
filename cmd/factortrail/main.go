@@ -136,10 +136,9 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 			retroDB.Close()
 			previousClose()
 		}
-		boardRSI = retroDB
 	}
 	defer closeReaders()
-	handler, err := newHandler(ctx, cfg, log, metrics, errs, boardHealth, boardRSI, usage)
+	handler, err := newHandler(ctx, cfg, log, metrics, errs, boardHealth, boardRSI, retroDB, usage)
 	if err != nil {
 		return refuse(err)
 	}
@@ -259,13 +258,17 @@ func redactions(cfg config.Config) []string {
 // newHandler builds the MCP handler and, unless dev mode runs without Access
 // settings, the verifier that guards it. Tool calls and upstream calls are
 // counted in m; provider failures are reported to e (nil reports nothing).
-func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres, usages ...*collectionusage.Usage) (http.Handler, error) {
+var barlabCheck = func(ctx context.Context, reader *barlab.Reader) error {
+	return reader.Check(ctx)
+}
+
+func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *observe.Metrics, e *observe.Errors, boardHealth http.HandlerFunc, boardRSI, retroMockDB *boarddata.Postgres, usages ...*collectionusage.Usage) (http.Handler, error) {
 	usage := collectionusage.Default
 	if len(usages) > 0 && usages[0] != nil {
 		usage = usages[0]
 	}
 	var barlabReader *barlab.Reader
-	if cfg.AutoTraderReads == "db" {
+	if cfg.Profile == config.BoardProfile && cfg.AutoTraderReads == "db" {
 		if cfg.BoardData.PostgresDSN == "" {
 			return nil, errors.New(config.EnvBoardPostgresDSN + " is required when " + config.EnvAutoTraderReads + "=db")
 		}
@@ -274,7 +277,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		}
 		barlabReader = barlab.NewReader(boardRSI.Pool())
 		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err := barlabReader.Check(checkCtx)
+		err := barlabCheck(checkCtx, barlabReader)
 		cancel()
 		if err != nil {
 			barlabReader.Close()
@@ -318,7 +321,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
-	opts.MockRetro = mockBackendFor(cfg, boardRSI)
+	opts.MockRetro = mockBackendFor(cfg, retroMockDB)
 	if cfg.MinuteRequestToken != "" {
 		client, err := autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
 		if err != nil {
