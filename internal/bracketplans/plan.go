@@ -23,10 +23,11 @@ const (
 )
 
 var (
-	ErrInvalid  = errors.New("브래킷 계획 입력이 올바르지 않습니다.")
-	ErrNotFound = errors.New("브래킷 계획을 찾을 수 없습니다.")
-	ErrConflict = errors.New("계획 버전 또는 해시가 최신 계획과 일치하지 않습니다.")
-	ErrInactive = errors.New("취소되었거나 만료된 계획입니다.")
+	ErrInvalid            = errors.New("브래킷 계획 입력이 올바르지 않습니다.")
+	ErrNotFound           = errors.New("브래킷 계획을 찾을 수 없습니다.")
+	ErrConflict           = errors.New("계획 버전 또는 해시가 최신 계획과 일치하지 않습니다.")
+	ErrInactive           = errors.New("취소되었거나 만료된 계획입니다.")
+	ErrPickleLiveApproval = errors.New("pickle_live_approval_requires_confirmation_code")
 )
 
 type Entry struct {

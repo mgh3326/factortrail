@@ -53,7 +53,7 @@ func bracketPlanTools(store BracketPlanStore) []tool {
 		}},
 		{"bracket_plan_approve", func(s *gmcp.Server, _ Retro) {
 			addBracketPlanTool(s, "bracket_plan_approve",
-				"운영자가 canonical_plan을 확인하고 이 주문을 명시적으로 승인한 뒤에만 호출하세요. 해당 plan_id, plan_version, plan_sha256을 그대로 전달하세요.",
+				"모의계좌 계획의 canonical_plan을 운영자가 확인하고 이 주문을 명시적으로 승인한 뒤에만 호출하세요. 실계좌 계획은 보드에서 승인하세요. 해당 plan_id, plan_version, plan_sha256을 그대로 전달하세요.",
 				false, func(ctx context.Context, in bracketPlanApproveIn, actor string) (bracketplans.Approval, error) {
 					return store.ApproveBracketPlan(ctx, in.ID, in.Version, in.SHA256, actor, "pickle")
 				})
@@ -97,7 +97,8 @@ func addBracketPlanTool[In, Out any](s *gmcp.Server, name, description string, r
 		case err == nil:
 			return nil, out, nil
 		case errors.Is(err, bracketplans.ErrInvalid), errors.Is(err, bracketplans.ErrNotFound),
-			errors.Is(err, bracketplans.ErrConflict), errors.Is(err, bracketplans.ErrInactive):
+			errors.Is(err, bracketplans.ErrConflict), errors.Is(err, bracketplans.ErrInactive),
+			errors.Is(err, bracketplans.ErrPickleLiveApproval):
 			return nil, zero, err
 		default:
 			return nil, zero, errors.New("브래킷 계획 요청을 처리하지 못했습니다.")

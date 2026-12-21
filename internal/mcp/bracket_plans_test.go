@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,8 +15,9 @@ import (
 )
 
 type bracketPlanFake struct {
-	calls []string
-	plan  bracketplans.Plan
+	calls       []string
+	plan        bracketplans.Plan
+	approvalErr error
 }
 
 func (f *bracketPlanFake) SaveBracketPlan(_ context.Context, id string, _ int, terms bracketplans.Terms, actor string) (bracketplans.Review, error) {
@@ -32,6 +34,9 @@ func (f *bracketPlanFake) SaveBracketPlan(_ context.Context, id string, _ int, t
 
 func (f *bracketPlanFake) ApproveBracketPlan(_ context.Context, id string, version int, sha, actor, channel string) (bracketplans.Approval, error) {
 	f.calls = append(f.calls, "approve")
+	if f.approvalErr != nil {
+		return bracketplans.Approval{}, f.approvalErr
+	}
 	review, err := f.plan.ReviewForApproval()
 	if err != nil {
 		return bracketplans.Approval{}, err
@@ -103,6 +108,19 @@ func TestBracketPlanMCP(t *testing.T) {
 		review.Version != 1 || review.CanonicalPlan == "" || store.plan.CreatedBy != "operator:owner@example.com" ||
 		len(store.calls) != 1 || store.calls[0] != "create" {
 		t.Fatalf("create: %s, %v, calls %v", result.text(), err, store.calls)
+	}
+	approve["plan_id"], approve["plan_version"], approve["plan_sha256"] = review.ID, review.Version, review.SHA256
+	store.approvalErr = bracketplans.ErrPickleLiveApproval
+	if result := s.call(t, "bracket_plan_approve", approve); !result.IsError ||
+		!strings.Contains(result.text(), "pickle_live_approval_requires_confirmation_code") {
+		t.Fatalf("live refusal reason: %s", result.text())
+	}
+	store.approvalErr = nil
+	create["account"] = bracketplans.MockAccount
+	create["plan_id"] = "7a0bc181-5a55-40e6-b895-c4c32a868404"
+	result = s.call(t, "bracket_plan_create", create)
+	if err := json.Unmarshal(result.StructuredContent, &review); err != nil {
+		t.Fatalf("mock create: %s, %v", result.text(), err)
 	}
 	approve["plan_id"], approve["plan_version"], approve["plan_sha256"] = review.ID, review.Version, review.SHA256
 	result = s.call(t, "bracket_plan_approve", approve)
