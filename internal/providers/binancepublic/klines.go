@@ -1,4 +1,4 @@
-// Package binancepublic reads closed spot klines from Binance's public market
+// Package binancepublic reads closed spot and USD-M klines from Binance's public market
 // data API. It sends GET requests to one fixed host, follows no redirect,
 // sends no key and no account identifier, and returns prices as the exact
 // decimal strings the API gives.
@@ -66,19 +66,33 @@ type Kline struct {
 type Reader struct {
 	client *http.Client
 	base   string // scheme://host, overridable in tests only
+	path   string
 }
 
 // New returns a Reader for the public API.
-func New() *Reader { return newReader("https://"+Host, nil) }
+func New() *Reader { return newReader("https://"+Host, klinesPath, nil) }
+
+// NewUSDm returns a read-only reader for Binance USD-M futures klines.
+func NewUSDm() *Reader { return newReader("https://fapi.binance.com", usdmKlinesPath, nil) }
 
 // NewWithTransport is New with the HTTP transport replaced, so a test can
 // answer the request without a network. The host stays api.binance.com.
-func NewWithTransport(rt http.RoundTripper) *Reader { return newReader("https://"+Host, rt) }
+func NewWithTransport(rt http.RoundTripper) *Reader {
+	return newReader("https://"+Host, klinesPath, rt)
+}
+
+// NewUSDmWithTransport is NewUSDm with an injected transport for tests.
+func NewUSDmWithTransport(rt http.RoundTripper) *Reader {
+	return newReader("https://fapi.binance.com", usdmKlinesPath, rt)
+}
 
 // newReader builds a Reader for base. A nil transport uses the default one.
-func newReader(base string, rt http.RoundTripper) *Reader {
+const usdmKlinesPath = "/fapi/v1/klines"
+
+func newReader(base, path string, rt http.RoundTripper) *Reader {
 	return &Reader{
 		base: base,
+		path: path,
 		client: &http.Client{
 			Timeout:       requestBudget,
 			Transport:     rt,
@@ -128,7 +142,7 @@ func (r *Reader) ClosedRange(ctx context.Context, symbol, tf string, from, until
 }
 
 func (r *Reader) readClosed(ctx context.Context, q url.Values, step time.Duration, from, cutoff time.Time, count int) ([]Kline, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+klinesPath+"?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+r.path+"?"+q.Encode(), nil)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
