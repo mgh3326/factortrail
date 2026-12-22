@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"fmt"
 	"math/big"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -283,17 +285,17 @@ func screen(rows []tradeRow, plans []plan, quotes []quote) error {
 		if slices.Contains(ids, normalizeID(row.symbol)) {
 			return refuse("trades", row.line, "symbol")
 		}
-		if mentions(row.name, ids, accounts) {
+		if mentions(row.name, withoutLatinNumbers(row.name), ids, accounts) {
 			return refuse("trades", row.line, "name")
 		}
 	}
 	for _, p := range plans {
-		if mentions(p.reason, ids, accounts) {
+		if mentions(p.reason, p.reason, ids, accounts) {
 			return refuse("plan", p.line, "unfilled_reason")
 		}
 	}
 	for _, q := range quotes {
-		if mentions(q.source, ids, accounts) {
+		if mentions(q.source, withoutDates(q.source), ids, accounts) {
 			return refuse("prices", q.line, "source")
 		}
 	}
@@ -301,27 +303,73 @@ func screen(rows []tradeRow, plans []plan, quotes []quote) error {
 }
 
 // mentions reports whether text holds one of the identifiers whatever the
-// separators, a number that is one of them without its leading zeros, or a long
-// piece of an account number.
-func mentions(text string, ids, accounts []string) bool {
+// separators, or a long piece of an account number. The numbers of bare are also
+// compared with the identifiers without their leading zeros; the caller leaves
+// out of bare the digits that are part of something else.
+func mentions(text, bare string, ids, accounts []string) bool {
 	flat := normalizeID(text)
-	folded := strings.Map(foldDigit, text)
-	// Read numbers both as written and with grouping marks removed.
-	joined := strings.NewReplacer("-", "", ",", "", ".", "", " ", "").Replace(folded)
-	notDigit := func(r rune) bool { return r < '0' || r > '9' }
-	numbers := append(strings.FieldsFunc(folded, notDigit), strings.FieldsFunc(joined, notDigit)...)
+	bareNumbers := numbersIn(bare)
 	for _, id := range ids {
 		if strings.Contains(flat, id) {
 			return true
 		}
 		short := strings.TrimLeft(id, "0")
-		if len(short) >= minIDLen && slices.ContainsFunc(numbers, func(n string) bool { return strings.TrimLeft(n, "0") == short }) {
+		if len(short) >= minIDLen && slices.ContainsFunc(bareNumbers, func(n string) bool { return strings.TrimLeft(n, "0") == short }) {
 			return true
 		}
 	}
-	return slices.ContainsFunc(numbers, func(n string) bool {
+	return slices.ContainsFunc(numbersIn(text), func(n string) bool {
 		return len(n) >= accountPartLen && slices.ContainsFunc(accounts, func(a string) bool { return strings.Contains(a, n) })
 	})
+}
+
+// numbersIn returns the numbers of text, read both as written and with grouping
+// marks removed.
+func numbersIn(text string) []string {
+	folded := strings.Map(foldDigit, text)
+	joined := strings.NewReplacer("-", "", ",", "", ".", "", " ", "").Replace(folded)
+	notDigit := func(r rune) bool { return r < '0' || r > '9' }
+	return append(strings.FieldsFunc(folded, notDigit), strings.FieldsFunc(joined, notDigit)...)
+}
+
+// latinNumber finds a number written straight after a Latin letter.
+var latinNumber = regexp.MustCompile(`[A-Za-z][0-9]+`)
+
+// withoutLatinNumbers replaces each such number, as in the product name TDF2050,
+// by a mark that no number is read across. What follows the number is not looked
+// at.
+func withoutLatinNumbers(text string) string {
+	return latinNumber.ReplaceAllLiteralString(strings.Map(foldDigit, text), "|")
+}
+
+// datePattern finds YYYY-MM-DD, YYYY.MM.DD and YYYY/MM/DD.
+var datePattern = regexp.MustCompile(`[0-9]{4}(-[0-9]{2}-|\.[0-9]{2}\.|/[0-9]{2}/)[0-9]{2}`)
+
+// withoutDates replaces each full calendar date, a real day with no digit on
+// either side, by a mark that no number is read across.
+func withoutDates(text string) string {
+	folded := strings.Map(foldDigit, text)
+	digitAt := func(i int) bool { return i >= 0 && i < len(folded) && folded[i] >= '0' && folded[i] <= '9' }
+	var out strings.Builder
+	end := 0
+	for from := 0; ; {
+		m := datePattern.FindStringIndex(folded[from:])
+		if m == nil {
+			break
+		}
+		start, stop := from+m[0], from+m[1]
+		d := folded[start:stop]
+		if _, err := time.Parse(time.DateOnly, d[:4]+"-"+d[5:7]+"-"+d[8:]); err != nil || digitAt(start-1) || digitAt(stop) {
+			// A real date can start inside a run that is not one.
+			from = start + 1
+			continue
+		}
+		out.WriteString(folded[end:start])
+		out.WriteByte('|')
+		from, end = stop, stop
+	}
+	out.WriteString(folded[end:])
+	return out.String()
 }
 
 // foldDigit turns a full-width digit into its ASCII form.

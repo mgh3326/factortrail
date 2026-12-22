@@ -209,6 +209,61 @@ func TestIdentifierInCopiedTextIsRefused(t *testing.T) {
 	}
 }
 
+// A product name or a date can hold the digits of an order ID without its
+// leading zeros; neither was typed in as an identifier.
+func TestDigitsOfNameOrDateAreNotAnOrderID(t *testing.T) {
+	const trade = "999-01-234567,0000002050,2026-12-01,09:00:00,005930,삼성전자,buy,2,1,70000,0,0\n"
+	dated := strings.Replace(trade, "0000002050", "0000002026", 1)
+	cases := map[string]struct{ trades, prices, want string }{
+		"name":                              {trades: strings.Replace(trade, "삼성전자", "KODEX TDF2050액티브", 1), want: "KODEX TDF2050액티브"},
+		"dotted date":                       {trades: dated, prices: "005930,71000,KRX 2026.12.04,2026-12-04\n", want: "KRX 2026.12.04"},
+		"dashed date":                       {trades: dated, prices: "005930,71000,KRX 2026-12-04,2026-12-04\n", want: "KRX 2026-12-04"},
+		"slashed date in full-width digits": {trades: dated, prices: "005930,71000,KRX ２０２６/１２/０４ 종가,2026-12-04\n", want: "KRX ２０２６/１２/０４ 종가"},
+		"grouped after a Latin letter":      {trades: strings.Replace(trade, "삼성전자", "\"KODEX TDF2,050액티브\"", 1), want: "KODEX TDF2,050액티브"},
+		// The date starts inside an earlier run of the same shape.
+		"date after digit groups": {trades: dated, prices: "005930,71000,9999-99-2026.12.04,2026-12-04\n", want: "9999-99-2026.12.04"},
+	}
+	for name, c := range cases {
+		html, data, err := run(c.trades, "", c.prices)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		} else if !strings.Contains(html, c.want) || !strings.Contains(data, c.want) {
+			t.Errorf("%s: a report lacks %q", name, c.want)
+		}
+	}
+}
+
+func TestIdentifierNextToNameOrDateDigitsIsRefused(t *testing.T) {
+	const trade = "999-01-234567,0000002050,2026-12-01,09:00:00,005930,삼성전자,buy,2,1,70000,0,0\n"
+	dated := strings.Replace(trade, "0000002050", "0000002026", 1)
+	price := func(source string) string { return "005930,71000,\"" + source + "\",2026-12-04\n" }
+	cases := map[string]struct{ trades, plan, prices, column string }{
+		"full order ID in name": {trades: strings.Replace(trade, "삼성전자", "삼성전자 0000002050", 1), column: "name"},
+		"account part in name":  {trades: strings.Replace(trade, "삼성전자", "삼성전자 99901234", 1), column: "name"},
+		// In a name only a number straight after a Latin letter is let through.
+		"short order in name":      {trades: strings.Replace(trade, "삼성전자", "삼성전자 주문 2050", 1), column: "name"},
+		"labelled order in name":   {trades: strings.Replace(trade, "삼성전자", "주문번호2050", 1), column: "name"},
+		"spaced year in name":      {trades: strings.Replace(trade, "삼성전자", "TIGER TDF 2050", 1), column: "name"},
+		"grouped after a space":    {trades: strings.Replace(trade, "삼성전자", "\"TIGER TDF 2,050\"", 1), column: "name"},
+		"Latin letter after order": {trades: strings.Replace(trade, "삼성전자", "삼성전자 2050ETF", 1), column: "name"},
+		"short order in source":    {trades: trade, prices: price("주문 2050"), column: "source"},
+		"unreal date":              {trades: dated, prices: price("2026.13.40"), column: "source"},
+		"mixed separators":         {trades: dated, prices: price("2026.12-04"), column: "source"},
+		"digit after date":         {trades: dated, prices: price("2026.12.041"), column: "source"},
+		"lone year":                {trades: dated, prices: price("KRX 2026"), column: "source"},
+		"grouped outside a date":   {trades: trade, prices: price("KRX 2026.12.04 주문 2,050"), column: "source"},
+		// The account rule still reads a date as digits.
+		"account part as a date": {trades: strings.Replace(trade, "999-01-234567", "20261204-01", 1), prices: price("KRX 2026.12.04"), column: "source"},
+		"short order in reason":  {trades: trade, plan: "999-01-234567,2026-12-01,0000002050,70000,2050\n", column: "unfilled_reason"},
+	}
+	for name, c := range cases {
+		_, _, err := run(c.trades, c.plan, c.prices)
+		if err == nil || !strings.Contains(err.Error(), "column "+c.column+" holds an account number or order ID") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
 func TestOrderNumberReusedOnAnotherDayIsAnotherOrder(t *testing.T) {
 	_, data, err := run("1111,0001,2026-12-01,09:00:00,005930,A,buy,1,1,100,0,0\n"+
 		"1111,0001,2026-12-02,09:00:00,005930,A,buy,1,1,200,0,0\n"+
