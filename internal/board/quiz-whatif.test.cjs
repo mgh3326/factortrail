@@ -216,6 +216,10 @@ function run(seeds, {stored = {}, plans = [], forms = [], throwingStorage = fals
 }
 
 const prices = (entry, stop, tp1, tp2 = "") => ({entry, stop, tp1, tp2});
+const sliderRanges = (p) => ["entry", "stop", "tp1", "tp2"].map((name) => {
+  const s = p.slider(name);
+  return [s.min, s.max, s.step];
+});
 
 test("the verdict follows R to the first target: skip below 1.5, ideal from 2 to 3", () => {
   const {judge} = run([seed()]).rules();
@@ -433,4 +437,74 @@ test("the quiz updates sizing from free risk input and clears the accepted value
   assert.equal(panel.size(), "위험 비율은 5%를 초과할 수 없습니다.");
   assert.equal(percentages.textContent, "");
   assert.equal(warning.hidden, true);
+});
+
+test("slider input at the maximum holds every slider's range until change", () => {
+  const page = run([seed()]);
+  const p = page.panel();
+  const slider = p.slider("stop");
+  for (let i = 0; i < 3; i++) {
+    const before = sliderRanges(p);
+    slider.value = slider.max;
+    slider.fire("input");
+    assert.deepEqual(sliderRanges(p), before, "input " + (i + 1));
+    assert.equal(Number(p.text("stop").value), Number(slider.value), "input " + (i + 1));
+  }
+  const value = p.text("stop").value;
+  slider.fire("change");
+  const typed = run([seed()]).panel();
+  typed.type("stop", value);
+  assert.deepEqual(sliderRanges(p), sliderRanges(typed));
+});
+
+test("slider input at the minimum holds every slider's range until change", () => {
+  const page = run([seed()]);
+  const p = page.panel();
+  const slider = p.slider("stop");
+  for (let i = 0; i < 3; i++) {
+    const before = sliderRanges(p);
+    slider.value = slider.min;
+    slider.fire("input");
+    assert.deepEqual(sliderRanges(p), before, "input " + (i + 1));
+    assert.equal(Number(p.text("stop").value), Number(slider.value), "input " + (i + 1));
+  }
+  const value = p.text("stop").value;
+  slider.fire("change");
+  const typed = run([seed()]).panel();
+  typed.type("stop", value);
+  assert.deepEqual(sliderRanges(p), sliderRanges(typed));
+});
+
+test("an account input keeps the revealed key's box and sizes with the new account", async () => {
+  const key = {item: 3, from_t: 5 * HOUR, entry: "2200", stop: "2100", tp1: "2300", r: "1", decision: "진입"};
+  const page = run([seed({draft: false, entry: "2200", stop: "2100", tp1: "2300"})], {plans: [key]});
+  const p = page.panel();
+  assert.ok(page.boxes().labels.includes("R 1 · 진입"));
+  p.account().value = "25,000";
+  p.account().fire("input");
+  await page.settle();
+  assert.ok(page.boxes().labels.includes("R 1 · 진입"), page.boxes().labels.join());
+  assert.ok(!page.boxes().labels.includes("R 1 · 가정"));
+  assert.equal(page.posted.at(-1).body.get("account"), "25000");
+  assert.equal(p.size(), "수량 문장 2200/25000");
+
+  p.pick("stop", "2186.51");
+  assert.ok(page.boxes().labels.includes("R 7.41 · 가정"));
+  p.account().value = "30,000";
+  p.account().fire("input");
+  await page.settle();
+  assert.ok(page.boxes().labels.includes("R 7.41 · 가정"), page.boxes().labels.join());
+  assert.ok(!page.boxes().labels.includes("R 1 · 진입"));
+  assert.equal(page.posted.at(-1).body.get("account"), "30000");
+});
+
+test("an account input keeps an unrevealed panel's box on the chart", async () => {
+  const page = run([seed({stop: "2186.51", tp1: "2260"})]);
+  const p = page.panel();
+  assert.ok(page.boxes().labels.includes("R 4.25 · 가정"));
+  p.account().value = "25,000";
+  p.account().fire("input");
+  await page.settle();
+  assert.ok(page.boxes().labels.includes("R 4.25 · 가정"), page.boxes().labels.join());
+  assert.equal(page.posted.at(-1).body.get("account"), "25000");
 });
