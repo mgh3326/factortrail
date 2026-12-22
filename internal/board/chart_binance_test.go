@@ -208,9 +208,22 @@ window.addEventListener('error', (event) => {
     event.message + ' at ' + event.filename + ':' + event.lineno + ':' + event.colno;
 });
 const drawn = new WeakMap();
+const histograms = new WeakMap();
 Object.defineProperty(window, 'LightweightCharts', {configurable: true, set(library) {
   const instrumented = {...library, createChart(holder, options) {
     const chart = library.createChart(holder, options);
+    if (holder.matches('.chart-pane-canvas')) {
+      const addHistogram = chart.addHistogramSeries.bind(chart);
+      chart.addHistogramSeries = (opts) => {
+        const series = addHistogram(opts);
+        const setData = series.setData.bind(series);
+        series.setData = (data) => {
+          setData(data);
+          histograms.set(holder, data);
+        };
+        return series;
+      };
+    }
     if (!holder.matches('.chart-canvas')) return chart;
     const evidence = {lines: [], markers: [], target: false};
     drawn.set(holder, evidence);
@@ -266,6 +279,18 @@ function overlaysDrawn(root) {
   return data.channel.lines.every((l) => lineAt(l.label, l.t2, l.y2)) &&
     data.fib.some((f) => f.levels.every((l) => lineAt(l.title, f.from_t, l.y)));
 }
+function positioningDrawn(root) {
+  if (!root) return false;
+  const freshBar = Date.UTC(2026, 11, 13, 19) / 1000;
+  const staleBar = Date.UTC(2026, 11, 13, 18) / 1000;
+  return [['펀딩 요율 (%)', 0.01], ['미결제약정', 1000]].every(([label, value]) => {
+    const canvas = root.querySelector('.chart-pane-canvas[aria-label="' + label + '"]');
+    const points = histograms.get(canvas);
+    return points?.length === 1 &&
+      points.some((p) => p.time === freshBar && p.value === value) &&
+      !points.some((p) => p.time === staleBar && p.value != null);
+  });
+}
 let switched = false;
 const probe = setInterval(() => {
   const root = document.querySelector('#symbol-chart[data-market="binance"]');
@@ -282,6 +307,8 @@ const probe = setInterval(() => {
   const panes = root.querySelector('.chart-panes')?.textContent || '';
   const ohlc = root.querySelector('.chart-ohlc')?.textContent || '';
   if (!panes.includes('마지막 수신 12-14 04:59 KST') || !panes.includes('수신 12-14 05:29 KST') || !panes.includes('0.02') ||
+      !panes.includes('관측 12-14 05:28 KST') || !panes.includes('관측 12-14 05:10 KST') ||
+      !panes.includes('오래된 값') || !positioningDrawn(root) ||
       !panes.includes('1,234') || panes.includes('조회 중') || panes.includes('종목 수급') ||
       !ohlc.includes('고 117 저 111 종 116') || !root.querySelector('.chart-fib-toggle') ||
       !overlaysDrawn(root)) return;
@@ -309,6 +336,7 @@ setTimeout(() => {
     '; library=' + !!window.LightweightCharts + '; canvas=' + root?.querySelectorAll('canvas').length +
     '; legend=' + root?.querySelector('.chart-ohlc')?.textContent +
     '; panes=' + root?.querySelector('.chart-panes')?.textContent +
+    '; positioning histograms=' + positioningDrawn(root) +
     '; overlays=' + (drawn.get(root?.querySelector('.chart-canvas'))?.target ?? 'missing') + '; switched=' + switched;
 }, 2500);
 `
@@ -329,8 +357,8 @@ func (f binancePositioningFixture) BinancePositioning(_ context.Context, symbol 
 	return []BinancePositioningPoint{
 		{BarTime: opens[last-1].Unix(), Metric: "funding_settlement_rate", Value: "0.0001", Event: historicalReceipt, Received: historicalReceipt},
 		{BarTime: opens[last-1].Unix(), Metric: "open_interest", Value: "1000", Event: historicalReceipt, Received: historicalReceipt},
-		{Metric: "funding_settlement_rate", Value: "0.0002", Event: liveReceipt, Received: liveReceipt},
-		{Metric: "open_interest", Value: "1234", Event: liveReceipt, Received: liveReceipt},
+		{Metric: "funding_settlement_rate", Value: "0.0002", Event: f.now.Add(-2 * time.Minute), Received: liveReceipt},
+		{Metric: "open_interest", Value: "1234", Event: f.now.Add(-20 * time.Minute), Received: liveReceipt},
 	}, nil
 }
 
@@ -394,6 +422,61 @@ func TestBinancePositioningResolvesStoredObservations(t *testing.T) {
 			pane.Series[0].Points[0].Value == nil || *pane.Series[0].Points[0].Value != want {
 			t.Fatalf("unexpected observation: %+v", pane)
 		}
+	}
+}
+
+type liveBinancePositioning []BinancePositioningPoint
+
+func (p liveBinancePositioning) BinancePositioning(context.Context, string, []time.Time, []time.Time) ([]BinancePositioningPoint, error) {
+	return p, nil
+}
+
+func TestBinancePositioningLiveSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name, metric, value string
+		age                 time.Duration
+		pane                int
+		wantValue           float64
+		stale               bool
+	}{
+		{name: "no observation"},
+		{name: "fresh premium fallback", metric: "funding_rate", value: "0.0004", age: 9 * time.Hour, wantValue: 0.04},
+		{name: "stale funding", metric: "funding_settlement_rate", value: "0.0002", age: 9*time.Hour + time.Second, wantValue: 0.02, stale: true},
+		{name: "OI at limit", metric: "open_interest", value: "1234", age: 15 * time.Minute, pane: 1, wantValue: 1234},
+		{name: "stale OI received just now", metric: "open_interest", value: "1234", age: 15*time.Minute + time.Second, pane: 1, wantValue: 1234, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source liveBinancePositioning
+			if tc.metric != "" {
+				source = make(liveBinancePositioning, 1)
+			}
+			h, now := binanceGapFixture(t, WithBinancePositioning(source))
+			event, receipt := now.Add(-tc.age), now.Add(-time.Second)
+			if len(source) != 0 {
+				source[0] = BinancePositioningPoint{Metric: tc.metric, Value: tc.value, Event: event, Received: receipt}
+			}
+			body := request(t, h, "GET", "/symbol/chart/data"+binanceChartQuery+"1h&panels=context", false, 200)
+			var response chartContextResponse
+			if err := json.Unmarshal([]byte(body), &response); err != nil {
+				t.Fatal(err)
+			}
+			if len(response.Panes) != 2 {
+				t.Fatalf("want two positioning panes: %s", body)
+			}
+			for i, pane := range response.Panes {
+				if tc.metric == "" || i != tc.pane {
+					if pane.Live != nil {
+						t.Fatalf("unexpected live observation: %s", body)
+					}
+					continue
+				}
+				if pane.Live == nil || pane.Live.Value != tc.wantValue || !pane.Live.Observed.Equal(event) ||
+					!pane.Live.Received.Equal(receipt) || pane.Live.Stale != tc.stale {
+					t.Fatalf("unexpected live observation: %s", body)
+				}
+				requireText(t, body, fmt.Sprintf(`"stale":%t`, tc.stale))
+			}
+		})
 	}
 }
 
