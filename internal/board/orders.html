@@ -75,6 +75,6 @@
   {{end}}
 {{end}}
 {{end}}
-{{if or .First .Next}}<nav class="order-pages" aria-label="주문·체결 페이지">{{with .First}}<a href="{{.}}">처음</a>{{end}}{{with .Next}}<a href="{{.}}">{{if eq $.Mode "paper"}}이전 결과{{else}}다음 결과{{end}}</a>{{end}}</nav>{{end}}
+{{if or .First .Next .Oldest}}<nav class="order-pages" aria-label="주문·체결 페이지">{{with .First}}<a href="{{.}}">{{if eq $.Mode "paper"}}최신 결과{{else}}처음{{end}}</a>{{end}}{{with .Next}}<a href="{{.}}">{{if eq $.Mode "paper"}}이전 결과{{else}}다음 결과{{end}}</a>{{end}}{{with .Oldest}}<a href="{{.}}">가장 오래된 결과</a>{{end}}</nav>{{end}}
 {{template "end"}}
 {{end}}
