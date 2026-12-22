@@ -2228,6 +2228,10 @@
             if (details) details.open = true;
           });
         }
+        if (typeof poll.scores_html === 'string') {
+          const scores = root.querySelector('.chart-prediction-scores-slot');
+          if (scores) scores.innerHTML = poll.scores_html;
+        }
         // Only the live part of each position is swapped; its forms are left alone.
         Object.keys(poll.positions || {}).forEach((id) => {
           const el = root.querySelector('[data-pos-live="' + id + '"]');

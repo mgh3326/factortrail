@@ -49,6 +49,9 @@ func (s server) listPredictions(ctx context.Context, v *chartView, market, symbo
 	defer stage.End()
 	rows, err := s.predictions.List(ctx, predictions.Filter{Symbol: sym, Limit: predictions.MaxListLimit})
 	if err != nil {
+		if ctx.Err() != nil {
+			v.ScoresFailed = true
+		}
 		v.Notes = append(v.Notes, "예측을 불러오지 못했습니다")
 		return nil
 	}

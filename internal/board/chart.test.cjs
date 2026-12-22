@@ -30,7 +30,7 @@ function stub(calls, path = [], timeScale = {}) {
 
 // runChart starts the chart on one fixture and returns what it did: the calls
 // it made on the chart library, and the listeners it put on the chart holder.
-function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], liquidity = [], sweeps = [], higher = null, toggles = {}, status = null, timeScale = {}, bars, tf = "1h", width = 800} = {}) {
+function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], liquidity = [], sweeps = [], higher = null, toggles = {}, status = null, timeScale = {}, bars, tf = "1h", width = 800, slot = null, pollFields = {}} = {}) {
   const timers = [];
   const calls = [];
   const LW = stub(calls, ["LW"], timeScale);
@@ -58,7 +58,8 @@ function runChart({pattern = null, phone = false, practice = false, channel = nu
   };
   const root = {
     querySelector: (sel) => ({
-      ".chart-canvas": holder, ".chart-data": seed, ".chart-status-slot": status, ...toggles,
+      ".chart-canvas": holder, ".chart-data": seed, ".chart-status-slot": status,
+      ".chart-prediction-scores-slot": slot, ...toggles,
       ".chart-practice-form": practice ? practiceForm : null,
     })[sel] ?? null,
     querySelectorAll: () => [],
@@ -79,7 +80,7 @@ function runChart({pattern = null, phone = false, practice = false, channel = nu
     LightweightCharts: LW,
     getComputedStyle: () => ({getPropertyValue: () => ""}),
     setInterval: (fn) => { timers.push(fn); return 0; },
-    fetch: async () => ({ok: true, json: async () => ({data, status_html: "<p></p>", read_at: ""})}),
+    fetch: async () => ({ok: true, json: async () => ({data, status_html: "<p></p>", read_at: "", ...pollFields})}),
     setTimeout,
     clearInterval() {},
     Intl,
@@ -210,6 +211,20 @@ test("a poll keeps each expander the operator opened", async () => {
   }
 });
 
+
+test("a poll swaps the prediction scores slot whenever scores_html is a string", async () => {
+  const cases = [
+    {name: "replaces the slot", fields: {scores_html: '<div class="chart-scores">new</div>'}, initial: '<div class="chart-scores">old</div>', want: '<div class="chart-scores">new</div>'},
+    {name: "empties the slot", fields: {scores_html: ""}, initial: '<div class="chart-scores">old</div>', want: ""},
+    {name: "keeps the slot without the field", fields: {}, initial: '<div class="chart-scores">old</div>', want: '<div class="chart-scores">old</div>'},
+  ];
+  for (const {name, fields, initial, want} of cases) {
+    const slot = {innerHTML: initial};
+    const {poll} = runChart({status: statusPanel(), slot, pollFields: fields});
+    await poll();
+    assert.equal(slot.innerHTML, want, name);
+  }
+});
 
 test("only a validated channel uses normal boundary styling", () => {
   const lines = [{kind: "upper", t1: 100, t2: 200, y1: 3, y2: 4, label: "upper"}];
