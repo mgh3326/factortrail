@@ -124,7 +124,6 @@ func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ctx = context.WithValue(ctx, firstEventKey{}, func() {
 				sampled.Do(func() {
 					h.boardSample(label, sw, tr, start)
-					h.metrics.observeHTTP(label, sw.status, time.Since(start), sw.bytes)
 				})
 			})
 		}
@@ -171,9 +170,7 @@ func (h *instrumented) done(label string, sw *statusWriter, tr *requestTrace, st
 		tr.tx.Status = sentry.HTTPtoSpanStatus(sw.status)
 		tr.tx.Finish()
 	}
-	if !h.board || sw.Header().Get("Content-Type") != "text/event-stream" {
-		h.metrics.observeHTTP(label, sw.status, time.Since(start), sw.bytes)
-	}
+	h.metrics.observeHTTP(label, sw.status, time.Since(start), sw.bytes)
 }
 
 // requestID returns the client's id when it has a plain token shape, and a

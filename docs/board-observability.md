@@ -22,6 +22,12 @@ produces:
   `factortrail_request_stage_duration_seconds` sample per stage;
 - the response headers `X-Request-Id` and `Server-Timing`.
 
+`/events` is a stream: it enters the three HTTP series above once, when the
+stream closes, with the final status, its whole duration and every byte
+written. The board summary (`factortrail_board_route_seconds`) still samples at
+the first application event and not for a stream that closes without one; the
+first event time is in `factortrail_board_route_seconds` only.
+
 A client can send its own `X-Request-Id` (8 to 64 letters, digits or hyphens)
 to find its request later. Any other value is replaced by a generated id.
 

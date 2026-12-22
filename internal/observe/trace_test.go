@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -371,4 +372,143 @@ func TestBoardStreamCountsOnlyFirstEvent(t *testing.T) {
 	if !strings.Contains(count(), total) {
 		t.Fatal("stream emitted more or fewer than one sample")
 	}
+}
+
+func promSeriesValue(body, series string) (float64, bool) {
+	prefix := series + " "
+	for line := range strings.SplitSeq(body, "\n") {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			v, err := strconv.ParseFloat(strings.TrimSpace(rest), 64)
+			if err != nil {
+				return 0, false
+			}
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func requirePromValue(t *testing.T, body, series string, want float64) {
+	t.Helper()
+	got, ok := promSeriesValue(body, series)
+	if !ok || got != want {
+		t.Errorf("%s = %v (present %v), want %v\n%s", series, got, ok, want, body)
+	}
+}
+
+func requirePromAbsent(t *testing.T, body, series string) {
+	t.Helper()
+	if got, ok := promSeriesValue(body, series); ok {
+		t.Errorf("%s present with %v, want no sample", series, got)
+	}
+}
+
+// Every stream enters the three HTTP series once when it closes, with the
+// final status, whole duration and all bytes written. The board summary still
+// samples at the first event only.
+func TestBoardStreamHTTPMetricsAtClose(t *testing.T) {
+	const (
+		connected = ": connected\n\n"
+		heartbeat = ": heartbeat\n\n"
+		event     = "event: run\ndata: {}\n\n"
+		trailing  = ": trailing\n\n"
+	)
+	for _, tc := range []struct {
+		name       string
+		method     string
+		write      func(t *testing.T, w http.ResponseWriter, r *http.Request, m *observe.Metrics)
+		wantBytes  int
+		wantSample bool
+	}{
+		{
+			name:   "head",
+			method: http.MethodHead,
+			write: func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ *observe.Metrics) {
+				w.Header().Set("Content-Type", "text/event-stream")
+			},
+			wantBytes: 0,
+		},
+		{
+			name:   "comments and heartbeat only",
+			method: http.MethodGet,
+			write: func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ *observe.Metrics) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, connected)
+				_ = http.NewResponseController(w).Flush()
+				fmt.Fprint(w, heartbeat)
+				_ = http.NewResponseController(w).Flush()
+			},
+			wantBytes: len(connected) + len(heartbeat),
+		},
+		{
+			name:   "event then more data",
+			method: http.MethodGet,
+			write: func(t *testing.T, w http.ResponseWriter, r *http.Request, m *observe.Metrics) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, connected)
+				_ = http.NewResponseController(w).Flush()
+				fmt.Fprint(w, heartbeat)
+				_ = http.NewResponseController(w).Flush()
+				fmt.Fprint(w, event)
+				_ = http.NewResponseController(w).Flush()
+				observe.FirstEvent(r.Context())
+				// Still open: the board summary has its first-event sample,
+				// the HTTP series wait for the close.
+				body := scrape(t, m)
+				requirePromValue(t, body, `factortrail_board_route_seconds_count{component="total",route="/events"}`, 1)
+				requirePromAbsent(t, body, `factortrail_http_requests_total{class="2xx",route="/events"}`)
+				fmt.Fprint(w, trailing)
+				_ = http.NewResponseController(w).Flush()
+			},
+			wantBytes:  len(connected) + len(heartbeat) + len(event) + len(trailing),
+			wantSample: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := observe.NewMetrics()
+			h := observe.InstrumentBoard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				tc.write(t, w, r, m)
+			}), m, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tc.method, "/events", nil))
+
+			body := scrape(t, m)
+			requirePromValue(t, body, `factortrail_http_requests_total{class="2xx",route="/events"}`, 1)
+			requirePromValue(t, body, `factortrail_http_request_duration_seconds_count{route="/events"}`, 1)
+			requirePromValue(t, body, `factortrail_http_response_size_bytes_count{route="/events"}`, 1)
+			requirePromValue(t, body, `factortrail_http_response_size_bytes_sum{route="/events"}`, float64(tc.wantBytes))
+			if tc.wantSample {
+				requirePromValue(t, body, `factortrail_board_route_seconds_count{component="total",route="/events"}`, 1)
+			} else {
+				requirePromAbsent(t, body, `factortrail_board_route_seconds_count{component="total",route="/events"}`)
+			}
+		})
+	}
+}
+
+// A stream ending with http.ErrAbortHandler is still counted once, with the
+// whole duration and every byte written before the panic.
+func TestBoardStreamAbortHandlerCountedOnce(t *testing.T) {
+	const event = "event: run\ndata: {}\n\n"
+	m := observe.NewMetrics()
+	h := observe.InstrumentBoard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, event)
+		observe.FirstEvent(r.Context())
+		panic(http.ErrAbortHandler)
+	}), m, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	func() {
+		defer func() {
+			if rec := recover(); rec != http.ErrAbortHandler {
+				t.Fatalf("recovered %v, want http.ErrAbortHandler", rec)
+			}
+		}()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/events", nil))
+	}()
+
+	body := scrape(t, m)
+	requirePromValue(t, body, `factortrail_http_requests_total{class="2xx",route="/events"}`, 1)
+	requirePromValue(t, body, `factortrail_http_request_duration_seconds_count{route="/events"}`, 1)
+	requirePromValue(t, body, `factortrail_http_response_size_bytes_count{route="/events"}`, 1)
+	requirePromValue(t, body, `factortrail_http_response_size_bytes_sum{route="/events"}`, float64(len(event)))
+	requirePromValue(t, body, `factortrail_board_route_seconds_count{component="total",route="/events"}`, 1)
 }

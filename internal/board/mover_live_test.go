@@ -3,11 +3,17 @@ package board
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/observe"
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/kistape"
 )
@@ -107,7 +113,7 @@ func TestMoverSnapshotServesPreviousDuringSlowRead(t *testing.T) {
 	src := &moverGate{data: data}
 	snap := &moverSnapshot{}
 	ctx := context.Background()
-	if _, err := snap.read(ctx, src, now); err != nil {
+	if _, _, err := snap.read(ctx, src, now); err != nil {
 		t.Fatal(err)
 	}
 	src.set(next, nil)
@@ -116,7 +122,7 @@ func TestMoverSnapshotServesPreviousDuringSlowRead(t *testing.T) {
 	src.mu.Unlock()
 	fetched := make(chan MoverData, 1)
 	go func() {
-		data, err := snap.read(ctx, src, later)
+		data, _, err := snap.read(ctx, src, later)
 		if err != nil {
 			t.Error(err)
 			return
@@ -128,7 +134,7 @@ func TestMoverSnapshotServesPreviousDuringSlowRead(t *testing.T) {
 	for src.count() < 2 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	got, err := snap.read(ctx, src, later)
+	got, _, err := snap.read(ctx, src, later)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,10 +165,10 @@ func TestMoverSnapshotRetriesFailedRead(t *testing.T) {
 	src := &moverGate{err: errors.New("boom")}
 	snap := &moverSnapshot{}
 	ctx := context.Background()
-	if _, err := snap.read(ctx, src, now); err == nil {
+	if _, _, err := snap.read(ctx, src, now); err == nil {
 		t.Fatal("first read must report the failure")
 	}
-	if _, err := snap.read(ctx, src, now.Add(time.Second)); err == nil {
+	if _, _, err := snap.read(ctx, src, now.Add(time.Second)); err == nil {
 		t.Fatalf("failure must replay within the negative TTL")
 	}
 	if n := src.count(); n != 1 {
@@ -170,7 +176,7 @@ func TestMoverSnapshotRetriesFailedRead(t *testing.T) {
 	}
 	data, _ := moversFixture()
 	src.set(data, nil)
-	got, err := snap.read(ctx, src, now.Add(moverFailureTTL+time.Second))
+	got, _, err := snap.read(ctx, src, now.Add(moverFailureTTL+time.Second))
 	if err != nil || got.Date != data.Date {
 		t.Fatalf("next poll must retry: data %q, err %v", got.Date, err)
 	}
@@ -186,16 +192,16 @@ func TestMoverSnapshotKeepsLastGoodOnFailure(t *testing.T) {
 	src := &moverGate{data: data}
 	snap := &moverSnapshot{}
 	ctx := context.Background()
-	if _, err := snap.read(ctx, src, now); err != nil {
+	if _, _, err := snap.read(ctx, src, now); err != nil {
 		t.Fatal(err)
 	}
 	src.set(MoverData{}, errors.New("boom"))
-	got, err := snap.read(ctx, src, later)
+	got, _, err := snap.read(ctx, src, later)
 	if err != nil || got.Date != data.Date || !got.ReadFailed {
 		t.Fatalf("failed refresh must serve last good: data %q, err %v", got.Date, err)
 	}
 	src.set(data, nil)
-	if _, err := snap.read(ctx, src, later.Add(moverFailureTTL+time.Second)); err != nil {
+	if _, _, err := snap.read(ctx, src, later.Add(moverFailureTTL+time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if n := src.count(); n != 3 {
@@ -212,14 +218,14 @@ func TestMoverSnapshotPartialFailureKeepsLastGood(t *testing.T) {
 	src := &moverGate{data: data}
 	snap := &moverSnapshot{}
 	ctx := context.Background()
-	if _, err := snap.read(ctx, src, now); err != nil {
+	if _, _, err := snap.read(ctx, src, now); err != nil {
 		t.Fatal(err)
 	}
 	next, _ := moversFixture()
 	next.Listed = []ListedSymbol{{Symbol: "005930", Name: "삼성전자", Source: "토스 섹터 상승 순위"}}
 	next.Gaps = map[string]string{"토스 투자자 순위": "읽을 수 없음"}
 	src.set(next, nil)
-	got, err := snap.read(ctx, src, later)
+	got, _, err := snap.read(ctx, src, later)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +267,7 @@ func TestMoverSnapshotFirstReadFailureShowsMissing(t *testing.T) {
 	data.Gaps = map[string]string{"토스 투자자 순위": "읽을 수 없음"}
 	src := &moverGate{data: data}
 	snap := &moverSnapshot{}
-	got, err := snap.read(context.Background(), src, now)
+	got, _, err := snap.read(context.Background(), src, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +315,7 @@ func TestMoverSnapshotPartialFailureAcrossRepeatedFailures(t *testing.T) {
 	src := &moverGate{data: data}
 	snap := &moverSnapshot{}
 	ctx := context.Background()
-	if _, err := snap.read(ctx, src, now); err != nil {
+	if _, _, err := snap.read(ctx, src, now); err != nil {
 		t.Fatal(err)
 	}
 	fail := func() MoverData {
@@ -319,11 +325,11 @@ func TestMoverSnapshotPartialFailureAcrossRepeatedFailures(t *testing.T) {
 		return next
 	}
 	src.set(fail(), nil)
-	if _, err := snap.read(ctx, src, later); err != nil {
+	if _, _, err := snap.read(ctx, src, later); err != nil {
 		t.Fatal(err)
 	}
 	src.set(fail(), nil)
-	got, err := snap.read(ctx, src, third)
+	got, _, err := snap.read(ctx, src, third)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,4 +429,298 @@ func TestMovers425420RefreshAndBarOrdering(t *testing.T) {
 	if src.count() != 3 {
 		t.Fatalf("expected three stored reads, got %d", src.count())
 	}
+}
+
+func newInstrumentedMovers(t *testing.T, src MoverSource, opts ...Option) (http.Handler, *observe.Metrics) {
+	t.Helper()
+	run := testRun("kr")
+	scoring := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+	all := append([]Option{withTestLatest(run)}, opts...)
+	h, err := NewWithDataUseReader(scoring, nil, all...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := observe.NewMetrics()
+	return observe.InstrumentBoard(h, m, nil, slog.New(slog.DiscardHandler)), m
+}
+
+func scrapeBoardMetrics(t *testing.T, m *observe.Metrics) string {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("scrape status = %d", rr.Code)
+	}
+	return rr.Body.String()
+}
+
+func summarySampleCount(body, route, component string) int {
+	prefix := fmt.Sprintf(`factortrail_board_route_seconds_count{component=%q,route=%q} `, component, route)
+	for line := range strings.SplitSeq(body, "\n") {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			n, _ := strconv.Atoi(strings.TrimSpace(rest))
+			return n
+		}
+	}
+	return 0
+}
+
+func asyncMoversRequest(h http.Handler, r *http.Request) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, r)
+		if rr.Code != http.StatusOK {
+			done <- fmt.Errorf("status %d: %s", rr.Code, rr.Body.String())
+			return
+		}
+		done <- nil
+	}()
+	return done
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// The first movers read is this request's own source read and adds no
+// cache_age; a second read within the TTL is answered by the stored snapshot
+// and adds one.
+func TestMoversCacheAgeOnlyForStoredSnapshot(t *testing.T) {
+	data, now := moversFixture()
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	src := &moverGate{data: data}
+	h, m := newInstrumentedMovers(t, src, WithMovers(src))
+
+	first := request(t, h, http.MethodGet, "/movers?market=kr", false, http.StatusOK)
+	body := scrapeBoardMetrics(t, m)
+	if n := summarySampleCount(body, "/movers", "cache_age"); n != 0 {
+		t.Fatalf("own read recorded %d cache_age samples, want none", n)
+	}
+	if src.count() != 1 {
+		t.Fatalf("first read calls = %d, want 1", src.count())
+	}
+
+	second := request(t, h, http.MethodGet, "/movers?market=kr", false, http.StatusOK)
+	body = scrapeBoardMetrics(t, m)
+	if n := summarySampleCount(body, "/movers", "cache_age"); n != 1 {
+		t.Fatalf("fresh snapshot recorded %d cache_age samples, want 1", n)
+	}
+	if src.count() != 1 {
+		t.Fatalf("fresh snapshot calls = %d, want 1", src.count())
+	}
+	readAt := "읽은 시각 " + now.In(kst).Format("2006-01-02 15:04:05 KST")
+	requireText(t, first, readAt)
+	requireText(t, second, readAt)
+}
+
+// signalDoneContext closes ch the first time the mover read evaluates the
+// context's Done channel, so the waiter test knows the read took the wait
+// branch before it releases the in-flight request.
+type signalDoneContext struct {
+	context.Context
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (c *signalDoneContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.ch) })
+	return c.Context.Done()
+}
+
+// Every row of the cache_age table: which answer records a sample, and the
+// source read count unchanged from the old always-CacheUsed code.
+func TestMoversCacheAgeTable(t *testing.T) {
+	data, baseNow := moversFixture()
+	const route = "/movers?market=kr"
+
+	t.Run("fresh snapshot", func(t *testing.T) {
+		nowFunc = func() time.Time { return baseNow }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{data: data}
+		h, m := newInstrumentedMovers(t, src, WithMovers(src))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 1 {
+			t.Fatalf("cache_age samples = %d, want 1", n)
+		}
+		if n := src.count(); n != 1 {
+			t.Fatalf("source reads = %d, want 1", n)
+		}
+	})
+
+	t.Run("old snapshot while another request refreshes", func(t *testing.T) {
+		clock := baseNow
+		nowFunc = func() time.Time { return clock }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{data: data}
+		h, m := newInstrumentedMovers(t, src, WithMovers(src))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+
+		clock = baseNow.Add(moverSnapshotTTL + time.Second)
+		block := make(chan struct{})
+		src.mu.Lock()
+		src.block = block
+		src.mu.Unlock()
+		refresher := asyncMoversRequest(h, httptest.NewRequest(http.MethodGet, route, nil))
+		waitFor(t, "the refresh to start reading", func() bool { return src.count() == 2 })
+
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 1 {
+			t.Fatalf("old snapshot cache_age samples = %d, want 1", n)
+		}
+		close(block)
+		if err := <-refresher; err != nil {
+			t.Fatal(err)
+		}
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 1 {
+			t.Fatalf("refresh added cache_age samples: got %d, want 1", n)
+		}
+		if n := src.count(); n != 2 {
+			t.Fatalf("source reads = %d, want 2", n)
+		}
+	})
+
+	t.Run("last good snapshot when this request's own read fails", func(t *testing.T) {
+		clock := baseNow
+		nowFunc = func() time.Time { return clock }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{data: data}
+		h, m := newInstrumentedMovers(t, src, WithMovers(src))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+
+		clock = baseNow.Add(moverSnapshotTTL + time.Second)
+		src.set(MoverData{}, errors.New("boom"))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 1 {
+			t.Fatalf("kept last good cache_age samples = %d, want 1", n)
+		}
+		if n := src.count(); n != 2 {
+			t.Fatalf("source reads = %d, want 2", n)
+		}
+	})
+
+	t.Run("last good snapshot replayed after a failed read", func(t *testing.T) {
+		clock := baseNow
+		nowFunc = func() time.Time { return clock }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{data: data}
+		h, m := newInstrumentedMovers(t, src, WithMovers(src))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+
+		clock = baseNow.Add(moverSnapshotTTL + time.Second)
+		src.set(MoverData{}, errors.New("boom"))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		clock = clock.Add(time.Second)
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 2 {
+			t.Fatalf("replayed last good cache_age samples = %d, want 2", n)
+		}
+		if n := src.count(); n != 2 {
+			t.Fatalf("source reads = %d, want 2", n)
+		}
+	})
+
+	t.Run("own successful read", func(t *testing.T) {
+		nowFunc = func() time.Time { return baseNow }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{data: data}
+		h, m := newInstrumentedMovers(t, src, WithMovers(src))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 0 {
+			t.Fatalf("own read cache_age samples = %d, want 0", n)
+		}
+		if n := src.count(); n != 1 {
+			t.Fatalf("source reads = %d, want 1", n)
+		}
+	})
+
+	t.Run("own successful read with gaps merged from the old snapshot", func(t *testing.T) {
+		clock := baseNow
+		nowFunc = func() time.Time { return clock }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{data: data}
+		h, m := newInstrumentedMovers(t, src, WithMovers(src))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+
+		clock = baseNow.Add(moverSnapshotTTL + time.Second)
+		next, _ := moversFixture()
+		next.Gaps = map[string]string{"토스 투자자 순위": "읽을 수 없음"}
+		src.set(next, nil)
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 0 {
+			t.Fatalf("merged own read cache_age samples = %d, want 0", n)
+		}
+		if n := src.count(); n != 2 {
+			t.Fatalf("source reads = %d, want 2", n)
+		}
+	})
+
+	t.Run("waited for another request's read", func(t *testing.T) {
+		nowFunc = func() time.Time { return baseNow }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{data: data}
+		h, m := newInstrumentedMovers(t, src, WithMovers(src))
+
+		block := make(chan struct{})
+		src.mu.Lock()
+		src.block = block
+		src.mu.Unlock()
+		owner := asyncMoversRequest(h, httptest.NewRequest(http.MethodGet, route, nil))
+		waitFor(t, "the owner read to start", func() bool { return src.count() == 1 })
+
+		sig := &signalDoneContext{Context: context.Background(), ch: make(chan struct{})}
+		req := httptest.NewRequest(http.MethodGet, route, nil).WithContext(sig)
+		waiter := asyncMoversRequest(h, req)
+		<-sig.ch
+		close(block)
+		if err := <-owner; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-waiter; err != nil {
+			t.Fatal(err)
+		}
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 0 {
+			t.Fatalf("waiter cache_age samples = %d, want 0", n)
+		}
+		if n := src.count(); n != 1 {
+			t.Fatalf("source reads = %d, want 1", n)
+		}
+	})
+
+	t.Run("no mover snapshot direct read", func(t *testing.T) {
+		nowFunc = func() time.Time { return baseNow }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{data: data}
+		h, m := newInstrumentedMovers(t, src, func(s *server) { s.movers = src })
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 0 {
+			t.Fatalf("direct read cache_age samples = %d, want 0", n)
+		}
+		if n := src.count(); n != 1 {
+			t.Fatalf("source reads = %d, want 1", n)
+		}
+	})
+
+	t.Run("error returned", func(t *testing.T) {
+		nowFunc = func() time.Time { return baseNow }
+		t.Cleanup(func() { nowFunc = time.Now })
+		src := &moverGate{err: errors.New("boom")}
+		h, m := newInstrumentedMovers(t, src, WithMovers(src))
+		request(t, h, http.MethodGet, route, false, http.StatusOK)
+		if n := summarySampleCount(scrapeBoardMetrics(t, m), "/movers", "cache_age"); n != 0 {
+			t.Fatalf("error cache_age samples = %d, want 0", n)
+		}
+		if n := src.count(); n != 1 {
+			t.Fatalf("source reads = %d, want 1", n)
+		}
+	})
 }
