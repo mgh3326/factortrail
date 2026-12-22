@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -365,4 +366,291 @@ func TestDeleteFuncDropsOnlyWhatItNames(t *testing.T) {
 	if one != 9 || two != 2 {
 		t.Errorf("after DeleteFunc: 1=%d 2=%d, want 9 and 2", one, two)
 	}
+}
+
+func TestGetWithinPrefersCompletedLoadAfterEarly(t *testing.T) {
+	const wait = time.Second
+	boom := errors.New("load failed")
+	for _, tc := range []struct {
+		name      string
+		loadErr   error
+		loadPanic bool
+		wantEarly bool
+	}{
+		{name: "load succeeds during early", wantEarly: false},
+		{name: "load errors during early", loadErr: boom, wantEarly: true},
+		{name: "load panics during early", loadPanic: true, wantEarly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := &Cache[string, string]{TTL: time.Minute}
+				started := make(chan struct{})
+				release := make(chan struct{})
+				leaderDone := make(chan struct{})
+				go func() {
+					defer close(leaderDone)
+					defer func() { _ = recover() }()
+					_, _ = c.Get(context.Background(), "k", func(context.Context) (string, error) {
+						close(started)
+						<-release
+						if tc.loadPanic {
+							panic("load panic")
+						}
+						return "loaded", tc.loadErr
+					})
+				}()
+				<-started
+				earlyCalls := 0
+				got, err := c.GetWithin(context.Background(), "k", wait,
+					func(context.Context) (string, error) {
+						t.Error("caller started a load instead of using the shared one")
+						return "", errors.New("unexpected load")
+					},
+					func(context.Context) (string, error, bool) {
+						earlyCalls++
+						close(release)
+						<-leaderDone
+						return "early", nil, true
+					})
+				if tc.wantEarly {
+					if got != "early" || err != nil {
+						t.Fatalf("GetWithin = %q, %v; want early answer", got, err)
+					}
+				} else if got != "loaded" || err != nil {
+					t.Fatalf("GetWithin = %q, %v; want shared load value", got, err)
+				}
+				if earlyCalls != 1 {
+					t.Fatalf("early calls = %d, want 1", earlyCalls)
+				}
+			})
+		})
+	}
+}
+
+func TestGetWithinPrefersLoadEndingAtWaitLimit(t *testing.T) {
+	const wait = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		for i := range 200 {
+			c := &Cache[string, string]{TTL: time.Minute}
+			started := make(chan struct{})
+			leader := make(chan string, 1)
+			go func() {
+				v, err := c.Get(context.Background(), "k", func(context.Context) (string, error) {
+					close(started)
+					time.Sleep(wait)
+					return "loaded", nil
+				})
+				if err != nil {
+					v = "error: " + err.Error()
+				}
+				leader <- v
+			}()
+			<-started
+			earlyCalls := 0
+			got, err := c.GetWithin(context.Background(), "k", wait,
+				func(context.Context) (string, error) {
+					t.Errorf("iteration %d: caller started a load instead of using the shared one", i)
+					return "", errors.New("unexpected load")
+				},
+				func(context.Context) (string, error, bool) {
+					earlyCalls++
+					return "early", nil, true
+				})
+			leaderValue := <-leader
+			if leaderValue != "loaded" {
+				t.Fatalf("iteration %d: leader value = %q, want loaded", i, leaderValue)
+			}
+			if got != "loaded" || err != nil {
+				t.Fatalf("iteration %d: GetWithin = %q, %v; want shared load value", i, got, err)
+			}
+			if earlyCalls != 0 {
+				t.Fatalf("iteration %d: early called %d times, want 0", i, earlyCalls)
+			}
+		}
+	})
+}
+
+func TestGetWithinLoadErrorAtWaitLimitSkipsEarly(t *testing.T) {
+	const wait = time.Second
+	boom := errors.New("load failed")
+	synctest.Test(t, func(t *testing.T) {
+		c := &Cache[string, string]{TTL: time.Minute}
+		started := make(chan struct{})
+		leader := make(chan error, 1)
+		go func() {
+			_, err := c.Get(context.Background(), "k", func(context.Context) (string, error) {
+				close(started)
+				time.Sleep(wait)
+				return "loaded", boom
+			})
+			leader <- err
+		}()
+		<-started
+		earlyCalls := 0
+		got, err := c.GetWithin(context.Background(), "k", wait,
+			func(context.Context) (string, error) {
+				t.Error("caller started a load instead of using the shared one")
+				return "", errors.New("unexpected load")
+			},
+			func(context.Context) (string, error, bool) {
+				earlyCalls++
+				return "early", nil, true
+			})
+		if leaderErr := <-leader; !errors.Is(leaderErr, boom) {
+			t.Fatalf("leader err = %v, want boom", leaderErr)
+		}
+		if got != "loaded" || !errors.Is(err, boom) {
+			t.Fatalf("GetWithin = %q, %v; want loaded, boom", got, err)
+		}
+		if earlyCalls != 0 {
+			t.Fatalf("early calls = %d, want 0", earlyCalls)
+		}
+	})
+}
+
+func TestGetWithinPanicAtWaitLimitLoadsAgain(t *testing.T) {
+	const wait = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		c := &Cache[string, string]{TTL: time.Minute}
+		started := make(chan struct{})
+		leaderDone := make(chan struct{})
+		go func() {
+			defer close(leaderDone)
+			defer func() { _ = recover() }()
+			_, _ = c.Get(context.Background(), "k", func(context.Context) (string, error) {
+				close(started)
+				time.Sleep(wait)
+				panic("load panic")
+			})
+		}()
+		<-started
+		earlyCalls := 0
+		got, err := c.GetWithin(context.Background(), "k", wait,
+			func(context.Context) (string, error) {
+				return "reloaded", nil
+			},
+			func(context.Context) (string, error, bool) {
+				earlyCalls++
+				return "early", nil, true
+			})
+		<-leaderDone
+		if got != "reloaded" || err != nil {
+			t.Fatalf("GetWithin = %q, %v; want reloaded", got, err)
+		}
+		if earlyCalls != 0 {
+			t.Fatalf("early calls = %d, want 0", earlyCalls)
+		}
+	})
+}
+
+func TestGetWithinStillRunningUsesEarly(t *testing.T) {
+	const wait = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		c := &Cache[string, string]{TTL: time.Minute}
+		started := make(chan struct{})
+		release := make(chan struct{})
+		leader := make(chan string, 1)
+		go func() {
+			v, _ := c.Get(context.Background(), "k", func(context.Context) (string, error) {
+				close(started)
+				<-release
+				return "loaded", nil
+			})
+			leader <- v
+		}()
+		<-started
+		earlyCalls := 0
+		got, err := c.GetWithin(context.Background(), "k", wait,
+			func(context.Context) (string, error) {
+				t.Error("caller started a load instead of using the shared one")
+				return "", errors.New("unexpected load")
+			},
+			func(context.Context) (string, error, bool) {
+				earlyCalls++
+				return "early", nil, true
+			})
+		if got != "early" || err != nil {
+			t.Fatalf("GetWithin = %q, %v; want early answer", got, err)
+		}
+		if earlyCalls != 1 {
+			t.Fatalf("early calls = %d, want 1", earlyCalls)
+		}
+		close(release)
+		if leaderValue := <-leader; leaderValue != "loaded" {
+			t.Fatalf("leader value = %q, want loaded", leaderValue)
+		}
+	})
+}
+
+func TestGetWithinDecliningEarlyKeepsWaiting(t *testing.T) {
+	const wait = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		c := &Cache[string, string]{TTL: time.Minute}
+		started := make(chan struct{})
+		release := make(chan struct{})
+		leader := make(chan string, 1)
+		go func() {
+			v, _ := c.Get(context.Background(), "k", func(context.Context) (string, error) {
+				close(started)
+				<-release
+				return "loaded", nil
+			})
+			leader <- v
+		}()
+		<-started
+		earlyCalls := 0
+		got, err := c.GetWithin(context.Background(), "k", wait,
+			func(context.Context) (string, error) {
+				t.Error("caller started a load instead of using the shared one")
+				return "", errors.New("unexpected load")
+			},
+			func(context.Context) (string, error, bool) {
+				earlyCalls++
+				close(release)
+				return "", nil, false
+			})
+		if got != "loaded" || err != nil {
+			t.Fatalf("GetWithin = %q, %v; want shared load value", got, err)
+		}
+		if earlyCalls != 1 {
+			t.Fatalf("early calls = %d, want 1", earlyCalls)
+		}
+		if leaderValue := <-leader; leaderValue != "loaded" {
+			t.Fatalf("leader value = %q, want loaded", leaderValue)
+		}
+	})
+}
+
+func TestGetWithinNilEarlyKeepsWaiting(t *testing.T) {
+	const wait = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		c := &Cache[string, string]{TTL: time.Minute}
+		started := make(chan struct{})
+		release := make(chan struct{})
+		leader := make(chan string, 1)
+		go func() {
+			v, _ := c.Get(context.Background(), "k", func(context.Context) (string, error) {
+				close(started)
+				<-release
+				return "loaded", nil
+			})
+			leader <- v
+		}()
+		<-started
+		go func() {
+			time.Sleep(2 * wait)
+			close(release)
+		}()
+		got, err := c.GetWithin(context.Background(), "k", wait,
+			func(context.Context) (string, error) {
+				t.Error("caller started a load instead of using the shared one")
+				return "", errors.New("unexpected load")
+			}, nil)
+		if got != "loaded" || err != nil {
+			t.Fatalf("GetWithin = %q, %v; want shared load value", got, err)
+		}
+		if leaderValue := <-leader; leaderValue != "loaded" {
+			t.Fatalf("leader value = %q, want loaded", leaderValue)
+		}
+	})
 }

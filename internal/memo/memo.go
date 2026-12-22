@@ -113,7 +113,33 @@ func (c *Cache[K, V]) GetWithin(ctx context.Context, key K, wait time.Duration, 
 					stop()
 					wait = 0
 					if early != nil {
+						select {
+						case <-f.done:
+							if f.completed {
+								return f.value, f.err
+							}
+							continue // the owner panicked: load again
+						default:
+						}
+						// A load ending at this instant wakes on another
+						// goroutine; let its turn come before asking early.
+						time.Sleep(time.Nanosecond)
+						select {
+						case <-f.done:
+							if f.completed {
+								return f.value, f.err
+							}
+							continue // the owner panicked: load again
+						default:
+						}
 						if value, err, ok := early(ctx); ok {
+							select {
+							case <-f.done:
+								if f.completed && f.err == nil {
+									return f.value, nil
+								}
+							default:
+							}
 							return value, err
 						}
 					}
