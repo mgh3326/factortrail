@@ -289,7 +289,13 @@ func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResul
 		return QuizDetail{}, false, mapError(err)
 	}
 	if tag.RowsAffected() == 0 {
-		d, err := quizDetailIn(ctx, tx, id)
+		// Already revealed: nothing was written, so the transaction ends here and
+		// its connection is released. The detail is then read in one repeatable-read
+		// snapshot of its own, so every read of it sees the same moment.
+		if err := tx.Commit(ctx); err != nil {
+			return QuizDetail{}, false, mapError(err)
+		}
+		d, err := s.QuizQuestionByID(ctx, id)
 		if err != nil {
 			return QuizDetail{}, false, err
 		}

@@ -781,6 +781,47 @@ func TestQuizRevealReturnsWhatItStored(t *testing.T) {
 	}
 }
 
+// With one connection in the pool, a second reveal of a revealed question
+// returns: the reveal's transaction ends before the detail is read, so the read
+// never waits for the connection that transaction holds.
+func TestQuizRevealOfRevealedQuestionWithOneConnection(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	saved := saveQuiz(t, s, dbQuiz())
+	dbAnswer(t, s, saved, 1)
+	dbAnswer(t, s, saved, 2)
+	if _, _, err := s.RevealQuizQuestion(ctx, saved.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	cfg := s.pool.Config()
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	serve := &Store{pool: pool}
+	type outcome struct {
+		d   QuizDetail
+		now bool
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		d, now, err := serve.RevealQuizQuestion(ctx, saved.Question.ID)
+		done <- outcome{d, now, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil || got.now || got.d.RevealedAt == nil || len(got.d.Grades) != 2 {
+			t.Fatalf("second reveal = revealedNow %v, %d grades, err %v; want revealedNow false with 2 grades",
+				got.now, len(got.d.Grades), got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second reveal did not return with one connection in the pool")
+	}
+}
+
 // Migration 0027 seeds the operator's eight corrections only onto rows that match
 // every fact the operator read: id, stored placeholder author, created_at, symbol,
 // tf and cutoff_at. A row that differs in any fact, an already attributed row and
