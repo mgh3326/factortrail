@@ -41,7 +41,7 @@ func WithTradeJournal(store TradeJournalStore) Option {
 // TradeJournalAssessmentReader reads the assistant assessments of journal
 // entries. The board only shows them; the MCP server writes them.
 type TradeJournalAssessmentReader interface {
-	LatestTradeJournalAssessments(context.Context, string, []int64) (map[int64]predictions.TradeJournalAssessment, error)
+	ReadTradeJournalDetail(context.Context, string, int64) (predictions.TradeJournalDetail, error)
 }
 
 // WithTradeJournalAssessments shows the latest assessment on the journal
@@ -763,19 +763,19 @@ func newJournalAssessmentView(a predictions.TradeJournalAssessment, currentVersi
 	return view
 }
 
-// addJournalAssessment fills the latest assessment of the shown entry. A read
-// failure leaves the rest of the page as it is.
-func (s server) addJournalAssessment(ctx context.Context, owner string, page *journalDetailPage) {
-	if s.assessments == nil {
-		return
+func (s server) readJournalDetail(ctx context.Context, owner string, id int64) (predictions.TradeJournalDetail, error) {
+	if s.assessments != nil {
+		return s.assessments.ReadTradeJournalDetail(ctx, owner, id)
 	}
-	latest, err := s.assessments.LatestTradeJournalAssessments(ctx, owner, []int64{page.Entry.EntryID})
-	if err != nil {
-		page.AssessmentError = "어시스턴트 평가를 불러오지 못했습니다."
-		return
-	}
-	if a, ok := latest[page.Entry.EntryID]; ok {
-		page.Assessment = newJournalAssessmentView(a, page.Entry.Version)
+	entry, err := s.journal.GetTradeJournalEntry(ctx, owner, id)
+	return predictions.TradeJournalDetail{Entry: entry}, err
+}
+
+func (p *journalDetailPage) addAssessment(detail predictions.TradeJournalDetail) {
+	if detail.AssessmentError != nil {
+		p.AssessmentError = "어시스턴트 평가를 불러오지 못했습니다."
+	} else if detail.Assessment != nil {
+		p.Assessment = newJournalAssessmentView(*detail.Assessment, detail.Entry.Version)
 	}
 }
 
@@ -939,7 +939,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
 	ctx := r.Context()
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		current, err := s.journal.GetTradeJournalEntry(ctx, owner, id)
+		detail, err := s.readJournalDetail(ctx, owner, id)
 		if err != nil {
 			if errors.Is(err, predictions.ErrTradeJournalNotFound) {
 				http.NotFound(w, r)
@@ -948,11 +948,12 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 			s.render(w, r, "error", "거래 일지를 불러오지 못했습니다.", http.StatusServiceUnavailable)
 			return
 		}
+		current := detail.Entry
 		tags, tagErr := s.journal.ListTradeJournalTags(ctx, owner)
 		form := s.journalForm(ctx, "/journal/"+strconv.FormatInt(id, 10), "수정 저장", current, journalInputFromEntry(current), tags)
 		page := journalDetailFrom(current, form)
 		page.Chart = s.journalChart(ctx, owner, current, r.URL.Query().Get("tf"), nowFunc())
-		s.addJournalAssessment(ctx, owner, &page)
+		page.addAssessment(detail)
 		if _, ok := s.journal.(journalOperatorReviewStore); ok {
 			page.OperatorRules = journalRuleViews(current.OperatorReview)
 		}
@@ -968,7 +969,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	current, err := s.journal.GetTradeJournalEntry(ctx, owner, id)
+	detail, err := s.readJournalDetail(ctx, owner, id)
 	if err != nil {
 		if errors.Is(err, predictions.ErrTradeJournalNotFound) {
 			http.NotFound(w, r)
@@ -977,6 +978,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, "error", "거래 일지를 불러오지 못했습니다.", http.StatusServiceUnavailable)
 		return
 	}
+	current := detail.Entry
 	r.Body = http.MaxBytesReader(w, r.Body, maxJournalForm)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "잘못된 요청입니다.", http.StatusBadRequest)
@@ -1018,7 +1020,7 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 		form.PlanEditable = false
 	}
 	page := journalDetailFrom(current, form)
-	s.addJournalAssessment(ctx, owner, &page)
+	page.addAssessment(detail)
 	if _, ok := s.journal.(journalOperatorReviewStore); ok {
 		page.OperatorRules = journalRuleViews(current.OperatorReview)
 	}

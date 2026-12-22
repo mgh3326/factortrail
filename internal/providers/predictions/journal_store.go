@@ -268,12 +268,18 @@ func (s *Store) SaveTradeJournalEntry(ctx context.Context, entry TradeJournalEnt
 // GetTradeJournalEntry returns the current version, or ErrTradeJournalNotFound
 // when the entry is missing, belongs to another owner, or is a tombstone.
 func (s *Store) GetTradeJournalEntry(ctx context.Context, owner string, entryID int64) (TradeJournalEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	return getTradeJournalEntry(ctx, s.pool, owner, entryID)
+}
+
+func getTradeJournalEntry(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, owner string, entryID int64) (TradeJournalEntry, error) {
 	if entryID <= 0 {
 		return TradeJournalEntry{}, ErrTradeJournalNotFound
 	}
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
-	entry, err := scanTradeJournalEntry(s.pool.QueryRow(ctx, `SELECT `+tradeJournalColumns+`
+	entry, err := scanTradeJournalEntry(q.QueryRow(ctx, `SELECT `+tradeJournalColumns+`
 		FROM factortrail.trade_journal_entries
 		WHERE entry_id = $1
 		  AND `+journalOwnerExpr+` = translate($2::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
