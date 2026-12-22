@@ -2,6 +2,7 @@ package predictions
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestStructurePracticeStoreAppendOnlyAndServerStamp(t *testing.T) {
@@ -67,16 +69,52 @@ func TestStructurePracticeStoreAppendOnlyAndServerStamp(t *testing.T) {
 	if err != nil || len(otherSession) != 0 {
 		t.Fatalf("other session rows = %+v, %v", otherSession, err)
 	}
-	for name, bad := range map[string]StructurePracticeRow{
-		"state":     {Market: "upbit", Symbol: "KRW-BTC", TF: "1h", OwnerEmail: "owner@example.com", SessionStart: session, BarAt: second, State: "wrong"},
-		"price":     {Market: "upbit", Symbol: "KRW-BTC", TF: "1h", OwnerEmail: "owner@example.com", SessionStart: session, BarAt: second, State: "kept", ReferencePrice: "-1"},
-		"order":     {Market: "upbit", Symbol: "KRW-BTC", TF: "1h", OwnerEmail: "owner@example.com", SessionStart: second, BarAt: first, State: "kept"},
-		"duplicate": {Market: "upbit", Symbol: "KRW-BTC", TF: "1h", OwnerEmail: "owner@example.com", SessionStart: session, BarAt: first, State: "review"},
-	} {
-		if err := s.InsertStructurePractice(ctx, bad); err == nil {
-			t.Errorf("%s insert accepted", name)
+	// Each case takes a valid row on an unused key, changes one thing, and
+	// names the constraint that must refuse it. The unchanged row then inserts.
+	const (
+		table                    = "chart_practice_structure"
+		checkViolation           = "23514"
+		uniqueViolation          = "23505"
+		barNotBeforeSessionCheck = table + "_check"  // CHECK (bar_at >= session_start)
+		barBeforeSavedCheck      = table + "_check1" // CHECK (bar_at < saved_at)
+	)
+	refused := func(name string, row StructurePracticeRow, code, constraint string) {
+		t.Helper()
+		err := s.InsertStructurePractice(ctx, row)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != code || pgErr.ConstraintName != constraint {
+			t.Errorf("%s: insert = %v, want %s from %s", name, err, code, constraint)
 		}
 	}
+	valid := wantFirst
+	valid.ID, valid.SavedAt = 0, time.Time{}
+	for i, tc := range []struct {
+		name, constraint string
+		change           func(*StructurePracticeRow)
+	}{
+		{"market", table + "_market_check", func(r *StructurePracticeRow) { r.Market = "nyse" }},
+		{"symbol", table + "_symbol_check", func(r *StructurePracticeRow) { r.Symbol = "" }},
+		{"tf", table + "_tf_check", func(r *StructurePracticeRow) { r.TF = "1w" }},
+		{"owner", table + "_owner_email_check", func(r *StructurePracticeRow) { r.OwnerEmail = "" }},
+		{"state", table + "_state_check", func(r *StructurePracticeRow) { r.State = "wrong" }},
+		{"price", table + "_reference_price_check", func(r *StructurePracticeRow) { r.ReferencePrice = "-1" }},
+		{"expected_state", table + "_expected_state_check", func(r *StructurePracticeRow) { r.ExpectedState = "" }},
+		{"rule_version", table + "_rule_version_check", func(r *StructurePracticeRow) { r.RuleVersion = "" }},
+		{"bar before session start", barNotBeforeSessionCheck, func(r *StructurePracticeRow) { r.SessionStart = r.BarAt.Add(time.Hour) }},
+		{"bar after server time", barBeforeSavedCheck, func(r *StructurePracticeRow) { r.BarAt = time.Now().UTC().Add(time.Hour) }},
+	} {
+		row := valid
+		row.BarAt = second.Add(time.Duration(i+1) * time.Hour)
+		bad := row
+		tc.change(&bad)
+		refused(tc.name, bad, checkViolation, tc.constraint)
+		if err := s.InsertStructurePractice(ctx, row); err != nil {
+			t.Fatalf("%s: unchanged row refused: %v", tc.name, err)
+		}
+	}
+	duplicate := valid // already stored; only the state differs
+	duplicate.State = "review"
+	refused("duplicate", duplicate, uniqueViolation, table+"_step")
 	for _, sql := range []string{
 		"UPDATE factortrail.chart_practice_structure SET state = 'review'",
 		"DELETE FROM factortrail.chart_practice_structure",

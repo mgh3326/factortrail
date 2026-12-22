@@ -367,8 +367,9 @@ type structureSwing struct {
 // Higher high + higher low keeps an upward trend (lower low + lower high keeps
 // a downward one). Breaking the last higher low (or lower high) is review.
 // Only a higher high and a higher low (mirrored downward), both after the
-// break, recover the trend. A confirmed lower high after that break (or higher low for a downward trend)
-// is an opposite structure observation. Anything else is undecided.
+// break, recover the trend. A confirmed lower high after that break (or higher
+// low for a downward trend) is an opposite structure observation. Anything else
+// is undecided.
 func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 	swings := make([]structureSwing, 0, len(pivots))
 	for _, p := range pivots {
