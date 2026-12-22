@@ -42,10 +42,17 @@ func WithBinanceUSDm(src BinanceKlineSource) Option {
 // binanceCatalogTTL is how long the spot pair list is kept; a failed read is
 // retried after binanceCatalogRetry, and the last good list keeps serving.
 const (
-	binanceCatalogTTL   = 24 * time.Hour
-	binanceCatalogRetry = 10 * time.Minute
-	binanceQuote        = "USDT"
+	binanceCatalogTTL     = 24 * time.Hour
+	binanceCatalogRetry   = 10 * time.Minute
+	binanceCatalogTimeout = 10 * time.Second
+	binanceQuote          = "USDT"
 )
+
+// binanceRead is one in-flight spot pair list refresh. Searches without a
+// held list wait on done; the refresh itself never holds the catalog lock.
+type binanceRead struct {
+	done chan struct{}
+}
 
 type binanceCatalog struct {
 	src       BinanceSource
@@ -53,24 +60,101 @@ type binanceCatalog struct {
 	items     []binancepublic.Instrument
 	fetchedAt time.Time // last good read
 	triedAt   time.Time // last attempt, good or not
+	reading   *binanceRead
 }
 
-// instruments returns the cached list, refreshing it first when it is a day
-// old (or when the last attempt failed and the retry time has passed).
+// instruments returns the held list without waiting when there is one: a
+// fresh list is served as is, and a stale list triggers one refresh in the
+// background when the retry time has passed. With no held list, a search
+// waits for the refresh (its own or one already running) or for its own
+// context; a refresh keeps running after the search that started it leaves.
 func (c *binanceCatalog) instruments(ctx context.Context, now time.Time) []binancepublic.Instrument {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	due := c.fetchedAt.IsZero() || now.Sub(c.fetchedAt) >= binanceCatalogTTL
-	if due && (c.triedAt.IsZero() || now.Sub(c.triedAt) >= binanceCatalogRetry) {
-		c.triedAt = now
-		if items, err := c.src.SpotInstruments(ctx, binanceQuote); err == nil {
-			c.items, c.fetchedAt = items, now
-		}
+	held := !c.fetchedAt.IsZero()
+	if held && now.Sub(c.fetchedAt) < binanceCatalogTTL {
+		items := c.items
+		c.mu.Unlock()
+		return items
 	}
+	retryDue := c.triedAt.IsZero() || now.Sub(c.triedAt) >= binanceCatalogRetry
+	if held {
+		var r *binanceRead
+		if c.reading == nil && retryDue {
+			r = c.startLocked(now)
+		}
+		items := c.items
+		c.mu.Unlock()
+		if r != nil {
+			go c.read(ctx, r, now)
+		}
+		return items
+	}
+	r := c.reading
+	started := false
+	if r == nil {
+		if !retryDue {
+			c.mu.Unlock()
+			return nil
+		}
+		r = c.startLocked(now)
+		started = true
+	}
+	c.mu.Unlock()
+	if started {
+		go c.read(ctx, r, now)
+	}
+	select {
+	case <-r.done:
+	case <-ctx.Done():
+	}
+	return c.held()
+}
+
+func (c *binanceCatalog) held() []binancepublic.Instrument {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.items
+}
+
+func (c *binanceCatalog) startLocked(now time.Time) *binanceRead {
+	r := &binanceRead{done: make(chan struct{})}
+	c.triedAt = now
+	c.reading = r
+	return r
+}
+
+// read refreshes the list with the request's context values but without its
+// cancellation, under its own limit. A good result replaces the list; a
+// failed or panicking read keeps the held list. Either way the attempt is
+// already counted in triedAt and the waiters are released.
+func (c *binanceCatalog) read(ctx context.Context, r *binanceRead, now time.Time) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), binanceCatalogTimeout)
+	defer cancel()
+	var (
+		items []binancepublic.Instrument
+		ok    bool
+	)
+	func() {
+		defer func() {
+			if recover() != nil {
+				ok = false
+			}
+		}()
+		got, err := c.src.SpotInstruments(readCtx, binanceQuote)
+		if err == nil {
+			items, ok = got, true
+		}
+	}()
+	c.mu.Lock()
+	if ok {
+		c.items, c.fetchedAt = items, now
+	}
+	c.reading = nil
+	close(r.done)
+	c.mu.Unlock()
 }
 
 // cryptoMarket reports whether a board market is a crypto venue tab.
