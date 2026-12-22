@@ -18,10 +18,11 @@ import (
 
 const operationTimeout = 2 * time.Second
 
-// Postgres owns the board's read-only pool. Add schema-qualified, fixed queries
-// here as board data sources are introduced.
+// Postgres owns the board's read-only request and health-check pools.
+// Add schema-qualified, fixed queries here as board data sources are introduced.
 type Postgres struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	probePool *pgxpool.Pool
 	// calendar resolves XKRX regular sessions through the AT exchange
 	// calendar. Nil keeps the stored-dates fallback: the newest weekday
 	// with a KRX row in any stored table.
@@ -52,7 +53,15 @@ func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 	if err != nil {
 		return nil, errors.New("board PostgreSQL pool could not be created")
 	}
-	return &Postgres{pool: pool}, nil
+	probeCfg := cfg.Copy()
+	probeCfg.MaxConns = 2
+	probeCfg.MaxConnIdleTime = time.Minute
+	probePool, err := pgxpool.NewWithConfig(ctx, probeCfg)
+	if err != nil {
+		pool.Close()
+		return nil, errors.New("board PostgreSQL pool could not be created")
+	}
+	return &Postgres{pool: pool, probePool: probePool}, nil
 }
 
 func postgresConfig(dsn string) (*pgxpool.Config, error) {
@@ -93,6 +102,7 @@ func postgresConfig(dsn string) (*pgxpool.Config, error) {
 }
 
 func (p *Postgres) Close() {
+	p.probePool.Close()
 	p.pool.Close()
 }
 
@@ -103,7 +113,7 @@ func (p *Postgres) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	var result int
-	if err := p.pool.QueryRow(ctx, "SELECT 1").Scan(&result); err != nil || result != 1 {
+	if err := p.probePool.QueryRow(ctx, "SELECT 1").Scan(&result); err != nil || result != 1 {
 		return errors.New("board PostgreSQL unavailable")
 	}
 	return nil
@@ -113,7 +123,7 @@ func (p *Postgres) Check(ctx context.Context) error {
 func (p *Postgres) CheckMockReads(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	conn, err := p.pool.Acquire(ctx)
+	conn, err := p.probePool.Acquire(ctx)
 	if err != nil {
 		return errors.New("mock read probe could not acquire a connection")
 	}

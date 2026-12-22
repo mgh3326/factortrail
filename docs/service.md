@@ -464,9 +464,12 @@ Supply all four or omit all four. The retro profile ignores them.
 
 Provision a dedicated PostgreSQL read-only role with SELECT grants on the
 specific board tables. Use `sslmode=verify-full` and `rediss://` when connecting
-over a network that requires TLS. The pool opens connections on demand, caps
-them at four, and sets `default_transaction_read_only=on`,
-`statement_timeout=1500` ms and `search_path=pg_catalog` on every session.
+over a network that requires TLS. Each boarddata PostgreSQL reader opens
+connections on demand, with up to four for requests and two reserved for health
+checks, including when the reader is used by the MCP server. Both pools use
+the same DSN, a two-second connect timeout, and the session settings
+`default_transaction_read_only=on`, `statement_timeout=1500` ms, and
+`search_path=pg_catalog`. Idle health-check connections expire after one minute.
 Table queries added here use schema-qualified names.
 
 ### Direct auto_trader reads (hk 9592)

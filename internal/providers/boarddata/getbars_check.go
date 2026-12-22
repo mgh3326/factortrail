@@ -73,7 +73,7 @@ type barProbeExec = func(context.Context, string, ...any) (pgconn.CommandTag, er
 func (p *Postgres) withBarReadCheck(ctx context.Context, check func(context.Context, barProbeQueryRow, barProbeExec) error) error {
 	ctx, cancel := context.WithTimeout(ctx, getBarsCheckTimeout)
 	defer cancel()
-	conn, err := p.pool.Acquire(ctx)
+	conn, err := p.probePool.Acquire(ctx)
 	if err != nil {
 		return &ReadCheckError{Reason: ReadCheckConnect}
 	}
