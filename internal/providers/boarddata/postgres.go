@@ -111,12 +111,24 @@ func (p *Postgres) Check(ctx context.Context) error {
 
 // CheckMockReads verifies the runtime login can select the mock reader projections.
 func (p *Postgres) CheckMockReads(ctx context.Context) error {
-	return checkMockReads(ctx, p.pool.Exec)
-}
-
-func checkMockReads(ctx context.Context, exec func(context.Context, string, ...any) (pgconn.CommandTag, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return errors.New("mock read probe could not acquire a connection")
+	}
+	defer conn.Release()
+	return checkMockReads(ctx, conn.QueryRow, conn.Exec)
+}
+
+func checkMockReads(ctx context.Context, queryRow func(context.Context, string, ...any) pgx.Row, exec func(context.Context, string, ...any) (pgconn.CommandTag, error)) error {
+	var usage bool
+	if err := queryRow(ctx, "SELECT pg_catalog.has_schema_privilege('review', 'USAGE')").Scan(&usage); err != nil {
+		return errors.New("review: schema USAGE probe failed")
+	}
+	if !usage {
+		return errors.New("review: schema_usage_denied")
+	}
 
 	var failures []error
 	for _, source := range []struct{ table, columns string }{
@@ -133,9 +145,10 @@ func checkMockReads(ctx context.Context, exec func(context.Context, string, ...a
 		}
 		table, _, _ := strings.Cut(source.table, " ")
 		var denied []string
+		columns := strings.Split(source.columns, ",")
 		if insufficientPrivilege(err) {
 			// PostgreSQL can report the table alone when any projected column is denied.
-			for _, expression := range strings.Split(source.columns, ",") {
+			for _, expression := range columns {
 				expression = strings.TrimSpace(expression)
 				if err := probe(expression); insufficientPrivilege(err) {
 					column, _, _ := strings.Cut(expression, "::")
@@ -147,10 +160,14 @@ func checkMockReads(ctx context.Context, exec func(context.Context, string, ...a
 				}
 			}
 		}
-		if len(denied) == 0 || ctx.Err() != nil {
+		switch {
+		case len(denied) == 0 || ctx.Err() != nil:
 			failures = append(failures, fmt.Errorf("%s: mock read probe failed", table))
-		} else {
-			failures = append(failures, fmt.Errorf("%s: SELECT denied for %s", table, strings.Join(denied, ", ")))
+		case len(denied) == len(columns):
+			// A table-level SELECT grant would allow every projected column.
+			failures = append(failures, fmt.Errorf("%s: select_denied: table SELECT denied", table))
+		default:
+			failures = append(failures, fmt.Errorf("%s: select_denied: SELECT denied for %s", table, strings.Join(denied, ", ")))
 		}
 	}
 	return errors.Join(failures...)

@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/providers/boarddata"
@@ -84,4 +86,77 @@ func TestMockReadHealth(t *testing.T) {
 			t.Fatalf("healthz = %d %q, want empty %d", w.Code, w.Body.String(), tc.status)
 		}
 	}
+}
+
+func TestMockReadHealthSharesTimedOutCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		checks := make(chan struct{}, 50)
+		release := make(chan struct{})
+		defer close(release)
+		h := mockReadHealth(func(ctx context.Context) error {
+			checks <- struct{}{}
+			<-release
+			return nil
+		})
+		statuses := make(chan int, 50)
+		start := time.Now()
+		for range 50 {
+			go func() { statuses <- mockHealthStatus(h, context.Background()) }()
+		}
+		synctest.Wait()
+		if got := len(checks); got != 1 {
+			t.Errorf("started %d checks, want 1", got)
+			return
+		}
+		for range 50 {
+			select {
+			case status := <-statuses:
+				if status != http.StatusServiceUnavailable {
+					t.Errorf("status = %d, want 503", status)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("health did not return when its check timed out")
+			}
+		}
+		if elapsed := time.Since(start); elapsed != 3*time.Second {
+			t.Errorf("elapsed = %v, want 3s", elapsed)
+		}
+		if status := mockHealthStatus(h, context.Background()); status != http.StatusServiceUnavailable || len(checks) != 1 {
+			t.Fatalf("health while timed-out check still owns connection = %d, checks = %d", status, len(checks))
+		}
+	})
+}
+
+func TestMockReadHealthCacheExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		checks := 0
+		h := mockReadHealth(func(context.Context) error {
+			checks++
+			if checks == 2 {
+				return errors.New("read failed")
+			}
+			return nil
+		})
+		for _, step := range []struct {
+			wait           time.Duration
+			status, checks int
+		}{
+			{0, 200, 1},
+			{29 * time.Second, 200, 1},
+			{time.Second, 503, 2},
+			{29 * time.Second, 503, 2},
+			{time.Second, 200, 3},
+		} {
+			time.Sleep(step.wait)
+			if got := mockHealthStatus(h, context.Background()); got != step.status || checks != step.checks {
+				t.Fatalf("after waiting %v, got status %d and %d checks, want %d and %d", step.wait, got, checks, step.status, step.checks)
+			}
+		}
+	})
+}
+
+func mockHealthStatus(h http.HandlerFunc, ctx context.Context) int {
+	w := httptest.NewRecorder()
+	h(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx))
+	return w.Code
 }
