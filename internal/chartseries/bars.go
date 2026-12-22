@@ -285,7 +285,8 @@ func FoldCompleteHours(q Request, hours []Bar, coverage []Span, loadedUntil time
 			for k := range 12 {
 				at := g.At.Add(time.Duration(k) * time.Hour)
 				until := at.Add(time.Hour)
-				if g.occupied[at] || (!loadedUntil.IsZero() && until.After(loadedUntil)) {
+				// An hour from Until on was never read, so it is not proven empty.
+				if g.occupied[at] || !at.Before(q.Until) || (!loadedUntil.IsZero() && until.After(loadedUntil)) {
 					continue
 				}
 				if covers(spans, at, until) {
