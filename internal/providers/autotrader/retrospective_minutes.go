@@ -18,6 +18,21 @@ type RetrospectiveMinutes struct {
 	Unproven      int       `json:"unproven_count"`
 	NextCursor    string    `json:"next_cursor,omitempty"`
 	RestoredLabel string    `json:"restored_label"`
+	// Nil for a complete read, which keeps its fields unchanged.
+	*IncompleteRead
+}
+
+// IncompleteRead marks a view whose source read stopped at its row cap: the
+// rows are not the whole range, on any page, and Total is null.
+type IncompleteRead struct {
+	Total    *int             `json:"total"`
+	Unknowns []MinutesUnknown `json:"unknowns"`
+}
+
+// MinutesUnknown is one unknown of the source envelope.
+type MinutesUnknown struct {
+	Field  string `json:"field"`
+	Reason string `json:"reason"`
 }
 
 // ReadRetrospectiveMinutes projects stored bars as of a cutoff. A later
@@ -35,24 +50,28 @@ func ReadRetrospectiveMinutes(ctx context.Context, reader StoredBarReader, param
 		return RetrospectiveMinutes{}, &CallError{Code: ErrorCodeSchemaMismatch}
 	}
 	var envelope struct {
-		Data     []BarRow `json:"data"`
-		Unknowns []struct {
-			Field  string `json:"field"`
-			Reason string `json:"reason"`
-		} `json:"unknowns"`
+		Data     []BarRow         `json:"data"`
+		Unknowns []MinutesUnknown `json:"unknowns"`
 	}
 	if json.Unmarshal(body, &envelope) != nil || envelope.Data == nil {
 		return RetrospectiveMinutes{}, &CallError{Code: ErrorCodeSchemaMismatch}
 	}
+	var incomplete *IncompleteRead
 	for _, unknown := range envelope.Unknowns {
-		if unknown.Field == "data" && (unknown.Reason == "upstream_error" || unknown.Reason == "unavailable") {
+		if unknown.Field != "data" {
+			continue
+		}
+		switch unknown.Reason {
+		case "upstream_error", "unavailable":
 			return RetrospectiveMinutes{}, &CallError{Code: ErrorCodeUpstreamUnavailable}
+		case "incomplete_evidence":
+			incomplete = &IncompleteRead{Unknowns: []MinutesUnknown{unknown, {Field: "total", Reason: "count_unavailable"}}}
 		}
 	}
 	cursor, _ := result["next_cursor"].(string)
 	view := RetrospectiveMinutes{
 		Cutoff: cutoff, ReadAt: time.Now(), Data: []BarRow{}, Restored: []BarRow{},
-		NextCursor: cursor, RestoredLabel: "사후 복원",
+		NextCursor: cursor, RestoredLabel: "사후 복원", IncompleteRead: incomplete,
 	}
 	for _, row := range envelope.Data {
 		if row.Time.Before(start) || row.Time.IsZero() || row.Time.Add(time.Minute).After(cutoff) {

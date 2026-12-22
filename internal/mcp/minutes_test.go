@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/mgh3326/factortrail/internal/getbars"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -110,5 +112,82 @@ func TestRetrospectiveSymbolToolReportsDataLevelFailure(t *testing.T) {
 	}))
 	if !result.IsError || !strings.Contains(result.text(), "provider_error") {
 		t.Fatalf("envelope failure result: %+v", result)
+	}
+}
+
+// cappedRetro serves retro_symbol_minutes from the direct reader, so the row
+// cap and its envelope marks are the real ones.
+type cappedRetro struct {
+	Retro
+	rows int
+}
+
+func (c cappedRetro) ReadGetBars(context.Context, getbars.StoreQuery) (getbars.StoreData, error) {
+	start := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	source, batch := "synthetic", "live"
+	bars := make([]getbars.MinuteBar, c.rows)
+	for i := range bars {
+		at := start.Add(time.Duration(i) * time.Minute)
+		received := at.Add(time.Minute)
+		bars[i] = getbars.MinuteBar{Time: at, Source: &source, RetrievedAt: &received, BatchID: &batch}
+	}
+	return getbars.StoreData{Minutes: bars, Earliest: &start}, nil
+}
+
+func (c cappedRetro) GetBars(ctx context.Context, q *autotrader.GetBarsParams) (autotrader.Result, error) {
+	return getbars.Reader{Store: c}.GetBars(ctx, q)
+}
+
+func TestRetrospectiveMinutesReportsCappedReadAsIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		rows   int
+		capped bool
+	}{{4999, false}, {5000, true}} {
+		t.Run(fmt.Sprint(tc.rows), func(t *testing.T) {
+			handler, err := NewHandler(Options{Profile: "retro", Retro: cappedRetro{rows: tc.rows}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(handler)
+			defer srv.Close()
+			mcp := &retroServer{mcp: srv}
+			input := map[string]string{
+				"market": "kr", "symbol": "066570", "from": "2026-11-02", "to": "2026-11-20", "cutoff": "2026-11-21T00:00:00Z",
+			}
+			served, pages := 0, 0
+			// Every page carries the mark, the last one (no next_cursor) included.
+			for {
+				result := mcp.call(t, "retro_symbol_minutes", args(input))
+				var view map[string]json.RawMessage
+				if result.IsError || json.Unmarshal(result.StructuredContent, &view) != nil {
+					t.Fatalf("retro tool result: %s", result.text())
+				}
+				var data []autotrader.BarRow
+				if err := json.Unmarshal(view["data"], &data); err != nil {
+					t.Fatal(err)
+				}
+				served, pages = served+len(data), pages+1
+				total, hasTotal := view["total"]
+				unknowns, hasUnknowns := view["unknowns"]
+				if tc.capped {
+					want := `[{"field":"data","reason":"incomplete_evidence"},{"field":"total","reason":"count_unavailable"}]`
+					if !hasTotal || string(total) != "null" || compact(t, unknowns) != want {
+						t.Fatalf("page %d: total=%s unknowns=%s", pages, total, unknowns)
+					}
+				} else if hasTotal || hasUnknowns {
+					t.Fatalf("page %d of a complete read changed shape: %s", pages, result.StructuredContent)
+				}
+				var next string
+				if raw, ok := view["next_cursor"]; !ok {
+					break
+				} else if err := json.Unmarshal(raw, &next); err != nil {
+					t.Fatal(err)
+				}
+				input["cursor"] = next
+			}
+			if served != tc.rows || pages != 50 {
+				t.Fatalf("served %d rows in %d pages, want %d", served, pages, tc.rows)
+			}
+		})
 	}
 }

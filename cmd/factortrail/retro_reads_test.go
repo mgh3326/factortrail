@@ -92,6 +92,7 @@ func TestRetroDBModeSkipsBoardBarlabCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer boardPool.Close()
+	useStoredChart(t, &fakeStoredChart{})
 	cfg := config.Config{
 		Profile:         "retro",
 		AutoTraderReads: "db",

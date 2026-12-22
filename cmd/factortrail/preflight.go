@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,6 +56,22 @@ type mockReadHealthFlight struct {
 	result mockReadHealthResult
 }
 
+// allReadChecks runs the database read checks side by side, so each keeps its
+// own bound inside the one shared health deadline.
+func allReadChecks(checks []func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		errs := make([]error, len(checks))
+		var wg sync.WaitGroup
+		for i, check := range checks {
+			wg.Go(func() { errs[i] = check(ctx) })
+		}
+		wg.Wait()
+		return errors.Join(errs...)
+	}
+}
+
+// mockReadHealth serves /healthz from one cached, bounded database read check:
+// the retro mock reads and, in db mode, the stored-chart get_bars reads.
 func mockReadHealth(check func(context.Context) error) http.HandlerFunc {
 	var mu sync.Mutex
 	var cached mockReadHealthResult

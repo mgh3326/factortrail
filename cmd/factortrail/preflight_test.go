@@ -52,10 +52,12 @@ func TestRetroHealthMockSource(t *testing.T) {
 	}{
 		{"unset", "", nil, 200},
 		{"HTTP rollback", "http", db, 200},
-		{"DB without mock DSN", "db", nil, 200},
+		// db mode reads the stored chart database for get_bars (hk 9623).
+		{"DB without mock DSN", "db", nil, 503},
 		{"active DB", "db", db, 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			useStoredChart(t, &fakeStoredChart{})
 			cfg := config.Config{Profile: "retro", AutoTraderReads: tc.source, StoredChartDSN: dsn}
 			h, err := newHandler(ctx, cfg, slog.New(slog.DiscardHandler), nil, nil, nil, nil, tc.db)
 			if err != nil {
