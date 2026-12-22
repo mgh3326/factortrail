@@ -272,11 +272,12 @@ type krGradeWire struct {
 	} `json:"rows"`
 }
 
-const krRunStatusBudget = 2 * time.Second
+var krRunStatusBudget = 2 * time.Second
 
 type krRunStatusResult struct {
-	receipt autotrader.KRRunReceipt
-	err     error
+	receipt     autotrader.KRRunReceipt
+	err         error
+	completedAt time.Time
 }
 
 func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
@@ -289,15 +290,17 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 	var statusResult <-chan krRunStatusResult
 	var statusDone <-chan struct{}
 	var statusCancel context.CancelFunc
+	var statusDeadline time.Time
 	if id := r.URL.Query().Get("run_id"); id != "" && autotrader.ValidRunID(id) && s.krResearch != nil {
 		statusCtx, cancelStatus := context.WithTimeout(r.Context(), krRunStatusBudget)
+		statusDeadline, _ = statusCtx.Deadline()
 		statusCancel = cancelStatus
 		statusDone = statusCtx.Done()
 		result := make(chan krRunStatusResult, 1)
 		statusResult = result
 		go func() {
 			receipt, err := s.krResearch.RunStatus(statusCtx, id)
-			result <- krRunStatusResult{receipt: receipt, err: err}
+			result <- krRunStatusResult{receipt: receipt, err: err, completedAt: time.Now()}
 		}()
 	}
 	if statusCancel != nil {
@@ -418,7 +421,7 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("run_id")
 		select {
 		case result := <-statusResult:
-			if result.err == nil {
+			if result.err == nil && !result.completedAt.After(statusDeadline) {
 				page.Receipt, page.RequestKind = &result.receipt, r.URL.Query().Get("kind")
 			} else {
 				page.ReceiptError, page.RunID = true, id
@@ -426,7 +429,18 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			page.ReceiptError, page.RunID = true, id
 		case <-statusDone:
-			page.ReceiptError, page.RunID = true, id
+			// Stored reads may keep the handler busy past the status deadline.
+			// Keep a result that completed in time when both channels are ready.
+			select {
+			case result := <-statusResult:
+				if result.err == nil && !result.completedAt.After(statusDeadline) {
+					page.Receipt, page.RequestKind = &result.receipt, r.URL.Query().Get("kind")
+				} else {
+					page.ReceiptError, page.RunID = true, id
+				}
+			default:
+				page.ReceiptError, page.RunID = true, id
+			}
 		}
 	}
 	s.render(w, r, "kr-analysis-page", page, http.StatusOK)
@@ -887,12 +901,17 @@ func plainNumber(literal string) string {
 		sign, literal = "-", literal[1:]
 	}
 	mantissa, exponentLiteral := literal, ""
+	hasExponent := false
 	if i := strings.IndexAny(literal, "eE"); i >= 0 {
+		hasExponent = true
 		mantissa, exponentLiteral = literal[:i], literal[i+1:]
 	}
 	intPart, fracPart, _ := strings.Cut(mantissa, ".")
 	digits := intPart + fracPart
 	if strings.Trim(digits, "0") == "" {
+		if !hasExponent {
+			return sign + mantissa
+		}
 		return sign + "0"
 	}
 	exponent := 0
