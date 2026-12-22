@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/positionsim"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -214,7 +215,7 @@ func TestPositionPanelShowsFillsPnLAndHistory(t *testing.T) {
 	if m := d.Pos.Marks[0]; m.Text != "진입 1단" || !m.Buy || m.T != time.Date(2026, 1, 2, 11, 0, 0, 0, time.UTC).Unix() {
 		t.Errorf("first mark = %+v", m)
 	}
-	if m := d.Pos.Marks[3]; m.Text != "손절" || m.Buy || m.Kind != "stop" {
+	if m := d.Pos.Marks[3]; m.Text != "손절 (마지막 봉 이후)" || m.Buy || m.Kind != "stop" {
 		t.Errorf("last mark = %+v", m)
 	}
 }
@@ -594,5 +595,158 @@ func TestPositionPostForAnUnconfiguredBinanceChartIsRefused(t *testing.T) {
 		"size_mode": {"quantity"}, "size": {"1"}, "entry": {"market"}}
 	if w := postChart(h, "/symbol/chart/positions", f, true, sameOriginHeader); w.Code != http.StatusNotFound || len(mem.rows) != 0 {
 		t.Errorf("status %d, rows %d", w.Code, len(mem.rows))
+	}
+}
+
+type positionReferenceFixture struct {
+	bars  []chartapi.BarStatus
+	err   error
+	calls int
+}
+
+func (f *positionReferenceFixture) Bars(_ context.Context, _ chartapi.Query) (chartapi.Response, error) {
+	f.calls++
+	return chartapi.Response{Bars: f.bars}, f.err
+}
+
+func TestPositionMarketPriceDirection(t *testing.T) {
+	for _, field := range []string{"stop", "target"} {
+		for _, side := range []string{"long", "short"} {
+			for _, operation := range []string{"open", "update"} {
+				for _, scenario := range []string{"valid", "wrong", "equal", "missing", "stale", "unclosed", "error"} {
+					t.Run(field+"/"+side+"/"+operation+"/"+scenario, func(t *testing.T) {
+						mem := &memPositions{}
+						minutes := &positionReferenceFixture{}
+						h := positionsHandler(t, mem, minutes)
+						end := nowFunc().UTC().Truncate(time.Minute)
+						nowFunc = func() time.Time { return end.Add(30 * time.Second) }
+						bar := mb("150", "150", "50", "100")
+						minutes.bars = []chartapi.BarStatus{{Time: end.Add(-time.Minute), Status: chartapi.StatusConfirmed, Bar: &bar}}
+						wantError := ""
+						switch scenario {
+						case "valid", "wrong", "equal":
+							older := mb("150", "150", "150", "150")
+							minutes.bars = append(minutes.bars, chartapi.BarStatus{Time: end.Add(-2 * time.Minute), Status: chartapi.StatusConfirmed, Bar: &older})
+						case "missing":
+							minutes.bars = nil
+						case "stale":
+							minutes.bars[0].Time = end.Add(-61 * time.Minute)
+						case "unclosed":
+							minutes.bars[0].Time = end
+						case "error":
+							minutes.err = errors.New("unavailable")
+						}
+						price := "90"
+						if (side == "long") == (field == "target") {
+							price = "110"
+						}
+						if scenario == "wrong" {
+							price = map[string]string{"90": "110", "110": "90"}[price]
+						}
+						if scenario == "equal" {
+							price = "100"
+						}
+						event := predictions.EventStopSet
+						if field == "target" {
+							event = predictions.EventTargetSet
+						}
+						f := url.Values{"market": {"upbit"}, "symbol": {"KRW-BTC"}, "tf": {"1h"}, "action": {"open"}, "side": {side}, "size_mode": {"quantity"}, "size": {"1"}, "entry": {"market"}}
+						if operation == "open" {
+							f.Set(field, price)
+						} else {
+							mem.rows = []predictions.PositionEventRow{{ID: 1, PositionID: 1, Type: predictions.EventOpen, ChartMarket: "upbit", Symbol: "UPBIT:BTCKRW", TF: "1h", Actor: "op@example.com", Side: side, EntryKind: predictions.EntryMarket, Quantity: "1", CreatedAt: nowFunc()}}
+							f.Set("action", field)
+							f.Set("position", "1")
+							f.Set("price", price)
+						}
+						switch scenario {
+						case "wrong", "equal":
+							if operation == "open" {
+								wantError = map[string]string{"stop": "손절가는 현재가 바깥쪽이어야 합니다", "target": "1차 목표는 현재가 쪽의 반대편이어야 합니다"}[field]
+							} else {
+								wantError = map[string]string{"stop": "손절가는 바깥쪽이어야 합니다", "target": "1차 목표는 진입가·현재가의 반대편이어야 합니다"}[field]
+							}
+						case "missing", "stale", "unclosed", "error":
+							wantError = "현재가를 확인하지 못해 손절가·목표의 방향을 검사할 수 없습니다. 잠시 후 "
+							if operation == "open" {
+								wantError += "다시 시도하거나 손절가·목표 없이 여세요."
+							} else {
+								wantError += "다시 시도하세요."
+							}
+						}
+						before := len(mem.rows)
+						w := postChart(h, "/symbol/chart/positions", f, true, sameOriginHeader)
+						if wantError != "" {
+							if w.Code != http.StatusUnprocessableEntity || len(mem.rows) != before || !strings.Contains(w.Body.String(), wantError) {
+								t.Fatalf("status=%d, rows=%+v, want 422 with %q and no append", w.Code, mem.rows, wantError)
+							}
+						} else if w.Code != http.StatusOK || len(mem.rows) != 2 || mem.rows[0].Type != predictions.EventOpen || mem.rows[1].Type != event || mem.rows[1].Price != price || mem.rows[1].PositionID != 1 {
+							t.Fatalf("status=%d, rows=%+v, want open and %s at %s", w.Code, mem.rows, event, price)
+						}
+						if minutes.calls != 1 {
+							t.Fatalf("bar reads=%d, want 1", minutes.calls)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestPositionMarketOpenWithoutLevelsDoesNotReadBars(t *testing.T) {
+	mem := &memPositions{}
+	minutes := &positionReferenceFixture{err: errors.New("unavailable")}
+	h := positionsHandler(t, mem, minutes)
+	f := url.Values{"market": {"upbit"}, "symbol": {"KRW-BTC"}, "tf": {"1h"}, "action": {"open"}, "side": {"long"}, "size_mode": {"quantity"}, "size": {"1"}, "entry": {"market"}}
+	w := postChart(h, "/symbol/chart/positions", f, true, sameOriginHeader)
+	if w.Code != http.StatusOK || len(mem.rows) != 1 || mem.rows[0].Type != predictions.EventOpen || minutes.calls != 0 {
+		t.Fatalf("status=%d, rows=%+v, reads=%d", w.Code, mem.rows, minutes.calls)
+	}
+}
+
+func TestPositionNonUSDTBinance(t *testing.T) {
+	const why = "가상 포지션은 바이낸스 USDT 마켓에서만 쓸 수 있습니다."
+	mem := &memPositions{}
+	minutes := &positionReferenceFixture{}
+	base, _, _ := binanceChartHandler(t, WithPositions(mem, minutes))
+	mem.now = func() time.Time { return nowFunc() }
+	h := withOperator(base, "op@example.com")
+	t.Run("panel", func(t *testing.T) {
+		body := request(t, h, http.MethodGet, "/symbol/chart?market=binance&symbol=ETHBTC&tf=1h", true, http.StatusOK)
+		requireText(t, body, why)
+		rejectText(t, body, "class=\"chart-pos-new\"")
+	})
+	t.Run("open", func(t *testing.T) {
+		f := url.Values{"market": {"binance"}, "symbol": {"ETHBTC"}, "tf": {"1h"}, "action": {"open"}, "side": {"long"}, "size_mode": {"quantity"}, "size": {"1"}, "entry": {"market"}}
+		w := postChart(h, "/symbol/chart/positions", f, true, sameOriginHeader)
+		if w.Code != http.StatusUnprocessableEntity || len(mem.rows) != 0 {
+			t.Fatalf("status=%d, rows=%+v", w.Code, mem.rows)
+		}
+		requireText(t, w.Body.String(), why)
+	})
+	t.Run("existing position", func(t *testing.T) {
+		mem.rows = []predictions.PositionEventRow{{ID: 1, PositionID: 1, Type: predictions.EventOpen, ChartMarket: "binance", Symbol: "BINANCE:ETHBTC", TF: "1h", Actor: "op@example.com", Side: "long", EntryKind: predictions.EntryMarket, Quantity: "1", CreatedAt: nowFunc()}}
+		f := url.Values{"market": {"binance"}, "symbol": {"ETHBTC"}, "tf": {"1h"}, "action": {"close"}, "position": {"1"}}
+		w := postChart(h, "/symbol/chart/positions", f, true, sameOriginHeader)
+		if w.Code != http.StatusOK || len(mem.rows) != 2 || mem.rows[1].Type != predictions.EventClose || mem.rows[1].PositionID != 1 || minutes.calls != 0 {
+			t.Fatalf("status=%d, rows=%+v, reads=%d", w.Code, mem.rows, minutes.calls)
+		}
+	})
+}
+
+func TestPositionOverlayAfterLastCandle(t *testing.T) {
+	last := z("12:00")
+	d := chartData{FirstT: last.Add(-time.Hour).Unix(), LastT: last.Unix(), StepSec: 3600}
+	addPositionOverlay(&d, []positionsim.Result{{Fills: []positionsim.Fill{
+		{At: last.Add(59 * time.Minute), Kind: positionsim.FillEntry, Price: "100"},
+		{At: last.Add(time.Hour), Kind: positionsim.FillEntry, Price: "100"},
+	}}})
+	if d.Pos == nil || len(d.Pos.Marks) != 2 {
+		t.Fatalf("overlay=%+v", d.Pos)
+	}
+	for i, want := range []string{"진입(시장가)", "진입(시장가) (마지막 봉 이후)"} {
+		if got := d.Pos.Marks[i]; got.T != d.LastT || got.Text != want {
+			t.Errorf("marker=%+v, want t=%d and text=%q", got, d.LastT, want)
+		}
 	}
 }

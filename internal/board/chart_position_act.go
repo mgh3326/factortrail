@@ -14,6 +14,8 @@ import (
 
 const maxPositionForm = 8 << 10
 
+const positionPriceUnavailable = "현재가를 확인하지 못해 손절가·목표의 방향을 검사할 수 없습니다. 잠시 후 "
+
 // positionForm is a validated post to the position endpoint.
 type positionForm struct {
 	market, product, symbol, tf, session, sym, actor, action string
@@ -75,6 +77,10 @@ func (s server) chartPositionAct(w http.ResponseWriter, r *http.Request) {
 	var events []predictions.PositionEvent
 	var done string
 	if f.action == "open" {
+		if positionBinanceUnsupported(f.sym) {
+			fail(positionBinanceUSDTOnly, http.StatusUnprocessableEntity)
+			return
+		}
 		var errText string
 		events, errText = s.openEvents(r, f)
 		if errText != "" {
@@ -230,6 +236,17 @@ func (s server) openEvents(r *http.Request, f positionForm) ([]predictions.Posit
 		if target != "" && !beyond(target, lo, hi, long, false) {
 			return nil, "1차 목표는 진입가 쪽의 반대편이어야 합니다(롱은 가장 높은 진입가 위, 숏은 가장 낮은 진입가 아래)."
 		}
+	} else if stop != "" || target != "" {
+		close := s.positions.recentClose(r.Context(), f.sym, nowFunc())
+		if close == nil {
+			return nil, positionPriceUnavailable + "다시 시도하거나 손절가·목표 없이 여세요."
+		}
+		if stop != "" && !beyond(stop, close, close, long, true) {
+			return nil, "손절가는 현재가 바깥쪽이어야 합니다(롱은 가장 낮은 현재가 아래, 숏은 가장 높은 현재가 위)."
+		}
+		if target != "" && !beyond(target, close, close, long, false) {
+			return nil, "1차 목표는 현재가 쪽의 반대편이어야 합니다(롱은 가장 높은 현재가 위, 숏은 가장 낮은 현재가 아래)."
+		}
 	}
 	for _, p := range []struct{ typ, price string }{{predictions.EventStopSet, stop}, {predictions.EventTargetSet, target}} {
 		if p.price == "" {
@@ -361,6 +378,13 @@ func (s server) actionEvents(r *http.Request, f positionForm, rows []predictions
 		if _, ok := decimalOf(price); !ok {
 			return invalid("손절가는 0보다 큰 숫자여야 합니다.")
 		}
+		if lo == nil {
+			mark = s.positions.recentClose(r.Context(), f.sym, nowFunc())
+			if mark == nil {
+				return invalid(positionPriceUnavailable + "다시 시도하세요.")
+			}
+			lo, hi = mark, mark
+		}
 		ev.Type, ev.Price = predictions.EventStopSet, price
 		for _, row := range rows {
 			if row.Type == predictions.EventStopSet || row.Type == predictions.EventStopMoved {
@@ -385,7 +409,14 @@ func (s server) actionEvents(r *http.Request, f positionForm, rows []predictions
 		if _, ok := decimalOf(price); !ok {
 			return invalid("1차 목표는 0보다 큰 숫자여야 합니다.")
 		}
-		if lo != nil && !beyond(price, lo, hi, long, false) {
+		if lo == nil {
+			close := s.positions.recentClose(r.Context(), f.sym, nowFunc())
+			if close == nil {
+				return invalid(positionPriceUnavailable + "다시 시도하세요.")
+			}
+			lo, hi = close, close
+		}
+		if !beyond(price, lo, hi, long, false) {
 			return invalid("1차 목표는 진입가·현재가의 반대편이어야 합니다(롱은 위, 숏은 아래).")
 		}
 		ev.Type, ev.Price = predictions.EventTargetSet, price

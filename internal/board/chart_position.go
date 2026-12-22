@@ -69,6 +69,48 @@ func positionSymbol(market, symbol string) string {
 	return predictionscore.BoardSymbol(market, symbol)
 }
 
+const positionBinanceUSDTOnly = "가상 포지션은 바이낸스 USDT 마켓에서만 쓸 수 있습니다."
+
+func positionBinanceUnsupported(symbol string) bool {
+	exchange, ticker, _ := strings.Cut(symbol, ":")
+	if exchange != "BINANCE" {
+		return false
+	}
+	_, err := chartapi.Route(exchange, ticker)
+	return err != nil
+}
+
+// recentClose returns the newest confirmed close in the last 60 completed minutes.
+func (p *positionState) recentClose(ctx context.Context, symbol string, now time.Time) *big.Rat {
+	exchange, ticker, _ := strings.Cut(symbol, ":")
+	series, err := chartapi.Route(exchange, ticker)
+	if err != nil || p.bars == nil {
+		return nil
+	}
+	to := now.UTC().Truncate(time.Minute)
+	from := to.Add(-time.Hour)
+	resp, err := p.bars.Bars(ctx, chartapi.Query{
+		Market: series.Market, Venue: series.Venue, Symbol: series.Symbol,
+		Interval: chartapi.Interval1m, From: from, To: to,
+	})
+	if err != nil {
+		return nil
+	}
+	var newest chartapi.BarStatus
+	for _, bar := range resp.Bars {
+		if bar.Status == chartapi.StatusConfirmed && bar.Bar != nil &&
+			!bar.Time.Before(from) && bar.Time.Before(to) && bar.Time.After(newest.Time) {
+			newest = bar
+		}
+	}
+	if newest.Bar != nil {
+		if close, ok := decimalOf(newest.Bar.Close); ok {
+			return close
+		}
+	}
+	return nil
+}
+
 // replay decides one position's fills, reusing a finished replay.
 func (p *positionState) replay(ctx context.Context, rows []predictions.PositionEventRow, now time.Time) positionsim.Result {
 	key := positionKey{rows[0].ID, rows[len(rows)-1].ID}
@@ -245,6 +287,10 @@ func (s server) loadPositions(ctx context.Context, v *chartView, market, symbol,
 	sym := positionSymbol(market, symbol)
 	if sym == "" {
 		v.PosHide = "가상 포지션은 업비트·바이낸스 차트에서만 쓸 수 있습니다. 이 시장은 1분봉 소스가 연결되어 있지 않아 버튼을 숨겼습니다."
+		return nil
+	}
+	if positionBinanceUnsupported(sym) {
+		v.PosHide = positionBinanceUSDTOnly
 		return nil
 	}
 	v.PosOn, v.PosSym = true, sym
@@ -555,6 +601,7 @@ func addPositionOverlay(d *chartData, results []positionsim.Result) {
 			if t < d.FirstT {
 				continue
 			}
+			afterLast := t >= d.LastT+d.StepSec
 			if t > d.LastT {
 				t = d.LastT
 			}
@@ -562,6 +609,9 @@ func addPositionOverlay(d *chartData, results []positionsim.Result) {
 			text := kindText(f.Kind, f.Level)
 			if f.Ambiguous {
 				text += " ?"
+			}
+			if afterLast {
+				text += " (마지막 봉 이후)"
 			}
 			// A buy is an entry of a long or an exit of a short.
 			out.Marks = append(out.Marks, jPosMark{ID: res.PositionID, T: t, Y: ratFloat(price), Buy: f.Buy == long, Kind: f.Kind, Text: text, Ambiguous: f.Ambiguous})
