@@ -21,7 +21,7 @@ that `go build` records is used, and `unknown` when neither exists.
 | Route | Authentication | Purpose |
 | --- | --- | --- |
 | `/mcp` | Cloudflare Access assertion | MCP over stateless Streamable HTTP, server name `Factortrail` |
-| `/healthz` | none | `GET` returns `200` with an empty body |
+| `/healthz` | none | `GET` returns `200` with an empty body; in `retro` `db` mode, `503` when the [database read check](#get_bars-직접-읽기-autotrader_reads) fails |
 
 Every other path is `404`. The process binds `127.0.0.1:8820` unless told
 otherwise. It makes no outbound call except the Access key-set (JWKS) fetch,
@@ -100,6 +100,9 @@ their values, when:
   address are refused);
 - `FACTORTRAIL_SENTRY_DSN` is set but does not parse as a Sentry DSN. The
   message names the setting, never the value.
+- `retro` 프로필이 `db` 모드인데 `FACTORTRAIL_STORED_CHART_POSTGRES_DSN`이
+  없거나, 그 로그인으로 [get_bars 읽기 점검](#get_bars-직접-읽기-autotrader_reads)이
+  실패하면 기동하지 않습니다.
 
 ## Authentication
 
@@ -591,13 +594,29 @@ the latest API or recompute a stored score or signal. Authentication and
 provider failures are explicit. The original `get_bars` MCP tool remains a
 date-range evidence read with the pinned AT contract.
 
+`retro_symbol_minutes`의 원본 읽기가 5,000행 상한에 닿으면 모든 페이지에
+`"total": null`과 `unknowns`의 `data`/`incomplete_evidence`,
+`total`/`count_unavailable`을 함께 돌려줍니다. 마지막 페이지라도 요청 범위
+전체가 아니므로 날짜 범위를 좁혀 다시 읽어야 합니다. 상한에 닿지 않은 응답의
+필드는 그대로입니다.
+
 ### get_bars 직접 읽기 (autotrader_reads)
 
 `FACTORTRAIL_AUTOTRADER_READS=db`는 `retro` 프로필의 MCP `get_bars`가 auto_trader HTTP 대신 읽기 전용 Postgres에서 봉을 직접 읽게 합니다. 기본값은 보드 프로필에서 보드 PostgreSQL 설정 시 `db`, 그 외 `http`이며 `http`는 기존 AT HTTP 경로를 그대로 씁니다. 이 경로는 `get_bars` MCP 도구만 대체하며 `chart_structure_until`·`trade_plan_record`·퀴즈 저장/공개·보드 차트와 컷오프 탐색은 기존 AT HTTP와 chart-api 경로를 그대로 씁니다.
 
 - KR·US·crypto의 `1d`와 `1m`, `15m`·`1h`·`4h` 집계는 `factortrail_board_login`의 읽기 전용 Postgres에서 `public.*_candles_1m_evidence`, `public.*_candles_1d`, `public.crypto_candles_1m`/`_1d`, `public.upbit_minute_collection_coverage`, `research.kr_auction_minute_revisions`를 한 `REPEATABLE READ READ ONLY` 스냅샷으로 읽습니다.
 - 응답은 AT `retro/v1 get_bars` 계약과 같은 envelope와 행 필드를 씁니다: `unknowns`, `missing_data`/`unsupported`/`incomplete_evidence`, `minutes_expected`·`minutes_present`, `coverage_reason`(`no_trade_minutes`·`collection_unproven`), `first_received_at`·`revised_at`·`krx_official_close`, 커서(`next_cursor`)와 `limit`. `5m`·`60m`은 계약 enum에는 있지만 자료가 없어 `data`/`unsupported`로 답합니다.
-- `retro` 프로필은 `FACTORTRAIL_STORED_CHART_POSTGRES_DSN`을 읽기 전용 DB로 씁니다. DB 스냅샷을 열 수 없으면 계약 오류(`timeout`·`upstream_unavailable`)로 답하며, 개별 SELECT 실패는 `data`/`upstream_error`(timeout은 `unavailable`) unknown으로 남깁니다.
+- `retro` 프로필은 `FACTORTRAIL_STORED_CHART_POSTGRES_DSN`을 읽기 전용 DB로 씁니다(`db` 모드에서 필수). DB 스냅샷을 열 수 없으면 계약 오류(`timeout`·`upstream_unavailable`)로 답하며, 개별 SELECT 실패는 `data`/`upstream_error`(timeout은 `unavailable`) unknown으로 남깁니다.
+- 기동할 때 3초 안에 `public`·`research` 스키마 USAGE를 확인하고, `get_bars`가 읽는 9개 표·뷰마다 실제 쿼리의 컬럼을 지정한 0행(`LIMIT 0`) SELECT를 한 번씩 실행합니다. 실패하면 DSN 없이 아래 사유 중 하나와 스키마·표 이름만 출력하고 종료 코드 2로 멈춥니다. 권한이 없어도 다른 경로로 조용히 대체하지 않습니다.
+
+  | 사유 | 뜻 |
+  | --- | --- |
+  | `connect` | 연결하지 못했거나 3초 안에 답을 받지 못한 경우. 아래 세 사유에 속하지 않는 오류도 여기에 넣습니다 |
+  | `schema_usage_denied` | 스키마 USAGE 없음 |
+  | `select_denied` | 표 또는 컬럼 SELECT 없음 |
+  | `missing_relation` | 스키마·표·컬럼이 없음 |
+
+- `db` 모드의 `GET /healthz`는 같은 점검을 다시 실행합니다(모의 읽기 점검이 켜져 있으면 함께). 동시 요청은 최대 3초 동안 검사 하나를 공유하고 결과는 30초 동안 재사용하며, 실패하면 빈 503입니다.
 
 회차 없이 GET /symbol?market=kr|us&symbol=<code>를 열면 최신 시세와 해당 세션의 최근 분봉을 표시합니다. 보드의 종목 검색은 코드 또는 이름으로 검색하며, 이름이 여러 종목과 일치하면 선택 목록을 표시합니다. 오늘 움직임 표의 종목명과 코드는 이 최신 상세 화면으로 연결됩니다.
 
@@ -1257,11 +1276,14 @@ is kept and `null` stays `null`.
    다시 실행합니다.
 3. `db`로 전환하기 전에 `FACTORTRAIL_STORED_CHART_POSTGRES_DSN`을 설정합니다.
    이 값은 retro DB 모드의 별도 기동 전제입니다. 모의 읽기 preflight는
-   `FACTORTRAIL_BOARD_POSTGRES_DSN`의 권한만 확인합니다.
+   `FACTORTRAIL_BOARD_POSTGRES_DSN`의 권한만 확인합니다. 저장 차트 DSN의 읽기
+   권한은 `db` 모드로 기동할 때
+   [get_bars 읽기 점검](#get_bars-직접-읽기-autotrader_reads)이 확인합니다.
 4. 점검이 통과하면 retro 서비스의 소스를 `db`로 전환하고 `GET /healthz`의
-   빈 200 응답을 확인합니다. DB mock reader가 활성화된 동안 동시 요청은
-   최대 3초 동안 검사 하나를 공유하고, 완료된 성공 또는 실패 결과는 30초 동안
-   재사용합니다. 점검에 실패하면 빈 503을 반환합니다. HTTP로 롤백하면 기존의
+   빈 200 응답을 확인합니다. `db` 모드에서는 동시 요청이 최대 3초 동안 검사
+   하나를 공유하고, 완료된 성공 또는 실패 결과는 30초 동안 재사용합니다. 검사
+   대상은 저장 차트 DSN의 `get_bars` 읽기와, DB mock reader가 활성화된 경우
+   모의 읽기입니다. 점검에 실패하면 빈 503을 반환합니다. HTTP로 롤백하면 기존의
    빈 200 응답으로 돌아갑니다.
 
 ### 실시간 보유 종목
@@ -1526,7 +1548,7 @@ published release with `deployed_digest=none` if the tag is still absent.
 | Container port | TCP 8820. Set `FACTORTRAIL_ADDR=0.0.0.0:8820` for a probe outside the container. The service default binds to loopback. |
 | Required environment | `FACTORTRAIL_PROFILE=retro` and all three `FACTORTRAIL_ACCESS_*` settings from [Configuration](#configuration). Set `FACTORTRAIL_PUBLIC_HOST` when the proxy forwards a public Host. |
 | Upstream | Set both `FACTORTRAIL_RETRO_BASE_URL` and `FACTORTRAIL_RETRO_TOKEN_FILE` to serve live data. Mount the token read-only with permissions that let the container user read it. |
-| Health probe | HTTP `GET /healthz` on port 8820 returns an empty `200` without credentials or upstream calls. |
+| Health probe | HTTP `GET /healthz` on port 8820 returns an empty `200` without credentials or upstream calls. `db` 모드에서는 데이터베이스 [읽기 점검](#get_bars-직접-읽기-autotrader_reads) 결과에 따라 빈 `200` 또는 `503`입니다. |
 
 The host follows the tag with `shiftgate follow factortrail --tag deploy`.
 

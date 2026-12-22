@@ -259,6 +259,20 @@ func redactions(cfg config.Config) []string {
 	return append(out, cfg.Access.AllowedEmails...)
 }
 
+// storedChartPool is the retro profile's stored-chart pool: the chart tools'
+// stored bars, the direct get_bars reads and their readiness check.
+type storedChartPool interface {
+	chartseries.Source
+	getbars.Store
+	CheckGetBarsReads(context.Context) error
+	Close()
+}
+
+// openStoredChart opens the stored-chart pool. Tests replace it with a fake store.
+var openStoredChart = func(ctx context.Context, dsn string) (storedChartPool, error) {
+	return boarddata.OpenPostgres(ctx, dsn)
+}
+
 // newHandler builds the MCP handler and, unless dev mode runs without Access
 // settings, the verifier that guards it. Tool calls and upstream calls are
 // counted in m; provider failures are reported to e (nil reports nothing).
@@ -321,10 +335,10 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	} else {
 		log.Warn("retro upstream is not configured; the retro tools answer that it is not")
 	}
-	retroHealth := health
+	var readChecks []func(context.Context) error
 	opts.MockRetro = mockBackendFor(cfg, retroMockDB)
 	if opts.MockRetro != nil {
-		retroHealth = mockReadHealth(retroMockDB.CheckMockReads)
+		readChecks = append(readChecks, retroMockDB.CheckMockReads)
 	}
 	if cfg.MinuteRequestToken != "" {
 		client, err := autotrader.NewMinuteRequests(cfg.ScoringBaseURL, cfg.MinuteRequestToken)
@@ -353,10 +367,10 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.Klines = binancepublic.New()
 		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: criterionMock(cfg, retroMockDB, mock)}
 	}
-	var stored *boarddata.Postgres
+	var stored storedChartPool
 	if cfg.StoredChartDSN != "" {
 		var err error
-		stored, err = boarddata.OpenPostgres(ctx, cfg.StoredChartDSN)
+		stored, err = openStoredChart(ctx, cfg.StoredChartDSN)
 		if err != nil {
 			return nil, err
 		}
@@ -375,7 +389,17 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		if stored == nil {
 			return nil, errors.New(config.EnvAutoTraderReads + "=db requires " + config.EnvStoredChartPostgresDSN)
 		}
+		// The pool connects lazily: prove the get_bars reads before serving
+		// (hk 9623). /healthz repeats the same check.
+		if err := stored.CheckGetBarsReads(ctx); err != nil {
+			return nil, fmt.Errorf("%s: %w", config.EnvStoredChartPostgresDSN, err)
+		}
+		readChecks = append(readChecks, stored.CheckGetBarsReads)
 		opts.GetBars = getbars.Reader{Store: stored}
+	}
+	retroHealth := health
+	if len(readChecks) > 0 {
+		retroHealth = mockReadHealth(allReadChecks(readChecks))
 	}
 	mcpHandler, err := mcp.NewHandler(opts)
 	if err != nil {
