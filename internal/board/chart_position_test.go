@@ -18,9 +18,10 @@ import (
 // memPositions is an in-memory PositionSource that applies the store's own
 // validation and the database's stamp and sequencing rules.
 type memPositions struct {
-	rows    []predictions.PositionEventRow
-	failure error
-	now     func() time.Time
+	rows      []predictions.PositionEventRow
+	failure   error
+	now       func() time.Time
+	listCalls int
 }
 
 func (m *memPositions) AppendPositionEvents(_ context.Context, events []predictions.PositionEvent) ([]predictions.PositionEventRow, error) {
@@ -67,6 +68,7 @@ func (m *memPositions) AppendPositionEvents(_ context.Context, events []predicti
 }
 
 func (m *memPositions) ListPositions(_ context.Context, f predictions.PositionFilter) ([]predictions.PositionEventRow, error) {
+	m.listCalls++
 	if m.failure != nil {
 		return nil, m.failure
 	}
@@ -467,9 +469,15 @@ func TestPositionStoreFailureIsNamedAndChartStillDraws(t *testing.T) {
 	rejectText(t, body, "db down", `name="action" value="open"`)
 }
 
-type planStub struct{ rows []predictions.PlanRow }
+type planStub struct {
+	rows  []predictions.PlanRow
+	calls *int
+}
 
 func (p planStub) ListPlans(context.Context, predictions.PlanFilter) ([]predictions.PlanRow, error) {
+	if p.calls != nil {
+		(*p.calls)++
+	}
 	return p.rows, nil
 }
 

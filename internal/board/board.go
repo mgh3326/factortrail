@@ -79,6 +79,7 @@ type server struct {
 	// binance is nil unless WithBinance enabled the Binance spot chart; catalog
 	// is its daily spot pair list for the symbol search.
 	binance            BinanceSource
+	binanceUSDm        BinanceKlineSource
 	binancePositioning BinancePositioningSource
 	catalog            *binanceCatalog
 	// lines is nil unless WithChartLines let the operator draw on the chart.

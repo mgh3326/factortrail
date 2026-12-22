@@ -8,6 +8,7 @@
     <nav class="chart-tf" aria-label="시간 단위">{{range .Switch}}<a href="{{.URL}}" hx-get="{{.URL}}" hx-target="#symbol-chart" hx-swap="outerHTML"{{if .Active}} class="active" aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
   </div>
   {{with .Err}}<p class="muted" role="status">{{.}}</p>{{end}}
+  {{with .SpotOnlyNote}}<p class="muted chart-note">{{.}} <a href="{{$.SpotChartURL}}">현물 차트</a></p>{{end}}
   {{with .Data}}
   <div class="chart-canvas" role="img" aria-label="{{.Symbol}} {{.TF}} 봉 차트"></div>
   {{if $.HoldingsURL}}<p class="muted chart-holdings-status" role="status"></p>{{end}}
@@ -198,7 +199,7 @@
   </table></div>{{end}}
 
 {{define "chart-status"}}
-  {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="{{with $.Data.Chan}}{{.Validity}}{{else}}none{{end}}">{{.}}</p>{{end}}
+  {{with .ChannelNote}}<p class="muted chart-note" role="status" data-channel-note="{{if $.Data}}{{with $.Data.Chan}}{{.Validity}}{{else}}none{{end}}{{else}}none{{end}}">{{.}}</p>{{end}}
 {{if .StatusRows}}
 <div class="chart-scores chart-lines" role="group" aria-label="선 상태">
   <h3>선 상태 <small class="muted">{{.StatusHead}}</small></h3>

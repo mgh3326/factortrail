@@ -10,22 +10,43 @@ import (
 	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
-// binanceSourceLabel names the bars of a Binance spot chart.
-const binanceSourceLabel = "바이낸스 현물 공개 시세(api.binance.com) · 마감된 봉만"
-
-const binanceNoPivotNote = "바이낸스 현물 마감 봉에서 계산한 확정 피벗으로 채널을 구성할 수 없습니다"
+const (
+	binanceSourceLabel     = "바이낸스 현물 공개 시세(api.binance.com) · 마감된 봉만"
+	binanceNoPivotNote     = "바이낸스 현물 마감 봉에서 계산한 확정 피벗으로 채널을 구성할 수 없습니다"
+	binanceUSDmSourceLabel = "바이낸스 USD-M 선물 공개 시세(fapi.binance.com) · 마감된 봉만"
+	binanceUSDmNoPivotNote = "바이낸스 USD-M 선물 마감 봉에서 계산한 확정 피벗으로 채널을 구성할 수 없습니다"
+)
 
 // binanceBars reads the closed spot klines of one Binance symbol.
 // It reports false, with the reason on the view, when no bar could be read.
 func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf string, days int, now time.Time, warmup bool) (chartInput, bool) {
-	view.Source = binanceSourceLabel
+	return s.binanceProductBars(ctx, view, s.binance, "", symbol, tf, days, now, warmup)
+}
+
+func (s server) binanceProductBars(ctx context.Context, view *chartView, reader BinanceKlineSource, product, symbol, tf string, days int, now time.Time, warmup bool) (chartInput, bool) {
+	view.Source, view.ChannelNote = binanceSourceLabel, binanceNoPivotNote
+	if product == "futures" {
+		view.Source, view.ChannelNote = binanceUSDmSourceLabel, binanceUSDmNoPivotNote
+	}
 	displayCount := topdown.BinanceCount(tf, days)
 	if tf == "15m" {
 		displayCount = min(days*int(24*time.Hour/topdown.Step("binance", "15m")), chartMaxSlot)
 	}
-	klines, err := s.binanceChartWindow(ctx, symbol, tf, now, displayCount)
+	if reader == nil {
+		if product == "futures" {
+			view.Err = "바이낸스 USD-M 선물 봉을 불러오지 못했습니다"
+		} else {
+			view.Err = "바이낸스 현물 봉을 불러오지 못했습니다"
+		}
+		return chartInput{}, false
+	}
+	klines, err := binanceChartWindow(ctx, reader, symbol, tf, now, displayCount)
 	if err != nil {
-		view.Err = "바이낸스 현물 봉을 불러오지 못했습니다"
+		if product == "futures" {
+			view.Err = "바이낸스 USD-M 선물 봉을 불러오지 못했습니다"
+		} else {
+			view.Err = "바이낸스 현물 봉을 불러오지 못했습니다"
+		}
 		return chartInput{}, false
 	}
 	display := binanceChartBars(klines)
@@ -33,7 +54,7 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 	if warmup && len(display) >= displayCount && len(display) > 0 {
 		// The chart window is the newest displayCount bars; read enough earlier
 		// closed bars for the 200-period presets without widening that request.
-		older, err := s.binance.ClosedUntil(ctx, symbol, tf, display[0].At, indicatorMaxMAPeriod+1)
+		older, err := reader.ClosedUntil(ctx, symbol, tf, display[0].At, indicatorMaxMAPeriod+1)
 		if err == nil {
 			for _, bar := range binanceChartBars(older) {
 				if bar.At.Before(display[0].At) {
@@ -42,7 +63,7 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 			}
 		}
 	}
-	in := chartInput{bars: display, warmup: warmupBars, continuous: true, currency: "USDT", pivotNote: binanceNoPivotNote}
+	in := chartInput{bars: display, warmup: warmupBars, continuous: true, currency: "USDT", pivotNote: view.ChannelNote}
 	if view.Practice != nil {
 		return in, true
 	}
@@ -72,9 +93,9 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 }
 
 // binanceChartWindow fetches disjoint pages by their exclusive end, oldest first.
-func (s server) binanceChartWindow(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+func binanceChartWindow(ctx context.Context, reader BinanceKlineSource, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
 	if tf != "15m" || count <= 0 {
-		return s.binance.ClosedUntil(ctx, symbol, tf, cutoff, count)
+		return reader.ClosedUntil(ctx, symbol, tf, cutoff, count)
 	}
 
 	step := topdown.Step("binance", tf)
@@ -83,7 +104,7 @@ func (s server) binanceChartWindow(ctx context.Context, symbol, tf string, cutof
 	for remaining := count; remaining > 0; {
 		size := min(remaining, binancepublic.MaxCount)
 		end := from.Add(time.Duration(size) * step)
-		page, err := s.binance.ClosedRange(ctx, symbol, tf, from, end)
+		page, err := reader.ClosedRange(ctx, symbol, tf, from, end)
 		if err != nil {
 			return nil, err
 		}

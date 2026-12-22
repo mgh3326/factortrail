@@ -66,12 +66,14 @@ type chartView struct {
 	// FakeoutRows are the false-breakout signals, newest first.
 	FakeoutRows []fakeoutRow
 	// FakeoutErr says why the signals could not be computed.
-	FakeoutErr  string
-	Practice    *practiceView
-	Structure   *structureView
-	PracticeURL string
-	TopDown     *topDownView
-	TopDownURL  string
+	FakeoutErr   string
+	Practice     *practiceView
+	Structure    *structureView
+	PracticeURL  string
+	SpotOnlyNote string
+	SpotChartURL string
+	TopDown      *topDownView
+	TopDownURL   string
 	// LineSym is the saved-line symbol of this chart (UPBIT:BTCKRW); empty when
 	// lines are off for it. CanDraw shows the drawing form, Lines the active
 	// live saved lines with their retire buttons, ReplayLines the replay lines
@@ -153,8 +155,13 @@ func chartLink(market, symbol, tf string) string {
 	return "/symbol/chart?" + q.Encode()
 }
 
-func chartDataLink(market, symbol, tf string) string {
+func chartDataLink(market, symbol, tf string, products ...string) string {
 	q := url.Values{"market": {market}, "symbol": {symbol}, "tf": {tf}}
+	if len(products) > 0 {
+		if product := normalizeChartProduct(market, products[0]); product != "" {
+			q.Set("product", product)
+		}
+	}
 	return "/symbol/chart/data?" + q.Encode()
 }
 
@@ -162,7 +169,7 @@ func chartDataLink(market, symbol, tf string) string {
 // Binance reads its own public klines, other markets read fillwire or the database.
 func (s server) chartAvailable(market string) bool {
 	if market == "binance" {
-		return s.binance != nil
+		return s.binance != nil || s.binanceUSDm != nil
 	}
 	return s.chart != nil
 }
@@ -234,7 +241,9 @@ func (s server) chartPositionList(w http.ResponseWriter, r *http.Request, market
 // renderChart answers with the chart panel for an htmx request and the whole
 // page otherwise.
 func (s server) renderChart(w http.ResponseWriter, r *http.Request, view chartView, status int) {
-	s.prepareRiskReward(r, &view)
+	if view.Product != "futures" {
+		s.prepareRiskReward(r, &view)
+	}
 	if r.Header.Get("HX-Request") == "true" {
 		s.render(w, r, "chart-panel", view, status)
 		return
@@ -253,7 +262,7 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 	}
 	now := nowFunc()
 	if r.URL.Query().Get("panels") == "context" {
-		view := s.chartForMode(r.Context(), market, symbol, tf, now, true)
+		view := s.readChartProduct(r.Context(), market, symbol, tf, r.URL.Query().Get("product"), now, true, chartWait{})
 		var response chartContextResponse
 		if view.Data != nil {
 			if r.URL.Query().Get("all") == "1" {
@@ -265,7 +274,7 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(response)
 		return
 	}
-	view := s.chartFor(r.Context(), market, symbol, tf, now)
+	view := s.chartForProduct(r.Context(), market, symbol, tf, r.URL.Query().Get("product"), now)
 	out := chartPoll{Err: view.Err, Notes: view.Notes, ReadAt: view.ReadAt}
 	if view.Data != nil {
 		out.Data = view.Data
@@ -343,12 +352,17 @@ func (s server) readChart(ctx context.Context, market, symbol, tf string, now ti
 
 func (s server) readChartProduct(ctx context.Context, market, symbol, tf, product string, now time.Time, panelsOnly bool, wait chartWait) chartView {
 	product = normalizeChartProduct(market, product)
-	view := chartView{Market: market, Symbol: symbol, TF: tf, Product: product, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf)}
+	view := chartView{Market: market, Symbol: symbol, TF: tf, Product: product, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf, product)}
 	if !panelsOnly && chartHoldingsMarket(market, product) != "" && s.holdings != nil && holdingsOperator(ctx) {
 		view.HoldingsURL = chartHoldingsURL(market, product, symbol)
 	}
-	view.TopDownURL = addChartProduct(s.topDownEntry(market, symbol, tf), market, product)
-	view.PracticeURL = addChartProduct(practiceURL(market, symbol, tf, "", 0), market, product)
+	if product == "futures" {
+		view.SpotOnlyNote = "연습·가상 포지션·예측은 현물 차트에서만 지원합니다."
+		view.SpotChartURL = chartProductLink(market, "", symbol, tf)
+	} else {
+		view.TopDownURL = s.topDownEntry(market, symbol, tf)
+		view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
+	}
 	if cryptoMarket(market) {
 		view.Title = symbol + " · " + venueLabel(market) + " 차트"
 	}
@@ -361,7 +375,7 @@ func (s server) readChartProduct(ctx context.Context, market, symbol, tf, produc
 	days := topdown.MarketDays(market, tf)
 	from, until := chartDateWindow(now, days)
 	var extras *chartExtras
-	if !panelsOnly {
+	if !panelsOnly && product != "futures" {
 		extras = s.startChartExtras(ctx, market, symbol, tf, now, wait)
 		defer extras.close()
 	}
@@ -370,7 +384,11 @@ func (s server) readChartProduct(ctx context.Context, market, symbol, tf, produc
 	var unknowns []chartUnknown
 	var ok bool
 	if market == "binance" {
-		in, ok = s.binanceBars(ctx, &view, symbol, tf, days, now, !panelsOnly)
+		var reader BinanceKlineSource = s.binance
+		if product == "futures" {
+			reader = s.binanceUSDm
+		}
+		in, ok = s.binanceProductBars(ctx, &view, reader, product, symbol, tf, days, now, !panelsOnly)
 	} else {
 		in, unknowns, ok = s.marketBars(ctx, &view, market, symbol, tf, from, until, now, panelsOnly)
 	}
@@ -381,6 +399,15 @@ func (s server) readChartProduct(ctx context.Context, market, symbol, tf, produc
 	view.Notes = append(view.Notes, chartUnknownNotes(unknowns)...)
 	if panelsOnly {
 		buildChartData(&view, in)
+		return view
+	}
+	if extras == nil {
+		_, compute := observe.Start(ctx, observe.StageChartCompute)
+		defer compute.End()
+		buildChartData(&view, in)
+		addLiquidity(view.Data, in.bars, scanLiquidity(market, tf, in.bars, in.swings, in.now))
+		s.addFakeouts(ctx, &view, in)
+		view.ReadAt = now.In(kst).Format("01-02 15:04") + " KST 조회"
 		return view
 	}
 	extras.group.Wait()

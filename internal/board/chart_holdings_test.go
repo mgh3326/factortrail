@@ -15,6 +15,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 func TestKRChartLoadsBrokerHoldingsSeparately(t *testing.T) {
@@ -236,13 +237,19 @@ func TestFuturesHoldingLineShowsPositionSideAndMissingAverageIsVisible(t *testin
 	}
 }
 
-func TestFuturesProductSurvivesChartLineRerender(t *testing.T) {
+func TestFuturesProductUsesOnlyFuturesChartExtrasAndKeepsHoldings(t *testing.T) {
 	reader, _ := klineFixtureReader(t)
 	run := cryptoRun("binance", autotrader.ScoringRow{Symbol: "BTCUSDT", Name: "Bitcoin"})
 	upstream := newChartUpstream(t)
-	lines := &memLines{}
+	now := time.Date(2025, 12, 13, 10, 0, 0, 0, time.UTC)
+	lines := &memLines{rows: []predictions.LineRow{{ID: 1, Symbol: "BTCUSDT", TF: "1h", Kind: predictions.KindHorizontal}}}
+	positions := &memPositions{now: func() time.Time { return now }, rows: []predictions.PositionEventRow{{ID: 1, PositionID: 1, CreatedAt: now.Add(-time.Hour), Type: predictions.EventOpen, Actor: "op@example.com", ChartMarket: "binance", Symbol: "BTCUSDT", TF: "1h", Side: "long", Quantity: "1", EntryKind: "market"}}}
+	predictionStore := &fakePredictions{rows: []predictions.Row{{ID: 1, Symbol: "BTCUSDT", Kind: predictions.KindCloseAbove, Level: "100", Probability: "0.7"}}}
+	planReads := 0
+	planStore := planStub{calls: &planReads, rows: []predictions.PlanRow{{ID: 1, Symbol: "BTCUSDT", Side: "long", EntryLow: "100", EntryHigh: "100", Stop: "90", Targets: []string{"120"}}}}
 	h, err := New(&fixture{run: run}, WithChart(upstream), WithBinance(&fakeBinance{klines: reader}),
-		WithHoldings(fixedHoldingsReader{}), WithChartLines(lines), WithPositions(&memPositions{}, seededMinutes("")))
+		WithBinanceUSDm(&fakeBinance{klines: reader}), WithHoldings(fixedHoldingsReader{}), WithChartLines(lines), WithPositions(positions, seededMinutes("")),
+		WithPredictions(predictionStore, nil), WithTradePlans(planStore, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,28 +259,18 @@ func TestFuturesProductSurvivesChartLineRerender(t *testing.T) {
 	requireText(t, page,
 		`data-holdings-url="/symbol/chart/holdings?market=binance&amp;product=futures&amp;symbol=BTCUSDT"`,
 		`href="/symbol/chart?market=binance&amp;product=futures&amp;symbol=BTCUSDT&amp;tf=4h"`,
-		`href="/symbol/chart?market=binance&amp;practice=1&amp;product=futures&amp;symbol=BTCUSDT&amp;tf=1h"`,
-		`name="product" value="futures"`,
+		"바이낸스 USD-M 선물 공개 시세(fapi.binance.com)",
+		"연습·가상 포지션·예측은 현물 차트에서만 지원합니다.",
+		`href="/symbol/chart?market=binance&amp;symbol=BTCUSDT&amp;tf=1h"`,
+		`data-data-url="/symbol/chart/data?market=binance&amp;product=futures&amp;symbol=BTCUSDT&amp;tf=1h"`,
 	)
-	if got := topDownURL("binance", "BTCUSDT", "1h", "setup", "futures"); !strings.Contains(got, "product=futures") {
-		t.Fatalf("futures top-down URL = %q", got)
-	}
-	form := url.Values{"market": {"binance"}, "product": {"futures"}, "symbol": {"BTCUSDT"}, "tf": {"1h"}}
-	reply := postChart(h, "/symbol/chart/lines", form, true, sameOriginHeader)
-	if reply.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("invalid line response = %d %s", reply.Code, reply.Body.String())
-	}
-	requireText(t, reply.Body.String(), `data-holdings-url="/symbol/chart/holdings?market=binance&amp;product=futures&amp;symbol=BTCUSDT"`)
-	validLine := url.Values{"market": {"binance"}, "product": {"futures"}, "symbol": {"BTCUSDT"}, "tf": {"1h"},
-		"kind": {"horizontal"}, "t1": {unix(2)}, "p1": {"50000"}}
-	redirect := postChart(h, "/symbol/chart/lines", validLine, false, sameOriginHeader)
-	if redirect.Code != http.StatusSeeOther || redirect.Header().Get("Location") != "/symbol/chart?market=binance&product=futures&symbol=BTCUSDT&tf=1h" || len(lines.rows) != 1 {
-		t.Fatalf("plain futures line save response = %d %q lines=%d", redirect.Code, redirect.Header().Get("Location"), len(lines.rows))
+	rejectText(t, page, "연습 모드", "하향식 연습", `class="chart-pos-form"`, "그린 선", "예측 표시", "바이낸스 현물 공개 시세", `chart-rr-position`)
+	if len(lines.filters) != 0 || positions.listCalls != 0 || len(lines.rows) != 1 || len(positions.rows) != 1 || len(predictionStore.filters) != 0 || planReads != 0 {
+		t.Fatalf("USD-M chart mixed spot extras: line filters=%d position reads=%d records=%d/%d prediction filters=%d plan reads=%d", len(lines.filters), positions.listCalls, len(lines.rows), len(positions.rows), len(predictionStore.filters), planReads)
 	}
 	positionForm := url.Values{"action": {"open"}, "market": {"binance"}, "product": {"futures"}, "symbol": {"BTCUSDT"}, "tf": {"1h"}}
 	positionReply := postChart(h, "/symbol/chart/positions", positionForm, true, sameOriginHeader)
-	if positionReply.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("invalid position response = %d %s", positionReply.Code, positionReply.Body.String())
+	if positionReply.Code != http.StatusBadRequest || len(positions.rows) != 1 {
+		t.Fatalf("USD-M action response = %d writes=%d body=%s", positionReply.Code, len(positions.rows), positionReply.Body.String())
 	}
-	requireText(t, positionReply.Body.String(), `data-holdings-url="/symbol/chart/holdings?market=binance&amp;product=futures&amp;symbol=BTCUSDT"`)
 }

@@ -4,13 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
+
+type binanceRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f binanceRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // klines_btcusdt_1h.json is a recorded answer of GET /api/v3/klines for
 // BTCUSDT 1h, endTime=1765620000000, limit=6: five closed bars and the bar that
@@ -28,7 +34,7 @@ func serve(t *testing.T, h http.HandlerFunc) *Reader {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return newReader(srv.URL, nil)
+	return newReader(srv.URL, klinesPath, nil)
 }
 
 func TestClosedUntilNeverReturnsABarThatClosesAfterCutoff(t *testing.T) {
@@ -166,6 +172,44 @@ func TestNewTargetsOnlyTheFixedHost(t *testing.T) {
 	}
 	if r.client.CheckRedirect == nil {
 		t.Error("redirects are not disabled")
+	}
+}
+
+func TestUSDmUsesOnlyItsPublicKlineEndpoint(t *testing.T) {
+	var got *http.Request
+	r := NewUSDmWithTransport(binanceRoundTrip(func(req *http.Request) (*http.Response, error) {
+		got = req.Clone(req.Context())
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`[]`))}, nil
+	}))
+	_, err := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", time.UnixMilli(1765620000000), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SpotInstruments(context.Background(), "USDT"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("USD-M reader accepted a spot path: %v", err)
+	}
+	if got.URL.Scheme != "https" || got.URL.Host != "fapi.binance.com" || got.URL.Path != "/fapi/v1/klines" || got.Method != http.MethodGet {
+		t.Fatalf("request = %s %s", got.Method, got.URL)
+	}
+	for _, h := range []string{"Authorization", "X-Mbx-Apikey", "Cookie"} {
+		if got.Header.Get(h) != "" {
+			t.Errorf("header %s was sent", h)
+		}
+	}
+}
+
+func TestUSDmRefusesRedirect(t *testing.T) {
+	hit := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hit = true }))
+	defer other.Close()
+	r := NewUSDmWithTransport(binanceRoundTrip(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{other.URL}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	}))
+	if _, err := r.ClosedUntil(context.Background(), "BTCUSDT", "1h", time.Now(), 5); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("redirect err = %v", err)
+	}
+	if hit {
+		t.Fatal("redirect target was contacted")
 	}
 }
 
