@@ -240,6 +240,86 @@ func TestLiquidityBoardAndPracticeRender(t *testing.T) {
 	}
 }
 
+// liquidityReplayPracticeSource builds the 1h candles of
+// TestLiquidityBoardAndPracticeRender starting at base. The low at slot 2 is
+// confirmed when slot 4 closes, the equal low at slot 5 when slot 7 closes,
+// and the bar at slot 8 sweeps both.
+func liquidityReplayPracticeSource(base time.Time) practiceChartSource {
+	candles := [][4]string{
+		{"100", "105", "95", "100"}, {"100", "108", "94", "100"},
+		{"100", "110", "92", "100"}, {"100", "107", "94", "100"},
+		{"100", "106", "95", "100"}, {"100", "105", "92.05", "100"},
+		{"100", "104", "94", "100"}, {"100", "103", "95", "100"},
+		{"100", "106", "90", "96"}, {"100", "110", "97", "106"},
+		{"106", "108", "96", "106"},
+	}
+	source := make(practiceChartSource, 0, len(candles))
+	for i, c := range candles {
+		at := base.Add(time.Duration(i) * time.Hour)
+		source = append(source, chartseries.Bar{
+			Row: chartseries.Row{At: at, Venue: "upbit", Open: c[0], High: c[1], Low: c[2], Close: c[3]},
+			End: at.Add(time.Hour), Complete: true,
+		})
+	}
+	return source
+}
+
+// The liquidity pivot window ends at the replay cutoff, so an old replay
+// finds the same levels and sweep choice as the live page that holds the
+// candles.
+func TestLiquidityPracticeReplayWindowEndsAtReadUntil(t *testing.T) {
+	base := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+	source := liquidityReplayPracticeSource(base)
+	signal := source[8]
+	nowFunc = func() time.Time { return source[len(source)-1].End }
+	t.Cleanup(func() { nowFunc = time.Now })
+	handler, err := New(&fixture{}, WithChart(source), WithChartPractice(&practiceMemory{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := withOperator(handler, "op@example.com")
+	cursor := strconv.FormatInt(signal.At.Unix(), 10)
+	live := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", cursor, 0), false, http.StatusOK)
+	liveData := chartJSON(t, live)
+	if len(liveData.Liquidity) == 0 || len(liveData.Sweeps) != 1 || !liveData.Sweeps[0].Bull || liveData.Sweeps[0].T != signal.At.Unix() {
+		t.Fatalf("live liquidity = %+v / %+v", liveData.Liquidity, liveData.Sweeps)
+	}
+	requireText(t, live, `name="kind" value="liquidity_sweep"`, "동일 저점 92", "종가 진입 96 · 손절 90 · 1차 목표 110")
+	// Move the clock far enough that these candles are outside today's window.
+	nowFunc = func() time.Time { return base.AddDate(0, 0, 40) }
+	old := request(t, h, http.MethodGet, practiceWindowURL("upbit", "KRW-BTC", "1h", cursor, 0, signal.End), false, http.StatusOK)
+	oldData := chartJSON(t, old)
+	if !slices.Equal(oldData.Liquidity, liveData.Liquidity) || !slices.Equal(oldData.Sweeps, liveData.Sweeps) {
+		t.Fatalf("old replay liquidity = %+v / %+v, live = %+v / %+v",
+			oldData.Liquidity, oldData.Sweeps, liveData.Liquidity, liveData.Sweeps)
+	}
+	requireText(t, old, `name="kind" value="liquidity_sweep"`, "동일 저점 92", "종가 진입 96 · 손절 90 · 1차 목표 110")
+}
+
+// The pivot window does not move AsOf: in an old replay one bar before the
+// swing is confirmed, that level is not shown yet.
+func TestLiquidityPracticeReplayHidesLevelUntilConfirmed(t *testing.T) {
+	base := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+	source := liquidityReplayPracticeSource(base)
+	nowFunc = func() time.Time { return base.AddDate(0, 0, 40) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	handler, err := New(&fixture{}, WithChart(source), WithChartPractice(&practiceMemory{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := withOperator(handler, "op@example.com")
+	// Swing low 92 at slot 2 is confirmed when slot 4 closes; the old replay
+	// window shown on slot 3 must not carry the level yet.
+	link := practiceWindowURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(source[3].At.Unix(), 10), 0, source[8].End) + "&keep_cursor=1"
+	page := request(t, h, http.MethodGet, link, false, http.StatusOK)
+	requireShownBar(t, page, source[3].At)
+	data := chartJSON(t, page)
+	if slices.ContainsFunc(data.Liquidity, func(l jLiquidityLevel) bool { return l.Price == 92 }) {
+		t.Fatalf("level shown before confirmation: %+v", data.Liquidity)
+	}
+	rejectText(t, page, `name="kind" value="liquidity_sweep"`)
+}
+
 func TestLiquidityRetiresABreachedOrExpiredSwing(t *testing.T) {
 	bars := liquidityTestBars([][4]string{
 		{"100", "105", "90", "100"},

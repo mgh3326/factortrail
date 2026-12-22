@@ -553,7 +553,13 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	if len(in.series) > 0 {
 		// Retain the same left-hand pivot neighbors used by the stored
 		// chart. Detect ignores any candle that closes after the cursor.
-		from, until := chartDateWindow(now, topdown.MarketDays(market, tf))
+		// A replay bounded by readUntil reads the window ending there, not
+		// today's.
+		windowEnd := now
+		if !readUntil.IsZero() {
+			windowEnd = readUntil
+		}
+		from, until := chartDateWindow(windowEnd, topdown.MarketDays(market, tf))
 		q := chartseries.Request{Market: retroMarket(market), TF: tf, From: from, Until: until, AsOf: cursor.End}
 		liquidityPivots = chartseries.Detect(q, in.series).Pivots
 	}
