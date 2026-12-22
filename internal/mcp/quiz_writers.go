@@ -82,8 +82,9 @@ func countQuizSaveRefusals(store quizComparisonStore) gmcp.Middleware {
 				return result, err
 			}
 			if err := store.RecordQuizSaveRefusal(ctx, author, requestID); err != nil {
+				// The refused save wrote nothing; the refusal record is the write that may have landed.
 				var failed gmcp.CallToolResult
-				failed.SetError(quizStoreError(err))
+				failed.SetError(writeUnsaved(quizStoreError(err), "quiz_writer_stats"))
 				return &failed, nil
 			}
 			return result, err
@@ -454,7 +455,8 @@ func registerQuizRate(s *gmcp.Server, store quizComparisonStore) {
 		}
 		id, err := store.RateQuizQuestion(ctx, in)
 		if err != nil {
-			return nil, quizCreatedID{}, quizStoreError(err)
+			// No read tool shows a rating row: quiz_writer_stats only aggregates them.
+			return nil, quizCreatedID{}, writeUnsaved(quizStoreError(err), "")
 		}
 		return nil, quizCreatedID{ID: id}, nil
 	})
@@ -501,7 +503,7 @@ func registerQuizRequestCreate(s *gmcp.Server, store quizComparisonStore) {
 			Concepts: in.Concepts, Market: in.Market, DateFrom: from, DateTo: to, Count: in.Count, Deadline: deadline,
 		})
 		if err != nil {
-			return nil, row, quizStoreError(err)
+			return nil, row, writeUnsaved(quizStoreError(err), "quiz_request_list")
 		}
 		return nil, row, nil
 	})

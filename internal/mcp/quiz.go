@@ -218,7 +218,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		}
 		detail, err := store.SaveQuizQuestion(ctx, q)
 		if err != nil {
-			return nil, nil, quizStoreError(err)
+			return nil, nil, writeUnsaved(quizStoreError(err), "quiz_list")
 		}
 		return nil, detail.View(), nil
 	})
@@ -257,7 +257,7 @@ func registerQuizAnswerRecord(s *gmcp.Server, store QuizStore) {
 			QuestionID: in.QuestionID, ItemSeq: in.ItemSeq, AnsweredBy: in.AnsweredBy, Answer: in.Answer, Rationale: in.Rationale,
 		})
 		if err != nil {
-			return nil, nil, quizStoreError(err)
+			return nil, nil, writeUnsaved(quizStoreError(err), "quiz_get")
 		}
 		return nil, row, nil
 	})
@@ -306,7 +306,7 @@ func registerQuizReveal(s *gmcp.Server, store QuizStore, retro GetBarsReader, ch
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizIDIn) (*gmcp.CallToolResult, any, error) {
 		detail, revealedNow, err := RevealQuiz(ctx, store, retro, chart, klines, in.QuestionID)
 		if err != nil {
-			return nil, nil, quizStoreError(err)
+			return nil, nil, writeUnsaved(quizStoreError(err), "quiz_get")
 		}
 		out := quizRevealOut{AlreadyRevealed: !revealedNow, Warnings: []string{}, Question: detail.View()}
 		for _, seq := range detail.UnguessedOutcomes() {
@@ -342,7 +342,7 @@ func registerQuizGradeRecord(s *gmcp.Server, store QuizStore) {
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizGradeIn) (*gmcp.CallToolResult, any, error) {
 		row, err := store.InsertQuizGrade(ctx, predictions.QuizGrade{AnswerID: in.AnswerID, Grader: in.Grader, Result: in.Result, Reason: in.Reason})
 		if err != nil {
-			return nil, nil, quizStoreError(err)
+			return nil, nil, writeUnsaved(quizStoreError(err), "quiz_get")
 		}
 		return nil, row, nil
 	})

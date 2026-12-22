@@ -275,7 +275,7 @@ func recordTopDown(ctx context.Context, store TopDownStore, klines KlineReader, 
 	row.OwnerEmail = owner
 	stored, err := store.InsertAssistantTopDownPractice(ctx, row, in.SessionRef)
 	if err != nil {
-		return none, predictionStoreError(err)
+		return none, writeUnsaved(predictionStoreError(err), "chart_practice_topdown_list")
 	}
 	out := topDownRecordOut{Row: topDownOut(stored), TriggerClosedAt: trigger.End.UTC()}
 	if sealed(row.Market, cutoff, times[1], times[2], stored.ZoneStartAt, stored.ZoneEndAt, stored.TriggerAt, trigger.End) {
@@ -528,7 +528,7 @@ func registerTopDownReview(s *gmcp.Server, store TopDownStore, owner string) {
 			return nil, nil, toolErr(codeInvalidArgument, "practice_id names no stored practice")
 		}
 		if err != nil {
-			return nil, nil, predictionStoreError(err)
+			return nil, nil, writeUnsaved(predictionStoreError(err), "chart_practice_topdown_list")
 		}
 		return nil, reviewOut(stored), nil
 	})

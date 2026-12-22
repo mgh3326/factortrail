@@ -105,7 +105,7 @@ func (c *CriterionConditions) UnmarshalJSON(data []byte) error {
 type CriterionTargets struct {
 	Kind       string    `json:"kind" jsonschema:"r_multiple, opposite_level, or projection (multiples of a measured pattern height, such as cup depth)."`
 	RMultiples []float64 `json:"r_multiples,omitempty" jsonschema:"Positive R multiples in target order. Supply for r_multiple only."`
-	Multiples  []float64 `json:"multiples,omitempty" jsonschema:"1 to 4 distinct multiples of the pattern height, each greater than 0 and at most 5, in target order, for example [0.5, 1]. Supply for projection only."`
+	Multiples  []float64 `json:"multiples,omitempty" jsonschema:"1 to 4 distinct multiples of the pattern height, each greater than 0 and at most 5, in target order, for example [0.5, 1]. A repeated multiple is refused. Supply for projection only."`
 	Anchor     string    `json:"anchor,omitempty" jsonschema:"Level the height is measured from: neckline, breakout_level, pattern_low, or pattern_high. Supply for projection only."`
 }
 
