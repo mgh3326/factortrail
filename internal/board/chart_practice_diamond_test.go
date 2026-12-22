@@ -672,7 +672,7 @@ func TestPracticeDiamondTargetBarRetest(t *testing.T) {
 			t.Run(fmt.Sprintf("mirror=%t/%s", mirror, tc.name), func(t *testing.T) {
 				bars := diamondSampleBars(t, mirror)
 				setDiamondBar(bars, mirror, 21, [4]int{tc.open, 165, 105, 150})
-				out := observePractice(diamondSampleRow(bars, mirror, 19, 2), bars, bars[21].End, false)
+				out := observePractice(diamondSampleRow(bars, mirror, 19, 3), bars, bars[22].End, false)
 				if out.Diamond == nil {
 					t.Fatalf("outcome = %+v", out)
 				}
