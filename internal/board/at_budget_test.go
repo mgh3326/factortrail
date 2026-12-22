@@ -80,20 +80,41 @@ func TestBudgetedReadSharesOneRunPerKey(t *testing.T) {
 	memo := newATMemo()
 	var calls atomic.Int32
 	release := make(chan struct{})
+	started := make(chan struct{}, 1)
 	fetch := func(context.Context) (int, error) {
 		calls.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
 		<-release
 		return 1, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	for range 3 {
+	budgetedRead(ctx, memo, "shared", fetch)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fetch never started")
+	}
+	for range 2 {
 		budgetedRead(ctx, memo, "shared", fetch)
 	}
-	close(release)
-	budgetedRead(context.Background(), memo, "shared", fetch)
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("fetch ran %d times while one read was pending, want 1", got)
+	}
+	memo.mu.Lock()
+	flight := memo.flights["shared"]
+	memo.mu.Unlock()
+	if flight == nil {
+		t.Fatal("read finished before release")
+	}
+	close(release)
+	select {
+	case <-flight.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending read never finished")
 	}
 }
 
