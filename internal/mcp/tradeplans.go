@@ -23,7 +23,7 @@ type TradePlanStore interface {
 
 // planBars reads closed bars with their volume for the context snapshot:
 // UPBIT from stored bars, BINANCE from the public klines.
-func planBars(retro Retro, klines KlineReader) plancontext.Bars {
+func planBars(retro GetBarsReader, klines KlineReader) plancontext.Bars {
 	return func(ctx context.Context, sym predictionscore.Symbol, tf string, cutoff time.Time, count int) ([]plancontext.Bar, error) {
 		var rows []chartBarOut
 		var source string
@@ -249,7 +249,7 @@ type tradePlanScoresOut struct {
 	ContextAggregates []tradeplanscore.Aggregate `json:"context_aggregates"`
 }
 
-func registerTradePlanScores(s *gmcp.Server, store TradePlanStore, retro Retro, klines KlineReader) {
+func registerTradePlanScores(s *gmcp.Server, store TradePlanStore, retro GetBarsReader, klines KlineReader) {
 	yes := true
 	var reader predictionscore.Reader
 	if retro != nil {

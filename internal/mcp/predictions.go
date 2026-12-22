@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/mgh3326/factortrail/internal/getbars"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
-	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
@@ -285,7 +285,7 @@ const (
 	maxBarsUntil     = 500
 )
 
-func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles) {
+func registerChartBarsUntil(s *gmcp.Server, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles) {
 	yes := true
 	source := "UPBIT symbols read AT's stored bars and fill gaps from Upbit public candles; BINANCE spot symbols read Binance's public klines."
 	if chart != nil {
@@ -342,7 +342,7 @@ func registerChartBarsUntil(s *gmcp.Server, retro Retro, klines KlineReader, cha
 // loadBarsUntil is the single closed-bar loader behind chart_bars_until and
 // chart_structure_until. It picks the configured reader for the symbol and
 // returns closed bars whose close time is at or before cutoff.
-func loadBarsUntil(ctx context.Context, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles, sym chartSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) (source string, bars []chartBarOut, skipped int, note string, err error) {
+func loadBarsUntil(ctx context.Context, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles, sym chartSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) (source string, bars []chartBarOut, skipped int, note string, err error) {
 	market, venue := stockRoute(sym.Exchange)
 	switch {
 	case market != "":
@@ -415,18 +415,13 @@ func chartBarsUntil(ctx context.Context, src chartapi.Source, series chartapi.Se
 
 var kst = time.FixedZone("KST", 9*60*60)
 
-const (
-	barsWindowDays = 360 // under get_bars' 366-day range limit
-	barsPageLimit  = 500
-	barsMaxPages   = 8
-	barsMaxWindows = 4
-)
+const barsMaxWindows = 4
 
 var errNoUpbitBars = toolErr(codeUpstream, "no closed Upbit bars could be read")
 
 // upbitBarsUntil reads AT's stored crypto bars backwards from the cutoff's KST
 // date, then fills missing slots in the requested window from Upbit.
-func upbitBarsUntil(ctx context.Context, retro Retro, upbit *upbitCandles, atSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) ([]chartBarOut, int, string, error) {
+func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandles, atSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) ([]chartBarOut, int, string, error) {
 	cutoff = cutoff.UTC()
 	if now := nowFunc().UTC(); now.Before(cutoff) {
 		cutoff = now
@@ -473,41 +468,26 @@ func upbitBarsUntil(ctx context.Context, retro Retro, upbit *upbitCandles, atSym
 	return bars, unknown, note, nil
 }
 
-func storedUpbitBars(ctx context.Context, retro Retro, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, map[time.Time]bool, error) {
-	market := autotrader.GetBarsParamsMarket("crypto")
+func storedUpbitBars(ctx context.Context, retro GetBarsReader, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, map[time.Time]bool, error) {
 	toDay := kstDate(cutoff)
 	found := map[time.Time]chartBarOut{}
 	skipped := map[time.Time]bool{}
 	for window := 0; window < barsMaxWindows && len(found) < count; window++ {
-		// Read only the days the missing bars can span, plus margin; a gap in
-		// the stored bars makes the next window reach further back.
+		// Preserve the existing search budget, splitting each range into
+		// requests that fit under the source row cap.
 		days := int(math.Ceil(float64(count-len(found))*step.Hours()/24)) + 2
-		if days > barsWindowDays {
-			days = barsWindowDays
-		}
-		fromDay := toDay.AddDate(0, 0, -(days - 1))
-		var cursor *string
-		for page := 0; page < barsMaxPages; page++ {
-			limit := barsPageLimit
-			res, err := retro.GetBars(ctx, &autotrader.GetBarsParams{
-				Symbol: atSymbol, Market: &market, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
-				From: openapi_types.Date{Time: fromDay}, To: openapi_types.Date{Time: toDay},
-			})
+		days = min(days, getbars.WindowDays("1d"))
+		for days > 0 && len(found) < count {
+			span := min(days, getbars.WindowDays(tf))
+			fromDay := toDay.AddDate(0, 0, -(span - 1))
+			rows, err := getbars.ReadUpbit(ctx, retro, atSymbol, tf, fromDay, toDay)
+			if errors.Is(err, getbars.ErrPageLimit) {
+				return nil, nil, toolErr(codeUpstream, "AT returned more pages than one read follows")
+			}
 			if err != nil {
 				return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
 			}
-			raw, err := json.Marshal(res)
-			if err != nil {
-				return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
-			}
-			var decoded struct {
-				Data       []autotrader.BarRow `json:"data"`
-				NextCursor *string             `json:"next_cursor"`
-			}
-			if err := json.Unmarshal(raw, &decoded); err != nil {
-				return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
-			}
-			for _, row := range decoded.Data {
+			for _, row := range rows {
 				open := row.Time.UTC()
 				if open.Add(step).After(cutoff) {
 					continue // not closed at cutoff
@@ -526,15 +506,9 @@ func storedUpbitBars(ctx context.Context, retro Retro, atSymbol, tf string, step
 				bar.Partial = row.CoverageReason != nil && *row.CoverageReason == autotrader.CollectionUnproven
 				found[open] = bar
 			}
-			if decoded.NextCursor == nil || *decoded.NextCursor == "" {
-				break
-			}
-			cursor = decoded.NextCursor
-			if page == barsMaxPages-1 {
-				return nil, nil, toolErr(codeUpstream, "AT returned more pages than one read follows")
-			}
+			toDay = fromDay.AddDate(0, 0, -1)
+			days -= span
 		}
-		toDay = fromDay.AddDate(0, 0, -1)
 	}
 	return found, skipped, nil
 }
@@ -568,7 +542,7 @@ type predictionScoresOut struct {
 	Aggregates  []predictionscore.Aggregate `json:"aggregates"`
 }
 
-func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro Retro, klines KlineReader, chart chartapi.Source) {
+func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro GetBarsReader, klines KlineReader, chart chartapi.Source) {
 	yes := true
 	var reader predictionscore.Reader
 	if retro != nil {

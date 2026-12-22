@@ -51,8 +51,7 @@ type Options struct {
 	// not make the upstream configured for retro_symbol_minutes or UPBIT bar
 	// paths.
 	MockRetro MockRetro
-	// GetBars, when set, serves get_bars through the autotrader_reads db path
-	// while all other retro tools keep reading Retro.
+	// GetBars overrides the stored bar source for get_bars and Upbit bar consumers.
 	GetBars GetBarsReader
 	// Holdings supplies the retro profile’s live broker positions.
 	Holdings autotrader.HoldingsReader
@@ -150,23 +149,31 @@ func NewHandler(o Options) (http.Handler, error) {
 			tools = append(tools, bracketPlanTools(o.BracketPlans)...)
 		}
 	}
+	bars := o.GetBars
+	if bars == nil {
+		bars = o.Retro
+	}
 	if o.Predictions != nil {
 		tools = append(tools,
 			tool{"chart_prediction_record", func(s *gmcp.Server, _ Retro) { registerChartPredictionRecord(s, o.Predictions) }},
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
-			tool{"chart_prediction_scores", func(s *gmcp.Server, r Retro) { registerChartPredictionScores(s, o.Predictions, r, o.Klines, o.Chart) }},
-			tool{"chart_bars_until", func(s *gmcp.Server, r Retro) { registerChartBarsUntil(s, r, o.Klines, o.Chart, o.StoredChart, o.upbit) }},
-			tool{"chart_structure_until", func(s *gmcp.Server, r Retro) {
-				registerChartStructureUntil(s, r, o.Klines, o.Chart, o.StoredChart, o.upbit)
+			tool{"chart_prediction_scores", func(s *gmcp.Server, _ Retro) {
+				registerChartPredictionScores(s, o.Predictions, bars, o.Klines, o.Chart)
+			}},
+			tool{"chart_bars_until", func(s *gmcp.Server, _ Retro) {
+				registerChartBarsUntil(s, bars, o.Klines, o.Chart, o.StoredChart, o.upbit)
+			}},
+			tool{"chart_structure_until", func(s *gmcp.Server, _ Retro) {
+				registerChartStructureUntil(s, bars, o.Klines, o.Chart, o.StoredChart, o.upbit)
 			}},
 		)
 	}
 	if o.TradePlans != nil {
-		builder := plancontext.Builder{Bars: planBars(o.Retro, o.Klines), Context: marketContextOf(o.Latest)}
+		builder := plancontext.Builder{Bars: planBars(bars, o.Klines), Context: marketContextOf(o.Latest)}
 		tools = append(tools,
 			tool{"trade_plan_record", func(s *gmcp.Server, _ Retro) { registerTradePlanRecord(s, o.TradePlans, builder) }},
 			tool{"trade_plan_list", func(s *gmcp.Server, _ Retro) { registerTradePlanList(s, o.TradePlans) }},
-			tool{"trade_plan_scores", func(s *gmcp.Server, r Retro) { registerTradePlanScores(s, o.TradePlans, r, o.Klines) }},
+			tool{"trade_plan_scores", func(s *gmcp.Server, _ Retro) { registerTradePlanScores(s, o.TradePlans, bars, o.Klines) }},
 		)
 	}
 	if o.Positions != nil {
@@ -190,7 +197,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		}
 	}
 	if o.Quiz != nil {
-		tools = append(tools, quizTools(o.Quiz, o.Chart, o.Klines)...)
+		tools = append(tools, quizTools(o.Quiz, bars, o.Chart, o.Klines)...)
 	}
 	if o.TopDown != nil {
 		if owner, ok := soleOperator(o.OperatorEmails); ok {

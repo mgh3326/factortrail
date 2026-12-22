@@ -494,7 +494,7 @@ func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error)
 // quizRevealOptions binds the board's reveal button to quiz_reveal's path.
 // With no stored-bar reader it stays unbound: that path would leave first_hit
 // parts ungraded for good, while the store alone refuses such a question.
-func quizRevealOptions(store mcp.QuizRevealStore, retro mcp.Retro, chart chartapi.Source, klines mcp.KlineReader) []board.Option {
+func quizRevealOptions(store mcp.QuizRevealStore, retro mcp.GetBarsReader, chart chartapi.Source, klines mcp.KlineReader) []board.Option {
 	if retro == nil && chart == nil && klines == nil {
 		return nil
 	}
@@ -585,7 +585,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	var chartStore *predictions.Store
 	var criteriaStore mcp.CriteriaStore
 	var mock criterionresults.MockSource
-	var quizRetro mcp.Retro
+	var scoreBars, quizBars mcp.GetBarsReader
 	if cfg.PredictionsDSN != "" {
 		chartStore, err = predictions.Open(ctx, cfg.PredictionsDSN)
 		if err != nil {
@@ -606,21 +606,18 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		rsiCalendar = minuteSessionAdapter{provider: provider}
 		stored = provider
 		upstream := observe.NewObservedUpstream(provider, metrics, errs)
-		mock, quizRetro = upstream, upstream
+		mock, quizBars, scoreBars = upstream, upstream, provider
 		krxCalendar := newKRXSessionCalendar(provider)
 		opts = append(opts, board.WithKRSessionCalendar(krxCalendar))
 		opts = append(opts, board.WithOrderHistory(provider))
 		opts = append(opts, board.WithLiveTrades(provider), board.WithHoldings(provider))
 		opts = append(opts, board.WithChartContextCalendar(provider))
 		if chartStore != nil {
-			reader := predictionscore.Reader{AT: provider, Klines: binancepublic.New()}
 			if chartClient != nil {
-				reader.Chart = chartClient
 				// Virtual positions (hk 8872) decide their fills from the chart
 				// API's 1m bars, so they need it as well as the store.
 				opts = append(opts, board.WithPositions(chartStore, chartClient))
 			}
-			opts = append(opts, board.WithPredictions(chartStore, reader), board.WithTradePlans(chartStore, reader))
 			// Lines need SELECT, INSERT and UPDATE of retired_at only.
 			opts = append(opts, board.WithChartLines(chartStore))
 		}
@@ -629,7 +626,15 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		}
 	}
 	if chartStore != nil {
-		opts = append(opts, quizRevealOptions(chartStore, quizRetro, chartClient, binance)...)
+		if cfg.AutoTraderReads == "db" && boardRSI != nil {
+			direct := getbars.Reader{Store: boardRSI}
+			scoreBars, quizBars = direct, direct
+		}
+		if scoreBars != nil {
+			reader := predictionscore.Reader{AT: scoreBars, Klines: binance, Chart: chartClient}
+			opts = append(opts, board.WithPredictions(chartStore, reader), board.WithTradePlans(chartStore, reader))
+		}
+		opts = append(opts, quizRevealOptions(chartStore, quizBars, chartClient, binance)...)
 	}
 	// The criterion page and criterion_results read through one reader.
 	var criterionResults mcp.CriterionResultsReader

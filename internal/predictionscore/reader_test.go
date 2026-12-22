@@ -212,3 +212,16 @@ func TestBinanceReadsFurtherBackInRounds(t *testing.T) {
 		t.Errorf("reads = %d, want 2 (one ending at the newest target, one at the older)", len(k.cutoffs))
 	}
 }
+
+func TestUnavailableUpbitEnvelopeIsReadError(t *testing.T) {
+	at := &fakeBars{pages: func(*autotrader.GetBarsParams) autotrader.Result {
+		result := atPage(nil)
+		result["unknowns"] = []autotrader.MinutesUnknown{{Field: "data", Reason: "unavailable"}}
+		return result
+	}}
+	sym := Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
+	got := Reader{AT: at}.TargetBars(context.Background(), sym, "1h", []time.Time{open0})
+	if got[open0].Err != errRead {
+		t.Fatalf("lookup error = %v, want %v", got[open0].Err, errRead)
+	}
+}

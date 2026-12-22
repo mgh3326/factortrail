@@ -8,9 +8,7 @@ import (
 
 // GetBarsReader is the get_bars backend selected by the autotrader_reads
 // switch. It returns the same retro/v1 response map as the AT HTTP provider.
-type GetBarsReader interface {
-	GetBars(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error)
-}
+type GetBarsReader = autotrader.StoredBarReader
 
 // WithGetBars returns next with GetBars served by bars. Other operations keep
 // going to next; when next is nil they answer that the upstream is not
