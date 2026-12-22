@@ -61,6 +61,30 @@ func TestPracticeLadder(t *testing.T) {
 			candles: []candle{{"14", "20", "12", "19"}, {"19", "24", "13", "23"}},
 			fills:   []string{"touched_top:25"}, average: "12", result: "ladder_t2", r: "3.333333333333",
 			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "24", R: "2", Percent: "12.5"}}},
+		{name: "wick T1 close below average exits break even", kind: "fvg", direction: "bull",
+			candles: []candle{{"14", "19", "12", "14"}, {"14", "20", "11.5", "11.5"}, {"14", "15", "13", "14"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "break_even", r: "1.333333333333",
+			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "12", R: "0", Percent: "12.5"}}},
+		{name: "wick T1 close below average on deadline exits break even", kind: "fvg", direction: "bull",
+			candles: []candle{{"14", "19", "12", "14"}, {"14", "20", "11.5", "11.5"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "break_even", r: "1.333333333333",
+			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "12", R: "0", Percent: "12.5"}}},
+		{name: "wick T1 close below average short", kind: "fvg", direction: "bear",
+			candles: []candle{{"8", "10", "7", "8"}, {"10", "10.5", "2", "10"}},
+			fills:   []string{"touched_bottom:25"}, average: "10", result: "break_even", r: "1.333333333333",
+			legs: []practiceLadderLeg{{Price: "2", R: "1.333333333333", Percent: "12.5"}, {Price: "10", R: "0", Percent: "12.5"}}},
+		{name: "wick T1 close at average exits break even", kind: "fvg", direction: "bull",
+			candles: []candle{{"14", "19", "12", "14"}, {"14", "20", "11.5", "12"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "break_even", r: "1.333333333333",
+			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "12", R: "0", Percent: "12.5"}}},
+		{name: "wick T1 close on winning side stays open to deadline", kind: "fvg", direction: "bull",
+			candles: []candle{{"14", "19", "12", "14"}, {"14", "20", "12", "13"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "deadline_exit", r: "1.5",
+			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "13", R: "0.166666666667", Percent: "12.5"}}},
+		{name: "wick T1 and T2 close beyond average exits ladder T2", kind: "fvg", direction: "bull", t2: "24",
+			candles: []candle{{"14", "19", "12", "14"}, {"14", "24", "11.5", "11.5"}},
+			fills:   []string{"touched_top:25"}, average: "12", result: "ladder_t2", r: "3.333333333333",
+			legs: []practiceLadderLeg{{Price: "20", R: "1.333333333333", Percent: "12.5"}, {Price: "24", R: "2", Percent: "12.5"}}},
 		{name: "T1 then deadline with legacy RR target", kind: "order_block", direction: "bull", t2: "20",
 			candles: []candle{{"14", "20", "12", "19"}, {"19", "25", "13", "18"}},
 			fills:   []string{"touched_top:25"}, average: "12", result: "deadline_exit", r: "2.333333333333",
@@ -112,6 +136,37 @@ func TestPracticeLadder(t *testing.T) {
 				leg.Exit = practiceEvent{}
 				if leg != tc.legs[i] {
 					t.Errorf("leg %d = %+v, want %+v", i, leg, tc.legs[i])
+				}
+			}
+		})
+	}
+}
+
+func TestPracticeLadderWickT1BreakEvenBarTime(t *testing.T) {
+	for _, direction := range []string{"bull", "bear"} {
+		t.Run(direction, func(t *testing.T) {
+			row := predictions.PracticeRow{Market: "upbit", Kind: "fvg", Direction: direction, Top: "12", Bottom: "10", Stop: "9", Target: "20", Deadline: 3, CursorAt: practiceBase}
+			candles := [][4]string{{"14", "19", "12", "14"}, {"14", "20", "11.5", "11.5"}}
+			if direction == "bear" {
+				row.Stop, row.Target = "13", "2"
+				candles = [][4]string{{"8", "10", "7", "8"}, {"10", "10.5", "2", "10"}}
+			}
+			bars := []chartBar{practiceTestBar(0, "22", "1", "10")}
+			for i, c := range candles {
+				bar := practiceTestBar(i+1, c[1], c[2], c[3])
+				bar.OpenS = c[0]
+				bars = append(bars, bar)
+			}
+			got := observePracticeLadderProgress(row, bars, bars[len(bars)-1].End)
+			if got == nil || got.Result.Key != "break_even" || len(got.Legs) != 2 {
+				t.Fatalf("outcome = %+v", got)
+			}
+			if !got.Result.At.Equal(bars[2].At) {
+				t.Errorf("result at = %v, want %v", got.Result.At, bars[2].At)
+			}
+			for i, leg := range got.Legs {
+				if !leg.Exit.At.Equal(bars[2].At) {
+					t.Errorf("leg %d exit at = %v, want %v", i, leg.Exit.At, bars[2].At)
 				}
 			}
 		})

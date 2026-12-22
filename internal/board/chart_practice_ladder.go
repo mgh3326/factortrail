@@ -207,7 +207,15 @@ func observePracticeLadderProgress(row predictions.PracticeRow, bars []chartBar,
 			exit(stopKey, bar.At, stop, remaining)
 			return out
 		}
+		wasAtT1 := atT1
 		if applyTargets(favorable, bar.At) {
+			return out
+		}
+		// A favorable wick that reaches T1 moves the stop to the average. The
+		// close is the last event, so a close at or beyond the average exits
+		// the rest at break even in this candle. T2 wins when the wick reaches it.
+		if !wasAtT1 && atT1 && g.compare(closePrice, average) <= 0 {
+			exit("break_even", bar.At, average, remaining)
 			return out
 		}
 
