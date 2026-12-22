@@ -343,7 +343,32 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 				{leftNeck, head},
 				{head, rightNeck},
 				{rightNeck, point(p.SecondAt, p.Second)},
-				{leftNeck, point(end, j.neckline)},
+			}
+			// The neckline runs through every chart slot from the first
+			// anchor to the end bar, each point at Neckline.PriceAt(slot time);
+			// it is drawn on bar slots, not clock time, so daily gaps do not
+			// move the line off the bars.
+			if end.After(l.Neckline[0].At) {
+				startSlot := confirmSlot(l.Neckline[0].At)
+				endSlot := n - 1
+				if !p.BreakAt.IsZero() {
+					if s, ok := slotAt(end); ok {
+						endSlot = s
+					} else {
+						endSlot = min(confirmSlot(end)-1, n-1)
+					}
+				}
+				if startSlot < endSlot && endSlot < n {
+					neckAt := func(slot int) jDiamondPoint {
+						at := slotTime(slot)
+						return jDiamondPoint{at.Unix(), ratFloat(l.Neckline.PriceAt(at))}
+					}
+					for slot := startSlot; slot < endSlot; slot++ {
+						j.Boundaries = append(j.Boundaries, [2]jDiamondPoint{
+							neckAt(slot), neckAt(slot + 1),
+						})
+					}
+				}
 			}
 		}
 		if p.Neckline != nil {

@@ -44,6 +44,11 @@ func headAndShouldersPatterns(bars []patBar, extremes, troughs []patPivot, up bo
 			{n1.at, new(big.Rat).Set(n1.price)},
 			{n2.at, new(big.Rat).Set(n2.price)},
 		}
+		// Both shoulders must be strictly on the head's side of the neckline
+		// at their own times; a shoulder on or beyond the line is rejected.
+		if left.price.Cmp(neck.PriceAt(left.at)) != trend || right.price.Cmp(neck.PriceAt(right.at)) != trend {
+			continue
+		}
 		height := new(big.Rat).Sub(head.price, neck.PriceAt(head.at))
 		if height.Sign() != trend {
 			continue
