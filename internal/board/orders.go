@@ -57,10 +57,10 @@ type orderRow struct {
 }
 
 type ordersView struct {
-	Mode, Market, Venue, Side, Day string
-	Notice, DataAsOf, First, Next  string
-	Incomplete, Open               bool
-	Rows                           []orderRow
+	Mode, Market, Venue, Side, Day        string
+	Notice, DataAsOf, First, Next, Oldest string
+	Incomplete, Open                      bool
+	Rows                                  []orderRow
 }
 
 func (s server) ordersPage(w http.ResponseWriter, r *http.Request) {
@@ -463,6 +463,12 @@ func (s server) readPaperOrders(ctx context.Context, v *ordersView, q *autotrade
 	if next != nil {
 		v.Incomplete = true
 	}
+	// Paper pages run oldest (0) to newest (L): First links to the newest page,
+	// Next to the previous page, and Oldest to page 0.
+	v.First, v.Next, v.Oldest = "", "", ""
+	if selected < len(pages)-1 {
+		v.First = v.pageURL(nil)
+	}
 	if selected > 0 {
 		if selected == 1 {
 			v.Next = v.pageURL(nil) + "&paper_page=first"
@@ -471,7 +477,9 @@ func (s server) readPaperOrders(ctx context.Context, v *ordersView, q *autotrade
 			v.Next = v.pageURL(&previous)
 		}
 	}
-	v.First = ""
+	if selected > 1 {
+		v.Oldest = v.pageURL(nil) + "&paper_page=first"
+	}
 	for i := len(page.Data) - 1; i >= 0; i-- {
 		order := page.Data[i]
 		if !order.BrokerOrderBound || order.Mode != "mock" {
