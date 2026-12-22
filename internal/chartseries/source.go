@@ -57,6 +57,14 @@ func usSessionSegment(venue, segment string) func(time.Time) string {
 }
 
 func (r Readers) ReadChart(ctx context.Context, q Request) (Result, error) {
+	res, err := r.readChart(ctx, q)
+	if err == nil && q.Session != "" {
+		res.Bars = filterSessionBars(q.Session, res.Bars)
+	}
+	return res, err
+}
+
+func (r Readers) readChart(ctx context.Context, q Request) (Result, error) {
 	if r.API == nil {
 		return r.timedStored(ctx, q)
 	}
@@ -70,7 +78,7 @@ func (r Readers) ReadChart(ctx context.Context, q Request) (Result, error) {
 	read := r.readFillwire(apiCtx, q)
 	waiting.End()
 	cancel()
-	return r.answer(read, func() (Result, error) { return r.timedStored(ctx, q) })
+	return r.answer(read, q, func() (Result, error) { return r.timedStored(ctx, q) })
 }
 
 // storedSeriesRef maps a stored bar back to the chart-api series it belongs
@@ -86,21 +94,75 @@ func storedSeriesRef(b Bar) seriesRef {
 	}
 }
 
+// filterSessionBars keeps only bars of the requested segment.
+func filterSessionBars(session string, bars []Bar) []Bar {
+	if session == "" {
+		return bars
+	}
+	out := make([]Bar, 0, len(bars))
+	for _, b := range bars {
+		if b.Segment == session {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// filterKisDayBars keeps the KIS day-market stored bars of a US_DAY read:
+// TOSS_INTEGRATED is a separate source and is never merged with KIS day bars.
+func filterKisDayBars(bars []Bar) []Bar {
+	out := make([]Bar, 0, len(bars))
+	for _, b := range bars {
+		if b.Segment == "US_DAY" && isKisDayVenue(b.Venue) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func isKisDayVenue(venue string) bool {
+	if venue == "KIS_DAY" {
+		return true
+	}
+	for _, code := range usDayVenue {
+		if venue == code {
+			return true
+		}
+	}
+	return false
+}
+
 // answer joins what the chart API served with the stored series it still owes.
-func (r Readers) answer(read fillwireRead, storedSeries func() (Result, error)) (Result, error) {
+func (r Readers) answer(read fillwireRead, q Request, storedSeries func() (Result, error)) (Result, error) {
+	storedFetched := false
+	var storedResult Result
+	var storedErr error
+	getStored := func() (Result, error) {
+		if !storedFetched {
+			storedFetched = true
+			storedResult, storedErr = storedSeries()
+			if storedErr == nil && q.Session == "US_DAY" {
+				storedResult.Bars = filterKisDayBars(storedResult.Bars)
+			}
+		}
+		return storedResult, storedErr
+	}
 	if read.err != nil {
-		return storedSeries()
+		return getStored()
 	}
 	if read.full() && !read.completeOnly {
 		return Result{Source: Fillwire, Bars: read.bars}, nil
 	}
 	if r.Stored == nil {
 		if len(read.bars) == 0 {
+			if q.Session != "" {
+				return Result{Source: Fillwire}, nil
+			}
 			return Result{}, errors.New("chart series unavailable")
 		}
 		return Result{Source: Fillwire, Bars: read.bars}, nil
 	}
-	stored, err := storedSeries()
+	storedResult, err := getStored()
 	if err != nil {
 		if len(read.bars) == 0 {
 			return Result{}, err
@@ -108,7 +170,7 @@ func (r Readers) answer(read fillwireRead, storedSeries func() (Result, error)) 
 		return Result{Source: Fillwire, Bars: read.bars}, nil
 	}
 	if len(read.served) == 0 {
-		return stored, nil
+		return storedResult, nil
 	}
 	if read.completeOnly {
 		type slot struct {
@@ -120,7 +182,7 @@ func (r Readers) answer(read fillwireRead, storedSeries func() (Result, error)) 
 			occupied[slot{b.Venue, b.At.UTC()}] = true
 		}
 		merged := read.bars
-		for _, b := range stored.Bars {
+		for _, b := range storedResult.Bars {
 			key := slot{b.Venue, b.At.UTC()}
 			if b.Complete && !occupied[key] {
 				merged = append(merged, b)
@@ -128,16 +190,20 @@ func (r Readers) answer(read fillwireRead, storedSeries func() (Result, error)) 
 			}
 		}
 		orderBars(merged)
-		return Result{Source: Fillwire, Bars: merged, Reasons: stored.Reasons}, nil
+		return Result{Source: Fillwire, Bars: merged, Reasons: storedResult.Reasons}, nil
+	}
+	// A served US day series replaces the stored KIS_DAY series as a whole.
+	if q.Session == "US_DAY" {
+		return Result{Source: Fillwire, Bars: read.bars, Reasons: storedResult.Reasons}, nil
 	}
 	merged := read.bars
-	for _, b := range stored.Bars {
+	for _, b := range storedResult.Bars {
 		if !read.served[storedSeriesRef(b)] {
 			merged = append(merged, b)
 		}
 	}
 	orderBars(merged)
-	return Result{Source: Fillwire, Bars: merged, Reasons: stored.Reasons}, nil
+	return Result{Source: Fillwire, Bars: merged, Reasons: storedResult.Reasons}, nil
 }
 
 type storedAnswer struct {
@@ -190,7 +256,7 @@ func (r Readers) readPatiently(ctx context.Context, q Request) (Result, error) {
 		case read := <-api:
 			cancel()
 			waiting.End()
-			return r.answer(read, storedSeries)
+			return r.answer(read, q, storedSeries)
 		case <-half.C:
 			start()
 		case <-limit.C:
@@ -202,14 +268,14 @@ func (r Readers) readPatiently(ctx context.Context, q Request) (Result, error) {
 		if !patient && held != nil && held.err == nil && len(held.result.Bars) != 0 &&
 			(q.Usable == nil || (*q.Usable)(held.result)) {
 			result := held.result
-			result.Later = r.later(api, cancel, held.result)
+			result.Later = r.later(api, cancel, held.result, q)
 			return result, nil
 		}
 	}
 }
 
 // later waits for the API read an early stored answer left behind.
-func (r Readers) later(api <-chan fillwireRead, cancel context.CancelFunc, stored Result) <-chan Result {
+func (r Readers) later(api <-chan fillwireRead, cancel context.CancelFunc, stored Result, q Request) <-chan Result {
 	out := make(chan Result, 1)
 	go func() {
 		defer close(out)
@@ -218,7 +284,7 @@ func (r Readers) later(api <-chan fillwireRead, cancel context.CancelFunc, store
 		if read.err != nil || len(read.served) == 0 {
 			return
 		}
-		if result, err := r.answer(read, func() (Result, error) { return stored, nil }); err == nil {
+		if result, err := r.answer(read, q, func() (Result, error) { return stored, nil }); err == nil {
 			out <- result
 		}
 	}()
@@ -239,7 +305,11 @@ func (r Readers) timedStored(ctx context.Context, q Request) (Result, error) {
 
 func (r Readers) storedChart(ctx context.Context, q Request) (Result, error) {
 	if r.Stored != nil {
-		return r.Stored.ReadChart(ctx, q)
+		res, err := r.Stored.ReadChart(ctx, q)
+		if err == nil {
+			res.Bars = filterSessionBars(q.Session, res.Bars)
+		}
+		return res, err
 	}
 	return Result{}, errors.New("chart series unavailable")
 }
@@ -320,6 +390,20 @@ func (r Readers) fillwirePlan(ctx context.Context, q Request) ([]venuePlan, erro
 		}
 		if daily {
 			return []venuePlan{{venue: venue}}, nil
+		}
+		if q.Session != "" {
+			switch q.Session {
+			case "US_REGULAR":
+				return []venuePlan{{venue: venue, segment: usSessionSegment(venue, "US_REGULAR")}}, nil
+			case "US_PRE":
+				return []venuePlan{{venue: venue, session: "pre", segment: usSessionSegment(venue, "US_PRE")}}, nil
+			case "US_POST":
+				return []venuePlan{{venue: venue, session: "post", segment: usSessionSegment(venue, "US_POST")}}, nil
+			case "US_DAY":
+				return []venuePlan{{venue: usDayVenue[venue], segment: usDaySegment}}, nil
+			default:
+				return nil, chartapi.ErrUnsupported
+			}
 		}
 		plans := []venuePlan{
 			{venue: venue, segment: func(at time.Time) string { return storedSegment("us", venue, at) }},

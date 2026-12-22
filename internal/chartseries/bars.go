@@ -10,7 +10,10 @@ import (
 
 type Request struct {
 	Market, Symbol, TF string
-	From, Until, AsOf  time.Time
+	// Session is an optional stored session segment for a US intraday read:
+	// US_REGULAR, US_PRE, US_POST or US_DAY. Empty keeps every series.
+	Session           string
+	From, Until, AsOf time.Time
 	// CompleteOnly withholds buckets without sufficient collection evidence.
 	CompleteOnly bool
 	// Patience is how long the reader waits for the chart API before a stored

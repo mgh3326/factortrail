@@ -101,10 +101,15 @@ func normalizeChartProduct(market, product string) string {
 	return ""
 }
 
-func chartHoldingsURL(market, product, symbol string) string {
+func chartHoldingsURL(market, product, symbol string, sessions ...string) string {
 	query := url.Values{"market": {market}, "symbol": {symbol}}
 	if product = normalizeChartProduct(market, product); product != "" {
 		query.Set("product", product)
+	}
+	if len(sessions) > 0 {
+		if session := chartSessionQueryValue(market, "", sessions[0]); session != "" {
+			query.Set("session", session)
+		}
 	}
 	return "/symbol/chart/holdings?" + query.Encode()
 }
