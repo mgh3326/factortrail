@@ -229,3 +229,13 @@ func TestRecordedATResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestUpbitWindowMarksCoveredEmptySlotsAsNoTrade(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, kst)
+	reader := Reader{Store: &fakeStore{data: StoreData{Coverage: []CoverageRange{{From: start, Until: start.Add(time.Hour)}}}}, Now: func() time.Time { return start.Add(2 * time.Hour) }}
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	rows, _, err := ReadUpbit(context.Background(), reader, "KRW-BTC", "1h", day, day)
+	if err != nil || len(rows) != 1 || rows[0].CoverageReason == nil || *rows[0].CoverageReason != autotrader.NoTradeMinutes || rows[0].OpenPrice != nil {
+		t.Fatalf("covered empty Upbit slot = %+v, %v", rows, err)
+	}
+}

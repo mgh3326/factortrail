@@ -3,10 +3,13 @@ package mcp
 import (
 	"context"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/getbars"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -21,6 +24,92 @@ func TestStoredQuizBarTreatsIncompleteChartWindowAsUndetermined(t *testing.T) {
 	_, err = storedQuizBar(context.Background(), nil, unavailableQuizChart{chartapi.ErrUnavailable}, nil, "BINANCE:BTCUSDT", "4h", open)
 	if err == nil || !strings.Contains(err.Error(), codeUpstream) {
 		t.Fatalf("chart read error = %v, want %s", err, codeUpstream)
+	}
+}
+
+type limitedQuizKlines struct {
+	rows  []binancepublic.Kline
+	calls []int
+}
+
+func (r *limitedQuizKlines) ClosedUntil(_ context.Context, _, _ string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	r.calls = append(r.calls, count)
+	if count > binancepublic.MaxCount {
+		return nil, binancepublic.ErrInvalid
+	}
+	var eligible []binancepublic.Kline
+	for _, row := range r.rows {
+		if !row.Close.After(cutoff) && row.Open.Before(cutoff) {
+			eligible = append(eligible, row)
+		}
+	}
+	sort.Slice(eligible, func(i, j int) bool { return eligible[i].Open.Before(eligible[j].Open) })
+	if len(eligible) > count {
+		eligible = eligible[len(eligible)-count:]
+	}
+	return eligible, nil
+}
+
+func TestStoredQuizBarsRangePagesBinanceAtReaderLimit(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	var rows []binancepublic.Kline
+	for i := 0; i < 753; i++ {
+		open := start.Add(time.Duration(i) * 4 * time.Hour)
+		rows = append(rows, binancepublic.Kline{Open: open, Close: open.Add(4 * time.Hour), O: "100", H: "101", L: "99", C: "100"})
+	}
+	reader := &limitedQuizKlines{rows: rows}
+	bars, err := storedQuizBarsRange(context.Background(), nil, nil, reader, "BINANCE:BTCUSDT", "12h", start, start.Add(251*12*time.Hour))
+	if err != nil || len(bars) != 251 {
+		t.Fatalf("range returned %d bars, %v", len(bars), err)
+	}
+	if len(reader.calls) != 2 || reader.calls[0] != binancepublic.MaxCount || reader.calls[1] != 253 {
+		t.Fatalf("ClosedUntil counts = %v, want [500 253]", reader.calls)
+	}
+	for i, bar := range bars {
+		if bar.Low != "99" || bar.High != "101" || bar.NoTrade {
+			t.Fatalf("bar %d = %+v", i, bar)
+		}
+	}
+}
+
+func TestStoredQuizBarsRangeUsesUpbitCoverageNoTradeMarker(t *testing.T) {
+	open := time.Date(2026, 3, 1, 4, 0, 0, 0, time.UTC)
+	reader := barsFunc(func(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error) {
+		return page(map[string]any{
+			"symbol": "KRW-BTC", "market": "crypto", "time": open.Format(time.RFC3339),
+			"open_price": nil, "high_price": nil, "low_price": nil, "close_price": nil,
+			"quantity": nil, "currency": "KRW", "unit": "base_asset", "venue": "upbit",
+			"coverage_reason": autotrader.NoTradeMinutes,
+		}), nil
+	})
+	bars, err := storedQuizBarsRange(context.Background(), reader, nil, nil, "UPBIT:BTCKRW", "1h", open, open.Add(time.Hour))
+	if err != nil || len(bars) != 1 || !bars[0].NoTrade {
+		t.Fatalf("Upbit no-trade range = %+v, %v", bars, err)
+	}
+}
+
+func TestStoredQuizBarsRangePagesLongUpbitDailyWindow(t *testing.T) {
+	start := time.Date(2022, 1, 1, 0, 0, 0, 0, time.UTC)
+	var spans []int
+	reader := barsFunc(func(_ context.Context, q *autotrader.GetBarsParams) (autotrader.Result, error) {
+		span := int(q.To.Time.Sub(q.From.Time)/(24*time.Hour)) + 1
+		spans = append(spans, span)
+		var rows []map[string]any
+		for day := q.From.Time; !day.After(q.To.Time); day = day.Add(24 * time.Hour) {
+			rows = append(rows, map[string]any{
+				"symbol": "KRW-BTC", "market": "crypto", "time": day.Format(time.RFC3339),
+				"open_price": "100", "high_price": "101", "low_price": "99", "close_price": "100",
+				"quantity": "1", "currency": "KRW", "unit": "base_asset", "venue": "upbit",
+			})
+		}
+		return page(rows...), nil
+	})
+	bars, err := storedQuizBarsRange(context.Background(), reader, nil, nil, "UPBIT:BTCKRW", "1d", start, start.Add(1500*24*time.Hour))
+	if err != nil || len(bars) != 1500 {
+		t.Fatalf("daily range returned %d bars, %v", len(bars), err)
+	}
+	if len(spans) != 5 || spans[0] != getbars.WindowDays("1d") || spans[4] > getbars.WindowDays("1d") {
+		t.Fatalf("upbit read windows = %v, want five windows no longer than %d days", spans, getbars.WindowDays("1d"))
 	}
 }
 
