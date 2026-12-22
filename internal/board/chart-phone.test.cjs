@@ -423,6 +423,45 @@ test("crossing the phone width changes the labels, the axis and the readout's pl
   assert.deepEqual(page.parent.order, ["holder", "tools", "legend"]);
 });
 
+test("crossing the phone width refreshes divergence marker labels", () => {
+  const data = chartData({
+    rsi: {
+      default: 14, levels: [30, 50, 70],
+      periods: [{
+        period: 14, points: [{t: 100, v: 70}, {t: 200, v: 55}],
+        divergences: [{
+          t: 200, kind: "high", label: "하락 다이버전스", tip: "하락 다이버전스 · 가격 12 → 13 · RSI 70.00 → 55.00",
+          points: [{t: 100, price: 12, rsi: 70}, {t: 200, price: 13, rsi: 55}],
+        }],
+      }],
+    },
+  });
+  const page = run({data, practice: true, practiceControls: true, phone: false, width: 900});
+  const candles = page.main.series.find(({type}) => type === "candles");
+  const texts = () => plain(candles.markers.map(({text}) => text));
+  assert.deepEqual(texts(), ["하락 다이버전스"]);
+  const requests = page.fetches.length;
+  page.media.matches = true;
+  page.media.emit("change");
+  assert.deepEqual(texts(), [""]);
+  assert.equal(page.fetches.length, requests);
+  page.media.matches = false;
+  page.media.emit("change");
+  assert.deepEqual(texts(), ["하락 다이버전스"]);
+  assert.equal(page.fetches.length, requests);
+
+  const hidden = run({data, practice: true, practiceControls: true, phone: false, width: 900});
+  const hiddenCandles = hidden.main.series.find(({type}) => type === "candles");
+  hidden.toggles.hideAll.set(true);
+  hidden.media.matches = true;
+  hidden.media.emit("change");
+  assert.equal(hiddenCandles.markers.length, 0);
+  hidden.media.matches = false;
+  hidden.media.emit("change");
+  assert.equal(hiddenCandles.markers.length, 0);
+  assert.equal(hidden.fetches.length, 0);
+});
+
 test("phone defaults are Fibonacci and panes off, the rest on", () => {
   const page = run({panes: true});
   const {fib, pane, ob, fvg, pat, zoom} = page.toggles;

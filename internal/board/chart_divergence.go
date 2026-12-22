@@ -51,11 +51,21 @@ func addRSIDivergences(d *chartData, pivots []chartseries.Pivot, cutoff time.Tim
 	}
 }
 
+func crossesRSIBreak(breaks []int64, from, to int64) bool {
+	i := sort.Search(len(breaks), func(i int) bool { return breaks[i] >= from })
+	return i < len(breaks) && breaks[i] <= to
+}
+
 func detectRSIDivergences(pivots []chartseries.Pivot, points []jIndicatorPoint, closedAt map[time.Time]int64, cutoff time.Time, currency string) []jDivergence {
 	rsi := make(map[int64]*float64, len(points))
+	var breaks []int64
 	for _, point := range points {
 		rsi[point.T] = point.V
+		if point.V == nil {
+			breaks = append(breaks, point.T)
+		}
 	}
+	sort.Slice(breaks, func(i, j int) bool { return breaks[i] < breaks[j] })
 	type swingKind struct{ kind, venue, segment string }
 	previous := make(map[swingKind]chartseries.Pivot)
 	var marks []jDivergence
@@ -74,6 +84,11 @@ func detectRSIDivergences(pivots []chartseries.Pivot, points []jIndicatorPoint, 
 		t1, t2 := first.At.Unix(), pivot.At.Unix()
 		rsi1, rsi2 := rsi[t1], rsi[t2]
 		if !visible || rsi1 == nil || rsi2 == nil {
+			continue
+		}
+		// Two swings pair only within one unbroken Wilder smoothing run: a
+		// point in [first, second] without an RSI value separates their runs.
+		if crossesRSIBreak(breaks, t1, t2) {
 			continue
 		}
 		price1, ok1 := exactPrice(first.Price)
