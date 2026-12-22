@@ -227,6 +227,9 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 			out.Result = practiceEvent{"unavailable", at}
 		}
 		for j, trade := range trades {
+			if diamond.Variants[j].InvalidRisk {
+				continue
+			}
 			if trade.Half.State != "" && !trade.Half.Done() {
 				diamond.Variants[j].Half += " · 이후 봉 자료 부족"
 			}
@@ -259,6 +262,10 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 			}
 			diamond.Entry = practiceEventText(practiceEvent{"filled", bar.End})
 			diamond.EntryPrice, diamond.Target = exactDecimal(entry), exactDecimal(target)
+			if diamond.Variants[0].InvalidRisk && diamond.Variants[1].InvalidRisk {
+				out.Result = practiceEvent{"invalid_risk", bar.At}
+				return out
+			}
 			continue
 		}
 
@@ -268,6 +275,9 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 		}
 		for j, stop := range stops {
 			v := &diamond.Variants[j]
+			if v.InvalidRisk {
+				continue
+			}
 			trade := &trades[j]
 			trade.Observe(bar.At, open, high, low, closePrice)
 			v.Full, v.Half = diamondExitText(trade.Full), diamondExitText(trade.Half)
@@ -318,11 +328,23 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 				v.Exit = practiceEventText(practiceEvent{key, bar.At})
 			}
 		}
-		if diamond.Variants[0].Exit.Key != "" && diamond.Variants[1].Exit.Key != "" {
+		complete, halfDone := true, true
+		for j := range trades {
+			if diamond.Variants[j].InvalidRisk {
+				continue
+			}
+			if diamond.Variants[j].Exit.Key == "" {
+				complete = false
+			}
+			if !trades[j].Half.Done() {
+				halfDone = false
+			}
+		}
+		if complete {
 			if out.Result.Key != "evaluation_complete" {
 				out.Result = practiceEvent{"evaluation_complete", bar.At}
 			}
-			if trades[0].Half.Done() && trades[1].Half.Done() {
+			if halfDone {
 				return out
 			}
 		}

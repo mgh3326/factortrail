@@ -197,6 +197,9 @@ func rrPracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (
 		if out.Result.Key == "unavailable" {
 			return "자료 부족", ""
 		}
+		if out.Result.Key == "invalid_risk" {
+			return "평가 불가", ""
+		}
 		if out.Result.Key == "unresolved" {
 			return "순서 불명", ""
 		}
@@ -217,15 +220,29 @@ func rrPracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (
 			return "진행 중", ""
 		}
 		if row.Kind == predictions.PracticeDiamond && out.Diamond != nil && out.Diamond.Entry.Key != "" {
-			first, second := out.Diamond.Variants[0].Exit.Key, out.Diamond.Variants[1].Exit.Key
-			if first == "unresolved" || second == "unresolved" || first != second && first != "" && second != "" {
+			var exits []string
+			for _, variant := range out.Diamond.Variants {
+				if !variant.InvalidRisk && variant.Exit.Key != "" {
+					exits = append(exits, variant.Exit.Key)
+				}
+			}
+			for _, key := range exits {
+				if key == "unresolved" {
+					return "순서 불명", ""
+				}
+			}
+			if len(exits) == 2 && exits[0] != exits[1] {
 				return "순서 불명", ""
 			}
-			if first == "stopped" || second == "stopped" {
-				return "손절", row.RRStop
+			for _, key := range exits {
+				if key == "stopped" {
+					return "손절", row.RRStop
+				}
 			}
-			if first == "target_first" || second == "target_first" {
-				return "목표", row.RRTarget
+			for _, key := range exits {
+				if key == "target_first" {
+					return "목표", row.RRTarget
+				}
 			}
 		}
 		return "진행 중", ""
