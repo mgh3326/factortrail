@@ -171,9 +171,9 @@
 {{define "run-id"}}<span data-latest-run="{{.}}"></span>{{end}}
 
 {{define "movers"}}
-<section class="movers panel" id="movers" aria-labelledby="movers-title"{{if .Refresh}} hx-get="/movers?market={{.Market}}" hx-trigger="every 15s" hx-swap="outerHTML"{{end}}>
+<section class="movers panel" id="movers" aria-labelledby="movers-title" hx-get="/movers?market={{.Market}}" hx-trigger="every {{.Refresh}}s" hx-swap="outerHTML">
   <h2 id="movers-title">오늘 움직임</h2>
-  <p class="muted">{{if .Refresh}}저장 분봉을 15초마다 확인합니다{{else}}저장된 자료로만 표시합니다(페이지를 열 때 읽음){{end}} · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}{{with .ViewSession}} · 현재 시장 {{.}}{{end}}{{if .StoredMinuteAt}} · 저장 분봉 {{.StoredMinuteAt}}{{end}}{{if .FillwireTradeAt}} · Fillwire 체결 {{.FillwireTradeAt}}{{end}}</p>
+  <p class="muted">{{.RefreshText}} · 후보 점수표와 별개이며 주문·알림이 아닙니다 · 거래일 {{.Date}}{{with .ViewSession}} · 현재 시장 {{.}}{{end}}{{if .StoredMinuteAt}} · 저장 분봉 {{.StoredMinuteAt}}{{end}}{{if .FillwireTradeAt}} · Fillwire 체결 {{.FillwireTradeAt}}{{end}}</p>
   <p class="muted" id="movers-freshness">읽은 시각 {{.Freshness.Generated}} · 입력 기준 {{.Freshness.Basis}} · 마지막 정상 수신 {{.Freshness.Receipt}}</p>
   {{with .Freshness.Reason}}<p class="muted" role="status" id="movers-freshness-reason">오래된 값일 수 있음 · {{.}}</p>{{end}}
   {{range .Gap}}<p class="muted" role="status">자료 일부 없음 · {{.}}</p>{{end}}
