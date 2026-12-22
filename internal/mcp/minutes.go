@@ -14,10 +14,11 @@ import (
 func registerLatestSymbol(s *gmcp.Server, client *autotrader.MinuteRequests) {
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "latest_symbol",
-		Description: "Fetch a quote and the last 30 closed one-minute bars for one venue and session, with partial coverage and request status.",
-		InputSchema: objectSchema([]string{"market", "symbol", "venue", "session"}, map[string]*jsonschema.Schema{
+		Description: "Latest quote and up to 30 closed one-minute bars for one kr or us symbol on one venue and session. It reads the latest-price API, not stored history; use get_bars for past dates. quote_status and bars_status are reported separately as ok, partial, session_closed, confirmed_no_data, unsupported or provider_error. When the bars are partial, minute_read gives the remaining range and the state of the request for it.",
+		InputSchema: closedSchema([]string{"market", "symbol", "venue", "session"}, map[string]*jsonschema.Schema{
 			"market": strProp("kr or us"), "symbol": strProp("Symbol"),
-			"venue": strProp("AT listing venue"), "session": strProp("AT session segment"),
+			"venue":   strProp("kr: KRX or NTX. us: NASD, NYSE or AMEX."),
+			"session": strProp("KRX: KRX_REGULAR or KRX_AFTER. NTX: NXT_PRE, NXT_OVERLAP or NXT_POST. us venues: US_PRE, US_REGULAR, US_POST or US_DAY."),
 		}),
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in autotrader.MinuteRequestKey) (*gmcp.CallToolResult, any, error) {
 		result, err := client.Latest(ctx, in)
@@ -40,8 +41,8 @@ type retrospectiveMinutesIn struct {
 func registerRetrospectiveMinutes(s *gmcp.Server, reader Retro) {
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "retro_symbol_minutes",
-		Description: "Read stored closed minute bars as of a receipt cutoff. Later reconstructions appear under restored.",
-		InputSchema: objectSchema([]string{"market", "symbol", "from", "to", "cutoff"}, map[string]*jsonschema.Schema{
+		Description: "Stored one-minute bars for one kr or us symbol over a date range of at most 366 days, split by what had been received at a cutoff. data holds bars received by the cutoff and not revised after it. restored holds bars received or revised after the cutoff, with their current values. unproven_count counts bars with no receipt time. Bars that had not closed by the cutoff are left out. The split is applied to each stored page, so a short or empty page can still carry a next_cursor. Use get_bars for bars without a cutoff.",
+		InputSchema: closedSchema([]string{"market", "symbol", "from", "to", "cutoff"}, map[string]*jsonschema.Schema{
 			"market": strProp("kr or us"), "symbol": strProp("Symbol"),
 			"from": dateProp("First date"), "to": dateProp("Last date"),
 			"cutoff": strProp("RFC3339 receipt cutoff"), "cursor": cursorProp(),

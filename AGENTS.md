@@ -15,10 +15,12 @@ mergewake reviews and merges a PR only when it carries a task trailer block. Wit
 
        ~/work/rstack/bin/pr-trailers --task <id> --family codex --profile codex --lane auto_trader-design
 
+   `--family` and `--profile` name the agent that wrote the change. The values above are for a Codex session; a Claude session passes its own.
+
    It prints `Mergewake-Task`, `Mergewake-Grade`, `Mergewake-Tier`, `Mergewake-Author-Family`, `Mergewake-Author-Profile` and `Mergewake-Notify-Lane`. Rewriting the body without this block blocks the review again.
 
 3. Answer review findings on the PR as its author (fix, or reply with a reason). Findings are routed to `auto_trader-design`, which does not take over an operator's branch unless asked.
 
 ## Merging
 
-The operator may merge their own PR directly on GitHub at any time. mergewake still watches `main` after the merge and opens a revert if CI turns red. Deploys stay with the design session (`docs/` deploy approval paths in `.mergewake/policy.yaml`).
+The operator may merge their own PR directly on GitHub at any time. mergewake still watches `main` after the merge and opens a revert if CI turns red. Deploys stay with the design session (the paths that need approval are under `deploy_approval` in `.mergewake/policy.yaml`; `docs/service.md` describes the promotion flow).

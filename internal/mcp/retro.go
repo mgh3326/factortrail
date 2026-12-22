@@ -162,10 +162,16 @@ func cursorProp() *jsonschema.Schema {
 		Description: "Opaque cursor from a previous response's next_cursor."}
 }
 
-// objectSchema builds a closed object schema: unknown arguments are refused.
+// objectSchema builds the closed schema of a paged tool: props plus limit and
+// cursor.
 func objectSchema(required []string, props map[string]*jsonschema.Schema) *jsonschema.Schema {
 	props["limit"] = limitProp()
 	props["cursor"] = cursorProp()
+	return closedSchema(required, props)
+}
+
+// closedSchema builds a closed object schema: unknown arguments are refused.
+func closedSchema(required []string, props map[string]*jsonschema.Schema) *jsonschema.Schema {
 	return &jsonschema.Schema{
 		Type:                 "object",
 		Properties:           props,
@@ -206,9 +212,11 @@ func addRetroTool[In any](s *gmcp.Server, b Retro, name, desc string, schema *js
 
 const retroNote = " Read-only. Unknown values stay null with a reason; they are never zero."
 
+const orderStatusNote = "Order status is filled, partially_filled, working, cancelled, expired, rejected or unresolved; unresolved is an order from an earlier day with no evidence of how it ended."
+
 func registerRetroDay(s *gmcp.Server, b Retro) {
 	addRetroTool(s, b, "retro_day",
-		"One trading day's chain from candidate to order, fill and holding for a market. Order status and reason use the contract's closed vocabulary."+retroNote,
+		"One trading day's chain from candidate to order, fill and holding for a market. "+orderStatusNote+retroNote,
 		objectSchema([]string{"market", "date"}, map[string]*jsonschema.Schema{
 			"market": strProp("Market code."),
 			"date":   dateProp("Trading date, YYYY-MM-DD."),
@@ -224,7 +232,7 @@ func registerRetroDay(s *gmcp.Server, b Retro) {
 
 func registerRetroSymbol(s *gmcp.Server, b Retro) {
 	addRetroTool(s, b, "retro_symbol",
-		"One symbol's entries, adds, partial sells and holdings over a date range of at most 366 days. Order status and reason use the contract's closed vocabulary."+retroNote,
+		"One symbol's entries, adds, partial sells and holdings over a date range of at most 366 days. "+orderStatusNote+retroNote,
 		objectSchema([]string{"symbol", "market", "from", "to"}, map[string]*jsonschema.Schema{
 			"symbol": strProp("Symbol."),
 			"market": marketProp(),
@@ -247,7 +255,7 @@ func registerRetroSymbol(s *gmcp.Server, b Retro) {
 
 func registerRetroFunnel(s *gmcp.Server, b Retro) {
 	addRetroTool(s, b, "retro_funnel",
-		"Stage counts and fill rates for one cohort of a market over a date range."+retroNote,
+		"Stage counts and fill rates for one cohort of a market over a date range of at most 366 days."+retroNote,
 		objectSchema([]string{"market", "from", "to"}, map[string]*jsonschema.Schema{
 			"market": strProp("Market code."),
 			"from":   dateProp("First date, YYYY-MM-DD."),
@@ -268,7 +276,7 @@ func registerRetroFunnel(s *gmcp.Server, b Retro) {
 
 func registerRetroScoreboard(s *gmcp.Server, b Retro) {
 	addRetroTool(s, b, "retro_scoreboard",
-		"Account, market and sleeve performance over a date range, with the basis of each figure."+retroNote,
+		"Account, market and sleeve performance over a date range of at most 366 days, with the basis of each figure: accounts use Modified Dietz, markets cover holdings only, and sleeves are attributed P&L over an unchanged budget."+retroNote,
 		objectSchema([]string{"from", "to"}, map[string]*jsonschema.Schema{
 			"from": dateProp("First date, YYYY-MM-DD."),
 			"to":   dateProp("Last date, YYYY-MM-DD, inclusive."),
@@ -367,7 +375,7 @@ func marketProp() *jsonschema.Schema {
 
 func registerRetroTrades(s *gmcp.Server, b Retro) {
 	addRetroTool(s, b, "retro_trades",
-		"Closed live trades over an inclusive date range of at most 366 days; return_rate is pnl_pct in percent."+retroNote,
+		"Closed live trades over an inclusive date range of at most 366 days; return_rate is pnl_pct in percent. Dates are KST. entry_at is when the journal entry was created. Values are session-recorded inference."+retroNote,
 		objectSchema([]string{"from", "to"}, map[string]*jsonschema.Schema{
 			"from":     dateProp("First date, YYYY-MM-DD."),
 			"to":       dateProp("Last date, YYYY-MM-DD, inclusive."),
@@ -423,7 +431,7 @@ func registerRetroDecisions(s *gmcp.Server, b Retro) {
 
 func registerRetroTimeline(s *gmcp.Server, b Retro) {
 	addRetroTool(s, b, "retro_timeline",
-		"Per-symbol evidence for one KST trading date and market: the observation, screener pick, decision, proposal, order and fill events behind each symbol's closed state, with the day's coverage. Rows and events are returned as the upstream gives them."+retroNote,
+		"Per-symbol evidence for one KST trading date and market: the observation, screener pick, decision, proposal, order and fill events behind each symbol's closed state, with the day's coverage. The state admitted_no_record means no decision was recorded, not a hold; a null state means a source could not be read. Rows and events are returned as the upstream gives them."+retroNote,
 		objectSchema([]string{"market", "date"}, map[string]*jsonschema.Schema{
 			"market": marketProp(),
 			"date":   dateProp("KST trading date, YYYY-MM-DD."),
