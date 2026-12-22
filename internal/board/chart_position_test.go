@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -392,6 +393,7 @@ func TestPositionPostsNeedTheOperatorAndTheSameOrigin(t *testing.T) {
 func TestActionsOnALivePosition(t *testing.T) {
 	mem := &memPositions{rows: seededRows()[:3]}
 	h := positionsHandler(t, mem, seededMinutes("11:15"))
+	nowFunc = func() time.Time { return z("12:05") }
 	act := func(kv ...string) *httptest.ResponseRecorder {
 		return postChart(h, "/symbol/chart/positions", posFormValues("upbit", append([]string{"position", "1"}, kv...)...), true, sameOriginHeader)
 	}
@@ -599,13 +601,15 @@ func TestPositionPostForAnUnconfiguredBinanceChartIsRefused(t *testing.T) {
 }
 
 type positionReferenceFixture struct {
-	bars  []chartapi.BarStatus
-	err   error
-	calls int
+	bars    []chartapi.BarStatus
+	err     error
+	calls   int
+	queries []chartapi.Query
 }
 
-func (f *positionReferenceFixture) Bars(_ context.Context, _ chartapi.Query) (chartapi.Response, error) {
+func (f *positionReferenceFixture) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 	f.calls++
+	f.queries = append(f.queries, q)
 	return chartapi.Response{Bars: f.bars}, f.err
 }
 
@@ -747,6 +751,101 @@ func TestPositionOverlayAfterLastCandle(t *testing.T) {
 	for i, want := range []string{"진입(시장가)", "진입(시장가) (마지막 봉 이후)"} {
 		if got := d.Pos.Marks[i]; got.T != d.LastT || got.Text != want {
 			t.Errorf("marker=%+v, want t=%d and text=%q", got, d.LastT, want)
+		}
+	}
+}
+
+func TestPositionActionReference(t *testing.T) {
+	const missing = "현재가를 확인하지 못해 손절가·목표의 방향을 검사할 수 없습니다. 잠시 후 다시 시도하세요."
+	for _, side := range []string{"long", "short"} {
+		for _, tc := range []struct {
+			name, action, event string
+			ageMinutes          int
+			old, recent, price  int // long prices; reflected around 100 for a short
+			wantError           string
+			reads               int
+		}{
+			{"move/newer", "stop", predictions.EventStopMoved, 61, 80, 90, 85, "", 1},
+			{"move/missing", "stop", predictions.EventStopMoved, 61, 80, 0, 75, missing, 1},
+			{"first-stop/newer", "stop", predictions.EventStopSet, 61, 80, 90, 85, "", 1},
+			{"first-stop/wrong-side", "stop", predictions.EventStopSet, 61, 90, 80, 85, "손절가는 바깥쪽이어야 합니다", 1},
+			{"first-stop/missing", "stop", predictions.EventStopSet, 61, 80, 0, 85, "", 1},
+			{"target/newer", "target", predictions.EventTargetSet, 61, 120, 110, 115, "", 1},
+			{"target/wrong-side", "target", predictions.EventTargetSet, 61, 110, 120, 115, "1차 목표는 진입가·현재가의 반대편이어야 합니다", 1},
+			{"target/missing", "target", predictions.EventTargetSet, 61, 120, 0, 115, "", 1},
+			{"limit-partial/newer", "partial", predictions.EventTakePartial, 61, 120, 110, 115, "", 1},
+			{"limit-partial/missing", "partial", predictions.EventTakePartial, 61, 120, 0, 115, "", 1},
+			{"boundary/fresh", "partial", predictions.EventTakePartial, 60, 120, 130, 125, "", 0},
+			{"boundary/stale", "partial", predictions.EventTakePartial, 61, 120, 130, 125, "일부 청산 지정가는 현재가보다 유리한 쪽이어야 합니다", 1},
+			{"unfilled/missing", "stop", predictions.EventStopMoved, 0, 0, 0, 85, missing, 1},
+			{"unfilled/valid", "stop", predictions.EventStopMoved, 0, 0, 90, 85, "", 1},
+			{"unfilled/wrong-side", "stop", predictions.EventStopMoved, 0, 0, 80, 85, "손절가는 바깥쪽이어야 합니다", 1},
+		} {
+			t.Run(side+"/"+tc.name, func(t *testing.T) {
+				priceForSide := func(price int) string {
+					if side == "short" {
+						price = 200 - price
+					}
+					return strconv.Itoa(price)
+				}
+				end := z("12:30")
+				mem := &memPositions{rows: seededRows()[:1]}
+				open := &mem.rows[0]
+				open.Side, open.Quantity = side, "1"
+				open.CreatedAt = end.Add(10 * time.Second)
+				open.Ladder = []predictions.LadderLevel{{Price: "100", Weight: "1"}}
+				minutes := &positionReferenceFixture{}
+				if tc.old != 0 {
+					at := end.Add(-time.Duration(tc.ageMinutes) * time.Minute)
+					open.CreatedAt = at.Add(-90 * time.Second)
+					mark := priceForSide(tc.old)
+					bar := mb("100", priceForSide(max(100, tc.old)), priceForSide(min(100, tc.old)), mark)
+					if side == "short" {
+						bar.High, bar.Low = bar.Low, bar.High
+					}
+					// Confirm the old bar and the next no-trade minute, then
+					// leave a gap so replay stops before the recent close.
+					minutes.bars = []chartapi.BarStatus{
+						{Time: at.Add(-time.Minute), Status: chartapi.StatusNoTrade},
+						{Time: at, Status: chartapi.StatusConfirmed, Bar: &bar},
+						{Time: at.Add(time.Minute), Status: chartapi.StatusNoTrade},
+					}
+				}
+				if tc.recent != 0 {
+					close := priceForSide(tc.recent)
+					bar := mb(close, close, close, close)
+					minutes.bars = append(minutes.bars, chartapi.BarStatus{Time: end.Add(-time.Minute), Status: chartapi.StatusConfirmed, Bar: &bar})
+				}
+				if tc.event == predictions.EventStopMoved {
+					stop := seededRows()[1]
+					stop.CreatedAt, stop.Price = open.CreatedAt, priceForSide(50)
+					mem.rows = append(mem.rows, stop)
+				}
+				h := positionsHandler(t, mem, minutes)
+				nowFunc = func() time.Time { return end.Add(30 * time.Second) }
+				before := len(mem.rows)
+				price := priceForSide(tc.price)
+				w := postChart(h, "/symbol/chart/positions", posFormValues("upbit", "position", "1", "action", tc.action, "price", price, "percent", "50"), false, sameOriginHeader)
+				if tc.wantError != "" {
+					if w.Code != http.StatusUnprocessableEntity || len(mem.rows) != before || !strings.Contains(w.Body.String(), tc.wantError) {
+						t.Fatalf("status=%d, rows=%+v, want 422 with %q and no append", w.Code, mem.rows, tc.wantError)
+					}
+				} else {
+					last := mem.rows[len(mem.rows)-1]
+					if w.Code != http.StatusSeeOther || len(mem.rows) != before+1 || last.PositionID != 1 || last.Type != tc.event || last.Price != price || (tc.action == "partial" && last.Fraction != "0.5") {
+						t.Fatalf("status=%d, rows=%+v, want one appended %s at %s", w.Code, mem.rows, tc.event, price)
+					}
+				}
+				reads := 0
+				for _, q := range minutes.queries {
+					if q.From.Equal(end.Add(-time.Hour)) && q.To.Equal(end) {
+						reads++
+					}
+				}
+				if reads != tc.reads {
+					t.Fatalf("reference reads=%d, want %d; queries=%+v", reads, tc.reads, minutes.queries)
+				}
+			})
 		}
 	}
 }
