@@ -1289,6 +1289,12 @@ is kept and `null` stays `null`.
    모의 읽기입니다. 점검에 실패하면 빈 503을 반환합니다. HTTP로 롤백하면 기존의
    빈 200 응답으로 돌아갑니다.
 
+보드도 DB에서 모의 거래를 읽을 때 `FACTORTRAIL_BOARD_POSTGRES_DSN`의 로그인에
+위 스키마 USAGE와 두 테이블의 조회 컬럼 SELECT 권한이 필요합니다. 보드가 사용할
+로그인으로 `factortrail preflight`를 실행해 같은 권한을 확인합니다. 보드는 시작할
+때 이 점검을 한 번 실행합니다. 실패하면 점검 오류를 로그와 Sentry에 남기고 DB
+읽기 설정을 유지한 채 시작합니다. 보드의 `/healthz`는 기존 점검을 사용합니다.
+
 ### 실시간 보유 종목
 
 `holdings`는 `FACTORTRAIL_RETRO_BASE_URL`의 호스트에서

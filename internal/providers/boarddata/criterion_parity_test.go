@@ -261,7 +261,7 @@ func TestCappedStrategyDoesNotHideTheNextVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if capped := out.Versions[0].Mock; capped.Status != criterionresults.MockUnavailable || capped.Fills != nil {
+	if capped := out.Versions[0].Mock; capped.Status != criterionresults.MockUnavailable || capped.Fills != nil || len(capped.States) != 0 || len(capped.Currencies) != 0 || capped.Truncated {
 		t.Errorf("v1 = %+v", capped)
 	}
 	if next := out.Versions[1].Mock; next.Status != criterionresults.MockOK || next.States["not_filled"] != 1 {
