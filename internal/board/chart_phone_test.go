@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -159,4 +160,139 @@ func TestPhoneChartMarkupAndStyles(t *testing.T) {
 		}
 		requireText(t, page, `class="panel chart`, `<input type="checkbox" class="chart-zoom-toggle"> 확대/이동</label>`)
 	}
+}
+
+// contextReader counts slot reads for the chart context cache. Each read waits
+// for gate, when one is given, and ends with ctx.
+type contextReader struct {
+	reads   atomic.Int32
+	started chan struct{}
+	gate    <-chan struct{}
+}
+
+func (r *contextReader) MarketContext(ctx context.Context, market, symbol string, asOf time.Time) (at.MarketContext, error) {
+	r.reads.Add(1)
+	if r.started != nil {
+		select {
+		case r.started <- struct{}{}:
+		default:
+		}
+	}
+	if r.gate != nil {
+		select {
+		case <-r.gate:
+		case <-ctx.Done():
+			return at.MarketContext{}, ctx.Err()
+		}
+	}
+	return at.MarketContext{
+		Market: market, FundingRate: at.MarketContextPart{Status: "ok"}, OpenInterest: at.MarketContextPart{Status: "ok"},
+	}, nil
+}
+
+func testContextSlots(count int, now time.Time) []panelSlot {
+	slots := make([]panelSlot, count)
+	for i := range slots {
+		slots[i] = panelSlot{at: now.Add(time.Duration(i) * time.Hour).Unix(), close: now.Add(time.Duration(i+1) * time.Hour)}
+	}
+	return slots
+}
+
+// Two all=1 requests for the same market, symbol and slot set both call loadAll.
+// The second joins the first: one loader, one deadline.
+func TestChartContextAllRequestsShareOneLoaderAndDeadline(t *testing.T) {
+	cache := newChartContextCache()
+	gate := make(chan struct{})
+	reader := &contextReader{gate: gate, started: make(chan struct{}, chartContextParallel)}
+	now := time.Unix(1700000000, 0)
+	slots := testContextSlots(2*chartContextParallel, now)
+	firstCtx, cancelFirst := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancelFirst()
+	secondCtx, cancelSecond := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelSecond()
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		cache.loadAll(firstCtx, reader, nil, "crypto", "KRW-BTC", slots, now)
+	}()
+	<-reader.started
+	secondDone := make(chan struct{})
+	go func() {
+		defer close(secondDone)
+		cache.loadAll(secondCtx, reader, nil, "crypto", "KRW-BTC", slots, now)
+	}()
+	<-firstCtx.Done()
+	close(gate)
+	select {
+	case <-secondDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the joined load did not end with the first loader")
+	}
+	if got := reader.reads.Load(); got != chartContextParallel {
+		t.Fatalf("the joined load started %d reads, want the first batch of %d", got, chartContextParallel)
+	}
+}
+
+func TestChartContextAllStartsNewLoaderAfterEndedMissing(t *testing.T) {
+	cache := newChartContextCache()
+	now := time.Unix(1700000000, 0)
+	slots := testContextSlots(2*chartContextParallel, now)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	gate := make(chan struct{})
+	first := &contextReader{gate: gate}
+	cache.loadAll(ctx, first, nil, "crypto", "KRW-BTC", slots, now)
+	close(gate)
+	// The first loader ended at its deadline with every slot still missing. A
+	// request after it starts one new loader that reads every slot.
+	second := &contextReader{}
+	cache.loadAll(context.Background(), second, nil, "crypto", "KRW-BTC", slots, now)
+	if got := second.reads.Load(); got != int32(len(slots)) {
+		t.Fatalf("the new loader read %d slots, want all %d", got, len(slots))
+	}
+}
+
+func TestChartContextLoaderDeadlineSlotReadStoresNoEntry(t *testing.T) {
+	cache := newChartContextCache()
+	now := time.Unix(1700000000, 0)
+	key := chartContextKey{market: "crypto", symbol: "KRW-BTC", slot: panelSlot{at: 1, close: now.Add(time.Hour)}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	cache.inFlight[key] = true
+	cache.load(ctx, &contextReader{gate: make(chan struct{})}, nil, key, now)
+	if _, ok := cache.entries[key]; ok {
+		t.Fatal("a slot read cut by the loader deadline must store no entry")
+	}
+	if cache.inFlight[key] {
+		t.Fatal("the cut slot read must leave inFlight")
+	}
+}
+
+func TestChartContextRateLimitedStartsNoReads(t *testing.T) {
+	t.Run("plain read and all=1", func(t *testing.T) {
+		for _, query := range []string{"", "&all=1"} {
+			h, counts := phoneContextHandler(t, nil, at.MarketContextPart{Status: "ok"})
+			cache := h.(boardHandler).board.chartContexts
+			cache.mu.Lock()
+			cache.limited = time.Now().Add(time.Minute)
+			cache.mu.Unlock()
+			body := request(t, h, "GET", phoneContextPath+query, false, 200)
+			time.Sleep(20 * time.Millisecond)
+			if counts.reads.Load() != 0 || !strings.Contains(body, `"pending":true`) {
+				t.Fatalf("%q during the rate-limit wait: %d reads, %.200s", query, counts.reads.Load(), body)
+			}
+		}
+	})
+	t.Run("refreshBinance", func(t *testing.T) {
+		cache := newChartContextCache()
+		cache.limited = time.Now().Add(time.Minute)
+		reader := &contextReader{}
+		if cache.refreshBinance(context.Background(), reader, "KRW-BTC", time.Unix(1700000000, 0)) {
+			t.Fatal("refreshBinance must start nothing during the rate-limit wait")
+		}
+		time.Sleep(20 * time.Millisecond)
+		if reader.reads.Load() != 0 {
+			t.Fatalf("refreshBinance started %d reads during the wait", reader.reads.Load())
+		}
+	})
 }

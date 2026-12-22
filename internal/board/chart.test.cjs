@@ -84,6 +84,7 @@ function runChart({pattern = null, phone = false, practice = false, channel = nu
     setTimeout,
     clearInterval() {},
     Intl,
+    AbortController,
   });
   return {calls, listeners, poll: () => Promise.all(timers.map((fn) => fn()))};
 }

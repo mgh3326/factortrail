@@ -365,6 +365,14 @@
     };
 
     const axisWidth = () => (phoneWidth() ? 60 : 106);
+    // On a phone the library's horizontal crosshair price label covers the
+    // board's own axis labels, so it is off; the crosshair lines and the time
+    // label stay.
+    const crosshair = (phone) => ({
+      mode: LW.CrosshairMode.Normal,
+      horzLine: { visible: true, labelVisible: !phone },
+      vertLine: { visible: true, labelVisible: true },
+    });
     const chartOptions = {
       width: holder.clientWidth, height: fitHeight(),
       // The corner logo needs an inline <style>, which the board's CSP forbids; the
@@ -377,7 +385,7 @@
         tickMarkFormatter: (t) => kst(t, tf),
       },
       localization: { timeFormatter: (t) => kst(t, tf) + ' KST' },
-      crosshair: { mode: LW.CrosshairMode.Normal },
+      crosshair: crosshair(phoneWidth()),
       ...(phoneWidth() ? interaction(true, zoomToggle?.checked) : {}),
     };
     const chart = LW.createChart(holder, chartOptions);
@@ -1078,10 +1086,12 @@
     let contextRetry = false;
     let contextPending = false;
     let contextTimer;
+    let contextDeadline;
     let contextGaveUp = false;
     let loadKey;
     let loadSince = 0;
     let loadAttempt = 0;
+    let loadSeenPending = false;
     let linkingCrosshair = false;
     let updatingPanes = false;
 
@@ -1274,6 +1284,25 @@
       for (const each of charts) each.applyOptions({ rightPriceScale: { minimumWidth: width } });
     }
 
+    function giveUpContext() {
+      contextGaveUp = true;
+      contextPending = contextRetry = false;
+      loadAttempt = 0;
+      clearTimeout(contextTimer);
+      clearTimeout(contextDeadline);
+    }
+
+    // Once a pending answer was seen, the loader's two minutes run from the
+    // first request for this panel key, across retries and failed reads.
+    function contextExpired() {
+      if (!loadSeenPending || Date.now() < loadSince + LOADER_LIMIT_MS) return;
+      const running = contextRequest;
+      contextRequest = null;
+      giveUpContext();
+      running?.abort();
+      if (root.isConnected) drawPanes();
+    }
+
     async function readContext() {
       if (!root.isConnected || document.hidden || !paneToggle || !paneToggle.checked || contextRequest ||
           !(data.panes || []).some((p) => p.id !== 'volume' && !p.hidden_reason)) return;
@@ -1283,8 +1312,17 @@
       if (loadKey !== key) {
         loadKey = key;
         loadAttempt = 0;
+        loadSince = 0;
+        loadSeenPending = false;
+        clearTimeout(contextDeadline);
       }
-      if (loadAttempt === 0) loadSince = Date.now();
+      const at = Date.now();
+      if (!loadSince) loadSince = at;
+      if (loadSeenPending && at - loadSince >= LOADER_LIMIT_MS) {
+        giveUpContext();
+        drawPanes();
+        return;
+      }
       contextGaveUp = false;
       const request = new AbortController();
       contextRequest = request;
@@ -1303,17 +1341,19 @@
         contextRetry = response.pending || response.retry;
         contextReadAt = Date.now() + 60000;
         if (response.pending) {
+          loadSeenPending = true;
           const delay = loaderDelay(loadAttempt, Date.now() - loadSince);
           if (delay == null) {
-            contextGaveUp = true;
-            contextPending = contextRetry = false;
-            loadAttempt = 0;
+            giveUpContext();
           } else {
             loadAttempt++;
+            clearTimeout(contextDeadline);
+            contextDeadline = setTimeout(contextExpired, Math.max(0, loadSince + LOADER_LIMIT_MS - Date.now()));
             contextReadAt = Date.now() + delay - 100;
             contextTimer = setTimeout(readContext, delay);
           }
         } else {
+          clearTimeout(contextDeadline);
           loadAttempt = 0;
         }
       } catch (error) {
@@ -1333,6 +1373,7 @@
 
     function pauseContext() {
       clearTimeout(contextTimer);
+      clearTimeout(contextDeadline);
       contextRequest?.abort();
       contextRequest = null;
     }
@@ -1340,6 +1381,8 @@
     // A loader that was waiting reads at once, with a new two minutes.
     function resumeContext() {
       loadAttempt = 0;
+      loadSince = 0;
+      loadSeenPending = false;
       if (contextPending) contextReadAt = 0;
       readContext();
     }
@@ -2152,7 +2195,11 @@
       }
       placeReadout();
       for (const each of [chart, ...Array.from(paneCharts.values(), (p) => p.chart).filter(Boolean), ...(rsiPane?.chart ? [rsiPane.chart] : [])]) {
-        each.applyOptions({ rightPriceScale: { minimumWidth: axisWidth() }, ...interaction(phone, zoomToggle?.checked) });
+        each.applyOptions({
+          rightPriceScale: { minimumWidth: axisWidth() },
+          ...interaction(phone, zoomToggle?.checked),
+          ...(each === chart ? { crosshair: crosshair(phone) } : {}),
+        });
       }
       overlayOptions.forEach((options, series) => series.applyOptions(named(options)));
       maSeries.forEach((item) => item.series.applyOptions({ title: phone ? '' : item.label }));
@@ -2169,9 +2216,13 @@
 
     let timer;
     let stopped = false;
-    let polling = false;
+    let pollRequest = null;
     let loadingHoldings = false;
     const holdingsStatus = root.querySelector('.chart-holdings-status');
+    function abortPoll() {
+      pollRequest?.abort();
+      pollRequest = null;
+    }
     function stop() {
       if (stopped) return;
       stopped = true;
@@ -2179,6 +2230,7 @@
       document.removeEventListener?.('visibilitychange', onVisibility);
       media?.removeEventListener?.('change', relayout);
       sizeObserver?.disconnect();
+      abortPoll();
       pauseContext();
       paneCharts.forEach((p) => p.chart?.remove());
       rsiPane?.chart.remove();
@@ -2209,13 +2261,16 @@
       if (!root.isConnected) { stop(); return; }
       if (document.hidden) return;
       refreshHoldings();
-      if (polling) return;
-      polling = true;
+      if (pollRequest) return;
+      const request = new AbortController();
+      pollRequest = request;
       try {
-        const res = await fetch(root.dataset.dataUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
-        if (!res.ok) return;
+        const res = await fetch(root.dataset.dataUrl, {
+          headers: { Accept: 'application/json' }, cache: 'no-store', signal: request.signal,
+        });
+        if (pollRequest !== request || !res.ok) return;
         const poll = await res.json();
-        if (!poll.data) return;
+        if (pollRequest !== request || !poll.data) return;
         draw(poll.data);
         if (status && poll.status_html) {
           // The poll redraws the status panel; keep open each list the operator opened.
@@ -2240,7 +2295,7 @@
         const read = root.querySelector('.chart-read-at');
         if (read && poll.read_at) read.textContent = poll.read_at;
       } catch (e) { /* keep the last drawing; the next poll retries */ } finally {
-        polling = false;
+        if (pollRequest === request) pollRequest = null;
       }
     }
 
@@ -2250,6 +2305,7 @@
       if (!root.isConnected) { stop(); return; }
       clearInterval(timer);
       if (document.hidden) {
+        abortPoll();
         pauseContext();
         return;
       }
