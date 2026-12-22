@@ -1355,6 +1355,8 @@
         } else {
           clearTimeout(contextDeadline);
           loadAttempt = 0;
+          loadSince = 0;
+          loadSeenPending = false;
         }
       } catch (error) {
         if (error.name !== 'AbortError') {

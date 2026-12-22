@@ -1019,3 +1019,64 @@ test("a failed pane read with no pending answer retries every 60 s", async () =>
   await settle();
   assert.equal(context(page.fetches).length, 4, "well past two minutes");
 });
+
+test("a completed pane load lets the next pending load have its own two minutes", async () => {
+  const data = paneData();
+  let reads = 0;
+  const respond = (url) => {
+    if (!url.includes("panels=context")) return {data, read_at: ""};
+    reads++;
+    if (reads === 1) return {panes: [], pending: true};
+    if (reads === 2) return {panes: [], pending: false, retry: true};
+    return {panes: [], pending: true};
+  };
+  const page = run({data, live: true, panes: true, phone: false, width: 900, respond});
+  await settle();
+  await page.advance(2100);
+  const finished = context(page.fetches);
+  assert.equal(finished.length, 2, "the answer without pending ends the first load");
+  await page.advance(121000);
+  await page.tickIntervals();
+  await settle();
+  const calls = context(page.fetches);
+  assert.equal(calls.length, 3, "a pending answer more than 120 s later starts a new load");
+  assert.ok(calls[2].at - calls[0].at > 120000);
+  assert.equal([...page.timeouts.values()].at(-1).ms, 2100, "the loader uses the first delay step");
+  await page.advance(2100);
+  assert.equal(context(page.fetches).length, 4, "the scheduled read runs");
+  assert.equal([...page.timeouts.values()].at(-1).ms, 4000, "then the second delay step");
+});
+
+test("the second pane load aborts a running request 120 s after its own first request", async () => {
+  const data = paneData();
+  let reads = 0;
+  const pending = [];
+  const respond = (url) => {
+    if (!url.includes("panels=context")) return {data, read_at: ""};
+    reads++;
+    if (reads === 1) return {panes: [], pending: true};
+    if (reads === 2) return {panes: [], pending: false, retry: true};
+    if (reads <= 8) return {panes: [], pending: true};
+    return new Promise((resolve) => pending.push(resolve));
+  };
+  const page = run({data, live: true, panes: true, phone: false, width: 900, respond});
+  await settle();
+  await page.advance(2100);
+  await page.advance(121000);
+  await page.tickIntervals();
+  await settle();
+  const first = context(page.fetches);
+  assert.equal(first.length, 3, "the second load starts more than 120 s after the first");
+  const startedAt = first[2].at;
+  await page.advance(90100);
+  const calls = context(page.fetches);
+  assert.equal(calls.length, 9);
+  assert.equal(calls.at(-1).at - startedAt, 90100);
+  assert.equal(calls.at(-1).signal.aborted, false, "the request is still running");
+  await page.advance(29900);
+  assert.equal(calls.at(-1).signal.aborted, true, "the second load's own deadline aborts it");
+  assert.equal(context(page.fetches).length, 9, "no request starts at the deadline");
+  pending[0]({panes: [], pending: true});
+  await page.advance(100000);
+  assert.equal(context(page.fetches).length, 9);
+});
