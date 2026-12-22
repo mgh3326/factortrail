@@ -663,6 +663,88 @@ func TestBackgroundFailureDoesNotSkipTheFirstForegroundCheck(t *testing.T) {
 	}
 }
 
+// foregroundTicket takes the lookup ticket a newest-run check takes when its
+// list read starts. The list has resolved by the time the tests below record
+// the background answer, the order the lock allows.
+func foregroundTicket(c *latestRunCache, market string) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.market(market)
+	entry.seq++
+	return entry.seq
+}
+
+func TestForegroundFailureArmsCooldownAfterNewerBackgroundListFailure(t *testing.T) {
+	schedule, _ := dayRuns()
+	timeout := &at.CallError{Code: at.ErrorCodeTimeout}
+	src := &racingSource{fixture: &fixture{}, a: schedule, b: schedule, releaseA: make(chan struct{}), startedA: make(chan struct{}, 1), latestErr: timeout}
+	var cache *latestRunCache
+	h, err := New(src, noBackground("kr"), agedLatest(schedule, time.Minute), func(s *server) { cache = s.latest })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	fg := foregroundTicket(cache, "kr")
+	version, _ := cache.backgroundListVersion(ctx, "kr")
+	bg, accepted := cache.recordBackgroundList(ctx, "kr", version, nil, timeout)
+	if !accepted {
+		t.Fatal("background list failure was not accepted")
+	}
+	cache.failed("kr", bg, at.ScoringRunSummary{}, timeout)
+	cache.verifyFailed("kr", fg, at.ScoringRunSummary{}, timeout)
+	body := request(t, h, "GET", "/?market=kr", false, 200)
+	requireText(t, body, "새 회차 조회 실패 · AT 응답 시간 초과", "회차 "+shortID(scheduleRunID))
+	if got := src.latestCall.Load(); got != 0 {
+		t.Fatalf("newest-run check ran %d times inside the cooldown, want 0", got)
+	}
+}
+
+func TestLateForegroundFailureSupersededByNewerHeadDoesNotArmCooldown(t *testing.T) {
+	_, change := dayRuns()
+	c := newLatestRunCache(&fixture{})
+	ctx := context.Background()
+	fg := foregroundTicket(c, "kr")
+	version, _ := c.backgroundListVersion(ctx, "kr")
+	runs := []at.ScoringRunSummary{change.ScoringRunSummary}
+	bg, accepted := c.recordBackgroundList(ctx, "kr", version, runs, nil)
+	if !accepted {
+		t.Fatal("background list was not accepted")
+	}
+	if !c.publish("kr", bg, runs, change) {
+		t.Fatal("background head was refused")
+	}
+	c.verifyFailed("kr", fg, at.ScoringRunSummary{}, &at.CallError{Code: at.ErrorCodeTimeout})
+	got := c.snapshot("kr")
+	if got.lastErr != nil {
+		t.Fatalf("late foreground failure was shown over a newer head: %v", got.lastErr)
+	}
+	if !got.verifyFailAt.IsZero() {
+		t.Fatal("late foreground failure armed the cooldown after a newer head was committed")
+	}
+	if got.run.ID != changeRunID {
+		t.Fatalf("shown run = %s, want %s", got.run.ID, changeRunID)
+	}
+}
+
+func TestForegroundDetailFailureSupersededByNewerPayloadDoesNotArmCooldown(t *testing.T) {
+	schedule, _ := dayRuns()
+	c := newLatestRunCache(&fixture{})
+	head := []at.ScoringRunSummary{schedule.ScoringRunSummary}
+	fg := c.observed("kr", &schedule.ScoringRunSummary)
+	newer := c.observed("kr", &schedule.ScoringRunSummary)
+	if !c.publish("kr", newer, head, schedule) {
+		t.Fatal("newer payload of the same run was refused")
+	}
+	c.verifyFailed("kr", fg, schedule.ScoringRunSummary, &at.CallError{Code: at.ErrorCodeTimeout})
+	got := c.snapshot("kr")
+	if got.lastErr != nil {
+		t.Fatalf("detail failure refused by a newer payload was shown: %v", got.lastErr)
+	}
+	if !got.verifyFailAt.IsZero() {
+		t.Fatal("detail failure refused by a newer payload armed the cooldown")
+	}
+}
+
 func TestSameIDCheckDoesNotAdvanceTheDetailReceipt(t *testing.T) {
 	schedule, _ := dayRuns()
 	old := time.Now().Add(-10 * time.Minute)
