@@ -70,6 +70,9 @@ func TestBarsSendsBearerTokenQueryAndDecodesStatuses(t *testing.T) {
 		gotQuery.Get("interval") != "1m" || gotQuery.Get("from") != "2026-03-01T00:00:00Z" || gotQuery.Get("to") != "2026-03-01T00:03:00Z" {
 		t.Fatalf("query = %v", gotQuery)
 	}
+	if _, ok := gotQuery["session"]; ok {
+		t.Fatalf("empty Session sent session=%q", gotQuery.Get("session"))
+	}
 	if len(resp.Bars) != 3 {
 		t.Fatalf("bars = %+v", resp.Bars)
 	}
@@ -81,6 +84,34 @@ func TestBarsSendsBearerTokenQueryAndDecodesStatuses(t *testing.T) {
 	}
 	if resp.Bars[2].Status != StatusNotCollected || resp.Bars[2].Bar != nil {
 		t.Fatalf("not_collected bar = %+v", resp.Bars[2])
+	}
+}
+
+func TestBarsSendsSessionParamWhenSet(t *testing.T) {
+	for _, session := range []string{"pre", "post"} {
+		var gotQuery url.Values
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotQuery = r.URL.Query()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"bars":[]}`)
+		}))
+		c, err := New(srv.URL, testToken)
+		if err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+		from := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		_, err = c.Bars(context.Background(), Query{
+			Market: "us", Venue: "NYSE", Session: session, Symbol: "F", Interval: Interval1m,
+			From: from, To: from.Add(time.Minute),
+		})
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s read: %v", session, err)
+		}
+		if gotQuery.Get("session") != session {
+			t.Errorf("session = %q, want %q (query %v)", gotQuery.Get("session"), session, gotQuery)
+		}
 	}
 }
 

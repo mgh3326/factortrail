@@ -74,6 +74,31 @@ func TestATAggregationSessionEdges(t *testing.T) {
 	}
 }
 
+// US_DAY opens 20:00 ET on D-1 and closes 04:00 ET on the KST date D of at,
+// so it follows US daylight time instead of a fixed KST window.
+func TestAlignUSDayFollowsEasternTime(t *testing.T) {
+	for _, tc := range []struct {
+		name, minute, start, end string
+	}{
+		{"summer open", "2026-07-15T09:30:00+09:00", "2026-07-15T09:00:00+09:00", "2026-07-15T10:00:00+09:00"},
+		{"winter", "2026-12-10T10:30:00+09:00", "2026-12-10T10:00:00+09:00", "2026-12-10T11:00:00+09:00"},
+		{"summer after close", "2026-07-15T17:30:00+09:00", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, end, ends := Align("us", "US_DAY", at(tc.minute), time.Hour)
+			if tc.start == "" {
+				if !start.IsZero() || !end.IsZero() || ends {
+					t.Fatalf("Aligned(%s) = %s–%s ends=%v, want unaligned", tc.minute, start, end, ends)
+				}
+				return
+			}
+			if !start.Equal(at(tc.start)) || !end.Equal(at(tc.end)) || ends {
+				t.Fatalf("Aligned(%s) = %s–%s ends=%v, want %s–%s", tc.minute, start, end, ends, tc.start, tc.end)
+			}
+		})
+	}
+}
+
 func TestFoldCompleteHoursUsesUTCBucketsAndDropsIncomplete(t *testing.T) {
 	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	hour := func(i int) Bar {
