@@ -278,6 +278,23 @@ func TestBinanceCatalogStaleHeldListServesWhileReadBlocked(t *testing.T) {
 	}
 }
 
+// waitSignalCtx reports on waiting the first time a search asks for Done,
+// which instruments does only when it enters the select that waits on the
+// shared read. context.WithoutCancel gives the read a context whose Done is
+// nil, and WithTimeout inspects that wrapper rather than this parent, so the
+// read never calls this context's Done; only the search's wait select signals.
+// Done returns nil, so the select ends only when the read finishes.
+type waitSignalCtx struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *waitSignalCtx) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return nil
+}
+
 func TestBinanceCatalogNoListSharesOneBlockedRead(t *testing.T) {
 	gate := make(chan struct{})
 	var releaseOnce sync.Once
@@ -300,15 +317,31 @@ func TestBinanceCatalogNoListSharesOneBlockedRead(t *testing.T) {
 	})
 	c := &binanceCatalog{src: f}
 	t0 := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	firstWaiting := make(chan struct{})
 	first := make(chan []binancepublic.Instrument, 1)
-	go func() { first <- c.instruments(context.Background(), t0) }()
+	go func() {
+		first <- c.instruments(&waitSignalCtx{Context: context.Background(), waiting: firstWaiting}, t0)
+	}()
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("first search did not start the read")
 	}
+	secondWaiting := make(chan struct{})
 	second := make(chan []binancepublic.Instrument, 1)
-	go func() { second <- c.instruments(context.Background(), t0) }()
+	go func() {
+		second <- c.instruments(&waitSignalCtx{Context: context.Background(), waiting: secondWaiting}, t0)
+	}()
+	select {
+	case <-firstWaiting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first search did not wait on the running read")
+	}
+	select {
+	case <-secondWaiting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second search did not wait on the running read")
+	}
 	release()
 	for name, ch := range map[string]chan []binancepublic.Instrument{"first": first, "second": second} {
 		select {
