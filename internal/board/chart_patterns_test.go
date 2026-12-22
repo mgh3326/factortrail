@@ -290,13 +290,39 @@ func TestHeadAndShouldersChartOverlayAndCandidatesRoute(t *testing.T) {
 			continuous: true, step: time.Hour, tf: "1h", now: now})
 		overlay := v.Data.Patterns[0]
 		neckStart, neckEnd := point(2, 82), point(9, 96)
-		if len(overlay.Boundaries) != 5 || overlay.BreakT != p.BreakAt.Unix() ||
-			overlay.Boundaries[2][0] != (jDiamondPoint{head.At.Unix(), ratFloat(head.Price)}) ||
-			overlay.Boundaries[4] != ([2]jDiamondPoint{
-				{neckStart.At.Unix(), ratFloat(neckStart.Price)},
-				{neckEnd.At.Unix(), ratFloat(neckEnd.Price)},
-			}) {
+		rightNeck := point(4, 86)
+		// The neckline runs slot by slot from the first anchor to the
+		// breakout: 4 outline boundaries plus 7 neckline segments (slots 2..9).
+		jp := func(dp chartseries.DiamondPoint) jDiamondPoint {
+			return jDiamondPoint{dp.At.Unix(), ratFloat(dp.Price)}
+		}
+		outline := [][2]jDiamondPoint{
+			{jp(left), jp(neckStart)},
+			{jp(neckStart), jp(head)},
+			{jp(head), jp(rightNeck)},
+			{jp(rightNeck), jp(right)},
+		}
+		if len(overlay.Boundaries) != 11 || overlay.BreakT != p.BreakAt.Unix() ||
+			overlay.neckline.Cmp(p.HeadAndShoulders.Neckline.PriceAt(p.BreakAt)) != 0 {
 			t.Fatalf("overlay = %+v", overlay)
+		}
+		for i, want := range outline {
+			if overlay.Boundaries[i] != want {
+				t.Fatalf("outline boundary %d = %+v, want %+v", i, overlay.Boundaries[i], want)
+			}
+		}
+		for slot := 2; slot < 9; slot++ {
+			want := [2]jDiamondPoint{
+				{bars[slot].At.Unix(), ratFloat(p.HeadAndShoulders.Neckline.PriceAt(bars[slot].At))},
+				{bars[slot+1].At.Unix(), ratFloat(p.HeadAndShoulders.Neckline.PriceAt(bars[slot+1].At))},
+			}
+			if overlay.Boundaries[4+slot-2] != want {
+				t.Fatalf("neckline segment at slot %d = %+v, want %+v", slot, overlay.Boundaries[4+slot-2], want)
+			}
+		}
+		if overlay.Boundaries[4][0] != jp(neckStart) || overlay.Boundaries[10][1] != jp(neckEnd) {
+			t.Fatalf("neckline ends = %+v .. %+v, want %+v .. %+v",
+				overlay.Boundaries[4][0], overlay.Boundaries[10][1], jp(neckStart), jp(neckEnd))
 		}
 		candidates, dropped := openPatterns(v.Data, patternCandidate{Market: v.Market, Symbol: v.Symbol, TF: v.TF}, newestPatternClose(v.Data, now), now)
 		if len(candidates) != 1 || dropped != 0 {
@@ -317,6 +343,75 @@ func TestHeadAndShouldersChartOverlayAndCandidatesRoute(t *testing.T) {
 				t.Errorf("%s: missing %q", tc.kind, want)
 			}
 		}
+	}
+}
+
+func TestHeadAndShouldersDailyNecklineFollowsChartSlots(t *testing.T) {
+	// Daily bars skip the Dec 5-6 weekend and the Dec 8 weekday holiday.
+	days := []time.Time{
+		time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
+	}
+	bars := make([]chartBar, len(days))
+	for i, day := range days {
+		bars[i] = chartBar{At: day, End: day.Add(24 * time.Hour), Known: true,
+			OpenS: "100", HighS: "110", LowS: "90", CloseS: "100", VolumeS: "1"}
+	}
+	rat := func(v int64) *big.Rat { return big.NewRat(v, 1) }
+	neckline := chartseries.DiamondLine{
+		{At: days[1], Price: rat(100)},
+		{At: days[4], Price: rat(130)},
+	}
+	p := chartseries.Pattern{
+		Kind: chartseries.PatternHeadAndShoulders, Rule: chartseries.PatternRule, State: chartseries.PatBrokenDown,
+		FirstAt: days[0], MiddleAt: days[3], SecondAt: days[5],
+		First: rat(115), Middle: rat(140), Second: rat(118),
+		FormedAt: bars[6].End, BreakAt: days[7], StateAt: days[7],
+		HeadAndShoulders: &chartseries.HeadAndShouldersLevels{
+			Neckline: neckline, Height: rat(25), Target: rat(120),
+			ShoulderStop: rat(118), HeadStop: rat(140),
+		},
+	}
+	v := &chartView{Market: "kr", Symbol: "005930", TF: "1d"}
+	buildChartData(v, chartInput{bars: bars, patterns: []chartseries.Pattern{p},
+		continuous: false, step: 24 * time.Hour, tf: "1d", now: bars[7].End})
+	overlay := v.Data.Patterns[0]
+	neck := overlay.Boundaries[4:]
+	if len(neck) != 6 {
+		t.Fatalf("neckline boundaries = %+v, want 6 segments for the 7 slots 1..7", neck)
+	}
+	var points []jDiamondPoint
+	for i, seg := range neck {
+		if i == 0 {
+			points = append(points, seg[0])
+		} else if seg[0] != points[len(points)-1] {
+			t.Fatalf("segment %d starts at %+v, previous ended at %+v", i, seg[0], points[len(points)-1])
+		}
+		points = append(points, seg[1])
+	}
+	if len(points) != 7 {
+		t.Fatalf("neckline points = %+v, want one per slot 1..7", points)
+	}
+	for i, slot := range []int{1, 2, 3, 4, 5, 6, 7} {
+		at := days[slot]
+		want := jDiamondPoint{at.Unix(), ratFloat(neckline.PriceAt(at))}
+		if points[i] != want {
+			t.Errorf("neckline point at slot %d (%s) = %+v, want %+v", slot, at.Format("2006-01-02"), points[i], want)
+		}
+	}
+	seen := map[int64]bool{}
+	for _, point := range points {
+		seen[point.Time] = true
+	}
+	if !seen[days[4].Unix()] || !seen[days[7].Unix()] {
+		t.Errorf("neckline points %+v miss the second anchor %s or the breakout bar %s",
+			points, days[4].Format("2006-01-02"), days[7].Format("2006-01-02"))
 	}
 }
 
