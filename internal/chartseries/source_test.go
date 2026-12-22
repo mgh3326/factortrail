@@ -3,6 +3,7 @@ package chartseries
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -306,6 +307,37 @@ func TestFillwireFourAndTwelveHourAggregateMinutes(t *testing.T) {
 				t.Errorf("%s bar = %+v", tc.tf, bar)
 			}
 		})
+	}
+}
+
+func TestFillwireTwelveHourCountsProvenEmptyUpbitHour(t *testing.T) {
+	start := at("2026-12-10T00:00:00Z")
+	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "12h",
+		From: start, Until: start.Add(12 * time.Hour), AsOf: start.Add(12 * time.Hour)}
+	src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
+		var rows []chartapi.BarStatus
+		for m := query.From; m.Before(query.To); m = m.Add(time.Minute) {
+			hour := int(m.Sub(start) / time.Hour)
+			if m.Minute() == 0 && hour != 5 {
+				rows = append(rows, minuteBar(m, strconv.Itoa(100+hour)))
+			} else {
+				rows = append(rows, chartapi.BarStatus{Time: m, Status: chartapi.StatusNoTrade})
+			}
+		}
+		return chartapi.Response{Bars: rows}, nil
+	}), Stored: storedFunc(func(context.Context, Request) (Result, error) {
+		t.Error("stored source called while upbit answered")
+		return Result{}, errors.New("unexpected stored read")
+	})}
+	out, err := src.ReadChart(context.Background(), q)
+	if err != nil || len(out.Bars) != 1 {
+		t.Fatalf("bars = %+v, err = %v", out.Bars, err)
+	}
+	bar := out.Bars[0]
+	if !bar.At.Equal(start) || !bar.End.Equal(start.Add(12*time.Hour)) || !bar.Complete ||
+		bar.Open != "100" || bar.High != "111" || bar.Low != "100" || bar.Close != "111" ||
+		bar.Volume != "11" || bar.Present != 11 || bar.Expected != 12 {
+		t.Fatalf("unexpected 12h bar: %+v", bar)
 	}
 }
 

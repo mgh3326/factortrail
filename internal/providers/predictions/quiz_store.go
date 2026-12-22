@@ -249,7 +249,8 @@ const insertAutoGradeSQL = `INSERT INTO factortrail.quiz_grades
 	VALUES ($1::bigint, $2::integer, $3::bigint, 'auto', $4::text, $5::text)`
 
 // RevealQuizQuestion writes the question's reveal and, in the same
-// transaction, the automatic grade of every answer made before it. A question
+// transaction, the automatic grade of every answer made before it, then
+// returns the stored question as that transaction leaves it. A question
 // already revealed is returned as it is, with revealedNow false.
 func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail, revealedNow bool, err error) {
 	// The bars are read before the reveal's transaction, which only grades.
@@ -257,52 +258,53 @@ func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail,
 	if err != nil {
 		return QuizDetail{}, false, err
 	}
-	revealedNow, err = s.reveal(ctx, id, hits)
-	if err != nil {
-		return QuizDetail{}, false, err
-	}
-	d, err = s.QuizQuestionByID(ctx, id)
-	return d, revealedNow, err
+	return s.reveal(ctx, id, hits)
 }
 
-// reveal writes the reveal and grades the answers made before it. hits holds
-// the decided first_hit parts of the question's items, by seq.
-func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResult) (bool, error) {
+// reveal writes the reveal and grades the answers made before it, then reads
+// the detail in the same transaction: a failed read rolls the reveal and all
+// its grades back. hits holds the decided first_hit parts of the question's
+// items, by seq.
+func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResult) (QuizDetail, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// Read committed: each statement after the reveal's insert, which waits for
 	// the question's lock, sees the answers committed during the wait.
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return false, mapError(err)
+		return QuizDetail{}, false, mapError(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var tf, mode string
 	err = tx.QueryRow(ctx, `SELECT tf, mode FROM factortrail.quiz_questions WHERE id = $1::bigint`, id).Scan(&tf, &mode)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrQuizNotFound
+		return QuizDetail{}, false, ErrQuizNotFound
 	}
 	if err != nil {
-		return false, mapError(err)
+		return QuizDetail{}, false, mapError(err)
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO factortrail.quiz_reveals (question_id) VALUES ($1::bigint)
 		ON CONFLICT (question_id) DO NOTHING`, id)
 	if err != nil {
-		return false, mapError(err)
+		return QuizDetail{}, false, mapError(err)
 	}
 	if tag.RowsAffected() == 0 {
-		return false, nil
+		d, err := quizDetailIn(ctx, tx, id)
+		if err != nil {
+			return QuizDetail{}, false, err
+		}
+		return d, false, nil
 	}
 	rows, err := tx.Query(ctx, gradableSQL, id)
 	if err != nil {
-		return false, mapError(err)
+		return QuizDetail{}, false, mapError(err)
 	}
 	answers, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (g gradable, err error) {
 		err = r.Scan(&g.answerID, &g.itemSeq, &g.kind, &g.key, &g.answer)
 		return g, err
 	})
 	if err != nil {
-		return false, mapError(err)
+		return QuizDetail{}, false, mapError(err)
 	}
 	for _, g := range answers {
 		var result, reason string
@@ -317,13 +319,19 @@ func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResul
 			continue
 		}
 		if _, err := tx.Exec(ctx, insertAutoGradeSQL, id, g.itemSeq, g.answerID, result, reason); err != nil {
-			return false, mapError(err)
+			return QuizDetail{}, false, mapError(err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, mapError(err)
+	// The detail is read inside the transaction: a failed read rolls the
+	// reveal and all its grades back, so a failed call leaves nothing behind.
+	d, err := quizDetailIn(ctx, tx, id)
+	if err != nil {
+		return QuizDetail{}, false, err
 	}
-	return true, nil
+	if err := tx.Commit(ctx); err != nil {
+		return QuizDetail{}, false, mapError(err)
+	}
+	return d, true, nil
 }
 
 const insertQuizGradeSQL = `INSERT INTO factortrail.quiz_grades
