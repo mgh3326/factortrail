@@ -21,7 +21,7 @@ type structurePracticeStore interface {
 	ListStructurePractice(context.Context, string, string, string, string, time.Time) ([]predictions.StructurePracticeRow, error)
 }
 
-const structureRuleVersion = "structure-v1"
+const structureRuleVersion = "structure-v2"
 
 const (
 	structureStateKept      = "kept"
@@ -366,8 +366,10 @@ type structureSwing struct {
 // structureExpected applies the rule table to confirmed swings known at asOf.
 // Higher high + higher low keeps an upward trend (lower low + lower high keeps
 // a downward one). Breaking the last higher low (or lower high) is review.
-// A confirmed lower high after that break (or higher low for a downward trend)
-// is an opposite structure observation. Anything else is undecided.
+// Only a higher high and a higher low (mirrored downward), both after the
+// break, recover the trend. A confirmed lower high after that break (or higher
+// low for a downward trend) is an opposite structure observation. Anything else
+// is undecided.
 func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 	swings := make([]structureSwing, 0, len(pivots))
 	for _, p := range pivots {
@@ -405,9 +407,10 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 
 	var prevHigh, lastHigh, prevLow, lastLow, refLow, refHigh *big.Rat
 	trend, broken, opposite := "", false, false
-	var breakAt time.Time
+	var breakAt, lastHighAt, lastLowAt time.Time
 	for _, swing := range swings {
 		if swing.kind == "high" {
+			lastHighAt = swing.at
 			if lastHigh != nil {
 				prevHigh, lastHigh = lastHigh, swing.price
 			} else {
@@ -423,6 +426,7 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 				refHigh = lastHigh
 			}
 		} else {
+			lastLowAt = swing.at
 			if lastLow != nil {
 				prevLow, lastLow = lastLow, swing.price
 			} else {
@@ -446,6 +450,7 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 		uhl := lastLow.Cmp(prevLow) > 0
 		ull := lastLow.Cmp(prevLow) < 0
 		upPair, downPair := uhh && uhl, ulh && ull
+		newSinceBreak := lastHighAt.After(breakAt) && lastLowAt.After(breakAt)
 		switch trend {
 		case "":
 			if upPair {
@@ -456,7 +461,7 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 		case "up":
 			if swing.kind == "low" && opposite && downPair {
 				trend, broken, opposite, refHigh, breakAt = "down", false, false, lastHigh, time.Time{}
-			} else if broken && upPair && swing.at.After(breakAt) {
+			} else if broken && upPair && newSinceBreak {
 				broken, opposite, refLow, breakAt = false, false, lastLow, time.Time{}
 			} else if !broken && upPair {
 				refLow = lastLow
@@ -464,7 +469,7 @@ func structureExpected(pivots []chartseries.Pivot, asOf time.Time) string {
 		case "down":
 			if swing.kind == "high" && opposite && upPair {
 				trend, broken, opposite, refLow, breakAt = "up", false, false, lastLow, time.Time{}
-			} else if broken && downPair && swing.at.After(breakAt) {
+			} else if broken && downPair && newSinceBreak {
 				broken, opposite, refHigh, breakAt = false, false, lastHigh, time.Time{}
 			} else if !broken && downPair {
 				refHigh = lastHigh
