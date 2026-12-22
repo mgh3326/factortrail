@@ -48,8 +48,6 @@ const (
 const (
 	noBaseline    = "비교 기준 회차 없음"
 	noPreviousRun = "비교할 이전 회차 없음"
-	// searchedRuns names the bound of firstRunLimit in a "none found" reason.
-	searchedRuns = "최근 12개 회차에 "
 )
 
 // firstLine is one line of a first-screen block. ID is also the out-of-band
@@ -185,6 +183,15 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 	return history
 }
 
+// searchedPhrase names how many stored runs the search read: the bound is not
+// fixed when a miss streak stops it early or the list is shorter (hk 8894).
+func (h symbolHistory) searchedPhrase() string {
+	if h.searched == 0 {
+		return "조회할 저장 회차가 없어 "
+	}
+	return fmt.Sprintf("최근 %d개 회차에 ", h.searched)
+}
+
 // missingRun says why no run was found.
 func (h symbolHistory) missingRun(otherwise string) string {
 	switch {
@@ -222,7 +229,7 @@ func scoreChangeLine(h symbolHistory) firstLine {
 	line := firstLine{ID: "first-score-change", Name: "점수", State: lineMissing, Source: "AT 점수 회차", At: "시각 없음"}
 	current := h.current
 	if current == nil {
-		line.Text = h.missingRun(searchedRuns + "이 종목의 저장 점수 없음")
+		line.Text = h.missingRun(h.searchedPhrase() + "이 종목의 저장 점수 없음")
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
@@ -279,7 +286,7 @@ func planChangeLine(h symbolHistory) firstLine {
 	line := firstLine{ID: "first-plan-change", Name: "계획", State: lineMissing, Source: "AT 점수 회차", At: "시각 없음"}
 	current := h.current
 	if current == nil {
-		line.Text = h.missingRun(searchedRuns + "이 종목의 저장 계획 없음")
+		line.Text = h.missingRun(h.searchedPhrase() + "이 종목의 저장 계획 없음")
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
@@ -874,7 +881,7 @@ func storedPlanLine(h symbolHistory, view planView) firstLine {
 	line := firstLine{ID: "first-plan", Name: "저장 계획", State: lineMissing, Source: "AT 점수 회차", At: "시각 없음"}
 	current := h.current
 	if current == nil {
-		line.Text = h.missingRun(searchedRuns + "이 종목의 저장 계획 없음")
+		line.Text = h.missingRun(h.searchedPhrase() + "이 종목의 저장 계획 없음")
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
@@ -921,7 +928,7 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 	}
 	switch {
 	case baseline == nil:
-		view.Basis = history.missingRun("비교 기준 없음 · " + searchedRuns + "이 종목의 저장 회차 없음")
+		view.Basis = history.missingRun("비교 기준 없음 · " + history.searchedPhrase() + "이 종목의 저장 회차 없음")
 	default:
 		view.since = baseline.run.CutoffAt
 		view.Basis = fmt.Sprintf("비교 기준 · 회차 %s · %s", shortID(baseline.run.ID), runCutoff(baseline))
@@ -955,7 +962,7 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 	case market != "kr" && market != "us":
 		view.RetroReason = "회고 보기 미지원 시장"
 	case current == nil:
-		view.RetroReason = history.missingRun(searchedRuns + "이 종목의 저장 회차 없음")
+		view.RetroReason = history.missingRun(history.searchedPhrase() + "이 종목의 저장 회차 없음")
 	case s.storedMinutes == nil:
 		view.RetroReason = "저장 분봉 연결 없음"
 	default:

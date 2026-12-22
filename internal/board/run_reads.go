@@ -31,6 +31,11 @@ const (
 	chartReadsMax   = 64
 )
 
+// errEmptyFactorValidation marks a stored run whose factor validation is nil or
+// empty. It is kept only for symbolReadTTL: a later read may fill it (hk 8894).
+// Callers see an empty answer, never this error.
+var errEmptyFactorValidation = errors.New("stored run has no factor validation")
+
 type runKey struct{ market, id string }
 
 type symbolKey struct{ market, id, symbol string }
@@ -53,7 +58,7 @@ func readClock() time.Time { return nowFunc() }
 func newRunReads() *runReads {
 	return &runReads{
 		symbols: memo.Cache[symbolKey, autotrader.ScoringRun]{TTL: symbolReadTTL, ErrTTL: symbolReadTTL, Max: symbolReadsMax, KeepErr: isSymbolMiss, Now: readClock},
-		factors: memo.Cache[runKey, map[string]autotrader.FactorValidation]{Max: factorReadsMax, Now: readClock},
+		factors: memo.Cache[runKey, map[string]autotrader.FactorValidation]{ErrTTL: symbolReadTTL, Max: factorReadsMax, KeepErr: func(err error) bool { return errors.Is(err, errEmptyFactorValidation) }, Now: readClock},
 		lists:   memo.Cache[string, []autotrader.ScoringRunSummary]{TTL: runListTTL, Max: runListReadsMax, Now: readClock},
 		charts:  memo.Cache[chartKey, chartRead]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
 		warmups: memo.Cache[chartWarmupKey, indicatorWarmup]{TTL: chartReadTTL, Max: chartReadsMax, Now: readClock},
@@ -85,16 +90,17 @@ func (r *runReads) commit(market string, runs []autotrader.ScoringRunSummary, ru
 func (s server) sharesRuns() bool { return s.reads != nil && s.reads.runs != nil }
 
 // storedRun reads run id whole, once while it stays in the cache: a stored
-// run's scores never change. The level plan AT attaches at read time does, so a
-// run carrying plan fields is reloaded in the background, at most once per
-// symbolReadTTL, while the held payload answers.
+// run's scores never change. The level plan AT attaches at read time does, and
+// an empty factor validation may be filled later, so such a run is reloaded in
+// the background, at most once per symbolReadTTL, while the held payload
+// answers.
 func (s server) storedRun(ctx context.Context, market, id string) (autotrader.ScoringRun, error) {
 	key := normalRun(market, id)
 	load := func(ctx context.Context) (autotrader.ScoringRun, error) {
 		return s.source.Run(ctx, market, id)
 	}
 	run, err := s.reads.runs.Get(ctx, key, load)
-	if err == nil && carriesPlans(run) {
+	if err == nil && (carriesPlans(run) || len(run.FactorValidation) == 0) {
 		s.reads.runs.Revalidate(observe.DetachAT(ctx), key, symbolReadTTL, load)
 	}
 	return run, err
@@ -177,10 +183,11 @@ func (s server) symbolRun(ctx context.Context, market, id, symbol string) (autot
 
 // factorValidation is the run-level factor provenance of run id. The symbol
 // projection omits it, so the stored run is read once; the cached newest run
-// answers without a read.
+// answers without a read. A filled answer is kept for good, an empty one for
+// symbolReadTTL only, and a failed read is not kept (hk 8894).
 func (s server) factorValidation(ctx context.Context, market, id string) (map[string]autotrader.FactorValidation, error) {
 	if s.latest != nil {
-		if cached := s.latest.snapshot(market).run; strings.EqualFold(cached.ID, id) && cached.FactorValidation != nil {
+		if cached := s.latest.snapshot(market).run; strings.EqualFold(cached.ID, id) && len(cached.FactorValidation) != 0 {
 			return cached.FactorValidation, nil
 		}
 	}
@@ -188,14 +195,25 @@ func (s server) factorValidation(ctx context.Context, market, id string) (map[st
 		run, err := s.storedRun(ctx, market, id)
 		return run.FactorValidation, err
 	}
-	load := func(ctx context.Context) (map[string]autotrader.FactorValidation, error) {
+	if s.reads == nil {
 		run, err := s.source.Run(ctx, market, id)
 		return run.FactorValidation, err
 	}
-	if s.reads == nil {
-		return load(ctx)
+	load := func(ctx context.Context) (map[string]autotrader.FactorValidation, error) {
+		run, err := s.source.Run(ctx, market, id)
+		if err != nil {
+			return nil, err
+		}
+		if len(run.FactorValidation) == 0 {
+			return nil, errEmptyFactorValidation
+		}
+		return run.FactorValidation, nil
 	}
-	return s.reads.factors.Get(ctx, normalRun(market, id), load)
+	factors, err := s.reads.factors.Get(ctx, normalRun(market, id), load)
+	if errors.Is(err, errEmptyFactorValidation) {
+		return nil, nil
+	}
+	return factors, err
 }
 
 // recentRuns lists the market's stored runs, newest first. It reuses the

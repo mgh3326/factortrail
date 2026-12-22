@@ -270,7 +270,7 @@ func TestSymbolWithoutPriorDecisionShowsReason(t *testing.T) {
 	requireLine(t, got, "first-plan", "missing", "이 종목의 저장 계획 없음")
 	requireLine(t, got, "first-score-change", "missing", "이 종목의 저장 점수 없음")
 	requireLine(t, got, "first-news-change", "missing", noBaseline)
-	requireText(t, first, "회고 보기 없음 · 최근 12개 회차에 이 종목의 저장 회차 없음")
+	requireText(t, first, "회고 보기 없음 · 최근 1개 회차에 이 종목의 저장 회차 없음")
 	rejectText(t, first, "price_mode=retro", "0점")
 	if empty.decisionFrom != "2025-12-08" || empty.decisionTo != "2026-12-08" || empty.decisionSymbols[0] != symbol {
 		t.Errorf("decision read = %s..%s %v", empty.decisionFrom, empty.decisionTo, empty.decisionSymbols)
@@ -292,6 +292,58 @@ func TestSymbolWithoutPriorDecisionShowsReason(t *testing.T) {
 			h := firstTestHandler(t, noRuns, symbol, nil, decisions)
 			first, _ := aboveTheFold(t, request(t, h, http.MethodGet, "/symbol?market=kr&detail=retro&symbol="+symbol, false, http.StatusOK))
 			requireLine(t, lines(first), "first-decision", "missing", tc.reason)
+		})
+	}
+}
+
+// symbolHistorySource builds total stored runs newest first, missing of them
+// without symbol and the rest holding it.
+func symbolHistorySource(symbol string, total, missing int) historySource {
+	base := time.Date(2026, 12, 8, 10, 30, 0, 0, kst)
+	runs := make([]at.ScoringRunSummary, 0, total)
+	byID := map[string]at.ScoringRun{}
+	for i := range total {
+		id := fmt.Sprintf("%08x-1111-4111-8111-111111111111", 0xcccc0000+i)
+		cutoff := base.Add(-time.Duration(i) * 30 * time.Minute)
+		rowSymbol := symbol
+		if i < missing {
+			rowSymbol = "NOPE"
+		}
+		run := firstTestRun(id, rowSymbol, cutoff, 3, "377/500", "71000")
+		runs = append(runs, run.ScoringRunSummary)
+		byID[id] = run
+	}
+	return historySource{&fixture{runs: runs, byID: byID}}
+}
+
+// TestFirstScreenSearchedRunsInNoneFoundText: every "none found" reason names
+// the runs that were actually read, not the bound, and says when there were
+// none to read (hk 8894).
+func TestFirstScreenSearchedRunsInNoneFoundText(t *testing.T) {
+	const symbol = "005930"
+	for _, tc := range []struct {
+		name    string
+		total   int
+		missing int
+		phrase  string
+	}{
+		{"early stop after 8 of 12", 12, 8, "최근 8개 회차에 "},
+		{"three runs", 3, 3, "최근 3개 회차에 "},
+		{"no runs", 0, 0, "조회할 저장 회차가 없어 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := firstTestHandler(t, symbolHistorySource(symbol, tc.total, tc.missing), symbol, nil)
+			page := request(t, h, http.MethodGet, "/symbol?market=kr&detail=retro&symbol="+symbol, false, http.StatusOK)
+			first, _ := aboveTheFold(t, page)
+			rejectText(t, first, "최근 12개")
+			requireText(t, first,
+				"비교 기준 없음 · "+tc.phrase+"이 종목의 저장 회차 없음",
+				"회고 보기 없음 · "+tc.phrase+"이 종목의 저장 회차 없음",
+			)
+			got := lines(first)
+			requireLine(t, got, "first-score-change", "missing", tc.phrase+"이 종목의 저장 점수 없음")
+			requireLine(t, got, "first-plan-change", "missing", tc.phrase+"이 종목의 저장 계획 없음")
+			requireLine(t, got, "first-plan", "missing", tc.phrase+"이 종목의 저장 계획 없음")
 		})
 	}
 }
