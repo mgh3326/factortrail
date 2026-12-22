@@ -260,6 +260,7 @@ func TestBinanceChartReadErrorShowsReasonAndNeverFallsBackToAT(t *testing.T) {
 	}
 	body := request(t, h, "GET", "/symbol/chart?market=binance&symbol=BTCUSDT&tf=1h", false, http.StatusOK)
 	requireText(t, body, "바이낸스 현물 봉을 불러오지 못했습니다")
+	rejectText(t, body, binanceNoPivotNote)
 	if never.calls != 0 {
 		t.Fatalf("AT called %d times", never.calls)
 	}

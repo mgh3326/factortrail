@@ -1313,3 +1313,44 @@ func TestChartIndicatorScript(t *testing.T) {
 		t.Fatalf("node --test chart-indicators.test.cjs: %v\n%s", err, out)
 	}
 }
+
+func TestBinanceFifteenMinuteWarmupSurvivesDisplayGap(t *testing.T) {
+	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	step := 15 * time.Minute
+	first := now.Add(-24 * time.Hour)
+	gap := first.Add(60 * step)
+	source := indicatorBinanceSource{}
+	for at := first.Add(-201 * step); at.Before(now); at = at.Add(step) {
+		if !at.Equal(gap) {
+			source.klines = append(source.klines, binancepublic.Kline{Open: at, Close: at.Add(step), O: "100", H: "102", L: "98", C: "100"})
+		}
+	}
+	v := chartView{Market: "binance", Symbol: "BTCUSDT", TF: "15m"}
+	s := server{binance: source}
+	in, ok := s.binanceBars(context.Background(), &v, v.Symbol, v.TF, 1, now, true)
+	if !ok {
+		t.Fatal("display read failed")
+	}
+	in.step, in.tf, in.now = step, v.TF, now
+	buildChartData(&v, in)
+	found := map[string]bool{}
+	for _, ma := range v.Data.MA {
+		if ma.Period != 200 {
+			continue
+		}
+		for _, pt := range ma.Points {
+			if pt.V == nil {
+				continue
+			}
+			if pt.T >= gap.Unix() {
+				t.Errorf("%s200 crosses the gap at %d", ma.Kind, pt.T)
+			}
+			if pt.T == first.Unix() {
+				found[ma.Kind] = true
+			}
+		}
+	}
+	if !found["sma"] || !found["ema"] {
+		t.Fatalf("200-period values at first displayed candle = %v", found)
+	}
+}
