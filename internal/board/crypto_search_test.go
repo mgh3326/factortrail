@@ -2,11 +2,13 @@ package board
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,13 +47,36 @@ type fakeBinance struct {
 	listCalls   int
 	listErr     error
 	klines      *binancepublic.Reader
+	// onCall, when set, runs after the call is counted and before its result is
+	// returned; a non-nil error fails the call.
+	onCall func(ctx context.Context, call int) error
 }
 
-func (f *fakeBinance) SpotInstruments(context.Context, string) ([]binancepublic.Instrument, error) {
+func (f *fakeBinance) SpotInstruments(ctx context.Context, _ string) ([]binancepublic.Instrument, error) {
+	f.mu.Lock()
+	f.listCalls++
+	call := f.listCalls
+	hook := f.onCall
+	instruments, err := f.instruments, f.listErr
+	f.mu.Unlock()
+	if hook != nil {
+		if hookErr := hook(ctx, call); hookErr != nil {
+			return nil, hookErr
+		}
+	}
+	return instruments, err
+}
+
+func (f *fakeBinance) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.listCalls++
-	return f.instruments, f.listErr
+	return f.listCalls
+}
+
+func (f *fakeBinance) configure(instruments []binancepublic.Instrument, err error, hook func(context.Context, int) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.instruments, f.listErr, f.onCall = instruments, err, hook
 }
 
 func (f *fakeBinance) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
@@ -139,6 +164,7 @@ func TestCryptoSearchOffersUpbitAndBinanceForOneQuery(t *testing.T) {
 func TestCryptoSearchReadsBinanceOncePerDayNotPerSearch(t *testing.T) {
 	b := &fakeBinance{instruments: []binancepublic.Instrument{{Symbol: "BTCUSDT", Base: "BTC", Quote: "USDT"}}}
 	h := cryptoSearchHandler(t, b)
+	s := h.(boardHandler).board
 	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
 	nowFunc = func() time.Time { return now }
 	t.Cleanup(func() { nowFunc = time.Now })
@@ -155,6 +181,7 @@ func TestCryptoSearchReadsBinanceOncePerDayNotPerSearch(t *testing.T) {
 	}
 	now = now.Add(2 * time.Hour)
 	request(t, h, "GET", "/symbol/search?market=upbit&q=BTC", false, http.StatusOK)
+	joinCatalogRead(t, s.catalog)
 	if b.listCalls != 2 {
 		t.Fatalf("list not re-read after a day: %d", b.listCalls)
 	}
@@ -163,6 +190,287 @@ func TestCryptoSearchReadsBinanceOncePerDayNotPerSearch(t *testing.T) {
 	now = now.Add(25 * time.Hour)
 	page := request(t, h, "GET", "/symbol/search?market=upbit&q=BTC", false, http.StatusOK)
 	requireText(t, page, "BTC/USDT · 바이낸스 현물")
+	joinCatalogRead(t, s.catalog)
+}
+
+// joinCatalogRead waits until no Binance pair list read is in flight. It
+// looks up the marker by name so the test compiles on a head without one.
+func joinCatalogRead(t *testing.T, c *binanceCatalog) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !catalogReadIdle(c) {
+		if time.Now().After(deadline) {
+			t.Fatal("a Binance pair list read never finished")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func catalogReadIdle(c *binanceCatalog) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := reflect.ValueOf(c).Elem().FieldByName("reading")
+	return !v.IsValid() || v.IsNil()
+}
+
+type catalogCtxKey struct{}
+
+func TestBinanceCatalogStaleHeldListServesWhileReadBlocked(t *testing.T) {
+	gate := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	held := []binancepublic.Instrument{{Symbol: "BTCUSDT", Base: "BTC", Quote: "USDT"}}
+	fresh := []binancepublic.Instrument{{Symbol: "ETHUSDT", Base: "ETH", Quote: "USDT"}}
+	f := &fakeBinance{instruments: held}
+	c := &binanceCatalog{src: f}
+	t0 := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	if got := c.instruments(context.Background(), t0); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("initial read = %+v, want BTCUSDT", got)
+	}
+	started := make(chan struct{}, 2)
+	f.configure(fresh, nil, func(ctx context.Context, call int) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-gate:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	t25 := t0.Add(25 * time.Hour)
+	search := func() []binancepublic.Instrument {
+		t.Helper()
+		done := make(chan []binancepublic.Instrument, 1)
+		go func() { done <- c.instruments(context.Background(), t25) }()
+		select {
+		case got := <-done:
+			return got
+		case <-time.After(2 * time.Second):
+			t.Fatal("a search waited behind the blocked read instead of serving the held list")
+			return nil
+		}
+	}
+	if got := search(); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("first stale search = %+v, want held BTCUSDT", got)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh read did not start behind the held list")
+	}
+	if got := search(); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("second stale search = %+v, want held BTCUSDT", got)
+	}
+	if calls := f.calls(); calls != 2 {
+		t.Fatalf("reads while blocked = %d, want initial plus one refresh", calls)
+	}
+	release()
+	joinCatalogRead(t, c)
+	if got := c.instruments(context.Background(), t25); len(got) != 1 || got[0].Symbol != "ETHUSDT" {
+		t.Fatalf("search after release = %+v, want refreshed ETHUSDT", got)
+	}
+	if calls := f.calls(); calls != 2 {
+		t.Fatalf("reads after release = %d, want 2", calls)
+	}
+}
+
+func TestBinanceCatalogNoListSharesOneBlockedRead(t *testing.T) {
+	gate := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	started := make(chan struct{}, 1)
+	items := []binancepublic.Instrument{{Symbol: "BTCUSDT", Base: "BTC", Quote: "USDT"}}
+	f := &fakeBinance{instruments: items}
+	f.configure(items, nil, func(ctx context.Context, call int) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-gate:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	c := &binanceCatalog{src: f}
+	t0 := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	first := make(chan []binancepublic.Instrument, 1)
+	go func() { first <- c.instruments(context.Background(), t0) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first search did not start the read")
+	}
+	second := make(chan []binancepublic.Instrument, 1)
+	go func() { second <- c.instruments(context.Background(), t0) }()
+	release()
+	for name, ch := range map[string]chan []binancepublic.Instrument{"first": first, "second": second} {
+		select {
+		case got := <-ch:
+			if len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+				t.Fatalf("%s search = %+v, want the read's BTCUSDT", name, got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s search did not get the shared read's result", name)
+		}
+	}
+	if calls := f.calls(); calls != 1 {
+		t.Fatalf("reads = %d for two concurrent searches, want 1", calls)
+	}
+}
+
+func TestBinanceCatalogReadContinuesAfterSearcherCancels(t *testing.T) {
+	gate := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	started := make(chan struct{}, 1)
+	items := []binancepublic.Instrument{{Symbol: "BTCUSDT", Base: "BTC", Quote: "USDT"}}
+	f := &fakeBinance{instruments: items}
+	f.configure(items, nil, func(ctx context.Context, call int) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		if got := ctx.Value(catalogCtxKey{}); got != "kept" {
+			return errors.New("read context lost the request values")
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 10*time.Second || time.Until(deadline) < 5*time.Second {
+			return errors.New("read context does not carry its own 10-second limit")
+		}
+		select {
+		case <-gate:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	c := &binanceCatalog{src: f}
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), catalogCtxKey{}, "kept"))
+	defer cancel()
+	result := make(chan []binancepublic.Instrument, 1)
+	go func() { result <- c.instruments(ctx, now) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("search did not start the read")
+	}
+	cancel()
+	select {
+	case got := <-result:
+		if len(got) != 0 {
+			t.Fatalf("cancelled search got %d pairs, want none", len(got))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("search did not return when its context ended")
+	}
+	release()
+	joinCatalogRead(t, c)
+	if got := c.instruments(context.Background(), now); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("next search = %+v, want the read's BTCUSDT", got)
+	}
+	if calls := f.calls(); calls != 1 {
+		t.Fatalf("reads = %d, want 1 (the next search reused the finished read)", calls)
+	}
+}
+
+func TestBinanceCatalogRetryWaitsTenMinutesAfterFailure(t *testing.T) {
+	held := []binancepublic.Instrument{{Symbol: "BTCUSDT", Base: "BTC", Quote: "USDT"}}
+	refreshed := []binancepublic.Instrument{{Symbol: "ETHUSDT", Base: "ETH", Quote: "USDT"}}
+	f := &fakeBinance{instruments: held}
+	c := &binanceCatalog{src: f}
+	t0 := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	if got := c.instruments(context.Background(), t0); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("initial read = %+v, want BTCUSDT", got)
+	}
+	f.configure(nil, binancepublic.ErrUnavailable, nil)
+	t25 := t0.Add(25 * time.Hour)
+	if got := c.instruments(context.Background(), t25); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("stale search = %+v, want held BTCUSDT", got)
+	}
+	joinCatalogRead(t, c)
+	if calls := f.calls(); calls != 2 {
+		t.Fatalf("reads after failed refresh = %d, want 2", calls)
+	}
+	beforeRetry := t25.Add(binanceCatalogRetry - time.Second)
+	if got := c.instruments(context.Background(), beforeRetry); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("search before retry time = %+v, want held BTCUSDT", got)
+	}
+	if !catalogReadIdle(c) {
+		t.Fatal("a read started before the 10-minute retry time")
+	}
+	if calls := f.calls(); calls != 2 {
+		t.Fatalf("reads before retry time = %d, want 2", calls)
+	}
+	f.configure(refreshed, nil, nil)
+	atRetry := t25.Add(binanceCatalogRetry)
+	if got := c.instruments(context.Background(), atRetry); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("search at retry time = %+v, want held BTCUSDT while the refresh starts", got)
+	}
+	joinCatalogRead(t, c)
+	if calls := f.calls(); calls != 3 {
+		t.Fatalf("reads at retry time = %d, want 3", calls)
+	}
+	if got := c.instruments(context.Background(), atRetry); len(got) != 1 || got[0].Symbol != "ETHUSDT" {
+		t.Fatalf("search after refresh = %+v, want refreshed ETHUSDT", got)
+	}
+}
+
+func TestBinanceCatalogPanickingReadReleasesWaiter(t *testing.T) {
+	items := []binancepublic.Instrument{{Symbol: "BTCUSDT", Base: "BTC", Quote: "USDT"}}
+	f := &fakeBinance{instruments: items}
+	c := &binanceCatalog{src: f}
+	t0 := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	f.configure(items, nil, func(ctx context.Context, call int) error {
+		panic("binance SpotInstruments panic")
+	})
+	waiter := make(chan struct {
+		items []binancepublic.Instrument
+		panic any
+	}, 1)
+	go func() {
+		var out struct {
+			items []binancepublic.Instrument
+			panic any
+		}
+		defer func() {
+			out.panic = recover()
+			waiter <- out
+		}()
+		out.items = c.instruments(context.Background(), t0)
+	}()
+	select {
+	case out := <-waiter:
+		if out.panic != nil {
+			t.Fatalf("the read panic escaped: %v", out.panic)
+		}
+		if len(out.items) != 0 {
+			t.Fatalf("waiter got %d pairs from a panicking read, want none", len(out.items))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter was not released when the read panicked")
+	}
+	if got := c.instruments(context.Background(), t0); len(got) != 0 {
+		t.Fatalf("search in the retry window = %+v, want none", got)
+	}
+	if calls := f.calls(); calls != 1 {
+		t.Fatalf("reads after panicking read and retry-window search = %d, want 1", calls)
+	}
+	f.configure(items, nil, nil)
+	atRetry := t0.Add(binanceCatalogRetry)
+	if got := c.instruments(context.Background(), atRetry); len(got) != 1 || got[0].Symbol != "BTCUSDT" {
+		t.Fatalf("search after retry = %+v, want the read's BTCUSDT", got)
+	}
+	if calls := f.calls(); calls != 2 {
+		t.Fatalf("reads after retry = %d, want 2", calls)
+	}
 }
 
 func TestKRSearchIsUnchangedByCryptoVenues(t *testing.T) {
