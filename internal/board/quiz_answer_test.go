@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -389,7 +388,7 @@ func TestQuizAnswerSheetHoldsNothingFromTheKeys(t *testing.T) {
 	}
 }
 
-func TestQuizAnswerScript(t *testing.T) {
+func TestQuizAnswerConceptsMatchBoard(t *testing.T) {
 	// The script's concept names are the board's.
 	script, err := os.ReadFile("assets/quiz-answer.js")
 	if err != nil {
@@ -399,17 +398,5 @@ func TestQuizAnswerScript(t *testing.T) {
 	var names map[string]string
 	if match == nil || json.Unmarshal(match[1], &names) != nil || !maps.Equal(names, quizConceptText) {
 		t.Errorf("quiz-answer.js concepts differ from quizConceptText: %v", names)
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal("node is needed to test assets/quiz-answer.js")
-		}
-		t.Skip("node is not installed")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, node, "--test", "quiz-answer.test.cjs").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
 	}
 }

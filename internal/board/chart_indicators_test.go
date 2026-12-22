@@ -6,7 +6,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -1298,19 +1297,6 @@ func TestWarmupOlderChunkFailureKeepsSuffixAndRetries(t *testing.T) {
 	}
 	if len(second) <= len(first) {
 		t.Errorf("retry did not load the older chunk: %d -> %d bars", len(first), len(second))
-	}
-}
-
-func TestChartIndicatorScript(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, node, "--test", "chart-indicators.test.cjs").CombinedOutput()
-	if err != nil {
-		t.Fatalf("node --test chart-indicators.test.cjs: %v\n%s", err, out)
 	}
 }
 

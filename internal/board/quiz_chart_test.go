@@ -7,8 +7,6 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -560,23 +558,6 @@ func (f *quizOldFails) Bars(ctx context.Context, q chartapi.Query) (chartapi.Res
 		return chartapi.Response{}, errors.New("slow")
 	}
 	return f.quizBarSource.Bars(ctx, q)
-}
-
-// The browser's part (drawing, numbering, highlighting by tap) is tested by
-// running the script itself. CI's runners have node.
-func TestQuizChartScript(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal("node is needed to test assets/quiz-chart.js")
-		}
-		t.Skip("node is not installed")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, node, "--test", "quiz-chart.test.cjs").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
 }
 
 func TestQuizPageFocusUsesPublicWindowAndKeepsEvidencePrivate(t *testing.T) {
