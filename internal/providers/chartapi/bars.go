@@ -312,10 +312,16 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 // newest first, a span at a time, until count buckets with prices are found,
 // MaxWalkWindows requests were made, three windows in a row held no confirmed
 // bucket, or walkLimit passed. A window with an incomplete bucket whose fill
-// state failed ends the walk with a *FillError. It returns the bars oldest
-// first and the number of incomplete buckets at or after the oldest bar
-// returned (all incomplete buckets when none is returned). A no_trade bucket
-// has no prices and is left out without being counted.
+// state failed is judged by the bars collected so far, this window included:
+//   - at least count bars, and every incomplete bucket older than the count-th
+//     newest bar: the walk answers the count newest bars with no error;
+//   - at least count bars with an incomplete bucket newer than that bar, or
+//     fewer than count bars: the walk ends with a *FillError.
+//
+// It returns the bars oldest first and the number of incomplete buckets at or
+// after the oldest bar returned (all incomplete buckets when none is
+// returned). A no_trade bucket has no prices and is left out without being
+// counted.
 func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff time.Time, count int) ([]Bucket, int, error) {
 	_, maxSpan, ok := plan(step)
 	if !ok {
@@ -331,7 +337,7 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 	)
 	for w := 0; w < MaxWalkWindows && len(bars) < count; w++ {
 		from := end.Add(-maxSpan)
-		m, fill, err := walkWindow(wctx, src, s, step, from, end)
+		m, fill, err := window(wctx, src, s, step, from, end)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, err
@@ -341,7 +347,8 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 			}
 			return nil, 0, err
 		}
-		confirmed, hasIncomplete := false, false
+		confirmed := false
+		var windowIncomplete []time.Time
 		for o := end.Add(-step); !o.Before(from); o = o.Add(-step) {
 			a := m[o]
 			switch a.Outcome {
@@ -349,11 +356,11 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 				bars = append(bars, a.Bar)
 				confirmed = true
 			case Incomplete:
-				incomplete = append(incomplete, o)
-				hasIncomplete = true
+				windowIncomplete = append(windowIncomplete, o)
 			}
 		}
-		if hasIncomplete && fillFailed(fill) {
+		incomplete = append(incomplete, windowIncomplete...)
+		if len(windowIncomplete) > 0 && fillFailed(fill) && !olderThanCount(windowIncomplete, bars, count) {
 			return nil, 0, &FillError{State: fill}
 		}
 		if confirmed {
@@ -379,24 +386,18 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 	return bars, unknown, nil
 }
 
-type windowResult struct {
-	answers map[time.Time]Answer
-	fill    FillState
-	err     error
-}
-
-// walkWindow stops waiting at the walk deadline even when the source ignores
-// its context.
-func walkWindow(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillState, error) {
-	done := make(chan windowResult, 1)
-	go func() {
-		m, fill, err := window(ctx, src, s, step, from, until)
-		done <- windowResult{m, fill, err}
-	}()
-	select {
-	case r := <-done:
-		return r.answers, r.fill, r.err
-	case <-ctx.Done():
-		return nil, "", ctx.Err()
+// olderThanCount reports whether every open is older than the count-th newest
+// bar in bars (newest first), so the count newest bars are complete without
+// them. It is false while bars holds fewer than count bars.
+func olderThanCount(opens []time.Time, bars []Bucket, count int) bool {
+	if count < 1 || len(bars) < count {
+		return false
 	}
+	cut := bars[count-1].OpenAt
+	for _, o := range opens {
+		if !o.Before(cut) {
+			return false
+		}
+	}
+	return true
 }

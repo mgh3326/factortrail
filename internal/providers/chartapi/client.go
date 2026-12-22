@@ -111,6 +111,9 @@ type Response struct {
 }
 
 // Source is what the bar builders need. *Client satisfies it; tests use a fake.
+// Bars must return when ctx ends: Walk's time limit and the caller's
+// cancellation reach a read only through ctx, and Walk makes the read in the
+// caller's goroutine, so a Bars that ignores ctx holds the walk.
 type Source interface {
 	Bars(ctx context.Context, q Query) (Response, error)
 }
