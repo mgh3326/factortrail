@@ -93,7 +93,7 @@ func TestFoldCompleteHoursUsesUTCBucketsAndDropsIncomplete(t *testing.T) {
 	}
 	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "12h", From: base, Until: base.Add(24 * time.Hour), AsOf: base.Add(24 * time.Hour)}
 
-	full := FoldCompleteHours(q, newHours())
+	full := FoldCompleteHours(q, newHours(), nil, time.Time{})
 	if len(full) != 2 {
 		t.Fatalf("full day folded into %d bars, want 2", len(full))
 	}
@@ -117,10 +117,104 @@ func TestFoldCompleteHoursUsesUTCBucketsAndDropsIncomplete(t *testing.T) {
 		} else {
 			rows[15].Complete = false
 		}
-		folded := FoldCompleteHours(q, rows)
+		folded := FoldCompleteHours(q, rows, nil, time.Time{})
 		if len(folded) != 1 || !folded[0].At.Equal(base) {
 			t.Errorf("missing=%v incomplete afternoon bucket folded into %+v", missing, folded)
 		}
+	}
+}
+
+func twelveHourHours(base time.Time, venue string, skip ...int) []Bar {
+	skipped := map[int]bool{}
+	for _, i := range skip {
+		skipped[i] = true
+	}
+	var out []Bar
+	for i := range 12 {
+		if skipped[i] {
+			continue
+		}
+		out = append(out, Bar{
+			Row: Row{At: base.Add(time.Duration(i) * time.Hour), Venue: venue, Source: "upbit_rest",
+				Open: strconv.Itoa(100 + i), High: strconv.Itoa(101 + i), Low: strconv.Itoa(99 + i),
+				Close: strconv.Itoa(100 + i), Volume: "1"},
+			End: base.Add(time.Duration(i+1) * time.Hour), Complete: true, Expected: 60, Present: 60,
+		})
+	}
+	return out
+}
+
+func TestFoldCompleteHoursCountsProvenEmptyUpbitHours(t *testing.T) {
+	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "12h", From: base, Until: base.Add(12 * time.Hour), AsOf: base.Add(12 * time.Hour)}
+	coverage := []Span{{From: base, Until: base.Add(12 * time.Hour)}}
+	for _, empty := range []int{0, 5, 11} {
+		got := FoldCompleteHours(q, twelveHourHours(base, "upbit", empty), coverage, time.Time{})
+		if len(got) != 1 {
+			t.Fatalf("empty hour %d folded into %d bars, want 1: %+v", empty, len(got), got)
+		}
+		first, last := 0, 11
+		if empty == 0 {
+			first = 1
+		}
+		if empty == 11 {
+			last = 10
+		}
+		b := got[0]
+		if !b.At.Equal(base) || !b.End.Equal(base.Add(12*time.Hour)) || !b.Complete ||
+			b.Open != strconv.Itoa(100+first) || b.High != strconv.Itoa(101+last) ||
+			b.Low != strconv.Itoa(99+first) || b.Close != strconv.Itoa(100+last) ||
+			b.Volume != "11" || b.Source != "upbit_rest" || b.Expected != 12 || b.Present != 11 {
+			t.Errorf("empty hour %d folded bar = %+v", empty, b)
+		}
+	}
+}
+
+func TestFoldCompleteHoursRejectsUnprovenUpbitHours(t *testing.T) {
+	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "12h", From: base, Until: base.Add(12 * time.Hour), AsOf: base.Add(12 * time.Hour)}
+	full := []Span{{From: base, Until: base.Add(12 * time.Hour)}}
+	missing := twelveHourHours(base, "upbit", 5)
+	incomplete := twelveHourHours(base, "upbit")
+	incomplete[5].Complete = false
+	for _, tc := range []struct {
+		name     string
+		hours    []Bar
+		coverage []Span
+	}{
+		{"no coverage", missing, nil},
+		{"partial coverage", missing, []Span{{From: base.Add(5 * time.Hour), Until: base.Add(5*time.Hour + 30*time.Minute)}}},
+		{"incomplete hour", incomplete, full},
+		{"twelve covered empty hours", nil, full},
+	} {
+		if got := FoldCompleteHours(q, tc.hours, tc.coverage, time.Time{}); len(got) != 0 {
+			t.Errorf("%s folded into %+v, want no bar", tc.name, got)
+		}
+	}
+}
+
+func TestFoldCompleteHoursNeverCountsCoverageForOtherVenues(t *testing.T) {
+	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	q := Request{Market: "crypto", Symbol: "BTCUSDT", TF: "12h", From: base, Until: base.Add(12 * time.Hour), AsOf: base.Add(12 * time.Hour)}
+	coverage := []Span{{From: base, Until: base.Add(12 * time.Hour)}}
+	if got := FoldCompleteHours(q, twelveHourHours(base, "binance", 5), coverage, time.Time{}); len(got) != 0 {
+		t.Fatalf("binance gap folded into %+v, want no bar", got)
+	}
+	if got := FoldCompleteHours(q, twelveHourHours(base, "binance"), coverage, time.Time{}); len(got) != 1 {
+		t.Fatalf("binance full window folded into %+v, want one bar", got)
+	}
+}
+
+func TestFoldCompleteHoursDoesNotCountHoursAfterLoadedMinute(t *testing.T) {
+	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "12h", From: base, Until: base.Add(12 * time.Hour), AsOf: base.Add(12 * time.Hour)}
+	coverage := []Span{{From: base, Until: base.Add(12 * time.Hour)}}
+	hours := twelveHourHours(base, "upbit", 11)
+	if got := FoldCompleteHours(q, hours, coverage, base.Add(11*time.Hour+30*time.Minute)); len(got) != 0 {
+		t.Errorf("hour after loaded minute folded into %+v, want no bar", got)
+	}
+	if got := FoldCompleteHours(q, hours, coverage, base.Add(12*time.Hour)); len(got) != 1 {
+		t.Errorf("hour ending at loaded minute folded into %+v, want one bar", got)
 	}
 }
 

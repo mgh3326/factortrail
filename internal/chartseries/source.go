@@ -429,7 +429,7 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 			}
 			bars, _ = Aggregate(q, rows, step, coverage[venue], time.Time{})
 			if q.TF == "12h" {
-				bars = FoldCompleteHours(q, bars)
+				bars = FoldCompleteHours(q, bars, coverage[venue], time.Time{})
 			}
 		}
 		if q.CompleteOnly {
