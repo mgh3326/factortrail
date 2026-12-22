@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -59,7 +60,25 @@ type lineSaveIn struct {
 	AsOf    string         `json:"as_of,omitempty"`
 }
 
+// refuseEmptyAsOf refuses a chart_line_save whose as_of is "", null or {}. It
+// runs before the schema check, which passes "" (the handler cannot tell that
+// from an omitted as_of, a live line) and answers the others in its own words.
+func refuseEmptyAsOf(next gmcp.MethodHandler) gmcp.MethodHandler {
+	return func(ctx context.Context, method string, req gmcp.Request) (gmcp.Result, error) {
+		if call, ok := req.(*gmcp.CallToolRequest); ok && method == "tools/call" && call.Params != nil && call.Params.Name == "chart_line_save" {
+			var args map[string]json.RawMessage
+			if json.Unmarshal(call.Params.Arguments, &args) == nil && givenEmpty(args, "as_of") {
+				result := &gmcp.CallToolResult{}
+				result.SetError(toolErr(codeInvalidArgument, "as_of is given but empty; omit it for a live line"))
+				return result, nil
+			}
+		}
+		return next(ctx, method, req)
+	}
+}
+
 func registerChartLineSave(s *gmcp.Server, store LineStore) {
+	s.AddReceivingMiddleware(refuseEmptyAsOf)
 	no := false
 	anchor := closedObject([]string{"time", "price"}, map[string]*jsonschema.Schema{
 		"time":  rfc3339Prop("Open time of the bar the point sits on, aligned to tf in UTC."),

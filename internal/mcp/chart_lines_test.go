@@ -442,3 +442,22 @@ func TestListModeDefaultsToLiveAndRowsCarryReplayAsOf(t *testing.T) {
 		t.Error("invalid mode accepted")
 	}
 }
+
+func TestSaveRefusesAGivenEmptyAsOf(t *testing.T) {
+	store := &memLines{}
+	s := predServer(t, Options{Lines: store})
+	if tr := s.call(t, "chart_line_save", trendArgs()); tr.IsError || len(store.rows) != 1 || store.rows[0].ReplayAsOf != nil {
+		t.Fatalf("omitted as_of: %q, rows %+v, want one live line", tr.text(), store.rows)
+	}
+	for name, empty := range map[string]any{"empty string": "", "null": nil, "empty object": map[string]any{}} {
+		a := trendArgs()
+		a["as_of"] = empty
+		tr := s.call(t, "chart_line_save", a)
+		if !tr.IsError || !strings.HasPrefix(tr.text(), codeInvalidArgument+" · as_of ") {
+			t.Errorf("%s: isError=%v text=%q, want invalid_argument naming as_of", name, tr.IsError, tr.text())
+		}
+	}
+	if len(store.inserts) != 1 {
+		t.Errorf("%d inserts, want only the omitted as_of one", len(store.inserts))
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -38,7 +39,7 @@ const criterionStateMeaning = " Draft and paused do nothing. Active means a futu
 
 func criteriaTools(store CriteriaStore) []tool {
 	return []tool{
-		criterionTool("criterion_save", "Save a complete criterion as a new version. A key identifies the criterion. Use kr with kiwoom_mock, us with kiwoom_mock_us or alpaca_paper, or binance with binance_spot_demo. Use a fraction (0.01 = 1%) or fixed_amount for risk."+criterionStateMeaning, false, store.SaveCriterion),
+		criterionTool("criterion_save", "Save a complete criterion as a new version. A key identifies the criterion. Use kr with kiwoom_mock, us with kiwoom_mock_us or alpaca_paper, or binance with binance_spot_demo. Use a fraction (0.01 = 1%) or fixed_amount for risk."+criterionStateMeaning, false, store.SaveCriterion, emptyRuleField),
 		criterionTool("criterion_get", "Get the latest or a specified version of a criterion by key."+criterionStateMeaning, true,
 			func(ctx context.Context, in criterionGetIn) (predictions.CriterionVersion, error) {
 				return store.GetCriterion(ctx, in.Key, in.Version)
@@ -58,9 +59,58 @@ func criteriaTools(store CriteriaStore) []tool {
 	}
 }
 
+// emptyValue reports whether a value a caller gave is "", null or {}.
+func emptyValue(raw json.RawMessage) bool {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	switch v := value.(type) {
+	case nil:
+		return true
+	case string:
+		return v == ""
+	case map[string]any:
+		return len(v) == 0
+	}
+	return false
+}
+
+// givenEmpty reports whether args gives field an empty value. Names match in
+// any letter case, as encoding/json matches them.
+func givenEmpty(args map[string]json.RawMessage, field string) bool {
+	for name, value := range args {
+		if strings.EqualFold(name, field) && emptyValue(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// emptyRuleField names the execution rule that criterion_save was given empty.
+// The decoded draft cannot tell that from an omitted rule, which is defaulted.
+func emptyRuleField(raw []byte) string {
+	var args map[string]json.RawMessage
+	if json.Unmarshal(raw, &args) != nil {
+		return "" // the decoder refuses it
+	}
+	for _, field := range []string{"stop_trigger", "stop_buffer", "partial"} {
+		if givenEmpty(args, field) {
+			return field
+		}
+	}
+	for name, value := range args {
+		var buffer map[string]json.RawMessage
+		if strings.EqualFold(name, "stop_buffer") && json.Unmarshal(value, &buffer) == nil && givenEmpty(buffer, "kind") {
+			return "stop_buffer.kind"
+		}
+	}
+	return ""
+}
+
 // Decode here so malformed inputs and domain validation share the same closed
 // tool error contract. The SDK's typed adapter reports schema errors itself.
-func criterionTool[In, Out any](name, description string, readOnly bool, call func(context.Context, In) (Out, error)) tool {
+func criterionTool[In, Out any](name, description string, readOnly bool, call func(context.Context, In) (Out, error), emptyFields ...func([]byte) string) tool {
 	return tool{name, func(s *gmcp.Server, _ Retro) {
 		schema, err := jsonschema.For[In](nil)
 		if err != nil {
@@ -77,6 +127,11 @@ func criterionTool[In, Out any](name, description string, readOnly bool, call fu
 			}
 			if raw[0] != '{' {
 				return criterionToolError(predictions.CriterionInvalidArgument), nil
+			}
+			for _, emptyField := range emptyFields {
+				if field := emptyField(raw); field != "" {
+					return criterionEmptyError(field), nil
+				}
 			}
 			var in In
 			decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -102,6 +157,15 @@ func criterionTool[In, Out any](name, description string, readOnly bool, call fu
 			}, nil
 		})
 	}}
+}
+
+func criterionEmptyError(field string) *gmcp.CallToolResult {
+	code := string(predictions.CriterionInvalidArgument)
+	return &gmcp.CallToolResult{
+		IsError:           true,
+		StructuredContent: map[string]string{"code": code, "field": field},
+		Content:           []gmcp.Content{&gmcp.TextContent{Text: toolErr(code, field+" is given but empty; omit it for the default").Error()}},
+	}
 }
 
 func criterionToolError(err error) *gmcp.CallToolResult {
