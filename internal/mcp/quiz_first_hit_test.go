@@ -28,7 +28,23 @@ func TestQuizSaveKeepsFirstHitAndNumericTolerance(t *testing.T) {
 		t.Errorf("identify key stored as %s", got)
 	}
 	view := s.call(t, "quiz_get", idArgs).text()
-	if !strings.Contains(view, `"first_hit"`) {
-		t.Errorf("the answer form does not ask first_hit: %s", view)
+	for _, want := range []string{`"first_hit"`, `"first_hit_levels":{"entry":"100","stop":"98","target":"106"}`} {
+		if !strings.Contains(view, want) {
+			t.Errorf("quiz_get lacks %s: %s", want, view)
+		}
+	}
+	for _, secret := range []string{`"answer_key"`, `"direction":"`, `"first_hit":"stop"`, `"first_hit":"target"`, `"first_hit":"none"`} {
+		if strings.Contains(view, secret) {
+			t.Errorf("unrevealed quiz_get exposes %s: %s", secret, view)
+		}
+	}
+	listed := s.call(t, "quiz_list", map[string]any{}).text()
+	if !strings.Contains(listed, `"entry":"100"`) || !strings.Contains(listed, `"stop":"98"`) || !strings.Contains(listed, `"target":"106"`) {
+		t.Errorf("quiz_list lacks declared levels: %s", listed)
+	}
+	for _, secret := range []string{`"answer_key"`, `"direction":"`, `"first_hit":"stop"`, `"first_hit":"target"`, `"first_hit":"none"`} {
+		if strings.Contains(listed, secret) {
+			t.Errorf("unrevealed quiz_list exposes %s: %s", secret, listed)
+		}
 	}
 }

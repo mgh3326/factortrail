@@ -10,6 +10,7 @@ import (
 // QuizBar is the price range of a verified stored bar.
 type QuizBar struct {
 	Low, High string
+	NoTrade   bool
 }
 
 // CheckQuizBars checks the evidence and identify-key anchors against stored

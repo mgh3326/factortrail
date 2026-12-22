@@ -91,13 +91,11 @@ func (s *firstHitRevealStore) RevealQuizQuestion(ctx context.Context, id int64) 
 		return predictions.QuizDetail{}, false, errors.New("first_hit bars are not configured")
 	}
 	s.lookup = lookup
-	for _, open := range []time.Time{boardRevealOpen, boardRevealOpen.Add(time.Hour)} {
-		bar, err := lookup(ctx, "BINANCE:BTCUSDT", "1h", open)
-		if err != nil {
-			return predictions.QuizDetail{}, false, err
-		}
-		s.bars = append(s.bars, bar)
+	bars, err := lookup(ctx, "BINANCE:BTCUSDT", "1h", boardRevealOpen, boardRevealOpen.Add(2*time.Hour))
+	if err != nil {
+		return predictions.QuizDetail{}, false, err
 	}
+	s.bars = append(s.bars, bars...)
 	s.hit = firstHitLong(s.bars)
 	return predictions.QuizDetail{}, true, nil
 }
@@ -175,7 +173,7 @@ func (s *upbitRevealStore) RevealQuizQuestion(ctx context.Context, id int64) (pr
 	if lookup == nil {
 		return predictions.QuizDetail{}, false, errors.New("first_hit bars are not configured")
 	}
-	if _, s.barErr = lookup(ctx, "UPBIT:BTCKRW", "1h", boardRevealOpen); s.barErr != nil {
+	if _, s.barErr = lookup(ctx, "UPBIT:BTCKRW", "1h", boardRevealOpen, boardRevealOpen.Add(time.Hour)); s.barErr != nil {
 		return predictions.QuizDetail{}, false, s.barErr
 	}
 	s.committed = true

@@ -11,7 +11,7 @@
 <h1>퀴즈</h1>
 {{template "quiz-nav"}}
 <ul>
-  {{range .}}<li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}}{{with .Author}} · {{.}}{{end}} · <strong>{{.Status}}</strong></li>{{else}}<li>저장된 문제가 없습니다.</li>{{end}}
+  {{range .}}<li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}}{{with .Author}} · {{.}}{{end}} · <strong>{{.Status}}</strong>{{range .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{end}}</li>{{else}}<li>저장된 문제가 없습니다.</li>{{end}}
 </ul>
 {{template "end"}}
 {{end}}
@@ -162,6 +162,7 @@
       {{else if eq .Kind "free"}}
         <label>서술 <textarea name="text" maxlength="1300">{{.AnswerText}}</textarea></label>
       {{else if eq .Kind "outcome_guess"}}
+        {{with .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{end}}
         <p>방향</p>
         {{range .Values}}<label><input type="radio" name="direction" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
         {{with .FirstHits}}<p>먼저 닿는 곳</p>

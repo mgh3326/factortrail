@@ -749,6 +749,9 @@ func identifyTolerance(raw json.RawMessage) (string, error) {
 		if err := json.Unmarshal(raw, &text); err != nil {
 			return "", invalid("tolerance_pct is a number from above 0 to 5")
 		}
+		if text == "" {
+			return DefaultTolerancePct, nil
+		}
 	}
 	value, ok := new(big.Rat).SetString(text)
 	if !decimalRE.MatchString(text) || !ok || value.Sign() <= 0 || value.Cmp(big.NewRat(5, 1)) > 0 || len(text) > 20 {
@@ -976,22 +979,32 @@ func (f QuizFilter) Validate() error {
 // QuizSummary is one question of a list. It holds nothing of the items but
 // their count.
 type QuizSummary struct {
-	ID            int64      `json:"id"`
-	CreatedAt     time.Time  `json:"created_at"`
-	Author        string     `json:"author,omitempty"`
-	StoredAuthor  string     `json:"stored_author,omitempty"`
-	Symbol        string     `json:"symbol"`
-	TF            string     `json:"tf"`
-	CutoffAt      time.Time  `json:"cutoff_at"`
-	Mode          string     `json:"mode"`
-	Prompt        string     `json:"prompt"`
-	RoundKey      *string    `json:"round_key,omitempty"`
-	Status        string     `json:"status"`
-	SealedWindow  bool       `json:"sealed_window"`
-	SealedNote    string     `json:"sealed_note,omitempty"`
-	ItemCount     int        `json:"item_count"`
-	AnsweredItems int        `json:"answered_items"`
-	RevealedAt    *time.Time `json:"revealed_at"`
+	ID             int64                `json:"id"`
+	CreatedAt      time.Time            `json:"created_at"`
+	Author         string               `json:"author,omitempty"`
+	StoredAuthor   string               `json:"stored_author,omitempty"`
+	Symbol         string               `json:"symbol"`
+	TF             string               `json:"tf"`
+	CutoffAt       time.Time            `json:"cutoff_at"`
+	Mode           string               `json:"mode"`
+	Prompt         string               `json:"prompt"`
+	RoundKey       *string              `json:"round_key,omitempty"`
+	Status         string               `json:"status"`
+	SealedWindow   bool                 `json:"sealed_window"`
+	SealedNote     string               `json:"sealed_note,omitempty"`
+	ItemCount      int                  `json:"item_count"`
+	AnsweredItems  int                  `json:"answered_items"`
+	RevealedAt     *time.Time           `json:"revealed_at"`
+	FirstHitLevels []QuizFirstHitLevels `json:"first_hit_levels,omitempty"`
+}
+
+// QuizFirstHitLevels are declared question prices shown to readers before a
+// reveal. They contain no key or decided outcome.
+type QuizFirstHitLevels struct {
+	Seq    int    `json:"seq"`
+	Entry  string `json:"entry"`
+	Stop   string `json:"stop"`
+	Target string `json:"target"`
 }
 
 // Blind removes writer metadata until the question is revealed.
@@ -1133,8 +1146,8 @@ type QuizAsk struct {
 	Options []string `json:"options,omitempty"` // choice
 }
 
-// QuizItemView is one item of a QuizView. The fields after Answers are set only
-// after the reveal.
+// QuizItemView is one item of a QuizView. FirstHit contains declared prices
+// before the reveal; the key, evidence and result remain private until then.
 type QuizItemView struct {
 	Seq         int              `json:"seq"`
 	Kind        string           `json:"kind"`
@@ -1174,12 +1187,11 @@ func (d QuizDetail) View() QuizView {
 		view.Author, view.StoredAuthor, view.RoundKey, view.SourceRef, view.RequestID = q.Author, q.StoredAuthor, q.RoundKey, q.SourceRef, q.RequestID
 	}
 	for _, item := range d.Items {
-		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Focus: item.Focus, Ask: quizAsk(item), Answers: []QuizAnswerView{}}
+		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Focus: item.Focus, Ask: quizAsk(item), Answers: []QuizAnswerView{}, FirstHit: item.FirstHit}
 		if revealed {
 			explanation := item.Explanation
 			out.Concept, out.LectureTags = item.Concept, item.LectureTags
 			out.AnswerKey, out.Evidence, out.Explanation = item.AnswerKey, item.Evidence, &explanation
-			out.FirstHit = item.FirstHit
 		}
 		for _, answer := range d.Answers {
 			if answer.ItemSeq != item.Seq {

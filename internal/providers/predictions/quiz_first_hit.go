@@ -23,7 +23,7 @@ const (
 	firstHitTarget = "target"
 	firstHitNone   = "none"
 
-	// maxFirstHitBars bounds the window a reveal reads bar by bar.
+	// maxFirstHitBars bounds the window a reveal reads.
 	maxFirstHitBars = 2000
 )
 
@@ -84,27 +84,30 @@ func firstHitOf(d firstHitDecl, bars []QuizBar) string {
 	long := stop.Cmp(entry) < 0
 	filled := false
 	for _, bar := range bars {
+		if bar.NoTrade {
+			continue
+		}
 		low, high := ratOf(bar.Low), ratOf(bar.High)
+		filledBeforeBar := filled
 		if !filled {
 			if low.Cmp(entry) > 0 || high.Cmp(entry) < 0 {
 				continue
 			}
 			filled = true
 		}
-		// The fill bar counts too: the bar's own path is unknown, so the stop
-		// wins a bar that reaches both levels.
+		// The fill candle's path is unknown: only a touched stop decides there.
 		if long {
 			if low.Cmp(stop) <= 0 {
 				return firstHitStop
 			}
-			if high.Cmp(target) >= 0 {
+			if filledBeforeBar && high.Cmp(target) >= 0 {
 				return firstHitTarget
 			}
 		} else {
 			if high.Cmp(stop) >= 0 {
 				return firstHitStop
 			}
-			if low.Cmp(target) <= 0 {
+			if filledBeforeBar && low.Cmp(target) <= 0 {
 				return firstHitTarget
 			}
 		}
@@ -120,7 +123,7 @@ func ratOf(s string) *big.Rat {
 
 // BarLookup returns the stored closed bar of symbol and tf that opens at open,
 // as its price range. An empty range means the stored chart holds no such bar.
-type BarLookup func(ctx context.Context, symbol, tf string, open time.Time) (QuizBar, error)
+type BarLookup func(ctx context.Context, symbol, tf string, from, until time.Time) ([]QuizBar, error)
 
 type barLookupKey struct{}
 
@@ -202,14 +205,27 @@ func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]Qui
 	if first.Before(q.CutoffAt) {
 		first = first.Add(step)
 	}
-	var bars []QuizBar
+	count := 0
 	for open := first; !open.Add(step).After(q.OutcomeUntil); open = open.Add(step) {
-		if len(bars) == maxFirstHitBars {
-			return nil, fmt.Sprintf("the outcome window holds more than %d bars", maxFirstHitBars), nil
-		}
-		bar, err := lookup(ctx, q.Symbol, q.TF, open)
-		if err != nil {
-			return nil, "", err
+		count++
+	}
+	if count > maxFirstHitBars {
+		return nil, fmt.Sprintf("the outcome window holds more than %d bars", maxFirstHitBars), nil
+	}
+	if count == 0 {
+		return nil, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함", nil
+	}
+	until := first.Add(time.Duration(count) * step)
+	bars, err := lookup(ctx, q.Symbol, q.TF, first, until)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(bars) != count {
+		return nil, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", nil
+	}
+	for _, bar := range bars {
+		if bar.NoTrade {
+			continue
 		}
 		if _, ok := new(big.Rat).SetString(bar.Low); !ok {
 			return nil, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", nil
@@ -217,10 +233,6 @@ func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]Qui
 		if _, ok := new(big.Rat).SetString(bar.High); !ok {
 			return nil, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", nil
 		}
-		bars = append(bars, bar)
-	}
-	if len(bars) == 0 {
-		return nil, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함", nil
 	}
 	return bars, "", nil
 }

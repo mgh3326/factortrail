@@ -67,6 +67,7 @@ const quizListReads = 4
 type quizListRow struct {
 	ID                             int64
 	Prompt, Symbol, Author, Status string
+	FirstHitPrices                 []string
 }
 
 // quizList shows every question with where the operator stands on it.
@@ -81,6 +82,9 @@ func (s server) quizList(w http.ResponseWriter, r *http.Request) {
 	group.SetLimit(quizListReads)
 	for i, q := range questions {
 		rows[i] = quizListRow{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, Author: q.Author, Status: "답하지 않음"}
+		for _, levels := range q.FirstHitLevels {
+			rows[i].FirstHitPrices = append(rows[i].FirstHitPrices, "진입 "+quizPrice(levels.Entry)+" · 손절 "+quizPrice(levels.Stop)+" · 목표 "+quizPrice(levels.Target))
+		}
 		switch {
 		case q.RevealedAt != nil:
 			group.Go(func() error {

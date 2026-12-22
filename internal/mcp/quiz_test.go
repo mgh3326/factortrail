@@ -77,7 +77,15 @@ func (m *memQuiz) ListQuizQuestions(_ context.Context, f predictions.QuizFilter)
 	m.filters = append(m.filters, f)
 	out := []predictions.QuizSummary{}
 	for _, d := range m.questions {
-		out = append(out, predictions.QuizSummary{ID: d.Question.ID, Prompt: d.Question.Prompt, Status: d.Status(), ItemCount: len(d.Items)})
+		q := predictions.QuizSummary{ID: d.Question.ID, Prompt: d.Question.Prompt, Status: d.Status(), ItemCount: len(d.Items)}
+		for _, item := range d.Items {
+			var levels predictions.QuizFirstHitLevels
+			if len(item.FirstHit) > 0 && json.Unmarshal(item.FirstHit, &levels) == nil {
+				levels.Seq = item.Seq
+				q.FirstHitLevels = append(q.FirstHitLevels, levels)
+			}
+		}
+		out = append(out, q)
 	}
 	return out, nil
 }

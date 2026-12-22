@@ -364,7 +364,11 @@ const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.
 		(SELECT count(*) FROM factortrail.quiz_items i WHERE i.question_id = q.id),
 		(SELECT count(DISTINCT a.item_seq) FROM factortrail.quiz_answers a
 			WHERE a.question_id = q.id AND (r.created_at IS NULL OR a.created_at <= r.created_at)),
-		r.created_at
+		r.created_at,
+		COALESCE((SELECT jsonb_agg(jsonb_build_object('seq', i.seq,
+			'entry', i.evidence->'first_hit'->>'entry', 'stop', i.evidence->'first_hit'->>'stop',
+			'target', i.evidence->'first_hit'->>'target') ORDER BY i.seq)
+			FROM factortrail.quiz_items i WHERE i.question_id = q.id AND i.evidence ? 'first_hit'), '[]'::jsonb)
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	` + quizAuthorCorrectionJoin + `
@@ -409,8 +413,12 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind bool)
 		return nil, mapError(err)
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (q QuizSummary, err error) {
+		var levels []byte
 		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt,
-			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt)
+			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt, &levels)
+		if err == nil {
+			err = json.Unmarshal(levels, &q.FirstHitLevels)
+		}
 		q.CreatedAt, q.CutoffAt = q.CreatedAt.UTC(), q.CutoffAt.UTC()
 		q.SealedWindow = QuizSealed(q.Symbol, q.CutoffAt)
 		switch {
