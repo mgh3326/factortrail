@@ -90,6 +90,22 @@ func (f *blockingKRRunStatusFixture) RunStatus(ctx context.Context, _ string) (a
 	close(f.ended)
 	return autotrader.KRRunReceipt{}, ctx.Err()
 }
+
+type statusBeforeSlowStoredReadFixture struct {
+	*krResearchFixture
+	statusReturned chan struct{}
+}
+
+func (f *statusBeforeSlowStoredReadFixture) RunStatus(context.Context, string) (autotrader.KRRunReceipt, error) {
+	defer close(f.statusReturned)
+	return f.receipt, nil
+}
+
+func (f *statusBeforeSlowStoredReadFixture) ScreenerPresets(context.Context) (autotrader.KRScreenerCatalog, error) {
+	<-f.statusReturned
+	time.Sleep(2 * krRunStatusBudget)
+	return f.catalog, nil
+}
 func (f *krResearchFixture) CaptureBenchmark(_ context.Context, provider, preset, day string) (autotrader.KRBenchmarkRun, error) {
 	f.captured = provider + ":" + preset + ":" + day
 	return f.capture, nil
@@ -561,6 +577,30 @@ func TestKRAnalysisPageSuccessfulStatusReadShowsReceipt(t *testing.T) {
 	requireText(t, body, "실행 중", `data-pending="true"`, runID)
 }
 
+func TestKRAnalysisPageCompletedStatusWinsAfterDeadlineDuringStoredRead(t *testing.T) {
+	oldBudget := krRunStatusBudget
+	krRunStatusBudget = 10 * time.Millisecond
+	t.Cleanup(func() { krRunStatusBudget = oldBudget })
+
+	api := &statusBeforeSlowStoredReadFixture{
+		krResearchFixture: &krResearchFixture{
+			catalog: autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`)}}},
+			receipt: autotrader.KRRunReceipt{RunID: runID, Status: "pending"},
+		},
+		statusReturned: make(chan struct{}),
+	}
+	h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		body := request(t, h, http.MethodGet, "/kr-analysis?date=2026-12-11&preset=quantus_v2&run_id="+runID+"&kind=screener", false, http.StatusOK)
+		requireText(t, body, "실행 중", `data-pending="true"`, runID)
+		rejectText(t, body, "실행 상태를 확인하지 못했습니다. 새로고침해 주세요.")
+		api.statusReturned = make(chan struct{})
+	}
+}
+
 func TestKRAnalysisPageWritesJSONNumbersAsSent(t *testing.T) {
 	api := &krResearchFixture{
 		catalog: autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`), "family": json.RawMessage(`"quantus"`)}}},
@@ -593,6 +633,10 @@ func TestKRPlainNumberWritesExponentsOutInFull(t *testing.T) {
 		{"0e5", "0"},
 		{"0e0", "0"},
 		{"0.00E+0", "0"},
+		{"0", "0"},
+		{"0.00", "0.00"},
+		{"-0.00", "-0.00"},
+		{"-0.0E+2", "-0"},
 		{"0.10", "0.10"},
 		{"1e39", "1" + strings.Repeat("0", 39)},
 		{"1e40", "1e40"},
