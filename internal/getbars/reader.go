@@ -9,9 +9,25 @@ import (
 
 // GetBars implements the retro/v1 get_bars operation.
 func (r Reader) GetBars(ctx context.Context, params *autotrader.GetBarsParams) (autotrader.Result, error) {
+	return r.getBars(ctx, params, false)
+}
+
+// readUpbitWindow returns a bounded consumer window from one store snapshot.
+func (r Reader) readUpbitWindow(ctx context.Context, params *autotrader.GetBarsParams) (autotrader.Result, error) {
+	return r.getBars(ctx, params, true)
+}
+
+func (r Reader) getBars(ctx context.Context, params *autotrader.GetBarsParams, upbitOnly bool) (autotrader.Result, error) {
 	req, err := parseRequest(params)
 	if err != nil {
 		return nil, err
+	}
+	if upbitOnly {
+		if req.market != "crypto" || req.cursor != nil || int(req.to.Sub(req.from)/(24*time.Hour))+1 > WindowDays(req.tf) {
+			return nil, validationError()
+		}
+		req.upbitOnly = true
+		req.limit = maxSourceRows // A bounded Upbit window fits on one internal page.
 	}
 	lo, hi := kstWindow(req.from, req.to)
 	now := time.Now
@@ -77,7 +93,7 @@ func (r Reader) readStore(ctx context.Context, q StoreQuery) (StoreData, error) 
 
 func (r Reader) readDailyDB(ctx context.Context, req request, lo, hi time.Time, u *unknowns) ([]orderedRow, any, time.Time, error) {
 	data, err := r.readStore(ctx, StoreQuery{
-		Market: req.market, Symbol: req.normalized, TF: "1d", From: lo, Until: hi, Cap: maxSourceRows,
+		Market: req.market, Symbol: req.normalized, TF: "1d", From: lo, Until: hi, Cap: maxSourceRows, UpbitOnly: req.upbitOnly,
 	})
 	if err != nil {
 		return nil, nil, time.Time{}, err
@@ -108,7 +124,7 @@ func (r Reader) readDailyDB(ctx context.Context, req request, lo, hi time.Time, 
 
 func (r Reader) readMinuteDB(ctx context.Context, req request, lo, hi time.Time, u *unknowns) ([]orderedRow, any, time.Time, error) {
 	data, err := r.readStore(ctx, StoreQuery{
-		Market: req.market, Symbol: req.normalized, TF: "1m", From: lo, Until: hi, Cap: maxSourceRows,
+		Market: req.market, Symbol: req.normalized, TF: "1m", From: lo, Until: hi, Cap: maxSourceRows, UpbitOnly: req.upbitOnly,
 		NeedEarliest: hasMinuteExtras(req.market, "1m"),
 	})
 	if err != nil {
@@ -148,7 +164,7 @@ func (r Reader) readAggregated(ctx context.Context, req request, lo, hi, asOf ti
 	size := aggregated[req.tf]
 	loadHi := hi.Add(size)
 	data, err := r.readStore(ctx, StoreQuery{
-		Market: req.market, Symbol: req.normalized, TF: "1m", From: lo, Until: loadHi, Cap: minuteRowCap,
+		Market: req.market, Symbol: req.normalized, TF: "1m", From: lo, Until: loadHi, Cap: minuteRowCap, UpbitOnly: req.upbitOnly,
 		NeedEarliest: hasMinuteExtras(req.market, "1m"),
 		NeedCoverage: req.market == "crypto",
 		AsOf:         asOf,

@@ -263,7 +263,8 @@ type chartBarOut struct {
 	MissingReason string    `json:"missing_reason,omitempty"`
 	// Partial is set on a bar AT aggregated from fewer stored minutes than the
 	// bucket holds, without proof that the exchange simply had no trades.
-	Partial bool `json:"partial,omitempty"`
+	Partial            bool `json:"partial,omitempty"`
+	coverageReadFailed bool
 }
 
 type barsUntilOut struct {
@@ -504,6 +505,7 @@ func storedUpbitBars(ctx context.Context, retro GetBarsReader, atSymbol, tf stri
 					bar.Volume = *row.Quantity
 				}
 				bar.Partial = row.CoverageReason != nil && *row.CoverageReason == autotrader.CollectionUnproven
+				bar.coverageReadFailed = row.CoverageReadFailed
 				found[open] = bar
 			}
 			toDay = fromDay.AddDate(0, 0, -1)

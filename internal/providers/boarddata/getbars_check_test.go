@@ -142,3 +142,32 @@ func TestGetBarsReadCheckReasons(t *testing.T) {
 		})
 	}
 }
+
+type cryptoQueryCapture struct {
+	pgx.Tx
+	query string
+	args  []any
+}
+
+func (tx *cryptoQueryCapture) Query(_ context.Context, query string, args ...any) (pgx.Rows, error) {
+	tx.query, tx.args = query, args
+	return nil, errors.New("query captured")
+}
+
+func TestCryptoBarQueriesBindUpbitOnlyBeforeTheCap(t *testing.T) {
+	for _, tf := range []string{"1d", "1m"} {
+		for _, upbitOnly := range []bool{false, true} {
+			tx := &cryptoQueryCapture{}
+			q := getbars.StoreQuery{Market: "crypto", TF: tf, UpbitOnly: upbitOnly}
+			if tf == "1d" {
+				_, _ = readGetBarsDaily(context.Background(), tx, q)
+			} else {
+				_, _ = readGetBarsMinutes(context.Background(), tx, q)
+			}
+			predicate := strings.Index(tx.query, "NOT $5::boolean OR i.venue = 'upbit'")
+			if len(tx.args) != 5 || tx.args[4] != upbitOnly || predicate < 0 || predicate > strings.Index(tx.query, "LIMIT $4") {
+				t.Fatalf("%s upbitOnly=%v: query %s args %v", tf, upbitOnly, tx.query, tx.args)
+			}
+		}
+	}
+}

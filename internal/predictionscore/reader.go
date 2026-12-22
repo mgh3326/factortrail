@@ -185,7 +185,7 @@ func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, t
 		}
 		byOpen := make(map[time.Time]autotrader.BarRow, len(rows))
 		for _, row := range rows {
-			byOpen[row.Time.UTC()] = row
+			byOpen[row.Time.UTC()] = row.BarRow
 		}
 		for _, o := range window {
 			row, ok := byOpen[o]

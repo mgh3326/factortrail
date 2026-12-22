@@ -66,9 +66,9 @@ func TestReadUpbitDiscardsEarlierPagesOnCutOrFailure(t *testing.T) {
 		{name: "transport", send: down, want: down},
 		{name: "deadline", send: context.DeadlineExceeded, want: context.DeadlineExceeded},
 		{name: "decode", page: autotrader.Result{"data": "invalid"}, want: errEnvelope},
-		{name: "cut", page: autotrader.Result{"unknowns": []autotrader.MinutesUnknown{{Field: "data", Reason: "incomplete_evidence"}}}, want: ErrIncomplete},
-		{name: "failed", page: autotrader.Result{"unknowns": []autotrader.MinutesUnknown{{Field: "data", Reason: "upstream_error"}}}, want: errData},
-		{name: "page limit", page: autotrader.Result{"next_cursor": "next"}, want: ErrPageLimit},
+		{name: "cut", page: autotrader.Result{"data": []any{}, "unknowns": []autotrader.MinutesUnknown{{Field: "data", Reason: "incomplete_evidence"}}}, want: ErrIncomplete},
+		{name: "failed", page: autotrader.Result{"data": []any{}, "unknowns": []autotrader.MinutesUnknown{{Field: "data", Reason: "upstream_error"}}}, want: errData},
+		{name: "page limit", page: autotrader.Result{"data": []any{}, "next_cursor": "next"}, want: ErrPageLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -93,5 +93,32 @@ func TestReadUpbitDiscardsEarlierPagesOnCutOrFailure(t *testing.T) {
 				t.Errorf("pages = %d, want %d", calls, wantCalls)
 			}
 		})
+	}
+}
+
+func TestDecodeUpbitRequiresDataAndContinuation(t *testing.T) {
+	for _, result := range []autotrader.Result{
+		{}, {"data": nil}, {"data": []any{}, "truncated": true}, {"data": []any{}, "truncated": true, "next_cursor": ""},
+	} {
+		if _, _, err := decodePage(result); err != errEnvelope {
+			t.Errorf("decode(%v) = %v, want malformed envelope", result, err)
+		}
+	}
+	if _, _, err := decodePage(autotrader.Result{"data": []any{}}); err != nil {
+		t.Fatalf("explicit empty data array: %v", err)
+	}
+}
+
+func TestReadUpbitFiltersHTTPVenues(t *testing.T) {
+	open := time.Unix(60, 0).UTC()
+	venueUpbit, venueBinance := "upbit", "binance"
+	fixture := testBarReader(func(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error) {
+		return autotrader.Result{"data": []autotrader.BarRow{
+			{Time: open, Venue: &venueUpbit}, {Time: open, Venue: &venueBinance}, {Time: open.Add(time.Hour), Venue: &venueBinance},
+		}}, nil
+	})
+	rows, err := ReadUpbit(context.Background(), fixture, "KRW-BTC", "1h", open, open)
+	if err != nil || len(rows) != 1 || rows[0].Venue == nil || *rows[0].Venue != "upbit" {
+		t.Fatalf("Upbit rows = %+v, %v", rows, err)
 	}
 }

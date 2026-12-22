@@ -84,6 +84,15 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 			return nil, nil, nil, err
 		}
 	}
+	postgresCheck := func(context.Context) error { return nil }
+	if db != nil {
+		var err error
+		postgresCheck, err = boardPostgresChecks(ctx, cfg, db.Check, db.CheckUpbitGetBarsReads)
+		if err != nil {
+			db.Close()
+			return nil, nil, nil, err
+		}
+	}
 	if d.Configured() {
 		var err error
 		cache, err = boarddata.NewRedis(d.RedisDSN, d.StreamPrefix, d.KeyPrefix)
@@ -102,15 +111,27 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 			cache.Close()
 		}
 	}
-	postgresCheck := func(context.Context) error { return nil }
-	if db != nil {
-		postgresCheck = db.Check
-	}
 	redisCheck := func(context.Context) error { return nil }
 	if cache != nil {
 		redisCheck = cache.Check
 	}
 	return boardDataHealth(postgresCheck, redisCheck), closeReaders, db, nil
+}
+
+// boardPostgresChecks uses the same board pool for startup and readiness.
+func boardPostgresChecks(ctx context.Context, cfg config.Config, ping, upbitCheck func(context.Context) error) (func(context.Context) error, error) {
+	if cfg.AutoTraderReads != "db" || cfg.PredictionsDSN == "" || cfg.ChartAPI.URL != "" {
+		return ping, nil
+	}
+	if err := upbitCheck(ctx); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		if err := ping(ctx); err != nil {
+			return err
+		}
+		return upbitCheck(ctx)
+	}, nil
 }
 
 // criterionMock is criterion_results' source of mock round trips in both

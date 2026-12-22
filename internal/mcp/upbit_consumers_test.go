@@ -238,13 +238,15 @@ func TestUpbitConsumerGolden(t *testing.T) {
 }
 
 type cappedUpbitStore struct {
-	t *testing.T
+	t     *testing.T
+	calls *int
 }
 
 func (s cappedUpbitStore) ReadGetBars(_ context.Context, q getbars.StoreQuery) (getbars.StoreData, error) {
 	s.t.Helper()
-	if q.TF != "1m" {
-		return getbars.StoreData{}, fmt.Errorf("unexpected timeframe %s", q.TF)
+	(*s.calls)++
+	if q.TF != "1m" || !q.UpbitOnly {
+		return getbars.StoreData{}, fmt.Errorf("expected Upbit-only minute read, got %+v", q)
 	}
 	minutes := int(q.Until.Sub(q.From) / time.Minute)
 	if minutes >= q.Cap {
@@ -263,7 +265,8 @@ func (s cappedUpbitStore) ReadGetBars(_ context.Context, q getbars.StoreQuery) (
 func TestDenseUpbitWindowsStayBelowDirectCaps(t *testing.T) {
 	ctx := context.Background()
 	end := planOpen.Truncate(4 * time.Hour)
-	reader := getbars.Reader{Store: cappedUpbitStore{t: t}, Now: func() time.Time { return end.AddDate(0, 0, 1) }}
+	calls := 0
+	reader := getbars.Reader{Store: cappedUpbitStore{t: t, calls: &calls}, Now: func() time.Time { return end.AddDate(0, 0, 1) }}
 	found, _, err := storedUpbitBars(ctx, reader, "KRW-BTC", "4h", 4*time.Hour, end, 500)
 	if err != nil {
 		t.Fatal(err)
@@ -290,11 +293,12 @@ func TestDenseUpbitWindowsStayBelowDirectCaps(t *testing.T) {
 		}
 	}
 
-	// A dense three-day minute window needs a ninth page.
+	// A dense minute window must come from one direct snapshot.
+	calls = 0
 	day := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	rows, err := getbars.ReadUpbit(ctx, reader, "KRW-BTC", "1m", day, day.AddDate(0, 0, 2))
-	if err != nil || len(rows) != 3*24*60 {
-		t.Fatalf("3-day 1m lookup = %d bars, %v", len(rows), err)
+	if err != nil || len(rows) != 3*24*60 || calls != 1 {
+		t.Fatalf("3-day 1m lookup = %d bars from %d reads, %v", len(rows), calls, err)
 	}
 }
 
@@ -338,6 +342,54 @@ func TestUpbitPlanReadHonorsLiveReserve(t *testing.T) {
 			var snapshot plancontext.Snapshot
 			if err := json.Unmarshal(store.inserts[0].Context, &snapshot); err != nil || snapshot.Volume.Unavailable != plancontext.ReasonNoBars {
 				t.Errorf("recorded context = %s, error = %v", store.inserts[0].Context, err)
+			}
+		})
+	}
+}
+
+type retryQuizReveal struct {
+	writes int
+	bar    predictions.QuizBar
+}
+
+func (s *retryQuizReveal) RevealQuizQuestion(ctx context.Context, _ int64) (predictions.QuizDetail, bool, error) {
+	if s.writes != 0 {
+		return predictions.QuizDetail{}, false, nil
+	}
+	open := time.Date(2026, 3, 1, 4, 0, 0, 0, time.UTC)
+	bar, err := predictions.BarLookupFromContext(ctx)(ctx, "UPBIT:BTCKRW", "4h", open)
+	if err != nil {
+		return predictions.QuizDetail{}, false, err
+	}
+	// Like firstHits, a successfully read empty range permits the reveal,
+	// writing the outcome as ungraded.
+	s.bar = bar
+	s.writes++
+	return predictions.QuizDetail{}, true, nil
+}
+
+func TestUpbitQuizRevealRetriesAfterCoverageFailure(t *testing.T) {
+	for _, reason := range []string{"upstream_error", "unavailable"} {
+		t.Run(reason, func(t *testing.T) {
+			coverageFailed := true
+			reader := barsFunc(func(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error) {
+				row := upbitRow(time.Date(2026, 3, 1, 4, 0, 0, 0, time.UTC), "100.5", false)
+				result := page(row)
+				if coverageFailed {
+					row["coverage_reason"] = autotrader.CollectionUnproven
+					result["unknowns"] = []autotrader.MinutesUnknown{{Field: "coverage", Reason: reason}}
+				}
+				return result, nil
+			})
+			store := &retryQuizReveal{}
+			_, revealed, err := RevealQuiz(context.Background(), store, reader, nil, nil, 1)
+			if err == nil || revealed || store.writes != 0 {
+				t.Fatalf("failed coverage: revealed=%v writes=%d error=%v", revealed, store.writes, err)
+			}
+			coverageFailed = false
+			_, revealed, err = RevealQuiz(context.Background(), store, reader, nil, nil, 1)
+			if err != nil || !revealed || store.writes != 1 || store.bar.Low != "99" || store.bar.High != "101" {
+				t.Fatalf("recovered coverage: revealed=%v writes=%d bar=%+v error=%v", revealed, store.writes, store.bar, err)
 			}
 		})
 	}

@@ -53,6 +53,7 @@ type StoreQuery struct {
 	Market, Symbol, TF string
 	From, Until        time.Time
 	Cap                int
+	UpbitOnly          bool
 	NeedEarliest       bool
 	NeedCoverage       bool
 	AsOf               time.Time
@@ -133,7 +134,7 @@ type request struct {
 	symbol, market, normalized, currency, unit string
 	tf                                         string
 	from, to                                   time.Time
-	explicitMarket                             bool
+	explicitMarket, upbitOnly                  bool
 	limit                                      int
 	cursor                                     *string
 }

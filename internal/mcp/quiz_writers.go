@@ -145,7 +145,15 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 func storedQuizBars(ctx context.Context, retro GetBarsReader, klines KlineReader, sym chartSymbol, sourceTF string, sourceStep time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, error) {
 	if sym.Exchange == "UPBIT" {
 		bars, _, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, cutoff, count)
-		return bars, err
+		if err != nil {
+			return nil, err
+		}
+		for open := cutoff.Add(-time.Duration(count) * sourceStep); open.Before(cutoff); open = open.Add(sourceStep) {
+			if bars[open.UTC()].coverageReadFailed {
+				return nil, toolErr(codeUpstream, "stored quiz bars could not be read")
+			}
+		}
+		return bars, nil
 	}
 	rows, err := klines.ClosedUntil(ctx, sym.Ticker, sourceTF, cutoff, count)
 	if err != nil {
