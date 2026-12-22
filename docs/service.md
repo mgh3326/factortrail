@@ -21,7 +21,7 @@ that `go build` records is used, and `unknown` when neither exists.
 | Route | Authentication | Purpose |
 | --- | --- | --- |
 | `/mcp` | Cloudflare Access assertion | MCP over stateless Streamable HTTP, server name `Factortrail` |
-| `/healthz` | none | `GET` returns `200` with an empty body |
+| `/healthz` | none | `GET` returns `200` with an empty body; in `retro` `db` mode, `503` when the [database read check](#get_bars-직접-읽기-autotrader_reads) fails |
 
 Every other path is `404`. The process binds `127.0.0.1:8820` unless told
 otherwise. It makes no outbound call except the Access key-set (JWKS) fetch,
@@ -1280,9 +1280,10 @@ is kept and `null` stays `null`.
    권한은 `db` 모드로 기동할 때
    [get_bars 읽기 점검](#get_bars-직접-읽기-autotrader_reads)이 확인합니다.
 4. 점검이 통과하면 retro 서비스의 소스를 `db`로 전환하고 `GET /healthz`의
-   빈 200 응답을 확인합니다. DB mock reader가 활성화된 동안 동시 요청은
-   최대 3초 동안 검사 하나를 공유하고, 완료된 성공 또는 실패 결과는 30초 동안
-   재사용합니다. 점검에 실패하면 빈 503을 반환합니다. HTTP로 롤백하면 기존의
+   빈 200 응답을 확인합니다. `db` 모드에서는 동시 요청이 최대 3초 동안 검사
+   하나를 공유하고, 완료된 성공 또는 실패 결과는 30초 동안 재사용합니다. 검사
+   대상은 저장 차트 DSN의 `get_bars` 읽기와, DB mock reader가 활성화된 경우
+   모의 읽기입니다. 점검에 실패하면 빈 503을 반환합니다. HTTP로 롤백하면 기존의
    빈 200 응답으로 돌아갑니다.
 
 ### 실시간 보유 종목
