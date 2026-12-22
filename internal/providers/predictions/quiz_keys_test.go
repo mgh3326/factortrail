@@ -236,6 +236,28 @@ func TestFirstHitDeclaration(t *testing.T) {
 	}
 }
 
+// TestLiveOutcomeKeyValidatesFirstHit: a live question's key may leave the
+// direction out, but a first_hit that is given is still one of quizFirstHits.
+func TestLiveOutcomeKeyValidatesFirstHit(t *testing.T) {
+	q := testQuiz(quizItem("channel", QuizOutcomeGuess, `{"first_hit":"bananas"}`))
+	q.Mode = QuizLive
+	if _, err := q.Normalized(); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "first_hit must be target, stop or none") {
+		t.Errorf("live key with first_hit bananas: err = %v, want invalid naming first_hit", err)
+	}
+	for _, tc := range []struct{ key, want string }{
+		{`{"first_hit":"target"}`, `{"first_hit":"target"}`},
+		{`{}`, `{}`},
+		{`{"first_hit":""}`, `{}`},
+	} {
+		q := testQuiz(quizItem("channel", QuizOutcomeGuess, tc.key))
+		q.Mode = QuizLive
+		out, err := q.Normalized()
+		if err != nil || string(out.Items[0].AnswerKey) != tc.want {
+			t.Errorf("live key %s = %s, %v, want %s", tc.key, out.Items[0].AnswerKey, err, tc.want)
+		}
+	}
+}
+
 // TestFirstHitAskedFromTheItem: the answer form asks for first_hit when the
 // item declares it, even when the key holds no first_hit yet.
 func TestFirstHitAskedFromTheItem(t *testing.T) {

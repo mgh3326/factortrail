@@ -183,3 +183,35 @@ func TestQuizAnchorRulesOnEveryPath(t *testing.T) {
 		}
 	}
 }
+
+// TestIdentifyKeyAnchorClosedBarOnAroundTheClockMarkets: on BINANCE and UPBIT
+// an identify key anchor must be on a bar that has closed by cutoff_at; other
+// exchanges keep the open-before-cutoff rule.
+func TestIdentifyKeyAnchorClosedBarOnAroundTheClockMarkets(t *testing.T) {
+	utc := time.UTC
+	kst := time.FixedZone("KST", 9*3600)
+	cases := []struct {
+		name   string
+		symbol string
+		cutoff time.Time
+		anchor string
+		wantOK bool
+	}{
+		{"BINANCE open bar refused", "BINANCE:BTCUSDT", time.Date(2026, 3, 2, 10, 30, 0, 0, utc), "2026-03-02T10:00:00Z", false},
+		{"BINANCE closed bar", "BINANCE:BTCUSDT", time.Date(2026, 3, 2, 10, 30, 0, 0, utc), "2026-03-02T09:00:00Z", true},
+		{"BINANCE bar closes at cutoff", "BINANCE:BTCUSDT", time.Date(2026, 3, 2, 11, 0, 0, 0, utc), "2026-03-02T10:00:00Z", true},
+		{"UPBIT open bar refused", "UPBIT:BTCKRW", time.Date(2026, 3, 2, 10, 30, 0, 0, utc), "2026-03-02T10:00:00Z", false},
+		{"KRX session bar before cutoff", "KRX:005930", time.Date(2026, 3, 2, 15, 30, 0, 0, kst), "2026-03-02T15:00:00+09:00", true},
+	}
+	for _, tc := range cases {
+		q := testQuiz(quizItem("order_block", QuizIdentify, `{"concept":"order_block","anchors":[{"bar_open_at":"`+tc.anchor+`"}]}`))
+		q.Symbol, q.TF, q.CutoffAt = tc.symbol, "1h", tc.cutoff
+		_, err := q.Normalized()
+		if tc.wantOK && err != nil {
+			t.Errorf("%s: accepted anchor refused: %v", tc.name, err)
+		}
+		if !tc.wantOK && (!errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "closed by cutoff_at")) {
+			t.Errorf("%s: err = %v, want invalid saying the bar must have closed by cutoff_at", tc.name, err)
+		}
+	}
+}
