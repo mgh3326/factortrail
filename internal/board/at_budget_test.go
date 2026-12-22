@@ -93,6 +93,12 @@ func TestBudgetedReadSharesOneRunPerKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	budgetedRead(ctx, memo, "shared", fetch)
+	memo.mu.Lock()
+	flight := memo.flights["shared"]
+	memo.mu.Unlock()
+	if flight == nil {
+		t.Fatal("read never started")
+	}
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -105,10 +111,10 @@ func TestBudgetedReadSharesOneRunPerKey(t *testing.T) {
 		t.Fatalf("fetch ran %d times while one read was pending, want 1", got)
 	}
 	memo.mu.Lock()
-	flight := memo.flights["shared"]
+	currentFlight := memo.flights["shared"]
 	memo.mu.Unlock()
-	if flight == nil {
-		t.Fatal("read finished before release")
+	if currentFlight != flight {
+		t.Fatal("same-key read started a new flight while the first read was pending")
 	}
 	close(release)
 	select {
