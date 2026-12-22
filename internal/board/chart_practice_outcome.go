@@ -168,6 +168,10 @@ func observePracticeContacts(row predictions.PracticeRow, bars []chartBar, cutof
 			return result
 		}
 	}
+	if n < row.Deadline && practiceDeadlineClosed(row, bars[start], cutoff) {
+		result.Result.Key = "unavailable"
+		return result
+	}
 	if n > 0 {
 		if deepest.Key == "not_reached" {
 			deepest.At = after[n-1].At
@@ -192,10 +196,22 @@ func practiceWindow(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 	for n < len(after) && n < row.Deadline && !after[n].End.After(cutoff) {
 		n++
 	}
-	if n < row.Deadline && !onDemand {
+	if n < row.Deadline && !onDemand && !practiceDeadlineClosed(row, bars[start], cutoff) {
 		return 0, 0, practiceEvent{Key: "pending"}
 	}
 	return start, n, practiceEvent{}
+}
+
+func practiceDeadlineClosed(row predictions.PracticeRow, anchor chartBar, cutoff time.Time) bool {
+	step := chartMarketStep(row.Market, row.TF)
+	if step <= 0 || row.Deadline < 1 || anchor.End.IsZero() {
+		return false
+	}
+	if row.Market == "kr" || row.Market == "us" {
+		_, closed := practiceEquityDeadlineEnd(row.Market, anchor.At, cutoff, step, row.Deadline)
+		return closed
+	}
+	return !anchor.End.Add(time.Duration(row.Deadline) * step).After(cutoff)
 }
 
 func observePracticeCup(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) practiceOutcome {
@@ -247,6 +263,10 @@ func observePracticeCup(row predictions.PracticeRow, bars []chartBar, cutoff tim
 			cup.Retest.close("deadline_exit", bar.At, closePrice, risk)
 			return finish("deadline_exit", bar.At)
 		}
+	}
+	if practiceDeadlineClosed(row, bars[start], cutoff) {
+		out.Result.Key = "unavailable"
+		return out
 	}
 	out.Result.Key = "pending"
 	out.Provisional = n > 0

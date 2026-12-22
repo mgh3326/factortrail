@@ -108,6 +108,15 @@ func observePracticeDouble(row predictions.PracticeRow, bars []chartBar, cutoff 
 		}
 	}
 
+	// A breakout can keep the retest open beyond the original deadline.
+	needed := row.Deadline
+	if breakout >= start && result.Retest.Fill.Key == "" {
+		needed = max(needed, breakout-start+chartseries.DoubleRetestBars)
+	}
+	window.Deadline = needed
+	if n < needed && practiceDeadlineClosed(window, bars[start], cutoff) {
+		return result, practiceEvent{Key: "unavailable"}
+	}
 	return result, practiceEvent{Key: "pending"}
 }
 

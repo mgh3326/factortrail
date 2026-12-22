@@ -49,6 +49,8 @@ func Evaluate(ctx context.Context, klines Klines, row predictions.TopDownPractic
 		out.Event, out.Reason = "unknown", "a bar in the observation window is missing or incomplete"
 		if o.Event.At.IsZero() {
 			out.Reason = "the trigger bar is missing from the exchange's bars"
+		} else if len(bars) > 0 && !o.Event.At.Before(bars[len(bars)-1].End) {
+			out.Reason = "bars of the observation window are missing"
 		}
 	case "pending":
 		if !ObservationEnd(row).After(now) {

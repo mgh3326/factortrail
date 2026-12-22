@@ -225,6 +225,9 @@ func observePracticeChannel(row predictions.PracticeRow, bars []chartBar, cutoff
 			out.Event = practiceEvent{Key: "channel_hold", At: bar.At}
 		}
 	}
+	if out.Event.Key == "pending" && practiceDeadlineClosed(row, bars[start], cutoff) {
+		out.Event.Key = "unavailable"
+	}
 	return out
 }
 

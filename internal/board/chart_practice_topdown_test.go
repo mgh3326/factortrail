@@ -21,6 +21,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 type topDownMemory struct {
@@ -455,5 +456,60 @@ func TestTopDownJournalShowsPracticePlatform(t *testing.T) {
 	requireText(t, page, "플랫폼 tradingview_paper", "older row", "tagged row")
 	if got := strings.Count(page, "플랫폼 "); got != 1 {
 		t.Fatalf("platform labels = %d, want one for the tagged row", got)
+	}
+}
+
+type topDownJournalKlines struct {
+	indicatorBinanceSource
+	shared, history []binancepublic.Kline
+	historyReads    int
+}
+
+func (s *topDownJournalKlines) ClosedUntil(_ context.Context, _, tf string, _ time.Time, count int) ([]binancepublic.Kline, error) {
+	if tf != "1h" {
+		return nil, nil
+	}
+	if count == 5 {
+		s.historyReads++
+		return s.history, nil
+	}
+	return s.shared, nil
+}
+
+func TestTopDownJournalReadsClosedDeadlineHistory(t *testing.T) {
+	row := tdTestRow()
+	row.ID, row.OwnerEmail = 1, "op@example.com"
+	end := topdown.ObservationEnd(row)
+	klines := func(bars ...chartBar) []binancepublic.Kline {
+		var out []binancepublic.Kline
+		for _, b := range bars {
+			out = append(out, binancepublic.Kline{Open: b.At, Close: b.End, O: b.OpenS, H: b.HighS, L: b.LowS, C: b.CloseS})
+		}
+		return out
+	}
+	bars := klines(tdTestBar(0, "102", "104", "100", "103"), tdTestBar(1, "103", "104", "102", "103"),
+		tdTestBar(2, "103", "104", "102", "103"), tdTestBar(3, "103", "104", "102", "103"), tdTestBar(4, "98", "100", "97", "99"))
+	for _, tc := range []struct {
+		name    string
+		now     time.Time
+		history []binancepublic.Kline
+		reads   int
+		want    string
+	}{
+		{"closed deadline", end, bars, 1, "stopped"},
+		{"open deadline", end.Add(-time.Hour), bars, 0, "pending"},
+		{"internal gap", end, append(append([]binancepublic.Kline(nil), bars[:2]...), bars[3:]...), 1, "unavailable"},
+		{"missing deadline candle", end, bars[:4], 1, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &topDownJournalKlines{shared: bars[:2], history: tc.history}
+			s := server{binance: source}
+			mem := &topDownMemory{plans: []predictions.TopDownPracticeRow{row}}
+			v := chartView{Market: row.Market, Symbol: row.Symbol, TopDown: &topDownView{}}
+			s.loadTopDownJournal(context.Background(), mem, &v, row.OwnerEmail, tc.now, "other")
+			if source.historyReads != tc.reads || len(v.TopDown.Records) != 1 || v.TopDown.Records[0].Result.Key != tc.want {
+				t.Fatalf("history reads = %d, records = %+v, want %d reads and %s", source.historyReads, v.TopDown.Records, tc.reads, tc.want)
+			}
+		})
 	}
 }

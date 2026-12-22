@@ -262,6 +262,9 @@ func rrPracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (
 			return "목표", row.RRTarget
 		}
 	}
+	if count < row.Deadline && practiceDeadlineClosed(row, bars[start], nowFunc()) {
+		return "자료 부족", ""
+	}
 	return "진행 중", ""
 }
 

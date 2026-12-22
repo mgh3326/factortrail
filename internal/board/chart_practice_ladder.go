@@ -54,8 +54,8 @@ func practiceUsesLadder(kind string) bool {
 }
 
 func observePracticeLadder(row predictions.PracticeRow, bars []chartBar, cutoff time.Time, onDemand bool) *practiceLadderOutcome {
-	_, n, event := practiceWindow(row, bars, cutoff, onDemand)
-	if event.Key != "" || n == 0 {
+	start, n, event := practiceWindow(row, bars, cutoff, onDemand)
+	if event.Key != "" || n == 0 && !practiceDeadlineClosed(row, bars[start], cutoff) {
 		return nil
 	}
 	progress := observePracticeLadderProgress(row, bars, cutoff)
@@ -221,6 +221,9 @@ func observePracticeLadderProgress(row predictions.PracticeRow, bars []chartBar,
 		}
 	}
 	out.Result = practiceEvent{Key: "pending"}
+	if practiceDeadlineClosed(row, bars[start], cutoff) {
+		out.Result.Key = "unavailable"
+	}
 	return out
 }
 
