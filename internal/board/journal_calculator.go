@@ -143,6 +143,20 @@ func journalEntryPlan(in journalSizingInput, stop *big.Rat) (sizingPlan, error) 
 	return plan, nil
 }
 
+// eligibleBound returns the lowest price for a long plan and the highest for a short plan.
+func (p sizingPlan) eligibleBound(filledOnly bool) *big.Rat {
+	var bound *big.Rat
+	for _, level := range p.levels {
+		if filledOnly && !level.filled {
+			continue
+		}
+		if bound == nil || (p.direction > 0 && level.price.Cmp(bound) < 0) || (p.direction < 0 && level.price.Cmp(bound) > 0) {
+			bound = level.price
+		}
+	}
+	return bound
+}
+
 func (p sizingPlan) amounts(budget, account *big.Rat, filledOnly bool) (journalSizingAmounts, *big.Rat) {
 	// Allocate the entire budget before selecting the filled levels.
 	perWeight := new(big.Rat).Quo(budget, &p.weightedDistance)
@@ -210,8 +224,11 @@ func calculateJournalSizing(in journalSizingInput) (journalSizingResult, error) 
 		Loss:                 rrText(budget), Average: rrText(entry), RiskWarning: boardRiskNote(percent),
 	}
 	var distance big.Rat
+	var entryBound *big.Rat
 	if entry != nil {
 		distance.Sub(entry, stop)
+	} else {
+		entryBound = plan.eligibleBound(in.FilledOnly)
 	}
 	var weights, blended big.Rat
 	for _, target := range in.Targets {
@@ -225,6 +242,10 @@ func calculateJournalSizing(in journalSizingInput) (journalSizingResult, error) 
 		}
 		weights.Add(&weights, weight)
 		if entry == nil {
+			if entryBound != nil &&
+				((plan.direction > 0 && price.Cmp(entryBound) <= 0) || (plan.direction < 0 && price.Cmp(entryBound) >= 0)) {
+				return journalSizingResult{}, errors.New("목표가는 진입가 기준 손절가 반대편에 있어야 합니다.")
+			}
 			continue
 		}
 		ratio := new(big.Rat).Quo(new(big.Rat).Sub(price, entry), &distance)
