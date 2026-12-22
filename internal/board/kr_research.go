@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,7 @@ func WithKRSessionCalendar(calendar KRSessionCalendar) Option {
 }
 
 type marketRankRow struct {
+	Rank                 int
 	Market, Symbol, Name string
 	Change, Value, Cap   string
 	ChangeNumber         float64
@@ -129,7 +131,16 @@ func buildMarketSnapshotView(data autotrader.KRMarketSnapshot) marketSnapshotVie
 		}
 	}
 	view.Unavailable = len(view.Rows) == 0
-	sort.Slice(view.Rows, func(i, j int) bool { return view.Rows[i].Symbol < view.Rows[j].Symbol })
+	// Highest change rate first; a tie goes to the lower symbol.
+	sort.Slice(view.Rows, func(i, j int) bool {
+		if view.Rows[i].ChangeNumber != view.Rows[j].ChangeNumber {
+			return view.Rows[i].ChangeNumber > view.Rows[j].ChangeNumber
+		}
+		return view.Rows[i].Symbol < view.Rows[j].Symbol
+	})
+	for i := range view.Rows {
+		view.Rows[i].Rank = i + 1
+	}
 	return view
 }
 
@@ -218,6 +229,10 @@ type krAnalysisPage struct {
 	BenchmarkProvider, BenchmarkPreset, BenchmarkError        string
 	BenchmarkConflict, BenchmarkUnavailable                   string
 	Benchmark                                                 *krBenchmarkView
+
+	// ReceiptError says the run ID in the URL could not be read (hk 9881).
+	ReceiptError bool
+	RunID        string
 }
 
 type krBenchmarkDiffView struct{ Symbol, Reason string }
@@ -289,6 +304,8 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 	if id := r.URL.Query().Get("run_id"); id != "" && autotrader.ValidRunID(id) && s.krResearch != nil {
 		if receipt, err := s.krResearch.RunStatus(ctx, id); err == nil {
 			page.Receipt, page.RequestKind = &receipt, r.URL.Query().Get("kind")
+		} else {
+			page.ReceiptError, page.RunID = true, id
 		}
 	}
 	if s.krResearch == nil {
@@ -471,7 +488,7 @@ func missReasonLabel(reason string) string {
 
 func (p *krAnalysisPage) readScreenerRun(raw json.RawMessage) {
 	var run krRunWire
-	if json.Unmarshal(raw, &run) != nil {
+	if decodeKeepingNumbers(raw, &run) != nil {
 		return
 	}
 	p.ScreenerStatus = run.Status
@@ -495,7 +512,7 @@ func (p *krAnalysisPage) readScreenerRun(raw json.RawMessage) {
 				view.Metrics = append(view.Metrics, krMetricView{Value: "계산 불가"})
 				continue
 			}
-			view.Metrics = append(view.Metrics, krMetricView{Value: fmt.Sprint(value)})
+			view.Metrics = append(view.Metrics, krMetricView{Value: displayValue(value)})
 		}
 		p.ScreenerRows = append(p.ScreenerRows, view)
 	}
@@ -503,7 +520,7 @@ func (p *krAnalysisPage) readScreenerRun(raw json.RawMessage) {
 
 func (p *krAnalysisPage) readGradeRun(raw json.RawMessage) {
 	var run krGradeWire
-	if json.Unmarshal(raw, &run) != nil {
+	if decodeKeepingNumbers(raw, &run) != nil {
 		return
 	}
 	p.GradeRunID, p.GradeCutoff = run.ID, run.Cutoff
@@ -522,7 +539,7 @@ func (p *krAnalysisPage) readGradeRun(raw json.RawMessage) {
 				view.Points = append(view.Points, krMetricView{Key: key, Name: metricName(key), Value: "—"})
 				continue
 			}
-			view.Points = append(view.Points, krMetricView{Key: key, Name: metricName(key), Value: fmt.Sprint(value)})
+			view.Points = append(view.Points, krMetricView{Key: key, Name: metricName(key), Value: displayValue(value)})
 		}
 		p.GradeRows = append(p.GradeRows, view)
 	}
@@ -531,7 +548,7 @@ func (p *krAnalysisPage) readGradeRun(raw json.RawMessage) {
 func (p *krAnalysisPage) readTemperatures(raw []json.RawMessage) {
 	for _, entry := range raw {
 		var values map[string]any
-		if json.Unmarshal(entry, &values) != nil {
+		if decodeKeepingNumbers(entry, &values) != nil {
 			continue
 		}
 		p.Temperatures = append(p.Temperatures, krTemperatureView{
@@ -567,13 +584,7 @@ func (s server) krAnalysisRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "선택한 기준일은 오늘 이전이어야 합니다.", http.StatusBadRequest)
 		return
 	}
-	if s.krSessionCalendar == nil {
-		http.Error(w, "KRX 거래 일정을 확인할 수 없습니다.", http.StatusServiceUnavailable)
-		return
-	}
-	isSession, calendarErr := s.krSessionCalendar.IsKRXSession(r.Context(), day)
-	if calendarErr != nil || !isSession {
-		http.Error(w, "선택한 기준일은 KRX 거래 세션이 아닙니다.", http.StatusBadRequest)
+	if !s.requireKRSession(w, r, day) {
 		return
 	}
 	path := ""
@@ -595,13 +606,12 @@ func (s server) krAnalysisRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	receipts, err := s.krResearch.RequestRun(r.Context(), path, body)
-	if err != nil || len(receipts.Runs) == 0 {
-		http.Error(w, "분석 실행을 요청하지 못했습니다. 잠시 후 다시 시도해 주세요.", http.StatusBadGateway)
-		return
+	var receipt autotrader.KRRunReceipt
+	if err == nil && len(receipts.Runs) > 0 {
+		receipt = receipts.Runs[0]
 	}
-	receipt := receipts.Runs[0]
-	if receipt.RunID == "" || !autotrader.ValidRunID(receipt.RunID) {
-		http.Error(w, "분석 실행 확인 정보를 받지 못했습니다.", http.StatusBadGateway)
+	if err != nil || receipt.RunID == "" || !autotrader.ValidRunID(receipt.RunID) {
+		http.Error(w, krRunRequestFailedText, http.StatusBadGateway)
 		return
 	}
 	query := url.Values{"date": {day}, "run_id": {receipt.RunID}, "kind": {kind}}
@@ -640,13 +650,7 @@ func (s server) krAnalysisBenchmark(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "선택한 기준일은 오늘 이전이어야 합니다.", http.StatusBadRequest)
 		return
 	}
-	if s.krSessionCalendar == nil {
-		http.Error(w, "KRX 거래 일정을 확인할 수 없습니다.", http.StatusServiceUnavailable)
-		return
-	}
-	isSession, calendarErr := s.krSessionCalendar.IsKRXSession(r.Context(), day)
-	if calendarErr != nil || !isSession {
-		http.Error(w, "선택한 기준일은 KRX 거래 세션이 아닙니다.", http.StatusBadRequest)
+	if !s.requireKRSession(w, r, day) {
 		return
 	}
 	if _, err := s.krResearch.CaptureBenchmark(r.Context(), provider, preset, day); err != nil {
@@ -678,6 +682,32 @@ func (s server) krAnalysisStatus(w http.ResponseWriter, r *http.Request) {
 		Status string `json:"status"`
 	}{receipt.Status})
 }
+
+// requireKRSession checks that day is a KRX session before a run or capture is
+// sent. A lookup that fails is 503, and nothing upstream is called; a day that
+// is not a session is 400 (hk 9881).
+func (s server) requireKRSession(w http.ResponseWriter, r *http.Request, day string) bool {
+	if s.krSessionCalendar == nil {
+		http.Error(w, krCalendarUnavailableText, http.StatusServiceUnavailable)
+		return false
+	}
+	isSession, err := s.krSessionCalendar.IsKRXSession(r.Context(), day)
+	if err != nil {
+		http.Error(w, krCalendarUnavailableText, http.StatusServiceUnavailable)
+		return false
+	}
+	if !isSession {
+		http.Error(w, "선택한 기준일은 KRX 거래 세션이 아닙니다.", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+const krCalendarUnavailableText = "KRX 거래 일정을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."
+
+// krRunRequestFailedText tells the operator a run may have been accepted, so
+// the stored results come first (hk 9881).
+const krRunRequestFailedText = "실행 요청 결과를 확인하지 못했습니다. 이미 접수되었을 수 있으니 저장된 결과를 먼저 확인한 뒤 다시 요청해 주세요."
 
 func validKRDate(value string) bool {
 	_, err := time.Parse(time.DateOnly, value)
@@ -788,7 +818,7 @@ func gradeLabel(letters map[string]any) string {
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, key := range keys {
-		parts = append(parts, metricName(key)+" "+fmt.Sprint(letters[key]))
+		parts = append(parts, metricName(key)+" "+displayValue(letters[key]))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -797,7 +827,62 @@ func anyString(value any) string {
 	if value == nil {
 		return "—"
 	}
+	return displayValue(value)
+}
+
+// decodeKeepingNumbers decodes JSON with numbers kept as their literal text,
+// so a value prints with the digits AT sent (hk 9881).
+func decodeKeepingNumbers(raw []byte, v any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return decoder.Decode(v)
+}
+
+// displayValue writes a decoded JSON value: a number as its digits, an exponent
+// written out in full, and anything else as fmt prints it.
+func displayValue(value any) string {
+	if n, ok := value.(json.Number); ok {
+		return plainNumber(n.String())
+	}
 	return fmt.Sprint(value)
+}
+
+// plainNumber writes a JSON number literal without an exponent: 1e6 becomes
+// 1000000, and a literal without one keeps the digits it was sent with.
+func plainNumber(literal string) string {
+	sign := ""
+	if strings.HasPrefix(literal, "-") {
+		sign, literal = "-", literal[1:]
+	}
+	mantissa, exponent := literal, 0
+	if i := strings.IndexAny(literal, "eE"); i >= 0 {
+		e, err := strconv.Atoi(literal[i+1:])
+		if err != nil {
+			return sign + literal
+		}
+		mantissa, exponent = literal[:i], e
+	}
+	intPart, fracPart, _ := strings.Cut(mantissa, ".")
+	digits := intPart + fracPart
+	if strings.Trim(digits, "0") == "" {
+		if exponent != 0 {
+			return sign + "0"
+		}
+		return sign + literal
+	}
+	point := len(intPart) + exponent
+	for len(digits) > 1 && digits[0] == '0' {
+		digits = digits[1:]
+		point--
+	}
+	switch {
+	case point <= 0:
+		return sign + "0." + strings.Repeat("0", -point) + digits
+	case point >= len(digits):
+		return sign + digits + strings.Repeat("0", point-len(digits))
+	default:
+		return sign + digits[:point] + "." + digits[point:]
+	}
 }
 
 func screenerStatus(status string) string {

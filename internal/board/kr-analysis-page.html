@@ -72,7 +72,7 @@
   {{else}}<div class="empty" role="status">저장된 시장 온도 결과가 없습니다.</div>{{end}}
 </section>
 <div id="analysis-request-state" aria-live="polite">
-{{if .Receipt}}<div class="empty" role="status" data-run-id="{{.Receipt.RunID}}" data-pending="{{if eq .Receipt.Status "pending"}}true{{else}}false{{end}}" data-status-url="/kr-analysis/status?run_id={{.Receipt.RunID}}" data-reload-url="/kr-analysis?date={{.Date}}{{if .Preset}}&preset={{.Preset}}{{end}}&run_id={{.Receipt.RunID}}&kind={{.RequestKind}}">{{if eq .Receipt.Status "pending"}}분석 실행 중입니다. 완료를 확인하고 있습니다.{{else if eq .Receipt.Status "computed"}}분석 결과가 저장되었습니다.{{else if eq .Receipt.Status "not_computable"}}필요한 입력이 부족해 계산할 수 없습니다.{{else if eq .Receipt.Status "failed"}}분석 실행에 실패했습니다. 기존 저장 결과는 유지됩니다.{{else}}실행 상태: {{.Receipt.Status}}{{end}}</div>{{end}}
+{{if .Receipt}}<div class="empty" role="status" data-run-id="{{.Receipt.RunID}}" data-pending="{{if eq .Receipt.Status "pending"}}true{{else}}false{{end}}" data-status-url="/kr-analysis/status?run_id={{.Receipt.RunID}}" data-reload-url="/kr-analysis?date={{.Date}}{{if .Preset}}&preset={{.Preset}}{{end}}&run_id={{.Receipt.RunID}}&kind={{.RequestKind}}">{{if eq .Receipt.Status "pending"}}분석 실행 중입니다. 완료를 확인하고 있습니다.{{else if eq .Receipt.Status "computed"}}분석 결과가 저장되었습니다.{{else if eq .Receipt.Status "not_computable"}}필요한 입력이 부족해 계산할 수 없습니다.{{else if eq .Receipt.Status "failed"}}분석 실행에 실패했습니다. 기존 저장 결과는 유지됩니다.{{else}}실행 상태: {{.Receipt.Status}}{{end}}</div>{{else if .ReceiptError}}<div class="empty" role="alert">실행 상태를 확인하지 못했습니다. 새로고침해 주세요. · 실행 {{.RunID}}</div>{{end}}
 </div>
 {{end}}
 <script defer src="{{asset "kr-research.js"}}"></script>
@@ -87,6 +87,6 @@
   {{if .Partial}}<p class="empty" role="alert">일부 시장 자료만 수집되어 순위가 부분적으로 표시됩니다.</p>{{else if not .HasStatus}}<p class="empty" role="alert">시장별 수집 상태를 확인할 수 없어 순위 범위가 불확실합니다.</p>{{end}}
   {{range .Markets}}<p class="muted">{{.Market}} 수집 상태 {{.Status}} · 원천 행 {{.RowCount}} · 순위 전달 {{.Received}}종목{{if .Reason}} · {{.Reason}}{{end}}</p>{{end}}
   <div class="switch" role="group" aria-label="순위 정렬"><button type="button" data-rank-sort="change">등락률 순</button><button type="button" data-rank-sort="value">거래대금 순</button><button type="button" data-rank-sort="cap">시가총액 순</button></div>
-  <div class="movers-scroll"><table class="movers-table" data-market-ranking><thead><tr><th>순위</th><th>시장</th><th>종목</th><th>등락률</th><th>거래대금</th><th>시가총액</th></tr></thead><tbody>{{range .Rows}}<tr data-change="{{.ChangeNumber}}" data-value="{{.ValueNumber}}" data-cap="{{.CapNumber}}"><td></td><td>{{.Market}}</td><td>{{.Name}} <span class="muted">{{.Symbol}}</span></td><td>{{.Change}}</td><td>{{.Value}}</td><td>{{.Cap}}</td></tr>{{end}}</tbody></table></div>
+  <div class="movers-scroll"><table class="movers-table" data-market-ranking><thead><tr><th>순위</th><th>시장</th><th>종목</th><th>등락률</th><th>거래대금</th><th>시가총액</th></tr></thead><tbody>{{range .Rows}}<tr data-change="{{.ChangeNumber}}" data-value="{{.ValueNumber}}" data-cap="{{.CapNumber}}"><td>{{.Rank}}</td><td>{{.Market}}</td><td>{{.Name}} <span class="muted">{{.Symbol}}</span></td><td>{{.Change}}</td><td>{{.Value}}</td><td>{{.Cap}}</td></tr>{{end}}</tbody></table></div>
 </section>{{end}}
 {{end}}

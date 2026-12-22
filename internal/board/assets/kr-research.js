@@ -47,28 +47,52 @@
 
   const state = document.querySelector("[data-run-id][data-status-url]");
   if (!state || state.dataset.pending !== "true") return;
+  // At most 100 reads, one every 3 s; three failed reads in a row stop the page (hk 9881).
+  const maxReads = 100;
+  const maxFailures = 3;
+  const runNote = " · 실행 " + state.dataset.runId;
   let stopped = false;
+  let reads = 0;
+  let failures = 0;
+  const stop = (text) => {
+    state.textContent = text;
+    state.dataset.pending = "false";
+  };
+  const scheduleNext = () => {
+    if (reads >= maxReads) {
+      stop("아직 실행 중입니다. 새로고침하면 다시 확인합니다." + runNote);
+      return;
+    }
+    window.setTimeout(poll, 3000);
+  };
   const poll = async () => {
     if (stopped) return;
+    reads += 1;
+    let result;
     try {
       const response = await fetch(state.dataset.statusUrl, {redirect: "error"});
       if (!response.ok && response.status !== 202) throw new Error("status");
-      const result = await response.json();
-      if (result.status === "pending") {
-        window.setTimeout(poll, 3000);
+      result = await response.json();
+    } catch {
+      failures += 1;
+      if (failures >= maxFailures) {
+        stop("실행 상태를 확인하지 못했습니다. 페이지를 새로고침해 주세요." + runNote);
         return;
       }
-      if (result.status === "computed") {
-        window.location.assign(state.dataset.reloadUrl);
-      } else if (result.status === "not_computable") {
-        state.textContent = "필요한 입력이 부족해 계산할 수 없습니다.";
-        state.dataset.pending = "false";
-      } else {
-        state.textContent = "분석 실행에 실패했습니다. 기존 저장 결과는 유지됩니다.";
-        state.dataset.pending = "false";
-      }
-    } catch {
-      state.textContent = "실행 상태를 확인하지 못했습니다. 페이지를 새로고침해 주세요.";
+      scheduleNext();
+      return;
+    }
+    failures = 0;
+    if (result.status === "pending") {
+      scheduleNext();
+      return;
+    }
+    if (result.status === "computed") {
+      window.location.assign(state.dataset.reloadUrl);
+    } else if (result.status === "not_computable") {
+      stop("필요한 입력이 부족해 계산할 수 없습니다.");
+    } else {
+      stop("분석 실행에 실패했습니다. 기존 저장 결과는 유지됩니다.");
     }
   };
   window.setTimeout(poll, 3000);
