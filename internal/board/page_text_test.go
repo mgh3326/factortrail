@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	at "github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -148,6 +149,40 @@ func TestPageReaderMarksTruncation(t *testing.T) {
 	small, err := readerFor(t, h).Read(operatorCtx(), "/", "")
 	if err != nil || small.Truncated {
 		t.Fatalf("a page under the cap was truncated: %v %v", small.Truncated, err)
+	}
+}
+
+func TestCapTextWithExistingMarkerAtLimitBoundaries(t *testing.T) {
+	marker := "\n" + TruncatedMarker + "\n"
+	for _, n := range []int{7, 8, 9} {
+		limit := 8
+		input := strings.Repeat("x", n) + marker
+		got, truncated := capText(input, limit, true)
+		if !truncated {
+			t.Errorf("n=%d: truncated=false", n)
+		}
+		if !utf8.ValidString(got) {
+			t.Errorf("n=%d: output is not valid UTF-8", n)
+		}
+		if strings.Count(got, TruncatedMarker) != 1 {
+			t.Errorf("n=%d: marker count = %d, text %q", n, strings.Count(got, TruncatedMarker), got)
+		}
+		if n <= limit && got != input {
+			t.Errorf("n=%d: got %q, want original %q", n, got, input)
+		}
+		if n > limit && !strings.HasSuffix(got, marker) {
+			t.Errorf("n=%d: marker missing from %q", n, got)
+		}
+	}
+
+	text := "abc🙂z"
+	got, truncated := capText(text+marker, 6, true)
+	if !truncated || !utf8.ValidString(got) || strings.Count(got, TruncatedMarker) != 1 {
+		t.Fatalf("multi-byte boundary: truncated=%v valid=%v marker count=%d text=%q", truncated, utf8.ValidString(got), strings.Count(got, TruncatedMarker), got)
+	}
+	plain, plainTruncated := capText("small", 8, false)
+	if plain != "small" || plainTruncated {
+		t.Fatalf("plain text = %q truncated=%v", plain, plainTruncated)
 	}
 }
 
