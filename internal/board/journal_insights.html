@@ -73,13 +73,13 @@
     <tbody>{{range .Setups}}<tr>
       <th scope="row">{{.Tags}}</th><td>{{.RegimeLabel}}</td>
       <td>{{.Candidates}}</td><td>{{.Taken}}</td><td>{{.Skips}}</td><td>{{.Missed}}</td>
-      <td>{{.Wins}}</td><td>{{.Losses}}</td><td>{{.Breakeven}}</td><td>{{.WinRate}}</td>
+      <td>{{.Wins}}</td><td>{{.Losses}}</td><td>{{.Breakeven}}</td><td>{{.WinRate}}{{if .Undecided}} <small>판정 불가 {{.Undecided}}건</small>{{end}}</td>
       <td>{{.AvgR}}</td><td>{{.AvgNetR}}</td><td>{{.AvgReturn}}</td><td>{{.Reliability}}</td>
       <td>{{.RecentR}} <small>순 R {{.RecentKnown}} / {{.RecentCount}}건</small></td><td>{{.EarlierR}} <small>순 R {{.EarlierKnown}} / {{.EarlierCount}}건</small></td>
       <td>{{if .Declining}}최근 하락{{else}}—{{end}}</td>
     </tr>{{end}}</tbody>
   </table></div>
-  <p class="muted chart-note">승률은 승 ÷ (승 + 패 + 본전)입니다. 청산가로 계산한 R이 0.05 이상이면 승, −0.05 이하이면 패, 그 사이는 본전입니다. R을 계산할 수 없으면 순손익(입력값, 비워 두면 청산가로 계산한 값)의 부호로 판정하며, 0이면 본전입니다.</p>{{else}}<p class="muted">표시할 태그 조합이 없습니다. 전체 거래 기록이 5건 이상인 조합을 집계합니다.</p>{{end}}
+  <p class="muted chart-note">승, 패, 본전과 승률은 같은 기준으로 셉니다. 청산가로 계산한 R이 0.05 이상이면 승, −0.05 이하이면 패, 그 사이는 본전입니다. R을 계산할 수 없으면 순손익(입력값, 비워 두면 청산가로 계산한 값)의 부호로 판정하며, 0이면 본전입니다. 승률은 승 ÷ (승 + 패 + 본전)입니다. 청산되었지만 판정할 수 없는 거래는 승, 패, 본전 어디에도 들어가지 않고 승률 옆에 판정 불가 건수로 표시합니다.</p>{{else}}<p class="muted">표시할 태그 조합이 없습니다. 전체 거래 기록이 5건 이상인 조합을 집계합니다.</p>{{end}}
 </section>
 {{if .ShowCycle}}
 <section class="movers">
