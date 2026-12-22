@@ -513,3 +513,87 @@ func TestTopDownJournalReadsClosedDeadlineHistory(t *testing.T) {
 		})
 	}
 }
+
+// topDownWindowKlines serves whole series by cutoff and count, as Binance does,
+// and counts every trigger timeframe read other than the shared window.
+type topDownWindowKlines struct {
+	indicatorBinanceSource
+	series      map[string][]binancepublic.Kline
+	history     func([]binancepublic.Kline) ([]binancepublic.Kline, error)
+	sharedCount int
+	extraReads  int
+}
+
+func (s *topDownWindowKlines) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	rows, err := indicatorBinanceSource{klines: s.series[tf]}.ClosedUntil(ctx, symbol, tf, cutoff, count)
+	if tf == "4h" && count != s.sharedCount {
+		s.extraReads++
+		if s.history != nil {
+			return s.history(rows)
+		}
+	}
+	return rows, err
+}
+
+func TestTopDownJournalReadsOlderTriggerHistory(t *testing.T) {
+	trigger := tdTestRow().TriggerAt
+	series := func(tf string, spike time.Time) []binancepublic.Kline {
+		var out []binancepublic.Kline
+		step := chartMarketStep("binance", tf)
+		for at := trigger.AddDate(0, 0, -30); at.Before(trigger.AddDate(0, 0, 30)); at = at.Add(step) {
+			high := "102"
+			if at.Equal(spike) {
+				high = "108"
+			}
+			out = append(out, binancepublic.Kline{Open: at, Close: at.Add(step), O: "101", H: high, L: "100", C: "101"})
+		}
+		return out
+	}
+	empty := func([]binancepublic.Kline) ([]binancepublic.Kline, error) { return nil, nil }
+	failed := func(rows []binancepublic.Kline) ([]binancepublic.Kline, error) {
+		return rows, errors.New("history read failed")
+	}
+	for _, tc := range []struct {
+		name            string
+		daysAgo, candle int
+		spike           time.Time
+		history         func([]binancepublic.Kline) ([]binancepublic.Kline, error)
+		reads           int
+		result, grade   string
+	}{
+		{"open deadline", 20, 180, time.Time{}, nil, 1, "관찰 중", "일치"},
+		{"open deadline with target reached", 20, 180, trigger.Add(20 * time.Hour), nil, 1, "1·2차 익절", "일치"},
+		{"open deadline in shared window", 2, 180, time.Time{}, nil, 0, "관찰 중", "일치"},
+		{"closed deadline", 20, 4, time.Time{}, nil, 1, "관찰 기한 종료", "일치"},
+		{"empty history", 20, 180, time.Time{}, empty, 1, "봉 자료 부족", "자료 부족"},
+		{"failed history", 20, 180, time.Time{}, failed, 1, "봉 자료 부족", "자료 부족"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := tdTestRow()
+			row.ZoneTF, row.TriggerTF, row.Deadline = "12h", "4h", tc.candle
+			row.HTFTrend, row.OwnerEmail = "range", "op@example.com"
+			source := &topDownWindowKlines{history: tc.history,
+				series:      map[string][]binancepublic.Kline{"4h": series("4h", tc.spike), "1d": series("1d", time.Time{})},
+				sharedCount: topdown.BinanceCount("4h", topdown.MarketDays("binance", "4h"))}
+			nowFunc = func() time.Time { return trigger.AddDate(0, 0, tc.daysAgo) }
+			t.Cleanup(func() { nowFunc = time.Now })
+			mem := &topDownMemory{plans: []predictions.TopDownPracticeRow{row}}
+			h, err := New(&fixture{}, WithBinance(source), WithChartPractice(mem))
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := request(t, withOperator(h, row.OwnerEmail), http.MethodGet,
+				topDownURL("binance", "BTCUSDT", "4h", "journal"), false, http.StatusOK)
+			if source.extraReads != tc.reads {
+				t.Fatalf("history reads = %d, want %d", source.extraReads, tc.reads)
+			}
+			requireText(t, page, "<td>"+tc.result+"<br>", "<br>"+tc.grade+"</td>")
+			mark := `data-top-down-trigger="` + practiceBarTime(chartBar{At: trigger}) + `"`
+			if tc.grade == "자료 부족" {
+				rejectText(t, page, mark, "chart-data")
+			} else {
+				requireText(t, page, mark, "chart-data")
+			}
+		})
+	}
+}

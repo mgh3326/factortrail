@@ -369,7 +369,7 @@ func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeSto
 		in := read(row.TriggerTF, now)
 		trigger, ok := topdown.BarAt(in.bars, row.TriggerAt)
 		deadline := topdown.ObservationEnd(row)
-		if !deadline.After(now) && (!ok || in.bars[len(in.bars)-1].End.Before(deadline)) {
+		if !ok || (!deadline.After(now) && in.bars[len(in.bars)-1].End.Before(deadline)) {
 			history := s.practiceHistory(ctx, predictions.PracticeRow{Market: row.Market, Symbol: row.Symbol,
 				TF: row.TriggerTF, CursorAt: row.TriggerAt, Deadline: row.Deadline}, now)
 			if len(history) > 0 {
