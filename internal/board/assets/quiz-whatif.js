@@ -220,7 +220,7 @@
       root.quizRedraw?.();
     }
 
-    function draw(touched) {
+    function draw(touched, keepRange = false) {
       const v = values();
       const position = judge(side, v);
       const second = position.second;
@@ -239,13 +239,15 @@
       note.textContent = notes.join(' · ');
       note.hidden = !notes.length;
 
-      const range = bounds(seed, v);
+      const range = keepRange ? null : bounds(seed, v);
       for (const row of rows) {
-        row.slider.disabled = !range;
-        if (range) {
-          Object.assign(row.slider, range);
-          const at = clean(row.input.value);
-          row.slider.value = valid(at) ? at : (seed.last || range.min);
+        if (!keepRange) {
+          row.slider.disabled = !range;
+          if (range) {
+            Object.assign(row.slider, range);
+            const at = clean(row.input.value);
+            row.slider.value = valid(at) ? at : (seed.last || range.min);
+          }
         }
         row.list.replaceChildren(...chips(seed, row.name, side, v).map((c) => chipButton(c, clean(row.input.value), seed.draft)));
       }
@@ -260,9 +262,23 @@
         return;
       }
       const row = rows.find((r) => r.slider === e.target);
-      if (row) row.input.value = trim(Number(row.slider.value).toFixed(seed.decimals));
+      if (row) {
+        row.input.value = trim(Number(row.slider.value).toFixed(seed.decimals));
+        draw(true, true);
+        return;
+      }
       if (radios.includes(e.target)) side = e.target.value;
-      if (e.target === balance) account.set(seed.quote, balance.value);
+      if (e.target === balance) {
+        account.set(seed.quote, balance.value);
+        return;
+      }
+      draw(true);
+    });
+
+    panel.addEventListener('change', (e) => {
+      const row = rows.find((r) => r.slider === e.target);
+      if (!row) return;
+      row.input.value = trim(Number(row.slider.value).toFixed(seed.decimals));
       draw(true);
     });
 
