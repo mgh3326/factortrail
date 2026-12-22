@@ -127,6 +127,14 @@ func TestListAndDetailRenderTheSameDerivedPlan(t *testing.T) {
 		"기준 시점 계획", "기준 시점에 확인된 계획 없음")
 }
 
+// A US plan keeps its fractional quantity through planQuantityText.
+func TestPlanQuantityTextKeepsUSFractionalQuantity(t *testing.T) {
+	plan := &at.DerivedLevelPlan{Quantity: new("0.5")}
+	if got := planQuantityText(plan, "us", "buy"); got != "수량 0.5" {
+		t.Fatalf("planQuantityText = %q, want %q", got, "수량 0.5")
+	}
+}
+
 // Acceptance 3: a reduce row keeps its take-profit and stop legs apart from
 // the order price bounds; a long-horizon hold row says 계속 보유 with its
 // reason, thesis state and next review date.

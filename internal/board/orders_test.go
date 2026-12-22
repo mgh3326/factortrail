@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"testing"
@@ -328,5 +329,178 @@ func TestOrdersFirstScreenDefersLedgerReads(t *testing.T) {
 	}
 	if source.liveQuery != nil || source.paperQuery != nil || source.decisionCalls != 0 {
 		t.Fatalf("first screen called order history: live=%v paper=%v decisions=%d", source.liveQuery, source.paperQuery, source.decisionCalls)
+	}
+}
+
+type orderPageLink struct {
+	Text, Href string
+}
+
+func orderPageLinks(t *testing.T, body string) ([]orderPageLink, bool) {
+	t.Helper()
+	const open = `<nav class="order-pages" aria-label="주문·체결 페이지">`
+	start := strings.Index(body, open)
+	if start < 0 {
+		return nil, false
+	}
+	nav := body[start+len(open):]
+	end := strings.Index(nav, "</nav>")
+	if end < 0 {
+		t.Fatal("order-pages nav is not closed")
+	}
+	nav = nav[:end]
+	var links []orderPageLink
+	for nav != "" {
+		if !strings.HasPrefix(nav, `<a href="`) {
+			t.Fatalf("unexpected order-pages markup: %q", nav)
+		}
+		nav = strings.TrimPrefix(nav, `<a href="`)
+		hrefEnd := strings.Index(nav, `">`)
+		if hrefEnd < 0 {
+			t.Fatalf("order-pages link href is not closed: %q", nav)
+		}
+		href := html.UnescapeString(nav[:hrefEnd])
+		nav = nav[hrefEnd+2:]
+		textEnd := strings.Index(nav, "</a>")
+		if textEnd < 0 {
+			t.Fatalf("order-pages link is not closed: %q", nav)
+		}
+		links = append(links, orderPageLink{Text: nav[:textEnd], Href: href})
+		nav = nav[textEnd+len("</a>"):]
+	}
+	return links, true
+}
+
+func paperPagedOrders(t *testing.T, pages int) (*orderHistoryFixture, []string) {
+	t.Helper()
+	source := &orderHistoryFixture{paperPages: map[string]at.Result{}}
+	cursors := make([]string, pages)
+	for page := range pages {
+		if page > 0 {
+			cursors[page] = fmt.Sprintf("page-%d", page)
+		}
+		next := ""
+		if page+1 < pages {
+			next = fmt.Sprintf(`,"next_cursor":"page-%d"`, page+1)
+		}
+		source.paperPages[cursors[page]] = ordersFixtureData(t, fmt.Sprintf(
+			`{"total":%d%s,"data":[{"symbol":"PAGE-%d","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"}]}`,
+			pages, next, page))
+	}
+	return source, cursors
+}
+
+func paperPagePath(cursors []string, page int) string {
+	path := "/orders?detail=1&mode=paper&side=buy&venue=alpaca_paper_crypto"
+	switch {
+	case page == len(cursors)-1:
+	case page == 0:
+		path += "&paper_page=first"
+	default:
+		path += "&cursor=" + cursors[page]
+	}
+	return path
+}
+
+func TestOrdersPaperPageLinksMatchTable(t *testing.T) {
+	const base = "/orders?detail=1&mode=paper&side=buy&venue=alpaca_paper_crypto"
+	oldest := base + "&paper_page=first"
+	cases := []struct {
+		name  string
+		pages int
+		page  int
+		links []orderPageLink
+	}{
+		{"only one page", 1, 0, nil},
+		{"two pages newest", 2, 1, []orderPageLink{{"이전 결과", oldest}}},
+		{"two pages oldest", 2, 0, []orderPageLink{{"최신 결과", base}}},
+		{"four pages newest", 4, 3, []orderPageLink{{"이전 결과", "/orders?cursor=page-2&detail=1&mode=paper&side=buy&venue=alpaca_paper_crypto"}, {"가장 오래된 결과", oldest}}},
+		{"four pages interior", 4, 2, []orderPageLink{{"최신 결과", base}, {"이전 결과", "/orders?cursor=page-1&detail=1&mode=paper&side=buy&venue=alpaca_paper_crypto"}, {"가장 오래된 결과", oldest}}},
+		{"four pages page one", 4, 1, []orderPageLink{{"최신 결과", base}, {"이전 결과", oldest}}},
+		{"four pages oldest", 4, 0, []orderPageLink{{"최신 결과", base}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source, cursors := paperPagedOrders(t, tc.pages)
+			body := request(t, ordersHandler(t, source), "GET", paperPagePath(cursors, tc.page), false, 200)
+			got, found := orderPageLinks(t, body)
+			if found != (len(tc.links) > 0) {
+				t.Fatalf("order-pages nav presence = %v, want %v", found, len(tc.links) > 0)
+			}
+			if len(got) != len(tc.links) {
+				t.Fatalf("order-pages links = %+v, want %+v", got, tc.links)
+			}
+			for i := range tc.links {
+				if got[i] != tc.links[i] {
+					t.Fatalf("order-pages link %d = %+v, want %+v", i, got[i], tc.links[i])
+				}
+			}
+			requireText(t, body, fmt.Sprintf(`<th scope="row">PAGE-%d</th>`, tc.page))
+		})
+	}
+}
+
+func TestOrdersPaperIncompleteWalkLinksUseReadPages(t *testing.T) {
+	const base = "/orders?detail=1&mode=paper&side=buy&venue=alpaca_paper_crypto"
+	row := func(symbol string) string {
+		return fmt.Sprintf(`{"symbol":"%s","mode":"mock","side":"buy","broker_order_bound":true,"lifecycle_state":"submitted","requested_quantity":"1","currency":"USD"}`, symbol)
+	}
+	source := &orderHistoryFixture{paperPages: map[string]at.Result{
+		"":       ordersFixtureData(t, `{"total":2,"next_cursor":"page-1","data":[`+row("PAGE-0")+`]}`),
+		"page-1": ordersFixtureData(t, `{"total":2,"next_cursor":"page-1","data":[`+row("PAGE-1")+`]}`),
+	}}
+	body := request(t, ordersHandler(t, source), "GET", base, false, 200)
+	requireText(t, body, "일부 원장 자료의 조회 범위를 확인할 수 없습니다.", `<th scope="row">PAGE-1</th>`)
+	links, found := orderPageLinks(t, body)
+	if !found {
+		t.Fatal("incomplete paper walk rendered no order-pages nav")
+	}
+	want := []orderPageLink{{"이전 결과", base + "&paper_page=first"}}
+	if len(links) != len(want) || links[0] != want[0] {
+		t.Fatalf("incomplete paper walk links = %+v, want %+v", links, want)
+	}
+	if len(source.paperCursors) != 2 {
+		t.Fatalf("paper walk fetched %d pages, want 2", len(source.paperCursors))
+	}
+}
+
+func TestOrdersPaperFollowsNewestLinkFromOlderPage(t *testing.T) {
+	source, cursors := paperPagedOrders(t, 4)
+	h := ordersHandler(t, source)
+	base := "/orders?detail=1&mode=paper&side=buy&venue=alpaca_paper_crypto"
+	body := request(t, h, "GET", paperPagePath(cursors, 1), false, 200)
+	requireText(t, body, `<th scope="row">PAGE-1</th>`)
+	links, found := orderPageLinks(t, body)
+	if !found {
+		t.Fatal("older page has no order-pages nav")
+	}
+	var newest string
+	for _, link := range links {
+		if link.Text == "최신 결과" {
+			newest = link.Href
+		}
+	}
+	if newest == "" {
+		t.Fatalf("older page has no 최신 결과 link: %+v", links)
+	}
+	if !strings.HasPrefix(newest, base) {
+		t.Fatalf("최신 결과 href %q did not keep venue and side", newest)
+	}
+	followed := request(t, h, "GET", newest, false, 200)
+	requireText(t, followed, `<th scope="row">PAGE-3</th>`)
+	rejectText(t, followed, "PAGE-0", "PAGE-1", "PAGE-2")
+}
+
+func TestOrdersLivePinsNavMarkup(t *testing.T) {
+	asOf := "2026-12-02T06:00:00Z"
+	source := &orderHistoryFixture{livePages: map[string]at.Result{
+		"":       ordersFixtureData(t, `{"total":2,"data_as_of":"`+asOf+`","next_cursor":"live-2","data":[]}`),
+		"live-2": ordersFixtureData(t, `{"total":2,"data_as_of":"`+asOf+`","next_cursor":"live-3","data":[]}`),
+		"live-3": ordersFixtureData(t, `{"total":2,"data_as_of":"`+asOf+`","data":[]}`),
+	}}
+	body := request(t, ordersHandler(t, source), "GET", "/orders?detail=1&mode=live&market=kr&date=2026-12-02&cursor=live-2", false, 200)
+	want := `<nav class="order-pages" aria-label="주문·체결 페이지"><a href="/orders?date=2026-12-02&amp;detail=1&amp;market=kr&amp;mode=live&amp;side=">처음</a><a href="/orders?cursor=live-3&amp;date=2026-12-02&amp;detail=1&amp;market=kr&amp;mode=live&amp;side=">다음 결과</a></nav>`
+	if !strings.Contains(body, want) {
+		t.Fatalf("live order-pages nav markup changed:\nwant %s\nbody %s", want, body)
 	}
 }
