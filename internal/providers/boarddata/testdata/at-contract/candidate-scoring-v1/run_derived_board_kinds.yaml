@@ -1,5 +1,5 @@
 # Recorded synthetic view for hk 9592: GET /trading/api/candidate-scoring/runs/{id}
-# shapes from auto_trader@1bb47c5809b8f39c0fe014d035aae8d65b43ae9c contracts/candidate-scoring/v1/openapi.yaml
+# shapes from auto_trader@58862d0c1703b8f25453e285ee7aefe3f6d45524 contracts/candidate-scoring/v1/openapi.yaml
 # and docs/agent-contracts/market-data-and-screener-contracts.md
 # ("derived_level_plan" hk 7906·8541 and hk 8594). Covers one buy new_entry row,
 # one buy add_on row, one sell reduce row and one cash_raising row (null plan).
@@ -88,9 +88,6 @@ boards:
       side: buy
       horizon: short
       row_kind: new_entry
-      account_type: live
-      scoring_board: buy
-      scoring_row_kind: new_entry
       trigger:
         kind: ask_at_or_below
         params:
@@ -188,9 +185,6 @@ boards:
       side: buy
       horizon: short
       row_kind: add_on
-      account_type: mock
-      scoring_board: buy
-      scoring_row_kind: add_on
       trigger: null
       order_price: null
       long_horizon: null
@@ -266,9 +260,6 @@ boards:
       side: reduce
       horizon: short
       row_kind: null
-      account_type: mock
-      scoring_board: sell
-      scoring_row_kind: null
       trigger:
         kind: bid_target_or_stop
         params:

@@ -57,6 +57,8 @@ jobs:
             echo "the generated client differs from the pinned contract; run go generate ./internal/providers/autotrader and commit the result" >&2
             exit 1
           fi
+      - name: Check plan visibility without PostgreSQL commit proof
+        run: go test -count=1 -v -run '^TestATDirectScoringSymbolWithoutCommitProofPostgres$' ./internal/providers/boarddata
       - name: Enable PostgreSQL commit timestamps for point-in-time tests
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

@@ -447,12 +447,22 @@ func TestATDirectScoringRunListMatchesContractFixturePostgres(t *testing.T) {
 	assertCanonicalJSONEqual(t, want.Runs[:1], latest)
 }
 
+const scoringBoardKindsFixture = "candidate-scoring-v1/run_derived_board_kinds.yaml"
+
+// The pinned response calls the attached plan's discriminator row_kind.
+// The current HTTP response and the DB reader expose it under both names.
+func addCurrentScoringRowKinds(object map[string]any) {
+	for _, plan := range fixtureDerivedPlans(object) {
+		plan["scoring_row_kind"] = plan["row_kind"]
+	}
+}
+
 func TestATDirectScoringRunDetailMatchesContractFixturePostgres(t *testing.T) {
 	for _, tc := range []struct {
 		name, fixture  string
 		withValidation bool
 	}{
-		{"board_kinds", "candidate-scoring-v1/run_derived_board_kinds.yaml", true},
+		{"board_kinds", scoringBoardKindsFixture, true},
 		{"legacy", "candidate-scoring-v1/run.yaml", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -488,7 +498,13 @@ func TestATDirectScoringRunDetailMatchesContractFixturePostgres(t *testing.T) {
 			insertFixtureNames(t, admin, market, object)
 			insertFixtureDerivedPlans(t, admin, object, runID)
 
-			response := atFixtureJSON(t, tc.fixture)
+			if tc.fixture == scoringBoardKindsFixture {
+				addCurrentScoringRowKinds(object)
+			}
+			response, err := json.Marshal(object)
+			if err != nil {
+				t.Fatal(err)
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/trading/api/candidate-scoring/runs/"+runID {
 					http.NotFound(w, r)
@@ -514,6 +530,41 @@ func TestATDirectScoringRunDetailMatchesContractFixturePostgres(t *testing.T) {
 			got.FactorValidation = nil
 			assertCanonicalJSONEqual(t, want, got)
 		})
+	}
+}
+
+func TestATDirectScoringSymbolWithoutCommitProofPostgres(t *testing.T) {
+	admin, provider := atFixtureDB(t)
+	ctx := context.Background()
+	var tracking string
+	if err := admin.QueryRow(ctx, "SHOW track_commit_timestamp").Scan(&tracking); err != nil {
+		t.Fatal(err)
+	}
+	if tracking != "off" {
+		t.Skip("CI runs this test before enabling commit timestamp tracking")
+	}
+
+	object := atFixtureObject(t, "candidate-scoring-v1/symbol.yaml")
+	runID := rawString(object, "run_id")
+	insertFixtureNames(t, admin, "kr", object)
+	insertFixtureDerivedPlans(t, admin, object, runID)
+
+	// The plan's insert has already committed. A cutoff after that insert
+	// makes all remaining as-of predicates eligible, even without proof.
+	var cutoff time.Time
+	if err := admin.QueryRow(ctx, "SELECT clock_timestamp() + interval '1 second'").Scan(&cutoff); err != nil {
+		t.Fatal(err)
+	}
+	object["cutoff_at"] = cutoff.UTC().Format(time.RFC3339Nano)
+	object["stored_at"] = cutoff.UTC().Add(time.Second).Format(time.RFC3339Nano)
+	insertFixtureRun(t, admin, object, fixtureStoredPayload(object))
+
+	got, err := provider.ScoringSymbol(ctx, "kr", runID, "123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LevelPlan != nil || got.LevelPlanReason != "no_plan_proven_at_cutoff" {
+		t.Fatalf("unproven plan: got plan=%+v reason=%q", got.LevelPlan, got.LevelPlanReason)
 	}
 }
 
@@ -571,6 +622,34 @@ func TestATDirectScoringSymbolDetailMatchesContractFixturePostgres(t *testing.T)
 		t.Fatal(err)
 	}
 	assertCanonicalJSONEqual(t, want, got)
+
+	// With tracking enabled, a transaction can see its own uncommitted
+	// version of an otherwise eligible row, but that xmin has no timestamp.
+	tx, err := admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "UPDATE public.level_plans SET created_at = created_at WHERE id = 90001"); err != nil {
+		t.Fatal(err)
+	}
+	var unprovenAt *time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT pg_xact_commit_timestamp(xmin) FROM public.level_plans WHERE id = 90001
+	`).Scan(&unprovenAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unprovenAt != nil {
+		t.Fatalf("expected an xmin with no commit timestamp, got %v", unprovenAt)
+	}
+	plan, reason, err := provider.readPointInTimePlan(ctx, tx, want.ScoringRunSummary, market, "", "123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan != nil || reason != "no_plan_proven_at_cutoff" {
+		t.Fatalf("unproven xmin: got plan=%+v reason=%q", plan, reason)
+	}
 }
 
 func rawString(object map[string]any, key string) string {
@@ -1024,7 +1103,7 @@ func fixtureLevelPlanRowFromDerived(t *testing.T, plan map[string]any) levelPlan
 
 func TestDerivedPlanV2MatchesRecordedFixtures(t *testing.T) {
 	for _, fixture := range []string{
-		"candidate-scoring-v1/run_derived_board_kinds.yaml",
+		scoringBoardKindsFixture,
 		"candidate-scoring-v1/run.yaml",
 		"candidate-scoring-v1/symbol.yaml",
 	} {
@@ -1041,6 +1120,9 @@ func TestDerivedPlanV2MatchesRecordedFixtures(t *testing.T) {
 				encoded, _ := json.Marshal(plan)
 				if err := json.Unmarshal(encoded, &want); err != nil {
 					t.Fatal(err)
+				}
+				if fixture == scoringBoardKindsFixture {
+					want.ScoringRowKind = want.RowKind
 				}
 				assertCanonicalJSONEqual(t, want, got)
 			}
@@ -1221,12 +1303,15 @@ func TestAssembleScoringRunFactorValidation(t *testing.T) {
 
 func TestAssembleScoringRunMatchesRecordedFixtures(t *testing.T) {
 	for _, fixture := range []string{
-		"candidate-scoring-v1/run_derived_board_kinds.yaml",
+		scoringBoardKindsFixture,
 		"candidate-scoring-v1/run.yaml",
 		"candidate-scoring-v1/symbol.yaml",
 	} {
 		t.Run(fixture, func(t *testing.T) {
 			object := atFixtureObject(t, fixture)
+			if fixture == scoringBoardKindsFixture {
+				addCurrentScoringRowKinds(object)
+			}
 			payloadAny := fixtureStoredPayload(object)
 			encodedPayload, _ := json.Marshal(payloadAny)
 			var payload map[string]json.RawMessage
@@ -1284,7 +1369,9 @@ func TestAssembleScoringRunMatchesRecordedFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			var want autotrader.ScoringRun
-			atFixtureDecode(t, fixture, &want)
+			if err := json.Unmarshal(encodedObject, &want); err != nil {
+				t.Fatal(err)
+			}
 			assertCanonicalJSONEqual(t, want, got)
 		})
 	}
