@@ -40,7 +40,13 @@ type chartView struct {
 	Market, Symbol, TF, Title string
 	Product                   string
 	Switch                    []chartSwitch
-	Err                       string
+	// Session is the US intraday chart session segment, the query value and
+	// its chips. SessionNote names the day-market source when one is shown.
+	Session       string
+	SessionParam  string
+	SessionSwitch []chartSwitch
+	SessionNote   string
+	Err           string
 	// Data is what the browser draws; nil when no bar could be read.
 	Data        *chartData
 	DataURL     string
@@ -127,12 +133,77 @@ func chartProductForBoard(market, board string) string {
 	return ""
 }
 
-func chartProductLink(market, product, symbol, tf string) string {
+func chartProductLink(market, product, symbol, tf string, sessions ...string) string {
 	q := url.Values{"market": {market}, "symbol": {symbol}, "tf": {tf}}
 	if normalizeChartProduct(market, product) != "" {
 		q.Set("product", "futures")
 	}
+	if len(sessions) > 0 {
+		if session := chartSessionQueryValue(market, tf, sessions[0]); session != "" {
+			q.Set("session", session)
+		}
+	}
 	return "/symbol/chart?" + q.Encode()
+}
+
+// chartSessionSegment normalizes the chart's session parameter to the stored
+// segment of a US intraday chart. Missing, unknown and regular all mean
+// US_REGULAR; other markets and US daily have no session.
+func chartSessionSegment(market, tf, raw string) string {
+	if market != "us" || tf == "1d" {
+		return ""
+	}
+	switch raw {
+	case "pre", "US_PRE":
+		return "US_PRE"
+	case "post", "US_POST":
+		return "US_POST"
+	case "day", "US_DAY":
+		return "US_DAY"
+	default:
+		return "US_REGULAR"
+	}
+}
+
+// chartSessionQueryValue is the URL value of a session segment. Regular is
+// the default and leaves the parameter out. It keeps a chosen session even on
+// a link whose target timeframe is US 1d; that chart ignores the value.
+func chartSessionQueryValue(market, tf, session string) string {
+	if market != "us" {
+		return ""
+	}
+	switch session {
+	case "US_PRE", "pre":
+		return "pre"
+	case "US_POST", "post":
+		return "post"
+	case "US_DAY", "day":
+		return "day"
+	default:
+		return ""
+	}
+}
+
+func chartSessionChips(market, product, symbol, tf, session string) []chartSwitch {
+	if market != "us" || tf == "1d" {
+		return nil
+	}
+	var chips []chartSwitch
+	for _, opt := range []struct {
+		segment, label, param string
+	}{
+		{"US_REGULAR", "정규장", ""},
+		{"US_PRE", "프리장", "pre"},
+		{"US_POST", "애프터장", "post"},
+		{"US_DAY", "주간장", "day"},
+	} {
+		chips = append(chips, chartSwitch{
+			Label:  opt.label,
+			URL:    chartProductLink(market, product, symbol, tf, opt.param),
+			Active: session == opt.segment,
+		})
+	}
+	return chips
 }
 
 func addChartProduct(raw, market, product string) string {
@@ -150,17 +221,31 @@ func addChartProduct(raw, market, product string) string {
 	return u.String()
 }
 
-func chartLink(market, symbol, tf string) string {
+func chartLink(market, symbol, tf string, sessions ...string) string {
 	q := url.Values{"market": {market}, "symbol": {symbol}, "tf": {tf}}
+	if len(sessions) > 0 {
+		if session := chartSessionQueryValue(market, tf, sessions[0]); session != "" {
+			q.Set("session", session)
+		}
+	}
 	return "/symbol/chart?" + q.Encode()
 }
 
 func chartDataLink(market, symbol, tf string, products ...string) string {
-	q := url.Values{"market": {market}, "symbol": {symbol}, "tf": {tf}}
+	product := ""
 	if len(products) > 0 {
-		if product := normalizeChartProduct(market, products[0]); product != "" {
-			q.Set("product", product)
-		}
+		product = products[0]
+	}
+	return chartDataLinkSession(market, symbol, tf, "", product)
+}
+
+func chartDataLinkSession(market, symbol, tf, session, product string) string {
+	q := url.Values{"market": {market}, "symbol": {symbol}, "tf": {tf}}
+	if product = normalizeChartProduct(market, product); product != "" {
+		q.Set("product", product)
+	}
+	if session = chartSessionQueryValue(market, tf, session); session != "" {
+		q.Set("session", session)
 	}
 	return "/symbol/chart/data?" + q.Encode()
 }
@@ -217,7 +302,7 @@ func (s server) symbolChart(w http.ResponseWriter, r *http.Request) {
 		}
 		wait = chartPaintWait
 	}
-	view := s.readChartProduct(r.Context(), market, symbol, tf, r.URL.Query().Get("product"), nowFunc(), false, wait)
+	view := s.readChartProduct(r.Context(), market, symbol, tf, chartSessionSegment(market, tf, r.URL.Query().Get("session")), r.URL.Query().Get("product"), nowFunc(), false, wait)
 	if view.PosPending > 0 {
 		query := r.URL.Query()
 		query.Set("positions", "wait")
@@ -261,8 +346,9 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := nowFunc()
+	session := chartSessionSegment(market, tf, r.URL.Query().Get("session"))
 	if r.URL.Query().Get("panels") == "context" {
-		view := s.readChartProduct(r.Context(), market, symbol, tf, r.URL.Query().Get("product"), now, true, chartWait{})
+		view := s.readChartProduct(r.Context(), market, symbol, tf, session, r.URL.Query().Get("product"), now, true, chartWait{})
 		var response chartContextResponse
 		if view.Data != nil {
 			if r.URL.Query().Get("all") == "1" {
@@ -274,7 +360,7 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(response)
 		return
 	}
-	view := s.chartForProduct(r.Context(), market, symbol, tf, r.URL.Query().Get("product"), now)
+	view := s.chartForProductSession(r.Context(), market, symbol, tf, session, r.URL.Query().Get("product"), now)
 	out := chartPoll{Err: view.Err, Notes: view.Notes, ReadAt: view.ReadAt}
 	if view.Data != nil {
 		out.Data = view.Data
@@ -337,7 +423,11 @@ func (s server) chartFor(ctx context.Context, market, symbol, tf string, now tim
 }
 
 func (s server) chartForProduct(ctx context.Context, market, symbol, tf, product string, now time.Time) chartView {
-	return s.readChartProduct(ctx, market, symbol, tf, product, now, false, chartWait{})
+	return s.chartForProductSession(ctx, market, symbol, tf, "", product, now)
+}
+
+func (s server) chartForProductSession(ctx context.Context, market, symbol, tf, session, product string, now time.Time) chartView {
+	return s.readChartProduct(ctx, market, symbol, tf, session, product, now, false, chartWait{})
 }
 
 func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool) chartView {
@@ -347,18 +437,22 @@ func (s server) chartForMode(ctx context.Context, market, symbol, tf string, now
 // readChart reads one chart. What is drawn beside the bars is read at the same
 // time as they are.
 func (s server) readChart(ctx context.Context, market, symbol, tf string, now time.Time, panelsOnly bool, wait chartWait) chartView {
-	return s.readChartProduct(ctx, market, symbol, tf, "", now, panelsOnly, wait)
+	return s.readChartProduct(ctx, market, symbol, tf, "", "", now, panelsOnly, wait)
 }
 
-func (s server) readChartProduct(ctx context.Context, market, symbol, tf, product string, now time.Time, panelsOnly bool, wait chartWait) chartView {
+func (s server) readChartProduct(ctx context.Context, market, symbol, tf, session, product string, now time.Time, panelsOnly bool, wait chartWait) chartView {
 	product = normalizeChartProduct(market, product)
-	view := chartView{Market: market, Symbol: symbol, TF: tf, Product: product, Title: symbol + " 차트", DataURL: chartDataLink(market, symbol, tf, product)}
+	session = chartSessionSegment(market, tf, session)
+	view := chartView{Market: market, Symbol: symbol, TF: tf, Product: product, Title: symbol + " 차트",
+		Session: session, SessionParam: chartSessionQueryValue(market, tf, session),
+		DataURL: chartDataLinkSession(market, symbol, tf, session, product)}
+	view.SessionSwitch = chartSessionChips(market, product, symbol, tf, session)
 	if !panelsOnly && chartHoldingsMarket(market, product) != "" && s.holdings != nil && holdingsOperator(ctx) {
-		view.HoldingsURL = chartHoldingsURL(market, product, symbol)
+		view.HoldingsURL = chartHoldingsURL(market, product, symbol, session)
 	}
 	if product == "futures" {
 		view.SpotOnlyNote = "연습·가상 포지션·예측은 현물 차트에서만 지원합니다."
-		view.SpotChartURL = chartProductLink(market, "", symbol, tf)
+		view.SpotChartURL = chartProductLink(market, "", symbol, tf, session)
 	} else {
 		view.TopDownURL = s.topDownEntry(market, symbol, tf)
 		view.PracticeURL = practiceURL(market, symbol, tf, "", 0)
@@ -370,7 +464,7 @@ func (s server) readChartProduct(ctx context.Context, market, symbol, tf, produc
 		if chartMarketStep(market, t.TF) == 0 {
 			continue
 		}
-		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartProductLink(market, product, symbol, t.TF), Active: t.TF == tf})
+		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartProductLink(market, product, symbol, t.TF, session), Active: t.TF == tf})
 	}
 	days := topdown.MarketDays(market, tf)
 	from, until := chartDateWindow(now, days)
@@ -446,16 +540,16 @@ const (
 )
 
 type chartKey struct {
-	market, symbol, tf string
-	from, until        time.Time
+	market, symbol, tf, session string
+	from, until                 time.Time
 }
 
 type chartWarmupKey struct {
-	market, symbol, tf string
-	from               time.Time
-	span               time.Duration
-	venue, segment     string
-	displayFirst       int64
+	market, symbol, tf, session string
+	from                        time.Time
+	span                        time.Duration
+	venue, segment              string
+	displayFirst                int64
 }
 
 type indicatorWarmup struct {
@@ -573,6 +667,13 @@ func mergeWarmupBars(preferred, fallback []chartseries.Bar) []chartseries.Bar {
 // segment do not have a contiguous usable run leading into the display, a
 // bounded Fillwire read fills or repairs it.
 func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string, firstArgs ...*chartseries.Bar) ([]chartseries.Bar, bool, error) {
+	return s.readIndicatorWarmupFrom(ctx, q, from, span, venue, segment, false, firstArgs...)
+}
+
+// readIndicatorWarmupFrom reads indicator history. storedOnly keeps a TOSS
+// integrated day-market chart off the chart API even when stored history is
+// short.
+func (s server) readIndicatorWarmupFrom(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string, storedOnly bool, firstArgs ...*chartseries.Bar) ([]chartseries.Bar, bool, error) {
 	if span <= 0 {
 		return nil, true, nil
 	}
@@ -585,6 +686,9 @@ func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, 
 	stored, fallback := historyChartReaders(s.chart)
 	if stored == nil {
 		return readWarmupRange(ctx, fallback, q, from, span, venue, segment)
+	}
+	if storedOnly {
+		return readWarmupRange(ctx, stored, q, from, span, venue, segment)
 	}
 	need := indicatorMaxMAPeriod - 1
 	bars, complete, err := readWarmupRange(ctx, stored, q, from, span, venue, segment)
@@ -615,6 +719,10 @@ func (s server) readIndicatorWarmup(ctx context.Context, q chartseries.Request, 
 }
 
 func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string, firstArgs ...*chartseries.Bar) []chartseries.Bar {
+	return s.indicatorWarmupBarsFrom(ctx, q, from, span, venue, segment, false, firstArgs...)
+}
+
+func (s server) indicatorWarmupBarsFrom(ctx context.Context, q chartseries.Request, from time.Time, span time.Duration, venue, segment string, storedOnly bool, firstArgs ...*chartseries.Bar) []chartseries.Bar {
 	if span <= 0 {
 		return nil
 	}
@@ -623,7 +731,7 @@ func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, 
 		displayFirst = firstArgs[0]
 	}
 	load := func(ctx context.Context) (indicatorWarmup, error) {
-		bars, complete, err := s.readIndicatorWarmup(ctx, q, from, span, venue, segment, displayFirst)
+		bars, complete, err := s.readIndicatorWarmupFrom(ctx, q, from, span, venue, segment, storedOnly, displayFirst)
 		if err != nil && len(bars) == 0 {
 			return indicatorWarmup{}, err
 		}
@@ -636,7 +744,7 @@ func (s server) indicatorWarmupBars(ctx context.Context, q chartseries.Request, 
 		}
 		return value.bars
 	}
-	key := chartWarmupKey{q.Market, q.Symbol, q.TF, from, span, venue, segment, displayFirstUnix(displayFirst)}
+	key := chartWarmupKey{q.Market, q.Symbol, q.TF, q.Session, from, span, venue, segment, displayFirstUnix(displayFirst)}
 	value, err := s.reads.warmups.Get(ctx, key, load)
 	if err != nil {
 		return nil
@@ -688,7 +796,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		symbol = strings.NewReplacer("-", ".", "/", ".").Replace(symbol)
 		currency = "USD"
 	}
-	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, From: from, Until: until, AsOf: now, CompleteOnly: tf == "15m", Patience: view.patience}
+	q := chartseries.Request{Market: mk, Symbol: symbol, TF: tf, Session: view.Session, From: from, Until: until, AsOf: now, CompleteOnly: tf == "15m", Patience: view.patience}
 	if q.Patience > 0 {
 		// Stored bars are drawn early only if the chart would plot one of them.
 		shown := q
@@ -716,7 +824,20 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 			span = indicatorWarmupSpan(market, tf)
 		}
 		read.From, read.Until = q.From.Add(-margin-span), q.Until.Add(margin)
-		result, err := s.readChartSpan(ctx, read)
+		storedReader, _ := historyChartReaders(s.chart)
+		useStoredOnly := false
+		if q.Session == "US_DAY" && storedReader != nil {
+			if probe, probeErr := storedReader(ctx, q); probeErr == nil && hasTossDayBar(q, probe.Bars) {
+				useStoredOnly = true
+			}
+		}
+		var result chartseries.Result
+		var err error
+		if useStoredOnly {
+			result, err = storedReader(ctx, read)
+		} else {
+			result, err = s.readChartSpan(ctx, read)
+		}
 		if span > 0 {
 			hasDisplay := func(r chartseries.Result) bool {
 				return slices.ContainsFunc(chartPlotBars(q, r.Bars, false), func(b chartseries.Bar) bool {
@@ -748,7 +869,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	if s.reads == nil {
 		held, err = load(ctx)
 	} else {
-		held, err = s.reads.charts.Get(ctx, chartKey{mk, symbol, tf, from, until}, load)
+		held, err = s.reads.charts.Get(ctx, chartKey{mk, symbol, tf, q.Session, from, until}, load)
 	}
 	result := held.series(ctx, q.Patience > 0)
 	if err != nil {
@@ -789,10 +910,18 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 	}
 	var uniq []chartseries.Bar
+	if q.Session == "US_DAY" {
+		if plotVenue == "TOSS_INTEGRATED" {
+			view.SessionNote = "주간장 · 통합"
+		} else {
+			view.SessionNote = "주간장 · 블루오션 한 곳"
+		}
+	}
 	if !panelsOnly && warmupSpan > 0 {
 		var raw []chartseries.Bar
 		if !continuous && displayFirst != nil {
-			for _, b := range s.indicatorWarmupBars(ctx, q, from, warmupSpan, plotVenue, plotSegment, displayFirst) {
+			storedOnly := q.Session == "US_DAY" && plotVenue == "TOSS_INTEGRATED"
+			for _, b := range s.indicatorWarmupBarsFrom(ctx, q, from, warmupSpan, plotVenue, plotSegment, storedOnly, displayFirst) {
 				if b.Venue == plotVenue && b.Segment == plotSegment {
 					raw = append(raw, b)
 				}
@@ -994,6 +1123,12 @@ func chartPlotSelection(q chartseries.Request, bars []chartseries.Bar, practice 
 	case "us":
 		if q.TF != "1d" {
 			segment = "US_REGULAR"
+			if q.Session != "" {
+				segment = q.Session
+			}
+		}
+		if segment == "US_DAY" {
+			return chartDayPlotSelection(q, bars)
 		}
 		// Stored evidence may have multiple venue codes. Choose one even
 		// when the listing universe does not resolve the stock.
@@ -1025,6 +1160,64 @@ func chartPlotSelection(q chartseries.Request, bars []chartseries.Bar, practice 
 		}
 	}
 	return venue, segment
+}
+
+// hasTossDayBar reports whether the displayed window holds a priced
+// TOSS_INTEGRATED US_DAY bar: the integrated day source is used alone.
+func hasTossDayBar(q chartseries.Request, bars []chartseries.Bar) bool {
+	for _, b := range bars {
+		if b.Segment == "US_DAY" && b.Venue == "TOSS_INTEGRATED" && b.HasPrices() &&
+			!b.At.Before(q.From) && b.At.Before(q.Until) {
+			return true
+		}
+	}
+	return false
+}
+
+// chartDayPlotSelection chooses one day-market source, never a mix: stored
+// TOSS_INTEGRATED when the displayed window has a priced bar of it, otherwise
+// the chart API's day code (stored KIS_DAY when the API has none).
+func chartDayPlotSelection(q chartseries.Request, bars []chartseries.Bar) (string, string) {
+	if hasTossDayBar(q, bars) {
+		return "TOSS_INTEGRATED", "US_DAY"
+	}
+	coverage := make(map[string]int)
+	for _, b := range bars {
+		if b.Segment == "US_DAY" && !b.At.Before(q.From) && b.At.Before(q.Until) && isKisDayVenue(b.Venue) {
+			coverage[b.Venue]++
+		}
+	}
+	best := ""
+	consider := func(venue string) {
+		count := coverage[venue]
+		if count == 0 {
+			return
+		}
+		if best == "" || count > coverage[best] || count == coverage[best] && venue < best {
+			best = venue
+		}
+	}
+	consider("BAQ")
+	consider("BAA")
+	consider("BAY")
+	if best == "" {
+		consider("KIS_DAY")
+	}
+	if best == "" {
+		best = "KIS_DAY"
+	}
+	return best, "US_DAY"
+}
+
+func isKisDayVenue(venue string) bool {
+	if venue == "KIS_DAY" {
+		return true
+	}
+	switch venue {
+	case "BAQ", "BAA", "BAY":
+		return true
+	}
+	return false
 }
 
 func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool) []chartseries.Bar {

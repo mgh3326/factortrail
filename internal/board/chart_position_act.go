@@ -16,17 +16,17 @@ const maxPositionForm = 8 << 10
 
 // positionForm is a validated post to the position endpoint.
 type positionForm struct {
-	market, product, symbol, tf, sym, actor, action string
+	market, product, symbol, tf, session, sym, actor, action string
 }
 
 // chartPositionAnswer re-renders the chart after an action, like the line
 // forms do: an htmx post swaps the panel, a plain post goes back to the chart.
 func (s server) chartPositionAnswer(w http.ResponseWriter, r *http.Request, f positionForm, msg, errMsg string, status int) {
 	if r.Header.Get("HX-Request") != "true" && errMsg == "" {
-		http.Redirect(w, r, chartProductLink(f.market, f.product, f.symbol, f.tf), http.StatusSeeOther)
+		http.Redirect(w, r, chartProductLink(f.market, f.product, f.symbol, f.tf, f.session), http.StatusSeeOther)
 		return
 	}
-	view := s.chartForProduct(r.Context(), f.market, f.symbol, f.tf, f.product, nowFunc())
+	view := s.chartForProductSession(r.Context(), f.market, f.symbol, f.tf, f.session, f.product, nowFunc())
 	view.PosMsg, view.PosErr = msg, errMsg
 	s.renderChart(w, r, view, status)
 }
@@ -54,6 +54,7 @@ func (s server) chartPositionAct(w http.ResponseWriter, r *http.Request) {
 	if f.tf == "" {
 		f.tf = "1h"
 	}
+	f.session = chartSessionSegment(f.market, f.tf, r.PostFormValue("session"))
 	f.sym = positionSymbol(f.market, f.symbol)
 	if f.sym == "" || chartMarketStep(f.market, f.tf) == 0 || !s.chartAvailable(f.market) {
 		http.NotFound(w, r)
