@@ -46,6 +46,36 @@ func (o ordered) LatestRun(context.Context, string) ([]at.ScoringRunSummary, err
 	return []at.ScoringRunSummary{o.newest}, o.err
 }
 
+type panicOnceLatestSource struct {
+	*fixture
+	head  at.ScoringRunSummary
+	calls atomic.Int32
+}
+
+func (s *panicOnceLatestSource) LatestRun(context.Context, string) ([]at.ScoringRunSummary, error) {
+	if s.calls.Add(1) == 1 {
+		panic("fixture panic")
+	}
+	return []at.ScoringRunSummary{s.head}, nil
+}
+
+func TestPanickingNewestRunCheckStaysVisibleUntilSuccess(t *testing.T) {
+	schedule, _ := dayRuns()
+	source := &panicOnceLatestSource{fixture: &fixture{run: schedule}, head: schedule.ScoringRunSummary}
+	cache := newLatestRunCache(source)
+	cache.store("kr", []at.ScoringRunSummary{schedule.ScoringRunSummary}, schedule)
+
+	cache.verifyLatest(context.Background(), "kr")
+	if got := cache.snapshot("kr"); got.lastErr == nil {
+		t.Fatal("panicking newest-run check was not recorded in the snapshot")
+	}
+
+	cache.verify(context.Background(), "kr")
+	if got := cache.snapshot("kr"); got.lastErr != nil {
+		t.Fatalf("successful newest-run check did not clear the failure: %v", got.lastErr)
+	}
+}
+
 // noBackground keeps the background refresh quiet for a market, so a test
 // drives the open's own check alone.
 func noBackground(market string) Option {

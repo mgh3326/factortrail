@@ -385,7 +385,11 @@ func (c *latestRunCache) lead(ctx context.Context, market string, done chan stru
 		// A panic here runs outside the request's recovery: record it as the
 		// check's failure instead of ending the process (hk 9126 review).
 		if r := recover(); r != nil {
-			c.verifyFailed(market, 0, autotrader.ScoringRunSummary{}, fmt.Errorf("newest-run check panicked: %T", r))
+			c.mu.Lock()
+			entry := c.market(market)
+			ticket := max(entry.headTicket, entry.errTicket)
+			c.mu.Unlock()
+			c.verifyFailed(market, ticket, autotrader.ScoringRunSummary{}, fmt.Errorf("newest-run check panicked: %T", r))
 		}
 		c.mu.Lock()
 		c.market(market).verifying = nil
