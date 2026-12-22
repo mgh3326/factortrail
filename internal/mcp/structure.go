@@ -178,7 +178,7 @@ type structureUntilIn struct {
 	MaxLevels *int   `json:"max_levels,omitempty"`
 }
 
-func registerChartStructureUntil(s *gmcp.Server, retro Retro, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles) {
+func registerChartStructureUntil(s *gmcp.Server, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles) {
 	yes := true
 	pivotLenProp := intProp("Pivot bars each side for swing confirmation, 1 to 10. Default 2.", minPivotLen, maxPivotLen)
 	pivotLenProp.Default = json.RawMessage("2")

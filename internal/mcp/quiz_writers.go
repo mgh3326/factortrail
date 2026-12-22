@@ -88,7 +88,7 @@ func countQuizSaveRefusals(store quizComparisonStore) gmcp.Middleware {
 	}
 }
 
-func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro Retro, chart chartapi.Source, klines KlineReader) error {
+func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro GetBarsReader, chart chartapi.Source, klines KlineReader) error {
 	sym, err := parseChartSymbol(q.Symbol)
 	if err != nil {
 		return err
@@ -142,10 +142,18 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 // before cutoff from the readers chart_bars_until uses when no chart API is
 // configured: the AT stored bars for UPBIT and the Binance public klines for
 // BINANCE. Its caller has already checked that the symbol's reader is set.
-func storedQuizBars(ctx context.Context, retro Retro, klines KlineReader, sym chartSymbol, sourceTF string, sourceStep time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, error) {
+func storedQuizBars(ctx context.Context, retro GetBarsReader, klines KlineReader, sym chartSymbol, sourceTF string, sourceStep time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, error) {
 	if sym.Exchange == "UPBIT" {
 		bars, _, err := storedUpbitBars(ctx, retro, sym.ATSymbol, sourceTF, sourceStep, cutoff, count)
-		return bars, err
+		if err != nil {
+			return nil, err
+		}
+		for open := cutoff.Add(-time.Duration(count) * sourceStep); open.Before(cutoff); open = open.Add(sourceStep) {
+			if bars[open.UTC()].coverageReadFailed {
+				return nil, toolErr(codeUpstream, "stored quiz bars could not be read")
+			}
+		}
+		return bars, nil
 	}
 	rows, err := klines.ClosedUntil(ctx, sym.Ticker, sourceTF, cutoff, count)
 	if err != nil {
@@ -166,7 +174,7 @@ func storedQuizBars(ctx context.Context, retro Retro, klines KlineReader, sym ch
 // series the stored readers do not serve, and a bar a configured reader does
 // not hold, give an empty range; a reader that is not configured for the
 // symbol's exchange and a failed read are errors.
-func storedQuizBar(ctx context.Context, retro Retro, chart chartapi.Source, klines KlineReader, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
+func storedQuizBar(ctx context.Context, retro GetBarsReader, chart chartapi.Source, klines KlineReader, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
 	sym, err := parseChartSymbol(symbol)
 	if err != nil {
 		return predictions.QuizBar{}, nil

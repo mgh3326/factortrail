@@ -444,3 +444,37 @@ func TestServiceTokenReadsBoardButNotMCP(t *testing.T) {
 		t.Fatal("a service identity reached MCP")
 	}
 }
+
+func TestBoardUpbitReadersCheckStartupAndReadiness(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Config{AutoTraderReads: "db", PredictionsDSN: "synthetic"}
+	permissionDenied := errors.New("upbit SELECT denied")
+	probeErr := permissionDenied
+	probe := func(context.Context) error { return probeErr }
+	ping := func(context.Context) error { return nil }
+	if _, err := boardPostgresChecks(ctx, cfg, ping, probe); !errors.Is(err, permissionDenied) {
+		t.Fatalf("startup = %v, want Upbit probe failure", err)
+	}
+
+	probeErr = nil
+	check, err := boardPostgresChecks(ctx, cfg, ping, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeErr = permissionDenied
+	rec := httptest.NewRecorder()
+	boardDataHealth(check, ping).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusServiceUnavailable || rec.Body.Len() != 0 {
+		t.Fatalf("readiness after grant loss = %d %q", rec.Code, rec.Body.String())
+	}
+
+	cfg.ChartAPI.URL = "https://chart.example.test"
+	if _, err := boardPostgresChecks(ctx, cfg, ping, probe); err != nil {
+		t.Fatalf("chart API mode unexpectedly required the Upbit probe: %v", err)
+	}
+	cfg.ChartAPI.URL = ""
+	cfg.AutoTraderReads = "http"
+	if _, err := boardPostgresChecks(ctx, cfg, ping, probe); err != nil {
+		t.Fatalf("HTTP mode unexpectedly required the Upbit probe: %v", err)
+	}
+}

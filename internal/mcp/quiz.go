@@ -27,14 +27,14 @@ type QuizStore interface {
 	InsertQuizGrade(context.Context, predictions.QuizGrade) (predictions.QuizGradeRow, error)
 }
 
-func quizTools(store QuizStore, chart chartapi.Source, klines KlineReader) []tool {
+func quizTools(store QuizStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader) []tool {
 	comparison, _ := store.(quizComparisonStore)
 	tools := []tool{
-		{"quiz_question_save", func(s *gmcp.Server, retro Retro) {
+		{"quiz_question_save", func(s *gmcp.Server, _ Retro) {
 			registerQuizQuestionSave(s, store, comparison, retro, chart, klines)
 		}},
 		{"quiz_answer_record", func(s *gmcp.Server, _ Retro) { registerQuizAnswerRecord(s, store) }},
-		{"quiz_reveal", func(s *gmcp.Server, retro Retro) { registerQuizReveal(s, store, retro, chart, klines) }},
+		{"quiz_reveal", func(s *gmcp.Server, _ Retro) { registerQuizReveal(s, store, retro, chart, klines) }},
 		{"quiz_grade_record", func(s *gmcp.Server, _ Retro) { registerQuizGradeRecord(s, store) }},
 		{"quiz_list", func(s *gmcp.Server, _ Retro) { registerQuizList(s, store) }},
 		{"quiz_get", func(s *gmcp.Server, _ Retro) { registerQuizGet(s, store) }},
@@ -119,7 +119,7 @@ const quizLectureMap = "Concept to lecture numbers: liquidity_sweep 4; trendline
 	"adam_eve/double 14; fakeout 15; trap 16; top-down 17; chart hygiene 18; risk_reward 19; stop and 1% risk 20; " +
 	"position sizing 21; setup selection and journal 22; review and discipline 23."
 
-func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizComparisonStore, retro Retro, chart chartapi.Source, klines KlineReader) {
+func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizComparisonStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader) {
 	no := false
 	anchor := closedObject([]string{"bar_open_at"}, map[string]*jsonschema.Schema{
 		"bar_open_at": rfc3339Prop("Open time of the bar."),
@@ -279,7 +279,7 @@ type QuizRevealStore interface {
 // RevealQuiz is the one reveal path: quiz_reveal and the board's reveal button
 // both call it. The stored bars that decide first_hit parts come from the same
 // readers as the save-time bar check, read within one bounded window.
-func RevealQuiz(ctx context.Context, store QuizRevealStore, retro Retro, chart chartapi.Source, klines KlineReader, id int64) (predictions.QuizDetail, bool, error) {
+func RevealQuiz(ctx context.Context, store QuizRevealStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader, id int64) (predictions.QuizDetail, bool, error) {
 	barCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	barCtx = predictions.WithBarLookup(barCtx, func(ctx context.Context, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
@@ -294,7 +294,7 @@ type quizRevealOut struct {
 	Question        predictions.QuizView `json:"question"`
 }
 
-func registerQuizReveal(s *gmcp.Server, store QuizStore, retro Retro, chart chartapi.Source, klines KlineReader) {
+func registerQuizReveal(s *gmcp.Server, store QuizStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "quiz_reveal",

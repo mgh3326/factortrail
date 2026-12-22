@@ -31,7 +31,7 @@ func testProvider(t *testing.T) *autotrader.Provider {
 	return prov
 }
 
-func TestGetBarsOptionOverridesOnlyGetBars(t *testing.T) {
+func TestGetBarsOptionPreservesOtherRetroOperations(t *testing.T) {
 	calls := 0
 	bars := barsFunc(func(_ context.Context, q *autotrader.GetBarsParams) (autotrader.Result, error) {
 		calls++

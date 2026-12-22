@@ -602,7 +602,7 @@ date-range evidence read with the pinned AT contract.
 
 ### get_bars 직접 읽기 (autotrader_reads)
 
-`FACTORTRAIL_AUTOTRADER_READS=db`는 `retro` 프로필의 MCP `get_bars`가 auto_trader HTTP 대신 읽기 전용 Postgres에서 봉을 직접 읽게 합니다. 기본값은 보드 프로필에서 보드 PostgreSQL 설정 시 `db`, 그 외 `http`이며 `http`는 기존 AT HTTP 경로를 그대로 씁니다. 이 경로는 `get_bars` MCP 도구만 대체하며 `chart_structure_until`·`trade_plan_record`·퀴즈 저장/공개·보드 차트와 컷오프 탐색은 기존 AT HTTP와 chart-api 경로를 그대로 씁니다.
+`FACTORTRAIL_AUTOTRADER_READS=db`에서는 `retro` 프로필의 MCP `get_bars`와 Upbit 저장 봉을 사용하는 차트 조회·구조 분석, 퀴즈 저장·공개, 거래 계획 기록의 거래량 맥락, 예측·거래 계획 점수 계산이 읽기 전용 PostgreSQL을 사용합니다. 보드의 퀴즈 공개와 점수 계산은 보드 PostgreSQL 풀을 사용합니다. 기본값은 보드 프로필과 보드 PostgreSQL을 함께 설정했을 때 `db`이며, 나머지 경우에는 `http`입니다. `http` 모드는 기존 AT HTTP 경로를 사용합니다. 두 경로 모두 성공한 읽기에서만 봉의 부재를 판정합니다. 잘리거나 실패한 읽기는 차트와 퀴즈의 읽기 오류, 거래 계획의 거래량 맥락 미확인, 점수 계산의 소스 미확인으로 처리됩니다. 별도 chart-api를 설정한 도구와 화면에는 기존 chart-api가 우선합니다.
 
 - KR·US·crypto의 `1d`와 `1m`, `15m`·`1h`·`4h` 집계는 `factortrail_board_login`의 읽기 전용 Postgres에서 `public.*_candles_1m_evidence`, `public.*_candles_1d`, `public.crypto_candles_1m`/`_1d`, `public.upbit_minute_collection_coverage`, `research.kr_auction_minute_revisions`를 한 `REPEATABLE READ READ ONLY` 스냅샷으로 읽습니다.
 - 응답은 AT `retro/v1 get_bars` 계약과 같은 envelope와 행 필드를 씁니다: `unknowns`, `missing_data`/`unsupported`/`incomplete_evidence`, `minutes_expected`·`minutes_present`, `coverage_reason`(`no_trade_minutes`·`collection_unproven`), `first_received_at`·`revised_at`·`krx_official_close`, 커서(`next_cursor`)와 `limit`. `5m`·`60m`은 계약 enum에는 있지만 자료가 없어 `data`/`unsupported`로 답합니다.
@@ -616,7 +616,7 @@ date-range evidence read with the pinned AT contract.
   | `select_denied` | 표 또는 컬럼 SELECT 없음 |
   | `missing_relation` | 스키마·표·컬럼이 없음 |
 
-- `db` 모드의 `GET /healthz`는 같은 점검을 다시 실행합니다(모의 읽기 점검이 켜져 있으면 함께). 동시 요청은 최대 3초 동안 검사 하나를 공유하고 결과는 30초 동안 재사용하며, 실패하면 빈 503입니다.
+- `db` 모드의 `GET /healthz`는 같은 점검을 다시 실행합니다(모의 읽기 점검이 켜져 있으면 함께). 동시 요청은 최대 3초 동안 검사 하나를 공유하고 결과는 30초 동안 재사용하며, 실패하면 빈 503입니다. 보드가 PostgreSQL로 Upbit 퀴즈·점수 계산 봉을 읽을 때는 기동 시와 `/healthz`에서 보드 풀의 Upbit 관련 네 관계와 필요한 열을 확인합니다.
 
 회차 없이 GET /symbol?market=kr|us&symbol=<code>를 열면 최신 시세와 해당 세션의 최근 분봉을 표시합니다. 보드의 종목 검색은 코드 또는 이름으로 검색하며, 이름이 여러 종목과 일치하면 선택 목록을 표시합니다. 오늘 움직임 표의 종목명과 코드는 이 최신 상세 화면으로 연결됩니다.
 

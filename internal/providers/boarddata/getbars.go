@@ -33,6 +33,7 @@ const getBarsCryptoDailyQuery = `
 	FROM public.crypto_candles_1d AS c
 	JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
 	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND c.is_closed = TRUE
+	  AND (NOT $5::boolean OR i.venue = 'upbit')
 	ORDER BY i.venue_symbol, c.time, i.venue LIMIT $4`
 
 const getBarsKRMinuteQuery = `
@@ -64,6 +65,7 @@ const getBarsCryptoMinuteQuery = `
 	FROM public.crypto_candles_1m AS c
 	JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
 	WHERE i.venue_symbol = $1 AND c.time >= $2 AND c.time < $3 AND c.is_closed = TRUE
+	  AND (NOT $5::boolean OR i.venue = 'upbit')
 	ORDER BY i.venue_symbol, c.time, i.venue LIMIT $4`
 
 const getBarsKREarliestQuery = `
@@ -156,7 +158,11 @@ func readGetBarsDaily(ctx context.Context, tx pgx.Tx, q getbars.StoreQuery) ([]g
 	if query == "" {
 		return nil, errors.New("unsupported market")
 	}
-	rows, err := tx.Query(ctx, query, q.Symbol, q.From, q.Until, q.Cap)
+	args := []any{q.Symbol, q.From, q.Until, q.Cap}
+	if q.Market == "crypto" {
+		args = append(args, q.UpbitOnly)
+	}
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +246,7 @@ func readGetBarsUSMinutes(ctx context.Context, tx pgx.Tx, q getbars.StoreQuery) 
 }
 
 func readGetBarsCryptoMinutes(ctx context.Context, tx pgx.Tx, q getbars.StoreQuery) ([]getbars.MinuteBar, error) {
-	rows, err := tx.Query(ctx, getBarsCryptoMinuteQuery, q.Symbol, q.From, q.Until, q.Cap)
+	rows, err := tx.Query(ctx, getBarsCryptoMinuteQuery, q.Symbol, q.From, q.Until, q.Cap, q.UpbitOnly)
 	if err != nil {
 		return nil, err
 	}

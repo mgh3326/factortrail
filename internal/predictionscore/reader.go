@@ -2,15 +2,13 @@ package predictionscore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
-	openapi_types "github.com/oapi-codegen/runtime/types"
-
+	"github.com/mgh3326/factortrail/internal/getbars"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
@@ -73,9 +71,7 @@ func BoardSymbol(market, symbol string) string {
 }
 
 // Bars is the AT bars API the reader uses for UPBIT symbols.
-type Bars interface {
-	GetBars(context.Context, *autotrader.GetBarsParams) (autotrader.Result, error)
-}
+type Bars = autotrader.StoredBarReader
 
 // Klines is the Binance public klines reader.
 type Klines interface {
@@ -94,12 +90,7 @@ type Reader struct {
 	Chart  chartapi.Source
 }
 
-const (
-	atWindowDays = 20 // days of bars one AT read spans; far under get_bars' 366-day limit
-	atPageLimit  = 500
-	atMaxPages   = 8
-	klineRounds  = 6
-)
+const klineRounds = 6
 
 var kst = time.FixedZone("KST", 9*60*60)
 
@@ -168,35 +159,39 @@ func fail(out map[time.Time]Lookup, opens []time.Time, err error) map[time.Time]
 
 var errRead = errors.New("source read failed")
 
-// upbit reads AT's stored bars for the opens in windows of atWindowDays. The
-// date range covers both the UTC and the KST date of each end, so it holds the
-// bar whichever calendar AT filters by; rows are matched on their exact time.
+// upbit includes both the UTC and KST dates so either source calendar
+// holds every requested open. Any unread window invalidates the whole lookup.
 func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, tf string, step time.Duration, opens []time.Time) {
-	market := autotrader.GetBarsParamsMarket("crypto")
-	for len(opens) > 0 {
+	remaining := append([]time.Time(nil), opens...)
+	sort.Slice(remaining, func(i, j int) bool { return remaining[i].Before(remaining[j]) })
+	days := getbars.WindowDays(tf)
+	if tf == "1d" || tf == "15m" {
+		// Keep the original daily window. Twenty days of 15m bars fit
+		// under the HTTP page cap even with two matching venues.
+		days = 20
+	}
+	for len(remaining) > 0 {
+		from := dateOf(remaining[0])
+		limit := from.AddDate(0, 0, days)
 		end := 1
-		for end < len(opens) && opens[end].Sub(opens[0]) < atWindowDays*24*time.Hour {
+		for end < len(remaining) && kstDateOf(remaining[end]).Before(limit) {
 			end++
 		}
-		window := opens[:end]
-		opens = opens[end:]
-		first, last := window[0], window[len(window)-1]
-		from := dateOf(first)
-		if d := kstDateOf(first); d.Before(from) {
-			from = d
+		window := remaining[:end]
+		remaining = remaining[end:]
+		to := kstDateOf(window[len(window)-1])
+		requested := make(map[time.Time]bool, len(window))
+		for _, open := range window {
+			requested[open.UTC()] = true
 		}
-		to := dateOf(last)
-		if d := kstDateOf(last); d.After(to) {
-			to = d
-		}
-		rows, err := readBars(ctx, r.AT, &market, atSymbol, tf, from, to)
+		rows, err := getbars.ReadUpbit(ctx, r.AT, atSymbol, tf, from, to, func(open time.Time) bool { return requested[open] })
 		if err != nil {
-			fail(out, window, err)
-			continue
+			fail(out, opens, errRead)
+			return
 		}
 		byOpen := make(map[time.Time]autotrader.BarRow, len(rows))
 		for _, row := range rows {
-			byOpen[row.Time.UTC()] = row
+			byOpen[row.Time.UTC()] = row.BarRow
 		}
 		for _, o := range window {
 			row, ok := byOpen[o]
@@ -213,38 +208,6 @@ func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, t
 			}
 		}
 	}
-}
-
-func readBars(ctx context.Context, at Bars, market *autotrader.GetBarsParamsMarket, symbol, tf string, from, to time.Time) ([]autotrader.BarRow, error) {
-	var rows []autotrader.BarRow
-	var cursor *string
-	for page := 0; page < atMaxPages; page++ {
-		limit := atPageLimit
-		res, err := at.GetBars(ctx, &autotrader.GetBarsParams{
-			Symbol: symbol, Market: market, Tf: autotrader.GetBarsParamsTf(tf), Limit: &limit, Cursor: cursor,
-			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
-		})
-		if err != nil {
-			return nil, errRead
-		}
-		raw, err := json.Marshal(res)
-		if err != nil {
-			return nil, errRead
-		}
-		var decoded struct {
-			Data       []autotrader.BarRow `json:"data"`
-			NextCursor *string             `json:"next_cursor"`
-		}
-		if err := json.Unmarshal(raw, &decoded); err != nil {
-			return nil, errRead
-		}
-		rows = append(rows, decoded.Data...)
-		if decoded.NextCursor == nil || *decoded.NextCursor == "" {
-			return rows, nil
-		}
-		cursor = decoded.NextCursor
-	}
-	return nil, errRead // more pages than one read follows
 }
 
 // binance reads closed klines newest first: each round asks for the most bars
