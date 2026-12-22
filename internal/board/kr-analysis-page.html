@@ -40,7 +40,7 @@
   </section>{{end}}
   {{if .BenchmarkUnavailable}}<div class="empty" role="status">{{.BenchmarkUnavailable}}</div>{{end}}
   {{if .BenchmarkConflict}}<section class="empty" role="alert" aria-labelledby="benchmark-conflict-title"><h3 id="benchmark-conflict-title">벤치마크 결과 · 비교 불가</h3><p>{{.BenchmarkConflict}}</p>{{if .Benchmark}}<p>{{.Benchmark.Provider}} · {{.Benchmark.Basis}} · 선택 세션 {{.Benchmark.Session}}</p>{{end}}</section>{{end}}
-  {{if .Benchmark}}<section class="movers" aria-labelledby="benchmark-result-title">
+  {{if and .Benchmark (not .BenchmarkConflict)}}<section class="movers" aria-labelledby="benchmark-result-title">
     <h3 id="benchmark-result-title">{{if .Benchmark.NotComputable}}벤치마크 결과{{else}}벤치마크 비교 결과{{end}}</h3>
     <p class="muted">{{.Benchmark.Provider}} · {{.Benchmark.Preset}} · 기준 세션 {{.Benchmark.Session}} · 세션 기준 {{.Benchmark.Basis}} · {{.Benchmark.Status}}{{if .Benchmark.RunID}} · 실행 {{.Benchmark.RunID}}{{end}}{{if .Benchmark.HasTotal}} · 전체 {{.Benchmark.Total}}종목{{end}} · 관측 {{.Benchmark.Observed}}종목{{if .Benchmark.Truncated}} · 일부 결과만 수집됨{{end}}</p>
     {{if .Benchmark.NotComputable}}<p class="empty" role="status">우리 결과를 계산할 수 없어 벤치마크 목록을 우선 표시합니다.{{if .Benchmark.MissingMetrics}} 필요한 지표: {{range $i, $metric := .Benchmark.MissingMetrics}}{{if $i}}, {{end}}{{$metric.Name}}{{end}}{{end}}</p>{{else if eq .Benchmark.Status "벤치마크 수집 실패"}}<p class="empty" role="alert">벤치마크 결과를 가져오지 못했습니다.</p>{{else}}<p>상위 10개 중복 {{.Benchmark.OverlapAt10}} · 전체 중복 {{.Benchmark.OverlapAll}}</p>{{end}}

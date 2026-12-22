@@ -213,6 +213,46 @@ func TestKRAnalysisBenchmarkCaptureAndSessionMismatchRendering(t *testing.T) {
 	}
 }
 
+func TestKRAnalysisBenchmarkConflictShowsOnlyNotice(t *testing.T) {
+	api := &krResearchFixture{
+		catalog: autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`)}}},
+	}
+	h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, query, conflict, metadata string
+		compareErr                      error
+	}{
+		{
+			name:       "session mismatch",
+			query:      "date=2026-12-10&preset=quantus_v2&benchmark_provider=quantus_signals&benchmark_preset=rs",
+			conflict:   "세션 불일치로 비교할 수 없습니다. 벤치마크 기준 세션과 선택한 세션이 다릅니다.",
+			metadata:   "퀀터스 신호 · 퀀터스 메타 종가 날짜 기준 · 선택 세션 2026-12-10",
+			compareErr: &autotrader.CallError{Status: http.StatusConflict, Reason: "session_mismatch"},
+		},
+		{
+			name:       "other conflict",
+			query:      "date=2026-12-10&preset=quantus_v2&benchmark_provider=tradingview_screener&benchmark_preset=quantus_v2",
+			conflict:   "장중 수집 또는 세션 확인 불가로 비교할 수 없습니다. 장 마감 후 다시 가져와 주세요.",
+			metadata:   "TradingView 스크리너 · 장 마감 후 수신 기준 · 선택 세션 2026-12-10",
+			compareErr: &autotrader.CallError{Status: http.StatusConflict},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api.compareErr = tc.compareErr
+			body := request(t, h, http.MethodGet, "/kr-analysis?"+tc.query, false, http.StatusOK)
+			requireText(t, body, tc.conflict, tc.metadata)
+			for _, absent := range []string{"benchmark-result-title", "상위 10개 중복", "우리 쪽에만 있는 종목", "벤치마크에만 있는 종목"} {
+				if strings.Contains(body, absent) {
+					t.Fatalf("conflict page contains %q: %s", absent, body)
+				}
+			}
+		})
+	}
+}
+
 func krPtrString(value string) *string { return &value }
 
 func TestKRAnalysisMapsUpstreamFailuresToKoreanAndRejectsBadRequests(t *testing.T) {
