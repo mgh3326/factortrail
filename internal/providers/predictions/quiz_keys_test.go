@@ -32,6 +32,7 @@ func TestIdentifyToleranceNumberOrString(t *testing.T) {
 		`5`:       "5",
 		`0.01`:    "0.01",
 		`"2"`:     "2",
+		`""`:      DefaultTolerancePct,
 		`2.25`:    "2.25",
 		``:        DefaultTolerancePct,
 		`null`:    DefaultTolerancePct,
@@ -266,11 +267,16 @@ func TestFirstHitOf(t *testing.T) {
 		{"stop first", long, []QuizBar{bar("99", "103"), bar("97", "104"), bar("100", "107")}, firstHitStop},
 		{"target first", long, []QuizBar{bar("99", "103"), bar("101", "106"), bar("97", "104")}, firstHitTarget},
 		{"same bar is stop", long, []QuizBar{bar("97", "107")}, firstHitStop},
-		{"fill bar reaches target", long, []QuizBar{bar("99", "106")}, firstHitTarget},
+		{"fill target then stop", long, []QuizBar{bar("99", "106"), bar("97", "101")}, firstHitStop},
+		{"fill target then target", long, []QuizBar{bar("99", "106"), bar("101", "106")}, firstHitTarget},
 		{"fill bar reaches stop", long, []QuizBar{bar("98", "101")}, firstHitStop},
+		{"later both is stop", long, []QuizBar{bar("99", "101"), bar("97", "107")}, firstHitStop},
 		{"touch on the level", long, []QuizBar{bar("100", "100"), bar("98", "98")}, firstHitStop},
 		{"short: stop first", short, []QuizBar{bar("99", "101"), bar("98", "102")}, firstHitStop},
-		{"short: target first", short, []QuizBar{bar("99", "101"), bar("94", "100")}, firstHitTarget},
+		{"short fill target then stop", short, []QuizBar{bar("94", "101"), bar("101", "103")}, firstHitStop},
+		{"short fill target then target", short, []QuizBar{bar("94", "101"), bar("94", "99")}, firstHitTarget},
+		{"short fill stop", short, []QuizBar{bar("100", "102")}, firstHitStop},
+		{"short later both is stop", short, []QuizBar{bar("99", "101"), bar("93", "103")}, firstHitStop},
 		{"short: never filled", short, []QuizBar{bar("101", "110")}, firstHitNone},
 		{"no bars", long, nil, firstHitNone},
 	}
@@ -329,36 +335,81 @@ func TestWindowBarsStayOnTheGrid(t *testing.T) {
 	q := QuizQuestionRow{Symbol: "UPBIT:BTCKRW", TF: "1h",
 		CutoffAt: quizCutoff.Add(30 * time.Minute), OutcomeUntil: quizCutoff.Add(3 * time.Hour)}
 	var opens []time.Time
-	lookup := func(_ context.Context, symbol, tf string, open time.Time) (QuizBar, error) {
+	lookup := func(_ context.Context, symbol, tf string, from, until time.Time) ([]QuizBar, error) {
 		if symbol != q.Symbol || tf != q.TF {
 			t.Errorf("lookup for %s %s", symbol, tf)
 		}
-		opens = append(opens, open)
-		return QuizBar{Low: "1", High: "2"}, nil
+		opens = append(opens, from, until)
+		return []QuizBar{{Low: "1", High: "2"}, {Low: "1", High: "2"}}, nil
 	}
 	bars, reason, err := windowBars(context.Background(), lookup, q)
 	if err != nil || reason != "" {
 		t.Fatalf("window: %v %q", err, reason)
 	}
 	want := []time.Time{quizCutoff.Add(time.Hour), quizCutoff.Add(2 * time.Hour)}
-	if len(bars) != 2 || len(opens) != 2 || !opens[0].Equal(want[0]) || !opens[1].Equal(want[1]) {
-		t.Errorf("opens = %v, want %v", opens, want)
+	if len(bars) != 2 || len(opens) != 2 || !opens[0].Equal(want[0]) || !opens[1].Equal(want[1].Add(time.Hour)) {
+		t.Errorf("range = %v, want from %v until %v", opens, want[0], want[1].Add(time.Hour))
 	}
 
-	gap := func(_ context.Context, _, _ string, open time.Time) (QuizBar, error) {
-		if open.Equal(want[1]) {
-			return QuizBar{}, nil
-		}
-		return QuizBar{Low: "1", High: "2"}, nil
+	gap := func(_ context.Context, _, _ string, _, _ time.Time) ([]QuizBar, error) {
+		return []QuizBar{{Low: "1", High: "2"}, {}}, nil
 	}
 	if _, reason, _ := windowBars(context.Background(), gap, q); reason == "" {
 		t.Error("a missing bar left the window decided")
 	}
 
-	boom := func(context.Context, string, string, time.Time) (QuizBar, error) {
-		return QuizBar{}, errors.New("store down")
+	boom := func(context.Context, string, string, time.Time, time.Time) ([]QuizBar, error) {
+		return nil, errors.New("store down")
 	}
 	if _, _, err := windowBars(context.Background(), boom, q); err == nil {
 		t.Error("a bar read error was swallowed")
+	}
+}
+
+func TestWindowBarsChecksLimitBeforeOneRangeRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		count  int
+		calls  int
+		reason bool
+	}{{"at limit", 2000, 1, false}, {"above limit", 2001, 0, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := QuizQuestionRow{Symbol: "UPBIT:BTCKRW", TF: "1h", CutoffAt: quizCutoff, OutcomeUntil: quizCutoff.Add(time.Duration(tc.count) * time.Hour)}
+			calls := 0
+			lookup := func(_ context.Context, _, _ string, from, until time.Time) ([]QuizBar, error) {
+				calls++
+				if !from.Equal(quizCutoff) || !until.Equal(q.OutcomeUntil) {
+					t.Errorf("range [%s,%s), want [%s,%s)", from, until, quizCutoff, q.OutcomeUntil)
+				}
+				bars := make([]QuizBar, tc.count)
+				for i := range bars {
+					bars[i] = QuizBar{Low: "1", High: "2"}
+				}
+				return bars, nil
+			}
+			_, reason, err := windowBars(context.Background(), lookup, q)
+			if err != nil || (reason != "") != tc.reason || calls != tc.calls {
+				t.Errorf("window = reason %q, err %v, calls %d", reason, err, calls)
+			}
+		})
+	}
+}
+
+func TestWindowBarsSkipsNoTradeButMissingIsUndetermined(t *testing.T) {
+	q := QuizQuestionRow{Symbol: "UPBIT:BTCKRW", TF: "1h", CutoffAt: quizCutoff, OutcomeUntil: quizCutoff.Add(2 * time.Hour)}
+	noTrade := func(context.Context, string, string, time.Time, time.Time) ([]QuizBar, error) {
+		return []QuizBar{{NoTrade: true}, {Low: "99", High: "106"}}, nil
+	}
+	bars, reason, err := windowBars(context.Background(), noTrade, q)
+	hit := firstHitOf(mustDecl(t, longFirstHit), bars)
+	grade, _ := gradeDeclaredOutcome(json.RawMessage(`{"direction":"up"}`), json.RawMessage(`{"direction":"up","first_hit":"none"}`), firstHitResult{hit: hit})
+	if err != nil || reason != "" || hit != firstHitNone || grade == ResultUngraded {
+		t.Errorf("no-trade slot: bars=%+v reason=%q err=%v", bars, reason, err)
+	}
+	missing := func(context.Context, string, string, time.Time, time.Time) ([]QuizBar, error) {
+		return []QuizBar{{NoTrade: true}, {}}, nil
+	}
+	if _, reason, err := windowBars(context.Background(), missing, q); err != nil || reason == "" {
+		t.Errorf("missing slot: reason=%q err=%v", reason, err)
 	}
 }

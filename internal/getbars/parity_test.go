@@ -229,3 +229,27 @@ func TestRecordedATResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestUpbitWindowMarksCoveredEmptySlotsAsNoTrade(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, kst)
+	reader := Reader{Store: &fakeStore{data: StoreData{Coverage: []CoverageRange{{From: start, Until: start.Add(time.Hour)}}}}, Now: func() time.Time { return start.Add(2 * time.Hour) }}
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	rows, _, err := ReadUpbit(context.Background(), reader, "KRW-BTC", "1h", day, day)
+	if err != nil || len(rows) != 1 || rows[0].CoverageReason == nil || *rows[0].CoverageReason != autotrader.NoTradeMinutes || rows[0].OpenPrice != nil {
+		t.Fatalf("covered empty Upbit slot = %+v, %v", rows, err)
+	}
+}
+
+func TestUpbitDailyWindowUsesCoverageAtUTCSlotOpen(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	asOf := start.Add(72 * time.Hour)
+	store := &fakeStore{data: StoreData{Coverage: []CoverageRange{{From: start, Until: start.Add(24 * time.Hour)}}}}
+	reader := Reader{Store: store, Now: func() time.Time { return asOf }}
+	rows, _, err := ReadUpbit(context.Background(), reader, "KRW-BTC", "1d", start, start)
+	if err != nil || len(rows) != 1 || !rows[0].Time.Equal(start) || rows[0].CoverageReason == nil || *rows[0].CoverageReason != autotrader.NoTradeMinutes {
+		t.Fatalf("covered empty Upbit daily slot = %+v, %v", rows, err)
+	}
+	if len(store.calls) != 1 || !store.calls[0].NeedCoverage || !store.calls[0].AsOf.Equal(asOf) {
+		t.Fatalf("daily store query = %+v, want coverage through %s", store.calls, asOf)
+	}
+}

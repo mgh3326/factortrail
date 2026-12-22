@@ -1,6 +1,7 @@
 package getbars
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -182,6 +183,52 @@ func aggRow(bar aggBar, req request) orderedRow {
 		row.add("coverage_reason", *bar.CoverageReason)
 	}
 	return row
+}
+
+// noTradeRow is emitted only to internal Upbit window readers, and only when
+// a stored coverage range proves the whole slot was collected with no candle.
+func noTradeRow(req request, open time.Time, step time.Duration) orderedRow {
+	hints := map[string]string{
+		"open_price": "not_applicable", "high_price": "not_applicable", "low_price": "not_applicable",
+		"close_price": "not_applicable", "quantity": "not_applicable", "source": "unavailable",
+		"missing_reason": "not_applicable",
+	}
+	row := orderedRow{hints: hints}
+	row.add("symbol", req.normalized)
+	row.add("market", "crypto")
+	row.add("time", iso(open))
+	row.add("open_price", nil)
+	row.add("high_price", nil)
+	row.add("low_price", nil)
+	row.add("close_price", nil)
+	row.add("quantity", nil)
+	row.add("currency", req.currency)
+	row.add("unit", req.unit)
+	row.add("source", nil)
+	row.add("venue", "upbit")
+	row.add("adjusted", false)
+	row.add("missing_reason", nil)
+	row.add("basis", "inference")
+	row.add("minutes_expected", int(step/time.Minute))
+	row.add("minutes_present", 0)
+	row.add("value_reason", "unavailable")
+	row.add("coverage_reason", string(autotrader.NoTradeMinutes))
+	return row
+}
+
+func sortRowsByTime(rows []orderedRow) {
+	rowTime := func(row orderedRow) time.Time {
+		for _, field := range row.fields {
+			if field.name == "time" {
+				if text, ok := field.value.(string); ok {
+					at, _ := time.Parse(time.RFC3339Nano, text)
+					return at
+				}
+			}
+		}
+		return time.Time{}
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rowTime(rows[i]).Before(rowTime(rows[j])) })
 }
 
 func maxTime(times []time.Time) time.Time {

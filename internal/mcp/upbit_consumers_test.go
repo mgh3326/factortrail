@@ -74,10 +74,12 @@ func predictionFixture() *memStore {
 type upbitQuizFixture struct{ comparisonQuizFixture }
 
 func (s *upbitQuizFixture) RevealQuizQuestion(ctx context.Context, id int64) (predictions.QuizDetail, bool, error) {
-	bar, err := predictions.BarLookupFromContext(ctx)(ctx, "UPBIT:BTCKRW", "4h", time.Date(2026, 3, 1, 4, 0, 0, 0, time.UTC))
-	if err != nil {
+	open := time.Date(2026, 3, 1, 4, 0, 0, 0, time.UTC)
+	bars, err := predictions.BarLookupFromContext(ctx)(ctx, "UPBIT:BTCKRW", "4h", open, open.Add(4*time.Hour))
+	if err != nil || len(bars) != 1 {
 		return predictions.QuizDetail{}, false, err
 	}
+	bar := bars[0]
 	if bar.Low != "99" || bar.High != "101" {
 		return predictions.QuizDetail{}, false, fmt.Errorf("unexpected bar range: %+v", bar)
 	}
@@ -357,10 +359,11 @@ func (s *retryQuizReveal) RevealQuizQuestion(ctx context.Context, _ int64) (pred
 		return predictions.QuizDetail{}, false, nil
 	}
 	open := time.Date(2026, 3, 1, 4, 0, 0, 0, time.UTC)
-	bar, err := predictions.BarLookupFromContext(ctx)(ctx, "UPBIT:BTCKRW", "4h", open)
-	if err != nil {
+	bars, err := predictions.BarLookupFromContext(ctx)(ctx, "UPBIT:BTCKRW", "4h", open, open.Add(4*time.Hour))
+	if err != nil || len(bars) != 1 {
 		return predictions.QuizDetail{}, false, err
 	}
+	bar := bars[0]
 	// Like firstHits, a successfully read empty range permits the reveal,
 	// writing the outcome as ungraded.
 	s.bar = bar

@@ -40,8 +40,16 @@ func (s *sheetStore) ListQuizQuestions(_ context.Context, f predictions.QuizFilt
 		seen[a.ItemSeq] = true
 	}
 	q := s.detail.Question
-	return []predictions.QuizSummary{{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, ItemCount: len(s.detail.Items),
-		AnsweredItems: len(seen), RevealedAt: s.detail.RevealedAt}}, nil
+	summary := predictions.QuizSummary{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, ItemCount: len(s.detail.Items),
+		AnsweredItems: len(seen), RevealedAt: s.detail.RevealedAt}
+	for _, item := range s.detail.Items {
+		var levels predictions.QuizFirstHitLevels
+		if len(item.FirstHit) > 0 && json.Unmarshal(item.FirstHit, &levels) == nil {
+			levels.Seq = item.Seq
+			summary.FirstHitLevels = append(summary.FirstHitLevels, levels)
+		}
+	}
+	return []predictions.QuizSummary{summary}, nil
 }
 
 func (s *sheetStore) InsertQuizAnswer(_ context.Context, a predictions.QuizAnswer) (predictions.QuizAnswerRow, error) {
@@ -246,6 +254,24 @@ func TestQuizBoardReanswerShowsTheLatestAndListsStatus(t *testing.T) {
 	}
 }
 
+func TestQuizBoardShowsFirstHitPricesBeforeReveal(t *testing.T) {
+	s := newSheet(t)
+	page := s.page("/quiz/9")
+	prices := "판정 가격: 진입 101.5 · 손절 103 · 목표 97"
+	if !strings.Contains(page, prices) {
+		t.Fatalf("answer page lacks declared prices: %s", page)
+	}
+	for _, secret := range []string{`"answer_key"`, `"direction":"down"`, `"first_hit":"stop"`, `"first_hit":"target"`, `"first_hit":"none"`} {
+		if strings.Contains(page, secret) {
+			t.Errorf("unrevealed page exposes %s", secret)
+		}
+	}
+	list := s.page("/quiz")
+	if !strings.Contains(list, prices) {
+		t.Errorf("quiz list lacks declared prices: %s", list)
+	}
+}
+
 func TestQuizBoardRevealsAndShowsAnswersWithGrades(t *testing.T) {
 	s := newSheet(t)
 	for _, form := range []string{
@@ -349,7 +375,7 @@ func TestQuizAnswerSheetHoldsNothingFromTheKeys(t *testing.T) {
 	_, main, _ := strings.Cut(s.page("/quiz/9"), "<main>")
 	seen = append(seen, reply.Message, main, s.page("/quiz/9/reveal"))
 	for _, text := range seen {
-		for _, secret := range []string{"secret", "111.111", "101.5", "custom_idea", "answer_key", "price_high", "모범", "quiz-grade", "quiz-key"} {
+		for _, secret := range []string{"secret", "111.111", "custom_idea", "answer_key", "price_high", "모범", "quiz-grade", "quiz-key"} {
 			if strings.Contains(text, secret) {
 				t.Errorf("unrevealed answer sheet holds %q: %s", secret, text)
 			}

@@ -12,6 +12,9 @@ import (
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/getbars"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -213,6 +216,181 @@ func storedQuizBar(ctx context.Context, retro GetBarsReader, chart chartapi.Sour
 		bar, ok := bars[at]
 		return bar.Low, bar.High, ok && !bar.Partial && bar.MissingReason == ""
 	}), nil
+}
+
+// storedQuizBarsRange makes one source read for the question's complete
+// outcome window and returns one slot per requested timeframe bar.
+func storedQuizBarsRange(ctx context.Context, retro GetBarsReader, chart chartapi.Source, klines KlineReader, symbol, tf string, from, until time.Time) ([]predictions.QuizBar, error) {
+	sym, err := parseChartSymbol(symbol)
+	if err != nil {
+		return nil, nil
+	}
+	step := predictions.QuizTimeframes[tf]
+	sourceTF, sourceStep := tf, step
+	if tf == "12h" {
+		sourceTF, sourceStep = "4h", 4*time.Hour
+	}
+	if step <= 0 || !from.Before(until) || !from.Truncate(step).Equal(from) || !until.Truncate(step).Equal(until) {
+		return nil, nil
+	}
+	var source map[time.Time]predictions.QuizBar
+	if chart != nil {
+		series, err := chartapi.Route(sym.Exchange, sym.Ticker)
+		if err != nil {
+			return nil, nil
+		}
+		maxSpan := chartapi.MaxSpan(sourceStep)
+		if maxSpan == 0 {
+			return nil, nil
+		}
+		source = make(map[time.Time]predictions.QuizBar, int(until.Sub(from)/sourceStep))
+		for chunkFrom := from; chunkFrom.Before(until); {
+			chunkUntil := chunkFrom.Add(maxSpan)
+			if chunkUntil.After(until) {
+				chunkUntil = until
+			}
+			answers, err := chartapi.Window(ctx, chart, series, sourceStep, chunkFrom, chunkUntil)
+			if errors.Is(err, chartapi.ErrUnsupported) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, toolErr(codeUpstream, "stored quiz bars could not be read")
+			}
+			for open, answer := range answers {
+				switch answer.Outcome {
+				case chartapi.Confirmed:
+					source[open] = predictions.QuizBar{Low: answer.Bar.Low, High: answer.Bar.High}
+				case chartapi.NoTrade:
+					source[open] = predictions.QuizBar{NoTrade: true}
+				default:
+					source[open] = predictions.QuizBar{}
+				}
+			}
+			chunkFrom = chunkUntil
+		}
+	} else {
+		if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
+			return nil, toolErr(codeNotConfigured, "the stored bar reader for "+sym.Exchange+" is not configured")
+		}
+		source = make(map[time.Time]predictions.QuizBar, int(until.Sub(from)/sourceStep))
+		if sym.Exchange == "UPBIT" {
+			rows, err := readUpbitQuizRange(ctx, retro, sym.ATSymbol, sourceTF, from, until)
+			if err != nil {
+				return nil, err
+			}
+			for open, bar := range rows {
+				source[open] = bar
+			}
+		} else {
+			for chunkFrom := from; chunkFrom.Before(until); {
+				chunkUntil := chunkFrom.Add(time.Duration(binancepublic.MaxCount) * sourceStep)
+				if chunkUntil.After(until) {
+					chunkUntil = until
+				}
+				count := int(chunkUntil.Sub(chunkFrom) / sourceStep)
+				rows, err := readBinanceQuizBars(ctx, klines, sym.Ticker, sourceTF, chunkFrom, chunkUntil, count)
+				if err != nil {
+					return nil, toolErr(codeUpstream, "stored quiz bars could not be read")
+				}
+				for _, row := range rows {
+					open := row.Open.UTC()
+					if !open.Before(chunkFrom) && open.Before(chunkUntil) {
+						source[open] = predictions.QuizBar{Low: row.L, High: row.H}
+					}
+				}
+				chunkFrom = chunkUntil
+			}
+		}
+	}
+	result := make([]predictions.QuizBar, 0, int(until.Sub(from)/step))
+	for open := from; open.Before(until); open = open.Add(step) {
+		var bar predictions.QuizBar
+		allNoTrade := true
+		for sub := open; sub.Before(open.Add(step)); sub = sub.Add(sourceStep) {
+			part, ok := source[sub]
+			if !ok {
+				bar = predictions.QuizBar{}
+				allNoTrade = false
+				break
+			}
+			if !part.NoTrade {
+				allNoTrade = false
+				low, lowOK := new(big.Rat).SetString(part.Low)
+				high, highOK := new(big.Rat).SetString(part.High)
+				if !lowOK || !highOK || low.Cmp(high) > 0 {
+					bar = predictions.QuizBar{}
+					break
+				}
+				oldLow, oldLowOK := new(big.Rat).SetString(bar.Low)
+				if !oldLowOK || low.Cmp(oldLow) < 0 {
+					bar.Low = part.Low
+				}
+				oldHigh, oldHighOK := new(big.Rat).SetString(bar.High)
+				if !oldHighOK || high.Cmp(oldHigh) > 0 {
+					bar.High = part.High
+				}
+			}
+		}
+		if allNoTrade {
+			bar.NoTrade = true
+		}
+		result = append(result, bar)
+	}
+	return result, nil
+}
+
+func readUpbitQuizRange(ctx context.Context, reader GetBarsReader, symbol, tf string, from, until time.Time) (map[time.Time]predictions.QuizBar, error) {
+	fromDay, toDay := kstDate(from), kstDate(until.Add(-time.Nanosecond))
+	maxDays := getbars.WindowDays(tf)
+	if maxDays < 1 {
+		return nil, nil
+	}
+	out := make(map[time.Time]predictions.QuizBar)
+	for day := fromDay; !day.After(toDay); {
+		chunkTo := day.AddDate(0, 0, maxDays-1)
+		if chunkTo.After(toDay) {
+			chunkTo = toDay
+		}
+		rows, unattributed, err := getbars.ReadUpbit(ctx, reader, symbol, tf, day, chunkTo)
+		if err != nil {
+			return nil, toolErr(codeUpstream, "AT bars could not be read")
+		}
+		for open := range unattributed {
+			if !open.Before(from) && open.Before(until) {
+				return nil, toolErr(codeUpstream, "AT bars could not be read")
+			}
+		}
+		for _, row := range rows {
+			open := row.Time.UTC()
+			if open.Before(from) || !open.Before(until) || row.CoverageReadFailed {
+				if row.CoverageReadFailed && !open.Before(from) && open.Before(until) {
+					return nil, toolErr(codeUpstream, "AT bars could not be read")
+				}
+				continue
+			}
+			if row.OpenPrice == nil || row.HighPrice == nil || row.LowPrice == nil || row.ClosePrice == nil {
+				if row.CoverageReason != nil && *row.CoverageReason == autotrader.NoTradeMinutes {
+					out[open] = predictions.QuizBar{NoTrade: true}
+				}
+				continue
+			}
+			if row.CoverageReason != nil && *row.CoverageReason == autotrader.CollectionUnproven {
+				continue
+			}
+			out[open] = predictions.QuizBar{Low: string(*row.LowPrice), High: string(*row.HighPrice)}
+		}
+		day = chunkTo.AddDate(0, 0, 1)
+	}
+	return out, nil
+}
+
+func readBinanceQuizBars(ctx context.Context, reader KlineReader, symbol, tf string, from, until time.Time, count int) ([]binancepublic.Kline, error) {
+	if ranged, ok := reader.(interface {
+		ClosedRange(context.Context, string, string, time.Time, time.Time) ([]binancepublic.Kline, error)
+	}); ok {
+		return ranged.ClosedRange(ctx, symbol, tf, from, until)
+	}
+	return reader.ClosedUntil(ctx, symbol, tf, until, count)
 }
 
 func quizCitedRange(open, end time.Time, step time.Duration, lookup func(time.Time) (string, string, bool)) predictions.QuizBar {

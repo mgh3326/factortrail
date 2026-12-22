@@ -92,8 +92,14 @@ func (r Reader) readStore(ctx context.Context, q StoreQuery) (StoreData, error) 
 }
 
 func (r Reader) readDailyDB(ctx context.Context, req request, lo, hi time.Time, u *unknowns) ([]orderedRow, any, time.Time, error) {
+	now := time.Now
+	if r.Now != nil {
+		now = r.Now
+	}
+	asOf := now().UTC()
 	data, err := r.readStore(ctx, StoreQuery{
 		Market: req.market, Symbol: req.normalized, TF: "1d", From: lo, Until: hi, Cap: maxSourceRows, UpbitOnly: req.upbitOnly,
+		NeedCoverage: req.upbitOnly, AsOf: asOf,
 	})
 	if err != nil {
 		return nil, nil, time.Time{}, err
@@ -111,13 +117,32 @@ func (r Reader) readDailyDB(ctx context.Context, req request, lo, hi time.Time, 
 		times[i] = bar.Time
 	}
 	dataAsOf = maxTime(times)
-	if len(data.Daily) >= maxSourceRows {
+	truncated := len(data.Daily) >= maxSourceRows
+	if truncated {
 		u.note("data", "incomplete_evidence")
 	} else {
 		total = len(data.Daily)
 	}
 	if len(data.Daily) == 0 && req.market == "crypto" {
 		u.note("data", "missing_data")
+	}
+	if req.upbitOnly && data.CoverageErr == nil && len(data.Coverage) > 0 {
+		slotFrom, slotUntil := req.from, req.to.AddDate(0, 0, 1)
+		present := make(map[time.Time]bool, len(data.Daily))
+		for _, bar := range data.Daily {
+			present[bar.Time.UTC()] = true
+		}
+		for open := slotFrom; open.Before(slotUntil); open = open.Add(24 * time.Hour) {
+			if open.Add(24*time.Hour).After(asOf) || truncated && open.Add(24*time.Hour).After(dataAsOf.Add(24*time.Hour)) || present[open.UTC()] || !coverageCovers(data.Coverage, open, open.Add(24*time.Hour)) {
+				continue
+			}
+			rows = append(rows, noTradeRow(req, open, 24*time.Hour))
+			if open.After(dataAsOf) {
+				dataAsOf = open
+			}
+		}
+		sortRowsByTime(rows)
+		total = len(rows)
 	}
 	return rows, total, dataAsOf, nil
 }
@@ -219,10 +244,34 @@ func (r Reader) readAggregated(ctx context.Context, req request, lo, hi, asOf ti
 			}
 		}
 		applyCoverage(closed, req.market, data.Coverage, rangesOK)
-		for _, bar := range closed {
-			rows = append(rows, aggRow(bar, req))
-			if bar.Start.After(dataAsOf) {
-				dataAsOf = bar.Start
+		if req.upbitOnly && data.CoverageErr == nil && len(data.Coverage) > 0 {
+			present := make(map[time.Time]aggBar, len(closed))
+			for _, bar := range closed {
+				present[bar.Start.UTC()] = bar
+			}
+			for open := lo.Truncate(size); open.Before(hi); open = open.Add(size) {
+				if open.Before(lo) || open.Add(size).After(asOf) || open.Add(size).After(hi) || truncated && open.Add(size).After(loadedUntil) {
+					continue
+				}
+				if bar, ok := present[open.UTC()]; ok {
+					rows = append(rows, aggRow(bar, req))
+					if bar.Start.After(dataAsOf) {
+						dataAsOf = bar.Start
+					}
+				} else if coverageCovers(data.Coverage, open, open.Add(size)) {
+					rows = append(rows, noTradeRow(req, open, size))
+				}
+			}
+			if !truncated {
+				total = len(rows)
+			}
+			sortRowsByTime(rows)
+		} else {
+			for _, bar := range closed {
+				rows = append(rows, aggRow(bar, req))
+				if bar.Start.After(dataAsOf) {
+					dataAsOf = bar.Start
+				}
 			}
 		}
 		if !truncated {

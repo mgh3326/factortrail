@@ -41,21 +41,22 @@ type quizForm struct {
 	Saved          bool
 	Focus          string // the public range and reference prices
 
-	Values     []quizValue // yes_no and choice options, plan decisions, outcome directions
-	FirstHits  []quizValue // outcome_guess, when the item asks
-	FieldText  string      // level and number
-	Price      string      // level
-	Unit       string      // number
-	Value      string      // number
-	Entry      string      // plan
-	Stop       string
-	TP1, TP2   string
-	R          string
-	Concept    string // identify
-	Rationale  string
-	Bars       []quizPickedBar
-	AnswerText string      // free
-	WhatIf     *quizWhatIf // plan, on the question page
+	Values         []quizValue // yes_no and choice options, plan decisions, outcome directions
+	FirstHits      []quizValue // outcome_guess, when the item asks
+	FirstHitPrices string      // declared entry, stop and target before reveal
+	FieldText      string      // level and number
+	Price          string      // level
+	Unit           string      // number
+	Value          string      // number
+	Entry          string      // plan
+	Stop           string
+	TP1, TP2       string
+	R              string
+	Concept        string // identify
+	Rationale      string
+	Bars           []quizPickedBar
+	AnswerText     string      // free
+	WhatIf         *quizWhatIf // plan, on the question page
 }
 
 // quizStoredAnswer reads any stored answer; each kind fills its own fields.
@@ -140,6 +141,10 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 			f.AnswerText = a.Text
 		case predictions.QuizOutcomeGuess:
 			f.Values = quizValues(quizDirectionText, a.Direction, "up", "down", "range")
+			var levels predictions.QuizFirstHitLevels
+			if len(item.FirstHit) > 0 && json.Unmarshal(item.FirstHit, &levels) == nil && levels.Entry != "" {
+				f.FirstHitPrices = "진입 " + quizPrice(levels.Entry) + " · 손절 " + quizPrice(levels.Stop) + " · 목표 " + quizPrice(levels.Target)
+			}
 			if slices.Contains(item.Ask.Fields, "first_hit") {
 				f.FirstHits = quizValues(quizFirstHitText, a.FirstHit, "target", "stop", "none")
 			}

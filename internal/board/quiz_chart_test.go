@@ -241,7 +241,7 @@ func TestQuizPageBeforeRevealHoldsNothingFromTheKeys(t *testing.T) {
 		t.Fatal("no main")
 	}
 	for _, secret := range []string{
-		"secret", "111.111", "92.222", "101.5", "order_block", "support_resistance", "risk_reward", "fakeout", "trendline", "custom_idea",
+		"secret", "111.111", "92.222", "order_block", "support_resistance", "risk_reward", "fakeout", "trendline", "custom_idea",
 		"오더블록", "지지와 저항", "손익비", "거짓 돌파", "answer_key", "anchors", "price_high", "quiz-card", `"spots"`, `"plans"`, "cutoff_t",
 		"정답", "근거",
 	} {
@@ -274,7 +274,7 @@ func TestQuizPageBeforeRevealHoldsNothingFromTheKeys(t *testing.T) {
 	}
 
 	// The what-if panel's candidates (hk 9320) are read from the bars alone:
-	// no key, evidence or first_hit price is among them.
+	// declared prices are shown as question text but do not become candidates.
 	body = quizPageBody(t, quizAllKinds(), quizShapeSource())
 	panels := quizPanels(t, body)
 	if len(panels) != 1 || len(panels[0].Levels) == 0 || panels[0].Stop != "" || panels[0].TP1 != "" {
@@ -285,7 +285,7 @@ func TestQuizPageBeforeRevealHoldsNothingFromTheKeys(t *testing.T) {
 			t.Errorf("unrevealed candidate %+v", l)
 		}
 	}
-	for _, secret := range []string{"secret", "111.111", "92.222", "101.5", "근거", "정답"} {
+	for _, secret := range []string{"secret", "111.111", "92.222", "근거", "정답"} {
 		if strings.Contains(html.UnescapeString(body), secret) {
 			t.Errorf("unrevealed panel page holds %q", secret)
 		}

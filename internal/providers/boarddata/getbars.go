@@ -128,6 +128,11 @@ func (p *Postgres) ReadGetBars(ctx context.Context, q getbars.StoreQuery) (getba
 		out.Daily, out.DailyErr = getBarsSection(ctx, tx, func(t pgx.Tx) ([]getbars.DailyBar, error) {
 			return readGetBarsDaily(ctx, t, q)
 		})
+		if q.NeedCoverage {
+			out.Coverage, out.CoverageErr = getBarsSection(ctx, tx, func(t pgx.Tx) ([]getbars.CoverageRange, error) {
+				return readGetBarsCoverage(ctx, t, q)
+			})
+		}
 		return out, nil
 	}
 	out.Minutes, out.MinutesErr = getBarsSection(ctx, tx, func(t pgx.Tx) ([]getbars.MinuteBar, error) {

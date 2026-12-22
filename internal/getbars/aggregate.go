@@ -182,6 +182,15 @@ func needsCoverage(bar aggBar) bool {
 	return bar.MinutesPresent < bar.MinutesExpected
 }
 
+func coverageCovers(ranges []CoverageRange, from, until time.Time) bool {
+	for _, r := range ranges {
+		if !r.From.After(from) && !r.Until.Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
 func coverReason(bar aggBar, ok bool, ranges []CoverageRange) string {
 	if !needsCoverage(bar) {
 		return ""

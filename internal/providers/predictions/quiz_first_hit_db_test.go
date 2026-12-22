@@ -3,6 +3,7 @@ package predictions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -25,17 +26,22 @@ func firstHitQuiz(cutoff time.Time) QuizQuestion {
 // firstHitBars is the stored chart of the window: the entry fills in the first
 // bar, the stop is reached in the second, and the rest stay between the levels.
 func firstHitBars(cutoff time.Time) BarLookup {
-	return func(_ context.Context, symbol, tf string, open time.Time) (QuizBar, error) {
+	return func(_ context.Context, symbol, tf string, from, until time.Time) ([]QuizBar, error) {
 		if symbol != "UPBIT:BTCKRW" || tf != "1h" {
-			return QuizBar{}, nil
+			return nil, nil
 		}
-		switch open.Sub(cutoff) {
-		case 0:
-			return QuizBar{Low: "99", High: "103"}, nil
-		case time.Hour:
-			return QuizBar{Low: "97", High: "104"}, nil
+		var bars []QuizBar
+		for open := from; open.Before(until); open = open.Add(time.Hour) {
+			switch open.Sub(cutoff) {
+			case 0:
+				bars = append(bars, QuizBar{Low: "99", High: "103"})
+			case time.Hour:
+				bars = append(bars, QuizBar{Low: "97", High: "104"})
+			default:
+				bars = append(bars, QuizBar{Low: "101", High: "102"})
+			}
 		}
-		return QuizBar{Low: "101", High: "102"}, nil
+		return bars, nil
 	}
 }
 
@@ -66,6 +72,15 @@ func TestQuizFirstHitRevealGradesFromStoredBars(t *testing.T) {
 	}
 	if d, err := s.QuizQuestionByID(ctx, id); err != nil || d.RevealedAt != nil || len(d.Grades) != 0 {
 		t.Fatalf("a failed reveal wrote: revealed=%v grades=%d err=%v", d.RevealedAt != nil, len(d.Grades), err)
+	}
+	lookupErr := func(context.Context, string, string, time.Time, time.Time) ([]QuizBar, error) {
+		return nil, errors.New("store down")
+	}
+	if _, _, err := s.RevealQuizQuestion(WithBarLookup(ctx, lookupErr), id); err == nil {
+		t.Fatal("reveal after lookup error succeeded")
+	}
+	if d, err := s.QuizQuestionByID(ctx, id); err != nil || d.RevealedAt != nil || len(d.Grades) != 0 {
+		t.Fatalf("lookup error wrote a reveal: revealed=%v grades=%d err=%v", d.RevealedAt != nil, len(d.Grades), err)
 	}
 
 	revealed, now, err := s.RevealQuizQuestion(WithBarLookup(ctx, firstHitBars(cutoff)), id)
@@ -99,11 +114,8 @@ func TestQuizFirstHitMissingBarsStayUngraded(t *testing.T) {
 		Answer: json.RawMessage(`{"direction":"up","first_hit":"none"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	gap := func(ctx context.Context, symbol, tf string, open time.Time) (QuizBar, error) {
-		if open.Sub(cutoff) == 2*time.Hour {
-			return QuizBar{}, nil
-		}
-		return firstHitBars(cutoff)(ctx, symbol, tf, open)
+	gap := func(context.Context, string, string, time.Time, time.Time) ([]QuizBar, error) {
+		return []QuizBar{{Low: "99", High: "103"}, {}, {Low: "101", High: "102"}, {Low: "101", High: "102"}, {Low: "101", High: "102"}}, nil
 	}
 	revealed, _, err := s.RevealQuizQuestion(WithBarLookup(ctx, gap), id)
 	if err != nil {
