@@ -56,6 +56,8 @@ func TestStructureExpectedGradingTable(t *testing.T) {
 	upOutside := append(append([]chartseries.Pivot(nil), up...),
 		structurePivot("high", "11.5", at(8), confirmed(8)),
 		structurePivot("low", "8.5", at(8), confirmed(8)))
+	upFlipped := append(append([]chartseries.Pivot(nil), oppositeAfterBreak...), structurePivot("low", "8", at(9), confirmed(9)))
+	downFlipped := append(append([]chartseries.Pivot(nil), downOpposite...), structurePivot("high", "12", at(8), confirmed(8)))
 	downOutside := append(append([]chartseries.Pivot(nil), down...),
 		structurePivot("high", "12.5", at(8), confirmed(8)),
 		structurePivot("low", "8.5", at(8), confirmed(8)))
@@ -76,6 +78,8 @@ func TestStructureExpectedGradingTable(t *testing.T) {
 		{"lower high before break is undecided", lowerHighBeforeBreak, asOf, structureStateUndecided},
 		{"break after lower high is review", brokenAfterLowerHigh, asOf, structureStateReview},
 		{"lower high after break is opposite", oppositeAfterBreak, asOf, structureStateOpposite},
+		{"up opposite then lower low is a downward trend", upFlipped, asOf, structureStateKept},
+		{"down opposite then higher high is an upward trend", downFlipped, asOf, structureStateKept},
 		{"up break is review until fresh pair", upBroken, asOf, structureStateReview},
 		{"up break recovers on fresh HH+HL", upRecovered, asOf, structureStateKept},
 		{"down break is review until fresh pair", downBroken, asOf, structureStateReview},
@@ -95,6 +99,58 @@ func TestStructureExpectedGradingTable(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := structureExpected(tc.pivots, tc.asOf); got != tc.expected {
+				t.Fatalf("structureExpected = %s, want %s", got, tc.expected)
+			}
+		})
+	}
+}
+
+// TestStructureExpectedRecoveryNeedsNewHighAndNewLow: a broken trend is
+// recovered only by a high and a low that are both after the break.
+func TestStructureExpectedRecoveryNeedsNewHighAndNewLow(t *testing.T) {
+	at := func(slot int) time.Time { return practiceBase.Add(time.Duration(slot) * time.Hour) }
+	swing := func(kind, price string, slot int) chartseries.Pivot {
+		return structurePivot(kind, price, at(slot), at(slot+2))
+	}
+	with := func(base []chartseries.Pivot, more ...chartseries.Pivot) []chartseries.Pivot {
+		return append(append([]chartseries.Pivot(nil), base...), more...)
+	}
+	// H10, L8, H11, L9, H12 is an upward trend. L8.5 breaks the higher low 9.
+	up := []chartseries.Pivot{
+		swing("high", "10", 0), swing("low", "8", 1), swing("high", "11", 2),
+		swing("low", "9", 3), swing("high", "12", 4),
+	}
+	upBroken := with(up, swing("low", "8.5", 5))
+	upOldHigh := with(upBroken, swing("low", "8.75", 6))
+	// The mirror: L10, H12, L9, H11, L8 is a downward trend. H11.5 breaks the
+	// lower high 11.
+	down := []chartseries.Pivot{
+		swing("low", "10", 0), swing("high", "12", 1), swing("low", "9", 2),
+		swing("high", "11", 3), swing("low", "8", 4),
+	}
+	downBroken := with(down, swing("high", "11.5", 5))
+	downOldLow := with(downBroken, swing("high", "11.25", 6))
+	cases := []struct {
+		name     string
+		pivots   []chartseries.Pivot
+		expected string
+	}{
+		{"up higher low after break with a high before it", upOldHigh, structureStateReview},
+		{"up then a new high", with(upOldHigh, swing("high", "12.5", 7)), structureStateKept},
+		{"up only a new high after break", with(upBroken, swing("high", "12.5", 6)), structureStateReview},
+		{"up only a new low after break", upOldHigh, structureStateReview},
+		{"up high at the time of the break", with(up, swing("high", "12.5", 5), swing("low", "8.5", 5), swing("low", "8.75", 6)), structureStateReview},
+		// A second venue reports a higher low at the time of the break.
+		{"up higher low at the time of the break", with(upBroken, swing("low", "9.5", 5), swing("high", "12.5", 6)), structureStateReview},
+		{"down lower high after break with a low before it", downOldLow, structureStateReview},
+		{"down then a new low", with(downOldLow, swing("low", "7.5", 7)), structureStateKept},
+		{"down only a new low after break", with(downBroken, swing("low", "7.5", 6)), structureStateReview},
+		{"down only a new high after break", downOldLow, structureStateReview},
+		{"down low at the time of the break", with(down, swing("high", "11.5", 5), swing("low", "7.5", 5), swing("high", "11.25", 6)), structureStateReview},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := structureExpected(tc.pivots, at(100)); got != tc.expected {
 				t.Fatalf("structureExpected = %s, want %s", got, tc.expected)
 			}
 		})
@@ -227,7 +283,7 @@ func TestStructurePracticeReplaySavesAndGrades(t *testing.T) {
 	row := mem.structureRows[0]
 	if !row.SessionStart.Equal(practiceBase.Add(13*time.Hour)) || !row.BarAt.Equal(practiceBase.Add(13*time.Hour)) ||
 		row.State != "opposite" || row.ReferencePrice != "100.5" || row.OwnerEmail != "op@example.com" ||
-		row.ExpectedState != "kept" || row.RuleVersion != "structure-v1" {
+		row.ExpectedState != "kept" || row.RuleVersion != "structure-v2" {
 		t.Fatalf("row = %+v", row)
 	}
 	if row.SavedAt != nowFunc() || !row.SavedAt.After(row.BarAt) {
@@ -263,7 +319,7 @@ func TestStructurePracticeReplaySavesAndGrades(t *testing.T) {
 		t.Fatalf("session rows = %d", len(mem.structureRows))
 	}
 	for i, want := range []string{"kept", "review", "review", "opposite"} {
-		if mem.structureRows[i].ExpectedState != want || mem.structureRows[i].RuleVersion != "structure-v1" {
+		if mem.structureRows[i].ExpectedState != want || mem.structureRows[i].RuleVersion != "structure-v2" {
 			t.Fatalf("row %d expected/rule = %q/%q", i, mem.structureRows[i].ExpectedState, mem.structureRows[i].RuleVersion)
 		}
 	}
@@ -275,7 +331,7 @@ func TestStructurePracticeReplaySavesAndGrades(t *testing.T) {
 		`data-step-bar="`+structureSlotUnix(17)+`" data-state="review" data-expected="review"`,
 		`data-step-bar="`+structureSlotUnix(18)+`" data-state="undecided" data-expected="review"`,
 		`data-step-bar="`+structureSlotUnix(21)+`" data-state="kept" data-expected="opposite"`,
-		"이른 반대 관찰: 2026-", "늦은 반대 관찰: 2026-", `data-rule="structure-v1"`)
+		"이른 반대 관찰: 2026-", "늦은 반대 관찰: 2026-", `data-rule="structure-v2"`)
 	endPage := request(t, h, http.MethodGet, structureURL("upbit", "KRW-BTC", "1h", structureSlotUnix(13), structureSlotUnix(21)), false, http.StatusOK)
 	endLink := practicePageLink(t, endPage, "끝으로")
 	atEnd := request(t, h, http.MethodGet, endLink, false, http.StatusOK)
