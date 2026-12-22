@@ -99,7 +99,7 @@ func (r Reader) readDailyDB(ctx context.Context, req request, lo, hi time.Time, 
 	asOf := now().UTC()
 	data, err := r.readStore(ctx, StoreQuery{
 		Market: req.market, Symbol: req.normalized, TF: "1d", From: lo, Until: hi, Cap: maxSourceRows, UpbitOnly: req.upbitOnly,
-		NeedCoverage: req.upbitOnly,
+		NeedCoverage: req.upbitOnly, AsOf: asOf,
 	})
 	if err != nil {
 		return nil, nil, time.Time{}, err
@@ -127,11 +127,12 @@ func (r Reader) readDailyDB(ctx context.Context, req request, lo, hi time.Time, 
 		u.note("data", "missing_data")
 	}
 	if req.upbitOnly && data.CoverageErr == nil && len(data.Coverage) > 0 {
+		slotFrom, slotUntil := req.from, req.to.AddDate(0, 0, 1)
 		present := make(map[time.Time]bool, len(data.Daily))
 		for _, bar := range data.Daily {
 			present[bar.Time.UTC()] = true
 		}
-		for open := lo; open.Before(hi); open = open.Add(24 * time.Hour) {
+		for open := slotFrom; open.Before(slotUntil); open = open.Add(24 * time.Hour) {
 			if open.Add(24*time.Hour).After(asOf) || truncated && open.Add(24*time.Hour).After(dataAsOf.Add(24*time.Hour)) || present[open.UTC()] || !coverageCovers(data.Coverage, open, open.Add(24*time.Hour)) {
 				continue
 			}
