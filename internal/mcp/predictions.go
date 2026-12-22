@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
-	"github.com/mgh3326/factortrail/internal/getbars"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/getbars"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"

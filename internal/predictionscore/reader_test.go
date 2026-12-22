@@ -225,3 +225,24 @@ func TestUnavailableUpbitEnvelopeIsReadError(t *testing.T) {
 		t.Fatalf("lookup error = %v, want %v", got[open0].Err, errRead)
 	}
 }
+
+func TestUnreadUpbitWindowInvalidatesEveryOpen(t *testing.T) {
+	first, last := open0, open0.AddDate(0, 0, 40)
+	sym := Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
+	for _, reason := range []string{"incomplete_evidence", "unavailable"} {
+		t.Run(reason, func(t *testing.T) {
+			at := &fakeBars{pages: func(q *autotrader.GetBarsParams) autotrader.Result {
+				if q.From.Time.Equal(dateOf(first)) {
+					return atPage(nil, atRow(first, "110", "90", "100", nil))
+				}
+				result := atPage(nil)
+				result["unknowns"] = []autotrader.MinutesUnknown{{Field: "data", Reason: reason}}
+				return result
+			}}
+			got := Reader{AT: at}.TargetBars(context.Background(), sym, "1h", []time.Time{first, last})
+			if len(at.calls) != 2 || got[first].Err != errRead || got[last].Err != errRead {
+				t.Fatalf("calls = %d, lookups = %+v", len(at.calls), got)
+			}
+		})
+	}
+}
