@@ -225,7 +225,7 @@ type Instrument struct {
 // whose status is TRADING, sorted by symbol. It is one request for the whole
 // list; callers cache the answer (the list changes by days, not minutes).
 func (r *Reader) SpotInstruments(ctx context.Context, quote string) ([]Instrument, error) {
-	if !assetRE.MatchString(quote) {
+	if r.path != klinesPath || !assetRE.MatchString(quote) {
 		return nil, ErrInvalid
 	}
 	q := url.Values{}

@@ -469,9 +469,15 @@ func TestPositionStoreFailureIsNamedAndChartStillDraws(t *testing.T) {
 	rejectText(t, body, "db down", `name="action" value="open"`)
 }
 
-type planStub struct{ rows []predictions.PlanRow }
+type planStub struct {
+	rows  []predictions.PlanRow
+	calls *int
+}
 
 func (p planStub) ListPlans(context.Context, predictions.PlanFilter) ([]predictions.PlanRow, error) {
+	if p.calls != nil {
+		(*p.calls)++
+	}
 	return p.rows, nil
 }
 

@@ -185,6 +185,9 @@ func TestUSDmUsesOnlyItsPublicKlineEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := r.SpotInstruments(context.Background(), "USDT"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("USD-M reader accepted a spot path: %v", err)
+	}
 	if got.URL.Scheme != "https" || got.URL.Host != "fapi.binance.com" || got.URL.Path != "/fapi/v1/klines" || got.Method != http.MethodGet {
 		t.Fatalf("request = %s %s", got.Method, got.URL)
 	}
