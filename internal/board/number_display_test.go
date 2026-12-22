@@ -28,6 +28,41 @@ func TestDisplayNumber(t *testing.T) {
 	}
 }
 
+func TestDisplayPlanQuantity(t *testing.T) {
+	tests := []struct {
+		name, market string
+		value        *string
+		want         string
+	}{
+		{"US nil", "us", nil, "미제공"},
+		{"US empty", "us", new(""), "미제공"},
+		{"US integer", "us", new("12"), "12"},
+		{"US padded integer", "us", new("12.000"), "12"},
+		{"US thousands", "us", new("1500"), "1,500"},
+		{"US padded thousands", "us", new("1500.00"), "1,500"},
+		{"US fractional share", "us", new("0.5"), "0.5"},
+		{"US padded fractional share", "us", new("0.50"), "0.5"},
+		{"US grouped fraction", "us", new("1234.5600"), "1,234.56"},
+		{"US every decimal digit", "us", new("0.123456789"), "0.123456789"},
+		{"US unparseable", "us", new("abc"), "abc"},
+		{"US NaN", "us", new("NaN"), "NaN"},
+		{"KR rounds whole shares", "kr", new("10.6"), "11"},
+		{"crypto keeps current output", "upbit", new("0.12340000"), "0.1234"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := displayPlanQuantity(tt.market, tt.value)
+			if got != tt.want {
+				input := "<nil>"
+				if tt.value != nil {
+					input = *tt.value
+				}
+				t.Fatalf("displayPlanQuantity(%q, %q) = %q, want %q", tt.market, input, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestDisplayRawPriceRejectsNonNumericJSON(t *testing.T) {
 	for _, raw := range []json.RawMessage{[]byte("null"), []byte("true"), []byte("{}"), []byte("[]")} {
 		if got := displayRawPrice("kr", raw); got != "미확인" {
