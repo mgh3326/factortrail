@@ -70,6 +70,7 @@ function itemForm(seq, kind, controls, {saved = false} = {}) {
   el("input", {type: "hidden", name: "item", value: String(seq)}),
   ...controls,
   el("p", {className: "quiz-save"}),
+  el("p", {className: "quiz-limit muted", role: "status", attributes: {role: "status"}, hidden: true}),
   el("button", {type: "button", hidden: true, dataset: {retry: ""}}));
 }
 
@@ -88,6 +89,24 @@ const identify = (concept = "") => itemForm(1, "identify", [
   el("ul", {className: "quiz-bars"}),
   el("textarea", {name: "rationale"}),
 ]);
+
+function pickedRow(i) {
+  const t = String(1000 + i);
+  return el("li", {dataset: {t}},
+    el("input", {type: "hidden", name: "bar", value: t}),
+    el("span", {textContent: "bar " + i}),
+    el("input", {type: "text", name: "bar_price", value: "", attributes: {"aria-label": "bar " + i + " 가격"}}),
+    el("button", {type: "button", dataset: {remove: ""}, textContent: "빼기"}));
+}
+
+// savedIdentify is an identify item with 20 picked bars already stored.
+const savedIdentify = () => itemForm(1, "identify", [
+  el("select", {name: "concept", dataset: {value: "order_block"}}, el("option", {value: ""})),
+  el("label", {className: "quiz-other", hidden: true}, text("concept_other")),
+  el("button", {type: "button", dataset: {pick: ""}}),
+  el("ul", {className: "quiz-bars"}, ...Array.from({length: 20}, (_, i) => pickedRow(i))),
+  el("textarea", {name: "rationale", value: "이유"}),
+], {saved: true});
 
 const bars = Array.from({length: 10}, (_, i) => ({t: i * HOUR, s: i === 7 ? "unknown" : "ok", o: "100", h: "110", l: "90", c: "105"}));
 
@@ -269,6 +288,7 @@ test("bars are picked by tapping the chart and posted with their prices", async 
   assert.equal(rows().length, 1);
   assert.equal(rows()[0].dataset.t, String(3 * HOUR));
   assert.match(rows()[0].querySelector("span").textContent, /^1970-01-01 12:00 KST · 고 110 \/ 저 90$/);
+  assert.equal(rows()[0].querySelector('input[name="bar_price"]').getAttribute("aria-label"), "1970-01-01 12:00 KST 가격");
   assert.deepEqual(drawn(), ["1"]);
   assert.equal(posts.length, 0); // no concept or reason yet
   tap(215); // on a missing bar: the nearest stored one is picked
@@ -297,6 +317,58 @@ test("bars are picked by tapping the chart and posted with their prices", async 
   pick.fire("click");
   tap(100);
   assert.equal(rows().length, 0);
+});
+
+test("the bar limit message stays out of the save status and clears on the next change", async () => {
+  const form = savedIdentify();
+  const {posts, tap, reveal, gone, warning} = page([form]);
+  const limit = form.querySelector(".quiz-limit");
+  const pick = form.querySelector("[data-pick]");
+  assert.equal(limit.getAttribute("role"), "status");
+  assert.equal(limit.hidden, true);
+  set(form, "rationale", "이유");
+  assert.equal(posts.length, 0);
+  assert.equal(status(form).textContent, "저장됨");
+  assert.equal(status(form).dataset.state, "saved");
+
+  pick.fire("click");
+  tap(100); // a 21st bar
+  assert.equal(form.querySelectorAll(".quiz-bars li").length, 20);
+  assert.equal(limit.hidden, false);
+  assert.equal(limit.textContent, "봉은 20개까지 고를 수 있습니다");
+  assert.equal(posts.length, 0);
+  assert.equal(status(form).textContent, "저장됨");
+  assert.equal(status(form).dataset.state, "saved");
+
+  // Nothing became unsaved: reveal does not warn and posts nothing.
+  reveal.fire("submit");
+  await settle();
+  assert.equal(warning.hidden, true);
+  assert.deepEqual(gone, ["/quiz/9/reveal"]);
+  assert.equal(posts.length, 0);
+
+  // Removing one bar clears the message and saves.
+  form.querySelectorAll(".quiz-bars li")[0].querySelector("[data-remove]").fire("click");
+  assert.equal(limit.hidden, true);
+  assert.equal(limit.textContent, "");
+  assert.equal(form.querySelectorAll(".quiz-bars li").length, 19);
+  assert.equal(posts.length, 1);
+  assert.equal(new URLSearchParams(posts[0].body).getAll("bar").length, 19);
+  await posts[0].answer(ok);
+  assert.equal(status(form).dataset.state, "saved");
+});
+
+test("an input event clears the bar limit message", () => {
+  const form = savedIdentify();
+  const {posts, tap} = page([form]);
+  const limit = form.querySelector(".quiz-limit");
+  form.querySelector("[data-pick]").fire("click");
+  tap(100);
+  assert.equal(limit.hidden, false);
+  form.querySelector('input[name="bar_price"]').fire("input");
+  assert.equal(limit.hidden, true);
+  assert.equal(limit.textContent, "");
+  assert.equal(posts.length, 0);
 });
 
 test("a stored concept of its own is kept, and no chart means no picking", () => {

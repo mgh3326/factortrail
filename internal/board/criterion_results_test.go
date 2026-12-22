@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -65,19 +66,26 @@ func TestCriterionResultsPage(t *testing.T) {
 	journal := newMemJournal(entry)
 	entry.OwnerEmail = "owner@example.com"
 	criteria := newResultsCriteria()
+	criteria.versions = append(criteria.versions, predictions.CriterionVersion{
+		CriterionDraft: predictions.CriterionDraft{Key: "new", Concept: "fakeout", StopRule: "box_edge", State: "draft"},
+		Version:        1, StrategyID: "criterion.new.v1",
+	})
 	reader := criterionresults.Reader{Store: struct {
 		*resultsCriteria
 		*memJournal
 	}{criteria, journal}, Mock: oneTripPerV2{}}
-	h, err := New(&fixture{}, WithCriteria(criteria), WithCriterionResults(reader))
+	h, err := New(&fixture{}, WithTradeJournal(journal), WithCriteria(criteria), WithCriterionResults(reader))
 	if err != nil {
 		t.Fatal(err)
 	}
 	op := withOperator(h, "Owner@example.com")
 
-	requireText(t, request(t, op, http.MethodGet, "/criteria", false, http.StatusOK), `<a href="/criteria/learn-a">learn-a</a>`)
-	page := request(t, op, http.MethodGet, "/criteria/learn-a", false, http.StatusOK)
+	requireText(t, request(t, op, http.MethodGet, "/criteria", false, http.StatusOK), `<a href="/criteria/learn-a/results">learn-a</a>`)
+	requireText(t, request(t, op, http.MethodGet, "/journal/1", false, http.StatusOK),
+		`<a href="/criteria/learn-a/results">learn-a v1</a>`)
+	page := request(t, op, http.MethodGet, "/criteria/learn-a/results", false, http.StatusOK)
 	requireText(t, page,
+		`<form method="get" action="/criteria/learn-a/results" class="chart-pos-form" aria-label="기간">`,
 		`<th scope="col">v1</th><th scope="col">v2</th>`,
 		`<th scope="row">연습 건수</th><td>0</td><td>1</td>`,
 		`<th scope="row">연습 · 결과 알 수 없음</th><td>0</td><td>1</td>`,
@@ -94,21 +102,39 @@ func TestCriterionResultsPage(t *testing.T) {
 	if strings.Contains(page, `<code>concept</code>`) {
 		t.Error("an unchanged field is listed as changed")
 	}
-	requireText(t, request(t, op, http.MethodGet, "/criteria/learn-a?period=month", false, http.StatusOK), `<option value="month" selected>`)
+	requireText(t, request(t, op, http.MethodGet, "/criteria/learn-a/results?period=month", false, http.StatusOK), `<option value="month" selected>`)
 
-	request(t, h, http.MethodGet, "/criteria/learn-a", false, http.StatusUnauthorized)
-	request(t, op, http.MethodGet, "/criteria/learn-b", false, http.StatusNotFound)
-	request(t, op, http.MethodGet, "/criteria/learn-a?period=year", false, http.StatusNotFound)
+	request(t, h, http.MethodGet, "/criteria/learn-a/results", false, http.StatusUnauthorized)
+	request(t, op, http.MethodGet, "/criteria/learn-b/results", false, http.StatusNotFound)
+	request(t, op, http.MethodGet, "/criteria/learn-a/results?period=year", false, http.StatusNotFound)
+	requireText(t, request(t, op, http.MethodGet, "/criteria/new/results", false, http.StatusOK),
+		`<h1>매매 기준 결과 <code>new</code></h1>`, `<form method="get" action="/criteria/new/results"`)
 	requireText(t, request(t, op, http.MethodGet, "/criteria/new", false, http.StatusOK), "매매 기준 만들기")
+
+	// The old path sends its readers to the new one and keeps the query string.
+	for _, tc := range []struct{ from, to string }{
+		{"/criteria/learn-a?period=month", "/criteria/learn-a/results?period=month"},
+		{"/criteria/learn-a", "/criteria/learn-a/results"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tc.from, nil)
+		w := httptest.NewRecorder()
+		op.ServeHTTP(w, r)
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != tc.to {
+			t.Errorf("GET %s = %d %q, want 303 %q", tc.from, w.Code, w.Header().Get("Location"), tc.to)
+		}
+	}
 
 	plain, err := New(&fixture{}, WithCriteria(criteria))
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := request(t, withOperator(plain, "owner@example.com"), http.MethodGet, "/criteria", false, http.StatusOK)
-	if strings.Contains(list, `href="/criteria/learn-a"`) {
+	plainOp := withOperator(plain, "owner@example.com")
+	list := request(t, plainOp, http.MethodGet, "/criteria", false, http.StatusOK)
+	if strings.Contains(list, `href="/criteria/learn-a`) {
 		t.Error("linked a results page that is not served")
 	}
+	request(t, plainOp, http.MethodGet, "/criteria/learn-a/results", false, http.StatusNotFound)
+	request(t, plainOp, http.MethodGet, "/criteria/learn-a", false, http.StatusNotFound)
 }
 
 func TestJournalEntryRecordsACriterionVersion(t *testing.T) {

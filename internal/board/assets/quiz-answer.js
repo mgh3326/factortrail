@@ -102,6 +102,7 @@
   function controller(form) {
     const status = form.querySelector('.quiz-save');
     const retry = form.querySelector('[data-retry]');
+    const limit = form.querySelector('.quiz-limit');
     let stored = form.dataset.saved !== undefined;
     let sent = fields(form).toString(); // what needs no save
     let running = null;
@@ -111,6 +112,11 @@
       status.dataset.state = state;
       status.textContent = text;
       retry.hidden = state !== 'failed';
+    };
+
+    const clearLimit = () => {
+      limit.textContent = '';
+      limit.hidden = true;
     };
 
     function save() {
@@ -142,7 +148,8 @@
       // flush saves what is not saved yet and waits for it.
       flush: () => (running || fields(form).toString() !== sent ? save() : Promise.resolve()),
       unsaved: () => status.dataset.state === 'failed' || status.dataset.state === 'incomplete',
-      say: (text) => show('incomplete', text),
+      limit: (text) => { limit.textContent = text; limit.hidden = false; },
+      clearLimit,
     };
   }
 
@@ -182,6 +189,7 @@
     const price = input('text', 'bar_price', '');
     price.setAttribute('inputmode', 'decimal');
     price.setAttribute('placeholder', '가격(선택)');
+    price.setAttribute('aria-label', kst(bar.t) + ' 가격');
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.dataset.remove = '';
@@ -216,8 +224,9 @@
       const rows = Array.from(list.querySelectorAll('li'));
       const row = rows.find((li) => Number(li.dataset.t) === bar.t);
       if (row) row.remove();
-      else if (rows.length >= MAX_BARS) { c.say('봉은 ' + MAX_BARS + '개까지 고를 수 있습니다'); return; }
+      else if (rows.length >= MAX_BARS) { c.limit('봉은 ' + MAX_BARS + '개까지 고를 수 있습니다'); return; }
       else list.append(barRow(bar));
+      c.clearLimit();
       mark();
       c.save();
     }
@@ -245,6 +254,7 @@
       }
       const r = form.querySelector('.quiz-r');
       form.addEventListener('input', () => {
+        c.clearLimit();
         if (r) r.textContent = reward(...['entry', 'stop', 'tp1'].map((n) => fields(form).get(n)));
       });
       form.addEventListener('change', () => {
@@ -260,6 +270,7 @@
         else if ('retry' in data) c.save();
         else if ('remove' in data) {
           e.target.parentElement.remove();
+          c.clearLimit();
           mark();
           c.save();
         }
