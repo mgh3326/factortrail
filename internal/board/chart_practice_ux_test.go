@@ -128,10 +128,16 @@ func TestPracticeTimeframeLinksKeepCursorAndSnap(t *testing.T) {
 	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
 	nowFunc = func() time.Time { return now }
 	t.Cleanup(func() { nowFunc = time.Now })
-	h, err := New(&fixture{}, WithChart(practiceTFSignal{now: now}), WithChartPractice(&practiceMemory{}))
+	mem := &practiceMemory{rows: []predictions.PracticeRow{{
+		ID: 1, OwnerEmail: "op@example.com", Market: "upbit", Symbol: "KRW-BTC", TF: "1h",
+		CursorAt: now.Add(-5 * time.Hour), Kind: "order_block", Direction: "bull",
+		Top: "102", Bottom: "98", Stop: "95", Target: "120", Deadline: 8,
+	}}}
+	h, err := New(&fixture{}, WithChart(practiceTFSignal{now: now}), WithChartPractice(mem))
 	if err != nil {
 		t.Fatal(err)
 	}
+	h = withOperator(h, "op@example.com")
 	cursor := time.Date(2026, 3, 20, 10, 0, 0, 0, time.UTC)
 	page := request(t, h, http.MethodGet, practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(cursor.Unix(), 10), 0), false, http.StatusOK)
 	requireText(t, page, `class="active" aria-current="true">1h</a>`)
@@ -158,7 +164,24 @@ func TestPracticeTimeframeLinksKeepCursorAndSnap(t *testing.T) {
 	requireText(t, fourHour, `class="active" aria-current="true">4h</a>`)
 	// Switching back keeps the incoming cutoff, so the hourly cursor returns
 	// to 10:00 instead of rewinding to 07:00.
-	backLink := practicePageLink(t, fourHour, "1h")
+	eval := practicePageLink(t, fourHour, "현재까지 결과 확인")
+	evalURL, err := url.Parse(eval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evaluated := request(t, h, http.MethodGet, eval, false, http.StatusOK)
+	if got := chartJSON(t, evaluated).LastT; got != want.Unix() {
+		t.Fatalf("evaluate last = %d, want %d", got, want.Unix())
+	}
+	// The record was saved on the 07:00 hourly candle. Its first fill
+	// would be on the 08:00 hourly candle, which closes after 08:00.
+	requireText(t, evaluated, `data-outcome="pending"`, "체결 비중 0%")
+	hourEvaluation := request(t, h, http.MethodGet, practicePageLink(t, page, "현재까지 결과 확인"), false, http.StatusOK)
+	requireText(t, hourEvaluation, `data-outcome="touched_bottom"`, "체결 비중 100%")
+	if got := evalURL.Query().Get("cutoff"); got != strconv.FormatInt(cursor.Add(time.Hour).Unix(), 10) {
+		t.Errorf("evaluate cutoff = %q, want %d", got, cursor.Add(time.Hour).Unix())
+	}
+	backLink := practicePageLink(t, evaluated, "1h")
 	parsedBack, err := url.Parse(backLink)
 	if err != nil {
 		t.Fatal(err)
@@ -887,5 +910,30 @@ func TestPracticeFreeBoxKeepsItsEdgesAfterSaving(t *testing.T) {
 	}
 	if len(drawn[0].Pts) != 2 || drawn[0].Pts[0].T != left || drawn[0].Pts[1].T != right {
 		t.Fatalf("box anchors = %+v", drawn[0].Pts)
+	}
+}
+
+func TestPracticeHTFFormPreservesStartAndCutoff(t *testing.T) {
+	h, _, _ := practiceHandler(t)
+	const startSlot = 3
+	cutoff := strconv.FormatInt(practiceSlot(8), 10)
+	start := practiceBase.Add(startSlot * time.Hour).In(kst).Format(practiceDateTime)
+	link := practiceURL("upbit", "KRW-BTC", "1h", "", 0) + "&cutoff=" + cutoff + "&start=" + url.QueryEscape(start)
+	page := request(t, h, http.MethodGet, link, false, http.StatusOK)
+	form := regexp.MustCompile(`(?s)<form[^>]+aria-label="상위봉 박스">(.*?)</form>`).FindStringSubmatch(page)
+	if len(form) != 2 {
+		t.Fatal("missing higher-timeframe form")
+	}
+	q := url.Values{"htf": {"4h"}, "htf_boxes": {"1"}}
+	for _, field := range regexp.MustCompile(`type="hidden" name="([^"]+)" value="([^"]*)"`).FindAllStringSubmatch(form[1], -1) {
+		q.Set(field[1], html.UnescapeString(field[2]))
+	}
+	if q.Get("cutoff") != cutoff || q.Get("cursor") != strconv.FormatInt(practiceSlot(startSlot), 10) {
+		t.Fatalf("form values = %v", q)
+	}
+	applied := request(t, h, http.MethodGet, "/symbol/chart?"+q.Encode(), false, http.StatusOK)
+	requireText(t, applied, `name="cursor" value="`+q.Get("cursor")+`"`, `name="cutoff" value="`+cutoff+`"`)
+	if before, after := chartJSON(t, page).LastT, chartJSON(t, applied).LastT; before != practiceSlot(startSlot) || after != before {
+		t.Fatalf("last bar before = %d, after = %d, want %d", before, after, practiceSlot(startSlot))
 	}
 }

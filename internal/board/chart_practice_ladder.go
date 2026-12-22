@@ -29,6 +29,7 @@ type practiceLadderOutcome struct {
 type practiceLadderProgress struct {
 	practiceLadderOutcome
 	Unfilled         []practiceLadderFill
+	Cancelled        []practiceLadderFill
 	FilledPercent    int
 	RemainingPercent string
 	LiveStop         string
@@ -104,8 +105,12 @@ func observePracticeLadderProgress(row predictions.PracticeRow, bars []chartBar,
 		if !out.Final {
 			out.LiveStop = exactDecimal(stop)
 		}
+		openLevels := &out.Unfilled
+		if out.TookHalf || out.Final {
+			openLevels = &out.Cancelled
+		}
 		for _, level := range levels[len(out.Fills):] {
-			out.Unfilled = append(out.Unfilled, practiceLadderFill{Level: level.key, Price: exactDecimal(level.price), Percent: level.percent})
+			*openLevels = append(*openLevels, practiceLadderFill{Level: level.key, Price: exactDecimal(level.price), Percent: level.percent})
 		}
 	}()
 	if event.Key != "" {
