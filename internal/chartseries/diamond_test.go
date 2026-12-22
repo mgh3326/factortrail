@@ -292,3 +292,145 @@ func TestDiamondDetectionDoesNotStopOnSwingBeyondEntry(t *testing.T) {
 		}
 	}
 }
+
+// diamondTailBars keeps the shared prefix (slots 0-38) and appends candles
+// given as high, low, close. A mirror flips them the way diamondBars does.
+func diamondTailBars(mirror bool, candles [][3]string) []Bar {
+	bars := diamondBars(mirror)[:39]
+	for _, c := range candles {
+		high, low, close := c[0], c[1], c[2]
+		if mirror {
+			high, low, close = diamondMirror(c[1]), diamondMirror(c[0]), diamondMirror(c[2])
+		}
+		bars = patMore(bars, patCandle{high, low, close, ""})
+	}
+	return bars
+}
+
+func diamondMirror(price string) string {
+	r, ok := new(big.Rat).SetString(price)
+	if !ok {
+		panic("bad price " + price)
+	}
+	return new(big.Rat).Sub(big.NewRat(210, 1), r).RatString()
+}
+
+func directionName(mirror bool) string {
+	if mirror {
+		return "upward"
+	}
+	return "downward"
+}
+
+// diamondTailCase detects the diamond on the prefix plus candles and checks the
+// swing stop that the trade uses: the short stop, or the long stop when mirrored.
+func diamondTailCase(t *testing.T, mirror bool, candles [][3]string, breakAt int, want string) Pattern {
+	t.Helper()
+	bars := diamondTailBars(mirror, candles)
+	q := Request{From: patT(0), Until: patT(len(bars)), AsOf: patT(len(bars)), TF: "1h"}
+	kind, state := PatternDiamondTop, PatBrokenDown
+	if mirror {
+		kind, state = PatternDiamondBottom, PatBrokenUp
+	}
+	p := patOne(t, DetectPatterns(q.AsOf, bars, Detect(q, bars).Pivots), kind)
+	if p.State != state || !p.BreakAt.Equal(patT(breakAt)) {
+		t.Fatalf("breakout: %+v, want %s at slot %d", p, state, breakAt)
+	}
+	got := p.Diamond.ShortSwingStop
+	if mirror {
+		got, want = p.Diamond.LongSwingStop, diamondMirror(want)
+	}
+	wantPatPrice(t, "swing stop", got, want)
+	return p
+}
+
+// Inner highs 108 (slot 41) and 110 (slot 45) are both confirmed before the
+// downward breakout at slot 48. The later swing is the stop, although 108 is
+// tighter than the pattern's own 116. The mirror checks the lows.
+func TestDiamondSwingStopTakesLatestInnerSwing(t *testing.T) {
+	candles := [][3]string{
+		{"102", "99", "100"}, {"104", "100", "103"}, {"108", "103", "106"},
+		{"105", "101", "102"}, {"103", "100", "100.5"}, {"106", "102", "104"},
+		{"110", "104", "108"}, {"107", "103", "105"}, {"106", "104", "105"},
+		{"106", "70", "102"},
+	}
+	for _, mirror := range []bool{false, true} {
+		t.Run(directionName(mirror), func(t *testing.T) {
+			diamondTailCase(t, mirror, candles, 48, "110")
+		})
+	}
+}
+
+// Same shape as above with the two inner highs swapped: the later swing is
+// tighter, and it replaces the earlier wider one.
+func TestDiamondSwingStopLaterTighterSwingReplaces(t *testing.T) {
+	candles := [][3]string{
+		{"102", "99", "100"}, {"104", "100", "103"}, {"110", "103", "106"},
+		{"105", "101", "102"}, {"103", "100", "100.5"}, {"106", "102", "104"},
+		{"108", "104", "108"}, {"107", "103", "105"}, {"106", "104", "105"},
+		{"106", "70", "102"},
+	}
+	for _, mirror := range []bool{false, true} {
+		t.Run(directionName(mirror), func(t *testing.T) {
+			diamondTailCase(t, mirror, candles, 48, "108")
+		})
+	}
+}
+
+// The inner high 110 at slot 45 is confirmed at the close of slot 47, after
+// the breakout bar at slot 46 closes. It is ignored, so 108 stays.
+func TestDiamondSwingStopSkipsSwingConfirmedAfterBreakout(t *testing.T) {
+	candles := [][3]string{
+		{"102", "99", "100"}, {"104", "100", "103"}, {"108", "103", "106"},
+		{"105", "101", "102"}, {"103", "100", "100.5"}, {"106", "102", "104"},
+		{"110", "104", "108"},
+		{"107", "100", "101"}, // closes below the lower line (102): breakout
+		{"106", "95", "96"},
+	}
+	for _, mirror := range []bool{false, true} {
+		t.Run(directionName(mirror), func(t *testing.T) {
+			diamondTailCase(t, mirror, candles, 46, "108")
+		})
+	}
+}
+
+// The high 112 at slot 45 is above the upper right line (110.5) there, so it
+// is outside the lines and skipped. It does not reset the stop, which stays 108.
+func TestDiamondSwingStopSkipsSwingOutsideLines(t *testing.T) {
+	candles := [][3]string{
+		{"102", "99", "100"}, {"104", "100", "103"}, {"108", "103", "106"},
+		{"105", "101", "102"}, {"103", "100", "100.5"}, {"106", "102", "104"},
+		{"112", "104", "108"},
+		{"107", "103", "105"}, {"106", "104", "105"},
+		{"106", "70", "102"},
+	}
+	for _, mirror := range []bool{false, true} {
+		t.Run(directionName(mirror), func(t *testing.T) {
+			diamondTailCase(t, mirror, candles, 48, "108")
+		})
+	}
+}
+
+// The latest inner high is 102 at slot 46, on the lower line (102 at that
+// slot, inclusive). It is below the entry at 103, so the stop has no positive
+// risk. There is no fallback to the older 108 at slot 41, which would be valid.
+func TestDiamondSwingStopLatestOnWrongSideIsInvalidRisk(t *testing.T) {
+	candles := [][3]string{
+		{"102", "99", "100"}, {"104", "100", "103"}, {"108", "103", "106"},
+		{"105", "101", "102"}, {"103", "100", "100.5"}, {"101", "100.5", "101"},
+		{"101.5", "101", "101.5"}, {"102", "101.5", "102.5"},
+		{"101.8", "102", "103"}, {"101.9", "102.5", "103.8"},
+		{"103", "101", "103"}, // closes below the lower line (104.25): breakout
+	}
+	for _, mirror := range []bool{false, true} {
+		t.Run(directionName(mirror), func(t *testing.T) {
+			p := diamondTailCase(t, mirror, candles, 49, "102")
+			if p.DiamondTrades == nil {
+				t.Fatalf("no trades: %+v", p)
+			}
+			if exit := p.DiamondTrades[1].Full; exit.State != DiamondExitInvalidRisk || exit.R != nil {
+				t.Fatalf("latest swing trade = %+v, want %s", exit, DiamondExitInvalidRisk)
+			}
+		})
+	}
+}
