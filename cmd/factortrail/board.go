@@ -134,14 +134,6 @@ func boardPostgresChecks(ctx context.Context, cfg config.Config, ping, upbitChec
 	}, nil
 }
 
-// checkBoardMockReads reports the startup probe without changing readiness or source selection.
-func checkBoardMockReads(ctx context.Context, check func(context.Context) error, log *slog.Logger, reports *observe.Errors) {
-	if err := check(ctx); err != nil {
-		log.WarnContext(ctx, "board mock read check failed", "error", err.Error())
-		reports.CaptureError(nil, err, map[string]string{"component": "board_mock_read_startup"})
-	}
-}
-
 // criterionMock is criterion_results' source of mock round trips in both
 // profiles: what mockBackendFor gives the two mock tools, else the AT upstream,
 // which is nil when none is configured.

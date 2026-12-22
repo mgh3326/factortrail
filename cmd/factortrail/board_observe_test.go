@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -309,10 +310,19 @@ func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
 }
 
 func TestBoardStartsWhenMockReadCheckFails(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fetched atomic.Int32
+	original := http.DefaultTransport
+	http.DefaultTransport = keysOnly{keys: stubJWKS{&key.PublicKey}, fetched: &fetched}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
 	// The canceled startup context makes the probe fail without contacting a database.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	dsn := "postgresql:///fixture?host=" + t.TempDir()
+	dsn := "postgresql://reader@127.0.0.1:1/fixture?sslmode=disable"
 	db, err := boarddata.OpenPostgres(t.Context(), dsn)
 	if err != nil {
 		t.Fatal(err)

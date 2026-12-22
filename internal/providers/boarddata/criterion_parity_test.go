@@ -288,3 +288,20 @@ func TestJournalFailureIsReadOnce(t *testing.T) {
 		t.Errorf("journal read %d times", fixture.Reads)
 	}
 }
+
+func TestCriterionDirectReadUsesOneTransactionPerStrategy(t *testing.T) {
+	const episodes = 501
+	fixture := &boarddata.FixtureJournal{}
+	for id := range int64(episodes) {
+		fixture.Orders = append(fixture.Orders, order(id+1, strconv.FormatInt(id, 10), "buy", "canceled"))
+	}
+	out, err := (criterionresults.Reader{Store: twoCriteria{}, Mock: fixture.Reader()}).Read(t.Context(),
+		criterionresults.Query{Owner: operator, Key: "learn-a", Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.Versions[0].Mock; fixture.Reads != 1 || got.Status != criterionresults.MockOK ||
+		got.Truncated || got.States["not_filled"] != episodes {
+		t.Fatalf("read transactions=%d, mock=%+v", fixture.Reads, got)
+	}
+}
