@@ -357,13 +357,15 @@ func TestMoverSnapshotPartialFailureAcrossRepeatedFailures(t *testing.T) {
 
 func TestMoversRefreshRendersIntervalAndText(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		now  time.Time
-		want string
-		deny string
+		name    string
+		now     time.Time
+		trigger string
+		want    string
+		deny    string
 	}{
-		{"weekday session", kstAt(9, 30, 0), "저장 분봉을 15초마다 확인합니다", "장외 시간이라 5분마다 확인합니다"},
-		{"off hours", time.Date(2026, 12, 6, 10, 0, 0, 0, kst), "장외 시간이라 5분마다 확인합니다", "저장 분봉을 15초마다 확인합니다"},
+		{"weekday session", kstAt(9, 30, 0), `hx-trigger="every 15s"`, "저장 분봉을 15초마다 확인합니다", "장외 시간이라 최대 5분 간격으로 확인합니다"},
+		{"off hours", time.Date(2026, 12, 6, 10, 0, 0, 0, kst), `hx-trigger="every 300s"`, "장외 시간이라 최대 5분 간격으로 확인합니다", "저장 분봉을 15초마다 확인합니다"},
+		{"weekday before open", time.Date(2026, 12, 7, 7, 58, 0, 0, kst), `hx-trigger="every 120s"`, "장외 시간이라 최대 5분 간격으로 확인합니다", "저장 분봉을 15초마다 확인합니다"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data, _ := moversFixture()
@@ -377,11 +379,7 @@ func TestMoversRefreshRendersIntervalAndText(t *testing.T) {
 				t.Fatal(err)
 			}
 			body := request(t, h, "GET", "/movers?market=kr", false, 200)
-			trigger := `hx-trigger="every 15s"`
-			if tc.name == "off hours" {
-				trigger = `hx-trigger="every 300s"`
-			}
-			requireText(t, body, `hx-get="/movers?market=kr"`, trigger, tc.want)
+			requireText(t, body, `hx-get="/movers?market=kr"`, tc.trigger, tc.want)
 			rejectText(t, body, tc.deny, "저장된 자료로만 표시합니다")
 		})
 	}
