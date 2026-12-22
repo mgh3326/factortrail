@@ -401,7 +401,9 @@ func TestWindowBarsSkipsNoTradeButMissingIsUndetermined(t *testing.T) {
 		return []QuizBar{{NoTrade: true}, {Low: "99", High: "106"}}, nil
 	}
 	bars, reason, err := windowBars(context.Background(), noTrade, q)
-	if err != nil || reason != "" || firstHitOf(mustDecl(t, longFirstHit), bars) != firstHitNone {
+	hit := firstHitOf(mustDecl(t, longFirstHit), bars)
+	grade, _ := gradeDeclaredOutcome(json.RawMessage(`{"direction":"up"}`), json.RawMessage(`{"direction":"up","first_hit":"none"}`), firstHitResult{hit: hit})
+	if err != nil || reason != "" || hit != firstHitNone || grade == ResultUngraded {
 		t.Errorf("no-trade slot: bars=%+v reason=%q err=%v", bars, reason, err)
 	}
 	missing := func(context.Context, string, string, time.Time, time.Time) ([]QuizBar, error) {
