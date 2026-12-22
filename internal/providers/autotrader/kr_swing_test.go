@@ -2,6 +2,7 @@ package autotrader
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -119,10 +120,22 @@ func TestKRSwingSignalsDecodesCaptureAfterOpenInEveryForm(t *testing.T) {
 				if flag != nil {
 					t.Fatalf("capture_after_open = %v, want unknown (nil)", *flag)
 				}
+			} else if flag == nil || *flag != tc.want {
+				t.Fatalf("capture_after_open = %v, want %v", flag, tc.want)
+			}
+			raw, err := json.Marshal(got.Signals[0].Conditions)
+			if err != nil {
+				t.Fatalf("marshal conditions: %v", err)
+			}
+			if tc.wantNil {
+				if strings.Contains(string(raw), "capture_after_open") {
+					t.Fatalf("unknown capture_after_open must stay absent from the AT answer: %s", raw)
+				}
 				return
 			}
-			if flag == nil || *flag != tc.want {
-				t.Fatalf("capture_after_open = %v, want %v", flag, tc.want)
+			wantKey := fmt.Sprintf(`"capture_after_open":%t`, tc.want)
+			if !strings.Contains(string(raw), wantKey) {
+				t.Fatalf("encoded conditions %s missing %s", raw, wantKey)
 			}
 		})
 	}
