@@ -246,6 +246,18 @@ func TestPlanBarsUsesOnlyStoredVolume(t *testing.T) {
 	}
 }
 
+func TestPlanBarsRejectsUnattributedOpen(t *testing.T) {
+	open := time.Date(2026, 4, 15, 7, 0, 0, 0, time.UTC)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		return page(upbitRow(open.Add(-time.Hour), "101", false), unattributedRow(open))
+	}}
+	symbol := predictionscore.Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
+	bars, err := planBars(retro, nil)(context.Background(), symbol, "1h", open.Add(time.Hour), 2)
+	if err == nil || !strings.HasPrefix(err.Error(), codeUpstream+" · ") || len(bars) != 0 {
+		t.Fatalf("plan bars=%+v error=%v", bars, err)
+	}
+}
+
 func syntheticUpbitCandle(open time.Time) string {
 	return fmt.Sprintf(`{"market":"KRW-BTC","candle_date_time_utc":%q,"candle_date_time_kst":%q,"opening_price":10,"high_price":12,"low_price":9,"trade_price":11,"timestamp":%d,"candle_acc_trade_price":22,"candle_acc_trade_volume":2}`,
 		open.Format("2006-01-02T15:04:05"), open.In(kst).Format("2006-01-02T15:04:05"), open.UnixMilli())

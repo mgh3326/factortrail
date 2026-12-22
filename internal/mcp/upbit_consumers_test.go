@@ -296,7 +296,7 @@ func TestDenseUpbitWindowsStayBelowDirectCaps(t *testing.T) {
 	// A dense minute window must come from one direct snapshot.
 	calls = 0
 	day := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-	rows, err := getbars.ReadUpbit(ctx, reader, "KRW-BTC", "1m", day, day.AddDate(0, 0, 2), nil)
+	rows, _, err := getbars.ReadUpbit(ctx, reader, "KRW-BTC", "1m", day, day.AddDate(0, 0, 2))
 	if err != nil || len(rows) != 3*24*60 || calls != 1 {
 		t.Fatalf("3-day 1m lookup = %d bars from %d reads, %v", len(rows), calls, err)
 	}

@@ -226,24 +226,34 @@ func TestUnavailableUpbitEnvelopeIsReadError(t *testing.T) {
 	}
 }
 
-func TestUnreadUpbitWindowInvalidatesEveryOpen(t *testing.T) {
+func TestUnreadUpbitWindowFailsOnlyItsOpens(t *testing.T) {
 	first, last := open0, open0.AddDate(0, 0, 40)
 	sym := Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
 	for _, reason := range []string{"incomplete_evidence", "unavailable"} {
-		t.Run(reason, func(t *testing.T) {
-			at := &fakeBars{pages: func(q *autotrader.GetBarsParams) autotrader.Result {
-				if q.From.Time.Equal(dateOf(first)) {
-					return atPage(nil, atRow(first, "110", "90", "100", nil))
+		for _, tc := range []struct {
+			name         string
+			good, failed time.Time
+		}{
+			{name: "failed window last", good: first, failed: last},
+			{name: "failed window first", good: last, failed: first},
+		} {
+			t.Run(reason+"/"+tc.name, func(t *testing.T) {
+				at := &fakeBars{pages: func(q *autotrader.GetBarsParams) autotrader.Result {
+					if q.From.Time.Equal(dateOf(tc.good)) {
+						return atPage(nil, atRow(tc.good, "110", "90", "100", nil))
+					}
+					result := atPage(nil)
+					result["unknowns"] = []autotrader.MinutesUnknown{{Field: "data", Reason: reason}}
+					return result
+				}}
+				failedSecond := tc.failed.Add(time.Hour)
+				got := Reader{AT: at}.TargetBars(context.Background(), sym, "1h", []time.Time{tc.good, tc.failed, failedSecond})
+				if len(at.calls) != 2 || got[tc.good].Err != nil || got[tc.good].Bar.Close != "100" ||
+					got[tc.failed].Err != errRead || got[failedSecond].Err != errRead {
+					t.Fatalf("calls = %d, lookups = %+v", len(at.calls), got)
 				}
-				result := atPage(nil)
-				result["unknowns"] = []autotrader.MinutesUnknown{{Field: "data", Reason: reason}}
-				return result
-			}}
-			got := Reader{AT: at}.TargetBars(context.Background(), sym, "1h", []time.Time{first, last})
-			if len(at.calls) != 2 || got[first].Err != errRead || got[last].Err != errRead {
-				t.Fatalf("calls = %d, lookups = %+v", len(at.calls), got)
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -254,8 +264,8 @@ func TestUpbitTargetBarsRequiresVenueForRequestedOpens(t *testing.T) {
 	}}
 	sym := Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
 	got := Reader{AT: at}.TargetBars(context.Background(), sym, "1h", []time.Time{open0, second})
-	if got[open0].Err != errRead || got[second].Err != errRead {
-		t.Fatalf("unattributed target did not invalidate the lookup: %+v", got)
+	if got[open0].Err != nil || got[open0].Bar.Close != "100" || got[second].Err != errRead {
+		t.Fatalf("only the unattributed target should be unread: %+v", got)
 	}
 }
 

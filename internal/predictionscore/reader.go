@@ -160,7 +160,8 @@ func fail(out map[time.Time]Lookup, opens []time.Time, err error) map[time.Time]
 var errRead = errors.New("source read failed")
 
 // upbit includes both the UTC and KST dates so either source calendar
-// holds every requested open. Any unread window invalidates the whole lookup.
+// holds every requested open. An unread window fails its own opens only, and
+// an unattributed open fails only itself.
 func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, tf string, step time.Duration, opens []time.Time) {
 	remaining := append([]time.Time(nil), opens...)
 	sort.Slice(remaining, func(i, j int) bool { return remaining[i].Before(remaining[j]) })
@@ -180,14 +181,10 @@ func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, t
 		window := remaining[:end]
 		remaining = remaining[end:]
 		to := kstDateOf(window[len(window)-1])
-		requested := make(map[time.Time]bool, len(window))
-		for _, open := range window {
-			requested[open.UTC()] = true
-		}
-		rows, err := getbars.ReadUpbit(ctx, r.AT, atSymbol, tf, from, to, func(open time.Time) bool { return requested[open] })
+		rows, unattributed, err := getbars.ReadUpbit(ctx, r.AT, atSymbol, tf, from, to)
 		if err != nil {
-			fail(out, opens, errRead)
-			return
+			fail(out, window, errRead)
+			continue
 		}
 		byOpen := make(map[time.Time]autotrader.BarRow, len(rows))
 		for _, row := range rows {
@@ -196,6 +193,8 @@ func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, t
 		for _, o := range window {
 			row, ok := byOpen[o]
 			switch {
+			case unattributed[o.UTC()]:
+				out[o] = Lookup{Err: errRead}
 			case !ok:
 				out[o] = Lookup{Err: ErrBarMissing}
 			case row.OpenPrice == nil || row.HighPrice == nil || row.LowPrice == nil || row.ClosePrice == nil || row.MissingReason != nil:
