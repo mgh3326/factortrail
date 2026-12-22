@@ -272,6 +272,13 @@ type krGradeWire struct {
 	} `json:"rows"`
 }
 
+const krRunStatusBudget = 2 * time.Second
+
+type krRunStatusResult struct {
+	receipt autotrader.KRRunReceipt
+	err     error
+}
+
 func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
 	// One AT budget for the whole page (hk 9126): sections past it keep their
@@ -279,6 +286,23 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := withATBudget(r.Context())
 	defer cancel()
 	page := krAnalysisPage{}
+	var statusResult <-chan krRunStatusResult
+	var statusDone <-chan struct{}
+	var statusCancel context.CancelFunc
+	if id := r.URL.Query().Get("run_id"); id != "" && autotrader.ValidRunID(id) && s.krResearch != nil {
+		statusCtx, cancelStatus := context.WithTimeout(r.Context(), krRunStatusBudget)
+		statusCancel = cancelStatus
+		statusDone = statusCtx.Done()
+		result := make(chan krRunStatusResult, 1)
+		statusResult = result
+		go func() {
+			receipt, err := s.krResearch.RunStatus(statusCtx, id)
+			result <- krRunStatusResult{receipt: receipt, err: err}
+		}()
+	}
+	if statusCancel != nil {
+		defer statusCancel()
+	}
 	if value := r.URL.Query().Get("date"); validKRDate(value) {
 		page.Date = value
 	} else {
@@ -300,13 +324,6 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 		page.BenchmarkUnavailable = "토스 벤치마크 캡처는 준비 중입니다."
 	} else if page.BenchmarkError == "capture" {
 		page.BenchmarkUnavailable = "벤치마크를 가져오지 못했습니다. 캡처 토큰과 제공자 상태를 확인해 주세요."
-	}
-	if id := r.URL.Query().Get("run_id"); id != "" && autotrader.ValidRunID(id) && s.krResearch != nil {
-		if receipt, err := s.krResearch.RunStatus(ctx, id); err == nil {
-			page.Receipt, page.RequestKind = &receipt, r.URL.Query().Get("kind")
-		} else {
-			page.ReceiptError, page.RunID = true, id
-		}
 	}
 	if s.krResearch == nil {
 		page.Unavailable = true
@@ -395,6 +412,21 @@ func (s server) krAnalysisPage(w http.ResponseWriter, r *http.Request) {
 			} else {
 				page.BenchmarkUnavailable = "해당 세션의 벤치마크 비교 결과가 없습니다. 먼저 벤치마크를 가져와 주세요."
 			}
+		}
+	}
+	if statusResult != nil {
+		id := r.URL.Query().Get("run_id")
+		select {
+		case result := <-statusResult:
+			if result.err == nil {
+				page.Receipt, page.RequestKind = &result.receipt, r.URL.Query().Get("kind")
+			} else {
+				page.ReceiptError, page.RunID = true, id
+			}
+		case <-r.Context().Done():
+			page.ReceiptError, page.RunID = true, id
+		case <-statusDone:
+			page.ReceiptError, page.RunID = true, id
 		}
 	}
 	s.render(w, r, "kr-analysis-page", page, http.StatusOK)
@@ -854,26 +886,48 @@ func plainNumber(literal string) string {
 	if strings.HasPrefix(literal, "-") {
 		sign, literal = "-", literal[1:]
 	}
-	mantissa, exponent := literal, 0
+	mantissa, exponentLiteral := literal, ""
 	if i := strings.IndexAny(literal, "eE"); i >= 0 {
-		e, err := strconv.Atoi(literal[i+1:])
-		if err != nil {
-			return sign + literal
-		}
-		mantissa, exponent = literal[:i], e
+		mantissa, exponentLiteral = literal[:i], literal[i+1:]
 	}
 	intPart, fracPart, _ := strings.Cut(mantissa, ".")
 	digits := intPart + fracPart
 	if strings.Trim(digits, "0") == "" {
-		if exponent != 0 {
-			return sign + "0"
+		return sign + "0"
+	}
+	exponent := 0
+	if exponentLiteral != "" {
+		var err error
+		exponent, err = strconv.Atoi(exponentLiteral)
+		if err != nil {
+			return sign + literal
 		}
+	}
+	maxInt := int(^uint(0) >> 1)
+	minInt := -maxInt - 1
+	if exponent > maxInt-len(intPart) || exponent < minInt+len(intPart) {
 		return sign + literal
 	}
 	point := len(intPart) + exponent
 	for len(digits) > 1 && digits[0] == '0' {
 		digits = digits[1:]
 		point--
+	}
+	digitCount := len(digits)
+	if digitCount > 40 {
+		return sign + literal
+	}
+	switch {
+	case point <= 0:
+		if point < -(39 - digitCount) {
+			return sign + literal
+		}
+		digitCount += 1 - point
+	case point >= len(digits):
+		digitCount = point
+	}
+	if digitCount > 40 {
+		return sign + literal
 	}
 	switch {
 	case point <= 0:
