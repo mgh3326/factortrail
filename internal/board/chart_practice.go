@@ -110,8 +110,8 @@ var practiceLabels = map[string]string{
 	"pending": "관찰 중", "unavailable": "봉 자료 부족", "not_reached": "미접촉",
 	"touched_top": "상단 접촉", "touched_mid": "중간 접촉", "touched_bottom": "하단 접촉",
 	"stopped": "손절", "target_first": "목표 먼저 도달", "closed_through": "종가 이탈",
-	"unresolved": "같은 봉에서 순서 불명",
-	"filled":     "체결", "break_unfilled": "돌파 미체결", "retest_unfilled": "리테스트 미체결",
+	"unresolved": "같은 봉에서 순서 불명", "invalid_risk": "평가 불가 (손절이 손실 방향에 없음)",
+	"filled": "체결", "break_unfilled": "돌파 미체결", "retest_unfilled": "리테스트 미체결",
 	"ladder_t1": "1차 익절", "ladder_t2": "2차 익절",
 	"min_target": "최소 목표", "max_target": "최대 목표", "deadline_exit": "관찰 기한 종료",
 }
@@ -899,7 +899,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 			continue
 		}
 		switch outcome.Result.Key {
-		case "pending", "unavailable", "unresolved":
+		case "pending", "unavailable", "unresolved", "invalid_risk":
 			continue
 		case "stopped":
 			stopped++
