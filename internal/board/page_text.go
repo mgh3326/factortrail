@@ -106,12 +106,16 @@ func capText(text string, limit int, already bool) (string, bool) {
 	if len(text) <= limit {
 		return text, already
 	}
-	text = strings.TrimSuffix(text, "\n"+TruncatedMarker+"\n")
+	marker := "\n" + TruncatedMarker + "\n"
+	text = strings.TrimSuffix(text, marker)
+	if len(text) <= limit {
+		return text + marker, true
+	}
 	cut := limit
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
+	for cut > 0 && cut < len(text) && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	return text[:cut] + "\n" + TruncatedMarker + "\n", true
+	return text[:cut] + marker, true
 }
 
 // pageWriter buffers a handler's answer in memory, capped.
