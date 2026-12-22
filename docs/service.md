@@ -392,7 +392,7 @@ other body or code is shown as `upstream_unavailable`; neither is echoed.
 | --- | --- |
 | `FACTORTRAIL_ORDER_APPROVAL_BASE_URL` | auto_trader origin of the order approval, order request and level plan APIs. Set together with the approval token. |
 | `FACTORTRAIL_ORDER_APPROVAL_TOKEN` | Token of the order approval and order request routes, sent as `X-Order-Approval-Token`. AT requires it to differ from every other token. |
-| `FACTORTRAIL_LEVEL_PLANS_TOKEN` | Optional. Token of the level plan read, sent as `X-Level-Plans-Token`. Without it the candidate detail shows "플랜 읽기 꺼져 있음" instead of the request buttons. |
+| `FACTORTRAIL_LEVEL_PLANS_TOKEN` | Optional. Token of the level plan read, sent as `X-Level-Plans-Token`. In HTTP mode, without this token the candidate detail shows "플랜 읽기 꺼져 있음" instead of the request buttons. Selecting database mode explicitly enables level plan reads without this token. Order requests still use their own gates. |
 
 Setting only part of the first two, or the level plan token without them, stops
 the board profile at startup. The message names settings, never values.

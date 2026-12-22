@@ -57,6 +57,24 @@ jobs:
             echo "the generated client differs from the pinned contract; run go generate ./internal/providers/autotrader and commit the result" >&2
             exit 1
           fi
+      - name: Check plan visibility without PostgreSQL commit proof
+        run: go test -count=1 -v -run '^TestATDirectScoringSymbol(WithoutCommitProof|DetailMatchesContractFixture)Postgres$' ./internal/providers/boarddata
+      - name: Enable PostgreSQL commit timestamps for point-in-time tests
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -eu
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c 'ALTER SYSTEM SET track_commit_timestamp = on'
+          docker restart "$POSTGRES_CONTAINER"
+          for _ in {1..30}; do
+            if test "$(docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc 'SHOW track_commit_timestamp' 2>/dev/null)" = on; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "PostgreSQL did not start with commit timestamp tracking" >&2
+          exit 1
       - name: go test
         run: go test -count=1 ./...
       - name: go test -race
