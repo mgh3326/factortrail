@@ -70,9 +70,78 @@ func TestPanickingNewestRunCheckStaysVisibleUntilSuccess(t *testing.T) {
 		t.Fatal("panicking newest-run check was not recorded in the snapshot")
 	}
 
-	cache.verify(context.Background(), "kr")
+	state := verifyState{}
+	cache.verify(context.Background(), "kr", &state)
 	if got := cache.snapshot("kr"); got.lastErr != nil {
 		t.Fatalf("successful newest-run check did not clear the failure: %v", got.lastErr)
+	}
+}
+
+type staleVerifyPanicSource struct {
+	*fixture
+	newer   at.ScoringRun
+	older   at.ScoringRun
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *staleVerifyPanicSource) LatestRun(context.Context, string) ([]at.ScoringRunSummary, error) {
+	return []at.ScoringRunSummary{s.older.ScoringRunSummary}, nil
+}
+
+func (s *staleVerifyPanicSource) Runs(context.Context, string) ([]at.ScoringRunSummary, error) {
+	return []at.ScoringRunSummary{s.newer.ScoringRunSummary, s.older.ScoringRunSummary}, nil
+}
+
+func (s *staleVerifyPanicSource) Run(_ context.Context, _ string, id string) (at.ScoringRun, error) {
+	if id == s.older.ID {
+		close(s.started)
+		<-s.release
+		panic("older detail panic")
+	}
+	return s.newer, nil
+}
+
+func TestStaleVerificationPanicDoesNotFailNewerCachedRun(t *testing.T) {
+	cached, older := dayRuns()
+	newer := older
+	newer.ID = "99990000-0000-4000-8000-000000000003"
+	newer.CutoffAt = older.CutoffAt.Add(time.Minute)
+	source := &staleVerifyPanicSource{
+		fixture: &fixture{}, newer: newer, older: older,
+		started: make(chan struct{}), release: make(chan struct{}),
+	}
+	cache := newLatestRunCache(source)
+	cache.store("kr", []at.ScoringRunSummary{cached.ScoringRunSummary}, cached)
+
+	checkDone := make(chan struct{})
+	go func() {
+		defer close(checkDone)
+		cache.verifyLatest(context.Background(), "kr")
+	}()
+	select {
+	case <-source.started:
+	case <-time.After(time.Second):
+		t.Fatal("foreground detail read did not start")
+	}
+
+	cache.refreshIfDue(context.Background(), "kr")
+	deadline := time.Now().Add(time.Second)
+	for cache.snapshot("kr").run.ID != newer.ID && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := cache.snapshot("kr"); got.run.ID != newer.ID {
+		t.Fatalf("background refresh did not commit newer run: %s", got.run.ID)
+	}
+	close(source.release)
+	select {
+	case <-checkDone:
+	case <-time.After(time.Second):
+		t.Fatal("foreground verification did not finish after panic")
+	}
+	got := cache.snapshot("kr")
+	if got.lastErr != nil || !got.verifyFailAt.IsZero() {
+		t.Fatalf("stale panic affected newer run: error=%v cooldown=%v", got.lastErr, got.verifyFailAt)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"html"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,6 +44,7 @@ func TestKRWPriceTextKeepsExactDecimal(t *testing.T) {
 		{raw: "0.5", value: 0.5, want: "0.5원"},
 		{raw: "0", value: 0, want: "—"},
 		{raw: "1.2345e3", value: 1234.5, want: "1,234.5원"},
+		{raw: "1e1000", value: math.Inf(1), want: "1e1000원"},
 	} {
 		if got := krwPriceText(test.value, test.raw); got != test.want {
 			t.Errorf("krwPriceText(%q) = %q, want %q", test.raw, got, test.want)

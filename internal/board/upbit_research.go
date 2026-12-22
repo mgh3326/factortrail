@@ -21,6 +21,9 @@ const upbitSnapshotLimit = 20
 // for the previous settled session.
 const coinTemperatureWindow = 7
 
+// maxKrwExpandedDigits bounds work when a provider sends an exponent price.
+const maxKrwExpandedDigits = 128
+
 // UpbitResearchClient is the board's authenticated boundary to AT's Upbit KRW
 // coin reads (hk 8772 temperature and snapshot, hk 8773 signals and benchmarks).
 // Every call is a read; the board never asks AT to capture anything.
@@ -377,15 +380,27 @@ func plainDecimalParts(raw string) (integer, fraction string, ok bool) {
 	if strings.Count(raw, ".") > 1 {
 		return "", "", false
 	}
-	whole, decimal, hasDecimal := strings.Cut(raw, ".")
-	if whole == "" && !hasDecimal {
+	whole, decimal, _ := strings.Cut(raw, ".")
+	if (whole == "" && decimal == "") || len(whole)+len(decimal) > maxKrwExpandedDigits {
 		return "", "", false
 	}
 	if !decimalDigits(whole) || !decimalDigits(decimal) {
 		return "", "", false
 	}
-	digits := whole + decimal
+	if exponent > maxKrwExpandedDigits || exponent < -maxKrwExpandedDigits {
+		return "", "", false
+	}
 	point := len(whole) + exponent
+	expandedLength := len(whole) + len(decimal)
+	if point <= 0 {
+		expandedLength -= point
+	} else if point > expandedLength {
+		expandedLength = point
+	}
+	if expandedLength > maxKrwExpandedDigits {
+		return "", "", false
+	}
+	digits := whole + decimal
 	switch {
 	case point <= 0:
 		integer, fraction = "0", strings.Repeat("0", -point)+digits

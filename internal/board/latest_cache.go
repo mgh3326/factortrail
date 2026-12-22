@@ -73,6 +73,12 @@ type cachedRun struct {
 	foregroundList      chan struct{}
 }
 
+type verifyState struct {
+	ticket      uint64
+	listVersion uint64
+	loading     autotrader.ScoringRunSummary
+}
+
 // latestRunCache keeps one last-successful board snapshot per market. The
 // request path reads it under a short lock; AT I/O only runs outside it.
 type latestRunCache struct {
@@ -158,10 +164,15 @@ func (entry *cachedRun) recordList(runs []autotrader.ScoringRunSummary, err erro
 		entry.seq++
 		return entry.seq
 	}
+	entry.seq++
+	return entry.recordListAt(entry.seq, runs)
+}
+
+func (entry *cachedRun) recordListAt(ticket uint64, runs []autotrader.ScoringRunSummary) uint64 {
 	if len(runs) > 0 {
-		return entry.observeHead(&runs[0])
+		return entry.observeHeadAt(ticket, &runs[0])
 	}
-	return entry.observeHead(nil)
+	return entry.observeHeadAt(ticket, nil)
 }
 
 func (c *latestRunCache) observed(market string, head *autotrader.ScoringRunSummary) uint64 {
@@ -172,12 +183,22 @@ func (c *latestRunCache) observed(market string, head *autotrader.ScoringRunSumm
 
 func (entry *cachedRun) observeHead(head *autotrader.ScoringRunSummary) uint64 {
 	entry.seq++
-	entry.headTicket = entry.seq
+	return entry.observeHeadAt(entry.seq, head)
+}
+
+func (entry *cachedRun) observeHeadAt(ticket uint64, head *autotrader.ScoringRunSummary) uint64 {
+	if ticket > entry.seq {
+		entry.seq = ticket
+	}
+	if ticket < entry.headTicket {
+		return ticket
+	}
+	entry.headTicket = ticket
 	entry.headID = ""
 	if head != nil {
 		entry.headID = head.ID
 	}
-	return entry.seq
+	return ticket
 }
 
 func (c *latestRunCache) refreshIfDue(ctx context.Context, market string) {
@@ -321,22 +342,26 @@ func (c *latestRunCache) clearFailure(entry *cachedRun) {
 // loading (zero when the list failed). A detail failure is old news when a
 // newer lookup has named another head, or when a newer read of that run's
 // detail is already committed.
-func (c *latestRunCache) failed(market string, ticket uint64, loading autotrader.ScoringRunSummary, err error) {
+func (c *latestRunCache) failed(market string, ticket uint64, loading autotrader.ScoringRunSummary, err error) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry := c.market(market)
+	return c.market(market).recordFailure(ticket, loading, err)
+}
+
+func (entry *cachedRun) recordFailure(ticket uint64, loading autotrader.ScoringRunSummary, err error) bool {
 	if loading.ID == "" && (ticket < entry.headTicket || ticket < entry.errTicket) {
-		return
+		return false
 	}
 	if !loading.CutoffAt.IsZero() {
 		if ticket < entry.headTicket && !strings.EqualFold(loading.ID, entry.headID) {
-			return
+			return false
 		}
 		if ticket < entry.payloadTicket && strings.EqualFold(loading.ID, entry.run.ID) {
-			return
+			return false
 		}
 	}
 	entry.lastErr, entry.errAt, entry.errTicket, entry.errRun = err, time.Now(), ticket, loading
+	return true
 }
 
 // olderRun reports whether a was cut off or stored before b.
@@ -381,28 +406,42 @@ func (c *latestRunCache) verifyLatest(ctx context.Context, market string) {
 // started it: waiters share its outcome, so a client that leaves must not
 // cancel what the others wait for.
 func (c *latestRunCache) lead(ctx context.Context, market string, done chan struct{}) {
+	state := verifyState{}
 	defer func() {
 		// A panic here runs outside the request's recovery: record it as the
 		// check's failure instead of ending the process (hk 9126 review).
 		if r := recover(); r != nil {
-			c.mu.Lock()
-			entry := c.market(market)
-			ticket := max(entry.headTicket, entry.errTicket)
-			c.mu.Unlock()
-			c.verifyFailed(market, ticket, autotrader.ScoringRunSummary{}, fmt.Errorf("newest-run check panicked: %T", r))
+			c.finishForegroundList(market, state.listVersion)
+			c.verifyFailed(market, state.ticket, state.loading, fmt.Errorf("newest-run check panicked: %T", r))
 		}
 		c.mu.Lock()
 		c.market(market).verifying = nil
 		c.mu.Unlock()
 		close(done)
 	}()
-	c.verify(context.WithoutCancel(ctx), market)
+	c.verify(context.WithoutCancel(ctx), market, &state)
 }
 
-func (c *latestRunCache) verify(ctx context.Context, market string) {
+func (c *latestRunCache) finishForegroundList(market string, version uint64) {
+	if version == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.market(market)
+	if entry.listVersion == version && entry.foregroundList != nil {
+		close(entry.foregroundList)
+		entry.foregroundList = nil
+	}
+}
+
+func (c *latestRunCache) verify(ctx context.Context, market string, state *verifyState) {
 	c.mu.Lock()
 	entry := c.market(market)
+	entry.seq++
+	state.ticket = entry.seq
 	entry.listVersion++
+	state.listVersion = entry.listVersion
 	entry.foregroundList = make(chan struct{})
 	c.mu.Unlock()
 
@@ -411,7 +450,8 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 	cancelList()
 	runs = newestFirst(runs)
 	c.mu.Lock()
-	ticket := entry.recordList(runs, err)
+	ticket := entry.recordListAt(state.ticket, runs)
+	state.ticket = ticket
 	if err == nil {
 		entry.observedListVersion = entry.listVersion
 	}
@@ -427,6 +467,7 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 		return
 	}
 	head := runs[0]
+	state.loading = head
 	c.mu.Lock()
 	entry = c.market(market)
 	if !entry.fetched.IsZero() && strings.EqualFold(entry.run.ID, head.ID) {
@@ -469,10 +510,12 @@ func (c *latestRunCache) verify(ctx context.Context, market string) {
 
 // verifyFailed records a failed newest-run check and arms the cooldown.
 func (c *latestRunCache) verifyFailed(market string, ticket uint64, loading autotrader.ScoringRunSummary, err error) {
-	c.failed(market, ticket, loading, err)
 	c.mu.Lock()
-	c.market(market).verifyFailAt = time.Now()
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	entry := c.market(market)
+	if entry.recordFailure(ticket, loading, err) {
+		entry.verifyFailAt = time.Now()
+	}
 }
 
 // newestFirst orders stored runs by cutoff, then stored time, then id, the
