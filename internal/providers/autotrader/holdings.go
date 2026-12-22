@@ -6,9 +6,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
+
+// holdingDecimal matches the Python format(Decimal, "f") form AT writes for numeric fields.
+var holdingDecimal = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+func validHoldingDecimal(s *string) bool {
+	return s == nil || holdingDecimal.MatchString(*s)
+}
 
 const (
 	holdingsTimeout     = 25 * time.Second
@@ -128,7 +136,11 @@ func decodeHoldings(body []byte, market string) (Holdings, error) {
 					Quantity json.RawMessage `json:"quantity"`
 				}
 				if err := json.Unmarshal(raw, &position); err != nil || strings.TrimSpace(position.Symbol) == "" ||
-					len(position.Quantity) == 0 || json.Unmarshal(position.Quantity, &position.HoldingPosition.Quantity) != nil {
+					len(position.Quantity) == 0 || json.Unmarshal(position.Quantity, &position.HoldingPosition.Quantity) != nil ||
+					!validHoldingDecimal(position.HoldingPosition.Quantity) ||
+					!validHoldingDecimal(position.AverageCost) || !validHoldingDecimal(position.CurrentPrice) ||
+					!validHoldingDecimal(position.EvaluationAmount) || !validHoldingDecimal(position.ProfitLoss) ||
+					!validHoldingDecimal(position.ProfitRate) {
 					result.Skipped++
 					continue
 				}
