@@ -383,13 +383,14 @@ func TestPracticeDiamondExcludesInvalidRiskVariant(t *testing.T) {
 	}
 }
 
-// Both stops on the wrong side of the entry needs right-hand lines that have
-// already met, so there is no entry and no risk to judge.
+// The apex stop of a one-sided breakout is always on the loss side, so no row
+// has both stops invalid. Here the right-hand lines have crossed and both closes
+// are past both of them: there is no entry and no risk to judge.
 func TestPracticeDiamondBothInvalidRisk(t *testing.T) {
-	bars, row := diamondContractBars(false, [][3]string{{"200", "1", "150"}}, "100", "105", "106", 2)
+	bars, row := diamondContractBars(false, [][3]string{{"200", "1", "95"}}, "100", "105", "106", 2)
 	cutoff := bars[len(bars)-1].End
 	out := observePractice(row, bars, cutoff, false)
-	if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[5].At) ||
+	if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[6].At) ||
 		out.Diamond == nil || out.Diamond.Entry.Key != "" || out.Diamond.EntryPrice != "" || out.Diamond.Target != "" {
 		t.Fatalf("crossed lines outcome = %+v", out)
 	}
@@ -418,8 +419,21 @@ func TestPracticeDiamondBothInvalidRisk(t *testing.T) {
 	}
 	body := diamondContractPage(t, bars, row, 6)
 	requireText(t, html.UnescapeString(body), `data-outcome="break_unfilled"`, "돌파 미체결",
-		practiceTime(bars[5].At))
+		practiceTime(bars[6].At))
 	rejectText(t, body, "돌파 종가 진입", "진입 후", "최대 역행폭", "경계 복귀", "관찰 기한 종료")
+
+	// A close past the upper line alone enters; both stops are below it.
+	bars, row = diamondContractBars(false, [][3]string{{"200", "1", "150"}}, "100", "105", "106", 2)
+	out = observePractice(row, bars, cutoff, false)
+	if out.Result.Key != "deadline_exit" || out.Diamond == nil || out.Diamond.EntryPrice != "150" ||
+		out.Diamond.Entry.At != practiceTime(bars[6].End) {
+		t.Fatalf("one-sided close outcome = %+v diamond = %+v", out.Result, out.Diamond)
+	}
+	for _, variant := range out.Diamond.Variants {
+		if variant.InvalidRisk || variant.Exit.Key != "deadline_exit" {
+			t.Fatalf("variant = %+v", variant)
+		}
+	}
 }
 
 func TestPracticeDiamondInvalidRiskVariantPageHidesStatistics(t *testing.T) {
@@ -511,12 +525,13 @@ func TestPracticeDiamondStartsAtSavedCursor(t *testing.T) {
 				}
 			}
 			out := observePractice(row, bars, bars[24].End, false)
-			if out.Diamond == nil || out.Diamond.Entry.Key != "" || out.Diamond.EntryPrice != "" {
-				t.Fatalf("a seen bar became the entry = %+v", out.Diamond)
+			// The first bar that can be the entry is bar 23, at its own close.
+			price := map[bool]string{false: "155", true: "65"}[mirror]
+			if out.Diamond == nil || out.Diamond.EntryPrice != price || out.Diamond.Entry.At != practiceTime(bars[23].End) {
+				t.Fatalf("a seen bar became the entry = %+v, want bar 23 at %s", out.Diamond, price)
 			}
-			// The lines met between bars 20 and 21.
-			if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[23].At) {
-				t.Fatalf("result = %+v, want break_unfilled at bar 23", out.Result)
+			if out.Result.Key != "deadline_exit" || !out.Result.At.Equal(bars[24].At) {
+				t.Fatalf("result = %+v, want deadline_exit at bar 24", out.Result)
 			}
 		})
 	}
@@ -535,7 +550,7 @@ func TestPracticeDiamondHistoryStartsAtSavedCursor(t *testing.T) {
 	s := server{chart: windowedPracticeSource{diamondContractSource(bars)}}
 	history := s.practiceHistory(context.Background(), row, nowFunc())
 	out := observePractice(row, history, nowFunc(), false)
-	if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[181].At) {
+	if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[182].At) {
 		t.Fatalf("result = %+v, history = %d bars", out.Result, len(history))
 	}
 }
@@ -564,27 +579,169 @@ func TestPracticeDiamondSeenBreakoutIsNotAnEntry(t *testing.T) {
 	}
 }
 
-func TestPracticeDiamondNoEntryAfterLinesMeet(t *testing.T) {
+// At bar 21 of the sample the right-hand lines have crossed: the upper one is at
+// 112 and the lower one at 115 (105 and 108 when mirrored). Only a close past
+// one of them alone enters, on that side.
+func TestPracticeDiamondEntryAfterLinesMeet(t *testing.T) {
+	for _, mirror := range []bool{false, true} {
+		for _, tc := range []struct {
+			name             string
+			close21, close22 int    // written for the long side
+			side             string // the direction that enters, unmirrored
+			entry            int
+		}{
+			{"above only", 120, 113, "bull", 21},
+			{"below only", 100, 113, "bear", 21},
+			{"both then above", 113, 125, "bull", 22},
+			{"both then below", 113, 105, "bear", 22},
+		} {
+			for _, direction := range []string{"bull", "bear"} {
+				t.Run(fmt.Sprintf("mirror=%t/%s/%s", mirror, tc.name, direction), func(t *testing.T) {
+					bars := diamondSampleBars(t, mirror)
+					setDiamondBar(bars, mirror, 20, [4]int{118, 127, 92, 112}) // between the lines
+					setDiamondBar(bars, mirror, 21, [4]int{117, 126, 99, tc.close21})
+					setDiamondBar(bars, mirror, 22, [4]int{113, 126, 99, tc.close22})
+					row := diamondSampleRow(bars, mirror, 19, 3)
+					row.Direction = direction
+					out := observePractice(row, bars, bars[22].End, false)
+					if out.Diamond == nil {
+						t.Fatalf("outcome = %+v", out)
+					}
+					if (direction == tc.side) == mirror {
+						if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[22].At) || out.Diamond.Entry.Key != "" {
+							t.Fatalf("outcome = %+v diamond = %+v, want no entry", out.Result, out.Diamond)
+						}
+						return
+					}
+					price := tc.close21
+					if tc.entry == 22 {
+						price = tc.close22
+					}
+					if mirror {
+						price = 220 - price
+					}
+					if out.Diamond.EntryPrice != strconv.Itoa(price) || out.Diamond.Entry.At != practiceTime(bars[tc.entry].End) {
+						t.Fatalf("diamond = %+v, want entry at bar %d for %d", out.Diamond, tc.entry, price)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestPracticeDiamondBothSidesUntilDeadlineIsNoBreakout(t *testing.T) {
 	for _, mirror := range []bool{false, true} {
 		for _, direction := range []string{"bull", "bear"} {
 			t.Run(fmt.Sprintf("mirror=%t/%s", mirror, direction), func(t *testing.T) {
 				bars := diamondSampleBars(t, mirror)
-				// Bar 20 closes between the two lines, so nothing broke out
-				// before they met; the close of bar 21 is past both of them.
 				setDiamondBar(bars, mirror, 20, [4]int{118, 127, 92, 112})
-				setDiamondBar(bars, mirror, 21, [4]int{117, 124, 99, 113})
-				row := diamondSampleRow(bars, mirror, 19, 3)
+				setDiamondBar(bars, mirror, 21, [4]int{113, 121, 108, 113})
+				setDiamondBar(bars, mirror, 22, [4]int{113, 121, 108, 113})
+				// The one bar of this row closes between the lines.
+				quietRow := diamondSampleRow(bars, mirror, 19, 1)
+				quietRow.Direction = direction
+				quiet := observePractice(quietRow, bars, bars[20].End, false)
+				// Both bars of this row close past both crossed lines.
+				row := diamondSampleRow(bars, mirror, 20, 2)
 				row.Direction = direction
-				for _, onDemand := range []bool{false, true} {
-					out := observePractice(row, bars, bars[22].End, onDemand)
-					if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[21].At) ||
-						out.Diamond == nil || out.Diamond.Entry.Key != "" || out.Diamond.Variants[0].Exit.Key != "" ||
-						out.Diamond.Variants[1].Exit.Key != "" {
-						t.Fatalf("outcome = %+v diamond = %+v", out.Result, out.Diamond)
-					}
+				open := observePractice(row, bars[:22], bars[21].End, true)
+				if open.Result.Key != "pending" || !open.Provisional {
+					t.Fatalf("open window = %+v", open)
+				}
+				out := observePractice(row, bars, bars[22].End, false)
+				if quiet.Result.Key != "break_unfilled" || out.Result.Key != quiet.Result.Key ||
+					!out.Result.At.Equal(bars[22].At) || out.Diamond == nil || out.Diamond.Entry.Key != "" ||
+					out.Diamond.Variants[0].Exit.Key != "" || out.Diamond.Variants[1].Exit.Key != "" {
+					t.Fatalf("outcome = %+v diamond = %+v, no breakout = %+v", out.Result, out.Diamond, quiet.Result)
 				}
 			})
 		}
+	}
+}
+
+// The chart detector and the practice take the same breakout over the same bars
+// and right-hand lines, after the lines have met.
+func TestPracticeDiamondEntryMatchesDetectorAfterLinesMeet(t *testing.T) {
+	for _, tc := range []struct{ direction, breakout string }{{"bull", "110"}, {"bear", "100"}} {
+		t.Run(tc.direction, func(t *testing.T) {
+			var source []chartseries.Bar
+			add := func(high, low, closePrice string) {
+				at := practiceBase.Add(time.Duration(len(source)) * time.Hour)
+				source = append(source, chartseries.Bar{
+					Row: chartseries.Row{At: at, Venue: "upbit", Open: closePrice, High: high, Low: low, Close: closePrice},
+					End: at.Add(time.Hour), Complete: true,
+				})
+			}
+			// The swings of a diamond top after an uptrend, one {slot, price} each.
+			turns := [][2]int{{0, 84}, {2, 90}, {6, 80}, {10, 100}, {14, 85},
+				{18, 110}, {22, 100}, {26, 120}, {30, 90}, {34, 116}, {38, 96}}
+			for i := 1; i < len(turns); i++ {
+				a, b := turns[i-1], turns[i]
+				for slot := a[0]; slot < b[0]; slot++ {
+					price := a[1] + (b[1]-a[1])*(slot-a[0])/(b[0]-a[0])
+					high, low, closePrice := price+1, price-1, price
+					switch {
+					case slot == a[0] && i%2 == 0:
+						high, low, closePrice = price, price-2, price-1
+					case slot == a[0] && i > 1:
+						high, low, closePrice = price+2, price, price+1
+					}
+					add(strconv.Itoa(high), strconv.Itoa(low), strconv.Itoa(closePrice))
+				}
+			}
+			add("98", "96", "97")
+			add("102", "99", "100")
+			add("107", "104", "106")
+			for len(source) < 52 {
+				add("107", "105.75", "106") // between the lines
+			}
+			add("107", "106.5", "106.75")
+			add("108", "106", "107") // past both crossed lines
+			add("108", "106", "107")
+			add("111", "99", tc.breakout) // slot 55, past one line only
+			add("111", "99", "107")
+
+			last := source[len(source)-1].End
+			q := chartseries.Request{Market: "upbit", TF: "1h", From: source[0].At, Until: last, AsOf: last}
+			var found []chartseries.Pattern
+			for _, p := range chartseries.DetectPatterns(q.AsOf, source, chartseries.Detect(q, source).Pivots) {
+				if p.Diamond != nil {
+					found = append(found, p)
+				}
+			}
+			if len(found) != 1 {
+				t.Fatalf("diamonds = %+v", found)
+			}
+			p := found[0]
+			lines := p.Diamond
+			if !p.BreakAt.Equal(source[55].At) || p.BreakUp != (tc.direction == "bull") ||
+				lines.UpperRight.PriceAt(p.BreakAt).Cmp(lines.LowerRight.PriceAt(p.BreakAt)) >= 0 {
+				t.Fatalf("detector breakout = %+v, want slot 55 after the lines meet", p)
+			}
+
+			point := func(p chartseries.DiamondPoint) predictions.PracticeDiamondPoint {
+				return predictions.PracticeDiamondPoint{At: p.At, Price: exactDecimal(p.Price)}
+			}
+			bars := make([]chartBar, len(source))
+			for i, bar := range source {
+				bars[i] = chartBar{At: bar.At, End: bar.End, Known: true, Follows: i > 0,
+					OpenS: bar.Open, HighS: bar.High, LowS: bar.Low, CloseS: bar.Close}
+			}
+			row := predictions.PracticeRow{
+				Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
+				Direction: tc.direction, Deadline: len(bars) - 42, CursorAt: bars[41].At,
+				Diamond: &predictions.PracticeDiamondAnchors{
+					Start: point(lines.UpperLeft[0]), High: point(lines.UpperRight[0]), Low: point(lines.LowerRight[0]),
+					LowerHigh: point(lines.UpperRight[1]), HigherLow: point(lines.LowerRight[1]),
+				},
+			}
+			out := observePractice(row, bars, last, false)
+			if out.Diamond == nil || out.Diamond.Entry.At != practiceTime(p.ConfirmedAt) ||
+				out.Diamond.EntryPrice != exactDecimal(p.DiamondEntry) {
+				t.Fatalf("practice = %+v diamond = %+v, detector entry %s at %s",
+					out.Result, out.Diamond, exactDecimal(p.DiamondEntry), practiceTime(p.ConfirmedAt))
+			}
+		})
 	}
 }
 

@@ -246,12 +246,12 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 		}
 		boundary := line.PriceAt(bar.At)
 		if entry == nil {
-			// Once the right-hand lines meet there is no pattern left to break.
-			if levels.UpperRight.PriceAt(bar.At).Cmp(levels.LowerRight.PriceAt(bar.At)) <= 0 {
-				out.Result = practiceEvent{"break_unfilled", bar.At}
-				return out
-			}
-			if compare(closePrice, boundary) <= 0 {
+			// The chart detector's breakout rule: once the right-hand lines cross,
+			// a close beyond both sides has no direction, and a later one-sided
+			// close can still enter.
+			up := closePrice.Cmp(levels.UpperRight.PriceAt(bar.At)) > 0
+			down := closePrice.Cmp(levels.LowerRight.PriceAt(bar.At)) < 0
+			if up == down || up != long {
 				continue
 			}
 			entry, entered = closePrice, i
