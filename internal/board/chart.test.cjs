@@ -8,40 +8,40 @@ const script = readFileSync(join(__dirname, "assets/chart.js"), "utf8");
 
 // stub answers any property access or call, and records each call's path and
 // arguments, so the chart code runs without a browser or the chart library.
-function stub(calls, path = []) {
+function stub(calls, path = [], timeScale = {}) {
   return new Proxy(function () {}, {
     get(_, key) {
       if (typeof key === "symbol" || key === "then") return undefined;
-      if (key === "timeToCoordinate") return (t) => t;
+      if (key === "timeToCoordinate") return timeScale.coordinate ?? ((t) => t);
       if (key === "priceToCoordinate") return (price) => price;
-      if (key === "options") return () => ({barSpacing: 20});
-      return stub(calls, [...path, key]);
+      if (key === "options") return () => ({barSpacing: timeScale.spacing ?? 20});
+      return stub(calls, [...path, key], timeScale);
     },
     apply(_, __, args) {
       calls.push({path, args});
-      return stub(calls, [...path, "()"]);
+      return stub(calls, [...path, "()"], timeScale);
     },
     construct(_, args) {
       calls.push({path: [...path, "new"], args});
-      return stub(calls, [...path, "new()"]);
+      return stub(calls, [...path, "new()"], timeScale);
     },
   });
 }
 
 // runChart starts the chart on one fixture and returns what it did: the calls
 // it made on the chart library, and the listeners it put on the chart holder.
-function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], liquidity = [], sweeps = [], higher = null, toggles = {}, status = null} = {}) {
+function runChart({pattern = null, phone = false, practice = false, channel = null, fakeouts = [], liquidity = [], sweeps = [], higher = null, toggles = {}, status = null, timeScale = {}, bars, tf = "1h", width = 800} = {}) {
   const timers = [];
   const calls = [];
-  const LW = stub(calls, ["LW"]);
+  const LW = stub(calls, ["LW"], timeScale);
   const data = {
-    tf: "1h", decimals: 2, last_t: 200, source: "test", htf_boxes: higher,
-    bars: [{t: 100, o: 1, h: 2, l: 0.5, c: 1.5, s: "final"}, {t: 200, o: 1.5, h: 2.5, l: 1, c: 2, s: "final"}],
+    tf, decimals: 2, last_t: bars?.at(-1).t ?? 200, source: "test", htf_boxes: higher,
+    bars: bars ?? [{t: 100, o: 1, h: 2, l: 0.5, c: 1.5, s: "final"}, {t: 200, o: 1.5, h: 2.5, l: 1, c: 2, s: "final"}],
     pivots: [], fib: [], ob: [], fvg: [], drawn: [], marks: [], channel, patterns: pattern ? [pattern] : [], fakeouts, liquidity, sweeps,
   };
   const listeners = {};
   const holder = {
-    clientWidth: 800,
+    clientWidth: width,
     addEventListener(type, fn) { listeners[type] = fn; },
     getBoundingClientRect: () => ({left: 0, top: 0}),
   };
@@ -226,6 +226,20 @@ test("only a validated channel uses normal boundary styling", () => {
   }
 });
 
+function boxRenderer(calls, paneWidth = 800, ratio = 1) {
+  const layer = calls.find(({args}) => args[0]?.boxes && args[0]?.paneViews).args[0];
+  const labels = [], boxes = [];
+  const context = {
+    save() {}, restore() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, strokeRect() {},
+    fillText(...args) { labels.push(args); },
+    measureText(label) { return {width: label.length * 6 * ratio}; },
+    fillRect(...args) { boxes.push(args); },
+  };
+  const target = {useBitmapCoordinateSpace: (fn) => fn({context, bitmapSize: {width: paneWidth * ratio}, horizontalPixelRatio: ratio, verticalPixelRatio: ratio})};
+  const renderer = layer.paneViews()[0].renderer();
+  return {labels, boxes, draw: () => renderer.draw(target)};
+}
+
 test("higher timeframe boxes use the practice chart coordinates and hide-all", () => {
   const hide = {checked: false, addEventListener() {}};
   const {calls} = runChart({
@@ -237,20 +251,61 @@ test("higher timeframe boxes use the practice chart coordinates and hide-all", (
         bull: true, label: "지지 OB · 미진입", top: "2", bottom: "1"}],
     },
   });
-  const layer = calls.find(({args}) => args[0]?.boxes && args[0]?.paneViews).args[0];
-  const labels = [], boxes = [];
-  const context = {
-    save() {}, restore() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, strokeRect() {},
-    fillText(...args) { labels.push(args[0]); },
-    fillRect(...args) { boxes.push(args); },
-  };
-  const target = {useBitmapCoordinateSpace: (fn) => fn({context, horizontalPixelRatio: 1, verticalPixelRatio: 1})};
-  const renderer = layer.paneViews()[0].renderer();
-  renderer.draw(target);
-  assert.deepEqual(labels, ["4h FVG · 미접촉 · 1–2", "4h 지지 OB · 미진입 · 1–2"]);
+  const {labels, boxes, draw} = boxRenderer(calls);
+  draw();
+  assert.deepEqual(labels.map(([label]) => label), ["4h FVG · 미접촉 · 1–2", "4h 지지 OB · 미진입 · 1–2"]);
   assert.deepEqual(boxes.map(([left, , width]) => [left, width]), [[150.5, 60], [100, 100]]);
 
   hide.checked = true;
-  renderer.draw(target);
+  draw();
   assert.equal(boxes.length, 2);
+});
+
+test("the first two 15m bars paint a new higher timeframe FVG and omit empty flip segments", () => {
+  const first = {t: 900, o: 1, h: 2, l: 0.5, c: 1.5, s: "final"};
+  const previous = {...first, t: 0};
+  const second = {...first, t: 1800};
+  const gap = {t: 1799, top_y: 2, bottom_y: 1, mid_y: 1.5,
+    bull: true, label: "미접촉", top: "2", bottom: "1"};
+  for (const [bars, end, width] of [[[previous, first], 1800, 1], [[previous, first, second], 2700, 3]]) {
+    const {calls} = runChart({
+      practice: true, tf: "15m", bars,
+      timeScale: {spacing: 6, coordinate: (t) => t / 150},
+      higher: {tf: "4h", end, fvg: [{...gap, to_t: end, flip_t: end}]},
+    });
+    const layer = boxRenderer(calls);
+    layer.draw();
+    assert.deepEqual(layer.boxes.map(([, , width]) => width), [width]);
+  }
+
+  const {calls} = runChart({
+    practice: true, tf: "15m", bars: [first],
+    timeScale: {spacing: 6, coordinate: () => 6},
+    higher: {tf: "4h", end: 1800, fvg: [{...gap, t: 1800, to_t: 1800, flip_t: 1800}]},
+  });
+  const layer = boxRenderer(calls, 800, 2);
+  layer.draw();
+  assert.deepEqual(layer.boxes.map(([, , width]) => width), [4], "a new zero-span box keeps its existing marker");
+});
+
+test("both higher timeframe labels fit the right edge of the 390px chart", () => {
+  const bounds = {t: 200, to_t: 300, top_y: 2, bottom_y: 1, bull: true, top: "2", bottom: "1"};
+  const {calls} = runChart({
+    practice: true, phone: true, width: 390,
+    timeScale: {spacing: 6, coordinate: (t) => t + 130},
+    higher: {tf: "4h", end: 300,
+      fvg: [{...bounds, mid_y: 1.5, label: "미접촉"}],
+      ob: [{...bounds, ladder: [], label: "지지 OB · 미진입"}]},
+  });
+  const paneWidth = 340;
+  const ratio = 2;
+  const layer = boxRenderer(calls, paneWidth, ratio);
+  layer.draw();
+  assert.equal(layer.labels.length, 2);
+  for (const [label, x] of layer.labels) {
+    assert.ok(x >= 0 && x + label.length * 6 * ratio <= paneWidth * ratio, label);
+  }
+  const narrow = boxRenderer(calls, 30, ratio);
+  narrow.draw();
+  assert.deepEqual(narrow.labels.map(([, x]) => x), [0, 0]);
 });

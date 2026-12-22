@@ -451,6 +451,16 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		} else {
 			index = practiceSnapIndex(in.bars, start)
 		}
+	// Same-timeframe actions keep the selected open. Timeframe switches
+	// still snap to the last candle closed by the replay cutoff.
+	case q.Get("cursor") != "" && (q.Get("keep_cursor") == "1" || q.Get("cutoff") == ""):
+		if seconds, err := strconv.ParseInt(q.Get("cursor"), 10, 64); err == nil {
+			index = practiceSnapIndex(in.bars, time.Unix(seconds, 0))
+			if !readUntil.IsZero() && in.bars[index].End.After(readUntil) {
+				index = practiceCutoffIndex(in.bars, readUntil)
+				unavailable = index < 0
+			}
+		}
 	case q.Get("cutoff") != "":
 		cutoff, err := strconv.ParseInt(q.Get("cutoff"), 10, 64)
 		if err != nil {
@@ -459,10 +469,6 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 			index = i
 		} else {
 			unavailable = true
-		}
-	case q.Get("cursor") != "":
-		if seconds, err := strconv.ParseInt(q.Get("cursor"), 10, 64); err == nil {
-			index = practiceSnapIndex(in.bars, time.Unix(seconds, 0))
 		}
 	}
 	if unavailable {
@@ -784,6 +790,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		return
 	}
 	series := map[string][]chartBar{v.TF: in.bars}
+	histories := make(map[practiceHistoryWindow][]chartBar)
 	reached, stopped, target := 0, 0, 0
 	for _, row := range rows {
 		if !row.CursorAt.Before(cutoff) {
@@ -808,14 +815,14 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		onDemand := row.ID == evaluate
 		ladder := practiceUsesLadder(row.Kind)
 		if !anchorPresent && (onDemand || ladder) {
-			if history := s.practiceHistory(ctx, row, cutoff); len(history) > 0 {
+			if history := s.cachedPracticeHistory(ctx, row, cutoff, histories); len(history) > 0 {
 				bars = history
 			}
 		}
 		record := practiceRecord{PracticeRow: row,
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
-			Evaluate: p.HTF.carry(practiceWindowURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID, cutoff)),
+			Evaluate: p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID) + "&keep_cursor=1",
 		}
 		if row.Channel != nil {
 			record.ChannelResult = observePracticeChannel(row, bars, cutoff)
@@ -900,38 +907,61 @@ func practiceSavedCursorVisible(row predictions.PracticeRow, bars []chartBar, cu
 	return !row.CursorAt.Add(chartStep(row.TF)).After(cutoff)
 }
 
+type practiceHistoryWindow struct {
+	market, symbol, tf string
+	anchor, end        time.Time
+}
+
 func (s server) practiceHistory(ctx context.Context, row predictions.PracticeRow, now time.Time) []chartBar {
-	v := chartView{Market: row.Market, Symbol: row.Symbol, TF: row.TF, Practice: &practiceView{}}
+	return s.cachedPracticeHistory(ctx, row, now, nil)
+}
+
+func (s server) cachedPracticeHistory(ctx context.Context, row predictions.PracticeRow, now time.Time, histories map[practiceHistoryWindow][]chartBar) []chartBar {
 	step := chartMarketStep(row.Market, row.TF)
+	if step <= 0 {
+		return nil
+	}
 	anchor := practiceObservationAnchor(row)
 	deadline := row.Deadline
 	if row.Double != nil {
 		deadline += chartseries.DoubleRetestBars
 	}
-	if step <= 0 {
-		return nil
-	}
 	until := practiceEarlier(anchor.AddDate(0, 0, practiceHistoryDays(row.Market, row.TF, deadline)), now)
-	if row.Market == "binance" {
+	switch row.Market {
+	case "binance":
 		until = practiceEarlier(anchor.Add(time.Duration(deadline+1)*step), until)
-		klines, err := s.binance.ClosedUntil(ctx, row.Symbol, row.TF, until, min(deadline+1, binancepublic.MaxCount))
+	case "kr", "us":
+		// A stock deadline counts actual exchange slots, so extend the
+		// initial day range when it ends too early.
+		if end := practiceEquityDeadlineEnd(row.Market, anchor, now, step, deadline); end.After(until) {
+			until = end
+		}
+	}
+	key := practiceHistoryWindow{row.Market, row.Symbol, row.TF, anchor.UTC(), until.UTC()}
+	if bars, ok := histories[key]; ok {
+		return bars
+	}
+	bars := s.readPracticeHistory(ctx, key, now, deadline)
+	if histories != nil {
+		histories[key] = bars
+	}
+	return bars
+}
+
+func (s server) readPracticeHistory(ctx context.Context, window practiceHistoryWindow, now time.Time, deadline int) []chartBar {
+	market, symbol, tf := window.market, window.symbol, window.tf
+	if market == "binance" {
+		klines, err := s.binance.ClosedUntil(ctx, symbol, tf, window.end, min(deadline+1, binancepublic.MaxCount))
 		if err != nil {
 			return nil
 		}
 		return closedPracticeBars(binanceChartBars(klines), now)
 	}
-	if row.Market == "kr" || row.Market == "us" {
-		// The day formula establishes the initial range. A stock deadline counts
-		// actual exchange slots, so extend it if that range ends too early.
-		end := practiceEquityDeadlineEnd(row.Market, anchor, now, step, deadline)
-		if end.After(until) {
-			until = end
-		}
-	}
 	// The chart cache is keyed by chart window start, while this read has a
 	// row-specific end. Keep these reads out of the live chart cache.
 	s.reads = nil
-	in, _, _ := s.marketBars(ctx, &v, row.Market, row.Symbol, row.TF, anchor, until, now, true)
+	v := chartView{Market: market, Symbol: symbol, TF: tf, Practice: &practiceView{}}
+	in, _, _ := s.marketBars(ctx, &v, market, symbol, tf, window.anchor, window.end, now, true)
 	return closedPracticeBars(in.bars, now)
 }
 

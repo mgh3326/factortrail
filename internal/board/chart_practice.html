@@ -54,6 +54,7 @@
     <input type="hidden" name="market" value="{{$.Market}}">
     <input type="hidden" name="symbol" value="{{$.Symbol}}">
     <input type="hidden" name="tf" value="{{$.TF}}">
+    <input type="hidden" name="keep_cursor" value="1">
     <input type="hidden" name="cursor" value="{{$.Practice.Cursor}}">
     {{with $.Practice.CutoffText}}<input type="hidden" name="cutoff" value="{{.}}">{{end}}
     <label>상위 시간 단위 <select name="htf">
@@ -314,6 +315,7 @@
           <div>분할 판정 · {{.Event.Label}}{{with .Average}} · 평균 진입가 {{.}}{{end}}{{with .R}} · 실현 합계 {{.}}R{{else}} · 실현 합계 0R{{end}}</div>
           <div>체결 비중 {{.FilledPercent}}% · 남은 비중 {{.RemainingPercent}}%{{if .TookHalf}} · 보유분 50% 익절{{end}}{{with .LiveStop}} · 현재 손절가 {{.}}{{end}}</div>
           {{range .Unfilled}}<div>{{.Event.Label}} 미체결 {{.Percent}}% · {{.Price}}</div>{{end}}
+          {{range .Cancelled}}<div>{{.Event.Label}} 취소 {{.Percent}}% · {{.Price}}</div>{{end}}
           {{range .Fills}}<div>{{.Event.Label}} 체결 {{.Percent}}% · {{.Price}} · {{.Event.At}}</div>{{end}}
           {{range .Legs}}{{$exit := .Event}}<div>{{$exit.Label}} {{.Percent}}% · {{.Price}} · {{.R}}R · {{$exit.At}}</div>{{end}}
           {{end}}
