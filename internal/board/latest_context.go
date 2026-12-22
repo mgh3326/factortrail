@@ -315,9 +315,9 @@ func (f *contextFlight) snapshotValue() contextSnapshot {
 	return cloneContextSnapshot(*f.snapshot)
 }
 
-func (s server) latestContextFor(ctx context.Context, market, symbol string, cutoff time.Time) latestContextView {
+func (s server) latestContextFor(ctx context.Context, market, symbol string, cutoff time.Time, retro bool) latestContextView {
 	symbol = autotrader.NormalizeResearchSymbol(market, symbol)
-	view := latestContextView{Market: market, Symbol: symbol, ReadURL: contextURLWithCutoff(market, symbol, false, cutoff), RefreshURL: contextURLWithCutoff(market, symbol, true, cutoff), Supported: s.contextReader != nil && (market == "kr" || market == "us")}
+	view := latestContextView{Market: market, Symbol: symbol, ReadURL: contextURLWithCutoff(market, symbol, false, cutoff, retro), RefreshURL: contextURLWithCutoff(market, symbol, true, cutoff, retro), Supported: s.contextReader != nil && (market == "kr" || market == "us")}
 	if !view.Supported {
 		view.Parts = emptyContextParts(market, "unsupported")
 		return view
@@ -416,16 +416,19 @@ func itemOwnTime(item map[string]any) (time.Time, bool) {
 }
 
 func contextURL(market, symbol string, refresh bool) string {
-	return contextURLWithCutoff(market, symbol, refresh, time.Time{})
+	return contextURLWithCutoff(market, symbol, refresh, time.Time{}, false)
 }
 
-func contextURLWithCutoff(market, symbol string, refresh bool, cutoff time.Time) string {
+func contextURLWithCutoff(market, symbol string, refresh bool, cutoff time.Time, retro bool) string {
 	query := url.Values{"market": {market}, "symbol": {symbol}}
 	if refresh {
 		query.Set("refresh", "true")
 	}
 	if !cutoff.IsZero() {
 		query.Set("cutoff", cutoff.UTC().Format(time.RFC3339Nano))
+	}
+	if retro && !cutoff.IsZero() {
+		query.Set("price_mode", "retro")
 	}
 	return "/symbol/context?" + query.Encode()
 }
@@ -538,17 +541,22 @@ func (s server) latestSymbolContext(w http.ResponseWriter, r *http.Request) {
 	if rawCutoff := query.Get("cutoff"); rawCutoff != "" {
 		cutoff, _ = time.Parse(time.RFC3339Nano, rawCutoff)
 	}
-	view := latestContextView{Market: selected.Market, Symbol: symbol, ReadURL: contextURLWithCutoff(selected.Market, symbol, false, cutoff), RefreshURL: contextURLWithCutoff(selected.Market, symbol, true, cutoff)}
+	retro := query.Get("price_mode") == "retro" && !cutoff.IsZero()
+	view := latestContextView{Market: selected.Market, Symbol: symbol, ReadURL: contextURLWithCutoff(selected.Market, symbol, false, cutoff, retro), RefreshURL: contextURLWithCutoff(selected.Market, symbol, true, cutoff, retro)}
 	if s.contextReader == nil || (selected.Market != "kr" && selected.Market != "us") {
-		view = s.latestContextFor(r.Context(), selected.Market, symbol, time.Time{})
+		view = s.latestContextFor(r.Context(), selected.Market, symbol, time.Time{}, false)
 	} else {
 		snapshot, _ := s.contextCache.read(r.Context(), selected.Market, symbol, query.Get("refresh") == "true")
-		view = latestContextView{Market: selected.Market, Symbol: symbol, ReadURL: contextURLWithCutoff(selected.Market, symbol, false, cutoff), RefreshURL: contextURLWithCutoff(selected.Market, symbol, true, cutoff), Supported: true}
+		view = latestContextView{Market: selected.Market, Symbol: symbol, ReadURL: contextURLWithCutoff(selected.Market, symbol, false, cutoff, retro), RefreshURL: contextURLWithCutoff(selected.Market, symbol, true, cutoff, retro), Supported: true}
 		if snapshot.attemptedAt.IsZero() {
 			view.Parts = emptyContextParts(selected.Market, "not_confirmed")
 		} else {
 			view.Parts = contextParts(snapshot, cutoff, s.contextCache.now())
 		}
 	}
-	s.renderContext(w, r, view, parseSince(query))
+	var retroCutoff time.Time
+	if retro {
+		retroCutoff = cutoff
+	}
+	s.renderContext(w, r, view, parseSince(query), retroCutoff)
 }

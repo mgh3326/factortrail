@@ -85,7 +85,11 @@ type symbolRun struct {
 type symbolHistory struct {
 	current, previous *symbolRun
 	searched, failed  int
-	listFailed        bool
+	// newerFailed counts non-404 failures of runs newer than current; only
+	// possible without a pinned run. betweenFailed counts those between
+	// current and previous.
+	newerFailed, betweenFailed int
+	listFailed                 bool
 }
 
 // symbolRowIn finds the symbol's row in run: on board with rowKind when they are
@@ -151,6 +155,12 @@ func (s server) symbolHistory(ctx context.Context, market, symbol string, pinned
 				var call *autotrader.CallError
 				if !errors.As(errs[i], &call) || call.Status != http.StatusNotFound {
 					history.failed++
+					switch {
+					case history.current == nil:
+						history.newerFailed++
+					case history.previous == nil:
+						history.betweenFailed++
+					}
 					misses = 0
 				} else {
 					misses++
@@ -186,6 +196,24 @@ func (h symbolHistory) missingRun(otherwise string) string {
 	return otherwise
 }
 
+// newerFailureNote warns that a newer run read failed, so current may not be
+// the newest run.
+func (h symbolHistory) newerFailureNote() string {
+	if h.current == nil || h.newerFailed == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" · 더 새로운 회차 %d개 조회 실패, 최신인지 미확인", h.newerFailed)
+}
+
+// betweenFailureNote warns that a run read failed between current and
+// previous, so previous may not be the run right before current.
+func (h symbolHistory) betweenFailureNote() string {
+	if h.previous == nil || h.betweenFailed == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" · 비교 회차보다 새로운 회차 %d개 조회 실패", h.betweenFailed)
+}
+
 func runSource(hit *symbolRun) string { return "AT 점수 회차 " + shortID(hit.run.ID) }
 
 func runCutoff(hit *symbolRun) string { return "컷오프 " + date(hit.run.CutoffAt) }
@@ -198,13 +226,14 @@ func scoreChangeLine(h symbolHistory) firstLine {
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
+	notes := h.newerFailureNote() + h.betweenFailureNote()
 	name := label(current.board)
 	if current.board == "buy" {
 		name += " · " + rowKindLabel(current.row.RowKind)
 	}
 	now := score(current.row, current.board)
 	if h.previous == nil {
-		line.Text = fmt.Sprintf("%s %s · %s", name, now, h.missingRun(noPreviousRun))
+		line.Text = fmt.Sprintf("%s %s · %s", name, now, h.missingRun(noPreviousRun)) + notes
 		return line
 	}
 	previous := h.previous
@@ -216,11 +245,11 @@ func scoreChangeLine(h symbolHistory) firstLine {
 		return strconv.Itoa(*value)
 	}
 	if before == now && rank(previous.row.Rank) == rank(current.row.Rank) {
-		line.State, line.Text = lineSame, fmt.Sprintf("%s 변화 없음 · %s · 순위 %s", name, now, rank(current.row.Rank))
+		line.State, line.Text = lineSame, fmt.Sprintf("%s 변화 없음 · %s · 순위 %s", name, now, rank(current.row.Rank))+notes
 		return line
 	}
 	line.State = lineChanged
-	line.Text = fmt.Sprintf("%s %s → %s · 순위 %s → %s", name, before, now, rank(previous.row.Rank), rank(current.row.Rank))
+	line.Text = fmt.Sprintf("%s %s → %s · 순위 %s → %s", name, before, now, rank(previous.row.Rank), rank(current.row.Rank)) + notes
 	return line
 }
 
@@ -254,20 +283,21 @@ func planChangeLine(h symbolHistory) firstLine {
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
+	notes := h.newerFailureNote() + h.betweenFailureNote()
 	now := planAsOf(current, current.run.CutoffAt, planEvidence{})
 	if h.previous == nil {
-		line.Text = planSummary(now) + " · " + h.missingRun(noPreviousRun)
+		line.Text = planSummary(now) + " · " + h.missingRun(noPreviousRun) + notes
 		return line
 	}
 	previous := h.previous
 	before := planAsOf(previous, previous.run.CutoffAt, planEvidence{})
 	switch {
 	case !before.Present && !now.Present:
-		line.State, line.Text = lineSame, "두 회차 모두 "+now.Absent
+		line.State, line.Text = lineSame, "두 회차 모두 "+now.Absent+notes
 	case !before.Present:
-		line.State, line.Text = lineChanged, "계획 새로 생성 · "+planSummary(now)
+		line.State, line.Text = lineChanged, "계획 새로 생성 · "+planSummary(now)+notes
 	case !now.Present:
-		line.State, line.Text = lineChanged, "이전 계획 없어짐 · "+now.Absent
+		line.State, line.Text = lineChanged, "이전 계획 없어짐 · "+now.Absent+notes
 	default:
 		var changes []string
 		old := planFields(before)
@@ -277,9 +307,9 @@ func planChangeLine(h symbolHistory) firstLine {
 			}
 		}
 		if len(changes) == 0 {
-			line.State, line.Text = lineSame, "변화 없음 · "+planSummary(now)
+			line.State, line.Text = lineSame, "변화 없음 · "+planSummary(now)+notes
 		} else {
-			line.State, line.Text = lineChanged, strings.Join(changes, " · ")
+			line.State, line.Text = lineChanged, strings.Join(changes, " · ")+notes
 		}
 	}
 	return line
@@ -333,21 +363,83 @@ func staleNote(part contextPartView) string {
 	return ""
 }
 
-func latestItemLine(view latestContextView, id, name string) firstLine {
+// retroExcludes reports whether an item is left out of a retrospective line:
+// received after the cutoff, or its own time is after the cutoff's KST day.
+func retroExcludes(item contextItemView, cutoff time.Time) bool {
+	if item.Restored {
+		return true
+	}
+	if item.DateOnly {
+		return item.At.In(kst).Format(time.DateOnly) > cutoff.In(kst).Format(time.DateOnly)
+	}
+	return item.At.After(cutoff)
+}
+
+// retroItems keeps only items provably received by the cutoff and reports how
+// many were left out.
+func retroItems(items []contextItemView, cutoff time.Time) ([]contextItemView, int) {
+	if cutoff.IsZero() {
+		return items, 0
+	}
+	kept := make([]contextItemView, 0, len(items))
+	excluded := 0
+	for _, item := range items {
+		if retroExcludes(item, cutoff) {
+			excluded++
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept, excluded
+}
+
+// retroContextPart reports whether a line filters the part's items in a
+// retrospective view. A failed or unsupported part keeps today's text.
+func retroContextPart(part contextPartView, cutoff time.Time) bool {
+	if cutoff.IsZero() {
+		return false
+	}
+	switch part.Status {
+	case "not_confirmed", "unsupported":
+		return false
+	}
+	return true
+}
+
+func retroExcludedNote(excluded int) string {
+	if excluded == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" · 컷오프 전 수신을 확인할 수 없는 자료 %d건 제외", excluded)
+}
+
+const retroNoItem = "컷오프 전 자료 없음"
+
+func latestItemLine(view latestContextView, id, name string, cutoff time.Time) firstLine {
 	line := firstLine{ID: id, Name: name, State: lineMissing, Source: "AT latest-context", At: "시각 없음", Text: "조회 실패·미확인"}
 	part, ok := contextPartNamed(view, name)
 	if !ok {
 		return line
 	}
 	line.Source = part.Source
-	if len(part.Items) == 0 {
+	retro := retroContextPart(part, cutoff)
+	if len(part.Items) == 0 && !retro {
 		line.Text, line.State = contextGap(view, part)
 		line.At = "조회 " + part.ReadAt
 		return line
 	}
-	item := newestItem(part.Items)
+	items, excluded := part.Items, 0
+	if retro {
+		items, excluded = retroItems(part.Items, cutoff)
+	}
+	if len(items) == 0 {
+		line.State, line.Text = lineMissing, retroNoItem+retroExcludedNote(excluded)
+		line.At = "조회 " + part.ReadAt
+		return line
+	}
+	item := newestItem(items)
 	line.State, line.Source, line.At = lineValue, item.Source, itemTime(item)
-	line.Text = fallback(item.Summary, "제목 없음") + staleNote(part)
+	line.Text = fallback(item.Summary, "제목 없음") + staleNote(part) + retroExcludedNote(excluded)
 	return line
 }
 
@@ -361,7 +453,7 @@ func newSince(item contextItemView, since time.Time) (after, sameDay bool) {
 	return item.At.After(since), false
 }
 
-func itemChangeLine(view latestContextView, id, name string, since time.Time) firstLine {
+func itemChangeLine(view latestContextView, id, name string, since, cutoff time.Time) firstLine {
 	line := firstLine{ID: id, Name: name, State: lineMissing, Source: "AT latest-context", At: "시각 없음"}
 	part, ok := contextPartNamed(view, name)
 	if ok {
@@ -374,13 +466,22 @@ func itemChangeLine(view latestContextView, id, name string, since time.Time) fi
 	case !ok:
 		line.Text = "조회 실패·미확인"
 		return line
-	case len(part.Items) == 0 && part.Status != "confirmed_none":
+	}
+	retro := retroContextPart(part, cutoff)
+	items, excluded := part.Items, 0
+	if retro {
+		items, excluded = retroItems(part.Items, cutoff)
+		if len(items) == 0 {
+			line.State, line.Text = lineMissing, retroNoItem+retroExcludedNote(excluded)
+			return line
+		}
+	} else if len(part.Items) == 0 && part.Status != "confirmed_none" {
 		line.Text, line.State = contextGap(view, part)
 		return line
 	}
 	var fresh, today []contextItemView
 	unknown := 0
-	for _, item := range part.Items {
+	for _, item := range items {
 		if item.At.IsZero() {
 			unknown++
 			continue
@@ -404,9 +505,9 @@ func itemChangeLine(view latestContextView, id, name string, since time.Time) fi
 	case unknown > 0:
 		line.Text = fmt.Sprintf("게시 시각 미확인 %d건 · 새 자료인지 알 수 없음", unknown)
 	default:
-		line.State, line.Text = lineSame, fmt.Sprintf("기준 이후 새 %s 없음 · 조회 %d건", name, len(part.Items))
+		line.State, line.Text = lineSame, fmt.Sprintf("기준 이후 새 %s 없음 · 조회 %d건", name, len(items))
 	}
-	line.Text += staleNote(part)
+	line.Text += staleNote(part) + retroExcludedNote(excluded)
 	return line
 }
 
@@ -661,7 +762,8 @@ type latestDecisionSource interface {
 	LatestDecision(context.Context, *autotrader.RetroDecisionsParams) (autotrader.Result, error)
 }
 
-func (s server) decisionLine(ctx context.Context, market, symbol string, detail bool) firstLine {
+func (s server) decisionLine(ctx context.Context, market, symbol string, detail bool, cutoff time.Time) firstLine {
+	retro := !cutoff.IsZero()
 	line := firstLine{ID: "first-decision", Name: "판단 기록", State: lineMissing, Source: "AT 판단 기록", At: "시각 없음"}
 	if s.orderHistory == nil {
 		line.Text = "AT 판단 기록 연결 없음"
@@ -677,6 +779,9 @@ func (s server) decisionLine(ctx context.Context, market, symbol string, detail 
 		decisionMarket = "crypto"
 	}
 	today := nowFunc().In(kst)
+	if retro {
+		today = cutoff.In(kst)
+	}
 	end := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
 	limit := 500
 	params := autotrader.RetroDecisionsParams{
@@ -700,6 +805,9 @@ func (s server) decisionLine(ctx context.Context, market, symbol string, detail 
 			if row.Symbol != symbol || row.DecidedAt == nil {
 				continue
 			}
+			if retro && row.DecidedAt.After(cutoff) {
+				continue
+			}
 			if latest == nil || row.DecidedAt.After(*latest.DecidedAt) {
 				latest = &row
 			}
@@ -715,7 +823,11 @@ func (s server) decisionLine(ctx context.Context, market, symbol string, detail 
 		params.Cursor = result.NextCursor
 	}
 	if latest == nil {
-		line.Text = fmt.Sprintf("최근 %d일 저장된 판단 없음", decisionDays)
+		if retro {
+			line.Text = fmt.Sprintf("컷오프 이전 %d일 저장된 판단 없음", decisionDays)
+		} else {
+			line.Text = fmt.Sprintf("최근 %d일 저장된 판단 없음", decisionDays)
+		}
 		return line
 	}
 	side := "방향 미기록"
@@ -766,11 +878,12 @@ func storedPlanLine(h symbolHistory, view planView) firstLine {
 		return line
 	}
 	line.Source, line.At = runSource(current), runCutoff(current)
+	note := h.newerFailureNote()
 	if !view.Present {
-		line.Text = view.Absent
+		line.Text = view.Absent + note
 		return line
 	}
-	line.State, line.Text = lineValue, planSummary(view)
+	line.State, line.Text = lineValue, planSummary(view)+note
 	line.Source += " · " + view.Identity + " · " + view.Scope + " · " + view.Operation
 	line.At = joinText(runCutoff(current), view.Expiry)
 	return line
@@ -779,15 +892,24 @@ func storedPlanLine(h symbolHistory, view planView) firstLine {
 // --- assembly ---
 
 // firstScreenFor builds the three blocks. pinned is the run row the page shows,
-// nil on the latest view.
-func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinned *symbolRun, research latestContextView, prices *priceMinutes, detail bool) firstScreen {
+// nil on the latest view. retroView applies only with a pinned run.
+func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinned *symbolRun, research latestContextView, prices *priceMinutes, detail, retroView bool) firstScreen {
+	retro := retroView && pinned != nil
 	var history symbolHistory
+	var cutoff time.Time
+	if pinned != nil {
+		cutoff = pinned.run.CutoffAt
+	}
+	var retroCutoff time.Time
+	if retro {
+		retroCutoff = cutoff
+	}
 	var decision firstLine
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		decision = s.decisionLine(ctx, market, symbol, detail)
+		decision = s.decisionLine(ctx, market, symbol, detail, retroCutoff)
 	}()
 	history = s.symbolHistory(ctx, market, symbol, pinned)
 	wg.Wait()
@@ -806,25 +928,22 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 		if history.previous == nil {
 			view.Basis += " · " + history.missingRun("이전 회차가 없어 이 회차 기준")
 		}
-	}
-	var cutoff time.Time
-	if pinned != nil {
-		cutoff = pinned.run.CutoffAt
+		view.Basis += history.newerFailureNote() + history.betweenFailureNote()
 	}
 	price, move := s.priceLines(ctx, market, symbol, prices, cutoff, view.since)
 	view.Changed = []firstLine{
 		scoreChangeLine(history),
 		planChangeLine(history),
-		itemChangeLine(research, "first-news-change", "뉴스", view.since),
-		itemChangeLine(research, "first-disclosure-change", "공시", view.since),
+		itemChangeLine(research, "first-news-change", "뉴스", view.since, retroCutoff),
+		itemChangeLine(research, "first-disclosure-change", "공시", view.since, retroCutoff),
 		move,
 	}
 	view.Now = []firstLine{
 		price,
-		latestItemLine(research, "first-news", "뉴스"),
-		latestItemLine(research, "first-disclosure", "공시"),
+		latestItemLine(research, "first-news", "뉴스", retroCutoff),
+		latestItemLine(research, "first-disclosure", "공시", retroCutoff),
 	}
-	own, ownPlan := s.rowPlan(ctx, market, history.current, detail)
+	own, ownPlan := s.rowPlan(ctx, market, history.current, detail, retro)
 	view.Plan = own
 	view.Judgement = []firstLine{decision, storedPlanLine(history, own)}
 	if market == "upbit" {
@@ -849,16 +968,23 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 }
 
 // rowPlan is the current row's own plan with the stage evidence read for it.
-func (s server) rowPlan(ctx context.Context, market string, current *symbolRun, detail bool) (planView, *autotrader.DerivedLevelPlan) {
+// In a retrospective view it is judged at the pinned run's cutoff and reads no
+// order or strategy evidence.
+func (s server) rowPlan(ctx context.Context, market string, current *symbolRun, detail, retro bool) (planView, *autotrader.DerivedLevelPlan) {
 	if current == nil {
 		return planView{}, nil
 	}
 	plan, _ := attachPlan(current.row, current.board, current.run.ID)
+	at := nowFunc()
 	evidence := planEvidence{OrdersReason: "회고 상세에서 조회", StrategyReason: "회고 상세에서 조회"}
-	if detail {
+	switch {
+	case retro:
+		at = current.run.CutoffAt
+		evidence = planEvidence{OrdersReason: "회고 보기에서는 현재 상태를 쓰지 않음", StrategyReason: "회고 보기에서는 현재 상태를 쓰지 않음"}
+	case detail:
 		evidence = s.planEvidenceFor(ctx, market, plan)
 	}
-	return planAsOf(current, nowFunc(), evidence), plan
+	return planAsOf(current, at, evidence), plan
 }
 
 // withSince carries the first screen's baseline to a later fragment read.
@@ -899,12 +1025,12 @@ type contextFragment struct {
 	Lines   []firstLine
 }
 
-func (s server) renderContext(w http.ResponseWriter, r *http.Request, view latestContextView, since time.Time) {
+func (s server) renderContext(w http.ResponseWriter, r *http.Request, view latestContextView, since, cutoff time.Time) {
 	view.ReadURL, view.RefreshURL = withSince(view.ReadURL, since), withSince(view.RefreshURL, since)
 	s.render(w, r, "context-fragment", contextFragment{view, outOfBand(
-		itemChangeLine(view, "first-news-change", "뉴스", since),
-		itemChangeLine(view, "first-disclosure-change", "공시", since),
-		latestItemLine(view, "first-news", "뉴스"),
-		latestItemLine(view, "first-disclosure", "공시"),
+		itemChangeLine(view, "first-news-change", "뉴스", since, cutoff),
+		itemChangeLine(view, "first-disclosure-change", "공시", since, cutoff),
+		latestItemLine(view, "first-news", "뉴스", cutoff),
+		latestItemLine(view, "first-disclosure", "공시", cutoff),
 	)}, http.StatusOK)
 }

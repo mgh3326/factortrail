@@ -7,8 +7,10 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,20 +54,32 @@ func firstTestSource(symbol string) historySource {
 	}}
 }
 
+// defaultLatestContextBody is the latest-context response firstTestHandler serves.
+func defaultLatestContextBody(symbol string) string {
+	return fmt.Sprintf(`{"market":"kr","symbol":%q,"read_at":"2026-12-08T01:59:00Z",
+		"news":{"status":"ok","source":"stored_news","items":[
+			{"title":"지난 뉴스","source":"연합","published_at":"2026-12-07T01:00:00Z"},
+			{"title":"새 수주 뉴스","source":"Naver","published_at":"2026-12-08T01:00:00Z"}]},
+		"disclosures":{"status":"ok","source":"DART","items":[{"report_nm":"분기보고서","date":"2026-12-07"}]},
+		"calendar_events":{"status":"confirmed_none"},"investor_flows":{"status":"confirmed_none"}}`, symbol)
+}
+
 // firstTestHandler wires fixed price, research and decision fixtures.
 func firstTestHandler(t *testing.T, source Source, symbol string, decisions *orderHistoryFixture, opts ...Option) http.Handler {
+	t.Helper()
+	return firstTestHandlerWithContext(t, source, symbol, decisions, defaultLatestContextBody, opts...)
+}
+
+// firstTestHandlerWithContext is firstTestHandler with a caller-supplied
+// latest-context response body.
+func firstTestHandlerWithContext(t *testing.T, source Source, symbol string, decisions *orderHistoryFixture, contextBody func(string) string, opts ...Option) http.Handler {
 	t.Helper()
 	now := time.Date(2026, 12, 8, 11, 0, 0, 0, kst)
 	nowFunc = func() time.Time { return now }
 	t.Cleanup(func() { nowFunc = time.Now })
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "latest-context") {
-			fmt.Fprintf(w, `{"market":"kr","symbol":%q,"read_at":"2026-12-08T01:59:00Z",
-				"news":{"status":"ok","source":"stored_news","items":[
-					{"title":"지난 뉴스","source":"연합","published_at":"2026-12-07T01:00:00Z"},
-					{"title":"새 수주 뉴스","source":"Naver","published_at":"2026-12-08T01:00:00Z"}]},
-				"disclosures":{"status":"ok","source":"DART","items":[{"report_nm":"분기보고서","date":"2026-12-07"}]},
-				"calendar_events":{"status":"confirmed_none"},"investor_flows":{"status":"confirmed_none"}}`, symbol)
+			fmt.Fprint(w, contextBody(symbol))
 			return
 		}
 		fmt.Fprintf(w, `{"key":{"market":"kr","symbol":%q,"venue":"KRX","session":"KRX_REGULAR"},"read_at":"2026-12-08T02:00:00Z",
@@ -344,5 +358,434 @@ func TestFirstScreenDoesNotCallAnOlderPriceAMove(t *testing.T) {
 	_, move := server{}.priceLines(context.Background(), "kr", "005930", view, time.Time{}, since)
 	if move.State != lineSame || move.Text != "기준 2026-12-08 18:00 KST 이후 새 가격 없음" || strings.Contains(move.Text, "%") {
 		t.Errorf("move = %+v", move)
+	}
+}
+
+// failingHistorySource answers 404 for a run not holding the symbol, like
+// historySource, and the listed status for a run in fail.
+type failingHistorySource struct {
+	historySource
+	fail map[string]int
+}
+
+func (s failingHistorySource) Symbol(ctx context.Context, market, id, symbol string) (at.ScoringRun, error) {
+	if status, ok := s.fail[id]; ok {
+		return at.ScoringRun{}, &at.CallError{Status: status}
+	}
+	return s.historySource.Symbol(ctx, market, id, symbol)
+}
+
+func historySourceWith(symbol string, current at.ScoringRun, fail map[string]int, runs ...at.ScoringRun) failingHistorySource {
+	byID := map[string]at.ScoringRun{}
+	summaries := make([]at.ScoringRunSummary, 0, len(runs))
+	for _, run := range runs {
+		summaries = append(summaries, run.ScoringRunSummary)
+		byID[run.ID] = run
+	}
+	return failingHistorySource{historySource: historySource{&fixture{run: current, runs: summaries, byID: byID}}, fail: fail}
+}
+
+func TestFirstScreenNotesFailedRunReadsAheadOfChosenRuns(t *testing.T) {
+	const symbol = "005930"
+	newerID := "33333333-3333-4333-8333-333333333333"
+	middleID := "44444444-4444-4444-8444-444444444444"
+	newerNote := "더 새로운 회차 1개 조회 실패, 최신인지 미확인"
+	betweenNote := "비교 회차보다 새로운 회차 1개 조회 실패"
+	prev := firstTestRun(prevRunID, symbol, time.Date(2026, 12, 8, 9, 30, 0, 0, kst), 5, "300/500", "70000")
+	current := firstTestRun(runID, symbol, time.Date(2026, 12, 8, 10, 30, 0, 0, kst), 3, "377/500", "71000")
+	newer := firstTestRun(newerID, symbol, time.Date(2026, 12, 8, 11, 30, 0, 0, kst), 1, "400/500", "72000")
+	middle := firstTestRun(middleID, symbol, time.Date(2026, 12, 8, 10, 0, 0, 0, kst), 2, "390/500", "71500")
+	path := "/symbol?board=buy&market=kr&symbol=" + symbol
+
+	checkNotes := func(t *testing.T, source Source, wantNewer, wantBetween int) {
+		t.Helper()
+		h := firstTestHandler(t, source, symbol, someDecisions(symbol))
+		first, _ := aboveTheFold(t, request(t, h, http.MethodGet, path, false, http.StatusOK))
+		got := lines(first)
+		if gotCount := strings.Count(first, newerNote); gotCount != wantNewer {
+			t.Errorf("newer note appears %d times, want %d: %s", gotCount, wantNewer, first)
+		}
+		if gotCount := strings.Count(first, betweenNote); gotCount != wantBetween {
+			t.Errorf("between note appears %d times, want %d: %s", gotCount, wantBetween, first)
+		}
+		for _, id := range []string{"first-score-change", "first-plan-change"} {
+			if wantNewer > 0 {
+				requireLine(t, got, id, newerNote)
+			}
+			if wantBetween > 0 {
+				requireLine(t, got, id, betweenNote)
+			}
+		}
+		stored := got["first-plan"]
+		if wantNewer > 0 {
+			if !strings.Contains(stored, newerNote) {
+				t.Errorf("first-plan = %q, missing newer note", stored)
+			}
+		} else if strings.Contains(stored, newerNote) {
+			t.Errorf("first-plan = %q, unexpected newer note", stored)
+		}
+		if strings.Contains(stored, betweenNote) {
+			t.Errorf("first-plan = %q, unexpected between note", stored)
+		}
+		if wantNewer == 0 && wantBetween == 0 {
+			rejectText(t, first, newerNote, betweenNote)
+		}
+	}
+
+	t.Run("newest run 500 gives the newer note on four texts", func(t *testing.T) {
+		source := historySourceWith(symbol, current, map[string]int{newerID: http.StatusInternalServerError}, newer, current, prev)
+		checkNotes(t, source, 4, 0)
+	})
+	t.Run("newest run 404 gives no note", func(t *testing.T) {
+		source := historySourceWith(symbol, current, map[string]int{newerID: http.StatusNotFound}, newer, current, prev)
+		checkNotes(t, source, 0, 0)
+	})
+	t.Run("failed run between current and previous gives the between note on three texts", func(t *testing.T) {
+		source := historySourceWith(symbol, current, map[string]int{middleID: http.StatusInternalServerError}, current, middle, prev)
+		checkNotes(t, source, 0, 3)
+	})
+	t.Run("no failed run gives no note", func(t *testing.T) {
+		source := firstTestSource(symbol)
+		checkNotes(t, source, 0, 0)
+	})
+}
+
+// latestContextJSON builds the latest-context response with the given news and
+// disclosure item JSON fragments.
+func latestContextJSON(symbol, newsItems, disclosureItems string) string {
+	return fmt.Sprintf(`{"market":"kr","symbol":%q,"read_at":"2026-12-08T02:00:00Z",
+		"news":{"status":"ok","source":"stored_news","items":[%s]},
+		"disclosures":{"status":"ok","source":"DART","items":[%s]},
+		"calendar_events":{"status":"confirmed_none"},"investor_flows":{"status":"confirmed_none"}}`, symbol, newsItems, disclosureItems)
+}
+
+// forEachRetroPath runs check once on the full page and once on the deferred
+// first-screen fragment for the same pinned run query.
+func forEachRetroPath(t *testing.T, build func(*testing.T, ...Option) http.Handler, symbol, query string, prime bool, check func(*testing.T, map[string]string, string, string)) {
+	t.Helper()
+	for _, tc := range []struct {
+		name     string
+		deferred bool
+	}{{"full page", false}, {"deferred fragments", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts []Option
+			if tc.deferred {
+				opts = append(opts, WithDeferredScoring())
+			}
+			h := build(t, opts...)
+			if prime {
+				contextRequest(t, h, "/symbol/context?market=kr&symbol="+symbol)
+			}
+			var raw, first string
+			if tc.deferred {
+				raw = request(t, h, http.MethodGet, "/symbol/first-screen?"+query, false, http.StatusOK)
+				first = raw
+			} else {
+				raw = request(t, h, http.MethodGet, "/symbol?"+query, false, http.StatusOK)
+				first, _ = aboveTheFold(t, raw)
+			}
+			check(t, lines(first), first, raw)
+		})
+	}
+}
+
+const (
+	retroNewsBefore   = `{"title":"컷오프 전 뉴스","source":"Naver","published_at":"2026-12-08T00:45:00Z","first_received_at":"2026-12-08T01:00:00Z"}`
+	retroNewsAfter    = `{"title":"컷오프 후 뉴스","source":"Naver","published_at":"2026-12-08T01:45:00Z","first_received_at":"2026-12-08T02:00:00Z"}`
+	retroNewsOwnAfter = `{"title":"수신 전 시각 후 뉴스","source":"Naver","published_at":"2026-12-08T01:40:00Z","first_received_at":"2026-12-08T01:20:00Z"}`
+	retroDiscBefore   = `{"report_nm":"컷오프 당일 공시","date":"2026-12-08","first_received_at":"2026-12-08T01:00:00Z"}`
+	retroDiscAfter    = `{"report_nm":"컷오프 후 공시","date":"2026-12-09","first_received_at":"2026-12-08T02:00:00Z"}`
+	retroDiscOwnAfter = `{"report_nm":"수신 전 시각 후 공시","date":"2026-12-09","first_received_at":"2026-12-08T01:20:00Z"}`
+)
+
+func TestRetroFirstScreenFiltersNewsAndDisclosuresByCutoff(t *testing.T) {
+	const symbol = "005930"
+	query := "board=buy&market=kr&run=" + runID + "&symbol=" + symbol + "&detail=retro&price_mode=retro"
+	build := func(t *testing.T, news, disclosures string) func(*testing.T, ...Option) http.Handler {
+		body := func(s string) string { return latestContextJSON(s, news, disclosures) }
+		return func(t *testing.T, opts ...Option) http.Handler {
+			return firstTestHandlerWithContext(t, firstTestSource(symbol), symbol, someDecisions(symbol), body, opts...)
+		}
+	}
+
+	t.Run("keeps only items received by the cutoff and marks the rest", func(t *testing.T) {
+		forEachRetroPath(t, build(t, retroNewsBefore+","+retroNewsAfter, retroDiscBefore+","+retroDiscAfter), symbol, query, true,
+			func(t *testing.T, got map[string]string, first, raw string) {
+				requireLine(t, got, "first-news", "value", "컷오프 전 뉴스", "1건 제외")
+				requireLine(t, got, "first-news-change", "changed", "새 뉴스 1건", "컷오프 전 뉴스", "1건 제외")
+				requireLine(t, got, "first-disclosure", "value", "컷오프 당일 공시", "1건 제외")
+				requireLine(t, got, "first-disclosure-change", "value", "기준일 당일 공시 1건", "컷오프 당일 공시", "1건 제외")
+				// The research section's own list still shows every item with
+				// its restored mark.
+				requireText(t, raw, "컷오프 후 뉴스", "컷오프 후 공시", "사후 복원")
+				for _, id := range []string{"first-news", "first-news-change"} {
+					if strings.Contains(got[id], "컷오프 후 뉴스") {
+						t.Errorf("%s = %q, kept the after-cutoff item", id, got[id])
+					}
+				}
+				for _, id := range []string{"first-disclosure", "first-disclosure-change"} {
+					if strings.Contains(got[id], "컷오프 후 공시") {
+						t.Errorf("%s = %q, kept the after-cutoff item", id, got[id])
+					}
+				}
+			})
+	})
+
+	t.Run("only after-cutoff items leave no pre-cutoff item", func(t *testing.T) {
+		forEachRetroPath(t, build(t, retroNewsAfter, retroDiscAfter), symbol, query, true,
+			func(t *testing.T, got map[string]string, _, _ string) {
+				for _, id := range []string{"first-news", "first-news-change", "first-disclosure", "first-disclosure-change"} {
+					requireLine(t, got, id, "missing", "컷오프 전 자료 없음", "컷오프 전 수신을 확인할 수 없는 자료 1건 제외")
+				}
+			})
+	})
+
+	t.Run("item received before the cutoff whose own time is after it is left out", func(t *testing.T) {
+		forEachRetroPath(t, build(t, retroNewsOwnAfter, retroDiscOwnAfter), symbol, query, true,
+			func(t *testing.T, got map[string]string, _, _ string) {
+				for _, id := range []string{"first-news", "first-news-change", "first-disclosure", "first-disclosure-change"} {
+					requireLine(t, got, id, "missing", "컷오프 전 자료 없음", "컷오프 전 수신을 확인할 수 없는 자료 1건 제외")
+				}
+			})
+	})
+}
+
+func historySourceWithCutoff(symbol string, cutoff, previous time.Time) historySource {
+	current := firstTestRun(runID, symbol, cutoff, 3, "377/500", "71000")
+	prev := firstTestRun(prevRunID, symbol, previous, 5, "300/500", "70000")
+	return historySource{&fixture{
+		run:  current,
+		runs: []at.ScoringRunSummary{current.ScoringRunSummary, prev.ScoringRunSummary},
+		byID: map[string]at.ScoringRun{runID: current, prevRunID: prev},
+	}}
+}
+
+func decisionsWithTimes(symbol, before, after string) *orderHistoryFixture {
+	row := func(ref, at, side string) map[string]any {
+		return map[string]any{
+			"decision_ref": ref, "decision_kind": "proposal", "decided_at": at, "symbol": symbol, "side": side, "strategy": "swing",
+		}
+	}
+	return &orderHistoryFixture{decisions: at.Result{"data": []any{
+		row("decision-before", before, "sell"),
+		row("decision-after", after, "buy"),
+	}}}
+}
+
+func TestRetroDecisionLineUsesCutoffAndWindowEnd(t *testing.T) {
+	const symbol = "005930"
+	cutoff := time.Date(2026, 12, 5, 10, 30, 0, 0, kst)
+	previous := time.Date(2026, 12, 4, 10, 30, 0, 0, kst)
+	base := "board=buy&market=kr&run=" + runID + "&symbol=" + symbol + "&detail=retro"
+	var decisions *orderHistoryFixture
+	build := func(t *testing.T, opts ...Option) http.Handler {
+		decisions = decisionsWithTimes(symbol, "2026-12-05T00:30:00Z", "2026-12-05T01:45:00Z")
+		return firstTestHandler(t, historySourceWithCutoff(symbol, cutoff, previous), symbol, decisions, opts...)
+	}
+
+	t.Run("retro shows the decision at or before the cutoff", func(t *testing.T) {
+		forEachRetroPath(t, build, symbol, base+"&price_mode=retro", false,
+			func(t *testing.T, got map[string]string, _, _ string) {
+				requireLine(t, got, "first-decision", "value", "매도", "2026-12-05 09:30 KST")
+				if decisions.decisionTo != "2026-12-05" || decisions.decisionFrom != "2025-12-05" {
+					t.Errorf("decision read window = %s..%s, want 2025-12-05..2026-12-05", decisions.decisionFrom, decisions.decisionTo)
+				}
+			})
+	})
+
+	t.Run("normal view still shows the later decision", func(t *testing.T) {
+		forEachRetroPath(t, build, symbol, base, false,
+			func(t *testing.T, got map[string]string, _, _ string) {
+				requireLine(t, got, "first-decision", "value", "매수", "2026-12-05 10:45 KST")
+				if decisions.decisionTo != "2026-12-08" {
+					t.Errorf("normal decision read to = %s, want today 2026-12-08", decisions.decisionTo)
+				}
+			})
+	})
+}
+
+// countingStrategies counts the reads rowPlan makes for plan evidence.
+type countingStrategies struct {
+	fakeStrategies
+	listCalls, activityCalls atomic.Int32
+}
+
+func (c *countingStrategies) List(ctx context.Context) ([]at.Strategy, error) {
+	c.listCalls.Add(1)
+	return c.fakeStrategies.List(ctx)
+}
+
+func (c *countingStrategies) Activity(ctx context.Context, id string) (at.StrategyActivity, error) {
+	c.activityCalls.Add(1)
+	return c.fakeStrategies.Activity(ctx, id)
+}
+
+func historySourceWithExpiringPlan(symbol string, cutoff, expiry time.Time) historySource {
+	current := firstTestRun(runID, symbol, cutoff, 3, "377/500", "71000")
+	plan := current.Boards["buy"][0].DerivedLevelPlan
+	planID := int64(42)
+	plan.PlanID = &planID
+	plan.ValidUntil = ptrString(expiry.UTC().Format(time.RFC3339))
+	prev := firstTestRun(prevRunID, symbol, time.Date(2026, 12, 8, 9, 30, 0, 0, kst), 5, "300/500", "70000")
+	return historySource{&fixture{
+		run:  current,
+		runs: []at.ScoringRunSummary{current.ScoringRunSummary, prev.ScoringRunSummary},
+		byID: map[string]at.ScoringRun{runID: current, prevRunID: prev},
+	}}
+}
+
+func TestRetroRowPlanUsesCutoffAndSkipsEvidenceReads(t *testing.T) {
+	const symbol = "005930"
+	cutoff := time.Date(2026, 12, 8, 10, 30, 0, 0, kst)
+	expiry := time.Date(2026, 12, 8, 10, 45, 0, 0, kst)
+	base := "board=buy&market=kr&run=" + runID + "&symbol=" + symbol + "&detail=retro"
+	runPath := func(deferred bool, query string) string {
+		if deferred {
+			return "/symbol/first-screen?" + query
+		}
+		return "/symbol?" + query
+	}
+
+	for _, tc := range []struct {
+		name     string
+		deferred bool
+	}{{"full page", false}, {"deferred fragments", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []Option{}
+			if tc.deferred {
+				opts = append(opts, WithDeferredScoring())
+			}
+			strategies := &countingStrategies{}
+			h := firstTestHandler(t, historySourceWithExpiringPlan(symbol, cutoff, expiry), symbol, someDecisions(symbol), append(opts, WithStrategies(strategies))...)
+
+			// Retro: not expired at the cutoff and no evidence read.
+			raw := request(t, h, http.MethodGet, runPath(tc.deferred, base+"&price_mode=retro"), false, http.StatusOK)
+			first := raw
+			if !tc.deferred {
+				first, _ = aboveTheFold(t, raw)
+			}
+			got := lines(first)
+			requireLine(t, got, "first-plan", "value", "계획 유효", "회고 보기에서는 현재 상태를 쓰지 않음")
+			rejectText(t, got["first-plan"], "계획 만료")
+			evidence := raw
+			if tc.deferred {
+				evidence = request(t, h, http.MethodGet, "/symbol/evidence?"+base+"&price_mode=retro", false, http.StatusOK)
+			}
+			section := planSection(evidence)
+			requireText(t, section, "계획 유효", "회고 보기에서는 현재 상태를 쓰지 않음")
+			rejectText(t, section, "계획 만료")
+			if strategies.listCalls.Load() != 0 || strategies.activityCalls.Load() != 0 {
+				t.Errorf("retro read strategy evidence: list=%d activity=%d", strategies.listCalls.Load(), strategies.activityCalls.Load())
+			}
+
+			// Normal view: expired now and evidence is read.
+			raw = request(t, h, http.MethodGet, runPath(tc.deferred, base), false, http.StatusOK)
+			first = raw
+			if !tc.deferred {
+				first, _ = aboveTheFold(t, raw)
+			}
+			got = lines(first)
+			requireLine(t, got, "first-plan", "value", "계획 만료")
+			evidence = raw
+			if tc.deferred {
+				evidence = request(t, h, http.MethodGet, "/symbol/evidence?"+base, false, http.StatusOK)
+			}
+			section = planSection(evidence)
+			requireText(t, section, "계획 만료")
+			rejectText(t, section, "회고 보기에서는 현재 상태를 쓰지 않음")
+			if strategies.listCalls.Load() == 0 {
+				t.Error("normal detail view read no strategy evidence")
+			}
+		})
+	}
+}
+
+func ageContextCache(h http.Handler, age time.Duration) {
+	cache := h.(boardHandler).board.contextCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for key, snapshot := range cache.values {
+		snapshot.attemptedAt = snapshot.attemptedAt.Add(-age)
+		cache.values[key] = snapshot
+	}
+}
+
+func TestRetroContextURLAndFragmentFollowCutoff(t *testing.T) {
+	const symbol = "005930"
+	base := "board=buy&market=kr&run=" + runID + "&symbol=" + symbol + "&detail=retro&price_mode=retro"
+	body := func(s string) string {
+		return latestContextJSON(s, retroNewsBefore+","+retroNewsAfter, retroDiscBefore+","+retroDiscAfter)
+	}
+	contextPost := regexp.MustCompile(`hx-post="(/symbol/context\?[^"]*)"`)
+	for _, tc := range []struct {
+		name     string
+		deferred bool
+	}{{"full page", false}, {"deferred fragments", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []Option{}
+			if tc.deferred {
+				opts = append(opts, WithDeferredScoring())
+			}
+			h := firstTestHandlerWithContext(t, firstTestSource(symbol), symbol, someDecisions(symbol), body, opts...)
+			contextRequest(t, h, "/symbol/context?market=kr&symbol="+symbol)
+			ageContextCache(h, 10*time.Minute)
+			var page string
+			if tc.deferred {
+				page = request(t, h, http.MethodGet, "/symbol/first-screen?"+base, false, http.StatusOK)
+			} else {
+				page = request(t, h, http.MethodGet, "/symbol?"+base, false, http.StatusOK)
+			}
+			urls := map[bool]string{}
+			for _, match := range contextPost.FindAllStringSubmatch(page, -1) {
+				u := html.UnescapeString(match[1])
+				if !strings.Contains(u, "price_mode=retro") || !strings.Contains(u, "cutoff=") {
+					t.Errorf("context URL lacks retro params: %s", u)
+				}
+				parsed, err := url.Parse(u)
+				if err != nil {
+					t.Fatal(err)
+				}
+				urls[parsed.Query().Get("refresh") == "true"] = u
+			}
+			if urls[false] == "" || urls[true] == "" {
+				t.Fatalf("page context URLs: read=%q refresh=%q", urls[false], urls[true])
+			}
+
+			for name, u := range map[string]string{"read": urls[false], "refresh": urls[true]} {
+				fragment := contextRequest(t, h, u)
+				got := lines(fragment)
+				requireLine(t, got, "first-news", "value", "컷오프 전 뉴스", "1건 제외")
+				requireLine(t, got, "first-news-change", "changed", "새 뉴스 1건", "1건 제외")
+				requireLine(t, got, "first-disclosure", "value", "컷오프 당일 공시", "1건 제외")
+				requireLine(t, got, "first-disclosure-change", "value", "기준일 당일 공시 1건", "1건 제외")
+				if strings.Contains(got["first-news"], "컷오프 후 뉴스") {
+					t.Errorf("%s context line kept the after-cutoff item: %q", name, got["first-news"])
+				}
+			}
+
+			parsed, err := url.Parse(urls[false])
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := parsed.Query()
+			query.Del("price_mode")
+			parsed.RawQuery = query.Encode()
+			fragment := contextRequest(t, h, parsed.String())
+			got := lines(fragment)
+			requireLine(t, got, "first-news", "value", "컷오프 후 뉴스")
+			requireLine(t, got, "first-disclosure", "value", "컷오프 후 공시")
+			rejectText(t, fragment, "제외")
+
+			for _, missing := range []string{
+				"/symbol/context?market=kr&symbol=" + symbol + "&price_mode=retro",
+				"/symbol/context?market=kr&symbol=" + symbol + "&price_mode=retro&cutoff=not-a-time",
+			} {
+				fragment = contextRequest(t, h, missing)
+				got = lines(fragment)
+				requireLine(t, got, "first-news", "value", "컷오프 후 뉴스")
+				requireLine(t, got, "first-disclosure", "value", "컷오프 후 공시")
+				rejectText(t, fragment, "제외")
+			}
+		})
 	}
 }
