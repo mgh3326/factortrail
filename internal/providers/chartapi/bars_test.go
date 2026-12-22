@@ -357,6 +357,123 @@ func TestWalkFillStateAndIncompleteBucketTable(t *testing.T) {
 	}
 }
 
+// bucketKind is how one 4h bucket answers in a walk test: every minute
+// confirmed, one minute not collected (so the bucket is incomplete), or every
+// minute no_trade.
+type bucketKind int
+
+const (
+	bucketConfirmed bucketKind = iota
+	bucketIncomplete
+	bucketNoTrade
+)
+
+// walkBuckets answers the 4h buckets 4h to 96h before cutoff. A bucket is
+// confirmed unless kinds sets another state for its hours before cutoff.
+func walkBuckets(cutoff time.Time, kinds map[int]bucketKind) map[time.Time]BarStatus {
+	m := map[time.Time]BarStatus{}
+	for h := 4; h <= 96; h += 4 {
+		open := cutoff.Add(-time.Duration(h) * time.Hour)
+		for t := open; t.Before(open.Add(4 * time.Hour)); t = t.Add(time.Minute) {
+			switch {
+			case kinds[h] == bucketNoTrade:
+				m[t] = status(t, StatusNoTrade)
+			case kinds[h] == bucketIncomplete && t.Equal(open.Add(10*time.Minute)):
+				m[t] = status(t, StatusNotCollected)
+			default:
+				m[t] = confirmed(t, "1", "1", "1", "1", "1")
+			}
+		}
+	}
+	return m
+}
+
+// TestWalkFailedFillAnswersWhenNeededBarsAreComplete covers the three rows of
+// the fill-failure table in Walk: a failed fill with an incomplete bucket
+// still answers when the bars it needs are complete, and fails otherwise.
+func TestWalkFailedFillAnswersWhenNeededBarsAreComplete(t *testing.T) {
+	cutoff := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		count        int
+		kinds        map[int]bucketKind
+		wantErr      bool
+		wantHours    []int // oldest first, when no error
+		wantRequests int
+	}{
+		{
+			name:         "one window: every incomplete bucket is older than the count-th bar",
+			count:        3,
+			kinds:        map[int]bucketKind{20: bucketIncomplete},
+			wantHours:    []int{12, 8, 4},
+			wantRequests: 1,
+		},
+		{
+			name:         "one window: an incomplete bucket is newer than the count-th bar",
+			count:        3,
+			kinds:        map[int]bucketKind{8: bucketIncomplete},
+			wantErr:      true,
+			wantRequests: 1,
+		},
+		{
+			name:         "one window: fewer than count bars",
+			count:        6,
+			kinds:        map[int]bucketKind{20: bucketIncomplete},
+			wantErr:      true,
+			wantRequests: 1,
+		},
+		{
+			name:  "two windows: the count is reached in the older window, incomplete older than the count-th bar",
+			count: 3,
+			kinds: map[int]bucketKind{
+				12: bucketNoTrade, 16: bucketNoTrade, 20: bucketNoTrade, 24: bucketNoTrade,
+				44: bucketIncomplete,
+			},
+			wantHours:    []int{28, 8, 4},
+			wantRequests: 2,
+		},
+		{
+			name:  "two windows: an incomplete bucket newer than the count-th bar",
+			count: 3,
+			kinds: map[int]bucketKind{
+				12: bucketNoTrade, 16: bucketNoTrade, 20: bucketNoTrade, 24: bucketNoTrade,
+				28: bucketIncomplete,
+			},
+			wantErr:      true,
+			wantRequests: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &fakeSource{statuses: walkBuckets(cutoff, tc.kinds), fill: FillTimeout}
+			bars, unknown, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, tc.count)
+			if len(src.queries) != tc.wantRequests {
+				t.Fatalf("requests = %d, want %d", len(src.queries), tc.wantRequests)
+			}
+			if tc.wantErr {
+				var fe *FillError
+				if !errors.As(err, &fe) || fe.State != FillTimeout || !errors.Is(err, ErrUnavailable) {
+					t.Fatalf("err = %v, want a FillError for %q", err, FillTimeout)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v, want the bars", err)
+			}
+			if len(bars) != len(tc.wantHours) {
+				t.Fatalf("bars = %d, want %d", len(bars), len(tc.wantHours))
+			}
+			for i, h := range tc.wantHours {
+				if want := cutoff.Add(-time.Duration(h) * time.Hour); !bars[i].OpenAt.Equal(want) {
+					t.Errorf("bar %d opens %v, want %v", i, bars[i].OpenAt, want)
+				}
+			}
+			if unknown != 0 {
+				t.Errorf("unknown = %d, want 0: the incomplete bucket is older than every returned bar", unknown)
+			}
+		})
+	}
+}
+
 func TestWalkStopsAfterThreeWindowsWithoutConfirmedBar(t *testing.T) {
 	cutoff := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
 
@@ -417,6 +534,20 @@ func (b *blockingSource) Bars(ctx context.Context, _ Query) (Response, error) {
 		return Response{}, ctx.Err()
 	case <-b.release:
 		return Response{}, errors.New("released")
+	}
+}
+
+func TestWalkReturnsTheCallerContextErrorWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	src := &blockingSource{release: make(chan struct{})}
+	t.Cleanup(func() { close(src.release) })
+	_, _, err := Walk(ctx, src, btc, time.Hour, hour0.Add(5*time.Hour), 1)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v: a cancelled caller is not an unavailable chart API", err)
 	}
 }
 
