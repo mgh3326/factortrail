@@ -2,7 +2,7 @@
 {{template "start" "매매 기준 결과"}}
 <h1>매매 기준 결과 <code>{{.Key}}</code></h1>
 <p><a href="/criteria">내 매매 기준</a></p>
-<form method="get" action="/criteria/{{.Key}}" class="chart-pos-form" aria-label="기간">
+<form method="get" action="/criteria/{{.Key}}/results" class="chart-pos-form" aria-label="기간">
   <label>기간 <select name="period">{{range .Periods}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
   <button type="submit">조회</button>
 </form>

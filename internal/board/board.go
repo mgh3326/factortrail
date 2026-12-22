@@ -292,7 +292,8 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		mux.HandleFunc("GET /criteria/new", s.trackRoute("criteria.new", s.criterionForm))
 		mux.HandleFunc("POST /criteria/new", s.trackRoute("criteria.save", s.criterionForm))
 		if s.criterionResults != nil {
-			mux.HandleFunc("GET /criteria/{key}", s.trackRoute("criteria.results", s.criterionResultsPage))
+			mux.HandleFunc("GET /criteria/{key}/results", s.trackRoute("criteria.results", s.criterionResultsPage))
+			mux.HandleFunc("GET /criteria/{key}", s.trackRoute("criteria.results_redirect", s.criterionResultsRedirect))
 		}
 	}
 	mux.HandleFunc("GET /risk-reward-record", s.trackRoute("risk_reward_record", s.rrRecords))

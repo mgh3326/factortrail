@@ -85,7 +85,8 @@ function planForm(seq, decision) {
     text("entry"), text("stop"), text("tp1"), text("tp2"),
     el("output", {className: "quiz-r"}),
     el("input", {type: "radio", name: "decision", value: "enter", checked: decision === "enter"}),
-    el("p", {className: "quiz-save"}), el("button", {type: "button", hidden: true, dataset: {retry: ""}}));
+    el("p", {className: "quiz-save"}), el("p", {className: "quiz-limit muted", attributes: {role: "status"}, hidden: true}),
+    el("button", {type: "button", hidden: true, dataset: {retry: ""}}));
 }
 
 const seed = (extra = {}) => ({

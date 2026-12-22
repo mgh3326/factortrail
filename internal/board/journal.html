@@ -91,7 +91,7 @@
     <dt>R</dt><dd>{{.R}}</dd>
     <dt>결과</dt><dd>{{.ResultLabel}}</dd>
     <dt>설정 태그</dt><dd>{{.TagsText}}</dd>
-    {{with .Entry.Criterion}}{{if .Version}}<dt>따른 매매 기준</dt><dd>{{if hasCriterionResults}}<a href="/criteria/{{.Key}}">{{.Key}} v{{.Version}}</a>{{else}}{{.Key}} v{{.Version}}{{end}}</dd>{{end}}{{end}}
+    {{with .Entry.Criterion}}{{if .Version}}<dt>따른 매매 기준</dt><dd>{{if hasCriterionResults}}<a href="/criteria/{{.Key}}/results">{{.Key}} v{{.Version}}</a>{{else}}{{.Key}} v{{.Version}}{{end}}</dd>{{end}}{{end}}
     <dt>진입 근거</dt><dd>{{if .Entry.EntryReason}}{{.Entry.EntryReason}}{{else}}—{{end}}</dd>
     <dt>청산 근거</dt><dd>{{if .Entry.ExitReason}}{{.Entry.ExitReason}}{{else}}—{{end}}</dd>
     <dt>배운 점</dt><dd>{{if .Entry.Lesson}}{{.Entry.Lesson}}{{else}}—{{end}}</dd>

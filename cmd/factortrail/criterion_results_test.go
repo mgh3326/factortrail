@@ -52,7 +52,7 @@ func TestCriterionResultsIsServedByTheRetroProfile(t *testing.T) {
 	}
 }
 
-// The board process serves the tool and the /criteria/{key} page.
+// The board process serves the tool and the /criteria/{key}/results page.
 func TestCriterionResultsIsServedByTheBoardProfile(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -94,11 +94,11 @@ func TestCriterionResultsIsServedByTheBoardProfile(t *testing.T) {
 		t.Error("criterion_results is not listed")
 	}
 	// The route is registered: the unreachable store answers, not a 404.
-	r := httptest.NewRequest(http.MethodGet, "/criteria/learn-a", nil)
+	r := httptest.NewRequest(http.MethodGet, "/criteria/learn-a/results", nil)
 	r.Header.Set("Cf-Access-Jwt-Assertion", assertion)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "매매 기준 결과를 불러오지 못했습니다.") {
-		t.Errorf("GET /criteria/learn-a = %d %.200s", w.Code, w.Body.String())
+		t.Errorf("GET /criteria/learn-a/results = %d %.200s", w.Code, w.Body.String())
 	}
 }

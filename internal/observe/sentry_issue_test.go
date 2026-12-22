@@ -174,3 +174,54 @@ func TestTrackedKeysAreBoundedAndTheLeastRecentlySeenIsEvicted(t *testing.T) {
 		t.Fatalf("evicted key sent %d new events, want 1", got-before)
 	}
 }
+
+func TestTrackedKeysEvictByLastUseNotAge(t *testing.T) {
+	e, s, _ := newIssueTestReporter(t)
+	first := fmt.Errorf("first failure")
+	other := func(i int) error { return fmt.Errorf("distinct failure %d", i) }
+	for range issueBound {
+		e.CaptureError(nil, first, nil)
+	}
+	for range issueBound {
+		e.CaptureError(nil, other(1), nil)
+	}
+	for i := 2; i < maxIssues; i++ {
+		e.CaptureError(nil, other(i), nil)
+	}
+	e.Flush(time.Second)
+	before := len(s.sent())
+
+	// Touching the first key keeps it; the new key evicts the second one.
+	e.CaptureError(nil, first, nil)
+	e.CaptureError(nil, other(maxIssues), nil)
+	// The first key is still tracked and its bound still holds.
+	e.CaptureError(nil, first, nil)
+	e.Flush(time.Second)
+	if got := len(s.sent()); got != before+1 {
+		t.Fatalf("sent %d events after touching the first key, want %d", got, before+1)
+	}
+	// The second key was evicted, so its next failure is a first one. Its
+	// bound was full before the eviction, so a tracked key would suppress it.
+	e.CaptureError(nil, other(1), nil)
+	e.Flush(time.Second)
+	if got := len(s.sent()); got != before+2 {
+		t.Fatalf("sent %d events after the second key's failure, want %d (it was evicted)", got, before+2)
+	}
+}
+
+func TestWindowIsARollingHour(t *testing.T) {
+	e, s, clk := newIssueTestReporter(t)
+	e.CaptureError(nil, healthzFailure, healthzTags)
+	clk.t = clk.t.Add(59 * time.Minute)
+	for range issueBound - 1 {
+		e.CaptureError(nil, healthzFailure, healthzTags)
+	}
+	clk.t = clk.t.Add(time.Minute)
+	for range issueBound + 3 {
+		e.CaptureError(nil, healthzFailure, healthzTags)
+	}
+	e.Flush(time.Second)
+	if got := len(s.sent()); got != issueBound+1 {
+		t.Fatalf("sent %d events, want %d (one more once the oldest leaves the hour)", got, issueBound+1)
+	}
+}

@@ -156,7 +156,7 @@
         <label class="quiz-other" hidden>직접 입력 <input type="text" name="concept_other" maxlength="41" autocapitalize="none" spellcheck="false" placeholder="english_name"></label>
         <button type="button" class="quiz-pick" data-pick aria-pressed="false">차트에서 봉 고르기</button>
         <ul class="quiz-bars">
-          {{range .Bars}}<li data-t="{{.T}}"><input type="hidden" name="bar" value="{{.T}}"><span>{{.Time}}</span> <input type="text" name="bar_price" inputmode="decimal" placeholder="가격(선택)" value="{{.Price}}"> <button type="button" data-remove>빼기</button></li>{{end}}
+          {{range .Bars}}<li data-t="{{.T}}"><input type="hidden" name="bar" value="{{.T}}"><span>{{.Time}}</span> <input type="text" name="bar_price" inputmode="decimal" placeholder="가격(선택)" aria-label="{{.Time}} 가격" value="{{.Price}}"> <button type="button" data-remove>빼기</button></li>{{end}}
         </ul>
         <label>고른 이유 <textarea name="rationale" maxlength="1300">{{.Rationale}}</textarea></label>
       {{else if eq .Kind "free"}}
@@ -170,6 +170,7 @@
       {{end}}
     </fieldset>
     <p class="quiz-save muted" role="status">{{if .Saved}}저장된 답이 있습니다.{{else}}아직 답하지 않았습니다.{{end}}</p>
+    <p class="quiz-limit muted" role="status" hidden></p>
     <button type="button" class="quiz-retry" data-retry hidden>다시 저장</button>
   </form>
   {{with .WhatIf}}{{template "quiz-whatif" .}}{{end}}

@@ -197,8 +197,10 @@ func TestQuizBoardSavesEveryKind(t *testing.T) {
 
 	// The page shows what is stored, for each kind.
 	body := s.page("/quiz/9")
+	barTime := quizBarTime(time.Unix(quizCutoff.Add(-30*time.Hour).Unix(), 0))
 	for _, want := range []string{
-		`data-value="order_block"`, `name="bar" value="` + quizBar + `"`, `value="111.111"`, ">아래 꼬리</textarea>",
+		`data-value="order_block"`, `name="bar" value="` + quizBar + `"`, `value="111.111"`,
+		`aria-label="` + barTime + ` 가격"`, `<p class="quiz-limit muted" role="status" hidden></p>`, ">아래 꼬리</textarea>",
 		`name="price" inputmode="decimal" value="92222.5"`, `name="decision" value="pass" checked`, `name="value" value="false" checked`,
 		`name="correct" value="0" checked`, `name="correct" value="2" checked`, "3번 공개 보기 다", ">거래량이 줄었다</textarea>",
 		`name="direction" value="down" checked`, `name="first_hit" value="stop" checked`, `data-kind="free" data-seq="6" data-saved`,

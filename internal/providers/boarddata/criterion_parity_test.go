@@ -224,12 +224,12 @@ func TestMockToolsAndCriterionReadTheSameJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "/criteria/learn-a", nil)
+	request := httptest.NewRequest(http.MethodGet, "/criteria/learn-a/results", nil)
 	request = request.WithContext(auth.WithIdentity(request.Context(), auth.Identity{Email: operator}))
 	response := httptest.NewRecorder()
 	page.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /criteria/learn-a = %d %.200s", response.Code, response.Body.String())
+		t.Fatalf("GET /criteria/learn-a/results = %d %.200s", response.Code, response.Body.String())
 	}
 	cells := func(label, a, b string) string {
 		return `<th scope="row">` + label + `</th><td>` + a + `</td><td>` + b + `</td>`

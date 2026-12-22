@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,8 +23,8 @@ type CriterionResultsReader interface {
 	Read(context.Context, criterionresults.Query) (criterionresults.Results, error)
 }
 
-// WithCriterionResults adds GET /criteria/{key}. It takes effect with
-// WithCriteria.
+// WithCriterionResults adds GET /criteria/{key}/results and the redirect from
+// GET /criteria/{key}. It takes effect with WithCriteria.
 func WithCriterionResults(reader CriterionResultsReader) Option {
 	return func(s *server) { s.criterionResults = reader }
 }
@@ -60,6 +61,16 @@ type criterionChangeRow struct {
 type criterionChangeCell struct {
 	Value   string
 	Changed bool
+}
+
+// criterionResultsRedirect sends an old results link to its new path, keeping
+// the query string.
+func (s server) criterionResultsRedirect(w http.ResponseWriter, r *http.Request) {
+	target := "/criteria/" + url.PathEscape(r.PathValue("key")) + "/results"
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func (s server) criterionResultsPage(w http.ResponseWriter, r *http.Request) {
