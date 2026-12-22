@@ -3,6 +3,7 @@ package chartapi
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,6 +15,7 @@ type fakeSource struct {
 	statuses map[time.Time]BarStatus
 	queries  []Query
 	err      error
+	fill     FillState
 }
 
 func (f *fakeSource) Bars(_ context.Context, q Query) (Response, error) {
@@ -31,7 +33,7 @@ func (f *fakeSource) Bars(_ context.Context, q Query) (Response, error) {
 			out = append(out, bs)
 		}
 	}
-	return Response{Bars: out}, nil
+	return Response{Bars: out, Fill: f.fill}, nil
 }
 
 func confirmed(t time.Time, open, high, low, closing, volume string) BarStatus {
@@ -263,5 +265,173 @@ func TestFoldSumsVolumesExactly(t *testing.T) {
 	a := fold(hour0, 2*time.Minute, func(t time.Time) (BarStatus, bool) { bs, ok := m[t]; return bs, ok })
 	if a.Outcome != Confirmed || a.Bar.Volume != "0.3" {
 		t.Fatalf("volume = %+v, want 0.3 exactly", a)
+	}
+}
+
+// fourHourDay fills every minute of the 24h before end as confirmed, so the
+// six 4h buckets of one Walk window are complete.
+func fourHourDay(end time.Time, overrides map[time.Time]BarStatus) map[time.Time]BarStatus {
+	m := map[time.Time]BarStatus{}
+	for t := end.Add(-24 * time.Hour); t.Before(end); t = t.Add(time.Minute) {
+		m[t] = confirmed(t, "100", "100", "100", "100", "1")
+	}
+	for t, bs := range overrides {
+		m[t] = bs
+	}
+	return m
+}
+
+func fillFourHourBucket(m map[time.Time]BarStatus, open time.Time) {
+	for t := open; t.Before(open.Add(4 * time.Hour)); t = t.Add(time.Minute) {
+		m[t] = confirmed(t, "1", "1", "1", "1", "1")
+	}
+}
+
+func TestWalkFillStateAndIncompleteBucketTable(t *testing.T) {
+	cutoff := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	incompleteMinute := cutoff.Add(-4*time.Hour + 10*time.Minute)
+	for _, tc := range []struct {
+		name string
+		fill FillState
+		bad  bool
+	}{
+		{"none", FillNone, false},
+		{"ok", FillOK, false},
+		{"partial", FillPartial, false},
+		{"timeout", FillTimeout, true},
+		{"rate_limited", FillRateLimited, true},
+		{"busy", FillBusy, true},
+		{"error", FillErrorState, true},
+		{"unavailable", FillUnavailable, true},
+		{"empty", "", false},
+		{"unknown", FillState("mystery"), false},
+	} {
+		t.Run(tc.name+"/complete", func(t *testing.T) {
+			m := fourHourDay(cutoff, nil)
+			for at, bs := range fourHourDay(cutoff.Add(-24*time.Hour), nil) {
+				m[at] = bs
+			}
+			src := &fakeSource{statuses: m, fill: tc.fill}
+			bars, unknown, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 7)
+			if err != nil {
+				t.Fatalf("complete window with fill %q: %v", tc.fill, err)
+			}
+			if len(bars) != 7 || unknown != 0 {
+				t.Fatalf("bars = %d, unknown = %d, want 7 and 0", len(bars), unknown)
+			}
+			if len(src.queries) != 2 {
+				t.Fatalf("requests = %d, want 2", len(src.queries))
+			}
+		})
+		t.Run(tc.name+"/incomplete", func(t *testing.T) {
+			src := &fakeSource{
+				statuses: fourHourDay(cutoff, map[time.Time]BarStatus{
+					incompleteMinute: status(incompleteMinute, StatusNotCollected),
+				}),
+				fill: tc.fill,
+			}
+			bars, unknown, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 8)
+			if tc.bad {
+				if !errors.Is(err, ErrUnavailable) {
+					t.Fatalf("err = %v, want ErrUnavailable", err)
+				}
+				var fe *FillError
+				if !errors.As(err, &fe) || fe.State != tc.fill || !strings.Contains(err.Error(), string(tc.fill)) {
+					t.Fatalf("err = %v, want a FillError naming %q", err, tc.fill)
+				}
+				if len(src.queries) != 1 {
+					t.Fatalf("requests = %d, want 1", len(src.queries))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("incomplete window with fill %q: %v", tc.fill, err)
+			}
+			if len(bars) != 5 || unknown != 1 {
+				t.Fatalf("bars = %d, unknown = %d, want 5 and 1", len(bars), unknown)
+			}
+			if len(src.queries) != 4 {
+				t.Fatalf("requests = %d, want 4", len(src.queries))
+			}
+		})
+	}
+}
+
+func TestWalkStopsAfterThreeWindowsWithoutConfirmedBar(t *testing.T) {
+	cutoff := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+
+	t.Run("bars only in the newest window", func(t *testing.T) {
+		m := map[time.Time]BarStatus{}
+		fillFourHourBucket(m, cutoff.Add(-4*time.Hour))
+		src := &fakeSource{statuses: m}
+		bars, _, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bars) != 1 || !bars[0].OpenAt.Equal(cutoff.Add(-4*time.Hour)) {
+			t.Fatalf("bars = %+v, want the newest bucket", bars)
+		}
+		if len(src.queries) != 4 {
+			t.Fatalf("requests = %d, want 4", len(src.queries))
+		}
+	})
+
+	t.Run("no bars", func(t *testing.T) {
+		src := &fakeSource{}
+		bars, _, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bars) != 0 {
+			t.Fatalf("bars = %+v, want none", bars)
+		}
+		if len(src.queries) != 3 {
+			t.Fatalf("requests = %d, want 3", len(src.queries))
+		}
+	})
+
+	t.Run("gap of two empty windows", func(t *testing.T) {
+		m := map[time.Time]BarStatus{}
+		fillFourHourBucket(m, cutoff.Add(-4*time.Hour))
+		// Window 4 covers [cutoff-96h, cutoff-72h); its newest bucket opens at cutoff-76h.
+		fillFourHourBucket(m, cutoff.Add(-76*time.Hour))
+		src := &fakeSource{statuses: m}
+		bars, _, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bars) != 2 || !bars[0].OpenAt.Equal(cutoff.Add(-76*time.Hour)) || !bars[1].OpenAt.Equal(cutoff.Add(-4*time.Hour)) {
+			t.Fatalf("bars = %+v, want both sides of the gap", bars)
+		}
+		if len(src.queries) != 4 {
+			t.Fatalf("requests = %d, want 4", len(src.queries))
+		}
+	})
+}
+
+type blockingSource struct{ release chan struct{} }
+
+func (b *blockingSource) Bars(ctx context.Context, _ Query) (Response, error) {
+	select {
+	case <-ctx.Done():
+		return Response{}, ctx.Err()
+	case <-b.release:
+		return Response{}, errors.New("released")
+	}
+}
+
+func TestWalkEndsAtTheTimeLimit(t *testing.T) {
+	oldLimit := walkLimit
+	walkLimit = 20 * time.Millisecond
+	t.Cleanup(func() { walkLimit = oldLimit })
+	src := &blockingSource{release: make(chan struct{})}
+	t.Cleanup(func() { close(src.release) })
+	start := time.Now()
+	_, _, err := Walk(context.Background(), src, btc, time.Hour, hour0.Add(5*time.Hour), 1)
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Walk took %s with a 20ms limit", elapsed)
 	}
 }
