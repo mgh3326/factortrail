@@ -50,13 +50,7 @@
   {{with $.Practice.HTF}}
   {{if .Choices}}
   <form class="chart-tools chart-overlays" method="get" action="/symbol/chart" aria-label="상위봉 박스">
-    <input type="hidden" name="practice" value="1">
-    <input type="hidden" name="market" value="{{$.Market}}">
-    <input type="hidden" name="symbol" value="{{$.Symbol}}">
-    <input type="hidden" name="tf" value="{{$.TF}}">
-    <input type="hidden" name="keep_cursor" value="1">
-    <input type="hidden" name="cursor" value="{{$.Practice.Cursor}}">
-    {{with $.Practice.CutoffText}}<input type="hidden" name="cutoff" value="{{.}}">{{end}}
+    {{range $name, $values := $.Practice.ApplyFields}}<input type="hidden" name="{{$name}}" value="{{index $values 0}}">{{end}}
     <label>상위 시간 단위 <select name="htf">
       {{range .Choices}}<option value="{{.}}"{{if eq . $.Practice.HTF.TF}} selected{{end}}>{{.}}</option>{{end}}
     </select></label>

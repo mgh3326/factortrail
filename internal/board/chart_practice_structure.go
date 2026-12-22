@@ -13,6 +13,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
 type structurePracticeStore interface {
@@ -98,6 +99,23 @@ func structureSaveURL(market, symbol, tf, session, cursor string) string {
 	return strings.Replace(structureURL(market, symbol, tf, session, cursor), "/symbol/chart?", "/symbol/chart/practice?", 1)
 }
 
+// structureBarAt is the time of the bar the request asks for: a new session's
+// start, otherwise the cursor. It is zero when the request names neither.
+func structureBarAt(q url.Values) time.Time {
+	if start := q.Get("start"); start != "" {
+		at, err := time.ParseInLocation(practiceDateTime, start, kst)
+		if err != nil {
+			return time.Time{}
+		}
+		return at
+	}
+	seconds, err := strconv.ParseInt(q.Get("cursor"), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(seconds, 0)
+}
+
 func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, market, symbol, tf string) {
 	store, ok := s.practice.(structurePracticeStore)
 	if !ok {
@@ -113,7 +131,16 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 		PlanURL: addChartProduct(practiceURL(market, symbol, tf, "", 0), market, product),
 	}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 구조 연습", Structure: p, Practice: &practiceView{}}
+	q := r.URL.Query()
+	unread := v
 	in := s.practiceInput(ctx, &v, now)
+	// A plan replay may show a bar older than the current window. Read the window
+	// around that bar, so that its link does not open the window's first bar.
+	if at := structureBarAt(q); len(in.bars) > 0 && !at.IsZero() && at.Before(in.bars[0].At) {
+		span := time.Duration(topdown.MarketDays(market, tf)) * 24 * time.Hour
+		v = unread
+		in = s.practiceInputUntil(ctx, &v, now, practiceEarlier(at.Add(span/2), now))
+	}
 	if len(in.bars) == 0 {
 		if v.Err == "" {
 			v.Err = "연습할 마감 봉이 없습니다."
@@ -125,7 +152,6 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 		s.renderChart(w, r, v, status)
 		return
 	}
-	q := r.URL.Query()
 	first, last := in.bars[0], in.bars[len(in.bars)-1]
 	p.FirstText, p.LastText = first.At.In(kst).Format(practiceDateTime), last.At.In(kst).Format(practiceDateTime)
 	index := practiceStartIndex(len(in.bars))
@@ -164,7 +190,7 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 	p.AtEnd = index == len(in.bars)-1
 	p.Save = structureSaveURL(market, symbol, tf, p.Session, p.Cursor)
 	p.Finish = structureURL(market, symbol, tf, p.Session, p.Cursor) + "&finish=1"
-	p.PlanURL = practiceURL(market, symbol, tf, p.Cursor, 0)
+	p.PlanURL = practiceJumpURL(market, symbol, tf, cursor)
 	if index < len(in.bars)-1 {
 		link := func(delta int) string {
 			next := in.bars[practiceStep(index, len(in.bars), delta)]
