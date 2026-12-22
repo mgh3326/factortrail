@@ -891,17 +891,18 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 
 func moverStateClass(state string) string { return strings.ReplaceAll(state, "_", "-") }
 
-// moverRefreshWindow reports the weekday 08:00-20:00 KST window where the
-// movers fragment polls every 15 seconds. Holidays count as weekdays.
+// moverRefreshWindow reports the weekday 08:00:00-20:00:59 KST window where the
+// movers fragment polls every 15 seconds. It compares whole minutes, so the
+// whole 20:00 minute stays inside, as currentSessionAt names it NXT 애프터.
+// Holidays count as weekdays.
 func moverRefreshWindow(now time.Time) bool {
 	k := now.In(kst)
 	switch k.Weekday() {
 	case time.Saturday, time.Sunday:
 		return false
 	}
-	tod := time.Duration(k.Hour())*time.Hour + time.Duration(k.Minute())*time.Minute +
-		time.Duration(k.Second())*time.Second + time.Duration(k.Nanosecond())
-	return tod >= 8*time.Hour && tod <= 20*time.Hour
+	minute := k.Hour()*60 + k.Minute()
+	return minute >= 8*60 && minute <= 20*60
 }
 
 // moverRefreshSeconds is the fragment poll interval: 15 seconds in the
@@ -933,7 +934,7 @@ func moverRefreshText(now time.Time) string {
 	if moverRefreshWindow(now) {
 		return "저장 분봉을 15초마다 확인합니다"
 	}
-	return "장외 시간이라 5분마다 확인합니다"
+	return "장외 시간이라 최대 5분 간격으로 확인합니다"
 }
 
 func moverSessionActive(now time.Time) bool {
