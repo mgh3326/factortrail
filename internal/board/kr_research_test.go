@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,10 @@ type krResearchFixture struct {
 	ratings       autotrader.KRTechnicalRatings
 	receipt       autotrader.KRRunReceipt
 	requested     string
+	requestCalls  int
+	requestErr    error
+	requestRuns   []autotrader.KRRunReceipt
+	statusErr     error
 	benchmark     autotrader.KRBenchmarkComparison
 	compareErr    error
 	capture       autotrader.KRBenchmarkRun
@@ -36,12 +41,13 @@ func (f *krResearchFixture) MarketSnapshot(context.Context, int) (autotrader.KRM
 
 type krCalendarFixture struct {
 	session bool
+	err     error
 	checked []string
 }
 
 func (f *krCalendarFixture) IsKRXSession(_ context.Context, date string) (bool, error) {
 	f.checked = append(f.checked, date)
-	return f.session, nil
+	return f.session, f.err
 }
 func (f *krResearchFixture) ScreenerPresets(context.Context) (autotrader.KRScreenerCatalog, error) {
 	return f.catalog, nil
@@ -60,10 +66,18 @@ func (f *krResearchFixture) TechnicalRatings(context.Context, string) (autotrade
 }
 func (f *krResearchFixture) RequestRun(_ context.Context, path string, _ map[string]any) (autotrader.KRRunReceiptList, error) {
 	f.requested = path
-	return autotrader.KRRunReceiptList{Runs: []autotrader.KRRunReceipt{f.receipt}}, nil
+	f.requestCalls++
+	if f.requestErr != nil {
+		return autotrader.KRRunReceiptList{}, f.requestErr
+	}
+	runs := f.requestRuns
+	if runs == nil {
+		runs = []autotrader.KRRunReceipt{f.receipt}
+	}
+	return autotrader.KRRunReceiptList{Runs: runs}, nil
 }
 func (f *krResearchFixture) RunStatus(context.Context, string) (autotrader.KRRunReceipt, error) {
-	return f.receipt, nil
+	return f.receipt, f.statusErr
 }
 func (f *krResearchFixture) CaptureBenchmark(_ context.Context, provider, preset, day string) (autotrader.KRBenchmarkRun, error) {
 	f.captured = provider + ":" + preset + ":" + day
@@ -369,4 +383,173 @@ func httptestRequest(t *testing.T, method, target, body string) *http.Request {
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return request
+}
+
+const (
+	krUnavailableCalendarText = "KRX 거래 일정을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."
+	krRunFailedText           = "실행 요청 결과를 확인하지 못했습니다. 이미 접수되었을 수 있으니 저장된 결과를 먼저 확인한 뒤 다시 요청해 주세요."
+	krNotSessionText          = "선택한 기준일은 KRX 거래 세션이 아닙니다."
+)
+
+func postKR(t *testing.T, handler http.Handler, target, form string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptestRequest(t, http.MethodPost, target, form)
+	r.Host = "example.com"
+	r.Header.Set("Origin", "http://example.com")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
+}
+
+func TestKRMarketRankingIsSortedByChangeRateWithRankNumbers(t *testing.T) {
+	api := &krResearchFixture{snapshot: autotrader.KRMarketSnapshot{
+		SnapshotID: "snapshot-rank", PublishedAt: kstAt(16, 12, 0), Source: "naver_market_value", RowCount: 4,
+		MarketStatus: map[string]json.RawMessage{"KOSPI": json.RawMessage(`{"status":"complete","row_count":2}`), "KOSDAQ": json.RawMessage(`{"status":"complete","row_count":2}`)},
+		TopGainers: []autotrader.KRMarketRankingRow{
+			{Market: "KOSPI", Symbol: "000004", Name: "넷째", ChangeRatePct: "2.00", AccumulatedTradingValueKRW: "1", MarketCapKRW: "1"},
+			{Market: "KOSPI", Symbol: "000003", Name: "셋째", ChangeRatePct: "5.00", AccumulatedTradingValueKRW: "1", MarketCapKRW: "1"},
+		},
+		TopLosers: []autotrader.KRMarketRankingRow{
+			{Market: "KOSDAQ", Symbol: "000001", Name: "첫째", ChangeRatePct: "-1.00", AccumulatedTradingValueKRW: "1", MarketCapKRW: "1"},
+			{Market: "KOSDAQ", Symbol: "000002", Name: "둘째", ChangeRatePct: "5.00", AccumulatedTradingValueKRW: "1", MarketCapKRW: "1"},
+		},
+	}}
+	h, err := New(&fixture{}, WithKRResearch(api))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := postKR(t, h, "/movers/market-snapshot", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("snapshot status = %d: %s", response.Code, response.Body.String())
+	}
+	// Change rate, highest first; the tie at 5.00 goes to the lower symbol.
+	rowPattern := regexp.MustCompile(`<tr data-change="([^"]+)"[^>]*><td>(\d*)</td><td>[^<]*</td><td>[^<]*<span class="muted">(\d+)</span>`)
+	var got []string
+	for _, match := range rowPattern.FindAllStringSubmatch(response.Body.String(), -1) {
+		got = append(got, match[2]+"|"+match[3]+"|"+match[1])
+	}
+	want := []string{"1|000002|5", "2|000003|5", "3|000004|2", "4|000001|-1"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ranking rows (rank|symbol|change) = %v, want %v", got, want)
+	}
+}
+
+func TestKRCalendarLookupFailureIsUnavailableAndSendsNoRunRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, form string
+	}{
+		{name: "screener run", path: "/kr-analysis/run", form: "kind=screener&preset=quantus_v2&run=true&date=2026-12-10"},
+		{name: "grades run", path: "/kr-analysis/run", form: "kind=grades&run=true&date=2026-12-10"},
+		{name: "benchmark request", path: "/kr-analysis/benchmark", form: "run=true&provider=quantus_signals&preset=rs&date=2026-12-10&current_preset=quantus_v2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &krResearchFixture{}
+			h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{err: errors.New("calendar down")}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := postKR(t, h, tc.path, tc.form)
+			if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), krUnavailableCalendarText) {
+				t.Fatalf("status=%d body=%q", w.Code, w.Body.String())
+			}
+			if api.requestCalls != 0 || api.requested != "" || api.captured != "" {
+				t.Fatalf("upstream reached without a session check: run=%d path=%q captured=%q", api.requestCalls, api.requested, api.captured)
+			}
+		})
+	}
+}
+
+func TestKRBenchmarkRejectsNonSessionDateBeforeCapture(t *testing.T) {
+	api := &krResearchFixture{}
+	h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: false}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := postKR(t, h, "/kr-analysis/benchmark", "run=true&provider=quantus_signals&preset=rs&date=2026-12-10&current_preset=quantus_v2")
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), krNotSessionText) || api.captured != "" {
+		t.Fatalf("status=%d captured=%q body=%q", w.Code, api.captured, w.Body.String())
+	}
+}
+
+func TestKRRunRequestFailureOrMissingRunIDIsBadGatewayAndIsNotRepeated(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		runs []autotrader.KRRunReceipt
+	}{
+		{name: "upstream error", err: errors.New("upstream timeout")},
+		{name: "no runs in answer", runs: []autotrader.KRRunReceipt{}},
+		{name: "invalid run ID", runs: []autotrader.KRRunReceipt{{RunID: "not-a-run", Status: "pending"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &krResearchFixture{requestErr: tc.err, requestRuns: tc.runs}
+			h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: true}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := postKR(t, h, "/kr-analysis/run", "kind=grades&run=true&date=2026-12-10")
+			if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), krRunFailedText) {
+				t.Fatalf("status=%d body=%q", w.Code, w.Body.String())
+			}
+			if location := w.Header().Get("Location"); location != "" {
+				t.Fatalf("redirect to %q after a failed run request", location)
+			}
+			if api.requestCalls != 1 {
+				t.Fatalf("run request sent %d times, want once", api.requestCalls)
+			}
+		})
+	}
+}
+
+func TestKRAnalysisPageShowsStatusReadFailureWithRunIDAndStoredResults(t *testing.T) {
+	api := &krResearchFixture{
+		catalog:   autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`), "family": json.RawMessage(`"quantus"`)}}},
+		runs:      autotrader.KRScreenerRuns{Runs: []json.RawMessage{json.RawMessage(`{"status":"computed","checked":1,"passed":1,"undeterminable_symbols":0,"cutoff":"2026-12-11T15:30:00+09:00","rows":[{"rank":1,"symbol":"005930","metric_values":{"market_cap":"1000000"}}]}`)}},
+		statusErr: errors.New("status down"),
+	}
+	h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, http.MethodGet, "/kr-analysis?date=2026-12-11&preset=quantus_v2&run_id="+runID+"&kind=screener", false, http.StatusOK)
+	requireText(t, body, "실행 상태를 확인하지 못했습니다. 새로고침해 주세요.", "실행 "+runID, "005930")
+	rejectText(t, body, `data-pending="true"`)
+}
+
+func TestKRAnalysisPageWritesJSONNumbersAsSent(t *testing.T) {
+	api := &krResearchFixture{
+		catalog: autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`), "family": json.RawMessage(`"quantus"`)}}},
+		runs: autotrader.KRScreenerRuns{Runs: []json.RawMessage{json.RawMessage(
+			`{"status":"computed","checked":1,"passed":1,"undeterminable_symbols":0,"cutoff":"2026-12-11T15:30:00+09:00","rows":[{"rank":1,"symbol":"005930","metric_values":{"amount":1234567890,"label":"abc","market_cap":1e6,"ratio":0.1}}]}`)}},
+		grades: autotrader.KRGrades{Run: json.RawMessage(`{"id":"grade-run-numbers","cutoff":"2026-12-11T15:30:00+09:00","rows":[{"symbol":"005930","sector":"반도체","letters":{"value_grade":"A"},"points":{"per":0.1,"roe":1e6}}]}`)},
+		temps:  autotrader.KRMarketTemperatures{Sessions: []json.RawMessage{json.RawMessage(`{"session_date":"2026-12-11","composite":1234567890,"long_trend":1e6,"composite_basis":"inferred_equal_weight"}`)}},
+	}
+	h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, http.MethodGet, "/kr-analysis?date=2026-12-11&preset=quantus_v2", false, http.StatusOK)
+	requireText(t, body,
+		"<td>005930</td><td>1234567890</td><td>abc</td><td>1000000</td><td>0.1</td>",
+		"<td>005930</td><td>반도체</td><td>가치 점수 A</td><td>0.1</td><td>1000000</td>",
+		"<td>2026-12-11</td><td>1234567890</td><td>1000000</td>",
+	)
+	rejectText(t, body, "e+06", "e+09")
+}
+
+func TestKRPlainNumberWritesExponentsOutInFull(t *testing.T) {
+	for _, tc := range []struct{ literal, want string }{
+		{"1234567890", "1234567890"},
+		{"0.1", "0.1"},
+		{"1e6", "1000000"},
+		{"2.5E+3", "2500"},
+		{"1.50e1", "15.0"},
+		{"-1e-3", "-0.001"},
+		{"0e5", "0"},
+		{"0.10", "0.10"},
+	} {
+		if got := plainNumber(tc.literal); got != tc.want {
+			t.Errorf("plainNumber(%s) = %q, want %q", tc.literal, got, tc.want)
+		}
+	}
 }
