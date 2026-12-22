@@ -235,7 +235,7 @@ function boxRenderer(calls, paneWidth = 800, ratio = 1) {
     measureText(label) { return {width: label.length * 6 * ratio}; },
     fillRect(...args) { boxes.push(args); },
   };
-  const target = {useBitmapCoordinateSpace: (fn) => fn({context, bitmapSize: {width: paneWidth * ratio}, horizontalPixelRatio: ratio, verticalPixelRatio: ratio})};
+  const target = {useBitmapCoordinateSpace: (fn) => fn({context, bitmapSize: {width: paneWidth * ratio, height: 400 * ratio}, horizontalPixelRatio: ratio, verticalPixelRatio: ratio})};
   const renderer = layer.paneViews()[0].renderer();
   return {labels, boxes, draw: () => renderer.draw(target)};
 }
@@ -305,7 +305,43 @@ test("both higher timeframe labels fit the right edge of the 390px chart", () =>
   for (const [label, x] of layer.labels) {
     assert.ok(x >= 0 && x + label.length * 6 * ratio <= paneWidth * ratio, label);
   }
-  const narrow = boxRenderer(calls, 30, ratio);
+  const narrow = boxRenderer(runChart({
+    practice: true, phone: true, width: 390,
+    timeScale: {spacing: 6, coordinate: (t) => t - 190},
+    higher: {tf: "4h", end: 300,
+      fvg: [{...bounds, mid_y: 1.5, label: "미접촉"}],
+      ob: [{...bounds, ladder: [], label: "지지 OB · 미진입"}]},
+  }).calls, 30, ratio);
   narrow.draw();
   assert.deepEqual(narrow.labels.map(([, x]) => x), [0, 0]);
+});
+
+test("a higher timeframe label is drawn only when its box overlaps the pane", () => {
+  // The 4h box spans x = 100 + shift to 200 + shift on a 340x400 pane.
+  const labels = (shift, prices = {top_y: 2, bottom_y: 1}) => {
+    const bounds = {t: 100, to_t: 200, ...prices, bull: true, top: "2", bottom: "1"};
+    const {calls} = runChart({
+      practice: true,
+      timeScale: {spacing: 6, coordinate: (t) => t + shift},
+      higher: {tf: "4h", end: 300,
+        fvg: [{...bounds, mid_y: prices.bottom_y, label: "미접촉"}],
+        ob: [{...bounds, ladder: [], label: "지지 OB · 미진입"}]},
+    });
+    const layer = boxRenderer(calls, 340, 1);
+    layer.draw();
+    return layer.labels;
+  };
+  const names = (drawn) => drawn.map(([label]) => label.split(" · ")[0]);
+  for (const [where, shift] of [["left of", -300], ["touching the left edge of", -200],
+    ["touching the right edge of", 240], ["right of", 500]]) {
+    assert.deepEqual(names(labels(shift)), [], `box ${where} the pane`);
+  }
+  for (const prices of [{top_y: -20, bottom_y: -10}, {top_y: 410, bottom_y: 420}]) {
+    assert.deepEqual(names(labels(0, prices)), [], `box at y ${prices.top_y}`);
+  }
+  for (const [where, shift] of [["left", -150], ["right", 200]]) {
+    const drawn = labels(shift);
+    assert.deepEqual(names(drawn), ["4h FVG", "4h 지지 OB"], `box over the ${where} edge`);
+    for (const [label, x] of drawn) assert.ok(x >= 0 && x + label.length * 6 <= 340, `${where}: ${label} at ${x}`);
+  }
 });

@@ -595,8 +595,12 @@
       return last + scale.options().barSpacing / 2 * (time - data.last_t) / (end - data.last_t);
     }
 
-    function higherLabelX(scope, label, left) {
-      const rightmost = scope.bitmapSize.width - scope.context.measureText(label).width;
+    // A higher-timeframe label belongs to its box: there is none (null) when the
+    // box is outside the pane, otherwise it is kept inside the pane's edges.
+    function higherLabelX(scope, label, left, box) {
+      const { width, height } = scope.bitmapSize;
+      if (box.right <= 0 || box.left >= width || box.bottom <= 0 || box.top >= height) return null;
+      const rightmost = width - scope.context.measureText(label).width;
       return Math.max(0, Math.min(left, rightmost));
     }
 
@@ -672,7 +676,9 @@
         ctx.textBaseline = b.bull ? 'top' : 'bottom';
         const label = higher ? higher.tf + " " + b.label + " · " + b.bottom + "–" + b.top : b.label;
         const labelX = left + 2 * px;
-        ctx.fillText(label, higher ? higherLabelX(scope, label, labelX) : labelX, b.bull ? Math.max(yt, yb) + 2 * py : Math.min(yt, yb) - 2 * py);
+        const at = higher ? higherLabelX(scope, label, labelX,
+          { left, right: left + width, top: Math.min(yt, yb), bottom: Math.min(yt, yb) + (Math.abs(yb - yt) || py) }) : labelX;
+        if (at != null) ctx.fillText(label, at, b.bull ? Math.max(yt, yb) + 2 * py : Math.min(yt, yb) - 2 * py);
       });
       ctx.restore();
     }
@@ -734,7 +740,10 @@
           ctx.textBaseline = 'bottom';
           ctx.fillStyle = color;
           const label = higher.tf + ' FVG · ' + gap.label + ' · ' + gap.bottom + '–' + gap.top;
-          ctx.fillText(label, higherLabelX(scope, label, (start + 2) * px), y - 2 * py);
+          const boxLeft = Math.min(start, end) * px;
+          const at = higherLabelX(scope, label, (start + 2) * px,
+            { left: boxLeft, right: Math.max(Math.max(start, end) * px, boxLeft + px), top: y, bottom: y + height });
+          if (at != null) ctx.fillText(label, at, y - 2 * py);
         }
       }
       ctx.restore();
