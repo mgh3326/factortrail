@@ -153,6 +153,16 @@ func TestChartProductReadsOnlyItsHostAndUsesFuturesPricesForSMA(t *testing.T) {
 			if !found {
 				t.Fatal("USD-M SMA20 did not end at 1000")
 			}
+			spotBefore, futuresBefore := len(spotHosts), len(futuresHosts)
+			contextPath := path + "&panels=context&all=1"
+			contextBody := request(t, h, http.MethodGet, contextPath, false, http.StatusOK)
+			var contextResponse chartContextResponse
+			if err := json.Unmarshal([]byte(contextBody), &contextResponse); err != nil {
+				t.Fatal(err)
+			}
+			if len(spotHosts) != spotBefore || len(futuresHosts) == futuresBefore {
+				t.Fatalf("USD-M context request used spot/futures hosts: spot=%v futures=%v", spotHosts[spotBefore:], futuresHosts[futuresBefore:])
+			}
 		}
 	}
 	for label, hosts := range map[string][]string{"spot": spotHosts, "USD-M": futuresHosts} {

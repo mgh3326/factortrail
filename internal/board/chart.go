@@ -262,7 +262,7 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 	}
 	now := nowFunc()
 	if r.URL.Query().Get("panels") == "context" {
-		view := s.chartForMode(r.Context(), market, symbol, tf, now, true)
+		view := s.readChartProduct(r.Context(), market, symbol, tf, r.URL.Query().Get("product"), now, true, chartWait{})
 		var response chartContextResponse
 		if view.Data != nil {
 			if r.URL.Query().Get("all") == "1" {
