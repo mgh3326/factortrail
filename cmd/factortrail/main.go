@@ -365,7 +365,7 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 		opts.TopDown, opts.OperatorEmails = store, cfg.Access.AllowedEmails
 		opts.Journal = store
 		opts.Klines = binancepublic.New()
-		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: criterionMock(cfg, retroMockDB, mock)}
+		opts.CriterionResults = criterionresults.Reader{Store: store, Klines: opts.Klines, Mock: criterionMock(cfg, retroMockDB, mock), MockReadLog: &criterionresults.MockReadLog{Logger: log}}
 	}
 	var stored storedChartPool
 	if cfg.StoredChartDSN != "" {
@@ -515,6 +515,11 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		if boardRSI == nil {
 			return nil, errors.New("board PostgreSQL reader is unavailable when " + config.EnvAutoTraderReads + "=db")
 		}
+		// Report missing grants while keeping the board's existing readiness checks.
+		if err := boardRSI.CheckMockReads(ctx); err != nil {
+			log.WarnContext(ctx, "board mock read check failed", "error", err.Error())
+			errs.CaptureError(nil, err, map[string]string{"component": "board_mock_read_startup"})
+		}
 	}
 	if cfg.PublicHost != "" && !boardPublicHost.MatchString(cfg.PublicHost) {
 		return nil, errors.New("FACTORTRAIL_PUBLIC_HOST must be a bare host name with an optional port")
@@ -639,7 +644,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	// The criterion page and criterion_results read through one reader.
 	var criterionResults mcp.CriterionResultsReader
 	if chartStore != nil {
-		reader := criterionresults.Reader{Store: chartStore, Klines: binancepublic.New(), Mock: criterionMock(cfg, boardRSI, mock)}
+		reader := criterionresults.Reader{Store: chartStore, Klines: binancepublic.New(), Mock: criterionMock(cfg, boardRSI, mock), MockReadLog: &criterionresults.MockReadLog{Logger: log}}
 		criterionResults = reader
 		opts = append(opts, board.WithCriterionResults(reader))
 	}

@@ -261,7 +261,7 @@ func TestCappedStrategyDoesNotHideTheNextVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if capped := out.Versions[0].Mock; capped.Status != criterionresults.MockUnavailable || capped.Fills != nil {
+	if capped := out.Versions[0].Mock; capped.Status != criterionresults.MockUnavailable || capped.Fills != nil || len(capped.States) != 0 || len(capped.Currencies) != 0 || capped.Truncated {
 		t.Errorf("v1 = %+v", capped)
 	}
 	if next := out.Versions[1].Mock; next.Status != criterionresults.MockOK || next.States["not_filled"] != 1 {
@@ -286,5 +286,22 @@ func TestJournalFailureIsReadOnce(t *testing.T) {
 	}
 	if fixture.Reads != 1 {
 		t.Errorf("journal read %d times", fixture.Reads)
+	}
+}
+
+func TestCriterionDirectReadUsesOneTransactionPerStrategy(t *testing.T) {
+	const episodes = 501
+	fixture := &boarddata.FixtureJournal{}
+	for id := range int64(episodes) {
+		fixture.Orders = append(fixture.Orders, order(id+1, strconv.FormatInt(id, 10), "buy", "canceled"))
+	}
+	out, err := (criterionresults.Reader{Store: twoCriteria{}, Mock: fixture.Reader()}).Read(t.Context(),
+		criterionresults.Query{Owner: operator, Key: "learn-a", Version: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.Versions[0].Mock; fixture.Reads != 1 || got.Status != criterionresults.MockOK ||
+		got.Truncated || got.States["not_filled"] != episodes {
+		t.Fatalf("read transactions=%d, mock=%+v", fixture.Reads, got)
 	}
 }

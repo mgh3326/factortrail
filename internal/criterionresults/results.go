@@ -33,10 +33,11 @@ type Store interface {
 // Reader computes results. A nil Klines leaves practice outcomes unknown and a
 // nil Mock leaves mock fills unavailable.
 type Reader struct {
-	Store  Store
-	Klines topdown.Klines
-	Mock   MockSource
-	Now    func() time.Time
+	Store       Store
+	Klines      topdown.Klines
+	Mock        MockSource
+	MockReadLog *MockReadLog
+	Now         func() time.Time
 }
 
 // Query selects one owner's results of one criterion. Version 0 selects every
@@ -160,7 +161,7 @@ func (r Reader) Read(ctx context.Context, q Query) (Results, error) {
 		return Results{}, err
 	}
 	in := func(t time.Time) bool { return out.From == nil || !t.Before(*out.From) }
-	mock := mockReader{source: r.Mock}
+	mock := mockReader{source: r.Mock, failures: r.MockReadLog}
 	for i := range out.Versions {
 		v := &out.Versions[i]
 		ref := predictions.CriterionRef{Key: q.Key, Version: v.Version}

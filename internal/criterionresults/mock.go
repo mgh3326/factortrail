@@ -26,7 +26,7 @@ type DirectSource interface {
 	StrategyTrips(context.Context, *autotrader.MockRoundTripsParams) (StrategyPage, error)
 }
 
-// StrategyPage is one mock_round_trips page of one strategy.
+// StrategyPage holds the complete mock round trips of one strategy from a single snapshot.
 type StrategyPage struct {
 	Result autotrader.Result
 	// Resting holds the data indexes of open round trips whose entry has no
@@ -35,7 +35,7 @@ type StrategyPage struct {
 	Missing Missing
 }
 
-// Missing says why a page does not hold the strategy's round trips.
+// Missing says why the snapshot does not hold the strategy's round trips.
 type Missing int
 
 const (
@@ -106,8 +106,9 @@ type mockRow struct {
 // mockReader remembers a failed read, so one outage is not waited out again for
 // every version.
 type mockReader struct {
-	source MockSource
-	failed bool
+	source   MockSource
+	failures *MockReadLog
+	failed   bool
 }
 
 func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Time) Mock {
@@ -124,6 +125,7 @@ func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Tim
 		return unavailable("AT returned no complete list of mock round trips")
 	}
 	if err != nil {
+		m.failures.record(ctx, strategyID, err)
 		m.failed = true
 		return unavailable("AT mock round trips could not be read")
 	}
@@ -136,60 +138,69 @@ func (m *mockReader) read(ctx context.Context, strategyID string, from *time.Tim
 	return sumMock(rows, from, truncated)
 }
 
-// mockRows pages through the mock round trips of one strategy.
+// mockRows reads one direct snapshot or follows the HTTP source's cursors.
 func mockRows(ctx context.Context, source MockSource, strategyID string) ([]mockRow, bool, error) {
+	if direct, ok := source.(DirectSource); ok {
+		got, err := direct.StrategyTrips(ctx, &autotrader.MockRoundTripsParams{StrategyId: &strategyID})
+		switch {
+		case err != nil:
+			return nil, false, err
+		case got.Missing == MissingStrategy:
+			return nil, false, errStrategyIncomplete
+		case got.Missing != MissingNothing:
+			return nil, false, errMockSource
+		}
+		rows, _, _, err := decodeMockRows(got.Result, got.Resting, strategyID)
+		return rows, false, err
+	}
+
 	var out []mockRow
 	var cursor *string
 	limit := mockPageSize
 	for range mockMaxPages {
-		got, err := mockPage(ctx, source, &autotrader.MockRoundTripsParams{StrategyId: &strategyID, Limit: &limit, Cursor: cursor})
+		got, err := source.MockRoundTrips(ctx, &autotrader.MockRoundTripsParams{StrategyId: &strategyID, Limit: &limit, Cursor: cursor})
 		if err != nil {
 			return nil, false, err
 		}
-		encoded, err := json.Marshal(got.Result)
+		rows, next, truncated, err := decodeMockRows(got, nil, strategyID)
 		if err != nil {
 			return nil, false, err
 		}
-		var page struct {
-			Data       *[]mockRow `json:"data"`
-			NextCursor *string    `json:"next_cursor"`
-			Truncated  bool       `json:"truncated"`
+		out = append(out, rows...)
+		if next == nil || *next == "" {
+			return out, truncated, nil
 		}
-		if err := json.Unmarshal(encoded, &page); err != nil || page.Data == nil {
-			return nil, false, errors.New("mock round trips response could not be decoded")
-		}
-		for i, row := range *page.Data {
-			if row.StrategyID == strategyID && row.Mode == "mock" {
-				row.resting = got.Resting[i]
-				out = append(out, row)
-			}
-		}
-		if page.NextCursor == nil || *page.NextCursor == "" {
-			return out, page.Truncated, nil
-		}
-		cursor = page.NextCursor
+		cursor = next
 	}
 	return out, true, nil
 }
 
-// mockPage reads one page. Only a DirectSource says that a page is incomplete;
-// the AT upstream's envelope is read as it always was.
-func mockPage(ctx context.Context, source MockSource, params *autotrader.MockRoundTripsParams) (StrategyPage, error) {
-	direct, ok := source.(DirectSource)
-	if !ok {
-		result, err := source.MockRoundTrips(ctx, params)
-		return StrategyPage{Result: result}, err
+var (
+	errMockSource   = errors.New("a mock source could not be read")
+	errMockResponse = errors.New("mock round trips response could not be decoded")
+)
+
+func decodeMockRows(result autotrader.Result, resting map[int]bool, strategyID string) ([]mockRow, *string, bool, error) {
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return nil, nil, false, errMockResponse
 	}
-	page, err := direct.StrategyTrips(ctx, params)
-	switch {
-	case err != nil:
-		return StrategyPage{}, err
-	case page.Missing == MissingStrategy:
-		return StrategyPage{}, errStrategyIncomplete
-	case page.Missing != MissingNothing:
-		return StrategyPage{}, errors.New("a mock source could not be read")
+	var page struct {
+		Data       *[]mockRow `json:"data"`
+		NextCursor *string    `json:"next_cursor"`
+		Truncated  bool       `json:"truncated"`
 	}
-	return page, nil
+	if err := json.Unmarshal(encoded, &page); err != nil || page.Data == nil {
+		return nil, nil, false, errMockResponse
+	}
+	var rows []mockRow
+	for i, row := range *page.Data {
+		if row.StrategyID == strategyID && row.Mode == "mock" {
+			row.resting = resting[i]
+			rows = append(rows, row)
+		}
+	}
+	return rows, page.NextCursor, page.Truncated, nil
 }
 
 func sumMock(rows []mockRow, from *time.Time, truncated bool) Mock {
