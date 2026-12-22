@@ -535,15 +535,15 @@ test("pane loader asks for every bar at once, backs off and gives up", async () 
   assert.match(context(page.fetches)[0].url, /panels=context&all=1$/);
   await page.advance(200000);
   const at = context(page.fetches).map((call) => call.at - context(page.fetches)[0].at);
-  assert.deepEqual(at, [0, 2100, 6100, 14100, 30100, 60100, 90100, 120000]);
+  assert.deepEqual(at, [0, 2100, 6100, 14100, 30100, 60100, 90100]);
   // The 30 s poll does not start the loader again for the same bars.
   await page.tickIntervals();
-  assert.equal(context(page.fetches).length, 8);
+  assert.equal(context(page.fetches).length, 7);
   // Turning the panes off and on does.
   page.toggles.pane.set(false);
   page.toggles.pane.set(true);
   await settle();
-  assert.equal(context(page.fetches).length, 9);
+  assert.equal(context(page.fetches).length, 8);
 });
 
 test("hiding the page aborts the pane loader and showing it reads at once", async () => {
@@ -854,4 +854,168 @@ test("practice magnet snaps a tap to nearest OHLC and allows free time and price
   assert.deepEqual([Number(draw.fields.p1.value), Number(draw.fields.p2.value)], [9.25, 11.75]);
   assert.equal(draw.save.disabled, false);
   assert.ok(page.columns().some(([x, , width]) => x === 125.5 && width === 25));
+});
+
+test("hiding during a price request aborts it and showing it reads once", async () => {
+  const data = chartData();
+  const responses = [];
+  const respond = (url) => {
+    if (url.startsWith("/symbol/chart/data")) return new Promise((resolve) => responses.push(resolve));
+    return {panes: [], pending: false, retry: false};
+  };
+  const page = run({data, live: true, phone: false, width: 900, respond});
+  const tick = [...page.intervals.values()][0].fn;
+  tick();
+  await settle();
+  assert.equal(prices(page.fetches).length, 1);
+  const first = prices(page.fetches)[0];
+  assert.ok(first.signal, "the price request has a signal");
+  page.hide(true);
+  assert.equal(first.signal.aborted, true, "hiding aborts the running price request");
+  assert.equal(page.intervals.size, 0);
+  page.hide(false);
+  await settle();
+  assert.equal(prices(page.fetches).length, 2, "showing starts exactly one request");
+  assert.deepEqual([...page.intervals.values()].map((i) => i.ms), [30000]);
+  const second = prices(page.fetches)[1];
+  const old = chartData({bars: [{t: 100, o: "10", h: "12", l: "9", c: "11", s: "final"}, {t: 200, o: "11", h: "99", l: "8", c: "99", s: "final"}]});
+  responses[0]({data: old, read_at: ""});
+  await settle();
+  const candles = page.main.series.find((s) => s.type === "candles");
+  assert.equal(candles.data.at(-1).close, 12, "the aborted answer draws nothing");
+  await tick();
+  assert.equal(prices(page.fetches).length, 2, "the newer request is still in flight");
+  const next = chartData({bars: [{t: 100, o: "10", h: "12", l: "9", c: "11", s: "final"}, {t: 200, o: "11", h: "77", l: "8", c: "77", s: "final"}]});
+  responses[1]({data: next, read_at: ""});
+  await settle();
+  assert.equal(candles.data.at(-1).close, 77, "the newer answer draws");
+  assert.equal(second.signal.aborted, false);
+});
+
+test("a chart stopped during a price request aborts it and draws nothing", async () => {
+  const data = chartData();
+  const responses = [];
+  const respond = (url) => {
+    if (url.startsWith("/symbol/chart/data")) return new Promise((resolve) => responses.push(resolve));
+    return {panes: [], pending: false, retry: false};
+  };
+  const page = run({data, live: true, phone: false, width: 900, respond});
+  const tick = [...page.intervals.values()][0].fn;
+  tick();
+  await settle();
+  const call = prices(page.fetches)[0];
+  page.root.isConnected = false;
+  await page.tickIntervals();
+  assert.equal(call.signal.aborted, true, "stopping aborts the price request");
+  assert.equal(page.main.removed, true);
+  const after = chartData({bars: [{t: 100, o: "10", h: "12", l: "9", c: "11", s: "final"}, {t: 200, o: "11", h: "99", l: "8", c: "99", s: "final"}]});
+  responses[0]({data: after, read_at: ""});
+  await settle();
+  assert.equal(page.main.series.find((s) => s.type === "candles").data.at(-1).close, 12);
+});
+
+test("the horizontal crosshair price label is off on a phone and follows the width", () => {
+  const phone = run();
+  assert.equal(phone.main.options.crosshair.horzLine.labelVisible, false);
+  assert.equal(phone.main.options.crosshair.horzLine.visible, true);
+  assert.equal(phone.main.options.crosshair.vertLine.visible, true);
+  assert.equal(phone.main.options.crosshair.vertLine.labelVisible, true);
+  const wide = run({phone: false, width: 900});
+  assert.equal(wide.main.options.crosshair.horzLine.labelVisible, true);
+  assert.equal(wide.main.options.crosshair.vertLine.labelVisible, true);
+  wide.media.matches = true;
+  wide.media.emit("change");
+  assert.equal(wide.main.applied.at(-1).crosshair.horzLine.labelVisible, false);
+  assert.equal(wide.main.applied.at(-1).crosshair.horzLine.visible, true);
+  assert.equal(wide.main.applied.at(-1).crosshair.vertLine.labelVisible, true);
+  wide.media.matches = false;
+  wide.media.emit("change");
+  assert.equal(wide.main.applied.at(-1).crosshair.horzLine.labelVisible, true);
+});
+
+test("the pane loader makes no request when two minutes are up", async () => {
+  const data = paneData();
+  const page = run({data, live: true, panes: true, phone: false, width: 900, respond: (url) =>
+    url.includes("panels=context") ? {panes: [], pending: true} : {data, read_at: ""}});
+  await settle();
+  await page.advance(200000);
+  const calls = context(page.fetches);
+  assert.deepEqual(calls.map((call) => call.at - calls[0].at), [0, 2100, 6100, 14100, 30100, 60100, 90100]);
+});
+
+test("the pane loader aborts a running request at two minutes", async () => {
+  const data = paneData();
+  let reads = 0;
+  const pending = [];
+  const respond = (url) => {
+    if (!url.includes("panels=context")) return {data, read_at: ""};
+    reads++;
+    if (reads < 7) return {panes: [], pending: true};
+    return new Promise((resolve) => pending.push(resolve));
+  };
+  const page = run({data, live: true, panes: true, phone: false, width: 900, respond});
+  await settle();
+  await page.advance(90100);
+  const calls = context(page.fetches);
+  assert.equal(calls.length, 7);
+  assert.equal(calls.at(-1).signal.aborted, false, "the request is still running");
+  await page.advance(29900);
+  assert.equal(calls.at(-1).signal.aborted, true, "the loader deadline aborts it");
+  assert.equal(context(page.fetches).length, 7, "no request starts at the deadline");
+  pending[0]({panes: [], pending: true});
+  await page.advance(100000);
+  assert.equal(context(page.fetches).length, 7);
+});
+
+test("a failed pane read after a pending answer keeps the loader's first deadline", async () => {
+  const data = paneData();
+  let reads = 0;
+  const respond = (url) => {
+    if (!url.includes("panels=context")) return {data, read_at: ""};
+    reads++;
+    if (reads === 1) return {panes: [], pending: true};
+    if (reads === 2) throw new Error("read failed");
+    return {panes: [], pending: true};
+  };
+  const page = run({data, live: true, panes: true, phone: false, width: 900, respond});
+  await settle();
+  await page.advance(2100);
+  assert.equal(context(page.fetches).length, 2);
+  await page.advance(57900);
+  await page.tickIntervals();
+  assert.equal(context(page.fetches).length, 2, "no retry before 60 s");
+  await page.advance(2100);
+  await page.tickIntervals();
+  await settle();
+  assert.equal(context(page.fetches).length, 3, "the 60 s retry stays");
+  await page.advance(200000);
+  const calls = context(page.fetches);
+  const first = calls[0].at;
+  assert.equal(calls.every((call) => call.at - first < 120000), true, "no read starts after the first two minutes");
+});
+
+test("a failed pane read with no pending answer retries every 60 s", async () => {
+  const data = paneData();
+  const respond = (url) => {
+    if (url.includes("panels=context")) throw new Error("context down");
+    return {data, read_at: ""};
+  };
+  const page = run({data, live: true, panes: true, phone: false, width: 900, respond});
+  await settle();
+  assert.equal(context(page.fetches).length, 1);
+  await page.advance(30000);
+  await page.tickIntervals();
+  assert.equal(context(page.fetches).length, 1, "no retry before 60 s");
+  await page.advance(30000);
+  await page.tickIntervals();
+  await settle();
+  assert.equal(context(page.fetches).length, 2, "retry after 60 s");
+  await page.advance(60000);
+  await page.tickIntervals();
+  await settle();
+  assert.equal(context(page.fetches).length, 3, "keeps retrying");
+  await page.advance(60000);
+  await page.tickIntervals();
+  await settle();
+  assert.equal(context(page.fetches).length, 4, "well past two minutes");
 });
