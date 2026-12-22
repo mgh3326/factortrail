@@ -101,8 +101,14 @@ func emptyRuleField(raw []byte) string {
 	}
 	for name, value := range args {
 		var buffer map[string]json.RawMessage
-		if strings.EqualFold(name, "stop_buffer") && json.Unmarshal(value, &buffer) == nil && givenEmpty(buffer, "kind") {
+		if !strings.EqualFold(name, "stop_buffer") || json.Unmarshal(value, &buffer) != nil {
+			continue
+		}
+		if givenEmpty(buffer, "kind") {
 			return "stop_buffer.kind"
+		}
+		if givenEmpty(buffer, "value") {
+			return "stop_buffer.value"
 		}
 	}
 	return ""

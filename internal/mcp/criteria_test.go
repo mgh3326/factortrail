@@ -334,6 +334,39 @@ func TestCriterionSaveRefusesGivenEmptyRules(t *testing.T) {
 			refused(t, map[string]any{"stop_buffer": buffer}, "stop_buffer.kind")
 		})
 	}
+	for name, buffer := range map[string]any{
+		"null value":       map[string]any{"kind": "none", "value": nil},
+		"empty string":     map[string]any{"kind": "none", "value": ""},
+		"empty object":     map[string]any{"kind": "none", "value": map[string]any{}},
+		"upper case value": map[string]any{"kind": "none", "Value": nil},
+		"value alone null": map[string]any{"value": nil},
+	} {
+		t.Run("stop_buffer "+name, func(t *testing.T) {
+			refused(t, map[string]any{"stop_buffer": buffer}, "stop_buffer.value")
+		})
+	}
+}
+
+func TestCriterionSaveAcceptsStopBufferWithoutEmptyValue(t *testing.T) {
+	store := &criteriaMemory{}
+	s := predServer(t, Options{Criteria: store})
+	// A zero value is a real value: it reaches the store, which decides on it as before.
+	for name, buffer := range map[string]any{
+		"kind only":  map[string]any{"kind": "none"},
+		"zero value": map[string]any{"kind": "pct", "value": 0},
+		"real value": map[string]any{"kind": "pct", "value": 2},
+	} {
+		args := criterionArgs()
+		args["stop_buffer"] = buffer
+		saves := store.saves
+		tr := s.call(t, "criterion_save", args)
+		if store.saves != saves+1 {
+			t.Errorf("%s: store saw %d calls, want 1 (%q)", name, store.saves-saves, tr.text())
+		}
+		if name != "zero value" && tr.IsError {
+			t.Errorf("%s: isError=true text=%q, want it saved", name, tr.text())
+		}
+	}
 }
 
 func TestCriterionSaveEntryLadderAbsence(t *testing.T) {
