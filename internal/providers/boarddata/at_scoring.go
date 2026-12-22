@@ -300,10 +300,20 @@ func assembleScoringRun(summary autotrader.ScoringRunSummary, payload map[string
 		}
 	}
 
+	// The HTTP v1 run response omits this stored evidence. The board's DB
+	// reader exposes it alongside the row-level validation state.
+	var factorValidation map[string]autotrader.FactorValidation
+	if raw, present := payload["factor_validation"]; present {
+		if err := json.Unmarshal(raw, &factorValidation); err != nil {
+			return autotrader.ScoringRun{}, autotrader.ScoringSchemaMismatch()
+		}
+	}
+
 	policyVersion, _ := optionalStringRaw(payload, "policy_version")
 	run := autotrader.ScoringRun{
 		ScoringRunSummary: summary,
 		Boards:            boards,
+		FactorValidation:  factorValidation,
 		States:            states,
 		PolicyVersion:     derefString(policyVersion),
 		Symbol:            symbol,
