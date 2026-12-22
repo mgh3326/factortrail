@@ -79,6 +79,17 @@ func (f *krResearchFixture) RequestRun(_ context.Context, path string, _ map[str
 func (f *krResearchFixture) RunStatus(context.Context, string) (autotrader.KRRunReceipt, error) {
 	return f.receipt, f.statusErr
 }
+
+type blockingKRRunStatusFixture struct {
+	*krResearchFixture
+	ended chan struct{}
+}
+
+func (f *blockingKRRunStatusFixture) RunStatus(ctx context.Context, _ string) (autotrader.KRRunReceipt, error) {
+	<-ctx.Done()
+	close(f.ended)
+	return autotrader.KRRunReceipt{}, ctx.Err()
+}
 func (f *krResearchFixture) CaptureBenchmark(_ context.Context, provider, preset, day string) (autotrader.KRBenchmarkRun, error) {
 	f.captured = provider + ":" + preset + ":" + day
 	return f.capture, nil
@@ -516,6 +527,40 @@ func TestKRAnalysisPageShowsStatusReadFailureWithRunIDAndStoredResults(t *testin
 	rejectText(t, body, `data-pending="true"`)
 }
 
+func TestKRAnalysisPageStatusTimeoutDoesNotUseStoredReadBudget(t *testing.T) {
+	api := &blockingKRRunStatusFixture{
+		krResearchFixture: &krResearchFixture{
+			catalog: autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`), "family": json.RawMessage(`"quantus"`)}}},
+			runs:    autotrader.KRScreenerRuns{Runs: []json.RawMessage{json.RawMessage(`{"status":"computed","checked":1,"passed":1,"undeterminable_symbols":0,"cutoff":"2026-12-11T15:30:00+09:00","rows":[{"rank":1,"symbol":"005930","metric_values":{"market_cap":"1000000"}}]}`)}},
+			grades:  autotrader.KRGrades{Run: json.RawMessage(`{"id":"grade-run-1","cutoff":"2026-12-11T15:30:00+09:00","rows":[{"symbol":"005930","sector":"반도체","letters":{"composite_grade":"A"},"points":{}}]}`)},
+			temps:   autotrader.KRMarketTemperatures{Sessions: []json.RawMessage{json.RawMessage(`{"session_date":"2026-12-11","composite":62.5,"long_trend":71.2,"short_trend":54.3,"rising_share":51.2,"near_high":40.1,"overheat_minus_oversold":4,"composite_basis":"inferred_equal_weight"}`)}},
+		},
+		ended: make(chan struct{}),
+	}
+	h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, http.MethodGet, "/kr-analysis?date=2026-12-11&preset=quantus_v2&run_id="+runID+"&kind=screener", false, http.StatusOK)
+	select {
+	case <-api.ended:
+	case <-time.After(time.Second):
+		t.Fatal("RunStatus did not end with its context")
+	}
+	requireText(t, body, "실행 상태를 확인하지 못했습니다. 새로고침해 주세요.", "실행 "+runID,
+		"<td>005930</td><td>1000000</td>", "<td>005930</td><td>반도체</td><td>종합 등급 A</td>", "<td>2026-12-11</td><td>62.5</td>")
+}
+
+func TestKRAnalysisPageSuccessfulStatusReadShowsReceipt(t *testing.T) {
+	api := &krResearchFixture{receipt: autotrader.KRRunReceipt{RunID: runID, Status: "pending"}}
+	h, err := New(&fixture{}, WithKRResearch(api), WithKRSessionCalendar(&krCalendarFixture{session: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, http.MethodGet, "/kr-analysis?date=2026-12-11&preset=quantus_v2&run_id="+runID+"&kind=screener", false, http.StatusOK)
+	requireText(t, body, "실행 중", `data-pending="true"`, runID)
+}
+
 func TestKRAnalysisPageWritesJSONNumbersAsSent(t *testing.T) {
 	api := &krResearchFixture{
 		catalog: autotrader.KRScreenerCatalog{SchemaVersion: "kr-screener/v1", Presets: []map[string]json.RawMessage{{"id": json.RawMessage(`"quantus_v2"`), "family": json.RawMessage(`"quantus"`)}}},
@@ -546,7 +591,15 @@ func TestKRPlainNumberWritesExponentsOutInFull(t *testing.T) {
 		{"1.50e1", "15.0"},
 		{"-1e-3", "-0.001"},
 		{"0e5", "0"},
+		{"0e0", "0"},
+		{"0.00E+0", "0"},
 		{"0.10", "0.10"},
+		{"1e39", "1" + strings.Repeat("0", 39)},
+		{"1e40", "1e40"},
+		{"1e-40", "1e-40"},
+		{"1e100000000", "1e100000000"},
+		{"-1e100000000", "-1e100000000"},
+		{"1e99999999999999999999", "1e99999999999999999999"},
 	} {
 		if got := plainNumber(tc.literal); got != tc.want {
 			t.Errorf("plainNumber(%s) = %q, want %q", tc.literal, got, tc.want)
