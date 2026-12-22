@@ -36,7 +36,7 @@ func TestQuizSaveSchemaAsksForKindAndLabel(t *testing.T) {
 			continue
 		}
 		found = true
-		for _, want := range []string{"Give every evidence anchor a kind", "short Korean label", "kind zone, price to price_high, for an order block or FVG box"} {
+		for _, want := range []string{"Give every evidence anchor a kind", "short Korean label", "kind zone, price to price_high, for an order block or FVG box", "bars that have closed by cutoff_at on BINANCE and UPBIT", "bars that open before cutoff_at on other exchanges"} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("description lacks %q", want)
 			}

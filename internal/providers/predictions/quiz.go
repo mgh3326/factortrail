@@ -475,7 +475,17 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 		if err := normalizeAnchors(k.Anchors); err != nil {
 			return nil, err
 		}
+		step := QuizTimeframes[q.TF]
+		aroundTheClock := strings.HasPrefix(q.Symbol, "BINANCE:") || strings.HasPrefix(q.Symbol, "UPBIT:")
 		for _, a := range k.Anchors {
+			if aroundTheClock {
+				// A bar that has not closed by the cutoff is still open and hidden
+				// from the operator.
+				if a.BarOpenAt.Add(step).After(q.CutoffAt) {
+					return nil, invalid("identify anchors must be on bars that have closed by cutoff_at")
+				}
+				continue
+			}
 			// A bar that opens at or after the cutoff is hidden from the operator.
 			if !a.BarOpenAt.Before(q.CutoffAt) {
 				return nil, invalid("identify anchors must be on bars that open before cutoff_at")
@@ -572,6 +582,9 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 		if k.FirstHit != "" && declaresFirstHit(item.FirstHit) {
 			return nil, invalid("an outcome_guess key holds no first_hit when the item declares one")
 		}
+		if err := checkFirstHit(k.FirstHit); err != nil {
+			return nil, err
+		}
 		// A live window is not over, so its direction may be left out.
 		if k.Direction == "" && q.Mode == QuizLive {
 			return json.Marshal(k)
@@ -632,7 +645,13 @@ func checkOutcome(v outcomeValue) error {
 	if !slices.Contains(quizDirections, v.Direction) {
 		return invalid("direction must be up, down or range")
 	}
-	if v.FirstHit != "" && !slices.Contains(quizFirstHits, v.FirstHit) {
+	return checkFirstHit(v.FirstHit)
+}
+
+// checkFirstHit validates a given first_hit; an empty one follows the
+// direction rule alone.
+func checkFirstHit(firstHit string) error {
+	if firstHit != "" && !slices.Contains(quizFirstHits, firstHit) {
 		return invalid("first_hit must be target, stop or none")
 	}
 	return nil
