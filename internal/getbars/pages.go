@@ -17,6 +17,7 @@ var (
 	ErrPageLimit  = errors.New("stored bar read exceeded the page limit")
 	errEnvelope   = errors.New("invalid stored bar envelope")
 	errData       = errors.New("stored bar data unavailable")
+	errVenue      = errors.New("stored bar venue unavailable")
 )
 
 // WindowDays bounds inclusive date ranges below the source row caps, even
@@ -40,7 +41,9 @@ type UpbitRow struct {
 
 // ReadUpbit reads every page of one date window. A cut or failed page
 // invalidates all rows in the window, including rows from earlier pages.
-func ReadUpbit(ctx context.Context, reader autotrader.StoredBarReader, symbol, tf string, from, to time.Time) ([]UpbitRow, error) {
+// An unattributed row at a required open is unresolved unless a page also
+// supplies a confirmed Upbit row at that open. A nil predicate requires none.
+func ReadUpbit(ctx context.Context, reader autotrader.StoredBarReader, symbol, tf string, from, to time.Time, required func(time.Time) bool) ([]UpbitRow, error) {
 	market := autotrader.GetBarsParamsMarket("crypto")
 	maxPages := 8
 	if tf == "1m" {
@@ -54,6 +57,7 @@ func ReadUpbit(ctx context.Context, reader autotrader.StoredBarReader, symbol, t
 	}
 	var rows []UpbitRow
 	var cursor *string
+	var unattributed map[time.Time]bool
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -74,11 +78,27 @@ func ReadUpbit(ctx context.Context, reader autotrader.StoredBarReader, symbol, t
 			return nil, err
 		}
 		for _, row := range data {
-			if row.Venue != nil && strings.EqualFold(*row.Venue, "upbit") {
+			if row.Venue == nil || *row.Venue == "" {
+				open := row.Time.UTC()
+				if required != nil && required(open) {
+					if unattributed == nil {
+						unattributed = make(map[time.Time]bool)
+					}
+					unattributed[open] = true
+				}
+			} else if strings.EqualFold(*row.Venue, "upbit") {
 				rows = append(rows, row)
 			}
 		}
 		if next == nil || *next == "" {
+			if len(unattributed) > 0 {
+				for _, row := range rows {
+					delete(unattributed, row.Time.UTC())
+				}
+				if len(unattributed) > 0 {
+					return nil, errVenue
+				}
+			}
 			return rows, nil
 		}
 		cursor = next

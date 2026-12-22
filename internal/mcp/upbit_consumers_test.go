@@ -296,7 +296,7 @@ func TestDenseUpbitWindowsStayBelowDirectCaps(t *testing.T) {
 	// A dense minute window must come from one direct snapshot.
 	calls = 0
 	day := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-	rows, err := getbars.ReadUpbit(ctx, reader, "KRW-BTC", "1m", day, day.AddDate(0, 0, 2))
+	rows, err := getbars.ReadUpbit(ctx, reader, "KRW-BTC", "1m", day, day.AddDate(0, 0, 2), nil)
 	if err != nil || len(rows) != 3*24*60 || calls != 1 {
 		t.Fatalf("3-day 1m lookup = %d bars from %d reads, %v", len(rows), calls, err)
 	}
@@ -390,6 +390,52 @@ func TestUpbitQuizRevealRetriesAfterCoverageFailure(t *testing.T) {
 			_, revealed, err = RevealQuiz(context.Background(), store, reader, nil, nil, 1)
 			if err != nil || !revealed || store.writes != 1 || store.bar.Low != "99" || store.bar.High != "101" {
 				t.Fatalf("recovered coverage: revealed=%v writes=%d bar=%+v error=%v", revealed, store.writes, store.bar, err)
+			}
+		})
+	}
+}
+
+func TestUpbitQuizRevealRetriesAfterUnattributedCandle(t *testing.T) {
+	open := time.Date(2026, 3, 1, 4, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name                string
+		unknown             time.Time
+		confirmedOnNextPage bool
+		wantRetry           bool
+	}{
+		{name: "required open", unknown: open, wantRetry: true},
+		{name: "other open", unknown: open.Add(-4 * time.Hour)},
+		{name: "same open confirmed later", unknown: open, confirmedOnNextPage: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unresolved := true
+			reader := barsFunc(func(_ context.Context, q *autotrader.GetBarsParams) (autotrader.Result, error) {
+				if !unresolved || q.Cursor != nil {
+					return page(upbitRow(open, "100.5", false)), nil
+				}
+				unknown := upbitRow(tc.unknown, "100.5", false)
+				unknown["venue"] = nil
+				other := upbitRow(open, "200", false)
+				other["venue"] = "binance"
+				result := page(unknown, other)
+				if tc.confirmedOnNextPage {
+					result["next_cursor"] = "next"
+				} else if !tc.wantRetry {
+					result = page(unknown, other, upbitRow(open, "100.5", false))
+				}
+				return result, nil
+			})
+			store := &retryQuizReveal{}
+			_, revealed, err := RevealQuiz(context.Background(), store, reader, nil, nil, 1)
+			if tc.wantRetry {
+				if err == nil || revealed || store.writes != 0 {
+					t.Fatalf("unresolved venue: revealed=%v writes=%d error=%v", revealed, store.writes, err)
+				}
+				unresolved = false
+				_, revealed, err = RevealQuiz(context.Background(), store, reader, nil, nil, 1)
+			}
+			if err != nil || !revealed || store.writes != 1 || store.bar.Low != "99" || store.bar.High != "101" {
+				t.Fatalf("confirmed venue: revealed=%v writes=%d bar=%+v error=%v", revealed, store.writes, store.bar, err)
 			}
 		})
 	}

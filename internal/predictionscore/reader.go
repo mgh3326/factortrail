@@ -165,8 +165,10 @@ func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, t
 	remaining := append([]time.Time(nil), opens...)
 	sort.Slice(remaining, func(i, j int) bool { return remaining[i].Before(remaining[j]) })
 	days := getbars.WindowDays(tf)
-	if tf == "1d" {
-		days = 20 // Keep the existing scoring window for daily bars.
+	if tf == "1d" || tf == "15m" {
+		// Keep the original daily window. Twenty days of 15m bars fit
+		// under the HTTP page cap even with two matching venues.
+		days = 20
 	}
 	for len(remaining) > 0 {
 		from := dateOf(remaining[0])
@@ -178,7 +180,11 @@ func (r Reader) upbit(ctx context.Context, out map[time.Time]Lookup, atSymbol, t
 		window := remaining[:end]
 		remaining = remaining[end:]
 		to := kstDateOf(window[len(window)-1])
-		rows, err := getbars.ReadUpbit(ctx, r.AT, atSymbol, tf, from, to)
+		requested := make(map[time.Time]bool, len(window))
+		for _, open := range window {
+			requested[open.UTC()] = true
+		}
+		rows, err := getbars.ReadUpbit(ctx, r.AT, atSymbol, tf, from, to, func(open time.Time) bool { return requested[open] })
 		if err != nil {
 			fail(out, opens, errRead)
 			return

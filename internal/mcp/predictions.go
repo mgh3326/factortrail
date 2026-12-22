@@ -471,6 +471,9 @@ func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandle
 
 func storedUpbitBars(ctx context.Context, retro GetBarsReader, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, map[time.Time]bool, error) {
 	toDay := kstDate(cutoff)
+	end := cutoff.Truncate(step)
+	start := end.Add(-time.Duration(count) * step)
+	required := func(open time.Time) bool { return !open.Before(start) && open.Before(end) }
 	found := map[time.Time]chartBarOut{}
 	skipped := map[time.Time]bool{}
 	for window := 0; window < barsMaxWindows && len(found) < count; window++ {
@@ -481,7 +484,7 @@ func storedUpbitBars(ctx context.Context, retro GetBarsReader, atSymbol, tf stri
 		for days > 0 && len(found) < count {
 			span := min(days, getbars.WindowDays(tf))
 			fromDay := toDay.AddDate(0, 0, -(span - 1))
-			rows, err := getbars.ReadUpbit(ctx, retro, atSymbol, tf, fromDay, toDay)
+			rows, err := getbars.ReadUpbit(ctx, retro, atSymbol, tf, fromDay, toDay, required)
 			if errors.Is(err, getbars.ErrPageLimit) {
 				return nil, nil, toolErr(codeUpstream, "AT returned more pages than one read follows")
 			}

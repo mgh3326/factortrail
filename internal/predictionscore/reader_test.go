@@ -246,3 +246,51 @@ func TestUnreadUpbitWindowInvalidatesEveryOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestUpbitTargetBarsRequiresVenueForRequestedOpens(t *testing.T) {
+	second := open0.Add(time.Hour)
+	at := &fakeBars{pages: func(*autotrader.GetBarsParams) autotrader.Result {
+		return atPage(nil, atRow(open0, "110", "90", "100", nil), atRow(second, "110", "90", "100", map[string]any{"venue": nil}))
+	}}
+	sym := Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
+	got := Reader{AT: at}.TargetBars(context.Background(), sym, "1h", []time.Time{open0, second})
+	if got[open0].Err != errRead || got[second].Err != errRead {
+		t.Fatalf("unattributed target did not invalidate the lookup: %+v", got)
+	}
+}
+
+func TestUpbit15mScoringPaginatesTwoDenseVenues(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	step := 15 * time.Minute
+	opens := []time.Time{start, start.AddDate(0, 0, 28)}
+	at := &fakeBars{pages: func(q *autotrader.GetBarsParams) autotrader.Result {
+		const venues = 2
+		const barsPerDay = 24 * 4
+		first := q.From.Time.Add(-9 * time.Hour)
+		count := (int(q.To.Time.Sub(q.From.Time)/(24*time.Hour)) + 1) * barsPerDay * venues
+		offset := 0
+		if q.Cursor != nil {
+			_, _ = fmt.Sscan(*q.Cursor, &offset)
+		}
+		end := min(count, offset+*q.Limit)
+		rows := make([]map[string]any, 0, end-offset)
+		for i := offset; i < end; i++ {
+			venue := "upbit"
+			if i%venues == 1 {
+				venue = "binance"
+			}
+			rows = append(rows, atRow(first.Add(time.Duration(i/venues)*step), "110", "90", "100", map[string]any{"venue": venue}))
+		}
+		if end < count {
+			return atPage(fmt.Sprint(end), rows...)
+		}
+		return atPage(nil, rows...)
+	}}
+	sym := Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
+	got := Reader{AT: at}.TargetBars(context.Background(), sym, "15m", opens)
+	for _, open := range opens {
+		if got[open].Err != nil || !got[open].Bar.OpenAt.Equal(open) {
+			t.Errorf("%v: got %+v, want Upbit bar", open, got[open])
+		}
+	}
+}

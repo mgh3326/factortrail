@@ -72,16 +72,17 @@ func TestReadUpbitDiscardsEarlierPagesOnCutOrFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
+			day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			venue := "upbit"
 			calls := 0
 			read := testBarReader(func(_ context.Context, q *autotrader.GetBarsParams) (autotrader.Result, error) {
 				calls++
 				if q.Cursor == nil {
-					return autotrader.Result{"data": []autotrader.BarRow{{Time: time.Unix(60, 0)}}, "next_cursor": "next"}, nil
+					return autotrader.Result{"data": []autotrader.BarRow{{Time: day, Venue: &venue}}, "next_cursor": "next"}, nil
 				}
 				return tc.page, tc.send
 			})
-			day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			rows, err := ReadUpbit(ctx, read, "KRW-BTC", "1h", day, day)
+			rows, err := ReadUpbit(ctx, read, "KRW-BTC", "1h", day, day, nil)
 			if rows != nil || !errors.Is(err, tc.want) {
 				t.Fatalf("read = %v, %v, want no rows and %v", rows, err, tc.want)
 			}
@@ -117,7 +118,7 @@ func TestReadUpbitFiltersHTTPVenues(t *testing.T) {
 			{Time: open, Venue: &venueUpbit}, {Time: open, Venue: &venueBinance}, {Time: open.Add(time.Hour), Venue: &venueBinance},
 		}}, nil
 	})
-	rows, err := ReadUpbit(context.Background(), fixture, "KRW-BTC", "1h", open, open)
+	rows, err := ReadUpbit(context.Background(), fixture, "KRW-BTC", "1h", open, open, nil)
 	if err != nil || len(rows) != 1 || rows[0].Venue == nil || *rows[0].Venue != "upbit" {
 		t.Fatalf("Upbit rows = %+v, %v", rows, err)
 	}
