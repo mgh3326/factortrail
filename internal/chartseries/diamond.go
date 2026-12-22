@@ -175,14 +175,16 @@ func diamondPatterns(bars []patBar, highs, lows []patPivot) []Pattern {
 	return out
 }
 
+// recordSwing makes the latest inner swing of each side the swing stop. Swings
+// arrive in time order, so a later valid swing replaces the earlier one whether
+// it is wider or tighter. A swing outside the right-hand lines is skipped.
 func (l *DiamondPriceLevels) recordSwing(p DiamondPoint, high bool) {
 	if p.Price.Cmp(l.UpperRight.PriceAt(p.At)) > 0 || p.Price.Cmp(l.LowerRight.PriceAt(p.At)) < 0 {
 		return
 	}
-	if high && p.Price.Cmp(l.ShortSwingStop) < 0 {
+	if high {
 		l.ShortSwingStop = new(big.Rat).Set(p.Price)
-	}
-	if !high && p.Price.Cmp(l.LongSwingStop) > 0 {
+	} else {
 		l.LongSwingStop = new(big.Rat).Set(p.Price)
 	}
 }
