@@ -976,8 +976,8 @@ func (f QuizFilter) Validate() error {
 	return nil
 }
 
-// QuizSummary is one question of a list. It holds nothing of the items but
-// their count.
+// QuizSummary is one question of a list. It includes only the count and any
+// first_hit prices declared as part of the question; keys and outcomes stay out.
 type QuizSummary struct {
 	ID             int64                `json:"id"`
 	CreatedAt      time.Time            `json:"created_at"`

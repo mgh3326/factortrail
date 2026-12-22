@@ -121,8 +121,8 @@ func ratOf(s string) *big.Rat {
 	return r
 }
 
-// BarLookup returns the stored closed bar of symbol and tf that opens at open,
-// as its price range. An empty range means the stored chart holds no such bar.
+// BarLookup returns the stored closed bars of symbol and tf in [from, until),
+// oldest first. Missing or unknown slots are empty bars.
 type BarLookup func(ctx context.Context, symbol, tf string, from, until time.Time) ([]QuizBar, error)
 
 type barLookupKey struct{}
