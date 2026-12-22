@@ -3,6 +3,7 @@ package chartapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"sort"
 	"strings"
@@ -22,6 +23,31 @@ type Series struct {
 // MaxWalkWindows caps the requests one backward walk makes. A 4h walk of 500
 // bars needs about 83 day-long windows, so the cap covers the largest count.
 const MaxWalkWindows = 90
+
+// walkLimit caps the total time one Walk spends across all its windows. It is
+// a package variable so tests can shorten it.
+var walkLimit = 60 * time.Second
+
+// FillError: a window carried an incomplete bucket while the API's fill state
+// said the fill failed. It wraps ErrUnavailable and names the state.
+type FillError struct {
+	State FillState
+}
+
+func (e *FillError) Error() string { return "chart API fill failed: " + string(e.State) }
+
+func (e *FillError) Unwrap() error { return ErrUnavailable }
+
+// fillFailed reports whether a response fill state means the put failed and
+// another try may succeed. Every other state, including none, ok, partial,
+// an empty state and an unknown word, lets the walk continue.
+func fillFailed(s FillState) bool {
+	switch s {
+	case FillTimeout, FillRateLimited, FillBusy, FillErrorState, FillUnavailable:
+		return true
+	}
+	return false
+}
 
 // Route maps a Factortrail symbol (exchange and ticker, as in UPBIT:BTCKRW or
 // BINANCE:BTCUSDT) to its API series. UPBIT serves KRW quotes (Symbol
@@ -105,13 +131,19 @@ type Answer struct {
 // are aligned to step, and the span must fit one request for that timeframe.
 // It returns an Answer for every bucket open in the range.
 func Window(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, error) {
+	out, _, err := window(ctx, src, s, step, from, until)
+	return out, err
+}
+
+// window is Window with the response's fill state.
+func window(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillState, error) {
 	interval, maxSpan, ok := plan(step)
 	if !ok || !from.Before(until) || until.Sub(from) > maxSpan || !from.Truncate(step).Equal(from) || !until.Truncate(step).Equal(until) {
-		return nil, ErrInvalid
+		return nil, "", ErrInvalid
 	}
 	resp, err := src.Bars(ctx, Query{Market: s.Market, Venue: s.Venue, Symbol: s.Symbol, Interval: interval, From: from, To: until})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	out := make(map[time.Time]Answer, int(until.Sub(from)/step))
 	if interval == Interval1d {
@@ -123,7 +155,7 @@ func Window(ctx context.Context, src Source, s Series, step time.Duration, from,
 			bs, ok := byOpen[o]
 			out[o] = fromDay(o, step, bs, ok)
 		}
-		return out, nil
+		return out, resp.Fill, nil
 	}
 	byMinute := make(map[time.Time]BarStatus, len(resp.Bars))
 	for _, bs := range resp.Bars {
@@ -136,7 +168,7 @@ func Window(ctx context.Context, src Source, s Series, step time.Duration, from,
 	for o := from; o.Before(until); o = o.Add(step) {
 		out[o] = fold(o, step, at)
 	}
-	return out, nil
+	return out, resp.Fill, nil
 }
 
 // fromDay answers one daily bar directly.
@@ -277,35 +309,57 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 }
 
 // Walk reads the closed buckets of one timeframe that end at or before cutoff,
-// newest first, a span at a time, until count buckets with prices are found
-// or MaxWalkWindows requests were made. It returns those bars oldest first
-// and the number of incomplete buckets at or after the oldest bar returned
-// (all incomplete buckets when none is returned). A no_trade bucket has no
-// prices and is left out without being counted.
+// newest first, a span at a time, until count buckets with prices are found,
+// MaxWalkWindows requests were made, three windows in a row held no confirmed
+// bucket, or walkLimit passed. A window with an incomplete bucket whose fill
+// state failed ends the walk with a *FillError. It returns the bars oldest
+// first and the number of incomplete buckets at or after the oldest bar
+// returned (all incomplete buckets when none is returned). A no_trade bucket
+// has no prices and is left out without being counted.
 func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff time.Time, count int) ([]Bucket, int, error) {
 	_, maxSpan, ok := plan(step)
 	if !ok {
 		return nil, 0, ErrInvalid
 	}
+	wctx, cancel := context.WithTimeout(ctx, walkLimit)
+	defer cancel()
 	end := cutoff.Add(-step).Truncate(step).Add(step)
 	var (
 		bars       []Bucket
 		incomplete []time.Time
+		quiet      int
 	)
 	for w := 0; w < MaxWalkWindows && len(bars) < count; w++ {
 		from := end.Add(-maxSpan)
-		m, err := Window(ctx, src, s, step, from, end)
+		m, fill, err := walkWindow(wctx, src, s, step, from, end)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, err
+			}
+			if wctx.Err() != nil {
+				return nil, 0, fmt.Errorf("%w: walk exceeded %s", ErrUnavailable, walkLimit)
+			}
 			return nil, 0, err
 		}
+		confirmed, hasIncomplete := false, false
 		for o := end.Add(-step); !o.Before(from); o = o.Add(-step) {
 			a := m[o]
 			switch a.Outcome {
 			case Confirmed:
 				bars = append(bars, a.Bar)
+				confirmed = true
 			case Incomplete:
 				incomplete = append(incomplete, o)
+				hasIncomplete = true
 			}
+		}
+		if hasIncomplete && fillFailed(fill) {
+			return nil, 0, &FillError{State: fill}
+		}
+		if confirmed {
+			quiet = 0
+		} else if quiet++; quiet >= 3 {
+			break
 		}
 		end = from
 	}
@@ -323,4 +377,26 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 		}
 	}
 	return bars, unknown, nil
+}
+
+type windowResult struct {
+	answers map[time.Time]Answer
+	fill    FillState
+	err     error
+}
+
+// walkWindow stops waiting at the walk deadline even when the source ignores
+// its context.
+func walkWindow(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillState, error) {
+	done := make(chan windowResult, 1)
+	go func() {
+		m, fill, err := window(ctx, src, s, step, from, until)
+		done <- windowResult{m, fill, err}
+	}()
+	select {
+	case r := <-done:
+		return r.answers, r.fill, r.err
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
 }
