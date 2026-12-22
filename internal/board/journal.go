@@ -877,6 +877,10 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		entry.Source, entry.SourceRef = ref.Source, ref.Ref
+		// A form without the cost_status field saves no cost confirmation, so a live trade keeps its costs unknown.
+		if entry.Source == "live" && !r.PostForm.Has("cost_status") {
+			entry.CostUnknown = true
+		}
 	}
 	tags, tagErr := s.journal.ListTradeJournalTags(r.Context(), owner)
 	page := journalFormPage{Title: "거래 일지 작성",
@@ -988,9 +992,12 @@ func (s server) journalDetail(w http.ResponseWriter, r *http.Request) {
 	if !r.PostForm.Has("regime") {
 		entry.Regime = current.Regime
 	}
-	// The form uses minutes. Preserve the original timestamp when unchanged.
+	// The form uses minutes. Preserve the original timestamps when unchanged.
 	if in.OpenedText == current.OpenedAt.In(kst).Format(practiceDateTime) {
 		entry.OpenedAt = current.OpenedAt
+	}
+	if current.ClosedAt != nil && in.ClosedText == current.ClosedAt.In(kst).Format(practiceDateTime) {
+		entry.ClosedAt = current.ClosedAt
 	}
 	// A form without the criterion field keeps the recorded one.
 	if !r.PostForm.Has("criterion") {
