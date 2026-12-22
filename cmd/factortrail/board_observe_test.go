@@ -24,6 +24,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/config"
 	"github.com/mgh3326/factortrail/internal/observe"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/boarddata"
 )
 
 // capturedEvents is the fake exporter: a Sentry transport that keeps what
@@ -304,5 +305,61 @@ func TestBoardRequestTransactionCarriesAuthScoringAndRender(t *testing.T) {
 				t.Fatalf("transaction %q carries %q", tx.Transaction, leaked)
 			}
 		}
+	}
+}
+
+func TestBoardStartsWhenMockReadCheckFails(t *testing.T) {
+	// The canceled startup context makes the probe fail without contacting a database.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dsn := "postgresql:///fixture?host=" + t.TempDir()
+	db, err := boarddata.OpenPostgres(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	env := map[string]string{
+		config.EnvAccessTeamDomain: testTeam, config.EnvAccessAUD: testAUD, config.EnvAccessAllowedEmails: testMail,
+		config.EnvScoringBaseURL: "http://127.0.0.1:1", config.EnvScoringReadToken: "synthetic-scoring",
+	}
+	cfg, err := config.Load([]string{"--profile", "board"}, func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AutoTraderReads = "db"
+	cfg.BoardData.PostgresDSN = dsn
+	sink := &capturedEvents{}
+	reports, err := observe.NewErrors(observe.SentryOptions{
+		DSN: "https://synthetic-public-key@sentry.example.invalid/1234", Transport: sink,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	handler, err := newBoardHandler(ctx, cfg, logger, observe.NewMetrics(), reports,
+		boardDataHealth(func(context.Context) error { return nil }, func(context.Context) error { return nil }), db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		if w.Code != http.StatusOK || w.Body.Len() != 0 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("healthz = %d headers=%v body=%q", w.Code, w.Header(), w.Body.String())
+		}
+	}
+	wantErr := "mock read probe could not acquire a connection"
+	if got := logs.String(); strings.Count(got, "board mock read check failed") != 1 || !strings.Contains(got, wantErr) {
+		t.Fatalf("startup logs = %s", got)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.evs) != 1 || len(sink.evs[0].Exception) != 1 || sink.evs[0].Exception[0].Value != wantErr {
+		t.Fatalf("startup events = %+v", sink.evs)
+	}
+	if selected := criterionMock(cfg, db, nil); selected != db {
+		t.Fatalf("criterion source = %T, want the board DB", selected)
 	}
 }

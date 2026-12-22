@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mgh3326/factortrail/internal/criterionresults"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 // The repository CI supplies FACTORTRAIL_TEST_POSTGRES_DSN. This file creates
@@ -361,5 +363,132 @@ func TestMockDBReadersProductionFixtures(t *testing.T) {
 	cappedRaw, _ := json.Marshal(capped)
 	if capped["total"] != nil || len(capped["data"].([]map[string]any)) != 0 || !strings.Contains(string(cappedRaw), `"field":"source.mock_strategy_orders"`) {
 		t.Fatalf("capped source envelope = %s", cappedRaw)
+	}
+}
+
+const snapshotStrategy = "criterion.snapshot.v1"
+
+type snapshotCriteria struct{}
+
+func (snapshotCriteria) ListCriterionVersions(context.Context, string) ([]predictions.CriterionVersion, error) {
+	return []predictions.CriterionVersion{{Version: 1, StrategyID: snapshotStrategy}}, nil
+}
+
+func (snapshotCriteria) ListOwnedTopDownPractice(context.Context, string) ([]predictions.TopDownPracticeRow, error) {
+	return nil, nil
+}
+
+func (snapshotCriteria) ListTradeJournalEntries(context.Context, string) ([]predictions.TradeJournalEntry, error) {
+	return nil, nil
+}
+
+type snapshotTripRecorder struct {
+	mockStore
+	refs map[string]int
+}
+
+func (s snapshotTripRecorder) record(result autotrader.Result) {
+	for _, row := range result["data"].([]map[string]any) {
+		s.refs[row["round_trip_ref"].(string)]++
+	}
+}
+
+func (s snapshotTripRecorder) StrategyTrips(ctx context.Context, params *autotrader.MockRoundTripsParams) (criterionresults.StrategyPage, error) {
+	page, err := s.mockStore.StrategyTrips(ctx, params)
+	if err == nil && page.Missing == criterionresults.MissingNothing {
+		s.record(page.Result)
+	}
+	return page, err
+}
+
+func (s snapshotTripRecorder) MockRoundTrips(ctx context.Context, params *autotrader.MockRoundTripsParams) (autotrader.Result, error) {
+	result, err := s.mockStore.MockRoundTrips(ctx, params)
+	if err == nil {
+		s.record(result)
+	}
+	return result, err
+}
+
+func TestCriterionMockSnapshotWhileEntryFills(t *testing.T) {
+	writer, adminDSN, dbName := mockDBFixture(t)
+	role := mockRole(t, writer, "criterion_snapshot")
+	mustExecMock(t, writer, "GRANT SELECT ON review.mock_strategy_orders TO "+pgx.Identifier{role}.Sanitize())
+	db := mockRolePostgres(t, adminDSN, dbName, role)
+	mustExecMock(t, writer, `INSERT INTO review.mock_strategy_orders
+		(id, strategy_id, venue, account_ref, episode_id, symbol, side, client_order_id, status, opened_at, realized_pnl)
+		SELECT i, 'criterion.snapshot.v1', 'binance_spot_demo', 'paper', i::text, 'SYNUSDT', 'buy', i::text,
+			'closed', '2026-05-04 00:00:00Z'::timestamptz + i * interval '1 second', 1
+		FROM generate_series(1, 501) AS ids(i)`)
+	mustExecMock(t, writer, `INSERT INTO review.mock_strategy_orders
+		(id, strategy_id, venue, account_ref, episode_id, symbol, side, client_order_id, status, opened_at)
+		VALUES (0, 'criterion.snapshot.v1', 'binance_spot_demo', 'paper', 'waiting', 'SYNUSDT', 'buy',
+			'waiting', 'accepted', '2026-05-04 00:00:00Z')`)
+
+	for _, paged := range []bool{false, true} {
+		name := "direct"
+		if paged {
+			name = "paged control"
+		}
+		t.Run(name, func(t *testing.T) {
+			mustExecMock(t, writer, `UPDATE review.mock_strategy_orders
+				SET status = 'accepted', opened_at = '2026-05-04 00:00:00Z' WHERE id = 0`)
+			reads := 0
+			source := snapshotTripRecorder{refs: make(map[string]int), mockStore: mockStore{
+				read: func(ctx context.Context, load func(context.Context, pgx.Tx) error) error {
+					reads++
+					return db.readAT(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						if err := load(ctx, tx); err != nil || reads != 1 {
+							return err
+						}
+						// Move the waiting entry from the beginning to the end
+						// using another connection before the reader commits.
+						mustExecMock(t, writer, `UPDATE review.mock_strategy_orders
+							SET status = 'filled', opened_at = '2026-05-05 00:00:00Z' WHERE id = 0`)
+						var status string
+						if err := tx.QueryRow(ctx, "SELECT status FROM review.mock_strategy_orders WHERE id = 0").Scan(&status); err != nil {
+							t.Fatal(err)
+						}
+						if status != "accepted" {
+							t.Fatalf("open read observed status %q after concurrent commit", status)
+						}
+						return nil
+					})
+				},
+			}}
+			var mock criterionresults.MockSource = source
+			if paged {
+				// Expose just the paged tool, so criterionresults follows its cursors.
+				mock = struct{ criterionresults.MockSource }{source}
+			}
+			result, err := (criterionresults.Reader{Store: snapshotCriteria{}, Mock: mock}).Read(t.Context(),
+				criterionresults.Query{Key: "snapshot", Owner: "fixture@example.test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := result.Versions[0].Mock
+			if got.Status != criterionresults.MockOK || got.Truncated || len(got.Currencies) != 1 || got.Currencies[0].PnL == nil || got.Fills == nil {
+				t.Fatalf("incomplete result: %+v", got)
+			}
+
+			waiting := makeRef("mock_round_trip", snapshotStrategy+"|binance_spot_demo|waiting")
+			if paged {
+				if reads != 2 || source.refs[waiting] != 2 || len(source.refs) != 501 ||
+					got.States["closed"] != 500 || *got.Currencies[0].PnL != "500" {
+					t.Fatalf("paged control: reads=%d distinct=%d waiting=%d result=%+v pnl=%s",
+						reads, len(source.refs), source.refs[waiting], got, *got.Currencies[0].PnL)
+				}
+				return
+			}
+			if reads != 1 || len(source.refs) != 502 || got.States["open"] != 1 || got.States["closed"] != 501 ||
+				*got.Fills != 501 || *got.Currencies[0].PnL != "501" {
+				t.Fatalf("snapshot: reads=%d distinct=%d result=%+v fills=%d pnl=%s",
+					reads, len(source.refs), got, *got.Fills, *got.Currencies[0].PnL)
+			}
+			for ref, count := range source.refs {
+				if count != 1 {
+					t.Errorf("episode %s appeared %d times", ref, count)
+				}
+			}
+		})
 	}
 }
