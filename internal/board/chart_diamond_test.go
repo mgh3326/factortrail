@@ -132,7 +132,7 @@ func TestPracticeDiamondRendersBothExitStrategies(t *testing.T) {
 	}
 	mem.rows = append(mem.rows, predictions.PracticeRow{
 		ID: 1, OwnerEmail: "op@example.com", Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
-		Direction: "bull", CursorAt: source[19].At, Deadline: 4, Top: "130", Bottom: "90", Stop: "90",
+		Direction: "bull", CursorAt: source[19].At, Deadline: 3, Top: "130", Bottom: "90", Stop: "90",
 		Diamond: &predictions.PracticeDiamondAnchors{
 			Start: point(14, "110"), High: point(15, "130"), Low: point(16, "90"),
 			LowerHigh: point(17, "124"), HigherLow: point(18, "100"),
@@ -153,7 +153,7 @@ func TestPracticeDiamondRunnerGapKeepsKnownFullExit(t *testing.T) {
 	}
 	row := predictions.PracticeRow{
 		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
-		Direction: "bull", CursorAt: source[19].At, Deadline: 5,
+		Direction: "bull", CursorAt: source[19].At, Deadline: 4,
 		Diamond: &predictions.PracticeDiamondAnchors{
 			Start: point(14, "110"), High: point(15, "130"), Low: point(16, "90"),
 			LowerHigh: point(17, "124"), HigherLow: point(18, "100"),

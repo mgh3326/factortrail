@@ -200,7 +200,6 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 	if !ok || row.Deadline < 1 || (row.Direction != "bull" && row.Direction != "bear") {
 		return practiceOutcome{Result: practiceEvent{Key: "unavailable"}}
 	}
-	row.CursorAt = row.Diamond.LastAt()
 	start, n, event := practiceWindow(row, bars, cutoff, onDemand)
 	if event.Key != "" {
 		return practiceOutcome{Result: event}
@@ -247,6 +246,11 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 		}
 		boundary := line.PriceAt(bar.At)
 		if entry == nil {
+			// Once the right-hand lines meet there is no pattern left to break.
+			if levels.UpperRight.PriceAt(bar.At).Cmp(levels.LowerRight.PriceAt(bar.At)) <= 0 {
+				out.Result = practiceEvent{"break_unfilled", bar.At}
+				return out
+			}
 			if compare(closePrice, boundary) <= 0 {
 				continue
 			}
@@ -318,7 +322,9 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 			}
 			if touch && v.Retest == "" {
 				switch {
-				case key == "" || open.Cmp(boundary) == 0 || (key == "stopped" && compare(open, boundary) > 0 && compare(boundary, stop) > 0):
+				// From inside, price crosses a boundary below the target before reaching it.
+				case key == "" || open.Cmp(boundary) == 0 || (key == "stopped" && compare(open, boundary) > 0 && compare(boundary, stop) > 0) ||
+					(key == "target_first" && compare(open, boundary) < 0 && compare(boundary, target) < 0):
 					v.Retest = "예"
 				default:
 					v.Retest = "순서 불명"
@@ -355,12 +361,20 @@ func observePracticeDiamond(row predictions.PracticeRow, bars []chartBar, cutoff
 		} else {
 			out.Provisional = n > 0
 		}
-	} else if out.Result.Key != "evaluation_complete" {
-		key := "deadline_exit"
-		if entry == nil {
-			key = "break_unfilled"
+	} else {
+		last := bars[start+n].At
+		for j := range diamond.Variants {
+			if v := &diamond.Variants[j]; entry != nil && !v.InvalidRisk && v.Exit.Key == "" {
+				v.Exit = practiceEventText(practiceEvent{"deadline_exit", last})
+			}
 		}
-		out.Result = practiceEvent{key, bars[start+n].At}
+		if out.Result.Key != "evaluation_complete" {
+			key := "deadline_exit"
+			if entry == nil {
+				key = "break_unfilled"
+			}
+			out.Result = practiceEvent{key, last}
+		}
 	}
 	return out
 }
