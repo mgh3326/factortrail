@@ -226,3 +226,66 @@ func TestJournalSplitZeroQuantityValidatesTargetsAndRefuses(t *testing.T) {
 		})
 	}
 }
+
+func TestJournalSplitZeroQuantityTargetSide(t *testing.T) {
+	const (
+		directionErr = "목표가는 진입가 기준 손절가 반대편에 있어야 합니다."
+		quantityErr  = "손실 한도 안에서 계산할 수 있는 분할 진입 수량이 없습니다."
+	)
+	longLevels := [3]journalSizingLevel{{Price: "4500001", Filled: true}, {Price: "4500002"}}
+	shortLevels := [3]journalSizingLevel{{Price: "4500001", Filled: true}, {Price: "4500002"}}
+	lowUnfilled := [3]journalSizingLevel{{Price: "4500001"}, {Price: "4500002", Filled: true}}
+	highUnfilled := [3]journalSizingLevel{{Price: "4500001", Filled: true}, {Price: "4500002"}}
+	for _, tc := range []struct {
+		name       string
+		stop       string
+		levels     [3]journalSizingLevel
+		filledOnly bool
+		target     string
+		wantErr    string
+	}{
+		{"reported long target below lowest entry", "1", longLevels, false, "0.5", directionErr},
+		{"long target at lowest entry", "1", longLevels, true, "4500001", directionErr},
+		{"long target above lowest entry", "1", longLevels, false, "4500002", quantityErr},
+		{"short target below highest entry", "50000000", shortLevels, false, "4500001", quantityErr},
+		{"short target at highest entry", "50000000", shortLevels, true, "4500002", directionErr},
+		{"short target above highest entry", "50000000", shortLevels, false, "4500003", directionErr},
+		{"long filled-only bound excludes lower unfilled entry", "1", lowUnfilled, true, "4500001.5", directionErr},
+		{"long all entries bound includes lower unfilled entry", "1", lowUnfilled, false, "4500001.5", quantityErr},
+		{"short filled-only bound excludes higher unfilled entry", "50000000", highUnfilled, true, "4500001.5", directionErr},
+		{"short all entries bound includes higher unfilled entry", "50000000", highUnfilled, false, "4500001.5", quantityErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := journalSizingInput{
+				Account: "100", Risk: "5", Stop: tc.stop,
+				Levels: tc.levels, FilledOnly: tc.filledOnly,
+				Targets: [3]journalSizingTarget{{tc.target, "100"}},
+			}
+			got, err := calculateJournalSizing(in)
+			if err == nil || err.Error() != tc.wantErr || got.Quantity != "" || len(got.TargetR) != 0 {
+				t.Errorf("got %+v, %v; want no result and %q", got, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestJournalSplitZeroQuantityErrorOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, price, weight, wantErr string
+	}{
+		{"wrong-side target whose weights do not sum to 100", "0.5", "99", "목표가는 진입가 기준 손절가 반대편에 있어야 합니다."},
+		{"malformed wrong-side target whose weights do not sum to 100", "bad", "99", "목표가와 비중을 함께 양수로 입력하세요."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := journalSizingInput{
+				Account: "100", Risk: "5", Stop: "1",
+				Levels:  [3]journalSizingLevel{{Price: "4500001", Filled: true}, {Price: "4500002"}},
+				Targets: [3]journalSizingTarget{{tc.price, tc.weight}},
+			}
+			_, err := calculateJournalSizing(in)
+			if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("got %v; want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
