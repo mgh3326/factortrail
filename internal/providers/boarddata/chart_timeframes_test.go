@@ -35,7 +35,7 @@ func TestStoredFourAndTwelveHourBars(t *testing.T) {
 		}
 		hours := aggregateStored(q, chartseries.Result{}, rows)
 		chartseries.ApplyUpbitCoverage(hours.Bars, spans)
-		got := foldStored(q, hours).Bars
+		got := foldStored(q, hours, spans, time.Time{}).Bars
 		want := 2
 		if gap {
 			want = 1
@@ -44,7 +44,7 @@ func TestStoredFourAndTwelveHourBars(t *testing.T) {
 			t.Fatalf("gap=%v: 12h bars = %+v", gap, got)
 		}
 	}
-	if hours := aggregateStored(request("1h"), chartseries.Result{}, rows); len(foldStored(request("1h"), hours).Bars) != 24 {
+	if hours := aggregateStored(request("1h"), chartseries.Result{}, rows); len(foldStored(request("1h"), hours, nil, time.Time{}).Bars) != 24 {
 		t.Fatal("1h bars must not be folded")
 	}
 }

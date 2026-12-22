@@ -215,11 +215,7 @@ func (p *Postgres) readChart(ctx context.Context, q chartseries.Request) (charts
 		}
 		return out, err
 	case "crypto":
-		out, err := p.readUpbitChart(ctx, q, load, out)
-		if err != nil {
-			return out, err
-		}
-		return foldStored(q, out), nil
+		return p.readUpbitChart(ctx, q, load, out)
 	default:
 		return out, errors.New("unsupported chart market")
 	}
@@ -237,10 +233,18 @@ func storedChartStep(tf string) time.Duration {
 	}
 }
 
-func aggregateStored(q chartseries.Request, out chartseries.Result, rows []chartseries.Row) chartseries.Result {
-	var cutoff time.Time
+// minuteCutoff is the last loaded minute when the minute read hit its row
+// limit; evidence after it was never loaded.
+func minuteCutoff(rows []chartseries.Row) time.Time {
 	if len(rows) >= chartMinuteLimit {
-		cutoff = rows[len(rows)-1].At
+		return rows[len(rows)-1].At
+	}
+	return time.Time{}
+}
+
+func aggregateStored(q chartseries.Request, out chartseries.Result, rows []chartseries.Row) chartseries.Result {
+	cutoff := minuteCutoff(rows)
+	if !cutoff.IsZero() {
 		out.Reasons = append(out.Reasons, "incomplete_evidence")
 	}
 	bars, unaligned := chartseries.Aggregate(q, rows, storedChartStep(q.TF), nil, cutoff)
@@ -253,9 +257,9 @@ func aggregateStored(q chartseries.Request, out chartseries.Result, rows []chart
 
 // foldStored turns stored 1h bars into 12h bars when 12h was asked for. It
 // runs after collection coverage has said which hours are complete.
-func foldStored(q chartseries.Request, out chartseries.Result) chartseries.Result {
+func foldStored(q chartseries.Request, out chartseries.Result, spans []chartseries.Span, loadedUntil time.Time) chartseries.Result {
 	if q.TF == "12h" {
-		out.Bars = chartseries.FoldCompleteHours(q, out.Bars)
+		out.Bars = chartseries.FoldCompleteHours(q, out.Bars, spans, loadedUntil)
 	}
 	return out
 }
@@ -266,27 +270,69 @@ func (p *Postgres) readUpbitChart(ctx context.Context, q, load chartseries.Reque
 		return out, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := chartRows(ctx, tx, cryptoChartMinuteQuery, load)
+	return readUpbitChartRows(ctx, tx, q, load, out)
+}
+
+// upbitNeedsCoverage reports whether the read must load collection coverage:
+// an incomplete 1h bar, or for a 12h request a UTC 12h window in range that
+// holds a bar and misses one of its twelve hours.
+func upbitNeedsCoverage(q chartseries.Request, bars []chartseries.Bar) bool {
+	if slices.ContainsFunc(bars, func(b chartseries.Bar) bool { return !b.Complete }) {
+		return true
+	}
+	if q.TF != "12h" {
+		return false
+	}
+	type windowKey struct {
+		venue, segment string
+		start          time.Time
+	}
+	windows := map[windowKey]map[time.Time]bool{}
+	for _, b := range bars {
+		if b.At.Minute() != 0 || b.At.Second() != 0 || b.At.Nanosecond() != 0 {
+			continue
+		}
+		start := b.At.UTC().Truncate(12 * time.Hour)
+		if start.Before(q.From) || !start.Before(q.Until) || start.Add(12*time.Hour).After(q.AsOf) {
+			continue
+		}
+		key := windowKey{b.Venue, b.Segment, start}
+		if windows[key] == nil {
+			windows[key] = map[time.Time]bool{}
+		}
+		windows[key][b.At.UTC()] = true
+	}
+	for _, seen := range windows {
+		if len(seen) < 12 {
+			return true
+		}
+	}
+	return false
+}
+
+func readUpbitChartRows(ctx context.Context, db chartQuerier, q, load chartseries.Request, out chartseries.Result) (chartseries.Result, error) {
+	rows, err := chartRows(ctx, db, cryptoChartMinuteQuery, load)
 	if err != nil {
 		return out, err
 	}
 	out = aggregateStored(q, out, rows)
-	if !slices.ContainsFunc(out.Bars, func(b chartseries.Bar) bool { return !b.Complete }) {
-		return out, nil
+	var spans []chartseries.Span
+	if upbitNeedsCoverage(q, out.Bars) {
+		spans, err = chartCoverage(ctx, db, load)
+		if err != nil {
+			// The candle rows already loaded are safe to show as partial when
+			// coverage cannot be read, including before hk 8910 is applied.
+			out.Reasons = append(out.Reasons, "coverage_unavailable")
+			spans = nil
+		} else {
+			chartseries.ApplyUpbitCoverage(out.Bars, spans)
+		}
 	}
-	spans, err := chartCoverage(ctx, tx, load)
-	if err != nil {
-		// The candle rows already loaded are safe to show as partial when
-		// coverage cannot be read, including before hk 8910 is applied.
-		out.Reasons = append(out.Reasons, "coverage_unavailable")
-		return out, nil
-	}
-	chartseries.ApplyUpbitCoverage(out.Bars, spans)
-	return out, nil
+	return foldStored(q, out, spans, minuteCutoff(rows)), nil
 }
 
-func chartCoverage(ctx context.Context, tx pgx.Tx, q chartseries.Request) ([]chartseries.Span, error) {
-	rows, err := tx.Query(ctx, chartCryptoCoverageQuery, q.Symbol, q.From, q.Until, q.AsOf)
+func chartCoverage(ctx context.Context, db chartQuerier, q chartseries.Request) ([]chartseries.Span, error) {
+	rows, err := db.Query(ctx, chartCryptoCoverageQuery, q.Symbol, q.From, q.Until, q.AsOf)
 	if err != nil {
 		return nil, err
 	}

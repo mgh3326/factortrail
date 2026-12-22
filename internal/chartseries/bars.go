@@ -236,15 +236,22 @@ func stockGapCovered(b *bucket, covered []Span, next time.Time) bool {
 
 // FoldCompleteHours folds aligned, complete one-hour bars into UTC 00:00/12:00
 // buckets. A bucket exists only when all twelve hours are present and complete;
-// anything less is dropped rather than drawn as a partial 12h bar.
-func FoldCompleteHours(q Request, hours []Bar) []Bar {
+// anything less is dropped rather than drawn as a partial 12h bar. For upbit,
+// an hour with no bar that collection coverage proves empty counts toward
+// completeness and adds nothing to OHLCV, as long as the hour ends no later
+// than loadedUntil (zero means every loaded minute is known).
+func FoldCompleteHours(q Request, hours []Bar, coverage []Span, loadedUntil time.Time) []Bar {
 	const step = 12 * time.Hour
 	ordered := append([]Bar(nil), hours...)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].At.Before(ordered[j].At) })
-	groups := make(map[bucketKey]*bucket)
+	spans := Union(append([]Span(nil), coverage...))
+	type foldGroup struct {
+		*bucket
+		occupied map[time.Time]bool
+	}
+	groups := make(map[bucketKey]*foldGroup)
 	for _, hour := range ordered {
-		if !hour.Complete || hour.At.Minute() != 0 || hour.At.Second() != 0 || hour.At.Nanosecond() != 0 ||
-			!hour.End.Equal(hour.At.Add(time.Hour)) || !prices(hour.Row) {
+		if hour.At.Minute() != 0 || hour.At.Second() != 0 || hour.At.Nanosecond() != 0 {
 			continue
 		}
 		start := hour.At.UTC().Truncate(step)
@@ -253,28 +260,51 @@ func FoldCompleteHours(q Request, hours []Bar) []Bar {
 			continue
 		}
 		key := bucketKey{seriesKey{hour.Venue, hour.Segment}, start}
-		b := groups[key]
-		if b == nil {
-			b = &bucket{Bar: Bar{Row: Row{At: start, Open: hour.Open, Venue: hour.Venue, Segment: hour.Segment, Source: hour.Source},
-				End: end, Expected: 12}}
-			groups[key] = b
+		g := groups[key]
+		if g == nil {
+			g = &foldGroup{bucket: &bucket{Bar: Bar{Row: Row{At: start, Venue: hour.Venue, Segment: hour.Segment}, End: end, Expected: 12}},
+				occupied: map[time.Time]bool{}}
+			groups[key] = g
 		}
-		b.add(hour.Row)
-	}
-	out := make([]Bar, 0, len(groups))
-	for _, b := range groups {
-		if b.Present != 12 {
+		g.occupied[hour.At.UTC()] = true
+		if !hour.Complete || !hour.End.Equal(hour.At.Add(time.Hour)) || !prices(hour.Row) {
 			continue
 		}
-		b.Volume = b.volume.text()
+		if g.Present == 0 {
+			g.Open, g.Source = hour.Open, hour.Source
+		}
+		g.add(hour.Row)
+	}
+	out := make([]Bar, 0, len(groups))
+	for _, g := range groups {
+		if g.Present == 0 {
+			continue
+		}
+		present := g.Present
+		if g.Venue == "upbit" {
+			for k := range 12 {
+				at := g.At.Add(time.Duration(k) * time.Hour)
+				until := at.Add(time.Hour)
+				if g.occupied[at] || (!loadedUntil.IsZero() && until.After(loadedUntil)) {
+					continue
+				}
+				if covers(spans, at, until) {
+					present++
+				}
+			}
+		}
+		if present != 12 {
+			continue
+		}
+		g.Volume = g.volume.text()
 		if q.Market != "crypto" {
-			b.Value = b.value.text()
+			g.Value = g.value.text()
 		}
-		if b.Mixed {
-			b.Source = ""
+		if g.Mixed {
+			g.Source = ""
 		}
-		b.Complete = true
-		out = append(out, b.Bar)
+		g.Complete = true
+		out = append(out, g.Bar)
 	}
 	orderBars(out)
 	return out
