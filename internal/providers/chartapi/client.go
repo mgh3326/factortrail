@@ -59,9 +59,12 @@ var (
 )
 
 // Query names one series and a range. From is inclusive, To exclusive.
+// Session is empty for the venue's regular series and "pre" or "post" for a
+// US premarket or aftermarket series.
 type Query struct {
 	Market   string
 	Venue    string
+	Session  string
 	Symbol   string
 	Interval Interval
 	From     time.Time
@@ -139,6 +142,9 @@ func (c *Client) Bars(ctx context.Context, q Query) (Response, error) {
 	v := url.Values{}
 	v.Set("market", q.Market)
 	v.Set("venue", q.Venue)
+	if q.Session != "" {
+		v.Set("session", q.Session)
+	}
 	v.Set("symbol", q.Symbol)
 	v.Set("interval", string(q.Interval))
 	v.Set("from", q.From.UTC().Format(time.RFC3339))

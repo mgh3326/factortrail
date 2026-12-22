@@ -193,10 +193,12 @@ func segmentBounds(market, segment string, at time.Time) (time.Time, time.Time) 
 		}
 	} else if market == "us" {
 		if segment == "US_DAY" {
-			// The day-market windows are listed in a calendar; the listed
-			// windows run 10:00–18:00 KST (fillwire usminute calendar).
-			day := at.In(seoul)
-			return clock(day, 10*60, seoul), clock(day, 18*60, seoul)
+			// The day-market window is 20:00 ET on D-1 to 04:00 ET on D for
+			// the KST date D of at: 10:00–18:00 KST in standard time and
+			// 09:00–17:00 KST in daylight time.
+			year, month, day := at.In(seoul).Date()
+			return time.Date(year, month, day-1, 20, 0, 0, 0, eastern),
+				time.Date(year, month, day, 4, 0, 0, 0, eastern)
 		}
 		day := at.In(eastern)
 		close := regularClose(market, day)

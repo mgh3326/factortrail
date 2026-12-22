@@ -116,6 +116,9 @@ func TestFillwireKRAsksKRXAndNTX(t *testing.T) {
 		From: at("2026-12-09T20:00:00Z"), Until: at("2026-12-10T10:00:00Z"), AsOf: at("2026-12-10T10:00:00Z")}
 	var venues []string
 	src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
+		if query.Session != "" {
+			t.Errorf("KR query sent session %q", query.Session)
+		}
 		venues = append(venues, query.Venue)
 		switch query.Venue {
 		case "KRX":
@@ -158,26 +161,34 @@ func TestFillwireKRAsksKRXAndNTX(t *testing.T) {
 	}
 }
 
-// A US minute read asks chart-api for the listing venue and its KIS
-// day-market code (NYSE→BAY); the day-market bars carry US_DAY.
-func TestFillwireUSAsksListingAndDayVenue(t *testing.T) {
+// A US minute read asks chart-api for four series: the listing venue regular,
+// its pre and post sessions, and its KIS day-market code (NYSE→BAY). The day
+// bars carry US_DAY and bars outside a pre or post session window are dropped.
+func TestFillwireUSAsksListingSessionsAndDayVenue(t *testing.T) {
+	pre := at("2026-12-10T13:00:00Z")     // 08:00 ET, premarket
 	regular := at("2026-12-10T15:00:00Z") // 10:00 ET, regular session
+	post := at("2026-12-10T22:00:00Z")    // 17:00 ET, aftermarket
 	day := at("2026-12-10T02:00:00Z")     // 11:00 KST, inside the day window
 	q := Request{Market: "us", Symbol: "F", TF: "1h",
-		From: at("2026-12-10T00:00:00Z"), Until: at("2026-12-10T18:00:00Z"), AsOf: at("2026-12-10T18:00:00Z")}
-	var venues []string
+		From: at("2026-12-10T00:00:00Z"), Until: at("2026-12-11T00:00:00Z"), AsOf: at("2026-12-11T00:00:00Z")}
+	type asked struct{ venue, session string }
+	var series []asked
 	src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
-		venues = append(venues, query.Venue)
-		switch query.Venue {
-		case "NYSE":
+		series = append(series, asked{query.Venue, query.Session})
+		switch {
+		case query.Venue == "NYSE" && query.Session == "":
 			return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(regular, "10")}}, nil
-		case "BAY":
-			return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(day, "9")}}, nil
+		case query.Venue == "NYSE" && query.Session == "pre":
+			return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(pre, "9"), minuteBar(regular, "99")}}, nil
+		case query.Venue == "NYSE" && query.Session == "post":
+			return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(post, "8"), minuteBar(pre, "77")}}, nil
+		case query.Venue == "BAY" && query.Session == "":
+			return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(day, "7")}}, nil
 		}
-		t.Errorf("unexpected venue %q", query.Venue)
+		t.Errorf("unexpected series %q/%q", query.Venue, query.Session)
 		return chartapi.Response{}, nil
 	}), Stored: storedFunc(func(context.Context, Request) (Result, error) {
-		t.Error("stored source called while every venue answered")
+		t.Error("stored source called while every series answered")
 		return Result{}, errors.New("unexpected stored read")
 	}), Listing: listingFunc(func(_ context.Context, symbol string) (string, error) {
 		if symbol != "F" {
@@ -189,18 +200,123 @@ func TestFillwireUSAsksListingAndDayVenue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	got := map[string]bool{}
-	for _, v := range venues {
-		got[v] = true
+	want := []asked{{"NYSE", ""}, {"NYSE", "pre"}, {"NYSE", "post"}, {"BAY", ""}}
+	if len(series) != len(want) {
+		t.Fatalf("queried series %v, want %v", series, want)
 	}
-	if !got["NYSE"] || !got["BAY"] || len(venues) != 2 {
-		t.Fatalf("queried venues %v, want NYSE and BAY once each", venues)
+	for _, w := range want {
+		found := 0
+		for _, s := range series {
+			if s == w {
+				found++
+			}
+		}
+		if found != 1 {
+			t.Fatalf("queried series %v, want %v once each", series, want)
+		}
+	}
+	if len(out.Bars) != 4 {
+		t.Fatalf("bars = %+v, want four session bars", out.Bars)
+	}
+	for _, tc := range []struct {
+		venue, segment string
+		at             time.Time
+		close          string
+	}{
+		{"NYSE", "US_PRE", pre, "9"},
+		{"NYSE", "US_REGULAR", at("2026-12-10T14:30:00Z"), "10"},
+		{"NYSE", "US_POST", post, "8"},
+		{"BAY", "US_DAY", day, "7"},
+	} {
+		bar := barAt(out.Bars, tc.venue, tc.segment, tc.at)
+		if bar == nil || bar.Close != tc.close {
+			t.Errorf("no %s %s bar at %s close %s: %+v", tc.venue, tc.segment, tc.at, tc.close, out.Bars)
+		}
+	}
+}
+
+// A US 1d read asks only the listing venue, without a session.
+func TestFillwireUSDailyAsksListingVenueWithoutSession(t *testing.T) {
+	start := at("2026-12-10T00:00:00Z")
+	q := Request{Market: "us", Symbol: "F", TF: "1d",
+		From: start, Until: start.Add(24 * time.Hour), AsOf: start.Add(24 * time.Hour)}
+	var asked []chartapi.Query
+	src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
+		asked = append(asked, query)
+		return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(start, "10")}}, nil
+	}), Stored: storedFunc(func(context.Context, Request) (Result, error) {
+		t.Error("stored source called while the listing venue answered")
+		return Result{}, errors.New("unexpected stored read")
+	}), Listing: listingFunc(func(context.Context, string) (string, error) { return "NYSE", nil })}
+	out, err := src.ReadChart(context.Background(), q)
+	if err != nil || len(out.Bars) != 1 {
+		t.Fatalf("bars = %+v, err = %v", out.Bars, err)
+	}
+	if len(asked) != 1 || asked[0].Venue != "NYSE" || asked[0].Session != "" || asked[0].Interval != chartapi.Interval1d {
+		t.Fatalf("queries = %+v", asked)
+	}
+}
+
+// A US regular read replaces only stored US_REGULAR bars; a pre read that
+// fails and a post read that comes back empty keep their stored bars.
+func TestFillwireUSPreAndPostSessionsMergeIndependently(t *testing.T) {
+	regular := at("2026-12-10T15:00:00Z")
+	day := at("2026-12-10T02:00:00Z")
+	stored := []Bar{
+		{Row: Row{At: at("2026-12-10T13:00:00Z"), Venue: "NYSE", Segment: "US_PRE",
+			Open: "1", High: "1", Low: "1", Close: "1"}, End: at("2026-12-10T14:00:00Z"), Complete: true},
+		{Row: Row{At: at("2026-12-10T14:30:00Z"), Venue: "NYSE", Segment: "US_REGULAR",
+			Open: "2", High: "2", Low: "2", Close: "2"}, End: at("2026-12-10T15:30:00Z"), Complete: true},
+		{Row: Row{At: at("2026-12-10T22:00:00Z"), Venue: "NYSE", Segment: "US_POST",
+			Open: "3", High: "3", Low: "3", Close: "3"}, End: at("2026-12-10T23:00:00Z"), Complete: true},
+	}
+	q := Request{Market: "us", Symbol: "F", TF: "1h",
+		From: at("2026-12-10T00:00:00Z"), Until: at("2026-12-11T00:00:00Z"), AsOf: at("2026-12-11T00:00:00Z")}
+	storedReads := 0
+	src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
+		switch {
+		case query.Venue == "NYSE" && query.Session == "":
+			return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(regular, "10")}}, nil
+		case query.Venue == "NYSE" && query.Session == "pre":
+			return chartapi.Response{}, chartapi.ErrUnavailable
+		case query.Venue == "NYSE" && query.Session == "post":
+			return chartapi.Response{}, nil
+		case query.Venue == "BAY" && query.Session == "":
+			return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(day, "7")}}, nil
+		}
+		t.Errorf("unexpected series %q/%q", query.Venue, query.Session)
+		return chartapi.Response{}, nil
+	}), Stored: storedFunc(func(context.Context, Request) (Result, error) {
+		storedReads++
+		return Result{Source: Database, Bars: stored}, nil
+	}), Listing: listingFunc(func(context.Context, string) (string, error) { return "NYSE", nil })}
+	out, err := src.ReadChart(context.Background(), q)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if storedReads != 1 {
+		t.Fatalf("stored reads = %d, want 1", storedReads)
+	}
+	var regularCount int
+	for _, b := range out.Bars {
+		if b.Venue == "NYSE" && b.Segment == "US_REGULAR" {
+			regularCount++
+			if b.Close != "10" {
+				t.Errorf("US_REGULAR bar is not the API's: %+v", b)
+			}
+		}
+	}
+	if regularCount != 1 {
+		t.Fatalf("US_REGULAR bars = %d, want the API's bar once: %+v", regularCount, out.Bars)
+	}
+	if barAt(out.Bars, "NYSE", "US_PRE", at("2026-12-10T13:00:00Z")) == nil {
+		t.Errorf("stored US_PRE bar lost: %+v", out.Bars)
+	}
+	if barAt(out.Bars, "NYSE", "US_POST", at("2026-12-10T22:00:00Z")) == nil {
+		t.Errorf("stored US_POST bar lost: %+v", out.Bars)
 	}
 	if barAt(out.Bars, "NYSE", "US_REGULAR", at("2026-12-10T14:30:00Z")) == nil {
-		t.Errorf("no US_REGULAR bar at 10:00 ET: %+v", out.Bars)
-	}
-	if barAt(out.Bars, "BAY", "US_DAY", at("2026-12-10T02:00:00Z")) == nil {
-		t.Errorf("no US_DAY bar at 11:00 KST: %+v", out.Bars)
+		t.Errorf("API US_REGULAR bar missing: %+v", out.Bars)
 	}
 }
 
@@ -246,6 +362,9 @@ func TestFillwireCryptoAsksUpbitOnly(t *testing.T) {
 		From: start, Until: start.Add(6 * time.Hour), AsOf: start.Add(6 * time.Hour)}
 	var venues []string
 	src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
+		if query.Session != "" {
+			t.Errorf("crypto query sent session %q", query.Session)
+		}
 		venues = append(venues, query.Venue)
 		return chartapi.Response{Bars: []chartapi.BarStatus{minuteBar(start, "1")}}, nil
 	}), Stored: storedFunc(func(context.Context, Request) (Result, error) {

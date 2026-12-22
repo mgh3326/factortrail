@@ -28,21 +28,33 @@ type Readers struct {
 // apiBudget bounds one whole chart-api read.
 const apiBudget = 8 * time.Second
 
-// venuePlan is one chart-api venue of a read and the session_segment the
+// venuePlan is one chart-api series of a read and the session_segment the
 // stored reader would set on each of its bars (nil leaves Segment empty).
 type venuePlan struct {
 	venue   string
+	session string
 	segment func(at time.Time) string
+}
+
+// seriesRef identifies one chart-api series: a venue and its session.
+type seriesRef struct {
+	venue, session string
 }
 
 // usDayVenue maps a listing venue to the KIS day-market code fillwire serves
 // for it (fillwire internal/marketminute/daymarket.go).
 var usDayVenue = map[string]string{"NASD": "BAQ", "NYSE": "BAY", "AMEX": "BAA"}
 
-// usPrePostVenues is the switch point for hk 8994: once fillwire serves US
-// premarket/aftermarket minutes, return the venue codes carrying them for the
-// listing here and the read starts asking for them with no other change.
-func usPrePostVenues(listing string) []string { return nil }
+// usSessionSegment labels a pre or post read's bar only when the stored
+// calendar puts it in that session's window; other bars are ignored.
+func usSessionSegment(venue, segment string) func(time.Time) string {
+	return func(at time.Time) string {
+		if storedSegment("us", venue, at) == segment {
+			return segment
+		}
+		return ""
+	}
+}
 
 func (r Readers) ReadChart(ctx context.Context, q Request) (Result, error) {
 	if r.API == nil {
@@ -59,6 +71,19 @@ func (r Readers) ReadChart(ctx context.Context, q Request) (Result, error) {
 	waiting.End()
 	cancel()
 	return r.answer(read, func() (Result, error) { return r.timedStored(ctx, q) })
+}
+
+// storedSeriesRef maps a stored bar back to the chart-api series it belongs
+// to: US pre and post bars carry their session, every other bar its venue alone.
+func storedSeriesRef(b Bar) seriesRef {
+	switch b.Segment {
+	case "US_PRE":
+		return seriesRef{venue: b.Venue, session: "pre"}
+	case "US_POST":
+		return seriesRef{venue: b.Venue, session: "post"}
+	default:
+		return seriesRef{venue: b.Venue}
+	}
 }
 
 // answer joins what the chart API served with the stored series it still owes.
@@ -107,7 +132,7 @@ func (r Readers) answer(read fillwireRead, storedSeries func() (Result, error)) 
 	}
 	merged := read.bars
 	for _, b := range stored.Bars {
-		if !read.served[b.Venue] {
+		if !read.served[storedSeriesRef(b)] {
 			merged = append(merged, b)
 		}
 	}
@@ -220,12 +245,12 @@ func (r Readers) storedChart(ctx context.Context, q Request) (Result, error) {
 }
 
 // fillwireRead is the chart-api half of a chart read: bars the API served per
-// venue, which planned venues are still owed a stored answer, and err only
-// when every venue's read failed.
+// series (venue and session), which planned series are still owed a stored
+// answer, and err only when every series' read failed.
 type fillwireRead struct {
 	bars         []Bar
-	served       map[string]bool
-	missing      map[string]bool
+	served       map[seriesRef]bool
+	missing      map[seriesRef]bool
 	err          error
 	completeOnly bool
 }
@@ -298,11 +323,9 @@ func (r Readers) fillwirePlan(ctx context.Context, q Request) ([]venuePlan, erro
 		}
 		plans := []venuePlan{
 			{venue: venue, segment: func(at time.Time) string { return storedSegment("us", venue, at) }},
+			{venue: venue, session: "pre", segment: usSessionSegment(venue, "US_PRE")},
+			{venue: venue, session: "post", segment: usSessionSegment(venue, "US_POST")},
 			{venue: usDayVenue[venue], segment: usDaySegment},
-		}
-		for _, extra := range usPrePostVenues(venue) {
-			plans = append(plans, venuePlan{venue: extra,
-				segment: func(at time.Time) string { return storedSegment("us", extra, at) }})
 		}
 		return plans, nil
 	case "crypto":
@@ -313,7 +336,7 @@ func (r Readers) fillwirePlan(ctx context.Context, q Request) ([]venuePlan, erro
 }
 
 func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
-	read := fillwireRead{served: map[string]bool{}, missing: map[string]bool{}, completeOnly: q.CompleteOnly}
+	read := fillwireRead{served: map[seriesRef]bool{}, missing: map[seriesRef]bool{}, completeOnly: q.CompleteOnly}
 	plans, err := r.fillwirePlan(ctx, q)
 	if err != nil {
 		read.err = err
@@ -344,13 +367,14 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 				to = until
 			}
 			reads[i].queries = append(reads[i].queries, chartapi.Query{
-				Market: q.Market, Venue: plan.venue, Symbol: q.Symbol, Interval: interval, From: from, To: to})
+				Market: q.Market, Venue: plan.venue, Session: plan.session, Symbol: q.Symbol,
+				Interval: interval, From: from, To: to})
 			from = to
 		}
 		reads[i].plan = plan
 		reads[i].resps = make([]chartapi.Response, len(reads[i].queries))
 		reads[i].errs = make([]error, len(reads[i].queries))
-		read.missing[plan.venue] = true
+		read.missing[seriesRef{venue: plan.venue, session: plan.session}] = true
 	}
 	// Try one window per venue before scheduling the rest, so an unsupported
 	// series costs one request regardless of its time span.
@@ -400,13 +424,14 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 			}
 		}
 	}
-	rowsByVenue := map[string][]Row{}
-	coverage := map[string][]Span{}
+	rowsBySeries := map[seriesRef][]Row{}
+	coverage := map[seriesRef][]Span{}
 	for i := range reads {
 		vr := &reads[i]
 		if vr.failed {
 			continue
 		}
+		series := seriesRef{venue: vr.plan.venue, session: vr.plan.session}
 		for j, resp := range vr.resps {
 			if vr.errs[j] != nil {
 				continue
@@ -428,18 +453,18 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 					row := Row{At: b.Time, Venue: vr.plan.venue, Segment: segment, Open: b.Bar.Open,
 						High: b.Bar.High, Low: b.Bar.Low, Close: b.Bar.Close, Volume: b.Bar.Volume}
 					if prices(row) {
-						rowsByVenue[vr.plan.venue] = append(rowsByVenue[vr.plan.venue], row)
+						rowsBySeries[series] = append(rowsBySeries[series], row)
 						if interval == chartapi.Interval1m && vr.plan.venue == "upbit" {
-							coverage[vr.plan.venue] = append(coverage[vr.plan.venue], Span{b.Time, b.Time.Add(time.Minute)})
+							coverage[series] = append(coverage[series], Span{b.Time, b.Time.Add(time.Minute)})
 						}
 					}
 				case b.Status == chartapi.StatusNoTrade && interval == chartapi.Interval1m:
-					coverage[vr.plan.venue] = append(coverage[vr.plan.venue], Span{b.Time, b.Time.Add(time.Minute)})
+					coverage[series] = append(coverage[series], Span{b.Time, b.Time.Add(time.Minute)})
 				}
 			}
 		}
 	}
-	for venue, rows := range rowsByVenue {
+	for series, rows := range rowsBySeries {
 		var bars []Bar
 		if interval == chartapi.Interval1d {
 			bars = Daily(q, rows)
@@ -451,9 +476,9 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 			case "4h":
 				step = 4 * time.Hour
 			}
-			bars, _ = Aggregate(q, rows, step, coverage[venue], time.Time{})
+			bars, _ = Aggregate(q, rows, step, coverage[series], time.Time{})
 			if q.TF == "12h" {
-				bars = FoldCompleteHours(q, bars, coverage[venue], time.Time{})
+				bars = FoldCompleteHours(q, bars, coverage[series], time.Time{})
 			}
 		}
 		if q.CompleteOnly {
@@ -461,8 +486,8 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 		}
 		if len(bars) != 0 {
 			read.bars = append(read.bars, bars...)
-			read.served[venue] = true
-			delete(read.missing, venue)
+			read.served[series] = true
+			delete(read.missing, series)
 		}
 	}
 	orderBars(read.bars)
