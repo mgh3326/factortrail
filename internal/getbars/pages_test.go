@@ -82,7 +82,7 @@ func TestReadUpbitDiscardsEarlierPagesOnCutOrFailure(t *testing.T) {
 				}
 				return tc.page, tc.send
 			})
-			rows, err := ReadUpbit(ctx, read, "KRW-BTC", "1h", day, day, nil)
+			rows, _, err := ReadUpbit(ctx, read, "KRW-BTC", "1h", day, day)
 			if rows != nil || !errors.Is(err, tc.want) {
 				t.Fatalf("read = %v, %v, want no rows and %v", rows, err, tc.want)
 			}
@@ -118,8 +118,43 @@ func TestReadUpbitFiltersHTTPVenues(t *testing.T) {
 			{Time: open, Venue: &venueUpbit}, {Time: open, Venue: &venueBinance}, {Time: open.Add(time.Hour), Venue: &venueBinance},
 		}}, nil
 	})
-	rows, err := ReadUpbit(context.Background(), fixture, "KRW-BTC", "1h", open, open, nil)
+	rows, _, err := ReadUpbit(context.Background(), fixture, "KRW-BTC", "1h", open, open)
 	if err != nil || len(rows) != 1 || rows[0].Venue == nil || *rows[0].Venue != "upbit" {
 		t.Fatalf("Upbit rows = %+v, %v", rows, err)
+	}
+}
+
+func TestReadUpbitReportsUnattributedOpens(t *testing.T) {
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	confirmedLater, unnamed, other := day, day.Add(time.Hour), day.Add(2*time.Hour)
+	upbit, binance, empty := "upbit", "binance", ""
+	for _, tc := range []struct {
+		name string
+		cut  bool
+	}{{name: "complete"}, {name: "cut", cut: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := testBarReader(func(_ context.Context, q *autotrader.GetBarsParams) (autotrader.Result, error) {
+				if q.Cursor == nil {
+					return autotrader.Result{"data": []autotrader.BarRow{
+						{Time: confirmedLater}, {Time: unnamed, Venue: &empty}, {Time: other, Venue: &binance},
+					}, "next_cursor": "next"}, nil
+				}
+				result := autotrader.Result{"data": []autotrader.BarRow{{Time: confirmedLater, Venue: &upbit}}}
+				if tc.cut {
+					result["unknowns"] = []autotrader.MinutesUnknown{{Field: "data", Reason: "incomplete_evidence"}}
+				}
+				return result, nil
+			})
+			rows, unattributed, err := ReadUpbit(context.Background(), read, "KRW-BTC", "1h", day, day)
+			if tc.cut {
+				if !errors.Is(err, ErrIncomplete) || rows != nil || unattributed != nil {
+					t.Fatalf("cut window = %v, %v, %v", rows, unattributed, err)
+				}
+				return
+			}
+			if err != nil || len(rows) != 1 || !rows[0].Time.Equal(confirmedLater) || len(unattributed) != 1 || !unattributed[unnamed] {
+				t.Fatalf("read = %+v, %v, %v", rows, unattributed, err)
+			}
+		})
 	}
 }

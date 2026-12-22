@@ -17,7 +17,6 @@ var (
 	ErrPageLimit  = errors.New("stored bar read exceeded the page limit")
 	errEnvelope   = errors.New("invalid stored bar envelope")
 	errData       = errors.New("stored bar data unavailable")
-	errVenue      = errors.New("stored bar venue unavailable")
 )
 
 // WindowDays bounds inclusive date ranges below the source row caps, even
@@ -41,9 +40,10 @@ type UpbitRow struct {
 
 // ReadUpbit reads every page of one date window. A cut or failed page
 // invalidates all rows in the window, including rows from earlier pages.
-// An unattributed row at a required open is unresolved unless a page also
-// supplies a confirmed Upbit row at that open. A nil predicate requires none.
-func ReadUpbit(ctx context.Context, reader autotrader.StoredBarReader, symbol, tf string, from, to time.Time, required func(time.Time) bool) ([]UpbitRow, error) {
+// unattributed holds the opens that have a row with no venue and no confirmed
+// Upbit row on any page: the window cannot tell whether Upbit has a candle
+// there, and the caller decides what that means.
+func ReadUpbit(ctx context.Context, reader autotrader.StoredBarReader, symbol, tf string, from, to time.Time) (rows []UpbitRow, unattributed map[time.Time]bool, err error) {
 	market := autotrader.GetBarsParamsMarket("crypto")
 	maxPages := 8
 	if tf == "1m" {
@@ -55,12 +55,10 @@ func ReadUpbit(ctx context.Context, reader autotrader.StoredBarReader, symbol, t
 	}); ok {
 		read, maxPages = direct.readUpbitWindow, 1
 	}
-	var rows []UpbitRow
 	var cursor *string
-	var unattributed map[time.Time]bool
 	for page := 0; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		limit := maxLimit
 		result, err := read(ctx, &autotrader.GetBarsParams{
@@ -68,42 +66,34 @@ func ReadUpbit(ctx context.Context, reader autotrader.StoredBarReader, symbol, t
 			From: openapi_types.Date{Time: from}, To: openapi_types.Date{Time: to},
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		data, next, err := decodePage(result)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, row := range data {
 			if row.Venue == nil || *row.Venue == "" {
-				open := row.Time.UTC()
-				if required != nil && required(open) {
-					if unattributed == nil {
-						unattributed = make(map[time.Time]bool)
-					}
-					unattributed[open] = true
+				if unattributed == nil {
+					unattributed = make(map[time.Time]bool)
 				}
+				unattributed[row.Time.UTC()] = true
 			} else if strings.EqualFold(*row.Venue, "upbit") {
 				rows = append(rows, row)
 			}
 		}
 		if next == nil || *next == "" {
-			if len(unattributed) > 0 {
-				for _, row := range rows {
-					delete(unattributed, row.Time.UTC())
-				}
-				if len(unattributed) > 0 {
-					return nil, errVenue
-				}
+			for _, row := range rows {
+				delete(unattributed, row.Time.UTC())
 			}
-			return rows, nil
+			return rows, unattributed, nil
 		}
 		cursor = next
 	}
-	return nil, ErrPageLimit
+	return nil, nil, ErrPageLimit
 }
 
 func decodePage(result autotrader.Result) ([]UpbitRow, *string, error) {

@@ -427,7 +427,7 @@ func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandle
 	if now := nowFunc().UTC(); now.Before(cutoff) {
 		cutoff = now
 	}
-	found, missingOHLC, err := storedUpbitBars(ctx, retro, atSymbol, tf, step, cutoff, count)
+	found, missingOHLC, unattributed, err := readStoredUpbitBars(ctx, retro, atSymbol, tf, step, cutoff, count)
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -435,8 +435,21 @@ func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandle
 	end := cutoff.Truncate(step)
 	start := end.Add(-time.Duration(count) * step)
 	coveredFrom, fillErr := upbit.fill(ctx, atSymbol, tf, step, start, end, count, found)
+	// An unattributed open stays unresolved unless the public read supplied its
+	// candle or covered it without one.
+	unresolved := 0
+	for open := range unattributed {
+		if _, known := found[open]; !known && (coveredFrom.IsZero() || open.Before(coveredFrom)) {
+			unresolved++
+		}
+	}
 	bars := newestChartBars(found, count)
 	if len(bars) == 0 {
+		if unresolved > 0 {
+			// Not errNoUpbitBars: chart_structure_until goes on without a daily
+			// series that has no bars.
+			return nil, 0, "", toolErr(codeUpstream, "AT bars could not be read")
+		}
 		return nil, 0, "", errNoUpbitBars
 	}
 
@@ -445,7 +458,7 @@ func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandle
 		note = "Upbit public candles could not be read; some candle history may be missing"
 		if coveredFrom.IsZero() {
 			note = "Upbit public candles could not be read; only stored bars are available"
-			unknown := 0
+			unknown := unresolved
 			for open := range missingOHLC {
 				if _, known := found[open]; !known && !open.Before(bars[0].OpenAt) {
 					unknown++
@@ -469,13 +482,28 @@ func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandle
 	return bars, unknown, note, nil
 }
 
+// storedUpbitBars is readStoredUpbitBars for a caller with no second source:
+// an unattributed open in the requested window fails the read.
 func storedUpbitBars(ctx context.Context, retro GetBarsReader, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) (map[time.Time]chartBarOut, map[time.Time]bool, error) {
+	found, skipped, unattributed, err := readStoredUpbitBars(ctx, retro, atSymbol, tf, step, cutoff, count)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(unattributed) > 0 {
+		return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
+	}
+	return found, skipped, nil
+}
+
+// readStoredUpbitBars returns the stored Upbit bars closed at cutoff by open,
+// the opens stored without prices, and the unattributed opens (see
+// getbars.ReadUpbit) among the requested count slots.
+func readStoredUpbitBars(ctx context.Context, retro GetBarsReader, atSymbol, tf string, step time.Duration, cutoff time.Time, count int) (found map[time.Time]chartBarOut, skipped, unattributed map[time.Time]bool, err error) {
 	toDay := kstDate(cutoff)
 	end := cutoff.Truncate(step)
 	start := end.Add(-time.Duration(count) * step)
-	required := func(open time.Time) bool { return !open.Before(start) && open.Before(end) }
-	found := map[time.Time]chartBarOut{}
-	skipped := map[time.Time]bool{}
+	found = map[time.Time]chartBarOut{}
+	skipped, unattributed = map[time.Time]bool{}, map[time.Time]bool{}
 	for window := 0; window < barsMaxWindows && len(found) < count; window++ {
 		// Preserve the existing search budget, splitting each range into
 		// requests that fit under the source row cap.
@@ -484,12 +512,17 @@ func storedUpbitBars(ctx context.Context, retro GetBarsReader, atSymbol, tf stri
 		for days > 0 && len(found) < count {
 			span := min(days, getbars.WindowDays(tf))
 			fromDay := toDay.AddDate(0, 0, -(span - 1))
-			rows, err := getbars.ReadUpbit(ctx, retro, atSymbol, tf, fromDay, toDay, required)
+			rows, unnamed, err := getbars.ReadUpbit(ctx, retro, atSymbol, tf, fromDay, toDay)
 			if errors.Is(err, getbars.ErrPageLimit) {
-				return nil, nil, toolErr(codeUpstream, "AT returned more pages than one read follows")
+				return nil, nil, nil, toolErr(codeUpstream, "AT returned more pages than one read follows")
 			}
 			if err != nil {
-				return nil, nil, toolErr(codeUpstream, "AT bars could not be read")
+				return nil, nil, nil, toolErr(codeUpstream, "AT bars could not be read")
+			}
+			for open := range unnamed {
+				if !open.Before(start) && open.Before(end) {
+					unattributed[open] = true
+				}
 			}
 			for _, row := range rows {
 				open := row.Time.UTC()
@@ -515,7 +548,7 @@ func storedUpbitBars(ctx context.Context, retro GetBarsReader, atSymbol, tf stri
 			days -= span
 		}
 	}
-	return found, skipped, nil
+	return found, skipped, unattributed, nil
 }
 
 func newestChartBars(found map[time.Time]chartBarOut, count int) []chartBarOut {
