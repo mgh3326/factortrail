@@ -693,3 +693,98 @@ func TestMoverDelayUsesObservedVenueSession(t *testing.T) {
 		})
 	}
 }
+
+func TestMoverRefreshSeconds(t *testing.T) {
+	day := func(d, h, m, s int) time.Time { return time.Date(2026, 12, d, h, m, s, 0, kst) }
+	for _, tc := range []struct {
+		name string
+		now  time.Time
+		want int
+	}{
+		{"Thursday 07:59:50", day(3, 7, 59, 50), 15},
+		{"Thursday 07:50", day(3, 7, 50, 0), 300},
+		{"Thursday 08:00", day(3, 8, 0, 0), 15},
+		{"Thursday 20:00", day(3, 20, 0, 0), 15},
+		{"Thursday 20:01", day(3, 20, 1, 0), 300},
+		{"Friday 21:00", day(4, 21, 0, 0), 300},
+		{"Saturday", day(5, 10, 0, 0), 300},
+		{"Sunday 23:58", day(6, 23, 58, 0), 300},
+		{"Monday 07:58", day(7, 7, 58, 0), 120},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := moverRefreshSeconds(tc.now); got != tc.want {
+				t.Errorf("moverRefreshSeconds(%v) = %d, want %d", tc.now, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMoverLagCellShowsEndedSession(t *testing.T) {
+	const symbol = "005930"
+	for _, tc := range []struct {
+		name, venue, segment string
+		bar, now             time.Time
+		wantLag, wantState   string
+	}{
+		{"KRX regular before end", "KRX", "KRX_REGULAR", kstAt(15, 0, 0), kstAt(15, 10, 0), "9분 00초", ""},
+		{"KRX regular at end within basis", "KRX", "KRX_REGULAR", kstAt(15, 21, 0), kstAt(15, 30, 0), "세션 종료", ""},
+		{"KRX regular after end within basis", "KRX", "KRX_REGULAR", kstAt(15, 21, 0), kstAt(18, 0, 0), "세션 종료", ""},
+		{"KRX regular at end beyond basis", "KRX", "KRX_REGULAR", kstAt(15, 10, 0), kstAt(15, 30, 0), "세션 종료 때 19분 00초", CoverageDelayed},
+		{"KRX after before end", "KRX", "KRX_AFTER", kstAt(19, 0, 0), kstAt(19, 10, 0), "9분 00초", ""},
+		{"KRX after at end within basis", "KRX", "KRX_AFTER", kstAt(19, 51, 0), kstAt(20, 0, 0), "세션 종료", ""},
+		{"KRX after at end beyond basis", "KRX", "KRX_AFTER", kstAt(19, 40, 0), kstAt(20, 0, 0), "세션 종료 때 19분 00초", CoverageDelayed},
+		{"NXT after before end", "NTX", "NXT_POST", kstAt(19, 0, 0), kstAt(19, 10, 0), "9분 00초", ""},
+		{"NXT after at end within basis", "NTX", "NXT_POST", kstAt(19, 51, 0), kstAt(20, 0, 0), "세션 종료", ""},
+		{"NXT after at end beyond basis", "NTX", "NXT_POST", kstAt(19, 40, 0), kstAt(20, 0, 0), "세션 종료 때 19분 00초", CoverageDelayed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := MoverData{
+				Captures: []MoverCapture{{Symbol: symbol, CapturedAt: tc.bar}},
+				Bars:     map[string][]MoverBar{symbol: {{At: tc.bar, Venue: tc.venue, Segment: tc.segment, Close: 54600}}},
+			}
+			row := rowOf(t, buildMovers(data, tc.now), symbol)
+			if row.CurrentLag != tc.wantLag || row.State != tc.wantState {
+				t.Errorf("lag/state = %q/%q, want %q/%q", row.CurrentLag, row.State, tc.wantLag, tc.wantState)
+			}
+		})
+	}
+}
+
+func TestMoverUnknownNTXBarsUseNXTPostSession(t *testing.T) {
+	at := func(h, m int) time.Time { return kstAt(h, m, 0) }
+	data := MoverData{
+		Captures: []MoverCapture{
+			{Symbol: "A", CapturedAt: at(15, 40)},
+			{Symbol: "B", CapturedAt: at(15, 25)},
+			{Symbol: "C", CapturedAt: at(15, 45)},
+		},
+		Bars: map[string][]MoverBar{
+			"A": {
+				{At: at(15, 40), Venue: "NTX", Segment: "UNKNOWN", Open: 100, Close: 105},
+				{At: at(15, 45), Venue: "NTX", Segment: "UNKNOWN", Open: 105, Close: 110},
+			},
+			"B": {{At: at(15, 25), Venue: "NTX", Segment: "UNKNOWN", Open: 100, Close: 105}},
+			"C": {{At: at(15, 45), Venue: "KRX", Segment: "UNKNOWN", Open: 100, Close: 105}},
+		},
+	}
+	section := buildMovers(data, at(15, 50))
+	a := rowOf(t, section, "A")
+	if a.Session != "세션 미확인" || !strings.Contains(a.MinuteBasis, "세션 미확인") || strings.Contains(a.MinuteBasis, "NXT 애프터") {
+		t.Errorf("stored session changed: session=%q basis=%q", a.Session, a.MinuteBasis)
+	}
+	if a.Move5.Text != "+4.76%" {
+		t.Errorf("Move5 = %q/%q, want +4.76%%", a.Move5.Text, a.Move5.Reason)
+	}
+	if a.ChangeOpen.Text != "+10.00%" {
+		t.Errorf("ChangeOpen = %q/%q, want +10.00%%", a.ChangeOpen.Text, a.ChangeOpen.Reason)
+	}
+	if a.CurrentLag != "4분 00초" || a.State != "" {
+		t.Errorf("lag/state = %q/%q, want 4분 00초/empty", a.CurrentLag, a.State)
+	}
+	for _, symbol := range []string{"B", "C"} {
+		row := rowOf(t, section, symbol)
+		if row.CurrentLag != "" || row.State != "" {
+			t.Errorf("%s lag/state = %q/%q, want no basis", symbol, row.CurrentLag, row.State)
+		}
+	}
+}

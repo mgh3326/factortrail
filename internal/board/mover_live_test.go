@@ -355,27 +355,35 @@ func TestMoverSnapshotPartialFailureAcrossRepeatedFailures(t *testing.T) {
 	t.Fatalf("gaps = %q, want %q", section.Gap, want)
 }
 
-// Outside the KRX regular session the board renders the last snapshot once:
-// no hx-trigger polling and no snapshot refresh on repeat loads.
-func TestMoversNoRefreshOutsideSession(t *testing.T) {
-	data, _ := moversFixture()
-	outside := time.Date(2026, 12, 6, 10, 0, 0, 0, kst) // Sunday: 미확인
-	nowFunc = func() time.Time { return outside }
-	t.Cleanup(func() { nowFunc = time.Now })
-	src := &moverGate{data: data}
-	run := testRun("kr")
-	scoring := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
-	h, err := NewWithDataUseReader(scoring, nil, WithMovers(src), WithMoverTrades(moverTradesFake{}), withTestLatest(run))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rejectText(t, request(t, h, "GET", "/", false, 200), `id="movers"`, "저장된 자료로만 표시합니다")
-	body := request(t, h, "GET", "/movers?market=kr", false, 200)
-	requireText(t, body, "저장된 자료로만 표시합니다(페이지를 열 때 읽음)")
-	rejectText(t, body, "every 15s", `hx-get="/movers`)
-	rejectText(t, request(t, h, "GET", "/movers?market=kr", true, 200), "every 15s")
-	if n := src.count(); n != 1 {
-		t.Fatalf("outside the session two movers loads and one fragment must render one read, got %d", n)
+func TestMoversRefreshRendersIntervalAndText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		now  time.Time
+		want string
+		deny string
+	}{
+		{"weekday session", kstAt(9, 30, 0), "저장 분봉을 15초마다 확인합니다", "장외 시간이라 5분마다 확인합니다"},
+		{"off hours", time.Date(2026, 12, 6, 10, 0, 0, 0, kst), "장외 시간이라 5분마다 확인합니다", "저장 분봉을 15초마다 확인합니다"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, _ := moversFixture()
+			now := tc.now
+			nowFunc = func() time.Time { return now }
+			t.Cleanup(func() { nowFunc = time.Now })
+			run := testRun("kr")
+			scoring := &fixture{run: run, runs: []at.ScoringRunSummary{run.ScoringRunSummary}}
+			h, err := NewWithDataUseReader(scoring, nil, WithMovers(moverFake{data: data}), WithMoverTrades(moverTradesFake{}), withTestLatest(run))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := request(t, h, "GET", "/movers?market=kr", false, 200)
+			trigger := `hx-trigger="every 15s"`
+			if tc.name == "off hours" {
+				trigger = `hx-trigger="every 300s"`
+			}
+			requireText(t, body, `hx-get="/movers?market=kr"`, trigger, tc.want)
+			rejectText(t, body, tc.deny, "저장된 자료로만 표시합니다")
+		})
 	}
 }
 

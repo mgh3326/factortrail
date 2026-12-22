@@ -178,7 +178,10 @@ type moverSection struct {
 	Reason      string
 	Gap         []string
 	Defined     bool
-	Refresh     bool
+	// Refresh is the fragment poll interval in seconds; always positive.
+	Refresh int
+	// RefreshText names the polling case in the movers header.
+	RefreshText string
 	// StoredMinuteAt is the newest stored minute bar behind the rows, KST
 	// HH:MM:SS. Empty when no bar is stored.
 	StoredMinuteAt string
@@ -396,7 +399,8 @@ func mergeMoverGaps(prev MoverData, prevFetch time.Time, next MoverData) MoverDa
 // buildMovers assembles the section from stored inputs. It is pure: the same
 // data and clock give the same rows.
 func buildMovers(d MoverData, now time.Time) moverSection {
-	section := moverSection{Date: d.Date, ViewSession: currentSessionAt("kr", now), Defined: true, Hidden: d.HiddenCaptures}
+	section := moverSection{Date: d.Date, ViewSession: currentSessionAt("kr", now), Defined: true, Hidden: d.HiddenCaptures,
+		Refresh: moverRefreshSeconds(now), RefreshText: moverRefreshText(now)}
 	for key, reason := range d.Gaps {
 		if basis, ok := d.Stale[key]; ok && !basis.IsZero() {
 			section.Gap = append(section.Gap, key+" 갱신 실패 (마지막 성공 "+hms(basis)+") · "+reason)
@@ -611,8 +615,15 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 	row.Move15 = windowMove(same, *last, 15*time.Minute)
 	row.ValueUsual = valueVsUsual(d, symbol, bars)
 
-	if age, known := moverBarLag(now, *last, metricSession); known {
-		row.CurrentLag = lagText(age)
+	if age, ended, known := moverBarLag(now, *last, metricSession); known {
+		switch {
+		case !ended:
+			row.CurrentLag = lagText(age)
+		case age <= moverBasisLag:
+			row.CurrentLag = "세션 종료"
+		default:
+			row.CurrentLag = "세션 종료 때 " + lagText(age)
+		}
 		if age > moverBasisLag {
 			row.State = CoverageDelayed
 		}
@@ -620,8 +631,9 @@ func fillPrices(row *moverRow, d MoverData, symbol string, bars []MoverBar, now 
 }
 
 // moverBarLag measures the gap through the end of the session observed for
-// this symbol and venue. A later session requires evidence of its own.
-func moverBarLag(now time.Time, bar MoverBar, session string) (time.Duration, bool) {
+// this symbol and venue and whether that end has passed. A later session
+// requires evidence of its own.
+func moverBarLag(now time.Time, bar MoverBar, session string) (time.Duration, bool, bool) {
 	var end time.Duration
 	switch session {
 	case priceSessionName("KRX_REGULAR"):
@@ -633,22 +645,30 @@ func moverBarLag(now time.Time, bar MoverBar, session string) (time.Duration, bo
 	case priceSessionName("KRX_AFTER"), priceSessionName("NXT_POST"):
 		end = 20 * time.Hour
 	default:
-		return 0, false
+		return 0, false, false
 	}
 	local := bar.At.In(kst)
 	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kst)
 	cutoff := midnight.Add(end)
-	if now.Before(cutoff) {
+	ended := !now.Before(cutoff)
+	if !ended {
 		cutoff = now
 	}
-	return cutoff.Sub(bar.At.Add(time.Minute)), true
+	return cutoff.Sub(bar.At.Add(time.Minute)), ended, true
 }
 
 func moverMetricSession(bar MoverBar) string {
-	// The stored segment can be UNKNOWN for the KRX closing auction minute.
-	// Its comparison bases still belong to the regular session.
-	if bar.Venue == "KRX" && bar.Segment == "UNKNOWN" && krMinuteOfDay(bar.At) == 15*time.Hour+30*time.Minute {
-		return priceSessionName("KRX_REGULAR")
+	// The stored segment can be UNKNOWN for the KRX closing auction minute
+	// and for NTX minutes from 15:40 on. Their comparison bases still belong
+	// to those sessions.
+	if bar.Segment == "UNKNOWN" {
+		minute := krMinuteOfDay(bar.At)
+		if bar.Venue == "KRX" && minute == 15*time.Hour+30*time.Minute {
+			return priceSessionName("KRX_REGULAR")
+		}
+		if bar.Venue == "NTX" && minute >= 15*time.Hour+40*time.Minute && minute < 20*time.Hour {
+			return priceSessionName("NXT_POST")
+		}
 	}
 	return moverBarSession(bar)
 }
@@ -856,7 +876,7 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 		data, err = s.movers.ReadMovers(ctx, now)
 	}
 	if err != nil {
-		return &moverSection{Defined: true, Market: market, Date: tradingDay("kr", now), ViewSession: currentSessionAt("kr", now), Refresh: moverRefreshWindow(now), Reason: "움직임 자료를 불러올 수 없습니다."}
+		return &moverSection{Defined: true, Market: market, Date: tradingDay("kr", now), ViewSession: currentSessionAt("kr", now), Refresh: moverRefreshSeconds(now), RefreshText: moverRefreshText(now), Reason: "움직임 자료를 불러올 수 없습니다."}
 	}
 	if data.ReadAt.IsZero() {
 		data.ReadAt = now // an unwrapped read happened just now
@@ -866,21 +886,54 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 	}
 	section := buildMovers(data, now)
 	section.Market = market
-	section.Refresh = moverRefreshWindow(now)
 	return &section
 }
 
 func moverStateClass(state string) string { return strings.ReplaceAll(state, "_", "-") }
 
-// Keep the fragment polling between the KR sessions so it can see the
-// next session open without a full-page reload.
+// moverRefreshWindow reports the weekday 08:00-20:00 KST window where the
+// movers fragment polls every 15 seconds. Holidays count as weekdays.
 func moverRefreshWindow(now time.Time) bool {
-	switch now.In(kst).Weekday() {
+	k := now.In(kst)
+	switch k.Weekday() {
 	case time.Saturday, time.Sunday:
 		return false
 	}
-	minute := krMinuteOfDay(now)
-	return minute >= 8*time.Hour && minute <= 20*time.Hour
+	tod := time.Duration(k.Hour())*time.Hour + time.Duration(k.Minute())*time.Minute +
+		time.Duration(k.Second())*time.Second + time.Duration(k.Nanosecond())
+	return tod >= 8*time.Hour && tod <= 20*time.Hour
+}
+
+// moverRefreshSeconds is the fragment poll interval: 15 seconds in the
+// weekday window, and otherwise the wait to the next weekday 08:00 KST,
+// clamped to 15..300 seconds.
+func moverRefreshSeconds(now time.Time) int {
+	if moverRefreshWindow(now) {
+		return 15
+	}
+	k := now.In(kst)
+	next := time.Date(k.Year(), k.Month(), k.Day(), 8, 0, 0, 0, kst)
+	if !k.Before(next) {
+		next = next.AddDate(0, 0, 1)
+	}
+	for next.Weekday() == time.Saturday || next.Weekday() == time.Sunday {
+		next = next.AddDate(0, 0, 1)
+	}
+	secs := int(math.Ceil(next.Sub(k).Seconds()))
+	if secs < 15 {
+		return 15
+	}
+	if secs > 300 {
+		return 300
+	}
+	return secs
+}
+
+func moverRefreshText(now time.Time) string {
+	if moverRefreshWindow(now) {
+		return "저장 분봉을 15초마다 확인합니다"
+	}
+	return "장외 시간이라 5분마다 확인합니다"
 }
 
 func moverSessionActive(now time.Time) bool {
