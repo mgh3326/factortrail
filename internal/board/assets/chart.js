@@ -1197,7 +1197,10 @@
         p.meta.textContent = pane.source + ' · 마지막 수신 ' + received;
         if (pane.live) {
           const liveReceipt = kst(Date.parse(pane.live.received) / 1000, '1h');
-          p.meta.textContent += ' · 최신 저장값 ' + formatter.format(pane.live.value) + ' · 수신 ' + liveReceipt + ' KST';
+          const observed = kst(Date.parse(pane.live.observed) / 1000, '1h');
+          p.meta.textContent += ' · 최신 저장값 ' + formatter.format(pane.live.value) +
+            ' · 관측 ' + observed + ' KST · 수신 ' + liveReceipt + ' KST';
+          if (pane.live.stale) p.meta.textContent += ' · 오래된 값';
         }
         if (pane.note) p.meta.textContent += ' · ' + pane.note;
         const isVolume = pane.id === 'volume';

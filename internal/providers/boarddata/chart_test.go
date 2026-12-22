@@ -171,6 +171,7 @@ CREATE TABLE public.crypto_insight_snapshots (
 	created_at timestamptz, updated_at timestamptz, value numeric, raw_payload jsonb
 );
 INSERT INTO public.crypto_insight_snapshots (symbol, metric, provider, snapshot_at, created_at, updated_at, value) VALUES
+	('BTCUSDT','funding_rate','binance','2026-12-13 23:00Z','2026-12-13 23:01Z','2026-12-13 23:01Z',0.0003),
 	('BTCUSDT','funding_rate','binance','2026-12-13 15:00Z','2026-12-13 15:01Z','2026-12-13 15:01Z',0.0001),
 	('BTCUSDT','funding_settlement_rate','binance_settlement','2026-12-13 16:00Z','2026-12-13 16:01Z','2026-12-13 16:01Z',0.0002),
 	('BTCUSDT','open_interest','binance_usdm','2026-12-13 16:00Z','2026-12-13 16:01Z','2026-12-13 16:01Z',1000),
@@ -190,18 +191,63 @@ WHERE symbol = 'BTCUSDT' AND provider = 'binance_usdm' AND value = 1234;
 		t.Fatal(err)
 	}
 	defer db.Close()
-	first := time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)
-	second := first.Add(2 * time.Hour)
-	points, err := db.BinancePositioning(ctx, "BTCUSDT", []time.Time{first, second},
-		[]time.Time{first.Add(time.Hour), second.Add(time.Hour)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(points) != 3 || points[0].Metric != "funding_rate" || points[0].Value != "0.0001" ||
-		points[1].Metric != "funding_settlement_rate" || points[1].Value != "0.0002" ||
-		points[2].Metric != "open_interest" || points[2].Value != "1234" ||
-		points[2].BarTime != second.Unix() || !points[2].Received.Equal(second.Add(30*time.Second)) {
-		t.Fatalf("unexpected cutoff-safe USD-M observations: %+v", points)
+	for _, tc := range []struct {
+		name, cutoff, funding string
+		fundingMetric         string
+		openInterest          bool
+		live                  bool
+	}{
+		{name: "before any observation", cutoff: "2026-12-13T14:59:59Z"},
+		{name: "settlement not received", cutoff: "2026-12-13T16:00:00Z", funding: "0.0001", fundingMetric: "funding_rate"},
+		{name: "OI storage receipt still in future", cutoff: "2026-12-13T17:00:45Z", funding: "0.0002", fundingMetric: "funding_settlement_rate"},
+		{name: "OI exactly at limit", cutoff: "2026-12-13T17:15:00Z", funding: "0.0002", fundingMetric: "funding_settlement_rate", openInterest: true},
+		{name: "OI one second past limit", cutoff: "2026-12-13T17:15:01Z", funding: "0.0002", fundingMetric: "funding_settlement_rate"},
+		{name: "newer OI not received", cutoff: "2026-12-13T18:00:00Z", funding: "0.0002", fundingMetric: "funding_settlement_rate"},
+		{name: "settlement exactly at limit beats newer premium", cutoff: "2026-12-14T01:00:00Z", funding: "0.0002", fundingMetric: "funding_settlement_rate"},
+		{name: "settlement one second past limit", cutoff: "2026-12-14T01:00:01Z", funding: "0.0003", fundingMetric: "funding_rate"},
+		{name: "premium exactly at limit", cutoff: "2026-12-14T08:00:00Z", funding: "0.0003", fundingMetric: "funding_rate"},
+		{name: "premium one second past limit", cutoff: "2026-12-14T08:00:01Z"},
+		{name: "live fresh premium beats stale settlement", cutoff: "2026-12-14T01:00:01Z", funding: "0.0003", fundingMetric: "funding_rate", live: true},
+		{name: "live keeps latest stale observations", cutoff: "2026-12-14T08:00:01Z", funding: "0.0003", fundingMetric: "funding_rate", live: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cutoff, err := time.Parse(time.RFC3339, tc.cutoff)
+			if err != nil {
+				t.Fatal(err)
+			}
+			open := cutoff.Add(-time.Hour)
+			if tc.live {
+				open = time.Unix(0, 0).UTC()
+			}
+			points, err := db.BinancePositioning(ctx, "BTCUSDT", []time.Time{open}, []time.Time{cutoff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{}
+			if tc.funding != "" {
+				want[tc.fundingMetric] = tc.funding
+			}
+			if tc.openInterest {
+				want["open_interest"] = "1234"
+			}
+			if tc.live {
+				want["open_interest"] = "8888"
+			}
+			if len(points) != len(want) {
+				t.Fatalf("points = %+v, want %v", points, want)
+			}
+			for _, point := range points {
+				if point.BarTime != open.Unix() || point.Value != want[point.Metric] {
+					t.Fatalf("unexpected point %+v, want bar %s and %v", point, open, want)
+				}
+				delete(want, point.Metric)
+				if tc.openInterest && point.Metric == "open_interest" &&
+					(point.Event.UTC().Format(time.RFC3339) != "2026-12-13T17:00:00Z" ||
+						point.Received.UTC().Format(time.RFC3339) != "2026-12-13T17:00:30Z") {
+					t.Fatalf("unexpected OI timestamps: %+v", point)
+				}
+			}
+		})
 	}
 }
 

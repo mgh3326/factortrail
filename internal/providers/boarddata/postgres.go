@@ -301,8 +301,9 @@ func usSessionDate(et time.Time) string {
 	return et.Format("2006-01-02")
 }
 
-// BinancePositioning reads the latest value known by each cutoff. Settlement
-// funding takes precedence over the premium-index snapshot when both exist.
+// BinancePositioning reads fresh values known by each cutoff. Fresh settlement
+// funding takes precedence over premium-index funding. The live slot (Unix
+// epoch) can also fall back to the most recent stale observation.
 func (p *Postgres) BinancePositioning(ctx context.Context, symbol string, opens, cutoffs []time.Time) ([]board.BinancePositioningPoint, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -324,9 +325,14 @@ CROSS JOIN LATERAL (
         ORDER BY i.snapshot_at DESC
         LIMIT 1
     ) AS latest
-    ORDER BY kind, priority
+    CROSS JOIN LATERAL (
+        SELECT s.cutoff - latest.snapshot_at <=
+               make_interval(secs => CASE WHEN src.kind = 'oi' THEN $5::double precision ELSE $4::double precision END) AS fresh
+    ) AS age
+    WHERE age.fresh OR s.bar_time = 'epoch'::timestamptz
+    ORDER BY kind, age.fresh DESC, CASE WHEN NOT age.fresh THEN latest.snapshot_at END DESC, priority
 ) AS pick
-ORDER BY s.bar_time, pick.metric`, symbol, opens, cutoffs)
+ORDER BY s.bar_time, pick.metric`, symbol, opens, cutoffs, board.BinanceFundingMaxAge.Seconds(), board.BinanceOpenInterestMaxAge.Seconds())
 	if err != nil {
 		return nil, err
 	}
