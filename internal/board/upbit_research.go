@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -337,10 +338,99 @@ func krwPriceText(value float64, raw string) string {
 	case value == 0:
 		return "—"
 	case value >= 1:
-		return groupedInt(value) + "원"
+		integer, fraction, ok := plainDecimalParts(raw)
+		if !ok {
+			return raw + "원"
+		}
+		integer = groupedDecimalInteger(integer)
+		if fraction != "" {
+			return integer + "." + fraction + "원"
+		}
+		return integer + "원"
 	default:
 		return raw + "원"
 	}
+}
+
+// plainDecimalParts writes a decimal, including exponent notation, as integer
+// and fractional digits without changing its value or retaining trailing zeros.
+func plainDecimalParts(raw string) (integer, fraction string, ok bool) {
+	if raw == "" {
+		return "", "", false
+	}
+	exponent := 0
+	if i := strings.IndexAny(raw, "eE"); i >= 0 {
+		if strings.IndexAny(raw[i+1:], "eE") >= 0 {
+			return "", "", false
+		}
+		var err error
+		exponent, err = strconv.Atoi(raw[i+1:])
+		if err != nil {
+			return "", "", false
+		}
+		raw = raw[:i]
+	}
+	sign := ""
+	if strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "+") {
+		sign, raw = raw[:1], raw[1:]
+	}
+	if strings.Count(raw, ".") > 1 {
+		return "", "", false
+	}
+	whole, decimal, hasDecimal := strings.Cut(raw, ".")
+	if whole == "" && !hasDecimal {
+		return "", "", false
+	}
+	if !decimalDigits(whole) || !decimalDigits(decimal) {
+		return "", "", false
+	}
+	digits := whole + decimal
+	point := len(whole) + exponent
+	switch {
+	case point <= 0:
+		integer, fraction = "0", strings.Repeat("0", -point)+digits
+	case point >= len(digits):
+		integer = digits + strings.Repeat("0", point-len(digits))
+	default:
+		integer, fraction = digits[:point], digits[point:]
+	}
+	integer = strings.TrimLeft(integer, "0")
+	if integer == "" {
+		integer = "0"
+	}
+	fraction = strings.TrimRight(fraction, "0")
+	if sign == "-" && integer != "0" {
+		integer = sign + integer
+	}
+	return integer, fraction, true
+}
+
+func decimalDigits(value string) bool {
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func groupedDecimalInteger(value string) string {
+	sign := ""
+	if strings.HasPrefix(value, "-") {
+		sign, value = "-", value[1:]
+	}
+	first := len(value) % 3
+	if first == 0 {
+		first = 3
+	}
+	var out strings.Builder
+	out.WriteString(sign)
+	out.WriteString(value[:first])
+	for i := first; i < len(value); i += 3 {
+		out.WriteByte(',')
+		out.WriteString(value[i : i+3])
+	}
+	return out.String()
 }
 
 // upbitTimeText shows a time in KST, or 미확인 when AT sent none.

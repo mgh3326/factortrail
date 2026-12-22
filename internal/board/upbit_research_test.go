@@ -29,6 +29,27 @@ type upbitResearchFixture struct {
 	compared      []string
 }
 
+func TestKRWPriceTextKeepsExactDecimal(t *testing.T) {
+	for _, test := range []struct {
+		raw, want string
+		value     float64
+	}{
+		{raw: "3.45", value: 3.45, want: "3.45원"},
+		{raw: "1.99", value: 1.99, want: "1.99원"},
+		{raw: "12.5", value: 12.5, want: "12.5원"},
+		{raw: "1234.50", value: 1234.5, want: "1,234.5원"},
+		{raw: "100.0", value: 100, want: "100원"},
+		{raw: "100", value: 100, want: "100원"},
+		{raw: "0.5", value: 0.5, want: "0.5원"},
+		{raw: "0", value: 0, want: "—"},
+		{raw: "1.2345e3", value: 1234.5, want: "1,234.5원"},
+	} {
+		if got := krwPriceText(test.value, test.raw); got != test.want {
+			t.Errorf("krwPriceText(%q) = %q, want %q", test.raw, got, test.want)
+		}
+	}
+}
+
 func (f *upbitResearchFixture) UpbitMarketSnapshot(_ context.Context, limit int) (autotrader.UpbitMarketSnapshot, error) {
 	f.snapshotLimit = limit
 	return f.snapshot, f.snapshotErr
