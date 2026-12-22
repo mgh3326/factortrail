@@ -370,3 +370,48 @@ func TestFillwireFifteenMinuteBucketsRequireCompleteEvidence(t *testing.T) {
 		t.Fatalf("unexpected 15m bar: %+v", bar)
 	}
 }
+
+func TestFillwireCompleteOnlyFillsMissingSlotFromStore(t *testing.T) {
+	start := at("2026-12-10T00:00:00Z")
+	middle, end := start.Add(15*time.Minute), start.Add(30*time.Minute)
+	api := apiFunc(func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		var rows []chartapi.BarStatus
+		for i := range 29 {
+			rows = append(rows, chartapi.BarStatus{Time: start.Add(time.Duration(i) * time.Minute),
+				Status: chartapi.StatusConfirmed, Bar: &chartapi.Bar{Open: "2", High: "4", Low: "1", Close: "3", Volume: "1"}})
+		}
+		return chartapi.Response{Bars: rows}, nil
+	})
+	stored := Bar{Row: Row{At: middle, Venue: "upbit", Open: "12", High: "14", Low: "11", Close: "13", Volume: "15"}, End: end, Complete: true}
+	overlap := stored
+	overlap.At, overlap.End = start, middle
+	for _, tc := range []struct {
+		name   string
+		stored Result
+		err    error
+		want   int
+	}{
+		{"complete stored slot", Result{Source: Database, Bars: []Bar{overlap, stored}}, nil, 2},
+		{"no stored slot", Result{}, nil, 1},
+		{"store failure", Result{}, errors.New("store unavailable"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := Readers{API: api, Stored: storedFunc(func(context.Context, Request) (Result, error) {
+				return tc.stored, tc.err
+			})}
+			q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "15m", From: start, Until: end, AsOf: end, CompleteOnly: true}
+			result, err := src.ReadChart(context.Background(), q)
+			if err != nil || len(result.Bars) != tc.want || result.Bars[0].Open != "2" || !result.Bars[0].Complete {
+				t.Fatalf("complete-only bars = %+v, err = %v", result.Bars, err)
+			}
+			if tc.want == 2 && result.Bars[1] != stored {
+				t.Fatalf("second slot = %+v, want stored candle %+v", result.Bars[1], stored)
+			}
+			q.CompleteOnly = false
+			result, err = src.ReadChart(context.Background(), q)
+			if err != nil || len(result.Bars) != 2 || result.Bars[1].Complete || result.Bars[1].Open != "2" {
+				t.Fatalf("ordinary bars = %+v, err = %v", result.Bars, err)
+			}
+		})
+	}
+}
