@@ -218,7 +218,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		}
 		detail, err := store.SaveQuizQuestion(ctx, q)
 		if err != nil {
-			return nil, nil, writeUnsaved(quizStoreError(err), "quiz_list")
+			return nil, nil, writeUnsaved(quizStoreError(err), quizSaveReadTool(ctx))
 		}
 		return nil, detail.View(), nil
 	})

@@ -162,6 +162,13 @@ func (unknownStore) ListPositions(context.Context, predictions.PositionFilter) (
 // tools read before they reach the store.
 func unknownStoreServer(t *testing.T, klines KlineReader) *retroServer {
 	t.Helper()
+	return unknownStoreServerAs(t, klines, auth.Identity{Email: "op@example.com"})
+}
+
+// unknownStoreServerAs is unknownStoreServer for one caller identity; a quiz
+// writer identity is served the writer tool surface.
+func unknownStoreServerAs(t *testing.T, klines KlineReader, id auth.Identity) *retroServer {
+	t.Helper()
 	store := unknownStore{}
 	h, err := NewHandler(Options{
 		Profile: "retro", Version: "test",
@@ -173,7 +180,7 @@ func unknownStoreServer(t *testing.T, klines KlineReader) *retroServer {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "op@example.com"}))
+		r = r.WithContext(auth.WithIdentity(r.Context(), id))
 		h.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -373,16 +380,37 @@ func TestReadToolMessagesAreUnchanged(t *testing.T) {
 }
 
 // TestRefusedQuizSaveNamesTheRefusalRecord holds the refusal record that a
-// refused quiz_question_save writes to the same sentence: the refusal may have
-// landed, and quiz_writer_stats counts refusals.
+// refused quiz_question_save writes to the no-read-tool wording: the refusal row
+// may have landed, but no tool shows it (quiz_writer_stats only aggregates).
 func TestRefusedQuizSaveNamesTheRefusalRecord(t *testing.T) {
 	s := unknownStoreServer(t, nil)
 	args := syntheticQuizSave()
 	args["author"] = "writer-a"
 	args["cutoff_at"] = "yesterday"
 	tr := s.call(t, "quiz_question_save", args)
-	want := "store_unavailable · the quiz store did not answer; the write may have been saved; check with quiz_writer_stats before retrying"
+	want := "store_unavailable · the quiz store did not answer; the write may have been saved; do not retry blindly"
 	if tr.text() != want {
 		t.Errorf("refused save with a failing refusal record = %q, want %q", tr.text(), want)
+	}
+}
+
+// TestQuizWriterSaveNamesNoReadTool holds the quiz writer surface to the
+// no-read-tool wording: writers are served quiz_question_save without quiz_list,
+// so a failed save must not tell them to check a tool they cannot call.
+func TestQuizWriterSaveNamesNoReadTool(t *testing.T) {
+	s := unknownStoreServerAs(t, nil, auth.Identity{QuizWriter: "writer-a"})
+	listed := listedReadOnly(t, s)
+	if _, ok := listed["quiz_list"]; ok {
+		t.Fatal("the writer surface lists quiz_list")
+	}
+	if _, ok := listed["quiz_question_save"]; !ok {
+		t.Fatal("the writer surface does not list quiz_question_save")
+	}
+	args := syntheticQuizSave()
+	args["author"] = "writer-a"
+	tr := s.call(t, "quiz_question_save", args)
+	want := "store_unavailable · the quiz store did not answer; the write may have been saved; do not retry blindly"
+	if tr.text() != want {
+		t.Errorf("writer save with a failing store = %q, want %q", tr.text(), want)
 	}
 }
