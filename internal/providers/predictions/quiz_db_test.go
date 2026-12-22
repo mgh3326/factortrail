@@ -668,6 +668,119 @@ func TestQuizSaveRollsBackWhenTheSavedReadFails(t *testing.T) {
 	}
 }
 
+func sameQuizGrades(a, b []QuizGradeRow) bool {
+	return slices.EqualFunc(a, b, func(x, y QuizGradeRow) bool {
+		sameReason := x.Reason == nil && y.Reason == nil || x.Reason != nil && y.Reason != nil && *x.Reason == *y.Reason
+		return x.ID == y.ID && x.QuestionID == y.QuestionID && x.ItemSeq == y.ItemSeq && x.AnswerID == y.AnswerID &&
+			x.CreatedAt.Equal(y.CreatedAt) && x.Grader == y.Grader && x.Result == y.Result && sameReason
+	})
+}
+
+// A reveal whose read-back fails leaves nothing behind: the role below may
+// write the reveal and grades but cannot read the corrections table, so the
+// reveal is refused and no reveal or grade row exists. After the grant the
+// same call succeeds.
+func TestQuizRevealRollsBackWhenTheDetailReadFails(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	saved := saveQuiz(t, s, dbQuiz())
+	dbAnswer(t, s, saved, 1)
+	dbAnswer(t, s, saved, 2)
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	role := "ft_nocorr_" + hex.EncodeToString(buf)
+	grants := []string{"CREATE ROLE " + role + " NOLOGIN", "GRANT USAGE ON SCHEMA factortrail TO " + role,
+		"GRANT USAGE ON ALL SEQUENCES IN SCHEMA factortrail TO " + role}
+	for _, table := range quizTables {
+		if table == "quiz_author_corrections" {
+			continue
+		}
+		grants = append(grants, "GRANT SELECT, INSERT ON factortrail."+table+" TO "+role)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(ctx, "DROP OWNED BY "+role)
+		_, _ = s.pool.Exec(ctx, "DROP ROLE IF EXISTS "+role)
+	})
+	for _, sql := range grants {
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	cfg := s.pool.Config()
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	serve := &Store{pool: pool}
+	if _, _, err := serve.RevealQuizQuestion(ctx, saved.Question.ID); err == nil {
+		t.Fatal("reveal with an unreadable corrections table succeeded")
+	}
+	if got := countRows(t, s, "quiz_reveals"); got != 0 {
+		t.Errorf("failed reveal left %d reveal rows", got)
+	}
+	if got := countRows(t, s, "quiz_grades"); got != 0 {
+		t.Errorf("failed reveal left %d grades", got)
+	}
+	if _, err := s.pool.Exec(ctx, "GRANT SELECT ON factortrail.quiz_author_corrections TO "+role); err != nil {
+		t.Fatal(err)
+	}
+	revealed, now, err := serve.RevealQuizQuestion(ctx, saved.Question.ID)
+	if err != nil || !now || revealed.RevealedAt == nil || len(revealed.Grades) != 2 {
+		t.Fatalf("retry after the grant = revealed %v, revealedNow %v, %d grades, err %v; want revealed with 2 grades",
+			revealed.RevealedAt != nil, now, len(revealed.Grades), err)
+	}
+}
+
+// A successful reveal returns the reveal time and the automatic grades that a
+// separate read then returns; a second call returns the same detail with
+// revealedNow false and writes no row.
+func TestQuizRevealReturnsWhatItStored(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	saved := saveQuiz(t, s, dbQuiz())
+	id := saved.Question.ID
+	dbAnswer(t, s, saved, 1)
+	dbAnswer(t, s, saved, 2)
+	revealed, now, err := s.RevealQuizQuestion(ctx, id)
+	if err != nil || !now {
+		t.Fatalf("reveal = %v, %v; want revealedNow true", now, err)
+	}
+	if revealed.RevealedAt == nil || len(revealed.Grades) != 2 {
+		t.Fatalf("revealed detail = %v with %d grades, want a reveal time and 2 grades", revealed.RevealedAt, len(revealed.Grades))
+	}
+	read, err := s.QuizQuestionByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.RevealedAt == nil || !read.RevealedAt.Equal(*revealed.RevealedAt) {
+		t.Errorf("read reveal time = %v, want %v", read.RevealedAt, revealed.RevealedAt)
+	}
+	if !sameQuizGrades(revealed.Grades, read.Grades) {
+		t.Errorf("revealed grades = %+v, read grades = %+v", revealed.Grades, read.Grades)
+	}
+	reveals, grades := countRows(t, s, "quiz_reveals"), countRows(t, s, "quiz_grades")
+	again, now, err := s.RevealQuizQuestion(ctx, id)
+	if err != nil || now {
+		t.Fatalf("second reveal = %v, %v; want revealedNow false", now, err)
+	}
+	if again.RevealedAt == nil || !again.RevealedAt.Equal(*revealed.RevealedAt) || !sameQuizGrades(again.Grades, revealed.Grades) {
+		t.Errorf("second reveal detail = %v with %+v, want %v with %+v", again.RevealedAt, again.Grades, revealed.RevealedAt, revealed.Grades)
+	}
+	if got := countRows(t, s, "quiz_reveals"); got != reveals {
+		t.Errorf("second reveal wrote %d reveal rows, want %d", got, reveals)
+	}
+	if got := countRows(t, s, "quiz_grades"); got != grades {
+		t.Errorf("second reveal wrote %d grade rows, want %d", got, grades)
+	}
+}
+
 // Migration 0027 seeds the operator's eight corrections only onto rows that match
 // every fact the operator read: id, stored placeholder author, created_at, symbol,
 // tf and cutoff_at. A row that differs in any fact, an already attributed row and
