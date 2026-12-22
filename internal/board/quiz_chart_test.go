@@ -26,6 +26,7 @@ type quizBarSource struct {
 	mu      sync.Mutex
 	queries []chartapi.Query
 	gone    func(time.Time) bool
+	noTrade func(time.Time) bool
 	err     error
 }
 
@@ -44,6 +45,10 @@ func (f *quizBarSource) Bars(_ context.Context, q chartapi.Query) (chartapi.Resp
 	for at := q.From; at.Before(q.To); at = at.Add(step) {
 		if f.gone != nil && f.gone(at) {
 			out.Bars = append(out.Bars, chartapi.BarStatus{Time: at, Status: chartapi.StatusNotCollected})
+			continue
+		}
+		if f.noTrade != nil && f.noTrade(at) {
+			out.Bars = append(out.Bars, chartapi.BarStatus{Time: at, Status: chartapi.StatusNoTrade})
 			continue
 		}
 		// The high and low move with the hour, so a folded bar has a range.
@@ -418,7 +423,7 @@ func TestQuizChartFoldsTwelveHourBarsFromFourHourBars(t *testing.T) {
 			t.Errorf("bar %s is %q", barTime(b), b.S)
 		}
 	}
-	if !strings.Contains(body, "저장 봉 1개가 비어 있습니다.") {
+	if !strings.Contains(body, "앞쪽 참고 봉 1개가 저장되어 있지 않습니다.") {
 		t.Error("the missing bar is not reported")
 	}
 }
@@ -453,7 +458,7 @@ func TestQuizPageKeepsItsTextWhenBarsAreMissing(t *testing.T) {
 	// Some bars missing: the chart is drawn and the page says so.
 	gap := quizCutoff.Add(-5 * time.Hour)
 	body := quizPageBody(t, quizAllKinds(), &quizBarSource{gone: func(at time.Time) bool { return at.Truncate(time.Hour).Equal(gap) }})
-	if !strings.Contains(body, "저장 봉 1개가 비어 있습니다.") || quizSeed(t, body).Bars[515].S != "unknown" {
+	if !strings.Contains(body, "앞쪽 참고 봉 1개가 저장되어 있지 않습니다.") || quizSeed(t, body).Bars[515].S != "unknown" {
 		t.Errorf("a missing bar is not shown as a gap: %s", body)
 	}
 }
@@ -466,26 +471,37 @@ func TestQuizPageReportsStoredGapTimesAgainstCitedWindow(t *testing.T) {
 		return at.Truncate(step).Equal(first) || at.Equal(last.Add(time.Minute))
 	}}
 	for _, tc := range []struct {
-		name, prompt, overlap string
+		name, prompt string
+		want, absent []string
 	}{
 		{"inside", first.Add(-step).In(quizZone).Format("1월 2일 15:04") + " KST부터 " +
-			first.Add(step).Format("2006-01-02T15:04Z07:00") + " 봉까지", "문제에 명시된 봉 구간에 빈 봉이 있습니다."},
-		{"outside", cut.Add(-step).Format(time.RFC3339) + " 봉", "문제에 명시된 봉 구간에는 빈 봉이 없습니다."},
-		{"uncited", "차트를 보세요.", "차트에 표시된 구간에 해당하는 봉 시각이 문제에 명시되어 있지 않습니다."},
+			first.Add(step).Format("2006-01-02T15:04Z07:00") + " 봉까지",
+			[]string{"문제 구간에 저장되지 않은 봉이 1개 있습니다. 봉 시작 " + quizBarTime(first) + ".", "앞쪽 참고 봉 1개가 저장되어 있지 않습니다."},
+			[]string{"문제 구간의 봉은 모두 있습니다."}},
+		{"outside", cut.Add(-step).Format(time.RFC3339) + " 봉",
+			[]string{"앞쪽 참고 봉 2개가 저장되어 있지 않습니다.", "문제 구간의 봉은 모두 있습니다."}, []string{"문제 구간에 저장되지 않은"}},
+		{"uncited", "차트를 보세요.", []string{"앞쪽 참고 봉 2개가 저장되어 있지 않습니다."}, []string{"문제 구간"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := quizAllKinds()
 			d.Question.TF, d.Question.Prompt = "4h", tc.prompt
 			body := quizPageBody(t, d, src)
-			for _, want := range []string{"저장 봉 2개가 비어 있습니다.", quizBarTime(first), quizBarTime(last), tc.overlap} {
+			for _, want := range tc.want {
 				if !strings.Contains(body, want) {
 					t.Errorf("missing notice text %q", want)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(body, absent) {
+					t.Errorf("unexpected notice text %q", absent)
 				}
 			}
 		})
 	}
 }
 
+// The after-cutoff reads fail: those bars are unread after zone, and the empty
+// bar before the cutoff is a reference gap, not a question one.
 func TestQuizPageSeparatesUnreadBarsFromStoredGaps(t *testing.T) {
 	d := quizAllKinds()
 	d.Question.TF = "4h"
@@ -497,8 +513,8 @@ func TestQuizPageSeparatesUnreadBarsFromStoredGaps(t *testing.T) {
 		return at.Equal(gap.Add(time.Minute))
 	}}}
 	body := quizPageBody(t, d, src)
-	for _, want := range []string{"저장 봉 1개가 비어 있습니다.", "봉 시작 " + quizBarTime(gap),
-		"문제에 명시된 봉 구간의 일부를 읽지 못해 빈 봉 여부를 확인할 수 없습니다.", "일부 저장 봉을 읽지 못했습니다."} {
+	// 05-20 12:00 to 05-22 00:00 at 4h is nine bars after the cutoff.
+	for _, want := range []string{"앞쪽 참고 봉 1개가 저장되어 있지 않습니다.", "문제 시점 뒤 봉 9개를 읽지 못했습니다."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing notice text %q", want)
 		}
@@ -543,7 +559,7 @@ func TestQuizChartFailedOlderReadKeepsTheNewestBars(t *testing.T) {
 	src := &quizOldFails{before: quizCutoff.Add(-100 * time.Hour)}
 	body := quizPageBody(t, quizAllKinds(), src)
 	chart := quizSeed(t, body)
-	if !barTime(chart.Bars[len(chart.Bars)-1]).Equal(quizCutoff.Add(-time.Hour)) || !strings.Contains(body, "일부 저장 봉을 읽지 못했습니다.") {
+	if !barTime(chart.Bars[len(chart.Bars)-1]).Equal(quizCutoff.Add(-time.Hour)) || !strings.Contains(body, "앞쪽 참고 봉 일부를 읽지 못했습니다.") {
 		t.Fatalf("chart = %d bars: %s", len(chart.Bars), body)
 	}
 }
@@ -591,13 +607,13 @@ func TestQuizPageFocusUsesPublicWindowAndKeepsEvidencePrivate(t *testing.T) {
 	}
 }
 
-// The notice reads the prompt's bar times (hk 9367): each case names the bars
-// that are not stored and whether the cited ones hold any of them.
-func TestQuizMissingBarsNoteReadsCitedTimes(t *testing.T) {
+// The question zone reads the prompt's bar times (hk 9367): each case names the
+// bars that are not stored and whether the zone holds any of them. "inside" is an
+// empty bar of the question zone, "outside" an empty reference bar, "none" neither.
+func TestQuizZoneReadsCitedTimes(t *testing.T) {
 	const (
-		inside  = "문제에 명시된 봉 구간에 빈 봉이 있습니다."
-		outside = "문제에 명시된 봉 구간에는 빈 봉이 없습니다."
-		uncited = "차트에 표시된 구간에 해당하는 봉 시각이 문제에 명시되어 있지 않습니다."
+		inside  = "문제 구간에 저장되지 않은 봉이 "
+		outside = "앞쪽 참고 봉 "
 	)
 	kst := func(value string) time.Time {
 		at, err := time.ParseInLocation("2006-01-02 15:04", value, quizZone)
@@ -606,22 +622,34 @@ func TestQuizMissingBarsNoteReadsCitedTimes(t *testing.T) {
 		}
 		return at.UTC()
 	}
-	// note is the notice for a chart of n slots from first, with gone missing.
-	note := func(prompt string, cut time.Time, step time.Duration, first time.Time, n int, gone ...time.Time) string {
+	// zone names where the empty bars of a chart of n slots from first fall, the
+	// bars before cut being the history.
+	zone := func(prompt string, cut time.Time, step time.Duration, first time.Time, n int, gone ...time.Time) string {
 		slots := make([]jBar, n)
+		before := 0
 		for i := range slots {
 			at := first.Add(time.Duration(i) * step)
 			slots[i] = jBar{T: at.Unix(), S: "ok"}
 			if slices.ContainsFunc(gone, at.Equal) {
 				slots[i].S = "unknown"
 			}
+			if at.Before(cut) {
+				before++
+			}
 		}
-		return quizMissingBarsNote(prompt, cut, step, slots)
+		notes := quizZoneNotes(quizQuestionZones(prompt, nil, cut, step), slots, before, 0)
+		switch {
+		case slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, inside) }):
+			return "inside"
+		case slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, outside) }):
+			return "outside"
+		}
+		return "none"
 	}
 	check := func(name, got, want string) {
 		t.Helper()
-		if !strings.HasSuffix(got, want) {
-			t.Errorf("%s: note = %q, want it to end %q", name, got, want)
+		if got != want {
+			t.Errorf("%s: zone = %s, want %s", name, got, want)
 		}
 	}
 	const h = time.Hour
@@ -632,10 +660,10 @@ func TestQuizMissingBarsNoteReadsCitedTimes(t *testing.T) {
 		for _, g := range gone {
 			at = append(at, kst(g))
 		}
-		return note(prompt, cut, h, first, 36, at...)
+		return zone(prompt, cut, h, first, 36, at...)
 	}
 
-	check("on-screen format", hourly("2026-05-19 13:00 KST 봉을 보세요.", "2026-05-19 13:00"), inside)
+	check("on-screen format", hourly("2026-05-19 13:00 KST 봉을 보세요.", "2026-05-19 13:00"), "inside")
 
 	// A range is intersected with the chart, so an end at or past it still counts.
 	for _, prompt := range []string{
@@ -645,12 +673,13 @@ func TestQuizMissingBarsNoteReadsCitedTimes(t *testing.T) {
 		"5월 20일 18:00 KST와 5월 20일 21:00 KST 사이",
 		"2026-05-20T09:00Z 봉부터 2026-05-20T12:00Z 봉까지",
 	} {
-		check("last shown bar, "+prompt, hourly(prompt, "2026-05-20 20:00"), inside)
+		check("last shown bar, "+prompt, hourly(prompt, "2026-05-20 20:00"), "inside")
 	}
-	check("range around the chart", hourly("2026-05-01 09:00 KST부터 2026-06-01 09:00 KST까지", "2026-05-20 10:00"), inside)
-	check("range before the chart", hourly("2026-05-01 09:00 KST부터 2026-05-02 09:00 KST까지", "2026-05-20 10:00"), uncited)
-	// After the reveal the chart has a slot at the cutoff, which closed after it.
-	check("first bar after the cutoff", note("5월 20일 18:00 KST부터 5월 20일 21:00 KST까지", cut, h, first, 40, cut), outside)
+	check("range around the chart", hourly("2026-05-01 09:00 KST부터 2026-06-01 09:00 KST까지", "2026-05-20 10:00"), "inside")
+	check("range before the chart", hourly("2026-05-01 09:00 KST부터 2026-05-02 09:00 KST까지", "2026-05-20 10:00"), "outside")
+	// After the reveal the chart has a slot at the cutoff, which closed after it:
+	// that is an after-zone bar, named by its own row.
+	check("first bar after the cutoff", zone("5월 20일 18:00 KST부터 5월 20일 21:00 KST까지", cut, h, first, 40, cut), "none")
 
 	// Two bars cited apart are not one range.
 	for _, prompt := range []string{
@@ -658,18 +687,18 @@ func TestQuizMissingBarsNoteReadsCitedTimes(t *testing.T) {
 		"2026-05-19 13:00 KST에서 돌파한 뒤 2026-05-20 13:00 KST에 되돌렸습니다.",
 		"2026-05-19 13:00 KST, 2026-05-20 13:00 KST",
 	} {
-		check("separate bars, "+prompt, hourly(prompt, "2026-05-19 14:00", "2026-05-20 12:00"), outside)
-		check("separate bar missing, "+prompt, hourly(prompt, "2026-05-20 13:00"), inside)
+		check("separate bars, "+prompt, hourly(prompt, "2026-05-19 14:00", "2026-05-20 12:00"), "outside")
+		check("separate bar missing, "+prompt, hourly(prompt, "2026-05-20 13:00"), "inside")
 	}
 
 	// A yearless time on a chart that crosses a new year.
 	cut, first = kst("2027-01-02 09:00"), kst("2026-12-31 09:00")
-	check("December before the new year", note("12월 31일 23:00 KST 봉", cut, h, first, 48, kst("2026-12-31 23:00")), inside)
-	check("range across the new year", note("12월 31일 22:00 KST부터 1월 1일 02:00 KST까지", cut, h, first, 48, kst("2027-01-01 00:00")), inside)
+	check("December before the new year", zone("12월 31일 23:00 KST 봉", cut, h, first, 48, kst("2026-12-31 23:00")), "inside")
+	check("range across the new year", zone("12월 31일 22:00 KST부터 1월 1일 02:00 KST까지", cut, h, first, 48, kst("2027-01-01 00:00")), "inside")
 	// A daily chart over a year long holds two January firsts.
 	daily, old, recent := kst("2025-12-30 09:00"), kst("2026-01-01 09:00"), kst("2027-01-01 09:00")
-	check("January is this year's", note("1월 1일 09:00 KST 봉", cut, 24*h, daily, 368, recent), inside)
-	check("January is not last year's", note("1월 1일 09:00 KST 봉", cut, 24*h, daily, 368, old), outside)
+	check("January is this year's", zone("1월 1일 09:00 KST 봉", cut, 24*h, daily, 368, recent), "inside")
+	check("January is not last year's", zone("1월 1일 09:00 KST 봉", cut, 24*h, daily, 368, old), "outside")
 }
 
 // The item carries its public range and reference prices, so they are read
@@ -686,5 +715,144 @@ func TestQuizPageShowsItemFocusWithoutAChart(t *testing.T) {
 				t.Errorf("%s, %s: the focused item alone should read %q", name, chart, want)
 			}
 		}
+	}
+}
+
+// quizNoteRE matches the chart notes of a quiz page.
+var quizNoteRE = regexp.MustCompile(`<p class="muted" role="status">([^<]*)</p>`)
+
+// quizNotes is the chart notes of a quiz page, in order.
+func quizNotes(body string) []string {
+	var out []string
+	for _, m := range quizNoteRE.FindAllStringSubmatch(body, -1) {
+		out = append(out, html.UnescapeString(m[1]))
+	}
+	return out
+}
+
+// quizFailQueries fails every chart read that overlaps [from, to), the way a read
+// the chart API could not answer does. A zero range fails nothing.
+type quizFailQueries struct {
+	quizBarSource
+	from, to time.Time
+}
+
+func (f *quizFailQueries) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	if q.From.Before(f.to) && q.To.After(f.from) {
+		return chartapi.Response{}, chartapi.ErrUnavailable
+	}
+	return f.quizBarSource.Bars(ctx, q)
+}
+
+// quizHours is true for the minutes of the hours that open at the given times,
+// so that a 1h bar is missing or no-trade only when all of its minutes are.
+func quizHours(opens ...time.Time) func(time.Time) bool {
+	return func(at time.Time) bool {
+		for _, open := range opens {
+			if !at.Before(open) && at.Before(open.Add(time.Hour)) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// TestQuizChartNotesByZone runs the zone rows of hk 9896 on a 1h question. A 1h
+// chart reads 24 bars a request from the cutoff back, so the 24 bars before the
+// cutoff are one request, and the bars after it are read from outcome_until back.
+func TestQuizChartNotesByZone(t *testing.T) {
+	at := func(h int) time.Time { return quizCutoff.Add(-time.Duration(h) * time.Hour) }
+	after := func(h int) time.Time { return quizCutoff.Add(time.Duration(h) * time.Hour) }
+	span := func(from, to time.Time) string {
+		return from.Format(time.RFC3339) + "부터 " + to.Format(time.RFC3339) + "까지 보세요."
+	}
+	const (
+		unreadOneDay = "문제 구간의 봉 24개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."
+		refGap       = "앞쪽 참고 봉 1개가 저장되어 있지 않습니다."
+		claim        = "문제 구간의 봉은 모두 있습니다."
+	)
+	dayPrompt := span(at(24), at(1)) // the 24 bars before the cutoff, all of one request
+	offChart := span(time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC), at(1))
+
+	type zoneCase struct {
+		name             string
+		prompt           string
+		revealed         bool
+		gone, noTrade    func(time.Time) bool
+		failFrom, failTo time.Time
+		focus            *predictions.QuizFocus
+		want             []string
+	}
+	cases := []zoneCase{
+		{name: "question zone unread", prompt: dayPrompt, failFrom: at(24), failTo: at(0),
+			want: []string{unreadOneDay}},
+		{name: "question zone empty", prompt: dayPrompt, gone: quizHours(at(10), at(5)),
+			want: []string{"문제 구간에 저장되지 않은 봉이 2개 있습니다. 첫 빈 봉 " + quizBarTime(at(10)) + ", 마지막 빈 봉 " + quizBarTime(at(5)) + "."}},
+		{name: "reference unread", failFrom: at(144), failTo: at(120),
+			want: []string{"앞쪽 참고 봉 일부를 읽지 못했습니다."}},
+		{name: "reference empty", gone: quizHours(at(200)),
+			want: []string{refGap}},
+		{name: "after zone unread", revealed: true, failFrom: after(12), failTo: after(36),
+			want: []string{"문제 시점 뒤 봉 24개를 읽지 못했습니다."}},
+		{name: "after zone unread and empty", revealed: true, failFrom: after(12), failTo: after(36), gone: quizHours(after(3)),
+			want: []string{"문제 시점 뒤 봉 24개를 읽지 못했습니다.", "문제 시점 뒤 봉 1개가 저장되어 있지 않습니다."}},
+		{name: "question unread and reference empty", prompt: dayPrompt, failFrom: at(24), failTo: at(0), gone: quizHours(at(200)),
+			want: []string{unreadOneDay, refGap}},
+		{name: "claim after another row", prompt: dayPrompt, gone: quizHours(at(200)),
+			want: []string{refGap, claim}},
+		{name: "zone partly off the chart, nothing missing", prompt: offChart,
+			want: nil},
+		{name: "zone partly off the chart, a gap on the chart", prompt: offChart, gone: quizHours(at(5)),
+			want: []string{"문제 구간에 저장되지 않은 봉이 1개 있습니다. 봉 시작 " + quizBarTime(at(5)) + "."}},
+		{name: "zone wholly off the chart", prompt: span(time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 4, 2, 0, 0, 0, 0, time.UTC)),
+			gone: quizHours(at(200)), want: []string{refGap}},
+		{name: "focus zone clipped to the cutoff", revealed: true, gone: quizHours(at(2)),
+			focus: &predictions.QuizFocus{From: at(3), Until: after(5)},
+			want:  []string{"문제 구간에 저장되지 않은 봉이 1개 있습니다. 봉 시작 " + quizBarTime(at(2)) + "."}},
+		{name: "no-trade bars are neither unread nor empty", prompt: dayPrompt, noTrade: quizHours(at(10), at(5)),
+			want: nil},
+		{name: "unread front history cut from the chart", failFrom: at(520), failTo: at(504),
+			want: []string{"앞쪽 참고 봉 일부를 읽지 못했습니다."}},
+		// A read older than the history cap is never made, so it leaves no note.
+		{name: "failed read the page does not make", failFrom: at(600), failTo: at(580),
+			want: nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := quizAllKinds()
+			d.Question.Prompt = "문제 본문입니다"
+			if c.prompt != "" {
+				d.Question.Prompt = c.prompt
+			}
+			if c.focus != nil {
+				d.Items[0].Focus = c.focus
+			}
+			if c.revealed {
+				d = revealed(d)
+			}
+			src := &quizFailQueries{quizBarSource: quizBarSource{gone: c.gone, noTrade: c.noTrade}, from: c.failFrom, to: c.failTo}
+			if got := quizNotes(quizPageBody(t, d, src)); !slices.Equal(got, c.want) {
+				t.Errorf("notes = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Hidden evidence does not reach the notes before the reveal: the same bars read
+// the same, whether an anchor points at a missing bar or not.
+func TestQuizPageNotesDoNotReadHiddenEvidence(t *testing.T) {
+	gap := quizCutoff.Add(-6 * time.Hour) // item 7's evidence anchor, in quizAllKinds
+	src := func() *quizBarSource { return &quizBarSource{gone: quizHours(gap)} }
+	pointed := quizAllKinds()
+	elsewhere := quizAllKinds()
+	for i := range elsewhere.Items {
+		elsewhere.Items[i].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + quizAt(2) + `","kind":"bar"}]}`)
+	}
+	body := quizPageBody(t, pointed, src())
+	if second := quizPageBody(t, elsewhere, src()); second != body {
+		t.Error("the unrevealed page depends on the hidden evidence")
+	}
+	if got := quizNotes(body); !slices.Equal(got, []string{"앞쪽 참고 봉 1개가 저장되어 있지 않습니다."}) {
+		t.Errorf("notes = %q", got)
 	}
 }

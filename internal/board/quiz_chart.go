@@ -327,18 +327,20 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			first = int((at - slots[0].T) / int64(step/time.Second))
 		}
 	}
+	// Unread slots cut from the front are reference bars the chart does not show.
+	trimmedUnread := 0
+	for _, b := range slots[:first] {
+		if b.S == "unread" {
+			trimmedUnread++
+		}
+	}
 	slots, before = slots[first:], max(before-first, 0)
 
-	if note := quizMissingBarsNote(view.Prompt, cut, step, slots); note != "" {
-		notes = append(notes, note)
-	}
+	notes = append(notes, quizZoneNotes(quizQuestionZones(view.Prompt, items, cut, step), slots, before, trimmedUnread)...)
 	for i := range slots {
 		if slots[i].S == "no_trade" || slots[i].S == "unread" {
 			slots[i].S = "unknown"
 		}
-	}
-	if failed {
-		notes = append(notes, "일부 저장 봉을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.")
 	}
 	chart := &quizChart{TF: view.TF, Bars: slots, Items: items, history: slots[:before]}
 	if revealed {
@@ -437,51 +439,110 @@ func quizCitedWindows(prompt string, cut time.Time, step time.Duration) []quizCi
 	return cited
 }
 
-func quizMissingBarsNote(prompt string, cut time.Time, step time.Duration, slots []jBar) string {
-	// Only what the chart shows of a cited range counts.
-	cited := slices.DeleteFunc(quizCitedWindows(prompt, cut, step), func(w quizCitedWindow) bool {
-		return w.last.Unix() < slots[0].T || w.first.Unix() > slots[len(slots)-1].T
-	})
-
-	var first, last time.Time
-	missing := 0
-	missingInWindow, unreadInWindow := false, false
-	for _, slot := range slots {
-		at := time.Unix(slot.T, 0)
-		inWindow := slices.ContainsFunc(cited, func(w quizCitedWindow) bool {
-			return !at.Before(w.first) && !at.After(w.last)
-		})
-		switch slot.S {
-		case "unknown":
-			if missing == 0 {
-				first = at
-			}
-			last = at
-			missing++
-			missingInWindow = missingInWindow || inWindow
-		case "unread":
-			unreadInWindow = unreadInWindow || inWindow
+// quizQuestionZones is the question zone: the bars the prompt cites, as written,
+// and every item's public focus range, clipped to the bars closed by the cutoff.
+// A zone may lie partly or wholly off the chart.
+func quizQuestionZones(prompt string, items []quizChartItem, cut time.Time, step time.Duration) []quizCitedWindow {
+	last := cut.Add(-step)
+	var zones []quizCitedWindow
+	add := func(w quizCitedWindow) {
+		if w.last.After(last) {
+			w.last = last
+		}
+		if !w.first.After(w.last) {
+			zones = append(zones, w)
 		}
 	}
-	if missing == 0 {
-		return ""
+	for _, w := range quizCitedWindows(prompt, cut, step) {
+		add(w)
 	}
-	note := "저장 봉 " + strconv.Itoa(missing) + "개가 비어 있습니다. "
-	if first.Equal(last) {
-		note += "봉 시작 " + quizBarTime(first) + ". "
-	} else {
-		note += "첫 빈 봉 " + quizBarTime(first) + ", 마지막 빈 봉 " + quizBarTime(last) + ". "
+	for _, item := range items {
+		if f := item.Focus; f != nil {
+			add(quizCitedWindow{time.Unix(f.First, 0).UTC(), time.Unix(f.Last, 0).UTC()})
+		}
 	}
-	switch {
-	case len(cited) == 0:
-		return note + "차트에 표시된 구간에 해당하는 봉 시각이 문제에 명시되어 있지 않습니다."
-	case missingInWindow:
-		return note + "문제에 명시된 봉 구간에 빈 봉이 있습니다."
-	case unreadInWindow:
-		return note + "문제에 명시된 봉 구간의 일부를 읽지 못해 빈 봉 여부를 확인할 수 없습니다."
-	default:
-		return note + "문제에 명시된 봉 구간에는 빈 봉이 없습니다."
+	return zones
+}
+
+// quizZoneCount is what one zone of the drawn history lacks: unread bars, and
+// empty bars (answered as not stored) with the first and last of them.
+type quizZoneCount struct {
+	unread, empty         int
+	firstEmpty, lastEmpty time.Time
+}
+
+func (c *quizZoneCount) add(slot jBar) {
+	switch slot.S {
+	case "unread":
+		c.unread++
+	case "unknown":
+		at := time.Unix(slot.T, 0).UTC()
+		if c.empty == 0 {
+			c.firstEmpty = at
+		}
+		c.lastEmpty = at
+		c.empty++
 	}
+}
+
+// quizZoneNotes says what the drawn chart lacks, by zone, in table order (hk 9896).
+// slots[:before] is the history; the rest are slots after the cutoff. trimmedUnread
+// counts unread slots cut from the front, which are reference bars. A no-trade slot
+// is neither unread nor empty.
+func quizZoneNotes(zones []quizCitedWindow, slots []jBar, before, trimmedUnread int) []string {
+	inQuestion := func(t int64) bool {
+		return slices.ContainsFunc(zones, func(w quizCitedWindow) bool {
+			return w.first.Unix() <= t && t <= w.last.Unix()
+		})
+	}
+	var question, reference, after quizZoneCount
+	for i, slot := range slots {
+		switch {
+		case i >= before:
+			after.add(slot)
+		case inQuestion(slot.T):
+			question.add(slot)
+		default:
+			reference.add(slot)
+		}
+	}
+	reference.unread += trimmedUnread
+
+	var notes []string
+	if question.unread > 0 {
+		notes = append(notes, "문제 구간의 봉 "+strconv.Itoa(question.unread)+"개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.")
+	}
+	if question.empty > 0 {
+		note := "문제 구간에 저장되지 않은 봉이 " + strconv.Itoa(question.empty) + "개 있습니다. "
+		if question.firstEmpty.Equal(question.lastEmpty) {
+			note += "봉 시작 " + quizBarTime(question.firstEmpty) + "."
+		} else {
+			note += "첫 빈 봉 " + quizBarTime(question.firstEmpty) + ", 마지막 빈 봉 " + quizBarTime(question.lastEmpty) + "."
+		}
+		notes = append(notes, note)
+	}
+	if reference.unread > 0 {
+		notes = append(notes, "앞쪽 참고 봉 일부를 읽지 못했습니다.")
+	}
+	if reference.empty > 0 {
+		notes = append(notes, "앞쪽 참고 봉 "+strconv.Itoa(reference.empty)+"개가 저장되어 있지 않습니다.")
+	}
+	if after.unread > 0 {
+		notes = append(notes, "문제 시점 뒤 봉 "+strconv.Itoa(after.unread)+"개를 읽지 못했습니다.")
+	}
+	if after.empty > 0 {
+		notes = append(notes, "문제 시점 뒤 봉 "+strconv.Itoa(after.empty)+"개가 저장되어 있지 않습니다.")
+	}
+
+	// The claim needs every question zone wholly on the drawn history.
+	onChart := before > 0 && len(zones) > 0
+	for _, w := range zones {
+		onChart = onChart && w.first.Unix() >= slots[0].T && w.last.Unix() <= slots[before-1].T
+	}
+	if len(notes) > 0 && onChart && question.unread == 0 && question.empty == 0 {
+		notes = append(notes, "문제 구간의 봉은 모두 있습니다.")
+	}
+	return notes
 }
 
 // quizSpots numbers every evidence anchor of every item, in item order.
