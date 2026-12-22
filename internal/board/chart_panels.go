@@ -21,6 +21,8 @@ type panePoint struct {
 type paneLive struct {
 	Value    float64   `json:"value"`
 	Received time.Time `json:"received"`
+	Observed time.Time `json:"observed"`
+	Stale    bool      `json:"stale"`
 }
 
 type paneSeries struct {
@@ -252,6 +254,11 @@ func (p *chartPane) addMarketFlow(at int64, row paneObservation) {
 	}
 }
 
+const (
+	BinanceFundingMaxAge      = 9 * time.Hour
+	BinanceOpenInterestMaxAge = 15 * time.Minute
+)
+
 // BinancePositioningPoint is a stored USD-M observation aligned to a candle.
 type BinancePositioningPoint struct {
 	BarTime         int64
@@ -293,23 +300,26 @@ func (s server) loadBinancePositioning(ctx context.Context, data *chartData, now
 			continue
 		}
 		var pane *chartPane
+		var maxAge time.Duration
 		switch point.Metric {
 		case "funding_settlement_rate", "funding_rate":
 			pane = &data.Panes[1]
+			maxAge = BinanceFundingMaxAge
 			*n *= 100
 		case "open_interest":
 			pane = &data.Panes[2]
+			maxAge = BinanceOpenInterestMaxAge
 		default:
 			continue
 		}
 		if point.BarTime == 0 {
-			pane.Live = &paneLive{Value: *n, Received: point.Received}
-			age := now.Sub(point.Event)
+			stale := now.Sub(point.Event) > maxAge
+			pane.Live = &paneLive{Value: *n, Received: point.Received, Observed: point.Event, Stale: stale}
 			if point.Metric == "funding_settlement_rate" {
-				freshFunding = age <= 9*time.Hour
+				freshFunding = !stale
 			}
 			if point.Metric == "open_interest" {
-				freshOI = age <= 15*time.Minute
+				freshOI = !stale
 			}
 			continue
 		}
