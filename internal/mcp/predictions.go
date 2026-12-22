@@ -344,6 +344,9 @@ func registerChartBarsUntil(s *gmcp.Server, retro GetBarsReader, klines KlineRea
 // chart_structure_until. It picks the configured reader for the symbol and
 // returns closed bars whose close time is at or before cutoff.
 func loadBarsUntil(ctx context.Context, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles, sym chartSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) (source string, bars []chartBarOut, skipped int, note string, err error) {
+	if now := nowFunc().UTC(); now.Before(cutoff) {
+		cutoff = now
+	}
 	market, venue := stockRoute(sym.Exchange)
 	switch {
 	case market != "":
@@ -405,6 +408,10 @@ func binanceBarsUntil(ctx context.Context, klines KlineReader, ticker, tf string
 func chartBarsUntil(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, cutoff time.Time, count int) ([]chartBarOut, int, error) {
 	buckets, unknown, err := chartapi.Walk(ctx, src, series, step, cutoff, count)
 	if err != nil {
+		var fillErr *chartapi.FillError
+		if errors.As(err, &fillErr) {
+			return nil, 0, toolErr(codeUpstream, "the missing bars could not be filled (state "+string(fillErr.State)+"); a later try can succeed")
+		}
 		return nil, 0, toolErr(codeUpstream, "the chart API could not be read")
 	}
 	bars := make([]chartBarOut, 0, len(buckets))

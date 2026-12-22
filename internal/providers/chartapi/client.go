@@ -40,6 +40,22 @@ const (
 	StatusNotCollected Status = "not_collected"
 )
 
+// FillState is what the chart API's gap fill came to for one response. The
+// closed set is none, ok, partial, timeout, rate_limited, busy, error and
+// unavailable; an absent fill or an unknown word keeps whatever was sent.
+type FillState string
+
+const (
+	FillNone        FillState = "none"
+	FillOK          FillState = "ok"
+	FillPartial     FillState = "partial"
+	FillTimeout     FillState = "timeout"
+	FillRateLimited FillState = "rate_limited"
+	FillBusy        FillState = "busy"
+	FillErrorState  FillState = "error"
+	FillUnavailable FillState = "unavailable"
+)
+
 // MinTokenLength is the shortest bearer token accepted, the same rule as
 // fillwire's chart-api serve.
 const MinTokenLength = 16
@@ -91,6 +107,7 @@ type BarStatus struct {
 // Response answers one Query.
 type Response struct {
 	Bars []BarStatus
+	Fill FillState
 }
 
 // Source is what the bar builders need. *Client satisfies it; tests use a fake.
@@ -189,6 +206,9 @@ type wireBar struct {
 
 type wireResponse struct {
 	Bars []wireBar `json:"bars"`
+	Fill *struct {
+		State FillState `json:"state"`
+	} `json:"fill"`
 }
 
 func decode(body []byte) (Response, error) {
@@ -197,6 +217,9 @@ func decode(body []byte) (Response, error) {
 		return Response{}, ErrUnavailable
 	}
 	out := Response{Bars: make([]BarStatus, 0, len(w.Bars))}
+	if w.Fill != nil {
+		out.Fill = w.Fill.State
+	}
 	for _, b := range w.Bars {
 		t, err := time.Parse(time.RFC3339Nano, b.Time)
 		if err != nil {

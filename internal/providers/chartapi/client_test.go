@@ -142,6 +142,22 @@ func TestBarsMapsHTTPFailuresToErrors(t *testing.T) {
 	}
 }
 
+func TestDecodeReadsFillStateAndAcceptsABodyWithoutFill(t *testing.T) {
+	for _, state := range []string{"none", "ok", "partial", "timeout", "rate_limited", "busy", "error", "unavailable", "mystery"} {
+		resp, err := decode([]byte(`{"bars":[],"fill":{"state":"` + state + `"}}`))
+		if err != nil || string(resp.Fill) != state {
+			t.Errorf("fill state %q: fill = %q, err = %v", state, resp.Fill, err)
+		}
+	}
+	resp, err := decode([]byte(`{"bars":[{"time":"2026-03-01T00:00:00Z","status":"no_trade"}]}`))
+	if err != nil {
+		t.Fatalf("body without fill: %v", err)
+	}
+	if len(resp.Bars) != 1 || resp.Fill != "" {
+		t.Fatalf("body without fill = %+v, want one bar and an empty state", resp)
+	}
+}
+
 func TestRouteMapsOnlySupportedSymbols(t *testing.T) {
 	if s, err := Route("UPBIT", "BTCKRW"); err != nil || s != (Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}) {
 		t.Fatalf("UPBIT:BTCKRW = %+v, %v", s, err)
