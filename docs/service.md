@@ -667,7 +667,11 @@ conditions with their stored values. Rows for `display_only` symbols carry a
 표시 검수용 label. The marker never feeds a score, an order, or any aggregate.
 
 D+1, D+5 and the first-touch result appear on the symbol timeline once AT has
-stored them, in that order. An observing signal adds no timeline entry.
+stored them. AT stores the D+1 and D+5 horizon rows one by one while the
+signal is still `observing`, so those rows can appear before the signal
+completes; the first-touch result waits for completion. A signal with
+`capture_after_open: true` and status `observing` shows status `진입 불가`
+and the line `포착 <capture time> · 진입 시각 지남 · 종가가 다음 개장(<first enterable time>) 뒤에 확정되어 진입과 결과가 없습니다` instead of the first-enterable line; its three rule conditions and any stored outcomes still show.
 
 The block is shown for kr symbols only and is absent when AT answers that the
 symbol has no row for the day. An AT authentication or permission failure, or

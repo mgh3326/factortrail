@@ -96,6 +96,38 @@ func TestKRSwingSignalsDecodesDayAndSendsReadGate(t *testing.T) {
 	}
 }
 
+func TestKRSwingSignalsDecodesCaptureAfterOpenInEveryForm(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantNil bool
+		want    bool
+	}{
+		{"true", swingDay, false, true},
+		{"false", swingWith(`"capture_after_open":true`, `"capture_after_open":false`), false, false},
+		{"null", swingWith(`"capture_after_open":true`, `"capture_after_open":null`), true, false},
+		{"absent", swingWith(`,"capture_after_open":true`, ``), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &swingServer{status: http.StatusOK, body: tc.body}
+			got, err := swingClient(t, s).KRSwingSignals(context.Background(), "2026-12-03")
+			if err != nil {
+				t.Fatalf("KRSwingSignals() error = %v", err)
+			}
+			flag := got.Signals[0].Conditions.CaptureAfterOpen
+			if tc.wantNil {
+				if flag != nil {
+					t.Fatalf("capture_after_open = %v, want unknown (nil)", *flag)
+				}
+				return
+			}
+			if flag == nil || *flag != tc.want {
+				t.Fatalf("capture_after_open = %v, want %v", flag, tc.want)
+			}
+		})
+	}
+}
+
 func TestKRSwingSignalsEmptyDayIsAValidAnswer(t *testing.T) {
 	s := &swingServer{status: http.StatusOK, body: `{"schema_version":"kr-swing-signals/v1","session_date":"2026-12-03","signals":[]}`}
 	got, err := swingClient(t, s).KRSwingSignals(context.Background(), "2026-12-03")

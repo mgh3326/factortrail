@@ -53,6 +53,7 @@ type KRSwingConditions struct {
 	SMA120             *string `json:"sma120"`
 	MedianValueKRW     *string `json:"median_value_krw"`
 	RelativeStrength20 *string `json:"relative_strength_20"`
+	CaptureAfterOpen   *bool   `json:"capture_after_open"`
 }
 
 // KRSwingOutcome is one stored outcome row. Kind "horizon" carries the close

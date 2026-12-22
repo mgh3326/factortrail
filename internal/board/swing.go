@@ -36,6 +36,7 @@ type swingRow struct {
 	Group, Meaning, Status      string
 	CaptureTime, FirstEnterable string
 	DisplayOnly                 bool
+	LateCapture                 bool
 	Conditions                  []string
 }
 
@@ -78,11 +79,10 @@ func (s server) swing(ctx context.Context, market, symbol string, cutoff time.Ti
 		section.Rows = append(section.Rows, swingRowFor(sig))
 	}
 	// The stored order puts first_touch before horizon rows. The timeline reads
-	// the D+1, D+5 and D+20 results first and the touch result after them.
+	// every horizon row by horizon across the symbol's signals, then the
+	// first-touch rows in the signals' order.
 	for _, kind := range []string{"horizon", "first_touch"} {
-		for _, sig := range mine {
-			section.Entries = append(section.Entries, swingOutcomeEntries(sig, kind)...)
-		}
+		section.Entries = append(section.Entries, swingOutcomeEntries(mine, kind)...)
 	}
 	return section
 }
@@ -113,13 +113,19 @@ func swingUnavailableReason(err error) string {
 
 func swingRowFor(sig autotrader.KRSwingSignal) swingRow {
 	c := sig.Conditions
+	lateCapture := c.CaptureAfterOpen != nil && *c.CaptureAfterOpen && sig.Status == "observing"
+	status := swingLabel(swingStatusText, sig.Status)
+	if lateCapture {
+		status = "진입 불가"
+	}
 	return swingRow{
 		Group:          sig.Group,
 		Meaning:        swingGroupText[sig.Group],
-		Status:         swingLabel(swingStatusText, sig.Status),
+		Status:         status,
 		CaptureTime:    date(sig.CaptureTime),
 		FirstEnterable: date(sig.FirstEnterableAt),
 		DisplayOnly:    sig.DisplayOnly,
+		LateCapture:    lateCapture,
 		Conditions: []string{
 			"돌파 · " + swingPassed(c.Breakout) + " · " + dailyBasisText(sig.SessionDate, sig.Close, sig.CaptureSource) + " · 직전 200세션 고가 " + swingText(c.PriorHigh),
 			"정배열 · " + swingPassed(c.Aligned) + " · SMA20 " + swingText(c.SMA20) + " · SMA60 " + swingText(c.SMA60) + " · SMA120 " + swingText(c.SMA120),
@@ -128,22 +134,32 @@ func swingRowFor(sig autotrader.KRSwingSignal) swingRow {
 	}
 }
 
-// swingOutcomeEntries turns one signal's stored outcomes of one kind into
-// timeline entries. Only settled outcomes exist, so an observing signal adds
-// nothing here.
-func swingOutcomeEntries(sig autotrader.KRSwingSignal, kind string) []timelineEntry {
-	var rows []autotrader.KRSwingOutcome
-	for _, o := range sig.Outcomes {
-		if o.Kind == kind {
-			rows = append(rows, o)
+// swingOutcomeEntries turns the stored outcomes of one kind, across the
+// symbol's signals in AT order, into timeline entries. AT stores D+1 and D+5
+// while a signal is still observing, so those horizon rows can appear before
+// the signal completes; the first-touch rows follow once stored.
+func swingOutcomeEntries(signals []autotrader.KRSwingSignal, kind string) []timelineEntry {
+	type outcomeRow struct {
+		sig autotrader.KRSwingSignal
+		out autotrader.KRSwingOutcome
+	}
+	var rows []outcomeRow
+	for _, sig := range signals {
+		for _, o := range sig.Outcomes {
+			if o.Kind == kind {
+				rows = append(rows, outcomeRow{sig: sig, out: o})
+			}
 		}
 	}
-	// The horizon order is the board's, not the order AT happened to store.
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Horizon < rows[j].Horizon })
+	// Horizon rows are ordered by horizon ascending; the same horizon keeps the
+	// signals' AT order. First-touch rows stay in the signals' order.
+	if kind == "horizon" {
+		sort.SliceStable(rows, func(i, j int) bool { return rows[i].out.Horizon < rows[j].out.Horizon })
+	}
 	var out []timelineEntry
-	for _, o := range rows {
-		text, when := swingOutcomeText(sig.Group, o)
-		if sig.DisplayOnly {
+	for _, r := range rows {
+		text, when := swingOutcomeText(r.sig.Group, r.out)
+		if r.sig.DisplayOnly {
 			text = "표시 검수용 · " + text
 		}
 		out = append(out, timelineEntry{Outcome: text, OutcomeDate: when})
