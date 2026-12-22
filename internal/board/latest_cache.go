@@ -165,10 +165,13 @@ func (entry *cachedRun) recordList(runs []autotrader.ScoringRunSummary, err erro
 		return entry.seq
 	}
 	entry.seq++
-	return entry.recordListAt(entry.seq, runs)
+	return entry.recordListAt(entry.seq, runs, nil)
 }
 
-func (entry *cachedRun) recordListAt(ticket uint64, runs []autotrader.ScoringRunSummary) uint64 {
+func (entry *cachedRun) recordListAt(ticket uint64, runs []autotrader.ScoringRunSummary, err error) uint64 {
+	if err != nil {
+		return ticket
+	}
 	if len(runs) > 0 {
 		return entry.observeHeadAt(ticket, &runs[0])
 	}
@@ -450,7 +453,7 @@ func (c *latestRunCache) verify(ctx context.Context, market string, state *verif
 	cancelList()
 	runs = newestFirst(runs)
 	c.mu.Lock()
-	ticket := entry.recordListAt(state.ticket, runs)
+	ticket := entry.recordListAt(state.ticket, runs, err)
 	state.ticket = ticket
 	if err == nil {
 		entry.observedListVersion = entry.listVersion
