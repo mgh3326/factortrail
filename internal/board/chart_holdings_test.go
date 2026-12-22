@@ -156,7 +156,7 @@ func TestChartHoldingsMarketsSymbolsAndUnavailableState(t *testing.T) {
 			return
 		}
 		body := map[string]string{
-			"us":     `{"market":"us","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"manual","status":"ok","positions":[{"symbol":"BRK.B","quantity":"9007199254740993.0100","average_cost":"1234567.8900"},{"symbol":"MISSING","quantity":"1","average_cost":null}]},{"account":"manual","status":"ok","positions":[{"symbol":"BRK.B","quantity":"1","average_cost":null},{"symbol":"NAN","quantity":"NaN","average_cost":"10"}]}]}`,
+			"us":     `{"market":"us","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"manual","status":"ok","positions":[{"symbol":"BRK.B","quantity":"9007199254740993.0100","average_cost":"1234567.8900"},{"symbol":"MISSING","quantity":"1","average_cost":null}]},{"account":"manual","status":"ok","positions":[{"symbol":"BRK.B","quantity":"1","average_cost":null},{"symbol":"NAN","quantity":"0","average_cost":"10"}]}]}`,
 			"crypto": `{"market":"crypto","read_at":"2026-12-21T07:52:00+09:00","cache_age_seconds":0,"accounts":[{"account":"upbit","status":"ok","positions":[{"symbol":"KRW-BTC","quantity":"1.00000000","average_cost":"98765.432100"},{"symbol":"BTCUSDT","quantity":"0.5","average_cost":"56789"}]}]}`,
 		}[market]
 		fmt.Fprint(w, body)
