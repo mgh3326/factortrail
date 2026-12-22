@@ -2160,6 +2160,7 @@
       priceLines.forEach(({ options }, handle) => handle.applyOptions(priceLineDisplay(options.title)));
       drawnPriceLines.forEach(({ handle, title }) => handle.applyOptions(priceLineDisplay(title)));
       obLayer.request?.();
+      applyMarkers();
       showLegend(null);
     }
     const media = window.matchMedia?.(PHONE);
