@@ -1,5 +1,5 @@
 # Recorded synthetic view for hk 9592: GET /trading/api/candidate-scoring/runs/{id}
-# shapes from auto_trader@d0b3d3d4322 contracts/candidate-scoring/v1/openapi.yaml
+# shapes from auto_trader@1bb47c5809b8f39c0fe014d035aae8d65b43ae9c contracts/candidate-scoring/v1/openapi.yaml
 # and docs/agent-contracts/market-data-and-screener-contracts.md
 # ("derived_level_plan" hk 7906·8541 and hk 8594). Covers one buy new_entry row,
 # one buy add_on row, one sell reduce row and one cash_raising row (null plan).
@@ -111,7 +111,18 @@ boards:
   - symbol: '654321'
     row_kind: add_on
     add_on_evidence:
-      position_qty: '10'
+      price_as_of: '2026-12-07T04:59:00Z'
+      close: '10000'
+      thesis_state: intact
+      stop_or_invalidation: '9500'
+      downside_pct: '5'
+      post_add_concentration:
+        synthetic-account:
+          basis: marked_holdings_plus_add_notional
+          holdings_notional: '500000'
+          symbol_notional: '100000'
+          sector_id: null
+          sector_notional: null
     name: 추가전자
     name_reason: null
     rank: 2
@@ -279,8 +290,16 @@ boards:
       held:
         decision: reduce
         reason: null
+        table:
+          cost_bps: '25'
+          min_net_return: '0.02'
+          max_slippage_bps: '100'
+          prior_high_bars: '20'
         quantity:
           held: '10'
+          accounts:
+          - account_ref: synthetic-account
+            quantity: '10'
           reserved_sell: '5'
           planned: '5'
           reservation_state: known
@@ -288,8 +307,11 @@ boards:
         take_profit:
           price_basis: swing_resistance
           basis_price: '10900'
+          basis_known_at: '2026-12-06T06:30:00Z'
           reference_close: '10000'
           target_price: '10900'
+          gross_return: '0.09'
+          cost_bps: '25'
           net_return: '0.0875'
           min_net_return: '0.02'
           weak_basis: false
