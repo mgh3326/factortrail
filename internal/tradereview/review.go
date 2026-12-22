@@ -285,7 +285,7 @@ func screen(rows []tradeRow, plans []plan, quotes []quote) error {
 		if slices.Contains(ids, normalizeID(row.symbol)) {
 			return refuse("trades", row.line, "symbol")
 		}
-		if mentions(row.name, "", ids, accounts) {
+		if mentions(row.name, withoutLatinNumbers(row.name), ids, accounts) {
 			return refuse("trades", row.line, "name")
 		}
 	}
@@ -304,8 +304,8 @@ func screen(rows []tradeRow, plans []plan, quotes []quote) error {
 
 // mentions reports whether text holds one of the identifiers whatever the
 // separators, or a long piece of an account number. The numbers of bare are also
-// compared with the identifiers without their leading zeros; an empty bare turns
-// that comparison off.
+// compared with the identifiers without their leading zeros; the caller leaves
+// out of bare the digits that are part of something else.
 func mentions(text, bare string, ids, accounts []string) bool {
 	flat := normalizeID(text)
 	bareNumbers := numbersIn(bare)
@@ -330,6 +330,16 @@ func numbersIn(text string) []string {
 	joined := strings.NewReplacer("-", "", ",", "", ".", "", " ", "").Replace(folded)
 	notDigit := func(r rune) bool { return r < '0' || r > '9' }
 	return append(strings.FieldsFunc(folded, notDigit), strings.FieldsFunc(joined, notDigit)...)
+}
+
+// latinNumber finds a number written straight after a Latin letter.
+var latinNumber = regexp.MustCompile(`[A-Za-z][0-9]+`)
+
+// withoutLatinNumbers replaces each such number, as in the product name TDF2050,
+// by a mark that no number is read across. What follows the number is not looked
+// at.
+func withoutLatinNumbers(text string) string {
+	return latinNumber.ReplaceAllLiteralString(strings.Map(foldDigit, text), "|")
 }
 
 // datePattern finds YYYY-MM-DD, YYYY.MM.DD and YYYY/MM/DD.

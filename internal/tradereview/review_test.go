@@ -219,6 +219,7 @@ func TestDigitsOfNameOrDateAreNotAnOrderID(t *testing.T) {
 		"dotted date":                       {trades: dated, prices: "005930,71000,KRX 2026.12.04,2026-12-04\n", want: "KRX 2026.12.04"},
 		"dashed date":                       {trades: dated, prices: "005930,71000,KRX 2026-12-04,2026-12-04\n", want: "KRX 2026-12-04"},
 		"slashed date in full-width digits": {trades: dated, prices: "005930,71000,KRX ２０２６/１２/０４ 종가,2026-12-04\n", want: "KRX ２０２６/１２/０４ 종가"},
+		"grouped after a Latin letter":      {trades: strings.Replace(trade, "삼성전자", "\"KODEX TDF2,050액티브\"", 1), want: "KODEX TDF2,050액티브"},
 		// The date starts inside an earlier run of the same shape.
 		"date after digit groups": {trades: dated, prices: "005930,71000,9999-99-2026.12.04,2026-12-04\n", want: "9999-99-2026.12.04"},
 	}
@@ -237,14 +238,20 @@ func TestIdentifierNextToNameOrDateDigitsIsRefused(t *testing.T) {
 	dated := strings.Replace(trade, "0000002050", "0000002026", 1)
 	price := func(source string) string { return "005930,71000,\"" + source + "\",2026-12-04\n" }
 	cases := map[string]struct{ trades, plan, prices, column string }{
-		"full order ID in name":  {trades: strings.Replace(trade, "삼성전자", "삼성전자 0000002050", 1), column: "name"},
-		"account part in name":   {trades: strings.Replace(trade, "삼성전자", "삼성전자 99901234", 1), column: "name"},
-		"short order in source":  {trades: trade, prices: price("주문 2050"), column: "source"},
-		"unreal date":            {trades: dated, prices: price("2026.13.40"), column: "source"},
-		"mixed separators":       {trades: dated, prices: price("2026.12-04"), column: "source"},
-		"digit after date":       {trades: dated, prices: price("2026.12.041"), column: "source"},
-		"lone year":              {trades: dated, prices: price("KRX 2026"), column: "source"},
-		"grouped outside a date": {trades: trade, prices: price("KRX 2026.12.04 주문 2,050"), column: "source"},
+		"full order ID in name": {trades: strings.Replace(trade, "삼성전자", "삼성전자 0000002050", 1), column: "name"},
+		"account part in name":  {trades: strings.Replace(trade, "삼성전자", "삼성전자 99901234", 1), column: "name"},
+		// In a name only a number straight after a Latin letter is let through.
+		"short order in name":      {trades: strings.Replace(trade, "삼성전자", "삼성전자 주문 2050", 1), column: "name"},
+		"labelled order in name":   {trades: strings.Replace(trade, "삼성전자", "주문번호2050", 1), column: "name"},
+		"spaced year in name":      {trades: strings.Replace(trade, "삼성전자", "TIGER TDF 2050", 1), column: "name"},
+		"grouped after a space":    {trades: strings.Replace(trade, "삼성전자", "\"TIGER TDF 2,050\"", 1), column: "name"},
+		"Latin letter after order": {trades: strings.Replace(trade, "삼성전자", "삼성전자 2050ETF", 1), column: "name"},
+		"short order in source":    {trades: trade, prices: price("주문 2050"), column: "source"},
+		"unreal date":              {trades: dated, prices: price("2026.13.40"), column: "source"},
+		"mixed separators":         {trades: dated, prices: price("2026.12-04"), column: "source"},
+		"digit after date":         {trades: dated, prices: price("2026.12.041"), column: "source"},
+		"lone year":                {trades: dated, prices: price("KRX 2026"), column: "source"},
+		"grouped outside a date":   {trades: trade, prices: price("KRX 2026.12.04 주문 2,050"), column: "source"},
 		// The account rule still reads a date as digits.
 		"account part as a date": {trades: strings.Replace(trade, "999-01-234567", "20261204-01", 1), prices: price("KRX 2026.12.04"), column: "source"},
 		"short order in reason":  {trades: trade, plan: "999-01-234567,2026-12-01,0000002050,70000,2050\n", column: "unfilled_reason"},
