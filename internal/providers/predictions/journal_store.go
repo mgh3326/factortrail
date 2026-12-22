@@ -73,6 +73,10 @@ func scanTradeJournalEntry(r tradeJournalScanner) (TradeJournalEntry, error) {
 	}
 	e.Regime = meta.Regime
 	e.CostUnknown = meta.CostUnknown != nil && *meta.CostUnknown
+	// A live version without the key predates the cost confirmation; its costs were never confirmed.
+	if e.Source == "live" && meta.CostUnknown == nil {
+		e.CostUnknown = true
+	}
 	e.Plan, e.PlanLockedAt, e.OperatorReview = meta.Plan, meta.PlanLockedAt, meta.OperatorReview
 	e.OpenedAt = e.OpenedAt.UTC()
 	e.SavedAt = e.SavedAt.UTC()
