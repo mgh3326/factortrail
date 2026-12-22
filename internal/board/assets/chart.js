@@ -595,6 +595,11 @@
       return last + scale.options().barSpacing / 2 * (time - data.last_t) / (end - data.last_t);
     }
 
+    function higherLabelX(scope, label, left) {
+      const rightmost = scope.bitmapSize.width - scope.context.measureText(label).width;
+      return Math.max(0, Math.min(left, rightmost));
+    }
+
     function paintBoxes(scope, boxes, higher) {
       const ctx = scope.context;
       const px = scope.horizontalPixelRatio;
@@ -666,7 +671,8 @@
         ctx.fillStyle = color;
         ctx.textBaseline = b.bull ? 'top' : 'bottom';
         const label = higher ? higher.tf + " " + b.label + " · " + b.bottom + "–" + b.top : b.label;
-        ctx.fillText(label, left + 2 * px, b.bull ? Math.max(yt, yb) + 2 * py : Math.min(yt, yb) - 2 * py);
+        const labelX = left + 2 * px;
+        ctx.fillText(label, higher ? higherLabelX(scope, label, labelX) : labelX, b.bull ? Math.max(yt, yb) + 2 * py : Math.min(yt, yb) - 2 * py);
       });
       ctx.restore();
     }
@@ -690,10 +696,14 @@
         const height = Math.max(py, Math.round(Math.abs(bottom - top) * py));
         const middle = Math.round(mid * py) + 0.5;
 
-        function segment(from, to, flipped) {
+        function segment(from, to, fromTime, toTime, flipped) {
           const left = Math.round(from * px) + 0.5;
-          const width = (higher && from === to && start === end)
-            ? 2 * px : Math.round(to * px) - Math.round(from * px);
+          let width = Math.round(to * px) - Math.round(from * px);
+          if (higher) {
+            if (toTime > fromTime) width = Math.max(1, width);
+            else if (gap.t === gap.to_t && !flipped) width = 2 * px;
+            else return;
+          }
           if (width <= 0) return;
           ctx.fillStyle = alpha(color, flipped ? 0.07 : 0.16);
           ctx.strokeStyle = color;
@@ -716,14 +726,15 @@
           ctx.lineTo(flip * px, target * py);
           ctx.stroke();
         }
-        segment(start, flip, false);
-        if (gap.flip_t != null) segment(flip, end, true);
+        const flipTime = gap.flip_t ?? gap.to_t;
+        segment(start, flip, gap.t, flipTime, false);
+        if (gap.flip_t != null) segment(flip, end, flipTime, gap.to_t, true);
         if (higher && i >= gaps.length - 5) {
           ctx.font = Math.round(10 * py) + 'px sans-serif';
           ctx.textBaseline = 'bottom';
           ctx.fillStyle = color;
-          ctx.fillText(higher.tf + ' FVG · ' + gap.label + ' · ' + gap.bottom + '–' + gap.top,
-            (start + 2) * px, y - 2 * py);
+          const label = higher.tf + ' FVG · ' + gap.label + ' · ' + gap.bottom + '–' + gap.top;
+          ctx.fillText(label, higherLabelX(scope, label, (start + 2) * px), y - 2 * py);
         }
       }
       ctx.restore();
