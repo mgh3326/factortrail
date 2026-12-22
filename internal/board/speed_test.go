@@ -268,6 +268,143 @@ func TestSymbolPageFactorValidationIsReadOncePerRun(t *testing.T) {
 	}
 }
 
+// TestFactorValidationEmptyAnswerIsKeptForSymbolReadTTL: an empty factor
+// validation is kept for symbolReadTTL, then the next view reads the run again
+// once and keeps a filled answer for good (hk 8894).
+func TestFactorValidationEmptyAnswerIsKeptForSymbolReadTTL(t *testing.T) {
+	advance := frozenClock(t)
+	src := newSpeedSource()
+	src.factors = nil
+	s := server{source: src, reads: newRunReads()}
+	ctx, id := context.Background(), src.runs[5].ID
+	factors, err := s.factorValidation(ctx, "kr", id)
+	if err != nil || len(factors) != 0 {
+		t.Fatalf("first read = %v, %v; want an empty answer without error", factors, err)
+	}
+	if got := src.take(); got["Run"] != 1 {
+		t.Fatalf("first read: %s, want one Run", describe(got))
+	}
+	src.factors = map[string]at.FactorValidation{"momentum": {ValidationState: "validated", Source: "synthetic"}}
+	advance(symbolReadTTL - time.Second)
+	if factors, err := s.factorValidation(ctx, "kr", id); err != nil || len(factors) != 0 {
+		t.Fatalf("before the TTL = %v, %v; want the held empty answer", factors, err)
+	}
+	if got := src.take(); total(got) != 0 {
+		t.Fatalf("before the TTL made AT calls: %s", describe(got))
+	}
+	advance(2 * time.Second)
+	factors, err = s.factorValidation(ctx, "kr", id)
+	if err != nil || len(factors) == 0 {
+		t.Fatalf("after the TTL = %v, %v; want the filled answer", factors, err)
+	}
+	if got := src.take(); got["Run"] != 1 {
+		t.Fatalf("after the TTL: %s, want one Run", describe(got))
+	}
+	advance(time.Hour)
+	for range 3 {
+		if factors, err := s.factorValidation(ctx, "kr", id); err != nil || len(factors) == 0 {
+			t.Fatalf("kept answer = %v, %v", factors, err)
+		}
+	}
+	if got := src.take(); total(got) != 0 {
+		t.Fatalf("the filled answer was read again: %s", describe(got))
+	}
+}
+
+// TestStoredRunEmptyFactorValidationRevalidatesAfterTTL: on the shared-run
+// path the held empty run keeps answering while one background reload runs
+// after symbolReadTTL, and the filled answer is then kept (hk 8894).
+func TestStoredRunEmptyFactorValidationRevalidatesAfterTTL(t *testing.T) {
+	advance := frozenClock(t)
+	src := newSpeedSource()
+	src.factors = nil
+	reads := newRunReads()
+	reads.shareRuns()
+	s := server{source: src, reads: reads}
+	ctx, id := context.Background(), src.runs[5].ID
+	factors, err := s.factorValidation(ctx, "kr", id)
+	if err != nil || len(factors) != 0 {
+		t.Fatalf("first read = %v, %v; want an empty answer without error", factors, err)
+	}
+	if got := src.take(); got["Run"] != 1 {
+		t.Fatalf("first read: %s, want one Run", describe(got))
+	}
+	src.factors = map[string]at.FactorValidation{"momentum": {ValidationState: "validated", Source: "synthetic"}}
+	advance(symbolReadTTL - time.Second)
+	if factors, err := s.factorValidation(ctx, "kr", id); err != nil || len(factors) != 0 {
+		t.Fatalf("before the TTL = %v, %v; want the held empty answer", factors, err)
+	}
+	if got := src.take(); total(got) != 0 {
+		t.Fatalf("before the TTL made AT calls: %s", describe(got))
+	}
+	advance(2 * time.Second)
+	if factors, err := s.factorValidation(ctx, "kr", id); err != nil || len(factors) != 0 {
+		t.Fatalf("the view starting the reload = %v, %v; want the held run", factors, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(factors) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the background reload never filled the factor validation")
+		}
+		time.Sleep(time.Millisecond)
+		if factors, err = s.factorValidation(ctx, "kr", id); err != nil {
+			t.Fatalf("while waiting = %v", err)
+		}
+	}
+	if got := src.take(); got["Run"] != 1 {
+		t.Fatalf("the reload: %s, want one Run", describe(got))
+	}
+	advance(time.Hour)
+	for range 3 {
+		if factors, err := s.factorValidation(ctx, "kr", id); err != nil || len(factors) == 0 {
+			t.Fatalf("kept answer = %v, %v", factors, err)
+		}
+	}
+	if got := src.take(); total(got) != 0 {
+		t.Fatalf("the filled answer was read again: %s", describe(got))
+	}
+}
+
+// TestFactorValidationFilledAnswerIsReadOnceOverAnHour: a run carrying factor
+// validation entries is read once on both paths, with a plan-free run on the
+// stored-run path (hk 8894).
+func TestFactorValidationFilledAnswerIsReadOnceOverAnHour(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		shared bool
+	}{
+		{"factors cache", false},
+		{"storedRun", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			advance := frozenClock(t)
+			src := newSpeedSource()
+			reads := newRunReads()
+			if tc.shared {
+				reads.shareRuns()
+			}
+			s := server{source: src, reads: reads}
+			id := src.runs[5].ID
+			if factors, err := s.factorValidation(ctx, "kr", id); err != nil || len(factors) == 0 {
+				t.Fatalf("first read = %v, %v; want a filled answer", factors, err)
+			}
+			if got := src.take(); got["Run"] != 1 {
+				t.Fatalf("first read: %s, want one Run", describe(got))
+			}
+			for i := range 12 {
+				advance(5 * time.Minute)
+				if factors, err := s.factorValidation(ctx, "kr", id); err != nil || len(factors) == 0 {
+					t.Fatalf("read %d = %v, %v; want the kept filled answer", i, factors, err)
+				}
+			}
+			if got := src.take(); total(got) != 0 {
+				t.Fatalf("the filled answer was read again over an hour: %s", describe(got))
+			}
+		})
+	}
+}
+
 // TestSearchUsesTheCachedNewestRun: a symbol search no longer reads the newest
 // run list and the full run before every query.
 func TestSearchUsesTheCachedNewestRun(t *testing.T) {
