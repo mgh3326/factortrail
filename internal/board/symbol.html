@@ -64,7 +64,7 @@
   <div class="swing-row" data-group="{{.Group}}"{{if .DisplayOnly}} data-display-only="true"{{end}}>
     {{if .DisplayOnly}}<span class="flag">표시 검수용</span>{{end}}
     <p class="swing-head">그룹 {{.Group}} · {{.Meaning}} · {{.Status}}</p>
-    <p class="muted">포착 {{.CaptureTime}} · 첫 진입 가능 {{.FirstEnterable}}</p>
+    {{if .LateCapture}}<p class="muted">포착 {{.CaptureTime}} · 진입 시각 지남 · 종가가 다음 개장({{.FirstEnterable}}) 뒤에 확정되어 진입과 결과가 없습니다</p>{{else}}<p class="muted">포착 {{.CaptureTime}} · 첫 진입 가능 {{.FirstEnterable}}</p>{{end}}
     <ul>{{range .Conditions}}<li>{{.}}</li>{{end}}</ul>
   </div>
   {{end}}

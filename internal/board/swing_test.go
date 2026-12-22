@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"html"
 	"strings"
 	"testing"
@@ -81,6 +82,109 @@ func swingPage(t *testing.T, src *swingFake, market, symbol string, opts ...Opti
 		t.Fatal(err)
 	}
 	return html.UnescapeString(request(t, h, "GET", "/symbol?detail=retro&market="+market+"&run="+runID+"&symbol="+symbol, false, 200))
+}
+
+func TestSwingLateCaptureObservingSignalIsNotEnterable(t *testing.T) {
+	signals := swingDay()
+	if err := json.Unmarshal([]byte(`{"capture_after_open":true}`), &signals.Signals[1].Conditions); err != nil {
+		t.Fatal(err)
+	}
+	signals.Signals[1].Outcomes = []at.KRSwingOutcome{
+		{Kind: "horizon", Horizon: 1, FillStatus: "unfilled_gap"},
+	}
+	body := swingPage(t, &swingFake{signals: signals}, "kr", "SYN002")
+	requireText(t, body,
+		`data-group="B"`,
+		"그룹 B · 돌파만 · 진입 불가",
+		"포착 2026-11-30 09:06 KST · 진입 시각 지남 · 종가가 다음 개장(2026-12-01 09:00 KST) 뒤에 확정되어 진입과 결과가 없습니다",
+		"정배열 · 미확인",
+		"거래대금 · 미통과",
+		"표시 검수용 · D+1 · 그룹 B · 갭 상한 초과로 미체결",
+	)
+	rejectText(t, body, "첫 진입 가능", "관찰 중")
+}
+
+func TestSwingCaptureAfterOpenFalseNullAndAbsentKeepTodayDisplay(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		conditions string
+	}{
+		{"false", `{"capture_after_open":false}`},
+		{"null", `{"capture_after_open":null}`},
+		{"absent", `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signals := swingDay()
+			if err := json.Unmarshal([]byte(tc.conditions), &signals.Signals[1].Conditions); err != nil {
+				t.Fatal(err)
+			}
+			body := swingPage(t, &swingFake{signals: signals}, "kr", "SYN002")
+			requireText(t, body,
+				"그룹 B · 돌파만 · 관찰 중",
+				"포착 2026-11-30 09:06 KST · 첫 진입 가능 2026-12-01 09:00 KST",
+				"정배열 · 미확인",
+				"거래대금 · 미통과",
+			)
+			rejectText(t, body, "진입 불가", "진입 시각 지남")
+		})
+	}
+}
+
+func TestSwingCaptureAfterOpenTrueCompletedSignalKeepsCompletedDisplay(t *testing.T) {
+	signals := swingDay()
+	if err := json.Unmarshal([]byte(`{"capture_after_open":true}`), &signals.Signals[0].Conditions); err != nil {
+		t.Fatal(err)
+	}
+	body := swingPage(t, &swingFake{signals: signals}, "kr", "SYN001")
+	requireText(t, body,
+		"그룹 A · 전체 규칙 · 완료",
+		"포착 2026-11-30 09:06 KST · 첫 진입 가능 2026-12-01 09:00 KST",
+	)
+	rejectText(t, body, "진입 불가", "진입 시각 지남")
+}
+
+func TestSwingTimelineOrdersHorizonsAcrossSignalsThenTouches(t *testing.T) {
+	capture := time.Date(2026, 11, 30, 9, 6, 12, 0, kst)
+	enterable := time.Date(2026, 12, 1, 9, 0, 0, 0, kst)
+	conditions := at.KRSwingConditions{
+		Breakout: swingBool(true), Aligned: swingBool(true), ValueOK: swingBool(true),
+		PriorHigh: swingStr("10200"), SMA20: swingStr("9800"), SMA60: swingStr("9500"),
+		SMA120: swingStr("9100"), MedianValueKRW: swingStr("4000000000"),
+	}
+	mk := func(group string) at.KRSwingSignal {
+		return at.KRSwingSignal{
+			Symbol: "SYN001", Group: group, Close: "10500", Status: "observing",
+			SessionDate: "2026-11-30", CaptureSource: "krx_official_daily", Conditions: conditions,
+			CaptureTime: capture, FirstEnterableAt: enterable,
+			Outcomes: []at.KRSwingOutcome{
+				{Kind: "first_touch", Horizon: 20, FillStatus: "filled", TouchResult: swingStr("target"),
+					MFE: swingStr("0.10"), MAE: swingStr("-0.01"), TouchSession: swingStr("2026-12-14")},
+				{Kind: "horizon", Horizon: 5, FillStatus: "unfilled_gap"},
+				{Kind: "horizon", Horizon: 1, FillStatus: "unfilled_gap"},
+			},
+		}
+	}
+	signals := at.KRSwingSignals{
+		SchemaVersion: "kr-swing-signals/v1", SessionDate: "2026-11-30",
+		Signals: []at.KRSwingSignal{mk("A"), mk("B")},
+	}
+	body := swingPage(t, &swingFake{signals: signals}, "kr", "SYN001")
+	order := []string{
+		"D+1 · 그룹 A", "D+1 · 그룹 B",
+		"D+5 · 그룹 A", "D+5 · 그룹 B",
+		"목표·손절 · 그룹 A", "목표·손절 · 그룹 B",
+	}
+	prev := -1
+	for _, text := range order {
+		pos := strings.Index(body, text)
+		if pos < 0 {
+			t.Fatalf("timeline missing %q", text)
+		}
+		if pos <= prev {
+			t.Errorf("timeline entry %q at %d must follow the previous entry at %d", text, pos, prev)
+		}
+		prev = pos
+	}
 }
 
 func TestSwingMarkerShowsGroupTimesConditionsAndOutcomes(t *testing.T) {
