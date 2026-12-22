@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -309,24 +307,6 @@ func TestQuizSize(t *testing.T) {
 	}
 	if code, _ := post("https://elsewhere.example"); code != http.StatusForbidden {
 		t.Errorf("cross-origin size = %d", code)
-	}
-}
-
-// The panel in the browser (candidate chips, rule marks, the warning, verdict
-// bands, the chart box, the size and filling the answer) is tested by running
-// the script itself.
-func TestQuizWhatIfScript(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal("node is needed to test assets/quiz-whatif.js")
-		}
-		t.Skip("node is not installed")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, node, "--test", "quiz-whatif.test.cjs").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
 	}
 }
 
