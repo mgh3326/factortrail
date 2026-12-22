@@ -351,17 +351,27 @@ func (c *latestRunCache) failed(market string, ticket uint64, loading autotrader
 	return c.market(market).recordFailure(ticket, loading, err)
 }
 
-func (entry *cachedRun) recordFailure(ticket uint64, loading autotrader.ScoringRunSummary, err error) bool {
-	if loading.ID == "" && (ticket < entry.headTicket || ticket < entry.errTicket) {
-		return false
+// supersededBySuccess reports whether a newer successful answer replaced the
+// check lookup ticket made of loading (zero for the list): a list older than
+// AT's newest head, or a detail refused by the head or payload rules.
+func (entry *cachedRun) supersededBySuccess(ticket uint64, loading autotrader.ScoringRunSummary) bool {
+	if loading.ID == "" && ticket < entry.headTicket {
+		return true
 	}
 	if !loading.CutoffAt.IsZero() {
 		if ticket < entry.headTicket && !strings.EqualFold(loading.ID, entry.headID) {
-			return false
+			return true
 		}
 		if ticket < entry.payloadTicket && strings.EqualFold(loading.ID, entry.run.ID) {
-			return false
+			return true
 		}
+	}
+	return false
+}
+
+func (entry *cachedRun) recordFailure(ticket uint64, loading autotrader.ScoringRunSummary, err error) bool {
+	if entry.supersededBySuccess(ticket, loading) || (loading.ID == "" && ticket < entry.errTicket) {
+		return false
 	}
 	entry.lastErr, entry.errAt, entry.errTicket, entry.errRun = err, time.Now(), ticket, loading
 	return true
@@ -511,14 +521,19 @@ func (c *latestRunCache) verify(ctx context.Context, market string, state *verif
 	}
 }
 
-// verifyFailed records a failed newest-run check and arms the cooldown.
+// verifyFailed records a failed newest-run check and arms the cooldown. The
+// shown error and the cooldown are separate decisions: a failure refused only
+// because a newer failure is already recorded still arms it, since the check
+// itself failed. A check that a newer success replaced does not arm it.
 func (c *latestRunCache) verifyFailed(market string, ticket uint64, loading autotrader.ScoringRunSummary, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.market(market)
-	if entry.recordFailure(ticket, loading, err) {
-		entry.verifyFailAt = time.Now()
+	if entry.supersededBySuccess(ticket, loading) {
+		return
 	}
+	entry.recordFailure(ticket, loading, err)
+	entry.verifyFailAt = time.Now()
 }
 
 // newestFirst orders stored runs by cutoff, then stored time, then id, the
