@@ -13,11 +13,21 @@ import (
 )
 
 type journalMetrics struct {
-	count, wins, results, knownR, knownReturn int
-	sumR, sumReturn                           big.Rat
+	count, knownR, knownReturn int
+	wins, breakeven, losses    int
+	undecided                  int
+	sumR, sumReturn            big.Rat
 }
 
-func (m *journalMetrics) add(d predictions.TradeJournalDerived) {
+// journalClosed reports whether a trade has an exit: a close time, an exit
+// price or a profit and loss.
+func journalClosed(e predictions.TradeJournalEntry) bool {
+	return e.ClosedAt != nil || e.ExitPrice != "" || e.PnL != ""
+}
+
+// add counts one trade. Its outcome is the win, draw or loss that 승률 uses;
+// a closed trade without one is undecided and in none of the three.
+func (m *journalMetrics) add(d predictions.TradeJournalDerived, closed bool) {
 	m.count++
 	if d.R != nil {
 		m.knownR++
@@ -27,12 +37,23 @@ func (m *journalMetrics) add(d predictions.TradeJournalDerived) {
 		m.knownReturn++
 		m.sumReturn.Add(&m.sumReturn, d.ReturnPct)
 	}
-	if result := d.Outcome(); result != "" {
-		m.results++
-		if result == "win" {
-			m.wins++
+	switch d.Outcome() {
+	case "win":
+		m.wins++
+	case "draw":
+		m.breakeven++
+	case "loss":
+		m.losses++
+	default:
+		if closed {
+			m.undecided++
 		}
 	}
+}
+
+// judged is the 승률 denominator: the trades with a win, draw or loss.
+func (m *journalMetrics) judged() int {
+	return m.wins + m.breakeven + m.losses
 }
 
 func journalAverage(total *big.Rat, count int) *big.Rat {
@@ -50,7 +71,7 @@ func journalMetricText(value *big.Rat, suffix string) string {
 }
 
 func (m *journalMetrics) WinRate() string {
-	return journalMetricText(journalAverage(big.NewRat(int64(m.wins)*100, 1), m.results), "%")
+	return journalMetricText(journalAverage(big.NewRat(int64(m.wins)*100, 1), m.judged()), "%")
 }
 
 type journalSetupKey [3]string
@@ -75,6 +96,7 @@ func journalSetupKeys(labels []string) []journalSetupKey {
 type journalSetupRow struct {
 	Tags, Reliability, AvgR, AvgReturn string
 	Count                              int
+	Wins, Losses, Breakeven, Undecided int
 	WinRate                            string
 	key                                journalSetupKey
 	r                                  *big.Rat
@@ -92,7 +114,8 @@ func journalSetupPriceRow(key journalSetupKey, m *journalMetrics) journalSetupRo
 	tags := strings.TrimRight(strings.Join(key[:], "\x00"), "\x00")
 	return journalSetupRow{
 		key: key, Tags: journalTagText(strings.Split(tags, "\x00")), Reliability: reliability,
-		Count: m.count, WinRate: m.WinRate(), r: r, AvgR: journalMetricText(r, "R"),
+		Count: m.count, Wins: m.wins, Losses: m.losses, Breakeven: m.breakeven, Undecided: m.undecided,
+		WinRate: m.WinRate(), r: r, AvgR: journalMetricText(r, "R"),
 		AvgReturn: journalMetricText(journalAverage(&m.sumReturn, m.knownReturn), "%"),
 	}
 }
@@ -105,7 +128,7 @@ func journalSetups(entries []predictions.TradeJournalEntry) []journalSetupRow {
 			if combinations[key] == nil {
 				combinations[key] = new(journalMetrics)
 			}
-			combinations[key].add(d)
+			combinations[key].add(d, journalClosed(entry))
 		}
 	}
 	var rows []journalSetupRow
@@ -154,37 +177,26 @@ func (p *journalSetupPeriod) average() *big.Rat {
 }
 
 type journalSetupStats struct {
-	price                   journalMetrics
-	recent, earlier         journalSetupPeriod
-	wins, losses, breakeven int
-	skips, missed, other    int
+	price           journalMetrics
+	recent, earlier journalSetupPeriod
+	skips, missed   int
+	other           int
 }
 
+// add counts a closed trade's net R into the recent or earlier period. The
+// win, draw and loss columns come from price, which 승률 also reads.
 func (s *journalSetupStats) add(d predictions.TradeJournalDerived) {
 	period := &s.recent
 	if period.count >= 10 {
 		period = &s.earlier
 	}
 	period.add(d.NetR)
-	if d.NetR == nil {
-		return
-	}
-	band := big.NewRat(1, 10)
-	switch {
-	case d.NetR.Cmp(band) >= 0:
-		s.wins++
-	case d.NetR.Cmp(band.Neg(band)) <= 0:
-		s.losses++
-	default:
-		s.breakeven++
-	}
 }
 
 type journalSetupAnalysisRow struct {
 	journalSetupRow
 	RegimeLabel, AvgNetR, RecentR, EarlierR              string
 	Candidates, Taken, Skips, Missed                     int
-	Wins, Losses, Breakeven                              int
 	RecentCount, EarlierCount, RecentKnown, EarlierKnown int
 	Declining                                            bool
 	netR                                                 *big.Rat
@@ -199,7 +211,6 @@ func (s *journalSetupStats) row(price journalSetupRow, regimeLabel string) journ
 	return journalSetupAnalysisRow{
 		journalSetupRow: price, RegimeLabel: regimeLabel, netR: net, AvgNetR: journalMetricText(net, "R"),
 		Candidates: s.recent.count + s.earlier.count + s.skips + s.missed + s.other, Taken: s.recent.count + s.earlier.count, Skips: s.skips, Missed: s.missed,
-		Wins: s.wins, Losses: s.losses, Breakeven: s.breakeven,
 		RecentCount: s.recent.count, EarlierCount: s.earlier.count, RecentKnown: s.recent.known, EarlierKnown: s.earlier.known, Declining: declining,
 		RecentR: journalMetricText(recent, "R"), EarlierR: journalMetricText(earlier, "R"),
 	}
@@ -212,7 +223,7 @@ func journalSetupAnalysis(entries []predictions.TradeJournalEntry, nonEntries []
 			continue
 		}
 		recorded = append(recorded, e)
-		if e.ClosedAt != nil || e.ExitPrice != "" || e.PnL != "" {
+		if journalClosed(e) {
 			closed = append(closed, e)
 		}
 	}
@@ -245,7 +256,7 @@ func journalSetupAnalysis(entries []predictions.TradeJournalEntry, nonEntries []
 		d := predictions.DeriveTradeJournal(e)
 		regime := predictions.TradeJournalRegimeOrUnknown(e.Regime)
 		for _, key := range journalSetupKeys(e.SetupTags) {
-			get(key, regime).price.add(d)
+			get(key, regime).price.add(d, journalClosed(e))
 		}
 	}
 	for _, e := range closed {
@@ -362,7 +373,7 @@ func journalCurrency(currency string, trades []journalRealization) journalCurren
 	for _, trade := range trades {
 		entry := trade.entry
 		d := predictions.DeriveTradeJournal(entry)
-		metrics.add(d)
+		metrics.add(d, journalClosed(entry))
 		if d.PnL == nil {
 			continue
 		}

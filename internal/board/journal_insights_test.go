@@ -285,7 +285,7 @@ func TestJournalDashboardPlotsLargeRealizedPnL(t *testing.T) {
 	}
 }
 
-func TestJournalSetupNetOutcomesAndCandidates(t *testing.T) {
+func TestJournalSetupOutcomesAndCandidates(t *testing.T) {
 	var entries []predictions.TradeJournalEntry
 	for i, pnl := range []string{"10", "-10", "9", "-9", "0", "500"} {
 		e := handlerJournalEntry(int64(i+1), "SYNTH")
@@ -323,8 +323,11 @@ func TestJournalSetupNetOutcomesAndCandidates(t *testing.T) {
 		if got := [4]int{row.Candidates, row.Taken, row.Skips, row.Missed}; got != want[row.RegimeLabel] {
 			t.Errorf("candidate totals in %q = %v", row.RegimeLabel, got)
 		}
-		if row.Taken > 0 && (row.Wins != 1 || row.Losses != 1 || row.Breakeven != 3 || row.AvgNetR != "0R") {
-			t.Errorf("net outcomes: %+v", row)
+		// Every A·B trade exits at 120 from 100 with a stop at 90, so each is
+		// 2R on price and a win; the win, draw and loss columns follow that,
+		// while the net R average stays 0R.
+		if row.Taken > 0 && (row.Wins != 6 || row.Losses != 0 || row.Breakeven != 0 || row.Undecided != 0 || row.AvgNetR != "0R") {
+			t.Errorf("outcomes: %+v", row)
 		}
 		delete(want, row.RegimeLabel)
 	}
