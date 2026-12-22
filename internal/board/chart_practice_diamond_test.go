@@ -685,3 +685,15 @@ func TestPracticeDiamondTargetBarRetest(t *testing.T) {
 		}
 	}
 }
+
+// The list must not show a row before the bar holding its saved cursor closes.
+func TestPracticeDiamondRecordHiddenUntilSavedCursorCloses(t *testing.T) {
+	bars := diamondSampleBars(t, false)
+	row := diamondSampleRow(bars, false, 19, 3)
+	row.CursorAt = bars[19].At.Add(30 * time.Minute)
+	saved := practiceTime(row.CursorAt)
+	if body := diamondContractPage(t, bars, row, 19); strings.Contains(body, saved) {
+		t.Fatal("record listed while its saved cursor bar was open")
+	}
+	requireText(t, diamondContractPage(t, bars, row, 20), saved)
+}
