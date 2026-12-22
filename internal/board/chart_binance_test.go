@@ -460,23 +460,29 @@ func TestBinancePositioningResolvesStoredObservations(t *testing.T) {
 	if response.Pending || len(response.Panes) != 2 {
 		t.Fatalf("want two resolved positioning panes: %s", body)
 	}
-	lastBar := now.Truncate(time.Hour).Add(-time.Hour).Unix()
-	for i, want := range []float64{0.01, 1000} {
+	// Every drawn bar, by its opening time; all other bars must stay empty.
+	drawn := func(hour int, value float64) string { return fmt.Sprintf("12-13 %02d:00=%g", hour, value) }
+	var funding []string
+	for hour := 8; hour <= 16; hour++ {
+		funding = append(funding, drawn(hour, 0.04))
+	}
+	wantBars := [][]string{append(funding, drawn(19, 0.01)), {drawn(16, 900), drawn(19, 1000)}}
+	for i, want := range wantBars {
 		pane := response.Panes[i]
-		live := []float64{0.02, 1234}[i]
 		if pane.LastReceived == nil || !pane.LastReceived.Equal(now.Truncate(time.Hour).Add(-time.Minute)) ||
-			pane.Live == nil || !pane.Live.Received.Equal(now.Add(-time.Minute)) || pane.Live.Value != live ||
-			len(pane.Series) != 1 || len(pane.Series[0].Points) == 0 {
+			pane.Live == nil || !pane.Live.Received.Equal(now.Add(-time.Minute)) || pane.Live.Value != []float64{0.02, 1234}[i] ||
+			len(pane.Series) != 1 {
 			t.Fatalf("unexpected observation: %+v", pane)
 		}
-		points := pane.Series[0].Points
-		if last := points[len(points)-1]; last.Time != lastBar || last.Value == nil || *last.Value != want {
-			t.Fatalf("unexpected last bar: %s", body)
-		}
-		for _, point := range points {
-			if point.Time == 0 || point.Value == nil || *point.Value == live {
-				t.Fatalf("live reading drawn on a bar: %s", body)
+		var got []string
+		for _, point := range pane.Series[0].Points {
+			if point.Value == nil {
+				t.Fatalf("point without a value: %s", body)
 			}
+			got = append(got, fmt.Sprintf("%s=%g", time.Unix(point.Time, 0).UTC().Format("01-02 15:04"), *point.Value))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("pane %s drew %v, want %v", pane.ID, got, want)
 		}
 	}
 }
