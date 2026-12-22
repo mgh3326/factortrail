@@ -62,24 +62,11 @@ func TestNoGoFileReferencesRetiredMinuteTables(t *testing.T) {
 		"research." + "us_candles_1m",
 		"research." + "crypto_candles_1m",
 	}
-	// These two test files retain the old table label only inside canned AT
-	// quote responses, preserving the historical upstream payload fixture.
-	legacyPayloadFixtureFiles := map[string]bool{
-		"internal/board/order_boards_test.go":              true,
-		"internal/providers/autotrader/orderboard_test.go": true,
-	}
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() || filepath.Ext(path) != ".go" {
-			return nil
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if legacyPayloadFixtureFiles[filepath.ToSlash(relative)] {
 			return nil
 		}
 		source, err := os.ReadFile(path)
