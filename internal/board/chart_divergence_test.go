@@ -78,6 +78,58 @@ func TestRSIDivergenceConsecutiveConfirmedSwings(t *testing.T) {
 	}
 }
 
+func TestRSIDivergenceSkipsRSIGap(t *testing.T) {
+	at := func(slot int64) time.Time { return time.Unix(100+slot*60, 0) }
+	pivot := func(price string, slot int64) chartseries.Pivot {
+		return chartseries.Pivot{Kind: "high", Price: price, At: at(slot), ConfirmedAt: at(slot + 3)}
+	}
+	point := func(slot int64, value float64) jIndicatorPoint {
+		return jIndicatorPoint{T: at(slot).Unix(), V: &value}
+	}
+	nilPoint := func(slot int64) jIndicatorPoint {
+		return jIndicatorPoint{T: at(slot).Unix()}
+	}
+	confirmingBar := map[time.Time]int64{
+		at(7).UTC():  at(6).Unix(),
+		at(11).UTC(): at(10).Unix(),
+	}
+	detect := func(pivots []chartseries.Pivot, points []jIndicatorPoint) []jDivergence {
+		return detectRSIDivergences(pivots, points, confirmingBar, at(11), "USD")
+	}
+
+	oneRun := []jIndicatorPoint{point(0, 70), point(1, 68), point(2, 64), point(3, 60), point(4, 55)}
+	first, second := pivot("100", 0), pivot("110", 4)
+	got := detect([]chartseries.Pivot{first, second}, oneRun)
+	if len(got) != 1 || got[0].Points != [2]jDivergencePoint{
+		{at(0).Unix(), 100, 70}, {at(4).Unix(), 110, 55},
+	} {
+		t.Fatalf("same run should keep the pair: %+v", got)
+	}
+
+	withBreak := []jIndicatorPoint{point(0, 70), point(1, 68), nilPoint(2), point(3, 60), point(4, 55)}
+	if got := detect([]chartseries.Pivot{first, second}, withBreak); len(got) != 0 {
+		t.Fatalf("pair across an RSI break should not mark: %+v", got)
+	}
+
+	third := pivot("120", 8)
+	afterBreak := []jIndicatorPoint{point(0, 70), nilPoint(2), point(4, 55), point(7, 52), point(8, 50)}
+	got = detect([]chartseries.Pivot{first, second, third}, afterBreak)
+	if len(got) != 1 || got[0].Points != [2]jDivergencePoint{
+		{at(4).Unix(), 110, 55}, {at(8).Unix(), 120, 50},
+	} {
+		t.Fatalf("third high should pair only with the second: %+v", got)
+	}
+
+	// The second high forms no divergence with the third, while the first
+	// would: the swing before the break must not partner with the third.
+	noPair := pivot("120", 4)
+	lowerThird := pivot("110", 8)
+	noThirdPair := []jIndicatorPoint{point(0, 70), nilPoint(2), point(4, 65), point(8, 50)}
+	if got := detect([]chartseries.Pivot{first, noPair, lowerThird}, noThirdPair); len(got) != 0 {
+		t.Fatalf("swing before the break paired with a later swing: %+v", got)
+	}
+}
+
 func TestRSIDivergencePracticeCutoff(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	closes := []int{80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 94, 90, 92, 94, 96, 93, 92}
