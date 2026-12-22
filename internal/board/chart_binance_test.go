@@ -406,12 +406,14 @@ func TestBinancePriceCardUsesLatestClosedSpotBar(t *testing.T) {
 
 func TestBinancePivotsFeedChannelFibonacciAndOrderBlock(t *testing.T) {
 	h, _ := binanceGapFixture(t)
-	d := chartJSON(t, request(t, h, "GET", "/symbol/chart"+binanceChartQuery+"1h", true, 200))
+	body := request(t, h, "GET", "/symbol/chart"+binanceChartQuery+"1h", true, 200)
+	d := chartJSON(t, body)
+	rejectText(t, body, binanceNoPivotNote)
 	var target bool
 	for _, box := range d.OB {
 		target = target || box.Bull && box.Top == "110" && box.T1 == "120"
 	}
-	if len(d.Pivots) < 3 || d.Chan == nil || len(d.Fib) == 0 || !target {
+	if len(d.Pivots) < 3 || d.Chan == nil || d.Chan.Validity != channelValid || len(d.Fib) == 0 || !target {
 		t.Fatalf("want pivots, channel, Fibonacci and OB target: pivots=%v channel=%v fib=%v OB=%+v", d.Pivots, d.Chan, d.Fib, d.OB)
 	}
 }

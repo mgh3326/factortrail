@@ -66,7 +66,7 @@ func (r Readers) answer(read fillwireRead, storedSeries func() (Result, error)) 
 	if read.err != nil {
 		return storedSeries()
 	}
-	if read.full() {
+	if read.full() && !read.completeOnly {
 		return Result{Source: Fillwire, Bars: read.bars}, nil
 	}
 	if r.Stored == nil {
@@ -84,6 +84,26 @@ func (r Readers) answer(read fillwireRead, storedSeries func() (Result, error)) 
 	}
 	if len(read.served) == 0 {
 		return stored, nil
+	}
+	if read.completeOnly {
+		type slot struct {
+			venue string
+			at    time.Time
+		}
+		occupied := make(map[slot]bool, len(read.bars))
+		for _, b := range read.bars {
+			occupied[slot{b.Venue, b.At.UTC()}] = true
+		}
+		merged := read.bars
+		for _, b := range stored.Bars {
+			key := slot{b.Venue, b.At.UTC()}
+			if b.Complete && !occupied[key] {
+				merged = append(merged, b)
+				occupied[key] = true
+			}
+		}
+		orderBars(merged)
+		return Result{Source: Fillwire, Bars: merged, Reasons: stored.Reasons}, nil
 	}
 	merged := read.bars
 	for _, b := range stored.Bars {
@@ -203,10 +223,11 @@ func (r Readers) storedChart(ctx context.Context, q Request) (Result, error) {
 // venue, which planned venues are still owed a stored answer, and err only
 // when every venue's read failed.
 type fillwireRead struct {
-	bars    []Bar
-	served  map[string]bool
-	missing map[string]bool
-	err     error
+	bars         []Bar
+	served       map[string]bool
+	missing      map[string]bool
+	err          error
+	completeOnly bool
 }
 
 func (r fillwireRead) full() bool { return r.err == nil && len(r.missing) == 0 }
@@ -292,7 +313,7 @@ func (r Readers) fillwirePlan(ctx context.Context, q Request) ([]venuePlan, erro
 }
 
 func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
-	read := fillwireRead{served: map[string]bool{}, missing: map[string]bool{}}
+	read := fillwireRead{served: map[string]bool{}, missing: map[string]bool{}, completeOnly: q.CompleteOnly}
 	plans, err := r.fillwirePlan(ctx, q)
 	if err != nil {
 		read.err = err
@@ -373,7 +394,7 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 	group.Wait()
 	for i := range reads {
 		for _, err := range reads[i].errs {
-			if err != nil {
+			if err != nil && !q.CompleteOnly {
 				reads[i].failed = true
 				break
 			}
@@ -387,6 +408,9 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 			continue
 		}
 		for j, resp := range vr.resps {
+			if vr.errs[j] != nil {
+				continue
+			}
 			query := vr.queries[j]
 			for _, b := range resp.Bars {
 				if b.Time.Before(query.From) || !b.Time.Before(query.To) {

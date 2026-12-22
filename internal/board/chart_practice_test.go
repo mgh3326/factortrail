@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"html"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -587,5 +588,103 @@ func TestPracticeCupCompletesWithExponentOpen(t *testing.T) {
 	got := observePractice(row, bars, bars[1].End, false)
 	if got.Cup == nil || got.Cup.Break.Fill.Key != "filled" || got.Cup.Break.Exit.Key != "deadline_exit" {
 		t.Fatalf("outcome %+v, halves %+v", got, got.Cup)
+	}
+}
+
+func TestPracticeExitAndMissingCandleOrder(t *testing.T) {
+	row := predictions.PracticeRow{Market: "upbit", TF: "1h", Direction: "bull", Top: "12", Bottom: "10", Stop: "9", Target: "20", Deadline: 3, CursorAt: practiceBase}
+	boxBars := []chartBar{practiceTestBar(0, "19", "13", "14"), practiceTestBar(1, "20", "13", "14")}
+	cup := row
+	cup.Kind = chartseries.PatternCup
+	cup.Cup = &predictions.PracticeCupAnchors{Left: "100", Bottom: "80", Right: "100", Handle: "90"}
+	cupBars := []chartBar{practiceTestBar(0, "100", "95", "99"), practiceTestBar(1, "110", "99", "109")}
+	cupBars[1].OpenS = "99"
+	point := func(i int, price string) predictions.PracticeDiamondPoint {
+		return predictions.PracticeDiamondPoint{At: practiceTestBar(i, "130", "90", "110").At, Price: price}
+	}
+	diamond := row
+	diamond.Kind = predictions.PracticeDiamond
+	diamond.Diamond = &predictions.PracticeDiamondAnchors{
+		Start: point(-4, "110"), High: point(-3, "130"), Low: point(-2, "90"),
+		LowerHigh: point(-1, "124"), HigherLow: point(0, "100"),
+	}
+	diamondBars := []chartBar{practiceTestBar(0, "119", "100", "110"), practiceTestBar(1, "131", "120", "130"), practiceTestBar(2, "220", "180", "200")}
+	doubleBars := []chartBar{practiceTestBar(0, "104", "99", "102"), practiceTestBar(1, "112", "89", "89")}
+	doubleBars[1].OpenS = "100"
+	channel := row
+	channel.Kind, channel.Direction = predictions.PracticeChannelTouch, "bear"
+	channel.Channel = &predictions.PracticeChannelPlan{Upper: "100", Lower: "80", Slope: "1"}
+	channelBars := []chartBar{practiceTestBar(0, "98", "90", "97"), practiceTestBar(1, "105", "99", "100"), practiceTestBar(2, "107", "95", "100")}
+	td := tdTestRow()
+	tdBars := []chartBar{tdTestBar(0, "102", "104", "100", "103"), tdTestBar(1, "98", "100", "97", "99")}
+	cases := []struct {
+		name, want string
+		bars       []chartBar
+		grade      func([]chartBar, time.Time) string
+	}{
+		{"box", "target_first", boxBars, func(b []chartBar, end time.Time) string {
+			return observePracticeContacts(row, b, end, false).Result.Key
+		}},
+		{"ladder", "target_first", boxBars, func(b []chartBar, end time.Time) string { return observePracticeLadderProgress(row, b, end).Result.Key }},
+		{"diamond", "evaluation_complete", diamondBars, func(b []chartBar, end time.Time) string {
+			return observePracticeDiamond(diamond, b, end, false).Result.Key
+		}},
+		{"cup", "min_target", cupBars, func(b []chartBar, end time.Time) string { return observePracticeCup(cup, b, end, false).Result.Key }},
+		{"double", "evaluated", doubleBars, func(b []chartBar, end time.Time) string {
+			levels := chartseries.DoublePriceLevels{Stop: big.NewRat(90, 1), MinTarget: big.NewRat(105, 1), MaxTarget: big.NewRat(110, 1)}
+			_, event := observePracticeDouble(row, b, end, false, big.NewRat(100, 1), levels)
+			return event.Key
+		}},
+		{"channel", "stopped", channelBars, func(b []chartBar, end time.Time) string { return observePracticeChannel(channel, b, end).Event.Key }},
+		{"top-down", "stopped", tdBars, func(b []chartBar, end time.Time) string { return observeTopDown(td, b, end, true).Event.Key }},
+	}
+	for _, tc := range cases {
+		end := tc.bars[0].End.Add(4 * time.Hour)
+		t.Run(tc.name+"/exit_before_missing", func(t *testing.T) {
+			if got := tc.grade(tc.bars, end); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+		t.Run(tc.name+"/missing_before_exit", func(t *testing.T) {
+			bars := append([]chartBar(nil), tc.bars...)
+			for i := 1; i < len(bars); i++ {
+				bars[i].At = bars[i].At.Add(time.Hour)
+				bars[i].End = bars[i].End.Add(time.Hour)
+			}
+			if got := tc.grade(bars, end); got != "unavailable" {
+				t.Fatalf("got %q, want unavailable", got)
+			}
+		})
+		t.Run(tc.name+"/no_exit_before_trailing_gap", func(t *testing.T) {
+			if got := tc.grade(tc.bars[:1], end.Add(24*time.Hour)); got != "unavailable" {
+				t.Fatalf("got %q, want unavailable", got)
+			}
+		})
+		t.Run(tc.name+"/incomplete_before_exit", func(t *testing.T) {
+			bars := append([]chartBar(nil), tc.bars...)
+			bars[1].Partial = true
+			if got := tc.grade(bars, end); got != "unavailable" {
+				t.Fatalf("got %q, want unavailable", got)
+			}
+		})
+	}
+}
+
+func TestUSFourHourPracticeTargetBeforeMissingTuesdayClose(t *testing.T) {
+	friday := time.Date(2026, 1, 2, 18, 30, 0, 0, time.UTC)
+	monday := friday.AddDate(0, 0, 3).Add(-4 * time.Hour)
+	tuesday := monday.AddDate(0, 0, 1)
+	row := predictions.PracticeRow{Market: "us", TF: "4h", Direction: "bull", Top: "12", Bottom: "10", Stop: "9", Target: "20", Deadline: 4, CursorAt: friday}
+	bars := []chartBar{
+		practiceTestBar(0, "19", "13", "14"), practiceTestBar(1, "20", "13", "14"),
+		practiceTestBar(2, "19", "13", "14"), practiceTestBar(3, "19", "13", "14"),
+	}
+	bars[0].At, bars[0].End = friday, friday.Add(150*time.Minute)
+	bars[1].At, bars[1].End, bars[1].Follows = monday, monday.Add(4*time.Hour), false
+	bars[2].At, bars[2].End = bars[1].End, bars[1].End.Add(150*time.Minute)
+	bars[3].At, bars[3].End, bars[3].Follows = tuesday, tuesday.Add(4*time.Hour), false
+	got := observePracticeContacts(row, bars, tuesday.Add(7*time.Hour), false)
+	if got.Result.Key != "target_first" || !got.Result.At.Equal(monday) || got.Provisional {
+		t.Fatalf("got %+v, want a final Monday target", got)
 	}
 }

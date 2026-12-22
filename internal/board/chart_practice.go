@@ -943,7 +943,7 @@ func (s server) cachedPracticeHistory(ctx context.Context, row predictions.Pract
 	case "kr", "us":
 		// A stock deadline counts actual exchange slots, so extend the
 		// initial day range when it ends too early.
-		if end := practiceEquityDeadlineEnd(row.Market, anchor, now, step, deadline); end.After(until) {
+		if end, _ := practiceEquityDeadlineEnd(row.Market, anchor, now, step, deadline); end.After(until) {
 			until = end
 		}
 	}
@@ -982,24 +982,25 @@ func practiceHistoryDays(market, tf string, deadline int) int {
 }
 
 // practiceEquityDeadlineEnd includes the anchor slot and the deadline slots
-// after it, capped at now when the deadline has not elapsed.
-func practiceEquityDeadlineEnd(market string, anchor, now time.Time, step time.Duration, deadline int) time.Time {
+// after it. If the deadline is still open it returns now and false.
+func practiceEquityDeadlineEnd(market string, anchor, now time.Time, step time.Duration, deadline int) (time.Time, bool) {
 	remaining := deadline + 1
-	for day := anchor; !day.After(now); day = day.AddDate(0, 0, 1) {
+	lastDate := chartseries.EquityChartDate(market, now)
+	for day := anchor; chartseries.EquityChartDate(market, day) <= lastDate; day = day.AddDate(0, 0, 1) {
 		for _, slot := range chartseries.EquityChartSlots(market, journalRegularSegment(market), step, day) {
 			if slot.From.Before(anchor) {
 				continue
 			}
 			if slot.Until.After(now) {
-				return now
+				return now, false
 			}
 			remaining--
 			if remaining == 0 {
-				return slot.Until
+				return slot.Until, true
 			}
 		}
 	}
-	return now
+	return now, false
 }
 
 func practiceEarlier(a, b time.Time) time.Time {

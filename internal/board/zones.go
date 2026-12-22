@@ -191,11 +191,8 @@ func (s server) readZones(ctx context.Context, group zoneGroup) zoneScan {
 func (s server) symbolZones(ctx context.Context, group zoneGroup, symbol string, now time.Time) ([]zone, string) {
 	ctx, cancel := context.WithTimeout(ctx, zoneSymbolBudget)
 	defer cancel()
-	// The chart path without its overlays: predictions, drawn lines,
-	// positions and false breakouts do not move a zone.
-	chart := s
-	chart.predictions, chart.lines, chart.positions, chart.fakeouts = nil, nil, nil, nil
-	view := chart.chartFor(ctx, group.Market, symbol, group.TF, now)
+	// Zones use the chart panels without overlays or indicator warm-up.
+	view := s.chartForMode(ctx, group.Market, symbol, group.TF, now, true)
 	if view.Data == nil {
 		switch {
 		case ctx.Err() != nil:

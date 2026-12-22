@@ -24,9 +24,11 @@ func (s server) binanceBars(ctx context.Context, view *chartView, symbol, tf str
 }
 
 func (s server) binanceProductBars(ctx context.Context, view *chartView, reader BinanceKlineSource, product, symbol, tf string, days int, now time.Time, warmup bool) (chartInput, bool) {
-	view.Source, view.ChannelNote = binanceSourceLabel, binanceNoPivotNote
+	view.Source = binanceSourceLabel
+	pivotNote := binanceNoPivotNote
 	if product == "futures" {
-		view.Source, view.ChannelNote = binanceUSDmSourceLabel, binanceUSDmNoPivotNote
+		view.Source = binanceUSDmSourceLabel
+		pivotNote = binanceUSDmNoPivotNote
 	}
 	displayCount := topdown.BinanceCount(tf, days)
 	if tf == "15m" {
@@ -51,7 +53,7 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 	}
 	display := binanceChartBars(klines)
 	var warmupBars []chartBar
-	if warmup && len(display) >= displayCount && len(display) > 0 {
+	if warmup && len(display) > 0 {
 		// The chart window is the newest displayCount bars; read enough earlier
 		// closed bars for the 200-period presets without widening that request.
 		older, err := reader.ClosedUntil(ctx, symbol, tf, display[0].At, indicatorMaxMAPeriod+1)
@@ -63,7 +65,7 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 			}
 		}
 	}
-	in := chartInput{bars: display, warmup: warmupBars, continuous: true, currency: "USDT", pivotNote: view.ChannelNote}
+	in := chartInput{bars: display, warmup: warmupBars, continuous: true, currency: "USDT", pivotNote: pivotNote}
 	if view.Practice != nil {
 		return in, true
 	}

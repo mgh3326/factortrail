@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -214,12 +215,17 @@ func TestBinanceChartDataComesFromSpotKlinesNotAT(t *testing.T) {
 	if never.calls != 0 {
 		t.Fatalf("AT called %d times for a Binance chart", never.calls)
 	}
-	if len(*seen) != 1 {
-		t.Fatalf("klines requests = %d", len(*seen))
+	if len(*seen) != 2 {
+		t.Fatalf("klines requests = %d, want display and indicator warm-up", len(*seen))
 	}
 	q := (*seen)[0].URL
 	if q.Host != "api.binance.com" || q.Path != "/api/v3/klines" || q.Query().Get("symbol") != "BTCUSDT" || q.Query().Get("interval") != "1h" {
 		t.Errorf("klines request = %v", q)
+	}
+	warmup := (*seen)[1].URL
+	firstOpen := strconv.FormatInt(d.FirstT*1000, 10)
+	if warmup.Host != q.Host || warmup.Query().Get("interval") != "1h" || warmup.Query().Get("endTime") != firstOpen {
+		t.Errorf("warm-up request = %v, want spot klines ending before the first display candle", warmup)
 	}
 	if d.Market != "binance" || d.Symbol != "BTCUSDT" || d.TF != "1h" || d.Currency != "USDT" || d.StepSec != 3600 {
 		t.Errorf("chart identity = %+v", d)
@@ -260,6 +266,7 @@ func TestBinanceChartReadErrorShowsReasonAndNeverFallsBackToAT(t *testing.T) {
 	}
 	body := request(t, h, "GET", "/symbol/chart?market=binance&symbol=BTCUSDT&tf=1h", false, http.StatusOK)
 	requireText(t, body, "바이낸스 현물 봉을 불러오지 못했습니다")
+	rejectText(t, body, binanceNoPivotNote)
 	if never.calls != 0 {
 		t.Fatalf("AT called %d times", never.calls)
 	}

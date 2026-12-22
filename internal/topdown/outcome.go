@@ -65,6 +65,7 @@ func Observe(row predictions.TopDownPracticeRow, bars []Bar, cutoff time.Time) O
 		out.ExactR = new(big.Rat).Set(realized)
 		out.R = realized.FloatString(2)
 	}
+	next := bars[start].End
 	for i := start + 1; i < len(bars) && i-start <= row.Deadline; i++ {
 		bar := bars[i]
 		if bar.End.After(cutoff) {
@@ -80,6 +81,7 @@ func Observe(row predictions.TopDownPracticeRow, bars []Bar, cutoff time.Time) O
 			out.ExactR = nil
 			return out
 		}
+		next = bar.End
 		favorable, adverse := high, low
 		if row.Direction == "bear" {
 			favorable, adverse = low, high
@@ -197,6 +199,9 @@ func Observe(row predictions.TopDownPracticeRow, bars []Bar, cutoff time.Time) O
 			setR()
 			return out
 		}
+	}
+	if step := Step(row.Market, row.TriggerTF); step > 0 && !ObservationEnd(row).After(cutoff) {
+		out.Event, out.R, out.ExactR = Event{Key: "unavailable", At: next}, "", nil
 	}
 	return out
 }
