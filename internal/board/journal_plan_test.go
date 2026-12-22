@@ -51,7 +51,7 @@ func TestJournalPlanAndOperatorReviewPage(t *testing.T) {
 		Quantity: entry.Quantity, TradeJournalPlanSizing: predictions.TradeJournalPlanSizing{PlannedR: "2"},
 	}
 	store := &journalProcessFixture{memJournal: newMemJournal(entry)}
-	assistant := &memAssessments{rows: []predictions.TradeJournalAssessment{{
+	assistant := &memAssessments{journal: store.memJournal, rows: []predictions.TradeJournalAssessment{{
 		OwnerEmail: "owner@example.com", EntryID: 7, EntryVersion: 1, Author: "synthetic",
 		PlanBeforeEntry: "not_met", Findings: "어시스턴트 점검",
 	}}}

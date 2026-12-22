@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,25 +12,34 @@ import (
 )
 
 type memAssessments struct {
-	rows []predictions.TradeJournalAssessment
-	err  error
+	journal  *memJournal
+	rows     []predictions.TradeJournalAssessment
+	err      error
+	entryErr error
 }
 
-func (m *memAssessments) LatestTradeJournalAssessments(_ context.Context, owner string, ids []int64) (map[int64]predictions.TradeJournalAssessment, error) {
-	out := map[int64]predictions.TradeJournalAssessment{}
+func (m *memAssessments) ReadTradeJournalDetail(ctx context.Context, owner string, id int64) (predictions.TradeJournalDetail, error) {
+	if m.entryErr != nil {
+		return predictions.TradeJournalDetail{}, m.entryErr
+	}
+	entry, err := m.journal.GetTradeJournalEntry(ctx, owner, id)
+	if err != nil {
+		return predictions.TradeJournalDetail{}, err
+	}
+	out := predictions.TradeJournalDetail{Entry: entry, AssessmentError: m.err}
 	for _, a := range m.rows {
-		if journalOwnerMatch(a.OwnerEmail, owner) && slices.Contains(ids, a.EntryID) {
-			out[a.EntryID] = a
+		if journalOwnerMatch(a.OwnerEmail, owner) && a.EntryID == id {
+			out.Assessment = &a
 		}
 	}
-	return out, m.err
+	return out, nil
 }
 
 func TestJournalDetailShowsTheLatestAssessment(t *testing.T) {
 	entry := handlerJournalEntry(1, "SYNTH")
 	entry.Lesson = "operator lesson"
 	mem := newMemJournal(entry)
-	reader := &memAssessments{}
+	reader := &memAssessments{journal: mem}
 	raw, err := New(&fixture{}, WithTradeJournal(mem), WithTradeJournalAssessments(reader))
 	if err != nil {
 		t.Fatal(err)
@@ -81,4 +89,40 @@ func TestJournalDetailShowsTheLatestAssessment(t *testing.T) {
 	body = request(t, h, http.MethodGet, "/journal/1", false, http.StatusOK)
 	requireText(t, body, "어시스턴트 평가를 불러오지 못했습니다.", "operator lesson")
 	rejectText(t, body, "synthetic action", "no grant")
+}
+
+func TestJournalDetailReadsSnapshotForGetAndRefusedSave(t *testing.T) {
+	old := handlerJournalEntry(1, "SYNTH")
+	old.Version, old.Lesson = 2, "snapshot lesson"
+	live := old
+	live.Version, live.Lesson = 3, "later lesson"
+	reader := &memAssessments{journal: newMemJournal(old), rows: []predictions.TradeJournalAssessment{{
+		EntryID: 1, EntryVersion: 2, OwnerEmail: old.OwnerEmail, Findings: "snapshot assessment",
+	}}}
+	raw, err := New(&fixture{}, WithTradeJournal(newMemJournal(live)), WithTradeJournalAssessments(reader))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := withOperator(raw, old.OwnerEmail)
+	form := validJournalPostForm()
+	form.Set("base_version", "2")
+	form.Set("setup_tags", "order_block")
+
+	body := request(t, h, http.MethodGet, "/journal/1", false, http.StatusOK)
+	requireText(t, body, "snapshot lesson", "snapshot assessment")
+	rejectText(t, body, "later lesson", "이전 버전(버전")
+
+	// The live store rejects the stale version. The rendered pair stays together.
+	rec := journalPost(t, h, "/journal/1", form, "http://example.com")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("refused save = %d", rec.Code)
+	}
+	requireText(t, rec.Body.String(), "snapshot lesson", "snapshot assessment")
+	rejectText(t, rec.Body.String(), "later lesson", "이전 버전(버전")
+
+	request(t, h, http.MethodGet, "/journal/2", false, http.StatusNotFound)
+	reader.entryErr = errors.New("entry read failed")
+	body = request(t, h, http.MethodGet, "/journal/1", false, http.StatusServiceUnavailable)
+	requireText(t, body, "거래 일지를 불러오지 못했습니다.")
+	rejectText(t, body, "snapshot assessment", "entry read failed")
 }

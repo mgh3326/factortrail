@@ -146,13 +146,17 @@ func (s *Store) InsertTradeJournalAssessment(ctx context.Context, a TradeJournal
 // LatestTradeJournalAssessments returns the newest assessment of each of the
 // owner's entries in entryIDs. An entry without one has no key.
 func (s *Store) LatestTradeJournalAssessments(ctx context.Context, owner string, entryIDs []int64) (map[int64]TradeJournalAssessment, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	return latestTradeJournalAssessments(ctx, s.pool, owner, entryIDs)
+}
+
+func latestTradeJournalAssessments(ctx context.Context, q journalCycleReader, owner string, entryIDs []int64) (map[int64]TradeJournalAssessment, error) {
 	out := map[int64]TradeJournalAssessment{}
 	if len(entryIDs) == 0 {
 		return out, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (entry_id) `+tradeJournalAssessmentColumns+`
+	rows, err := q.Query(ctx, `SELECT DISTINCT ON (entry_id) `+tradeJournalAssessmentColumns+`
 		FROM factortrail.trade_journal_assessments
 		WHERE entry_id = ANY($1::bigint[])
 		  AND `+journalOwnerExpr+` = translate($2::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
@@ -170,4 +174,62 @@ func (s *Store) LatestTradeJournalAssessments(ctx context.Context, owner string,
 		out[a.EntryID] = a
 	}
 	return out, nil
+}
+
+// TradeJournalDetail carries an entry even when reading its assessment fails.
+type TradeJournalDetail struct {
+	Entry           TradeJournalEntry
+	Assessment      *TradeJournalAssessment
+	AssessmentError error
+}
+
+// ReadTradeJournalDetail reads the entry and its latest assessment in one snapshot.
+func (s *Store) ReadTradeJournalDetail(ctx context.Context, owner string, entryID int64) (TradeJournalDetail, error) {
+	if entryID <= 0 {
+		return TradeJournalDetail{}, ErrTradeJournalNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return TradeJournalDetail{}, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	entry, err := getTradeJournalEntry(ctx, tx, owner, entryID)
+	if err != nil {
+		return TradeJournalDetail{}, err
+	}
+	latest, err := latestTradeJournalAssessments(ctx, tx, owner, []int64{entryID})
+	detail := TradeJournalDetail{Entry: entry, AssessmentError: err}
+	if assessment, ok := latest[entryID]; ok {
+		detail.Assessment = &assessment
+	}
+	return detail, nil
+}
+
+// ReadTradeJournalList reads the owner's journal in one snapshot. selectEntries
+// picks which entries need assessments, after applying the caller's filters
+// and paging to the entries and any requested non-entries.
+func (s *Store) ReadTradeJournalList(ctx context.Context, owner string, includeNonEntries bool, selectEntries func([]TradeJournalEntry, []TradeJournalNonEntry) []int64) (map[int64]TradeJournalAssessment, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	entries, err := listTradeJournalEntries(ctx, tx, owner)
+	if err != nil {
+		return nil, err
+	}
+	var nonEntries []TradeJournalNonEntry
+	if includeNonEntries {
+		nonEntries, err = listTradeJournalNonEntries(ctx, tx, owner)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return latestTradeJournalAssessments(ctx, tx, owner, selectEntries(entries, nonEntries))
 }

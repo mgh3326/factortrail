@@ -21,9 +21,8 @@ import (
 // The two tools below are listed only when Options.Journal is set and there is
 // exactly one operator address.
 type JournalStore interface {
-	ListTradeJournalEntries(context.Context, string) ([]predictions.TradeJournalEntry, error)
+	ReadTradeJournalList(context.Context, string, bool, func([]predictions.TradeJournalEntry, []predictions.TradeJournalNonEntry) []int64) (map[int64]predictions.TradeJournalAssessment, error)
 	InsertTradeJournalAssessment(context.Context, predictions.TradeJournalAssessment) (predictions.TradeJournalAssessment, error)
-	LatestTradeJournalAssessments(context.Context, string, []int64) (map[int64]predictions.TradeJournalAssessment, error)
 }
 
 const (
@@ -77,10 +76,6 @@ type journalAssessmentOut struct {
 	Findings        string    `json:"findings"`
 	NextAction      string    `json:"next_action"`
 	CreatedAt       time.Time `json:"created_at"`
-}
-
-type journalNonEntryReader interface {
-	ListTradeJournalNonEntries(context.Context, string) ([]predictions.TradeJournalNonEntry, error)
 }
 
 type journalEntryOut struct {
@@ -245,70 +240,66 @@ func listJournal(ctx context.Context, store JournalStore, owner string, in journ
 		}
 		*p.out = &at
 	}
-	entries, err := store.ListTradeJournalEntries(ctx, owner)
+	out := journalListOut{Entries: []journalEntryOut{}, NonEntries: []predictions.TradeJournalNonEntry{}}
+	var selected []predictions.TradeJournalEntry
+	includeNonEntries := in.Market == "" && in.ReviewState == "" && from == nil && to == nil
+	latest, err := store.ReadTradeJournalList(ctx, owner, includeNonEntries, func(entries []predictions.TradeJournalEntry, nonEntries []predictions.TradeJournalNonEntry) []int64 {
+		type record struct {
+			id       int64
+			entry    *predictions.TradeJournalEntry
+			nonEntry *predictions.TradeJournalNonEntry
+		}
+		var records []record
+		for i := range entries {
+			e := &entries[i]
+			switch {
+			case before != 0 && e.EntryID >= before,
+				in.Symbol != "" && e.Symbol != in.Symbol,
+				in.Market != "" && e.Market != in.Market,
+				in.ReviewState != "" && e.ReviewState != in.ReviewState,
+				(from != nil || to != nil) && e.ClosedAt == nil,
+				from != nil && e.ClosedAt.Before(*from),
+				to != nil && !e.ClosedAt.Before(*to):
+				continue
+			}
+			records = append(records, record{id: e.EntryID, entry: e})
+		}
+		if len(nonEntries) > 0 {
+			for i := range nonEntries {
+				e := &nonEntries[i]
+				if (before == 0 || e.ID < before) && (in.Symbol == "" || e.Symbol == in.Symbol) {
+					records = append(records, record{id: e.ID, nonEntry: e})
+				}
+			}
+			slices.SortFunc(records, func(a, b record) int { return cmp.Compare(b.id, a.id) })
+		}
+		if len(records) > limit {
+			out.NextCursor = strconv.FormatInt(records[limit-1].id, 10)
+			records = records[:limit]
+		}
+		var ids []int64
+		for _, row := range records {
+			if row.nonEntry != nil {
+				out.NonEntries = append(out.NonEntries, *row.nonEntry)
+			} else {
+				selected = append(selected, *row.entry)
+				ids = append(ids, row.id)
+			}
+		}
+		out.Count = len(records)
+		return ids
+	})
 	if err != nil {
 		return none, journalStoreError(err)
 	}
-	out := journalListOut{Entries: []journalEntryOut{}, NonEntries: []predictions.TradeJournalNonEntry{}}
-	type record struct {
-		id       int64
-		entry    *predictions.TradeJournalEntry
-		nonEntry *predictions.TradeJournalNonEntry
-	}
-	var records []record
-	for i := range entries {
-		e := &entries[i]
-		switch {
-		case before != 0 && e.EntryID >= before,
-			in.Symbol != "" && e.Symbol != in.Symbol,
-			in.Market != "" && e.Market != in.Market,
-			in.ReviewState != "" && e.ReviewState != in.ReviewState,
-			(from != nil || to != nil) && e.ClosedAt == nil,
-			from != nil && e.ClosedAt.Before(*from),
-			to != nil && !e.ClosedAt.Before(*to):
-			continue
+	for _, entry := range selected {
+		row := journalEntryOutOf(entry)
+		if a, ok := latest[entry.EntryID]; ok {
+			v := assessmentOut(a)
+			row.Assessment = &v
 		}
-		records = append(records, record{id: e.EntryID, entry: e})
+		out.Entries = append(out.Entries, row)
 	}
-	if reader, ok := store.(journalNonEntryReader); ok && in.Market == "" && in.ReviewState == "" && from == nil && to == nil {
-		nonEntries, err := reader.ListTradeJournalNonEntries(ctx, owner)
-		if err != nil {
-			return none, journalStoreError(err)
-		}
-		for i := range nonEntries {
-			e := &nonEntries[i]
-			if (before == 0 || e.ID < before) && (in.Symbol == "" || e.Symbol == in.Symbol) {
-				records = append(records, record{id: e.ID, nonEntry: e})
-			}
-		}
-		slices.SortFunc(records, func(a, b record) int { return cmp.Compare(b.id, a.id) })
-	}
-	if len(records) > limit {
-		out.NextCursor = strconv.FormatInt(records[limit-1].id, 10)
-		records = records[:limit]
-	}
-	var ids []int64
-	for _, row := range records {
-		if row.nonEntry != nil {
-			out.NonEntries = append(out.NonEntries, *row.nonEntry)
-		} else {
-			out.Entries = append(out.Entries, journalEntryOutOf(*row.entry))
-			ids = append(ids, row.id)
-		}
-	}
-	if len(ids) > 0 {
-		latest, err := store.LatestTradeJournalAssessments(ctx, owner, ids)
-		if err != nil {
-			return none, journalStoreError(err)
-		}
-		for i := range out.Entries {
-			if a, ok := latest[out.Entries[i].EntryID]; ok {
-				v := assessmentOut(a)
-				out.Entries[i].Assessment = &v
-			}
-		}
-	}
-	out.Count = len(records)
 	return out, nil
 }
 

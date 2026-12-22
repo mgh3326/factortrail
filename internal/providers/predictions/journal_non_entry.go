@@ -85,7 +85,11 @@ func (s *Store) AppendTradeJournalNonEntry(ctx context.Context, e TradeJournalNo
 func (s *Store) ListTradeJournalNonEntries(ctx context.Context, owner string) ([]TradeJournalNonEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, `SELECT `+tradeJournalNonEntryColumns+`
+	return listTradeJournalNonEntries(ctx, s.pool, owner)
+}
+
+func listTradeJournalNonEntries(ctx context.Context, q journalCycleReader, owner string) ([]TradeJournalNonEntry, error) {
+	rows, err := q.Query(ctx, `SELECT `+tradeJournalNonEntryColumns+`
 		FROM factortrail.trade_journal_non_entries WHERE `+journalOwnerExpr+`
 		= translate($1::text, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') ORDER BY id DESC`, owner)
 	if err != nil {

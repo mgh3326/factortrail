@@ -15,13 +15,18 @@ import (
 // memJournalStore is an in-memory JournalStore with the store's own checks.
 // entries holds current versions only, newest entry id first.
 type memJournalStore struct {
-	entries     []predictions.TradeJournalEntry
-	assessments []predictions.TradeJournalAssessment
-	owners      []string
-	failure     error
+	entries           []predictions.TradeJournalEntry
+	assessments       []predictions.TradeJournalAssessment
+	owners            []string
+	failure           error
+	assessmentFailure error
+	afterEntryRead    func()
 }
 
-func (m *memJournalStore) ListTradeJournalEntries(_ context.Context, owner string) ([]predictions.TradeJournalEntry, error) {
+func (m *memJournalStore) ReadTradeJournalList(_ context.Context, owner string, _ bool, selectEntries func([]predictions.TradeJournalEntry, []predictions.TradeJournalNonEntry) []int64) (map[int64]predictions.TradeJournalAssessment, error) {
+	if m.failure != nil {
+		return nil, m.failure
+	}
 	m.owners = append(m.owners, owner)
 	var out []predictions.TradeJournalEntry
 	for _, e := range m.entries {
@@ -29,7 +34,24 @@ func (m *memJournalStore) ListTradeJournalEntries(_ context.Context, owner strin
 			out = append(out, e)
 		}
 	}
-	return out, m.failure
+	assessments := slices.Clone(m.assessments)
+	if m.afterEntryRead != nil {
+		m.afterEntryRead()
+	}
+	ids := selectEntries(out, nil)
+	latest := map[int64]predictions.TradeJournalAssessment{}
+	if len(ids) == 0 {
+		return latest, nil
+	}
+	if m.assessmentFailure != nil {
+		return nil, m.assessmentFailure
+	}
+	for _, a := range assessments {
+		if a.OwnerEmail == owner && slices.Contains(ids, a.EntryID) {
+			latest[a.EntryID] = a
+		}
+	}
+	return latest, nil
 }
 
 func (m *memJournalStore) InsertTradeJournalAssessment(_ context.Context, a predictions.TradeJournalAssessment) (predictions.TradeJournalAssessment, error) {
@@ -44,16 +66,6 @@ func (m *memJournalStore) InsertTradeJournalAssessment(_ context.Context, a pred
 		}
 	}
 	return predictions.TradeJournalAssessment{}, predictions.ErrTradeJournalNotFound
-}
-
-func (m *memJournalStore) LatestTradeJournalAssessments(_ context.Context, owner string, ids []int64) (map[int64]predictions.TradeJournalAssessment, error) {
-	out := map[int64]predictions.TradeJournalAssessment{}
-	for _, a := range m.assessments {
-		if a.OwnerEmail == owner && slices.Contains(ids, a.EntryID) {
-			out[a.EntryID] = a
-		}
-	}
-	return out, nil
 }
 
 func journalMCPEntry(id int64) predictions.TradeJournalEntry {
@@ -324,5 +336,33 @@ func TestJournalAssessmentSaveRefusals(t *testing.T) {
 	}
 	if len(mem.assessments) != 0 {
 		t.Fatalf("refused calls stored %d rows", len(mem.assessments))
+	}
+}
+
+func TestJournalListSnapshotAndAssessmentFailure(t *testing.T) {
+	entry := journalMCPEntry(1)
+	assessment := predictions.TradeJournalAssessment{ID: 1, EntryID: 1, EntryVersion: entry.Version, OwnerEmail: entry.OwnerEmail}
+	mem := &memJournalStore{entries: []predictions.TradeJournalEntry{entry}, assessments: []predictions.TradeJournalAssessment{assessment}}
+	mem.afterEntryRead = func() {
+		mem.entries[0].Version++
+		next := assessment
+		next.ID, next.EntryVersion = 2, mem.entries[0].Version
+		mem.assessments = append(mem.assessments, next)
+		mem.afterEntryRead = nil
+	}
+	s := journalServer(t, mem)
+	for _, want := range []int{2, 3} {
+		rows := decodeContent[journalListOut](t, s.call(t, "journal_list", map[string]any{})).Entries
+		if len(rows) != 1 || rows[0].Version != want || rows[0].Assessment == nil || rows[0].Assessment.EntryVersion != want {
+			t.Fatalf("snapshot for version %d = %+v", want, rows)
+		}
+	}
+	mem.assessmentFailure = errors.New("assessment read failed")
+	if tr := s.call(t, "journal_list", map[string]any{}); !tr.IsError || !strings.Contains(tr.text(), codeStoreUnavailable) || strings.Contains(tr.text(), "assessment read failed") {
+		t.Errorf("assessment failure = %s", tr.text())
+	}
+	out := decodeContent[journalListOut](t, s.call(t, "journal_list", map[string]any{"symbol": "ABSENT"}))
+	if out.Count != 0 {
+		t.Fatalf("filtered list = %+v", out)
 	}
 }

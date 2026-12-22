@@ -11,11 +11,17 @@ import (
 
 type journalProcessStore struct{ *memJournalStore }
 
-func (*journalProcessStore) ListTradeJournalNonEntries(_ context.Context, owner string) ([]predictions.TradeJournalNonEntry, error) {
-	return []predictions.TradeJournalNonEntry{{
-		ID: 3, OwnerEmail: owner, Symbol: "SYNTH", TF: "1h", Reason: "rule_kept_skip", Note: "기준 확인",
-		ConsideredAt: tdNow, SavedAt: tdNow, SetupTags: []string{"fvg"},
-	}}, nil
+func (s *journalProcessStore) ReadTradeJournalList(ctx context.Context, owner string, includeNonEntries bool, selectEntries func([]predictions.TradeJournalEntry, []predictions.TradeJournalNonEntry) []int64) (map[int64]predictions.TradeJournalAssessment, error) {
+	var nonEntries []predictions.TradeJournalNonEntry
+	if includeNonEntries {
+		nonEntries = []predictions.TradeJournalNonEntry{{
+			ID: 3, OwnerEmail: owner, Symbol: "SYNTH", TF: "1h", Reason: "rule_kept_skip", Note: "기준 확인",
+			ConsideredAt: tdNow, SavedAt: tdNow, SetupTags: []string{"fvg"},
+		}}
+	}
+	return s.memJournalStore.ReadTradeJournalList(ctx, owner, false, func(entries []predictions.TradeJournalEntry, _ []predictions.TradeJournalNonEntry) []int64 {
+		return selectEntries(entries, nonEntries)
+	})
 }
 
 func TestJournalListProcessRecords(t *testing.T) {
