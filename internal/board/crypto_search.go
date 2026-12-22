@@ -19,6 +19,11 @@ type BinanceSource interface {
 	SpotInstruments(ctx context.Context, quote string) ([]binancepublic.Instrument, error)
 }
 
+type BinanceKlineSource interface {
+	ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error)
+	ClosedRange(ctx context.Context, symbol, tf string, from, until time.Time) ([]binancepublic.Kline, error)
+}
+
 // WithBinance enables the Binance spot chart and puts Binance spot USDT pairs
 // into the crypto symbol search (hk 8882). The pair list is read once a day;
 // a search never calls Binance.
@@ -27,6 +32,11 @@ func WithBinance(src BinanceSource) Option {
 		s.binance = src
 		s.catalog = &binanceCatalog{src: src}
 	}
+}
+
+// WithBinanceUSDm enables the USD-M chart candle reader.
+func WithBinanceUSDm(src BinanceKlineSource) Option {
+	return func(s *server) { s.binanceUSDm = src }
 }
 
 // binanceCatalogTTL is how long the spot pair list is kept; a failed read is

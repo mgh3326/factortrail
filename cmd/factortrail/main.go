@@ -554,7 +554,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 	// Binance spot chart and the crypto symbol search's Binance pairs read the
 	// public market data API only: no key, no account.
 	binance := binancepublic.New()
-	opts = append(opts, board.WithBinance(binance))
+	opts = append(opts, board.WithBinance(binance), board.WithBinanceUSDm(binancepublic.NewUSDm()))
 	var chartClient chartapi.Source
 	if cfg.ChartAPI.URL != "" {
 		chartClient, err = chartapi.New(cfg.ChartAPI.URL, cfg.ChartAPI.Token)

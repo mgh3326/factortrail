@@ -47,6 +47,10 @@ func (s server) chartPositionAct(w http.ResponseWriter, r *http.Request) {
 	}
 	f := positionForm{market: r.PostFormValue("market"), product: r.PostFormValue("product"), symbol: r.PostFormValue("symbol"), tf: r.PostFormValue("tf"), action: r.PostFormValue("action")}
 	f.product = normalizeChartProduct(f.market, f.product)
+	if f.product == "futures" {
+		http.Error(w, "USD-M 선물 차트에서는 가상 포지션을 지원하지 않습니다.", http.StatusBadRequest)
+		return
+	}
 	if f.tf == "" {
 		f.tf = "1h"
 	}

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,102 @@ func TestBinanceChartDrawsSpotKlines(t *testing.T) {
 		}
 		t.Fatalf("browser probe did not run: %.300s", html)
 	})
+}
+
+func TestChartProductReadsOnlyItsHostAndUsesFuturesPricesForSMA(t *testing.T) {
+	now := time.Date(2025, 12, 13, 10, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	reader := func(price string, hosts *[]string) *binancepublic.Reader {
+		rt := roundTrip(func(req *http.Request) (*http.Response, error) {
+			*hosts = append(*hosts, req.URL.Host+req.URL.Path)
+			limit, _ := strconv.Atoi(req.URL.Query().Get("limit"))
+			end, _ := strconv.ParseInt(req.URL.Query().Get("endTime"), 10, 64)
+			rows := make([][]any, 0, limit)
+			for i := limit - 1; i >= 0; i-- {
+				open := time.UnixMilli(end).UTC().Add(-time.Duration(i) * time.Hour)
+				rows = append(rows, []any{open.UnixMilli(), price, price, price, price, "1", open.Add(time.Hour).UnixMilli() - 1, "1", 1, "1", "1", "0"})
+			}
+			body, _ := json.Marshal(rows)
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, nil
+		})
+		if price == "100" {
+			return binancepublic.NewWithTransport(rt)
+		}
+		return binancepublic.NewUSDmWithTransport(rt)
+	}
+	var spotHosts, futuresHosts []string
+	spot := reader("100", &spotHosts)
+	futures := reader("1000", &futuresHosts)
+	h, err := New(&fixture{}, WithBinance(&fakeBinance{klines: spot}), WithBinanceUSDm(&fakeBinance{klines: futures}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ product, want string }{{"futures", "1000"}, {"", "100"}, {"unknown", "100"}} {
+		path := "/symbol/chart/data?market=binance&symbol=BTCUSDT&tf=1h"
+		if tc.product != "" {
+			path += "&product=" + tc.product
+		}
+		body := request(t, h, http.MethodGet, path, false, http.StatusOK)
+		var poll chartPoll
+		if err := json.Unmarshal([]byte(body), &poll); err != nil {
+			t.Fatal(err)
+		}
+		if poll.Data == nil || len(poll.Data.Bars) == 0 || poll.Data.Bars[len(poll.Data.Bars)-1].C != tc.want {
+			t.Fatalf("%s last bar = %+v, want close %s", tc.product, poll.Data, tc.want)
+		}
+		if tc.product == "futures" {
+			found := false
+			for _, ma := range poll.Data.MA {
+				if ma.Kind != "sma" || ma.Period != 20 {
+					continue
+				}
+				for _, point := range ma.Points {
+					if point.T == poll.Data.LastT && point.V != nil && *point.V == 1000 {
+						found = true
+					}
+				}
+			}
+			if !found {
+				t.Fatal("USD-M SMA20 did not end at 1000")
+			}
+		}
+	}
+	for label, hosts := range map[string][]string{"spot": spotHosts, "USD-M": futuresHosts} {
+		want := "api.binance.com/api/v3/klines"
+		if label == "USD-M" {
+			want = "fapi.binance.com/fapi/v1/klines"
+		}
+		if len(hosts) == 0 {
+			t.Fatalf("%s made no requests", label)
+		}
+		for _, got := range hosts {
+			if got != want {
+				t.Fatalf("%s request = %s, want only %s", label, got, want)
+			}
+		}
+	}
+}
+
+func TestUSDmFailureShowsItsErrorWithoutSpotFallback(t *testing.T) {
+	var spotCalls, futuresCalls int
+	spot := binancepublic.NewWithTransport(roundTrip(func(req *http.Request) (*http.Response, error) {
+		spotCalls++
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
+	}))
+	futures := binancepublic.NewUSDmWithTransport(roundTrip(func(req *http.Request) (*http.Response, error) {
+		futuresCalls++
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	}))
+	h, err := New(&fixture{}, WithBinance(&fakeBinance{klines: spot}), WithBinanceUSDm(&fakeBinance{klines: futures}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, h, http.MethodGet, "/symbol/chart?market=binance&product=futures&symbol=BTCUSDT&tf=1h", true, http.StatusOK)
+	requireText(t, body, "바이낸스 USD-M 선물 봉을 불러오지 못했습니다")
+	if spotCalls != 0 || futuresCalls == 0 {
+		t.Fatalf("spot requests=%d USD-M requests=%d", spotCalls, futuresCalls)
+	}
 }
 
 const binanceChartProbe = `
