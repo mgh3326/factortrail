@@ -58,7 +58,7 @@ jobs:
             exit 1
           fi
       - name: Check plan visibility without PostgreSQL commit proof
-        run: go test -count=1 -v -run '^TestATDirectScoringSymbolWithoutCommitProofPostgres$' ./internal/providers/boarddata
+        run: go test -count=1 -v -run '^TestATDirectScoringSymbol(WithoutCommitProof|DetailMatchesContractFixture)Postgres$' ./internal/providers/boarddata
       - name: Enable PostgreSQL commit timestamps for point-in-time tests
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

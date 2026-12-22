@@ -588,6 +588,15 @@ func TestATDirectScoringSymbolDetailMatchesContractFixturePostgres(t *testing.T)
 	}
 	assertCanonicalJSONEqual(t, want, got)
 
+	var tracking string
+	if err := admin.QueryRow(ctx, "SHOW track_commit_timestamp").Scan(&tracking); err != nil {
+		t.Fatal(err)
+	}
+	if tracking == "off" {
+		t.Log("commit timestamp tracking is off; checked the no-plan response")
+		return
+	}
+
 	// The recorded cutoff predates the insert. Advance it past the actual
 	// committed transaction while keeping the same plan and stored payload.
 	var committedAt *time.Time
