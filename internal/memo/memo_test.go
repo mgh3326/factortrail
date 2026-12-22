@@ -282,6 +282,78 @@ func TestRevalidateNeverBlocksAndKeepsTheValueOnFailure(t *testing.T) {
 	}
 }
 
+// TestRevalidateDropsResultOlderThanANewerStore: a Put that stores a newer
+// value while a reload runs keeps its value and time; the finished check still
+// clears the reload mark, and a later reload after the interval runs again.
+func TestRevalidateDropsResultOlderThanANewerStore(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Unix(1000, 0)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); defer mu.Unlock(); now = now.Add(d) }
+	c := &Cache[string, string]{Now: clock}
+	if v, err := c.Get(context.Background(), "k", func(context.Context) (string, error) { return "first", nil }); err != nil || v != "first" {
+		t.Fatalf("initial Get = %q, %v", v, err)
+	}
+	advance(time.Minute)
+
+	calls := make(chan struct{})
+	release := make(chan struct{})
+	c.Revalidate(context.Background(), "k", time.Minute, func(context.Context) (string, error) {
+		close(calls)
+		<-release
+		return "stale", nil
+	})
+	<-calls
+	advance(time.Second)
+	putAt := time.Unix(1061, 0)
+	c.Put("k", "newer")
+	advance(time.Second)
+	close(release)
+
+	eventually(t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		e := c.entries["k"]
+		return e != nil && !e.revalidating && e.checked.Equal(time.Unix(1062, 0))
+	})
+	c.mu.Lock()
+	e := c.entries["k"]
+	gotValue, gotAt, gotChecked := e.value, e.at, e.checked
+	c.mu.Unlock()
+	if gotValue != "newer" || !gotAt.Equal(putAt) || !gotChecked.Equal(time.Unix(1062, 0)) {
+		t.Fatalf("after reload: value=%q at=%v checked=%v; want newer at %v checked 1062", gotValue, gotAt, gotChecked, putAt)
+	}
+	var getCalls atomic.Int32
+	if v, err := c.Get(context.Background(), "k", counting(&getCalls, "loaded", nil)); err != nil || v != "newer" || getCalls.Load() != 0 {
+		t.Fatalf("Get after reload = %q, %v, loads %d; want newer", v, err, getCalls.Load())
+	}
+
+	var revalidated atomic.Int32
+	second := make(chan struct{})
+	c.Revalidate(context.Background(), "k", time.Minute, func(context.Context) (string, error) {
+		revalidated.Add(1)
+		close(second)
+		return "newest", nil
+	})
+	if revalidated.Load() != 0 {
+		t.Fatal("a reload ran before the interval since the check ended")
+	}
+	advance(time.Minute)
+	c.Revalidate(context.Background(), "k", time.Minute, func(context.Context) (string, error) {
+		revalidated.Add(1)
+		close(second)
+		return "newest", nil
+	})
+	<-second
+	eventually(t, func() bool {
+		v, _ := c.Get(context.Background(), "k", counting(&getCalls, "loaded", nil))
+		return v == "newest"
+	})
+	if revalidated.Load() != 1 {
+		t.Fatalf("later reloads = %d, want 1", revalidated.Load())
+	}
+}
+
 func TestDeleteFuncDropsOnlyWhatItNames(t *testing.T) {
 	var c Cache[int, int]
 	c.Put(1, 1)
