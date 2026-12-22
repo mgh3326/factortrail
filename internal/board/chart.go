@@ -48,14 +48,15 @@ type chartView struct {
 	SessionNote   string
 	Err           string
 	// Data is what the browser draws; nil when no bar could be read.
-	Data        *chartData
-	DataURL     string
-	HoldingsURL string
-	Scores      []chartScoreRow
-	Notes       []string
-	ReadAt      string
-	ChannelNote string
-	StatusHead  string
+	Data         *chartData
+	DataURL      string
+	HoldingsURL  string
+	Scores       []chartScoreRow
+	ScoresFailed bool
+	Notes        []string
+	ReadAt       string
+	ChannelNote  string
+	StatusHead   string
 	// Source names where the bars were read from, shown under the chart.
 	Source     string
 	StatusRows []chartStatusRow
@@ -370,6 +371,12 @@ func (s server) symbolChartData(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out.StatusHTML = html.String()
+		var scores bytes.Buffer
+		if err := s.views.ExecuteTemplate(&scores, "chart-prediction-scores", view); err != nil {
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		out.ScoresHTML = scores.String()
 		// Only the live part of each position is refreshed: its forms stay as
 		// they are, so a poll never wipes what the operator is typing.
 		for _, pos := range view.Positions {
@@ -399,6 +406,7 @@ type chartPoll struct {
 	ReadAt     string     `json:"read_at"`
 	Data       *chartData `json:"data,omitempty"`
 	StatusHTML string     `json:"status_html,omitempty"`
+	ScoresHTML string     `json:"scores_html"`
 	// Positions is the live HTML of each position panel, by position id.
 	Positions map[string]string `json:"positions,omitempty"`
 }
@@ -506,6 +514,7 @@ func (s server) readChartProduct(ctx context.Context, market, symbol, tf, sessio
 	}
 	extras.group.Wait()
 	view.Notes = append(view.Notes, extras.predictions.Notes...)
+	view.ScoresFailed = view.ScoresFailed || extras.predictions.ScoresFailed
 	scoreCtx, cancel := within(ctx, wait.predictions)
 	defer cancel()
 	in.scored = s.scorePredictions(scoreCtx, &view, market, symbol, extras.rows, in.bars, from, now)
