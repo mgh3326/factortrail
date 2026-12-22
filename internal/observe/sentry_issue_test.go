@@ -182,7 +182,10 @@ func TestTrackedKeysEvictByLastUseNotAge(t *testing.T) {
 	for range issueBound {
 		e.CaptureError(nil, first, nil)
 	}
-	for i := 1; i < maxIssues; i++ {
+	for range issueBound {
+		e.CaptureError(nil, other(1), nil)
+	}
+	for i := 2; i < maxIssues; i++ {
 		e.CaptureError(nil, other(i), nil)
 	}
 	e.Flush(time.Second)
@@ -197,7 +200,8 @@ func TestTrackedKeysEvictByLastUseNotAge(t *testing.T) {
 	if got := len(s.sent()); got != before+1 {
 		t.Fatalf("sent %d events after touching the first key, want %d", got, before+1)
 	}
-	// The second key was evicted, so its next failure is a first one.
+	// The second key was evicted, so its next failure is a first one. Its
+	// bound was full before the eviction, so a tracked key would suppress it.
 	e.CaptureError(nil, other(1), nil)
 	e.Flush(time.Second)
 	if got := len(s.sent()); got != before+2 {
