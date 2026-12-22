@@ -224,3 +224,49 @@ func TestCriterionTargetsJSONShape(t *testing.T) {
 		}
 	}
 }
+
+// ladderSumRows are answered by Go here and by criterion_ladder_ok in the
+// database test. Each ladder is the exact JSON the store sends to PostgreSQL.
+var ladderSumRows = []struct {
+	name, ladder string
+	want         bool
+}{
+	{"0.3 0.3 0.4", `[{"position":"top","weight":0.3},{"position":"mid","weight":0.3},{"position":"bottom","weight":0.4}]`, true},
+	{"three thirds", `[{"position":"top","weight":0.3333333333333333},{"position":"mid","weight":0.3333333333333333},{"position":"bottom","weight":0.3333333333333333}]`, true},
+	{"1 plus 1e-12", `[{"position":"top","weight":0.5},{"position":"bottom","weight":0.500000000001}]`, true},
+	{"1 minus 1e-12", `[{"position":"top","weight":0.5},{"position":"bottom","weight":0.499999999999}]`, true},
+	{"just over 1 plus 1e-12", `[{"position":"top","weight":0.5},{"position":"bottom","weight":0.50000000000101}]`, false},
+	{"just under 1 minus 1e-12", `[{"position":"top","weight":0.5},{"position":"bottom","weight":0.49999999999899}]`, false},
+	{"exponent at the limit", `[{"position":"top","weight":1},{"position":"bottom","weight":1e-12}]`, true},
+	{"exponent over the limit", `[{"position":"top","weight":1},{"position":"bottom","weight":1.01e-12}]`, false},
+	// Adding these as floats gives a total inside the tolerance.
+	{"float sum hides the excess", `[{"position":"top","weight":0.4},{"position":"mid","weight":0.2},{"position":"bottom","weight":0.39999999999899993}]`, false},
+}
+
+func ladderDraft(t *testing.T, ladder string) CriterionDraft {
+	t.Helper()
+	d := fakeoutCriterion()
+	d.EntryRule = "limit_at_level"
+	if err := json.Unmarshal([]byte(ladder), &d.EntryLadder); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestCriterionLadderSum(t *testing.T) {
+	for _, tc := range ladderSumRows {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ladderDraft(t, tc.ladder)
+			if sent, err := json.Marshal(d.EntryLadder); err != nil || string(sent) != tc.ladder {
+				t.Fatalf("the store would send %s, %v; want the row's text", sent, err)
+			}
+			var want error
+			if !tc.want {
+				want = CriterionInvalidRules
+			}
+			if err := d.Validate(); !errors.Is(err, want) {
+				t.Fatalf("Validate = %v, want %v", err, want)
+			}
+		})
+	}
+}

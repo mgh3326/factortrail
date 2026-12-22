@@ -15,12 +15,15 @@ import (
 type criteriaMemory struct {
 	rows      []predictions.CriterionVersion
 	listError error
+	saves     int // every SaveCriterion call, refused ones included
 }
 
 func (m *criteriaMemory) SaveCriterion(_ context.Context, draft predictions.CriterionDraft) (predictions.CriterionVersion, error) {
+	m.saves++
 	if err := draft.Validate(); err != nil {
 		return predictions.CriterionVersion{}, err
 	}
+	draft = draft.WithRuleDefaults() // as the store does before it writes
 	version := len(m.rows) + 1
 	item := predictions.CriterionVersion{CriterionDraft: draft, CriterionID: 1, Version: version,
 		StrategyID: fmt.Sprintf("criterion.%s.v%d", draft.Key, version)}
@@ -270,5 +273,87 @@ func TestCriteriaToolsLearningVocabulary(t *testing.T) {
 	}
 	if len(store.rows) != saved {
 		t.Fatal("invalid writes reached persistence")
+	}
+}
+
+func TestCriterionSaveRefusesGivenEmptyRules(t *testing.T) {
+	store := &criteriaMemory{}
+	s := predServer(t, Options{Criteria: store})
+	save := func(t *testing.T, change map[string]any) (predictions.CriterionVersion, toolResult) {
+		t.Helper()
+		args := criterionArgs()
+		for key, value := range change {
+			args[key] = value
+		}
+		tr := s.call(t, "criterion_save", args)
+		var v predictions.CriterionVersion
+		if !tr.IsError {
+			if err := json.Unmarshal(tr.StructuredContent, &v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return v, tr
+	}
+	// criterionArgs omits all three rules, so their defaults are stored.
+	v, tr := save(t, nil)
+	if tr.IsError || v.StopTrigger != "touch" || v.StopBuffer != (predictions.CriterionStopBuffer{Kind: "none"}) ||
+		v.Partial != "none" || v.EntryLadder != nil {
+		t.Fatalf("omitted rules = %s", tr.StructuredContent)
+	}
+	refused := func(t *testing.T, change map[string]any, field string) {
+		t.Helper()
+		saves := store.saves
+		_, tr := save(t, change)
+		if !tr.IsError || !strings.HasPrefix(tr.text(), "invalid_argument · "+field+" ") {
+			t.Errorf("%v: isError=%v text=%q, want invalid_argument naming %s", change, tr.IsError, tr.text(), field)
+		}
+		var content map[string]string
+		if err := json.Unmarshal(tr.StructuredContent, &content); err != nil ||
+			content["code"] != "invalid_argument" || content["field"] != field {
+			t.Errorf("%v: structured content = %s, %v", change, tr.StructuredContent, err)
+		}
+		if store.saves != saves {
+			t.Errorf("%v reached the store", change)
+		}
+	}
+	for _, field := range []string{"stop_trigger", "stop_buffer", "partial"} {
+		for name, empty := range map[string]any{"empty string": "", "null": nil, "empty object": map[string]any{}} {
+			t.Run(field+" "+name, func(t *testing.T) { refused(t, map[string]any{field: empty}, field) })
+		}
+		// The decoder matches argument names case-insensitively, so the check must too.
+		t.Run(field+" upper case", func(t *testing.T) {
+			refused(t, map[string]any{strings.ToUpper(field): ""}, field)
+		})
+	}
+	for name, buffer := range map[string]any{
+		"empty kind": map[string]any{"kind": ""},
+		"null kind":  map[string]any{"kind": nil},
+		"upper case": map[string]any{"Kind": ""},
+	} {
+		t.Run("stop_buffer "+name, func(t *testing.T) {
+			refused(t, map[string]any{"stop_buffer": buffer}, "stop_buffer.kind")
+		})
+	}
+}
+
+func TestCriterionSaveEntryLadderAbsence(t *testing.T) {
+	store := &criteriaMemory{}
+	s := predServer(t, Options{Criteria: store})
+	for name, set := range map[string]func(map[string]any){
+		"omitted": func(map[string]any) {},
+		"null":    func(a map[string]any) { a["entry_ladder"] = nil },
+	} {
+		args := criterionArgs()
+		args["entry_rule"] = "limit_at_level"
+		set(args)
+		if tr := s.call(t, "criterion_save", args); tr.IsError || store.rows[len(store.rows)-1].EntryLadder != nil {
+			t.Errorf("%s: %q, want no ladder", name, tr.text())
+		}
+	}
+	saved := len(store.rows)
+	args := criterionArgs()
+	args["entry_rule"], args["entry_ladder"] = "limit_at_level", []any{}
+	if tr := s.call(t, "criterion_save", args); !tr.IsError || tr.text() != "invalid_rules" || len(store.rows) != saved {
+		t.Errorf("empty ladder: %q, rows %d, want invalid_rules and %d", tr.text(), len(store.rows), saved)
 	}
 }

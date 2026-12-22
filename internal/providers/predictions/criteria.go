@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -241,15 +242,23 @@ func (d CriterionDraft) executionRulesValid() bool {
 	if d.EntryRule != "limit_at_level" || len(d.EntryLadder) < 1 || len(d.EntryLadder) > 5 {
 		return false
 	}
-	var total float64
+	total := new(big.Rat)
 	for _, level := range d.EntryLadder {
 		if !slices.Contains([]string{"top", "mid", "bottom"}, level.Position) ||
 			!criterionPositive(level.Weight) || level.Weight > 1 {
 			return false
 		}
-		total += level.Weight
+		// Add the decimal the store sends to PostgreSQL, not the float:
+		// criterion_ladder_ok adds those as numerics.
+		weight, ok := new(big.Rat).SetString(strconv.FormatFloat(level.Weight, 'g', -1, 64))
+		if !ok {
+			return false
+		}
+		total.Add(total, weight)
 	}
-	return math.Abs(total-1) <= 1e-12
+	// The same test and tolerance as criterion_ladder_ok.
+	off := total.Sub(total, big.NewRat(1, 1))
+	return off.Abs(off).Cmp(big.NewRat(1, 1_000_000_000_000)) <= 0
 }
 
 func (t CriterionTargets) valid() bool {

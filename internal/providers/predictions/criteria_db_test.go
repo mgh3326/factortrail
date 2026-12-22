@@ -211,3 +211,23 @@ func TestCriteriaExecutionRulesMigrationAndStateCopy(t *testing.T) {
         FROM factortrail.criterion_versions WHERE criterion_id = $1 AND version = 3`, active.CriterionID)
 	assertCriterionDBCode(t, err, "23514")
 }
+
+func TestCriterionLadderSumMatchesGo(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	for _, tc := range ladderSumRows {
+		t.Run(tc.name, func(t *testing.T) {
+			var ok bool
+			err := s.pool.QueryRow(ctx, "SELECT factortrail.criterion_ladder_ok($1::jsonb)", tc.ladder).Scan(&ok)
+			if err != nil || ok != tc.want {
+				t.Fatalf("criterion_ladder_ok = %v, %v; want %v", ok, err, tc.want)
+			}
+			// What Go accepts, the column's CHECK accepts too.
+			if tc.want {
+				if _, err := s.SaveCriterion(ctx, ladderDraft(t, tc.ladder)); err != nil {
+					t.Fatalf("save = %v", err)
+				}
+			}
+		})
+	}
+}

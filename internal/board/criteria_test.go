@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -245,4 +246,75 @@ func TestCriterionFormLearningVocabulary(t *testing.T) {
 	body := post(url.Values{"projection_multiples": {"9"}}, http.StatusUnprocessableEntity)
 	requireText(t, body, "<option selected>projection</option>", "<option selected>neckline</option>",
 		`name="projection_multiples" value="9"`)
+}
+
+func TestCriteriaTableKeepsRulesInsideTheirRow(t *testing.T) {
+	version := func(key, trigger string) predictions.CriterionVersion {
+		return predictions.CriterionVersion{CriterionDraft: predictions.CriterionDraft{Key: key, Concept: "fakeout",
+			Markets: []string{"kr"}, MockAccount: "kiwoom_mock", State: "draft", StopTrigger: trigger}, Version: 1}
+	}
+	mem := &boardCriteriaMemory{latest: []predictions.CriterionVersion{version("kr-first", "touch"), version("kr-second", "close")}}
+	h, err := New(nil, WithCriteria(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := request(t, withOperator(h, "op@example.com"), http.MethodGet, "/criteria", false, http.StatusOK)
+	_, body, found := strings.Cut(page, "<tbody>")
+	body, _, closed := strings.Cut(body, "</tbody>")
+	if !found || !closed {
+		t.Fatalf("no table body in %s", page)
+	}
+	type cell struct {
+		XMLName xml.Name
+		Inner   string `xml:",innerxml"`
+	}
+	var table struct {
+		Rows []struct {
+			Cells []cell `xml:",any"`
+		} `xml:"tr"`
+		Other []cell `xml:",any"`
+	}
+	// A stray end tag or an unclosed row makes this fail.
+	if err := xml.Unmarshal([]byte("<tbody>"+body+"</tbody>"), &table); err != nil {
+		t.Fatalf("table body: %v", err)
+	}
+	if len(table.Rows) != 2 || len(table.Other) != 0 {
+		t.Fatalf("rows = %d, cells outside a row = %d; want 2 and 0", len(table.Rows), len(table.Other))
+	}
+	for i, want := range []struct{ key, trigger string }{{"kr-first", "touch"}, {"kr-second", "close"}} {
+		cells := table.Rows[i].Cells
+		if len(cells) != 7 {
+			t.Fatalf("%s: %d cells, want 7", want.key, len(cells))
+		}
+		if cells[0].XMLName.Local != "th" || cells[0].Inner != want.key {
+			t.Errorf("row %d key cell = %q, want %q", i, cells[0].Inner, want.key)
+		}
+		if rules := cells[6].Inner; !strings.Contains(rules, "실행 규칙 보기") || !strings.Contains(rules, "<dd>"+want.trigger+"</dd>") {
+			t.Errorf("%s rules cell = %s", want.key, rules)
+		}
+	}
+}
+
+func TestCriterionFormEmptyChoicesSaveDefaults(t *testing.T) {
+	mem := &boardCriteriaMemory{}
+	h, err := New(nil, WithCriteria(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := url.Values{
+		"key": {"kr-fakeout"}, "concept": {"fakeout"}, "market": {"kr"}, "symbols": {"005930"}, "tf": {"1h"},
+		"entry_rule": {"limit_at_level"}, "stop_rule": {"box_edge"}, "target_kind": {"opposite_level"},
+		"risk_kind": {"fraction"}, "risk_value": {"0.01"}, "mock_account": {"kiwoom_mock"}, "state": {"draft"},
+		"stop_trigger": {""}, "stop_buffer_kind": {""}, "stop_buffer_value": {""}, "partial": {""},
+		"ladder_position_1": {""}, "ladder_weight_1": {""},
+	}
+	w := postChart(withOperator(h, "op@example.com"), "/criteria/new", values, false, sameOriginHeader)
+	if w.Code != http.StatusSeeOther || len(mem.drafts) != 1 {
+		t.Fatalf("form POST = %d, drafts=%d: %s", w.Code, len(mem.drafts), w.Body.String())
+	}
+	d := mem.drafts[0]
+	if d.StopTrigger != "touch" || d.StopBuffer != (predictions.CriterionStopBuffer{Kind: "none"}) ||
+		d.Partial != "none" || d.EntryLadder != nil {
+		t.Fatalf("saved rules = %+v", d)
+	}
 }
