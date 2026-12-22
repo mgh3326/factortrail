@@ -29,7 +29,7 @@ func displayNumber(value, currency, kind string) string {
 		return grouped(strconv.FormatFloat(math.Round(n), 'f', 0, 64))
 	case "USD", "US$":
 		if kind == displayQuantity {
-			return trimDecimal(value)
+			return grouped(trimDecimal(value))
 		}
 		if math.Abs(n) >= 1 {
 			return grouped(strconv.FormatFloat(n, 'f', 2, 64))
@@ -65,10 +65,14 @@ func displayPlanQuantity(market string, value *string) string {
 	if value == nil {
 		return "미제공"
 	}
-	if market == "kr" || market == "us" {
+	switch market {
+	case "kr":
 		return displayNumber(*value, "KRW", displayQuantity)
+	case "us":
+		return displayNumber(*value, "USD", displayQuantity)
+	default:
+		return displayNumber(*value, "CRYPTO", displayQuantity)
 	}
-	return displayNumber(*value, "CRYPTO", displayQuantity)
 }
 
 func displayPlanAmount(currency string, value *string) string {
