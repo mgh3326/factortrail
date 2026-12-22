@@ -39,7 +39,7 @@ const maxPracticeForm = 16 << 10
 
 type practiceView struct {
 	HTF                                       practiceHTF
-	CutoffText                                string
+	ApplyFields                               url.Values
 	Exit, Save, Previous, Next, NextFive, End string
 	Structure                                 string
 	Cursor, CursorText                        string
@@ -48,7 +48,7 @@ type practiceView struct {
 	Lines                                     []chartLineItem
 	Form                                      predictions.PracticeRow
 	// cutoff is the replay window end this page was read at, carried through
-	// its forms and redirects so a POST resolves the same candle as the GET.
+	// its links, forms and redirects (keptURL).
 	cutoff                               time.Time
 	CupPreview                           *practiceCupPreview
 	DiamondPreview                       *practiceDiamondPreview
@@ -144,8 +144,17 @@ func practiceJumpURL(market, symbol, tf string, bar chartBar) string {
 	return practiceWindowURL(market, symbol, tf, practiceBarTime(bar), 0, bar.End)
 }
 
+// keptURL selects the bar at cursor inside the page's replay window. keep_cursor
+// stops the cutoff from moving the selection to the last closed bar, which only
+// a timeframe switch wants (practiceTimeframeURL).
+func (p *practiceView) keptURL(market, symbol, tf, cursor string, evaluate int64) string {
+	return practiceWindowURL(market, symbol, tf, cursor, evaluate, p.cutoff) + "&keep_cursor=1"
+}
+
+// replayURL builds every same-timeframe link, form action and redirect that
+// stays on the shown bar; new actions use it too.
 func (p *practiceView) replayURL(market, symbol, tf, cursor string, evaluate int64) string {
-	return p.HTF.carry(practiceWindowURL(market, symbol, tf, cursor, evaluate, p.cutoff))
+	return p.HTF.carry(p.keptURL(market, symbol, tf, cursor, evaluate))
 }
 
 func practiceIndex(bars []chartBar, at time.Time) int { return topdown.BarIndex(bars, at) }
@@ -412,9 +421,6 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	}
 	p := &practiceView{Exit: chartProductLink(market, q.Get("product"), symbol, tf), cutoff: readUntil, Message: jumpErr,
 		HTF: practiceHigherTimeframe(market, tf, q)}
-	if !readUntil.IsZero() {
-		p.CutoffText = strconv.FormatInt(readUntil.Unix(), 10)
-	}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p}
 	in := s.practiceInputUntil(ctx, &v, now, readUntil)
 	if len(in.bars) == 0 {
@@ -497,6 +503,10 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 		p.Structure = structureURL(market, symbol, tf, p.Cursor, p.Cursor)
 	}
 	p.Save = strings.Replace(p.replayURL(market, symbol, tf, p.Cursor, 0), "/symbol/chart?", "/symbol/chart/practice?", 1)
+	// The higher-timeframe form is a GET of this bar; its own controls supply htf.
+	if apply, err := url.Parse(p.keptURL(market, symbol, tf, p.Cursor, 0)); err == nil {
+		p.ApplyFields = apply.Query()
+	}
 	p.CanSave = s.practice != nil && cursor.Known && !cursor.Partial
 	p.CanDraw = s.lines != nil && chartLineSymbol(market, symbol) != "" && cursor.Known && !cursor.Partial
 
@@ -822,7 +832,7 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 		record := practiceRecord{PracticeRow: row,
 			CursorText: practiceTime(row.CursorAt), SavedText: practiceTime(row.SavedAt),
 			KindText: practiceLabels[row.Kind], DirectionText: practiceLabels[row.Direction],
-			Evaluate: p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID) + "&keep_cursor=1",
+			Evaluate: p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, row.ID),
 		}
 		if row.Channel != nil {
 			record.ChannelResult = observePracticeChannel(row, bars, cutoff)
