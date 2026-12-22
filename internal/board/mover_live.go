@@ -49,21 +49,23 @@ func (c *moverSnapshot) fresh(now time.Time) bool {
 		c.fetchedAt.In(kst).Format(time.DateOnly) == now.In(kst).Format(time.DateOnly)
 }
 
-func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.Time) (MoverData, error) {
+// read returns the mover data and whether a snapshot stored before this
+// request answered it. An error is never reported as cached.
+func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.Time) (MoverData, bool, error) {
 	c.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return MoverData{}, err
+		return MoverData{}, false, err
 	}
 	if c.fresh(now) {
 		data, err := c.data, c.err
 		c.mu.Unlock()
-		return data, err
+		return data, err == nil, err
 	}
 	if !c.failedAt.IsZero() && now.Sub(c.failedAt) < moverFailureTTL && tradingDay("kr", c.failedAt) == tradingDay("kr", now) {
 		data, err := c.data, c.err
 		c.mu.Unlock()
-		return data, err
+		return data, err == nil, err
 	}
 	if c.inflight != nil {
 		if c.fetchedAt.IsZero() || tradingDay("kr", c.fetchedAt) != tradingDay("kr", now) {
@@ -71,14 +73,17 @@ func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.T
 			c.mu.Unlock()
 			select {
 			case <-done:
-				return c.read(ctx, source, now)
+				data, _, err := c.read(ctx, source, now)
+				// Waiting for another request's read is not a stored snapshot:
+				// its result was written after this request started.
+				return data, false, err
 			case <-ctx.Done():
-				return MoverData{}, ctx.Err()
+				return MoverData{}, false, ctx.Err()
 			}
 		}
 		data, err := c.data, c.err
 		c.mu.Unlock()
-		return data, err
+		return data, err == nil, err
 	}
 	done := make(chan struct{})
 	c.inflight = done
@@ -94,8 +99,9 @@ func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.T
 		close(done)
 		c.inflight = nil
 		c.mu.Unlock()
-		return data, err
+		return data, false, err
 	}
+	cached := false
 	if err == nil {
 		if !c.fetchedAt.IsZero() && c.data.Date != "" && c.data.Date == data.Date && len(data.Gaps) > 0 {
 			data = mergeMoverGaps(c.data, c.fetchedAt, data)
@@ -111,12 +117,13 @@ func (c *moverSnapshot) read(ctx context.Context, source MoverSource, now time.T
 		// Keep serving the last good snapshot; the next poll retries.
 		c.data.ReadFailed = true
 		c.failedAt = now
+		cached = true
 	}
 	close(done)
 	c.inflight = nil
 	data, err = c.data, c.err
 	c.mu.Unlock()
-	return data, err
+	return data, cached, err
 }
 
 type moverTrade struct {

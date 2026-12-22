@@ -847,20 +847,23 @@ func (s server) moversSection(ctx context.Context, market string) *moverSection 
 		return nil
 	}
 	now := nowFunc()
-	read := s.movers.ReadMovers
+	var data MoverData
+	var err error
+	cached := false
 	if s.moverSnapshot != nil {
-		read = func(ctx context.Context, now time.Time) (MoverData, error) {
-			return s.moverSnapshot.read(ctx, s.movers, now)
-		}
+		data, cached, err = s.moverSnapshot.read(ctx, s.movers, now)
+	} else {
+		data, err = s.movers.ReadMovers(ctx, now)
 	}
-	data, err := read(ctx, now)
 	if err != nil {
 		return &moverSection{Defined: true, Market: market, Date: tradingDay("kr", now), ViewSession: currentSessionAt("kr", now), Refresh: moverRefreshWindow(now), Reason: "움직임 자료를 불러올 수 없습니다."}
 	}
 	if data.ReadAt.IsZero() {
 		data.ReadAt = now // an unwrapped read happened just now
 	}
-	observe.CacheUsed(ctx, data.ReadAt)
+	if cached {
+		observe.CacheUsed(ctx, data.ReadAt)
+	}
 	section := buildMovers(data, now)
 	section.Market = market
 	section.Refresh = moverRefreshWindow(now)
