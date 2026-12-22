@@ -1,11 +1,13 @@
 package board
 
 import (
+	"context"
 	"errors"
 	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/positionsim"
@@ -103,10 +105,11 @@ func (s server) chartPositionAct(w http.ResponseWriter, r *http.Request) {
 			fail("포지션 #"+strconv.FormatInt(id, 10)+"을 이 차트의 심볼에서 찾을 수 없습니다.", http.StatusNotFound)
 			return
 		}
-		res := s.positions.replay(r.Context(), rows, nowFunc())
+		now := nowFunc()
+		res := s.positions.replay(r.Context(), rows, now)
 		var errText string
 		var status int
-		events, done, errText, status = s.actionEvents(r, f, rows, res)
+		events, done, errText, status = s.actionEvents(r, f, rows, res, now)
 		if errText != "" {
 			fail(errText, status)
 			return
@@ -349,26 +352,12 @@ func ratOf(s string) (*big.Rat, bool) {
 
 // actionEvents builds the event of an action on an existing position from its
 // replayed state, and refuses an action the state cannot take.
-func (s server) actionEvents(r *http.Request, f positionForm, rows []predictions.PositionEventRow, res positionsim.Result) (events []predictions.PositionEvent, done, errText string, status int) {
+func (s server) actionEvents(r *http.Request, f positionForm, rows []predictions.PositionEventRow, res positionsim.Result, now time.Time) (events []predictions.PositionEvent, done, errText string, status int) {
 	ev := predictions.PositionEvent{PositionID: rows[0].PositionID, Actor: f.actor, ChartMarket: f.market, Symbol: f.sym, TF: f.tf, Note: form(r, "note")}
 	if res.Status != positionsim.StatusPending && res.Status != positionsim.StatusOpen {
 		return nil, "", "이미 끝난 포지션입니다(" + statusText[res.Status] + ").", http.StatusConflict
 	}
 	long := res.Side == predictions.SideLong
-	mark, haveMark := ratOf(res.Mark)
-	var refs []*big.Rat // the entry levels and the last close
-	for _, l := range res.Levels {
-		if p, ok := ratOf(l.Price); ok {
-			refs = append(refs, p)
-		}
-	}
-	if p, ok := ratOf(res.AvgEntry); ok {
-		refs = append(refs, p)
-	}
-	if haveMark {
-		refs = append(refs, mark)
-	}
-	lo, hi := minMax(refs)
 	invalid := func(text string) ([]predictions.PositionEvent, string, string, int) {
 		return nil, "", text, http.StatusUnprocessableEntity
 	}
@@ -378,30 +367,24 @@ func (s server) actionEvents(r *http.Request, f positionForm, rows []predictions
 		if _, ok := decimalOf(price); !ok {
 			return invalid("손절가는 0보다 큰 숫자여야 합니다.")
 		}
-		if lo == nil {
-			mark = s.positions.recentClose(r.Context(), f.sym, nowFunc())
-			if mark == nil {
-				return invalid(positionPriceUnavailable + "다시 시도하세요.")
-			}
-			lo, hi = mark, mark
-		}
 		ev.Type, ev.Price = predictions.EventStopSet, price
 		for _, row := range rows {
 			if row.Type == predictions.EventStopSet || row.Type == predictions.EventStopMoved {
 				ev.Type = predictions.EventStopMoved
 			}
 		}
-		if lo != nil {
-			// The first stop sits outside every entry; a moved stop only has to
-			// stay on the loss side of the last close (a trailing stop may lie
-			// above the entry of a long).
-			first, last := lo, hi
-			if ev.Type == predictions.EventStopMoved {
-				first, last = mark, mark
-			}
-			if first != nil && !beyond(price, first, last, long, true) {
-				return invalid("손절가는 바깥쪽이어야 합니다(롱은 현재가·진입가 아래, 숏은 위).")
-			}
+		ref := s.positions.actionReference(r.Context(), f.sym, res, now)
+		// A trailing stop may cross the entry but must stay on the loss side
+		// of the reference price. A first stop also checks every entry.
+		lo, hi := ref, ref
+		if ev.Type == predictions.EventStopSet {
+			lo, hi = entryAndReferenceRange(res, ref)
+		}
+		if lo == nil {
+			return invalid(positionPriceUnavailable + "다시 시도하세요.")
+		}
+		if !beyond(price, lo, hi, long, true) {
+			return invalid("손절가는 바깥쪽이어야 합니다(롱은 현재가·진입가 아래, 숏은 위).")
 		}
 		done = "손절가를 기록했습니다"
 	case "target":
@@ -409,12 +392,10 @@ func (s server) actionEvents(r *http.Request, f positionForm, rows []predictions
 		if _, ok := decimalOf(price); !ok {
 			return invalid("1차 목표는 0보다 큰 숫자여야 합니다.")
 		}
+		ref := s.positions.actionReference(r.Context(), f.sym, res, now)
+		lo, hi := entryAndReferenceRange(res, ref)
 		if lo == nil {
-			close := s.positions.recentClose(r.Context(), f.sym, nowFunc())
-			if close == nil {
-				return invalid(positionPriceUnavailable + "다시 시도하세요.")
-			}
-			lo, hi = close, close
+			return invalid(positionPriceUnavailable + "다시 시도하세요.")
 		}
 		if !beyond(price, lo, hi, long, false) {
 			return invalid("1차 목표는 진입가·현재가의 반대편이어야 합니다(롱은 위, 숏은 아래).")
@@ -431,7 +412,8 @@ func (s server) actionEvents(r *http.Request, f positionForm, rows []predictions
 			if _, ok := decimalOf(price); !ok {
 				return invalid("지정가는 0보다 큰 숫자여야 합니다.")
 			}
-			if haveMark && !beyond(price, mark, mark, long, false) {
+			ref := s.positions.actionReference(r.Context(), f.sym, res, now)
+			if ref != nil && !beyond(price, ref, ref, long, false) {
 				return invalid("일부 청산 지정가는 현재가보다 유리한 쪽이어야 합니다(롱은 위, 숏은 아래).")
 			}
 			ev.Price = price
@@ -462,6 +444,32 @@ func (s server) actionEvents(r *http.Request, f positionForm, rows []predictions
 		return nil, "", "알 수 없는 동작입니다.", http.StatusNotFound
 	}
 	return []predictions.PositionEvent{ev}, done, "", 0
+}
+
+func (p *positionState) actionReference(ctx context.Context, symbol string, res positionsim.Result, now time.Time) *big.Rat {
+	from, to := recentCloseWindow(now)
+	if !res.MarkAt.Before(from) && res.MarkAt.Before(to) {
+		if mark, ok := ratOf(res.Mark); ok {
+			return mark
+		}
+	}
+	return p.recentClose(ctx, symbol, now)
+}
+
+func entryAndReferenceRange(res positionsim.Result, ref *big.Rat) (*big.Rat, *big.Rat) {
+	var values []*big.Rat
+	for _, l := range res.Levels {
+		if price, ok := ratOf(l.Price); ok {
+			values = append(values, price)
+		}
+	}
+	if avg, ok := ratOf(res.AvgEntry); ok {
+		values = append(values, avg)
+	}
+	if ref != nil {
+		values = append(values, ref)
+	}
+	return minMax(values)
 }
 
 func minMax(values []*big.Rat) (lo, hi *big.Rat) {

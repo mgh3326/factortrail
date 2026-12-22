@@ -80,6 +80,11 @@ func positionBinanceUnsupported(symbol string) bool {
 	return err != nil
 }
 
+func recentCloseWindow(now time.Time) (from, to time.Time) {
+	to = now.UTC().Truncate(time.Minute)
+	return to.Add(-time.Hour), to
+}
+
 // recentClose returns the newest confirmed close in the last 60 completed minutes.
 func (p *positionState) recentClose(ctx context.Context, symbol string, now time.Time) *big.Rat {
 	exchange, ticker, _ := strings.Cut(symbol, ":")
@@ -87,8 +92,7 @@ func (p *positionState) recentClose(ctx context.Context, symbol string, now time
 	if err != nil || p.bars == nil {
 		return nil
 	}
-	to := now.UTC().Truncate(time.Minute)
-	from := to.Add(-time.Hour)
+	from, to := recentCloseWindow(now)
 	resp, err := p.bars.Bars(ctx, chartapi.Query{
 		Market: series.Market, Venue: series.Venue, Symbol: series.Symbol,
 		Interval: chartapi.Interval1m, From: from, To: to,
