@@ -220,7 +220,7 @@ func (s server) symbolShell(w http.ResponseWriter, r *http.Request, req symbolRe
 			data.PricesSlot, data.ResearchSlot = pricesSlot, researchSlot
 		} else {
 			data.Prices = s.latestPrices(req)
-			data.Context = s.latestContextFor(r.Context(), market, symbol, time.Time{})
+			data.Context = s.latestContextFor(r.Context(), market, symbol, time.Time{}, false)
 			data.Context.ShouldRead = false
 			data.Prices.AwaitBaseline, data.Context.AwaitBaseline = true, true
 		}
@@ -272,9 +272,9 @@ func (s server) symbolFirstScreen(w http.ResponseWriter, r *http.Request) {
 	ctx, market, symbol := r.Context(), req.selected.Market, req.symbol
 	if req.selected.RunID == "" {
 		prices := s.latestPrices(req)
-		research := s.latestContextFor(ctx, market, symbol, time.Time{})
+		research := s.latestContextFor(ctx, market, symbol, time.Time{}, false)
 		research.ShouldRead = req.detail && research.ShouldRead
-		first := s.firstScreenFor(ctx, market, symbol, nil, research, prices, req.detail)
+		first := s.firstScreenFor(ctx, market, symbol, nil, research, prices, req.detail, false)
 		s.renderFirst(w, r, req, firstFragment{First: first, Prices: prices, Context: &research}, http.StatusOK)
 		return
 	}
@@ -300,9 +300,9 @@ func (s server) symbolFirstScreen(w http.ResponseWriter, r *http.Request) {
 	if hasPrices {
 		prices = s.symbolPrices(ctx, pinned.selected, pinned.run, symbol, req.query)
 	}
-	research := s.latestContextFor(ctx, market, symbol, pinned.run.CutoffAt)
+	research := s.latestContextFor(ctx, market, symbol, pinned.run.CutoffAt, req.retro())
 	research.ShouldRead = req.detail && research.ShouldRead
-	first := s.firstScreenFor(ctx, market, symbol, pinned.symbolRun(), research, prices, req.detail)
+	first := s.firstScreenFor(ctx, market, symbol, pinned.symbolRun(), research, prices, req.detail, req.retro())
 	if prices != nil && !prices.Retro {
 		prices.AutoRead = req.detail
 	}
@@ -397,7 +397,7 @@ func (s server) symbolEvidenceFragment(w http.ResponseWriter, r *http.Request) {
 	data := req.pageData(pinned)
 	data.Factors = factorGroups(pinned.row.Factors)
 	data.DataUse = buildDataUse(pinned.run, pinned.row, s.latestStoredTimes(ctx, pinned.run.Market, req.symbol))
-	data.First.Plan, _ = s.rowPlan(ctx, market, pinned.symbolRun(), req.detail)
+	data.First.Plan, _ = s.rowPlan(ctx, market, pinned.symbolRun(), req.detail, req.retro())
 	s.render(w, r, "symbol-evidence", data, http.StatusOK)
 }
 

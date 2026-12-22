@@ -946,9 +946,9 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 	selected, symbol, detail, detailURL := req.selected, req.symbol, req.detail, req.detailURL
 	if selected.RunID == "" {
 		view := s.latestPrices(req)
-		research := s.latestContextFor(r.Context(), selected.Market, symbol, time.Time{})
+		research := s.latestContextFor(r.Context(), selected.Market, symbol, time.Time{}, false)
 		research.ShouldRead = detail && research.ShouldRead
-		first := s.firstScreenFor(r.Context(), selected.Market, symbol, nil, research, view, detail)
+		first := s.firstScreenFor(r.Context(), selected.Market, symbol, nil, research, view, detail, false)
 		view.ReadURL = withSince(view.ReadURL, first.since)
 		research.ReadURL, research.RefreshURL = withSince(research.ReadURL, first.since), withSince(research.RefreshURL, first.since)
 		s.render(w, r, "symbol-latest", symbolPageData{
@@ -994,9 +994,9 @@ func (s server) symbol(w http.ResponseWriter, r *http.Request) {
 		request = detail && s.requests.client != nil && s.sessions != nil && rsiErr == ""
 	}
 	poll := detail && (liveRSIPoll(rsi) || request)
-	research := s.latestContextFor(r.Context(), selected.Market, symbol, run.CutoffAt)
+	research := s.latestContextFor(r.Context(), selected.Market, symbol, run.CutoffAt, retro)
 	research.ShouldRead = detail && research.ShouldRead
-	first := s.firstScreenFor(r.Context(), selected.Market, symbol, &symbolRun{run: run, board: selected.Board, row: row}, research, prices, detail)
+	first := s.firstScreenFor(r.Context(), selected.Market, symbol, &symbolRun{run: run, board: selected.Board, row: row}, research, prices, detail, retro)
 	if prices != nil && !prices.Retro {
 		prices.AutoRead = detail
 		prices.ReadURL = withSince(prices.ReadURL, first.since)
