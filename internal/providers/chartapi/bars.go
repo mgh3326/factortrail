@@ -340,7 +340,7 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 		m, fill, err := window(wctx, src, s, step, from, end)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, 0, err
+				return nil, 0, ctx.Err()
 			}
 			if wctx.Err() != nil {
 				return nil, 0, fmt.Errorf("%w: walk exceeded %s", ErrUnavailable, walkLimit)

@@ -526,12 +526,14 @@ func TestWalkStopsAfterThreeWindowsWithoutConfirmedBar(t *testing.T) {
 	})
 }
 
+// blockingSource answers an ended context with ErrUnavailable, as Client.Bars
+// does for every failed request.
 type blockingSource struct{ release chan struct{} }
 
 func (b *blockingSource) Bars(ctx context.Context, _ Query) (Response, error) {
 	select {
 	case <-ctx.Done():
-		return Response{}, ctx.Err()
+		return Response{}, ErrUnavailable
 	case <-b.release:
 		return Response{}, errors.New("released")
 	}
@@ -548,6 +550,20 @@ func TestWalkReturnsTheCallerContextErrorWhenCancelled(t *testing.T) {
 	}
 	if errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v: a cancelled caller is not an unavailable chart API", err)
+	}
+}
+
+func TestWalkReturnsTheCallerContextErrorWhenDeadlinePassed(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	src := &blockingSource{release: make(chan struct{})}
+	t.Cleanup(func() { close(src.release) })
+	_, _, err := Walk(ctx, src, btc, time.Hour, hour0.Add(5*time.Hour), 1)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v: a caller whose deadline passed is not an unavailable chart API", err)
 	}
 }
 
