@@ -2,6 +2,7 @@ package autotrader
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -93,6 +94,50 @@ func TestKRSwingSignalsDecodesDayAndSendsReadGate(t *testing.T) {
 	}
 	if b.Conditions.Aligned != nil {
 		t.Fatalf("a key AT did not store must read as unknown, got %v", *b.Conditions.Aligned)
+	}
+}
+
+func TestKRSwingSignalsDecodesCaptureAfterOpenInEveryForm(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantNil bool
+		want    bool
+	}{
+		{"true", swingDay, false, true},
+		{"false", swingWith(`"capture_after_open":true`, `"capture_after_open":false`), false, false},
+		{"null", swingWith(`"capture_after_open":true`, `"capture_after_open":null`), true, false},
+		{"absent", swingWith(`,"capture_after_open":true`, ``), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &swingServer{status: http.StatusOK, body: tc.body}
+			got, err := swingClient(t, s).KRSwingSignals(context.Background(), "2026-12-03")
+			if err != nil {
+				t.Fatalf("KRSwingSignals() error = %v", err)
+			}
+			flag := got.Signals[0].Conditions.CaptureAfterOpen
+			if tc.wantNil {
+				if flag != nil {
+					t.Fatalf("capture_after_open = %v, want unknown (nil)", *flag)
+				}
+			} else if flag == nil || *flag != tc.want {
+				t.Fatalf("capture_after_open = %v, want %v", flag, tc.want)
+			}
+			raw, err := json.Marshal(got.Signals[0].Conditions)
+			if err != nil {
+				t.Fatalf("marshal conditions: %v", err)
+			}
+			if tc.wantNil {
+				if strings.Contains(string(raw), "capture_after_open") {
+					t.Fatalf("unknown capture_after_open must stay absent from the AT answer: %s", raw)
+				}
+				return
+			}
+			wantKey := fmt.Sprintf(`"capture_after_open":%t`, tc.want)
+			if !strings.Contains(string(raw), wantKey) {
+				t.Fatalf("encoded conditions %s missing %s", raw, wantKey)
+			}
+		})
 	}
 }
 
