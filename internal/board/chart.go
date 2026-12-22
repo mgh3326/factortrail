@@ -815,16 +815,16 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	if tf == "1d" {
 		margin = 14 * 24 * time.Hour
 	}
+	span := time.Duration(0)
+	if continuous {
+		span = indicatorWarmupSpan(market, tf)
+	}
+	read := q
+	read.From, read.Until = q.From.Add(-margin-span), q.Until.Add(margin)
+	storedReader, _ := historyChartReaders(s.chart)
 	load := func(ctx context.Context) (chartRead, error) {
 		ctx, stage := observe.Start(ctx, observe.StageChartBars)
 		defer stage.End()
-		read := q
-		span := time.Duration(0)
-		if continuous {
-			span = indicatorWarmupSpan(market, tf)
-		}
-		read.From, read.Until = q.From.Add(-margin-span), q.Until.Add(margin)
-		storedReader, _ := historyChartReaders(s.chart)
 		useStoredOnly := false
 		if q.Session == "US_DAY" && storedReader != nil {
 			if probe, probeErr := storedReader(ctx, q); probeErr == nil && hasTossDayBar(q, probe.Bars) {
@@ -869,7 +869,29 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	if s.reads == nil {
 		held, err = load(ctx)
 	} else {
-		held, err = s.reads.charts.Get(ctx, chartKey{mk, symbol, tf, q.Session, from, until}, load)
+		key := chartKey{mk, symbol, tf, q.Session, from, until}
+		if q.Patience > 0 {
+			// A patient read that joins one already running answers with the
+			// stored bars it can plot if the shared read outlasts its patience;
+			// the shared read keeps running and owns what the cache holds.
+			early := func(readCtx context.Context) (chartRead, error, bool) {
+				if storedReader == nil {
+					return chartRead{}, nil, false
+				}
+				stored, storedErr := storedReader(readCtx, read)
+				if storedErr != nil || len(stored.Bars) == 0 {
+					return chartRead{}, nil, false
+				}
+				if q.Usable != nil && !(*q.Usable)(stored) {
+					return chartRead{}, nil, false
+				}
+				stored.Later = nil
+				return chartRead{result: stored}, nil, true
+			}
+			held, err = s.reads.charts.GetWithin(ctx, key, q.Patience, load, early)
+		} else {
+			held, err = s.reads.charts.Get(ctx, key, load)
+		}
 	}
 	result := held.series(ctx, q.Patience > 0)
 	if err != nil {

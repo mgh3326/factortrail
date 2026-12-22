@@ -35,9 +35,11 @@ type entry[V any] struct {
 	at     time.Time
 	flight *flight[V]
 	// checked is when the last Revalidate of value ended; revalidating marks
-	// one in progress.
+	// one in progress. version increases whenever a value is stored for the
+	// entry so a reload started before that store drops its older result.
 	checked      time.Time
 	revalidating bool
+	version      uint64
 }
 
 // flight is one load in progress. Its outcome is handed to every Get that
@@ -71,6 +73,16 @@ func (c *Cache[K, V]) fresh(e *entry[V], now time.Time) bool {
 // context that keeps ctx's values (its trace) but not its cancellation, because
 // the waiters share its outcome.
 func (c *Cache[K, V]) Get(ctx context.Context, key K, load func(context.Context) (V, error)) (V, error) {
+	return c.GetWithin(ctx, key, 0, load, nil)
+}
+
+// GetWithin behaves like Get, except that a caller joining a load already
+// running for key waits at most wait for it. If the wait ends first, early is
+// asked for an answer to return instead; ok=true returns that answer without
+// changing the cache or stopping the running load. When early declines (or is
+// nil), the caller keeps waiting on the same load. A load this call starts
+// itself is awaited like Get.
+func (c *Cache[K, V]) GetWithin(ctx context.Context, key K, wait time.Duration, load func(context.Context) (V, error), early func(context.Context) (V, error, bool)) (V, error) {
 	for {
 		c.mu.Lock()
 		if c.entries == nil {
@@ -81,6 +93,32 @@ func (c *Cache[K, V]) Get(ctx context.Context, key K, load func(context.Context)
 		case e != nil && e.flight != nil:
 			f := e.flight
 			c.mu.Unlock()
+			if wait > 0 {
+				stop := observe.ATWait(ctx)
+				timer := time.NewTimer(wait)
+				select {
+				case <-f.done:
+					timer.Stop()
+					stop()
+					if f.completed {
+						return f.value, f.err
+					}
+					continue
+				case <-ctx.Done():
+					timer.Stop()
+					stop()
+					var zero V
+					return zero, ctx.Err()
+				case <-timer.C:
+					stop()
+					wait = 0
+					if early != nil {
+						if value, err, ok := early(ctx); ok {
+							return value, err
+						}
+					}
+				}
+			}
 			// The wait is time blocked on the shared read.
 			stop := observe.ATWait(ctx)
 			select {
@@ -131,6 +169,7 @@ func (c *Cache[K, V]) Put(key K, value V) {
 	}
 	if e.flight == nil {
 		e.value, e.err, e.at = value, nil, c.now()
+		e.version++
 	}
 }
 
@@ -163,6 +202,7 @@ func (c *Cache[K, V]) Revalidate(ctx context.Context, key K, after time.Duration
 		return
 	}
 	e.revalidating = true
+	version := e.version
 	ctx = context.WithoutCancel(ctx)
 	go func() {
 		var value V
@@ -173,8 +213,9 @@ func (c *Cache[K, V]) Revalidate(ctx context.Context, key K, after time.Duration
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			e.revalidating, e.checked = false, c.now()
-			if ok && c.entries[key] == e && e.flight == nil {
+			if ok && c.entries[key] == e && e.flight == nil && e.version == version {
 				e.value, e.at = value, e.checked
+				e.version++
 			}
 		}()
 		loaded, err := load(ctx)
@@ -190,6 +231,7 @@ func (c *Cache[K, V]) finish(key K, e *entry[V], f *flight[V], load func(context
 		keep := f.completed && (f.err == nil || (c.ErrTTL > 0 && (c.KeepErr == nil || c.KeepErr(f.err))))
 		if keep {
 			e.value, e.err, e.at = f.value, f.err, c.now()
+			e.version++
 			e.flight = nil
 		} else if c.entries[key] == e {
 			delete(c.entries, key)
