@@ -784,13 +784,6 @@ func practiceForm(r *http.Request, market, symbol, tf string, at time.Time, bars
 		utf8.ValidString(row.Note) && utf8.RuneCountInString(row.Note) <= 500
 }
 
-func practiceObservationAnchor(row predictions.PracticeRow) time.Time {
-	if row.Diamond != nil {
-		return row.Diamond.LastAt()
-	}
-	return row.CursorAt
-}
-
 func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartInput, cutoff, now time.Time, evaluate int64) {
 	p := v.Practice
 	if s.practice == nil {
@@ -818,14 +811,13 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 			bars = s.practiceInput(ctx, &other, now).bars
 			series[row.TF] = bars
 		}
-		anchor := practiceObservationAnchor(row)
-		start := practiceIndex(bars, anchor)
-		anchorPresent := start >= 0 && bars[start].At.Equal(anchor)
-		anchorEnd := anchor.Add(chartStep(row.TF))
+		start := practiceIndex(bars, row.CursorAt)
+		anchorPresent := start >= 0 && bars[start].At.Equal(row.CursorAt)
+		anchorEnd := row.CursorAt.Add(chartStep(row.TF))
 		if anchorPresent {
 			anchorEnd = bars[start].End
 		}
-		if anchorEnd.After(cutoff) || (!anchor.Equal(row.CursorAt) && !practiceSavedCursorVisible(row, bars, cutoff)) {
+		if anchorEnd.After(cutoff) {
 			continue
 		}
 		onDemand := row.ID == evaluate
@@ -915,14 +907,6 @@ func (s server) loadPracticeRecords(ctx context.Context, v *chartView, in chartI
 	p.ReachedRate, p.StoppedRate, p.TargetRate = practiceRate(reached, p.Graded), practiceRate(stopped, p.Graded), practiceRate(target, p.Graded)
 }
 
-func practiceSavedCursorVisible(row predictions.PracticeRow, bars []chartBar, cutoff time.Time) bool {
-	i := practiceIndex(bars, row.CursorAt)
-	if i >= 0 && bars[i].At.Equal(row.CursorAt) {
-		return !bars[i].End.After(cutoff)
-	}
-	return !row.CursorAt.Add(chartStep(row.TF)).After(cutoff)
-}
-
 type practiceHistoryWindow struct {
 	market, symbol, tf string
 	anchor, end        time.Time
@@ -937,7 +921,7 @@ func (s server) cachedPracticeHistory(ctx context.Context, row predictions.Pract
 	if step <= 0 {
 		return nil
 	}
-	anchor := practiceObservationAnchor(row)
+	anchor := row.CursorAt
 	deadline := row.Deadline
 	if row.Double != nil {
 		deadline += chartseries.DoubleRetestBars

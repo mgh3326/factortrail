@@ -220,30 +220,7 @@ func rrPracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (
 			return "진행 중", ""
 		}
 		if row.Kind == predictions.PracticeDiamond && out.Diamond != nil && out.Diamond.Entry.Key != "" {
-			var exits []string
-			for _, variant := range out.Diamond.Variants {
-				if !variant.InvalidRisk && variant.Exit.Key != "" {
-					exits = append(exits, variant.Exit.Key)
-				}
-			}
-			for _, key := range exits {
-				if key == "unresolved" {
-					return "순서 불명", ""
-				}
-			}
-			if len(exits) == 2 && exits[0] != exits[1] {
-				return "순서 불명", ""
-			}
-			for _, key := range exits {
-				if key == "stopped" {
-					return "손절", row.RRStop
-				}
-			}
-			for _, key := range exits {
-				if key == "target_first" {
-					return "목표", row.RRTarget
-				}
-			}
+			return rrDiamondOutcome(row, out.Diamond.Variants)
 		}
 		return "진행 중", ""
 	}
@@ -281,6 +258,36 @@ func rrPracticeOutcome(s server, r *http.Request, row predictions.PracticeRow) (
 	}
 	if count < row.Deadline && practiceDeadlineClosed(row, bars[start], nowFunc()) {
 		return "자료 부족", ""
+	}
+	return "진행 중", ""
+}
+
+// rrDiamondOutcome decides the record from the variants' exits. A variant that
+// only ran out of time decides nothing.
+func rrDiamondOutcome(row predictions.PracticeRow, variants [2]practiceDiamondVariant) (string, string) {
+	var exits []string
+	for _, variant := range variants {
+		if !variant.InvalidRisk && variant.Exit.Key != "" && variant.Exit.Key != "deadline_exit" {
+			exits = append(exits, variant.Exit.Key)
+		}
+	}
+	for _, key := range exits {
+		if key == "unresolved" {
+			return "순서 불명", ""
+		}
+	}
+	if len(exits) == 2 && exits[0] != exits[1] {
+		return "순서 불명", ""
+	}
+	for _, key := range exits {
+		if key == "stopped" {
+			return "손절", row.RRStop
+		}
+	}
+	for _, key := range exits {
+		if key == "target_first" {
+			return "목표", row.RRTarget
+		}
 	}
 	return "진행 중", ""
 }

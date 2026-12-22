@@ -811,7 +811,12 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_cup_handle', 
 
 ```sql
 GRANT SELECT, INSERT ON factortrail.chart_practice_diamond TO ft_serve;
+SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_diamond', 'SELECT')
+   AND has_table_privilege('ft_serve', 'factortrail.chart_practice_diamond', 'INSERT')
+   AS practice_diamond_ready;
 ```
+
+`practice_diamond_ready`가 `true`인지 확인한 뒤 이미지를 승격합니다.
 
 이중 바닥·천장 연습을 배포하기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0010_chart_practice_double`을 적용하고 기존 연습 서비스 역할에 다음 권한을 부여합니다.
 

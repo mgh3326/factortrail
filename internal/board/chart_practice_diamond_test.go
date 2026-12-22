@@ -1,6 +1,8 @@
 package board
 
 import (
+	"context"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -95,7 +97,7 @@ func diamondPracticeForm(mirror bool) url.Values {
 		direction = "bear"
 		high, low, lowerHigh, higherLow = low, high, higherLow, lowerHigh
 	}
-	form := url.Values{"kind": {"diamond"}, "direction": {direction}, "deadline": {"4"}}
+	form := url.Values{"kind": {"diamond"}, "direction": {direction}, "deadline": {"3"}}
 	if direction == "bull" {
 		form.Set("rr_entry", "101")
 		form.Set("rr_stop", "90")
@@ -198,7 +200,7 @@ func TestRRRecordDiamondIgnoresBarrierBeforeBreakoutEntry(t *testing.T) {
 	row := predictions.PracticeRow{
 		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
 		Direction: "bull", RRSide: "long", RREntry: "101", RRStop: "90", RRTarget: "120",
-		Deadline: 2, CursorAt: bars[19].At,
+		Deadline: 2, CursorAt: bars[18].At,
 		Diamond: &predictions.PracticeDiamondAnchors{
 			Start: points(14, "110"), High: points(15, "130"), Low: points(16, "90"),
 			LowerHigh: points(17, "124"), HigherLow: points(18, "100"),
@@ -272,6 +274,10 @@ func diamondContractBars(mirror bool, post [][3]string, low, higherLow, lowerHig
 	for i, p := range post {
 		bars = append(bars, practiceTestBar(6+i, p[0], p[1], p[2]))
 	}
+	// A stop on the wrong side of the entry needs the second contracting swing to
+	// come after the entry bar, which the save form cannot store. These rows keep
+	// the invalid-risk handling covered.
+	lowerHighAt, higherLowAt := practiceBase.Add(4*time.Hour), practiceBase.Add(8*time.Hour)
 	var anchors *predictions.PracticeDiamondAnchors
 	direction, side, rrEntry, rrStop, rrTarget := "bull", "long", "98", "90", "138"
 	if mirror {
@@ -284,8 +290,8 @@ func diamondContractBars(mirror bool, post [][3]string, low, higherLow, lowerHig
 			Start:     predictions.PracticeDiamondPoint{At: bars[0].At, Price: flip("110")},
 			High:      predictions.PracticeDiamondPoint{At: bars[2].At, Price: flip(low)},
 			Low:       predictions.PracticeDiamondPoint{At: bars[1].At, Price: flip(apexHigh)},
-			LowerHigh: predictions.PracticeDiamondPoint{At: bars[4].At, Price: flip(higherLow)},
-			HigherLow: predictions.PracticeDiamondPoint{At: bars[3].At, Price: flip(lowerHigh)},
+			LowerHigh: predictions.PracticeDiamondPoint{At: higherLowAt, Price: flip(higherLow)},
+			HigherLow: predictions.PracticeDiamondPoint{At: lowerHighAt, Price: flip(lowerHigh)},
 		}
 		direction, side, rrEntry, rrStop, rrTarget = "bear", "short", "122", "130", "82"
 	} else {
@@ -293,8 +299,8 @@ func diamondContractBars(mirror bool, post [][3]string, low, higherLow, lowerHig
 			Start:     predictions.PracticeDiamondPoint{At: bars[0].At, Price: "110"},
 			High:      predictions.PracticeDiamondPoint{At: bars[1].At, Price: apexHigh},
 			Low:       predictions.PracticeDiamondPoint{At: bars[2].At, Price: low},
-			LowerHigh: predictions.PracticeDiamondPoint{At: bars[3].At, Price: lowerHigh},
-			HigherLow: predictions.PracticeDiamondPoint{At: bars[4].At, Price: higherLow},
+			LowerHigh: predictions.PracticeDiamondPoint{At: lowerHighAt, Price: lowerHigh},
+			HigherLow: predictions.PracticeDiamondPoint{At: higherLowAt, Price: higherLow},
 		}
 	}
 	row := predictions.PracticeRow{
@@ -342,9 +348,9 @@ func TestPracticeDiamondExcludesInvalidRiskVariant(t *testing.T) {
 		exit      string
 	}{
 		{"top target reached", false, [][3]string{{"101", "99", "100"}, {"140", "101", "138"}}, 3, "evaluation_complete", "target_first", "목표", "138"},
-		{"top neither reached", false, [][3]string{{"101", "99", "100"}, {"120", "99", "110"}}, 3, "deadline_exit", "", "진행 중", ""},
+		{"top neither reached", false, [][3]string{{"101", "99", "100"}, {"120", "99", "110"}}, 3, "deadline_exit", "deadline_exit", "진행 중", ""},
 		{"bottom target reached", true, [][3]string{{"101", "99", "100"}, {"140", "101", "138"}}, 3, "evaluation_complete", "target_first", "목표", "82"},
-		{"bottom neither reached", true, [][3]string{{"101", "99", "100"}, {"120", "99", "110"}}, 3, "deadline_exit", "", "진행 중", ""},
+		{"bottom neither reached", true, [][3]string{{"101", "99", "100"}, {"120", "99", "110"}}, 3, "deadline_exit", "deadline_exit", "진행 중", ""},
 		{"top valid stop", false, [][3]string{{"99", "89", "95"}}, 2, "evaluation_complete", "stopped", "손절", "90"},
 		{"bottom valid stop", true, [][3]string{{"99", "89", "95"}}, 2, "evaluation_complete", "stopped", "손절", "130"},
 		{"top stop and target in one bar", false, [][3]string{{"140", "89", "95"}}, 2, "evaluation_complete", "unresolved", "순서 불명", ""},
@@ -377,19 +383,19 @@ func TestPracticeDiamondExcludesInvalidRiskVariant(t *testing.T) {
 	}
 }
 
+// Both stops on the wrong side of the entry needs right-hand lines that have
+// already met, so there is no entry and no risk to judge.
 func TestPracticeDiamondBothInvalidRisk(t *testing.T) {
 	bars, row := diamondContractBars(false, [][3]string{{"200", "1", "150"}}, "100", "105", "106", 2)
 	cutoff := bars[len(bars)-1].End
 	out := observePractice(row, bars, cutoff, false)
-	if out.Result.Key != "invalid_risk" || !out.Result.At.Equal(bars[5].At) ||
-		out.Diamond == nil || out.Diamond.Entry.Key != "filled" || out.Diamond.EntryPrice != "98" || out.Diamond.Target != "138" {
-		t.Fatalf("both invalid outcome = %+v", out)
+	if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[5].At) ||
+		out.Diamond == nil || out.Diamond.Entry.Key != "" || out.Diamond.EntryPrice != "" || out.Diamond.Target != "" {
+		t.Fatalf("crossed lines outcome = %+v", out)
 	}
 	for _, variant := range out.Diamond.Variants {
-		if !variant.InvalidRisk || variant.Exit.Key != "" || variant.Adverse != "" || variant.Retest != "" || variant.Bars != 0 ||
-			!strings.Contains(variant.Full, "평가 불가 (손절이 손실 방향에 없음)") ||
-			!strings.Contains(variant.Half, "평가 불가 (손절이 손실 방향에 없음)") {
-			t.Fatalf("invalid variant was evaluated = %+v", variant)
+		if variant.Exit.Key != "" || variant.Adverse != "" || variant.Retest != "" || variant.Bars != 0 {
+			t.Fatalf("variant without an entry was evaluated = %+v", variant)
 		}
 	}
 	nowFunc = func() time.Time { return cutoff }
@@ -397,23 +403,23 @@ func TestPracticeDiamondBothInvalidRisk(t *testing.T) {
 	s := server{chart: diamondContractSource(bars)}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	status, exit := rrPracticeOutcome(s, req, row)
-	if status != "평가 불가" || exit != "" {
-		t.Fatalf("record = status %q exit %q, want 평가 불가 with no exit", status, exit)
+	if status != "진행 중" || exit != "" {
+		t.Fatalf("record = status %q exit %q, want 진행 중 with no exit", status, exit)
 	}
 	page := rrRecordPage{Preference: predictions.RRRecordPreference{RiskPercent: "1"}}
 	page.addPractice(s, req, row)
-	if len(page.Records) != 1 || page.Records[0].Outcome != "평가 불가" ||
+	if len(page.Records) != 1 || page.Records[0].Outcome != "진행 중" ||
 		page.Records[0].Realised != "" || page.Records[0].exactRealised != nil {
 		t.Fatalf("record item = %+v", page.Records)
 	}
 	page.summarize()
 	if len(page.BySetup) != 0 || len(page.ByMarket) != 0 || len(page.ByTF) != 0 {
-		t.Fatalf("invalid risk counted in summary = %+v", page.Summaries)
+		t.Fatalf("unfilled row counted in summary = %+v", page.Summaries)
 	}
 	body := diamondContractPage(t, bars, row, 6)
-	requireText(t, html.UnescapeString(body), `data-outcome="invalid_risk"`, "평가 불가 (손절이 손실 방향에 없음)",
-		practiceTime(bars[5].At), "반대 꼭짓점 손절 100", "최근 스윙 손절 105")
-	rejectText(t, body, "진입 후", "최대 역행폭", "경계 복귀")
+	requireText(t, html.UnescapeString(body), `data-outcome="break_unfilled"`, "돌파 미체결",
+		practiceTime(bars[5].At))
+	rejectText(t, body, "돌파 종가 진입", "진입 후", "최대 역행폭", "경계 복귀", "관찰 기한 종료")
 }
 
 func TestPracticeDiamondInvalidRiskVariantPageHidesStatistics(t *testing.T) {
@@ -424,5 +430,258 @@ func TestPracticeDiamondInvalidRiskVariantPageHidesStatistics(t *testing.T) {
 		"최근 스윙 손절 100", "평가 불가 (손절이 손실 방향에 없음)", "진입 후 2봉")
 	if strings.Count(text, "진입 후") != 1 || strings.Count(text, "최대 역행폭") != 1 || strings.Count(text, "경계 복귀") != 1 {
 		t.Fatalf("invalid variant showed statistics: %s", text)
+	}
+}
+
+// diamondSampleRow is the row the save form stores for the fixture sample,
+// saved at the given bar.
+func diamondSampleRow(bars []chartBar, mirror bool, cursor, deadline int) predictions.PracticeRow {
+	point := func(i int, price int) predictions.PracticeDiamondPoint {
+		if mirror {
+			price = 220 - price
+		}
+		return predictions.PracticeDiamondPoint{At: bars[i].At, Price: strconv.Itoa(price)}
+	}
+	row := predictions.PracticeRow{
+		Market: "upbit", Symbol: "KRW-BTC", TF: "1h", Kind: predictions.PracticeDiamond,
+		Direction: "bull", RRSide: "long", RREntry: "101", RRStop: "90", RRTarget: "120",
+		Deadline: deadline, CursorAt: bars[cursor].At,
+		Diamond: &predictions.PracticeDiamondAnchors{
+			Start: point(14, 110), High: point(15, 130), Low: point(16, 90),
+			LowerHigh: point(17, 124), HigherLow: point(18, 100),
+		},
+	}
+	if mirror {
+		row.Direction, row.RRSide, row.RREntry, row.RRStop, row.RRTarget = "bear", "short", "99", "110", "80"
+		row.Diamond.High, row.Diamond.Low = row.Diamond.Low, row.Diamond.High
+		row.Diamond.LowerHigh, row.Diamond.HigherLow = row.Diamond.HigherLow, row.Diamond.LowerHigh
+	}
+	return row
+}
+
+// diamondSampleBars returns the fixture sample as evaluation bars, extended
+// with {open, high, low, close} candles written for the long side.
+func diamondSampleBars(t *testing.T, mirror bool, more ...[4]int) []chartBar {
+	t.Helper()
+	_, _, source := diamondPracticeFixture(t, mirror, false)
+	for _, c := range more {
+		if mirror {
+			c = [4]int{220 - c[0], 220 - c[2], 220 - c[1], 220 - c[3]}
+		}
+		at := time.Unix(practiceSlot(len(source)), 0)
+		source = append(source, chartseries.Bar{
+			Row: chartseries.Row{At: at, Venue: "upbit", Open: strconv.Itoa(c[0]), High: strconv.Itoa(c[1]),
+				Low: strconv.Itoa(c[2]), Close: strconv.Itoa(c[3])},
+			End: at.Add(time.Hour), Complete: true,
+		})
+	}
+	bars := make([]chartBar, len(source))
+	for i, bar := range source {
+		bars[i] = chartBar{At: bar.At, End: bar.End, Known: true, Follows: i > 0,
+			OpenS: bar.Open, HighS: bar.High, LowS: bar.Low, CloseS: bar.Close}
+	}
+	return bars
+}
+
+// windowedPracticeSource reads only the requested range, as the store does.
+type windowedPracticeSource struct{ practiceChartSource }
+
+func (s windowedPracticeSource) ReadChart(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+	var out []chartseries.Bar
+	for _, bar := range s.practiceChartSource {
+		if !bar.At.Before(q.From) && bar.At.Before(q.Until) {
+			out = append(out, bar)
+		}
+	}
+	return chartseries.Result{Bars: out}, nil
+}
+
+func TestPracticeDiamondStartsAtSavedCursor(t *testing.T) {
+	for _, mirror := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mirror=%t", mirror), func(t *testing.T) {
+			// Bars 20 and 21 closed past the boundary before the save at 22.
+			bars := diamondSampleBars(t, mirror, [4]int{158, 162, 150, 155}, [4]int{155, 165, 150, 160})
+			row := diamondSampleRow(bars, mirror, 22, 2)
+
+			// The deadline is bars 23 and 24, so it is still open after 23.
+			for _, last := range []int{22, 23} {
+				out := observePractice(row, bars[:last+1], bars[last].End, false)
+				if out.Result.Key != "pending" || out.Diamond != nil {
+					t.Fatalf("at bar %d: outcome = %+v diamond = %+v", last, out.Result, out.Diamond)
+				}
+			}
+			out := observePractice(row, bars, bars[24].End, false)
+			if out.Diamond == nil || out.Diamond.Entry.Key != "" || out.Diamond.EntryPrice != "" {
+				t.Fatalf("a seen bar became the entry = %+v", out.Diamond)
+			}
+			// The lines met between bars 20 and 21.
+			if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[23].At) {
+				t.Fatalf("result = %+v, want break_unfilled at bar 23", out.Result)
+			}
+		})
+	}
+}
+
+// A save long after the last anchor needs a history read that starts at the
+// saved cursor.
+func TestPracticeDiamondHistoryStartsAtSavedCursor(t *testing.T) {
+	var more [][4]int
+	for i := 23; i <= 200; i++ {
+		more = append(more, [4]int{106, 110, 102, 106})
+	}
+	bars := diamondSampleBars(t, false, more...)
+	row := diamondSampleRow(bars, false, 180, 2)
+	nowFunc = func() time.Time { return bars[len(bars)-1].End }
+	s := server{chart: windowedPracticeSource{diamondContractSource(bars)}}
+	history := s.practiceHistory(context.Background(), row, nowFunc())
+	out := observePractice(row, history, nowFunc(), false)
+	if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[181].At) {
+		t.Fatalf("result = %+v, history = %d bars", out.Result, len(history))
+	}
+}
+
+// setDiamondBar writes a long-side {open, high, low, close} candle.
+func setDiamondBar(bars []chartBar, mirror bool, i int, c [4]int) {
+	if mirror {
+		c = [4]int{220 - c[0], 220 - c[2], 220 - c[1], 220 - c[3]}
+	}
+	bars[i].OpenS, bars[i].HighS = strconv.Itoa(c[0]), strconv.Itoa(c[1])
+	bars[i].LowS, bars[i].CloseS = strconv.Itoa(c[2]), strconv.Itoa(c[3])
+}
+
+func TestPracticeDiamondSeenBreakoutIsNotAnEntry(t *testing.T) {
+	for _, mirror := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mirror=%t", mirror), func(t *testing.T) {
+			bars := diamondSampleBars(t, mirror)
+			// Bar 19 now closes past the boundary of 118 before the save.
+			setDiamondBar(bars, mirror, 19, [4]int{115, 123, 105, 119})
+			out := observePractice(diamondSampleRow(bars, mirror, 19, 1), bars, bars[20].End, false)
+			price := map[bool]string{false: "120", true: "100"}[mirror]
+			if out.Diamond == nil || out.Diamond.EntryPrice != price || out.Diamond.Entry.At != practiceTime(bars[20].End) {
+				t.Fatalf("entry = %+v, want the close of bar 20 at %s", out.Diamond, price)
+			}
+		})
+	}
+}
+
+func TestPracticeDiamondNoEntryAfterLinesMeet(t *testing.T) {
+	for _, mirror := range []bool{false, true} {
+		for _, direction := range []string{"bull", "bear"} {
+			t.Run(fmt.Sprintf("mirror=%t/%s", mirror, direction), func(t *testing.T) {
+				bars := diamondSampleBars(t, mirror)
+				// Bar 20 closes between the two lines, so nothing broke out
+				// before they met; the close of bar 21 is past both of them.
+				setDiamondBar(bars, mirror, 20, [4]int{118, 127, 92, 112})
+				setDiamondBar(bars, mirror, 21, [4]int{117, 124, 99, 113})
+				row := diamondSampleRow(bars, mirror, 19, 3)
+				row.Direction = direction
+				for _, onDemand := range []bool{false, true} {
+					out := observePractice(row, bars, bars[22].End, onDemand)
+					if out.Result.Key != "break_unfilled" || !out.Result.At.Equal(bars[21].At) ||
+						out.Diamond == nil || out.Diamond.Entry.Key != "" || out.Diamond.Variants[0].Exit.Key != "" ||
+						out.Diamond.Variants[1].Exit.Key != "" {
+						t.Fatalf("outcome = %+v diamond = %+v", out.Result, out.Diamond)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPracticeDiamondOpenVariantExitsAtDeadline(t *testing.T) {
+	// The entry is the close of bar 20. The swing stop is 100 and the apex
+	// stop 90; the target of 160 is not reached.
+	cases := []struct {
+		name          string
+		low, deadline int
+		apex, swing   string
+		record        string
+	}{
+		{"both open", 105, 2, "deadline_exit", "deadline_exit", "진행 중"},
+		{"entry in the last bar", 105, 1, "deadline_exit", "deadline_exit", "진행 중"},
+		{"stop and deadline", 99, 2, "deadline_exit", "stopped", "손절"},
+	}
+	for _, mirror := range []bool{false, true} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("mirror=%t/%s", mirror, tc.name), func(t *testing.T) {
+				bars := diamondSampleBars(t, mirror)
+				setDiamondBar(bars, mirror, 21, [4]int{117, 124, tc.low, 114})
+				lastAt := 19 + tc.deadline
+				bars = bars[:lastAt+1]
+				row := diamondSampleRow(bars, mirror, 19, tc.deadline)
+				cutoff := bars[lastAt].End
+				out := observePractice(row, bars, cutoff, false)
+				if out.Result.Key != "deadline_exit" || out.Diamond == nil {
+					t.Fatalf("outcome = %+v", out)
+				}
+				last := practiceTime(bars[lastAt].At)
+				for j, key := range []string{tc.apex, tc.swing} {
+					exit := out.Diamond.Variants[j].Exit
+					if exit.Key != key || key == "deadline_exit" && exit.At != last {
+						t.Fatalf("variant %d exit = %+v, want %q", j, exit, key)
+					}
+				}
+				nowFunc = func() time.Time { return cutoff }
+				t.Cleanup(func() { nowFunc = time.Now })
+				status, _ := rrPracticeOutcome(server{chart: diamondContractSource(bars)},
+					httptest.NewRequest(http.MethodGet, "/", nil), row)
+				if status != tc.record {
+					t.Fatalf("record = %q, want %q", status, tc.record)
+				}
+				if tc.apex == tc.swing {
+					body := diamondContractPage(t, bars, row, lastAt)
+					requireText(t, body, "관찰 기한 종료 · "+last)
+					rejectText(t, body, "청산 미확인")
+				}
+			})
+		}
+	}
+}
+
+// Two stops on one entry share the target, so no bars give a target beside a
+// variant that is still open. The record rule is checked on the exits.
+func TestRRRecordDiamondDeadlineExitDecidesNothing(t *testing.T) {
+	row := predictions.PracticeRow{RRStop: "90", RRTarget: "120"}
+	for _, tc := range []struct{ first, second, status, exit string }{
+		{"target_first", "deadline_exit", "목표", "120"},
+		{"deadline_exit", "target_first", "목표", "120"},
+		{"stopped", "deadline_exit", "손절", "90"},
+		{"deadline_exit", "deadline_exit", "진행 중", ""},
+	} {
+		status, exit := rrDiamondOutcome(row, [2]practiceDiamondVariant{
+			{Exit: practiceEventView{Key: tc.first}}, {Exit: practiceEventView{Key: tc.second}},
+		})
+		if status != tc.status || exit != tc.exit {
+			t.Fatalf("%s + %s = %q %q, want %q %q", tc.first, tc.second, status, exit, tc.status, tc.exit)
+		}
+	}
+}
+
+func TestPracticeDiamondTargetBarRetest(t *testing.T) {
+	// The entry is the close of bar 20. In bar 21 the boundary is 112 and the
+	// target 160.
+	for _, mirror := range []bool{false, true} {
+		for _, tc := range []struct {
+			name   string
+			open   int
+			retest string
+		}{
+			{"opens inside", 111, "예"},
+			{"opens outside and touches", 114, "순서 불명"},
+		} {
+			t.Run(fmt.Sprintf("mirror=%t/%s", mirror, tc.name), func(t *testing.T) {
+				bars := diamondSampleBars(t, mirror)
+				setDiamondBar(bars, mirror, 21, [4]int{tc.open, 165, 105, 150})
+				out := observePractice(diamondSampleRow(bars, mirror, 19, 2), bars, bars[21].End, false)
+				if out.Diamond == nil {
+					t.Fatalf("outcome = %+v", out)
+				}
+				for _, v := range out.Diamond.Variants {
+					if v.Exit.Key != "target_first" || v.Retest != tc.retest {
+						t.Fatalf("variant = %+v, want retest %q", v, tc.retest)
+					}
+				}
+			})
+		}
 	}
 }
