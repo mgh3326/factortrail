@@ -80,7 +80,7 @@ func TestZoneRecordPrintsOneLineAndExitsZero(t *testing.T) {
 	if len(report.Symbols) != 6 || report.AsOf.Format(time.RFC3339) != "2026-12-25T06:00:00Z" || report.DryRun {
 		t.Fatalf("report %+v", report)
 	}
-	if !strings.HasPrefix(stdout, `{"rule":"zone-fvg-1h-long-v1","as_of":"2026-12-25T06:00:00Z","dry_run":false,"symbols":[{"symbol":"BTCUSDT","new_candidates":1,"new_outcomes":{"closed":1,"unfilled":0,"gap_minutes":0},"unresolved":0},`) {
+	if !strings.HasPrefix(stdout, `{"rule":"zone-fvg-1h-long-v1","as_of":"2026-12-25T06:00:00Z","dry_run":false,"symbols":[{"symbol":"BTCUSDT","new_candidates":1,"new_outcomes":{"closed":1,"unfilled":0,"gap_minutes":0},"unresolved":0,"open":[]},`) {
 		t.Errorf("line %s", stdout)
 	}
 	if len(store.Records()) != 1 || store.Rows() != 8 {

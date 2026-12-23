@@ -54,16 +54,41 @@ type Outcomes struct {
 	GapMinutes int `json:"gap_minutes"`
 }
 
+// OpenZone is one zone without a final outcome: its fixed prices and its values
+// at the report's as_of, from the closed hours only. Prices are written as the
+// stored records write them.
+type OpenZone struct {
+	FormedOpen  time.Time  `json:"formed_open"`
+	ConfirmedAt time.Time  `json:"confirmed_at"`
+	ExpiresAt   time.Time  `json:"expires_at"`
+	Top         string     `json:"top"`
+	Mid         string     `json:"mid"`
+	Bottom      string     `json:"bottom"`
+	Stop        string     `json:"stop"`
+	Average     string     `json:"average"`
+	Risk        string     `json:"risk"`
+	StopPercent string     `json:"stop_percent"`
+	T1          string     `json:"t1"`
+	Reward      string     `json:"reward"`
+	Eligible    bool       `json:"eligible"`
+	Reason      string     `json:"reason,omitempty"`
+	State       string     `json:"state"` // waiting, open or gap_minutes
+	TouchOpen   *time.Time `json:"touch_open,omitempty"`
+}
+
 // SymbolReport is what the pass did for one symbol. A symbol that failed or was
-// skipped wrote nothing, and its counts are zero.
+// skipped wrote nothing, its counts are zero and Open is empty.
 type SymbolReport struct {
 	Symbol        string   `json:"symbol"`
 	NewCandidates int      `json:"new_candidates"`
 	NewOutcomes   Outcomes `json:"new_outcomes"`
 	Unresolved    int      `json:"unresolved"`
-	Skipped       string   `json:"skipped,omitempty"`
-	Error         string   `json:"error,omitempty"`
-	cause         error
+	// Open lists the unresolved zones confirmed by as_of, oldest formation
+	// first. A report of Run never has it nil.
+	Open    []OpenZone `json:"open"`
+	Skipped string     `json:"skipped,omitempty"`
+	Error   string     `json:"error,omitempty"`
+	cause   error
 }
 
 // Cause is the error behind Error. It is not part of the printed report.
@@ -131,16 +156,22 @@ func (r Runner) Run(ctx context.Context, now time.Time, dryRun bool) Report {
 		}
 		report.Symbols = append(report.Symbols, got)
 	}
+	for i := range report.Symbols {
+		if report.Symbols[i].Open == nil {
+			report.Symbols[i].Open = []OpenZone{}
+		}
+	}
 	return report
 }
 
 func (p *pass) symbol(ctx context.Context, symbol string, dryRun bool) (SymbolReport, error) {
 	got := SymbolReport{Symbol: symbol}
 	plan := func(state SymbolState) (Batch, error) {
-		batch, err := p.plan(ctx, symbol, state)
+		batch, open, err := p.plan(ctx, symbol, state)
 		if err != nil {
 			return Batch{}, err
 		}
+		got.Open = open
 		got.NewCandidates = len(batch.Candidates)
 		for _, o := range batch.Outcomes {
 			switch o.State {
@@ -173,8 +204,9 @@ type tracked struct {
 	confirmed time.Time
 }
 
-// plan reads the bars one symbol needs and computes what to add.
-func (p *pass) plan(ctx context.Context, symbol string, state SymbolState) (Batch, error) {
+// plan reads the bars one symbol needs and computes what to add and which zones
+// stay unresolved.
+func (p *pass) plan(ctx context.Context, symbol string, state SymbolState) (Batch, []OpenZone, error) {
 	// Zones confirmed at or before start are stored already or predate the bound.
 	start := Bound()
 	if state.HoursThrough.After(start) {
@@ -192,14 +224,14 @@ func (p *pass) plan(ctx context.Context, symbol string, state SymbolState) (Batc
 	}
 	hours, err := p.read(ctx, symbol, "1h", time.Hour, from, p.asOf)
 	if err != nil {
-		return Batch{}, err
+		return Batch{}, nil, err
 	}
 	if len(hours) == 0 || hours[len(hours)-1].At != p.asOf.Unix()-hourSecond {
-		return Batch{}, &failure{classNoHour, errors.New("the last closed hour is missing")}
+		return Batch{}, nil, &failure{classNoHour, errors.New("the last closed hour is missing")}
 	}
 	zones, err := zonev1.Detect(hours)
 	if err != nil {
-		return Batch{}, &failure{classData, err}
+		return Batch{}, nil, &failure{classData, err}
 	}
 
 	batch := Batch{HoursThrough: p.asOf}
@@ -221,12 +253,12 @@ func (p *pass) plan(ctx context.Context, symbol string, state SymbolState) (Batc
 		}
 		z, err := restore(c, hours)
 		if err != nil {
-			return Batch{}, &failure{classData, err}
+			return Batch{}, nil, &failure{classData, err}
 		}
 		open = append(open, tracked{z, c.ConfirmedAt.UTC()})
 	}
 	if len(open) == 0 {
-		return batch, nil
+		return batch, nil, nil
 	}
 
 	// One range of minutes covers every unresolved zone.
@@ -244,20 +276,23 @@ func (p *pass) plan(ctx context.Context, symbol string, state SymbolState) (Batc
 	}
 	minutes, err := p.read(ctx, symbol, "1m", time.Minute, first, end)
 	if err != nil {
-		return Batch{}, err
+		return Batch{}, nil, err
 	}
+	var unresolved []OpenZone
 	for _, t := range open {
-		outcome, final, err := resolve(t.zone, hours, minutes, p.asOf.Unix())
+		outcome, current, final, err := resolve(t.zone, hours, minutes, p.asOf.Unix())
 		if err != nil {
-			return Batch{}, &failure{classData, err}
+			return Batch{}, nil, &failure{classData, err}
 		}
 		if !final {
+			unresolved = append(unresolved, openZone(p.candidate(symbol, t.zone.Plan()), current))
 			continue
 		}
 		outcome.Rule, outcome.Symbol = Rule, symbol
 		batch.Outcomes = append(batch.Outcomes, outcome)
 	}
-	return batch, nil
+	slices.SortFunc(unresolved, func(a, b OpenZone) int { return a.FormedOpen.Compare(b.FormedOpen) })
+	return batch, unresolved, nil
 }
 
 // read returns the closed bars of [from, until), a page of the reader at a time.
@@ -335,6 +370,18 @@ func (p *pass) candidate(symbol string, plan zonev1.Plan) Candidate {
 	}
 }
 
+// openZone lists a zone with the prices its candidate is stored with.
+func openZone(c Candidate, current standing) OpenZone {
+	return OpenZone{
+		FormedOpen: c.FormedOpen, ConfirmedAt: c.ConfirmedAt, ExpiresAt: c.ConfirmedAt.Add(life),
+		Top: c.Top, Mid: c.Mid, Bottom: c.Bottom, Stop: c.Stop,
+		Average: c.Average, Risk: c.Risk, StopPercent: c.StopPercent,
+		T1: exact(current.touch.T1), Reward: rounded(current.touch.Reward),
+		Eligible: current.touch.Eligible, Reason: current.touch.Reason,
+		State: current.state, TouchOpen: touchTime(current.touch),
+	}
+}
+
 // restore rebuilds a stored candidate's zone from its own prices and the hour
 // that formed it.
 func restore(c Candidate, hours []zonev1.Bar) (zonev1.Zone, error) {
@@ -354,16 +401,25 @@ func restore(c Candidate, hours []zonev1.Bar) (zonev1.Zone, error) {
 	return zonev1.Restore(at, prices[0], prices[1], prices[2], formed[0].High)
 }
 
+// standing is where a zone without a final outcome stands at asOf.
+type standing struct {
+	touch zonev1.Touch
+	state string // waiting, open or gap_minutes
+}
+
 // resolve returns the outcome as the first run that could see it records it: the
 // first final answer over the closed hours after the confirmation. A late run
 // therefore records what an hourly run would have. Missing minutes are final
-// only when the zone's life has ended.
-func resolve(z zonev1.Zone, hours, minutes []zonev1.Bar, asOf int64) (Outcome, bool, error) {
+// only when the zone's life has ended. Without a final answer it returns where
+// the zone stands.
+func resolve(z zonev1.Zone, hours, minutes []zonev1.Bar, asOf int64) (Outcome, standing, bool, error) {
 	plan := z.Plan()
 	end := plan.ConfirmedAt + zonev1.LifeSeconds
 	limit := min(asOf, end)
 	if limit <= plan.ConfirmedAt {
-		return Outcome{}, false, nil
+		// No hour of the zone's own has closed.
+		touch, err := z.Values(nil)
+		return Outcome{}, standing{touch, zonev1.Waiting}, false, err
 	}
 	ask := func(cut int64) (zonev1.Touch, zonev1.Outcome, bool, error) {
 		touch, err := z.Values(between(hours, plan.ConfirmedAt, cut))
@@ -377,8 +433,9 @@ func resolve(z zonev1.Zone, hours, minutes []zonev1.Bar, asOf int64) (Outcome, b
 	}
 	touch, result, final, err := ask(limit)
 	if err != nil {
-		return Outcome{}, false, err
+		return Outcome{}, standing{}, false, err
 	}
+	current := standing{touch, result.State}
 	own := between(minutes, plan.ConfirmedAt, limit)
 	reached := slices.IndexFunc(own, func(b zonev1.Bar) bool { return b.Low.Cmp(plan.Top) <= 0 })
 	// The answer at the limit holds for every earlier hour when no minute
@@ -386,25 +443,25 @@ func resolve(z zonev1.Zone, hours, minutes []zonev1.Bar, asOf int64) (Outcome, b
 	// the target is then the same at every hour that has a fill.
 	if reached < 0 || touch.TouchOpen != nil && *touch.TouchOpen <= own[reached].At {
 		if !final {
-			return Outcome{}, false, nil
+			return Outcome{}, current, false, nil
 		}
 		cut := end
 		if result.State == zonev1.Closed {
 			cut = hourAfter(result.Exits[len(result.Exits)-1].At)
 		}
-		return outcome(plan, touch, result, cut), true, nil
+		return outcome(plan, touch, result, cut), standing{}, true, nil
 	}
 	// An hour is missing: the target moves from hour to hour, so ask each.
 	for cut := hourAfter(own[reached].At); cut <= limit; cut += hourSecond {
 		touch, result, final, err := ask(cut)
 		if err != nil {
-			return Outcome{}, false, err
+			return Outcome{}, standing{}, false, err
 		}
 		if final {
-			return outcome(plan, touch, result, cut), true, nil
+			return outcome(plan, touch, result, cut), standing{}, true, nil
 		}
 	}
-	return Outcome{}, false, nil
+	return Outcome{}, current, false, nil
 }
 
 // hourAfter is the close of the hour that holds at.
@@ -412,18 +469,23 @@ func hourAfter(at int64) int64 { return at - at%hourSecond + hourSecond }
 
 func outcome(plan zonev1.Plan, touch zonev1.Touch, result zonev1.Outcome, asOf int64) Outcome {
 	o := Outcome{
-		FormedOpen: unix(plan.FormedOpen), State: result.State, Exit: result.Exit,
+		FormedOpen: unix(plan.FormedOpen), State: result.State, Exit: result.Exit, TouchOpen: touchTime(touch),
 		T1: exact(touch.T1), Reward: rounded(touch.Reward), Eligible: touch.Eligible, Reason: touch.Reason,
 		Executions: executions(result.Fills, result.Exits), ResolvedAsOf: unix(asOf),
-	}
-	if touch.TouchOpen != nil {
-		at := unix(*touch.TouchOpen)
-		o.TouchOpen = &at
 	}
 	if result.GrossR != nil {
 		o.GrossR, o.NetR = rounded(result.GrossR), rounded(result.NetR)
 	}
 	return o
+}
+
+// touchTime is the open of the hour that touched the zone, nil without one.
+func touchTime(t zonev1.Touch) *time.Time {
+	if t.TouchOpen == nil {
+		return nil
+	}
+	at := unix(*t.TouchOpen)
+	return &at
 }
 
 // executions merges fills and exits in time order. Within one minute the rule
