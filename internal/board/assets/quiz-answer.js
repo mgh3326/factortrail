@@ -295,22 +295,30 @@
       const others = [...stops].filter(([item]) => item !== seq).map(([seq, price]) => ({seq, price}));
       const choices = form.querySelector('.quiz-stop-choices');
       if (choices) {
-        choices.replaceChildren();
-        for (const other of others) {
-          if (priceText(stop) && samePrice(stop, other.price)) continue;
+        const wanted = others.filter((other) => !(priceText(stop) && samePrice(stop, other.price)))
+          .map((other) => ({price: grouped(other.price), text: other.seq + '번 값 넣기 · ' + grouped(other.price)}));
+        // Only a changed choice is redrawn: a focus change or a save between
+        // press and release must not take the pressed button off the page.
+        for (const button of Array.from(choices.children)) {
+          if (!wanted.some(({text}) => text === button.textContent)) button.remove();
+        }
+        wanted.forEach(({price, text}, i) => {
+          const at = choices.children[i];
+          if (at?.textContent === text) return;
           const button = document.createElement('button');
           button.type = 'button';
-          button.textContent = other.seq + '번 값 넣기 · ' + grouped(other.price);
+          button.textContent = text;
           button.addEventListener('click', () => {
             const field = form.querySelector('input[name="stop"]');
-            field.value = grouped(other.price);
+            field.value = price;
             field.focus();
             field.dispatchEvent(new Event('input', {bubbles: true}));
             field.dispatchEvent(new Event('change', {bubbles: true}));
           });
-          choices.append(button);
-        }
-        choices.hidden = !choices.children.length;
+          choices.insertBefore(button, at ?? null);
+        });
+        while (choices.children.length > wanted.length) choices.children[wanted.length].remove();
+        choices.hidden = !wanted.length;
       }
       if (!chart) return;
       chart.quizLivePlan = plan
@@ -463,8 +471,23 @@
     const phone = window.matchMedia?.('(max-width: 599.98px)');
     const typingPrice = (el) => isPrice(el) && ['entry', 'stop', 'tp1', 'tp2', 'price', 'bar_price'].includes(el.name);
     const fold = (el) => document.body?.classList.toggle('quiz-price-focus', Boolean(phone?.matches && typingPrice(el)));
-    sheet.addEventListener('focusin', (e) => fold(e.target));
-    sheet.addEventListener('focusout', (e) => fold(e.relatedTarget));
+    // Unfolding moves what is below the chart, so it waits for the press that
+    // took the focus away to end. Focus moves at mousedown, which a tap sends
+    // after the finger has lifted: the press to wait for is the mouse one.
+    let pressing = false;
+    const refold = (el) => { if (!pressing || typingPrice(el)) fold(el); };
+    const release = () => {
+      if (!pressing) return;
+      pressing = false;
+      setTimeout(() => fold(document.activeElement)); // after the click
+    };
+    sheet.addEventListener('focusin', (e) => refold(e.target));
+    sheet.addEventListener('focusout', (e) => refold(e.relatedTarget));
+    document.addEventListener('mousedown', () => { pressing = true; }, true);
+    // A menu or popup can keep the mouseup: a key, or a move with no button
+    // held, also ends the press.
+    for (const type of ['mouseup', 'keydown']) document.addEventListener(type, release, true);
+    document.addEventListener('mousemove', (e) => { if (e.buttons === 0) release(); }, true);
     phone?.addEventListener?.('change', () => fold(document.activeElement));
 
     // Reveal asks in a sheet. Its confirm button works once the saves have

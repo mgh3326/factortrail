@@ -5,7 +5,7 @@
   const VISIBLE_BARS = 120; // shown at first; older bars are a swipe away
   const BADGE = 9; // radius of a spot's number
   const DIM = 0.18;
-  const LABEL_ROW = 15; // between two rows of evidence labels
+  const LABEL_ROW = 15; // between two rows of labels
   const LABEL_MIN = 60; // the least a long label is squeezed to
   const CONTEXT = 10; // bars kept beside an item's evidence without a focus range
   const PLAN_MARGIN = 12; // slots kept right of a plan's start, so its box shows
@@ -38,6 +38,13 @@
     return best;
   }
 
+  // spotX is where a spot stands, or null when it has no place on the data. A
+  // zone or line that starts before the first bar spans the whole chart.
+  function spotX(spot, bars, view) {
+    const x = view.x(spot.t);
+    return x == null && spot.shape !== 'bar' && bars.length && spot.t < bars[0].t ? 0 : x;
+  }
+
   // shapesOf places every spot on the screen. view gives the chart's
   // coordinates: x(t) and y(price) in pane pixels (null when unknown), the
   // pane's width and height and half a bar's width.
@@ -46,9 +53,7 @@
     const badges = [];
     const shapes = [];
     for (const spot of spots) {
-      let x = view.x(spot.t);
-      // A zone or line that starts before the first bar spans the whole chart.
-      if (x == null && spot.shape !== 'bar' && bars.length && spot.t < bars[0].t) x = 0;
+      const x = spotX(spot, bars, view);
       if (x == null) continue;
       const price = spot.price ? view.y(Number(spot.price)) : null;
       const shape = { n: spot.n, item: spot.item, shape: spot.shape, kind: spot.kind || '', x, half: view.half, left: x - view.half, right: view.width };
@@ -253,11 +258,17 @@
     if (labels) paintLabels(ctx, ordered, selected, c, labels, pane);
   }
 
-  // paintCutoff is the line between the bars the question showed and those after.
-  function paintCutoff(ctx, at, view, c) {
-    const x = view.x(at);
-    if (x == null) return;
+  // boundaryAt is where the cutoff stands on the pane, or null out of view.
+  function boundaryAt(t, view) {
+    const x = t ? view.x(t) : null;
+    if (x == null) return null;
     const left = x - view.half;
+    return left >= 0 && left <= view.width ? left : null;
+  }
+
+  // paintCutoff is the line between the bars the question showed and those after.
+  function paintCutoff(ctx, left, view, c) {
+    if (left == null) return;
     ctx.save();
     ctx.strokeStyle = c.ink;
     ctx.fillStyle = c.ink;
@@ -278,7 +289,9 @@
     ctx.restore();
   }
 
-  function paintFocus(ctx, focus, bars, view, c) {
+  // paintFocus shades an item's public bars and draws its reference prices;
+  // those above the range start their rows top pixels down.
+  function paintFocus(ctx, focus, bars, view, c, top) {
     if (!focus) return;
     ctx.save();
     if (bars.length) {
@@ -292,14 +305,24 @@
     ctx.setLineDash([3, 4]);
     ctx.font = view.font;
     ctx.textAlign = 'right';
-    for (const price of focus.prices || []) {
-      const y = view.y(Number(price));
-      if (y == null) continue;
+    // The farthest first, so the rows at an edge read in price order.
+    const far = (p) => Math.abs(p.y - view.height / 2);
+    const prices = (focus.prices || []).map((price) => ({price, y: view.y(Number(price))}))
+      .filter((p) => p.y != null).sort((a, b) => far(b) - far(a));
+    let above = 0;
+    let below = 0;
+    for (const {price, y} of prices) {
+      // A price outside the bars' range stays at that edge, with an arrow.
+      const arrow = y < 0 ? '↑ ' : y >= view.height ? '↓ ' : '';
+      const line = arrow ? Math.max(0.5, Math.min(view.height - 0.5, y)) : y;
+      let text = y - 4;
+      if (y < 0) text = top + 13 + LABEL_ROW * above++;
+      else if (arrow) text = view.height - 4 - LABEL_ROW * below++;
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(view.width, y);
+      ctx.moveTo(0, line);
+      ctx.lineTo(view.width, line);
       ctx.stroke();
-      ctx.fillText('기준가 ' + group(price), view.width - 4, y - 4);
+      ctx.fillText(arrow + '기준가 ' + group(price), view.width - 4, text);
     }
     ctx.restore();
   }
@@ -463,7 +486,7 @@
       const mine = priceLines(matching(data.mine || []), true);
       const live = priceLines(root.quizLivePlan ? [root.quizLivePlan] : []);
       const stops = (root.quizOtherStops || []).map(({seq, price}) => ({name: seq + '번 손절', price, color: c.up, mine: true}));
-      const evidence = activeSpots().filter((s) => s.price && at.x(s.t) != null).map((s) => ({
+      const evidence = activeSpots().filter((s) => s.price && spotX(s, data.bars, at) != null).map((s) => ({
         name: String(s.n), price: s.price, color: spotColor(s, c), evidence: true, dim: selected != null && selected !== s.n,
       }));
       const rows = [];
@@ -501,11 +524,12 @@
           target.useMediaCoordinateSpace(({ context: ctx }) => {
             const at = view();
             const chosen = spots.find((s) => s.n === selected);
-            paintFocus(ctx, focus, focusBars, at, c);
+            const boundary = boundaryAt(data.cutoff_t, at);
+            paintFocus(ctx, focus, focusBars, at, c, boundary == null ? 0 : LABEL_ROW);
             paintPlans(ctx, matching(plans), chosen ? chosen.item : null, at, c);
             paintBar(ctx, at);
             drawPrices(ctx, at);
-            if (data.cutoff_t) paintCutoff(ctx, data.cutoff_t, at, c);
+            paintCutoff(ctx, boundary, at, c);
             paintSpots(ctx, shapesOf(activeSpots(), data.bars, at), selected, c, selectedItem == null ? null : labels, at);
             // Before the reveal, the bars the answer sheet has picked.
             paintSpots(ctx, shapesOf(root.quizMarks || [], data.bars, at), null, c, null, at);
