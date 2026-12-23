@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"regexp"
 	"slices"
@@ -32,8 +33,8 @@ const (
 	quizMaxAfter    = 1500                           // most bars after the cutoff
 )
 
-// quizReadBudget bounds the bar reads of one page: past it the page is served
-// with the bars that arrived, the newest first.
+// quizReadBudget bounds the bar reads of one chart answer: past it the answer
+// holds the bars that arrived, the newest first.
 const quizReadBudget = 12 * time.Second
 
 // quizChart is what the browser draws: the bar slots, and after the reveal the
@@ -48,10 +49,51 @@ type quizChart struct {
 	Mine   []quizPlan      `json:"mine,omitempty"`
 }
 
-// SeedJSON is embedded as escaped HTML text, like the symbol chart's.
-func (c quizChart) SeedJSON() (string, error) {
-	body, err := json.Marshal(c)
-	return string(body), err
+// quizChartReply answers GET /quiz/{id}/chart. Chart is null when there is no
+// bar to draw, and Notes then says why.
+type quizChartReply struct {
+	Revealed bool       `json:"revealed"`
+	Chart    *quizChart `json:"chart"`
+	Notes    []string   `json:"notes"`
+	// Missing: some slot this answer wanted is unread or unknown, so a fill
+	// could still supply it. MissingBars counts those slots.
+	Missing     bool `json:"missing"`
+	MissingBars int  `json:"missing_bars"`
+	// Wait and Gained say what a fill came to, and are false for a stored read:
+	// asking again later can still help, and new bars were stored.
+	Wait   bool `json:"wait"`
+	Gained bool `json:"gained"`
+}
+
+// quizStored asks for stored bars only, so no read waits for a fill.
+type quizStored struct{ chartapi.Source }
+
+func (s quizStored) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	q.NoFill = true
+	return s.Source.Bars(ctx, q)
+}
+
+// quizRead is what the reads of one chart came to besides its bars.
+type quizRead struct {
+	failed      bool // a read was not answered
+	unsupported bool // the chart API does not serve the series
+	again       bool // a fill was cut short or goes on
+	gained      bool // a fill stored new bars
+}
+
+func (r quizRead) and(o quizRead) quizRead {
+	return quizRead{r.failed || o.failed, r.unsupported || o.unsupported, r.again || o.again, r.gained || o.gained}
+}
+
+func quizReadOf(report chartapi.FillReport, err error) quizRead {
+	out := quizRead{failed: err != nil, unsupported: errors.Is(err, chartapi.ErrUnsupported),
+		again: report.Continuing, gained: report.Inserted > 0}
+	switch report.State {
+	case chartapi.FillTimeout, chartapi.FillPartial, chartapi.FillRateLimited, chartapi.FillBusy,
+		chartapi.FillErrorState, chartapi.FillUnavailable:
+		out.again = true
+	}
+	return out
 }
 
 type quizChartItem struct {
@@ -154,14 +196,14 @@ func quizSourceStep(step time.Duration) time.Duration {
 }
 
 // readQuizSlots answers every bar slot of [from, end) from the chart API, and
-// whether a read failed. A 12h bar is folded from its three 4h bars, as
+// says what the reads came to. A 12h bar is folded from its three 4h bars, as
 // chart_bars_until's writers read them.
-func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, from, end time.Time) ([]jBar, bool) {
+func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, from, end time.Time) ([]jBar, quizRead) {
 	sourceStep := quizSourceStep(step)
 	var (
 		mu      sync.Mutex
 		answers = map[time.Time]chartapi.Answer{}
-		failed  bool
+		out     quizRead
 		group   errgroup.Group
 	)
 	group.SetLimit(4)
@@ -173,11 +215,11 @@ func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Ser
 		}
 		a, b := lo, hi
 		group.Go(func() error {
-			read, err := chartapi.Window(ctx, src, series, sourceStep, a, b)
+			read, report, err := chartapi.WindowFill(ctx, src, series, sourceStep, a, b)
 			mu.Lock()
 			defer mu.Unlock()
+			out = out.and(quizReadOf(report, err))
 			if err != nil {
-				failed = true
 				for open := a; open.Before(b); open = open.Add(sourceStep) {
 					answers[open] = chartapi.Answer{Err: err}
 				}
@@ -195,7 +237,7 @@ func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Ser
 	for open := from; open.Before(end); open = open.Add(step) {
 		slots = append(slots, foldQuizSlot(open, step, sourceStep, answers))
 	}
-	return slots, failed
+	return slots, out
 }
 
 // foldQuizSlot is the bar of [open, open+step). It is unknown when a part is
@@ -311,20 +353,29 @@ func QuizChartRangeFor(view predictions.QuizView, now time.Time) (QuizChartRange
 
 // quizChartFor builds the chart of one question and the notes under it, from the
 // question as the operator may see it. The chart is nil when there is no bar to
-// draw.
-func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now time.Time) (*quizChart, []string) {
+// draw. Without fill only stored bars are read.
+func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now time.Time, fill bool) quizChartReply {
+	reply := quizChartReply{Revealed: view.RevealedAt != nil, Notes: []string{}}
+	without := func(note string) quizChartReply {
+		reply.Notes = []string{note}
+		return reply
+	}
+	const unserved = "이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다."
 	if s.quizBars == nil {
-		return nil, []string{"저장 봉 조회가 설정되지 않아 차트가 없습니다."}
+		return without("저장 봉 조회가 설정되지 않아 차트가 없습니다.")
 	}
 	ctx, cancel := context.WithTimeout(ctx, quizReadBudget)
 	defer cancel()
 	r, ok := QuizChartRangeFor(view, now)
 	if !ok {
-		return nil, []string{"이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다."}
+		return without(unserved)
+	}
+	src := s.quizBars
+	if !fill {
+		src = quizStored{src}
 	}
 
 	step, cut, from, earliest := r.step, r.Cutoff, r.From, r.earliest
-	revealed := view.RevealedAt != nil
 	items := make([]quizChartItem, 0, len(view.Items))
 	for _, item := range view.Items {
 		out := quizChartItem{Seq: item.Seq}
@@ -337,22 +388,22 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	// Start with the revealed outcome and leave at least half the remaining
 	// page budget for history, even if the outcome provider stalls.
 	var after []jBar
-	var afterFailed bool
+	var afterRead quizRead
 	if r.Until.After(cut) {
 		deadline, _ := ctx.Deadline()
 		outcomeCtx, cancelOutcome := context.WithTimeout(ctx, time.Until(deadline)/2)
-		after, afterFailed = readQuizSlots(outcomeCtx, s.quizBars, r.Series, step, cut, r.Until)
+		after, afterRead = readQuizSlots(outcomeCtx, src, r.Series, step, cut, r.Until)
 		cancelOutcome()
 	}
-	slots, failed := readQuizSlots(ctx, s.quizBars, r.Series, step, from, cut)
+	slots, read := readQuizSlots(ctx, src, r.Series, step, from, cut)
 	historyLimit := cut.Add(-quizMaxHistory * step)
-	for more := 0; more < 3 && !failed && from.After(historyLimit) && quizTraded(slots) < quizMinBars; more++ {
+	for more := 0; more < 3 && !read.failed && from.After(historyLimit) && quizTraded(slots) < quizMinBars; more++ {
 		earlier := from.Add(-time.Duration(quizBaseHistory(view.TF)) * step)
 		if earlier.Before(historyLimit) {
 			earlier = historyLimit
 		}
-		older, olderFailed := readQuizSlots(ctx, s.quizBars, r.Series, step, earlier, from)
-		slots, from, failed = append(older, slots...), earlier, olderFailed
+		older, olderRead := readQuizSlots(ctx, src, r.Series, step, earlier, from)
+		slots, from, read = append(older, slots...), earlier, read.and(olderRead)
 	}
 	before := len(slots)
 
@@ -360,15 +411,29 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	if r.afterCapped {
 		notes = append(notes, "문제 시점 뒤 봉은 "+strconv.Itoa(quizMaxAfter)+"개까지만 표시합니다.")
 	}
-	slots, failed = append(slots, after...), failed || afterFailed
+	slots, read = append(slots, after...), read.and(afterRead)
+	if !read.unsupported {
+		for _, slot := range slots {
+			if slot.S == "unread" || slot.S == "unknown" {
+				reply.MissingBars++
+			}
+		}
+	}
+	reply.Missing = reply.MissingBars > 0
+	if fill && !read.unsupported {
+		reply.Wait, reply.Gained = read.failed || read.again, read.gained
+	}
 
 	// Keep slots before the first stored bar only as far back as a focus or anchor needs them.
 	first := slices.IndexFunc(slots, func(b jBar) bool { return b.S == "ok" })
 	if first < 0 {
-		if failed {
-			return nil, []string{"저장 봉을 읽지 못해 차트가 없습니다. 잠시 뒤 다시 열어 주세요."}
+		switch {
+		case read.unsupported:
+			return without(unserved)
+		case read.failed:
+			return without("저장 봉을 읽지 못해 차트가 없습니다. 잠시 뒤 다시 열어 주세요.")
 		}
-		return nil, []string{"이 구간의 저장 봉이 없어 차트가 없습니다."}
+		return without("이 구간의 저장 봉이 없어 차트가 없습니다.")
 	}
 	if !earliest.IsZero() {
 		if at := earliest.UTC().Truncate(step).Unix(); at >= slots[0].T && at < slots[first].T {
@@ -385,7 +450,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 	}
 	chart := &quizChart{TF: view.TF, Bars: slots, Items: items}
-	if revealed {
+	if reply.Revealed {
 		if len(slots) > before {
 			chart.Cutoff = slots[before].T
 		} else {
@@ -402,7 +467,8 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			}
 		}
 	}
-	return chart, notes
+	reply.Chart, reply.Notes = chart, append(reply.Notes, notes...)
+	return reply
 }
 
 // Each paragraph can cite single bars and ranges. Use only explicit

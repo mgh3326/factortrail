@@ -90,15 +90,18 @@ func TestQuizQuestionPageHidesKeysBeforeTheReveal(t *testing.T) {
 			}
 		}
 	}
-	for _, bar := range quizSeed(t, quizPageBody(t, quizUniqueKeys(), &afterCutoffBars{})).Bars {
+	for _, bar := range quizSeed(t, quizUniqueKeys(), &afterCutoffBars{}).Bars {
 		if !barTime(bar).Before(quizCutoff) {
 			t.Errorf("unrevealed seed holds a bar at %s", barTime(bar))
 		}
 	}
-	// The same page shows the marked bars once it is revealed, so the mark is
-	// one that would be seen.
-	if body := quizPageBody(t, revealed(quizUniqueKeys()), &afterCutoffBars{}); !strings.Contains(body, "888888.5") || !strings.Contains(body, "713303.25") {
-		t.Error("the revealed page lacks the marked bars and keys")
+	// The same chart and page show the marked bars and keys once revealed, so
+	// the marks are ones that would be seen.
+	if chart := quizChartBody(t, revealed(quizUniqueKeys()), &afterCutoffBars{}); !strings.Contains(chart, "888888.5") || !strings.Contains(chart, "713303.25") {
+		t.Error("the revealed chart lacks the marked bars and plan")
+	}
+	if body := quizPageBody(t, revealed(quizUniqueKeys()), &afterCutoffBars{}); !strings.Contains(body, "713,303.25") {
+		t.Error("the revealed page lacks the keys")
 	}
 }
 

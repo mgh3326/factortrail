@@ -55,6 +55,7 @@ func (s server) quizRoutes(mux *http.ServeMux) {
 	route("GET /quiz/drill", "quiz.drill", s.quizDrill)
 	route("GET /quiz/writers", "quiz.writers", s.quizWriters)
 	route("GET /quiz/{id}", "quiz.detail", s.quizDetail)
+	route("GET /quiz/{id}/chart", "quiz.chart", s.quizChartData)
 	route("POST /quiz/{id}/rate", "quiz.rate", s.quizRate)
 	route("POST /quiz/{id}/answer", "quiz.answer", s.quizAnswer)
 	route("GET /quiz/{id}/reveal", "quiz.reveal.confirm", s.quizRevealConfirm)
@@ -113,7 +114,6 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 	view := detail.View()
 	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil,
 		TFText: quizText(quizTFText, view.TF), Cutoff: quizBarTime(view.CutoffAt)}
-	page.Chart, page.ChartNotes = s.quizChartFor(r.Context(), view, nowFunc())
 	if view.RevealedAt != nil {
 		page.Keys, page.Summary = quizKeys(view), quizSummaryText(view.Items)
 	} else {
@@ -122,6 +122,29 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 		page.Sheet = quizSteps(page.Forms)
 	}
 	s.render(w, r, "quiz-detail", page, http.StatusOK)
+}
+
+// quizChartData reads the chart of one question apart from its page, which
+// draws without it (hk 10243): stored bars, or with fill=1 the missing ones too.
+// revealed names the state the page was drawn for. When the question's differs,
+// nothing of the chart is answered.
+func (s server) quizChartData(w http.ResponseWriter, r *http.Request) {
+	detail, ok := s.quizQuestion(w, r)
+	if !ok {
+		return
+	}
+	view := detail.View()
+	drawn := "0"
+	if view.RevealedAt != nil {
+		drawn = "1"
+	}
+	if r.URL.Query().Get("revealed") != drawn {
+		http.Error(w, "문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.", http.StatusConflict)
+		return
+	}
+	reply := s.quizChartFor(r.Context(), view, nowFunc(), r.URL.Query().Get("fill") == "1")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(reply)
 }
 
 type quizItemState struct {
@@ -173,9 +196,7 @@ type quizPage struct {
 	predictions.QuizView
 	Rated            bool
 	FirstHitAtReveal bool
-	TFText, Cutoff   string // the head's timeframe and KST cutoff
-	Chart            *quizChart
-	ChartNotes       []string
+	TFText, Cutoff   string         // the head's timeframe and KST cutoff
 	Keys             []quizKeyView  // after the reveal
 	Summary          string         // after the reveal: the grade counts
 	Forms            []quizForm     // before the reveal
