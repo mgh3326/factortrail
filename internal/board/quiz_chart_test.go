@@ -1047,3 +1047,44 @@ func TestQuizPageFirstHitNoticeFollowsRevealAndMode(t *testing.T) {
 		})
 	}
 }
+
+type quizHistoryExhaustsBudget struct {
+	source chartapi.Source
+	cancel context.CancelFunc
+}
+
+func (f quizHistoryExhaustsBudget) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	if q.From.Before(quizCutoff) {
+		// End the request's shared budget as soon as the history begins.
+		f.cancel()
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return chartapi.Response{}, err
+	}
+	return f.source.Bars(ctx, q)
+}
+
+func TestQuizChartKeepsOutcomeWhenHistoryExhaustsBudget(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := server{quizBars: quizHistoryExhaustsBudget{source: &quizBarSource{}, cancel: cancel}}
+	view := revealed(quizAllKinds()).View()
+	chart, notes := s.quizChartFor(ctx, view, quizUntil)
+	if chart == nil || chart.Cutoff != quizCutoff.Unix() {
+		t.Fatalf("missing outcome chart: %v", notes)
+	}
+	count := 0
+	for _, bar := range chart.Bars {
+		if bar.T < chart.Cutoff {
+			continue
+		}
+		if bar.S != "ok" {
+			t.Fatalf("outcome bar = %+v", bar)
+		}
+		count++
+	}
+	if want := int(quizUntil.Sub(quizCutoff) / time.Hour); count != want {
+		t.Fatalf("got %d outcome bars, want %d", count, want)
+	}
+}

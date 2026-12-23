@@ -334,6 +334,12 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 		items = append(items, out)
 	}
+	// Protect the revealed outcome from history reads that use up the budget.
+	var after []jBar
+	var afterFailed bool
+	if r.Until.After(cut) {
+		after, afterFailed = readQuizSlots(ctx, s.quizBars, r.Series, step, cut, r.Until)
+	}
 	slots, failed := readQuizSlots(ctx, s.quizBars, r.Series, step, from, cut)
 	for more := 0; more < 3 && !failed && quizTraded(slots) < quizMinBars; more++ {
 		earlier := from.Add(-time.Duration(quizBaseHistory(view.TF)) * step)
@@ -346,10 +352,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	if r.afterCapped {
 		notes = append(notes, "문제 시점 뒤 봉은 "+strconv.Itoa(quizMaxAfter)+"개까지만 표시합니다.")
 	}
-	if r.Until.After(cut) {
-		after, afterFailed := readQuizSlots(ctx, s.quizBars, r.Series, step, cut, r.Until)
-		slots, failed = append(slots, after...), failed || afterFailed
-	}
+	slots, failed = append(slots, after...), failed || afterFailed
 
 	// Keep slots before the first stored bar only as far back as a focus or anchor needs them.
 	first := slices.IndexFunc(slots, func(b jBar) bool { return b.S == "ok" })
