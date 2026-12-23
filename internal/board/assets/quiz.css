@@ -52,6 +52,7 @@ body.quiz-page {
 }
 .quiz-page input[inputmode="decimal"] { font-weight: 700; font-variant-numeric: tabular-nums; }
 .quiz-page textarea { min-height: 72px; padding: 8px 10px; resize: vertical; }
+.quiz-page input[type="range"] { accent-color: var(--teal); }
 .quiz-page input[type="radio"], .quiz-page input[type="checkbox"] { width: 19px; height: 19px; flex: none; margin: 0; accent-color: var(--teal); }
 
 /* Head: menu, title, symbol and cutoff, and the reveal badge. */

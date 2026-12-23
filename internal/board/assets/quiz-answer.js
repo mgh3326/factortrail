@@ -307,17 +307,13 @@
     function open(at) {
       if (at < 0 || at >= slots.length || at === current) return;
       const { scrollX, scrollY } = window;
-      const card = sheet.querySelector('.quiz-items');
-      if (card) card.style.minHeight = '';
+      // A shorter item must not let the page move up under the finger.
+      const body = document.body;
+      if (body && scrollY !== undefined) body.style.minHeight = scrollY + window.innerHeight + 'px';
       show(at);
       stopPicking(slots[at].dataset.seq);
       chart?.querySelector('.quiz-focus-item[data-item="' + slots[at].dataset.seq + '"]')?.click();
-      if (card && scrollY !== undefined) {
-        // A shorter item must not let the page move up under the finger.
-        const short = scrollY - (document.documentElement.scrollHeight - window.innerHeight);
-        if (short > 0) card.style.minHeight = card.offsetHeight + short + 'px';
-        window.scrollTo(scrollX, scrollY);
-      }
+      if (scrollY !== undefined) window.scrollTo(scrollX, scrollY);
     }
     if (stepper && slots.length) {
       stepper.hidden = false;
