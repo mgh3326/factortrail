@@ -51,6 +51,10 @@ var (
 // carried, so nothing from the response can leak.
 var ErrUnavailable = errors.New("binance klines unavailable")
 
+// ErrRateLimited is the ErrUnavailable of a klines request answered with 429
+// or 418: the caller must stop asking for now.
+var ErrRateLimited = fmt.Errorf("%w: rate limited", ErrUnavailable)
+
 // ErrInvalid marks a request the reader refuses before sending it.
 var ErrInvalid = errors.New("invalid klines request")
 
@@ -153,6 +157,9 @@ func (r *Reader) readClosed(ctx context.Context, q url.Values, step time.Duratio
 		return nil, ErrUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusTeapot {
+		return nil, ErrRateLimited
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, ErrUnavailable
 	}

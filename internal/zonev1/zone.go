@@ -8,6 +8,8 @@ import (
 
 const (
 	Version = "zone-fvg-1h-long-v1"
+	// LifeSeconds is how long a zone lives after its confirmation.
+	LifeSeconds = life
 
 	minute               = 60
 	hour                 = 60 * minute
@@ -94,14 +96,36 @@ func Detect(hours []Bar) ([]Zone, error) {
 		for _, bar := range hours[anchor+1 : i+3] {
 			stop = minRat(stop, bar.Low)
 		}
-		p := Plan{FormedOpen: b3.At, ConfirmedAt: b3.At + hour, Top: copyRat(b3.Low), Bottom: copyRat(b1.High), Stop: copyRat(stop)}
-		p.Mid = scale(add(p.Top, p.Bottom), 1, half)
-		p.Average = add(scale(add(p.Top, p.Mid), 1, quarter), scale(p.Bottom, 1, half))
-		p.Risk = sub(p.Average, p.Stop)
-		p.StopPercent = quo(scale(p.Risk, percent, 1), p.Average)
-		zones = append(zones, Zone{plan: p, formationHigh: copyRat(b3.High)})
+		zones = append(zones, newZone(b3.At, b3.Low, b1.High, stop, b3.High))
 	}
 	return zones, nil
+}
+
+// newZone derives a zone's prices from its two edges and its stop.
+func newZone(formedOpen int64, top, bottom, stop, formationHigh *big.Rat) Zone {
+	p := Plan{FormedOpen: formedOpen, ConfirmedAt: formedOpen + hour, Top: copyRat(top), Bottom: copyRat(bottom), Stop: copyRat(stop)}
+	p.Mid = scale(add(p.Top, p.Bottom), 1, half)
+	p.Average = add(scale(add(p.Top, p.Mid), 1, quarter), scale(p.Bottom, 1, half))
+	p.Risk = sub(p.Average, p.Stop)
+	p.StopPercent = quo(scale(p.Risk, percent, 1), p.Average)
+	return Zone{plan: p, formationHigh: copyRat(formationHigh)}
+}
+
+// Restore rebuilds a zone that Detect found earlier, from the prices kept for it
+// and the high of the hour that formed it (the bar that opens at formedOpen).
+func Restore(formedOpen int64, top, bottom, stop, formationHigh *big.Rat) (Zone, error) {
+	if formedOpen%hour != 0 {
+		return Zone{}, fmt.Errorf("unaligned formation hour")
+	}
+	for _, p := range []*big.Rat{top, bottom, stop, formationHigh} {
+		if p == nil || p.Sign() <= 0 {
+			return Zone{}, fmt.Errorf("price must be positive")
+		}
+	}
+	if top.Cmp(bottom) <= 0 || stop.Cmp(bottom) > 0 {
+		return Zone{}, fmt.Errorf("prices are not those of a zone")
+	}
+	return newZone(formedOpen, top, bottom, stop, formationHigh), nil
 }
 
 func pivotLow(bars []Bar, i int) bool {

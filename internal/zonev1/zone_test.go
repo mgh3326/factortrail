@@ -293,3 +293,52 @@ func TestMinuteGaps(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreRebuildsTheDetectedZone(t *testing.T) {
+	bars := formation()
+	z := oneZone(t, bars)
+	p := z.Plan()
+	restored, err := Restore(p.FormedOpen, p.Top, p.Bottom, p.Stop, bars[2].High)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := restored.Plan()
+	if got.FormedOpen != p.FormedOpen || got.ConfirmedAt != p.ConfirmedAt {
+		t.Fatalf("times %+v, want %+v", got, p)
+	}
+	for i, price := range []*big.Rat{got.Top, got.Mid, got.Bottom, got.Stop, got.Average, got.Risk, got.StopPercent} {
+		want := []*big.Rat{p.Top, p.Mid, p.Bottom, p.Stop, p.Average, p.Risk, p.StopPercent}[i]
+		if price.Cmp(want) != 0 {
+			t.Fatalf("price %d = %s, want %s", i, price, want)
+		}
+	}
+	bars = append(bars, candle(p.ConfirmedAt, "106", "999", "105", "106"))
+	a, b := values(t, z, bars), values(t, restored, bars)
+	if a.T1.Cmp(b.T1) != 0 || a.Reward.Cmp(b.Reward) != 0 || a.Reason != b.Reason || *a.TouchOpen != *b.TouchOpen {
+		t.Fatalf("values %+v, want %+v", b, a)
+	}
+}
+
+func TestRestoreRefusesPricesThatAreNotAZone(t *testing.T) {
+	for name, c := range map[string][]string{
+		"unaligned":      {"1", "105", "101", "100", "106"},
+		"missing price":  {"0", "105", "101", "", "106"},
+		"zero stop":      {"0", "105", "101", "0", "106"},
+		"inverted edges": {"0", "101", "105", "100", "106"},
+		"stop above":     {"0", "105", "101", "102", "106"},
+	} {
+		price := func(s string) *big.Rat {
+			if s == "" {
+				return nil
+			}
+			return rat(s)
+		}
+		at := int64(0)
+		if c[0] == "1" {
+			at = 1
+		}
+		if _, err := Restore(at, price(c[1]), price(c[2]), price(c[3]), price(c[4])); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

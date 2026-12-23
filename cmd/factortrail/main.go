@@ -51,6 +51,8 @@ const usage = `usage: factortrail <command>
 commands:
   serve     run the MCP or board server (factortrail serve -h for flags)
   migrate   apply pending factortrail schema migrations (needs ` + config.EnvPredictionsPostgresDSN + `)
+  zone-record
+            record the zone rule's new candidates and outcomes once (--dry-run)
   preflight verify the runtime PostgreSQL login can read mock data
   version   print the build revision
 `
@@ -80,6 +82,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return preflight(ctx, args[1:], getenv, stdout, stderr)
 	case "migrate":
 		return migrate(ctx, args[1:], getenv, stdout, stderr)
+	case "zone-record":
+		return zoneRecord(ctx, args[1:], getenv, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
