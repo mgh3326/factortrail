@@ -32,6 +32,7 @@ const (
 // Intervals maps a timeframe to the API interval and its length. The API
 // names are the same as ours.
 var Intervals = map[string]time.Duration{
+	"1m":  time.Minute,
 	"15m": 15 * time.Minute,
 	"1h":  time.Hour,
 	"4h":  4 * time.Hour,
