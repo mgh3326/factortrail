@@ -315,7 +315,7 @@ func buildPracticeChart(v *chartView, in chartInput, index int) []chartseries.Pi
 	v.Practice.Fakeout.cutoff = bars[index].End
 	in = chartInput{bars: bars, step: in.step, tf: in.tf, now: bars[index].End,
 		continuous: in.continuous, currency: in.currency, pivotNote: in.pivotNote, lines: in.lines}
-	detection, patterns := practicePatterns(v.Market, in.tf, bars)
+	detection, patterns := practicePatterns(v.Market, in.tf, practiceSeriesSession(v.Market, in.tf, v.Session), bars)
 	in.swings = detection.Pivots
 	for _, pattern := range patterns {
 		if pattern.Kind != chartseries.PatternDoubleBottom && pattern.Kind != chartseries.PatternDoubleTop {
@@ -382,24 +382,34 @@ func (s server) addPracticeFakeouts(ctx context.Context, v *chartView, in chartI
 	}
 }
 
-func practicePatterns(market, tf string, bars []chartBar) (chartseries.Detection, []chartseries.Pattern) {
-	q, series := practiceSeries(market, tf, bars)
+// practiceSeriesSession is the stored session segment the loader selects for
+// board market and timeframe under viewSession. Continuous markets and daily
+// bars have none.
+func practiceSeriesSession(market, tf, viewSession string) string {
+	_, segment := chartPlotSelection(chartseries.Request{Market: retroMarket(market), TF: tf, Session: viewSession}, nil, false, "")
+	return segment
+}
+
+func practicePatterns(market, tf, session string, bars []chartBar) (chartseries.Detection, []chartseries.Pattern) {
+	q, series := practiceSeries(market, tf, session, bars)
 	detection := chartseries.Detect(q, series)
 	return detection, q.DetectPatterns(series, detection.Pivots)
 }
 
-// practiceSeries is the detector input for chart bars, read as of their last close.
-func practiceSeries(market, tf string, bars []chartBar) (chartseries.Request, []chartseries.Bar) {
+// practiceSeries is the detector input for chart bars, read as of their last
+// close. session is the stored session segment of those bars (empty for
+// continuous markets and daily bars), so session rollovers are not gaps.
+func practiceSeries(market, tf, session string, bars []chartBar) (chartseries.Request, []chartseries.Bar) {
 	end := bars[len(bars)-1].End
 	series := make([]chartseries.Bar, len(bars))
 	for i, b := range bars {
 		series[i] = chartseries.Bar{
-			Row: chartseries.Row{At: b.At, Open: b.OpenS, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
+			Row: chartseries.Row{At: b.At, Segment: session, Open: b.OpenS, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
 			End: b.End, Complete: b.Known && !b.Partial, NoTradeGap: b.NoTradeGap,
 			EndsSeries: i+1 < len(bars) && !bars[i+1].Follows,
 		}
 	}
-	return chartseries.Request{Market: retroMarket(market), TF: tf, From: bars[0].At, Until: end, AsOf: end}, series
+	return chartseries.Request{Market: retroMarket(market), TF: tf, Session: session, From: bars[0].At, Until: end, AsOf: end}, series
 }
 
 func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {

@@ -518,7 +518,7 @@ func TestFakeoutCandidatesDoNotRepaint(t *testing.T) {
 	for seed := int64(1); seed <= 3; seed++ {
 		bars := randomWalk(seed, n)
 		build := func(bars []chartBar) []fakeoutCandidate {
-			q, series := practiceSeries("upbit", "1h", bars)
+			q, series := practiceSeries("upbit", "1h", "", bars)
 			pivots := chartPivotRows(chartseries.Detect(q, series).Pivots, "KRW")
 			return fakeoutChart(t, chartInput{bars: bars, pivots: pivots})
 		}

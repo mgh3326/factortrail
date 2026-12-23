@@ -575,7 +575,7 @@ func fracDigits(values ...string) int {
 // pivot price (above a high, below a low).
 func exceededExact(bars []chartBar, pivotAt time.Time, high bool, price *big.Rat, step time.Duration, now time.Time) bool {
 	for _, bar := range bars {
-		if !bar.At.After(pivotAt) || bar.At.Add(step).After(now) {
+		if !bar.At.After(pivotAt) || panelBarClose(bar.At, bar.End, step).After(now) {
 			continue
 		}
 		c := closeOf(bar)

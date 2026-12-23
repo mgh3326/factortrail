@@ -389,7 +389,7 @@ func (s server) loadTopDownJournal(ctx context.Context, store topDownPracticeSto
 				return higher.bars[i].End.After(trigger.End)
 			})
 			if end > 0 {
-				detection, _ := practicePatterns(row.Market, row.HTF, higher.bars[:end])
+				detection, _ := practicePatterns(row.Market, row.HTF, practiceSeriesSession(row.Market, row.HTF, ""), higher.bars[:end])
 				trend := topDownTrendState(detection.Pivots, trigger.End)
 				record.DetectedTrend, record.TrendGrade = topDownTrendLabels[trend], "불일치"
 				if trend == row.HTFTrend {

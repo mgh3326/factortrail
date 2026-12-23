@@ -320,7 +320,7 @@ func fillPracticeDoubleRecord(record *practiceRecord, bars []chartBar, cutoff ti
 	}
 	if visible(d.First.At) && visible(d.Neck.At) && visible(d.Second.At) {
 		record.DoubleAnswer = "탐지 결과 · 일치하는 패턴 없음"
-		_, patterns := practicePatterns(row.Market, row.TF, bars[:n])
+		_, patterns := practicePatterns(row.Market, row.TF, practiceSeriesSession(row.Market, row.TF, ""), bars[:n])
 		for _, p := range patterns {
 			if p.Double != nil && p.Kind == row.Kind && p.FirstAt.Equal(d.First.At) && p.SecondAt.Equal(d.Second.At) {
 				record.DoubleAnswer = "탐지 결과 · " + doubleCombinationText[p.Double.Combination] + " · 넥라인 " + exactDecimal(p.Neckline)
