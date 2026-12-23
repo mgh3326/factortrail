@@ -250,3 +250,43 @@ func TestQuizPrefillCommandRefusesBadUsageAndSettings(t *testing.T) {
 		t.Fatalf("help: exit = %d; stdout = %q; stderr = %q", code, &out, &stderr)
 	}
 }
+
+// Runtime database failures stay exit 1: the open and list failure rows of
+// TestQuizPrefillCommandReportsAndExits.
+func TestQuizPrefillCommandRefusesAnInvalidDatabaseSettingBeforeOpening(t *testing.T) {
+	open, source, wait := openQuizPrefillStore, newQuizPrefillSource, quizPrefillWait
+	t.Cleanup(func() { openQuizPrefillStore, newQuizPrefillSource, quizPrefillWait = open, source, wait })
+	// A value that got past the check would otherwise sit in the retry pauses.
+	quizPrefillWait = func(context.Context, time.Duration) error { return nil }
+	openQuizPrefillStore = func(context.Context, string) (quizPrefillStore, error) {
+		t.Error("opened the database")
+		return &prefillStore{}, nil
+	}
+	newQuizPrefillSource = func(string, string) (chartapi.Source, error) {
+		t.Error("made a chart source")
+		return prefillSource(func(context.Context, chartapi.Query) (chartapi.Response, error) {
+			return chartapi.Response{}, errors.New("not expected")
+		}), nil
+	}
+	for _, bad := range []string{
+		"fake-quiz-credential",
+		"host=localhost user=serve password=fake-quiz-credential",
+		"mysql://serve:fake-quiz-credential@localhost/factortrail",
+		"postgresql://localhost/factortrail",
+		"postgresql://serve:fake-quiz-credential@localhost",
+		"postgresql://serve:fake-quiz-credential@localhost:port/factortrail",
+		"postgresql://serve:fake-quiz-credential@localhost/factortrail?options=x",
+		"postgresql://serve:fake-quiz-credential@localhost/factortrail?sslmode=unknown",
+	} {
+		var out, stderr bytes.Buffer
+		code := run(context.Background(), []string{"quiz-prefill"}, func(key string) string {
+			if key == config.EnvPredictionsPostgresDSN {
+				return bad
+			}
+			return prefillEnv(key)
+		}, &out, &stderr, nil)
+		if code != 2 || out.Len() != 0 || stderr.String() != config.EnvPredictionsPostgresDSN+"\n" {
+			t.Errorf("%q: exit = %d; stdout = %q; stderr = %q", bad, code, &out, &stderr)
+		}
+	}
+}

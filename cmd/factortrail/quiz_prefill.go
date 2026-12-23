@@ -82,6 +82,11 @@ func quizPrefill(ctx context.Context, args []string, getenv func(string) string,
 			return 2
 		}
 	}
+	// The error names the rule, not the value; only the variable is printed.
+	if predictions.ValidateDSN(dsn) != nil {
+		fmt.Fprintln(stderr, config.EnvPredictionsPostgresDSN)
+		return 2
+	}
 	source, err := newQuizPrefillSource(url, token)
 	if err != nil {
 		fmt.Fprintf(stderr, "factortrail quiz-prefill: %s 또는 %s 설정이 잘못되었습니다.\n", config.EnvChartAPIURL, config.EnvChartAPIToken)
