@@ -32,12 +32,45 @@ factortrail zone-record --dry-run  # 읽고 계산만 합니다. 아무것도 �
 표준 출력은 JSON 한 줄입니다. 아래는 가짜 자료의 예이고, 종목 두 개만 남겼습니다.
 
 ```json
-{"rule":"zone-fvg-1h-long-v1","as_of":"2026-12-25T06:00:00Z","dry_run":false,"symbols":[{"symbol":"BTCUSDT","new_candidates":1,"new_outcomes":{"closed":1,"unfilled":0,"gap_minutes":0},"unresolved":0},{"symbol":"ETHUSDT","new_candidates":0,"new_outcomes":{"closed":0,"unfilled":0,"gap_minutes":0},"unresolved":0}]}
+{"rule":"zone-fvg-1h-long-v1","as_of":"2026-12-25T06:00:00Z","dry_run":false,"symbols":[{"symbol":"BTCUSDT","new_candidates":1,"new_outcomes":{"closed":1,"unfilled":0,"gap_minutes":0},"unresolved":0,"open":[]},{"symbol":"ETHUSDT","new_candidates":0,"new_outcomes":{"closed":0,"unfilled":0,"gap_minutes":0},"unresolved":0,"open":[]}]}
 ```
 
 - `new_candidates`, `new_outcomes`: 이번에 새로 저장한 수입니다(`--dry-run`이면 저장했을 수).
 - `unresolved`: 아직 결과가 없는 후보 수입니다.
+- `open`: 아직 결과가 없는 구역 목록입니다. 아래 "열린 구역"을 봅니다.
 - 결과 상태: `closed`(체결 뒤 청산), `unfilled`(체결 없이 48시간이 지남), `gap_minutes`(분봉이 빠져 판정하지 못함).
+
+## 열린 구역 (`open`)
+
+종목마다 항상 배열이며, `formed_open`이 이른 것부터입니다. `unresolved`에 든 구역 중 `as_of`까지 확정된 것을 모두 담습니다(저장해 둔 것과 이번에 찾은 것). 다른 호스트의 앞선 시계가 저장해 `as_of` 뒤에 확정된 구역은 `unresolved`에만 세고 담지 않습니다. 실패하거나 건너뛴 종목은 빈 배열입니다. `--dry-run`도 같은 목록을 냅니다.
+
+| 필드 | 뜻 |
+|---|---|
+| `formed_open` | 구역을 만든 1시간봉의 시작 |
+| `confirmed_at` | 확정 시각 |
+| `expires_at` | 확정 시각 + 48시간 |
+| `top`, `mid`, `bottom` | 매수 단 세 가격 |
+| `stop` | 손절가 |
+| `average`, `risk` | 세 단이 모두 체결될 때의 평균가와, 평균가에서 손절가까지의 거리 |
+| `stop_percent` | `risk`가 `average`의 몇 %인지(소수 12자리) |
+| `t1` | `as_of` 시점의 1차 목표가. 닿기 전까지는 새 고점을 따라 오르고, 닿은 뒤에는 닿기 전 봉까지의 값에 머뭅니다. |
+| `reward` | (`t1` − `average`) ÷ `risk`(소수 12자리) |
+| `eligible` | 두 조건(손절 거리, 손익비)을 채우고 `t1`이 `top`보다 높은지 |
+| `reason` | 자격이 없는 이유: `stop_too_small`, `target_not_above_zone`, `reward_too_small`. 자격이 있으면 필드가 없습니다. |
+| `state` | `waiting`(어느 단도 체결한 분봉 없음), `open`(체결했고 아직 청산 전), `gap_minutes`(분봉이 빠져 수명이 끝날 때까지 알 수 없음) |
+| `touch_open` | 구역에 닿은 마감 1시간봉의 시작. 닿은 봉이 없으면 필드가 없습니다. |
+
+시각은 UTC RFC 3339이고, 가격은 저장하는 후보·결과와 같은 문자열입니다. 아래는 가짜 숫자의 항목 하나입니다.
+
+```json
+{"formed_open":"2026-12-23T05:00:00Z","confirmed_at":"2026-12-23T06:00:00Z","expires_at":"2026-12-25T06:00:00Z","top":"105","mid":"103","bottom":"101","stop":"100.45","average":"102.5","risk":"2.05","stop_percent":"2.000000000000","t1":"107","reward":"2.195121951220","eligible":true,"state":"waiting"}
+```
+
+읽는 쪽이 지킬 것:
+
+1. 값은 `as_of`까지의 마감한 시간봉만으로 계산한 것입니다. 진행 중인 시간에 대한 약속이 아닙니다.
+2. `state`가 `waiting`이 아니거나 `touch_open`이 있는 구역에는 진입하지 않습니다.
+3. `as_of`를 읽고 값이 얼마나 오래됐는지 판단합니다.
 
 ## 종료 코드
 

@@ -619,6 +619,41 @@ func TestLateRunPagesAndPauses(t *testing.T) {
 	}
 }
 
+// The requests of a pass: listing the open zones reads nothing of its own.
+func TestPassRequestCount(t *testing.T) {
+	ex, store := walkExchange(), zonetest.NewStore()
+	r := runner(ex, store, btc, eth, sol)
+	asked := 0
+	for _, pass := range []struct {
+		name   string
+		hour   int
+		dryRun bool
+		want   int
+	}{
+		{"first dry run", 45, true, 20},
+		{"first run", 45, false, 20},
+		{"same as_of again", 45, false, 11},
+		{"next hour", 46, false, 11},
+	} {
+		ex.Now = after(pass.hour).Add(5 * time.Minute)
+		if report := r.Run(context.Background(), ex.Now, pass.dryRun); report.Failed() {
+			t.Fatalf("%s: %+v", pass.name, report)
+		}
+		if got := len(ex.Requests()) - asked; got != pass.want {
+			t.Errorf("%s: %d requests, want %d", pass.name, got, pass.want)
+		}
+		asked = len(ex.Requests())
+	}
+
+	// A zone confirmed at as_of has no minute to read.
+	fresh := zonetest.NewExchange()
+	flatAround(fresh, btc, after(0), after(10))
+	mustRun(t, runner(fresh, zonetest.NewStore(), btc), fresh, after(0))
+	if got := len(fresh.Requests()); got != 1 {
+		t.Errorf("confirmed at as_of: %d requests, want 1", got)
+	}
+}
+
 func TestSymbolsAndBound(t *testing.T) {
 	want := []string{btc, eth, sol, "XRPUSDT", "BNBUSDT", "DOGEUSDT"}
 	if got := zonerecord.Symbols(); !slices.Equal(got, want) {
