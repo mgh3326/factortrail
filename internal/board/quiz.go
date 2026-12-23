@@ -39,11 +39,6 @@ func WithQuizReveal(reveal QuizRevealer) Option {
 	return func(s *server) { s.quizReveal = reveal }
 }
 
-// WithQuizOutcomeBars gives the revealed page the same stored bars as reveal.
-func WithQuizOutcomeBars(lookup predictions.BarLookup) Option {
-	return func(s *server) { s.quizOutcomeBars = lookup }
-}
-
 func (s server) quizRoutes(mux *http.ServeMux) {
 	route := func(pattern, name string, handler http.HandlerFunc) {
 		mux.HandleFunc(pattern, s.trackRoute(name, func(w http.ResponseWriter, r *http.Request) {
@@ -120,10 +115,7 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 		TFText: quizText(quizTFText, view.TF), Cutoff: quizBarTime(view.CutoffAt)}
 	page.Chart, page.ChartNotes = s.quizChartFor(r.Context(), view, nowFunc())
 	if view.RevealedAt != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), quizReadBudget)
-		defer cancel()
-		hits, _ := detail.QuizFirstHits(ctx, s.quizOutcomeBars)
-		page.Keys, page.Summary = quizKeys(view, hits), quizSummaryText(view.Items)
+		page.Keys, page.Summary = quizKeys(view), quizSummaryText(view.Items)
 	} else {
 		page.FirstHitAtReveal = detail.Question.QuizFirstHitReadsBars()
 		page.Forms = quizForms(view.Items)

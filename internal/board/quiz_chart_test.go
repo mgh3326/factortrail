@@ -133,13 +133,13 @@ func revealed(d predictions.QuizDetail) predictions.QuizDetail {
 	return d
 }
 
-func quizPageBody(t *testing.T, detail predictions.QuizDetail, src chartapi.Source, extra ...Option) string {
+func quizPageBody(t *testing.T, detail predictions.QuizDetail, src chartapi.Source) string {
 	t.Helper()
 	opts := []Option{WithQuiz(quizPageFixture{detail: detail})}
 	if src != nil {
 		opts = append(opts, WithQuizBars(src))
 	}
-	h, err := New(&fixture{}, append(opts, extra...)...)
+	h, err := New(&fixture{}, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +373,7 @@ func TestQuizPageShowsAnswerKeysInKorean(t *testing.T) {
 		"yes_no":   rows("정답", "아니요"),
 		"choice":   rows("정답 · 2번", "공개 보기 나", "다른 보기", "1번 공개 보기 가 / 3번 공개 보기 다"),
 		"free":     rows("모범 답안", "secret 모범 답"),
-		"outcome":  rows("방향", "하락", "판정 가격", "진입 101.5 · 손절 103 · 목표 97", "먼저 닿는 곳", "저장 봉을 읽을 수 없어 판정 결과를 확인할 수 없습니다."),
+		"outcome":  rows("방향", "하락", "판정 가격", "진입 101.5 · 손절 103 · 목표 97", "먼저 닿는 곳", "공개 때 저장한 판정이 없습니다."),
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("%s key is not %s", kind, want)
@@ -1009,45 +1009,24 @@ func TestQuizSpotsPriceHighDefinesZone(t *testing.T) {
 	}
 }
 
-func TestQuizPageFirstHitNoticeFollowsRevealAndMode(t *testing.T) {
+func TestQuizPagePromisesFirstHitOnlyWhenRevealReadsBars(t *testing.T) {
 	const promise = "공개 때 저장 봉으로 판정합니다."
 	for _, tc := range []struct {
-		name, mode, want                string
-		revealed, haveBars, emptyWindow bool
+		name, mode string
+		window     time.Duration
+		want       bool
 	}{
-		{"before", predictions.QuizResolved, promise, false, false, false},
-		{"target first", predictions.QuizResolved, "목표 먼저 · 97", true, true, false},
-		{"missing bars", predictions.QuizResolved, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", true, false, false},
-		{"zero whole bars before", predictions.QuizResolved, "", false, false, true},
-		{"zero whole bars revealed", predictions.QuizResolved, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함", true, false, true},
-		{"live before", predictions.QuizLive, "", false, false, false},
-		{"live revealed", predictions.QuizLive, "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다.", true, true, false},
+		{"resolved", predictions.QuizResolved, 2 * time.Hour, true},
+		{"zero whole bars", predictions.QuizResolved, 0, false},
+		{"live", predictions.QuizLive, 2 * time.Hour, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			detail := quizAllKinds()
 			detail.Question.Mode = tc.mode
-			detail.Question.OutcomeUntil = quizCutoff.Add(2 * time.Hour)
-			if tc.emptyWindow {
-				detail.Question.OutcomeUntil = quizCutoff
-			}
-			if tc.revealed {
-				detail = revealed(detail)
-			}
-			lookup := func(context.Context, string, string, time.Time, time.Time) ([]predictions.QuizBar, error) {
-				if !tc.revealed || tc.emptyWindow || tc.mode == predictions.QuizLive {
-					t.Fatal("this page should not look up outcome bars")
-				}
-				if !tc.haveBars {
-					return nil, nil
-				}
-				return []predictions.QuizBar{{Low: "100", High: "102"}, {Low: "96", High: "102"}}, nil
-			}
-			body := quizPageBody(t, detail, nil, WithQuizOutcomeBars(lookup))
-			if tc.want != "" && !strings.Contains(body, tc.want) {
-				t.Errorf("page lacks %q", tc.want)
-			}
-			if tc.want != promise && strings.Contains(body, promise) {
-				t.Errorf("unexpected reveal promise")
+			detail.Question.OutcomeUntil = quizCutoff.Add(tc.window)
+			body := quizPageBody(t, detail, nil)
+			if strings.Contains(body, promise) != tc.want {
+				t.Errorf("page shows the reveal promise = %v, want %v", !tc.want, tc.want)
 			}
 		})
 	}
@@ -1115,5 +1094,36 @@ func TestQuizPageShowsEvidenceBeforeHistoryCap(t *testing.T) {
 		if query.From.Before(first) {
 			t.Errorf("read before the history cap: %v", query.From)
 		}
+	}
+}
+
+type quizOutcomeExhaustsBudget struct {
+	chartapi.Source
+	cutoff time.Time
+}
+
+func (f quizOutcomeExhaustsBudget) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	if !q.From.Before(f.cutoff) {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return chartapi.Response{}, err
+	}
+	return f.Source.Bars(ctx, q)
+}
+
+func TestQuizChartKeepsHistoryWhenOutcomeTimesOut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	detail := revealed(quizAllKinds())
+	cutoff := quizCutoff.Truncate(24 * time.Hour)
+	detail.Question.TF, detail.Question.CutoffAt = "1d", cutoff
+	detail.Question.OutcomeUntil = cutoff.Add(24 * time.Hour)
+	src := quizOutcomeExhaustsBudget{Source: &quizBarSource{}, cutoff: cutoff}
+	chart, notes := (server{quizBars: src}).quizChartFor(ctx, detail.View(), detail.Question.OutcomeUntil)
+	if chart == nil || !slices.ContainsFunc(chart.Bars, func(bar jBar) bool {
+		return bar.T == cutoff.Add(-24*time.Hour).Unix() && bar.S == "ok"
+	}) {
+		t.Fatalf("the latest history bar disappeared after the outcome read timed out: %v", notes)
 	}
 }

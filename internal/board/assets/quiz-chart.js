@@ -78,6 +78,11 @@
         shape.above = price != null && high != null && low != null && price - high < low - price;
         const tip = shape.above ? high : low;
         shape.y = tip != null ? tip + (shape.above ? -8 : 8) : (price ?? view.height - 24);
+        if (beforeChart(spot, bars)) {
+          // Leave room for the triangle when its price is outside the pane.
+          const margin = Math.min(7, view.height / 2);
+          shape.y = Math.max(margin, Math.min(view.height - margin, shape.y));
+        }
         shape.price = price;
         badge = { x, y: shape.y + (shape.above ? -14 : 14) };
       }

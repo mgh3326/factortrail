@@ -506,12 +506,9 @@ func quizRevealOptions(store mcp.QuizRevealStore, retro mcp.GetBarsReader, chart
 	if retro == nil && chart == nil && klines == nil {
 		return nil
 	}
-	return []board.Option{
-		board.WithQuizOutcomeBars(mcp.QuizBarLookup(retro, chart, klines)),
-		board.WithQuizReveal(func(ctx context.Context, id int64) (predictions.QuizDetail, bool, error) {
-			return mcp.RevealQuiz(ctx, store, retro, chart, klines, id)
-		}),
-	}
+	return []board.Option{board.WithQuizReveal(func(ctx context.Context, id int64) (predictions.QuizDetail, bool, error) {
+		return mcp.RevealQuiz(ctx, store, retro, chart, klines, id)
+	})}
 }
 
 func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, metrics *observe.Metrics, errs *observe.Errors, boardHealth http.HandlerFunc, boardRSI *boarddata.Postgres, barlabReader *barlab.Reader, usages ...*collectionusage.Usage) (http.Handler, error) {

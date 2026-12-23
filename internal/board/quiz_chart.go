@@ -334,11 +334,15 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 		items = append(items, out)
 	}
-	// Protect the revealed outcome from history reads that use up the budget.
+	// Start with the revealed outcome and leave at least half the remaining
+	// page budget for history, even if the outcome provider stalls.
 	var after []jBar
 	var afterFailed bool
 	if r.Until.After(cut) {
-		after, afterFailed = readQuizSlots(ctx, s.quizBars, r.Series, step, cut, r.Until)
+		deadline, _ := ctx.Deadline()
+		outcomeCtx, cancelOutcome := context.WithTimeout(ctx, time.Until(deadline)/2)
+		after, afterFailed = readQuizSlots(outcomeCtx, s.quizBars, r.Series, step, cut, r.Until)
+		cancelOutcome()
 	}
 	slots, failed := readQuizSlots(ctx, s.quizBars, r.Series, step, from, cut)
 	historyLimit := cut.Add(-quizMaxHistory * step)

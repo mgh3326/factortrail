@@ -543,3 +543,16 @@ test("a moved evidence label reserves space for its number prefix", () => {
     assert.equal(args[3], moved.name.length * 11, op + " must use the reserved width");
   }
 });
+
+test("an old priced bar mark remains inside the pane when its price is offscreen", () => {
+  for (const price of ["250", "1"]) {
+    const spots = [{n: 1, shape: "bar", t: -HOUR, price}];
+    const page = run({...revealed, cutoff_t: 0, plans: [], spots});
+    const ops = paint(page.made);
+    const vertices = ops.filter((op) => ["moveTo", "lineTo"].includes(op.op));
+    assert.equal(vertices.length, 3, "one triangle");
+    assert.ok(vertices.every(({args: [x, y]}) => x >= 0 && x <= 20 && y >= 0 && y <= 400),
+      "the whole triangle is visible at the left edge for price " + price);
+    assert.ok(number(ops, 1));
+  }
+});

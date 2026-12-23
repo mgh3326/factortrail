@@ -206,3 +206,79 @@ func TestBoardQuizRevealRefusesUnconfiguredUpbitReaderBeforeWriting(t *testing.T
 		t.Errorf("503 does not explain which reader to configure: %s", body)
 	}
 }
+
+type revealedQuizPageStore struct {
+	board.QuizStore
+	detail predictions.QuizDetail
+}
+
+func (s revealedQuizPageStore) QuizQuestionByID(context.Context, int64) (predictions.QuizDetail, error) {
+	return s.detail, nil
+}
+
+type outcomePageKlines struct {
+	quizKlines
+	calls int
+	err   error
+}
+
+func (k *outcomePageKlines) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	k.calls++
+	if k.err != nil {
+		return nil, k.err
+	}
+	return k.quizKlines.ClosedUntil(ctx, symbol, tf, cutoff, count)
+}
+
+func TestBoardQuizFirstHitUsesStoredGrade(t *testing.T) {
+	const gap = "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함"
+	const graded = "먼저 닿은 쪽은 공개 때 채점에 반영했습니다."
+	const absent = "공개 때 저장한 판정이 없습니다."
+	for _, tc := range []struct {
+		name, mode, result, want string
+		readerErr                error
+	}{
+		{"backfilled after an ungraded reveal", predictions.QuizResolved, predictions.ResultUngraded, gap, nil},
+		{"reader outage after a graded reveal", predictions.QuizResolved, predictions.ResultCorrect, graded, errors.New("reader down")},
+		{"no saved grade", predictions.QuizResolved, "", absent, nil},
+		{"live", predictions.QuizLive, "", "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다.", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := boardRevealOpen
+			reveal := start.Add(2 * time.Hour)
+			store := revealedQuizPageStore{detail: predictions.QuizDetail{
+				Question: predictions.QuizQuestionRow{ID: 9, Symbol: "BINANCE:BTCUSDT", TF: "1h",
+					CutoffAt: start, OutcomeUntil: reveal, Mode: tc.mode, Prompt: "first hit"},
+				RevealedAt: &reveal,
+				Items: []predictions.QuizItemRow{{Seq: 1, Kind: predictions.QuizOutcomeGuess,
+					AnswerKey: []byte(`{"direction":"up"}`), FirstHit: []byte(`{"entry":"100","stop":"98","target":"106"}`)}},
+			}}
+			if tc.result != "" {
+				store.detail.Answers = []predictions.QuizAnswerRow{{ID: 1, ItemSeq: 1, Answer: []byte(`{"direction":"up","first_hit":"target"}`)}}
+				grade := predictions.QuizGradeRow{AnswerID: 1, ItemSeq: 1, Grader: predictions.GraderAuto, Result: tc.result}
+				if tc.result == predictions.ResultUngraded {
+					reason := gap
+					grade.Reason = &reason
+				}
+				store.detail.Grades = []predictions.QuizGradeRow{grade}
+			}
+			reader := &outcomePageKlines{quizKlines: quizKlines{rows: []binancepublic.Kline{
+				{Open: start, Close: start.Add(time.Hour), O: "100", H: "103", L: "99", C: "102"},
+				{Open: start.Add(time.Hour), Close: reveal, O: "102", H: "107", L: "101", C: "106"},
+			}}, err: tc.readerErr}
+			opts := append([]board.Option{board.WithQuiz(store)}, quizRevealOptions(store, nil, nil, reader)...)
+			h, err := board.New((*autotrader.Scoring)(nil), opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodGet, "https://board.example/quiz/9", nil)
+			r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com"}))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			want := "<dt>먼저 닿는 곳</dt><dd>" + tc.want + "</dd>"
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) || reader.calls != 0 {
+				t.Errorf("GET status %d, reader calls %d, want outcome row %s", w.Code, reader.calls, want)
+			}
+		})
+	}
+}

@@ -476,23 +476,32 @@ func TestQuizQuestionState(t *testing.T) {
 	check(true, true)
 }
 
-func TestQuizPageShowsPlanToleranceWhenSet(t *testing.T) {
+func TestQuizPageShowsNormalizedPlanTolerances(t *testing.T) {
 	const title = "<dt>자동 채점 허용 오차</dt>"
 	for _, tc := range []struct{ name, tolerance, want string }{
-		{"absent", "", ""},
-		{"empty", `,"tolerance_pct":{}`, ""},
-		{"same for all prices", `,"tolerance_pct":{"entry":"0.5","stop":"0.5","tp1":"0.5","tp2":"0.5"}`, "<dd>±0.5%</dd>"},
+		{"omitted uses default", "", "<dd>±0.5%</dd>"},
+		{"empty uses default", `,"tolerance_pct":{}`, "<dd>±0.5%</dd>"},
+		{"same for all prices", `,"tolerance_pct":{"entry":"1","stop":"1","tp1":"1","tp2":"1"}`, "<dd>±1%</dd>"},
+		{"omitted prices use default", `,"tolerance_pct":{"stop":"2"}`, "<dd>진입가 ±0.5% · 손절가 ±2% · 1차 목표 ±0.5% · 2차 목표 ±0.5%</dd>"},
 		{"different per price", `,"tolerance_pct":{"entry":"0.5","stop":"2","tp1":"0.5","tp2":"1"}`, "<dd>진입가 ±0.5% · 손절가 ±2% · 1차 목표 ±0.5% · 2차 목표 ±1%</dd>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			detail := revealed(quizAllKinds())
-			detail.Items[2].AnswerKey = json.RawMessage(`{"entry":"100","stop":"95","tp1":"110","tp2":"120","decision":"enter"` + tc.tolerance + "}")
+			q, err := (predictions.QuizQuestion{
+				Author: "claude", Symbol: detail.Question.Symbol, TF: detail.Question.TF,
+				Mode: detail.Question.Mode, CutoffAt: detail.Question.CutoffAt, OutcomeUntil: detail.Question.OutcomeUntil,
+				Prompt: detail.Question.Prompt, Items: []predictions.QuizItem{{
+					Concept: detail.Items[2].Concept, Kind: predictions.QuizPlan, Explanation: detail.Items[2].Explanation,
+					Evidence:  detail.Items[2].Evidence,
+					AnswerKey: json.RawMessage(`{"entry":"100","stop":"95","tp1":"110","tp2":"120","decision":"enter"` + tc.tolerance + "}"),
+				}},
+			}).Normalized()
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail.Items[2].AnswerKey = q.Items[0].AnswerKey
 			body := quizPageBody(t, detail, nil)
-			if tc.want == "" {
-				if strings.Contains(body, title) {
-					t.Fatal("unexpected tolerance")
-				}
-			} else if !strings.Contains(body, title+tc.want) {
+			if !strings.Contains(body, title+tc.want) {
 				t.Errorf("answer key lacks %s", title+tc.want)
 			}
 		})

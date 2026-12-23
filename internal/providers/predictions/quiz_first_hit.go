@@ -161,32 +161,23 @@ func BarLookupFromContext(ctx context.Context) BarLookup {
 	return lookup
 }
 
-// QuizFirstHitResult is the decision for one declared part: a level, or the reason
+// firstHitResult is the decision for one declared part: a level, or the reason
 // the stored bars did not decide it, which makes its grade ungraded.
-type QuizFirstHitResult struct {
-	Hit    string
-	Reason string
+type firstHitResult struct {
+	hit    string
+	reason string
 }
 
 // firstHits decides the declared first_hit parts of a resolved question that
 // is not revealed yet, from its stored bars over [cutoff_at, outcome_until).
 // It returns nil when there is nothing to decide. A bar error fails the call;
 // missing bars only leave their parts ungraded.
-func (s *Store) firstHits(ctx context.Context, id int64) (map[int]QuizFirstHitResult, error) {
+func (s *Store) firstHits(ctx context.Context, id int64) (map[int]firstHitResult, error) {
 	detail, err := s.QuizQuestionByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if detail.RevealedAt != nil {
-		return nil, nil
-	}
-	return detail.QuizFirstHits(ctx, BarLookupFromContext(ctx))
-}
-
-// QuizFirstHits decides the declared parts from the question's stored bars.
-// It can be used to display the outcome independently of any saved answers.
-func (detail QuizDetail) QuizFirstHits(ctx context.Context, lookup BarLookup) (map[int]QuizFirstHitResult, error) {
-	if detail.Question.Mode != QuizResolved {
+	if detail.RevealedAt != nil || detail.Question.Mode != QuizResolved {
 		return nil, nil
 	}
 	declared := map[int]firstHitDecl{}
@@ -203,17 +194,17 @@ func (detail QuizDetail) QuizFirstHits(ctx context.Context, lookup BarLookup) (m
 	if len(declared) == 0 {
 		return nil, nil
 	}
-	bars, reason, err := windowBars(ctx, lookup, detail.Question)
+	bars, reason, err := windowBars(ctx, BarLookupFromContext(ctx), detail.Question)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int]QuizFirstHitResult, len(declared))
+	out := make(map[int]firstHitResult, len(declared))
 	for seq, d := range declared {
 		if reason != "" {
-			out[seq] = QuizFirstHitResult{Reason: reason}
+			out[seq] = firstHitResult{reason: reason}
 			continue
 		}
-		out[seq] = QuizFirstHitResult{Hit: firstHitOf(d, bars)}
+		out[seq] = firstHitResult{hit: firstHitOf(d, bars)}
 	}
 	return out, nil
 }
@@ -281,14 +272,14 @@ func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]Qui
 // gradeDeclaredOutcome grades an outcome_guess answer whose item declares a
 // first_hit part: the direction against the key, and the first_hit against the
 // level the stored bars decided.
-func gradeDeclaredOutcome(key, answer json.RawMessage, hit QuizFirstHitResult) (string, string) {
-	if hit.Reason != "" {
-		return ResultUngraded, hit.Reason
+func gradeDeclaredOutcome(key, answer json.RawMessage, hit firstHitResult) (string, string) {
+	if hit.reason != "" {
+		return ResultUngraded, hit.reason
 	}
 	var k, a outcomeValue
 	if !readPair(key, answer, &k, &a) {
 		return ResultUngraded, reasonUnreadable
 	}
-	k.FirstHit = hit.Hit
+	k.FirstHit = hit.hit
 	return gradeOutcome(k, a)
 }
