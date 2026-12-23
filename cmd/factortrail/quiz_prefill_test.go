@@ -23,6 +23,7 @@ const (
 	prefillPrompt   = "private quiz prompt"
 	prefillPrice    = "7234567.12345"
 	prefillKey      = "private answer key"
+	prefillResume   = "UPBIT:BTCKRW/1m/2026-05-20T00:00:00Z"
 )
 
 func prefillEnv(name string) string {
@@ -87,6 +88,8 @@ func TestQuizPrefillCommandReportsAndExits(t *testing.T) {
 		progress int
 	}{
 		{"max windows", []string{"--max-windows", "1", "--pause", "1s"}, 0, "max_windows", 0, 1},
+		{"resumed", []string{"--max-windows", "1", "--resume", prefillResume}, 0, "max_windows", 0, 1},
+		{"cancelled before open", []string{"--resume", prefillResume}, 1, "cancelled", 0, 0},
 		{"dry run", []string{"--dry-run"}, 0, "", 0, 0},
 		{"chart failure", nil, 1, "failures", 3, 3},
 		{"open failure", nil, 1, "", 0, 0},
@@ -96,6 +99,9 @@ func TestQuizPrefillCommandReportsAndExits(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			if tc.name == "cancelled before open" {
+				cancel()
+			}
 			secretErr := errors.New(prefillUpstream + " " + prefillDSN + " " + prefillToken)
 			store := &prefillStore{}
 			opened := false
@@ -128,6 +134,9 @@ func TestQuizPrefillCommandReportsAndExits(t *testing.T) {
 					if tc.name == "cancelled" {
 						cancel()
 					}
+					if tc.name == "resumed" && q.From.Format(time.RFC3339) > "2026-05-20T00:00:00Z" {
+						t.Error("asked for a window before the resume token")
+					}
 					if !q.NoFill {
 						if tc.name == "dry run" {
 							t.Error("dry run filled a window")
@@ -153,8 +162,34 @@ func TestQuizPrefillCommandReportsAndExits(t *testing.T) {
 			if opened && !store.closed {
 				t.Error("store was not closed")
 			}
+			// The stored chart source keeps every window unstored, so a bounded
+			// run names the next one; a run that reached nothing keeps the token.
+			switch tc.name {
+			case "max windows", "resumed":
+				next, err := quizprefill.ParseToken(r.Next)
+				if err != nil || !strings.Contains(out.String(), `"next":"UPBIT:BTCKRW/1m/`) {
+					t.Fatalf("next = %q", r.Next)
+				}
+				if tc.name == "resumed" && (r.Series[0].Skipped == 0 || next.From.Format(time.RFC3339) >= "2026-05-20T00:00:00Z") {
+					t.Fatalf("resumed = %+v", r)
+				}
+			case "cancelled before open", "open failure", "list failure", "dry run", "cancelled":
+				want := ""
+				if tc.name == "cancelled before open" {
+					want = prefillResume
+				}
+				if tc.name == "cancelled" {
+					want = r.Next // the window being worked on
+					if _, err := quizprefill.ParseToken(want); err != nil {
+						t.Fatalf("next = %q", want)
+					}
+				}
+				if r.Next != want || !strings.Contains(out.String(), `"next":`) {
+					t.Fatalf("next = %q, want %q", r.Next, want)
+				}
+			}
 			for _, s := range r.Series {
-				count, toFill := s.Stored+s.Filled+s.Unfinished+s.Failed+s.NotReached, 0
+				count, toFill := s.Stored+s.Filled+s.Unfinished+s.Failed+s.Skipped+s.NotReached, 0
 				if s.ToFill != nil {
 					toFill = *s.ToFill
 				}
@@ -196,6 +231,8 @@ func TestQuizPrefillCommandRefusesBadUsageAndSettings(t *testing.T) {
 		{"--pause", "999ms"}, {"--pause", "61s"}, {"--pause", prefillToken},
 		{"--max-windows", "0"}, {"--max-windows", "2001"}, {"--max-windows"},
 		{"--unknown=" + prefillDSN}, {prefillDSN},
+		{"--resume"}, {"--resume", ""}, {"--resume", "UPBIT:BTCKRW"}, {"--resume", prefillDSN},
+		{"--dry-run", "--resume", prefillResume}, {"--resume=" + prefillResume, "--dry-run"},
 	} {
 		var out, stderr bytes.Buffer
 		code := run(context.Background(), append([]string{"quiz-prefill"}, args...), prefillEnv, &out, &stderr, nil)

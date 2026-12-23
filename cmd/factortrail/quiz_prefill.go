@@ -16,10 +16,11 @@ import (
 	"github.com/mgh3326/factortrail/internal/quizprefill"
 )
 
-const quizPrefillUsage = `사용법: factortrail quiz-prefill [--dry-run] [--pause 5s] [--max-windows 200]
+const quizPrefillUsage = `사용법: factortrail quiz-prefill [--dry-run] [--resume 토큰] [--pause 5s] [--max-windows 200]
 
 퀴즈 차트에 필요한 과거 봉을 채우고 JSON 한 줄을 출력합니다.
   --dry-run      저장된 봉만 조회하고 채움이 필요한 창을 셉니다.
+  --resume       이전 결과의 next 값이 가리키는 창부터 진행합니다. --dry-run과 함께 쓸 수 없습니다.
   --pause        채움 요청 뒤 대기 시간입니다 (기본 5s, 1s~60s).
   --max-windows  채움을 요청할 최대 창 수입니다 (기본 200, 1~2000).
 
@@ -51,13 +52,19 @@ func quizPrefill(ctx context.Context, args []string, getenv func(string) string,
 	flags.BoolVar(&opts.DryRun, "dry-run", false, "")
 	flags.DurationVar(&opts.Pause, "pause", 5*time.Second, "")
 	flags.IntVar(&opts.MaxWindows, "max-windows", 200, "")
+	resume := false
+	flags.Func("resume", "", func(token string) (err error) {
+		resume = true
+		opts.Resume, err = quizprefill.ParseToken(token)
+		return err
+	})
 	err := flags.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, quizPrefillUsage)
 		return 0
 	}
 	if err != nil || flags.NArg() != 0 || opts.Pause < time.Second || opts.Pause > time.Minute ||
-		opts.MaxWindows < 1 || opts.MaxWindows > 2000 {
+		opts.MaxWindows < 1 || opts.MaxWindows > 2000 || opts.DryRun && resume {
 		fmt.Fprint(stderr, quizPrefillUsage)
 		return 2
 	}
@@ -81,7 +88,7 @@ func quizPrefill(ctx context.Context, args []string, getenv func(string) string,
 		return 2
 	}
 
-	report := quizprefill.Report{DryRun: opts.DryRun, Series: []quizprefill.SeriesReport{}}
+	report := quizprefill.Report{DryRun: opts.DryRun, Next: opts.Resume.String(), Series: []quizprefill.SeriesReport{}}
 	var runErr error
 	if ctx.Err() == nil {
 		store, err := openQuizPrefillStore(ctx, dsn)

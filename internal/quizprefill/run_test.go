@@ -114,7 +114,7 @@ func (x *fixture) run(t *testing.T, ctx context.Context, opts Options) Report {
 		t.Fatal(err)
 	}
 	for _, s := range r.Series {
-		total := s.Stored + s.Filled + s.Unfinished + s.Failed + s.NotReached
+		total := s.Stored + s.Filled + s.Unfinished + s.Failed + s.Skipped + s.NotReached
 		if s.ToFill != nil {
 			total += *s.ToFill
 		}
@@ -585,5 +585,217 @@ func TestMissingCountsOnlyPastSettledSlots(t *testing.T) {
 				t.Fatalf("missing = %d, want %d", missing, tc.want)
 			}
 		})
+	}
+}
+
+// threeSeries plans two symbols and both intervals, so that a resume position
+// has series before and after it.
+func threeSeries() []predictions.QuizDetail {
+	return []predictions.QuizDetail{
+		question(1, "UPBIT:BTCKRW", "1h"), question(2, "UPBIT:BTCKRW", "1d"), question(3, "BINANCE:BTCUSDT", "4h"),
+	}
+}
+
+// planned lists every window of the plan in the order a run works on them.
+func planned(t *testing.T, details ...predictions.QuizDetail) []Token {
+	t.Helper()
+	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		return bars(q, 0), nil
+	}, details...)
+	f.run(t, context.Background(), options)
+	tokens := make([]Token, len(f.queries))
+	for i, q := range f.queries {
+		tokens[i] = queryToken(q)
+	}
+	return tokens
+}
+
+func queryToken(q chartapi.Query) Token {
+	symbol := "BINANCE:" + q.Symbol
+	if q.Venue == "upbit" {
+		symbol = "UPBIT:BTCKRW"
+	}
+	return Token{Symbol: symbol, Interval: q.Interval, From: q.From}
+}
+
+func parse(t *testing.T, text string) Token {
+	t.Helper()
+	token, err := ParseToken(text)
+	if err != nil {
+		t.Fatalf("token %q: %v", text, err)
+	}
+	return token
+}
+
+func skippedWindows(r Report) (n int) {
+	for _, s := range r.Series {
+		n += s.Skipped
+	}
+	return n
+}
+
+func TestBoundedRunsReachEveryWindowPastUnstoredMinutes(t *testing.T) {
+	want := planned(t, threeSeries()...)
+	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		if q.NoFill {
+			return bars(q, 1), nil // every window keeps one bar unstored
+		}
+		return chartapi.Response{Fill: chartapi.FillOK, WriteMode: "write"}, nil
+	}, threeSeries()...)
+	opts := options
+	opts.MaxWindows = 1
+	var reached []Token
+	for {
+		f.queries = nil
+		r := f.run(t, context.Background(), opts)
+		if len(f.queries) != 3 || f.queries[1].NoFill || r.Failed() || r.Stopped != "max_windows" || skippedWindows(r) != len(reached) {
+			t.Fatalf("run %d = %+v, requests = %+v", len(reached), r, f.queries)
+		}
+		reached = append(reached, queryToken(f.queries[1]))
+		if r.Next == "" {
+			break
+		}
+		if len(reached) >= len(want) {
+			t.Fatalf("still going after %d windows: next = %q", len(reached), r.Next)
+		}
+		opts.Resume = parse(t, r.Next)
+	}
+	if len(want) < 4 || !slices.Equal(reached, want) {
+		t.Fatalf("reached %v, want %v", reached, want)
+	}
+}
+
+func TestNextNamesTheFirstFailingWindow(t *testing.T) {
+	want := planned(t, threeSeries()...)
+	// Window 0 fails alone, 1 is stored, 2, 3 and 4 fail in a row.
+	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		if i := slices.Index(want, queryToken(q)); i == 0 || i > 1 {
+			return chartapi.Response{}, errors.New("private probe error")
+		}
+		return bars(q, 0), nil
+	}, threeSeries()...)
+	r := f.run(t, context.Background(), options)
+	if r.Stopped != "failures" || r.Next != want[2].String() {
+		t.Fatalf("report = %+v, want next %s", r, want[2])
+	}
+	opts := options
+	opts.Resume = parse(t, r.Next)
+	f.queries = nil
+	r = f.run(t, context.Background(), opts)
+	if r.Stopped != "failures" || r.Next != want[2].String() || skippedWindows(r) != 2 || queryToken(f.queries[0]) != want[2] {
+		t.Fatalf("resumed = %+v", r)
+	}
+}
+
+func TestNextNamesTheWindowBeingWorkedOnAtCancel(t *testing.T) {
+	want := planned(t, threeSeries()...)
+	secondSeries := slices.IndexFunc(want, func(w Token) bool { return w.Symbol == "UPBIT:BTCKRW" })
+	// Inside a series, and on the first window after a series boundary.
+	for _, at := range []int{1, secondSeries} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+			if queryToken(q) != want[at] {
+				return bars(q, 0), nil
+			}
+			if q.NoFill {
+				return bars(q, 1), nil
+			}
+			cancel()
+			return chartapi.Response{Fill: chartapi.FillOK}, nil
+		}, threeSeries()...)
+		r := f.run(t, ctx, options)
+		if r.Stopped != "cancelled" || r.Next != want[at].String() {
+			t.Fatalf("report = %+v, want next %s", r, want[at])
+		}
+		// Cancel between windows: the next one is the first not finished with.
+		ctx, cancel = context.WithCancel(context.Background())
+		defer cancel()
+		f = newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+			if q.NoFill && queryToken(q) != want[at-1] {
+				return bars(q, 0), nil
+			}
+			if q.NoFill {
+				return bars(q, 1), nil
+			}
+			return chartapi.Response{Fill: chartapi.FillOK, WriteMode: "write"}, nil
+		}, threeSeries()...)
+		f.runner.Progress = func(string, chartapi.Interval) { cancel() }
+		r = f.run(t, ctx, options)
+		if r.Stopped != "cancelled" || r.Next != want[at-1].String() {
+			t.Fatalf("report = %+v, want next %s", r, want[at-1])
+		}
+	}
+}
+
+func TestCancelBeforeAnyWindowKeepsTheResumeToken(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f := newFixture(t, func(context.Context, chartapi.Query) (chartapi.Response, error) {
+		t.Fatal("asked after cancellation")
+		return chartapi.Response{}, nil
+	})
+	opts := options
+	if r := f.run(t, ctx, opts); r.Stopped != "cancelled" || r.Next != "" {
+		t.Fatalf("report = %+v", r)
+	}
+	opts.Resume = Token{Symbol: "UPBIT:BTCKRW", Interval: chartapi.Interval1m, From: cutoff.Truncate(24 * time.Hour)}
+	if r := f.run(t, ctx, opts); r.Stopped != "cancelled" || r.Next != opts.Resume.String() {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
+// New questions change the plan, so a token may name a window that left it.
+func TestResumeAtAWindowThatLeftThePlan(t *testing.T) {
+	want := planned(t, threeSeries()...)
+	first := func(symbol string, interval chartapi.Interval) int {
+		return slices.IndexFunc(want, func(w Token) bool { return w.Symbol == symbol && w.Interval == interval })
+	}
+	upbit := first("UPBIT:BTCKRW", chartapi.Interval1m)
+	daily := first("UPBIT:BTCKRW", chartapi.Interval1d)
+	moved := want[upbit+2]
+	moved.From = moved.From.Add(time.Hour)
+	for _, tc := range []struct {
+		name  string
+		token Token
+		start int
+	}{
+		{"window start moved", moved, upbit + 2},
+		{"series not planned", Token{Symbol: "BINANCE:ETHUSDT", Interval: chartapi.Interval1m, From: cutoff}, daily},
+		{"older than its series", Token{Symbol: "BINANCE:BTCUSDT", Interval: chartapi.Interval1m, From: time.Unix(0, 0).UTC()}, daily},
+		{"past the last series", Token{Symbol: "UPBIT:ETHKRW", Interval: chartapi.Interval1m, From: cutoff}, len(want)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				return bars(q, 0), nil
+			}, threeSeries()...)
+			opts := options
+			opts.Resume = parse(t, tc.token.String())
+			r := f.run(t, context.Background(), opts)
+			if r.Stopped != "" || r.Next != "" || skippedWindows(r) != tc.start || len(f.queries) != len(want)-tc.start {
+				t.Fatalf("report = %+v, requests = %d, want start %d", r, len(f.queries), tc.start)
+			}
+			if len(f.queries) != 0 && queryToken(f.queries[0]) != want[tc.start] {
+				t.Fatalf("started at %v, want %v", queryToken(f.queries[0]), want[tc.start])
+			}
+		})
+	}
+}
+
+func TestParseToken(t *testing.T) {
+	const text = "UPBIT:BTCKRW/1m/2026-05-20T00:00:00Z"
+	want := Token{Symbol: "UPBIT:BTCKRW", Interval: chartapi.Interval1m, From: time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC)}
+	if got := parse(t, text); got != want || got.String() != text {
+		t.Fatalf("token = %+v", got)
+	}
+	for _, bad := range []string{
+		"", "next", "UPBIT:BTCKRW", "UPBIT:BTCKRW/1m", text + "/x", " " + text,
+		"NASDAQ:AAPL/1m/2026-05-20T00:00:00Z", "/1m/2026-05-20T00:00:00Z",
+		"UPBIT:BTCKRW/1h/2026-05-20T00:00:00Z", "UPBIT:BTCKRW/1m/2026-05-20",
+		"UPBIT:BTCKRW/1m/2026-05-20T00:00:00+09:00", "UPBIT:BTCKRW/1m/2026-05-20T00:00:00.5Z",
+	} {
+		if got, err := ParseToken(bad); err == nil {
+			t.Errorf("%q was read as %+v", bad, got)
+		}
 	}
 }

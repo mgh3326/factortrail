@@ -17,6 +17,8 @@ type Options struct {
 	DryRun     bool
 	Pause      time.Duration
 	MaxWindows int
+	// Resume is the window to start at; the zero Token starts at the first.
+	Resume Token
 }
 
 type Runner struct {
@@ -29,12 +31,15 @@ type Runner struct {
 }
 
 type Report struct {
-	DryRun           bool           `json:"dry_run"`
-	Questions        int            `json:"questions"`
-	SkippedQuestions int            `json:"skipped_questions"`
-	Truncated        bool           `json:"truncated"`
-	Stopped          string         `json:"stopped"`
-	Series           []SeriesReport `json:"series"`
+	DryRun           bool   `json:"dry_run"`
+	Questions        int    `json:"questions"`
+	SkippedQuestions int    `json:"skipped_questions"`
+	Truncated        bool   `json:"truncated"`
+	Stopped          string `json:"stopped"`
+	// Next is the token of the first window a stopped run has not finished
+	// with, and empty once the run went through everything.
+	Next   string         `json:"next"`
+	Series []SeriesReport `json:"series"`
 }
 
 type SeriesReport struct {
@@ -46,6 +51,7 @@ type SeriesReport struct {
 	Filled     int               `json:"filled"`
 	Unfinished int               `json:"unfinished"`
 	Failed     int               `json:"failed"`
+	Skipped    int               `json:"skipped"` // before the resume token
 	NotReached int               `json:"not_reached"`
 	Inserted   int               `json:"inserted"`
 	Unstored   int               `json:"unstored"`
@@ -76,7 +82,8 @@ const (
 )
 
 func (r Runner) Run(ctx context.Context, opts Options) (report Report, err error) {
-	report = Report{DryRun: opts.DryRun, Series: []SeriesReport{}}
+	// Until a window is worked on, the run goes on from where it was asked to.
+	report = Report{DryRun: opts.DryRun, Next: opts.Resume.String(), Series: []SeriesReport{}}
 	defer func() {
 		if ctx.Err() != nil {
 			report.Stopped = "cancelled"
@@ -90,8 +97,14 @@ func (r Runner) Run(ctx context.Context, opts Options) (report Report, err error
 		}
 		return report, ErrQuestions
 	}
-	for _, p := range plan {
-		s := SeriesReport{Symbol: p.key.symbol, Interval: p.key.interval, Windows: len(p.windows), NotReached: len(p.windows)}
+	for i := range plan {
+		p := &plan[i]
+		s := SeriesReport{Symbol: p.key.symbol, Interval: p.key.interval, Windows: len(p.windows)}
+		for s.Skipped < len(p.windows) && compareTokens(p.token(s.Skipped), opts.Resume) < 0 {
+			s.Skipped++
+		}
+		p.windows = p.windows[s.Skipped:]
+		s.NotReached = len(p.windows)
 		if opts.DryRun {
 			s.ToFill = new(int)
 		}
@@ -99,10 +112,13 @@ func (r Runner) Run(ctx context.Context, opts Options) (report Report, err error
 	}
 
 	filling, consecutiveFailures := 0, 0
+	failingSince := ""
 	for i, p := range plan {
 		s := &report.Series[i]
-		for _, w := range p.windows {
+		for j, w := range p.windows {
+			here := p.token(j).String()
 			if ctx.Err() != nil {
+				report.Next = here
 				return report, nil
 			}
 			q := chartapi.Query{Market: p.key.series.Market, Venue: p.key.series.Venue,
@@ -119,6 +135,7 @@ func (r Runner) Run(ctx context.Context, opts Options) (report Report, err error
 				}
 			}
 			if ctx.Err() != nil {
+				report.Next = here
 				return report, nil
 			}
 			if result != skipSeries {
@@ -136,9 +153,12 @@ func (r Runner) Run(ctx context.Context, opts Options) (report Report, err error
 					s.Failed++
 				}
 				if result == windowFailed {
+					if consecutiveFailures == 0 {
+						failingSince = here
+					}
 					consecutiveFailures++
 					if consecutiveFailures == 3 {
-						report.Stopped = "failures"
+						report.Stopped, report.Next = "failures", failingSince
 						return report, nil
 					}
 				} else {
@@ -146,7 +166,7 @@ func (r Runner) Run(ctx context.Context, opts Options) (report Report, err error
 				}
 			}
 			if attempted && filling == opts.MaxWindows {
-				report.Stopped = "max_windows"
+				report.Stopped, report.Next = "max_windows", tokenAfter(plan, i, j)
 				return report, nil
 			}
 			if result == skipSeries {
@@ -154,6 +174,7 @@ func (r Runner) Run(ctx context.Context, opts Options) (report Report, err error
 			}
 		}
 	}
+	report.Next = ""
 	return report, nil
 }
 
