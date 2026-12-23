@@ -19,10 +19,14 @@
   const BACKOFF = [10000, 20000, 40000, 60000]; // and after each one that did not
   const QUIET_ENDS = 2; // answers in a row with no gain and nothing to wait for
   const IDLE_ENDS = 10; // answers in a row with no gain
+  const FAILED_ENDS = 5; // requests in a row without a usable answer
   const LOADING = '차트를 불러오는 중입니다.';
   const FILLING = '빠진 봉을 받아 오는 중입니다.';
   const FAILED = '차트를 불러오지 못했습니다.';
+  const FILL_FAILED = '빠진 봉을 받지 못했습니다.';
   const STALE = '문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.';
+  const CONFLICT = Symbol();
+  const UNAVAILABLE = Symbol();
   const pad = (n) => String(n).padStart(2, '0');
 
   function kst(t, tf) {
@@ -932,7 +936,7 @@
     const noteList = root.querySelector('.quiz-chart-note-list');
     const short = root.querySelector('.quiz-chart-short');
     const shortText = short?.querySelector('p');
-    let phase = 'loading'; // loading, filling, done, short, failed or stale
+    let phase = 'loading'; // loading, filling, done, short, fill-failed, failed or stale
     let notes = []; // under the drawn chart
     let why = []; // there is no chart
     let broken = false; // the last request got no answer
@@ -946,12 +950,13 @@
     let backoff = 0;
     let idle = 0;
     let quiet = 0;
+    let failures = 0;
 
     // show puts the loading state on the page.
     function show() {
       let over = '';
       let again = false;
-      if (!data) {
+      if (!data && phase !== 'fill-failed') {
         if (phase === 'stale') over = STALE;
         else if (phase === 'loading') over = LOADING;
         else if (phase === 'filling' && !broken) over = FILLING;
@@ -972,8 +977,9 @@
           return p;
         }));
       }
-      short.hidden = phase !== 'short';
+      short.hidden = phase !== 'short' && phase !== 'fill-failed';
       if (phase === 'short') shortText.textContent = '빠진 봉이 ' + missingBars + '개 남았습니다.';
+      if (phase === 'fill-failed') shortText.textContent = FILL_FAILED;
       notesArea.hidden = !lines.length && short.hidden;
       const state = data ? 'drawn' : phase === 'loading' || phase === 'filling' ? 'waiting' : 'none';
       if (state !== root.quizChartState) {
@@ -1004,19 +1010,22 @@
       abort = window.AbortController ? new window.AbortController() : null;
       fetch(url + (fill ? '&fill=1' : ''), {credentials: 'same-origin', headers: {Accept: 'application/json'}, signal: abort?.signal})
         .then((response) => {
-          if (response.status === 409) return null;
+          if (response.redirected || [401, 403, 404].includes(response.status)) throw UNAVAILABLE;
+          if (response.status === 409) return CONFLICT;
           if (!response.ok) throw new Error('chart ' + response.status);
           return response.json();
         })
         .then((reply) => {
           if (mine !== turn) return;
           flying = null;
-          if (reply) answered(reply, fill);
-          else settle('stale');
-        }, () => {
+          if (reply === CONFLICT) return settle('stale');
+          if (typeof reply?.missing !== 'boolean' || !Number.isInteger(reply.missing_bars) ||
+              (reply.chart !== null && !Array.isArray(reply.chart?.bars))) return unanswered(fill);
+          answered(reply, fill);
+        }, (error) => {
           if (mine !== turn) return;
           flying = null;
-          unanswered(fill);
+          unanswered(fill, error === UNAVAILABLE);
         });
     }
     function resume() {
@@ -1036,14 +1045,14 @@
     function answered(reply, fill) {
       const before = okBars();
       broken = false;
+      failures = 0;
       // A fill whose reads failed also counts bars that are already drawn.
-      missingBars = Math.min(missingBars, reply.missing_bars);
-      if (reply.chart) {
-        draw(reply.chart);
-        notes = reply.notes || [];
-      } else {
-        why = reply.notes || [];
+      if (reply.missing_bars <= missingBars) {
+        if (reply.chart) notes = reply.notes || [];
+        else why = reply.notes || [];
       }
+      missingBars = Math.min(missingBars, reply.missing_bars);
+      if (reply.chart) draw(reply.chart);
       if (!reply.missing) return settle('done');
       if (!fill) return refill();
       if (reply.gained || okBars() > before) {
@@ -1057,18 +1066,17 @@
       }
       settle('filling');
     }
-    // A request with no answer says nothing about the bars: a fill asks again
-    // later, a first read waits for the reader.
-    function unanswered(fill) {
+    function unanswered(fill, terminal = false) {
       broken = true;
       if (!fill) return settle('failed');
+      if (terminal || ++failures >= FAILED_ENDS) return settle('fill-failed');
       quiet = 0;
       later(nextBackoff());
       settle('filling');
     }
     function refill() {
       stop();
-      backoff = idle = quiet = 0;
+      backoff = idle = quiet = failures = 0;
       broken = false;
       settle('filling');
       send(true);
