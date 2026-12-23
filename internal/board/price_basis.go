@@ -76,6 +76,9 @@ func priceSessionName(code string) string {
 // minuteSessionName names the session of a minute price that carries a venue
 // and a time but no session code.
 func minuteSessionName(market, venue string, at time.Time) string {
+	if market == "us" && usDayMarketAt(at) {
+		return priceSessionName("US_DAY")
+	}
 	nxt := venue == "NXT" || venue == "NTX"
 	switch currentSessionAt(market, at) {
 	case "KRX 정규장":
@@ -102,6 +105,26 @@ func minuteSessionName(market, venue string, at time.Time) string {
 		return "상시 거래"
 	}
 	return "세션 미확인"
+}
+
+// usDayMarketAt reports whether an ET time is in the US day market: 20:00 to
+// 04:00 ET on a day whose ET trading day is Monday to Friday. From 20:00 the
+// trading day is the next day, so Friday 20:00 to Sunday 20:00 is not a day
+// market.
+func usDayMarketAt(at time.Time) bool {
+	if at.IsZero() {
+		return false
+	}
+	local := at.In(etLoc)
+	hour := local.Hour()
+	if hour >= 4 && hour < 20 {
+		return false
+	}
+	day := local.Weekday()
+	if hour >= 20 {
+		day = (day + 1) % 7
+	}
+	return day != time.Saturday && day != time.Sunday
 }
 
 // tradingDay is the exchange's own date of a market time: the KST day for KR
