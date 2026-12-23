@@ -166,7 +166,7 @@ jobs:
     env:
       BOARD_TEST_BROWSER_REQUIRED: "1"
       # TestBrowserTestsAreSelectedByCI keeps this list equal to the callers of testBrowser.
-      BOARD_BROWSER_TESTS: TestBinanceChartDrawsSpotKlines TestChartIndicatorRendererGuides TestTopDownPracticeAtPhoneWidth TestJournalLiveRiskPreviewInBrowser TestJournalSetupAnalysisAtPhoneWidth TestPracticePriceOverlaysHideAndRestore TestPracticeFreeAnchorAtChartEdge TestQuizQuestionPageInBrowser TestZoneRecordPagesFitPhoneAndDesktop
+      BOARD_BROWSER_TESTS: TestBinanceChartDrawsSpotKlines TestChartIndicatorRendererGuides TestChartVolumeRendererGapsAndForming TestTopDownPracticeAtPhoneWidth TestJournalLiveRiskPreviewInBrowser TestJournalSetupAnalysisAtPhoneWidth TestPracticePriceOverlaysHideAndRestore TestPracticeFreeAnchorAtChartEdge TestQuizQuestionPageInBrowser TestZoneRecordPagesFitPhoneAndDesktop
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

@@ -1183,6 +1183,28 @@
       return { section, meta };
     }
 
+    // Split the volume average into contiguous runs so Lightweight Charts
+    // cannot bridge a slot that has no average, even after whitespace is
+    // filtered out of the line series.
+    function averageRuns(points) {
+      const values = new Map(points.map((v) => [v.time, v]));
+      const runs = [];
+      let run = null;
+      for (const time of byTime.keys()) {
+        const point = values.get(time);
+        if (point && point.value != null) {
+          if (!run) {
+            run = [];
+            runs.push(run);
+          }
+          run.push({ time, value: point.value });
+        } else {
+          run = null;
+        }
+      }
+      return runs;
+    }
+
     function drawPanes() {
       if (!paneHolder || !paneToggle.checked) return;
       const panes = data.panes || [];
@@ -1250,12 +1272,59 @@
               borderUpColor: seriesColors[0], borderDownColor: seriesColors[0],
               lastValueVisible: false, priceLineVisible: false,
             });
+            p.formingMarks = [];
+            const formingView = {
+              zOrder: () => 'top',
+              renderer: () => ({
+                draw(target) {
+                  if (!p.formingMarks.length) return;
+                  target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: px, verticalPixelRatio: py }) => {
+                    const scale = p.chart.timeScale();
+                    const spacing = scale.options().barSpacing;
+                    // When the bar has room, the candlestick already draws a
+                    // hollow body. At dense phone fit the candlestick fills solid,
+                    // so cap the forming bar with a wider shape instead.
+                    if (spacing > 2) return;
+                    ctx.save();
+                    ctx.fillStyle = seriesColors[0];
+                    for (const mark of p.formingMarks) {
+                      const x = scale.timeToCoordinate(mark.time);
+                      const y = p.forming.priceToCoordinate(mark.value);
+                      if (x == null || y == null) continue;
+                      const centre = Math.round(x * px);
+                      const half = Math.max(2, spacing / 2) * px;
+                      const top = Math.round(y * py);
+                      const cap = Math.max(2, Math.round(3 * py));
+                      ctx.beginPath();
+                      ctx.moveTo(centre, top - cap);
+                      ctx.lineTo(centre - half, top);
+                      ctx.lineTo(centre + half, top);
+                      ctx.closePath();
+                      ctx.fill();
+                    }
+                    ctx.restore();
+                  });
+                },
+              }),
+            };
+            p.formingPrimitive = {
+              attached(params) { p.formingRequest = params.requestUpdate; },
+              detached() { p.formingRequest = null; },
+              updateAllViews() {},
+              paneViews() { return [formingView]; },
+            };
+            p.forming.attachPrimitive(p.formingPrimitive);
           }
           p.chart.timeScale().subscribeVisibleLogicalRangeChange((next) => linkRange(p.chart, next));
           p.chart.subscribeCrosshairMove((param) => linkCrosshair(p.chart, param.time));
         }
         p.axis.setData(data.bars.map((b) => ({ time: b.t })));
-        while (p.series.length > sourceSeries.length) p.chart.removeSeries(p.series.pop().handle);
+        const dropSeries = (entry) => {
+          for (const handle of entry.handles || [entry.handle]) {
+            if (handle) p.chart.removeSeries(handle);
+          }
+        };
+        while (p.series.length > sourceSeries.length) dropSeries(p.series.pop());
         for (const [i, s] of sourceSeries.entries()) {
           const options = {
             color: seriesColors[i % seriesColors.length], lastValueVisible: false, priceLineVisible: false,
@@ -1263,20 +1332,29 @@
           };
           const isFlow = pane.id === 'investors' || pane.id === 'market-flow' || pane.id === 'program';
           const isAverage = isVolume && i === 1;
-          const handle = p.series[i]?.handle || (isAverage
-            ? p.chart.addLineSeries({ ...options, lineWidth: 1 })
-            : isFlow
+          const points = s.points.filter((v) => v.value != null && byTime.has(v.time));
+          if (isAverage) {
+            if (p.series[i]) dropSeries(p.series[i]);
+            const runs = averageRuns(s.points);
+            const handles = runs.map((run) => {
+              const segment = p.chart.addLineSeries({ ...options, lineWidth: 1 });
+              segment.setData(run);
+              return segment;
+            });
+            p.series[i] = { name: s.name, handle: handles[0] || null, handles, points, byTime: new Map(points.map((v) => [v.time, v])) };
+            continue;
+          }
+          const handle = p.series[i]?.handle || (isFlow
             ? p.chart.addLineSeries({ ...options, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 3 })
             : p.chart.addHistogramSeries(options));
-          const points = s.points.filter((v) => v.value != null && byTime.has(v.time));
-          if (isVolume && !isAverage) {
-            p.forming.setData(points.filter((v) => v.forming).map((v) => ({
+          if (isVolume) {
+            const forming = points.filter((v) => v.forming);
+            p.forming.setData(forming.map((v) => ({
               time: v.time, open: 0, low: 0, close: v.value, high: v.value,
             })));
+            p.formingMarks = forming;
+            if (p.formingRequest) p.formingRequest();
             handle.setData(points.filter((v) => !v.forming).map((v) => v.badge ? { ...v, color: c.miss } : v));
-          } else if (isAverage) {
-            handle.setData(s.points.filter((v) => byTime.has(v.time)).map((v) =>
-              v.value == null ? { time: v.time } : v));
           } else {
             handle.setData(points);
           }

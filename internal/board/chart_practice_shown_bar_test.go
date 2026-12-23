@@ -182,6 +182,9 @@ func TestPracticeActionsUseTheShownBar(t *testing.T) {
 			for key, values := range tc.form {
 				form[key] = values
 			}
+			if tc.name == "liquidity sweep" {
+				form.Set("liquidity_fingerprint", liquidityFormFingerprint(t, page))
+			}
 
 			before := stores.state()
 			// The second cutoff falls inside the late bar, so the read returns

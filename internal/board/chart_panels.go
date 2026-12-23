@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"time"
 
@@ -106,6 +107,18 @@ func paneNumber(raw any) *float64 {
 		return nil
 	}
 	return &n
+}
+
+func volumeDecimal(b chartBar) (*big.Rat, bool) {
+	text := b.VolumeS
+	if text == "" && b.Volume != nil {
+		text = strconv.FormatFloat(*b.Volume, 'f', -1, 64)
+	}
+	if text == "" {
+		return nil, false
+	}
+	value, ok := new(big.Rat).SetString(text)
+	return value, ok
 }
 
 func panelBarClose(start, end time.Time, step time.Duration) time.Time {

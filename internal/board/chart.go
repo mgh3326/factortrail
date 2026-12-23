@@ -49,6 +49,9 @@ type chartView struct {
 	Err           string
 	// Backward navigation only needs the displayed bars, without indicator history.
 	practiceSearch bool
+	// freshChart bypasses the shared chart cache for a practice submission that
+	// must recompute its plan from current bars.
+	freshChart bool
 	// Data is what the browser draws; nil when no bar could be read.
 	Data         *chartData
 	DataURL      string
@@ -779,7 +782,8 @@ func chartBarFromSeries(q chartseries.Request, previous *chartseries.Bar, b char
 	bar := chartBar{At: b.At, End: b.End, Received: b.Received,
 		Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
 		OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close, VolumeS: b.Volume,
-		Follows: previous != nil && chartseries.Consecutive(q, *previous, b)}
+		NoTradeGap: b.NoTradeGap,
+		Follows:    previous != nil && chartseries.Consecutive(q, *previous, b)}
 	if !bar.Known {
 		bar.UnknownReason = "missing_data"
 	}
@@ -877,7 +881,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	}
 	var held chartRead
 	var err error
-	if s.reads == nil || view.practiceSearch {
+	if s.reads == nil || view.practiceSearch || view.freshChart {
 		held, err = load(ctx)
 	} else {
 		key := chartKey{mk, symbol, tf, q.Session, from, until}

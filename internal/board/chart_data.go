@@ -241,7 +241,7 @@ func buildChartData(v *chartView, in chartInput) {
 	// Bars and the slots the 5/5 scale window reads.
 	panelKey := fnv.New64a()
 	volume := chartPane{ID: "volume", Name: "거래량", Source: v.Source}
-	var volumeWindow [20]float64
+	var volumeWindow [20]*big.Rat
 	volumeCount := 0
 	confirmBars := make(map[time.Time]int64)
 	byslot := make(map[int]chartBar, len(bars))
@@ -263,17 +263,37 @@ func buildChartData(v *chartView, in chartInput) {
 			if !b.Partial && !closeAt.After(now) {
 				confirmBars[closeAt.UTC()] = point.Time
 				if point.Value != nil {
-					volumeWindow[volumeCount%len(volumeWindow)] = *point.Value
+					vol, ok := volumeDecimal(b)
+					slot := volumeCount % len(volumeWindow)
+					volumeWindow[slot] = nil
+					if ok {
+						volumeWindow[slot] = vol
+					}
 					volumeCount++
 					if volumeCount >= len(volumeWindow) {
-						var sum float64
+						sum := new(big.Rat)
+						exact := true
 						for _, value := range volumeWindow {
-							sum += value
+							if value == nil {
+								exact = false
+								break
+							}
+							sum.Add(sum, value)
 						}
-						mean := sum / float64(len(volumeWindow))
-						average.Value = &mean
-						if mean > 0 && *point.Value >= 2*mean {
-							point.Badge = "평균 대비 " + strconv.FormatFloat(*point.Value/mean, 'f', 2, 64) + "배"
+						if exact {
+							meanValue, _ := sum.Float64()
+							mean := meanValue / float64(len(volumeWindow))
+							average.Value = &mean
+							if sum.Sign() > 0 {
+								// Compare volume*20 >= 2*sum in exact decimals so a
+								// fractional volume at the inclusive twice boundary counts.
+								scaled := new(big.Rat).Mul(vol, big.NewRat(int64(len(volumeWindow)), 1))
+								threshold := new(big.Rat).Mul(sum, big.NewRat(2, 1))
+								if scaled.Cmp(threshold) >= 0 {
+									ratio := new(big.Rat).Quo(vol, new(big.Rat).Quo(sum, big.NewRat(int64(len(volumeWindow)), 1)))
+									point.Badge = "평균 대비 " + ratio.FloatString(2) + "배"
+								}
+							}
 						}
 					}
 				}
