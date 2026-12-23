@@ -91,7 +91,7 @@ func (c QuizArchiveChange) validate() error {
 	}
 }
 
-const quizArchiveJoin = `LEFT JOIN LATERAL (
+const quizArchiveJoin = ` LEFT JOIN LATERAL (
 	SELECT e.action, e.reason, e.replaced_by
 	FROM factortrail.quiz_archive_events e WHERE e.question_id = q.id
 	ORDER BY e.created_at DESC, e.id DESC LIMIT 1

@@ -17,6 +17,10 @@ import (
 // boardMemQuiz is the MCP tests' store as the board takes it.
 type boardMemQuiz struct{ *memQuiz }
 
+func (m boardMemQuiz) ListQuizBoardQuestions(ctx context.Context) ([]predictions.QuizSummary, error) {
+	return m.ListQuizQuestions(ctx, predictions.QuizFilter{})
+}
+
 func (boardMemQuiz) RateQuizQuestion(context.Context, predictions.QuizRating) (int64, error) {
 	return 0, nil
 }

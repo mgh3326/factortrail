@@ -82,7 +82,7 @@ func TestMCPMappedQuizWriterCanSaveAndCannotUseOperatorTools(t *testing.T) {
 	t.Cleanup(srv.Close)
 	s := &retroServer{mcp: srv, logs: &bytes.Buffer{}}
 	names := toolNamesOf(t, s)
-	if !slices.Equal(names, []string{"quiz_question_save", "quiz_request_create", "quiz_request_list"}) {
+	if !slices.Equal(names, []string{"quiz_archive", "quiz_question_save", "quiz_request_create", "quiz_request_list"}) {
 		t.Fatalf("writer tools = %v", names)
 	}
 	if _, rpcErr := s.rpc(t, "tools/call", map[string]any{"name": "quiz_reveal", "arguments": idArgs}); rpcErr == nil {

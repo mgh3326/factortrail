@@ -108,6 +108,10 @@ func (r Runner) plan(ctx context.Context, report *Report) ([]seriesPlan, error) 
 		if err != nil {
 			return nil, err
 		}
+		if detail.Archive != nil {
+			report.SkippedQuestions++
+			continue
+		}
 		bounds, ok := board.QuizChartRangeFor(detail.View(), r.Now())
 		if !ok {
 			report.SkippedQuestions++

@@ -15,7 +15,7 @@ type drillFixture struct {
 	questions []predictions.QuizDrillQuestion
 }
 
-func (f drillFixture) ListQuizQuestions(context.Context, predictions.QuizFilter) ([]predictions.QuizSummary, error) {
+func (f drillFixture) ListQuizBoardQuestions(context.Context) ([]predictions.QuizSummary, error) {
 	return nil, nil
 }
 

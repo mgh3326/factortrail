@@ -232,7 +232,7 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.Quiz != nil {
 		writerTools := slices.DeleteFunc(slices.Clone(tools), func(t tool) bool {
 			switch t.name {
-			case "quiz_question_save", "quiz_request_create", "quiz_request_list", "chart_bars_until", "chart_structure_until":
+			case "quiz_archive", "quiz_question_save", "quiz_request_create", "quiz_request_list", "chart_bars_until", "chart_structure_until":
 				return false
 			default:
 				return true

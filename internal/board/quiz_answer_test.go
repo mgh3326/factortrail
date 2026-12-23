@@ -33,7 +33,7 @@ func (s *sheetStore) QuizQuestionByID(context.Context, int64) (predictions.QuizD
 	return d, nil
 }
 
-func (s *sheetStore) ListQuizQuestions(_ context.Context, f predictions.QuizFilter) ([]predictions.QuizSummary, error) {
+func (s *sheetStore) ListQuizBoardQuestions(_ context.Context) ([]predictions.QuizSummary, error) {
 	seen := map[int]bool{}
 	for _, a := range s.detail.Answers {
 		seen[a.ItemSeq] = true
@@ -322,7 +322,7 @@ func TestQuizBoardRevealsAndShowsAnswersWithGrades(t *testing.T) {
 			}
 		}
 	}
-	if list := s.page("/quiz"); !strings.Contains(list, "<strong>공개됨 · 맞음 2/7 · 부분 정답 1 · 틀림 1 · 채점 안 됨 1 · 답 없음 2</strong>") {
+	if list := s.page("/quiz?tab=revealed"); !strings.Contains(list, "<strong>공개됨 · 맞음 2/7 · 부분 정답 1 · 틀림 1 · 채점 안 됨 1 · 답 없음 2</strong>") {
 		t.Errorf("revealed list = %s", list)
 	}
 
