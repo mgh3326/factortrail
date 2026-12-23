@@ -135,16 +135,31 @@ func Window(ctx context.Context, src Source, s Series, step time.Duration, from,
 	return out, err
 }
 
-// window is Window with the response's fill state.
-func window(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillState, error) {
+// FillReport is what the API says its gap fill of one read came to: the fill
+// state, the bars it stored and whether it goes on filling.
+type FillReport struct {
+	State      FillState
+	Inserted   int
+	Continuing bool
+}
+
+// WindowFill is Window that also returns the read's fill report, which is zero
+// when the read failed.
+func WindowFill(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillReport, error) {
+	return window(ctx, src, s, step, from, until)
+}
+
+// window is Window with the response's fill report.
+func window(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillReport, error) {
 	interval, maxSpan, ok := plan(step)
 	if !ok || !from.Before(until) || until.Sub(from) > maxSpan || !from.Truncate(step).Equal(from) || !until.Truncate(step).Equal(until) {
-		return nil, "", ErrInvalid
+		return nil, FillReport{}, ErrInvalid
 	}
 	resp, err := src.Bars(ctx, Query{Market: s.Market, Venue: s.Venue, Symbol: s.Symbol, Interval: interval, From: from, To: until})
 	if err != nil {
-		return nil, "", err
+		return nil, FillReport{}, err
 	}
+	report := FillReport{State: resp.Fill, Inserted: resp.Inserted, Continuing: resp.Continuing}
 	out := make(map[time.Time]Answer, int(until.Sub(from)/step))
 	if interval == Interval1d {
 		byOpen := make(map[time.Time]BarStatus, len(resp.Bars))
@@ -155,7 +170,7 @@ func window(ctx context.Context, src Source, s Series, step time.Duration, from,
 			bs, ok := byOpen[o]
 			out[o] = fromDay(o, step, bs, ok)
 		}
-		return out, resp.Fill, nil
+		return out, report, nil
 	}
 	byMinute := make(map[time.Time]BarStatus, len(resp.Bars))
 	for _, bs := range resp.Bars {
@@ -168,7 +183,7 @@ func window(ctx context.Context, src Source, s Series, step time.Duration, from,
 	for o := from; o.Before(until); o = o.Add(step) {
 		out[o] = fold(o, step, at)
 	}
-	return out, resp.Fill, nil
+	return out, report, nil
 }
 
 // fromDay answers one daily bar directly.
@@ -360,8 +375,8 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 			}
 		}
 		incomplete = append(incomplete, windowIncomplete...)
-		if len(windowIncomplete) > 0 && fillFailed(fill) && !olderThanCount(windowIncomplete, bars, count) {
-			return nil, 0, &FillError{State: fill}
+		if len(windowIncomplete) > 0 && fillFailed(fill.State) && !olderThanCount(windowIncomplete, bars, count) {
+			return nil, 0, &FillError{State: fill.State}
 		}
 		if confirmed {
 			quiet = 0
