@@ -279,17 +279,23 @@ function overlaysDrawn(root) {
   return data.channel.lines.every((l) => lineAt(l.label, l.t2, l.y2)) &&
     data.fib.some((f) => f.levels.every((l) => lineAt(l.title, f.from_t, l.y)));
 }
-function positioningDrawn(root) {
-  if (!root) return false;
-  const freshBar = Date.UTC(2026, 11, 13, 19) / 1000;
-  const staleBar = Date.UTC(2026, 11, 13, 18) / 1000;
-  return [['펀딩 요율 (%)', 0.01], ['미결제약정', 1000]].every(([label, value]) => {
-    const canvas = root.querySelector('.chart-pane-canvas[aria-label="' + label + '"]');
-    const points = histograms.get(canvas);
-    return points?.length === 1 &&
-      points.some((p) => p.time === freshBar && p.value === value) &&
-      !points.some((p) => p.time === staleBar && p.value != null);
-  });
+// Returns null until both histograms are drawn, then '' or the first wrong bar.
+function positioningProblem(root) {
+  // Each row is a 2026-12-13 UTC bar's opening hour and the value drawn on it.
+  // At 16 the older observation is fresh; at 17 it is past its limit.
+  const wants = [
+    ['펀딩 요율 (%)', [[16, 0.04], [17, null], [19, 0.01]]],
+    ['미결제약정', [[16, 900], [17, null], [19, 1000]]],
+  ].map(([label, bars]) => [label, bars,
+    histograms.get(root?.querySelector('.chart-pane-canvas[aria-label="' + label + '"]'))]);
+  if (!wants.every(([, , points]) => points)) return null;
+  for (const [label, bars, points] of wants) {
+    for (const [hour, want] of bars) {
+      const got = points.find((p) => p.time === Date.UTC(2026, 11, 13, hour) / 1000)?.value ?? null;
+      if (got !== want) return label + ' bar ' + hour + ':00Z drew ' + got + ', want ' + want;
+    }
+  }
+  return '';
 }
 let switched = false;
 const probe = setInterval(() => {
@@ -304,11 +310,17 @@ const probe = setInterval(() => {
     }
     return;
   }
+  const positioning = positioningProblem(root);
+  if (positioning) {
+    document.documentElement.dataset.chartProbe = positioning;
+    clearInterval(probe);
+    return;
+  }
   const panes = root.querySelector('.chart-panes')?.textContent || '';
   const ohlc = root.querySelector('.chart-ohlc')?.textContent || '';
   if (!panes.includes('마지막 수신 12-14 04:59 KST') || !panes.includes('수신 12-14 05:29 KST') || !panes.includes('0.02') ||
       !panes.includes('관측 12-14 05:28 KST') || !panes.includes('관측 12-14 05:10 KST') ||
-      !panes.includes('오래된 값') || !positioningDrawn(root) ||
+      !panes.includes('오래된 값') || positioning !== '' ||
       !panes.includes('1,234') || panes.includes('조회 중') || panes.includes('종목 수급') ||
       !ohlc.includes('고 117 저 111 종 116') || !root.querySelector('.chart-fib-toggle') ||
       !overlaysDrawn(root)) return;
@@ -336,7 +348,7 @@ setTimeout(() => {
     '; library=' + !!window.LightweightCharts + '; canvas=' + root?.querySelectorAll('canvas').length +
     '; legend=' + root?.querySelector('.chart-ohlc')?.textContent +
     '; panes=' + root?.querySelector('.chart-panes')?.textContent +
-    '; positioning histograms=' + positioningDrawn(root) +
+    '; positioning histograms=' + positioningProblem(root) +
     '; overlays=' + (drawn.get(root?.querySelector('.chart-canvas'))?.target ?? 'missing') + '; switched=' + switched;
 }, 2500);
 `
@@ -353,13 +365,47 @@ func (f binancePositioningFixture) BinancePositioning(_ context.Context, symbol 
 		return nil, fmt.Errorf("unexpected positioning request for %s: %v / %v", symbol, opens, cutoffs)
 	}
 	liveReceipt := f.now.Add(-time.Minute)
-	historicalReceipt := closeAt.Add(-time.Minute)
-	return []BinancePositioningPoint{
-		{BarTime: opens[last-1].Unix(), Metric: "funding_settlement_rate", Value: "0.0001", Event: historicalReceipt, Received: historicalReceipt},
-		{BarTime: opens[last-1].Unix(), Metric: "open_interest", Value: "1000", Event: historicalReceipt, Received: historicalReceipt},
+	stored := func(metric, value string, event time.Time) BinancePositioningPoint {
+		return BinancePositioningPoint{Metric: metric, Value: value, Event: event, Received: event}
+	}
+	// Each older observation is fresh at the bar closing at closeAt-3h and
+	// past its limit at the next one.
+	observations := []BinancePositioningPoint{
+		stored("funding_settlement_rate", "0.0004", closeAt.Add(-11*time.Hour-time.Minute)),
+		stored("funding_settlement_rate", "0.0001", closeAt.Add(-time.Minute)),
 		{Metric: "funding_settlement_rate", Value: "0.0002", Event: f.now.Add(-2 * time.Minute), Received: liveReceipt},
+		stored("open_interest", "900", closeAt.Add(-3*time.Hour-time.Minute)),
+		stored("open_interest", "1000", closeAt.Add(-time.Minute)),
 		{Metric: "open_interest", Value: "1234", Event: f.now.Add(-20 * time.Minute), Received: liveReceipt},
-	}, nil
+	}
+	limits := []struct {
+		metric string
+		maxAge time.Duration
+	}{
+		{"funding_settlement_rate", BinanceFundingMaxAge},
+		{"open_interest", BinanceOpenInterestMaxAge},
+	}
+	var points []BinancePositioningPoint
+	for i, cutoff := range cutoffs {
+		live := i == last
+		for _, limit := range limits {
+			var latest BinancePositioningPoint
+			for _, o := range observations {
+				if o.Metric == limit.metric && !o.Event.After(cutoff) && !o.Received.After(cutoff) && o.Event.After(latest.Event) {
+					latest = o
+				}
+			}
+			// As in production, only the live slot keeps a stale observation.
+			if latest.Event.IsZero() || !live && cutoff.Sub(latest.Event) > limit.maxAge {
+				continue
+			}
+			if !live {
+				latest.BarTime = opens[i].Unix()
+			}
+			points = append(points, latest)
+		}
+	}
+	return points, nil
 }
 
 func binanceGapFixture(t *testing.T, options ...Option) (http.Handler, time.Time) {
@@ -414,13 +460,29 @@ func TestBinancePositioningResolvesStoredObservations(t *testing.T) {
 	if response.Pending || len(response.Panes) != 2 {
 		t.Fatalf("want two resolved positioning panes: %s", body)
 	}
-	for i, want := range []float64{0.01, 1000} {
+	// Every drawn bar, by its opening time; all other bars must stay empty.
+	drawn := func(hour int, value float64) string { return fmt.Sprintf("12-13 %02d:00=%g", hour, value) }
+	var funding []string
+	for hour := 8; hour <= 16; hour++ {
+		funding = append(funding, drawn(hour, 0.04))
+	}
+	wantBars := [][]string{append(funding, drawn(19, 0.01)), {drawn(16, 900), drawn(19, 1000)}}
+	for i, want := range wantBars {
 		pane := response.Panes[i]
 		if pane.LastReceived == nil || !pane.LastReceived.Equal(now.Truncate(time.Hour).Add(-time.Minute)) ||
 			pane.Live == nil || !pane.Live.Received.Equal(now.Add(-time.Minute)) || pane.Live.Value != []float64{0.02, 1234}[i] ||
-			len(pane.Series) != 1 || len(pane.Series[0].Points) != 1 ||
-			pane.Series[0].Points[0].Value == nil || *pane.Series[0].Points[0].Value != want {
+			len(pane.Series) != 1 {
 			t.Fatalf("unexpected observation: %+v", pane)
+		}
+		var got []string
+		for _, point := range pane.Series[0].Points {
+			if point.Value == nil {
+				t.Fatalf("point without a value: %s", body)
+			}
+			got = append(got, fmt.Sprintf("%s=%g", time.Unix(point.Time, 0).UTC().Format("01-02 15:04"), *point.Value))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("pane %s drew %v, want %v", pane.ID, got, want)
 		}
 	}
 }
