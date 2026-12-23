@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,18 +15,23 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 // The question page at a phone's and a desktop's width, before and after the
 // reveal (hk 10041).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
-	for _, size := range []struct{ width, height int }{{360, 780}, {390, 844}, {1440, 900}} {
+	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1440, 900}} {
 		for name, probe := range map[string]string{"before": quizProbeBefore, "after": quizProbeAfter} {
 			t.Run(strconv.Itoa(size.width)+"/"+name, func(t *testing.T) {
 				store := &sheetStore{detail: quizAllKinds()}
 				if name == "after" {
 					store.detail = revealed(store.detail)
+					store.detail.Answers = []predictions.QuizAnswerRow{{
+						ID: 1, QuestionID: 9, ItemSeq: 3, AnsweredBy: predictions.AnsweredByOperator, CreatedAt: quizCutoff,
+						Answer: json.RawMessage(`{"entry":"103","stop":"96","tp1":"123","tp2":"138","decision":"enter"}`),
+					}}
 				}
 				h, err := New(&fixture{}, WithQuiz(store), WithQuizBars(&quizBarSource{}))
 				if err != nil {
@@ -93,6 +99,15 @@ function layout() {
     expect(parseFloat(getComputedStyle(el).fontSize) >= 16, 'small input ' + el.name);
   }
   expect(one('.quiz-chart-canvas canvas'), 'no chart');
+  const height = WIDTH < 600 ? 188 : WIDTH >= 1000 ? 520 : 360;
+  const expected = document.body.classList.contains('quiz-price-focus') ? 120 : height;
+  expect(one('.quiz-chart-canvas').clientHeight === expected, 'chart height ' + one('.quiz-chart-canvas').clientHeight);
+  for (const el of all('.quiz-prompt, .quiz-line, .quiz-save, .quiz-bar-warning, .quiz-r-box p').filter(shown)) {
+    expect(parseFloat(getComputedStyle(el).fontSize) >= 14, 'small reading text ' + el.className);
+  }
+  for (const el of all('.quiz-axis-tag, .quiz-chart-head, .quiz-bar-values').filter(shown)) {
+    expect(parseFloat(getComputedStyle(el).fontSize) >= (WIDTH >= 1000 ? 13 : 12), 'small chart text ' + el.className);
+  }
 }
 window.addEventListener('load', async () => {
   try {
@@ -125,7 +140,34 @@ for (let i = 1; i <= 7; i++) {
 }
 one('.quiz-step[data-step="3"]').click();
 const entry = one('.quiz-slot[data-seq="3"] input[name="entry"]');
-entry.focus(); entry.value = '92222'; entry.blur();
+const stop = one('.quiz-slot[data-seq="3"] input[name="stop"]');
+const tp1 = one('.quiz-slot[data-seq="3"] input[name="tp1"]');
+const tp2 = one('.quiz-slot[data-seq="3"] input[name="tp2"]');
+entry.focus();
+for (const [input, value] of [[entry, '158500000'], [stop, '153500000'], [tp1, '168500000'], [tp2, '178500000']]) {
+  input.value = value;
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+}
+await wait();
+layout();
+const axis = one('.quiz-axis-labels');
+const label = all('.quiz-axis-tag').find((el) => el.textContent.includes('158,500,000'));
+expect(label, 'nine-digit price absent');
+expect(label.scrollWidth <= label.clientWidth, 'nine-digit price clipped');
+const axisBox = axis.getBoundingClientRect();
+if (WIDTH < 600) expect(axisBox.width <= 100, 'axis width ' + axisBox.width);
+const labels = all('.quiz-axis-tag').map((el) => el.getBoundingClientRect());
+expect(labels.every((box, i) => i === 0 || box.top >= labels[i - 1].bottom), 'price labels overlap');
+if (WIDTH < 600) {
+  for (const sel of ['.quiz-prompt', '.quiz-line', '.quiz-bar']) expect(!shown(one(sel)), 'visible while folded ' + sel);
+}
+stop.focus();
+layout();
+stop.blur();
+entry.value = '92222';
+entry.dispatchEvent(new Event('input', {bubbles: true}));
+entry.focus(); entry.blur();
+layout();
 expect(entry.value === '92,222', 'price shows ' + entry.value);
 scrollTo(0, 200);
 const before = scrollY;
@@ -164,6 +206,14 @@ expect(!dialog.open && document.activeElement === opener, 'cancel did not close 
 const quizProbeAfter = `
 layout();
 expect(all('.quiz-item').length === 7, 'items ' + all('.quiz-item').length);
+expect(all('.quiz-axis-tag').some((el) => el.classList.contains('quiz-axis-mine') && el.textContent.startsWith('내 진입')), 'no saved answer line');
+expect(!one('.quiz-mark-bar'), 'revealed mark button');
+const canvas = one('.quiz-chart-canvas');
+const defined = canvas.getBoundingClientRect();
+for (const type of ['pointerdown', 'pointerup']) {
+  canvas.dispatchEvent(new PointerEvent(type, {clientX: defined.left + 60, clientY: defined.top + 40, isPrimary: true}));
+}
+expect(shown(one('.quiz-bar-info')) && one('.quiz-bar-values').textContent.includes('KST'), 'no tapped bar values');
 for (const item of all('.quiz-item')) {
   const [key, mine] = Array.from(item.querySelectorAll('.quiz-compare > div'), (d) => d.getBoundingClientRect());
   expect(key.right <= mine.left && Math.abs(key.top - mine.top) < 1, 'key and answer are not side by side');

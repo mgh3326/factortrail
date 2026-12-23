@@ -1,13 +1,8 @@
-// Draws the chart of one quiz question (hk 9317) with TradingView Lightweight
-// Charts (vendored, Apache-2.0). The server decides what there is to draw:
-// before the reveal the seed holds bars and public focus; after it, also the cutoff, the
-// numbered spots of the evidence anchors and the plan boxes. The what-if
-// panels (quiz-whatif.js) draw their own box in place of an item's.
+// Draws the bars, live answer prices, and evidence on the question chart.
 (() => {
   'use strict';
   const KST = 9 * 3600;
   const VISIBLE_BARS = 120; // shown at first; older bars are a swipe away
-  const TEXT = '12px sans-serif'; // no chart text is smaller
   const BADGE = 9; // radius of a spot's number
   const DIM = 0.18;
   const LABEL_ROW = 15; // between two rows of evidence labels
@@ -23,7 +18,7 @@
     return md + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes());
   }
 
-  const group = (s) => s.replace(/^(-?\d+)/, (n) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+  const group = (s) => String(s).replace(/^(-?\d+)/, (n) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
 
   function alpha(hex, a) {
     const m = /^#([0-9a-f]{6})$/i.exec(hex);
@@ -56,7 +51,7 @@
       if (x == null && spot.shape !== 'bar' && bars.length && spot.t < bars[0].t) x = 0;
       if (x == null) continue;
       const price = spot.price ? view.y(Number(spot.price)) : null;
-      const shape = { n: spot.n, item: spot.item, shape: spot.shape, kind: spot.kind || '', x, left: x - view.half, right: view.width };
+      const shape = { n: spot.n, item: spot.item, shape: spot.shape, kind: spot.kind || '', x, half: view.half, left: x - view.half, right: view.width };
       let badge;
       if (spot.shape === 'zone') {
         const high = view.y(Number(spot.high));
@@ -79,7 +74,8 @@
         shape.price = price;
         badge = { x, y: shape.y + (shape.above ? -14 : 14) };
       }
-      if (badge.x < -BADGE && spot.shape === 'bar') badge = null; // panned away
+      if (spot.price && !spot.marked) badge = null;
+      if (badge && badge.x < -BADGE && spot.shape === 'bar') badge = null; // panned away
       if (badge) {
         badge.x = Math.min(Math.max(badge.x, BADGE + 1), view.width - BADGE - 1);
         badge.y = Math.min(Math.max(badge.y, BADGE + 1), view.height - BADGE - 1);
@@ -134,31 +130,13 @@
         ctx.fillStyle = alpha(color, strength);
         ctx.fillRect(left, Math.min(a, b), view.width - left, Math.abs(b - a));
       };
-      box(entry, stop, c.up, 0.24);
-      box(entry, tp1, c.hit, 0.24);
-      if (tp2 != null) box(tp1, tp2, c.hit, 0.11);
-      ctx.strokeStyle = c.muted;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(left, entry);
-      ctx.lineTo(view.width, entry);
-      ctx.stroke();
-      const name = plans.length > 1 ? '문항 ' + plan.item + ' · ' : '';
-      ctx.font = TEXT;
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      // The outline keeps a label readable over the bars.
-      ctx.strokeStyle = c.panel;
-      ctx.lineWidth = 3;
-      ctx.lineJoin = 'round';
-      const label = (text, y, color) => {
-        ctx.strokeText(text, view.width - 4, y);
-        ctx.fillStyle = color;
-        ctx.fillText(text, view.width - 4, y);
-      };
-      label(name + '손절', (entry + stop) / 2, c.up);
-      label(name + 'R ' + plan.r + ' · ' + plan.decision, (entry + tp1) / 2, c.hit);
-      if (tp2 != null) label(name + '2차 목표', (tp1 + tp2) / 2, c.hit);
+      if ((entry - stop) * (tp1 - entry) <= 0) {
+        ctx.restore();
+        continue;
+      }
+      box(entry, stop, c.up, 0.14);
+      box(entry, tp1, c.hit, 0.14);
+      if (tp2 != null && (tp2 - tp1) * (tp1 - entry) > 0) box(tp1, tp2, c.hit, 0.08);
       ctx.restore();
     }
   }
@@ -177,6 +155,12 @@
       ctx.moveTo(s.left, s.y);
       ctx.lineTo(s.right, s.y);
       ctx.stroke();
+    } else if (s.price != null && !s.badge) {
+      // Start the price tick past the bar body. Its number is on the axis.
+      ctx.beginPath();
+      ctx.moveTo(s.x + s.half + 1, s.price);
+      ctx.lineTo(s.x + s.half + 7, s.price);
+      ctx.stroke();
     } else {
       // A triangle pointing at the bar.
       const d = s.above ? -1 : 1;
@@ -187,11 +171,6 @@
       ctx.lineTo(s.x - size, s.y + d * size);
       ctx.closePath();
       ctx.fill();
-      if (s.price != null) {
-        ctx.beginPath();
-        ctx.arc(s.x, s.price, chosen ? 5 : 3.5, 0, 2 * Math.PI);
-        ctx.fill();
-      }
     }
   }
 
@@ -227,7 +206,7 @@
       const label = labels.get(s.n);
       if (!label) continue;
       ctx.save();
-      ctx.font = 'bold ' + TEXT;
+      ctx.font = 'bold ' + pane.font;
       const wanted = ctx.measureText?.(label)?.width || label.length * 12;
       const at = placeLabel(s.badge, wanted, pane, taken);
       if (at) {
@@ -265,7 +244,7 @@
       ctx.arc(s.badge.x, s.badge.y, s.n === selected ? BADGE + 2 : BADGE, 0, 2 * Math.PI);
       ctx.fill();
       ctx.fillStyle = c.panel;
-      ctx.font = 'bold ' + TEXT;
+      ctx.font = 'bold ' + pane.font;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(s.n), s.badge.x, s.badge.y + 0.5);
@@ -288,10 +267,13 @@
     ctx.moveTo(left, 0);
     ctx.lineTo(left, view.height);
     ctx.stroke();
-    ctx.font = TEXT;
+    ctx.font = view.font;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
-    ctx.fillText('문제 시점', left - 4, 4);
+    ctx.fillText('문제 시점', Math.max(left - 4, 58), 4);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = c.drawn;
+    ctx.fillText('공개 구간', Math.max(left + 4, 66), 4);
     ctx.restore();
   }
 
@@ -307,7 +289,7 @@
     ctx.strokeStyle = c.muted;
     ctx.fillStyle = c.ink;
     ctx.setLineDash([3, 4]);
-    ctx.font = TEXT;
+    ctx.font = view.font;
     ctx.textAlign = 'right';
     for (const price of focus.prices || []) {
       const y = view.y(Number(price));
@@ -319,6 +301,39 @@
       ctx.fillText('기준가 ' + group(price), view.width - 4, y - 4);
     }
     ctx.restore();
+  }
+
+  // Place labels on the price axis in price order, keeping their rows disjoint.
+  function placeAxisLabels(axis, rows, at, width) {
+    const signature = JSON.stringify([rows, at.height, at.width, width]);
+    if (axis.dataset.layout === signature) return;
+    axis.dataset.layout = signature;
+    axis.style.width = Math.max(0, width - at.width) + 'px';
+    axis.replaceChildren();
+    rows.sort((a, b) => a.coord - b.coord);
+    const tags = rows.map((row) => {
+      const tag = document.createElement('span');
+      tag.className = 'quiz-axis-tag' + (row.mine ? ' quiz-axis-mine' : '');
+      tag.style.setProperty('--label-color', row.color);
+      if (row.dim) tag.style.opacity = DIM;
+      const price = row.evidence ? '' : group(String(row.price).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'));
+      tag.textContent = row.name + (row.edge ? ' ' + row.edge : '') + (price ? ' ' + price : '');
+      axis.append(tag);
+      return tag;
+    });
+    const heights = tags.map((tag) => tag.offsetHeight);
+    const total = heights.reduce((sum, h) => sum + h, 0);
+    let bottom = Math.min(0, at.height - total);
+    const tops = rows.map(({coord}, i) => {
+      const top = Math.max(bottom, coord - heights[i] / 2);
+      bottom = top + heights[i];
+      return top;
+    });
+    bottom = at.height;
+    for (let i = tags.length - 1; i >= 0; i--) {
+      bottom = Math.min(tops[i], bottom - heights[i]);
+      tags[i].style.top = bottom + 'px';
+    }
   }
 
   function init(root) {
@@ -343,24 +358,28 @@
       ink: css('--ink', '#f0f4fa'),
     };
     const phone = Boolean(window.matchMedia && window.matchMedia('(max-width: 599.98px)').matches);
-    // root.quizWhatIf maps an item to the box its what-if panel draws, or to
-    // null while the panel's values make no position.
-    const drawn = () => {
-      const own = root.quizWhatIf || {};
-      return [...plans.filter((p) => !(p.item in own)), ...Object.values(own).filter(Boolean)];
-    };
-    const pricesOf = (anchors, positions) => [...anchors.flatMap((s) => [s.price, s.high]),
-      ...positions.flatMap((p) => [p.entry, p.stop, p.tp1, p.tp2])].filter(Boolean);
-    const prices = [...pricesOf(spots, drawn()), ...items.flatMap((item) => item.focus?.prices || [])];
+    const fontSize = window.matchMedia?.('(min-width: 1000px)').matches ? 13 : 12;
+    const axis = root.querySelector('.quiz-axis-labels');
+    const earlier = root.querySelector('.quiz-earlier');
+    const barInfo = root.querySelector('.quiz-bar-info');
+    const barValues = root.querySelector('.quiz-bar-values');
+    const markButton = root.querySelector('.quiz-mark-bar');
+    const priceFields = [['entry', '진입', c.accent], ['stop', '손절', c.up], ['tp1', '1차', c.drawn], ['tp2', '2차', c.drawn]];
+    const priceLines = (plans, mine = false) => plans.flatMap((plan) => priceFields.map(([key, name, color]) => ({
+      name: mine ? '내 ' + name : name, price: plan[key], color, mine,
+    })).filter(({price}) => price && Number.isFinite(Number(price)) && Number(price) > 0));
+    const prices = [...spots.flatMap((s) => [s.price, s.high]), ...priceLines(plans).map((line) => line.price),
+      ...items.flatMap((item) => item.focus?.prices || [])];
     // The digits the prices need; stored decimals may carry trailing zeros.
     const decimals = Math.min(8, Math.max(0, ...[...data.bars.flatMap((b) => [b.o, b.h, b.l, b.c]), ...prices]
       .map((s) => (s && s.includes('.') ? s.split('.')[1].replace(/0+$/, '').length : 0))));
 
     const chart = LW.createChart(holder, {
       width: holder.clientWidth, height: holder.clientHeight,
-      layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize: phone ? 12 : 13, attributionLogo: false },
+      layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize, attributionLogo: false },
       grid: { vertLines: { color: alpha(c.border, 0.5) }, horzLines: { color: alpha(c.border, 0.5) } },
-      rightPriceScale: { borderColor: c.border },
+      rightPriceScale: { borderColor: c.border, minimumWidth: phone ? 100 : 116, scaleMargins: {top: 0, bottom: 0} },
+      handleScale: {axisPressedMouseMove: {price: false, time: true}},
       timeScale: {
         borderColor: c.border, timeVisible: data.tf !== '1d', secondsVisible: false,
         tickMarkFormatter: (t) => kst(t, data.tf),
@@ -369,27 +388,27 @@
       // On a phone a vertical swipe stays the page's; a pinch zooms the chart.
       ...(phone ? { handleScroll: { horzTouchDrag: true, vertTouchDrag: false } } : {}),
     });
-    // Every spot and plan price stays on screen, reached by a bar or not.
+    // The visible candles define the range, with 3.5% of their span on each side.
     const autoscale = (original) => {
       const info = original();
-      const positions = drawn().filter((p) => selectedItem == null || p.item === selectedItem);
-      const values = [...pricesOf(activeSpots(), positions), ...(focus?.prices || [])].map(Number);
-      if (info?.priceRange && values.length) {
-        info.priceRange.minValue = Math.min(info.priceRange.minValue, ...values);
-        info.priceRange.maxValue = Math.max(info.priceRange.maxValue, ...values);
+      if (info?.priceRange) {
+        const {minValue, maxValue} = info.priceRange;
+        const padding = ((maxValue - minValue) || maxValue * 0.01 || 1) * 0.035;
+        info.priceRange = {minValue: minValue - padding, maxValue: maxValue + padding};
       }
       return info;
     };
     const candles = chart.addCandlestickSeries({
       upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
       lastValueVisible: false, priceLineVisible: false,
-      priceFormat: { type: 'custom', minMove: Math.pow(10, -decimals), formatter: (p) => group(p.toFixed(decimals)) },
+      priceFormat: { type: 'custom', minMove: Math.pow(10, -decimals), formatter: (p) => group(p.toFixed(Math.min(decimals, Math.max(0, 12 - Math.trunc(p).toString().length)))).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') },
       autoscaleInfoProvider: autoscale,
     });
     candles.setData(data.bars.map((b) => (b.s === 'ok' ? { time: b.t, open: +b.o, high: +b.h, low: +b.l, close: +b.c } : { time: b.t })));
 
     let selected = null;
     let redraw = () => {};
+    let tappedBar = null;
     const view = () => {
       const scale = chart.timeScale();
       return {
@@ -398,6 +417,7 @@
         width: scale.width(),
         height: holder.clientHeight - scale.height(),
         half: Math.max(scale.options().barSpacing, 2) / 2,
+        font: fontSize + 'px sans-serif',
       };
     };
     const list = root.querySelector('.quiz-cards');
@@ -405,6 +425,43 @@
     const labels = new Map(cards.map((card) => [
       Number(card.dataset.spot), card.querySelector('.quiz-card-label')?.textContent,
     ]));
+    const matching = (plans) => plans.filter((p) => selectedItem == null || p.item === selectedItem);
+    function drawPrices(ctx, at) {
+      const key = priceLines(matching(plans));
+      const mine = priceLines(matching(data.mine || []), true);
+      const live = priceLines(root.quizLivePlan ? [root.quizLivePlan] : []);
+      const stops = (root.quizOtherStops || []).map(({seq, price}) => ({name: seq + '번 손절', price, color: c.up, mine: true}));
+      const evidence = activeSpots().filter((s) => s.price && at.x(s.t) != null).map((s) => ({
+        name: String(s.n), price: s.price, color: spotColor(s, c), evidence: true, dim: selected != null && selected !== s.n,
+      }));
+      const rows = [];
+      for (const line of [...mine, ...live, ...key, ...stops, ...evidence]) {
+        const y = at.y(Number(line.price));
+        if (y == null || !Number.isFinite(y)) continue;
+        const edge = y < 0 ? '↑' : y >= at.height ? '↓' : '';
+        const coord = Math.max(0.5, Math.min(at.height - 0.5, y));
+        if (!line.evidence) {
+          ctx.save();
+          ctx.strokeStyle = line.color;
+          ctx.globalAlpha = line.mine ? 0.45 : 0.9;
+          ctx.setLineDash(line.mine ? [3, 4] : [5, 3]);
+          ctx.beginPath();
+          ctx.moveTo(0, coord);
+          ctx.lineTo(at.width, coord);
+          ctx.stroke();
+          ctx.restore();
+        }
+        rows.push({...line, coord, edge});
+      }
+      if (axis) placeAxisLabels(axis, rows, at, holder.clientWidth);
+    }
+    function paintBar(ctx, at) {
+      const x = tappedBar ? at.x(tappedBar.t) : null;
+      if (x == null) return;
+      ctx.fillStyle = alpha(c.accent, 0.14);
+      ctx.fillRect(x - at.half, 0, at.half * 2, at.height);
+    }
+
     const layer = {
       zOrder: () => 'top',
       renderer: () => ({
@@ -413,12 +470,13 @@
             const at = view();
             const chosen = spots.find((s) => s.n === selected);
             paintFocus(ctx, focus, focusBars, at, c);
-            const positions = drawn().filter((p) => selectedItem == null || p.item === selectedItem);
-            paintPlans(ctx, positions, chosen ? chosen.item : null, at, c);
+            paintPlans(ctx, matching(plans), chosen ? chosen.item : null, at, c);
+            paintBar(ctx, at);
+            drawPrices(ctx, at);
             if (data.cutoff_t) paintCutoff(ctx, data.cutoff_t, at, c);
             paintSpots(ctx, shapesOf(activeSpots(), data.bars, at), selected, c, selectedItem == null ? null : labels, at);
             // Before the reveal, the bars the answer sheet has picked.
-            paintSpots(ctx, shapesOf(root.quizMarks || [], data.bars, at), null, c);
+            paintSpots(ctx, shapesOf(root.quizMarks || [], data.bars, at), null, c, null, at);
           });
         },
       }),
@@ -431,9 +489,16 @@
     });
 
     root.quizRedraw = () => {
-      candles.applyOptions?.({ autoscaleInfoProvider: autoscale }); // rescale to the new prices
+      if (markButton && tappedBar) {
+        const action = root.quizBarAction?.(tappedBar);
+        markButton.hidden = !action;
+        if (action) markButton.textContent = action;
+      }
       redraw();
     };
+    markButton?.addEventListener('click', () => {
+      if (tappedBar) root.onQuizMark?.(tappedBar);
+    });
 
     const buttons = Array.from(root.querySelectorAll('.quiz-focus-item'));
     function selectItem(seq) {
@@ -442,11 +507,11 @@
       focusBars = focus ? data.bars.filter((b) => b.t >= focus.first && b.t <= focus.last) : [];
       for (const button of buttons) button.setAttribute('aria-pressed', String(Number(button.dataset.item) === seq));
       if (seq == null) return;
-      root.onQuizFocus?.(seq); // the answer sheet (quiz-answer.js) stops picking
+      root.onQuizFocus?.(seq);
       const slotsOf = (times) => times.map((t) => data.bars.findIndex((b) => b.t === t)).filter((i) => i >= 0);
       const starts = slotsOf(plans.filter((p) => p.item === seq).map((p) => p.from_t));
       const indices = [...slotsOf([...focusBars, ...activeSpots()].map((point) => point.t)), ...starts];
-      let range = {from: -1, to: data.bars.length};
+      let range = initialRange();
       if (indices.length) {
         const beside = focus ? 1 : CONTEXT;
         range = {
@@ -454,7 +519,7 @@
           to: Math.max(Math.max(...indices) + beside, ...starts.map((i) => i + PLAN_MARGIN)),
         };
       }
-      chart.timeScale().setVisibleLogicalRange(range);
+      setRange(range);
     }
     for (const button of buttons) button.addEventListener('click', () => {
       selectItem(Number(button.dataset.item));
@@ -492,23 +557,49 @@
       const at = view();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      // While the answer sheet (quiz-answer.js) picks bars, a tap picks one.
-      if (root.onQuizTap) {
-        const bar = x <= at.width && y <= at.height ? barAt(data.bars, at, x) : null;
-        if (bar) root.onQuizTap(bar);
-        return;
+      if (x < 0 || y < 0 || x > at.width || y > at.height) return;
+      const bar = barAt(data.bars, at, x);
+      if (bar) {
+        tappedBar = bar;
+        if (barInfo && barValues) {
+          const tappedPrice = candles.coordinateToPrice?.(y);
+          const finger = tappedPrice == null ? '' : ' · 위치 ' + group(tappedPrice.toFixed(decimals));
+          barValues.textContent = kst(bar.t, data.tf) + ' KST · 시 ' + group(bar.o) +
+            ' · 고 ' + group(bar.h) + ' · 저 ' + group(bar.l) + ' · 종 ' + group(bar.c) + finger;
+          barInfo.hidden = false;
+        }
+        root.quizRedraw();
       }
       const n = spotAt(shapesOf(activeSpots(), data.bars, at), x, y);
       if (n != null) toggle(n);
     });
 
-    // The newest bars at first, back to the earliest spot when there is one.
-    let from = data.bars.length - VISIBLE_BARS;
-    for (const spot of spots) {
-      const i = data.bars.findIndex((b) => b.t >= spot.t);
-      if (i >= 0) from = Math.min(from, i - 10);
+    // The newest bars at first, back to the earliest evidence after reveal.
+    function initialRange() {
+      let from = data.bars.length - VISIBLE_BARS;
+      for (const spot of spots) {
+        const i = data.bars.findIndex((b) => b.t >= spot.t);
+        if (i >= 0) from = Math.min(from, i - 10);
+      }
+      return {from: Math.max(from, -1), to: data.bars.length + 2};
     }
-    chart.timeScale().setVisibleLogicalRange({ from: Math.max(from, -1), to: data.bars.length + 2 });
+    const scale = chart.timeScale();
+    let lastRange;
+    function updateEarlier(range) {
+      if (earlier) earlier.disabled = !range || range.from <= 0;
+    }
+    function setRange(range) {
+      lastRange = range;
+      scale.setVisibleLogicalRange(range);
+      updateEarlier(scale.getVisibleLogicalRange?.() || range);
+    }
+    scale.subscribeVisibleLogicalRangeChange?.(updateEarlier);
+    earlier?.addEventListener('click', () => {
+      const range = scale.getVisibleLogicalRange?.() || lastRange;
+      const shift = Math.min(24, Math.max(0, range.from));
+      if (shift) setRange({from: range.from - shift, to: range.to - shift});
+    });
+    setRange(initialRange());
     if (window.ResizeObserver) {
       new ResizeObserver(() => chart.resize(holder.clientWidth, holder.clientHeight)).observe(holder);
     }

@@ -1,5 +1,5 @@
 // The answer sheet of an unrevealed quiz question (hk 9318): each item's form
-// is saved when it changes, bars are picked by tapping the chart and a plan's R
+// is saved when it changes, bars are marked explicitly and a plan's R
 // is shown from the typed prices. The server validates and stores every answer.
 // Items show one at a time behind step cells and the reveal asks in a sheet on
 // the same page (hk 10041); without this script every form shows.
@@ -57,7 +57,10 @@
   }
 
   const priceNames = ['entry', 'stop', 'tp1', 'tp2'];
-  const priceText = (v) => /^\+?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v) && /[1-9]/.test(v);
+  const canonicalPrice = (v) => v.replace(/^\+/, '').replace(/^0+(?=\d)/, '')
+    .replace(/^\./, '0.').replace(/(\.\d*?[1-9])0+$|\.0*$/, '$1');
+  const samePrice = (a, b) => canonicalPrice(a) === canonicalPrice(b);
+  const priceText = (v) => typeof v === 'string' && /^\+?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v) && /[1-9]/.test(v);
 
   function reward(entry, stop, tp1, tp2 = '') {
     const result = {first: '', second: '', warning: ''};
@@ -90,7 +93,7 @@
 
   // Price and number inputs show thousands separators while they are not
   // being typed in; what is posted has none.
-  const isPrice = (el) => el.getAttribute?.('inputmode') === 'decimal';
+  const isPrice = (el) => el?.getAttribute?.('inputmode') === 'decimal';
   const plain = (v) => v.replace(/[,\s]/g, '');
   const grouped = (v) => (/^\d+(\.\d*)?$/.test(plain(v))
     ? plain(v).replace(/^\d+/, (n) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','))
@@ -177,7 +180,7 @@
         sent = res.saved ? body : null;
         stored = stored || res.saved;
         show(res.saved ? 'saved' : 'failed', res.saved ? res.message : '저장 실패 · ' + res.message);
-        if (res.saved && typeof res.state === 'string') onSaved(res.answered === true, res.state);
+        if (res.saved) onSaved(res.answered === true, res.state, v);
         if (again) { again = false; return save(); }
         return undefined;
       });
@@ -235,14 +238,13 @@
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.dataset.remove = '';
-    remove.textContent = '빼기';
+    remove.textContent = '표시 뺌';
     li.append(input('hidden', 'bar', String(bar.t)), label, price, remove);
     return li;
   }
 
   function init(sheet) {
     const chart = document.querySelector('.quiz-spots');
-    const drawn = Boolean(chart?.querySelector('.quiz-chart-canvas'));
     const forms = Array.from(sheet.querySelectorAll('.quiz-answer'));
     for (const form of forms) {
       const select = form.querySelector('select[name="concept"]');
@@ -266,45 +268,97 @@
       const n = steps.filter(answered).length;
       if (count) count.textContent = n === 0 ? '답하지 않음' : '답함(' + n + '/' + steps.length + '문항)';
     }
-    const controllers = forms.map((form) => controller(form, (done, text) => saved(form, done, text)));
+    const stops = new Map();
+    const stopFor = (form, v) => v.get(form.dataset.kind === 'plan' ? 'stop' : 'price');
+    function rememberStop(form, v) {
+      if (form.dataset.kind !== 'plan' && form.dataset.stop === undefined) return;
+      const stop = stopFor(form, v);
+      if (priceText(stop)) stops.set(form.dataset.seq, stop);
+      else stops.delete(form.dataset.seq);
+    }
+    const controllers = forms.map((form) => {
+      if (form.dataset.saved !== undefined) rememberStop(form, fields(form));
+      return controller(form, (done, text, v) => {
+        if (typeof text === 'string') saved(form, done, text);
+        rememberStop(form, v);
+        updatePrices(active);
+      });
+    });
 
-    // The picked bars of every item, marked on the chart with the item's number.
-    function mark() {
+    let active = forms[0];
+    function updatePrices(form) {
+      if (!form) return;
+      const seq = form.dataset.seq;
+      const v = fields(form);
+      const plan = form.dataset.kind === 'plan';
+      const stop = stopFor(form, v);
+      const others = [...stops].filter(([item]) => item !== seq).map(([seq, price]) => ({seq, price}));
+      const choices = form.querySelector('.quiz-stop-choices');
+      if (choices) {
+        choices.replaceChildren();
+        for (const other of others) {
+          if (priceText(stop) && samePrice(stop, other.price)) continue;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = other.seq + '번 값 넣기 · ' + grouped(other.price);
+          button.addEventListener('click', () => {
+            const field = form.querySelector('input[name="stop"]');
+            field.value = grouped(other.price);
+            field.focus();
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+            field.dispatchEvent(new Event('change', {bubbles: true}));
+          });
+          choices.append(button);
+        }
+        choices.hidden = !choices.children.length;
+      }
       if (!chart) return;
-      chart.quizMarks = forms.flatMap((form) => Array.from(form.querySelectorAll('.quiz-bars li'), (li) => ({
-        n: Number(form.dataset.seq), item: Number(form.dataset.seq), shape: 'bar', t: Number(li.dataset.t),
-        price: li.querySelector('input[name="bar_price"]').value.replace(/[,\s]/g, ''),
-      })));
+      chart.quizLivePlan = plan
+        ? Object.fromEntries(priceNames.map((name) => [name, priceText(v.get(name)) ? v.get(name) : '']))
+        : form.dataset.stop !== undefined && priceText(stop) ? {stop} : null;
+      chart.quizOtherStops = others;
       chart.quizRedraw?.();
     }
 
-    let picking = null;
-    function toggle(c, bar) {
-      const list = c.form.querySelector('.quiz-bars');
-      const rows = Array.from(list.querySelectorAll('li'));
-      const row = rows.find((li) => Number(li.dataset.t) === bar.t);
-      if (row) row.remove();
-      else if (rows.length >= MAX_BARS) { c.limit('봉은 ' + MAX_BARS + '개까지 고를 수 있습니다'); return; }
-      else list.append(barRow(bar));
-      c.clearLimit();
-      mark();
-      c.save();
+    const rowsOf = (form) => Array.from(form?.querySelectorAll('.quiz-bars li') || []);
+    function mark() {
+      if (!chart) return;
+      chart.quizMarks = rowsOf(active).map((li) => ({
+        n: Number(li.dataset.mark), item: Number(active.dataset.seq), shape: 'bar', t: Number(li.dataset.t),
+        price: plain(li.querySelector('input[name="bar_price"]').value), marked: true,
+      }));
+      chart.quizRedraw?.();
     }
-    function pick(c) {
-      picking = picking === c ? null : c;
-      for (const other of controllers) {
-        const button = other.form.querySelector('[data-pick]');
-        if (!button) continue;
-        button.setAttribute('aria-pressed', String(other === picking));
-        button.textContent = other === picking ? '봉 고르는 중 · 누르면 끝' : '차트에서 봉 고르기';
-      }
-      if (chart) chart.onQuizTap = picking ? (bar) => toggle(c, bar) : null;
+
+    const rowOn = (bar) => rowsOf(active).find((li) => Number(li.dataset.t) === bar.t);
+    if (chart) {
+      chart.quizBarAction = (bar) => active?.dataset.kind === 'identify' ? (rowOn(bar) ? '표시 뺌' : '이 봉 표시') : '';
+      chart.onQuizMark = (bar) => {
+        if (active?.dataset.kind !== 'identify') return;
+        const c = controllers.find(({form}) => form === active);
+        const row = rowOn(bar);
+        const rows = rowsOf(active);
+        const list = active.querySelector('.quiz-bars');
+        if (row) row.remove();
+        else if (rows.length >= MAX_BARS) { c.limit('봉은 ' + MAX_BARS + '개까지 고를 수 있습니다'); return; }
+        else {
+          const added = barRow(bar);
+          numberRow(list, added);
+          list.append(added);
+        }
+        c.clearLimit();
+        mark();
+        c.save();
+      };
     }
-    // Focusing another item on the chart ends the picking of this one's bars.
-    const stopPicking = (seq) => {
-      if (picking && picking.form.dataset.seq !== String(seq)) pick(picking);
-    };
-    if (chart) chart.onQuizFocus = stopPicking;
+
+    function numberRow(list, row) {
+      const n = Number(list.dataset.lastMark || 0) + 1;
+      list.dataset.lastMark = String(n);
+      row.dataset.mark = String(n);
+      const label = row.querySelector('span');
+      label.textContent = n + '번 · ' + label.textContent;
+    }
 
     // One item shows at a time. The others are hidden, not redrawn, so typed
     // text stays.
@@ -336,9 +390,14 @@
       const body = document.body;
       if (body && scrollY !== undefined) body.style.minHeight = scrollY + window.innerHeight + 'px';
       show(at);
-      stopPicking(slots[at].dataset.seq);
-      chart?.querySelector('.quiz-focus-item[data-item="' + slots[at].dataset.seq + '"]')?.click();
+      focusItem(at);
       if (scrollY !== undefined) window.scrollTo(scrollX, scrollY);
+    }
+    function focusItem(at) {
+      active = forms[at];
+      chart?.querySelector('.quiz-focus-item[data-item="' + slots[at].dataset.seq + '"]')?.click();
+      updatePrices(active);
+      mark();
     }
     if (stepper && slots.length) {
       stepper.hidden = false;
@@ -351,11 +410,10 @@
 
     for (const c of controllers) {
       const form = c.form;
-      const button = form.querySelector('[data-pick]');
-      if (button && !drawn) {
-        button.disabled = true;
-        button.textContent = '차트가 없어 봉을 고를 수 없습니다';
-      }
+      const note = form.querySelector('.quiz-pick-note');
+      if (note && !chart?.querySelector('.quiz-chart-canvas')) note.textContent = '차트가 없어 봉을 고를 수 없습니다';
+      const bars = form.querySelector('.quiz-bars');
+      for (const row of rowsOf(form)) numberRow(bars, row);
       const r = form.querySelector('.quiz-r');
       regroup(form);
       form.addEventListener('focusin', (e) => { if (isPrice(e.target)) e.target.value = plain(e.target.value); });
@@ -374,8 +432,10 @@
             warning.hidden = !result.warning;
           }
         }
+        updatePrices(active);
       });
       form.addEventListener('change', () => {
+        updatePrices(active);
         const select = form.querySelector('select[name="concept"]');
         if (select) form.querySelector('.quiz-other').hidden = select.value !== 'other';
         regroup(form);
@@ -385,8 +445,7 @@
       form.addEventListener('submit', (e) => { e.preventDefault(); c.save(); });
       form.addEventListener('click', (e) => {
         const data = e.target.dataset || {};
-        if ('pick' in data) pick(c);
-        else if ('retry' in data) c.save();
+        if ('retry' in data) c.save();
         else if ('remove' in data) {
           e.target.parentElement.remove();
           c.clearLimit();
@@ -395,7 +454,18 @@
         }
       });
     }
-    mark();
+    if (slots.length) focusItem(Math.max(current, 0));
+    else {
+      updatePrices(active);
+      mark();
+    }
+
+    const phone = window.matchMedia?.('(max-width: 599.98px)');
+    const typingPrice = (el) => isPrice(el) && ['entry', 'stop', 'tp1', 'tp2', 'price', 'bar_price'].includes(el.name);
+    const fold = (el) => document.body?.classList.toggle('quiz-price-focus', Boolean(phone?.matches && typingPrice(el)));
+    sheet.addEventListener('focusin', (e) => fold(e.target));
+    sheet.addEventListener('focusout', (e) => fold(e.relatedTarget));
+    phone?.addEventListener?.('change', () => fold(document.activeElement));
 
     // Reveal asks in a sheet. Its confirm button works once the saves have
     // landed, and what is not saved is said there.

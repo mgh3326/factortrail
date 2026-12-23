@@ -35,14 +35,25 @@
 <main>
 <p class="quiz-prompt">{{.Prompt}}</p>
 {{if .SealedWindow}}<p class="quiz-sealed">봉인 검증 기간의 암호화폐 문제입니다 (2026-07-01~2026-12-31 UTC).</p>{{end}}
-<section class="quiz-spots">
+<section class="quiz-spots"{{if .RevealedAt}} data-revealed{{end}}>
   <div class="quiz-left">
   {{with .Chart}}
   <div class="quiz-chart panel">
     {{if not $.RevealedAt}}<div class="quiz-focus-items" role="group" aria-label="차트에서 볼 문항">
       {{range .Items}}<button type="button" class="quiz-focus-item" data-item="{{.Seq}}" aria-pressed="false">{{.Seq}}번</button>{{end}}
     </div>{{end}}
-    <div class="quiz-chart-canvas" role="img" aria-label="문제 차트"></div>
+    <div class="quiz-chart-head">
+      <span>{{$.Symbol}} · {{$.TFText}}</span>
+      <button type="button" class="quiz-earlier" disabled>앞쪽 봉 더 보기</button>
+    </div>
+    <div class="quiz-chart-stage">
+      <div class="quiz-chart-canvas" role="img" aria-label="문제 차트"></div>
+      <div class="quiz-axis-labels"></div>
+    </div>
+    <div class="quiz-bar-info" hidden>
+      <p class="quiz-bar-values" aria-live="polite"></p>
+      {{if not $.RevealedAt}}<button type="button" class="quiz-mark-bar" hidden>이 봉 표시</button>{{end}}
+    </div>
     <div class="quiz-chart-data" hidden>{{.SeedJSON}}</div>
     <noscript><p class="muted">차트를 그리려면 JavaScript가 필요합니다.</p></noscript>
     <p class="muted chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>
@@ -189,9 +200,9 @@
       {{else if eq .Kind "identify"}}
         <label class="quiz-field">개념 <select name="concept" data-value="{{.Concept}}"><option value="">개념 선택</option>{{with .Concept}}<option value="{{.}}" selected>{{.}}</option>{{end}}</select></label>
         <label class="quiz-other quiz-field" hidden>직접 입력 <input type="text" name="concept_other" maxlength="41" autocapitalize="none" spellcheck="false" placeholder="english_name"></label>
-        <button type="button" class="quiz-pick" data-pick aria-pressed="false">차트에서 봉 고르기</button>
+        <p class="quiz-pick-note">차트에서 봉을 누른 뒤 표시하세요.</p>
         <ul class="quiz-bars">
-          {{range .Bars}}<li data-t="{{.T}}"><input type="hidden" name="bar" value="{{.T}}"><span>{{.Time}}</span> <input type="text" name="bar_price" inputmode="decimal" placeholder="가격(선택)" aria-label="{{.Time}} 가격" value="{{.Price}}"> <button type="button" data-remove>빼기</button></li>{{end}}
+          {{range .Bars}}<li data-t="{{.T}}"><input type="hidden" name="bar" value="{{.T}}"><span>{{.Time}}</span> <input type="text" name="bar_price" inputmode="decimal" placeholder="가격(선택)" aria-label="{{.Time}} 가격" value="{{.Price}}"> <button type="button" data-remove>표시 뺌</button></li>{{end}}
         </ul>
         <label class="quiz-field">고른 이유 <textarea name="rationale" maxlength="1300">{{.Rationale}}</textarea></label>
       {{else if eq .Kind "free"}}

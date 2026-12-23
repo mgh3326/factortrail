@@ -35,6 +35,7 @@ function run(data, {phone = false} = {}) {
     height: () => 20,
     options: () => ({barSpacing: 20}),
     setVisibleLogicalRange: (r) => { made.range = r; },
+    getVisibleLogicalRange: () => made.range,
   };
   const candles = {
     setData: (d) => { made.data = d; },
@@ -65,16 +66,20 @@ function run(data, {phone = false} = {}) {
     addEventListener(_, fn) { this.click = fn; },
   }));
   const list = {selection: false, classList: {toggle: (_, on) => { list.selection = on; }}};
+  const axis = {dataset: {}, style: {}, children: [], replaceChildren() { this.children = []; }, append(tag) { this.children.push(tag); }};
+  const earlier = {addEventListener(_, fn) { this.click = fn; }};
   const root = {
     querySelector: (sel) => ({
       ".quiz-chart-canvas": holder, ".quiz-chart-data": {textContent: JSON.stringify(data)}, ".quiz-cards": list,
+      ".quiz-axis-labels": axis, ".quiz-earlier": earlier,
     })[sel] ?? null,
     querySelectorAll: (sel) => (sel === ".quiz-card" ? cards : sel === ".quiz-focus-item" ? buttons : []),
   };
   const window = {LightweightCharts, matchMedia: () => ({matches: phone})};
   runInNewContext(script, {
     window,
-    document: {readyState: "complete", querySelectorAll: () => [root], addEventListener() {}},
+    document: {readyState: "complete", querySelectorAll: () => [root], addEventListener() {},
+      createElement: () => ({offsetHeight: 15, style: {setProperty() {}}})},
     getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   const tap = (x, y, to = [x, y], primary = true) => {
@@ -83,7 +88,7 @@ function run(data, {phone = false} = {}) {
     listeners.pointerup({clientX: to[0], clientY: to[1]});
   };
   const pressed = () => cards.filter((card) => card.pressed === "true").map((card) => card.dataset.spot);
-  return {made, cards, buttons, list, listeners, tap, pressed, quiz: window.quizChart};
+  return {made, cards, buttons, list, listeners, tap, pressed, axis, earlier, quiz: window.quizChart};
 }
 
 // paint draws the primitive on a recording canvas: each call with the style it
@@ -109,32 +114,40 @@ const number = (ops, n) => ops.find((o) => o.op === "fillText" && o.args[0] === 
 const has = (ops, op, ...args) => ops.some((o) => o.op === op && args.every((a, i) => o.args[i] === a));
 
 test("every spot is drawn and numbered in its shape", () => {
-  const ops = paint(run(revealed).made);
+  const page = run(revealed);
+  const ops = paint(page.made);
   // A zone is a box from its bar to the right edge, between its two prices.
   assert.ok(ops.some((o) => o.op === "strokeRect" && o.args.join() === "40,190,260,20"), "zone box");
   // A line runs from its bar to the right edge at its price.
   assert.ok(has(ops, "moveTo", 80, 216) && has(ops, "lineTo", 300, 216), "line");
-  // A wick priced near the high is marked above the bar, with a price dot.
-  assert.ok(has(ops, "moveTo", 130, 177), "mark above");
-  assert.ok(has(ops, "arc", 130, 182), "price dot");
-  // A bar with no price is marked below, without a dot.
-  assert.ok(has(ops, "moveTo", 150, 223), "mark below");
-  assert.equal(ops.filter((o) => o.op === "arc" && o.args[2] === 3.5).length, 1);
-  for (const n of [1, 2, 3, 4]) assert.ok(number(ops, n), "number " + n);
+  // Priced anchors get numbers on the axis and the wick tick stays past the bar.
+  assert.ok(has(ops, "moveTo", 141, 182) && has(ops, "lineTo", 147, 182));
+  assert.ok(has(ops, "moveTo", 150, 223), "unpriced mark below the bar");
+  assert.ok(number(ops, 4));
+  for (const n of ["1", "2", "3"]) {
+    assert.ok(page.axis.children.some((tag) => tag.textContent === n), "axis number " + n);
+  }
 });
 
-test("the plan is red to the stop, green to the targets, lighter to the second, with R", () => {
-  const ops = paint(run(revealed).made);
-  assert.deepEqual(rects(ops, RED).map((o) => [o.args.join(), o.fillStyle]), [["100,200,200,10", RED + "0.24)"]]);
+test("a revealed plan retains its boxes and puts price names on the axis", () => {
+  const page = run({...revealed, mine: [{item: 2, entry: "101", stop: "94", tp1: "109"}]});
+  const ops = paint(page.made);
+  assert.deepEqual(rects(ops, RED).map((o) => [o.args.join(), o.fillStyle]), [["100,200,200,10", RED + "0.14)"]]);
   assert.deepEqual(rects(ops, GREEN).map((o) => [o.args.join(), o.fillStyle]),
-    [["100,180,200,20", GREEN + "0.24)"], ["100,170,200,10", GREEN + "0.11)"]]);
-  assert.ok(ops.some((o) => o.op === "fillText" && o.args[0] === "R 2 · 진입"));
+    [["100,180,200,20", GREEN + "0.14)"], ["100,170,200,10", GREEN + "0.08)"]]);
+  assert.ok(!has(ops, "fillText", "R 2 · 진입"));
+  const labels = page.axis.children.map((tag) => tag.textContent);
+  for (const label of ["진입 100", "손절 95", "1차 110", "2차 115", "내 진입 101"]) assert.ok(labels.includes(label), label);
+  const mine = page.axis.children.find((tag) => tag.textContent === "내 진입 101");
+  assert.match(mine.className, /quiz-axis-mine/);
+  const ys = page.axis.children.map((tag) => parseFloat(tag.style.top));
+  assert.ok(ys.every((y, i) => i === 0 || y >= ys[i - 1] + 15), String(ys));
 });
 
 test("a dashed cutoff line stands before the first bar after the question", () => {
   const ops = paint(run(revealed).made);
   assert.ok(has(ops, "setLineDash") && has(ops, "moveTo", 100, 0) && has(ops, "lineTo", 100, 400));
-  assert.ok(ops.some((o) => o.op === "fillText" && o.args[0] === "문제 시점"));
+  assert.ok(has(ops, "fillText", "문제 시점") && has(ops, "fillText", "공개 구간"));
 });
 
 test("a tap on a mark highlights its spot, dims the others and a second tap clears", () => {
@@ -142,16 +155,17 @@ test("a tap on a mark highlights its spot, dims the others and a second tap clea
   page.tap(89, 216); // number 2
   assert.deepEqual(page.pressed(), ["2"]);
   assert.equal(page.list.selection, true);
-  assert.equal(page.made.redraws, 1);
+  assert.ok(page.made.redraws >= 1);
   let ops = paint(page.made);
-  assert.equal(number(ops, 2).globalAlpha, 1);
-  for (const n of [1, 3, 4]) assert.equal(number(ops, n).globalAlpha, 0.18);
+  assert.equal(number(ops, 4).globalAlpha, 0.18);
+  assert.equal(page.axis.children.find((tag) => tag.textContent === "2").style.opacity, undefined);
+  assert.equal(page.axis.children.find((tag) => tag.textContent === "3").style.opacity, 0.18);
   assert.equal(rects(ops, RED)[0].globalAlpha, 1, "the plan of the chosen item stays");
   page.tap(89, 216);
   assert.deepEqual(page.pressed(), []);
   assert.equal(page.list.selection, false);
   ops = paint(page.made);
-  for (const n of [1, 2, 3, 4]) assert.equal(number(ops, n).globalAlpha, 1);
+  assert.equal(number(ops, 4).globalAlpha, 1);
   page.tap(200, 200); // inside the zone
   assert.equal(rects(paint(page.made), RED)[0].globalAlpha, 0.18, "another item's plan dims");
 });
@@ -173,7 +187,8 @@ test("a tap on a card highlights its spot and a second tap clears", () => {
   const page = run(revealed);
   page.cards[2].click();
   assert.deepEqual(page.pressed(), ["3"]);
-  assert.equal(number(paint(page.made), 1).globalAlpha, 0.18);
+  paint(page.made);
+  assert.equal(page.axis.children.find((tag) => tag.textContent === "1").style.opacity, 0.18);
   page.cards[0].click();
   assert.deepEqual(page.pressed(), ["1"]);
   page.cards[0].click();
@@ -183,7 +198,7 @@ test("a tap on a card highlights its spot and a second tap clears", () => {
 test("numbers on the same place move apart", () => {
   const {quiz} = run(revealed);
   const view = {x: () => 100, y: () => 200, width: 300, height: 400, half: 5};
-  const line = {shape: "line", price: "1", t: 0};
+  const line = {shape: "bar", t: 0};
   const shapes = quiz.shapesOf([{n: 1, ...line}, {n: 2, ...line}, {n: 3, ...line}], revealed.bars, view);
   const xs = shapes.map((s) => s.badge.x);
   assert.equal(new Set(xs).size, 3, String(xs));
@@ -212,10 +227,29 @@ test("a seed with bars only draws no mark, number or box", () => {
   assert.equal(JSON.stringify(page.made.data[3]), JSON.stringify({time: 3 * HOUR}), "a missing bar is a gap");
 });
 
-test("spot and plan prices stay on the price scale", () => {
-  const {made} = run(revealed);
-  const info = made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 100, maxValue: 101}}));
-  assert.deepEqual({...info.priceRange}, {minValue: 92, maxValue: 115});
+test("visible bars occupy at least 60% and distant prices show edge arrows", () => {
+  const page = run({...revealed, plans: [{item: 2, entry: "100", stop: "1", tp1: "158500000"}]});
+  const {made} = page;
+  const {priceRange} = made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 100, maxValue: 101}}));
+  assert.deepEqual({...priceRange}, {minValue: 99.965, maxValue: 101.035});
+  assert.ok(1 / (priceRange.maxValue - priceRange.minValue) >= 0.6);
+  paint(made);
+  assert.ok(page.axis.children.some((tag) => tag.textContent === "1차 ↑ 158,500,000"));
+});
+
+test("earlier moves 24 bars at the same spacing until the first loaded bar", () => {
+  const {made, earlier} = run({tf: "1h", bars: bars(175)});
+  const seen = [];
+  const width = made.range.to - made.range.from;
+  while (!earlier.disabled && seen.length < 5) {
+    earlier.click();
+    seen.push(made.range.from);
+    assert.equal(made.range.to - made.range.from, width);
+  }
+  assert.deepEqual(seen, [31, 7, 0]);
+  assert.equal(earlier.disabled, true);
+  earlier.click();
+  assert.equal(made.range.from, 0);
 });
 
 test("the price axis takes the digits the prices need, not their trailing zeros", () => {
@@ -240,9 +274,9 @@ test("item controls zoom to the public window and draw only public hints before 
   assert.ok(has(ops, "moveTo", 0, 207) && has(ops, "lineTo", 300, 207), "neutral reference line");
   assert.deepEqual(ops.filter((o) => o.op === "fillText").map((o) => o.args[0]), ["기준가 96.5"]);
   const info = page.made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 100, maxValue: 101}}));
-  assert.equal(info.priceRange.minValue, 96.5);
+  assert.equal(info.priceRange.minValue, 99.965);
   page.buttons[1].click();
-  assert.deepEqual({...page.made.range}, {from: -1, to: 10});
+  assert.deepEqual({...page.made.range}, {from: -1, to: 12});
   assert.deepEqual(page.buttons.map((b) => b.pressed), ["false", "true"]);
   assert.deepEqual(paint(page.made), []);
 });
@@ -253,14 +287,15 @@ test("after reveal each item shows its zones, levels or bars with their evidence
   for (const [index, numbers, mark] of [
     [0, [1], (ops) => has(ops, "strokeRect", 40, 190, 260, 20)],
     [1, [2], (ops) => has(ops, "moveTo", 80, 216) && has(ops, "lineTo", 300, 216)],
-    [2, [3, 4], (ops) => has(ops, "moveTo", 130, 177)],
+    [2, [3, 4], (ops) => has(ops, "moveTo", 141, 182)],
   ]) {
     page.buttons[index].click();
     const ops = paint(page.made);
     assert.ok(mark(ops), "evidence shape for item " + (index + 1));
-    assert.deepEqual([1, 2, 3, 4].filter((n) => number(ops, n)), numbers);
+    assert.deepEqual([1, 2, 3, 4].filter((n) => number(ops, n) ||
+      page.axis.children.some((tag) => tag.textContent === String(n))), numbers);
     assert.deepEqual(ops.filter((o) => o.op === "fillText" && o.args[0].startsWith("근거")).map((o) => o.args[0]),
-      numbers.map((n) => "근거 " + n));
+      numbers.filter((n) => n === 4).map((n) => "근거 " + n));
   }
 });
 
@@ -281,8 +316,8 @@ const covers = (a, b) => a.left < b.right && b.left < a.right && a.top < b.botto
 
 test("labels on one row cover no number and no other label", () => {
   for (const [name, spots] of Object.entries({
-    "short labels": [2, 3, 4].map((hour, i) => ({n: i + 1, item: 1, shape: "line", kind: "stop", t: hour * HOUR, price: "92"})),
-    "long labels": [2, 7, 12].map((hour, i) => ({n: i + 1, item: 1, shape: "line", kind: "stop", t: hour * HOUR, price: "92",
+    "short labels": [2, 3, 4].map((hour, i) => ({n: i + 1, item: 1, shape: "bar", kind: "stop", t: hour * HOUR})),
+    "long labels": [2, 7, 12].map((hour, i) => ({n: i + 1, item: 1, shape: "bar", kind: "stop", t: hour * HOUR,
       label: "같은 줄에 놓인 아주 긴 근거 설명 " + (i + 1)})),
   })) {
     const page = run({tf: "1h", bars: bars(14), cutoff_t: 13 * HOUR, spots, items: [{seq: 1}]});
