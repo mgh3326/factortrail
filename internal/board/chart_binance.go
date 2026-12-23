@@ -30,10 +30,7 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 		view.Source = binanceUSDmSourceLabel
 		pivotNote = binanceUSDmNoPivotNote
 	}
-	displayCount := topdown.BinanceCount(tf, days)
-	if tf == "15m" {
-		displayCount = min(days*int(24*time.Hour/topdown.Step("binance", "15m")), chartMaxSlot)
-	}
+	displayCount := binanceDisplayCount(tf, days)
 	if reader == nil {
 		if product == "futures" {
 			view.Err = "바이낸스 USD-M 선물 봉을 불러오지 못했습니다"
@@ -42,7 +39,15 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 		}
 		return chartInput{}, false
 	}
-	klines, err := binanceChartWindow(ctx, reader, symbol, tf, now, displayCount)
+	var klines []binancepublic.Kline
+	var err error
+	if view.practiceSearch {
+		// Backward navigation needs only the newest closed candle. The caller
+		// discards it if it opens before the window being searched.
+		klines, err = reader.ClosedUntil(ctx, symbol, tf, now, 1)
+	} else {
+		klines, err = binanceChartWindow(ctx, reader, symbol, tf, now, displayCount)
+	}
 	if err != nil {
 		if product == "futures" {
 			view.Err = "바이낸스 USD-M 선물 봉을 불러오지 못했습니다"
@@ -92,6 +97,13 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 	in.patterns = chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
 	in.series, in.swings = series, detection.Pivots
 	return in, true
+}
+
+func binanceDisplayCount(tf string, days int) int {
+	if tf == "15m" {
+		return min(days*int(24*time.Hour/topdown.Step("binance", tf)), chartMaxSlot)
+	}
+	return topdown.BinanceCount(tf, days)
 }
 
 // binanceChartWindow fetches disjoint pages by their exclusive end, oldest first.

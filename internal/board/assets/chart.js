@@ -58,7 +58,7 @@
   // chart does not raise one for a touch, the tap is handed to the same handler
   // from pointerup (hk 9126), so practice and drawing work on a phone as with a
   // mouse. A tap the chart did click is not handled twice.
-  function subscribeTaps(holder, chart, handler) {
+  function subscribeTaps(holder, chart, handler, acceptsEmptyTime) {
     let press = null;
     let clicked = false;
     chart.subscribeClick((param) => {
@@ -78,7 +78,7 @@
       setTimeout(() => {
         if (clicked) return;
         const time = chart.timeScale().coordinateToTime(point.x);
-        if (time != null) handler({ point, time });
+        if (time != null || acceptsEmptyTime()) handler({ point, time });
       }, 50);
     });
   }
@@ -917,6 +917,7 @@
       maSeries.forEach((item) => chart.removeSeries(item.series));
       maSeries = [];
       if (maLabels) maLabels.replaceChildren();
+      if (overlaysHidden()) return;
       const entries = data.ma || [];
       const seen = new Set();
       const labels = [];
@@ -1019,7 +1020,7 @@
 
     function drawPriceDivergences() {
       divergencePriceSeries.forEach((series) => chart.removeSeries(series));
-      divergencePriceSeries = drawDivergenceSegments(chart, 'price');
+      divergencePriceSeries = overlaysHidden() ? [] : drawDivergenceSegments(chart, 'price');
     }
 
     function drawRSI() {
@@ -1787,7 +1788,10 @@
     // One click and pointer listener pair serves every tap handler.
     const taps = [];
     function onTap(handler) {
-      if (!taps.length) subscribeTaps(holder, chart, (param) => taps.forEach((each) => each(param)));
+      if (!taps.length) {
+        subscribeTaps(holder, chart, (param) => taps.forEach((each) => each(param)),
+          () => magnetToggle?.checked === false);
+      }
       taps.push(handler);
     }
 
@@ -1942,6 +1946,8 @@
       hideToggle.addEventListener('change', () => {
         syncControls();
         applyOverlayVisibility();
+        drawPriceDivergences();
+        drawMA();
       });
       syncControls();
     }
@@ -2151,6 +2157,13 @@
           return { t: bar.t, p: String(nearest) };
         }
         const scale = chart.timeScale();
+        const first = scale.timeToCoordinate(data.bars[0].t);
+        const last = scale.timeToCoordinate(data.bars.at(-1).t);
+        const tolerance = scale.options().barSpacing / 4;
+        if (x < first - tolerance || x > last + tolerance) {
+          hint.textContent = '첫 봉과 마지막 봉 사이를 눌러 주세요';
+          return null;
+        }
         const centre = scale.timeToCoordinate(bar.t);
         const neighbour = data.bars[index + Math.sign(x - centre)];
         const edge = neighbour && scale.timeToCoordinate(neighbour.t);

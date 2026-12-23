@@ -167,6 +167,7 @@ type chartInput struct {
 	// currency is the quote currency of the prices; empty reads as KRW unless
 	// the pivots name one.
 	currency string
+	venue    string // selected US replay venue outside US_DAY
 	// pivotNote, when set, says why there are no pivots, channel or order
 	// blocks: the chart's source does not provide them.
 	pivotNote string

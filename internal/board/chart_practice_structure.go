@@ -132,6 +132,7 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 	}
 	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 구조 연습", Structure: p, Practice: &practiceView{}}
 	q := r.URL.Query()
+	v.Practice.Venue = q.Get("venue")
 	unread := v
 	in := s.practiceInput(ctx, &v, now)
 	// A plan replay may show a bar older than the current window. Read the window
@@ -141,6 +142,12 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 		v = unread
 		in = s.practiceInputUntil(ctx, &v, now, practiceEarlier(at.Add(span/2), now))
 	}
+	pinnedSave := save && market == "us" && q.Get("venue") != ""
+	if pinnedSave && v.Err == "" && (q.Get("venue") != in.venue || len(in.bars) == 0) {
+		http.Error(w, practiceReloadCandle, http.StatusConflict)
+		return
+	}
+	v.Practice.Venue = in.venue
 	if len(in.bars) == 0 {
 		if v.Err == "" {
 			v.Err = "연습할 마감 봉이 없습니다."
@@ -170,6 +177,10 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 		}
 	}
 	cursor := in.bars[index]
+	if pinnedSave && practiceBarTime(cursor) != q.Get("cursor") {
+		http.Error(w, practiceReloadCandle, http.StatusConflict)
+		return
+	}
 	if q.Get("start") != "" {
 		sessionAt = cursor.At
 	} else if q.Get("session") != "" {
@@ -188,13 +199,13 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 	p.Session, p.SessionText = strconv.FormatInt(sessionAt.Unix(), 10), practiceTime(sessionAt)
 	p.CanSave = cursor.Known && !cursor.Partial
 	p.AtEnd = index == len(in.bars)-1
-	p.Save = structureSaveURL(market, symbol, tf, p.Session, p.Cursor)
-	p.Finish = structureURL(market, symbol, tf, p.Session, p.Cursor) + "&finish=1"
-	p.PlanURL = practiceJumpURL(market, symbol, tf, cursor)
+	p.Save = practiceVenueURL(structureSaveURL(market, symbol, tf, p.Session, p.Cursor), in.venue)
+	p.Finish = practiceVenueURL(structureURL(market, symbol, tf, p.Session, p.Cursor)+"&finish=1", in.venue)
+	p.PlanURL = practiceVenueURL(practiceJumpURL(market, symbol, tf, cursor), in.venue)
 	if index < len(in.bars)-1 {
 		link := func(delta int) string {
 			next := in.bars[practiceStep(index, len(in.bars), delta)]
-			return structureURL(market, symbol, tf, p.Session, practiceBarTime(next))
+			return practiceVenueURL(structureURL(market, symbol, tf, p.Session, practiceBarTime(next)), in.venue)
 		}
 		p.Next, p.NextFive, p.End = link(1), link(5), link(len(in.bars))
 	}
@@ -253,7 +264,7 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 				p.Message, status = "구조 연습 기록을 저장하지 못했습니다.", http.StatusServiceUnavailable
 				break
 			}
-			http.Redirect(w, r, structureURL(market, symbol, tf, p.Session, p.Cursor), http.StatusSeeOther)
+			http.Redirect(w, r, practiceVenueURL(structureURL(market, symbol, tf, p.Session, p.Cursor), in.venue), http.StatusSeeOther)
 			return
 		}
 	}

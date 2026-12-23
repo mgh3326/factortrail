@@ -47,6 +47,8 @@ type chartView struct {
 	SessionSwitch []chartSwitch
 	SessionNote   string
 	Err           string
+	// Backward navigation only needs the displayed bars, without indicator history.
+	practiceSearch bool
 	// Data is what the browser draws; nil when no bar could be read.
 	Data         *chartData
 	DataURL      string
@@ -825,7 +827,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		margin = 14 * 24 * time.Hour
 	}
 	span := time.Duration(0)
-	if continuous {
+	if continuous && !view.practiceSearch {
 		span = indicatorWarmupSpan(market, tf)
 	}
 	read := q
@@ -875,7 +877,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	}
 	var held chartRead
 	var err error
-	if s.reads == nil {
+	if s.reads == nil || view.practiceSearch {
 		held, err = load(ctx)
 	} else {
 		key := chartKey{mk, symbol, tf, q.Session, from, until}
@@ -915,7 +917,16 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 		}
 		s.markCollectionRead("board", "public."+mk+"_candles_"+step)
 	}
-	allBars := chartPlotBars(q, result.Bars, view.Practice != nil)
+	plotQuery := q
+	var preferredVenue string
+	if view.Practice != nil {
+		if !view.practiceSearch {
+			plotQuery.AsOf = practiceEarlier(q.AsOf, q.Until)
+		}
+		preferredVenue = view.Practice.Venue
+	}
+	plotVenue, plotSegment := chartPlotSelection(plotQuery, result.Bars, view.Practice != nil, preferredVenue)
+	allBars := chartBarsAtVenue(result.Bars, plotVenue, plotSegment)
 	detectFrom, detectUntil := from.Add(-margin), until.Add(margin)
 	var bars []chartseries.Bar
 	for _, b := range allBars {
@@ -932,7 +943,9 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	for _, reason := range result.Reasons {
 		unknowns = append(unknowns, chartUnknown{"data", reason})
 	}
-	plotVenue, plotSegment := chartPlotSelection(q, result.Bars, view.Practice != nil)
+	if view.Practice != nil && mk == "us" && plotSegment != "US_DAY" {
+		in.venue = plotVenue
+	}
 	var displayFirst *chartseries.Bar
 	for i := range allBars {
 		if !allBars[i].At.Before(from) && allBars[i].At.Before(until) {
@@ -1140,7 +1153,7 @@ func chartPivotRows(pivots []chartseries.Pivot, currency string) []autotrader.Pi
 
 // chartPlotBars selects the same series for candles and pivots. Keep the
 // margin bars here for pivot detection, then trim the candles for display.
-func chartPlotSelection(q chartseries.Request, bars []chartseries.Bar, practice bool) (venue, segment string) {
+func chartPlotSelection(q chartseries.Request, bars []chartseries.Bar, practice bool, preferredVenue string) (venue, segment string) {
 	switch q.Market {
 	case "crypto":
 		venue = "upbit"
@@ -1171,6 +1184,9 @@ func chartPlotSelection(q chartseries.Request, bars []chartseries.Bar, practice 
 				if b.Segment != segment || b.At.Before(q.From) || !b.At.Before(q.Until) ||
 					b.End.IsZero() || b.End.After(q.AsOf) {
 					continue
+				}
+				if preferredVenue != "" && b.Venue == preferredVenue {
+					return preferredVenue, segment
 				}
 				if first.IsZero() || b.At.Before(first) || b.At.Equal(first) && b.Venue < venue {
 					first, venue = b.At, b.Venue
@@ -1252,7 +1268,11 @@ func isKisDayVenue(venue string) bool {
 }
 
 func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool) []chartseries.Bar {
-	venue, segment := chartPlotSelection(q, bars, practice)
+	venue, segment := chartPlotSelection(q, bars, practice, "")
+	return chartBarsAtVenue(bars, venue, segment)
+}
+
+func chartBarsAtVenue(bars []chartseries.Bar, venue, segment string) []chartseries.Bar {
 	var plot []chartseries.Bar
 	for _, b := range bars {
 		if b.Venue == venue && b.Segment == segment {
