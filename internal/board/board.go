@@ -22,6 +22,7 @@ import (
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 const pageSize = 20
@@ -93,7 +94,8 @@ type server struct {
 	// quizBars is nil unless WithQuizBars gave the quiz page its chart.
 	quizBars chartapi.Source
 	// quizReveal is nil unless WithQuizReveal bound the reveal button.
-	quizReveal QuizRevealer
+	quizReveal      QuizRevealer
+	quizOutcomeBars predictions.BarLookup
 	// assessments is nil unless WithTradeJournalAssessments was given.
 	assessments TradeJournalAssessmentReader
 	// liveTrades is nil unless WithLiveTrades gave the pending queue AT's trades.

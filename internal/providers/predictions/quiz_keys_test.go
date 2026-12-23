@@ -333,12 +333,12 @@ func TestFirstHitGradeAfterTheBars(t *testing.T) {
 	answer := json.RawMessage(`{"direction":"up","first_hit":"target"}`)
 	cases := []struct {
 		name string
-		hit  firstHitResult
+		hit  QuizFirstHitResult
 		want string
 	}{
-		{"both", firstHitResult{hit: firstHitTarget}, ResultCorrect},
-		{"direction only", firstHitResult{hit: firstHitStop}, ResultPartial},
-		{"missing bars", firstHitResult{reason: "no bars"}, ResultUngraded},
+		{"both", QuizFirstHitResult{Hit: firstHitTarget}, ResultCorrect},
+		{"direction only", QuizFirstHitResult{Hit: firstHitStop}, ResultPartial},
+		{"missing bars", QuizFirstHitResult{Reason: "no bars"}, ResultUngraded},
 	}
 	for _, c := range cases {
 		if got, _ := gradeDeclaredOutcome(key, answer, c.hit); got != c.want {
@@ -346,7 +346,7 @@ func TestFirstHitGradeAfterTheBars(t *testing.T) {
 		}
 	}
 	wrongDirection := json.RawMessage(`{"direction":"down","first_hit":"none"}`)
-	if got, _ := gradeDeclaredOutcome(key, wrongDirection, firstHitResult{hit: firstHitNone}); got != ResultPartial {
+	if got, _ := gradeDeclaredOutcome(key, wrongDirection, QuizFirstHitResult{Hit: firstHitNone}); got != ResultPartial {
 		t.Errorf("none hit named, direction wrong: %s", got)
 	}
 }
@@ -424,7 +424,7 @@ func TestWindowBarsSkipsNoTradeButMissingIsUndetermined(t *testing.T) {
 	}
 	bars, reason, err := windowBars(context.Background(), noTrade, q)
 	hit := firstHitOf(mustDecl(t, longFirstHit), bars)
-	grade, _ := gradeDeclaredOutcome(json.RawMessage(`{"direction":"up"}`), json.RawMessage(`{"direction":"up","first_hit":"none"}`), firstHitResult{hit: hit})
+	grade, _ := gradeDeclaredOutcome(json.RawMessage(`{"direction":"up"}`), json.RawMessage(`{"direction":"up","first_hit":"none"}`), QuizFirstHitResult{Hit: hit})
 	if err != nil || reason != "" || hit != firstHitNone || grade == ResultUngraded {
 		t.Errorf("no-trade slot: bars=%+v reason=%q err=%v", bars, reason, err)
 	}

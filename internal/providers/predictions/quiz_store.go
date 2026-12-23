@@ -265,7 +265,7 @@ func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail,
 // the detail in the same transaction: a failed read rolls the reveal and all
 // its grades back. hits holds the decided first_hit parts of the question's
 // items, by seq.
-func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResult) (QuizDetail, bool, error) {
+func (s *Store) reveal(ctx context.Context, id int64, hits map[int]QuizFirstHitResult) (QuizDetail, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// Read committed: each statement after the reveal's insert, which waits for

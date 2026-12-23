@@ -282,10 +282,15 @@ type QuizRevealStore interface {
 func RevealQuiz(ctx context.Context, store QuizRevealStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader, id int64) (predictions.QuizDetail, bool, error) {
 	barCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	barCtx = predictions.WithBarLookup(barCtx, func(ctx context.Context, symbol, tf string, from, until time.Time) ([]predictions.QuizBar, error) {
-		return storedQuizBarsRange(ctx, retro, chart, klines, symbol, tf, from, until)
-	})
+	barCtx = predictions.WithBarLookup(barCtx, QuizBarLookup(retro, chart, klines))
 	return store.RevealQuizQuestion(barCtx, id)
+}
+
+// QuizBarLookup supplies the stored outcome bars used by quiz reveal and display.
+func QuizBarLookup(retro GetBarsReader, chart chartapi.Source, klines KlineReader) predictions.BarLookup {
+	return func(ctx context.Context, symbol, tf string, from, until time.Time) ([]predictions.QuizBar, error) {
+		return storedQuizBarsRange(ctx, retro, chart, klines, symbol, tf, from, until)
+	}
 }
 
 type quizRevealOut struct {

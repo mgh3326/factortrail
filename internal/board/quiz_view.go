@@ -134,12 +134,13 @@ func quizCards(items []predictions.QuizItemView) []quizCard {
 	return cards
 }
 
-func quizKeys(items []predictions.QuizItemView) []quizKeyView {
+func quizKeys(view predictions.QuizView, hits map[int]predictions.QuizFirstHitResult) []quizKeyView {
+	items := view.Items
 	out := make([]quizKeyView, 0, len(items))
 	cards := quizCards(items)
 	for _, item := range items {
 		v := quizKeyView{Seq: item.Seq, Concept: quizText(quizConceptText, item.Concept), Kind: quizText(quizKindText, item.Kind),
-			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item), Mark: quizMarkOf(item)}
+			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item, view.Mode, hits[item.Seq]), Mark: quizMarkOf(item)}
 		for _, card := range cards {
 			if card.Item == item.Seq {
 				v.Spots = append(v.Spots, card)
@@ -157,7 +158,7 @@ func quizKeys(items []predictions.QuizItemView) []quizKeyView {
 }
 
 // quizKeyRows reads an item's answer key as Korean lines.
-func quizKeyRows(item predictions.QuizItemView) []quizRow {
+func quizKeyRows(item predictions.QuizItemView, mode string, hit predictions.QuizFirstHitResult) []quizRow {
 	var rows []quizRow
 	add := func(name, value string) { rows = append(rows, quizRow{name, value}) }
 	switch item.Kind {
@@ -284,15 +285,22 @@ func quizKeyRows(item predictions.QuizItemView) []quizRow {
 		if k.FirstHit != "" {
 			add("먼저 닿는 곳", quizText(quizFirstHitText, k.FirstHit))
 		}
-		var levels struct {
-			Entry  string `json:"entry"`
-			Stop   string `json:"stop"`
-			Target string `json:"target"`
-		}
-		if len(item.FirstHit) != 0 && json.Unmarshal(item.FirstHit, &levels) == nil {
+		var levels predictions.QuizFirstHitLevels
+		if len(item.FirstHit) != 0 && json.Unmarshal(item.FirstHit, &levels) == nil && levels.Entry != "" {
 			add("판정 가격", "진입 "+quizPrice(levels.Entry)+" · 손절 "+quizPrice(levels.Stop)+" · 목표 "+quizPrice(levels.Target))
-			if k.FirstHit == "" {
-				add("먼저 닿는 곳", "공개 때 저장 봉으로 판정합니다.")
+			switch {
+			case mode == predictions.QuizLive:
+				add("먼저 닿는 곳", "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다.")
+			case hit.Hit == "target":
+				add("먼저 닿는 곳", quizFirstHitText[hit.Hit]+" · "+quizPrice(levels.Target))
+			case hit.Hit == "stop":
+				add("먼저 닿는 곳", quizFirstHitText[hit.Hit]+" · "+quizPrice(levels.Stop))
+			case hit.Hit != "":
+				add("먼저 닿는 곳", quizText(quizFirstHitText, hit.Hit))
+			case hit.Reason != "":
+				add("먼저 닿는 곳", hit.Reason)
+			default:
+				add("먼저 닿는 곳", "저장 봉을 읽을 수 없어 판정 결과를 확인할 수 없습니다.")
 			}
 		}
 	}

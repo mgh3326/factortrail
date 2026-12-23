@@ -140,23 +140,32 @@ func BarLookupFromContext(ctx context.Context) BarLookup {
 	return lookup
 }
 
-// firstHitResult is the decision for one declared part: a level, or the reason
+// QuizFirstHitResult is the decision for one declared part: a level, or the reason
 // the stored bars did not decide it, which makes its grade ungraded.
-type firstHitResult struct {
-	hit    string
-	reason string
+type QuizFirstHitResult struct {
+	Hit    string
+	Reason string
 }
 
 // firstHits decides the declared first_hit parts of a resolved question that
 // is not revealed yet, from its stored bars over [cutoff_at, outcome_until).
 // It returns nil when there is nothing to decide. A bar error fails the call;
 // missing bars only leave their parts ungraded.
-func (s *Store) firstHits(ctx context.Context, id int64) (map[int]firstHitResult, error) {
+func (s *Store) firstHits(ctx context.Context, id int64) (map[int]QuizFirstHitResult, error) {
 	detail, err := s.QuizQuestionByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if detail.RevealedAt != nil || detail.Question.Mode != QuizResolved {
+	if detail.RevealedAt != nil {
+		return nil, nil
+	}
+	return detail.QuizFirstHits(ctx, BarLookupFromContext(ctx))
+}
+
+// QuizFirstHits decides the declared parts from the question's stored bars.
+// It can be used to display the outcome independently of any saved answers.
+func (detail QuizDetail) QuizFirstHits(ctx context.Context, lookup BarLookup) (map[int]QuizFirstHitResult, error) {
+	if detail.Question.Mode != QuizResolved {
 		return nil, nil
 	}
 	declared := map[int]firstHitDecl{}
@@ -173,7 +182,6 @@ func (s *Store) firstHits(ctx context.Context, id int64) (map[int]firstHitResult
 	if len(declared) == 0 {
 		return nil, nil
 	}
-	lookup := BarLookupFromContext(ctx)
 	if lookup == nil {
 		return nil, errors.New("first_hit bars are not configured")
 	}
@@ -181,41 +189,52 @@ func (s *Store) firstHits(ctx context.Context, id int64) (map[int]firstHitResult
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int]firstHitResult, len(declared))
+	out := make(map[int]QuizFirstHitResult, len(declared))
 	for seq, d := range declared {
 		if reason != "" {
-			out[seq] = firstHitResult{reason: reason}
+			out[seq] = QuizFirstHitResult{Reason: reason}
 			continue
 		}
-		out[seq] = firstHitResult{hit: firstHitOf(d, bars)}
+		out[seq] = QuizFirstHitResult{Hit: firstHitOf(d, bars)}
 	}
 	return out, nil
+}
+
+// QuizFirstHitReadsBars reports whether this question's window requires a bar
+// read to decide a declared first-hit part.
+func (q QuizQuestionRow) QuizFirstHitReadsBars() bool {
+	_, _, reason := firstHitWindow(q)
+	return q.Mode == QuizResolved && reason == ""
+}
+
+func firstHitWindow(q QuizQuestionRow) (time.Time, time.Time, string) {
+	step := QuizTimeframes[q.TF]
+	if step <= 0 {
+		return time.Time{}, time.Time{}, "the timeframe has no bar length"
+	}
+	// Only whole grid-aligned bars inside the outcome window count.
+	first := q.CutoffAt.Truncate(step)
+	if first.Before(q.CutoffAt) {
+		first = first.Add(step)
+	}
+	count := q.OutcomeUntil.Sub(first) / step
+	if count > maxFirstHitBars {
+		return time.Time{}, time.Time{}, fmt.Sprintf("the outcome window holds more than %d bars", maxFirstHitBars)
+	}
+	if count <= 0 {
+		return time.Time{}, time.Time{}, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함"
+	}
+	return first, first.Add(count * step), ""
 }
 
 // windowBars reads the whole bars of a question's outcome window, oldest first.
 // A non-empty reason means the stored bars do not decide the window.
 func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]QuizBar, string, error) {
-	step := QuizTimeframes[q.TF]
-	if step <= 0 {
-		return nil, "the timeframe has no bar length", nil
+	first, until, reason := firstHitWindow(q)
+	if reason != "" {
+		return nil, reason, nil
 	}
-	// Bars sit on the timeframe's grid: the window starts at the first grid
-	// bar at or after cutoff_at and takes only whole bars before outcome_until.
-	first := q.CutoffAt.Truncate(step)
-	if first.Before(q.CutoffAt) {
-		first = first.Add(step)
-	}
-	count := 0
-	for open := first; !open.Add(step).After(q.OutcomeUntil); open = open.Add(step) {
-		count++
-	}
-	if count > maxFirstHitBars {
-		return nil, fmt.Sprintf("the outcome window holds more than %d bars", maxFirstHitBars), nil
-	}
-	if count == 0 {
-		return nil, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함", nil
-	}
-	until := first.Add(time.Duration(count) * step)
+	count := int(until.Sub(first) / QuizTimeframes[q.TF])
 	bars, err := lookup(ctx, q.Symbol, q.TF, first, until)
 	if err != nil {
 		return nil, "", err
@@ -240,14 +259,14 @@ func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]Qui
 // gradeDeclaredOutcome grades an outcome_guess answer whose item declares a
 // first_hit part: the direction against the key, and the first_hit against the
 // level the stored bars decided.
-func gradeDeclaredOutcome(key, answer json.RawMessage, hit firstHitResult) (string, string) {
-	if hit.reason != "" {
-		return ResultUngraded, hit.reason
+func gradeDeclaredOutcome(key, answer json.RawMessage, hit QuizFirstHitResult) (string, string) {
+	if hit.Reason != "" {
+		return ResultUngraded, hit.Reason
 	}
 	var k, a outcomeValue
 	if !readPair(key, answer, &k, &a) {
 		return ResultUngraded, reasonUnreadable
 	}
-	k.FirstHit = hit.hit
+	k.FirstHit = hit.Hit
 	return gradeOutcome(k, a)
 }

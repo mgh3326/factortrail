@@ -133,13 +133,13 @@ func revealed(d predictions.QuizDetail) predictions.QuizDetail {
 	return d
 }
 
-func quizPageBody(t *testing.T, detail predictions.QuizDetail, src chartapi.Source) string {
+func quizPageBody(t *testing.T, detail predictions.QuizDetail, src chartapi.Source, extra ...Option) string {
 	t.Helper()
 	opts := []Option{WithQuiz(quizPageFixture{detail: detail})}
 	if src != nil {
 		opts = append(opts, WithQuizBars(src))
 	}
-	h, err := New(&fixture{}, opts...)
+	h, err := New(&fixture{}, append(opts, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1004,6 +1004,45 @@ func TestQuizSpotsPriceHighDefinesZone(t *testing.T) {
 			if len(spots) != 2 || spots[0].Shape != "zone" || spots[0].Price != "95" || spots[0].High != "105" ||
 				spots[1].Shape != tc.fallback || spots[1].Price != "95" || spots[1].High != "" {
 				t.Fatalf("spots = %+v", spots)
+			}
+		})
+	}
+}
+
+func TestQuizPageFirstHitNoticeFollowsRevealAndMode(t *testing.T) {
+	const promise = "공개 때 저장 봉으로 판정합니다."
+	for _, tc := range []struct {
+		name, mode, want   string
+		revealed, haveBars bool
+	}{
+		{"before", predictions.QuizResolved, promise, false, false},
+		{"target first", predictions.QuizResolved, "목표 먼저 · 97", true, true},
+		{"missing bars", predictions.QuizResolved, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", true, false},
+		{"live before", predictions.QuizLive, "", false, false},
+		{"live revealed", predictions.QuizLive, "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다.", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := quizAllKinds()
+			detail.Question.Mode = tc.mode
+			detail.Question.OutcomeUntil = quizCutoff.Add(2 * time.Hour)
+			if tc.revealed {
+				detail = revealed(detail)
+			}
+			lookup := func(context.Context, string, string, time.Time, time.Time) ([]predictions.QuizBar, error) {
+				if !tc.revealed || tc.mode == predictions.QuizLive {
+					t.Fatal("this page should not look up outcome bars")
+				}
+				if !tc.haveBars {
+					return nil, nil
+				}
+				return []predictions.QuizBar{{Low: "100", High: "102"}, {Low: "96", High: "102"}}, nil
+			}
+			body := quizPageBody(t, detail, nil, WithQuizOutcomeBars(lookup))
+			if tc.want != "" && !strings.Contains(body, tc.want) {
+				t.Errorf("page lacks %q", tc.want)
+			}
+			if tc.want != promise && strings.Contains(body, promise) {
+				t.Errorf("unexpected reveal promise")
 			}
 		})
 	}
