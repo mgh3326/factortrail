@@ -779,7 +779,8 @@ func chartBarFromSeries(q chartseries.Request, previous *chartseries.Bar, b char
 	bar := chartBar{At: b.At, End: b.End, Received: b.Received,
 		Known: b.HasPrices(), Partial: b.Expected > 0 && !b.Complete,
 		OpenS: b.Open, HighS: b.High, LowS: b.Low, CloseS: b.Close, VolumeS: b.Volume,
-		Follows: previous != nil && chartseries.Consecutive(q, *previous, b)}
+		NoTradeGap: b.NoTradeGap,
+		Follows:    previous != nil && chartseries.Consecutive(q, *previous, b)}
 	if !bar.Known {
 		bar.UnknownReason = "missing_data"
 	}

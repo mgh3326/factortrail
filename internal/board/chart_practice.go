@@ -635,7 +635,7 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	for _, sweep := range liquidity.sweeps {
 		if sweep.at.Equal(cursor.At) {
 			p.liquiditySweeps = append(p.liquiditySweeps, sweep)
-			p.LiquidityChoices = append(p.LiquidityChoices, sweep.choice())
+			p.LiquidityChoices = append(p.LiquidityChoices, sweep.choice(p.Cursor))
 		}
 	}
 	p.ChannelChoices = channelPracticeChoices(v.Data, pivots, cursor.End)

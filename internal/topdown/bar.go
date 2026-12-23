@@ -31,6 +31,7 @@ type Bar struct {
 	Known, Partial  bool
 	UnknownReason   string
 	CoverageMissing bool
+	NoTradeGap      bool // the gap since the previous bar is proven trade-free
 	Follows         bool // consecutive with the preceding plotted bar
 }
 

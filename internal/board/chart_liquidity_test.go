@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -168,6 +169,67 @@ func TestLiquidityPracticeOutcome(t *testing.T) {
 	}
 }
 
+var liquidityFingerprintField = regexp.MustCompile(`name="liquidity_fingerprint" value="([0-9a-f]{64})"`)
+
+func liquidityFormFingerprint(t *testing.T, body string) string {
+	t.Helper()
+	match := liquidityFingerprintField.FindStringSubmatch(body)
+	if len(match) != 2 {
+		t.Fatalf("missing liquidity fingerprint in %.500s", body)
+	}
+	return match[1]
+}
+
+func TestLiquiditySaveRejectsChangedPlan(t *testing.T) {
+	base := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+	source1 := liquidityReplayPracticeSource(base)
+	source2 := slices.Clone(source1)
+	source2[2].High = "120"
+	nowFunc = func() time.Time { return source1[len(source1)-1].End }
+	t.Cleanup(func() { nowFunc = time.Now })
+	mem := &practiceMemory{}
+	handlerFor := func(source practiceChartSource) http.Handler {
+		h, err := New(&fixture{}, WithChart(source), WithChartPractice(mem))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return withOperator(h, "op@example.com")
+	}
+	shown, changed := handlerFor(source1), handlerFor(source2)
+	signal := source1[8]
+	cursor := strconv.FormatInt(signal.At.Unix(), 10)
+	urlFor := practiceURL("upbit", "KRW-BTC", "1h", cursor, 0)
+	save := strings.Replace(urlFor, "/symbol/chart?", "/symbol/chart/practice?", 1)
+	page := request(t, shown, http.MethodGet, urlFor, false, http.StatusOK)
+	requireText(t, page, "1차 목표 110")
+	shownPrint := liquidityFormFingerprint(t, page)
+	post := func(handler http.Handler, form url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "http://example.com")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}, "liquidity_fingerprint": {shownPrint}}
+	rec := post(changed, form)
+	if rec.Code != http.StatusConflict || len(mem.rows) != 0 {
+		t.Fatalf("changed plan returned %d, rows %d: %.500s", rec.Code, len(mem.rows), rec.Body.String())
+	}
+	body := rec.Body.String()
+	requireText(t, body, "차트 구간이 바뀌어 표시된 계획과 달라졌습니다. 새 계획을 다시 확인하세요.", "1차 목표 120")
+	rejectText(t, body, "1차 목표 110")
+	changedPrint := liquidityFormFingerprint(t, body)
+	form.Del("liquidity_fingerprint")
+	if rec := post(changed, form); rec.Code != http.StatusConflict || len(mem.rows) != 0 {
+		t.Fatalf("missing fingerprint returned %d, rows %d", rec.Code, len(mem.rows))
+	}
+	form.Set("liquidity_fingerprint", changedPrint)
+	if rec := post(changed, form); rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].Target != "120" {
+		t.Fatalf("shown plan returned %d, rows %+v", rec.Code, mem.rows)
+	}
+}
+
 func TestLiquidityBoardAndPracticeRender(t *testing.T) {
 	for _, tf := range chartTimeframes {
 		t.Run(tf.TF, func(t *testing.T) {
@@ -211,9 +273,10 @@ func TestLiquidityBoardAndPracticeRender(t *testing.T) {
 			}
 			signal := request(t, h, http.MethodGet, replayAt(8), false, http.StatusOK)
 			requireText(t, signal, `name="kind" value="liquidity_sweep"`, "동일 저점 92", "종가 진입 96 · 손절 90 · 1차 목표 110")
+			fingerprint := liquidityFormFingerprint(t, signal)
 			save := strings.Replace(replayAt(8), "/symbol/chart?", "/symbol/chart/practice?", 1)
 			post := func(direction string) *httptest.ResponseRecorder {
-				form := url.Values{"kind": {"liquidity_sweep"}, "direction": {direction}, "deadline": {"3"}, "target": {"999"}}
+				form := url.Values{"kind": {"liquidity_sweep"}, "direction": {direction}, "deadline": {"3"}, "target": {"999"}, "liquidity_fingerprint": {fingerprint}}
 				r := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
 				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				r.Header.Set("Origin", "http://example.com")
@@ -267,6 +330,56 @@ func liquidityReplayPracticeSource(base time.Time) practiceChartSource {
 // The liquidity pivot window ends at the replay cutoff, so an old replay
 // finds the same levels and sweep choice as the live page that holds the
 // candles.
+func TestLiquidityPreservesSwingsAcrossNoTradeGap(t *testing.T) {
+	base := time.Date(2025, 1, 2, 3, 0, 0, 0, time.UTC)
+	q := chartseries.Request{Market: "crypto", Symbol: "KRW-BTC", TF: "1h", From: base, Until: base.Add(4 * time.Hour), AsOf: base.Add(4 * time.Hour)}
+	var rows []chartseries.Row
+	var coverage []chartseries.Span
+	appendHour := func(start time.Time, open, high, low, closePrice string, trades bool) {
+		for minute := range 60 {
+			at := start.Add(time.Duration(minute) * time.Minute)
+			if trades {
+				rows = append(rows, chartseries.Row{At: at, Venue: "upbit", Open: open, High: high, Low: low, Close: closePrice, Volume: "1"})
+			} else {
+				coverage = append(coverage, chartseries.Span{From: at, Until: at.Add(time.Minute)})
+			}
+		}
+	}
+	appendHour(base, "100", "105", "90", "100", true)
+	appendHour(base.Add(time.Hour), "100", "110", "95", "100", true)
+	appendHour(base.Add(2*time.Hour), "", "", "", "", false)
+	appendHour(base.Add(3*time.Hour), "96", "99", "89", "95", true)
+	empty := coverage
+	pivots := []chartseries.Pivot{
+		{Kind: "low", Price: "90", At: base, ConfirmedAt: base.Add(2 * time.Hour)},
+		{Kind: "high", Price: "110", At: base.Add(time.Hour), ConfirmedAt: base.Add(2 * time.Hour)},
+	}
+	chartBars := func(raw []chartseries.Bar) []chartBar {
+		out := make([]chartBar, 0, len(raw))
+		var previous *chartseries.Bar
+		for i := range raw {
+			out = append(out, chartBarFromSeries(q, previous, raw[i]))
+			previous = &raw[i]
+		}
+		return out
+	}
+
+	full, _ := chartseries.Aggregate(q, rows, time.Hour, empty, time.Time{})
+	missing := append([]chartseries.Span(nil), empty...)
+	missing = append(missing[:30], missing[31:]...)
+	without, _ := chartseries.Aggregate(q, rows, time.Hour, missing, time.Time{})
+	if len(full) != 3 || len(without) != 3 || !full[2].At.Equal(base.Add(3*time.Hour)) || !without[2].At.Equal(base.Add(3*time.Hour)) {
+		t.Fatalf("empty hour must stay absent: full %+v, partial %+v", full, without)
+	}
+	got := scanLiquidity("upbit", "1h", chartBars(full), pivots, base.Add(4*time.Hour)).sweeps
+	if len(got) != 1 || !got[0].at.Equal(base.Add(3*time.Hour)) || got[0].direction() != "bull" || exactDecimal(got[0].target) != "110" {
+		t.Fatalf("covered no-trade gap lost the sweep: %+v", got)
+	}
+	if resets := scanLiquidity("upbit", "1h", chartBars(without), pivots, base.Add(4*time.Hour)).sweeps; len(resets) != 0 {
+		t.Fatalf("an uncovered minute must still reset swings: %+v", resets)
+	}
+}
+
 func TestLiquidityPracticeReplayWindowEndsAtReadUntil(t *testing.T) {
 	base := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
 	source := liquidityReplayPracticeSource(base)
@@ -430,8 +543,9 @@ func TestLiquidityReplayUsesPivotsConfirmedAtWindowEdge(t *testing.T) {
 		t.Fatalf("replay marks: %+v, want %+v", got, expected)
 	}
 	requireText(t, replay, `name="kind" value="liquidity_sweep"`, "종가 진입 100 · 손절 89 · 1차 목표 110")
+	fingerprint := liquidityFormFingerprint(t, replay)
 	save := strings.Replace(replayAt(signal.At), "/symbol/chart?", "/symbol/chart/practice?", 1)
-	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}}
+	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}, "liquidity_fingerprint": {fingerprint}}
 	req := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", "http://example.com")
@@ -468,8 +582,10 @@ func TestLiquiditySaveRedirectKeepsReplayCutoff(t *testing.T) {
 	cursor := strconv.FormatInt(signal.At.Unix(), 10)
 	cutoff := strconv.FormatInt(signal.End.Unix(), 10)
 	save := practiceWindowURL("upbit", "KRW-BTC", "1h", cursor, 0, signal.End)
+	page := request(t, h, http.MethodGet, save, false, http.StatusOK)
+	fingerprint := liquidityFormFingerprint(t, page)
 	save = strings.Replace(save, "/symbol/chart?", "/symbol/chart/practice?", 1)
-	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}}
+	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}, "liquidity_fingerprint": {fingerprint}}
 	req := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", "http://example.com")

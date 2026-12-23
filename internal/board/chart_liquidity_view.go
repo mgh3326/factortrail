@@ -1,6 +1,8 @@
 package board
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -43,33 +45,42 @@ func addLiquidity(data *chartData, bars []chartBar, scan liquidityScan) {
 
 type liquidityPracticeChoice struct {
 	Direction, Side, Level, Entry, Stop, Target string
+	Fingerprint                                 string
 }
 
-func (sweep liquiditySweep) choice() liquidityPracticeChoice {
+func (sweep liquiditySweep) choice(cursor string) liquidityPracticeChoice {
 	side := "롱"
 	if sweep.level.high {
 		side = "숏"
 	}
-	return liquidityPracticeChoice{
+	choice := liquidityPracticeChoice{
 		Direction: sweep.direction(), Side: side, Level: sweep.level.label() + " " + exactDecimal(sweep.level.price),
 		Entry: exactDecimal(sweep.entry), Stop: exactDecimal(sweep.stop), Target: exactDecimal(sweep.target),
 	}
+	fields := []string{
+		cursor, choice.Direction, choice.Side, choice.Level, exactDecimal(sweep.level.price),
+		practiceTime(sweep.level.from), choice.Entry, choice.Stop, choice.Target,
+	}
+	choice.Fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q", fields))))
+	return choice
 }
 
 func (s server) saveLiquidityPractice(w http.ResponseWriter, r *http.Request, v *chartView, cursor chartBar) int {
 	p := v.Practice
 	row := predictions.PracticeRow{Market: v.Market, Symbol: v.Symbol, TF: v.TF, CursorAt: cursor.At,
 		Kind: predictions.PracticeLiquiditySweep, Direction: form(r, "direction"), Note: form(r, "note")}
+	expected := ""
 	for _, sweep := range p.liquiditySweeps {
 		if sweep.direction() != row.Direction || sweep.target == nil {
 			continue
 		}
-		choice := sweep.choice()
+		choice := sweep.choice(p.Cursor)
 		row.Stop, row.Target = choice.Stop, choice.Target
 		row.Fakeout = &predictions.PracticeFakeoutPlan{
 			Boundary: predictions.PracticeBoundary{Kind: row.Kind, Label: choice.Level, Price: exactDecimal(sweep.level.price), CreatedAt: sweep.level.from},
 			Entry:    choice.Entry, BreakEven: true,
 		}
+		expected = choice.Fingerprint
 		break
 	}
 	row.Deadline, _ = strconv.Atoi(form(r, "deadline"))
@@ -82,6 +93,10 @@ func (s server) saveLiquidityPractice(w http.ResponseWriter, r *http.Request, v 
 	if !practiceOwner(r, &row) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return http.StatusUnauthorized
+	}
+	if form(r, "liquidity_fingerprint") != expected {
+		p.Message = "차트 구간이 바뀌어 표시된 계획과 달라졌습니다. 새 계획을 다시 확인하세요."
+		return http.StatusConflict
 	}
 	if err := s.practice.InsertPractice(r.Context(), row); err != nil {
 		p.Message = "연습 기록을 저장하지 못했습니다."

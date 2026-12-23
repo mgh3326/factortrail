@@ -149,7 +149,7 @@ func scanLiquidity(market, tf string, bars []chartBar, pivots []chartseries.Pivo
 			break
 		}
 		last = i
-		if i > 0 && !topdown.Consecutive(market, tf, bars[i-1], bar) {
+		if i > 0 && !topdown.Consecutive(market, tf, bars[i-1], bar) && !bar.NoTradeGap {
 			highs, lows, firstCovered = nil, nil, i
 		}
 		high, highOK := exactPrice(bar.HighS)

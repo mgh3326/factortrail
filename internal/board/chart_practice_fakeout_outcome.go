@@ -84,8 +84,12 @@ func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 				entry = open
 			case cmp(adverse, boundary) <= 0:
 				entry, atOpen = boundary, false
-			case i-start >= plan.RetestBars:
+			case i-start >= plan.RetestBars || i-start == row.Deadline:
 				out.Event = practiceEvent{Key: "not_entered", At: bar.At}
+				if i-start == row.Deadline {
+					// A plan that never entered has no realized R.
+					out.R = ""
+				}
 				return out
 			default:
 				continue
@@ -191,13 +195,16 @@ func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 				return out
 			}
 		}
-		if sweep && i-start == row.Deadline {
+		if i-start == row.Deadline {
 			remaining := multiple(closePrice)
-			out.Second = exitHalf(closePrice)
 			if firstTaken {
 				remaining.Quo(remaining, big.NewRat(2, 1))
-			} else {
-				out.First = out.Second
+			}
+			if sweep {
+				out.Second = exitHalf(closePrice)
+				if !firstTaken {
+					out.First = out.Second
+				}
 			}
 			out.R = realized.Add(realized, remaining).FloatString(2)
 			out.Event = practiceEvent{Key: "deadline_exit", At: bar.At}
@@ -207,6 +214,9 @@ func observeFakeout(row predictions.PracticeRow, bars []chartBar, cutoff time.Ti
 		if firstTaken && (plan.BreakEven || sweep) {
 			stop = entry
 		}
+	}
+	if practiceDeadlineClosed(row, bars[start], cutoff) {
+		out.Event.Key, out.R = "unavailable", ""
 	}
 	return out
 }

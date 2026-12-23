@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -251,6 +252,30 @@ func TestChartVolumeUsesTwentyCompletedObservations(t *testing.T) {
 	}
 	if raw[2].Value != nil || raw[3].Value != nil || v.Data.Bars[2].S != "unknown" {
 		t.Fatalf("missing observations must stay blank: %+v / %+v", raw[2], raw[3])
+	}
+}
+
+func TestChartVolumeExactTwiceAverageBoundary(t *testing.T) {
+	bars := quietBars(20)
+	for i := range bars {
+		raw := "0.09"
+		if i == 19 {
+			raw = "0.19"
+		}
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bars[i].Volume, bars[i].VolumeS = &value, raw
+	}
+	v := &chartView{Market: "upbit"}
+	buildChartData(v, chartInput{bars: bars, step: time.Hour, tf: "1h", now: bars[len(bars)-1].End})
+	raw, avg := v.Data.Panes[0].Series[0].Points, v.Data.Panes[0].Series[1].Points
+	if avg[19].Value == nil || raw[19].Badge != "평균 대비 2.00배" {
+		t.Fatalf("exact twice average must be marked: %+v / %+v", avg[19], raw[19])
+	}
+	if raw[18].Badge != "" {
+		t.Fatalf("a bar below twice the average must stay unmarked: %+v", raw[18])
 	}
 }
 

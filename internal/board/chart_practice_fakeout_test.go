@@ -255,7 +255,7 @@ func TestFakeoutReplayAndHistoryUseSameDeadline(t *testing.T) {
 	cutoff := bars[last].End
 	want := observeFakeout(row, bars[:last], cutoff)
 	got := observeFakeout(row, bars, cutoff)
-	if want.Event.Key != "pending" || want.R != "0.38" || *got != *want {
+	if want.Event.Key != "deadline_exit" || want.R != "0.38" || !want.Event.At.Equal(bars[last-1].At) || *got != *want {
 		t.Fatalf("replay %+v differs from archived observation %+v", got, want)
 	}
 	bars[last-1].HighS = "110"
@@ -264,4 +264,80 @@ func TestFakeoutReplayAndHistoryUseSameDeadline(t *testing.T) {
 			t.Fatalf("last eligible bar: %+v", out)
 		}
 	}
+}
+
+func TestFakeoutOutcomeEndsAtDeadline(t *testing.T) {
+	bar := func(slot int, open, high, low, closePrice string) chartBar {
+		b := practiceTestBar(slot, high, low, closePrice)
+		b.OpenS = open
+		return b
+	}
+	signal := bar(0, "101", "106", "99", "104")
+	base := predictions.PracticeRow{Market: "upbit", TF: "1h", Direction: "bull", CursorAt: signal.At,
+		Deadline: 2, Stop: "98", Target: "104",
+		Fakeout: &predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "100"}}}
+	for _, tc := range []struct {
+		name, key, r string
+		deadline     int
+		plan         predictions.PracticeFakeoutPlan
+		future       []chartBar
+	}{
+		{"held in full", "deadline_exit", "0.50", 2, predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "100"}},
+			[]chartBar{bar(1, "100", "102", "99", "101"), bar(2, "100", "103", "99", "101"), bar(3, "100", "103", "99", "101")}},
+		{"half held after first target", "deadline_exit", "1.25", 2, predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "100"}, Target2: "108", BreakEven: true},
+			[]chartBar{bar(1, "100", "105", "99", "101"), bar(2, "100", "103", "101", "101"), bar(3, "100", "103", "101", "101")}},
+		{"no second target", "deadline_exit", "1.25", 2, predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "100"}},
+			[]chartBar{bar(1, "100", "105", "99", "101"), bar(2, "100", "103", "101", "101"), bar(3, "100", "103", "101", "101")}},
+		{"never entered", "not_entered", "", 2, predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "99"}, RetestBars: 5},
+			[]chartBar{bar(1, "101", "103", "100.5", "101"), bar(2, "101", "103", "100.5", "101"), bar(3, "101", "103", "100.5", "101")}},
+		{"stop in deadline bar", "stopped", "-1.00", 2, predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "100"}},
+			[]chartBar{bar(1, "100", "102", "99", "101"), bar(2, "100", "102", "97", "99"), bar(3, "100", "103", "99", "101")}},
+		{"target in deadline bar", "tp1_then_tp2", "3.00", 2, predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "100"}, Target2: "108"},
+			[]chartBar{bar(1, "100", "102", "99", "101"), bar(2, "100", "109", "99", "101"), bar(3, "100", "103", "99", "101")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := base
+			row.Deadline, row.Fakeout = tc.deadline, &tc.plan
+			// For a limit entry the stop sits below the boundary.
+			if tc.plan.RetestBars > 0 {
+				row.Stop = "97"
+			}
+			bars := append([]chartBar{signal}, tc.future...)
+			deadlineBar := bars[tc.deadline]
+			cutoff := deadlineBar.End
+			want := &fakeoutOutcome{Event: practiceEvent{Key: tc.key, At: deadlineBar.At}, R: tc.r}
+			for _, input := range [][]chartBar{bars, bars[:tc.deadline+1]} {
+				got := observeFakeout(row, input, cutoff)
+				if got.Event.Key != want.Event.Key || got.R != want.R || !got.Event.At.Equal(want.Event.At) {
+					t.Fatalf("got %+v, want %+v", got, want)
+				}
+			}
+			// Before the deadline bar closes the row is still pending.
+			if tc.key == "deadline_exit" {
+				open := observeFakeout(row, bars, deadlineBar.At.Add(30*time.Minute))
+				if open.Event.Key != "pending" {
+					t.Fatalf("before deadline close: %+v", open)
+				}
+			}
+		})
+	}
+}
+
+func TestFakeoutDeadlineShowsResultOnlyWhenNotPending(t *testing.T) {
+	h, mem, _ := practiceHandler(t)
+	mem.rows = append(mem.rows, predictions.PracticeRow{
+		ID: 1, OwnerEmail: "op@example.com", Market: "upbit", Symbol: "KRW-BTC", TF: "1h",
+		Kind: predictions.PracticeFakeout, Direction: "bull",
+		CursorAt: time.Unix(practiceSlot(0), 0), SavedAt: practiceBase, Deadline: 2,
+		Stop: "9", Target: "20",
+		Fakeout: &predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "10"}},
+	})
+	urlFor := func(slot int) string {
+		return practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(slot), 10), 0)
+	}
+	before := request(t, h, http.MethodGet, urlFor(1), false, http.StatusOK)
+	requireText(t, before, `data-outcome="pending"`, "현재까지 결과 확인")
+	after := request(t, h, http.MethodGet, urlFor(8), false, http.StatusOK)
+	requireText(t, after, `data-outcome="deadline_exit"`, "관찰 기한 종료")
+	rejectText(t, after, "현재까지 결과 확인")
 }

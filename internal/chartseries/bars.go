@@ -58,6 +58,9 @@ type Bar struct {
 	End                         time.Time
 	Expected, Present           int
 	Complete, EndsSeries, Mixed bool
+	// NoTradeGap reports that every minute between the previous bar of this
+	// series and this bar is stored as no_trade, so the gap is proven empty.
+	NoTradeGap bool
 }
 
 // Consecutive reports whether two bars can share a candle window under the
@@ -222,8 +225,28 @@ func Aggregate(q Request, rows []Row, step time.Duration, covered []Span, loaded
 	orderBars(out)
 	if !stock {
 		ApplyUpbitCoverage(out, covered)
+		markNoTradeGaps(out, covered)
 	}
 	return out, unaligned
+}
+
+// markNoTradeGaps records on each bar whether collection coverage proves every
+// minute since the previous bar of its series was trade-free. The series keep
+// no empty bars; callers that must not reset across a proven-empty interval
+// read this flag.
+func markNoTradeGaps(bars []Bar, covered []Span) {
+	spans := Union(append([]Span(nil), covered...))
+	last := make(map[seriesKey]Bar)
+	for i := range bars {
+		b := &bars[i]
+		b.NoTradeGap = false
+		key := seriesKey{b.Venue, b.Segment}
+		if previous, ok := last[key]; ok && b.Venue == "upbit" && b.At.After(previous.End) &&
+			covers(spans, previous.End, b.At) {
+			b.NoTradeGap = true
+		}
+		last[key] = *b
+	}
 }
 
 func stockGapCovered(b *bucket, covered []Span, next time.Time) bool {
@@ -311,6 +334,7 @@ func FoldCompleteHours(q Request, hours []Bar, coverage []Span, loadedUntil time
 		out = append(out, g.Bar)
 	}
 	orderBars(out)
+	markNoTradeGaps(out, coverage)
 	return out
 }
 
@@ -331,7 +355,7 @@ func Union(spans []Span) []Span {
 // ApplyUpbitCoverage proves that missing minutes were empty, using collection
 // receipts from the same snapshot as the minute rows.
 func ApplyUpbitCoverage(bars []Bar, spans []Span) {
-	spans = Union(spans)
+	spans = Union(append([]Span(nil), spans...))
 	for i := range bars {
 		b := &bars[i]
 		if b.Venue == "upbit" && !b.Complete {
