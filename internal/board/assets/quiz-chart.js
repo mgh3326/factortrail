@@ -85,14 +85,31 @@
         }
         shape.price = price;
         badge = { x, y: shape.y + (shape.above ? -14 : 14) };
+        if (beforeChart(spot, bars)) {
+          // Clear the triangle at its selected radius, inside the pane; when
+          // there is no room above or below, the number goes beside it.
+          const radius = BADGE + 2;
+          const reach = radius + 7 + 1;
+          const [minX, maxX, minY, maxY] = [radius, view.width - radius, radius, view.height - radius];
+          const inside = (p) => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+          const cx = Math.max(minX, Math.min(maxX, x));
+          const cy = Math.max(minY, Math.min(maxY, shape.y));
+          const above = { x: cx, y: shape.y - reach };
+          const below = { x: cx, y: shape.y + reach };
+          const right = { x: x + reach, y: cy };
+          const left = { x: x - reach, y: cy };
+          const place = (shape.above ? [above, below] : [below, above]).concat(right, left).find(inside);
+          if (place) badge = place;
+        }
       }
       if (spot.price && !spot.marked && !(spot.shape === 'bar' && beforeChart(spot, bars))) badge = null;
       if (badge && badge.x < -BADGE && spot.shape === 'bar') badge = null; // panned away
       if (badge) {
         badge.x = Math.min(Math.max(badge.x, BADGE + 1), view.width - BADGE - 1);
         badge.y = Math.min(Math.max(badge.y, BADGE + 1), view.height - BADGE - 1);
-        // Numbers that would cover each other move to the right.
-        while (badges.some((o) => Math.hypot(o.x - badge.x, o.y - badge.y) < 2 * BADGE)) badge.x += 2 * BADGE + 1;
+        // Numbers that would cover each other move to the right, even when one is selected.
+        const spacing = 2 * (BADGE + 2);
+        while (badges.some((o) => Math.hypot(o.x - badge.x, o.y - badge.y) < spacing)) badge.x += spacing + 1;
         badges.push(badge);
       }
       shape.badge = badge;
@@ -303,6 +320,7 @@
     const columns = [];
     const rows = Math.max(1, Math.floor((bottom - top + 1) / LABEL_ROW) + 1);
     // In-range labels take the closest baseline between their price neighbors.
+    const capacity = Math.max(1, Math.floor((bottom - top) / LABEL_ROW) + 1);
     const takeInRange = (line) => {
       for (let column = 0; ; column++) {
         const taken = (columns[column] ??= []);
@@ -331,7 +349,33 @@
         }
       }
     };
-    return {takeInRange, take, count: () => columns.length};
+    // placeInRange gives in-range labels their baselines: price order, a row
+    // apart, one column while they fit, then the next column.
+    const placeInRange = (lines) => {
+      if (lines.length <= capacity) {
+        const placed = lines.map((line) => takeInRange(line));
+        if (placed.every((place) => place.column === 0)) return placed;
+        columns.length = 0;
+      }
+      const order = lines.map((line, i) => ({line, i})).sort((a, b) => a.line - b.line || a.i - b.i);
+      const places = new Array(lines.length);
+      for (let start = 0; start < order.length; start += capacity) {
+        const column = start / capacity;
+        const taken = (columns[column] ??= []);
+        const chunk = order.slice(start, start + capacity);
+        let previous = null;
+        chunk.forEach(({line, i}, j) => {
+          const lower = j === 0 ? top : previous + LABEL_ROW;
+          const upper = bottom - (chunk.length - 1 - j) * LABEL_ROW;
+          const y = Math.max(lower, Math.min(upper, line - 4));
+          previous = y;
+          taken.push({line, y});
+          places[i] = {column, y};
+        });
+      }
+      return places;
+    };
+    return {placeInRange, take, count: () => columns.length};
   }
 
   // paintFocus shades an item's public bars and draws its reference prices;
@@ -359,9 +403,10 @@
     const slots = edgeSlots(first, last);
     const labels = [];
     const edge = [];
+    const inRange = [];
     for (const {price, y} of prices) {
       // A price outside the shown range stays at that edge, with an arrow.
-      const arrow = y < 0 ? '↑ ' : y > view.height ? '↓ ' : '';
+      const arrow = y < 0 ? '↑ ' : y >= view.height ? '↓ ' : '';
       const line = arrow ? Math.max(0.5, Math.min(view.height - 0.5, y)) : y;
       const text = arrow + '기준가 ' + group(price);
       ctx.beginPath();
@@ -369,7 +414,11 @@
       ctx.lineTo(view.width, line);
       ctx.stroke();
       if (arrow) edge.push({text, above: y < 0});
-      else if (first <= last) labels.push({text, ...slots.takeInRange(y)});
+      else if (first <= last) inRange.push({text, line: y});
+    }
+    if (inRange.length) {
+      const places = slots.placeInRange(inRange.map((label) => label.line));
+      inRange.forEach((label, i) => labels.push({text: label.text, ...places[i]}));
     }
     for (const {text, above} of edge) {
       labels.push({text, ...slots.take(above ? first : last, above ? LABEL_ROW : -LABEL_ROW)});
