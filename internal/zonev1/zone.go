@@ -18,11 +18,25 @@ const (
 	anchorLookback       = 48
 	quarter              = 4
 	half                 = 2
-	minStopPercent       = 2
-	minReward            = 2
 	secondTargetMultiple = 2
-	feeDenominator       = 1000
 	percent              = 100
+)
+
+// The thresholds and the fee a reader of the records shows.
+const (
+	// MinStopPercent and MinReward are the two conditions of eligibility: the
+	// stop distance in percent of the average, and the reward-to-risk.
+	MinStopPercent = 2
+	MinReward      = 2
+	// FeeDenominator gives the fee of one side: 1/1000 of what is traded.
+	FeeDenominator = 1000
+)
+
+// Why a zone is not eligible.
+const (
+	ReasonStopTooSmall       = "stop_too_small"
+	ReasonTargetNotAboveZone = "target_not_above_zone"
+	ReasonRewardTooSmall     = "reward_too_small"
 )
 
 // Bar is a closed candle whose open time is in Unix seconds. Prices are
@@ -173,12 +187,12 @@ func (z Zone) Values(hours []Bar) (Touch, error) {
 	t.T1 = copyRat(t.T1)
 	t.Reward = quo(sub(t.T1, z.plan.Average), z.plan.Risk)
 	switch {
-	case z.plan.StopPercent.Cmp(big.NewRat(minStopPercent, 1)) < 0:
-		t.Reason = "stop_too_small"
+	case z.plan.StopPercent.Cmp(big.NewRat(MinStopPercent, 1)) < 0:
+		t.Reason = ReasonStopTooSmall
 	case t.T1.Cmp(z.plan.Top) <= 0:
-		t.Reason = "target_not_above_zone"
-	case t.Reward.Cmp(big.NewRat(minReward, 1)) < 0:
-		t.Reason = "reward_too_small"
+		t.Reason = ReasonTargetNotAboveZone
+	case t.Reward.Cmp(big.NewRat(MinReward, 1)) < 0:
+		t.Reason = ReasonRewardTooSmall
 	default:
 		t.Eligible = true
 	}

@@ -17,7 +17,12 @@ const (
 	// records.
 	ZoneRecordsDefaultLimit = 50
 	ZoneRecordsMaxLimit     = 200
+	// zoneRecordsBound is the most records ZoneRecords reads.
+	zoneRecordsBound = 5000
 )
+
+// errZoneRecordsBound reports a rule with more records than one read returns.
+var errZoneRecordsBound = errors.New("too many zone records to read them all")
 
 const zoneCandidateColumns = `c.rule, c.symbol, c.formed_open, c.confirmed_at, c.top::text, c.mid::text,
 	c.bottom::text, c.stop::text, c.average::text, c.risk::text, c.stop_percent::text,
@@ -199,30 +204,12 @@ func (s *Store) ListZoneRecords(ctx context.Context, rule string, after *zonerec
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// One row over the limit tells whether a next page exists.
-	rows, err := s.pool.Query(ctx, `SELECT `+zoneCandidateColumns+`,
-			o.state, o.exit, o.touch_open, o.t1::text, o.reward::text, o.eligible, o.reason,
-			o.gross_r::text, o.net_r::text, o.executions::text, o.resolved_as_of, o.recorded_at
-		FROM factortrail.zone_rule_candidates c
-		LEFT JOIN factortrail.zone_rule_outcomes o
-			ON o.rule = c.rule AND o.symbol = c.symbol AND o.formed_open = c.formed_open
-		WHERE c.rule = $1::text AND ($2::timestamptz IS NULL OR c.formed_open < $2::timestamptz
+	out, err := s.queryZoneRecords(ctx, `c.rule = $1::text AND ($2::timestamptz IS NULL OR c.formed_open < $2::timestamptz
 			OR (c.formed_open = $2::timestamptz AND c.symbol > $3::text))
 		ORDER BY c.formed_open DESC, c.symbol
 		LIMIT $4::int`, rule, formed, symbol, limit+1)
 	if err != nil {
-		return nil, nil, mapError(err)
-	}
-	defer rows.Close()
-	out := []zonerecord.Record{}
-	for rows.Next() {
-		record, err := scanZoneRecord(rows)
-		if err != nil {
-			return nil, nil, err
-		}
-		out = append(out, record)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, mapError(err)
+		return nil, nil, err
 	}
 	if len(out) <= limit {
 		return out, nil, nil
@@ -230,6 +217,70 @@ func (s *Store) ListZoneRecords(ctx context.Context, rule string, after *zonerec
 	out = out[:limit]
 	last := out[limit-1]
 	return out, &zonerecord.Cursor{FormedOpen: last.FormedOpen, Symbol: last.Symbol}, nil
+}
+
+// ZoneRecords returns every record of rule, newest formation first and by
+// symbol within one hour. With more than 5,000 it returns an error: a partial
+// list would give wrong totals.
+func (s *Store) ZoneRecords(ctx context.Context, rule string) ([]zonerecord.Record, error) {
+	return s.zoneRecordsWithin(ctx, rule, zoneRecordsBound)
+}
+
+func (s *Store) zoneRecordsWithin(ctx context.Context, rule string, bound int) ([]zonerecord.Record, error) {
+	if rule == "" {
+		return nil, ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	// One row over the bound tells that there are too many.
+	out, err := s.queryZoneRecords(ctx, `c.rule = $1::text ORDER BY c.formed_open DESC, c.symbol LIMIT $2::int`, rule, bound+1)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > bound {
+		return nil, errZoneRecordsBound
+	}
+	return out, nil
+}
+
+// ZoneRecord returns the record of one zone, and false without one.
+func (s *Store) ZoneRecord(ctx context.Context, rule, symbol string, formed time.Time) (zonerecord.Record, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	out, err := s.queryZoneRecords(ctx, `c.rule = $1::text AND c.symbol = $2::text AND c.formed_open = $3::timestamptz`,
+		rule, symbol, formed)
+	if err != nil || len(out) == 0 {
+		return zonerecord.Record{}, false, err
+	}
+	return out[0], true, nil
+}
+
+// queryZoneRecords reads candidates joined with their outcomes. rest is the
+// text after WHERE.
+func (s *Store) queryZoneRecords(ctx context.Context, rest string, args ...any) ([]zonerecord.Record, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+zoneCandidateColumns+`,
+			o.state, o.exit, o.touch_open, o.t1::text, o.reward::text, o.eligible, o.reason,
+			o.gross_r::text, o.net_r::text, o.executions::text, o.resolved_as_of, o.recorded_at
+		FROM factortrail.zone_rule_candidates c
+		LEFT JOIN factortrail.zone_rule_outcomes o
+			ON o.rule = c.rule AND o.symbol = c.symbol AND o.formed_open = c.formed_open
+		WHERE `+rest, args...)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer rows.Close()
+	out := []zonerecord.Record{}
+	for rows.Next() {
+		record, err := scanZoneRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return out, nil
 }
 
 func scanZoneRecord(rows pgx.Rows) (zonerecord.Record, error) {
