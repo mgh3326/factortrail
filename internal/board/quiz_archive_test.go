@@ -12,7 +12,7 @@ import (
 
 type archiveBoardFixture struct {
 	QuizStore
-	rows []predictions.QuizSummary
+	rows   []predictions.QuizSummary
 	detail predictions.QuizDetail
 }
 
@@ -41,8 +41,8 @@ func TestQuizBoardArchiveTabsAndDetail(t *testing.T) {
 		},
 		detail: predictions.QuizDetail{
 			Question: predictions.QuizQuestionRow{ID: 6, Prompt: "최근 보관"},
-			Archive: replaced,
-			Items: []predictions.QuizItemRow{{Seq: 1, Kind: predictions.QuizFree, AnswerKey: []byte(`{"text":"private-answer-marker"}`), Explanation: "private-explanation-marker"}},
+			Archive:  replaced,
+			Items:    []predictions.QuizItemRow{{Seq: 1, Kind: predictions.QuizFree, AnswerKey: []byte(`{"text":"private-answer-marker"}`), Explanation: "private-explanation-marker"}},
 		},
 	}
 	h, err := New(&fixture{}, WithQuiz(f))
@@ -51,7 +51,7 @@ func TestQuizBoardArchiveTabsAndDetail(t *testing.T) {
 	}
 	s := &sheet{t: t, h: h}
 	for _, tc := range []struct {
-		path, empty string
+		path, empty     string
 		ordered, absent []string
 	}{
 		{"/quiz", "풀 문제가 없습니다.", []string{"새 문제", "답한 문제"}, []string{"최근 공개", "최근 보관"}},

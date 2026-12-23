@@ -29,9 +29,9 @@ func TestQuizArchiveMigrationGuardsHistory(t *testing.T) {
 		VALUES ($1, $2, $3, $4, $5, $6, '2000-01-01') RETURNING created_at`
 	for _, c := range []struct {
 		check, action string
-		reason, note any
-		actor string
-		replacedBy any
+		reason, note  any
+		actor         string
+		replacedBy    any
 	}{
 		{"action", "invalid", nil, nil, "writer-a", nil},
 		{"reason", QuizArchived, nil, nil, "writer-a", nil},
@@ -157,7 +157,7 @@ func TestQuizArchiveBatchAndReplacementAreAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, refusal := range []struct {
-		id int64
+		id     int64
 		reason string
 	}{{nextID, ErrQuizNotFound.Error()}, {old, "quiz_archive_already_archived"}, {pending.Question.ID, "quiz_archive_answer_in_progress"}} {
 		q.Replaces = &refusal.id
@@ -177,6 +177,15 @@ func TestQuizArchiveBatchAndReplacementAreAtomic(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].ID != want {
 			t.Fatalf("archived=%v list = %+v, %v", archived, rows, err)
 		}
+	}
+	archived, err := s.QuizQuestionByID(ctx, old)
+	if err != nil || archived.Archive == nil {
+		t.Fatalf("open archive: %+v, %v", archived.Archive, err)
+	}
+	dbAnswer(t, s, archived, 1)
+	revealed, now, err := s.RevealQuizQuestion(ctx, old)
+	if err != nil || !now || revealed.Archive == nil || len(revealed.Grades) != 1 {
+		t.Fatalf("reveal archived answer: %+v, %v", revealed, err)
 	}
 }
 
