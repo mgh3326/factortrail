@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,8 @@ import (
 )
 
 // Run the HTTP tools against the real SQL in CI using a disposable database.
-func TestQuizWriterStatsCannotIdentifyQuestionBeforeReveal(t *testing.T) {
+func quizMCPDB(t *testing.T) *predictions.Store {
+	t.Helper()
 	dsn := os.Getenv("FACTORTRAIL_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("PostgreSQL test DSN is provided by CI")
@@ -57,7 +59,11 @@ func TestQuizWriterStatsCannotIdentifyQuestionBeforeReveal(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	s := predServer(t, Options{Quiz: store, Chart: structureChartSource{}})
+	return store
+}
+
+func TestQuizWriterStatsCannotIdentifyQuestionBeforeReveal(t *testing.T) {
+	s := predServer(t, Options{Quiz: quizMCPDB(t), Chart: structureChartSource{}})
 	request := decode[predictions.QuizRequest](t, s.call(t, "quiz_request_create", map[string]any{
 		"market": "binance", "concepts": []string{"support_resistance"}, "count": 1,
 		"date_from": "2026-03-01T00:00:00Z", "date_to": "2026-03-02T00:00:00Z",
@@ -93,5 +99,50 @@ func TestQuizWriterStatsCannotIdentifyQuestionBeforeReveal(t *testing.T) {
 	if len(revealed.Writers) != 1 || revealed.Writers[0].Author != "writer-a" || revealed.Writers[0].Written != 1 ||
 		len(revealed.Writers[0].LectureTags) != 1 || revealed.Writers[0].LectureTags[0] != 19 {
 		t.Fatalf("revealed cohort = %+v", revealed)
+	}
+}
+
+func TestQuizArchiveToolsAgainstStore(t *testing.T) {
+	store := quizMCPDB(t)
+	s := predServer(t, Options{Quiz: store, Chart: structureChartSource{}})
+	args := syntheticQuizSave()
+	args["author"] = "writer-a"
+	const secret = "private-key-and-note-marker"
+	args["items"].([]map[string]any)[0]["explanation"] = secret
+	old := decode[predictions.QuizView](t, s.call(t, "quiz_question_save", args))
+	archive := map[string]any{"question_ids": []int64{old.ID, 999999}, "action": "archived",
+		"reason": "repeat", "note": secret, "actor": "writer-a"}
+	if tr := s.call(t, "quiz_archive", archive); !tr.IsError || !strings.Contains(tr.text(), "not_found · question_id 999999") {
+		t.Fatalf("batch refusal = %s", tr.text())
+	}
+	view := decode[predictions.QuizView](t, s.call(t, "quiz_get", map[string]any{"question_id": old.ID}))
+	if view.Archive != nil {
+		t.Fatal("the failed batch archived its first question")
+	}
+	archive["question_ids"] = []int64{old.ID}
+	out := decode[quizArchiveOut](t, s.call(t, "quiz_archive", archive))
+	if len(out.Results) != 1 || out.Results[0].Status != "written" || out.Results[0].QuestionID != old.ID {
+		t.Fatalf("archive = %+v", out)
+	}
+	if listed := decode[quizListOut](t, s.call(t, "quiz_list", map[string]any{})); listed.Count != 0 {
+		t.Fatalf("default list = %+v", listed)
+	}
+	list := s.call(t, "quiz_list", map[string]any{"archived": true, "limit": 1})
+	if listed := decode[quizListOut](t, list); listed.Count != 1 || listed.Questions[0].ID != old.ID {
+		t.Fatalf("archive list = %+v", listed)
+	}
+	for _, tr := range []string{list.text(), s.call(t, "quiz_get", map[string]any{"question_id": old.ID}).text()} {
+		if strings.Contains(tr, secret) || strings.Contains(tr, "answer_key") || strings.Contains(tr, `"note"`) {
+			t.Fatalf("blind archive output leaked private fields: %s", tr)
+		}
+	}
+	decode[quizArchiveOut](t, s.call(t, "quiz_archive", map[string]any{
+		"question_ids": []int64{old.ID}, "action": "restored", "actor": "writer-a",
+	}))
+	args["replaces"] = old.ID
+	new := decode[predictions.QuizView](t, s.call(t, "quiz_question_save", args))
+	view = decode[predictions.QuizView](t, s.call(t, "quiz_get", map[string]any{"question_id": old.ID}))
+	if view.Archive == nil || view.Archive.ReplacedBy == nil || *view.Archive.ReplacedBy != new.ID {
+		t.Fatalf("replacement = %+v", view.Archive)
 	}
 }

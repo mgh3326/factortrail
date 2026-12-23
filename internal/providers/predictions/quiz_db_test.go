@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var quizTables = []string{"quiz_questions", "quiz_items", "quiz_answers", "quiz_reveals", "quiz_grades", "quiz_author_corrections"}
+var quizTables = []string{"quiz_questions", "quiz_items", "quiz_answers", "quiz_reveals", "quiz_grades", "quiz_author_corrections", "quiz_archive_events"}
 
 // dbQuiz is a resolved question whose window is over: identify (concept
 // order_block), level, free and outcome_guess.
@@ -350,8 +350,11 @@ func TestQuizTablesAreAppendOnly(t *testing.T) {
 		VALUES ($1, 'muse', 'operator', 'test')`, d.Question.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.ChangeQuizArchive(ctx, archiveTestChange(d.Question.ID)); err != nil {
+		t.Fatal(err)
+	}
 	column := map[string]string{"quiz_questions": "prompt", "quiz_items": "explanation", "quiz_answers": "rationale",
-		"quiz_reveals": "created_at", "quiz_grades": "reason", "quiz_author_corrections": "reason"}
+		"quiz_reveals": "created_at", "quiz_grades": "reason", "quiz_author_corrections": "reason", "quiz_archive_events": "note"}
 	for _, table := range quizTables {
 		before := countRows(t, s, table)
 		if before == 0 {
@@ -528,6 +531,11 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 		t.Fatalf("current_user = %q, %v", user, err)
 	}
 	quizFlow(t, serve)
+	archiveCandidate := saveQuiz(t, serve, dbQuiz())
+	if _, err := serve.ChangeQuizArchive(ctx, QuizArchiveChange{QuestionIDs: []int64{archiveCandidate.Question.ID},
+		Action: QuizArchived, Reason: "repeat", Actor: "writer-a"}); err != nil {
+		t.Fatalf("archive as the serve role: %v", err)
+	}
 	if _, err := serve.ListQuizQuestions(ctx, QuizFilter{Status: QuizRevealed}); err != nil {
 		t.Errorf("list as the serve role: %v", err)
 	}

@@ -116,7 +116,7 @@ func TestQuizFirstHitsMigrationIsEmbedded(t *testing.T) {
 }
 
 func TestQuizFirstHitsMigrationDownGuardsStoredDecisions(t *testing.T) {
-	s, migration := migratedThrough(t, quizFirstHitsMigration)
+	s := migrated(t)
 	ctx := t.Context()
 	cutoff := time.Now().UTC().Truncate(time.Hour).Add(-72 * time.Hour)
 
@@ -124,6 +124,9 @@ func TestQuizFirstHitsMigrationDownGuardsStoredDecisions(t *testing.T) {
 	// the rollback.
 	old := saveQuiz(t, s, firstHitQuiz(cutoff))
 	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_reveals (question_id) VALUES ($1::bigint)`, old.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateDown(ctx, quizArchiveMigration); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MigrateDown(ctx, quizFirstHitsMigration); err != nil {
@@ -134,12 +137,15 @@ func TestQuizFirstHitsMigrationDownGuardsStoredDecisions(t *testing.T) {
 		WHERE table_schema = 'factortrail' AND table_name = 'quiz_reveals' AND column_name = 'first_hits'`).Scan(&columns); err != nil || columns != 0 {
 		t.Fatalf("first_hits column after down = %d, %v; want 0", columns, err)
 	}
-	if applied, err := s.applyOne(ctx, migration); err != nil || !applied {
-		t.Fatalf("up again = %v, %v", applied, err)
+	if _, err := s.Migrate(ctx); err != nil {
+		t.Fatalf("up again: %v", err)
 	}
 
 	stored := saveQuiz(t, s, firstHitQuiz(cutoff))
 	if _, _, err := s.RevealQuizQuestion(WithBarLookup(ctx, firstHitBars(cutoff)), stored.Question.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateDown(ctx, quizArchiveMigration); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MigrateDown(ctx, quizFirstHitsMigration); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {

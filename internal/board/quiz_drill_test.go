@@ -106,3 +106,23 @@ func TestQuizDrillKeepsUnmarkedIdentifyQuestionsBlind(t *testing.T) {
 	requireText(t, body, "공개된 식별 문제", "형태 연습 문제", "일반 가격 문제")
 	rejectText(t, body, "미공개 식별 문제", `href="/quiz/301"`, "다음 문제")
 }
+
+func TestQuizDrillArchiveRemovesChoiceAndKeepsResults(t *testing.T) {
+	store := drillFixture{questions: []predictions.QuizDrillQuestion{
+		{ID: 1, Concept: "risk_reward", Prompt: "정답 문제", Answered: true, Revealed: true, Graded: true, Correct: true},
+		{ID: 2, Concept: "risk_reward", Prompt: "풀어 볼 문제"},
+		{ID: 3, Concept: "risk_reward", Prompt: "다른 문제"},
+	}}
+	h, err := New(&fixture{}, WithQuiz(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &sheet{t: t, h: h}
+	const path = "/quiz/drill?concept=risk_reward"
+	const results = "답한 문제 1개 · 연속 정답 1개"
+	requireText(t, s.page(path), results, "정답 문제", "풀어 볼 문제")
+	store.questions[0].Archived, store.questions[1].Archived = true, true
+	body := s.page(path)
+	requireText(t, body, results, "다른 문제")
+	rejectText(t, body, "정답 문제", "풀어 볼 문제")
+}

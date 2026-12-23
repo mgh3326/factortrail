@@ -799,3 +799,15 @@ func TestParseToken(t *testing.T) {
 		}
 	}
 }
+
+func TestQuizPrefillSkipsAQuestionArchivedAfterListing(t *testing.T) {
+	archived := question(2, "BINANCE:ETHUSDT", "1h")
+	archived.Archive = &predictions.QuizArchiveState{Reason: "repeat"}
+	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		return bars(q, 0), nil
+	}, question(1, "UPBIT:BTCKRW", "1h"), archived)
+	report := f.run(t, t.Context(), options)
+	if len(report.Series) != 1 || report.Series[0].Symbol != "UPBIT:BTCKRW" || report.SkippedQuestions != 1 {
+		t.Fatalf("prefill planned the archived question: %+v", report)
+	}
+}

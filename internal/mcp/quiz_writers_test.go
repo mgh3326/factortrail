@@ -101,6 +101,15 @@ func TestMCPMappedQuizWriterCanSaveAndCannotUseOperatorTools(t *testing.T) {
 	if !slices.Equal(store.refused, []string{"writer-a"}) || len(store.questions) != 1 {
 		t.Fatalf("refusals = %v, questions = %d", store.refused, len(store.questions))
 	}
+	archive := map[string]any{"question_ids": []int64{out.ID}, "action": "archived", "reason": "repeat", "actor": "writer-b"}
+	if tr := s.call(t, "quiz_archive", archive); !tr.IsError || !strings.HasPrefix(tr.text(), codeRejected+" · ") {
+		t.Fatalf("mismatched archive actor accepted: %s", tr.text())
+	}
+	delete(archive, "actor")
+	result := decode[quizArchiveOut](t, s.call(t, "quiz_archive", archive))
+	if len(result.Results) != 1 || result.Results[0].Status != "written" {
+		t.Fatalf("verified writer archive = %+v", result)
+	}
 }
 
 func TestMCPQuizSaveCountsSchemaAndDomainRefusalsOnce(t *testing.T) {
