@@ -268,12 +268,13 @@
     ctx.lineTo(left, view.height);
     ctx.stroke();
     ctx.font = view.font;
+    const middle = Math.max(62, Math.min(view.width - 62, left));
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
-    ctx.fillText('문제 시점', Math.max(left - 4, 58), 4);
+    ctx.fillText('문제 시점', middle - 4, 4);
     ctx.textAlign = 'left';
     ctx.fillStyle = c.drawn;
-    ctx.fillText('공개 구간', Math.max(left + 4, 66), 4);
+    ctx.fillText('공개 구간', middle + 4, 4);
     ctx.restore();
   }
 
@@ -321,9 +322,8 @@
       axis.append(tag);
       return tag;
     });
-    const heights = tags.map((tag) => tag.offsetHeight);
-    const total = heights.reduce((sum, h) => sum + h, 0);
-    let bottom = Math.min(0, at.height - total);
+    const heights = tags.map((tag) => Math.ceil(tag.getBoundingClientRect().height));
+    let bottom = 0;
     const tops = rows.map(({coord}, i) => {
       const top = Math.max(bottom, coord - heights[i] / 2);
       bottom = top + heights[i];

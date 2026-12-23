@@ -251,11 +251,11 @@ body.quiz-page {
 .quiz-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; font-size: 12px; }
 .quiz-page .quiz-earlier { font-size: 14px; }
 .quiz-axis-labels {
-  position: absolute; top: 0; right: 0; bottom: 0;
+  position: absolute; z-index: 1; top: 0; right: 0; bottom: 0;
   overflow: hidden; pointer-events: none; font: 12px/1.25 sans-serif;
 }
 .quiz-axis-tag {
-  position: absolute; right: 0; max-width: 100%; padding: 0 2px;
+  position: absolute; right: 0; width: max-content; max-width: 100%; padding: 0 2px;
   background: var(--surface); color: var(--label-color); border-left: 2px solid var(--label-color);
   font-variant-numeric: tabular-nums;
 }

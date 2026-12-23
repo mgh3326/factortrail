@@ -79,7 +79,7 @@ function run(data, {phone = false} = {}) {
   runInNewContext(script, {
     window,
     document: {readyState: "complete", querySelectorAll: () => [root], addEventListener() {},
-      createElement: () => ({offsetHeight: 15, style: {setProperty() {}}})},
+      createElement: () => ({getBoundingClientRect: () => ({height: 15}), style: {setProperty() {}}})},
     getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   const tap = (x, y, to = [x, y], primary = true) => {
