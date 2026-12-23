@@ -107,6 +107,59 @@ func TestOpenZoneFilledKeepsTheTargetOfItsTouch(t *testing.T) {
 	}
 }
 
+func TestOpenZoneUsesFirstFillWhenHourlyTouchIsMissingOrLate(t *testing.T) {
+	for _, name := range []string{"missing", "late"} {
+		t.Run(name, func(t *testing.T) {
+			ex, store := zonetest.NewExchange(), zonetest.NewStore()
+			flatAround(ex, btc, after(0), after(20))
+			openFormation(ex, btc, after(0), "106.2")
+			ex.Hour(btc, after(1), "106", "106.5", "106", "106")
+			// The missing hour fills only the first rung, below its limit.
+			ex.Minute(btc, after(2).Add(10*time.Minute), "104.8", "105", "104.8", "105")
+			ex.Hide(btc, "1h", after(2))
+			ex.Hour(btc, after(3), "106", "107", "106", "106")
+			if name == "late" {
+				// This hourly touch stays above the fill price.
+				ex.Hour(btc, after(4), "106", "106", "104.9", "106")
+			}
+			ex.Hour(btc, after(6), "106", "107.5", "106", "106")
+			r := runner(ex, store, btc)
+
+			touch := after(2)
+			want := zonerecord.OpenZone{
+				FormedOpen: after(-1), ConfirmedAt: after(0), ExpiresAt: after(48),
+				Top: "105", Mid: "103", Bottom: "101", Stop: "100.45",
+				Average: "102.5", Risk: "2.05", StopPercent: "2.000000000000",
+				T1: "106.5", Reward: "1.951219512195", Reason: "reward_too_small",
+				State: "open", TouchOpen: &touch,
+			}
+			for _, hour := range []int{5, 8} {
+				got := oneListed(t, mustRun(t, r, ex, after(hour)))
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("as of hour %d: got %+v, want %+v", hour, got, want)
+				}
+				if got := only(t, store).Outcome; got != nil {
+					t.Fatalf("as of hour %d: stored outcome %+v", hour, got)
+				}
+			}
+
+			// A gap after the fill still reports the hourly values.
+			ex.Hide(btc, "1m", after(4).Add(45*time.Minute))
+			want.State, want.TouchOpen = "gap_minutes", nil
+			want.T1, want.Reward, want.Eligible, want.Reason = "107.5", "2.439024390244", true, ""
+			if name == "late" {
+				hourlyTouch := after(4)
+				want.TouchOpen = &hourlyTouch
+				want.T1, want.Reward = "107", "2.195121951220"
+			}
+			got := oneListed(t, mustRun(t, r, ex, after(9)))
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("gap after fill: got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestOpenZoneConfirmedAtAsOfAndAfterIt(t *testing.T) {
 	ex, store := zonetest.NewExchange(), zonetest.NewStore()
 	flatAround(ex, btc, after(0), after(20))

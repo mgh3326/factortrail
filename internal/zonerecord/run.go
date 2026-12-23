@@ -461,6 +461,17 @@ func resolve(z zonev1.Zone, hours, minutes []zonev1.Bar, asOf int64) (Outcome, s
 			return outcome(plan, touch, result, cut), standing{}, true, nil
 		}
 	}
+	if result.State == zonev1.Open {
+		// The minute replay saw a fill before the hourly touch. Freeze the
+		// report at that hour without changing the replay or stored outcome.
+		fillHour := hourAfter(result.Fills[0].At) - hourSecond
+		beforeFill, err := z.Values(between(hours, plan.ConfirmedAt, fillHour))
+		if err != nil {
+			return Outcome{}, standing{}, false, err
+		}
+		beforeFill.TouchOpen = &fillHour
+		current.touch = beforeFill
+	}
 	return Outcome{}, current, false, nil
 }
 
