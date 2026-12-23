@@ -13,7 +13,94 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # verify is the required check. It passes only when every job below passed.
   verify:
+    needs: [checks, race-board, race-rest]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: every part passed
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          RACE_BOARD: ${{ needs.race-board.result }}
+          RACE_REST: ${{ needs.race-rest.result }}
+        run: |
+          echo "checks=$CHECKS race-board=$RACE_BOARD race-rest=$RACE_REST"
+          test "$CHECKS" = success
+          test "$RACE_BOARD" = success
+          test "$RACE_REST" = success
+
+  checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: go vet
+        run: go vet ./...
+      - name: generated client is current
+        run: |
+          set -eu
+          go generate ./internal/providers/autotrader
+          if [ -n "$(git status --porcelain -- internal/providers/autotrader go.mod go.sum)" ]; then
+            git status --short -- internal/providers/autotrader go.mod go.sum >&2
+            echo "the generated client differs from the pinned contract; run go generate ./internal/providers/autotrader and commit the result" >&2
+            exit 1
+          fi
+      - name: go build
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.revision=${GITHUB_SHA}" -o /tmp/factortrail ./cmd/factortrail
+      - name: container build
+        run: docker buildx build --load --platform linux/amd64 --build-arg REVISION="${GITHUB_SHA}" --tag "factortrail:ci-${GITHUB_SHA}" .
+      - name: container smoke (revision label, version, refusal without config)
+        run: |
+          set -eu
+          image="factortrail:ci-${GITHUB_SHA}"
+          label="$(docker image inspect "$image" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+          test "$label" = "${GITHUB_SHA}"
+          test "$(docker run --rm "$image" version)" = "${GITHUB_SHA}"
+          if docker run --rm "$image" serve; then
+            echo "the image started without a profile and Access settings" >&2
+            exit 1
+          fi
+
+  # Every test runs once, under -race. internal/board takes most of that time and
+  # runs its tests one after another, so its tests are dealt out over parallel jobs.
+  race-board:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: go test -race (internal/board, one shard)
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: 4
+        run: bash scripts/ci/test-shard.sh ./internal/board "$SHARD" "$SHARDS"
+
+  race-rest:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -44,19 +131,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: gofmt
-        run: test -z "$(gofmt -l .)"
-      - name: go vet
-        run: go vet ./...
-      - name: generated client is current
-        run: |
-          set -eu
-          go generate ./internal/providers/autotrader
-          if [ -n "$(git status --porcelain -- internal/providers/autotrader go.mod go.sum)" ]; then
-            git status --short -- internal/providers/autotrader go.mod go.sum >&2
-            echo "the generated client differs from the pinned contract; run go generate ./internal/providers/autotrader and commit the result" >&2
-            exit 1
-          fi
       - name: Check plan visibility without PostgreSQL commit proof
         run: go test -count=1 -v -run '^TestATDirectScoringSymbol(WithoutCommitProof|DetailMatchesContractFixture)Postgres$' ./internal/providers/boarddata
       - name: Enable PostgreSQL commit timestamps for point-in-time tests
@@ -75,25 +149,12 @@ jobs:
           done
           echo "PostgreSQL did not start with commit timestamp tracking" >&2
           exit 1
-      - name: go test
-        run: go test -count=1 ./...
-      - name: go test -race
-        run: go test -race -count=1 ./...
-      - name: go build
-        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.revision=${GITHUB_SHA}" -o /tmp/factortrail ./cmd/factortrail
-      - name: container build
-        run: docker buildx build --load --platform linux/amd64 --build-arg REVISION="${GITHUB_SHA}" --tag "factortrail:ci-${GITHUB_SHA}" .
-      - name: container smoke (revision label, version, refusal without config)
+      - name: go test -race (all packages except internal/board)
         run: |
-          set -eu
-          image="factortrail:ci-${GITHUB_SHA}"
-          label="$(docker image inspect "$image" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
-          test "$label" = "${GITHUB_SHA}"
-          test "$(docker run --rm "$image" version)" = "${GITHUB_SHA}"
-          if docker run --rm "$image" serve; then
-            echo "the image started without a profile and Access settings" >&2
-            exit 1
-          fi
+          set -euo pipefail
+          packages="$(go list ./...)"
+          grep -qx '.*/internal/board' <<<"$packages"
+          grep -vx '.*/internal/board' <<<"$packages" | xargs go test -race -count=1
 
   # The board tests that need a real browser skip without one, so they run here
   # with the runner's own Chrome, and a skip or a missing test fails the job.
