@@ -436,6 +436,23 @@ test("the reveal sheet waits for the saves and says what is not saved", async ()
   assert.equal(failed.confirm.disabled, false);
 });
 
+test("an earlier opening of the sheet cannot enable the confirm button over a newer save", async () => {
+  const first = yesNo();
+  const second = itemForm(8, "number", [text("value")]);
+  const {posts, reveal, cancel, confirm, dialog} = page([first, second]);
+  set(first, "value", "true");
+  reveal.fire("submit"); // waits for the first item's save
+  cancel.fire("click");
+  set(second, "value", "5");
+  reveal.fire("submit"); // waits for both
+  assert.equal(dialog.open, true);
+  assert.equal(posts.length, 2);
+  await posts[0].answer(ok);
+  assert.equal(confirm.disabled, true); // the second item's save has not landed
+  await posts[1].answer(ok);
+  assert.equal(confirm.disabled, false);
+});
+
 test("the sheet names the unanswered items and closing it gives the focus back", async () => {
   const forms = [yesNo(), plan()];
   const sheet = page(forms, {steps: []});

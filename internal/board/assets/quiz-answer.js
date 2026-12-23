@@ -374,13 +374,18 @@
       unanswered.hidden = !left.length;
       unanswered.querySelector('span').textContent = left.join(', ');
     }
+    // The sheet may be closed and opened again while a save runs. Only the
+    // latest opening waits for every save, so only it may enable the button.
+    let opening = 0;
     reveal.addEventListener('submit', (e) => {
       e.preventDefault();
+      const mine = ++opening;
       confirm.disabled = true;
       unsaved.hidden = true;
       list();
       dialog.showModal();
       Promise.all(controllers.map((c) => c.flush())).then(() => {
+        if (mine !== opening) return;
         list();
         const left = controllers.filter((c) => c.unsaved()).map((c) => c.form.dataset.seq + '번');
         unsaved.hidden = !left.length;
