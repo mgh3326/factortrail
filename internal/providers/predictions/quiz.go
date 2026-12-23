@@ -325,6 +325,7 @@ type QuizQuestion struct {
 	SourceRef    string
 	RoundKey     string
 	RequestID    *int64
+	Replaces     *int64
 	DrillStep    string
 	Items        []QuizItem
 }
@@ -336,6 +337,9 @@ type QuizQuestion struct {
 func (q QuizQuestion) Normalized() (QuizQuestion, error) {
 	if err := ValidQuizAuthor(q.Author); err != nil {
 		return q, err
+	}
+	if q.Replaces != nil && *q.Replaces < 1 {
+		return q, invalid("replaces must be a positive question id")
 	}
 	if !symbolRE.MatchString(q.Symbol) {
 		return q, invalid("symbol must look like EXCHANGE:TICKER")
@@ -972,6 +976,7 @@ type QuizFilter struct {
 	Concept    string
 	LectureTag int
 	Status     string // answered or revealed
+	Archived   bool
 	Limit      int
 }
 
@@ -998,6 +1003,7 @@ func (f QuizFilter) Validate() error {
 // QuizSummary is one question of a list. It includes only the count and any
 // first_hit prices declared as part of the question; keys and outcomes stay out.
 type QuizSummary struct {
+	Archive        *QuizArchiveState    `json:"archive,omitempty"`
 	ID             int64                `json:"id"`
 	CreatedAt      time.Time            `json:"created_at"`
 	Author         string               `json:"author,omitempty"`
@@ -1107,6 +1113,7 @@ type QuizGradeRow struct {
 // QuizDetail is everything stored about one question, the answer keys included.
 // Show it to a caller only through View. Grades are oldest first.
 type QuizDetail struct {
+	Archive    *QuizArchiveState
 	Question   QuizQuestionRow
 	Items      []QuizItemRow
 	Answers    []QuizAnswerRow
@@ -1146,24 +1153,25 @@ func (d QuizDetail) UnguessedOutcomes() []int {
 // the concept, lecture tags or source_ref either, which would give the answer
 // away.
 type QuizView struct {
-	ID           int64          `json:"id"`
-	CreatedAt    time.Time      `json:"created_at"`
-	Author       string         `json:"author,omitempty"`
-	StoredAuthor string         `json:"stored_author,omitempty"`
-	Symbol       string         `json:"symbol"`
-	TF           string         `json:"tf"`
-	CutoffAt     time.Time      `json:"cutoff_at"`
-	OutcomeUntil time.Time      `json:"outcome_until"`
-	Mode         string         `json:"mode"`
-	Prompt       string         `json:"prompt"`
-	RoundKey     *string        `json:"round_key,omitempty"`
-	Status       string         `json:"status"`
-	RevealedAt   *time.Time     `json:"revealed_at"`
-	SourceRef    *string        `json:"source_ref,omitempty"`
-	RequestID    *int64         `json:"request_id,omitempty"`
-	SealedWindow bool           `json:"sealed_window"`
-	SealedNote   string         `json:"sealed_note,omitempty"`
-	Items        []QuizItemView `json:"items"`
+	Archive      *QuizArchiveState `json:"archive,omitempty"`
+	ID           int64             `json:"id"`
+	CreatedAt    time.Time         `json:"created_at"`
+	Author       string            `json:"author,omitempty"`
+	StoredAuthor string            `json:"stored_author,omitempty"`
+	Symbol       string            `json:"symbol"`
+	TF           string            `json:"tf"`
+	CutoffAt     time.Time         `json:"cutoff_at"`
+	OutcomeUntil time.Time         `json:"outcome_until"`
+	Mode         string            `json:"mode"`
+	Prompt       string            `json:"prompt"`
+	RoundKey     *string           `json:"round_key,omitempty"`
+	Status       string            `json:"status"`
+	RevealedAt   *time.Time        `json:"revealed_at"`
+	SourceRef    *string           `json:"source_ref,omitempty"`
+	RequestID    *int64            `json:"request_id,omitempty"`
+	SealedWindow bool              `json:"sealed_window"`
+	SealedNote   string            `json:"sealed_note,omitempty"`
+	Items        []QuizItemView    `json:"items"`
 }
 
 // QuizAsk is what an answer to an item holds: the question side of its key.
@@ -1205,7 +1213,7 @@ func (d QuizDetail) View() QuizView {
 	view := QuizView{
 		ID: q.ID, CreatedAt: q.CreatedAt, Symbol: q.Symbol, TF: q.TF,
 		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
-		Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
+		Archive: d.Archive, Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
 	}
 	view.SealedWindow = q.SealedWindow
 	if q.SealedWindow {
