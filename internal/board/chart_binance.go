@@ -30,10 +30,7 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 		view.Source = binanceUSDmSourceLabel
 		pivotNote = binanceUSDmNoPivotNote
 	}
-	displayCount := topdown.BinanceCount(tf, days)
-	if tf == "15m" {
-		displayCount = min(days*int(24*time.Hour/topdown.Step("binance", "15m")), chartMaxSlot)
-	}
+	displayCount := binanceDisplayCount(tf, days)
 	if reader == nil {
 		if product == "futures" {
 			view.Err = "바이낸스 USD-M 선물 봉을 불러오지 못했습니다"
@@ -92,6 +89,13 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 	in.patterns = chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
 	in.series, in.swings = series, detection.Pivots
 	return in, true
+}
+
+func binanceDisplayCount(tf string, days int) int {
+	if tf == "15m" {
+		return min(days*int(24*time.Hour/topdown.Step("binance", tf)), chartMaxSlot)
+	}
+	return topdown.BinanceCount(tf, days)
 }
 
 // binanceChartWindow fetches disjoint pages by their exclusive end, oldest first.
