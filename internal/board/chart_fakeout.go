@@ -82,6 +82,7 @@ func completedBar(b chartBar, now time.Time) bool {
 
 type fakeoutScanner struct {
 	in     chartInput
+	market string
 	slots  chartSlots
 	blocks []orderBlock
 	gaps   []fairValueGap
@@ -92,7 +93,7 @@ type fakeoutScanner struct {
 }
 
 func newFakeoutScanner(d *chartData, in chartInput) *fakeoutScanner {
-	s := &fakeoutScanner{in: in, slots: *d.slots, decimals: precisionByBar(in.bars)}
+	s := &fakeoutScanner{in: in, market: retroMarket(d.Market), slots: *d.slots, decimals: precisionByBar(in.bars)}
 	s.blocks = orderBlocksV1(obInput{bars: s.slots.ob, pivots: s.slots.obPivots, times: s.slots.slotTime,
 		step: in.step, maxKeep: math.MaxInt, tickAt: func(slot int) *big.Rat {
 			return obTick(s.decimals[min(sort.SearchInts(s.slots.slots, slot), len(s.decimals)-1)])
@@ -130,7 +131,8 @@ func (s *fakeoutScanner) patterns(i int) []chartseries.Pattern {
 	if n == 0 {
 		return nil
 	}
-	return chartseries.DetectPatterns(at, s.series[:n], s.swings)
+	q := chartseries.Request{Market: s.market, TF: s.in.tf, AsOf: at}
+	return q.DetectPatterns(s.series[:n], s.swings)
 }
 
 // levels are the structures known at the open of bar i.
