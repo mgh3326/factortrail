@@ -140,10 +140,57 @@
     () => ({ saved: false, message: 'HTTP ' + r.status + ' · 새로 고친 뒤 다시 저장하세요' }),
   )).catch(() => ({ saved: false, message: '연결하지 못했습니다. 로그인이 끝났으면 새로 고치세요' }));
 
+  // A touch sends its click after the finger lifts; a release that has made
+  // none by then makes none.
+  const CLICK_WAIT = 400;
+
+  // A press lasts from pointer down to its click, its cancel or a release that
+  // makes no click, and a key does not end it. draw holds what would move or
+  // resize a choice under the pointer, the latest for each key, and draws it
+  // when the press ends (hk 10100). ended is called then.
+  function presses(ended) {
+    let press = null;
+    const held = new Map();
+    const end = (p) => {
+      if (!p || press !== p) return;
+      press = null;
+      const draws = [...held.values()];
+      held.clear();
+      for (const draw of draws) draw();
+      ended();
+    };
+    const own = (e) => press !== null && e.pointerId === press.id;
+    const lost = (e) => own(e) && !press.released;
+    const on = (type, fn) => document.addEventListener(type, fn, true);
+    on('pointerdown', (e) => {
+      if (e.isPrimary !== false) press = {id: e.pointerId, mouse: e.pointerType === 'mouse', released: false};
+    });
+    on('pointerup', (e) => {
+      if (!own(e)) return;
+      const p = press;
+      p.released = true;
+      // A mouse has clicked by the time a timer runs.
+      setTimeout(() => end(p), p.mouse ? 0 : CLICK_WAIT);
+    });
+    on('click', () => { if (press?.released) end(press); }); // a key clicks before the release
+    on('pointercancel', (e) => { if (own(e)) end(press); });
+    // A lost pointer ends the press too: its capture, the window, a menu or
+    // list that keeps the release, or a mouse that moves with no button down.
+    on('lostpointercapture', (e) => { if (lost(e)) end(press); });
+    on('pointermove', (e) => { if (lost(e) && press.mouse && e.buttons === 0) end(press); });
+    on('contextmenu', () => { if (press?.mouse) end(press); });
+    on('change', (e) => { if (e.target?.tagName?.toLowerCase() === 'select') end(press); });
+    window.addEventListener('blur', () => end(press));
+    return {
+      active: () => press !== null,
+      draw: (key, fn) => { if (press) held.set(key, fn); else fn(); },
+    };
+  }
+
   // controller saves one item's form. One save runs at a time, so an older
   // answer never lands after a newer one. onSaved hears what the server says a
-  // saved answer makes of the item.
-  function controller(form, onSaved) {
+  // saved answer makes of the item. draw puts the save line on the page.
+  function controller(form, onSaved, draw) {
     const status = form.querySelector('.quiz-save');
     const retry = form.querySelector('[data-retry]');
     const limit = form.querySelector('.quiz-limit');
@@ -151,11 +198,15 @@
     let sent = fields(form).toString(); // what needs no save
     let running = null;
     let again = false;
+    let state = status.dataset.state; // of the latest save, drawn or not
 
-    const show = (state, text) => {
-      status.dataset.state = state;
-      status.textContent = text;
-      retry.hidden = state !== 'failed';
+    const show = (next, text) => {
+      state = next;
+      draw(status, () => {
+        status.dataset.state = next;
+        status.textContent = text;
+        retry.hidden = next !== 'failed';
+      });
     };
 
     const clearLimit = () => {
@@ -192,7 +243,7 @@
       save,
       // flush saves what is not saved yet and waits for it.
       flush: () => (running || fields(form).toString() !== sent ? save() : Promise.resolve()),
-      unsaved: () => status.dataset.state === 'failed' || status.dataset.state === 'incomplete',
+      unsaved: () => state === 'failed' || state === 'incomplete',
       limit: (text) => { limit.textContent = text; limit.hidden = false; },
       clearLimit,
     };
@@ -276,16 +327,23 @@
       if (priceText(stop)) stops.set(form.dataset.seq, stop);
       else stops.delete(form.dataset.seq);
     }
+    const phone = window.matchMedia?.('(max-width: 599.98px)');
+    const typingPrice = (el) => isPrice(el) && ['entry', 'stop', 'tp1', 'tp2', 'price', 'bar_price'].includes(el.name);
+    const fold = (el) => document.body?.classList.toggle('quiz-price-focus', Boolean(phone?.matches && typingPrice(el)));
+    // Unfolding and folding move what is below the chart, so both wait for a
+    // press to end, and are done after its click.
+    const press = presses(() => setTimeout(() => fold(document.activeElement)));
     const controllers = forms.map((form) => {
       if (form.dataset.saved !== undefined) rememberStop(form, fields(form));
       return controller(form, (done, text, v) => {
-        if (typeof text === 'string') saved(form, done, text);
         rememberStop(form, v);
-        updatePrices(active);
-      });
+        if (typeof text === 'string') press.draw(form, () => saved(form, done, text));
+        redrawPrices();
+      }, press.draw);
     });
 
     let active = forms[0];
+    const redrawPrices = () => press.draw('prices', () => updatePrices(active));
     function updatePrices(form) {
       if (!form) return;
       const seq = form.dataset.seq;
@@ -297,8 +355,8 @@
       if (choices) {
         const wanted = others.filter((other) => !(priceText(stop) && samePrice(stop, other.price)))
           .map((other) => ({price: grouped(other.price), text: other.seq + '번 값 넣기 · ' + grouped(other.price)}));
-        // Only a changed choice is redrawn: a focus change or a save between
-        // press and release must not take the pressed button off the page.
+        // Only a changed choice is redrawn: the others keep their button, and
+        // with it the keyboard focus.
         for (const button of Array.from(choices.children)) {
           if (!wanted.some(({text}) => text === button.textContent)) button.remove();
         }
@@ -404,7 +462,7 @@
     function focusItem(at) {
       active = forms[at];
       chart?.querySelector('.quiz-focus-item[data-item="' + slots[at].dataset.seq + '"]')?.click();
-      updatePrices(active);
+      redrawPrices();
       mark();
     }
     if (stepper && slots.length) {
@@ -440,10 +498,10 @@
             warning.hidden = !result.warning;
           }
         }
-        updatePrices(active);
+        redrawPrices();
       });
       form.addEventListener('change', () => {
-        updatePrices(active);
+        redrawPrices();
         const select = form.querySelector('select[name="concept"]');
         if (select) form.querySelector('.quiz-other').hidden = select.value !== 'other';
         regroup(form);
@@ -464,31 +522,16 @@
     }
     if (slots.length) focusItem(Math.max(current, 0));
     else {
-      updatePrices(active);
+      redrawPrices();
       mark();
     }
 
-    const phone = window.matchMedia?.('(max-width: 599.98px)');
-    const typingPrice = (el) => isPrice(el) && ['entry', 'stop', 'tp1', 'tp2', 'price', 'bar_price'].includes(el.name);
-    const fold = (el) => document.body?.classList.toggle('quiz-price-focus', Boolean(phone?.matches && typingPrice(el)));
-    // Unfolding moves what is below the chart, so it waits for the press that
-    // took the focus away to end. Focus moves at mousedown, which a tap sends
-    // after the finger has lifted: the press to wait for is the mouse one.
-    let pressing = false;
-    const refold = (el) => { if (!pressing || typingPrice(el)) fold(el); };
-    const release = () => {
-      if (!pressing) return;
-      pressing = false;
-      setTimeout(() => fold(document.activeElement)); // after the click
-    };
+    // A focus change folds or unfolds at once when no press is under way: by
+    // keyboard, or from a press's own click.
+    const refold = (el) => { if (!press.active()) fold(el); };
     sheet.addEventListener('focusin', (e) => refold(e.target));
     sheet.addEventListener('focusout', (e) => refold(e.relatedTarget));
-    document.addEventListener('mousedown', () => { pressing = true; }, true);
-    // A menu or popup can keep the mouseup: a key, or a move with no button
-    // held, also ends the press.
-    for (const type of ['mouseup', 'keydown']) document.addEventListener(type, release, true);
-    document.addEventListener('mousemove', (e) => { if (e.buttons === 0) release(); }, true);
-    phone?.addEventListener?.('change', () => fold(document.activeElement));
+    phone?.addEventListener?.('change', () => refold(document.activeElement));
 
     // Reveal asks in a sheet. Its confirm button works once the saves have
     // landed, and what is not saved is said there.

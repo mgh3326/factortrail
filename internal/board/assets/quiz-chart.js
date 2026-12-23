@@ -7,6 +7,7 @@
   const DIM = 0.18;
   const LABEL_ROW = 15; // between two rows of labels
   const LABEL_MIN = 60; // the least a long label is squeezed to
+  const COLUMN_GAP = 6; // between two columns of labels at a pane edge
   const CONTEXT = 10; // bars kept beside an item's evidence without a focus range
   const PLAN_MARGIN = 12; // slots kept right of a plan's start, so its box shows
   const pad = (n) => String(n).padStart(2, '0');
@@ -289,6 +290,27 @@
     ctx.restore();
   }
 
+  // edgeSlots gives the labels at the pane's edges their baselines: from first
+  // by step in a column of rows, and in the next column where a row is taken or
+  // the column is full. Both edges share the columns, so their labels do not
+  // meet.
+  function edgeSlots(rows) {
+    const columns = []; // the baselines taken in each, from the pane's right
+    const take = (first, step) => {
+      for (let at = 0; ; at++) {
+        const taken = (columns[at] ??= []);
+        for (let row = 0; row < rows; row++) {
+          const y = first + step * row;
+          if (taken.every((other) => Math.abs(other - y) >= LABEL_ROW - 1)) { // a line of text is 14 px
+            taken.push(y);
+            return {column: at, y};
+          }
+        }
+      }
+    };
+    return {take, count: () => columns.length};
+  }
+
   // paintFocus shades an item's public bars and draws its reference prices;
   // those above the range start their rows top pixels down.
   function paintFocus(ctx, focus, bars, view, c, top) {
@@ -309,20 +331,31 @@
     const far = (p) => Math.abs(p.y - view.height / 2);
     const prices = (focus.prices || []).map((price) => ({price, y: view.y(Number(price))}))
       .filter((p) => p.y != null).sort((a, b) => far(b) - far(a));
-    let above = 0;
-    let below = 0;
+    // A column of edge labels holds the rows that fit between top and the
+    // pane's bottom.
+    const slots = edgeSlots(Math.max(1, Math.floor((view.height - top - 16) / LABEL_ROW) + 1));
+    const edge = [];
     for (const {price, y} of prices) {
-      // A price outside the bars' range stays at that edge, with an arrow.
+      // A price outside the shown range stays at that edge, with an arrow.
       const arrow = y < 0 ? '↑ ' : y >= view.height ? '↓ ' : '';
       const line = arrow ? Math.max(0.5, Math.min(view.height - 0.5, y)) : y;
-      let text = y - 4;
-      if (y < 0) text = top + 13 + LABEL_ROW * above++;
-      else if (arrow) text = view.height - 4 - LABEL_ROW * below++;
+      const text = arrow + '기준가 ' + group(price);
       ctx.beginPath();
       ctx.moveTo(0, line);
       ctx.lineTo(view.width, line);
       ctx.stroke();
-      ctx.fillText(arrow + '기준가 ' + group(price), view.width - 4, text);
+      if (y < 0) edge.push({text, ...slots.take(top + 13, LABEL_ROW)});
+      else if (arrow) edge.push({text, ...slots.take(view.height - 4, -LABEL_ROW)});
+      else ctx.fillText(text, view.width - 4, y - 4);
+    }
+    // More than one column shares the pane's width; a longer label is squeezed.
+    const columns = slots.count();
+    const widest = Math.max(0, ...edge.map((label) => ctx.measureText?.(label.text)?.width || label.text.length * 12));
+    const wide = Math.min(widest, (view.width - 8 - COLUMN_GAP * (columns - 1)) / columns);
+    for (const {text, column, y} of edge) {
+      const x = view.width - 4 - column * (wide + COLUMN_GAP);
+      if (columns > 1) ctx.fillText(text, x, y, wide);
+      else ctx.fillText(text, x, y);
     }
     ctx.restore();
   }
