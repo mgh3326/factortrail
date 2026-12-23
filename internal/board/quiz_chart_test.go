@@ -637,7 +637,7 @@ func TestQuizZoneReadsCitedTimes(t *testing.T) {
 				before++
 			}
 		}
-		notes := quizZoneNotes(quizQuestionZones(prompt, nil, cut, step), slots, before, 0)
+		notes := quizZoneNotes(quizQuestionZones(prompt, nil, cut, step), nil, slots, before)
 		switch {
 		case slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, inside) }):
 			return "inside"
@@ -831,6 +831,68 @@ func TestQuizChartNotesByZone(t *testing.T) {
 				d = revealed(d)
 			}
 			src := &quizFailQueries{quizBarSource: quizBarSource{gone: c.gone, noTrade: c.noTrade}, from: c.failFrom, to: c.failTo}
+			if got := quizNotes(quizPageBody(t, d, src)); !slices.Equal(got, c.want) {
+				t.Errorf("notes = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// quizFailSpans fails every chart read that overlaps one of the spans, as
+// quizFailQueries does for one span.
+type quizFailSpans struct {
+	quizBarSource
+	spans [][2]time.Time
+}
+
+func (f *quizFailSpans) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	for _, s := range f.spans {
+		if q.From.Before(s[1]) && q.To.After(s[0]) {
+			return chartapi.Response{}, chartapi.ErrUnavailable
+		}
+	}
+	return f.quizBarSource.Bars(ctx, q)
+}
+
+// TestQuizChartNotesTrimmedUnreadByZone runs a 1h question with its 520-bar
+// history. Reads are 24 hours each, so the oldest read, from 520 back to 504 hours
+// before the cutoff, is the chart's trimmed front: its 16 bars are unread and cut
+// from the chart. A trimmed unread bar counts in the question zone when a cited
+// window covers it, and in the reference zone otherwise (hk 9901).
+func TestQuizChartNotesTrimmedUnreadByZone(t *testing.T) {
+	at := func(h int) time.Time { return quizCutoff.Add(-time.Duration(h) * time.Hour) }
+	span := func(from, to time.Time) string {
+		return from.Format(time.RFC3339) + "부터 " + to.Format(time.RFC3339) + "까지 보세요."
+	}
+	trimmed := [2]time.Time{at(520), at(504)}
+	const refUnread = "앞쪽 참고 봉 일부를 읽지 못했습니다."
+
+	cases := []struct {
+		name   string
+		prompt string // empty keeps the question's own prompt, which cites no time
+		fails  [][2]time.Time
+		want   []string
+	}{
+		{name: "cited range covers the trimmed bars", prompt: span(at(520), at(505)),
+			fails: [][2]time.Time{trimmed},
+			want:  []string{"문제 구간의 봉 16개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."}},
+		// The read from 48 back to 24 hours fails too: 24 drawn unread bars join the 16.
+		{name: "cited range covers trimmed and drawn unread bars", prompt: span(at(520), at(24)),
+			fails: [][2]time.Time{trimmed, {at(48), at(24)}},
+			want:  []string{"문제 구간의 봉 40개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."}},
+		{name: "cited time in the trimmed bars, the rest reference", prompt: quizAt(510) + "을 보세요.",
+			fails: [][2]time.Time{trimmed},
+			want:  []string{"문제 구간의 봉 1개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.", refUnread}},
+		{name: "no cited time, reference as today", fails: [][2]time.Time{trimmed},
+			want: []string{refUnread}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := quizAllKinds()
+			if c.prompt != "" {
+				d.Question.Prompt = c.prompt
+			}
+			src := &quizFailSpans{spans: c.fails}
 			if got := quizNotes(quizPageBody(t, d, src)); !slices.Equal(got, c.want) {
 				t.Errorf("notes = %q, want %q", got, c.want)
 			}
