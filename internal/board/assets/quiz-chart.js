@@ -614,6 +614,7 @@
     let redraw = () => {};
     let tappedBar = null;
     let lastRange;
+    let unpainted = null; // a set range the chart applies at its next frame
     const activeSpots = () => selectedItem == null ? spots : spots.filter((s) => s.item === selectedItem);
     const style = getComputedStyle(root);
     const css = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
@@ -767,7 +768,7 @@
       const bars = data ? merged(data.bars, next.bars) : next.bars;
       if (data && JSON.stringify(bars) === JSON.stringify(data.bars)) return;
       // Slots are one bar apart, so bars added in front move every index alike.
-      const range = data ? scale.getVisibleLogicalRange?.() || lastRange : null;
+      const range = data ? unpainted || scale.getVisibleLogicalRange?.() || lastRange : null;
       const shift = data ? (data.bars[0].t - bars[0].t) / STEPS[data.tf] : 0;
       data = {...next, bars};
       spots = data.spots || [];
@@ -898,8 +899,11 @@
       if (earlier) earlier.disabled = !range || range.from <= 0;
     }
     function setRange(range) {
-      lastRange = range;
+      lastRange = unpainted = range;
       scale.setVisibleLogicalRange(range);
+      // Until then the chart still reports the view before it, so an answer in
+      // the same frame would keep that one. This frame runs after the chart's.
+      window.requestAnimationFrame?.(() => { if (unpainted === range) unpainted = null; });
       updateEarlier(scale.getVisibleLogicalRange?.() || range);
     }
     earlier?.addEventListener('click', () => {

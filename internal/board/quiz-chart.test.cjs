@@ -109,7 +109,10 @@ function fakeClock() {
 
 // run starts the quiz chart with a fake chart library and page. Without a net
 // the stored read answers data at once.
-function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p, net, hidden = false} = {}) {
+function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p, net, hidden = false, deferred = false} = {}) {
+  // Deferred, a set range applies at the next frame, as the library's does.
+  const frames = [];
+  const atFrame = (fn) => (deferred ? frames.push(fn) : fn());
   // offset scrolls the time scale, in pixels.
   const made = {options: null, series: null, range: null, redraws: 0, primitive: null, offset: 0, charts: 0, draws: 0};
   // bound is every listener the script added, as "where type".
@@ -120,12 +123,17 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
     width: () => width,
     height: () => 20,
     options: () => ({barSpacing}),
-    setVisibleLogicalRange: (r) => { made.range = r; },
+    setVisibleLogicalRange: (r) => { atFrame(() => { made.range = r; }); },
     getVisibleLogicalRange: () => made.range,
     subscribeVisibleLogicalRangeChange: () => bound.push("scale range"),
   };
   const candles = {
-    setData: (d) => { made.data = d; made.draws++; },
+    setData: (d) => {
+      made.data = d;
+      made.draws++;
+      // Until a set range applies, the library shows its default view.
+      if (deferred && !made.range) made.range = {from: d.length - 51, to: d.length - 1};
+    },
     applyOptions: (o) => { made.series = {...made.series, ...o}; },
     priceToCoordinate: y,
     attachPrimitive: (p) => { bound.push("series primitive"); made.primitive = p; p.attached({requestUpdate: () => { made.redraws++; }}); },
@@ -179,7 +187,7 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
   };
   const events = {};
   const listen = (where) => (type, fn) => { bound.push(where + " " + type); events[type] = fn; };
-  const window = {LightweightCharts, matchMedia: () => ({matches: phone}), addEventListener: listen("window"),
+  const window = {LightweightCharts, matchMedia: () => ({matches: phone}), addEventListener: listen("window"), requestAnimationFrame: atFrame,
     ResizeObserver: class { observe() { bound.push("holder resize"); } }};
   const clock = fakeClock();
   const document = {
@@ -203,10 +211,11 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
     listeners.pointerup({clientX: to[0], clientY: to[1]});
   };
   const pressed = () => cards.filter((card) => card.pressed === "true").map((card) => card.dataset.spot);
+  const frame = () => { for (const fn of frames.splice(0)) fn(); };
   const show = (shown) => { document.hidden = !shown; events.visibilitychange(); };
   const notes = () => noteList.children.map((p) => p.textContent);
   return {made, cards, buttons, list, listeners, tap, pressed, axis, earlier, quiz: window.quizChart,
-    root, bound, clock, events, show, mark, barValues, loading, retry, refill, short, shortText, notes, notesArea};
+    root, bound, clock, events, show, frame, mark, barValues, loading, retry, refill, short, shortText, notes, notesArea};
 }
 
 // paint draws the primitive on a recording canvas: each call with the style it
@@ -1221,4 +1230,21 @@ test("a card tapped while the chart is on its way takes the focus to its item", 
   assert.deepEqual(page.pressed(), ["1"]);
   paint(page.made);
   assert.equal(page.axis.children.find((tag) => tag.textContent === "1").style.opacity, undefined);
+});
+
+test("a fill that answers before the first view is painted keeps that view", () => {
+  const net = server();
+  const data = {tf: "1h", bars: bars(520)};
+  const page = run(data, {net, deferred: true});
+  net.last().answer(reply(last(10), {missing: true, missing_bars: 510}));
+  net.last().answer(reply(data, {gained: true}));
+  page.frame();
+  assert.deepEqual({...page.made.range}, {from: 400, to: 522});
+  // Painted, the reader's own scrolling is what a later redraw keeps.
+  const more = {tf: "1h", bars: bars(521)};
+  page.made.range = {from: 100, to: 200};
+  page.retry.click();
+  net.last().answer(reply(more));
+  page.frame();
+  assert.deepEqual({...page.made.range}, {from: 100, to: 200});
 });
