@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -989,5 +990,21 @@ func TestQuizChartRangeTwelveHoursUsesFourHourSource(t *testing.T) {
 	r, ok := QuizChartRangeFor(detail.View(), quizUntil)
 	if !ok || r.SourceStep != 4*time.Hour {
 		t.Fatalf("12h range = %+v, %v", r, ok)
+	}
+}
+
+func TestQuizSpotsPriceHighDefinesZone(t *testing.T) {
+	for _, tc := range []struct{ kind, fallback string }{
+		{"level", "line"}, {"entry", "line"}, {"", "bar"},
+	} {
+		t.Run(tc.fallback+"_"+tc.kind, func(t *testing.T) {
+			items := []predictions.QuizItemView{{Seq: 1, Evidence: json.RawMessage(fmt.Sprintf(
+				`{"anchors":[{"kind":%q,"price":"95","price_high":"105"},{"kind":%q,"price":"95"}]}`, tc.kind, tc.kind))}}
+			spots := quizSpots(items, time.Hour)
+			if len(spots) != 2 || spots[0].Shape != "zone" || spots[0].Price != "95" || spots[0].High != "105" ||
+				spots[1].Shape != tc.fallback || spots[1].Price != "95" || spots[1].High != "" {
+				t.Fatalf("spots = %+v", spots)
+			}
+		})
 	}
 }

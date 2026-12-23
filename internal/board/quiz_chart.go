@@ -598,10 +598,10 @@ func quizSpots(items []predictions.QuizItemView, step time.Duration) []quizSpot 
 		for _, a := range quizAnchors(item.Evidence) {
 			spot := quizSpot{N: len(spots) + 1, Item: item.Seq, Shape: "bar", Kind: a.Kind,
 				T: a.BarOpenAt.UTC().Truncate(step).Unix(), Price: a.Price}
-			switch a.Kind {
-			case "zone":
+			switch {
+			case a.PriceHigh != "", a.Kind == "zone":
 				spot.Shape, spot.High = "zone", a.PriceHigh
-			case "level", "entry", "stop", "target":
+			case a.Kind == "level", a.Kind == "entry", a.Kind == "stop", a.Kind == "target":
 				spot.Shape = "line"
 			}
 			spots = append(spots, spot)
