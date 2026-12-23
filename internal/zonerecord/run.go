@@ -166,7 +166,7 @@ func (r Runner) Run(ctx context.Context, now time.Time, dryRun bool) Report {
 
 func (p *pass) symbol(ctx context.Context, symbol string, dryRun bool) (SymbolReport, error) {
 	got := SymbolReport{Symbol: symbol}
-	plan := func(state SymbolState) (Batch, error) {
+	plan := func(ctx context.Context, state SymbolState) (Batch, error) {
 		batch, open, err := p.plan(ctx, symbol, state)
 		if err != nil {
 			return Batch{}, err
@@ -195,7 +195,7 @@ func (p *pass) symbol(ctx context.Context, symbol string, dryRun bool) (SymbolRe
 	if err != nil {
 		return got, err
 	}
-	_, err = plan(state)
+	_, err = plan(ctx, state)
 	return got, err
 }
 

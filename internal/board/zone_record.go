@@ -17,11 +17,11 @@ import (
 
 // ZoneRecordStore reads the forward record of the zone rule.
 type ZoneRecordStore interface {
-	// ZoneRecords returns every record, newest formation first and by symbol
-	// within one hour.
-	ZoneRecords(ctx context.Context, rule string) ([]zonerecord.Record, error)
+	// ReadZoneRecordList returns every record, newest formation first and by
+	// symbol within one hour, and the latest scan of each symbol from one
+	// moment.
+	ReadZoneRecordList(ctx context.Context, rule string) ([]zonerecord.Record, map[string]time.Time, error)
 	ZoneRecord(ctx context.Context, rule, symbol string, formed time.Time) (zonerecord.Record, bool, error)
-	LastZoneScans(ctx context.Context, rule string) (map[string]time.Time, error)
 }
 
 // WithZoneRecord adds GET /zone-record and GET /zone-record/{symbol}/{formed}.
@@ -113,6 +113,7 @@ type zoneRecordDetailView struct {
 	T1, Reward                 string // empty without an outcome
 	StopCondition, RewardCheck zoneRecordCondition
 	Waiting, Untouched         bool
+	TouchHourMissing           bool
 	Executions                 []zoneRecordExecution
 	GrossR, NetR, Fees         string // empty without a result
 	Ending, Excluded           string
@@ -158,14 +159,7 @@ func (s server) zoneRecordList(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// The scans are read first. A run commits its zones with its scan, so the
-	// records read afterwards hold every zone that a scan shown here covers.
-	scans, err := s.zoneRecord.LastZoneScans(r.Context(), zonerecord.Rule)
-	if err != nil {
-		s.render(w, r, "error", zoneRecordFailure, http.StatusServiceUnavailable)
-		return
-	}
-	records, err := s.zoneRecord.ZoneRecords(r.Context(), zonerecord.Rule)
+	records, scans, err := s.zoneRecord.ReadZoneRecordList(r.Context(), zonerecord.Rule)
 	if err != nil {
 		s.render(w, r, "error", zoneRecordFailure, http.StatusServiceUnavailable)
 		return
@@ -331,8 +325,16 @@ func newZoneRecordDetail(r zonerecord.Record) (zoneRecordDetailView, error) {
 		t1 := d.read(o.T1)
 		page.T1, page.Reward = zoneRecordPrice(o.T1), d.read(o.Reward).FloatString(2)
 		// A fill is a touch, also when the hour that shows it is missing.
-		_, filled := zonerecord.FirstFill(*o)
+		first, filled := zonerecord.FirstFill(*o)
 		page.Untouched = o.TouchOpen == nil && !filled
+		if filled {
+			firstHour := first.UTC().Truncate(time.Hour)
+			if o.TouchOpen == nil {
+				page.TouchHourMissing = true
+			} else if touchHour := o.TouchOpen.UTC().Truncate(time.Hour); touchHour.After(firstHour) {
+				page.TouchHourMissing = true
+			}
+		}
 		page.RewardCheck = zoneRecordConditionOf(
 			new(big.Rat).Sub(t1, average).Cmp(new(big.Rat).Mul(risk, big.NewRat(zonev1.MinReward, 1))) >= 0,
 			page.Reward)

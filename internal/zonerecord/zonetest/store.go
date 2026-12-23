@@ -145,7 +145,7 @@ func (s *Store) state(rule, symbol string) zonerecord.SymbolState {
 }
 
 // RecordZones implements zonerecord.Store.
-func (s *Store) RecordZones(_ context.Context, rule, symbol string, plan func(zonerecord.SymbolState) (zonerecord.Batch, error)) error {
+func (s *Store) RecordZones(ctx context.Context, rule, symbol string, plan func(context.Context, zonerecord.SymbolState) (zonerecord.Batch, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.writeCalls++
@@ -155,7 +155,7 @@ func (s *Store) RecordZones(_ context.Context, rule, symbol string, plan func(zo
 	if s.Taken[symbol] {
 		return zonerecord.ErrLocked
 	}
-	batch, err := plan(s.state(rule, symbol))
+	batch, err := plan(ctx, s.state(rule, symbol))
 	if err != nil {
 		return err
 	}
