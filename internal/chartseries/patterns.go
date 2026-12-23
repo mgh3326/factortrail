@@ -197,6 +197,7 @@ type patBar struct {
 	at, end                time.Time
 	open, high, low, close *big.Rat
 	vol                    *big.Rat // nil when the bar has no volume
+	gapBefore              bool     // an expected bar before this bar is unusable or missing
 }
 
 // patPivot is a confirmed pivot placed on the usable bar list.
@@ -215,37 +216,63 @@ func patRat(s string) *big.Rat {
 	return r
 }
 
+func patternBarsFollow(q Request, a, b Bar) bool {
+	if Consecutive(q, a, b) || b.NoTradeGap {
+		return true
+	}
+	return q.TF != "1d" && sessionRollover(q.Market, a.Segment, a.At, a.End, b.At)
+}
+
 // DetectPatterns applies pattern-v1 to the same bars and pivots the chart
 // shows, evaluated at asOf.
 func DetectPatterns(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
-	return detectPatterns(asOf, bars, pivots, false)
+	return (Request{AsOf: asOf}).DetectPatterns(bars, pivots)
+}
+
+// DetectPatterns applies pattern-v1 with the request's market calendar and timeframe.
+func (q Request) DetectPatterns(bars []Bar, pivots []Pivot) []Pattern {
+	return detectPatterns(q, bars, pivots, false)
 }
 
 // DetectPatternsIncludingRejected also reports double reversals missing a prior trend.
 func DetectPatternsIncludingRejected(asOf time.Time, bars []Bar, pivots []Pivot) []Pattern {
-	return detectPatterns(asOf, bars, pivots, true)
+	return detectPatterns(Request{AsOf: asOf}, bars, pivots, true)
 }
 
-func detectPatterns(asOf time.Time, bars []Bar, pivots []Pivot, includeRejected bool) []Pattern {
-	series := make(map[seriesKey][]patBar)
+func detectPatterns(q Request, bars []Bar, pivots []Pivot, includeRejected bool) []Pattern {
+	source := make(map[seriesKey][]Bar)
 	for _, b := range bars {
-		if b.End.IsZero() || b.End.After(asOf) || !b.Complete {
-			continue
-		}
-		h, l, c := patRat(b.High), patRat(b.Low), patRat(b.Close)
-		if h == nil || l == nil || c == nil {
-			continue
-		}
-		open := patRat(b.Open)
-		if open != nil && (open.Cmp(l) < 0 || open.Cmp(h) > 0) {
-			open = nil
-		}
 		key := seriesKey{b.Venue, b.Segment}
-		series[key] = append(series[key], patBar{at: b.At, end: b.End, open: open, high: h, low: l, close: c, vol: patRat(b.Volume)})
+		source[key] = append(source[key], b)
 	}
-	index := make(map[seriesKey]map[time.Time]int, len(series))
-	for key, rows := range series {
-		sort.SliceStable(rows, func(i, j int) bool { return rows[i].at.Before(rows[j].at) })
+	series := make(map[seriesKey][]patBar, len(source))
+	index := make(map[seriesKey]map[time.Time]int, len(source))
+	for key, raw := range source {
+		sort.SliceStable(raw, func(i, j int) bool { return raw[i].At.Before(raw[j].At) })
+		var rows []patBar
+		previousUsable := false
+		for i, b := range raw {
+			gap := i > 0 && (!previousUsable || !patternBarsFollow(q, raw[i-1], b))
+			previousUsable = false
+			if b.End.IsZero() || b.End.After(q.AsOf) || !b.Complete {
+				continue
+			}
+			h, l, c := patRat(b.High), patRat(b.Low), patRat(b.Close)
+			if h == nil || l == nil || c == nil {
+				continue
+			}
+			open := patRat(b.Open)
+			if open != nil && (open.Cmp(l) < 0 || open.Cmp(h) > 0) {
+				open = nil
+			}
+			rows = append(rows, patBar{at: b.At, end: b.End, open: open, high: h, low: l, close: c,
+				vol: patRat(b.Volume), gapBefore: gap})
+			previousUsable = true
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		series[key] = rows
 		idx := make(map[time.Time]int, len(rows))
 		for i, b := range rows {
 			idx[b.at] = i
@@ -255,7 +282,7 @@ func detectPatterns(asOf time.Time, bars []Bar, pivots []Pivot, includeRejected 
 	highs := make(map[seriesKey][]patPivot)
 	lows := make(map[seriesKey][]patPivot)
 	for _, p := range pivots {
-		if p.ConfirmedAt.IsZero() || p.ConfirmedAt.After(asOf) {
+		if p.ConfirmedAt.IsZero() || p.ConfirmedAt.After(q.AsOf) {
 			continue // provisional or not yet confirmed
 		}
 		price := patRat(p.Price)
@@ -478,6 +505,9 @@ func doublePattern(bars []patBar, e1, e2 patPivot, extremes, mids []patPivot, to
 	}
 	if invalidIdx < len(bars) {
 		p.State, p.StateAt = PatInvalid, bars[invalidIdx].at
+		if p.Retest == "pending" {
+			p.Retest = "unfilled"
+		}
 	}
 	return p, true
 }

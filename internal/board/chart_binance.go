@@ -94,7 +94,7 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 	}
 	detection := chartseries.Detect(q, series)
 	in.pivots = chartPivotRows(detection.Pivots, in.currency)
-	in.patterns = chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
+	in.patterns = q.DetectPatterns(series, detection.Pivots)
 	in.series, in.swings = series, detection.Pivots
 	return in, true
 }

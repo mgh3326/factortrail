@@ -1028,7 +1028,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	defer stage.End()
 	detection := chartseries.Detect(q, bars)
 	in.pivots = chartPivotRows(detection.Pivots, currency)
-	in.patterns = chartseries.DetectPatterns(q.AsOf, bars, detection.Pivots)
+	in.patterns = q.DetectPatterns(bars, detection.Pivots)
 	in.series, in.swings = bars, detection.Pivots
 	if detection.Incomplete {
 		unknowns = append(unknowns, chartUnknown{"data", "incomplete_evidence"})

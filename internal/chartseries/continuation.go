@@ -1,6 +1,9 @@
 package chartseries
 
-import "math/big"
+import (
+	"math/big"
+	"slices"
+)
 
 const (
 	continuationATR = 20
@@ -47,12 +50,11 @@ func continuationPatterns(bars []patBar) []Pattern {
 		// A channel needs two bars to define its lines. Any eligible pole
 		// must therefore span at least six close-to-close moves.
 		for _, up := range []bool{true, false} {
-			start, length := continuationPole(bars, thresholds, end, up)
-			if length == nil {
-				continue
-			}
-			if p, ok := continuationPattern(bars, start, end, length, up); ok {
-				out = append(out, p)
+			for _, pole := range continuationPoles(bars, thresholds, end, up) {
+				if p, ok := continuationPattern(bars, pole.start, end, pole.length, up); ok {
+					out = append(out, p)
+					break
+				}
 			}
 		}
 	}
@@ -73,12 +75,19 @@ func maxPatPrice(a, b *big.Rat) *big.Rat {
 	return b
 }
 
-// Pick the largest eligible move ending at this close, preferring its longer
-// span on ties. The pole's ending close must be its directional extreme.
-func continuationPole(bars []patBar, thresholds []*big.Rat, end int, up bool) (int, *big.Rat) {
-	bestStart := 0
-	var best *big.Rat
+type continuationPole struct {
+	start  int
+	length *big.Rat
+}
+
+// Try larger moves first, preferring the longer span on ties. The pole's
+// ending close must be its directional extreme.
+func continuationPoles(bars []patBar, thresholds []*big.Rat, end int, up bool) []continuationPole {
+	var poles []continuationPole
 	for start := end - 1; start >= max(continuationATR, end-maxPoleBars); start-- {
+		if bars[start+1].gapBefore {
+			break
+		}
 		move := new(big.Rat).Sub(bars[end].close, bars[start].close)
 		if !up {
 			move.Neg(move)
@@ -86,12 +95,17 @@ func continuationPole(bars []patBar, thresholds []*big.Rat, end int, up bool) (i
 		if move.Sign() < 0 {
 			break
 		}
-		if end-start >= 6 && move.Sign() > 0 && move.Cmp(thresholds[start]) >= 0 &&
-			(best == nil || move.Cmp(best) >= 0) {
-			bestStart, best = start, move
+		if end-start >= 6 && move.Sign() > 0 && move.Cmp(thresholds[start]) >= 0 {
+			poles = append(poles, continuationPole{start, move})
 		}
 	}
-	return bestStart, best
+	slices.SortFunc(poles, func(a, b continuationPole) int {
+		if order := b.length.Cmp(a.length); order != 0 {
+			return order
+		}
+		return a.start - b.start
+	})
+	return poles
 }
 
 func continuationPattern(bars []patBar, start, poleEnd int, length *big.Rat, up bool) (Pattern, bool) {
@@ -101,9 +115,12 @@ func continuationPattern(bars []patBar, start, poleEnd int, length *big.Rat, up 
 	var p Pattern
 	for i := first; i < len(bars) && i <= limit+1; i++ {
 		bar := bars[i]
+		if bar.gapBefore {
+			return p, p.Continuation != nil
+		}
 		if l := p.Continuation; l != nil {
 			upper, lower := l.Upper.PriceAt(bar.at), l.Lower.PriceAt(bar.at)
-			if upper.Cmp(lower) >= 0 {
+			if upper.Cmp(lower) > 0 {
 				if (up && bar.close.Cmp(upper) > 0) || (!up && bar.close.Cmp(lower) < 0) {
 					p.breakContinuation(bars[i:], upper, lower)
 					return p, true
@@ -184,6 +201,9 @@ func (p *Pattern) breakContinuation(bars []patBar, upper, lower *big.Rat) {
 	}
 	boundary := l.boundary()
 	for _, bar := range bars[1:] {
+		if bar.gapBefore {
+			break
+		}
 		line := boundary.PriceAt(bar.at)
 		if p.PullbackAt.IsZero() && bar.low.Cmp(line) <= 0 && bar.high.Cmp(line) >= 0 {
 			p.PullbackAt = bar.at

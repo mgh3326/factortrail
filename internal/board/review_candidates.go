@@ -120,7 +120,7 @@ func newReviewRow(c symbolReviewCandidate, lower string) reviewRow {
 	}
 	if c.Kind == "ob" {
 		row.Kind, row.State = "OB", obStateText[c.State]
-	} else if state, open := fvgOpenText(c.State, c.Bull); open {
+	} else if state, open := fvgOpenText(c.State); open {
 		row.State = state
 	} else {
 		row.State = practiceLabels[c.State]

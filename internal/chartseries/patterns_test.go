@@ -588,3 +588,22 @@ func TestCupVolumeLabels(t *testing.T) {
 		}
 	})
 }
+
+func TestInvalidDoubleEndsPendingRetestAndPreservesFilledRetest(t *testing.T) {
+	for _, tc := range []struct {
+		name, high, close, want string
+		at                      time.Time
+	}{
+		{"pending", "87", "86", "unfilled", time.Time{}},
+		{"filled", "90", "89", "filled", patT(12)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bars := patMore(doubleTopBars(), patCandle{"92", "85", "86", "1"},
+				patCandle{tc.high, "84", tc.close, "1"}, patCandle{"104", "86", "103", "1"})
+			p := patOne(t, patRunWithDoubleTrend(bars, doubleTopPivots()), PatternDoubleTop)
+			if p.State != PatInvalid || p.Retest != tc.want || !p.RetestAt.Equal(tc.at) {
+				t.Fatalf("state %s, retest %s at %s; want invalid, %s at %s", p.State, p.Retest, p.RetestAt, tc.want, tc.at)
+			}
+		})
+	}
+}

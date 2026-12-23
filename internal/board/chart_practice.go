@@ -385,7 +385,7 @@ func (s server) addPracticeFakeouts(ctx context.Context, v *chartView, in chartI
 func practicePatterns(market, tf string, bars []chartBar) (chartseries.Detection, []chartseries.Pattern) {
 	q, series := practiceSeries(market, tf, bars)
 	detection := chartseries.Detect(q, series)
-	return detection, chartseries.DetectPatterns(q.AsOf, series, detection.Pivots)
+	return detection, q.DetectPatterns(series, detection.Pivots)
 }
 
 // practiceSeries is the detector input for chart bars, read as of their last close.
@@ -395,7 +395,7 @@ func practiceSeries(market, tf string, bars []chartBar) (chartseries.Request, []
 	for i, b := range bars {
 		series[i] = chartseries.Bar{
 			Row: chartseries.Row{At: b.At, Open: b.OpenS, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
-			End: b.End, Complete: b.Known && !b.Partial,
+			End: b.End, Complete: b.Known && !b.Partial, NoTradeGap: b.NoTradeGap,
 			EndsSeries: i+1 < len(bars) && !bars[i+1].Follows,
 		}
 	}

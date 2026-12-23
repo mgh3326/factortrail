@@ -109,13 +109,13 @@ func fakeoutInputs(d *chartData, in chartInput) (sum [sha256.Size]byte) {
 		if len(in.bars) == 0 || !b.At.Before(in.bars[0].At) {
 			break
 		}
-		fmt.Fprintln(h, b.At.Unix(), b.High, b.Low, b.Close, b.Complete)
+		fmt.Fprintln(h, b.At.Unix(), b.End.Unix(), b.Venue, b.Segment, b.High, b.Low, b.Close, b.Complete, b.EndsSeries, b.NoTradeGap)
 	}
 	for _, b := range in.bars {
 		if b.End.After(in.now) {
 			continue
 		}
-		fmt.Fprintln(h, b.At.Unix(), b.End.Unix(), b.OpenS, b.HighS, b.LowS, b.CloseS, b.VolumeS, b.Known, b.Partial, b.Follows)
+		fmt.Fprintln(h, b.At.Unix(), b.End.Unix(), b.OpenS, b.HighS, b.LowS, b.CloseS, b.VolumeS, b.Known, b.Partial, b.Follows, b.NoTradeGap)
 	}
 	for _, p := range in.pivots {
 		if price, ok := confirmedPivot(p, in.now); ok {

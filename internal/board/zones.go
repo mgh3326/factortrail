@@ -336,7 +336,7 @@ func openZones(d *chartData, base zone, from *reference) []zone {
 		place(z, edges, box.TopY, box.BottomY)
 	}
 	for i, gap := range d.FVG {
-		text, open := fvgOpenText(gap.State, gap.Bull)
+		text, open := fvgOpenText(gap.State)
 		if !open {
 			continue
 		}
@@ -407,22 +407,12 @@ func zoneRiskReward(z zone, open []zone, d *chartData) rrListRow {
 	return newRRListRowPrices(z.Market, basis, levels, prices)
 }
 
-// fvgOpenText is the chart's label of an open gap state. The keys name the near
-// and far edge of a bullish gap, so a bearish one swaps top and bottom.
-func fvgOpenText(state string, bull bool) (string, bool) {
-	top, bottom := "상단 접촉", "하단 접촉"
-	if !bull {
-		top, bottom = bottom, top
-	}
-	switch state {
-	case fvgStateKeys[fvgUntouched]:
-		return "미접촉", true
-	case fvgStateKeys[fvgTouchedTop]:
-		return top, true
-	case fvgStateKeys[fvgTouchedMid]:
-		return "중간 접촉", true
-	case fvgStateKeys[fvgTouchedBottom]:
-		return bottom, true
+// fvgOpenText is the chart's label of an open gap state.
+func fvgOpenText(state string) (string, bool) {
+	for i := fvgUntouched; i <= fvgTouchedBottom; i++ {
+		if fvgStateKeys[i] == state {
+			return fvgLabels[i], true
+		}
 	}
 	return "", false
 }
