@@ -350,14 +350,24 @@ func planRiskReward(p predictions.PlanRow) (rrListRow, string) {
 			hi = price
 		}
 	}
-	levels.Entry = exactDecimal(adverseEntry(lo, hi, p.Side))
+	prices := riskreward.Prices{}
+	if lo != nil {
+		prices.Entry = adverseEntry(lo, hi, p.Side)
+	}
+	if stop, ok := riskreward.PositiveDecimal(p.Stop); ok {
+		prices.Stop = stop
+	}
 	if len(p.Targets) > 0 {
 		levels.Target = p.Targets[0]
+		if target, ok := riskreward.PositiveDecimal(p.Targets[0]); ok {
+			prices.Targets = []*big.Rat{target}
+		}
 	}
 	if len(p.Targets) > 1 {
 		levels.Target2 = p.Targets[1]
 	}
-	row := newRRListRow(market, "", levels)
+	levels.Entry = exactDecimal(adverseEntry(lo, hi, p.Side))
+	row := newRRListRowPrices(market, "", levels, prices)
 	if err != nil {
 		return row, ""
 	}
@@ -366,18 +376,13 @@ func planRiskReward(p predictions.PlanRow) (rrListRow, string) {
 		symbol = sym.ATSymbol
 		row.Currency, _, _ = strings.Cut(symbol, "-")
 	} else {
-		row.Currency = ""
-		for _, quote := range rrCurrencies {
-			if len(symbol) > len(quote) && len(quote) > len(row.Currency) && strings.HasSuffix(symbol, quote) {
-				row.Currency = quote
-			}
-		}
+		row.Currency = binanceSymbolQuote(symbol)
 	}
 	tf := p.TF
 	if chartMarketStep(market, tf) == 0 {
 		tf = "1h"
 	}
-	return row, rrChartLink(market, symbol, tf, levels)
+	return row, rrChartLink(market, symbol, tf, levels, prices)
 }
 
 func plansURL(mode, kind string) string {

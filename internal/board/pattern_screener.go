@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 )
 
 // The stored pattern screener (hk 9090) reads barlab's append-only pattern
@@ -601,7 +602,9 @@ func patternEventRiskReward(market string, event PatternEvent, candidate pattern
 	if candidate.entry == nil || stop == nil || candidate.target == nil {
 		row = rrListRow{Levels: levels, Basis: basis}
 	} else {
-		row = newRRListRow(market, basis, levels)
+		row = newRRListRowPrices(market, basis, levels, riskreward.Prices{
+			Entry: candidate.entry, Stop: stop, Targets: []*big.Rat{candidate.target},
+		})
 	}
 	row.Currency = storedPatternCurrency(market, event.Symbol)
 	return row
@@ -711,10 +714,8 @@ func storedPatternCurrency(market, symbol string) string {
 		}
 		return "KRW"
 	case "binance":
-		for _, quote := range []string{"USDT", "USDC", "FDUSD", "BTC", "ETH", "BNB"} {
-			if strings.HasSuffix(symbol, quote) {
-				return quote
-			}
+		if quote := binanceSymbolQuote(symbol); quote != "" {
+			return quote
 		}
 		return "USDT"
 	}

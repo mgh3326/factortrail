@@ -28,7 +28,7 @@
 {{define "rr-list-cells"}}
 <td>{{if .Reason}}{{.Reason}}{{else}}{{.Ratio}}{{end}}{{if .Basis}}<small>{{.Basis}}</small>{{end}}</td>
 <td>{{if .BreakEven}}{{.BreakEven}}{{else}}—{{end}}</td>
-<td>{{if .Quantity}}{{.Quantity}}{{else}}—{{end}}</td>
+<td>{{if .Quantity}}{{.Quantity}}{{else}}{{with .CurrencyNotice}}{{.}}{{else}}—{{end}}{{end}}</td>
 {{end}}
 
 {{define "rr-list-note"}}<p class="muted">손익비는 왕복 비용을 차감한 1차 목표 기준입니다. 손익분기 승률은 비용 차감 전 손익비를 기준으로 합니다.</p>{{end}}

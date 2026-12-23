@@ -9,7 +9,19 @@ if (sizingForm && typeof fetch === "function") {
   const streak = document.getElementById("journal-streak");
   const half = document.getElementById("journal-sizing-half");
   const normal = document.getElementById("journal-sizing-normal");
+  const pause = document.getElementById("journal-pause");
   const submit = sizingForm.querySelector('button[type="submit"]');
+
+  function showPause(labels) {
+    if (!pause) return;
+    pause.replaceChildren(...(labels || []).map((label) => {
+      const line = document.createElement("p");
+      line.className = "empty";
+      line.setAttribute("role", "alert");
+      line.textContent = "잠시 멈춤: " + label + " 2회 연속";
+      return line;
+    }));
+  }
 
   function showAmounts(section, amounts) {
     for (const field of section.querySelectorAll("dl [data-sizing]")) {
@@ -44,6 +56,7 @@ if (sizingForm && typeof fetch === "function") {
       });
       const page = await response.json();
       if (pending !== request) return;
+      showPause(page.Pause);
       streak.textContent = page.Streak >= 2
         ? "연패 " + page.Streak + "회: 기본 비중의 절반 권장"
         : page.StreakError;

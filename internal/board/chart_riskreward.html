@@ -14,6 +14,7 @@
       <label>1차 목표 <input name="target"{{with $prefill}} value="{{.Target}}"{{end}} inputmode="decimal" size="12" maxlength="80"></label>
       <label>2차 목표 <input name="target2"{{with $prefill}} value="{{.Target2}}"{{end}} inputmode="decimal" size="12" maxlength="80"></label>
     </div>
+    {{with $prefill}}{{with .EntryExact}}<input type="hidden" name="rr_entry_exact" value="{{.}}">{{end}}{{with .StopExact}}<input type="hidden" name="rr_stop_exact" value="{{.}}">{{end}}{{with .TargetExact}}<input type="hidden" name="rr_target_exact" value="{{.}}">{{end}}{{with .Target2Exact}}<input type="hidden" name="rr_target2_exact" value="{{.}}">{{end}}{{end}}
     <div class="chart-pos-row">
       <button type="button" data-rr-current disabled>{{if .Practice}}재생 봉 종가로 진입가 채우기{{else}}현재가로 진입가 채우기{{end}}</button>
       {{with .RiskReward.Pattern}}{{if .Entry}}

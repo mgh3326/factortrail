@@ -652,8 +652,12 @@ func (s server) journalPrefill(w http.ResponseWriter, r *http.Request, owner, ke
 	}
 	tags, tagErr := s.journal.ListTradeJournalTags(r.Context(), owner)
 	entry := item.Entry
-	page := journalFormPage{Title: "거래 일지 작성", Pause: s.loadJournalPause(r.Context(), owner),
+	pause, pauseErr := s.loadJournalPause(r.Context(), owner)
+	page := journalFormPage{Title: "거래 일지 작성", Pause: pause,
 		Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
+	if pauseErr != nil {
+		page.PauseError = journalPauseLoadError
+	}
 	page.Form.Pending = key
 	chart := s.journalChart(r.Context(), owner, entry, r.URL.Query().Get("tf"), nowFunc())
 	page.Chart = &chart
