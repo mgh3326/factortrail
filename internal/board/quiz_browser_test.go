@@ -20,14 +20,24 @@ import (
 )
 
 // The question page at a phone's and a desktop's width, before and after the
-// reveal (hk 10041).
+// reveal (hk 10041), with a choice pressed while a save lands, and with the
+// phone chart folded over many reference prices (hk 10100).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
 	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1440, 900}} {
-		for name, probe := range map[string]string{"before": quizProbeBefore, "after": quizProbeAfter} {
+		probes := map[string]string{"before": quizProbeBefore, "after": quizProbeAfter, "press": quizProbePress}
+		if size.width < 600 { // only a phone folds the chart
+			probes["folded"] = quizProbeFolded
+		}
+		for name, probe := range probes {
 			t.Run(strconv.Itoa(size.width)+"/"+name, func(t *testing.T) {
 				store := &sheetStore{detail: quizAllKinds()}
-				if name == "after" {
+				switch name {
+				case "press":
+					store.detail = quizTwoStops()
+				case "folded":
+					store.detail = quizEdgePrices()
+				case "after":
 					store.detail = revealed(store.detail)
 					store.detail.Answers = []predictions.QuizAnswerRow{{
 						ID: 1, QuestionID: 9, ItemSeq: 3, AnsweredBy: predictions.AnsweredByOperator, CreatedAt: quizCutoff,
@@ -42,6 +52,44 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 			})
 		}
 	}
+}
+
+// quizTwoStops has two saved stops before a plan, which offers both.
+func quizTwoStops() predictions.QuizDetail {
+	d := quizAllKinds()
+	level, plan := d.Items[1], d.Items[2]
+	d.Items = []predictions.QuizItemRow{level, level, plan}
+	for i := range d.Items {
+		d.Items[i].Seq = i + 1
+	}
+	for i, price := range []string{"95", "90"} {
+		d.Answers = append(d.Answers, predictions.QuizAnswerRow{
+			ID: int64(i + 1), QuestionID: 9, ItemSeq: i + 1, AnsweredBy: predictions.AnsweredByOperator, CreatedAt: quizCutoff,
+			Answer: json.RawMessage(`{"price":"` + price + `"}`),
+		})
+	}
+	return d
+}
+
+// quizEdgePrices has two plans with the most reference prices a focus takes,
+// all above the bars for the first and all below them for the second.
+func quizEdgePrices() predictions.QuizDetail {
+	d := quizAllKinds()
+	plan := d.Items[2]
+	d.Items = []predictions.QuizItemRow{plan, plan}
+	for i := range d.Items {
+		d.Items[i].Seq = i + 1
+		var prices []string
+		for n := range predictions.MaxQuizFocusPrices {
+			price := 158_500_000 + n*1_000_000
+			if i == 1 {
+				price = n + 1
+			}
+			prices = append(prices, strconv.Itoa(price))
+		}
+		d.Items[i].Focus = &predictions.QuizFocus{From: quizCutoff.Add(-24 * time.Hour), Until: quizCutoff.Add(-time.Hour), ReferencePrices: prices}
+	}
+	return d
 }
 
 // Use plausible OHLC ranges so the evidence and key prices are visible
@@ -115,12 +163,11 @@ const one = (selector) => document.querySelector(selector);
 const all = (selector) => Array.from(document.querySelectorAll(selector));
 const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
 // The chart creates price tags in its animation-frame callback, and redraws
-// after the fold resizes it. Wait for the tag, then two frames more, and look
-// it up again, while the local request bounds the wait in wall time.
-async function renderedPrice(axis, price) {
-  const find = () => Array.from(axis.querySelectorAll('.quiz-axis-tag'))
-    .find((tag) => tag.textContent.includes(price));
-  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+// after the fold resizes it. renderedTag waits for the tag, then two frames
+// more, and looks it up again. A local request bounds the wait in wall time:
+// when it ends first, the probe fails.
+const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+async function renderedTag(axis, find, what, frame = nextFrame) {
   const pending = new AbortController();
   let observer;
   const redrawn = async () => {
@@ -132,10 +179,13 @@ async function renderedPrice(axis, price) {
     }
     await frame();
     await frame();
-  };
-  try {
-    await Promise.race([redrawn(), fetch('/quiz-probe-frame', {signal: pending.signal})]);
     return find();
+  };
+  const late = fetch('/quiz-probe-frame', {signal: pending.signal}).then(() => {
+    throw new Error('timed out waiting for ' + what);
+  });
+  try {
+    return await Promise.race([redrawn(), late]);
   } finally {
     observer?.disconnect();
     pending.abort();
@@ -205,7 +255,13 @@ for (const [input, value] of [[entry, '158500000'], [stop, '153500000'], [tp1, '
   input.dispatchEvent(new Event('input', {bubbles: true}));
 }
 const axis = one('.quiz-axis-labels');
-const label = await renderedPrice(axis, '158,500,000');
+const label = await renderedTag(axis, () => all('.quiz-axis-tag').find((tag) => tag.textContent.includes('158,500,000')), 'the typed price');
+// A request that ends before the frames is a failure, not a stale tag.
+if (WIDTH === 390) {
+  let failure = 'none';
+  await renderedTag(axis, () => label, 'a redraw', () => new Promise(() => {})).catch((err) => { failure = err.message; });
+  expect(failure === 'timed out waiting for a redraw', 'timeout passed as ' + failure);
+}
 layout();
 expect(label, 'nine-digit price absent');
 expect(label.scrollWidth <= label.clientWidth, 'nine-digit price clipped');
@@ -260,6 +316,7 @@ expect(!dialog.open && document.activeElement === opener, 'cancel did not close 
 `
 
 const quizProbeAfter = `
+await renderedTag(one('.quiz-axis-labels'), () => all('.quiz-axis-mine').find((tag) => tag.textContent.startsWith('내 진입')), 'the saved answer line');
 layout();
 expect(all('.quiz-item').length === 7, 'items ' + all('.quiz-item').length);
 expect(all('.quiz-axis-tag').some((el) => el.classList.contains('quiz-axis-mine') && el.textContent.startsWith('내 진입')), 'no saved answer line');
@@ -288,4 +345,95 @@ rating.open = true;
 const menu = one('.quiz-menu');
 menu.open = true;
 layout();
+`
+
+// A save response widens the first choice while the second is pressed: the
+// second stays under the pointer, its click lands once, and the saved state is
+// drawn after the press.
+const quizProbePress = `
+one('.quiz-step[data-step="3"]').click();
+const form = one('.quiz-slot[data-seq="3"] form');
+const choices = () => Array.from(form.querySelector('.quiz-stop-choices').children);
+const texts = () => choices().map((b) => b.textContent).join(' | ');
+const both = '1번 값 넣기 · 95 | 2번 값 넣기 · 90';
+expect(texts() === both, 'choices ' + texts());
+// A price input holds the focus, so on a phone the chart is folded.
+form.querySelector('input[name="entry"]').focus();
+const send = window.fetch;
+let replied;
+window.fetch = (url, options) => {
+  const sent = send(url, options);
+  if (options?.method === 'POST') replied = sent.then((response) => response.clone().json());
+  return sent;
+};
+const status = one('.quiz-slot[data-seq="1"] .quiz-save');
+const price = one('.quiz-slot[data-seq="1"] input[name="price"]');
+price.value = '158500000';
+price.dispatchEvent(new Event('change', {bubbles: true}));
+expect(replied, 'item 1 was not posted');
+const choice = choices()[1];
+choice.scrollIntoView({block: 'center'});
+const box = choice.getBoundingClientRect();
+const point = {clientX: box.left + 8, clientY: box.top + box.height / 2, bubbles: true};
+const under = () => document.elementFromPoint(point.clientX, point.clientY);
+expect(under() === choice, 'the pointer is not on the choice');
+const pointer = {...point, pointerId: 1, pointerType: 'mouse', isPrimary: true};
+choice.dispatchEvent(new PointerEvent('pointerdown', {...pointer, buttons: 1}));
+choice.dispatchEvent(new MouseEvent('mousedown', {...point, buttons: 1}));
+choice.focus();
+const reply = await replied;
+expect(reply.saved, 'item 1 was not saved: ' + reply.message);
+await wait();
+expect(under() === choice, 'the save moved the choice from under the pointer to ' + under()?.textContent.trim());
+expect(texts() === both, 'choices redrawn under the press: ' + texts());
+expect(status.textContent === '저장 중…', 'the save line was drawn under the press: ' + status.textContent);
+const stop = form.querySelector('input[name="stop"]');
+let changes = 0;
+stop.addEventListener('change', () => changes++);
+const target = under();
+target.dispatchEvent(new PointerEvent('pointerup', {...pointer, buttons: 0}));
+target.dispatchEvent(new MouseEvent('mouseup', point));
+target.click();
+await wait();
+expect(changes === 1 && stop.value === '90', 'the click took effect ' + changes + ' times, stop ' + stop.value);
+expect(status.textContent.startsWith('저장됨 '), 'the saved state is not drawn: ' + status.textContent);
+expect(texts() === '1번 값 넣기 · 158,500,000', 'choices after the press: ' + texts());
+`
+
+// The folded phone chart keeps all eight reference prices at an edge inside
+// the pane, none over another, as the real canvas measures them.
+const quizProbeFolded = `
+const drawn = [];
+const fill = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...max) {
+  if (String(text).includes('기준가')) {
+    const size = this.measureText(text);
+    drawn.push({text, left: x - Math.min(size.width, max[0] ?? Infinity), right: x,
+      top: y - size.actualBoundingBoxAscent, bottom: y + size.actualBoundingBoxDescent,
+      width: this.canvas.clientWidth, height: this.canvas.clientHeight, align: this.textAlign});
+  }
+  return fill.call(this, text, x, y, ...max);
+};
+const axis = one('.quiz-axis-labels');
+const twoFrames = () => renderedTag(axis, () => true, 'two frames');
+for (const [seq, arrow] of [['1', '↑'], ['2', '↓']]) {
+  one('.quiz-step[data-step="' + seq + '"]').click();
+  one('.quiz-slot[data-seq="' + seq + '"] input[name="entry"]').focus();
+  expect(one('.quiz-chart-canvas').clientHeight === 120, 'chart is not folded: ' + one('.quiz-chart-canvas').clientHeight);
+  await twoFrames();
+  await twoFrames(); // the resize draws on the frame after it
+  drawn.length = 0;
+  one('.quiz-spots').quizRedraw();
+  await twoFrames();
+  const labels = [...new Map(drawn.map((label) => [label.text, label])).values()];
+  expect(labels.length === 8 && labels.every((l) => l.text.startsWith(arrow) && l.align === 'right'),
+    arrow + ' labels ' + labels.map((l) => l.text).join(', '));
+  for (const [i, a] of labels.entries()) {
+    expect(a.left >= 0 && a.right <= a.width && a.top >= 0 && a.bottom <= a.height,
+      a.text + ' leaves the ' + a.width + 'x' + a.height + ' pane: ' + [a.left, a.top, a.right, a.bottom].map(Math.round));
+    for (const b of labels.slice(i + 1)) {
+      expect(!(a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom), a.text + ' covers ' + b.text);
+    }
+  }
+}
 `

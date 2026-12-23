@@ -889,6 +889,7 @@ test("a touch press lasts until its click, or a while after a release that makes
   down(decision, "touch");
   up(decision, "touch");
   decision.fire("lostpointercapture", pointer);
+  decision.fire("pointermove", {...pointer, pointerType: "touch", buttons: 0}); // not a lost release
   quiz.tick(0);
   leave();
   assert.equal(quiz.folded(), true, "unfolded before the click");
@@ -899,6 +900,7 @@ test("a touch press lasts until its click, or a while after a release that makes
   // A long press makes no click.
   entry.fire("focusin");
   down(decision, "touch");
+  decision.fire("pointermove", {...pointer, pointerType: "touch", buttons: 0});
   leave();
   up(decision, "touch");
   quiz.tick(0);

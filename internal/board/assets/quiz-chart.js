@@ -290,9 +290,10 @@
     ctx.restore();
   }
 
-  // edgeSlots gives a pane edge's labels their baselines: from first by step in
-  // a column of rows, and in the next column where a row is taken or the column
-  // is full. Both edges share the columns, so their labels do not meet.
+  // edgeSlots gives the labels at the pane's edges their baselines: from first
+  // by step in a column of rows, and in the next column where a row is taken or
+  // the column is full. Both edges share the columns, so their labels do not
+  // meet.
   function edgeSlots(rows) {
     const columns = []; // the baselines taken in each, from the pane's right
     const take = (first, step) => {
@@ -300,7 +301,7 @@
         const taken = (columns[at] ??= []);
         for (let row = 0; row < rows; row++) {
           const y = first + step * row;
-          if (taken.every((other) => Math.abs(other - y) >= LABEL_ROW - 1)) {
+          if (taken.every((other) => Math.abs(other - y) >= LABEL_ROW - 1)) { // a line of text is 14 px
             taken.push(y);
             return {column: at, y};
           }

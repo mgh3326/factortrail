@@ -174,10 +174,10 @@
     });
     on('click', () => { if (press?.released) end(press); }); // a key clicks before the release
     on('pointercancel', (e) => { if (own(e)) end(press); });
-    // A lost pointer ends the press too: its capture, its release (the next
-    // move has no button down), the window, or a menu or list that keeps it.
+    // A lost pointer ends the press too: its capture, the window, a menu or
+    // list that keeps the release, or a mouse that moves with no button down.
     on('lostpointercapture', (e) => { if (lost(e)) end(press); });
-    on('pointermove', (e) => { if (lost(e) && e.buttons === 0) end(press); });
+    on('pointermove', (e) => { if (lost(e) && press.mouse && e.buttons === 0) end(press); });
     on('contextmenu', () => { if (press?.mouse) end(press); });
     on('change', (e) => { if (e.target?.tagName?.toLowerCase() === 'select') end(press); });
     window.addEventListener('blur', () => end(press));
