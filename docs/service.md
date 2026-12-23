@@ -740,7 +740,7 @@ this read.
   `SELECT, INSERT` 권한에 덮이므로 새 GRANT는 없습니다. 공개할 때 문항별 먼저 닿은 쪽 판정을
   같은 INSERT로 저장합니다(`{"<문항 번호>":{"hit":"target|stop|none"}}` 또는
   `{"<문항 번호>":{"reason":"…"}}`, 판정할 문항이 없으면 `{}`). 이 열 이전에 공개한 행은
-  NULL로 남습니다. 비어 있지 않은 값이 하나라도 있으면 스키마 롤백은 거부됩니다.
+  NULL로 남습니다. NULL이 아닌 값(빈 객체 `{}` 포함)이 하나라도 있으면 스키마 롤백은 거부됩니다.
 
   이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 새 마이그레이션을 적용한 뒤 필요한 GRANT만 추가하세요. `0003_chart_lines`에는 위 `chart_lines` GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)을, `0009_practice_rr_preferences`에는 `GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;`를 한 번 실행합니다. `0035_chart_lines_practice`는 새 테이블 `chart_practice_lines`에 대해 `GRANT SELECT, INSERT ON factortrail.chart_practice_lines TO ft_serve;`와 `GRANT UPDATE (retired_at) ON factortrail.chart_practice_lines TO ft_serve;`를 한 번 실행합니다(`TestServeRoleCanDrawAndRetirePracticeLines`가 확인). `0016_chart_lines_replay_as_of`는 기존 테이블 단위 `GRANT SELECT, INSERT ON factortrail.chart_lines`가 새 열 `replay_as_of`까지 덮으므로 새 GRANT가 필요 없고, `factortrail migrate`로 적용하기만 하면 됩니다(`ft_serve`의 INSERT 가능 여부는 DB 테스트 `TestServeRoleCanDrawAndRetireOnly`가 확인). 권한이 없으면 board는 해당 기능을 사용할 수 없습니다.
 

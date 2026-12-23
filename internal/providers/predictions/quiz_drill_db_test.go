@@ -89,11 +89,11 @@ func TestQuizDrillMigrationGuardsStoredMarkers(t *testing.T) {
 func TestQuizDrillMigrationDownPreservesAuthoredStep(t *testing.T) {
 	s, migration := migratedThrough(t, quizDrillMigration)
 	ctx := t.Context()
-	saveQuiz(t, s, dbQuiz())
+	insertLegacyQuizQuestion(t, s, dbQuiz())
 	if err := s.MigrateDown(ctx, quizDrillMigration); err != nil {
 		t.Fatalf("down without marked questions: %v", err)
 	}
-	saveQuiz(t, s, dbQuiz())
+	insertLegacyQuizQuestion(t, s, dbQuiz())
 	shape := dbQuiz()
 	shape.DrillStep = QuizDrillShape
 	shape.Items = shape.Items[:1]
@@ -103,12 +103,12 @@ func TestQuizDrillMigrationDownPreservesAuthoredStep(t *testing.T) {
 	if applied, err := s.applyOne(ctx, migration); err != nil || !applied {
 		t.Fatalf("up again = %v, %v", applied, err)
 	}
-	d := saveQuiz(t, s, shape)
+	id := insertLegacyQuizQuestion(t, s, shape)
 	if err := s.MigrateDown(ctx, quizDrillMigration); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
 		t.Fatalf("down with a marked question = %v", err)
 	}
 	rows, err := s.ListQuizDrillQuestions(ctx, []string{"order_block"})
-	if err != nil || len(rows) != 1 || rows[0].ID != d.Question.ID || rows[0].Step != QuizDrillShape {
+	if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].Step != QuizDrillShape {
 		t.Fatalf("authored marker after refused rollback: %+v, %v", rows, err)
 	}
 }
