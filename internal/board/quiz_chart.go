@@ -327,16 +327,10 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			first = int((at - slots[0].T) / int64(step/time.Second))
 		}
 	}
-	// Unread slots cut from the front are reference bars the chart does not show.
-	trimmedUnread := 0
-	for _, b := range slots[:first] {
-		if b.S == "unread" {
-			trimmedUnread++
-		}
-	}
+	trimmed := slots[:first]
 	slots, before = slots[first:], max(before-first, 0)
 
-	notes = append(notes, quizZoneNotes(quizQuestionZones(view.Prompt, items, cut, step), slots, before, trimmedUnread)...)
+	notes = append(notes, quizZoneNotes(quizQuestionZones(view.Prompt, items, cut, step), trimmed, slots, before)...)
 	for i := range slots {
 		if slots[i].S == "no_trade" || slots[i].S == "unread" {
 			slots[i].S = "unknown"
@@ -486,16 +480,27 @@ func (c *quizZoneCount) add(slot jBar) {
 }
 
 // quizZoneNotes says what the drawn chart lacks, by zone, in table order (hk 9896).
-// slots[:before] is the history; the rest are slots after the cutoff. trimmedUnread
-// counts unread slots cut from the front, which are reference bars. A no-trade slot
-// is neither unread nor empty.
-func quizZoneNotes(zones []quizCitedWindow, slots []jBar, before, trimmedUnread int) []string {
+// slots[:before] is the history; the rest are slots after the cutoff. trimmed is the
+// history cut from the front, which the chart does not draw: each unread one counts
+// in the question zone when it lies in one, else in the reference zone (hk 9901).
+// A no-trade slot is neither unread nor empty.
+func quizZoneNotes(zones []quizCitedWindow, trimmed, slots []jBar, before int) []string {
 	inQuestion := func(t int64) bool {
 		return slices.ContainsFunc(zones, func(w quizCitedWindow) bool {
 			return w.first.Unix() <= t && t <= w.last.Unix()
 		})
 	}
 	var question, reference, after quizZoneCount
+	for _, slot := range trimmed {
+		if slot.S != "unread" {
+			continue
+		}
+		if inQuestion(slot.T) {
+			question.unread++
+		} else {
+			reference.unread++
+		}
+	}
 	for i, slot := range slots {
 		switch {
 		case i >= before:
@@ -506,7 +511,6 @@ func quizZoneNotes(zones []quizCitedWindow, slots []jBar, before, trimmedUnread 
 			reference.add(slot)
 		}
 	}
-	reference.unread += trimmedUnread
 
 	var notes []string
 	if question.unread > 0 {
