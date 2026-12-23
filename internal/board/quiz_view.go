@@ -71,11 +71,10 @@ type quizKeyView struct {
 	Focus                      string // the public range and reference prices
 	Rows                       []quizRow
 	// Mine is the operator's answer in Korean lines; Grade is nil without one.
-	Mine   []quizRow
-	Grade  *quizGradeView
-	Mark   quizMark
-	Spots  []quizCard
-	WhatIf *quizWhatIf
+	Mine  []quizRow
+	Grade *quizGradeView
+	Mark  quizMark
+	Spots []quizCard
 }
 
 func quizPrice(value string) string { return grouped(trimDecimal(value)) }

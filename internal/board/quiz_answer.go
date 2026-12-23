@@ -45,22 +45,22 @@ type quizForm struct {
 	State          string // Missing, or that the item is answered
 	Current        bool   // the item the page opens on
 
-	Values         []quizValue // yes_no and choice options, plan decisions, outcome directions
-	FirstHits      []quizValue // outcome_guess, when the item asks
-	FirstHitPrices string      // declared entry, stop and target before reveal
-	FieldText      string      // level and number
-	Price          string      // level
-	Unit           string      // number
-	Value          string      // number
-	Entry          string      // plan
-	Stop           string
-	TP1, TP2       string
-	R              string
-	Concept        string // identify
-	Rationale      string
-	Bars           []quizPickedBar
-	AnswerText     string      // free
-	WhatIf         *quizWhatIf // plan, on the question page
+	Values             []quizValue // yes_no and choice options, plan decisions, outcome directions
+	FirstHits          []quizValue // outcome_guess, when the item asks
+	FirstHitPrices     string      // declared entry, stop and target before reveal
+	FieldText          string      // level and number
+	Price              string      // level
+	Unit               string      // number
+	Value              string      // number
+	Entry              string      // plan
+	Stop               string
+	TP1, TP2           string
+	R, R2, PlanWarning string
+	IsStop             bool
+	Concept            string // identify
+	Rationale          string
+	Bars               []quizPickedBar
+	AnswerText         string // free
 }
 
 // quizStoredAnswer reads any stored answer; each kind fills its own fields.
@@ -130,12 +130,13 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 			}
 		case predictions.QuizLevel:
 			f.FieldText, f.Price = quizText(quizFieldText, item.Ask.Field), a.Price
+			f.IsStop = item.Ask.Field == "stop"
 		case predictions.QuizNumber:
 			f.FieldText, f.Unit = quizText(quizFieldText, item.Ask.Field), item.Ask.Unit
 			_ = json.Unmarshal(a.Value, &f.Value)
 		case predictions.QuizPlan:
 			f.Entry, f.Stop, f.TP1, f.TP2 = a.Entry, a.Stop, a.TP1, a.TP2
-			f.R = quizPlanKey{Entry: a.Entry, Stop: a.Stop, TP1: a.TP1}.reward()
+			f.R, f.R2, f.PlanWarning = (quizPlanKey{Entry: a.Entry, Stop: a.Stop, TP1: a.TP1, TP2: a.TP2}).rewards()
 			f.Values = quizValues(quizDecisionText, a.Decision, "enter", "wait", "pass")
 		case predictions.QuizIdentify:
 			f.Concept = a.Concept
@@ -210,7 +211,7 @@ func quizFormAnswer(item predictions.QuizItemView, form url.Values) (json.RawMes
 			return nil, err
 		}
 		text := func(name string) string { s, _ := answer[name].(string); return s }
-		if r := (quizPlanKey{Entry: text("entry"), Stop: text("stop"), TP1: text("tp1")}).reward(); r != "0" {
+		if r := (quizPlanKey{Entry: text("entry"), Stop: text("stop"), TP1: text("tp1")}).reward(); r != "" && r != "0" {
 			set(answer, "r", r)
 		}
 	case predictions.QuizIdentify:
