@@ -323,3 +323,14 @@ func TestOneMinuteClosedRangeAndCutoff(t *testing.T) {
 		})
 	}
 }
+
+func TestRateLimitAnswersAreTold(t *testing.T) {
+	for status, limited := range map[int]bool{429: true, 418: true, 403: false, 500: false} {
+		r := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+		from := time.UnixMilli(1765602000000).UTC()
+		_, err := r.ClosedRange(context.Background(), "BTCUSDT", "1h", from, from.Add(time.Hour))
+		if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRateLimited) != limited {
+			t.Errorf("%d: err = %v, rate limited want %v", status, err, limited)
+		}
+	}
+}
