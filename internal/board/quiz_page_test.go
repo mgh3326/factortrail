@@ -54,6 +54,17 @@ func quizUniqueKeys() predictions.QuizDetail {
 
 // Before the reveal neither the page, its reveal sheet nor the confirm page
 // holds a key, an explanation, evidence, a grade or a bar after the cutoff.
+func TestQuizQuestionPageHidesStoredFirstHitDecisionBeforeReveal(t *testing.T) {
+	d := quizAllKinds()
+	d.Items[6].FirstHitDecision = &predictions.QuizFirstHitDecision{Hit: "target"}
+	body := quizPageBody(t, d, nil)
+	for _, hidden := range []string{"first_hit_decision", "목표가에 먼저 닿았습니다.", "손절가에 먼저 닿았습니다.", "진입한 뒤 손절가나 목표가에 닿지 않았거나, 진입가에 닿지 않았습니다."} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("unrevealed page holds %q", hidden)
+		}
+	}
+}
+
 func TestQuizQuestionPageHidesKeysBeforeTheReveal(t *testing.T) {
 	store := &sheetStore{detail: quizUniqueKeys()}
 	// A grade written before the reveal stays hidden with the rest.

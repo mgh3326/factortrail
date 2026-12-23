@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -93,7 +94,7 @@ const quizAuthorCorrectionJoin = `LEFT JOIN LATERAL (
 		WHERE k.question_id = q.id ORDER BY k.created_at DESC, k.id DESC LIMIT 1) c ON true`
 
 const quizQuestionSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf,
-		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at
+		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at, r.first_hits::text
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	` + quizAuthorCorrectionJoin + `
@@ -131,8 +132,9 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 	var d QuizDetail
 	var err error
 	q := &d.Question
+	var firstHits *string
 	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF,
-		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt)
+		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt, &firstHits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}
@@ -165,6 +167,19 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 	})
 	if err != nil {
 		return QuizDetail{}, mapError(err)
+	}
+	if d.RevealedAt != nil && firstHits != nil {
+		var stored map[string]QuizFirstHitDecision
+		if err := json.Unmarshal([]byte(*firstHits), &stored); err != nil {
+			return QuizDetail{}, mapError(err)
+		}
+		for i := range d.Items {
+			decision, ok := stored[strconv.Itoa(d.Items[i].Seq)]
+			if !ok || (decision.Hit == "" && decision.Reason == "") {
+				continue
+			}
+			d.Items[i].FirstHitDecision = &decision
+		}
 	}
 
 	rows, err = tx.Query(ctx, quizAnswersSQL, id)
@@ -266,6 +281,10 @@ func (s *Store) RevealQuizQuestion(ctx context.Context, id int64) (d QuizDetail,
 // its grades back. hits holds the decided first_hit parts of the question's
 // items, by seq.
 func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResult) (QuizDetail, bool, error) {
+	firstHits, err := firstHitsJSON(hits)
+	if err != nil {
+		return QuizDetail{}, false, mapError(err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// Read committed: each statement after the reveal's insert, which waits for
@@ -283,8 +302,8 @@ func (s *Store) reveal(ctx context.Context, id int64, hits map[int]firstHitResul
 	if err != nil {
 		return QuizDetail{}, false, mapError(err)
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO factortrail.quiz_reveals (question_id) VALUES ($1::bigint)
-		ON CONFLICT (question_id) DO NOTHING`, id)
+	tag, err := tx.Exec(ctx, `INSERT INTO factortrail.quiz_reveals (question_id, first_hits) VALUES ($1::bigint, $2::text::jsonb)
+		ON CONFLICT (question_id) DO NOTHING`, id, firstHits)
 	if err != nil {
 		return QuizDetail{}, false, mapError(err)
 	}

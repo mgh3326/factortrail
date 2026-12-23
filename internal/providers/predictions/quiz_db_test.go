@@ -50,6 +50,41 @@ func saveQuiz(t *testing.T, s *Store, q QuizQuestion) QuizDetail {
 	return d
 }
 
+// insertLegacyQuizQuestion seeds a question and its items with SQL that names
+// only columns present before migration 0040, so a migration rollback test can
+// keep its fixture on the schema under test.
+func insertLegacyQuizQuestion(t *testing.T, s *Store, q QuizQuestion) int64 {
+	t.Helper()
+	q, err := q.Normalized()
+	if err != nil {
+		t.Fatalf("normalize legacy question: %v", err)
+	}
+	ctx := t.Context()
+	columns := []string{"author", "symbol", "tf", "cutoff_at", "outcome_until", "mode", "prompt", "source_ref", "round_key", "request_id"}
+	values := []string{"$1::text", "$2::text", "$3::text", "$4::timestamptz", "$5::timestamptz", "$6::text", "$7::text", "$8::text", "$9::text", "$10::bigint"}
+	args := []any{q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode, q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID}
+	if q.DrillStep != "" {
+		columns = append(columns, "drill_step")
+		values = append(values, fmt.Sprintf("$%d::text", len(args)+1))
+		args = append(args, q.DrillStep)
+	}
+	var id int64
+	if err := s.pool.QueryRow(ctx, `INSERT INTO factortrail.quiz_questions (`+strings.Join(columns, ", ")+`) VALUES (`+strings.Join(values, ", ")+`) RETURNING id`, args...).Scan(&id); err != nil {
+		t.Fatalf("seed legacy question: %v", err)
+	}
+	for i, item := range q.Items {
+		focus, err := json.Marshal(item.Focus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.pool.Exec(ctx, insertQuizItemSQL, id, i+1, item.Concept, item.LectureTags, item.Kind,
+			string(item.AnswerKey), string(item.Evidence), item.Explanation, string(focus)); err != nil {
+			t.Fatalf("seed legacy item %d: %v", i+1, err)
+		}
+	}
+	return id
+}
+
 // dbAnswer records an answer to item seq of the dbQuiz question d: right for
 // items 1 and 4, wrong for item 2, text for item 3.
 func dbAnswer(t *testing.T, s *Store, d QuizDetail, seq int) QuizAnswerRow {
@@ -608,9 +643,9 @@ func TestQuizAuthorCorrectionsMigrationDown(t *testing.T) {
 		t.Fatalf("up again = %v, %v", applied, err)
 	}
 
-	d := saveQuiz(t, s, dbQuiz())
+	id := insertLegacyQuizQuestion(t, s, dbQuiz())
 	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_author_corrections (question_id, author, corrected_by, reason)
-		VALUES ($1, 'muse', 'operator', 'test')`, d.Question.ID); err != nil {
+		VALUES ($1, 'muse', 'operator', 'test')`, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MigrateDown(ctx, "0027_quiz_author_corrections"); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {

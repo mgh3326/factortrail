@@ -204,17 +204,18 @@ func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
 				}
 				q.RequestID = &request.ID
 			}
-			saved := saveQuiz(t, s, q)
+			id := insertLegacyQuizQuestion(t, s, q)
 			switch kind {
 			case "refusal":
 				if err := s.RecordQuizSaveRefusal(ctx, q.Author, nil); err != nil {
 					t.Fatal(err)
 				}
 			case "rating":
-				if _, _, err := s.RevealQuizQuestion(ctx, saved.Question.ID); err != nil {
+				// A reveal row from before migration 0040 has no first_hits column.
+				if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_reveals (question_id) VALUES ($1::bigint)`, id); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.RateQuizQuestion(ctx, QuizRating{QuestionID: saved.Question.ID, Rater: "operator",
+				if _, err := s.RateQuizQuestion(ctx, QuizRating{QuestionID: id, Rater: "operator",
 					Clarity: 5, Usefulness: 5, KeyCorrect: "yes", Difficulty: "right"}); err != nil {
 					t.Fatal(err)
 				}
@@ -240,10 +241,13 @@ func TestQuizWriterMigrationDownGuardsComparisonHistory(t *testing.T) {
 			if reapplied, err := s.applyOne(ctx, corrections); err != nil || !reapplied {
 				t.Fatalf("reapply 0027 = %v, %v", reapplied, err)
 			}
-			after, err := s.QuizQuestionByID(ctx, saved.Question.ID)
-			if err != nil || after.Question.Author != q.Author ||
-				(kind == "request and link" && (after.Question.RequestID == nil || *after.Question.RequestID != *q.RequestID)) {
-				t.Fatalf("question or request link lost: %+v, %v", after.Question, err)
+			var afterAuthor string
+			var afterRequest *int64
+			err = s.pool.QueryRow(ctx, `SELECT author, request_id FROM factortrail.quiz_questions WHERE id = $1::bigint`,
+				id).Scan(&afterAuthor, &afterRequest)
+			if err != nil || afterAuthor != q.Author ||
+				(kind == "request and link" && (afterRequest == nil || *afterRequest != *q.RequestID)) {
+				t.Fatalf("question or request link lost: author %q request %v, %v", afterAuthor, afterRequest, err)
 			}
 		})
 	}

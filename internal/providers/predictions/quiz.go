@@ -1026,6 +1026,14 @@ type QuizFirstHitLevels struct {
 	Target string `json:"target"`
 }
 
+// QuizFirstHitDecision is a reveal's stored first-hit decision of one item:
+// the level the stored bars reached first, or why they did not decide it.
+// Never both.
+type QuizFirstHitDecision struct {
+	Hit    string `json:"hit,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // Blind removes writer metadata until the question is revealed.
 func (q QuizSummary) Blind() QuizSummary {
 	if q.SealedWindow {
@@ -1059,15 +1067,16 @@ type QuizQuestionRow struct {
 
 // QuizItemRow is a stored item.
 type QuizItemRow struct {
-	Focus       *QuizFocus
-	Seq         int
-	Concept     string
-	LectureTags []int32
-	Kind        string
-	AnswerKey   json.RawMessage
-	Evidence    json.RawMessage
-	Explanation string
-	FirstHit    json.RawMessage
+	Focus            *QuizFocus
+	Seq              int
+	Concept          string
+	LectureTags      []int32
+	Kind             string
+	AnswerKey        json.RawMessage
+	Evidence         json.RawMessage
+	Explanation      string
+	FirstHit         json.RawMessage
+	FirstHitDecision *QuizFirstHitDecision
 }
 
 // QuizAnswerRow is a stored answer.
@@ -1168,17 +1177,18 @@ type QuizAsk struct {
 // QuizItemView is one item of a QuizView. FirstHit contains declared prices
 // before the reveal; the key, evidence and result remain private until then.
 type QuizItemView struct {
-	Seq         int              `json:"seq"`
-	Kind        string           `json:"kind"`
-	Ask         QuizAsk          `json:"ask"`
-	Focus       *QuizFocus       `json:"focus,omitempty"`
-	Answers     []QuizAnswerView `json:"answers"`
-	Concept     string           `json:"concept,omitempty"`
-	LectureTags []int32          `json:"lecture_tags,omitempty"`
-	AnswerKey   json.RawMessage  `json:"answer_key,omitempty"`
-	Evidence    json.RawMessage  `json:"evidence,omitempty"`
-	FirstHit    json.RawMessage  `json:"first_hit_levels,omitempty"`
-	Explanation *string          `json:"explanation,omitempty"`
+	Seq              int                   `json:"seq"`
+	Kind             string                `json:"kind"`
+	Ask              QuizAsk               `json:"ask"`
+	Focus            *QuizFocus            `json:"focus,omitempty"`
+	Answers          []QuizAnswerView      `json:"answers"`
+	Concept          string                `json:"concept,omitempty"`
+	LectureTags      []int32               `json:"lecture_tags,omitempty"`
+	AnswerKey        json.RawMessage       `json:"answer_key,omitempty"`
+	Evidence         json.RawMessage       `json:"evidence,omitempty"`
+	FirstHit         json.RawMessage       `json:"first_hit_levels,omitempty"`
+	FirstHitDecision *QuizFirstHitDecision `json:"first_hit_decision,omitempty"`
+	Explanation      *string               `json:"explanation,omitempty"`
 }
 
 // QuizAnswerView is a recorded answer. Result, the current grade, and Grades
@@ -1211,6 +1221,7 @@ func (d QuizDetail) View() QuizView {
 			explanation := item.Explanation
 			out.Concept, out.LectureTags = item.Concept, item.LectureTags
 			out.AnswerKey, out.Evidence, out.Explanation = item.AnswerKey, item.Evidence, &explanation
+			out.FirstHitDecision = item.FirstHitDecision
 		}
 		for _, answer := range d.Answers {
 			if answer.ItemSeq != item.Seq {

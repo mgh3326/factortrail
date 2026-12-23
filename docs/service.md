@@ -734,6 +734,14 @@ this read.
   새 `factortrail.quiz_questions.drill_step` 열에도 적용됩니다. 저장된 단계 표시가 있으면
   스키마 롤백은 거부됩니다. 이전 앱 이미지로 되돌릴 때는 확장된 스키마를 유지합니다.
 
+  마이그레이션 `0040_quiz_reveal_first_hits`는 `factortrail.quiz_reveals`에 널 허용
+  `first_hits jsonb` 열을 더합니다(값이 있으면 객체인 CHECK, 기본값과 백필 없음). 새 이미지를
+  올리기 전에 `ft_owner`로 `factortrail migrate`를 실행해 적용합니다. 열은 기존 테이블 단위
+  `SELECT, INSERT` 권한에 덮이므로 새 GRANT는 없습니다. 공개할 때 문항별 먼저 닿은 쪽 판정을
+  같은 INSERT로 저장합니다(`{"<문항 번호>":{"hit":"target|stop|none"}}` 또는
+  `{"<문항 번호>":{"reason":"…"}}`, 판정할 문항이 없으면 `{}`). 이 열 이전에 공개한 행은
+  NULL로 남습니다. NULL이 아닌 값(빈 객체 `{}` 포함)이 하나라도 있으면 스키마 롤백은 거부됩니다.
+
   이미 `ft_serve`를 쓰는 설치는 역할·스키마를 다시 만들지 말고, `factortrail migrate`로 새 마이그레이션을 적용한 뒤 필요한 GRANT만 추가하세요. `0003_chart_lines`에는 위 `chart_lines` GRANT 두 줄(`GRANT SELECT, INSERT ...`, `GRANT UPDATE (retired_at) ...`)을, `0009_practice_rr_preferences`에는 `GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;`를 한 번 실행합니다. `0035_chart_lines_practice`는 새 테이블 `chart_practice_lines`에 대해 `GRANT SELECT, INSERT ON factortrail.chart_practice_lines TO ft_serve;`와 `GRANT UPDATE (retired_at) ON factortrail.chart_practice_lines TO ft_serve;`를 한 번 실행합니다(`TestServeRoleCanDrawAndRetirePracticeLines`가 확인). `0016_chart_lines_replay_as_of`는 기존 테이블 단위 `GRANT SELECT, INSERT ON factortrail.chart_lines`가 새 열 `replay_as_of`까지 덮으므로 새 GRANT가 필요 없고, `factortrail migrate`로 적용하기만 하면 됩니다(`ft_serve`의 INSERT 가능 여부는 DB 테스트 `TestServeRoleCanDrawAndRetireOnly`가 확인). 권한이 없으면 board는 해당 기능을 사용할 수 없습니다.
 
   `0036_chart_practice_free_anchors` 적용 후 처음으로 봉 사이에 점을 찍은 연습 그림을 저장하면
@@ -905,7 +913,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 | `outcome_guess` | `{direction: up\|down\|range, first_hit?: target\|stop\|none}`, 항목 수준 `first_hit: {entry, stop, target}` 선언(키가 아니라 항목에 적습니다) | `resolved`만. 방향(키에 `first_hit`이 있으면 함께)이 맞으면 `correct`, 일부만 맞으면 `partial`. 키의 `first_hit`은 작성자가 `outcome_until` 구간을 보고 적은 판단입니다. 항목에 `first_hit`을 선언하면 공개 때 저장된 봉으로 판정합니다: 진입가가 먼저 체결되고, 그다음 봉이 먼저 닿은 손절·목표 중 하나(같은 봉이 둘 다 닿으면 손절), 어느 쪽도 닿지 않으면 `none`입니다. 구간에 저장된 봉이 빠져 있으면 그 부분은 `ungraded`입니다. 봉 조회가 필요한 구간에서 그 종목을 읽을 reader가 설정되어 있지 않으면 공개와 채점 행을 쓰지 않고 실패합니다. 온전한 봉이 없는 구간은 조회 없이 공개되며, 그 부분은 `ungraded`입니다. `live`는 `direction`을 생략할 수 있고 자동 채점하지 않습니다 |
 
 - 답: `answered_by`(`operator`·`claude_for_operator`), 키와 같은 모양의 `answer`, `rationale`(`identify`는 필수). 근거 서술은 자동 채점하지 않고 `quiz_grade_record`의 `claude` 채점으로 남깁니다. 답 하나에 채점이 여러 개면 가장 나중 것이 현재 값입니다.
-- 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다.
+- 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다. 공개 후 문항마다 저장된 먼저 닿은 쪽 판정이 있으면 `quiz_get`·`quiz_reveal`의 `first_hit_decision`(`hit` 또는 `reason`)과 board의 문장으로 보이고, 이 열 이전에 공개한 문제는 기존 문구를 유지합니다.
 - 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다. `quiz_get`과 `quiz_list`의 `author`와 `round_key`는 공개 후 표시되며, `round_key` 검색은 공개된 문제에만 적용됩니다. 공개 전 문제 문구나 보기에는 작성자명을 적지 마세요.
 - 작성자(`author`)는 쓰는 쪽 서비스 이름을 소문자로 적습니다(`^[a-z][a-z0-9_-]{1,30}$`, 예: `claude`·`dots`·`muse`). `author`·`writer`·`name`·`unknown`은 자리표시자라 어떤 대소문자로도 거부합니다. 같은 규칙이 새 행의 DB CHECK `quiz_questions_author_name`입니다(`NOT VALID`라 이미 저장된 행은 그대로 둡니다). 마이그레이션 `0027_quiz_author_corrections`는 운영자가 확인한 여덟 문제(6–9는 `muse`, 20–23은 `dots`)의 정정을 `quiz_author_corrections`에 추가 전용으로 넣습니다. 한 행은 id, 저장된 `AUTHOR`, `created_at`, `symbol`, `tf`, `cutoff_at`이 모두 맞을 때만 정정됩니다. 맞지 않는 설치본에서는 아무것도 쓰지 않습니다. `quiz_get`·`quiz_list`의 `author`와 작성자 비교 `quiz_writer_stats`·`/quiz/writers`의 작성자는 가장 나중 정정 값이고, 공개 뒤에만 저장된 값을 `stored_author`로 함께 돌려줍니다. 요청 저장 거절 집계(`quiz_save_refusals`)는 정정 대상이 아니라 거절 당시 입력 값 그대로입니다.
 - MCP 도구: `quiz_question_save`, `quiz_answer_record`, `quiz_reveal`, `quiz_grade_record`, `quiz_list`(`round_key`, `concept`, `lecture_tag`, `status`=`answered`\|`revealed`, `limit`), `quiz_get`. 오류는 `invalid_argument`, `not_found`, `rejected`, `store_unavailable`입니다. `quiz_reveal`의 `not_configured` 오류는 봉을 읽어야 할 교환소와 설정할 reader를 알려줍니다.

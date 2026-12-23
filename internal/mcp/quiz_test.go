@@ -23,6 +23,7 @@ type memQuiz struct {
 	answers   int64
 	ticks     int
 	failure   error
+	firstHits map[int]predictions.QuizFirstHitDecision
 }
 
 func (m *memQuiz) now() time.Time {
@@ -123,6 +124,12 @@ func (m *memQuiz) RevealQuizQuestion(_ context.Context, id int64) (predictions.Q
 	}
 	at := m.now()
 	d.RevealedAt = &at
+	for i := range d.Items {
+		if decision, ok := m.firstHits[d.Items[i].Seq]; ok {
+			decision := decision
+			d.Items[i].FirstHitDecision = &decision
+		}
+	}
 	for _, a := range d.Answers {
 		item := d.Items[a.ItemSeq-1]
 		if result, reason, ok := predictions.GradeQuizAnswer(item.Kind, d.Question.TF, d.Question.Mode, item.AnswerKey, a.Answer); ok {
@@ -217,10 +224,11 @@ var idArgs = map[string]any{"question_id": 1}
 type quizViewOut struct {
 	Status string `json:"status"`
 	Items  []struct {
-		Seq     int             `json:"seq"`
-		Concept string          `json:"concept"`
-		Key     json.RawMessage `json:"answer_key"`
-		Answers []struct {
+		Seq              int                               `json:"seq"`
+		Concept          string                            `json:"concept"`
+		Key              json.RawMessage                   `json:"answer_key"`
+		FirstHitDecision *predictions.QuizFirstHitDecision `json:"first_hit_decision"`
+		Answers          []struct {
 			ID          int64  `json:"id"`
 			AfterReveal bool   `json:"after_reveal"`
 			Result      string `json:"result"`
