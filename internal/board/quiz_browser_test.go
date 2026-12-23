@@ -114,26 +114,30 @@ const wait = () => new Promise((resolve) => setTimeout(resolve, 80));
 const one = (selector) => document.querySelector(selector);
 const all = (selector) => Array.from(document.querySelectorAll(selector));
 const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
-// The chart creates price tags in its animation-frame callback. Wait for
-// the rendered tag while the local request bounds the wait in wall time.
+// The chart creates price tags in its animation-frame callback, and redraws
+// after the fold resizes it. Wait for the tag, then two frames more, and look
+// it up again, while the local request bounds the wait in wall time.
 async function renderedPrice(axis, price) {
   const find = () => Array.from(axis.querySelectorAll('.quiz-axis-tag'))
     .find((tag) => tag.textContent.includes(price));
-  const existing = find();
-  if (existing) return existing;
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
   const pending = new AbortController();
   let observer;
-  try {
-    await Promise.race([
-      new Promise((resolve) => {
+  const redrawn = async () => {
+    if (!find()) {
+      await new Promise((resolve) => {
         observer = new MutationObserver(() => { if (find()) resolve(); });
         observer.observe(axis, {childList: true});
-      }),
-      fetch('/quiz-probe-frame', {signal: pending.signal}),
-    ]);
+      });
+    }
+    await frame();
+    await frame();
+  };
+  try {
+    await Promise.race([redrawn(), fetch('/quiz-probe-frame', {signal: pending.signal})]);
     return find();
   } finally {
-    observer.disconnect();
+    observer?.disconnect();
     pending.abort();
   }
 }

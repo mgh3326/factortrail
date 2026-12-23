@@ -26,11 +26,12 @@ const revealed = {
 };
 
 // run starts the quiz chart on data with a fake chart library and page.
-function run(data, {phone = false} = {}) {
-  const made = {options: null, series: null, range: null, redraws: 0, primitive: null};
+function run(data, {phone = false, height = 420} = {}) {
+  // offset scrolls the time scale, in pixels.
+  const made = {options: null, series: null, range: null, redraws: 0, primitive: null, offset: 0};
   const times = data.bars.map((b) => b.t);
   const timeScale = {
-    timeToCoordinate: (t) => (times.includes(t) ? times.indexOf(t) * 20 + 10 : null),
+    timeToCoordinate: (t) => (times.includes(t) ? times.indexOf(t) * 20 + 10 + made.offset : null),
     width: () => 300,
     height: () => 20,
     options: () => ({barSpacing: 20}),
@@ -50,7 +51,7 @@ function run(data, {phone = false} = {}) {
   };
   const listeners = {};
   const holder = {
-    clientWidth: 360, clientHeight: 420,
+    clientWidth: 360, clientHeight: height,
     addEventListener: (type, fn) => { listeners[type] = fn; },
     getBoundingClientRect: () => ({left: 0, top: 0}),
   };
@@ -383,4 +384,49 @@ test("another item's evidence card moves the focus and brings that evidence into
   assert.deepEqual(page.buttons.map((b) => b.pressed), ["false", "true"]);
   assert.deepEqual(page.pressed(), ["3"]);
   assert.ok(number(paint(page.made), 3) && !number(paint(page.made), 1));
+});
+
+test("a reference price outside the bars' range stays at that edge with its value and an arrow", () => {
+  // The pane is 200 px: y is 400 - 2 * price, so prices 100..200 are inside.
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["150", "250", "50", "300"]}}];
+  const range = (made) => ({...made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 100, maxValue: 101}})).priceRange});
+  const drawn = (data) => {
+    const page = run({tf: "1h", bars: bars(10), items, ...data}, {height: 220});
+    page.buttons[0].click();
+    const ops = paint(page.made);
+    return {ops, range: range(page.made), texts: ops.filter((o) => o.op === "fillText" && o.args[0].includes("기준가"))
+      .map((o) => o.args.join(" / ")).sort()};
+  };
+
+  const {ops, texts, range: fitted} = drawn({});
+  // Inside the range it is drawn as before; outside, one row each, the farthest at the edge.
+  assert.deepEqual(texts, ["↑ 기준가 250 / 296 / 28", "↑ 기준가 300 / 296 / 13", "↓ 기준가 50 / 296 / 196", "기준가 150 / 296 / 96"].sort());
+  for (const y of [100, 0.5, 199.5]) assert.ok(has(ops, "moveTo", 0, y) && has(ops, "lineTo", 300, y), "line at " + y);
+  assert.deepEqual(fitted, {minValue: 99.965, maxValue: 101.035});
+
+  // With the reveal's boundary in view, the top rows start under its words.
+  assert.deepEqual(drawn({cutoff_t: 5 * HOUR}).texts.filter((t) => t.startsWith("↑")),
+    ["↑ 기준가 250 / 296 / 43", "↑ 기준가 300 / 296 / 28"]);
+});
+
+test("the reveal words leave with the boundary and come back with it", () => {
+  const page = run(revealed); // the boundary is at x = 100 of 300
+  const words = () => paint(page.made).filter((o) => o.op === "fillText" && ["문제 시점", "공개 구간"].includes(o.args[0]))
+    .map((o) => o.args[0]);
+  for (const [offset, shown] of [[0, true], [-101, false], [-100, true], [200, true], [201, false], [0, true]]) {
+    page.made.offset = offset;
+    assert.deepEqual(words(), shown ? ["문제 시점", "공개 구간"] : [], "boundary at " + (100 + offset));
+  }
+});
+
+test("a line and a zone that start before the first bar have their numbers on the axis", () => {
+  const page = run({tf: "1h", bars: bars(10), spots: [
+    {n: 1, item: 1, shape: "zone", kind: "zone", t: -5 * HOUR, price: "95", high: "105"},
+    {n: 2, item: 1, shape: "line", kind: "stop", t: -HOUR, price: "92"},
+    {n: 3, item: 1, shape: "bar", kind: "wick", t: -HOUR, price: "109"}, // no bar, no mark
+  ]});
+  const ops = paint(page.made);
+  assert.ok(ops.some((o) => o.op === "strokeRect" && o.args.join() === "-10,190,310,20"), "zone box");
+  assert.ok(has(ops, "moveTo", -10, 216) && has(ops, "lineTo", 300, 216), "line");
+  assert.deepEqual(page.axis.children.map((tag) => tag.textContent).sort(), ["1", "2"]);
 });

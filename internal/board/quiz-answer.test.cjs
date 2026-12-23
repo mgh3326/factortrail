@@ -33,6 +33,10 @@ class Element {
   get classList() { return {add: (name) => { this.className += " " + name; }}; }
   getBoundingClientRect() { return {height: this.offsetHeight, width: 20}; }
   replaceChildren(...children) { this.children = []; this.append(...children); }
+  insertBefore(child, before) {
+    child.parentElement = this;
+    this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+  }
   dispatchEvent(event) { return this.fire(event.type); }
   remove() {
     const siblings = this.parentElement.children;
@@ -187,6 +191,9 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     });
   });
 
+  const timers = [];
+  const tick = () => { for (const fn of timers.splice(0)) fn(); };
+
   let primitive;
   let range;
   const timeScale = {
@@ -203,7 +210,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   const context = createContext({
     window: {LightweightCharts, matchMedia: (query) => ({matches: query.startsWith("(max-width") ? width < 600 : width >= 1000}),
       location: {reload: () => { reloaded++; }}},
-    document, fetch, URLSearchParams, Event: class { constructor(type) { this.type = type; } }, getComputedStyle: () => ({getPropertyValue: () => ""}),
+    document, fetch, URLSearchParams, setTimeout: (fn) => { timers.push(fn); }, Event: class { constructor(type) { this.type = type; } }, getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   runInContext(chartScript, context);
   if (!revealed) runInContext(answerScript, context);
@@ -220,7 +227,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace: (fn) => fn({context: ctx})});
     return written;
   };
-  return {posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
+  return {document, tick, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
     stepping, tap, drawn, spots, buttons, markButton, info, values, folded, range: () => range, reloaded: () => reloaded,
     labels: () => { drawn(); return axis.children.map((tag) => tag.textContent + (tag.dataset.edge ? " " + tag.dataset.edge : "")); }};
 
@@ -705,5 +712,119 @@ test("plan rewards match the shared decimal cases", () => {
   runInContext(answerScript, createContext({window, document: {readyState: "complete", querySelectorAll: () => []}}));
   for (const {name, entry, stop, tp1, tp2, first, second, warning} of JSON.parse(readFileSync(join(__dirname, "testdata/quiz-plan.json")))) {
     assert.deepEqual({...window.quizAnswer.reward(entry, stop, tp1, tp2)}, {first, second, warning}, name);
+  }
+});
+
+// level is a saved level item whose price another plan can take as its stop.
+const level = (seq, price) => {
+  const form = itemForm(seq, "level", [priceInput("price", price)], {saved: true});
+  form.dataset.stop = "";
+  return form;
+};
+
+test("a press on a stop choice lands after a focus change and a save, and only changed choices are redrawn", async () => {
+  const [first, second, form] = [level(1, "95"), level(2, "90"), plan()];
+  const {posts} = page([first, second, form], {steps: [1, 2], items: [{seq: 1}, {seq: 2}, {seq: 3}]});
+  const choices = form.querySelector(".quiz-stop-choices");
+  const stop = form.querySelector('input[name="stop"]');
+  const texts = () => choices.children.map((b) => b.textContent);
+  assert.deepEqual(texts(), ["1번 값 넣기 · 95", "2번 값 넣기 · 90"]);
+
+  set(form, "stop", "91");
+  set(form, "decision", "wait"); // the plan's own save is in flight
+  const [pressed, other] = choices.children;
+  // Between press and release the focus leaves the stop and the save lands.
+  stop.fire("change");
+  stop.fire("focusout", {relatedTarget: pressed});
+  await posts[0].answer(ok);
+  assert.ok(choices.children[0] === pressed && choices.children[1] === other, "a choice was replaced under the press");
+  pressed.click();
+  assert.equal(stop.value, "95");
+
+  // The stop now equals item 1's price: that choice goes, the other stays.
+  assert.deepEqual(texts(), ["2번 값 넣기 · 90"]);
+  assert.ok(choices.children[0] === other);
+  set(form, "stop", "91");
+  assert.deepEqual(texts(), ["1번 값 넣기 · 95", "2번 값 넣기 · 90"]);
+  assert.ok(choices.children[1] === other);
+
+  // Item 2 saves a new price: only its choice is redrawn, with that price.
+  const kept = choices.children[0];
+  set(second, "price", "89");
+  await posts.at(-1).answer(ok);
+  assert.deepEqual(texts(), ["1번 값 넣기 · 95", "2번 값 넣기 · 89"]);
+  assert.ok(choices.children[0] === kept);
+  assert.ok(choices.children[1] !== other);
+  choices.children[1].click();
+  assert.equal(stop.value, "89");
+});
+
+test("on a phone a press on another control keeps the chart folded until it is released", () => {
+  const form = plan();
+  const quiz = page([form], {width: 390});
+  const entry = form.querySelector('input[name="entry"]');
+  const decision = form.querySelector('input[name="decision"]');
+  entry.fire("focusin");
+  assert.equal(quiz.folded(), true);
+
+  // The press: mousedown, then the browser moves the focus.
+  decision.fire("mousedown");
+  entry.fire("focusout", {relatedTarget: decision});
+  decision.fire("focusin");
+  assert.equal(quiz.folded(), true, "unfolded under the press");
+  decision.fire("mousemove", {buttons: 1}); // still held
+  quiz.tick();
+  assert.equal(quiz.folded(), true);
+  decision.fire("mouseup");
+  decision.fire("click");
+  assert.equal(quiz.folded(), true, "unfolded before the click");
+  quiz.document.activeElement = decision;
+  quiz.tick();
+  assert.equal(quiz.folded(), false);
+});
+
+test("moving between price inputs never unfolds the chart, also by a press on a label", () => {
+  const form = plan();
+  const quiz = page([form], {width: 390});
+  const entry = form.querySelector('input[name="entry"]');
+  const stop = form.querySelector('input[name="stop"]');
+  entry.fire("focusin");
+  // A label is not focusable: the focus leaves to nowhere, then the click
+  // gives it to the label's input.
+  form.fire("mousedown");
+  entry.fire("focusout", {relatedTarget: null});
+  assert.equal(quiz.folded(), true, "unfolded between two price inputs");
+  form.fire("mouseup");
+  stop.fire("focusin");
+  quiz.document.activeElement = stop;
+  quiz.tick();
+  assert.equal(quiz.folded(), true);
+});
+
+test("leaving a price by keyboard unfolds the chart, and a lost mouseup does not keep it folded", () => {
+  const form = plan();
+  const quiz = page([form], {width: 390});
+  const entry = form.querySelector('input[name="entry"]');
+  const decision = form.querySelector('input[name="decision"]');
+  const leave = () => {
+    entry.fire("focusout", {relatedTarget: decision});
+    decision.fire("focusin");
+    quiz.document.activeElement = decision;
+  };
+
+  entry.fire("focusin");
+  entry.fire("keydown", {key: "Tab"});
+  leave();
+  assert.equal(quiz.folded(), false);
+
+  // A menu or popup can keep the mouseup. The next move or key ends the press.
+  for (const [type, extra] of [["mousemove", {buttons: 0}], ["keydown", {key: "Tab"}]]) {
+    entry.fire("focusin");
+    decision.fire("mousedown");
+    leave();
+    assert.equal(quiz.folded(), true);
+    decision.fire(type, extra);
+    quiz.tick();
+    assert.equal(quiz.folded(), false, type);
   }
 });
