@@ -26,15 +26,15 @@ const revealed = {
 };
 
 // run starts the quiz chart on data with a fake chart library and page.
-function run(data, {phone = false, height = 420, width = 300, y = (p) => 400 - 2 * p} = {}) {
+function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p} = {}) {
   // offset scrolls the time scale, in pixels.
   const made = {options: null, series: null, range: null, redraws: 0, primitive: null, offset: 0};
   const times = data.bars.map((b) => b.t);
   const timeScale = {
-    timeToCoordinate: (t) => (times.includes(t) ? times.indexOf(t) * 20 + 10 + made.offset : null),
+    timeToCoordinate: x ?? ((t) => (times.includes(t) ? times.indexOf(t) * 20 + 10 + made.offset : null)),
     width: () => width,
     height: () => 20,
-    options: () => ({barSpacing: 20}),
+    options: () => ({barSpacing}),
     setVisibleLogicalRange: (r) => { made.range = r; },
     getVisibleLogicalRange: () => made.range,
   };
@@ -631,11 +631,12 @@ function pointTriangleDistance(x, y, [a, b, c]) {
 }
 
 test("an early anchor's number clears its triangle inside the pane at both sizes", () => {
-  for (const [name, price, mapped, paneHeight] of [
+  for (const barSpacing of [2, 6, 10, 20]) for (const [kind, price, mapped, paneHeight] of [
     ["below", "50", 450, 400], ["above", "250", -50, 400], ["inside", "150", 200, 400], ["beside", "150", 20, 40],
   ]) {
+    const name = kind + " at spacing " + barSpacing;
     const spots = [{n: 1, shape: "bar", t: -HOUR, price}];
-    const page = run({tf: "1h", bars: bars(10), spots}, {height: paneHeight + 20, y: () => mapped});
+    const page = run({tf: "1h", bars: bars(10), spots}, {height: paneHeight + 20, barSpacing, y: () => mapped});
     const check = (radius) => {
       const {triangles, circles} = marks(paint(page.made));
       assert.equal(triangles.length, 1, name + " triangle");
@@ -686,4 +687,97 @@ test("early anchors at the same price keep their circles apart", () => {
   apart([9, 9]);
   page.cards[0].click();
   apart([9, 11]);
+});
+
+// inPane says a circle is wholly inside a pane of this size.
+const inPane = ({x, y, r}, width, height) => x - r >= 0 && x + r <= width && y - r >= 0 && y + r <= height;
+// marked is a numbered bar mark after the last bar, so its y is its price.
+const marked = (n, price) => ({n, shape: "bar", t: 100 * HOUR, price, marked: true});
+
+test("numbers at the right edge stay inside the pane and apart", () => {
+  const spots = [marked(1, "100"), marked(2, "120")];
+  const page = run({tf: "1h", bars: bars(10), spots}, {x: () => 290, y: (p) => p});
+  const check = (radii) => {
+    const {circles} = marks(paint(page.made));
+    assert.deepEqual(circles.map((circle) => circle.r).sort((a, b) => a - b), radii);
+    for (const circle of circles) assert.ok(inPane(circle, 300, 400), "outside: " + JSON.stringify(circles));
+    const [a, b] = circles;
+    assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= a.r + b.r, "overlap: " + JSON.stringify(circles));
+    return circles;
+  };
+  const circles = check([9, 9]);
+  for (const card of page.cards) {
+    card.click();
+    check([9, 11]);
+    card.click();
+  }
+  for (const [i, circle] of circles.entries()) {
+    page.tap(circle.x, circle.y);
+    assert.deepEqual(page.pressed(), [String(i + 1)]);
+    page.tap(circle.x, circle.y);
+  }
+});
+
+test("many numbers on one place stay inside a small pane and answer a tap", () => {
+  // No price, so no axis label: every mark sits after the last bar at one height.
+  const spots = Array.from({length: 40}, (_, i) => ({n: i + 1, shape: "bar", t: 100 * HOUR}));
+  const page = run({tf: "1h", bars: bars(10), spots}, {width: 100, height: 100, x: () => 50, y: (p) => p});
+  const check = () => {
+    const {circles} = marks(paint(page.made));
+    assert.equal(circles.length, 40);
+    for (const circle of circles) assert.ok(inPane(circle, 100, 80), "outside: " + JSON.stringify(circle));
+  };
+  check();
+  for (const card of [page.cards[0], page.cards[39]]) {
+    card.click();
+    check();
+    card.click();
+  }
+  const view = {x: () => 50, y: (p) => p, width: 100, height: 80, half: 5};
+  const shapes = page.quiz.shapesOf(spots, bars(10), view);
+  for (const s of shapes) assert.equal(page.quiz.spotAt(shapes, s.badge.x, s.badge.y), s.n);
+});
+
+test("a number with no room to the right goes left, then above or below", () => {
+  const {quiz} = run(revealed);
+  const places = (width, spots) => {
+    const view = {x: () => 100, y: (p) => p, width, height: 400, half: 5};
+    return Array.from(quiz.shapesOf(spots, bars(10), view), (s) => [s.badge.x, s.badge.y]);
+  };
+  const three = [marked(1, "200"), marked(2, "200"), marked(3, "200")];
+  assert.deepEqual(places(110, three), [[100, 214], [78, 214], [56, 214]]);
+  // A pane one number wide leaves only the column: the nearest free place,
+  // on the number's own side of the bar first.
+  assert.deepEqual(places(20, three), [[10, 214], [10, 236], [10, 192]]);
+  // No free place at all: the one farthest from the other number.
+  const small = {x: () => 26, y: (p) => p, width: 36, height: 36, half: 5};
+  const full = quiz.shapesOf([marked(1, "4"), marked(2, "4")], bars(10), small);
+  assert.deepEqual(Array.from(full, (s) => [s.badge.x, s.badge.y]), [[26, 18], [10, 10]]);
+});
+
+test("an early anchor's number that must move does not cover its triangle", () => {
+  const {quiz} = run(revealed);
+  const view = {x: () => 11, y: () => 200, width: 100, height: 230, half: 1};
+  // Four numbers fill the row under the early anchor's mark.
+  const row = [1, 2, 3, 4].map((n) => ({n, shape: "bar", t: 0}));
+  const early = quiz.shapesOf([...row, {n: 5, shape: "bar", t: -HOUR, price: "100"}], bars(10), view)[4];
+  const {x, y, badge} = early;
+  const distance = pointTriangleDistance(badge.x, badge.y, [[x, y - 7], [x + 7, y + 7], [x - 7, y + 7]]);
+  assert.ok(distance > 11 && badge.x >= 10 && badge.x <= 90 && badge.y >= 10 && badge.y <= 220,
+    `number at ${badge.x},${badge.y}, mark at ${x},${y}`);
+});
+
+test("numbers that cover no other stay where they were", () => {
+  const {quiz} = run(revealed);
+  const view = {x: (t) => t / HOUR * 40 + 20, y: (p) => 400 - 2 * p, width: 300, height: 400, half: 5};
+  const shapes = quiz.shapesOf([
+    {n: 1, shape: "zone", t: 0, price: "95", high: "105", marked: true},
+    {n: 2, shape: "line", t: 0, price: "40", marked: true},
+    {n: 3, shape: "bar", t: 2 * HOUR, price: "109", marked: true},
+    {n: 4, shape: "bar", t: 4 * HOUR},
+    {n: 5, shape: "bar", t: 7 * HOUR},
+    {n: 6, shape: "bar", t: -HOUR, price: "150"},
+  ], bars(10), view);
+  assert.deepEqual(Array.from(shapes, (s) => [s.badge.x, s.badge.y]),
+    [[24, 200], [24, 320], [100, 158], [180, 242], [290, 242], [11, 119]]);
 });

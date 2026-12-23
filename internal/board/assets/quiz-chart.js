@@ -4,6 +4,7 @@
   const KST = 9 * 3600;
   const VISIBLE_BARS = 120; // shown at first; older bars are a swipe away
   const BADGE = 9; // radius of a spot's number
+  const TRIANGLE = 7; // from the centre of a selected bar mark to its sides
   const DIM = 0.18;
   const LABEL_ROW = 15; // between two rows of labels
   const LABEL_MIN = 60; // the least a long label is squeezed to
@@ -39,12 +40,55 @@
     return best;
   }
 
-  // A mark before the first slot stays at the left edge. A zone or line
-  // starting there still spans the whole chart.
+  // A mark before the first slot stays at the left edge, a bar mark far enough
+  // in to be whole. A zone or line starting there still spans the whole chart.
   const beforeChart = (spot, bars) => spot.t < bars[0]?.t;
   function spotX(spot, bars, view) {
-    if (beforeChart(spot, bars)) return spot.shape === 'bar' ? view.half : 0;
+    if (beforeChart(spot, bars)) return spot.shape === 'bar' ? Math.max(view.half, Math.min(TRIANGLE, view.width / 2)) : 0;
     return view.x(spot.t);
+  }
+
+  // placeNumber moves a number that would cover another: to the right, else to
+  // the nearest free place on its left, else above or below, sides[0] first.
+  // With its row and column full it takes the nearest free place in the pane,
+  // or the one farthest from the other numbers. clear says whether a place
+  // leaves the number's own mark uncovered.
+  function placeNumber(at, numbers, pane, sides, clear) {
+    const spacing = 2 * (BADGE + 2);
+    const min = BADGE + 1;
+    const maxX = pane.width - min;
+    const maxY = pane.height - min;
+    const gap = (x, y) => numbers.reduce((near, o) => Math.min(near, Math.hypot(o.x - x, o.y - y)), Infinity);
+    const free = (x, y) => gap(x, y) >= spacing && clear(x, y);
+    if (gap(at.x, at.y) >= spacing) return at;
+    for (let x = at.x + spacing + 1; x <= maxX; x += spacing + 1) {
+      if (free(x, at.y)) return {x, y: at.y};
+    }
+    for (let x = at.x - 1; x > min - 1; x--) {
+      if (free(Math.max(x, min), at.y)) return {x: Math.max(x, min), y: at.y};
+    }
+    for (let d = 1; d < pane.height; d++) {
+      for (const side of sides) {
+        const y = at.y + side * d;
+        if (y >= min && y <= maxY && free(at.x, y)) return {x: at.x, y};
+      }
+    }
+    // Look over the whole pane, 2 px apart.
+    const along = (max) => Array.from({length: Math.ceil((max - min) / 2) + 1}, (_, i) => Math.min(max, min + 2 * i));
+    let best = at;
+    let most = -1;
+    let nearest = Infinity;
+    const ys = along(maxY);
+    for (const x of along(maxX)) {
+      for (const y of ys) {
+        const away = Math.hypot(x - at.x, y - at.y);
+        // Once a free place is known, only a nearer one matters.
+        if ((most === spacing && away >= nearest) || !clear(x, y)) continue;
+        const space = Math.min(gap(x, y), spacing);
+        if (space > most || (space === most && away < nearest)) [best, most, nearest] = [{x, y}, space, away];
+      }
+    }
+    return best;
   }
 
   // shapesOf places every spot on the screen. view gives the chart's
@@ -60,6 +104,7 @@
       const price = spot.price ? view.y(Number(spot.price)) : null;
       const shape = { n: spot.n, item: spot.item, shape: spot.shape, kind: spot.kind || '', x, half: view.half, left: x - view.half, right: view.width };
       let badge;
+      let clear = () => true;
       if (spot.shape === 'zone') {
         const high = view.y(Number(spot.high));
         if (price == null || high == null) continue;
@@ -80,7 +125,7 @@
         shape.y = tip != null ? tip + (shape.above ? -8 : 8) : (price ?? view.height - 24);
         if (beforeChart(spot, bars)) {
           // Leave room for the triangle when its price is outside the pane.
-          const margin = Math.min(7, view.height / 2);
+          const margin = Math.min(TRIANGLE, view.height / 2);
           shape.y = Math.max(margin, Math.min(view.height - margin, shape.y));
         }
         shape.price = price;
@@ -89,7 +134,9 @@
           // Clear the triangle at its selected radius, inside the pane; when
           // there is no room above or below, the number goes beside it.
           const radius = BADGE + 2;
-          const reach = radius + 7 + 1;
+          const reach = radius + TRIANGLE + 1;
+          clear = (px, py) => Math.hypot(Math.max(0, Math.abs(px - x) - TRIANGLE),
+            Math.max(0, Math.abs(py - shape.y) - TRIANGLE)) > radius;
           const [minX, maxX, minY, maxY] = [radius, view.width - radius, radius, view.height - radius];
           const inside = (p) => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
           const cx = Math.max(minX, Math.min(maxX, x));
@@ -107,9 +154,8 @@
       if (badge) {
         badge.x = Math.min(Math.max(badge.x, BADGE + 1), view.width - BADGE - 1);
         badge.y = Math.min(Math.max(badge.y, BADGE + 1), view.height - BADGE - 1);
-        // Numbers that would cover each other move to the right, even when one is selected.
-        const spacing = 2 * (BADGE + 2);
-        while (badges.some((o) => Math.hypot(o.x - badge.x, o.y - badge.y) < spacing)) badge.x += spacing + 1;
+        // Numbers that would cover each other move apart, even when one is selected.
+        badge = placeNumber(badge, badges, view, shape.above ? [-1, 1] : [1, -1], clear);
         badges.push(badge);
       }
       shape.badge = badge;
@@ -193,7 +239,7 @@
     } else {
       // A triangle pointing at the bar.
       const d = s.above ? -1 : 1;
-      const size = chosen ? 7 : 5;
+      const size = chosen ? TRIANGLE : 5;
       ctx.beginPath();
       ctx.moveTo(s.x, s.y - d * size);
       ctx.lineTo(s.x + size, s.y + d * size);
@@ -268,17 +314,21 @@
     }
     for (const s of ordered) {
       if (!s.badge) continue;
+      const radius = s.n === selected ? BADGE + 2 : BADGE;
+      // The larger chosen circle stays whole at a pane edge.
+      const x = Math.min(Math.max(s.badge.x, radius), pane.width - radius);
+      const y = Math.min(Math.max(s.badge.y, radius), pane.height - radius);
       ctx.save();
       ctx.globalAlpha = selected == null || s.n === selected ? 1 : DIM;
       ctx.fillStyle = spotColor(s, c);
       ctx.beginPath();
-      ctx.arc(s.badge.x, s.badge.y, s.n === selected ? BADGE + 2 : BADGE, 0, 2 * Math.PI);
+      ctx.arc(x, y, radius, 0, 2 * Math.PI);
       ctx.fill();
       ctx.fillStyle = c.panel;
       ctx.font = 'bold ' + pane.font;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(s.n), s.badge.x, s.badge.y + 0.5);
+      ctx.fillText(String(s.n), x, y + 0.5);
       ctx.restore();
     }
     if (labels) paintLabels(ctx, ordered, selected, c, labels, pane);
