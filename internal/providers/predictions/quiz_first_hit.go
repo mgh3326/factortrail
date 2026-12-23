@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -166,6 +167,27 @@ func BarLookupFromContext(ctx context.Context) BarLookup {
 type firstHitResult struct {
 	hit    string
 	reason string
+}
+
+// firstHitsJSON is the stored reveal value: one decision per item that was
+// decided, keyed by the item's seq as text. Nothing to decide is an empty
+// object.
+func firstHitsJSON(hits map[int]firstHitResult) (string, error) {
+	out := make(map[string]QuizFirstHitDecision, len(hits))
+	for seq, hit := range hits {
+		if hit.hit == "" && hit.reason == "" {
+			continue
+		}
+		decision := QuizFirstHitDecision{}
+		if hit.reason != "" {
+			decision.Reason = hit.reason
+		} else {
+			decision.Hit = hit.hit
+		}
+		out[strconv.Itoa(seq)] = decision
+	}
+	raw, err := json.Marshal(out)
+	return string(raw), err
 }
 
 // firstHits decides the declared first_hit parts of a resolved question that

@@ -282,3 +282,59 @@ func TestBoardQuizFirstHitUsesStoredGrade(t *testing.T) {
 		})
 	}
 }
+
+// TestBoardQuizShowsStoredFirstHitDecision: after the reveal the page shows
+// the stored first_hit decision per item, with the four texts, and reads no
+// bars for it.
+func TestBoardQuizShowsStoredFirstHitDecision(t *testing.T) {
+	const (
+		targetText = "목표가에 먼저 닿았습니다."
+		stopText   = "손절가에 먼저 닿았습니다."
+		noneText   = "진입한 뒤 손절가나 목표가에 닿지 않았거나, 진입가에 닿지 않았습니다."
+		reasonText = "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함"
+		absentText = "공개 때 저장한 판정이 없습니다."
+		liveText   = "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다."
+	)
+	for _, tc := range []struct {
+		name     string
+		mode     string
+		decision *predictions.QuizFirstHitDecision
+		want     string
+	}{
+		{"target", predictions.QuizResolved, &predictions.QuizFirstHitDecision{Hit: "target"}, targetText},
+		{"stop", predictions.QuizResolved, &predictions.QuizFirstHitDecision{Hit: "stop"}, stopText},
+		{"none", predictions.QuizResolved, &predictions.QuizFirstHitDecision{Hit: "none"}, noneText},
+		{"reason", predictions.QuizResolved, &predictions.QuizFirstHitDecision{Reason: reasonText}, reasonText},
+		{"NULL", predictions.QuizResolved, nil, absentText},
+		{"live", predictions.QuizLive, nil, liveText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := boardRevealOpen
+			reveal := start.Add(2 * time.Hour)
+			store := revealedQuizPageStore{detail: predictions.QuizDetail{
+				Question: predictions.QuizQuestionRow{ID: 9, Symbol: "BINANCE:BTCUSDT", TF: "1h",
+					CutoffAt: start, OutcomeUntil: reveal, Mode: tc.mode, Prompt: "first hit"},
+				RevealedAt: &reveal,
+				Items: []predictions.QuizItemRow{{Seq: 1, Kind: predictions.QuizOutcomeGuess,
+					AnswerKey: []byte(`{"direction":"up"}`), FirstHit: []byte(`{"entry":"100","stop":"98","target":"106"}`),
+					FirstHitDecision: tc.decision}},
+			}}
+			reader := &outcomePageKlines{quizKlines: quizKlines{rows: []binancepublic.Kline{
+				{Open: start, Close: start.Add(time.Hour), O: "100", H: "103", L: "99", C: "102"},
+			}}, err: errors.New("the bar reader must not run")}
+			opts := append([]board.Option{board.WithQuiz(store)}, quizRevealOptions(store, nil, nil, reader)...)
+			h, err := board.New((*autotrader.Scoring)(nil), opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodGet, "https://board.example/quiz/9", nil)
+			r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com"}))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			want := "<dt>먼저 닿는 곳</dt><dd>" + tc.want + "</dd>"
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) || reader.calls != 0 {
+				t.Errorf("GET status %d, reader calls %d, want outcome row %s", w.Code, reader.calls, want)
+			}
+		})
+	}
+}

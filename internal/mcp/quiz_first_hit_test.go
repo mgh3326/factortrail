@@ -37,7 +37,7 @@ func TestQuizSaveKeepsFirstHitAndNumericTolerance(t *testing.T) {
 			t.Errorf("quiz_get lacks %s: %s", want, view)
 		}
 	}
-	for _, secret := range []string{`"answer_key"`, `"direction":"`, `"first_hit":"stop"`, `"first_hit":"target"`, `"first_hit":"none"`} {
+	for _, secret := range []string{`"answer_key"`, `"direction":"`, `"first_hit":"stop"`, `"first_hit":"target"`, `"first_hit":"none"`, `"first_hit_decision"`} {
 		if strings.Contains(view, secret) {
 			t.Errorf("unrevealed quiz_get exposes %s: %s", secret, view)
 		}
@@ -73,5 +73,42 @@ func TestQuizRevealNamesTheUnconfiguredUpbitReader(t *testing.T) {
 	if !result.IsError || !strings.HasPrefix(message, "not_configured · ") ||
 		!strings.Contains(message, "UPBIT") || !strings.Contains(message, "retro") {
 		t.Fatalf("quiz_reveal error = %q", message)
+	}
+}
+
+// TestQuizToolsReturnTheStoredFirstHitDecision: quiz_reveal and quiz_get
+// return each revealed item's stored first_hit_decision as a hit or a reason,
+// and never before the reveal.
+func TestQuizToolsReturnTheStoredFirstHitDecision(t *testing.T) {
+	for name, decision := range map[string]predictions.QuizFirstHitDecision{
+		"hit":    {Hit: "target"},
+		"reason": {Reason: "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &memQuiz{firstHits: map[int]predictions.QuizFirstHitDecision{4: decision}}
+			s := predServer(t, Options{Quiz: store})
+			args := quizSaveArgs()
+			args["items"].([]any)[3].(map[string]any)["first_hit"] = map[string]any{"entry": "100", "stop": "98", "target": "106"}
+			if tr := s.call(t, "quiz_question_save", args); tr.IsError {
+				t.Fatalf("save refused: %s", tr.text())
+			}
+			before := s.call(t, "quiz_get", idArgs).text()
+			if strings.Contains(before, "first_hit_decision") {
+				t.Errorf("unrevealed quiz_get exposes first_hit_decision: %s", before)
+			}
+			type body struct {
+				Question quizViewOut `json:"question"`
+			}
+			revealed := decode[body](t, s.call(t, "quiz_reveal", idArgs))
+			got := revealed.Question.Items[3].FirstHitDecision
+			if got == nil || *got != decision {
+				t.Errorf("quiz_reveal first_hit_decision = %+v, want %+v", got, decision)
+			}
+			after := decode[quizViewOut](t, s.call(t, "quiz_get", idArgs))
+			got = after.Items[3].FirstHitDecision
+			if got == nil || *got != decision {
+				t.Errorf("quiz_get first_hit_decision = %+v, want %+v", got, decision)
+			}
+		})
 	}
 }

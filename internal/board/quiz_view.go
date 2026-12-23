@@ -42,9 +42,14 @@ var quizFieldText = map[string]string{
 }
 
 var (
-	quizDecisionText  = map[string]string{"enter": "진입", "wait": "대기", "pass": "패스"}
-	quizDirectionText = map[string]string{"up": "상승", "down": "하락", "range": "횡보"}
-	quizFirstHitText  = map[string]string{"target": "목표 먼저", "stop": "손절 먼저", "none": "둘 다 닿지 않음"}
+	quizDecisionText         = map[string]string{"enter": "진입", "wait": "대기", "pass": "패스"}
+	quizDirectionText        = map[string]string{"up": "상승", "down": "하락", "range": "횡보"}
+	quizFirstHitText         = map[string]string{"target": "목표 먼저", "stop": "손절 먼저", "none": "둘 다 닿지 않음"}
+	quizFirstHitDecisionText = map[string]string{
+		"target": "목표가에 먼저 닿았습니다.",
+		"stop":   "손절가에 먼저 닿았습니다.",
+		"none":   "진입한 뒤 손절가나 목표가에 닿지 않았거나, 진입가에 닿지 않았습니다.",
+	}
 )
 
 func quizText(table map[string]string, key string) string {
@@ -311,10 +316,27 @@ func quizKeyRows(item predictions.QuizItemView, mode string) []quizRow {
 		var levels predictions.QuizFirstHitLevels
 		if len(item.FirstHit) != 0 && json.Unmarshal(item.FirstHit, &levels) == nil && levels.Entry != "" {
 			add("판정 가격", "진입 "+quizPrice(levels.Entry)+" · 손절 "+quizPrice(levels.Stop)+" · 목표 "+quizPrice(levels.Target))
-			add("먼저 닿는 곳", quizFirstHitGradeText(item, mode))
+			add("먼저 닿는 곳", quizFirstHitResultText(item, mode))
 		}
 	}
 	return rows
+}
+
+// quizFirstHitResultText is the stored reveal decision; a row revealed before
+// the column existed keeps the automatic-grade fallback below.
+func quizFirstHitResultText(item predictions.QuizItemView, mode string) string {
+	if mode == predictions.QuizLive {
+		return "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다."
+	}
+	if decision := item.FirstHitDecision; decision != nil {
+		if text, ok := quizFirstHitDecisionText[decision.Hit]; ok {
+			return text
+		}
+		if decision.Reason != "" {
+			return decision.Reason
+		}
+	}
+	return quizFirstHitGradeText(item, mode)
 }
 
 // quizFirstHitGradeText uses the automatic grade written at reveal. Later
