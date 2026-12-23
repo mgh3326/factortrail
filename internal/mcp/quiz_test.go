@@ -71,6 +71,30 @@ func (m *memQuiz) QuizQuestionByID(_ context.Context, id int64) (predictions.Qui
 	return *d, nil
 }
 
+func (m *memQuiz) ChangeQuizArchive(_ context.Context, c predictions.QuizArchiveChange) ([]predictions.QuizArchiveResult, error) {
+	var rows []*predictions.QuizDetail
+	for _, id := range c.QuestionIDs {
+		d, err := m.find(id)
+		if err != nil {
+			return nil, &predictions.QuizArchiveRefusal{QuestionID: id, Cause: err}
+		}
+		rows = append(rows, d)
+	}
+	var results []predictions.QuizArchiveResult
+	for _, d := range rows {
+		result := predictions.QuizArchiveResult{QuestionID: d.Question.ID, Status: "unchanged"}
+		if (d.Archive != nil) != (c.Action == predictions.QuizArchived) {
+			result.Status = "written"
+			d.Archive = nil
+			if c.Action == predictions.QuizArchived {
+				d.Archive = &predictions.QuizArchiveState{Reason: c.Reason}
+			}
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
 func (m *memQuiz) ListQuizQuestions(_ context.Context, f predictions.QuizFilter) ([]predictions.QuizSummary, error) {
 	if m.failure != nil {
 		return nil, m.failure
@@ -78,7 +102,10 @@ func (m *memQuiz) ListQuizQuestions(_ context.Context, f predictions.QuizFilter)
 	m.filters = append(m.filters, f)
 	out := []predictions.QuizSummary{}
 	for _, d := range m.questions {
-		q := predictions.QuizSummary{ID: d.Question.ID, Prompt: d.Question.Prompt, Status: d.Status(), ItemCount: len(d.Items)}
+		if (d.Archive != nil) != f.Archived {
+			continue
+		}
+		q := predictions.QuizSummary{ID: d.Question.ID, Prompt: d.Question.Prompt, Archive: d.Archive, Status: d.Status(), ItemCount: len(d.Items)}
 		for _, item := range d.Items {
 			var levels predictions.QuizFirstHitLevels
 			if len(item.FirstHit) > 0 && json.Unmarshal(item.FirstHit, &levels) == nil {
@@ -151,7 +178,7 @@ func (m *memQuiz) InsertQuizGrade(_ context.Context, g predictions.QuizGrade) (p
 	return predictions.QuizGradeRow{ID: 1, AnswerID: g.AnswerID, Grader: g.Grader, Result: g.Result}, nil
 }
 
-var quizToolNames = []string{"quiz_answer_record", "quiz_get", "quiz_grade_record", "quiz_list", "quiz_question_save", "quiz_reveal"}
+var quizToolNames = []string{"quiz_answer_record", "quiz_archive", "quiz_get", "quiz_grade_record", "quiz_list", "quiz_question_save", "quiz_reveal"}
 
 func TestQuizToolsAreListedOnlyWithAQuizStore(t *testing.T) {
 	without := toolNamesOf(t, predServer(t, Options{Predictions: &memStore{}}))

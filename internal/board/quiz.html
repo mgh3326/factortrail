@@ -10,11 +10,16 @@
 {{template "start" "퀴즈"}}
 <h1>퀴즈</h1>
 {{template "quiz-nav"}}
+<nav aria-label="문제 목록">
+  {{range .Tabs}}<a href="{{.URL}}"{{if eq .Key $.Selected.Key}} aria-current="page"{{end}}>{{.Label}} ({{.Count}})</a>{{end}}
+</nav>
 <ul>
-  {{range .}}<li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}}{{with .Author}} · {{.}}{{end}} · <strong>{{.Status}}</strong>{{range .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{end}}</li>{{else}}<li>저장된 문제가 없습니다.</li>{{end}}
+  {{range .Rows}}<li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}}{{with .Author}} · {{.}}{{end}} · <strong>{{.Status}}</strong>{{with .ArchiveReason}} · {{.}}{{end}}{{with .ReplacedBy}} · {{template "quiz-replacement" .}}{{end}}{{range .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{end}}</li>{{else}}<li>{{.Selected.Empty}}</li>{{end}}
 </ul>
 {{template "end"}}
 {{end}}
+
+{{define "quiz-replacement"}}<a href="/quiz/{{.}}">새 문제 {{.}} 풀기</a>{{end}}
 
 {{define "quiz-detail"}}<!doctype html>
 <html lang="ko">
@@ -33,6 +38,7 @@
   <span class="quiz-badge{{if .RevealedAt}} quiz-badge-revealed{{end}}">{{if .RevealedAt}}공개됨{{else}}공개 전{{end}}</span>
 </header>
 <main>
+{{with .Archive}}<p>보관한 문제입니다.{{with .ReplacedBy}} {{template "quiz-replacement" .}}{{end}}</p>{{end}}
 <p class="quiz-prompt">{{.Prompt}}</p>
 {{if .SealedWindow}}<p class="quiz-sealed">봉인 검증 기간의 암호화폐 문제입니다 (2026-07-01~2026-12-31 UTC).</p>{{end}}
 <section class="quiz-spots"{{if .RevealedAt}} data-revealed{{end}} data-chart-url="/quiz/{{.ID}}/chart?revealed={{if .RevealedAt}}1{{else}}0{{end}}">

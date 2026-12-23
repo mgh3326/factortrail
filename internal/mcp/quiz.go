@@ -15,10 +15,11 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
-// QuizStore is the Factortrail-owned chart quiz (hk 9182). The six quiz_ tools
+// QuizStore is the Factortrail-owned chart quiz (hk 9182). The quiz_ tools
 // are listed only when Options.Quiz is set. Questions leave these tools only as
 // QuizDetail.View, which holds no answer before the reveal.
 type QuizStore interface {
+	ChangeQuizArchive(context.Context, predictions.QuizArchiveChange) ([]predictions.QuizArchiveResult, error)
 	SaveQuizQuestion(context.Context, predictions.QuizQuestion) (predictions.QuizDetail, error)
 	QuizQuestionByID(context.Context, int64) (predictions.QuizDetail, error)
 	ListQuizQuestions(context.Context, predictions.QuizFilter) ([]predictions.QuizSummary, error)
@@ -30,6 +31,7 @@ type QuizStore interface {
 func quizTools(store QuizStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader) []tool {
 	comparison, _ := store.(quizComparisonStore)
 	tools := []tool{
+		{"quiz_archive", func(s *gmcp.Server, _ Retro) { registerQuizArchive(s, store) }},
 		{"quiz_question_save", func(s *gmcp.Server, _ Retro) {
 			registerQuizQuestionSave(s, store, comparison, retro, chart, klines)
 		}},
@@ -47,6 +49,13 @@ func quizTools(store QuizStore, retro GetBarsReader, chart chartapi.Source, klin
 
 func quizStoreError(err error) error {
 	var rejected *predictions.Rejected
+	var refusal *predictions.QuizArchiveRefusal
+	if errors.As(err, &refusal) {
+		if errors.As(refusal.Cause, &rejected) {
+			return toolErr(codeRejected, fmt.Sprintf("question_id %d: %s", refusal.QuestionID, rejected.Constraint))
+		}
+		return toolErr(codeNotFound, fmt.Sprintf("question_id %d: no such quiz question", refusal.QuestionID))
+	}
 	switch {
 	case errors.As(err, &rejected):
 		name := rejected.Constraint
@@ -75,6 +84,7 @@ type quizItemIn struct {
 }
 
 type quizSaveIn struct {
+	Replaces     *int64       `json:"replaces,omitempty"`
 	Author       *string      `json:"author,omitempty"`
 	RequestID    *int64       `json:"request_id,omitempty"`
 	Symbol       string       `json:"symbol"`
@@ -166,6 +176,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			[]string{"symbol", "tf", "cutoff_at", "outcome_until", "mode", "prompt", "items"},
 			map[string]*jsonschema.Schema{
 				"author":        {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "Writer name, for example writer-a. Required unless supplied by the verified Access audience mapping."},
+				"replaces":      quizIDProp("Archive this existing question in the same save, with the new question as its replacement."),
 				"request_id":    quizIDProp("Shared request this question answers."),
 				"symbol":        strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
 				"tf":            enumProp("Bar timeframe of the question.", "15m", "1h", "4h", "12h", "1d"),
@@ -193,7 +204,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			return nil, nil, toolErr(codeInvalidArgument, "outcome_until must be RFC3339")
 		}
 		q := predictions.QuizQuestion{
-			Author: author, RequestID: in.RequestID, Symbol: in.Symbol, TF: in.TF, CutoffAt: cutoff, OutcomeUntil: until,
+			Author: author, Replaces: in.Replaces, RequestID: in.RequestID, Symbol: in.Symbol, TF: in.TF, CutoffAt: cutoff, OutcomeUntil: until,
 			Mode: in.Mode, Prompt: in.Prompt, SourceRef: in.SourceRef, RoundKey: in.RoundKey, DrillStep: in.DrillStep,
 		}
 		for _, item := range in.Items {
@@ -353,6 +364,7 @@ func registerQuizGradeRecord(s *gmcp.Server, store QuizStore) {
 }
 
 type quizListIn struct {
+	Archived   bool   `json:"archived,omitempty"`
 	RoundKey   string `json:"round_key,omitempty"`
 	Concept    string `json:"concept,omitempty"`
 	LectureTag *int   `json:"lecture_tag,omitempty"`
@@ -372,6 +384,7 @@ func registerQuizList(s *gmcp.Server, store QuizStore) {
 		Description: "List quiz questions, newest first, with their status (open, answered, revealed) and item counts; the items themselves come from quiz_get. " +
 			"status answered means answered and not revealed yet. concept and lecture_tag match questions with such an item, revealed or not, so the filter itself tells what an unrevealed question holds: do not tell the operator which filter found it.",
 		InputSchema: closedObject(nil, map[string]*jsonschema.Schema{
+			"archived":    {Type: "boolean", Description: "True lists archived questions only. Default false lists active questions only."},
 			"round_key":   textProp(predictions.MaxRoundKey, "Revealed questions of one session."),
 			"concept":     conceptProp("Questions with an item of this concept."),
 			"lecture_tag": intProp("Questions with an item of this lecture number.", 1, predictions.MaxQuizLectureTag),
@@ -380,7 +393,7 @@ func registerQuizList(s *gmcp.Server, store QuizStore) {
 		}),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizListIn) (*gmcp.CallToolResult, any, error) {
-		f := predictions.QuizFilter{RoundKey: in.RoundKey, Concept: in.Concept, Status: in.Status}
+		f := predictions.QuizFilter{Archived: in.Archived, RoundKey: in.RoundKey, Concept: in.Concept, Status: in.Status}
 		if in.LectureTag != nil {
 			f.LectureTag = *in.LectureTag
 		}

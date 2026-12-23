@@ -723,6 +723,7 @@ this read.
   GRANT SELECT, INSERT ON factortrail.quiz_grades TO ft_serve;
   -- 정정은 마이그레이션 시드와 운영자 DB 작업으로만 들어가므로 serve에는 SELECT만 줍니다. 정정 도구를 넣는 PR이 INSERT를 다시 줍니다.
   GRANT SELECT ON factortrail.quiz_author_corrections TO ft_serve;
+  GRANT SELECT, INSERT ON factortrail.quiz_archive_events TO ft_serve;
   GRANT SELECT, INSERT ON factortrail.criteria, factortrail.criterion_versions TO ft_serve;
   GRANT SELECT, INSERT, UPDATE ON factortrail.rr_record_preferences TO ft_serve;
   GRANT UPDATE (retired_at) ON factortrail.chart_lines TO ft_serve;
@@ -916,7 +917,11 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 - 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다. 공개 후 문항마다 저장된 먼저 닿은 쪽 판정이 있으면 `quiz_get`·`quiz_reveal`의 `first_hit_decision`(`hit` 또는 `reason`)과 board의 문장으로 보이고, 이 열 이전에 공개한 문제는 기존 문구를 유지합니다.
 - 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다. `quiz_get`과 `quiz_list`의 `author`와 `round_key`는 공개 후 표시되며, `round_key` 검색은 공개된 문제에만 적용됩니다. 공개 전 문제 문구나 보기에는 작성자명을 적지 마세요.
 - 작성자(`author`)는 쓰는 쪽 서비스 이름을 소문자로 적습니다(`^[a-z][a-z0-9_-]{1,30}$`, 예: `claude`·`dots`·`muse`). `author`·`writer`·`name`·`unknown`은 자리표시자라 어떤 대소문자로도 거부합니다. 같은 규칙이 새 행의 DB CHECK `quiz_questions_author_name`입니다(`NOT VALID`라 이미 저장된 행은 그대로 둡니다). 마이그레이션 `0027_quiz_author_corrections`는 운영자가 확인한 여덟 문제(6–9는 `muse`, 20–23은 `dots`)의 정정을 `quiz_author_corrections`에 추가 전용으로 넣습니다. 한 행은 id, 저장된 `AUTHOR`, `created_at`, `symbol`, `tf`, `cutoff_at`이 모두 맞을 때만 정정됩니다. 맞지 않는 설치본에서는 아무것도 쓰지 않습니다. `quiz_get`·`quiz_list`의 `author`와 작성자 비교 `quiz_writer_stats`·`/quiz/writers`의 작성자는 가장 나중 정정 값이고, 공개 뒤에만 저장된 값을 `stored_author`로 함께 돌려줍니다. 요청 저장 거절 집계(`quiz_save_refusals`)는 정정 대상이 아니라 거절 당시 입력 값 그대로입니다.
-- MCP 도구: `quiz_question_save`, `quiz_answer_record`, `quiz_reveal`, `quiz_grade_record`, `quiz_list`(`round_key`, `concept`, `lecture_tag`, `status`=`answered`\|`revealed`, `limit`), `quiz_get`. 오류는 `invalid_argument`, `not_found`, `rejected`, `store_unavailable`입니다. `quiz_reveal`의 `not_configured` 오류는 봉을 읽어야 할 교환소와 설정할 reader를 알려줍니다.
+- MCP 도구: `quiz_archive`, `quiz_question_save`, `quiz_answer_record`, `quiz_reveal`, `quiz_grade_record`, `quiz_list`(`round_key`, `concept`, `lecture_tag`, `status`=`answered`\|`revealed`, `archived`, `limit`), `quiz_get`. 오류는 `invalid_argument`, `not_found`, `rejected`, `store_unavailable`입니다. `quiz_reveal`의 `not_configured` 오류는 봉을 읽어야 할 교환소와 설정할 reader를 알려줍니다.
+- `quiz_archive`는 고유한 `question_ids` 1~50개를 한 트랜잭션에서 처리하고, 각 번호에 `written` 또는 `unchanged`를 돌려줍니다. 한 건이라도 거절되면 거절된 번호와 사유를 반환하고 전체를 취소합니다. `actor`에는 `quiz_question_save.author`와 같은 이름 규칙 및 Access 매핑을 적용합니다. `action=archived`에는 `repeat`, `outdated`, `operator_request` 중 하나를 `reason`으로 지정합니다. `action=restored`에는 사유를 생략합니다. 선택 항목 `note`는 500자까지 저장되며 도구 응답이나 보드에 표시되지 않습니다.
+- 답을 저장했고 아직 공개하지 않은 문제는 `quiz_archive_answer_in_progress`로 보관을 거절합니다. 새 문제 저장에 `replaces`를 지정하면 이전 문제를 `replaced` 사유로 함께 보관합니다. 이전 문제가 없거나 이미 보관됐거나 답한 뒤 공개하지 않았다면 새 문제도 저장되지 않습니다.
+- 보드는 풀 문제, 푼 문제, 보관함을 따로 표시합니다. 보관한 문제도 주소로 열고 답하거나 공개할 수 있습니다. 기본 `quiz_list`, 개념 연습의 문제 선택, `quiz-prefill`에는 보관한 문제가 빠집니다. `quiz_list(archived=true)`는 보관한 문제만 반환합니다. 기존 풀이 기록과 통계는 보관 후에도 유지됩니다.
+- 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를 실행해 `0041_quiz_archive_events`를 적용합니다. 보관 기록은 추가 전용이며 서버가 시각을 찍습니다. 자동 보관이나 초기 데이터는 없고, 보관 기록이 남아 있으면 스키마 롤백이 거절됩니다. `ft_serve`에는 아래의 `SELECT, INSERT`만 부여합니다.
 
 #### 도구가 커넥터에 나타나는 조건
 
@@ -938,13 +943,13 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
    ```sql
    GRANT SELECT, INSERT ON factortrail.quiz_questions, factortrail.quiz_items, factortrail.quiz_answers,
        factortrail.quiz_reveals, factortrail.quiz_grades, factortrail.quiz_requests,
-       factortrail.quiz_ratings, factortrail.quiz_save_refusals TO ft_serve;
+       factortrail.quiz_ratings, factortrail.quiz_save_refusals, factortrail.quiz_archive_events TO ft_serve;
    -- 정정은 마이그레이션 시드와 운영자 DB 작업으로만 들어가므로 serve에는 SELECT만 줍니다.
    GRANT SELECT ON factortrail.quiz_author_corrections TO ft_serve;
    SELECT bool_and(has_table_privilege('ft_serve', 'factortrail.' || t, p))
           AND has_table_privilege('ft_serve', 'factortrail.quiz_author_corrections', 'SELECT') AS quiz_ready
    FROM unnest(ARRAY['quiz_questions', 'quiz_items', 'quiz_answers', 'quiz_reveals', 'quiz_grades',
-                     'quiz_requests', 'quiz_ratings', 'quiz_save_refusals']) AS t,
+                     'quiz_requests', 'quiz_ratings', 'quiz_save_refusals', 'quiz_archive_events']) AS t,
         unnest(ARRAY['SELECT', 'INSERT']) AS p;
    ```
 

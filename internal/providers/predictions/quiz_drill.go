@@ -25,6 +25,7 @@ type QuizDrillQuestion struct {
 	Answered, Revealed bool
 	Graded, Correct    bool
 	HasIdentify        bool
+	Archived           bool
 }
 
 const listQuizDrillSQL = `
@@ -38,7 +39,7 @@ const listQuizDrillSQL = `
 	       count(a.id) > 0, r.created_at IS NOT NULL,
 	       count(*) FILTER (WHERE g.result IN ('correct', 'partial', 'incorrect')) > 0,
 	       count(*) FILTER (WHERE g.result = 'correct') = count(*),
-	       bool_or(i.kind = 'identify')
+	       bool_or(i.kind = 'identify'), COALESCE(archive.action = 'archived', false)
 	FROM single_concept c
 	JOIN factortrail.quiz_questions q ON q.id = c.question_id
 	JOIN factortrail.quiz_items i ON i.question_id = q.id
@@ -55,7 +56,8 @@ const listQuizDrillSQL = `
 		WHERE r.created_at IS NOT NULL AND g.question_id = q.id AND g.answer_id = a.id
 		ORDER BY g.created_at DESC, g.id DESC LIMIT 1
 	) g ON true
-	GROUP BY q.id, c.concept, r.created_at
+	` + quizArchiveJoin + `
+	GROUP BY q.id, c.concept, r.created_at, archive.action
 	ORDER BY max(a.created_at) DESC NULLS LAST, max(a.id) DESC NULLS LAST, q.id DESC`
 
 // ListQuizDrillQuestions reads the current results in latest-answer order.
@@ -68,7 +70,7 @@ func (s *Store) ListQuizDrillQuestions(ctx context.Context, concepts []string) (
 		return nil, mapError(err)
 	}
 	questions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (q QuizDrillQuestion, err error) {
-		err = row.Scan(&q.ID, &q.Concept, &q.Prompt, &q.Symbol, &q.Step, &q.Answered, &q.Revealed, &q.Graded, &q.Correct, &q.HasIdentify)
+		err = row.Scan(&q.ID, &q.Concept, &q.Prompt, &q.Symbol, &q.Step, &q.Answered, &q.Revealed, &q.Graded, &q.Correct, &q.HasIdentify, &q.Archived)
 		return q, err
 	})
 	if err != nil {

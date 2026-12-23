@@ -98,7 +98,7 @@ func (s server) quizDrill(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
-		if q.Concept == selected {
+		if q.Concept == selected && !q.Archived {
 			page.Questions = append(page.Questions, q)
 		}
 	}

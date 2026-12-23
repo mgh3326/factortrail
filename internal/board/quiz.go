@@ -15,7 +15,7 @@ import (
 )
 
 type QuizStore interface {
-	ListQuizQuestions(context.Context, predictions.QuizFilter) ([]predictions.QuizSummary, error)
+	ListQuizBoardQuestions(context.Context) ([]predictions.QuizSummary, error)
 	QuizQuestionByID(context.Context, int64) (predictions.QuizDetail, error)
 	RateQuizQuestion(context.Context, predictions.QuizRating) (int64, error)
 	InsertQuizAnswer(context.Context, predictions.QuizAnswer) (predictions.QuizAnswerRow, error)
@@ -70,20 +70,74 @@ type quizListRow struct {
 	ID                             int64
 	Prompt, Symbol, Author, Status string
 	FirstHitPrices                 []string
+	ArchiveReason                  string
+	ReplacedBy                     *int64
 }
 
-// quizList shows every question with where the operator stands on it.
+type quizTab struct {
+	Key, Label, URL, Empty string
+	Count                  int
+}
+
+type quizListPage struct {
+	Tabs     []quizTab
+	Selected quizTab
+	Rows     []quizListRow
+}
+
+var quizArchiveReasons = map[string]string{
+	"repeat":           "반복",
+	"replaced":         "새 문제로 바뀜",
+	"outdated":         "오래됨",
+	"operator_request": "요청으로 정리",
+}
+
 func (s server) quizList(w http.ResponseWriter, r *http.Request) {
-	questions, err := s.quiz.ListQuizQuestions(r.Context(), predictions.QuizFilter{Limit: predictions.MaxListLimit})
+	tabs := []quizTab{
+		{Key: "open", Label: "풀 문제", URL: "/quiz", Empty: "풀 문제가 없습니다."},
+		{Key: "revealed", Label: "푼 문제", URL: "/quiz?tab=revealed", Empty: "푼 문제가 없습니다."},
+		{Key: "archived", Label: "보관함", URL: "/quiz?tab=archived", Empty: "보관한 문제가 없습니다."},
+	}
+	selected := 0
+	if tab := r.URL.Query(); tab.Has("tab") {
+		switch tab.Get("tab") {
+		case "revealed":
+			selected = 1
+		case "archived":
+			selected = 2
+		default:
+			http.Error(w, "알 수 없는 문제 목록입니다.", http.StatusBadRequest)
+			return
+		}
+	}
+	questions, err := s.quiz.ListQuizBoardQuestions(r.Context())
 	if err != nil {
 		http.Error(w, "문제 목록을 불러오지 못했습니다.", http.StatusServiceUnavailable)
 		return
 	}
-	rows := make([]quizListRow, len(questions))
+	var visible []predictions.QuizSummary
+	for _, q := range questions {
+		tab := 0
+		switch {
+		case q.Archive != nil:
+			tab = 2
+		case q.RevealedAt != nil:
+			tab = 1
+		}
+		tabs[tab].Count++
+		if tab == selected {
+			visible = append(visible, q)
+		}
+	}
+	rows := make([]quizListRow, len(visible))
 	var group errgroup.Group
 	group.SetLimit(quizListReads)
-	for i, q := range questions {
+	for i, q := range visible {
 		rows[i] = quizListRow{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, Author: q.Author, Status: "답하지 않음"}
+		if q.Archive != nil {
+			rows[i].ArchiveReason = quizArchiveReasons[q.Archive.Reason]
+			rows[i].ReplacedBy = q.Archive.ReplacedBy
+		}
 		for _, levels := range q.FirstHitLevels {
 			rows[i].FirstHitPrices = append(rows[i].FirstHitPrices, "진입 "+quizPrice(levels.Entry)+" · 손절 "+quizPrice(levels.Stop)+" · 목표 "+quizPrice(levels.Target))
 		}
@@ -101,7 +155,7 @@ func (s server) quizList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = group.Wait()
-	s.render(w, r, "quiz-list", rows, http.StatusOK)
+	s.render(w, r, "quiz-list", quizListPage{Tabs: tabs, Selected: tabs[selected], Rows: rows}, http.StatusOK)
 }
 
 func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {

@@ -37,7 +37,7 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	tx, err := s.pool.Begin(writeCtx)
+	tx, err := s.pool.BeginTx(writeCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return QuizDetail{}, mapError(err)
 	}
@@ -51,6 +51,18 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 		}
 		if err != nil {
 			return QuizDetail{}, mapError(err)
+		}
+	}
+	if q.Replaces != nil {
+		if err := lockQuizQuestion(writeCtx, tx, *q.Replaces); err != nil {
+			return QuizDetail{}, err
+		}
+		var exists bool
+		if err := tx.QueryRow(writeCtx, `SELECT EXISTS (SELECT 1 FROM factortrail.quiz_questions WHERE id = $1)`, *q.Replaces).Scan(&exists); err != nil {
+			return QuizDetail{}, mapError(err)
+		}
+		if !exists {
+			return QuizDetail{}, &QuizArchiveRefusal{*q.Replaces, ErrQuizNotFound}
 		}
 	}
 	var id int64
@@ -74,6 +86,11 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 			return QuizDetail{}, mapError(err)
 		}
 	}
+	if q.Replaces != nil {
+		if _, err := changeQuizArchive(writeCtx, tx, *q.Replaces, QuizArchived, "replaced", q.Author, nil, &id); err != nil {
+			return QuizDetail{}, err
+		}
+	}
 	// The saved question is read inside the transaction: a failed read rolls the
 	// insert back, so a failed call never leaves a committed question behind.
 	d, err := quizDetailIn(writeCtx, tx, id)
@@ -94,10 +111,10 @@ const quizAuthorCorrectionJoin = `LEFT JOIN LATERAL (
 		WHERE k.question_id = q.id ORDER BY k.created_at DESC, k.id DESC LIMIT 1) c ON true`
 
 const quizQuestionSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf,
-		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at, r.first_hits::text
+		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at, r.first_hits::text, archive.reason, archive.replaced_by
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
-	` + quizAuthorCorrectionJoin + `
+	` + quizAuthorCorrectionJoin + quizArchiveJoin + `
 	WHERE q.id = $1::bigint`
 
 const quizItemsSQL = `SELECT seq, concept, lecture_tags, kind, answer_key::text, (evidence - 'focus')::text, explanation, COALESCE(evidence->'focus', 'null'::jsonb)::text
@@ -132,15 +149,17 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 	var d QuizDetail
 	var err error
 	q := &d.Question
-	var firstHits *string
+	var firstHits, archiveReason *string
+	var replacedBy *int64
 	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF,
-		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt, &firstHits)
+		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt, &firstHits, &archiveReason, &replacedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}
 	if err != nil {
 		return QuizDetail{}, mapError(err)
 	}
+	d.Archive = quizArchiveState(archiveReason, replacedBy)
 	q.CreatedAt, q.CutoffAt, q.OutcomeUntil = q.CreatedAt.UTC(), q.CutoffAt.UTC(), q.OutcomeUntil.UTC()
 	q.SealedWindow = QuizSealed(q.Symbol, q.CutoffAt)
 	if d.RevealedAt != nil {
@@ -383,15 +402,16 @@ const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.
 		(SELECT count(*) FROM factortrail.quiz_items i WHERE i.question_id = q.id),
 		(SELECT count(DISTINCT a.item_seq) FROM factortrail.quiz_answers a
 			WHERE a.question_id = q.id AND (r.created_at IS NULL OR a.created_at <= r.created_at)),
-		r.created_at,
+		r.created_at, archive.reason, archive.replaced_by,
 		COALESCE((SELECT jsonb_agg(jsonb_build_object('seq', i.seq,
 			'entry', i.evidence->'first_hit'->>'entry', 'stop', i.evidence->'first_hit'->>'stop',
 			'target', i.evidence->'first_hit'->>'target') ORDER BY i.seq)
 			FROM factortrail.quiz_items i WHERE i.question_id = q.id AND i.evidence ? 'first_hit'), '[]'::jsonb)
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
-	` + quizAuthorCorrectionJoin + `
-	WHERE ($1::text IS NULL OR (q.round_key = $1::text AND (NOT $6::boolean OR r.created_at IS NOT NULL)))
+	` + quizAuthorCorrectionJoin + quizArchiveJoin + `
+	WHERE ($7::boolean IS NULL OR COALESCE(archive.action = 'archived', false) = $7::boolean)
+	  AND ($1::text IS NULL OR (q.round_key = $1::text AND (NOT $6::boolean OR r.created_at IS NOT NULL)))
 	  AND (($2::text IS NULL AND $3::integer IS NULL) OR EXISTS (
 		SELECT 1 FROM factortrail.quiz_items i WHERE i.question_id = q.id
 		  AND ($2::text IS NULL OR i.concept = $2::text)
@@ -405,21 +425,30 @@ const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.
 
 // ListQuizQuestions returns question summaries, newest first.
 func (s *Store) ListQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSummary, error) {
-	return s.listQuizQuestions(ctx, f, false)
+	return s.listQuizQuestions(ctx, f, false, false)
 }
 
 // ListBlindQuizQuestions also prevents a round filter from identifying an unrevealed question.
 func (s *Store) ListBlindQuizQuestions(ctx context.Context, f QuizFilter) ([]QuizSummary, error) {
-	return s.listQuizQuestions(ctx, f, true)
+	return s.listQuizQuestions(ctx, f, true, false)
 }
 
-func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind bool) ([]QuizSummary, error) {
+// ListQuizBoardQuestions reads all three tabs in one snapshot for exact counts.
+func (s *Store) ListQuizBoardQuestions(ctx context.Context) ([]QuizSummary, error) {
+	return s.listQuizQuestions(ctx, QuizFilter{}, false, true)
+}
+
+func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind, board bool) ([]QuizSummary, error) {
 	if err := f.Validate(); err != nil {
 		return nil, err
 	}
-	limit := f.Limit
-	if limit == 0 {
-		limit = DefaultListLimit
+	var limit *int
+	var archived *bool
+	if !board {
+		if f.Limit == 0 {
+			f.Limit = DefaultListLimit
+		}
+		limit, archived = &f.Limit, &f.Archived
 	}
 	var tag *int
 	if f.LectureTag != 0 {
@@ -427,14 +456,17 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind bool)
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit, blind)
+	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit, blind, archived)
 	if err != nil {
 		return nil, mapError(err)
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (q QuizSummary, err error) {
 		var levels []byte
+		var archiveReason *string
+		var replacedBy *int64
 		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt,
-			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt, &levels)
+			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt, &archiveReason, &replacedBy, &levels)
+		q.Archive = quizArchiveState(archiveReason, replacedBy)
 		if err == nil {
 			err = json.Unmarshal(levels, &q.FirstHitLevels)
 		}

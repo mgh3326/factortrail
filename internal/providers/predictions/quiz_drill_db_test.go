@@ -107,6 +107,10 @@ func TestQuizDrillMigrationDownPreservesAuthoredStep(t *testing.T) {
 	if err := s.MigrateDown(ctx, quizDrillMigration); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
 		t.Fatalf("down with a marked question = %v", err)
 	}
+	// The current drill reader also joins archive history.
+	if _, err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	rows, err := s.ListQuizDrillQuestions(ctx, []string{"order_block"})
 	if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].Step != QuizDrillShape {
 		t.Fatalf("authored marker after refused rollback: %+v, %v", rows, err)

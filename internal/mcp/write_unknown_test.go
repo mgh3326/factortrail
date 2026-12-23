@@ -52,6 +52,10 @@ func (unknownStore) ListPlans(context.Context, predictions.PlanFilter) ([]predic
 	return nil, errUnknownStore
 }
 
+func (unknownStore) ChangeQuizArchive(context.Context, predictions.QuizArchiveChange) ([]predictions.QuizArchiveResult, error) {
+	return nil, errUnknownStore
+}
+
 func (unknownStore) SaveQuizQuestion(context.Context, predictions.QuizQuestion) (predictions.QuizDetail, error) {
 	return predictions.QuizDetail{}, errUnknownStore
 }
@@ -225,6 +229,9 @@ type writingTool struct {
 // writingTools is every tool without the read-only hint that uses a store. A
 // writing tool added later must be listed here, or the test below fails.
 var writingTools = map[string]writingTool{
+	"quiz_archive": {args: func() map[string]any {
+		return map[string]any{"question_ids": []int64{1}, "action": "archived", "reason": "repeat", "actor": "writer-a"}
+	}},
 	"chart_prediction_record": {args: liveArgs, readTool: "chart_prediction_list"},
 	"chart_line_save":         {args: trendArgs, readTool: "chart_line_list"},
 	"chart_line_retire":       {args: func() map[string]any { return map[string]any{"id": 1} }, readTool: "chart_line_list"},
