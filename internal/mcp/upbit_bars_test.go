@@ -461,6 +461,95 @@ func TestUpbitOlderMissingSlotIsStillRead(t *testing.T) {
 	}
 }
 
+func TestUpbitNoTradeSlotReadsBeforeStoredWindow(t *testing.T) {
+	cutoff := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	const count = upbitPageLimit + 2
+	start := cutoff.Add(-count * time.Hour)
+	older := start.Add(-time.Hour)
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result {
+		return page(upbitRow(start.Add(time.Hour), "102", false),
+			upbitRow(start, "101", false), upbitRow(older.Add(-time.Hour), "100", false))
+	}}
+	requests := 0
+	upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		switch requests {
+		case 1:
+			if q := req.URL.Query(); q.Get("to") != cutoff.Format(time.RFC3339) || q.Get("count") != strconv.Itoa(upbitPageLimit) {
+				t.Errorf("first page: %s", req.URL)
+			}
+			rows := []string{syntheticUpbitCandle(cutoff.Add(-time.Hour))}
+			// The second slot had no trades.
+			for i := 3; i <= upbitPageLimit+1; i++ {
+				rows = append(rows, syntheticUpbitCandle(cutoff.Add(-time.Duration(i)*time.Hour)))
+			}
+			return upbitHTTPResponse(http.StatusOK, "["+strings.Join(rows, ",")+"]"), nil
+		case 2:
+			if q := req.URL.Query(); q.Get("to") != start.Format(time.RFC3339) || q.Get("count") != "1" {
+				t.Errorf("older page: %s", req.URL)
+			}
+			return upbitHTTPResponse(http.StatusOK, "["+syntheticUpbitCandle(older)+"]"), nil
+		default:
+			return nil, fmt.Errorf("unexpected page %d: %s", requests, req.URL)
+		}
+	}))
+	s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+	out := callUpbitBars(t, s, "1h", cutoff, count)
+	if requests != 2 || len(out.Bars) != count || out.Note != "" {
+		t.Fatalf("requests=%d bars=%d note=%q", requests, len(out.Bars), out.Note)
+	}
+	if first := out.Bars[0]; !first.OpenAt.Equal(older) || first.Source != "upbit_api" {
+		t.Fatalf("oldest bar = %+v, want Upbit candle at %s", first, older)
+	}
+	if out.Bars[1].Close != "101" || out.Bars[2].Close != "102" {
+		t.Fatalf("stored candles were replaced: %+v", out.Bars[1:3])
+	}
+}
+
+func TestUpbitFillStopsOnShortOrNonAdvancingPage(t *testing.T) {
+	end := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	start := end.Add(-2 * time.Hour)
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantFrom time.Time
+		wantErr  string
+	}{
+		{
+			name:     "short page",
+			body:     "[" + syntheticUpbitCandle(end.Add(-time.Hour)) + "]",
+			wantFrom: start,
+		},
+		{
+			name:    "non-advancing page",
+			body:    "[" + syntheticUpbitCandle(end) + "," + syntheticUpbitCandle(end.Add(time.Hour)) + "]",
+			wantErr: "Upbit candle page did not advance",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if requests != 1 || req.URL.Query().Get("count") != "2" {
+					return nil, fmt.Errorf("unexpected page %d: %s", requests, req.URL)
+				}
+				return upbitHTTPResponse(http.StatusOK, tc.body), nil
+			}))
+			coveredFrom, err := upbit.fill(context.Background(), "KRW-BTC", "1h", time.Hour, start, end, 2, make(map[time.Time]chartBarOut))
+			if requests != 1 || !coveredFrom.Equal(tc.wantFrom) {
+				t.Errorf("requests=%d coveredFrom=%s, want one request and %s", requests, coveredFrom, tc.wantFrom)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("short page error: %v", err)
+				}
+			} else if err == nil || err.Error() != tc.wantErr {
+				t.Errorf("non-advancing page error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestUpbitCanceledRequestDoesNotWaitForOtherHTTP(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
