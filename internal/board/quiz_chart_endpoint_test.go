@@ -144,8 +144,12 @@ func (f *quizLaterBars) Bars(ctx context.Context, q chartapi.Query) (chartapi.Re
 }
 
 func TestQuizChartAnswerStopsAtTheCutoffBeforeTheReveal(t *testing.T) {
+	// A saved plan is in the view before the reveal, and would be drawn as mine.
+	detail := quizAllKinds()
+	detail.Answers = []predictions.QuizAnswerRow{{ID: 1, QuestionID: 9, ItemSeq: 3, AnsweredBy: predictions.AnsweredByOperator, CreatedAt: quizCutoff,
+		Answer: json.RawMessage(`{"entry":"103","stop":"96","tp1":"123","tp2":"138","decision":"enter"}`)}}
 	for _, fill := range []string{"", "&fill=1"} {
-		w := quizGet(t, quizAllKinds(), &quizLaterBars{}, "/quiz/9/chart?revealed=0"+fill, &quizOperator)
+		w := quizGet(t, detail, &quizLaterBars{}, "/quiz/9/chart?revealed=0"+fill, &quizOperator)
 		var reply struct {
 			Chart map[string]json.RawMessage `json:"chart"`
 		}
