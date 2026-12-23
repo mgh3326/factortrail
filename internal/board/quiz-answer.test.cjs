@@ -35,6 +35,10 @@ class Element {
     siblings.splice(siblings.indexOf(this), 1);
   }
   setAttribute(name, value) { this.attributes[name] = value; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.fire("close"); }
+  focus() { this.focused = true; }
+  click() { this.fire("click"); }
   getAttribute(name) { return this.attributes[name] ?? null; }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
   // fire runs the listeners of this element and its ancestors, as bubbling does.
@@ -110,11 +114,37 @@ const savedIdentify = () => itemForm(1, "identify", [
 
 const bars = Array.from({length: 10}, (_, i) => ({t: i * HOUR, s: i === 7 ? "unknown" : "ok", o: "100", h: "110", l: "90", c: "105"}));
 
-// page runs both scripts over the forms. Each post waits for answer().
-function page(forms, {chart = true, items = []} = {}) {
-  const reveal = el("form", {className: "quiz-reveal", attributes: {action: "/quiz/9/reveal"}});
-  const warning = el("p", {className: "quiz-reveal-warning", hidden: true});
-  const sheet = el("section", {className: "quiz-answers"}, ...forms, reveal, warning);
+// stepped is the step cells and item slots of quiz.html around the forms: the
+// first unanswered item is current.
+function stepped(forms, done) {
+  const current = Math.max(0, forms.findIndex((f) => !done.includes(Number(f.dataset.seq))));
+  const steps = forms.map((f) => el("button", {className: "quiz-step",
+    dataset: {step: f.dataset.seq, ...(done.includes(Number(f.dataset.seq)) ? {done: ""} : {})}}));
+  const many = forms.length > 6;
+  const move = (by) => el("button", {className: "quiz-step-move", dataset: {move: by}});
+  const position = el("span", {className: "quiz-step-count"});
+  const stepper = el("div", {className: "quiz-stepper", hidden: true, dataset: many ? {many: ""} : {}},
+    ...steps, ...(many ? [move("-1"), position, move("1")] : []));
+  const slots = forms.map((f, i) => el("div", {className: "quiz-slot",
+    dataset: {seq: f.dataset.seq, ...(i === current ? {current: ""} : {})}}, f));
+  return {stepper, steps, slots, position, items: el("div", {className: "quiz-items", style: {}}, stepper, ...slots)};
+}
+
+// page runs both scripts over the forms. Each post waits for answer(). With
+// steps (the answered items) the forms sit behind step cells, as on the page.
+function page(forms, {chart = true, items = [], steps = null} = {}) {
+  const opener = el("button", {type: "submit"});
+  const reveal = el("form", {className: "quiz-reveal", attributes: {action: "/quiz/9/reveal"}}, opener);
+  const listed = el("span", {});
+  const unanswered = el("p", {className: "quiz-sheet-unanswered", hidden: true}, listed);
+  const unsaved = el("p", {className: "quiz-sheet-unsaved", hidden: true});
+  const confirm = el("button", {type: "submit"});
+  const cancel = el("button", {type: "button", className: "quiz-sheet-cancel"});
+  const dialog = el("dialog", {className: "quiz-sheet", open: false}, unanswered, unsaved,
+    el("form", {className: "quiz-confirm"}, confirm), cancel);
+  const count = el("strong", {className: "quiz-count"});
+  const stepping = steps && stepped(forms, steps);
+  const sheet = el("section", {className: "quiz-answers"}, ...(stepping ? [stepping.items] : forms), count, reveal, dialog);
   const holder = el("div", {className: "quiz-chart-canvas", clientWidth: 360, clientHeight: 420,
     getBoundingClientRect: () => ({left: 0, top: 0})});
   const spots = el("section", {className: "quiz-spots"}, sheet);
@@ -147,9 +177,8 @@ function page(forms, {chart = true, items = []} = {}) {
       attachPrimitive: (p) => { primitive = p; p.attached({requestUpdate() {}}); },
     }),
   })};
-  const gone = [];
   const context = createContext({
-    window: {LightweightCharts, location: {assign: (to) => gone.push(to)}},
+    window: {LightweightCharts},
     document, fetch, URLSearchParams, getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   runInContext(chartScript, context);
@@ -167,7 +196,7 @@ function page(forms, {chart = true, items = []} = {}) {
     primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace: (fn) => fn({context: ctx})});
     return written;
   };
-  return {posts, reveal, warning, gone, tap, drawn, spots, buttons};
+  return {posts, reveal, dialog, unanswered, listed, unsaved, confirm, cancel, opener, count, stepping, tap, drawn, spots, buttons};
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -321,7 +350,7 @@ test("bars are picked by tapping the chart and posted with their prices", async 
 
 test("the bar limit message stays out of the save status and clears on the next change", async () => {
   const form = savedIdentify();
-  const {posts, tap, reveal, gone, warning} = page([form]);
+  const {posts, tap, reveal, confirm, unsaved} = page([form]);
   const limit = form.querySelector(".quiz-limit");
   const pick = form.querySelector("[data-pick]");
   assert.equal(limit.getAttribute("role"), "status");
@@ -340,11 +369,11 @@ test("the bar limit message stays out of the save status and clears on the next 
   assert.equal(status(form).textContent, "저장됨");
   assert.equal(status(form).dataset.state, "saved");
 
-  // Nothing became unsaved: reveal does not warn and posts nothing.
+  // Nothing became unsaved: the sheet does not warn and posts nothing.
   reveal.fire("submit");
   await settle();
-  assert.equal(warning.hidden, true);
-  assert.deepEqual(gone, ["/quiz/9/reveal"]);
+  assert.equal(unsaved.hidden, true);
+  assert.equal(confirm.disabled, false);
   assert.equal(posts.length, 0);
 
   // Removing one bar clears the message and saves.
@@ -381,16 +410,18 @@ test("a stored concept of its own is kept, and no chart means no picking", () =>
   assert.equal(posts.length, 0);
 });
 
-test("reveal waits for the saves and warns once about what is not saved", async () => {
+test("the reveal sheet waits for the saves and says what is not saved", async () => {
   const answered = yesNo();
   const untouched = plan();
   const clean = page([answered, untouched]);
   set(answered, "value", "true");
-  assert.ok(clean.reveal.fire("submit").prevented);
+  assert.ok(clean.reveal.fire("submit").prevented); // no other page
+  assert.equal(clean.dialog.open, true);
   await settle();
-  assert.deepEqual(clean.gone, []); // the save has not landed
+  assert.equal(clean.confirm.disabled, true); // the save has not landed
   await clean.posts[0].answer(ok);
-  assert.deepEqual(clean.gone, ["/quiz/9/reveal"]);
+  assert.equal(clean.confirm.disabled, false);
+  assert.equal(clean.unsaved.hidden, true);
   assert.equal(clean.posts.length, 1); // the untouched item is left alone
 
   const form = yesNo();
@@ -400,13 +431,121 @@ test("reveal waits for the saves and warns once about what is not saved", async 
   failed.reveal.fire("submit");
   await settle();
   await failed.posts[1].fail(); // it is tried once more
-  assert.deepEqual(failed.gone, []);
-  assert.equal(failed.warning.hidden, false);
-  assert.match(failed.warning.textContent, /4번/);
-  failed.reveal.fire("submit");
+  assert.equal(failed.unsaved.hidden, false);
+  assert.match(failed.unsaved.textContent, /4번/);
+  assert.equal(failed.confirm.disabled, false);
+});
+
+test("the sheet names the unanswered items and closing it gives the focus back", async () => {
+  const forms = [yesNo(), plan()];
+  const sheet = page(forms, {steps: []});
+  sheet.reveal.fire("submit");
   await settle();
-  await failed.posts[2].fail();
-  assert.deepEqual(failed.gone, ["/quiz/9/reveal"]);
+  assert.equal(sheet.unanswered.hidden, false);
+  assert.equal(sheet.listed.textContent, "4번, 3번");
+  sheet.cancel.fire("click");
+  assert.equal(sheet.dialog.open, false);
+  assert.equal(sheet.opener.focused, true);
+
+  sheet.opener.focused = false;
+  sheet.reveal.fire("submit");
+  const escape = {key: "Escape", prevented: false, preventDefault() { this.prevented = true; }};
+  for (const fn of sheet.dialog.listeners.keydown) fn(escape);
+  assert.equal(escape.prevented, true);
+  assert.equal(sheet.dialog.open, false);
+  assert.equal(sheet.opener.focused, true);
+
+  const all = page([yesNo()], {steps: [4]});
+  all.reveal.fire("submit");
+  await settle();
+  assert.equal(all.unanswered.hidden, true);
+});
+
+test("switching items keeps typed text and moves the chart focus", () => {
+  const forms = [identify(), yesNo()];
+  const {posts, stepping, buttons} = page(forms, {steps: [], items: [{seq: 1}, {seq: 4}]});
+  const [first, second] = stepping.slots;
+  assert.equal(stepping.stepper.hidden, false);
+  assert.deepEqual([first.hidden, second.hidden], [false, true]);
+  forms[0].querySelector('textarea[name="rationale"]').value = "쓰다 만 이유";
+
+  stepping.steps[1].fire("click");
+  assert.deepEqual([first.hidden, second.hidden], [true, false]);
+  assert.equal(stepping.steps[1].attributes["aria-pressed"], "true");
+  assert.equal(buttons[1].attributes["aria-pressed"], "true"); // the chart's focus
+  stepping.steps[0].fire("click");
+  assert.equal(forms[0].querySelector('textarea[name="rationale"]').value, "쓰다 만 이유");
+  assert.equal(posts.length, 0);
+});
+
+test("a long question shows five cells around the current item with previous and next", () => {
+  const forms = Array.from({length: 20}, (_, i) => itemForm(i + 1, "free", [el("textarea", {name: "text"})]));
+  const {stepping} = page(forms, {steps: []});
+  const shown = () => stepping.steps.filter((s) => !s.hidden).map((s) => s.dataset.step);
+  const [prev, next] = stepping.stepper.querySelectorAll(".quiz-step-move");
+  assert.deepEqual(shown(), ["1", "2", "3", "4", "5"]);
+  assert.equal(stepping.position.textContent, "1/20");
+  assert.equal(prev.disabled, true);
+  for (let i = 0; i < 9; i++) next.fire("click");
+  assert.deepEqual(shown(), ["8", "9", "10", "11", "12"]);
+  assert.equal(stepping.position.textContent, "10/20");
+  assert.equal(stepping.slots[9].hidden, false);
+  stepping.steps[19].fire("click");
+  assert.deepEqual(shown(), ["16", "17", "18", "19", "20"]);
+  assert.equal(next.disabled, true);
+  prev.fire("click");
+  assert.equal(stepping.position.textContent, "19/20");
+});
+
+test("a save updates the item's cell, its state line and the count", async () => {
+  const state = () => el("span", {className: "quiz-state", textContent: "예·아니요 선택 필요"});
+  const forms = [yesNo(), plan()];
+  forms[0].append(state());
+  const {posts, stepping, count} = page(forms, {steps: []});
+  const line = forms[0].querySelector(".quiz-state");
+  set(forms[0], "value", "true");
+  assert.equal(stepping.steps[0].dataset.done, undefined);
+  await posts[0].answer({...ok, answered: true, state: "답함"});
+  assert.equal(stepping.steps[0].dataset.done, "");
+  assert.equal(line.textContent, "답함");
+  assert.equal(line.className, "quiz-state quiz-state-done");
+  assert.equal(count.textContent, "답함(1/2문항)");
+
+  // Saved is not the same as answered: the server's word is shown.
+  set(forms[0], "value", "false");
+  await posts[1].answer({...ok, answered: false, state: "진입가 필요"});
+  assert.equal(stepping.steps[0].dataset.done, undefined);
+  assert.equal(line.textContent, "진입가 필요");
+  assert.equal(count.textContent, "답하지 않음");
+
+  // A failed save changes nothing.
+  set(forms[0], "value", "true");
+  await posts[2].answer({saved: false, message: "이미 공개한 문제라 답을 바꿀 수 없습니다."}, 409);
+  assert.equal(line.textContent, "진입가 필요");
+  assert.equal(status(forms[0]).textContent, "저장 실패 · 이미 공개한 문제라 답을 바꿀 수 없습니다.");
+});
+
+test("prices show separators when not typed in and are posted without them", async () => {
+  const price = (name, value) => el("input", {type: "text", name, value, attributes: {inputmode: "decimal"}});
+  const form = itemForm(3, "plan", [price("entry", "92222.5"), price("stop", ""), price("tp1", ""), price("tp2", ""),
+    radio("decision", "wait")]);
+  const {posts} = page([form]);
+  const entry = form.querySelector('input[name="entry"]');
+  const stop = form.querySelector('input[name="stop"]');
+  assert.equal(entry.value, "92,222.5");
+  entry.fire("focusin");
+  assert.equal(entry.value, "92222.5");
+  entry.fire("focusout");
+  assert.equal(entry.value, "92,222.5");
+  stop.value = "91000";
+  stop.fire("focusout");
+  assert.equal(stop.value, "91,000");
+  set(form, "decision", "wait");
+  assert.deepEqual(sent(posts[0]), {item: "3", entry: "92222.5", stop: "91000", tp1: "", tp2: "", decision: "wait"});
+  // What is not a number is left as typed.
+  stop.value = "abc";
+  stop.fire("focusout");
+  assert.equal(stop.value, "abc");
 });
 
 test("a number answer needs a value and is posted with it", async () => {

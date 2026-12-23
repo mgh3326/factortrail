@@ -220,7 +220,16 @@
       root.quizRedraw?.();
     }
 
+    // Prices show thousands separators, except in the input being typed in.
+    function regroup() {
+      for (const row of rows) {
+        const value = clean(row.input.value);
+        if (row.input !== document.activeElement && valid(value)) row.input.value = group(value);
+      }
+    }
+
     function draw(touched, keepRange = false) {
+      regroup();
       const v = values();
       const position = judge(side, v);
       const second = position.second;
@@ -255,6 +264,11 @@
       box(position, touched);
       sizeUp(position);
     }
+
+    panel.addEventListener('focusin', (e) => {
+      if (rows.some((r) => r.input === e.target)) e.target.value = clean(e.target.value);
+    });
+    panel.addEventListener('focusout', regroup);
 
     panel.addEventListener('input', (e) => {
       if (e.target === risk) {

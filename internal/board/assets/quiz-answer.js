@@ -1,6 +1,8 @@
 // The answer sheet of an unrevealed quiz question (hk 9318): each item's form
 // is saved when it changes, bars are picked by tapping the chart and a plan's R
 // is shown from the typed prices. The server validates and stores every answer.
+// Items show one at a time behind step cells and the reveal asks in a sheet on
+// the same page (hk 10041); without this script every form shows.
 (() => {
   'use strict';
   const MAX_BARS = 20;
@@ -61,12 +63,25 @@
     return (Math.abs(t - e) / Math.abs(e - s)).toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
   }
 
+  // Price and number inputs show thousands separators while they are not
+  // being typed in; what is posted has none.
+  const isPrice = (el) => el.getAttribute?.('inputmode') === 'decimal';
+  const plain = (v) => v.replace(/[,\s]/g, '');
+  const grouped = (v) => (/^\d+(\.\d*)?$/.test(plain(v))
+    ? plain(v).replace(/^\d+/, (n) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','))
+    : v);
+  function regroup(form) {
+    for (const el of form.querySelectorAll('input')) {
+      if (isPrice(el) && el !== document.activeElement) el.value = grouped(el.value);
+    }
+  }
+
   // fields is the form as it is posted.
   function fields(form) {
     const out = new URLSearchParams();
     for (const el of form.querySelectorAll('input, select, textarea')) {
       if (!el.name || ((el.type === 'radio' || el.type === 'checkbox') && !el.checked)) continue;
-      out.append(el.name, el.value);
+      out.append(el.name, isPrice(el) ? plain(el.value) : el.value);
     }
     return out;
   }
@@ -93,13 +108,14 @@
     method: 'POST', body, credentials: 'same-origin', keepalive: true,
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
   }).then((r) => r.json().then(
-    (j) => ({ saved: r.ok && j.saved === true, message: j.message }),
+    (j) => ({ saved: r.ok && j.saved === true, message: j.message, answered: j.answered, state: j.state }),
     () => ({ saved: false, message: 'HTTP ' + r.status + ' · 새로 고친 뒤 다시 저장하세요' }),
   )).catch(() => ({ saved: false, message: '연결하지 못했습니다. 로그인이 끝났으면 새로 고치세요' }));
 
   // controller saves one item's form. One save runs at a time, so an older
-  // answer never lands after a newer one.
-  function controller(form) {
+  // answer never lands after a newer one. onSaved hears what the server says a
+  // saved answer makes of the item.
+  function controller(form, onSaved) {
     const status = form.querySelector('.quiz-save');
     const retry = form.querySelector('[data-retry]');
     const limit = form.querySelector('.quiz-limit');
@@ -136,6 +152,7 @@
         sent = res.saved ? body : null;
         stored = stored || res.saved;
         show(res.saved ? 'saved' : 'failed', res.saved ? res.message : '저장 실패 · ' + res.message);
+        if (res.saved && typeof res.state === 'string') onSaved(res.answered === true, res.state);
         if (again) { again = false; return save(); }
         return undefined;
       });
@@ -206,7 +223,25 @@
       const select = form.querySelector('select[name="concept"]');
       if (select) fillConcepts(select, form.querySelector('.quiz-other'));
     }
-    const controllers = forms.map(controller);
+    // The step cells hold which items are answered; the count of the bottom bar
+    // and the sheet's list are read from them.
+    const stepper = sheet.querySelector('.quiz-stepper');
+    const steps = stepper ? Array.from(stepper.querySelectorAll('.quiz-step')) : [];
+    const count = sheet.querySelector('.quiz-count');
+    const answered = (step) => step.dataset.done !== undefined;
+    function saved(form, done, text) {
+      const state = form.querySelector('.quiz-state');
+      if (state) {
+        state.textContent = text;
+        state.className = done ? 'quiz-state quiz-state-done' : 'quiz-state';
+      }
+      const step = steps.find((s) => s.dataset.step === form.dataset.seq);
+      if (!step) return;
+      if (done) step.dataset.done = ''; else delete step.dataset.done;
+      const n = steps.filter(answered).length;
+      if (count) count.textContent = n === 0 ? '답하지 않음' : '답함(' + n + '/' + steps.length + '문항)';
+    }
+    const controllers = forms.map((form) => controller(form, (done, text) => saved(form, done, text)));
 
     // The picked bars of every item, marked on the chart with the item's number.
     function mark() {
@@ -241,9 +276,57 @@
       if (chart) chart.onQuizTap = picking ? (bar) => toggle(c, bar) : null;
     }
     // Focusing another item on the chart ends the picking of this one's bars.
-    if (chart) chart.onQuizFocus = (seq) => {
+    const stopPicking = (seq) => {
       if (picking && picking.form.dataset.seq !== String(seq)) pick(picking);
     };
+    if (chart) chart.onQuizFocus = stopPicking;
+
+    // One item shows at a time. The others are hidden, not redrawn, so typed
+    // text stays.
+    const slots = Array.from(sheet.querySelectorAll('.quiz-slot'));
+    const moves = stepper ? Array.from(stepper.querySelectorAll('.quiz-step-move')) : [];
+    let current = slots.findIndex((slot) => slot.dataset.current !== undefined);
+    function show(at) {
+      current = at;
+      slots.forEach((slot, i) => { slot.hidden = i !== at; });
+      // A long question shows a window of five cells that keeps its width.
+      const first = Math.max(0, Math.min(at - 2, steps.length - 5));
+      steps.forEach((step, i) => {
+        step.setAttribute('aria-pressed', String(i === at));
+        step.hidden = stepper.dataset.many !== undefined && (i < first || i >= first + 5);
+      });
+      for (const move of moves) {
+        const to = at + Number(move.dataset.move);
+        move.disabled = to < 0 || to >= slots.length;
+      }
+      const position = stepper.querySelector('.quiz-step-count');
+      if (position) position.textContent = slots[at].dataset.seq + '/' + slots.length;
+    }
+    // open shows another item where the operator already is on the page, and
+    // focuses the chart on it as its item button does.
+    function open(at) {
+      if (at < 0 || at >= slots.length || at === current) return;
+      const { scrollX, scrollY } = window;
+      const card = sheet.querySelector('.quiz-items');
+      if (card) card.style.minHeight = '';
+      show(at);
+      stopPicking(slots[at].dataset.seq);
+      chart?.querySelector('.quiz-focus-item[data-item="' + slots[at].dataset.seq + '"]')?.click();
+      if (card && scrollY !== undefined) {
+        // A shorter item must not let the page move up under the finger.
+        const short = scrollY - (document.documentElement.scrollHeight - window.innerHeight);
+        if (short > 0) card.style.minHeight = card.offsetHeight + short + 'px';
+        window.scrollTo(scrollX, scrollY);
+      }
+    }
+    if (stepper && slots.length) {
+      stepper.hidden = false;
+      const buttons = chart?.querySelector('.quiz-focus-items');
+      if (buttons) buttons.hidden = true; // the step cells do their job
+      show(Math.max(current, 0));
+      steps.forEach((step, i) => step.addEventListener('click', () => open(i)));
+      for (const move of moves) move.addEventListener('click', () => open(current + Number(move.dataset.move)));
+    }
 
     for (const c of controllers) {
       const form = c.form;
@@ -253,6 +336,9 @@
         button.textContent = '차트가 없어 봉을 고를 수 없습니다';
       }
       const r = form.querySelector('.quiz-r');
+      regroup(form);
+      form.addEventListener('focusin', (e) => { if (isPrice(e.target)) e.target.value = plain(e.target.value); });
+      form.addEventListener('focusout', (e) => { if (isPrice(e.target)) e.target.value = grouped(e.target.value); });
       form.addEventListener('input', () => {
         c.clearLimit();
         if (r) r.textContent = reward(...['entry', 'stop', 'tp1'].map((n) => fields(form).get(n)));
@@ -260,6 +346,7 @@
       form.addEventListener('change', () => {
         const select = form.querySelector('select[name="concept"]');
         if (select) form.querySelector('.quiz-other').hidden = select.value !== 'other';
+        regroup(form); // the what-if panel writes plain prices into the form
         mark();
         c.save();
       });
@@ -278,23 +365,40 @@
     }
     mark();
 
-    // Reveal waits for the saves, and warns once about what is not saved.
+    // Reveal asks in a sheet. Its confirm button works once the saves have
+    // landed, and what is not saved is said there.
     const reveal = sheet.querySelector('.quiz-reveal');
-    const warning = sheet.querySelector('.quiz-reveal-warning');
-    let warned = false;
-    reveal?.addEventListener('submit', (e) => {
+    const dialog = sheet.querySelector('.quiz-sheet');
+    if (!reveal || !dialog) return;
+    const unanswered = dialog.querySelector('.quiz-sheet-unanswered');
+    const unsaved = dialog.querySelector('.quiz-sheet-unsaved');
+    const confirm = dialog.querySelector('.quiz-confirm button');
+    function list() {
+      const left = steps.filter((s) => !answered(s)).map((s) => s.dataset.step + '번');
+      unanswered.hidden = !left.length;
+      unanswered.querySelector('span').textContent = left.join(', ');
+    }
+    reveal.addEventListener('submit', (e) => {
       e.preventDefault();
+      confirm.disabled = true;
+      unsaved.hidden = true;
+      list();
+      dialog.showModal();
       Promise.all(controllers.map((c) => c.flush())).then(() => {
+        list();
         const left = controllers.filter((c) => c.unsaved()).map((c) => c.form.dataset.seq + '번');
-        if (left.length && !warned) {
-          warned = true;
-          warning.hidden = false;
-          warning.textContent = '저장되지 않은 문항: ' + left.join(', ') + '. 한 번 더 누르면 저장된 답만으로 넘어갑니다.';
-          return;
-        }
-        window.location.assign(reveal.getAttribute('action'));
+        unsaved.hidden = !left.length;
+        unsaved.textContent = left.length ? '저장되지 않은 문항: ' + left.join(', ') + '. 공개하면 저장된 답만 남습니다.' : '';
+        confirm.disabled = false;
       });
     });
+    dialog.querySelector('.quiz-sheet-cancel').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      dialog.close();
+    });
+    dialog.addEventListener('close', () => reveal.querySelector('button').focus());
   }
 
   const scan = () => document.querySelectorAll('.quiz-answers').forEach(init);
