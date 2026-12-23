@@ -25,75 +25,188 @@ const revealed = {
   plans: [{item: 2, from_t: 5 * HOUR, entry: "100", stop: "95", tp1: "110", tp2: "115", r: "2", decision: "진입"}],
 };
 
-// run starts the quiz chart on data with a fake chart library and page.
-function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p} = {}) {
+// held is a promise that settles when told and calls back at once, so a test
+// reads what an answer did right after giving it.
+function held() {
+  const waiting = [];
+  let done = null;
+  const promise = {
+    then(ok, fail) {
+      const next = held();
+      const pass = ([good, value]) => {
+        const handler = good ? ok : fail;
+        if (!handler) return next.settle(good, value);
+        try {
+          const out = handler(value);
+          if (out?.then) out.then((v) => next.settle(true, v), (e) => next.settle(false, e));
+          else next.settle(true, out);
+        } catch (e) {
+          next.settle(false, e);
+        }
+      };
+      if (done) pass(done); else waiting.push(pass);
+      return next;
+    },
+    settle(good, value) {
+      if (done) return;
+      done = [good, value];
+      for (const pass of waiting.splice(0)) pass(done);
+    },
+  };
+  return promise;
+}
+const resolved = (value) => { const promise = held(); promise.settle(true, value); return promise; };
+const response = (body, status = 200) => ({status, ok: status === 200, json: () => resolved(JSON.parse(JSON.stringify(body)))});
+
+// reply is an answer of GET /quiz/{id}/chart.
+const reply = (chart, more = {}) =>
+  ({revealed: false, chart, notes: [], missing: false, missing_bars: 0, wait: false, gained: false, ...more});
+
+// server holds every chart request until the test answers or fails it.
+function server() {
+  const requests = [];
+  let open = 0;
+  let most = 0;
+  const fetch = (url) => {
+    const promise = held();
+    open++;
+    most = Math.max(most, open);
+    const settle = (good, value) => { open--; promise.settle(good, value); };
+    requests.push({
+      url, fill: url.endsWith("&fill=1"),
+      answer: (body) => settle(true, response(body)),
+      status: (code) => settle(true, response({}, code)),
+      fail: () => settle(false, new Error("network")),
+    });
+    return promise;
+  };
+  return {fetch, requests, last: () => requests.at(-1), most: () => most};
+}
+
+// fakeClock runs the page's timers when a test moves it.
+function fakeClock() {
+  const timers = new Map();
+  let now = 0;
+  let id = 0;
+  return {
+    setTimeout: (fn, ms) => { timers.set(++id, {at: now + ms, fn}); return id; },
+    clearTimeout: (timer) => { timers.delete(timer); },
+    // wait is the time to the next timer, or null when none is set.
+    wait: () => (timers.size ? Math.min(...[...timers.values()].map((t) => t.at)) - now : null),
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = end;
+    },
+  };
+}
+
+// run starts the quiz chart with a fake chart library and page. Without a net
+// the stored read answers data at once.
+function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p, net, hidden = false} = {}) {
   // offset scrolls the time scale, in pixels.
-  const made = {options: null, series: null, range: null, redraws: 0, primitive: null, offset: 0};
-  const times = data.bars.map((b) => b.t);
+  const made = {options: null, series: null, range: null, redraws: 0, primitive: null, offset: 0, charts: 0, draws: 0};
+  // bound is every listener the script added, as "where type".
+  const bound = [];
+  const times = () => (made.data ?? []).map((b) => b.time);
   const timeScale = {
-    timeToCoordinate: x ?? ((t) => (times.includes(t) ? times.indexOf(t) * 20 + 10 + made.offset : null)),
+    timeToCoordinate: x ?? ((t) => (times().includes(t) ? times().indexOf(t) * 20 + 10 + made.offset : null)),
     width: () => width,
     height: () => 20,
     options: () => ({barSpacing}),
     setVisibleLogicalRange: (r) => { made.range = r; },
     getVisibleLogicalRange: () => made.range,
+    subscribeVisibleLogicalRangeChange: () => bound.push("scale range"),
   };
   const candles = {
-    setData: (d) => { made.data = d; },
+    setData: (d) => { made.data = d; made.draws++; },
+    applyOptions: (o) => { made.series = {...made.series, ...o}; },
     priceToCoordinate: y,
-    attachPrimitive: (p) => { made.primitive = p; p.attached({requestUpdate: () => { made.redraws++; }}); },
+    attachPrimitive: (p) => { bound.push("series primitive"); made.primitive = p; p.attached({requestUpdate: () => { made.redraws++; }}); },
   };
   const LightweightCharts = {
     createChart: (_, options) => {
       made.options = options;
+      made.charts++;
       return {timeScale: () => timeScale, addCandlestickSeries: (o) => { made.series = o; return candles; }, resize() {}};
     },
   };
   const listeners = {};
-  const holder = {
-    clientWidth: 360, clientHeight: height,
-    addEventListener: (type, fn) => { listeners[type] = fn; },
-    getBoundingClientRect: () => ({left: 0, top: 0}),
-  };
-  const cards = (data.spots || []).map((s) => ({
+  // element is a fake node that records its listeners.
+  const element = (name, more = {}) => ({
+    hidden: false, textContent: "", ...more,
+    addEventListener(type, fn) { bound.push(name + " " + type); this[type] = fn; },
+  });
+  const holder = element("holder", {clientWidth: 360, clientHeight: height, getBoundingClientRect: () => ({left: 0, top: 0})});
+  const cards = (data?.spots || []).map((s) => element("card " + s.n, {
     dataset: {spot: String(s.n)}, pressed: "false",
     querySelector: () => ({textContent: s.label ?? "근거 " + s.n}),
     setAttribute(_, value) { this.pressed = value; },
-    addEventListener(_, fn) { this.click = fn; },
   }));
-  const buttons = (data.items || []).map((item) => ({
+  const buttons = (data?.items || []).map((item) => element("item " + item.seq, {
     dataset: {item: String(item.seq)}, pressed: "false",
     setAttribute(_, value) { this.pressed = value; },
-    addEventListener(_, fn) { this.click = fn; },
   }));
   const list = {selection: false, classList: {toggle: (_, on) => { list.selection = on; }}};
   const axis = {dataset: {}, style: {}, children: [], replaceChildren() { this.children = []; }, append(tag) { this.children.push(tag); }};
-  const earlier = {addEventListener(_, fn) { this.click = fn; }};
+  const earlier = element("earlier", {disabled: true});
+  const mark = element("mark", {hidden: true});
+  const barValues = {textContent: ""};
+  const barInfo = {hidden: true};
+  const loading = {textContent: "차트를 불러오는 중입니다.", hidden: false};
+  const retry = element("retry", {hidden: true});
+  const refill = element("refill");
+  const shortText = {textContent: ""};
+  const short = {hidden: true, querySelector: (sel) => (sel === "p" ? shortText : refill)};
+  const noteList = {children: [], replaceChildren(...children) { this.children = children; }};
+  const notesArea = {hidden: true};
+  const elements = {
+    ".quiz-chart-canvas": holder, ".quiz-cards": list, ".quiz-axis-labels": axis, ".quiz-earlier": earlier,
+    ".quiz-mark-bar": mark, ".quiz-bar-values": barValues, ".quiz-bar-info": barInfo,
+    ".quiz-chart-loading": loading, ".quiz-chart-retry": retry, ".quiz-chart-short": short,
+    ".quiz-chart-note-list": noteList, ".quiz-chart-notes": notesArea,
+  };
   const root = {
-    querySelector: (sel) => ({
-      ".quiz-chart-canvas": holder, ".quiz-chart-data": {textContent: JSON.stringify(data)}, ".quiz-cards": list,
-      ".quiz-axis-labels": axis, ".quiz-earlier": earlier,
-    })[sel] ?? null,
+    dataset: {chartUrl: "/quiz/9/chart?revealed=0"},
+    querySelector: (sel) => elements[sel] ?? null,
     querySelectorAll: (sel) => (sel === ".quiz-card" ? cards : sel === ".quiz-focus-item" ? buttons : []),
   };
-  const window = {LightweightCharts, matchMedia: () => ({matches: phone})};
+  const events = {};
+  const listen = (where) => (type, fn) => { bound.push(where + " " + type); events[type] = fn; };
+  const window = {LightweightCharts, matchMedia: () => ({matches: phone}), addEventListener: listen("window"),
+    ResizeObserver: class { observe() { bound.push("holder resize"); } }};
+  const clock = fakeClock();
+  const document = {
+    readyState: "complete", hidden, querySelectorAll: () => [root], addEventListener: listen("document"),
+    createElement: () => {
+      const tag = {dataset: {}, getBoundingClientRect: () => ({height: 15, width: 20}), style: {setProperty() {}}};
+      tag.classList = {add: (name) => { tag.className += " " + name; }};
+      return tag;
+    },
+  };
   runInNewContext(script, {
-    window,
-    document: {readyState: "complete", querySelectorAll: () => [root], addEventListener() {},
-      createElement: () => {
-        const tag = {dataset: {}, getBoundingClientRect: () => ({height: 15, width: 20}), style: {setProperty() {}}};
-        tag.classList = {add: (name) => { tag.className += " " + name; }};
-        return tag;
-      }},
+    window, document, ResizeObserver: window.ResizeObserver,
+    fetch: net?.fetch ?? (() => resolved(response(reply(data)))),
+    setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
+  Object.assign(listeners, {pointerdown: holder.pointerdown, pointerup: holder.pointerup});
   const tap = (x, y, to = [x, y], primary = true) => {
     listeners.pointerdown({clientX: x, clientY: y, isPrimary: true});
     if (!primary) listeners.pointerdown({clientX: x + 80, clientY: y, isPrimary: false});
     listeners.pointerup({clientX: to[0], clientY: to[1]});
   };
   const pressed = () => cards.filter((card) => card.pressed === "true").map((card) => card.dataset.spot);
-  return {made, cards, buttons, list, listeners, tap, pressed, axis, earlier, quiz: window.quizChart};
+  const show = (shown) => { document.hidden = !shown; events.visibilitychange(); };
+  const notes = () => noteList.children.map((p) => p.textContent);
+  return {made, cards, buttons, list, listeners, tap, pressed, axis, earlier, quiz: window.quizChart,
+    root, bound, clock, events, show, mark, barValues, loading, retry, refill, short, shortText, notes, notesArea};
 }
 
 // paint draws the primitive on a recording canvas: each call with the style it
@@ -780,4 +893,293 @@ test("numbers that cover no other stay where they were", () => {
   ], bars(10), view);
   assert.deepEqual(Array.from(shapes, (s) => [s.badge.x, s.badge.y]),
     [[24, 200], [24, 320], [100, 158], [180, 242], [290, 242], [11, 119]]);
+});
+
+// The page arrives before its chart (hk 10243): stored bars first, then fills.
+
+const FILLING = "빠진 봉을 받아 오는 중입니다.";
+const FAILED = "차트를 불러오지 못했습니다.";
+const RELOAD = "문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.";
+
+// some is a chart whose first n of 40 bars are stored.
+const some = (n) => ({tf: "1h", bars: bars(40).map((b, i) => (i < n ? b : {t: b.t, s: "unknown"}))});
+const missing = (n, more = {}) => reply(some(n), {missing: true, missing_bars: 40 - n, ...more});
+
+// filling starts a chart with n stored bars and its first fill out.
+function filling(n = 10, options = {}) {
+  const net = server();
+  const page = run(some(n), {net, ...options});
+  net.last().answer(missing(n));
+  assert.equal(net.last().fill, true);
+  return {net, page};
+}
+
+// next answers the request that is out and moves to the one after it, and
+// returns the seconds it waited, or null when none follows.
+function next({net, page}, body) {
+  const sent = net.requests.length;
+  net.last().answer(body);
+  assert.equal(net.requests.length, sent, "a request is sent with no pause");
+  const wait = page.clock.wait();
+  if (wait == null) return null;
+  page.clock.advance(wait - 1);
+  assert.equal(net.requests.length, sent);
+  page.clock.advance(1);
+  assert.equal(net.requests.length, sent + 1);
+  return wait / 1000;
+}
+
+test("the stored chart draws first and a fill redraws it, keeping the view, the item and the picked bar", () => {
+  const net = server();
+  const items = [{seq: 1, focus: {first: 20 * HOUR, last: 22 * HOUR, prices: ["100"]}}, {seq: 2}];
+  // The stored read starts ten hours later than the filled one.
+  const stored = {tf: "1h", bars: bars(40).slice(10), items};
+  const page = run(stored, {net});
+  assert.equal(net.requests.length, 1);
+  assert.equal(net.last().url, "/quiz/9/chart?revealed=0");
+  assert.equal(page.made.draws, 0);
+  net.last().answer(reply(stored, {missing: true, missing_bars: 10}));
+  assert.equal(page.made.draws, 1);
+  assert.equal(net.last().url, "/quiz/9/chart?revealed=0&fill=1");
+
+  page.buttons[0].click();
+  page.made.range = {from: 3, to: 12}; // the reader scrolls
+  const picked = [];
+  page.root.quizBarAction = (bar) => { picked.push(bar.t); return "이 봉 표시"; };
+  page.tap(5 * 20 + 10, 200);
+  assert.deepEqual(picked, [15 * HOUR]);
+  page.root.quizLivePlan = {entry: "101", stop: "95"};
+  const values = page.barValues.textContent;
+  const listeners = [...page.bound];
+
+  net.last().answer(reply({tf: "1h", bars: bars(40), items}, {gained: true}));
+  assert.equal(page.made.draws, 2);
+  assert.equal(page.made.charts, 1);
+  // Ten bars came in front: the same times are in view.
+  assert.deepEqual({...page.made.range}, {from: 13, to: 22});
+  assert.deepEqual(page.buttons.map((b) => b.pressed), ["true", "false"]);
+  assert.equal(picked.at(-1), 15 * HOUR);
+  assert.equal(page.mark.hidden, false);
+  assert.equal(page.barValues.textContent, values);
+  const ops = paint(page.made);
+  assert.ok(has(ops, "fillRect", 15 * 20), "the picked bar is marked at its new place");
+  for (const tag of ["진입 101", "손절 95"]) assert.ok(page.axis.children.some((t) => t.textContent === tag), tag);
+  assert.deepEqual(page.bound, listeners, "a redraw binds a listener");
+  assert.equal(new Set(page.bound).size, page.bound.length, "a listener is bound twice: " + page.bound);
+  assert.ok(page.bound.includes("holder pointerup") && page.bound.includes("item 1 click"));
+});
+
+test("an item picked before the chart arrives is in view when it does", () => {
+  const net = server();
+  const data = {tf: "1h", bars: bars(200), items: [{seq: 1, focus: {first: 20 * HOUR, last: 22 * HOUR, prices: []}}]};
+  const page = run(data, {net});
+  const focused = [];
+  page.root.onQuizFocus = (seq) => focused.push(seq);
+  page.buttons[0].click();
+  page.tap(100, 100);
+  assert.equal(page.made.charts, 0);
+  assert.equal(page.buttons[0].pressed, "true");
+  assert.deepEqual(focused, [1]);
+  net.last().answer(reply(data));
+  assert.deepEqual({...page.made.range}, {from: 19, to: 23});
+});
+
+test("fills that gain go on past three, five seconds apart and one at a time", () => {
+  const fill = filling(10);
+  for (let n = 11; n <= 18; n++) {
+    fill.page.clock.advance(600000); // nothing follows a request that is out
+    assert.equal(fill.net.requests.length, n - 9);
+    // Some say gained, some only draw more bars.
+    assert.equal(next(fill, missing(n, {gained: n % 2 === 0, wait: true})), 5);
+  }
+  assert.equal(fill.net.most(), 1);
+  assert.equal(fill.page.made.draws, 9);
+});
+
+test("no gain with more to wait for backs off to a minute, and a gain starts over", () => {
+  const fill = filling(10);
+  const same = missing(10, {wait: true});
+  assert.deepEqual([same, same, same, same, same].map((body) => next(fill, body)), [10, 20, 40, 60, 60]);
+  assert.equal(next(fill, missing(10, {wait: true, gained: true})), 5);
+  assert.equal(next(fill, same), 10);
+  assert.equal(next(fill, missing(11, {wait: true})), 5);
+  assert.equal(next(fill, missing(11, {wait: true})), 10);
+});
+
+test("the fill ends when nothing is missing", () => {
+  const fill = filling(10);
+  assert.equal(next(fill, reply(some(40), {gained: true})), null);
+  assert.equal(fill.page.short.hidden, true);
+  assert.equal(fill.page.notesArea.hidden, true);
+  assert.equal(fill.page.loading.hidden, true);
+});
+
+test("the fill ends on two answers in a row with no gain and nothing to wait for", () => {
+  const fill = filling(10);
+  const quiet = missing(10);
+  assert.equal(next(fill, quiet), 10);
+  assert.equal(next(fill, missing(10, {wait: true})), 20); // not in a row
+  assert.equal(next(fill, quiet), 40);
+  assert.equal(next(fill, quiet), null);
+  assert.equal(fill.page.short.hidden, false);
+  assert.equal(fill.page.notesArea.hidden, false);
+  assert.equal(fill.page.shortText.textContent, "빠진 봉이 30개 남았습니다.");
+  assert.ok(!fill.page.notes().includes(FILLING));
+
+  // The button fills again, on the same page and from the same beginning.
+  const sent = fill.net.requests.length;
+  fill.page.refill.click();
+  assert.equal(fill.net.requests.length, sent + 1);
+  assert.equal(fill.net.last().fill, true);
+  assert.equal(fill.page.short.hidden, true);
+  assert.ok(fill.page.notes().includes(FILLING));
+  assert.equal(next(fill, quiet), 10);
+  assert.equal(next(fill, quiet), null);
+  assert.equal(fill.page.made.charts, 1);
+});
+
+test("the fill ends on ten answers in a row with no gain", () => {
+  const fill = filling(10);
+  const same = missing(10, {wait: true});
+  for (let i = 0; i < 9; i++) assert.notEqual(next(fill, same), null, `answer ${i + 1}`);
+  assert.equal(next(fill, same), null);
+  assert.equal(fill.page.short.hidden, false);
+  fill.page.refill.click();
+  for (let i = 0; i < 9; i++) assert.notEqual(next(fill, same), null, `answer ${i + 1} after the button`);
+  assert.equal(next(fill, same), null);
+});
+
+test("nothing is sent while the tab is hidden", () => {
+  const net = server();
+  const page = run(some(10), {net, hidden: true});
+  page.clock.advance(600000);
+  assert.equal(net.requests.length, 0);
+  page.show(true);
+  assert.equal(net.requests.length, 1);
+
+  page.show(false);
+  net.last().answer(missing(10)); // a fill is due at once
+  assert.equal(net.requests.length, 1);
+  page.show(true);
+  assert.equal(net.requests.length, 2);
+  net.last().answer(missing(10, {wait: true}));
+  page.show(false);
+  page.clock.advance(600000);
+  assert.equal(net.requests.length, 2);
+  page.show(true);
+  assert.equal(net.requests.length, 3);
+  page.show(true);
+  assert.equal(net.requests.length, 3, "shown again sends nothing twice");
+});
+
+test("leaving the page stops the fill, and coming back to it goes on", () => {
+  const {net, page} = filling(10);
+  net.last().answer(missing(10, {wait: true}));
+  page.events.pagehide();
+  assert.equal(page.clock.wait(), null);
+  page.clock.advance(600000);
+  assert.equal(net.requests.length, 2);
+  page.events.pageshow();
+  assert.equal(net.requests.length, 3);
+  // An answer to a request the page left is not taken.
+  const left = net.last();
+  page.events.pagehide();
+  left.answer(missing(20, {gained: true}));
+  assert.equal(page.made.draws, 1);
+  assert.equal(page.clock.wait(), null);
+});
+
+test("an answer with the same bars does not redraw", () => {
+  const fill = filling(10);
+  next(fill, missing(10, {wait: true, notes: ["앞쪽 참고 봉 일부를 읽지 못했습니다."]}));
+  assert.equal(fill.page.made.draws, 1);
+  assert.deepEqual(fill.page.notes(), [FILLING, "앞쪽 참고 봉 일부를 읽지 못했습니다."]);
+});
+
+test("a fill that fails leaves the drawn chart and asks again", () => {
+  const {net, page} = filling(10);
+  const drawn = page.made.data;
+  net.last().fail();
+  assert.equal(page.clock.wait(), 10000);
+  page.clock.advance(10000);
+  net.last().status(503);
+  assert.equal(page.clock.wait(), 20000);
+  page.clock.advance(20000);
+  // Neither an answer with no chart nor one that lost bars takes any away.
+  net.last().answer(reply(null, {missing: true, missing_bars: 40, wait: true, notes: ["저장 봉을 읽지 못해 차트가 없습니다."]}));
+  page.clock.advance(40000);
+  net.last().answer(missing(0, {wait: true}));
+  assert.equal(page.made.draws, 1);
+  assert.equal(page.made.data, drawn);
+  assert.equal(page.loading.hidden, true);
+  assert.equal(page.retry.hidden, true);
+  assert.equal(page.root.quizChartState, "drawn");
+  assert.deepEqual(page.notes(), [FILLING]);
+  page.clock.advance(60000);
+  net.last().answer(missing(12, {wait: true}));
+  assert.equal(page.made.data.filter((b) => b.close).length, 12);
+});
+
+test("a first read that fails says so and its button loads again", () => {
+  const net = server();
+  const page = run(some(10), {net});
+  assert.equal(page.root.quizChartState, "waiting");
+  net.last().fail();
+  assert.equal(page.loading.textContent, FAILED);
+  assert.equal(page.loading.hidden, false);
+  assert.equal(page.retry.hidden, false);
+  assert.equal(page.root.quizChartState, "none");
+  assert.equal(page.clock.wait(), null);
+  page.retry.click();
+  assert.equal(net.requests.length, 2);
+  assert.equal(net.last().fill, false);
+  assert.equal(page.loading.textContent, "차트를 불러오는 중입니다.");
+  assert.equal(page.retry.hidden, true);
+  net.last().answer(reply(some(40)));
+  assert.equal(page.made.draws, 1);
+  assert.equal(page.loading.hidden, true);
+  assert.equal(page.root.quizChartState, "drawn");
+});
+
+test("with no chart the area shows the reason and a button", () => {
+  const reason = "저장 봉 조회가 설정되지 않아 차트가 없습니다.";
+  const net = server();
+  const page = run(some(0), {net});
+  net.last().answer(reply(null, {notes: [reason]}));
+  assert.equal(page.loading.textContent, reason);
+  assert.equal(page.retry.hidden, false);
+  assert.equal(page.notesArea.hidden, true);
+  assert.equal(page.root.quizChartState, "none");
+  assert.equal(page.clock.wait(), null);
+
+  // With bars missing it is filled for first, and the reason shows at the end.
+  const empty = reply(null, {missing: true, missing_bars: 40, notes: ["이 구간의 저장 봉이 없어 차트가 없습니다."]});
+  page.retry.click();
+  net.last().answer(empty);
+  assert.equal(page.loading.textContent, FILLING);
+  assert.equal(page.retry.hidden, true);
+  assert.equal(page.root.quizChartState, "waiting");
+  net.last().answer(empty);
+  page.clock.advance(10000);
+  net.last().answer(empty);
+  assert.equal(page.loading.textContent, "이 구간의 저장 봉이 없어 차트가 없습니다.");
+  assert.equal(page.retry.hidden, false);
+  assert.equal(page.shortText.textContent, "빠진 봉이 40개 남았습니다.");
+  assert.equal(page.root.quizChartState, "none");
+});
+
+test("a page drawn for another state asks for a reload and draws nothing", () => {
+  const net = server();
+  const page = run(some(10), {net});
+  net.last().status(409);
+  assert.equal(page.loading.textContent, RELOAD);
+  assert.equal(page.retry.hidden, true);
+  assert.equal(page.made.charts, 0);
+  assert.equal(page.clock.wait(), null);
+
+  const fill = filling(10);
+  fill.net.last().status(409);
+  assert.equal(fill.page.made.draws, 1);
+  assert.deepEqual(fill.page.notes(), [RELOAD]);
+  assert.equal(fill.page.clock.wait(), null);
 });
