@@ -46,6 +46,8 @@ func addLiquidity(data *chartData, bars []chartBar, scan liquidityScan) {
 type liquidityPracticeChoice struct {
 	Direction, Side, Level, Entry, Stop, Target string
 	Fingerprint                                 string
+	Deadline                                    int
+	Note                                        string
 }
 
 func (sweep liquiditySweep) choice(cursor string) liquidityPracticeChoice {
@@ -95,6 +97,11 @@ func (s server) saveLiquidityPractice(w http.ResponseWriter, r *http.Request, v 
 		return http.StatusUnauthorized
 	}
 	if form(r, "liquidity_fingerprint") != expected {
+		for i := range p.LiquidityChoices {
+			if p.LiquidityChoices[i].Fingerprint == expected {
+				p.LiquidityChoices[i].Deadline, p.LiquidityChoices[i].Note = row.Deadline, row.Note
+			}
+		}
 		p.Message = "차트 구간이 바뀌어 표시된 계획과 달라졌습니다. 새 계획을 다시 확인하세요."
 		return http.StatusConflict
 	}

@@ -211,13 +211,14 @@ func TestLiquiditySaveRejectsChangedPlan(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		return rec
 	}
-	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}, "liquidity_fingerprint": {shownPrint}}
+	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"7"}, "note": {"확인 메모"}, "liquidity_fingerprint": {shownPrint}}
 	rec := post(changed, form)
 	if rec.Code != http.StatusConflict || len(mem.rows) != 0 {
 		t.Fatalf("changed plan returned %d, rows %d: %.500s", rec.Code, len(mem.rows), rec.Body.String())
 	}
 	body := rec.Body.String()
-	requireText(t, body, "차트 구간이 바뀌어 표시된 계획과 달라졌습니다. 새 계획을 다시 확인하세요.", "1차 목표 120")
+	requireText(t, body, "차트 구간이 바뀌어 표시된 계획과 달라졌습니다. 새 계획을 다시 확인하세요.", "1차 목표 120",
+		`name="deadline" min="1" max="180" value="7"`, `name="note" maxlength="500" value="확인 메모"`)
 	rejectText(t, body, "1차 목표 110")
 	changedPrint := liquidityFormFingerprint(t, body)
 	form.Del("liquidity_fingerprint")
@@ -225,7 +226,8 @@ func TestLiquiditySaveRejectsChangedPlan(t *testing.T) {
 		t.Fatalf("missing fingerprint returned %d, rows %d", rec.Code, len(mem.rows))
 	}
 	form.Set("liquidity_fingerprint", changedPrint)
-	if rec := post(changed, form); rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].Target != "120" {
+	if rec := post(changed, form); rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].Target != "120" ||
+		mem.rows[0].Deadline != 7 || mem.rows[0].Note != "확인 메모" {
 		t.Fatalf("shown plan returned %d, rows %+v", rec.Code, mem.rows)
 	}
 }

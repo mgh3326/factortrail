@@ -341,3 +341,31 @@ func TestFakeoutDeadlineShowsResultOnlyWhenNotPending(t *testing.T) {
 	requireText(t, after, `data-outcome="deadline_exit"`, "관찰 기한 종료")
 	rejectText(t, after, "현재까지 결과 확인")
 }
+
+func TestPracticeEvaluationLinkForUnavailableAndProvisionalRows(t *testing.T) {
+	t.Run("unavailable aged out fakeout", func(t *testing.T) {
+		h, mem, _ := practiceHandler(t)
+		old := practiceBase.Add(-3 * time.Hour)
+		mem.rows = append(mem.rows, predictions.PracticeRow{
+			ID: 1, OwnerEmail: "op@example.com", Market: "upbit", Symbol: "KRW-BTC", TF: "1h",
+			Kind: predictions.PracticeFakeout, Direction: "bull",
+			CursorAt: old, SavedAt: practiceBase, Deadline: 5,
+			Stop: "9", Target: "20",
+			Fakeout: &predictions.PracticeFakeoutPlan{Boundary: predictions.PracticeBoundary{Price: "10"}},
+		})
+		urlFor := practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(8), 10), 0)
+		page := request(t, h, http.MethodGet, urlFor, false, http.StatusOK)
+		requireText(t, page, `data-outcome="unavailable"`, "현재까지 결과 확인")
+	})
+	t.Run("provisional outcome", func(t *testing.T) {
+		h, mem, _ := practiceHandler(t)
+		mem.rows = append(mem.rows, predictions.PracticeRow{
+			ID: 1, OwnerEmail: "op@example.com", Market: "upbit", Symbol: "KRW-BTC", TF: "1h",
+			Kind: "other", Direction: "bull", Top: "5", Bottom: "3", Stop: "2", Target: "20",
+			CursorAt: practiceBase, SavedAt: practiceBase, Deadline: 5,
+		})
+		urlFor := practiceURL("upbit", "KRW-BTC", "1h", strconv.FormatInt(practiceSlot(2), 10), 1)
+		page := request(t, h, http.MethodGet, urlFor, false, http.StatusOK)
+		requireText(t, page, `data-outcome="not_reached"`, "기한 전", "현재까지 결과 확인")
+	})
+}
