@@ -93,7 +93,22 @@ func (u *upbitCandles) fill(ctx context.Context, market, tf string, step time.Du
 			return coveredFrom, errors.New("Upbit candle page did not advance")
 		}
 		cursor = oldest
+		// A present bar proves its slot without another page. Walk back over
+		// consecutive present bars so stored history below the page's oldest
+		// candle does not trigger reads of slots already answered.
+		walked := false
+		for cursor.After(start) {
+			open := cursor.Add(-step)
+			if _, exists := bars[open]; !exists {
+				break
+			}
+			cursor = open
+			walked = true
+		}
 		coveredFrom = cursor
+		if walked && cursor.Equal(start) {
+			return start, nil
+		}
 		remaining = count
 		for open := range bars {
 			if !open.Before(cursor) {
