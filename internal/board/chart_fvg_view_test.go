@@ -116,3 +116,54 @@ func TestChartFVGUsesActualBarCloseAndExcludesSessionBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestChartFVGTouchedKeysAndLabelsUsePricePosition(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	at := func(i int) time.Time { return start.Add(time.Duration(i) * time.Hour) }
+	for _, tc := range []struct {
+		name         string
+		candles      []obCandle
+		keys, labels [3]string
+	}{
+		{"bull", append(append([]obCandle{}, fvgA...),
+			obCandle{"14.5", "15", "12", "13"}, obCandle{"13", "14", "11.5", "13"},
+			obCandle{"13", "14", "11", "11"}),
+			[3]string{"touched_top", "touched_mid", "touched_bottom"},
+			[3]string{"상단 접촉", "중간 접촉", "하단 접촉"}},
+		{"bear", []obCandle{{"20", "21", "19", "19.5"}, {"19.5", "19.6", "15", "15.2"},
+			{"15.2", "17", "14", "16"}, {"16", "17", "15", "16"}, {"16", "18", "15", "17"},
+			{"17", "19", "16", "18"}},
+			[3]string{"touched_bottom", "touched_mid", "touched_top"},
+			[3]string{"하단 접촉", "중간 접촉", "상단 접촉"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newChartUpstream(t)
+			var rows []string
+			for i, c := range tc.candles {
+				rows = append(rows, chartBarJSON(at(i), c[0], c[1], c[2], c[3], ""))
+			}
+			for i, key := range tc.keys {
+				up.bars = "[" + strings.Join(rows[:4+i], ",") + "]"
+				// Create a fresh handler so the prior chart read cannot be served from its cache.
+				h := chartHandler(t, up)
+				body := request(t, h, http.MethodGet, chartPath+"1h", true, http.StatusOK)
+				d := chartJSON(t, body)
+				if len(d.FVG) == 0 || d.FVG[0].T != at(0).Unix() {
+					t.Fatalf("touch %d: missing original gap in %+v", i, d.FVG)
+				}
+				gap := d.FVG[0]
+				if gap.State != key {
+					t.Errorf("touch %d: state = %s, want %s", i, gap.State, key)
+				}
+				for j := 0; j <= i; j++ {
+					touchAt := at(3 + j)
+					if gap.First[tc.keys[j]] != touchAt.Unix() {
+						t.Errorf("touch %d: first = %v, want %s at %s", i, gap.First, tc.keys[j], touchAt)
+					}
+					requireText(t, body, tc.labels[j]+" · "+touchAt.In(kst).Format("01-02 15:04")+" KST")
+				}
+				requireText(t, body, "<td>"+tc.labels[i])
+			}
+		})
+	}
+}

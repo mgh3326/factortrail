@@ -294,10 +294,34 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 				{p.MiddleAt.Unix(), ratFloat(p.Middle)},
 			}}
 			for _, edge := range []chartseries.DiamondLine{l.Upper, l.Lower} {
-				j.Boundaries = append(j.Boundaries, [2]jDiamondPoint{
-					{edge[0].At.Unix(), ratFloat(edge[0].Price)},
-					{end.Unix(), ratFloat(edge.PriceAt(end))},
-				})
+				first := jDiamondPoint{edge[0].At.Unix(), ratFloat(edge[0].Price)}
+				// The chart spaces bars by slot. Split the line where the
+				// time elapsed per slot changes, preserving the anchor prices.
+				from, fromVisible := slotAt(edge[0].At)
+				to, toVisible := slotAt(end)
+				if fromVisible && toVisible && to > from {
+					step := slotTime(from + 1).Sub(slotTime(from))
+					for slot := from + 1; slot < to; slot++ {
+						at := slotTime(slot)
+						nextStep := slotTime(slot + 1).Sub(at)
+						if nextStep != step {
+							point := jDiamondPoint{at.Unix(), ratFloat(edge.PriceAt(at))}
+							j.Boundaries = append(j.Boundaries, [2]jDiamondPoint{first, point})
+							first, step = point, nextStep
+						}
+					}
+				} else {
+					// An anchor can precede the visible chart window.
+					for slot := confirmSlot(edge[0].At); slot < n && slotTime(slot).Before(end); slot++ {
+						at := slotTime(slot)
+						if at.After(edge[0].At) {
+							point := jDiamondPoint{at.Unix(), ratFloat(edge.PriceAt(at))}
+							j.Boundaries = append(j.Boundaries, [2]jDiamondPoint{first, point})
+							first = point
+						}
+					}
+				}
+				j.Boundaries = append(j.Boundaries, [2]jDiamondPoint{first, {end.Unix(), ratFloat(edge.PriceAt(end))}})
 			}
 			edge, side := l.Upper, "long"
 			j.reversalFlags = "상승"

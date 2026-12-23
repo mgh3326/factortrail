@@ -284,6 +284,10 @@ func RegularSessionRollover(market string, firstOpen, firstEnd, nextOpen time.Ti
 	default:
 		return false
 	}
+	return sessionRollover(market, segment, firstOpen, firstEnd, nextOpen)
+}
+
+func sessionRollover(market, segment string, firstOpen, firstEnd, nextOpen time.Time) bool {
 	_, close := segmentBounds(market, segment, firstOpen)
 	open, _ := segmentBounds(market, segment, nextOpen)
 	return !close.IsZero() && firstEnd.Equal(close) && nextOpen.Equal(open) &&

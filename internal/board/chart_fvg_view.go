@@ -52,7 +52,7 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 			Top: show(g.Top), Mid: show(g.Mid), Bottom: show(g.Bottom), Stop: show(g.Stop),
 			TopY: ratFloat(g.Top), MidY: ratFloat(g.Mid), BottomY: ratFloat(g.Bottom),
 			T1: show(g.T1), T1Y: ratFloat(g.T1),
-			State: fvgStateKeys[g.State], First: make(map[string]int64),
+			State: fvgStateKeys[fvgPriceState(g.State, g.Bull)], First: make(map[string]int64),
 		}
 		if v.Practice != nil {
 			j.Practice = boxPrices(g.Top, g.Bottom, g.Stop, g.T1)
@@ -64,7 +64,7 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 		}
 		for state, at := range g.First {
 			if !at.IsZero() {
-				j.First[fvgStateKeys[state]] = at.Unix()
+				j.First[fvgStateKeys[fvgPriceState(fvgState(state), g.Bull)]] = at.Unix()
 			}
 		}
 		if flip, ok := j.First["closed_through"]; ok {
@@ -88,24 +88,19 @@ func addFairValueGaps(v *chartView, d *chartData, bars []fvgBar, pivots []obPivo
 	}
 }
 
-func fvgLabels(bull bool) [fvgStateCount]string {
-	labels := [fvgStateCount]string{"미접촉", "상단 접촉", "중간 접촉", "하단 접촉", "종가 이탈", "손절 도달", "반대편 재접촉"}
-	if !bull {
-		labels[fvgTouchedTop], labels[fvgTouchedBottom] = labels[fvgTouchedBottom], labels[fvgTouchedTop]
-	}
-	return labels
+var fvgLabels = [fvgStateCount]string{
+	"미접촉", "상단 접촉", "중간 접촉", "하단 접촉", "종가 이탈", "손절 도달", "반대편 재접촉",
 }
 
 func fvgRow(g fairValueGap, j jFVG) chartFVGRow {
 	atKST := func(at time.Time) string { return at.In(kst).Format("01-02 15:04") + " KST" }
-	labels := fvgLabels(g.Bull)
 	side, kind := "상승", "bull"
 	if !g.Bull {
 		side, kind = "하락", "bear"
 	}
 	row := chartFVGRow{
 		Kind: kind, Side: side, Confirmed: atKST(g.Confirmed),
-		Top: j.Top, Mid: j.Mid, Bottom: j.Bottom, Stop: j.Stop, T1: j.T1, Width: "—", State: labels[g.State],
+		Top: j.Top, Mid: j.Mid, Bottom: j.Bottom, Stop: j.Stop, T1: j.T1, Width: "—", State: fvgLabels[fvgPriceState(g.State, g.Bull)],
 	}
 	if g.WidthPct != nil {
 		pct := new(big.Rat).Mul(g.WidthPct, big.NewRat(100, 1))
@@ -113,7 +108,7 @@ func fvgRow(g fairValueGap, j jFVG) chartFVGRow {
 	}
 	for state, at := range g.First {
 		if !at.IsZero() {
-			row.History = append(row.History, chartFVGEvent{labels[state], atKST(at)})
+			row.History = append(row.History, chartFVGEvent{fvgLabels[fvgPriceState(fvgState(state), g.Bull)], atKST(at)})
 		}
 	}
 	return row

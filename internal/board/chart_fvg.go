@@ -26,6 +26,20 @@ var fvgStateKeys = [fvgStateCount]string{
 	"closed_through", "stopped", "inverted_retest",
 }
 
+// The detector orders touches by depth from the approach side. Convert that
+// order to the price position used by the chart keys and labels.
+func fvgPriceState(state fvgState, bull bool) fvgState {
+	if !bull {
+		switch state {
+		case fvgTouchedTop:
+			return fvgTouchedBottom
+		case fvgTouchedBottom:
+			return fvgTouchedTop
+		}
+	}
+	return state
+}
+
 type fvgBar struct {
 	obBar
 	OpenAt, CloseAt time.Time

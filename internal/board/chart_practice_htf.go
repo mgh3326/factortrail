@@ -95,7 +95,7 @@ func (s server) addPracticeHTF(ctx context.Context, v *chartView, cutoff time.Ti
 				box.FlipT = &flip
 			}
 			box.Practice = nil
-			box.Label = fvgLabels(box.Bull)[slices.Index(fvgStateKeys[:], box.State)]
+			box.Label = fvgLabels[slices.Index(fvgStateKeys[:], box.State)]
 			boxes.FVG = append(boxes.FVG, box)
 		}
 	}

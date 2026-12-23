@@ -404,7 +404,7 @@ func buildChartData(v *chartView, in chartInput) {
 			scale, scaleText = "major", "대"
 		}
 		jp.Scale = scale
-		jp.Dim = exceededExact(bars, p.BarTime, high, price)
+		jp.Dim = exceededExact(bars, p.BarTime, high, price, step, now)
 		jp.Title = name + " " + scaleText
 		jp.Label = name + " " + priceText + " · " + scaleText
 		switch {
@@ -573,9 +573,9 @@ func fracDigits(values ...string) int {
 
 // exceededExact reports whether a later closed-known bar closed beyond the
 // pivot price (above a high, below a low).
-func exceededExact(bars []chartBar, pivotAt time.Time, high bool, price *big.Rat) bool {
+func exceededExact(bars []chartBar, pivotAt time.Time, high bool, price *big.Rat, step time.Duration, now time.Time) bool {
 	for _, bar := range bars {
-		if !bar.At.After(pivotAt) {
+		if !bar.At.After(pivotAt) || bar.At.Add(step).After(now) {
 			continue
 		}
 		c := closeOf(bar)
