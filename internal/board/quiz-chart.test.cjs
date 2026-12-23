@@ -467,8 +467,8 @@ test("nearby in-range labels take the nearest free baseline in price order", () 
 });
 
 test("in-range labels use another column when the first has no room", () => {
-  // Two rows fit. The exact range edges also get labels without arrows.
-  const prices = ["190", "185", "180", "170"];
+  // Two rows fit; four in-range prices use both columns.
+  const prices = ["190", "185", "180", "175"];
   const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
   const page = run({tf: "1h", bars: bars(10), items}, {height: 60, y: (p) => 2 * (190 - p)});
   page.buttons[0].click();
@@ -555,4 +555,135 @@ test("an old priced bar mark remains inside the pane when its price is offscreen
       "the whole triangle is visible at the left edge for price " + price);
     assert.ok(number(ops, 1));
   }
+});
+
+test("seven in-range labels one pixel apart stay in the first column in price order", () => {
+  const prices = ["149", "148.5", "148", "147.5", "147", "146.5", "146"];
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
+  const page = run({tf: "1h", bars: bars(10), cutoff_t: 5 * HOUR, items}, {height: 220});
+  page.buttons[0].click();
+  const labels = edgeLabels(page.made);
+  assert.deepEqual(labels.map((label) => label.name).sort(), prices.map((price) => "기준가 " + price).sort());
+  assert.ok(labels.every((label) => label.right === 296), "all seven in the first column");
+  const baselines = prices.map((price) => labels.find((label) => label.name === "기준가 " + price).bottom - 3);
+  for (let i = 1; i < baselines.length; i++) {
+    assert.ok(baselines[i] >= baselines[i - 1] + 15, "price order and a row apart: " + baselines);
+  }
+  for (const [i, box] of labels.entries()) {
+    assert.ok(box.left >= 0 && box.right <= 300 && box.top >= 0 && box.bottom <= 200, box.name + " inside pane");
+    for (const other of labels.slice(i + 1)) assert.ok(!covers(box, other), box.name + " covers " + other.name);
+  }
+
+  // More labels than rows: only the extras take the second column.
+  const spill = ["190", "185", "175"];
+  const small = run({tf: "1h", bars: bars(10), items: [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: spill}}]},
+    {height: 60, y: (p) => 2 * (190 - p)});
+  small.buttons[0].click();
+  const extra = edgeLabels(small.made);
+  assert.deepEqual(extra.map((label) => label.name).sort(), spill.map((price) => "기준가 " + price).sort());
+  assert.equal(extra.filter((label) => label.right === 296).length, 2);
+  assert.equal(extra.filter((label) => label.right < 296).length, 1);
+  for (const [i, box] of extra.entries()) {
+    assert.ok(box.left >= 0 && box.right <= 300 && box.top >= 0 && box.bottom <= 40, box.name + " inside pane");
+    for (const other of extra.slice(i + 1)) assert.ok(!covers(box, other), box.name + " covers " + other.name);
+  }
+});
+
+test("the visible bottom price has no arrow and the pane edge price gets the down arrow", () => {
+  const [lo, hi] = [10000, 29900];
+  const pad = (hi - lo) * 0.035;
+  const [min, max] = [lo - pad, hi + pad];
+  const y = (p) => 199 * (max - p) / (max - min);
+  assert.equal(y(9303.5), 199);
+  assert.equal(y(9196.5), 200);
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["9303.5", "9196.5"]}}];
+  const page = run({
+    tf: "1h", bars: bars(10).map((b) => ({...b, o: "10000", h: "29900", l: "10000", c: "20000"})), items,
+  }, {height: 220, y});
+  page.buttons[0].click();
+  const ops = paint(page.made);
+  const text = (s) => ops.find((o) => o.op === "fillText" && o.args[0] === s);
+  assert.ok(text("기준가 9,303.5"), "the exact visible bottom has no arrow");
+  assert.ok(text("↓ 기준가 9,196.5"), "a price at the pane height gets the down arrow");
+  assert.ok(has(ops, "moveTo", 0, 199) && has(ops, "lineTo", 300, 199), "in-range line");
+  assert.ok(has(ops, "moveTo", 0, 199.5) && has(ops, "lineTo", 300, 199.5), "below-range line clamps to 199.5");
+});
+
+// marks reads the triangle vertices and number circles from one paint.
+function marks(ops) {
+  const edges = ops.filter((o) => o.op === "moveTo" || o.op === "lineTo").map((o) => o.args.slice(0, 2));
+  const triangles = [];
+  for (let i = 0; i < edges.length; i += 3) triangles.push(edges.slice(i, i + 3));
+  const circles = ops.filter((o) => o.op === "arc").map((o) => ({x: o.args[0], y: o.args[1], r: o.args[2]}));
+  return {triangles, circles};
+}
+
+function pointTriangleDistance(x, y, [a, b, c]) {
+  const sign = (p, q) => (x - q[0]) * (p[1] - q[1]) - (p[0] - q[0]) * (y - q[1]);
+  const [d1, d2, d3] = [sign(a, b), sign(b, c), sign(c, a)];
+  if ((d1 >= 0 && d2 >= 0 && d3 >= 0) || (d1 <= 0 && d2 <= 0 && d3 <= 0)) return 0;
+  const segment = (p, q) => {
+    const dx = q[0] - p[0], dy = q[1] - p[1], len = dx * dx + dy * dy;
+    const t = len ? Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / len)) : 0;
+    return Math.hypot(x - (p[0] + t * dx), y - (p[1] + t * dy));
+  };
+  return Math.min(segment(a, b), segment(b, c), segment(c, a));
+}
+
+test("an early anchor's number clears its triangle inside the pane at both sizes", () => {
+  for (const [name, price, mapped, paneHeight] of [
+    ["below", "50", 450, 400], ["above", "250", -50, 400], ["inside", "150", 200, 400], ["beside", "150", 20, 40],
+  ]) {
+    const spots = [{n: 1, shape: "bar", t: -HOUR, price}];
+    const page = run({tf: "1h", bars: bars(10), spots}, {height: paneHeight + 20, y: () => mapped});
+    const check = (radius) => {
+      const {triangles, circles} = marks(paint(page.made));
+      assert.equal(triangles.length, 1, name + " triangle");
+      assert.equal(circles.length, 1, name + " circle");
+      const [tri] = triangles;
+      const [circle] = circles;
+      assert.equal(circle.r, radius, name + " radius");
+      for (const [x, y] of tri) {
+        assert.ok(x >= 0 && x <= 300 && y >= 0 && y <= paneHeight, `${name}: triangle vertex ${x},${y} outside`);
+      }
+      assert.ok(circle.x - circle.r >= 0 && circle.x + circle.r <= 300 &&
+        circle.y - circle.r >= 0 && circle.y + circle.r <= paneHeight,
+      `${name}: circle outside ${JSON.stringify(circle)}`);
+      const distance = pointTriangleDistance(circle.x, circle.y, tri);
+      assert.ok(distance > circle.r, `${name}: circle at ${circle.x},${circle.y} covers triangle (${distance} <= ${circle.r})`);
+      return circle;
+    };
+    const normal = check(9);
+    page.cards[0].click();
+    check(11);
+    page.cards[0].click();
+    page.tap(normal.x, normal.y);
+    assert.deepEqual(page.pressed(), ["1"], name + " tap selects the number");
+    page.tap(normal.x, normal.y);
+    assert.deepEqual(page.pressed(), [], name + " second tap clears");
+  }
+});
+
+test("early anchors at the same price keep their circles apart", () => {
+  const spots = [
+    {n: 1, shape: "bar", t: -HOUR, price: "150"},
+    {n: 2, shape: "bar", t: -HOUR, price: "150"},
+  ];
+  const page = run({tf: "1h", bars: bars(10), spots}, {height: 420, y: () => 200});
+  const apart = (radii) => {
+    const {circles} = marks(paint(page.made));
+    assert.equal(circles.length, 2);
+    assert.deepEqual(circles.map((circle) => circle.r).sort((a, b) => a - b), radii.slice().sort((a, b) => a - b));
+    for (const [i, circle] of circles.entries()) {
+      assert.ok(circle.x - circle.r >= 0 && circle.x + circle.r <= 300 &&
+        circle.y - circle.r >= 0 && circle.y + circle.r <= 400, "circle inside pane");
+      for (const other of circles.slice(i + 1)) {
+        assert.ok(Math.hypot(circle.x - other.x, circle.y - other.y) >= circle.r + other.r,
+          `circles overlap: ${JSON.stringify(circles)}`);
+      }
+    }
+  };
+  apart([9, 9]);
+  page.cards[0].click();
+  apart([9, 11]);
 });
