@@ -73,6 +73,14 @@ func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, hei
 		case "/quiz-probe.js":
 			w.Header().Set("Content-Type", "text/javascript")
 			_, _ = io.WriteString(w, script)
+		case "/quiz-probe-frame":
+			// A pending local request gives headless Chrome's compositor
+			// wall time even when --virtual-time-budget advances JS timers.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+				w.WriteHeader(http.StatusNoContent)
+			}
 		case "/quiz/9":
 			page := httptest.NewRecorder()
 			h.ServeHTTP(page, r)
@@ -106,6 +114,29 @@ const wait = () => new Promise((resolve) => setTimeout(resolve, 80));
 const one = (selector) => document.querySelector(selector);
 const all = (selector) => Array.from(document.querySelectorAll(selector));
 const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+// The chart creates price tags in its animation-frame callback. Wait for
+// the rendered tag while the local request bounds the wait in wall time.
+async function renderedPrice(axis, price) {
+  const find = () => Array.from(axis.querySelectorAll('.quiz-axis-tag'))
+    .find((tag) => tag.textContent.includes(price));
+  const existing = find();
+  if (existing) return existing;
+  const pending = new AbortController();
+  let observer;
+  try {
+    await Promise.race([
+      new Promise((resolve) => {
+        observer = new MutationObserver(() => { if (find()) resolve(); });
+        observer.observe(axis, {childList: true});
+      }),
+      fetch('/quiz-probe-frame', {signal: pending.signal}),
+    ]);
+    return find();
+  } finally {
+    observer.disconnect();
+    pending.abort();
+  }
+}
 let pageError;
 window.addEventListener('error', ({message}) => { pageError = message; });
 // layout is what every state of the page keeps.
@@ -169,10 +200,9 @@ for (const [input, value] of [[entry, '158500000'], [stop, '153500000'], [tp1, '
   input.value = value;
   input.dispatchEvent(new Event('input', {bubbles: true}));
 }
-await wait();
-layout();
 const axis = one('.quiz-axis-labels');
-const label = all('.quiz-axis-tag').find((el) => el.textContent.includes('158,500,000'));
+const label = await renderedPrice(axis, '158,500,000');
+layout();
 expect(label, 'nine-digit price absent');
 expect(label.scrollWidth <= label.clientWidth, 'nine-digit price clipped');
 const axisBox = axis.getBoundingClientRect();
