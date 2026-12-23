@@ -373,7 +373,7 @@ func TestQuizPageShowsAnswerKeysInKorean(t *testing.T) {
 		"yes_no":   rows("정답", "아니요"),
 		"choice":   rows("정답 · 2번", "공개 보기 나", "다른 보기", "1번 공개 보기 가 / 3번 공개 보기 다"),
 		"free":     rows("모범 답안", "secret 모범 답"),
-		"outcome":  rows("방향", "하락", "판정 가격", "진입 101.5 · 손절 103 · 목표 97", "먼저 닿는 곳", "공개 때 저장 봉으로 판정합니다."),
+		"outcome":  rows("방향", "하락", "판정 가격", "진입 101.5 · 손절 103 · 목표 97", "먼저 닿는 곳", "저장 봉을 읽을 수 없어 판정 결과를 확인할 수 없습니다."),
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("%s key is not %s", kind, want)
