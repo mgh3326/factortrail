@@ -475,3 +475,26 @@ func TestQuizQuestionState(t *testing.T) {
 	s.store.detail.RevealedAt = &quizUntil
 	check(true, true)
 }
+
+func TestQuizPageShowsPlanToleranceWhenSet(t *testing.T) {
+	const title = "<dt>자동 채점 허용 오차</dt>"
+	for _, tc := range []struct{ name, tolerance, want string }{
+		{"absent", "", ""},
+		{"empty", `,"tolerance_pct":{}`, ""},
+		{"same for all prices", `,"tolerance_pct":{"entry":"0.5","stop":"0.5","tp1":"0.5","tp2":"0.5"}`, "<dd>±0.5%</dd>"},
+		{"different per price", `,"tolerance_pct":{"entry":"0.5","stop":"2","tp1":"0.5","tp2":"1"}`, "<dd>진입가 ±0.5% · 손절가 ±2% · 1차 목표 ±0.5% · 2차 목표 ±1%</dd>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := revealed(quizAllKinds())
+			detail.Items[2].AnswerKey = json.RawMessage(`{"entry":"100","stop":"95","tp1":"110","tp2":"120","decision":"enter"` + tc.tolerance + "}")
+			body := quizPageBody(t, detail, nil)
+			if tc.want == "" {
+				if strings.Contains(body, title) {
+					t.Fatal("unexpected tolerance")
+				}
+			} else if !strings.Contains(body, title+tc.want) {
+				t.Errorf("answer key lacks %s", title+tc.want)
+			}
+		})
+	}
+}

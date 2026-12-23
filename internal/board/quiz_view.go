@@ -244,7 +244,10 @@ func quizKeyRows(item predictions.QuizItemView, mode string, hit predictions.Qui
 			add("다른 보기", strings.Join(others, " / "))
 		}
 	case predictions.QuizPlan:
-		var k quizPlanKey
+		var k struct {
+			quizPlanKey
+			TolerancePct map[string]string `json:"tolerance_pct"`
+		}
 		if json.Unmarshal(item.AnswerKey, &k) != nil {
 			break
 		}
@@ -257,6 +260,26 @@ func quizKeyRows(item predictions.QuizItemView, mode string, hit predictions.Qui
 		}
 		if r := k.reward(); r != "" {
 			add("손익비(R)", r)
+		}
+		fields := []string{"entry", "stop", "tp1"}
+		if k.TP2 != "" {
+			fields = append(fields, "tp2")
+		}
+		var tolerances []string
+		common := k.TolerancePct["entry"]
+		for _, field := range fields {
+			pct := k.TolerancePct[field]
+			if pct != common {
+				common = ""
+			}
+			if pct != "" {
+				tolerances = append(tolerances, quizFieldText[field]+" ±"+pct+"%")
+			}
+		}
+		if common != "" {
+			add("자동 채점 허용 오차", "±"+common+"%")
+		} else if len(tolerances) > 0 {
+			add("자동 채점 허용 오차", strings.Join(tolerances, " · "))
 		}
 	case predictions.QuizFree:
 		var k struct {
