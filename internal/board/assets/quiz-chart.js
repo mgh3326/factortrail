@@ -7,6 +7,7 @@
   'use strict';
   const KST = 9 * 3600;
   const VISIBLE_BARS = 120; // shown at first; older bars are a swipe away
+  const TEXT = '12px sans-serif'; // no chart text is smaller
   const BADGE = 9; // radius of a spot's number
   const DIM = 0.18;
   const LABEL_ROW = 15; // between two rows of evidence labels
@@ -143,7 +144,7 @@
       ctx.lineTo(view.width, entry);
       ctx.stroke();
       const name = plans.length > 1 ? '문항 ' + plan.item + ' · ' : '';
-      ctx.font = '11px sans-serif';
+      ctx.font = TEXT;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       // The outline keeps a label readable over the bars.
@@ -226,8 +227,8 @@
       const label = labels.get(s.n);
       if (!label) continue;
       ctx.save();
-      ctx.font = 'bold 11px sans-serif';
-      const wanted = ctx.measureText?.(label)?.width || label.length * 11;
+      ctx.font = 'bold ' + TEXT;
+      const wanted = ctx.measureText?.(label)?.width || label.length * 12;
       const at = placeLabel(s.badge, wanted, pane, taken);
       if (at) {
         // A label off its number's row names the number.
@@ -264,7 +265,7 @@
       ctx.arc(s.badge.x, s.badge.y, s.n === selected ? BADGE + 2 : BADGE, 0, 2 * Math.PI);
       ctx.fill();
       ctx.fillStyle = c.panel;
-      ctx.font = 'bold 11px sans-serif';
+      ctx.font = 'bold ' + TEXT;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(s.n), s.badge.x, s.badge.y + 0.5);
@@ -287,7 +288,7 @@
     ctx.moveTo(left, 0);
     ctx.lineTo(left, view.height);
     ctx.stroke();
-    ctx.font = '11px sans-serif';
+    ctx.font = TEXT;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
     ctx.fillText('문제 시점', left - 4, 4);
@@ -306,7 +307,7 @@
     ctx.strokeStyle = c.muted;
     ctx.fillStyle = c.ink;
     ctx.setLineDash([3, 4]);
-    ctx.font = '11px sans-serif';
+    ctx.font = TEXT;
     ctx.textAlign = 'right';
     for (const price of focus.prices || []) {
       const y = view.y(Number(price));
@@ -357,7 +358,7 @@
 
     const chart = LW.createChart(holder, {
       width: holder.clientWidth, height: holder.clientHeight,
-      layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize: 11, attributionLogo: false },
+      layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize: phone ? 12 : 13, attributionLogo: false },
       grid: { vertLines: { color: alpha(c.border, 0.5) }, horzLines: { color: alpha(c.border, 0.5) } },
       rightPriceScale: { borderColor: c.border },
       timeScale: {

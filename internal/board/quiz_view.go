@@ -54,25 +54,28 @@ func quizText(table map[string]string, key string) string {
 	return key
 }
 
-// quizCard explains one numbered spot.
+// quizCard is one numbered spot: its evidence bar in words.
 type quizCard struct {
-	N                           int
-	Concept, Label, Explanation string
+	N, Item        int
+	Concept, Label string
+	Bar            string // the bar's KST time and price, without a repeat of Label
 }
 
 // quizRow is one line of a readable answer key.
 type quizRow struct{ Name, Value string }
 
-// quizKeyView is one revealed item. Evidence stays as stored, collapsed.
+// quizKeyView is one revealed item.
 type quizKeyView struct {
 	Seq                        int
 	Concept, Kind, Explanation string
 	Focus                      string // the public range and reference prices
 	Rows                       []quizRow
-	Evidence                   json.RawMessage
 	// Mine is the operator's answer in Korean lines; Grade is nil without one.
-	Mine  []quizRow
-	Grade *quizGradeView
+	Mine   []quizRow
+	Grade  *quizGradeView
+	Mark   quizMark
+	Spots  []quizCard
+	WhatIf *quizWhatIf
 }
 
 func quizPrice(value string) string { return grouped(trimDecimal(value)) }
@@ -111,13 +114,21 @@ func quizCards(items []predictions.QuizItemView) []quizCard {
 	var cards []quizCard
 	for _, item := range items {
 		for _, a := range quizAnchors(item.Evidence) {
-			card := quizCard{N: len(cards) + 1, Concept: quizText(quizConceptText, item.Concept), Label: a.Label}
+			card := quizCard{N: len(cards) + 1, Item: item.Seq, Concept: quizText(quizConceptText, item.Concept), Label: a.Label}
+			var bar []string
 			if card.Label == "" {
 				card.Label = "근거 봉 " + quizBarTime(a.BarOpenAt)
+			} else {
+				bar = append(bar, quizBarTime(a.BarOpenAt))
 			}
-			if item.Explanation != nil {
-				card.Explanation = *item.Explanation
+			if price := a.Price; price != "" {
+				price = quizPrice(price)
+				if a.PriceHigh != "" {
+					price += " ~ " + quizPrice(a.PriceHigh)
+				}
+				bar = append(bar, price)
 			}
+			card.Bar = strings.Join(bar, " · ")
 			cards = append(cards, card)
 		}
 	}
@@ -126,9 +137,15 @@ func quizCards(items []predictions.QuizItemView) []quizCard {
 
 func quizKeys(items []predictions.QuizItemView) []quizKeyView {
 	out := make([]quizKeyView, 0, len(items))
+	cards := quizCards(items)
 	for _, item := range items {
 		v := quizKeyView{Seq: item.Seq, Concept: quizText(quizConceptText, item.Concept), Kind: quizText(quizKindText, item.Kind),
-			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item), Evidence: item.Evidence}
+			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item), Mark: quizMarkOf(item)}
+		for _, card := range cards {
+			if card.Item == item.Seq {
+				v.Spots = append(v.Spots, card)
+			}
+		}
 		if item.Explanation != nil {
 			v.Explanation = *item.Explanation
 		}

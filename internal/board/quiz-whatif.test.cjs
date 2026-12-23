@@ -299,7 +299,7 @@ test("choosing prices updates R, the bar, the verdict, the warning and the chart
   const page = run([seed()]);
   const p = page.panel();
   assert.equal(p.root.hidden, false);
-  assert.equal(p.text("entry").value, "2200.5");
+  assert.equal(p.text("entry").value, "2,200.5"); // shown with separators
   assert.equal(p.verdict(), "손절가를 정하세요.");
   assert.deepEqual(page.boxes().rects, []);
   assert.equal(p.answer().disabled, true);
@@ -328,7 +328,7 @@ test("choosing prices updates R, the bar, the verdict, the warning and the chart
   const slider = p.slider("stop");
   assert.ok(Number(slider.min) < 2070 && Number(slider.max) > 2300 && slider.step === "0.01", slider.min + " " + slider.max);
   p.slide("stop", "2150.5");
-  assert.equal(p.text("stop").value, "2150.5");
+  assert.equal(p.text("stop").value, "2,150.5");
   assert.equal(p.verdict(), "R 1.19 · 건너뛰기 · 2차 R 5.99");
   assert.equal(p.warning(), "손절이 기준 자리가 아님");
   assert.deepEqual(page.boxes().rects[0], [199.5, 50]);
@@ -448,7 +448,7 @@ test("slider input at the maximum holds every slider's range until change", () =
     slider.value = slider.max;
     slider.fire("input");
     assert.deepEqual(sliderRanges(p), before, "input " + (i + 1));
-    assert.equal(Number(p.text("stop").value), Number(slider.value), "input " + (i + 1));
+    assert.equal(Number(p.text("stop").value.replace(/,/g, "")), Number(slider.value), "input " + (i + 1));
   }
   const value = p.text("stop").value;
   slider.fire("change");
@@ -466,7 +466,7 @@ test("slider input at the minimum holds every slider's range until change", () =
     slider.value = slider.min;
     slider.fire("input");
     assert.deepEqual(sliderRanges(p), before, "input " + (i + 1));
-    assert.equal(Number(p.text("stop").value), Number(slider.value), "input " + (i + 1));
+    assert.equal(Number(p.text("stop").value.replace(/,/g, "")), Number(slider.value), "input " + (i + 1));
   }
   const value = p.text("stop").value;
   slider.fire("change");

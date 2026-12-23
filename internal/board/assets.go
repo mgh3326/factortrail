@@ -11,6 +11,7 @@ import (
 // adds the content hash as ?v=, so a changed file gets a new URL.
 var assetTypes = map[string]string{
 	"app.css":               "text/css; charset=utf-8",
+	"quiz.css":              "text/css; charset=utf-8",
 	"run-notice.js":         "text/javascript; charset=utf-8",
 	"latest-refresh.js":     "text/javascript; charset=utf-8",
 	"kr-research.js":        "text/javascript; charset=utf-8",
