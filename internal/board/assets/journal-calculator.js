@@ -56,7 +56,7 @@ if (sizingForm && typeof fetch === "function") {
       });
       const page = await response.json();
       if (pending !== request) return;
-      showPause(page.Pause);
+      if (!page.StreakError) showPause(page.Pause);
       streak.textContent = page.Streak >= 2
         ? "연패 " + page.Streak + "회: 기본 비중의 절반 권장"
         : page.StreakError;

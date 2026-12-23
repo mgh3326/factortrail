@@ -42,14 +42,15 @@ function page() {
     FormData: class { constructor() { return []; } },
     AbortController: class { constructor() { this.signal = {}; } abort() {} },
     fetch: async () => {
-      const body = queue.shift();
-      return {ok: true, async json() { return body; }};
+      const response = queue.shift();
+      return {ok: response.ok, async json() { return response.body; }};
     },
   });
   return {
     pause,
-    calculate: async (body) => {
-      queue.push({Streak: 0, Result: {Loss: "100", Average: "1", TargetR: [], Warn: false, RiskWarning: ""}, ...body});
+    streak: nodes["journal-streak"],
+    calculate: async (body, ok = true) => {
+      queue.push({ok, body: {Streak: 0, Result: {Loss: "100", Average: "1", TargetR: [], Warn: false, RiskWarning: ""}, ...body}});
       listeners.submit[0]({preventDefault() {}});
       await new Promise((resolve) => setImmediate(resolve));
     },
@@ -69,4 +70,22 @@ test("the calculator replaces, changes and removes the pause banner from its JSO
 
   await p.calculate({Pause: []});
   assert.equal(p.pause.children.length, 0, "a cleared pause must remove the banner without a reload");
+});
+
+test("a streak read error keeps the existing pause banner and displays its error", async () => {
+  const p = page();
+  await p.calculate({Pause: ["추격 진입"]});
+  const notice = p.pause.children[0];
+
+  await p.calculate({StreakError: "연패 기록을 불러오지 못했습니다.", Pause: null}, false);
+  assert.equal(p.pause.children.length, 1);
+  assert.equal(p.pause.children[0], notice);
+  assert.equal(p.streak.textContent, "연패 기록을 불러오지 못했습니다.");
+});
+
+test("a successful response without a pause removes the old notice", async () => {
+  const p = page();
+  await p.calculate({Pause: ["추격 진입"]});
+  await p.calculate({StreakError: "", Pause: []});
+  assert.equal(p.pause.children.length, 0);
 });

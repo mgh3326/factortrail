@@ -534,6 +534,54 @@ func TestJournalDetailEditReviewAndPreview(t *testing.T) {
 	}
 }
 
+func TestJournalCurrencyOptionIsRetainedForEdit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		currency string
+		want     string
+	}{
+		{name: "unlisted currency", currency: "TUSD", want: `<option value="TUSD" selected>TUSD</option>`},
+		{name: "listed currency", currency: "USDT", want: `<option value="USDT" selected>USDT</option>`},
+		{name: "empty currency", currency: "", want: `<option value="" selected>선택</option>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := handlerJournalEntry(7, "SYNTH")
+			entry.Currency = tc.currency
+			mem := newMemJournal(entry)
+			mem.addSeedTag("owner@example.com", "my setup", false)
+			h := journalHandlerFor(t, mem)
+			body := request(t, h, http.MethodGet, "/journal/7", false, http.StatusOK)
+			requireText(t, body, tc.want)
+			selectStart := strings.Index(body, `<select name="currency"`)
+			if selectStart < 0 {
+				t.Fatal("currency select not rendered")
+			}
+			selectEnd := strings.Index(body[selectStart:], `</select>`)
+			if selectEnd < 0 {
+				t.Fatal("currency select did not close")
+			}
+			optionCount := strings.Count(body[selectStart:selectStart+selectEnd], "<option")
+			wantOptionCount := len(rrCurrencies) + 1
+			if tc.currency == "TUSD" {
+				wantOptionCount++
+			}
+			if optionCount != wantOptionCount {
+				t.Fatalf("currency options = %d, want %d", optionCount, wantOptionCount)
+			}
+			if tc.currency == "TUSD" {
+				rejectText(t, body, `<option value="TUSD">TUSD</option>`)
+				edit := validJournalPostForm()
+				edit.Set("base_version", "1")
+				edit.Set("currency", "TUSD")
+				rec := journalPost(t, h, "/journal/7", edit, "http://example.com")
+				if rec.Code != http.StatusSeeOther || mem.entries[7].Currency != "TUSD" {
+					t.Fatalf("edit currency = status %d, entry %+v: %.600s", rec.Code, mem.entries[7], rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
 const journalBrowserProbe = `
 const report = (message) => { document.documentElement.dataset.journalProbe = message; };
 window.addEventListener('error', ({message}) => report(message));

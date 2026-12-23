@@ -618,6 +618,10 @@ type journalFormView struct {
 }
 
 func buildJournalFormView(action, submit string, entry predictions.TradeJournalEntry, in journalFormInput, tags []predictions.TradeJournalTag) journalFormView {
+	currencies := rrCurrencies
+	if entry.Currency != "" && !slices.Contains(rrCurrencies, entry.Currency) {
+		currencies = append(append([]string(nil), rrCurrencies...), entry.Currency)
+	}
 	form := journalFormView{
 		Action: action, SubmitLabel: submit, Entry: entry, OpenedText: in.OpenedText, ClosedText: in.ClosedText,
 		Markets:      journalOptions(predictions.TradeJournalMarkets, label, entry.Market, "선택"),
@@ -625,7 +629,7 @@ func buildJournalFormView(action, submit string, entry predictions.TradeJournalE
 		Styles:       journalOptions(predictions.TradeJournalStyles, journalLabelLookup(journalStyleLabels), entry.Style, "선택"),
 		Emotions:     journalOptions(predictions.TradeJournalEmotions, journalLabelLookup(journalEmotionLabels), entry.Emotion, "선택"),
 		ReviewStates: journalOptions(predictions.TradeJournalReviewStates, journalLabelLookup(journalReviewStateLabels), entry.ReviewState, "선택"),
-		Currencies:   journalOptions(rrCurrencies, func(value string) string { return value }, entry.Currency, "선택"),
+		Currencies:   journalOptions(currencies, func(value string) string { return value }, entry.Currency, "선택"),
 		TagChoices:   journalTagChoices(entry.SetupTags, tags),
 		Regimes:      journalRegimeOptions(predictions.TradeJournalRegimeOrUnknown(entry.Regime)),
 		Risk:         journalRiskRows(entry.Market, entry.Side, entry.EntryPrice, entry.InitialStop, in.Targets[:]),
