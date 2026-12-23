@@ -211,14 +211,16 @@ test("numbers on the same place move apart", () => {
   assert.ok(Math.abs(xs[1] - xs[0]) >= 18 && Math.abs(xs[2] - xs[1]) >= 18, String(xs));
 });
 
-test("a zone older than the first bar spans the chart from the left", () => {
-  const {quiz} = run(revealed);
-  const view = {x: () => null, y: (p) => 400 - p, width: 300, height: 400, half: 5};
-  const [zone, ...rest] = quiz.shapesOf([
-    {n: 1, shape: "zone", t: -HOUR, price: "1", high: "2"}, {n: 2, shape: "bar", t: -HOUR},
-  ], revealed.bars, view);
-  assert.equal(zone.left, -5);
-  assert.equal(rest.length, 0);
+test("anchors older than the first bar keep their number and a mark at the left edge", () => {
+  const spots = [
+    {n: 1, shape: "zone", t: -HOUR, price: "95", high: "105"},
+    {n: 2, shape: "bar", t: -HOUR, price: "85"},
+  ];
+  const page = run({...revealed, spots});
+  const ops = paint(page.made);
+  assert.ok(has(ops, "strokeRect", -10, 190, 310, 20), "zone reaches the left edge");
+  assert.ok(has(ops, "moveTo", 10, 225), "bar mark stands at the left edge");
+  assert.ok(page.axis.children.some((tag) => tag.textContent === "1") && number(ops, 2), "both marks retain their number");
 });
 
 test("the newest bars show at first, and back to the earliest spot after the reveal", () => {
@@ -516,5 +518,41 @@ test("eight reference prices at an edge all stay inside the folded phone pane", 
       }
       assert.deepEqual(labels.map((l) => l.name.replace(/^[↑↓] 기준가 /, "").replaceAll(",", "")).sort(), [...prices].sort(), label);
     }
+  }
+});
+
+test("a moved evidence label reserves space for its number prefix", () => {
+  const candles = bars(8);
+  candles[4].l = "75";
+  const spots = [
+    {n: 1, item: 1, shape: "bar", t: HOUR, label: "abc"},
+    {n: 2, item: 1, shape: "bar", t: 3 * HOUR, label: ""},
+    {n: 3, item: 1, shape: "bar", t: 4 * HOUR, label: ""},
+  ];
+  const page = run({tf: "1h", bars: candles, spots, items: [{seq: 1}]});
+  page.buttons[0].click();
+  const ops = paint(page.made, {measure: (text) => text.length * 11});
+  const {numbers, labels} = boxes(ops);
+  const moved = labels.find((label) => label.name === "1. abc");
+  assert.ok(moved, "label moves to another row and names its number");
+  for (const number of numbers) {
+    assert.ok(!covers(moved, number), "the prefixed label covers " + number.name);
+  }
+  for (const op of ["strokeText", "fillText"]) {
+    const {args} = ops.find((entry) => entry.op === op && entry.args[0] === moved.name);
+    assert.equal(args[3], moved.name.length * 11, op + " must use the reserved width");
+  }
+});
+
+test("an old priced bar mark remains inside the pane when its price is offscreen", () => {
+  for (const price of ["250", "1"]) {
+    const spots = [{n: 1, shape: "bar", t: -HOUR, price}];
+    const page = run({...revealed, cutoff_t: 0, plans: [], spots});
+    const ops = paint(page.made);
+    const vertices = ops.filter((op) => ["moveTo", "lineTo"].includes(op.op));
+    assert.equal(vertices.length, 3, "one triangle");
+    assert.ok(vertices.every(({args: [x, y]}) => x >= 0 && x <= 20 && y >= 0 && y <= 400),
+      "the whole triangle is visible at the left edge for price " + price);
+    assert.ok(number(ops, 1));
   }
 });

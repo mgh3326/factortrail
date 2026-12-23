@@ -134,12 +134,13 @@ func quizCards(items []predictions.QuizItemView) []quizCard {
 	return cards
 }
 
-func quizKeys(items []predictions.QuizItemView) []quizKeyView {
+func quizKeys(view predictions.QuizView) []quizKeyView {
+	items := view.Items
 	out := make([]quizKeyView, 0, len(items))
 	cards := quizCards(items)
 	for _, item := range items {
 		v := quizKeyView{Seq: item.Seq, Concept: quizText(quizConceptText, item.Concept), Kind: quizText(quizKindText, item.Kind),
-			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item), Mark: quizMarkOf(item)}
+			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item, view.Mode), Mark: quizMarkOf(item)}
 		for _, card := range cards {
 			if card.Item == item.Seq {
 				v.Spots = append(v.Spots, card)
@@ -157,7 +158,7 @@ func quizKeys(items []predictions.QuizItemView) []quizKeyView {
 }
 
 // quizKeyRows reads an item's answer key as Korean lines.
-func quizKeyRows(item predictions.QuizItemView) []quizRow {
+func quizKeyRows(item predictions.QuizItemView, mode string) []quizRow {
 	var rows []quizRow
 	add := func(name, value string) { rows = append(rows, quizRow{name, value}) }
 	switch item.Kind {
@@ -243,7 +244,10 @@ func quizKeyRows(item predictions.QuizItemView) []quizRow {
 			add("다른 보기", strings.Join(others, " / "))
 		}
 	case predictions.QuizPlan:
-		var k quizPlanKey
+		var k struct {
+			quizPlanKey
+			TolerancePct map[string]string `json:"tolerance_pct"`
+		}
 		if json.Unmarshal(item.AnswerKey, &k) != nil {
 			break
 		}
@@ -256,6 +260,26 @@ func quizKeyRows(item predictions.QuizItemView) []quizRow {
 		}
 		if r := k.reward(); r != "" {
 			add("손익비(R)", r)
+		}
+		fields := []string{"entry", "stop", "tp1"}
+		if k.TP2 != "" {
+			fields = append(fields, "tp2")
+		}
+		var tolerances []string
+		common := k.TolerancePct["entry"]
+		for _, field := range fields {
+			pct := k.TolerancePct[field]
+			if pct != common {
+				common = ""
+			}
+			if pct != "" {
+				tolerances = append(tolerances, quizFieldText[field]+" ±"+pct+"%")
+			}
+		}
+		if common != "" {
+			add("자동 채점 허용 오차", "±"+common+"%")
+		} else if len(tolerances) > 0 {
+			add("자동 채점 허용 오차", strings.Join(tolerances, " · "))
 		}
 	case predictions.QuizFree:
 		var k struct {
@@ -284,17 +308,37 @@ func quizKeyRows(item predictions.QuizItemView) []quizRow {
 		if k.FirstHit != "" {
 			add("먼저 닿는 곳", quizText(quizFirstHitText, k.FirstHit))
 		}
-		var levels struct {
-			Entry  string `json:"entry"`
-			Stop   string `json:"stop"`
-			Target string `json:"target"`
-		}
-		if len(item.FirstHit) != 0 && json.Unmarshal(item.FirstHit, &levels) == nil {
+		var levels predictions.QuizFirstHitLevels
+		if len(item.FirstHit) != 0 && json.Unmarshal(item.FirstHit, &levels) == nil && levels.Entry != "" {
 			add("판정 가격", "진입 "+quizPrice(levels.Entry)+" · 손절 "+quizPrice(levels.Stop)+" · 목표 "+quizPrice(levels.Target))
-			if k.FirstHit == "" {
-				add("먼저 닿는 곳", "공개 때 저장 봉으로 판정합니다.")
-			}
+			add("먼저 닿는 곳", quizFirstHitGradeText(item, mode))
 		}
 	}
 	return rows
+}
+
+// quizFirstHitGradeText uses the automatic grade written at reveal. Later
+// answers and manually entered grades do not establish a reveal decision.
+func quizFirstHitGradeText(item predictions.QuizItemView, mode string) string {
+	if mode == predictions.QuizLive {
+		return "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다."
+	}
+	for _, answer := range item.Answers {
+		if answer.AfterReveal {
+			continue
+		}
+		for _, grade := range answer.Grades {
+			if grade.Grader != predictions.GraderAuto {
+				continue
+			}
+			if grade.Result == predictions.ResultUngraded {
+				if grade.Reason != nil && *grade.Reason != "" {
+					return *grade.Reason
+				}
+				return "공개 때 먼저 닿은 쪽을 판정하지 못했습니다."
+			}
+			return "먼저 닿은 쪽은 공개 때 채점에 반영했습니다."
+		}
+	}
+	return "공개 때 저장한 판정이 없습니다."
 }

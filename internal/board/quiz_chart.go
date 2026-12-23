@@ -334,9 +334,23 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 		items = append(items, out)
 	}
+	// Start with the revealed outcome and leave at least half the remaining
+	// page budget for history, even if the outcome provider stalls.
+	var after []jBar
+	var afterFailed bool
+	if r.Until.After(cut) {
+		deadline, _ := ctx.Deadline()
+		outcomeCtx, cancelOutcome := context.WithTimeout(ctx, time.Until(deadline)/2)
+		after, afterFailed = readQuizSlots(outcomeCtx, s.quizBars, r.Series, step, cut, r.Until)
+		cancelOutcome()
+	}
 	slots, failed := readQuizSlots(ctx, s.quizBars, r.Series, step, from, cut)
-	for more := 0; more < 3 && !failed && quizTraded(slots) < quizMinBars; more++ {
+	historyLimit := cut.Add(-quizMaxHistory * step)
+	for more := 0; more < 3 && !failed && from.After(historyLimit) && quizTraded(slots) < quizMinBars; more++ {
 		earlier := from.Add(-time.Duration(quizBaseHistory(view.TF)) * step)
+		if earlier.Before(historyLimit) {
+			earlier = historyLimit
+		}
 		older, olderFailed := readQuizSlots(ctx, s.quizBars, r.Series, step, earlier, from)
 		slots, from, failed = append(older, slots...), earlier, olderFailed
 	}
@@ -346,10 +360,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	if r.afterCapped {
 		notes = append(notes, "문제 시점 뒤 봉은 "+strconv.Itoa(quizMaxAfter)+"개까지만 표시합니다.")
 	}
-	if r.Until.After(cut) {
-		after, afterFailed := readQuizSlots(ctx, s.quizBars, r.Series, step, cut, r.Until)
-		slots, failed = append(slots, after...), failed || afterFailed
-	}
+	slots, failed = append(slots, after...), failed || afterFailed
 
 	// Keep slots before the first stored bar only as far back as a focus or anchor needs them.
 	first := slices.IndexFunc(slots, func(b jBar) bool { return b.S == "ok" })
@@ -381,6 +392,9 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			notes = append(notes, "문제 시점 뒤 저장 봉이 아직 없습니다.")
 		}
 		chart.Spots = quizSpots(view.Items, step)
+		if slices.ContainsFunc(chart.Spots, func(spot quizSpot) bool { return spot.T < slots[0].T }) {
+			notes = append(notes, "차트 범위보다 앞선 근거입니다")
+		}
 		chart.Plans = quizPlans(view.Items, slots, before)
 		for _, form := range quizForms(view.Items) {
 			if form.Kind == predictions.QuizPlan && form.Saved {
@@ -598,10 +612,10 @@ func quizSpots(items []predictions.QuizItemView, step time.Duration) []quizSpot 
 		for _, a := range quizAnchors(item.Evidence) {
 			spot := quizSpot{N: len(spots) + 1, Item: item.Seq, Shape: "bar", Kind: a.Kind,
 				T: a.BarOpenAt.UTC().Truncate(step).Unix(), Price: a.Price}
-			switch a.Kind {
-			case "zone":
+			switch {
+			case a.PriceHigh != "", a.Kind == "zone":
 				spot.Shape, spot.High = "zone", a.PriceHigh
-			case "level", "entry", "stop", "target":
+			case a.Kind == "level", a.Kind == "entry", a.Kind == "stop", a.Kind == "target":
 				spot.Shape = "line"
 			}
 			spots = append(spots, spot)

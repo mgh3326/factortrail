@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -372,7 +373,7 @@ func TestQuizPageShowsAnswerKeysInKorean(t *testing.T) {
 		"yes_no":   rows("정답", "아니요"),
 		"choice":   rows("정답 · 2번", "공개 보기 나", "다른 보기", "1번 공개 보기 가 / 3번 공개 보기 다"),
 		"free":     rows("모범 답안", "secret 모범 답"),
-		"outcome":  rows("방향", "하락", "판정 가격", "진입 101.5 · 손절 103 · 목표 97", "먼저 닿는 곳", "공개 때 저장 봉으로 판정합니다."),
+		"outcome":  rows("방향", "하락", "판정 가격", "진입 101.5 · 손절 103 · 목표 97", "먼저 닿는 곳", "공개 때 저장한 판정이 없습니다."),
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("%s key is not %s", kind, want)
@@ -989,5 +990,140 @@ func TestQuizChartRangeTwelveHoursUsesFourHourSource(t *testing.T) {
 	r, ok := QuizChartRangeFor(detail.View(), quizUntil)
 	if !ok || r.SourceStep != 4*time.Hour {
 		t.Fatalf("12h range = %+v, %v", r, ok)
+	}
+}
+
+func TestQuizSpotsPriceHighDefinesZone(t *testing.T) {
+	for _, tc := range []struct{ kind, fallback string }{
+		{"level", "line"}, {"entry", "line"}, {"", "bar"},
+	} {
+		t.Run(tc.fallback+"_"+tc.kind, func(t *testing.T) {
+			items := []predictions.QuizItemView{{Seq: 1, Evidence: json.RawMessage(fmt.Sprintf(
+				`{"anchors":[{"kind":%q,"price":"95","price_high":"105"},{"kind":%q,"price":"95"}]}`, tc.kind, tc.kind))}}
+			spots := quizSpots(items, time.Hour)
+			if len(spots) != 2 || spots[0].Shape != "zone" || spots[0].Price != "95" || spots[0].High != "105" ||
+				spots[1].Shape != tc.fallback || spots[1].Price != "95" || spots[1].High != "" {
+				t.Fatalf("spots = %+v", spots)
+			}
+		})
+	}
+}
+
+func TestQuizPagePromisesFirstHitOnlyWhenRevealReadsBars(t *testing.T) {
+	const promise = "공개 때 저장 봉으로 판정합니다."
+	for _, tc := range []struct {
+		name, mode string
+		window     time.Duration
+		want       bool
+	}{
+		{"resolved", predictions.QuizResolved, 2 * time.Hour, true},
+		{"zero whole bars", predictions.QuizResolved, 0, false},
+		{"live", predictions.QuizLive, 2 * time.Hour, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := quizAllKinds()
+			detail.Question.Mode = tc.mode
+			detail.Question.OutcomeUntil = quizCutoff.Add(tc.window)
+			body := quizPageBody(t, detail, nil)
+			if strings.Contains(body, promise) != tc.want {
+				t.Errorf("page shows the reveal promise = %v, want %v", !tc.want, tc.want)
+			}
+		})
+	}
+}
+
+type quizHistoryExhaustsBudget struct {
+	source chartapi.Source
+	cancel context.CancelFunc
+}
+
+func (f quizHistoryExhaustsBudget) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	if q.From.Before(quizCutoff) {
+		// End the request's shared budget as soon as the history begins.
+		f.cancel()
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return chartapi.Response{}, err
+	}
+	return f.source.Bars(ctx, q)
+}
+
+func TestQuizChartKeepsOutcomeWhenHistoryExhaustsBudget(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := server{quizBars: quizHistoryExhaustsBudget{source: &quizBarSource{}, cancel: cancel}}
+	view := revealed(quizAllKinds()).View()
+	chart, notes := s.quizChartFor(ctx, view, quizUntil)
+	if chart == nil || chart.Cutoff != quizCutoff.Unix() {
+		t.Fatalf("missing outcome chart: %v", notes)
+	}
+	count := 0
+	for _, bar := range chart.Bars {
+		if bar.T < chart.Cutoff {
+			continue
+		}
+		if bar.S != "ok" {
+			t.Fatalf("outcome bar = %+v", bar)
+		}
+		count++
+	}
+	if want := int(quizUntil.Sub(quizCutoff) / time.Hour); count != want {
+		t.Fatalf("got %d outcome bars, want %d", count, want)
+	}
+}
+
+func TestQuizPageShowsEvidenceBeforeHistoryCap(t *testing.T) {
+	detail := revealed(quizAllKinds())
+	cutoff := quizCutoff.Truncate(24 * time.Hour)
+	detail.Question.TF = "1d"
+	detail.Question.CutoffAt, detail.Question.OutcomeUntil = cutoff, cutoff
+	first := cutoff.Add(-quizMaxHistory * 24 * time.Hour)
+	old := first.Add(-24 * time.Hour)
+	detail.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + old.Format(time.RFC3339) + `","label":"오래된 근거"}]}`)
+	src := &quizBarSource{}
+	body := quizPageBody(t, detail, src)
+	chart := quizSeed(t, body)
+	if len(chart.Spots) == 0 || chart.Spots[0].N != 1 || chart.Spots[0].T != old.Unix() {
+		t.Fatalf("old anchor lost its time or number: %+v", chart.Spots)
+	}
+	if !strings.Contains(body, `data-spot="1"`) || !slices.Contains(quizNotes(body), "차트 범위보다 앞선 근거입니다") {
+		t.Error("old anchor lacks its numbered card or chart notice")
+	}
+	for _, query := range src.queries {
+		if query.From.Before(first) {
+			t.Errorf("read before the history cap: %v", query.From)
+		}
+	}
+}
+
+type quizOutcomeExhaustsBudget struct {
+	chartapi.Source
+	cutoff time.Time
+}
+
+func (f quizOutcomeExhaustsBudget) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	if !q.From.Before(f.cutoff) {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return chartapi.Response{}, err
+	}
+	return f.Source.Bars(ctx, q)
+}
+
+func TestQuizChartKeepsHistoryWhenOutcomeTimesOut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	detail := revealed(quizAllKinds())
+	cutoff := quizCutoff.Truncate(24 * time.Hour)
+	detail.Question.TF, detail.Question.CutoffAt = "1d", cutoff
+	detail.Question.OutcomeUntil = cutoff.Add(24 * time.Hour)
+	src := quizOutcomeExhaustsBudget{Source: &quizBarSource{}, cutoff: cutoff}
+	chart, notes := (server{quizBars: src}).quizChartFor(ctx, detail.View(), detail.Question.OutcomeUntil)
+	if chart == nil || !slices.ContainsFunc(chart.Bars, func(bar jBar) bool {
+		return bar.T == cutoff.Add(-24*time.Hour).Unix() && bar.S == "ok"
+	}) {
+		t.Fatalf("the latest history bar disappeared after the outcome read timed out: %v", notes)
 	}
 }

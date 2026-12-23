@@ -208,7 +208,7 @@
       {{else if eq .Kind "free"}}
         <label class="quiz-field">서술 <textarea name="text" maxlength="1300">{{.AnswerText}}</textarea></label>
       {{else if eq .Kind "outcome_guess"}}
-        {{with .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{end}}
+        {{with .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{if $.FirstHitAtReveal}}<p>공개 때 저장 봉으로 판정합니다.</p>{{end}}{{end}}
         <p>방향</p>
         {{range .Values}}<label class="quiz-option"><input type="radio" name="direction" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
         {{with .FirstHits}}<p>먼저 닿는 곳</p>

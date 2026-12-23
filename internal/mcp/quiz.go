@@ -306,6 +306,10 @@ func registerQuizReveal(s *gmcp.Server, store QuizStore, retro GetBarsReader, ch
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizIDIn) (*gmcp.CallToolResult, any, error) {
 		detail, revealedNow, err := RevealQuiz(ctx, store, retro, chart, klines, in.QuestionID)
 		if err != nil {
+			var missing *predictions.MissingQuizBarReaderError
+			if errors.As(err, &missing) {
+				return nil, nil, toolErr(codeNotConfigured, missing.Error())
+			}
 			return nil, nil, writeUnsaved(quizStoreError(err), "quiz_get")
 		}
 		out := quizRevealOut{AlreadyRevealed: !revealedNow, Warnings: []string{}, Question: detail.View()}

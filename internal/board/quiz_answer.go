@@ -370,9 +370,12 @@ func (s server) quizRevealAct(w http.ResponseWriter, r *http.Request) {
 	}
 	// A closed tab must not cancel a reveal the operator has confirmed.
 	_, _, err = reveal(context.WithoutCancel(r.Context()), id)
+	var missing *predictions.MissingQuizBarReaderError
 	switch {
 	case errors.Is(err, predictions.ErrQuizNotFound):
 		http.NotFound(w, r)
+	case errors.As(err, &missing):
+		http.Error(w, fmt.Sprintf("문제를 공개하지 못했습니다. %s 봉을 읽으려면 %s reader를 설정하세요.", missing.Exchange, missing.Reader()), http.StatusServiceUnavailable)
 	case err != nil:
 		http.Error(w, "문제를 공개하지 못했습니다. 잠시 뒤 문제 화면에서 다시 시도하세요.", http.StatusServiceUnavailable)
 	default:

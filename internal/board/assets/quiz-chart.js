@@ -39,11 +39,12 @@
     return best;
   }
 
-  // spotX is where a spot stands, or null when it has no place on the data. A
-  // zone or line that starts before the first bar spans the whole chart.
+  // A mark before the first slot stays at the left edge. A zone or line
+  // starting there still spans the whole chart.
+  const beforeChart = (spot, bars) => spot.t < bars[0]?.t;
   function spotX(spot, bars, view) {
-    const x = view.x(spot.t);
-    return x == null && spot.shape !== 'bar' && bars.length && spot.t < bars[0].t ? 0 : x;
+    if (beforeChart(spot, bars)) return spot.shape === 'bar' ? view.half : 0;
+    return view.x(spot.t);
   }
 
   // shapesOf places every spot on the screen. view gives the chart's
@@ -77,10 +78,15 @@
         shape.above = price != null && high != null && low != null && price - high < low - price;
         const tip = shape.above ? high : low;
         shape.y = tip != null ? tip + (shape.above ? -8 : 8) : (price ?? view.height - 24);
+        if (beforeChart(spot, bars)) {
+          // Leave room for the triangle when its price is outside the pane.
+          const margin = Math.min(7, view.height / 2);
+          shape.y = Math.max(margin, Math.min(view.height - margin, shape.y));
+        }
         shape.price = price;
         badge = { x, y: shape.y + (shape.above ? -14 : 14) };
       }
-      if (spot.price && !spot.marked) badge = null;
+      if (spot.price && !spot.marked && !(spot.shape === 'bar' && beforeChart(spot, bars))) badge = null;
       if (badge && badge.x < -BADGE && spot.shape === 'bar') badge = null; // panned away
       if (badge) {
         badge.x = Math.min(Math.max(badge.x, BADGE + 1), view.width - BADGE - 1);
@@ -182,9 +188,10 @@
 
   // placeLabel finds room for a label beside its number, on its row or a near
   // one, that covers no number and no other label. It takes that room.
-  function placeLabel(badge, wanted, pane, taken) {
+  function placeLabel(badge, labels, pane, taken) {
     const sides = badge.x < pane.width / 2 ? [1, -1] : [-1, 1];
     for (const row of [0, 1, -1, 2, -2, 3, -3]) {
+      const {text, wanted} = labels[row === 0 ? 0 : 1];
       for (const side of sides) {
         const x = badge.x + side * (BADGE + 4);
         const room = side > 0 ? pane.width - x - 4 : x - 4;
@@ -195,7 +202,7 @@
         if (box.top < 0 || box.bottom > pane.height) continue;
         if (taken.some((o) => box.left < o.right && o.left < box.right && box.top < o.bottom && o.top < box.bottom)) continue;
         taken.push(box);
-        return { x, y, width: room, align: side > 0 ? 'left' : 'right', moved: row !== 0 };
+        return { text, x, y, width, align: side > 0 ? 'left' : 'right' };
       }
     }
     return null; // no room: the card under the chart still says it
@@ -213,19 +220,20 @@
       if (!label) continue;
       ctx.save();
       ctx.font = 'bold ' + pane.font;
-      const wanted = ctx.measureText?.(label)?.width || label.length * 12;
-      const at = placeLabel(s.badge, wanted, pane, taken);
+      // A label off its number's row names the number.
+      const variants = [label, s.n + '. ' + label].map((text) => ({
+        text, wanted: ctx.measureText?.(text)?.width || text.length * 12,
+      }));
+      const at = placeLabel(s.badge, variants, pane, taken);
       if (at) {
-        // A label off its number's row names the number.
-        const text = at.moved ? s.n + '. ' + label : label;
         ctx.globalAlpha = selected == null || s.n === selected ? 1 : DIM;
         ctx.textAlign = at.align;
         ctx.textBaseline = 'middle';
         ctx.strokeStyle = c.panel;
         ctx.lineWidth = 3;
         ctx.fillStyle = c.ink;
-        ctx.strokeText(text, at.x, at.y + 0.5, Math.max(1, at.width));
-        ctx.fillText(text, at.x, at.y + 0.5, Math.max(1, at.width));
+        ctx.strokeText(at.text, at.x, at.y + 0.5, at.width);
+        ctx.fillText(at.text, at.x, at.y + 0.5, at.width);
       }
       ctx.restore();
     }
@@ -554,7 +562,7 @@
       const mine = priceLines(matching(data.mine || []), true);
       const live = priceLines(root.quizLivePlan ? [root.quizLivePlan] : []);
       const stops = (root.quizOtherStops || []).map(({seq, price}) => ({name: seq + '번 손절', price, color: c.up, mine: true}));
-      const evidence = activeSpots().filter((s) => s.price && spotX(s, data.bars, at) != null).map((s) => ({
+      const evidence = activeSpots().filter((s) => s.price && !(s.shape === 'bar' && beforeChart(s, data.bars)) && spotX(s, data.bars, at) != null).map((s) => ({
         name: String(s.n), price: s.price, color: spotColor(s, c), evidence: true, dim: selected != null && selected !== s.n,
       }));
       const rows = [];

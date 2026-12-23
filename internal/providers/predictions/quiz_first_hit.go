@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 )
 
@@ -125,6 +125,27 @@ func ratOf(s string) *big.Rat {
 // oldest first. Missing or unknown slots are empty bars.
 type BarLookup func(ctx context.Context, symbol, tf string, from, until time.Time) ([]QuizBar, error)
 
+// MissingQuizBarReaderError reports a configuration error before a required
+// outcome bar read.
+type MissingQuizBarReaderError struct {
+	Exchange string
+}
+
+func (e *MissingQuizBarReaderError) Reader() string {
+	switch e.Exchange {
+	case "UPBIT":
+		return "AT retro (get_bars)"
+	case "BINANCE":
+		return "Binance public klines"
+	default:
+		return "chart API"
+	}
+}
+
+func (e *MissingQuizBarReaderError) Error() string {
+	return fmt.Sprintf("configure the %s reader for %s stored bars", e.Reader(), e.Exchange)
+}
+
 type barLookupKey struct{}
 
 // WithBarLookup returns ctx carrying the lookup that a reveal grades first_hit
@@ -173,11 +194,7 @@ func (s *Store) firstHits(ctx context.Context, id int64) (map[int]firstHitResult
 	if len(declared) == 0 {
 		return nil, nil
 	}
-	lookup := BarLookupFromContext(ctx)
-	if lookup == nil {
-		return nil, errors.New("first_hit bars are not configured")
-	}
-	bars, reason, err := windowBars(ctx, lookup, detail.Question)
+	bars, reason, err := windowBars(ctx, BarLookupFromContext(ctx), detail.Question)
 	if err != nil {
 		return nil, err
 	}
@@ -192,30 +209,45 @@ func (s *Store) firstHits(ctx context.Context, id int64) (map[int]firstHitResult
 	return out, nil
 }
 
-// windowBars reads the whole bars of a question's outcome window, oldest first.
-// A non-empty reason means the stored bars do not decide the window.
-func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]QuizBar, string, error) {
+// QuizFirstHitReadsBars reports whether this question's window requires a bar
+// read to decide a declared first-hit part.
+func (q QuizQuestionRow) QuizFirstHitReadsBars() bool {
+	_, _, reason := firstHitWindow(q)
+	return q.Mode == QuizResolved && reason == ""
+}
+
+func firstHitWindow(q QuizQuestionRow) (time.Time, time.Time, string) {
 	step := QuizTimeframes[q.TF]
 	if step <= 0 {
-		return nil, "the timeframe has no bar length", nil
+		return time.Time{}, time.Time{}, "the timeframe has no bar length"
 	}
-	// Bars sit on the timeframe's grid: the window starts at the first grid
-	// bar at or after cutoff_at and takes only whole bars before outcome_until.
+	// Only whole grid-aligned bars inside the outcome window count.
 	first := q.CutoffAt.Truncate(step)
 	if first.Before(q.CutoffAt) {
 		first = first.Add(step)
 	}
-	count := 0
-	for open := first; !open.Add(step).After(q.OutcomeUntil); open = open.Add(step) {
-		count++
-	}
+	count := q.OutcomeUntil.Sub(first) / step
 	if count > maxFirstHitBars {
-		return nil, fmt.Sprintf("the outcome window holds more than %d bars", maxFirstHitBars), nil
+		return time.Time{}, time.Time{}, fmt.Sprintf("the outcome window holds more than %d bars", maxFirstHitBars)
 	}
-	if count == 0 {
-		return nil, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함", nil
+	if count <= 0 {
+		return time.Time{}, time.Time{}, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함"
 	}
-	until := first.Add(time.Duration(count) * step)
+	return first, first.Add(count * step), ""
+}
+
+// windowBars reads the whole bars of a question's outcome window, oldest first.
+// A non-empty reason means the stored bars do not decide the window.
+func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]QuizBar, string, error) {
+	first, until, reason := firstHitWindow(q)
+	if reason != "" {
+		return nil, reason, nil
+	}
+	if lookup == nil {
+		exchange, _, _ := strings.Cut(q.Symbol, ":")
+		return nil, "", &MissingQuizBarReaderError{Exchange: exchange}
+	}
+	count := int(until.Sub(first) / QuizTimeframes[q.TF])
 	bars, err := lookup(ctx, q.Symbol, q.TF, first, until)
 	if err != nil {
 		return nil, "", err
