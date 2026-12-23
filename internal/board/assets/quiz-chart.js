@@ -5,6 +5,8 @@
   const KST = 9 * 3600;
   const VISIBLE_BARS = 120; // shown at first; older bars are a swipe away
   const BADGE = 9; // radius of a spot's number
+  const SELECTED_BADGE = BADGE + 2;
+  const BADGE_SPACING = 2 * SELECTED_BADGE;
   const TRIANGLE = 7; // from the centre of a selected bar mark to its sides
   const DIM = 0.18;
   const LABEL_ROW = 15; // between two rows of labels
@@ -63,14 +65,15 @@
   // With its row and column full it takes the nearest free place in the pane,
   // or the one farthest from the other numbers. clear says whether a place
   // leaves the number's own mark uncovered.
-  function placeNumber(at, numbers, pane, sides, clear) {
-    const spacing = 2 * (BADGE + 2);
-    const min = BADGE + 1;
+  const numberGap = (numbers, x, y) =>
+    numbers.reduce((near, o) => Math.min(near, Math.hypot(o.x - x, o.y - y)), Infinity);
+
+  function placeNumber(at, numbers, pane, sides, min, clear) {
+    const spacing = BADGE_SPACING;
     const maxX = pane.width - min;
     const maxY = pane.height - min;
-    const gap = (x, y) => numbers.reduce((near, o) => Math.min(near, Math.hypot(o.x - x, o.y - y)), Infinity);
+    const gap = (x, y) => numberGap(numbers, x, y);
     const free = (x, y) => gap(x, y) >= spacing && clear(x, y);
-    if (gap(at.x, at.y) >= spacing) return at;
     for (let x = at.x + spacing + 1; x <= maxX; x += spacing + 1) {
       if (free(x, at.y)) return {x, y: at.y};
     }
@@ -107,6 +110,7 @@
   function shapesOf(spots, bars, view) {
     const byTime = new Map(bars.map((b) => [b.t, b]));
     const badges = [];
+    const move = [];
     const shapes = [];
     for (const spot of spots) {
       const x = spotX(spot, bars, view);
@@ -115,6 +119,7 @@
       const shape = { n: spot.n, item: spot.item, shape: spot.shape, kind: spot.kind || '', x, half: view.half, left: x - view.half, right: view.width };
       let badge;
       let clear = () => true;
+      const early = spot.shape === 'bar' && beforeChart(spot, bars);
       if (spot.shape === 'zone') {
         const high = view.y(Number(spot.high));
         if (price == null || high == null) continue;
@@ -133,17 +138,17 @@
         shape.above = price != null && high != null && low != null && price - high < low - price;
         const tip = shape.above ? high : low;
         shape.y = tip != null ? tip + (shape.above ? -8 : 8) : (price ?? view.height - 24);
-        if (beforeChart(spot, bars)) {
+        if (early) {
           // Leave room for the triangle when its price is outside the pane.
           const margin = Math.min(TRIANGLE, view.height / 2);
           shape.y = Math.max(margin, Math.min(view.height - margin, shape.y));
         }
         shape.price = price;
         badge = { x, y: shape.y + (shape.above ? -14 : 14) };
-        if (beforeChart(spot, bars)) {
+        if (early) {
           // Clear the triangle at its selected radius, inside the pane; when
           // there is no room above or below, the number goes beside it.
-          const radius = BADGE + 2;
+          const radius = SELECTED_BADGE;
           const reach = radius + TRIANGLE + 1;
           clear = (px, py) => Math.hypot(Math.max(0, Math.abs(px - x) - TRIANGLE),
             Math.max(0, Math.abs(py - shape.y) - TRIANGLE)) > radius;
@@ -159,17 +164,23 @@
           if (place) badge = place;
         }
       }
-      if (spot.price && !spot.marked && !(spot.shape === 'bar' && beforeChart(spot, bars))) badge = null;
+      if (spot.price && !spot.marked && !early) badge = null;
       if (badge && badge.x < -BADGE && spot.shape === 'bar') badge = null; // panned away
-      if (badge) {
-        badge.x = Math.min(Math.max(badge.x, BADGE + 1), view.width - BADGE - 1);
-        badge.y = Math.min(Math.max(badge.y, BADGE + 1), view.height - BADGE - 1);
-        // Numbers that would cover each other move apart, even when one is selected.
-        badge = placeNumber(badge, badges, view, shape.above ? [-1, 1] : [1, -1], clear);
-        badges.push(badge);
-      }
       shape.badge = badge;
+      shape.early = early;
+      if (badge) {
+        const min = early ? SELECTED_BADGE : BADGE + 1;
+        badge.x = Math.min(Math.max(badge.x, min), view.width - min);
+        badge.y = Math.min(Math.max(badge.y, min), view.height - min);
+        // Reserve natural places before moving a number that would cover one.
+        if (clear(badge.x, badge.y) && numberGap(badges, badge.x, badge.y) >= BADGE_SPACING) badges.push(badge);
+        else move.push({shape, min, clear});
+      }
       shapes.push(shape);
+    }
+    for (const {shape, min, clear} of move) {
+      shape.badge = placeNumber(shape.badge, badges, view, shape.above ? [-1, 1] : [1, -1], min, clear);
+      badges.push(shape.badge);
     }
     return shapes;
   }
@@ -324,10 +335,11 @@
     }
     for (const s of ordered) {
       if (!s.badge) continue;
-      const radius = s.n === selected ? BADGE + 2 : BADGE;
+      const radius = s.n === selected ? SELECTED_BADGE : BADGE;
       // The larger chosen circle stays whole at a pane edge.
-      const x = Math.min(Math.max(s.badge.x, radius), pane.width - radius);
-      const y = Math.min(Math.max(s.badge.y, radius), pane.height - radius);
+      // Early marks already use the selected radius when choosing a centre.
+      const x = s.early ? s.badge.x : Math.min(Math.max(s.badge.x, radius), pane.width - radius);
+      const y = s.early ? s.badge.y : Math.min(Math.max(s.badge.y, radius), pane.height - radius);
       ctx.save();
       ctx.globalAlpha = selected == null || s.n === selected ? 1 : DIM;
       ctx.fillStyle = spotColor(s, c);

@@ -889,6 +889,44 @@ test("an early anchor's number that must move does not cover its triangle", () =
     `number at ${badge.x},${badge.y}, mark at ${x},${y}`);
 });
 
+test("a selected early anchor clears the tip and uses its drawn centre for taps", () => {
+  const pane = {width: 56, height: 60, half: 1, y: (p) => p};
+  const x = (t) => [11, 34, 35][t / HOUR - 10];
+  const spots = [
+    {...marked(1, "33.125"), t: 10 * HOUR},
+    {...marked(2, "33.125"), t: 11 * HOUR},
+    {...marked(3, "10"), t: 12 * HOUR},
+    {n: 4, shape: "bar", t: -HOUR, price: "28.125"},
+  ];
+  const data = {tf: "1h", bars: bars(10), spots};
+  const page = run(data, {...pane, x, height: 80, barSpacing: 2});
+  page.cards[3].click();
+  const {triangles, circles} = marks(paint(page.made));
+  const tip = triangles.at(-1)[0];
+  assert.deepEqual(tip, [7, 21.125]);
+  const circle = circles.find((c) => c.r === 11);
+  assert.ok(Math.hypot(circle.x - tip[0], circle.y - tip[1]) >= circle.r,
+    `circle at ${circle.x},${circle.y} covers tip at ${tip}`);
+  const shapes = page.quiz.shapesOf(spots, data.bars, {...pane, x});
+  assert.deepEqual([shapes[3].badge.x, shapes[3].badge.y], [circle.x, circle.y]);
+  page.tap(circle.x, circle.y);
+  assert.deepEqual(page.pressed(), []);
+});
+
+test("a later number keeps its free natural place before an overlapping number moves", () => {
+  const natural = [290, 290, 250];
+  const spots = natural.map((_, i) => ({...marked(i + 1, "10"), t: (10 + i) * HOUR}));
+  const x = (t) => natural[t / HOUR - 10];
+  const {quiz} = run(revealed);
+  const [first, second, third] = quiz.shapesOf(spots, bars(10), {x, y: (p) => p, width: 300, height: 20, half: 1})
+    .map((shape) => shape.badge);
+  assert.equal(first.x, 290);
+  assert.equal(third.x, 250);
+  for (const other of [first, third]) {
+    assert.ok(Math.hypot(second.x - other.x, second.y - other.y) >= 22);
+  }
+});
+
 test("numbers that cover no other stay where they were", () => {
   const {quiz} = run(revealed);
   const view = {x: (t) => t / HOUR * 40 + 20, y: (p) => 400 - 2 * p, width: 300, height: 400, half: 5};
@@ -902,6 +940,24 @@ test("numbers that cover no other stay where they were", () => {
   ], bars(10), view);
   assert.deepEqual(Array.from(shapes, (s) => [s.badge.x, s.badge.y]),
     [[24, 200], [24, 320], [100, 158], [180, 242], [290, 242], [11, 119]]);
+});
+
+test("ordinary numbers in non-overlapping layouts keep their base places", () => {
+  const {quiz} = run(revealed);
+  const spots = [
+    {n: 1, shape: "zone", t: 0, price: "95", high: "105", marked: true},
+    {n: 2, shape: "line", t: 0, price: "40", marked: true},
+    {n: 3, shape: "bar", t: 2 * HOUR, price: "109", marked: true},
+    {n: 4, shape: "bar", t: 4 * HOUR},
+  ];
+  for (const [width, height, offset, expected] of [
+    [300, 400, 20, [[24, 200], [24, 320], [100, 158], [180, 242]]],
+    [180, 240, 0, [[10, 200], [10, 230], [80, 158], [160, 230]]],
+    [150, 400, 30, [[34, 200], [34, 320], [110, 158], [140, 242]]],
+  ]) {
+    const view = {x: (t) => t / HOUR * 40 + offset, y: (p) => 400 - 2 * p, width, height, half: 5};
+    assert.deepEqual(Array.from(quiz.shapesOf(spots, bars(10), view), (s) => [s.badge.x, s.badge.y]), expected);
+  }
 });
 
 // The page arrives before its chart (hk 10243): stored bars first, then fills.
