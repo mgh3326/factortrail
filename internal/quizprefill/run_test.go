@@ -114,7 +114,7 @@ func (x *fixture) run(t *testing.T, ctx context.Context, opts Options) Report {
 		t.Fatal(err)
 	}
 	for _, s := range r.Series {
-		total := s.Stored + s.Filled + s.Unfinished + s.Failed + s.NotReached
+		total := s.Stored + s.Filled + s.Unfinished + s.Failed + s.Skipped + s.NotReached
 		if s.ToFill != nil {
 			total += *s.ToFill
 		}
@@ -299,6 +299,8 @@ func TestUnstoredAndUnfinishedWindows(t *testing.T) {
 		{"ok with no-trade minutes still not collected", chartapi.Response{Fill: chartapi.FillOK, Inserted: 1}, 2, 0},
 		{"partial", chartapi.Response{Fill: chartapi.FillPartial, Inserted: 1}, 0, 1},
 		{"continuing", chartapi.Response{Fill: chartapi.FillOK, Continuing: true, Inserted: 1}, 0, 1},
+		{"timeout while still running", chartapi.Response{Fill: chartapi.FillTimeout, Continuing: true, Inserted: 1}, 0, 1},
+		{"rate limited but still queued", chartapi.Response{Fill: chartapi.FillRateLimited, Continuing: true, Inserted: 1}, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := true
@@ -334,7 +336,8 @@ func TestRetriesFailureStatesAndErrors(t *testing.T) {
 	}{
 		{"rate_limited", chartapi.Response{Fill: chartapi.FillRateLimited}, nil},
 		{"busy", chartapi.Response{Fill: chartapi.FillBusy}, nil},
-		{"timeout even while continuing", chartapi.Response{Fill: chartapi.FillTimeout, Continuing: true}, nil},
+		{"timeout", chartapi.Response{Fill: chartapi.FillTimeout}, nil},
+		{"write error while still running", chartapi.Response{Fill: chartapi.FillTimeout, Continuing: true, WriteError: true}, nil},
 		{"error", chartapi.Response{Fill: chartapi.FillErrorState}, nil},
 		{"unavailable", chartapi.Response{Fill: chartapi.FillUnavailable}, nil},
 		{"write error", chartapi.Response{Fill: chartapi.FillOK, WriteError: true}, nil},
@@ -362,6 +365,75 @@ func TestRetriesFailureStatesAndErrors(t *testing.T) {
 			fill.NoFill = false
 			if !probe.NoFill || !slices.Equal(f.queries[:6], []chartapi.Query{probe, fill, probe, probe, fill, probe}) {
 				t.Fatalf("requests = %+v", f.queries[:6])
+			}
+		})
+	}
+}
+
+func TestFillRequestTimeoutThenCompleteCountsFilled(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		resp  chartapi.Response
+		err   error
+		saved time.Duration // the pause during which the bars are saved
+		waits []time.Duration
+	}{
+		{"timeout state, saved before the retry", chartapi.Response{Fill: chartapi.FillTimeout}, nil,
+			retryPause, []time.Duration{options.Pause, retryPause}},
+		{"request timeout, saved before the retry", chartapi.Response{}, context.DeadlineExceeded,
+			retryPause, []time.Duration{options.Pause, retryPause}},
+		{"timeout state, saved before the check", chartapi.Response{Fill: chartapi.FillTimeout}, nil,
+			options.Pause, []time.Duration{options.Pause}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			missing := 1
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				if q.To != cutoff {
+					return bars(q, 0), nil
+				}
+				if !q.NoFill {
+					return tc.resp, tc.err
+				}
+				return bars(q, missing), nil
+			})
+			wait := f.runner.Wait
+			f.runner.Wait = func(ctx context.Context, d time.Duration) error {
+				if d == tc.saved {
+					missing = 0
+				}
+				return wait(ctx, d)
+			}
+			r := f.run(t, context.Background(), options)
+			s := r.Series[0]
+			if r.Failed() || s.Filled != 1 || s.Stored != s.Windows-1 || s.Failed != 0 || f.progress != 1 || !slices.Equal(f.waits, tc.waits) {
+				t.Fatalf("report = %+v, waits = %v", r, f.waits)
+			}
+		})
+	}
+}
+
+func TestStillRunningFillsDoNotStopTheRun(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		continuing bool
+		stopped    string
+	}{{"still running", true, ""}, {"terminal timeout", false, "failures"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				if q.NoFill {
+					return bars(q, 1), nil
+				}
+				return chartapi.Response{Fill: chartapi.FillTimeout, Continuing: tc.continuing}, nil
+			})
+			r := f.run(t, context.Background(), options)
+			s := r.Series[0]
+			unfinished, failed := s.Windows, 0
+			if !tc.continuing {
+				unfinished, failed = 0, 3
+			}
+			if r.Stopped != tc.stopped || r.Failed() == tc.continuing || s.Windows <= 3 ||
+				s.Unfinished != unfinished || s.Failed != failed || f.progress != unfinished+failed {
+				t.Fatalf("report = %+v", r)
 			}
 		})
 	}
@@ -411,17 +483,319 @@ func TestCancelDuringFillPreventsVerificationAndRetry(t *testing.T) {
 	}
 }
 
-func TestStoredCheckIgnoresFormingAndCountsAbsentClosedBars(t *testing.T) {
-	q := chartapi.Query{From: cutoff.Add(-5 * time.Minute), To: cutoff, Interval: chartapi.Interval1m}
-	now := cutoff.Add(-time.Minute)
-	resp := chartapi.Response{Bars: []chartapi.BarStatus{
-		{Time: q.From, Status: chartapi.StatusConfirmed},
-		{Time: q.From, Status: chartapi.StatusConfirmed},
-		{Time: q.From.Add(time.Minute), Status: chartapi.StatusNoTrade},
-		{Time: q.From.Add(3 * time.Minute), Status: chartapi.StatusForming},
-		{Time: now, Status: chartapi.StatusNotCollected},
-	}}
-	if missing := missingClosed(q, resp, now); missing != 1 {
-		t.Fatalf("missing = %d, want 1", missing)
+// formingLast answers a window complete but for its newest slot, still forming.
+func formingLast(q chartapi.Query) chartapi.Response {
+	resp := bars(q, 0)
+	resp.Bars[len(resp.Bars)-1].Status = chartapi.StatusForming
+	return resp
+}
+
+// A stored row that was never closed stays forming. Fillwire counts it as held,
+// so it answers the filling request with none and leaves the row as it is.
+func TestStaleFormingGapIsFilledAndCountsUnstored(t *testing.T) {
+	for _, state := range []chartapi.FillState{chartapi.FillNone, chartapi.FillOK} {
+		t.Run(string(state), func(t *testing.T) {
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				if q.To != cutoff {
+					return bars(q, 0), nil
+				}
+				if !q.NoFill {
+					return chartapi.Response{Fill: state, WriteMode: "write"}, nil
+				}
+				return formingLast(q), nil
+			})
+			r := f.run(t, context.Background(), options)
+			s := r.Series[0]
+			if r.Failed() || r.Stopped != "" || s.Filled != 1 || s.Unstored != 1 || s.Stored != s.Windows-1 || f.progress != 1 {
+				t.Fatalf("report = %+v, progress = %d", r, f.progress)
+			}
+			dry := options
+			dry.DryRun = true
+			if r := f.run(t, context.Background(), dry); *r.Series[0].ToFill != 1 {
+				t.Fatalf("dry run = %+v", r)
+			}
+		})
+	}
+}
+
+func TestJustEndedSlotInsideSettleMarginIsNotAskedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		now     time.Time
+		filling int
+	}{
+		{"inside the margin", cutoff.Add(time.Second), 0},
+		{"past the deadline", cutoff.Add(2 * time.Second), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				if q.To != cutoff {
+					return bars(q, 0), nil
+				}
+				if !q.NoFill {
+					return chartapi.Response{Fill: chartapi.FillOK, WriteMode: "write"}, nil
+				}
+				return formingLast(q), nil
+			})
+			f.runner.Now = func() time.Time { return tc.now }
+			r := f.run(t, context.Background(), options)
+			s := r.Series[0]
+			if s.Filled != tc.filling || s.Unstored != tc.filling || s.Stored != s.Windows-tc.filling || f.progress != tc.filling {
+				t.Fatalf("report = %+v, progress = %d", r, f.progress)
+			}
+		})
+	}
+}
+
+func TestMissingCountsOnlyPastSettledSlots(t *testing.T) {
+	midnight := cutoff.Truncate(24 * time.Hour)
+	const C, N, F = chartapi.StatusConfirmed, chartapi.StatusNoTrade, chartapi.StatusForming
+	for _, tc := range []struct {
+		name     string
+		interval chartapi.Interval
+		now      time.Time
+		// statuses of the slots before midnight, oldest first; "" is absent.
+		slots []chartapi.Status
+		want  int
+	}{
+		{"confirmed and no_trade are present", chartapi.Interval1m, midnight.Add(time.Hour), []chartapi.Status{C, N, C}, 0},
+		{"stale forming is missing", chartapi.Interval1m, midnight.Add(time.Hour), []chartapi.Status{C, F, C}, 1},
+		{"absent is missing", chartapi.Interval1m, midnight.Add(time.Hour), []chartapi.Status{C, "", N}, 1},
+		{"just ended forming is not expected", chartapi.Interval1m, midnight.Add(time.Second), []chartapi.Status{C, C, F}, 0},
+		{"just ended bar does not offset a gap", chartapi.Interval1m, midnight.Add(time.Second), []chartapi.Status{C, "", C}, 1},
+		{"deadline reached", chartapi.Interval1m, midnight.Add(2 * time.Second), []chartapi.Status{C, C, F}, 1},
+		{"day is final at its close", chartapi.Interval1d, midnight, []chartapi.Status{C, C, F}, 1},
+		{"day still open", chartapi.Interval1d, midnight.Add(-time.Second), []chartapi.Status{C, C, F}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := time.Minute
+			if tc.interval == chartapi.Interval1d {
+				step = 24 * time.Hour
+			}
+			q := chartapi.Query{From: midnight.Add(-time.Duration(len(tc.slots)) * step), To: midnight, Interval: tc.interval}
+			var resp chartapi.Response
+			for i, status := range tc.slots {
+				if status != "" {
+					at := q.From.Add(time.Duration(i) * step)
+					// A bar sent twice counts once.
+					resp.Bars = append(resp.Bars, chartapi.BarStatus{Time: at, Status: status}, chartapi.BarStatus{Time: at, Status: status})
+				}
+			}
+			if missing := missingClosed(q, resp, tc.now); missing != tc.want {
+				t.Fatalf("missing = %d, want %d", missing, tc.want)
+			}
+		})
+	}
+}
+
+// threeSeries plans two symbols and both intervals, so that a resume position
+// has series before and after it.
+func threeSeries() []predictions.QuizDetail {
+	return []predictions.QuizDetail{
+		question(1, "UPBIT:BTCKRW", "1h"), question(2, "UPBIT:BTCKRW", "1d"), question(3, "BINANCE:BTCUSDT", "4h"),
+	}
+}
+
+// planned lists every window of the plan in the order a run works on them.
+func planned(t *testing.T, details ...predictions.QuizDetail) []Token {
+	t.Helper()
+	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		return bars(q, 0), nil
+	}, details...)
+	f.run(t, context.Background(), options)
+	tokens := make([]Token, len(f.queries))
+	for i, q := range f.queries {
+		tokens[i] = queryToken(q)
+	}
+	return tokens
+}
+
+func queryToken(q chartapi.Query) Token {
+	symbol := "BINANCE:" + q.Symbol
+	if q.Venue == "upbit" {
+		symbol = "UPBIT:BTCKRW"
+	}
+	return Token{Symbol: symbol, Interval: q.Interval, From: q.From}
+}
+
+func parse(t *testing.T, text string) Token {
+	t.Helper()
+	token, err := ParseToken(text)
+	if err != nil {
+		t.Fatalf("token %q: %v", text, err)
+	}
+	return token
+}
+
+func skippedWindows(r Report) (n int) {
+	for _, s := range r.Series {
+		n += s.Skipped
+	}
+	return n
+}
+
+func TestBoundedRunsReachEveryWindowPastUnstoredMinutes(t *testing.T) {
+	want := planned(t, threeSeries()...)
+	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		if q.NoFill {
+			return bars(q, 1), nil // every window keeps one bar unstored
+		}
+		return chartapi.Response{Fill: chartapi.FillOK, WriteMode: "write"}, nil
+	}, threeSeries()...)
+	opts := options
+	opts.MaxWindows = 1
+	var reached []Token
+	for {
+		f.queries = nil
+		r := f.run(t, context.Background(), opts)
+		if len(f.queries) != 3 || f.queries[1].NoFill || r.Failed() || r.Stopped != "max_windows" || skippedWindows(r) != len(reached) {
+			t.Fatalf("run %d = %+v, requests = %+v", len(reached), r, f.queries)
+		}
+		reached = append(reached, queryToken(f.queries[1]))
+		if r.Next == "" {
+			break
+		}
+		if len(reached) >= len(want) {
+			t.Fatalf("still going after %d windows: next = %q", len(reached), r.Next)
+		}
+		opts.Resume = parse(t, r.Next)
+	}
+	if len(want) < 4 || !slices.Equal(reached, want) {
+		t.Fatalf("reached %v, want %v", reached, want)
+	}
+}
+
+func TestNextNamesTheFirstFailingWindow(t *testing.T) {
+	want := planned(t, threeSeries()...)
+	// Window 0 fails alone, 1 is stored, 2, 3 and 4 fail in a row.
+	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		if i := slices.Index(want, queryToken(q)); i == 0 || i > 1 {
+			return chartapi.Response{}, errors.New("private probe error")
+		}
+		return bars(q, 0), nil
+	}, threeSeries()...)
+	r := f.run(t, context.Background(), options)
+	if r.Stopped != "failures" || r.Next != want[2].String() {
+		t.Fatalf("report = %+v, want next %s", r, want[2])
+	}
+	opts := options
+	opts.Resume = parse(t, r.Next)
+	f.queries = nil
+	r = f.run(t, context.Background(), opts)
+	if r.Stopped != "failures" || r.Next != want[2].String() || skippedWindows(r) != 2 || queryToken(f.queries[0]) != want[2] {
+		t.Fatalf("resumed = %+v", r)
+	}
+}
+
+func TestNextNamesTheWindowBeingWorkedOnAtCancel(t *testing.T) {
+	want := planned(t, threeSeries()...)
+	secondSeries := slices.IndexFunc(want, func(w Token) bool { return w.Symbol == "UPBIT:BTCKRW" })
+	// Inside a series, and on the first window after a series boundary.
+	for _, at := range []int{1, secondSeries} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+			if queryToken(q) != want[at] {
+				return bars(q, 0), nil
+			}
+			if q.NoFill {
+				return bars(q, 1), nil
+			}
+			cancel()
+			return chartapi.Response{Fill: chartapi.FillOK}, nil
+		}, threeSeries()...)
+		r := f.run(t, ctx, options)
+		if r.Stopped != "cancelled" || r.Next != want[at].String() {
+			t.Fatalf("report = %+v, want next %s", r, want[at])
+		}
+		// Cancel between windows: the next one is the first not finished with.
+		ctx, cancel = context.WithCancel(context.Background())
+		defer cancel()
+		f = newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+			if q.NoFill && queryToken(q) != want[at-1] {
+				return bars(q, 0), nil
+			}
+			if q.NoFill {
+				return bars(q, 1), nil
+			}
+			return chartapi.Response{Fill: chartapi.FillOK, WriteMode: "write"}, nil
+		}, threeSeries()...)
+		f.runner.Progress = func(string, chartapi.Interval) { cancel() }
+		r = f.run(t, ctx, options)
+		if r.Stopped != "cancelled" || r.Next != want[at-1].String() {
+			t.Fatalf("report = %+v, want next %s", r, want[at-1])
+		}
+	}
+}
+
+func TestCancelBeforeAnyWindowKeepsTheResumeToken(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f := newFixture(t, func(context.Context, chartapi.Query) (chartapi.Response, error) {
+		t.Fatal("asked after cancellation")
+		return chartapi.Response{}, nil
+	})
+	opts := options
+	if r := f.run(t, ctx, opts); r.Stopped != "cancelled" || r.Next != "" {
+		t.Fatalf("report = %+v", r)
+	}
+	opts.Resume = Token{Symbol: "UPBIT:BTCKRW", Interval: chartapi.Interval1m, From: cutoff.Truncate(24 * time.Hour)}
+	if r := f.run(t, ctx, opts); r.Stopped != "cancelled" || r.Next != opts.Resume.String() {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
+// New questions change the plan, so a token may name a window that left it.
+func TestResumeAtAWindowThatLeftThePlan(t *testing.T) {
+	want := planned(t, threeSeries()...)
+	first := func(symbol string, interval chartapi.Interval) int {
+		return slices.IndexFunc(want, func(w Token) bool { return w.Symbol == symbol && w.Interval == interval })
+	}
+	upbit := first("UPBIT:BTCKRW", chartapi.Interval1m)
+	daily := first("UPBIT:BTCKRW", chartapi.Interval1d)
+	moved := want[upbit+2]
+	moved.From = moved.From.Add(time.Hour)
+	for _, tc := range []struct {
+		name  string
+		token Token
+		start int
+	}{
+		{"window start moved", moved, upbit + 2},
+		{"series not planned", Token{Symbol: "BINANCE:ETHUSDT", Interval: chartapi.Interval1m, From: cutoff}, daily},
+		{"older than its series", Token{Symbol: "BINANCE:BTCUSDT", Interval: chartapi.Interval1m, From: time.Unix(0, 0).UTC()}, daily},
+		{"past the last series", Token{Symbol: "UPBIT:ETHKRW", Interval: chartapi.Interval1m, From: cutoff}, len(want)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				return bars(q, 0), nil
+			}, threeSeries()...)
+			opts := options
+			opts.Resume = parse(t, tc.token.String())
+			r := f.run(t, context.Background(), opts)
+			if r.Stopped != "" || r.Next != "" || skippedWindows(r) != tc.start || len(f.queries) != len(want)-tc.start {
+				t.Fatalf("report = %+v, requests = %d, want start %d", r, len(f.queries), tc.start)
+			}
+			if len(f.queries) != 0 && queryToken(f.queries[0]) != want[tc.start] {
+				t.Fatalf("started at %v, want %v", queryToken(f.queries[0]), want[tc.start])
+			}
+		})
+	}
+}
+
+func TestParseToken(t *testing.T) {
+	const text = "UPBIT:BTCKRW/1m/2026-05-20T00:00:00Z"
+	want := Token{Symbol: "UPBIT:BTCKRW", Interval: chartapi.Interval1m, From: time.Date(2026, 5, 20, 0, 0, 0, 0, time.UTC)}
+	if got := parse(t, text); got != want || got.String() != text {
+		t.Fatalf("token = %+v", got)
+	}
+	for _, bad := range []string{
+		"", "next", "UPBIT:BTCKRW", "UPBIT:BTCKRW/1m", text + "/x", " " + text,
+		"NASDAQ:AAPL/1m/2026-05-20T00:00:00Z", "/1m/2026-05-20T00:00:00Z",
+		"UPBIT:BTCKRW/1h/2026-05-20T00:00:00Z", "UPBIT:BTCKRW/1m/2026-05-20",
+		"UPBIT:BTCKRW/1m/2026-05-20T00:00:00+09:00", "UPBIT:BTCKRW/1m/2026-05-20T00:00:00.5Z",
+	} {
+		if got, err := ParseToken(bad); err == nil {
+			t.Errorf("%q was read as %+v", bad, got)
+		}
 	}
 }

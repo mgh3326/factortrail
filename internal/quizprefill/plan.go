@@ -1,13 +1,16 @@
 package quizprefill
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/board"
+	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -29,6 +32,61 @@ type span struct{ from, until time.Time }
 type seriesPlan struct {
 	key     seriesKey
 	windows []span
+}
+
+func (p seriesPlan) token(i int) Token {
+	return Token{Symbol: p.key.symbol, Interval: p.key.interval, From: p.windows[i].from}
+}
+
+// Token names one window of the plan by symbol, interval and window start. The
+// zero Token names none.
+type Token struct {
+	Symbol   string
+	Interval chartapi.Interval
+	From     time.Time
+}
+
+const tokenTime = "2006-01-02T15:04:05Z"
+
+// String writes the token, as in UPBIT:BTCKRW/1m/2026-05-20T00:00:00Z. The
+// zero Token is the empty string.
+func (t Token) String() string {
+	if t.Symbol == "" {
+		return ""
+	}
+	return t.Symbol + "/" + string(t.Interval) + "/" + t.From.UTC().Format(tokenTime)
+}
+
+// ParseToken reads a token as String writes it.
+func ParseToken(text string) (Token, error) {
+	symbol, rest, _ := strings.Cut(text, "/")
+	interval, at, _ := strings.Cut(rest, "/")
+	from, timeErr := time.Parse(tokenTime, at)
+	_, symbolErr := predictionscore.ParseSymbol(symbol)
+	t := Token{Symbol: symbol, Interval: chartapi.Interval(interval), From: from}
+	if timeErr != nil || symbolErr != nil ||
+		t.Interval != chartapi.Interval1m && t.Interval != chartapi.Interval1d || t.String() != text {
+		return Token{}, errors.New("invalid resume token")
+	}
+	return t, nil
+}
+
+// compareTokens is the fixed order of a run: symbol, interval, then the newest
+// window first. Every window comes after the zero Token.
+func compareTokens(a, b Token) int {
+	return cmp.Or(strings.Compare(a.Symbol, b.Symbol),
+		strings.Compare(string(a.Interval), string(b.Interval)), b.From.Compare(a.From))
+}
+
+// tokenAfter names the window that follows window j of series i, "" after the
+// last one.
+func tokenAfter(plan []seriesPlan, i, j int) string {
+	for ; i < len(plan); i, j = i+1, -1 {
+		if j+1 < len(plan[i].windows) {
+			return plan[i].token(j + 1).String()
+		}
+	}
+	return ""
 }
 
 func (r Runner) plan(ctx context.Context, report *Report) ([]seriesPlan, error) {
@@ -73,10 +131,8 @@ func (r Runner) plan(ctx context.Context, report *Report) ([]seriesPlan, error) 
 		plan = append(plan, seriesPlan{key: key, windows: splitWindows(spans, width)})
 	}
 	slices.SortFunc(plan, func(a, b seriesPlan) int {
-		if n := strings.Compare(a.key.symbol, b.key.symbol); n != 0 {
-			return n
-		}
-		return strings.Compare(string(a.key.interval), string(b.key.interval))
+		return compareTokens(Token{Symbol: a.key.symbol, Interval: a.key.interval},
+			Token{Symbol: b.key.symbol, Interval: b.key.interval})
 	})
 	return plan, nil
 }

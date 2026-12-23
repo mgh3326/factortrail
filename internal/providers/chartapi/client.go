@@ -30,6 +30,18 @@ const (
 	Interval1d Interval = "1d"
 )
 
+// FinalAfterOpen is how long after its open a bar may still be forming: the
+// API cannot hold it to be final before then. The values are fillwire's
+// FinalAfterOpen for the crypto series Route serves (internal/chartapi/
+// upbitsrc and binancesrc): 62s for a 1m bar, and the next UTC midnight for a
+// 1d bar.
+func FinalAfterOpen(i Interval) time.Duration {
+	if i == Interval1d {
+		return 24 * time.Hour
+	}
+	return 62 * time.Second
+}
+
 // Status is the closed set of per-bar answers the API gives.
 type Status string
 
