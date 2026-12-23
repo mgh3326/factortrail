@@ -505,6 +505,9 @@ func doublePattern(bars []patBar, e1, e2 patPivot, extremes, mids []patPivot, to
 	}
 	if invalidIdx < len(bars) {
 		p.State, p.StateAt = PatInvalid, bars[invalidIdx].at
+		if p.Retest == "pending" {
+			p.Retest = "unfilled"
+		}
 	}
 	return p, true
 }

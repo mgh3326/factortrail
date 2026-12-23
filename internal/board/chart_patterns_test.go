@@ -106,6 +106,33 @@ func TestChartPatternOverlayAndRows(t *testing.T) {
 	if j.rr != wantRR || j.StopY != 101.13 || j.MinY != 81.5 || j.MaxY != 75 {
 		t.Errorf("chart risk/reward = %+v, stop and targets = %v %v %v", j.rr, j.StopY, j.MinY, j.MaxY)
 	}
+
+	t.Run("invalidated retest display", func(t *testing.T) {
+		for i, candle := range [][3]string{{"92", "85", "86"}, {"104", "86", "103"}} {
+			at := base.Add(time.Duration(12+i) * time.Hour)
+			bars = append(bars, chartBar{At: at, End: at.Add(time.Hour), Known: true,
+				OpenS: candle[2], HighS: candle[0], LowS: candle[1], CloseS: candle[2]})
+			series = append(series, chartseries.Bar{Row: chartseries.Row{At: at, Venue: "upbit",
+				Open: candle[2], High: candle[0], Low: candle[1], Close: candle[2]},
+				End: at.Add(time.Hour), Complete: true})
+		}
+		now := bars[len(bars)-1].End
+		pats := chartseries.DetectPatterns(now, series, pivots)
+		v := &chartView{Market: "upbit", Symbol: "KRW-BTC", TF: "1h"}
+		buildChartData(v, chartInput{bars: bars, patterns: pats, continuous: true, step: time.Hour, tf: "1h", now: now})
+		for _, p := range v.Data.Patterns {
+			if p.Kind == chartseries.PatternDoubleTop {
+				if p.State != chartseries.PatInvalid || p.Retest != "unfilled" {
+					t.Errorf("overlay state = %s, retest = %s", p.State, p.Retest)
+				}
+				requireText(t, p.Title, "리테스트 미충족")
+				requireText(t, v.PatternRows[0].Flags, "리테스트 미충족")
+				return
+			}
+		}
+		t.Fatal("double top is missing from the chart")
+	})
+
 }
 
 func TestDiamondChartOverlayAndCandidatesRoute(t *testing.T) {
