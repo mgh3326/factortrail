@@ -603,3 +603,11 @@ test("focusing another item on the chart ends the picking of the one before", as
   assert.deepEqual(picked(), [String(2 * HOUR), String(3 * HOUR)]);
   assert.equal(posts.length, before);
 });
+
+test("plan rewards match the shared decimal cases", () => {
+  const window = {};
+  runInContext(answerScript, createContext({window, document: {readyState: "complete", querySelectorAll: () => []}}));
+  for (const {name, entry, stop, tp1, tp2, first, second, warning} of JSON.parse(readFileSync(join(__dirname, "testdata/quiz-plan.json")))) {
+    assert.deepEqual({...window.quizAnswer.reward(entry, stop, tp1, tp2)}, {first, second, warning}, name);
+  }
+});

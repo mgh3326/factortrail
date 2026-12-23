@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -58,7 +59,7 @@ func (s server) quizRoutes(mux *http.ServeMux) {
 	route("POST /quiz/{id}/answer", "quiz.answer", s.quizAnswer)
 	route("GET /quiz/{id}/reveal", "quiz.reveal.confirm", s.quizRevealConfirm)
 	route("POST /quiz/{id}/reveal", "quiz.reveal", s.quizRevealAct)
-	route("POST /quiz/size", "quiz.size", s.quizSize)
+	route("GET /quiz/{id}/state", "quiz.state", s.quizState)
 }
 
 // quizListReads bounds the question reads the list makes at once for scores.
@@ -113,21 +114,37 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil,
 		TFText: quizText(quizTFText, view.TF), Cutoff: quizBarTime(view.CutoffAt)}
 	page.Chart, page.ChartNotes = s.quizChartFor(r.Context(), view, nowFunc())
-	panels := quizWhatIfs(view, page.Chart)
-	page.HasWhatIf = len(panels) > 0
 	if view.RevealedAt != nil {
 		page.Keys, page.Summary = quizKeys(view.Items), quizSummaryText(view.Items)
-		for i := range page.Keys {
-			page.Keys[i].WhatIf = panels[page.Keys[i].Seq]
-		}
 	} else {
 		page.Forms = quizForms(view.Items)
-		for i := range page.Forms {
-			page.Forms[i].WhatIf = panels[page.Forms[i].Seq]
-		}
 		page.Sheet = quizSteps(page.Forms)
 	}
 	s.render(w, r, "quiz-detail", page, http.StatusOK)
+}
+
+type quizItemState struct {
+	Seq     int    `json:"seq"`
+	Missing string `json:"missing"`
+}
+
+type quizQuestionState struct {
+	Revealed bool            `json:"revealed"`
+	Items    []quizItemState `json:"items"`
+}
+
+func (s server) quizState(w http.ResponseWriter, r *http.Request) {
+	detail, ok := s.quizQuestion(w, r)
+	if !ok {
+		return
+	}
+	view := detail.View()
+	state := quizQuestionState{Revealed: view.RevealedAt != nil, Items: make([]quizItemState, 0, len(view.Items))}
+	for _, item := range view.Items {
+		state.Items = append(state.Items, quizItemState{item.Seq, quizMissing(item)})
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(state)
 }
 
 // quizQuestion reads the question the path names, or answers why it cannot.
@@ -161,7 +178,6 @@ type quizPage struct {
 	Summary        string         // after the reveal: the grade counts
 	Forms          []quizForm     // before the reveal
 	Sheet          quizSheetState // before the reveal
-	HasWhatIf      bool
 }
 
 func (s server) quizRate(w http.ResponseWriter, r *http.Request) {

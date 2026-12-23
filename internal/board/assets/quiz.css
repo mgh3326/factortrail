@@ -151,12 +151,6 @@ body.quiz-page {
 .quiz-bars li > span { grid-column: 1 / -1; font-weight: 600; }
 .quiz-page .quiz-save, .quiz-page .quiz-limit { margin-top: 6px; }
 .quiz-page .quiz-save-note { margin: 0; }
-.quiz-page .quiz-whatif { margin: 8px 0 0; padding: 8px; background: var(--surface2); border-radius: 12px; }
-.quiz-page .quiz-whatif h3 { font-size: 15px; }
-.quiz-page .quiz-whatif label { display: flex; font-size: 13px; font-weight: 600; color: var(--ink2); }
-.quiz-page .quiz-whatif-side label { font-size: 16px; }
-.quiz-page .quiz-chip { border-radius: 22px; font-size: 14px; }
-.quiz-page .quiz-chip[aria-pressed="true"] { border: 2px solid var(--teal); }
 
 /* The reveal bar and its sheet. */
 .quiz-bar {

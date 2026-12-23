@@ -56,11 +56,36 @@
       pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' KST';
   }
 
-  // reward is |tp1-entry|/|entry-stop| to two decimals, or a dash.
-  function reward(entry, stop, tp1) {
-    const [e, s, t] = [entry, stop, tp1].map((v) => Number(String(v ?? '').replace(/[,\s]/g, '')));
-    if (!(e > 0 && s > 0 && t > 0) || e === s) return '—';
-    return (Math.abs(t - e) / Math.abs(e - s)).toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+  const priceNames = ['entry', 'stop', 'tp1', 'tp2'];
+  const priceText = (v) => /^\+?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v) && /[1-9]/.test(v);
+
+  function reward(entry, stop, tp1, tp2 = '') {
+    const result = {first: '', second: '', warning: ''};
+    const prices = [entry, stop, tp1, tp2].map((v) => (v ?? '').trim());
+    if (!prices.slice(0, 3).every(priceText)) return result;
+    // Use integer ticks so tiny differences and half-cent rounding match Go.
+    const parts = prices.map((v) => (priceText(v) ? v.split('.') : ['0']));
+    const decimals = Math.max(...parts.map(([, fraction = '']) => fraction.length));
+    const [e, s, t, u] = parts.map(([whole, fraction = '']) =>
+      BigInt((whole || '0') + fraction.padEnd(decimals, '0')));
+    const risk = e - s;
+    const gain = t - e;
+    if (risk === 0n) result.warning = '손절가는 진입가와 달라야 합니다.';
+    else if (gain === 0n || (gain > 0n) !== (risk > 0n)) {
+      result.warning = '손절가는 진입가를 사이에 두고 목표의 반대쪽이어야 합니다.';
+    }
+    if (result.warning) return result;
+    const ratio = (distance) => {
+      const cents = (distance * 200n + risk) / (risk * 2n);
+      return (cents / 100n) + '.' + String(cents % 100n).padStart(2, '0');
+    };
+    const trim = (v) => v.replace(/0+$/, '').replace(/\.$/, '');
+    result.first = trim(ratio(gain));
+    if (prices[3]) {
+      if (priceText(prices[3]) && (risk > 0n ? u > t : u < t)) result.second = trim(ratio(u - e));
+      else result.warning = '2차 목표는 1차 목표보다 더 멀어야 합니다.';
+    }
+    return result;
   }
 
   // Price and number inputs show thousands separators while they are not
@@ -337,12 +362,23 @@
       form.addEventListener('focusout', (e) => { if (isPrice(e.target)) e.target.value = grouped(e.target.value); });
       form.addEventListener('input', () => {
         c.clearLimit();
-        if (r) r.textContent = reward(...['entry', 'stop', 'tp1'].map((n) => fields(form).get(n)));
+        if (r) {
+          const v = fields(form);
+          const result = reward(...priceNames.map((n) => v.get(n)));
+          r.textContent = result.first || '—';
+          const r2 = form.querySelector('.quiz-r2');
+          if (r2) r2.textContent = result.second || '—';
+          const warning = form.querySelector('.quiz-plan-warning');
+          if (warning) {
+            warning.textContent = result.warning;
+            warning.hidden = !result.warning;
+          }
+        }
       });
       form.addEventListener('change', () => {
         const select = form.querySelector('select[name="concept"]');
         if (select) form.querySelector('.quiz-other').hidden = select.value !== 'other';
-        regroup(form); // the what-if panel writes plain prices into the form
+        regroup(form);
         mark();
         c.save();
       });
@@ -369,29 +405,47 @@
     const unanswered = dialog.querySelector('.quiz-sheet-unanswered');
     const unsaved = dialog.querySelector('.quiz-sheet-unsaved');
     const confirm = dialog.querySelector('.quiz-confirm button');
-    function list() {
-      const left = steps.filter((s) => !answered(s)).map((s) => s.dataset.step + '번');
+    const readWarning = dialog.querySelector('.quiz-sheet-read');
+    function list(seqs = steps.filter((s) => !answered(s)).map((s) => s.dataset.step)) {
+      const left = seqs.map((seq) => seq + '번');
       unanswered.hidden = !left.length;
       unanswered.querySelector('span').textContent = left.join(', ');
     }
     // The sheet may be closed and opened again while a save runs. Only the
     // latest opening waits for every save, so only it may enable the button.
     let opening = 0;
-    reveal.addEventListener('submit', (e) => {
+    reveal.addEventListener('submit', async (e) => {
       e.preventDefault();
       const mine = ++opening;
       confirm.disabled = true;
       unsaved.hidden = true;
+      if (readWarning) readWarning.hidden = true;
       list();
       dialog.showModal();
-      Promise.all(controllers.map((c) => c.flush())).then(() => {
-        if (mine !== opening) return;
-        list();
-        const left = controllers.filter((c) => c.unsaved()).map((c) => c.form.dataset.seq + '번');
-        unsaved.hidden = !left.length;
-        unsaved.textContent = left.length ? '저장되지 않은 문항: ' + left.join(', ') + '. 공개하면 저장된 답만 남습니다.' : '';
-        confirm.disabled = false;
-      });
+      await Promise.all(controllers.map((c) => c.flush()));
+      if (mine !== opening || !dialog.open) return;
+      list();
+      const left = controllers.filter((c) => c.unsaved()).map((c) => c.form.dataset.seq + '번');
+      unsaved.hidden = !left.length;
+      unsaved.textContent = left.length ? '저장되지 않은 문항: ' + left.join(', ') + '. 공개하면 저장된 답만 남습니다.' : '';
+      try {
+        const response = await fetch(dialog.dataset.stateUrl, {credentials: 'same-origin', cache: 'no-store'});
+        if (!response.ok) throw new Error(String(response.status));
+        const state = await response.json();
+        if (mine !== opening || !dialog.open) return;
+        if (state.revealed === true) {
+          window.location.reload();
+          return;
+        }
+        if (state.revealed !== false || !Array.isArray(state.items) || state.items.some(
+          (item) => !Number.isInteger(item?.seq) || typeof item.missing !== 'string'
+        )) throw new Error('Invalid question state');
+        list(state.items.filter((item) => item.missing).map((item) => item.seq));
+      } catch {
+        if (mine !== opening || !dialog.open) return;
+        if (readWarning) readWarning.hidden = false;
+      }
+      confirm.disabled = false;
     });
     dialog.querySelector('.quiz-sheet-cancel').addEventListener('click', () => dialog.close());
     dialog.addEventListener('keydown', (e) => {
@@ -402,6 +456,7 @@
     dialog.addEventListener('close', () => reveal.querySelector('button').focus());
   }
 
+  window.quizAnswer = { reward };
   const scan = () => document.querySelectorAll('.quiz-answers').forEach(init);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan); else scan();
 })();

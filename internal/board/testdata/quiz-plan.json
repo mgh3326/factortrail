@@ -1,0 +1,242 @@
+[
+  {
+    "name": "missing entry",
+    "entry": "",
+    "stop": "95",
+    "tp1": "110",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "missing stop",
+    "entry": "100",
+    "stop": "",
+    "tp1": "110",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "missing target",
+    "entry": "100",
+    "stop": "95",
+    "tp1": "",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "invalid entry",
+    "entry": "NaN",
+    "stop": "95",
+    "tp1": "110",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "non-decimal",
+    "entry": "100",
+    "stop": "0x60",
+    "tp1": "110",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "non-positive",
+    "entry": "100",
+    "stop": "0",
+    "tp1": "110",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "equal stop",
+    "entry": "100",
+    "stop": "100",
+    "tp1": "110",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": "손절가는 진입가와 달라야 합니다."
+  },
+  {
+    "name": "long",
+    "entry": "100",
+    "stop": "95",
+    "tp1": "110",
+    "tp2": "",
+    "first": "2",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "short",
+    "entry": "100",
+    "stop": "105",
+    "tp1": "90",
+    "tp2": "",
+    "first": "2",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "long wrong",
+    "entry": "100",
+    "stop": "95",
+    "tp1": "90",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": "손절가는 진입가를 사이에 두고 목표의 반대쪽이어야 합니다."
+  },
+  {
+    "name": "short wrong",
+    "entry": "100",
+    "stop": "105",
+    "tp1": "110",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": "손절가는 진입가를 사이에 두고 목표의 반대쪽이어야 합니다."
+  },
+  {
+    "name": "long equal target",
+    "entry": "100",
+    "stop": "95",
+    "tp1": "100",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": "손절가는 진입가를 사이에 두고 목표의 반대쪽이어야 합니다."
+  },
+  {
+    "name": "short equal target",
+    "entry": "100",
+    "stop": "105",
+    "tp1": "100",
+    "tp2": "",
+    "first": "",
+    "second": "",
+    "warning": "손절가는 진입가를 사이에 두고 목표의 반대쪽이어야 합니다."
+  },
+  {
+    "name": "long second",
+    "entry": "100",
+    "stop": "95",
+    "tp1": "110",
+    "tp2": "115",
+    "first": "2",
+    "second": "3",
+    "warning": ""
+  },
+  {
+    "name": "short second",
+    "entry": "100",
+    "stop": "105",
+    "tp1": "90",
+    "tp2": "85",
+    "first": "2",
+    "second": "3",
+    "warning": ""
+  },
+  {
+    "name": "long near second",
+    "entry": "100",
+    "stop": "95",
+    "tp1": "110",
+    "tp2": "105",
+    "first": "2",
+    "second": "",
+    "warning": "2차 목표는 1차 목표보다 더 멀어야 합니다."
+  },
+  {
+    "name": "short near second",
+    "entry": "100",
+    "stop": "105",
+    "tp1": "90",
+    "tp2": "95",
+    "first": "2",
+    "second": "",
+    "warning": "2차 목표는 1차 목표보다 더 멀어야 합니다."
+  },
+  {
+    "name": "opposite second",
+    "entry": "100",
+    "stop": "95",
+    "tp1": "110",
+    "tp2": "90",
+    "first": "2",
+    "second": "",
+    "warning": "2차 목표는 1차 목표보다 더 멀어야 합니다."
+  },
+  {
+    "name": "equal second",
+    "entry": "100",
+    "stop": "105",
+    "tp1": "90",
+    "tp2": "90",
+    "first": "2",
+    "second": "",
+    "warning": "2차 목표는 1차 목표보다 더 멀어야 합니다."
+  },
+  {
+    "name": "invalid second",
+    "entry": "100",
+    "stop": "105",
+    "tp1": "90",
+    "tp2": "NaN",
+    "first": "2",
+    "second": "",
+    "warning": "2차 목표는 1차 목표보다 더 멀어야 합니다."
+  },
+  {
+    "name": "nine digits",
+    "entry": "158500000",
+    "stop": "153500000",
+    "tp1": "168500000",
+    "tp2": "178500000",
+    "first": "2",
+    "second": "4",
+    "warning": ""
+  },
+  {
+    "name": "eight decimals",
+    "entry": "0.00000010",
+    "stop": "0.00000009",
+    "tp1": "0.00000013",
+    "tp2": "0.00000015",
+    "first": "3",
+    "second": "5",
+    "warning": ""
+  },
+  {
+    "name": "half-cent short",
+    "entry": "2.00000000",
+    "stop": "4.00000000",
+    "tp1": "1.99000000",
+    "tp2": "",
+    "first": "0.01",
+    "second": "",
+    "warning": ""
+  },
+  {
+    "name": "decimal shorthand",
+    "entry": ".50",
+    "stop": "+.25",
+    "tp1": ".75",
+    "tp2": "",
+    "first": "1",
+    "second": "",
+    "warning": ""
+  }
+]
