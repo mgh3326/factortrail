@@ -1507,11 +1507,13 @@ the event JSON and the log output.
 
 ## Release policy
 
-- CI (`.github/workflows/ci.yml`): job `verify` runs gofmt, `go vet`, a
+- CI (`.github/workflows/ci.yml`): job `verify` passes only when `checks`,
+  `race-board` and `race-rest` all passed. `checks` runs gofmt, `go vet`, a
   regeneration check of the provider client (`go generate`, then fail on any
-  difference), `go test`, `go test -race`, `go build` and a container build with a smoke
-  check of the revision label; job `secrets` runs a secret scan. Both are
-  required checks.
+  difference), `go build` and a container build with a smoke check of the revision
+  label. The two race jobs run every test once under `go test -race`;
+  `internal/board` is dealt out over parallel jobs by `scripts/ci/test-shard.sh`.
+  Job `secrets` runs a secret scan. `verify` and `secrets` are required checks.
 - Image: `ghcr.io/mgh3326/factortrail:sha-<commit>`, built by
   `.github/workflows/publish.yml` for commits on `main` only, with the GitHub
   token and nothing else. The image is static, runs as a non-root user and
