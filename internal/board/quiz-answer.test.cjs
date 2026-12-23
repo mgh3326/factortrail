@@ -8,6 +8,38 @@ const chartScript = readFileSync(join(__dirname, "assets/quiz-chart.js"), "utf8"
 const answerScript = readFileSync(join(__dirname, "assets/quiz-answer.js"), "utf8");
 
 const HOUR = 3600;
+const PICK = "차트에서 봉을 누른 뒤 표시하세요.";
+
+// held is a promise that settles when told and calls back at once, so the chart
+// answer is drawn as it is given.
+function held() {
+  const waiting = [];
+  let done = null;
+  const promise = {
+    then(ok, fail) {
+      const next = held();
+      const pass = ([good, value]) => {
+        const handler = good ? ok : fail;
+        if (!handler) return next.settle(good, value);
+        try {
+          const out = handler(value);
+          if (out?.then) out.then((v) => next.settle(true, v), (e) => next.settle(false, e));
+          else next.settle(true, out);
+        } catch (e) {
+          next.settle(false, e);
+        }
+      };
+      if (done) pass(done); else waiting.push(pass);
+      return next;
+    },
+    settle(good, value) {
+      if (done) return;
+      done = [good, value];
+      for (const pass of waiting.splice(0)) pass(done);
+    },
+  };
+  return promise;
+}
 
 // matches reads the selectors the scripts use: a tag, .class and [attr="v"].
 function matches(el, selector) {
@@ -100,7 +132,7 @@ const plan = () => itemForm(3, "plan", [
 const identify = (concept = "") => itemForm(1, "identify", [
   el("select", {name: "concept", dataset: {value: concept}}, el("option", {value: ""})),
   el("label", {className: "quiz-other", hidden: true}, text("concept_other")),
-  el("p", {className: "quiz-pick-note"}),
+  el("p", {className: "quiz-pick-note", textContent: PICK}),
   el("ul", {className: "quiz-bars"}),
   el("textarea", {name: "rationale"}),
 ]);
@@ -143,6 +175,8 @@ function stepped(forms, done) {
 
 // page runs both scripts over the forms. Each post waits for answer(). With
 // steps (the answered items) the forms sit behind step cells, as on the page.
+// The chart answers at once; chart false answers that there is none, and "held"
+// waits for arrive() or lose().
 function page(forms, {chart = true, items = [], steps = null, width = 390, revealed = false, manualState = false} = {}) {
   const opener = el("button", {type: "submit"});
   const reveal = el("form", {className: "quiz-reveal", attributes: {action: "/quiz/9/reveal"}}, opener);
@@ -166,7 +200,11 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   const markButton = el("button", {className: "quiz-mark-bar", hidden: true});
   const axis = el("div", {className: "quiz-axis-labels"});
   if (!revealed) info.append(markButton);
-  if (chart) spots.append(...buttons, holder, info, axis, el("div", {className: "quiz-chart-data", textContent: JSON.stringify({tf: "1h", bars, items})}));
+  spots.dataset.chartUrl = "/quiz/9/chart?revealed=" + (revealed ? 1 : 0);
+  spots.append(...buttons, holder, info, axis,
+    el("p", {className: "quiz-chart-loading"}), el("button", {className: "quiz-chart-retry", hidden: true}),
+    el("div", {className: "quiz-chart-short", hidden: true}, el("p", {}), el("button", {className: "quiz-refill"})),
+    el("div", {className: "quiz-chart-notes", hidden: true}, el("div", {className: "quiz-chart-note-list"})));
   const document = el("body", {readyState: "complete"}, spots);
   const classes = new Set();
   document.body = {style: {}, classList: {toggle: (name, on) => on ? classes.add(name) : classes.delete(name)}};
@@ -176,7 +214,25 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   const posts = [];
   const reads = [];
   let reloaded = 0;
-  const fetch = (url, options) => new Promise((resolve, reject) => {
+  const charts = [];
+  const answerChart = (request, more = {}) => {
+    const body = {revealed, chart: chart === false ? null : {tf: "1h", bars, items}, notes: [], missing: false,
+      missing_bars: 0, wait: false, gained: false, ...more};
+    request.settle(true, {status: 200, ok: true, json: () => {
+      const parsed = held();
+      parsed.settle(true, JSON.parse(JSON.stringify(body)));
+      return parsed;
+    }});
+  };
+  const chartFetch = () => {
+    const request = held();
+    charts.push(request);
+    if (chart !== "held") answerChart(request);
+    return request;
+  };
+  const arrive = (more) => answerChart(charts.at(-1), more);
+  const lose = () => charts.at(-1).settle(false, new TypeError("offline"));
+  const fetch = (url, options) => url.startsWith("/quiz/9/chart") ? chartFetch() : new Promise((resolve, reject) => {
     if (options.method !== "POST" && !manualState) {
       reject(new TypeError("offline"));
       return;
@@ -216,7 +272,9 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     window: {LightweightCharts, matchMedia: (query) => ({matches: query.startsWith("(max-width") ? width < 600 : width >= 1000}),
       location: {reload: () => { reloaded++; }},
       addEventListener: (type, fn) => { (onWindow[type] ??= []).push(fn); }},
-    document, fetch, URLSearchParams, setTimeout: (fn, ms = 0) => { timers.push({fn, ms}); }, Event: class { constructor(type) { this.type = type; } }, getComputedStyle: () => ({getPropertyValue: () => ""}),
+    document, fetch, URLSearchParams,
+    setTimeout: (fn, ms = 0) => { const timer = {fn, ms}; timers.push(timer); return timer; },
+    clearTimeout: (timer) => { if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1); }, Event: class { constructor(type) { this.type = type; } }, getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   runInContext(chartScript, context);
   if (!revealed) runInContext(answerScript, context);
@@ -233,7 +291,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace: (fn) => fn({context: ctx})});
     return written;
   };
-  return {document, tick, blur, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
+  return {charts, arrive, lose, document, tick, blur, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
     stepping, tap, drawn, spots, buttons, markButton, info, values, folded, range: () => range, reloaded: () => reloaded,
     labels: () => { drawn(); return axis.children.map((tag) => tag.textContent + (tag.dataset.edge ? " " + tag.dataset.edge : "")); }};
 
@@ -959,3 +1017,55 @@ test("a save that fails during a press is kept and said after it", async () => {
   assert.equal(retry(form).hidden, false);
 });
 
+
+// The sheet is there before the chart (hk 10243).
+
+test("answers save while the chart is on its way, and a bar pick waits for it", async () => {
+  const forms = [identify(), yesNo()];
+  const p = page(forms, {chart: "held"});
+  const note = forms[0].querySelector(".quiz-pick-note");
+  assert.equal(note.textContent, "차트를 기다리는 중입니다.");
+  set(forms[1], "value", "true");
+  assert.equal(p.posts.length, 1);
+  await p.posts[0].answer(ok);
+  assert.equal(status(forms[1]).textContent, ok.message);
+  set(forms[0], "rationale", "갭");
+
+  p.arrive();
+  assert.equal(note.textContent, PICK);
+  assert.equal(forms[0].querySelector('textarea[name="rationale"]').value, "갭");
+  p.tap(3 * 30 + 10);
+  assert.equal(p.markButton.hidden, false);
+  p.markButton.click();
+  assert.equal(forms[0].querySelectorAll(".quiz-bars li").length, 1);
+});
+
+test("answers save when the chart never arrives, and the bar pick says there is none", async () => {
+  const forms = [identify(), yesNo()];
+  const p = page(forms, {chart: "held"});
+  const note = forms[0].querySelector(".quiz-pick-note");
+  p.lose();
+  assert.equal(note.textContent, "차트가 없어 봉을 고를 수 없습니다");
+  set(forms[1], "value", "false");
+  assert.equal(p.posts.length, 1);
+  await p.posts[0].answer(ok);
+  assert.equal(status(forms[1]).textContent, ok.message);
+
+  // Loading it again makes the pick wait, then work.
+  p.spots.querySelector(".quiz-chart-retry").click();
+  assert.equal(note.textContent, "차트를 기다리는 중입니다.");
+  p.arrive();
+  assert.equal(note.textContent, PICK);
+});
+
+test("a fill that redraws the chart keeps the typed prices and their lines", () => {
+  const form = plan();
+  const p = page([form], {chart: "held"});
+  set(form, "entry", "101");
+  set(form, "stop", "95");
+  p.arrive({chart: {tf: "1h", bars: bars.slice(5), items: []}, missing: true, missing_bars: 5});
+  assert.ok(p.labels().includes("진입 101"), String(p.labels()));
+  p.arrive({gained: true});
+  assert.equal(form.querySelector('input[name="entry"]').value, "101");
+  for (const label of ["진입 101", "손절 95"]) assert.ok(p.labels().includes(label), label);
+});

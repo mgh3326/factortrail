@@ -16,6 +16,8 @@ type fakeSource struct {
 	queries  []Query
 	err      error
 	fill     FillState
+	inserted int
+	again    bool // the response's Continuing
 }
 
 func (f *fakeSource) Bars(_ context.Context, q Query) (Response, error) {
@@ -33,7 +35,7 @@ func (f *fakeSource) Bars(_ context.Context, q Query) (Response, error) {
 			out = append(out, bs)
 		}
 	}
-	return Response{Bars: out, Fill: f.fill}, nil
+	return Response{Bars: out, Fill: f.fill, Inserted: f.inserted, Continuing: f.again}, nil
 }
 
 func confirmed(t time.Time, open, high, low, closing, volume string) BarStatus {
@@ -581,5 +583,28 @@ func TestWalkEndsAtTheTimeLimit(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("Walk took %s with a 20ms limit", elapsed)
+	}
+}
+
+// WindowFill reports what the fill of the read came to, for a folded and for a
+// daily read, and nothing for a read that failed.
+func TestWindowFillReportsTheFill(t *testing.T) {
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		step time.Duration
+		from time.Time
+	}{{"minutes", time.Hour, hour0}, {"daily", 24 * time.Hour, day}} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &fakeSource{fill: FillPartial, inserted: 3, again: true}
+			out, report, err := WindowFill(context.Background(), src, btc, tc.step, tc.from, tc.from.Add(tc.step))
+			if err != nil || len(out) != 1 || report != (FillReport{State: FillPartial, Inserted: 3, Continuing: true}) {
+				t.Fatalf("out = %v, report = %+v, err = %v", out, report, err)
+			}
+			src.err = ErrUnavailable
+			if _, report, err := WindowFill(context.Background(), src, btc, tc.step, tc.from, tc.from.Add(tc.step)); err == nil || report != (FillReport{}) {
+				t.Fatalf("failed read: report = %+v, err = %v", report, err)
+			}
+		})
 	}
 }

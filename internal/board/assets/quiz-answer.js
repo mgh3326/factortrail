@@ -474,10 +474,23 @@
       for (const move of moves) move.addEventListener('click', () => open(current + Number(move.dataset.move)));
     }
 
+    // A bar pick needs the drawn chart, which arrives after the sheet.
+    const picks = controllers.map(({form}) => form.querySelector('.quiz-pick-note')).filter(Boolean)
+      .map((note) => ({note, ready: note.textContent}));
+    function pickNotes() {
+      for (const {note, ready} of picks) {
+        press.draw(note, () => {
+          const state = chart?.quizChartState;
+          note.textContent = state === 'drawn' ? ready
+            : state === 'waiting' ? '차트를 기다리는 중입니다.' : '차트가 없어 봉을 고를 수 없습니다';
+        });
+      }
+    }
+    if (chart) chart.onQuizChart = pickNotes;
+    pickNotes();
+
     for (const c of controllers) {
       const form = c.form;
-      const note = form.querySelector('.quiz-pick-note');
-      if (note && !chart?.querySelector('.quiz-chart-canvas')) note.textContent = '차트가 없어 봉을 고를 수 없습니다';
       const bars = form.querySelector('.quiz-bars');
       for (const row of rowsOf(form)) numberRow(bars, row);
       const r = form.querySelector('.quiz-r');
