@@ -1,0 +1,256 @@
+// Package quizprefill warms the stored bars the quiz page reads.
+package quizprefill
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
+)
+
+const retryPause = 60 * time.Second
+
+var ErrQuestions = errors.New("quiz questions could not be read")
+
+type Options struct {
+	DryRun     bool
+	Pause      time.Duration
+	MaxWindows int
+}
+
+type Runner struct {
+	Questions Questions
+	Source    chartapi.Source
+	Now       func() time.Time
+	Wait      func(context.Context, time.Duration) error
+	// Progress is called once for each window that sent a filling request.
+	Progress func(symbol string, interval chartapi.Interval)
+}
+
+type Report struct {
+	DryRun           bool           `json:"dry_run"`
+	Questions        int            `json:"questions"`
+	SkippedQuestions int            `json:"skipped_questions"`
+	Truncated        bool           `json:"truncated"`
+	Stopped          string         `json:"stopped"`
+	Series           []SeriesReport `json:"series"`
+}
+
+type SeriesReport struct {
+	Symbol     string            `json:"symbol"`
+	Interval   chartapi.Interval `json:"interval"`
+	Windows    int               `json:"windows"`
+	Stored     int               `json:"stored"`
+	ToFill     *int              `json:"to_fill,omitempty"`
+	Filled     int               `json:"filled"`
+	Unfinished int               `json:"unfinished"`
+	Failed     int               `json:"failed"`
+	NotReached int               `json:"not_reached"`
+	Inserted   int               `json:"inserted"`
+	Unstored   int               `json:"unstored"`
+	WriteMode  string            `json:"write_mode"`
+}
+
+func (r Report) Failed() bool {
+	if r.Stopped == "cancelled" {
+		return true
+	}
+	for _, s := range r.Series {
+		if s.Failed != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type outcome int
+
+const (
+	windowFailed outcome = iota
+	windowStored
+	windowToFill
+	windowFilled
+	windowUnfinished
+	skipSeries
+)
+
+func (r Runner) Run(ctx context.Context, opts Options) (report Report, err error) {
+	report = Report{DryRun: opts.DryRun, Series: []SeriesReport{}}
+	defer func() {
+		if ctx.Err() != nil {
+			report.Stopped = "cancelled"
+		}
+	}()
+
+	plan, err := r.plan(ctx, &report)
+	if err != nil {
+		if ctx.Err() != nil {
+			return report, nil
+		}
+		return report, ErrQuestions
+	}
+	for _, p := range plan {
+		s := SeriesReport{Symbol: p.key.symbol, Interval: p.key.interval, Windows: len(p.windows), NotReached: len(p.windows)}
+		if opts.DryRun {
+			s.ToFill = new(int)
+		}
+		report.Series = append(report.Series, s)
+	}
+
+	filling, consecutiveFailures := 0, 0
+	for i, p := range plan {
+		s := &report.Series[i]
+		for _, w := range p.windows {
+			if ctx.Err() != nil {
+				return report, nil
+			}
+			q := chartapi.Query{Market: p.key.series.Market, Venue: p.key.series.Venue,
+				Symbol: p.key.series.Symbol, Interval: p.key.interval, From: w.from, To: w.until}
+			attempted := false
+			result := r.attempt(ctx, opts, q, s, &attempted)
+			if result == windowFailed && ctx.Err() == nil && r.Wait(ctx, retryPause) == nil {
+				result = r.attempt(ctx, opts, q, s, &attempted)
+			}
+			if attempted {
+				filling++
+				if r.Progress != nil {
+					r.Progress(s.Symbol, s.Interval)
+				}
+			}
+			if ctx.Err() != nil {
+				return report, nil
+			}
+			if result != skipSeries {
+				s.NotReached--
+				switch result {
+				case windowStored:
+					s.Stored++
+				case windowToFill:
+					(*s.ToFill)++
+				case windowFilled:
+					s.Filled++
+				case windowUnfinished:
+					s.Unfinished++
+				case windowFailed:
+					s.Failed++
+				}
+				if result == windowFailed {
+					consecutiveFailures++
+					if consecutiveFailures == 3 {
+						report.Stopped = "failures"
+						return report, nil
+					}
+				} else {
+					consecutiveFailures = 0
+				}
+			}
+			if attempted && filling == opts.MaxWindows {
+				report.Stopped = "max_windows"
+				return report, nil
+			}
+			if result == skipSeries {
+				break
+			}
+		}
+	}
+	return report, nil
+}
+
+// attempt probes storage, optionally fills once, then verifies storage after
+// the regular pause. A retry starts with a fresh probe of the same window.
+func (r Runner) attempt(ctx context.Context, opts Options, q chartapi.Query, s *SeriesReport, attempted *bool) outcome {
+	q.NoFill = true
+	probe, err := r.read(ctx, q)
+	if err != nil {
+		return windowFailed
+	}
+	switch probe.WriteMode {
+	case "write", "dry", "shadow":
+		s.WriteMode = probe.WriteMode
+	default:
+		s.WriteMode = ""
+	}
+	if fillFailed(probe) {
+		return windowFailed
+	}
+	if missingClosed(q, probe, r.Now()) == 0 {
+		return windowStored
+	}
+	if opts.DryRun {
+		return windowToFill
+	}
+	if probe.WriteMode != "write" {
+		return skipSeries
+	}
+
+	if ctx.Err() != nil {
+		return windowFailed
+	}
+	q.NoFill = false
+	*attempted = true
+	filled, fillErr := r.read(ctx, q)
+	s.Inserted += filled.Inserted
+	if r.Wait(ctx, opts.Pause) != nil {
+		return windowFailed
+	}
+	q.NoFill = true
+	stored, err := r.read(ctx, q)
+	if fillErr != nil || err != nil || fillFailed(filled) || fillFailed(stored) {
+		return windowFailed
+	}
+	missing := missingClosed(q, stored, r.Now())
+	switch {
+	case missing == 0:
+		return windowFilled
+	case filled.Continuing || filled.Fill == chartapi.FillPartial:
+		return windowUnfinished
+	case filled.Fill == chartapi.FillOK:
+		s.Unstored += missing
+		return windowFilled
+	default:
+		return windowFailed
+	}
+}
+
+func (r Runner) read(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return chartapi.Response{}, err
+	}
+	return r.Source.Bars(ctx, q)
+}
+
+func fillFailed(resp chartapi.Response) bool {
+	switch resp.Fill {
+	case chartapi.FillTimeout, chartapi.FillRateLimited, chartapi.FillBusy, chartapi.FillErrorState, chartapi.FillUnavailable:
+		return true
+	}
+	return resp.WriteError
+}
+
+func missingClosed(q chartapi.Query, resp chartapi.Response, now time.Time) int {
+	step := time.Minute
+	if q.Interval == chartapi.Interval1d {
+		step = 24 * time.Hour
+	}
+	end := q.To
+	if closed := now.UTC().Truncate(step); closed.Before(end) {
+		end = closed
+	}
+	if !end.After(q.From) {
+		return 0
+	}
+	present := make(map[time.Time]struct{}, len(resp.Bars))
+	for _, b := range resp.Bars {
+		at := b.Time.UTC()
+		if at.Before(q.From) || !at.Before(end) || !at.Truncate(step).Equal(at) {
+			continue
+		}
+		switch b.Status {
+		case chartapi.StatusConfirmed, chartapi.StatusNoTrade, chartapi.StatusForming:
+			// The API can still call a freshly ended minute forming.
+			present[at] = struct{}{}
+		}
+	}
+	return int(end.Sub(q.From)/step) - len(present)
+}

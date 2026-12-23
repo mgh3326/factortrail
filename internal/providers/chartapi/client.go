@@ -41,12 +41,13 @@ const (
 )
 
 // FillState is what the chart API's gap fill came to for one response. The
-// closed set is none, ok, partial, timeout, rate_limited, busy, error and
+// closed set is none, skipped, ok, partial, timeout, rate_limited, busy, error and
 // unavailable; an absent fill or an unknown word keeps whatever was sent.
 type FillState string
 
 const (
 	FillNone        FillState = "none"
+	FillSkipped     FillState = "skipped"
 	FillOK          FillState = "ok"
 	FillPartial     FillState = "partial"
 	FillTimeout     FillState = "timeout"
@@ -85,6 +86,7 @@ type Query struct {
 	Interval Interval
 	From     time.Time
 	To       time.Time
+	NoFill   bool // request stored bars only; the zero value keeps the API default
 }
 
 // Bar holds the values of one confirmed bar as exact decimal text.
@@ -106,8 +108,12 @@ type BarStatus struct {
 
 // Response answers one Query.
 type Response struct {
-	Bars []BarStatus
-	Fill FillState
+	Bars       []BarStatus
+	Fill       FillState
+	WriteMode  string
+	Inserted   int
+	Continuing bool
+	WriteError bool
 }
 
 // Source is what the bar builders need. *Client satisfies it; tests use a fake.
@@ -167,6 +173,9 @@ func (c *Client) Bars(ctx context.Context, q Query) (Response, error) {
 	}
 	v.Set("symbol", q.Symbol)
 	v.Set("interval", string(q.Interval))
+	if q.NoFill {
+		v.Set("fill", "none")
+	}
 	v.Set("from", q.From.UTC().Format(time.RFC3339))
 	v.Set("to", q.To.UTC().Format(time.RFC3339))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+BarsPath+"?"+v.Encode(), nil)
@@ -208,9 +217,13 @@ type wireBar struct {
 }
 
 type wireResponse struct {
-	Bars []wireBar `json:"bars"`
-	Fill *struct {
-		State FillState `json:"state"`
+	Bars      []wireBar `json:"bars"`
+	WriteMode string    `json:"write_mode"`
+	Fill      *struct {
+		State      FillState `json:"state"`
+		Inserted   int       `json:"inserted"`
+		Continuing bool      `json:"continuing"`
+		WriteError string    `json:"write_error"`
 	} `json:"fill"`
 }
 
@@ -219,9 +232,12 @@ func decode(body []byte) (Response, error) {
 	if err := json.Unmarshal(body, &w); err != nil {
 		return Response{}, ErrUnavailable
 	}
-	out := Response{Bars: make([]BarStatus, 0, len(w.Bars))}
+	out := Response{Bars: make([]BarStatus, 0, len(w.Bars)), WriteMode: w.WriteMode}
 	if w.Fill != nil {
 		out.Fill = w.Fill.State
+		out.Inserted = w.Fill.Inserted
+		out.Continuing = w.Fill.Continuing
+		out.WriteError = w.Fill.WriteError != ""
 	}
 	for _, b := range w.Bars {
 		t, err := time.Parse(time.RFC3339Nano, b.Time)

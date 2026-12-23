@@ -904,3 +904,90 @@ func TestQuizPageNotesDoNotReadHiddenEvidence(t *testing.T) {
 		t.Errorf("notes = %q", got)
 	}
 }
+
+func TestQuizPageRequestWindows(t *testing.T) {
+	for _, tc := range []struct {
+		name, tf      string
+		reveal, focus bool
+		history       time.Duration
+	}{
+		{"unrevealed", "1h", false, false, 520 * time.Hour},
+		{"revealed", "1h", true, false, 720 * time.Hour},
+		{"focused", "1h", false, true, 620 * time.Hour},
+		{"12h", "12h", false, false, 187 * 12 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := quizAllKinds()
+			detail.Question.TF = tc.tf
+			detail.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + quizAt(700) + `","price":"95"}]}`)
+			if tc.focus {
+				detail.Items[0].Focus = &predictions.QuizFocus{From: quizCutoff.Add(-600 * time.Hour), Until: quizCutoff}
+			}
+			if tc.reveal {
+				detail = revealed(detail)
+			}
+			src := &quizBarSource{}
+			quizPageBody(t, detail, src)
+			want := map[chartapi.Query]bool{}
+			add := func(from, until time.Time) {
+				for hi := until; hi.After(from); {
+					lo := hi.Add(-24 * time.Hour)
+					if lo.Before(from) {
+						lo = from
+					}
+					want[chartapi.Query{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC", Interval: chartapi.Interval1m, From: lo, To: hi}] = true
+					hi = lo
+				}
+			}
+			add(quizCutoff.Add(-tc.history), quizCutoff)
+			if tc.reveal {
+				add(quizCutoff, quizUntil)
+			}
+			for _, q := range src.queries {
+				if !want[q] {
+					t.Errorf("unexpected or repeated request: %+v", q)
+				}
+				delete(want, q)
+			}
+			if len(want) != 0 {
+				t.Errorf("missing %d requests", len(want))
+			}
+		})
+	}
+}
+
+func TestQuizChartRangeRevealAndLimits(t *testing.T) {
+	detail := quizAllKinds()
+	detail.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + quizAt(700) + `","price":"95"}]}`)
+	detail.Question.OutcomeUntil = quizCutoff.Add(1600 * time.Hour)
+	for _, tc := range []struct {
+		name           string
+		detail         predictions.QuizDetail
+		now            time.Time
+		history, after time.Duration
+	}{
+		{"blind", detail, quizCutoff.Add(1700 * time.Hour), 520 * time.Hour, 0},
+		{"revealed/capped", revealed(detail), quizCutoff.Add(1700 * time.Hour), 720 * time.Hour, 1500 * time.Hour},
+		{"revealed/now", revealed(detail), quizCutoff.Add(26*time.Hour + time.Minute), 720 * time.Hour, 26 * time.Hour},
+		{"revealed/outcome", revealed(quizAllKinds()), quizCutoff.Add(72 * time.Hour), 520 * time.Hour, 36 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := tc.detail.View()
+			// Even if the caller passes private evidence, an unrevealed range must ignore it.
+			view.Items[0].Evidence = tc.detail.Items[0].Evidence
+			r, ok := QuizChartRangeFor(view, tc.now)
+			if !ok || r.From != quizCutoff.Add(-tc.history) || r.Cutoff != quizCutoff || r.Until != quizCutoff.Add(tc.after) {
+				t.Fatalf("range = %+v, %v", r, ok)
+			}
+		})
+	}
+}
+
+func TestQuizChartRangeTwelveHoursUsesFourHourSource(t *testing.T) {
+	detail := quizAllKinds()
+	detail.Question.TF = "12h"
+	r, ok := QuizChartRangeFor(detail.View(), quizUntil)
+	if !ok || r.SourceStep != 4*time.Hour {
+		t.Fatalf("12h range = %+v, %v", r, ok)
+	}
+}
