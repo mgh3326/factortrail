@@ -40,6 +40,10 @@ type quizForm struct {
 	Kind, KindText string
 	Saved          bool
 	Focus          string // the public range and reference prices
+	Line           string // the question line
+	Missing        string // quizMissing: empty when the item is answered
+	State          string // Missing, or that the item is answered
+	Current        bool   // the item the page opens on
 
 	Values         []quizValue // yes_no and choice options, plan decisions, outcome directions
 	FirstHits      []quizValue // outcome_guess, when the item asks
@@ -101,7 +105,8 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 	out := make([]quizForm, 0, len(items))
 	for _, item := range items {
 		f := quizForm{Seq: item.Seq, Kind: item.Kind, KindText: quizText(quizKindText, item.Kind),
-			Focus: quizFocusText(item.Focus)}
+			Focus: quizFocusText(item.Focus), Line: quizLine(item), Missing: quizMissing(item)}
+		f.State = quizStateText(f.Missing)
 		var a quizStoredAnswer
 		answer, saved := quizLatestAnswer(item)
 		if saved && json.Unmarshal(answer.Answer, &a) == nil {
@@ -249,14 +254,26 @@ var quizInvalidText = map[string]string{
 
 const quizRevealedText = "이미 공개한 문제라 답을 바꿀 수 없습니다."
 
-// quizSaved answers one save: saved or not, with the line the page shows.
-func quizSaved(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(struct {
+// quizSaveState is what a saved answer makes of its item, by quizMissing.
+type quizSaveState struct {
+	Answered bool   `json:"answered"`
+	State    string `json:"state"`
+}
+
+// quizSaved answers one save: saved or not, with the line the page shows and,
+// after a save, the item's state.
+func quizSaved(w http.ResponseWriter, status int, message string, state ...quizSaveState) {
+	reply := struct {
 		Saved   bool   `json:"saved"`
 		Message string `json:"message"`
-	}{status == http.StatusOK, message})
+		*quizSaveState
+	}{Saved: status == http.StatusOK, Message: message}
+	if len(state) > 0 {
+		reply.quizSaveState = &state[0]
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(reply)
 }
 
 func (s server) quizAnswer(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +321,10 @@ func (s server) quizAnswer(w http.ResponseWriter, r *http.Request) {
 		// A reveal landed between the read above and the insert.
 		quizSaved(w, http.StatusConflict, quizRevealedText)
 	default:
-		quizSaved(w, http.StatusOK, "저장됨 "+row.CreatedAt.In(quizZone).Format("15:04:05")+" KST")
+		item.Answers = []predictions.QuizAnswerView{{QuizAnswerRow: row}}
+		missing := quizMissing(item)
+		quizSaved(w, http.StatusOK, "저장됨 "+row.CreatedAt.In(quizZone).Format("15:04:05")+" KST",
+			quizSaveState{missing == "", quizStateText(missing)})
 	}
 }
 

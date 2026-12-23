@@ -340,16 +340,16 @@ func TestQuizPageAfterRevealHasOneCardPerSpot(t *testing.T) {
 	body := quizPageBody(t, revealed(quizAllKinds()), &quizBarSource{})
 	cards := regexp.MustCompile(`(?s)<button type="button" class="quiz-card" data-spot="(\d+)" aria-pressed="false">(.*?)</button>`).FindAllStringSubmatch(body, -1)
 	want := [][]string{
-		{"오더블록", "secret 매수 박스", "secret 첫째 설명"},
-		{"지지와 저항", "secret 지지선", "secret 둘째 설명"},
-		{"손익비", "secret 진입", "secret 셋째 설명"},
-		{"손익비", "secret 손절", "secret 셋째 설명"},
-		{"손익비", "secret 목표", "secret 셋째 설명"},
-		{"거짓 돌파", "secret 꼬리", "secret 넷째 설명"},
-		{"거짓 돌파", "secret 봉", "secret 넷째 설명"},
-		{"추세선", "근거 봉 2026-05-20 13:00 KST", "secret 다섯째 설명"},
+		{"오더블록", "secret 매수 박스"},
+		{"지지와 저항", "secret 지지선"},
+		{"손익비", "secret 진입"},
+		{"손익비", "secret 손절"},
+		{"손익비", "secret 목표"},
+		{"거짓 돌파", "secret 꼬리"},
+		{"거짓 돌파", "secret 봉"},
+		{"추세선", "근거 봉 2026-05-20 13:00 KST"},
 		{"custom_idea", "근거 봉 2026-05-20 14:00 KST"},
-		{"트랩(함정)", "근거 봉 2026-05-20 15:00 KST", "secret 일곱째 설명"},
+		{"트랩(함정)", "근거 봉 2026-05-20 15:00 KST"},
 	}
 	if len(cards) != len(want) {
 		t.Fatalf("cards = %d, want %d: %s", len(cards), len(want), body)
@@ -362,6 +362,12 @@ func TestQuizPageAfterRevealHasOneCardPerSpot(t *testing.T) {
 			if !strings.Contains(html.UnescapeString(card[2]), text) {
 				t.Errorf("card %d lacks %q: %s", i+1, text, card[2])
 			}
+		}
+	}
+	// An item's explanation shows once, however many spots it has.
+	for _, text := range []string{"첫째", "둘째", "셋째", "넷째", "다섯째", "일곱째"} {
+		if n := strings.Count(body, "secret "+text+" 설명"); n != 1 {
+			t.Errorf("explanation %s shows %d times", text, n)
 		}
 	}
 	// The chart comes first, then its cards.

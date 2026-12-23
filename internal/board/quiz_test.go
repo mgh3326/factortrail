@@ -121,10 +121,15 @@ func TestQuizBoardRevealShowsEvidenceFields(t *testing.T) {
 	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com"}))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	// The label is shown, escaped, with the rest of the anchor.
-	for _, want := range []string{"price_high", "105", "zone", "상승 &lt;FVG&gt; 박스"} {
+	// The bar is in words: its label, escaped, KST time and price.
+	for _, want := range []string{"상승 &lt;FVG&gt; 박스", "2026-03-01 09:00 KST · 100 ~ 105"} {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("revealed detail lacks %q: %d %s", want, w.Code, w.Body.String())
+		}
+	}
+	for _, raw := range []string{"bar_open_at", "price_high", "anchors", "<pre"} {
+		if strings.Contains(w.Body.String(), raw) {
+			t.Fatalf("revealed detail holds stored JSON %q: %s", raw, w.Body.String())
 		}
 	}
 }

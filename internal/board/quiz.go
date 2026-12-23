@@ -110,22 +110,22 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 	// The page's forms post back, and a no-referrer page sends "Origin: null".
 	w.Header().Set("Referrer-Policy", "same-origin")
 	view := detail.View()
-	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil}
+	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil,
+		TFText: quizText(quizTFText, view.TF), Cutoff: quizBarTime(view.CutoffAt)}
 	page.Chart, page.ChartNotes = s.quizChartFor(r.Context(), view, nowFunc())
 	panels := quizWhatIfs(view, page.Chart)
 	page.HasWhatIf = len(panels) > 0
 	if view.RevealedAt != nil {
-		page.Cards, page.Keys = quizCards(view.Items), quizKeys(view.Items)
-		for _, item := range view.Items {
-			if panel := panels[item.Seq]; panel != nil {
-				page.WhatIfs = append(page.WhatIfs, panel)
-			}
+		page.Keys, page.Summary = quizKeys(view.Items), quizSummaryText(view.Items)
+		for i := range page.Keys {
+			page.Keys[i].WhatIf = panels[page.Keys[i].Seq]
 		}
 	} else {
 		page.Forms = quizForms(view.Items)
 		for i := range page.Forms {
 			page.Forms[i].WhatIf = panels[page.Forms[i].Seq]
 		}
+		page.Sheet = quizSteps(page.Forms)
 	}
 	s.render(w, r, "quiz-detail", page, http.StatusOK)
 }
@@ -153,14 +153,15 @@ func (s server) quizQuestion(w http.ResponseWriter, r *http.Request) (prediction
 // of a question that leaves the service.
 type quizPage struct {
 	predictions.QuizView
-	Rated      bool
-	Chart      *quizChart
-	ChartNotes []string
-	Cards      []quizCard
-	Keys       []quizKeyView
-	Forms      []quizForm
-	WhatIfs    []*quizWhatIf // after the reveal; before it each form has its own
-	HasWhatIf  bool
+	Rated          bool
+	TFText, Cutoff string // the head's timeframe and KST cutoff
+	Chart          *quizChart
+	ChartNotes     []string
+	Keys           []quizKeyView  // after the reveal
+	Summary        string         // after the reveal: the grade counts
+	Forms          []quizForm     // before the reveal
+	Sheet          quizSheetState // before the reveal
+	HasWhatIf      bool
 }
 
 func (s server) quizRate(w http.ResponseWriter, r *http.Request) {
