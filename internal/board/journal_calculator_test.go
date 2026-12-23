@@ -290,3 +290,46 @@ func TestJournalSplitZeroQuantityErrorOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestJournalCalculatorJSONReturnsCurrentPause(t *testing.T) {
+	entry := func(id int64, closeHour int, price string) predictions.TradeJournalEntry {
+		e := sizingJournalTrade(id, closeHour, "120")
+		opened := e.ClosedAt.Add(-2 * time.Hour)
+		e.OpenedAt = opened
+		e.Plan = &predictions.TradeJournalPlan{
+			Side: "long", RecordedAt: opened.Add(-time.Minute), EntryPrice: "100", InitialStop: "90", Quantity: "10",
+		}
+		e.EntryPrice = price
+		return e
+	}
+	mem := newMemJournal(entry(7, 1, "100.2"), entry(8, 2, "100.2"))
+	raw, err := New(&fixture{}, WithTradeJournal(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := withOperator(raw, "owner@example.com")
+	form := url.Values{"account": {"10000"}, "entry": {"100"}, "stop": {"90"}, "target_0": {"110"}, "weight_0": {"100"}}
+	calculate := func() journalCalculatorView {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/journal/calculator", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://example.com")
+		r.Header.Set("Accept", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var page journalCalculatorView
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("calculator JSON = %d %s (%v)", rec.Code, rec.Body, err)
+		}
+		return page
+	}
+	page := calculate()
+	if len(page.Pause) != 1 || page.Pause[0] != "추격 진입" {
+		t.Fatalf("calculator JSON Pause = %v, want the current chase pause", page.Pause)
+	}
+	clear := entry(9, 3, "100")
+	mem.entries[clear.EntryID] = clear
+	if page = calculate(); len(page.Pause) != 0 {
+		t.Fatalf("calculator JSON Pause after a clear = %v, want none", page.Pause)
+	}
+}

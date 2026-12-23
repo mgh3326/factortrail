@@ -388,7 +388,10 @@ func patternRiskReward(market string, p jPattern, last *reference, breakout *big
 		}
 		prices.Stop, target = c.BoundaryStop, c.Target
 		if !p.listBroken {
-			prices.Stop = opposite.PriceAt(time.Unix(p.SecondT, 0))
+			prices.Stop = nil
+			if !p.secondAt.IsZero() {
+				prices.Stop = opposite.PriceAt(p.secondAt)
+			}
 			target = projectedPatternTarget(breakout, c.PoleLength, levels.Side)
 		}
 	}
@@ -585,7 +588,7 @@ func newPatternRow(p patternCandidate) patternListRow {
 		Close: p.Close + " (" + chartTime(p.CloseAt, p.TF) + " 봉)", URL: chartLink(p.Market, p.Symbol, p.TF),
 	}
 	if p.RR.Market != "" {
-		row.RRURL = rrChartLink(p.Market, p.Symbol, p.TF, p.RR.Levels)
+		row.RRURL = rrChartLink(p.Market, p.Symbol, p.TF, p.RR.Levels, p.RR.prices)
 	}
 	if p.DistancePct > 0 {
 		row.Distance = "+" + row.Distance

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/memo"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 )
 
 // The zone list (hk 8935): the open order blocks and FVGs of a bounded symbol
@@ -399,7 +400,11 @@ func zoneRiskReward(z zone, open []zone, d *chartData) rrListRow {
 	if levels.Target != "" {
 		basis += " · 목표 " + levels.Target
 	}
-	return newRRListRow(z.Market, basis, levels)
+	prices := riskreward.Prices{Entry: entry, Stop: stop}
+	if target != nil {
+		prices.Targets = []*big.Rat{target}
+	}
+	return newRRListRowPrices(z.Market, basis, levels, prices)
 }
 
 // fvgOpenText is the chart's label of an open gap state. The keys name the near
@@ -546,7 +551,7 @@ func newZoneRow(z zone) zoneRow {
 		Close: z.Close + " (" + chartTime(z.CloseAt, z.TF) + " 봉)", URL: chartLink(z.Market, z.Symbol, z.TF),
 	}
 	if z.RR.Market != "" {
-		row.RRURL = rrChartLink(z.Market, z.Symbol, z.TF, z.RR.Levels)
+		row.RRURL = rrChartLink(z.Market, z.Symbol, z.TF, z.RR.Levels, z.RR.prices)
 	}
 	if z.FVG != nil {
 		row.Kind = "FVG"

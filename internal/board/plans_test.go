@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -245,5 +246,31 @@ func TestPercentOfWeights(t *testing.T) {
 		if got := percentOf(in); got != want {
 			t.Errorf("percentOf(%s) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+func TestRRListPlansResolveFullQuoteSuffix(t *testing.T) {
+	row := btcPlans()[0]
+	row.EntryLow, row.EntryHigh, row.Stop, row.Targets = "100", "100", "90", []string{"120"}
+	tusd, busd, usdt := row, row, row
+	tusd.ID, tusd.Symbol = 5, "BINANCE:BTCTUSD"
+	busd.ID, busd.Symbol = 6, "BINANCE:BTCBUSD"
+	usdt.ID, usdt.Symbol = 7, "BINANCE:BTCUSDT"
+	h := plansHandler(t, &fakePlans{rows: []predictions.PlanRow{tusd, busd, usdt}}, mapBars{})
+	usd := postChart(h, "/plans", url.Values{"rr_account": {"10000"}, "rr_currency": {"USD"}, "rr_percent": {"1"}}, false, sameOriginHeader)
+	if usd.Code != http.StatusOK {
+		t.Fatalf("USD sizing response: %d", usd.Code)
+	}
+	table := section(t, usd.Body.String(), "매매 계획 손익비")
+	requireText(t, table, "BINANCE:BTCTUSD", "BINANCE:BTCBUSD", "계좌 통화를 고르세요.")
+	rejectText(t, table, "9.75609756")
+	if strings.Count(table, "계좌 통화를 고르세요.") != 2 {
+		t.Fatalf("TUSD and BUSD rows should each show the currency notice: %s", table)
+	}
+	usdtPost := postChart(h, "/plans", url.Values{"rr_account": {"10000"}, "rr_currency": {"USDT"}, "rr_percent": {"1"}}, false, sameOriginHeader)
+	table = section(t, usdtPost.Body.String(), "매매 계획 손익비")
+	requireText(t, table, "9.75609756")
+	if strings.Count(table, "9.75609756") != 1 {
+		t.Fatal("only the USDT plan should be sized from a USDT account")
 	}
 }

@@ -118,6 +118,15 @@ func (row rrListRow) input() riskreward.Input {
 		Stop: row.Levels.Stop, Targets: []string{row.Levels.Target}}
 }
 
+// CurrencyNotice is the existing notice for a quote the account currency list
+// does not offer; such a row can never be sized from this form.
+func (row rrListRow) CurrencyNotice() string {
+	if row.Currency != "" && !slices.Contains(rrCurrencies, row.Currency) {
+		return "계좌 통화를 고르세요."
+	}
+	return ""
+}
+
 func (row *rrListRow) size(b rrListBudget) {
 	if row.ratio == nil || b.Account == "" || b.Currency == "" || b.Currency != row.Currency || b.Reason != "" {
 		return
@@ -157,11 +166,25 @@ func selectRRRows[T any](rows []T, filter rrListFilter, rr func(*T) *rrListRow) 
 	return rows
 }
 
-func rrChartLink(market, symbol, tf string, levels rrLevels) string {
+func rrChartLink(market, symbol, tf string, levels rrLevels, prices riskreward.Prices) string {
 	q := url.Values{
 		"market": {market}, "symbol": {symbol}, "tf": {tf},
 		"rr_side": {levels.Side}, "rr_entry": {levels.Entry}, "rr_stop": {levels.Stop},
 		"rr_target": {levels.Target}, "rr_target2": {levels.Target2},
+	}
+	setExact := func(key string, price *big.Rat) {
+		if price == nil {
+			return
+		}
+		if _, exact := price.FloatPrec(); exact {
+			return
+		}
+		q.Set(key, price.Num().String()+"/"+price.Denom().String())
+	}
+	setExact("rr_entry_exact", prices.Entry)
+	setExact("rr_stop_exact", prices.Stop)
+	if len(prices.Targets) > 0 {
+		setExact("rr_target_exact", prices.Targets[0])
 	}
 	return "/symbol/chart?" + q.Encode() + "#risk-reward"
 }

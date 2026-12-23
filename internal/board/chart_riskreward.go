@@ -15,10 +15,17 @@ import (
 
 type rrLevels struct{ Side, Entry, Stop, Target, Target2, Low, High string }
 
+// rrPrefill is a chart link's displayed levels beside the exact rationals of
+// the values whose decimal expansion does not end.
+type rrPrefill struct {
+	Side, Entry, Stop, Target, Target2               string
+	EntryExact, StopExact, TargetExact, Target2Exact string
+}
+
 type rrChartView struct {
 	Preference string
 	Pattern    rrLevels
-	Prefill    *rrLevels
+	Prefill    *rrPrefill
 	Plans      []planOption
 	// Stat names the stored statistic of the pattern the preview shows; nil
 	// unless the store is enabled and keeps that kind (hk 9123).
@@ -51,8 +58,17 @@ func (s server) prepareRiskReward(r *http.Request, v *chartView) {
 		rr.Stat = &chartPatternStat{Symbol: v.Symbol, TF: v.TF, Kind: stored, Direction: direction}
 	}
 	if q := r.URL.Query(); v.Practice == nil && q.Has("rr_side") {
-		values := rrLevels{Side: q.Get("rr_side"), Entry: q.Get("rr_entry"), Stop: q.Get("rr_stop"),
+		values := rrPrefill{Side: q.Get("rr_side"), Entry: q.Get("rr_entry"), Stop: q.Get("rr_stop"),
 			Target: q.Get("rr_target"), Target2: q.Get("rr_target2")}
+		exact := func(name string) string {
+			text := strings.TrimSpace(q.Get(name))
+			if _, ok := parseRRExact(text); ok {
+				return text
+			}
+			return ""
+		}
+		values.EntryExact, values.StopExact = exact("rr_entry_exact"), exact("rr_stop_exact")
+		values.TargetExact, values.Target2Exact = exact("rr_target_exact"), exact("rr_target2_exact")
 		if (values.Side == "long" || values.Side == "short") && len(values.Entry) <= 80 &&
 			len(values.Stop) <= 80 && len(values.Target) <= 80 && len(values.Target2) <= 80 {
 			rr.Prefill = &values
@@ -142,6 +158,14 @@ func riskRewardPreview(r *http.Request) rrPreview {
 	targets := [2]string{form(r, "target"), form(r, "target2")}
 	view := rrPreview{PercentValid: riskreward.ValidPercent(in.RiskPercent)}
 	if form(r, "rr_position") == "1" {
+		if in.Side != "long" && in.Side != "short" {
+			view.Reason = rrReasonText[riskreward.InvalidSide]
+			return view
+		}
+		if _, ok := riskreward.PositiveDecimal(in.Stop); !ok {
+			view.Reason = rrReasonText[riskreward.InvalidStop]
+			return view
+		}
 		switch form(r, "entry") {
 		case predictions.EntryLimit:
 			ladder, reason := ladderOf(r)
@@ -170,12 +194,49 @@ func riskRewardPreview(r *http.Request) rrPreview {
 			view.Basis = "추정 진입가 · 마지막 표시 가격 기준"
 		}
 	}
-	for _, target := range targets {
-		if target != "" {
-			in.Targets = append(in.Targets, target)
+	prices := riskreward.Prices{}
+	if rat, reason := rrLinkExactNamed(form(r, "rr_entry_exact"), in.Entry, riskreward.InvalidEntry); reason != "" {
+		view.Reason = rrReasonText[reason]
+		return view
+	} else if rat != nil {
+		prices.Entry = rat
+	}
+	if rat, reason := rrLinkExactNamed(form(r, "rr_stop_exact"), in.Stop, riskreward.InvalidStop); reason != "" {
+		view.Reason = rrReasonText[reason]
+		return view
+	} else if rat != nil {
+		prices.Stop = rat
+	}
+	targetExacts := [2]string{form(r, "rr_target_exact"), form(r, "rr_target2_exact")}
+	var exactTargets []*big.Rat
+	exactTargetsSet := false
+	for i, target := range targets {
+		if target == "" {
+			continue
+		}
+		in.Targets = append(in.Targets, target)
+		rat, reason := rrLinkExactNamed(targetExacts[i], target, riskreward.InvalidTarget)
+		if reason != "" {
+			view.Reason = rrReasonText[reason]
+			return view
+		}
+		if rat != nil {
+			exactTargetsSet = true
+		}
+		exactTargets = append(exactTargets, rat)
+	}
+	if exactTargetsSet {
+		prices.Targets = make([]*big.Rat, len(exactTargets))
+		for i, rat := range exactTargets {
+			if rat != nil {
+				prices.Targets[i] = rat
+				continue
+			}
+			typed, _ := riskreward.PositiveDecimal(in.Targets[i])
+			prices.Targets[i] = typed
 		}
 	}
-	out, reason := riskreward.Calculate(in)
+	out, reason := riskreward.CalculatePrices(in, prices)
 	if reason != "" {
 		view.Reason = rrReasonText[reason]
 		return view
@@ -187,8 +248,14 @@ func riskRewardPreview(r *http.Request) rrPreview {
 	// out.Targets[0] is the first target only when it was entered; with a blank
 	// first target it holds the second target's result.
 	if len(out.Targets) > 0 && targets[0] != "" {
-		entry, _ := parsePatternRat(in.Entry)
-		stop, _ := parsePatternRat(in.Stop)
+		entry := prices.Entry
+		if entry == nil {
+			entry, _ = riskreward.PositiveDecimal(in.Entry)
+		}
+		stop := prices.Stop
+		if stop == nil {
+			stop, _ = riskreward.PositiveDecimal(in.Stop)
+		}
 		view.planned = &rrPlanned{entry: entry, stop: stop, ratio: out.Targets[0].Ratio}
 	}
 	resultIndex := 0
@@ -205,6 +272,50 @@ func riskRewardPreview(r *http.Request) rrPreview {
 		resultIndex++
 	}
 	return view
+}
+
+// parseRRExact reads a link's exact rational: a positive decimal, or n/d with
+// each side at most 40 digits. A typed price field never accepts n/d.
+func parseRRExact(text string) (*big.Rat, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, false
+	}
+	if num, den, has := strings.Cut(text, "/"); has {
+		if strings.Contains(den, "/") || len(num) == 0 || len(den) == 0 ||
+			len(num) > 40 || len(den) > 40 ||
+			strings.Trim(num, "0123456789") != "" || strings.Trim(den, "0123456789") != "" {
+			return nil, false
+		}
+		n, okNum := new(big.Int).SetString(num, 10)
+		d, okDen := new(big.Int).SetString(den, 10)
+		if !okNum || !okDen || d.Sign() == 0 {
+			return nil, false
+		}
+		rat := new(big.Rat).SetFrac(n, d)
+		return rat, rat.Sign() > 0
+	}
+	if len(text) > 80 {
+		return nil, false
+	}
+	rat, ok := riskreward.PositiveDecimal(text)
+	return rat, ok && rat.Sign() > 0
+}
+
+// rrLinkExactNamed applies a link's exact value only while the form field
+// still equals its shown text. A malformed exact value is refused, not ignored.
+func rrLinkExactNamed(exactText, shown string, invalid riskreward.Reason) (*big.Rat, riskreward.Reason) {
+	if exactText == "" {
+		return nil, ""
+	}
+	rat, ok := parseRRExact(exactText)
+	if !ok {
+		return nil, invalid
+	}
+	if shown != exactDecimal(rat) {
+		return nil, ""
+	}
+	return rat, ""
 }
 
 func adverseEntry(lo, hi *big.Rat, side string) *big.Rat {

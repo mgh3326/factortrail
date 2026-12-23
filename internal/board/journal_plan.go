@@ -160,6 +160,7 @@ var journalFlagReasons = map[string]string{
 	"missing_fields":           "비교에 필요한 기록이 없음",
 	"open_trade":               "아직 청산되지 않음",
 	"covered_by_unplanned_add": "수량 초과분은 계획 없는 추가 진입에 반영됨",
+	"side_mismatch":            "계획과 실제 방향이 다름",
 }
 
 var journalFlagNumbers = []struct{ key, label string }{
@@ -212,10 +213,12 @@ func journalPauseLabels(entries []predictions.TradeJournalEntry) []string {
 	return labels
 }
 
-func (s server) loadJournalPause(ctx context.Context, owner string) []string {
+const journalPauseLoadError = "거래 일지 기록을 불러오지 못해 반복 위반으로 인한 잠시 멈춤을 확인할 수 없습니다."
+
+func (s server) loadJournalPause(ctx context.Context, owner string) ([]string, error) {
 	entries, err := s.journal.ListTradeJournalEntries(ctx, owner)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return journalPauseLabels(entries)
+	return journalPauseLabels(entries), nil
 }

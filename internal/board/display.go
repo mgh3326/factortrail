@@ -239,7 +239,7 @@ func chartURL(market, board, symbol string) string {
 			instrument = "UPBIT:" + base + quote
 		}
 	case "binance":
-		if uppercaseAlnum(symbol) && hasQuoteSuffix(symbol, "USDT", "USDC", "FDUSD", "BUSD", "TUSD", "BTC", "ETH", "BNB", "EUR", "TRY") {
+		if uppercaseAlnum(symbol) && binanceSymbolQuote(symbol) != "" {
 			instrument = "BINANCE:" + symbol
 			if board == "futures_close" || board == "futures_short" {
 				instrument += ".P"
@@ -270,13 +270,17 @@ func oneOf(value string, values ...string) bool {
 	return false
 }
 
-func hasQuoteSuffix(symbol string, quotes ...string) bool {
-	for _, quote := range quotes {
+// binanceQuoteSuffixes is the one Binance quote list, longest suffix first.
+var binanceQuoteSuffixes = []string{"USDT", "USDC", "FDUSD", "BUSD", "TUSD", "BTC", "ETH", "BNB", "EUR", "TRY"}
+
+// binanceQuote resolves the full quote suffix of a Binance symbol, or "".
+func binanceSymbolQuote(symbol string) string {
+	for _, quote := range binanceQuoteSuffixes {
 		if base, ok := strings.CutSuffix(symbol, quote); ok && base != "" {
-			return true
+			return quote
 		}
 	}
-	return false
+	return ""
 }
 
 func date(t time.Time) string {

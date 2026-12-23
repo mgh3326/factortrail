@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -296,5 +297,133 @@ func TestRRListPendingDiamondKeepsExactRatioAndSize(t *testing.T) {
 	if row.Quantity != "3" {
 		t.Errorf("quantity = %q, want 3 lots at the exact risk budget", row.Quantity)
 	}
+}
 
+func TestRRListPendingContinuationStopUsesDetectorSecondAnchor(t *testing.T) {
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var bars []chartseries.Bar
+	add := func(high, low, close int) {
+		slot := len(bars)
+		at := base.Add(time.Duration(slot) * time.Hour)
+		bars = append(bars, chartseries.Bar{
+			Row: chartseries.Row{At: at, Open: "1", High: strconv.Itoa(high), Low: strconv.Itoa(low),
+				Close: strconv.Itoa(close), Volume: "1", Venue: "upbit"},
+			End: at.Add(time.Hour), Complete: true,
+		})
+	}
+	for range 21 {
+		add(101, 99, 100)
+	}
+	for close := 105; close <= 130; close += 5 {
+		add(close+1, close-1, close)
+	}
+	add(129, 123, 127)
+	add(127, 121, 125)
+	add(134, 123, 132)
+	add(134, 122, 133)
+	add(162, 131, 160)
+
+	pats := chartseries.DetectPatterns(base.Add(29*time.Hour), bars, nil)
+	var flag *chartseries.Pattern
+	for i := range pats {
+		if pats[i].Kind == chartseries.PatternFlag && pats[i].Continuation != nil && pats[i].Second == nil {
+			flag = &pats[i]
+			break
+		}
+	}
+	if flag == nil || flag.SecondAt.IsZero() {
+		t.Fatalf("detector produced no pending flag with a second anchor time: %+v", pats)
+	}
+	slotTime := func(slot int) time.Time { return base.Add(time.Duration(slot) * time.Hour) }
+	build := func(p chartseries.Pattern) jPattern {
+		d := &chartData{}
+		addPatterns(&chartView{}, d, []chartseries.Pattern{p}, nil, slotTime, func(time.Time) int { return 1 }, len(bars), "USDT", "1h")
+		return d.Patterns[0]
+	}
+	last := &reference{close: big.NewRat(133, 1), text: "133", at: flag.SecondAt.Add(time.Hour)}
+	row := patternRiskReward("binance", build(*flag), last, build(*flag).neckline)
+	if row.Levels.Stop != "121" || row.Levels.Entry != "127" || row.Levels.Target != "157" {
+		t.Fatalf("pending flag levels = %+v, want stop at the detector's second anchor 121", row.Levels)
+	}
+	if row.ratio == nil || row.ratio.Cmp(big.NewRat(1, 1)) < 0 {
+		t.Fatalf("ratio = %v, want at least 1", row.ratio)
+	}
+	rows := selectRRRows([]rrListRow{row}, rrListFilter{RRMin: "1"}, func(r *rrListRow) *rrListRow { return r })
+	if len(rows) != 1 {
+		t.Fatal("pending flag ratio at least 1 was dropped by the inclusive minimum filter")
+	}
+
+	noTime := *flag
+	noTime.SecondAt = time.Time{}
+	without := build(noTime)
+	row = patternRiskReward("binance", without, last, without.neckline)
+	if row.Levels.Stop != "" || row.Reason != rrReasonText[riskreward.InvalidStop] {
+		t.Fatalf("stop without a second anchor = %+v / %q, want no stop", row.Levels.Stop, row.Reason)
+	}
+}
+
+func TestRRListPendingDiamondChartLinkKeepsExactPrices(t *testing.T) {
+	entry := big.NewRat(302, 3)
+	last := &reference{close: big.NewRat(100, 1), text: "100", at: time.Unix(100, 0)}
+	d := &chartseries.DiamondPriceLevels{
+		UpperRight: chartseries.DiamondLine{{At: last.at, Price: entry}, {At: last.at.Add(time.Hour), Price: entry}},
+		Height:     big.NewRat(1117, 100), LongApexStop: big.NewRat(90, 1),
+	}
+	pattern := jPattern{diamond: d}
+	row := patternRiskReward("binance", pattern, last, entry)
+	listRow := newPatternRow(patternCandidate{Market: "binance", Symbol: "BTCUSDT", TF: "1h", Pattern: pattern, RR: row})
+	u, err := url.Parse(listRow.RRURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	if q.Get("rr_entry") != "100.666666666667" || q.Get("rr_entry_exact") != "302/3" ||
+		q.Get("rr_stop_exact") != "" || q.Get("rr_target_exact") != "33551/300" {
+		t.Fatalf("chart link does not carry the exact pending diamond prices: %s", listRow.RRURL)
+	}
+	hBinance, _, _, _ := binanceZones(t)
+	chartPath, _, _ := strings.Cut(listRow.RRURL, "#")
+	chart := request(t, hBinance, http.MethodGet, chartPath, false, http.StatusOK)
+	requireText(t, chart, "data-rr-prefilled", `name="rr_entry" value="100.666666666667"`,
+		`name="rr_entry_exact" value="302/3"`, `name="rr_target_exact" value="33551/300"`)
+	form := url.Values{
+		"market": {"binance"}, "side": {q.Get("rr_side")}, "rr_entry": {q.Get("rr_entry")}, "stop": {q.Get("rr_stop")},
+		"target": {q.Get("rr_target")}, "target2": {q.Get("rr_target2")},
+		"rr_account": {"3275.5"}, "rr_percent": {"1"},
+	}
+	for _, key := range []string{"rr_entry_exact", "rr_stop_exact", "rr_target_exact", "rr_target2_exact"} {
+		if value := q.Get(key); value != "" {
+			form.Set(key, value)
+		}
+	}
+	h := chartHandler(t, newChartUpstream(t))
+	rec := postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
+	requireText(t, rec.Body.String(), "수량 3 ·")
+	rejectText(t, rec.Body.String(), "수량 2.99999999")
+
+	form.Set("rr_entry", "100")
+	out, reason := riskreward.Calculate(riskreward.Input{
+		Market: "binance", Side: "long", Entry: "100", Stop: q.Get("rr_stop"),
+		Targets: []string{q.Get("rr_target")}, Account: "3275.5", RiskPercent: "1",
+	})
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	rec = postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
+	requireText(t, rec.Body.String(), "수량 "+exactDecimal(out.Quantity))
+
+	for _, bad := range []string{"1/0", strings.Repeat("1", 41) + "/3", "302/3/4"} {
+		badForm := form.Clone()
+		badForm.Set("rr_entry", q.Get("rr_entry"))
+		badForm.Set("rr_entry_exact", bad)
+		rec = postChart(h, "/symbol/chart/risk-reward", badForm, false, sameOriginHeader)
+		requireText(t, rec.Body.String(), rrReasonText[riskreward.InvalidEntry])
+		rejectText(t, rec.Body.String(), "data-rr-target")
+	}
+	typed := form.Clone()
+	typed.Del("rr_entry_exact")
+	typed.Set("rr_entry", "302/3")
+	rec = postChart(h, "/symbol/chart/risk-reward", typed, false, sameOriginHeader)
+	requireText(t, rec.Body.String(), rrReasonText[riskreward.InvalidEntry])
+	rejectText(t, rec.Body.String(), "data-rr-target")
 }
