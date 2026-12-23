@@ -364,7 +364,7 @@ func structureExpectedAtBars(market, tf string, bars []chartBar, barAt time.Time
 	if end.IsZero() {
 		end = barAt.Add(chartMarketStep(market, tf))
 	}
-	detection, _ := practicePatterns(market, tf, bars[:i+1])
+	detection, _ := practicePatterns(market, tf, practiceSeriesSession(market, tf, ""), bars[:i+1])
 	return structureExpected(detection.Pivots, end)
 }
 

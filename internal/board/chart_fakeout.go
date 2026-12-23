@@ -101,7 +101,7 @@ func newFakeoutScanner(d *chartData, in chartInput) *fakeoutScanner {
 	s.gaps = fairValueGapsV1(s.slots.fvg, s.slots.fvgPivots)
 	s.series, s.swings = in.series, in.swings
 	if s.series == nil { // an input built from bars alone
-		q, series := practiceSeries(d.Market, in.tf, in.bars)
+		q, series := practiceSeries(d.Market, in.tf, practiceSeriesSession(d.Market, in.tf, ""), in.bars)
 		s.series, s.swings = series, chartseries.Detect(q, series).Pivots
 	}
 	return s

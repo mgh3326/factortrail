@@ -125,7 +125,7 @@ func (s server) symbolReviews(ctx context.Context, key reviewScanKey, symbol str
 	if ctx.Err() != nil {
 		return nil, "시간 초과로 읽지 못했습니다"
 	}
-	q, series := practiceSeries(reviewMarket, key.Lower, lower)
+	q, series := practiceSeries(reviewMarket, key.Lower, "", lower)
 	pivots := chartseries.Detect(q, series).Pivots
 	sweeps := scanLiquidity(reviewMarket, key.Lower, lower, pivots, key.LowerClose).sweeps
 	candidates := combineReviewCandidates(key.reviewWindow, gaps, blocks, sweeps)
@@ -192,7 +192,7 @@ func (s server) reviewBars(ctx context.Context, symbol, tf string, from, end tim
 }
 
 func reviewZones(ctx context.Context, bars []chartBar, tf string) ([]fairValueGap, []orderBlock) {
-	q, series := practiceSeries(reviewMarket, tf, bars)
+	q, series := practiceSeries(reviewMarket, tf, "", bars)
 	pivots := chartseries.Detect(q, series).Pivots
 	exact := make([]obBar, len(bars))
 	gaps := make([]fvgBar, len(bars))
