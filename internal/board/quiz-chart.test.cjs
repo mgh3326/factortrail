@@ -408,6 +408,9 @@ test("a reference price outside the bars' range stays at that edge with its valu
   // With the reveal's boundary in view, the top rows start under its words.
   assert.deepEqual(drawn({cutoff_t: 5 * HOUR}).texts.filter((t) => t.startsWith("↑")),
     ["↑ 기준가 250 / 296 / 43", "↑ 기준가 300 / 296 / 28"]);
+
+  const edgeOnly = [{seq: 1, focus: {...items[0].focus, prices: ["250", "50", "300"]}}];
+  assert.deepEqual(drawn({items: edgeOnly}).texts, texts.filter((t) => /^[↑↓]/.test(t)));
 });
 
 test("the reveal words leave with the boundary and come back with it", () => {
@@ -432,12 +435,12 @@ test("a line and a zone that start before the first bar have their numbers on th
   assert.deepEqual(page.axis.children.map((tag) => tag.textContent).sort(), ["1", "2"]);
 });
 
-test("a reference price just outside the bars but inside the shown range has no arrow", () => {
+test("reference prices near the pane edges keep their lines and clear the edge labels", () => {
   // Bars from 100 to 200 are shown with 3.5% of their span on each side.
   const shown = {min: 96.5, max: 203.5};
   const y = (p) => (shown.max - p) / (shown.max - shown.min) * 200;
   const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["202", "210", "97", "90"]}}];
-  const data = {tf: "1h", bars: bars(10).map((b) => ({...b, o: "150", h: "200", l: "100", c: "150"})), items};
+  const data = {tf: "1h", cutoff_t: 5 * HOUR, bars: bars(10).map((b) => ({...b, o: "150", h: "200", l: "100", c: "150"})), items};
   const page = run(data, {height: 220, y});
   const {priceRange} = page.made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 100, maxValue: 200}}));
   assert.deepEqual({...priceRange}, {minValue: shown.min, maxValue: shown.max});
@@ -446,9 +449,37 @@ test("a reference price just outside the bars but inside the shown range has no 
   const at = (text) => ops.find((o) => o.op === "fillText" && o.args[0] === text)?.args;
   for (const price of ["202", "97"]) {
     assert.ok(has(ops, "moveTo", 0, y(Number(price))) && has(ops, "lineTo", 300, y(Number(price))), "line of " + price);
-    assert.deepEqual(at("기준가 " + price)?.slice(1), [296, y(Number(price)) - 4], price);
   }
-  assert.ok(at("↑ 기준가 210") && at("↓ 기준가 90"), "no arrow outside the shown range");
+  assert.deepEqual(at("기준가 202")?.slice(1), [296, 28]);
+  assert.deepEqual(at("기준가 97")?.slice(1), [296, y(97) - 4]);
+  assert.deepEqual(at("↑ 기준가 210")?.slice(1), [296, 43]);
+  assert.deepEqual(at("↓ 기준가 90")?.slice(1), [296, 181]);
+});
+
+test("nearby in-range labels take the nearest free baseline in price order", () => {
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["180", "180.5", "130", "130.5"]}}];
+  const page = run({tf: "1h", bars: bars(10), items}, {height: 220});
+  page.buttons[0].click();
+  const labels = Object.fromEntries(edgeLabels(page.made).map(({name, bottom}) => [name, bottom - 3]));
+  assert.deepEqual(labels, {"기준가 180.5": 35, "기준가 180": 50, "기준가 130.5": 121, "기준가 130": 136});
+});
+
+test("in-range labels use another column when the first has no room", () => {
+  // Two rows fit. The exact range edges also get labels without arrows.
+  const prices = ["190", "185", "180", "170"];
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
+  const page = run({tf: "1h", bars: bars(10), items}, {height: 60, y: (p) => 2 * (190 - p)});
+  page.buttons[0].click();
+  const labels = edgeLabels(page.made);
+  assert.deepEqual(labels.map(({name}) => name).sort(), prices.map((price) => "기준가 " + price).sort());
+  const first = labels.filter((label) => label.right === 296);
+  const second = labels.filter((label) => label.right < 296);
+  assert.equal(first.length, 2); // baselines 13 and 36 leave no gap of 15 px on both sides
+  assert.equal(second.length, 2);
+  for (const [i, box] of labels.entries()) {
+    assert.ok(box.top >= 0 && box.bottom <= 40, box.name);
+    for (const other of labels.slice(i + 1)) assert.ok(!covers(box, other), box.name + " covers " + other.name);
+  }
 });
 
 // edgeLabels are the boxes of the reference price labels on one paint, with
