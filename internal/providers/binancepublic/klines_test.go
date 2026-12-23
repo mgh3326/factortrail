@@ -277,3 +277,49 @@ func TestFifteenMinuteClosedUntilCountsAcrossMissingSlots(t *testing.T) {
 		t.Fatalf("count-based read = %+v, %v", bars, err)
 	}
 }
+
+func TestOneMinuteClosedRangeAndCutoff(t *testing.T) {
+	from := time.Unix(1609459200, 0).UTC()
+	cutoff := from.Add(2 * time.Minute)
+	const body = `[
+		[1609459200000,"10","11","9","10","1",1609459259999],
+		[1609459260000,"10","12","10","11","1",1609459319999],
+		[1609459320000,"11","12","10","11","1",1609459379999]
+	]`
+	for _, tc := range []struct {
+		name  string
+		query url.Values
+		read  func(*Reader) ([]Kline, error)
+	}{
+		{
+			name:  "range",
+			query: url.Values{"symbol": {"BTCUSDT"}, "interval": {"1m"}, "startTime": {"1609459200000"}, "endTime": {"1609459319999"}, "limit": {"2"}},
+			read: func(r *Reader) ([]Kline, error) {
+				return r.ClosedRange(context.Background(), "BTCUSDT", "1m", from, cutoff)
+			},
+		},
+		{
+			name:  "cutoff inside open minute",
+			query: url.Values{"symbol": {"BTCUSDT"}, "interval": {"1m"}, "endTime": {"1609459340000"}, "limit": {"3"}},
+			read: func(r *Reader) ([]Kline, error) {
+				return r.ClosedUntil(context.Background(), "BTCUSDT", "1m", cutoff.Add(20*time.Second), 2)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewWithTransport(binanceRoundTrip(func(req *http.Request) (*http.Response, error) {
+				if req.URL.RawQuery != tc.query.Encode() {
+					t.Errorf("query = %q, want %q", req.URL.RawQuery, tc.query.Encode())
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}))
+			bars, err := tc.read(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(bars) != 2 || !bars[0].Open.Equal(from) || !bars[1].Close.Equal(cutoff) {
+				t.Fatalf("closed bars = %+v, want exactly two completed minutes", bars)
+			}
+		})
+	}
+}
