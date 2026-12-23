@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,8 +21,9 @@ import (
 )
 
 // The question page at a phone's and a desktop's width, before and after the
-// reveal (hk 10041), with a choice pressed while a save lands, and with the
-// phone chart folded over many reference prices (hk 10100).
+// reveal (hk 10041), with a choice pressed while a save lands, with the phone
+// chart folded over many reference prices (hk 10100), and with the chart held
+// back while the page is used (hk 10243).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
 	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1280, 900}, {1440, 900}} {
@@ -34,6 +36,9 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 		}
 		if size.width == 390 || size.width == 1280 {
 			probes["dates"] = quizProbeDates
+		}
+		if size.width == 390 {
+			probes["held"] = quizProbeHeld
 		}
 		for name, probe := range probes {
 			t.Run(strconv.Itoa(size.width)+"/"+name, func(t *testing.T) {
@@ -50,7 +55,11 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 						Answer: json.RawMessage(`{"entry":"103","stop":"96","tp1":"123","tp2":"138","decision":"enter"}`),
 					}}
 				}
-				h, err := New(&fixture{}, WithQuiz(store), WithQuizBars(quizBrowserBars{}))
+				bars := quizBrowserBars{}
+				if name == "held" { // one missing bar gives the chart a note to show
+					bars.gap = quizCutoff.Add(-5 * time.Hour)
+				}
+				h, err := New(&fixture{}, WithQuiz(store), WithQuizBars(bars))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -100,11 +109,15 @@ func quizEdgePrices() predictions.QuizDetail {
 
 // Use plausible OHLC ranges so the evidence and key prices are visible
 // together in the real browser.
-type quizBrowserBars struct{}
+type quizBrowserBars struct{ gap time.Time } // the hour that is not stored
 
-func (quizBrowserBars) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+func (b quizBrowserBars) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 	var out chartapi.Response
 	for at := q.From; at.Before(q.To); at = at.Add(time.Minute) {
+		if !b.gap.IsZero() && at.Truncate(time.Hour).Equal(b.gap) {
+			out.Bars = append(out.Bars, chartapi.BarStatus{Time: at, Status: chartapi.StatusNotCollected})
+			continue
+		}
 		hour := int(at.Unix() / 3600)
 		level := 95 + hour%17
 		open, close := level, level+2
@@ -120,7 +133,11 @@ func (quizBrowserBars) Bars(_ context.Context, q chartapi.Query) (chartapi.Respo
 
 func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, height int, probe string) {
 	t.Helper()
-	script := quizBrowserProbe + "\nconst WIDTH = " + strconv.Itoa(width) + ";\nasync function probe() {" + probe + "}"
+	held := probe == quizProbeHeld // the chart waits until the probe releases it
+	release := make(chan struct{})
+	var released sync.Once
+	script := quizBrowserProbe + "\nconst WIDTH = " + strconv.Itoa(width) + ";\nconst HELD = " + strconv.FormatBool(held) +
+		";\nasync function probe() {" + probe + "}"
 	if probe == quizProbeDates {
 		script += quizProbeDatesSetup
 	}
@@ -130,6 +147,18 @@ func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, hei
 		case "/quiz-probe.js":
 			w.Header().Set("Content-Type", "text/javascript")
 			_, _ = io.WriteString(w, script)
+		case "/quiz-probe-release":
+			released.Do(func() { close(release) })
+			w.WriteHeader(http.StatusNoContent)
+		case "/quiz/9/chart":
+			if held {
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			h.ServeHTTP(w, r)
 		case "/quiz-probe-frame":
 			// A pending local request gives headless Chrome's compositor
 			// wall time even when --virtual-time-budget advances JS timers.
@@ -200,6 +229,16 @@ async function renderedTag(axis, find, what, frame = nextFrame) {
     pending.abort();
   }
 }
+// until resolves once the page is as find says. It waits for no frame: these
+// are states of the document, and headless frames can be slow to come. One that
+// never holds leaves no report when the browser's budget ends.
+const until = (find) => new Promise((resolve) => {
+  if (find()) return resolve();
+  const seen = new MutationObserver(() => { if (find()) { seen.disconnect(); resolve(); } });
+  seen.observe(document.body, {childList: true, subtree: true, attributes: true, characterData: true});
+});
+// chartDrawn waits for the chart, which arrives after the page.
+const chartDrawn = () => until(() => one('.quiz-chart-loading').hidden && one('.quiz-chart-canvas canvas'));
 let pageError;
 window.addEventListener('error', ({message}) => { pageError = message; });
 // layout is what every state of the page keeps.
@@ -226,8 +265,11 @@ function layout() {
 }
 window.addEventListener('load', async () => {
   try {
-    await wait();
-    expect(!pageError, pageError);
+    if (!HELD) {
+      await wait();
+      expect(!pageError, pageError);
+      await chartDrawn();
+    }
     await probe();
     expect(!pageError, pageError);
     report('ok');
@@ -445,6 +487,42 @@ for (const [seq, arrow] of [['1', '↑'], ['2', '↓']]) {
     }
   }
 }
+`
+
+// With the chart held back, the page is read and an answer is saved. The chart
+// and its note then arrive without moving the answer card (hk 10243).
+const quizProbeHeld = `
+const loading = one('.quiz-chart-loading');
+expect(shown(loading) && loading.textContent === '차트를 불러오는 중입니다.' && !one('.quiz-chart-canvas canvas'),
+  'the chart is not held: ' + loading.textContent);
+expect(one('.quiz-chart-canvas').clientHeight === 188, 'canvas is not at its size: ' + one('.quiz-chart-canvas').clientHeight);
+const inView = (el) => {
+  const box = el.getBoundingClientRect();
+  expect(shown(el) && box.top < innerHeight && box.bottom > 0, 'not in view: ' + el.className + ' at ' + box.top);
+};
+inView(one('.quiz-prompt'));
+inView(one('.quiz-slot[data-seq="1"]'));
+expect(one('.quiz-slot[data-seq="1"] .quiz-pick-note').textContent === '차트를 기다리는 중입니다.', 'the bar pick does not wait');
+one('.quiz-step[data-step="2"]').click();
+const slot = one('.quiz-slot[data-seq="2"]');
+const price = slot.querySelector('input[name="price"]');
+price.value = '92';
+price.dispatchEvent(new Event('change', {bubbles: true}));
+const status = slot.querySelector('.quiz-save');
+await until(() => status.textContent.startsWith('저장됨 '));
+expect(!one('.quiz-chart-canvas canvas'), 'the chart arrived before its release');
+const card = one('.quiz-items');
+const top = () => card.getBoundingClientRect().top + scrollY;
+const before = top();
+await fetch('/quiz-probe-release');
+await chartDrawn();
+const note = '앞쪽 참고 봉 1개가 저장되어 있지 않습니다.';
+await until(() => one('.quiz-chart-notes').textContent.includes(note));
+expect(shown(one('.quiz-chart-notes')), 'the chart note is not shown');
+expect(Math.abs(top() - before) <= 1, 'the answer card moved ' + (top() - before) + ' px');
+expect(one('.quiz-slot[data-seq="1"] .quiz-pick-note').textContent === '차트에서 봉을 누른 뒤 표시하세요.', 'the bar pick still waits');
+expect(price.value.replace(/,/g, '') === '92', 'typed text lost: ' + price.value);
+layout();
 `
 
 // Capture the quiz chart and its series so the probe can compare against the

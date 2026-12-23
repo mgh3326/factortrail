@@ -1,4 +1,5 @@
-// Draws the bars, live answer prices, and evidence on the question chart.
+// Loads the question chart after the page, fills its missing bars, and draws
+// the bars, live answer prices and evidence on it.
 (() => {
   'use strict';
   const KST = 9 * 3600;
@@ -11,6 +12,15 @@
   const COLUMN_GAP = 6; // between two columns of labels at a pane edge
   const CONTEXT = 10; // bars kept beside an item's evidence without a focus range
   const PLAN_MARGIN = 12; // slots kept right of a plan's start, so its box shows
+  const STEPS = {'15m': 900, '1h': 3600, '4h': 14400, '12h': 43200, '1d': 86400}; // seconds a bar
+  const FILL_STEP = 5000; // to the next fill after one that gained
+  const BACKOFF = [10000, 20000, 40000, 60000]; // and after each one that did not
+  const QUIET_ENDS = 2; // answers in a row with no gain and nothing to wait for
+  const IDLE_ENDS = 10; // answers in a row with no gain
+  const LOADING = '차트를 불러오는 중입니다.';
+  const FILLING = '빠진 봉을 받아 오는 중입니다.';
+  const FAILED = '차트를 불러오지 못했습니다.';
+  const STALE = '문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.';
   const pad = (n) => String(n).padStart(2, '0');
 
   function kst(t, tf) {
@@ -565,18 +575,46 @@
     };
   }
 
+  // merged lays a later answer's bars over the drawn ones by time. A stored bar
+  // is never taken back: a failed or partial read cannot empty the chart.
+  function merged(drawn, next) {
+    const byTime = new Map(drawn.map((b) => [b.t, b]));
+    for (const bar of next) {
+      const have = byTime.get(bar.t);
+      if (!have || bar.s === 'ok' || have.s !== 'ok') byTime.set(bar.t, bar);
+    }
+    return [...byTime.values()].sort((a, b) => a.t - b.t);
+  }
+
   function init(root) {
     const LW = window.LightweightCharts;
     const holder = root.querySelector('.quiz-chart-canvas');
-    const seed = root.querySelector('.quiz-chart-data');
-    if (!LW || !holder || !seed) return;
-    const data = JSON.parse(seed.textContent);
-    const spots = data.spots || [];
-    const plans = data.plans || [];
-    const items = data.items || [];
+    const url = root.dataset.chartUrl;
+    if (!holder || !url) return;
+    const loading = root.querySelector('.quiz-chart-loading');
+    if (!LW) {
+      loading.textContent = FAILED;
+      root.quizChartState = 'none';
+      return;
+    }
+    // The chart and its series are made for the first answer that has bars.
+    // Every listener is bound here, once; a redraw changes only what they read.
+    let chart = null;
+    let candles = null;
+    let scale = null;
+    let data = null;
+    let spots = [];
+    let plans = [];
+    let items = [];
+    let decimals = 0;
     let selectedItem = null;
     let focus = null;
     let focusBars = [];
+    let selected = null;
+    let redraw = () => {};
+    let tappedBar = null;
+    let lastRange;
+    let unpainted = null; // a set range the chart applies at its next frame
     const activeSpots = () => selectedItem == null ? spots : spots.filter((s) => s.item === selectedItem);
     const style = getComputedStyle(root);
     const css = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
@@ -597,59 +635,26 @@
     const priceLines = (plans, mine = false) => plans.flatMap((plan) => priceFields.map(([key, name, color]) => ({
       name: mine ? '내 ' + name : name, price: plan[key], color, mine,
     })).filter(({price}) => price && Number.isFinite(Number(price)) && Number(price) > 0));
-    const prices = [...spots.flatMap((s) => [s.price, s.high]), ...priceLines(plans).map((line) => line.price),
-      ...items.flatMap((item) => item.focus?.prices || [])];
     // The digits the prices need; stored decimals may carry trailing zeros.
-    const decimals = Math.min(8, Math.max(0, ...[...data.bars.flatMap((b) => [b.o, b.h, b.l, b.c]), ...prices]
-      .map((s) => (s && s.includes('.') ? s.split('.')[1].replace(/0+$/, '').length : 0))));
-
-    const chart = LW.createChart(holder, {
-      width: holder.clientWidth, height: holder.clientHeight,
-      layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize, attributionLogo: false },
-      grid: { vertLines: { color: alpha(c.border, 0.5) }, horzLines: { color: alpha(c.border, 0.5) } },
-      rightPriceScale: { borderColor: c.border, minimumWidth: phone ? 100 : 116, scaleMargins: {top: 0, bottom: 0} },
-      handleScale: {axisPressedMouseMove: {price: false, time: true}},
-      timeScale: {
-        borderColor: c.border, timeVisible: data.tf !== '1d', secondsVisible: false,
-        tickMarkFormatter: (t) => kst(t, data.tf),
-      },
-      localization: { timeFormatter: (t) => kst(t, data.tf) + ' KST' },
-      // On a phone a vertical swipe stays the page's; a pinch zooms the chart.
-      ...(phone ? { handleScroll: { horzTouchDrag: true, vertTouchDrag: false } } : {}),
-    });
-    keepWholeDates(chart);
-    // The visible candles define the range, with 3.5% of their span on each side.
-    const autoscale = (original) => {
-      const info = original();
-      if (info?.priceRange) {
-        const {minValue, maxValue} = info.priceRange;
-        const padding = ((maxValue - minValue) || maxValue * 0.01 || 1) * 0.035;
-        info.priceRange = {minValue: minValue - padding, maxValue: maxValue + padding};
-      }
-      return info;
+    function digits() {
+      const prices = [...spots.flatMap((s) => [s.price, s.high]), ...priceLines(plans).map((line) => line.price),
+        ...items.flatMap((item) => item.focus?.prices || [])];
+      return Math.min(8, Math.max(0, ...[...data.bars.flatMap((b) => [b.o, b.h, b.l, b.c]), ...prices]
+        .map((s) => (s && s.includes('.') ? s.split('.')[1].replace(/0+$/, '').length : 0))));
+    }
+    const priceFormat = () => {
+      const places = decimals;
+      return { type: 'custom', minMove: Math.pow(10, -places), formatter: (p) => group(p.toFixed(Math.min(places, Math.max(0, 12 - Math.trunc(p).toString().length)))).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') };
     };
-    const candles = chart.addCandlestickSeries({
-      upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
-      lastValueVisible: false, priceLineVisible: false,
-      priceFormat: { type: 'custom', minMove: Math.pow(10, -decimals), formatter: (p) => group(p.toFixed(Math.min(decimals, Math.max(0, 12 - Math.trunc(p).toString().length)))).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') },
-      autoscaleInfoProvider: autoscale,
-    });
-    candles.setData(data.bars.map((b) => (b.s === 'ok' ? { time: b.t, open: +b.o, high: +b.h, low: +b.l, close: +b.c } : { time: b.t })));
 
-    let selected = null;
-    let redraw = () => {};
-    let tappedBar = null;
-    const view = () => {
-      const scale = chart.timeScale();
-      return {
-        x: (t) => scale.timeToCoordinate(t),
-        y: (p) => candles.priceToCoordinate(p),
-        width: scale.width(),
-        height: holder.clientHeight - scale.height(),
-        half: Math.max(scale.options().barSpacing, 2) / 2,
-        font: fontSize + 'px sans-serif',
-      };
-    };
+    const view = () => ({
+      x: (t) => scale.timeToCoordinate(t),
+      y: (p) => candles.priceToCoordinate(p),
+      width: scale.width(),
+      height: holder.clientHeight - scale.height(),
+      half: Math.max(scale.options().barSpacing, 2) / 2,
+      font: fontSize + 'px sans-serif',
+    });
     const list = root.querySelector('.quiz-cards');
     const cards = Array.from(root.querySelectorAll('.quiz-card'));
     const labels = new Map(cards.map((card) => [
@@ -712,12 +717,77 @@
         },
       }),
     };
-    candles.attachPrimitive({
-      attached(p) { redraw = p.requestUpdate; },
-      detached() { redraw = () => {}; },
-      updateAllViews() {},
-      paneViews: () => [layer],
-    });
+    function build() {
+      chart = LW.createChart(holder, {
+        width: holder.clientWidth, height: holder.clientHeight,
+        layout: { background: { type: 'solid', color: c.panel }, textColor: c.muted, fontSize, attributionLogo: false },
+        grid: { vertLines: { color: alpha(c.border, 0.5) }, horzLines: { color: alpha(c.border, 0.5) } },
+        rightPriceScale: { borderColor: c.border, minimumWidth: phone ? 100 : 116, scaleMargins: {top: 0, bottom: 0} },
+        handleScale: {axisPressedMouseMove: {price: false, time: true}},
+        timeScale: {
+          borderColor: c.border, timeVisible: data.tf !== '1d', secondsVisible: false,
+          tickMarkFormatter: (t) => kst(t, data.tf),
+        },
+        localization: { timeFormatter: (t) => kst(t, data.tf) + ' KST' },
+        // On a phone a vertical swipe stays the page's; a pinch zooms the chart.
+        ...(phone ? { handleScroll: { horzTouchDrag: true, vertTouchDrag: false } } : {}),
+      });
+      keepWholeDates(chart);
+      // The visible candles define the range, with 3.5% of their span on each side.
+      const autoscale = (original) => {
+        const info = original();
+        if (info?.priceRange) {
+          const {minValue, maxValue} = info.priceRange;
+          const padding = ((maxValue - minValue) || maxValue * 0.01 || 1) * 0.035;
+          info.priceRange = {minValue: minValue - padding, maxValue: maxValue + padding};
+        }
+        return info;
+      };
+      candles = chart.addCandlestickSeries({
+        upColor: c.up, downColor: c.down, borderUpColor: c.up, borderDownColor: c.down, wickUpColor: c.up, wickDownColor: c.down,
+        lastValueVisible: false, priceLineVisible: false,
+        priceFormat: priceFormat(),
+        autoscaleInfoProvider: autoscale,
+      });
+      candles.attachPrimitive({
+        attached(p) { redraw = p.requestUpdate; },
+        detached() { redraw = () => {}; },
+        updateAllViews() {},
+        paneViews: () => [layer],
+      });
+      scale = chart.timeScale();
+      scale.subscribeVisibleLogicalRangeChange?.(updateEarlier);
+      if (window.ResizeObserver) {
+        new ResizeObserver(() => chart.resize(holder.clientWidth, holder.clientHeight)).observe(holder);
+      }
+    }
+
+    // draw puts an answer's bars on the chart. A redraw keeps the times in view,
+    // the focused item, the picked bar and what the answer sheet has set.
+    function draw(next) {
+      const bars = data ? merged(data.bars, next.bars) : next.bars;
+      if (data && JSON.stringify(bars) === JSON.stringify(data.bars)) return;
+      // Slots are one bar apart, so bars added in front move every index alike.
+      const range = data ? unpainted || scale.getVisibleLogicalRange?.() || lastRange : null;
+      const shift = data ? (data.bars[0].t - bars[0].t) / STEPS[data.tf] : 0;
+      data = {...next, bars};
+      spots = data.spots || [];
+      plans = data.plans || [];
+      items = data.items || [];
+      decimals = digits();
+      // A card tapped while the chart was on its way names the item to show.
+      const owner = spots.find((spot) => spot.n === selected)?.item;
+      if (selectedItem != null && owner != null && owner !== selectedItem) pick(owner);
+      if (!chart) build();
+      else candles.applyOptions({priceFormat: priceFormat()});
+      candles.setData(data.bars.map((b) => (b.s === 'ok' ? { time: b.t, open: +b.o, high: +b.h, low: +b.l, close: +b.c } : { time: b.t })));
+      focusOn(selectedItem);
+      if (tappedBar) tappedBar = data.bars.find((b) => b.t === tappedBar.t) || tappedBar;
+      if (range) setRange({from: range.from + shift, to: range.to + shift});
+      else if (selectedItem != null) zoom(selectedItem);
+      else setRange(initialRange());
+      root.quizRedraw();
+    }
 
     root.quizRedraw = () => {
       if (markButton && tappedBar) {
@@ -732,13 +802,23 @@
     });
 
     const buttons = Array.from(root.querySelectorAll('.quiz-focus-item'));
-    function selectItem(seq) {
-      selectedItem = seq;
+    function focusOn(seq) {
       focus = items.find((item) => item.seq === seq)?.focus || null;
       focusBars = focus ? data.bars.filter((b) => b.t >= focus.first && b.t <= focus.last) : [];
+    }
+    function pick(seq) {
+      selectedItem = seq;
       for (const button of buttons) button.setAttribute('aria-pressed', String(Number(button.dataset.item) === seq));
+    }
+    // An item picked before the chart arrives is brought into view as it does.
+    function selectItem(seq) {
+      pick(seq);
+      focusOn(seq);
       if (seq == null) return;
       root.onQuizFocus?.(seq);
+      if (chart) zoom(seq);
+    }
+    function zoom(seq) {
       const slotsOf = (times) => times.map((t) => data.bars.findIndex((b) => b.t === t)).filter((i) => i >= 0);
       const starts = slotsOf(plans.filter((p) => p.item === seq).map((p) => p.from_t));
       const indices = [...slotsOf([...focusBars, ...activeSpots()].map((point) => point.t)), ...starts];
@@ -766,7 +846,7 @@
       selected = selected === n ? null : n;
       const item = spots.find((spot) => spot.n === n)?.item;
       // Another item's card moves the focus, and the chart, to its evidence.
-      if (selectedItem != null && item !== selectedItem) {
+      if (selectedItem != null && item != null && item !== selectedItem) {
         selectItem(item);
         root.quizRedraw();
       }
@@ -774,7 +854,6 @@
       redraw();
     }
     for (const card of cards) card.addEventListener('click', () => toggle(Number(card.dataset.spot)));
-
     // A press that does not move is a tap, with a mouse or a finger; a second
     // finger makes it a pinch.
     let press = null;
@@ -783,7 +862,7 @@
     holder.addEventListener('pointerup', (e) => {
       const start = press;
       press = null;
-      if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) return;
+      if (!chart || !start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) return;
       const rect = holder.getBoundingClientRect();
       const at = view();
       const x = e.clientX - rect.left;
@@ -805,35 +884,205 @@
       if (n != null) toggle(n);
     });
 
-    // The newest bars at first, back to the earliest evidence after reveal.
+    // The newest bars at first, back to the earliest evidence after reveal. Bars
+    // still missing keep their places at the left, so a fill draws into the view
+    // and does not leave only the stored bars in it.
     function initialRange() {
       let from = data.bars.length - VISIBLE_BARS;
       for (const spot of spots) {
         const i = data.bars.findIndex((b) => b.t >= spot.t);
         if (i >= 0) from = Math.min(from, i - 10);
       }
-      return {from: Math.max(from, -1), to: data.bars.length + 2};
+      return {from: Math.max(from, -1 - missingBars), to: data.bars.length + 2};
     }
-    const scale = chart.timeScale();
-    let lastRange;
     function updateEarlier(range) {
       if (earlier) earlier.disabled = !range || range.from <= 0;
     }
     function setRange(range) {
-      lastRange = range;
+      lastRange = unpainted = range;
       scale.setVisibleLogicalRange(range);
+      // Until then the chart still reports the view before it, so an answer in
+      // the same frame would keep that one. This frame runs after the chart's.
+      window.requestAnimationFrame?.(() => { if (unpainted === range) unpainted = null; });
       updateEarlier(scale.getVisibleLogicalRange?.() || range);
     }
-    scale.subscribeVisibleLogicalRangeChange?.(updateEarlier);
     earlier?.addEventListener('click', () => {
+      if (!chart) return;
       const range = scale.getVisibleLogicalRange?.() || lastRange;
       const shift = Math.min(24, Math.max(0, range.from));
       if (shift) setRange({from: range.from - shift, to: range.to - shift});
     });
-    setRange(initialRange());
-    if (window.ResizeObserver) {
-      new ResizeObserver(() => chart.resize(holder.clientWidth, holder.clientHeight)).observe(holder);
+
+    // Loading. One request is out at a time: the stored bars first, then fills
+    // while bars are missing.
+    const retry = root.querySelector('.quiz-chart-retry');
+    const notesArea = root.querySelector('.quiz-chart-notes');
+    const noteList = root.querySelector('.quiz-chart-note-list');
+    const short = root.querySelector('.quiz-chart-short');
+    const shortText = short?.querySelector('p');
+    let phase = 'loading'; // loading, filling, done, short, failed or stale
+    let notes = []; // under the drawn chart
+    let why = []; // there is no chart
+    let broken = false; // the last request got no answer
+    let missingBars = Infinity; // the fewest an answer has counted since the first read
+    let turn = 0; // of the request whose answer counts
+    let flying = null; // whether the request that is out fills
+    let pending = null; // whether the request held until the tab can send it fills
+    let abort = null;
+    let timer = 0;
+    let left = false;
+    let backoff = 0;
+    let idle = 0;
+    let quiet = 0;
+
+    // show puts the loading state on the page.
+    function show() {
+      let over = '';
+      let again = false;
+      if (!data) {
+        if (phase === 'stale') over = STALE;
+        else if (phase === 'loading') over = LOADING;
+        else if (phase === 'filling' && !broken) over = FILLING;
+        else {
+          over = broken ? FAILED : why.join(' ') || FAILED;
+          again = true;
+        }
+      }
+      if (loading.textContent !== over) loading.textContent = over;
+      loading.hidden = !over;
+      retry.hidden = !again;
+      const lines = !data ? [] : [...(phase === 'filling' ? [FILLING] : phase === 'stale' ? [STALE] : []), ...notes];
+      if (lines.join('\n') !== Array.from(noteList.children, (p) => p.textContent).join('\n')) {
+        noteList.replaceChildren(...lines.map((text) => {
+          const p = document.createElement('p');
+          p.className = 'muted';
+          p.textContent = text;
+          return p;
+        }));
+      }
+      short.hidden = phase !== 'short';
+      if (phase === 'short') shortText.textContent = '빠진 봉이 ' + missingBars + '개 남았습니다.';
+      notesArea.hidden = !lines.length && short.hidden;
+      const state = data ? 'drawn' : phase === 'loading' || phase === 'filling' ? 'waiting' : 'none';
+      if (state !== root.quizChartState) {
+        root.quizChartState = state;
+        root.onQuizChart?.();
+      }
     }
+    function settle(next) {
+      phase = next;
+      show();
+    }
+    // stop drops the request that is scheduled, held or out.
+    function stop() {
+      clearTimeout(timer);
+      timer = 0;
+      turn++;
+      abort?.abort();
+      abort = flying = pending = null;
+    }
+    // Nothing is sent while the tab is hidden or the page is left.
+    function send(fill) {
+      if (left || document.hidden) {
+        pending = fill;
+        return;
+      }
+      const mine = ++turn;
+      flying = fill;
+      abort = window.AbortController ? new window.AbortController() : null;
+      fetch(url + (fill ? '&fill=1' : ''), {credentials: 'same-origin', headers: {Accept: 'application/json'}, signal: abort?.signal})
+        .then((response) => {
+          if (response.status === 409) return null;
+          if (!response.ok) throw new Error('chart ' + response.status);
+          return response.json();
+        })
+        .then((reply) => {
+          if (mine !== turn) return;
+          flying = null;
+          if (reply) answered(reply, fill);
+          else settle('stale');
+        }, () => {
+          if (mine !== turn) return;
+          flying = null;
+          unanswered(fill);
+        });
+    }
+    function resume() {
+      if (left || document.hidden || pending === null) return;
+      const fill = pending;
+      pending = null;
+      send(fill);
+    }
+    function later(wait) {
+      timer = setTimeout(() => {
+        timer = 0;
+        send(true);
+      }, wait);
+    }
+    const nextBackoff = () => BACKOFF[Math.min(backoff++, BACKOFF.length - 1)];
+    const okBars = () => data ? data.bars.filter((b) => b.s === 'ok').length : 0;
+    function answered(reply, fill) {
+      const before = okBars();
+      broken = false;
+      // A fill whose reads failed also counts bars that are already drawn.
+      missingBars = Math.min(missingBars, reply.missing_bars);
+      if (reply.chart) {
+        draw(reply.chart);
+        notes = reply.notes || [];
+      } else {
+        why = reply.notes || [];
+      }
+      if (!reply.missing) return settle('done');
+      if (!fill) return refill();
+      if (reply.gained || okBars() > before) {
+        backoff = idle = quiet = 0;
+        later(FILL_STEP);
+      } else {
+        idle++;
+        quiet = reply.wait ? 0 : quiet + 1;
+        if (quiet >= QUIET_ENDS || idle >= IDLE_ENDS) return settle('short');
+        later(nextBackoff());
+      }
+      settle('filling');
+    }
+    // A request with no answer says nothing about the bars: a fill asks again
+    // later, a first read waits for the reader.
+    function unanswered(fill) {
+      broken = true;
+      if (!fill) return settle('failed');
+      quiet = 0;
+      later(nextBackoff());
+      settle('filling');
+    }
+    function refill() {
+      stop();
+      backoff = idle = quiet = 0;
+      broken = false;
+      settle('filling');
+      send(true);
+    }
+    function start() {
+      stop();
+      broken = false;
+      why = [];
+      missingBars = Infinity;
+      settle('loading');
+      send(false);
+    }
+    retry.addEventListener('click', start);
+    short.querySelector('.quiz-refill').addEventListener('click', refill);
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pagehide', () => {
+      left = true;
+      const held = flying ?? (timer ? true : pending);
+      stop();
+      pending = held;
+    });
+    window.addEventListener('pageshow', () => {
+      left = false;
+      resume();
+    });
+    start();
   }
 
   window.quizChart = { shapesOf, spotAt };
