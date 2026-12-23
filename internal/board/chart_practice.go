@@ -406,7 +406,7 @@ func practiceSeries(market, tf, session string, bars []chartBar) (chartseries.Re
 		series[i] = chartseries.Bar{
 			Row: chartseries.Row{At: b.At, Segment: session, Open: b.OpenS, High: b.HighS, Low: b.LowS, Close: b.CloseS, Volume: b.VolumeS},
 			End: b.End, Complete: b.Known && !b.Partial, NoTradeGap: b.NoTradeGap,
-			EndsSeries: i+1 < len(bars) && !bars[i+1].Follows,
+			EndsSeries: b.EndsSeries || i+1 < len(bars) && !bars[i+1].Follows,
 		}
 	}
 	return chartseries.Request{Market: retroMarket(market), TF: tf, Session: session, From: bars[0].At, Until: end, AsOf: end}, series
