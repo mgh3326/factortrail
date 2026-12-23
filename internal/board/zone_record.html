@@ -80,6 +80,7 @@
     <dt>1차 목표</dt><dd>{{if .T1}}{{.T1}}{{else}}아직 없음{{end}}</dd>
     <dt>손익비</dt><dd>{{if .Reward}}{{.Reward}}{{else}}아직 없음{{end}}</dd>
   </dl>
+  {{if .TouchHourMissing}}<p class="muted">시간봉이 빠져, 있는 시간봉으로 계산한 목표입니다.</p>{{end}}
   <h3>규칙의 두 조건</h3>
   <dl class="strategy-facts">
     <dt>손절 폭 {{.MinStopPercent}}% 이상</dt><dd>{{.StopCondition.Met}} ({{.StopCondition.Value}})</dd>

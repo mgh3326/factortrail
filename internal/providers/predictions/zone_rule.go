@@ -19,7 +19,14 @@ const (
 	ZoneRecordsMaxLimit     = 200
 	// zoneRecordsBound is the most records ZoneRecords reads.
 	zoneRecordsBound = 5000
+	// zoneIdleTimeout is how long the server waits while the lock transaction
+	// is idle. zonePlanTimeout ends the exchange reads before that.
+	zoneIdleTimeout = "30min"
+	zonePlanTimeout = 25 * time.Minute
 )
+
+// zonePlanTxKey carries the lock transaction to the plan step.
+type zonePlanTxKey struct{}
 
 // errZoneRecordsBound reports a rule with more records than one read returns.
 var errZoneRecordsBound = errors.New("too many zone records to read them all")
@@ -86,8 +93,10 @@ func utcCandidate(c *zonerecord.Candidate) {
 }
 
 // RecordZones holds the lock of rule and symbol in one transaction around the
-// state read, plan and the writes. The scan row is written last.
-func (s *Store) RecordZones(ctx context.Context, rule, symbol string, plan func(zonerecord.SymbolState) (zonerecord.Batch, error)) error {
+// state read, plan and the writes. The scan row is written last. The lock ends
+// by itself after zoneIdleTimeout of idleness, and plan runs under the shorter
+// zonePlanTimeout.
+func (s *Store) RecordZones(ctx context.Context, rule, symbol string, plan func(context.Context, zonerecord.SymbolState) (zonerecord.Batch, error)) error {
 	each := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, operationTimeout) }
 	begin, cancel := each()
 	tx, err := s.pool.BeginTx(begin, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -102,7 +111,7 @@ func (s *Store) RecordZones(ctx context.Context, rule, symbol string, plan func(
 		defer cancel()
 		var none zonerecord.SymbolState
 		// plan reads the exchange while the transaction waits.
-		if _, err := tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = 0"); err != nil {
+		if _, err := tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = '"+zoneIdleTimeout+"'"); err != nil {
 			return false, none, mapError(err)
 		}
 		var locked bool
@@ -122,7 +131,10 @@ func (s *Store) RecordZones(ctx context.Context, rule, symbol string, plan func(
 	if !locked {
 		return zonerecord.ErrLocked
 	}
-	batch, err := plan(state)
+	planCtx, cancelPlan := context.WithTimeout(ctx, zonePlanTimeout)
+	planCtx = context.WithValue(planCtx, zonePlanTxKey{}, tx)
+	batch, err := plan(planCtx, state)
+	cancelPlan()
 	if err != nil {
 		return err
 	}
@@ -204,7 +216,7 @@ func (s *Store) ListZoneRecords(ctx context.Context, rule string, after *zonerec
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// One row over the limit tells whether a next page exists.
-	out, err := s.queryZoneRecords(ctx, `c.rule = $1::text AND ($2::timestamptz IS NULL OR c.formed_open < $2::timestamptz
+	out, err := queryZoneRecords(ctx, s.pool, `c.rule = $1::text AND ($2::timestamptz IS NULL OR c.formed_open < $2::timestamptz
 			OR (c.formed_open = $2::timestamptz AND c.symbol > $3::text))
 		ORDER BY c.formed_open DESC, c.symbol
 		LIMIT $4::int`, rule, formed, symbol, limit+1)
@@ -233,7 +245,7 @@ func (s *Store) zoneRecordsWithin(ctx context.Context, rule string, bound int) (
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// One row over the bound tells that there are too many.
-	out, err := s.queryZoneRecords(ctx, `c.rule = $1::text ORDER BY c.formed_open DESC, c.symbol LIMIT $2::int`, rule, bound+1)
+	out, err := queryZoneRecords(ctx, s.pool, `c.rule = $1::text ORDER BY c.formed_open DESC, c.symbol LIMIT $2::int`, rule, bound+1)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +259,7 @@ func (s *Store) zoneRecordsWithin(ctx context.Context, rule string, bound int) (
 func (s *Store) ZoneRecord(ctx context.Context, rule, symbol string, formed time.Time) (zonerecord.Record, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	out, err := s.queryZoneRecords(ctx, `c.rule = $1::text AND c.symbol = $2::text AND c.formed_open = $3::timestamptz`,
+	out, err := queryZoneRecords(ctx, s.pool, `c.rule = $1::text AND c.symbol = $2::text AND c.formed_open = $3::timestamptz`,
 		rule, symbol, formed)
 	if err != nil || len(out) == 0 {
 		return zonerecord.Record{}, false, err
@@ -255,10 +267,39 @@ func (s *Store) ZoneRecord(ctx context.Context, rule, symbol string, formed time
 	return out[0], true, nil
 }
 
+// ReadZoneRecordList reads the latest scans and every record of rule in one
+// read-only snapshot, newest formation first and by symbol within one hour.
+// With more than 5,000 records it returns an error: a partial list would give
+// wrong totals.
+func (s *Store) ReadZoneRecordList(ctx context.Context, rule string) ([]zonerecord.Record, map[string]time.Time, error) {
+	if rule == "" {
+		return nil, nil, ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, nil, mapError(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	scans, err := lastZoneScans(ctx, tx, rule)
+	if err != nil {
+		return nil, nil, err
+	}
+	records, err := queryZoneRecords(ctx, tx, `c.rule = $1::text ORDER BY c.formed_open DESC, c.symbol LIMIT $2::int`, rule, zoneRecordsBound+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(records) > zoneRecordsBound {
+		return nil, nil, errZoneRecordsBound
+	}
+	return records, scans, nil
+}
+
 // queryZoneRecords reads candidates joined with their outcomes. rest is the
 // text after WHERE.
-func (s *Store) queryZoneRecords(ctx context.Context, rest string, args ...any) ([]zonerecord.Record, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+zoneCandidateColumns+`,
+func queryZoneRecords(ctx context.Context, q zoneQuerier, rest string, args ...any) ([]zonerecord.Record, error) {
+	rows, err := q.Query(ctx, `SELECT `+zoneCandidateColumns+`,
 			o.state, o.exit, o.touch_open, o.t1::text, o.reward::text, o.eligible, o.reason,
 			o.gross_r::text, o.net_r::text, o.executions::text, o.resolved_as_of, o.recorded_at
 		FROM factortrail.zone_rule_candidates c
@@ -325,7 +366,11 @@ func orEmpty(s *string) string {
 func (s *Store) LastZoneScans(ctx context.Context, rule string) (map[string]time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, `SELECT symbol, max(hours_through) FROM factortrail.zone_rule_scans
+	return lastZoneScans(ctx, s.pool, rule)
+}
+
+func lastZoneScans(ctx context.Context, q zoneQuerier, rule string) (map[string]time.Time, error) {
+	rows, err := q.Query(ctx, `SELECT symbol, max(hours_through) FROM factortrail.zone_rule_scans
 		WHERE rule = $1::text GROUP BY symbol`, rule)
 	if err != nil {
 		return nil, mapError(err)

@@ -252,15 +252,44 @@ type commitFails struct {
 	planned *int
 }
 
-func (s commitFails) RecordZones(ctx context.Context, rule, symbol string, plan func(zonerecord.SymbolState) (zonerecord.Batch, error)) error {
-	return s.Store.RecordZones(ctx, rule, symbol, func(state zonerecord.SymbolState) (zonerecord.Batch, error) {
-		batch, err := plan(state)
+func (s commitFails) RecordZones(ctx context.Context, rule, symbol string, plan func(context.Context, zonerecord.SymbolState) (zonerecord.Batch, error)) error {
+	return s.Store.RecordZones(ctx, rule, symbol, func(planCtx context.Context, state zonerecord.SymbolState) (zonerecord.Batch, error) {
+		batch, err := plan(planCtx, state)
 		if err != nil {
 			return batch, err
 		}
 		*s.planned += len(batch.Candidates)
 		return zonerecord.Batch{}, errors.New("commit failed")
 	})
+}
+
+// planExpired runs the plan under a deadline that has already passed, as the
+// store does after the plan timeout.
+type planExpired struct{ *zonetest.Store }
+
+func (s planExpired) RecordZones(ctx context.Context, rule, symbol string, plan func(context.Context, zonerecord.SymbolState) (zonerecord.Batch, error)) error {
+	state, err := s.Store.ZoneState(ctx, rule, symbol)
+	if err != nil {
+		return err
+	}
+	expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	_, err = plan(expired, state)
+	return err
+}
+
+// A plan that reaches its deadline fails that symbol; it is not a skipped lock.
+func TestPlanDeadlineFailsTheSymbol(t *testing.T) {
+	ex, store := zonetest.NewExchange(), planExpired{zonetest.NewStore()}
+	ex.Flat(btc, seriesStart, after(10), "101")
+	r := runner(ex, store, btc)
+	now := after(3).Add(5 * time.Minute)
+	ex.Now = now
+	report := r.Run(context.Background(), now, false)
+	got := report.Symbols[0]
+	if got.Error == "" || got.Skipped != "" || !report.Failed() {
+		t.Fatalf("plan deadline: %+v", got)
+	}
 }
 
 // encodedOpen returns the open field of every symbol as it is printed.

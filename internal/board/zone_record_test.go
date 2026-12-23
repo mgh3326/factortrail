@@ -27,9 +27,15 @@ type memZoneRecords struct {
 	scanErr         error
 }
 
-func (m *memZoneRecords) ZoneRecords(_ context.Context, rule string) ([]zonerecord.Record, error) {
-	if m.readErr != nil || rule != zonerecord.Rule {
-		return nil, m.readErr
+func (m *memZoneRecords) ReadZoneRecordList(_ context.Context, rule string) ([]zonerecord.Record, map[string]time.Time, error) {
+	if m.readErr != nil {
+		return nil, nil, m.readErr
+	}
+	if m.scanErr != nil {
+		return nil, nil, m.scanErr
+	}
+	if rule != zonerecord.Rule {
+		return nil, nil, nil
 	}
 	out := slices.Clone(m.records)
 	slices.SortFunc(out, func(a, b zonerecord.Record) int {
@@ -38,7 +44,7 @@ func (m *memZoneRecords) ZoneRecords(_ context.Context, rule string) ([]zonereco
 		}
 		return strings.Compare(a.Symbol, b.Symbol)
 	})
-	return out, nil
+	return out, m.scans, nil
 }
 
 func (m *memZoneRecords) ZoneRecord(_ context.Context, rule, symbol string, formed time.Time) (zonerecord.Record, bool, error) {
@@ -48,10 +54,6 @@ func (m *memZoneRecords) ZoneRecord(_ context.Context, rule, symbol string, form
 		}
 	}
 	return zonerecord.Record{}, false, m.oneErr
-}
-
-func (m *memZoneRecords) LastZoneScans(context.Context, string) (map[string]time.Time, error) {
-	return m.scans, m.scanErr
 }
 
 var zoneRecordStart = time.Date(2026, 12, 23, 6, 0, 0, 0, time.UTC)
@@ -428,9 +430,44 @@ func TestZoneRecordWithoutATouchHour(t *testing.T) {
 	}
 	body := request(t, h, http.MethodGet, zoneRecordPath(record), false, http.StatusOK)
 	rejectText(t, body, "닿지 않아", "임시 값")
+	requireText(t, body, "시간봉이 빠져, 있는 시간봉으로 계산한 목표입니다.")
 }
 
-// catchUpRecords lets a run commit right after the page's first read.
+// A fill with no stored touch hour, or a stored touch hour after the hour of
+// the first fill, says the target came from the hours that exist. Stored
+// values and the notice for a zone without a fill stay as they are.
+func TestZoneRecordTouchHourNotice(t *testing.T) {
+	const notice = "시간봉이 빠져, 있는 시간봉으로 계산한 목표입니다."
+	missing := zoneRecordOf("BTCUSDT", 0, "", zonev1.ExitBreakeven, "")
+	missing.Outcome.TouchOpen = nil
+	late := zoneRecordOf("BTCUSDT", 0, "", zonev1.ExitBreakeven, "")
+	later := late.Outcome.TouchOpen.Add(time.Hour)
+	late.Outcome.TouchOpen = &later
+	closed := zoneRecordOf("BTCUSDT", 0, "", zonev1.ExitBreakeven, "")
+	unfilled := zoneRecordOf("ETHUSDT", 1, zonev1.Unfilled, "", "")
+	for _, c := range []struct {
+		name string
+		rec  zonerecord.Record
+		want bool
+	}{
+		{"fill without a touch hour", missing, true},
+		{"fill before the stored touch hour", late, true},
+		{"fill in the touch hour", closed, false},
+		{"zone without a fill", unfilled, false},
+	} {
+		h := zoneRecordHandler(t, &memZoneRecords{records: []zonerecord.Record{c.rec}})
+		body := request(t, h, http.MethodGet, zoneRecordPath(c.rec), false, http.StatusOK)
+		if got := strings.Contains(body, notice); got != c.want {
+			t.Errorf("%s: notice shown %v, want %v", c.name, got, c.want)
+		}
+		requireText(t, body, "<dt>1차 목표</dt><dd>110</dd>", "<dt>손익비</dt><dd>2.14</dd>")
+		if c.name == "zone without a fill" {
+			requireText(t, body, "가격이 구역에 닿지 않아 1차 목표와 손익비는 마지막으로 잡았던 임시 값입니다.")
+		}
+	}
+}
+
+// catchUpRecords lets a run commit when the page reads its one moment.
 type catchUpRecords struct {
 	memZoneRecords
 	commit func(*memZoneRecords)
@@ -443,16 +480,9 @@ func (c *catchUpRecords) catchUp() {
 	}
 }
 
-func (c *catchUpRecords) ZoneRecords(ctx context.Context, rule string) ([]zonerecord.Record, error) {
-	out, err := c.memZoneRecords.ZoneRecords(ctx, rule)
+func (c *catchUpRecords) ReadZoneRecordList(ctx context.Context, rule string) ([]zonerecord.Record, map[string]time.Time, error) {
 	c.catchUp()
-	return out, err
-}
-
-func (c *catchUpRecords) LastZoneScans(ctx context.Context, rule string) (map[string]time.Time, error) {
-	out, err := c.memZoneRecords.LastZoneScans(ctx, rule)
-	c.catchUp()
-	return out, err
+	return c.memZoneRecords.ReadZoneRecordList(ctx, rule)
 }
 
 // A scan shown on the page never covers a zone the verdict did not see.
@@ -473,9 +503,17 @@ func TestZoneRecordRunCommitsBetweenTheReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := request(t, withOperator(h, "op@example.com"), http.MethodGet, "/zone-record", false, http.StatusOK)
-	fresh := strings.Contains(body, "<dt>ETHUSDT</dt><dd>"+practiceTime(now)+"까지")
-	if store.commit != nil || fresh && strings.Contains(body, "판정:") {
-		t.Errorf("a verdict beside a checkpoint that covers an unresolved zone (fresh %v)", fresh)
+	line := regexp.MustCompile(`<dt>ETHUSDT</dt><dd>[^\n]*</dd>`).FindString(body)
+	if line == "" || !strings.Contains(line, practiceTime(now)+"까지") {
+		t.Errorf("ETHUSDT line %q", line)
+	}
+	for _, stale := range []string{"본 적 없음", "기록이 멈춤"} {
+		if strings.Contains(line, stale) {
+			t.Errorf("ETHUSDT line %q: %s", line, stale)
+		}
+	}
+	if store.commit != nil || strings.Contains(body, "판정:") {
+		t.Errorf("the commit or a verdict beside an unresolved zone (commit pending %v)", store.commit != nil)
 	}
 }
 

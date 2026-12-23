@@ -167,6 +167,17 @@ func TestZoneRuleDBPageReads(t *testing.T) {
 	if err != nil || len(all) < 2 {
 		t.Fatalf("%d records, %v", len(all), err)
 	}
+	scans, err := owner.LastZoneScans(ctx, zonerecord.Rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, snapshotScans, err := owner.ReadZoneRecordList(ctx, zonerecord.Rule)
+	if err != nil || !reflect.DeepEqual(snapshot, all) || !reflect.DeepEqual(snapshotScans, scans) {
+		t.Fatalf("snapshot read: %d records, scans %v, %v", len(snapshot), snapshotScans, err)
+	}
+	if _, _, err := owner.ReadZoneRecordList(ctx, ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("empty rule: %v", err)
+	}
 	if paged := zoneList(t, owner, 3); !reflect.DeepEqual(all, paged) {
 		t.Fatalf("the whole read differs from the pages: %d and %d records", len(all), len(paged))
 	}
@@ -280,6 +291,59 @@ func (p *pausedKlines) ClosedRange(ctx context.Context, symbol, tf string, from,
 		<-p.release
 	})
 	return p.Klines.ClosedRange(ctx, symbol, tf, from, until)
+}
+
+// The lock transaction ends by itself after 30 minutes, and the plan step runs
+// under a shorter deadline so the program stops before the server.
+func TestZoneRuleDBRecordZonesIdleAndPlanDeadline(t *testing.T) {
+	owner, _ := migratedThrough(t, zoneRuleMigration)
+	ctx := context.Background()
+
+	var setting int64
+	var remaining time.Duration
+	err := owner.RecordZones(ctx, "zone-deadline-rule", "BTCUSDT", func(planCtx context.Context, state zonerecord.SymbolState) (zonerecord.Batch, error) {
+		deadline, ok := planCtx.Deadline()
+		if !ok {
+			return zonerecord.Batch{}, errors.New("the plan context has no deadline")
+		}
+		remaining = time.Until(deadline)
+		tx, ok := planCtx.Value(zonePlanTxKey{}).(pgx.Tx)
+		if !ok {
+			return zonerecord.Batch{}, errors.New("the plan context has no transaction")
+		}
+		if err := tx.QueryRow(planCtx, `SELECT extract(epoch FROM current_setting('idle_in_transaction_session_timeout')::interval)::bigint`).Scan(&setting); err != nil {
+			return zonerecord.Batch{}, err
+		}
+		return zonerecord.Batch{HoursThrough: zoneHour(0)}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setting != 30*60 {
+		t.Errorf("idle_in_transaction_session_timeout = %d seconds, want %d", setting, 30*60)
+	}
+	if remaining <= 0 || remaining > zonePlanTimeout {
+		t.Errorf("the plan deadline is in %v, want at most %v", remaining, zonePlanTimeout)
+	}
+
+	// Reaching the plan deadline ends that run with an error, not a skipped lock.
+	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	entered := false
+	err = owner.RecordZones(short, "zone-deadline-rule", "ETHUSDT", func(planCtx context.Context, state zonerecord.SymbolState) (zonerecord.Batch, error) {
+		entered = true
+		<-planCtx.Done()
+		return zonerecord.Batch{}, planCtx.Err()
+	})
+	if !entered {
+		t.Fatalf("the plan did not start before the deadline: %v", err)
+	}
+	if err == nil || errors.Is(err, zonerecord.ErrLocked) {
+		t.Fatalf("reaching the plan deadline returned %v", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the plan deadline returned %v", err)
+	}
 }
 
 // Two processes at once store each row once: the second is turned away while

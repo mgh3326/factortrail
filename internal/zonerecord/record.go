@@ -118,5 +118,6 @@ type Store interface {
 	// RecordZones locks the rule and symbol, reads the state, calls plan and
 	// writes its batch with the scan row, all in one transaction. An error of
 	// plan is returned and nothing is written. ErrLocked: the lock is taken.
-	RecordZones(ctx context.Context, rule, symbol string, plan func(SymbolState) (Batch, error)) error
+	// plan's context carries a deadline for its exchange reads.
+	RecordZones(ctx context.Context, rule, symbol string, plan func(context.Context, SymbolState) (Batch, error)) error
 }
