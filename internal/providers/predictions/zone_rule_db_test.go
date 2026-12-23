@@ -152,6 +152,52 @@ func TestZoneRuleDBRecordsAndReads(t *testing.T) {
 	}
 }
 
+// The board's two reads give back what was written, and a rule over the bound
+// is an error rather than a partial list.
+func TestZoneRuleDBPageReads(t *testing.T) {
+	owner, _ := migratedThrough(t, zoneRuleMigration)
+	ctx := context.Background()
+	memory := zonetest.NewStore()
+	ex := zoneExchange()
+	for _, hour := range []int{20, 40, 60} {
+		zoneRun(t, zoneRunner(ex, owner, "BTCUSDT", "ETHUSDT"), ex, zoneHour(hour))
+		zoneRun(t, zoneRunner(ex, memory, "BTCUSDT", "ETHUSDT"), ex, zoneHour(hour))
+	}
+	all, err := owner.ZoneRecords(ctx, zonerecord.Rule)
+	if err != nil || len(all) < 2 {
+		t.Fatalf("%d records, %v", len(all), err)
+	}
+	if paged := zoneList(t, owner, 3); !reflect.DeepEqual(all, paged) {
+		t.Fatalf("the whole read differs from the pages: %d and %d records", len(all), len(paged))
+	}
+	for _, want := range all {
+		got, found, err := owner.ZoneRecord(ctx, zonerecord.Rule, want.Symbol, want.FormedOpen)
+		if err != nil || !found || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s %s: %v %v %+v", want.Symbol, want.FormedOpen, found, err, got)
+		}
+	}
+	zonetest.Sort(all)
+	if !reflect.DeepEqual(zonetest.Comparable(all), zonetest.Comparable(memory.Records())) {
+		t.Fatal("the read records differ from the written ones")
+	}
+
+	if got, err := owner.zoneRecordsWithin(ctx, zonerecord.Rule, len(all)); err != nil || len(got) != len(all) {
+		t.Fatalf("at the bound: %d records, %v", len(got), err)
+	}
+	if got, err := owner.zoneRecordsWithin(ctx, zonerecord.Rule, len(all)-1); !errors.Is(err, errZoneRecordsBound) || got != nil {
+		t.Fatalf("over the bound: %d records, %v", len(got), err)
+	}
+	for name, at := range map[string]time.Time{"another hour": zoneHour(5000), "another rule": all[0].FormedOpen} {
+		rule := zonerecord.Rule
+		if name == "another rule" {
+			rule = "another-rule"
+		}
+		if _, found, err := owner.ZoneRecord(ctx, rule, all[0].Symbol, at); err != nil || found {
+			t.Errorf("%s: %v %v", name, found, err)
+		}
+	}
+}
+
 // zoneRoleStore is a store whose connections act as a new non-owner role with
 // schema USAGE and the given table privileges, and no sequence privilege.
 func zoneRoleStore(t *testing.T, owner *Store, suffix, privileges string) *Store {

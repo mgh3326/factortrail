@@ -605,6 +605,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 		opts = append(opts, board.WithChartPractice(chartStore), board.WithCriteria(chartStore), board.WithTradeJournal(chartStore), board.WithTradeJournalAssessments(chartStore), board.WithQuiz(chartStore))
 		// The bracket plan pages write plans and approvals through the same ft_serve grants as the MCP tools.
 		opts = append(opts, board.WithBracketPlans(chartStore))
+		opts = append(opts, board.WithZoneRecord(chartStore))
 	}
 	if cfg.Upstream.Configured() {
 		provider, err := autotrader.New(autotrader.Config{BaseURL: cfg.Upstream.BaseURL, TokenFile: cfg.Upstream.TokenFile})

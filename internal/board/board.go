@@ -50,7 +50,9 @@ func WithLatestRunRefreshObserver(start func(context.Context) (context.Context, 
 }
 
 type server struct {
-	criteria CriteriaStore
+	// zoneRecord is nil unless WithZoneRecord enabled the rule record pages.
+	zoneRecord ZoneRecordStore
+	criteria   CriteriaStore
 	// criterionResults is nil unless WithCriterionResults enabled the page of
 	// per-version results.
 	criterionResults CriterionResultsReader
@@ -223,6 +225,7 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 	}
 	views, err := template.New("").Funcs(template.FuncMap{
 		"hasStrategies":         func() bool { return s.strategies != nil },
+		"hasZoneRecord":         func() bool { return s.zoneRecord != nil },
 		"hasCriteria":           func() bool { return s.criteria != nil },
 		"hasCriterionResults":   func() bool { return s.criteria != nil && s.criterionResults != nil },
 		"practiceCriterionURL":  practiceCriterionURL,
@@ -359,6 +362,10 @@ func newHandlerWithCalendarAndDataUse(source Source, streams RunStreamSource, re
 		mux.HandleFunc("GET /bracket-plans/{id}", s.trackRoute("bracket-plans.detail", s.bracketPlanDetailPage))
 		mux.HandleFunc("POST /bracket-plans/{id}/approve", s.trackRoute("bracket-plans.approve", s.bracketPlanApprove))
 		mux.HandleFunc("POST /bracket-plans/{id}/cancel", s.trackRoute("bracket-plans.cancel", s.bracketPlanCancel))
+	}
+	if s.zoneRecord != nil {
+		mux.HandleFunc("GET /zone-record", s.trackRoute("zone-record", s.zoneRecordList))
+		mux.HandleFunc("GET /zone-record/{symbol}/{formed}", s.trackRoute("zone-record.zone", s.zoneRecordDetail))
 	}
 	mux.HandleFunc("GET /signals", s.trackRoute("signals", s.signalsPage))
 	mux.HandleFunc("GET /zones", s.trackRoute("zones", s.zonesPage))
