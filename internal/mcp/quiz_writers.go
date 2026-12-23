@@ -218,7 +218,7 @@ func storedQuizBar(ctx context.Context, retro GetBarsReader, chart chartapi.Sour
 		}), nil
 	}
 	if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
-		return predictions.QuizBar{}, toolErr(codeNotConfigured, "the stored bar reader for "+sym.Exchange+" is not configured")
+		return predictions.QuizBar{}, &predictions.MissingQuizBarReaderError{Exchange: sym.Exchange}
 	}
 	bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, int(step/sourceStep))
 	if err != nil {
@@ -282,7 +282,7 @@ func storedQuizBarsRange(ctx context.Context, retro GetBarsReader, chart chartap
 		}
 	} else {
 		if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
-			return nil, toolErr(codeNotConfigured, "the stored bar reader for "+sym.Exchange+" is not configured")
+			return nil, &predictions.MissingQuizBarReaderError{Exchange: sym.Exchange}
 		}
 		source = make(map[time.Time]predictions.QuizBar, int(until.Sub(from)/sourceStep))
 		if sym.Exchange == "UPBIT" {

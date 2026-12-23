@@ -1012,24 +1012,29 @@ func TestQuizSpotsPriceHighDefinesZone(t *testing.T) {
 func TestQuizPageFirstHitNoticeFollowsRevealAndMode(t *testing.T) {
 	const promise = "공개 때 저장 봉으로 판정합니다."
 	for _, tc := range []struct {
-		name, mode, want   string
-		revealed, haveBars bool
+		name, mode, want                string
+		revealed, haveBars, emptyWindow bool
 	}{
-		{"before", predictions.QuizResolved, promise, false, false},
-		{"target first", predictions.QuizResolved, "목표 먼저 · 97", true, true},
-		{"missing bars", predictions.QuizResolved, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", true, false},
-		{"live before", predictions.QuizLive, "", false, false},
-		{"live revealed", predictions.QuizLive, "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다.", true, true},
+		{"before", predictions.QuizResolved, promise, false, false, false},
+		{"target first", predictions.QuizResolved, "목표 먼저 · 97", true, true, false},
+		{"missing bars", predictions.QuizResolved, "저장된 봉이 없는 구간이 있어 먼저 닿은 쪽을 판정하지 못함", true, false, false},
+		{"zero whole bars before", predictions.QuizResolved, "", false, false, true},
+		{"zero whole bars revealed", predictions.QuizResolved, "결과 구간에 온전한 봉이 없어 먼저 닿은 쪽을 판정하지 못함", true, false, true},
+		{"live before", predictions.QuizLive, "", false, false, false},
+		{"live revealed", predictions.QuizLive, "실시간 문제는 먼저 닿은 쪽을 자동으로 판정하지 않습니다.", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			detail := quizAllKinds()
 			detail.Question.Mode = tc.mode
 			detail.Question.OutcomeUntil = quizCutoff.Add(2 * time.Hour)
+			if tc.emptyWindow {
+				detail.Question.OutcomeUntil = quizCutoff
+			}
 			if tc.revealed {
 				detail = revealed(detail)
 			}
 			lookup := func(context.Context, string, string, time.Time, time.Time) ([]predictions.QuizBar, error) {
-				if !tc.revealed || tc.mode == predictions.QuizLive {
+				if !tc.revealed || tc.emptyWindow || tc.mode == predictions.QuizLive {
 					t.Fatal("this page should not look up outcome bars")
 				}
 				if !tc.haveBars {

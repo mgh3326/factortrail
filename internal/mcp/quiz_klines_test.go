@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -208,11 +209,18 @@ func TestStoredQuizBarReadsBinanceKlines(t *testing.T) {
 	if err != nil || missing.Low != "" || missing.High != "" {
 		t.Fatalf("missing bar = %+v, %v", missing, err)
 	}
-	if _, err := storedQuizBar(context.Background(), nil, nil, nil, "BINANCE:BTCUSDT", "4h", start); err == nil || !strings.HasPrefix(err.Error(), codeNotConfigured+" · ") {
-		t.Fatalf("missing Binance reader = %v", err)
-	}
-	if _, err := storedQuizBar(context.Background(), nil, nil, klines, "UPBIT:BTCKRW", "4h", start); err == nil || !strings.HasPrefix(err.Error(), codeNotConfigured+" · ") {
-		t.Fatalf("missing Upbit reader = %v", err)
+	for _, tc := range []struct {
+		symbol, exchange, reader string
+		klines                   KlineReader
+	}{
+		{"BINANCE:BTCUSDT", "BINANCE", "Binance public klines", nil},
+		{"UPBIT:BTCKRW", "UPBIT", "AT retro (get_bars)", klines},
+	} {
+		_, err := storedQuizBar(context.Background(), nil, nil, tc.klines, tc.symbol, "4h", start)
+		var missing *predictions.MissingQuizBarReaderError
+		if !errors.As(err, &missing) || missing.Exchange != tc.exchange || missing.Reader() != tc.reader {
+			t.Errorf("missing %s reader = %v", tc.exchange, err)
+		}
 	}
 }
 

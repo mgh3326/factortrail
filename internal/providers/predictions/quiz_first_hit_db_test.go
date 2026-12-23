@@ -125,3 +125,40 @@ func TestQuizFirstHitMissingBarsStayUngraded(t *testing.T) {
 		t.Errorf("grades = %+v, want one ungraded", revealed.Grades)
 	}
 }
+
+func TestQuizFirstHitMissingReaderLeavesRevealAndGradesUnwritten(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	cutoff := time.Now().UTC().Truncate(time.Hour).Add(-72 * time.Hour)
+	saveWithAnswer := func(q QuizQuestion) int64 {
+		t.Helper()
+		id := saveQuiz(t, s, q).Question.ID
+		if _, err := s.InsertQuizAnswer(ctx, QuizAnswer{QuestionID: id, ItemSeq: 1, AnsweredBy: AnsweredByClaudeForOperator,
+			Answer: json.RawMessage(`{"direction":"up","first_hit":"stop"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	q := firstHitQuiz(cutoff)
+	id := saveWithAnswer(q)
+	var missing *MissingQuizBarReaderError
+	if _, wrote, err := s.RevealQuizQuestion(ctx, id); !errors.As(err, &missing) || missing.Exchange != "UPBIT" || wrote {
+		t.Errorf("reveal without a reader: wrote=%v err=%v", wrote, err)
+	}
+	if reveals, grades := countRows(t, s, "quiz_reveals"), countRows(t, s, "quiz_grades"); reveals != 0 || grades != 0 {
+		t.Fatalf("missing reader left %d reveals and %d grades", reveals, grades)
+	}
+	detail, wrote, err := s.RevealQuizQuestion(WithBarLookup(ctx, firstHitBars(cutoff)), id)
+	if err != nil || !wrote || detail.RevealedAt == nil || len(detail.Grades) != 1 || detail.Grades[0].Result != ResultCorrect {
+		t.Fatalf("retry with reader: wrote=%v grades=%+v err=%v", wrote, detail.Grades, err)
+	}
+
+	q.OutcomeUntil = q.CutoffAt
+	q.Prompt = "empty first-hit window"
+	id = saveWithAnswer(q)
+	detail, wrote, err = s.RevealQuizQuestion(ctx, id)
+	if err != nil || !wrote || detail.RevealedAt == nil || len(detail.Grades) != 1 || detail.Grades[0].Result != ResultUngraded {
+		t.Fatalf("empty window without a lookup: wrote=%v grades=%+v err=%v", wrote, detail.Grades, err)
+	}
+}

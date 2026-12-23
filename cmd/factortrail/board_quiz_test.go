@@ -202,4 +202,7 @@ func TestBoardQuizRevealRefusesUnconfiguredUpbitReaderBeforeWriting(t *testing.T
 	if w.Code != http.StatusServiceUnavailable || store.barErr == nil || !strings.Contains(store.barErr.Error(), "UPBIT") || store.committed {
 		t.Fatalf("reveal = %d, barErr = %v, committed = %v", w.Code, store.barErr, store.committed)
 	}
+	if body := w.Body.String(); !strings.Contains(body, "UPBIT") || !strings.Contains(body, "retro") || !strings.Contains(body, "설정") {
+		t.Errorf("503 does not explain which reader to configure: %s", body)
+	}
 }

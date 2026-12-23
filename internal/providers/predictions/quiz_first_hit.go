@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 )
 
@@ -125,6 +125,27 @@ func ratOf(s string) *big.Rat {
 // oldest first. Missing or unknown slots are empty bars.
 type BarLookup func(ctx context.Context, symbol, tf string, from, until time.Time) ([]QuizBar, error)
 
+// MissingQuizBarReaderError reports a configuration error before a required
+// outcome bar read.
+type MissingQuizBarReaderError struct {
+	Exchange string
+}
+
+func (e *MissingQuizBarReaderError) Reader() string {
+	switch e.Exchange {
+	case "UPBIT":
+		return "AT retro (get_bars)"
+	case "BINANCE":
+		return "Binance public klines"
+	default:
+		return "chart API"
+	}
+}
+
+func (e *MissingQuizBarReaderError) Error() string {
+	return fmt.Sprintf("configure the %s reader for %s stored bars", e.Reader(), e.Exchange)
+}
+
 type barLookupKey struct{}
 
 // WithBarLookup returns ctx carrying the lookup that a reveal grades first_hit
@@ -182,9 +203,6 @@ func (detail QuizDetail) QuizFirstHits(ctx context.Context, lookup BarLookup) (m
 	if len(declared) == 0 {
 		return nil, nil
 	}
-	if lookup == nil {
-		return nil, errors.New("first_hit bars are not configured")
-	}
 	bars, reason, err := windowBars(ctx, lookup, detail.Question)
 	if err != nil {
 		return nil, err
@@ -233,6 +251,10 @@ func windowBars(ctx context.Context, lookup BarLookup, q QuizQuestionRow) ([]Qui
 	first, until, reason := firstHitWindow(q)
 	if reason != "" {
 		return nil, reason, nil
+	}
+	if lookup == nil {
+		exchange, _, _ := strings.Cut(q.Symbol, ":")
+		return nil, "", &MissingQuizBarReaderError{Exchange: exchange}
 	}
 	count := int(until.Sub(first) / QuizTimeframes[q.TF])
 	bars, err := lookup(ctx, q.Symbol, q.TF, first, until)

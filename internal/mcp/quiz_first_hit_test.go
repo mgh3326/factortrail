@@ -1,8 +1,12 @@
 package mcp
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 // TestQuizSaveKeepsFirstHitAndNumericTolerance: quiz_question_save takes an
@@ -46,5 +50,28 @@ func TestQuizSaveKeepsFirstHitAndNumericTolerance(t *testing.T) {
 		if strings.Contains(listed, secret) {
 			t.Errorf("unrevealed quiz_list exposes %s: %s", secret, listed)
 		}
+	}
+}
+
+type quizUpbitRevealStore struct {
+	*memQuiz
+}
+
+func (s quizUpbitRevealStore) RevealQuizQuestion(ctx context.Context, id int64) (predictions.QuizDetail, bool, error) {
+	open := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	lookup := predictions.BarLookupFromContext(ctx)
+	if _, err := lookup(ctx, "UPBIT:BTCKRW", "1h", open, open.Add(time.Hour)); err != nil {
+		return predictions.QuizDetail{}, false, err
+	}
+	return s.memQuiz.RevealQuizQuestion(ctx, id)
+}
+
+func TestQuizRevealNamesTheUnconfiguredUpbitReader(t *testing.T) {
+	s := predServer(t, Options{Quiz: quizUpbitRevealStore{&memQuiz{}}})
+	result := s.call(t, "quiz_reveal", idArgs)
+	message := result.text()
+	if !result.IsError || !strings.HasPrefix(message, "not_configured · ") ||
+		!strings.Contains(message, "UPBIT") || !strings.Contains(message, "retro") {
+		t.Fatalf("quiz_reveal error = %q", message)
 	}
 }
