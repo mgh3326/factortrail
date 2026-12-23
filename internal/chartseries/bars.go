@@ -241,7 +241,7 @@ func markNoTradeGaps(bars []Bar, covered []Span) {
 		b := &bars[i]
 		b.NoTradeGap = false
 		key := seriesKey{b.Venue, b.Segment}
-		if previous, ok := last[key]; ok && b.Venue == "upbit" && b.At.After(previous.End) &&
+		if previous, ok := last[key]; ok && b.Venue == "upbit" && previous.Complete && b.At.After(previous.End) &&
 			covers(spans, previous.End, b.At) {
 			b.NoTradeGap = true
 		}

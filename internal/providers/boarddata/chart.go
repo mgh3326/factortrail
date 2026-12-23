@@ -335,7 +335,17 @@ func readUpbitChartRows(ctx context.Context, db chartQuerier, q, load chartserie
 			chartseries.ApplyUpbitCoverage(out.Bars, spans)
 		}
 	}
-	return foldStored(q, out, spans, minuteCutoff(rows)), nil
+	out = foldStored(q, out, spans, minuteCutoff(rows))
+	if q.CompleteOnly {
+		before := len(out.Bars)
+		out.Bars = slices.DeleteFunc(out.Bars, func(b chartseries.Bar) bool { return !b.Complete })
+		if len(out.Bars) != before && len(spans) != 0 {
+			// Dropping an incomplete bar changes which earlier bar is the
+			// neighbour of the next gap proof; recompute against survivors.
+			chartseries.ApplyUpbitCoverage(out.Bars, spans)
+		}
+	}
+	return out, nil
 }
 
 func chartCoverage(ctx context.Context, db chartQuerier, q chartseries.Request) ([]chartseries.Span, error) {
