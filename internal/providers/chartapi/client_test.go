@@ -171,3 +171,36 @@ func TestRouteMapsOnlySupportedSymbols(t *testing.T) {
 		}
 	}
 }
+
+func TestBarsNoFillAndMetadata(t *testing.T) {
+	from := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	c, err := New("http://localhost:8793", testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = BarsPath + "?from=2026-03-01T00%3A00%3A00Z&interval=1m&market=crypto&symbol=KRW-BTC&to=2026-03-01T00%3A01%3A00Z&venue=upbit"
+	for _, tc := range []struct {
+		noFill  bool
+		wantURL string
+	}{
+		{false, query},
+		{true, strings.Replace(query, "?from", "?fill=none&from", 1)},
+	} {
+		c.client.Transport = chartRoundTrip(func(req *http.Request) (*http.Response, error) {
+			if got := req.URL.RequestURI(); got != tc.wantURL {
+				t.Errorf("request = %s, want %s", got, tc.wantURL)
+			}
+			const body = `{"write_mode":"write","fill":{"state":"skipped","inserted":3,"continuing":true,"write_error":"upstream text"}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		resp, err := c.Bars(context.Background(), Query{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC",
+			Interval: Interval1m, From: from, To: from.Add(time.Minute), NoFill: tc.noFill})
+		if err != nil || resp.Fill != FillSkipped || resp.WriteMode != "write" || resp.Inserted != 3 || !resp.Continuing || !resp.WriteError {
+			t.Fatalf("Bars = %+v, %v", resp, err)
+		}
+	}
+}
+
+type chartRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f chartRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

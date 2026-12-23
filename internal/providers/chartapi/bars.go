@@ -39,7 +39,7 @@ func (e *FillError) Error() string { return "chart API fill failed: " + string(e
 func (e *FillError) Unwrap() error { return ErrUnavailable }
 
 // fillFailed reports whether a response fill state means the put failed and
-// another try may succeed. Every other state, including none, ok, partial,
+// another try may succeed. Every other state, including none, skipped, ok, partial,
 // an empty state and an unknown word, lets the walk continue.
 func fillFailed(s FillState) bool {
 	switch s {

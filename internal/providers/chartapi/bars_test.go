@@ -296,6 +296,7 @@ func TestWalkFillStateAndIncompleteBucketTable(t *testing.T) {
 		bad  bool
 	}{
 		{"none", FillNone, false},
+		{"skipped", FillSkipped, false},
 		{"ok", FillOK, false},
 		{"partial", FillPartial, false},
 		{"timeout", FillTimeout, true},
