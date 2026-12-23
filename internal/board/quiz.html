@@ -10,13 +10,58 @@
 {{template "start" "퀴즈"}}
 <h1>퀴즈</h1>
 {{template "quiz-nav"}}
+<form method="get" action="/quiz/open">
+  <label>번호로 열기 <input type="number" name="no" min="1" step="1" required></label>
+  <button type="submit">열기</button>
+</form>
+{{if .Tabs}}
 <nav aria-label="문제 목록">
-  {{range .Tabs}}<a href="{{.URL}}"{{if eq .Key $.Selected.Key}} aria-current="page"{{end}}>{{.Label}} ({{.Count}})</a>{{end}}
+  {{range .Tabs}}<a href="{{.URL}}"{{if eq .Key $.Selected.Key}} aria-current="page"{{end}}>{{.Label}} ({{.Count}}){{if $.SymbolOrTF}} · 거른 결과 {{.FilteredCount}}개{{end}}</a>{{end}}
 </nav>
-<ul>
-  {{range .Rows}}<li><a href="/quiz/{{.ID}}">{{.Prompt}}</a> · {{.Symbol}}{{with .Author}} · {{.}}{{end}} · <strong>{{.Status}}</strong>{{with .ArchiveReason}} · {{.}}{{end}}{{with .ReplacedBy}} · {{template "quiz-replacement" .}}{{end}}{{range .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{end}}</li>{{else}}<li>{{.Selected.Empty}}</li>{{end}}
+<form method="get" action="/quiz">
+  {{if ne .Selected.Key "open"}}<input type="hidden" name="tab" value="{{.Selected.Key}}">{{end}}
+  {{range .Filters}}
+  <label>{{.Label}}
+    <select name="{{.Name}}">
+      {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+  </label>
+  {{end}}
+  <button type="submit">적용</button>
+</form>
+<p>{{.CountText}}</p>
+{{end}}
+{{if .Empty}}
+<p>{{.Empty}}</p>
+{{with .ClearURL}}<p><a href="{{.}}">조건 모두 지우기</a></p>{{end}}
+{{range .OtherTabs}}<p><a href="{{.URL}}">{{.Label}} {{.FilteredCount}}개 보기</a></p>{{end}}
+{{end}}
+{{if .Rows}}
+<ul aria-label="문제">
+  {{range .Rows}}{{template "quiz-list-row" .}}{{end}}
 </ul>
+<p>{{.MainCount}}개 가운데 {{len .Rows}}개를 보고 있습니다.</p>
+{{with .MoreURL}}<p><a href="{{.}}">{{$.MoreCount}}개 더 보기</a></p>{{end}}
+{{end}}
+{{if .Answered}}
+<section aria-labelledby="quiz-list-answered">
+  <h2 id="quiz-list-answered">다 답함 · 공개 전 ({{len .Answered}})</h2>
+  <ul>
+    {{range .Answered}}{{template "quiz-list-row" .}}{{end}}
+  </ul>
+</section>
+{{end}}
 {{template "end"}}
+{{end}}
+
+{{define "quiz-list-row"}}
+<li id="quiz-{{.ID}}">
+  {{with .Recommendation}}<p><strong>지금 풀 문제</strong> · {{.}}</p>{{end}}
+  <p>{{.ID}}번 · {{.Symbol}} · {{.TFText}} · {{.ItemCount}}문항 · <time datetime="{{.CutoffAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.Cutoff}}</time>{{with .Author}} · {{.}}{{end}} · <strong>{{.Status}}</strong>{{with .ArchiveReason}} · {{.}}{{end}}{{with .ReplacedBy}} · {{template "quiz-replacement" .}}{{end}}</p>
+  <p>{{.Prompt}}</p>
+  {{range .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{end}}
+  <a href="/quiz/{{.ID}}">{{.Action}}</a>
+</li>
 {{end}}
 
 {{define "quiz-replacement"}}<a href="/quiz/{{.}}">새 문제 {{.}} 풀기</a>{{end}}

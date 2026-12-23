@@ -403,6 +403,10 @@ const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.
 		(SELECT count(DISTINCT a.item_seq) FROM factortrail.quiz_answers a
 			WHERE a.question_id = q.id AND (r.created_at IS NULL OR a.created_at <= r.created_at)),
 		r.created_at, archive.reason, archive.replaced_by,
+		CASE WHEN $8::boolean THEN
+			(SELECT max(a.created_at) FROM factortrail.quiz_answers a
+				WHERE a.question_id = q.id AND (r.created_at IS NULL OR a.created_at <= r.created_at))
+		END,
 		COALESCE((SELECT jsonb_agg(jsonb_build_object('seq', i.seq,
 			'entry', i.evidence->'first_hit'->>'entry', 'stop', i.evidence->'first_hit'->>'stop',
 			'target', i.evidence->'first_hit'->>'target') ORDER BY i.seq)
@@ -456,7 +460,7 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind, boar
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit, blind, archived)
+	rows, err := s.pool.Query(ctx, listQuizSQL, nullable(f.RoundKey), nullable(f.Concept), tag, nullable(f.Status), limit, blind, archived, board)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -465,7 +469,7 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind, boar
 		var archiveReason *string
 		var replacedBy *int64
 		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt,
-			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt, &archiveReason, &replacedBy, &levels)
+			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt, &archiveReason, &replacedBy, &q.LastAnsweredAt, &levels)
 		q.Archive = quizArchiveState(archiveReason, replacedBy)
 		if err == nil {
 			err = json.Unmarshal(levels, &q.FirstHitLevels)
@@ -481,7 +485,11 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind, boar
 		default:
 			q.Status = QuizOpen
 		}
-		return q.Blind(), err
+		summary := q.Blind()
+		if board {
+			summary.Author = q.Author
+		}
+		return summary, err
 	})
 	if err != nil {
 		return nil, mapError(err)

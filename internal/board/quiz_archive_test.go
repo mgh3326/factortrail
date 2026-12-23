@@ -51,12 +51,12 @@ func TestQuizBoardArchiveTabsAndDetail(t *testing.T) {
 	}
 	s := &sheet{t: t, h: h}
 	cases := []struct {
-		path, empty     string
+		path            string
 		ordered, absent []string
 	}{
-		{"/quiz", "풀 문제가 없습니다.", []string{"새 문제", "답한 문제"}, []string{"최근 공개", "최근 보관"}},
-		{"/quiz?tab=revealed", "푼 문제가 없습니다.", []string{"최근 공개", "예전 공개"}, []string{"답한 문제", "오래된 문제"}},
-		{"/quiz?tab=archived", "보관한 문제가 없습니다.", []string{"최근 보관", "반복 문제", "오래된 문제", "정리한 문제"}, []string{"최근 공개", "답한 문제"}},
+		{"/quiz", []string{"답한 문제", "새 문제"}, []string{"최근 공개", "최근 보관"}},
+		{"/quiz?tab=revealed", []string{"최근 공개", "예전 공개"}, []string{"답한 문제", "오래된 문제"}},
+		{"/quiz?tab=archived", []string{"최근 보관", "반복 문제", "오래된 문제", "정리한 문제"}, []string{"최근 공개", "답한 문제"}},
 	}
 	for _, tc := range cases {
 		body := s.page(tc.path)
@@ -80,6 +80,6 @@ func TestQuizBoardArchiveTabsAndDetail(t *testing.T) {
 	}
 	f.rows = nil
 	for _, tc := range cases {
-		requireText(t, s.page(tc.path), tc.empty)
+		requireText(t, s.page(tc.path), "아직 문제가 없습니다")
 	}
 }

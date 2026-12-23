@@ -39,7 +39,7 @@ func (s *sheetStore) ListQuizBoardQuestions(_ context.Context) ([]predictions.Qu
 		seen[a.ItemSeq] = true
 	}
 	q := s.detail.Question
-	summary := predictions.QuizSummary{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, ItemCount: len(s.detail.Items),
+	summary := predictions.QuizSummary{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, TF: q.TF, CutoffAt: q.CutoffAt, ItemCount: len(s.detail.Items),
 		AnsweredItems: len(seen), RevealedAt: s.detail.RevealedAt}
 	for _, item := range s.detail.Items {
 		var levels predictions.QuizFirstHitLevels
@@ -250,7 +250,7 @@ func TestQuizBoardReanswerShowsTheLatestAndListsStatus(t *testing.T) {
 	if len(s.store.detail.Answers) != 2 || !strings.Contains(body, `value="false" checked`) || strings.Contains(body, `value="true" checked`) {
 		t.Errorf("after a second answer: %d rows, %s", len(s.store.detail.Answers), body)
 	}
-	if body := s.page("/quiz"); !strings.Contains(body, "<strong>답함 (1/7문항)</strong>") {
+	if body := s.page("/quiz"); !strings.Contains(body, "<strong>답함(1/7문항)</strong>") {
 		t.Errorf("answered list = %s", body)
 	}
 }
@@ -322,7 +322,7 @@ func TestQuizBoardRevealsAndShowsAnswersWithGrades(t *testing.T) {
 			}
 		}
 	}
-	if list := s.page("/quiz?tab=revealed"); !strings.Contains(list, "<strong>공개됨 · 맞음 2/7 · 부분 정답 1 · 틀림 1 · 채점 안 됨 1 · 답 없음 2</strong>") {
+	if list := s.page("/quiz?tab=revealed"); !strings.Contains(list, "<strong>공개됨 · 맞음 2/7 · 답 없음 2</strong>") {
 		t.Errorf("revealed list = %s", list)
 	}
 
