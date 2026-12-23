@@ -333,6 +333,134 @@ func TestUpbitFutureCutoffExcludesStillFormingCandle(t *testing.T) {
 	}
 }
 
+// One stored hourly bar per open except the newest closed slot. The first page
+// covers that slot and the 200 slots before it; later pages are refused.
+func upbitNewestOnlyFixture(t *testing.T, cutoff time.Time, step time.Duration, count int) (*fakeRetro, *upbitCandles, *int) {
+	t.Helper()
+	stored := make([]map[string]any, 0, count-1)
+	for i := 2; i <= count; i++ {
+		stored = append(stored, upbitRow(cutoff.Add(-time.Duration(i)*step), "101", false))
+	}
+	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result { return page(stored...) }}
+	requests := 0
+	upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if requests > 1 {
+			return upbitHTTPResponse(http.StatusTooManyRequests, ""), nil
+		}
+		to, err := time.Parse(time.RFC3339, req.URL.Query().Get("to"))
+		if err != nil {
+			return nil, err
+		}
+		limit, err := strconv.Atoi(req.URL.Query().Get("count"))
+		if err != nil {
+			return nil, err
+		}
+		rows := make([]string, 0, limit)
+		for i := 1; i <= limit; i++ {
+			rows = append(rows, syntheticUpbitCandle(to.Add(-time.Duration(i)*step)))
+		}
+		return upbitHTTPResponse(http.StatusOK, "["+strings.Join(rows, ",")+"]"), nil
+	}))
+	return retro, upbit, &requests
+}
+
+func TestUpbitNewestMissingSlotUsesOnePage(t *testing.T) {
+	cutoff := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	const count = 201
+	start := cutoff.Add(-count * time.Hour)
+	retro, upbit, requests := upbitNewestOnlyFixture(t, cutoff, time.Hour, count)
+	s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+	out := callUpbitBars(t, s, "1h", cutoff, count)
+	if *requests != 1 || len(out.Bars) != count || out.SkippedUnknown != 0 || out.Note != "" {
+		t.Fatalf("requests=%d bars=%d skipped=%d note=%q", *requests, len(out.Bars), out.SkippedUnknown, out.Note)
+	}
+	if !out.Bars[0].OpenAt.Equal(start) || !out.Bars[count-1].CloseAt.Equal(cutoff) {
+		t.Fatalf("coverage: first=%+v last=%+v", out.Bars[0], out.Bars[count-1])
+	}
+}
+
+func TestUpbitStructureAcceptsNewestMissingSlot(t *testing.T) {
+	cutoff := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	retro, upbit, requests := upbitNewestOnlyFixture(t, cutoff, 24*time.Hour, structureHTFBars)
+	s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+	result := s.call(t, "chart_structure_until", map[string]any{
+		"symbol": "UPBIT:BTCKRW", "tf": "1d", "cutoff": cutoff.Format(time.RFC3339),
+	})
+	var out structureUntilOut
+	if err := json.Unmarshal(result.StructuredContent, &out); result.IsError || err != nil {
+		t.Fatalf("tool response: %s (%v)", result.text(), err)
+	}
+	if *requests != 1 || out.Meta.BarsUsed != structureHTFBars ||
+		out.Meta.FirstBarTime == nil || !out.Meta.FirstBarTime.Equal(cutoff.AddDate(0, 0, -structureHTFBars)) {
+		t.Fatalf("requests=%d structure coverage: %+v", *requests, out.Meta)
+	}
+}
+
+func TestUpbitOlderMissingSlotIsStillRead(t *testing.T) {
+	cutoff := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	const count = 202
+	const older = 201 // the slot just beyond the first page of 200
+	stored := make([]map[string]any, 0, count-2)
+	for i := 1; i <= count; i++ {
+		if i == 1 || i == older {
+			continue
+		}
+		stored = append(stored, upbitRow(cutoff.Add(-time.Duration(i)*time.Hour), "101", false))
+	}
+	for _, tc := range []struct {
+		name       string
+		olderFails bool
+	}{
+		{name: "older read fills it"},
+		{name: "older read fails", olderFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result { return page(stored...) }}
+			requests := 0
+			upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if requests == 1 {
+					to, err := time.Parse(time.RFC3339, req.URL.Query().Get("to"))
+					if err != nil {
+						return nil, err
+					}
+					limit, err := strconv.Atoi(req.URL.Query().Get("count"))
+					if err != nil {
+						return nil, err
+					}
+					rows := make([]string, 0, limit)
+					for i := 1; i <= limit; i++ {
+						rows = append(rows, syntheticUpbitCandle(to.Add(-time.Duration(i)*time.Hour)))
+					}
+					return upbitHTTPResponse(http.StatusOK, "["+strings.Join(rows, ",")+"]"), nil
+				}
+				if req.URL.Query().Get("to") != cutoff.Add(-time.Duration(older-1)*time.Hour).Format(time.RFC3339) {
+					t.Errorf("older slot was not read: %s", req.URL)
+				}
+				if tc.olderFails {
+					return upbitHTTPResponse(http.StatusTooManyRequests, ""), nil
+				}
+				return upbitHTTPResponse(http.StatusOK, "["+syntheticUpbitCandle(cutoff.Add(-time.Duration(older)*time.Hour))+"]"), nil
+			}))
+			s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+			out := callUpbitBars(t, s, "1h", cutoff, count)
+			if tc.olderFails {
+				if requests != 2 || out.SkippedUnknown != 1 || out.Note == "" || len(out.Bars) != count-1 {
+					t.Fatalf("requests=%d bars=%d skipped=%d note=%q", requests, len(out.Bars), out.SkippedUnknown, out.Note)
+				}
+				return
+			}
+			if requests != 2 || out.SkippedUnknown != 0 || out.Note != "" || len(out.Bars) != count {
+				t.Fatalf("requests=%d bars=%d skipped=%d note=%q", requests, len(out.Bars), out.SkippedUnknown, out.Note)
+			}
+			if !out.Bars[1].OpenAt.Equal(cutoff.Add(-time.Duration(older) * time.Hour)) {
+				t.Fatalf("older bar missing: %+v", out.Bars)
+			}
+		})
+	}
+}
+
 func TestUpbitCanceledRequestDoesNotWaitForOtherHTTP(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
