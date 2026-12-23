@@ -63,10 +63,13 @@ type jPattern struct {
 	VolumeLabel string              `json:"volume_label,omitempty"`
 	Congestion  *jDiamondCongestion `json:"congestion,omitempty"`
 
-	rr               rrLevels
-	listLevels       rrLevels
-	listBroken       bool
-	neckline         *big.Rat
+	rr         rrLevels
+	listLevels rrLevels
+	listBroken bool
+	neckline   *big.Rat
+	// secondAt is the detector's second anchor time even when it carries no
+	// price (continuation flags and pennants).
+	secondAt         time.Time
 	diamond          *chartseries.DiamondPriceLevels
 	headAndShoulders *chartseries.HeadAndShouldersLevels
 	lines            *chartseries.LinePatternLevels
@@ -210,7 +213,7 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 			Faded: p.Rejected != "" || patTerminal[p.State],
 			NeckT: slotTime(0).Unix(), ToT: slotTime(n - 1).Unix(),
 			Label: patKindText[p.Kind] + " · " + patternStateText(p.Kind, p.State),
-			Badge: patBadgeText[p.State],
+			Badge: patBadgeText[p.State], secondAt: p.SecondAt,
 		}
 		if p.Diamond != nil {
 			j.diamond = p.Diamond

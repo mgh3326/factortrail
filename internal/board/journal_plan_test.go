@@ -295,3 +295,34 @@ func TestJournalRegimeFormsAndAnalysis(t *testing.T) {
 	rejectText(t, body, "<td>횡보</td>", "<td>전체</td>")
 	request(t, h, http.MethodGet, "/journal/analysis?regime=invalid", false, http.StatusNotFound)
 }
+
+func TestJournalDetailShowsSideMismatchReason(t *testing.T) {
+	e := handlerJournalEntry(7, "SYNTH")
+	e.Side, e.EntryPrice, e.InitialStop, e.ExitPrice = "short", "100", "110", "95"
+	e.Plan = &predictions.TradeJournalPlan{
+		Side: "long", RecordedAt: e.OpenedAt.Add(-time.Minute), EntryPrice: "100", InitialStop: "90", Quantity: "10",
+	}
+	store := &journalProcessFixture{memJournal: newMemJournal(e)}
+	h, err := New(&fixture{}, WithTradeJournal(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, withOperator(h, "owner@example.com"), http.MethodGet, "/journal/7", false, http.StatusOK)
+	requireText(t, body, "판단할 수 없음 · 계획과 실제 방향이 다름", "<dt>위험 한도 초과</dt>")
+}
+
+func TestJournalNewFormReportsFailedHistoryReadAndStillSaves(t *testing.T) {
+	mem := newMemJournal()
+	mem.addSeedTag("owner@example.com", "my setup", false)
+	mem.listEntriesErr = context.DeadlineExceeded
+	h := journalHandlerFor(t, mem)
+	body := request(t, h, http.MethodGet, "/journal/new", false, http.StatusOK)
+	requireText(t, body, "거래 일지 기록을 불러오지 못해", "잠시 멈춤", `action="/journal/new"`)
+	rec := journalPost(t, h, "/journal/new", validJournalPostForm(), "http://example.com")
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("new save with failed history read = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := mem.entries[1]; !ok {
+		t.Fatal("new trade was not saved while the pause history read failed")
+	}
+}

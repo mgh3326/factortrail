@@ -9,6 +9,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"github.com/mgh3326/factortrail/internal/riskreward"
 )
 
 func TestRiskRewardChartRendersInputsAndLoginScopedPreference(t *testing.T) {
@@ -102,4 +103,54 @@ func TestRiskRewardTakesConfirmedPracticePatternLevels(t *testing.T) {
 	}
 	requireText(t, rec.Body.String(), `data-rr-fill data-side="long" data-entry="`+exactDecimal(levels.Neckline)+
 		`" data-stop="12" data-target="`+exactDecimal(levels.MinTarget)+`" data-target2="`+exactDecimal(levels.MaxTarget)+`"`)
+}
+
+func TestRiskRewardPositionPreviewValidatesSideThenStopThenRange(t *testing.T) {
+	h := chartHandler(t, newChartUpstream(t))
+	base := url.Values{
+		"rr_position": {"1"}, "market": {"upbit"}, "side": {"long"},
+		"rr_entry": {"100"}, "stop": {"90"}, "target": {"120"},
+	}
+	ladder := func() url.Values {
+		form := base.Clone()
+		form.Set("entry", "limit")
+		form.Set("side", "long")
+		form.Set("lp1", "100")
+		form.Set("lw1", "50")
+		form.Set("lp2", "102")
+		form.Set("lw2", "50")
+		return form
+	}
+	plan := func() url.Values {
+		form := base.Clone()
+		form.Set("entry", "plan")
+		form.Set("side", "long")
+		form.Set("rr_low", "100")
+		form.Set("rr_high", "102")
+		return form
+	}
+	for _, tc := range []struct {
+		name string
+		form func() url.Values
+	}{
+		{"ladder", ladder}, {"plan", plan},
+	} {
+		for _, stop := range []string{"0", "abc", "1e2"} {
+			t.Run(tc.name+"/stop "+stop, func(t *testing.T) {
+				form := tc.form()
+				form.Set("stop", stop)
+				rec := postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
+				requireText(t, rec.Body.String(), rrReasonText[riskreward.InvalidStop])
+				rejectText(t, rec.Body.String(), "바깥에 있어야 합니다.")
+			})
+		}
+		t.Run(tc.name+"/missing side", func(t *testing.T) {
+			form := tc.form()
+			form.Del("side")
+			form.Set("stop", "99")
+			rec := postChart(h, "/symbol/chart/risk-reward", form, false, sameOriginHeader)
+			requireText(t, rec.Body.String(), rrReasonText[riskreward.InvalidSide])
+			rejectText(t, rec.Body.String(), "바깥에 있어야 합니다.")
+		})
+	}
 }

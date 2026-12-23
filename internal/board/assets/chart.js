@@ -157,7 +157,13 @@
         rr_account: scope.account.value, rr_percent: scope.percent.value,
         symbol: read('symbol'), tf: read('tf'), stat_kind: read('stat_kind'), stat_direction: read('stat_direction'),
       });
-      if (scope === calcFields) return body;
+      if (scope === calcFields) {
+        for (const name of ['rr_entry_exact', 'rr_stop_exact', 'rr_target_exact', 'rr_target2_exact']) {
+          const exact = calculator.elements.namedItem(name);
+          if (exact?.value) body.set(name, exact.value);
+        }
+        return body;
+      }
       body.set('rr_position', '1');
       body.set('entry', read('entry'));
       const second = position.querySelector('[data-rr-target2]').value.trim();
@@ -232,6 +238,10 @@
       for (const [key, name] of Object.entries(names)) {
         calculator.elements.namedItem(name).value = levels[key];
       }
+      for (const name of ['rr_entry_exact', 'rr_stop_exact', 'rr_target_exact', 'rr_target2_exact']) {
+        const exact = calculator.elements.namedItem(name);
+        if (exact) exact.value = '';
+      }
       preview(calcFields);
     }
 
@@ -244,6 +254,8 @@
     });
     currentButton.addEventListener('click', () => {
       calculator.elements.namedItem('rr_entry').value = current;
+      const exact = calculator.elements.namedItem('rr_entry_exact');
+      if (exact) exact.value = '';
       preview(calcFields);
     });
     const pattern = calculator.querySelector('[data-rr-fill]');

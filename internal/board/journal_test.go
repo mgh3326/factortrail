@@ -19,10 +19,11 @@ import (
 )
 
 type memJournal struct {
-	entries   map[int64]predictions.TradeJournalEntry
-	tags      []predictions.TradeJournalTag
-	nextEntry int64
-	nextTag   int64
+	entries        map[int64]predictions.TradeJournalEntry
+	tags           []predictions.TradeJournalTag
+	listEntriesErr error
+	nextEntry      int64
+	nextTag        int64
 }
 
 func newMemJournal(entries ...predictions.TradeJournalEntry) *memJournal {
@@ -59,6 +60,9 @@ func journalOwnerMatch(a, b string) bool {
 }
 
 func (m *memJournal) ListTradeJournalEntries(_ context.Context, owner string) ([]predictions.TradeJournalEntry, error) {
+	if m.listEntriesErr != nil {
+		return nil, m.listEntriesErr
+	}
 	var out []predictions.TradeJournalEntry
 	for _, entry := range m.entries {
 		if !entry.Deleted && journalOwnerMatch(entry.OwnerEmail, owner) {

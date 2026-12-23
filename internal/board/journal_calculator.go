@@ -299,7 +299,7 @@ func journalLosingStreak(entries []predictions.TradeJournalEntry) int {
 }
 
 type journalCalculatorView struct {
-	Pause       []string `json:"-"`
+	Pause       []string
 	Input       journalSizingInput
 	Result      *journalSizingResult
 	Error       string

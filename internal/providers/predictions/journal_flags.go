@@ -77,6 +77,7 @@ func EvaluateTradeJournalFlags(e TradeJournalEntry) []TradeJournalFlag {
 		flags[i].Numbers = make(map[string]string)
 	}
 	chase, lateStop, oversize, add := &flags[0], &flags[1], &flags[2], &flags[3]
+	sideMismatch := p.Side != e.Side
 	entry, exit, stop := journalFlagNumber(e.EntryPrice), journalFlagNumber(e.ExitPrice), journalFlagNumber(e.InitialStop)
 	qty, planQty, planStop := journalFlagNumber(e.Quantity), journalFlagNumber(p.Quantity), journalFlagNumber(p.InitialStop)
 	reference := p.ReferenceEntryPrice()
@@ -112,14 +113,18 @@ func EvaluateTradeJournalFlags(e TradeJournalEntry) []TradeJournalFlag {
 	chase.number("entry_price", entry)
 	chase.number("planned_entry_edge", edge)
 	chase.number("price_tolerance", tolerance)
-	if directional && entry != nil && edge != nil && tolerance != nil {
+	if sideMismatch {
+		chase.State, chase.Reason = JournalFlagUnknown, "side_mismatch"
+	} else if directional && entry != nil && edge != nil && tolerance != nil {
 		chase.decide(beyond(edge, entry))
 	}
 
 	lateStop.number("exit_price", exit)
 	lateStop.number("planned_stop", planStop)
 	lateStop.number("price_tolerance", tolerance)
-	if e.ClosedAt == nil {
+	if sideMismatch {
+		lateStop.State, lateStop.Reason = JournalFlagUnknown, "side_mismatch"
+	} else if e.ClosedAt == nil {
 		lateStop.Reason = "open_trade"
 	} else if directional && exit != nil && planStop != nil && tolerance != nil {
 		lateStop.decide(beyond(exit, planStop))
@@ -130,7 +135,9 @@ func EvaluateTradeJournalFlags(e TradeJournalEntry) []TradeJournalFlag {
 	add.number("entry_price", entry)
 	add.number("planned_reference", reference)
 	add.number("price_tolerance", tolerance)
-	if directional && qty != nil && qtyLimit != nil && entry != nil && reference != nil {
+	if sideMismatch {
+		add.State, add.Reason = JournalFlagUnknown, "side_mismatch"
+	} else if directional && qty != nil && qtyLimit != nil && entry != nil && reference != nil {
 		add.decide(qty.Cmp(qtyLimit) > 0 && beyond(entry, reference))
 	}
 

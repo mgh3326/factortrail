@@ -708,6 +708,7 @@ func (s server) journalForm(ctx context.Context, action, submit string, entry pr
 
 type journalFormPage struct {
 	Pause       []string
+	PauseError  string
 	Chart       *journalChartView
 	Title       string
 	Form        journalFormView
@@ -848,8 +849,12 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 		}
 		tags, err := s.journal.ListTradeJournalTags(r.Context(), owner)
 		entry := journalNewEntry(owner)
-		page := journalFormPage{Title: "거래 일지 작성", Pause: s.loadJournalPause(r.Context(), owner),
+		pause, pauseErr := s.loadJournalPause(r.Context(), owner)
+		page := journalFormPage{Title: "거래 일지 작성", Pause: pause,
 			Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, journalInputFromEntry(entry), tags)}
+		if pauseErr != nil {
+			page.PauseError = journalPauseLoadError
+		}
 		status := http.StatusOK
 		if err != nil {
 			page.Error = "태그를 불러오지 못했습니다."
@@ -887,7 +892,12 @@ func (s server) journalNew(w http.ResponseWriter, r *http.Request) {
 		Form: s.journalForm(r.Context(), "/journal/new", "저장", entry, in, tags)}
 	page.Form.Pending = pending
 	renderError := func(message string, status int) {
-		page.Pause = s.loadJournalPause(r.Context(), owner)
+		var pauseErr error
+		page.Pause, pauseErr = s.loadJournalPause(r.Context(), owner)
+		page.PauseError = ""
+		if pauseErr != nil {
+			page.PauseError = journalPauseLoadError
+		}
 		if pending != "" {
 			chart := s.journalChart(r.Context(), owner, entry, r.PostForm.Get("tf"), nowFunc())
 			page.Chart = &chart

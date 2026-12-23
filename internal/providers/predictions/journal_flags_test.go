@@ -63,6 +63,27 @@ func TestEvaluateTradeJournalFlags(t *testing.T) {
 	}
 }
 
+func TestJournalFlagsSideMismatch(t *testing.T) {
+	e := journalFlagFixture("long")
+	e.Side, e.ExitPrice, e.InitialStop = "short", "95", "110"
+	flags := EvaluateTradeJournalFlags(e)
+	for _, key := range []TradeJournalFlagKey{JournalChase, JournalLateStop, JournalUnplannedAdd} {
+		i := slices.IndexFunc(flags, func(f TradeJournalFlag) bool { return f.Key == key })
+		if i < 0 || flags[i].State != JournalFlagUnknown || flags[i].Reason != "side_mismatch" || len(flags[i].Numbers) == 0 {
+			t.Fatalf("%s = %+v, want unknown side_mismatch with numbers", key, flags[i])
+		}
+	}
+	oversize := flags[slices.IndexFunc(flags, func(f TradeJournalFlag) bool { return f.Key == JournalOversize })]
+	if oversize.State == JournalFlagUnknown {
+		t.Fatalf("direction-independent oversize stayed unknown: %+v", oversize)
+	}
+	second := e
+	second.EntryID = 2
+	if got := TradeJournalPauseFlags([]TradeJournalEntry{e, second}); len(got) != 0 {
+		t.Fatalf("side-mismatch directional flags counted toward the pause: %v", got)
+	}
+}
+
 func TestJournalFlagSplitEntryEdges(t *testing.T) {
 	for _, tc := range []struct{ side, atEdge, beyond, edge string }{
 		{"long", "102.101", "102.101001", "102"},

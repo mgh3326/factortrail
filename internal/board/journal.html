@@ -52,6 +52,7 @@
 {{template "start" .Title}}
 <h1>{{.Title}}</h1>
 {{template "journal-pause" .Pause}}
+{{with .PauseError}}<p class="empty" role="alert">{{.}}</p>{{end}}
 <p><a href="/journal">거래 일지 목록</a></p>
 {{with .Error}}<p class="empty" role="alert">{{.}}</p>{{end}}
 {{with .Note}}<p class="empty">{{.}}</p>{{end}}
