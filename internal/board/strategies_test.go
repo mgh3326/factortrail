@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,7 @@ type fakeAT struct {
 	replayed         bool
 	activityStatuses map[string]int
 	emptyActivity    bool
+	activityResponse string
 }
 
 type fakePost struct {
@@ -55,8 +57,12 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				io.WriteString(w, `{"detail":"unavailable"}`)
 				return
 			}
+			if f.activityResponse != "" {
+				io.WriteString(w, f.activityResponse)
+				return
+			}
 			if f.emptyActivity {
-				io.WriteString(w, `{"strategy_id":"`+id+`","stage":"backtest_passed","history":[],"status":"research","signals":[],"fills":[],"why_not_bought":{"level_plan_watch_reasons":[],"executor_refusals":[]},"next_review_date":null,"sources":{"level_plan_executor_refusals":{"available":false,"reason":"not_persisted"}}}`)
+				io.WriteString(w, `{"strategy_id":"`+id+`","stage":"backtest_passed","history":[],"status":"research","signals":[],"fills":[],"why_not_bought":{"level_plan_watch_reasons":[],"executor_refusals":[]},"next_review_date":null,"sources":{"mock_strategy_orders":{"available":true},"kis_mock_signal_ledger":{"available":true},"kiwoom_mock_signal_ledger":{"available":true},"kis_mock_order_ledger":{"available":true},"kiwoom_mock_order_ledger":{"available":true},"level_plan_watch_reasons":{"available":true},"kis_live_p2_nxt_events":{"available":true},"kis_us_daymarket_pilot_events":{"available":true},"level_plan_executor_refusals":{"available":false,"reason":"not_persisted"}}}`)
 				return
 			}
 			status := "research"
@@ -194,15 +200,54 @@ func TestStrategyActivityRowReadsNestedLiveEventFields(t *testing.T) {
 	}
 }
 
+func TestStrategyActivityRowPrefersFillPriceToPlannedPrice(t *testing.T) {
+	row := at.StrategyActivityRow{
+		"source":  []byte(`"kis_mock_order_ledger"`),
+		"price":   []byte(`"71000"`),
+		"payload": []byte(`{"fill_price":"71234","intended_price":"70900"}`),
+	}
+	if got := strategyActivityRow(row).Price; got != "71234" {
+		t.Fatalf("activity fill price = %q", got)
+	}
+}
+
+func TestStrategyActivityMockOrderPricesStaySideSpecific(t *testing.T) {
+	for _, tc := range []struct {
+		side, want string
+	}{
+		{"buy", "entry"}, {"sell", "exit"},
+	} {
+		row := at.StrategyActivityRow{
+			"source":      []byte(`"mock_strategy_orders"`),
+			"side":        []byte(`"` + tc.side + `"`),
+			"entry_price": []byte(`"entry"`),
+			"exit_price":  []byte(`"exit"`),
+		}
+		if got := strategyActivityRow(row).Price; got != tc.want {
+			t.Errorf("%s mock order price = %q, want %q", tc.side, got, tc.want)
+		}
+	}
+}
+
 func TestStrategiesPageShowsATActivityUnavailableStatuses(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusNotFound} {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			h, fake := newStrategiesBoard(t, "")
 			fake.activityStatuses = map[string]int{"mock_one": status}
 			rec := get(h, "/strategies?activity=mock_one")
 			body := rec.Body.String()
-			if rec.Code != http.StatusOK || !strings.Contains(body, "AT 조회 불가 (HTTP "+strconv.Itoa(status)) || !strings.Contains(body, "조회 불가") {
+			if rec.Code != http.StatusOK || !strings.Contains(body, "조회 불가") {
 				t.Fatalf("status %d body %s", rec.Code, body)
+			}
+			wantFailure := "AT 조회 불가 (HTTP " + strconv.Itoa(status)
+			if status == http.StatusInternalServerError {
+				wantFailure = "AT 조회 실패 (HTTP 500)"
+			}
+			if !strings.Contains(body, wantFailure) {
+				t.Fatalf("status %d failure text missing %q", status, wantFailure)
+			}
+			if status == http.StatusNotFound && strings.Contains(body, "전략 없음") {
+				t.Fatalf("404 activity failure misidentifies strategy: %s", body)
 			}
 			start := strings.Index(body, `id="strategy-mock_one"`)
 			end := strings.Index(body[start:], "</article>")
@@ -214,15 +259,86 @@ func TestStrategiesPageShowsATActivityUnavailableStatuses(t *testing.T) {
 	}
 }
 
+func TestStrategiesPageActivityListSourceAvailability(t *testing.T) {
+	tests := []struct {
+		name, list, row, failed, missing, expected string
+	}{
+		{"signals empty all read", "signals", `"signals":[]`, "", "", "표시할 신호가 없습니다."},
+		{"fills empty all read", "fills", `"fills":[]`, "", "", "표시할 체결이 없습니다."},
+		{"watch empty all read", "watch", `"why_not_bought":{"level_plan_watch_reasons":[]}`, "", "", "조회된 레벨 플랜 매수 보류 사유가 없습니다."},
+		{"signals empty failed", "signals", `"signals":[]`, "kis_mock_signal_ledger", "", "조회하지 못한 원천이 있어 없다고 할 수 없습니다 · kis_mock_signal_ledger"},
+		{"fills empty failed", "fills", `"fills":[]`, "kiwoom_mock_order_ledger", "", "조회하지 못한 원천이 있어 없다고 할 수 없습니다 · kiwoom_mock_order_ledger"},
+		{"watch empty failed", "watch", `"why_not_bought":{"level_plan_watch_reasons":[]}`, "level_plan_watch_reasons", "", "조회하지 못한 원천이 있어 없다고 할 수 없습니다 · level_plan_watch_reasons"},
+		{"signals missing source", "signals", `"signals":[]`, "", "kis_mock_signal_ledger", "조회하지 못한 원천이 있어 없다고 할 수 없습니다 · kis_mock_signal_ledger"},
+		{"fills missing source", "fills", `"fills":[]`, "", "kis_mock_order_ledger", "조회하지 못한 원천이 있어 없다고 할 수 없습니다 · kis_mock_order_ledger"},
+		{"watch missing source", "watch", `"why_not_bought":{"level_plan_watch_reasons":[]}`, "", "level_plan_watch_reasons", "조회하지 못한 원천이 있어 없다고 할 수 없습니다 · level_plan_watch_reasons"},
+		{"signals rows and failed source", "signals", `"signals":[{"source":"kis_mock_signal_ledger","symbol":"005930","side":"buy","intended_quantity":1,"intended_price":"70000"}]`, "kis_mock_signal_ledger", "", "조회 실패 원천: kis_mock_signal_ledger"},
+		{"fills rows and failed source", "fills", `"fills":[{"source":"kis_mock_order_ledger","symbol":"005930","side":"buy","quantity":1,"fill_price":"70100"}]`, "kis_mock_order_ledger", "", "조회 실패 원천: kis_mock_order_ledger"},
+		{"watch rows and failed source", "watch", `"why_not_bought":{"level_plan_watch_reasons":[{"market":"kr","symbol":"005930","reason_code":"watch"}]}`, "level_plan_watch_reasons", "", "조회 실패 원천: level_plan_watch_reasons"},
+		{"not persisted ignored", "watch", `"why_not_bought":{"level_plan_watch_reasons":[]}`, "", "", "조회된 레벨 플랜 매수 보류 사유가 없습니다."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h, fake := newStrategiesBoard(t, "")
+			fake.activityResponse = activityResponse(tc.list, tc.row, tc.failed, tc.missing, tc.name == "not persisted ignored")
+			body := get(h, "/strategies?activity=mock_one").Body.String()
+			if !strings.Contains(body, tc.expected) {
+				t.Errorf("page lacks %q", tc.expected)
+			}
+			if strings.Contains(tc.name, "rows") && !strings.Contains(body, "005930") {
+				t.Errorf("available rows disappeared after source failure")
+			}
+			if tc.name == "not persisted ignored" {
+				for _, none := range []string{"표시할 신호가 없습니다.", "표시할 체결이 없습니다.", "조회된 레벨 플랜 매수 보류 사유가 없습니다."} {
+					if !strings.Contains(body, none) {
+						t.Errorf("not_persisted changed list status; missing %q", none)
+					}
+				}
+				if strings.Contains(body, "조회하지 못한 원천이 있어 없다고 할 수 없습니다") || strings.Contains(body, "조회 실패 원천:") {
+					t.Errorf("not_persisted changed list status")
+				}
+			}
+		})
+	}
+}
+
+func activityResponse(list, row, failed, missing string, notPersisted bool) string {
+	names := []string{"mock_strategy_orders", "kis_mock_signal_ledger", "kiwoom_mock_signal_ledger", "kis_mock_order_ledger", "kiwoom_mock_order_ledger", "level_plan_watch_reasons", "kis_live_p2_nxt_events", "kis_us_daymarket_pilot_events"}
+	var sources []string
+	for _, name := range names {
+		if name == missing {
+			continue
+		}
+		if name == failed {
+			sources = append(sources, fmt.Sprintf(`%q:{"available":false,"reason":"offline"}`, name))
+		} else {
+			sources = append(sources, fmt.Sprintf(`%q:{"available":true}`, name))
+		}
+	}
+	if notPersisted {
+		sources = append(sources, `"level_plan_executor_refusals":{"available":false,"reason":"not_persisted"}`)
+	}
+	signals, fills, watch := `"signals":[]`, `"fills":[]`, `"why_not_bought":{"level_plan_watch_reasons":[]}`
+	switch list {
+	case "signals":
+		signals = row
+	case "fills":
+		fills = row
+	case "watch":
+		watch = row
+	}
+	return `{"strategy_id":"mock_one","stage":"mock_running","history":[],"status":"research",` + signals + `,` + fills + `,` + watch + `,"sources":{` + strings.Join(sources, ",") + `}}`
+}
+
 func TestStrategiesPageKeepsEmptyActivityMessagesInListItems(t *testing.T) {
 	h, fake := newStrategiesBoard(t, "")
 	fake.emptyActivity = true
 	body := get(h, "/strategies?activity=mock_one").Body.String()
 	for _, want := range []string{
-		`<ul><li>표시할 신호가 없습니다. 원천 상태를 확인하세요.</li></ul>`,
-		`<ul><li>표시할 체결이 없습니다. 원천 상태를 확인하세요.</li></ul>`,
+		`<ul><li>표시할 신호가 없습니다.</li></ul>`,
+		`<ul><li>표시할 체결이 없습니다.</li></ul>`,
 		`<ul><li>조회된 레벨 플랜 매수 보류 사유가 없습니다.</li></ul>`,
-		`<ul><li><code>level_plan_executor_refusals</code>: 미제공 · 사유: <code>not_persisted</code></li></ul>`,
+		`<code>level_plan_executor_refusals</code>: 미제공 · 사유: <code>not_persisted</code>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("empty activity page lacks list item %q", want)

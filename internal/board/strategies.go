@@ -62,10 +62,11 @@ type strategyView struct {
 }
 
 type strategyActivityView struct {
-	Status, NextReviewDate, Failure string
-	Sources                         []strategyActivitySourceView
-	Signals, Fills                  []strategyActivityRowView
-	WatchReasons                    []strategyWatchReasonView
+	Status, NextReviewDate, Failure                string
+	Sources                                        []strategyActivitySourceView
+	Signals, Fills                                 []strategyActivityRowView
+	WatchReasons                                   []strategyWatchReasonView
+	SignalsNotice, FillsNotice, WatchReasonsNotice string
 	// PlannedNotice and ChildrenNotice replace their table when AT did not
 	// provide the source or could not read it, so a gap never looks empty.
 	PlannedNotice, ChildrenNotice string
@@ -85,6 +86,15 @@ type strategyActivityRowView struct {
 
 type strategyWatchReasonView struct {
 	Market, Symbol, Reason, Detail string
+}
+
+// These lists mirror the sources that feed each collection in AT's activity
+// response. Keep the coverage map in one place so missing source status cannot
+// make an incomplete result look authoritative.
+var strategyActivityListSources = map[string][]string{
+	"signals": {"mock_strategy_orders", "kis_mock_signal_ledger", "kiwoom_mock_signal_ledger", "kis_live_p2_nxt_events", "kis_us_daymarket_pilot_events"},
+	"fills":   {"mock_strategy_orders", "kis_mock_order_ledger", "kiwoom_mock_order_ledger", "kis_live_p2_nxt_events", "kis_us_daymarket_pilot_events"},
+	"watch":   {"level_plan_watch_reasons"},
 }
 
 type strategyGroup struct {
@@ -237,7 +247,27 @@ func newStrategyActivityView(activity autotrader.StrategyActivity) strategyActiv
 			Reason: activityValue(row, "reason_code"), Detail: activityValue(row, "reason_detail"),
 		})
 	}
+	view.SignalsNotice = strategyActivityListNotice(activity.Sources, "signals", len(view.Signals) > 0)
+	view.FillsNotice = strategyActivityListNotice(activity.Sources, "fills", len(view.Fills) > 0)
+	view.WatchReasonsNotice = strategyActivityListNotice(activity.Sources, "watch", len(view.WatchReasons) > 0)
 	return view
+}
+
+func strategyActivityListNotice(sources map[string]autotrader.StrategyActivitySource, list string, hasRows bool) string {
+	var unavailable []string
+	for _, name := range strategyActivityListSources[list] {
+		source, ok := sources[name]
+		if !ok || !source.Available {
+			unavailable = append(unavailable, name)
+		}
+	}
+	if len(unavailable) == 0 {
+		return ""
+	}
+	if hasRows {
+		return "조회 실패 원천: " + strings.Join(unavailable, ", ")
+	}
+	return "조회하지 못한 원천이 있어 없다고 할 수 없습니다 · " + strings.Join(unavailable, ", ")
 }
 
 func strategyStatusLabel(status string) string {
@@ -261,7 +291,7 @@ func strategyActivityFailureView(err error) strategyActivityView {
 		case http.StatusUnauthorized:
 			view.Failure = "AT 조회 불가 (HTTP 401 인증 거부)"
 		case http.StatusNotFound:
-			view.Failure = "AT 조회 불가 (HTTP 404 전략 없음)"
+			view.Failure = "AT 조회 불가 (HTTP 404)"
 		default:
 			if refusal.Status != 0 {
 				view.Failure = "AT 조회 실패 (HTTP " + strconv.Itoa(refusal.Status) + ")"
@@ -276,6 +306,7 @@ func strategyActivityFailureView(err error) strategyActivityView {
 }
 
 func strategyActivityRow(row autotrader.StrategyActivityRow) strategyActivityRowView {
+	fillPrice := activityValue(row, "fill_price")
 	priceKeys := []string{"price", "avg_fill_price", "intended_price", "entry_price", "exit_price"}
 	if activityValue(row, "source") == "mock_strategy_orders" {
 		if activityValue(row, "side") == "sell" {
@@ -288,9 +319,18 @@ func strategyActivityRow(row autotrader.StrategyActivityRow) strategyActivityRow
 		Time:   activityValue(row, "created_at", "at", "activity_at", "opened_at", "closed_at"),
 		Symbol: activityValue(row, "symbol"), Side: activityValue(row, "side"),
 		Quantity: activityValue(row, "quantity", "filled_qty", "intended_quantity"),
-		Price:    activityValue(row, priceKeys...),
+		Price:    firstActivityValue(fillPrice, activityValue(row, priceKeys...)),
 		Venue:    activityValue(row, "venue"), Source: activityValue(row, "source"),
 	}
+}
+
+func firstActivityValue(values ...string) string {
+	for _, value := range values {
+		if value != "" && value != "값 없음" {
+			return value
+		}
+	}
+	return "값 없음"
 }
 
 func activityValue(row autotrader.StrategyActivityRow, keys ...string) string {
