@@ -128,6 +128,8 @@ func (x *fixture) run(t *testing.T, ctx context.Context, opts Options) Report {
 var options = Options{Pause: 5 * time.Second, MaxWindows: 200}
 
 func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
+	daily := question(4, "UPBIT:BTCKRW", "1d")
+	daily.Question.CutoffAt = time.Unix(20_010*86_400, 0).UTC()
 	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 		if !q.NoFill {
 			t.Error("dry run sent a filling request")
@@ -136,8 +138,7 @@ func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 	},
 		question(1, "UPBIT:BTCKRW", "1h"),
 		question(2, "UPBIT:BTCKRW", "4h"),
-		question(3, "UPBIT:BTCKRW", "12h"),
-		question(4, "UPBIT:BTCKRW", "1d"),
+		daily,
 		question(5, "BINANCE:BTCUSDT", "1h"),
 		question(6, "NASDAQ:AAPL", "1h"),
 		question(7, "BINANCE:BTCUSDT", "1w"),
@@ -145,7 +146,7 @@ func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 	opts := options
 	opts.DryRun = true
 	r := f.run(t, context.Background(), opts)
-	if len(r.Series) != 3 || r.Questions != 7 || r.SkippedQuestions != 2 || r.Truncated ||
+	if len(r.Series) != 3 || r.Questions != 6 || r.SkippedQuestions != 2 || r.Truncated ||
 		r.Series[0].Symbol != "BINANCE:BTCUSDT" || r.Series[1].Symbol != "UPBIT:BTCKRW" ||
 		r.Series[1].Interval != chartapi.Interval1d || r.Series[2].Interval != chartapi.Interval1m {
 		t.Fatalf("report = %+v", r)
@@ -155,10 +156,10 @@ func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 			t.Fatalf("dry run series = %+v", s)
 		}
 	}
-	// The 12h range extends farther than the 4h one, with the same source interval.
-	wantFrom := cutoff.Truncate(12 * time.Hour).Add(-187 * 12 * time.Hour)
+	// The 4h history starts earlier, while the 1h history ends later.
+	wantFrom := cutoff.Truncate(4 * time.Hour).Add(-520 * 4 * time.Hour)
 	wantEnd := cutoff
-	dayEnd := cutoff.Truncate(24 * time.Hour)
+	dayEnd := daily.Question.CutoffAt
 	dayFrom := dayEnd.Add(-520 * 24 * time.Hour)
 	seenDaily := dayEnd
 	for _, q := range f.queries {
@@ -181,6 +182,9 @@ func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 	}
 	if wantEnd != wantFrom || seenDaily != dayFrom || len(f.waits) != 0 || f.progress != 0 {
 		t.Fatalf("reached %s and %s; waits %v; progress %d", wantEnd, seenDaily, f.waits, f.progress)
+	}
+	if r.Series[1].Windows != 2 {
+		t.Fatalf("daily windows = %d, want 2", r.Series[1].Windows)
 	}
 }
 
@@ -242,17 +246,25 @@ func TestFillsChecksAndResumesAtLimit(t *testing.T) {
 	remaining := map[time.Time]int{
 		cutoff: 3, cutoff.Truncate(24 * time.Hour): 3, cutoff.Truncate(24 * time.Hour).Add(-24 * time.Hour): 3,
 	}
+	var steps []string
 	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 		if q.NoFill {
+			steps = append(steps, "probe")
 			return bars(q, remaining[q.To]), nil
 		}
+		steps = append(steps, "fill")
 		remaining[q.To] = 0
 		return chartapi.Response{Fill: chartapi.FillOK, WriteMode: "write", Inserted: 3}, nil
 	})
 	opts := options
 	opts.MaxWindows = 1
+	wait := f.runner.Wait
+	f.runner.Wait = func(ctx context.Context, d time.Duration) error {
+		steps = append(steps, "pause")
+		return wait(ctx, d)
+	}
 	for i := 0; i < 2; i++ {
-		f.queries, f.waits, f.progress = nil, nil, 0
+		f.queries, f.waits, f.progress, steps = nil, nil, 0, nil
 		r := f.run(t, context.Background(), opts)
 		s := r.Series[0]
 		if s.Filled != 1 || s.Stored != i || s.Inserted != 3 || s.Unstored != 0 ||
@@ -265,6 +277,9 @@ func TestFillsChecksAndResumesAtLimit(t *testing.T) {
 		}
 		if len(f.queries) != i+3 || f.queries[i].To != wantTo {
 			t.Fatalf("requests = %+v", f.queries)
+		}
+		if !slices.Equal(steps[i:], []string{"probe", "fill", "pause", "probe"}) {
+			t.Fatalf("execution order = %v", steps)
 		}
 		probe := f.queries[i]
 		fill := probe

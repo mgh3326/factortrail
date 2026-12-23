@@ -982,3 +982,12 @@ func TestQuizChartRangeRevealAndLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestQuizChartRangeTwelveHoursUsesFourHourSource(t *testing.T) {
+	detail := quizAllKinds()
+	detail.Question.TF = "12h"
+	r, ok := QuizChartRangeFor(detail.View(), quizUntil)
+	if !ok || r.SourceStep != 4*time.Hour {
+		t.Fatalf("12h range = %+v, %v", r, ok)
+	}
+}
