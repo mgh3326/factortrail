@@ -774,6 +774,9 @@
       plans = data.plans || [];
       items = data.items || [];
       decimals = digits();
+      // A card tapped while the chart was on its way names the item to show.
+      const owner = spots.find((spot) => spot.n === selected)?.item;
+      if (selectedItem != null && owner != null && owner !== selectedItem) pick(owner);
       if (!chart) build();
       else candles.applyOptions({priceFormat: priceFormat()});
       candles.setData(data.bars.map((b) => (b.s === 'ok' ? { time: b.t, open: +b.o, high: +b.h, low: +b.l, close: +b.c } : { time: b.t })));
@@ -802,11 +805,14 @@
       focus = items.find((item) => item.seq === seq)?.focus || null;
       focusBars = focus ? data.bars.filter((b) => b.t >= focus.first && b.t <= focus.last) : [];
     }
+    function pick(seq) {
+      selectedItem = seq;
+      for (const button of buttons) button.setAttribute('aria-pressed', String(Number(button.dataset.item) === seq));
+    }
     // An item picked before the chart arrives is brought into view as it does.
     function selectItem(seq) {
-      selectedItem = seq;
+      pick(seq);
       focusOn(seq);
-      for (const button of buttons) button.setAttribute('aria-pressed', String(Number(button.dataset.item) === seq));
       if (seq == null) return;
       root.onQuizFocus?.(seq);
       if (chart) zoom(seq);
@@ -877,14 +883,16 @@
       if (n != null) toggle(n);
     });
 
-    // The newest bars at first, back to the earliest evidence after reveal.
+    // The newest bars at first, back to the earliest evidence after reveal. Bars
+    // still missing keep their places at the left, so a fill draws into the view
+    // and does not leave only the stored bars in it.
     function initialRange() {
       let from = data.bars.length - VISIBLE_BARS;
       for (const spot of spots) {
         const i = data.bars.findIndex((b) => b.t >= spot.t);
         if (i >= 0) from = Math.min(from, i - 10);
       }
-      return {from: Math.max(from, -1), to: data.bars.length + 2};
+      return {from: Math.max(from, -1 - missingBars), to: data.bars.length + 2};
     }
     function updateEarlier(range) {
       if (earlier) earlier.disabled = !range || range.from <= 0;
@@ -912,7 +920,7 @@
     let notes = []; // under the drawn chart
     let why = []; // there is no chart
     let broken = false; // the last request got no answer
-    let missingBars = 0;
+    let missingBars = Infinity; // the fewest an answer has counted since the first read
     let turn = 0; // of the request whose answer counts
     let flying = null; // whether the request that is out fills
     let pending = null; // whether the request held until the tab can send it fills
@@ -1012,13 +1020,14 @@
     function answered(reply, fill) {
       const before = okBars();
       broken = false;
+      // A fill whose reads failed also counts bars that are already drawn.
+      missingBars = Math.min(missingBars, reply.missing_bars);
       if (reply.chart) {
         draw(reply.chart);
         notes = reply.notes || [];
       } else {
         why = reply.notes || [];
       }
-      missingBars = reply.missing_bars;
       if (!reply.missing) return settle('done');
       if (!fill) return refill();
       if (reply.gained || okBars() > before) {
@@ -1052,6 +1061,7 @@
       stop();
       broken = false;
       why = [];
+      missingBars = Infinity;
       settle('loading');
       send(false);
     }

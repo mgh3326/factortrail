@@ -1183,3 +1183,42 @@ test("a page drawn for another state asks for a reload and draws nothing", () =>
   assert.deepEqual(fill.page.notes(), [RELOAD]);
   assert.equal(fill.page.clock.wait(), null);
 });
+
+// last is the newest n of the 520 one-hour slots, as a stored read trims them.
+const last = (n) => ({tf: "1h", bars: bars(520).slice(520 - n)});
+
+test("a fill brings the whole window into view, though the stored bars could not", () => {
+  for (const [slots, stored] of [[520, 10], [40, 10]]) {
+    const net = server();
+    const page = run(last(stored), {net});
+    net.last().answer(reply({tf: "1h", bars: bars(520).slice(520 - stored)}, {missing: true, missing_bars: slots - stored}));
+    const before = page.made.range.to - page.made.range.from;
+    net.last().answer(reply({tf: "1h", bars: bars(520).slice(520 - slots)}, {gained: true}));
+    // As if the chart had been drawn at once, in the same span of time.
+    assert.deepEqual({...page.made.range}, {...run({tf: "1h", bars: bars(slots)}).made.range});
+    assert.equal(page.made.range.to - page.made.range.from, before);
+  }
+  // With nothing missing a short chart still fills the pane.
+  assert.deepEqual({...run(last(10)).made.range}, {from: -1, to: 12});
+});
+
+test("the count of missing bars is not raised by fills that could not read", () => {
+  const fill = filling(30);
+  const unread = reply(null, {missing: true, missing_bars: 40, wait: true});
+  for (let i = 0; i < 9; i++) next(fill, unread);
+  assert.equal(next(fill, unread), null);
+  assert.equal(fill.page.shortText.textContent, "빠진 봉이 10개 남았습니다.");
+});
+
+test("a card tapped while the chart is on its way takes the focus to its item", () => {
+  const net = server();
+  const data = {...revealed, items: [{seq: 1}, {seq: 2}, {seq: 3}]};
+  const page = run(data, {net});
+  page.buttons[1].click();
+  page.cards[0].click(); // item 1's evidence
+  net.last().answer(reply(data));
+  assert.deepEqual(page.buttons.map((b) => b.pressed), ["true", "false", "false"]);
+  assert.deepEqual(page.pressed(), ["1"]);
+  paint(page.made);
+  assert.equal(page.axis.children.find((tag) => tag.textContent === "1").style.opacity, undefined);
+});
