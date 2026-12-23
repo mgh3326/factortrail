@@ -318,7 +318,8 @@
       tag.style.setProperty('--label-color', row.color);
       if (row.dim) tag.style.opacity = DIM;
       const price = row.evidence ? '' : group(String(row.price).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'));
-      tag.textContent = row.name + (row.edge ? ' ' + row.edge : '') + (price ? ' ' + price : '');
+      if (row.edge) tag.dataset.edge = row.edge;
+      tag.textContent = row.name + (price ? ' ' + price : '');
       axis.append(tag);
       return tag;
     });

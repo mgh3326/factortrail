@@ -221,7 +221,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   };
   return {posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
     stepping, tap, drawn, spots, buttons, markButton, info, values, folded, range: () => range, reloaded: () => reloaded,
-    labels: () => { drawn(); return axis.children.map((tag) => tag.textContent); }};
+    labels: () => { drawn(); return axis.children.map((tag) => tag.textContent + (tag.dataset.edge ? " " + tag.dataset.edge : "")); }};
 
 }
 
@@ -643,7 +643,7 @@ test("typing draws all four prices and the saved stop can fill the plan", () => 
   const input = form.querySelector('input[name="tp2"]');
   input.value = "158,500,000";
   input.fire("input");
-  assert.ok(quiz.labels().includes("2차 ↑ 158,500,000"));
+  assert.ok(quiz.labels().includes("2차 158,500,000 ↑"));
   const choices = form.querySelector(".quiz-stop-choices");
   assert.equal(choices.children[0].textContent, "2번 값 넣기 · 95");
   choices.children[0].click();

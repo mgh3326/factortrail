@@ -79,7 +79,7 @@ function run(data, {phone = false} = {}) {
   runInNewContext(script, {
     window,
     document: {readyState: "complete", querySelectorAll: () => [root], addEventListener() {},
-      createElement: () => ({getBoundingClientRect: () => ({height: 15}), style: {setProperty() {}}})},
+      createElement: () => ({dataset: {}, getBoundingClientRect: () => ({height: 15}), style: {setProperty() {}}})},
     getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   const tap = (x, y, to = [x, y], primary = true) => {
@@ -234,7 +234,7 @@ test("visible bars occupy at least 60% and distant prices show edge arrows", () 
   assert.deepEqual({...priceRange}, {minValue: 99.965, maxValue: 101.035});
   assert.ok(1 / (priceRange.maxValue - priceRange.minValue) >= 0.6);
   paint(made);
-  assert.ok(page.axis.children.some((tag) => tag.textContent === "1차 ↑ 158,500,000"));
+  assert.ok(page.axis.children.some((tag) => tag.textContent === "1차 158,500,000" && tag.dataset.edge === "↑"));
 });
 
 test("earlier moves 24 bars at the same spacing until the first loaded bar", () => {

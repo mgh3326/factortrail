@@ -158,6 +158,7 @@ const axisBox = axis.getBoundingClientRect();
 if (WIDTH < 600) expect(axisBox.width <= 100, 'axis width ' + axisBox.width);
 const labels = all('.quiz-axis-tag').map((el) => el.getBoundingClientRect());
 expect(labels.every((box, i) => i === 0 || box.top >= labels[i - 1].bottom), 'price labels overlap');
+expect(labels.every((box) => box.top >= axisBox.top), 'price label above pane');
 if (WIDTH < 600) {
   for (const sel of ['.quiz-prompt', '.quiz-line', '.quiz-bar']) expect(!shown(one(sel)), 'visible while folded ' + sel);
 }
