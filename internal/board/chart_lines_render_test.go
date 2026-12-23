@@ -360,3 +360,22 @@ func TestChartChannelValidityRequiresEveryScheduledEquityBar(t *testing.T) {
 		}
 	}
 }
+
+func TestPivotDimIgnoresTheFormingBar(t *testing.T) {
+	bars := scaleBars(14)
+	bars[13].HighS, bars[13].CloseS = "130", "130"
+	for _, tc := range []struct {
+		name    string
+		elapsed time.Duration
+		dim     bool
+	}{{"forming", 30 * time.Minute, false}, {"closed", time.Hour, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := &chartView{Market: "upbit", Symbol: "KRW-BTC", TF: "1h"}
+			buildChartData(v, chartInput{bars: bars, pivots: scalePivots()[:1], continuous: true,
+				step: time.Hour, tf: v.TF, now: bars[13].At.Add(tc.elapsed)})
+			if got := v.Data.Pivots[0].Dim; got != tc.dim {
+				t.Errorf("pivot dim = %t, want %t", got, tc.dim)
+			}
+		})
+	}
+}
