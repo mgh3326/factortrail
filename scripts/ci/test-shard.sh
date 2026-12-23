@@ -19,4 +19,5 @@ if [[ "${LIST_ONLY:-}" == 1 ]]; then
   exit 0
 fi
 echo "shard $shard of $shards: $(wc -l <"$work/mine") of $(wc -l <"$work/all") tests"
-"$work/package.test" -test.count=1 -test.timeout=10m -test.run "^($(paste -sd'|' "$work/mine"))\$"
+# go test passes paniconexit0: without it os.Exit(0) in a test ends the run as a pass.
+"$work/package.test" -test.paniconexit0 -test.count=1 -test.timeout=10m -test.run "^($(paste -sd'|' "$work/mine"))\$"
