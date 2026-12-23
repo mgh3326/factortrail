@@ -605,7 +605,7 @@ test("volume pane draws the average, colors spikes and shows only an outline for
   assert.deepEqual(plain(volume.data.map(({time}) => time)), [100, 200]);
   assert.notEqual(volume.data[1].color, volume.options.color);
   assert.equal(average.type, "line");
-  assert.deepEqual(plain(average.data), data.panes[0].series[1].points);
+  assert.deepEqual(plain(average.data), [{time: 100, value: 9}, {time: 200, value: 9.5}]);
   const gap = page.main.series.find((s) => s.options.priceScaleId === "gap");
   assert.deepEqual(plain(gap.data.map(({time}) => time)), [300]);
 
@@ -616,6 +616,32 @@ test("volume pane draws the average, colors spikes and shows only an outline for
   assert.equal(values.children[0].children[0].textContent, "평균 대비 2.00배");
   pane.crosshair({time: 400});
   assert.deepEqual(values.children[0].children, []);
+});
+
+test("volume average splits at a missing slot instead of bridging it", () => {
+  const slots = [100, 200, 300, 400, 500].map((t) => ({t, o: "10", h: "12", l: "9", c: "11", s: "final"}));
+  const data = chartData({
+    bars: slots,
+    last_t: 500,
+    panes: [{
+      id: "volume", name: "거래량", source: "test", series: [
+        {name: "거래량", points: [
+          {time: 100, value: 9}, {time: 200, value: 9}, {time: 300},
+          {time: 400, value: 9}, {time: 500, value: 9},
+        ]},
+        {name: "20봉 평균", points: [
+          {time: 100, value: 9}, {time: 200, value: 9.5}, {time: 300},
+          {time: 400, value: 11}, {time: 500, value: 12},
+        ]},
+      ],
+    }],
+  });
+  const page = run({data, panes: true});
+  page.toggles.pane.set(true);
+  const averages = page.charts[1].series.filter((s) => s.type === "line" && s.options.visible !== false);
+  assert.equal(averages.length, 2, "the missing slot must split the line");
+  assert.deepEqual(plain(averages[0].data), [{time: 100, value: 9}, {time: 200, value: 9.5}]);
+  assert.deepEqual(plain(averages[1].data), [{time: 400, value: 11}, {time: 500, value: 12}]);
 });
 
 test("swing markers distinguish the pivot and confirmation and keep the provisional line dashed", () => {
