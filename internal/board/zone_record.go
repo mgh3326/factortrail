@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -159,12 +158,14 @@ func (s server) zoneRecordList(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	records, err := s.zoneRecord.ZoneRecords(r.Context(), zonerecord.Rule)
+	// The scans are read first. A run commits its zones with its scan, so the
+	// records read afterwards hold every zone that a scan shown here covers.
+	scans, err := s.zoneRecord.LastZoneScans(r.Context(), zonerecord.Rule)
 	if err != nil {
 		s.render(w, r, "error", zoneRecordFailure, http.StatusServiceUnavailable)
 		return
 	}
-	scans, err := s.zoneRecord.LastZoneScans(r.Context(), zonerecord.Rule)
+	records, err := s.zoneRecord.ZoneRecords(r.Context(), zonerecord.Rule)
 	if err != nil {
 		s.render(w, r, "error", zoneRecordFailure, http.StatusServiceUnavailable)
 		return
@@ -240,7 +241,7 @@ func newZoneRecordPage(records []zonerecord.Record, scans map[string]time.Time, 
 		MeanNet: zoneRecordRat(sum.MeanNet), MeanGross: zoneRecordRat(sum.MeanGross), Start: practiceTime(zonerecord.Bound()),
 	}
 	if i := sum.Interval; i != nil {
-		page.Interval = zoneRecordFloat(i.Low) + " ~ " + zoneRecordFloat(i.High)
+		page.Interval = zoneRecordRat(i.Low) + " ~ " + zoneRecordRat(i.High)
 	} else {
 		page.NoInterval = fmt.Sprintf("구간은 확정 시각이 서로 다른 주 2개 이상에 걸쳐야 계산합니다(지금 %d주)", sum.Weeks)
 	}
@@ -329,7 +330,9 @@ func newZoneRecordDetail(r zonerecord.Record) (zoneRecordDetailView, error) {
 	if o := r.Outcome; o != nil {
 		t1 := d.read(o.T1)
 		page.T1, page.Reward = zoneRecordPrice(o.T1), d.read(o.Reward).FloatString(2)
-		page.Untouched = o.TouchOpen == nil
+		// A fill is a touch, also when the hour that shows it is missing.
+		_, filled := zonerecord.FirstFill(*o)
+		page.Untouched = o.TouchOpen == nil && !filled
 		page.RewardCheck = zoneRecordConditionOf(
 			new(big.Rat).Sub(t1, average).Cmp(new(big.Rat).Mul(risk, big.NewRat(zonev1.MinReward, 1))) >= 0,
 			page.Reward)
@@ -424,6 +427,3 @@ func zoneRecordRat(n *big.Rat) string {
 	}
 	return zoneRecordR(n.FloatString(2))
 }
-
-// zoneRecordFloat writes an end of the interval, the one value that is not exact.
-func zoneRecordFloat(n float64) string { return zoneRecordR(strconv.FormatFloat(n, 'f', 2, 64)) }

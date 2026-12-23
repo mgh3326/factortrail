@@ -371,6 +371,28 @@ func TestMissingTouchHourRecordsTheSameForLateRuns(t *testing.T) {
 	}
 }
 
+// The record of a missing touch hour has no touch time. It is judged by the
+// hour of its first fill.
+func TestZoneSummaryTakesTheRecordOfAMissingTouchHour(t *testing.T) {
+	ex := zonetest.NewExchange()
+	flatAround(ex, btc, after(0), after(20))
+	ex.Minute(btc, after(2).Add(10*time.Minute), "106", "106", "104.9", "106")
+	ex.Minute(btc, after(2).Add(20*time.Minute), "106", "106.7", "106", "106")
+	ex.Minute(btc, after(2).Add(30*time.Minute), "106", "106", "104.9", "106")
+	ex.Hide(btc, "1h", after(2))
+
+	store := zonetest.NewStore()
+	mustRun(t, runner(ex, store, btc), ex, after(8))
+	record := only(t, store)
+	if o := record.Outcome; o == nil || o.State != "closed" || !o.Eligible || o.TouchOpen != nil {
+		t.Fatalf("not the shape under test: %+v", o)
+	}
+	got, err := zonerecord.Summarize([]zonerecord.Record{record})
+	if err != nil || got.Sample != 1 {
+		t.Fatalf("sample %d, %v", got.Sample, err)
+	}
+}
+
 // Acceptance 7: nothing from the unfinished hour.
 func TestOutcomeWaitsForItsHourToClose(t *testing.T) {
 	ex, store := zonetest.NewExchange(), zonetest.NewStore()

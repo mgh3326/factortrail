@@ -416,6 +416,69 @@ func TestZoneRecordMenuAndRoutesNeedTheStore(t *testing.T) {
 	request(t, op, http.MethodGet, "/zone-record/BTCUSDT/20261223T060000Z", false, http.StatusNotFound)
 }
 
+// A closed trade whose touch hour the exchange never served is listed, counted
+// and not described as never touched.
+func TestZoneRecordWithoutATouchHour(t *testing.T) {
+	record := zoneRecordOf("BTCUSDT", 0, "", zonev1.ExitBreakeven, "")
+	record.Outcome.TouchOpen = nil
+	h := zoneRecordHandler(t, &memZoneRecords{records: []zonerecord.Record{record}})
+	requireText(t, request(t, h, http.MethodGet, "/zone-record", false, http.StatusOK), "<strong>1/50</strong>")
+	for _, group := range zoneRecordGroups {
+		request(t, h, http.MethodGet, "/zone-record?group="+string(group), false, http.StatusOK)
+	}
+	body := request(t, h, http.MethodGet, zoneRecordPath(record), false, http.StatusOK)
+	rejectText(t, body, "닿지 않아", "임시 값")
+}
+
+// catchUpRecords lets a run commit right after the page's first read.
+type catchUpRecords struct {
+	memZoneRecords
+	commit func(*memZoneRecords)
+}
+
+func (c *catchUpRecords) catchUp() {
+	if c.commit != nil {
+		c.commit(&c.memZoneRecords)
+		c.commit = nil
+	}
+}
+
+func (c *catchUpRecords) ZoneRecords(ctx context.Context, rule string) ([]zonerecord.Record, error) {
+	out, err := c.memZoneRecords.ZoneRecords(ctx, rule)
+	c.catchUp()
+	return out, err
+}
+
+func (c *catchUpRecords) LastZoneScans(ctx context.Context, rule string) (map[string]time.Time, error) {
+	out, err := c.memZoneRecords.LastZoneScans(ctx, rule)
+	c.catchUp()
+	return out, err
+}
+
+// A scan shown on the page never covers a zone the verdict did not see.
+func TestZoneRecordRunCommitsBetweenTheReads(t *testing.T) {
+	now := zoneRecordStart.Add(3000 * time.Hour)
+	zoneRecordFreeze(t, now)
+	store := &catchUpRecords{}
+	for i := range zonerecord.SampleSize {
+		store.records = append(store.records, zoneRecordOf("BTCUSDT", 30*i, "", zonev1.ExitBreakeven, ""))
+	}
+	store.scans = map[string]time.Time{"ETHUSDT": now.Add(-5 * time.Hour)}
+	store.commit = func(m *memZoneRecords) {
+		m.records = append(m.records, zoneRecordOf("ETHUSDT", 0, "", "", ""))
+		m.scans = map[string]time.Time{"ETHUSDT": now}
+	}
+	h, err := New(&fixture{}, WithZoneRecord(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := request(t, withOperator(h, "op@example.com"), http.MethodGet, "/zone-record", false, http.StatusOK)
+	fresh := strings.Contains(body, "<dt>ETHUSDT</dt><dd>"+practiceTime(now)+"까지")
+	if store.commit != nil || fresh && strings.Contains(body, "판정:") {
+		t.Errorf("a verdict beside a checkpoint that covers an unresolved zone (fresh %v)", fresh)
+	}
+}
+
 // zoneRecordWideStore holds long prices and enough records for a next page.
 func zoneRecordWideStore() *memZoneRecords {
 	store := zoneRecordEndStore()

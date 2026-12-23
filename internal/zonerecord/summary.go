@@ -46,8 +46,8 @@ const (
 	SampleSize = 50
 	// The interval of the study the rule came from.
 	resamples    = 10000
-	lowQuantile  = 0.025
-	highQuantile = 0.975
+	lowPerMille  = 25
+	highPerMille = 975
 	// The same records must give the same interval.
 	seed1, seed2 = 0x7a6f6e65, 0x76657264
 	// stale is how old the last hour looked at may be.
@@ -65,7 +65,7 @@ const (
 )
 
 // Interval is the 95% interval of mean net R.
-type Interval struct{ Low, High float64 }
+type Interval struct{ Low, High *big.Rat }
 
 // Summary is what the records say so far.
 type Summary struct {
@@ -122,11 +122,7 @@ func Summarize(records []Record) (Summary, error) {
 		return out, nil
 	}
 
-	type week struct {
-		net *big.Rat
-		n   int
-	}
-	weeks := map[time.Time]*week{}
+	weeks := map[time.Time]*block{}
 	net, gross := new(big.Rat), new(big.Rat)
 	for _, t := range sample {
 		net.Add(net, t.net)
@@ -138,7 +134,7 @@ func Summarize(records []Record) (Summary, error) {
 		}
 		monday := weekOf(t.ConfirmedAt)
 		if weeks[monday] == nil {
-			weeks[monday] = &week{net: new(big.Rat)}
+			weeks[monday] = &block{net: new(big.Rat)}
 		}
 		weeks[monday].net.Add(weeks[monday].net, t.net)
 		weeks[monday].n++
@@ -154,8 +150,7 @@ func Summarize(records []Record) (Summary, error) {
 		slices.SortFunc(starts, time.Time.Compare)
 		blocks := make([]block, len(starts))
 		for i, monday := range starts {
-			sum, _ := weeks[monday].net.Float64()
-			blocks[i] = block{sum, weeks[monday].n}
+			blocks[i] = *weeks[monday]
 		}
 		out.Interval = bootstrap(blocks)
 	}
@@ -170,9 +165,9 @@ func Summarize(records []Record) (Summary, error) {
 		return out, nil
 	}
 	switch i := out.Interval; {
-	case i != nil && i.Low > 0:
+	case i != nil && i.Low.Sign() > 0:
 		out.Verdict = VerdictProfit
-	case i != nil && i.High < 0:
+	case i != nil && i.High.Sign() < 0:
 		out.Verdict = VerdictLoss
 	default:
 		out.Verdict = VerdictUnknown
@@ -184,10 +179,39 @@ func judgedTrade(r Record) (trade, error) {
 	o := r.Outcome
 	gross, okGross := new(big.Rat).SetString(o.GrossR)
 	net, okNet := new(big.Rat).SetString(o.NetR)
-	if o.TouchOpen == nil || !okGross || !okNet {
+	touched, okTouch := touchedAt(*o)
+	if !okTouch || !okGross || !okNet {
 		return trade{}, fmt.Errorf("closed zone %s %s lacks its touch time or R", r.Symbol, r.FormedOpen.Format(time.RFC3339))
 	}
-	return trade{Record: r, touched: *o.TouchOpen, gross: gross, net: net}, nil
+	return trade{Record: r, touched: touched, gross: gross, net: net}, nil
+}
+
+// touchedAt is the hour in which the price reached the zone: the earlier of the
+// stored touch hour and the hour of the first fill. They are the same with
+// every hour served. When the exchange lacks the hour of the touch, the minutes
+// still fill, and the stored touch is absent or is a later hour.
+func touchedAt(o Outcome) (time.Time, bool) {
+	var at time.Time
+	if o.TouchOpen != nil {
+		at = *o.TouchOpen
+	}
+	if first, ok := FirstFill(o); ok {
+		if hour := first.Truncate(time.Hour); at.IsZero() || hour.Before(at) {
+			at = hour
+		}
+	}
+	return at, !at.IsZero()
+}
+
+// FirstFill is the time of the earliest stored fill, and false without one.
+func FirstFill(o Outcome) (time.Time, bool) {
+	var first time.Time
+	for _, e := range o.Executions {
+		if e.Kind == "fill" && (first.IsZero() || e.At.Before(first)) {
+			first = e.At
+		}
+	}
+	return first, !first.IsZero()
 }
 
 // weekOf is the Monday that starts the UTC week of at.
@@ -199,37 +223,52 @@ func weekOf(at time.Time) time.Time {
 
 // block is the trades of one week: the sum of their net R and their number.
 type block struct {
-	net float64
+	net *big.Rat
 	n   int
 }
 
 // bootstrap draws as many weeks as there are, with replacement, and takes the
-// mean net R per trade of each draw.
+// mean net R per trade of each draw. It is exact, so an end of the interval
+// that is zero has the sign of zero.
 func bootstrap(blocks []block) *Interval {
-	random := rand.New(rand.NewPCG(seed1, seed2))
-	means := make([]float64, resamples)
-	for i := range means {
-		var sum float64
-		var n int
-		for range blocks {
-			b := blocks[random.IntN(len(blocks))]
-			sum += b.net
-			n += b.n
-		}
-		means[i] = sum / float64(n)
+	// The week sums over one denominator, so that a draw adds integers.
+	denom := big.NewInt(1)
+	for _, b := range blocks {
+		d := b.net.Denom()
+		denom.Mul(denom, new(big.Int).Quo(d, new(big.Int).GCD(nil, nil, denom, d)))
 	}
-	slices.Sort(means)
-	return &Interval{quantile(means, lowQuantile), quantile(means, highQuantile)}
+	sums := make([]*big.Int, len(blocks))
+	for i, b := range blocks {
+		sums[i] = new(big.Int).Mul(b.net.Num(), new(big.Int).Quo(denom, b.net.Denom()))
+	}
+	random := rand.New(rand.NewPCG(seed1, seed2))
+	means := make([]*big.Rat, resamples)
+	sum := new(big.Int)
+	for i := range means {
+		sum.SetInt64(0)
+		n := 0
+		for range blocks {
+			drawn := random.IntN(len(blocks))
+			sum.Add(sum, sums[drawn])
+			n += blocks[drawn].n
+		}
+		means[i] = new(big.Rat).SetFrac(sum, new(big.Int).Mul(denom, big.NewInt(int64(n))))
+	}
+	slices.SortFunc(means, (*big.Rat).Cmp)
+	return &Interval{quantile(means, lowPerMille), quantile(means, highPerMille)}
 }
 
-// quantile reads a sorted slice with linear interpolation between neighbours.
-func quantile(sorted []float64, q float64) float64 {
-	at := q * float64(len(sorted)-1)
-	i := int(at)
-	if i+1 >= len(sorted) {
-		return sorted[len(sorted)-1]
+// quantile reads a sorted slice at perMille/1000, with linear interpolation
+// between neighbours.
+func quantile(sorted []*big.Rat, perMille int) *big.Rat {
+	at := perMille * (len(sorted) - 1)
+	i := at / 1000
+	out := new(big.Rat).Set(sorted[i])
+	if i+1 < len(sorted) {
+		step := new(big.Rat).Sub(sorted[i+1], sorted[i])
+		out.Add(out, step.Mul(step, big.NewRat(int64(at%1000), 1000)))
 	}
-	return sorted[i] + (at-float64(i))*(sorted[i+1]-sorted[i])
+	return out
 }
 
 // Stopped reports that the record of a symbol is not being kept up: it was
