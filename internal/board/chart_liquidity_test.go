@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -229,6 +230,82 @@ func TestLiquiditySaveRejectsChangedPlan(t *testing.T) {
 	if rec := post(changed, form); rec.Code != http.StatusSeeOther || len(mem.rows) != 1 || mem.rows[0].Target != "120" ||
 		mem.rows[0].Deadline != 7 || mem.rows[0].Note != "확인 메모" {
 		t.Fatalf("shown plan returned %d, rows %+v", rec.Code, mem.rows)
+	}
+}
+
+func TestLiquiditySaveRejectsChangedPlanWithinCacheTTL(t *testing.T) {
+	base := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+	source := liquidityReplayPracticeSource(base)
+	nowFunc = func() time.Time { return source[len(source)-1].End }
+	t.Cleanup(func() { nowFunc = time.Now })
+	mem := &practiceMemory{}
+	h, err := New(&fixture{}, WithChart(testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+		return chartseries.Result{Source: chartseries.Database, Bars: slices.Clone(source)}, nil
+	})), WithChartPractice(mem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := withOperator(h, "op@example.com")
+	signal := source[8]
+	cursor := strconv.FormatInt(signal.At.Unix(), 10)
+	urlFor := practiceURL("upbit", "KRW-BTC", "1h", cursor, 0)
+	save := strings.Replace(urlFor, "/symbol/chart?", "/symbol/chart/practice?", 1)
+	page := request(t, op, http.MethodGet, urlFor, false, http.StatusOK)
+	requireText(t, page, "1차 목표 110")
+	shownPrint := liquidityFormFingerprint(t, page)
+	source[2].High = "120"
+	form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}, "liquidity_fingerprint": {shownPrint}}
+	req := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "http://example.com")
+	rec := httptest.NewRecorder()
+	op.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || len(mem.rows) != 0 {
+		t.Fatalf("cached revision returned %d, rows %d: %.500s", rec.Code, len(mem.rows), rec.Body.String())
+	}
+	requireText(t, rec.Body.String(), "1차 목표 120")
+}
+
+func TestLiquiditySaveConflictWhenTargetLostOrSweepVanished(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func([]chartseries.Bar)
+		want   string
+	}{
+		{"target lost", func(bars []chartseries.Bar) { bars[7].High = "110" }, "맞은편 목표 없음"},
+		{"sweep vanished", func(bars []chartseries.Bar) { bars[8].Low = "93" }, "차트 구간이 바뀌어 표시된 계획과 달라졌습니다. 새 계획을 다시 확인하세요."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+			source := liquidityReplayPracticeSource(base)
+			nowFunc = func() time.Time { return source[len(source)-1].End }
+			t.Cleanup(func() { nowFunc = time.Now })
+			mem := &practiceMemory{}
+			h, err := New(&fixture{}, WithChart(testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+				return chartseries.Result{Source: chartseries.Database, Bars: slices.Clone(source)}, nil
+			})), WithChartPractice(mem))
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := withOperator(h, "op@example.com")
+			signal := source[8]
+			cursor := strconv.FormatInt(signal.At.Unix(), 10)
+			urlFor := practiceURL("upbit", "KRW-BTC", "1h", cursor, 0)
+			save := strings.Replace(urlFor, "/symbol/chart?", "/symbol/chart/practice?", 1)
+			page := request(t, op, http.MethodGet, urlFor, false, http.StatusOK)
+			shownPrint := liquidityFormFingerprint(t, page)
+			tc.mutate(source)
+			form := url.Values{"kind": {"liquidity_sweep"}, "direction": {"bull"}, "deadline": {"3"}, "liquidity_fingerprint": {shownPrint}}
+			req := httptest.NewRequest(http.MethodPost, save, strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", "http://example.com")
+			rec := httptest.NewRecorder()
+			op.ServeHTTP(rec, req)
+			if rec.Code != http.StatusConflict || len(mem.rows) != 0 {
+				t.Fatalf("%s returned %d, rows %d: %.500s", tc.name, rec.Code, len(mem.rows), rec.Body.String())
+			}
+			requireText(t, rec.Body.String(), tc.want)
+		})
 	}
 }
 

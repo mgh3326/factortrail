@@ -362,6 +362,7 @@ func ApplyUpbitCoverage(bars []Bar, spans []Span) {
 			b.Complete = covers(spans, b.At, b.End)
 		}
 	}
+	markNoTradeGaps(bars, spans)
 }
 
 func covers(spans []Span, start, end time.Time) bool {

@@ -77,6 +77,56 @@ func chartCoverageRows(spans []chartseries.Span) pgx.Rows {
 	}}
 }
 
+func TestStoredUpbitHourGapUsesCoverageProof(t *testing.T) {
+	from := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	q := chartseries.Request{Market: "crypto", Symbol: "KRW-BTC", TF: "1h",
+		From: from, Until: from.Add(3 * time.Hour), AsOf: from.Add(3 * time.Hour)}
+	load := q
+	var minutes []chartseries.Row
+	for _, hour := range []int{0, 2} {
+		for minute := range 60 {
+			minutes = append(minutes, chartseries.Row{
+				At:    from.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute),
+				Venue: "upbit", Source: "upbit_rest",
+				Open: "100", High: "101", Low: "99", Close: "100", Volume: "1"})
+		}
+	}
+	gap := from.Add(time.Hour)
+	full := make([]chartseries.Span, 0, 60)
+	for minute := range 60 {
+		at := gap.Add(time.Duration(minute) * time.Minute)
+		full = append(full, chartseries.Span{From: at, Until: at.Add(time.Minute)})
+	}
+	for _, tc := range []struct {
+		name   string
+		spans  []chartseries.Span
+		wantGp bool
+	}{
+		{"60 of 60 no_trade minutes", full, true},
+		{"59 of 60 no_trade minutes", append(append([]chartseries.Span(nil), full[:30]...), full[31:]...), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &chartFixtureQuerier{
+				minute:   func() (pgx.Rows, error) { return chartMinuteRows(minutes), nil },
+				coverage: func() (pgx.Rows, error) { return chartCoverageRows(tc.spans), nil },
+			}
+			out, err := readUpbitChartRows(context.Background(), db, q, load, chartseries.Result{})
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if db.coverageReads != 1 {
+				t.Fatalf("coverage reads = %d, want 1", db.coverageReads)
+			}
+			if len(out.Bars) != 2 || !out.Bars[0].At.Equal(from) || !out.Bars[1].At.Equal(from.Add(2*time.Hour)) {
+				t.Fatalf("bars must keep the source sequence without an empty hour: %+v", out.Bars)
+			}
+			if out.Bars[0].NoTradeGap || out.Bars[1].NoTradeGap != tc.wantGp {
+				t.Fatalf("gap flags = %t/%t, want false/%t", out.Bars[0].NoTradeGap, out.Bars[1].NoTradeGap, tc.wantGp)
+			}
+		})
+	}
+}
+
 func TestStoredUpbitTwelveHourReadsCoverageForMissingHour(t *testing.T) {
 	from := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	q := chartseries.Request{Market: "crypto", Symbol: "KRW-BTC", TF: "12h",

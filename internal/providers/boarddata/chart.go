@@ -274,11 +274,18 @@ func (p *Postgres) readUpbitChart(ctx context.Context, q, load chartseries.Reque
 }
 
 // upbitNeedsCoverage reports whether the read must load collection coverage:
-// an incomplete 1h bar, or for a 12h request a UTC 12h window in range that
-// holds a bar and misses one of its twelve hours.
+// an incomplete bar, a gap between consecutive bars, or for a 12h request a
+// UTC 12h window in range that holds a bar and misses one of its twelve hours.
 func upbitNeedsCoverage(q chartseries.Request, bars []chartseries.Bar) bool {
 	if slices.ContainsFunc(bars, func(b chartseries.Bar) bool { return !b.Complete }) {
 		return true
+	}
+	for i := 1; i < len(bars); i++ {
+		previous, bar := bars[i-1], bars[i]
+		if previous.Venue == "upbit" && bar.Venue == previous.Venue && bar.Segment == previous.Segment &&
+			!previous.EndsSeries && bar.At.After(previous.End) {
+			return true
+		}
 	}
 	if q.TF != "12h" {
 		return false

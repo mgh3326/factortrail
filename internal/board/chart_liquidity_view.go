@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -69,6 +70,7 @@ func (sweep liquiditySweep) choice(cursor string) liquidityPracticeChoice {
 
 func (s server) saveLiquidityPractice(w http.ResponseWriter, r *http.Request, v *chartView, cursor chartBar) int {
 	p := v.Practice
+	fingerprint := form(r, "liquidity_fingerprint")
 	row := predictions.PracticeRow{Market: v.Market, Symbol: v.Symbol, TF: v.TF, CursorAt: cursor.At,
 		Kind: predictions.PracticeLiquiditySweep, Direction: form(r, "direction"), Note: form(r, "note")}
 	expected := ""
@@ -86,17 +88,34 @@ func (s server) saveLiquidityPractice(w http.ResponseWriter, r *http.Request, v 
 		break
 	}
 	row.Deadline, _ = strconv.Atoi(form(r, "deadline"))
-	if !p.CanSave || p.Cursor != r.URL.Query().Get("cursor") || row.Fakeout == nil ||
+	if !p.CanSave || p.Cursor != r.URL.Query().Get("cursor") ||
+		(row.Direction != "bull" && row.Direction != "bear") ||
 		row.Deadline < 1 || row.Deadline > predictions.PracticeMaxDeadline ||
 		!utf8.ValidString(row.Note) || utf8.RuneCountInString(row.Note) > 500 {
 		p.Message = "스윕 방향과 1차 목표, 관찰 기한을 확인하세요."
 		return http.StatusUnprocessableEntity
 	}
+	if row.Fakeout == nil {
+		other := false
+		for _, sweep := range p.liquiditySweeps {
+			if sweep.direction() != row.Direction && validLiquidityFingerprint(fingerprint) &&
+				sweep.choice(p.Cursor).Fingerprint == fingerprint {
+				other = true
+				break
+			}
+		}
+		if !validLiquidityFingerprint(fingerprint) || other {
+			p.Message = "스윕 방향과 1차 목표, 관찰 기한을 확인하세요."
+			return http.StatusUnprocessableEntity
+		}
+		p.Message = "차트 구간이 바뀌어 표시된 계획과 달라졌습니다. 새 계획을 다시 확인하세요."
+		return http.StatusConflict
+	}
 	if !practiceOwner(r, &row) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return http.StatusUnauthorized
 	}
-	if form(r, "liquidity_fingerprint") != expected {
+	if fingerprint != expected {
 		for i := range p.LiquidityChoices {
 			if p.LiquidityChoices[i].Fingerprint == expected {
 				p.LiquidityChoices[i].Deadline, p.LiquidityChoices[i].Note = row.Deadline, row.Note
@@ -111,4 +130,8 @@ func (s server) saveLiquidityPractice(w http.ResponseWriter, r *http.Request, v 
 	}
 	http.Redirect(w, r, p.replayURL(v.Market, v.Symbol, v.TF, p.Cursor, 0), http.StatusSeeOther)
 	return http.StatusSeeOther
+}
+
+func validLiquidityFingerprint(value string) bool {
+	return len(value) == 64 && strings.Trim(value, "0123456789abcdef") == ""
 }

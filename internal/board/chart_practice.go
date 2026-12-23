@@ -462,7 +462,8 @@ func (s server) chartPractice(w http.ResponseWriter, r *http.Request) {
 	}
 	p := &practiceView{Exit: chartProductLink(market, q.Get("product"), symbol, tf), cutoff: readUntil, Message: jumpErr,
 		HTF: practiceHigherTimeframe(market, tf, q)}
-	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p}
+	v := chartView{Market: market, Symbol: symbol, TF: tf, Title: symbol + " 차트 연습", Practice: p,
+		freshChart: save && form(r, "kind") == predictions.PracticeLiquiditySweep}
 	p.Venue = q.Get("venue")
 	in := s.practiceInputUntil(ctx, &v, now, readUntil)
 	pinnedSave := save && market == "us" && p.Venue != ""
