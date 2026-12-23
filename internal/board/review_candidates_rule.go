@@ -59,7 +59,7 @@ func combineReviewCandidates(window reviewWindow, gaps []fairValueGap, blocks []
 		}
 	}
 	for _, gap := range gaps {
-		match(reviewZone{"fvg", fvgStateKeys[gap.State], gap.Bull, gap.Bottom, gap.Top, gap.First[fvgTouchedTop]})
+		match(reviewZone{"fvg", fvgStateKeys[fvgPriceState(gap.State, gap.Bull)], gap.Bull, gap.Bottom, gap.Top, gap.First[fvgTouchedTop]})
 	}
 	for _, block := range blocks {
 		var first time.Time

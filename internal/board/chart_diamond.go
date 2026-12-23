@@ -127,7 +127,7 @@ func priorDiamondCongestion(d *chartData, p chartseries.Pattern, pivots []obPivo
 		}
 		filled := false
 		for _, state := range []fvgState{fvgTouchedBottom, fvgClosedThrough, fvgStopped} {
-			if at, ok := gap.First[fvgStateKeys[state]]; ok && at <= breakout {
+			if at, ok := gap.First[fvgStateKeys[fvgPriceState(state, gap.Bull)]]; ok && at <= breakout {
 				filled = true
 				break
 			}

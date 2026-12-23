@@ -30,8 +30,8 @@ func TestDiamondCongestionUsesZonesOpenAtBreakout(t *testing.T) {
 			{price(110), price(101)}, {price(150), price(140)},
 		},
 		FVG: []jFVG{
-			{ConfirmedT: 99, First: map[string]int64{"touched_bottom": 201}},
-			{ConfirmedT: 99, First: map[string]int64{"touched_bottom": 199}},
+			{ConfirmedT: 99, Bull: true, First: map[string]int64{"touched_bottom": 201}},
+			{ConfirmedT: 99, Bull: true, First: map[string]int64{"touched_bottom": 199}},
 		},
 		fvgEdges: []zoneEdges{{price(109), price(107)}, {price(104), price(102)}},
 	}
@@ -66,6 +66,17 @@ func TestDiamondCongestionUsesZonesOpenAtBreakout(t *testing.T) {
 	if got := priorDiamondCongestion(d, p, nil); got.source != "order_block" || got.price.Cmp(price(95)) != 0 {
 		t.Fatalf("short warning = %+v", got)
 	}
+	d = &chartData{
+		FVG: []jFVG{
+			{ConfirmedT: 99, First: map[string]int64{"touched_bottom": 195, "touched_top": 201}},
+			{ConfirmedT: 99, First: map[string]int64{"touched_bottom": 195, "touched_top": 199}},
+		},
+		fvgEdges: []zoneEdges{{price(95), price(93)}, {price(98), price(96)}},
+	}
+	if got := priorDiamondCongestion(d, p, nil); got.source != "fvg" || got.price.Cmp(price(95)) != 0 {
+		t.Fatalf("bearish gap warning = %+v, want the gap with only its lower edge touched at breakout", got)
+	}
+
 }
 
 func TestDiamondVolumeAndExitsReachChartAndLiveCandidates(t *testing.T) {
