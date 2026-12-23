@@ -26,13 +26,13 @@ const revealed = {
 };
 
 // run starts the quiz chart on data with a fake chart library and page.
-function run(data, {phone = false, height = 420} = {}) {
+function run(data, {phone = false, height = 420, width = 300, y = (p) => 400 - 2 * p} = {}) {
   // offset scrolls the time scale, in pixels.
   const made = {options: null, series: null, range: null, redraws: 0, primitive: null, offset: 0};
   const times = data.bars.map((b) => b.t);
   const timeScale = {
     timeToCoordinate: (t) => (times.includes(t) ? times.indexOf(t) * 20 + 10 + made.offset : null),
-    width: () => 300,
+    width: () => width,
     height: () => 20,
     options: () => ({barSpacing: 20}),
     setVisibleLogicalRange: (r) => { made.range = r; },
@@ -40,7 +40,7 @@ function run(data, {phone = false, height = 420} = {}) {
   };
   const candles = {
     setData: (d) => { made.data = d; },
-    priceToCoordinate: (p) => 400 - 2 * p,
+    priceToCoordinate: y,
     attachPrimitive: (p) => { made.primitive = p; p.attached({requestUpdate: () => { made.redraws++; }}); },
   };
   const LightweightCharts = {
@@ -97,8 +97,8 @@ function run(data, {phone = false, height = 420} = {}) {
 }
 
 // paint draws the primitive on a recording canvas: each call with the style it
-// was made in.
-function paint(made) {
+// was made in. measure gives the canvas a text width.
+function paint(made, {measure} = {}) {
   const ops = [];
   const state = {globalAlpha: 1, fillStyle: "", strokeStyle: "", lineWidth: 1};
   const saved = [];
@@ -107,6 +107,7 @@ function paint(made) {
       if (key in target) return target[key];
       if (key === "save") return () => saved.push({...target});
       if (key === "restore") return () => Object.assign(target, saved.pop());
+      if (key === "measureText" && measure) return (s) => ({width: measure(s)});
       return (...args) => ops.push({op: key, args, ...target});
     },
   });
@@ -429,4 +430,60 @@ test("a line and a zone that start before the first bar have their numbers on th
   assert.ok(ops.some((o) => o.op === "strokeRect" && o.args.join() === "-10,190,310,20"), "zone box");
   assert.ok(has(ops, "moveTo", -10, 216) && has(ops, "lineTo", 300, 216), "line");
   assert.deepEqual(page.axis.children.map((tag) => tag.textContent).sort(), ["1", "2"]);
+});
+
+test("a reference price just outside the bars but inside the shown range has no arrow", () => {
+  // Bars from 100 to 200 are shown with 3.5% of their span on each side.
+  const shown = {min: 96.5, max: 203.5};
+  const y = (p) => (shown.max - p) / (shown.max - shown.min) * 200;
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["202", "210", "97", "90"]}}];
+  const data = {tf: "1h", bars: bars(10).map((b) => ({...b, o: "150", h: "200", l: "100", c: "150"})), items};
+  const page = run(data, {height: 220, y});
+  const {priceRange} = page.made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 100, maxValue: 200}}));
+  assert.deepEqual({...priceRange}, {minValue: shown.min, maxValue: shown.max});
+  page.buttons[0].click();
+  const ops = paint(page.made);
+  const at = (text) => ops.find((o) => o.op === "fillText" && o.args[0] === text)?.args;
+  for (const price of ["202", "97"]) {
+    assert.ok(has(ops, "moveTo", 0, y(Number(price))) && has(ops, "lineTo", 300, y(Number(price))), "line of " + price);
+    assert.deepEqual(at("기준가 " + price)?.slice(1), [296, y(Number(price)) - 4], price);
+  }
+  assert.ok(at("↑ 기준가 210") && at("↓ 기준가 90"), "no arrow outside the shown range");
+});
+
+// edgeLabels are the boxes of the reference price labels on one paint, with
+// text 8 px a character and 14 px high on its baseline.
+function edgeLabels(made) {
+  return paint(made, {measure: (s) => s.length * 8}).filter((o) => o.op === "fillText" && o.args[0].includes("기준가"))
+    .map(({args: [name, x, y, max], textAlign}) => {
+      assert.equal(textAlign, "right");
+      return {name, left: x - Math.min(name.length * 8, max ?? Infinity), right: x, top: y - 11, bottom: y + 3};
+    });
+}
+
+test("eight reference prices at an edge all stay inside the folded phone pane", () => {
+  // The folded pane at 390 px is about 92 px high and 242 px wide.
+  const [width, height] = [242, 92];
+  const above = Array.from({length: 8}, (_, i) => String(158500000 + i * 1000000));
+  const below = Array.from({length: 8}, (_, i) => String(i + 1));
+  const near = (n, from) => Array.from({length: n}, (_, i) => String(from + i));
+  for (const [name, prices] of Object.entries({
+    above, below, "four and four": [...near(4, 300), ...near(4, 1)], "five and three": [...near(5, 300), ...near(3, 1)],
+  })) {
+    for (const cutoff of [{}, {cutoff_t: 5 * HOUR}]) { // the words at the top take a row
+      const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
+      const page = run({tf: "1h", bars: bars(10), items, ...cutoff}, {height: height + 20, width});
+      page.buttons[0].click();
+      const labels = edgeLabels(page.made);
+      const label = name + (cutoff.cutoff_t ? " under the words" : "");
+      assert.equal(labels.length, 8, label);
+      const top = cutoff.cutoff_t ? 15 : 0;
+      for (const [i, box] of labels.entries()) {
+        assert.ok(box.left >= 0 && box.right <= width && box.top >= top && box.bottom <= height,
+          `${label}: ${box.name} leaves the pane: ${JSON.stringify(box)}`);
+        for (const other of labels.slice(i + 1)) assert.ok(!covers(box, other), `${label}: ${box.name} covers ${other.name}`);
+      }
+      assert.deepEqual(labels.map((l) => l.name.replace(/^[↑↓] 기준가 /, "").replaceAll(",", "")).sort(), [...prices].sort(), label);
+    }
+  }
 });

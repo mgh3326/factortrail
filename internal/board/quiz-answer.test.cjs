@@ -192,7 +192,12 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   });
 
   const timers = [];
-  const tick = () => { for (const fn of timers.splice(0)) fn(); };
+  // tick runs the timers due within ms, and those they set; every one without it.
+  const tick = (ms = Infinity) => {
+    for (let at; (at = timers.findIndex((t) => t.ms <= ms)) >= 0;) timers.splice(at, 1)[0].fn();
+  };
+  const onWindow = {};
+  const blur = () => { for (const fn of onWindow.blur ?? []) fn(); };
 
   let primitive;
   let range;
@@ -209,8 +214,9 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   })};
   const context = createContext({
     window: {LightweightCharts, matchMedia: (query) => ({matches: query.startsWith("(max-width") ? width < 600 : width >= 1000}),
-      location: {reload: () => { reloaded++; }}},
-    document, fetch, URLSearchParams, setTimeout: (fn) => { timers.push(fn); }, Event: class { constructor(type) { this.type = type; } }, getComputedStyle: () => ({getPropertyValue: () => ""}),
+      location: {reload: () => { reloaded++; }},
+      addEventListener: (type, fn) => { (onWindow[type] ??= []).push(fn); }},
+    document, fetch, URLSearchParams, setTimeout: (fn, ms = 0) => { timers.push({fn, ms}); }, Event: class { constructor(type) { this.type = type; } }, getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   runInContext(chartScript, context);
   if (!revealed) runInContext(answerScript, context);
@@ -227,13 +233,23 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace: (fn) => fn({context: ctx})});
     return written;
   };
-  return {document, tick, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
+  return {document, tick, blur, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
     stepping, tap, drawn, spots, buttons, markButton, info, values, folded, range: () => range, reloaded: () => reloaded,
     labels: () => { drawn(); return axis.children.map((tag) => tag.textContent + (tag.dataset.edge ? " " + tag.dataset.edge : "")); }};
 
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+// down and up fire what a browser fires when a pointer goes down and lifts.
+const pointer = {pointerId: 1, pointerType: "mouse", isPrimary: true};
+const down = (on, type = "mouse") => {
+  on.fire("pointerdown", {...pointer, pointerType: type, buttons: 1});
+  if (type === "mouse") on.fire("mousedown");
+};
+const up = (on, type = "mouse") => {
+  on.fire("pointerup", {...pointer, pointerType: type, buttons: 0});
+  if (type === "mouse") on.fire("mouseup");
+};
 const status = (form) => form.querySelector(".quiz-save");
 const retry = (form) => form.querySelector("[data-retry]");
 const set = (form, name, value) => {
@@ -767,15 +783,15 @@ test("on a phone a press on another control keeps the chart folded until it is r
   entry.fire("focusin");
   assert.equal(quiz.folded(), true);
 
-  // The press: mousedown, then the browser moves the focus.
-  decision.fire("mousedown");
+  // The press: pointer down, then the browser moves the focus.
+  down(decision);
   entry.fire("focusout", {relatedTarget: decision});
   decision.fire("focusin");
   assert.equal(quiz.folded(), true, "unfolded under the press");
-  decision.fire("mousemove", {buttons: 1}); // still held
+  decision.fire("pointermove", {...pointer, buttons: 1}); // still held
   quiz.tick();
   assert.equal(quiz.folded(), true);
-  decision.fire("mouseup");
+  up(decision);
   decision.fire("click");
   assert.equal(quiz.folded(), true, "unfolded before the click");
   quiz.document.activeElement = decision;
@@ -791,17 +807,17 @@ test("moving between price inputs never unfolds the chart, also by a press on a 
   entry.fire("focusin");
   // A label is not focusable: the focus leaves to nowhere, then the click
   // gives it to the label's input.
-  form.fire("mousedown");
+  down(form);
   entry.fire("focusout", {relatedTarget: null});
   assert.equal(quiz.folded(), true, "unfolded between two price inputs");
-  form.fire("mouseup");
+  up(form);
   stop.fire("focusin");
   quiz.document.activeElement = stop;
   quiz.tick();
   assert.equal(quiz.folded(), true);
 });
 
-test("leaving a price by keyboard unfolds the chart, and a lost mouseup does not keep it folded", () => {
+test("leaving a price by keyboard unfolds the chart, and a key during a press leaves it folded", () => {
   const form = plan();
   const quiz = page([form], {width: 390});
   const entry = form.querySelector('input[name="entry"]');
@@ -817,14 +833,127 @@ test("leaving a price by keyboard unfolds the chart, and a lost mouseup does not
   leave();
   assert.equal(quiz.folded(), false);
 
-  // A menu or popup can keep the mouseup. The next move or key ends the press.
-  for (const [type, extra] of [["mousemove", {buttons: 0}], ["keydown", {key: "Tab"}]]) {
+  for (const ending of ["pointerup", "pointercancel"]) {
     entry.fire("focusin");
-    decision.fire("mousedown");
+    down(decision);
     leave();
-    assert.equal(quiz.folded(), true);
-    decision.fire(type, extra);
+    decision.fire("keydown", {key: "Shift"});
+    decision.fire("click"); // Enter or Space on the focused control
     quiz.tick();
-    assert.equal(quiz.folded(), false, type);
+    assert.equal(quiz.folded(), true, "unfolded by a key during a press");
+    decision.fire(ending, {...pointer, buttons: 0});
+    if (ending === "pointerup") decision.fire("click");
+    quiz.tick();
+    assert.equal(quiz.folded(), false, ending);
   }
 });
+
+test("a lost pointer ends the press, so the chart cannot stay folded", () => {
+  const form = plan();
+  const list = el("select", {name: "side"});
+  form.append(list);
+  const quiz = page([form], {width: 390});
+  const entry = form.querySelector('input[name="entry"]');
+  const decision = form.querySelector('input[name="decision"]');
+  for (const [name, lose] of Object.entries({
+    "window blur": () => quiz.blur(),
+    "capture lost": () => decision.fire("lostpointercapture", pointer),
+    "release lost": () => decision.fire("pointermove", {...pointer, buttons: 0}),
+    "menu": () => decision.fire("contextmenu"),
+    "list": () => list.fire("change"),
+  })) {
+    entry.fire("focusin");
+    down(decision);
+    entry.fire("focusout", {relatedTarget: decision});
+    quiz.document.activeElement = decision;
+    quiz.tick();
+    assert.equal(quiz.folded(), true, "not folded before: " + name);
+    lose();
+    quiz.tick();
+    assert.equal(quiz.folded(), false, name);
+  }
+});
+
+test("a touch press lasts until its click, or a while after a release that makes none", () => {
+  const form = plan();
+  const quiz = page([form], {width: 390});
+  const entry = form.querySelector('input[name="entry"]');
+  const decision = form.querySelector('input[name="decision"]');
+  const leave = () => {
+    entry.fire("focusout", {relatedTarget: decision});
+    quiz.document.activeElement = decision;
+  };
+  // A tap moves the focus after the finger has lifted, then clicks. Implicit
+  // capture is let go in between.
+  entry.fire("focusin");
+  down(decision, "touch");
+  up(decision, "touch");
+  decision.fire("lostpointercapture", pointer);
+  quiz.tick(0);
+  leave();
+  assert.equal(quiz.folded(), true, "unfolded before the click");
+  decision.fire("click");
+  quiz.tick();
+  assert.equal(quiz.folded(), false);
+
+  // A long press makes no click.
+  entry.fire("focusin");
+  down(decision, "touch");
+  leave();
+  up(decision, "touch");
+  quiz.tick(0);
+  assert.equal(quiz.folded(), true);
+  quiz.tick();
+  assert.equal(quiz.folded(), false);
+});
+
+test("a save that widens an earlier choice waits for the press on a later one", async () => {
+  const [first, second, form] = [level(1, "95"), level(2, "90"), plan()];
+  const line = el("span", {className: "quiz-state", textContent: "손절가 필요"});
+  first.append(line);
+  const quiz = page([first, second, form], {steps: [2], items: [{seq: 1}, {seq: 2}, {seq: 3}]});
+  quiz.stepping.steps[2].fire("click"); // the plan
+  const choices = form.querySelector(".quiz-stop-choices");
+  const stop = form.querySelector('input[name="stop"]');
+  const texts = () => choices.children.map((b) => b.textContent);
+  const [earlier, pressed] = choices.children;
+
+  set(first, "price", "158500000");
+  down(pressed);
+  await quiz.posts[0].answer({...ok, answered: true, state: "답함"});
+  assert.deepEqual(texts(), ["1번 값 넣기 · 95", "2번 값 넣기 · 90"], "a choice moved under the press");
+  assert.ok(choices.children[0] === earlier && choices.children[1] === pressed);
+  assert.equal(line.textContent, "손절가 필요", "the state line grew under the press");
+  assert.equal(status(first).textContent, "저장 중…", "the save line changed under the press");
+
+  up(pressed);
+  pressed.click();
+  quiz.tick();
+  assert.equal(stop.value, "90");
+  assert.equal(status(first).textContent, ok.message);
+  assert.equal(status(first).dataset.state, "saved");
+  assert.equal(line.textContent, "답함");
+  assert.equal(quiz.stepping.steps[0].dataset.done, "");
+  assert.equal(quiz.count.textContent, "답함(2/3문항)");
+  assert.deepEqual(texts(), ["1번 값 넣기 · 158,500,000"]);
+});
+
+test("a save that fails during a press is kept and said after it", async () => {
+  const form = yesNo();
+  const quiz = page([form]);
+  const radios = form.querySelectorAll('input[name="value"]');
+  down(radios[1]);
+  set(form, "value", "true");
+  await quiz.posts[0].fail();
+  assert.notEqual(status(form).dataset.state, "failed");
+  quiz.reveal.fire("submit"); // the sheet knows of it all the same
+  await settle();
+  await quiz.posts[1].fail();
+  assert.match(quiz.unsaved.textContent, /4번/);
+  up(radios[1]);
+  radios[1].fire("click");
+  assert.equal(status(form).dataset.state, "failed");
+  assert.match(status(form).textContent, /^저장 실패 · 연결하지 못했습니다/);
+  assert.equal(retry(form).hidden, false);
+});
+
