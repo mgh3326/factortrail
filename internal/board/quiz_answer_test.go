@@ -402,3 +402,76 @@ func TestQuizAnswerConceptsMatchBoard(t *testing.T) {
 		t.Errorf("quiz-answer.js concepts differ from quizConceptText: %v", names)
 	}
 }
+
+func TestQuizPlanRewards(t *testing.T) {
+	raw, err := os.ReadFile("testdata/quiz-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Entry, Stop, TP1, TP2, First, Second, Warning string
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			key := quizPlanKey{Entry: c.Entry, Stop: c.Stop, TP1: c.TP1, TP2: c.TP2}
+			if first, second, warning := key.rewards(); first != c.First || second != c.Second || warning != c.Warning {
+				t.Fatalf("rewards = %q, %q, %q; want %q, %q, %q", first, second, warning, c.First, c.Second, c.Warning)
+			}
+			key.R = "7.5"
+			if got := key.reward(); got != key.R {
+				t.Fatalf("stated reward = %q, want %q", got, key.R)
+			}
+		})
+	}
+}
+
+func TestQuizWrongSidePlanSavesWithoutReward(t *testing.T) {
+	s := newSheet(t)
+	s.store.detail.Items[2].AnswerKey = json.RawMessage(`{"entry":"100","stop":"95","tp1":"110","r":"2","decision":"enter"}`)
+	code, reply := s.save("item=3&entry=100&stop=95&tp1=90&decision=enter")
+	if code != http.StatusOK || !reply.Saved || strings.Contains(string(s.stored().Answer), `"r":`) {
+		t.Fatalf("save = %d %+v; answers = %+v", code, reply, s.store.detail.Answers)
+	}
+}
+
+func TestQuizQuestionState(t *testing.T) {
+	s := newSheet(t)
+	item := &s.store.detail.Items[3]
+	item.AnswerKey = json.RawMessage(`{"value":true,"secret":"key_secret"}`)
+	item.Explanation = "explanation_secret"
+	item.Evidence = json.RawMessage(`{"secret":"evidence_secret"}`)
+	read := func(identity *auth.Identity) *httptest.ResponseRecorder {
+		return s.do("GET", "/quiz/9/state", "", "", identity)
+	}
+	if state, page := read(nil), s.do("GET", "/quiz/9", "", "", nil); state.Code != http.StatusForbidden || state.Code != page.Code {
+		t.Fatalf("anonymous status = %d, page %d", state.Code, page.Code)
+	}
+	check := func(revealed, saved bool) {
+		t.Helper()
+		w := read(&quizOperator)
+		var state quizQuestionState
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &state) != nil {
+			t.Fatalf("state = %d %v %s", w.Code, w.Header(), w.Body)
+		}
+		if state.Revealed != revealed || len(state.Items) != 7 || state.Items[3].Seq != 4 || (state.Items[3].Missing == "") != saved {
+			t.Fatalf("unexpected state: %+v", state)
+		}
+		for _, secret := range []string{"key_secret", "explanation_secret", "evidence_secret", "grade_secret"} {
+			if strings.Contains(w.Body.String(), secret) {
+				t.Errorf("state contains %q", secret)
+			}
+		}
+	}
+	check(false, false)
+	if code, reply := s.save("item=4&value=true"); code != http.StatusOK || !reply.Saved {
+		t.Fatalf("other tab save = %d %+v", code, reply)
+	}
+	grade := "grade_secret"
+	s.store.detail.Grades = append(s.store.detail.Grades, predictions.QuizGradeRow{ItemSeq: 4, AnswerID: s.stored().ID, Reason: &grade})
+	check(false, true)
+	s.store.detail.RevealedAt = &quizUntil
+	check(true, true)
+}

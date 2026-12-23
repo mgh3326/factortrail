@@ -276,26 +276,6 @@ func TestQuizPageBeforeRevealHoldsNothingFromTheKeys(t *testing.T) {
 		t.Error("the unrevealed page depends on the answer keys or evidence")
 	}
 
-	// The what-if panel's candidates (hk 9320) are read from the bars alone:
-	// declared prices are shown as question text but do not become candidates.
-	body = quizPageBody(t, quizAllKinds(), quizShapeSource())
-	panels := quizPanels(t, body)
-	if len(panels) != 1 || len(panels[0].Levels) == 0 || panels[0].Stop != "" || panels[0].TP1 != "" {
-		t.Fatalf("unrevealed panels = %+v", panels)
-	}
-	for _, l := range panels[0].Levels {
-		if l.Spot || strings.Contains(l.Name, "secret") || slices.Contains([]string{"111.111", "92.222", "101.5", "103", "97", "120", "119"}, l.Price) {
-			t.Errorf("unrevealed candidate %+v", l)
-		}
-	}
-	for _, secret := range []string{"secret", "111.111", "92.222", "근거", "정답"} {
-		if strings.Contains(html.UnescapeString(body), secret) {
-			t.Errorf("unrevealed panel page holds %q", secret)
-		}
-	}
-	if second := quizPageBody(t, other, quizShapeSource()); second != body {
-		t.Error("the unrevealed panel depends on the answer keys or evidence")
-	}
 }
 
 func TestQuizPageAfterRevealDrawsOutcomeSpotsAndPlan(t *testing.T) {

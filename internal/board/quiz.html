@@ -35,14 +35,25 @@
 <main>
 <p class="quiz-prompt">{{.Prompt}}</p>
 {{if .SealedWindow}}<p class="quiz-sealed">봉인 검증 기간의 암호화폐 문제입니다 (2026-07-01~2026-12-31 UTC).</p>{{end}}
-<section class="quiz-spots">
+<section class="quiz-spots"{{if .RevealedAt}} data-revealed{{end}}>
   <div class="quiz-left">
   {{with .Chart}}
   <div class="quiz-chart panel">
     {{if not $.RevealedAt}}<div class="quiz-focus-items" role="group" aria-label="차트에서 볼 문항">
       {{range .Items}}<button type="button" class="quiz-focus-item" data-item="{{.Seq}}" aria-pressed="false">{{.Seq}}번</button>{{end}}
     </div>{{end}}
-    <div class="quiz-chart-canvas" role="img" aria-label="문제 차트"></div>
+    <div class="quiz-chart-head">
+      <span>{{$.Symbol}} · {{$.TFText}}</span>
+      <button type="button" class="quiz-earlier" disabled>앞쪽 봉 더 보기</button>
+    </div>
+    <div class="quiz-chart-stage">
+      <div class="quiz-chart-canvas" role="img" aria-label="문제 차트"></div>
+      <div class="quiz-axis-labels"></div>
+    </div>
+    <div class="quiz-bar-info" hidden>
+      <p class="quiz-bar-values" aria-live="polite"></p>
+      {{if not $.RevealedAt}}<button type="button" class="quiz-mark-bar" hidden>이 봉 표시</button>{{end}}
+    </div>
     <div class="quiz-chart-data" hidden>{{.SeedJSON}}</div>
     <noscript><p class="muted">차트를 그리려면 JavaScript가 필요합니다.</p></noscript>
     <p class="muted chart-attribution">차트 그리기: <a href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">TradingView</a> Lightweight Charts™ (Apache-2.0) · Copyright (с) 2024 TradingView, Inc.</p>
@@ -58,7 +69,6 @@
 {{with .Chart}}<script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
 <script defer src="{{asset "quiz-chart.js"}}"></script>{{end}}
 {{if not .RevealedAt}}<script defer src="{{asset "quiz-answer.js"}}"></script>{{end}}
-{{if .HasWhatIf}}{{template "board-risk-presets"}}<script defer src="{{asset "quiz-whatif.js"}}"></script>{{end}}
 {{template "end"}}
 {{end}}
 
@@ -94,7 +104,6 @@
     </button></li>
     {{end}}
   </ol>{{end}}
-  {{with .WhatIf}}{{template "quiz-whatif" .}}{{end}}
 </section>
 {{end}}
 <details class="quiz-rating"{{if .Rated}} open{{end}}>
@@ -158,7 +167,7 @@
   </div>
   {{range .Forms}}
   <div class="quiz-slot" data-seq="{{.Seq}}"{{if .Current}} data-current{{end}}>
-  <form method="post" action="/quiz/{{$.ID}}/answer" class="journal-form quiz-answer" data-kind="{{.Kind}}" data-seq="{{.Seq}}"{{if .Saved}} data-saved{{end}} autocomplete="off">
+  <form method="post" action="/quiz/{{$.ID}}/answer" class="journal-form quiz-answer" data-kind="{{.Kind}}"{{if .IsStop}} data-stop{{end}} data-seq="{{.Seq}}"{{if .Saved}} data-saved{{end}} autocomplete="off">
     <input type="hidden" name="item" value="{{.Seq}}">
     <fieldset>
       <legend><span>{{.Seq}}번 · {{.KindText}}</span> <span class="quiz-state{{if not .Missing}} quiz-state-done{{end}}">{{.State}}</span></legend>
@@ -179,16 +188,21 @@
         <label class="quiz-field">1차 목표 <input type="text" name="tp1" inputmode="decimal" value="{{.TP1}}"></label>
         <label class="quiz-field">2차 목표 <input type="text" name="tp2" inputmode="decimal" value="{{.TP2}}"></label>
         </div>
-        <p>R (1차 목표까지의 보상 ÷ 위험): <output class="quiz-r">{{if .R}}{{.R}}{{else}}—{{end}}</output></p>
+        <div class="quiz-stop-choices" hidden></div>
+        <div class="quiz-r-box" aria-live="polite">
+          <p><strong>R <output class="quiz-r">{{or .R "—"}}</output></strong> · 2차 <output class="quiz-r2">{{or .R2 "—"}}</output> R</p>
+          <p>1단위 가격 기준, 수수료 제외</p>
+          <p class="quiz-plan-warning"{{if not .PlanWarning}} hidden{{end}}>{{.PlanWarning}}</p>
+        </div>
         <div class="quiz-seg" role="group" aria-label="결정">
         {{range .Values}}<label class="quiz-option"><input type="radio" name="decision" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
         </div>
       {{else if eq .Kind "identify"}}
         <label class="quiz-field">개념 <select name="concept" data-value="{{.Concept}}"><option value="">개념 선택</option>{{with .Concept}}<option value="{{.}}" selected>{{.}}</option>{{end}}</select></label>
         <label class="quiz-other quiz-field" hidden>직접 입력 <input type="text" name="concept_other" maxlength="41" autocapitalize="none" spellcheck="false" placeholder="english_name"></label>
-        <button type="button" class="quiz-pick" data-pick aria-pressed="false">차트에서 봉 고르기</button>
+        <p class="quiz-pick-note">차트에서 봉을 누른 뒤 표시하세요.</p>
         <ul class="quiz-bars">
-          {{range .Bars}}<li data-t="{{.T}}"><input type="hidden" name="bar" value="{{.T}}"><span>{{.Time}}</span> <input type="text" name="bar_price" inputmode="decimal" placeholder="가격(선택)" aria-label="{{.Time}} 가격" value="{{.Price}}"> <button type="button" data-remove>빼기</button></li>{{end}}
+          {{range .Bars}}<li data-t="{{.T}}"><input type="hidden" name="bar" value="{{.T}}"><span>{{.Time}}</span> <input type="text" name="bar_price" inputmode="decimal" placeholder="가격(선택)" aria-label="{{.Time}} 가격" value="{{.Price}}"> <button type="button" data-remove>표시 뺌</button></li>{{end}}
         </ul>
         <label class="quiz-field">고른 이유 <textarea name="rationale" maxlength="1300">{{.Rationale}}</textarea></label>
       {{else if eq .Kind "free"}}
@@ -205,7 +219,6 @@
     <p class="quiz-limit muted" role="status" hidden></p>
     <button type="button" class="quiz-retry" data-retry hidden>다시 저장</button>
   </form>
-  {{with .WhatIf}}{{template "quiz-whatif" .}}{{end}}
   </div>
   {{end}}
   <p class="muted quiz-save-note">바꾸면 바로 저장됩니다. 공개하기 전까지는 다시 고칠 수 있습니다.</p>
@@ -216,10 +229,11 @@
       <button type="submit">공개하기</button>
     </form>
   </div>
-  <dialog class="quiz-sheet" aria-labelledby="quiz-sheet-title">
+  <dialog class="quiz-sheet" data-state-url="/quiz/{{.ID}}/state" aria-labelledby="quiz-sheet-title">
     <h2 id="quiz-sheet-title">공개하면 되돌릴 수 없습니다</h2>
     <p>문제 시점 뒤의 봉까지 함께 열립니다. 공개한 뒤에는 답을 바꿀 수 없습니다.</p>
     <p class="quiz-sheet-unanswered"{{if not .Sheet.Unanswered}} hidden{{end}}>⚠ 아직 답하지 않은 문항: <span>{{.Sheet.Unanswered}}</span></p>
+    <p class="quiz-sheet-read" role="alert" hidden>다른 탭의 저장 상태를 확인하지 못했습니다.</p>
     <p class="quiz-sheet-unsaved" role="alert" hidden></p>
     <form method="post" action="/quiz/{{.ID}}/reveal" class="quiz-confirm">
       <button type="submit">공개하기</button>
@@ -227,36 +241,6 @@
     <button type="button" class="quiz-sheet-cancel" autofocus>취소</button>
   </dialog>
 </section>
-{{end}}
-
-{{define "quiz-whatif"}}
-<div class="quiz-whatif panel" data-item="{{.Item}}" hidden>
-  <div class="quiz-whatif-data" hidden>{{.SeedJSON}}</div>
-  <h3>{{.Item}}번 · R 가정해 보기</h3>
-  <p class="quiz-whatif-side">
-    <label><input type="radio" name="whatif-side-{{.Item}}" value="long"> 롱</label>
-    <label><input type="radio" name="whatif-side-{{.Item}}" value="short"> 숏</label>
-  </p>
-  <p class="quiz-verdict" role="status"></p>
-  <div class="quiz-rbar" aria-hidden="true"><span class="quiz-rbar-risk"></span><span class="quiz-rbar-reward"></span></div>
-  <p class="quiz-rbar-text"></p>
-  <p class="quiz-whatif-warning" role="alert" hidden></p>
-  {{range .Rows}}
-  <div class="quiz-whatif-row" data-price="{{.Name}}">
-    <label>{{.Label}} <input type="text" inputmode="decimal" autocomplete="off"></label>
-    <input type="range" aria-label="{{.Label}} 슬라이더" autocomplete="off">
-    <div class="quiz-chips" role="group" aria-label="{{.Label}} 후보"></div>
-  </div>
-  {{end}}
-  <label class="quiz-account">계좌 금액 ({{.Quote}}) <input type="text" data-account inputmode="decimal" autocomplete="off" maxlength="80" value="10000"></label>
-  <label>위험 비율 (%) <input type="text" data-risk list="board-risk-presets" inputmode="decimal" maxlength="48" value="1"></label>
-  <div role="status">
-    <p class="quiz-size"></p>
-    <p class="quiz-size-percentages" hidden></p>
-    <p class="quiz-size-warning" hidden></p>
-  </div>
-  {{if .Draft}}<button type="button" data-answer>이 값으로 답하기</button>{{end}}
-</div>
 {{end}}
 
 {{define "quiz-reveal"}}

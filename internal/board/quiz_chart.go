@@ -37,7 +37,7 @@ const (
 const quizReadBudget = 12 * time.Second
 
 // quizChart is what the browser draws: the bar slots, and after the reveal the
-// cutoff line, the numbered spots and the plan boxes.
+// cutoff line, the numbered spots and the plan prices.
 type quizChart struct {
 	TF     string          `json:"tf"`
 	Bars   []jBar          `json:"bars"`
@@ -45,8 +45,7 @@ type quizChart struct {
 	Spots  []quizSpot      `json:"spots,omitempty"`
 	Plans  []quizPlan      `json:"plans,omitempty"`
 	Items  []quizChartItem `json:"items,omitempty"`
-	// history is the slots up to the cutoff, which the what-if panel reads.
-	history []jBar
+	Mine   []quizPlan      `json:"mine,omitempty"`
 }
 
 // SeedJSON is embedded as escaped HTML text, like the symbol chart's.
@@ -336,7 +335,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			slots[i].S = "unknown"
 		}
 	}
-	chart := &quizChart{TF: view.TF, Bars: slots, Items: items, history: slots[:before]}
+	chart := &quizChart{TF: view.TF, Bars: slots, Items: items}
 	if revealed {
 		if len(slots) > before {
 			chart.Cutoff = slots[before].T
@@ -345,6 +344,11 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 		chart.Spots = quizSpots(view.Items, step)
 		chart.Plans = quizPlans(view.Items, slots, before)
+		for _, form := range quizForms(view.Items) {
+			if form.Kind == predictions.QuizPlan && form.Saved {
+				chart.Mine = append(chart.Mine, quizPlan{Item: form.Seq, Entry: form.Entry, Stop: form.Stop, TP1: form.TP1, TP2: form.TP2})
+			}
+		}
 	}
 	return chart, notes
 }
@@ -578,19 +582,48 @@ type quizPlanKey struct {
 	Decision string `json:"decision"`
 }
 
-// reward is the key's stated r, else |tp1-entry|/|entry-stop|.
+// reward uses the stated R when the key supplies one.
 func (k quizPlanKey) reward() string {
 	if k.R != "" {
 		return k.R
 	}
-	entry, ok1 := new(big.Rat).SetString(k.Entry)
-	stop, ok2 := new(big.Rat).SetString(k.Stop)
-	tp1, ok3 := new(big.Rat).SetString(k.TP1)
-	if !ok1 || !ok2 || !ok3 || entry.Cmp(stop) == 0 {
-		return ""
+	r, _, _ := k.rewards()
+	return r
+}
+
+func (k quizPlanKey) rewards() (first, second, warning string) {
+	positive := func(text string) *big.Rat {
+		whole, fraction, _ := strings.Cut(strings.TrimPrefix(text, "+"), ".")
+		if whole+fraction == "" || !decimalDigits(whole) || !decimalDigits(fraction) {
+			return nil
+		}
+		if value, ok := exactPrice(text); ok && value.Sign() > 0 {
+			return value
+		}
+		return nil
 	}
-	r := new(big.Rat).Quo(new(big.Rat).Sub(tp1, entry), new(big.Rat).Sub(entry, stop))
-	return strings.TrimSuffix(strings.TrimRight(r.Abs(r).FloatString(2), "0"), ".")
+	entry, stop, tp1 := positive(k.Entry), positive(k.Stop), positive(k.TP1)
+	if entry == nil || stop == nil || tp1 == nil {
+		return "", "", ""
+	}
+	risk := new(big.Rat).Sub(entry, stop)
+	if risk.Sign() == 0 {
+		return "", "", "손절가는 진입가와 달라야 합니다."
+	}
+	gain := new(big.Rat).Sub(tp1, entry)
+	if gain.Sign() != risk.Sign() {
+		return "", "", "손절가는 진입가를 사이에 두고 목표의 반대쪽이어야 합니다."
+	}
+	ratio := func(gain *big.Rat) string {
+		return trimDecimal(new(big.Rat).Quo(gain, risk).FloatString(2))
+	}
+	first = ratio(gain)
+	if tp2 := positive(k.TP2); tp2 != nil && tp2.Cmp(tp1) == risk.Sign() {
+		second = ratio(new(big.Rat).Sub(tp2, entry))
+	} else if k.TP2 != "" {
+		warning = "2차 목표는 1차 목표보다 더 멀어야 합니다."
+	}
+	return first, second, warning
 }
 
 // quizPlanMinWidth is the fewest slots a plan box spans, so it can be seen when
