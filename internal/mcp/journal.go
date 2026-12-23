@@ -354,7 +354,7 @@ func registerJournalAssessmentSave(s *gmcp.Server, store JournalStore, owner str
 			Findings: strings.TrimSpace(in.Findings), NextAction: strings.TrimSpace(in.NextAction),
 		})
 		if err != nil {
-			return nil, nil, journalStoreError(err)
+			return nil, nil, writeUnsaved(journalStoreError(err), "journal_list")
 		}
 		return nil, assessmentOut(stored), nil
 	})

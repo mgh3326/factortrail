@@ -130,7 +130,7 @@ func registerChartLineSave(s *gmcp.Server, store LineStore) {
 		}
 		row, err := store.InsertLine(ctx, line)
 		if err != nil {
-			return nil, nil, lineStoreError(err)
+			return nil, nil, writeUnsaved(lineStoreError(err), "chart_line_list")
 		}
 		return nil, row, nil
 	})
@@ -216,7 +216,7 @@ func registerChartLineRetire(s *gmcp.Server, store LineStore) {
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in lineRetireIn) (*gmcp.CallToolResult, any, error) {
 		row, err := store.RetireLine(ctx, in.ID)
 		if err != nil {
-			return nil, nil, lineStoreError(err)
+			return nil, nil, writeUnsaved(lineStoreError(err), "chart_line_list")
 		}
 		return nil, row, nil
 	})

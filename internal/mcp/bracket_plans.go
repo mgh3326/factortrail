@@ -99,6 +99,9 @@ func addBracketPlanTool[In, Out any](s *gmcp.Server, name, description string, r
 		case errors.Is(err, bracketplans.ErrInvalid), errors.Is(err, bracketplans.ErrNotFound),
 			errors.Is(err, bracketplans.ErrConflict), errors.Is(err, bracketplans.ErrInactive):
 			return nil, zero, err
+		case !readOnly:
+			// Every writing tool of this family shows its plan in bracket_plan_list.
+			return nil, zero, errors.New("브래킷 계획 요청을 처리하지 못했습니다. 쓰기가 저장됐을 수 있습니다. 재시도 전에 bracket_plan_list로 확인하세요.")
 		default:
 			return nil, zero, errors.New("브래킷 계획 요청을 처리하지 못했습니다.")
 		}

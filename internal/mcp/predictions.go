@@ -151,7 +151,7 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 		}
 		row, err := store.Insert(ctx, p)
 		if err != nil {
-			return nil, nil, predictionStoreError(err)
+			return nil, nil, writeUnsaved(predictionStoreError(err), "chart_prediction_list")
 		}
 		return nil, row, nil
 	})
@@ -167,6 +167,28 @@ func predictionStoreError(err error) error {
 	default:
 		return toolErr(codeStoreUnavailable, "the prediction store did not answer")
 	}
+}
+
+// writeUnsaved adds to a store_unavailable error of a writing tool what the
+// caller needs before it repeats the write: the commit may have landed before
+// the connection broke, and a repeated write stores a second row. readTool names
+// the read tool that shows the row, or "" when none does. Other errors pass
+// through unchanged, and so does the code.
+func writeUnsaved(err error, readTool string) error {
+	const prefix = codeStoreUnavailable + " · "
+	if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		return err
+	}
+	return toolErr(codeStoreUnavailable, strings.TrimPrefix(err.Error(), prefix)+"; "+writeNote(readTool))
+}
+
+// writeNote is the sentence a writing tool adds after its store_unavailable
+// message; readTool is as in writeUnsaved.
+func writeNote(readTool string) string {
+	if readTool == "" {
+		return "the write may have been saved; do not retry blindly"
+	}
+	return "the write may have been saved; check with " + readTool + " before retrying"
 }
 
 type predictionListIn struct {

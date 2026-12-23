@@ -177,7 +177,7 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 		p.Context = snapshot
 		row, err := store.InsertPlan(ctx, p)
 		if err != nil {
-			return nil, nil, predictionStoreError(err)
+			return nil, nil, writeUnsaved(predictionStoreError(err), "trade_plan_list")
 		}
 		return nil, row, nil
 	})

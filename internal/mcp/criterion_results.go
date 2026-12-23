@@ -28,7 +28,7 @@ const criterionResultsDescription = "Read what happened under each version of on
 	"changes lists the rule fields that differ from the version before."
 
 func criterionResultsTool(reader CriterionResultsReader, owner string) tool {
-	return criterionTool("criterion_results", criterionResultsDescription, true,
+	return criterionTool("criterion_results", criterionResultsDescription, true, "",
 		func(ctx context.Context, in criterionResultsIn) (criterionresults.Results, error) {
 			return reader.Read(ctx, criterionresults.Query{Owner: owner, Key: in.Key, Version: in.Version, Period: in.Period})
 		})

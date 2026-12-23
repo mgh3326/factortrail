@@ -362,7 +362,7 @@ func TestQuizToolErrorsAreClosedCodes(t *testing.T) {
 		&predictions.Rejected{Constraint: "quiz_grades_after_reveal"}: "rejected · after_reveal",
 		&predictions.Rejected{Constraint: "quiz_grades_not_revealed"}: "rejected · not_revealed",
 		&predictions.Rejected{Constraint: "quiz_questions_cutoff"}:    "rejected · cutoff",
-		errors.New("connection detail that must not leak"):            "store_unavailable · the quiz store did not answer",
+		errors.New("connection detail that must not leak"):            "store_unavailable · the quiz store did not answer; the write may have been saved; check with quiz_get before retrying",
 	} {
 		store.failure = err
 		tr := s.call(t, "quiz_grade_record", map[string]any{"answer_id": 1, "grader": "claude", "result": "correct"})
