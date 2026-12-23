@@ -48,7 +48,9 @@ func TestExceededExactUsesBarClose(t *testing.T) {
 	}
 }
 
-func krRegularPracticeBars() []chartseries.Bar {
+// krRegularPracticeBars are hourly KRX regular-session bars that stop in the
+// middle of the fifth day; extra candles (high, low, close) continue them.
+func krRegularPracticeBars(extra ...[3]string) []chartseries.Bar {
 	day := time.Date(2026, 1, 5, 9, 0, 0, 0, kst)
 	var candles [][3]string
 	for range 21 {
@@ -64,6 +66,7 @@ func krRegularPracticeBars() []chartseries.Bar {
 		[3]string{"134", "122", "133"},
 		[3]string{"162", "131", "160"},
 	)
+	candles = append(candles, extra...)
 	var bars []chartseries.Bar
 	for i, candle := range candles {
 		at := day.AddDate(0, 0, i/7).Add(time.Duration(i%7) * time.Hour)
@@ -137,6 +140,54 @@ func TestPracticeReplayMatchesLiveKRXAcrossSessions(t *testing.T) {
 	}
 	if !slicesContainsPattern(live.Patterns, patternSpansDays) {
 		t.Fatalf("fixture produced no pattern spanning two trading days: %+v", live.Patterns)
+	}
+}
+
+// The live chart ends a series on the bar that closes its session, so it
+// proposes no provisional pivot there. A replay cut on that bar, with later
+// bars already stored, reads it the same way (hk 10216).
+func TestPracticeReplayMatchesLiveKRXAtSessionClose(t *testing.T) {
+	// The fifth day runs to its close, then a sixth day opens.
+	bars := krRegularPracticeBars(
+		[3]string{"161", "150", "155"},
+		[3]string{"158", "148", "150"},
+		[3]string{"156", "145", "152"},
+		[3]string{"159", "150", "158"},
+	)
+	const sessionClose = 34 // the 15:00 to 15:30 bar of the fifth day
+	for _, tc := range []struct {
+		name        string
+		cut         int
+		provisional int
+	}{
+		{"on the session-closing bar", sessionClose, 0},
+		{"one bar earlier", sessionClose - 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := krPracticeChartHandler(t, bars[:tc.cut+1], bars[tc.cut].End)
+			live := chartJSON(t, request(t, h, http.MethodGet, "/symbol/chart?market=kr&symbol=005930&tf=1h", true, http.StatusOK))
+			h = krPracticeChartHandler(t, bars, bars[len(bars)-1].End)
+			cursor := strconv.FormatInt(bars[tc.cut].At.Unix(), 10)
+			replay := chartJSON(t, request(t, h, http.MethodGet, practiceURL("kr", "005930", "1h", cursor, 0), false, http.StatusOK))
+			if want, got := chartSubsetJSON(t, live.Pivots), chartSubsetJSON(t, replay.Pivots); want != got {
+				t.Fatalf("replay pivots differ from live:\nlive   %s\nreplay %s", want, got)
+			}
+			if want, got := chartSubsetJSON(t, live.Patterns), chartSubsetJSON(t, replay.Patterns); want != got {
+				t.Fatalf("replay patterns differ from live:\nlive   %s\nreplay %s", want, got)
+			}
+			provisional := 0
+			for _, p := range replay.Pivots {
+				if p.Provisional {
+					provisional++
+				}
+			}
+			if provisional != tc.provisional {
+				t.Fatalf("provisional pivots = %d, want %d: %+v", provisional, tc.provisional, replay.Pivots)
+			}
+			if len(live.Pivots) == provisional || len(live.Patterns) == 0 {
+				t.Fatalf("fixture gives no confirmed pivot or pattern to compare: %+v %+v", live.Pivots, live.Patterns)
+			}
+		})
 	}
 }
 

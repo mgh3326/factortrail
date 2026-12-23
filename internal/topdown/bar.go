@@ -33,6 +33,7 @@ type Bar struct {
 	CoverageMissing bool
 	NoTradeGap      bool // the gap since the previous bar is proven trade-free
 	Follows         bool // consecutive with the preceding plotted bar
+	EndsSeries      bool // the bar closes its session; no later bar continues it
 }
 
 // Timeframe is one chart timeframe and the days of bars one read of it covers.
