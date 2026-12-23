@@ -2,7 +2,9 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"math/big"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -475,6 +477,79 @@ func TestContinuationChartOverlayAndCandidatesRoute(t *testing.T) {
 		}
 		if strings.Contains(rows, tc.other) {
 			t.Errorf("%s: filter included %q", tc.kind, tc.other)
+		}
+	}
+}
+
+func TestContinuationDailyBoundariesPassThroughAnchors(t *testing.T) {
+	bars, _, _ := patternFixtures(t)
+	days := []int{1, 2, 3, 4, 7}
+	bars = bars[:len(days)]
+	for i, day := range days {
+		bars[i].At = time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC)
+		bars[i].End = bars[i].At.Add(24 * time.Hour)
+	}
+	point := func(slot int, price int64) chartseries.DiamondPoint {
+		return chartseries.DiamondPoint{At: bars[slot].At, Price: big.NewRat(price, 1)}
+	}
+	levels := &chartseries.ContinuationLevels{
+		Upper: chartseries.DiamondLine{point(2, 129), point(3, 127)},
+		Lower: chartseries.DiamondLine{point(2, 123), point(3, 121)},
+		Up:    true, PoleLength: big.NewRat(30, 1),
+		Entry:  big.NewRat(132, 1),
+		Target: big.NewRat(162, 1), BoundaryStop: big.NewRat(115, 1), MidpointStop: big.NewRat(118, 1),
+	}
+	p := chartseries.Pattern{
+		Kind: chartseries.PatternFlag, Rule: chartseries.PatternRule, State: chartseries.PatBrokenUp,
+		FirstAt: bars[0].At, MiddleAt: bars[1].At, First: big.NewRat(100, 1), Middle: big.NewRat(130, 1),
+		SecondAt: bars[3].At, FormedAt: bars[3].End, BreakAt: bars[4].At, StateAt: bars[4].At,
+		Continuation: levels,
+	}
+	v := &chartView{Market: "kr", Symbol: "005930", TF: "1d"}
+	buildChartData(v, chartInput{bars: bars, patterns: []chartseries.Pattern{p},
+		step: 24 * time.Hour, tf: v.TF, now: bars[4].End})
+	data, err := json.Marshal(v.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d chartData
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	slots := make(map[int64]int, len(d.Bars))
+	for i, bar := range d.Bars {
+		slots[bar.T] = i
+	}
+	for _, edge := range []chartseries.DiamondLine{levels.Upper, levels.Lower} {
+		for _, at := range []time.Time{edge[0].At, edge[1].At, p.BreakAt} {
+			x, want := slots[at.Unix()], ratFloat(edge.PriceAt(at))
+			found := false
+			for _, seg := range d.Patterns[0].Boundaries[1:] {
+				a, b := slots[seg[0].Time], slots[seg[1].Time]
+				if a <= x && x <= b && b > a {
+					value := seg[0].Value + (seg[1].Value-seg[0].Value)*float64(x-a)/float64(b-a)
+					found = found || value == want
+				}
+			}
+			if !found {
+				t.Errorf("slot %d: no boundary passes through %g in %+v", x, want, d.Patterns[0].Boundaries)
+			}
+		}
+	}
+}
+
+func TestAutomaticPatternRewardSkipsNonpositivePrices(t *testing.T) {
+	valid := rrLevels{Side: "long", Entry: "100", Stop: "90", Target: "120"}
+	for _, invalid := range []rrLevels{
+		{Side: "short", Entry: "20", Stop: "30", Target: "-10"},
+		{Side: "long", Entry: "20", Stop: "0", Target: "30"},
+	} {
+		v := &chartView{Market: "binance", Data: &chartData{Patterns: []jPattern{
+			{Kind: chartseries.PatternFlag, rr: valid}, {Kind: chartseries.PatternFlag, rr: invalid},
+		}}}
+		(server{}).prepareRiskReward(httptest.NewRequest("GET", "/symbol/chart", nil), v)
+		if got := v.RiskReward.Pattern; got != valid {
+			t.Errorf("with newest levels %+v, chose %+v, want %+v", invalid, got, valid)
 		}
 	}
 }

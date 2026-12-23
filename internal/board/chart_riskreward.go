@@ -47,7 +47,17 @@ func (s server) prepareRiskReward(r *http.Request, v *chartView) {
 		patternKind, patternSide = chartseries.PatternCup, "long"
 	} else if v.Data != nil {
 		for i := len(v.Data.Patterns) - 1; i >= 0; i-- {
-			if p := v.Data.Patterns[i].rr; p.Entry != "" {
+			p := v.Data.Patterns[i].rr
+			if p.Entry == "" {
+				continue
+			}
+			targets := []string{p.Target}
+			if p.Target2 != "" {
+				targets = append(targets, p.Target2)
+			}
+			if _, reason := riskreward.Calculate(riskreward.Input{
+				Market: v.Market, Side: p.Side, Entry: p.Entry, Stop: p.Stop, Targets: targets,
+			}); reason == "" {
 				rr.Pattern = p
 				patternKind, patternSide = v.Data.Patterns[i].Kind, p.Side
 				break
