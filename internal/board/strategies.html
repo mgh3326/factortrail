@@ -47,11 +47,11 @@
       </table></div>
       {{else}}<p>이 전략으로 발급된 E1 의도가 없습니다.</p>{{end}}
       <h4>최근 신호</h4>
-      <ul>{{if .Activity.Signals}}{{range .Activity.Signals}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}{{else}}<li>표시할 신호가 없습니다. 원천 상태를 확인하세요.</li>{{end}}</ul>
+      <ul>{{if .Activity.Signals}}{{range .Activity.Signals}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}{{if .Activity.SignalsNotice}}<li>{{.Activity.SignalsNotice}}</li>{{end}}{{else if .Activity.SignalsNotice}}<li>{{.Activity.SignalsNotice}}</li>{{else}}<li>표시할 신호가 없습니다.</li>{{end}}</ul>
       <h4>최근 체결</h4>
-      <ul>{{if .Activity.Fills}}{{range .Activity.Fills}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}{{else}}<li>표시할 체결이 없습니다. 원천 상태를 확인하세요.</li>{{end}}</ul>
+      <ul>{{if .Activity.Fills}}{{range .Activity.Fills}}<li>{{.Time}} · {{.Symbol}} · {{.Side}} · 수량 {{.Quantity}} · 가격 {{.Price}} · venue {{.Venue}} · <code>{{.Source}}</code></li>{{end}}{{if .Activity.FillsNotice}}<li>{{.Activity.FillsNotice}}</li>{{end}}{{else if .Activity.FillsNotice}}<li>{{.Activity.FillsNotice}}</li>{{else}}<li>표시할 체결이 없습니다.</li>{{end}}</ul>
       <h4>매수하지 않은 이유</h4>
-      <ul>{{if .Activity.WatchReasons}}{{range .Activity.WatchReasons}}<li>{{.Market}} · {{.Symbol}} · {{.Reason}} · {{.Detail}}</li>{{end}}{{else}}<li>조회된 레벨 플랜 매수 보류 사유가 없습니다.</li>{{end}}</ul>
+      <ul>{{if .Activity.WatchReasons}}{{range .Activity.WatchReasons}}<li>{{.Market}} · {{.Symbol}} · {{.Reason}} · {{.Detail}}</li>{{end}}{{if .Activity.WatchReasonsNotice}}<li>{{.Activity.WatchReasonsNotice}}</li>{{end}}{{else if .Activity.WatchReasonsNotice}}<li>{{.Activity.WatchReasonsNotice}}</li>{{else}}<li>조회된 레벨 플랜 매수 보류 사유가 없습니다.</li>{{end}}</ul>
       <h4>활동 원천 상태</h4>
       <ul>{{if .Activity.Sources}}{{range .Activity.Sources}}<li><code>{{.Name}}</code>: {{.State}}{{if .Reason}} · 사유: <code>{{.Reason}}</code>{{end}}</li>{{end}}{{else}}<li>원천 상태를 제공하지 않았습니다.</li>{{end}}</ul>
     </section>
