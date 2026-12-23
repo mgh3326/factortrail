@@ -1088,3 +1088,27 @@ func TestQuizChartKeepsOutcomeWhenHistoryExhaustsBudget(t *testing.T) {
 		t.Fatalf("got %d outcome bars, want %d", count, want)
 	}
 }
+
+func TestQuizPageShowsEvidenceBeforeHistoryCap(t *testing.T) {
+	detail := revealed(quizAllKinds())
+	cutoff := quizCutoff.Truncate(24 * time.Hour)
+	detail.Question.TF = "1d"
+	detail.Question.CutoffAt, detail.Question.OutcomeUntil = cutoff, cutoff
+	first := cutoff.Add(-quizMaxHistory * 24 * time.Hour)
+	old := first.Add(-24 * time.Hour)
+	detail.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + old.Format(time.RFC3339) + `","label":"오래된 근거"}]}`)
+	src := &quizBarSource{}
+	body := quizPageBody(t, detail, src)
+	chart := quizSeed(t, body)
+	if len(chart.Spots) == 0 || chart.Spots[0].N != 1 || chart.Spots[0].T != old.Unix() {
+		t.Fatalf("old anchor lost its time or number: %+v", chart.Spots)
+	}
+	if !strings.Contains(body, `data-spot="1"`) || !slices.Contains(quizNotes(body), "차트 범위보다 앞선 근거입니다") {
+		t.Error("old anchor lacks its numbered card or chart notice")
+	}
+	for _, query := range src.queries {
+		if query.From.Before(first) {
+			t.Errorf("read before the history cap: %v", query.From)
+		}
+	}
+}

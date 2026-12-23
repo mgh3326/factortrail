@@ -211,14 +211,16 @@ test("numbers on the same place move apart", () => {
   assert.ok(Math.abs(xs[1] - xs[0]) >= 18 && Math.abs(xs[2] - xs[1]) >= 18, String(xs));
 });
 
-test("a zone older than the first bar spans the chart from the left", () => {
-  const {quiz} = run(revealed);
-  const view = {x: () => null, y: (p) => 400 - p, width: 300, height: 400, half: 5};
-  const [zone, ...rest] = quiz.shapesOf([
-    {n: 1, shape: "zone", t: -HOUR, price: "1", high: "2"}, {n: 2, shape: "bar", t: -HOUR},
-  ], revealed.bars, view);
-  assert.equal(zone.left, -5);
-  assert.equal(rest.length, 0);
+test("anchors older than the first bar keep their number and a mark at the left edge", () => {
+  const spots = [
+    {n: 1, shape: "zone", t: -HOUR, price: "95", high: "105"},
+    {n: 2, shape: "bar", t: -HOUR, price: "85"},
+  ];
+  const page = run({...revealed, spots});
+  const ops = paint(page.made);
+  assert.ok(has(ops, "strokeRect", -10, 190, 310, 20), "zone reaches the left edge");
+  assert.ok(has(ops, "moveTo", 10, 225), "bar mark stands at the left edge");
+  assert.ok(page.axis.children.some((tag) => tag.textContent === "1") && number(ops, 2), "both marks retain their number");
 });
 
 test("the newest bars show at first, and back to the earliest spot after the reveal", () => {

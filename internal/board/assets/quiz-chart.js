@@ -39,11 +39,12 @@
     return best;
   }
 
-  // spotX is where a spot stands, or null when it has no place on the data. A
-  // zone or line that starts before the first bar spans the whole chart.
+  // A mark before the first slot stays at the left edge. A zone or line
+  // starting there still spans the whole chart.
+  const beforeChart = (spot, bars) => spot.t < bars[0]?.t;
   function spotX(spot, bars, view) {
-    const x = view.x(spot.t);
-    return x == null && spot.shape !== 'bar' && bars.length && spot.t < bars[0].t ? 0 : x;
+    if (beforeChart(spot, bars)) return spot.shape === 'bar' ? view.half : 0;
+    return view.x(spot.t);
   }
 
   // shapesOf places every spot on the screen. view gives the chart's
@@ -80,7 +81,7 @@
         shape.price = price;
         badge = { x, y: shape.y + (shape.above ? -14 : 14) };
       }
-      if (spot.price && !spot.marked) badge = null;
+      if (spot.price && !spot.marked && !(spot.shape === 'bar' && beforeChart(spot, bars))) badge = null;
       if (badge && badge.x < -BADGE && spot.shape === 'bar') badge = null; // panned away
       if (badge) {
         badge.x = Math.min(Math.max(badge.x, BADGE + 1), view.width - BADGE - 1);
@@ -554,7 +555,7 @@
       const mine = priceLines(matching(data.mine || []), true);
       const live = priceLines(root.quizLivePlan ? [root.quizLivePlan] : []);
       const stops = (root.quizOtherStops || []).map(({seq, price}) => ({name: seq + '번 손절', price, color: c.up, mine: true}));
-      const evidence = activeSpots().filter((s) => s.price && spotX(s, data.bars, at) != null).map((s) => ({
+      const evidence = activeSpots().filter((s) => s.price && !(s.shape === 'bar' && beforeChart(s, data.bars)) && spotX(s, data.bars, at) != null).map((s) => ({
         name: String(s.n), price: s.price, color: spotColor(s, c), evidence: true, dim: selected != null && selected !== s.n,
       }));
       const rows = [];

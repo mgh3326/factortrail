@@ -341,8 +341,12 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		after, afterFailed = readQuizSlots(ctx, s.quizBars, r.Series, step, cut, r.Until)
 	}
 	slots, failed := readQuizSlots(ctx, s.quizBars, r.Series, step, from, cut)
-	for more := 0; more < 3 && !failed && quizTraded(slots) < quizMinBars; more++ {
+	historyLimit := cut.Add(-quizMaxHistory * step)
+	for more := 0; more < 3 && !failed && from.After(historyLimit) && quizTraded(slots) < quizMinBars; more++ {
 		earlier := from.Add(-time.Duration(quizBaseHistory(view.TF)) * step)
+		if earlier.Before(historyLimit) {
+			earlier = historyLimit
+		}
 		older, olderFailed := readQuizSlots(ctx, s.quizBars, r.Series, step, earlier, from)
 		slots, from, failed = append(older, slots...), earlier, olderFailed
 	}
@@ -384,6 +388,9 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			notes = append(notes, "문제 시점 뒤 저장 봉이 아직 없습니다.")
 		}
 		chart.Spots = quizSpots(view.Items, step)
+		if slices.ContainsFunc(chart.Spots, func(spot quizSpot) bool { return spot.T < slots[0].T }) {
+			notes = append(notes, "차트 범위보다 앞선 근거입니다")
+		}
 		chart.Plans = quizPlans(view.Items, slots, before)
 		for _, form := range quizForms(view.Items) {
 			if form.Kind == predictions.QuizPlan && form.Saved {
