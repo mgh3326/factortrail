@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -565,10 +564,7 @@ window.addEventListener('load', async () => {
 `
 
 func TestJournalLiveRiskPreviewInBrowser(t *testing.T) {
-	chrome := os.Getenv("BOARD_TEST_CHROME")
-	if chrome == "" {
-		t.Skip("set BOARD_TEST_CHROME to a headless browser command that dumps the DOM")
-	}
+	chrome := testBrowser(t)
 	mem := newMemJournal()
 	h := journalHandlerFor(t, mem)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -611,10 +607,7 @@ func TestJournalLiveRiskPreviewInBrowser(t *testing.T) {
 }
 
 func TestJournalSetupAnalysisAtPhoneWidth(t *testing.T) {
-	chrome := os.Getenv("BOARD_TEST_CHROME")
-	if chrome == "" {
-		t.Skip("set BOARD_TEST_CHROME to a headless browser command that dumps the DOM")
-	}
+	chrome := testBrowser(t)
 	var entries []predictions.TradeJournalEntry
 	for i := range 5 {
 		entries = append(entries, handlerJournalEntry(int64(i+1), "SYNTH"))

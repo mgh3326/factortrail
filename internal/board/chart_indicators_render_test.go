@@ -5,7 +5,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -165,10 +164,7 @@ const MODE = window.__probeMode || 'one';
 `
 
 func TestChartIndicatorRendererGuides(t *testing.T) {
-	chrome := os.Getenv("BOARD_TEST_CHROME")
-	if chrome == "" {
-		t.Skip("set BOARD_TEST_CHROME to a headless browser command that dumps the DOM")
-	}
+	chrome := testBrowser(t)
 	now := time.Date(2026, 12, 19, 12, 30, 0, 0, time.UTC)
 	baseStart := now.Truncate(time.Hour).Add(-80 * time.Hour)
 	initialBars := renderChartBars(baseStart, 0)

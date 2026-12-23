@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -45,10 +44,7 @@ func TestBinanceChartDrawsSpotKlines(t *testing.T) {
 	}
 
 	t.Run("browser", func(t *testing.T) {
-		chrome := os.Getenv("BOARD_TEST_CHROME")
-		if chrome == "" {
-			t.Skip("set BOARD_TEST_CHROME to a headless browser command that dumps the DOM")
-		}
+		chrome := testBrowser(t)
 
 		h, _ := binanceGapFixture(t)
 
