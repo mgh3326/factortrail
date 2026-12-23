@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/topdown"
 )
 
@@ -159,4 +160,137 @@ func htmlLinkQuery(t *testing.T, link string) url.Values {
 		t.Fatal(err)
 	}
 	return u.Query()
+}
+
+func TestPracticePreviousOpensFallbackVenueCandle(t *testing.T) {
+	now := time.Date(2026, 7, 6, 16, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	days := topdown.MarketDays("us", "1h")
+	start, _ := chartDateWindow(now, days)
+	olderStart := start.AddDate(0, 0, -days)
+	target := olderStart.Add(time.Hour)
+	current := now.Add(-time.Hour)
+	src := practiceChartSource{
+		replayStockBar(olderStart.Add(-time.Hour), "NASD", "9"),
+		replayStockBar(target, "NYSE", "10"),
+		replayStockBar(current, "NASD", "11"),
+	}
+	h, err := New(&fixture{}, WithChart(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := request(t, h, http.MethodGet, practiceURL("us", "XYZ", "1h", "", 0), false, http.StatusOK)
+	link := practicePageLink(t, page, "이전 봉")
+	prev := chartJSON(t, request(t, h, http.MethodGet, link, false, http.StatusOK))
+	if prev.LastT != target.Unix() || htmlLinkQuery(t, link).Get("venue") != "NYSE" {
+		t.Fatalf("previous link %s landed at %d, want NYSE at %d", link, prev.LastT, target.Unix())
+	}
+}
+
+type practiceBinanceReads struct {
+	indicatorBinanceSource
+	pages int
+}
+
+func (s *practiceBinanceReads) ClosedUntil(ctx context.Context, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	s.pages++
+	return s.indicatorBinanceSource.ClosedUntil(ctx, symbol, tf, cutoff, count)
+}
+
+func (s *practiceBinanceReads) ClosedRange(ctx context.Context, symbol, tf string, from, to time.Time) ([]binancepublic.Kline, error) {
+	s.pages++
+	return s.indicatorBinanceSource.ClosedRange(ctx, symbol, tf, from, to)
+}
+
+func TestPracticeBinanceBackwardPageBudget(t *testing.T) {
+	now := time.Date(2026, 7, 6, 16, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	src := &practiceBinanceReads{}
+	h, err := New(&fixture{}, WithBinance(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := practiceURL("binance", "BTCUSDT", "15m", "", 0) +
+		"&jump=" + url.QueryEscape(now.In(kst).Format(practiceDateTime))
+	page := request(t, h, http.MethodGet, link, false, http.StatusOK)
+	requireText(t, page, "이 시간단위에는 선택한 시점 이전에 마감한 봉이 없습니다.")
+	const initialPages = 3
+	if got := src.pages - initialPages; got != 12 {
+		t.Fatalf("made %d extra page reads, want 12", got)
+	}
+}
+
+func TestPracticeBinancePreviousPrecedesFirstDisplayedCandle(t *testing.T) {
+	now := time.Date(2026, 7, 6, 16, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+	count := topdown.BinanceCount("1h", topdown.MarketDays("binance", "1h"))
+	first := now.Add(-time.Duration(count+8) * time.Hour)
+	before := first.Add(-time.Hour)
+	bar := func(at time.Time) binancepublic.Kline {
+		return binancepublic.Kline{Open: at, Close: at.Add(time.Hour), O: "100", H: "102", L: "98", C: "101"}
+	}
+	src := indicatorBinanceSource{klines: []binancepublic.Kline{bar(before), bar(first), bar(first.Add(time.Hour))}}
+	for i := count - 2; i > 0; i-- {
+		src.klines = append(src.klines, bar(now.Add(-time.Duration(i)*time.Hour)))
+	}
+	h, err := New(&fixture{}, WithBinance(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := request(t, h, http.MethodGet, practiceURL("binance", "BTCUSDT", "1h", strconv.FormatInt(first.Unix(), 10), 0), false, http.StatusOK)
+	link := practicePageLink(t, page, "이전 봉")
+	if got := htmlLinkQuery(t, link).Get("cursor"); got != strconv.FormatInt(before.Unix(), 10) {
+		t.Fatalf("previous cursor %s, want %d before the first displayed candle", got, before.Unix())
+	}
+}
+
+func TestPracticeWritesRequireTheRenderedVenueAndCursor(t *testing.T) {
+	at := time.Date(2026, 7, 6, 13, 30, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return at.Add(3 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	for _, tc := range []struct {
+		name   string
+		source practiceChartSource
+	}{
+		{"venue", practiceChartSource{replayStockBar(at, "NYSE", "12")}},
+		{"cursor", practiceChartSource{replayStockBar(at.Add(-time.Hour), "NASD", "12")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := &structureMemory{}
+			raw, err := New(&fixture{}, WithChart(tc.source), WithChartPractice(mem))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := withOperator(raw, "op@example.com")
+			cursor := strconv.FormatInt(at.Unix(), 10)
+			plan := strings.Replace(practiceURL("us", "XYZ", "1h", cursor, 0), "/symbol/chart?", "/symbol/chart/practice?", 1)
+			structure := structureSaveURL("us", "XYZ", "1h", cursor, cursor)
+			forms := []struct {
+				name, action string
+				values       url.Values
+			}{
+				{"plan", plan, url.Values{
+					"kind": {"order_block"}, "direction": {"bull"}, "top": {"12"}, "bottom": {"11"},
+					"stop": {"10"}, "target": {"20"}, "rr_entry": {"11"}, "rr_stop": {"10"}, "rr_target": {"20"}, "deadline": {"5"},
+				}},
+				{"structure", structure, url.Values{"state": {"kept"}}},
+			}
+			for _, f := range forms {
+				t.Run(f.name, func(t *testing.T) {
+					r := httptest.NewRequest(http.MethodPost, f.action+"&venue=NASD", strings.NewReader(f.values.Encode()))
+					r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+					r.Header.Set("Origin", "http://"+r.Host)
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, r)
+					if rec.Code != http.StatusConflict || len(mem.rows) != 0 || len(mem.structureRows) != 0 {
+						t.Fatalf("status = %d, saved plans = %d, saved structure rows = %d", rec.Code, len(mem.rows), len(mem.structureRows))
+					}
+					requireText(t, rec.Body.String(), "다시 여세요")
+				})
+			}
+		})
+	}
 }

@@ -142,6 +142,11 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 		v = unread
 		in = s.practiceInputUntil(ctx, &v, now, practiceEarlier(at.Add(span/2), now))
 	}
+	pinnedSave := save && market == "us" && q.Get("venue") != ""
+	if pinnedSave && v.Err == "" && (q.Get("venue") != in.venue || len(in.bars) == 0) {
+		http.Error(w, practiceReloadCandle, http.StatusConflict)
+		return
+	}
 	v.Practice.Venue = in.venue
 	if len(in.bars) == 0 {
 		if v.Err == "" {
@@ -172,6 +177,10 @@ func (s server) chartStructurePractice(w http.ResponseWriter, r *http.Request, m
 		}
 	}
 	cursor := in.bars[index]
+	if pinnedSave && practiceBarTime(cursor) != q.Get("cursor") {
+		http.Error(w, practiceReloadCandle, http.StatusConflict)
+		return
+	}
 	if q.Get("start") != "" {
 		sessionAt = cursor.At
 	} else if q.Get("session") != "" {

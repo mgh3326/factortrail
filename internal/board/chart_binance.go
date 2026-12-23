@@ -39,7 +39,15 @@ func (s server) binanceProductBars(ctx context.Context, view *chartView, reader 
 		}
 		return chartInput{}, false
 	}
-	klines, err := binanceChartWindow(ctx, reader, symbol, tf, now, displayCount)
+	var klines []binancepublic.Kline
+	var err error
+	if view.practiceSearch {
+		// Backward navigation needs only the newest closed candle. The caller
+		// discards it if it opens before the window being searched.
+		klines, err = reader.ClosedUntil(ctx, symbol, tf, now, 1)
+	} else {
+		klines, err = binanceChartWindow(ctx, reader, symbol, tf, now, displayCount)
+	}
 	if err != nil {
 		if product == "futures" {
 			view.Err = "바이낸스 USD-M 선물 봉을 불러오지 못했습니다"
