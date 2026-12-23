@@ -53,6 +53,8 @@ commands:
   migrate   apply pending factortrail schema migrations (needs ` + config.EnvPredictionsPostgresDSN + `)
   zone-record
             record the zone rule's new candidates and outcomes once (--dry-run)
+  quiz-prefill
+            퀴즈 차트에 필요한 과거 봉을 채우고 결과를 출력 (--dry-run)
   preflight verify the runtime PostgreSQL login can read mock data
   version   print the build revision
 `
@@ -84,6 +86,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return migrate(ctx, args[1:], getenv, stdout, stderr)
 	case "zone-record":
 		return zoneRecord(ctx, args[1:], getenv, stdout, stderr)
+	case "quiz-prefill":
+		return quizPrefill(ctx, args[1:], getenv, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
