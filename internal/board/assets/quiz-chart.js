@@ -294,6 +294,7 @@
   function edgeSlots(top, bottom) {
     const columns = [];
     const rows = Math.max(1, Math.floor((bottom - top + 1) / LABEL_ROW) + 1);
+    // In-range labels take the closest baseline between their price neighbors.
     const takeInRange = (line) => {
       for (let column = 0; ; column++) {
         const taken = (columns[column] ??= []);
@@ -441,6 +442,22 @@
     }
   }
 
+  function keepWholeDates(chart) {
+    // Lightweight Charts 4.2.3 caches formatted ticks by time and has no
+    // option to hide partially visible text. Filter the time axis's base
+    // canvas at draw time, using its current font and width in CSS pixels.
+    const canvas = chart.chartElement?.().querySelector('tr:last-child > td:nth-child(2) canvas');
+    const ctx = canvas?.getContext('2d');
+    if (!ctx) return;
+    const fillText = ctx.fillText;
+    ctx.fillText = function (text, x, y) {
+      const {actualBoundingBoxLeft, actualBoundingBoxRight} = this.measureText(text);
+      if (x - actualBoundingBoxLeft >= 0 && x + actualBoundingBoxRight <= canvas.clientWidth) {
+        fillText.call(this, text, x, y);
+      }
+    };
+  }
+
   function init(root) {
     const LW = window.LightweightCharts;
     const holder = root.querySelector('.quiz-chart-canvas');
@@ -493,6 +510,7 @@
       // On a phone a vertical swipe stays the page's; a pinch zooms the chart.
       ...(phone ? { handleScroll: { horzTouchDrag: true, vertTouchDrag: false } } : {}),
     });
+    keepWholeDates(chart);
     // The visible candles define the range, with 3.5% of their span on each side.
     const autoscale = (original) => {
       const info = original();
