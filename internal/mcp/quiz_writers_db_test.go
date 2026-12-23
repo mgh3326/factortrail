@@ -3,14 +3,19 @@ package mcp
 import (
 	"context"
 	"crypto/rand"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/board"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -134,6 +139,19 @@ func TestQuizArchiveToolsAgainstStore(t *testing.T) {
 	for _, tr := range []string{list.text(), s.call(t, "quiz_get", map[string]any{"question_id": old.ID}).text()} {
 		if strings.Contains(tr, secret) || strings.Contains(tr, "answer_key") || strings.Contains(tr, `"note"`) {
 			t.Fatalf("blind archive output leaked private fields: %s", tr)
+		}
+	}
+	h, err := board.New(nil, board.WithQuiz(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/quiz?tab=archived", "/quiz/" + strconv.FormatInt(old.ID, 10)} {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{Email: "operator@example.com"}))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), secret) {
+			t.Fatalf("blind archive page %s: status=%d leaked private field=%v", path, w.Code, strings.Contains(w.Body.String(), secret))
 		}
 	}
 	decode[quizArchiveOut](t, s.call(t, "quiz_archive", map[string]any{

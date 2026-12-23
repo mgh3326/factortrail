@@ -4,8 +4,9 @@ import (
 	"context"
 
 	"github.com/google/jsonschema-go/jsonschema"
-	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
 type quizArchiveIn struct {
