@@ -95,6 +95,58 @@ jobs:
             exit 1
           fi
 
+  # The board tests that need a real browser skip without one, so they run here
+  # with the runner's own Chrome, and a skip or a missing test fails the job.
+  board-browser:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    env:
+      BOARD_TEST_BROWSER_REQUIRED: "1"
+      # TestBrowserTestsAreSelectedByCI keeps this list equal to the callers of testBrowser.
+      BOARD_BROWSER_TESTS: TestBinanceChartDrawsSpotKlines TestChartIndicatorRendererGuides TestTopDownPracticeAtPhoneWidth TestJournalLiveRiskPreviewInBrowser TestJournalSetupAnalysisAtPhoneWidth
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: go test (browser)
+        run: |
+          set -euo pipefail
+          google-chrome --version
+          # Headless Chrome keeps a window at least 500px wide. For a narrower
+          # --window-size, show the page fullscreen on a screen of that size.
+          cat > "$RUNNER_TEMP/chrome" <<'EOF'
+          #!/usr/bin/env bash
+          extra=()
+          for arg in "$@"; do
+            if [[ $arg =~ ^--window-size=([0-9]+),([0-9]+)$ ]] && ((BASH_REMATCH[1] < 500)); then
+              extra=("--screen-info={${BASH_REMATCH[1]}x${BASH_REMATCH[2]}}" --start-fullscreen)
+            fi
+          done
+          exec google-chrome "${extra[@]}" "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/chrome"
+          export BOARD_TEST_CHROME="$RUNNER_TEMP/chrome"
+          log="$RUNNER_TEMP/board-browser.log"
+          go test -count=1 -v -run "^(${BOARD_BROWSER_TESTS// /|})\$" ./internal/board/ 2>&1 | tee "$log"
+          if grep -e '--- SKIP' "$log"; then
+            echo "a browser test was skipped" >&2
+            exit 1
+          fi
+          for name in $BOARD_BROWSER_TESTS; do
+            if ! grep -q "^--- PASS: $name " "$log"; then
+              echo "$name did not run and pass" >&2
+              exit 1
+            fi
+          done
+
   secrets:
     runs-on: ubuntu-latest
     permissions:
