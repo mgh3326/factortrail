@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"time"
 
@@ -353,29 +354,61 @@ func restore(c Candidate, hours []zonev1.Bar) (zonev1.Zone, error) {
 	return zonev1.Restore(at, prices[0], prices[1], prices[2], formed[0].High)
 }
 
-// resolve returns the outcome as the first run that could see it records it:
-// it asks at each closed hour after the confirmation and takes the first final
-// answer. A late run therefore records what an hourly run would have. Missing
-// minutes are final only when the zone's life has ended.
+// resolve returns the outcome as the first run that could see it records it: the
+// first final answer over the closed hours after the confirmation. A late run
+// therefore records what an hourly run would have. Missing minutes are final
+// only when the zone's life has ended.
 func resolve(z zonev1.Zone, hours, minutes []zonev1.Bar, asOf int64) (Outcome, bool, error) {
 	plan := z.Plan()
 	end := plan.ConfirmedAt + zonev1.LifeSeconds
-	for cut := plan.ConfirmedAt + hourSecond; cut <= min(asOf, end); cut += hourSecond {
+	limit := min(asOf, end)
+	if limit <= plan.ConfirmedAt {
+		return Outcome{}, false, nil
+	}
+	ask := func(cut int64) (zonev1.Touch, zonev1.Outcome, bool, error) {
 		touch, err := z.Values(between(hours, plan.ConfirmedAt, cut))
 		if err != nil {
-			return Outcome{}, false, err
+			return touch, zonev1.Outcome{}, false, err
 		}
 		result, err := z.Resolve(touch, between(minutes, plan.ConfirmedAt, cut), cut)
+		final := result.State == zonev1.Closed || result.State == zonev1.Unfilled ||
+			result.State == zonev1.GapMinutes && cut == end
+		return touch, result, final, err
+	}
+	touch, result, final, err := ask(limit)
+	if err != nil {
+		return Outcome{}, false, err
+	}
+	own := between(minutes, plan.ConfirmedAt, limit)
+	reached := slices.IndexFunc(own, func(b zonev1.Bar) bool { return b.Low.Cmp(plan.Top) <= 0 })
+	// The answer at the limit holds for every earlier hour when no minute
+	// reached the zone, or the hours show the touch no later than the minutes:
+	// the target is then the same at every hour that has a fill.
+	if reached < 0 || touch.TouchOpen != nil && *touch.TouchOpen <= own[reached].At {
+		if !final {
+			return Outcome{}, false, nil
+		}
+		cut := end
+		if result.State == zonev1.Closed {
+			cut = hourAfter(result.Exits[len(result.Exits)-1].At)
+		}
+		return outcome(plan, touch, result, cut), true, nil
+	}
+	// An hour is missing: the target moves from hour to hour, so ask each.
+	for cut := hourAfter(own[reached].At); cut <= limit; cut += hourSecond {
+		touch, result, final, err := ask(cut)
 		if err != nil {
 			return Outcome{}, false, err
 		}
-		if result.State == zonev1.Closed || result.State == zonev1.Unfilled ||
-			result.State == zonev1.GapMinutes && cut == end {
+		if final {
 			return outcome(plan, touch, result, cut), true, nil
 		}
 	}
 	return Outcome{}, false, nil
 }
+
+// hourAfter is the close of the hour that holds at.
+func hourAfter(at int64) int64 { return at - at%hourSecond + hourSecond }
 
 func outcome(plan zonev1.Plan, touch zonev1.Touch, result zonev1.Outcome, asOf int64) Outcome {
 	o := Outcome{
