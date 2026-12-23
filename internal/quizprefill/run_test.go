@@ -411,17 +411,107 @@ func TestCancelDuringFillPreventsVerificationAndRetry(t *testing.T) {
 	}
 }
 
-func TestStoredCheckIgnoresFormingAndCountsAbsentClosedBars(t *testing.T) {
-	q := chartapi.Query{From: cutoff.Add(-5 * time.Minute), To: cutoff, Interval: chartapi.Interval1m}
-	now := cutoff.Add(-time.Minute)
-	resp := chartapi.Response{Bars: []chartapi.BarStatus{
-		{Time: q.From, Status: chartapi.StatusConfirmed},
-		{Time: q.From, Status: chartapi.StatusConfirmed},
-		{Time: q.From.Add(time.Minute), Status: chartapi.StatusNoTrade},
-		{Time: q.From.Add(3 * time.Minute), Status: chartapi.StatusForming},
-		{Time: now, Status: chartapi.StatusNotCollected},
-	}}
-	if missing := missingClosed(q, resp, now); missing != 1 {
-		t.Fatalf("missing = %d, want 1", missing)
+// formingLast answers a window complete but for its newest slot, still forming.
+func formingLast(q chartapi.Query) chartapi.Response {
+	resp := bars(q, 0)
+	resp.Bars[len(resp.Bars)-1].Status = chartapi.StatusForming
+	return resp
+}
+
+// A stored row that was never closed stays forming. Fillwire counts it as held,
+// so it answers the filling request with none and leaves the row as it is.
+func TestStaleFormingGapIsFilledAndCountsUnstored(t *testing.T) {
+	for _, state := range []chartapi.FillState{chartapi.FillNone, chartapi.FillOK} {
+		t.Run(string(state), func(t *testing.T) {
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				if q.To != cutoff {
+					return bars(q, 0), nil
+				}
+				if !q.NoFill {
+					return chartapi.Response{Fill: state, WriteMode: "write"}, nil
+				}
+				return formingLast(q), nil
+			})
+			r := f.run(t, context.Background(), options)
+			s := r.Series[0]
+			if r.Failed() || r.Stopped != "" || s.Filled != 1 || s.Unstored != 1 || s.Stored != s.Windows-1 || f.progress != 1 {
+				t.Fatalf("report = %+v, progress = %d", r, f.progress)
+			}
+			dry := options
+			dry.DryRun = true
+			if r := f.run(t, context.Background(), dry); *r.Series[0].ToFill != 1 {
+				t.Fatalf("dry run = %+v", r)
+			}
+		})
+	}
+}
+
+func TestJustEndedSlotInsideSettleMarginIsNotAskedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		now     time.Time
+		filling int
+	}{
+		{"inside the margin", cutoff.Add(time.Second), 0},
+		{"past the deadline", cutoff.Add(2 * time.Second), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				if q.To != cutoff {
+					return bars(q, 0), nil
+				}
+				if !q.NoFill {
+					return chartapi.Response{Fill: chartapi.FillOK, WriteMode: "write"}, nil
+				}
+				return formingLast(q), nil
+			})
+			f.runner.Now = func() time.Time { return tc.now }
+			r := f.run(t, context.Background(), options)
+			s := r.Series[0]
+			if s.Filled != tc.filling || s.Unstored != tc.filling || s.Stored != s.Windows-tc.filling || f.progress != tc.filling {
+				t.Fatalf("report = %+v, progress = %d", r, f.progress)
+			}
+		})
+	}
+}
+
+func TestMissingCountsOnlyPastSettledSlots(t *testing.T) {
+	midnight := cutoff.Truncate(24 * time.Hour)
+	const C, N, F = chartapi.StatusConfirmed, chartapi.StatusNoTrade, chartapi.StatusForming
+	for _, tc := range []struct {
+		name     string
+		interval chartapi.Interval
+		now      time.Time
+		// statuses of the slots before midnight, oldest first; "" is absent.
+		slots []chartapi.Status
+		want  int
+	}{
+		{"confirmed and no_trade are present", chartapi.Interval1m, midnight.Add(time.Hour), []chartapi.Status{C, N, C}, 0},
+		{"stale forming is missing", chartapi.Interval1m, midnight.Add(time.Hour), []chartapi.Status{C, F, C}, 1},
+		{"absent is missing", chartapi.Interval1m, midnight.Add(time.Hour), []chartapi.Status{C, "", N}, 1},
+		{"just ended forming is not expected", chartapi.Interval1m, midnight.Add(time.Second), []chartapi.Status{C, C, F}, 0},
+		{"just ended bar does not offset a gap", chartapi.Interval1m, midnight.Add(time.Second), []chartapi.Status{C, "", C}, 1},
+		{"deadline reached", chartapi.Interval1m, midnight.Add(2 * time.Second), []chartapi.Status{C, C, F}, 1},
+		{"day is final at its close", chartapi.Interval1d, midnight, []chartapi.Status{C, C, F}, 1},
+		{"day still open", chartapi.Interval1d, midnight.Add(-time.Second), []chartapi.Status{C, C, F}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := time.Minute
+			if tc.interval == chartapi.Interval1d {
+				step = 24 * time.Hour
+			}
+			q := chartapi.Query{From: midnight.Add(-time.Duration(len(tc.slots)) * step), To: midnight, Interval: tc.interval}
+			var resp chartapi.Response
+			for i, status := range tc.slots {
+				if status != "" {
+					at := q.From.Add(time.Duration(i) * step)
+					// A bar sent twice counts once.
+					resp.Bars = append(resp.Bars, chartapi.BarStatus{Time: at, Status: status}, chartapi.BarStatus{Time: at, Status: status})
+				}
+			}
+			if missing := missingClosed(q, resp, tc.now); missing != tc.want {
+				t.Fatalf("missing = %d, want %d", missing, tc.want)
+			}
+		})
 	}
 }

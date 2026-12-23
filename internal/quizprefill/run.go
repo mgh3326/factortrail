@@ -205,7 +205,8 @@ func (r Runner) attempt(ctx context.Context, opts Options, q chartapi.Query, s *
 		return windowFilled
 	case filled.Continuing || filled.Fill == chartapi.FillPartial:
 		return windowUnfinished
-	case filled.Fill == chartapi.FillOK:
+	case filled.Fill == chartapi.FillOK || filled.Fill == chartapi.FillNone:
+		// None: fillwire holds a row for every slot, a never closed one too.
 		s.Unstored += missing
 		return windowFilled
 	default:
@@ -228,14 +229,17 @@ func fillFailed(resp chartapi.Response) bool {
 	return resp.WriteError
 }
 
+// missingClosed counts the slots of q that are past their settlement deadline
+// and not stored as final. A newer slot counts on neither side.
 func missingClosed(q chartapi.Query, resp chartapi.Response, now time.Time) int {
 	step := time.Minute
 	if q.Interval == chartapi.Interval1d {
 		step = 24 * time.Hour
 	}
 	end := q.To
-	if closed := now.UTC().Truncate(step); closed.Before(end) {
-		end = closed
+	// The slot opened at t is settled once t+FinalAfterOpen has passed.
+	if settled := now.UTC().Add(-chartapi.FinalAfterOpen(q.Interval)).Truncate(step).Add(step); settled.Before(end) {
+		end = settled
 	}
 	if !end.After(q.From) {
 		return 0
@@ -247,8 +251,7 @@ func missingClosed(q chartapi.Query, resp chartapi.Response, now time.Time) int 
 			continue
 		}
 		switch b.Status {
-		case chartapi.StatusConfirmed, chartapi.StatusNoTrade, chartapi.StatusForming:
-			// The API can still call a freshly ended minute forming.
+		case chartapi.StatusConfirmed, chartapi.StatusNoTrade:
 			present[at] = struct{}{}
 		}
 	}
