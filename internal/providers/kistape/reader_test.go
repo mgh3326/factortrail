@@ -462,3 +462,124 @@ func TestRunPollsOnlyInsideSession(t *testing.T) {
 		t.Fatal("open session never polled Redis")
 	}
 }
+
+func resyncLineAt(t *testing.T, received time.Time, venue, session string) []byte {
+	t.Helper()
+	line, err := json.Marshal(lineRecord{
+		Kind:       "resync",
+		ReceivedAt: received,
+		Session:    session,
+		Market:     "kr",
+		Venue:      venue,
+		Symbol:     "005930",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
+}
+
+func TestReaderOlderResyncKeepsQuoteIdentity(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-5*time.Second))}),
+			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: resyncLineAt(t, now.Add(-10*time.Second), VenueNXT, "mock")}),
+		},
+		read: map[string][]any{},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	quote, ok := reader.Quote("005930")
+	if !ok {
+		t.Fatal("missing symbol")
+	}
+	if quote.Kind != KindBook || quote.Venue != VenueKRX || quote.Session != "live" || quote.Source != Source {
+		t.Errorf("older resync overwrote identity: kind=%q venue=%q session=%q source=%q", quote.Kind, quote.Venue, quote.Session, quote.Source)
+	}
+	if quote.Price != 195000 || quote.Freshness != FreshnessFresh {
+		t.Errorf("older resync changed the quote: price=%d freshness=%q", quote.Price, quote.Freshness)
+	}
+}
+
+func TestReaderNewerResyncResetsQuote(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr":  streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-10*time.Second))}),
+			"kis-trade:kr": streamReply(Entry{ID: "1-1", Record: resyncLineAt(t, now.Add(-5*time.Second), VenueNXT, "mock")}),
+		},
+		read: map[string][]any{},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	quote, ok := reader.Quote("005930")
+	if !ok {
+		t.Fatal("missing symbol")
+	}
+	if quote.Kind != KindResync || quote.Venue != VenueNXT || quote.Session != "mock" {
+		t.Errorf("newer resync did not apply identity: kind=%q venue=%q session=%q", quote.Kind, quote.Venue, quote.Session)
+	}
+	if quote.Freshness != FreshnessStale {
+		t.Errorf("newer resync freshness = %q, want stale", quote.Freshness)
+	}
+}
+
+func TestReaderResyncAtSameTimeChangesNothing(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	at := now.Add(-10 * time.Second)
+	source := &fakeSource{
+		ranged: map[string][]any{
+			"kis-book:kr": streamReply(Entry{ID: "1-0", Record: resyncLineAt(t, at, VenueKRX, "live")}),
+		},
+		read: map[string][]any{
+			"kis-book:kr": readReply("kis-book:kr", Entry{ID: "2-0", Record: resyncLineAt(t, at, VenueNXT, "mock")}),
+		},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	quote, ok := reader.Quote("005930")
+	if !ok {
+		t.Fatal("missing symbol")
+	}
+	if quote.Venue != VenueKRX || quote.Session != "live" {
+		t.Errorf("resync at the same time replaced identity: venue=%q session=%q", quote.Venue, quote.Session)
+	}
+}
+
+func TestReaderFirstReadMalformedNewestEntryAdvancesCursor(t *testing.T) {
+	now := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	// The newest entry of the reverse range has no record field; the others
+	// are valid.
+	malformed := []any{[]byte("2-0"), []any{[]byte("other"), []byte("x")}}
+	reply := append([]any{malformed}, streamReply(Entry{ID: "1-0", Record: bookLineAt(t, now.Add(-20*time.Second))})...)
+	source := &fakeSource{
+		ranged: map[string][]any{"kis-book:kr": reply},
+		read:   map[string][]any{},
+	}
+	reader := newTestReader(t, source, now)
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatalf("malformed newest entry aborted the first read: %v", err)
+	}
+	if reader.Skipped() != 1 {
+		t.Errorf("skipped = %d, want 1", reader.Skipped())
+	}
+	if quote, ok := reader.Quote("005930"); !ok || quote.Price != 195000 {
+		t.Errorf("entries after the malformed newest one were not applied: %+v", quote)
+	}
+	if err := reader.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := source.after["kis-book:kr"]; got != "2-0" {
+		t.Errorf("next cursor = %q, want 2-0 (the malformed newest id)", got)
+	}
+}

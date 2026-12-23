@@ -242,10 +242,14 @@ func (r *Reader) applyQuote(quote Quote) {
 		r.symbols[quote.Symbol] = state
 	}
 	if quote.Kind == KindResync {
-		if quote.FirstReceivedAt.After(state.resyncAt) {
-			state.resyncAt = quote.FirstReceivedAt
-			state.firstReceived = time.Time{}
+		// A resync moves the epoch and the identity only when it is newer than
+		// the last resync and not older than the last applied frame. Streams
+		// are read one after another, so an older resync can arrive late.
+		if !quote.FirstReceivedAt.After(state.resyncAt) || quote.FirstReceivedAt.Before(state.lastData()) {
+			return
 		}
+		state.resyncAt = quote.FirstReceivedAt
+		state.firstReceived = time.Time{}
 		state.quote.Symbol = quote.Symbol
 		state.quote.Market = quote.Market
 		state.quote.Venue = quote.Venue

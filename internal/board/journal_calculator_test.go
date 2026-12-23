@@ -249,6 +249,7 @@ func TestJournalSplitZeroQuantityTargetSide(t *testing.T) {
 		{"long target above lowest entry", "1", longLevels, false, "4500002", quantityErr},
 		{"short target below highest entry", "50000000", shortLevels, false, "4500001", quantityErr},
 		{"short target at highest entry", "50000000", shortLevels, true, "4500002", directionErr},
+		{"short filled-only target at highest filled entry", "50000000", shortLevels, true, "4500001", directionErr},
 		{"short target above highest entry", "50000000", shortLevels, false, "4500003", directionErr},
 		{"long filled-only bound excludes lower unfilled entry", "1", lowUnfilled, true, "4500001.5", directionErr},
 		{"long all entries bound includes lower unfilled entry", "1", lowUnfilled, false, "4500001.5", quantityErr},

@@ -220,3 +220,43 @@ func TestPriceBasisSwingStoredDailyIsNeverCalledAClose(t *testing.T) {
 	requireText(t, row.Conditions[0], "2026-12-04 저장 일봉 값(KRX 공식 미확인) 190900 · 출처 kr_candles_1d")
 	rejectText(t, row.Conditions[0], "종가")
 }
+
+func TestPriceBasisUSDayMarketMinuteSession(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want string
+	}{
+		// Winter offset (EST).
+		{"Sunday 20:00 opens the Monday day market", time.Date(2026, 12, 20, 20, 0, 0, 0, etLoc), "미국 데이"},
+		{"Monday 03:59 is the Monday day market", time.Date(2026, 12, 21, 3, 59, 0, 0, etLoc), "미국 데이"},
+		{"Thursday 23:00 is the Friday day market", time.Date(2026, 12, 17, 23, 0, 0, 0, etLoc), "미국 데이"},
+		{"Friday 03:59 is the Friday day market", time.Date(2026, 12, 18, 3, 59, 0, 0, etLoc), "미국 데이"},
+		{"Friday 20:00 leads into the weekend", time.Date(2026, 12, 18, 20, 0, 0, 0, etLoc), "세션 미확인"},
+		{"Saturday 12:00 is the weekend", time.Date(2026, 12, 19, 12, 0, 0, 0, etLoc), "세션 미확인"},
+		{"Sunday 19:59 is still the weekend", time.Date(2026, 12, 20, 19, 59, 0, 0, etLoc), "세션 미확인"},
+		{"weekday 04:00 is pre-market", time.Date(2026, 12, 21, 4, 0, 0, 0, etLoc), "미국 프리"},
+		{"weekday 09:30 is regular", time.Date(2026, 12, 21, 9, 30, 0, 0, etLoc), "장중(미국 정규장)"},
+		{"weekday 16:00 is after-hours", time.Date(2026, 12, 21, 16, 0, 0, 0, etLoc), "미국 애프터"},
+		{"weekday 19:59 is after-hours", time.Date(2026, 12, 21, 19, 59, 0, 0, etLoc), "미국 애프터"},
+		// Summer offset (EDT).
+		{"summer Sunday 20:00 opens the Monday day market", time.Date(2026, 6, 21, 20, 0, 0, 0, etLoc), "미국 데이"},
+		{"summer Friday 20:00 leads into the weekend", time.Date(2026, 6, 26, 20, 0, 0, 0, etLoc), "세션 미확인"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := minuteSessionName("us", "NASD", tc.at); got != tc.want {
+				t.Errorf("minuteSessionName(us, %s) = %q, want %q", tc.at.In(etLoc), got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPriceBasisOrderPreviewUSDayMarketQuote(t *testing.T) {
+	// 21:00 ET on Thursday belongs to the Friday day market.
+	page := newOrderPreviewPage(at.OrderPreview{
+		Plan:  at.PlanSummary{Market: "us_day"},
+		Quote: &at.StoredQuote{Price: "324.61", Venue: "NASD", Source: "KIS", BarStart: "2026-12-03T21:00:00-05:00"},
+	})
+	requireText(t, page.Quote, "거래일 2026-12-04 · 미국 데이 · NASD · KIS")
+	rejectText(t, page.Quote, "세션 미확인")
+}
