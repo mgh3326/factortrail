@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -33,7 +34,7 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 						Answer: json.RawMessage(`{"entry":"103","stop":"96","tp1":"123","tp2":"138","decision":"enter"}`),
 					}}
 				}
-				h, err := New(&fixture{}, WithQuiz(store), WithQuizBars(&quizBarSource{}))
+				h, err := New(&fixture{}, WithQuiz(store), WithQuizBars(quizBrowserBars{}))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -41,6 +42,26 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Use plausible OHLC ranges so the evidence and key prices are visible
+// together in the real browser.
+type quizBrowserBars struct{}
+
+func (quizBrowserBars) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+	var out chartapi.Response
+	for at := q.From; at.Before(q.To); at = at.Add(time.Minute) {
+		hour := int(at.Unix() / 3600)
+		level := 95 + hour%17
+		open, close := level, level+2
+		if hour%3 == 0 {
+			open, close = close, open
+		}
+		out.Bars = append(out.Bars, chartapi.BarStatus{Time: at, Status: chartapi.StatusConfirmed, Bar: &chartapi.Bar{
+			Open: strconv.Itoa(open), Close: strconv.Itoa(close), Low: strconv.Itoa(level - 1), High: strconv.Itoa(level + 3), Volume: "1",
+		}})
+	}
+	return out, nil
 }
 
 func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, height int, probe string) {
@@ -209,6 +230,14 @@ layout();
 expect(all('.quiz-item').length === 7, 'items ' + all('.quiz-item').length);
 expect(all('.quiz-axis-tag').some((el) => el.classList.contains('quiz-axis-mine') && el.textContent.startsWith('내 진입')), 'no saved answer line');
 expect(!one('.quiz-mark-bar'), 'revealed mark button');
+const axis = one('.quiz-axis-labels').getBoundingClientRect();
+const tags = all('.quiz-axis-tag').map((tag) => tag.getBoundingClientRect());
+for (const [i, box] of tags.entries()) {
+  expect(box.top >= axis.top, 'revealed tag above the price axis');
+  expect(!tags.slice(i + 1).some((other) =>
+    box.left < other.right && other.left < box.right && box.top < other.bottom && other.top < box.bottom
+  ), 'revealed tags overlap');
+}
 const canvas = one('.quiz-chart-canvas');
 const defined = canvas.getBoundingClientRect();
 for (const type of ['pointerdown', 'pointerup']) {

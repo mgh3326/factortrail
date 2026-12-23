@@ -30,7 +30,8 @@ class Element {
   append(...children) {
     for (const child of children) { child.parentElement = this; this.children.push(child); }
   }
-  getBoundingClientRect() { return {height: this.offsetHeight}; }
+  get classList() { return {add: (name) => { this.className += " " + name; }}; }
+  getBoundingClientRect() { return {height: this.offsetHeight, width: 20}; }
   replaceChildren(...children) { this.children = []; this.append(...children); }
   dispatchEvent(event) { return this.fire(event.type); }
   remove() {

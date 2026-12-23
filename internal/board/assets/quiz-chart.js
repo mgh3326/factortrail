@@ -312,28 +312,59 @@
     axis.style.width = Math.max(0, width - at.width) + 'px';
     axis.replaceChildren();
     rows.sort((a, b) => a.coord - b.coord);
-    const tags = rows.map((row) => {
+    const makeTag = (row) => {
       const tag = document.createElement('span');
-      tag.className = 'quiz-axis-tag' + (row.mine ? ' quiz-axis-mine' : '');
+      tag.className = 'quiz-axis-tag';
+      if (row.mine) tag.classList.add('quiz-axis-mine');
       tag.style.setProperty('--label-color', row.color);
       if (row.dim) tag.style.opacity = DIM;
-      const price = row.evidence ? '' : group(String(row.price).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'));
       if (row.edge) tag.dataset.edge = row.edge;
-      tag.textContent = row.name + (price ? ' ' + price : '');
+      const price = group(String(row.price).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'));
+      tag.textContent = row.evidence ? row.name : row.name + ' ' + price;
       axis.append(tag);
       return tag;
+    };
+    const prices = rows.filter((row) => !row.evidence).map((row) => {
+      const tag = makeTag(row);
+      const {height, width} = tag.getBoundingClientRect();
+      return {tag, coord: row.coord, height: Math.ceil(height), width};
     });
-    const heights = tags.map((tag) => Math.ceil(tag.getBoundingClientRect().height));
     let bottom = 0;
-    const tops = rows.map(({coord}, i) => {
-      const top = Math.max(bottom, coord - heights[i] / 2);
-      bottom = top + heights[i];
-      return top;
-    });
+    for (const label of prices) {
+      label.top = Math.max(bottom, label.coord - label.height / 2);
+      bottom = label.top + label.height;
+    }
     bottom = at.height;
-    for (let i = tags.length - 1; i >= 0; i--) {
-      bottom = Math.min(tops[i], bottom - heights[i]);
-      tags[i].style.top = bottom + 'px';
+    for (const label of [...prices].reverse()) {
+      bottom = Math.min(label.top, bottom - label.height);
+      label.top = Math.max(0, bottom);
+      label.tag.style.top = label.top + 'px';
+    }
+
+    // Evidence numbers use the left of the axis. At a shared price the
+    // number and price label can sit side by side without moving either.
+    const occupied = [];
+    const axisWidth = width - at.width;
+    for (const row of rows.filter((row) => row.evidence).sort((a, b) => Number(a.dim) - Number(b.dim))) {
+      const tag = makeTag(row);
+      tag.classList.add('quiz-axis-evidence');
+      const {height, width} = tag.getBoundingClientRect();
+      const limit = Math.floor(at.height - height);
+      const desired = Math.min(limit, Math.max(0, Math.round(row.coord - height / 2)));
+      const obstacles = [...occupied, ...prices.filter((label) => label.width + width + 2 > axisWidth)];
+      const fits = (top) => top >= 0 && top <= limit &&
+        obstacles.every((label) => top + height <= label.top || top >= label.top + label.height);
+      let top;
+      for (let offset = 0; offset <= limit && top === undefined; offset++) {
+        if (fits(desired + offset)) top = desired + offset;
+        else if (fits(desired - offset)) top = desired - offset;
+      }
+      if (top === undefined) {
+        tag.remove();
+      } else {
+        tag.style.top = top + 'px';
+        occupied.push({top, height});
+      }
     }
   }
 

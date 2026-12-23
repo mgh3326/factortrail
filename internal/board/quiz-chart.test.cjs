@@ -79,7 +79,11 @@ function run(data, {phone = false} = {}) {
   runInNewContext(script, {
     window,
     document: {readyState: "complete", querySelectorAll: () => [root], addEventListener() {},
-      createElement: () => ({dataset: {}, getBoundingClientRect: () => ({height: 15}), style: {setProperty() {}}})},
+      createElement: () => {
+        const tag = {dataset: {}, getBoundingClientRect: () => ({height: 15, width: 20}), style: {setProperty() {}}};
+        tag.classList = {add: (name) => { tag.className += " " + name; }};
+        return tag;
+      }},
     getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   const tap = (x, y, to = [x, y], primary = true) => {
@@ -140,7 +144,7 @@ test("a revealed plan retains its boxes and puts price names on the axis", () =>
   for (const label of ["진입 100", "손절 95", "1차 110", "2차 115", "내 진입 101"]) assert.ok(labels.includes(label), label);
   const mine = page.axis.children.find((tag) => tag.textContent === "내 진입 101");
   assert.match(mine.className, /quiz-axis-mine/);
-  const ys = page.axis.children.map((tag) => parseFloat(tag.style.top));
+  const ys = page.axis.children.filter((tag) => tag.textContent.includes(" ")).map((tag) => parseFloat(tag.style.top));
   assert.ok(ys.every((y, i) => i === 0 || y >= ys[i - 1] + 15), String(ys));
 });
 
