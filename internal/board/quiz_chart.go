@@ -145,14 +145,19 @@ func quizHistory(tf string, step time.Duration, end, earliest time.Time) int {
 	return min(n, quizMaxHistory)
 }
 
+// quizSourceStep is the timeframe the chart API reads for one quiz slot.
+func quizSourceStep(step time.Duration) time.Duration {
+	if step == 12*time.Hour {
+		return 4 * time.Hour
+	}
+	return step
+}
+
 // readQuizSlots answers every bar slot of [from, end) from the chart API, and
 // whether a read failed. A 12h bar is folded from its three 4h bars, as
 // chart_bars_until's writers read them.
 func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, from, end time.Time) ([]jBar, bool) {
-	sourceStep := step
-	if step == 12*time.Hour {
-		sourceStep = 4 * time.Hour
-	}
+	sourceStep := quizSourceStep(step)
 	var (
 		mu      sync.Mutex
 		answers = map[time.Time]chartapi.Answer{}
@@ -243,61 +248,51 @@ func quizTraded(slots []jBar) int {
 	return n
 }
 
-// quizChartFor builds the chart of one question and the notes under it, from the
-// question as the operator may see it. The chart is nil when there is no bar to
-// draw.
-func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now time.Time) (*quizChart, []string) {
+// QuizChartRange describes the page's initial history and optional outcome reads.
+// The history is [From, Cutoff) and the outcome is [Cutoff, Until) when Until
+// is later. Extra reads for sparse history are decided by the page.
+type QuizChartRange struct {
+	Series              chartapi.Series
+	From, Cutoff, Until time.Time
+	SourceStep          time.Duration
+
+	step        time.Duration
+	earliest    time.Time
+	afterCapped bool
+}
+
+func QuizChartRangeFor(view predictions.QuizView, now time.Time) (QuizChartRange, bool) {
 	step, ok := predictions.QuizTimeframes[view.TF]
 	sym, symErr := predictionscore.ParseSymbol(view.Symbol)
-	if s.quizBars == nil {
-		return nil, []string{"저장 봉 조회가 설정되지 않아 차트가 없습니다."}
-	}
 	series, routeErr := chartapi.Route(sym.Exchange, sym.Ticker)
 	if !ok || symErr != nil || routeErr != nil {
-		return nil, []string{"이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다."}
+		return QuizChartRange{}, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, quizReadBudget)
-	defer cancel()
 
 	// Only bars closed by the cutoff are read before the reveal.
 	cut := view.CutoffAt.UTC().Truncate(step)
 	if t := now.UTC().Truncate(step); t.Before(cut) {
 		cut = t
 	}
-	revealed := view.RevealedAt != nil
-	var earliestAnchor, earliestFocus time.Time
-	if revealed {
-		earliestAnchor = quizEarliestAnchor(view.Items)
+	r := QuizChartRange{Series: series, Cutoff: cut, Until: cut, SourceStep: quizSourceStep(step), step: step}
+	if view.RevealedAt != nil {
+		r.earliest = quizEarliestAnchor(view.Items)
 	}
-	items := make([]quizChartItem, 0, len(view.Items))
+	var earliestFocus time.Time
 	for _, item := range view.Items {
-		out := quizChartItem{Seq: item.Seq}
 		if f := item.Focus; f != nil {
 			first := f.From.Truncate(step)
 			if earliestFocus.IsZero() || first.Before(earliestFocus) {
 				earliestFocus = first
 			}
-			out.Focus = &quizChartFocus{First: first.Unix(),
-				Last: f.Until.Add(-time.Nanosecond).Truncate(step).Unix(), Prices: f.ReferencePrices}
 		}
-		items = append(items, out)
 	}
-	earliest := earliestAnchor
-	if !earliestFocus.IsZero() && (earliest.IsZero() || earliestFocus.Before(earliest)) {
-		earliest = earliestFocus
+	if !earliestFocus.IsZero() && (r.earliest.IsZero() || earliestFocus.Before(r.earliest)) {
+		r.earliest = earliestFocus
 	}
-	history := quizHistory(view.TF, step, cut, earliest)
-	from := cut.Add(-time.Duration(history) * step)
-	slots, failed := readQuizSlots(ctx, s.quizBars, series, step, from, cut)
-	for more := 0; more < 3 && !failed && quizTraded(slots) < quizMinBars; more++ {
-		earlier := from.Add(-time.Duration(quizBaseHistory(view.TF)) * step)
-		older, olderFailed := readQuizSlots(ctx, s.quizBars, series, step, earlier, from)
-		slots, from, failed = append(older, slots...), earlier, olderFailed
-	}
-	before := len(slots)
-
-	var notes []string
-	if revealed {
+	history := quizHistory(view.TF, step, cut, r.earliest)
+	r.From = cut.Add(-time.Duration(history) * step)
+	if view.RevealedAt != nil {
 		until := view.OutcomeUntil.UTC()
 		if now.Before(until) {
 			until = now.UTC()
@@ -305,12 +300,55 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		until = until.Truncate(step)
 		if limit := cut.Add(quizMaxAfter * step); until.After(limit) {
 			until = limit
-			notes = append(notes, "문제 시점 뒤 봉은 "+strconv.Itoa(quizMaxAfter)+"개까지만 표시합니다.")
+			r.afterCapped = true
 		}
 		if until.After(cut) {
-			after, afterFailed := readQuizSlots(ctx, s.quizBars, series, step, cut, until)
-			slots, failed = append(slots, after...), failed || afterFailed
+			r.Until = until
 		}
+	}
+	return r, true
+}
+
+// quizChartFor builds the chart of one question and the notes under it, from the
+// question as the operator may see it. The chart is nil when there is no bar to
+// draw.
+func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now time.Time) (*quizChart, []string) {
+	if s.quizBars == nil {
+		return nil, []string{"저장 봉 조회가 설정되지 않아 차트가 없습니다."}
+	}
+	ctx, cancel := context.WithTimeout(ctx, quizReadBudget)
+	defer cancel()
+	r, ok := QuizChartRangeFor(view, now)
+	if !ok {
+		return nil, []string{"이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다."}
+	}
+
+	step, cut, from, earliest := r.step, r.Cutoff, r.From, r.earliest
+	revealed := view.RevealedAt != nil
+	items := make([]quizChartItem, 0, len(view.Items))
+	for _, item := range view.Items {
+		out := quizChartItem{Seq: item.Seq}
+		if f := item.Focus; f != nil {
+			out.Focus = &quizChartFocus{First: f.From.Truncate(step).Unix(),
+				Last: f.Until.Add(-time.Nanosecond).Truncate(step).Unix(), Prices: f.ReferencePrices}
+		}
+		items = append(items, out)
+	}
+	slots, failed := readQuizSlots(ctx, s.quizBars, r.Series, step, from, cut)
+	for more := 0; more < 3 && !failed && quizTraded(slots) < quizMinBars; more++ {
+		earlier := from.Add(-time.Duration(quizBaseHistory(view.TF)) * step)
+		older, olderFailed := readQuizSlots(ctx, s.quizBars, r.Series, step, earlier, from)
+		slots, from, failed = append(older, slots...), earlier, olderFailed
+	}
+	before := len(slots)
+
+	var notes []string
+	if r.afterCapped {
+		notes = append(notes, "문제 시점 뒤 봉은 "+strconv.Itoa(quizMaxAfter)+"개까지만 표시합니다.")
+	}
+	if r.Until.After(cut) {
+		after, afterFailed := readQuizSlots(ctx, s.quizBars, r.Series, step, cut, r.Until)
+		slots, failed = append(slots, after...), failed || afterFailed
 	}
 
 	// Keep slots before the first stored bar only as far back as a focus or anchor needs them.
