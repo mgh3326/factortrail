@@ -290,25 +290,40 @@
     ctx.restore();
   }
 
-  // edgeSlots gives the labels at the pane's edges their baselines: from first
-  // by step in a column of rows, and in the next column where a row is taken or
-  // the column is full. Both edges share the columns, so their labels do not
-  // meet.
-  function edgeSlots(rows) {
-    const columns = []; // the baselines taken in each, from the pane's right
+  // Reference prices share columns of baselines, starting at the right.
+  function edgeSlots(top, bottom) {
+    const columns = [];
+    const rows = Math.max(1, Math.floor((bottom - top + 1) / LABEL_ROW) + 1);
+    // In-range labels take the closest baseline between their price neighbors.
+    const takeInRange = (line) => {
+      for (let column = 0; ; column++) {
+        const taken = (columns[column] ??= []);
+        let first = top;
+        let last = bottom;
+        for (const other of taken) {
+          if (other.line <= line) first = Math.max(first, other.y + LABEL_ROW);
+          else last = Math.min(last, other.y - LABEL_ROW);
+        }
+        if (first <= last) {
+          const y = Math.max(first, Math.min(last, line - 4));
+          taken.push({line, y});
+          return {column, y};
+        }
+      }
+    };
     const take = (first, step) => {
       for (let at = 0; ; at++) {
         const taken = (columns[at] ??= []);
         for (let row = 0; row < rows; row++) {
           const y = first + step * row;
-          if (taken.every((other) => Math.abs(other - y) >= LABEL_ROW - 1)) { // a line of text is 14 px
-            taken.push(y);
+          if (taken.every((other) => Math.abs(other.y - y) >= LABEL_ROW - 1)) { // a line of text is 14 px
+            taken.push({y});
             return {column: at, y};
           }
         }
       }
     };
-    return {take, count: () => columns.length};
+    return {takeInRange, take, count: () => columns.length};
   }
 
   // paintFocus shades an item's public bars and draws its reference prices;
@@ -331,28 +346,31 @@
     const far = (p) => Math.abs(p.y - view.height / 2);
     const prices = (focus.prices || []).map((price) => ({price, y: view.y(Number(price))}))
       .filter((p) => p.y != null).sort((a, b) => far(b) - far(a));
-    // A column of edge labels holds the rows that fit between top and the
-    // pane's bottom.
-    const slots = edgeSlots(Math.max(1, Math.floor((view.height - top - 16) / LABEL_ROW) + 1));
+    const first = top + 13;
+    const last = view.height - 4;
+    const slots = edgeSlots(first, last);
+    const labels = [];
     const edge = [];
     for (const {price, y} of prices) {
       // A price outside the shown range stays at that edge, with an arrow.
-      const arrow = y < 0 ? '↑ ' : y >= view.height ? '↓ ' : '';
+      const arrow = y < 0 ? '↑ ' : y > view.height ? '↓ ' : '';
       const line = arrow ? Math.max(0.5, Math.min(view.height - 0.5, y)) : y;
       const text = arrow + '기준가 ' + group(price);
       ctx.beginPath();
       ctx.moveTo(0, line);
       ctx.lineTo(view.width, line);
       ctx.stroke();
-      if (y < 0) edge.push({text, ...slots.take(top + 13, LABEL_ROW)});
-      else if (arrow) edge.push({text, ...slots.take(view.height - 4, -LABEL_ROW)});
-      else ctx.fillText(text, view.width - 4, y - 4);
+      if (arrow) edge.push({text, above: y < 0});
+      else if (first <= last) labels.push({text, ...slots.takeInRange(y)});
+    }
+    for (const {text, above} of edge) {
+      labels.push({text, ...slots.take(above ? first : last, above ? LABEL_ROW : -LABEL_ROW)});
     }
     // More than one column shares the pane's width; a longer label is squeezed.
     const columns = slots.count();
-    const widest = Math.max(0, ...edge.map((label) => ctx.measureText?.(label.text)?.width || label.text.length * 12));
+    const widest = Math.max(0, ...labels.map((label) => ctx.measureText?.(label.text)?.width || label.text.length * 12));
     const wide = Math.min(widest, (view.width - 8 - COLUMN_GAP * (columns - 1)) / columns);
-    for (const {text, column, y} of edge) {
+    for (const {text, column, y} of labels) {
       const x = view.width - 4 - column * (wide + COLUMN_GAP);
       if (columns > 1) ctx.fillText(text, x, y, wide);
       else ctx.fillText(text, x, y);
@@ -424,6 +442,22 @@
     }
   }
 
+  function keepWholeDates(chart) {
+    // Lightweight Charts 4.2.3 caches formatted ticks by time and has no
+    // option to hide partially visible text. Filter the time axis's base
+    // canvas at draw time, using its current font and width in CSS pixels.
+    const canvas = chart.chartElement?.().querySelector('tr:last-child > td:nth-child(2) canvas');
+    const ctx = canvas?.getContext('2d');
+    if (!ctx) return;
+    const fillText = ctx.fillText;
+    ctx.fillText = function (text, x, y) {
+      const {actualBoundingBoxLeft, actualBoundingBoxRight} = this.measureText(text);
+      if (x - actualBoundingBoxLeft >= 0 && x + actualBoundingBoxRight <= canvas.clientWidth) {
+        fillText.call(this, text, x, y);
+      }
+    };
+  }
+
   function init(root) {
     const LW = window.LightweightCharts;
     const holder = root.querySelector('.quiz-chart-canvas');
@@ -476,6 +510,7 @@
       // On a phone a vertical swipe stays the page's; a pinch zooms the chart.
       ...(phone ? { handleScroll: { horzTouchDrag: true, vertTouchDrag: false } } : {}),
     });
+    keepWholeDates(chart);
     // The visible candles define the range, with 3.5% of their span on each side.
     const autoscale = (original) => {
       const info = original();

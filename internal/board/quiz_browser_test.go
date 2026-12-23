@@ -24,10 +24,16 @@ import (
 // phone chart folded over many reference prices (hk 10100).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
-	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1440, 900}} {
-		probes := map[string]string{"before": quizProbeBefore, "after": quizProbeAfter, "press": quizProbePress}
+	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1280, 900}, {1440, 900}} {
+		probes := map[string]string{}
+		if size.width != 1280 { // the date regression uses a separate desktop width
+			probes = map[string]string{"before": quizProbeBefore, "after": quizProbeAfter, "press": quizProbePress}
+		}
 		if size.width < 600 { // only a phone folds the chart
 			probes["folded"] = quizProbeFolded
+		}
+		if size.width == 390 || size.width == 1280 {
+			probes["dates"] = quizProbeDates
 		}
 		for name, probe := range probes {
 			t.Run(strconv.Itoa(size.width)+"/"+name, func(t *testing.T) {
@@ -115,6 +121,9 @@ func (quizBrowserBars) Bars(_ context.Context, q chartapi.Query) (chartapi.Respo
 func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, height int, probe string) {
 	t.Helper()
 	script := quizBrowserProbe + "\nconst WIDTH = " + strconv.Itoa(width) + ";\nasync function probe() {" + probe + "}"
+	if probe == quizProbeDates {
+		script += quizProbeDatesSetup
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(auth.WithIdentity(r.Context(), quizOperator))
 		switch r.URL.Path {
@@ -435,5 +444,78 @@ for (const [seq, arrow] of [['1', '↑'], ['2', '↓']]) {
       expect(!(a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom), a.text + ' covers ' + b.text);
     }
   }
+}
+`
+
+// Capture the quiz chart and its series so the probe can compare against the
+// same chart rendered with the library alone.
+const quizProbeDatesSetup = `
+let quizChart, quizCandles;
+const datesDrawn = new Map();
+const fillDate = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...max) {
+  if (/^\d\d-\d\d \d\d:\d\d$/.test(text) && this.textAlign === 'center') {
+    const {actualBoundingBoxLeft, actualBoundingBoxRight} = this.measureText(text);
+    const list = datesDrawn.get(this.canvas) || [];
+    list.push({text, x, left: x - actualBoundingBoxLeft, right: x + actualBoundingBoxRight});
+    datesDrawn.set(this.canvas, list);
+  }
+  return fillDate.call(this, text, x, y, ...max);
+};
+Object.defineProperty(window, 'LightweightCharts', {
+  configurable: true,
+  set(library) {
+    const value = {...library, createChart(holder, options) {
+      quizChart = library.createChart(holder, options);
+      const add = quizChart.addCandlestickSeries.bind(quizChart);
+      quizChart.addCandlestickSeries = (options) => (quizCandles = add(options));
+      return quizChart;
+    }};
+    Object.defineProperty(window, 'LightweightCharts', {value, configurable: true});
+  },
+});
+`
+
+const quizProbeDates = `
+expect(innerWidth === WIDTH, 'width is ' + innerWidth);
+expect(quizCandles, 'quiz candlesticks not captured');
+const comparison = document.createElement('div');
+comparison.style.position = 'fixed';
+comparison.style.right = '100%';
+document.body.append(comparison);
+const nativeChart = LightweightCharts.createChartEx(comparison,
+  new (LightweightCharts.defaultHorzScaleBehavior())(), quizChart.options());
+nativeChart.addCandlestickSeries(quizCandles.options()).setData(quizCandles.data());
+
+const datesIn = (chart) => [...datesDrawn.entries()].filter(([canvas]) => chart.chartElement().contains(canvas))
+  .flatMap(([, dates]) => dates);
+const scale = quizChart.timeScale();
+const {from, to} = scale.getVisibleLogicalRange();
+const width = scale.width();
+async function drawRange(range) {
+  datesDrawn.clear();
+  for (const chart of [quizChart, nativeChart]) chart.timeScale().setVisibleLogicalRange(range);
+  await renderedTag(one('.quiz-axis-labels'), () => true, 'time axis');
+}
+await drawRange({from: from - 1, to: to - 1});
+const initial = datesIn(nativeChart).sort((a, b) => a.x - b.x);
+expect(initial.length > 0, 'comparison chart has no dates');
+
+for (const [edge, tick, x] of [['left', initial[0], 8], ['right', initial.at(-1), width - 8]]) {
+  const shift = (tick.x - x) / nativeChart.timeScale().options().barSpacing - 1;
+  await drawRange({from: from + shift, to: to + shift});
+  const original = datesIn(nativeChart);
+  const drawn = datesIn(quizChart);
+  expect(nativeChart.timeScale().width() === width, 'comparison chart has a different pane width');
+  const fits = (date) => date.left >= 0 && date.right <= width;
+  expect(original.some((date) => edge === 'left' ? date.left < 0 : date.right > width),
+    'comparison chart has no date crossing the ' + edge + ' edge at pane width ' + width);
+  const expected = original.filter(fits);
+  expect(expected.length > 0, 'comparison chart has no fitting dates near the ' + edge + ' edge');
+  expect(drawn.every(fits), 'date crosses the pane edge at width ' + width + ': ' +
+    JSON.stringify(drawn.filter((date) => !fits(date))));
+  const unique = (dates) => [...new Set(dates.map(({text, x}) => text + '@' + x))].sort().join(',');
+  expect(unique(drawn) === unique(expected), 'fitting dates changed near the ' + edge + ' edge' +
+    ': ' + unique(drawn) + ' vs ' + unique(expected));
 }
 `
