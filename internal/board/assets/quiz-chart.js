@@ -183,9 +183,10 @@
 
   // placeLabel finds room for a label beside its number, on its row or a near
   // one, that covers no number and no other label. It takes that room.
-  function placeLabel(badge, wanted, pane, taken) {
+  function placeLabel(badge, labels, pane, taken) {
     const sides = badge.x < pane.width / 2 ? [1, -1] : [-1, 1];
     for (const row of [0, 1, -1, 2, -2, 3, -3]) {
+      const {text, wanted} = labels[row === 0 ? 0 : 1];
       for (const side of sides) {
         const x = badge.x + side * (BADGE + 4);
         const room = side > 0 ? pane.width - x - 4 : x - 4;
@@ -196,7 +197,7 @@
         if (box.top < 0 || box.bottom > pane.height) continue;
         if (taken.some((o) => box.left < o.right && o.left < box.right && box.top < o.bottom && o.top < box.bottom)) continue;
         taken.push(box);
-        return { x, y, width: room, align: side > 0 ? 'left' : 'right', moved: row !== 0 };
+        return { text, x, y, width, align: side > 0 ? 'left' : 'right' };
       }
     }
     return null; // no room: the card under the chart still says it
@@ -214,19 +215,20 @@
       if (!label) continue;
       ctx.save();
       ctx.font = 'bold ' + pane.font;
-      const wanted = ctx.measureText?.(label)?.width || label.length * 12;
-      const at = placeLabel(s.badge, wanted, pane, taken);
+      // A label off its number's row names the number.
+      const variants = [label, s.n + '. ' + label].map((text) => ({
+        text, wanted: ctx.measureText?.(text)?.width || text.length * 12,
+      }));
+      const at = placeLabel(s.badge, variants, pane, taken);
       if (at) {
-        // A label off its number's row names the number.
-        const text = at.moved ? s.n + '. ' + label : label;
         ctx.globalAlpha = selected == null || s.n === selected ? 1 : DIM;
         ctx.textAlign = at.align;
         ctx.textBaseline = 'middle';
         ctx.strokeStyle = c.panel;
         ctx.lineWidth = 3;
         ctx.fillStyle = c.ink;
-        ctx.strokeText(text, at.x, at.y + 0.5, Math.max(1, at.width));
-        ctx.fillText(text, at.x, at.y + 0.5, Math.max(1, at.width));
+        ctx.strokeText(at.text, at.x, at.y + 0.5, at.width);
+        ctx.fillText(at.text, at.x, at.y + 0.5, at.width);
       }
       ctx.restore();
     }

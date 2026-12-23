@@ -520,3 +520,26 @@ test("eight reference prices at an edge all stay inside the folded phone pane", 
     }
   }
 });
+
+test("a moved evidence label reserves space for its number prefix", () => {
+  const candles = bars(8);
+  candles[4].l = "75";
+  const spots = [
+    {n: 1, item: 1, shape: "bar", t: HOUR, label: "abc"},
+    {n: 2, item: 1, shape: "bar", t: 3 * HOUR, label: ""},
+    {n: 3, item: 1, shape: "bar", t: 4 * HOUR, label: ""},
+  ];
+  const page = run({tf: "1h", bars: candles, spots, items: [{seq: 1}]});
+  page.buttons[0].click();
+  const ops = paint(page.made, {measure: (text) => text.length * 11});
+  const {numbers, labels} = boxes(ops);
+  const moved = labels.find((label) => label.name === "1. abc");
+  assert.ok(moved, "label moves to another row and names its number");
+  for (const number of numbers) {
+    assert.ok(!covers(moved, number), "the prefixed label covers " + number.name);
+  }
+  for (const op of ["strokeText", "fillText"]) {
+    const {args} = ops.find((entry) => entry.op === op && entry.args[0] === moved.name);
+    assert.equal(args[3], moved.name.length * 11, op + " must use the reserved width");
+  }
+});
