@@ -175,6 +175,10 @@ func (r Runner) attempt(ctx context.Context, opts Options, q chartapi.Query, s *
 		return windowFailed
 	}
 	if missingClosed(q, probe, r.Now()) == 0 {
+		// Stored means complete before this run asked for anything.
+		if *attempted {
+			return windowFilled
+		}
 		return windowStored
 	}
 	if opts.DryRun {
@@ -196,14 +200,19 @@ func (r Runner) attempt(ctx context.Context, opts Options, q chartapi.Query, s *
 	}
 	q.NoFill = true
 	stored, err := r.read(ctx, q)
-	if fillErr != nil || err != nil || fillFailed(filled) || fillFailed(stored) {
+	if fillErr != nil || err != nil || filled.WriteError || stored.WriteError {
 		return windowFailed
 	}
 	missing := missingClosed(q, stored, r.Now())
 	switch {
 	case missing == 0:
 		return windowFilled
-	case filled.Continuing || filled.Fill == chartapi.FillPartial:
+	case filled.Continuing:
+		// Still running, also when the request gave up waiting (timeout).
+		return windowUnfinished
+	case fillFailed(filled) || fillFailed(stored):
+		return windowFailed
+	case filled.Fill == chartapi.FillPartial:
 		return windowUnfinished
 	case filled.Fill == chartapi.FillOK || filled.Fill == chartapi.FillNone:
 		// None: fillwire holds a row for every slot, a never closed one too.

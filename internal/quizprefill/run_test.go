@@ -299,6 +299,8 @@ func TestUnstoredAndUnfinishedWindows(t *testing.T) {
 		{"ok with no-trade minutes still not collected", chartapi.Response{Fill: chartapi.FillOK, Inserted: 1}, 2, 0},
 		{"partial", chartapi.Response{Fill: chartapi.FillPartial, Inserted: 1}, 0, 1},
 		{"continuing", chartapi.Response{Fill: chartapi.FillOK, Continuing: true, Inserted: 1}, 0, 1},
+		{"timeout while still running", chartapi.Response{Fill: chartapi.FillTimeout, Continuing: true, Inserted: 1}, 0, 1},
+		{"rate limited but still queued", chartapi.Response{Fill: chartapi.FillRateLimited, Continuing: true, Inserted: 1}, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := true
@@ -334,7 +336,8 @@ func TestRetriesFailureStatesAndErrors(t *testing.T) {
 	}{
 		{"rate_limited", chartapi.Response{Fill: chartapi.FillRateLimited}, nil},
 		{"busy", chartapi.Response{Fill: chartapi.FillBusy}, nil},
-		{"timeout even while continuing", chartapi.Response{Fill: chartapi.FillTimeout, Continuing: true}, nil},
+		{"timeout", chartapi.Response{Fill: chartapi.FillTimeout}, nil},
+		{"write error while still running", chartapi.Response{Fill: chartapi.FillTimeout, Continuing: true, WriteError: true}, nil},
 		{"error", chartapi.Response{Fill: chartapi.FillErrorState}, nil},
 		{"unavailable", chartapi.Response{Fill: chartapi.FillUnavailable}, nil},
 		{"write error", chartapi.Response{Fill: chartapi.FillOK, WriteError: true}, nil},
@@ -362,6 +365,75 @@ func TestRetriesFailureStatesAndErrors(t *testing.T) {
 			fill.NoFill = false
 			if !probe.NoFill || !slices.Equal(f.queries[:6], []chartapi.Query{probe, fill, probe, probe, fill, probe}) {
 				t.Fatalf("requests = %+v", f.queries[:6])
+			}
+		})
+	}
+}
+
+func TestFillRequestTimeoutThenCompleteCountsFilled(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		resp  chartapi.Response
+		err   error
+		saved time.Duration // the pause during which the bars are saved
+		waits []time.Duration
+	}{
+		{"timeout state, saved before the retry", chartapi.Response{Fill: chartapi.FillTimeout}, nil,
+			retryPause, []time.Duration{options.Pause, retryPause}},
+		{"request timeout, saved before the retry", chartapi.Response{}, context.DeadlineExceeded,
+			retryPause, []time.Duration{options.Pause, retryPause}},
+		{"timeout state, saved before the check", chartapi.Response{Fill: chartapi.FillTimeout}, nil,
+			options.Pause, []time.Duration{options.Pause}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			missing := 1
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				if q.To != cutoff {
+					return bars(q, 0), nil
+				}
+				if !q.NoFill {
+					return tc.resp, tc.err
+				}
+				return bars(q, missing), nil
+			})
+			wait := f.runner.Wait
+			f.runner.Wait = func(ctx context.Context, d time.Duration) error {
+				if d == tc.saved {
+					missing = 0
+				}
+				return wait(ctx, d)
+			}
+			r := f.run(t, context.Background(), options)
+			s := r.Series[0]
+			if r.Failed() || s.Filled != 1 || s.Stored != s.Windows-1 || s.Failed != 0 || f.progress != 1 || !slices.Equal(f.waits, tc.waits) {
+				t.Fatalf("report = %+v, waits = %v", r, f.waits)
+			}
+		})
+	}
+}
+
+func TestStillRunningFillsDoNotStopTheRun(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		continuing bool
+		stopped    string
+	}{{"still running", true, ""}, {"terminal timeout", false, "failures"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+				if q.NoFill {
+					return bars(q, 1), nil
+				}
+				return chartapi.Response{Fill: chartapi.FillTimeout, Continuing: tc.continuing}, nil
+			})
+			r := f.run(t, context.Background(), options)
+			s := r.Series[0]
+			unfinished, failed := s.Windows, 0
+			if !tc.continuing {
+				unfinished, failed = 0, 3
+			}
+			if r.Stopped != tc.stopped || r.Failed() == tc.continuing || s.Windows <= 3 ||
+				s.Unfinished != unfinished || s.Failed != failed || f.progress != unfinished+failed {
+				t.Fatalf("report = %+v", r)
 			}
 		})
 	}
