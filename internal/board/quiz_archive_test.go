@@ -50,14 +50,15 @@ func TestQuizBoardArchiveTabsAndDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &sheet{t: t, h: h}
-	for _, tc := range []struct {
+	cases := []struct {
 		path, empty     string
 		ordered, absent []string
 	}{
 		{"/quiz", "풀 문제가 없습니다.", []string{"새 문제", "답한 문제"}, []string{"최근 공개", "최근 보관"}},
 		{"/quiz?tab=revealed", "푼 문제가 없습니다.", []string{"최근 공개", "예전 공개"}, []string{"답한 문제", "오래된 문제"}},
 		{"/quiz?tab=archived", "보관한 문제가 없습니다.", []string{"최근 보관", "반복 문제", "오래된 문제", "정리한 문제"}, []string{"최근 공개", "답한 문제"}},
-	} {
+	}
+	for _, tc := range cases {
 		body := s.page(tc.path)
 		requireText(t, body, "풀 문제 (2)", "푼 문제 (2)", "보관함 (4)")
 		rejectText(t, body, tc.absent...)
@@ -78,7 +79,7 @@ func TestQuizBoardArchiveTabsAndDetail(t *testing.T) {
 		t.Fatalf("unknown tab status = %d", w.Code)
 	}
 	f.rows = nil
-	requireText(t, s.page("/quiz"), "풀 문제가 없습니다.")
-	requireText(t, s.page("/quiz?tab=revealed"), "푼 문제가 없습니다.")
-	requireText(t, s.page("/quiz?tab=archived"), "보관한 문제가 없습니다.")
+	for _, tc := range cases {
+		requireText(t, s.page(tc.path), tc.empty)
+	}
 }
