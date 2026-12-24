@@ -73,6 +73,11 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 	view := detail.View()
 	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil,
 		TFText: quizText(quizTFText, view.TF), Cutoff: quizBarTime(view.CutoffAt)}
+	if s.quizBars == nil {
+		page.ChartUnavailable = quizChartNoSource
+	} else if _, _, ok := quizChartRoute(view); !ok {
+		page.ChartUnavailable = quizChartUnserved
+	}
 	if view.RevealedAt != nil {
 		page.Keys, page.Summary = quizKeys(view), quizSummaryText(view.Items)
 	} else {
@@ -155,6 +160,7 @@ type quizPage struct {
 	predictions.QuizView
 	Rated            bool
 	FirstHitAtReveal bool
+	ChartUnavailable string
 	TFText, Cutoff   string         // the head's timeframe and KST cutoff
 	Keys             []quizKeyView  // after the reveal
 	Summary          string         // after the reveal: the grade counts

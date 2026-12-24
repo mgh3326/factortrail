@@ -67,11 +67,41 @@ func TestQuizPageReadsNoBars(t *testing.T) {
 			}
 			// The whole page is there, with the chart's frame.
 			for _, want := range []string{"문제 본문입니다", `class="quiz-chart-head"`, `class="quiz-focus-item" data-item="7"`,
-				`class="quiz-chart-canvas"`, "차트를 불러오는 중입니다.", `class="quiz-chart-notes"`, "Lightweight Charts™", "quiz-chart.js"} {
+				`class="quiz-chart-canvas"`, "차트를 불러오는 중입니다.", `class="quiz-chart-notes"`, "Lightweight Charts™", "quiz-chart.js",
+				`class="quiz-refill">빠진 봉 다시 받기</button>`} {
 				if !strings.Contains(body, want) {
 					t.Errorf("page lacks %q", want)
 				}
 			}
+		})
+	}
+}
+
+func TestQuizPageOmitsPermanentlyUnavailableChart(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		symbol string
+		reason string
+	}{
+		{"no source", "", "저장 봉 조회가 설정되지 않아 차트가 없습니다."},
+		{"unserved symbol", "NASDAQ:AAPL", "이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			detail := quizAllKinds()
+			recorded := &quizBlockedBars{}
+			var src chartapi.Source
+			if test.symbol != "" {
+				detail.Question.Symbol = test.symbol
+				src = recorded
+			}
+			w := quizGet(t, detail, src, "/quiz/9", &quizOperator)
+			if w.Code != http.StatusOK || recorded.calls.Load() != 0 {
+				t.Fatalf("GET /quiz/9 = %d after %d reads", w.Code, recorded.calls.Load())
+			}
+			body := w.Body.String()
+			requireText(t, body, test.reason, `<form method="post" action="/quiz/9/answer" class="journal-form quiz-answer"`, "quiz-answer.js")
+			rejectText(t, body, `class="quiz-chart panel"`, "quiz-chart-canvas", "quiz-chart-retry", "quiz-chart.js",
+				"lightweight-charts.standalone.production.js")
 		})
 	}
 }

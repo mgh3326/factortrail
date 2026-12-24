@@ -125,4 +125,13 @@ func TestQuizDrillArchiveRemovesChoiceAndKeepsResults(t *testing.T) {
 	body := s.page(path)
 	requireText(t, body, results, "다른 문제")
 	rejectText(t, body, "정답 문제", "풀어 볼 문제")
+
+	store.questions[2].Archived = true
+	body = s.page(path)
+	requireText(t, body, "문제 3개 · "+results, "지금 풀 수 있는 문제가 없습니다. 보관한 문제만 있습니다.")
+	rejectText(t, body, "다른 문제", "이 개념에 저장된 문제가 없습니다.")
+
+	body = s.page("/quiz/drill?concept=basics")
+	requireText(t, body, "문제 0개 · 답한 문제 0개 · 연속 정답 0개", "이 개념에 저장된 문제가 없습니다.")
+	rejectText(t, body, "지금 풀 수 있는 문제가 없습니다.")
 }

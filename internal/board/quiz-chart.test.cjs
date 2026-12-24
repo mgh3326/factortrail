@@ -76,6 +76,12 @@ function server() {
       url, fill: url.endsWith("&fill=1"),
       answer: (body) => settle(true, response(body)),
       status: (code) => settle(true, response({}, code)),
+      redirect: () => settle(true, {...response({}), redirected: true}),
+      nonJSON: () => settle(true, {ok: true, status: 200, json: () => {
+        const result = held();
+        result.settle(false, new SyntaxError("not JSON"));
+        return result;
+      }}),
       fail: () => settle(false, new Error("network")),
     });
     return promise;
@@ -889,6 +895,44 @@ test("an early anchor's number that must move does not cover its triangle", () =
     `number at ${badge.x},${badge.y}, mark at ${x},${y}`);
 });
 
+test("a selected early anchor clears the tip and uses its drawn centre for taps", () => {
+  const pane = {width: 56, height: 60, half: 1, y: (p) => p};
+  const x = (t) => [11, 34, 35][t / HOUR - 10];
+  const spots = [
+    {...marked(1, "33.125"), t: 10 * HOUR},
+    {...marked(2, "33.125"), t: 11 * HOUR},
+    {...marked(3, "10"), t: 12 * HOUR},
+    {n: 4, shape: "bar", t: -HOUR, price: "28.125"},
+  ];
+  const data = {tf: "1h", bars: bars(10), spots};
+  const page = run(data, {...pane, x, height: 80, barSpacing: 2});
+  page.cards[3].click();
+  const {triangles, circles} = marks(paint(page.made));
+  const tip = triangles.at(-1)[0];
+  assert.deepEqual(tip, [7, 21.125]);
+  const circle = circles.find((c) => c.r === 11);
+  assert.ok(Math.hypot(circle.x - tip[0], circle.y - tip[1]) >= circle.r,
+    `circle at ${circle.x},${circle.y} covers tip at ${tip}`);
+  const shapes = page.quiz.shapesOf(spots, data.bars, {...pane, x});
+  assert.deepEqual([shapes[3].badge.x, shapes[3].badge.y], [circle.x, circle.y]);
+  page.tap(circle.x, circle.y);
+  assert.deepEqual(page.pressed(), []);
+});
+
+test("a later number keeps its free natural place before an overlapping number moves", () => {
+  const natural = [290, 290, 250];
+  const spots = natural.map((_, i) => ({...marked(i + 1, "10"), t: (10 + i) * HOUR}));
+  const x = (t) => natural[t / HOUR - 10];
+  const {quiz} = run(revealed);
+  const [first, second, third] = quiz.shapesOf(spots, bars(10), {x, y: (p) => p, width: 300, height: 20, half: 1})
+    .map((shape) => shape.badge);
+  assert.equal(first.x, 290);
+  assert.equal(third.x, 250);
+  for (const other of [first, third]) {
+    assert.ok(Math.hypot(second.x - other.x, second.y - other.y) >= 22);
+  }
+});
+
 test("numbers that cover no other stay where they were", () => {
   const {quiz} = run(revealed);
   const view = {x: (t) => t / HOUR * 40 + 20, y: (p) => 400 - 2 * p, width: 300, height: 400, half: 5};
@@ -904,10 +948,29 @@ test("numbers that cover no other stay where they were", () => {
     [[24, 200], [24, 320], [100, 158], [180, 242], [290, 242], [11, 119]]);
 });
 
+test("ordinary numbers in non-overlapping layouts keep their base places", () => {
+  const {quiz} = run(revealed);
+  const spots = [
+    {n: 1, shape: "zone", t: 0, price: "95", high: "105", marked: true},
+    {n: 2, shape: "line", t: 0, price: "40", marked: true},
+    {n: 3, shape: "bar", t: 2 * HOUR, price: "109", marked: true},
+    {n: 4, shape: "bar", t: 4 * HOUR},
+  ];
+  for (const [width, height, offset, expected] of [
+    [300, 400, 20, [[24, 200], [24, 320], [100, 158], [180, 242]]],
+    [180, 240, 0, [[10, 200], [10, 230], [80, 158], [160, 230]]],
+    [150, 400, 30, [[34, 200], [34, 320], [110, 158], [140, 242]]],
+  ]) {
+    const view = {x: (t) => t / HOUR * 40 + offset, y: (p) => 400 - 2 * p, width, height, half: 5};
+    assert.deepEqual(Array.from(quiz.shapesOf(spots, bars(10), view), (s) => [s.badge.x, s.badge.y]), expected);
+  }
+});
+
 // The page arrives before its chart (hk 10243): stored bars first, then fills.
 
 const FILLING = "빠진 봉을 받아 오는 중입니다.";
 const FAILED = "차트를 불러오지 못했습니다.";
+const FILL_FAILED = "빠진 봉을 받지 못했습니다.";
 const RELOAD = "문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.";
 
 // some is a chart whose first n of 40 bars are stored.
@@ -1103,6 +1166,91 @@ test("an answer with the same bars does not redraw", () => {
   next(fill, missing(10, {wait: true, notes: ["앞쪽 참고 봉 일부를 읽지 못했습니다."]}));
   assert.equal(fill.page.made.draws, 1);
   assert.deepEqual(fill.page.notes(), [FILLING, "앞쪽 참고 봉 일부를 읽지 못했습니다."]);
+});
+
+test("a worse fill leaves the minimum missing count and its notes intact", () => {
+  const net = server();
+  const page = run(some(38), {net});
+  net.last().answer(missing(38, {notes: ["저장 응답"]}));
+  const fill = {net, page};
+  const worse = missing(35, {notes: ["더 적게 읽은 응답"]});
+  assert.equal(next(fill, worse), 10);
+  assert.deepEqual(page.notes(), [FILLING, "저장 응답"]);
+  assert.equal(next(fill, worse), null);
+  assert.deepEqual(page.notes(), ["저장 응답"]);
+  assert.equal(page.shortText.textContent, "빠진 봉이 2개 남았습니다.");
+  page.refill.click();
+  assert.equal(next(fill, missing(38, {wait: true, notes: ["같은 수를 읽은 응답"]})), 10);
+  assert.deepEqual(page.notes(), [FILLING, "같은 수를 읽은 응답"]);
+  assert.equal(next(fill, missing(39, {wait: true, notes: ["더 많이 읽은 응답"]})), 5);
+  assert.deepEqual(page.notes(), [FILLING, "더 많이 읽은 응답"]);
+});
+
+test("five 503s stop filling, keep the bars, and let the reader try again", () => {
+  const {net, page} = filling();
+  const drawn = page.made.data;
+  for (const wait of [10000, 20000, 40000, 60000]) {
+    net.last().status(503);
+    assert.equal(page.clock.wait(), wait);
+    page.clock.advance(wait);
+  }
+  net.last().status(503);
+  assert.equal(page.clock.wait(), null);
+  page.clock.advance(600000);
+  assert.equal(net.requests.filter((request) => request.fill).length, 5);
+  assert.equal(page.notesArea.hidden, false);
+  assert.equal(page.short.hidden, false);
+  assert.equal(page.shortText.textContent, FILL_FAILED);
+  assert.equal(page.made.data, drawn);
+  page.refill.click();
+  assert.equal(page.short.hidden, true);
+  assert.equal(net.requests.filter((request) => request.fill).length, 6);
+  net.last().status(503);
+  assert.equal(page.clock.wait(), 10000);
+});
+
+test("a usable answer resets the consecutive fill failure count", () => {
+  const fill = filling();
+  for (let batch = 0; batch < 2; batch++) {
+    for (let i = 0; i < 4; i++) {
+      fill.net.last().status(503);
+      const wait = fill.page.clock.wait();
+      assert.notEqual(wait, null);
+      fill.page.clock.advance(wait);
+    }
+    if (batch === 0) assert.equal(next(fill, missing(10, {wait: true})), 60);
+  }
+  assert.equal(fill.page.short.hidden, true);
+  assert.ok(fill.page.notes().includes(FILLING));
+});
+
+test("network, JSON, and rate-limit failures count toward the same fill limit", () => {
+  const {net, page} = filling();
+  for (const fail of [
+    (request) => request.fail(),
+    (request) => request.nonJSON(),
+    (request) => request.status(429),
+    (request) => request.answer(null),
+  ]) {
+    fail(net.last());
+    const wait = page.clock.wait();
+    assert.notEqual(wait, null);
+    page.clock.advance(wait);
+  }
+  net.last().status(503);
+  assert.equal(page.clock.wait(), null);
+  assert.equal(page.shortText.textContent, FILL_FAILED);
+});
+
+test("401, 403, 404 and redirects stop a fill on its first answer", () => {
+  for (const end of [401, 403, 404, "redirect"]) {
+    const {net, page} = filling();
+    if (end === "redirect") net.last().redirect();
+    else net.last().status(end);
+    assert.equal(page.clock.wait(), null, String(end));
+    assert.equal(page.short.hidden, false);
+    assert.equal(page.shortText.textContent, FILL_FAILED);
+  }
 });
 
 test("a fill that fails leaves the drawn chart and asks again", () => {

@@ -37,6 +37,11 @@ const (
 // holds the bars that arrived, the newest first.
 const quizReadBudget = 12 * time.Second
 
+const (
+	quizChartNoSource = "저장 봉 조회가 설정되지 않아 차트가 없습니다."
+	quizChartUnserved = "이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다."
+)
+
 // quizChart is what the browser draws: the bar slots, and after the reveal the
 // cutoff line, the numbered spots and the plan prices.
 type quizChart struct {
@@ -303,11 +308,17 @@ type QuizChartRange struct {
 	afterCapped bool
 }
 
-func QuizChartRangeFor(view predictions.QuizView, now time.Time) (QuizChartRange, bool) {
+// quizChartRoute checks whether a chart can be served without reading bars.
+func quizChartRoute(view predictions.QuizView) (chartapi.Series, time.Duration, bool) {
 	step, ok := predictions.QuizTimeframes[view.TF]
 	sym, symErr := predictionscore.ParseSymbol(view.Symbol)
 	series, routeErr := chartapi.Route(sym.Exchange, sym.Ticker)
-	if !ok || symErr != nil || routeErr != nil {
+	return series, step, ok && symErr == nil && routeErr == nil
+}
+
+func QuizChartRangeFor(view predictions.QuizView, now time.Time) (QuizChartRange, bool) {
+	series, step, ok := quizChartRoute(view)
+	if !ok {
 		return QuizChartRange{}, false
 	}
 
@@ -360,15 +371,14 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		reply.Notes = []string{note}
 		return reply
 	}
-	const unserved = "이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다."
 	if s.quizBars == nil {
-		return without("저장 봉 조회가 설정되지 않아 차트가 없습니다.")
+		return without(quizChartNoSource)
 	}
 	ctx, cancel := context.WithTimeout(ctx, quizReadBudget)
 	defer cancel()
 	r, ok := QuizChartRangeFor(view, now)
 	if !ok {
-		return without(unserved)
+		return without(quizChartUnserved)
 	}
 	src := s.quizBars
 	if !fill {
@@ -429,7 +439,7 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	if first < 0 {
 		switch {
 		case read.unsupported:
-			return without(unserved)
+			return without(quizChartUnserved)
 		case read.failed:
 			return without("저장 봉을 읽지 못해 차트가 없습니다. 잠시 뒤 다시 열어 주세요.")
 		}
