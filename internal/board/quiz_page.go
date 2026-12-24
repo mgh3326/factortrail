@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -126,7 +127,13 @@ func quizPriceUnit(symbol string) string {
 		if strings.HasSuffix(ticker, "USDT") {
 			return "USDT"
 		}
-	case "UPBIT", "KRX":
+	case "UPBIT":
+		// An UPBIT ticker is BASE then its quote currency; ATSymbol is QUOTE-BASE.
+		if sym, err := predictionscore.ParseSymbol(symbol); err == nil {
+			quote, _, _ := strings.Cut(sym.ATSymbol, "-")
+			return quote
+		}
+	case "KRX":
 		return "KRW"
 	}
 	return ""

@@ -455,12 +455,14 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			first = int((at - slots[0].T) / int64(step/time.Second))
 		}
 	}
+	// Judged before the cut: a confirmed no-trade slot left of the first bar is
+	// known, though it is not drawn (hk 10411).
+	solvable := quizSolvable(zones, slots[:before], cut, step)
+	reply.Solvable = &solvable
 	allSlots := slots
 	trimmed := slots[:first]
 	slots, before = slots[first:], max(before-first, 0)
 
-	solvable := quizSolvable(zones, slots[:before], cut, step)
-	reply.Solvable = &solvable
 	notes = append(notes, quizZoneNotes(zones, trimmed, slots, before)...)
 	if !reply.Revealed && reply.Missing && len(notes) == 0 {
 		// The only gaps are in the trimmed history. The status still needs a reason.

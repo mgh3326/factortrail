@@ -1416,6 +1416,29 @@ test("a chartless fill cannot set the baseline for a better chart", () => {
   assert.deepEqual(fill.page.notes(), ["지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다."]);
 });
 
+test("failed refreshes judge the solvable note from the bars kept on the chart", () => {
+  for (const [solvable, filled, ended] of [
+    [true, "지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다.", "지금 풀 수 있습니다. 앞쪽 봉 일부는 없습니다."],
+    [false, "문제에 필요한 봉을 받는 중입니다. 잠시 뒤에 풀어 주세요.", "저장 응답"],
+  ]) {
+    const net = server();
+    const page = run(some(30), {net});
+    net.last().answer(missing(30, {has_zone: true, solvable, notes: ["저장 응답"]}));
+    // Each refresh could not read a range, so it has fewer bars and solves nothing.
+    const unread = missing(10, {has_zone: true, solvable: false, notes: ["저장 응답"]});
+    const fill = {net, page};
+    assert.equal(next(fill, unread), 10);
+    assert.deepEqual(page.notes(), [filled]);
+    assert.equal(next(fill, unread), null);
+    assert.equal(page.shortText.textContent, ended);
+    assert.equal(page.made.data.filter((b) => b.open != null).length, 30, "the drawn bars stay");
+    // And however many more there are.
+    page.refill.click();
+    assert.equal(next(fill, unread), 10);
+    assert.deepEqual(page.notes(), [filled]);
+  }
+});
+
 test("a focus range keeps two context bars and clips at the cutoff", () => {
   const items = [{seq: 1, focus: {first: 6 * HOUR, last: 8 * HOUR}}];
   const page = run({tf: "1h", bars: bars(10), items});

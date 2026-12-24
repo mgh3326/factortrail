@@ -1063,10 +1063,10 @@
       failures = 0;
       if (typeof reply.has_zone === 'boolean') hasZone = reply.has_zone;
       if (reply.chart) {
-        if (reply.missing_bars <= missingBars) {
-          notes = reply.notes || [];
-          solvable = reply.solvable === true;
-        }
+        if (reply.missing_bars <= missingBars) notes = reply.notes || [];
+        // The chart keeps every bar it has drawn, so what they could solve they
+        // still can: an answer that read less does not take it back (hk 10411).
+        solvable = solvable || reply.solvable === true;
         missingBars = revealed ? Math.min(missingBars, reply.missing_bars) : reply.missing_bars;
         draw(reply.chart);
       } else {
