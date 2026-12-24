@@ -1,6 +1,6 @@
-/* The quiz question page (hk 10041) and, at the end, the question list
-   (hk 10303). Only those two pages link this file, after app.css; the colours
-   and sizes are the approved mockups'. */
+/* The quiz question page (hk 10041), then the question list (hk 10303) and, at
+   the end, the concept drill (hk 10353). Only those three pages link this file,
+   after app.css; the colours and sizes are the approved mockups'. */
 html:has(> body.quiz-page) { color-scheme: light; }
 
 body.quiz-page {
@@ -471,4 +471,137 @@ body.quiz-page {
   .quiz-list-page p.quiz-list-count { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 24px; }
   .quiz-list-card { grid-template-columns: 150px 306px minmax(0, 1fr) 236px; }
   .quiz-list-page .quiz-list-prompt { font-size: 17px; }
+}
+
+/* The concept drill (hk 10353). Its body is also a quiz-list-page: the frame, the
+   nav, the question cards, the group headings and the buttons are the list's. */
+.quiz-drill-page .quiz-drill-group { display: flex; flex-direction: column; gap: 8px; }
+.quiz-drill-page main > .quiz-list-nav + .quiz-drill-group { padding-top: 6px; }
+.quiz-drill-page main > .quiz-list-empty + .quiz-drill-group,
+.quiz-drill-page main > .quiz-drill-group + .quiz-drill-group,
+.quiz-drill-page main > .quiz-list-rows + .quiz-drill-group,
+.quiz-drill-page main > .quiz-drill-pager + .quiz-drill-group { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line2); }
+.quiz-drill-page .quiz-drill-number { display: inline-block; flex: none; min-width: 24px; font-size: 14px; font-weight: 600; color: var(--ink3); font-variant-numeric: tabular-nums; }
+.quiz-drill-name, .quiz-drill-title h2 { display: flex; align-items: baseline; min-width: 0; }
+.quiz-drill-name b, .quiz-drill-title h2 > span:last-child { min-width: 0; }
+.quiz-drill-counts { font-variant-numeric: tabular-nums; color: var(--ink2); }
+
+/* The counts to do: teal and bold, and the answers to check small and grey
+   beside them, or teal and bold when they stand alone. */
+.quiz-drill-todo { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 0 8px; min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.quiz-drill-todo strong { min-width: 0; font-weight: 700; color: var(--teal); }
+.quiz-drill-due { font-size: 15px; }
+.quiz-drill-page .quiz-drill-due + .quiz-drill-check { font-weight: 600; color: var(--ink2); }
+
+/* A concept with something to do. The whole card is its one link. */
+.quiz-drill-page .quiz-drill-card {
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; min-width: 0; padding: 10px 12px;
+  color: var(--ink); text-decoration: none; background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+}
+.quiz-drill-page .quiz-drill-card:hover { border-color: var(--line2); }
+.quiz-drill-page .quiz-drill-card.quiz-list-next { padding: 9px 11px; border: 2px solid var(--teal); }
+.quiz-drill-card > .quiz-list-why { flex-basis: 100%; }
+.quiz-drill-card .quiz-drill-name { order: 1; font-size: 16px; }
+.quiz-drill-end { order: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 4px; min-width: 0; margin-left: auto; }
+.quiz-drill-card .quiz-drill-todo { order: 2; }
+.quiz-drill-card .quiz-drill-counts { order: 3; flex-basis: 100%; padding-left: 24px; }
+.quiz-drill-next { display: none; order: 4; flex-basis: 100%; margin-top: 3px; padding-left: 24px; font-weight: 600; color: var(--ink2); }
+/* Beside the counts the action is a chevron, and its words where there is
+   nothing to answer. */
+.quiz-drill-page .quiz-drill-card .quiz-list-go { order: 5; min-width: 0; min-height: 0; }
+.quiz-drill-page .quiz-drill-card .quiz-list-go::after { content: none; }
+.quiz-drill-card:not(.quiz-list-next) .quiz-drill-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* The concept to do now: its next step and the dark button under the counts. */
+.quiz-drill-card.quiz-list-next .quiz-drill-end { display: contents; }
+.quiz-drill-card.quiz-list-next .quiz-drill-todo { margin-left: auto; }
+.quiz-drill-card.quiz-list-next .quiz-drill-next { display: block; }
+.quiz-drill-page .quiz-drill-card.quiz-list-next .quiz-list-go { min-height: 48px; margin-top: 6px; }
+
+/* Concepts with nothing to do now: a table of thin rows. */
+.quiz-drill-rows { overflow: hidden; background: var(--surface2); border: 1px solid var(--line); border-radius: 16px; }
+.quiz-drill-page .quiz-drill-rows a { display: flex; flex-wrap: wrap; align-content: center; align-items: center; gap: 1px 8px; height: 100%; min-height: 56px; padding: 7px 12px; color: var(--ink); text-decoration: none; }
+.quiz-drill-rows li + li a { border-top: 1px solid var(--line); }
+.quiz-drill-rows b { font-size: 15px; }
+.quiz-drill-tag { display: flex; align-items: center; gap: 5px; min-width: 0; margin-left: auto; font-weight: 600; color: var(--ink2); }
+.quiz-drill-tag > span { min-width: 0; }
+.quiz-drill-rows .quiz-drill-counts { flex-basis: 100%; padding-left: 24px; }
+.quiz-drill-page .quiz-drill-rows a:focus-visible { outline: 3px solid var(--teal); outline-offset: -3px; }
+
+/* Concepts without a question: small quiet boxes. */
+.quiz-drill-boxes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.quiz-drill-page .quiz-drill-boxes a { display: flex; align-items: center; height: 100%; min-height: 44px; padding: 0 12px; font-size: 15px; color: var(--ink2); text-decoration: none; border: 1px solid var(--line); border-radius: 12px; }
+.quiz-drill-boxes b { min-width: 0; font-weight: 600; }
+
+/* One concept's head. */
+.quiz-drill-page .quiz-drill-back { display: inline-flex; align-items: center; align-self: flex-start; gap: 4px; min-height: 44px; margin: -8px 0 -10px -4px; padding: 0 12px 0 4px; font-weight: 700; color: var(--ink2); text-decoration: none; }
+.quiz-drill-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; padding-bottom: 2px; }
+.quiz-drill-title h2 { font-size: 18px; font-weight: 700; letter-spacing: -.01em; }
+.quiz-drill-title .quiz-drill-todo { margin-left: auto; }
+.quiz-drill-title .quiz-drill-counts, .quiz-drill-note { flex-basis: 100%; }
+.quiz-drill-note { color: var(--ink2); }
+.quiz-drill-page .quiz-list-empty p { font-size: 15px; color: var(--ink2); }
+
+/* A question's step and number, and the statuses and button the list has not. */
+.quiz-drill-step { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; font-size: 15px; font-weight: 700; }
+.quiz-drill-step b { padding: 1px 7px; font-size: 14px; color: var(--teal); background: var(--teal-tint); border-radius: 8px; }
+.quiz-drill-step-none { font-size: 14px; font-weight: 600; color: var(--ink3); }
+.quiz-drill-page .quiz-drill-id { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 4px; }
+.quiz-drill-id > span { min-width: 0; }
+.quiz-drill-page .quiz-list-status-graded { color: var(--gold); }
+.quiz-drill-page .quiz-list-status-correct { color: var(--ok); }
+.quiz-drill-page .quiz-list-status-graded strong, .quiz-drill-page .quiz-list-status-correct strong { font-weight: 700; }
+.quiz-drill-page .quiz-list-go.quiz-drill-go-line { padding: 0 10px 0 14px; background: var(--surface); border: 1px solid var(--line2); border-radius: 12px; }
+.quiz-drill-page .quiz-list-foot:where(:has(.quiz-drill-go-line, .quiz-list-go-main)) { margin-top: 4px; padding-bottom: 6px; }
+
+/* The page links, both halves of the width below 1100px. */
+.quiz-drill-pager { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.quiz-drill-pager nav { display: contents; }
+.quiz-drill-page .quiz-drill-pager p { grid-column: 1 / -1; text-align: center; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.quiz-drill-page .quiz-drill-pager .quiz-list-button { gap: 5px; min-width: 0; }
+.quiz-drill-pager .quiz-list-button:only-of-type { grid-column: 1 / -1; }
+
+@media (min-width: 1100px) {
+  .quiz-drill-page .quiz-drill-card {
+    display: grid; grid-template-columns: 150px 226px 288px minmax(0, 1fr) auto; column-gap: 18px; padding: 11px 18px; border-radius: 18px;
+  }
+  .quiz-drill-page .quiz-drill-card.quiz-list-next { padding: 12px 17px 14px; }
+  .quiz-drill-card > .quiz-list-why { grid-column: 1 / -1; }
+  .quiz-drill-card .quiz-drill-end { display: contents; }
+  .quiz-drill-card .quiz-drill-name { grid-column: 1; }
+  .quiz-drill-card .quiz-drill-todo { grid-column: 2; justify-content: flex-start; margin: 0; text-align: left; }
+  .quiz-drill-card.quiz-list-next .quiz-drill-todo { margin: 0; }
+  .quiz-drill-card .quiz-drill-due { font-size: 16px; }
+  .quiz-drill-card .quiz-drill-counts { grid-column: 3; padding: 0; }
+  .quiz-drill-card .quiz-drill-next { display: block; grid-column: 4; margin: 0; padding: 0; }
+  .quiz-drill-page .quiz-drill-card .quiz-list-go, .quiz-drill-page .quiz-drill-card.quiz-list-next .quiz-list-go { grid-column: 5; justify-self: end; min-height: 44px; margin: 0; font-size: 16px; }
+  .quiz-drill-page .quiz-drill-card.quiz-list-next .quiz-list-go { min-height: 48px; }
+  .quiz-drill-card:not(.quiz-list-next) .quiz-drill-words { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+
+  .quiz-drill-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 18px; }
+  .quiz-drill-page .quiz-drill-rows a { display: grid; grid-template-columns: minmax(0, 172px) minmax(0, 1fr) auto; column-gap: 18px; min-height: 52px; padding: 7px 18px; }
+  .quiz-drill-rows .quiz-drill-name { grid-column: 1; grid-row: 1; }
+  .quiz-drill-rows .quiz-drill-counts { grid-column: 2; grid-row: 1; padding: 0; }
+  .quiz-drill-rows .quiz-drill-tag { grid-column: 3; grid-row: 1; }
+  .quiz-drill-rows li:nth-child(2) a { border-top: 0; }
+  .quiz-drill-rows li:nth-child(even) a { border-left: 1px solid var(--line); }
+  .quiz-drill-boxes { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+
+  .quiz-drill-page .quiz-drill-back { margin-top: -4px; font-size: 16px; }
+  .quiz-drill-title { column-gap: 16px; }
+  .quiz-drill-title .quiz-drill-todo { margin: 0; }
+  .quiz-drill-title .quiz-drill-due { font-size: 16px; }
+  .quiz-drill-title .quiz-drill-counts { flex-basis: auto; }
+
+  .quiz-drill-page .quiz-list-card { grid-template-columns: 196px 210px minmax(0, 1fr) 236px; }
+  .quiz-drill-page .quiz-drill-id { flex-direction: column; gap: 3px; margin: 0; }
+
+  .quiz-drill-pager { display: flex; justify-content: center; align-items: center; gap: 16px; padding-top: 4px; }
+  .quiz-drill-pager p { order: 1; }
+  .quiz-drill-next-page { order: 2; }
+  .quiz-drill-page .quiz-drill-pager .quiz-list-button { min-width: 180px; }
+}
+
+@media (min-width: 1360px) {
+  .quiz-drill-page .quiz-drill-card { grid-template-columns: 160px 236px 306px 240px minmax(0, 1fr); }
+  .quiz-drill-page .quiz-list-card { grid-template-columns: 196px 290px minmax(0, 1fr) 236px; }
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +83,23 @@ func drillIDs(page quizDrillPage) (ids []int64) {
 		ids = append(ids, q.ID)
 	}
 	return ids
+}
+
+var drillIcon = regexp.MustCompile(`(?s)<svg.*?</svg>`)
+
+// drillText is markup's text, one space between its words.
+func drillText(markup string) string {
+	markup = drillIcon.ReplaceAllString(markup, "")
+	return strings.Join(strings.Fields(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(markup, " ")), " ")
+}
+
+// drillLinks is the text of each concept's link, by concept.
+func drillLinks(body string) map[string]string {
+	links := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?s)href="/quiz/drill\?concept=([a-z_]+)">(.*?)</a>`).FindAllStringSubmatch(body, -1) {
+		links[m[1]] = drillText(m[2])
+	}
+	return links
 }
 
 func TestQuizDrillQuestionStates(t *testing.T) {
@@ -197,7 +215,7 @@ func TestQuizDrillConceptGroups(t *testing.T) {
 		t.Errorf("one group expected: %+v", got)
 	}
 
-	const empty, more = "지금 풀 문제가 없습니다</p>", "새 문제가 저장되면 그 개념이 여기에 나옵니다."
+	const empty, more = "지금 풀 문제가 없습니다</h2>", "새 문제가 저장되면 그 개념이 여기에 나옵니다."
 	requireText(t, drillSheet(t, drillFixture{}).page("/quiz/drill"), empty, more)
 	rejectText(t, drillSheet(t, drillFixture{questions: []predictions.QuizDrillQuestion{drillQ(1, "fvg", "", "o")}}).page("/quiz/drill"), empty, more)
 }
@@ -334,15 +352,16 @@ func TestQuizDrillPages(t *testing.T) {
 		return fmt.Sprintf(`href="/quiz/drill?concept=order_block&page=%d">%s</a>`, number, text)
 	}
 	// Question 4 is the one to do, on page 2.
-	body := s.page(path)
-	requireText(t, body, `href="/quiz/4"`, "지금 풀 문제", "보관한 문제를 뺀 7개 가운데 4~6번째", link(1, "이전 문제"), link(3, "다음 문제"))
+	get := func(path string) string { return drillIcon.ReplaceAllString(s.page(path), "") }
+	body := get(path)
+	requireText(t, body, `href="/quiz/4"`, "지금 풀 문제", "보관한 문제를 뺀 7개 가운데 4~6번째", link(1, "이전 문제 3개"), link(3, "다음 문제 1개"))
 	rejectText(t, body, `href="/quiz/3"`, `href="/quiz/7"`)
-	body = s.page(path + "&page=1")
-	requireText(t, body, `href="/quiz/1"`, "보관한 문제를 뺀 7개 가운데 1~3번째", link(2, "다음 문제"))
-	rejectText(t, body, `href="/quiz/4"`, "이전 문제</a>", "지금 풀 문제</strong>")
-	body = s.page(path + "&page=3")
-	requireText(t, body, `href="/quiz/7"`, "보관한 문제를 뺀 7개 가운데 7번째", link(2, "이전 문제"))
-	rejectText(t, body, "다음 문제</a>")
+	body = get(path + "&page=1")
+	requireText(t, body, `href="/quiz/1"`, "보관한 문제를 뺀 7개 가운데 1~3번째", link(2, "다음 문제 3개"))
+	rejectText(t, body, `href="/quiz/4"`, "이전 문제", "지금 풀 문제</strong>")
+	body = get(path + "&page=3")
+	requireText(t, body, `href="/quiz/7"`, "보관한 문제를 뺀 7개 가운데 7번째", link(2, "이전 문제 3개"))
+	rejectText(t, body, "다음 문제")
 
 	for _, target := range []string{
 		path + "&page=0", path + "&page=01", path + "&page=x", path + "&page=", path + "&page=%2B1",
@@ -357,7 +376,7 @@ func TestQuizDrillPages(t *testing.T) {
 	// One page: the count alone. Nothing to do now: page 1.
 	body = drillSheet(t, drillFixture{questions: questions[:3]}).page(path)
 	requireText(t, body, "3개를 모두 보고 있습니다.", `href="/quiz/1"`)
-	rejectText(t, body, "이전 문제</a>", "다음 문제</a>")
+	rejectText(t, body, "이전 문제", "다음 문제")
 }
 
 func TestQuizDrillSelectedConceptListsTheOthers(t *testing.T) {
@@ -370,9 +389,14 @@ func TestQuizDrillSelectedConceptListsTheOthers(t *testing.T) {
 	if len(calls) != 1 || !slices.Equal(calls[0], predictions.QuizDrillConcepts()) {
 		t.Fatalf("store calls = %q", calls)
 	}
-	requireText(t, body, "<h2>오더 블록</h2>",
-		`<a href="/quiz/2">문제 2</a> · BINANCE:BTCUSDT · 1시간봉 · 2문항 · 1단계 형태 찾기 · <strong>정답</strong>`,
-		"<p>질문 2번 글</p>", `<a href="/quiz/2">결과 보기</a>`)
+	requireText(t, body, `<h2><span class="quiz-drill-number">9</span> <span>오더 블록</span></h2>`)
+	_, row, _ := strings.Cut(body, `<li id="quiz-2">`)
+	row, _, _ = strings.Cut(row, "</li>")
+	const question = "1단계 형태 찾기 정답 문제 2 BINANCE:BTCUSDT · 1시간봉 · 2문항 질문 2번 글 문제 글 모두 보기 결과 보기"
+	if got := drillText(row); got != question {
+		t.Errorf("question = %q, want %q", got, question)
+	}
+	requireText(t, drillIcon.ReplaceAllString(row, ""), `href="/quiz/2">결과 보기</a>`)
 	_, others, found := strings.Cut(body, "<h2>풀 문제가 있는 다른 개념 (2)</h2>")
 	if !found {
 		t.Fatalf("no other concepts: %s", body)
@@ -382,7 +406,11 @@ func TestQuizDrillSelectedConceptListsTheOthers(t *testing.T) {
 	if basics < 0 || fvg <= basics {
 		t.Errorf("others out of order: %s", others)
 	}
-	requireText(t, others, "답 확인하기</a>", "이어서 연습하기</a>", "다음: 2단계 손절가 정하기")
+	cards := drillLinks(others)
+	if !strings.Contains(cards["basics"], "답 확인하기") || !strings.HasSuffix(cards["fvg"], "다음: 2단계 손절가 정하기") ||
+		!strings.Contains(cards["fvg"], "이어서 연습하기") {
+		t.Errorf("other concepts = %q", cards)
+	}
 	rejectText(t, others, "concept=order_block", "concept=trap", "지금 연습할 개념", "모두 답했습니다")
 
 	store.questions = store.questions[:2]
@@ -422,11 +450,17 @@ func TestQuizDrillConceptsStreakAndPages(t *testing.T) {
 		}
 		body = remainder
 	}
-	body = s.page(path)
-	requireText(t, body, "오더 블록</a> · <strong>답할 문제 1개</strong> · <strong>답 확인 1개 · 공개 전</strong></p>")
-	requireText(t, body, "<p>문제 6개 · 답한 문제 5개 · 연속 정답 2개</p>")
-	requireText(t, body, "공정가치 갭</a> · 풀 문제 모두 공개함</p>\n      <p>문제 1개 · 답한 문제 1개 · 연속 정답 1개</p>")
-	requireText(t, body, "기초</a></p>\n      <p>문제 0개 · 답한 문제 0개 · 연속 정답 0개</p>")
+	cards := drillLinks(s.page(path))
+	for concept, want := range map[string]string{
+		"order_block": "지금 연습할 개념 이미 시작한 개념 9 오더 블록 답할 문제 1개 답 확인 1개 · 공개 전 이어서 연습하기 " +
+			"문제 6개 · 답한 문제 5개 · 연속 정답 2개 다음: 단계 없는 문제",
+		"fvg":    "10 공정가치 갭 풀 문제 모두 공개함 문제 1개 · 답한 문제 1개 · 연속 정답 1개",
+		"basics": "1 기초", // no counts in an unused concept's box
+	} {
+		if cards[concept] != want {
+			t.Errorf("%s = %q, want %q", concept, cards[concept], want)
+		}
+	}
 	path += "?concept=order_block"
 	body = s.page(path + "&page=1")
 	prior := 0
@@ -474,10 +508,11 @@ func TestQuizDrillArchiveRemovesChoiceAndKeepsResults(t *testing.T) {
 
 	store.questions[2].Archived = true
 	body = s.page(path)
-	requireText(t, body, "보관 3개 · "+results, "지금 풀 수 있는 문제가 없습니다. 보관한 문제만 있습니다.", `href="/quiz/drill">개념 목록</a>`)
+	requireText(t, drillIcon.ReplaceAllString(body, ""), "보관 3개 · "+results,
+		"<h2>지금 풀 수 있는 문제가 없습니다.</h2>", "<p>보관한 문제만 있습니다.</p>", `href="/quiz/drill">개념 목록</a>`)
 	rejectText(t, body, "다른 문제", "이 개념에 저장된 문제가 없습니다.")
 
 	body = s.page("/quiz/drill?concept=basics")
-	requireText(t, body, "문제 0개 · 답한 문제 0개 · 연속 정답 0개", "이 개념에 저장된 문제가 없습니다.", `href="/quiz/drill">개념 목록</a>`)
+	requireText(t, drillIcon.ReplaceAllString(body, ""), "문제 0개 · 답한 문제 0개 · 연속 정답 0개", "이 개념에 저장된 문제가 없습니다.", `href="/quiz/drill">개념 목록</a>`)
 	rejectText(t, body, "지금 풀 수 있는 문제가 없습니다.")
 }
