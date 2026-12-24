@@ -48,10 +48,17 @@ type quizListRow struct {
 	ItemCount                                                              int
 	Prompt, Symbol, TFText, Cutoff, Author, Status, Action, Recommendation string
 	CutoffAt                                                               time.Time
-	FirstHitPrices                                                         []string
+	FirstHitPrices                                                         [][3]string
 	ArchiveReason                                                          string
 	ReplacedBy                                                             *int64
+	// Mark picks the status icon: open, partial, full or revealed. Muted rows
+	// are revealed or archived. Main is the page's one dark row action.
+	Mark        string
+	Muted, Main bool
+	Score       *quizListScoreCounts
 }
+
+type quizListScoreCounts struct{ Correct, Total, Missing int }
 
 type quizListPage struct {
 	Tabs                                []quizListTab
@@ -60,7 +67,7 @@ type quizListPage struct {
 	Rows, Answered                      []quizListRow
 	CountText, Empty, ClearURL, MoreURL string
 	MoreCount, MainCount                int
-	SymbolOrTF                          bool
+	SymbolOrTF, ShowTools, ToolsOpen    bool
 	OtherTabs                           []quizListTab
 }
 
@@ -196,6 +203,8 @@ func buildQuizList(questions []predictions.QuizSummary, p quizListParams) quizLi
 		}
 	}
 	page.Filters = quizListFilters(p, symbols, timeframes)
+	page.ShowTools = page.Selected.Count > 0 || hasFilter
+	page.ToolsOpen = hasFilter || p.sort != quizListSortOptions(p.tab)[0].Value
 	count := len(main) + len(answered)
 	page.CountText = fmt.Sprintf("모두 %d개", count)
 	if hasFilter {
@@ -246,6 +255,12 @@ func buildQuizList(questions []predictions.QuizSummary, p quizListParams) quizLi
 		if q := main[0]; q.AnsweredItems > 0 {
 			page.Rows[0].Recommendation = fmt.Sprintf("답하다 만 문제 · %d문항 남음", q.ItemCount-q.AnsweredItems)
 		}
+	}
+	switch {
+	case p.recommend && visible > 0:
+		page.Rows[0].Main = true
+	case len(main) == 0 && len(page.Answered) > 0:
+		page.Answered[0].Main = true
 	}
 	if visible < len(main) {
 		page.MoreCount = min(quizListStep, len(main)-visible)
@@ -310,6 +325,15 @@ func newQuizListRow(q predictions.QuizSummary, fullyAnswered bool) quizListRow {
 	row := quizListRow{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, TFText: quizText(quizTFText, q.TF),
 		Author: q.Blind().Author, Cutoff: quizBarTime(q.CutoffAt), CutoffAt: q.CutoffAt, ItemCount: q.ItemCount}
 	row.Status, row.Action = quizProgressWords(q.RevealedAt != nil, q.AnsweredItems, q.ItemCount)
+	row.Mark, row.Muted = "open", q.RevealedAt != nil || q.Archive != nil
+	switch {
+	case q.RevealedAt != nil:
+		row.Mark = "revealed"
+	case q.AnsweredItems >= q.ItemCount && q.AnsweredItems > 0:
+		row.Mark = "full"
+	case q.AnsweredItems > 0:
+		row.Mark = "partial"
+	}
 	if fullyAnswered {
 		row.Action = "답 확인하기"
 	}
@@ -324,7 +348,8 @@ func newQuizListRow(q predictions.QuizSummary, fullyAnswered bool) quizListRow {
 		row.ReplacedBy = q.Archive.ReplacedBy
 	}
 	for _, levels := range q.FirstHitLevels {
-		row.FirstHitPrices = append(row.FirstHitPrices, "진입 "+quizPrice(levels.Entry)+" · 손절 "+quizPrice(levels.Stop)+" · 목표 "+quizPrice(levels.Target))
+		// Each price stays with its name when the line wraps.
+		row.FirstHitPrices = append(row.FirstHitPrices, [3]string{"진입 " + quizPrice(levels.Entry), "손절 " + quizPrice(levels.Stop), "목표 " + quizPrice(levels.Target)})
 	}
 	return row
 }
@@ -353,7 +378,7 @@ func (s server) quizList(w http.ResponseWriter, r *http.Request) {
 					row.Status = quizScoreUnavailable
 					return nil
 				}
-				row.Status = quizListScore(detail.View().Items)
+				row.Score = quizListScore(detail.View().Items)
 				return nil
 			})
 		}
@@ -362,19 +387,15 @@ func (s server) quizList(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "quiz-list", page, http.StatusOK)
 }
 
-func quizListScore(items []predictions.QuizItemView) string {
-	var correct, missing int
+func quizListScore(items []predictions.QuizItemView) *quizListScoreCounts {
+	score := &quizListScoreCounts{Total: len(items)}
 	for _, item := range items {
 		answer, ok := quizLatestAnswer(item)
 		if !ok {
-			missing++
+			score.Missing++
 		} else if answer.Result == predictions.ResultCorrect {
-			correct++
+			score.Correct++
 		}
-	}
-	score := fmt.Sprintf("공개됨 · 맞음 %d/%d", correct, len(items))
-	if missing > 0 {
-		score += fmt.Sprintf(" · 답 없음 %d", missing)
 	}
 	return score
 }

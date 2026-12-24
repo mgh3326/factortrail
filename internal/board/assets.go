@@ -22,6 +22,7 @@ var assetTypes = map[string]string{
 	"chart.js":              "text/javascript; charset=utf-8",
 	"quiz-chart.js":         "text/javascript; charset=utf-8",
 	"quiz-answer.js":        "text/javascript; charset=utf-8",
+	"quiz-list.js":          "text/javascript; charset=utf-8",
 	"lightweight-charts.standalone.production.js": "text/javascript; charset=utf-8",
 }
 

@@ -6,47 +6,82 @@
 </nav>
 {{end}}
 
-{{define "quiz-list"}}
-{{template "start" "퀴즈"}}
-<h1>퀴즈</h1>
-{{template "quiz-nav"}}
-<form method="get" action="/quiz/open">
-  <label>번호로 열기 <input type="number" name="no" min="1" step="1" required></label>
-  <button type="submit">열기</button>
-</form>
-{{if .Tabs}}
-<nav aria-label="문제 목록">
-  {{range .Tabs}}<a href="{{.URL}}"{{if eq .Key $.Selected.Key}} aria-current="page"{{end}}>{{.Label}} ({{.Count}}){{if $.SymbolOrTF}} · 거른 결과 {{.FilteredCount}}개{{end}}</a>{{end}}
+{{define "quiz-list"}}<!doctype html>
+<html lang="ko">
+<head>
+{{template "head" "퀴즈"}}  <link rel="stylesheet" href="{{asset "quiz.css"}}">
+  <script src="{{asset "quiz-list.js"}}"></script>
+</head>
+<body class="quiz-page quiz-list-page" hx-history="false">
+<header class="quiz-head">
+  <details class="quiz-menu">
+    <summary aria-label="메뉴">☰</summary>
+    <div class="quiz-menu-panel"><a href="/">Factortrail</a>{{template "site-nav"}}</div>
+  </details>
+  <span class="quiz-site" aria-hidden="true">Factortrail /</span>
+  <h1>퀴즈</h1>
+</header>
+<main>
+<nav class="quiz-list-nav" aria-label="퀴즈 메뉴">
+  <a href="/quiz" aria-current="page">문제 목록</a>
+  <a href="/quiz/drill">개념 연습</a>
+  <a href="/quiz/writers">작성자 통계</a>
 </nav>
-<form method="get" action="/quiz">
-  {{if ne .Selected.Key "open"}}<input type="hidden" name="tab" value="{{.Selected.Key}}">{{end}}
-  {{range .Filters}}
-  <label>{{.Label}}
-    <select name="{{.Name}}">
-      {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
-    </select>
-  </label>
-  {{end}}
-  <button type="submit">적용</button>
-</form>
-<p>{{.CountText}}</p>
+{{if .Tabs}}
+<div class="quiz-list-bar">
+<nav class="quiz-list-tabs" aria-label="문제 목록">
+  {{range .Tabs}}<a href="{{.URL}}"{{if eq .Key $.Selected.Key}} aria-current="page"{{end}}><span>{{.Label}} <b>{{.Count}}</b></span>{{if $.SymbolOrTF}} <span class="quiz-list-hit">거른 결과 {{.FilteredCount}}개</span>{{end}}</a>{{end}}
+</nav>
+<p class="quiz-list-count">{{.CountText}}</p>
+{{if .ShowTools}}
+<details class="quiz-list-tools"{{if .ToolsOpen}} open{{end}}>
+  <summary>거르기·순서{{template "quiz-list-down"}}</summary>
+  <div class="quiz-list-panel">
+    <form method="get" action="/quiz" class="quiz-list-filters">
+      {{if ne .Selected.Key "open"}}<input type="hidden" name="tab" value="{{.Selected.Key}}">{{end}}
+      {{range .Filters}}
+      <label class="quiz-list-filter-{{.Name}}">{{.Label}}
+        <select name="{{.Name}}">
+          {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+        </select>
+      </label>
+      {{end}}
+      <button type="submit">적용</button>
+    </form>
+    <form method="get" action="/quiz/open" class="quiz-list-jump">
+      <label>번호로 열기 <input type="number" name="no" min="1" step="1" required></label>
+      <button type="submit">열기</button>
+    </form>
+  </div>
+</details>
+{{end}}
+</div>
 {{end}}
 {{if .Empty}}
-<p>{{.Empty}}</p>
-{{with .ClearURL}}<p><a href="{{.}}">조건 모두 지우기</a></p>{{end}}
-{{range .OtherTabs}}<p><a href="{{.URL}}">{{.Label}} {{.FilteredCount}}개 보기</a></p>{{end}}
+<section class="quiz-list-empty">
+  <h2>{{.Empty}}</h2>
+  {{with .ClearURL}}<a class="quiz-list-button quiz-list-button-dark" href="{{.}}">조건 모두 지우기</a>{{end}}
+  {{range .OtherTabs}}<a class="quiz-list-button" href="{{.URL}}">{{.Label}} {{.FilteredCount}}개 보기</a>{{end}}
+</section>
 {{end}}
 {{if .Rows}}
-<ul aria-label="문제">
-  {{range .Rows}}{{template "quiz-list-row" .}}{{end}}
-</ul>
-<p>{{.MainCount}}개 가운데 {{len .Rows}}개를 보고 있습니다.</p>
-{{with .MoreURL}}<p><a href="{{.}}">{{$.MoreCount}}개 더 보기</a></p>{{end}}
+<div class="quiz-list-main">
+  <ul class="quiz-list-rows" aria-label="문제">
+    {{range .Rows}}{{template "quiz-list-row" .}}{{end}}
+  </ul>
+  <div class="quiz-list-end">
+    <p>{{.MainCount}}개 가운데 {{len .Rows}}개를 보고 있습니다.</p>
+    {{with .MoreURL}}<a class="quiz-list-button" href="{{.}}">{{$.MoreCount}}개 더 보기</a>{{end}}
+  </div>
+</div>
 {{end}}
 {{if .Answered}}
 <section aria-labelledby="quiz-list-answered">
-  <h2 id="quiz-list-answered">다 답함 · 공개 전 ({{len .Answered}})</h2>
-  <ul>
+  <div class="quiz-list-group">
+    <h2 id="quiz-list-answered">다 답함 · 공개 전 ({{len .Answered}})</h2>
+    <p>모두 답했습니다. 공개하면 푼 문제로 옮겨 갑니다.</p>
+  </div>
+  <ul class="quiz-list-rows">
     {{range .Answered}}{{template "quiz-list-row" .}}{{end}}
   </ul>
 </section>
@@ -56,13 +91,37 @@
 
 {{define "quiz-list-row"}}
 <li id="quiz-{{.ID}}">
-  {{with .Recommendation}}<p><strong>지금 풀 문제</strong> · {{.}}</p>{{end}}
-  <p>{{.ID}}번 · {{.Symbol}} · {{.TFText}} · {{.ItemCount}}문항 · <time datetime="{{.CutoffAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.Cutoff}}</time>{{with .Author}} · {{.}}{{end}} · <strong>{{.Status}}</strong>{{with .ArchiveReason}} · {{.}}{{end}}{{with .ReplacedBy}} · {{template "quiz-replacement" .}}{{end}}</p>
-  <p>{{.Prompt}}</p>
-  {{range .FirstHitPrices}}<p>판정 가격: {{.}}</p>{{end}}
-  <a href="/quiz/{{.ID}}">{{.Action}}</a>
+<article class="quiz-list-card{{if .Recommendation}} quiz-list-next{{end}}{{if .Muted}} quiz-list-muted{{end}}">
+  {{with .Recommendation}}<p class="quiz-list-why"><strong>지금 풀 문제</strong> <span>{{.}}</span></p>{{end}}
+  <div class="quiz-list-top">
+    <span class="quiz-list-number">{{.ID}}번</span>
+    <span class="quiz-list-status quiz-list-status-{{.Mark}}">{{template "quiz-list-mark" .Mark}}<strong>{{with .Score}}공개됨 · <span class="quiz-list-right{{if .Correct}} quiz-list-ok{{end}}">맞음 {{.Correct}}/{{.Total}}</span>{{if .Missing}} · 답 없음 {{.Missing}}{{end}}{{else}}{{.Status}}{{end}}</strong></span>
+  </div>
+  <div class="quiz-list-info">
+    <p class="quiz-list-meta"><b>{{.Symbol}}</b> · <span>{{.TFText}}</span> · <span>{{.ItemCount}}문항</span></p>
+    <p class="quiz-list-time"><time datetime="{{.CutoffAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.Cutoff}}</time>{{with .Author}} <span class="quiz-list-author">{{.}}</span>{{end}}</p>
+    {{if or .ArchiveReason .ReplacedBy}}<p class="quiz-list-archive">{{with .ArchiveReason}}<span>{{template "quiz-list-box"}}{{.}}</span>{{end}}{{with .ReplacedBy}} {{template "quiz-replacement" .}}{{end}}</p>{{end}}
+  </div>
+  <div class="quiz-list-body">
+    <p class="quiz-list-prompt" id="quiz-{{.ID}}-prompt">{{.Prompt}}</p>
+    {{range .FirstHitPrices}}<p class="quiz-list-price"><b>판정 가격:</b> {{range $i, $price := .}}{{if $i}} · {{end}}<span>{{$price}}</span>{{end}}</p>{{end}}
+  </div>
+  <div class="quiz-list-foot">
+    <button type="button" class="quiz-list-more" aria-controls="quiz-{{.ID}}-prompt" aria-expanded="false" hidden><span><span class="quiz-list-more-what">문제 글 </span><span class="quiz-list-more-verb">모두 보기</span></span>{{template "quiz-list-down"}}</button>
+    <a class="quiz-list-go{{if .Main}} quiz-list-go-main{{end}}" href="/quiz/{{.ID}}">{{.Action}}{{template "quiz-list-right"}}</a>
+  </div>
+</article>
 </li>
 {{end}}
+
+{{define "quiz-list-down"}}<svg class="quiz-list-chevron" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5l4 4 4-4"/></svg>{{end}}
+{{define "quiz-list-right"}}<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3l4 4-4 4"/></svg>{{end}}
+{{define "quiz-list-box"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M1.8 2.5h12.4v3.2H1.8zM3 5.7v7.8h10V5.7M6.3 8.6h3.4"/></svg>{{end}}
+{{define "quiz-list-mark"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+{{- if eq . "revealed"}}<rect x="2.5" y="7" width="11" height="7.5" rx="2" fill="currentColor"/><path d="M5 7V5a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.75"/>
+{{- else if eq . "full"}}<circle cx="8" cy="8" r="7.1" fill="currentColor"/><path d="M4.8 8.2l2.2 2.2 4.2-4.4" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+{{- else}}<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.75"/>{{if eq . "partial"}}<path d="M8 3.9a4.1 4.1 0 0 1 0 8.2z" fill="currentColor"/>{{end}}
+{{- end}}</svg>{{end}}
 
 {{define "quiz-replacement"}}<a href="/quiz/{{.}}">새 문제 {{.}} 풀기</a>{{end}}
 
