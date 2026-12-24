@@ -5,6 +5,11 @@
 포함합니다. 공개된 문항은 근거가 가리키는 과거 봉과 문제 시점 뒤에 표시할 봉까지
 포함합니다. 12h 차트는 4h 봉을 만드는 분봉을 채웁니다.
 
+Binance의 1h·4h·12h 문항은 채울 것이 없어 창을 만들지 않습니다. 퀴즈 차트가 이 봉을
+chart API에서 `1h`·`4h`로 바로 받고, fillwire는 그 봉을 저장하지 않기 때문입니다. 이런
+문항은 `no_fill_questions`에 셉니다. Binance의 15m·1d 문항과 Upbit 문항은 그대로
+채웁니다.
+
 같은 종목과 간격의 겹치는 범위를 합친 뒤 UTC 기준으로 나눕니다. 분봉 창은 하루,
 일봉 창은 최대 1,000일입니다. 종목 이름 순으로 진행하고 각 종목과 간격의 최신
 창부터 읽습니다. 이미 저장된 창은 건너뛰고, 저장 모드가 `write`인 창만 채웁니다.
@@ -65,7 +70,8 @@ factortrail quiz-prefill --max-windows 50 --resume 'UPBIT:BTCKRW/1m/2026-05-20T0
 | 항목 | 의미 |
 | --- | --- |
 | `dry_run` | 저장된 봉만 조회한 실행 여부 |
-| `questions`, `skipped_questions` | 목록에서 읽은 문항 수와 차트를 지원하지 않아 건너뛴 문항 수 |
+| `questions`, `skipped_questions` | 목록에서 읽은 문항 수와, 보관되었거나 차트를 지원하지 않아 건너뛴 문항 수 |
+| `no_fill_questions` | 채울 봉이 없는 문항 수(Binance 1h·4h·12h). `skipped_questions`에는 넣지 않습니다 |
 | `truncated` | 목록 조회 결과가 문항 조회 상한에 도달했는지 여부 |
 | `stopped` | 전체 처리 시 빈 문자열, 채움 창 한도 도달 시 `max_windows`, 세 창 연속 실패 시 `failures`, 신호로 중단 시 `cancelled` |
 | `next` | 멈춘 실행이 이어서 할 창의 토큰. 끝까지 처리했으면 빈 문자열 |
