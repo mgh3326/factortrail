@@ -325,6 +325,15 @@ func newQuizListRow(q predictions.QuizSummary, fullyAnswered bool) quizListRow {
 	row := quizListRow{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, TFText: quizText(quizTFText, q.TF),
 		Author: q.Blind().Author, Cutoff: quizBarTime(q.CutoffAt), CutoffAt: q.CutoffAt, ItemCount: q.ItemCount}
 	row.Status, row.Action = quizProgressWords(q.RevealedAt != nil, q.AnsweredItems, q.ItemCount)
+	row.Mark, row.Muted = "open", q.RevealedAt != nil || q.Archive != nil
+	switch {
+	case q.RevealedAt != nil:
+		row.Mark = "revealed"
+	case q.AnsweredItems >= q.ItemCount && q.AnsweredItems > 0:
+		row.Mark = "full"
+	case q.AnsweredItems > 0:
+		row.Mark = "partial"
+	}
 	if fullyAnswered {
 		row.Action = "답 확인하기"
 	}
