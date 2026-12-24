@@ -24,6 +24,9 @@ type directChart struct {
 	queries []chartapi.Query
 	open    map[time.Time]bool
 	err     error
+	// failed is the fill state of a failed kline fetch: every bar is then
+	// answered incomplete with no values.
+	failed chartapi.FillState
 }
 
 func chartStep(i chartapi.Interval) time.Duration {
@@ -38,13 +41,16 @@ func (c *directChart) Bars(_ context.Context, q chartapi.Query) (chartapi.Respon
 	if c.err != nil {
 		return chartapi.Response{}, c.err
 	}
-	var out chartapi.Response
+	out := chartapi.Response{Fill: c.failed}
 	for at := q.From; at.Before(q.To); at = at.Add(chartStep(q.Interval)) {
 		bs := chartapi.BarStatus{Time: at, Status: chartapi.StatusConfirmed,
 			Bar: &chartapi.Bar{Open: "10", High: "11", Low: "9", Close: "10", Volume: "1.50"}}
 		if c.open[at] {
 			bs.Status = chartapi.StatusIncomplete
 			bs.Bar = &chartapi.Bar{Open: "0.70701", High: "70702.5", Low: "0.70703", Close: "0.70704", Volume: "0.70705"}
+		}
+		if c.failed != "" {
+			bs.Status, bs.Bar = chartapi.StatusIncomplete, nil
 		}
 		out.Bars = append(out.Bars, bs)
 	}
@@ -191,6 +197,57 @@ func TestOutcomeRangeReadsDirectBinanceBars(t *testing.T) {
 			}
 			if intervals, _ = chart.barsAsked(); !slices.Equal(intervals, []chartapi.Interval{tc.interval}) {
 				t.Fatalf("refused range: requests = %v", intervals)
+			}
+		})
+	}
+}
+
+// lookupStore does with the reveal's bar lookup what predictions.Store does: a
+// lookup error leaves nothing written, and any bars are graded and kept.
+type lookupStore struct {
+	tf          string
+	from, until time.Time
+	revealed    bool
+}
+
+func (s *lookupStore) RevealQuizQuestion(ctx context.Context, _ int64) (predictions.QuizDetail, bool, error) {
+	if _, err := predictions.BarLookupFromContext(ctx)(ctx, "BINANCE:BTCUSDT", s.tf, s.from, s.until); err != nil {
+		return predictions.QuizDetail{}, false, err
+	}
+	s.revealed = true
+	return predictions.QuizDetail{}, true, nil
+}
+
+func TestFailedDirectFillStopsTheRevealAndTheSave(t *testing.T) {
+	for _, tf := range []string{"1h", "4h", "12h"} {
+		t.Run(tf, func(t *testing.T) {
+			// Longer than a day of minutes, so the API has nothing stored to fold.
+			store := &lookupStore{tf: tf, from: directCutoff, until: directCutoff.Add(10 * 24 * time.Hour)}
+			chart := &directChart{failed: chartapi.FillRateLimited}
+			if _, _, err := RevealQuiz(context.Background(), store, nil, chart, nil, 1); err == nil || !strings.HasPrefix(err.Error(), codeUpstream) || store.revealed {
+				t.Fatalf("reveal: err = %v, written = %v", err, store.revealed)
+			}
+			// The same reveal goes through once the fetch does.
+			chart.failed = ""
+			if _, _, err := RevealQuiz(context.Background(), store, nil, chart, nil, 1); err != nil || !store.revealed {
+				t.Fatalf("retried reveal: err = %v", err)
+			}
+
+			quiz := &comparisonQuizFixture{}
+			h, err := NewHandler(Options{Profile: "retro", Quiz: quiz, Chart: &directChart{failed: chartapi.FillTimeout}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{QuizWriter: "writer-a"})))
+			}))
+			t.Cleanup(srv.Close)
+			args := syntheticQuizSave()
+			args["tf"], args["cutoff_at"] = tf, directCutoff.Format(time.RFC3339)
+			tr := (&retroServer{mcp: srv, logs: &bytes.Buffer{}}).call(t, "quiz_question_save", args)
+			// A read failure is no fault of the writer's: it is not counted as a refusal.
+			if !tr.IsError || !strings.HasPrefix(tr.text(), codeUpstream+" · ") || len(quiz.questions) != 0 || len(quiz.refused) != 0 {
+				t.Fatalf("save = %q, saved = %d, refusals = %v", tr.text(), len(quiz.questions), quiz.refused)
 			}
 		})
 	}

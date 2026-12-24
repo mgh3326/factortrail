@@ -318,3 +318,40 @@ func TestRefusedDirectReadIsNotRetried(t *testing.T) {
 		t.Fatalf("requests = %v, want one 1h each", asked(src.queries))
 	}
 }
+
+// The API answers a failed kline fetch with 200, the fill state and bars with
+// no values. Window has no other way to tell its caller, so those direct bars
+// are an error and not missing bars. A series folded from 1m is as before.
+func TestWindowFailsADirectReadWhoseFillFailed(t *testing.T) {
+	upbit := Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}
+	for _, step := range []time.Duration{time.Hour, 4 * time.Hour} {
+		for _, state := range []FillState{FillTimeout, FillRateLimited, FillBusy, FillErrorState, FillUnavailable, FillOK, FillNone, FillPartial} {
+			t.Run(step.String()+" "+string(state), func(t *testing.T) {
+				gap := map[time.Time]BarStatus{grid4h: status(grid4h, StatusIncomplete)}
+				got, err := Window(context.Background(), &fakeSource{statuses: gap, fill: state}, binanceBTC, step, grid4h, grid4h.Add(step))
+				var fillErr *FillError
+				if fillFailed(state) {
+					if !errors.As(err, &fillErr) || fillErr.State != state || got != nil {
+						t.Fatalf("got %v, err = %v, want a FillError", got, err)
+					}
+				} else if err != nil || got[grid4h].Outcome != Incomplete {
+					t.Fatalf("got %v, err = %v, want an incomplete bar", got, err)
+				}
+
+				// Bars that did arrive stand whatever the state says.
+				whole := map[time.Time]BarStatus{grid4h: confirmed(grid4h, "1", "1", "1", "1", "1")}
+				got, err = Window(context.Background(), &fakeSource{statuses: whole, fill: state}, binanceBTC, step, grid4h, grid4h.Add(step))
+				if err != nil || got[grid4h].Outcome != Confirmed {
+					t.Fatalf("complete read: got %v, err = %v", got, err)
+				}
+				// The page reads the state itself.
+				if _, report, err := WindowFill(context.Background(), &fakeSource{statuses: gap, fill: state}, binanceBTC, step, grid4h, grid4h.Add(step)); err != nil || report.State != state {
+					t.Fatalf("WindowFill: report = %+v, err = %v", report, err)
+				}
+				if _, err := Window(context.Background(), &fakeSource{fill: state}, upbit, step, grid4h, grid4h.Add(step)); err != nil {
+					t.Fatalf("folded read: err = %v", err)
+				}
+			})
+		}
+	}
+}

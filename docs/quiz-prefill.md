@@ -20,7 +20,21 @@ chart API에서 `1h`·`4h`로 바로 받고, fillwire는 그 봉을 저장하지
 fillwire가 `fill=none`을 추가한 PR mgh3326/fillwire#225를 포함해야 합니다. 그 전의
 chart API는 `fill`을 모르는 항목으로 보고 HTTP 400으로 거절하므로, `--dry-run`과 일반
 실행이 모두 실패합니다. 두 방식 중 어느 것이든 실행하기 전에 fillwire를 먼저 올립니다.
-보드의 봉 조회는 이전 버전에서도 되기 때문에 보드만 보고는 알 수 없습니다.
+보드의 봉 조회는 이전 버전에서도 되기 때문에 보드만 보고는 알 수 없습니다(Binance 1h·4h는
+아래처럼 예외입니다).
+
+Binance의 1h·4h 봉을 바로 받는 factortrail 버전은 fillwire PR mgh3326/fillwire#241(hk 10378)이
+들어간 chart API가 필요합니다. 그 전의 chart API는 1h·4h를 분봉 예산(1h 24봉, 4h 6봉)
+안에서만 답하고 더 긴 범위는 HTTP 400으로 거절하므로, Binance 1h·4h·12h 퀴즈 차트를 읽지
+못하고 `chart_bars_until`도 실패합니다. 1m으로 되돌아가는 우회는 없습니다. 따라서 이
+factortrail 버전을 올리기 전에 #241이 들어간 chart API를 먼저 배포하고 아래 요청이
+200인지 확인합니다(`fill`은 붙이지 않고, `from`은 30봉 이상 지난 시각).
+
+```
+GET /v1/bars?market=crypto&venue=binance&symbol=BTCUSDT&interval=4h&from=...&to=...
+```
+
+fillwire를 #241 이전으로 되돌릴 때는 factortrail도 함께 되돌립니다.
 
 ## 실행
 

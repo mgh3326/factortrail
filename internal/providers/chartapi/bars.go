@@ -29,7 +29,8 @@ const MaxWalkWindows = 90
 var walkLimit = 60 * time.Second
 
 // FillError: a window carried an incomplete bucket while the API's fill state
-// said the fill failed. It wraps ErrUnavailable and names the state.
+// said the fill failed, so another try may give its bars. It wraps
+// ErrUnavailable and names the state.
 type FillError struct {
 	State FillState
 }
@@ -173,9 +174,24 @@ type Answer struct {
 // are aligned to step, and the span must fit one request (MaxSpan). It returns
 // an Answer for every bucket open in the range. A refused request is
 // ErrInvalid; a direct read is not asked again as 1m bars.
+//
+// A direct read with an incomplete bucket whose fill failed is a *FillError:
+// nothing stores those bars, so the API answers a failed fetch of them with no
+// values, and a caller that does not see the fill state (the quiz save check
+// and the reveal) would take that for bars that do not exist.
 func Window(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, error) {
-	out, _, err := WindowFill(ctx, src, s, step, from, until)
-	return out, err
+	out, report, err := WindowFill(ctx, src, s, step, from, until)
+	if err != nil {
+		return nil, err
+	}
+	if _, direct := Direct(s, step); direct && fillFailed(report.State) {
+		for _, a := range out {
+			if a.Outcome == Incomplete {
+				return nil, &FillError{State: report.State}
+			}
+		}
+	}
+	return out, nil
 }
 
 // FillReport is what the API says its gap fill of one read came to: the fill
