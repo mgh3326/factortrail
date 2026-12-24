@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -253,17 +251,7 @@ func TestTopDownPracticeAtPhoneWidth(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu",
-				"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size=390,844",
-				"--virtual-time-budget=4000", "--dump-dom", server.URL+"/probe-"+stage)
-			dom, err := cmd.Output()
-			if err != nil {
-				var exit *exec.ExitError
-				if errors.As(err, &exit) {
-					t.Logf("browser stderr: %s", exit.Stderr)
-				}
-				t.Fatalf("headless browser: %v", err)
-			}
+			dom := browserDOM(ctx, t, chrome, server.URL+"/probe-"+stage, 390, 844, "document.documentElement.dataset.topDownProbe")
 			const result = `data-top-down-probe="`
 			match := regexp.MustCompile(result + `([^"]+)"`).FindSubmatch(dom)
 			if len(match) != 2 || string(match[1]) != stage+" verified" {

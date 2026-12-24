@@ -2,13 +2,10 @@ package board
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -640,17 +637,7 @@ func TestJournalLiveRiskPreviewInBrowser(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu",
-		"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size=390,844",
-		"--virtual-time-budget=6000", "--dump-dom", server.URL+"/journal/new")
-	dom, err := cmd.Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			t.Logf("browser stderr: %s", exit.Stderr)
-		}
-		t.Fatalf("headless browser: %v", err)
-	}
+	dom := browserDOM(ctx, t, chrome, server.URL+"/journal/new", 390, 844, "document.documentElement.dataset.journalProbe")
 	match := regexp.MustCompile(`data-journal-probe="([^"]+)"`).FindSubmatch(dom)
 	if len(match) != 2 || string(match[1]) != "verified" {
 		t.Fatalf("browser probe: %q; DOM %.1200s", match, dom)
@@ -698,13 +685,7 @@ window.addEventListener('load', () => {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu",
-		"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size=390,844",
-		"--virtual-time-budget=6000", "--dump-dom", server.URL+"/journal/analysis")
-	dom, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("headless browser: %v", err)
-	}
+	dom := browserDOM(ctx, t, chrome, server.URL+"/journal/analysis", 390, 844, "document.documentElement.dataset.journalPhone")
 	match := regexp.MustCompile(`data-journal-phone="([^"]+)"`).FindSubmatch(dom)
 	if len(match) != 2 || string(match[1]) != "verified" {
 		t.Fatalf("phone-width probe: %q; DOM %.900s", match, dom)

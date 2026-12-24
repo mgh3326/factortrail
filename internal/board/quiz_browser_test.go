@@ -6,9 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -205,8 +202,8 @@ func runQuizListProbe(t *testing.T, chrome string, store QuizStore, path string,
 		case r.URL.Path == "/assets/quiz-list.js" && !script:
 			w.Header().Set("Content-Type", "text/javascript")
 		case r.URL.Path == "/quiz-probe-frame":
-			// A pending local request holds the virtual time, so the
-			// compositor gets wall time for the frame that sizes the prompts.
+			// The probe's bound, in wall time, on the frame that sizes the
+			// prompts.
 			select {
 			case <-r.Context().Done():
 			case <-time.After(5 * time.Second):
@@ -226,14 +223,7 @@ func runQuizListProbe(t *testing.T, chrome string, store QuizStore, path string,
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu", "--hide-scrollbars",
-		"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size="+strconv.Itoa(width)+","+strconv.Itoa(height),
-		"--virtual-time-budget=6000", "--dump-dom", server.URL+path)
-	cmd.WaitDelay = 5 * time.Second // Chrome's helpers can outlive it and hold its output
-	dom, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("headless browser: %v", err)
-	}
+	dom := browserDOM(ctx, t, chrome, server.URL+path, width, height, quizProbeDone, "--hide-scrollbars")
 	match := regexp.MustCompile(`data-quiz-probe="([^"]+)"`).FindSubmatch(dom)
 	if len(match) != 2 || string(match[1]) != "ok" {
 		t.Fatalf("browser probe failed: %q", match)
@@ -350,8 +340,7 @@ func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, hei
 			}
 			h.ServeHTTP(w, r)
 		case "/quiz-probe-frame":
-			// A pending local request gives headless Chrome's compositor
-			// wall time even when --virtual-time-budget advances JS timers.
+			// The probe's bound, in wall time, on the chart's redraw.
 			select {
 			case <-r.Context().Done():
 			case <-time.After(time.Second):
@@ -370,18 +359,15 @@ func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, hei
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu", "--hide-scrollbars",
-		"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size="+strconv.Itoa(width)+","+strconv.Itoa(height),
-		"--virtual-time-budget=6000", "--dump-dom", server.URL+"/quiz/9")
-	dom, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("headless browser: %v", err)
-	}
+	dom := browserDOM(ctx, t, chrome, server.URL+"/quiz/9", width, height, quizProbeDone, "--hide-scrollbars")
 	match := regexp.MustCompile(`data-quiz-probe="([^"]+)"`).FindSubmatch(dom)
 	if len(match) != 2 || string(match[1]) != "ok" {
 		t.Fatalf("browser probe failed: %q", match)
 	}
 }
+
+// quizProbeDone is true once a quiz probe has reported.
+const quizProbeDone = "document.documentElement.dataset.quizProbe"
 
 const quizProbeHelpers = `
 const report = (result) => { document.documentElement.dataset.quizProbe = result; };
@@ -394,7 +380,7 @@ let pageError;
 window.addEventListener('error', ({message}) => { pageError = message + ' stage=' + window.stage + ' changed=' + (window.changed || []).slice(0, 6).join('|'); });
 // until resolves once the page is as find says. It waits for no frame: these
 // are states of the document, and headless frames can be slow to come. One that
-// never holds leaves no report when the browser's budget ends.
+// never holds leaves no report when the test's time ends.
 const until = (find) => new Promise((resolve) => {
   if (find()) return resolve();
   const seen = new MutationObserver(() => { if (find()) { seen.disconnect(); resolve(); } });
@@ -1290,9 +1276,8 @@ expect(!clipped(long) && lines() > 2, 'the whole prompt is not shown');
 expect(followed.length === 0 && location.href === here, 'the button left the page: ' + followed);
 `
 
-// The next page, then the browser's back, as real navigations. Headless Chrome
-// does not dump a page that has navigated, so this Chrome stays open and the
-// last page sends its result.
+// The next page, then the browser's back, as real navigations. No one document
+// sees all three loads, so the last page sends its result.
 func runQuizDrillBackProbe(t *testing.T, chrome string, store QuizStore, path string, width, height int) {
 	t.Helper()
 	h, err := New(&fixture{}, WithQuiz(store))
@@ -1326,18 +1311,8 @@ func runQuizDrillBackProbe(t *testing.T, chrome string, store QuizStore, path st
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu", "--hide-scrollbars",
-		"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size="+strconv.Itoa(width)+","+strconv.Itoa(height),
-		"--remote-debugging-port=0", server.URL+path)
-	cmd.WaitDelay = 5 * time.Second
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("headless browser: %v", err)
-	}
-	defer func() {
-		// An interrupt lets Chrome close its helpers before the profile goes.
-		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
-	}()
+	browser := openBrowserPage(ctx, t, chrome, server.URL+path, width, height, "--hide-scrollbars")
+	defer browser.close()
 	select {
 	case got := <-result:
 		if got != "ok" {
