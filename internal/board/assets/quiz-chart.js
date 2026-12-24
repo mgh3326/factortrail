@@ -958,12 +958,14 @@
 
     // show puts the loading state on the page.
     function show() {
+      const filling = solvable ? '지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다.'
+        : hasZone ? '문제에 필요한 봉을 받는 중입니다. 잠시 뒤에 풀어 주세요.' : FILLING;
       let over = '';
       let again = false;
       if (!data && phase !== 'fill-failed') {
         if (phase === 'stale') over = STALE;
         else if (phase === 'loading') over = LOADING;
-        else if (phase === 'filling' && !broken) over = FILLING;
+        else if (phase === 'filling' && !broken) over = revealed ? FILLING : filling;
         else {
           over = broken ? FAILED : why.join(' ') || FAILED;
           again = true;
@@ -972,11 +974,12 @@
       if (loading.textContent !== over) loading.textContent = over;
       loading.hidden = !over;
       retry.hidden = !again;
-      const filling = solvable ? '지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다.'
-        : hasZone ? '문제에 필요한 봉을 받는 중입니다. 잠시 뒤에 풀어 주세요.' : FILLING;
-      const lines = !data ? [] : !revealed
-        ? phase === 'stale' ? [STALE] : phase === 'filling' ? [filling] : []
-        : [...(phase === 'filling' ? [FILLING] : phase === 'stale' ? [STALE] : []), ...notes];
+      let lines = [];
+      if (data) {
+        if (phase === 'stale') lines.push(STALE);
+        if (phase === 'filling') lines.push(revealed ? FILLING : filling);
+        if (revealed) lines.push(...notes);
+      }
       if (lines.join('\n') !== Array.from(noteList.children, (p) => p.textContent).join('\n')) {
         noteList.replaceChildren(...lines.map((text) => {
           const p = document.createElement('p');
@@ -1058,11 +1061,11 @@
       const before = okBars();
       broken = false;
       failures = 0;
+      if (typeof reply.has_zone === 'boolean') hasZone = reply.has_zone;
       if (reply.chart) {
         if (reply.missing_bars <= missingBars) {
           notes = reply.notes || [];
           solvable = reply.solvable === true;
-          hasZone = reply.has_zone === true;
         }
         missingBars = revealed ? Math.min(missingBars, reply.missing_bars) : reply.missing_bars;
         draw(reply.chart);

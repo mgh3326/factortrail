@@ -397,6 +397,9 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 		items = append(items, out)
 	}
+	zones := quizQuestionZones(view.Prompt, items, cut, step)
+	reply.HasZone = len(zones) > 0
+
 	// Start with the revealed outcome and leave at least half the remaining
 	// page budget for history, even if the outcome provider stalls.
 	var after []jBar
@@ -455,8 +458,6 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 	trimmed := slots[:first]
 	slots, before = slots[first:], max(before-first, 0)
 
-	zones := quizQuestionZones(view.Prompt, items, cut, step)
-	reply.HasZone = len(zones) > 0
 	reply.Solvable = quizSolvable(zones, slots[:before], cut, step)
 	notes = append(notes, quizZoneNotes(zones, trimmed, slots, before)...)
 	if !reply.Revealed && reply.Missing && len(notes) == 0 {
