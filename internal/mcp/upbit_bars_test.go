@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -582,5 +583,79 @@ func TestUpbitCanceledRequestDoesNotWaitForOtherHTTP(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("canceled caller waited for unrelated HTTP request")
+	}
+}
+
+// A no-trade slot in the first page leaves the window short of count.
+// Stored daily bars run without a hole from inside that page down past start.
+func TestUpbitStoredBarsBelowStartCompleteTheCount(t *testing.T) {
+	cutoff := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	const count = structureHTFBars
+	const day = 24 * time.Hour
+	start := cutoff.Add(-count * day)
+	for _, tc := range []struct {
+		name    string
+		noTrade []int // slots before cutoff with no candle anywhere
+		below   []int // stored slots below start: 1 is directly below it
+		wantTo  time.Time
+		wantErr bool
+	}{
+		{name: "slot below start is stored", noTrade: []int{2}, below: []int{1}},
+		{name: "slot below start is empty", noTrade: []int{2}, below: []int{2}, wantTo: start, wantErr: true},
+		{name: "stored bars below start stay one short", noTrade: []int{2, 4}, below: []int{1, 3}, wantTo: start.Add(-day), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The newest closed slot is not stored yet.
+			var stored []map[string]any
+			for i := 2; i <= count; i++ {
+				if !slices.Contains(tc.noTrade, i) {
+					stored = append(stored, upbitRow(cutoff.Add(-time.Duration(i)*day), "101", false))
+				}
+			}
+			for _, i := range tc.below {
+				stored = append(stored, upbitRow(start.Add(-time.Duration(i)*day), "101", false))
+			}
+			retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result { return page(stored...) }}
+			var requests []string
+			upbit := newUpbitCandles(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, req.URL.Query().Get("to")+" "+req.URL.Query().Get("count"))
+				if len(requests) > 1 {
+					return upbitHTTPResponse(http.StatusTooManyRequests, ""), nil
+				}
+				var rows []string
+				for i := 1; len(rows) < upbitPageLimit; i++ {
+					if !slices.Contains(tc.noTrade, i) {
+						rows = append(rows, syntheticUpbitCandle(cutoff.Add(-time.Duration(i)*day)))
+					}
+				}
+				return upbitHTTPResponse(http.StatusOK, "["+strings.Join(rows, ",")+"]"), nil
+			}))
+			s := predServer(t, Options{Retro: retro, Predictions: &memStore{}, upbit: upbit})
+			check := func(tool string) {
+				t.Helper()
+				want := []string{cutoff.Format(time.RFC3339) + " " + strconv.Itoa(upbitPageLimit)}
+				if !tc.wantTo.IsZero() {
+					want = append(want, tc.wantTo.Format(time.RFC3339)+" 1")
+				}
+				if !slices.Equal(requests, want) {
+					t.Errorf("%s requests = %q, want %q", tool, requests, want)
+				}
+				requests = nil
+			}
+			out := callUpbitBars(t, s, "1d", cutoff, count)
+			check("chart_bars_until")
+			// The bars tool still reports the no-trade slot inside the window.
+			if !tc.wantErr && (len(out.Bars) != count || out.Note != "" || out.SkippedUnknown != 1) {
+				t.Errorf("bars=%d skipped=%d note=%q", len(out.Bars), out.SkippedUnknown, out.Note)
+			}
+			result := s.call(t, "chart_structure_until", map[string]any{
+				"symbol": "UPBIT:BTCKRW", "tf": "1d", "cutoff": cutoff.Format(time.RFC3339),
+			})
+			check("chart_structure_until")
+			incomplete := result.IsError && strings.HasPrefix(result.text(), codeIncompleteHistory+" · ")
+			if incomplete != tc.wantErr || (!tc.wantErr && result.IsError) {
+				t.Errorf("structure: isError=%v %s", result.IsError, result.text())
+			}
+		})
 	}
 }

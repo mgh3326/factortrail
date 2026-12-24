@@ -94,9 +94,10 @@ func (u *upbitCandles) fill(ctx context.Context, market, tf string, step time.Du
 		}
 		cursor = oldest
 		// A present bar proves its slot without another page. Walk back over
-		// consecutive present bars so stored history below the page's oldest
-		// candle does not trigger reads of slots already answered.
-		for cursor.After(start) {
+		// consecutive present bars, also below start, so stored history below
+		// the page's oldest candle does not trigger reads of slots already
+		// answered.
+		for {
 			open := cursor.Add(-step)
 			if _, exists := bars[open]; !exists {
 				break

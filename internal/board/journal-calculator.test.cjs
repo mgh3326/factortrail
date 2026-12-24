@@ -16,6 +16,7 @@ function page() {
     replaceChildren(...children) { this.children = children; },
   };
   const submit = {disabled: false};
+  const loss = {dataset: {sizing: "Loss"}, textContent: ""};
   const form = {
     action: "/journal/calculator",
     querySelector: (selector) => (selector === 'button[type="submit"]' ? submit : null),
@@ -23,7 +24,7 @@ function page() {
   };
   const nodes = {
     "journal-calculator": form,
-    "journal-calculator-output": element(),
+    "journal-calculator-output": element({querySelectorAll: () => [loss]}),
     "journal-calculator-error": element(),
     "journal-calculator-warning": element(),
     "journal-risk-warning": element(),
@@ -48,6 +49,9 @@ function page() {
   });
   return {
     pause,
+    loss,
+    output: nodes["journal-calculator-output"],
+    error: nodes["journal-calculator-error"],
     streak: nodes["journal-streak"],
     calculate: async (body, ok = true) => {
       queue.push({ok, body: {Streak: 0, Result: {Loss: "100", Average: "1", TargetR: [], Warn: false, RiskWarning: ""}, ...body}});
@@ -88,4 +92,33 @@ test("a successful response without a pause removes the old notice", async () =>
   await p.calculate({Pause: ["추격 진입"]});
   await p.calculate({StreakError: "", Pause: []});
   assert.equal(p.pause.children.length, 0);
+});
+
+// The server answers 200 when only the streak read fails, with Pause nil.
+test("an OK response with a streak read error renders the result and keeps the pause banner", async () => {
+  const p = page();
+  await p.calculate({Pause: ["추격 진입"]});
+  const notice = p.pause.children[0];
+  p.loss.textContent = "";
+
+  await p.calculate({StreakError: "연패 기록을 불러오지 못했습니다.", Pause: null});
+  assert.equal(p.pause.children.length, 1);
+  assert.equal(p.pause.children[0], notice);
+  assert.equal(p.streak.textContent, "연패 기록을 불러오지 못했습니다.");
+  assert.equal(p.error.textContent, "");
+  assert.equal(p.output.hidden, false);
+  assert.equal(p.loss.textContent, "100");
+});
+
+// The server encodes "no pause" as null, not as an empty list.
+test("an OK response with a null pause removes the old notice and renders the result", async () => {
+  const p = page();
+  await p.calculate({Pause: ["추격 진입"]});
+  p.loss.textContent = "";
+
+  await p.calculate({StreakError: "", Pause: null});
+  assert.equal(p.pause.children.length, 0);
+  assert.equal(p.error.textContent, "");
+  assert.equal(p.output.hidden, false);
+  assert.equal(p.loss.textContent, "100");
 });
