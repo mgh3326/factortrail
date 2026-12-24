@@ -55,12 +55,39 @@ func (item *QuizItem) textLine(field, text string) (string, error) {
 	if item.Kind == QuizIdentify {
 		folded := foldSpaces(text)
 		for _, name := range quizAnswerNames(item.Concept) {
-			if strings.Contains(folded, foldSpaces(name)) {
+			foldedName := foldSpaces(name)
+			if utf8.RuneCountInString(foldedName) >= 3 && strings.Contains(folded, foldedName) ||
+				utf8.RuneCountInString(foldedName) < 3 && shortNameInText(text, foldedName) {
 				return "", invalid("%s must not name the answer of an identify item (its concept id or Korean name)", field)
 			}
 		}
 	}
 	return text, nil
+}
+
+func shortNameInText(text, name string) bool {
+	if name == "" {
+		return false
+	}
+	words := strings.Fields(text)
+	for _, word := range words {
+		if strings.Contains(foldSpaces(word), name) {
+			return true
+		}
+	}
+	for start := range words {
+		joined := ""
+		for end := start; end < len(words); end++ {
+			joined += foldSpaces(words[end])
+			if end > start && joined == name {
+				return true
+			}
+			if utf8.RuneCountInString(joined) >= utf8.RuneCountInString(name) {
+				break
+			}
+		}
+	}
+	return false
 }
 
 // foldSpaces is text without its spaces, in lower case.

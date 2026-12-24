@@ -151,6 +151,42 @@ func TestQuizItemTextRefusesEveryShownName(t *testing.T) {
 	}
 }
 
+func TestQuizItemTextShortNamesUseWholeWords(t *testing.T) {
+	tests := []struct {
+		concept string
+		text    string
+		refused bool
+	}{
+		{concept: "support", text: "지지선을 찾으세요", refused: true},
+		{concept: "support", text: "강한지지 구간", refused: true},
+		{concept: "support", text: "지 지", refused: true},
+		{concept: "support", text: "어디까지 지켜봅니까?"},
+		{concept: "support", text: "지 지선"},
+		{concept: "resistance", text: "저항을 찾으세요", refused: true},
+		{concept: "resistance", text: "저 항", refused: true},
+		{concept: "resistance", text: "저 항목을 봅니다."},
+		{concept: "fakeout", text: "거 짓돌파를 찾으세요", refused: true},
+	}
+	for _, tc := range tests {
+		for _, field := range []string{"question", "hints"} {
+			t.Run(tc.concept+"/"+tc.text+"/"+field, func(t *testing.T) {
+				var question *string
+				var hints []string
+				if field == "question" {
+					question = &tc.text
+				} else {
+					hints = []string{tc.text}
+				}
+				q := identifyQuiz(tc.concept, question, hints)
+				_, err := q.Normalized()
+				if got := errors.Is(err, ErrInvalid); got != tc.refused {
+					t.Errorf("validation error = %v, refused = %t; want %t", err, got, tc.refused)
+				}
+			})
+		}
+	}
+}
+
 func TestQuizItemInsertNamesTextColumnsOnlyWithText(t *testing.T) {
 	plain := dbQuiz().Items[0]
 	sql, args := quizItemInsert(1, 1, plain, "null")
