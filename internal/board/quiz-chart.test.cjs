@@ -115,7 +115,7 @@ function fakeClock() {
 
 // run starts the quiz chart with a fake chart library and page. Without a net
 // the stored read answers data at once.
-function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p, net, hidden = false, deferred = false} = {}) {
+function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p, net, hidden = false, deferred = false, isRevealed = false} = {}) {
   // Deferred, a set range applies at the next frame, as the library's does.
   const frames = [];
   const atFrame = (fn) => (deferred ? frames.push(fn) : fn());
@@ -187,7 +187,7 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
     ".quiz-chart-note-list": noteList, ".quiz-chart-notes": notesArea,
   };
   const root = {
-    dataset: {chartUrl: "/quiz/9/chart?revealed=0"},
+    dataset: {chartUrl: "/quiz/9/chart?revealed=0", ...(isRevealed ? {revealed: ""} : {})},
     querySelector: (sel) => elements[sel] ?? null,
     querySelectorAll: (sel) => (sel === ".quiz-card" ? cards : sel === ".quiz-focus-item" ? buttons : []),
   };
@@ -403,7 +403,7 @@ test("item controls zoom to the public window and draw only public hints before 
   const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["96.5"]}}, {seq: 2}];
   const page = run({tf: "1h", bars: bars(10), items});
   page.buttons[0].click();
-  assert.deepEqual({...page.made.range}, {from: 1, to: 5});
+  assert.deepEqual({...page.made.range}, {from: 0, to: 6});
   assert.deepEqual(page.buttons.map((b) => b.pressed), ["true", "false"]);
   const ops = paint(page.made);
   assert.ok(has(ops, "fillRect", 40, 0, 60, 400), "time band");
@@ -476,13 +476,13 @@ test("labels on one row cover no number and no other label", () => {
 
 test("an item's range holds its plan start and a margin to the right of it", () => {
   for (const [focus, from, planAt] of [
-    [{first: 2 * HOUR, last: 3 * HOUR}, 1, 30], // the plan is right of the focus
-    [{first: 20 * HOUR, last: 21 * HOUR}, 4, 5], // and left of it
+    [{first: 2 * HOUR, last: 3 * HOUR}, 0, 30], // the plan is right of the focus
+    [{first: 20 * HOUR, last: 21 * HOUR}, 3, 5], // and left of it
   ]) {
     const page = run({
       tf: "1h", bars: bars(60), cutoff_t: planAt * HOUR, items: [{seq: 1, focus}],
       plans: [{item: 1, from_t: planAt * HOUR, entry: "100", stop: "95", tp1: "110", r: "2", decision: "진입"}],
-    });
+    }, {isRevealed: true});
     page.buttons[0].click();
     assert.equal(page.made.range.from, from);
     assert.ok(page.made.range.to >= planAt + 12, "right margin: " + page.made.range.to);
@@ -1053,7 +1053,7 @@ test("an item picked before the chart arrives is in view when it does", () => {
   assert.equal(page.buttons[0].pressed, "true");
   assert.deepEqual(focused, [1]);
   net.last().answer(reply(data));
-  assert.deepEqual({...page.made.range}, {from: 19, to: 23});
+  assert.deepEqual({...page.made.range}, {from: 18, to: 24});
 });
 
 test("fills that gain go on past three, five seconds apart and one at a time", () => {
@@ -1087,7 +1087,7 @@ test("the fill ends when nothing is missing", () => {
 });
 
 test("the fill ends on two answers in a row with no gain and nothing to wait for", () => {
-  const fill = filling(10);
+  const fill = filling(10, {isRevealed: true});
   const quiet = missing(10);
   assert.equal(next(fill, quiet), 10);
   assert.equal(next(fill, missing(10, {wait: true})), 20); // not in a row
@@ -1162,7 +1162,7 @@ test("leaving the page stops the fill, and coming back to it goes on", () => {
 });
 
 test("an answer with the same bars does not redraw", () => {
-  const fill = filling(10);
+  const fill = filling(10, {isRevealed: true});
   next(fill, missing(10, {wait: true, notes: ["앞쪽 참고 봉 일부를 읽지 못했습니다."]}));
   assert.equal(fill.page.made.draws, 1);
   assert.deepEqual(fill.page.notes(), [FILLING, "앞쪽 참고 봉 일부를 읽지 못했습니다."]);
@@ -1170,7 +1170,7 @@ test("an answer with the same bars does not redraw", () => {
 
 test("a worse fill leaves the minimum missing count and its notes intact", () => {
   const net = server();
-  const page = run(some(38), {net});
+  const page = run(some(38), {net, isRevealed: true});
   net.last().answer(missing(38, {notes: ["저장 응답"]}));
   const fill = {net, page};
   const worse = missing(35, {notes: ["더 적게 읽은 응답"]});
@@ -1321,7 +1321,8 @@ test("with no chart the area shows the reason and a button", () => {
   net.last().answer(empty);
   assert.equal(page.loading.textContent, "이 구간의 저장 봉이 없어 차트가 없습니다.");
   assert.equal(page.retry.hidden, false);
-  assert.equal(page.shortText.textContent, "빠진 봉이 40개 남았습니다.");
+  assert.equal(page.shortText.hidden, true);
+  assert.equal(page.short.hidden, false);
   assert.equal(page.root.quizChartState, "none");
 });
 
@@ -1360,7 +1361,7 @@ test("a fill brings the whole window into view, though the stored bars could not
 });
 
 test("the count of missing bars is not raised by fills that could not read", () => {
-  const fill = filling(30);
+  const fill = filling(30, {isRevealed: true});
   const unread = reply(null, {missing: true, missing_bars: 40, wait: true});
   for (let i = 0; i < 9; i++) next(fill, unread);
   assert.equal(next(fill, unread), null);
@@ -1395,4 +1396,26 @@ test("a fill that answers before the first view is painted keeps that view", () 
   net.last().answer(reply(more));
   page.frame();
   assert.deepEqual({...page.made.range}, {from: 100, to: 200});
+});
+
+test("a chartless first reply cannot set the baseline for the first chart", () => {
+  const net = server();
+  const page = run(some(30), {net});
+  net.last().answer(reply(null, {missing: true, missing_bars: 1}));
+  next({net, page}, missing(30, {wait: true, has_zone: true, solvable: true}));
+  assert.deepEqual(page.notes(), ["지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다."]);
+});
+
+test("a chartless fill cannot set the baseline for a better chart", () => {
+  const fill = filling(20);
+  next(fill, reply(null, {missing: true, missing_bars: 1, wait: true}));
+  next(fill, missing(30, {wait: true, has_zone: true, solvable: true}));
+  assert.deepEqual(fill.page.notes(), ["지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다."]);
+});
+
+test("a focus range keeps two context bars and clips at the cutoff", () => {
+  const items = [{seq: 1, focus: {first: 6 * HOUR, last: 8 * HOUR}}];
+  const page = run({tf: "1h", bars: bars(10), items});
+  page.buttons[0].click();
+  assert.deepEqual({...page.made.range}, {from: 4, to: 9});
 });

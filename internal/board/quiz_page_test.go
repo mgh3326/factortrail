@@ -252,12 +252,12 @@ func TestQuizQuestionPageStepCells(t *testing.T) {
 		shown                 []string
 		many, named           bool
 	}{
-		{1, 0, "1", "답하지 않음", "1번", seqs(1, 1), false, true},
-		{6, 2, "3", "답함(2/6문항)", "3번, 4번, 5번, 6번", seqs(1, 6), false, false},
-		{7, 0, "1", "답하지 않음", "1번, 2번, 3번, 4번, 5번, 6번, 7번", seqs(1, 5), true, false},
-		{7, 7, "1", "답함(7/7문항)", "", seqs(1, 5), true, false},
-		{20, 9, "10", "답함(9/20문항)", "10번, 11번, 12번, 13번, 14번, 15번, 16번, 17번, 18번, 19번, 20번", seqs(8, 12), true, false},
-		{20, 19, "20", "답함(19/20문항)", "20번", seqs(16, 20), true, false},
+		{1, 0, "1", "1문항 중 0개 답함", "1번", seqs(1, 1), false, true},
+		{6, 2, "3", "6문항 중 2개 답함", "3번, 4번, 5번, 6번", seqs(1, 6), false, false},
+		{7, 0, "1", "7문항 중 0개 답함", "1번, 2번, 3번, 4번, 5번, 6번, 7번", seqs(1, 5), true, false},
+		{7, 7, "1", "7문항 중 7개 답함", "", seqs(1, 5), true, false},
+		{20, 9, "10", "20문항 중 9개 답함", "10번, 11번, 12번, 13번, 14번, 15번, 16번, 17번, 18번, 19번, 20번", seqs(8, 12), true, false},
+		{20, 19, "20", "20문항 중 19개 답함", "20번", seqs(16, 20), true, false},
 	} {
 		h, err := New(&fixture{}, WithQuiz(quizItems(c.items, c.answered)))
 		if err != nil {
@@ -391,5 +391,27 @@ func TestQuizSecondRevealChangesNothing(t *testing.T) {
 	}
 	if s.store.reveals != 1 || len(s.store.detail.Grades) != 1 || pages[0] != pages[1] {
 		t.Errorf("reveals = %d, grades = %d, same page = %v", s.store.reveals, len(s.store.detail.Grades), pages[0] == pages[1])
+	}
+}
+
+func TestQuizPriceUnit(t *testing.T) {
+	for symbol, want := range map[string]string{
+		"BINANCE:BTCUSDT": "USDT", "UPBIT:BTCKRW": "KRW", "KRX:005930": "KRW",
+		"BINANCE:ETHBTC": "", "NASDAQ:TSLA": "",
+	} {
+		if got := quizPriceUnit(symbol); got != want {
+			t.Errorf("quizPriceUnit(%q) = %q, want %q", symbol, got, want)
+		}
+	}
+	detail := quizAllKinds()
+	detail.Question.Symbol = "BINANCE:BTCUSDT"
+	body := quizPageBody(t, detail, nil)
+	for _, field := range []struct{ label, name string }{
+		{"손절가", "price"}, {"진입가", "entry"}, {"손절가", "stop"}, {"1차 목표", "tp1"}, {"2차 목표", "tp2"},
+	} {
+		want := fmt.Sprintf(`%s (USDT) <input type="text" name="%s"`, field.label, field.name)
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
 	}
 }

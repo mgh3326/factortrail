@@ -92,7 +92,7 @@ func quizFocusText(f *predictions.QuizFocus) string {
 	if f == nil {
 		return ""
 	}
-	text := "공개 구간 " + quizBarTime(f.From) + " ~ " + quizBarTime(f.Until)
+	text := "표시된 기간 " + strings.TrimSuffix(quizBarTime(f.From), " KST") + " ~ " + quizBarTime(f.Until)
 	prices := make([]string, len(f.ReferencePrices))
 	for i, price := range f.ReferencePrices {
 		prices[i] = quizPrice(price)

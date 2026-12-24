@@ -188,7 +188,7 @@
       </div>
       <div class="quiz-chart-note-list" role="status"></div>
     </div>
-    <p class="muted quiz-chart-hint">{{if .RevealedAt}}점선 오른쪽이 문제 시점 뒤의 흐름입니다. 번호를 누르면 그 자리만 강조합니다. {{end}}좌우로 밀거나 두 손가락으로 확대할 수 있습니다. 시각은 KST.</p>
+    <p class="muted quiz-chart-hint">{{if .RevealedAt}}점선 오른쪽이 문제 시점 뒤의 흐름입니다. 번호를 누르면 그 자리만 강조합니다. {{end}}봉을 누르면 시·고·저·종이 나옵니다. 좌우로 밀거나 두 손가락으로 확대할 수 있습니다. 시각은 KST.</p>
   </div>
   </div>
   {{end}}
@@ -318,15 +318,15 @@
       {{else if eq .Kind "choice"}}
         {{range .Values}}<label class="quiz-option"><input type="checkbox" name="correct" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{.Text}}</label>{{end}}
       {{else if eq .Kind "level"}}
-        <label class="quiz-field">{{.FieldText}} <input type="text" name="price" inputmode="decimal" value="{{.Price}}"></label>
+        <label class="quiz-field">{{.FieldText}}{{with $.PriceUnit}} ({{.}}){{end}} <input type="text" name="price" inputmode="decimal" value="{{.Price}}"></label>
       {{else if eq .Kind "number"}}
         <label class="quiz-field">{{.FieldText}}{{with .Unit}} ({{.}}){{end}} <input type="text" name="value" inputmode="decimal" value="{{.Value}}"></label>
       {{else if eq .Kind "plan"}}
         <div class="quiz-grid2">
-        <label class="quiz-field">진입가 <input type="text" name="entry" inputmode="decimal" value="{{.Entry}}"></label>
-        <label class="quiz-field">손절가 <input type="text" name="stop" inputmode="decimal" value="{{.Stop}}"></label>
-        <label class="quiz-field">1차 목표 <input type="text" name="tp1" inputmode="decimal" value="{{.TP1}}"></label>
-        <label class="quiz-field">2차 목표 <input type="text" name="tp2" inputmode="decimal" value="{{.TP2}}"></label>
+        <label class="quiz-field">진입가{{with $.PriceUnit}} ({{.}}){{end}} <input type="text" name="entry" inputmode="decimal" value="{{.Entry}}"></label>
+        <label class="quiz-field">손절가{{with $.PriceUnit}} ({{.}}){{end}} <input type="text" name="stop" inputmode="decimal" value="{{.Stop}}"></label>
+        <label class="quiz-field">1차 목표{{with $.PriceUnit}} ({{.}}){{end}} <input type="text" name="tp1" inputmode="decimal" value="{{.TP1}}"></label>
+        <label class="quiz-field">2차 목표{{with $.PriceUnit}} ({{.}}){{end}} <input type="text" name="tp2" inputmode="decimal" value="{{.TP2}}"></label>
         </div>
         <div class="quiz-stop-choices" hidden></div>
         <div class="quiz-r-box" aria-live="polite">

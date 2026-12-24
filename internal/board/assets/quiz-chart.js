@@ -606,6 +606,7 @@
     const LW = window.LightweightCharts;
     const holder = root.querySelector('.quiz-chart-canvas');
     const url = root.dataset.chartUrl;
+    const revealed = root.dataset.revealed !== undefined;
     if (!holder || !url) return;
     const loading = root.querySelector('.quiz-chart-loading');
     if (!LW) {
@@ -840,12 +841,13 @@
       const indices = [...slotsOf([...focusBars, ...activeSpots()].map((point) => point.t)), ...starts];
       let range = initialRange();
       if (indices.length) {
-        const beside = focus ? 1 : CONTEXT;
+        const beside = focus ? 2 : CONTEXT;
         range = {
           from: Math.max(-1, Math.min(...indices) - beside),
           to: Math.max(Math.max(...indices) + beside, ...starts.map((i) => i + PLAN_MARGIN)),
         };
       }
+      if (focus && !revealed) range.to = Math.min(range.to, data.bars.length - 1);
       setRange(range);
     }
     for (const button of buttons) button.addEventListener('click', () => {
@@ -940,7 +942,9 @@
     let notes = []; // under the drawn chart
     let why = []; // there is no chart
     let broken = false; // the last request got no answer
-    let missingBars = Infinity; // the fewest an answer has counted since the first read
+    let missingBars = Infinity; // the last chart reply’s missing count
+    let solvable = false;
+    let hasZone = false;
     let turn = 0; // of the request whose answer counts
     let flying = null; // whether the request that is out fills
     let pending = null; // whether the request held until the tab can send it fills
@@ -968,7 +972,11 @@
       if (loading.textContent !== over) loading.textContent = over;
       loading.hidden = !over;
       retry.hidden = !again;
-      const lines = !data ? [] : [...(phase === 'filling' ? [FILLING] : phase === 'stale' ? [STALE] : []), ...notes];
+      const filling = solvable ? '지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다.'
+        : hasZone ? '문제에 필요한 봉을 받는 중입니다. 잠시 뒤에 풀어 주세요.' : FILLING;
+      const lines = !data ? [] : !revealed
+        ? phase === 'stale' ? [STALE] : phase === 'filling' ? [filling] : []
+        : [...(phase === 'filling' ? [FILLING] : phase === 'stale' ? [STALE] : []), ...notes];
       if (lines.join('\n') !== Array.from(noteList.children, (p) => p.textContent).join('\n')) {
         noteList.replaceChildren(...lines.map((text) => {
           const p = document.createElement('p');
@@ -978,7 +986,11 @@
         }));
       }
       short.hidden = phase !== 'short' && phase !== 'fill-failed';
-      if (phase === 'short') shortText.textContent = '빠진 봉이 ' + missingBars + '개 남았습니다.';
+      if (phase === 'short') {
+        shortText.textContent = revealed && data ? '빠진 봉이 ' + missingBars + '개 남았습니다.'
+          : solvable ? '지금 풀 수 있습니다. 앞쪽 봉 일부는 없습니다.' : notes[0] || '';
+      }
+      shortText.hidden = !shortText.textContent;
       if (phase === 'fill-failed') shortText.textContent = FILL_FAILED;
       notesArea.hidden = !lines.length && short.hidden;
       const state = data ? 'drawn' : phase === 'loading' || phase === 'filling' ? 'waiting' : 'none';
@@ -1046,13 +1058,17 @@
       const before = okBars();
       broken = false;
       failures = 0;
-      // A fill whose reads failed also counts bars that are already drawn.
-      if (reply.missing_bars <= missingBars) {
-        if (reply.chart) notes = reply.notes || [];
-        else why = reply.notes || [];
+      if (reply.chart) {
+        if (reply.missing_bars <= missingBars) {
+          notes = reply.notes || [];
+          solvable = reply.solvable === true;
+          hasZone = reply.has_zone === true;
+        }
+        missingBars = revealed ? Math.min(missingBars, reply.missing_bars) : reply.missing_bars;
+        draw(reply.chart);
+      } else {
+        why = reply.notes || [];
       }
-      missingBars = Math.min(missingBars, reply.missing_bars);
-      if (reply.chart) draw(reply.chart);
       if (!reply.missing) return settle('done');
       if (!fill) return refill();
       if (reply.gained || okBars() > before) {
@@ -1085,7 +1101,6 @@
       stop();
       broken = false;
       why = [];
-      missingBars = Infinity;
       settle('loading');
       send(false);
     }

@@ -729,7 +729,7 @@ func TestQuizPageShowsItemFocusWithoutAChart(t *testing.T) {
 	detail := quizAllKinds()
 	detail.Items[0].Focus = &predictions.QuizFocus{From: quizCutoff.Add(-5 * time.Hour), Until: quizCutoff,
 		ReferencePrices: []string{"1234.5000", "96.5"}}
-	const want = "공개 구간 2026-05-20 16:00 KST ~ 2026-05-20 21:00 KST · 기준가 1,234.5 / 96.5"
+	const want = "표시된 기간 2026-05-20 16:00 ~ 2026-05-20 21:00 KST · 기준가 1,234.5 / 96.5"
 	for name, d := range map[string]predictions.QuizDetail{"unrevealed": detail, "revealed": revealed(detail)} {
 		for chart, src := range map[string]chartapi.Source{"no chart": nil, "chart": &quizBarSource{}} {
 			body := html.UnescapeString(quizPageBody(t, d, src))
@@ -1153,5 +1153,55 @@ func TestQuizChartKeepsHistoryWhenOutcomeTimesOut(t *testing.T) {
 		return bar.T == cutoff.Add(-24*time.Hour).Unix() && bar.S == "ok"
 	}) {
 		t.Fatalf("the latest history bar disappeared after the outcome read timed out: %v", notes)
+	}
+}
+
+func TestQuizChartSolvable(t *testing.T) {
+	const step = time.Hour
+	at := func(i int) time.Time { return quizCutoff.Add(time.Duration(i-10) * step) }
+	zone := func(first, last int) quizCitedWindow { return quizCitedWindow{at(first), at(last)} }
+	for _, tc := range []struct {
+		name   string
+		zones  []quizCitedWindow
+		slot   int
+		status string
+		want   bool
+	}{
+		{"complete", []quizCitedWindow{zone(3, 5)}, 0, "ok", true},
+		{"unread", []quizCitedWindow{zone(3, 5)}, 4, "unread", false},
+		{"unknown", []quizCitedWindow{zone(3, 5)}, 4, "unknown", false},
+		{"missing left margin", []quizCitedWindow{zone(3, 5)}, 1, "unknown", false},
+		{"missing right margin", []quizCitedWindow{zone(3, 5)}, 7, "unknown", false},
+		{"no trade", []quizCitedWindow{zone(3, 5)}, 4, "no_trade", true},
+		{"ends at cutoff", []quizCitedWindow{zone(8, 9)}, 0, "ok", true},
+		{"left margin off chart", []quizCitedWindow{zone(1, 2)}, 0, "ok", false},
+		{"zone starts off chart", []quizCitedWindow{zone(-1, 2)}, 0, "ok", false},
+		{"second zone incomplete", []quizCitedWindow{zone(2, 3), zone(7, 8)}, 8, "unknown", false},
+		{"no zone", nil, 0, "ok", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			history := make([]jBar, 10)
+			for i := range history {
+				history[i] = jBar{T: at(i).Unix(), S: "ok"}
+			}
+			history[tc.slot].S = tc.status
+			if got := quizSolvable(tc.zones, history, quizCutoff, step); got != tc.want {
+				t.Fatalf("solvable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	detail := quizAllKinds()
+	reply := quizFilled(t, detail, &quizBarSource{})
+	if reply.Chart == nil || reply.HasZone || reply.Solvable {
+		t.Fatal("a chart with no question zone must not be solvable")
+	}
+	detail.Question.Prompt = at(9).Format(time.RFC3339) + " 봉을 보세요."
+	reply = quizFilled(t, detail, &quizBarSource{})
+	if reply.Chart == nil || !reply.HasZone || !reply.Solvable {
+		t.Fatal("a complete zone at the cutoff must be solvable")
+	}
+	reply = quizFilled(t, detail, &quizBarSource{gone: func(time.Time) bool { return true }})
+	if reply.Chart != nil || reply.Solvable {
+		t.Fatal("a chartless reply must not be solvable")
 	}
 }

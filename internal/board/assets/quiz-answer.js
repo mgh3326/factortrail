@@ -317,7 +317,7 @@
       if (!step) return;
       if (done) step.dataset.done = ''; else delete step.dataset.done;
       const n = steps.filter(answered).length;
-      if (count) count.textContent = n === 0 ? '답하지 않음' : '답함(' + n + '/' + steps.length + '문항)';
+      if (count) count.textContent = steps.length + '문항 중 ' + n + '개 답함';
     }
     const stops = new Map();
     const stopFor = (form, v) => v.get(form.dataset.kind === 'plan' ? 'stop' : 'price');
@@ -328,11 +328,28 @@
       else stops.delete(form.dataset.seq);
     }
     const phone = window.matchMedia?.('(max-width: 599.98px)');
+    const bar = sheet.querySelector('.quiz-bar');
+    const scrollRoot = document.documentElement;
+    function measureBar() {
+      const height = bar.getBoundingClientRect().height;
+      if (height) scrollRoot.style.setProperty('--quiz-bar-height', height + 'px');
+    }
+    if (bar && window.ResizeObserver) new ResizeObserver(measureBar).observe(bar);
+    function keepAnswerVisible() {
+      const field = document.activeElement;
+      if (!bar || !phone?.matches || !field?.matches('.quiz-answer input, .quiz-answer select, .quiz-answer textarea, .quiz-answer button')) return;
+      requestAnimationFrame(() => {
+        if (document.activeElement === field) field.scrollIntoView({block: 'nearest', inline: 'nearest'});
+      });
+    }
     const typingPrice = (el) => isPrice(el) && ['entry', 'stop', 'tp1', 'tp2', 'price', 'bar_price'].includes(el.name);
     const fold = (el) => document.body?.classList.toggle('quiz-price-focus', Boolean(phone?.matches && typingPrice(el)));
     // Unfolding and folding move what is below the chart, so both wait for a
     // press to end, and are done after its click.
-    const press = presses(() => setTimeout(() => fold(document.activeElement)));
+    const press = presses(() => setTimeout(() => {
+      fold(document.activeElement);
+      keepAnswerVisible();
+    }));
     const controllers = forms.map((form) => {
       if (form.dataset.saved !== undefined) rememberStop(form, fields(form));
       return controller(form, (done, text, v) => {
@@ -542,7 +559,11 @@
     // A focus change folds or unfolds at once when no press is under way: by
     // keyboard, or from a press's own click.
     const refold = (el) => { if (!press.active()) fold(el); };
-    sheet.addEventListener('focusin', (e) => refold(e.target));
+    sheet.addEventListener('focusin', (e) => {
+      if (bar && phone?.matches) measureBar();
+      refold(e.target);
+      keepAnswerVisible();
+    });
     sheet.addEventListener('focusout', (e) => refold(e.relatedTarget));
     phone?.addEventListener?.('change', () => refold(document.activeElement));
 

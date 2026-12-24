@@ -116,13 +116,23 @@ func quizStateText(missing string) string {
 	return missing
 }
 
+func quizPriceUnit(symbol string) string {
+	exchange, ticker, _ := strings.Cut(symbol, ":")
+	switch exchange {
+	case "BINANCE":
+		if strings.HasSuffix(ticker, "USDT") {
+			return "USDT"
+		}
+	case "UPBIT", "KRX":
+		return "KRW"
+	}
+	return ""
+}
+
 // quizCountText is the answered count of the bottom bar. quiz-answer.js writes
 // the same words after a save.
 func quizCountText(answered, total int) string {
-	if answered == 0 {
-		return "답하지 않음"
-	}
-	return fmt.Sprintf("답함(%d/%d문항)", answered, total)
+	return fmt.Sprintf("%d문항 중 %d개 답함", total, answered)
 }
 
 const (
