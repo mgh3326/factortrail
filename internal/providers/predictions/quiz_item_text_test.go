@@ -180,7 +180,7 @@ func TestQuizItemTextShortNamesUseWholeWords(t *testing.T) {
 				q := identifyQuiz(tc.concept, question, hints)
 				_, err := q.Normalized()
 				if got := errors.Is(err, ErrInvalid); got != tc.refused {
-					t.Errorf("SaveQuizQuestion error = %v, refused = %t; want %t", err, got, tc.refused)
+					t.Errorf("validation error = %v, refused = %t; want %t", err, got, tc.refused)
 				}
 			})
 		}
