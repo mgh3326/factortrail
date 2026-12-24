@@ -104,7 +104,7 @@
   </div>
   <div class="quiz-list-body">
     <p class="quiz-list-prompt" id="quiz-{{.ID}}-prompt">{{.Prompt}}</p>
-    {{range .FirstHitPrices}}<p class="quiz-list-price">판정 가격: {{.}}</p>{{end}}
+    {{range .FirstHitPrices}}<p class="quiz-list-price"><b>판정 가격:</b> {{range $i, $price := .}}{{if $i}} · {{end}}<span>{{$price}}</span>{{end}}</p>{{end}}
   </div>
   <div class="quiz-list-foot">
     <button type="button" class="quiz-list-more" aria-controls="quiz-{{.ID}}-prompt" aria-expanded="false" hidden><span><span class="quiz-list-more-what">문제 글 </span><span class="quiz-list-more-verb">모두 보기</span></span>{{template "quiz-list-down"}}</button>

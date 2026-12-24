@@ -268,7 +268,7 @@ func TestQuizBoardShowsFirstHitPricesBeforeReveal(t *testing.T) {
 		}
 	}
 	list := s.page("/quiz")
-	if !strings.Contains(list, prices) {
+	if !strings.Contains(quizListText(list), prices) {
 		t.Errorf("quiz list lacks declared prices: %s", list)
 	}
 }

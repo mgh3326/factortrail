@@ -300,7 +300,8 @@ func TestQuizListReadsOnlyRenderedRevealedRowsAndKeepsOtherTabsBlind(t *testing.
 	f.detail.Items[0].Concept = "private-list-concept"
 	body := s.page("/quiz")
 	requireText(t, body, "46번", "UPBIT:BTCKRW", "1시간봉", "2문항", "2026-12-01 09:00 KST",
-		"답하지 않음", open.Prompt, "진입 100 · 손절 90 · 목표 110", "지금 풀 문제", "번호로 열기", `action="/quiz/open"`)
+		"답하지 않음", open.Prompt, "지금 풀 문제", "번호로 열기", `action="/quiz/open"`)
+	requireText(t, quizListText(body), "진입 100 · 손절 90 · 목표 110")
 	rejectText(t, body, "private-list-author", "private-list-answer", "private-list-explanation", "private-list-concept", "/reveal")
 	archived := s.page("/quiz?tab=archived")
 	requireText(t, archived, "revealed-list-author", "<strong>공개됨</strong>")

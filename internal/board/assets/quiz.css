@@ -342,8 +342,8 @@ body.quiz-page {
 .quiz-list-page .quiz-list-panel label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-weight: 600; color: var(--ink2); }
 .quiz-list-page .quiz-list-panel select, .quiz-list-page .quiz-list-panel input { color: var(--ink); font-weight: 600; }
 .quiz-list-filter-symbol, .quiz-list-filters > button { grid-column: 1 / -1; }
-/* A tab without a status filter gives the order the whole line. */
-.quiz-list-filter-tf + .quiz-list-filter-sort { grid-column: auto; }
+/* After a status filter the order takes a line of its own. */
+.quiz-list-filter-status + .quiz-list-filter-sort { grid-column: 1 / -1; }
 .quiz-list-jump { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
 .quiz-list-jump label { flex: 1 1 8rem; }
 .quiz-list-page .quiz-list-panel button { min-height: 48px; font-weight: 700; border-radius: 12px; }
@@ -376,6 +376,8 @@ body.quiz-page {
 .quiz-list-page .quiz-list-prompt { margin-top: 6px; font-size: 15px; font-weight: 500; line-height: 1.46; letter-spacing: -.01em; white-space: pre-line; }
 .quiz-list-clip .quiz-list-page .quiz-list-prompt:not(.open) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 600; white-space: normal; }
 .quiz-list-page .quiz-list-price { margin-top: 5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.quiz-list-price b { color: var(--ink); }
+.quiz-list-price span { display: inline-block; }
 .quiz-list-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; min-height: 44px; }
 .quiz-list-next .quiz-list-foot { margin-top: 4px; padding-bottom: 6px; }
 .quiz-list-page .quiz-list-more {

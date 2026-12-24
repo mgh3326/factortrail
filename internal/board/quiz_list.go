@@ -48,7 +48,7 @@ type quizListRow struct {
 	ItemCount                                                              int
 	Prompt, Symbol, TFText, Cutoff, Author, Status, Action, Recommendation string
 	CutoffAt                                                               time.Time
-	FirstHitPrices                                                         []string
+	FirstHitPrices                                                         [][3]string
 	ArchiveReason                                                          string
 	ReplacedBy                                                             *int64
 	// Mark picks the status icon: open, partial, full or revealed. Muted rows
@@ -336,7 +336,8 @@ func newQuizListRow(q predictions.QuizSummary, fullyAnswered bool) quizListRow {
 		row.ReplacedBy = q.Archive.ReplacedBy
 	}
 	for _, levels := range q.FirstHitLevels {
-		row.FirstHitPrices = append(row.FirstHitPrices, "진입 "+quizPrice(levels.Entry)+" · 손절 "+quizPrice(levels.Stop)+" · 목표 "+quizPrice(levels.Target))
+		// Each price stays with its name when the line wraps.
+		row.FirstHitPrices = append(row.FirstHitPrices, [3]string{"진입 " + quizPrice(levels.Entry), "손절 " + quizPrice(levels.Stop), "목표 " + quizPrice(levels.Target)})
 	}
 	return row
 }
