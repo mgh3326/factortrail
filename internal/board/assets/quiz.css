@@ -504,7 +504,7 @@ body.quiz-page {
 .quiz-drill-card .quiz-drill-name { order: 1; font-size: 16px; }
 .quiz-drill-end { order: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 4px; min-width: 0; margin-left: auto; }
 .quiz-drill-card .quiz-drill-todo { order: 2; }
-.quiz-drill-card .quiz-drill-counts { order: 3; flex-basis: 100%; padding-left: 24px; }
+.quiz-drill-card .quiz-drill-counts { order: 3; flex-basis: 100%; margin-top: 3px; padding-left: 24px; }
 .quiz-drill-next { display: none; order: 4; flex-basis: 100%; margin-top: 3px; padding-left: 24px; font-weight: 600; color: var(--ink2); }
 /* Beside the counts the action is a chevron, and its words where there is
    nothing to answer. */
@@ -515,7 +515,7 @@ body.quiz-page {
 .quiz-drill-card.quiz-list-next .quiz-drill-end { display: contents; }
 .quiz-drill-card.quiz-list-next .quiz-drill-todo { margin-left: auto; }
 .quiz-drill-card.quiz-list-next .quiz-drill-next { display: block; }
-.quiz-drill-page .quiz-drill-card.quiz-list-next .quiz-list-go { min-height: 48px; margin-top: 6px; }
+.quiz-drill-page .quiz-drill-card.quiz-list-next .quiz-list-go { min-height: 48px; margin-top: 4px; }
 
 /* Concepts with nothing to do now: a table of thin rows. */
 .quiz-drill-rows { overflow: hidden; background: var(--surface2); border: 1px solid var(--line); border-radius: 16px; }
@@ -538,6 +538,7 @@ body.quiz-page {
 .quiz-drill-title h2 { font-size: 18px; font-weight: 700; letter-spacing: -.01em; }
 .quiz-drill-title .quiz-drill-todo { margin-left: auto; }
 .quiz-drill-title .quiz-drill-counts, .quiz-drill-note { flex-basis: 100%; }
+.quiz-drill-title .quiz-drill-counts { margin-top: 3px; }
 .quiz-drill-note { color: var(--ink2); }
 .quiz-drill-page .quiz-list-empty p { font-size: 15px; color: var(--ink2); }
 
@@ -551,7 +552,7 @@ body.quiz-page {
 .quiz-drill-page .quiz-list-status-correct { color: var(--ok); }
 .quiz-drill-page .quiz-list-status-graded strong, .quiz-drill-page .quiz-list-status-correct strong { font-weight: 700; }
 .quiz-drill-page .quiz-list-go.quiz-drill-go-line { padding: 0 10px 0 14px; background: var(--surface); border: 1px solid var(--line2); border-radius: 12px; }
-.quiz-drill-page .quiz-list-foot:where(:has(.quiz-drill-go-line, .quiz-list-go-main)) { margin-top: 4px; padding-bottom: 6px; }
+.quiz-drill-page .quiz-list-foot:where(:has(.quiz-drill-go-line, .quiz-list-go-main)) { padding-bottom: 6px; }
 
 /* The page links, both halves of the width below 1100px. */
 .quiz-drill-pager { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -571,7 +572,7 @@ body.quiz-page {
   .quiz-drill-card .quiz-drill-todo { grid-column: 2; justify-content: flex-start; margin: 0; text-align: left; }
   .quiz-drill-card.quiz-list-next .quiz-drill-todo { margin: 0; }
   .quiz-drill-card .quiz-drill-due { font-size: 16px; }
-  .quiz-drill-card .quiz-drill-counts { grid-column: 3; padding: 0; }
+  .quiz-drill-card .quiz-drill-counts { grid-column: 3; margin: 0; padding: 0; }
   .quiz-drill-card .quiz-drill-next { display: block; grid-column: 4; margin: 0; padding: 0; }
   .quiz-drill-page .quiz-drill-card .quiz-list-go, .quiz-drill-page .quiz-drill-card.quiz-list-next .quiz-list-go { grid-column: 5; justify-self: end; min-height: 44px; margin: 0; font-size: 16px; }
   .quiz-drill-page .quiz-drill-card.quiz-list-next .quiz-list-go { min-height: 48px; }
@@ -590,7 +591,7 @@ body.quiz-page {
   .quiz-drill-title { column-gap: 16px; }
   .quiz-drill-title .quiz-drill-todo { margin: 0; }
   .quiz-drill-title .quiz-drill-due { font-size: 16px; }
-  .quiz-drill-title .quiz-drill-counts { flex-basis: auto; }
+  .quiz-drill-title .quiz-drill-counts { flex-basis: auto; margin: 0; }
 
   .quiz-drill-page .quiz-list-card { grid-template-columns: 196px 210px minmax(0, 1fr) 236px; }
   .quiz-drill-page .quiz-drill-id { flex-direction: column; gap: 3px; margin: 0; }
