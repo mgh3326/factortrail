@@ -13,20 +13,9 @@
   <script src="{{asset "quiz-list.js"}}"></script>
 </head>
 <body class="quiz-page quiz-list-page" hx-history="false">
-<header class="quiz-head">
-  <details class="quiz-menu">
-    <summary aria-label="메뉴">☰</summary>
-    <div class="quiz-menu-panel"><a href="/">Factortrail</a>{{template "site-nav"}}</div>
-  </details>
-  <span class="quiz-site" aria-hidden="true">Factortrail /</span>
-  <h1>퀴즈</h1>
-</header>
+{{template "quiz-list-head"}}
 <main>
-<nav class="quiz-list-nav" aria-label="퀴즈 메뉴">
-  <a href="/quiz" aria-current="page">문제 목록</a>
-  <a href="/quiz/drill">개념 연습</a>
-  <a href="/quiz/writers">작성자 통계</a>
-</nav>
+{{template "quiz-list-nav" "list"}}
 {{if .Tabs}}
 <div class="quiz-list-bar">
 <nav class="quiz-list-tabs" aria-label="문제 목록">
@@ -89,6 +78,21 @@
 {{template "end"}}
 {{end}}
 
+{{define "quiz-list-head"}}<header class="quiz-head">
+  <details class="quiz-menu">
+    <summary aria-label="메뉴">☰</summary>
+    <div class="quiz-menu-panel"><a href="/">Factortrail</a>{{template "site-nav"}}</div>
+  </details>
+  <span class="quiz-site" aria-hidden="true">Factortrail /</span>
+  <h1>퀴즈</h1>
+</header>{{end}}
+
+{{define "quiz-list-nav"}}<nav class="quiz-list-nav" aria-label="퀴즈 메뉴">
+  <a href="/quiz"{{if eq . "list"}} aria-current="page"{{end}}>문제 목록</a>
+  <a href="/quiz/drill"{{if eq . "drill"}} aria-current="page"{{end}}>개념 연습</a>
+  <a href="/quiz/writers">작성자 통계</a>
+</nav>{{end}}
+
 {{define "quiz-list-row"}}
 <li id="quiz-{{.ID}}">
 <article class="quiz-list-card{{if .Recommendation}} quiz-list-next{{end}}{{if .Muted}} quiz-list-muted{{end}}">
@@ -116,10 +120,13 @@
 
 {{define "quiz-list-down"}}<svg class="quiz-list-chevron" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5l4 4 4-4"/></svg>{{end}}
 {{define "quiz-list-right"}}<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3l4 4-4 4"/></svg>{{end}}
+{{define "quiz-list-left"}}<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3L5 7l4 4"/></svg>{{end}}
 {{define "quiz-list-box"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M1.8 2.5h12.4v3.2H1.8zM3 5.7v7.8h10V5.7M6.3 8.6h3.4"/></svg>{{end}}
 {{define "quiz-list-mark"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 {{- if eq . "revealed"}}<rect x="2.5" y="7" width="11" height="7.5" rx="2" fill="currentColor"/><path d="M5 7V5a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.75"/>
 {{- else if eq . "full"}}<circle cx="8" cy="8" r="7.1" fill="currentColor"/><path d="M4.8 8.2l2.2 2.2 4.2-4.4" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+{{- else if eq . "graded"}}<path d="M3 1.8h10v12.4H3zM5.6 8.2l1.7 1.7 3.2-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+{{- else if eq . "correct"}}<path d="M1.5 8.6l3 3L10 5.2M8.2 11.2l.5.4 5.8-6.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 {{- else}}<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.75"/>{{if eq . "partial"}}<path d="M8 3.9a4.1 4.1 0 0 1 0 8.2z" fill="currentColor"/>{{end}}
 {{- end}}</svg>{{end}}
 
@@ -393,54 +400,114 @@
 {{template "end"}}
 {{end}}
 
-{{define "quiz-drill"}}
-{{template "start" "개념 연습"}}
-<h1>개념 연습</h1>
-{{template "quiz-nav"}}
+{{define "quiz-drill"}}<!doctype html>
+<html lang="ko">
+<head>
+{{template "head" "개념 연습"}}  <link rel="stylesheet" href="{{asset "quiz.css"}}">
+  <script src="{{asset "quiz-list.js"}}"></script>
+</head>
+<body class="quiz-page quiz-list-page quiz-drill-page" hx-history="false">
+{{template "quiz-list-head"}}
+<main>
+{{template "quiz-list-nav" "drill"}}
 {{with .Selected}}
-<h2>{{.Name}}</h2>
-<p><a href="/quiz/drill">개념 목록</a></p>
-{{if or .Due .Check}}<p>{{with .Due}}<strong>{{.}}</strong>{{end}} {{with .Check}}<strong>{{.}}</strong>{{end}}</p>{{end}}
-<p>{{.Counts}}</p>
-{{with $.Notice}}<p>{{.}}</p>{{end}}
+<a class="quiz-drill-back" href="/quiz/drill">{{template "quiz-list-left"}}개념 목록</a>
+<div class="quiz-drill-title">
+  <h2><span class="quiz-drill-number">{{.Number}}</span> <span>{{.Name}}</span></h2>
+  {{if or .Due .Check}}<p class="quiz-drill-todo">{{template "quiz-drill-todo" .}}</p>{{end}}
+  <p class="quiz-drill-counts">{{.Counts}}</p>
+  <p class="quiz-drill-note">보관한 문제까지 센 수입니다.</p>
+</div>
+{{with $.Notice}}
+<section class="quiz-list-empty">
+  <h2>{{.}}</h2>{{with $.NoticeDetail}}
+  <p>{{.}}</p>{{end}}
+</section>
+{{end}}
 {{if $.Questions}}
-<ul>
-  {{range $.Questions}}
-    <li>
-      {{if .Current}}<p><strong>지금 풀 문제</strong>{{with .Resume}} · {{.}}{{end}}</p>{{end}}
-      <p><a href="/quiz/{{.ID}}">문제 {{.ID}}</a> · {{.Symbol}} · {{.TFText}} · {{.ItemCount}}문항 · {{.Step}} · <strong>{{.State}}</strong></p>
-      <p>{{.Prompt}}</p>
-      <p><a href="/quiz/{{.ID}}">{{.Action}}</a></p>
-    </li>
-  {{end}}
+<ul class="quiz-list-rows" aria-label="문제">
+  {{range $.Questions}}{{template "quiz-drill-question" .}}{{end}}
 </ul>
 {{end}}
-{{with $.Position}}<p>{{.}}</p>{{end}}
-{{if or $.Previous $.Next}}
-<nav class="switch" aria-label="연습 문제 페이지">
-  {{if $.Previous}}<a href="/quiz/drill?concept={{.ID}}&amp;page={{$.Previous}}">이전 문제</a>{{end}}
-  {{if $.Next}}<a href="/quiz/drill?concept={{.ID}}&amp;page={{$.Next}}">다음 문제</a>{{end}}
-</nav>
+{{if $.Position}}
+<div class="quiz-drill-pager">
+  <p>{{$.Position}}</p>
+  {{if or $.Previous $.Next}}
+  <nav aria-label="연습 문제 페이지">
+    {{if $.Previous}}<a class="quiz-list-button" href="/quiz/drill?concept={{.ID}}&amp;page={{$.Previous}}">{{template "quiz-list-left"}}이전 문제 {{$.PreviousCount}}개</a>{{end}}
+    {{if $.Next}}<a class="quiz-list-button quiz-drill-next-page" href="/quiz/drill?concept={{.ID}}&amp;page={{$.Next}}">다음 문제 {{$.NextCount}}개{{template "quiz-list-right"}}</a>{{end}}
+  </nav>
+  {{end}}
+</div>
 {{end}}
 {{else}}
 {{if .Idle}}
-<p>지금 풀 문제가 없습니다</p>
-<p>새 문제가 저장되면 그 개념이 여기에 나옵니다.</p>
+<section class="quiz-list-empty">
+  <h2>지금 풀 문제가 없습니다</h2>
+  <p>새 문제가 저장되면 그 개념이 여기에 나옵니다.</p>
+</section>
 {{end}}
 {{end}}
 {{range .Groups}}
-<h2>{{.Heading}}</h2>
-<ul>
-  {{range .Concepts}}
-    <li>
-      {{if .Label}}<p><strong>{{.Label}}</strong> · {{.Reason}}</p>{{end}}
-      <p><a href="/quiz/drill?concept={{.ID}}">{{.Name}}</a>{{with .Tag}} · {{.}}{{end}}{{with .Due}} · <strong>{{.}}</strong>{{end}}{{with .Check}} · <strong>{{.}}</strong>{{end}}</p>
-      <p>{{.Counts}}</p>
-      {{with .Next}}<p>{{.}}</p>{{end}}
-      {{if .Action}}<p><a href="/quiz/drill?concept={{.ID}}">{{.Action}}</a></p>{{end}}
-    </li>
+<section class="quiz-drill-group">
+  <div class="quiz-list-group"><h2>{{.Heading}}</h2>{{with .Note}}<p>{{.}}</p>{{end}}</div>
+  {{if eq .Kind "live"}}
+  <ul class="quiz-list-rows">
+    {{range .Concepts}}{{template "quiz-drill-card" .}}{{end}}
+  </ul>
+  {{else if eq .Kind "resting"}}
+  <ul class="quiz-drill-rows">
+    {{range .Concepts}}<li><a href="/quiz/drill?concept={{.ID}}">
+      <span class="quiz-drill-name"><span class="quiz-drill-number">{{.Number}}</span> <b>{{.Name}}</b></span>
+      <span class="quiz-drill-tag">{{template "quiz-list-box"}}<span>{{.Tag}}</span></span>
+      <span class="quiz-drill-counts">{{.Counts}}</span>
+    </a></li>
+    {{end}}
+  </ul>
+  {{else}}
+  <ul class="quiz-drill-boxes">
+    {{range .Concepts}}<li><a href="/quiz/drill?concept={{.ID}}"><span class="quiz-drill-number">{{.Number}}</span> <b>{{.Name}}</b></a></li>
+    {{end}}
+  </ul>
   {{end}}
-</ul>
+</section>
 {{end}}
 {{template "end"}}
+{{end}}
+
+{{define "quiz-drill-todo"}}{{with .Due}}<strong class="quiz-drill-due">{{.}}</strong>{{end}}{{with .Check}} <strong class="quiz-drill-check">{{.}}</strong>{{end}}{{end}}
+
+{{define "quiz-drill-card"}}
+<li><a class="quiz-drill-card{{if .Label}} quiz-list-next{{end}}" href="/quiz/drill?concept={{.ID}}">
+  {{if .Label}}<span class="quiz-list-why"><strong>{{.Label}}</strong> <span>{{.Reason}}</span></span>{{end}}
+  <span class="quiz-drill-name"><span class="quiz-drill-number">{{.Number}}</span> <b>{{.Name}}</b></span>
+  <span class="quiz-drill-end">
+    <span class="quiz-drill-todo">{{template "quiz-drill-todo" .}}</span>
+    <span class="quiz-list-go{{if .Main}} quiz-list-go-main{{end}}"><span{{if .Due}} class="quiz-drill-words"{{end}}>{{.Action}}</span>{{template "quiz-list-right"}}</span>
+  </span>
+  <span class="quiz-drill-counts">{{.Counts}}</span>{{with .Next}}
+  <span class="quiz-drill-next">{{.}}</span>{{end}}
+</a></li>
+{{end}}
+
+{{define "quiz-drill-question"}}
+<li id="quiz-{{.ID}}">
+<article class="quiz-list-card{{if .Current}} quiz-list-next{{end}}{{if .Muted}} quiz-list-muted{{end}}">
+  {{if .Current}}<p class="quiz-list-why"><strong>지금 풀 문제</strong>{{with .Resume}} <span>{{.}}</span>{{end}}</p>{{end}}
+  <div class="quiz-list-top">
+    {{if .StepNumber}}<span class="quiz-drill-step"><b>{{.StepNumber}}단계</b> <span>{{.StepName}}</span></span>{{else}}<span class="quiz-drill-step quiz-drill-step-none">{{.StepName}}</span>{{end}}
+    <span class="quiz-list-status quiz-list-status-{{.Mark}}">{{template "quiz-list-mark" .Mark}}<strong>{{.State}}</strong></span>
+  </div>
+  <div class="quiz-list-info">
+    <p class="quiz-drill-id"><span class="quiz-list-number">문제 {{.ID}}</span> <span class="quiz-list-meta"><b>{{.Symbol}}</b> · <span>{{.TFText}}</span> · <span>{{.ItemCount}}문항</span></span></p>
+  </div>
+  <div class="quiz-list-body">
+    <p class="quiz-list-prompt" id="quiz-{{.ID}}-prompt">{{.Prompt}}</p>
+  </div>
+  <div class="quiz-list-foot">
+    <button type="button" class="quiz-list-more" aria-controls="quiz-{{.ID}}-prompt" aria-expanded="false" hidden><span><span class="quiz-list-more-what">문제 글 </span><span class="quiz-list-more-verb">모두 보기</span></span>{{template "quiz-list-down"}}</button>
+    <a class="quiz-list-go{{if .Main}} quiz-list-go-main{{else if eq .Mark "full"}} quiz-drill-go-line{{end}}" href="/quiz/{{.ID}}">{{.Action}}{{template "quiz-list-right"}}</a>
+  </div>
+</article>
+</li>
 {{end}}

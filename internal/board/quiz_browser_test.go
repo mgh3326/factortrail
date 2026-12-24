@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -74,6 +75,35 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 		}
 	}
 	t.Run("list", func(t *testing.T) { runQuizListBrowserCases(t, chrome) })
+	t.Run("drill", func(t *testing.T) { runQuizDrillBrowserCases(t, chrome) })
+}
+
+// The concept drill (hk 10353) in every state of its look, with its text
+// doubled, and pressed.
+func runQuizDrillBrowserCases(t *testing.T, chrome string) {
+	run := func(name, path string, store QuizStore, width, height int, probe string) {
+		t.Run(strconv.Itoa(width)+"/"+name, func(t *testing.T) {
+			runQuizListProbe(t, chrome, store, path, width, height, quizDrillProbeHelpers+probe, true)
+		})
+	}
+	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1100, 900}, {1200, 900}, {1440, 900}} {
+		for _, state := range quizDrillStates {
+			run(state.name, state.path, drillFixture{questions: state.questions()}, size.width, size.height, "drillLayout();")
+		}
+	}
+	for _, state := range quizDrillStates {
+		if state.name == "three groups" || state.name == "three steps" {
+			run("double/"+state.name, state.path, drillFixture{questions: state.questions()}, 390, 844, quizDrillProbeDouble)
+		}
+	}
+	const concept = "/quiz/drill?concept=market_structure"
+	for _, size := range []struct{ width, height int }{{390, 844}, {1440, 900}} {
+		run("press cards", "/quiz/drill", drillFixture{questions: drillBoard()}, size.width, size.height, quizDrillProbeCards)
+		run("press question", concept, drillFixture{questions: drillThreeSteps()}, size.width, size.height, quizDrillProbeQuestion)
+		t.Run(strconv.Itoa(size.width)+"/next and back", func(t *testing.T) {
+			runQuizDrillBackProbe(t, chrome, drillFixture{questions: drillThreeSteps()}, concept, size.width, size.height)
+		})
+	}
 }
 
 // The question list (hk 10303) in every state of its look, at a phone's widths
@@ -132,7 +162,7 @@ func runQuizListProbe(t *testing.T, chrome string, store QuizStore, path string,
 			case <-time.After(5 * time.Second):
 				w.WriteHeader(http.StatusNoContent)
 			}
-		case r.URL.Path == "/quiz":
+		case r.URL.Path == "/quiz", r.URL.Path == "/quiz/drill":
 			page := httptest.NewRecorder()
 			h.ServeHTTP(page, r)
 			for name, values := range page.Header() {
@@ -948,4 +978,252 @@ const quizListProbeNoScript = `
 layout();
 expect(all('.quiz-list-more').length === 22 && !all('.quiz-list-more').some(visible), 'a prompt button shows without script');
 expect(!all('.quiz-list-prompt').some(clipped), 'a prompt is cut without script');
+`
+
+// The drill's probes use the list's visible, rect, name and sized.
+const quizDrillProbeHelpers = `
+const cardsSelector = '.quiz-drill-card, .quiz-list-card, .quiz-drill-rows a, .quiz-drill-boxes a, .quiz-list-empty, .quiz-drill-title';
+// unseen holds the words a chevron stands for: read out, not shown.
+const unseen = (el) => {
+  const words = el.closest('.quiz-list-more-what, .quiz-drill-words');
+  return words !== null && getComputedStyle(words).clipPath !== 'none';
+};
+// drillFits is what holds at any text size: no sideways scroll, nothing outside
+// the window, and nothing but a cut prompt spilling its own box.
+function drillFits() {
+  expect(innerWidth === WIDTH, 'width is ' + innerWidth);
+  expect(document.documentElement.scrollWidth === WIDTH, 'document is ' + document.documentElement.scrollWidth + ' wide');
+  for (const el of all('body *').filter(visible)) {
+    if ((el.closest('svg') && el.tagName !== 'svg') || unseen(el)) continue;
+    const box = rect(el);
+    expect(box.left >= -0.5 && box.right <= WIDTH + 0.5, 'outside the window: ' + name(el) + ' ' + box.left + '..' + box.right);
+    if (el.matches('main *') && !el.matches('svg, a.quiz-list-go, .quiz-list-prompt') && getComputedStyle(el).display !== 'inline') {
+      expect(el.scrollWidth <= el.clientWidth + 1, 'spills: ' + name(el) + ' ' + el.scrollWidth + ' in ' + el.clientWidth);
+    }
+  }
+}
+// apart expects every piece of text inside its card and none over another. A
+// cut prompt's lines count only as far as its box.
+function apart() {
+  const boxes = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode, el = node.parentElement;
+    if (!node.data.trim() || el.closest('script') || !visible(el) || unseen(el)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const cut = el.closest('.quiz-list-prompt');
+    for (const line of range.getClientRects()) {
+      let {left, right, top, bottom} = line;
+      if (cut) { top = Math.max(top, rect(cut).top); bottom = Math.min(bottom, rect(cut).bottom); }
+      if (right - left < 1 || bottom - top < 1) continue;
+      const what = node.data.trim().slice(0, 20);
+      const card = el.closest(cardsSelector);
+      if (card) {
+        const box = rect(card);
+        expect(left >= box.left - 0.5 && right <= box.right + 0.5 && top >= box.top - 0.5 && bottom <= box.bottom + 0.5,
+          'text leaves its card: ' + what);
+      }
+      for (const other of boxes) {
+        if (other.node === node) continue;
+        expect(!(left < other.right - 1 && other.left < right - 1 && top < other.bottom - 1.5 && other.top < bottom - 1.5),
+          'text over text: ' + what + ' and ' + other.what);
+      }
+      boxes.push({node, what, left, right, top, bottom});
+    }
+  }
+}
+function drillLayout() {
+  drillFits();
+  apart();
+  for (const el of all('a, button, summary').filter(visible)) {
+    expect(rect(el).height >= 44, 'low target ' + name(el) + ' ' + rect(el).height);
+  }
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const el = texts.currentNode.parentElement;
+    if (!texts.currentNode.data.trim() || el.closest('script') || !visible(el)) continue;
+    expect(parseFloat(getComputedStyle(el).fontSize) >= 14, 'small text ' + name(el));
+  }
+  expect(all('.quiz-list-go-main').filter(visible).length <= 1, 'two dark buttons');
+  const part = (card, selector) => { const el = card.querySelector(selector); return el && visible(el) ? rect(el) : null; };
+  for (const card of all('.quiz-drill-card')) {
+    const [title, todo, counts, next, go] = ['.quiz-drill-name', '.quiz-drill-todo', '.quiz-drill-counts', '.quiz-drill-next', '.quiz-list-go']
+      .map((selector) => part(card, selector));
+    const now = card.classList.contains('quiz-list-next');
+    expect(go, 'no action on ' + name(card));
+    if (WIDTH >= 1100) {
+      expect(title.right <= todo.left && todo.right <= counts.left && counts.right <= (next ?? go).left && (!next || next.right <= go.left),
+        'not columns: ' + name(card));
+    } else {
+      expect(counts.top >= title.bottom - 1 && counts.top >= todo.bottom - 1, 'counts are not under the name: ' + name(card));
+      expect(!next === !(now && card.textContent.includes('다음: ')), 'next step shown: ' + name(card));
+      expect(now ? go.top >= counts.bottom && go.height >= 48 : go.bottom <= counts.top + 1, 'action place: ' + name(card));
+    }
+  }
+  for (const item of all('.quiz-list-card')) {
+    const [top, info, body, foot] = ['top', 'info', 'body', 'foot'].map((p) => rect(item.querySelector('.quiz-list-' + p)));
+    if (WIDTH >= 1100) {
+      expect(top.right <= info.left && info.right <= body.left && body.right <= foot.left, 'not four columns: ' + name(item));
+    } else {
+      expect(top.bottom <= info.top && info.bottom <= body.top && body.bottom <= foot.top, 'not one column: ' + name(item));
+    }
+  }
+  for (const link of all('.quiz-drill-pager .quiz-list-button')) {
+    const box = rect(link), pager = rect(one('.quiz-drill-pager'));
+    expect(box.height >= 48, 'low page link ' + box.height);
+    if (WIDTH < 1100) {
+      const links = all('.quiz-drill-pager .quiz-list-button').length;
+      expect(Math.abs(box.width - (pager.width - (links - 1) * 8) / links) < 1, 'page link is ' + box.width + ' of ' + pager.width);
+    }
+  }
+}
+// followed notes the addresses of pressed links, which are not followed.
+function noted() {
+  const followed = [];
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('a');
+    if (link) { followed.push(link.getAttribute('href')); event.preventDefault(); }
+  });
+  return followed;
+}
+// pressAway presses a card's own padding, at two corners, where no text is.
+function pressAway(card, followed, want) {
+  card.scrollIntoView({block: 'center'});
+  const box = rect(card);
+  for (const [x, y] of [[box.right - 8, box.top + 6], [box.left + 8, box.bottom - 6]]) {
+    followed.length = 0;
+    document.elementFromPoint(x, y).click();
+    expect(followed.join() === want, name(card) + ' opens ' + followed + ', want ' + want);
+  }
+}
+`
+
+// Every text twice its size, as the root's font size doubled asks: the page's
+// sizes are the list's, set in pixels, so each is doubled too.
+const quizDrillProbeDouble = `
+await sized(() => !one('main') || !all('.quiz-list-more').length || all('.quiz-list-more').some((b) => !b.hidden), 'the prompt buttons');
+const sizes = all('body *').map((el) => [el, parseFloat(getComputedStyle(el).fontSize)]);
+document.documentElement.style.fontSize = '200%';
+for (const [el, size] of sizes) el.style.fontSize = 2 * size + 'px';
+await wait();
+drillFits();
+apart();
+`
+
+const quizDrillProbeCards = `
+const followed = noted();
+const address = (concept) => '/quiz/drill?concept=' + concept;
+const card = (selector, concept) => one(selector + '[href="' + address(concept) + '"]');
+pressAway(card('.quiz-drill-card', 'market_structure'), followed, address('market_structure'));
+pressAway(card('.quiz-drill-card', 'support_resistance'), followed, address('support_resistance'));
+pressAway(card('.quiz-drill-rows a', 'basics'), followed, address('basics'));
+pressAway(card('.quiz-drill-boxes a', 'channel'), followed, address('channel'));
+`
+
+const quizDrillProbeQuestion = `
+const item = (id) => one('#quiz-' + id + ' .quiz-list-card');
+const button = (id) => item(id).querySelector('.quiz-list-more');
+const prompt = (id) => item(id).querySelector('.quiz-list-prompt');
+const clipped = (el) => el.scrollHeight > el.clientHeight + 1;
+await sized(() => !button(40).hidden && !button(41).hidden, 'the long prompt buttons');
+expect(button(42).hidden && !visible(button(42)), 'a one-line prompt has the button');
+const followed = noted();
+pressAway(item(40), followed, '/quiz/40');
+pressAway(item(41), followed, '/quiz/41');
+const long = prompt(41);
+const lines = () => long.clientHeight / parseFloat(getComputedStyle(long).lineHeight);
+expect(clipped(long) && Math.round(lines()) === 2, 'long prompt is not cut to two lines: ' + lines());
+followed.length = 0;
+const here = location.href;
+button(41).scrollIntoView({block: 'center'});
+const box = rect(button(41));
+document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2).click();
+expect(button(41).getAttribute('aria-expanded') === 'true' && button(41).textContent.includes('접기'), 'the button did not open');
+expect(!clipped(long) && lines() > 2, 'the whole prompt is not shown');
+expect(followed.length === 0 && location.href === here, 'the button left the page: ' + followed);
+`
+
+// The next page, then the browser's back, as real navigations. Headless Chrome
+// does not dump a page that has navigated, so this Chrome stays open and the
+// last page sends its result.
+func runQuizDrillBackProbe(t *testing.T, chrome string, store QuizStore, path string, width, height int) {
+	t.Helper()
+	h, err := New(&fixture{}, WithQuiz(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(auth.WithIdentity(r.Context(), quizOperator))
+		switch r.URL.Path {
+		case "/quiz-probe.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = io.WriteString(w, quizProbeHelpers+"\nconst WIDTH = "+strconv.Itoa(width)+";"+quizDrillProbeBack)
+		case "/quiz-probe-result":
+			select {
+			case result <- r.URL.Query().Get("result"):
+			default:
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "/quiz/drill":
+			page := httptest.NewRecorder()
+			h.ServeHTTP(page, r)
+			for name, values := range page.Header() {
+				w.Header()[name] = values
+			}
+			_, _ = io.WriteString(w, strings.Replace(page.Body.String(), "<head>", `<head><script src="/quiz-probe.js"></script>`, 1))
+		default:
+			h.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu", "--hide-scrollbars",
+		"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size="+strconv.Itoa(width)+","+strconv.Itoa(height),
+		"--remote-debugging-port=0", server.URL+path)
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("headless browser: %v", err)
+	}
+	defer func() {
+		// An interrupt lets Chrome close its helpers before the profile goes.
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+	}()
+	select {
+	case got := <-result:
+		if got != "ok" {
+			t.Fatalf("browser probe failed: %s", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("browser probe sent no result")
+	}
+}
+
+// Three page loads run this: page one, the next page, and page one again
+// through the browser's back.
+const quizDrillProbeBack = `
+const send = (result) => fetch('/quiz-probe-result?result=' + encodeURIComponent(result));
+function step() {
+  const stage = sessionStorage.getItem('drill-stage') || 'first';
+  const rows = all('.quiz-list-rows > li[id]').map((li) => li.id).join();
+  const shows = (ids, search) => expect(innerWidth === WIDTH && rows === ids && location.search === search,
+    stage + ' load shows ' + rows + ' at ' + location.search + ', width ' + innerWidth);
+  if (stage === 'next') {
+    shows('quiz-43', '?concept=market_structure&page=2');
+    sessionStorage.setItem('drill-stage', 'back');
+    history.back();
+    return;
+  }
+  shows('quiz-40,quiz-41,quiz-42', '?concept=market_structure');
+  if (stage === 'back') return send('ok');
+  sessionStorage.setItem('drill-stage', 'next');
+  one('.quiz-drill-next-page').click();
+}
+// pageshow also fires for a page the back button brings back from memory.
+window.addEventListener('pageshow', () => {
+  try { step(); } catch (err) { send(err.message); }
+});
 `

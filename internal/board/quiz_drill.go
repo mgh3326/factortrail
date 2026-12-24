@@ -17,49 +17,62 @@ type quizDrillStore interface {
 	ListQuizDrillQuestions(context.Context, []string) ([]predictions.QuizDrillQuestion, error)
 }
 
-// quizDrillConcept is one concept as the drill shows it. Due and Check are the
-// emphasised counts, Tag is for a concept with nothing left to solve, and Next,
-// Action, Label and Reason are for one with something left.
+// quizDrillConcept is one concept as the drill shows it. Number is its place in
+// the learning order, from 1. Due and Check are the emphasised counts, Tag is for
+// a concept with nothing left to solve, and Next, Action, Label and Reason are
+// for one with something left. Main marks the card with the page's dark button.
 type quizDrillConcept struct {
 	ID, Name, Counts string
+	Number           int
 	Due, Check       string
 	Tag              string
 	Next, Action     string
 	Label, Reason    string
+	Main             bool
 }
 
+// quizDrillGroup is one of the concept list's groups: live has something left to
+// solve or check, resting has nothing left, and unused has no question.
 type quizDrillGroup struct {
-	Heading  string
-	Concepts []quizDrillConcept
+	Kind, Heading, Note string
+	Concepts            []quizDrillConcept
 }
 
+// quizDrillQuestion is one question of the selected concept. StepNumber is 0
+// without a step. Mark is the status kind: open, partial, full, revealed, graded
+// or correct.
 type quizDrillQuestion struct {
-	ID                           int64
-	ItemCount                    int
-	Prompt, Symbol, TFText, Step string
-	State, Action                string
-	Current                      bool // the question to do now
-	Resume                       string
+	ID                     int64
+	ItemCount, StepNumber  int
+	Prompt, Symbol, TFText string
+	StepName               string
+	State, Action, Mark    string
+	Current                bool // the question to do now
+	Muted, Main            bool // revealed, and holding the page's dark button
+	Resume                 string
 }
 
 // quizDrillPage is the concept list when Selected is nil, and one concept's
-// questions otherwise. Groups are the concept cards below either.
+// questions otherwise. Groups are the concept cards below either. PreviousCount
+// and NextCount are the questions on the neighbouring pages.
 type quizDrillPage struct {
-	Idle             bool // no concept has anything left to solve or check
-	Selected         *quizDrillConcept
-	Questions        []quizDrillQuestion
-	Notice, Position string
-	Previous, Next   int
-	Groups           []quizDrillGroup
+	Idle                     bool // no concept has anything left to solve or check
+	Selected                 *quizDrillConcept
+	Questions                []quizDrillQuestion
+	Notice, NoticeDetail     string
+	Position                 string
+	Previous, Next           int
+	PreviousCount, NextCount int
+	Groups                   []quizDrillGroup
 }
 
 const quizDrillPageSize = 3
 
 // quizDrillSteps are the drill steps in the order one round asks them.
 var quizDrillSteps = []struct{ step, name string }{
-	{predictions.QuizDrillShape, "1단계 형태 찾기"},
-	{predictions.QuizDrillStop, "2단계 손절가 정하기"},
-	{predictions.QuizDrillTP1, "3단계 첫 목표가 정하기"},
+	{predictions.QuizDrillShape, "형태 찾기"},
+	{predictions.QuizDrillStop, "손절가 정하기"},
+	{predictions.QuizDrillTP1, "첫 목표가 정하기"},
 }
 
 // quizDrillStepIndex is step's place in a round, or -1 without a step.
@@ -96,6 +109,7 @@ func quizDrillRounds(questions []predictions.QuizDrillQuestion) {
 // answered and streak count archived questions too; the rest leaves them out.
 type quizDrillTally struct {
 	concept                           string
+	number                            int // place in the learning order, from 1
 	total, archived, answered, streak int
 	todo, confirm                     int  // unrevealed: still to answer, and fully answered
 	partly                            bool // a question to answer is partly answered
@@ -198,7 +212,7 @@ func (t quizDrillTally) card() quizDrillConcept {
 	default:
 		questions += fmt.Sprintf("(보관 %d개)", t.archived)
 	}
-	card := quizDrillConcept{ID: t.concept, Name: predictions.QuizDrillConceptName(t.concept),
+	card := quizDrillConcept{ID: t.concept, Number: t.number, Name: predictions.QuizDrillConceptName(t.concept),
 		Counts: fmt.Sprintf("%s · 답한 문제 %d개 · 연속 정답 %d개", questions, t.answered, t.streak)}
 	if t.todo > 0 {
 		card.Due = fmt.Sprintf("답할 문제 %d개", t.todo)
@@ -215,7 +229,7 @@ func (t quizDrillTally) liveCard() quizDrillConcept {
 	if t.todo > 0 {
 		step := "단계 없는 문제"
 		if i := quizDrillStepIndex(t.current.Step); i >= 0 {
-			step = quizDrillSteps[i].name
+			step = fmt.Sprintf("%d단계 %s", i+1, quizDrillSteps[i].name)
 		}
 		card.Next = "다음: " + step
 	}
@@ -229,7 +243,7 @@ func quizDrillLiveGroup(tallies []quizDrillTally, other string) quizDrillGroup {
 	if slices.ContainsFunc(tallies, func(t quizDrillTally) bool { return t.todo > 0 }) {
 		heading = "풀 문제가 있는 "
 	}
-	group := quizDrillGroup{Heading: fmt.Sprintf("%s%s개념 (%d)", heading, other, len(tallies))}
+	group := quizDrillGroup{Kind: "live", Heading: fmt.Sprintf("%s%s개념 (%d)", heading, other, len(tallies))}
 	for _, t := range tallies {
 		group.Concepts = append(group.Concepts, t.liveCard())
 	}
@@ -238,19 +252,24 @@ func quizDrillLiveGroup(tallies []quizDrillTally, other string) quizDrillGroup {
 
 func quizDrillQuestionRow(q predictions.QuizDrillQuestion) quizDrillQuestion {
 	row := quizDrillQuestion{ID: q.ID, ItemCount: q.Items, Prompt: q.Prompt, Symbol: q.Symbol,
-		TFText: quizText(quizTFText, q.TF), Step: "단계 없음"}
+		TFText: quizText(quizTFText, q.TF), StepName: "단계 없음", Mark: "open", Muted: q.Revealed}
 	if i := quizDrillStepIndex(q.Step); i >= 0 {
-		row.Step = quizDrillSteps[i].name
+		row.StepNumber, row.StepName = i+1, quizDrillSteps[i].name
 	}
 	row.State, row.Action = quizProgressWords(q.Revealed, q.AnsweredItems, q.Items)
-	if !q.Revealed && q.Answered {
-		row.Action = "답 확인하기"
+	switch {
+	case q.Revealed:
+		row.Mark = "revealed"
+	case q.Answered:
+		row.Mark, row.Action = "full", "답 확인하기"
+	case q.AnsweredItems > 0:
+		row.Mark = "partial"
 	}
 	switch {
 	case q.Correct:
-		row.State, row.Action = "정답", "결과 보기"
+		row.State, row.Action, row.Mark = "정답", "결과 보기", "correct"
 	case q.Graded:
-		row.State, row.Action = "채점 완료", "결과 보기"
+		row.State, row.Action, row.Mark = "채점 완료", "결과 보기", "graded"
 	}
 	return row
 }
@@ -261,8 +280,9 @@ func quizDrillQuestionRow(q predictions.QuizDrillQuestion) quizDrillQuestion {
 func buildQuizDrill(questions []predictions.QuizDrillQuestion, selected string, number int) (page quizDrillPage, ok bool) {
 	var live, resting, unused []quizDrillTally
 	var chosen quizDrillTally
-	for _, concept := range predictions.QuizDrillConcepts() {
+	for i, concept := range predictions.QuizDrillConcepts() {
 		t := tallyQuizDrill(concept, questions)
+		t.number = i + 1
 		switch {
 		case concept == selected:
 			chosen = t
@@ -283,10 +303,12 @@ func buildQuizDrill(questions []predictions.QuizDrillQuestion, selected string, 
 			live = slices.Insert(slices.Delete(live, i, i+1), 0, now)
 			group := quizDrillLiveGroup(live, "")
 			group.Concepts[0].Label, group.Concepts[0].Reason = quizDrillRanks[now.rank()].label, quizDrillRanks[now.rank()].reason
+			group.Concepts[0].Main = true
+			group.Note = "문제, 답한 문제, 연속 정답은 보관한 문제까지 센 수입니다."
 			page.Groups = append(page.Groups, group)
 		}
 		if len(resting) > 0 {
-			group := quizDrillGroup{Heading: fmt.Sprintf("지금 풀 문제가 없는 개념 (%d)", len(resting))}
+			group := quizDrillGroup{Kind: "resting", Heading: fmt.Sprintf("지금 풀 문제가 없는 개념 (%d)", len(resting))}
 			for _, t := range resting {
 				card := t.card()
 				card.Tag = "풀 문제 모두 공개함"
@@ -298,7 +320,8 @@ func buildQuizDrill(questions []predictions.QuizDrillQuestion, selected string, 
 			page.Groups = append(page.Groups, group)
 		}
 		if len(unused) > 0 {
-			group := quizDrillGroup{Heading: fmt.Sprintf("아직 문제가 없는 개념 (%d)", len(unused))}
+			group := quizDrillGroup{Kind: "unused", Heading: fmt.Sprintf("아직 문제가 없는 개념 (%d)", len(unused)),
+				Note: "문제, 답한 문제, 연속 정답이 모두 0개입니다."}
 			for _, t := range unused {
 				group.Concepts = append(group.Concepts, t.card())
 			}
@@ -324,7 +347,7 @@ func buildQuizDrill(questions []predictions.QuizDrillQuestion, selected string, 
 	case chosen.total == 0:
 		page.Notice = "이 개념에 저장된 문제가 없습니다."
 	case count == 0:
-		page.Notice = "지금 풀 수 있는 문제가 없습니다. 보관한 문제만 있습니다."
+		page.Notice, page.NoticeDetail = "지금 풀 수 있는 문제가 없습니다.", "보관한 문제만 있습니다."
 	}
 	start := (number - 1) * quizDrillPageSize
 	end := min(start+quizDrillPageSize, count)
@@ -338,9 +361,23 @@ func buildQuizDrill(questions []predictions.QuizDrillQuestion, selected string, 
 		}
 		page.Questions = append(page.Questions, row)
 	}
+	// The one dark button: the question to do now, or without one the first
+	// answered question shown that is still to check.
+	i := slices.IndexFunc(page.Questions, func(q quizDrillQuestion) bool {
+		if chosen.current != nil {
+			return q.Current
+		}
+		return q.Mark == "full"
+	})
+	if i >= 0 {
+		page.Questions[i].Main = true
+	}
 	page.Previous = number - 1
+	if page.Previous > 0 {
+		page.PreviousCount = quizDrillPageSize // only the last page is short
+	}
 	if end < count {
-		page.Next = number + 1
+		page.Next, page.NextCount = number+1, min(quizDrillPageSize, count-end)
 	}
 	switch {
 	case count == 0:
