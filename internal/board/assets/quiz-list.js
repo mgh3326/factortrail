@@ -22,7 +22,9 @@
         show(open && long);
       };
       button.addEventListener('click', () => show(!prompt.classList.contains('open')));
-      new ResizeObserver(measure).observe(prompt);
+      // Measured a frame later: writing inside the observer's own callback can
+      // raise the browser's "ResizeObserver loop" error.
+      new ResizeObserver(() => requestAnimationFrame(measure)).observe(prompt);
     }
   });
 })();

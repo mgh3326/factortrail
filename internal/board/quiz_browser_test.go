@@ -67,6 +67,91 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 			})
 		}
 	}
+	t.Run("list", func(t *testing.T) { runQuizListBrowserCases(t, chrome) })
+}
+
+// The question list (hk 10303) in every state of its look, at a phone's widths
+// and at the three desktop layouts.
+func runQuizListBrowserCases(t *testing.T, chrome string) {
+	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1100, 900}, {1200, 900}, {1360, 900}, {1440, 900}} {
+		for _, state := range quizListStates {
+			t.Run(strconv.Itoa(size.width)+"/"+state.name, func(t *testing.T) {
+				probe := "layout();"
+				if state.name == "open" {
+					probe = quizListProbeOpen
+				}
+				runQuizListProbe(t, chrome, state.store(), state.path, size.width, size.height, probe, true)
+			})
+		}
+	}
+	for _, size := range []struct{ width, height int }{{390, 844}, {1440, 900}} {
+		for _, tc := range []struct {
+			name, path, probe string
+			script            bool
+		}{
+			{"prompts", "/quiz", quizListProbePrompts, true},
+			{"replaced", "/quiz?tab=archived", quizListProbeReplaced, true},
+			{"more", "/quiz?show=40#quiz-9", quizListProbeAnchor, true},
+			{"no script", "/quiz", quizListProbeNoScript, false},
+		} {
+			t.Run(strconv.Itoa(size.width)+"/"+tc.name, func(t *testing.T) {
+				runQuizListProbe(t, chrome, quizListBoard(), tc.path, size.width, size.height, tc.probe, tc.script)
+			})
+		}
+	}
+}
+
+// runQuizListProbe loads a list page and runs probe on it. Without script the
+// page's own script is served empty.
+func runQuizListProbe(t *testing.T, chrome string, store QuizStore, path string, width, height int, probe string, script bool) {
+	t.Helper()
+	h, err := New(&fixture{}, WithQuiz(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := quizProbeHelpers + quizListBrowserProbe + "\nconst WIDTH = " + strconv.Itoa(width) + ";\nasync function probe() {" + probe + "}"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(auth.WithIdentity(r.Context(), quizOperator))
+		switch {
+		case r.URL.Path == "/quiz-probe.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = io.WriteString(w, js)
+		case r.URL.Path == "/assets/quiz-list.js" && !script:
+			w.Header().Set("Content-Type", "text/javascript")
+		case r.URL.Path == "/quiz-probe-frame":
+			// A pending local request holds the virtual time, so the
+			// compositor gets wall time for the frame that sizes the prompts.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+				w.WriteHeader(http.StatusNoContent)
+			}
+		case r.URL.Path == "/quiz":
+			page := httptest.NewRecorder()
+			h.ServeHTTP(page, r)
+			for name, values := range page.Header() {
+				w.Header()[name] = values
+			}
+			_, _ = io.WriteString(w, strings.Replace(page.Body.String(), "<head>", `<head><script src="/quiz-probe.js"></script>`, 1))
+		default:
+			h.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu", "--hide-scrollbars",
+		"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), "--window-size="+strconv.Itoa(width)+","+strconv.Itoa(height),
+		"--virtual-time-budget=6000", "--dump-dom", server.URL+path)
+	cmd.WaitDelay = 5 * time.Second // Chrome's helpers can outlive it and hold its output
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("headless browser: %v", err)
+	}
+	match := regexp.MustCompile(`data-quiz-probe="([^"]+)"`).FindSubmatch(dom)
+	if len(match) != 2 || string(match[1]) != "ok" {
+		t.Fatalf("browser probe failed: %q", match)
+	}
 }
 
 // quizTwoStops has two saved stops before a plan, which offers both.
@@ -193,13 +278,26 @@ func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, hei
 	}
 }
 
-const quizBrowserProbe = `
+const quizProbeHelpers = `
 const report = (result) => { document.documentElement.dataset.quizProbe = result; };
 const expect = (condition, message) => { if (!condition) throw new Error(message); };
 const wait = () => new Promise((resolve) => setTimeout(resolve, 80));
 const one = (selector) => document.querySelector(selector);
 const all = (selector) => Array.from(document.querySelectorAll(selector));
 const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+let pageError;
+window.addEventListener('error', ({message}) => { pageError = message + ' stage=' + window.stage + ' changed=' + (window.changed || []).slice(0, 6).join('|'); });
+// until resolves once the page is as find says. It waits for no frame: these
+// are states of the document, and headless frames can be slow to come. One that
+// never holds leaves no report when the browser's budget ends.
+const until = (find) => new Promise((resolve) => {
+  if (find()) return resolve();
+  const seen = new MutationObserver(() => { if (find()) { seen.disconnect(); resolve(); } });
+  seen.observe(document.body, {childList: true, subtree: true, attributes: true, characterData: true});
+});
+`
+
+const quizBrowserProbe = quizProbeHelpers + `
 // The chart creates price tags in its animation-frame callback, and redraws
 // after the fold resizes it. renderedTag waits for the tag, then two frames
 // more, and looks it up again. A local request bounds the wait in wall time:
@@ -229,18 +327,8 @@ async function renderedTag(axis, find, what, frame = nextFrame) {
     pending.abort();
   }
 }
-// until resolves once the page is as find says. It waits for no frame: these
-// are states of the document, and headless frames can be slow to come. One that
-// never holds leaves no report when the browser's budget ends.
-const until = (find) => new Promise((resolve) => {
-  if (find()) return resolve();
-  const seen = new MutationObserver(() => { if (find()) { seen.disconnect(); resolve(); } });
-  seen.observe(document.body, {childList: true, subtree: true, attributes: true, characterData: true});
-});
 // chartDrawn waits for the chart, which arrives after the page.
 const chartDrawn = () => until(() => one('.quiz-chart-loading').hidden && one('.quiz-chart-canvas canvas'));
-let pageError;
-window.addEventListener('error', ({message}) => { pageError = message; });
 // layout is what every state of the page keeps.
 function layout() {
   expect(innerWidth === WIDTH, 'width is ' + innerWidth);
@@ -596,4 +684,184 @@ for (const [edge, tick, x] of [['left', initial[0], 8], ['right', initial.at(-1)
   expect(unique(drawn) === unique(expected), 'fitting dates changed near the ' + edge + ' edge' +
     ': ' + unique(drawn) + ' vs ' + unique(expected));
 }
+`
+
+// The list's probes. visible leaves out what a closed details holds.
+const quizListBrowserProbe = `
+const visible = (el) => el.checkVisibility({visibilityProperty: true}) && el.getClientRects().length > 0;
+const rect = (el) => el.getBoundingClientRect();
+const card = (id) => one('#quiz-' + id + ' .quiz-list-card');
+const button = (id) => card(id).querySelector('.quiz-list-more');
+const prompt = (id) => card(id).querySelector('.quiz-list-prompt');
+const clipped = (el) => el.scrollHeight > el.clientHeight + 1;
+const name = (el) => el.tagName + '.' + el.getAttribute('class') + ' ' + el.textContent.trim().slice(0, 30);
+// sized waits for a state the prompt script draws after a frame, and names it
+// when it never comes.
+async function sized(find, what) {
+  const pending = new AbortController();
+  const late = fetch('/quiz-probe-frame', {signal: pending.signal}).then(() => {
+    throw new Error('timed out waiting for ' + what);
+  });
+  try {
+    await Promise.race([until(find), late]);
+  } finally {
+    pending.abort();
+  }
+}
+// fits is what holds at any text size: no sideways scroll, nothing outside the
+// window, and nothing but a cut prompt spilling its own box.
+function fits() {
+  expect(innerWidth === WIDTH, 'width is ' + innerWidth);
+  expect(document.documentElement.scrollWidth === WIDTH, 'document is ' + document.documentElement.scrollWidth + ' wide');
+  for (const el of all('body *').filter(visible)) {
+    if (el.closest('svg') && el.tagName !== 'svg') continue;
+    if (el.matches('.quiz-list-more-what')) continue; // read out, not shown
+    const box = rect(el);
+    expect(box.left >= -0.5 && box.right <= WIDTH + 0.5, 'outside the window: ' + name(el) + ' ' + box.left + '..' + box.right);
+    if (el.matches('.quiz-list-page main *') && !el.matches('svg, select, input, .quiz-list-go') && getComputedStyle(el).display !== 'inline') {
+      expect(el.scrollWidth <= el.clientWidth + 1, 'spills: ' + name(el) + ' ' + el.scrollWidth + ' in ' + el.clientWidth);
+    }
+  }
+}
+function layout() {
+  fits();
+  for (const el of all('a, button, select, input:not([type=hidden]), summary').filter(visible)) {
+    expect(rect(el).height >= 44, 'low target ' + name(el) + ' ' + rect(el).height);
+  }
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const el = texts.currentNode.parentElement;
+    if (!texts.currentNode.data.trim() || el.closest('script, option') || !visible(el)) continue;
+    expect(parseFloat(getComputedStyle(el).fontSize) >= 14, 'small text ' + name(el));
+  }
+  expect(all('.quiz-list-go-main, .quiz-list-button-dark').filter(visible).length <= 1, 'two dark buttons');
+  const tools = one('.quiz-list-tools');
+  if (tools) {
+    const inBar = WIDTH >= 1100;
+    expect(visible(one('.quiz-list-tools > summary')) !== inBar, 'filter button visibility');
+    for (const el of all('.quiz-list-panel select, .quiz-list-jump input')) {
+      expect(visible(el) === (inBar || tools.open), 'filter visibility ' + el.name + ', open ' + tools.open);
+    }
+    if (WIDTH >= 1360) {
+      expect(rect(tools).top < rect(one('.quiz-list-tabs')).bottom, 'filters are not on the tab line');
+    } else if (inBar) {
+      expect(rect(tools).top >= rect(one('.quiz-list-tabs')).bottom, 'filters are not under the tabs');
+    }
+  }
+  for (const item of all('.quiz-list-card').filter(visible)) {
+    const [top, info, body, foot] = ['top', 'info', 'body', 'foot'].map((part) => rect(item.querySelector('.quiz-list-' + part)));
+    if (WIDTH >= 1100) {
+      expect(top.right <= info.left && info.right <= body.left && body.right <= foot.left, 'not four columns: ' + name(item));
+    } else {
+      expect(top.bottom <= info.top && info.bottom <= body.top && body.bottom <= foot.top, 'not one column: ' + name(item));
+    }
+  }
+}
+window.addEventListener('load', async () => {
+  try {
+    await wait();
+    await probe();
+    expect(!pageError, pageError);
+    report('ok');
+  } catch (err) { report(err.message); }
+});
+`
+
+// The open tab, first as it loads and then with every text doubled.
+const quizListProbeOpen = `
+window.stage = 'start';
+await sized(() => !button(36).hidden, 'the long prompt button');
+window.stage = 'shown';
+layout();
+window.stage = 'layout';
+const answered = one('section[aria-labelledby="quiz-list-answered"]');
+expect(getComputedStyle(answered).borderTopWidth === '1px', 'no rule over the answered group');
+const sizes = all('body *').map((el) => [el, parseFloat(getComputedStyle(el).fontSize)]);
+window.stage = 'double';
+for (const [el, size] of sizes) el.style.fontSize = 2 * size + 'px';
+// Every button at once is the fullest a row can be, whatever has been measured.
+for (const more of all('.quiz-list-more')) more.hidden = false;
+fits();
+for (const el of all('.quiz-list-prompt ~ .quiz-list-price, .quiz-list-meta, .quiz-list-time').filter(visible)) {
+  expect(!clipped(el) || getComputedStyle(el).overflow === 'visible', 'cut at 200% ' + name(el));
+}
+`
+
+const quizListProbePrompts = `
+await sized(() => !button(36).hidden, 'the long prompt button');
+expect(button(38).hidden && !visible(button(38)), 'a one-line prompt has the button');
+expect(!clipped(prompt(38)), 'a one-line prompt is cut');
+const long = prompt(36);
+const lines = () => long.clientHeight / parseFloat(getComputedStyle(long).lineHeight);
+expect(clipped(long) && Math.round(lines()) === 2, 'long prompt is not cut to two lines: ' + lines());
+// A click goes to whatever is under the pointer; a link's address is noted and
+// not followed.
+let followed = [];
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a');
+  if (link) { followed.push(link.getAttribute('href')); event.preventDefault(); }
+});
+const press = (el, x = 0.5) => {
+  el.scrollIntoView({block: 'center'});
+  const box = rect(el);
+  document.elementFromPoint(box.left + box.width * x, box.top + box.height / 2).click();
+};
+const address = location.href;
+press(button(36));
+expect(button(36).getAttribute('aria-expanded') === 'true', 'aria-expanded ' + button(36).getAttribute('aria-expanded'));
+expect(!clipped(long) && lines() > 2 && button(36).textContent.includes('접기'), 'the whole prompt is not shown');
+expect(followed.length === 0 && location.href === address, 'the button left the page: ' + followed);
+press(button(36));
+expect(button(36).getAttribute('aria-expanded') === 'false' && clipped(long), 'the prompt is not cut again');
+for (const part of ['.quiz-list-prompt', '.quiz-list-meta', '.quiz-list-number', '.quiz-list-status']) {
+  followed = [];
+  press(card(36).querySelector(part), 0.1);
+  expect(followed.join() === '/quiz/36', part + ' opens ' + followed);
+}
+// A narrower list is measured again: the one-line prompt gains its button, an
+// expanded one stays open, and widening takes the button back. A timer before
+// each change lets the frame that measured the last one end.
+press(button(36));
+await wait();
+const rows = one('.quiz-list-rows');
+// From 1100px the other three columns and their gaps take about 750px.
+rows.style.width = WIDTH >= 1360 ? '842px' : WIDTH >= 1100 ? '776px' : '80px';
+await sized(() => !button(38).hidden, 'a button on the narrowed one-line prompt');
+await wait();
+expect(clipped(prompt(38)), 'the narrowed prompt is not cut');
+expect(button(36).getAttribute('aria-expanded') === 'true' && !clipped(long), 'the width change closed the prompt');
+rows.style.width = '';
+await sized(() => button(38).hidden, 'the button to leave the widened prompt');
+`
+
+const quizListProbeReplaced = `
+let followed = [];
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a');
+  if (link) { followed.push(link.getAttribute('href')); event.preventDefault(); }
+});
+const press = (el) => {
+  el.scrollIntoView({block: 'center'});
+  const box = rect(el);
+  document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2).click();
+};
+press(card(6).querySelector('.quiz-list-archive a'));
+expect(followed.join() === '/quiz/38', 'the replacing question link opens ' + followed);
+followed = [];
+press(card(6).querySelector('.quiz-list-meta'));
+expect(followed.join() === '/quiz/6', 'the card opens ' + followed);
+`
+
+// "더 보기" lands on the first row it added, under its cut prompts.
+const quizListProbeAnchor = `
+await sized(() => !button(36).hidden, 'the long prompt button');
+await wait();
+const box = rect(one('#quiz-9'));
+expect(box.top >= 0 && box.bottom <= innerHeight, 'the anchored row is at ' + box.top);
+`
+
+const quizListProbeNoScript = `
+layout();
+expect(all('.quiz-list-more').length === 22 && !all('.quiz-list-more').some(visible), 'a prompt button shows without script');
+expect(!all('.quiz-list-prompt').some(clipped), 'a prompt is cut without script');
 `
