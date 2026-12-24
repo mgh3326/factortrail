@@ -1019,6 +1019,7 @@ type QuizSummary struct {
 	SealedNote     string               `json:"sealed_note,omitempty"`
 	ItemCount      int                  `json:"item_count"`
 	AnsweredItems  int                  `json:"answered_items"`
+	LastAnsweredAt *time.Time           `json:"-"`
 	RevealedAt     *time.Time           `json:"revealed_at"`
 	FirstHitLevels []QuizFirstHitLevels `json:"first_hit_levels,omitempty"`
 }

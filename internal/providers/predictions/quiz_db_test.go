@@ -937,3 +937,50 @@ func TestQuizWriterStatsGroupByTheCorrectedAuthor(t *testing.T) {
 		t.Errorf("writer stats = %v, want muse written 1 and no claude row", seen)
 	}
 }
+
+func TestQuizBoardLastAnsweredAt(t *testing.T) {
+	s := migrated(t)
+	ctx := t.Context()
+	unanswered := saveQuiz(t, s, dbQuiz())
+	question := saveQuiz(t, s, dbQuiz())
+	first := dbAnswer(t, s, question, 2)
+	latest := dbAnswer(t, s, question, 2)
+
+	checkBoard := func(wantAuthor string) {
+		t.Helper()
+		rows, err := s.ListQuizBoardQuestions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || rows[0].ID != question.Question.ID || rows[1].ID != unanswered.Question.ID {
+			t.Fatalf("board rows = %+v", rows)
+		}
+		if got := rows[0]; got.LastAnsweredAt == nil || !got.LastAnsweredAt.Equal(latest.CreatedAt) || got.AnsweredItems != 1 || got.Author != wantAuthor {
+			t.Errorf("board answered summary = %+v, want time %v, one answered item, and author %q", got, latest.CreatedAt, wantAuthor)
+		}
+		if got := rows[1]; got.LastAnsweredAt != nil || got.AnsweredItems != 0 || got.Author != "" {
+			t.Errorf("board unanswered summary = %+v", got)
+		}
+	}
+	if !latest.CreatedAt.After(first.CreatedAt) {
+		t.Fatalf("test needs distinct ordered answers: %v, %v", first.CreatedAt, latest.CreatedAt)
+	}
+	checkBoard("")
+	revealed, _, err := s.RevealQuizQuestion(ctx, question.Question.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postReveal := dbAnswer(t, s, question, 3)
+	if revealed.RevealedAt == nil || latest.CreatedAt.After(*revealed.RevealedAt) || !postReveal.CreatedAt.After(*revealed.RevealedAt) {
+		t.Fatalf("test needs answers on both sides of reveal: %v, %v, %v", latest.CreatedAt, revealed.RevealedAt, postReveal.CreatedAt)
+	}
+	checkBoard(question.Question.Author)
+
+	rows, err := s.ListQuizQuestions(ctx, QuizFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].LastAnsweredAt != nil || rows[1].LastAnsweredAt != nil || rows[1].Author != "" {
+		t.Errorf("unexpected non-board summaries: %+v", rows)
+	}
+}

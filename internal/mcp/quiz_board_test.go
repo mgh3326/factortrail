@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
 	"github.com/mgh3326/factortrail/internal/board"
@@ -75,5 +76,31 @@ func TestQuizBoardAndToolsShareAnswersAndReveal(t *testing.T) {
 	}
 	if got := s.call(t, "quiz_reveal", idArgs).text(); !strings.Contains(got, `"already_revealed":true`) {
 		t.Fatalf("quiz_reveal after the board's reveal: %s", got)
+	}
+}
+
+type quizListSummaryStore struct {
+	*memQuiz
+	summary predictions.QuizSummary
+}
+
+func (s *quizListSummaryStore) ListQuizQuestions(context.Context, predictions.QuizFilter) ([]predictions.QuizSummary, error) {
+	return []predictions.QuizSummary{s.summary}, nil
+}
+
+func TestQuizListJSONIgnoresBoardLastAnsweredAt(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	summary := predictions.QuizSummary{ID: 24, Prompt: "문제", Symbol: "UPBIT:BTCKRW", TF: "1h",
+		CutoffAt: at, CreatedAt: at, Status: predictions.QuizAnswered, ItemCount: 2, AnsweredItems: 1}
+	store := &quizListSummaryStore{memQuiz: &memQuiz{}, summary: summary}
+	s := predServer(t, Options{Quiz: store})
+	before := s.call(t, "quiz_list", map[string]any{})
+	store.summary.LastAnsweredAt = &at
+	after := s.call(t, "quiz_list", map[string]any{})
+	if before.IsError || after.IsError || decode[quizListOut](t, before).Count != 1 {
+		t.Fatalf("quiz_list results: before %s, after %s", before.text(), after.text())
+	}
+	if after.text() != before.text() || string(after.StructuredContent) != string(before.StructuredContent) {
+		t.Errorf("quiz_list JSON changed: before %s, after %s", before.text(), after.text())
 	}
 }
