@@ -7,8 +7,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -565,14 +563,8 @@ window.addEventListener('load', () => {
 	for _, size := range []struct{ width, height int }{{390, 844}, {1440, 900}} {
 		for _, path := range []string{"/zone-record", zoneRecordPath(store.records[0])} {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu",
-				"--user-data-dir="+filepath.Join(t.TempDir(), "chrome"), fmt.Sprintf("--window-size=%d,%d", size.width, size.height),
-				"--virtual-time-budget=6000", "--dump-dom", server.URL+path)
-			dom, err := cmd.Output()
+			dom := browserDOM(ctx, t, chrome, server.URL+path, size.width, size.height, "document.documentElement.dataset.zoneRecord")
 			cancel()
-			if err != nil {
-				t.Fatalf("headless browser: %v", err)
-			}
 			got := regexp.MustCompile(`data-zone-record="([^"]+)"`).FindSubmatch(dom)
 			// A desktop window can be a scrollbar narrower than asked.
 			want := regexp.MustCompile(fmt.Sprintf(`^%d,0,true$`, size.width))
