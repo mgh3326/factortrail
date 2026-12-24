@@ -41,7 +41,10 @@
 {{with .Archive}}<p>보관한 문제입니다.{{with .ReplacedBy}} {{template "quiz-replacement" .}}{{end}}</p>{{end}}
 <p class="quiz-prompt">{{.Prompt}}</p>
 {{if .SealedWindow}}<p class="quiz-sealed">봉인 검증 기간의 암호화폐 문제입니다 (2026-07-01~2026-12-31 UTC).</p>{{end}}
-<section class="quiz-spots"{{if .RevealedAt}} data-revealed{{end}} data-chart-url="/quiz/{{.ID}}/chart?revealed={{if .RevealedAt}}1{{else}}0{{end}}">
+<section{{if not .ChartUnavailable}} class="quiz-spots"{{if .RevealedAt}} data-revealed{{end}} data-chart-url="/quiz/{{.ID}}/chart?revealed={{if .RevealedAt}}1{{else}}0{{end}}"{{end}}>
+  {{if .ChartUnavailable}}
+  <p class="muted">{{.ChartUnavailable}}</p>
+  {{else}}
   <div class="quiz-left">
   <div class="quiz-chart panel">
     {{if not .RevealedAt}}<div class="quiz-focus-items" role="group" aria-label="차트에서 볼 문항">
@@ -77,12 +80,15 @@
     <p class="muted quiz-chart-hint">{{if .RevealedAt}}점선 오른쪽이 문제 시점 뒤의 흐름입니다. 번호를 누르면 그 자리만 강조합니다. {{end}}좌우로 밀거나 두 손가락으로 확대할 수 있습니다. 시각은 KST.</p>
   </div>
   </div>
+  {{end}}
   <div class="quiz-side">
   {{if .RevealedAt}}{{template "quiz-revealed" .}}{{else}}{{template "quiz-answers" .}}{{end}}
   </div>
 </section>
+{{if not .ChartUnavailable}}
 <script defer src="{{asset "lightweight-charts.standalone.production.js"}}"></script>
 <script defer src="{{asset "quiz-chart.js"}}"></script>
+{{end}}
 {{if not .RevealedAt}}<script defer src="{{asset "quiz-answer.js"}}"></script>{{end}}
 {{template "end"}}
 {{end}}
@@ -288,7 +294,7 @@
       {{if eq .Step "shape"}} · 형태 찾기{{else if eq .Step "stop"}} · 손절가 정하기{{else if eq .Step "tp1"}} · 첫 목표가 정하기{{end}}
       · <strong>{{if .Correct}}정답{{else if .Graded}}채점 완료{{else if .Answered}}답함{{else if .Revealed}}공개됨{{else}}답하지 않음{{end}}</strong>
     </li>
-  {{else}}<li>이 개념에 저장된 문제가 없습니다.</li>{{end}}
+  {{else}}<li>{{if .Selected.Total}}지금 풀 수 있는 문제가 없습니다. 보관한 문제만 있습니다.{{else}}이 개념에 저장된 문제가 없습니다.{{end}}</li>{{end}}
 </ul>
 {{if or .Previous .Next}}
 <nav class="switch" aria-label="연습 문제 페이지">
