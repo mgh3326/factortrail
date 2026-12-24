@@ -74,6 +74,8 @@ type quizKeyView struct {
 	Seq                        int
 	Concept, Kind, Explanation string
 	Focus                      string // the public range and reference prices
+	Question                   string // the item's own, when it has one
+	Hints                      []string
 	Rows                       []quizRow
 	// Mine is the operator's answer in Korean lines; Grade is nil without one.
 	Mine  []quizRow
@@ -145,7 +147,8 @@ func quizKeys(view predictions.QuizView) []quizKeyView {
 	cards := quizCards(items)
 	for _, item := range items {
 		v := quizKeyView{Seq: item.Seq, Concept: quizText(quizConceptText, item.Concept), Kind: quizText(quizKindText, item.Kind),
-			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item, view.Mode), Mark: quizMarkOf(item)}
+			Focus: quizFocusText(item.Focus), Question: item.Question, Hints: item.Hints,
+			Rows: quizKeyRows(item, view.Mode), Mark: quizMarkOf(item)}
 		for _, card := range cards {
 			if card.Item == item.Seq {
 				v.Spots = append(v.Spots, card)

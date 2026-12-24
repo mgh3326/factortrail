@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,8 @@ type quizForm struct {
 	Kind, KindText string
 	Saved          bool
 	Focus          string // the public range and reference prices
-	Line           string // the question line
+	Line           string // the question line: the item's own question, else the kind's
+	Hints          []string
 	Missing        string // quizMissing: empty when the item is answered
 	State          string // Missing, or that the item is answered
 	Current        bool   // the item the page opens on
@@ -105,7 +107,7 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 	out := make([]quizForm, 0, len(items))
 	for _, item := range items {
 		f := quizForm{Seq: item.Seq, Kind: item.Kind, KindText: quizText(quizKindText, item.Kind),
-			Focus: quizFocusText(item.Focus), Line: quizLine(item), Missing: quizMissing(item)}
+			Focus: quizFocusText(item.Focus), Line: cmp.Or(item.Question, quizLine(item)), Hints: item.Hints, Missing: quizMissing(item)}
 		f.State = quizStateText(f.Missing)
 		var a quizStoredAnswer
 		answer, saved := quizLatestAnswer(item)

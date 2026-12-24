@@ -86,7 +86,9 @@ const (
 	MaxRoundKey       = 64
 	MaxQuizTags       = 20
 	MaxQuizLectureTag = 100000
-	MaxQuizLabel      = 60 // evidence anchor label, in characters
+	MaxQuizLabel      = 60  // evidence anchor label, in characters
+	MaxQuizItemLine   = 300 // an item's question or one hint, in characters
+	MaxQuizHints      = 3
 	MaxQuizUnit       = 20 // number key unit, in characters
 
 	// DefaultTolerancePct is the price tolerance of a key that names none.
@@ -304,6 +306,10 @@ type QuizItem struct {
 	// FirstHit declares, on an outcome_guess item, the entry, stop and target
 	// whose first touch the answer's first_hit names. Empty for none.
 	FirstHit json.RawMessage
+	// Question is the item's own question sentence and Hints up to MaxQuizHints
+	// hints; both are shown before the reveal. Nil stores none.
+	Question *string
+	Hints    []string
 }
 
 const (
@@ -448,6 +454,9 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 		return item, err
 	}
 	if item.FirstHit, err = normalizeFirstHit(item); err != nil {
+		return item, err
+	}
+	if err := item.normalizeText(); err != nil {
 		return item, err
 	}
 	// A declared first_hit is stored in the item's evidence, the item's own JSON
@@ -1084,6 +1093,8 @@ type QuizItemRow struct {
 	Explanation      string
 	FirstHit         json.RawMessage
 	FirstHitDecision *QuizFirstHitDecision
+	Question         string // empty for none
+	Hints            []string
 }
 
 // QuizAnswerRow is a stored answer.
@@ -1190,6 +1201,8 @@ type QuizItemView struct {
 	Kind             string                `json:"kind"`
 	Ask              QuizAsk               `json:"ask"`
 	Focus            *QuizFocus            `json:"focus,omitempty"`
+	Question         string                `json:"question,omitempty"`
+	Hints            []string              `json:"hints,omitempty"`
 	Answers          []QuizAnswerView      `json:"answers"`
 	Concept          string                `json:"concept,omitempty"`
 	LectureTags      []int32               `json:"lecture_tags,omitempty"`
@@ -1225,7 +1238,8 @@ func (d QuizDetail) View() QuizView {
 		view.Author, view.StoredAuthor, view.RoundKey, view.SourceRef, view.RequestID = q.Author, q.StoredAuthor, q.RoundKey, q.SourceRef, q.RequestID
 	}
 	for _, item := range d.Items {
-		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Focus: item.Focus, Ask: quizAsk(item), Answers: []QuizAnswerView{}, FirstHit: item.FirstHit}
+		out := QuizItemView{Seq: item.Seq, Kind: item.Kind, Focus: item.Focus, Ask: quizAsk(item), Answers: []QuizAnswerView{}, FirstHit: item.FirstHit,
+			Question: item.Question, Hints: item.Hints}
 		if revealed {
 			explanation := item.Explanation
 			out.Concept, out.LectureTags = item.Concept, item.LectureTags

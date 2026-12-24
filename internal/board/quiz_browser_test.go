@@ -22,14 +22,16 @@ import (
 
 // The question page at a phone's and a desktop's width, before and after the
 // reveal (hk 10041), with a choice pressed while a save lands, with the phone
-// chart folded over many reference prices (hk 10100), and with the chart held
-// back while the page is used (hk 10243).
+// chart folded over many reference prices (hk 10100), with the chart held
+// back while the page is used (hk 10243), and with the longest item questions
+// and hints opened (hk 10324).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
 	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1280, 900}, {1440, 900}} {
 		probes := map[string]string{}
 		if size.width != 1280 { // the date regression uses a separate desktop width
-			probes = map[string]string{"before": quizProbeBefore, "after": quizProbeAfter, "press": quizProbePress}
+			probes = map[string]string{"before": quizProbeBefore, "after": quizProbeAfter, "press": quizProbePress,
+				"hints": quizProbeHints, "hints-after": quizProbeHintsAfter}
 		}
 		if size.width < 600 { // only a phone folds the chart
 			probes["folded"] = quizProbeFolded
@@ -48,6 +50,10 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 					store.detail = quizTwoStops()
 				case "folded":
 					store.detail = quizEdgePrices()
+				case "hints":
+					store.detail = quizLongText()
+				case "hints-after":
+					store.detail = revealed(quizLongText())
 				case "after":
 					store.detail = revealed(store.detail)
 					store.detail.Answers = []predictions.QuizAnswerRow{{
@@ -82,6 +88,21 @@ func quizTwoStops() predictions.QuizDetail {
 			ID: int64(i + 1), QuestionID: 9, ItemSeq: i + 1, AnsweredBy: predictions.AnsweredByOperator, CreatedAt: quizCutoff,
 			Answer: json.RawMessage(`{"price":"` + price + `"}`),
 		})
+	}
+	return d
+}
+
+// quizLongText gives every item the longest question and three of the longest
+// hints, mostly without a space to break at.
+func quizLongText() predictions.QuizDetail {
+	d := quizAllKinds()
+	for i := range d.Items {
+		d.Items[i].Question = strings.Repeat("W", predictions.MaxQuizItemLine)
+		d.Items[i].Hints = []string{
+			strings.Repeat("W", predictions.MaxQuizItemLine),
+			strings.Repeat("9", predictions.MaxQuizItemLine),
+			strings.Repeat("가격이 ", predictions.MaxQuizItemLine/4),
+		}
 	}
 	return d
 }
@@ -596,4 +617,65 @@ for (const [edge, tick, x] of [['left', initial[0], 8], ['right', initial.at(-1)
   expect(unique(drawn) === unique(expected), 'fitting dates changed near the ' + edge + ' edge' +
     ': ' + unique(drawn) + ' vs ' + unique(expected));
 }
+`
+
+// The hints stay closed until the reader opens them, send nothing, and are
+// folded on a phone while a price is typed.
+const quizProbeHints = `
+one('.quiz-step[data-step="2"]').click();
+const slot = one('.quiz-slot[data-seq="2"]');
+const line = slot.querySelector('.quiz-line');
+const hints = line.nextElementSibling;
+expect(hints.matches('details.quiz-hints') && !hints.open, 'no closed hints under the line');
+const summary = hints.querySelector('summary');
+const entries = Array.from(hints.querySelectorAll('li'));
+expect(line.textContent.length === 300 && summary.textContent === '힌트 보기 (3개)', 'text ' + summary.textContent);
+expect(entries.length === 3 && entries.every((li) => !li.checkVisibility()), 'hints are shown before they are asked for');
+const send = window.fetch;
+const sent = [];
+window.fetch = (url, options) => { sent.push(url); return send(url, options); };
+summary.click();
+await wait();
+window.fetch = send;
+expect(hints.open && entries.every((li) => li.checkVisibility()), 'hints did not open');
+expect(!sent.length, 'opening the hints sent ' + sent);
+const inside = () => {
+  const card = one('.quiz-items').getBoundingClientRect();
+  for (const el of [line, summary, ...entries]) {
+    expect(el.getBoundingClientRect().right <= card.right + 0.5 && el.scrollWidth <= el.clientWidth, 'text leaves the card ' + el.tagName);
+  }
+};
+layout();
+inside();
+expect(summary.getBoundingClientRect().height >= 44, 'summary height ' + summary.getBoundingClientRect().height);
+const price = slot.querySelector('input[name="price"]');
+price.focus();
+await wait();
+if (WIDTH < 600) {
+  expect(!shown(line) && !shown(hints), 'a typed price does not fold the hints');
+} else {
+  expect(shown(line) && shown(hints), 'a wide page folded the hints');
+}
+layout();
+price.blur();
+await wait();
+expect(shown(hints) && hints.open, 'the hints did not come back open');
+inside();
+`
+
+const quizProbeHintsAfter = `
+const blocks = all('.quiz-hints');
+expect(blocks.length === 7 && blocks.every((d) => !d.open), 'hint blocks ' + blocks.length);
+expect(all('.quiz-item-question').length === 7, 'questions ' + all('.quiz-item-question').length);
+for (const block of blocks) block.querySelector('summary').click();
+await wait();
+for (const block of blocks) {
+  expect(block.open && Array.from(block.querySelectorAll('li')).every((li) => li.checkVisibility()), 'hints did not open');
+  expect(block.querySelector('summary').getBoundingClientRect().height >= 44, 'summary is short');
+  const card = block.closest('.quiz-item');
+  for (const el of card.querySelectorAll('.quiz-item-question, li, summary')) {
+    expect(el.getBoundingClientRect().right <= card.getBoundingClientRect().right + 0.5 && el.scrollWidth <= el.clientWidth, 'text leaves the card ' + el.tagName);
+  }
+}
+layout();
 `

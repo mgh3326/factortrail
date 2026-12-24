@@ -302,3 +302,11 @@ body.quiz-page {
 @media (min-width: 1000px) {
   .quiz-chart-head, .quiz-axis-labels, .quiz-bar-values { font-size: 13px; }
 }
+
+/* An item's own question and hints (hk 10324). */
+.quiz-page .quiz-line, .quiz-page .quiz-item-question, .quiz-hints li { overflow-wrap: anywhere; }
+.quiz-hints summary { min-height: 44px; line-height: 44px; font-weight: 700; color: var(--ink2); cursor: pointer; }
+.quiz-hints ol { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 4px 1.5em; color: var(--ink2); }
+@media (max-width: 599.98px) {
+  .quiz-price-focus .quiz-hints { display: none; }
+}
