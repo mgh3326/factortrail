@@ -60,6 +60,8 @@ type quizChartReply struct {
 	Revealed bool       `json:"revealed"`
 	Chart    *quizChart `json:"chart"`
 	Notes    []string   `json:"notes"`
+	Solvable *bool      `json:"solvable,omitempty"`
+	HasZone  bool       `json:"has_zone"`
 	// Missing: some slot this answer wanted is unread or unknown, so a fill
 	// could still supply it. MissingBars counts those slots.
 	Missing     bool `json:"missing"`
@@ -395,6 +397,9 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 		items = append(items, out)
 	}
+	zones := quizQuestionZones(view.Prompt, items, cut, step)
+	reply.HasZone = len(zones) > 0
+
 	// Start with the revealed outcome and leave at least half the remaining
 	// page budget for history, even if the outcome provider stalls.
 	var after []jBar
@@ -450,10 +455,17 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			first = int((at - slots[0].T) / int64(step/time.Second))
 		}
 	}
+	allSlots := slots
 	trimmed := slots[:first]
 	slots, before = slots[first:], max(before-first, 0)
 
-	notes = append(notes, quizZoneNotes(quizQuestionZones(view.Prompt, items, cut, step), trimmed, slots, before)...)
+	solvable := quizSolvable(zones, slots[:before], cut, step)
+	reply.Solvable = &solvable
+	notes = append(notes, quizZoneNotes(zones, trimmed, slots, before)...)
+	if !reply.Revealed && reply.Missing && len(notes) == 0 {
+		// The only gaps are in the trimmed history. The status still needs a reason.
+		notes = quizZoneNotes(zones, nil, allSlots, before+len(trimmed))
+	}
 	for i := range slots {
 		if slots[i].S == "no_trade" || slots[i].S == "unread" {
 			slots[i].S = "unknown"
@@ -588,6 +600,29 @@ func quizQuestionZones(prompt string, items []quizChartItem, cut time.Time, step
 		}
 	}
 	return zones
+}
+
+// quizSolvable requires the question and two context slots on either side,
+// up to the last slot before the cutoff. History is a contiguous slot grid.
+func quizSolvable(zones []quizCitedWindow, history []jBar, cut time.Time, step time.Duration) bool {
+	if len(zones) == 0 || len(history) == 0 {
+		return false
+	}
+	first, last := history[0].T, history[len(history)-1].T
+	seconds := int64(step / time.Second)
+	for _, zone := range zones {
+		from := zone.first.Add(-2 * step).Unix()
+		until := min(zone.last.Add(2*step).Unix(), cut.Add(-step).Unix())
+		if from < first || until > last {
+			return false
+		}
+		for _, slot := range history[(from-first)/seconds : (until-first)/seconds+1] {
+			if slot.S == "unread" || slot.S == "unknown" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // quizZoneCount is what one zone of the drawn history lacks: unread bars, and

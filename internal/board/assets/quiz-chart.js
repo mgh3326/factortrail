@@ -606,6 +606,7 @@
     const LW = window.LightweightCharts;
     const holder = root.querySelector('.quiz-chart-canvas');
     const url = root.dataset.chartUrl;
+    const revealed = root.dataset.revealed !== undefined;
     if (!holder || !url) return;
     const loading = root.querySelector('.quiz-chart-loading');
     if (!LW) {
@@ -840,11 +841,12 @@
       const indices = [...slotsOf([...focusBars, ...activeSpots()].map((point) => point.t)), ...starts];
       let range = initialRange();
       if (indices.length) {
-        const beside = focus ? 1 : CONTEXT;
+        const beside = focus ? 2 : CONTEXT;
         range = {
           from: Math.max(-1, Math.min(...indices) - beside),
           to: Math.max(Math.max(...indices) + beside, ...starts.map((i) => i + PLAN_MARGIN)),
         };
+        if (focus && !revealed) range.to = Math.min(range.to, data.bars.length - 1);
       }
       setRange(range);
     }
@@ -938,9 +940,11 @@
     const shortText = short?.querySelector('p');
     let phase = 'loading'; // loading, filling, done, short, fill-failed, failed or stale
     let notes = []; // under the drawn chart
-    let why = []; // there is no chart
+    let chartless = null; // explains why there is no chart
     let broken = false; // the last request got no answer
-    let missingBars = Infinity; // the fewest an answer has counted since the first read
+    let missingBars = Infinity; // missing slots from chart replies
+    let solvable = false;
+    let hasZone = false;
     let turn = 0; // of the request whose answer counts
     let flying = null; // whether the request that is out fills
     let pending = null; // whether the request held until the tab can send it fills
@@ -954,21 +958,28 @@
 
     // show puts the loading state on the page.
     function show() {
+      const filling = solvable ? '지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다.'
+        : hasZone ? '문제에 필요한 봉을 받는 중입니다. 잠시 뒤에 풀어 주세요.' : FILLING;
       let over = '';
       let again = false;
       if (!data && phase !== 'fill-failed') {
         if (phase === 'stale') over = STALE;
         else if (phase === 'loading') over = LOADING;
-        else if (phase === 'filling' && !broken) over = FILLING;
+        else if (phase === 'filling' && !broken) over = revealed ? FILLING : filling;
         else {
-          over = broken ? FAILED : why.join(' ') || FAILED;
+          over = broken ? FAILED : chartless?.notes?.join(' ') || FAILED;
           again = true;
         }
       }
       if (loading.textContent !== over) loading.textContent = over;
       loading.hidden = !over;
       retry.hidden = !again;
-      const lines = !data ? [] : [...(phase === 'filling' ? [FILLING] : phase === 'stale' ? [STALE] : []), ...notes];
+      const lines = [];
+      if (data) {
+        if (phase === 'stale') lines.push(STALE);
+        if (phase === 'filling') lines.push(revealed ? FILLING : filling);
+        if (revealed) lines.push(...notes);
+      }
       if (lines.join('\n') !== Array.from(noteList.children, (p) => p.textContent).join('\n')) {
         noteList.replaceChildren(...lines.map((text) => {
           const p = document.createElement('p');
@@ -978,8 +989,12 @@
         }));
       }
       short.hidden = phase !== 'short' && phase !== 'fill-failed';
-      if (phase === 'short') shortText.textContent = '빠진 봉이 ' + missingBars + '개 남았습니다.';
+      if (phase === 'short') {
+        shortText.textContent = revealed ? '빠진 봉이 ' + (data ? missingBars : chartless.missing_bars) + '개 남았습니다.'
+          : solvable ? '지금 풀 수 있습니다. 앞쪽 봉 일부는 없습니다.' : notes[0] || '';
+      }
       if (phase === 'fill-failed') shortText.textContent = FILL_FAILED;
+      shortText.hidden = !shortText.textContent;
       notesArea.hidden = !lines.length && short.hidden;
       const state = data ? 'drawn' : phase === 'loading' || phase === 'filling' ? 'waiting' : 'none';
       if (state !== root.quizChartState) {
@@ -1046,13 +1061,17 @@
       const before = okBars();
       broken = false;
       failures = 0;
-      // A fill whose reads failed also counts bars that are already drawn.
-      if (reply.missing_bars <= missingBars) {
-        if (reply.chart) notes = reply.notes || [];
-        else why = reply.notes || [];
+      if (typeof reply.has_zone === 'boolean') hasZone = reply.has_zone;
+      if (reply.chart) {
+        if (reply.missing_bars <= missingBars) {
+          notes = reply.notes || [];
+          solvable = reply.solvable === true;
+        }
+        missingBars = revealed ? Math.min(missingBars, reply.missing_bars) : reply.missing_bars;
+        draw(reply.chart);
+      } else {
+        chartless = reply;
       }
-      missingBars = Math.min(missingBars, reply.missing_bars);
-      if (reply.chart) draw(reply.chart);
       if (!reply.missing) return settle('done');
       if (!fill) return refill();
       if (reply.gained || okBars() > before) {
@@ -1084,8 +1103,7 @@
     function start() {
       stop();
       broken = false;
-      why = [];
-      missingBars = Infinity;
+      chartless = null;
       settle('loading');
       send(false);
     }

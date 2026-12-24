@@ -99,6 +99,7 @@ body.quiz-page {
 .quiz-page .quiz-focus-item[aria-pressed="true"] { color: #fff; background: var(--ink); border-color: var(--ink); }
 .quiz-page .chart-attribution { margin: 0; font-size: 12px; line-height: 1.3; text-align: right; }
 .quiz-page .quiz-chart-hint { margin: 0; }
+.quiz-spots:not([data-revealed]) .quiz-chart-notes:not([hidden]) + .quiz-chart-hint { display: none; }
 /* The chart arrives after the page (hk 10243). Its states lie over the canvas,
    and in one column the space under it keeps its height, so nothing below
    moves when the chart and its notes arrive. */
@@ -292,6 +293,8 @@ body.quiz-page {
 .quiz-plan-warning, .quiz-page .quiz-sheet .quiz-sheet-read { color: var(--warn); }
 
 @media (max-width: 599.98px) {
+  html:has(> body.quiz-page) { scroll-padding-bottom: var(--quiz-bar-height, 0px); }
+  .quiz-page main { padding-bottom: max(110px, var(--quiz-bar-height, 0px)); }
   .quiz-page.quiz-price-focus .quiz-chart-canvas { height: 120px; }
   .quiz-price-focus .quiz-prompt,
   .quiz-price-focus .quiz-line,

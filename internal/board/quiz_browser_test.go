@@ -35,6 +35,7 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 				"hints": quizProbeHints, "hints-after": quizProbeHintsAfter}
 		}
 		if size.width < 600 { // only a phone folds the chart
+			probes["answer-controls"] = quizProbeAnswerControls
 			probes["folded"] = quizProbeFolded
 		}
 		if size.width == 390 || size.width == 1280 {
@@ -47,6 +48,12 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 			t.Run(strconv.Itoa(size.width)+"/"+name, func(t *testing.T) {
 				store := &sheetStore{detail: quizAllKinds()}
 				switch name {
+				case "answer-controls":
+					items := store.detail.Items
+					store.detail.Items = []predictions.QuizItemRow{items[1], items[4], items[2]}
+					for i := range store.detail.Items {
+						store.detail.Items[i].Seq = i + 1
+					}
 				case "press":
 					store.detail = quizTwoStops()
 				case "folded":
@@ -74,8 +81,51 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 			})
 		}
 	}
+	t.Run("chart status", func(t *testing.T) { runQuizChartStatusCases(t, chrome) })
 	t.Run("list", func(t *testing.T) { runQuizListBrowserCases(t, chrome) })
 	t.Run("drill", func(t *testing.T) { runQuizDrillBrowserCases(t, chrome) })
+}
+
+func runQuizChartStatusCases(t *testing.T, chrome string) {
+	const filling = "지금 풀 수 있습니다. 앞쪽 봉은 더 받는 중입니다."
+	const ended = "지금 풀 수 있습니다. 앞쪽 봉 일부는 없습니다."
+	const firstNote = "문제 구간의 봉 1개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."
+	for _, tc := range []struct {
+		name, replies, line string
+		refill              bool
+	}{
+		{"filling-solvable", "chart(5, true, true)", filling, false},
+		{"filling-zone", "chart(5, true)", "문제에 필요한 봉을 받는 중입니다. 잠시 뒤에 풀어 주세요.", false},
+		{"filling-no-zone", "chart(5)", "빠진 봉을 받아 오는 중입니다.", false},
+		{"ended-solvable", "chart(5, true, true), chart(5, true, true), chart(5, true, true)", ended, true},
+		{"ended-incomplete", "chart(5, true), chart(5, true), chart(5, true)", firstNote, true},
+		{"complete", "chart(0, true, true)", "", false},
+		{"first-chart", "chartless, chart(5, true, true)", filling, false},
+		{"first-chart-note", "chartless, chart(5, true), chartless, chartless", firstNote, true},
+		{"better-chart", "worse, chartless, chart(5, true, true)", filling, false},
+		{"better-chart-note", "worse, chartless, chart(5, true), chartless, chartless", firstNote, true},
+		{"failed", "500", "차트를 불러오지 못했습니다.", false},
+		{"fill-failed", "chart(5, true, true), 404", "빠진 봉을 받지 못했습니다.", true},
+		{"stale", "chart(5, true, true), 409", "문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.", false},
+	} {
+		sizes := [][2]int{{390, 844}}
+		if tc.name == "filling-solvable" || tc.name == "complete" {
+			sizes = append(sizes, [2]int{1440, 900})
+		}
+		for _, size := range sizes {
+			t.Run(tc.name+"/"+strconv.Itoa(size[0]), func(t *testing.T) {
+				detail := quizAllKinds()
+				detail.Question.Prompt = "2026-05-20 18:00 KST 봉을 보고 답하세요."
+				h, err := New(&fixture{}, WithQuiz(&sheetStore{detail: detail}), WithQuizBars(quizBrowserBars{}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				probe := quizProbeChartStatus + "\nawait check([" + tc.replies + "], " +
+					strconv.Quote(tc.line) + ", " + strconv.FormatBool(tc.refill) + ");"
+				runQuizBrowserProbe(t, chrome, h, size[0], size[1], probe)
+			})
+		}
+	}
 }
 
 // The concept drill (hk 10353) in every state of its look, with its text
@@ -269,13 +319,17 @@ func (b quizBrowserBars) Bars(_ context.Context, q chartapi.Query) (chartapi.Res
 
 func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, height int, probe string) {
 	t.Helper()
-	held := probe == quizProbeHeld // the chart waits until the probe releases it
+	status := strings.HasPrefix(probe, quizProbeChartStatus)
+	held := probe == quizProbeHeld || status // the probe controls when the chart arrives
 	release := make(chan struct{})
 	var released sync.Once
 	script := quizBrowserProbe + "\nconst WIDTH = " + strconv.Itoa(width) + ";\nconst HELD = " + strconv.FormatBool(held) +
 		";\nasync function probe() {" + probe + "}"
 	if probe == quizProbeDates {
 		script += quizProbeDatesSetup
+	}
+	if status {
+		script += quizProbeChartStatusSetup
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(auth.WithIdentity(r.Context(), quizOperator))
@@ -416,6 +470,95 @@ window.addEventListener('load', async () => {
 });
 `
 
+const quizChartHintText = "봉을 누르면 시·고·저·종이 나옵니다. 좌우로 밀거나 두 손가락으로 확대할 수 있습니다. 시각은 KST."
+
+const quizProbeChartStatusSetup = `
+const chartRequests = [];
+const realFetch = window.fetch;
+window.fetch = (url, options) => {
+  if (typeof url !== 'string' || !url.startsWith('/quiz/9/chart?')) return realFetch(url, options);
+  return new Promise((resolve) => chartRequests.push(resolve));
+};
+const realTimeout = window.setTimeout;
+window.setTimeout = (fn, ms, ...args) => realTimeout(fn, [5000, 10000, 20000, 40000, 60000].includes(ms) ? 0 : ms, ...args);
+`
+
+var quizProbeChartStatus = `
+const cutoff = Date.UTC(2026, 4, 20, 12) / 1000;
+const bars = Array.from({length: 60}, (_, i) => {
+  const o = 100 + i % 7, c = 100 + (i * 3) % 10;
+  return {t: cutoff - (60 - i) * 3600, s: 'ok', o: String(o), h: String(Math.max(o, c) + 2),
+    l: String(Math.min(o, c) - 2), c: String(c)};
+});
+function chart(missing, hasZone = false, solvable = false) {
+  return {chart: {tf: '1h', bars: bars.map((bar, i) => i >= missing ? bar : {t: bar.t, s: 'unknown'})},
+    missing: missing > 0, missing_bars: missing, has_zone: hasZone, solvable,
+    notes: ['문제 구간의 봉 1개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.', '두 번째 안내']};
+}
+const chartless = {chart: null, missing: true, missing_bars: 1, notes: ['차트 없는 응답']};
+const worse = {...chart(6, true), notes: ['처음 그린 차트의 안내']};
+async function check(replies, line, refill) {
+  for (const reply of replies) {
+    while (!chartRequests.length) await wait();
+    chartRequests.shift()(typeof reply === 'number' ? {status: reply, ok: false} : {ok: true, json: async () => reply});
+  }
+  await wait();
+  const lines = all('.quiz-chart-loading, .quiz-chart-note-list p, .quiz-chart-short p').filter(shown);
+  expect(lines.length === Number(Boolean(line)), 'status count ' + lines.map((p) => p.textContent).join(' | '));
+  if (line) expect(lines[0].textContent === line, 'status ' + lines[0].textContent + ', expected ' + line);
+  expect(shown(one('.quiz-refill')) === refill, 'refill visibility');
+  if (!line) {
+    const hint = one('.quiz-chart-hint');
+    expect(shown(hint) && hint.textContent === ` + strconv.Quote(quizChartHintText) + `, 'complete chart hint');
+  }
+}
+`
+
+const quizProbeAnswerControls = `
+const bar = one('.quiz-bar');
+const height = bar.getBoundingClientRect().height;
+expect(height > 0, 'bar is missing');
+let controls = 0;
+for (const step of all('.quiz-step')) {
+  step.click();
+  for (const field of all('.quiz-answer input:not([type=hidden]), .quiz-answer select, .quiz-answer textarea').filter(shown)) {
+    field.blur();
+    scrollTo(0, 0);
+    field.focus();
+    await wait();
+    const bottom = field.getBoundingClientRect().bottom;
+    const top = shown(bar) ? bar.getBoundingClientRect().top : innerHeight - height;
+    expect(bottom <= top + 0.5, field.name + ' under bar: ' + bottom + ' > ' + top);
+    expect(document.documentElement.scrollWidth === innerWidth, 'sideways scroll at ' + field.name);
+    controls++;
+  }
+}
+expect(controls === 11, 'focused ' + controls + ' controls');
+document.activeElement.blur();
+
+async function checkCount(n) {
+  const text = '3문항 중 ' + n + '개 답함';
+  const count = one('.quiz-count');
+  await until(() => count.textContent === text);
+  const page = new DOMParser().parseFromString(await (await fetch('/quiz/9')).text(), 'text/html');
+  expect(page.querySelector('.quiz-count').textContent === text, 'server and script count differ at ' + n);
+}
+await checkCount(0);
+const price = one('input[name=price]');
+price.value = '92';
+price.dispatchEvent(new Event('change', {bubbles: true}));
+await checkCount(1);
+one('.quiz-answer input[name=correct]').click();
+await checkCount(2);
+for (const [name, value] of [['entry', '100'], ['stop', '95'], ['tp1', '110'], ['tp2', '120']]) {
+  const field = one('input[name=' + name + ']');
+  field.value = value;
+  field.dispatchEvent(new Event('input', {bubbles: true}));
+}
+one('.quiz-answer input[name=decision][value=enter]').click();
+await checkCount(3);
+`
+
 const quizProbeBefore = `
 const slots = all('.quiz-slot');
 const visible = () => slots.filter(shown).map((s) => s.dataset.seq).join();
@@ -505,7 +648,10 @@ await wait();
 expect(!dialog.open && document.activeElement === opener, 'cancel did not close and return');
 `
 
-const quizProbeAfter = `
+var quizProbeAfter = `
+expect(one('.quiz-chart-hint').textContent ===
+  '점선 오른쪽이 문제 시점 뒤의 흐름입니다. 번호를 누르면 그 자리만 강조합니다. ' + ` + strconv.Quote(quizChartHintText) + `, 'revealed chart hint');
+
 await renderedTag(one('.quiz-axis-labels'), () => all('.quiz-axis-mine').find((tag) => tag.textContent.startsWith('내 진입')), 'the saved answer line');
 layout();
 expect(all('.quiz-item').length === 7, 'items ' + all('.quiz-item').length);
@@ -655,8 +801,8 @@ const top = () => card.getBoundingClientRect().top + scrollY;
 const before = top();
 await fetch('/quiz-probe-release');
 await chartDrawn();
-const note = '앞쪽 참고 봉 1개가 저장되어 있지 않습니다.';
-await until(() => one('.quiz-chart-notes').textContent.includes(note));
+const note = '빠진 봉을 받아 오는 중입니다.';
+await until(() => one('.quiz-chart-note-list').textContent === note);
 expect(shown(one('.quiz-chart-notes')), 'the chart note is not shown');
 expect(Math.abs(top() - before) <= 1, 'the answer card moved ' + (top() - before) + ' px');
 expect(one('.quiz-slot[data-seq="1"] .quiz-pick-note').textContent === '차트에서 봉을 누른 뒤 표시하세요.', 'the bar pick still waits');

@@ -637,14 +637,14 @@ test("a save updates the item's cell, its state line and the count", async () =>
   assert.equal(stepping.steps[0].dataset.done, "");
   assert.equal(line.textContent, "답함");
   assert.equal(line.className, "quiz-state quiz-state-done");
-  assert.equal(count.textContent, "답함(1/2문항)");
+  assert.equal(count.textContent, "2문항 중 1개 답함");
 
   // Saved is not the same as answered: the server's word is shown.
   set(forms[0], "value", "false");
   await posts[1].answer({...ok, answered: false, state: "진입가 필요"});
   assert.equal(stepping.steps[0].dataset.done, undefined);
   assert.equal(line.textContent, "진입가 필요");
-  assert.equal(count.textContent, "답하지 않음");
+  assert.equal(count.textContent, "2문항 중 0개 답함");
 
   // A failed save changes nothing.
   set(forms[0], "value", "true");
@@ -706,7 +706,7 @@ test("the initial item applies chart focus with one item or several", () => {
   for (const forms of [[plan()], [yesNo(), plan()]]) {
     const quiz = page(forms, {steps: [4], items: forms.map((f) => ({seq: Number(f.dataset.seq), focus}))});
     assert.equal(quiz.buttons.at(-1).attributes["aria-pressed"], "true");
-    assert.deepEqual({...quiz.range()}, {from: 1, to: 5});
+    assert.deepEqual({...quiz.range()}, {from: 0, to: 6});
   }
 });
 
@@ -994,7 +994,7 @@ test("a save that widens an earlier choice waits for the press on a later one", 
   assert.equal(status(first).dataset.state, "saved");
   assert.equal(line.textContent, "답함");
   assert.equal(quiz.stepping.steps[0].dataset.done, "");
-  assert.equal(quiz.count.textContent, "답함(2/3문항)");
+  assert.equal(quiz.count.textContent, "3문항 중 2개 답함");
   assert.deepEqual(texts(), ["1번 값 넣기 · 158,500,000"]);
 });
 

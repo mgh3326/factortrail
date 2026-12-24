@@ -83,6 +83,7 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 	} else {
 		page.FirstHitAtReveal = detail.Question.QuizFirstHitReadsBars()
 		page.Forms = quizForms(view.Items)
+		page.PriceUnit = quizPriceUnit(view.Symbol)
 		page.Sheet = quizSteps(page.Forms)
 	}
 	s.render(w, r, "quiz-detail", page, http.StatusOK)
@@ -160,6 +161,7 @@ type quizPage struct {
 	predictions.QuizView
 	Rated            bool
 	FirstHitAtReveal bool
+	PriceUnit        string
 	ChartUnavailable string
 	TFText, Cutoff   string         // the head's timeframe and KST cutoff
 	Keys             []quizKeyView  // after the reveal
