@@ -46,7 +46,11 @@ func (m *memQuiz) SaveQuizQuestion(_ context.Context, q predictions.QuizQuestion
 	}}
 	for i, item := range q.Items {
 		d.Items = append(d.Items, predictions.QuizItemRow{Seq: i + 1, Concept: item.Concept, LectureTags: item.LectureTags,
-			Kind: item.Kind, AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation, FirstHit: item.FirstHit, Focus: item.Focus})
+			Kind: item.Kind, AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation, FirstHit: item.FirstHit, Focus: item.Focus,
+			Hints: item.Hints})
+		if item.Question != nil {
+			d.Items[i].Question = *item.Question
+		}
 	}
 	m.questions = append(m.questions, d)
 	m.drillStep = q.DrillStep

@@ -735,6 +735,15 @@ this read.
   새 `factortrail.quiz_questions.drill_step` 열에도 적용됩니다. 저장된 단계 표시가 있으면
   스키마 롤백은 거부됩니다. 이전 앱 이미지로 되돌릴 때는 확장된 스키마를 유지합니다.
 
+  마이그레이션 `0042_quiz_item_question_hints`는 `factortrail.quiz_items`에 널 허용
+  `question text`·`hints text[]` 열과 CHECK(`quiz_items_question_line`·`quiz_items_hints`)를
+  더합니다(기본값과 백필 없음). 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를
+  실행해 적용합니다. 열은 기존 테이블 단위 `SELECT, INSERT` 권한에 덮이고 CHECK 함수는 PUBLIC
+  기본 EXECUTE로 실행되므로 새 GRANT는 없습니다. 이전 앱 이미지는 새 열이 있어도 그대로
+  동작합니다. 다만 이전 이미지는 저장한 질문·힌트를 보여주지 않으므로, `question`에만 물음을
+  적은 공개 전 문제는 되돌린 동안 풀거나 공개하지 마세요. 질문이나 힌트가 저장된 행이 하나라도
+  있으면 스키마 롤백은 거부됩니다.
+
   마이그레이션 `0040_quiz_reveal_first_hits`는 `factortrail.quiz_reveals`에 널 허용
   `first_hits jsonb` 열을 더합니다(값이 있으면 객체인 CHECK, 기본값과 백필 없음). 새 이미지를
   올리기 전에 `ft_owner`로 `factortrail migrate`를 실행해 적용합니다. 열은 기존 테이블 단위
@@ -902,6 +911,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 - 문제: `symbol`(`EXCHANGE:TICKER`), `tf`(`15m`·`1h`·`4h`·`12h`·`1d`), `cutoff_at`(운영자가 보는 데이터의 끝, 기록 시각 이전), `outcome_until`(정답을 판단하는 구간의 끝), `mode`(`resolved`는 `outcome_until`이 이미 지나야 함, `live`), `prompt`, 선택 `source_ref`·`round_key`·`request_id`, 문항 1–20개. 정답 전 봉은 `chart_bars_until`에 `cutoff_at`을 주어 읽습니다(`12h` 문제는 `4h` 봉으로 조회합니다. UTC 00:00 또는 12:00 기준의 근거를 인용하면 서버가 연속된 `4h` 봉 세 개를 확인합니다).
 - 개념 연습: `quiz_question_save`에서 `drill_step`을 지정할 때는 문제마다 같은 개념의 문항을 하나씩 저장합니다. 형태 찾기는 `shape`와 `identify` 문항, 손절가는 `stop`과 `level` 문항(`answer_key.field=stop`), 첫 목표가는 `tp1`과 `level` 문항(`answer_key.field=tp1`)을 사용합니다.
 - 문항: `concept`(일반 기술적 분석 용어의 소문자 키), `lecture_tags`(번호, 비어 있어도 됨), `kind`, `answer_key`, `evidence`(근거 봉 시각·가격 1개 이상), `explanation`.
+- 문항의 질문 문장과 힌트(hk 10324): 선택 `question`(앞뒤 공백을 뺀 1~300자, 한 줄)과 `hints`(1~3개, 각각 1~300자, 한 줄). 빈 값·빈 목록·줄바꿈·초과 길이는 문항 번호와 필드 이름을 알려 저장을 거절합니다. 둘 다 공개 전에 `quiz_get`·저장 결과·board에서 읽을 수 있으므로 정답을 적지 않습니다. `identify` 문항은 정답의 개념 키나 한글 이름(개념 연습과 답 입력·공개 화면에서 쓰는 이름 모두, `트랩(함정)`처럼 합친 이름은 각 부분도; 대소문자·공백 무시)이 들어 있으면 거절하고, 다른 `kind`는 검사하지 않으므로 작성자가 책임집니다. board는 저장한 질문을 고정 질문 문장 대신 보이고, 힌트는 접힌 `힌트 보기 (n개)`를 열 때만 보입니다(연 것은 기록하거나 전송하지 않음). `replaces`는 새 저장이 준 값만 담습니다. 두 필드가 없는 문항의 저장과 조회는 `0042` 열이 없는 DB에서도 동작합니다.
 
 | `kind` | `answer_key` | 자동 채점(`grader=auto`) |
 | --- | --- | --- |
@@ -915,7 +925,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 
 - 답: `answered_by`(`operator`·`claude_for_operator`), 키와 같은 모양의 `answer`, `rationale`(`identify`는 필수). 근거 서술은 자동 채점하지 않고 `quiz_grade_record`의 `claude` 채점으로 남깁니다. 답 하나에 채점이 여러 개면 가장 나중 것이 현재 값입니다.
 - 공개: 문제당 한 번입니다. 공개 전에 받은 답은 모두 채점 대상이고, 공개 뒤에 온 답은 저장하되 점수를 주지 않습니다(`ungraded`). 채점은 공개 전에는 기록할 수 없습니다. `outcome_guess` 예상이 없으면 `quiz_reveal`은 경고만 하고 공개합니다. 공개 후 문항마다 저장된 먼저 닿은 쪽 판정이 있으면 `quiz_get`·`quiz_reveal`의 `first_hit_decision`(`hit` 또는 `reason`)과 board의 문장으로 보이고, 이 열 이전에 공개한 문제는 기존 문구를 유지합니다.
-- 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다. `quiz_get`과 `quiz_list`의 `author`와 `round_key`는 공개 후 표시되며, `round_key` 검색은 공개된 문제에만 적용됩니다. 공개 전 문제 문구나 보기에는 작성자명을 적지 마세요.
+- 공개 전 `quiz_get`·`quiz_question_save`·`quiz_answer_record`는 `concept`, `lecture_tags`, `answer_key`, `evidence`, `explanation`, `source_ref`를 돌려주지 않습니다(무엇을 답할지는 `ask`에 있습니다). 그래서 `prompt`나 문항의 `question`에 무엇을 묻는지 적어야 합니다. `quiz_list`의 `concept`·`lecture_tag` 필터는 공개 전 문제도 걸러 주므로, 필터 결과로 그 개념이 들어 있다는 사실은 알 수 있습니다. `quiz_question_save`를 부르는 대화의 도구 호출 내용에는 키가 그대로 보입니다. `quiz_get`과 `quiz_list`의 `author`와 `round_key`는 공개 후 표시되며, `round_key` 검색은 공개된 문제에만 적용됩니다. 공개 전 문제 문구나 보기에는 작성자명을 적지 마세요.
 - 작성자(`author`)는 쓰는 쪽 서비스 이름을 소문자로 적습니다(`^[a-z][a-z0-9_-]{1,30}$`, 예: `claude`·`dots`·`muse`). `author`·`writer`·`name`·`unknown`은 자리표시자라 어떤 대소문자로도 거부합니다. 같은 규칙이 새 행의 DB CHECK `quiz_questions_author_name`입니다(`NOT VALID`라 이미 저장된 행은 그대로 둡니다). 마이그레이션 `0027_quiz_author_corrections`는 운영자가 확인한 여덟 문제(6–9는 `muse`, 20–23은 `dots`)의 정정을 `quiz_author_corrections`에 추가 전용으로 넣습니다. 한 행은 id, 저장된 `AUTHOR`, `created_at`, `symbol`, `tf`, `cutoff_at`이 모두 맞을 때만 정정됩니다. 맞지 않는 설치본에서는 아무것도 쓰지 않습니다. `quiz_get`·`quiz_list`의 `author`와 작성자 비교 `quiz_writer_stats`·`/quiz/writers`의 작성자는 가장 나중 정정 값이고, 공개 뒤에만 저장된 값을 `stored_author`로 함께 돌려줍니다. 요청 저장 거절 집계(`quiz_save_refusals`)는 정정 대상이 아니라 거절 당시 입력 값 그대로입니다.
 - MCP 도구: `quiz_archive`, `quiz_question_save`, `quiz_answer_record`, `quiz_reveal`, `quiz_grade_record`, `quiz_list`(`round_key`, `concept`, `lecture_tag`, `status`=`answered`\|`revealed`, `archived`, `limit`), `quiz_get`. 오류는 `invalid_argument`, `not_found`, `rejected`, `store_unavailable`입니다. `quiz_reveal`의 `not_configured` 오류는 봉을 읽어야 할 교환소와 설정할 reader를 알려줍니다.
 - `quiz_archive`는 고유한 `question_ids` 1~50개를 한 트랜잭션에서 처리하고, 각 번호에 `written` 또는 `unchanged`를 돌려줍니다. 한 건이라도 거절되면 거절된 번호와 사유를 반환하고 전체를 취소합니다. `actor`에는 `quiz_question_save.author`와 같은 이름 규칙 및 Access 매핑을 적용합니다. `action=archived`에는 `repeat`, `outdated`, `operator_request` 중 하나를 `reason`으로 지정합니다. `action=restored`에는 사유를 생략합니다. 선택 항목 `note`는 500자까지 저장되며 도구 응답이나 보드에 표시되지 않습니다.

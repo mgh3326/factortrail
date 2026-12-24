@@ -16,6 +16,7 @@ const quizArchiveMigration = "0041_quiz_archive_events"
 func TestQuizArchiveMigrationGuardsHistory(t *testing.T) {
 	s := migrated(t)
 	ctx := t.Context()
+	rollbackAfter(t, s, quizArchiveMigration)
 	if err := s.MigrateDown(ctx, quizArchiveMigration); err != nil {
 		t.Fatalf("down before any events: %v", err)
 	}
@@ -64,6 +65,7 @@ func TestQuizArchiveMigrationGuardsHistory(t *testing.T) {
 			t.Errorf("%s: %v", sql, err)
 		}
 	}
+	rollbackAfter(t, s, quizArchiveMigration)
 	if err := s.MigrateDown(ctx, quizArchiveMigration); err == nil || !strings.Contains(err.Error(), "cannot be reversed") {
 		t.Fatalf("down with an event: %v", err)
 	}

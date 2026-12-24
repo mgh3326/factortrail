@@ -531,6 +531,9 @@ func TestQuizServeRoleNeedsOnlySelectAndInsert(t *testing.T) {
 		t.Fatalf("current_user = %q, %v", user, err)
 	}
 	quizFlow(t, serve)
+	// The table grants cover the question and hints columns, and PUBLIC runs
+	// their checks.
+	saveQuiz(t, serve, textQuiz(2, new("q"), []string{"h"}))
 	archiveCandidate := saveQuiz(t, serve, dbQuiz())
 	if _, err := serve.ChangeQuizArchive(ctx, QuizArchiveChange{QuestionIDs: []int64{archiveCandidate.Question.ID},
 		Action: QuizArchived, Reason: "repeat", Actor: "writer-a"}); err != nil {
