@@ -434,7 +434,7 @@
   <p>{{$.Position}}</p>
   {{if or $.Previous $.Next}}
   <nav aria-label="연습 문제 페이지">
-    {{if $.Previous}}<a class="quiz-list-button quiz-drill-previous" href="/quiz/drill?concept={{.ID}}&amp;page={{$.Previous}}">{{template "quiz-list-left"}}이전 문제 {{$.PreviousCount}}개</a>{{end}}
+    {{if $.Previous}}<a class="quiz-list-button" href="/quiz/drill?concept={{.ID}}&amp;page={{$.Previous}}">{{template "quiz-list-left"}}이전 문제 {{$.PreviousCount}}개</a>{{end}}
     {{if $.Next}}<a class="quiz-list-button quiz-drill-next-page" href="/quiz/drill?concept={{.ID}}&amp;page={{$.Next}}">다음 문제 {{$.NextCount}}개{{template "quiz-list-right"}}</a>{{end}}
   </nav>
   {{end}}
