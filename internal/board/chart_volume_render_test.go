@@ -3,10 +3,8 @@ package board
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -120,18 +118,8 @@ func runVolumeProbe(t *testing.T, chrome, fragment, mode string, width, height i
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, chrome, "--headless", "--no-first-run", "--disable-gpu",
-		"--allow-file-access-from-files", "--user-data-dir="+filepath.Join(t.TempDir(), "chrome"),
-		"--window-size="+strconv.Itoa(width)+","+strconv.Itoa(height), "--virtual-time-budget=5000",
-		"--dump-dom", "file://"+filepath.ToSlash(pageFile))
-	out, err := cmd.Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			t.Logf("browser stderr: %s", exit.Stderr)
-		}
-		t.Fatalf("headless browser: %v", err)
-	}
+	out := browserDOM(ctx, t, chrome, "file://"+filepath.ToSlash(pageFile), width, height,
+		"document.getElementById('chart-volume-result')?.textContent", "--allow-file-access-from-files")
 	return probeResult(t, out)
 }
 
@@ -215,59 +203,69 @@ window.addEventListener('load', async () => {
       if (box) { box.checked = true; box.dispatchEvent(new Event('change')); }
       for (let i = 0; i < 80 && !volumeEntry(); i++) await sleep(50);
     }
-    await sleep(150);
     const entry = volumeEntry();
     if (!entry) throw new Error('volume pane chart missing');
     const seed = JSON.parse(document.querySelector('.chart-data').textContent);
     const pane = (seed.panes || []).find((p) => p.id === 'volume');
     if (!pane) throw new Error('volume pane data missing');
-    const images = canvasImages(entry);
-    if (!images.length) throw new Error('no volume pane canvases');
     const chart = entry.chart;
-    const mode = window.__volumeMode;
-    if (mode === 'gap') {
-      const averagePoints = pane.series[1].points;
-      let missing = -1;
-      for (let i = 1; i < averagePoints.length - 1; i++) {
-        if (averagePoints[i].value == null && averagePoints[i - 1].value != null && averagePoints[i + 1].value != null) {
-          missing = i;
-          break;
+    // The charts apply their fit and paint only in animation frames, which no
+    // fixed sleep promises. Measure until the sampled bars are painted where the
+    // time scale puts them, for at most 10s; the last measurement is reported.
+    const measure = () => {
+      const images = canvasImages(entry);
+      if (!images.length) throw new Error('no volume pane canvases');
+      if (window.__volumeMode === 'gap') {
+        const averagePoints = pane.series[1].points;
+        let missing = -1;
+        for (let i = 1; i < averagePoints.length - 1; i++) {
+          if (averagePoints[i].value == null && averagePoints[i - 1].value != null && averagePoints[i + 1].value != null) {
+            missing = i;
+            break;
+          }
         }
+        if (missing < 0) throw new Error('no missing average slot between valid observations');
+        const average = entry.series.find((s) => s.method === 'addLineSeries' && s.options.visible !== false &&
+          s.options.lineVisible !== false);
+        if (!average) throw new Error('average line series missing');
+        const histogram = entry.series.find((s) => s.method === 'addHistogramSeries');
+        const xBefore = chart.timeScale().timeToCoordinate(averagePoints[missing - 1].time);
+        const xMissing = chart.timeScale().timeToCoordinate(averagePoints[missing].time);
+        const y = histogram.handle.priceToCoordinate(averagePoints[missing - 1].value);
+        if ([xBefore, xMissing, y].some((v) => v == null)) throw new Error('average coordinates missing ' + JSON.stringify({xBefore, xMissing, y, value: averagePoints[missing - 1].value, points: averagePoints.length, missing, series: entry.series.map((s) => ({method: s.method, visible: s.options.visible, lineVisible: s.options.lineVisible, n: s.data && s.data.length}))}));
+        const before = sample(entry, images, xBefore, y, 2, [38, 166, 154], 80);
+        const missingAt = sample(entry, images, xMissing, y, 2, [38, 166, 154], 80);
+        return {drawn: before.count > 0, value: {ok: before.count > 0 && missingAt.count === 0, atBefore: before.count, atMissing: missingAt.count,
+          canvases: images.length, innerWidth: innerWidth, series: entry.series.map((s) => ({method: s.method, visible: s.options.visible, lineVisible: s.options.lineVisible, n: s.data && s.data.length}))}};
+      } else {
+        const volumePoints = pane.series[0].points;
+        const forming = volumePoints.find((p) => p.forming && p.value != null);
+        if (!forming) throw new Error('forming volume point missing');
+        const finished = volumePoints.find((p) => !p.forming && p.value != null && p.value === forming.value);
+        if (!finished) throw new Error('finished comparison volume point missing');
+        const histogram = entry.series.find((s) => s.method === 'addHistogramSeries');
+        if (!histogram) throw new Error('volume histogram series missing');
+        const xForming = chart.timeScale().timeToCoordinate(forming.time);
+        const xFinished = chart.timeScale().timeToCoordinate(finished.time);
+        const y = histogram.handle.priceToCoordinate(forming.value);
+        if ([xForming, xFinished, y].some((v) => v == null)) throw new Error('volume coordinates missing ' + JSON.stringify({xForming, xFinished, y, forming, finished}));
+        const form = sample(entry, images, xForming, y, 4, [156, 184, 255], 80);
+        const done = sample(entry, images, xFinished, y, 4, [156, 184, 255], 80);
+        const spacing = chart.timeScale().options().barSpacing;
+        return {drawn: form.count > 0 && done.count > 0, value: {ok: form.count > 0 && done.count > 0 && form.top != null && done.top != null && form.top + 1 < done.top,
+          formArea: form.count, finishArea: done.count, spacing, formingTop: form.top ?? 999,
+          finishedTop: done.top ?? 999, innerWidth: innerWidth, canvases: images.length,
+          xForming, xFinished, y, forming, finished, range: chart.timeScale().getVisibleLogicalRange(),
+          holder: entry.holder.getBoundingClientRect(), canvasesRect: images.map((im) => ({w: im.canvas.width, h: im.canvas.height, r: im.rect}))}};
       }
-      if (missing < 0) throw new Error('no missing average slot between valid observations');
-      const average = entry.series.find((s) => s.method === 'addLineSeries' && s.options.visible !== false &&
-        s.options.lineVisible !== false);
-      if (!average) throw new Error('average line series missing');
-      const histogram = entry.series.find((s) => s.method === 'addHistogramSeries');
-      const xBefore = chart.timeScale().timeToCoordinate(averagePoints[missing - 1].time);
-      const xMissing = chart.timeScale().timeToCoordinate(averagePoints[missing].time);
-      const y = histogram.handle.priceToCoordinate(averagePoints[missing - 1].value);
-      if ([xBefore, xMissing, y].some((v) => v == null)) throw new Error('average coordinates missing ' + JSON.stringify({xBefore, xMissing, y, value: averagePoints[missing - 1].value, points: averagePoints.length, missing, series: entry.series.map((s) => ({method: s.method, visible: s.options.visible, lineVisible: s.options.lineVisible, n: s.data && s.data.length}))}));
-      const before = sample(entry, images, xBefore, y, 2, [38, 166, 154], 80);
-      const missingAt = sample(entry, images, xMissing, y, 2, [38, 166, 154], 80);
-      report({ok: before.count > 0 && missingAt.count === 0, atBefore: before.count, atMissing: missingAt.count,
-        canvases: images.length, innerWidth: innerWidth, series: entry.series.map((s) => ({method: s.method, visible: s.options.visible, lineVisible: s.options.lineVisible, n: s.data && s.data.length}))});
-    } else {
-      const volumePoints = pane.series[0].points;
-      const forming = volumePoints.find((p) => p.forming && p.value != null);
-      if (!forming) throw new Error('forming volume point missing');
-      const finished = volumePoints.find((p) => !p.forming && p.value != null && p.value === forming.value);
-      if (!finished) throw new Error('finished comparison volume point missing');
-      const histogram = entry.series.find((s) => s.method === 'addHistogramSeries');
-      if (!histogram) throw new Error('volume histogram series missing');
-      const xForming = chart.timeScale().timeToCoordinate(forming.time);
-      const xFinished = chart.timeScale().timeToCoordinate(finished.time);
-      const y = histogram.handle.priceToCoordinate(forming.value);
-      if ([xForming, xFinished, y].some((v) => v == null)) throw new Error('volume coordinates missing ' + JSON.stringify({xForming, xFinished, y, forming, finished}));
-      const form = sample(entry, images, xForming, y, 4, [156, 184, 255], 80);
-      const done = sample(entry, images, xFinished, y, 4, [156, 184, 255], 80);
-      const spacing = chart.timeScale().options().barSpacing;
-      report({ok: form.count > 0 && done.count > 0 && form.top != null && done.top != null && form.top + 1 < done.top,
-        formArea: form.count, finishArea: done.count, spacing, formingTop: form.top ?? 999,
-        finishedTop: done.top ?? 999, innerWidth: innerWidth, canvases: images.length,
-        xForming, xFinished, y, forming, finished, range: chart.timeScale().getVisibleLogicalRange(),
-        holder: entry.holder.getBoundingClientRect(), canvasesRect: images.map((im) => ({w: im.canvas.width, h: im.canvas.height, r: im.rect}))});
+    };
+    let measured;
+    for (let i = 0; i < 200; i++) {
+      measured = measure();
+      if (measured.drawn) break;
+      await sleep(50);
     }
+    report(measured.value);
   } catch (error) {
     report({error: error.message || String(error)});
   }
