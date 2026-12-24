@@ -727,6 +727,7 @@ function layout() {
   fits();
   for (const el of all('a, button, select, input:not([type=hidden]), summary').filter(visible)) {
     expect(rect(el).height >= 44, 'low target ' + name(el) + ' ' + rect(el).height);
+    expect(parseFloat(getComputedStyle(el).fontSize) >= 14, 'small control ' + name(el));
   }
   const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (texts.nextNode()) {
@@ -824,8 +825,9 @@ for (const part of ['.quiz-list-prompt', '.quiz-list-meta', '.quiz-list-number',
 press(button(36));
 await wait();
 const rows = one('.quiz-list-rows');
-// From 1100px the other three columns and their gaps take about 750px.
-rows.style.width = WIDTH >= 1360 ? '842px' : WIDTH >= 1100 ? '776px' : '80px';
+// Leave the prompt about 20px, so it wraps past two lines in any font: from
+// 1100px the other columns, gaps and padding take 718px, or 784px from 1360px.
+rows.style.width = WIDTH >= 1360 ? '806px' : WIDTH >= 1100 ? '740px' : '46px';
 await sized(() => !button(38).hidden, 'a button on the narrowed one-line prompt');
 await wait();
 expect(clipped(prompt(38)), 'the narrowed prompt is not cut');

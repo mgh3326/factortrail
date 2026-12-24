@@ -20,8 +20,9 @@ func quizListText(body string) string {
 }
 
 const (
-	quizListOneLine    = "마지막 봉을 고르세요."
-	quizListLongPrompt = "표시한 기간의 봉을 보고 아래 물음에 차례로 답해 주세요. 앞쪽 봉은 더 불러와도 됩니다.\n" +
+	quizListOneLine = "마지막 봉을 고르세요."
+	// Long enough to pass two lines in the widest column, whatever the font.
+	quizListLongPrompt = "표시한 기간의 봉을 보고 아래 물음에 차례로 답해 주세요. 앞쪽 봉은 더 불러와도 됩니다. 답은 저장한 뒤에도 공개하기 전까지 고칠 수 있습니다.\n" +
 		"1) 가장 뚜렷한 구간 하나를 고르세요.\n2) 그 구간의 위쪽 가격과 아래쪽 가격을 적으세요.\n3) 앞으로의 방향을 예상해 주세요. (위·아래·옆)"
 	quizListLongSymbol = "BINANCE:1000000VERYLONGSYMBOLNAMEUSDTPERPETUAL"
 	quizListLongAuthor = "an_author_with_a_very_long_name_that_has_no_space_to_break_at"
