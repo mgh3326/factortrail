@@ -139,7 +139,7 @@ func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 		question(1, "UPBIT:BTCKRW", "1h"),
 		question(2, "UPBIT:BTCKRW", "4h"),
 		daily,
-		question(5, "BINANCE:BTCUSDT", "1h"),
+		question(5, "BINANCE:BTCUSDT", "15m"),
 		question(6, "NASDAQ:AAPL", "1h"),
 		question(7, "BINANCE:BTCUSDT", "1w"),
 	)
@@ -167,8 +167,8 @@ func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 			continue
 		}
 		if q.Interval == chartapi.Interval1d {
-			if q.To != seenDaily || q.From.Before(dayFrom) || q.To.Sub(q.From) > chartapi.MaxSpan(24*time.Hour) ||
-				q.From != dayFrom && int64(q.From.Unix())%int64(chartapi.MaxSpan(24*time.Hour)/time.Second) != 0 {
+			if q.To != seenDaily || q.From.Before(dayFrom) || q.To.Sub(q.From) > chartapi.MaxSpan(chartapi.Series{Market: q.Market, Venue: q.Venue}, 24*time.Hour) ||
+				q.From != dayFrom && int64(q.From.Unix())%int64(chartapi.MaxSpan(chartapi.Series{Market: q.Market, Venue: q.Venue}, 24*time.Hour)/time.Second) != 0 {
 				t.Fatalf("daily window = %+v", q)
 			}
 			seenDaily = q.From
@@ -592,7 +592,7 @@ func TestMissingCountsOnlyPastSettledSlots(t *testing.T) {
 // has series before and after it.
 func threeSeries() []predictions.QuizDetail {
 	return []predictions.QuizDetail{
-		question(1, "UPBIT:BTCKRW", "1h"), question(2, "UPBIT:BTCKRW", "1d"), question(3, "BINANCE:BTCUSDT", "4h"),
+		question(1, "UPBIT:BTCKRW", "1h"), question(2, "UPBIT:BTCKRW", "1d"), question(3, "BINANCE:BTCUSDT", "15m"),
 	}
 }
 
@@ -809,5 +809,31 @@ func TestQuizPrefillSkipsAQuestionArchivedAfterListing(t *testing.T) {
 	report := f.run(t, t.Context(), options)
 	if len(report.Series) != 1 || report.Series[0].Symbol != "UPBIT:BTCKRW" || report.SkippedQuestions != 1 {
 		t.Fatalf("prefill planned the archived question: %+v", report)
+	}
+}
+
+// A Binance 1h, 4h or 12h chart reads bars nothing stores, so there is nothing
+// to fill: no window, and a count of its own. Upbit hours and Binance 15m still
+// fill minutes.
+func TestPlanSkipsBinanceHourQuestionsAsNeedingNoFill(t *testing.T) {
+	stored := func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+		if q.Interval != chartapi.Interval1m {
+			t.Errorf("asked %s bars", q.Interval)
+		}
+		return bars(q, 0), nil
+	}
+	for _, tf := range []string{"1h", "4h", "12h"} {
+		f := newFixture(t, stored, question(1, "BINANCE:BTCUSDT", tf))
+		r := f.run(t, t.Context(), options)
+		if r.NoFillQuestions != 1 || r.SkippedQuestions != 0 || len(r.Series) != 0 || len(f.queries) != 0 {
+			t.Fatalf("%s: report = %+v, requests = %d", tf, r, len(f.queries))
+		}
+	}
+	for _, q := range []predictions.QuizDetail{question(1, "UPBIT:BTCKRW", "4h"), question(1, "BINANCE:BTCUSDT", "15m")} {
+		f := newFixture(t, stored, q)
+		r := f.run(t, t.Context(), options)
+		if r.NoFillQuestions != 0 || len(r.Series) != 1 || r.Series[0].Interval != chartapi.Interval1m || r.Series[0].Windows == 0 || len(f.queries) == 0 {
+			t.Fatalf("%s %s: report = %+v", q.Question.Symbol, q.Question.TF, r)
+		}
 	}
 }

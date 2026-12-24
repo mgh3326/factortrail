@@ -117,6 +117,11 @@ func (r Runner) plan(ctx context.Context, report *Report) ([]seriesPlan, error) 
 			report.SkippedQuestions++
 			continue
 		}
+		if _, direct := chartapi.Direct(bounds.Series, bounds.SourceStep); direct {
+			// The page reads these bars from the exchange and nothing stores them.
+			report.NoFillQuestions++
+			continue
+		}
 		interval := chartapi.Interval1m
 		if bounds.SourceStep == 24*time.Hour {
 			interval = chartapi.Interval1d
@@ -130,7 +135,7 @@ func (r Runner) plan(ctx context.Context, report *Report) ([]seriesPlan, error) 
 	for key, spans := range ranges {
 		width := 24 * time.Hour
 		if key.interval == chartapi.Interval1d {
-			width = chartapi.MaxSpan(24 * time.Hour)
+			width = chartapi.MaxSpan(key.series, 24*time.Hour)
 		}
 		plan = append(plan, seriesPlan{key: key, windows: splitWindows(spans, width)})
 	}

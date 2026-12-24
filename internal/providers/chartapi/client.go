@@ -5,8 +5,9 @@
 //
 // The API answers every expected bar of the range with a status. A 1m bar is
 // confirmed (values), no_trade (final, no trade in that minute), forming or
-// not_collected. Larger timeframes are folded from 1m bars here (UTC buckets)
-// or read directly for 1d.
+// not_collected; a 1h or 4h bar can also be incomplete. Larger timeframes are
+// folded from 1m bars here (UTC buckets), or read directly for 1d and for the
+// series Direct names.
 package chartapi
 
 import (
@@ -27,8 +28,14 @@ type Interval string
 
 const (
 	Interval1m Interval = "1m"
+	Interval1h Interval = "1h"
+	Interval4h Interval = "4h"
 	Interval1d Interval = "1d"
 )
+
+// Direct reports whether i is read only as a direct bar (see Direct): the API
+// stores no such bar, so a read of it cannot be of stored bars only.
+func (i Interval) Direct() bool { return i == Interval1h || i == Interval4h }
 
 // FinalAfterOpen is how long after its open a bar may still be forming: the
 // API cannot hold it to be final before then. The values are fillwire's
@@ -50,6 +57,9 @@ const (
 	StatusForming      Status = "forming"
 	StatusNoTrade      Status = "no_trade"
 	StatusNotCollected Status = "not_collected"
+	// StatusIncomplete: a 1h or 4h bar without every minute. An open bar
+	// comes with the values so far, which are not its prices.
+	StatusIncomplete Status = "incomplete"
 )
 
 // FillState is what the chart API's gap fill came to for one response. The
@@ -111,7 +121,8 @@ type Bar struct {
 }
 
 // BarStatus is one expected bar of a response. Bar is set only for a
-// confirmed bar (and for a forming bar the upstream had values for).
+// confirmed bar (and for a forming or incomplete bar the upstream had values
+// for).
 type BarStatus struct {
 	Time   time.Time
 	Status Status

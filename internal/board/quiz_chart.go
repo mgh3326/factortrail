@@ -72,11 +72,13 @@ type quizChartReply struct {
 	Gained bool `json:"gained"`
 }
 
-// quizStored asks for stored bars only, so no read waits for a fill.
+// quizStored asks for stored bars only, so no read waits for a fill. A direct
+// read is asked as it is: no such bar is stored, and the API refuses a long
+// one of stored bars only.
 type quizStored struct{ chartapi.Source }
 
 func (s quizStored) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
-	q.NoFill = true
+	q.NoFill = !q.Interval.Direct()
 	return s.Source.Bars(ctx, q)
 }
 
@@ -216,7 +218,7 @@ func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Ser
 	group.SetLimit(4)
 	// Newest first: what a slow read leaves out is the oldest history.
 	for hi := end; hi.After(from); {
-		lo := hi.Add(-chartapi.MaxSpan(sourceStep))
+		lo := hi.Add(-chartapi.MaxSpan(series, sourceStep))
 		if lo.Before(from) {
 			lo = from
 		}
