@@ -740,7 +740,9 @@ this read.
   더합니다(기본값과 백필 없음). 새 이미지를 올리기 전에 `ft_owner`로 `factortrail migrate`를
   실행해 적용합니다. 열은 기존 테이블 단위 `SELECT, INSERT` 권한에 덮이고 CHECK 함수는 PUBLIC
   기본 EXECUTE로 실행되므로 새 GRANT는 없습니다. 이전 앱 이미지는 새 열이 있어도 그대로
-  동작합니다. 질문이나 힌트가 저장된 행이 하나라도 있으면 스키마 롤백은 거부됩니다.
+  동작합니다. 다만 이전 이미지는 저장한 질문·힌트를 보여주지 않으므로, `question`에만 물음을
+  적은 공개 전 문제는 되돌린 동안 풀거나 공개하지 마세요. 질문이나 힌트가 저장된 행이 하나라도
+  있으면 스키마 롤백은 거부됩니다.
 
   마이그레이션 `0040_quiz_reveal_first_hits`는 `factortrail.quiz_reveals`에 널 허용
   `first_hits jsonb` 열을 더합니다(값이 있으면 객체인 CHECK, 기본값과 백필 없음). 새 이미지를
@@ -909,7 +911,7 @@ SELECT has_table_privilege('ft_serve', 'factortrail.chart_practice_structure', '
 - 문제: `symbol`(`EXCHANGE:TICKER`), `tf`(`15m`·`1h`·`4h`·`12h`·`1d`), `cutoff_at`(운영자가 보는 데이터의 끝, 기록 시각 이전), `outcome_until`(정답을 판단하는 구간의 끝), `mode`(`resolved`는 `outcome_until`이 이미 지나야 함, `live`), `prompt`, 선택 `source_ref`·`round_key`·`request_id`, 문항 1–20개. 정답 전 봉은 `chart_bars_until`에 `cutoff_at`을 주어 읽습니다(`12h` 문제는 `4h` 봉으로 조회합니다. UTC 00:00 또는 12:00 기준의 근거를 인용하면 서버가 연속된 `4h` 봉 세 개를 확인합니다).
 - 개념 연습: `quiz_question_save`에서 `drill_step`을 지정할 때는 문제마다 같은 개념의 문항을 하나씩 저장합니다. 형태 찾기는 `shape`와 `identify` 문항, 손절가는 `stop`과 `level` 문항(`answer_key.field=stop`), 첫 목표가는 `tp1`과 `level` 문항(`answer_key.field=tp1`)을 사용합니다.
 - 문항: `concept`(일반 기술적 분석 용어의 소문자 키), `lecture_tags`(번호, 비어 있어도 됨), `kind`, `answer_key`, `evidence`(근거 봉 시각·가격 1개 이상), `explanation`.
-- 문항의 질문 문장과 힌트(hk 10324): 선택 `question`(앞뒤 공백을 뺀 1~300자, 한 줄)과 `hints`(1~3개, 각각 1~300자, 한 줄). 빈 값·빈 목록·줄바꿈·초과 길이는 문항 번호와 필드 이름을 알려 저장을 거절합니다. 둘 다 공개 전에 `quiz_get`·저장 결과·board에서 읽을 수 있으므로 정답을 적지 않습니다. `identify` 문항은 정답의 개념 키나 한글 이름(개념 연습의 이름, 대소문자·공백 무시)이 들어 있으면 거절하고, 다른 `kind`는 검사하지 않으므로 작성자가 책임집니다. board는 저장한 질문을 고정 질문 문장 대신 보이고, 힌트는 접힌 `힌트 보기 (n개)`를 열 때만 보입니다(연 것은 기록하거나 전송하지 않음). `replaces`는 새 저장이 준 값만 담습니다. 두 필드가 없는 문항의 저장과 조회는 `0042` 열이 없는 DB에서도 동작합니다.
+- 문항의 질문 문장과 힌트(hk 10324): 선택 `question`(앞뒤 공백을 뺀 1~300자, 한 줄)과 `hints`(1~3개, 각각 1~300자, 한 줄). 빈 값·빈 목록·줄바꿈·초과 길이는 문항 번호와 필드 이름을 알려 저장을 거절합니다. 둘 다 공개 전에 `quiz_get`·저장 결과·board에서 읽을 수 있으므로 정답을 적지 않습니다. `identify` 문항은 정답의 개념 키나 한글 이름(개념 연습과 답 입력·공개 화면에서 쓰는 이름 모두, `트랩(함정)`처럼 합친 이름은 각 부분도; 대소문자·공백 무시)이 들어 있으면 거절하고, 다른 `kind`는 검사하지 않으므로 작성자가 책임집니다. board는 저장한 질문을 고정 질문 문장 대신 보이고, 힌트는 접힌 `힌트 보기 (n개)`를 열 때만 보입니다(연 것은 기록하거나 전송하지 않음). `replaces`는 새 저장이 준 값만 담습니다. 두 필드가 없는 문항의 저장과 조회는 `0042` 열이 없는 DB에서도 동작합니다.
 
 | `kind` | `answer_key` | 자동 채점(`grader=auto`) |
 | --- | --- | --- |

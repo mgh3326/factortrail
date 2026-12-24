@@ -30,6 +30,8 @@ func TestQuizItemTextRefusals(t *testing.T) {
 		"question with a CR":           {question: new("a\rb"), field: "question"},
 		"question with a U+2028":       {question: new("a\u2028b"), field: "question"},
 		"over-long question":           {question: &long, field: "question"},
+		"question with a NUL":          {question: new("a\x00b"), field: "question"},
+		"hint with a NUL":              {hints: []string{"a\x00"}, field: "hints entry 1"},
 		"empty hints list":             {hints: []string{}, field: "hints"},
 		"four hints":                   {hints: []string{"a", "b", "c", "d"}, field: "hints"},
 		"empty hint":                   {hints: []string{"a", ""}, field: "hints entry 2"},
@@ -101,6 +103,51 @@ func TestQuizItemTextNamesNoIdentifyAnswer(t *testing.T) {
 	}
 	if _, err := textQuiz(1, new("이 구간에서 반응한 자리는 어디입니까?"), []string{"주문이 몰린 봉"}).Normalized(); err != nil {
 		t.Errorf("text without the answer: %v", err)
+	}
+}
+
+// identifyQuiz is textQuiz whose identify item asks for concept.
+func identifyQuiz(concept string, question *string, hints []string) QuizQuestion {
+	q := textQuiz(1, question, hints)
+	q.Items[0].Concept = concept
+	q.Items[0].AnswerKey = json.RawMessage(strings.Replace(string(q.Items[0].AnswerKey), "order_block", concept, 1))
+	return q
+}
+
+// The answer form and the revealed page name a concept from a wider table than
+// the concept drill's; every one of those names gives the answer away too.
+func TestQuizItemTextRefusesEveryShownName(t *testing.T) {
+	for _, c := range []struct{ concept, text string }{
+		{"cup_handle", "컵앤핸들 자리를 찾으세요"},
+		{"head_shoulders", "헤드 앤 숄더"},
+		{"double_bottom", "이중바닥"},
+		{"trap", "트랩 자리"},
+		{"trap", "함정 자리"},
+		{"double", "이중 바닥을 보세요"},
+		{"double", "이중 천장"},
+		{"double", "이중 바닥·천장"},
+		{"fvg", "공정가치갭"},
+		{"order_block", "오더블록"},
+		{"support", "지지선"},
+	} {
+		_, err := identifyQuiz(c.concept, nil, []string{c.text}).Normalized()
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "hints entry 1 must not name") {
+			t.Errorf("identify %s with %q: %v", c.concept, c.text, err)
+		}
+		q := textQuiz(2, &c.text, nil)
+		q.Items[1].Concept = c.concept
+		if _, err := q.Normalized(); err != nil {
+			t.Errorf("level %s with %q: %v", c.concept, c.text, err)
+		}
+	}
+	for concept, name := range QuizConceptNames() {
+		if _, err := identifyQuiz(concept, &name, nil).Normalized(); err == nil || !strings.Contains(err.Error(), "question must not name") {
+			t.Errorf("identify %s accepted its shown name %q: %v", concept, name, err)
+		}
+		// A name that joins two words needs its parts listed.
+		if strings.ContainsAny(name, "(·/,") && len(quizConceptNameParts[concept]) == 0 {
+			t.Errorf("%s: the parts of %q are not listed", concept, name)
+		}
 	}
 }
 

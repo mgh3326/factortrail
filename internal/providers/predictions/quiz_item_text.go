@@ -41,6 +41,10 @@ func (item *QuizItem) textLine(field, text string) (string, error) {
 	if strings.ContainsAny(text, "\n\v\f\r\u0085\u2028\u2029") {
 		return "", invalid("%s must be on one line", field)
 	}
+	// The database stores no NUL; refuse it here, where the field is known.
+	if strings.ContainsRune(text, 0) {
+		return "", invalid("%s must not hold a NUL character", field)
+	}
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", invalid("%s must not be blank", field)
@@ -50,8 +54,8 @@ func (item *QuizItem) textLine(field, text string) (string, error) {
 	}
 	if item.Kind == QuizIdentify {
 		folded := foldSpaces(text)
-		for _, name := range []string{item.Concept, QuizDrillConceptName(item.Concept)} {
-			if name != "" && strings.Contains(folded, foldSpaces(name)) {
+		for _, name := range quizAnswerNames(item.Concept) {
+			if strings.Contains(folded, foldSpaces(name)) {
 				return "", invalid("%s must not name the answer of an identify item (its concept id or Korean name)", field)
 			}
 		}
