@@ -81,6 +81,8 @@ type quizItemIn struct {
 	Evidence    json.RawMessage        `json:"evidence"`
 	Explanation string                 `json:"explanation,omitempty"`
 	FirstHit    json.RawMessage        `json:"first_hit,omitempty"`
+	Question    *string                `json:"question,omitempty"`
+	Hints       []string               `json:"hints,omitempty"`
 }
 
 type quizSaveIn struct {
@@ -155,6 +157,11 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		}),
 		"explanation": textProp(predictions.MaxQuizText, "Why the key is right; shown after the reveal."),
 		"first_hit":   firstHit,
+		// No length bounds here: the save refuses a bad value itself, naming
+		// the item and the field.
+		"question": {Type: "string", Description: fmt.Sprintf("This item's question sentence, shown in place of the page's fixed line: 1 to %d characters on one line. Readable before the reveal, so it must not state the answer.", predictions.MaxQuizItemLine)},
+		"hints": {Type: "array", Items: &jsonschema.Schema{Type: "string"},
+			Description: fmt.Sprintf("1 to %d hints, each 1 to %d characters on one line. Readable before the reveal, so none may state the answer; the page shows them only when the reader asks. Leave the field out for none.", predictions.MaxQuizHints, predictions.MaxQuizItemLine)},
 		"focus": closedObject([]string{"from", "until"}, map[string]*jsonschema.Schema{
 			"from":  rfc3339Prop("Public chart window start (inclusive)."),
 			"until": rfc3339Prop("Public chart window end (exclusive), within bars closed by cutoff_at."),
@@ -168,7 +175,8 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			"To mark a basic concept drill step, save a separate question with exactly one item. Set drill_step=shape for an identify item, stop for a level item with answer_key.field=stop, or tp1 for a level item with answer_key.field=tp1. Use the same item concept for all three separate questions. Accepted drill concepts: " + strings.Join(predictions.QuizDrillConcepts(), ", ") + ". " +
 			"Each item names one concept and the evidence for it; items are numbered from 1 in the order given (item_seq). The operator answers, then quiz_reveal shows the key. " +
 			"Give every evidence anchor a kind (bar, wick, level, zone, entry, stop or target) and a short Korean label (at most 60 characters, one line), so each spot on the chart can be numbered and explained. Use kind zone, price to price_high, for an order block or FVG box. These fields belong to evidence anchors, not to identify key anchors. " +
-			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +
+			"Before the reveal the concept, lecture_tags, answer_key, evidence, explanation and source_ref are never returned, so the prompt or the item's question must say what every item other than identify asks; do not repeat this call's arguments to the operator. " +
+			"An item may carry its own question and up to three hints. Both are readable before the reveal; neither may state the answer; hints are shown only when the reader asks. On an identify item a question or hint naming the item's concept id or its Korean name is refused; no other kind is checked, so that is the author's responsibility. With replaces, only what this save gives is stored: nothing is copied from the old question. " +
 			"Keep the prompt short. Put each item's public time range and reference prices in focus instead of listing them in the prompt. Focus is shown before the reveal; never put answer locations or prices there. " +
 			"cutoff_at ends the data the operator may see: read it with chart_bars_until(cutoff=cutoff_at); all cited bars must have closed by cutoff_at, which must not be in the future. outcome_until ends the window the key is judged on, at or after cutoff_at; for mode resolved it must not be in the future (read those bars to write the key). For 12h questions read chart_bars_until with tf=4h. Cite the 00:00 or 12:00 UTC open; it is verified from its three stored 4h bars. " +
 			"Crypto cutoffs in the sealed test window are saved with sealed_window and a note. Rows are append-only. " + quizShapes,
@@ -211,6 +219,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			q.Items = append(q.Items, predictions.QuizItem{
 				Concept: item.Concept, LectureTags: item.LectureTags, Kind: item.Kind,
 				AnswerKey: item.AnswerKey, Evidence: item.Evidence, Explanation: item.Explanation, FirstHit: item.FirstHit, Focus: item.Focus,
+				Question: item.Question, Hints: item.Hints,
 			})
 		}
 		if comparison != nil {
@@ -421,7 +430,7 @@ func registerQuizGet(s *gmcp.Server, store QuizStore) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "quiz_get",
-		Description: "One quiz question with its items and recorded answers. Before the reveal an item shows only its seq, kind and ask (what an answer holds): no concept, lecture_tags, answer_key, evidence or explanation, and no source_ref. " +
+		Description: "One quiz question with its items and recorded answers. Before the reveal an item shows its seq, kind, ask (what an answer holds) and, when saved, its focus, question and hints: no concept, lecture_tags, answer_key, evidence or explanation, and no source_ref. " +
 			"After quiz_reveal it shows everything, with each answer's grades and current result.",
 		InputSchema: quizIDSchema(),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},

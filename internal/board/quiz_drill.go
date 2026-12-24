@@ -10,15 +10,6 @@ import (
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
-var quizDrillConceptNames = map[string]string{
-	"basics": "기초", "candle_reading": "캔들 읽기", "support_resistance": "지지와 저항",
-	"market_structure": "시장 구조", "trend_reversal": "추세 반전", "liquidity_sweep": "유동성 스윕",
-	"trendline": "추세선", "channel": "채널", "order_block": "오더 블록",
-	"fvg": "공정가치 갭", "fakeout": "거짓 돌파", "trap": "함정",
-	"risk_reward": "손익비", "position_sizing": "포지션 크기", "moving_average": "이동평균",
-	"volume": "거래량", "rsi": "RSI", "divergence": "다이버전스",
-}
-
 type quizDrillStore interface {
 	ListQuizDrillQuestions(context.Context, []string) ([]predictions.QuizDrillQuestion, error)
 }
@@ -44,7 +35,7 @@ func (s server) quizDrill(w http.ResponseWriter, r *http.Request) {
 	concepts := predictions.QuizDrillConcepts()
 	selected := r.URL.Query().Get("concept")
 	for _, concept := range concepts {
-		page.Concepts = append(page.Concepts, quizDrillConcept{ID: concept, Name: quizDrillConceptNames[concept]})
+		page.Concepts = append(page.Concepts, quizDrillConcept{ID: concept, Name: predictions.QuizDrillConceptName(concept)})
 	}
 	index := slices.Index(concepts, selected)
 	if selected != "" && index == -1 {

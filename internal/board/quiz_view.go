@@ -14,19 +14,7 @@ import (
 // built from predictions.QuizView, which holds no answer before the reveal.
 
 // quizConceptText names the usual concepts; another concept is shown as stored.
-var quizConceptText = map[string]string{
-	"order_block": "오더블록", "fvg": "FVG(공정가치 갭)", "liquidity_sweep": "유동성 스윕",
-	"trendline": "추세선", "channel": "채널", "fakeout": "거짓 돌파", "trap": "트랩(함정)",
-	"diamond": "다이아몬드", "adam_eve": "아담 앤 이브", "double": "이중 바닥·천장",
-	"double_bottom": "이중 바닥", "double_top": "이중 천장", "cup_handle": "컵앤핸들",
-	"head_shoulders": "헤드앤숄더", "inverse_head_and_shoulders": "역헤드앤숄더",
-	"support_resistance": "지지와 저항", "support": "지지", "resistance": "저항",
-	"risk_reward": "손익비", "stop": "손절", "stop_loss": "손절", "stop_and_risk": "손절과 위험 관리",
-	"top_down": "하향식 분석", "chart_hygiene": "차트 정리", "pattern": "차트 패턴", "chart_pattern": "차트 패턴",
-	"triangle": "삼각수렴", "wedge": "쐐기형", "flag": "깃발형", "rectangle": "박스권",
-	"breakout": "돌파", "retest": "리테스트", "market_structure": "시장 구조", "pivot": "피벗",
-	"fibonacci": "피보나치", "volume": "거래량", "trend": "추세",
-}
+var quizConceptText = predictions.QuizConceptNames()
 
 var quizKindText = map[string]string{
 	predictions.QuizIdentify: "찾기", predictions.QuizLevel: "가격", predictions.QuizYesNo: "예·아니요",
@@ -74,6 +62,8 @@ type quizKeyView struct {
 	Seq                        int
 	Concept, Kind, Explanation string
 	Focus                      string // the public range and reference prices
+	Question                   string // the item's own, when it has one
+	Hints                      []string
 	Rows                       []quizRow
 	// Mine is the operator's answer in Korean lines; Grade is nil without one.
 	Mine  []quizRow
@@ -145,7 +135,8 @@ func quizKeys(view predictions.QuizView) []quizKeyView {
 	cards := quizCards(items)
 	for _, item := range items {
 		v := quizKeyView{Seq: item.Seq, Concept: quizText(quizConceptText, item.Concept), Kind: quizText(quizKindText, item.Kind),
-			Focus: quizFocusText(item.Focus), Rows: quizKeyRows(item, view.Mode), Mark: quizMarkOf(item)}
+			Focus: quizFocusText(item.Focus), Question: item.Question, Hints: item.Hints,
+			Rows: quizKeyRows(item, view.Mode), Mark: quizMarkOf(item)}
 		for _, card := range cards {
 			if card.Item == item.Seq {
 				v.Spots = append(v.Spots, card)

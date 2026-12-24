@@ -126,6 +126,7 @@ func TestQuizFirstHitsMigrationDownGuardsStoredDecisions(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `INSERT INTO factortrail.quiz_reveals (question_id) VALUES ($1::bigint)`, old.Question.ID); err != nil {
 		t.Fatal(err)
 	}
+	rollbackAfter(t, s, quizArchiveMigration)
 	if err := s.MigrateDown(ctx, quizArchiveMigration); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +146,7 @@ func TestQuizFirstHitsMigrationDownGuardsStoredDecisions(t *testing.T) {
 	if _, _, err := s.RevealQuizQuestion(WithBarLookup(ctx, firstHitBars(cutoff)), stored.Question.ID); err != nil {
 		t.Fatal(err)
 	}
+	rollbackAfter(t, s, quizArchiveMigration)
 	if err := s.MigrateDown(ctx, quizArchiveMigration); err != nil {
 		t.Fatal(err)
 	}
