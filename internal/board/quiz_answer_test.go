@@ -322,7 +322,7 @@ func TestQuizBoardRevealsAndShowsAnswersWithGrades(t *testing.T) {
 			}
 		}
 	}
-	if list := s.page("/quiz?tab=revealed"); !strings.Contains(list, "<strong>공개됨 · 맞음 2/7 · 답 없음 2</strong>") {
+	if list := s.page("/quiz?tab=revealed"); !strings.Contains(list, `<strong>공개됨 · <span class="quiz-list-right quiz-list-ok">맞음 2/7</span> · 답 없음 2</strong>`) {
 		t.Errorf("revealed list = %s", list)
 	}
 

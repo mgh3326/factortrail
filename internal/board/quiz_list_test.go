@@ -283,7 +283,7 @@ func TestQuizListReadsOnlyRenderedRevealedRowsAndKeepsOtherTabsBlind(t *testing.
 	unrevealedArchive := predictions.QuizSummary{ID: 48, Author: "private-list-author", Archive: &predictions.QuizArchiveState{Reason: "repeat"}}
 	f.rows = append(f.rows, open, archive, unrevealedArchive)
 	s := newQuizListSheet(t, f)
-	requireText(t, s.page("/quiz?tab=revealed&show=20"), quizScoreUnavailable, "공개됨 · 맞음 1/2 · 답 없음 1")
+	requireText(t, quizListText(s.page("/quiz?tab=revealed&show=20")), quizScoreUnavailable, "공개됨 · 맞음 1/2 · 답 없음 1")
 	slices.Sort(f.reads)
 	if len(f.reads) != 20 || f.reads[0] != 26 || f.reads[19] != 45 {
 		t.Fatalf("detail reads = %v", f.reads)

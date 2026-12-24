@@ -60,7 +60,7 @@ func TestQuizBoardArchiveTabsAndDetail(t *testing.T) {
 	}
 	for _, tc := range cases {
 		body := s.page(tc.path)
-		requireText(t, body, "풀 문제 (2)", "푼 문제 (2)", "보관함 (4)")
+		requireText(t, body, "풀 문제 <b>2</b>", "푼 문제 <b>2</b>", "보관함 <b>4</b>")
 		rejectText(t, body, tc.absent...)
 		for _, label := range tc.ordered {
 			_, after, ok := strings.Cut(body, label)
@@ -70,7 +70,7 @@ func TestQuizBoardArchiveTabsAndDetail(t *testing.T) {
 			body = after
 		}
 	}
-	requireText(t, s.page("/quiz?tab=archived"), "새 문제로 바뀜", " · 반복", "오래됨", "요청으로 정리",
+	requireText(t, s.page("/quiz?tab=archived"), "새 문제로 바뀜", "</svg>반복</span>", "오래됨", "요청으로 정리",
 		`<a href="/quiz/8">새 문제 8 풀기</a>`)
 	detail := s.page("/quiz/6")
 	requireText(t, detail, "보관한 문제입니다.", `<a href="/quiz/8">새 문제 8 풀기</a>`, `action="/quiz/6/answer"`)
