@@ -294,15 +294,22 @@ func quizListFilters(p quizListParams, symbols, timeframes map[string]struct{}) 
 	return filters
 }
 
+// quizProgressWords says how far the reader is with a question and what to do
+// with it next.
+func quizProgressWords(revealed bool, answered, items int) (status, action string) {
+	switch {
+	case revealed:
+		return "공개됨", "결과 보기"
+	case answered > 0:
+		return fmt.Sprintf("답함(%d/%d문항)", answered, items), "이어서 풀기"
+	}
+	return "답하지 않음", "풀기"
+}
+
 func newQuizListRow(q predictions.QuizSummary, fullyAnswered bool) quizListRow {
 	row := quizListRow{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, TFText: quizText(quizTFText, q.TF),
-		Author: q.Blind().Author, Cutoff: quizBarTime(q.CutoffAt), CutoffAt: q.CutoffAt, ItemCount: q.ItemCount, Status: "답하지 않음", Action: "풀기"}
-	switch {
-	case q.RevealedAt != nil:
-		row.Status, row.Action = "공개됨", "결과 보기"
-	case q.AnsweredItems > 0:
-		row.Status, row.Action = fmt.Sprintf("답함(%d/%d문항)", q.AnsweredItems, q.ItemCount), "이어서 풀기"
-	}
+		Author: q.Blind().Author, Cutoff: quizBarTime(q.CutoffAt), CutoffAt: q.CutoffAt, ItemCount: q.ItemCount}
+	row.Status, row.Action = quizProgressWords(q.RevealedAt != nil, q.AnsweredItems, q.ItemCount)
 	if fullyAnswered {
 		row.Action = "답 확인하기"
 	}

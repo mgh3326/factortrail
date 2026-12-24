@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -73,13 +74,18 @@ func quizAnswerNames(concept string) []string {
 
 // QuizDrillQuestion contains only the data shown on the concept drill board.
 type QuizDrillQuestion struct {
-	ID                 int64
-	Concept, Prompt    string
-	Symbol, Step       string
-	Answered, Revealed bool
-	Graded, Correct    bool
-	HasIdentify        bool
-	Archived           bool
+	ID              int64
+	Concept, Prompt string
+	Symbol, TF      string
+	Step            string
+	// Items and AnsweredItems count the items, and LastAnsweredAt is the newest
+	// answer among them, all from answers made before the reveal. Answered
+	// means every item has one.
+	Items, AnsweredItems int
+	LastAnsweredAt       *time.Time
+	Answered, Revealed   bool
+	Graded, Correct      bool
+	Archived             bool
 }
 
 const listQuizDrillSQL = `
@@ -89,11 +95,12 @@ const listQuizDrillSQL = `
 		GROUP BY question_id
 		HAVING min(concept) = max(concept) AND min(concept) = ANY($1::text[])
 	)
-	SELECT q.id, c.concept, q.prompt, q.symbol, COALESCE(q.drill_step, ''),
-	       count(a.id) > 0, r.created_at IS NOT NULL,
+	SELECT q.id, c.concept, q.prompt, q.symbol, q.tf, COALESCE(q.drill_step, ''),
+	       count(*), count(a.id), max(a.created_at),
+	       count(a.id) = count(*), r.created_at IS NOT NULL,
 	       count(*) FILTER (WHERE g.result IN ('correct', 'partial', 'incorrect')) > 0,
 	       count(*) FILTER (WHERE g.result = 'correct') = count(*),
-	       bool_or(i.kind = 'identify'), COALESCE(archive.action = 'archived', false)
+	       COALESCE(archive.action = 'archived', false)
 	FROM single_concept c
 	JOIN factortrail.quiz_questions q ON q.id = c.question_id
 	JOIN factortrail.quiz_items i ON i.question_id = q.id
@@ -112,10 +119,15 @@ const listQuizDrillSQL = `
 	) g ON true
 	` + quizArchiveJoin + `
 	GROUP BY q.id, c.concept, r.created_at, archive.action
+	-- An unrevealed question with something to point out stays out unless it is a
+	-- drill step: the concept it is listed under would give its answer away.
+	HAVING r.created_at IS NOT NULL OR q.drill_step IS NOT NULL OR NOT bool_or(i.kind = 'identify')
 	ORDER BY max(a.created_at) DESC NULLS LAST, max(a.id) DESC NULLS LAST, q.id DESC`
 
 // ListQuizDrillQuestions reads the current results in latest-answer order.
 // Each question appears once, and a correct question has every item correct.
+// An unrevealed question with an identify item and no drill step is left out,
+// archived or not, so nothing built from the result can depend on it.
 func (s *Store) ListQuizDrillQuestions(ctx context.Context, concepts []string) ([]QuizDrillQuestion, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -124,7 +136,8 @@ func (s *Store) ListQuizDrillQuestions(ctx context.Context, concepts []string) (
 		return nil, mapError(err)
 	}
 	questions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (q QuizDrillQuestion, err error) {
-		err = row.Scan(&q.ID, &q.Concept, &q.Prompt, &q.Symbol, &q.Step, &q.Answered, &q.Revealed, &q.Graded, &q.Correct, &q.HasIdentify, &q.Archived)
+		err = row.Scan(&q.ID, &q.Concept, &q.Prompt, &q.Symbol, &q.TF, &q.Step, &q.Items, &q.AnsweredItems, &q.LastAnsweredAt,
+			&q.Answered, &q.Revealed, &q.Graded, &q.Correct, &q.Archived)
 		return q, err
 	})
 	if err != nil {
