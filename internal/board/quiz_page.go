@@ -118,6 +118,9 @@ func quizStateText(missing string) string {
 
 func quizPriceUnit(symbol string) string {
 	exchange, ticker, _ := strings.Cut(symbol, ":")
+	if ticker == "" {
+		return ""
+	}
 	switch exchange {
 	case "BINANCE":
 		if strings.HasSuffix(ticker, "USDT") {

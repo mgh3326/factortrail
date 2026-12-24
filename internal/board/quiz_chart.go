@@ -60,7 +60,7 @@ type quizChartReply struct {
 	Revealed bool       `json:"revealed"`
 	Chart    *quizChart `json:"chart"`
 	Notes    []string   `json:"notes"`
-	Solvable bool       `json:"solvable,omitempty"`
+	Solvable *bool      `json:"solvable,omitempty"`
 	HasZone  bool       `json:"has_zone"`
 	// Missing: some slot this answer wanted is unread or unknown, so a fill
 	// could still supply it. MissingBars counts those slots.
@@ -455,14 +455,16 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 			first = int((at - slots[0].T) / int64(step/time.Second))
 		}
 	}
+	allSlots := slots
 	trimmed := slots[:first]
 	slots, before = slots[first:], max(before-first, 0)
 
-	reply.Solvable = quizSolvable(zones, slots[:before], cut, step)
+	solvable := quizSolvable(zones, slots[:before], cut, step)
+	reply.Solvable = &solvable
 	notes = append(notes, quizZoneNotes(zones, trimmed, slots, before)...)
 	if !reply.Revealed && reply.Missing && len(notes) == 0 {
 		// The only gaps are in the trimmed history. The status still needs a reason.
-		notes = quizZoneNotes(zones, nil, append(trimmed, slots...), before+len(trimmed))
+		notes = quizZoneNotes(zones, nil, allSlots, before+len(trimmed))
 	}
 	for i := range slots {
 		if slots[i].S == "no_trade" || slots[i].S == "unread" {
@@ -607,13 +609,13 @@ func quizSolvable(zones []quizCitedWindow, history []jBar, cut time.Time, step t
 		return false
 	}
 	first, last := history[0].T, history[len(history)-1].T
+	seconds := int64(step / time.Second)
 	for _, zone := range zones {
 		from := zone.first.Add(-2 * step).Unix()
 		until := min(zone.last.Add(2*step).Unix(), cut.Add(-step).Unix())
 		if from < first || until > last {
 			return false
 		}
-		seconds := int64(step / time.Second)
 		for _, slot := range history[(from-first)/seconds : (until-first)/seconds+1] {
 			if slot.S == "unread" || slot.S == "unknown" {
 				return false

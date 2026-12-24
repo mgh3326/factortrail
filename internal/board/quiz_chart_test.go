@@ -1192,16 +1192,16 @@ func TestQuizChartSolvable(t *testing.T) {
 	}
 	detail := quizAllKinds()
 	reply := quizFilled(t, detail, &quizBarSource{})
-	if reply.Chart == nil || reply.HasZone || reply.Solvable {
+	if reply.Chart == nil || reply.HasZone || reply.Solvable == nil || *reply.Solvable {
 		t.Fatal("a chart with no question zone must not be solvable")
 	}
 	detail.Question.Prompt = at(9).Format(time.RFC3339) + " 봉을 보세요."
 	reply = quizFilled(t, detail, &quizBarSource{})
-	if reply.Chart == nil || !reply.HasZone || !reply.Solvable {
+	if reply.Chart == nil || !reply.HasZone || reply.Solvable == nil || !*reply.Solvable {
 		t.Fatal("a complete zone at the cutoff must be solvable")
 	}
 	reply = quizFilled(t, detail, &quizBarSource{gone: func(time.Time) bool { return true }})
-	if reply.Chart != nil || reply.Solvable {
+	if reply.Chart != nil || reply.Solvable != nil {
 		t.Fatal("a chartless reply must not be solvable")
 	}
 }

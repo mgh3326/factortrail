@@ -1201,6 +1201,7 @@ test("five 503s stop filling, keep the bars, and let the reader try again", () =
   assert.equal(page.notesArea.hidden, false);
   assert.equal(page.short.hidden, false);
   assert.equal(page.shortText.textContent, FILL_FAILED);
+  assert.equal(page.shortText.hidden, false);
   assert.equal(page.made.data, drawn);
   page.refill.click();
   assert.equal(page.short.hidden, true);
@@ -1240,6 +1241,7 @@ test("network, JSON, and rate-limit failures count toward the same fill limit", 
   net.last().status(503);
   assert.equal(page.clock.wait(), null);
   assert.equal(page.shortText.textContent, FILL_FAILED);
+  assert.equal(page.shortText.hidden, false);
 });
 
 test("401, 403, 404 and redirects stop a fill on its first answer", () => {
@@ -1250,6 +1252,7 @@ test("401, 403, 404 and redirects stop a fill on its first answer", () => {
     assert.equal(page.clock.wait(), null, String(end));
     assert.equal(page.short.hidden, false);
     assert.equal(page.shortText.textContent, FILL_FAILED);
+    assert.equal(page.shortText.hidden, false);
   }
 });
 

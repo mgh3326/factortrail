@@ -846,8 +846,8 @@
           from: Math.max(-1, Math.min(...indices) - beside),
           to: Math.max(Math.max(...indices) + beside, ...starts.map((i) => i + PLAN_MARGIN)),
         };
+        if (focus && !revealed) range.to = Math.min(range.to, data.bars.length - 1);
       }
-      if (focus && !revealed) range.to = Math.min(range.to, data.bars.length - 1);
       setRange(range);
     }
     for (const button of buttons) button.addEventListener('click', () => {
@@ -940,9 +940,9 @@
     const shortText = short?.querySelector('p');
     let phase = 'loading'; // loading, filling, done, short, fill-failed, failed or stale
     let notes = []; // under the drawn chart
-    let why = []; // there is no chart
+    let chartless = null; // explains why there is no chart
     let broken = false; // the last request got no answer
-    let missingBars = Infinity; // the last chart reply’s missing count
+    let missingBars = Infinity; // missing slots from chart replies
     let solvable = false;
     let hasZone = false;
     let turn = 0; // of the request whose answer counts
@@ -967,14 +967,14 @@
         else if (phase === 'loading') over = LOADING;
         else if (phase === 'filling' && !broken) over = revealed ? FILLING : filling;
         else {
-          over = broken ? FAILED : why.join(' ') || FAILED;
+          over = broken ? FAILED : chartless?.notes?.join(' ') || FAILED;
           again = true;
         }
       }
       if (loading.textContent !== over) loading.textContent = over;
       loading.hidden = !over;
       retry.hidden = !again;
-      let lines = [];
+      const lines = [];
       if (data) {
         if (phase === 'stale') lines.push(STALE);
         if (phase === 'filling') lines.push(revealed ? FILLING : filling);
@@ -990,11 +990,11 @@
       }
       short.hidden = phase !== 'short' && phase !== 'fill-failed';
       if (phase === 'short') {
-        shortText.textContent = revealed && data ? '빠진 봉이 ' + missingBars + '개 남았습니다.'
+        shortText.textContent = revealed ? '빠진 봉이 ' + (data ? missingBars : chartless.missing_bars) + '개 남았습니다.'
           : solvable ? '지금 풀 수 있습니다. 앞쪽 봉 일부는 없습니다.' : notes[0] || '';
       }
-      shortText.hidden = !shortText.textContent;
       if (phase === 'fill-failed') shortText.textContent = FILL_FAILED;
+      shortText.hidden = !shortText.textContent;
       notesArea.hidden = !lines.length && short.hidden;
       const state = data ? 'drawn' : phase === 'loading' || phase === 'filling' ? 'waiting' : 'none';
       if (state !== root.quizChartState) {
@@ -1070,7 +1070,7 @@
         missingBars = revealed ? Math.min(missingBars, reply.missing_bars) : reply.missing_bars;
         draw(reply.chart);
       } else {
-        why = reply.notes || [];
+        chartless = reply;
       }
       if (!reply.missing) return settle('done');
       if (!fill) return refill();
@@ -1103,7 +1103,7 @@
     function start() {
       stop();
       broken = false;
-      why = [];
+      chartless = null;
       settle('loading');
       send(false);
     }
