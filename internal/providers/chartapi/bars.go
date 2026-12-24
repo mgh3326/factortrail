@@ -393,9 +393,10 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 // newest first, a span at a time, until count buckets with prices are found,
 // MaxWalkWindows requests were made, three windows in a row held no confirmed
 // bucket, or walkLimit passed. A window of direct bars covers the bars still
-// needed plus walkMargin, at most MaxSpan; any other window covers MaxSpan. A
-// window with an incomplete bucket whose fill
-// state failed is judged by the bars collected so far, this window included:
+// needed plus walkMargin, at most MaxSpan; any other window covers MaxSpan.
+//
+// A window with an incomplete bucket whose fill state failed is judged by the
+// bars collected so far, this window included:
 //   - at least count bars, and every incomplete bucket older than the count-th
 //     newest bar: the walk answers the count newest bars with no error;
 //   - at least count bars with an incomplete bucket newer than that bar, or
