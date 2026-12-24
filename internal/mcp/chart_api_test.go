@@ -113,7 +113,7 @@ func TestBarsUntilReadsTheChartAPIAndNeverTheExchanges(t *testing.T) {
 	})
 
 	// The first hour folds its 60 minutes: the high is the 110 minute.
-	out := decodeChartBars(t, s.call(t, "chart_bars_until", map[string]any{"symbol": "BINANCE:BTCUSDT", "tf": "1h", "cutoff": base.Add(time.Hour).Format(time.RFC3339), "count": 1}))
+	out := decodeChartBars(t, s.call(t, "chart_bars_until", map[string]any{"symbol": "UPBIT:BTCKRW", "tf": "1h", "cutoff": base.Add(time.Hour).Format(time.RFC3339), "count": 1}))
 	if out.Source != "chart_api" || len(out.Bars) != 1 {
 		t.Fatalf("source = %s, bars = %+v", out.Source, out.Bars)
 	}

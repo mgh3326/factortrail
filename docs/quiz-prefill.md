@@ -5,6 +5,11 @@
 포함합니다. 공개된 문항은 근거가 가리키는 과거 봉과 문제 시점 뒤에 표시할 봉까지
 포함합니다. 12h 차트는 4h 봉을 만드는 분봉을 채웁니다.
 
+Binance의 1h·4h·12h 문항은 채울 것이 없어 창을 만들지 않습니다. 퀴즈 차트가 이 봉을
+chart API에서 `1h`·`4h`로 바로 받고, fillwire는 그 봉을 저장하지 않기 때문입니다. 이런
+문항은 `no_fill_questions`에 셉니다. Binance의 15m·1d 문항과 Upbit 문항은 그대로
+채웁니다.
+
 같은 종목과 간격의 겹치는 범위를 합친 뒤 UTC 기준으로 나눕니다. 분봉 창은 하루,
 일봉 창은 최대 1,000일입니다. 종목 이름 순으로 진행하고 각 종목과 간격의 최신
 창부터 읽습니다. 이미 저장된 창은 건너뛰고, 저장 모드가 `write`인 창만 채웁니다.
@@ -15,7 +20,21 @@
 fillwire가 `fill=none`을 추가한 PR mgh3326/fillwire#225를 포함해야 합니다. 그 전의
 chart API는 `fill`을 모르는 항목으로 보고 HTTP 400으로 거절하므로, `--dry-run`과 일반
 실행이 모두 실패합니다. 두 방식 중 어느 것이든 실행하기 전에 fillwire를 먼저 올립니다.
-보드의 봉 조회는 이전 버전에서도 되기 때문에 보드만 보고는 알 수 없습니다.
+보드의 봉 조회는 이전 버전에서도 되기 때문에 보드만 보고는 알 수 없습니다(Binance 1h·4h는
+아래처럼 예외입니다).
+
+Binance의 1h·4h 봉을 바로 받는 factortrail 버전은 fillwire PR mgh3326/fillwire#241(hk 10378)이
+들어간 chart API가 필요합니다. 그 전의 chart API는 1h·4h를 분봉 예산(1h 24봉, 4h 6봉)
+안에서만 답하고 더 긴 범위는 HTTP 400으로 거절하므로, Binance 1h·4h·12h 퀴즈 차트를 읽지
+못하고 `chart_bars_until`도 실패합니다. 1m으로 되돌아가는 우회는 없습니다. 따라서 이
+factortrail 버전을 올리기 전에 #241이 들어간 chart API를 먼저 배포하고 아래 요청이
+200인지 확인합니다(`fill`은 붙이지 않고, `from`은 30봉 이상 지난 시각).
+
+```
+GET /v1/bars?market=crypto&venue=binance&symbol=BTCUSDT&interval=4h&from=...&to=...
+```
+
+fillwire를 #241 이전으로 되돌릴 때는 factortrail도 함께 되돌립니다.
 
 ## 실행
 
@@ -65,7 +84,8 @@ factortrail quiz-prefill --max-windows 50 --resume 'UPBIT:BTCKRW/1m/2026-05-20T0
 | 항목 | 의미 |
 | --- | --- |
 | `dry_run` | 저장된 봉만 조회한 실행 여부 |
-| `questions`, `skipped_questions` | 목록에서 읽은 문항 수와 차트를 지원하지 않아 건너뛴 문항 수 |
+| `questions`, `skipped_questions` | 목록에서 읽은 문항 수와, 보관되었거나 차트를 지원하지 않아 건너뛴 문항 수 |
+| `no_fill_questions` | 채울 봉이 없는 문항 수(Binance 1h·4h·12h). `skipped_questions`에는 넣지 않습니다 |
 | `truncated` | 목록 조회 결과가 문항 조회 상한에 도달했는지 여부 |
 | `stopped` | 전체 처리 시 빈 문자열, 채움 창 한도 도달 시 `max_windows`, 세 창 연속 실패 시 `failures`, 신호로 중단 시 `cancelled` |
 | `next` | 멈춘 실행이 이어서 할 창의 토큰. 끝까지 처리했으면 빈 문자열 |

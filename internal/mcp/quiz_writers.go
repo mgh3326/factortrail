@@ -251,7 +251,7 @@ func storedQuizBarsRange(ctx context.Context, retro GetBarsReader, chart chartap
 		if err != nil {
 			return nil, nil
 		}
-		maxSpan := chartapi.MaxSpan(sourceStep)
+		maxSpan := chartapi.MaxSpan(series, sourceStep)
 		if maxSpan == 0 {
 			return nil, nil
 		}

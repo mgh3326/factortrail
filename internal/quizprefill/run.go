@@ -31,11 +31,13 @@ type Runner struct {
 }
 
 type Report struct {
-	DryRun           bool   `json:"dry_run"`
-	Questions        int    `json:"questions"`
-	SkippedQuestions int    `json:"skipped_questions"`
-	Truncated        bool   `json:"truncated"`
-	Stopped          string `json:"stopped"`
+	DryRun           bool `json:"dry_run"`
+	Questions        int  `json:"questions"`
+	SkippedQuestions int  `json:"skipped_questions"`
+	// NoFillQuestions counts questions whose chart reads direct bars.
+	NoFillQuestions int    `json:"no_fill_questions"`
+	Truncated       bool   `json:"truncated"`
+	Stopped         string `json:"stopped"`
 	// Next is the token of the first window a stopped run has not finished
 	// with, and empty once the run went through everything.
 	Next   string         `json:"next"`

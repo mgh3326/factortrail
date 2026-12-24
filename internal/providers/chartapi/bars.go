@@ -29,7 +29,8 @@ const MaxWalkWindows = 90
 var walkLimit = 60 * time.Second
 
 // FillError: a window carried an incomplete bucket while the API's fill state
-// said the fill failed. It wraps ErrUnavailable and names the state.
+// said the fill failed, so another try may give its bars. It wraps
+// ErrUnavailable and names the state.
 type FillError struct {
 	State FillState
 }
@@ -79,24 +80,65 @@ func upperAlnum(s string) bool {
 	return true
 }
 
-// plan returns the API interval for a bar length and the longest span one
-// request may cover: one day of minutes for 1m, 1000 days for 1d (the API's
-// per-request caps).
-func plan(step time.Duration) (Interval, time.Duration, bool) {
-	switch step {
-	case 24 * time.Hour:
-		return Interval1d, 1000 * 24 * time.Hour, true
-	case 15 * time.Minute, time.Hour, 4 * time.Hour:
-		return Interval1m, 1440 * time.Minute, true
-	}
-	return "", 0, false
+// barRead is which API bars answer a timeframe and the longest range one
+// request for them may cover.
+type barRead struct {
+	interval Interval
+	span     time.Duration
 }
 
-// MaxSpan is the longest range one Window read of step bars may cover, or zero
-// for a bar length Window does not read.
-func MaxSpan(step time.Duration) time.Duration {
-	_, span, _ := plan(step)
-	return span
+// maxDirectBars is the most direct 1h or 4h bars the API answers in one
+// request.
+const maxDirectBars = 1000
+
+// walkMargin is how many bars beyond the ones it still needs Walk asks for in
+// one request of direct bars.
+const walkMargin = 20
+
+// Direct returns the interval Window, WindowFill and Walk ask the API for when
+// they read s's step bars as they are. It is the one place that picks which
+// series those are: the API answers Binance 1h and 4h from the exchange's own
+// klines, and stores none of them.
+func Direct(s Series, step time.Duration) (Interval, bool) {
+	if s.Market != "crypto" || s.Venue != "binance" {
+		return "", false
+	}
+	switch step {
+	case time.Hour:
+		return Interval1h, true
+	case 4 * time.Hour:
+		return Interval4h, true
+	}
+	return "", false
+}
+
+// plan is the read of Window, WindowFill and Walk: the direct bars of the
+// series Direct names, else what basePlan reads.
+func plan(s Series, step time.Duration) (barRead, bool) {
+	if interval, ok := Direct(s, step); ok {
+		return barRead{interval, maxDirectBars * step}, true
+	}
+	return basePlan(step)
+}
+
+// basePlan reads any series from its 1m or 1d bars, up to the API's
+// per-request caps of one day of minutes or 1000 days. Opens uses it for every
+// series, so scoring stays on minutes.
+func basePlan(step time.Duration) (barRead, bool) {
+	switch step {
+	case 24 * time.Hour:
+		return barRead{Interval1d, 1000 * 24 * time.Hour}, true
+	case 15 * time.Minute, time.Hour, 4 * time.Hour:
+		return barRead{Interval1m, 1440 * time.Minute}, true
+	}
+	return barRead{}, false
+}
+
+// MaxSpan is the longest range one Window read of s's step bars may cover, or
+// zero for a bar length Window does not read.
+func MaxSpan(s Series, step time.Duration) time.Duration {
+	read, _ := plan(s, step)
+	return read.span
 }
 
 // Outcome is what one bar of a timeframe comes to.
@@ -107,7 +149,8 @@ const (
 	Confirmed Outcome = iota
 	// NoTrade: every minute (or the day) had no trade, so there are no prices.
 	NoTrade
-	// Incomplete: a minute or the day is forming, not collected or absent.
+	// Incomplete: a minute or the bar the API answers is forming, incomplete,
+	// not collected or absent.
 	Incomplete
 )
 
@@ -128,11 +171,27 @@ type Answer struct {
 }
 
 // Window reads the buckets of one timeframe in [from, until). from and until
-// are aligned to step, and the span must fit one request for that timeframe.
-// It returns an Answer for every bucket open in the range.
+// are aligned to step, and the span must fit one request (MaxSpan). It returns
+// an Answer for every bucket open in the range. A refused request is
+// ErrInvalid; a direct read is not asked again as 1m bars.
+//
+// A direct read with an incomplete bucket whose fill failed is a *FillError:
+// nothing stores those bars, so the API answers a failed fetch of them with no
+// values, and a caller that does not see the fill state (the quiz save check
+// and the reveal) would take that for bars that do not exist.
 func Window(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, error) {
-	out, _, err := window(ctx, src, s, step, from, until)
-	return out, err
+	out, report, err := WindowFill(ctx, src, s, step, from, until)
+	if err != nil {
+		return nil, err
+	}
+	if _, direct := Direct(s, step); direct && fillFailed(report.State) {
+		for _, a := range out {
+			if a.Outcome == Incomplete {
+				return nil, &FillError{State: report.State}
+			}
+		}
+	}
+	return out, nil
 }
 
 // FillReport is what the API says its gap fill of one read came to: the fill
@@ -146,48 +205,71 @@ type FillReport struct {
 // WindowFill is Window that also returns the read's fill report, which is zero
 // when the read failed.
 func WindowFill(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillReport, error) {
-	return window(ctx, src, s, step, from, until)
-}
-
-// window is Window with the response's fill report.
-func window(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillReport, error) {
-	interval, maxSpan, ok := plan(step)
-	if !ok || !from.Before(until) || until.Sub(from) > maxSpan || !from.Truncate(step).Equal(from) || !until.Truncate(step).Equal(until) {
+	read, ok := plan(s, step)
+	if !ok {
 		return nil, FillReport{}, ErrInvalid
 	}
-	resp, err := src.Bars(ctx, Query{Market: s.Market, Venue: s.Venue, Symbol: s.Symbol, Interval: interval, From: from, To: until})
+	return window(ctx, src, s, read, step, from, until)
+}
+
+// window makes the one request of read and answers the step buckets in
+// [from, until) from it.
+func window(ctx context.Context, src Source, s Series, read barRead, step time.Duration, from, until time.Time) (map[time.Time]Answer, FillReport, error) {
+	if !from.Before(until) || until.Sub(from) > read.span || !from.Truncate(step).Equal(from) || !until.Truncate(step).Equal(until) {
+		return nil, FillReport{}, ErrInvalid
+	}
+	resp, err := src.Bars(ctx, Query{Market: s.Market, Venue: s.Venue, Symbol: s.Symbol, Interval: read.interval, From: from, To: until})
 	if err != nil {
 		return nil, FillReport{}, err
 	}
 	report := FillReport{State: resp.Fill, Inserted: resp.Inserted, Continuing: resp.Continuing}
 	out := make(map[time.Time]Answer, int(until.Sub(from)/step))
-	if interval == Interval1d {
-		byOpen := make(map[time.Time]BarStatus, len(resp.Bars))
-		for _, bs := range resp.Bars {
-			byOpen[bs.Time] = bs
-		}
-		for o := from; o.Before(until); o = o.Add(step) {
-			bs, ok := byOpen[o]
-			out[o] = fromDay(o, step, bs, ok)
-		}
-		return out, report, nil
-	}
-	byMinute := make(map[time.Time]BarStatus, len(resp.Bars))
+	byOpen := make(map[time.Time]BarStatus, len(resp.Bars))
 	for _, bs := range resp.Bars {
-		byMinute[bs.Time] = bs
+		byOpen[bs.Time] = bs
 	}
 	at := func(t time.Time) (BarStatus, bool) {
-		bs, ok := byMinute[t]
+		bs, ok := byOpen[t]
 		return bs, ok
 	}
 	for o := from; o.Before(until); o = o.Add(step) {
-		out[o] = fold(o, step, at)
+		switch {
+		case read.interval == Interval1m:
+			out[o] = fold(o, step, at)
+		case read.interval.Direct():
+			bs, ok := at(o)
+			out[o] = fromDirect(o, step, bs, ok)
+		default:
+			bs, ok := at(o)
+			out[o] = fromBar(o, step, bs, ok)
+		}
 	}
 	return out, report, nil
 }
 
-// fromDay answers one daily bar directly.
-func fromDay(open time.Time, step time.Duration, bs BarStatus, ok bool) Answer {
+// fromDirect answers one direct 1h or 4h bar with the texts fold would give:
+// prices as sent and volume as decimalText writes it.
+func fromDirect(open time.Time, step time.Duration, bs BarStatus, ok bool) Answer {
+	a := fromBar(open, step, bs, ok)
+	if a.Outcome != Confirmed {
+		return a
+	}
+	_, okH := new(big.Rat).SetString(a.Bar.High)
+	_, okL := new(big.Rat).SetString(a.Bar.Low)
+	if !okH || !okL {
+		return Answer{Open: open, Outcome: Incomplete}
+	}
+	if v, ok := new(big.Rat).SetString(a.Bar.Volume); ok {
+		a.Bar.Volume = decimalText(v)
+	} else {
+		a.Bar.Volume = ""
+	}
+	return a
+}
+
+// fromBar answers one bar the API answers as it is. Only a confirmed bar has
+// prices, whatever values came with another status.
+func fromBar(open time.Time, step time.Duration, bs BarStatus, ok bool) Answer {
 	a := Answer{Open: open, Outcome: Incomplete}
 	if !ok {
 		return a
@@ -293,7 +375,7 @@ func decimalText(r *big.Rat) string {
 // answers its opens with Err. Opens are aligned to step.
 func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens []time.Time) map[time.Time]Answer {
 	out := make(map[time.Time]Answer, len(opens))
-	_, maxSpan, ok := plan(step)
+	read, ok := basePlan(step)
 	if !ok {
 		for _, o := range opens {
 			out[o] = Answer{Open: o, Err: ErrInvalid}
@@ -305,11 +387,11 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 	for i := 0; i < len(sorted); {
 		start := sorted[i]
 		j := i
-		for j+1 < len(sorted) && sorted[j+1].Add(step).Sub(start) <= maxSpan {
+		for j+1 < len(sorted) && sorted[j+1].Add(step).Sub(start) <= read.span {
 			j++
 		}
 		until := sorted[j].Add(step)
-		m, err := Window(ctx, src, s, step, start, until)
+		m, _, err := window(ctx, src, s, read, step, start, until)
 		for k := i; k <= j; k++ {
 			o := sorted[k]
 			if err != nil {
@@ -326,8 +408,11 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 // Walk reads the closed buckets of one timeframe that end at or before cutoff,
 // newest first, a span at a time, until count buckets with prices are found,
 // MaxWalkWindows requests were made, three windows in a row held no confirmed
-// bucket, or walkLimit passed. A window with an incomplete bucket whose fill
-// state failed is judged by the bars collected so far, this window included:
+// bucket, or walkLimit passed. A window of direct bars covers the bars still
+// needed plus walkMargin, at most MaxSpan; any other window covers MaxSpan.
+//
+// A window with an incomplete bucket whose fill state failed is judged by the
+// bars collected so far, this window included:
 //   - at least count bars, and every incomplete bucket older than the count-th
 //     newest bar: the walk answers the count newest bars with no error;
 //   - at least count bars with an incomplete bucket newer than that bar, or
@@ -338,7 +423,7 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 // returned). A no_trade bucket has no prices and is left out without being
 // counted.
 func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff time.Time, count int) ([]Bucket, int, error) {
-	_, maxSpan, ok := plan(step)
+	read, ok := plan(s, step)
 	if !ok {
 		return nil, 0, ErrInvalid
 	}
@@ -351,8 +436,12 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 		quiet      int
 	)
 	for w := 0; w < MaxWalkWindows && len(bars) < count; w++ {
-		from := end.Add(-maxSpan)
-		m, fill, err := window(wctx, src, s, step, from, end)
+		span := read.span
+		if read.interval.Direct() {
+			span = min(span, time.Duration(count-len(bars)+walkMargin)*step)
+		}
+		from := end.Add(-span)
+		m, fill, err := window(wctx, src, s, read, step, from, end)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, ctx.Err()
