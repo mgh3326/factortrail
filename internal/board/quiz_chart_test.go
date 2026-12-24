@@ -1156,6 +1156,34 @@ func TestQuizChartKeepsHistoryWhenOutcomeTimesOut(t *testing.T) {
 	}
 }
 
+// TestQuizChartSolvableBeforeTheFirstBar: the two confirmed no-trade slots left
+// of the first traded bar count as known, though the chart does not draw them.
+// The same slots uncollected do not (hk 10411).
+func TestQuizChartSolvableBeforeTheFirstBar(t *testing.T) {
+	first := quizCutoff.Add(-100 * time.Hour)
+	before := func(at time.Time) bool { return at.Before(first) }
+	two := func(at time.Time) bool { return before(at) && !at.Before(first.Add(-2*time.Hour)) }
+	detail := quizAllKinds()
+	detail.Question.Prompt = first.Format(time.RFC3339) + " 봉을 보세요."
+	read := func(src *quizBarSource) quizChartReply {
+		return (server{quizBars: src}).quizChartFor(context.Background(), detail.View(), detail.Question.OutcomeUntil, false)
+	}
+	noTrade := read(&quizBarSource{noTrade: two, gone: func(at time.Time) bool { return before(at) && !two(at) }})
+	unknown := read(&quizBarSource{gone: before})
+	if noTrade.Chart == nil || unknown.Chart == nil || noTrade.Chart.Bars[0].T != first.Unix() {
+		t.Fatalf("charts = %+v, %+v: want both to start at the first traded bar", noTrade.Chart, unknown.Chart)
+	}
+	if !slices.Equal(noTrade.Chart.Bars, unknown.Chart.Bars) {
+		t.Fatal("the drawn bars differ")
+	}
+	if noTrade.Solvable == nil || !*noTrade.Solvable {
+		t.Error("confirmed no-trade slots before the first bar must be solvable")
+	}
+	if unknown.Solvable == nil || *unknown.Solvable {
+		t.Error("unknown slots before the first bar must not be solvable")
+	}
+}
+
 func TestQuizChartSolvable(t *testing.T) {
 	const step = time.Hour
 	at := func(i int) time.Time { return quizCutoff.Add(time.Duration(i-10) * step) }

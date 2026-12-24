@@ -397,7 +397,8 @@ func TestQuizSecondRevealChangesNothing(t *testing.T) {
 func TestQuizPriceUnit(t *testing.T) {
 	for symbol, want := range map[string]string{
 		"BINANCE:BTCUSDT": "USDT", "UPBIT:BTCKRW": "KRW", "KRX:005930": "KRW",
-		"BINANCE:ETHBTC": "", "NASDAQ:TSLA": "",
+		"UPBIT:ETHUSDT": "USDT", "UPBIT:ETHBTC": "BTC",
+		"BINANCE:ETHBTC": "", "NASDAQ:TSLA": "", "UPBIT:BTCEUR": "",
 	} {
 		if got := quizPriceUnit(symbol); got != want {
 			t.Errorf("quizPriceUnit(%q) = %q, want %q", symbol, got, want)

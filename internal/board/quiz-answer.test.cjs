@@ -78,6 +78,18 @@ class Element {
   showModal() { this.open = true; }
   close() { this.open = false; this.fire("close"); }
   focus() { this.focused = true; }
+  matches(selector) {
+    return selector.split(",").some((part) => {
+      const chain = part.trim().split(" ");
+      if (!matches(this, chain.pop())) return false;
+      let up = this.parentElement;
+      for (let want = chain.pop(); want; want = chain.pop()) {
+        while (up && !matches(up, want)) up = up.parentElement;
+        if (!up) return false;
+      }
+      return true;
+    });
+  }
   click() { this.fire("click"); }
   getAttribute(name) { return this.attributes[name] ?? null; }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
@@ -88,18 +100,7 @@ class Element {
     return event;
   }
   all() { return this.children.flatMap((c) => [c, ...c.all()]); }
-  querySelectorAll(selector) {
-    return this.all().filter((el) => selector.split(",").some((part) => {
-      const chain = part.trim().split(" ");
-      if (!matches(el, chain.pop())) return false;
-      let up = el.parentElement;
-      for (let want = chain.pop(); want; want = chain.pop()) {
-        while (up && !matches(up, want)) up = up.parentElement;
-        if (!up) return false;
-      }
-      return true;
-    }));
-  }
+  querySelectorAll(selector) { return this.all().filter((el) => el.matches(selector)); }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
 
@@ -176,8 +177,10 @@ function stepped(forms, done) {
 // page runs both scripts over the forms. Each post waits for answer(). With
 // steps (the answered items) the forms sit behind step cells, as on the page.
 // The chart answers at once; chart false answers that there is none, and "held"
-// waits for arrive() or lose().
-function page(forms, {chart = true, items = [], steps = null, width = 390, revealed = false, manualState = false} = {}) {
+// waits for arrive() or lose(). With bottomBar the page has its bottom bar, so it
+// keeps the focused control visible: frame() runs what it scheduled and
+// scrolled lists what it scrolled into view.
+function page(forms, {chart = true, items = [], steps = null, width = 390, revealed = false, manualState = false, bottomBar = false} = {}) {
   const opener = el("button", {type: "submit"});
   const reveal = el("form", {className: "quiz-reveal", attributes: {action: "/quiz/9/reveal"}}, opener);
   const listed = el("span", {});
@@ -191,6 +194,13 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   const count = el("strong", {className: "quiz-count"});
   const stepping = steps && stepped(forms, steps);
   const sheet = el("section", {className: "quiz-answers"}, ...(stepping ? [stepping.items] : forms), count, reveal, dialog);
+  const scrolled = [];
+  const frames = [];
+  const frame = () => { for (const fn of frames.splice(0)) fn(); };
+  if (bottomBar) {
+    sheet.append(el("div", {className: "quiz-bar"}));
+    for (const control of sheet.all()) control.scrollIntoView = () => scrolled.push(control);
+  }
   const holder = el("div", {className: "quiz-chart-canvas", clientWidth: 360, clientHeight: 420,
     getBoundingClientRect: () => ({left: 0, top: 0})});
   const spots = el("section", {className: "quiz-spots"}, sheet);
@@ -208,6 +218,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   const document = el("body", {readyState: "complete"}, spots);
   const classes = new Set();
   document.body = {style: {}, classList: {toggle: (name, on) => on ? classes.add(name) : classes.delete(name)}};
+  document.documentElement = {style: {setProperty() {}}};
   const folded = () => classes.has("quiz-price-focus");
   document.createElement = (tag) => el(tag);
 
@@ -274,6 +285,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
       addEventListener: (type, fn) => { (onWindow[type] ??= []).push(fn); }},
     document, fetch, URLSearchParams,
     setTimeout: (fn, ms = 0) => { const timer = {fn, ms}; timers.push(timer); return timer; },
+    requestAnimationFrame: (fn) => frames.push(fn),
     clearTimeout: (timer) => { if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1); }, Event: class { constructor(type) { this.type = type; } }, getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
   runInContext(chartScript, context);
@@ -291,7 +303,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace: (fn) => fn({context: ctx})});
     return written;
   };
-  return {charts, arrive, lose, document, tick, blur, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
+  return {charts, arrive, lose, document, tick, frame, scrolled, blur, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
     stepping, tap, drawn, spots, buttons, markButton, info, values, folded, range: () => range, reloaded: () => reloaded,
     labels: () => { drawn(); return axis.children.map((tag) => tag.textContent + (tag.dataset.edge ? " " + tag.dataset.edge : "")); }};
 
@@ -904,6 +916,60 @@ test("leaving a price by keyboard unfolds the chart, and a key during a press le
     quiz.tick();
     assert.equal(quiz.folded(), false, ending);
   }
+});
+
+test("on a phone the scroll to a focused control waits for the pointer and then runs once", () => {
+  for (const [type, ending] of [["mouse", "pointerup"], ["touch", "pointerup"], ["touch", "pointercancel"]]) {
+    const form = yesNo();
+    const {document, tick, frame, scrolled} = page([form], {bottomBar: true});
+    const [first, box] = form.querySelectorAll('input[name="value"]');
+    let clicks = 0;
+    box.addEventListener("click", () => clicks++);
+    const focus = (control) => { document.activeElement = control; control.fire("focusin"); };
+    down(box, type);
+    // A touch moves the focus after the finger has lifted, then clicks.
+    if (type === "touch" && ending === "pointerup") up(box, type);
+    focus(first);
+    focus(box);
+    frame();
+    assert.equal(scrolled.length, 0, type + " " + ending + ": scrolled under the pointer");
+    if (ending === "pointercancel") box.fire(ending, {...pointer, pointerType: type});
+    else {
+      if (type === "mouse") up(box, type);
+      // A browser clicks only what has not moved from under the pointer.
+      if (!scrolled.length) box.fire("click");
+      assert.equal(clicks, 1, type + ": the click reaches the control");
+    }
+    tick();
+    frame();
+    assert.deepEqual(scrolled, [box], type + " " + ending);
+  }
+});
+
+test("on a phone a keyboard focus scrolls the control into view at once", () => {
+  const form = yesNo();
+  const {document, frame, scrolled} = page([form], {bottomBar: true});
+  const box = form.querySelector('input[name="value"]');
+  document.activeElement = box;
+  box.fire("focusin");
+  frame();
+  assert.deepEqual(scrolled, [box]);
+});
+
+test("on a phone a pointer that goes down before the scroll's frame holds it too", () => {
+  const form = yesNo();
+  const {document, tick, frame, scrolled} = page([form], {bottomBar: true});
+  const box = form.querySelector('input[name="value"]');
+  document.activeElement = box;
+  box.fire("focusin");
+  down(box);
+  frame();
+  assert.equal(scrolled.length, 0);
+  up(box);
+  box.fire("click");
+  tick();
+  frame();
+  assert.deepEqual(scrolled, [box]);
 });
 
 test("a lost pointer ends the press, so the chart cannot stay folded", () => {

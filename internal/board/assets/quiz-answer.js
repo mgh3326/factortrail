@@ -335,11 +335,13 @@
       if (height) scrollRoot.style.setProperty('--quiz-bar-height', height + 'px');
     }
     if (bar && window.ResizeObserver) new ResizeObserver(measureBar).observe(bar);
+    // A scroll while a pointer is down would move the control from under it, so
+    // it waits: the end of the press calls this again (hk 10411).
     function keepAnswerVisible() {
       const field = document.activeElement;
-      if (!bar || !phone?.matches || !field?.matches('.quiz-answer input, .quiz-answer select, .quiz-answer textarea, .quiz-answer button')) return;
+      if (press.active() || !bar || !phone?.matches || !field?.matches('.quiz-answer input, .quiz-answer select, .quiz-answer textarea, .quiz-answer button')) return;
       requestAnimationFrame(() => {
-        if (document.activeElement === field) field.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        if (!press.active() && document.activeElement === field) field.scrollIntoView({block: 'nearest', inline: 'nearest'});
       });
     }
     const typingPrice = (el) => isPrice(el) && ['entry', 'stop', 'tp1', 'tp2', 'price', 'bar_price'].includes(el.name);
