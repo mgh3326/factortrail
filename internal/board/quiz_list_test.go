@@ -277,10 +277,10 @@ func TestQuizListReadsOnlyRenderedRevealedRowsAndKeepsOtherTabsBlind(t *testing.
 	for id := int64(1); id <= 45; id++ {
 		f.rows = append(f.rows, predictions.QuizSummary{ID: id, RevealedAt: &at})
 	}
-	open := predictions.QuizSummary{ID: 46, Symbol: "UPBIT:BTCKRW", TF: "1h", CutoffAt: at, Author: "dots",
+	open := predictions.QuizSummary{ID: 46, Symbol: "UPBIT:BTCKRW", TF: "1h", CutoffAt: at, Author: "private-list-author",
 		ItemCount: 2, Prompt: "어떻게 움직였을까요?", FirstHitLevels: []predictions.QuizFirstHitLevels{{Entry: "100", Stop: "90", Target: "110"}}}
-	archive := predictions.QuizSummary{ID: 47, RevealedAt: &at, Archive: &predictions.QuizArchiveState{Reason: "repeat"}}
-	unrevealedArchive := predictions.QuizSummary{ID: 48, Archive: &predictions.QuizArchiveState{Reason: "repeat"}}
+	archive := predictions.QuizSummary{ID: 47, Author: "revealed-list-author", RevealedAt: &at, Archive: &predictions.QuizArchiveState{Reason: "repeat"}}
+	unrevealedArchive := predictions.QuizSummary{ID: 48, Author: "private-list-author", Archive: &predictions.QuizArchiveState{Reason: "repeat"}}
 	f.rows = append(f.rows, open, archive, unrevealedArchive)
 	s := newQuizListSheet(t, f)
 	requireText(t, s.page("/quiz?tab=revealed&show=20"), quizScoreUnavailable, "공개됨 · 맞음 1/2 · 답 없음 1")
@@ -299,10 +299,12 @@ func TestQuizListReadsOnlyRenderedRevealedRowsAndKeepsOtherTabsBlind(t *testing.
 	f.detail.Items[0].Explanation = "private-list-explanation"
 	f.detail.Items[0].Concept = "private-list-concept"
 	body := s.page("/quiz")
-	requireText(t, body, "46번", "UPBIT:BTCKRW", "1시간봉", "2문항", "2026-12-01 09:00 KST", "dots",
+	requireText(t, body, "46번", "UPBIT:BTCKRW", "1시간봉", "2문항", "2026-12-01 09:00 KST",
 		"답하지 않음", open.Prompt, "진입 100 · 손절 90 · 목표 110", "지금 풀 문제", "번호로 열기", `action="/quiz/open"`)
-	rejectText(t, body, "private-list-answer", "private-list-explanation", "private-list-concept", "/reveal")
-	rejectText(t, s.page("/quiz?tab=archived"), "private-list-answer", "private-list-explanation", "private-list-concept", "/reveal")
+	rejectText(t, body, "private-list-author", "private-list-answer", "private-list-explanation", "private-list-concept", "/reveal")
+	archived := s.page("/quiz?tab=archived")
+	requireText(t, archived, "revealed-list-author", "<strong>공개됨</strong>")
+	rejectText(t, archived, quizScoreUnavailable, "private-list-author", "private-list-answer", "private-list-explanation", "private-list-concept", "/reveal")
 	if len(f.reads) != 0 {
 		t.Fatalf("open and archived tabs read details: %v", f.reads)
 	}

@@ -485,11 +485,7 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind, boar
 		default:
 			q.Status = QuizOpen
 		}
-		summary := q.Blind()
-		if board {
-			summary.Author = q.Author
-		}
-		return summary, err
+		return q.Blind(), err
 	})
 	if err != nil {
 		return nil, mapError(err)
