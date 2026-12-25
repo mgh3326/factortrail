@@ -165,12 +165,18 @@ func registerChartAnnotations(s *gmcp.Server, retro GetBarsReader, klines KlineR
 // margin before the window. The read ends with first, the window's first bar,
 // so gap can say whether the reader proved the slots before it trade-free. A
 // bar that is missing, partial or skipped is left out and never filled in; the
-// caller refuses nothing for this read.
+// caller refuses nothing for this read. A chart API read whose fill failed
+// keeps the bars it got and returns annotationMarginNote as note.
 func annotationNeighbours(ctx context.Context, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles, sym chartSymbol, tf string, step time.Duration, since, from time.Time, first chartBarOut) (before []chartBarOut, gap bool, note string, err error) {
 	var loaded []chartBarOut
 	if market, _ := stockRoute(sym.Exchange); market == "" && chart != nil {
-		// A walk would refuse a margin bar whose fill failed.
-		loaded, err = chartRangeBars(ctx, chart, sym, step, since, first.CloseAt)
+		// A walk would refuse a margin bar whose fill failed. This keeps the
+		// bars it got and says so in note, as a failed read is said.
+		var fill error
+		loaded, fill, err = chartRangeBars(ctx, chart, sym, step, since, first.CloseAt)
+		if fill != nil {
+			note = annotationMarginNote
+		}
 	} else {
 		count := int(first.CloseAt.Sub(since)/step) + 1
 		_, loaded, _, note, err = loadBarsSince(ctx, retro, klines, chart, stored, upbit, sym, tf, step, since, first.CloseAt, count, false)
@@ -197,11 +203,13 @@ func annotationNeighbours(ctx context.Context, retro GetBarsReader, klines Kline
 }
 
 // chartRangeBars reads the chart API's bars that open in [since, until) in one
-// request, or as much of the range from since as one request covers.
-func chartRangeBars(ctx context.Context, src chartapi.Source, sym chartSymbol, step time.Duration, since, until time.Time) ([]chartBarOut, error) {
+// request, or as much of the range from since as one request covers. fill is
+// what the read's fill came to (chartapi.Range): non-nil when the fill failed
+// and left a bar in the range incomplete, and the bars are still returned.
+func chartRangeBars(ctx context.Context, src chartapi.Source, sym chartSymbol, step time.Duration, since, until time.Time) (bars []chartBarOut, fill error, err error) {
 	series, err := chartapi.Route(sym.Exchange, sym.Ticker)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	from := since.UTC().Truncate(step)
 	if from.Before(since) {
@@ -211,11 +219,11 @@ func chartRangeBars(ctx context.Context, src chartapi.Source, sym chartSymbol, s
 	if span := chartapi.MaxSpan(series, step); until.Sub(from) > span {
 		until = from.Add(span)
 	}
-	buckets, err := chartapi.Range(ctx, src, series, step, from, until)
+	buckets, fill, err := chartapi.Range(ctx, src, series, step, from, until)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return chartBucketBars(series, step, buckets), nil
+	return chartBucketBars(series, step, buckets), fill, nil
 }
 
 // annotationWindowBars keeps the closed bars of the board's window out of what
