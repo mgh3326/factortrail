@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +24,7 @@ const (
 	minAnnotationLimit     = 1
 	maxAnnotationLimit     = 50
 	annotationNote         = "Saved lines are not read: false breakouts of operator-drawn lines are not in false_breakouts."
+	annotationMarginNote   = "The bars before the window could not be read; pivots and patterns at its left edge may differ from the chart."
 )
 
 type chartAnnotationsIn struct {
@@ -106,7 +109,8 @@ func registerChartAnnotations(s *gmcp.Server, retro GetBarsReader, klines KlineR
 		if market == "" {
 			market = strings.ToLower(sym.Exchange)
 		}
-		from, count := board.AnnotationWindow(market, in.TF, cutoff)
+		_, count := board.AnnotationWindow(market, in.TF, cutoff)
+		from := board.AnnotationFrom(market, in.TF, cutoff)
 		_, loaded, skipped, dataNote, err := loadBarsSince(ctx, retro, klines, chart, stored, upbit, sym, in.TF, step, from, cutoff, count, false)
 		if err != nil {
 			return nil, nil, err
@@ -118,11 +122,25 @@ func registerChartAnnotations(s *gmcp.Server, retro GetBarsReader, klines KlineR
 		if err != nil {
 			return nil, nil, err
 		}
-		rows := make([]chartseries.Bar, len(window))
-		for i, b := range window {
+		read := window
+		if margin := board.ChartMargin(market, in.TF); margin > 0 && len(window) > 0 {
+			before, gap, marginNote, err := annotationNeighbours(ctx, retro, klines, chart, stored, upbit, sym, in.TF, step, from.Add(-margin), from, window[0])
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			if err != nil {
+				marginNote = annotationMarginNote
+			}
+			dataNote = cmp.Or(dataNote, marginNote)
+			first := window[0]
+			first.noTradeGap = gap
+			read = slices.Concat(before, []chartBarOut{first}, window[1:])
+		}
+		rows := make([]chartseries.Bar, len(read))
+		for i, b := range read {
 			rows[i] = chartseries.Bar{
 				Row: chartseries.Row{At: b.OpenAt, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume},
-				End: b.CloseAt, Complete: true, EndsSeries: b.endsSeries,
+				End: b.CloseAt, Complete: true, EndsSeries: b.endsSeries, NoTradeGap: b.noTradeGap,
 			}
 		}
 		found := board.ChartAnnotations(market, sym.Ticker, in.TF, cutoff, rows)
@@ -141,6 +159,63 @@ func registerChartAnnotations(s *gmcp.Server, retro GetBarsReader, klines KlineR
 		}
 		return nil, out, nil
 	})
+}
+
+// annotationNeighbours reads the bars that open in [since, from), the chart's
+// margin before the window. The read ends with first, the window's first bar,
+// so gap can say whether the reader proved the slots before it trade-free. A
+// bar that is missing, partial or skipped is left out and never filled in; the
+// caller refuses nothing for this read.
+func annotationNeighbours(ctx context.Context, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles, sym chartSymbol, tf string, step time.Duration, since, from time.Time, first chartBarOut) (before []chartBarOut, gap bool, note string, err error) {
+	var loaded []chartBarOut
+	if market, _ := stockRoute(sym.Exchange); market == "" && chart != nil {
+		// A walk would refuse a margin bar whose fill failed.
+		loaded, err = chartRangeBars(ctx, chart, sym, step, since, first.CloseAt)
+	} else {
+		count := int(first.CloseAt.Sub(since)/step) + 1
+		_, loaded, _, note, err = loadBarsSince(ctx, retro, klines, chart, stored, upbit, sym, tf, step, since, first.CloseAt, count, false)
+	}
+	if err != nil {
+		return nil, false, "", err
+	}
+	left := false // a bar was left out before the next one
+	for _, b := range loaded {
+		switch {
+		case b.OpenAt.Before(since):
+		case b.Partial:
+			left = true
+		default:
+			b.noTradeGap, left = b.noTradeGap && !left, false
+			if b.OpenAt.Before(from) {
+				before = append(before, b)
+			} else if b.OpenAt.Equal(first.OpenAt) {
+				gap = b.noTradeGap
+			}
+		}
+	}
+	return before, gap, note, nil
+}
+
+// chartRangeBars reads the chart API's bars that open in [since, until) in one
+// request, or as much of the range from since as one request covers.
+func chartRangeBars(ctx context.Context, src chartapi.Source, sym chartSymbol, step time.Duration, since, until time.Time) ([]chartBarOut, error) {
+	series, err := chartapi.Route(sym.Exchange, sym.Ticker)
+	if err != nil {
+		return nil, err
+	}
+	from := since.UTC().Truncate(step)
+	if from.Before(since) {
+		from = from.Add(step)
+	}
+	until = until.UTC()
+	if span := chartapi.MaxSpan(series, step); until.Sub(from) > span {
+		until = from.Add(span)
+	}
+	buckets, err := chartapi.Range(ctx, src, series, step, from, until)
+	if err != nil {
+		return nil, err
+	}
+	return chartBucketBars(series, step, buckets), nil
 }
 
 // annotationWindowBars keeps the closed bars of the board's window out of what

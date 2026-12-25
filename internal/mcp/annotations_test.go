@@ -207,12 +207,12 @@ func TestChartAnnotationsWindowUpbit(t *testing.T) {
 
 	full, fullJSON := callAnnotations(t, predServer(t, Options{Predictions: &memStore{}, Retro: upbitBars(start, rows, nil)}), args)
 	changed := slices.Clone(rows)
-	for i := range 48 {
+	for i := range 46 {
 		changed[i] = [4]string{"5", "90000", "1", "7"}
 	}
-	// Changed and missing bars before the window neither change the output nor
-	// refuse the read.
-	old := func(at time.Time) bool { return at.Before(from) && at.Hour()%5 == 0 }
+	// Changed and missing bars before the two-hour margin neither change the
+	// output nor refuse the read.
+	old := func(at time.Time) bool { return at.Before(from.Add(-2*time.Hour)) && at.Hour()%5 == 0 }
 	_, changedJSON := callAnnotations(t, predServer(t, Options{Predictions: &memStore{}, Retro: upbitBars(start, changed, old)}), args)
 	if full.BarsUsed != int(cutoff.Sub(from)/time.Hour) || !full.FirstBarTime.UTC.Equal(from) || !bytes.Equal(fullJSON, changedJSON) {
 		t.Fatalf("bars %d from %v:\n%s\n%s", full.BarsUsed, full.FirstBarTime, fullJSON, changedJSON)

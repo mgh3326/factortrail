@@ -636,3 +636,52 @@ func TestWalkSinceReadsNothingBeforeSince(t *testing.T) {
 		t.Errorf("the walk read %d windows, want the one that reaches since", len(src.queries))
 	}
 }
+
+// A bar is flagged only when every slot since the one before it had no trade,
+// also across the walk's windows.
+func TestWalkAndRangeFlagTradeFreeGaps(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	at := func(i int) time.Time { return start.Add(time.Duration(i) * time.Minute) }
+	m := map[time.Time]BarStatus{}
+	for i := range 3 * 1440 {
+		m[at(i)] = status(at(i), StatusNoTrade)
+	}
+	quarter := func(q int) {
+		for i := range 15 {
+			m[at(q*15+i)] = confirmed(at(q*15+i), "1", "2", "0.5", "1.5", "1")
+		}
+	}
+	// Quarters 0, 2 and 3 traded; 1 had no trade. Quarter 100 is in the next
+	// day's window, and quarter 102 follows a slot that was not collected.
+	for _, q := range []int{0, 2, 3, 100, 102} {
+		quarter(q)
+	}
+	m[at(101*15)] = status(at(101*15), StatusNotCollected)
+	want := []bool{false, true, false, true, false}
+	check := func(name string, bars []Bucket, err error) {
+		t.Helper()
+		if err != nil || len(bars) != len(want) {
+			t.Fatalf("%s: %d bars, %v", name, len(bars), err)
+		}
+		for i, b := range bars {
+			if b.NoTradeGap != want[i] {
+				t.Errorf("%s: bar %d at %s flagged %v", name, i, b.OpenAt, b.NoTradeGap)
+			}
+		}
+	}
+	src := &fakeSource{statuses: m}
+	bars, _, err := Walk(context.Background(), src, minuteSeries, 15*time.Minute, at(103*15), 10)
+	check("walk", bars, err)
+	if len(src.queries) < 2 {
+		t.Fatalf("one window: %d requests", len(src.queries))
+	}
+	// Range reads one request and judges nothing: a failed fill does not end it.
+	short := map[time.Time]BarStatus{}
+	for k, v := range m {
+		short[k] = v
+	}
+	bars, err = Range(context.Background(), &fakeSource{statuses: short, fill: FillTimeout}, minuteSeries, 15*time.Minute, at(0), at(96*15))
+	if err != nil || len(bars) != 3 || bars[0].NoTradeGap || !bars[1].NoTradeGap || bars[2].NoTradeGap {
+		t.Fatalf("range: %+v, %v", bars, err)
+	}
+}
