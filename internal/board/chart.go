@@ -429,6 +429,20 @@ func chartStep(tf string) time.Duration {
 
 type chartBar = topdown.Bar
 
+// ChartMargin is how far outside its window the chart of a board market reads
+// bars of tf, to read a bucket that straddles an end of the window in full and
+// to confirm the pivots at its edges: at least one whole bar. The Binance chart
+// has no margin.
+func ChartMargin(market, tf string) time.Duration {
+	switch {
+	case market == "binance":
+		return 0
+	case tf == "1d":
+		return 14 * 24 * time.Hour
+	}
+	return max(2*time.Hour, chartStep(tf))
+}
+
 type chartUnknown struct{ Field, Reason string }
 
 func (s server) chartFor(ctx context.Context, market, symbol, tf string, now time.Time) chartView {
@@ -824,12 +838,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	}
 	continuous := mk == "crypto"
 	warmupSpan := indicatorWarmupSpan(market, tf)
-	// At least one whole bar, so a bucket that straddles the window's end
-	// is read in full.
-	margin := max(2*time.Hour, chartStep(tf))
-	if tf == "1d" {
-		margin = 14 * 24 * time.Hour
-	}
+	margin := ChartMargin(market, tf)
 	span := time.Duration(0)
 	if continuous && !view.practiceSearch {
 		span = indicatorWarmupSpan(market, tf)

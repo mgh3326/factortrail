@@ -106,6 +106,13 @@ func binanceDisplayCount(tf string, days int) int {
 	return topdown.BinanceCount(tf, days)
 }
 
+// binanceWindowFrom is where a 15m chart of count bars ending at cutoff
+// starts: a time range, so a missing candle does not pull in an older one.
+func binanceWindowFrom(tf string, cutoff time.Time, count int) time.Time {
+	step := topdown.Step("binance", tf)
+	return cutoff.UTC().Truncate(step).Add(-time.Duration(count) * step)
+}
+
 // binanceChartWindow fetches disjoint pages by their exclusive end, oldest first.
 func binanceChartWindow(ctx context.Context, reader BinanceKlineSource, symbol, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
 	if tf != "15m" || count <= 0 {
@@ -113,7 +120,7 @@ func binanceChartWindow(ctx context.Context, reader BinanceKlineSource, symbol, 
 	}
 
 	step := topdown.Step("binance", tf)
-	from := cutoff.UTC().Truncate(step).Add(-time.Duration(count) * step)
+	from := binanceWindowFrom(tf, cutoff, count)
 	rows := make([]binancepublic.Kline, 0, count)
 	for remaining := count; remaining > 0; {
 		size := min(remaining, binancepublic.MaxCount)

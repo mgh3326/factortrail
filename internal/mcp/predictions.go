@@ -290,6 +290,10 @@ type chartBarOut struct {
 	coverageReadFailed bool
 	// endsSeries is the stored reader's session-end flag (chartseries.Bar).
 	endsSeries bool
+	// noTradeGap says the reader proved that every slot between the previous
+	// bar and this one had no trade (chartseries.Bar). Only chart_annotations
+	// reads it.
+	noTradeGap bool
 }
 
 type barsUntilOut struct {
@@ -465,11 +469,19 @@ func chartBarsUntil(ctx context.Context, src chartapi.Source, series chartapi.Se
 		}
 		return nil, 0, toolErr(codeUpstream, "the chart API could not be read")
 	}
+	return chartBucketBars(series, step, buckets), unknown, nil
+}
+
+// chartBucketBars are the chart API's buckets as bars. The board flags a
+// trade-free gap only on Upbit's intraday bars.
+func chartBucketBars(series chartapi.Series, step time.Duration, buckets []chartapi.Bucket) []chartBarOut {
+	flagged := series.Venue == "upbit" && step < 24*time.Hour
 	bars := make([]chartBarOut, 0, len(buckets))
 	for _, b := range buckets {
-		bars = append(bars, chartBarOut{OpenAt: b.OpenAt, CloseAt: b.CloseAt, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume})
+		bars = append(bars, chartBarOut{OpenAt: b.OpenAt, CloseAt: b.CloseAt, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume,
+			noTradeGap: flagged && b.NoTradeGap})
 	}
-	return bars, unknown, nil
+	return bars
 }
 
 var kst = time.FixedZone("KST", 9*60*60)
@@ -502,6 +514,14 @@ func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandle
 		}
 	}
 	bars := newestChartBars(found, count)
+	// Upbit sends no candle for a slot without a trade, so from coveredFrom on
+	// an absent slot is a proven one. The board flags no daily bar.
+	if step < 24*time.Hour && !coveredFrom.IsZero() {
+		for i := 1; i < len(bars); i++ {
+			previous := bars[i-1].CloseAt
+			bars[i].noTradeGap = bars[i].OpenAt.After(previous) && !previous.Before(coveredFrom)
+		}
+	}
 	if len(bars) == 0 {
 		if unresolved > 0 {
 			// Not errNoUpbitBars: chart_structure_until goes on without a daily

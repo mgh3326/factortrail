@@ -23,9 +23,10 @@ const (
 )
 
 // AnnotationWindow is the chart's window ending at cutoff: the bars that open
-// at or after from (zero for Binance, whose window is a bar count) and, of
-// those, the newest count. For Upbit count is the number of bar slots in the
-// window; for stocks it is only an upper bound.
+// at or after from (zero for Binance, whose window is a bar count; see
+// AnnotationFrom for its 15m time range) and, of those, the newest count. For
+// Upbit count is the number of bar slots in the window; for stocks it is only
+// an upper bound.
 func AnnotationWindow(market, tf string, cutoff time.Time) (from time.Time, count int) {
 	days := topdown.MarketDays(market, tf)
 	if market == "binance" {
@@ -41,6 +42,17 @@ func AnnotationWindow(market, tf string, cutoff time.Time) (from time.Time, coun
 	}
 	// Session bars do not open on the UTC grid.
 	return from, int(cutoff.Sub(from)/step) + 1
+}
+
+// AnnotationFrom is the instant before which no bar belongs to the window
+// ending at cutoff: AnnotationWindow's from and, for Binance 15m, the start of
+// the time range the board reads. It is zero for the other Binance timeframes.
+func AnnotationFrom(market, tf string, cutoff time.Time) time.Time {
+	from, count := AnnotationWindow(market, tf, cutoff)
+	if market == "binance" && tf == "15m" {
+		return binanceWindowFrom(tf, cutoff, count)
+	}
+	return from
 }
 
 // AnnotationTime is one instant in UTC and in KST.
@@ -202,21 +214,24 @@ type AnnotationChannel struct {
 
 // ChartAnnotations runs the chart's detectors on the closed bars of one series
 // as of cutoff. market is a board market (upbit, binance, kr or us) and bars
-// are the reader's rows of one venue and session; bars outside the window, and
-// bars not closed at cutoff, are dropped. No saved line is read, so no false
-// breakout of a drawn line is returned. It reads no clock and no server state.
+// are the reader's rows of one venue and session. As on the board, the bars in
+// the ChartMargin before the window are neighbours: pivots and patterns are
+// detected with them, but nothing else reads them and they are not counted.
+// Bars before the margin, and bars not closed at cutoff, are dropped. No saved
+// line is read, so no false breakout of a drawn line is returned. It reads no
+// clock and no server state.
 func ChartAnnotations(market, symbol, tf string, cutoff time.Time, bars []chartseries.Bar) Annotations {
 	out := Annotations{
 		Pivots: []AnnotationPivot{}, OrderBlocks: []AnnotationOrderBlock{}, FairValueGaps: []AnnotationGap{},
 		Patterns: []AnnotationPattern{}, FalseBreakouts: []AnnotationFalseBreakout{},
 	}
-	window := annotationBars(market, tf, cutoff, bars)
+	neighbours, window := annotationBars(market, tf, cutoff, bars)
 	if len(window) == 0 {
 		return out
 	}
 	out.BarsUsed = len(window)
 	out.FirstBarTime, out.LastBarTime = annotationTime(window[0].At), annotationTime(window[len(window)-1].At)
-	v, in := annotationChart(market, symbol, tf, cutoff, window)
+	v, in := annotationChart(market, symbol, tf, cutoff, neighbours, window)
 	d := v.Data
 	if d == nil {
 		return out
@@ -230,32 +245,38 @@ func ChartAnnotations(market, symbol, tf string, cutoff time.Time, bars []charts
 	return out
 }
 
-// annotationBars are the closed bars of the window as the chart reads them,
-// oldest first.
-func annotationBars(market, tf string, cutoff time.Time, rows []chartseries.Bar) []chartBar {
-	from, count := AnnotationWindow(market, tf, cutoff)
+// annotationBars are the closed bars of the window as the chart reads them and
+// those of the margin before it, both oldest first.
+func annotationBars(market, tf string, cutoff time.Time, rows []chartseries.Bar) (neighbours, window []chartBar) {
+	from := AnnotationFrom(market, tf, cutoff)
+	_, count := AnnotationWindow(market, tf, cutoff)
+	first := from.Add(-ChartMargin(market, tf))
 	rows = slices.Clone(rows)
 	slices.SortStableFunc(rows, func(a, b chartseries.Bar) int { return a.At.Compare(b.At) })
 	q := chartseries.Request{Market: retroMarket(market), TF: tf}
-	var bars []chartBar
 	var previous *chartseries.Bar
 	for i := range rows {
 		b := rows[i]
-		if b.End.IsZero() || b.End.After(cutoff) || b.At.Before(from) {
+		if b.End.IsZero() || b.End.After(cutoff) || b.At.Before(first) {
 			continue
 		}
-		bars = append(bars, chartBarFromSeries(q, previous, b))
+		if bar := chartBarFromSeries(q, previous, b); b.At.Before(from) {
+			neighbours = append(neighbours, bar)
+		} else {
+			window = append(window, bar)
+		}
 		previous = &rows[i]
 	}
-	if len(bars) > count {
-		bars = bars[len(bars)-count:]
+	if len(window) > count {
+		window = window[len(window)-count:]
 	}
-	return bars
+	return neighbours, window
 }
 
 // annotationChart builds the chart of bars with now at cutoff, as a page with
-// no saved line and no replay would.
-func annotationChart(market, symbol, tf string, cutoff time.Time, bars []chartBar) (*chartView, chartInput) {
+// no saved line and no replay would. neighbours are the margin bars before the
+// window.
+func annotationChart(market, symbol, tf string, cutoff time.Time, neighbours, bars []chartBar) (*chartView, chartInput) {
 	currency := "KRW"
 	switch market {
 	case "binance":
@@ -263,8 +284,13 @@ func annotationChart(market, symbol, tf string, cutoff time.Time, bars []chartBa
 	case "us":
 		currency = "USD"
 	}
-	q, series := practiceSeries(market, tf, practiceSeriesSession(market, tf, ""), bars)
-	q.AsOf, q.Until = cutoff, cutoff
+	q, series := practiceSeries(market, tf, practiceSeriesSession(market, tf, ""), slices.Concat(neighbours, bars))
+	q.AsOf, q.Until, q.From = cutoff, cutoff, bars[0].At
+	// The window starts where the board's does, so no pivot is centred on a
+	// neighbour. The Binance chart has none and starts at its first bar.
+	if from, _ := AnnotationWindow(market, tf, cutoff); !from.IsZero() {
+		q.From = from
+	}
 	detection := chartseries.Detect(q, series)
 	in := chartInput{
 		bars: bars, step: chartMarketStep(market, tf), tf: tf, now: cutoff, continuous: cryptoMarket(market), currency: currency,

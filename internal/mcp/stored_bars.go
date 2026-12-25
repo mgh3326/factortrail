@@ -93,10 +93,15 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 			}
 			if !b.Complete {
 				skipped++
+				// The next bar no longer follows a trade-free gap: this one
+				// is in it.
+				if len(bars) > 0 {
+					bars[len(bars)-1].noTradeGap = false
+				}
 				continue
 			}
 			bars = append(bars, chartBarOut{OpenAt: b.At.UTC(), CloseAt: b.End.UTC(),
-				Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume, endsSeries: b.EndsSeries})
+				Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume, endsSeries: b.EndsSeries, noTradeGap: b.NoTradeGap})
 		}
 		if len(bars) == before {
 			empty++

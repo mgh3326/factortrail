@@ -160,6 +160,10 @@ const (
 type Bucket struct {
 	OpenAt, CloseAt                time.Time
 	Open, High, Low, Close, Volume string
+	// NoTradeGap says that every bucket between the previous bucket returned
+	// with this one and this one had no trade. Only Walk, WalkSince and Range
+	// set it.
+	NoTradeGap bool
 }
 
 // Answer is the outcome of one bar open. Err is set when the read that
@@ -434,7 +438,7 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 // It returns the bars oldest first and the number of incomplete buckets at or
 // after the oldest bar returned (all incomplete buckets when none is
 // returned). A no_trade bucket has no prices and is left out without being
-// counted.
+// counted; the NoTradeGap of the bar after it keeps that it was one.
 func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff time.Time, count int) ([]Bucket, int, error) {
 	return WalkSince(ctx, src, s, step, time.Time{}, cutoff, count)
 }
@@ -453,6 +457,7 @@ func WalkSince(ctx context.Context, src Source, s Series, step time.Duration, si
 	var (
 		bars       []Bucket
 		incomplete []time.Time
+		noTrade    = map[int64]bool{}
 		quiet      int
 	)
 	for w := 0; w < MaxWalkWindows && len(bars) < count && end.After(since); w++ {
@@ -481,6 +486,8 @@ func WalkSince(ctx context.Context, src Source, s Series, step time.Duration, si
 				confirmed = true
 			case Incomplete:
 				windowIncomplete = append(windowIncomplete, o)
+			case NoTrade:
+				noTrade[o.Unix()] = true
 			}
 		}
 		incomplete = append(incomplete, windowIncomplete...)
@@ -501,6 +508,7 @@ func WalkSince(ctx context.Context, src Source, s Series, step time.Duration, si
 	for i, j := 0, len(bars)-1; i < j; i, j = i+1, j-1 {
 		bars[i], bars[j] = bars[j], bars[i]
 	}
+	markNoTradeGaps(bars, step, noTrade)
 	unknown := 0
 	for _, o := range incomplete {
 		if len(bars) == 0 || !o.Before(bars[0].OpenAt) {
@@ -508,6 +516,44 @@ func WalkSince(ctx context.Context, src Source, s Series, step time.Duration, si
 		}
 	}
 	return bars, unknown, nil
+}
+
+// Range reads the confirmed buckets of [from, until) in one request, oldest
+// first. from and until are as Window takes them. Unlike Walk it judges
+// nothing: a bucket without prices is left out whatever the fill state says.
+func Range(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) ([]Bucket, error) {
+	answers, _, err := WindowFill(ctx, src, s, step, from, until)
+	if err != nil {
+		return nil, err
+	}
+	var bars []Bucket
+	noTrade := map[int64]bool{}
+	for o := from; o.Before(until); o = o.Add(step) {
+		switch a := answers[o]; a.Outcome {
+		case Confirmed:
+			bars = append(bars, a.Bar)
+		case NoTrade:
+			noTrade[o.Unix()] = true
+		}
+	}
+	markNoTradeGaps(bars, step, noTrade)
+	return bars, nil
+}
+
+// markNoTradeGaps sets NoTradeGap on each bucket of bars (oldest first) that
+// has empty slots since the previous one, all of them in noTrade (by the Unix
+// second of their open).
+func markNoTradeGaps(bars []Bucket, step time.Duration, noTrade map[int64]bool) {
+	for i := 1; i < len(bars); i++ {
+		at := bars[i-1].CloseAt
+		if !at.Before(bars[i].OpenAt) {
+			continue
+		}
+		for at.Before(bars[i].OpenAt) && noTrade[at.Unix()] {
+			at = at.Add(step)
+		}
+		bars[i].NoTradeGap = at.Equal(bars[i].OpenAt)
+	}
 }
 
 // olderThanCount reports whether every open is older than the count-th newest
