@@ -152,7 +152,7 @@
 {{with .Archive}}<p>보관한 문제입니다.{{with .ReplacedBy}} {{template "quiz-replacement" .}}{{end}}</p>{{end}}
 <p class="quiz-prompt">{{.Prompt}}</p>
 {{if .SealedWindow}}<p class="quiz-sealed">봉인 검증 기간의 암호화폐 문제입니다 (2026-07-01~2026-12-31 UTC).</p>{{end}}
-<section{{if not .ChartUnavailable}} class="quiz-spots"{{if .RevealedAt}} data-revealed{{end}} data-chart-url="/quiz/{{.ID}}/chart?revealed={{if .RevealedAt}}1{{else}}0{{end}}"{{end}}>
+<section{{if not .ChartUnavailable}} class="quiz-spots"{{if .RevealedAt}} data-revealed{{end}} data-chart-url="/quiz/{{.ID}}/chart?revealed={{if .RevealedAt}}1{{else}}0{{end}}"{{if not .RevealedAt}} data-layers-url="/quiz/{{.ID}}/layers?revealed=0"{{end}}{{end}}>
   {{if .ChartUnavailable}}
   <p class="muted">{{.ChartUnavailable}}</p>
   {{else}}
@@ -173,6 +173,13 @@
         <button type="button" class="quiz-chart-retry" hidden>다시 불러오기</button>
       </div>
     </div>
+    {{if not .RevealedAt}}<div class="quiz-layers" role="group" aria-label="차트에 겹쳐 볼 기준">
+      <button type="button" class="quiz-layer" data-layer="structure" aria-pressed="false">구조</button>
+      <button type="button" class="quiz-layer" data-layer="neckline" aria-pressed="false">넥라인</button>
+      <button type="button" class="quiz-layer" data-layer="ob" aria-pressed="false">오더 블록</button>
+      <button type="button" class="quiz-layer" data-layer="confirm" aria-pressed="false">확인선</button>
+    </div>
+    <p class="muted quiz-layer-status" role="status" hidden></p>{{end}}
     <div class="quiz-bar-info" hidden>
       <p class="quiz-bar-values" aria-live="polite"></p>
       {{if not .RevealedAt}}<button type="button" class="quiz-mark-bar" hidden>이 봉 표시</button>{{end}}
@@ -190,6 +197,12 @@
     </div>
     <p class="muted quiz-chart-hint">{{if .RevealedAt}}점선 오른쪽이 문제 시점 뒤의 흐름입니다. 번호를 누르면 그 자리만 강조합니다. {{end}}봉을 누르면 시·고·저·종이 나옵니다. 좌우로 밀거나 두 손가락으로 확대할 수 있습니다. 시각은 KST.</p>
   </div>
+  {{if not .RevealedAt}}<details class="quiz-rules">
+    <summary>그리는 기준 · 규칙 카드 3장</summary>
+    <div class="quiz-rule"><h2>거짓 돌파</h2><p>꼬리가 직전 저점 아래로 내려갔지만 종가는 저점 위로 마감한 봉을 표시합니다.</p></div>
+    <div class="quiz-rule"><h2>손익비 R</h2><p>위험 = |진입가 − 손절가|, 보상 = |1차 목표 − 진입가|. R = 보상 ÷ 위험. 1단위 가격 기준, 수수료 제외.</p></div>
+    <div class="quiz-rule"><h2>2차 목표 R</h2><p>2차 목표까지의 R도 같은 위험으로 나눠 적습니다. 2차 목표는 1차 목표보다 더 멀어야 합니다.</p></div>
+  </details>{{end}}
   </div>
   {{end}}
   <div class="quiz-side">

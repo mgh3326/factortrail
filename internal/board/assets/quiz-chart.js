@@ -27,6 +27,19 @@
   const STALE = '문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.';
   const CONFLICT = Symbol();
   const UNAVAILABLE = Symbol();
+  const LAYERS_ASKING = '기준을 계산하는 중입니다.';
+  // Why the layers answer draws nothing, by its reason.
+  const LAYERS_LINES = {
+    unsupported: '이 봉 간격이나 종목은 기준을 그리지 않습니다.',
+    missing_bars: '빠진 봉이 있어 기준을 그리지 않았습니다.',
+    unread: '기준을 읽지 못했습니다. 칩을 다시 누르면 새로 요청합니다.',
+    no_bars: '기준을 계산할 봉이 없습니다.',
+  };
+  // The colour and dash of each layer's lines, in chip order.
+  const LAYER_LOOKS = {
+    structure: ['#4C5866', [2, 3]], neckline: ['#7B4BC4', [6, 3]], ob: ['#7B4BC4', [3, 2]], confirm: ['#8A5A00', [5, 3]],
+  };
+  const TAG = 14; // the height of a layer's tag
   const pad = (n) => String(n).padStart(2, '0');
 
   function kst(t, tf) {
@@ -391,6 +404,165 @@
     ctx.restore();
   }
 
+  // Layer tags stand at the left end of their lines. A later one that would
+  // cover another moves up or down a few rows, or is left out.
+  function paintTags(ctx, tags, view) {
+    const taken = [];
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const {text, color, left, y} of tags) {
+      const width = Math.min(view.width, Math.ceil(ctx.measureText?.(text)?.width || text.length * 11) + 6);
+      const x = Math.max(0, Math.min(left, view.width - width));
+      const at = Math.max(0, Math.min(view.height - TAG, y - TAG / 2));
+      for (const row of [0, 1, -1, 2, -2, 3, -3]) {
+        const top = at + row * TAG;
+        if (top < 0 || top + TAG > view.height) continue;
+        if (taken.some((o) => x < o.right && o.left < x + width && top < o.top + TAG && o.top < top + TAG)) continue;
+        taken.push({left: x, right: x + width, top});
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(x, top, width, TAG);
+        ctx.fillStyle = color;
+        ctx.fillText(text, x + 3, top + TAG / 2 + 0.5, width - 6);
+        break;
+      }
+    }
+  }
+
+  // paintLayers draws the lists of the chips that are on (hk 10755). Nothing of
+  // them is read by the visible range, the digits or a tap. A price outside the
+  // pane is not drawn.
+  function paintLayers(ctx, layers, bars, view) {
+    const tags = [];
+    ctx.save();
+    ctx.lineWidth = 1;
+    for (const [name, [color, dash]] of Object.entries(LAYER_LOOKS)) {
+      for (const item of layers[name] || []) {
+        // The confirm line has no time: it spans the pane, as does what starts
+        // before the first loaded bar.
+        let left = 0;
+        if (name !== 'confirm' && !(item.t < bars[0]?.t)) {
+          const x = view.x(item.t);
+          if (x == null) continue;
+          left = x - view.half;
+        }
+        if (left >= view.width) continue;
+        ctx.strokeStyle = color;
+        ctx.setLineDash(dash);
+        let y;
+        if (name === 'ob') {
+          const top = view.y(Number(item.top));
+          const bottom = view.y(Number(item.bottom));
+          if (top == null || bottom == null) continue;
+          const high = Math.min(top, bottom);
+          const height = Math.max(Math.abs(bottom - top), 1);
+          if (high >= view.height || high + height <= 0) continue;
+          ctx.fillStyle = alpha(color, 0.08);
+          ctx.fillRect(left, high, view.width - left, height);
+          ctx.strokeRect(left, high, view.width - left, height);
+          y = high + TAG / 2;
+        } else {
+          y = view.y(Number(item.price));
+          if (y == null || y < 0 || y >= view.height) continue;
+          ctx.beginPath();
+          ctx.moveTo(left, y);
+          ctx.lineTo(view.width, y);
+          ctx.stroke();
+        }
+        tags.push({text: item.label, color, left, y});
+      }
+    }
+    paintTags(ctx, tags, view);
+    ctx.restore();
+  }
+
+  const isPrice = (s) => typeof s === 'string' && s !== '' && Number.isFinite(Number(s));
+  const isLevel = (item) => typeof item?.label === 'string' && isPrice(item.price);
+  const isTimedLevel = (item) => isLevel(item) && Number.isInteger(item.t);
+  const LAYER_ITEMS = {
+    structure: isTimedLevel,
+    neckline: isTimedLevel,
+    ob: (item) => typeof item?.label === 'string' && isPrice(item.top) && isPrice(item.bottom) && Number.isInteger(item.t),
+    confirm: isLevel,
+  };
+  // layersReason is the reason of a layers answer, '' for one to draw; an answer
+  // of another shape reads as unread.
+  function layersReason(reply) {
+    const shaped = Object.entries(LAYER_ITEMS).every(([name, is]) => Array.isArray(reply?.layers?.[name]) && reply.layers[name].every(is));
+    const known = reply?.reason === '' || Object.keys(LAYERS_LINES).includes(reply?.reason);
+    return shaped && known ? reply.reason : 'unread';
+  }
+
+  // layerChips binds the four chips under the chart. The layers are asked for by
+  // the first press that turns a chip on, and kept for the life of the page.
+  // shown gives the lists of the chips that are on; leave drops a running
+  // request. changed is called when what shown gives may differ.
+  function layerChips(root, changed) {
+    const chips = Array.from(root.querySelectorAll('.quiz-layer'));
+    const status = root.querySelector('.quiz-layer-status');
+    const url = root.dataset.layersUrl;
+    const on = new Set();
+    let layers = null; // the answer's lists
+    let asking = null; // the request that is out
+    let failed = ''; // why the last request drew nothing
+
+    function show() {
+      for (const chip of chips) chip.setAttribute('aria-pressed', String(on.has(chip.dataset.layer)));
+      let text = asking ? LAYERS_ASKING : failed;
+      if (layers) {
+        const none = chips.filter((chip) => on.has(chip.dataset.layer) && !layers[chip.dataset.layer].length);
+        text = none.length ? none.map((chip) => chip.textContent).join(', ') + ': 지금 그릴 것이 없습니다.' : '';
+      }
+      if (status.textContent !== text) status.textContent = text;
+      status.hidden = !text;
+      changed();
+    }
+    // answered takes the reply of request mine, null when there is none.
+    function answered(mine, reply) {
+      if (asking !== mine) return;
+      asking = null;
+      const reason = layersReason(reply);
+      if (reason === '') {
+        layers = reply.layers;
+      } else {
+        on.clear();
+        failed = LAYERS_LINES[reason];
+        if (reason === 'unsupported' || reason === 'no_bars') for (const chip of chips) chip.disabled = true;
+      }
+      show();
+    }
+    function ask() {
+      const mine = asking = {abort: window.AbortController ? new window.AbortController() : null};
+      failed = '';
+      fetch(url, {credentials: 'same-origin', headers: {Accept: 'application/json'}, signal: mine.abort?.signal})
+        .then((response) => {
+          if (response.redirected || response.status !== 200) throw new Error('layers ' + response.status);
+          return response.json();
+        })
+        .then((reply) => answered(mine, reply), () => answered(mine, null));
+    }
+    for (const chip of chips) chip.addEventListener('click', () => {
+      const name = chip.dataset.layer;
+      if (on.has(name)) on.delete(name);
+      else {
+        on.add(name);
+        if (!layers && !asking) ask();
+      }
+      show();
+    });
+    return {
+      shown: () => (layers ? Object.fromEntries([...on].map((name) => [name, layers[name]])) : {}),
+      // A page restored from the back-forward cache starts again from off.
+      leave() {
+        if (!asking) return;
+        asking.abort?.abort();
+        asking = null;
+        on.clear();
+        show();
+      },
+    };
+  }
+
   // Reference prices share columns of baselines, starting at the right.
   function edgeSlots(top, bottom) {
     const columns = [];
@@ -629,6 +801,7 @@
     let focusBars = [];
     let selected = null;
     let redraw = () => {};
+    const overlays = layerChips(root, () => redraw());
     let tappedBar = null;
     let lastRange;
     let unpainted = null; // a set range the chart applies at its next frame
@@ -722,6 +895,8 @@
             const at = view();
             const chosen = spots.find((s) => s.n === selected);
             const boundary = boundaryAt(data.cutoff_t, at);
+            // First, so every line and mark of the question stays on top.
+            paintLayers(ctx, overlays.shown(), data.bars, at);
             paintFocus(ctx, focus, focusBars, at, c, boundary == null ? 0 : LABEL_ROW);
             paintPlans(ctx, matching(plans), chosen ? chosen.item : null, at, c);
             paintBar(ctx, at);
@@ -1115,6 +1290,7 @@
       const held = flying ?? (timer ? true : pending);
       stop();
       pending = held;
+      overlays.leave();
     });
     window.addEventListener('pageshow', () => {
       left = false;
