@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"math"
 	"math/big"
 	"slices"
@@ -328,6 +329,38 @@ func nearestTarget(levels []structLevel, direction string, ref *big.Rat) (*big.R
 	return price, name
 }
 
+// fakeoutBarTested sees each bar the per-bar test reads; tests count them.
+var fakeoutBarTested = func(time.Time) {}
+
+// candidates tests bar i against every structure known at its open, bulls then
+// bears. A bar that is not completed gives none. market is the board market.
+func (s *fakeoutScanner) candidates(market string, i int) []fakeoutCandidate {
+	bar := s.in.bars[i]
+	if !completedBar(bar, s.in.now) {
+		return nil
+	}
+	fakeoutBarTested(bar.At)
+	var out []fakeoutCandidate
+	levels, tick := s.levels(i), obTick(s.decimals[i])
+	for _, direction := range []string{"bull", "bear"} {
+		seen := map[string]bool{}
+		for _, level := range levels {
+			closePrice, stop, ok := fakeoutSignal(bar, direction, level.Price, tick)
+			key := level.Kind + " " + level.Price.RatString()
+			if !ok || seen[key] {
+				continue
+			}
+			seen[key] = true
+			c := fakeoutCandidate{At: bar.At, Direction: direction, Kind: level.Kind, Structure: level.Name,
+				Level: level.Price, Close: closePrice, Stop: stop}
+			c.Target, c.TargetName = nearestTarget(levels, direction, closePrice)
+			c.Outcome = followFakeout(market, s.in, i, c)
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // detectFakeouts tests every completed bar from index from on, oldest first.
 func detectFakeouts(d *chartData, in chartInput, from int) []fakeoutCandidate {
 	if d == nil || d.slots == nil {
@@ -336,29 +369,25 @@ func detectFakeouts(d *chartData, in chartInput, from int) []fakeoutCandidate {
 	s := newFakeoutScanner(d, in)
 	var out []fakeoutCandidate
 	for i := max(from, 0); i < len(in.bars); i++ {
-		bar := in.bars[i]
-		if !completedBar(bar, in.now) {
-			continue
-		}
-		levels, tick := s.levels(i), obTick(s.decimals[i])
-		for _, direction := range []string{"bull", "bear"} {
-			seen := map[string]bool{}
-			for _, level := range levels {
-				closePrice, stop, ok := fakeoutSignal(bar, direction, level.Price, tick)
-				key := level.Kind + " " + level.Price.RatString()
-				if !ok || seen[key] {
-					continue
-				}
-				seen[key] = true
-				c := fakeoutCandidate{At: bar.At, Direction: direction, Kind: level.Kind, Structure: level.Name,
-					Level: level.Price, Close: closePrice, Stop: stop}
-				c.Target, c.TargetName = nearestTarget(levels, direction, closePrice)
-				c.Outcome = followFakeout(d.Market, in, i, c)
-				out = append(out, c)
-			}
-		}
+		out = append(out, s.candidates(d.Market, i)...)
 	}
 	return out
+}
+
+// newestFakeouts are the candidates of the newest bar that has any, as
+// detectFakeouts lists them last: it walks from the newest bar back and tests
+// no bar older than that one, nor any once ctx is cancelled.
+func newestFakeouts(ctx context.Context, d *chartData, in chartInput) []fakeoutCandidate {
+	if d == nil || d.slots == nil {
+		return nil
+	}
+	s := newFakeoutScanner(d, in)
+	for i := len(in.bars) - 1; i >= 0 && ctx.Err() == nil; i-- {
+		if out := s.candidates(d.Market, i); len(out) > 0 {
+			return out
+		}
+	}
+	return nil
 }
 
 // followFakeout reads the bars after the signal with the practice evaluator:

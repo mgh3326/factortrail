@@ -221,28 +221,37 @@ type AnnotationChannel struct {
 // line is read, so no false breakout of a drawn line is returned. It reads no
 // clock and no server state.
 func ChartAnnotations(market, symbol, tf string, cutoff time.Time, bars []chartseries.Bar) Annotations {
+	out, d, in := drawnAnnotations(market, symbol, tf, cutoff, bars)
+	if d != nil {
+		out.FalseBreakouts = annotationFalseBreakouts(detectFakeouts(d, in, 0))
+	}
+	return out
+}
+
+// drawnAnnotations is ChartAnnotations without the false breakouts, and the
+// chart they are detected on; d is nil when nothing is drawn.
+func drawnAnnotations(market, symbol, tf string, cutoff time.Time, bars []chartseries.Bar) (Annotations, *chartData, chartInput) {
 	out := Annotations{
 		Pivots: []AnnotationPivot{}, OrderBlocks: []AnnotationOrderBlock{}, FairValueGaps: []AnnotationGap{},
 		Patterns: []AnnotationPattern{}, FalseBreakouts: []AnnotationFalseBreakout{},
 	}
 	neighbours, window := annotationBars(market, tf, cutoff, bars)
 	if len(window) == 0 {
-		return out
+		return out, nil, chartInput{}
 	}
 	out.BarsUsed = len(window)
 	out.FirstBarTime, out.LastBarTime = annotationTime(window[0].At), annotationTime(window[len(window)-1].At)
 	v, in := annotationChart(market, symbol, tf, cutoff, neighbours, window)
 	d := v.Data
 	if d == nil {
-		return out
+		return out, nil, chartInput{}
 	}
 	out.Pivots = annotationPivots(d, cutoff)
 	out.OrderBlocks = annotationOrderBlocks(d)
 	out.FairValueGaps = annotationGaps(d)
 	out.Patterns = annotationPatterns(d)
-	out.FalseBreakouts = annotationFalseBreakouts(detectFakeouts(d, in, 0))
 	out.Channel = annotationChannel(d)
-	return out
+	return out, d, in
 }
 
 // annotationBars are the closed bars of the window as the chart reads them and

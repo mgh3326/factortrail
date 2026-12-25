@@ -209,7 +209,7 @@ func quizSourceStep(step time.Duration) time.Duration {
 // chart_bars_until's writers read them.
 func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, from, end time.Time) ([]jBar, quizRead) {
 	sourceStep := quizSourceStep(step)
-	answers, out := readQuizAnswers(ctx, src, series, sourceStep, from, end)
+	answers, out := readQuizAnswers(ctx, src, series, sourceStep, from, end, nil)
 	slots := make([]jBar, 0, int(end.Sub(from)/step))
 	for open := from; open.Before(end); open = open.Add(step) {
 		slots = append(slots, foldQuizSlot(open, step, sourceStep, answers))
@@ -217,10 +217,13 @@ func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Ser
 	return slots, out
 }
 
+// quizJudge may change the answers of one answered read by its fill report.
+type quizJudge func(map[time.Time]chartapi.Answer, chartapi.FillReport)
+
 // readQuizAnswers reads the sourceStep bars of [from, end), split by
 // chartapi.MaxSpan, and answers them by their opens. A bar of a failed read
-// carries the read's error.
-func readQuizAnswers(ctx context.Context, src chartapi.Source, series chartapi.Series, sourceStep time.Duration, from, end time.Time) (map[time.Time]chartapi.Answer, quizRead) {
+// carries the read's error. judge, when not nil, sees each answered read.
+func readQuizAnswers(ctx context.Context, src chartapi.Source, series chartapi.Series, sourceStep time.Duration, from, end time.Time, judge quizJudge) (map[time.Time]chartapi.Answer, quizRead) {
 	var (
 		mu      sync.Mutex
 		answers = map[time.Time]chartapi.Answer{}
@@ -228,9 +231,16 @@ func readQuizAnswers(ctx context.Context, src chartapi.Source, series chartapi.S
 		group   errgroup.Group
 	)
 	group.SetLimit(4)
+	span := chartapi.MaxSpan(series, sourceStep)
+	if span <= 0 { // no such bar is read, and the walk below would not move
+		for open := from; sourceStep > 0 && open.Before(end); open = open.Add(sourceStep) {
+			answers[open] = chartapi.Answer{Err: chartapi.ErrInvalid}
+		}
+		return answers, quizReadOf(chartapi.FillReport{}, chartapi.ErrInvalid)
+	}
 	// Newest first: what a slow read leaves out is the oldest history.
 	for hi := end; hi.After(from); {
-		lo := hi.Add(-chartapi.MaxSpan(series, sourceStep))
+		lo := hi.Add(-span)
 		if lo.Before(from) {
 			lo = from
 		}
@@ -245,6 +255,9 @@ func readQuizAnswers(ctx context.Context, src chartapi.Source, series chartapi.S
 					answers[open] = chartapi.Answer{Err: err}
 				}
 				return nil
+			}
+			if judge != nil {
+				judge(read, report)
 			}
 			for open, answer := range read {
 				answers[open] = answer

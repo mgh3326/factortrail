@@ -15,10 +15,11 @@ import (
 )
 
 // The structure layers of one quiz question (hk 10043): four short lists the
-// page draws over its chart, taken from ChartAnnotations on the board's own
-// window at the question's cutoff. Only the question's symbol, timeframe and
-// cutoff are used, and no bar at or after the cutoff is read, so the answer is
-// the same before and after the reveal and holds nothing of the answers.
+// page draws over its chart, taken from what ChartAnnotations draws on the
+// board's own window at the question's cutoff; of the false breakouts only the
+// newest bar's are detected (hk 10761). Only the question's symbol, timeframe
+// and cutoff are used, and no bar at or after the cutoff is read, so the answer
+// is the same before and after the reveal and holds nothing of the answers.
 
 // Why a reply holds no layer. An empty reason with empty lists means the bars
 // were read and there is nothing to draw.
@@ -98,14 +99,17 @@ func (s server) quizLayersFor(ctx context.Context, symbol, tf string, cutoffAt, 
 	if err != nil {
 		return without(quizLayersUnsupported)
 	}
-	ctx, cancel := context.WithTimeout(ctx, quizReadBudget)
+	readCtx, cancel := context.WithTimeout(ctx, quizReadBudget)
 	defer cancel()
 	market := r.Series.Venue
-	bars, reason := readQuizLayerBars(ctx, quizStored{s.quizBars}, r.Series, tf, r.step, r.Cutoff)
+	bars, reason := readQuizLayerBars(readCtx, quizStored{s.quizBars}, r.Series, tf, r.step, r.Cutoff)
 	if reason != "" {
 		return without(reason)
 	}
-	return quizLayersReply{Layers: quizLayersOf(ChartAnnotations(market, sym.Ticker, tf, r.Cutoff, bars), bars)}
+	found, d, in := drawnAnnotations(market, sym.Ticker, tf, r.Cutoff, bars)
+	// The request's context: the read budget is no limit on the walk.
+	found.FalseBreakouts = annotationFalseBreakouts(newestFakeouts(ctx, d, in))
+	return quizLayersReply{Layers: quizLayersOf(found, bars)}
 }
 
 // quizSlotFrom is the first slot of step that opens at or after t.
@@ -131,12 +135,17 @@ func quizLayerRange(market, tf string, step time.Duration, cutoff time.Time) (ma
 // readQuizLayerBars reads the bars ChartAnnotations takes, oldest first, or the
 // reason there is no layer. Slots before the first confirmed bar are a new
 // listing and are dropped. After it, a bar of the window that is not stored
-// refuses, and one of the margin is only left out. A read that failed refuses
-// wherever its bars are in the window, since it proves no new listing.
+// refuses, and one of the margin is only left out. A bar of the window that was
+// not read refuses wherever it is, since it proves no new listing: a read that
+// failed, or a direct read's incomplete bar when its fill failed.
 func readQuizLayerBars(ctx context.Context, src chartapi.Source, series chartapi.Series, tf string, step time.Duration, cutoff time.Time) ([]chartseries.Bar, string) {
 	market := series.Venue
 	from, window := quizLayerRange(market, tf, step, cutoff)
-	answers, read := readQuizAnswers(ctx, src, series, step, from, cutoff)
+	var judge quizJudge
+	if _, direct := chartapi.Direct(series, step); direct {
+		judge = quizUnfilled
+	}
+	answers, read := readQuizAnswers(ctx, src, series, step, from, cutoff, judge)
 	if read.unsupported {
 		return nil, quizLayersUnsupported
 	}
@@ -179,6 +188,22 @@ func readQuizLayerBars(ctx context.Context, src chartapi.Source, series chartapi
 		return nil, quizLayersNoBars
 	}
 	return bars, ""
+}
+
+// quizUnfilled marks the incomplete bars of a direct read whose fill failed as
+// not read: nothing stores those bars, so the API answers a failed fetch of
+// them as incomplete.
+func quizUnfilled(read map[time.Time]chartapi.Answer, report chartapi.FillReport) {
+	err := chartapi.DirectFillError(read, report)
+	if err == nil {
+		return
+	}
+	for open, answer := range read {
+		if answer.Outcome == chartapi.Incomplete {
+			answer.Err = err
+			read[open] = answer
+		}
+	}
 }
 
 func emptyQuizLayers() quizLayers {

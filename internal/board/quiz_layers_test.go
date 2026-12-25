@@ -27,6 +27,7 @@ type layerSource struct {
 	candles map[time.Time]layerCandle
 	status  map[time.Time]chartapi.Status // by slot open
 	fail    func(chartapi.Query) error
+	fill    chartapi.FillState
 	// past is how many slots after the asked range the source sends anyway.
 	past      int
 	pastShift int // added to the prices of those slots
@@ -64,7 +65,7 @@ func (f *layerSource) Bars(_ context.Context, q chartapi.Query) (chartapi.Respon
 	if q.Interval == chartapi.Interval1m {
 		each, volume = time.Minute, "1"
 	}
-	var out chartapi.Response
+	out := chartapi.Response{Fill: f.fill}
 	for at := q.From.UTC(); at.Before(q.To.Add(time.Duration(f.past) * f.step)); at = at.Add(each) {
 		slot, shift := at.Truncate(f.step), 0
 		if !at.Before(q.To) {
