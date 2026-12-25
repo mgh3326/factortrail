@@ -416,3 +416,61 @@ func TestQuizPriceUnit(t *testing.T) {
 		}
 	}
 }
+
+// Before the reveal the page holds the four structure chips, off, with the
+// layers URL, and the three rule cards, closed (hk 10755). A revealed question
+// and one without a chart hold none of them.
+func TestQuizQuestionPageStructureChipsAndRuleCards(t *testing.T) {
+	const url = `data-chart-url="/quiz/9/chart?revealed=0" data-layers-url="/quiz/9/layers?revealed=0">`
+	marks := []string{`data-layers-url`, `class="quiz-layers"`, `quiz-layer-status`, `<details class="quiz-rules"`, `그리는 기준`}
+	body := quizPageBody(t, quizAllKinds(), &quizBarSource{})
+	// In order: the chips between the chart and the tapped bar's values, the
+	// cards after the chart's foot and before the answers.
+	rest := body
+	for _, want := range []string{
+		url,
+		`<div class="quiz-chart-stage">`,
+		`<div class="quiz-layers" role="group" aria-label="차트에 겹쳐 볼 기준">`,
+		`data-layer="structure" aria-pressed="false">구조</button>`,
+		`data-layer="neckline" aria-pressed="false">넥라인</button>`,
+		`data-layer="ob" aria-pressed="false">오더 블록</button>`,
+		`data-layer="confirm" aria-pressed="false">확인선</button>`,
+		`role="status" hidden></p>`,
+		`<div class="quiz-bar-info" hidden>`,
+		`<div class="quiz-chart-foot">`,
+		`<details class="quiz-rules">`,
+		`<summary>그리는 기준 · 규칙 카드 3장</summary>`,
+		`<h2>거짓 돌파</h2><p>꼬리가 직전 저점 아래로 내려갔지만 종가는 저점 위로 마감한 봉을 표시합니다.</p>`,
+		`<h2>손익비 R</h2><p>위험 = |진입가 − 손절가|, 보상 = |1차 목표 − 진입가|. R = 보상 ÷ 위험. 1단위 가격 기준, 수수료 제외.</p>`,
+		`<h2>2차 목표 R</h2><p>2차 목표까지의 R도 같은 위험으로 나눠 적습니다. 2차 목표는 1차 목표보다 더 멀어야 합니다.</p>`,
+		`</details>`,
+		`<div class="quiz-side">`,
+	} {
+		_, after, ok := strings.Cut(rest, want)
+		if !ok {
+			t.Fatalf("unrevealed page lacks %q in its place", want)
+		}
+		rest = after
+	}
+	if n := strings.Count(body, `class="quiz-layer"`); n != 4 {
+		t.Errorf("chips = %d", n)
+	}
+	unserved := quizAllKinds()
+	unserved.Question.Symbol = "NASDAQ:TSLA"
+	for name, c := range map[string]struct {
+		body, has string
+	}{
+		"revealed":                 {quizPageBody(t, revealed(quizAllKinds()), &quizBarSource{}), `data-chart-url="/quiz/9/chart?revealed=1">`},
+		"no chart source":          {quizPageBody(t, quizAllKinds(), nil), quizChartNoSource},
+		"symbol the chart refuses": {quizPageBody(t, unserved, &quizBarSource{}), quizChartUnserved},
+	} {
+		if !strings.Contains(c.body, c.has) {
+			t.Errorf("%s: page lacks %q, so it is not that state", name, c.has)
+		}
+		for _, mark := range marks {
+			if strings.Contains(c.body, mark) {
+				t.Errorf("%s: page holds %q", name, mark)
+			}
+		}
+	}
+}

@@ -67,13 +67,13 @@ function server() {
   const requests = [];
   let open = 0;
   let most = 0;
-  const fetch = (url) => {
+  const fetch = (url, options) => {
     const promise = held();
     open++;
     most = Math.max(most, open);
     const settle = (good, value) => { open--; promise.settle(good, value); };
     requests.push({
-      url, fill: url.endsWith("&fill=1"),
+      url, fill: url.endsWith("&fill=1"), signal: options?.signal,
       answer: (body) => settle(true, response(body)),
       status: (code) => settle(true, response({}, code)),
       redirect: () => settle(true, {...response({}), redirected: true}),
@@ -115,7 +115,7 @@ function fakeClock() {
 
 // run starts the quiz chart with a fake chart library and page. Without a net
 // the stored read answers data at once.
-function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p, net, hidden = false, deferred = false, isRevealed = false} = {}) {
+function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x, y = (p) => 400 - 2 * p, net, hidden = false, deferred = false, isRevealed = false, layers} = {}) {
   // Deferred, a set range applies at the next frame, as the library's does.
   const frames = [];
   const atFrame = (fn) => (deferred ? frames.push(fn) : fn());
@@ -186,14 +186,22 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
     ".quiz-chart-loading": loading, ".quiz-chart-retry": retry, ".quiz-chart-short": short,
     ".quiz-chart-note-list": noteList, ".quiz-chart-notes": notesArea,
   };
+  // The chips and their status line are on the page when a test gives the
+  // layers a server.
+  const chips = (layers ? CHIPS : []).map(([name, label]) => element("chip " + name, {
+    dataset: {layer: name}, textContent: label, disabled: false, pressed: "false",
+    setAttribute(_, value) { this.pressed = value; },
+  }));
+  const layerStatus = {textContent: "", hidden: true};
+  if (layers) elements[".quiz-layer-status"] = layerStatus;
   const root = {
-    dataset: {chartUrl: "/quiz/9/chart?revealed=0", ...(isRevealed ? {revealed: ""} : {})},
+    dataset: {chartUrl: "/quiz/9/chart?revealed=0", ...(layers ? {layersUrl: LAYERS_URL} : {}), ...(isRevealed ? {revealed: ""} : {})},
     querySelector: (sel) => elements[sel] ?? null,
-    querySelectorAll: (sel) => (sel === ".quiz-card" ? cards : sel === ".quiz-focus-item" ? buttons : []),
+    querySelectorAll: (sel) => (sel === ".quiz-card" ? cards : sel === ".quiz-focus-item" ? buttons : sel === ".quiz-layer" ? chips : []),
   };
   const events = {};
   const listen = (where) => (type, fn) => { bound.push(where + " " + type); events[type] = fn; };
-  const window = {LightweightCharts, matchMedia: () => ({matches: phone}), addEventListener: listen("window"), requestAnimationFrame: atFrame,
+  const window = {LightweightCharts, AbortController, matchMedia: () => ({matches: phone}), addEventListener: listen("window"), requestAnimationFrame: atFrame,
     ResizeObserver: class { observe() { bound.push("holder resize"); } }};
   const clock = fakeClock();
   const document = {
@@ -204,9 +212,10 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
       return tag;
     },
   };
+  const chartFetch = net?.fetch ?? (() => resolved(response(reply(data))));
   runInNewContext(script, {
     window, document, ResizeObserver: window.ResizeObserver,
-    fetch: net?.fetch ?? (() => resolved(response(reply(data)))),
+    fetch: (url, options) => (url === LAYERS_URL ? layers.fetch(url, options) : chartFetch(url, options)),
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     getComputedStyle: () => ({getPropertyValue: () => ""}),
   });
@@ -220,7 +229,15 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
   const frame = () => { for (const fn of frames.splice(0)) fn(); };
   const show = (shown) => { document.hidden = !shown; events.visibilitychange(); };
   const notes = () => noteList.children.map((p) => p.textContent);
-  return {made, cards, buttons, list, listeners, tap, pressed, axis, earlier, quiz: window.quizChart,
+  // press presses chips as a browser does: a disabled button takes no click.
+  const press = (...names) => {
+    for (const name of names) {
+      const chip = chips.find((c) => c.dataset.layer === name);
+      if (!chip.disabled) chip.click();
+    }
+  };
+  const on = () => chips.filter((chip) => chip.pressed === "true").map((chip) => chip.dataset.layer);
+  return {chips, layerStatus, press, on, barInfo, made, cards, buttons, list, listeners, tap, pressed, axis, earlier, quiz: window.quizChart,
     root, bound, clock, events, show, frame, mark, barValues, loading, retry, refill, short, shortText, notes, notesArea};
 }
 
@@ -1444,4 +1461,312 @@ test("a focus range keeps two context bars and clips at the cutoff", () => {
   const page = run({tf: "1h", bars: bars(10), items});
   page.buttons[0].click();
   assert.deepEqual({...page.made.range}, {from: 4, to: 9});
+});
+
+const LAYERS_URL = "/quiz/9/layers?revealed=0";
+const CHIPS = [["structure", "구조"], ["neckline", "넥라인"], ["ob", "오더 블록"], ["confirm", "확인선"]];
+const UNREAD = "기준을 읽지 못했습니다. 칩을 다시 누르면 새로 요청합니다.";
+
+// lists is an answer of GET /quiz/{id}/layers. On the fake chart its structure
+// line is at y 200 from x 40, the neckline at 220 from 60, the box 140 to 160
+// from 80 and the confirm line at 100.
+const lists = (more = {}, reason = "") => ({reason, layers: {
+  structure: [{label: "직전 고점", price: "100", t: 2 * HOUR}],
+  neckline: [{label: "넥라인", price: "90", t: 3 * HOUR}],
+  ob: [{label: "오더 블록", side: "bull", top: "130", bottom: "120", t: 4 * HOUR}],
+  confirm: [{label: "확인선", price: "150"}],
+  ...more,
+}});
+const none = (reason) => lists({structure: [], neckline: [], ob: [], confirm: []}, reason);
+const plain = {tf: "1h", bars: bars(10)};
+
+// layered is a drawn chart with the chips, and the layers' server.
+function layered(data = plain, more = {}) {
+  const layers = server();
+  return {layers, page: run(data, {layers, ...more})};
+}
+// drawn turns every chip on and answers with body.
+function drawn(body, data, more) {
+  const test = layered(data, more);
+  test.page.press(...CHIPS.map(([name]) => name));
+  test.layers.last().answer(body);
+  return test;
+}
+
+// strokes is every stroked line and box: colour, dash and where.
+function strokes(ops) {
+  let dash = "";
+  let from;
+  let to;
+  const out = [];
+  for (const o of ops) {
+    if (o.op === "setLineDash") dash = [...o.args[0]].join(" ");
+    if (o.op === "moveTo") from = o.args;
+    if (o.op === "lineTo") to = o.args;
+    if (o.op === "stroke") out.push([o.strokeStyle, dash, ...from, ...to].join());
+    if (o.op === "strokeRect") out.push([o.strokeStyle, dash, "box", ...o.args].join());
+  }
+  return out;
+}
+// tags is each tag's white ground with the text written on it.
+const tags = (ops) => ops.flatMap((o, i) => {
+  if (o.op !== "fillRect" || o.fillStyle !== "#fff") return [];
+  const text = ops[i + 1];
+  const [left, top, width, height] = o.args;
+  return [{left, top, width, height, text: text.args[0], color: text.fillStyle, font: text.font}];
+});
+const apart = (all) => all.every((a, i) => all.slice(i + 1).every((b) =>
+  a.left + a.width <= b.left || b.left + b.width <= a.left || a.top + a.height <= b.top || b.top + b.height <= a.top));
+
+const STRUCTURE = "#4C5866,2 3,40,200,300,200";
+const NECKLINE = "#7B4BC4,6 3,60,220,300,220";
+const BLOCK = "#7B4BC4,3 2,box,80,140,220,20";
+const CONFIRM = "#8A5A00,5 3,0,100,300,100";
+
+test("the layers are asked for once, by the first chip turned on", () => {
+  const {layers, page} = layered();
+  assert.equal(layers.requests.length, 0, "a request on load");
+  page.press("structure", "neckline");
+  assert.equal(layers.requests.length, 1);
+  assert.equal(layers.last().url, LAYERS_URL);
+  assert.deepEqual(page.on(), ["structure", "neckline"]);
+  assert.equal(page.layerStatus.textContent, "기준을 계산하는 중입니다.");
+  assert.equal(page.layerStatus.hidden, false);
+  assert.deepEqual(strokes(paint(page.made)), []);
+  // While it runs a chip only changes its state.
+  page.press("neckline");
+  assert.deepEqual(page.on(), ["structure"]);
+  assert.equal(page.layerStatus.textContent, "기준을 계산하는 중입니다.");
+  const redraws = page.made.redraws;
+  layers.last().answer(lists());
+  assert.ok(page.made.redraws > redraws, "the answer asks for no redraw");
+  assert.equal(page.layerStatus.hidden, true);
+  assert.equal(page.layerStatus.textContent, "");
+  assert.deepEqual(strokes(paint(page.made)), [STRUCTURE]);
+  for (const [name, line] of [["neckline", NECKLINE], ["ob", BLOCK], ["confirm", CONFIRM]]) {
+    page.press(name);
+    assert.deepEqual(strokes(paint(page.made)), [STRUCTURE, line], name + " on");
+    const before = page.made.redraws;
+    page.press(name);
+    assert.ok(page.made.redraws > before, name + " off asks for no redraw");
+    assert.deepEqual(strokes(paint(page.made)), [STRUCTURE], name + " off");
+  }
+  page.press("structure");
+  assert.deepEqual(paint(page.made).filter((o) => o.op !== "setLineDash"), []);
+  page.press("structure");
+  assert.deepEqual(strokes(paint(page.made)), [STRUCTURE]);
+  assert.equal(layers.requests.length, 1, "a request after the answer");
+});
+
+test("an answer without a layer says why, and only some are asked again", () => {
+  const shaped = lists();
+  const cases = [
+    ["unsupported", (r) => r.answer(none("unsupported")), "이 봉 간격이나 종목은 기준을 그리지 않습니다.", true],
+    ["missing_bars", (r) => r.answer(none("missing_bars")), "빠진 봉이 있어 기준을 그리지 않았습니다.", false],
+    ["unread", (r) => r.answer(none("unread")), UNREAD, false],
+    ["no_bars", (r) => r.answer(none("no_bars")), "기준을 계산할 봉이 없습니다.", true],
+    ["network error", (r) => r.fail(), UNREAD, false],
+    ["503", (r) => r.status(503), UNREAD, false],
+    ["409", (r) => r.status(409), UNREAD, false],
+    ["redirect", (r) => r.redirect(), UNREAD, false],
+    ["not JSON", (r) => r.nonJSON(), UNREAD, false],
+    ...Object.entries({
+      "empty object": {},
+      "null": null,
+      "no reason": {layers: shaped.layers},
+      "unknown reason": {...shaped, reason: "later"},
+      "inherited reason": {...shaped, reason: "toString"},
+      "no layers": {reason: ""},
+      "a list missing": {reason: "", layers: {...shaped.layers, ob: undefined}},
+      "a null list": lists({confirm: null}),
+      "a null item": lists({structure: [null]}),
+      "no price": lists({structure: [{label: "직전 고점", t: HOUR}]}),
+      "no time": lists({neckline: [{label: "넥라인", price: "90"}]}),
+      "a word as a price": lists({confirm: [{label: "확인선", price: "none"}]}),
+      "a box without a bottom": lists({ob: [{label: "오더 블록", top: "1", t: HOUR}]}),
+      "no label": lists({confirm: [{price: "150"}]}),
+    }).map(([name, body]) => ["shape: " + name, (r) => r.answer(body), UNREAD, false]),
+  ];
+  for (const [name, answer, line, gone] of cases) {
+    const {layers, page} = layered();
+    page.press("structure", "neckline");
+    answer(layers.last());
+    assert.equal(page.layerStatus.textContent, line, name);
+    assert.equal(page.layerStatus.hidden, false, name);
+    assert.deepEqual(page.on(), [], name);
+    assert.deepEqual(page.chips.map((chip) => chip.disabled), [gone, gone, gone, gone], name);
+    assert.deepEqual(strokes(paint(page.made)), [], name);
+    page.press("structure");
+    assert.equal(layers.requests.length, gone ? 1 : 2, name + ": requests after another press");
+    if (gone) {
+      assert.deepEqual(page.on(), [], name);
+      assert.equal(page.layerStatus.textContent, line, name);
+      continue;
+    }
+    assert.equal(page.layerStatus.textContent, "기준을 계산하는 중입니다.", name);
+    layers.last().answer(lists());
+    assert.equal(page.layerStatus.hidden, true, name + " then a good answer");
+    assert.deepEqual(strokes(paint(page.made)), [STRUCTURE], name);
+  }
+});
+
+test("chips that are on and have nothing are named in chip order", () => {
+  const {layers, page} = layered();
+  // Pressed out of chip order.
+  page.press("ob", "neckline", "structure");
+  layers.last().answer(lists({neckline: [], ob: []}));
+  assert.equal(page.layerStatus.textContent, "넥라인, 오더 블록: 지금 그릴 것이 없습니다.");
+  assert.deepEqual(page.on(), ["structure", "neckline", "ob"]);
+  page.press("ob");
+  assert.equal(page.layerStatus.textContent, "넥라인: 지금 그릴 것이 없습니다.");
+  page.press("neckline");
+  assert.equal(page.layerStatus.hidden, true);
+  page.press("neckline");
+  assert.equal(page.layerStatus.textContent, "넥라인: 지금 그릴 것이 없습니다.");
+  assert.equal(layers.requests.length, 1);
+});
+
+test("leaving the page drops the request, and the restored page asks again", () => {
+  const {layers, page} = layered();
+  page.press("structure");
+  page.events.pagehide();
+  assert.equal(layers.last().signal.aborted, true);
+  assert.deepEqual(page.on(), []);
+  assert.equal(page.layerStatus.hidden, true);
+  page.events.pageshow();
+  layers.last().fail(); // the dropped request ends late
+  assert.equal(page.layerStatus.hidden, true);
+  page.press("structure");
+  assert.equal(layers.requests.length, 2);
+  layers.last().answer(lists());
+  assert.deepEqual(strokes(paint(page.made)), [STRUCTURE]);
+  // An answer that has arrived is kept.
+  page.events.pagehide();
+  page.events.pageshow();
+  assert.deepEqual(page.on(), ["structure"]);
+  assert.deepEqual(strokes(paint(page.made)), [STRUCTURE]);
+});
+
+test("layer lines start at their bar, the confirm line spans the pane and the box lies between its prices", () => {
+  const {page} = drawn(lists());
+  const ops = paint(page.made);
+  assert.deepEqual(strokes(ops), [STRUCTURE, NECKLINE, BLOCK, CONFIRM]);
+  assert.deepEqual(rects(ops, "rgba(123,75,196,").map((o) => [o.args.join(), o.fillStyle]),
+    [["80,140,220,20", "rgba(123,75,196,0.08)"]]);
+  assert.deepEqual(tags(ops).map((t) => [t.text, t.color, t.left, t.top, t.height]), [
+    ["직전 고점", "#4C5866", 40, 193, 14], ["넥라인", "#7B4BC4", 60, 213, 14],
+    ["오더 블록", "#7B4BC4", 80, 140, 14], ["확인선", "#8A5A00", 0, 93, 14],
+  ]);
+  assert.ok(tags(ops).every((t) => parseFloat(t.font) >= 11), "tag text under 11px");
+  assert.equal(page.axis.children.length, 0, "a layer takes an axis label");
+});
+
+test("a line from before the first loaded bar starts at the left edge", () => {
+  const early = drawn(lists({
+    structure: [{label: "저점", price: "100", t: -5 * HOUR}],
+    neckline: [],
+    ob: [{label: "오더 블록", top: "130", bottom: "120", t: -HOUR}],
+    confirm: [],
+  }));
+  assert.deepEqual(strokes(paint(early.page.made)), ["#4C5866,2 3,0,200,300,200", "#7B4BC4,3 2,box,0,140,300,20"]);
+  // Panned past its bar, a line still spans the pane and its tag stays in it.
+  const {page} = drawn(lists({neckline: [], ob: [], confirm: []}));
+  page.made.offset = -100;
+  const ops = paint(page.made);
+  assert.deepEqual(strokes(ops), ["#4C5866,2 3,-60,200,300,200"]);
+  assert.deepEqual(tags(ops).map((t) => t.left), [0]);
+  // Panned so that the bar is right of the pane, nothing of it is drawn.
+  page.made.offset = 400;
+  assert.deepEqual(strokes(paint(page.made)), []);
+});
+
+test("a price outside the pane is not drawn and gets no edge arrow", () => {
+  const {page} = drawn(lists({
+    structure: [{label: "직전 고점", price: "500", t: 2 * HOUR}, {label: "저점", price: "-10", t: 2 * HOUR}],
+    neckline: [{label: "넥라인", price: "201", t: 3 * HOUR}],
+    ob: [{label: "위", top: "400", bottom: "300", t: HOUR}, {label: "아래", top: "-20", bottom: "-30", t: HOUR}],
+    confirm: [{label: "확인선", price: "500"}],
+  }));
+  const ops = paint(page.made);
+  assert.deepEqual(strokes(ops), []);
+  assert.deepEqual(ops.filter((o) => o.op === "fillText" || o.op === "fillRect"), []);
+  assert.equal(page.axis.children.length, 0);
+  // A box with one price in the pane shows that part, with its tag inside.
+  const half = drawn(lists({structure: [], neckline: [], ob: [{label: "오더 블록", top: "500", bottom: "120", t: HOUR}], confirm: []}));
+  const shown = paint(half.page.made);
+  assert.deepEqual(strokes(shown), ["#7B4BC4,3 2,box,20,-600,280,760"]);
+  assert.deepEqual(tags(shown).map((t) => t.top), [0]);
+});
+
+test("tags never overlap: a later one moves up or down, or is left out", () => {
+  const same = (label, n) => Array.from({length: n}, () => ({label, price: "190", t: 2 * HOUR}));
+  const crowded = {
+    structure: same("직전 고점", 2), neckline: same("넥라인", 2),
+    ob: Array.from({length: 3}, () => ({label: "오더 블록", top: "190", bottom: "180", t: 2 * HOUR})),
+    confirm: [{label: "확인선", price: "190"}],
+  };
+  const measure = (text) => text.length * 10;
+  const tall = paint(drawn(lists(crowded)).page.made, {measure});
+  assert.equal(strokes(tall).length, 8);
+  assert.ok(apart(tags(tall)), JSON.stringify(tags(tall)));
+  assert.ok(new Set(tags(tall).map((t) => t.top)).size > 1, "no tag moved");
+  assert.ok(tags(tall).every((t) => t.top >= 0 && t.top + t.height <= 400 && t.left >= 0 && t.left + t.width <= 300));
+  // A pane 50 px high holds few of them; every line is still drawn.
+  const low = paint(drawn(lists(crowded), plain, {height: 70}).page.made, {measure});
+  assert.equal(strokes(low).length, 8);
+  assert.ok(tags(low).length > 0 && tags(low).length < tags(tall).length, String(tags(low).length));
+  assert.ok(apart(tags(low)), JSON.stringify(tags(low)));
+  assert.ok(tags(low).every((t) => t.top >= 0 && t.top + t.height <= 50), JSON.stringify(tags(low)));
+  // At the right edge a tag stays inside the pane.
+  const edge = paint(drawn(lists({structure: [{label: "직전 고점", price: "100", t: 9 * HOUR}]})).page.made, {measure: (text) => text.length * 30});
+  assert.deepEqual(tags(edge).filter((t) => t.text === "직전 고점").map((t) => t.left + t.width), [300]);
+});
+
+test("the layers lie under the answer lines, the picked bars and the cutoff", () => {
+  const {page} = drawn(lists(), {...plain, cutoff_t: 8 * HOUR});
+  page.root.quizLivePlan = {entry: "105"};
+  page.root.quizMarks = [{n: 1, item: 1, shape: "bar", t: 6 * HOUR, marked: true}];
+  const ops = paint(page.made);
+  const colors = ["#4C5866", "#7B4BC4", "#8A5A00"];
+  const lastLayer = ops.findLastIndex((o) => colors.includes(o.fillStyle) || colors.includes(o.strokeStyle) && o.op.startsWith("stroke"));
+  const at = (find) => {
+    const i = ops.findIndex(find);
+    assert.ok(i >= 0, "not drawn");
+    return i;
+  };
+  assert.ok(lastLayer < at((o) => o.op === "moveTo" && o.args.join() === "0,190"), "the answer line");
+  assert.ok(lastLayer < at((o) => o.op === "fillText" && o.args[0] === "1"), "the picked bar");
+  assert.ok(lastLayer < at((o) => o.op === "fillText" && o.args[0] === "문제 시점"), "the cutoff");
+});
+
+test("the layers change neither the view, the digits nor a tap", () => {
+  const data = {...plain, items: [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["96.5"]}}]};
+  const long = "100.123456";
+  const {layers, page} = layered(data);
+  page.root.quizBarAction = () => "이 봉 표시";
+  const state = () => {
+    paint(page.made);
+    return JSON.stringify({
+      range: page.made.range, draws: page.made.draws, charts: page.made.charts,
+      minMove: page.made.series.priceFormat.minMove, price: page.made.series.priceFormat.formatter(100.123456),
+      scale: page.made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 90, maxValue: 110}})),
+      axis: page.axis.children.map((tag) => tag.textContent),
+    });
+  };
+  const tapped = () => {
+    page.tap(40, 200); // on the structure line, over the third bar
+    const out = JSON.stringify([page.barValues.textContent, page.barInfo.hidden, page.mark.hidden, page.mark.textContent, page.pressed()]);
+    page.barValues.textContent = "";
+    return out;
+  };
+  const off = [state(), tapped()];
+  page.press(...CHIPS.map(([name]) => name));
+  layers.last().answer(lists({
+    structure: [{label: "직전 고점", price: long, t: 2 * HOUR}, {label: "저점", price: "1", t: HOUR}],
+    confirm: [{label: "확인선", price: "158500000"}],
+  }));
+  assert.equal(page.on().length, 4);
+  assert.deepEqual([state(), tapped()], off);
+  page.press(...CHIPS.map(([name]) => name));
+  assert.deepEqual([state(), tapped()], off);
 });

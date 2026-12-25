@@ -109,15 +109,31 @@ body.quiz-page {
 }
 .quiz-chart-state > * { pointer-events: auto; }
 .quiz-page .quiz-chart-loading { margin: 0; color: var(--ink2); }
-@media (scripting: none) { .quiz-page .quiz-chart-loading { display: none; } }
+@media (scripting: none) { .quiz-page .quiz-chart-loading, .quiz-page .quiz-layers { display: none; } }
 .quiz-chart-foot { display: flex; flex-direction: column; gap: 4px; height: 66px; overflow-y: auto; }
 .quiz-chart-foot > * { flex: none; }
 .quiz-chart-short { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
 .quiz-page .quiz-chart-foot p { margin: 0; }
 .quiz-page .chart-attribution a { color: var(--ink2); }
 
+/* The structure chips under the chart, and the rule cards (hk 10755). A chip
+   that is on is bold with a filled dot, not only another colour. */
+.quiz-layers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 6px 0 4px; }
+.quiz-page .quiz-layer {
+  display: flex; align-items: center; justify-content: center; gap: 5px; height: 44px; min-width: 0; padding: 0 2px;
+  font-size: 13px; font-weight: 500; color: var(--ink2); background: var(--surface2); border-radius: 12px; white-space: nowrap;
+}
+.quiz-layer::before { content: ""; flex: none; width: 8px; height: 8px; border: 1.5px solid currentColor; border-radius: 50%; }
+.quiz-page .quiz-layer[aria-pressed="true"] { font-weight: 700; color: var(--teal); background: var(--teal-tint); border-color: var(--teal); }
+.quiz-layer[aria-pressed="true"]::before { background: currentColor; }
+.quiz-page .quiz-layer:disabled { opacity: .5; }
+.quiz-page .quiz-layer-status { margin: 4px 0 0; }
+.quiz-rule { margin-bottom: 8px; padding: 6px 8px 8px; background: var(--surface2); border: 1px solid var(--line); border-radius: 10px; }
+.quiz-page .quiz-rule h2 { margin: 0; font-size: 14px; font-weight: 700; }
+.quiz-page .quiz-rule p { margin: 2px 0 0; font-size: 14px; color: var(--ink2); overflow-wrap: anywhere; }
+
 /* The item card: step cells, one item and the saved line. */
-.quiz-items, .quiz-banner, .quiz-item, .quiz-rating {
+.quiz-items, .quiz-banner, .quiz-item, .quiz-rating, .quiz-rules {
   min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
 }
 .quiz-items { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; }
@@ -227,8 +243,8 @@ body.quiz-page {
 .quiz-page .quiz-cards.has-selection .quiz-card:not([aria-pressed="true"]) { opacity: 1; }
 .quiz-page .quiz-card-number { background: var(--ink); color: #fff; }
 .quiz-card-bar { color: var(--ink2); font-variant-numeric: tabular-nums; }
-.quiz-rating { padding: 0 12px; }
-.quiz-rating summary { min-height: 44px; line-height: 44px; font-size: 15px; font-weight: 700; cursor: pointer; }
+.quiz-rating, .quiz-rules { padding: 0 12px; }
+.quiz-rating summary, .quiz-rules summary { min-height: 44px; line-height: 44px; font-size: 15px; font-weight: 700; cursor: pointer; }
 .quiz-rating form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 0 12px; }
 .quiz-page .quiz-rating label { display: flex; flex-direction: column; justify-content: flex-end; gap: 3px; min-width: 0; font-size: 14px; font-weight: 600; color: var(--ink2); }
 .quiz-rating .quiz-note, .quiz-rating button { grid-column: 1 / -1; }
@@ -299,6 +315,9 @@ body.quiz-page {
   .quiz-price-focus .quiz-prompt,
   .quiz-price-focus .quiz-line,
   .quiz-price-focus .quiz-bar-info,
+  .quiz-price-focus .quiz-layers,
+  .quiz-price-focus .quiz-layer-status,
+  .quiz-price-focus .quiz-rules,
   .quiz-price-focus .quiz-bar { display: none; }
   .quiz-page.quiz-price-focus .quiz-answer input { scroll-margin-top: 190px; }
 }
