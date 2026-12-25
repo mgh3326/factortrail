@@ -166,6 +166,9 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_structure_until", func(s *gmcp.Server, _ Retro) {
 				registerChartStructureUntil(s, bars, o.Klines, o.Chart, o.StoredChart, o.upbit)
 			}},
+			tool{"chart_annotations", func(s *gmcp.Server, _ Retro) {
+				registerChartAnnotations(s, bars, o.Klines, o.Chart, o.StoredChart, o.upbit)
+			}},
 		)
 	}
 	if o.TradePlans != nil {
@@ -232,7 +235,7 @@ func NewHandler(o Options) (http.Handler, error) {
 	if o.Quiz != nil {
 		writerTools := slices.DeleteFunc(slices.Clone(tools), func(t tool) bool {
 			switch t.name {
-			case "quiz_archive", "quiz_question_save", "quiz_request_create", "quiz_request_list", "chart_bars_until", "chart_structure_until":
+			case "quiz_archive", "quiz_question_save", "quiz_request_create", "quiz_request_list", "chart_bars_until", "chart_structure_until", "chart_annotations":
 				return false
 			default:
 				return true

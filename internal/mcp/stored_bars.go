@@ -53,7 +53,7 @@ func parseChartUntilSymbol(value string) (chartSymbol, error) {
 	return chartSymbol{}, toolErr(codeUnsupportedSymbol, chartUntilSymbols)
 }
 
-func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSymbol, market, venue, tf string, cutoff time.Time, count int) ([]chartBarOut, int, error) {
+func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSymbol, market, venue, tf string, since, cutoff time.Time, count int) ([]chartBarOut, int, error) {
 	if stored == nil {
 		return nil, 0, toolErr(codeNotConfigured, "the stored stock chart reader is not configured")
 	}
@@ -88,7 +88,7 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 		for i := len(result.Bars) - 1; i >= 0 && len(bars) < count; i-- {
 			b := result.Bars[i]
 			if b.Venue != venue || b.Segment != segment || b.At.Before(from) || !b.At.Before(until) ||
-				!b.End.After(b.At) || b.End.After(cutoff) {
+				b.At.Before(since) || !b.End.After(b.At) || b.End.After(cutoff) {
 				continue
 			}
 			if !b.Complete {
@@ -96,7 +96,7 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 				continue
 			}
 			bars = append(bars, chartBarOut{OpenAt: b.At.UTC(), CloseAt: b.End.UTC(),
-				Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume})
+				Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume, endsSeries: b.EndsSeries})
 		}
 		if len(bars) == before {
 			empty++
@@ -104,6 +104,9 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 			empty = 0
 		}
 		until = from
+		if !until.After(since) {
+			break
+		}
 	}
 	if len(bars) == 0 {
 		return nil, skipped, fmt.Errorf("%w for %s:%s (%s) at or before cutoff", errNoStoredBars, sym.Exchange, sym.Ticker, tf)

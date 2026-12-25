@@ -610,3 +610,29 @@ func TestWindowFillReportsTheFill(t *testing.T) {
 		})
 	}
 }
+
+// An incomplete bucket before since is outside the window the caller asked for,
+// so it is neither read nor counted.
+func TestWalkSinceReadsNothingBeforeSince(t *testing.T) {
+	m := map[time.Time]BarStatus{}
+	for i := 0; i < 5*60; i++ {
+		t := hour0.Add(time.Duration(i) * time.Minute)
+		if i == 60+10 {
+			m[t] = status(t, StatusNotCollected)
+		} else {
+			m[t] = confirmed(t, "1", "2", "0.5", "1.5", "1")
+		}
+	}
+	cutoff, since := hour0.Add(5*time.Hour), hour0.Add(2*time.Hour)
+	src := &fakeSource{statuses: m}
+	bars, unknown, err := WalkSince(context.Background(), src, minuteSeries, time.Hour, since, cutoff, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bars) != 3 || !bars[0].OpenAt.Equal(since) || unknown != 0 {
+		t.Fatalf("bars = %+v, unknown = %d", bars, unknown)
+	}
+	if len(src.queries) != 1 {
+		t.Errorf("the walk read %d windows, want the one that reaches since", len(src.queries))
+	}
+}
