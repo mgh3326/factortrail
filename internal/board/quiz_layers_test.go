@@ -339,6 +339,27 @@ func TestQuizLayersHoldTheChartsPrices(t *testing.T) {
 	}
 }
 
+// The chart lists patterns by their anchors, so the last formed need not come
+// first there.
+func TestQuizLayersTakeTheNecklinesFormedLast(t *testing.T) {
+	open := func(n int) time.Time { return quizCutoff.Add(-time.Duration(n) * time.Hour) }
+	var bars []chartseries.Bar
+	for n := 10; n > 0; n-- {
+		bars = append(bars, chartseries.Bar{Row: chartseries.Row{At: open(n)}, End: open(n - 1)})
+	}
+	formed := func(price string, at time.Time) AnnotationPattern {
+		return AnnotationPattern{Neckline: price, FormedAt: annotationTime(at)}
+	}
+	got := quizLayersOf(Annotations{Patterns: []AnnotationPattern{
+		formed("1", open(6)), formed("2", quizCutoff), formed("3", open(2)),
+	}}, bars).Neckline
+	// The one the last bar's close formed is named by that bar, not the cutoff.
+	want := []quizLevelLayer{{"넥라인", "2", open(1).Unix()}, {"넥라인", "3", open(3).Unix()}}
+	if !slices.Equal(got, want) {
+		t.Errorf("neckline = %+v, want %+v", got, want)
+	}
+}
+
 // seamSource is an up flag (the chart_annotations tool fixture) with a bar that
 // tests its boundary after the breakout, placed so that the slot without a
 // trade, inside the flag, ends one day's read and the next bar starts another.
