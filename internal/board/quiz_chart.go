@@ -209,6 +209,18 @@ func quizSourceStep(step time.Duration) time.Duration {
 // chart_bars_until's writers read them.
 func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, from, end time.Time) ([]jBar, quizRead) {
 	sourceStep := quizSourceStep(step)
+	answers, out := readQuizAnswers(ctx, src, series, sourceStep, from, end)
+	slots := make([]jBar, 0, int(end.Sub(from)/step))
+	for open := from; open.Before(end); open = open.Add(step) {
+		slots = append(slots, foldQuizSlot(open, step, sourceStep, answers))
+	}
+	return slots, out
+}
+
+// readQuizAnswers reads the sourceStep bars of [from, end), split by
+// chartapi.MaxSpan, and answers them by their opens. A bar of a failed read
+// carries the read's error.
+func readQuizAnswers(ctx context.Context, src chartapi.Source, series chartapi.Series, sourceStep time.Duration, from, end time.Time) (map[time.Time]chartapi.Answer, quizRead) {
 	var (
 		mu      sync.Mutex
 		answers = map[time.Time]chartapi.Answer{}
@@ -242,11 +254,7 @@ func readQuizSlots(ctx context.Context, src chartapi.Source, series chartapi.Ser
 		hi = lo
 	}
 	_ = group.Wait()
-	slots := make([]jBar, 0, int(end.Sub(from)/step))
-	for open := from; open.Before(end); open = open.Add(step) {
-		slots = append(slots, foldQuizSlot(open, step, sourceStep, answers))
-	}
-	return slots, out
+	return answers, out
 }
 
 // foldQuizSlot is the bar of [open, open+step). It is unknown when a part is

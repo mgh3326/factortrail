@@ -56,6 +56,7 @@ func (s server) quizRoutes(mux *http.ServeMux) {
 	route("GET /quiz/writers", "quiz.writers", s.quizWriters)
 	route("GET /quiz/{id}", "quiz.detail", s.quizDetail)
 	route("GET /quiz/{id}/chart", "quiz.chart", s.quizChartData)
+	route("GET /quiz/{id}/layers", "quiz.layers", s.quizLayersData)
 	route("POST /quiz/{id}/rate", "quiz.rate", s.quizRate)
 	route("POST /quiz/{id}/answer", "quiz.answer", s.quizAnswer)
 	route("GET /quiz/{id}/reveal", "quiz.reveal.confirm", s.quizRevealConfirm)
@@ -99,17 +100,26 @@ func (s server) quizChartData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := detail.View()
-	drawn := "0"
-	if view.RevealedAt != nil {
-		drawn = "1"
-	}
-	if r.URL.Query().Get("revealed") != drawn {
-		http.Error(w, "문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.", http.StatusConflict)
+	if !quizStateNamed(w, r, view.RevealedAt != nil) {
 		return
 	}
 	reply := s.quizChartFor(r.Context(), view, nowFunc(), r.URL.Query().Get("fill") == "1")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(reply)
+}
+
+// quizStateNamed reports whether revealed names the question's state, and
+// answers 409 when it does not: the page was drawn for another one.
+func quizStateNamed(w http.ResponseWriter, r *http.Request, revealed bool) bool {
+	drawn := "0"
+	if revealed {
+		drawn = "1"
+	}
+	if r.URL.Query().Get("revealed") != drawn {
+		http.Error(w, "문제의 공개 상태가 바뀌었습니다. 화면을 새로 고치세요.", http.StatusConflict)
+		return false
+	}
+	return true
 }
 
 type quizItemState struct {
