@@ -109,7 +109,7 @@ body.quiz-page {
 }
 .quiz-chart-state > * { pointer-events: auto; }
 .quiz-page .quiz-chart-loading { margin: 0; color: var(--ink2); }
-@media (scripting: none) { .quiz-page .quiz-chart-loading, .quiz-layers { display: none; } }
+@media (scripting: none) { .quiz-page .quiz-chart-loading, .quiz-page .quiz-layers { display: none; } }
 .quiz-chart-foot { display: flex; flex-direction: column; gap: 4px; height: 66px; overflow-y: auto; }
 .quiz-chart-foot > * { flex: none; }
 .quiz-chart-short { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
@@ -316,7 +316,7 @@ body.quiz-page {
   .quiz-price-focus .quiz-line,
   .quiz-price-focus .quiz-bar-info,
   .quiz-price-focus .quiz-layers,
-  .quiz-page.quiz-price-focus .quiz-layer-status,
+  .quiz-price-focus .quiz-layer-status,
   .quiz-price-focus .quiz-rules,
   .quiz-price-focus .quiz-bar { display: none; }
   .quiz-page.quiz-price-focus .quiz-answer input { scroll-margin-top: 190px; }
