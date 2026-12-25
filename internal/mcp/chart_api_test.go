@@ -96,8 +96,8 @@ func decodeChartBars(t *testing.T, tr toolResult) chartBars {
 func TestBarsUntilReadsTheChartAPIAndNeverTheExchanges(t *testing.T) {
 	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	srv := chartAPIServer(t, func(at time.Time) string {
-		if at.Equal(base.Add(30 * time.Minute)) {
-			return "110" // one high minute inside the first hour
+		if at.Equal(base.Add(10 * time.Minute)) {
+			return "110" // one high minute inside the first quarter hour
 		}
 		return "100"
 	})
@@ -112,18 +112,18 @@ func TestBarsUntilReadsTheChartAPIAndNeverTheExchanges(t *testing.T) {
 		Chart:       chart,
 	})
 
-	// The first hour folds its 60 minutes: the high is the 110 minute.
-	out := decodeChartBars(t, s.call(t, "chart_bars_until", map[string]any{"symbol": "UPBIT:BTCKRW", "tf": "1h", "cutoff": base.Add(time.Hour).Format(time.RFC3339), "count": 1}))
+	// The first quarter hour folds its 15 minutes: the high is the 110 minute.
+	out := decodeChartBars(t, s.call(t, "chart_bars_until", map[string]any{"symbol": "UPBIT:BTCKRW", "tf": "15m", "cutoff": base.Add(15 * time.Minute).Format(time.RFC3339), "count": 1}))
 	if out.Source != "chart_api" || len(out.Bars) != 1 {
 		t.Fatalf("source = %s, bars = %+v", out.Source, out.Bars)
 	}
-	if b := out.Bars[0]; !b.OpenAt.Equal(base) || b.High != "110" || b.Low != "100" || b.Open != "100" || b.Close != "100" || b.Volume != "60" {
-		t.Fatalf("hour bar = %+v, want high 110 and volume 60", b)
+	if b := out.Bars[0]; !b.OpenAt.Equal(base) || b.High != "110" || b.Low != "100" || b.Open != "100" || b.Close != "100" || b.Volume != "15" {
+		t.Fatalf("quarter bar = %+v, want high 110 and volume 15", b)
 	}
 
-	// Two closed bars before a cutoff three hours in, oldest first.
-	out = decodeChartBars(t, s.call(t, "chart_bars_until", map[string]any{"symbol": "UPBIT:BTCKRW", "tf": "1h", "cutoff": base.Add(3 * time.Hour).Format(time.RFC3339), "count": 2}))
-	if out.Source != "chart_api" || len(out.Bars) != 2 || !out.Bars[0].OpenAt.Equal(base.Add(time.Hour)) || !out.Bars[1].OpenAt.Equal(base.Add(2*time.Hour)) {
+	// Two closed bars before a cutoff three quarters in, oldest first.
+	out = decodeChartBars(t, s.call(t, "chart_bars_until", map[string]any{"symbol": "UPBIT:BTCKRW", "tf": "15m", "cutoff": base.Add(45 * time.Minute).Format(time.RFC3339), "count": 2}))
+	if out.Source != "chart_api" || len(out.Bars) != 2 || !out.Bars[0].OpenAt.Equal(base.Add(15*time.Minute)) || !out.Bars[1].OpenAt.Equal(base.Add(30*time.Minute)) {
 		t.Fatalf("UPBIT bars = %+v", out.Bars)
 	}
 }
@@ -150,7 +150,7 @@ func TestBarsUntilClampsFutureCutoffToNow(t *testing.T) {
 			if q.Get("interval") == "1d" {
 				step = 24 * time.Hour
 			}
-			missing := to.Add(-time.Hour + 10*time.Minute)
+			missing := to.Add(-10 * time.Minute)
 			bars := []map[string]any{}
 			for at := from; at.Before(to); at = at.Add(step) {
 				st := "confirmed"
@@ -173,7 +173,7 @@ func TestBarsUntilClampsFutureCutoffToNow(t *testing.T) {
 		s := predServer(t, Options{Predictions: &memStore{}, Retro: refusedRetro{t: t}, Klines: refusedKlines{t: t}, Chart: chart})
 		call := func(cutoff time.Time) chartBars {
 			return decodeChartBars(t, s.call(t, "chart_bars_until", map[string]any{
-				"symbol": "UPBIT:BTCKRW", "tf": "1h", "cutoff": cutoff.Format(time.RFC3339), "count": 2,
+				"symbol": "UPBIT:BTCKRW", "tf": "15m", "cutoff": cutoff.Format(time.RFC3339), "count": 2,
 			}))
 		}
 		atNow := call(now)

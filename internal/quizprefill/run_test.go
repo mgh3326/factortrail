@@ -78,7 +78,7 @@ type fixture struct {
 func newFixture(t *testing.T, f barsFunc, details ...predictions.QuizDetail) *fixture {
 	t.Helper()
 	if len(details) == 0 {
-		details = append(details, question(1, "UPBIT:BTCKRW", "1h"))
+		details = append(details, question(1, "UPBIT:BTCKRW", "15m"))
 	}
 	x := &fixture{}
 	var active atomic.Int32
@@ -130,14 +130,16 @@ var options = Options{Pause: 5 * time.Second, MaxWindows: 200}
 func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 	daily := question(4, "UPBIT:BTCKRW", "1d")
 	daily.Question.CutoffAt = time.Unix(20_010*86_400, 0).UTC()
+	earlier := question(2, "UPBIT:BTCKRW", "15m")
+	earlier.Question.CutoffAt = cutoff.Add(-100 * time.Hour)
 	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 		if !q.NoFill {
 			t.Error("dry run sent a filling request")
 		}
 		return bars(q, 1), nil
 	},
-		question(1, "UPBIT:BTCKRW", "1h"),
-		question(2, "UPBIT:BTCKRW", "4h"),
+		question(1, "UPBIT:BTCKRW", "15m"),
+		earlier,
 		daily,
 		question(5, "BINANCE:BTCUSDT", "15m"),
 		question(6, "NASDAQ:AAPL", "1h"),
@@ -156,8 +158,8 @@ func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 			t.Fatalf("dry run series = %+v", s)
 		}
 	}
-	// The 4h history starts earlier, while the 1h history ends later.
-	wantFrom := cutoff.Truncate(4 * time.Hour).Add(-520 * 4 * time.Hour)
+	// The earlier question's history starts earlier, the other one ends later.
+	wantFrom := earlier.Question.CutoffAt.Add(-520 * 15 * time.Minute)
 	wantEnd := cutoff
 	dayEnd := daily.Question.CutoffAt
 	dayFrom := dayEnd.Add(-520 * 24 * time.Hour)
@@ -592,7 +594,7 @@ func TestMissingCountsOnlyPastSettledSlots(t *testing.T) {
 // has series before and after it.
 func threeSeries() []predictions.QuizDetail {
 	return []predictions.QuizDetail{
-		question(1, "UPBIT:BTCKRW", "1h"), question(2, "UPBIT:BTCKRW", "1d"), question(3, "BINANCE:BTCUSDT", "15m"),
+		question(1, "UPBIT:BTCKRW", "15m"), question(2, "UPBIT:BTCKRW", "1d"), question(3, "BINANCE:BTCUSDT", "15m"),
 	}
 }
 
@@ -801,39 +803,39 @@ func TestParseToken(t *testing.T) {
 }
 
 func TestQuizPrefillSkipsAQuestionArchivedAfterListing(t *testing.T) {
-	archived := question(2, "BINANCE:ETHUSDT", "1h")
+	archived := question(2, "BINANCE:ETHUSDT", "15m")
 	archived.Archive = &predictions.QuizArchiveState{Reason: "repeat"}
 	f := newFixture(t, func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 		return bars(q, 0), nil
-	}, question(1, "UPBIT:BTCKRW", "1h"), archived)
+	}, question(1, "UPBIT:BTCKRW", "15m"), archived)
 	report := f.run(t, t.Context(), options)
 	if len(report.Series) != 1 || report.Series[0].Symbol != "UPBIT:BTCKRW" || report.SkippedQuestions != 1 {
 		t.Fatalf("prefill planned the archived question: %+v", report)
 	}
 }
 
-// A Binance 1h, 4h or 12h chart reads bars nothing stores, so there is nothing
-// to fill: no window, and a count of its own. Upbit hours and Binance 15m still
-// fill minutes.
-func TestPlanSkipsBinanceHourQuestionsAsNeedingNoFill(t *testing.T) {
+// A Binance or Upbit 1h, 4h or 12h chart reads bars nothing stores, so there
+// is nothing to fill: no window, and a count of its own. Their 15m still fills
+// minutes.
+func TestPlanSkipsCryptoHourQuestionsAsNeedingNoFill(t *testing.T) {
 	stored := func(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 		if q.Interval != chartapi.Interval1m {
 			t.Errorf("asked %s bars", q.Interval)
 		}
 		return bars(q, 0), nil
 	}
-	for _, tf := range []string{"1h", "4h", "12h"} {
-		f := newFixture(t, stored, question(1, "BINANCE:BTCUSDT", tf))
-		r := f.run(t, t.Context(), options)
-		if r.NoFillQuestions != 1 || r.SkippedQuestions != 0 || len(r.Series) != 0 || len(f.queries) != 0 {
-			t.Fatalf("%s: report = %+v, requests = %d", tf, r, len(f.queries))
+	for _, symbol := range []string{"BINANCE:BTCUSDT", "UPBIT:BTCKRW"} {
+		for _, tf := range []string{"1h", "4h", "12h"} {
+			f := newFixture(t, stored, question(1, symbol, tf))
+			r := f.run(t, t.Context(), options)
+			if r.NoFillQuestions != 1 || r.SkippedQuestions != 0 || len(r.Series) != 0 || len(f.queries) != 0 {
+				t.Fatalf("%s %s: report = %+v, requests = %d", symbol, tf, r, len(f.queries))
+			}
 		}
-	}
-	for _, q := range []predictions.QuizDetail{question(1, "UPBIT:BTCKRW", "4h"), question(1, "BINANCE:BTCUSDT", "15m")} {
-		f := newFixture(t, stored, q)
+		f := newFixture(t, stored, question(1, symbol, "15m"))
 		r := f.run(t, t.Context(), options)
 		if r.NoFillQuestions != 0 || len(r.Series) != 1 || r.Series[0].Interval != chartapi.Interval1m || r.Series[0].Windows == 0 || len(f.queries) == 0 {
-			t.Fatalf("%s %s: report = %+v", q.Question.Symbol, q.Question.TF, r)
+			t.Fatalf("%s 15m: report = %+v", symbol, r)
 		}
 	}
 }

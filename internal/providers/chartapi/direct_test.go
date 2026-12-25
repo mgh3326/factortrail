@@ -15,6 +15,7 @@ import (
 
 var (
 	binanceBTC = Series{Market: "crypto", Venue: "binance", Symbol: "BTCUSDT"}
+	upbitBTC   = Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}
 	grid4h     = time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 )
 
@@ -52,10 +53,10 @@ func asked(queries []Query) []string {
 	return out
 }
 
-// The table of hk 10401 choice 1: only crypto/binance 1h and 4h are read as the
-// API's own bars, up to 1000 a request. Every other read is as before.
-func TestWindowAsksDirectBarsForBinanceHoursOnly(t *testing.T) {
-	upbit := Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}
+// The table of hk 10401 choice 1 and hk 10410 choice 1: only the 1h and 4h bars
+// of crypto/binance and of Upbit's KRW markets are read as the API's own bars,
+// up to 1000 a request. Every other read is as before.
+func TestWindowAsksDirectBarsForCryptoHoursOnly(t *testing.T) {
 	for _, tc := range []struct {
 		series   Series
 		step     time.Duration
@@ -66,13 +67,16 @@ func TestWindowAsksDirectBarsForBinanceHoursOnly(t *testing.T) {
 		{binanceBTC, 4 * time.Hour, Interval4h, 4000 * time.Hour},
 		{binanceBTC, 15 * time.Minute, Interval1m, 24 * time.Hour},
 		{binanceBTC, 24 * time.Hour, Interval1d, 1000 * 24 * time.Hour},
-		{upbit, 15 * time.Minute, Interval1m, 24 * time.Hour},
-		{upbit, time.Hour, Interval1m, 24 * time.Hour},
-		{upbit, 4 * time.Hour, Interval1m, 24 * time.Hour},
-		{upbit, 24 * time.Hour, Interval1d, 1000 * 24 * time.Hour},
+		{upbitBTC, 15 * time.Minute, Interval1m, 24 * time.Hour},
+		{upbitBTC, time.Hour, Interval1h, 1000 * time.Hour},
+		{upbitBTC, 4 * time.Hour, Interval4h, 4000 * time.Hour},
+		{upbitBTC, 24 * time.Hour, Interval1d, 1000 * 24 * time.Hour},
+		// The API refuses direct bars of Upbit's other quote markets.
+		{minuteSeries, time.Hour, Interval1m, 24 * time.Hour},
+		{minuteSeries, 4 * time.Hour, Interval1m, 24 * time.Hour},
 		{Series{Market: "us", Venue: "binance", Symbol: "X"}, time.Hour, Interval1m, 24 * time.Hour},
 	} {
-		name := tc.series.Market + "/" + tc.series.Venue + " " + tc.step.String()
+		name := tc.series.Market + "/" + tc.series.Venue + " " + tc.series.Symbol + " " + tc.step.String()
 		t.Run(name, func(t *testing.T) {
 			if got := MaxSpan(tc.series, tc.step); got != tc.span {
 				t.Fatalf("MaxSpan = %v, want %v", got, tc.span)
@@ -138,8 +142,7 @@ func TestDirectBarsEqualTheFoldOfTheSameMinutes(t *testing.T) {
 				open(4): {Time: open(4), Status: StatusForming, Bar: &Bar{Open: "9", High: "9", Low: "9", Close: "9", Volume: "2"}},
 				open(5): confirmed(open(5), "3", "4", "2", "3", ""),
 			}}
-			upbit := Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}
-			folded, err := Window(context.Background(), &fakeSource{statuses: minutes}, upbit, step, open(0), open(6))
+			folded, err := Window(context.Background(), &fakeSource{statuses: minutes}, minuteSeries, step, open(0), open(6))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,8 +287,7 @@ func TestWalkBoundsDirectRequestsByTheCount(t *testing.T) {
 	// A folded walk still asks a day of minutes, whatever the count.
 	t.Run("folded", func(t *testing.T) {
 		src := &directSource{statuses: map[time.Time]BarStatus{}}
-		upbit := Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}
-		if _, _, err := Walk(context.Background(), src, upbit, 4*time.Hour, cutoff, 1); err != nil {
+		if _, _, err := Walk(context.Background(), src, minuteSeries, 4*time.Hour, cutoff, 1); err != nil {
 			t.Fatal(err)
 		}
 		if len(src.queries) != 1 || src.queries[0].Interval != Interval1m || src.queries[0].To.Sub(src.queries[0].From) != 24*time.Hour {
@@ -295,12 +297,14 @@ func TestWalkBoundsDirectRequestsByTheCount(t *testing.T) {
 }
 
 // Scoring reads through Opens, which stays on 1m and 1d bars for every series.
-func TestOpensStaysOnMinutesForBinance(t *testing.T) {
-	for _, step := range []time.Duration{15 * time.Minute, time.Hour, 4 * time.Hour} {
-		src := &directSource{}
-		Opens(context.Background(), src, binanceBTC, step, []time.Time{grid4h, grid4h.Add(step)})
-		if len(src.queries) != 1 || src.queries[0].Interval != Interval1m || src.queries[0].To.Sub(src.queries[0].From) != 2*step {
-			t.Errorf("%v: requests = %v", step, asked(src.queries))
+func TestOpensStaysOnMinutesForDirectSeries(t *testing.T) {
+	for _, series := range []Series{binanceBTC, upbitBTC} {
+		for _, step := range []time.Duration{15 * time.Minute, time.Hour, 4 * time.Hour} {
+			src := &directSource{}
+			Opens(context.Background(), src, series, step, []time.Time{grid4h, grid4h.Add(step)})
+			if len(src.queries) != 1 || src.queries[0].Interval != Interval1m || src.queries[0].To.Sub(src.queries[0].From) != 2*step {
+				t.Errorf("%s %v: requests = %v", series.Venue, step, asked(src.queries))
+			}
 		}
 	}
 }
@@ -323,7 +327,6 @@ func TestRefusedDirectReadIsNotRetried(t *testing.T) {
 // no values. Window has no other way to tell its caller, so those direct bars
 // are an error and not missing bars. A series folded from 1m is as before.
 func TestWindowFailsADirectReadWhoseFillFailed(t *testing.T) {
-	upbit := Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}
 	for _, step := range []time.Duration{time.Hour, 4 * time.Hour} {
 		for _, state := range []FillState{FillTimeout, FillRateLimited, FillBusy, FillErrorState, FillUnavailable, FillOK, FillNone, FillPartial} {
 			t.Run(step.String()+" "+string(state), func(t *testing.T) {
@@ -348,7 +351,7 @@ func TestWindowFailsADirectReadWhoseFillFailed(t *testing.T) {
 				if _, report, err := WindowFill(context.Background(), &fakeSource{statuses: gap, fill: state}, binanceBTC, step, grid4h, grid4h.Add(step)); err != nil || report.State != state {
 					t.Fatalf("WindowFill: report = %+v, err = %v", report, err)
 				}
-				if _, err := Window(context.Background(), &fakeSource{fill: state}, upbit, step, grid4h, grid4h.Add(step)); err != nil {
+				if _, err := Window(context.Background(), &fakeSource{fill: state}, minuteSeries, step, grid4h, grid4h.Add(step)); err != nil {
 					t.Fatalf("folded read: err = %v", err)
 				}
 			})

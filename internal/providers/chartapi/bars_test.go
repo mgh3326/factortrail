@@ -45,8 +45,10 @@ func confirmed(t time.Time, open, high, low, closing, volume string) BarStatus {
 func status(t time.Time, s Status) BarStatus { return BarStatus{Time: t, Status: s} }
 
 var (
-	btc   = Series{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC"}
-	hour0 = time.Date(2026, 3, 1, 1, 0, 0, 0, time.UTC)
+	// minuteSeries has no direct bars, so every bar of it under a day is folded
+	// from its minutes.
+	minuteSeries = Series{Market: "crypto", Venue: "upbit", Symbol: "BTC-ETH"}
+	hour0        = time.Date(2026, 3, 1, 1, 0, 0, 0, time.UTC)
 )
 
 // hourOfMinutes is 60 confirmed minutes at 100 with volume 1, then overrides.
@@ -68,7 +70,7 @@ func TestHourAggregatesFromMinutes(t *testing.T) {
 		30: confirmed(hour0.Add(30*time.Minute), "100", "105", "98", "100", "1"),
 		59: confirmed(hour0.Add(59*time.Minute), "100", "100", "100", "102", "0.75"),
 	})}
-	got, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+	got, err := Window(context.Background(), src, minuteSeries, time.Hour, hour0, hour0.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +97,7 @@ func TestNotCollectedOrMissingMinuteMakesBucketIncomplete(t *testing.T) {
 	}
 	for name, overrides := range cases {
 		src := &fakeSource{statuses: hourOfMinutes(overrides)}
-		got, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+		got, err := Window(context.Background(), src, minuteSeries, time.Hour, hour0, hour0.Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +109,7 @@ func TestNotCollectedOrMissingMinuteMakesBucketIncomplete(t *testing.T) {
 	m := hourOfMinutes(nil)
 	delete(m, hour0.Add(20*time.Minute))
 	src := &fakeSource{statuses: m}
-	got, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+	got, err := Window(context.Background(), src, minuteSeries, time.Hour, hour0, hour0.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestNoTradeMinutesCountAsPresentWithNoTrade(t *testing.T) {
 		}
 	}
 	src := &fakeSource{statuses: m}
-	got, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+	got, err := Window(context.Background(), src, minuteSeries, time.Hour, hour0, hour0.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +146,7 @@ func TestNoTradeMinutesCountAsPresentWithNoTrade(t *testing.T) {
 		all[t] = status(t, StatusNoTrade)
 	}
 	src = &fakeSource{statuses: all}
-	got, err = Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(time.Hour))
+	got, err = Window(context.Background(), src, minuteSeries, time.Hour, hour0, hour0.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +162,7 @@ func TestDayBarIsReadDirectly(t *testing.T) {
 		day.AddDate(0, 0, 1): status(day.AddDate(0, 0, 1), StatusNotCollected),
 		day.AddDate(0, 0, 2): status(day.AddDate(0, 0, 2), StatusNoTrade),
 	}}
-	got, err := Window(context.Background(), src, btc, 24*time.Hour, day, day.AddDate(0, 0, 3))
+	got, err := Window(context.Background(), src, minuteSeries, 24*time.Hour, day, day.AddDate(0, 0, 3))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,10 +179,10 @@ func TestDayBarIsReadDirectly(t *testing.T) {
 
 func TestWindowRefusesMisalignedAndOversizedRanges(t *testing.T) {
 	src := &fakeSource{}
-	if _, err := Window(context.Background(), src, btc, time.Hour, hour0.Add(time.Minute), hour0.Add(2*time.Hour)); !errors.Is(err, ErrInvalid) {
+	if _, err := Window(context.Background(), src, minuteSeries, time.Hour, hour0.Add(time.Minute), hour0.Add(2*time.Hour)); !errors.Is(err, ErrInvalid) {
 		t.Errorf("misaligned from: err = %v", err)
 	}
-	if _, err := Window(context.Background(), src, btc, time.Hour, hour0, hour0.Add(25*time.Hour)); !errors.Is(err, ErrInvalid) {
+	if _, err := Window(context.Background(), src, minuteSeries, time.Hour, hour0, hour0.Add(25*time.Hour)); !errors.Is(err, ErrInvalid) {
 		t.Errorf("25h of 1m bars: err = %v, want ErrInvalid (one request is at most a day of minutes)", err)
 	}
 	if len(src.queries) != 0 {
@@ -200,7 +202,7 @@ func TestOpensBatchBucketsIntoFewRequests(t *testing.T) {
 		src.statuses[t] = confirmed(t, "1", "1", "1", "1", "1")
 	}
 	opens := []time.Time{hour0, hour0.Add(time.Hour), far}
-	got := Opens(context.Background(), src, btc, time.Hour, opens)
+	got := Opens(context.Background(), src, minuteSeries, time.Hour, opens)
 	if len(src.queries) != 2 {
 		t.Fatalf("requests = %d, want 2 (one for the near buckets, one for the far one)", len(src.queries))
 	}
@@ -216,7 +218,7 @@ func TestOpensBatchBucketsIntoFewRequests(t *testing.T) {
 
 func TestOpensAnswerFailedReadsWithTheError(t *testing.T) {
 	src := &fakeSource{err: ErrUnavailable}
-	got := Opens(context.Background(), src, btc, time.Hour, []time.Time{hour0})
+	got := Opens(context.Background(), src, minuteSeries, time.Hour, []time.Time{hour0})
 	if !errors.Is(got[hour0].Err, ErrUnavailable) {
 		t.Fatalf("answer = %+v, want the read error", got[hour0])
 	}
@@ -241,7 +243,7 @@ func TestWalkReturnsClosedBarsOldestFirstAndCountsIncompleteOnes(t *testing.T) {
 	}
 	src := &fakeSource{statuses: m}
 	cutoff := hour0.Add(5 * time.Hour)
-	bars, unknown, err := Walk(context.Background(), src, btc, time.Hour, cutoff, 3)
+	bars, unknown, err := Walk(context.Background(), src, minuteSeries, time.Hour, cutoff, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +317,7 @@ func TestWalkFillStateAndIncompleteBucketTable(t *testing.T) {
 				m[at] = bs
 			}
 			src := &fakeSource{statuses: m, fill: tc.fill}
-			bars, unknown, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 7)
+			bars, unknown, err := Walk(context.Background(), src, minuteSeries, 4*time.Hour, cutoff, 7)
 			if err != nil {
 				t.Fatalf("complete window with fill %q: %v", tc.fill, err)
 			}
@@ -333,7 +335,7 @@ func TestWalkFillStateAndIncompleteBucketTable(t *testing.T) {
 				}),
 				fill: tc.fill,
 			}
-			bars, unknown, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 8)
+			bars, unknown, err := Walk(context.Background(), src, minuteSeries, 4*time.Hour, cutoff, 8)
 			if tc.bad {
 				if !errors.Is(err, ErrUnavailable) {
 					t.Fatalf("err = %v, want ErrUnavailable", err)
@@ -448,7 +450,7 @@ func TestWalkFailedFillAnswersWhenNeededBarsAreComplete(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := &fakeSource{statuses: walkBuckets(cutoff, tc.kinds), fill: FillTimeout}
-			bars, unknown, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, tc.count)
+			bars, unknown, err := Walk(context.Background(), src, minuteSeries, 4*time.Hour, cutoff, tc.count)
 			if len(src.queries) != tc.wantRequests {
 				t.Fatalf("requests = %d, want %d", len(src.queries), tc.wantRequests)
 			}
@@ -484,7 +486,7 @@ func TestWalkStopsAfterThreeWindowsWithoutConfirmedBar(t *testing.T) {
 		m := map[time.Time]BarStatus{}
 		fillFourHourBucket(m, cutoff.Add(-4*time.Hour))
 		src := &fakeSource{statuses: m}
-		bars, _, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 2)
+		bars, _, err := Walk(context.Background(), src, minuteSeries, 4*time.Hour, cutoff, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -498,7 +500,7 @@ func TestWalkStopsAfterThreeWindowsWithoutConfirmedBar(t *testing.T) {
 
 	t.Run("no bars", func(t *testing.T) {
 		src := &fakeSource{}
-		bars, _, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 1)
+		bars, _, err := Walk(context.Background(), src, minuteSeries, 4*time.Hour, cutoff, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -516,7 +518,7 @@ func TestWalkStopsAfterThreeWindowsWithoutConfirmedBar(t *testing.T) {
 		// Window 4 covers [cutoff-96h, cutoff-72h); its newest bucket opens at cutoff-76h.
 		fillFourHourBucket(m, cutoff.Add(-76*time.Hour))
 		src := &fakeSource{statuses: m}
-		bars, _, err := Walk(context.Background(), src, btc, 4*time.Hour, cutoff, 2)
+		bars, _, err := Walk(context.Background(), src, minuteSeries, 4*time.Hour, cutoff, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -547,7 +549,7 @@ func TestWalkReturnsTheCallerContextErrorWhenCancelled(t *testing.T) {
 	cancel()
 	src := &blockingSource{release: make(chan struct{})}
 	t.Cleanup(func() { close(src.release) })
-	_, _, err := Walk(ctx, src, btc, time.Hour, hour0.Add(5*time.Hour), 1)
+	_, _, err := Walk(ctx, src, minuteSeries, time.Hour, hour0.Add(5*time.Hour), 1)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -561,7 +563,7 @@ func TestWalkReturnsTheCallerContextErrorWhenDeadlinePassed(t *testing.T) {
 	defer cancel()
 	src := &blockingSource{release: make(chan struct{})}
 	t.Cleanup(func() { close(src.release) })
-	_, _, err := Walk(ctx, src, btc, time.Hour, hour0.Add(5*time.Hour), 1)
+	_, _, err := Walk(ctx, src, minuteSeries, time.Hour, hour0.Add(5*time.Hour), 1)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
 	}
@@ -577,7 +579,7 @@ func TestWalkEndsAtTheTimeLimit(t *testing.T) {
 	src := &blockingSource{release: make(chan struct{})}
 	t.Cleanup(func() { close(src.release) })
 	start := time.Now()
-	_, _, err := Walk(context.Background(), src, btc, time.Hour, hour0.Add(5*time.Hour), 1)
+	_, _, err := Walk(context.Background(), src, minuteSeries, time.Hour, hour0.Add(5*time.Hour), 1)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable", err)
 	}
@@ -597,12 +599,12 @@ func TestWindowFillReportsTheFill(t *testing.T) {
 	}{{"minutes", time.Hour, hour0}, {"daily", 24 * time.Hour, day}} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := &fakeSource{fill: FillPartial, inserted: 3, again: true}
-			out, report, err := WindowFill(context.Background(), src, btc, tc.step, tc.from, tc.from.Add(tc.step))
+			out, report, err := WindowFill(context.Background(), src, minuteSeries, tc.step, tc.from, tc.from.Add(tc.step))
 			if err != nil || len(out) != 1 || report != (FillReport{State: FillPartial, Inserted: 3, Continuing: true}) {
 				t.Fatalf("out = %v, report = %+v, err = %v", out, report, err)
 			}
 			src.err = ErrUnavailable
-			if _, report, err := WindowFill(context.Background(), src, btc, tc.step, tc.from, tc.from.Add(tc.step)); err == nil || report != (FillReport{}) {
+			if _, report, err := WindowFill(context.Background(), src, minuteSeries, tc.step, tc.from, tc.from.Add(tc.step)); err == nil || report != (FillReport{}) {
 				t.Fatalf("failed read: report = %+v, err = %v", report, err)
 			}
 		})

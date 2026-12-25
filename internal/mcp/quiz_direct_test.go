@@ -68,27 +68,32 @@ func (c *directChart) barsAsked() (intervals []chartapi.Interval, bars []int) {
 
 var directCutoff = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 
-func TestBarsUntilReadsDirectBinanceBars(t *testing.T) {
-	for _, tf := range []string{"1h", "4h"} {
-		t.Run(tf, func(t *testing.T) {
-			step := predictions.Timeframes[tf]
-			open := directCutoff.Add(-step)
-			chart := &directChart{open: map[time.Time]bool{open: true}}
-			s := predServer(t, Options{Predictions: &memStore{}, Chart: chart})
-			tr := s.call(t, "chart_bars_until", map[string]any{"symbol": "BINANCE:BTCUSDT", "tf": tf,
-				"cutoff": directCutoff.Format(time.RFC3339), "count": 50})
-			out := decodeChartBars(t, tr)
-			intervals, bars := chart.barsAsked()
-			if !slices.Equal(intervals, []chartapi.Interval{chartapi.Interval(tf)}) || bars[0] > 70 {
-				t.Fatalf("requests = %v of %v bars, want one %s of at most 70", intervals, bars, tf)
-			}
-			if len(out.Bars) != 50 || out.SkippedUnknown != 1 || out.Bars[49].OpenAt.Equal(open) || out.Bars[49].Volume != "1.5" {
-				t.Fatalf("bars = %d, skipped = %d, newest = %+v", len(out.Bars), out.SkippedUnknown, out.Bars[len(out.Bars)-1])
-			}
-			if strings.Contains(string(tr.StructuredContent), "0.707") {
-				t.Fatal("the values of an open bar reached the tool answer")
-			}
-		})
+// directSymbols are the series with direct 1h and 4h bars.
+var directSymbols = []string{"BINANCE:BTCUSDT", "UPBIT:BTCKRW"}
+
+func TestBarsUntilReadsDirectCryptoBars(t *testing.T) {
+	for _, symbol := range directSymbols {
+		for _, tf := range []string{"1h", "4h"} {
+			t.Run(symbol+" "+tf, func(t *testing.T) {
+				step := predictions.Timeframes[tf]
+				open := directCutoff.Add(-step)
+				chart := &directChart{open: map[time.Time]bool{open: true}}
+				s := predServer(t, Options{Predictions: &memStore{}, Chart: chart})
+				tr := s.call(t, "chart_bars_until", map[string]any{"symbol": symbol, "tf": tf,
+					"cutoff": directCutoff.Format(time.RFC3339), "count": 50})
+				out := decodeChartBars(t, tr)
+				intervals, bars := chart.barsAsked()
+				if !slices.Equal(intervals, []chartapi.Interval{chartapi.Interval(tf)}) || bars[0] > 70 {
+					t.Fatalf("requests = %v of %v bars, want one %s of at most 70", intervals, bars, tf)
+				}
+				if len(out.Bars) != 50 || out.SkippedUnknown != 1 || out.Bars[49].OpenAt.Equal(open) || out.Bars[49].Volume != "1.5" {
+					t.Fatalf("bars = %d, skipped = %d, newest = %+v", len(out.Bars), out.SkippedUnknown, out.Bars[len(out.Bars)-1])
+				}
+				if strings.Contains(string(tr.StructuredContent), "0.707") {
+					t.Fatal("the values of an open bar reached the tool answer")
+				}
+			})
+		}
 	}
 	t.Run("refused", func(t *testing.T) {
 		chart := &directChart{err: chartapi.ErrInvalid}
@@ -104,16 +109,17 @@ func TestBarsUntilReadsDirectBinanceBars(t *testing.T) {
 	})
 }
 
-func TestQuizSaveReadsDirectBinanceBars(t *testing.T) {
+func TestQuizSaveReadsDirectCryptoBars(t *testing.T) {
 	anchor := directCutoff.Add(-12 * time.Hour)
 	for _, tc := range []struct {
 		tf       string
 		interval chartapi.Interval
 	}{{"1h", chartapi.Interval1h}, {"4h", chartapi.Interval4h}, {"12h", chartapi.Interval4h}} {
-		for _, stillOpen := range []bool{false, true} {
-			name := tc.tf + " closed"
+		for i, stillOpen := range []bool{false, true, false, true} {
+			symbol := directSymbols[i/2]
+			name := symbol + " " + tc.tf + " closed"
 			if stillOpen {
-				name = tc.tf + " open bar"
+				name = symbol + " " + tc.tf + " open bar"
 			}
 			t.Run(name, func(t *testing.T) {
 				chart := &directChart{}
@@ -131,6 +137,7 @@ func TestQuizSaveReadsDirectBinanceBars(t *testing.T) {
 				t.Cleanup(srv.Close)
 				s := &retroServer{mcp: srv, logs: &bytes.Buffer{}}
 				args := syntheticQuizSave()
+				args["symbol"] = symbol
 				args["tf"], args["cutoff_at"] = tc.tf, directCutoff.Format(time.RFC3339)
 				args["items"].([]map[string]any)[0]["evidence"] = map[string]any{"anchors": []map[string]any{{"bar_open_at": anchor.Format(time.RFC3339), "price": "9"}}}
 				tr := s.call(t, "quiz_question_save", args)
@@ -150,7 +157,7 @@ func TestQuizSaveReadsDirectBinanceBars(t *testing.T) {
 	}
 }
 
-func TestOutcomeRangeReadsDirectBinanceBars(t *testing.T) {
+func TestOutcomeRangeReadsDirectCryptoBars(t *testing.T) {
 	from := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		tf         string
@@ -163,6 +170,7 @@ func TestOutcomeRangeReadsDirectBinanceBars(t *testing.T) {
 		{"12h", chartapi.Interval4h, 4 * time.Hour, 3},
 	} {
 		t.Run(tc.tf, func(t *testing.T) {
+			symbol := "UPBIT:BTCKRW"
 			// 1,101 or 1,200 source bars: more than one request holds.
 			n := (1100 + tc.parts) / tc.parts
 			if tc.parts == 3 {
@@ -170,7 +178,7 @@ func TestOutcomeRangeReadsDirectBinanceBars(t *testing.T) {
 			}
 			until := from.Add(time.Duration(n*tc.parts) * tc.sourceStep)
 			chart := &directChart{open: map[time.Time]bool{until.Add(-tc.sourceStep): true}}
-			bars, err := storedQuizBarsRange(context.Background(), nil, chart, nil, "BINANCE:BTCUSDT", tc.tf, from, until)
+			bars, err := storedQuizBarsRange(context.Background(), nil, chart, nil, symbol, tc.tf, from, until)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,7 +191,7 @@ func TestOutcomeRangeReadsDirectBinanceBars(t *testing.T) {
 			}
 
 			chart = &directChart{}
-			one, err := storedQuizBar(context.Background(), nil, chart, nil, "BINANCE:BTCUSDT", tc.tf, from)
+			one, err := storedQuizBar(context.Background(), nil, chart, nil, symbol, tc.tf, from)
 			if err != nil || one != (predictions.QuizBar{Low: "9", High: "11"}) {
 				t.Fatalf("bar = %+v, err = %v", one, err)
 			}
@@ -192,7 +200,7 @@ func TestOutcomeRangeReadsDirectBinanceBars(t *testing.T) {
 			}
 
 			chart = &directChart{err: chartapi.ErrInvalid}
-			if _, err := storedQuizBarsRange(context.Background(), nil, chart, nil, "BINANCE:BTCUSDT", tc.tf, from, until); err == nil || !strings.HasPrefix(err.Error(), codeUpstream) {
+			if _, err := storedQuizBarsRange(context.Background(), nil, chart, nil, symbol, tc.tf, from, until); err == nil || !strings.HasPrefix(err.Error(), codeUpstream) {
 				t.Fatalf("refused range: err = %v", err)
 			}
 			if intervals, _ = chart.barsAsked(); !slices.Equal(intervals, []chartapi.Interval{tc.interval}) {

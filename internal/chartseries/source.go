@@ -428,6 +428,14 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 	}
 	interval, span := chartapi.Interval1m, 24*time.Hour
 	until := q.Until.Add(time.Hour)
+	// step is the bar built from the source bars; 12h folds 1h bars.
+	step := time.Hour
+	switch q.TF {
+	case "15m":
+		step = 15 * time.Minute
+	case "4h":
+		step = 4 * time.Hour
+	}
 	if q.TF == "1d" {
 		interval, span, until = chartapi.Interval1d, 1000*24*time.Hour, q.Until
 	}
@@ -439,26 +447,69 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 	type venueRead struct {
 		plan    venuePlan
 		queries []chartapi.Query
-		resps   []chartapi.Response
+		resps   []chartapi.Response             // answers of 1m and 1d queries
+		slots   []map[time.Time]chartapi.Answer // answers of direct queries
 		errs    []error
-		failed  bool
+		// unanswered marks a direct query whose failed fill left a slot open.
+		unanswered []bool
+		failed     bool
 	}
 	reads := make([]venueRead, len(plans))
 	for i, plan := range plans {
-		for from := q.From; from.Before(until); {
-			to := from.Add(span)
-			if to.After(until) {
-				to = until
+		ask := func(interval chartapi.Interval, from, end time.Time, span time.Duration) {
+			for from.Before(end) {
+				to := from.Add(span)
+				if to.After(end) {
+					to = end
+				}
+				reads[i].queries = append(reads[i].queries, chartapi.Query{
+					Market: q.Market, Venue: plan.venue, Session: plan.session, Symbol: q.Symbol,
+					Interval: interval, From: from, To: to})
+				from = to
 			}
-			reads[i].queries = append(reads[i].queries, chartapi.Query{
-				Market: q.Market, Venue: plan.venue, Session: plan.session, Symbol: q.Symbol,
-				Interval: interval, From: from, To: to})
-			from = to
+		}
+		series := chartapi.Series{Market: q.Market, Venue: plan.venue, Symbol: q.Symbol}
+		if direct, ok := chartapi.Direct(series, step); ok && interval == chartapi.Interval1m {
+			// Direct bars answer only slots that ended by the end of the read,
+			// which is never past AsOf, so none can show what came after it.
+			open := until.UTC().Truncate(step)
+			first := q.From.UTC().Add(step - time.Nanosecond).Truncate(step)
+			// A slot that Until cuts and AsOf has passed is the one read from
+			// its minutes, no further than the end of the read: its direct
+			// bar holds prices the read does not reach (hk 10410).
+			cut := q.Until.UTC().Truncate(step)
+			last := cut.Add(step)
+			minutes := cut.Before(q.Until) && !cut.Before(q.From) && !last.After(q.AsOf)
+			if minutes {
+				open = cut
+			}
+			ask(direct, first, open, chartapi.MaxSpan(series, step))
+			if minutes {
+				if until.Before(last) {
+					last = until.UTC()
+				}
+				ask(chartapi.Interval1m, cut, last, span)
+			}
+		} else {
+			ask(interval, q.From, until, span)
 		}
 		reads[i].plan = plan
 		reads[i].resps = make([]chartapi.Response, len(reads[i].queries))
+		reads[i].slots = make([]map[time.Time]chartapi.Answer, len(reads[i].queries))
 		reads[i].errs = make([]error, len(reads[i].queries))
+		reads[i].unanswered = make([]bool, len(reads[i].queries))
 		read.missing[seriesRef{venue: plan.venue, session: plan.session}] = true
+	}
+	fetch := func(ctx context.Context, vr *venueRead, j int) {
+		query := vr.queries[j]
+		if !query.Interval.Direct() {
+			vr.resps[j], vr.errs[j] = r.API.Bars(ctx, query)
+			return
+		}
+		series := chartapi.Series{Market: query.Market, Venue: query.Venue, Symbol: query.Symbol}
+		slots, report, err := chartapi.WindowFill(ctx, r.API, series, step, query.From, query.To)
+		vr.slots[j], vr.errs[j] = slots, err
+		vr.unanswered[j] = err == nil && chartapi.DirectFillError(slots, report) != nil
 	}
 	// Try one window per venue before scheduling the rest, so an unsupported
 	// series costs one request regardless of its time span.
@@ -470,13 +521,11 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 		}
 		pending++
 		last := len(vr.queries) - 1
-		resp, err := r.API.Bars(ctx, vr.queries[last])
-		if err != nil {
+		fetch(ctx, vr, last)
+		if vr.errs[last] != nil {
 			vr.failed = true
 			pending--
-			continue
 		}
-		vr.resps[last] = resp
 	}
 	if pending == 0 {
 		read.err = chartapi.ErrUnavailable
@@ -494,21 +543,22 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 				break
 			}
 			group.Go(func() error {
-				vr.resps[j], vr.errs[j] = r.API.Bars(batchCtx, vr.queries[j])
+				fetch(batchCtx, vr, j)
 				return nil
 			})
 		}
 	}
 	group.Wait()
 	for i := range reads {
-		for _, err := range reads[i].errs {
-			if err != nil && !q.CompleteOnly {
+		for j, err := range reads[i].errs {
+			if (err != nil || reads[i].unanswered[j]) && !q.CompleteOnly {
 				reads[i].failed = true
 				break
 			}
 		}
 	}
 	rowsBySeries := map[seriesRef][]Row{}
+	directBars := map[seriesRef][]Bar{}
 	coverage := map[seriesRef][]Span{}
 	for i := range reads {
 		vr := &reads[i]
@@ -521,6 +571,23 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 				continue
 			}
 			query := vr.queries[j]
+			if query.Interval.Direct() {
+				for open := query.From; open.Before(query.To); open = open.Add(step) {
+					answer, end := vr.slots[j][open], open.Add(step)
+					switch answer.Outcome {
+					case chartapi.Confirmed:
+						b := answer.Bar
+						row := Row{At: open, Venue: vr.plan.venue, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
+						if prices(row) && open.Before(q.Until) {
+							minutes := int(step / time.Minute)
+							directBars[series] = append(directBars[series], Bar{Row: row, End: end, Expected: minutes, Present: minutes, Complete: true})
+						}
+					case chartapi.NoTrade:
+						coverage[series] = append(coverage[series], Span{open, end})
+					}
+				}
+				continue
+			}
 			for _, b := range resp.Bars {
 				if b.Time.Before(query.From) || !b.Time.Before(query.To) {
 					continue
@@ -548,19 +615,22 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 			}
 		}
 	}
+	for series := range directBars {
+		if _, ok := rowsBySeries[series]; !ok {
+			rowsBySeries[series] = nil
+		}
+	}
 	for series, rows := range rowsBySeries {
 		var bars []Bar
 		if interval == chartapi.Interval1d {
 			bars = Daily(q, rows)
 		} else {
-			step := time.Hour
-			switch q.TF {
-			case "15m":
-				step = 15 * time.Minute
-			case "4h":
-				step = 4 * time.Hour
-			}
 			bars, _ = Aggregate(q, rows, step, coverage[series], time.Time{})
+			if direct := directBars[series]; len(direct) != 0 {
+				bars = append(direct, bars...)
+				orderBars(bars)
+				markNoTradeGaps(bars, coverage[series])
+			}
 			if q.TF == "12h" {
 				bars = FoldCompleteHours(q, bars, coverage[series], time.Time{})
 			}

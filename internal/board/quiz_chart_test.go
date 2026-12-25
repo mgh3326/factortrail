@@ -22,7 +22,8 @@ import (
 )
 
 // quizBarSource is a synthetic chart API: every asked minute or day is a
-// confirmed bar unless gone says it is not collected.
+// confirmed bar unless gone says it is not collected. A direct 1h or 4h bar is
+// the fold of the same minutes.
 type quizBarSource struct {
 	mu      sync.Mutex
 	queries []chartapi.Query
@@ -31,13 +32,21 @@ type quizBarSource struct {
 	err     error
 }
 
-func (f *quizBarSource) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+func (f *quizBarSource) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
 	f.mu.Lock()
 	f.queries = append(f.queries, q)
 	f.mu.Unlock()
 	if f.err != nil {
 		return chartapi.Response{}, f.err
 	}
+	if q.Interval.Direct() {
+		return directOfMinutes(ctx, q, minuteSource(f.answer))
+	}
+	return f.answer(ctx, q)
+}
+
+// answer is Bars for a minute or day query, without recording it.
+func (f *quizBarSource) answer(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 	step := time.Minute
 	if q.Interval == chartapi.Interval1d {
 		step = 24 * time.Hour
@@ -217,7 +226,7 @@ func TestQuizChartStopsAtTheCutoffBeforeTheReveal(t *testing.T) {
 	if chart.Bars[0].S != "ok" || chart.Bars[0].O == "" || chart.Cutoff != 0 || chart.Spots != nil || chart.Plans != nil {
 		t.Fatalf("seed before the reveal = %+v", chart)
 	}
-	if q := src.queries[0]; q.Market != "crypto" || q.Venue != "upbit" || q.Symbol != "KRW-BTC" || q.Interval != chartapi.Interval1m {
+	if q := src.queries[0]; q.Market != "crypto" || q.Venue != "upbit" || q.Symbol != "KRW-BTC" || q.Interval != chartapi.Interval1h {
 		t.Fatalf("query = %+v", q)
 	}
 }
@@ -577,11 +586,14 @@ func TestQuizChartSlotsForAnAnchorBeforeTheStoredBars(t *testing.T) {
 	}
 }
 
+// A 15m history is many day-long reads of minutes, so some can fail alone.
 func TestQuizChartFailedOlderReadKeepsTheNewestBars(t *testing.T) {
 	src := &quizOldFails{before: quizCutoff.Add(-100 * time.Hour)}
-	reply := quizFilled(t, quizAllKinds(), src)
+	detail := quizAllKinds()
+	detail.Question.TF = "15m"
+	reply := quizFilled(t, detail, src)
 	chart := reply.Chart
-	if !barTime(chart.Bars[len(chart.Bars)-1]).Equal(quizCutoff.Add(-time.Hour)) || !slices.Contains(reply.Notes, "앞쪽 참고 봉 일부를 읽지 못했습니다.") {
+	if !barTime(chart.Bars[len(chart.Bars)-1]).Equal(quizCutoff.Add(-15*time.Minute)) || !slices.Contains(reply.Notes, "앞쪽 참고 봉 일부를 읽지 못했습니다.") {
 		t.Fatalf("chart = %d bars: %q", len(chart.Bars), reply.Notes)
 	}
 }
@@ -756,10 +768,17 @@ func (f *quizFailQueries) Bars(ctx context.Context, q chartapi.Query) (chartapi.
 
 // quizHours is true for the minutes of the hours that open at the given times,
 // so that a 1h bar is missing or no-trade only when all of its minutes are.
-func quizHours(opens ...time.Time) func(time.Time) bool {
+func quizHours(opens ...time.Time) func(time.Time) bool { return quizMinutesOf(time.Hour, opens...) }
+
+// quizQuarters is quizHours for 15m bars.
+func quizQuarters(opens ...time.Time) func(time.Time) bool {
+	return quizMinutesOf(15*time.Minute, opens...)
+}
+
+func quizMinutesOf(step time.Duration, opens ...time.Time) func(time.Time) bool {
 	return func(at time.Time) bool {
 		for _, open := range opens {
-			if !at.Before(open) && at.Before(open.Add(time.Hour)) {
+			if !at.Before(open) && at.Before(open.Add(step)) {
 				return true
 			}
 		}
@@ -767,21 +786,22 @@ func quizHours(opens ...time.Time) func(time.Time) bool {
 	}
 }
 
-// TestQuizChartNotesByZone runs the zone rows of hk 9896 on a 1h question. A 1h
-// chart reads 24 bars a request from the cutoff back, so the 24 bars before the
+// TestQuizChartNotesByZone runs the zone rows of hk 9896 on a 15m question,
+// whose bars are folded from minutes a day a request: the 96 bars before the
 // cutoff are one request, and the bars after it are read from outcome_until back.
 func TestQuizChartNotesByZone(t *testing.T) {
-	at := func(h int) time.Time { return quizCutoff.Add(-time.Duration(h) * time.Hour) }
-	after := func(h int) time.Time { return quizCutoff.Add(time.Duration(h) * time.Hour) }
+	// at and after count 15m bars from the cutoff.
+	at := func(n int) time.Time { return quizCutoff.Add(-time.Duration(n) * 15 * time.Minute) }
+	after := func(n int) time.Time { return quizCutoff.Add(time.Duration(n) * 15 * time.Minute) }
 	span := func(from, to time.Time) string {
 		return from.Format(time.RFC3339) + "부터 " + to.Format(time.RFC3339) + "까지 보세요."
 	}
 	const (
-		unreadOneDay = "문제 구간의 봉 24개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."
+		unreadOneDay = "문제 구간의 봉 96개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."
 		refGap       = "앞쪽 참고 봉 1개가 저장되어 있지 않습니다."
 		claim        = "문제 구간의 봉은 모두 있습니다."
 	)
-	dayPrompt := span(at(24), at(1)) // the 24 bars before the cutoff, all of one request
+	dayPrompt := span(at(96), at(1)) // the 96 bars before the cutoff, all of one request
 	offChart := span(time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC), at(1))
 
 	type zoneCase struct {
@@ -794,34 +814,34 @@ func TestQuizChartNotesByZone(t *testing.T) {
 		want             []string
 	}
 	cases := []zoneCase{
-		{name: "question zone unread", prompt: dayPrompt, failFrom: at(24), failTo: at(0),
+		{name: "question zone unread", prompt: dayPrompt, failFrom: at(96), failTo: at(0),
 			want: []string{unreadOneDay}},
-		{name: "question zone empty", prompt: dayPrompt, gone: quizHours(at(10), at(5)),
+		{name: "question zone empty", prompt: dayPrompt, gone: quizQuarters(at(10), at(5)),
 			want: []string{"문제 구간에 저장되지 않은 봉이 2개 있습니다. 첫 빈 봉 " + quizBarTime(at(10)) + ", 마지막 빈 봉 " + quizBarTime(at(5)) + "."}},
-		{name: "reference unread", failFrom: at(144), failTo: at(120),
+		{name: "reference unread", failFrom: at(288), failTo: at(192),
 			want: []string{"앞쪽 참고 봉 일부를 읽지 못했습니다."}},
-		{name: "reference empty", gone: quizHours(at(200)),
+		{name: "reference empty", gone: quizQuarters(at(200)),
 			want: []string{refGap}},
-		{name: "after zone unread", revealed: true, failFrom: after(12), failTo: after(36),
-			want: []string{"문제 시점 뒤 봉 24개를 읽지 못했습니다."}},
-		{name: "after zone unread and empty", revealed: true, failFrom: after(12), failTo: after(36), gone: quizHours(after(3)),
-			want: []string{"문제 시점 뒤 봉 24개를 읽지 못했습니다.", "문제 시점 뒤 봉 1개가 저장되어 있지 않습니다."}},
-		{name: "question unread and reference empty", prompt: dayPrompt, failFrom: at(24), failTo: at(0), gone: quizHours(at(200)),
+		{name: "after zone unread", revealed: true, failFrom: after(48), failTo: after(144),
+			want: []string{"문제 시점 뒤 봉 96개를 읽지 못했습니다."}},
+		{name: "after zone unread and empty", revealed: true, failFrom: after(48), failTo: after(144), gone: quizQuarters(after(3)),
+			want: []string{"문제 시점 뒤 봉 96개를 읽지 못했습니다.", "문제 시점 뒤 봉 1개가 저장되어 있지 않습니다."}},
+		{name: "question unread and reference empty", prompt: dayPrompt, failFrom: at(96), failTo: at(0), gone: quizQuarters(at(200)),
 			want: []string{unreadOneDay, refGap}},
-		{name: "claim after another row", prompt: dayPrompt, gone: quizHours(at(200)),
+		{name: "claim after another row", prompt: dayPrompt, gone: quizQuarters(at(200)),
 			want: []string{refGap, claim}},
 		{name: "zone partly off the chart, nothing missing", prompt: offChart,
 			want: nil},
-		{name: "zone partly off the chart, a gap on the chart", prompt: offChart, gone: quizHours(at(5)),
+		{name: "zone partly off the chart, a gap on the chart", prompt: offChart, gone: quizQuarters(at(5)),
 			want: []string{"문제 구간에 저장되지 않은 봉이 1개 있습니다. 봉 시작 " + quizBarTime(at(5)) + "."}},
 		{name: "zone wholly off the chart", prompt: span(time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 4, 2, 0, 0, 0, 0, time.UTC)),
-			gone: quizHours(at(200)), want: []string{refGap}},
-		{name: "focus zone clipped to the cutoff", revealed: true, gone: quizHours(at(2)),
+			gone: quizQuarters(at(200)), want: []string{refGap}},
+		{name: "focus zone clipped to the cutoff", revealed: true, gone: quizQuarters(at(2)),
 			focus: &predictions.QuizFocus{From: at(3), Until: after(5)},
 			want:  []string{"문제 구간에 저장되지 않은 봉이 1개 있습니다. 봉 시작 " + quizBarTime(at(2)) + "."}},
-		{name: "no-trade bars are neither unread nor empty", prompt: dayPrompt, noTrade: quizHours(at(10), at(5)),
+		{name: "no-trade bars are neither unread nor empty", prompt: dayPrompt, noTrade: quizQuarters(at(10), at(5)),
 			want: nil},
-		{name: "unread front history cut from the chart", failFrom: at(520), failTo: at(504),
+		{name: "unread front history cut from the chart", failFrom: at(520), failTo: at(480),
 			want: []string{"앞쪽 참고 봉 일부를 읽지 못했습니다."}},
 		// A read older than the history cap is never made, so it leaves no note.
 		{name: "failed read the page does not make", failFrom: at(600), failTo: at(580),
@@ -830,7 +850,7 @@ func TestQuizChartNotesByZone(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			d := quizAllKinds()
-			d.Question.Prompt = "문제 본문입니다"
+			d.Question.TF, d.Question.Prompt = "15m", "문제 본문입니다"
 			if c.prompt != "" {
 				d.Question.Prompt = c.prompt
 			}
@@ -864,17 +884,17 @@ func (f *quizFailSpans) Bars(ctx context.Context, q chartapi.Query) (chartapi.Re
 	return f.quizBarSource.Bars(ctx, q)
 }
 
-// TestQuizChartNotesTrimmedUnreadByZone runs a 1h question with its 520-bar
-// history. Reads are 24 hours each, so the oldest read, from 520 back to 504 hours
-// before the cutoff, is the chart's trimmed front: its 16 bars are unread and cut
+// TestQuizChartNotesTrimmedUnreadByZone runs a 15m question with its 520-bar
+// history. Reads are 96 bars each, so the oldest read, from 520 back to 480 bars
+// before the cutoff, is the chart's trimmed front: its 40 bars are unread and cut
 // from the chart. A trimmed unread bar counts in the question zone when a cited
 // window covers it, and in the reference zone otherwise (hk 9901).
 func TestQuizChartNotesTrimmedUnreadByZone(t *testing.T) {
-	at := func(h int) time.Time { return quizCutoff.Add(-time.Duration(h) * time.Hour) }
+	at := func(n int) time.Time { return quizCutoff.Add(-time.Duration(n) * 15 * time.Minute) }
 	span := func(from, to time.Time) string {
 		return from.Format(time.RFC3339) + "부터 " + to.Format(time.RFC3339) + "까지 보세요."
 	}
-	trimmed := [2]time.Time{at(520), at(504)}
+	trimmed := [2]time.Time{at(520), at(480)}
 	const refUnread = "앞쪽 참고 봉 일부를 읽지 못했습니다."
 
 	cases := []struct {
@@ -883,14 +903,14 @@ func TestQuizChartNotesTrimmedUnreadByZone(t *testing.T) {
 		fails  [][2]time.Time
 		want   []string
 	}{
-		{name: "cited range covers the trimmed bars", prompt: span(at(520), at(505)),
+		{name: "cited range covers the trimmed bars", prompt: span(at(520), at(481)),
 			fails: [][2]time.Time{trimmed},
-			want:  []string{"문제 구간의 봉 16개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."}},
-		// The read from 48 back to 24 hours fails too: 24 drawn unread bars join the 16.
-		{name: "cited range covers trimmed and drawn unread bars", prompt: span(at(520), at(24)),
-			fails: [][2]time.Time{trimmed, {at(48), at(24)}},
 			want:  []string{"문제 구간의 봉 40개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."}},
-		{name: "cited time in the trimmed bars, the rest reference", prompt: quizAt(510) + "을 보세요.",
+		// The read from 192 back to 96 bars fails too: 96 drawn unread bars join the 40.
+		{name: "cited range covers trimmed and drawn unread bars", prompt: span(at(520), at(96)),
+			fails: [][2]time.Time{trimmed, {at(192), at(96)}},
+			want:  []string{"문제 구간의 봉 136개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."}},
+		{name: "cited time in the trimmed bars, the rest reference", prompt: at(510).Format(time.RFC3339) + "을 보세요.",
 			fails: [][2]time.Time{trimmed},
 			want:  []string{"문제 구간의 봉 1개를 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.", refUnread}},
 		{name: "no cited time, reference as today", fails: [][2]time.Time{trimmed},
@@ -899,6 +919,7 @@ func TestQuizChartNotesTrimmedUnreadByZone(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			d := quizAllKinds()
+			d.Question.TF = "15m"
 			if c.prompt != "" {
 				d.Question.Prompt = c.prompt
 			}
@@ -933,15 +954,20 @@ func TestQuizPageNotesDoNotReadHiddenEvidence(t *testing.T) {
 }
 
 func TestQuizPageRequestWindows(t *testing.T) {
+	// Direct bars come up to 1000 a request, minutes a day a request.
 	for _, tc := range []struct {
 		name, tf      string
 		reveal, focus bool
 		history       time.Duration
+		interval      chartapi.Interval
+		span          time.Duration
 	}{
-		{"unrevealed", "1h", false, false, 520 * time.Hour},
-		{"revealed", "1h", true, false, 720 * time.Hour},
-		{"focused", "1h", false, true, 620 * time.Hour},
-		{"12h", "12h", false, false, 187 * 12 * time.Hour},
+		{"unrevealed", "1h", false, false, 520 * time.Hour, chartapi.Interval1h, 1000 * time.Hour},
+		{"revealed", "1h", true, false, 720 * time.Hour, chartapi.Interval1h, 1000 * time.Hour},
+		{"focused", "1h", false, true, 620 * time.Hour, chartapi.Interval1h, 1000 * time.Hour},
+		{"12h", "12h", false, false, 187 * 12 * time.Hour, chartapi.Interval4h, 4000 * time.Hour},
+		{"15m unrevealed", "15m", false, false, 520 * 15 * time.Minute, chartapi.Interval1m, 24 * time.Hour},
+		{"15m revealed", "15m", true, false, 1500 * 15 * time.Minute, chartapi.Interval1m, 24 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			detail := quizAllKinds()
@@ -958,11 +984,11 @@ func TestQuizPageRequestWindows(t *testing.T) {
 			want := map[chartapi.Query]bool{}
 			add := func(from, until time.Time) {
 				for hi := until; hi.After(from); {
-					lo := hi.Add(-24 * time.Hour)
+					lo := hi.Add(-tc.span)
 					if lo.Before(from) {
 						lo = from
 					}
-					want[chartapi.Query{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC", Interval: chartapi.Interval1m, From: lo, To: hi}] = true
+					want[chartapi.Query{Market: "crypto", Venue: "upbit", Symbol: "KRW-BTC", Interval: tc.interval, From: lo, To: hi}] = true
 					hi = lo
 				}
 			}
