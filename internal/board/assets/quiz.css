@@ -118,7 +118,7 @@ body.quiz-page {
 
 /* The structure chips under the chart, and the rule cards (hk 10755). A chip
    that is on is bold with a filled dot, not only another colour. */
-.quiz-layers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding-top: 6px; }
+.quiz-layers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 6px 0 4px; }
 .quiz-page .quiz-layer {
   display: flex; align-items: center; justify-content: center; gap: 5px; height: 44px; min-width: 0; padding: 0 2px;
   font-size: 13px; font-weight: 500; color: var(--ink2); background: var(--surface2); border-radius: 12px; white-space: nowrap;

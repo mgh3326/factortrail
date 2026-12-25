@@ -283,6 +283,9 @@ func TestQuizPageBeforeRevealHoldsNothingFromTheKeys(t *testing.T) {
 	if !ok {
 		t.Fatal("no main")
 	}
+	// The rule cards say the same words on every question (hk 10755), two of
+	// them concept names.
+	main = regexp.MustCompile(`(?s)<details class="quiz-rules">.*?</details>`).ReplaceAllString(main, "")
 	chart := quizChartBody(t, quizAllKinds(), &quizBarSource{})
 	for _, secret := range []string{
 		"secret", "111.111", "92.222", "order_block", "support_resistance", "risk_reward", "fakeout", "trendline", "custom_idea",

@@ -21,8 +21,8 @@ import (
 // The question page at a phone's and a desktop's width, before and after the
 // reveal (hk 10041), with a choice pressed while a save lands, with the phone
 // chart folded over many reference prices (hk 10100), with the chart held
-// back while the page is used (hk 10243), and with the longest item questions
-// and hints opened (hk 10324).
+// back while the page is used (hk 10243), with the longest item questions
+// and hints opened (hk 10324), and with every structure chip on (hk 10755).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
 	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1280, 900}, {1440, 900}} {
@@ -40,6 +40,9 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 		}
 		if size.width == 390 {
 			probes["held"] = quizProbeHeld
+		}
+		if size.width == 390 || size.width == 1280 {
+			probes["layers"] = quizProbeLayers
 		}
 		for name, probe := range probes {
 			t.Run(strconv.Itoa(size.width)+"/"+name, func(t *testing.T) {
@@ -327,6 +330,13 @@ func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, hei
 		case "/quiz-probe.js":
 			w.Header().Set("Content-Type", "text/javascript")
 			_, _ = io.WriteString(w, script)
+		case "/quiz/9/layers":
+			if probe != quizProbeLayers || r.URL.RawQuery != "revealed=0" {
+				h.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, quizLayersFixture())
 		case "/quiz-probe-release":
 			released.Do(func() { close(release) })
 			w.WriteHeader(http.StatusNoContent)
@@ -1347,4 +1357,124 @@ function step() {
 window.addEventListener('pageshow', () => {
   try { step(); } catch (err) { send(err.message); }
 });
+`
+
+// quizLayersFixture is an answer of the layers endpoint with prices inside the
+// range of quizBrowserBars. One line starts left of the view and one before the
+// first loaded bar.
+func quizLayersFixture() string {
+	at := func(hours int) int64 { return quizCutoff.Add(-time.Duration(hours) * time.Hour).Unix() }
+	reply := quizLayersReply{Layers: quizLayers{
+		Structure: []quizLevelLayer{
+			{Label: "직전 고점", Price: "112", T: at(20)}, {Label: "고점", Price: "109", T: at(150)},
+			{Label: "직전 저점", Price: "96", T: at(30)}, {Label: "저점", Price: "99", T: at(10000)},
+		},
+		Neckline: []quizLevelLayer{{Label: "넥라인", Price: "106", T: at(70)}, {Label: "넥라인", Price: "103", T: at(45)}},
+		OB:       []quizBlockLayer{{Label: "오더 블록", Side: "bull", Top: "101.5", Bottom: "98", T: at(55)}},
+		Confirm:  []quizConfirmLayer{{Label: "확인선", Price: "110"}},
+	}}
+	out, err := json.Marshal(reply)
+	if err != nil {
+		panic(err)
+	}
+	return string(out)
+}
+
+// The four chips stand in one row under the chart and draw their lists on the
+// real canvas, with no tag over another; on a phone they and the rule cards
+// leave while a price is typed, and what is on stays drawn (hk 10755).
+const quizProbeLayers = `
+let requests = 0;
+const realFetch = window.fetch;
+window.fetch = (url, options) => {
+  if (String(url).includes('/layers')) requests++;
+  return realFetch(url, options);
+};
+const written = [];
+const fill = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...max) {
+  const tag = ['직전 고점', '고점', '직전 저점', '저점', '넥라인', '오더 블록', '확인선'].includes(String(text));
+  if (tag) {
+    const width = Math.min(this.measureText(text).width, max[0] ?? Infinity);
+    written.push({text, left: x, right: x + width, top: y - 7, bottom: y + 7, font: this.font,
+      width: this.canvas.clientWidth, height: this.canvas.clientHeight});
+  }
+  return fill.call(this, text, x, y, ...max);
+};
+const axis = one('.quiz-axis-labels');
+const twoFrames = () => renderedTag(axis, () => true, 'two frames');
+async function drawnTags() {
+  await twoFrames();
+  written.length = 0;
+  one('.quiz-spots').quizRedraw();
+  await twoFrames();
+  return [...new Map(written.map((tag) => [tag.text + ' ' + tag.top, tag])).values()];
+}
+const chips = all('.quiz-layer');
+expect(chips.map((c) => c.textContent).join() === '구조,넥라인,오더 블록,확인선', 'chips ' + chips.map((c) => c.textContent));
+expect(chips.every((c) => c.getAttribute('aria-pressed') === 'false') && requests === 0, 'on or asked at load');
+const columns = () => {
+  const boxes = chips.map((c) => c.getBoundingClientRect());
+  expect(boxes.every((b) => b.height >= 44 && Math.abs(b.top - boxes[0].top) < 1 && Math.abs(b.width - boxes[0].width) < 1),
+    'chips are not one row of equal columns at least 44px high: ' + boxes.map((b) => [b.top, b.width, b.height].join('x')));
+  expect(boxes.every((b, i) => i === 0 || b.left >= boxes[i - 1].right), 'chips overlap');
+  expect(chips.every((c) => c.scrollWidth <= c.clientWidth), 'a chip text is clipped');
+  expect(boxes[0].top >= one('.quiz-chart-stage').getBoundingClientRect().bottom, 'chips are not under the chart');
+};
+columns();
+const rules = one('.quiz-rules');
+expect(!rules.open && one('.quiz-rules summary').getBoundingClientRect().height >= 44, 'rule cards');
+expect(rules.getBoundingClientRect().top >= one('.quiz-chart-foot').getBoundingClientRect().bottom, 'cards are not after the chart');
+rules.open = true;
+for (const el of all('.quiz-rule h2, .quiz-rule p')) {
+  expect(shown(el) && parseFloat(getComputedStyle(el).fontSize) >= 14, 'small card text ' + el.textContent);
+}
+layout();
+rules.open = false;
+
+chips.forEach((c) => c.click());
+await until(() => one('.quiz-layer-status').hidden && chips.every((c) => c.getAttribute('aria-pressed') === 'true'));
+expect(requests === 1, 'requests ' + requests);
+columns();
+layout();
+expect(chips.every((c) => getComputedStyle(c).fontSize === '13px' && getComputedStyle(c).fontWeight === '700'), 'on state');
+const check = async (least) => {
+  const drawn = await drawnTags();
+  const names = drawn.map((t) => t.text);
+  expect(least.every((name) => names.includes(name)), 'tags drawn: ' + names.join(', '));
+  for (const [i, a] of drawn.entries()) {
+    expect(a.left >= 0 && a.right <= a.width && a.top >= 0 && a.bottom <= a.height && parseFloat(a.font) >= 11,
+      a.text + ' leaves the ' + a.width + 'x' + a.height + ' pane or is small: ' + [a.left, a.top, a.right, a.bottom, a.font]);
+    for (const b of drawn.slice(i + 1)) {
+      expect(!(a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom), a.text + ' covers ' + b.text);
+    }
+  }
+  return drawn;
+};
+const open = await check(['직전 고점', '고점', '직전 저점', '저점', '넥라인', '오더 블록', '확인선']);
+// From left of the view, and from before the first bar, a tag stands at the edge.
+for (const name of ['고점', '저점']) {
+  expect(open.find((t) => t.text === name).left === 3, name + ' is not at the left edge: ' + open.find((t) => t.text === name).left);
+}
+
+one('.quiz-step[data-step="2"]').click();
+const price = one('.quiz-slot[data-seq="2"] input[name="price"]');
+const status = one('.quiz-layer-status');
+status.textContent = '상태 줄';
+status.hidden = false;
+price.focus();
+await wait();
+for (const sel of ['.quiz-layers', '.quiz-layer-status', '.quiz-rules']) {
+  expect(shown(one(sel)) === (WIDTH >= 600), sel + ' while a price is typed: shown ' + shown(one(sel)));
+}
+if (WIDTH < 600) {
+  expect(one('.quiz-chart-canvas').clientHeight === 120, 'chart is not folded');
+  await twoFrames();
+  await check(['확인선']); // what is on stays drawn
+}
+expect(document.documentElement.scrollWidth <= WIDTH, 'sideways scroll while typing');
+price.blur();
+await wait();
+for (const sel of ['.quiz-layers', '.quiz-rules']) expect(shown(one(sel)), sel + ' does not come back');
+expect(chips.every((c) => c.getAttribute('aria-pressed') === 'true'), 'a chip went off');
 `
