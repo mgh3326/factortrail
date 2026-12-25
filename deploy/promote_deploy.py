@@ -30,14 +30,35 @@ def ancestor(older, newer):
 
 
 def successful_run(repo, workflow, sha, *, push_only=False):
-    filters = f"head_sha={sha}&branch=main&status=success&per_page=1"
+    # No status filter: a listing filtered on status=success missed runs that had already
+    # succeeded, so every field is checked here instead.
+    filters = f"head_sha={sha}&branch=main&per_page=20"
     if push_only:
         filters += "&event=push"
     endpoint = f"repos/{repo}/actions/workflows/{workflow}/runs?{filters}"
-    runs = json.loads(run("gh", "api", endpoint))["workflow_runs"]
-    if runs and runs[0]["head_sha"] == sha and runs[0]["conclusion"] == "success":
-        return runs[0]
-    return None
+    path = f".github/workflows/{workflow}"
+    runs = [
+        candidate for candidate in json.loads(run("gh", "api", endpoint))["workflow_runs"]
+        if candidate["head_sha"] == sha and candidate["head_branch"] == "main"
+        and candidate["status"] == "completed" and candidate["conclusion"] == "success"
+        and candidate["path"] == path and (not push_only or candidate["event"] == "push")
+    ]
+    return max(runs, key=lambda candidate: candidate["run_number"], default=None)
+
+
+def ci_attempt(repo, sha):
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_run":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        source = event["workflow_run"]
+        if source["path"] == ".github/workflows/ci.yml":
+            endpoint = f"repos/{repo}/actions/runs/{source['id']}/attempts/{source['run_attempt']}"
+            attempt = json.loads(run("gh", "api", endpoint))
+            if (attempt["head_sha"] != sha or attempt["head_branch"] != "main"
+                    or attempt["event"] != "push" or attempt["conclusion"] != "success"
+                    or attempt["path"] != ".github/workflows/ci.yml"):
+                raise SystemExit("The triggering CI attempt is not a successful main push for this SHA")
+            return attempt
+    return successful_run(repo, "ci.yml", sha, push_only=True)
 
 
 def publish_attempt(repo, sha):
@@ -184,7 +205,7 @@ def main():
     elif approval:
         raise SystemExit("Approval is accepted only on manual dispatch")
 
-    if not successful_run(repo, "ci.yml", sha, push_only=True):
+    if not ci_attempt(repo, sha):
         summary(f"Waiting for successful main push CI for {sha}.")
         return
     attempt = publish_attempt(repo, sha)
