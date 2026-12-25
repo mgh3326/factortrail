@@ -190,6 +190,7 @@ func registerChartStructureUntil(s *gmcp.Server, retro GetBarsReader, klines Kli
 			"computed only from closed bars at or before cutoff (ft-structure-v1, mirroring the practice overlay definitions). " +
 			"Prices are exact decimal strings; never a bar that closes after cutoff. " +
 			"Levels and zones are oldest first; fakeouts are chronological and at most the last 20. " +
+			"For the structures the board chart draws, by the board's rules, use chart_annotations. " +
 			"cutoff is RFC3339 and must not be in the future. " + chartUntilSymbols,
 		InputSchema: closedObject([]string{"symbol", "tf", "cutoff"}, map[string]*jsonschema.Schema{
 			"symbol":     strProp(chartUntilSymbols),

@@ -436,6 +436,13 @@ func Opens(ctx context.Context, src Source, s Series, step time.Duration, opens 
 // returned). A no_trade bucket has no prices and is left out without being
 // counted.
 func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff time.Time, count int) ([]Bucket, int, error) {
+	return WalkSince(ctx, src, s, step, time.Time{}, cutoff, count)
+}
+
+// WalkSince is Walk bounded below: the walk stops at since, and a bucket that
+// opens earlier is neither returned nor counted, so it cannot end the walk with
+// a *FillError. A zero since bounds nothing.
+func WalkSince(ctx context.Context, src Source, s Series, step time.Duration, since, cutoff time.Time, count int) ([]Bucket, int, error) {
 	read, ok := plan(s, step)
 	if !ok {
 		return nil, 0, ErrInvalid
@@ -448,7 +455,7 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 		incomplete []time.Time
 		quiet      int
 	)
-	for w := 0; w < MaxWalkWindows && len(bars) < count; w++ {
+	for w := 0; w < MaxWalkWindows && len(bars) < count && end.After(since); w++ {
 		span := read.span
 		if read.interval.Direct() {
 			span = min(span, time.Duration(count-len(bars)+walkMargin)*step)
@@ -466,7 +473,7 @@ func Walk(ctx context.Context, src Source, s Series, step time.Duration, cutoff 
 		}
 		confirmed := false
 		var windowIncomplete []time.Time
-		for o := end.Add(-step); !o.Before(from); o = o.Add(-step) {
+		for o := end.Add(-step); !o.Before(from) && !o.Before(since); o = o.Add(-step) {
 			a := m[o]
 			switch a.Outcome {
 			case Confirmed:

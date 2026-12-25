@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -287,6 +288,8 @@ type chartBarOut struct {
 	// bucket holds, without proof that the exchange simply had no trades.
 	Partial            bool `json:"partial,omitempty"`
 	coverageReadFailed bool
+	// endsSeries is the stored reader's session-end flag (chartseries.Bar).
+	endsSeries bool
 }
 
 type barsUntilOut struct {
@@ -366,20 +369,28 @@ func registerChartBarsUntil(s *gmcp.Server, retro GetBarsReader, klines KlineRea
 // chart_structure_until. It picks the configured reader for the symbol and
 // returns closed bars whose close time is at or before cutoff.
 func loadBarsUntil(ctx context.Context, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles, sym chartSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) (source string, bars []chartBarOut, skipped int, note string, err error) {
+	return loadBarsSince(ctx, retro, klines, chart, stored, upbit, sym, tf, step, time.Time{}, cutoff, count, countOmitted)
+}
+
+// loadBarsSince is loadBarsUntil for a window that starts at since: a bar that
+// opens earlier is never counted as skipped. A zero since bounds nothing. The
+// Upbit AT reader counts its count slots before cutoff, so its caller passes
+// the window's slot count, and may return older bars for the caller to drop.
+func loadBarsSince(ctx context.Context, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source, upbit *upbitCandles, sym chartSymbol, tf string, step time.Duration, since, cutoff time.Time, count int, countOmitted bool) (source string, bars []chartBarOut, skipped int, note string, err error) {
 	if now := nowFunc().UTC(); now.Before(cutoff) {
 		cutoff = now
 	}
 	market, venue := stockRoute(sym.Exchange)
 	switch {
 	case market != "":
-		bars, skipped, err = storedBarsUntil(ctx, stored, sym, market, venue, tf, cutoff, count)
+		bars, skipped, err = storedBarsUntil(ctx, stored, sym, market, venue, tf, since, cutoff, count)
 		return "stored", bars, skipped, "", err
 	case chart != nil:
 		series, routeErr := chartapi.Route(sym.Exchange, sym.Ticker)
 		if routeErr != nil {
 			return "", nil, 0, "", toolErr(codeUnsupportedSymbol, "the chart API serves UPBIT:<BASE>KRW and BINANCE:<BASE>USDT")
 		}
-		bars, skipped, err = chartBarsUntil(ctx, chart, series, step, cutoff, count)
+		bars, skipped, err = chartBarsUntil(ctx, chart, series, step, since, cutoff, count)
 		if err != nil {
 			return "", nil, 0, "", err
 		}
@@ -388,7 +399,7 @@ func loadBarsUntil(ctx context.Context, retro GetBarsReader, klines KlineReader,
 		if retro == nil {
 			return "", nil, 0, "", toolErr(codeNotConfigured, "the AT retro upstream is not configured")
 		}
-		bars, skipped, note, err = upbitBarsUntil(ctx, retro, upbit, sym.ATSymbol, tf, step, cutoff, count, countOmitted)
+		bars, skipped, note, err = upbitBarsUntil(ctx, retro, upbit, sym.ATSymbol, tf, step, since, cutoff, count, countOmitted)
 		if err != nil {
 			return "", nil, 0, "", err
 		}
@@ -408,7 +419,7 @@ func loadBarsUntil(ctx context.Context, retro GetBarsReader, klines KlineReader,
 }
 
 func binanceBarsUntil(ctx context.Context, klines KlineReader, ticker, tf string, cutoff time.Time, count int) ([]chartBarOut, error) {
-	rows, err := klines.ClosedUntil(ctx, ticker, tf, cutoff, count)
+	rows, err := binanceKlinesUntil(ctx, klines, ticker, tf, cutoff, count)
 	if err != nil {
 		return nil, toolErr(codeUpstream, "Binance klines could not be read")
 	}
@@ -424,11 +435,29 @@ func binanceBarsUntil(ctx context.Context, klines KlineReader, ticker, tf string
 	return bars, nil
 }
 
+// binanceKlinesUntil reads the newest count closed klines at cutoff, oldest
+// first, in as many reads as the reader's page size needs.
+func binanceKlinesUntil(ctx context.Context, klines KlineReader, ticker, tf string, cutoff time.Time, count int) ([]binancepublic.Kline, error) {
+	var rows []binancepublic.Kline
+	for {
+		size := min(count-len(rows), binancepublic.MaxCount)
+		page, err := klines.ClosedUntil(ctx, ticker, tf, cutoff, size)
+		if err != nil {
+			return nil, err
+		}
+		rows = slices.Concat(page, rows)
+		if len(page) < size || len(rows) >= count {
+			return rows, nil
+		}
+		cutoff = page[0].Open
+	}
+}
+
 // chartBarsUntil reads the closed bars of series through the chart API, newest
 // first from the cutoff, and returns them oldest first with the count of
 // incomplete bars that were left out.
-func chartBarsUntil(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, cutoff time.Time, count int) ([]chartBarOut, int, error) {
-	buckets, unknown, err := chartapi.Walk(ctx, src, series, step, cutoff, count)
+func chartBarsUntil(ctx context.Context, src chartapi.Source, series chartapi.Series, step time.Duration, since, cutoff time.Time, count int) ([]chartBarOut, int, error) {
+	buckets, unknown, err := chartapi.WalkSince(ctx, src, series, step, since, cutoff, count)
 	if err != nil {
 		var fillErr *chartapi.FillError
 		if errors.As(err, &fillErr) {
@@ -451,7 +480,7 @@ var errNoUpbitBars = toolErr(codeUpstream, "no closed Upbit bars could be read")
 
 // upbitBarsUntil reads AT's stored crypto bars backwards from the cutoff's KST
 // date, then fills missing slots in the requested window from Upbit.
-func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandles, atSymbol, tf string, step time.Duration, cutoff time.Time, count int, countOmitted bool) ([]chartBarOut, int, string, error) {
+func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandles, atSymbol, tf string, step time.Duration, since, cutoff time.Time, count int, countOmitted bool) ([]chartBarOut, int, string, error) {
 	cutoff = cutoff.UTC()
 	if now := nowFunc().UTC(); now.Before(cutoff) {
 		cutoff = now
@@ -489,7 +518,7 @@ func upbitBarsUntil(ctx context.Context, retro GetBarsReader, upbit *upbitCandle
 			note = "Upbit public candles could not be read; only stored bars are available"
 			unknown := unresolved
 			for open := range missingOHLC {
-				if _, known := found[open]; !known && !open.Before(bars[0].OpenAt) {
+				if _, known := found[open]; !known && !open.Before(bars[0].OpenAt) && !open.Before(since) {
 					unknown++
 				}
 			}

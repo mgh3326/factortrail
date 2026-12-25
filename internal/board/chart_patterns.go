@@ -76,6 +76,7 @@ type jPattern struct {
 	continuation     *chartseries.ContinuationLevels
 	reversalLevels   string
 	reversalFlags    string
+	source           chartseries.Pattern // what the detector returned
 }
 
 type jDoubleBand struct {
@@ -213,7 +214,7 @@ func addPatterns(v *chartView, d *chartData, pats []chartseries.Pattern,
 			Faded: p.Rejected != "" || patTerminal[p.State],
 			NeckT: slotTime(0).Unix(), ToT: slotTime(n - 1).Unix(),
 			Label: patKindText[p.Kind] + " · " + patternStateText(p.Kind, p.State),
-			Badge: patBadgeText[p.State], secondAt: p.SecondAt,
+			Badge: patBadgeText[p.State], secondAt: p.SecondAt, source: p,
 		}
 		if p.Diamond != nil {
 			j.diamond = p.Diamond

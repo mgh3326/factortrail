@@ -47,6 +47,9 @@ type chartData struct {
 	HTF               *practiceHTFBoxes `json:"htf_boxes,omitempty"`
 	FVG               []jFVG            `json:"fvg,omitempty"`
 	obEdges, fvgEdges []zoneEdges
+	// obBlocks and fvgGaps are the exact values behind OB and FVG, one each.
+	obBlocks []orderBlock
+	fvgGaps  []fairValueGap
 	// Patterns are the pattern-v1 candidates (hk 8985) on the chart's
 	// confirmed pivots, anchors and levels all decided server side.
 	Patterns []jPattern `json:"patterns,omitempty"`
@@ -100,6 +103,8 @@ type jPivot struct {
 	Dim         bool    `json:"dim"`
 	Title       string  `json:"title"`
 	Label       string  `json:"label"`
+
+	confirmedAt time.Time // zero while provisional or unknown
 }
 
 type jChannel struct {
@@ -117,6 +122,8 @@ type jChanLine struct {
 	T2    int64   `json:"t2"`
 	Y2    float64 `json:"y2"`
 	Label string  `json:"label"`
+
+	from, to *big.Rat // the exact prices at T1 and T2
 }
 
 type jFib struct {
@@ -395,6 +402,7 @@ func buildChartData(v *chartView, in chartInput) {
 		op := obPivot{High: high, Price: price, BarTime: p.BarTime, Idx: -1}
 		if p.ConfirmedAt != nil {
 			op.Confirmed = *p.ConfirmedAt
+			jp.confirmedAt = *p.ConfirmedAt
 		}
 		if inWindow {
 			op.Idx = slot
@@ -474,6 +482,7 @@ func buildChartData(v *chartView, in chartInput) {
 			jc.Lines = append(jc.Lines, jChanLine{
 				Kind: l.kind, T1: slotTime(ch.First).Unix(), Y1: ratFloat(l.line.At(ch.First)), T2: slotTime(n - 1).Unix(), Y2: ratFloat(end),
 				Label: l.name + " " + displayNumber(ratString(end), currency, displayPrice),
+				from:  l.line.At(ch.First), to: end,
 			})
 			v.StatusRows = append(v.StatusRows, panel.row(l.name+" ("+dir+", "+channelRule+")", l.kind, l.line.At, l.high, ch.Last))
 		}
