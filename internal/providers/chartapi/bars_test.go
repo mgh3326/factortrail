@@ -680,7 +680,7 @@ func TestWalkAndRangeFlagTradeFreeGaps(t *testing.T) {
 	for k, v := range m {
 		short[k] = v
 	}
-	bars, err = Range(context.Background(), &fakeSource{statuses: short, fill: FillTimeout}, minuteSeries, 15*time.Minute, at(0), at(96*15))
+	bars, _, err = Range(context.Background(), &fakeSource{statuses: short, fill: FillTimeout}, minuteSeries, 15*time.Minute, at(0), at(96*15))
 	if err != nil || len(bars) != 3 || bars[0].NoTradeGap || !bars[1].NoTradeGap || bars[2].NoTradeGap {
 		t.Fatalf("range: %+v, %v", bars, err)
 	}

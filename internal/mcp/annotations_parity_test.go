@@ -163,11 +163,16 @@ func TestChartAnnotationsChartAPIMarginNeverRefuses(t *testing.T) {
 		}
 		return out
 	}
-	// A margin bar whose fill failed would end a walk; here it is left out.
+	// A margin bar whose fill failed would end a walk; here it is left out and
+	// the reply says so (hk 10751). A successful fill with the same bar missing
+	// says nothing.
 	for _, status := range []chartapi.Status{chartapi.StatusNotCollected, chartapi.StatusIncomplete} {
-		out := call(slotAPI{status: map[time.Time]chartapi.Status{from.Add(-time.Hour): status}, fill: chartapi.FillTimeout})
-		if out.DataNote != "" {
-			t.Errorf("%s: note %q", status, out.DataNote)
+		slots := map[time.Time]chartapi.Status{from.Add(-time.Hour): status}
+		if out := call(slotAPI{status: slots, fill: chartapi.FillTimeout}); out.DataNote != annotationMarginNote {
+			t.Errorf("%s with a failed fill: note %q", status, out.DataNote)
+		}
+		if out := call(slotAPI{status: slots, fill: chartapi.FillOK}); out.DataNote != "" {
+			t.Errorf("%s with a successful fill: note %q", status, out.DataNote)
 		}
 	}
 	// A failed margin read is said, and refuses nothing.
