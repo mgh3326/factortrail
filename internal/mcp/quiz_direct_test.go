@@ -169,44 +169,45 @@ func TestOutcomeRangeReadsDirectCryptoBars(t *testing.T) {
 		{"4h", chartapi.Interval4h, 4 * time.Hour, 1},
 		{"12h", chartapi.Interval4h, 4 * time.Hour, 3},
 	} {
-		t.Run(tc.tf, func(t *testing.T) {
-			symbol := "UPBIT:BTCKRW"
-			// 1,101 or 1,200 source bars: more than one request holds.
-			n := (1100 + tc.parts) / tc.parts
-			if tc.parts == 3 {
-				n = 400
-			}
-			until := from.Add(time.Duration(n*tc.parts) * tc.sourceStep)
-			chart := &directChart{open: map[time.Time]bool{until.Add(-tc.sourceStep): true}}
-			bars, err := storedQuizBarsRange(context.Background(), nil, chart, nil, symbol, tc.tf, from, until)
-			if err != nil {
-				t.Fatal(err)
-			}
-			intervals, asked := chart.barsAsked()
-			if !slices.Equal(intervals, []chartapi.Interval{tc.interval, tc.interval}) || !slices.Equal(asked, []int{1000, n*tc.parts - 1000}) {
-				t.Fatalf("requests = %v of %v bars", intervals, asked)
-			}
-			if len(bars) != n || bars[0] != (predictions.QuizBar{Low: "9", High: "11"}) || bars[n-1] != (predictions.QuizBar{}) {
-				t.Fatalf("bars = %d, first = %+v, last = %+v", len(bars), bars[0], bars[len(bars)-1])
-			}
+		for _, symbol := range directSymbols {
+			t.Run(symbol+" "+tc.tf, func(t *testing.T) {
+				// 1,101 or 1,200 source bars: more than one request holds.
+				n := (1100 + tc.parts) / tc.parts
+				if tc.parts == 3 {
+					n = 400
+				}
+				until := from.Add(time.Duration(n*tc.parts) * tc.sourceStep)
+				chart := &directChart{open: map[time.Time]bool{until.Add(-tc.sourceStep): true}}
+				bars, err := storedQuizBarsRange(context.Background(), nil, chart, nil, symbol, tc.tf, from, until)
+				if err != nil {
+					t.Fatal(err)
+				}
+				intervals, asked := chart.barsAsked()
+				if !slices.Equal(intervals, []chartapi.Interval{tc.interval, tc.interval}) || !slices.Equal(asked, []int{1000, n*tc.parts - 1000}) {
+					t.Fatalf("requests = %v of %v bars", intervals, asked)
+				}
+				if len(bars) != n || bars[0] != (predictions.QuizBar{Low: "9", High: "11"}) || bars[n-1] != (predictions.QuizBar{}) {
+					t.Fatalf("bars = %d, first = %+v, last = %+v", len(bars), bars[0], bars[len(bars)-1])
+				}
 
-			chart = &directChart{}
-			one, err := storedQuizBar(context.Background(), nil, chart, nil, symbol, tc.tf, from)
-			if err != nil || one != (predictions.QuizBar{Low: "9", High: "11"}) {
-				t.Fatalf("bar = %+v, err = %v", one, err)
-			}
-			if intervals, asked = chart.barsAsked(); !slices.Equal(intervals, []chartapi.Interval{tc.interval}) || !slices.Equal(asked, []int{tc.parts}) {
-				t.Fatalf("requests = %v of %v bars", intervals, asked)
-			}
+				chart = &directChart{}
+				one, err := storedQuizBar(context.Background(), nil, chart, nil, symbol, tc.tf, from)
+				if err != nil || one != (predictions.QuizBar{Low: "9", High: "11"}) {
+					t.Fatalf("bar = %+v, err = %v", one, err)
+				}
+				if intervals, asked = chart.barsAsked(); !slices.Equal(intervals, []chartapi.Interval{tc.interval}) || !slices.Equal(asked, []int{tc.parts}) {
+					t.Fatalf("requests = %v of %v bars", intervals, asked)
+				}
 
-			chart = &directChart{err: chartapi.ErrInvalid}
-			if _, err := storedQuizBarsRange(context.Background(), nil, chart, nil, symbol, tc.tf, from, until); err == nil || !strings.HasPrefix(err.Error(), codeUpstream) {
-				t.Fatalf("refused range: err = %v", err)
-			}
-			if intervals, _ = chart.barsAsked(); !slices.Equal(intervals, []chartapi.Interval{tc.interval}) {
-				t.Fatalf("refused range: requests = %v", intervals)
-			}
-		})
+				chart = &directChart{err: chartapi.ErrInvalid}
+				if _, err := storedQuizBarsRange(context.Background(), nil, chart, nil, symbol, tc.tf, from, until); err == nil || !strings.HasPrefix(err.Error(), codeUpstream) {
+					t.Fatalf("refused range: err = %v", err)
+				}
+				if intervals, _ = chart.barsAsked(); !slices.Equal(intervals, []chartapi.Interval{tc.interval}) {
+					t.Fatalf("refused range: requests = %v", intervals)
+				}
+			})
+		}
 	}
 }
 
