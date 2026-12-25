@@ -102,9 +102,17 @@ type minuteFixture struct {
 	last  chartapi.Query
 }
 
-func (f *minuteFixture) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
+func (f *minuteFixture) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
 	f.calls++
 	f.last = q
+	if q.Interval.Direct() {
+		return directOfMinutes(ctx, q, minuteSource(f.minutes))
+	}
+	return f.minutes(ctx, q)
+}
+
+// minutes is Bars for a minute query, without counting it.
+func (f *minuteFixture) minutes(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 	var out chartapi.Response
 	for t := q.From; t.Before(q.To); t = t.Add(time.Minute) {
 		if b, ok := f.bars[t]; ok {

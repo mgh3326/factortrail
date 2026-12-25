@@ -97,10 +97,11 @@ const walkMargin = 20
 
 // Direct returns the interval Window, WindowFill and Walk ask the API for when
 // they read s's step bars as they are. It is the one place that picks which
-// series those are: the API answers Binance 1h and 4h from the exchange's own
-// klines, and stores none of them.
+// series those are: the API answers Binance and Upbit KRW 1h and 4h from the
+// exchange's own candles, and stores none of them. It refuses those of Upbit's
+// other quote markets.
 func Direct(s Series, step time.Duration) (Interval, bool) {
-	if s.Market != "crypto" || s.Venue != "binance" {
+	if s.Market != "crypto" || s.Venue != "binance" && (s.Venue != "upbit" || !strings.HasPrefix(s.Symbol, "KRW-")) {
 		return "", false
 	}
 	switch step {
@@ -184,14 +185,26 @@ func Window(ctx context.Context, src Source, s Series, step time.Duration, from,
 	if err != nil {
 		return nil, err
 	}
-	if _, direct := Direct(s, step); direct && fillFailed(report.State) {
-		for _, a := range out {
-			if a.Outcome == Incomplete {
-				return nil, &FillError{State: report.State}
-			}
+	if _, direct := Direct(s, step); direct {
+		if err := DirectFillError(out, report); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
+}
+
+// DirectFillError is what a direct read that WindowFill answered comes to: a
+// *FillError when its fill failed and left a bucket incomplete, else nil.
+func DirectFillError(answers map[time.Time]Answer, report FillReport) error {
+	if !fillFailed(report.State) {
+		return nil
+	}
+	for _, a := range answers {
+		if a.Outcome == Incomplete {
+			return &FillError{State: report.State}
+		}
+	}
+	return nil
 }
 
 // FillReport is what the API says its gap fill of one read came to: the fill

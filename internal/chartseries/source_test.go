@@ -25,7 +25,8 @@ func (f storedFunc) ReadChart(ctx context.Context, q Request) (Result, error) {
 
 func TestFillwirePreferredWithBoundedWindows(t *testing.T) {
 	start := at("2026-12-10T01:00:00Z")
-	q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: "1h", From: start, Until: start.Add(48 * time.Hour), AsOf: start.Add(26*time.Hour + 30*time.Second)}
+	// A BTC market has no direct bars, so its hours still come from minutes.
+	q := Request{Market: "crypto", Symbol: "BTC-ETH", TF: "1h", From: start, Until: start.Add(48 * time.Hour), AsOf: start.Add(26*time.Hour + 30*time.Second)}
 	var calls atomic.Int32
 	src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
 		calls.Add(1)
@@ -395,7 +396,7 @@ func TestFillwireFourAndTwelveHourAggregateMinutes(t *testing.T) {
 	} {
 		t.Run(tc.tf, func(t *testing.T) {
 			start := at("2026-12-10T00:00:00Z")
-			q := Request{Market: "crypto", Symbol: "KRW-BTC", TF: tc.tf,
+			q := Request{Market: "crypto", Symbol: "BTC-ETH", TF: tc.tf,
 				From: start, Until: start.Add(tc.span), AsOf: start.Add(tc.span)}
 			src := Readers{API: apiFunc(func(_ context.Context, query chartapi.Query) (chartapi.Response, error) {
 				if query.Interval != chartapi.Interval1m {

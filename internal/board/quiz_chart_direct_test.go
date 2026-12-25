@@ -45,47 +45,88 @@ func (f *quizDirectSource) Bars(_ context.Context, q chartapi.Query) (chartapi.R
 	return out, nil
 }
 
-func quizBinance(tf string) predictions.QuizDetail {
+type minuteSource func(context.Context, chartapi.Query) (chartapi.Response, error)
+
+func (f minuteSource) Bars(ctx context.Context, q chartapi.Query) (chartapi.Response, error) {
+	return f(ctx, q)
+}
+
+// directOfMinutes answers a direct 1h or 4h query of a fake as the fold of its
+// minutes, which is how the exchange's candle relates to them.
+func directOfMinutes(ctx context.Context, q chartapi.Query, minutes chartapi.Source) (chartapi.Response, error) {
+	step := time.Hour
+	if q.Interval == chartapi.Interval4h {
+		step = 4 * time.Hour
+	}
+	// A BTC market has no direct bars, so Window folds it from the minutes.
+	folded := chartapi.Series{Market: q.Market, Venue: q.Venue, Symbol: "BTC-ETH"}
+	var out chartapi.Response
+	for at := q.From.UTC(); at.Before(q.To); at = at.Add(step) {
+		read, err := chartapi.Window(ctx, minutes, folded, step, at, at.Add(step))
+		if err != nil {
+			return chartapi.Response{}, err
+		}
+		bs := chartapi.BarStatus{Time: at, Status: chartapi.StatusIncomplete}
+		switch a := read[at]; a.Outcome {
+		case chartapi.NoTrade:
+			bs.Status = chartapi.StatusNoTrade
+		case chartapi.Confirmed:
+			bs.Status = chartapi.StatusConfirmed
+			bs.Bar = &chartapi.Bar{Open: a.Bar.Open, High: a.Bar.High, Low: a.Bar.Low, Close: a.Bar.Close, Volume: a.Bar.Volume}
+		}
+		out.Bars = append(out.Bars, bs)
+	}
+	return out, nil
+}
+
+func quizOn(symbol, tf string) predictions.QuizDetail {
 	d := quizAllKinds()
-	d.Question.Symbol, d.Question.TF = "BINANCE:BTCUSDT", tf
+	d.Question.Symbol, d.Question.TF = symbol, tf
 	return d
 }
 
-// A Binance 1h, 4h or 12h page reads its base history in one request of direct
-// bars, for the stored read and the filling one alike, and never asks for 1m.
-func TestQuizPageReadsBinanceHourBarsInOneDirectRequest(t *testing.T) {
-	for _, tc := range []struct {
-		tf       string
-		interval chartapi.Interval
-		history  time.Duration
-		slots    int
-	}{
-		{"1h", chartapi.Interval1h, 520 * time.Hour, 520},
-		{"4h", chartapi.Interval4h, 520 * 4 * time.Hour, 520},
-		{"12h", chartapi.Interval4h, 187 * 12 * time.Hour, 187},
+func quizBinance(tf string) predictions.QuizDetail { return quizOn("BINANCE:BTCUSDT", tf) }
+
+// A Binance or Upbit 1h, 4h or 12h page reads its base history in one request
+// of direct bars, for the stored read and the filling one alike, and never asks
+// for 1m.
+func TestQuizPageReadsCryptoHourBarsInOneDirectRequest(t *testing.T) {
+	for _, market := range []struct{ symbol, venue, series string }{
+		{"BINANCE:BTCUSDT", "binance", "BTCUSDT"}, {"UPBIT:BTCKRW", "upbit", "KRW-BTC"},
 	} {
-		for _, fill := range []bool{false, true} {
-			name := tc.tf + " stored"
-			if fill {
-				name = tc.tf + " fill"
-			}
-			t.Run(name, func(t *testing.T) {
-				src := &quizDirectSource{}
-				reply := (server{quizBars: src}).quizChartFor(context.Background(), quizBinance(tc.tf).View(), quizUntil, fill)
-				want := []chartapi.Query{{Market: "crypto", Venue: "binance", Symbol: "BTCUSDT", Interval: tc.interval,
-					From: quizCutoff.Add(-tc.history), To: quizCutoff}}
-				if !slices.Equal(src.queries, want) {
-					t.Fatalf("requests = %+v, want %+v", src.queries, want)
+		for _, tc := range []struct {
+			tf       string
+			interval chartapi.Interval
+			history  time.Duration
+			slots    int
+		}{
+			{"1h", chartapi.Interval1h, 520 * time.Hour, 520},
+			{"4h", chartapi.Interval4h, 520 * 4 * time.Hour, 520},
+			{"12h", chartapi.Interval4h, 187 * 12 * time.Hour, 187},
+		} {
+			for _, fill := range []bool{false, true} {
+				name := market.venue + " " + tc.tf + " stored"
+				if fill {
+					name = market.venue + " " + tc.tf + " fill"
 				}
-				if reply.Chart == nil || len(reply.Chart.Bars) != tc.slots || reply.Missing || reply.Wait || reply.Gained {
-					t.Fatalf("reply = %+v", reply)
-				}
-				for _, bar := range reply.Chart.Bars {
-					if bar.S != "ok" {
-						t.Fatalf("bar = %+v", bar)
+				t.Run(name, func(t *testing.T) {
+					src := &quizDirectSource{}
+					reply := (server{quizBars: src}).quizChartFor(context.Background(), quizOn(market.symbol, tc.tf).View(), quizUntil, fill)
+					want := []chartapi.Query{{Market: "crypto", Venue: market.venue, Symbol: market.series, Interval: tc.interval,
+						From: quizCutoff.Add(-tc.history), To: quizCutoff}}
+					if !slices.Equal(src.queries, want) {
+						t.Fatalf("requests = %+v, want %+v", src.queries, want)
 					}
-				}
-			})
+					if reply.Chart == nil || len(reply.Chart.Bars) != tc.slots || reply.Missing || reply.Wait || reply.Gained {
+						t.Fatalf("reply = %+v", reply)
+					}
+					for _, bar := range reply.Chart.Bars {
+						if bar.S != "ok" {
+							t.Fatalf("bar = %+v", bar)
+						}
+					}
+				})
+			}
 		}
 	}
 }

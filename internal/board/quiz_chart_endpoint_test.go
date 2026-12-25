@@ -156,8 +156,9 @@ func TestQuizChartStoredReadAsksNoFill(t *testing.T) {
 					t.Fatal("no read")
 				}
 				for _, q := range recorded.queries {
-					if q.NoFill != (fill == "") {
-						t.Fatalf("query %+v, want NoFill = %v", q, fill == "")
+					// A direct bar is never stored, so no read of it asks for stored bars only.
+					if want := fill == "" && !q.Interval.Direct(); q.NoFill != want {
+						t.Fatalf("query %+v, want NoFill = %v", q, want)
 					}
 				}
 			})

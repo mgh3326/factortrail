@@ -63,6 +63,18 @@ func TestReadMinutesStartsStrictlyAfterTheFirstEventAndEndsAtTheLastClosedMinute
 	}
 }
 
+// The chart reads Upbit's 1h and 4h bars directly (hk 10410); a position is
+// still simulated from minutes.
+func TestReadMinutesAsksMinutesForUpbit(t *testing.T) {
+	src := &fakeMinutes{}
+	rows := openRow(at("12:01:00"))
+	rows[0].Symbol = "UPBIT:BTCKRW"
+	ReadMinutes(context.Background(), src, rows, at("20:05:30"))
+	if len(src.calls) != 1 || src.calls[0].Venue != "upbit" || src.calls[0].Symbol != "KRW-BTC" || src.calls[0].Interval != chartapi.Interval1m {
+		t.Errorf("calls = %+v", src.calls)
+	}
+}
+
 func TestReadMinutesStopsAtAMissingMinuteAndSaysWhy(t *testing.T) {
 	src := &fakeMinutes{bars: map[time.Time]chartapi.BarStatus{
 		at("12:02:00"): confirmed(at("12:02:00"), "1", "2", "1", "2"),
