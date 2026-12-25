@@ -1059,7 +1059,9 @@ func (s server) readChartSpan(ctx context.Context, q chartseries.Request) (chart
 		piece.From = from
 		// A day past the next piece's start completes a bucket that straddles
 		// it; only bars that open before that start are kept from this piece.
-		if end := next.Add(24 * time.Hour); end.Before(q.Until) {
+		// The end is on the 4h grid, so no 4h slot is cut short and read from
+		// its minutes, and every 4h or 12h bar opening before next is complete.
+		if end := next.Add(24 * time.Hour).UTC().Truncate(4 * time.Hour); end.Before(q.Until) {
 			piece.Until = end
 		}
 		read, err := s.chart.ReadChart(ctx, piece)
