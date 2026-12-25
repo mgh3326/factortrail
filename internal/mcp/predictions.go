@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -444,7 +445,7 @@ func binanceKlinesUntil(ctx context.Context, klines KlineReader, ticker, tf stri
 		if err != nil {
 			return nil, err
 		}
-		rows = append(page, rows...)
+		rows = slices.Concat(page, rows)
 		if len(page) < size || len(rows) >= count {
 			return rows, nil
 		}
