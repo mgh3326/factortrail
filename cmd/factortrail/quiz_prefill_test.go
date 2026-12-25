@@ -23,7 +23,7 @@ const (
 	prefillPrompt   = "private quiz prompt"
 	prefillPrice    = "7234567.12345"
 	prefillKey      = "private answer key"
-	prefillResume   = "UPBIT:BTCKRW/1m/2026-05-20T00:00:00Z"
+	prefillResume   = "UPBIT:BTCKRW/1m/2026-05-30T00:00:00Z"
 )
 
 func prefillEnv(name string) string {
@@ -51,7 +51,7 @@ func (s *prefillStore) ListQuizQuestions(_ context.Context, filter predictions.Q
 func (s *prefillStore) QuizQuestionByID(context.Context, int64) (predictions.QuizDetail, error) {
 	at := time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
 	return predictions.QuizDetail{
-		Question: predictions.QuizQuestionRow{ID: 93, TF: "1h", Symbol: "UPBIT:BTCKRW", CutoffAt: at,
+		Question: predictions.QuizQuestionRow{ID: 93, TF: "15m", Symbol: "UPBIT:BTCKRW", CutoffAt: at,
 			Author: prefillAuthor, Prompt: prefillPrompt},
 		RevealedAt: &at,
 		Items: []predictions.QuizItemRow{{Kind: predictions.QuizFree,
@@ -134,7 +134,7 @@ func TestQuizPrefillCommandReportsAndExits(t *testing.T) {
 					if tc.name == "cancelled" {
 						cancel()
 					}
-					if tc.name == "resumed" && q.From.Format(time.RFC3339) > "2026-05-20T00:00:00Z" {
+					if tc.name == "resumed" && q.From.Format(time.RFC3339) > "2026-05-30T00:00:00Z" {
 						t.Error("asked for a window before the resume token")
 					}
 					if !q.NoFill {
@@ -170,7 +170,7 @@ func TestQuizPrefillCommandReportsAndExits(t *testing.T) {
 				if err != nil || !strings.Contains(out.String(), `"next":"UPBIT:BTCKRW/1m/`) {
 					t.Fatalf("next = %q", r.Next)
 				}
-				if tc.name == "resumed" && (r.Series[0].Skipped == 0 || next.From.Format(time.RFC3339) >= "2026-05-20T00:00:00Z") {
+				if tc.name == "resumed" && (r.Series[0].Skipped == 0 || next.From.Format(time.RFC3339) >= "2026-05-30T00:00:00Z") {
 					t.Fatalf("resumed = %+v", r)
 				}
 			case "cancelled before open", "open failure", "list failure", "dry run", "cancelled":
