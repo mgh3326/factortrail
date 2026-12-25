@@ -197,8 +197,9 @@ func Window(ctx context.Context, src Source, s Series, step time.Duration, from,
 	return out, nil
 }
 
-// DirectFillError is what a direct read that WindowFill answered comes to: a
-// *FillError when its fill failed and left a bucket incomplete, else nil.
+// DirectFillError is what a read that WindowFill answered comes to: a
+// *FillError when its fill failed and left a bucket incomplete, else nil. Window
+// asks it of direct reads only; Range asks it of every series.
 func DirectFillError(answers map[time.Time]Answer, report FillReport) error {
 	if !fillFailed(report.State) {
 		return nil
@@ -521,12 +522,15 @@ func WalkSince(ctx context.Context, src Source, s Series, step time.Duration, si
 // Range reads the confirmed buckets of [from, until) in one request, oldest
 // first. from and until are as Window takes them. Unlike Walk it judges
 // nothing: a bucket without prices is left out whatever the fill state says.
-func Range(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) ([]Bucket, error) {
-	answers, _, err := WindowFill(ctx, src, s, step, from, until)
+// fill is what the read's fill came to over the range, DirectFillError for
+// every series: a *FillError when the fill failed and a bucket is incomplete,
+// else nil. The bars and err are the same whatever fill is.
+func Range(ctx context.Context, src Source, s Series, step time.Duration, from, until time.Time) (bars []Bucket, fill error, err error) {
+	answers, report, err := WindowFill(ctx, src, s, step, from, until)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var bars []Bucket
+	fill = DirectFillError(answers, report)
 	noTrade := map[int64]bool{}
 	for o := from; o.Before(until); o = o.Add(step) {
 		switch a := answers[o]; a.Outcome {
@@ -537,7 +541,7 @@ func Range(ctx context.Context, src Source, s Series, step time.Duration, from, 
 		}
 	}
 	markNoTradeGaps(bars, step, noTrade)
-	return bars, nil
+	return bars, fill, nil
 }
 
 // markNoTradeGaps sets NoTradeGap on each bucket of bars (oldest first) that
