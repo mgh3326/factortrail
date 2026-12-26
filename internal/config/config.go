@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,7 @@ const (
 	EnvAccessAllowedEmails     = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
 	EnvQuizWriterAUDs          = "FACTORTRAIL_QUIZ_WRITER_AUDS"
 	EnvBoardReaderClientIDs    = "FACTORTRAIL_BOARD_READER_CLIENT_IDS"
+	EnvMCPReaderClientIDs      = "FACTORTRAIL_MCP_READER_CLIENT_IDS"
 	EnvBoardPostgresDSN        = "FACTORTRAIL_BOARD_POSTGRES_DSN"
 	EnvAutoTraderReads         = "FACTORTRAIL_AUTOTRADER_READS"
 	EnvBoardRedisDSN           = "FACTORTRAIL_BOARD_REDIS_DSN"
@@ -80,6 +82,8 @@ environment only:
   ` + EnvQuizWriterAUDs + `  optional, retro quiz: comma-separated writer=aud pairs
   ` + EnvBoardReaderClientIDs + `  optional, board only: comma-separated Cloudflare service-token
                        Client IDs admitted for read-only GET and HEAD requests
+  ` + EnvMCPReaderClientIDs + `  optional, retro only: comma-separated Cloudflare service-token
+                       Client IDs admitted to /mcp for the read-only tool set
 
 All three Access settings are required for board. For retro, all are required
 unless --dev is given; a partial set is always refused.
@@ -156,6 +160,10 @@ type Access struct {
 	// BoardReaderClientIDs optionally admits Cloudflare service tokens, by
 	// Client ID, to the board for GET and HEAD only. It never applies to MCP.
 	BoardReaderClientIDs []string
+	// MCPReaderClientIDs optionally admits Cloudflare service tokens, by Client
+	// ID, to the retro profile's /mcp, where they see only the read-only tool
+	// set. It never applies to the board.
+	MCPReaderClientIDs []string
 }
 
 // Configured reports whether all three settings are present.
@@ -313,6 +321,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			AUD:                  strings.TrimSpace(getenv(EnvAccessAUD)),
 			AllowedEmails:        splitList(getenv(EnvAccessAllowedEmails)),
 			BoardReaderClientIDs: splitList(getenv(EnvBoardReaderClientIDs)),
+			MCPReaderClientIDs:   splitList(getenv(EnvMCPReaderClientIDs)),
 		},
 		Upstream: Upstream{
 			BaseURL:   strings.TrimSpace(getenv(EnvRetroBaseURL)),
@@ -334,6 +343,20 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			cfg.QuizWriterAUDs = make(map[string]string)
 		}
 		cfg.QuizWriterAUDs[aud] = writer
+	}
+
+	if len(cfg.Access.MCPReaderClientIDs) > 0 {
+		// Both checks hold for every profile and in dev mode: the board would
+		// otherwise admit an MCP token as its own reader, and without the
+		// verifier a reader would get the operator's tools.
+		if !cfg.Access.Configured() {
+			return Config{}, fmt.Errorf("%s requires all three Access settings", EnvMCPReaderClientIDs)
+		}
+		for _, id := range cfg.Access.MCPReaderClientIDs {
+			if slices.Contains(cfg.Access.BoardReaderClientIDs, id) {
+				return Config{}, fmt.Errorf("%s and %s must not share a Client ID", EnvMCPReaderClientIDs, EnvBoardReaderClientIDs)
+			}
+		}
 	}
 
 	if cfg.Addr == "" {

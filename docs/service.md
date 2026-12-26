@@ -57,6 +57,7 @@ A flag overrides its environment variable. Values never live in Git.
 | `FACTORTRAIL_ACCESS_TEAM_DOMAIN` | env only | Access team domain (bare host name) |
 | `FACTORTRAIL_ACCESS_AUD` | env only | Access application audience tag |
 | `FACTORTRAIL_ACCESS_ALLOWED_EMAILS` | env only | comma-separated operator email allowlist |
+| `FACTORTRAIL_MCP_READER_CLIENT_IDS` | env only | optional, `retro` only: comma-separated service-token Client IDs admitted to `/mcp` as read-only readers, see [MCP readers](#mcp-readers). Unset: no service token reaches `/mcp` |
 | `FACTORTRAIL_RETRO_BASE_URL` | env only | base URL of the auto_trader `retro/v1` API (`http` or `https`, host only, no user info, query or fragment) |
 | `FACTORTRAIL_RETRO_TOKEN_FILE` | env only | path of the file that holds the upstream read token |
 | `FACTORTRAIL_AUTOTRADER_READS` | env only | `http` 또는 `db` (보드 프로필에서 보드 PostgreSQL 설정 시 기본 `db`, 그 외 `http`). `db`이면 `retro` 프로필의 MCP `get_bars`가 AT HTTP 대신 읽기 전용 Postgres에서 봉을 직접 읽습니다. 자세한 내용은 [get_bars 직접 읽기](#get_bars-직접-읽기-autotrader_reads)를 보세요 |
@@ -120,7 +121,8 @@ route uses the same gate.
 3. The identity is the verified `email` claim, matched exactly (ASCII
    case-insensitive) against the allowlist. A plain email header is never an
    identity. An assertion without an email claim, such as a service-token
-   assertion, is not an operator and gets `403`, as does an email that is not
+   assertion, is not an operator and gets `403` unless it is an
+   [MCP reader](#mcp-readers), as does an email that is not
    on the allowlist.
 
 An assertion that is present must verify. There is no fallback to another
@@ -130,6 +132,30 @@ before the request moves on.
 
 Failures answer `401` or `403` with a body that carries no detail
 (`{"error":"unauthorized"}` or `{"error":"forbidden"}`).
+
+### MCP readers
+
+An unattended client that only looks things up can use a Cloudflare Access
+service token instead of an operator login. `FACTORTRAIL_MCP_READER_CLIENT_IDS`
+names the Client IDs. Such a request must pass every JWT check above; its
+`common_name` must match exactly.
+
+A reader lists and calls only `retro_day`, `retro_symbol`, `retro_decisions`,
+`retro_trades`, `retro_timeline`, `retro_funnel`, `retro_scoreboard`,
+`retro_positions`, `get_bars`, `data_gaps`, `latest_symbol`,
+`retro_symbol_minutes` and `holdings`. The list is closed
+(`liveReaderTools` in `internal/mcp/profile.go`): a new tool stays out until it
+is added there. `holdings` shows real account positions. Any other tool is
+refused as unknown, and any method but `POST` is `403`.
+
+The board's reader list and this one are separate. Startup is refused in either
+profile when one ID is on both, or when this list is set without all three
+Access settings, also with `--dev`. Each admitted request logs `auth.mcp_reader_admitted`.
+
+To turn it on, add an Access policy with the action Service Auth
+(`non_identity`) for that one token to this application, set the variable and
+restart. To turn it off, unset the variable and restart, or delete the policy
+or the token.
 
 ### Key set
 
@@ -1435,7 +1461,7 @@ header, token, cookie, query string, email address or JWT.
 
 Logs are JSON, one object per line, on standard output (`slog` JSON handler).
 Event names and existing fields are kept from the text form: `serve.start`,
-`serve.stop`, `auth.rejected` and the SDK's own lines. `serve.start` adds
+`serve.stop`, `auth.rejected`, `auth.mcp_reader_admitted` and the SDK's own lines. `serve.start` adds
 `metrics_addr` (the bound loopback address, empty when the metrics listener is
 off) and `sentry` (whether reporting is on).
 

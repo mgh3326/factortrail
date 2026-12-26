@@ -466,6 +466,29 @@ func TestBoardReaderClientIDsAreOptionalAndSplit(t *testing.T) {
 	}
 }
 
+func TestMCPReaderClientIDsAreOptionalAndSeparateFromTheBoards(t *testing.T) {
+	cfg, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvBoardReaderClientIDs, "b.access")))
+	if err != nil || len(cfg.Access.MCPReaderClientIDs) != 0 {
+		t.Fatalf("unset: ids = %q, err = %v", cfg.Access.MCPReaderClientIDs, err)
+	}
+	cfg, err = Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvMCPReaderClientIDs, " a.access, ")))
+	if err != nil || len(cfg.Access.MCPReaderClientIDs) != 1 || cfg.Access.MCPReaderClientIDs[0] != "a.access" || len(cfg.Access.BoardReaderClientIDs) != 0 {
+		t.Fatalf("access = %+v, err = %v", cfg.Access, err)
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		env  map[string]string
+	}{
+		"board, one id on both lists": {[]string{"--profile", "board"}, with(fullAccess, EnvMCPReaderClientIDs, "a.access", EnvBoardReaderClientIDs, "b.access,a.access")},
+		"retro, one id on both lists": {[]string{"--profile", "retro"}, with(fullAccess, EnvMCPReaderClientIDs, "a.access", EnvBoardReaderClientIDs, "a.access")},
+		"dev without Access":          {[]string{"--dev", "--profile", "retro"}, map[string]string{EnvMCPReaderClientIDs: "a.access"}},
+	} {
+		if _, err := Load(tc.args, env(tc.env)); err == nil || !strings.Contains(err.Error(), EnvMCPReaderClientIDs) || strings.Contains(err.Error(), "a.access") {
+			t.Errorf("%s: err = %v, want a refusal that names the setting and not the id", name, err)
+		}
+	}
+}
+
 func TestPredictionsDSNIsReadForBothProfilesAndTrimmed(t *testing.T) {
 	boardEnv := with(fullAccess, EnvPredictionsPostgresDSN, "  postgres://owner@h/d  ", EnvScoringBaseURL, "https://at.example")
 	for _, profile := range []string{"retro", "board"} {

@@ -21,6 +21,9 @@ func registerLatestSymbol(s *gmcp.Server, client *autotrader.MinuteRequests) {
 			"session": strProp("KRX: KRX_REGULAR or KRX_AFTER. NTX: NXT_PRE, NXT_OVERLAP or NXT_POST. us venues: US_PRE, US_REGULAR, US_POST or US_DAY."),
 		}),
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in autotrader.MinuteRequestKey) (*gmcp.CallToolResult, any, error) {
+		if client == nil {
+			return nil, nil, errors.New("latest prices are not configured")
+		}
 		result, err := client.Latest(ctx, in)
 		if err != nil {
 			return nil, nil, minuteToolError(err)
