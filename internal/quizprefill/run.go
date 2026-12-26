@@ -254,11 +254,7 @@ func (r Runner) read(ctx context.Context, q chartapi.Query) (chartapi.Response, 
 }
 
 func fillFailed(resp chartapi.Response) bool {
-	switch resp.Fill {
-	case chartapi.FillTimeout, chartapi.FillRateLimited, chartapi.FillBusy, chartapi.FillErrorState, chartapi.FillUnavailable:
-		return true
-	}
-	return resp.WriteError
+	return chartapi.FillFailed(resp.Fill) || resp.WriteError
 }
 
 // missingClosed counts the slots of q that are past their settlement deadline

@@ -2,6 +2,7 @@ package chartseries
 
 import (
 	"math/big"
+	"slices"
 	"sort"
 	"time"
 )
@@ -26,9 +27,26 @@ func (b pivotBar) usable() bool {
 	return b.Complete && b.high != nil && b.low != nil
 }
 
+// PivotWidth is how many bars on each side confirm a pivot of the chart.
+const PivotWidth = 2
+
 // Detect applies hk 8830 to the same series read for the chart. Neighbours
 // may come from outside the visible window.
 func Detect(q Request, bars []Bar) Detection {
+	return detect(q, bars, PivotWidth)
+}
+
+// ConfirmedPivots are the confirmed pivots of Detect's rule with width bars on
+// each side: a strict extreme of 2*width+1 complete bars that follow each
+// other. With PivotWidth they are Detect's own.
+func ConfirmedPivots(q Request, bars []Bar, width int) []Pivot {
+	if width < 1 {
+		return nil
+	}
+	return slices.DeleteFunc(detect(q, bars, width).Pivots, func(p Pivot) bool { return p.ConfirmedAt.IsZero() })
+}
+
+func detect(q Request, bars []Bar, width int) Detection {
 	var out Detection
 	var confirmed, provisional []Pivot
 	series := make(map[seriesKey][]pivotBar)
@@ -56,10 +74,7 @@ func Detect(q Request, bars []Bar) Detection {
 		series[key] = append(series[key], pivotBar{b, h, l})
 	}
 	follows := func(a, b pivotBar) bool {
-		if q.TF == "1d" {
-			return dailyFollows(q.Market, a.At, b.At)
-		}
-		return !a.EndsSeries && a.End.Equal(b.At)
+		return Consecutive(q, a.Bar, b.Bar)
 	}
 	appendPivot := func(dst []Pivot, b pivotBar, kind, price string, end time.Time) []Pivot {
 		if visible(b) {
@@ -73,12 +88,12 @@ func Detect(q Request, bars []Bar) Detection {
 			before := rows[i-1]
 			out.Missing = out.Missing || visible(before) && !before.EndsSeries && !follows(before, rows[i])
 		}
-		for i := 2; i+2 < len(rows); i++ {
+		for i := width; i+width < len(rows); i++ {
 			centre := rows[i]
 			if !visible(centre) {
 				continue
 			}
-			window := rows[i-2 : i+3]
+			window := rows[i-width : i+width+1]
 			contiguous, complete := true, true
 			for j, b := range window {
 				complete = complete && b.usable()
@@ -93,16 +108,16 @@ func Detect(q Request, bars []Bar) Detection {
 			}
 			high, low := true, true
 			for j, b := range window {
-				if j != 2 {
+				if j != width {
 					high = high && centre.high.Cmp(b.high) > 0
 					low = low && centre.low.Cmp(b.low) < 0
 				}
 			}
 			if high {
-				confirmed = appendPivot(confirmed, centre, "high", centre.High, window[4].End)
+				confirmed = appendPivot(confirmed, centre, "high", centre.High, window[2*width].End)
 			}
 			if low {
-				confirmed = appendPivot(confirmed, centre, "low", centre.Low, window[4].End)
+				confirmed = appendPivot(confirmed, centre, "low", centre.Low, window[2*width].End)
 			}
 		}
 		if len(rows) < 2 {

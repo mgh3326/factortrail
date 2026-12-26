@@ -6,6 +6,8 @@ import (
 	"math/big"
 	"sort"
 	"time"
+
+	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
 type Request struct {
@@ -64,14 +66,19 @@ type Bar struct {
 }
 
 // Consecutive reports whether two bars can share a candle window under the
-// pivot rule: adjacent trading days for daily bars and the same uninterrupted
-// session for intraday bars.
+// pivot rule: adjacent trading days for daily bars, adjacent trading weeks for
+// weekly bars and the same uninterrupted session for intraday bars.
 func Consecutive(q Request, a, b Bar) bool {
 	if a.Venue != b.Venue || a.Segment != b.Segment {
 		return false
 	}
-	if q.TF == "1d" {
+	switch {
+	case q.TF == "1d":
 		return dailyFollows(q.Market, a.At, b.At)
+	case q.TF == "1w" && q.Market != "crypto":
+		// No trading session closes between two weeks that follow each other.
+		next := DailyEndAfter(q.Market, a.End)
+		return next.After(b.At) && !next.After(b.End)
 	}
 	return !a.EndsSeries && a.End.Equal(b.At)
 }
@@ -88,6 +95,16 @@ func prices(row Row) bool {
 }
 
 func (b Bar) HasPrices() bool { return prices(b.Row) }
+
+// StoredStep is the intraday bucket that bars of tf are built in. It follows
+// the session grid; 12h bars are folded from 1h bars.
+func StoredStep(tf string) time.Duration {
+	switch tf {
+	case "15m", "4h":
+		return markettime.Step(tf)
+	}
+	return time.Hour
+}
 
 // Align places a minute on the retro/v1 UTC or venue/segment grid.
 func Align(market, segment string, at time.Time, step time.Duration) (start, end time.Time, endsSeries bool) {

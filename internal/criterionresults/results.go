@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	"github.com/mgh3326/factortrail/internal/topdown"
 )
@@ -21,7 +22,7 @@ var Periods = []string{"all", "month", "quarter"}
 // PracticeEvents are the outcome events a practice plan is counted under.
 var PracticeEvents = []string{"pending", "not_entered", "stopped", "tp1_then_stop", "tp1_then_tp2", "deadline_exit", "unknown"}
 
-var kst = time.FixedZone("KST", 9*60*60)
+var kst = markettime.KST
 
 // Store is the Factortrail-owned data a result is computed from.
 type Store interface {

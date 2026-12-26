@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
 // The chart quiz (hk 9182) lives in the same factortrail schema, on the same
@@ -50,12 +52,15 @@ const (
 )
 
 // QuizTimeframes maps each quiz timeframe to its bar length.
-var QuizTimeframes = map[string]time.Duration{
-	"15m": 15 * time.Minute,
-	"1h":  time.Hour,
-	"4h":  4 * time.Hour,
-	"12h": 12 * time.Hour,
-	"1d":  24 * time.Hour,
+var QuizTimeframes = markettime.Steps("15m", "1h", "4h", "12h", "1d")
+
+// QuizSource is the timeframe a quiz bar of tf is read in, and its length. No
+// reader serves 12h bars, so a 12h bar is made of its three 4h bars.
+func QuizSource(tf string) (string, time.Duration) {
+	if tf == "12h" {
+		tf = "4h"
+	}
+	return tf, QuizTimeframes[tf]
 }
 
 var (

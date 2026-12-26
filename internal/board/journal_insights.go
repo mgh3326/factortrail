@@ -28,7 +28,7 @@ func (s server) journalDashboardPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	now := time.Now().In(kst)
+	now := nowFunc().In(kst)
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, kst)
 	period := r.URL.Query().Get("period")
 	var start time.Time

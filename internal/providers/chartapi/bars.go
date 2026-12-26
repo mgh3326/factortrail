@@ -39,10 +39,10 @@ func (e *FillError) Error() string { return "chart API fill failed: " + string(e
 
 func (e *FillError) Unwrap() error { return ErrUnavailable }
 
-// fillFailed reports whether a response fill state means the put failed and
+// FillFailed reports whether a response fill state means the put failed and
 // another try may succeed. Every other state, including none, skipped, ok, partial,
 // an empty state and an unknown word, lets the walk continue.
-func fillFailed(s FillState) bool {
+func FillFailed(s FillState) bool {
 	switch s {
 	case FillTimeout, FillRateLimited, FillBusy, FillErrorState, FillUnavailable:
 		return true
@@ -201,7 +201,7 @@ func Window(ctx context.Context, src Source, s Series, step time.Duration, from,
 // *FillError when its fill failed and left a bucket incomplete, else nil. Window
 // asks it of direct reads only; Range asks it of every series.
 func DirectFillError(answers map[time.Time]Answer, report FillReport) error {
-	if !fillFailed(report.State) {
+	if !FillFailed(report.State) {
 		return nil
 	}
 	for _, a := range answers {
@@ -492,7 +492,7 @@ func WalkSince(ctx context.Context, src Source, s Series, step time.Duration, si
 			}
 		}
 		incomplete = append(incomplete, windowIncomplete...)
-		if len(windowIncomplete) > 0 && fillFailed(fill.State) && !olderThanCount(windowIncomplete, bars, count) {
+		if len(windowIncomplete) > 0 && FillFailed(fill.State) && !olderThanCount(windowIncomplete, bars, count) {
 			return nil, 0, &FillError{State: fill.State}
 		}
 		if confirmed {

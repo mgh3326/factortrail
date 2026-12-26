@@ -2,7 +2,6 @@ package tradeplanscore
 
 import (
 	"context"
-	"math"
 	"math/big"
 	"sort"
 	"time"
@@ -245,11 +244,11 @@ func aggregate(rows []Scored, dim string) []Aggregate {
 	for _, g := range groups {
 		a := g.a
 		if settled := a.Entered + a.NotTriggered; settled > 0 {
-			rate := round6(float64(a.Entered) / float64(settled))
+			rate := predictionscore.Round6(float64(a.Entered) / float64(settled))
 			a.TriggeredRate = &rate
 		}
 		if a.Decided > 0 {
-			rate := round6(float64(a.Wins) / float64(a.Decided))
+			rate := predictionscore.Round6(float64(a.Wins) / float64(a.Decided))
 			avg := new(big.Rat).Quo(g.r, big.NewRat(int64(a.Decided), 1)).FloatString(4)
 			a.WinRate, a.AvgR = &rate, &avg
 		}
@@ -271,5 +270,3 @@ func aggregate(rows []Scored, dim string) []Aggregate {
 	})
 	return out
 }
-
-func round6(f float64) float64 { return math.Round(f*1e6) / 1e6 }

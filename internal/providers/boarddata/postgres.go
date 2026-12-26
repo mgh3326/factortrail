@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/factortrail/internal/board"
+	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
 const operationTimeout = 2 * time.Second
@@ -237,7 +238,7 @@ func (p *Postgres) ReadSessionMinutes(ctx context.Context, market, symbol string
 	switch market {
 	case "kr":
 		query = krSessionMinutesQuery
-		sessionDate = now.In(time.FixedZone("KST", 9*60*60)).Format("2006-01-02")
+		sessionDate = now.In(markettime.KST).Format("2006-01-02")
 	case "us":
 		location, err := time.LoadLocation("America/New_York")
 		if err != nil {

@@ -326,7 +326,7 @@ func (s server) quizAnswer(w http.ResponseWriter, r *http.Request) {
 	default:
 		item.Answers = []predictions.QuizAnswerView{{QuizAnswerRow: row}}
 		missing := quizMissing(item)
-		quizSaved(w, http.StatusOK, "저장됨 "+row.CreatedAt.In(quizZone).Format("15:04:05")+" KST",
+		quizSaved(w, http.StatusOK, "저장됨 "+row.CreatedAt.In(kst).Format("15:04:05")+" KST",
 			quizSaveState{missing == "", quizStateText(missing)})
 	}
 }

@@ -218,7 +218,7 @@ func (s server) quizRate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s server) quizWriters(w http.ResponseWriter, r *http.Request) {
-	today := time.Now().UTC().Truncate(24 * time.Hour)
+	today := nowFunc().UTC().Truncate(24 * time.Hour)
 	query := r.URL.Query()
 	from, through := query.Get("from"), query.Get("through")
 	if from == "" {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/getbars"
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
@@ -92,7 +93,7 @@ type Reader struct {
 
 const klineRounds = 6
 
-var kst = time.FixedZone("KST", 9*60*60)
+var kst = markettime.KST
 
 // TargetBars implements BarReader.
 func (r Reader) TargetBars(ctx context.Context, sym Symbol, tf string, opens []time.Time) map[time.Time]Lookup {

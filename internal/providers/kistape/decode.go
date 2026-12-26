@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
 // Source is the quote origin recorded with every decoded quote.
@@ -422,7 +424,7 @@ func providerTime(raw string, received time.Time) (ProviderTime, error) {
 	}, nil
 }
 
-var kst = time.FixedZone("KST", 9*60*60)
+var kst = markettime.KST
 
 func venueOf(tr string) string {
 	switch tr {
