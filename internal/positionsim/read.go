@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -72,7 +73,7 @@ func ResumeMinutes(ctx context.Context, src chartapi.Source, rows []predictions.
 		for t := from; t.Before(to); t = t.Add(time.Minute) {
 			bs, ok := byMinute[t]
 			if !ok || (bs.Status != chartapi.StatusConfirmed && bs.Status != chartapi.StatusNoTrade) {
-				in.Stall = "1분봉 미수집 " + t.In(time.FixedZone("KST", 9*3600)).Format("01-02 15:04") + " KST"
+				in.Stall = "1분봉 미수집 " + t.In(markettime.KST).Format("01-02 15:04") + " KST"
 				return in
 			}
 			in.Through = t.Add(time.Minute)
@@ -81,7 +82,7 @@ func ResumeMinutes(ctx context.Context, src chartapi.Source, rows []predictions.
 			}
 			mn, ok := minuteOf(t, bs.Bar)
 			if !ok {
-				in.Stall = "1분봉 가격 불명 " + t.In(time.FixedZone("KST", 9*3600)).Format("01-02 15:04") + " KST"
+				in.Stall = "1분봉 가격 불명 " + t.In(markettime.KST).Format("01-02 15:04") + " KST"
 				in.Through = t
 				return in
 			}

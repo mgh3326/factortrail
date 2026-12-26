@@ -82,9 +82,7 @@ func quizUnitValue(value, unit string) string {
 	return quizPrice(value) + " " + unit
 }
 
-var quizZone = time.FixedZone("KST", 9*60*60)
-
-func quizBarTime(at time.Time) string { return at.In(quizZone).Format("2006-01-02 15:04") + " KST" }
+func quizBarTime(at time.Time) string { return at.In(kst).Format("2006-01-02 15:04") + " KST" }
 
 // quizFocusText is an item's public time range and reference prices, written on
 // the item so they can be read without a chart.

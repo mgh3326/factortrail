@@ -15,6 +15,7 @@ import (
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/getbars"
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
@@ -484,7 +485,7 @@ func chartBucketBars(series chartapi.Series, step time.Duration, buckets []chart
 	return bars
 }
 
-var kst = time.FixedZone("KST", 9*60*60)
+var kst = markettime.KST
 
 const barsMaxWindows = 4
 

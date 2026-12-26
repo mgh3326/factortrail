@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -184,7 +185,7 @@ func planSession(market string, cutoff time.Time) string {
 	case "kr":
 		return "krx_regular"
 	case "kr_nxt":
-		local := cutoff.In(time.FixedZone("KST", 9*60*60))
+		local := cutoff.In(markettime.KST)
 		if local.Hour()*60+local.Minute() < 8*60+50 {
 			return "nxt_pre"
 		}

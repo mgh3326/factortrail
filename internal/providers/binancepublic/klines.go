@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
 // Host is the only host the reader contacts.
@@ -31,15 +33,7 @@ const (
 
 // Intervals maps a timeframe to the API interval and its length. The API
 // names are the same as ours.
-var Intervals = map[string]time.Duration{
-	"1m":  time.Minute,
-	"15m": 15 * time.Minute,
-	"1h":  time.Hour,
-	"4h":  4 * time.Hour,
-	"12h": 12 * time.Hour,
-	"1d":  24 * time.Hour,
-	"1w":  7 * 24 * time.Hour,
-}
+var Intervals = markettime.Steps("1m", "15m", "1h", "4h", "12h", "1d", "1w")
 
 var (
 	symbolRE = regexp.MustCompile(`^[A-Z0-9]{5,20}$`)

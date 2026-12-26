@@ -70,7 +70,7 @@ func bracketPlanTools(store BracketPlanStore) []tool {
 					if in.Account != "" && !bracketplans.ValidAccount(in.Account) {
 						return bracketPlanListOut{}, bracketplans.ErrInvalid
 					}
-					plans, err := store.ListBracketPlans(ctx, in.Account, time.Now().UTC())
+					plans, err := store.ListBracketPlans(ctx, in.Account, nowFunc().UTC())
 					if plans == nil {
 						plans = []bracketplans.Plan{}
 					}

@@ -103,7 +103,7 @@ func validBracketForm(id string) url.Values {
 		"plan_id": {id}, "account": {"kis_mock"}, "market": {"kr"}, "venue": {"KRX"}, "symbol": {"005930"},
 		"quantity": {"2"}, "entry_price": {"100.00"}, "entry_trigger": {"ask_at_or_below"},
 		"stop_price": {"99.50"}, "target_price": {"101.00"},
-		"valid_until": {time.Now().Add(72 * time.Hour).In(bracketPlanKST).Format(bracketPlanTimeLayout)},
+		"valid_until": {time.Now().Add(72 * time.Hour).In(kst).Format(bracketPlanTimeLayout)},
 	}
 }
 

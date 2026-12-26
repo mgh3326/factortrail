@@ -76,7 +76,7 @@ func (s server) ordersPage(w http.ResponseWriter, r *http.Request) {
 		v.Venue = "alpaca_paper"
 	}
 	if v.Day == "" {
-		v.Day = time.Now().In(kst).Format(time.DateOnly)
+		v.Day = nowFunc().In(kst).Format(time.DateOnly)
 	}
 	day, dateErr := time.Parse(time.DateOnly, v.Day)
 	switch {

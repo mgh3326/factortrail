@@ -1,27 +1,33 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"math/big"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/board"
 	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
-// chart_structure_until computes the practice-overlay structure definitions
-// (swing levels, fakeouts, order blocks, fair-value gaps and 1d/1w trend)
-// from closed bars only. The definitions are fixed by ft-structure-v1.
+// chart_structure_until answers swing levels, fakeouts, order blocks,
+// fair-value gaps and the 1d/1w trend from closed bars only. ft-structure-v2
+// decides each of them by the board's rule: chartseries.ConfirmedPivots for the
+// swings, board.UntouchedZones for the zones and board.FalseBreakoutTest for the
+// fakeouts. This file keeps what the board has no list of: the levels tracked
+// per side, whether one is broken, and the trend.
 const (
-	structureDefinitionVersion = "ft-structure-v1"
-	defaultPivotLen            = 2
+	structureDefinitionVersion = "ft-structure-v2"
+	defaultPivotLen            = chartseries.PivotWidth
 	minPivotLen                = 1
 	maxPivotLen                = 10
 	defaultMaxLevels           = 5
@@ -40,7 +46,36 @@ type structureBar struct {
 	openText, highText     string
 	lowText, closeText     string
 	open, high, low, close *big.Rat
-	partial                bool
+	partial, endsSeries    bool
+}
+
+// structureSeries names the series of a bar list: the chartseries market
+// (crypto, kr or us) and the timeframe, which say what bars follow each other.
+type structureSeries struct{ market, tf string }
+
+func (s structureSeries) bars(bars []structureBar) []chartseries.Bar {
+	out := make([]chartseries.Bar, len(bars))
+	for i, b := range bars {
+		out[i] = chartseries.Bar{
+			Row: chartseries.Row{At: b.openAt, Open: b.openText, High: b.highText, Low: b.lowText, Close: b.closeText},
+			End: b.closeAt, Complete: !b.partial, EndsSeries: b.endsSeries,
+		}
+	}
+	return out
+}
+
+// pivots are the confirmed pivots of bars, oldest first, a high before a low
+// of the same bar.
+func (s structureSeries) pivots(bars []structureBar, pivotLen int) []chartseries.Pivot {
+	if len(bars) == 0 {
+		return nil
+	}
+	first, last := bars[0], bars[len(bars)-1]
+	return chartseries.ConfirmedPivots(chartseries.Request{
+		Market: s.market, TF: s.tf, AsOf: last.closeAt,
+		// Every bar given is in the window. Daily bars are compared by date.
+		From: first.openAt.Add(-48 * time.Hour), Until: last.closeAt.Add(48 * time.Hour),
+	}, s.bars(bars), pivotLen)
 }
 
 func structureBarsFrom(bars []chartBarOut) ([]structureBar, error) {
@@ -62,7 +97,7 @@ func structureBarsFrom(bars []chartBarOut) ([]structureBar, error) {
 			openAt: b.OpenAt.UTC(), closeAt: b.CloseAt.UTC(),
 			openText: b.Open, highText: b.High, lowText: b.Low, closeText: b.Close,
 			open: parsed[0], high: parsed[1], low: parsed[2], close: parsed[3],
-			partial: b.Partial,
+			partial: b.Partial, endsSeries: b.endsSeries,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].openAt.Before(out[j].openAt) })
@@ -187,10 +222,11 @@ func registerChartStructureUntil(s *gmcp.Server, retro GetBarsReader, klines Kli
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "chart_structure_until",
 		Description: "Read-only chart structure at cutoff: swing resistance/support levels, fakeouts, unmitigated order blocks and fair-value gaps, and the 1d/1w trend, " +
-			"computed only from closed bars at or before cutoff (ft-structure-v1, mirroring the practice overlay definitions). " +
+			"computed only from closed bars at or before cutoff by the board's own rules (ft-structure-v2; the pivots with pivot_len bars each side). " +
 			"Prices are exact decimal strings; never a bar that closes after cutoff. " +
+			"A pivot never spans a missing bar or two stock sessions, so stock 4h has no levels. " +
 			"Levels and zones are oldest first; fakeouts are chronological and at most the last 20. " +
-			"For the structures the board chart draws, by the board's rules, use chart_annotations. " +
+			"For everything the board chart draws, with states, targets and patterns, use chart_annotations. " +
 			"cutoff is RFC3339 and must not be in the future. " + chartUntilSymbols,
 		InputSchema: closedObject([]string{"symbol", "tf", "cutoff"}, map[string]*jsonschema.Schema{
 			"symbol":     strProp(chartUntilSymbols),
@@ -312,7 +348,9 @@ func registerChartStructureUntil(s *gmcp.Server, retro GetBarsReader, klines Kli
 			}
 		}
 
-		levels, fakeouts := computeLevelsAndFakeouts(mainBars, pivotLen, maxLevels)
+		main := structureSeries{market: cmp.Or(market, "crypto"), tf: in.TF}
+		levels, fakeouts := computeLevelsAndFakeouts(main, mainBars, pivotLen, maxLevels)
+		blocks, gaps := board.UntouchedZones(cmp.Or(market, strings.ToLower(sym.Exchange)), in.TF, cutoff, main.bars(mainBars))
 		meta := structureMetaOut{BarsUsed: len(mainBars), DefinitionVersion: structureDefinitionVersion}
 		if len(mainBars) > 0 {
 			meta.FirstBarTime = new(mainBars[0].openAt)
@@ -320,20 +358,16 @@ func registerChartStructureUntil(s *gmcp.Server, retro GetBarsReader, klines Kli
 			meta.FirstBarTimeKST = kstTime(*meta.FirstBarTime)
 			meta.LastBarTimeKST = kstTime(*meta.LastBarTime)
 		}
-		openByClose := make(map[time.Time]time.Time, len(mainBars))
-		for _, bar := range mainBars {
-			openByClose[bar.closeAt] = bar.openAt
-		}
 		out := structureUntilOut{
 			Note:   mainNote,
 			Symbol: in.Symbol, TF: in.TF, Cutoff: cutoff,
 			Levels:      levels,
 			Fakeouts:    fakeouts,
-			OrderBlocks: withZoneTimes(computeOrderBlocks(mainBars, structureZonesPerSide), openByClose),
-			Gaps:        withZoneTimes(computeGaps(mainBars, structureZonesPerSide), openByClose),
+			OrderBlocks: zonesOut(blocks, structureZonesPerSide),
+			Gaps:        zonesOut(gaps, structureZonesPerSide),
 			HTFTrend: structureHTFTrendsOut{
-				Daily:  htfTrendAtCutoff(dailyBars, cutoff, pivotLen),
-				Weekly: htfTrendAtCutoff(weeklyBars, cutoff, pivotLen),
+				Daily:  htfTrendAtCutoff(structureSeries{main.market, "1d"}, dailyBars, cutoff, pivotLen),
+				Weekly: htfTrendAtCutoff(structureSeries{main.market, "1w"}, weeklyBars, cutoff, pivotLen),
 			},
 			Meta: meta,
 		}
@@ -349,103 +383,34 @@ func registerChartStructureUntil(s *gmcp.Server, retro GetBarsReader, klines Kli
 
 // --- swing pivots and levels ---
 
-type pivotSignal struct {
-	side      string // resistance | support
-	priceText string
-	price     *big.Rat
-	center    int
-	confirmed int
-}
-
-func isPivotHigh(bars []structureBar, center, pivotLen int) bool {
-	if center-pivotLen < 0 || center+pivotLen >= len(bars) {
-		return false
-	}
-	v := bars[center].high
-	for j := center - pivotLen; j <= center+pivotLen; j++ {
-		if j == center {
-			continue
-		}
-		cmp := bars[j].high.Cmp(v)
-		if j < center {
-			if cmp > 0 {
-				return false
-			}
-		} else if cmp >= 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func isPivotLow(bars []structureBar, center, pivotLen int) bool {
-	if center-pivotLen < 0 || center+pivotLen >= len(bars) {
-		return false
-	}
-	v := bars[center].low
-	for j := center - pivotLen; j <= center+pivotLen; j++ {
-		if j == center {
-			continue
-		}
-		cmp := bars[j].low.Cmp(v)
-		if j < center {
-			if cmp < 0 {
-				return false
-			}
-		} else if cmp <= 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func detectSwingPivots(bars []structureBar, pivotLen int) []pivotSignal {
-	out := []pivotSignal{}
-	for center := pivotLen; center+pivotLen < len(bars); center++ {
-		confirmed := center + pivotLen
-		if isPivotHigh(bars, center, pivotLen) {
-			out = append(out, pivotSignal{side: "resistance", priceText: bars[center].highText, price: bars[center].high, center: center, confirmed: confirmed})
-		}
-		if isPivotLow(bars, center, pivotLen) {
-			out = append(out, pivotSignal{side: "support", priceText: bars[center].lowText, price: bars[center].low, center: center, confirmed: confirmed})
-		}
-	}
-	return out
-}
-
 type activeLevel struct {
 	out   structureLevelOut
 	price *big.Rat
 }
 
 type fakeoutKey struct {
-	bar   int
 	side  string
-	kind  string
 	level string
 }
 
-func fakeoutMatches(prevClose, high, low, close, level *big.Rat, side string) (oneBar, twoBar bool) {
-	switch side {
-	case "resistance":
-		oneBar = prevClose.Cmp(level) <= 0 && high.Cmp(level) > 0 && close.Cmp(level) < 0
-		twoBar = prevClose.Cmp(level) > 0 && close.Cmp(level) < 0
-	case "support":
-		oneBar = prevClose.Cmp(level) >= 0 && low.Cmp(level) < 0 && close.Cmp(level) > 0
-		twoBar = prevClose.Cmp(level) < 0 && close.Cmp(level) > 0
-	}
-	return oneBar, twoBar
-}
-
-func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (structureLevelsOut, []structureFakeoutOut) {
+// computeLevelsAndFakeouts walks bars oldest first. Each side tracks its newest
+// maxLevels confirmed pivots, and each bar is tested against the levels that
+// were confirmed before it. A fakeout is "two_bar" when the bar before it had
+// closed beyond the level, else "one_bar".
+func computeLevelsAndFakeouts(series structureSeries, bars []structureBar, pivotLen, maxLevels int) (structureLevelsOut, []structureFakeoutOut) {
 	levels := structureLevelsOut{Resistance: []structureLevelOut{}, Support: []structureLevelOut{}}
 	fakeouts := []structureFakeoutOut{}
-	byConfirmed := map[int][]pivotSignal{}
-	for _, p := range detectSwingPivots(bars, pivotLen) {
-		byConfirmed[p.confirmed] = append(byConfirmed[p.confirmed], p)
+	byConfirmed := map[int64][]chartseries.Pivot{}
+	for _, p := range series.pivots(bars, pivotLen) {
+		at := p.ConfirmedAt.Unix()
+		byConfirmed[at] = append(byConfirmed[at], p)
 	}
+	center := make(map[int64]int, len(bars))
+	for i, b := range bars {
+		center[b.openAt.Unix()] = i
+	}
+	falseBreakout := board.FalseBreakoutTest(series.bars(bars))
 	var res, sup []*activeLevel
-	seen := map[fakeoutKey]bool{}
 
 	truncate := func(list []*activeLevel) []*activeLevel {
 		for len(list) > maxLevels {
@@ -456,36 +421,25 @@ func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (str
 
 	for i := range bars {
 		cur := bars[i]
-		// Fakeouts are checked against the levels known before this bar
-		// confirms its own pivots, exactly as the overlay does.
 		if i > 0 {
-			prev := bars[i-1]
+			seen := map[fakeoutKey]bool{}
 			check := func(side string, list []*activeLevel) {
 				for _, lv := range list {
-					oneBar, twoBar := fakeoutMatches(prev.close, cur.high, cur.low, cur.close, lv.price, side)
-					level := lv.price.RatString()
-					if oneBar {
-						key := fakeoutKey{bar: i, side: side, kind: "one_bar", level: level}
-						if !seen[key] {
-							seen[key] = true
-							fakeouts = append(fakeouts, structureFakeoutOut{
-								BarTime: cur.openAt, BarTimeKST: kstTime(cur.openAt),
-								BarCloseAt: cur.closeAt, BarCloseAtKST: kstTime(cur.closeAt),
-								Level: lv.out.Price, Side: side, Kind: "one_bar",
-							})
-						}
+					resistance := side == "resistance"
+					key := fakeoutKey{side: side, level: lv.price.RatString()}
+					if seen[key] || !falseBreakout(i, resistance, lv.price) {
+						continue
 					}
-					if twoBar {
-						key := fakeoutKey{bar: i, side: side, kind: "two_bar", level: level}
-						if !seen[key] {
-							seen[key] = true
-							fakeouts = append(fakeouts, structureFakeoutOut{
-								BarTime: cur.openAt, BarTimeKST: kstTime(cur.openAt),
-								BarCloseAt: cur.closeAt, BarCloseAtKST: kstTime(cur.closeAt),
-								Level: lv.out.Price, Side: side, Kind: "two_bar",
-							})
-						}
+					seen[key] = true
+					kind, beyond := "one_bar", bars[i-1].close.Cmp(lv.price)
+					if resistance && beyond > 0 || !resistance && beyond < 0 {
+						kind = "two_bar"
 					}
+					fakeouts = append(fakeouts, structureFakeoutOut{
+						BarTime: cur.openAt, BarTimeKST: kstTime(cur.openAt),
+						BarCloseAt: cur.closeAt, BarCloseAtKST: kstTime(cur.closeAt),
+						Level: lv.out.Price, Side: side, Kind: kind,
+					})
 				}
 			}
 			check("resistance", res)
@@ -507,31 +461,31 @@ func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (str
 				lv.out.BrokenAtKST = kstTime(cur.closeAt)
 			}
 		}
-		for _, p := range byConfirmed[i] {
-			lv := &activeLevel{price: p.price, out: structureLevelOut{
-				Price:     p.priceText,
-				PivotTime: bars[p.center].openAt, PivotTimeKST: kstTime(bars[p.center].openAt),
-				PivotCloseAt: bars[p.center].closeAt, PivotCloseAtKST: kstTime(bars[p.center].closeAt),
+		for _, p := range byConfirmed[cur.closeAt.Unix()] {
+			pivot, high := center[p.At.Unix()], p.Kind == "high"
+			bar := bars[pivot]
+			price := bar.low
+			if high {
+				price = bar.high
+			}
+			lv := &activeLevel{price: price, out: structureLevelOut{
+				Price:     p.Price,
+				PivotTime: bar.openAt, PivotTimeKST: kstTime(bar.openAt),
+				PivotCloseAt: bar.closeAt, PivotCloseAtKST: kstTime(bar.closeAt),
 				ConfirmedAt: cur.closeAt, ConfirmedAtKST: kstTime(cur.closeAt),
 			}}
-			for k := p.center + 1; k <= i; k++ {
-				breach := false
-				if p.side == "resistance" {
-					breach = bars[k].close.Cmp(p.price) > 0
-				} else {
-					breach = bars[k].close.Cmp(p.price) < 0
-				}
-				if breach {
+			for k := pivot + 1; k <= i; k++ {
+				beyond := bars[k].close.Cmp(price)
+				if high && beyond > 0 || !high && beyond < 0 {
 					lv.out.Broken = true
 					lv.out.BrokenAt = new(bars[k].closeAt)
 					lv.out.BrokenAtKST = kstTime(bars[k].closeAt)
 					break
 				}
 			}
-			switch p.side {
-			case "resistance":
+			if high {
 				res = truncate(append(res, lv))
-			case "support":
+			} else {
 				sup = truncate(append(sup, lv))
 			}
 		}
@@ -550,120 +504,24 @@ func computeLevelsAndFakeouts(bars []structureBar, pivotLen, maxLevels int) (str
 
 // --- order blocks and fair-value gaps ---
 
-type activeZone struct {
-	out         structureZoneOut
-	top, bottom *big.Rat
-}
-
-func mitigateZones(zones []activeZone, cur structureBar, bullish bool) []activeZone {
-	if len(zones) == 0 {
-		return zones
-	}
-	kept := make([]activeZone, 0, len(zones))
+// zonesOut keeps the newest maxPerSide zones of each side, oldest first.
+func zonesOut(zones []board.StructureZone, maxPerSide int) structureZonesOut {
+	out := structureZonesOut{Bullish: []structureZoneOut{}, Bearish: []structureZoneOut{}}
 	for _, z := range zones {
-		var mitigated bool
-		if bullish {
-			mitigated = cur.low.Cmp(z.top) <= 0
-		} else {
-			mitigated = cur.high.Cmp(z.bottom) >= 0
+		side := &out.Bearish
+		if z.Bull {
+			side = &out.Bullish
 		}
-		if !mitigated {
-			kept = append(kept, z)
+		*side = append(*side, structureZoneOut{
+			FormedBarOpenAt: z.FormedBarAt, FormedBarOpenAtKST: kstTime(z.FormedBarAt),
+			FormedAt: z.FormedAt, FormedAtKST: kstTime(z.FormedAt),
+			ZoneLo: z.Bottom, ZoneHi: z.Top,
+		})
+		if len(*side) > maxPerSide {
+			*side = (*side)[1:]
 		}
-	}
-	return kept
-}
-
-func appendZone(list []activeZone, z activeZone, max int) []activeZone {
-	list = append(list, z)
-	if len(list) > max {
-		list = list[len(list)-max:]
-	}
-	return list
-}
-
-func zonesOut(bull, bear []activeZone) structureZonesOut {
-	out := structureZonesOut{
-		Bullish: make([]structureZoneOut, 0, len(bull)),
-		Bearish: make([]structureZoneOut, 0, len(bear)),
-	}
-	for _, z := range bull {
-		out.Bullish = append(out.Bullish, z.out)
-	}
-	for _, z := range bear {
-		out.Bearish = append(out.Bearish, z.out)
 	}
 	return out
-}
-
-func withZoneTimes(zones structureZonesOut, openByClose map[time.Time]time.Time) structureZonesOut {
-	for _, side := range [][]structureZoneOut{zones.Bullish, zones.Bearish} {
-		for i := range side {
-			z := &side[i]
-			z.FormedBarOpenAt = openByClose[z.FormedAt]
-			z.FormedBarOpenAtKST = kstTime(z.FormedBarOpenAt)
-			z.FormedAtKST = kstTime(z.FormedAt)
-		}
-	}
-	return zones
-}
-
-func computeOrderBlocks(bars []structureBar, maxPerSide int) structureZonesOut {
-	if maxPerSide <= 0 {
-		maxPerSide = structureZonesPerSide
-	}
-	var bull, bear []activeZone
-	for i := range bars {
-		cur := bars[i]
-		bull = mitigateZones(bull, cur, true)
-		bear = mitigateZones(bear, cur, false)
-		if i == 0 {
-			continue
-		}
-		prev := bars[i-1]
-		if prev.close.Cmp(prev.open) < 0 && cur.close.Cmp(prev.open) > 0 {
-			bull = appendZone(bull, activeZone{
-				out: structureZoneOut{FormedAt: cur.closeAt, ZoneLo: prev.closeText, ZoneHi: prev.openText},
-				top: prev.open, bottom: prev.close,
-			}, maxPerSide)
-		}
-		if prev.close.Cmp(prev.open) > 0 && cur.close.Cmp(prev.open) < 0 {
-			bear = appendZone(bear, activeZone{
-				out: structureZoneOut{FormedAt: cur.closeAt, ZoneLo: prev.openText, ZoneHi: prev.closeText},
-				top: prev.close, bottom: prev.open,
-			}, maxPerSide)
-		}
-	}
-	return zonesOut(bull, bear)
-}
-
-func computeGaps(bars []structureBar, maxPerSide int) structureZonesOut {
-	if maxPerSide <= 0 {
-		maxPerSide = structureZonesPerSide
-	}
-	var bull, bear []activeZone
-	for i := range bars {
-		cur := bars[i]
-		bull = mitigateZones(bull, cur, true)
-		bear = mitigateZones(bear, cur, false)
-		if i < 2 {
-			continue
-		}
-		old := bars[i-2]
-		if cur.low.Cmp(old.high) > 0 {
-			bull = appendZone(bull, activeZone{
-				out: structureZoneOut{FormedAt: cur.closeAt, ZoneLo: old.highText, ZoneHi: cur.lowText},
-				top: cur.low, bottom: old.high,
-			}, maxPerSide)
-		}
-		if cur.high.Cmp(old.low) < 0 {
-			bear = appendZone(bear, activeZone{
-				out: structureZoneOut{FormedAt: cur.closeAt, ZoneLo: cur.highText, ZoneHi: old.lowText},
-				top: old.low, bottom: cur.high,
-			}, maxPerSide)
-		}
-	}
-	return zonesOut(bull, bear)
 }
 
 // --- higher-timeframe trend ---
@@ -742,14 +600,14 @@ func aggregateWeekly(daily []structureBar, cutoff time.Time) ([]structureBar, bo
 	return out, established
 }
 
-func htfTrendLabel(bars []structureBar, pivotLen int) string {
+func htfTrendLabel(series structureSeries, bars []structureBar, pivotLen int) string {
 	var prevHigh, lastHigh, prevLow, lastLow *big.Rat
-	for center := pivotLen; center+pivotLen < len(bars); center++ {
-		if isPivotHigh(bars, center, pivotLen) {
-			prevHigh, lastHigh = lastHigh, bars[center].high
-		}
-		if isPivotLow(bars, center, pivotLen) {
-			prevLow, lastLow = lastLow, bars[center].low
+	for _, p := range series.pivots(bars, pivotLen) {
+		price, _ := new(big.Rat).SetString(p.Price)
+		if p.Kind == "high" {
+			prevHigh, lastHigh = lastHigh, price
+		} else {
+			prevLow, lastLow = lastLow, price
 		}
 	}
 	if prevHigh == nil || lastHigh == nil || prevLow == nil || lastLow == nil {
@@ -770,7 +628,7 @@ func htfTrendLabel(bars []structureBar, pivotLen int) string {
 
 // htfTrendAtCutoff picks the last HTF bar that closed at or before cutoff and
 // returns its trend label and close time.
-func htfTrendAtCutoff(bars []structureBar, cutoff time.Time, pivotLen int) htfTrendOut {
+func htfTrendAtCutoff(series structureSeries, bars []structureBar, cutoff time.Time, pivotLen int) htfTrendOut {
 	end := -1
 	for i := len(bars) - 1; i >= 0; i-- {
 		if !bars[i].closeAt.After(cutoff) {
@@ -783,7 +641,7 @@ func htfTrendAtCutoff(bars []structureBar, cutoff time.Time, pivotLen int) htfTr
 	}
 	bar := bars[end]
 	return htfTrendOut{
-		Trend:  htfTrendLabel(bars[:end+1], pivotLen),
+		Trend:  htfTrendLabel(series, bars[:end+1], pivotLen),
 		OpenAt: new(bar.openAt), OpenAtKST: kstTime(bar.openAt),
 		CloseAt: new(bar.closeAt), CloseAtKST: kstTime(bar.closeAt),
 	}

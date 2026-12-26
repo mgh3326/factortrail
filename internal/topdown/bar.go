@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -49,11 +50,11 @@ type Timeframe struct {
 // 40 days is the most a stored Upbit read of 4h and 12h bars can cover: they
 // are built from 1m rows and one read takes 60,000 of them (57,600 in 40 days).
 var Timeframes = []Timeframe{
-	{"15m", "15m", 14, 15 * time.Minute},
-	{"1h", "1h", 14, time.Hour},
-	{"4h", "4h", 40, 4 * time.Hour},
-	{"12h", "12h", 40, 12 * time.Hour},
-	{"1d", "1d", 180, 24 * time.Hour},
+	{"15m", "15m", 14, markettime.Step("15m")},
+	{"1h", "1h", 14, markettime.Step("1h")},
+	{"4h", "4h", 40, markettime.Step("4h")},
+	{"12h", "12h", 40, markettime.Step("12h")},
+	{"1d", "1d", 180, markettime.Step("1d")},
 }
 
 // Step is the bar length of tf on a market's chart, or zero when the chart does

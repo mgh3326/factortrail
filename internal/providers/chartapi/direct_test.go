@@ -333,7 +333,7 @@ func TestWindowFailsADirectReadWhoseFillFailed(t *testing.T) {
 				gap := map[time.Time]BarStatus{grid4h: status(grid4h, StatusIncomplete)}
 				got, err := Window(context.Background(), &fakeSource{statuses: gap, fill: state}, binanceBTC, step, grid4h, grid4h.Add(step))
 				var fillErr *FillError
-				if fillFailed(state) {
+				if FillFailed(state) {
 					if !errors.As(err, &fillErr) || fillErr.State != state || got != nil {
 						t.Fatalf("got %v, err = %v, want a FillError", got, err)
 					}

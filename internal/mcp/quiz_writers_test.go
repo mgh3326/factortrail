@@ -409,3 +409,36 @@ func TestQuiz12hRejectsMissingOrPartialStoredConstituent(t *testing.T) {
 		})
 	}
 }
+
+// A 4h part without a trade adds nothing to a 12h bar: the quiz page draws the
+// bar from the other two, so a writer can cite it. A bar of only such parts has
+// no price to cite.
+func TestQuiz12hCitesABarWithATradeFreePart(t *testing.T) {
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	quiet := func(parts ...int) slotAPI {
+		status := map[time.Time]chartapi.Status{}
+		for _, part := range parts {
+			status[start.Add(time.Duration(part)*4*time.Hour)] = chartapi.StatusNoTrade
+		}
+		return slotAPI{status: status}
+	}
+	for _, tc := range []struct {
+		name  string
+		chart slotAPI
+		want  predictions.QuizBar
+	}{
+		{"one part", quiet(1), predictions.QuizBar{Low: "99", High: "101"}},
+		{"every part", quiet(0, 1, 2), predictions.QuizBar{NoTrade: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bar, err := storedQuizBar(context.Background(), nil, tc.chart, nil, "UPBIT:BTCKRW", "12h", start)
+			if err != nil || bar != tc.want {
+				t.Fatalf("bar = %+v, %v; want %+v", bar, err, tc.want)
+			}
+			bars, err := storedQuizBarsRange(context.Background(), nil, tc.chart, nil, "UPBIT:BTCKRW", "12h", start, start.Add(12*time.Hour))
+			if err != nil || len(bars) != 1 || bars[0] != tc.want {
+				t.Fatalf("range = %+v, %v; want %+v", bars, err, tc.want)
+			}
+		})
+	}
+}

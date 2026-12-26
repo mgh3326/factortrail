@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -87,7 +88,7 @@ func evidenceValue(value any) string {
 var (
 	markets     = []string{"kr", "us", "upbit", "binance"}
 	boards      = []string{"buy", "sell", "cash_raising", "futures_close", "futures_short"}
-	kst         = time.FixedZone("KST", 9*60*60)
+	kst         = markettime.KST
 	boardLabels = map[string]string{
 		"buy": "매수 후보", "sell": "감축", "cash_raising": "현금 확보",
 		"futures_close": "선물 포지션 청산", "futures_short": "선물 숏 후보",

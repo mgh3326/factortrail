@@ -1245,7 +1245,7 @@ func chartDayPlotSelection(q chartseries.Request, bars []chartseries.Bar) (strin
 	}
 	coverage := make(map[string]int)
 	for _, b := range bars {
-		if b.Segment == "US_DAY" && !b.At.Before(q.From) && b.At.Before(q.Until) && isKisDayVenue(b.Venue) {
+		if b.Segment == "US_DAY" && !b.At.Before(q.From) && b.At.Before(q.Until) && chartseries.IsKISDayVenue(b.Venue) {
 			coverage[b.Venue]++
 		}
 	}
@@ -1269,17 +1269,6 @@ func chartDayPlotSelection(q chartseries.Request, bars []chartseries.Bar) (strin
 		best = "KIS_DAY"
 	}
 	return best, "US_DAY"
-}
-
-func isKisDayVenue(venue string) bool {
-	if venue == "KIS_DAY" {
-		return true
-	}
-	switch venue {
-	case "BAQ", "BAA", "BAY":
-		return true
-	}
-	return false
 }
 
 func chartPlotBars(q chartseries.Request, bars []chartseries.Bar, practice bool) []chartseries.Bar {

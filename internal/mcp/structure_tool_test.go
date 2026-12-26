@@ -119,7 +119,7 @@ func TestChartStructureUntilReturnsStructureFromClosedBars(t *testing.T) {
 	if out.HTFTrend.Weekly.Trend != "range" || out.HTFTrend.Weekly.CloseAt == nil || !out.HTFTrend.Weekly.CloseAt.Equal(structStart.Add(7*24*time.Hour)) {
 		t.Errorf("weekly trend = %+v", out.HTFTrend.Weekly)
 	}
-	if out.Meta.BarsUsed != 6 || out.Meta.DefinitionVersion != "ft-structure-v1" || out.Meta.FirstBarTime == nil ||
+	if out.Meta.BarsUsed != 6 || out.Meta.DefinitionVersion != "ft-structure-v2" || out.Meta.FirstBarTime == nil ||
 		!out.Meta.FirstBarTime.Equal(mainStart) || out.Meta.LastBarTime == nil || !out.Meta.LastBarTime.Equal(mainStart.Add(5*time.Hour)) {
 		t.Errorf("meta = %+v", out.Meta)
 	}
@@ -262,26 +262,27 @@ func TestChartStructureUntilNeverLooksAhead(t *testing.T) {
 		barRow("2", "4", "1", "3"),
 		barRow("4", "6", "2", "3.5"),
 	}
-	future := barRow("5", "50", "4.5", "5")
+	// The open is at the previous close, as ob-v1 asks of an engulfing bar.
+	future := barRow("3.5", "50", "4.5", "5")
 	cutoff := structStart.Add(8 * 24 * time.Hour)
 
 	base := mustStructureBars(t, structStart, 24*time.Hour, baseRows...)
 	withFuture := mustStructureBars(t, structStart, 24*time.Hour, append(append([][4]string{}, baseRows...), future)...)
-	baseLevels, baseFakeouts := computeLevelsAndFakeouts(base, 2, 5)
-	allLevels, allFakeouts := computeLevelsAndFakeouts(withFuture, 2, 5)
+	baseLevels, baseFakeouts := computeLevelsAndFakeouts(testDaily, base, 2, 5)
+	allLevels, allFakeouts := computeLevelsAndFakeouts(testDaily, withFuture, 2, 5)
 	if len(allLevels.Support) == len(baseLevels.Support) {
 		t.Fatal("counterfactual future bar did not change support levels")
 	}
 	if len(allFakeouts) == len(baseFakeouts) {
 		t.Fatal("counterfactual future bar did not change fakeouts")
 	}
-	if len(computeOrderBlocks(withFuture, 5).Bullish) == len(computeOrderBlocks(base, 5).Bullish) {
+	if len(testBlocks(testDaily, withFuture).Bullish) == len(testBlocks(testDaily, base).Bullish) {
 		t.Fatal("counterfactual future bar did not change order blocks")
 	}
-	if len(computeGaps(withFuture, 5).Bullish) == len(computeGaps(base, 5).Bullish) {
+	if len(testGaps(testDaily, withFuture).Bullish) == len(testGaps(testDaily, base).Bullish) {
 		t.Fatal("counterfactual future bar did not change gaps")
 	}
-	if htfTrendLabel(base, 2) == htfTrendLabel(withFuture, 2) {
+	if htfTrendLabel(testDaily, base, 2) == htfTrendLabel(testDaily, withFuture, 2) {
 		t.Fatal("counterfactual future bar did not change daily htf trend")
 	}
 

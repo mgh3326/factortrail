@@ -32,10 +32,6 @@ func WithBracketPlans(store BracketPlanStore) Option {
 	return func(s *server) { s.bracket = store }
 }
 
-// bracketPlanKST reads and shows the operator's valid_until times. Korea has
-// no daylight saving time, so a fixed offset is exact.
-var bracketPlanKST = time.FixedZone("KST", 9*60*60)
-
 const bracketPlanTimeLayout = "2006-01-02T15:04"
 
 var bracketStateLabel = map[string]string{
@@ -60,7 +56,7 @@ func newBracketPlanRow(p bracketplans.Plan) bracketPlanRow {
 	row := bracketPlanRow{
 		Plan:       p,
 		State:      bracketStateLabel[p.State],
-		ValidUntil: p.ValidUntil.In(bracketPlanKST).Format("2006-01-02 15:04") + " KST",
+		ValidUntil: p.ValidUntil.In(kst).Format("2006-01-02 15:04") + " KST",
 		Approval:   "미승인",
 		// The execution report source is chosen in hk 9560; until it is read
 		// here the page says so instead of showing a guess.
@@ -68,7 +64,7 @@ func newBracketPlanRow(p bracketplans.Plan) bracketPlanRow {
 	}
 	if p.Approval != nil {
 		row.Approval = "승인 · 채널 " + bracketChannelLabel[p.Approval.Channel] + " · v" + strconv.Itoa(p.Approval.PlanVersion) +
-			" · " + p.Approval.At.In(bracketPlanKST).Format("2006-01-02 15:04") + " KST"
+			" · " + p.Approval.At.In(kst).Format("2006-01-02 15:04") + " KST"
 	}
 	return row
 }
@@ -122,7 +118,7 @@ func (s server) bracketPlansPage(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.bracketOperator(w, r); !ok {
 		return
 	}
-	plans, err := s.bracket.ListBracketPlans(r.Context(), "", time.Now().UTC())
+	plans, err := s.bracket.ListBracketPlans(r.Context(), "", nowFunc().UTC())
 	if err != nil {
 		s.bracketMessage(w, r, "브래킷 계획을 불러오지 못했습니다.", http.StatusServiceUnavailable)
 		return
@@ -164,7 +160,7 @@ func (s server) bracketPlanCreate(w http.ResponseWriter, r *http.Request) {
 		id = uuid.NewString()
 	}
 	page := bracketFormPage{ID: id, Values: r.PostForm}
-	terms, problems := bracketTermsFromForm(r.PostForm, time.Now())
+	terms, problems := bracketTermsFromForm(r.PostForm, nowFunc())
 	if len(problems) > 0 {
 		page.setProblems(problems)
 		s.renderBracketForm(w, r, page, http.StatusUnprocessableEntity)
@@ -207,7 +203,7 @@ func (s server) bracketPlanDetailPage(w http.ResponseWriter, r *http.Request) {
 
 // findBracketPlan returns the latest version of the plan named in the path.
 func (s server) findBracketPlan(r *http.Request) (bracketplans.Plan, bool, error) {
-	plans, err := s.bracket.ListBracketPlans(r.Context(), "", time.Now().UTC())
+	plans, err := s.bracket.ListBracketPlans(r.Context(), "", nowFunc().UTC())
 	if err != nil {
 		return bracketplans.Plan{}, false, err
 	}
@@ -319,7 +315,7 @@ func bracketTermsFromForm(values url.Values, now time.Time) (bracketplans.Terms,
 	var problems []bracketplans.FieldProblem
 	if raw := strings.TrimSpace(values.Get("valid_until")); raw == "" {
 		problems = append(problems, bracketplans.FieldProblem{Field: "valid_until", Message: "유효기간을 입력하세요."})
-	} else if at, err := time.ParseInLocation(bracketPlanTimeLayout, raw, bracketPlanKST); err != nil {
+	} else if at, err := time.ParseInLocation(bracketPlanTimeLayout, raw, kst); err != nil {
 		problems = append(problems, bracketplans.FieldProblem{Field: "valid_until", Message: "유효기간은 날짜와 시각(KST)으로 입력하세요."})
 	} else {
 		terms.ValidUntil = at.UTC()

@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/board"
+	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
-var kst = time.FixedZone("KST", 9*60*60)
+var kst = markettime.KST
 
 const (
 	// maxMoverSymbols bounds the minute-bar read: the newest first captures win.

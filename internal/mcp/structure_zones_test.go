@@ -64,7 +64,7 @@ func TestOrderBlockDetectorTable(t *testing.T) {
 	for _, tc := range table {
 		t.Run(tc.name, func(t *testing.T) {
 			bars := mustStructureBars(t, structStart, time.Hour, tc.rows...)
-			got := computeOrderBlocks(bars, 5)
+			got := testBlocks(testHourly, bars)
 			if got.Bullish == nil || got.Bearish == nil {
 				t.Fatalf("zones must be empty arrays, got %+v", got)
 			}
@@ -95,7 +95,7 @@ func TestOrderBlocksKeepLastFiveUnmitigatedPerSide(t *testing.T) {
 		)
 	}
 	bars := mustStructureBars(t, structStart, time.Hour, rows...)
-	got := computeOrderBlocks(bars, 5)
+	got := testBlocks(testHourly, bars)
 	if len(got.Bullish) != 5 || len(got.Bearish) != 0 {
 		t.Fatalf("bull=%+v bear=%+v", got.Bullish, got.Bearish)
 	}
@@ -171,7 +171,7 @@ func TestGapDetectorTable(t *testing.T) {
 	for _, tc := range table {
 		t.Run(tc.name, func(t *testing.T) {
 			bars := mustStructureBars(t, structStart, time.Hour, tc.rows...)
-			got := computeGaps(bars, 5)
+			got := testGaps(testHourly, bars)
 			if got.Bullish == nil || got.Bearish == nil {
 				t.Fatalf("zones must be empty arrays, got %+v", got)
 			}
@@ -199,7 +199,7 @@ func TestGapsKeepLastFiveUnmitigatedPerSide(t *testing.T) {
 		rows = append(rows, barRow(strconv.Itoa(low), strconv.Itoa(low+1), strconv.Itoa(low), strconv.Itoa(low+1)))
 	}
 	bars := mustStructureBars(t, structStart, time.Hour, rows...)
-	got := computeGaps(bars, 5)
+	got := testGaps(testHourly, bars)
 	if len(got.Bullish) != 5 || len(got.Bearish) != 0 {
 		t.Fatalf("bull=%+v bear=%+v", got.Bullish, got.Bearish)
 	}

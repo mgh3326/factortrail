@@ -113,14 +113,15 @@ func filterSessionBars(session string, bars []Bar) []Bar {
 func filterKisDayBars(bars []Bar) []Bar {
 	out := make([]Bar, 0, len(bars))
 	for _, b := range bars {
-		if b.Segment == "US_DAY" && isKisDayVenue(b.Venue) {
+		if b.Segment == "US_DAY" && IsKISDayVenue(b.Venue) {
 			out = append(out, b)
 		}
 	}
 	return out
 }
 
-func isKisDayVenue(venue string) bool {
+// IsKISDayVenue reports a venue code of the KIS US daytime session.
+func IsKISDayVenue(venue string) bool {
 	if venue == "KIS_DAY" {
 		return true
 	}
@@ -429,13 +430,7 @@ func (r Readers) readFillwire(ctx context.Context, q Request) fillwireRead {
 	interval, span := chartapi.Interval1m, 24*time.Hour
 	until := q.Until.Add(time.Hour)
 	// step is the bar built from the source bars; 12h folds 1h bars.
-	step := time.Hour
-	switch q.TF {
-	case "15m":
-		step = 15 * time.Minute
-	case "4h":
-		step = 4 * time.Hour
-	}
+	step := StoredStep(q.TF)
 	if q.TF == "1d" {
 		interval, span, until = chartapi.Interval1d, 1000*24*time.Hour, q.Until
 	}

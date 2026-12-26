@@ -4,20 +4,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
 // nowFunc is overridden in tests for a fixed clock.
 var nowFunc = time.Now
 
-// etLoc is the US market timezone. LoadLocation may fail in minimal
-// containers; fall back to a fixed EST offset so the board still renders.
-var etLoc = func() *time.Location {
-	if loc, err := time.LoadLocation("America/New_York"); err == nil {
-		return loc
-	}
-	return time.FixedZone("EST", -5*60*60)
-}()
+// etLoc is the US market timezone.
+var etLoc = markettime.NewYork
 
 // currentSession reports the live market session for the header. It never
 // guesses from the stored run: KR/US come from published windows, crypto is

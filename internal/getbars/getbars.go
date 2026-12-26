@@ -16,6 +16,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
@@ -32,11 +33,11 @@ const (
 )
 
 var (
-	kst        = time.FixedZone("KST", 9*60*60)
-	eastern, _ = time.LoadLocation("America/New_York")
+	kst     = markettime.KST
+	eastern = markettime.NewYork
 
 	tfAllowed   = map[string]bool{"1m": true, "5m": true, "15m": true, "60m": true, "1h": true, "4h": true, "1d": true}
-	aggregated  = map[string]time.Duration{"15m": 15 * time.Minute, "1h": time.Hour, "4h": 4 * time.Hour}
+	aggregated  = markettime.Steps("15m", "1h", "4h")
 	cryptoQuote = map[string]bool{"KRW": true, "BTC": true, "USDT": true, "USD": true}
 
 	symbolRE     = regexp.MustCompile(`^[A-Za-z0-9_.:/\-]{1,32}$`)

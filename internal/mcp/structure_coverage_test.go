@@ -194,7 +194,7 @@ func TestChartStructureUntilNeverLooksAheadWeekly(t *testing.T) {
 	}
 	closedBars := mustStructureBars(t, structStart, structureWeek, weeklyRows[:7]...)
 	allBars := mustStructureBars(t, structStart, structureWeek, weeklyRows...)
-	if htfTrendLabel(closedBars, 2) == htfTrendLabel(allBars, 2) || htfTrendLabel(allBars, 2) != "up" {
-		t.Fatalf("counterfactual weekly trend = %q -> %q, want range -> up", htfTrendLabel(closedBars, 2), htfTrendLabel(allBars, 2))
+	if htfTrendLabel(testWeekly, closedBars, 2) == htfTrendLabel(testWeekly, allBars, 2) || htfTrendLabel(testWeekly, allBars, 2) != "up" {
+		t.Fatalf("counterfactual weekly trend = %q -> %q, want range -> up", htfTrendLabel(testWeekly, closedBars, 2), htfTrendLabel(testWeekly, allBars, 2))
 	}
 }

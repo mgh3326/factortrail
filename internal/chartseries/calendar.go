@@ -6,10 +6,12 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata"
+
+	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
-var seoul = time.FixedZone("KST", 9*60*60)
-var eastern, _ = time.LoadLocation("America/New_York")
+var seoul = markettime.KST
+var eastern = markettime.NewYork
 
 //go:embed sessions.txt
 var sessionExceptions string

@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
 // Closed vocabularies. The same values are CHECK constraints in the schema.
@@ -25,23 +27,12 @@ const (
 )
 
 // Timeframes maps each timeframe to its bar length.
-var Timeframes = map[string]time.Duration{
-	"15m": 15 * time.Minute,
-	"1h":  time.Hour,
-	"4h":  4 * time.Hour,
-	"1d":  24 * time.Hour,
-}
+var Timeframes = markettime.Steps("15m", "1h", "4h", "1d")
 
 // chartTimeframes are the timeframes of a saved line and a virtual position:
 // every chart timeframe, 12h included. Predictions and trade plans are scored
 // on Timeframes only.
-var chartTimeframes = map[string]time.Duration{
-	"15m": 15 * time.Minute,
-	"1h":  time.Hour,
-	"4h":  4 * time.Hour,
-	"12h": 12 * time.Hour,
-	"1d":  24 * time.Hour,
-}
+var chartTimeframes = markettime.Steps("15m", "1h", "4h", "12h", "1d")
 
 // Limits on free text, so one row stays small.
 const (

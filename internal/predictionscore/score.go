@@ -260,10 +260,10 @@ func aggregate(rows []Scored) []Aggregate {
 	out := make([]Aggregate, 0, len(groups))
 	for _, g := range groups {
 		a := g.a
-		a.AvgProbability = round6(ratFloat(new(big.Rat).Quo(g.prob, big.NewRat(int64(a.Count), 1))))
+		a.AvgProbability = Round6(RatFloat(new(big.Rat).Quo(g.prob, big.NewRat(int64(a.Count), 1))))
 		if scored := a.Hits + a.Misses; scored > 0 {
-			rate := round6(float64(a.Hits) / float64(scored))
-			brier := round6(ratFloat(new(big.Rat).Quo(g.brier, big.NewRat(int64(scored), 1))))
+			rate := Round6(float64(a.Hits) / float64(scored))
+			brier := Round6(RatFloat(new(big.Rat).Quo(g.brier, big.NewRat(int64(scored), 1))))
 			a.HitRate, a.Brier = &rate, &brier
 		}
 		out = append(out, a)
@@ -284,6 +284,8 @@ func aggregate(rows []Scored) []Aggregate {
 	return out
 }
 
-func ratFloat(r *big.Rat) float64 { f, _ := r.Float64(); return f }
+// RatFloat is r as the nearest float64.
+func RatFloat(r *big.Rat) float64 { f, _ := r.Float64(); return f }
 
-func round6(f float64) float64 { return math.Round(f*1e6) / 1e6 }
+// Round6 rounds a published score to six decimals.
+func Round6(f float64) float64 { return math.Round(f*1e6) / 1e6 }

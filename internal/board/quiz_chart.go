@@ -198,8 +198,11 @@ func quizHistory(tf string, step time.Duration, end, earliest time.Time) int {
 
 // quizSourceStep is the timeframe the chart API reads for one quiz slot.
 func quizSourceStep(step time.Duration) time.Duration {
-	if step == 12*time.Hour {
-		return 4 * time.Hour
+	for tf, length := range predictions.QuizTimeframes {
+		if length == step {
+			_, source := predictions.QuizSource(tf)
+			return source
+		}
 	}
 	return step
 }
@@ -270,44 +273,21 @@ func readQuizAnswers(ctx context.Context, src chartapi.Source, series chartapi.S
 	return answers, out
 }
 
-// foldQuizSlot is the bar of [open, open+step). It is unknown when a part is
-// missing, "unread" when the request failed, and "no_trade" when no part traded.
+// foldQuizSlot is the bar of [open, open+step) by chartapi.Fold: unknown when
+// a part is missing, "unread" when the request failed, and "no_trade" when no
+// part traded.
 func foldQuizSlot(open time.Time, step, sourceStep time.Duration, answers map[time.Time]chartapi.Answer) jBar {
 	out := jBar{T: open.Unix(), S: "unknown"}
-	var high, low *big.Rat
-	bar := jBar{T: open.Unix(), S: "ok"}
-	for at := open; at.Before(open.Add(step)); at = at.Add(sourceStep) {
-		answer, ok := answers[at]
-		switch {
-		case answer.Err != nil:
-			out.S = "unread"
-			return out
-		case !ok || answer.Outcome == chartapi.Incomplete:
-			return out
-		case answer.Outcome == chartapi.NoTrade:
-			continue
-		}
-		h, haveHigh := new(big.Rat).SetString(answer.Bar.High)
-		l, haveLow := new(big.Rat).SetString(answer.Bar.Low)
-		if !haveHigh || !haveLow {
-			return out
-		}
-		if high == nil {
-			bar.O = answer.Bar.Open
-		}
-		if high == nil || h.Cmp(high) > 0 {
-			high, bar.H = h, answer.Bar.High
-		}
-		if low == nil || l.Cmp(low) < 0 {
-			low, bar.L = l, answer.Bar.Low
-		}
-		bar.C = answer.Bar.Close
-	}
-	if high == nil {
+	switch answer := chartapi.Fold(open, step, sourceStep, answers); {
+	case answer.Err != nil:
+		out.S = "unread"
+	case answer.Outcome == chartapi.NoTrade:
 		out.S = "no_trade"
-		return out
+	case answer.Outcome == chartapi.Confirmed:
+		b := answer.Bar
+		out.S, out.O, out.H, out.L, out.C = "ok", b.Open, b.High, b.Low, b.Close
 	}
-	return bar
+	return out
 }
 
 func quizTraded(slots []jBar) int {
@@ -551,12 +531,12 @@ func quizCitedAt(stamp string, cut time.Time, step time.Duration) (time.Time, er
 		}
 		return at, err
 	case !strings.Contains(stamp, "월"):
-		return time.ParseInLocation("2006-01-02 15:04 KST", stamp, quizZone)
+		return time.ParseInLocation("2006-01-02 15:04 KST", stamp, kst)
 	}
 	in := func(year int) (time.Time, error) {
-		return time.ParseInLocation("2006 1월 2일 15:04 KST", strconv.Itoa(year)+" "+stamp, quizZone)
+		return time.ParseInLocation("2006 1월 2일 15:04 KST", strconv.Itoa(year)+" "+stamp, kst)
 	}
-	year := cut.In(quizZone).Year()
+	year := cut.In(kst).Year()
 	if at, err := in(year); err == nil && !at.Truncate(step).After(cut) {
 		return at, nil
 	}

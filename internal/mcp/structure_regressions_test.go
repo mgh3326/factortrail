@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-func TestPivotTieRuleAllowsOlderEqualityRejectsNewer(t *testing.T) {
+func TestPivotTieRejectsEqualityOnEitherSide(t *testing.T) {
 	tieHigh := [][4]string{
 		barRow("1", "8", "1", "6"),
 		barRow("1.2", "10", "1.2", "8"),
@@ -38,14 +38,14 @@ func TestPivotTieRuleAllowsOlderEqualityRejectsNewer(t *testing.T) {
 		price     string
 		confirmed time.Time
 	}{
-		{"high plateau second ten confirms at final close", tieHigh, "resistance", 1, "10", structStart.Add(4 * time.Hour)},
+		{"high left equality rejects pivot", tieHigh, "resistance", 0, "", time.Time{}},
 		{"high right equality rejects pivot", highsRightEqual, "resistance", 0, "", time.Time{}},
-		{"low plateau second one confirms at final close", supportPlateau, "support", 1, "1", structStart.Add(4 * time.Hour)},
+		{"low left equality rejects pivot", supportPlateau, "support", 0, "", time.Time{}},
 		{"low right equality rejects pivot", supportRightEqual, "support", 0, "", time.Time{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bars := mustStructureBars(t, structStart, time.Hour, tc.rows...)
-			levels, _ := computeLevelsAndFakeouts(bars, 1, 5)
+			levels, _ := computeLevelsAndFakeouts(testHourly, bars, 1, 5)
 			var got []structureLevelOut
 			if tc.side == "resistance" {
 				got = levels.Resistance
@@ -72,7 +72,7 @@ func TestFakeoutDeduplicatesEqualPriceLevelsBeforeTheCap(t *testing.T) {
 		barRow("8", "11", "7", "8"),
 	}
 	bars := mustStructureBars(t, structStart, time.Hour, rows...)
-	levels, fakeouts := computeLevelsAndFakeouts(bars, 1, 5)
+	levels, fakeouts := computeLevelsAndFakeouts(testHourly, bars, 1, 5)
 	if len(levels.Resistance) != 2 || levels.Resistance[0].Price != "10" || levels.Resistance[1].Price != "10" {
 		t.Fatalf("levels = %+v", levels.Resistance)
 	}
