@@ -224,7 +224,7 @@ func TestUpbitConsumerGolden(t *testing.T) {
 				sha  string
 			}{
 				{"chart_bars_until", chartArgs, "6373eb93ccc6269326c32fb5c3b3cc0c9ef35b3e5fa20ecd0a57d92fdb603b46"},
-				{"chart_structure_until", chartArgs, "a1fc5bb31da729ad4d370b8095e131afc824c76d36913d13af06c8bb41cafbb2"},
+				{"chart_structure_until", chartArgs, "0f53e755e49eff876253831c729d6d60f1fcc9b0fbc4ddb25110c8505419abdb"},
 				{"chart_prediction_scores", map[string]any{}, "bee0566aa92b744ebf50fedfeee2670f07ff57829503179f89172e4bf0c3c192"},
 			} {
 				tr := server.call(t, tc.name, tc.args)

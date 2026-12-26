@@ -41,7 +41,7 @@ func TestHTFTrendLabels(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bars := mustStructureBars(t, structStart, 24*time.Hour, tc.rows...)
-			if got := htfTrendLabel(bars[:tc.end+1], 1); got != tc.want {
+			if got := htfTrendLabel(testDaily, bars[:tc.end+1], 1); got != tc.want {
 				t.Errorf("trend = %q, want %q", got, tc.want)
 			}
 		})
@@ -58,12 +58,12 @@ func TestHTFTrendSelectsLastClosedBarAcrossPartialBar(t *testing.T) {
 	}
 	bars := mustStructureBars(t, structStart, 24*time.Hour, rows...)
 	partial := structStart.Add(4*24*time.Hour + 12*time.Hour)
-	out := htfTrendAtCutoff(bars, partial, 1)
+	out := htfTrendAtCutoff(testDaily, bars, partial, 1)
 	if out.Trend != "range" || out.CloseAt == nil || !out.CloseAt.Equal(structStart.Add(4*24*time.Hour)) {
 		t.Errorf("before last bar closes: %+v, want range closed at day 4", out)
 	}
 	after := structStart.Add(5 * 24 * time.Hour)
-	out = htfTrendAtCutoff(bars, after, 1)
+	out = htfTrendAtCutoff(testDaily, bars, after, 1)
 	if out.Trend != "up" || out.CloseAt == nil || !out.CloseAt.Equal(after) {
 		t.Errorf("after last bar closes: %+v, want up closed at day 5", out)
 	}
@@ -98,7 +98,7 @@ func TestAggregateWeeklyBuildsOnlyCompleteWeeks(t *testing.T) {
 	if w.openText != "1" || w.highText != "10" || w.lowText != "0.5" || w.closeText != "8" {
 		t.Errorf("week OHLC = %s/%s/%s/%s, want 1/10/0.5/8", w.openText, w.highText, w.lowText, w.closeText)
 	}
-	trend := htfTrendAtCutoff(weekly, cutoff, 1)
+	trend := htfTrendAtCutoff(testWeekly, weekly, cutoff, 1)
 	if trend.Trend != "range" || trend.CloseAt == nil || !trend.CloseAt.Equal(structStart.Add(7*24*time.Hour)) {
 		t.Errorf("weekly trend = %+v", trend)
 	}
