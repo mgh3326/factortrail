@@ -71,9 +71,8 @@ func TestRetroHandlerAdmitsTheConfiguredMCPReader(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 				t.Fatal(err)
 			}
-			// No predictions store or price reader here: the ten static read
-			// tools and holdings, without the two mock tools.
-			if len(out.Result.Tools) != 11 {
+			// No upstream and no price reader are configured here.
+			if len(out.Result.Tools) != 13 {
 				t.Errorf("tools = %v", out.Result.Tools)
 			}
 			for _, tl := range out.Result.Tools {

@@ -243,9 +243,18 @@ func NewHandler(o Options) (http.Handler, error) {
 		})
 		writerSrv = newServerWithMock(o.Version, writerTools, o.Retro, mockRetro, o.OnToolCall, o.OnCollectionRead)
 	}
-	readerSrv := newServerWithMock(o.Version, slices.DeleteFunc(slices.Clone(tools), func(t tool) bool {
+	readerTools := slices.DeleteFunc(slices.Clone(tools), func(t tool) bool {
 		return !slices.Contains(liveReaderTools, t.name)
-	}), o.Retro, mockRetro, o.OnToolCall, o.OnCollectionRead)
+	})
+	// A reader sees all thirteen whatever is configured; these two answer that
+	// their backend is not.
+	if o.Latest == nil {
+		readerTools = append(readerTools, tool{"latest_symbol", func(s *gmcp.Server, _ Retro) { registerLatestSymbol(s, nil) }})
+	}
+	if o.Retro == nil {
+		readerTools = append(readerTools, tool{"retro_symbol_minutes", registerRetrospectiveMinutes})
+	}
+	readerSrv := newServerWithMock(o.Version, readerTools, o.Retro, mockRetro, o.OnToolCall, o.OnCollectionRead)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(r *http.Request) *gmcp.Server {
 		id, _ := auth.IdentityFrom(r.Context())
 		if id.QuizWriter != "" {

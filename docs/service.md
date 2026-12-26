@@ -148,8 +148,9 @@ A reader lists and calls only `retro_day`, `retro_symbol`, `retro_decisions`,
 is added there. `holdings` shows real account positions. Any other tool is
 refused as unknown, and any method but `POST` is `403`.
 
-The board's reader list and this one are separate, and one ID on both refuses
-startup. Each admitted request logs `auth.mcp_reader_admitted`.
+The board's reader list and this one are separate. Startup is refused in either
+profile when one ID is on both, or when this list is set without all three
+Access settings, also with `--dev`. Each admitted request logs `auth.mcp_reader_admitted`.
 
 To turn it on, add an Access policy with the action Service Auth
 (`non_identity`) for that one token to this application, set the variable and

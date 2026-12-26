@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -342,6 +343,20 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			cfg.QuizWriterAUDs = make(map[string]string)
 		}
 		cfg.QuizWriterAUDs[aud] = writer
+	}
+
+	if len(cfg.Access.MCPReaderClientIDs) > 0 {
+		// Both checks hold for every profile and in dev mode: the board would
+		// otherwise admit an MCP token as its own reader, and without the
+		// verifier a reader would get the operator's tools.
+		if !cfg.Access.Configured() {
+			return Config{}, fmt.Errorf("%s requires all three Access settings", EnvMCPReaderClientIDs)
+		}
+		for _, id := range cfg.Access.MCPReaderClientIDs {
+			if slices.Contains(cfg.Access.BoardReaderClientIDs, id) {
+				return Config{}, fmt.Errorf("%s and %s must not share a Client ID", EnvMCPReaderClientIDs, EnvBoardReaderClientIDs)
+			}
+		}
 	}
 
 	if cfg.Addr == "" {

@@ -20,6 +20,22 @@ func TestMCPReaderSeesAndCallsOnlyTheThirteenReadTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bare, err := NewHandler(Options{Profile: "retro"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bareSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bare.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{MCPReader: "synthetic.access"})))
+	}))
+	t.Cleanup(bareSrv.Close)
+	s := &retroServer{mcp: bareSrv, logs: &bytes.Buffer{}}
+	if got := toolNamesOf(t, s); !slices.Equal(got, want) {
+		t.Fatalf("reader tools with nothing configured = %v", got)
+	}
+	key := map[string]any{"market": "kr", "symbol": "005930", "venue": "KRX", "session": "KRX_REGULAR"}
+	if tr := s.call(t, "latest_symbol", key); !tr.IsError || tr.text() != "latest prices are not configured" {
+		t.Errorf("latest_symbol with no client: %s", tr.text())
+	}
 	h, err := NewHandler(Options{
 		Profile: "retro", Retro: &fakeRetro{}, Latest: latest, Predictions: &memStore{}, TradePlans: &memPlans{},
 		Positions: &memPositions{}, Lines: &memLines{}, Quiz: &comparisonQuizFixture{}, TopDown: &memTopDown{},
