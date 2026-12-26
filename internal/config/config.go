@@ -24,6 +24,7 @@ const (
 	EnvAccessAllowedEmails     = "FACTORTRAIL_ACCESS_ALLOWED_EMAILS"
 	EnvQuizWriterAUDs          = "FACTORTRAIL_QUIZ_WRITER_AUDS"
 	EnvBoardReaderClientIDs    = "FACTORTRAIL_BOARD_READER_CLIENT_IDS"
+	EnvMCPReaderClientIDs      = "FACTORTRAIL_MCP_READER_CLIENT_IDS"
 	EnvBoardPostgresDSN        = "FACTORTRAIL_BOARD_POSTGRES_DSN"
 	EnvAutoTraderReads         = "FACTORTRAIL_AUTOTRADER_READS"
 	EnvBoardRedisDSN           = "FACTORTRAIL_BOARD_REDIS_DSN"
@@ -80,6 +81,8 @@ environment only:
   ` + EnvQuizWriterAUDs + `  optional, retro quiz: comma-separated writer=aud pairs
   ` + EnvBoardReaderClientIDs + `  optional, board only: comma-separated Cloudflare service-token
                        Client IDs admitted for read-only GET and HEAD requests
+  ` + EnvMCPReaderClientIDs + `  optional, retro only: comma-separated Cloudflare service-token
+                       Client IDs admitted to /mcp for the read-only tool set
 
 All three Access settings are required for board. For retro, all are required
 unless --dev is given; a partial set is always refused.
@@ -156,6 +159,10 @@ type Access struct {
 	// BoardReaderClientIDs optionally admits Cloudflare service tokens, by
 	// Client ID, to the board for GET and HEAD only. It never applies to MCP.
 	BoardReaderClientIDs []string
+	// MCPReaderClientIDs optionally admits Cloudflare service tokens, by Client
+	// ID, to the retro profile's /mcp, where they see only the read-only tool
+	// set. It never applies to the board.
+	MCPReaderClientIDs []string
 }
 
 // Configured reports whether all three settings are present.
@@ -313,6 +320,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 			AUD:                  strings.TrimSpace(getenv(EnvAccessAUD)),
 			AllowedEmails:        splitList(getenv(EnvAccessAllowedEmails)),
 			BoardReaderClientIDs: splitList(getenv(EnvBoardReaderClientIDs)),
+			MCPReaderClientIDs:   splitList(getenv(EnvMCPReaderClientIDs)),
 		},
 		Upstream: Upstream{
 			BaseURL:   strings.TrimSpace(getenv(EnvRetroBaseURL)),

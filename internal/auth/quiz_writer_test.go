@@ -35,10 +35,10 @@ func TestQuizWriterAudienceRequiresVerifiedAssertionAndScopedRoute(t *testing.T)
 		wrap                                func(http.Handler) http.Handler
 		want                                int
 	}{
-		{"writer", writer, "POST", "writer-a", v.RequireQuizMCP, 204},
-		{"base", base, "POST", "", v.RequireQuizMCP, 204},
-		{"bad signature", bad, "POST", "", v.RequireQuizMCP, 401},
-		{"ambiguous", ambiguous, "POST", "", v.RequireQuizMCP, 403},
+		{"writer", writer, "POST", "writer-a", v.RequireMCP, 204},
+		{"base", base, "POST", "", v.RequireMCP, 204},
+		{"bad signature", bad, "POST", "", v.RequireMCP, 401},
+		{"ambiguous", ambiguous, "POST", "", v.RequireMCP, 403},
 		{"generic route", writer, "POST", "", v.Require, 403},
 		{"board read", writer, "GET", "", v.RequireRead, 403},
 	} {

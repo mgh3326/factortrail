@@ -49,6 +49,15 @@ var retroTools = []tool{
 	{"retro_timeline", registerRetroTimeline},
 }
 
+// liveReaderTools is the closed list an MCP reader service token sees and can
+// call. Every one only reads: none writes a Factortrail record or sends an
+// upstream anything but a GET. A tool added to the profile stays out until it
+// is named here.
+var liveReaderTools = []string{
+	"retro_day", "retro_symbol", "retro_decisions", "retro_trades", "retro_timeline", "retro_funnel",
+	"retro_scoreboard", "retro_positions", "get_bars", "data_gaps", "latest_symbol", "retro_symbol_minutes", "holdings",
+}
+
 // lookupProfile returns the tools of the named profile. The name must match
 // exactly: an empty or unknown name is an error, never a fallback.
 func lookupProfile(name string) ([]tool, error) {

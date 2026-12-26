@@ -243,10 +243,16 @@ func NewHandler(o Options) (http.Handler, error) {
 		})
 		writerSrv = newServerWithMock(o.Version, writerTools, o.Retro, mockRetro, o.OnToolCall, o.OnCollectionRead)
 	}
+	readerSrv := newServerWithMock(o.Version, slices.DeleteFunc(slices.Clone(tools), func(t tool) bool {
+		return !slices.Contains(liveReaderTools, t.name)
+	}), o.Retro, mockRetro, o.OnToolCall, o.OnCollectionRead)
 	var h http.Handler = gmcp.NewStreamableHTTPHandler(func(r *http.Request) *gmcp.Server {
 		id, _ := auth.IdentityFrom(r.Context())
 		if id.QuizWriter != "" {
 			return writerSrv
+		}
+		if id.MCPReader != "" {
+			return readerSrv
 		}
 		return srv
 	}, &gmcp.StreamableHTTPOptions{

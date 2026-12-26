@@ -425,8 +425,8 @@ func newHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m *obs
 	// Prefetch the signing keys before serving: a slow first fetch must not
 	// become a 401 storm. A failed prefetch is retried in the background.
 	verifier.Start(ctx)
-	if opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0 {
-		return withBracketPlansAPI(assemble(verifier.RequireQuizMCP(mcpHandler), nil, retroHealth), cfg, bracketReader), nil
+	if (opts.Quiz != nil && len(cfg.QuizWriterAUDs) > 0) || len(cfg.Access.MCPReaderClientIDs) > 0 {
+		return withBracketPlansAPI(assemble(verifier.RequireMCP(mcpHandler), nil, retroHealth), cfg, bracketReader), nil
 	}
 	return withBracketPlansAPI(assemble(mcpHandler, verifier, retroHealth), cfg, bracketReader), nil
 }
@@ -489,13 +489,20 @@ func accessVerifier(cfg config.Config, log *slog.Logger) (*auth.Verifier, error)
 	if cfg.Profile != config.BoardProfile && cfg.PredictionsDSN != "" {
 		writerAUDs = cfg.QuizWriterAUDs
 	}
+	var mcpReaders []string
+	if cfg.Profile != config.BoardProfile {
+		mcpReaders = cfg.Access.MCPReaderClientIDs
+	}
 	return auth.NewVerifier(auth.Config{
 		TeamDomain:      cfg.Access.TeamDomain,
 		AUD:             cfg.Access.AUD,
 		AllowedEmails:   cfg.Access.AllowedEmails,
 		ReaderClientIDs: cfg.Access.BoardReaderClientIDs,
 		QuizWriterAUDs:  writerAUDs,
-		Logger:          log,
+
+		MCPReaderClientIDs: mcpReaders,
+
+		Logger: log,
 	})
 }
 

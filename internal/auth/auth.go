@@ -103,6 +103,10 @@ type Config struct {
 	// read-only service identities. Empty means no service token is admitted
 	// anywhere.
 	ReaderClientIDs []string
+	// MCPReaderClientIDs is the exact-match allowlist of service-token Client
+	// IDs that RequireMCP admits as MCP readers. No ID may also be in
+	// ReaderClientIDs. Empty means no service token reaches MCP.
+	MCPReaderClientIDs []string
 
 	HTTPClient *http.Client
 	Now        func() time.Time
@@ -112,11 +116,14 @@ type Config struct {
 // Identity is the verified principal of a request.
 //
 // An operator has Email set. A service-token identity has Service set to the
-// token's Client ID and Email empty; only RequireRead lets it through.
+// token's Client ID and Email empty; only RequireRead lets it through. An MCP
+// reader has only MCPReader set, to its Client ID; only RequireMCP lets it
+// through, and the MCP server gives it the read-only tool set.
 type Identity struct {
 	Email      string
 	Service    string
 	QuizWriter string
+	MCPReader  string
 	ExpiresAt  time.Time
 }
 
@@ -143,10 +150,12 @@ type Verifier struct {
 	certs   string
 	allowed map[string]struct{}
 	readers map[string]struct{}
-	client  *http.Client
-	now     func() time.Time
-	log     *slog.Logger
-	parser  *jwt.Parser
+	// mcpReaders is never merged with readers: each admits to one surface.
+	mcpReaders map[string]struct{}
+	client     *http.Client
+	now        func() time.Time
+	log        *slog.Logger
+	parser     *jwt.Parser
 
 	mu          sync.Mutex // guards the fields below; never held across network I/O
 	keys        map[string]*rsa.PublicKey
@@ -199,6 +208,16 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 			readers[id] = struct{}{}
 		}
 	}
+	mcpReaders := make(map[string]struct{}, len(cfg.MCPReaderClientIDs))
+	for _, id := range cfg.MCPReaderClientIDs {
+		if id = strings.TrimSpace(id); id == "" {
+			continue
+		}
+		if _, ok := readers[id]; ok {
+			return nil, errors.New("a service token client id is on both the board and the MCP reader allowlist")
+		}
+		mcpReaders[id] = struct{}{}
+	}
 
 	audiences := []string{aud}
 	writers := make(map[string]string, len(cfg.QuizWriterAUDs))
@@ -217,9 +236,12 @@ func NewVerifier(cfg Config) (*Verifier, error) {
 		certs:   "https://" + team + "/cdn-cgi/access/certs",
 		allowed: allowed,
 		readers: readers,
-		client:  cfg.HTTPClient,
-		now:     cfg.Now,
-		log:     cfg.Logger,
+
+		mcpReaders: mcpReaders,
+
+		client: cfg.HTTPClient,
+		now:    cfg.Now,
+		log:    cfg.Logger,
 	}
 	if v.client == nil {
 		v.client = defaultHTTPClient()
@@ -298,9 +320,12 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (Identity, erro
 	email = strings.TrimSpace(email)
 	if email == "" {
 		// A service-token assertion carries no email; it is not an operator.
-		// It is admitted as a read-only service only when its common_name (the
-		// token's Client ID) is on the reader allowlist.
+		// It is admitted only when its common_name (the token's Client ID) is on
+		// one of the two reader allowlists.
 		cn, _ := claims["common_name"].(string)
+		if _, ok := v.mcpReaders[cn]; ok && cn != "" {
+			return Identity{MCPReader: cn, ExpiresAt: expiration.Time}, nil
+		}
 		if _, ok := v.readers[cn]; !ok || cn == "" {
 			return Identity{}, fmt.Errorf("%w: assertion has no email claim", ErrForbidden)
 		}
@@ -327,13 +352,14 @@ func (v *Verifier) RequireRead(next http.Handler) http.Handler {
 	return v.require(next, true, false)
 }
 
-// RequireQuizMCP allows a verified writer audience to reach the restricted
-// quiz-writer tool set over MCP POST requests.
-func (v *Verifier) RequireQuizMCP(next http.Handler) http.Handler {
+// RequireMCP is Require plus two admissions, both for MCP POST requests only: a
+// verified quiz-writer audience and an allowlisted MCP reader service token.
+// The MCP server must give each its own restricted tool set.
+func (v *Verifier) RequireMCP(next http.Handler) http.Handler {
 	return v.require(next, false, true)
 }
 
-func (v *Verifier) require(next http.Handler, readService, quizWriter bool) http.Handler {
+func (v *Verifier) require(next http.Handler, readService, restrictedMCP bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		values := r.Header.Values(assertionHeader)
 		if len(values) != 1 {
@@ -345,9 +371,16 @@ func (v *Verifier) require(next http.Handler, readService, quizWriter bool) http
 			v.reject(w, r, err)
 			return
 		}
-		if id.QuizWriter != "" && (!quizWriter || r.Method != http.MethodPost) {
+		if id.QuizWriter != "" && (!restrictedMCP || r.Method != http.MethodPost) {
 			v.reject(w, r, fmt.Errorf("%w: quiz writer identity is not allowed here", ErrForbidden))
 			return
+		}
+		if id.MCPReader != "" {
+			if !restrictedMCP || r.Method != http.MethodPost {
+				v.reject(w, r, fmt.Errorf("%w: MCP reader identity is not allowed here", ErrForbidden))
+				return
+			}
+			v.log.Info("auth.mcp_reader_admitted", "service", id.MCPReader, "method", r.Method, "path", r.URL.Path)
 		}
 		if id.Service != "" {
 			if !readService || (r.Method != http.MethodGet && r.Method != http.MethodHead) {

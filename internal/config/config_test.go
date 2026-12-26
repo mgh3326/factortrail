@@ -466,6 +466,17 @@ func TestBoardReaderClientIDsAreOptionalAndSplit(t *testing.T) {
 	}
 }
 
+func TestMCPReaderClientIDsAreOptionalAndSeparateFromTheBoards(t *testing.T) {
+	cfg, err := Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvBoardReaderClientIDs, "b.access")))
+	if err != nil || len(cfg.Access.MCPReaderClientIDs) != 0 {
+		t.Fatalf("unset: ids = %q, err = %v", cfg.Access.MCPReaderClientIDs, err)
+	}
+	cfg, err = Load([]string{"--profile", "retro"}, env(with(fullAccess, EnvMCPReaderClientIDs, " a.access, ")))
+	if err != nil || len(cfg.Access.MCPReaderClientIDs) != 1 || cfg.Access.MCPReaderClientIDs[0] != "a.access" || len(cfg.Access.BoardReaderClientIDs) != 0 {
+		t.Fatalf("access = %+v, err = %v", cfg.Access, err)
+	}
+}
+
 func TestPredictionsDSNIsReadForBothProfilesAndTrimmed(t *testing.T) {
 	boardEnv := with(fullAccess, EnvPredictionsPostgresDSN, "  postgres://owner@h/d  ", EnvScoringBaseURL, "https://at.example")
 	for _, profile := range []string{"retro", "board"} {
