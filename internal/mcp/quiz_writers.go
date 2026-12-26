@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math/big"
+	"maps"
 	"strings"
 	"time"
 
@@ -109,48 +109,32 @@ func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro 
 		return err
 	}
 	step := predictions.QuizTimeframes[q.TF]
-	sourceTF, sourceStep := q.TF, step
-	if q.TF == "12h" {
-		sourceTF, sourceStep = "4h", 4*time.Hour
-	}
-	var series chartapi.Series
 	if chart != nil {
-		series, err = chartapi.Route(sym.Exchange, sym.Ticker)
-		if err != nil {
+		if _, err := chartapi.Route(sym.Exchange, sym.Ticker); err != nil {
 			return toolErr(codeUnsupportedSymbol, "the chart API does not store this series")
 		}
-	} else if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
+	} else if !quizReaderSet(sym, retro, klines) {
 		return toolErr(codeNotConfigured, "a stored chart reader is required to verify quiz bars")
 	}
 
 	return q.CheckQuizBars(ctx, func(ctx context.Context, open time.Time) (predictions.QuizBar, error) {
-		end := open.Add(step)
-		if end.After(q.CutoffAt) || ((chart != nil || q.TF == "12h") && !open.Truncate(step).Equal(open)) {
+		if open.Add(step).After(q.CutoffAt) || ((chart != nil || q.TF == "12h") && !open.Truncate(step).Equal(open)) {
 			return predictions.QuizBar{}, nil
 		}
-		count := int(step / sourceStep)
-		if chart != nil {
-			bars, err := chartapi.Window(ctx, chart, series, sourceStep, open, end)
-			if errors.Is(err, chartapi.ErrUnsupported) {
-				return predictions.QuizBar{}, toolErr(codeUnsupportedSymbol, "the chart API does not store this series")
-			}
-			if err != nil {
-				return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
-			}
-			return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
-				answer := bars[at]
-				return answer.Bar.Low, answer.Bar.High, answer.Outcome == chartapi.Confirmed
-			}), nil
+		bar, err := storedQuizBar(ctx, retro, chart, klines, q.Symbol, q.TF, open)
+		if errors.Is(err, chartapi.ErrUnsupported) {
+			return predictions.QuizBar{}, toolErr(codeUnsupportedSymbol, "the chart API does not store this series")
 		}
-		bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, count)
-		if err != nil {
-			return predictions.QuizBar{}, err
-		}
-		return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
-			bar, ok := bars[at]
-			return bar.Low, bar.High, ok && !bar.Partial && bar.MissingReason == ""
-		}), nil
+		return bar, err
 	})
+}
+
+// quizReaderSet says whether the stored reader of sym's exchange is configured.
+func quizReaderSet(sym chartSymbol, retro GetBarsReader, klines KlineReader) bool {
+	if sym.Exchange == "UPBIT" {
+		return retro != nil
+	}
+	return klines != nil
 }
 
 // storedQuizBars reads up to count closed bars of sourceStep that closed at or
@@ -183,51 +167,72 @@ func storedQuizBars(ctx context.Context, retro GetBarsReader, klines KlineReader
 }
 
 // storedQuizBar is the stored bar of symbol and tf that opens at open, as its
-// price range. It reads the same stored bars as checkQuizStoredBars: the chart
-// API when one is configured, else the AT stored bars for UPBIT and the
-// Binance public klines for BINANCE; 12h is cited from 4h bars. A symbol or
-// series the stored readers do not serve, and a bar a configured reader does
-// not hold, give an empty range; a reader that is not configured for the
-// symbol's exchange and a failed read are errors.
+// price range: from the chart API when one is configured, else from the AT
+// stored bars for UPBIT and the Binance public klines for BINANCE. A 12h bar is
+// folded as the quiz page folds it. A symbol the stored readers do not serve,
+// and a bar a configured reader does not hold, give an empty range. A series
+// the chart API does not store is chartapi.ErrUnsupported; a reader that is not
+// configured for the symbol's exchange and a failed read are errors.
 func storedQuizBar(ctx context.Context, retro GetBarsReader, chart chartapi.Source, klines KlineReader, symbol, tf string, open time.Time) (predictions.QuizBar, error) {
 	sym, err := parseChartSymbol(symbol)
 	if err != nil {
 		return predictions.QuizBar{}, nil
 	}
 	step := predictions.QuizTimeframes[tf]
-	sourceTF, sourceStep := tf, step
-	if tf == "12h" {
-		sourceTF, sourceStep = "4h", 4*time.Hour
-	}
+	sourceTF, sourceStep := predictions.QuizSource(tf)
 	end := open.Add(step)
+	var answers map[time.Time]chartapi.Answer
 	if chart != nil {
 		series, err := chartapi.Route(sym.Exchange, sym.Ticker)
 		if err != nil {
 			return predictions.QuizBar{}, nil
 		}
-		bars, err := chartapi.Window(ctx, chart, series, sourceStep, open, end)
+		answers, err = chartapi.Window(ctx, chart, series, sourceStep, open, end)
 		if errors.Is(err, chartapi.ErrUnsupported) {
-			return predictions.QuizBar{}, nil
+			return predictions.QuizBar{}, err
 		}
 		if err != nil {
 			return predictions.QuizBar{}, toolErr(codeUpstream, "stored quiz bars could not be read")
 		}
-		return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
-			answer := bars[at]
-			return answer.Bar.Low, answer.Bar.High, answer.Outcome == chartapi.Confirmed
-		}), nil
+	} else {
+		if !quizReaderSet(sym, retro, klines) {
+			return predictions.QuizBar{}, &predictions.MissingQuizBarReaderError{Exchange: sym.Exchange}
+		}
+		bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, int(step/sourceStep))
+		if err != nil {
+			return predictions.QuizBar{}, err
+		}
+		answers = make(map[time.Time]chartapi.Answer, len(bars))
+		for at, bar := range bars {
+			if !bar.Partial && bar.MissingReason == "" {
+				answers[at] = quizRangeAnswer(at, predictions.QuizBar{Low: bar.Low, High: bar.High})
+			}
+		}
 	}
-	if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
-		return predictions.QuizBar{}, &predictions.MissingQuizBarReaderError{Exchange: sym.Exchange}
+	return foldQuizBar(open, step, sourceStep, answers), nil
+}
+
+// quizRangeAnswer is a stored price range as the answer chartapi.Fold reads.
+func quizRangeAnswer(open time.Time, bar predictions.QuizBar) chartapi.Answer {
+	out := chartapi.Answer{Open: open, Outcome: chartapi.Confirmed}
+	if bar.NoTrade {
+		out.Outcome = chartapi.NoTrade
 	}
-	bars, err := storedQuizBars(ctx, retro, klines, sym, sourceTF, sourceStep, end, int(step/sourceStep))
-	if err != nil {
-		return predictions.QuizBar{}, err
+	out.Bar.Low, out.Bar.High = bar.Low, bar.High
+	return out
+}
+
+// foldQuizBar is chartapi.Fold as a price range: empty unless the bar is known.
+func foldQuizBar(open time.Time, step, sourceStep time.Duration, answers map[time.Time]chartapi.Answer) predictions.QuizBar {
+	answer := chartapi.Fold(open, step, sourceStep, answers)
+	switch {
+	case answer.Err != nil:
+	case answer.Outcome == chartapi.Confirmed:
+		return predictions.QuizBar{Low: answer.Bar.Low, High: answer.Bar.High}
+	case answer.Outcome == chartapi.NoTrade:
+		return predictions.QuizBar{NoTrade: true}
 	}
-	return quizCitedRange(open, end, sourceStep, func(at time.Time) (string, string, bool) {
-		bar, ok := bars[at]
-		return bar.Low, bar.High, ok && !bar.Partial && bar.MissingReason == ""
-	}), nil
+	return predictions.QuizBar{}
 }
 
 // storedQuizBarsRange makes one source read for the question's complete
@@ -238,14 +243,11 @@ func storedQuizBarsRange(ctx context.Context, retro GetBarsReader, chart chartap
 		return nil, nil
 	}
 	step := predictions.QuizTimeframes[tf]
-	sourceTF, sourceStep := tf, step
-	if tf == "12h" {
-		sourceTF, sourceStep = "4h", 4*time.Hour
-	}
+	sourceTF, sourceStep := predictions.QuizSource(tf)
 	if step <= 0 || !from.Before(until) || !from.Truncate(step).Equal(from) || !until.Truncate(step).Equal(until) {
 		return nil, nil
 	}
-	var source map[time.Time]predictions.QuizBar
+	var source map[time.Time]chartapi.Answer
 	if chart != nil {
 		series, err := chartapi.Route(sym.Exchange, sym.Ticker)
 		if err != nil {
@@ -255,7 +257,7 @@ func storedQuizBarsRange(ctx context.Context, retro GetBarsReader, chart chartap
 		if maxSpan == 0 {
 			return nil, nil
 		}
-		source = make(map[time.Time]predictions.QuizBar, int(until.Sub(from)/sourceStep))
+		source = make(map[time.Time]chartapi.Answer, int(until.Sub(from)/sourceStep))
 		for chunkFrom := from; chunkFrom.Before(until); {
 			chunkUntil := chunkFrom.Add(maxSpan)
 			if chunkUntil.After(until) {
@@ -268,30 +270,21 @@ func storedQuizBarsRange(ctx context.Context, retro GetBarsReader, chart chartap
 			if err != nil {
 				return nil, toolErr(codeUpstream, "stored quiz bars could not be read")
 			}
-			for open, answer := range answers {
-				switch answer.Outcome {
-				case chartapi.Confirmed:
-					source[open] = predictions.QuizBar{Low: answer.Bar.Low, High: answer.Bar.High}
-				case chartapi.NoTrade:
-					source[open] = predictions.QuizBar{NoTrade: true}
-				default:
-					source[open] = predictions.QuizBar{}
-				}
-			}
+			maps.Copy(source, answers)
 			chunkFrom = chunkUntil
 		}
 	} else {
-		if (sym.Exchange == "UPBIT" && retro == nil) || (sym.Exchange != "UPBIT" && klines == nil) {
+		if !quizReaderSet(sym, retro, klines) {
 			return nil, &predictions.MissingQuizBarReaderError{Exchange: sym.Exchange}
 		}
-		source = make(map[time.Time]predictions.QuizBar, int(until.Sub(from)/sourceStep))
+		source = make(map[time.Time]chartapi.Answer, int(until.Sub(from)/sourceStep))
 		if sym.Exchange == "UPBIT" {
 			rows, err := readUpbitQuizRange(ctx, retro, sym.ATSymbol, sourceTF, from, until)
 			if err != nil {
 				return nil, err
 			}
 			for open, bar := range rows {
-				source[open] = bar
+				source[open] = quizRangeAnswer(open, bar)
 			}
 		} else {
 			for chunkFrom := from; chunkFrom.Before(until); {
@@ -307,7 +300,7 @@ func storedQuizBarsRange(ctx context.Context, retro GetBarsReader, chart chartap
 				for _, row := range rows {
 					open := row.Open.UTC()
 					if !open.Before(chunkFrom) && open.Before(chunkUntil) {
-						source[open] = predictions.QuizBar{Low: row.L, High: row.H}
+						source[open] = quizRangeAnswer(open, predictions.QuizBar{Low: row.L, High: row.H})
 					}
 				}
 				chunkFrom = chunkUntil
@@ -316,37 +309,7 @@ func storedQuizBarsRange(ctx context.Context, retro GetBarsReader, chart chartap
 	}
 	result := make([]predictions.QuizBar, 0, int(until.Sub(from)/step))
 	for open := from; open.Before(until); open = open.Add(step) {
-		var bar predictions.QuizBar
-		allNoTrade := true
-		for sub := open; sub.Before(open.Add(step)); sub = sub.Add(sourceStep) {
-			part, ok := source[sub]
-			if !ok {
-				bar = predictions.QuizBar{}
-				allNoTrade = false
-				break
-			}
-			if !part.NoTrade {
-				allNoTrade = false
-				low, lowOK := new(big.Rat).SetString(part.Low)
-				high, highOK := new(big.Rat).SetString(part.High)
-				if !lowOK || !highOK || low.Cmp(high) > 0 {
-					bar = predictions.QuizBar{}
-					break
-				}
-				oldLow, oldLowOK := new(big.Rat).SetString(bar.Low)
-				if !oldLowOK || low.Cmp(oldLow) < 0 {
-					bar.Low = part.Low
-				}
-				oldHigh, oldHighOK := new(big.Rat).SetString(bar.High)
-				if !oldHighOK || high.Cmp(oldHigh) > 0 {
-					bar.High = part.High
-				}
-			}
-		}
-		if allNoTrade {
-			bar.NoTrade = true
-		}
-		result = append(result, bar)
+		result = append(result, foldQuizBar(open, step, sourceStep, source))
 	}
 	return result, nil
 }
@@ -403,26 +366,6 @@ func readBinanceQuizBars(ctx context.Context, reader KlineReader, symbol, tf str
 		return ranged.ClosedRange(ctx, symbol, tf, from, until)
 	}
 	return reader.ClosedUntil(ctx, symbol, tf, until, count)
-}
-
-func quizCitedRange(open, end time.Time, step time.Duration, lookup func(time.Time) (string, string, bool)) predictions.QuizBar {
-	var out predictions.QuizBar
-	var low, high *big.Rat
-	for at := open; at.Before(end); at = at.Add(step) {
-		lowText, highText, ok := lookup(at)
-		l, haveLow := new(big.Rat).SetString(lowText)
-		h, haveHigh := new(big.Rat).SetString(highText)
-		if !ok || !haveLow || !haveHigh || l.Cmp(h) > 0 {
-			return predictions.QuizBar{}
-		}
-		if low == nil || l.Cmp(low) < 0 {
-			low, out.Low = l, lowText
-		}
-		if high == nil || h.Cmp(high) > 0 {
-			high, out.High = h, highText
-		}
-	}
-	return out
 }
 
 func quizComparisonTools(store quizComparisonStore) []tool {

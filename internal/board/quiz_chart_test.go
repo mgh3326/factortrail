@@ -508,7 +508,7 @@ func TestQuizPageReportsStoredGapTimesAgainstCitedWindow(t *testing.T) {
 		name, prompt string
 		want, absent []string
 	}{
-		{"inside", first.Add(-step).In(quizZone).Format("1월 2일 15:04") + " KST부터 " +
+		{"inside", first.Add(-step).In(kst).Format("1월 2일 15:04") + " KST부터 " +
 			first.Add(step).Format("2006-01-02T15:04Z07:00") + " 봉까지",
 			[]string{"문제 구간에 저장되지 않은 봉이 1개 있습니다. 봉 시작 " + quizBarTime(first) + ".", "앞쪽 참고 봉 1개가 저장되어 있지 않습니다."},
 			[]string{"문제 구간의 봉은 모두 있습니다."}},
@@ -653,7 +653,7 @@ func TestQuizZoneReadsCitedTimes(t *testing.T) {
 		outside = "앞쪽 참고 봉 "
 	)
 	kst := func(value string) time.Time {
-		at, err := time.ParseInLocation("2006-01-02 15:04", value, quizZone)
+		at, err := time.ParseInLocation("2006-01-02 15:04", value, kst)
 		if err != nil {
 			t.Fatal(err)
 		}
