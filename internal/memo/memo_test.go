@@ -173,6 +173,65 @@ func TestOldestEntryIsDroppedBeyondMax(t *testing.T) {
 	}
 }
 
+func TestFailedLoadPreservesFullCache(t *testing.T) {
+	c := &Cache[string, string]{Max: 2}
+	c.Put("a", "first")
+	c.Put("b", "second")
+	var calls atomic.Int32
+	boom := errors.New("busy")
+	if _, err := c.Get(t.Context(), "c", counting(&calls, "", boom)); err != boom {
+		t.Fatalf("load error = %v", err)
+	}
+	for key, want := range map[string]string{"a": "first", "b": "second"} {
+		if got, err := c.Get(t.Context(), key, counting(&calls, "miss", nil)); got != want || err != nil {
+			t.Fatalf("Get(%q) = %q, %v, want %q", key, got, err, want)
+		}
+	}
+}
+
+func TestConcurrentLoadsEvictOnlyOnStore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Cache[string, string]{Max: 2, ErrTTL: time.Minute}
+		c.Put("a", "first")
+		c.Put("b", "second")
+		check := func(want ...string) {
+			t.Helper()
+			if len(c.entries) != len(want) {
+				t.Errorf("cache holds %d keys, want %v", len(c.entries), want)
+			}
+			for _, key := range want {
+				if c.entries[key] == nil {
+					t.Errorf("missing key %q, want %v", key, want)
+				}
+			}
+		}
+		start := func(key string, err error) chan struct{} {
+			release := make(chan struct{})
+			go func() {
+				_, _ = c.Get(t.Context(), key, func(context.Context) (string, error) {
+					<-release
+					return key, err
+				})
+			}()
+			synctest.Wait()
+			return release
+		}
+		first := start("c", nil)
+		second := start("d", errors.New("kept"))
+		last := start("e", nil)
+		check("a", "b", "c", "d", "e")
+		close(first)
+		synctest.Wait()
+		check("b", "c", "d", "e")
+		close(second)
+		synctest.Wait()
+		check("c", "d", "e")
+		close(last)
+		synctest.Wait()
+		check("d", "e")
+	})
+}
+
 func TestPanicInLoadReleasesTheKey(t *testing.T) {
 	c := &Cache[string, string]{TTL: time.Minute}
 	func() {

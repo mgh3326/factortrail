@@ -21,6 +21,7 @@ const (
 
 var (
 	errReviewWindowTooWide = errors.New("선택 기간이 봉 조회 한도를 넘었습니다")
+	errReviewAllFailed     = errors.New("모든 종목의 봉을 읽지 못했습니다. 잠시 후 다시 시도하세요.")
 	errReviewBusy          = errors.New("다른 복기 후보를 조회 중입니다. 잠시 후 다시 시도하세요.")
 )
 
@@ -105,7 +106,11 @@ func (s server) scanReview(ctx context.Context, key reviewScanKey) (reviewScan, 
 			func(ctx context.Context, symbol scanSymbol) ([]symbolReviewCandidate, string) {
 				return s.symbolReviews(ctx, key, symbol.Symbol)
 			})
-		return reviewScan{scanResult: out}, nil
+		scan := reviewScan{scanResult: out}
+		if len(out.Items) == 0 && len(out.Failures) == len(input) && len(input) > 0 {
+			return scan, errReviewAllFailed
+		}
+		return scan, nil
 	})
 }
 

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/topdown"
@@ -85,6 +87,18 @@ func (s server) reviewCandidatesPage(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errReviewWindowTooWide):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	case errors.Is(err, errReviewAllFailed):
+		var reasons []string
+		for _, failure := range scan.Failures {
+			if !slices.Contains(reasons, failure.Reason) {
+				reasons = append(reasons, failure.Reason)
+				if len(reasons) == 3 {
+					break
+				}
+			}
+		}
+		http.Error(w, err.Error()+"\n"+strings.Join(reasons, "\n"), http.StatusServiceUnavailable)
 		return
 	case errors.Is(err, errReviewBusy):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)

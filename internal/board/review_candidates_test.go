@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
@@ -194,6 +196,116 @@ func TestReviewRejectsAnotherScanWhileOneIsActive(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("concurrent distinct window returned HTTP %d, want 503", response.Code)
 	}
+}
+
+type reviewScanSource struct {
+	BinanceSource
+	reads   atomic.Int32
+	block   chan struct{}
+	healthy string
+}
+
+func (s *reviewScanSource) ClosedUntil(ctx context.Context, symbol, tf string, end time.Time, count int) ([]binancepublic.Kline, error) {
+	s.reads.Add(1)
+	if s.block != nil {
+		select {
+		case <-s.block:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if symbol != s.healthy {
+		if symbol == "ETHUSDT" {
+			return nil, nil
+		}
+		return nil, errors.New("unavailable")
+	}
+	step := topdown.Step(reviewMarket, tf)
+	bars := make([]binancepublic.Kline, count)
+	for i := range bars {
+		at := end.Add(-time.Duration(count-i) * step)
+		bars[i] = binancepublic.Kline{Open: at, Close: at.Add(step), O: "10", H: "11", L: "9", C: "10"}
+	}
+	return bars, nil
+}
+
+func reviewRequest(h http.Handler, hour string) *httptest.ResponseRecorder {
+	const path = "/review-candidates?from=1999-12-20T08:00:00Z&higher=4h&lower=1h&to=1999-12-20T"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", path+hour+":00:00Z", nil))
+	return w
+}
+
+func TestReviewBusyPreservesFullCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		feed := &reviewScanSource{healthy: "BTCUSDT"}
+		h, err := New(nil, WithBinance(feed), func(s *server) { s.reviews.scans.Max = 2 })
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := []string{"08", "09"}
+		for _, hour := range stored {
+			if w := reviewRequest(h, hour); w.Code != http.StatusOK {
+				t.Fatalf("warming %s returned %d, %.160s", hour, w.Code, w.Body.String())
+			}
+		}
+		feed.block = make(chan struct{})
+		defer close(feed.block)
+		go reviewRequest(h, "15")
+		synctest.Wait()
+		reads := feed.reads.Load()
+		w := reviewRequest(h, "19")
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), errReviewBusy.Error()) {
+			t.Fatalf("busy window returned %d, %.160s", w.Code, w.Body)
+		}
+		for _, hour := range stored {
+			if w := reviewRequest(h, hour); w.Code != http.StatusOK {
+				t.Errorf("stored window %s returned %d", hour, w.Code)
+			}
+		}
+		if feed.reads.Load() != reads {
+			t.Error("busy or stored windows caused new reads")
+		}
+	})
+}
+
+func TestReviewAllFailedWaitersRetryAndCachePartialScan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		feed := &reviewScanSource{block: make(chan struct{})}
+		h, err := New(nil, WithBinance(feed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		responses := make(chan *httptest.ResponseRecorder, 2)
+		for range 2 {
+			go func() { responses <- reviewRequest(h, "15") }()
+			synctest.Wait()
+		}
+		close(feed.block)
+		for range 2 {
+			w := <-responses
+			body := w.Body.String()
+			if w.Code != http.StatusServiceUnavailable || !strings.HasPrefix(body, "모든 종목의 봉을 읽지 못했습니다. 잠시 후 다시 시도하세요.") ||
+				strings.Count(body, "4h · 바이낸스 현물 봉을 불러오지 못했습니다") != 1 ||
+				strings.Count(body, "4h · 선택 기간의 마감 봉이 부족합니다") != 1 {
+				t.Errorf("failed scan returned %d, body prefix %.160s", w.Code, body)
+			}
+		}
+		if got := int(feed.reads.Load()); got != len(zoneBinanceSymbols) {
+			t.Fatalf("shared scan used %d reads", got)
+		}
+		feed.healthy = "BTCUSDT"
+		w := reviewRequest(h, "15")
+		body := w.Body.String()
+		if w.Code != http.StatusOK || !strings.Contains(body, "조건에 맞는 복기 후보가 없습니다.") ||
+			strings.Count(body, "<td>4h · ") != len(zoneBinanceSymbols)-1 {
+			t.Fatalf("partial scan returned %d without expected failure rows", w.Code)
+		}
+		reads := feed.reads.Load()
+		if again := reviewRequest(h, "15"); again.Code != http.StatusOK || again.Body.String() != body || feed.reads.Load() != reads {
+			t.Fatal("partial scan was not reused")
+		}
+	})
 }
 
 func TestReviewZoneDetectorsStopOnCancellation(t *testing.T) {
