@@ -19,8 +19,6 @@ func TestPatternReadsPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Expose the executing statement's timeout in the name and source. Only
-	// SLOW waits, once per daily query, past the pool's normal 1500 ms.
 	exec(`
 		CREATE VIEW public.us_symbol_universe AS
 		SELECT 'AAA'::text AS symbol, 'NASD'::text AS exchange,
@@ -29,13 +27,10 @@ func TestPatternReadsPostgres(t *testing.T) {
 		CREATE VIEW public.us_candles_1d AS
 		SELECT t AS time, s AS symbol, 'NASD'::text AS exchange,
 		       1 AS open, 4 AS high, 1 AS low, 3 AS close, 2 AS volume, 6 AS value,
-		       CASE WHEN s = 'SLOW' THEN (SELECT setting FROM pg_settings WHERE name = 'statement_timeout')
-		            ELSE 'KIS' END AS source
+		       'KIS'::text AS source
 		FROM (VALUES ('AAA', timestamptz '2026-12-03 14:30Z'),
 		             ('BBB', timestamptz '2026-12-04 14:30Z'),
-		             ('AAA', timestamptz '2026-12-04 14:30Z'),
-		             ('SLOW', timestamptz '2026-12-04 14:30Z')) AS bars(s,t)
-		WHERE CASE WHEN s = 'SLOW' THEN (SELECT true FROM pg_sleep(1.8)) ELSE true END;
+		             ('AAA', timestamptz '2026-12-04 14:30Z')) AS bars(s,t);
 	`)
 	cfg, err := postgresConfig(dsn)
 	if err != nil {
@@ -88,6 +83,15 @@ func TestPatternReadsPostgres(t *testing.T) {
 		t.Fatalf("universe = %+v, err = %v", universe, err)
 	}
 	checkIdle()
+	// Install the delay only after the normal chart reads. PostgreSQL can
+	// evaluate a view's sleep before filtering on the requested symbol.
+	exec(`
+		CREATE OR REPLACE VIEW public.us_candles_1d AS
+		SELECT timestamptz '2026-12-04 14:30Z' AS time, 'SLOW'::text AS symbol, 'NASD'::text AS exchange,
+		       1 AS open, 4 AS high, 1 AS low, 3 AS close, 2 AS volume, 6 AS value,
+		       (SELECT setting FROM pg_settings WHERE name = 'statement_timeout') AS source
+		FROM pg_sleep(1.8);
+	`)
 	slow, err := p.ReadPatternDaily(ctx, q, []string{"SLOW"})
 	if err != nil || len(slow["SLOW"]) != 1 || slow["SLOW"][0].Source != "19000" {
 		t.Fatalf("slow read = %+v, err = %v", slow, err)
