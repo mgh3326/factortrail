@@ -493,8 +493,7 @@ func (s server) readChartProduct(ctx context.Context, market, symbol, tf, sessio
 		}
 		view.Switch = append(view.Switch, chartSwitch{Label: t.Label, URL: chartProductLink(market, product, symbol, t.TF, session), Active: t.TF == tf})
 	}
-	days := topdown.MarketDays(market, tf)
-	from, until := chartDateWindow(now, days)
+	from, until := chartMarketWindow(now, market, tf)
 	var extras *chartExtras
 	if !panelsOnly && product != "futures" {
 		extras = s.startChartExtras(ctx, market, symbol, tf, now, wait)
@@ -509,7 +508,7 @@ func (s server) readChartProduct(ctx context.Context, market, symbol, tf, sessio
 		if product == "futures" {
 			reader = s.binanceUSDm
 		}
-		in, ok = s.binanceProductBars(ctx, &view, reader, product, symbol, tf, days, now, !panelsOnly)
+		in, ok = s.binanceProductBars(ctx, &view, reader, product, symbol, tf, topdown.MarketDays(market, tf), now, !panelsOnly)
 	} else {
 		in, unknowns, ok = s.marketBars(ctx, &view, market, symbol, tf, from, until, now, panelsOnly)
 	}
@@ -550,6 +549,16 @@ func (s server) readChartProduct(ctx context.Context, market, symbol, tf, sessio
 }
 
 func chartDays(tf string) int { return topdown.Days(tf) }
+
+func chartMarketWindow(now time.Time, market, tf string) (time.Time, time.Time) {
+	return chartDateWindow(now, topdown.MarketDays(market, tf))
+}
+
+// Edge pivots need neighbours outside the displayed window on both sides.
+func chartDetectionWindow(q chartseries.Request) (time.Time, time.Time) {
+	margin := ChartMargin(q.Market, q.TF)
+	return q.From.Add(-margin), q.Until.Add(margin)
+}
 
 func chartDateWindow(now time.Time, days int) (time.Time, time.Time) {
 	today := now.In(kst)
@@ -838,13 +847,13 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	}
 	continuous := mk == "crypto"
 	warmupSpan := indicatorWarmupSpan(market, tf)
-	margin := ChartMargin(market, tf)
+	detectFrom, detectUntil := chartDetectionWindow(q)
 	span := time.Duration(0)
 	if continuous && !view.practiceSearch {
 		span = indicatorWarmupSpan(market, tf)
 	}
 	read := q
-	read.From, read.Until = q.From.Add(-margin-span), q.Until.Add(margin)
+	read.From, read.Until = detectFrom.Add(-span), detectUntil
 	storedReader, _ := historyChartReaders(s.chart)
 	load := func(ctx context.Context) (chartRead, error) {
 		ctx, stage := observe.Start(ctx, observe.StageChartBars)
@@ -872,7 +881,7 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 				// Indicator history is optional: keep the displayed-window read
 				// when the combined range failed or lost the displayed candles.
 				displayRead := q
-				displayRead.From, displayRead.Until = q.From.Add(-margin), q.Until.Add(margin)
+				displayRead.From, displayRead.Until = detectFrom, detectUntil
 				displayResult, displayErr := s.readChartSpan(ctx, displayRead)
 				if displayErr == nil {
 					result, err = displayResult, nil
@@ -940,7 +949,6 @@ func (s server) marketBars(ctx context.Context, view *chartView, market, symbol,
 	}
 	plotVenue, plotSegment := chartPlotSelection(plotQuery, result.Bars, view.Practice != nil, preferredVenue)
 	allBars := chartBarsAtVenue(result.Bars, plotVenue, plotSegment)
-	detectFrom, detectUntil := from.Add(-margin), until.Add(margin)
 	var bars []chartseries.Bar
 	for _, b := range allBars {
 		if b.At.Before(detectFrom) || !b.At.Before(detectUntil) {

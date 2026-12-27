@@ -158,8 +158,9 @@ func (s server) groupUniverse(ctx context.Context, group patternGroup, chart *se
 			for _, symbol := range symbols {
 				keys = append(keys, symbol.Symbol)
 			}
-			from, until := chartDateWindow(now, chartDays(group.TF))
+			from, until := chartMarketWindow(now, group.Market, group.TF)
 			q := chartseries.Request{Market: group.Market, TF: group.TF, From: from, Until: until, AsOf: now}
+			q.From, q.Until = chartDetectionWindow(q)
 			bars, err := reader.ReadPatternDaily(ctx, q, keys)
 			if err != nil {
 				note = "저장 일봉을 읽지 못했습니다"

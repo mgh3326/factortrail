@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"math/big"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -382,5 +383,62 @@ func TestNewestPatternCloseChoosesPreviousClosedDailyBar(t *testing.T) {
 	}}
 	if last := newestPatternClose(d, now); last == nil || last.text != "100" {
 		t.Fatalf("last closed price = %+v, want previous bar's 100", last)
+	}
+}
+
+type edgePatternReader struct {
+	fakePatternUniverse
+	testChartSource
+}
+
+func (r edgePatternReader) ReadPatternDaily(ctx context.Context, q chartseries.Request, symbols []string) (map[string][]chartseries.Bar, error) {
+	q.Symbol = symbols[0]
+	result, err := r.ReadChart(ctx, q)
+	return map[string][]chartseries.Bar{q.Symbol: result.Bars}, err
+}
+
+func TestPatternsFirstDailyPivotMatchesChart(t *testing.T) {
+	now := time.Date(2026, 12, 19, 8, 0, 0, 0, kst)
+	zoneClock(t, now)
+	for market, venue := range map[string]string{"kr": "KRX", "us": "NASD"} {
+		t.Run(market, func(t *testing.T) {
+			from, _ := chartDateWindow(now, 180)
+			_, fixture, _ := patternFixtures(t)
+			// Place the first high on the first displayed session. Its left
+			// neighbours are available only in the chart's detection margin.
+			var rows []chartseries.Row
+			first := 0
+			for end := chartseries.DailyEndAfter(market, from.AddDate(0, 0, -14)); !end.IsZero() && end.Before(now); end = chartseries.DailyEndAfter(market, end) {
+				at := end.UTC().Truncate(24 * time.Hour)
+				if market == "us" {
+					at = at.Add(12 * time.Hour)
+				}
+				if at.Before(from) {
+					first++
+				}
+				rows = append(rows, chartseries.Row{At: at, Venue: venue, Open: "94", High: "96", Low: "92", Close: "94", Volume: "1"})
+			}
+			for i, bar := range fixture {
+				row := &rows[first-2+i]
+				row.High, row.Low, row.Open, row.Close = bar.High, bar.Low, bar.Close, bar.Close
+			}
+			reader := edgePatternReader{
+				fakePatternUniverse{market: {{Symbol: "ABC", AverageValue: "3000000000", Bars: 20}}},
+				func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+					return chartseries.Result{Source: chartseries.Database, Bars: chartseries.Daily(q, rows)}, nil
+				},
+			}
+			s := server{chart: reader, patternUniverse: reader, patterns: newPatternState()}
+			group := patternGroup{Market: market, TF: "1d"}
+			ctx := context.Background()
+			want, reason := s.symbolPatterns(ctx, group, scanSymbol{Symbol: "ABC"}, now)
+			if len(want) == 0 || want[0].Pattern.FirstT != rows[first].At.Unix() {
+				t.Fatalf("missing first-session chart candidate: %s (%d candidates)", reason, len(want))
+			}
+			got, err := s.readPatterns(ctx, group)
+			if err != nil || !reflect.DeepEqual(got.Patterns, want) {
+				t.Fatalf("list has %d candidates, chart has %d, failures %v, err %v", len(got.Patterns), len(want), got.Failures, err)
+			}
+		})
 	}
 }
