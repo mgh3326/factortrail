@@ -586,6 +586,24 @@ func TestStrategyPlainActionErrorCanRetryAndReplay(t *testing.T) {
 	}
 }
 
+func TestStrategyUnknownFailureRetryReplaysSameRequestID(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "approval-token")
+	fake.refuse, fake.refuseSt, fake.refuseOnce = "timeout", http.StatusGatewayTimeout, true
+	form := confirmForm("cand_one")
+	first := post(h, "/strategies/pause", form)
+	if first.Code != http.StatusConflict || !strings.Contains(first.Body.String(), `name="request_id" value="0123456789abcdef0123456789abcdef"`) {
+		t.Fatalf("first status %d body %s", first.Code, first.Body.String())
+	}
+	second := post(h, "/strategies/pause", form)
+	if second.Code != http.StatusOK || !strings.Contains(second.Body.String(), "이미 처리된 요청입니다") || len(fake.posts) != 2 {
+		t.Fatalf("second status %d body %s posts=%+v", second.Code, second.Body.String(), fake.posts)
+	}
+	want := `"request_id":"0123456789abcdef0123456789abcdef"`
+	if !strings.Contains(fake.posts[0].Body, want) || !strings.Contains(fake.posts[1].Body, want) {
+		t.Fatalf("retry changed the AT request ID: %+v", fake.posts)
+	}
+}
+
 func TestStrategyKnownActionRefusalsDoNotRetry(t *testing.T) {
 	h, fake := newStrategiesBoard(t, "approval-token")
 	for _, code := range []string{"approval_role_not_provisioned"} {
