@@ -445,7 +445,14 @@ func (s server) strategyAct(action string) http.HandlerFunc {
 		}
 		result, err := do(r.Context(), call)
 		if err != nil {
-			s.strategyError(w, r, err, actionText[action]+"하지 못했습니다.")
+			s.strategyError(w, r, err, actionText[action]+"하지 못했습니다.", &strategyActionRetry{
+				ActionPath: "/strategies/" + action,
+				ActionText: actionText[action],
+				Strategy:   call.StrategyID,
+				CodeSHA:    call.CodeSHA,
+				Market:     call.Market,
+				RequestID:  call.RequestID,
+			})
 			return
 		}
 		s.render(w, r, "strategy-result", struct {
@@ -456,12 +463,20 @@ func (s server) strategyAct(action string) http.HandlerFunc {
 }
 
 type strategyFailure struct {
-	Message, Code, Reason string
+	Message, Code, Reason                string
+	ActionPath, ActionText               string
+	Strategy, CodeSHA, Market, RequestID string
+	UnknownOutcome                       bool
+}
+
+type strategyActionRetry struct {
+	ActionPath, ActionText               string
+	Strategy, CodeSHA, Market, RequestID string
 }
 
 // strategyError shows AT's refusal by its closed code, as AT sent it. A
 // failure that is not a refusal shows no code.
-func (s server) strategyError(w http.ResponseWriter, r *http.Request, err error, message string) {
+func (s server) strategyError(w http.ResponseWriter, r *http.Request, err error, message string, retry ...*strategyActionRetry) {
 	failure := strategyFailure{Message: message}
 	status := http.StatusBadGateway
 	var refusal *autotrader.StrategyRefusal
@@ -476,6 +491,21 @@ func (s server) strategyError(w http.ResponseWriter, r *http.Request, err error,
 		case "upstream_unavailable", "schema_mismatch", "approval_disabled":
 		default:
 			status = http.StatusConflict
+		}
+	}
+	if len(retry) > 0 && retry[0] != nil {
+		if status >= http.StatusInternalServerError {
+			status = http.StatusConflict
+		}
+		failure.UnknownOutcome = !errors.As(err, &refusal) || refusal.Code == "timeout" || refusal.Code == "upstream_unavailable" || refusal.Code == "schema_mismatch"
+		if failure.UnknownOutcome {
+			failure.Message = "처리 결과를 확인할 수 없습니다"
+			failure.ActionPath = retry[0].ActionPath
+			failure.ActionText = retry[0].ActionText
+			failure.Strategy = retry[0].Strategy
+			failure.CodeSHA = retry[0].CodeSHA
+			failure.Market = retry[0].Market
+			failure.RequestID = retry[0].RequestID
 		}
 	}
 	s.render(w, r, "strategy-failure", failure, status)

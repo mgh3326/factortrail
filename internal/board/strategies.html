@@ -116,6 +116,14 @@
 {{define "strategy-failure"}}
 {{template "start" "전략"}}
 <div class="empty" role="alert"><strong>{{.Message}}</strong>{{if .Code}}<p>AT 응답 코드: <code>{{.Code}}</code>{{if .Reason}} · {{.Reason}}{{end}}</p>{{end}}</div>
+{{if .UnknownOutcome}}<p>결정이 이미 기록되었을 수 있습니다. 현재 단계는 전략 목록에서 확인하세요.</p>
+<form method="post" action="{{.ActionPath}}">
+  <input type="hidden" name="strategy" value="{{.Strategy}}">
+  <input type="hidden" name="code_sha" value="{{.CodeSHA}}">
+  <input type="hidden" name="market" value="{{.Market}}">
+  <input type="hidden" name="request_id" value="{{.RequestID}}">
+  <button class="strategy-retry">같은 전략 {{.Strategy}} · 시장 {{.Market}} · {{.ActionText}} 요청 다시 보내기</button>
+</form>{{end}}
 <p><a href="/strategies">전략 목록으로</a></p>
 {{template "end"}}
 {{end}}
