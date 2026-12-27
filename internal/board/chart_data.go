@@ -324,7 +324,11 @@ func buildChartData(v *chartView, in chartInput) {
 				panelKey.Write([]byte{','})
 			}
 		}
-		obBars[slot].Closed = !at.Add(step).After(now)
+		if !b.End.IsZero() {
+			obBars[slot].Closed = !b.End.After(now)
+		} else {
+			obBars[slot].Closed = !at.Add(step).After(now)
+		}
 		if v.Practice != nil {
 			obBars[slot].End = b.End
 			obBars[slot].Closed = !b.End.IsZero() && !b.End.After(now)
