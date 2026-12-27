@@ -6,8 +6,12 @@
     let stream;
     let timer;
     let refreshing = false;
+    let pendingRefresh = false;
     const refresh = async () => {
-      if (refreshing) return;
+      if (refreshing) {
+        pendingRefresh = true;
+        return;
+      }
       refreshing = true;
       try {
         const params = new URLSearchParams({market, symbol});
@@ -21,6 +25,10 @@
         // Keep the last persisted-data snapshot; the next event or tick retries.
       } finally {
         refreshing = false;
+        if (pendingRefresh) {
+          pendingRefresh = false;
+          void refresh();
+        }
       }
     };
     const connect = () => {
@@ -40,6 +48,7 @@
       if (catchUp) void refresh();
     };
     const stop = () => {
+      pendingRefresh = false;
       if (stream) stream.close();
       stream = undefined;
       if (timer) window.clearInterval(timer);
