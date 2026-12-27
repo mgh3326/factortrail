@@ -50,6 +50,10 @@ func reproRun(addOnPlan *at.DerivedLevelPlan, addOnReason string) at.ScoringRun 
 }
 
 func reproPage(t *testing.T, run at.ScoringRun, rowKind string, opts ...Option) string {
+	return reproPageMode(t, run, rowKind, "", opts...)
+}
+
+func reproPageMode(t *testing.T, run at.ScoringRun, rowKind, priceMode string, opts ...Option) string {
 	t.Helper()
 	nowFunc = func() time.Time { return time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC) }
 	t.Cleanup(func() { nowFunc = time.Now })
@@ -58,7 +62,7 @@ func reproPage(t *testing.T, run at.ScoringRun, rowKind string, opts ...Option) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return request(t, h, "GET", "/symbol?detail=retro&board=buy&market=upbit&row_kind="+rowKind+"&run="+reproRunID+"&symbol=KRW-BTC", false, 200)
+	return request(t, h, "GET", "/symbol?detail=retro&board=buy&market=upbit&row_kind="+rowKind+"&run="+reproRunID+"&symbol=KRW-BTC&price_mode="+priceMode, false, 200)
 }
 
 // Acceptance 1: the add-on row without its own plan shows no plan card; the
@@ -268,36 +272,100 @@ func TestDetailStageFollowsStrategyActivity(t *testing.T) {
 		activity at.StrategyActivity
 		want     []string
 		reject   []string
+		stage    string
 	}{
 		"nothing sent": {at.StrategyActivity{Status: "live_running", Sources: sources},
-			[]string{"감시 중", "전략 승인됨 · 가동 중"}, []string{"체결", "미제출"}},
+			[]string{"감시 중", "전략 승인됨 · 가동 중"}, []string{"체결", "미제출"}, "감시 중"},
 		"intent only": {at.StrategyActivity{Status: "research", Sources: sources,
 			ExecutionChildren: []at.StrategyActivityRow{activityRow("35764", "235", "", "")}},
-			[]string{"미제출 (주문 의도 발급 · 송신 기록 없음)"}, []string{"· 제출 (", "· 제출</small>", "체결"}},
+			[]string{"미제출 (주문 의도 발급 · 송신 기록 없음)"}, []string{"· 제출 (", "· 제출</small>", "체결"}, ""},
 		"submitted": {at.StrategyActivity{Status: "live_running", Sources: sources,
 			ExecutionChildren: []at.StrategyActivityRow{activityRow("35764", "235", "buy", "accepted")}},
-			[]string{"· 제출</small>"}, []string{"체결"}},
+			[]string{"· 제출</small>"}, []string{"체결"}, "제출"},
 		"another plan's child": {at.StrategyActivity{Status: "research", Sources: sources,
 			ExecutionChildren: []at.StrategyActivityRow{activityRow("35764", "234", "buy", "accepted"), activityRow("99999", "235", "buy", "accepted")}},
-			[]string{"미제출 (주문 의도·송신 기록 없음)"}, []string{"· 제출</small>", "체결"}},
+			[]string{"미제출 (주문 의도·송신 기록 없음)"}, []string{"· 제출</small>", "체결"}, ""},
 		"filled": {at.StrategyActivity{Status: "live_running", Sources: sources,
 			ExecutionChildren: []at.StrategyActivityRow{activityRow("35764", "235", "buy", "accepted")},
 			Fills:             []at.StrategyActivityRow{activityRow("35764", "235", "", "")}},
-			[]string{"· 체결</small>"}, nil},
+			[]string{"· 체결</small>"}, nil, "체결"},
 		"source not provided": {at.StrategyActivity{Status: "research"},
-			[]string{"계획 유효 (AT가 E1 주문 요청을 아직 제공하지 않습니다. · 제출 여부 확인 불가)"}, []string{"미제출", "체결"}},
+			[]string{"계획 유효 (AT가 E1 주문 요청을 아직 제공하지 않습니다. · 제출 여부 확인 불가)"}, []string{"미제출", "체결"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			page := reproPage(t, reproRun(nil, "no_plan_for_run"), "new_entry",
 				WithStrategies(fakeStrategies{list: []at.Strategy{live}, activity: map[string]at.StrategyActivity{"live_one": tc.activity}}))
 			requireText(t, planSection(page), tc.want...)
 			rejectText(t, planSection(page), tc.reject...)
+			stage := lines(page)["first-coin-stage-buy-new-entry"]
+			parts := strings.SplitN(stage, " | ", 3)
+			if len(parts) < 2 || !strings.HasPrefix(parts[1], tc.stage) {
+				t.Errorf("selected row stage line = %q, want it to start with %q", stage, tc.stage)
+			}
 		})
 	}
 	t.Run("strategy list unreadable", func(t *testing.T) {
 		page := reproPage(t, reproRun(nil, "no_plan_for_run"), "new_entry", WithStrategies(fakeStrategies{failList: true}))
 		requireText(t, planSection(page), "계획 유효 (전략 목록 조회 실패 · 제출 여부 확인 불가)", "미승인·미가동")
 	})
+}
+
+func TestSelectedCoinStageUsesOwnViewOnly(t *testing.T) {
+	strategies := &countingStrategies{fakeStrategies: fakeStrategies{
+		list: []at.Strategy{{StrategyID: "live_one", Markets: []string{"upbit"}, Stage: "live", Version: 1}},
+		activity: map[string]at.StrategyActivity{"live_one": {
+			Status: "live_running", Sources: map[string]at.StrategyActivitySource{"execution_children": {Available: true}},
+			ExecutionChildren: []at.StrategyActivityRow{activityRow("35764", "235", "buy", "accepted"), activityRow("48000", "7", "buy", "accepted")},
+		}},
+	}}
+	addOn := reproPlan()
+	addOn.PlanID = new(int64(48000))
+	addOn.PlanVersion = 7
+	addOn.RowKind = new("add_on")
+	run := reproRun(addOn, "")
+	baseline := lines(reproPage(t, run, "new_entry"))
+	selectedPage := reproPage(t, run, "new_entry", WithStrategies(strategies))
+	selected := lines(selectedPage)
+	if got, want := selected["first-coin-stage-buy-add-on"], baseline["first-coin-stage-buy-add-on"]; got != want {
+		t.Errorf("unselected add-on stage = %q, want unchanged %q", got, want)
+	}
+	if strategies.listCalls.Load() != 1 || strategies.activityCalls.Load() != 1 {
+		t.Errorf("selected row read strategies list/activity %d/%d times, want 1/1", strategies.listCalls.Load(), strategies.activityCalls.Load())
+	}
+
+	// With add-on selected, new-entry remains the cutoff-only row.
+	addOnSelected := lines(reproPage(t, run, "add_on", WithStrategies(strategies)))
+	if got, want := addOnSelected["first-coin-stage-buy-new-entry"], baseline["first-coin-stage-buy-new-entry"]; got != want {
+		t.Errorf("unselected new-entry stage = %q, want unchanged %q", got, want)
+	}
+	if got := addOnSelected["first-coin-stage-buy-add-on"]; !strings.Contains(got, "제출") {
+		t.Errorf("selected add-on stage = %q, want its submitted plan", got)
+	}
+}
+
+func TestSelectedCoinStageUsesCurrentAndRetrospectivePlanTime(t *testing.T) {
+	// The selected view expires after the run cutoff but before the present.
+	expiring := reproPlan()
+	expiring.ValidUntil = new("2026-12-09T04:50:00Z")
+	run := reproRun(nil, "")
+	run.Boards["buy"][0].DerivedLevelPlan = expiring
+	page := reproPage(t, run, "new_entry")
+	requireText(t, planSection(page), "데이터·정책 차단", "계획 만료")
+	requireLine(t, lines(page), "first-coin-stage-buy-new-entry", "데이터·정책 차단")
+
+	// Retrospective stages use the selected view at cutoff, with no live evidence.
+	strategies := &countingStrategies{fakeStrategies: fakeStrategies{
+		list: []at.Strategy{{StrategyID: "live_one", Markets: []string{"upbit"}, Stage: "live", Version: 1}},
+		activity: map[string]at.StrategyActivity{"live_one": {
+			Status: "live_running", Sources: map[string]at.StrategyActivitySource{"execution_children": {Available: true}},
+			ExecutionChildren: []at.StrategyActivityRow{activityRow("35764", "235", "buy", "accepted")},
+			Fills:             []at.StrategyActivityRow{activityRow("35764", "235", "", "")},
+		}},
+	}}
+	page = reproPageMode(t, reproRun(nil, ""), "new_entry", "retro", WithStrategies(strategies))
+	if strings.Contains(planSection(page), "체결") || strings.Contains(lines(page)["first-coin-stage-buy-new-entry"], "체결") {
+		t.Fatal("retrospective plan or selected stage says 체결")
+	}
 }
 
 // Acceptance 2: Upbit movers name the missing source; KR movers are unchanged.

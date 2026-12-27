@@ -954,7 +954,7 @@ func (s server) firstScreenFor(ctx context.Context, market, symbol string, pinne
 	view.Plan = own
 	view.Judgement = []firstLine{decision, storedPlanLine(history, own)}
 	if market == "upbit" {
-		view.Coin = s.coinEvidence(history.current, ownPlan)
+		view.Coin = s.coinEvidence(history.current, ownPlan, own)
 	}
 
 	current := history.current

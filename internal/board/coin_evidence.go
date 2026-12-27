@@ -15,7 +15,7 @@ const (
 // times, the support basis, each stage's amount, trigger, invalidation and
 // expiry, and the next re-evaluation. A value the board cannot read says
 // "미확인" with the reason; it is never left blank (hk 8589).
-func (s server) coinEvidence(current *symbolRun, own *autotrader.DerivedLevelPlan) []firstLine {
+func (s server) coinEvidence(current *symbolRun, own *autotrader.DerivedLevelPlan, selected planView) []firstLine {
 	line := func(id, name, text string) firstLine {
 		return firstLine{ID: id, Name: name, State: lineMissing, Text: text, Source: "AT 점수 회차", At: "시각 없음"}
 	}
@@ -36,7 +36,7 @@ func (s server) coinEvidence(current *symbolRun, own *autotrader.DerivedLevelPla
 		support.State = lineValue
 	}
 	lines = append(lines, support)
-	for _, stage := range stageLines(current) {
+	for _, stage := range stageLines(current, selected) {
 		lines = append(lines, stage)
 	}
 	next := line("first-coin-next", "다음 재평가", nextEvaluationText(own))
@@ -88,7 +88,7 @@ func supportText(plan *autotrader.DerivedLevelPlan, current *symbolRun) string {
 
 // stageLines is one line per row of the symbol in the current run: the new
 // entry, the add-on and the reduce stage, each by its own plan only.
-func stageLines(current *symbolRun) []firstLine {
+func stageLines(current *symbolRun, selected planView) []firstLine {
 	var lines []firstLine
 	for _, name := range boards {
 		if !applies(current.run, name) {
@@ -100,6 +100,9 @@ func stageLines(current *symbolRun) []firstLine {
 			}
 			hit := &symbolRun{run: current.run, board: name, row: row}
 			view := planAsOf(hit, current.run.CutoffAt, planEvidence{})
+			if name == current.board && effectiveRowKind(row.RowKind) == effectiveRowKind(current.row.RowKind) {
+				view = selected
+			}
 			title := label(name)
 			if name == "buy" {
 				title = rowKindLabel(row.RowKind)
