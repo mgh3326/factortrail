@@ -141,6 +141,67 @@ function browser(options = {}) {
 const settle = () => new Promise(setImmediate);
 const flush = async () => { for (let i = 0; i < 5; i += 1) await settle(); };
 
+function symbolRefreshHarness(fetch) {
+  const current = makeNode();
+  current.dataset = {market: "kr", symbol: "005930"};
+  let pagehide;
+  let onRun;
+  class SymbolEventSource {
+    addEventListener(type, handler) { assert.equal(type, "run"); onRun = handler; }
+    close() {}
+  }
+  runInNewContext(script, {
+    URL,
+    URLSearchParams,
+    EventSource: SymbolEventSource,
+    document: {getElementById: (id) => id === "live-rsi" ? current : null},
+    window: {
+      location: {href: "https://board.example.test/symbol?market=kr"},
+      EventSource: SymbolEventSource,
+      setInterval() { return {}; },
+      clearInterval() {},
+      addEventListener(type, handler) { if (type === "pagehide") pagehide = handler; },
+    },
+    fetch,
+    DOMParser: class { parseFromString() { return {getElementById: () => makeNode()}; } },
+  });
+  return {run: () => onRun({data: JSON.stringify({market: "kr", run_id: "new"})}), hide: () => pagehide()};
+}
+
+test("an error response still runs one queued live RSI refresh", async () => {
+  let releaseFirst;
+  let requests = 0;
+  const h = symbolRefreshHarness(() => {
+    requests += 1;
+    if (requests === 1) return new Promise((resolve) => { releaseFirst = resolve; });
+    return Promise.resolve({ok: true, async text() { return "symbol-fragment"; }});
+  });
+
+  h.run();
+  await flush();
+  h.run();
+  releaseFirst({ok: false});
+  await flush();
+  assert.equal(requests, 2);
+});
+
+test("pagehide clears a queued live RSI refresh", async () => {
+  let releaseFirst;
+  let requests = 0;
+  const h = symbolRefreshHarness(() => {
+    requests += 1;
+    return new Promise((resolve) => { releaseFirst = resolve; });
+  });
+
+  h.run();
+  await flush();
+  h.run();
+  h.hide();
+  releaseFirst({ok: true, async text() { return "symbol-fragment"; }});
+  await flush();
+  assert.equal(requests, 1);
+});
+
 test("symbol live RSI refreshes on stored-run events and every 60 seconds", async () => {
   const current = makeNode();
   current.dataset = {market: "kr", symbol: "005930"};

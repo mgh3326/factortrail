@@ -48,6 +48,7 @@
       if (catchUp) void refresh();
     };
     const stop = () => {
+      pendingRefresh = false;
       if (stream) stream.close();
       stream = undefined;
       if (timer) window.clearInterval(timer);
