@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,6 +35,8 @@ type fakeAT struct {
 	gets             int
 	refuse           string
 	refuseSt         int
+	refuseOnce       bool
+	listStatus       int
 	replayed         bool
 	activityStatuses map[string]int
 	emptyActivity    bool
@@ -43,6 +46,20 @@ type fakeAT struct {
 type fakePost struct {
 	Path, Email, Token, Body string
 }
+
+type strategyActionErrorSource struct{ err error }
+
+func (strategyActionErrorSource) List(context.Context) ([]at.Strategy, error) { return nil, nil }
+func (strategyActionErrorSource) Activity(context.Context, string) (at.StrategyActivity, error) {
+	return at.StrategyActivity{}, nil
+}
+func (s strategyActionErrorSource) Approve(context.Context, at.StrategyAction) (at.StrategyActionResult, error) {
+	return at.StrategyActionResult{}, s.err
+}
+func (s strategyActionErrorSource) Pause(context.Context, at.StrategyAction) (at.StrategyActionResult, error) {
+	return at.StrategyActionResult{}, s.err
+}
+func (strategyActionErrorSource) ApprovalsEnabled() bool { return true }
 
 func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -82,6 +99,11 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.gets++
+		if f.listStatus != 0 {
+			w.WriteHeader(f.listStatus)
+			io.WriteString(w, `{"detail":"unavailable"}`)
+			return
+		}
 		io.WriteString(w, strategyList)
 		return
 	}
@@ -90,6 +112,11 @@ func (f *fakeAT) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.refuse != "" {
 		w.WriteHeader(f.refuseSt)
 		io.WriteString(w, `{"detail":"`+f.refuse+`"}`)
+		if f.refuseOnce {
+			f.refuse = ""
+			f.refuseOnce = false
+			f.replayed = true
+		}
 		return
 	}
 	id := strings.Split(r.URL.Path, "/")[5]
@@ -498,7 +525,7 @@ func TestStrategyATRefusalIsShownByItsCode(t *testing.T) {
 		"code_sha_mismatch":             http.StatusConflict,
 		"market_mismatch":               http.StatusConflict,
 		"request_id_conflict":           http.StatusConflict,
-		"approval_role_not_provisioned": http.StatusServiceUnavailable,
+		"approval_role_not_provisioned": http.StatusConflict,
 	} {
 		fake.refuse, fake.refuseSt = code, status
 		rec := post(h, "/strategies/approve", confirmForm("cand_one"))
@@ -515,6 +542,99 @@ func TestStrategyATRefusalIsShownByItsCode(t *testing.T) {
 	body := post(h, "/strategies/approve", confirmForm("cand_one")).Body.String()
 	if strings.Contains(body, "made_up_code") || !strings.Contains(body, "<code>upstream_unavailable</code>") {
 		t.Fatalf("unknown code must collapse to upstream_unavailable: %s", body)
+	}
+}
+
+func TestStrategyUnknownActionOutcomeCanRetrySameRequest(t *testing.T) {
+	for _, action := range []string{"approve", "pause"} {
+		for _, code := range []string{"timeout", "upstream_unavailable", "schema_mismatch"} {
+			t.Run(action+"/"+code, func(t *testing.T) {
+				h, fake := newStrategiesBoard(t, "approval-token")
+				fake.refuse, fake.refuseSt = code, http.StatusGatewayTimeout
+				form := confirmForm("cand_one")
+				first := post(h, "/strategies/"+action, form)
+				body := first.Body.String()
+				if first.Code != http.StatusConflict || !strings.Contains(body, "처리 결과를 확인할 수 없습니다") || !strings.Contains(body, "결정이 이미 기록되었을 수 있습니다") {
+					t.Fatalf("status %d body %s", first.Code, body)
+				}
+				for key, value := range map[string]string{"strategy": "cand_one", "code_sha": strategySHA, "market": "binance", "request_id": "0123456789abcdef0123456789abcdef"} {
+					want := `name="` + key + `" value="` + value + `"`
+					if !strings.Contains(body, want) {
+						t.Errorf("form lacks %s: %s", want, body)
+					}
+				}
+				if !strings.Contains(body, "/strategies/"+action) || !strings.Contains(body, "cand_one") || !strings.Contains(body, "binance") || !strings.Contains(body, actionText[action]) {
+					t.Errorf("retry form does not name repeated action: %s", body)
+				}
+			})
+		}
+	}
+}
+
+func TestStrategyPlainActionErrorCanRetryAndReplay(t *testing.T) {
+	h, err := New(&fixture{}, WithStrategies(strategyActionErrorSource{err: fmt.Errorf("plain failure")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := confirmForm("cand_one")
+	first := post(h, "/strategies/approve", form)
+	if first.Code != http.StatusConflict || !strings.Contains(first.Body.String(), "처리 결과를 확인할 수 없습니다") {
+		t.Fatalf("first status %d body %s", first.Code, first.Body.String())
+	}
+	if !strings.Contains(first.Body.String(), `name="request_id" value="0123456789abcdef0123456789abcdef"`) {
+		t.Fatalf("retry form lost original ID: %s", first.Body.String())
+	}
+}
+
+func TestStrategyKnownActionRefusalsDoNotRetry(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "approval-token")
+	for _, code := range []string{"approval_role_not_provisioned"} {
+		fake.refuse, fake.refuseSt = code, http.StatusConflict
+		rec := post(h, "/strategies/approve", confirmForm("cand_one"))
+		body := rec.Body.String()
+		if rec.Code != http.StatusConflict || !strings.Contains(body, "승인하지 못했습니다") || !strings.Contains(body, "<code>"+code+"</code>") || strings.Contains(body, `<form method="post"`) {
+			t.Errorf("%s: status %d body %s", code, rec.Code, body)
+		}
+	}
+	fake.refuse = "code_sha_mismatch"
+	rec := post(h, "/strategies/approve", confirmForm("cand_one"))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "코드 SHA가 현재 등록된 값과 다릅니다") || strings.Contains(rec.Body.String(), `<form method="post"`) {
+		t.Fatalf("conflict refusal changed: status %d body %s", rec.Code, rec.Body.String())
+	}
+	for _, code := range []string{"approval_disabled"} {
+		h, err := New(&fixture{}, WithStrategies(strategyActionErrorSource{err: &at.StrategyRefusal{Code: code}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := post(h, "/strategies/approve", confirmForm("cand_one"))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "승인하지 못했습니다") || !strings.Contains(rec.Body.String(), "<code>"+code+"</code>") || strings.Contains(rec.Body.String(), `<form method="post"`) {
+			t.Errorf("%s: status %d body %s", code, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestStrategyRetryFailureValuesAreEscaped(t *testing.T) {
+	h, err := New(&fixture{}, WithStrategies(strategyActionErrorSource{err: fmt.Errorf("plain failure")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := confirmForm("cand_one")
+	form.Set("code_sha", `sha<"`)
+	rec := post(h, "/strategies/approve", form)
+	body := rec.Body.String()
+	for _, escaped := range []string{`sha&lt;&#34;`} {
+		if !strings.Contains(body, escaped) {
+			t.Errorf("missing escaped value %q in %s", escaped, body)
+		}
+	}
+}
+
+func TestStrategyConfirmReadFailureKeepsGatewayStatus(t *testing.T) {
+	h, fake := newStrategiesBoard(t, "approval-token")
+	fake.listStatus = http.StatusServiceUnavailable
+	rec := get(h, "/strategies/confirm?strategy=cand_one&action=approve")
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("confirm list read failure status %d body %s", rec.Code, rec.Body.String())
 	}
 }
 
