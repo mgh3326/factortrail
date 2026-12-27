@@ -12,8 +12,10 @@ import (
 )
 
 // Cache keeps loaded values for TTL (forever when TTL is 0) and holds at most
-// Max entries, dropping the oldest first. Concurrent Gets of one key share a
-// single load; a waiter leaves on its own context without cancelling the load.
+// Max idle entries. Only storing a value or a kept error evicts the oldest
+// other idle entry. Each running load can occupy one extra slot until it ends.
+// Concurrent Gets of one key share a single load; a waiter leaves on its own
+// context without cancelling the load.
 //
 // A failed load is kept for ErrTTL only when KeepErr says so (every error when
 // KeepErr is nil and ErrTTL is positive); otherwise the next Get loads again.
@@ -27,6 +29,7 @@ type Cache[K comparable, V any] struct {
 	mu      sync.Mutex
 	entries map[K]*entry[V]
 	order   []K
+	loading int
 }
 
 type entry[V any] struct {
@@ -168,10 +171,10 @@ func (c *Cache[K, V]) GetWithin(ctx context.Context, key K, wait time.Duration, 
 			e = &entry[V]{}
 			c.entries[key] = e
 			c.order = append(c.order, key)
-			c.evict(key)
 		}
 		f := &flight[V]{done: make(chan struct{})}
 		e.flight = f
+		c.loading++
 		c.mu.Unlock()
 
 		return c.finish(key, e, f, load, ctx)
@@ -254,11 +257,13 @@ func (c *Cache[K, V]) Revalidate(ctx context.Context, key K, after time.Duration
 func (c *Cache[K, V]) finish(key K, e *entry[V], f *flight[V], load func(context.Context) (V, error), ctx context.Context) (V, error) {
 	defer func() {
 		c.mu.Lock()
+		c.loading--
 		keep := f.completed && (f.err == nil || (c.ErrTTL > 0 && (c.KeepErr == nil || c.KeepErr(f.err))))
 		if keep {
 			e.value, e.err, e.at = f.value, f.err, c.now()
 			e.version++
 			e.flight = nil
+			c.evict(key)
 		} else if c.entries[key] == e {
 			delete(c.entries, key)
 			c.forget(key)
@@ -274,7 +279,7 @@ func (c *Cache[K, V]) finish(key K, e *entry[V], f *flight[V], load func(context
 // evict drops the oldest idle entries beyond Max. keep is the entry being
 // added. Callers hold mu.
 func (c *Cache[K, V]) evict(keep K) {
-	for c.Max > 0 && len(c.entries) > c.Max {
+	for c.Max > 0 && len(c.entries)-c.loading > c.Max {
 		dropped := false
 		for i, key := range c.order {
 			if key == keep || c.entries[key].flight != nil {
