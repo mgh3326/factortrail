@@ -3,6 +3,7 @@ package boarddata
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -47,6 +48,22 @@ const usPatternUniverseQuery = `
 	WHERE u.is_active IS TRUE AND u.is_common_stock IS TRUE
 	ORDER BY u.symbol`
 
+// Keep the longer batch budgets local to one read on the shared board pool.
+func (p *Postgres) readPattern(ctx context.Context, timeout time.Duration, read func(pgx.Tx) error) error {
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", timeout.Milliseconds())); err != nil {
+		return err
+	}
+	if err := read(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // ReadPatternUniverse reads the active KR or US stock universe inputs for the
 // pattern list. It is a fixed schema-qualified SELECT through the board's
 // read-only role; no write or dynamic table name is possible.
@@ -57,19 +74,27 @@ func (p *Postgres) ReadPatternUniverse(ctx context.Context, market string) ([]bo
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 2*operationTimeout)
 	defer cancel()
-	rows, err := p.pool.Query(readCtx, query)
+	var result []board.PatternUniverseRow
+	err := p.readPattern(readCtx, 3500*time.Millisecond, func(tx pgx.Tx) error {
+		rows, err := tx.Query(readCtx, query)
+		if err != nil {
+			return err
+		}
+		result, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (board.PatternUniverseRow, error) {
+			var out board.PatternUniverseRow
+			err := row.Scan(&out.Symbol, &out.Name, &out.AverageValue, &out.Bars)
+			return out, err
+		})
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (board.PatternUniverseRow, error) {
-		var out board.PatternUniverseRow
-		err := row.Scan(&out.Symbol, &out.Name, &out.AverageValue, &out.Bars)
-		return out, err
-	})
+	return result, nil
 }
 
 // ReadPatternDaily reuses the chart's stored daily SELECT for every selected
-// symbol in one round trip. The lateral join can use the same per-symbol indexes.
+// symbol in one query. The lateral join can use the same per-symbol indexes.
 func (p *Postgres) ReadPatternDaily(ctx context.Context, q chartseries.Request, symbols []string) (map[string][]chartseries.Bar, error) {
 	daily := map[string]string{"kr": krChartDailyQuery, "us": usChartDailyQuery}[q.Market]
 	if daily == "" || q.TF != "1d" {
@@ -79,21 +104,24 @@ func (p *Postgres) ReadPatternDaily(ctx context.Context, q chartseries.Request, 
 		strings.ReplaceAll(daily, "$1", "u.symbol") + ") AS b"
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	rows, err := p.pool.Query(ctx, query, symbols, q.From, q.Until)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	bySymbol := make(map[string][]chartseries.Row, len(symbols))
-	for rows.Next() {
-		var symbol string
-		bar, err := scanChartRow(rows, &symbol)
+	err := p.readPattern(ctx, 19*time.Second, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, query, symbols, q.From, q.Until)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		bySymbol[symbol] = append(bySymbol[symbol], bar)
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var symbol string
+			bar, err := scanChartRow(rows, &symbol)
+			if err != nil {
+				return err
+			}
+			bySymbol[symbol] = append(bySymbol[symbol], bar)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, err
 	}
 	result := make(map[string][]chartseries.Bar, len(bySymbol))
