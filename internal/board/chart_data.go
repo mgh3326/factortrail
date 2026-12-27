@@ -257,6 +257,12 @@ func buildChartData(v *chartView, in chartInput) {
 	}
 	slotBars := make([]slotBar, n)
 	obBars := make([]obBar, n)
+	actualPivotClose := make(map[time.Time]time.Time)
+	for _, b := range byslot {
+		if !b.End.IsZero() && !b.End.Equal(b.At.Add(step)) {
+			actualPivotClose[b.At.Add(step).UTC()] = b.End
+		}
+	}
 	unknownBars, partialBars := 0, 0
 	for slot := 0; slot < n; slot++ {
 		at := slotTime(slot)
@@ -324,13 +330,13 @@ func buildChartData(v *chartView, in chartInput) {
 				panelKey.Write([]byte{','})
 			}
 		}
+		obBars[slot].End = b.End
 		if !b.End.IsZero() {
 			obBars[slot].Closed = !b.End.After(now)
 		} else {
 			obBars[slot].Closed = !at.Add(step).After(now)
 		}
 		if v.Practice != nil {
-			obBars[slot].End = b.End
 			obBars[slot].Closed = !b.End.IsZero() && !b.End.After(now)
 		}
 		switch {
@@ -406,6 +412,9 @@ func buildChartData(v *chartView, in chartInput) {
 		op := obPivot{High: high, Price: price, BarTime: p.BarTime, Idx: -1}
 		if p.ConfirmedAt != nil {
 			op.Confirmed = *p.ConfirmedAt
+			if actualEnd, ok := actualPivotClose[p.ConfirmedAt.UTC()]; ok {
+				op.Confirmed = actualEnd
+			}
 			jp.confirmedAt = *p.ConfirmedAt
 		}
 		if inWindow {

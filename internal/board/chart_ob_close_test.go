@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
+	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 )
 
 func krOneHourCloseBars(endAt time.Time) ([]chartBar, []chartseries.Bar) {
@@ -86,6 +87,12 @@ func TestShortKRLastBarCanCompleteOrderBlockAtItsEnd(t *testing.T) {
 	if len(got.obBlocks) != 1 {
 		t.Fatalf("order block at short bar end = %+v", got.obBlocks)
 	}
+	if formed := got.obBlocks[0].FormedAt; !formed.Equal(closeAt) {
+		t.Fatalf("order block FormedAt = %s, want %s", formed.In(kst), closeAt.In(kst))
+	}
+	if formedT := got.OB[0].FormedT; formedT != closeAt.Unix() {
+		t.Fatalf("order block FormedT = %s, want %s", time.Unix(formedT, 0).In(kst), closeAt.In(kst))
+	}
 }
 
 func TestOrderBlockWithoutEndKeepsNominalCloseRule(t *testing.T) {
@@ -99,5 +106,45 @@ func TestOrderBlockWithoutEndKeepsNominalCloseRule(t *testing.T) {
 	}
 	if got := chartOrderBlocksAt(t, bars, start.Add(2*time.Hour)); len(got.obBlocks) != 1 {
 		t.Fatalf("order block not formed at nominal close: %+v", got.obBlocks)
+	}
+}
+
+func TestShortEngulfingBarKeepsPivotConfirmedAtItsNominalCloseUsable(t *testing.T) {
+	start := time.Date(2026, 1, 5, 12, 0, 0, 0, kst)
+	closeAt := start.Add(3*time.Hour + 30*time.Minute)
+	bar := func(slot int, end time.Time, open, high, low, closePrice string) chartBar {
+		at := start.Add(time.Duration(slot) * time.Hour)
+		return chartBar{At: at, End: end, Known: true, Follows: slot > 0,
+			OpenS: open, HighS: high, LowS: low, CloseS: closePrice}
+	}
+	bars := []chartBar{
+		bar(0, start.Add(time.Hour), "100", "106", "98", "101"),
+		bar(1, start.Add(2*time.Hour), "101", "104", "99", "102"),
+		bar(2, start.Add(3*time.Hour), "100", "105", "97", "110"),
+		bar(3, closeAt, "110.1", "114", "98", "99"),
+	}
+	confirmedAt := start.Add(4 * time.Hour) // nominal 16:00 close of the short 15:00 bar
+	pivot := func(kind autotrader.PivotRowKind, slot int, price string) autotrader.PivotRow {
+		at := start.Add(time.Duration(slot) * time.Hour)
+		confirmed := confirmedAt
+		p := price
+		return autotrader.PivotRow{BarTime: at, ConfirmedAt: &confirmed, Currency: "KRW", Kind: kind, Price: &p}
+	}
+	v := &chartView{Market: "kr", Symbol: "005930", TF: "1h"}
+	buildChartData(v, chartInput{bars: bars, pivots: []autotrader.PivotRow{
+		pivot("high", 0, "104"), pivot("low", 1, "99"), pivot("high", 2, "105"),
+	}, step: time.Hour, tf: "1h", now: closeAt})
+	if v.Data == nil || len(v.Data.obBlocks) != 1 {
+		t.Fatalf("order blocks = %+v, want one", v.Data)
+	}
+	ob := v.Data.obBlocks[0]
+	if !ob.FormedAt.Equal(closeAt) {
+		t.Fatalf("FormedAt = %s, want %s", ob.FormedAt.In(kst), closeAt.In(kst))
+	}
+	if ob.T1 == nil || ob.T1.RatString() != "99" || !ob.Swept || !ob.AtChannel {
+		t.Fatalf("T1/Swept/AtChannel = %v/%v/%v, want 99/true/true", ob.T1, ob.Swept, ob.AtChannel)
+	}
+	if got := v.Data.Pivots[0].confirmedAt; !got.Equal(confirmedAt) {
+		t.Fatalf("displayed pivot confirmation = %s, want nominal %s", got.In(kst), confirmedAt.In(kst))
 	}
 }
