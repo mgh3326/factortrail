@@ -223,13 +223,16 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			})
 		}
 		if comparison != nil {
-			q, err = q.Normalized()
+			// The check takes its own normalized copy. The store normalizes the
+			// caller's question once, so a declaration written back into evidence
+			// here would be refused a second time.
+			checked, err := q.Normalized()
 			if err != nil {
 				return nil, nil, quizStoreError(err)
 			}
 			barCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			if err := checkQuizStoredBars(barCtx, q, retro, chart, klines); err != nil {
+			if err := checkQuizStoredBars(barCtx, checked, retro, chart, klines); err != nil {
 				if errors.Is(err, predictions.ErrInvalid) {
 					return nil, nil, quizStoreError(err)
 				}

@@ -267,7 +267,12 @@ func TestQuizSaveLevelToleranceInKey(t *testing.T) {
 			if tr.IsError {
 				t.Fatalf("save refused: %s", tr.text())
 			}
-			if got := string(store.saved.Items[0].AnswerKey); !strings.Contains(got, tc.want) {
+			// The store normalizes the question it receives, so the key is checked
+			// as stored, not as the handler passed it.
+			if len(store.questions) != 1 {
+				t.Fatalf("questions saved = %d, want 1", len(store.questions))
+			}
+			if got := string(store.questions[0].Items[0].AnswerKey); !strings.Contains(got, tc.want) {
 				t.Fatalf("stored key = %s, want %s", got, tc.want)
 			}
 		})
