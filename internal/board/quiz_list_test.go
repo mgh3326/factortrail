@@ -376,7 +376,7 @@ func TestQuizStockListAndDetailBeforeReveal(t *testing.T) {
 		body := w.Body.String()
 		requireText(t, body, q.Symbol)
 		if path == "/quiz/9" {
-			requireText(t, body, "이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다.")
+			requireText(t, body, quizChartNoSource)
 			rejectText(t, body, "quiz-chart-canvas")
 		}
 		_, main, found := strings.Cut(body, "<main>")

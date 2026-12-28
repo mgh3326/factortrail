@@ -199,7 +199,7 @@
       </div>
       <div class="quiz-chart-note-list" role="status"></div>
     </div>
-    <p class="muted quiz-chart-hint">{{if .RevealedAt}}점선 오른쪽이 문제 시점 뒤의 흐름입니다. 번호를 누르면 그 자리만 강조합니다. {{end}}봉을 누르면 시·고·저·종이 나옵니다. 좌우로 밀거나 두 손가락으로 확대할 수 있습니다. 시각은 KST.</p>
+    <p class="muted quiz-chart-hint">{{if .RevealedAt}}점선 오른쪽이 문제 시점 뒤의 흐름입니다. 번호를 누르면 그 자리만 강조합니다. {{end}}봉을 누르면 시·고·저·종이 나옵니다. 좌우로 밀거나 두 손가락으로 확대할 수 있습니다. {{if .StockDaily}}일봉 날짜는 현지 거래일입니다.{{else}}시각은 KST.{{end}}</p>
   </div>
   {{if not .RevealedAt}}<details class="quiz-rules">
     <summary>그리는 기준 · 규칙 카드 3장</summary>

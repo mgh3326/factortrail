@@ -180,7 +180,7 @@ function stepped(forms, done) {
 // waits for arrive() or lose(). With bottomBar the page has its bottom bar, so it
 // keeps the focused control visible: frame() runs what it scheduled and
 // scrolled lists what it scrolled into view.
-function page(forms, {chart = true, items = [], steps = null, width = 390, revealed = false, manualState = false, bottomBar = false, links = false} = {}) {
+function page(forms, {chart = true, items = [], market, steps = null, width = 390, revealed = false, manualState = false, bottomBar = false, links = false} = {}) {
   const opener = el("button", {type: "submit"});
   const reveal = el("form", {className: "quiz-reveal", attributes: {action: "/quiz/9/reveal"}}, opener);
   const listed = el("span", {});
@@ -230,7 +230,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   let reloaded = 0;
   const charts = [];
   const answerChart = (request, more = {}) => {
-    const body = {revealed, chart: chart === false ? null : {tf: "1h", bars, items}, notes: [], missing: false,
+    const body = {revealed, chart: chart === false ? null : {tf: market ? "1d" : "1h", market, bars, items}, notes: [], missing: false,
       missing_bars: 0, wait: false, gained: false, ...more};
     request.settle(true, {status: 200, ok: true, json: () => {
       const parsed = held();
@@ -1281,4 +1281,15 @@ test("오늘과 내일은 한국 날짜의 연도까지 비교한다", () => {
   assert.equal(deadlineText(until + 172800000, until), '1/2 13:00까지 · 48시간 남음');
   assert.match(deadlineText(Date.parse('2027-12-31T13:00:00+09:00'), now), /^12\/31 /);
   assert.match(deadlineText(Date.parse('2028-01-01T13:00:00+09:00'), now), /^1\/1 /);
+});
+
+test("marking a stock bar keeps its trading date and its exact open", () => {
+  const form = identify();
+  const {tap, markButton, values} = page([form], {market: "us"});
+  tap(102);
+  markButton.click();
+  const picked = form.querySelector(".quiz-bars li");
+  assert.equal(picked.dataset.t, String(3 * HOUR));
+  assert.match(picked.querySelector("span").textContent, /^1번 · 1970-01-01 · 고/);
+  assert.match(values.textContent, /^1970-01-01 · 시/);
 });

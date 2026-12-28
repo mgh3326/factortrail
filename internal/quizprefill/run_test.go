@@ -143,12 +143,13 @@ func TestPlanUnionsQuizRangesAndUsesUTCWindows(t *testing.T) {
 		daily,
 		question(5, "BINANCE:BTCUSDT", "15m"),
 		question(6, "NASDAQ:AAPL", "1h"),
+		question(8, "KRX:005930", "1d"),
 		question(7, "BINANCE:BTCUSDT", "1w"),
 	)
 	opts := options
 	opts.DryRun = true
 	r := f.run(t, context.Background(), opts)
-	if len(r.Series) != 3 || r.Questions != 6 || r.SkippedQuestions != 2 || r.Truncated ||
+	if len(r.Series) != 3 || r.Questions != 7 || r.SkippedQuestions != 3 || r.Truncated ||
 		r.Series[0].Symbol != "BINANCE:BTCUSDT" || r.Series[1].Symbol != "UPBIT:BTCKRW" ||
 		r.Series[1].Interval != chartapi.Interval1d || r.Series[2].Interval != chartapi.Interval1m {
 		t.Fatalf("report = %+v", r)
