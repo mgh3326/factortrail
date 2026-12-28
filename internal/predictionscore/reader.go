@@ -325,7 +325,7 @@ type dailySource struct {
 func (s dailySource) ReadChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
 	result, err := s.Source.ReadChart(ctx, q)
 	for _, b := range result.Bars {
-		if b.Venue == s.venue && b.Segment == "" && !b.Complete {
+		if b.Venue == s.venue && b.Segment == "" && (!b.Complete || !b.HasPrices()) {
 			s.incomplete[time.Unix(chartseries.EquityChartDate(q.Market, b.At), 0).UTC()] = true
 		}
 	}
@@ -337,12 +337,18 @@ func (s dailySource) ReadChart(ctx context.Context, q chartseries.Request) (char
 func (r Reader) PlanBars(ctx context.Context, sym Symbol, tf string, dates []time.Time) map[time.Time]Lookup {
 	market, venue := chartseries.StockRoute(sym.Exchange)
 	out := make(map[time.Time]Lookup, len(dates))
-	if r.Stored == nil || tf != "1d" || market == "" {
+	if market == "" {
+		return r.TargetBars(ctx, sym, tf, dates)
+	}
+	if r.Stored == nil || tf != "1d" {
 		return fail(out, dates, ErrNotConfigured)
 	}
+	// Stay inside the 360-day daily page, including the extra local
+	// midnight at the start of a Korean window.
+	const span = 358 * 24 * time.Hour
 	for len(dates) > 0 {
 		n := 1
-		for n < len(dates) && dates[n].Sub(dates[0]) < 350*24*time.Hour {
+		for n < len(dates) && dates[n].Sub(dates[0]) < span {
 			n++
 		}
 		window := dates[:n]

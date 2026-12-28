@@ -546,7 +546,6 @@ func TestStockPlanRecordBounds(t *testing.T) {
 		{"1d", "2025-12-01T09:05:00+09:00", "2025-12-01T15:30:00+09:00", "at least 1"},
 		{"1d", "2025-11-29T00:00:00Z", "2025-11-30T23:00:00Z", "at least 1"},
 		{"1d", "2025-12-25T00:00:00Z", "2025-12-25T12:00:00Z", "at least 1"},
-		{"1d", "2025-01-01T00:00:00Z", "2026-03-01T00:00:00Z", "at most 260"},
 	} {
 		args := planArgs()
 		args["symbol"], args["tf"], args["published_at"], args["expires_at"] = "KRX:005930", tc.tf, tc.start, tc.end
@@ -557,5 +556,32 @@ func TestStockPlanRecordBounds(t *testing.T) {
 	}
 	if len(store.inserts) != 0 {
 		t.Fatal("invalid plan reached store")
+	}
+}
+
+func TestStockPlanSessionLimit(t *testing.T) {
+	store := &memPlans{}
+	s := predServer(t, Options{TradePlans: store})
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start
+	args := planArgs()
+	args["symbol"], args["tf"], args["published_at"] = "KRX:005930", "1d", start.Format(time.RFC3339)
+	for n := 1; n <= 261; n++ {
+		end = chartseries.DailyEndAfter("kr", end)
+		if n < 260 {
+			continue
+		}
+		_, closeAt, _ := chartseries.StockDay("kr", end)
+		args["expires_at"] = closeAt.Format(time.RFC3339)
+		tr := s.call(t, "trade_plan_record", args)
+		if n == 260 && tr.IsError {
+			t.Fatal(tr.text())
+		}
+		if n == 261 && (!tr.IsError || !strings.HasPrefix(tr.text(), codeInvalidArgument) || !strings.Contains(tr.text(), "at most 260")) {
+			t.Fatal(tr.text())
+		}
+	}
+	if len(store.inserts) != 1 {
+		t.Fatalf("inserts: %d", len(store.inserts))
 	}
 }

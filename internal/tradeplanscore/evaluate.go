@@ -57,6 +57,7 @@ package tradeplanscore
 import (
 	"math/big"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
@@ -153,6 +154,12 @@ type ladderLevel struct {
 	open             time.Time
 }
 
+func planMarket(symbol string) string {
+	exchange, _, _ := strings.Cut(symbol, ":")
+	market, _ := chartseries.StockRoute(exchange)
+	return market
+}
+
 const MaxStockSessions = 260
 
 // StockSessions returns market dates at midnight UTC. The regular session
@@ -184,12 +191,10 @@ func Opens(p predictions.PlanRow, now time.Time) []time.Time {
 // replayWindow also reports whether a qualifying session is still awaiting
 // its daily end (which can be later than the plan's expiry).
 func replayWindow(p predictions.PlanRow, now time.Time) ([]time.Time, bool) {
-	if predictions.IsQuizStock(p.Symbol) {
-		sym, err := predictionscore.ParsePredictionSymbol(p.Symbol)
-		if err != nil || p.TF != "1d" {
+	if market := planMarket(p.Symbol); market != "" {
+		if p.TF != "1d" {
 			return nil, false
 		}
-		market, _ := chartseries.StockRoute(sym.Exchange)
 		dates := StockSessions(market, p.PublishedAt, p.ExpiresAt)
 		for i, day := range dates {
 			_, _, end := chartseries.StockDay(market, day)
@@ -375,9 +380,7 @@ func evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 		lookup, ok := found[open]
 		switch {
 		case !ok || lookup.Err == predictionscore.ErrBarMissing:
-			if predictions.IsQuizStock(p.Symbol) {
-				sym, _ := predictionscore.ParsePredictionSymbol(p.Symbol)
-				market, _ := chartseries.StockRoute(sym.Exchange)
+			if market := planMarket(p.Symbol); market != "" {
 				_, _, end := chartseries.StockDay(market, open)
 				if now.Before(end.Add(24 * time.Hour)) {
 					res.State, res.Reason = StatePending, ReasonTargetBarNotStored

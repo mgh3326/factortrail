@@ -412,6 +412,14 @@ func TestStockPlanReplay(t *testing.T) {
 			}
 		})
 	}
+	// The final session's bar is already in the store. Its high cannot
+	// pay the target before the daily end, even after regular close.
+	last := predictionscore.Lookup{Bar: predictionscore.Bar{High: "132", Low: "111", Close: "130"}}
+	early := Evaluate(p, map[time.Time]predictionscore.Lookup{t0: entry, day2: last}, end.Add(-time.Nanosecond))
+	wantState(t, early, StateOpen, ReasonPositionOpen)
+	if early.TargetsHit != 0 || early.ExitPrice != "" {
+		t.Fatalf("early target: %+v", early)
+	}
 	p.ExpiresAt = t0.Add(7 * time.Hour)
 	wantState(t, Evaluate(p, map[time.Time]predictionscore.Lookup{t0: entry}, t0.Add(10*time.Hour)), StatePending, ReasonWaitingForEntry)
 	wantState(t, Evaluate(p, nil, t0.Add(11*time.Hour)), StatePending, ReasonTargetBarNotStored)

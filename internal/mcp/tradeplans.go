@@ -120,7 +120,7 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 				"author_kind":  enumProp("Who made the plan.", predictions.AuthorOperator, predictions.AuthorClaude, predictions.AuthorAnalyst, predictions.AuthorRule),
 				"author":       {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "For example 쉽알남 or channel-v1."},
 				"symbol":       strProp(predictionSymbols),
-				"tf":           enumProp("Timeframe of the bars the plan is scored on.", timeframes...),
+				"tf":           enumProp("Timeframe of the bars the plan is scored on. Stocks require 1d.", timeframes...),
 				"side":         enumProp("long or short.", predictions.SideLong, predictions.SideShort),
 				"published_at": rfc3339Prop("When the plan was made public or known; scoring uses only bars that open at or after it."),
 				"source_ref":   {Type: "string", MaxLength: intPtr(predictions.MaxSourceRef), Description: "A URL or document key."},
@@ -286,7 +286,8 @@ func registerTradePlanScores(s *gmcp.Server, store TradePlanStore, retro GetBars
 	}
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "trade_plan_scores",
-		Description: stockPlanRules + "Stock bars are scored after the daily end (20:00 KST or US regular close). A missing bar waits up to 24 hours with target_bar_not_stored. " + "Score stored trade plans against bars, computed now; nothing is stored. Filters and ordering are those of trade_plan_list. " +
+		Description: "Score stored trade plans against bars, computed now; nothing is stored. Filters and ordering are those of trade_plan_list. " +
+			stockPlanRules + "Stock bars are scored at the daily end (20:00 KST or US regular close). A missing bar waits up to 24 hours with target_bar_not_stored. " +
 			"Only bars that open at or after published_at are used, up to expires_at or now. state is pending (not filled, not expired), not_triggered (expired without a fill, or voided), open, stopped, target_hit (targets_hit says how many), expired_open (marked to the last close), ambiguous (one bar reached the stop and a target; no R) or unknown (a bar needed before the outcome was decided is missing or only partly covered; never a loss). " +
 			"With touch the entry price is the zone edge (a long's entry_high, a short's entry_low) and the first bar overlapping the zone fills; that bar decides only a stop (alone) or an ambiguity, a target in it is not credited. With close_back the entry price is the close of the first bar, at or after a touch, that closes beyond the zone edge (risk and R are measured from it; a close already at or beyond the first target is no trade), and judging starts with the next bar; reaching the stop after the touch and before that close voids the plan. " +
 			"After the fill a bar that reaches the stop and the next target is ambiguous. R = (exit - entry) / (entry - stop), mirrored for a short; without a partial rule the whole position leaves at the last target, with half_at_t1_then_stop_to_entry half leaves at the first and the rest's stop is the entry price from the next bar on (R is the half-weighted sum). " +
