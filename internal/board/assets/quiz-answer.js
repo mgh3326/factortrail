@@ -688,17 +688,17 @@
   const deadline = document.getElementById?.('quiz-deadline');
   if (deadline) {
     const until = Number(deadline.dataset.until);
-    const deviceStart = Date.now();
+    let lastDeviceTime = Date.now();
     const timing = globalThis.performance;
     const responseStart = timing?.getEntriesByType?.('navigation')[0]?.responseStart;
     const delay = responseStart > 0 && timing.now ? timing.now() - responseStart : 0;
-    const start = Number(deadline.dataset.now) + delay;
-    let elapsed = 0;
+    let now = Number(deadline.dataset.now) + delay;
     let timer;
     function tick() {
-      // performance.now() can pause during sleep. Use only the change in device time.
-      elapsed = Math.max(elapsed, Date.now() - deviceStart);
-      const now = start + elapsed;
+      // Count sleep time and resume counting immediately after a clock rollback.
+      const deviceTime = Date.now();
+      now += Math.max(0, deviceTime - lastDeviceTime);
+      lastDeviceTime = deviceTime;
       deadline.textContent = deadlineText(until, now);
       if (now <= until) timer = setTimeout(tick, 1000);
     }

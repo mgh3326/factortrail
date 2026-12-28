@@ -1316,6 +1316,8 @@ test("기기 시계가 10분 뒤로 가도 남은 시간이 늘지 않는다", (
   assert.match(node.textContent, /2분 남음$/);
   advance(-600000, 1000);
   assert.match(node.textContent, /2분 남음$/);
+  advance(121000);
+  assert.match(node.textContent, /^기한이 지났습니다/);
 });
 
 test("두 번 화면에 돌아와도 즉시 갱신하고 타이머는 하나만 둔다", () => {
