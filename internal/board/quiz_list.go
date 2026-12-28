@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -47,6 +48,7 @@ type quizListRow struct {
 	ID                                                                     int64
 	ItemCount                                                              int
 	Prompt, Symbol, TFText, Cutoff, Author, Status, Action, Recommendation string
+	Deadline                                                               string
 	CutoffAt                                                               time.Time
 	FirstHitPrices                                                         [][3]string
 	ArchiveReason                                                          string
@@ -226,22 +228,31 @@ func buildQuizList(questions []predictions.QuizSummary, p quizListParams) quizLi
 		return cmp.Compare(b.ID, a.ID)
 	}
 	slices.SortFunc(answered, byID)
+	now := nowFunc()
 	var places map[int64]quizPlace
 	if p.sort == "todo" {
 		places = quizPlaces(questions)
 		slices.SortFunc(main, quizTodoCompare)
 		quizOrderSets(main, places)
 		quizOrderSets(answered, places)
+		// Keep the usual order, including sets, for ties and inactive deadlines.
+		due := func(q predictions.QuizSummary) int64 {
+			if q.AnswerUntil != nil && q.AnswerUntil.After(now) {
+				return q.AnswerUntil.UnixMicro()
+			}
+			return math.MaxInt64
+		}
+		slices.SortStableFunc(main, func(a, b predictions.QuizSummary) int { return cmp.Compare(due(a), due(b)) })
 	} else {
 		slices.SortFunc(main, byID)
 	}
 
 	visible := min(p.show, len(main))
 	for _, q := range main[:visible] {
-		page.Rows = append(page.Rows, newQuizListRow(q, false))
+		page.Rows = append(page.Rows, newQuizListRow(q, false, now))
 	}
 	for _, q := range answered {
-		page.Answered = append(page.Answered, newQuizListRow(q, true))
+		page.Answered = append(page.Answered, newQuizListRow(q, true, now))
 	}
 	if p.recommend && visible > 0 {
 		page.Rows[0].Recommendation = "아직 답하지 않은 가장 새 문제"
@@ -250,6 +261,9 @@ func buildQuizList(questions []predictions.QuizSummary, p quizListParams) quizLi
 		}
 		if q := main[0]; q.AnsweredItems > 0 {
 			page.Rows[0].Recommendation = fmt.Sprintf("답하다 만 문제 · %d문항 남음", q.ItemCount-q.AnsweredItems)
+		}
+		if q := main[0]; q.AnswerUntil != nil && q.AnswerUntil.After(now) {
+			page.Rows[0].Recommendation = "답 기한이 가장 가까운 문제"
 		}
 	}
 	switch {
@@ -317,9 +331,16 @@ func quizProgressWords(revealed bool, answered, items int) (status, action strin
 	return "답하지 않음", "풀기"
 }
 
-func newQuizListRow(q predictions.QuizSummary, fullyAnswered bool) quizListRow {
+func newQuizListRow(q predictions.QuizSummary, fullyAnswered bool, now time.Time) quizListRow {
 	row := quizListRow{ID: q.ID, Prompt: q.Prompt, Symbol: q.Symbol, TFText: quizText(quizTFText, q.TF),
 		Author: q.Blind().Author, Cutoff: quizBarTime(q.CutoffAt), CutoffAt: q.CutoffAt, ItemCount: q.ItemCount}
+	if q.AnswerUntil != nil {
+		if q.AnswerUntil.Before(now) {
+			row.Deadline = "기한 지남"
+		} else if quizIsOpen(q) && !fullyAnswered {
+			row.Deadline = quizDeadlineText(*q.AnswerUntil, now)
+		}
+	}
 	row.Status, row.Action = quizProgressWords(q.RevealedAt != nil, q.AnsweredItems, q.ItemCount)
 	row.Mark, row.Muted = "open", q.RevealedAt != nil || q.Archive != nil
 	switch {
@@ -386,7 +407,7 @@ func (s server) quizList(w http.ResponseWriter, r *http.Request) {
 func quizListScore(items []predictions.QuizItemView) *quizListScoreCounts {
 	score := &quizListScoreCounts{Total: len(items)}
 	for _, item := range items {
-		answer, ok := quizLatestAnswer(item)
+		answer, ok := quizScoredAnswer(item)
 		if !ok {
 			score.Missing++
 		} else if answer.Result == predictions.ResultCorrect {

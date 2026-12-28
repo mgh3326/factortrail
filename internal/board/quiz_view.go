@@ -75,10 +75,11 @@ type quizKeyView struct {
 	Hints                      []string
 	Rows                       []quizRow
 	// Mine is the operator's answer in Korean lines; Grade is nil without one.
-	Mine  []quizRow
-	Grade *quizGradeView
-	Mark  quizMark
-	Spots []quizCard
+	Mine     []quizRow
+	Grade    *quizGradeView
+	Practice []quizPractice
+	Mark     quizMark
+	Spots    []quizCard
 }
 
 func quizPrice(value string) string { return grouped(trimDecimal(value)) }
@@ -136,6 +137,11 @@ func quizCards(items []predictions.QuizItemView) []quizCard {
 	return cards
 }
 
+type quizPractice struct {
+	Rows  []quizRow
+	Grade *quizGradeView
+}
+
 func quizKeys(view predictions.QuizView) []quizKeyView {
 	items := view.Items
 	out := make([]quizKeyView, 0, len(items))
@@ -152,8 +158,13 @@ func quizKeys(view predictions.QuizView) []quizKeyView {
 		if item.Explanation != nil {
 			v.Explanation = *item.Explanation
 		}
-		if answer, ok := quizLatestAnswer(item); ok {
+		if answer, ok := quizScoredAnswer(item); ok {
 			v.Mine, v.Grade = quizAnswerRows(item, answer), quizGrade(answer)
+		}
+		for _, a := range item.Answers {
+			if !a.AfterReveal && a.Late != nil && *a.Late {
+				v.Practice = append(v.Practice, quizPractice{quizAnswerRows(item, a), quizGrade(a)})
+			}
 		}
 		out = append(out, v)
 	}

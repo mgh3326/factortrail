@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -210,7 +211,7 @@ type quizMark struct{ Text, Class string }
 
 // quizMarkOf is the badge of an item's current answer.
 func quizMarkOf(item predictions.QuizItemView) quizMark {
-	answer, ok := quizLatestAnswer(item)
+	answer, ok := quizScoredAnswer(item)
 	if !ok {
 		return quizMark{"답 없음", "none"}
 	}
@@ -231,4 +232,32 @@ func quizSummaryText(items []predictions.QuizItemView) string {
 		text += fmt.Sprintf(" · 답 없음 %d", n)
 	}
 	return text
+}
+
+func quizDeadlineText(until, now time.Time) string {
+	if now.After(until) {
+		return "기한이 지났습니다. 지금 답하면 연습으로 저장되고 성적에는 들어가지 않습니다."
+	}
+	end := until.In(kst)
+	day := end.Format("1/2")
+	today := now.In(kst)
+	switch end.Format(time.DateOnly) {
+	case today.Format(time.DateOnly):
+		day = "오늘"
+	case today.AddDate(0, 0, 1).Format(time.DateOnly):
+		day = "내일"
+	}
+	minutes := int(until.Sub(now) / time.Minute)
+	var left string
+	switch {
+	case minutes == 0:
+		left = "1분 미만"
+	case minutes < 60:
+		left = fmt.Sprintf("%d분", minutes)
+	case minutes%60 == 0:
+		left = fmt.Sprintf("%d시간", minutes/60)
+	default:
+		left = fmt.Sprintf("%d시간 %d분", minutes/60, minutes%60)
+	}
+	return fmt.Sprintf("%s %s까지 · %s 남음", day, end.Format("15:04"), left)
 }

@@ -93,6 +93,7 @@ type quizSaveIn struct {
 	TF           string       `json:"tf"`
 	CutoffAt     string       `json:"cutoff_at"`
 	OutcomeUntil string       `json:"outcome_until"`
+	AnswerUntil  *string      `json:"answer_until,omitempty"`
 	Mode         string       `json:"mode"`
 	Prompt       string       `json:"prompt"`
 	SourceRef    string       `json:"source_ref,omitempty"`
@@ -189,6 +190,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 				"symbol":        strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
 				"tf":            enumProp("Bar timeframe of the question.", "15m", "1h", "4h", "12h", "1d"),
 				"cutoff_at":     rfc3339Prop("The data the operator may see ends here."),
+				"answer_until":  rfc3339Prop("답 기한은 저장 시에만 지정하며 cutoff_at과 저장 시각보다 늦고 outcome_until 이하여야 합니다."),
 				"outcome_until": rfc3339Prop("End of the window the key is judged on."),
 				"mode":          enumProp("resolved: the outcome window is over. live: it is not.", predictions.QuizResolved, predictions.QuizLive),
 				"prompt":        {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxQuizText), Description: "What the operator is asked."},
@@ -214,6 +216,13 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 		q := predictions.QuizQuestion{
 			Author: author, Replaces: in.Replaces, RequestID: in.RequestID, Symbol: in.Symbol, TF: in.TF, CutoffAt: cutoff, OutcomeUntil: until,
 			Mode: in.Mode, Prompt: in.Prompt, SourceRef: in.SourceRef, RoundKey: in.RoundKey, DrillStep: in.DrillStep,
+		}
+		if in.AnswerUntil != nil {
+			deadline, err := time.Parse(time.RFC3339, *in.AnswerUntil)
+			if err != nil {
+				return nil, nil, toolErr(codeInvalidArgument, "answer_until은 시간대가 포함된 RFC 3339 시각이어야 합니다.")
+			}
+			q.AnswerUntil = &deadline
 		}
 		for _, item := range in.Items {
 			q.Items = append(q.Items, predictions.QuizItem{
@@ -264,6 +273,7 @@ func registerQuizAnswerRecord(s *gmcp.Server, store QuizStore) {
 		Name: "quiz_answer_record",
 		Description: "Record the operator's answer to one item. answer has the shape quiz_get's ask.fields names for the item: identify {concept, anchors:[{bar_open_at, price?}]}, level {field, price}, number {field, value}, yes_no {value}, choice {correct:[index,...]}, plan {entry, stop, tp1, tp2?, r?, decision}, free {text}, outcome_guess {direction, first_hit?}. " +
 			"rationale is the operator's reason, in their words; an identify answer needs one. An item may be answered again; every answer is kept and every one made before the reveal is graded. " +
+			"서버 저장 시각이 answer_until을 넘으면 late=true로 표시하고 공개 때 채점하되 성적에서 제외합니다. 기한과 같은 시각은 late=false입니다. " +
 			"An answer made after the reveal is kept with after_reveal true and never scored. The reply says nothing about whether the answer is right.",
 		InputSchema: closedObject(
 			[]string{"question_id", "item_seq", "answered_by", "answer"},

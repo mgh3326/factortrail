@@ -41,7 +41,7 @@ func (m *memQuiz) SaveQuizQuestion(_ context.Context, q predictions.QuizQuestion
 	}
 	d := &predictions.QuizDetail{Question: predictions.QuizQuestionRow{
 		ID: int64(len(m.questions) + 1), CreatedAt: m.now(), Author: q.Author, Symbol: q.Symbol, TF: q.TF,
-		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
+		CutoffAt: q.CutoffAt, AnswerUntil: q.AnswerUntil, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
 		SourceRef: &q.SourceRef, RoundKey: &q.RoundKey,
 	}}
 	for i, item := range q.Items {
@@ -109,7 +109,7 @@ func (m *memQuiz) ListQuizQuestions(_ context.Context, f predictions.QuizFilter)
 		if (d.Archive != nil) != f.Archived {
 			continue
 		}
-		q := predictions.QuizSummary{ID: d.Question.ID, Prompt: d.Question.Prompt, Archive: d.Archive, Status: d.Status(), ItemCount: len(d.Items)}
+		q := predictions.QuizSummary{ID: d.Question.ID, Prompt: d.Question.Prompt, AnswerUntil: d.Question.AnswerUntil, Archive: d.Archive, Status: d.Status(), ItemCount: len(d.Items)}
 		for _, item := range d.Items {
 			var levels predictions.QuizFirstHitLevels
 			if len(item.FirstHit) > 0 && json.Unmarshal(item.FirstHit, &levels) == nil {
@@ -141,6 +141,9 @@ func (m *memQuiz) InsertQuizAnswer(_ context.Context, a predictions.QuizAnswer) 
 	m.answers++
 	row := predictions.QuizAnswerRow{ID: m.answers, QuestionID: a.QuestionID, ItemSeq: a.ItemSeq, CreatedAt: m.now(),
 		AnsweredBy: a.AnsweredBy, Answer: answer, Rationale: &a.Rationale, AfterReveal: d.RevealedAt != nil}
+	if until := d.Question.AnswerUntil; until != nil {
+		row.Late = new(row.CreatedAt.After(*until))
+	}
 	d.Answers = append(d.Answers, row)
 	return row, nil
 }
@@ -487,5 +490,57 @@ func TestQuizSaveDrillRejectsConceptOutsideBoard(t *testing.T) {
 	tr := s.call(t, "quiz_question_save", args)
 	if !tr.IsError || !strings.Contains(tr.text(), "drill_step concept") || len(store.questions) != 0 {
 		t.Fatalf("unsupported drill save = %q, saved %d questions", tr.text(), len(store.questions))
+	}
+}
+
+func TestQuizAnswerUntil(t *testing.T) {
+	store := &memQuiz{}
+	s := predServer(t, Options{Quiz: store})
+	args := quizSaveArgs()
+	args["mode"] = "live"
+	args["outcome_until"] = "2099-01-02T13:00:00+09:00"
+	for _, tc := range []struct{ at, limit string }{
+		{"2026-02-28T00:00:00Z", "cutoff_at"},
+		{"2026-03-01T00:00:00Z", "cutoff_at"},
+		{"2026-03-02T00:00:00Z", "저장 시각"},
+		{"2099-01-02T13:00:01+09:00", "outcome_until"},
+		{"2099-01-02T13:00:00", "answer_until"},
+	} {
+		args["answer_until"] = tc.at
+		got := s.call(t, "quiz_question_save", args)
+		if !got.IsError || !strings.Contains(got.text(), tc.limit) || len(store.questions) != 0 {
+			t.Errorf("%s: %s, saved %d", tc.at, got.text(), len(store.questions))
+		}
+	}
+	args["answer_until"] = args["outcome_until"]
+	noSecret(t, "save", s.call(t, "quiz_question_save", args))
+	for name, in := range map[string]map[string]any{"quiz_get": idArgs, "quiz_list": {}} {
+		got := s.call(t, name, in)
+		noSecret(t, name, got)
+		if !strings.Contains(string(got.StructuredContent), `"answer_until":"2099-01-02T04:00:00Z"`) {
+			t.Errorf("%s: %s", name, got.text())
+		}
+	}
+	record := func() predictions.QuizAnswerRow {
+		return decode[predictions.QuizAnswerRow](t, s.call(t, "quiz_answer_record", answerArgs(2, map[string]any{"field": "neckline", "price": "1"})))
+	}
+	if a := record(); a.Late == nil || *a.Late {
+		t.Fatalf("in time: %+v", a)
+	}
+	store.questions[0].Question.AnswerUntil = new(store.now())
+	if a := record(); a.Late == nil || !*a.Late {
+		t.Fatalf("late: %+v", a)
+	}
+	got := s.call(t, "quiz_get", idArgs)
+	noSecret(t, "get", got)
+	if !strings.Contains(string(got.StructuredContent), `"late":true`) {
+		t.Fatal(got.text())
+	}
+	plain := predServer(t, Options{Quiz: &memQuiz{}})
+	for _, tr := range []toolResult{plain.call(t, "quiz_question_save", quizSaveArgs()), plain.call(t, "quiz_answer_record", answerArgs(2, map[string]any{"field": "neckline", "price": "1"})), plain.call(t, "quiz_get", idArgs), plain.call(t, "quiz_list", map[string]any{})} {
+		noSecret(t, "plain", tr)
+		if strings.Contains(string(tr.StructuredContent), "answer_until") || strings.Contains(string(tr.StructuredContent), `"late"`) {
+			t.Fatal(tr.text())
+		}
 	}
 }

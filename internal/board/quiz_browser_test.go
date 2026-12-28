@@ -39,6 +39,7 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 			probes["dates"] = quizProbeDates
 		}
 		if size.width == 390 {
+			probes["deadline"] = quizProbeDeadline
 			probes["held"] = quizProbeHeld
 		}
 		if size.width == 390 || size.width == 1280 {
@@ -54,6 +55,9 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 					for i := range store.detail.Items {
 						store.detail.Items[i].Seq = i + 1
 					}
+				case "deadline":
+					store.detail = quizTwoStops()
+					store.detail.Question.AnswerUntil = new(quizUntil.Add(-time.Minute))
 				case "press":
 					store.detail = quizTwoStops()
 				case "folded":
@@ -555,6 +559,17 @@ for (const [name, value] of [['entry', '100'], ['stop', '95'], ['tp1', '110'], [
 }
 one('.quiz-answer input[name=decision][value=enter]').click();
 await checkCount(3);
+`
+
+const quizProbeDeadline = `
+expect(one('#quiz-deadline').textContent.includes('기한이 지났습니다'), 'practice warning');
+const price = one('input[name=price]');
+price.value = '87';
+price.dispatchEvent(new Event('change', {bubbles: true}));
+const status = price.form.querySelector('.quiz-save');
+await until(() => status.dataset.state === 'saved' || status.dataset.state === 'failed');
+expect(status.textContent.includes('연습(늦음)') && status.textContent.includes('95'), status.textContent);
+expect(!price.disabled && price.value === '87', 'practice form');
 `
 
 const quizProbeBefore = `

@@ -310,3 +310,45 @@ func TestQuizListReadsOnlyRenderedRevealedRowsAndKeepsOtherTabsBlind(t *testing.
 		t.Fatalf("open and archived tabs read details: %v", f.reads)
 	}
 }
+
+func TestQuizDeadlineOrder(t *testing.T) {
+	now := time.Date(2026, 12, 31, 10, 50, 0, 0, kst)
+	old := nowFunc
+	defer func() { nowFunc = old }()
+	nowFunc = func() time.Time { return now }
+	early := now.Add(130 * time.Minute)
+	later := now.Add(24 * time.Hour)
+	expired := now.Add(-time.Second)
+	rows := []predictions.QuizSummary{
+		{ID: 6, ItemCount: 2, AnsweredItems: 1, AnswerUntil: &expired},
+		{ID: 5, ItemCount: 1},
+		{ID: 4, ItemCount: 1, AnsweredItems: 1, AnswerUntil: new(now.Add(time.Minute))},
+		{ID: 3, ItemCount: 1, BoardRound: "r", Prompt: "3/3", AnswerUntil: &early},
+		{ID: 2, ItemCount: 1, BoardRound: "r", Prompt: "2/3", AnswerUntil: &later},
+		{ID: 1, ItemCount: 1, BoardRound: "r", Prompt: "1/3"},
+	}
+	params, _ := parseQuizListParams(nil)
+	page := buildQuizList(rows, params)
+	var ids []int64
+	for _, row := range page.Rows {
+		ids = append(ids, row.ID)
+	}
+	if !slices.Equal(ids, []int64{3, 2, 6, 5, 1}) || len(page.Answered) != 1 || page.Answered[0].ID != 4 || !page.Rows[0].Main || page.Rows[0].Recommendation == "" {
+		t.Fatalf("order: %v %+v", ids, page)
+	}
+	if nav := quizSetNavOf(rows, 2); nav.Previous != 1 || nav.Next != 3 {
+		t.Fatal(nav)
+	}
+	for i, want := range []string{"오늘 13:00까지 · 2시간 10분 남음", "내일 10:50까지 · 24시간 남음", "기한 지남", "", ""} {
+		if page.Rows[i].Deadline != want {
+			t.Errorf("%d: %q", i, page.Rows[i].Deadline)
+		}
+	}
+	if got := quizDeadlineText(now.Add(48*time.Hour), now); got != "1/2 10:50까지 · 48시간 남음" {
+		t.Fatal(got)
+	}
+	f := &quizListFixture{}
+	f.rows = rows
+	s := newQuizListSheet(t, f)
+	requireText(t, s.page("/quiz"), "오늘 13:00까지 · 2시간 10분 남음", "내일 10:50까지", "기한 지남", "지금 풀 문제")
+}

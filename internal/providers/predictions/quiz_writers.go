@@ -222,7 +222,7 @@ type QuizWriterStats struct {
 
 // Dates select the cohort by save/refusal time. Only revealed questions enter
 // writer comparisons, including coverage and duplicate matching. A solve is a correct latest grade on
-// the latest pre-reveal operator answer per item, among graded items.
+// the latest in-time pre-reveal operator answer per item, among graded items.
 const quizWriterStatsSQL = `
 WITH cohort AS (
 	-- author is the latest correction's author when one exists (migration 0027).
@@ -247,10 +247,12 @@ WITH cohort AS (
 	WHERE created_at >= $1 AND created_at < $2 AND ($3::bigint IS NULL OR request_id = $3)
 	GROUP BY author
 ), last_answers AS (
-	SELECT DISTINCT ON (a.question_id, a.item_seq) c.author, a.id
-	FROM cohort c JOIN factortrail.quiz_answers a ON a.question_id = c.id
-	WHERE a.created_at <= c.revealed_at AND a.answered_by IN ('operator','claude_for_operator')
-	ORDER BY a.question_id, a.item_seq, a.created_at DESC, a.id DESC
+	SELECT c.author, a.id
+	FROM cohort c
+	JOIN factortrail.quiz_questions q ON q.id = c.id
+	JOIN factortrail.quiz_items i ON i.question_id = q.id
+	JOIN factortrail.quiz_reveals r ON r.question_id = q.id
+	JOIN LATERAL (` + quizScoredAnswerSQL + `) a ON true
 ), solved AS (
 	SELECT a.author, avg((g.result = 'correct')::int) FILTER (WHERE g.result <> 'ungraded') AS solve_rate
 	FROM last_answers a JOIN LATERAL (

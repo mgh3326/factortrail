@@ -74,6 +74,14 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 	view := detail.View()
 	page := quizPage{QuizView: view, Rated: r.URL.Query().Get("rated") == "1" && detail.RevealedAt != nil,
 		TFText: quizText(quizTFText, view.TF), Cutoff: quizBarTime(view.CutoffAt)}
+	if view.AnswerUntil != nil {
+		now := nowFunc()
+		page.Deadline = quizDeadlineText(*view.AnswerUntil, now)
+		if view.RevealedAt != nil {
+			page.Deadline = quizBarTime(*view.AnswerUntil)
+		}
+		page.ServerMillis = now.UnixMilli()
+	}
 	if s.quizBars == nil {
 		page.ChartUnavailable = quizChartNoSource
 	} else if _, _, ok := quizChartRoute(view); !ok {
@@ -176,6 +184,8 @@ func (s server) quizQuestion(w http.ResponseWriter, r *http.Request) (prediction
 // of a question that leaves the service.
 type quizPage struct {
 	predictions.QuizView
+	Deadline         string
+	ServerMillis     int64
 	Rated            bool
 	FirstHitAtReveal bool
 	PriceUnit        string
