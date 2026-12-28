@@ -124,12 +124,19 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
   // bound is every listener the script added, as "where type".
   const bound = [];
   const times = () => (made.data ?? []).map((b) => b.time);
+  // The library pulls a view back that would show fewer than two of the slots
+  // up to the last bar with a value, in any series.
+  const clamp = (r) => {
+    const last = Math.max((made.data ?? []).findLastIndex((b) => b.open != null), ...(made.points ?? []).map((p) => times().indexOf(p.time)));
+    const over = last < 0 ? 0 : Math.max(0, r.to - (last + (r.to - r.from + 1) - 2));
+    return {from: r.from - over, to: r.to - over};
+  };
   const timeScale = {
     timeToCoordinate: x ?? ((t) => (times().includes(t) ? times().indexOf(t) * 20 + 10 + made.offset : null)),
     width: () => width,
     height: () => 20,
     options: () => ({barSpacing}),
-    setVisibleLogicalRange: (r) => { atFrame(() => { made.range = r; }); },
+    setVisibleLogicalRange: (r) => { atFrame(() => { made.range = clamp(r); }); },
     getVisibleLogicalRange: () => made.range,
     subscribeVisibleLogicalRangeChange: () => bound.push("scale range"),
   };
@@ -148,7 +155,8 @@ function run(data, {phone = false, height = 420, width = 300, barSpacing = 20, x
     createChart: (_, options) => {
       made.options = options;
       made.charts++;
-      return {timeScale: () => timeScale, addCandlestickSeries: (o) => { made.series = o; return candles; }, resize() {}};
+      return {timeScale: () => timeScale, addCandlestickSeries: (o) => { made.series = o; return candles; },
+        addLineSeries: () => ({setData: (d) => { made.points = d; }}), resize() {}};
     },
   };
   const listeners = {};
@@ -1056,6 +1064,21 @@ test("the stored chart draws first and a fill redraws it, keeping the view, the 
   assert.deepEqual(page.bound, listeners, "a redraw binds a listener");
   assert.equal(new Set(page.bound).size, page.bound.length, "a listener is bound twice: " + page.bound);
   assert.ok(page.bound.includes("holder pointerup") && page.bound.includes("item 1 click"));
+});
+
+test("a focus in slots still empty is in view, before and after the fill (hk 11287)", () => {
+  const net = server();
+  const items = [{seq: 1, focus: {first: 190 * HOUR, last: 195 * HOUR, prices: []}}];
+  // The stored read has prices for the first 40 slots only.
+  const stored = {tf: "1h", bars: bars(200).map((b) => (b.t < 40 * HOUR ? b : {t: b.t, s: "unknown"})), items};
+  const page = run(stored, {net});
+  page.buttons[0].click();
+  net.last().answer(reply(stored, {missing: true, missing_bars: 160}));
+  assert.deepEqual({...page.made.range}, {from: 188, to: 197});
+
+  net.last().answer(reply({tf: "1h", bars: bars(200), items}, {gained: true}));
+  assert.equal(page.made.draws, 2);
+  assert.deepEqual({...page.made.range}, {from: 188, to: 197});
 });
 
 test("an item picked before the chart arrives is in view when it does", () => {

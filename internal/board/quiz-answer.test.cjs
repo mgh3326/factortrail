@@ -273,7 +273,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     width: () => 300, height: () => 20, options: () => ({barSpacing: 30}), setVisibleLogicalRange: (value) => { range = value; },
   };
   const LightweightCharts = {createChart: () => ({
-    timeScale: () => timeScale, resize() {},
+    timeScale: () => timeScale, resize() {}, addLineSeries: () => ({setData() {}}),
     addCandlestickSeries: () => ({
       setData() {}, priceToCoordinate: (p) => 400 - 2 * p,
       attachPrimitive: (p) => { primitive = p; p.attached({requestUpdate() {}}); },
