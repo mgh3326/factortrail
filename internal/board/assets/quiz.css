@@ -185,7 +185,7 @@ body.quiz-page {
 .quiz-page .quiz-save-note { margin: 0; }
 
 /* The links to the neighbours of a set, and the wait for a live outcome. */
-.quiz-set-nav { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; margin-top: 8px; }
+.quiz-set-nav { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; margin: 8px 0; }
 .quiz-page .quiz-set-nav a {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 44px; font-weight: 700;
   color: var(--ink); text-decoration: none; background: var(--surface); border: 1px solid var(--line2); border-radius: 10px;
