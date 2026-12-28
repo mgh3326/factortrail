@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,18 +19,7 @@ var (
 	usChartCode     = regexp.MustCompile(`^[A-Z0-9]+(\.[A-Z0-9]+)*$`)
 )
 
-func stockRoute(exchange string) (market, venue string) {
-	switch exchange {
-	case "KRX":
-		return "kr", "KRX"
-	case "NASDAQ":
-		return "us", "NASD"
-	case "NYSE", "AMEX":
-		return "us", exchange
-	default:
-		return "", ""
-	}
-}
+var stockRoute = chartseries.StockRoute
 
 func parseChartUntilSymbol(value string) (chartSymbol, error) {
 	exchange, ticker, _ := strings.Cut(value, ":")
@@ -57,66 +45,23 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 	if stored == nil {
 		return nil, 0, toolErr(codeNotConfigured, "the stored stock chart reader is not configured")
 	}
-	days := 14 // Bound each intraday read below the reader's minute row cap.
-	segment := ""
-	switch tf {
-	case "1d":
-		days = min(360, 2*count+7)
-	case "1h", "4h":
-		segment = map[string]string{"kr": "KRX_REGULAR", "us": "US_REGULAR"}[market]
-	default:
-		return nil, 0, toolErr(codeInvalidArgument, "stock chart timeframes are 1h, 4h and 1d")
+	storedBars, skipped, err := chartseries.StoredBarsUntil(ctx, stored, chartseries.Request{
+		Market: market, Symbol: sym.Ticker, TF: tf, From: since, Until: cutoff,
+	}, venue, count)
+	if err == chartseries.ErrStockTimeframe {
+		return nil, 0, toolErr(codeInvalidArgument, err.Error())
 	}
-	bars := make([]chartBarOut, 0, count)
-	until := cutoff
-	empty, skipped := 0, 0
-	for window := 0; window < 32 && empty < 4 && len(bars) < count; window++ {
-		from := until.AddDate(0, 0, -days)
-		// Read past the page boundary to close session buckets that start on
-		// this page and end on the next. Assign each bar to the page of its open.
-		readUntil := until.AddDate(0, 0, 1)
-		if readUntil.After(cutoff) {
-			readUntil = cutoff
-		}
-		result, err := stored.ReadChart(ctx, chartseries.Request{
-			Market: market, Symbol: sym.Ticker, TF: tf, From: from, Until: readUntil, AsOf: cutoff,
-		})
-		if err != nil {
-			return nil, 0, toolErr(codeUpstream, "stored stock bars could not be read")
-		}
-		before := len(bars)
-		for i := len(result.Bars) - 1; i >= 0 && len(bars) < count; i-- {
-			b := result.Bars[i]
-			if b.Venue != venue || b.Segment != segment || b.At.Before(from) || !b.At.Before(until) ||
-				b.At.Before(since) || !b.End.After(b.At) || b.End.After(cutoff) {
-				continue
-			}
-			if !b.Complete {
-				skipped++
-				// The next bar no longer follows a trade-free gap: this one
-				// is in it.
-				if len(bars) > 0 {
-					bars[len(bars)-1].noTradeGap = false
-				}
-				continue
-			}
-			bars = append(bars, chartBarOut{OpenAt: b.At.UTC(), CloseAt: b.End.UTC(),
-				Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume, endsSeries: b.EndsSeries, noTradeGap: b.NoTradeGap})
-		}
-		if len(bars) == before {
-			empty++
-		} else {
-			empty = 0
-		}
-		until = from
-		if !until.After(since) {
-			break
-		}
+	if err != nil {
+		return nil, 0, toolErr(codeUpstream, "stored stock bars could not be read")
 	}
-	if len(bars) == 0 {
+	if len(storedBars) == 0 {
 		return nil, skipped, fmt.Errorf("%w for %s:%s (%s) at or before cutoff", errNoStoredBars, sym.Exchange, sym.Ticker, tf)
 	}
-	slices.Reverse(bars)
+	bars := make([]chartBarOut, 0, len(storedBars))
+	for _, b := range storedBars {
+		bars = append(bars, chartBarOut{OpenAt: b.At.UTC(), CloseAt: b.End.UTC(),
+			Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume, endsSeries: b.EndsSeries, noTradeGap: b.NoTradeGap})
+	}
 	return bars, skipped, nil
 }
 
