@@ -673,10 +673,11 @@
   function deadlineText(until, now) {
     if (now > until) return '기한이 지났습니다. 지금 답하면 연습으로 저장되고 성적에는 들어가지 않습니다.';
     const end = new Date(until);
-    const date = new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric'});
+    const date = new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Seoul'});
+    const monthDay = new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric'});
     const clock = new Intl.DateTimeFormat('en-GB', {timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
     const day = date.format(end) === date.format(now) ? '오늘'
-      : date.format(end) === date.format(now + 86400000) ? '내일' : date.format(end);
+      : date.format(end) === date.format(now + 86400000) ? '내일' : monthDay.format(end);
     const minutes = Math.floor((until - now) / 60000);
     const left = [];
     if (minutes >= 60) left.push(Math.floor(minutes / 60) + '시간');
@@ -688,9 +689,12 @@
   if (deadline) {
     const until = Number(deadline.dataset.until);
     const start = Number(deadline.dataset.now);
-    const loaded = Date.now();
+    const timing = globalThis.performance;
+    const responseStart = timing?.getEntriesByType?.('navigation')[0]?.responseStart;
+    const clock = timing?.now ? () => timing.now() : Date.now;
+    const baseline = responseStart > 0 ? responseStart : clock();
     function tick() {
-      const now = start + Date.now() - loaded;
+      const now = start + (clock() - baseline);
       deadline.textContent = deadlineText(until, now);
       if (now <= until) setTimeout(tick, 1000);
     }
