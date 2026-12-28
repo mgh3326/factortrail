@@ -1233,3 +1233,21 @@ test("a fill that redraws the chart keeps the typed prices and their lines", () 
   assert.equal(form.querySelector('input[name="entry"]').value, "101");
   for (const label of ["진입 101", "손절 95"]) assert.ok(p.labels().includes(label), label);
 });
+
+test("답 기한은 서버 시각을 따라 한국 시각으로 표시하고 기한이 지나면 연습을 안내한다", () => {
+  const window = {};
+  const until = Date.parse('2026-12-31T13:00:00+09:00');
+  const node = {dataset: {until, now: until - 7800000}};
+  let tick, elapsed = 0;
+  const document = {readyState: 'complete', querySelectorAll: () => [], getElementById: () => node};
+  runInContext(answerScript, createContext({window, document, Date: class extends Date {static now() {return elapsed;}}, setTimeout: fn => {tick = fn;}}));
+  assert.equal(node.textContent, '오늘 13:00까지 · 2시간 10분 남음');
+  elapsed = 7800000 - 59999;
+  tick();
+  assert.equal(node.textContent, '오늘 13:00까지 · 1분 미만 남음');
+  elapsed = 7800001;
+  tick();
+  assert.equal(node.textContent, '기한이 지났습니다. 지금 답하면 연습으로 저장되고 성적에는 들어가지 않습니다.');
+  assert.equal(window.quizAnswer.deadlineText(until+86400000, until), '내일 13:00까지 · 24시간 남음');
+  assert.equal(window.quizAnswer.deadlineText(until+172800000, until), '1/2 13:00까지 · 48시간 남음');
+});

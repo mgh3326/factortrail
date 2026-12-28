@@ -195,6 +195,7 @@
     const retry = form.querySelector('[data-retry]');
     const limit = form.querySelector('.quiz-limit');
     let stored = form.dataset.saved !== undefined;
+    let receipt = form.dataset.late !== undefined ? status.textContent : '저장됨';
     let sent = fields(form).toString(); // what needs no save
     let tried = sent; // the input the latest save looked at
     let running = null;
@@ -227,13 +228,14 @@
         show('incomplete', '아직 저장 안 됨 · ' + lack + (stored ? ' (전에 저장한 답은 그대로입니다)' : ''));
         return Promise.resolve();
       }
-      if (body === sent) { show('saved', '저장됨'); return Promise.resolve(); }
+      if (body === sent) { show('saved', receipt); return Promise.resolve(); }
       show('saving', '저장 중…');
       running = post(form.getAttribute('action'), body).then((res) => {
         running = null;
         // After a failure the stored answer is unknown: send even the same form.
         sent = res.saved ? body : null;
         stored = stored || res.saved;
+        if (res.saved && deadline) receipt = res.message;
         show(res.saved ? 'saved' : 'failed', res.saved ? res.message : '저장 실패 · ' + res.message);
         if (res.saved) onSaved(res.answered === true, res.state, v);
         if (again) { again = false; return save(); }
@@ -668,7 +670,33 @@
     dialog.addEventListener('close', () => reveal.querySelector('button').focus());
   }
 
-  window.quizAnswer = { reward };
+  function deadlineText(until, now) {
+    if (now > until) return '기한이 지났습니다. 지금 답하면 연습으로 저장되고 성적에는 들어가지 않습니다.';
+    const end = new Date(until);
+    const date = new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric'});
+    const clock = new Intl.DateTimeFormat('en-GB', {timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+    const day = date.format(end) === date.format(now) ? '오늘'
+      : date.format(end) === date.format(now + 86400000) ? '내일' : date.format(end);
+    const minutes = Math.floor((until - now) / 60000);
+    const left = [];
+    if (minutes >= 60) left.push(Math.floor(minutes / 60) + '시간');
+    if (minutes % 60) left.push(minutes % 60 + '분');
+    return day + ' ' + clock.format(end) + '까지 · ' + (left.join(' ') || '1분 미만') + ' 남음';
+  }
+
+  const deadline = document.getElementById?.('quiz-deadline');
+  if (deadline) {
+    const until = Number(deadline.dataset.until);
+    const start = Number(deadline.dataset.now);
+    const loaded = Date.now();
+    function tick() {
+      const now = start + Date.now() - loaded;
+      deadline.textContent = deadlineText(until, now);
+      if (now <= until) setTimeout(tick, 1000);
+    }
+    tick();
+  }
+  window.quizAnswer = { reward, deadlineText };
   const scan = () => document.querySelectorAll('.quiz-answers').forEach(init);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan); else scan();
 })();

@@ -40,6 +40,8 @@ type quizForm struct {
 	Seq            int
 	Kind, KindText string
 	Saved          bool
+	Late           bool
+	Scored         []quizRow
 	Focus          string // the public range and reference prices
 	Line           string // the question line: the item's own question, else the kind's
 	Hints          []string
@@ -95,6 +97,18 @@ func quizLatestAnswer(item predictions.QuizItemView) (predictions.QuizAnswerView
 	return predictions.QuizAnswerView{}, false
 }
 
+// quizScoredAnswer is the latest answer that counts. The form and the
+// to-do list also accept practice, so they still use the latest saved answer.
+func quizScoredAnswer(item predictions.QuizItemView) (predictions.QuizAnswerView, bool) {
+	for i := len(item.Answers) - 1; i >= 0; i-- {
+		a := item.Answers[i]
+		if !a.AfterReveal && (a.Late == nil || !*a.Late) {
+			return a, true
+		}
+	}
+	return predictions.QuizAnswerView{}, false
+}
+
 func quizValues(table map[string]string, chosen string, keys ...string) []quizValue {
 	out := make([]quizValue, 0, len(keys))
 	for _, k := range keys {
@@ -113,6 +127,12 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 		answer, saved := quizLatestAnswer(item)
 		if saved && json.Unmarshal(answer.Answer, &a) == nil {
 			f.Saved = true
+			f.Late = answer.Late != nil && *answer.Late
+			if f.Late {
+				if scored, ok := quizScoredAnswer(item); ok {
+					f.Scored = quizAnswerRows(item, scored)
+				}
+			}
 			if answer.Rationale != nil {
 				f.Rationale = *answer.Rationale
 			}
@@ -322,9 +342,19 @@ func (s server) quizAnswer(w http.ResponseWriter, r *http.Request) {
 		// A reveal landed between the read above and the insert.
 		quizSaved(w, http.StatusConflict, quizRevealedText)
 	default:
-		item.Answers = []predictions.QuizAnswerView{{QuizAnswerRow: row}}
+		item.Answers = append(item.Answers, predictions.QuizAnswerView{QuizAnswerRow: row})
 		missing := quizMissing(item)
-		quizSaved(w, http.StatusOK, "저장됨 "+row.CreatedAt.In(kst).Format("15:04:05")+" KST",
+		message := "저장됨 " + row.CreatedAt.In(kst).Format("15:04:05") + " KST"
+		if row.Late != nil && *row.Late {
+			message += " · 연습(늦음)"
+			if scored, ok := quizScoredAnswer(item); ok {
+				message += " · 성적에 반영할 답"
+				for _, field := range quizAnswerRows(item, scored) {
+					message += " · " + field.Name + " " + field.Value
+				}
+			}
+		}
+		quizSaved(w, http.StatusOK, message,
 			quizSaveState{missing == "", quizStateText(missing)})
 	}
 }
@@ -521,7 +551,7 @@ func quizScore(items []predictions.QuizItemView) string {
 	counts := map[string]int{}
 	for _, item := range items {
 		result := ""
-		if answer, ok := quizLatestAnswer(item); ok {
+		if answer, ok := quizScoredAnswer(item); ok {
 			result = answer.Result
 		}
 		counts[result]++

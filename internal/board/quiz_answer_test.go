@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"html"
 	"maps"
 	"net/http"
@@ -62,6 +63,9 @@ func (s *sheetStore) InsertQuizAnswer(_ context.Context, a predictions.QuizAnswe
 	}
 	row := predictions.QuizAnswerRow{ID: int64(len(s.detail.Answers) + 1), QuestionID: a.QuestionID, ItemSeq: a.ItemSeq,
 		AnsweredBy: a.AnsweredBy, Answer: answer, CreatedAt: quizUntil, AfterReveal: s.detail.RevealedAt != nil}
+	if until := s.detail.Question.AnswerUntil; until != nil {
+		row.Late = new(row.CreatedAt.After(*until))
+	}
 	if a.Rationale != "" {
 		row.Rationale = &a.Rationale
 	}
@@ -503,6 +507,104 @@ func TestQuizPageShowsNormalizedPlanTolerances(t *testing.T) {
 			body := quizPageBody(t, detail, nil)
 			if !strings.Contains(body, title+tc.want) {
 				t.Errorf("answer key lacks %s", title+tc.want)
+			}
+		})
+	}
+}
+
+func TestQuizDeadlinePage(t *testing.T) {
+	s := newSheet(t)
+	d := &s.store.detail
+	until := quizUntil.Add(-time.Minute)
+	d.Question.AnswerUntil = &until
+	old := nowFunc
+	defer func() { nowFunc = old }()
+	nowFunc = func() time.Time { return until.Add(-30 * time.Second) }
+	body := s.page("/quiz/9")
+	requireText(t, body, "1분 미만 남음", `id="quiz-deadline"`, `action="/quiz/9/answer"`)
+	if strings.Contains(body, "기한이 지났습니다") {
+		t.Fatal("premature expiry")
+	}
+	d.Answers = []predictions.QuizAnswerRow{{ID: 1, ItemSeq: 2, CreatedAt: until, Answer: json.RawMessage(`{"field":"stop","price":"92.222"}`)}}
+	nowFunc = func() time.Time { return quizUntil }
+	if code, reply := s.save("item=2&price=91.111"); code != 200 || !reply.Saved || !strings.Contains(reply.Message, "연습(늦음)") || !strings.Contains(reply.Message, "92.222") {
+		t.Fatal(code, reply)
+	}
+	body = s.page("/quiz/9")
+	requireText(t, body, "기한이 지났습니다. 지금 답하면 연습으로 저장되고 성적에는 들어가지 않습니다.", "연습(늦음)", "성적에 반영할 답", "92.222", "91.111", `action="/quiz/9/answer"`)
+	for _, secret := range []string{"secret", "111.111", "custom_idea", "answer_key", "lecture_tags", "evidence", "source_ref", "quiz-grade", "quiz-key"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("leak %s", secret)
+		}
+	}
+	if _, _, err := s.store.RevealQuizQuestion(t.Context(), 9); err != nil {
+		t.Fatal(err)
+	}
+	requireText(t, s.page("/quiz/9"), "92.222", "91.111", "연습(늦음) · 채점: 틀림")
+}
+
+func TestQuizScoredAnswer(t *testing.T) {
+	until := quizUntil
+	in := predictions.QuizAnswerRow{ID: 1, ItemSeq: 1, CreatedAt: until.Add(-time.Minute)}
+	exact := predictions.QuizAnswerRow{ID: 2, ItemSeq: 1, CreatedAt: until}
+	late := predictions.QuizAnswerRow{ID: 3, ItemSeq: 1, CreatedAt: until.Add(time.Microsecond)}
+	after := predictions.QuizAnswerRow{ID: 4, ItemSeq: 1, CreatedAt: until.Add(time.Hour), AfterReveal: true}
+	for _, tc := range []struct {
+		name     string
+		deadline *time.Time
+		answers  []predictions.QuizAnswerRow
+		want     int64
+	}{
+		{"in time", &until, []predictions.QuizAnswerRow{in}, 1},
+		{"practice after right", &until, []predictions.QuizAnswerRow{in, late}, 1},
+		{"only practice", &until, []predictions.QuizAnswerRow{late}, 0},
+		{"exact", &until, []predictions.QuizAnswerRow{in, exact}, 2},
+		{"no deadline", nil, []predictions.QuizAnswerRow{in, late}, 3},
+		{"after reveal", nil, []predictions.QuizAnswerRow{in, after}, 1},
+		{"practice after reveal", &until, []predictions.QuizAnswerRow{after}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := predictions.QuizDetail{Question: predictions.QuizQuestionRow{AnswerUntil: tc.deadline}, RevealedAt: new(until.Add(time.Second)), Items: []predictions.QuizItemRow{{Seq: 1}}, Answers: tc.answers,
+				Grades: []predictions.QuizGradeRow{{AnswerID: 1, Result: predictions.ResultCorrect}, {AnswerID: 2, Result: predictions.ResultCorrect}, {AnswerID: 3, Result: predictions.ResultIncorrect}}}
+			items := detail.View().Items
+			a, ok := quizScoredAnswer(items[0])
+			if a.ID != tc.want || ok != (tc.want != 0) {
+				t.Fatalf("scored %d, %v", a.ID, ok)
+			}
+			correct, missing := 0, 0
+			mark := "none"
+			if tc.want == 1 || tc.want == 2 {
+				correct = 1
+				mark = predictions.ResultCorrect
+			}
+			if tc.want == 3 {
+				mark = predictions.ResultIncorrect
+			}
+			if tc.want == 0 {
+				missing = 1
+			}
+			// The drill query projects the scored answer into these flags.
+			// Seed one preceding correct step to catch a practice miss ending the streak.
+			if tc.deadline != nil {
+				previous := drillQ(1, "order_block", predictions.QuizDrillShape, "c")
+				current := predictions.QuizDrillQuestion{
+					ID: 2, Concept: previous.Concept, Step: predictions.QuizDrillStop, Items: 1, Revealed: true,
+					Answered: ok, Graded: ok, Correct: ok && a.Result == predictions.ResultCorrect,
+				}
+				tally := tallyQuizDrill(previous.Concept, []predictions.QuizDrillQuestion{current, previous})
+				if tally.streak != 1+correct || tally.answered != 1+correct || (quizDrillQuestionRow(current).Mark == "correct") != (correct == 1) {
+					t.Fatalf("practice affected drill: %+v", tally)
+				}
+			}
+			score := quizListScore(items)
+			if score.Correct != correct || score.Missing != missing || quizMarkOf(items[0]).Class != mark {
+				t.Fatalf("score %+v mark %+v", score, quizMarkOf(items[0]))
+			}
+			if !strings.Contains(quizScore(items), fmt.Sprintf("맞음 %d/1", correct)) || !strings.Contains(quizSummaryText(items), fmt.Sprintf("맞음 %d ·", correct)) {
+				t.Fatal(quizScore(items), quizSummaryText(items))
+			}
+			if tc.deadline != nil && (strings.Contains(quizSummaryText(items), "틀림 1") || strings.Contains(quizScore(items), "틀림 1")) {
+				t.Fatal("practice counted")
 			}
 		})
 	}

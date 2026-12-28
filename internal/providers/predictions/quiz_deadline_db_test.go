@@ -76,9 +76,9 @@ func TestQuizDeadlineStatsPostgres(t *testing.T) {
 	q := dbQuiz()
 	q.Items = q.Items[1:2]
 	q.Mode, q.DrillStep = QuizLive, QuizDrillStop
-	q.OutcomeUntil = time.Now().UTC().Add(time.Hour)
+	q.OutcomeUntil = time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	q.AnswerUntil = new(q.OutcomeUntil.Add(-time.Minute))
-	for _, onTime := range []bool{true, false} {
+	for n, onTime := range []bool{true, false} {
 		if !onTime {
 			q.Author = "writer-b"
 		}
@@ -94,7 +94,7 @@ func TestQuizDeadlineStatsPostgres(t *testing.T) {
 			t.Fatalf("practice: %+v %v", late, err)
 		}
 		rows, err := s.ListQuizBoardQuestions(ctx)
-		if err != nil || rows[0].AnsweredItems != 1 || rows[0].AnswerUntil == nil {
+		if err != nil || len(rows) != n+1 || rows[0].AnsweredItems != 1 || rows[0].AnswerUntil == nil {
 			t.Fatalf("progress: %+v %v", rows, err)
 		}
 		revealed, _, err := s.RevealQuizQuestion(ctx, d.Question.ID)
@@ -102,15 +102,21 @@ func TestQuizDeadlineStatsPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		answers := revealed.View().Items[0].Answers
+		if len(answers) != 2-n {
+			t.Fatalf("revealed answers: %+v", answers)
+		}
 		if got := answers[len(answers)-1]; got.Late == nil || !*got.Late || got.Result != ResultIncorrect {
 			t.Fatalf("practice grade: %+v", got)
 		}
-		drill, err := s.ListQuizDrillQuestions(ctx, []string{"risk_reward"})
+		drill, err := s.ListQuizDrillQuestions(ctx, []string{q.Items[0].Concept})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, row := range drill {
-			if row.ID == d.Question.ID && (row.Answered != onTime || row.Graded != onTime || row.Correct != onTime || (row.LastAnsweredAt != nil) != onTime || row.Step != QuizDrillStop) {
+			if row.ID != d.Question.ID {
+				continue
+			}
+			if row.Answered != onTime || row.Graded != onTime || row.Correct != onTime || (row.LastAnsweredAt != nil) != onTime || row.Step != QuizDrillStop || (onTime && !row.LastAnsweredAt.Equal(*q.AnswerUntil)) {
 				t.Fatalf("drill: %+v", row)
 			}
 		}
@@ -118,7 +124,7 @@ func TestQuizDeadlineStatsPostgres(t *testing.T) {
 			t.Fatalf("drill: %+v", drill)
 		}
 		stats, err := s.QuizWriterStats(ctx, QuizWriterFilter{From: q.CutoffAt, To: q.OutcomeUntil})
-		if err != nil || len(stats) != len(rows) || stats[0].SolveRate == nil || *stats[0].SolveRate != 1 || (!onTime && stats[1].SolveRate != nil) {
+		if err != nil || len(stats) != n+1 || stats[0].SolveRate == nil || *stats[0].SolveRate != 1 || (!onTime && stats[1].SolveRate != nil) {
 			t.Fatalf("writer: %+v %v", stats, err)
 		}
 	}
