@@ -118,13 +118,45 @@ func (s *Store) Insert(ctx context.Context, p Prediction) (Row, error) {
 		c := string(p.Context)
 		contextText = &c
 	}
-	row, err := scanRow(s.pool.QueryRow(ctx, insertSQL,
+	// The database stamps created_at during INSERT. Keep live stock rows
+	// private until that exact timestamp passes the session deadline.
+	query := s.pool.QueryRow
+	var tx pgx.Tx
+	if p.liveStock() {
+		var err error
+		tx, err = s.pool.Begin(ctx)
+		if err != nil {
+			return Row{}, mapError(err)
+		}
+		defer tx.Rollback(ctx)
+		query = tx.QueryRow
+	}
+	row, err := scanRow(query(ctx, insertSQL,
 		p.Mode, p.Author, p.Symbol, p.TF, cutoff, p.TargetBarOpenAt.UTC(), p.Kind, p.Level, p.Probability,
 		nullable(p.Invalidation), nullable(p.Rationale), contextText))
 	if err != nil {
 		return Row{}, mapError(err)
 	}
+	if tx != nil {
+		if err := p.checkStockTiming(row.CreatedAt); err != nil {
+			return Row{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return Row{}, mapError(err)
+		}
+	}
 	return row, nil
+}
+
+func (p Prediction) liveStock() bool {
+	return p.Mode == ModeLive && IsQuizStock(p.Symbol)
+}
+
+func (p Prediction) checkStockTiming(createdAt time.Time) error {
+	if !createdAt.Before(p.stockClose()) {
+		return &Rejected{Constraint: "chart_predictions_live_timing"}
+	}
+	return nil
 }
 
 const listSQL = `SELECT ` + rowColumns + `

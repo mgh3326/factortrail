@@ -3,8 +3,8 @@
 // call reads the target bars again, so a score is never older than its bars.
 //
 // A prediction is a hit or a miss only when its target bar is closed and its
-// prices are known. A bar that is still open is pending. A bar that is absent,
-// stored without prices or only partly covered is unknown, never a miss.
+// prices are known. Open bars and absent stock bars in their first 24 hours
+// after close are pending. Missing evidence never counts as a miss.
 package predictionscore
 
 import (
@@ -15,6 +15,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -28,13 +29,14 @@ const (
 
 // Closed reasons. Every result carries exactly one.
 const (
-	ReasonConditionMet    = "condition_met"
-	ReasonConditionNotMet = "condition_not_met"
-	ReasonTargetBarOpen   = "target_bar_open"
-	ReasonBarMissing      = "bar_missing"
-	ReasonCoverageUnknown = "coverage_unknown"
-	ReasonSourceError     = "source_unavailable"
-	ReasonNotConfigured   = "source_not_configured"
+	ReasonConditionMet       = "condition_met"
+	ReasonConditionNotMet    = "condition_not_met"
+	ReasonTargetBarOpen      = "target_bar_open"
+	ReasonTargetBarNotStored = "target_bar_not_stored"
+	ReasonBarMissing         = "bar_missing"
+	ReasonCoverageUnknown    = "coverage_unknown"
+	ReasonSourceError        = "source_unavailable"
+	ReasonNotConfigured      = "source_not_configured"
 )
 
 // Bar is one closed bar. Prices are exact decimal strings.
@@ -117,26 +119,36 @@ type Report struct {
 func Score(ctx context.Context, reader BarReader, rows []predictions.Row, now time.Time) Report {
 	type group struct {
 		symbol Symbol
+		market string
 		tf     string
 		opens  map[time.Time]bool
 		err    error
 	}
 	groups := map[[2]string]*group{}
-	for _, row := range rows {
-		if closed(row, now) {
-			key := [2]string{row.Symbol, row.TF}
-			g := groups[key]
-			if g == nil {
-				g = &group{tf: row.TF, opens: map[time.Time]bool{}}
-				g.symbol, g.err = ParseSymbol(row.Symbol)
-				groups[key] = g
+	ends := make([]time.Time, len(rows))
+	for i, row := range rows {
+		key := [2]string{row.Symbol, row.TF}
+		g := groups[key]
+		if g == nil {
+			g = &group{tf: row.TF, opens: map[time.Time]bool{}}
+			g.symbol, g.err = ParsePredictionSymbol(row.Symbol)
+			g.market, _ = chartseries.StockRoute(g.symbol.Exchange)
+			groups[key] = g
+		}
+		if g.market != "" {
+			if row.TF == "1d" {
+				_, _, ends[i] = chartseries.StockDay(g.market, row.TargetBarOpenAt)
 			}
+		} else if step, ok := predictions.Timeframes[row.TF]; ok {
+			ends[i] = row.TargetBarOpenAt.Add(step)
+		}
+		if closed(ends[i], now) {
 			g.opens[row.TargetBarOpenAt.UTC()] = true
 		}
 	}
 	found := map[[2]string]map[time.Time]Lookup{}
 	for key, g := range groups {
-		if g.err != nil {
+		if g.err != nil || len(g.opens) == 0 {
 			continue
 		}
 		opens := make([]time.Time, 0, len(g.opens))
@@ -151,16 +163,23 @@ func Score(ctx context.Context, reader BarReader, rows []predictions.Row, now ti
 		found[key] = reader.TargetBars(ctx, g.symbol, g.tf, opens)
 	}
 	report := Report{Rows: make([]Scored, 0, len(rows))}
-	for _, row := range rows {
+	for i, row := range rows {
 		s := Scored{Row: row}
+		key := [2]string{row.Symbol, row.TF}
+		g := groups[key]
 		switch {
-		case !closed(row, now):
+		case g.market != "" && ends[i].IsZero():
+			s.Result, s.Reason = Unknown, ReasonNotConfigured
+		case !closed(ends[i], now):
 			s.Result, s.Reason = Pending, ReasonTargetBarOpen
-		case reader == nil || groups[[2]string{row.Symbol, row.TF}].err != nil:
+		case reader == nil || g.err != nil:
 			s.Result, s.Reason = Unknown, ReasonNotConfigured
 		default:
-			lookup, ok := found[[2]string{row.Symbol, row.TF}][row.TargetBarOpenAt.UTC()]
+			lookup, ok := found[key][row.TargetBarOpenAt.UTC()]
 			s.Result, s.Reason, s.TargetBar = judge(row, lookup, ok)
+			if s.Reason == ReasonBarMissing && g.market != "" && now.Before(ends[i].Add(24*time.Hour)) {
+				s.Result, s.Reason = Pending, ReasonTargetBarNotStored
+			}
 		}
 		report.Rows = append(report.Rows, s)
 	}
@@ -168,11 +187,8 @@ func Score(ctx context.Context, reader BarReader, rows []predictions.Row, now ti
 	return report
 }
 
-// closed reports whether the target bar has ended at now. The bar that ends
-// exactly at now is closed.
-func closed(row predictions.Row, now time.Time) bool {
-	step, ok := predictions.Timeframes[row.TF]
-	return ok && !now.Before(row.TargetBarOpenAt.Add(step))
+func closed(end, now time.Time) bool {
+	return !end.IsZero() && !now.Before(end)
 }
 
 func judge(row predictions.Row, lookup Lookup, found bool) (string, string, *BarValues) {

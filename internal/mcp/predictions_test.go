@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -170,7 +171,7 @@ func TestRecordRefusalsUseClosedCodes(t *testing.T) {
 		mutate func(map[string]any)
 		want   string
 	}{
-		"unsupported symbol": {func(a map[string]any) { a["symbol"] = "KRX:005930" }, codeUnsupportedSymbol},
+		"unsupported symbol": {func(a map[string]any) { a["symbol"] = "KRX:5930" }, codeUnsupportedSymbol},
 		"symbol shape":       {func(a map[string]any) { a["symbol"] = "BTCKRW" }, codeUnsupportedSymbol},
 		"live with cutoff":   {func(a map[string]any) { a["cutoff_at"] = "2026-12-13T09:00:00Z" }, codeInvalidArgument},
 		"unaligned open":     {func(a map[string]any) { a["target_bar_open_at"] = "2026-12-13T09:30:00Z" }, codeInvalidArgument},
@@ -586,5 +587,63 @@ func TestScoresToolWithoutSourcesAnswersUnknown(t *testing.T) {
 	bad := s.call(t, "chart_prediction_scores", map[string]any{"from": "yesterday"})
 	if !bad.IsError || !strings.HasPrefix(bad.text(), codeInvalidArgument+" · ") {
 		t.Errorf("bad filter = %q", bad.text())
+	}
+}
+
+func TestStockRecordTradingDate(t *testing.T) {
+	store := &memStore{}
+	s := predServer(t, Options{Predictions: store})
+	for _, tc := range []struct{ tf, date string }{
+		{"1h", "2026-12-29"}, {"1d", "2026-12-27"}, {"1d", "2027-01-01"}, {"1d", "2051-01-03"},
+	} {
+		a := liveArgs()
+		a["symbol"], a["tf"], a["target_bar_open_at"] = "KRX:005930", tc.tf, tc.date+"T00:00:00Z"
+		tr := s.call(t, "chart_prediction_record", a)
+		if !tr.IsError || !strings.HasPrefix(tr.text(), codeInvalidArgument+" · ") || len(store.inserts) != 0 {
+			t.Fatalf("%v: %s, inserts=%d", tc, tr.text(), len(store.inserts))
+		}
+	}
+	a := liveArgs()
+	a["symbol"], a["tf"], a["target_bar_open_at"] = "KRX:0167A0", "1d", "2026-12-29T00:00:00Z"
+	if tr := s.call(t, "chart_prediction_record", a); tr.IsError || len(store.rows) != 1 {
+		t.Fatalf("stock record: %s", tr.text())
+	}
+}
+
+func TestStockScoreFilterRefusesMalformedTicker(t *testing.T) {
+	store := &memStore{}
+	s := predServer(t, Options{Predictions: store})
+	tr := s.call(t, "chart_prediction_scores", map[string]any{"symbol": "NASDAQ:"})
+	if !tr.IsError || !strings.HasPrefix(tr.text(), codeUnsupportedSymbol+" · ") || len(store.filters) != 0 {
+		t.Fatalf("bad stock filter: %s, reads=%d", tr.text(), len(store.filters))
+	}
+}
+
+func TestStockScoresUseStoredDailyAtEarlyClose(t *testing.T) {
+	day := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
+	end := day.Add(18 * time.Hour)
+	store := &memStore{rows: []predictions.Row{{
+		ID: 1, Mode: "live", Author: "claude", Symbol: "NASDAQ:NVDA", TF: "1d", TargetBarOpenAt: day, Kind: "close_above", Level: "100", Probability: "0.7",
+	}}}
+	stored := storedChartFunc(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		if q.Market != "us" || q.Symbol != "NVDA" || q.TF != "1d" || !q.AsOf.Equal(end) {
+			t.Fatalf("stock query: %+v", q)
+		}
+		return chartseries.Result{Bars: chartseries.Daily(q, []chartseries.Row{{
+			At: day.Add(14*time.Hour + 30*time.Minute), Venue: "NASD", Open: "99", High: "110", Low: "90", Close: "102", Volume: "10",
+		}})}, nil
+	})
+	s := predServer(t, Options{Predictions: store, StoredChart: stored})
+	t.Cleanup(func() { nowFunc = time.Now })
+	for _, tc := range []struct {
+		at     time.Time
+		result string
+	}{{end.Add(-time.Second), "pending"}, {end, "hit"}} {
+		nowFunc = func() time.Time { return tc.at }
+		tr := s.call(t, "chart_prediction_scores", map[string]any{"symbol": "NASDAQ:NVDA"})
+		var out predictionScoresOut
+		if tr.IsError || json.Unmarshal(tr.StructuredContent, &out) != nil || len(out.Predictions) != 1 || out.Predictions[0].Result != tc.result {
+			t.Fatalf("%s: %s", tc.at, tr.text())
+		}
 	}
 }

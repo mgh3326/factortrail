@@ -415,3 +415,30 @@ func ids(rows []Row) []int64 {
 	}
 	return out
 }
+
+func TestLateStockInsertRollsBack(t *testing.T) {
+	s := migrated(t)
+	ctx := context.Background()
+	// Pin the database stamp inside the old 24-hour window on a past date.
+	_, err := s.pool.Exec(ctx, `CREATE OR REPLACE FUNCTION factortrail.chart_predictions_stamp() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			NEW.created_at := NEW.target_bar_open_at + interval '6 hours 30 minutes';
+			NEW.cutoff_at := NEW.created_at;
+			RETURN NEW;
+		END
+		$$`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := livePrediction(t)
+	p.Symbol, p.TF = "KRX:005930", "1d"
+	p.TargetBarOpenAt = time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	var rej *Rejected
+	if _, err := s.Insert(ctx, p); !errors.As(err, &rej) || rej.Constraint != "chart_predictions_live_timing" {
+		t.Fatalf("late insert: %v", err)
+	}
+	if rows, err := s.List(ctx, Filter{}); err != nil || len(rows) != 0 {
+		t.Fatalf("after rollback: rows=%v err=%v", rows, err)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/getbars"
 	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -19,7 +20,7 @@ import (
 // Symbol is a symbol of a supported exchange, split for the reader that
 // serves it. ATSymbol is the symbol AT's get_bars knows (UPBIT only).
 type Symbol struct {
-	Exchange string // UPBIT or BINANCE
+	Exchange string
 	Ticker   string // as written after the colon
 	ATSymbol string // UPBIT: QUOTE-BASE, for example KRW-BTC
 }
@@ -49,6 +50,25 @@ func ParseSymbol(s string) (Symbol, error) {
 	}
 	return Symbol{}, ErrUnsupportedSymbol
 }
+
+// ParsePredictionSymbol also accepts the stored stock symbols for predictions.
+// ParseSymbol stays crypto-only for plans and board lines.
+func ParsePredictionSymbol(s string) (Symbol, error) {
+	if !predictions.IsQuizStock(s) {
+		return ParseSymbol(s)
+	}
+	exchange, ticker, _ := strings.Cut(s, ":")
+	market, _ := chartseries.StockRoute(exchange)
+	if market == "kr" && krTicker.MatchString(ticker) || market == "us" && usTicker.MatchString(ticker) {
+		return Symbol{Exchange: exchange, Ticker: ticker}, nil
+	}
+	return Symbol{}, ErrUnsupportedSymbol
+}
+
+var (
+	krTicker = regexp.MustCompile(`^[A-Z0-9]{6}$`)
+	usTicker = regexp.MustCompile(`^[A-Z0-9]+(\.[A-Z0-9]+)*$`)
+)
 
 // BoardSymbol is the prediction symbol of a board market and symbol: the
 // upbit board writes KRW-BTC, the binance board BTCUSDT. It is empty for a
@@ -80,15 +100,17 @@ type Klines interface {
 }
 
 // Reader reads target bars: AT's stored bars for UPBIT, Binance public klines
-// for BINANCE. A nil source answers ErrNotConfigured for its exchange.
+// for BINANCE and stored daily bars for stocks. A nil source answers
+// ErrNotConfigured for its exchange.
 //
-// When Chart is set it serves every symbol it routes (UPBIT KRW quotes,
+// For crypto, Chart serves every symbol it routes when set (UPBIT KRW quotes,
 // BINANCE USDT pairs) and AT and Klines are not read at all. A symbol it does
 // not route answers ErrNotConfigured.
 type Reader struct {
 	AT     Bars
 	Klines Klines
 	Chart  chartapi.Source
+	Stored chartseries.Source
 }
 
 const klineRounds = 6
@@ -101,6 +123,18 @@ func (r Reader) TargetBars(ctx context.Context, sym Symbol, tf string, opens []t
 	step, ok := predictions.Timeframes[tf]
 	if !ok {
 		return fail(out, opens, ErrBarMissing)
+	}
+	if market, venue := chartseries.StockRoute(sym.Exchange); market != "" {
+		if tf != "1d" {
+			return fail(out, opens, ErrNotConfigured)
+		}
+		if r.Stored == nil {
+			return fail(out, opens, ErrNotConfigured)
+		}
+		for _, day := range opens {
+			out[day] = r.stockDay(ctx, sym.Ticker, market, venue, day)
+		}
+		return out
 	}
 	if r.Chart != nil {
 		r.chart(ctx, out, sym, step, opens)
@@ -259,4 +293,23 @@ func dateOf(t time.Time) time.Time {
 func kstDateOf(t time.Time) time.Time {
 	y, m, d := t.In(kst).Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+// StoredBarsUntil reports only a count for skipped bars. Bound each read to
+// one market date so neither a skip nor a duplicate can affect another day.
+func (r Reader) stockDay(ctx context.Context, ticker, market, venue string, day time.Time) Lookup {
+	from, _, end := chartseries.StockDay(market, day)
+	bars, skipped, err := chartseries.StoredBarsUntil(ctx, r.Stored, chartseries.Request{
+		Market: market, Symbol: ticker, TF: "1d", From: from, Until: end, AsOf: end,
+	}, venue, 2)
+	switch {
+	case err != nil:
+		return Lookup{Err: errRead}
+	case skipped > 0 || len(bars) > 1:
+		return Lookup{Err: ErrCoverageUnknown}
+	case len(bars) == 0:
+		return Lookup{Err: ErrBarMissing}
+	}
+	b := bars[0]
+	return Lookup{Bar: Bar{OpenAt: b.At, CloseAt: b.End, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close}}
 }

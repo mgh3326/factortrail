@@ -107,11 +107,21 @@ type predictionRecordIn struct {
 	Context         json.RawMessage `json:"context,omitempty"`
 }
 
+const predictionSymbols = "UPBIT:<BASE><KRW|BTC|USDT>, BINANCE:<spot symbol>, KRX:<6 uppercase letters or digits>, " +
+	"NASDAQ:<symbol>, NYSE:<symbol> or AMEX:<symbol> (e.g. NYSE:BRK.B)."
+
+func validatePredictionSymbol(value string) error {
+	if _, err := predictionscore.ParsePredictionSymbol(value); err != nil {
+		return toolErr(codeUnsupportedSymbol, predictionSymbols)
+	}
+	return nil
+}
+
 func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "chart_prediction_record",
-		Description: "Append one chart prediction and return the stored row. The server clock sets created_at; a live prediction's cutoff_at is that same instant, so omit it. " +
+		Description: "Append one crypto or daily stock prediction (live stock predictions must precede the regular session close, including early closes) and return the stored row. The server clock sets created_at; a live prediction's cutoff_at is that same instant, so omit it. " +
 			"A blind prediction (a replay of a past point) needs cutoff_at, the end of the data it saw, at or before target_bar_open_at. " +
 			"level and probability are exact decimal strings. Rows are append-only: this server's database role can neither edit nor delete one.",
 		InputSchema: closedObject(
@@ -119,10 +129,10 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 			map[string]*jsonschema.Schema{
 				"mode":               enumProp("live: made before the target bar closes. blind: a replay with a past cutoff.", "live", "blind"),
 				"author":             {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "Who predicts, for example claude."},
-				"symbol":             strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
-				"tf":                 enumProp("Bar timeframe.", timeframes...),
+				"symbol":             strProp(predictionSymbols),
+				"tf":                 enumProp("Bar timeframe. Stocks require 1d.", timeframes...),
 				"cutoff_at":          rfc3339Prop("Blind only: the data the predictor saw ends here."),
-				"target_bar_open_at": rfc3339Prop("Open time of the bar predicted, aligned to tf in UTC."),
+				"target_bar_open_at": rfc3339Prop("Open time of the bar predicted, aligned to tf in UTC. For stocks use the trading date at 00:00:00Z."),
 				"kind":               enumProp("What is predicted about the target bar.", "close_above", "close_below", "touch_above", "touch_below"),
 				"level":              {Type: "string", Pattern: decimalPattern, MaxLength: intPtr(40), Description: "Price level, exact decimal string."},
 				"probability":        {Type: "string", Pattern: decimalPattern, MaxLength: intPtr(20), Description: "Probability the kind comes true, a decimal string from 0 to 1."},
@@ -132,7 +142,7 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictionRecordIn) (*gmcp.CallToolResult, any, error) {
-		if _, err := parseChartSymbol(in.Symbol); err != nil {
+		if err := validatePredictionSymbol(in.Symbol); err != nil {
 			return nil, nil, err
 		}
 		target, err := time.Parse(time.RFC3339, in.TargetBarOpenAt)
@@ -150,6 +160,11 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 				return nil, nil, toolErr(codeInvalidArgument, "cutoff_at must be RFC3339")
 			}
 			p.CutoffAt = cutoff.UTC()
+		}
+		if predictions.IsQuizStock(p.Symbol) {
+			if err := p.Validate(); err != nil {
+				return nil, nil, predictionStoreError(err)
+			}
 		}
 		row, err := store.Insert(ctx, p)
 		if err != nil {
@@ -204,7 +219,7 @@ type predictionListIn struct {
 
 func predictionListSchema() *jsonschema.Schema {
 	return closedObject(nil, map[string]*jsonschema.Schema{
-		"symbol": strProp("EXCHANGE:TICKER filter."),
+		"symbol": strProp("EXCHANGE:TICKER filter. " + predictionSymbols),
 		"mode":   enumProp("Mode filter.", "live", "blind"),
 		"author": {Type: "string", MaxLength: intPtr(predictions.MaxAuthor), Description: "Author filter."},
 		"from":   rfc3339Prop("Earliest created_at, inclusive."),
@@ -659,9 +674,9 @@ type predictionScoresOut struct {
 	Aggregates  []predictionscore.Aggregate `json:"aggregates"`
 }
 
-func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro GetBarsReader, klines KlineReader, chart chartapi.Source) {
+func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro GetBarsReader, klines KlineReader, chart chartapi.Source, stored chartseries.Source) {
 	yes := true
-	var reader predictionscore.Reader
+	reader := predictionscore.Reader{Stored: stored}
 	if retro != nil {
 		reader.AT = retro
 	}
@@ -673,12 +688,15 @@ func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro 
 	}
 	source := "UPBIT bars come from AT, BINANCE bars from Binance's public klines."
 	if chart != nil {
-		source = "Bars come from the fillwire chart API (UPBIT:<BASE>KRW and BINANCE:<BASE>USDT symbols); other symbols are not scored."
+		source = "Crypto bars come from the fillwire chart API (UPBIT:<BASE>KRW and BINANCE:<BASE>USDT symbols); other crypto symbols are not scored."
 	}
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "chart_prediction_scores",
-		Description: "Score stored chart predictions against their target bar, computed now from bars; nothing is stored. " +
-			"Filters and ordering are those of chart_prediction_list. result is hit, miss, pending (the target bar has not closed) or unknown (the bar is missing, stored without prices or only partly covered; never counted as a miss), each with a reason. " +
+		Description: "Score stored crypto and stock predictions against their target bar. " +
+			"Stocks use stored 1d bars only (KRX 20:00 KST, US regular close including half days). " +
+			"A missing stock bar stays pending (target_bar_not_stored) for 24 hours after the daily close, then unknown (bar_missing). " +
+			"Missing sources (source_not_configured), read errors (source_unavailable) and incomplete or duplicate bars (coverage_unknown) are unknown. " +
+			"Filters and ordering are those of chart_prediction_list. result is hit, miss, pending (target_bar_open or target_bar_not_stored) or unknown (never counted as a miss), each with a reason. " +
 			"close_above hits when the target close is above level, close_below when it is below (equal is a miss); touch_above hits when the target high is at or above level, touch_below when the target low is at or below it. " +
 			"aggregates are per (mode, symbol, tf, author) over the returned rows; live and blind are never summed. hit_rate is hits over hits plus misses; avg_probability is the mean over all rows of the group; brier is the mean of (probability - outcome)^2 over hit and miss rows. Both are null while nothing is scored. " + source,
 		InputSchema: predictionListSchema(),
@@ -687,6 +705,11 @@ func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro 
 		f, err := in.filter()
 		if err != nil {
 			return nil, nil, err
+		}
+		if f.Symbol != "" {
+			if err := validatePredictionSymbol(f.Symbol); err != nil {
+				return nil, nil, err
+			}
 		}
 		rows, err := store.List(ctx, f)
 		if err != nil {
